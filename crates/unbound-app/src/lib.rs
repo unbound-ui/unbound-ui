@@ -14220,14 +14220,49 @@ impl<'a> ViewBuilder<'a> {
                         let card_z = stack.z_base;
 
                         let item_node = stack.container(item_raw_key, item_desc, |panel_ui| {
-                            // 标题栏物理分槽 Row：左主热区 + 右独立 trailing 槽位，右键绑定整行。
+                            // 标题栏物理分槽 Row：整行承载统一圆角悬停/按压/拖拽底板（完整包住左侧主热区与右侧 trailing 徽标/动作按钮），
+                            // 同时右侧 trailing 独立交互控件仍可单独悬停与点击，不误触折叠或拖拽。
+                            let eff_header_row = panel_ui.scoped_key(header_row_raw_key);
+                            let eff_header_main = panel_ui.scoped_key(header_main_raw_key);
+                            let row_hovered = panel_ui.ctx.is_hovered(eff_header_row);
+                            let row_pressed =
+                                snap.is_drag_source || panel_ui.ctx.is_pressed(eff_header_main);
+                            let row_bg_token = match variant {
+                                unbound_widgets::PanelStackVariant::Sidebar => {
+                                    if row_pressed {
+                                        unbound_theme::Token::PRESSED
+                                    } else if row_hovered {
+                                        unbound_theme::Token::HOVER
+                                    } else {
+                                        unbound_theme::Token::NONE
+                                    }
+                                }
+                                unbound_widgets::PanelStackVariant::Card => {
+                                    if row_pressed {
+                                        unbound_theme::Token::CARD_BG_PRESSED
+                                    } else if row_hovered {
+                                        unbound_theme::Token::CARD_BG_HOVER
+                                    } else {
+                                        unbound_theme::Token::NONE
+                                    }
+                                }
+                            };
                             let mut row_desc = RawNodeDesc::container()
                                 .row()
                                 .align(unbound_abi::Align::Center)
                                 .width(Dim::percent(100.0))
                                 .height(Dim::px(header_height))
-                                .flags(NodeFlags::INTERACTIVE);
+                                .radius(unbound_widgets::PANEL_STACK_CORNER_RADIUS)
+                                .flags(NodeFlags::INTERACTIVE)
+                                .receive_ancestor_hover();
                             row_desc.flex_shrink = 0.0;
+                            if row_bg_token != unbound_theme::Token::NONE {
+                                row_desc = row_desc.fill_token(u32::from(row_bg_token.raw()));
+                            }
+                            if snap.is_drag_source {
+                                row_desc = row_desc
+                                    .border(u32::from(unbound_theme::Token::ACCENT.raw()), 1.0);
+                            }
 
                             panel_ui.container(header_row_raw_key, row_desc, |row| {
                                 let mut main_desc = RawNodeDesc::container()
@@ -14246,6 +14281,7 @@ impl<'a> ViewBuilder<'a> {
                                     .with_variant(variant)
                                     .with_drag_handle_visibility(drag_handle_visibility)
                                     .with_card_chrome(false)
+                                    .with_surface_bg(false)
                                     .with_bottom_divider(false)
                                     .with_position_in_set(slot_idx + 1, total_panels);
                                 if allow_reorder && entry.item.draggable {

@@ -977,7 +977,7 @@ mod a11y_facade_tests {
             has_custom_order: false,
         };
         let ps_footer = super::build_panel_stack_context_menu_footer(&ps_ctx, &ps_labels);
-        assert_eq!(ps_footer.shortcuts.len(), 3);
+        assert_eq!(ps_footer.shortcuts.len(), 4);
         assert_ne!(
             super::menu_footer_keyboard_node(42),
             super::menu_footer_shortcut_popover_key(42)

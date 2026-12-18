@@ -141,6 +141,7 @@ fn context_menu_composition_switch_keep_open_and_seven_locales() {
         assert!(!labels.collapse_all.is_empty());
         assert!(!labels.single_expand_mode.is_empty());
         assert!(!labels.reset_order.is_empty());
+        assert!(!labels.shortcut_drag_reorder.is_empty());
     }
 
     // 2. 含宿主追加项时的固定分区与开关胶囊契约
@@ -201,9 +202,15 @@ fn header_widget_icon_motion_tiers_and_focus_context() {
         .with_drag_handle_visibility(DragHandleVisibility::OnHover)
         .with_position_in_set(1, 3);
 
-    // 正常启用态：chevron 走 M2 StateMorph + Quarter90，抓手走 M1
+    // 正常启用态：chevron 走 M2 StateMorph + Quarter90，且标题栏不再渲染 6 点拖拽抓手图标
     let out = emit_panel_stack_header(77, &header, rect, ControlState::default(), &[]);
-    assert_eq!(out.icons.len(), 2);
+    assert_eq!(out.icons.len(), 1);
+    assert!(
+        out.icons
+            .iter()
+            .all(|icon| icon.source != IconSource::fluent(FluentIcon::DragHandle)),
+        "PanelStack header must not render the 6-dot DragHandle grip icon"
+    );
 
     let chevron = &out.icons[0];
     assert_eq!(chevron.source, IconSource::fluent(FluentIcon::ChevronRight));
@@ -229,16 +236,13 @@ fn header_widget_icon_motion_tiers_and_focus_context() {
         RotationExemption::Quarter90
     );
 
-    let grip = &out.icons[1];
-    assert_eq!(grip.source, IconSource::fluent(FluentIcon::DragHandle));
-    assert_eq!(grip.options.opacity, 0.0); // OnHover 静息零视觉侵入
-    let grip_binding = grip.motion_slot.expect("grip must bind M1 motion");
-    assert_eq!(grip_binding.max_tier(), IconMotionTier::M1);
-
-    // 悬停态抓手渐显
+    // 悬停态与 DragHandleVisibility::Always 均不渲染抓手图标；with_surface_bg(false) 保持图元数恒定
     let hovered_out = emit_panel_stack_header(
         77,
-        &header,
+        &header
+            .clone()
+            .with_drag_handle_visibility(DragHandleVisibility::Always)
+            .with_surface_bg(false),
         rect,
         ControlState {
             phase: PointerPhase::Hovered,
@@ -246,7 +250,8 @@ fn header_widget_icon_motion_tiers_and_focus_context() {
         },
         &[],
     );
-    assert!(hovered_out.icons[1].options.opacity > 0.0);
+    assert_eq!(hovered_out.icons.len(), 1);
+    assert_eq!(hovered_out.primitives.len(), out.primitives.len());
 
     // 禁用态全部图标动效降级为 M0
     let disabled_out = emit_panel_stack_header(
@@ -259,12 +264,9 @@ fn header_widget_icon_motion_tiers_and_focus_context() {
         },
         &[],
     );
+    assert_eq!(disabled_out.icons.len(), 1);
     assert_eq!(
         disabled_out.icons[0].motion_slot.expect("slot").max_tier(),
-        IconMotionTier::M0
-    );
-    assert_eq!(
-        disabled_out.icons[1].motion_slot.expect("slot").max_tier(),
         IconMotionTier::M0
     );
 

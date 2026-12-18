@@ -44,7 +44,7 @@ use crate::reorder::{
     ReorderMoveDirection, compute_drop_placement_in_rect, reconcile_linear,
 };
 use crate::shell::{
-    WidgetIcon, icon_motion_disabled_m0, icon_motion_m1_dense, icon_motion_state_morph,
+    WidgetIcon, icon_motion_disabled_m0, icon_motion_state_morph,
     push_widget_icon_command_with_motion_and_opacity,
 };
 use crate::{ControlState, FocusVisualSpec, PointerPhase, WidgetOutput};
@@ -332,6 +332,8 @@ pub struct PanelStackLabels {
     pub shortcut_solo_invert: String,
     /// 右键菜单页脚快捷键项：展开 / 折叠（`Enter / Space`）。
     pub shortcut_toggle_expand: String,
+    /// 右键菜单页脚快捷键项：拖拽标题栏排序（`mouse-left:Drag`）。
+    pub shortcut_drag_reorder: String,
     /// 右键菜单页脚快捷键项：上移 / 下移排序（`Alt+Up / Alt+Down`）。
     pub shortcut_reorder: String,
     /// 右键菜单页脚键盘图标触发按钮与弹窗的无障碍名称。
@@ -353,6 +355,7 @@ impl Default for PanelStackLabels {
                 "Use keyboard or modifier clicks on panel headers for quick control.".to_owned(),
             shortcut_solo_invert: "Solo / Invert".to_owned(),
             shortcut_toggle_expand: "Expand / Collapse".to_owned(),
+            shortcut_drag_reorder: "Drag Header to Reorder".to_owned(),
             shortcut_reorder: "Move Panel Up / Down".to_owned(),
             shortcut_trigger_accessible_name: "Panel stack keyboard shortcuts".to_owned(),
         }
@@ -494,7 +497,8 @@ pub fn build_panel_stack_context_menu(
 /// 固定输出核心交互快捷键：
 /// 1. 独奏 / 反转：`Alt+Left Click`；
 /// 2. 展开 / 折叠：`Enter / Space`；
-/// 3. 上移 / 下移排序：`Alt+Up / Alt+Down`（仅当 `ctx.allow_reorder == true` 时显示）。
+/// 3. 拖拽标题栏排序：`mouse-left:Drag`（仅当 `ctx.allow_reorder == true` 时显示）；
+/// 4. 上移 / 下移排序：`Alt+Up / Alt+Down`（仅当 `ctx.allow_reorder == true` 时显示）。
 #[must_use]
 pub fn build_panel_stack_context_menu_footer(
     ctx: &PanelStackMenuContext,
@@ -505,6 +509,10 @@ pub fn build_panel_stack_context_menu_footer(
         ShortcutHintItem::new(labels.shortcut_toggle_expand.clone(), "Enter / Space"),
     ];
     if ctx.allow_reorder {
+        shortcuts.push(ShortcutHintItem::new(
+            labels.shortcut_drag_reorder.clone(),
+            "mouse-left:Drag",
+        ));
         shortcuts.push(ShortcutHintItem::new(
             labels.shortcut_reorder.clone(),
             "Alt+Up / Alt+Down",
@@ -1352,6 +1360,8 @@ pub struct PanelStackHeaderWidget {
     pub show_bottom_divider: bool,
     /// 是否由标题栏自身绘制 `Card` 变体底色与外描边（独立展示默认 `true`；托管容器内嵌时置 `false` 由外层卡片统一承载）。
     pub show_card_chrome: bool,
+    /// 是否由标题栏原语自身绘制悬停/按压/拖拽背景底板与描边（独立展示默认 `true`；托管容器由整行 `header_row` 统一承载时置 `false`）。
+    pub show_surface_bg: bool,
     /// 可选无障碍集合位置（1-based 序号与总数）。
     pub position_in_set: Option<(usize, usize)>,
     /// 基础绘制层序键。
@@ -1376,6 +1386,7 @@ impl PanelStackHeaderWidget {
             drag_handle_visibility: DragHandleVisibility::OnHover,
             show_bottom_divider: true,
             show_card_chrome: true,
+            show_surface_bg: true,
             position_in_set: None,
             z: 600,
         }
@@ -1460,6 +1471,13 @@ impl PanelStackHeaderWidget {
         self
     }
 
+    /// 设置是否由标题栏原语自身绘制悬停/按压/拖拽背景底板与描边（托管容器由整行 `header_row` 统一绘制时应置 `false`）。
+    #[must_use]
+    pub const fn with_surface_bg(mut self, show: bool) -> Self {
+        self.show_surface_bg = show;
+        self
+    }
+
     /// 设置无障碍集合位置（1-based 序号与总数）。
     #[must_use]
     pub const fn with_position_in_set(mut self, position: usize, total: usize) -> Self {
@@ -1480,32 +1498,6 @@ impl PanelStackHeaderWidget {
         self.allow_reorder && self.draggable
     }
 
-    fn drag_handle_opacity(&self, control: ControlState) -> f32 {
-        if !self.can_reorder() || control.disabled {
-            return 0.0;
-        }
-        match self.drag_handle_visibility {
-            DragHandleVisibility::Hidden => 0.0,
-            DragHandleVisibility::OnHover => {
-                if self.dragging || matches!(control.phase, PointerPhase::Pressed) {
-                    1.0
-                } else if matches!(control.phase, PointerPhase::Hovered) || control.focused {
-                    0.65
-                } else {
-                    0.0
-                }
-            }
-            DragHandleVisibility::Always => {
-                if self.dragging || matches!(control.phase, PointerPhase::Pressed) {
-                    1.0
-                } else if matches!(control.phase, PointerPhase::Hovered) || control.focused {
-                    0.85
-                } else {
-                    0.45
-                }
-            }
-        }
-    }
 }
 
 /// 使用预先排版的标题字形发射固定形状的面板标题栏原语（2 个基础图元 + 标题字形 + 统一图标指令）。
@@ -1519,61 +1511,69 @@ pub fn emit_panel_stack_header(
 ) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(2 + title_glyphs.len());
     let mut payloads = Vec::with_capacity(title_glyphs.len());
-    let mut icons: Vec<IconDrawCommand> = Vec::with_capacity(3);
+    let mut icons: Vec<IconDrawCommand> = Vec::with_capacity(2);
 
     let disabled = control.disabled;
     let hovered = !disabled && matches!(control.phase, PointerPhase::Hovered);
     let pressed = !disabled && (matches!(control.phase, PointerPhase::Pressed) || desc.dragging);
 
-    // 1. 背景表面（圆角严格 4px，全走 Token）。
-    let bg_token = match desc.variant {
-        PanelStackVariant::Sidebar => {
-            if disabled {
-                Token::NONE
-            } else if pressed {
-                Token::PRESSED
-            } else if hovered || control.selected {
-                Token::HOVER
-            } else {
-                Token::NONE
+    // 1. 背景表面（圆角严格 4px，全走 Token；由外层整行 header_row 承载底板时置透明以保持 24 态图元数恒定）。
+    let bg_token = if !desc.show_surface_bg {
+        Token::NONE
+    } else {
+        match desc.variant {
+            PanelStackVariant::Sidebar => {
+                if disabled {
+                    Token::NONE
+                } else if pressed {
+                    Token::PRESSED
+                } else if hovered || control.selected {
+                    Token::HOVER
+                } else {
+                    Token::NONE
+                }
             }
-        }
-        PanelStackVariant::Card => {
-            if disabled {
-                if desc.show_card_chrome {
+            PanelStackVariant::Card => {
+                if disabled {
+                    if desc.show_card_chrome {
+                        Token::CARD_BG
+                    } else {
+                        Token::NONE
+                    }
+                } else if pressed {
+                    Token::CARD_BG_PRESSED
+                } else if hovered || control.selected {
+                    Token::CARD_BG_HOVER
+                } else if desc.show_card_chrome {
                     Token::CARD_BG
                 } else {
                     Token::NONE
                 }
-            } else if pressed {
-                Token::CARD_BG_PRESSED
-            } else if hovered || control.selected {
-                Token::CARD_BG_HOVER
-            } else if desc.show_card_chrome {
-                Token::CARD_BG
-            } else {
-                Token::NONE
             }
         }
     };
     // 1. 单图元背景 + 描边（Sidebar 或托管内嵌 Card 静息时透明以保持 24 态图元数恒定且消除同位双图元暗缝）。
-    let border_token = match desc.variant {
-        PanelStackVariant::Sidebar => {
-            if desc.dragging && !disabled {
-                Token::ACCENT
-            } else {
-                Token::NONE
+    let border_token = if !desc.show_surface_bg {
+        Token::NONE
+    } else {
+        match desc.variant {
+            PanelStackVariant::Sidebar => {
+                if desc.dragging && !disabled {
+                    Token::ACCENT
+                } else {
+                    Token::NONE
+                }
             }
-        }
-        PanelStackVariant::Card => {
-            if desc.dragging && !disabled {
-                Token::ACCENT
-            } else if !desc.show_card_chrome {
-                Token::NONE
-            } else if hovered || pressed {
-                Token::CARD_BORDER_HOVER
-            } else {
-                Token::CARD_BORDER
+            PanelStackVariant::Card => {
+                if desc.dragging && !disabled {
+                    Token::ACCENT
+                } else if !desc.show_card_chrome {
+                    Token::NONE
+                } else if hovered || pressed {
+                    Token::CARD_BORDER_HOVER
+                } else {
+                    Token::CARD_BORDER
+                }
             }
         }
     };
@@ -1653,32 +1653,7 @@ pub fn emit_panel_stack_header(
         .with_motion_slot(chevron_binding),
     );
 
-    // 拖拽抓手（位于标题栏最左侧微缩槽或右侧尾部槽：此处置于标题栏右内侧，避免挤压左侧层级对齐）。
-    let grip_rect = Rect::new(
-        (rect.max().x - pad_x - PANEL_STACK_DRAG_HANDLE_SIZE).max(rect.origin.x),
-        rect.origin.y + (header_h - PANEL_STACK_DRAG_HANDLE_SIZE) * 0.5,
-        PANEL_STACK_DRAG_HANDLE_SIZE,
-        PANEL_STACK_DRAG_HANDLE_SIZE,
-    );
-    let grip_ink = if desc.dragging || pressed {
-        Token::ACCENT
-    } else if hovered || control.focused {
-        Token::TEXT_PRIMARY
-    } else {
-        Token::TEXT_SECONDARY
-    };
-    let grip_opacity = desc.drag_handle_opacity(control);
-    push_widget_icon_command_with_motion_and_opacity(
-        &WidgetIcon::fluent(FluentIcon::DragHandle),
-        grip_rect,
-        PANEL_STACK_DRAG_HANDLE_SIZE,
-        grip_ink,
-        grip_opacity,
-        disabled,
-        desc.z + 2,
-        Some(icon_motion_m1_dense(1, Some(node), disabled, false)),
-        &mut icons,
-    );
+    // 标题栏不再渲染 6 点拖拽抓手图标（整行拖拽排序交互保留，操作提示改由右键菜单快捷键页脚承载）。
 
     // 可选前置业务图标（单色 T0，严格 M0）。
     if !matches!(desc.icon, WidgetIcon::None) {
@@ -1784,14 +1759,7 @@ impl UiWidget for PanelStackHeaderWidget {
         } else {
             PANEL_STACK_ICON_SIZE + 6.0
         };
-        let grip_w = if self.can_reorder()
-            && self.drag_handle_visibility != DragHandleVisibility::Hidden
-        {
-            PANEL_STACK_DRAG_HANDLE_SIZE + 6.0
-        } else {
-            0.0
-        };
-        let total_w = pad_x * 2.0 + PANEL_STACK_CHEVRON_SIZE + 6.0 + icon_w + text_w + grip_w;
+        let total_w = pad_x * 2.0 + PANEL_STACK_CHEVRON_SIZE + 6.0 + icon_w + text_w;
         Vec2::new(total_w.max(96.0), self.density.header_height())
     }
 
@@ -1954,15 +1922,8 @@ impl UiWidget for PanelStackHeaderWidget {
         } else {
             PANEL_STACK_ICON_SIZE + 6.0
         };
-        let grip_w = if self.can_reorder()
-            && self.drag_handle_visibility != DragHandleVisibility::Hidden
-        {
-            PANEL_STACK_DRAG_HANDLE_SIZE + 6.0
-        } else {
-            0.0
-        };
         let text_left = rect.origin.x + pad_x + PANEL_STACK_CHEVRON_SIZE + 6.0 + icon_offset;
-        let text_right = (rect.max().x - pad_x - grip_w).max(text_left);
+        let text_right = (rect.max().x - pad_x).max(text_left);
         let text_rect = Rect::new(
             text_left,
             rect.origin.y,
@@ -2365,7 +2326,7 @@ mod tests {
             footer_full.shortcut_trigger_accessible_name.as_deref(),
             Some(labels.shortcut_trigger_accessible_name.as_str())
         );
-        assert_eq!(footer_full.shortcuts.len(), 3);
+        assert_eq!(footer_full.shortcuts.len(), 4);
 
         // 1. "Alt+Left Click" 必须解析出鼠标左键矢量微图元（禁止回退纯文本键帽）。
         let solo_spec = footer_full.shortcuts[0]
@@ -2398,8 +2359,23 @@ mod tests {
             vec![KeyCapTokenIr::Keyboard("Space".to_owned())]
         );
 
-        // 3. "Alt+Up / Alt+Down" 必须解析为两条含方向键的组合分支。
-        let reorder_spec = footer_full.shortcuts[2]
+        // 3. "mouse-left:Drag" 必须解析为带 Drag 动作标签的鼠标左键矢量微图元。
+        assert_eq!(footer_full.shortcuts[2].label, labels.shortcut_drag_reorder);
+        let drag_spec = footer_full.shortcuts[2]
+            .display_spec()
+            .expect("mouse-left:Drag spec");
+        assert_eq!(drag_spec.branches.len(), 1);
+        assert_eq!(drag_spec.branches[0].steps.len(), 1);
+        assert_eq!(
+            drag_spec.branches[0].steps[0].tokens,
+            vec![KeyCapTokenIr::Mouse {
+                button: MouseButton::Left,
+                action_label: Some("Drag".to_owned()),
+            }]
+        );
+
+        // 4. "Alt+Up / Alt+Down" 必须解析为两条含方向键的组合分支。
+        let reorder_spec = footer_full.shortcuts[3]
             .display_spec()
             .expect("Alt+Up / Alt+Down spec");
         assert_eq!(reorder_spec.branches.len(), 2);

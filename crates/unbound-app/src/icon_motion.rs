@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_anim::{
-    IconHoverBudgetManager, IconMotionEvent, IconMotionOverride, IconMotionSample,
-    IconMotionSlotKey, IconMotionSpec, IconMotionTier, MotionCategory, MotionPolicy,
-    OneShotTrigger, RotationExemption, asymmetric_one_shot_envelope,
+    IconHoverBudgetManager, IconMotionEvent, IconMotionOverride, IconMotionProfile,
+    IconMotionSample, IconMotionSlotKey, IconMotionSpec, IconMotionTier, MotionCategory,
+    MotionPolicy, OneShotTrigger, RotationExemption, asymmetric_one_shot_envelope,
 };
 use unbound_gpu::data::{GpuTransform, TRANSFORM_ANIMATED_BIT, TRANSFORM_INDEX_MASK};
 use unbound_icons::{
@@ -395,7 +395,15 @@ impl IconMotionController {
                     }
                     Some(spec)
                 }
-                IconMotionOverride::Profile(profile) => Some(profile.default_spec()),
+                IconMotionOverride::Profile(profile) => {
+                    // 槽位本身为 `StateMorph`（如 90° 展开指示器）时保留其状态机生命周期，
+                    // 仅将 `profile` 用作角度目标与豁免参数；其余场景沿用 `profile.default_spec()`。
+                    if matches!(binding.spec, IconMotionSpec::StateMorph { .. }) {
+                        Some(binding.spec)
+                    } else {
+                        Some(profile.default_spec())
+                    }
+                }
                 IconMotionOverride::Preset(preset) => Some(preset.default_spec()),
             };
             let eff_spec = raw_spec.and_then(|spec| binding.slot.clamp_spec(spec));
@@ -795,9 +803,13 @@ impl IconMotionController {
                 }
             });
             let exemption = RotationExemption::for_spec_and_profile(eff_spec, resolved_profile);
-            let sample = match resolved_profile {
-                Some(profile) => profile.evaluate(outcome.progress, max_tier),
-                None => evaluate_tier_a_sample(eff_spec, max_tier, outcome.progress),
+            let sample = if matches!(eff_spec, IconMotionSpec::StateMorph { .. }) {
+                evaluate_state_morph_sample(resolved_profile, max_tier, outcome.progress)
+            } else {
+                match resolved_profile {
+                    Some(profile) => profile.evaluate(outcome.progress, max_tier),
+                    None => evaluate_tier_a_sample(eff_spec, max_tier, outcome.progress),
+                }
             };
             let clamped = max_tier.clamp_sample(sample, exemption);
             if is_sample_identity(clamped) {
@@ -1080,6 +1092,34 @@ fn sanitize_unit_opacity(opacity: f32) -> f32 {
 }
 
 /// 为 Tier A 整体仿射微动效按三族规范与档位求值未钳制几何采样（随后统一过 `max_tier.clamp_sample`）。
+fn evaluate_state_morph_sample(
+    profile: Option<IconMotionProfile>,
+    max_tier: IconMotionTier,
+    progress: f32,
+) -> IconMotionSample {
+    if !progress.is_finite() {
+        return IconMotionSample::IDENTITY;
+    }
+    // `StateMorph` 按档位 `max_overshoot` 放行合法几何过冲（M0/M1/M2 为 0.0，M3/M4 放行 <= 8%）。
+    let allowed_over = max_tier.limits().max_overshoot;
+    let p = progress.clamp(-allowed_over, 1.0 + allowed_over);
+    if p.abs() <= 1e-4 {
+        return IconMotionSample::IDENTITY;
+    }
+    let over = (p - p.clamp(0.0, 1.0)).abs();
+    let target_deg = match profile {
+        Some(IconMotionProfile::QuarterTurn { direction }) => direction.sign() * 90.0,
+        Some(IconMotionProfile::HalfTurn { direction }) => direction.sign() * 180.0,
+        _ => 180.0,
+    };
+    IconMotionSample {
+        translate_dp: Vec2::ZERO,
+        scale_xy: Vec2::ONE,
+        rotation_deg: target_deg * p,
+        overshoot: over,
+    }
+}
+
 fn evaluate_tier_a_sample(
     spec: IconMotionSpec,
     max_tier: IconMotionTier,
