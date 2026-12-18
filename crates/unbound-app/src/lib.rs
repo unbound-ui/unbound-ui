@@ -389,8 +389,8 @@ pub use multi_window::{
 };
 pub use overlay_manager::OverlayManager;
 pub use panel_stack::{
-    PANEL_STACK_EDGE_AUTOSCROLL_MARGIN_DP, PanelBodySlotHeight, PanelLayoutInput,
-    PanelStackBuilder, PanelStackConfig, PanelStackContextMenuCallback,
+    PANEL_STACK_EDGE_AUTOSCROLL_MARGIN_DP, PANEL_STACK_SIDEBAR_GAP, PanelBodySlotHeight,
+    PanelLayoutInput, PanelStackBuilder, PanelStackConfig, PanelStackContextMenuCallback,
     PanelStackHostMenuActionCallback, PanelStackLayoutPlan, PanelStackRuntimeState,
     compute_panel_stack_ghost_bar_rect, compute_panel_stack_insertion_line_rect,
     compute_panel_stack_layout, panel_stack_body_inner_key, panel_stack_body_slot_key,

@@ -3205,13 +3205,13 @@ mod tests {
     }
 
     #[test]
-    fn duotone_catalog_covers_all_46_and_live_command_bar_controls() {
-        assert_eq!(DuotonePreset::ALL.len(), 46);
+    fn duotone_catalog_covers_all_47_and_live_command_bar_controls() {
+        assert_eq!(DuotonePreset::ALL.len(), 47);
         let (scene_normal, _images, glyphs_normal) =
             render_icons_section(9, &[0.0, 0.0, 0.0, 0.0], false);
         assert!(
-            glyphs_normal >= 46 * 2,
-            "all 46 dual-layer DuotonePreset items plus live AppBarButtons should emit R8 glyphs"
+            glyphs_normal >= 47 * 2,
+            "all 47 dual-layer DuotonePreset items plus live AppBarButtons should emit R8 glyphs"
         );
         assert!(
             !scene_normal.primitives.is_empty(),
@@ -3221,7 +3221,7 @@ mod tests {
         // 禁用态 + 高对比度组合可确定性渲染且不崩溃。
         let (_scene_hc_disabled, _images_hc, glyphs_hc_disabled) =
             render_icons_section(9, &[0.0, 0.0, 1.0, 1.0], false);
-        assert!(glyphs_hc_disabled >= 46);
+        assert!(glyphs_hc_disabled >= 47);
     }
 
     #[test]
