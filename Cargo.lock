@@ -3392,6 +3392,7 @@ dependencies = [
  "serde_json",
  "toml",
  "unbound-app",
+ "unbound-dag-layout",
  "unbound-devtools",
  "unbound-gpu",
  "unbound-headless",
@@ -3414,7 +3415,7 @@ dependencies = [
 [[package]]
 name = "unbound-updater"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-updater.git?rev=9ff03f3764eb23ba78d2df0599b43a9261ebcfe8#9ff03f3764eb23ba78d2df0599b43a9261ebcfe8"
+source = "git+https://github.com/unbound-ui/unbound-updater.git?rev=179375f641e5f53b3e5eef6e966e1ae584e49653#179375f641e5f53b3e5eef6e966e1ae584e49653"
 dependencies = [
  "ed25519-dalek",
  "flate2",
@@ -3430,7 +3431,7 @@ dependencies = [
 [[package]]
 name = "unbound-updater-core"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-updater.git?rev=9ff03f3764eb23ba78d2df0599b43a9261ebcfe8#9ff03f3764eb23ba78d2df0599b43a9261ebcfe8"
+source = "git+https://github.com/unbound-ui/unbound-updater.git?rev=179375f641e5f53b3e5eef6e966e1ae584e49653#179375f641e5f53b3e5eef6e966e1ae584e49653"
 
 [[package]]
 name = "unbound-updater-ui"
