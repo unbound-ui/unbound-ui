@@ -17,13 +17,11 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc::Sender};
 
-use accesskit::{ActionHandler, ActionRequest, ActivationHandler, NodeId, TreeId, TreeUpdate};
+use accesskit::{ActionHandler, ActionRequest, ActivationHandler, TreeUpdate};
 use accesskit_windows::{HWND, SubclassingAdapter};
 use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 
-use crate::a11y_win32::{
-    WIN32_INITIAL_ROOT_NODE_ID, ensure_initial_tree_info, initial_placeholder_tree,
-};
+use crate::a11y_win32::{ensure_initial_tree_info, initial_placeholder_tree};
 
 /// UIA 的激活处理器。
 ///
@@ -71,8 +69,6 @@ pub struct UiaProvider {
     activated: Arc<AtomicBool>,
     /// 底层 `accesskit_consumer::Tree` 是否已完成根初始化。
     tree_initialized: Arc<AtomicBool>,
-    /// 最近一次下发给 UIA 的焦点节点 ID（用于在空增量回退时避免焦点漂移）。
-    last_focus: NodeId,
 }
 
 impl UiaProvider {
@@ -105,7 +101,6 @@ impl UiaProvider {
             adapter,
             activated,
             tree_initialized,
-            last_focus: NodeId(WIN32_INITIAL_ROOT_NODE_ID),
         })
     }
 
@@ -119,48 +114,24 @@ impl UiaProvider {
         self.activated.load(Ordering::Acquire)
     }
 
-    /// 仅在 UIA 适配器确认处于活跃态时调用闭包生成并应用语义树更新。
+    /// 仅在 UIA 适配器确认处于活跃态且上游产出真实更新时，向 `SubclassingAdapter` 提交语义树更新。
     ///
-    /// 将闭包惰性传入 `SubclassingAdapter::update_if_active` 内部，确保只有在适配器
-    /// 真正消费时才推进上游 `Semantics` 增量游标，并在未初始化态下自动兜底 `TreeInfo`。
-    /// 返回 `true` 表示闭包产出了有效更新并已提交给 UIA。
+    /// 辅助技术激活前不求值闭包，避免提前摘走首帧 `tree: Some(...)`；空闲帧闭包返回 `None`
+    /// 时直接短路返回 `false`，绝不伪造空增量或丢弃 `QueuedEvents`。
     pub fn update_if_active(&mut self, update: impl FnOnce() -> Option<TreeUpdate>) -> bool {
         if !self.is_activated() {
             return false;
         }
-        let mut update = Some(update);
-        let mut produced = false;
-        let tree_initialized = Arc::clone(&self.tree_initialized);
-        let mut next_focus = self.last_focus;
-        let events = self.adapter.update_if_active(|| {
-            let was_initialized = tree_initialized.load(Ordering::Acquire);
-            if let Some(factory) = update.take() {
-                if let Some(raw) = factory() {
-                    produced = true;
-                    next_focus = raw.focus;
-                    let normalized = ensure_initial_tree_info(raw, was_initialized);
-                    tree_initialized.store(true, Ordering::Release);
-                    return normalized;
-                }
-            }
-            // 上游本帧无语义变更：返回保持当前焦点的空增量，避免焦点漂移与多余通知。
-            let noop = TreeUpdate {
-                nodes: Vec::new(),
-                tree: None,
-                tree_id: TreeId::ROOT,
-                focus: next_focus,
-            };
-            let normalized = ensure_initial_tree_info(noop, was_initialized);
-            tree_initialized.store(true, Ordering::Release);
-            normalized
-        });
-        if produced {
-            self.last_focus = next_focus;
-            if let Some(events) = events {
-                events.raise();
-            }
+        let Some(mut sanitized) = update() else {
+            return false;
+        };
+        ensure_initial_tree_info(&mut sanitized, &self.tree_initialized);
+        if let Some(events) = self.adapter.update_if_active(move || sanitized) {
+            events.raise();
+            true
+        } else {
+            false
         }
-        produced
     }
 
     /// 发布语义树更新。

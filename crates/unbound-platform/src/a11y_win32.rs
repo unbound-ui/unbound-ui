@@ -4,6 +4,7 @@
 //! 适配器在窗口显示前创建，每个脏帧发布一条增量 `TreeUpdate`，并将入站
 //! `ActionRequest` 排入通道由事件循环排空。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use accesskit::{ActionRequest, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
@@ -33,26 +34,24 @@ pub(crate) fn initial_placeholder_tree() -> TreeUpdate {
 
 /// 防回归护栏：若目标 UIA 树尚未完成根初始化但上游发来 `tree: None` 增量更新，
 /// 自动补齐与 `ROOT(1)` 对齐的 `TreeInfo`（并确保根节点存在于 `nodes`），
-/// 杜绝 `accesskit_consumer::Tree::new` 触发进程级 panic。
+/// 杜绝 `accesskit_consumer::Tree::new` 触发进程级 panic；调用后标记树已完成初始化。
 #[cfg_attr(not(any(windows, test)), expect(dead_code))]
-#[must_use]
-pub(crate) fn ensure_initial_tree_info(
-    mut update: TreeUpdate,
-    tree_initialized: bool,
-) -> TreeUpdate {
-    if tree_initialized || update.tree.is_some() {
-        return update;
+pub(crate) fn ensure_initial_tree_info(update: &mut TreeUpdate, tree_initialized: &AtomicBool) {
+    if tree_initialized.load(Ordering::Acquire) {
+        return;
     }
-    let root_id = NodeId(WIN32_INITIAL_ROOT_NODE_ID);
-    tracing::warn!(
-        root_id = WIN32_INITIAL_ROOT_NODE_ID,
-        "UiaProvider received TreeUpdate with tree=None before root tree initialization; synthesizing fallback TreeInfo"
-    );
-    if !update.nodes.iter().any(|(id, _)| *id == root_id) {
-        update.nodes.push((root_id, Node::new(Role::Window)));
+    if update.tree.is_none() {
+        let root_id = NodeId(WIN32_INITIAL_ROOT_NODE_ID);
+        tracing::warn!(
+            root_id = WIN32_INITIAL_ROOT_NODE_ID,
+            "UiaProvider received TreeUpdate with tree=None before root tree initialization; synthesizing fallback TreeInfo"
+        );
+        if !update.nodes.iter().any(|(id, _)| *id == root_id) {
+            update.nodes.push((root_id, Node::new(Role::Window)));
+        }
+        update.tree = Some(TreeInfo::new(root_id));
     }
-    update.tree = Some(TreeInfo::new(root_id));
-    update
+    tree_initialized.store(true, Ordering::Release);
 }
 
 /// Win32 侧无障碍更新传输缓冲。
@@ -282,23 +281,23 @@ mod tests {
             focus: NodeId(42),
         };
 
-        // 尚未建树但收到 tree: None 时必须补齐 TreeInfo 与根节点，杜绝 Tree::new panic。
-        let guarded = ensure_initial_tree_info(incremental.clone(), false);
+        // 尚未建树但收到 tree: None 时必须补齐 TreeInfo 与根节点，并将初始化标记置为 true。
+        let initialized = AtomicBool::new(false);
+        let mut guarded = incremental.clone();
+        ensure_initial_tree_info(&mut guarded, &initialized);
+        assert!(initialized.load(Ordering::Acquire));
         assert_eq!(
             guarded.tree.as_ref().map(|t| t.root),
             Some(NodeId(WIN32_INITIAL_ROOT_NODE_ID))
         );
-        assert!(
-            guarded
-                .nodes
-                .iter()
-                .any(|(id, node)| *id == NodeId(WIN32_INITIAL_ROOT_NODE_ID)
-                    && node.role() == Role::Window)
-        );
+        assert!(guarded.nodes.iter().any(|(id, node)| {
+            *id == NodeId(WIN32_INITIAL_ROOT_NODE_ID) && node.role() == Role::Window
+        }));
         assert!(guarded.nodes.iter().any(|(id, _)| *id == NodeId(42)));
 
         // 已经建树后的正常增量更新必须原样保留 tree: None。
-        let passthrough = ensure_initial_tree_info(incremental, true);
+        let mut passthrough = incremental;
+        ensure_initial_tree_info(&mut passthrough, &initialized);
         assert!(passthrough.tree.is_none());
         assert_eq!(passthrough.nodes.len(), 1);
     }

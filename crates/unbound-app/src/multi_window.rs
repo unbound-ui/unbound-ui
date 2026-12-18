@@ -5980,7 +5980,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
         self.devtools_window_to_target.clear();
         self.pending_devtools_creations.clear();
-        for (_, mut surf) in self.devtools_windows.drain() {
+        for (host_id, mut surf) in self.devtools_windows.drain() {
             surf.wait_all_in_flight_and_unbind_preview();
             let dt_wid = surf.window_id();
             #[cfg(feature = "control-plane")]
@@ -5989,6 +5989,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
             surf.destroy();
             self.pending_window_close_requests.push(dt_wid);
+            if let Some(host_ctx) = self.registry.get_mut(host_id) {
+                host_ctx.runtime.reset_undocked_devtools_accessibility();
+            }
         }
 
         if let Some(tray_surface) = self.tray_menu_surface.take() {
@@ -6061,7 +6064,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
         self.devtools_window_to_target.clear();
         self.pending_devtools_creations.clear();
-        for (_, surf) in self.devtools_windows.drain() {
+        for (host_id, surf) in self.devtools_windows.drain() {
             let dt_wid = surf.window_id();
             #[cfg(feature = "control-plane")]
             if let Some(ref gw) = self.control_gateway {
@@ -6070,6 +6073,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
             // 失活表面严禁调用 `vkDestroySurfaceKHR`，仅脱离托管并请求关窗。
             std::mem::forget(surf);
             self.pending_window_close_requests.push(dt_wid);
+            if let Some(host_ctx) = self.registry.get_mut(host_id) {
+                host_ctx.runtime.reset_undocked_devtools_accessibility();
+            }
         }
 
         if let Some(tray_surface) = self.tray_menu_surface.take() {
