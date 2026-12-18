@@ -31,6 +31,7 @@ pub mod icon_renderer;
 pub mod inline_badge_strip;
 pub mod input_dropdown;
 pub mod inventory;
+pub mod layer_contract;
 pub mod layout_transition;
 pub mod marquee;
 pub mod notice;

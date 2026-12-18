@@ -46,6 +46,7 @@ fn main() {
         "inline_badge_strip",
         "input_dropdown",
         "inventory",
+        "layer_contract",
         "layout_transition",
         "marquee",
         "notice",

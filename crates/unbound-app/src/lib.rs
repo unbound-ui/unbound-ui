@@ -10492,6 +10492,64 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
+    /// 窄容器安全填充滑动条原语（`width: 100%`, `min_width: 0`, `flex_shrink: 1.0`, `NodeFlags::CLIP`）。
+    ///
+    /// 彻底避免在窄容器或弹性行中撞穿 [`unbound_widgets::slider::SLIDER_DEFAULT_LENGTH`]（`160px`）
+    /// 导致覆盖相邻按钮；同时保持既有 [`Self::slider`] 与默认长度不变。
+    #[track_caller]
+    pub fn slider_fill(&mut self, key: u64, desc: SliderDesc) -> NodeId {
+        let mut layout = RawNodeDesc::container()
+            .width(Dim::percent(100.0))
+            .flags(NodeFlags::CLIP);
+        layout.min_width = Dim::px(0.0);
+        layout.flex_shrink = 1.0;
+        self.add_with_layout(key, layout, desc)
+    }
+
+    /// 带首选像素宽度且允许窄视口安全收缩与裁剪的滑动条原语。
+    ///
+    /// 内部强制 `min_width: 0`、`flex_shrink: 1.0` 与 `NodeFlags::CLIP`，
+    /// 即使 `width_px < 160.0` 也不会被默认固有长度撑穿。
+    #[track_caller]
+    pub fn slider_sized(&mut self, key: u64, desc: SliderDesc, width_px: f32) -> NodeId {
+        let clamped_w = if width_px.is_finite() {
+            width_px.max(0.0)
+        } else {
+            0.0
+        };
+        let mut layout = RawNodeDesc::container()
+            .width(Dim::px(clamped_w))
+            .flags(NodeFlags::CLIP);
+        layout.min_width = Dim::px(0.0);
+        layout.flex_shrink = 1.0;
+        self.add_with_layout(key, layout, desc)
+    }
+
+    /// 统一声明式覆盖层入口（`#2238` / `#2247`）。
+    ///
+    /// 根据 [`unbound_abi::LayerSpec`] 计算单一真值 [`unbound_abi::PackedZ`]；
+    /// 调试模式下深度越界直接触发断言，发布模式下安全钳制至本档上界。
+    #[track_caller]
+    pub fn overlay(
+        &mut self,
+        key: u64,
+        spec: unbound_abi::LayerSpec,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let packed = unbound_abi::pack_layer_z(
+            spec.tier,
+            0,
+            spec.local_slot,
+            u16::from(spec.local_offset),
+        )
+        .unwrap_or_else(|err| {
+            debug_assert!(false, "{err}");
+            unbound_abi::PackedZ(spec.tier.max())
+        });
+        let desc = RawNodeDesc::container().z_index(i32::from(packed.raw()));
+        self.container(key, desc, build)
+    }
+
     /// 声明式文本输入框快捷方式。
     #[track_caller]
     pub fn text_input(&mut self, key: u64, desc: unbound_widgets::TextInputDesc) -> NodeId {
