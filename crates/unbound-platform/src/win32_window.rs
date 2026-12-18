@@ -14,6 +14,11 @@ use raw_window_handle::{
     RawWindowHandle, Win32WindowHandle, WindowHandle, WindowsDisplayHandle,
 };
 
+use crate::content_shield::{
+    DwmCloakState, IconicPlaceholderSpec, WindowContentShieldControl, WindowContentShieldPolicy,
+    invalidate_window_iconic_bitmaps, query_window_dwm_cloak_state, set_window_dwm_cloaked,
+    set_window_iconic_representation,
+};
 #[cfg(not(windows))]
 use crate::floating::Win32FullscreenSnapshot;
 use crate::floating::{
@@ -616,6 +621,8 @@ pub struct Window {
     fullscreen: Arc<AtomicBool>,
     /// 与 `wnd_proc` 共享的尺寸约束与跨 DPI 防覆写守卫。
     geometry_control: Arc<Mutex<Win32WindowGeometryControl>>,
+    /// 与 `wnd_proc` 共享的内容护盾策略、Cloak 状态与 Iconic 位图缓存。
+    content_shield: Arc<Mutex<WindowContentShieldControl>>,
     /// 系统级真全屏状态机（保存全屏前的常规样式、外框与最大化状态）。
     fullscreen_state: Cell<FullscreenStateMachine>,
     /// 保捕获视觉隐身与显式鼠标穿透协同状态机。
@@ -652,6 +659,7 @@ impl Window {
             click_through,
             fullscreen,
             geometry_control,
+            content_shield: Arc::new(Mutex::new(WindowContentShieldControl::default())),
             fullscreen_state: Cell::new(FullscreenStateMachine::default()),
             visual_stealth: Cell::new(Win32VisualStealthStateMachine::new(initial_click_through)),
             ime_allowed: Cell::new(None),
@@ -666,6 +674,17 @@ impl Window {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn with_popup_id(mut self, popup_id: u64) -> Self {
         self.popup_id = Some(popup_id);
+        self
+    }
+
+    /// 绑定与 `wnd_proc` 共享的内容护盾运行态容器。
+    #[must_use]
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn with_content_shield(
+        mut self,
+        content_shield: Arc<Mutex<WindowContentShieldControl>>,
+    ) -> Self {
+        self.content_shield = content_shield;
         self
     }
 
@@ -1255,6 +1274,117 @@ impl Window {
         {
             false
         }
+    }
+
+    /// 切换窗口的 `DWMWA_CLOAK` 视觉隐身状态（非 Windows 或无效句柄安全降级返回 `false`）。
+    pub fn set_dwm_cloaked(&self, cloaked: bool) -> bool {
+        let applied = set_window_dwm_cloaked(self.hwnd, cloaked);
+        if let Ok(mut ctrl) = self.content_shield.lock() {
+            ctrl.cloaked = cloaked;
+        }
+        applied
+    }
+
+    /// 查询窗口当前是否由框架施加了 `DWMWA_CLOAK` 隐身标记。
+    #[must_use]
+    pub fn is_dwm_cloaked(&self) -> bool {
+        self.content_shield
+            .lock()
+            .map(|ctrl| ctrl.cloaked)
+            .unwrap_or(false)
+    }
+
+    /// 向系统查询窗口当前的 `DWMWA_CLOAKED` 归因状态（区分 `APP`、`SHELL` 与 `INHERITED`）。
+    #[must_use]
+    pub fn query_dwm_cloak_state(&self) -> DwmCloakState {
+        query_window_dwm_cloak_state(self.hwnd)
+    }
+
+    /// 设置窗口的自动内容护盾触发策略。
+    pub fn set_content_shield_policy(&self, policy: WindowContentShieldPolicy) {
+        if let Ok(mut ctrl) = self.content_shield.lock() {
+            ctrl.policy = policy;
+        }
+    }
+
+    /// 读取当前生效的自动内容护盾触发策略。
+    #[must_use]
+    pub fn content_shield_policy(&self) -> WindowContentShieldPolicy {
+        self.content_shield
+            .lock()
+            .map(|ctrl| ctrl.policy)
+            .unwrap_or_default()
+    }
+
+    /// 查询窗口是否已被标记为「解除 Cloak 前必须先完成干净帧呈像」。
+    #[must_use]
+    pub fn needs_clean_present_before_uncloak(&self) -> bool {
+        self.content_shield
+            .lock()
+            .map(|ctrl| ctrl.needs_clean_present_before_uncloak)
+            .unwrap_or(false)
+    }
+
+    /// 显式置位或清除「解除 Cloak 前必须先完成干净帧呈像」标记。
+    pub fn set_needs_clean_present_before_uncloak(&self, needs: bool) {
+        if let Ok(mut ctrl) = self.content_shield.lock() {
+            ctrl.needs_clean_present_before_uncloak = needs;
+        }
+    }
+
+    /// 启用或停用窗口的 DWM Iconic 自定义占位缩略图接管（并可选更新占位外观规格）。
+    pub fn set_iconic_representation(
+        &self,
+        enabled: bool,
+        spec: Option<IconicPlaceholderSpec>,
+    ) -> bool {
+        if let Ok(mut ctrl) = self.content_shield.lock() {
+            if let Some(next_spec) = spec {
+                ctrl.iconic_spec = next_spec;
+            }
+            ctrl.iconic_representation_enabled = enabled;
+            if !enabled {
+                ctrl.iconic_cache.clear();
+            }
+        }
+        set_window_iconic_representation(self.hwnd, enabled)
+    }
+
+    /// 查询窗口当前是否启用了 DWM Iconic 自定义占位缩略图。
+    #[must_use]
+    pub fn is_iconic_representation_enabled(&self) -> bool {
+        self.content_shield
+            .lock()
+            .map(|ctrl| ctrl.iconic_representation_enabled)
+            .unwrap_or(false)
+    }
+
+    /// 更新 Iconic 占位缩略图外观规格；若当前已启用 Iconic 占位且规格变化，同步通知 DWM 失效旧缓存。
+    pub fn set_iconic_placeholder_spec(&self, spec: IconicPlaceholderSpec) {
+        let should_invalidate = if let Ok(mut ctrl) = self.content_shield.lock() {
+            let changed = ctrl.iconic_spec != spec;
+            ctrl.iconic_spec = spec;
+            changed && ctrl.iconic_representation_enabled
+        } else {
+            false
+        };
+        if should_invalidate {
+            let _ = invalidate_window_iconic_bitmaps(self.hwnd);
+        }
+    }
+
+    /// 读取当前配置的 Iconic 占位缩略图外观规格。
+    #[must_use]
+    pub fn iconic_placeholder_spec(&self) -> IconicPlaceholderSpec {
+        self.content_shield
+            .lock()
+            .map(|ctrl| ctrl.iconic_spec)
+            .unwrap_or_default()
+    }
+
+    /// 主动通知 DWM 失效窗口的 Iconic 缩略图与实时预览位图缓存。
+    pub fn invalidate_iconic_bitmaps(&self) -> bool {
+        invalidate_window_iconic_bitmaps(self.hwnd)
     }
 }
 

@@ -285,6 +285,30 @@ impl OcclusionMonitor {
         self.poll_interval
     }
 
+    /// 根据窗口矩形、最小化/可见/`DWMWA_CLOAKED` 原始位掩码与 Z 序上方不透明矩形集合更新遮挡状态。
+    ///
+    /// 显式区分应用自设隐身（`DWM_CLOAKED_APP`，不触发遮挡挂起）与系统虚拟桌面/继承隐身
+    /// （`DWM_CLOAKED_SHELL` / `DWM_CLOAKED_INHERITED`，触发挂起）。
+    pub fn evaluate_occlusion_with_cloak_bits(
+        &mut self,
+        window_rect: Rect,
+        minimized: bool,
+        visible: bool,
+        focused: bool,
+        cloak_bits: u32,
+        z_above_opaque_rects: &[Rect],
+    ) -> RenderThrottleState {
+        let externally_cloaked = crate::content_shield::is_dwm_cloak_occluding_target(cloak_bits);
+        self.evaluate_occlusion_with_cloaked(
+            window_rect,
+            minimized,
+            visible,
+            focused,
+            externally_cloaked,
+            z_above_opaque_rects,
+        )
+    }
+
     /// 根据窗口矩形、最小化/可见/虚拟桌面隐藏状态（`cloaked`）与 Z 序上方不透明矩形集合更新遮挡状态。
     pub fn evaluate_occlusion_with_cloaked(
         &mut self,
@@ -434,7 +458,8 @@ pub fn probe_hwnd_occluded(hwnd: isize) -> bool {
             if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
                 return true;
             }
-            // 检测目标窗口自身是否被 DWM 隐藏（例如位于其他虚拟桌面）。
+            // 检测目标窗口自身是否被 DWM 外部隐身（如虚拟桌面 `DWM_CLOAKED_SHELL` 或继承隐身 `DWM_CLOAKED_INHERITED`）；
+            // 显式排除仅由应用自身施加的 `DWM_CLOAKED_APP`，避免隐身首帧呈像期间反向触发遮挡挂起死锁。
             let mut target_cloaked: u32 = 0;
             let target_cloaked_ok = DwmGetWindowAttribute(
                 hwnd,
@@ -442,7 +467,9 @@ pub fn probe_hwnd_occluded(hwnd: isize) -> bool {
                 (&raw mut target_cloaked).cast::<c_void>(),
                 core::mem::size_of::<u32>() as u32,
             );
-            if target_cloaked_ok.is_ok() && target_cloaked != 0 {
+            if target_cloaked_ok.is_ok()
+                && crate::content_shield::is_dwm_cloak_occluding_target(target_cloaked)
+            {
                 return true;
             }
             let mut target_rc = RECT::default();
@@ -896,6 +923,70 @@ mod tests {
         assert_eq!(monitor.poll_hwnd(0, t0 + Duration::from_millis(100)), None);
         assert_eq!(monitor.poll_hwnd(0, t0 + Duration::from_millis(600)), None);
         assert!(!probe_hwnd_occluded(0));
+    }
+
+    #[test]
+    fn occlusion_monitor_distinguishes_app_cloak_from_shell_and_inherited_cloak() {
+        use crate::content_shield::{
+            WIN32_DWM_CLOAKED_APP, WIN32_DWM_CLOAKED_INHERITED, WIN32_DWM_CLOAKED_SHELL,
+        };
+
+        let target = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let mut monitor = OcclusionMonitor::new();
+
+        // 仅应用自设 `DWM_CLOAKED_APP` 不得误判为外部遮挡挂起。
+        assert_eq!(
+            monitor.evaluate_occlusion_with_cloak_bits(
+                target,
+                false,
+                true,
+                true,
+                WIN32_DWM_CLOAKED_APP,
+                &[],
+            ),
+            RenderThrottleState::Active
+        );
+        assert!(!monitor.is_occluded());
+        assert!(!monitor.is_cloaked());
+
+        // 系统 Shell 虚拟桌面隐身（`DWM_CLOAKED_SHELL`）必须挂起。
+        assert_eq!(
+            monitor.evaluate_occlusion_with_cloak_bits(
+                target,
+                false,
+                true,
+                true,
+                WIN32_DWM_CLOAKED_SHELL,
+                &[],
+            ),
+            RenderThrottleState::Suspended
+        );
+        assert!(monitor.is_occluded());
+        assert!(monitor.is_cloaked());
+
+        // 继承隐身（`DWM_CLOAKED_INHERITED`）与叠加 `APP | SHELL` 均必须挂起。
+        assert_eq!(
+            monitor.evaluate_occlusion_with_cloak_bits(
+                target,
+                false,
+                true,
+                true,
+                WIN32_DWM_CLOAKED_INHERITED,
+                &[],
+            ),
+            RenderThrottleState::Suspended
+        );
+        assert_eq!(
+            monitor.evaluate_occlusion_with_cloak_bits(
+                target,
+                false,
+                true,
+                true,
+                WIN32_DWM_CLOAKED_APP | WIN32_DWM_CLOAKED_SHELL,
+                &[],
+            ),
+            RenderThrottleState::Suspended
+        );
     }
 }
 
