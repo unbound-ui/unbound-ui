@@ -1653,8 +1653,7 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
                     |_| {},
                 );
             },
-        )
-        ;
+        );
 
         // 活跃指针拖拽态：在顶层 Overlay 发射 2px 强调色插入线与紧凑 44px 幽灵条（逃逸 CLIP）。
         if let Some(session) = controller.drag.as_ref().filter(|s| s.active) {
@@ -2784,7 +2783,6 @@ impl<'a> ViewBuilder<'a> {
                 build(&mut page);
             },
         )
-        
     }
 
     /// 声明自定义最大宽度的 Win11 语义化设置页面容器（按 `max_width` 限宽 + 强制 `32px` 跨节间距）。
@@ -2805,7 +2803,6 @@ impl<'a> ViewBuilder<'a> {
                 build(&mut page);
             },
         )
-        
     }
 
     /// 声明带页面大标题（`28px SemiBold`）的 Win11 语义化设置页面容器。
@@ -2832,7 +2829,6 @@ impl<'a> ViewBuilder<'a> {
                 build(&mut page);
             },
         )
-        
     }
 
     /// 声明跨场景通用分节栈容器（[`SectionStack`]），按单源 [`SectionDensity`] 锁定跨节、标题下与项间垂直间距。
@@ -2863,7 +2859,6 @@ impl<'a> ViewBuilder<'a> {
                 build(&mut group);
             },
         )
-        
     }
 
     /// crate 内部 Win11 规范设置分节构造器（外部统一通过 [`SettingsPage::section`] 入口构造，
