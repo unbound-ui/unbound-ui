@@ -254,7 +254,7 @@ fn build_test_updater(
     )
     .with_paths(app_dir, updates_dir, relaunch_exe)
     .with_install_capability(InstallCapability::WritableUserOrPortable)
-    .with_lifecycle_flags(auto_check, true);
+    .with_lifecycle_flags(auto_check, false, true);
     config.target_platform = Some(platform.to_owned());
     config.app_network_profile_path = Some(temp.path().join("network-profile.toml"));
 
