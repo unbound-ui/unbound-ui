@@ -1063,18 +1063,26 @@ fn network_and_updates_modules_state_reduction_search_and_trimming() {
     assert_eq!(delta.saved_bytes(), 48_000_000);
     assert_eq!(delta.saved_percent(), 80);
 
+    assert!(!view_state.updates_runtime.auto_download);
+    assert!(!state.builtin().updates.auto_download);
+
     apply_event(
         &mut state,
         &mut view_state,
         &SettingsEvent::UpdateSettingsChanged {
             channel: UpdateChannel::Beta,
             auto_check: false,
+            auto_download: true,
             apply_on_exit: false,
         },
     );
     assert_eq!(view_state.updates_runtime.channel, UpdateChannel::Beta);
     assert!(!view_state.updates_runtime.auto_check);
+    assert!(view_state.updates_runtime.auto_download);
     assert!(!view_state.updates_runtime.apply_on_exit);
+    assert!(!state.builtin().updates.auto_check);
+    assert!(state.builtin().updates.auto_download);
+    assert!(!state.builtin().updates.apply_on_exit);
 
     assert!(!view_state.updates_runtime.release_notes_expanded);
     apply_event(
@@ -1096,6 +1104,125 @@ fn network_and_updates_modules_state_reduction_search_and_trimming() {
     );
     assert!(view_state.network_draft.mirror_rules.is_empty());
     assert_eq!(view_state.updates_runtime.channel, UpdateChannel::Beta);
+    assert!(view_state.updates_runtime.auto_download);
+
+    // 重置 Updates 模块必须将 auto_download 复原为 false。
+    apply_event(
+        &mut state,
+        &mut view_state,
+        &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Updates)),
+    );
+    assert_eq!(view_state.updates_runtime.channel, UpdateChannel::Stable);
+    assert!(view_state.updates_runtime.auto_check);
+    assert!(!view_state.updates_runtime.auto_download);
+    assert!(view_state.updates_runtime.apply_on_exit);
+    assert!(!state.builtin().updates.auto_download);
+}
+
+#[test]
+fn updates_auto_download_decode_orthogonality_managed_readonly_and_search() {
+    use super::state::UpdateInstallCapability;
+    use super::view::keys::{
+        KIND_UPDATE_APPLY_ON_EXIT, KIND_UPDATE_AUTO_CHECK, KIND_UPDATE_AUTO_DOWNLOAD,
+    };
+    use super::view::{SettingsActionDecoder, encode_action_key};
+    use super::UpdateChannel;
+
+    let mut state = SettingsStore::default();
+    let mut view_state = SettingsViewState::default();
+    let registry = SettingsRegistry::with_default_modules();
+
+    assert!(!view_state.updates_runtime.auto_download);
+    assert!(view_state.updates_runtime.auto_check);
+    assert!(view_state.updates_runtime.apply_on_exit);
+
+    // 1. 开启 auto_download 保持与 auto_check 正交独立。
+    let ev_auto_dl = SettingsActionDecoder::decode(
+        encode_action_key(KIND_UPDATE_AUTO_DOWNLOAD, 0),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert_eq!(
+        ev_auto_dl,
+        Some(SettingsEvent::UpdateSettingsChanged {
+            channel: UpdateChannel::Stable,
+            auto_check: true,
+            auto_download: true,
+            apply_on_exit: true,
+        })
+    );
+    apply_event(&mut state, &mut view_state, ev_auto_dl.as_ref().unwrap());
+    assert!(view_state.updates_runtime.auto_download);
+    assert!(state.builtin().updates.auto_download);
+
+    // 2. 关闭 auto_check 不篡改 auto_download。
+    let ev_auto_chk = SettingsActionDecoder::decode(
+        encode_action_key(KIND_UPDATE_AUTO_CHECK, 0),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert_eq!(
+        ev_auto_chk,
+        Some(SettingsEvent::UpdateSettingsChanged {
+            channel: UpdateChannel::Stable,
+            auto_check: false,
+            auto_download: true,
+            apply_on_exit: true,
+        })
+    );
+    apply_event(&mut state, &mut view_state, ev_auto_chk.as_ref().unwrap());
+    assert!(!view_state.updates_runtime.auto_check);
+    assert!(view_state.updates_runtime.auto_download);
+    assert!(state.builtin().updates.auto_download);
+
+    // 3. ManagedReadOnly 权限形态下禁用 auto_download 与 apply_on_exit，不触发偏好变更事件。
+    view_state.updates_runtime.install_capability = UpdateInstallCapability::ManagedReadOnly;
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            encode_action_key(KIND_UPDATE_AUTO_DOWNLOAD, 0),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        None
+    );
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            encode_action_key(KIND_UPDATE_APPLY_ON_EXIT, 0),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        None
+    );
+    // auto_check 在受管只读模式下仍允许只读检查更新开关解码。
+    assert!(matches!(
+        SettingsActionDecoder::decode(
+            encode_action_key(KIND_UPDATE_AUTO_CHECK, 0),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::UpdateSettingsChanged {
+            auto_check: true,
+            auto_download: true,
+            ..
+        })
+    ));
+
+    // 4. 设置搜索可命中 updates.auto_download（英文与中文关键词）。
+    let en_hits = SettingsSearchIndex::search(&registry, "auto download", Locale::EnUs, 10);
+    assert!(
+        en_hits.iter().any(|h| h.item_id == "updates.auto_download"),
+        "expected updates.auto_download hit in English search: {en_hits:?}"
+    );
+    let zh_hits = SettingsSearchIndex::search(&registry, "自动下载", Locale::ZhCn, 10); // lang-ok
+    assert!(
+        zh_hits.iter().any(|h| h.item_id == "updates.auto_download"),
+        "expected updates.auto_download hit in Chinese search: {zh_hits:?}"
+    );
 }
 
 #[test]

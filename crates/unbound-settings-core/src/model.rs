@@ -699,6 +699,8 @@ pub struct UpdatesSection {
     pub channel: UpdateChannel,
     /// 启动时自动检查更新。
     pub auto_check: bool,
+    /// 发现新版本后在后台静默自动下载更新包（默认 `false`）。
+    pub auto_download: bool,
     /// 退出应用时自动应用已下载更新。
     pub apply_on_exit: bool,
 }
@@ -708,6 +710,7 @@ impl Default for UpdatesSection {
         Self {
             channel: UpdateChannel::Stable,
             auto_check: true,
+            auto_download: false,
             apply_on_exit: true,
         }
     }

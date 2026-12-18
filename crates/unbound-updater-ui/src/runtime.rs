@@ -2333,6 +2333,7 @@ impl UpdateSettingsBridge {
             SettingsEvent::UpdateSettingsChanged {
                 channel,
                 auto_check,
+                auto_download: _,
                 apply_on_exit,
             } => {
                 apply_event(store, view_state, event);

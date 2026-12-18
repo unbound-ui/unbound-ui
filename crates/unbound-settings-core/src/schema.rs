@@ -1261,5 +1261,18 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
         }),
     );
 
+    let (title, desc) = t::updates_auto_download();
+    reg.register(
+        SettingDefinition::new(
+            "updates.auto_download",
+            "updates",
+            SettingValueType::Bool,
+            Value::Bool(false),
+            title,
+            ControlSpec::Toggle,
+        )
+        .with_description(desc),
+    );
+
     reg
 }

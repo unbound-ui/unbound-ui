@@ -28,7 +28,8 @@ use crate::reorder::{SettingsSidebarReorderOps, SidebarReorderOutcome};
 use crate::search::SettingsSearchIndex;
 use crate::state::{
     AccentMode, BackdropPreferenceKind, MirrorRewriteMode, MirrorRoutingMode, MirrorRuleView,
-    NetworkProfileMode, ProxyMode, ProxyProtocol, UpdateChannel, sanitize_backdrop_strength,
+    NetworkProfileMode, ProxyMode, ProxyProtocol, UpdateChannel, UpdateInstallCapability,
+    UpdatePhaseState, sanitize_backdrop_strength,
     store_accent_mode, store_background_settings, store_clamped_ui_scale,
     store_date_time_format_settings, store_devtools_policy, store_font_settings,
     store_frame_pacing_config, store_loading_feedback, store_motion_settings,
@@ -1124,6 +1125,7 @@ impl SettingsActionDecoder {
             return Some(SettingsEvent::UpdateSettingsChanged {
                 channel,
                 auto_check: view_state.updates_runtime.auto_check,
+                auto_download: view_state.updates_runtime.auto_download,
                 apply_on_exit: view_state.updates_runtime.apply_on_exit,
             });
         }
@@ -1691,13 +1693,45 @@ impl SettingsActionDecoder {
             KIND_UPDATE_AUTO_CHECK => Some(SettingsEvent::UpdateSettingsChanged {
                 channel: view_state.updates_runtime.channel.clone(),
                 auto_check: !view_state.updates_runtime.auto_check,
+                auto_download: view_state.updates_runtime.auto_download,
                 apply_on_exit: view_state.updates_runtime.apply_on_exit,
             }),
-            KIND_UPDATE_APPLY_ON_EXIT => Some(SettingsEvent::UpdateSettingsChanged {
-                channel: view_state.updates_runtime.channel.clone(),
-                auto_check: view_state.updates_runtime.auto_check,
-                apply_on_exit: !view_state.updates_runtime.apply_on_exit,
-            }),
+            KIND_UPDATE_AUTO_DOWNLOAD => {
+                let is_read_only = view_state.updates_runtime.install_capability
+                    == UpdateInstallCapability::ManagedReadOnly
+                    || matches!(
+                        view_state.updates_runtime.phase,
+                        UpdatePhaseState::ExternallyManaged { .. }
+                    );
+                if is_read_only {
+                    None
+                } else {
+                    Some(SettingsEvent::UpdateSettingsChanged {
+                        channel: view_state.updates_runtime.channel.clone(),
+                        auto_check: view_state.updates_runtime.auto_check,
+                        auto_download: !view_state.updates_runtime.auto_download,
+                        apply_on_exit: view_state.updates_runtime.apply_on_exit,
+                    })
+                }
+            }
+            KIND_UPDATE_APPLY_ON_EXIT => {
+                let is_read_only = view_state.updates_runtime.install_capability
+                    == UpdateInstallCapability::ManagedReadOnly
+                    || matches!(
+                        view_state.updates_runtime.phase,
+                        UpdatePhaseState::ExternallyManaged { .. }
+                    );
+                if is_read_only {
+                    None
+                } else {
+                    Some(SettingsEvent::UpdateSettingsChanged {
+                        channel: view_state.updates_runtime.channel.clone(),
+                        auto_check: view_state.updates_runtime.auto_check,
+                        auto_download: view_state.updates_runtime.auto_download,
+                        apply_on_exit: !view_state.updates_runtime.apply_on_exit,
+                    })
+                }
+            }
             KIND_UPDATE_OPEN_NETWORK => {
                 let target = SettingsModuleId::Builtin(BuiltinSettingsModule::Network);
                 view_state.navigate_to(target.clone(), None);

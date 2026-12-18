@@ -735,3 +735,22 @@ pub(crate) fn opt_channel_nightly() -> LocalizedText {
         "나이틀리 버전",
     )
 }
+
+pub(crate) fn updates_auto_download() -> (LocalizedText, LocalizedText) {
+    pair(
+        (
+            "Automatically download updates",
+            "自动下载更新",
+            "自動下載更新",
+            "更新を自動的にダウンロードする",
+            "자동으로 업데이트 다운로드",
+        ),
+        (
+            "Download available updates silently in the background and prepare them for restart",
+            "发现新版本后在后台静默下载并暂存，准备就绪后等待重启应用",
+            "發現新版本後在背景靜默下載並暫存，準備就緒後等待重新啟動套用",
+            "新しい更新が見つかったらバックグラウンドで静かにダウンロードして適用準備を行います",
+            "새 업데이트가 발견되면 백그라운드에서 조용히 다운로드하여 다시 시작 시 적용할 수 있게 준비합니다",
+        ),
+    )
+}
