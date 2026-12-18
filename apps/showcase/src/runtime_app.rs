@@ -329,14 +329,17 @@ impl Application for GalleryApp {
             }
             AppEvent::PointerUp { pos, button, .. } => {
                 if button == PointerButton::Left {
-                    if self.state.active_page == PageId::PathPicker
+                    let handled = (self.state.active_page == PageId::PathPicker
                         && crate::pages::path_picker::handle_path_picker_pointer_up(
                             pos,
                             &mut self.state,
                             ctx,
-                        )
-                    {
-                    } else {
+                        ))
+                        || (self.state.active_page == PageId::DagTable
+                            && crate::pages::dag_table::handle_dag_table_pointer_up(
+                                &mut self.state,
+                            ));
+                    if !handled {
                         self.pointer_up(pos);
                     }
                 }
@@ -376,6 +379,8 @@ impl Application for GalleryApp {
                         &mut self.state,
                         ctx,
                     ))
+                    && !(self.state.active_page == PageId::DagTable
+                        && crate::pages::dag_table::handle_dag_table_click(node, &mut self.state))
                     && !self.handle_custom_viewport_hud_click(node, ctx)
                 {
                     self.click(node, pos);
@@ -397,6 +402,8 @@ impl Application for GalleryApp {
                         &mut self.state,
                         ctx,
                     )
+                } else if self.state.active_page == PageId::DagTable {
+                    crate::pages::dag_table::handle_dag_table_drag_start(node, pos, &mut self.state)
                 } else if self.state.active_page == PageId::Settings {
                     match crate::pages::settings::handle_settings_drag(
                         node,
@@ -424,12 +431,17 @@ impl Application for GalleryApp {
                 }
             }
             AppEvent::Drag { node, pos, .. } => {
-                let handled = if self.state.active_page == PageId::PathPicker
+                let handled = if (self.state.active_page == PageId::PathPicker
                     && crate::pages::path_picker::handle_path_picker_drag_move(
                         pos,
                         &mut self.state,
                         ctx,
-                    ) {
+                    ))
+                    || (self.state.active_page == PageId::DagTable
+                        && crate::pages::dag_table::handle_dag_table_drag_move(
+                            pos,
+                            &mut self.state,
+                        )) {
                     true
                 } else {
                     self.state.active_page == PageId::Settings
@@ -459,13 +471,23 @@ impl Application for GalleryApp {
             AppEvent::DoubleClick { node, pos } => {
                 if node == 0 && pos.y < crate::layout_tree::TOP_BAR_HEIGHT {
                     ctx.push_window_command(RuntimeWindowCommand::ToggleMaximize);
+                } else if self.state.active_page == PageId::DagTable
+                    && crate::pages::dag_table::handle_dag_table_double_click(node, &mut self.state)
+                {
                 } else if let Some(target) = target::decode(node) {
                     self.double_click_editor(target, pos);
                     self.double_click_demo(target);
                 }
             }
             AppEvent::ContextMenu { node, pos } => {
-                if !self.is_custom_viewport_hit(pos)
+                if self.state.active_page == PageId::DagTable
+                    && crate::pages::dag_table::handle_dag_table_context_menu(
+                        node,
+                        pos,
+                        &mut self.state,
+                    )
+                {
+                } else if !self.is_custom_viewport_hit(pos)
                     && let Some(target) = target::decode(node)
                 {
                     let clipboard_has_text = ctx.clipboard_get().is_some();
@@ -479,7 +501,15 @@ impl Application for GalleryApp {
             AppEvent::Wheel { pos, delta, .. } => {
                 let menu_was_open = self.editor_menu_open();
                 self.pointer_move(pos);
-                if !menu_was_open && self.is_custom_viewport_hit(pos) {
+                if !menu_was_open
+                    && (self.is_custom_viewport_hit(pos)
+                        || (self.state.active_page == PageId::DagTable
+                            && crate::pages::dag_table::handle_dag_table_wheel(
+                                pos,
+                                delta.y,
+                                &mut self.state,
+                            )))
+                {
                     ctx.consume_scroll(delta);
                 } else {
                     self.wheel(delta.y);
@@ -498,8 +528,24 @@ impl Application for GalleryApp {
                 modifiers,
             } => {
                 self.set_alt_held(modifiers.alt);
+                if self.state.active_page == PageId::DagTable {
+                    crate::pages::dag_table::update_dag_table_modifiers(
+                        modifiers.ctrl || modifiers.meta,
+                        modifiers.shift,
+                        &mut self.state,
+                    );
+                }
                 if pressed {
-                    if matches!(key, AppKey::Escape)
+                    if self.state.active_page == PageId::DagTable
+                        && matches!(key, AppKey::Up | AppKey::Down)
+                    {
+                        let delta = if matches!(key, AppKey::Up) { -1 } else { 1 };
+                        let _ = crate::pages::dag_table::handle_dag_table_key_nav(
+                            delta,
+                            modifiers.shift,
+                            &mut self.state,
+                        );
+                    } else if matches!(key, AppKey::Escape)
                         && self.state.active_page == PageId::PathPicker
                         && crate::pages::path_picker::handle_path_picker_cancel(
                             &mut self.state,
@@ -627,11 +673,23 @@ impl Application for GalleryApp {
             | AppEvent::DisplayTopologyChanged
             | AppEvent::MonitorChanged { .. }
             | AppEvent::VirtualDesktopChanged
-            | AppEvent::ModifiersChanged { .. }
             | AppEvent::Custom { .. }
             | AppEvent::Command { .. }
             | AppEvent::PathPickerDialogCompleted { .. } => {}
+            AppEvent::ModifiersChanged { modifiers } => {
+                if self.state.active_page == PageId::DagTable {
+                    crate::pages::dag_table::update_dag_table_modifiers(
+                        modifiers.ctrl || modifiers.meta,
+                        modifiers.shift,
+                        &mut self.state,
+                    );
+                }
+            }
             AppEvent::NodePointerEnter { node, .. } => {
+                if self.state.active_page == PageId::DagTable {
+                    let _ =
+                        crate::pages::dag_table::handle_dag_table_node_enter(node, &mut self.state);
+                }
                 let policy = self.effective_icon_motion_policy();
                 if self.icon_motions.on_node_pointer_enter(node, policy) {
                     self.sync_icon_motion_telemetry();
@@ -639,6 +697,10 @@ impl Application for GalleryApp {
                 }
             }
             AppEvent::NodePointerLeave { node, .. } => {
+                if self.state.active_page == PageId::DagTable {
+                    let _ =
+                        crate::pages::dag_table::handle_dag_table_node_leave(node, &mut self.state);
+                }
                 let policy = self.effective_icon_motion_policy();
                 if self.icon_motions.on_node_pointer_leave(node, policy) {
                     self.sync_icon_motion_telemetry();

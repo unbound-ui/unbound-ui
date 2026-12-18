@@ -20,6 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 toml = { workspace = true, optional = true }
 unbound-app = { workspace = true, default-features = false }
+unbound-dag-layout.workspace = true
 unbound-gpu.workspace = true
 unbound-headless.workspace = true
 unbound-icons.workspace = true

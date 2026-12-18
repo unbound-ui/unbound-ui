@@ -2316,7 +2316,7 @@ mod tests {
     fn the_gallery_starts_on_home_with_a_full_catalogue() {
         let app = GalleryApp::new();
         assert_eq!(app.state.active_page, PageId::Home);
-        assert_eq!(PageId::ALL.len(), 31);
+        assert_eq!(PageId::ALL.len(), 32);
         assert!(!PageId::Home.examples().is_empty());
         assert!(PageId::Telemetry.examples().len() >= 2);
         assert!(!PageId::Systems.examples().is_empty());
@@ -2325,7 +2325,10 @@ mod tests {
     #[test]
     fn every_page_has_examples_and_unique_metadata() {
         for page in PageId::ALL {
-            if matches!(page, PageId::Settings | PageId::PathPicker) {
+            if matches!(
+                page,
+                PageId::Settings | PageId::PathPicker | PageId::DagTable
+            ) {
                 continue;
             }
             let examples = page.examples();

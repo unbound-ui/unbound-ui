@@ -1309,6 +1309,8 @@ pub struct GalleryState {
     pub list_transitions: core::cell::RefCell<crate::list_transitions::ShowcaseListTransitions>,
     /// 路径选择器与全局拖拽引导演示页状态。
     pub path_picker_demo: crate::pages::path_picker::PathPickerDemoState,
+    /// 通用 DAG 泳道表格与行内多徽标折叠条交互演示页状态。
+    pub dag_table_demo: crate::pages::dag_table::DagTableDemoState,
     /// 每次状态变更时递增，使窗口可跳过完全相同的帧。
     pub revision: u64,
     /// 将演示动画重建节流到约 30 Hz 的累加器。
@@ -1390,6 +1392,7 @@ impl Default for GalleryState {
                 crate::list_transitions::ShowcaseListTransitions::new(),
             ),
             path_picker_demo: crate::pages::path_picker::PathPickerDemoState::default(),
+            dag_table_demo: crate::pages::dag_table::DagTableDemoState::default(),
             revision: 1,
             animation_clock: 0.0,
         }

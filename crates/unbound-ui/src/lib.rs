@@ -209,6 +209,11 @@ pub use unbound_app::{
     evaluate_path_picker_drop, hit_test_path_picker_targets, is_headless_requested, launch_options,
     path_picker_labels, strip_framework_args,
 };
+pub use unbound_dag_layout;
+pub use unbound_dag_layout::{
+    DEFAULT_PALETTE_SLOTS, DagEdgeSegment, DagInputNode, DagLayoutEngine, DagLayoutResult,
+    DagNodeGlyph, DagNodeId, DagOpenTail, DagRowLayout, EdgeStyle, LaneColorSlot, LaneIndex,
+};
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_icons::{
     AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, CustomIconRig, CustomIconRigLayer,
@@ -242,6 +247,25 @@ pub use unbound_theme::{
     CornerContext, CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
     OutlineMetrics, OutlineSettings, Palette, ResolvedCorner, ThemeKind, ThemeLut, ThemeSet,
     ThemeState, Token, WindowCornerTier,
+};
+pub use unbound_widgets::dag_table;
+pub use unbound_widgets::dag_table::{
+    DAG_LANE_COLUMN_AUTO_MAX_WIDTH, DAG_LANE_COLUMN_MIN_WIDTH, DAG_LANE_COLUMN_PADDING_X,
+    DAG_LANE_PITCH_BALANCED, DAG_LANE_PITCH_COMPACT, DAG_NODE_RADIUS_STANDARD,
+    DAG_ROW_CHROME_PRIMITIVE_COUNT, DAG_ROW_HEIGHT_BALANCED, DAG_ROW_HEIGHT_COMPACT,
+    DAG_STROKE_WIDTH_HIGH_CONTRAST, DAG_STROKE_WIDTH_STANDARD, DagTableDensity, DagTableDesc,
+    DagTableEvent, DagTableRow, DagTableState, MergedPassThroughRun, RowEmphasis,
+    SelectionMode as DagSelectionMode, SelectionModifiers, dag_lane_resize_node, dag_row_node,
+    emit_dag_table, merge_passthrough_runs, recommended_lane_column_width,
+};
+pub use unbound_widgets::inline_badge_strip;
+pub use unbound_widgets::inline_badge_strip::{
+    INLINE_BADGE_DEFAULT_GAP, INLINE_BADGE_DEFAULT_MAX_COLUMN_RATIO,
+    INLINE_BADGE_DEFAULT_MAX_WIDTH, INLINE_BADGE_DOT_GAP, INLINE_BADGE_DOT_SIZE,
+    INLINE_BADGE_HEIGHT, INLINE_BADGE_HORIZONTAL_PADDING, INLINE_BADGE_OVERFLOW_HIT_MASK,
+    InlineBadgeItem, InlineBadgeOverflow, InlineBadgePlaced, InlineBadgeStripDesc,
+    InlineBadgeStripLayout, emit_inline_badge_strip, inline_badge_overflow_node,
+    measure_inline_badge_strip,
 };
 pub use unbound_widgets::path_picker::{
     PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_COMPACT_BREAKPOINT,
@@ -994,5 +1018,106 @@ mod a11y_facade_tests {
                 .display_spec()
                 .map(|spec| ShortcutHintDesc::from_spec(Rect::ZERO, spec)),
         );
+    }
+
+    #[test]
+    fn facade_reexports_dag_layout_table_badge_strip_and_git_branch_icon() {
+        use super::{
+            ControlState, DAG_LANE_COLUMN_AUTO_MAX_WIDTH, DAG_ROW_HEIGHT_BALANCED,
+            DAG_ROW_HEIGHT_COMPACT, DEFAULT_PALETTE_SLOTS, DagInputNode, DagLayoutEngine,
+            DagNodeGlyph, DagNodeId, DagSelectionMode, DagTableDensity, DagTableDesc, DagTableRow,
+            DagTableState, EdgeStyle, FluentIcon, INLINE_BADGE_DEFAULT_MAX_WIDTH, InlineBadgeItem,
+            InlineBadgeStripDesc, LaneColorSlot, Rect, RowEmphasis, SelectionModifiers, Token,
+            dag_lane_resize_node, dag_row_node, emit_dag_table, emit_inline_badge_strip,
+            inline_badge_overflow_node, measure_inline_badge_strip, merge_passthrough_runs,
+            recommended_lane_column_width, unbound_dag_layout,
+        };
+        use unbound_widgets::{ColumnSpec, ScrollPersistence};
+
+        assert_eq!(
+            DEFAULT_PALETTE_SLOTS,
+            unbound_dag_layout::DEFAULT_PALETTE_SLOTS
+        );
+        assert_eq!(Token::dag_lane(0), Token::DAG_LANE_0);
+        assert_eq!(Token::dag_lane(7), Token::DAG_LANE_7);
+        assert_eq!(FluentIcon::GitBranch, unbound_icons::FluentIcon::GitBranch);
+
+        let mut engine = DagLayoutEngine::new();
+        let parents_10 = [DagNodeId(9)];
+        engine.push_batch(&[
+            DagInputNode::new(DagNodeId(10), &parents_10)
+                .with_glyph(DagNodeGlyph::DoubleRing)
+                .with_edge_style(EdgeStyle::Solid),
+            DagInputNode::new(DagNodeId(9), &[]),
+        ]);
+        assert_eq!(engine.rows().len(), 2);
+
+        let rect = Rect::new(0.0, 0.0, 640.0, 240.0);
+        let desc = DagTableDesc::new(
+            rect,
+            vec![ColumnSpec::new("Summary", 360.0)],
+            ScrollPersistence::Ephemeral,
+        )
+        .with_density(DagTableDensity::Balanced)
+        .with_selection_mode(DagSelectionMode::Extended);
+        assert!((desc.row_height() - DAG_ROW_HEIGHT_BALANCED).abs() < f32::EPSILON);
+        assert!(
+            (DagTableDensity::Compact.row_height() - DAG_ROW_HEIGHT_COMPACT).abs() < f32::EPSILON
+        );
+        assert!(
+            recommended_lane_column_width(12, DagTableDensity::Balanced, 900.0)
+                <= DAG_LANE_COLUMN_AUTO_MAX_WIDTH
+        );
+
+        let mut table_state = DagTableState::new();
+        let ids = [DagNodeId(10), DagNodeId(9)];
+        let events = table_state.click_row(
+            &ids,
+            0,
+            SelectionModifiers::NONE,
+            DagSelectionMode::Extended,
+        );
+        assert!(!events.is_empty());
+
+        let rows: Vec<DagTableRow<'_>> = engine
+            .rows()
+            .iter()
+            .enumerate()
+            .map(|(index, layout)| DagTableRow {
+                index,
+                layout,
+                emphasis: RowEmphasis::Normal,
+                cell_glyphs: &[],
+            })
+            .collect();
+        let _runs = merge_passthrough_runs(&rows);
+        let out = emit_dag_table(
+            0xD001,
+            &desc,
+            &table_state,
+            rows.len(),
+            engine.max_lanes(),
+            &rows,
+            &[],
+            ControlState::default(),
+        );
+        assert!(!out.primitives.is_empty());
+        assert_ne!(dag_lane_resize_node(0xD001), 0xD001);
+        assert_ne!(dag_row_node(0xD001, 0), 0xD001);
+
+        let strip_desc = InlineBadgeStripDesc::new(
+            Rect::new(0.0, 0.0, 320.0, 32.0),
+            vec![
+                InlineBadgeItem::new("release-v2")
+                    .with_priority(10)
+                    .with_lane_dot(LaneColorSlot(0)),
+                InlineBadgeItem::new("pipeline-long-stage-name-for-elision").with_priority(5),
+            ],
+        );
+        assert!((strip_desc.max_badge_width - INLINE_BADGE_DEFAULT_MAX_WIDTH).abs() < f32::EPSILON);
+        let strip_layout = measure_inline_badge_strip(&strip_desc, |s| s.len() as f32 * 6.5);
+        let strip_out = emit_inline_badge_strip(0xD002, &strip_desc, &strip_layout, &[], &[]);
+        assert!(!strip_out.primitives.is_empty());
+        assert_ne!(inline_badge_overflow_node(0xD002), 0xD002);
     }
 }
