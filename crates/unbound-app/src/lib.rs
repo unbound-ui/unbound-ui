@@ -477,7 +477,10 @@ pub use telemetry::{
     ResourceTelemetrySampler, ResourceTelemetrySnapshot, VramLedgerSnapshot, collect_ram_ledger,
     sample_process_ram,
 };
-pub use testing::{HeadlessTestHarness, InteractionDriver, KeyboardA11yHarness};
+pub use testing::{
+    HeadlessTestHarness, InteractionDriver, KeyboardA11yHarness, OverlayAuditKind,
+    OverlayAuditViolation, OverlayStackAudit, audit_overlay_stack,
+};
 #[cfg(feature = "offscreen")]
 pub use testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 pub use theme_driver::{
@@ -4459,7 +4462,7 @@ impl AppContext {
         self.pending_corner_preference.take()
     }
 
-    /// 构造当前帧的表面材质解析上下文（ADR-0085，同步携带当前 [`unbound_theme::CornerContext`]）。
+    /// 构造当前帧的表面材质解析上下文（ADR-0085，主 `SceneCollector` 管线显式启用 `supports_backdrop = true`）。
     #[must_use]
     pub const fn surface_context(&self) -> unbound_widgets::SurfaceContext {
         unbound_widgets::SurfaceContext {
@@ -4467,6 +4470,7 @@ impl AppContext {
             style: self.surface_style,
             system_transparency_enabled: self.transparency_enabled,
             corner: self.corner_context(),
+            supports_backdrop: true,
         }
     }
 
@@ -7551,6 +7555,21 @@ pub enum WidgetSpec {
 }
 
 /// 单个延迟控件及其由布局引擎求解的节点。
+/// 计算容器节点相对所属 `z_base` 的深度偏移：
+/// - 浮层域（`z_base >= PORTAL_Z_BASE`）：紧致原子包络 `4 + (depth * 2).min(48)`（区间 `4..=52`）；
+/// - 主内容树（`z_base < PORTAL_Z_BASE`）：保持历史 `(80 + depth * 6).min(480)` 体系零扰动。
+#[must_use]
+pub(crate) const fn container_depth_z_offset(z_base: u16, depth: u16) -> u16 {
+    if z_base >= PORTAL_Z_BASE as u16 {
+        let step = depth.saturating_mul(2);
+        let clamped = if step > 48 { 48 } else { step };
+        4u16.saturating_add(clamped)
+    } else {
+        let raw = 80u16.saturating_add(depth.saturating_mul(6));
+        if raw > 480 { 480 } else { raw }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PendingWidget {
     /// 用于输入与无障碍的控件标识。
@@ -7562,6 +7581,8 @@ pub struct PendingWidget {
     /// 浮层/模态框的基准绘制 Z 偏移（>= `PORTAL_Z_BASE` 时命中区域抬升至 Portal 层）。
     /// 绘制深度不决定事件边界，边界由 `NodeFlags::PORTAL_ROOT` 显式声明。
     pub z_base: u16,
+    /// 所属容器在 `z_base` 下的深度偏移（浮层域落在 `4..=52`，用于文本/图标 `depth_z + 1` 紧贴容器）。
+    pub depth_z: u16,
 }
 
 /// 标题栏插槽的构建闭包：接收插槽容器并在其中声明自定义控件。
@@ -8219,6 +8240,7 @@ impl<'a> ViewBuilder<'a> {
             node,
             spec: WidgetSpec::FocusScopeBegin(scope),
             z_base,
+            depth_z: container_depth_z_offset(z_base, self.depth.saturating_sub(1)),
         });
         build(self);
         self.pending.push(PendingWidget {
@@ -8226,6 +8248,7 @@ impl<'a> ViewBuilder<'a> {
             node,
             spec: WidgetSpec::FocusScopeEnd,
             z_base,
+            depth_z: container_depth_z_offset(z_base, self.depth.saturating_sub(1)),
         });
     }
 
@@ -8357,6 +8380,7 @@ impl<'a> ViewBuilder<'a> {
                 node: self.parent,
                 spec: WidgetSpec::RawOutput(Box::new(output)),
                 z_base: self.z_base,
+                depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
             });
         }
     }
@@ -8915,6 +8939,7 @@ impl<'a> ViewBuilder<'a> {
             node,
             spec: WidgetSpec::TitleBarSlotShield,
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
     }
 
@@ -9301,17 +9326,19 @@ impl<'a> ViewBuilder<'a> {
         } else {
             0
         };
-        let base_depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
-        // 显式 sub-portal `z_index`（`1..PORTAL_Z_BASE`）叠加在同深度基准之上并钳制至 `ZBand::FLOW_MAX`，
-        // 避免同深度子节点设置的 `z_index(1 / 2 / 40)` 被 `base_depth_z` 裁平为等价深度，
-        // 同时保证常规流节点绝不越界进入 `PORTAL_Z_BASE`。
-        let depth_z = base_depth_z
-            .saturating_add(sub_portal_z)
-            .min(ZBand::FLOW_MAX);
-        // 非交互容器的命中阻断屏障与 `BoxSurface` 背景表面必须封顶于 `680`
-        // （严格高于基础媒体/内容层 `500`，同时严格低于 `700..=720` 前景交互控件带、`705` 文本层与 `1000` 门户层），
-        // 避免显式 sub-portal `z_index` 容器被压低到基础媒体层之下或反向压过其内部子交互控件与子文本。
-        let surface_depth_z = depth_z.min(680);
+        let base_depth_z = container_depth_z_offset(next_z_base, self.depth);
+        // 浮层域（`next_z_base >= PORTAL_Z_BASE`）内子容器的显式 sub-portal `z_index`
+        // 严格钳制在原子包络容器上界 `52`（`4 + 48`），防止击穿 `[z_base, z_base + 63]` 并反压内部子文本；
+        // 主内容树（`next_z_base < PORTAL_Z_BASE`）保持 `ZBand::FLOW_MAX` / `680` 原有契约零扰动。
+        let (depth_z, surface_depth_z) = if i32::from(next_z_base) >= PORTAL_Z_BASE {
+            let clamped = base_depth_z.saturating_add(sub_portal_z).min(52);
+            (clamped, clamped)
+        } else {
+            let d = base_depth_z
+                .saturating_add(sub_portal_z)
+                .min(ZBand::FLOW_MAX);
+            (d, d.min(680))
+        };
         let has_clip = desc.has(NodeFlags::CLIP);
         let clip_kind = if desc.has(NodeFlags::SCROLL_X) || desc.has(NodeFlags::SCROLL_Y) {
             unbound_widgets::ClipKind::ScrollViewport
@@ -9328,6 +9355,7 @@ impl<'a> ViewBuilder<'a> {
                     transform: desc.transform,
                 },
                 z_base: next_z_base,
+                depth_z: container_depth_z_offset(next_z_base, self.depth.saturating_sub(1)),
             });
         }
         let declared_cursor = cursor_kind_from_node_icon(desc.resolved_cursor_icon());
@@ -9345,7 +9373,7 @@ impl<'a> ViewBuilder<'a> {
             (is_interactive || is_focusable || declared_cursor.is_some()) && effective_key != 0;
         if emits_interactive_hit {
             let hit_z = if is_portal_scrim {
-                next_z_base
+                next_z_base.saturating_add(1)
             } else {
                 next_z_base.saturating_add(depth_z)
             };
@@ -9361,6 +9389,7 @@ impl<'a> ViewBuilder<'a> {
                     focus_radius: desc.radius[0],
                 },
                 z_base: next_z_base,
+                depth_z: container_depth_z_offset(next_z_base, self.depth.saturating_sub(1)),
             });
         } else if has_surface && !pointer_through && !hit_scrim && desc.opacity > 0.0 {
             // 具备可见背景表面的容器默认注册不透明命中拦截（保持默认光标），
@@ -9387,11 +9416,12 @@ impl<'a> ViewBuilder<'a> {
                     focus_radius: 0.0,
                 },
                 z_base: next_z_base,
+                depth_z: container_depth_z_offset(next_z_base, self.depth.saturating_sub(1)),
             });
         }
         if has_surface {
             let surface_z = if is_portal_scrim {
-                next_z_base
+                next_z_base.saturating_add(1)
             } else {
                 next_z_base.saturating_add(surface_depth_z)
             };
@@ -9411,6 +9441,7 @@ impl<'a> ViewBuilder<'a> {
                     hit_scrim,
                 },
                 z_base: next_z_base,
+                depth_z: container_depth_z_offset(next_z_base, self.depth.saturating_sub(1)),
             });
         }
         if has_clip {
@@ -9422,12 +9453,18 @@ impl<'a> ViewBuilder<'a> {
                     kind: clip_kind,
                 },
                 z_base: next_z_base,
+                depth_z: container_depth_z_offset(next_z_base, self.depth.saturating_sub(1)),
             });
         }
         let parent = core::mem::replace(&mut self.parent, node);
         let prev_depth = self.depth;
         let prev_z_base = self.z_base;
-        self.depth = self.depth.saturating_add(1);
+        let min_child_depth = if i32::from(next_z_base) >= PORTAL_Z_BASE && sub_portal_z > 0 {
+            depth_z.saturating_sub(4).div_ceil(2).saturating_add(1)
+        } else {
+            0
+        };
+        self.depth = self.depth.saturating_add(1).max(min_child_depth);
         self.z_base = next_z_base;
         build(self);
         if has_clip {
@@ -9436,6 +9473,7 @@ impl<'a> ViewBuilder<'a> {
                 node,
                 spec: WidgetSpec::ClipScopeEnd,
                 z_base: next_z_base,
+                depth_z: container_depth_z_offset(next_z_base, self.depth.saturating_sub(1)),
             });
         }
         self.emit_node_outline_if_visible(effective_key, node, &desc, next_z_base);
@@ -9445,6 +9483,7 @@ impl<'a> ViewBuilder<'a> {
                 node,
                 spec: WidgetSpec::TransformScopeEnd,
                 z_base: next_z_base,
+                depth_z: container_depth_z_offset(next_z_base, self.depth.saturating_sub(1)),
             });
         }
         self.depth = prev_depth;
@@ -9799,6 +9838,7 @@ impl<'a> ViewBuilder<'a> {
             node: anchor_node,
             spec: WidgetSpec::OpacityScopeBegin { opacity: clamped },
             z_base,
+            depth_z: container_depth_z_offset(z_base, self.depth.saturating_sub(1)),
         });
         let node = self.container(key, desc, build);
         self.pending.push(PendingWidget {
@@ -9806,6 +9846,7 @@ impl<'a> ViewBuilder<'a> {
             node,
             spec: WidgetSpec::OpacityScopeEnd,
             z_base,
+            depth_z: container_depth_z_offset(z_base, self.depth.saturating_sub(1)),
         });
         node
     }
@@ -9832,6 +9873,7 @@ impl<'a> ViewBuilder<'a> {
                 edge,
             },
             z_base,
+            depth_z: container_depth_z_offset(z_base, self.depth.saturating_sub(1)),
         });
         let result = build(self);
         self.pending.push(PendingWidget {
@@ -9839,6 +9881,7 @@ impl<'a> ViewBuilder<'a> {
             node: host_node,
             spec: WidgetSpec::PopupSlideScopeEnd,
             z_base,
+            depth_z: container_depth_z_offset(z_base, self.depth.saturating_sub(1)),
         });
         result
     }
@@ -9872,6 +9915,7 @@ impl<'a> ViewBuilder<'a> {
             node: unbound_world::no_node(),
             spec: WidgetSpec::LayoutTransitionScopeBegin { scope_key, config },
             z_base,
+            depth_z: container_depth_z_offset(z_base, self.depth.saturating_sub(1)),
         });
         let node = self.container(scope_key, desc, build);
         self.pending[begin_idx].node = node;
@@ -9880,6 +9924,7 @@ impl<'a> ViewBuilder<'a> {
             node,
             spec: WidgetSpec::LayoutTransitionScopeEnd { scope_key },
             z_base,
+            depth_z: container_depth_z_offset(z_base, self.depth.saturating_sub(1)),
         });
         node
     }
@@ -9947,6 +9992,7 @@ impl<'a> ViewBuilder<'a> {
                 enter_hint,
             },
             z_base,
+            depth_z: container_depth_z_offset(z_base, self.depth.saturating_sub(1)),
         });
         let node = self.container(node_key, desc, build);
         self.pending[begin_idx].node = node;
@@ -9955,6 +10001,7 @@ impl<'a> ViewBuilder<'a> {
             node,
             spec: WidgetSpec::LayoutTransitionItemEnd { item_key },
             z_base,
+            depth_z: container_depth_z_offset(z_base, self.depth.saturating_sub(1)),
         });
         node
     }
@@ -10044,6 +10091,7 @@ impl<'a> ViewBuilder<'a> {
                 options,
             },
             z_base,
+            depth_z: container_depth_z_offset(z_base, self.depth.saturating_sub(1)),
         });
         build(self);
         self.pending.push(PendingWidget {
@@ -10054,6 +10102,7 @@ impl<'a> ViewBuilder<'a> {
                 overlay_key,
             },
             z_base,
+            depth_z: container_depth_z_offset(z_base, self.depth.saturating_sub(1)),
         });
     }
 
@@ -10235,6 +10284,7 @@ impl<'a> ViewBuilder<'a> {
             node,
             spec,
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
         self.emit_node_outline_if_visible(effective_key, node, &desc, outline_z_base);
         node
@@ -10266,7 +10316,14 @@ impl<'a> ViewBuilder<'a> {
         if desc.outline_width <= 0.0 || !outline_color.is_visible() {
             return;
         }
-        let outline_z = z_base.saturating_add(desc.resolved_outline_z_offset());
+        let outline_z = if z_base >= PORTAL_Z_BASE as u16 {
+            let base = container_depth_z_offset(z_base, self.depth);
+            let elevated =
+                u16::from(desc.resolved_outline_z_offset() >= unbound_abi::OUTLINE_Z_ELEVATED);
+            z_base.saturating_add(base.saturating_add(elevated))
+        } else {
+            z_base.saturating_add(desc.resolved_outline_z_offset())
+        };
         self.pending.push(PendingWidget {
             key: effective_key
                 .wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -10281,6 +10338,7 @@ impl<'a> ViewBuilder<'a> {
                 z: outline_z,
             },
             z_base,
+            depth_z: container_depth_z_offset(z_base, self.depth),
         });
     }
 
@@ -10420,6 +10478,7 @@ impl<'a> ViewBuilder<'a> {
             node,
             spec: WidgetSpec::UiWidget(Arc::new(widget)),
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
         self.emit_node_outline_if_visible(effective_key, node, &desc, outline_z_base);
         node
@@ -11897,7 +11956,7 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let depth_z = desc
             .z
-            .unwrap_or_else(|| (80u16.saturating_add(self.depth.saturating_mul(6))).min(480));
+            .unwrap_or_else(|| container_depth_z_offset(self.z_base, self.depth));
         self.widget(
             id,
             layout_desc,
@@ -11947,7 +12006,7 @@ impl<'a> ViewBuilder<'a> {
         }
         let depth_z = desc
             .z
-            .unwrap_or_else(|| (80u16.saturating_add(self.depth.saturating_mul(6))).min(480));
+            .unwrap_or_else(|| container_depth_z_offset(self.z_base, self.depth));
         self.pending.push(PendingWidget {
             key: 0,
             node: self.parent,
@@ -11959,6 +12018,7 @@ impl<'a> ViewBuilder<'a> {
                 chunk_id: desc.chunk_id,
             },
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
     }
 
@@ -11990,7 +12050,7 @@ impl<'a> ViewBuilder<'a> {
     /// 子 `CustomViewport`；同时将其绝对深度封顶于所属 `ZBand` 上界之内（预留 1 档给
     /// 视口边框图元 `z + 1`），严禁跨带越界压过更高层级。
     fn effective_custom_viewport_z(&self, requested_z: u16) -> u16 {
-        let base_depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
+        let base_depth_z = container_depth_z_offset(self.z_base, self.depth);
         let min_rel_z = base_depth_z.saturating_add(1);
         let band_max = z_band_for_base(self.z_base).max();
         let max_rel_z = band_max.saturating_sub(1).saturating_sub(self.z_base);
@@ -12052,6 +12112,7 @@ impl<'a> ViewBuilder<'a> {
             node,
             spec,
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
         let overlay_pending_start = self.pending.len();
         let prev_parent = core::mem::replace(&mut self.parent, node);
@@ -12100,12 +12161,21 @@ impl<'a> ViewBuilder<'a> {
                 continue;
             }
             let z_base = entry.z_base;
+            // 同步抬升浮层域内 `depth_z`，确保紧致原子包络下的文本与交互控件同样严格高于自定义视口。
+            let min_depth_z = control_floor.saturating_sub(z_base).saturating_sub(1);
+            if entry.depth_z < min_depth_z {
+                entry.depth_z = min_depth_z;
+            }
             match &mut entry.spec {
                 WidgetSpec::BoxSurface { z, .. }
                 | WidgetSpec::InteractiveHit { z, .. }
                 | WidgetSpec::BoxOutline { z, .. } => {
                     if *z < surface_floor {
-                        let rel = (z.saturating_sub(z_base).saturating_sub(80) / 6).min(6);
+                        let rel = if z_base >= PORTAL_Z_BASE as u16 {
+                            (z.saturating_sub(z_base).saturating_sub(4) / 2).min(6)
+                        } else {
+                            (z.saturating_sub(z_base).saturating_sub(80) / 6).min(6)
+                        };
                         *z = surface_floor.saturating_add(rel).min(band_max);
                     }
                 }
@@ -12484,9 +12554,18 @@ impl<'a> ViewBuilder<'a> {
         const MODAL_SUBBAND_MAX: u16 = ZBand::MODAL_MAX.saturating_sub(LAYER_STRIDE);
 
         let idx = u16::try_from(stack_idx).unwrap_or(40).min(40);
+        const WINDOW_OVERLAY_STRIDE: u16 = 128;
+        const WINDOW_OVERLAY_SUBBAND_MAX: u16 =
+            ZBand::WINDOW_OVERLAY_MAX.saturating_sub(WINDOW_OVERLAY_STRIDE - 1);
+
         match kind {
             unbound_widgets::overlay::OverlayKind::FloatingChrome
-            | unbound_widgets::overlay::OverlayKind::WindowOverlay => ZBand::WINDOW_OVERLAY_BASE,
+            | unbound_widgets::overlay::OverlayKind::WindowOverlay => {
+                let step = u16::try_from(stack_idx).unwrap_or(u16::MAX);
+                ZBand::WINDOW_OVERLAY_BASE
+                    .saturating_add(step.saturating_mul(WINDOW_OVERLAY_STRIDE))
+                    .min(WINDOW_OVERLAY_SUBBAND_MAX)
+            }
             unbound_widgets::overlay::OverlayKind::Tooltip => ZBand::TOP_MOST_TOOLTIP_BASE
                 .saturating_add(idx.saturating_mul(ZBand::TOP_MOST_STRIDE))
                 .min(ZBand::TOP_MOST_TOOLTIP_MAX),
@@ -12746,6 +12825,7 @@ impl<'a> ViewBuilder<'a> {
                     hit_scrim: true,
                 },
                 z_base: overlay_z,
+                depth_z: container_depth_z_offset(overlay_z, self.depth.saturating_sub(1)),
             });
         }
         self.parent = overlay_node;
@@ -13165,11 +13245,12 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_visibility: unbound_widgets::ScrollBarVisibility::Auto,
                 scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
                 persistence: unbound_widgets::ScrollPersistence::Ephemeral,
-                viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
+                viewport_depth_z: container_depth_z_offset(self.z_base, self.depth),
                 scrollbar_host_rect: None,
                 scrollbar_host_node: None,
             })),
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
 
         self.parent = content_node;
@@ -13189,6 +13270,7 @@ impl<'a> ViewBuilder<'a> {
                 config: transition,
             },
             z_base,
+            depth_z: container_depth_z_offset(z_base, self.depth.saturating_sub(1)),
         });
         let lt_scope_node = self.container(lt_scope_node_key, lt_scope_desc, |scope_ui| {
             for idx in window.first..window.last {
@@ -13222,6 +13304,7 @@ impl<'a> ViewBuilder<'a> {
                 scope_key: effective_key,
             },
             z_base,
+            depth_z: container_depth_z_offset(z_base, self.depth.saturating_sub(1)),
         });
         self.depth = prev_depth;
 
@@ -13230,6 +13313,7 @@ impl<'a> ViewBuilder<'a> {
             node: scroll_node,
             spec: WidgetSpec::ScrollScopeEnd,
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
         self.parent = parent_saved;
         scroll_node
@@ -13266,9 +13350,10 @@ impl<'a> ViewBuilder<'a> {
             spec: WidgetSpec::VirtualViewportScopeBegin {
                 viewport_key: effective_key,
                 config,
-                viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
+                viewport_depth_z: container_depth_z_offset(self.z_base, self.depth),
             },
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
 
         let parent_saved = core::mem::replace(&mut self.parent, vp_node);
@@ -13283,6 +13368,7 @@ impl<'a> ViewBuilder<'a> {
             node: vp_node,
             spec: WidgetSpec::VirtualViewportScopeEnd,
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
         vp_node
     }
@@ -13345,11 +13431,12 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_visibility,
                 scrollbar_style,
                 persistence: unbound_widgets::ScrollPersistence::Ephemeral,
-                viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
+                viewport_depth_z: container_depth_z_offset(self.z_base, self.depth),
                 scrollbar_host_rect: None,
                 scrollbar_host_node: None,
             })),
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
 
         self.parent = content_node;
@@ -13367,6 +13454,7 @@ impl<'a> ViewBuilder<'a> {
                 config: transition,
             },
             z_base,
+            depth_z: container_depth_z_offset(z_base, self.depth.saturating_sub(1)),
         });
         let lt_scope_node = self.container(lt_scope_node_key, lt_scope_desc, |scope_ui| {
             for idx in visible {
@@ -13398,6 +13486,7 @@ impl<'a> ViewBuilder<'a> {
                 scope_key: effective_key,
             },
             z_base,
+            depth_z: container_depth_z_offset(z_base, self.depth.saturating_sub(1)),
         });
         self.depth = prev_depth;
 
@@ -13406,6 +13495,7 @@ impl<'a> ViewBuilder<'a> {
             node: scroll_node,
             spec: WidgetSpec::ScrollScopeEnd,
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
         self.parent = parent_saved;
         scroll_node
@@ -13521,7 +13611,7 @@ impl<'a> ViewBuilder<'a> {
         );
         self.declare_semantic(key, Role::Grid, "VirtualMasonry");
         if effective_key != 0 {
-            let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
+            let depth_z = container_depth_z_offset(self.z_base, self.depth);
             self.pending.push(PendingWidget {
                 key: effective_key,
                 node: scroll_node,
@@ -13534,6 +13624,7 @@ impl<'a> ViewBuilder<'a> {
                     focus_radius: 0.0,
                 },
                 z_base: self.z_base,
+                depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
             });
         }
 
@@ -13556,11 +13647,12 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_visibility: unbound_widgets::ScrollBarVisibility::Auto,
                 scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
                 persistence: unbound_widgets::ScrollPersistence::Ephemeral,
-                viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
+                viewport_depth_z: container_depth_z_offset(self.z_base, self.depth),
                 scrollbar_host_rect: None,
                 scrollbar_host_node: None,
             })),
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
 
         self.parent = content_node;
@@ -13585,6 +13677,7 @@ impl<'a> ViewBuilder<'a> {
             node: scroll_node,
             spec: WidgetSpec::ScrollScopeEnd,
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
         if let Some(marquee_rect) = desc.marquee_rect {
             self.pending.push(PendingWidget {
@@ -13592,6 +13685,7 @@ impl<'a> ViewBuilder<'a> {
                 node: scroll_node,
                 spec: WidgetSpec::MarqueeOverlay { marquee_rect },
                 z_base: self.z_base,
+                depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
             });
         }
         self.parent = parent_saved;
@@ -14028,6 +14122,7 @@ impl<'a> ViewBuilder<'a> {
                 node,
                 spec: WidgetSpec::SurfaceChrome(chrome),
                 z_base: card_z,
+                depth_z: container_depth_z_offset(card_z, self.depth.saturating_sub(1)),
             },
         );
         node
@@ -14478,6 +14573,10 @@ impl<'a> ViewBuilder<'a> {
                                     node: item_node,
                                     spec: WidgetSpec::SurfaceChrome(chrome),
                                     z_base: card_z,
+                                    depth_z: container_depth_z_offset(
+                                        card_z,
+                                        stack.depth.saturating_sub(1),
+                                    ),
                                 },
                             );
                         }
@@ -16323,11 +16422,12 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_visibility,
                 scrollbar_style,
                 persistence,
-                viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
+                viewport_depth_z: container_depth_z_offset(self.z_base, self.depth),
                 scrollbar_host_rect: None,
                 scrollbar_host_node: None,
             })),
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
         self.parent = content_node;
         let prev_depth = self.depth;
@@ -16341,6 +16441,7 @@ impl<'a> ViewBuilder<'a> {
             node: scroll_node,
             spec: WidgetSpec::ScrollScopeEnd,
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
         self.parent = parent_saved;
         scroll_node
@@ -16458,11 +16559,12 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_visibility,
                 scrollbar_style,
                 persistence,
-                viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
+                viewport_depth_z: container_depth_z_offset(self.z_base, self.depth),
                 scrollbar_host_rect: None,
                 scrollbar_host_node: None,
             })),
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
         self.parent = content_node;
         let prev_depth = self.depth;
@@ -16476,6 +16578,7 @@ impl<'a> ViewBuilder<'a> {
             node: scroll_node,
             spec: WidgetSpec::ScrollScopeEnd,
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
         self.parent = parent_saved;
         scroll_node
@@ -16540,11 +16643,12 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_visibility,
                 scrollbar_style,
                 persistence,
-                viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
+                viewport_depth_z: container_depth_z_offset(self.z_base, self.depth),
                 scrollbar_host_rect: None,
                 scrollbar_host_node: None,
             })),
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
         self.parent = content_node;
         let prev_depth = self.depth;
@@ -16558,6 +16662,7 @@ impl<'a> ViewBuilder<'a> {
             node: scroll_node,
             spec: WidgetSpec::ScrollScopeEnd,
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
         self.parent = parent_saved;
         scroll_node
@@ -16687,6 +16792,7 @@ impl<'a> ViewBuilder<'a> {
             node,
             spec: WidgetSpec::UiWidget(Arc::new(split_pane)),
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
         node
     }
@@ -16853,6 +16959,7 @@ impl<'a> ViewBuilder<'a> {
             node,
             spec: WidgetSpec::UiWidget(Arc::new(split_pane.with_gutter_rect(geom.gutter_rect))),
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
         node
     }
@@ -17144,6 +17251,7 @@ impl<'a> ViewBuilder<'a> {
                     color: unbound_theme::Token::TEXT_PRIMARY,
                 },
                 z_base: self.z_base,
+                depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
             });
         } else {
             self.pending.push(PendingWidget {
@@ -17156,6 +17264,7 @@ impl<'a> ViewBuilder<'a> {
                     overflow: TextOverflow::Clip,
                 },
                 z_base: self.z_base,
+                depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
             });
         }
         node
@@ -17186,6 +17295,7 @@ impl<'a> ViewBuilder<'a> {
             node,
             spec: WidgetSpec::Text { text, style, color },
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
         node
     }
@@ -17287,6 +17397,7 @@ impl<'a> ViewBuilder<'a> {
                 overflow,
             },
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
         node
     }
@@ -17368,6 +17479,7 @@ impl<'a> ViewBuilder<'a> {
             node,
             spec: WidgetSpec::RichTextLine(desc),
             z_base: self.z_base,
+            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
         });
         node
     }
@@ -17795,6 +17907,7 @@ impl<'a> ViewBuilder<'a> {
                     edge: slide_edge,
                 },
                 z_base: popup_z_u16,
+                depth_z: container_depth_z_offset(popup_z_u16, self.depth.saturating_sub(1)),
             });
             let chrome_insert_idx = self.pending.len();
             let popup_node = self.container_semantic(
@@ -17944,13 +18057,18 @@ impl<'a> ViewBuilder<'a> {
                                 scrollbar_visibility: unbound_widgets::ScrollBarVisibility::Auto,
                                 scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
                                 persistence: unbound_widgets::ScrollPersistence::Ephemeral,
-                                viewport_depth_z: (80u16
-                                    .saturating_add(popup.depth.saturating_mul(6)))
-                                .min(480),
+                                viewport_depth_z: container_depth_z_offset(
+                                    popup_z_u16,
+                                    popup.depth,
+                                ),
                                 scrollbar_host_rect: None,
                                 scrollbar_host_node: None,
                             })),
                             z_base: popup_z_u16,
+                            depth_z: container_depth_z_offset(
+                                popup_z_u16,
+                                popup.depth.saturating_sub(1),
+                            ),
                         });
                         popup.parent = content_node;
                         let prev_depth = popup.depth;
@@ -17964,6 +18082,10 @@ impl<'a> ViewBuilder<'a> {
                             node: scroll_node,
                             spec: WidgetSpec::ScrollScopeEnd,
                             z_base: popup_z_u16,
+                            depth_z: container_depth_z_offset(
+                                popup_z_u16,
+                                popup.depth.saturating_sub(1),
+                            ),
                         });
                         popup.parent = parent_saved;
                     } else {
@@ -17982,6 +18104,7 @@ impl<'a> ViewBuilder<'a> {
                     node: popup_node,
                     spec: WidgetSpec::SurfaceChrome(popup_chrome),
                     z_base: popup_z_u16,
+                    depth_z: container_depth_z_offset(popup_z_u16, self.depth.saturating_sub(1)),
                 },
             );
             self.pending.push(PendingWidget {
@@ -17989,6 +18112,7 @@ impl<'a> ViewBuilder<'a> {
                 node: slide_begin_host,
                 spec: WidgetSpec::PopupSlideScopeEnd,
                 z_base: popup_z_u16,
+                depth_z: container_depth_z_offset(popup_z_u16, self.depth.saturating_sub(1)),
             });
             self.z_base = prev_z_base;
             self.key_scope = old_scope;
@@ -19753,6 +19877,8 @@ pub struct AppRuntime<A: Application> {
     only_builtin_anim_dirty: bool,
     /// 上一帧 `layout_pending` 是否实际执行了 Taffy 布局求解。
     last_frame_ran_layout: bool,
+    /// 最近一帧的浮层栈帧级不变量审计报告（ADR-0126 / #2199）。
+    last_overlay_audit: crate::testing::OverlayStackAudit,
     /// 最近一帧自动推导出的物理像素脏区（`None` 表示全帧回退）。
     last_damage_rect: Option<unbound_gpu::damage::DamageRect>,
     /// 最近一帧命中的 CPU 重建快路径分级。
@@ -20246,6 +20372,7 @@ impl<A: Application> AppRuntime<A> {
             retained_anim_slots: Vec::new(),
             only_builtin_anim_dirty: false,
             last_frame_ran_layout: false,
+            last_overlay_audit: crate::testing::OverlayStackAudit::default(),
             last_damage_rect: None,
             last_cpu_redraw_tier: CpuRedrawTier::Skipped,
             tier1_zero_layout_frames: 0,
@@ -20397,7 +20524,8 @@ impl<A: Application> AppRuntime<A> {
             applied_ui_font_family: None,
             applied_mono_font_family: None,
             applied_font_scale: 1.0,
-            applied_surface_context: unbound_widgets::SurfaceContext::default(),
+            applied_surface_context: unbound_widgets::SurfaceContext::default()
+                .with_supports_backdrop(true),
             semantic_intents: FxHashMap::default(),
             semantic_regions: Vec::new(),
             form_bindings: FormBindingStore::new(),
@@ -24382,6 +24510,12 @@ impl<A: Application> AppRuntime<A> {
     pub fn invalidate_paint(&mut self) {
         self.dirty = self.dirty.merge(DirtyFlags::PAINT);
         self.only_builtin_anim_dirty = false;
+    }
+
+    /// 返回最近一帧的浮层栈帧级不变量审计报告（ADR-0126 / #2199）。
+    #[must_use]
+    pub fn last_frame_overlay_audit(&self) -> &crate::testing::OverlayStackAudit {
+        &self.last_overlay_audit
     }
 
     /// 返回最近一帧自动推导出的物理像素脏区（`None` 表示全帧回退）。
@@ -29903,9 +30037,14 @@ impl<A: Application> AppRuntime<A> {
                 //    - 爆炸视图激活时拆分 3D 盒模型（尾部注入 3D 段）与 2D 投影标签（留 2D 叠加段）；
                 //    - 常规 2D Elements / PickMode::Element 绘四层盒模型。
                 if self.inspector.is_frame_highlight_exclusive() {
-                    let highlight_out =
-                        self.inspector
-                            .emit_frame_highlight_overlay(&snapshot, host_offset, scale);
+                    let highlight_out = self
+                        .inspector
+                        .emit_frame_highlight_overlay_with_surface_context(
+                            &snapshot,
+                            host_offset,
+                            scale,
+                            self.ctx.surface_context().with_supports_backdrop(false),
+                        );
                     let hl_payload_base = self.collector.payloads.len() as u32;
                     self.collector.payloads.extend(highlight_out.payloads);
                     for mut prim in highlight_out.primitives {
@@ -30017,6 +30156,7 @@ impl<A: Application> AppRuntime<A> {
                         &snapshot,
                         self.inspector.devtools(),
                         &mut text_ctx,
+                        self.ctx.surface_context().with_supports_backdrop(false),
                     );
                     resolve_widget_output_icons(
                         &mut panel_out.output,
@@ -30200,6 +30340,23 @@ impl<A: Application> AppRuntime<A> {
         self.sync_overlay_context();
         self.sync_mounted_widgets_context();
         self.sync_layout_parents_context();
+
+        // 帧末执行 `OverlayStackAudit` 4 条浮层硬不变量审计，调试构建输出结构化告警（ADR-0126 / #2199）。
+        let overlay_audit = crate::testing::audit_overlay_stack(self);
+        #[cfg(debug_assertions)]
+        if !overlay_audit.is_clean() {
+            for violation in overlay_audit.violations() {
+                tracing::warn!(
+                    target: "unbound_app::overlay_audit",
+                    kind = ?violation.kind,
+                    overlay_key = violation.overlay_key,
+                    node_key = violation.node_key,
+                    detail = %violation.detail,
+                    "overlay stack frame invariant violation"
+                );
+            }
+        }
+        self.last_overlay_audit = overlay_audit;
 
         // 仅图元*索引指向*的表决定切片修补（slice patch）能否修复图元池。
         // 负载变更（字形、渐变）通过 `aux_changed` 单独上传，因此在文本字段中
@@ -48504,7 +48661,9 @@ mod tests {
                             10_500,
                         )
                         .with_node(OVERFLOW_BD_KEY)
-                        .resolve(unbound_widgets::SurfaceContext::default())
+                        .resolve(
+                            unbound_widgets::SurfaceContext::default().with_supports_backdrop(true),
+                        )
                         .backdrop
                         .expect("valid backdrop");
                         island.request_backdrop(req);
@@ -48565,7 +48724,8 @@ mod tests {
             island_bd.z < bg_max_z
                 && bg_max_z > unbound_abi::ZBand::FLOW_MAX
                 && bg_max_z <= btn_text_min_z
-                && btn_text_min_z < caption_min_z
+                && btn_text_min_z <= caption_min_z
+                && caption_min_z <= island_bd.z.saturating_add(63)
                 && caption_min_z < unbound_abi::ZBand::POPUP_BASE,
             "floating surface child z hierarchy must stay unflattened: backdrop={}, btn_bg={}, btn_text={}, caption={}",
             island_bd.z,

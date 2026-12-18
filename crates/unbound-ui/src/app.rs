@@ -1280,6 +1280,18 @@ impl AppContext {
         self.corner_settings
     }
 
+    /// 构造当前帧的表面材质解析上下文（主画布管线支持毛玻璃背板合成）。
+    #[must_use]
+    pub const fn surface_context(&self) -> unbound_widgets::SurfaceContext {
+        unbound_widgets::SurfaceContext {
+            theme: self.theme,
+            style: self.surface_style,
+            system_transparency_enabled: self.transparency_enabled,
+            corner: self.corner_context(),
+            supports_backdrop: true,
+        }
+    }
+
     /// 构造当前帧的全局圆角解析上下文。
     #[must_use]
     pub const fn corner_context(&self) -> unbound_theme::CornerContext {
@@ -2747,7 +2759,7 @@ impl<A: UnboundApp> RunnerHost<A> {
         let elapsed_secs = now.saturating_duration_since(self.started_at).as_secs_f64();
         let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale)
             .with_high_contrast(self.ctx.theme == ThemeKind::HighContrast)
-            .with_corner_context(self.ctx.corner_context())
+            .with_surface_context(self.ctx.surface_context())
             .with_animation_context(elapsed_secs, self.ctx.reduced_motion)
             .with_motion_policy(self.ctx.motion_policy)
             .with_viewport_slots(&self.viewport_slots);
@@ -5105,7 +5117,8 @@ fn run_app_headless<A: UnboundApp>(
             icon_atlas.begin_frame(frame_idx);
             text.begin_frame(frame_idx);
             let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, ctx.scale)
-                .with_high_contrast(ctx.theme == ThemeKind::HighContrast);
+                .with_high_contrast(ctx.theme == ThemeKind::HighContrast)
+                .with_surface_context(ctx.surface_context());
             app.draw(&ctx, &mut canvas);
         }
         return Ok(());
@@ -5218,7 +5231,8 @@ fn run_app_headless<A: UnboundApp>(
                 icon_atlas.begin_frame(frame_idx);
                 text.begin_frame(frame_idx);
                 let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, ctx.scale)
-                    .with_high_contrast(ctx.theme == ThemeKind::HighContrast);
+                    .with_high_contrast(ctx.theme == ThemeKind::HighContrast)
+                    .with_surface_context(ctx.surface_context());
                 app.draw(&ctx, &mut canvas);
             }
             std::thread::sleep(Duration::from_millis(16));
@@ -5862,7 +5876,8 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
         self.icon_atlas.begin_frame(self.icon_frame_counter);
         self.text.begin_frame(self.icon_frame_counter);
         let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale)
-            .with_high_contrast(self.ui_ctx.theme == ThemeKind::HighContrast);
+            .with_high_contrast(self.ui_ctx.theme == ThemeKind::HighContrast)
+            .with_surface_context(self.ui_ctx.surface_context());
         self.app.draw(&self.ui_ctx, &mut canvas);
         let (out, backdrops, custom_viewports, compare_diff_params) = canvas.into_widget_output();
         view.push_with_compare_diff(FACADE_CONTENT_NODE_KEY, out, compare_diff_params);
@@ -5914,7 +5929,8 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
         self.ui_ctx.ui_scale = frame.scale;
         let scale = view.ctx.effective_scale;
         let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale)
-            .with_high_contrast(self.ui_ctx.theme == ThemeKind::HighContrast);
+            .with_high_contrast(self.ui_ctx.theme == ThemeKind::HighContrast)
+            .with_surface_context(self.ui_ctx.surface_context().with_supports_backdrop(false));
         let taken = self.app.draw_scale_osd(&self.ui_ctx, frame, &mut canvas);
         if taken {
             let out = canvas.into_topmost_overlay_output(MANAGED_SCALE_OSD_KEY, frame.pill_rect);

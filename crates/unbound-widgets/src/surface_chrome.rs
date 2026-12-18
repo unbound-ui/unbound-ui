@@ -28,6 +28,12 @@ pub struct SurfaceContext {
     pub system_transparency_enabled: bool,
     /// 全局圆角解析上下文（控制圆角半径缩放、直角归零与超椭圆曲率指数）。
     pub corner: CornerContext,
+    /// 当前渲染管线是否已接通毛玻璃背板模糊合成通道（`SceneCollector::backdrops`）。
+    ///
+    /// 默认值为 `false`：未接通背板合成的独立渲染路径（如 DevTools、HUD、检查器与托盘菜单）
+    /// 在有效材质为 `Acrylic` 时自动降级为不透明 `SurfaceStyle::Solid`，避免丢弃 `backdrop`
+    /// 后出现近乎全透明的幽灵底板。
+    pub supports_backdrop: bool,
 }
 
 impl Default for SurfaceContext {
@@ -37,6 +43,7 @@ impl Default for SurfaceContext {
             style: SurfaceStyle::Acrylic,
             system_transparency_enabled: true,
             corner: CornerContext::default(),
+            supports_backdrop: false,
         }
     }
 }
@@ -46,6 +53,13 @@ impl SurfaceContext {
     #[must_use]
     pub const fn with_corner(mut self, corner: CornerContext) -> Self {
         self.corner = corner;
+        self
+    }
+
+    /// 链式设置当前渲染管线是否支持实时毛玻璃背板合成。
+    #[must_use]
+    pub const fn with_supports_backdrop(mut self, supports_backdrop: bool) -> Self {
+        self.supports_backdrop = supports_backdrop;
         self
     }
 }
@@ -78,6 +92,7 @@ pub struct SurfaceChrome {
 }
 
 /// [`SurfaceChrome`] 经 [`SurfaceContext`] 解析后产出的最终图元与背板模糊请求。
+#[must_use]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedSurfaceChrome {
     /// 最终生效的物理表面配方。
@@ -215,13 +230,22 @@ impl SurfaceChrome {
     /// 结合当前运行时 [`SurfaceContext`] 解析最终图元与背板模糊请求。
     #[must_use]
     pub fn resolve(&self, ctx: SurfaceContext) -> ResolvedSurfaceChrome {
-        let recipe = SurfaceRecipe::resolve_with_override(
+        let mut recipe = SurfaceRecipe::resolve_with_override(
             ctx.theme,
             ctx.style,
             self.role,
             ctx.system_transparency_enabled,
             self.surface_override,
         );
+        // 未接通背板模糊合成通道时，将依赖毛玻璃背板的表面自动降级为实色 Solid，杜绝低透明度幽灵底板。
+        if !ctx.supports_backdrop && recipe.acrylic_preset.is_some() {
+            recipe = SurfaceRecipe::resolve(
+                ctx.theme,
+                SurfaceStyle::Solid,
+                self.role,
+                ctx.system_transparency_enabled,
+            );
+        }
 
         let mut primitives = SmallVec::new();
         let mut backdrop = None;
@@ -334,19 +358,55 @@ mod tests {
 
     #[test]
     fn acrylic_overlay_and_panel_emit_backdrop_requests() {
+        let backdrop_ctx = SurfaceContext::default().with_supports_backdrop(true);
         let overlay = SurfaceChrome::overlay(Rect::new(0.0, 0.0, 200.0, 160.0), 1000)
             .with_node(7)
             .with_shadow(12.0);
-        let resolved_ov = overlay.resolve(SurfaceContext::default());
+        let resolved_ov = overlay.resolve(backdrop_ctx);
         let bd = resolved_ov.backdrop.expect("overlay acrylic backdrop");
         assert_eq!(bd.node, 7);
         assert_eq!(bd.z, 1000);
         assert_eq!(bd.preset, unbound_theme::AcrylicPreset::Transient);
 
         let panel = SurfaceChrome::panel(Rect::new(0.0, 0.0, 260.0, 600.0), 200).with_node(8);
-        let resolved_panel = panel.resolve(SurfaceContext::default());
+        let resolved_panel = panel.resolve(backdrop_ctx);
         let pbd = resolved_panel.backdrop.expect("panel acrylic backdrop");
         assert_eq!(pbd.preset, unbound_theme::AcrylicPreset::Pane);
+    }
+
+    #[test]
+    fn default_surface_context_degrades_acrylic_to_opaque_solid_without_backdrop() {
+        let default_ctx = SurfaceContext::default();
+        assert!(!default_ctx.supports_backdrop);
+
+        for theme in [ThemeKind::Light, ThemeKind::Dark] {
+            let ctx = SurfaceContext {
+                theme,
+                style: SurfaceStyle::Acrylic,
+                system_transparency_enabled: true,
+                supports_backdrop: false,
+                ..SurfaceContext::default()
+            };
+            let overlay = SurfaceChrome::overlay(Rect::new(0.0, 0.0, 200.0, 160.0), 1000)
+                .with_node(7)
+                .with_shadow(12.0);
+            let resolved_ov = overlay.resolve(ctx);
+            assert!(resolved_ov.backdrop.is_none());
+            assert_eq!(resolved_ov.recipe.fill_token, Token::ACRYLIC_FALLBACK);
+            assert_eq!(resolved_ov.recipe.fill_opacity, 1.0);
+            assert_eq!(resolved_ov.primitives[0].opacity(), 1.0);
+            assert_eq!(
+                resolved_ov.primitives[0].fill_token_or_uv,
+                u32::from(Token::ACRYLIC_FALLBACK.raw())
+            );
+
+            let panel = SurfaceChrome::panel(Rect::new(0.0, 0.0, 260.0, 600.0), 200).with_node(8);
+            let resolved_panel = panel.resolve(ctx);
+            assert!(resolved_panel.backdrop.is_none());
+            assert_eq!(resolved_panel.recipe.fill_token, Token::SURFACE_RAISED);
+            assert_eq!(resolved_panel.recipe.fill_opacity, 1.0);
+            assert_eq!(resolved_panel.primitives[0].opacity(), 1.0);
+        }
     }
 
     #[test]
@@ -378,17 +438,18 @@ mod tests {
     }
     #[test]
     fn with_opacity_modulates_primitives_and_backdrop_request() {
+        let backdrop_ctx = SurfaceContext::default().with_supports_backdrop(true);
         let rect = Rect::new(0.0, 0.0, 240.0, 64.0);
         let full = SurfaceChrome::overlay(rect, 1000)
             .with_node(11)
-            .resolve(SurfaceContext::default());
+            .resolve(backdrop_ctx);
         let full_bd = full.backdrop.expect("full acrylic backdrop");
         assert!((full_bd.opacity - 1.0).abs() < 1e-6);
 
         let half = SurfaceChrome::overlay(rect, 1000)
             .with_node(11)
             .with_opacity(0.5)
-            .resolve(SurfaceContext::default());
+            .resolve(backdrop_ctx);
         let half_bd = half.backdrop.expect("half acrylic backdrop");
         assert!((half_bd.opacity - 0.5).abs() < 1e-6);
         assert!(
@@ -401,14 +462,14 @@ mod tests {
         let zero = SurfaceChrome::overlay(rect, 1000)
             .with_node(11)
             .with_opacity(0.0)
-            .resolve(SurfaceContext::default());
+            .resolve(backdrop_ctx);
         assert_eq!(zero.primitives[0].opacity(), 0.0);
         assert_eq!(zero.backdrop.expect("zero backdrop").opacity, 0.0);
 
         let clamped_nan = SurfaceChrome::overlay(rect, 1000)
             .with_node(11)
             .with_opacity(f32::NAN)
-            .resolve(SurfaceContext::default());
+            .resolve(backdrop_ctx);
         assert_eq!(
             clamped_nan.backdrop.expect("nan fallback backdrop").opacity,
             1.0

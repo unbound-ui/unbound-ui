@@ -31,9 +31,9 @@ use unbound_widgets::{
 };
 
 use super::emit::{
-    DevToolsPanelLayout, DevToolsPanelOutput, SpanTextEmitter, TOOLBAR_HEIGHT, emit_kv_row,
-    emit_native_badge, emit_native_button, emit_native_button_with_tokens, emit_native_text_input,
-    emit_native_toast, emit_native_tooltip, emit_toolbar_active_dropdown,
+    DevToolsPanelLayout, DevToolsPanelOutput, DevToolsZLayer, SpanTextEmitter, TOOLBAR_HEIGHT,
+    emit_kv_row, emit_native_badge, emit_native_button, emit_native_button_with_tokens,
+    emit_native_text_input, emit_native_toast, emit_native_tooltip, emit_toolbar_active_dropdown,
     emit_toolbar_dropdown_list_with_enabled, emit_top_panel_toolbar, push_fluent_icon,
     push_rgba_rect, soft_primary_button_tokens,
 };
@@ -452,11 +452,12 @@ pub(super) fn emit_frame_panel(
     let mut tooltips: Vec<(u64, Rect, &'static str)> = Vec::new();
     let strings = DevToolsStrings::for_locale(state.locale);
 
-    let z_bg = z_base;
-    let z_chrome = z_base + 1;
-    let z_content = z_base + 2;
-    let z_text = z_base + 4;
-    let z_handle = z_base + 6;
+    let _ = z_base;
+    let z_bg = DevToolsZLayer::PanelBg.z();
+    let z_content = DevToolsZLayer::Content.z();
+    let z_text = z_content + 4;
+    let z_chrome = DevToolsZLayer::Chrome.z();
+    let z_handle = DevToolsZLayer::Handle.z();
 
     // 1. 面板主底板 + 背景拦截热区。
     out.primitives.push(outlined(
@@ -751,7 +752,7 @@ pub(super) fn emit_frame_panel(
                 Vec2::new(history_btn_rect.origin.x, history_btn_rect.max().y + 2.0),
                 snapshot.viewport,
                 history_btn_rect.size.x.max(160.0),
-                z_handle + 22,
+                DevToolsZLayer::SubDropdown.z(),
                 &mut out,
                 &mut emitter,
             );
@@ -782,7 +783,7 @@ pub(super) fn emit_frame_panel(
             ),
             snapshot.viewport,
             tex_res.channel_dropdown_btn_rect.size.x.max(88.0),
-            z_handle + 22,
+            DevToolsZLayer::SubDropdown.z(),
             &mut out,
             &mut emitter,
         );
@@ -815,7 +816,7 @@ pub(super) fn emit_frame_panel(
             ),
             snapshot.viewport,
             160.0,
-            z_handle + 22,
+            DevToolsZLayer::SubDropdown.z(),
             &mut out,
             &mut emitter,
         );
@@ -847,7 +848,7 @@ pub(super) fn emit_frame_panel(
                 ),
                 snapshot.viewport,
                 tex_res.compare_slot_b_btn_rect.size.x.max(150.0),
-                z_handle + 22,
+                DevToolsZLayer::SubDropdown.z(),
                 &mut out,
                 &mut emitter,
             );
@@ -858,7 +859,7 @@ pub(super) fn emit_frame_panel(
         state,
         toolbar_anchors,
         snapshot.viewport,
-        z_handle + 20,
+        DevToolsZLayer::ToolbarDropdown.z(),
         &mut out,
         &mut emitter,
     );
@@ -891,7 +892,7 @@ pub(super) fn emit_frame_panel(
             msg.as_str(),
             10.5,
             500,
-            z_handle + 25,
+            DevToolsZLayer::Toast.z(),
         );
     }
 
@@ -905,7 +906,7 @@ pub(super) fn emit_frame_panel(
         super::emit::emit_context_menu(
             &state.context_menu,
             snapshot.viewport,
-            z_handle + 24,
+            DevToolsZLayer::ContextMenu.z(),
             &mut out,
             &mut emitter,
         )
@@ -930,7 +931,7 @@ pub(super) fn emit_frame_panel(
             anchor_rect,
             label,
             shell.panel_rect,
-            z_handle + 30,
+            DevToolsZLayer::Tooltip.z(),
             &mut out,
             &mut emitter,
         );
@@ -1629,7 +1630,8 @@ fn emit_frame_events_pane(
         ..TreeViewTokens::standard()
     };
     let tree_fp = {
-        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+        let surface_ctx = emitter.surface_context();
+        let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut(), surface_ctx);
         adapter.emit_tree_view(
             devtools_frame_events_scroll_key(),
             &desc,

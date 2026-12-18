@@ -460,12 +460,19 @@ impl<A: Application> AppRuntime<A> {
                 }
             });
 
+            let anchor_effective_z = match p.placement {
+                FlyoutPlacement::Anchored { anchor_key, .. } => {
+                    Some(self.resolve_anchor_effective_z(anchor_key).unwrap_or(0))
+                }
+                FlyoutPlacement::Floating { .. } => None,
+            };
             active_surviving.push((p, final_rect, chosen_anchored_placement, final_bounds));
             batch_inputs.push(FlyoutBatchInput {
                 key: p.overlay_key,
                 bounds: final_rect,
                 kind: p.kind,
                 parent_overlay: p.parent_overlay,
+                anchor_effective_z,
             });
         }
 
@@ -529,8 +536,9 @@ impl<A: Application> AppRuntime<A> {
                         DEFAULT_RESIZE_CORNER_SIZE_DP,
                     ) {
                         let handle_key = handle.handle_node_key(p.overlay_key);
-                        let z_offset: u16 = if handle.is_corner() { 930 } else { 920 };
-                        let handle_z = u32::from(assign.batched_z.saturating_add(z_offset));
+                        // 浮层域原子 Z 包络内拖拽热区：边 +60、角 +62，严格收拢在 `[z_base, z_base + 63]`。
+                        let z_offset: u16 = if handle.is_corner() { 62 } else { 60 };
+                        let handle_z = u32::from(final_batched_z.saturating_add(z_offset));
                         self.collector.regions.push(
                             unbound_input::HitRegion::new(
                                 handle_key,
@@ -667,6 +675,59 @@ impl<A: Application> AppRuntime<A> {
             .get(&anchor_key)
             .map(|(rect, _)| *rect)
             .filter(|rect| !rect.is_empty())
+    }
+
+    /// 沿 `anchor_key` 所在节点的祖先链与当帧 `pending` 队列求解锚点宿主最高有效 Z。
+    ///
+    /// 用于确保任何锚定弹层严格高于其宿主浮层或高 Z 局部容器，杜绝锚定浮层被宿主反压遮挡。
+    fn resolve_anchor_effective_z(&self, anchor_key: u64) -> Option<u16> {
+        let mut ancestors: Vec<NodeId> = Vec::new();
+        let mut max_z: u16 = 0;
+        let mut found = false;
+
+        if let Some(&anchor_node) = self.node_keys.get(&anchor_key) {
+            found = true;
+            let mut current = Some(anchor_node);
+            for _ in 0..64 {
+                let Some(id) = current else {
+                    break;
+                };
+                ancestors.push(id);
+                if let Some(node) = self.world.get(id) {
+                    if node.desc.z_index > 0 {
+                        let node_z = u16::try_from(node.desc.z_index).unwrap_or(u16::MAX);
+                        max_z = max_z.max(node_z);
+                    }
+                    current = (!node.parent.is_none()).then_some(node.parent);
+                } else {
+                    break;
+                }
+            }
+        }
+
+        for entry in &self.pending {
+            let matches_anchor = entry.key == anchor_key || ancestors.contains(&entry.node);
+            if !matches_anchor {
+                continue;
+            }
+            found = true;
+            max_z = max_z
+                .max(entry.z_base)
+                .max(entry.z_base.saturating_add(entry.depth_z));
+            match &entry.spec {
+                WidgetSpec::SurfaceChrome(chrome) => {
+                    max_z = max_z.max(chrome.z);
+                }
+                WidgetSpec::BoxSurface { z, .. }
+                | WidgetSpec::BoxOutline { z, .. }
+                | WidgetSpec::InteractiveHit { z, .. } => {
+                    max_z = max_z.max(*z);
+                }
+                _ => {}
+            }
+        }
+
+        found.then_some(max_z)
     }
 }
 

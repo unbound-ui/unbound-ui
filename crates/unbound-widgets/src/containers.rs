@@ -469,6 +469,7 @@ mod tests {
             style: crate::SurfaceStyle::Solid,
             system_transparency_enabled: true,
             corner: unbound_theme::CornerContext::default(),
+            supports_backdrop: true,
         });
         collector.push(1, output);
         assert_eq!(collector.primitives.len(), 5);

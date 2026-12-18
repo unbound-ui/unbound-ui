@@ -162,6 +162,21 @@ STANDALONE_BACKDROP_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
 )
 
+# 规则 9（#2199）：拦截生产代码直接 `.resolve(...).primitives` 丢弃 `ResolvedSurfaceChrome::backdrop`。
+DROPPED_BACKDROP_RESOLVE_RE = re.compile(
+    r"\.resolve\s*\([^;{}]*?\)\s*\.primitives\b",
+    re.DOTALL,
+)
+
+# 规则 10（#2199）：拦截生产代码在 `FlyoutDesc::anchored(...)` 上链式误用 `WindowOverlay` / `FloatingChrome`。
+FLYOUT_WINDOW_OVERLAY_DOWNGRADE_RE = re.compile(
+    r"\bFlyoutDesc::anchored\s*\([^;]*?\.with_kind\s*\(\s*(?:[\w:]+::)?OverlayKind::(?:WindowOverlay|FloatingChrome)\s*\)",
+    re.DOTALL,
+)
+
+# 规则 11（#2199）：拦截 `crates/unbound-devtools/src/` 中手写 `z_handle + <literal>`（必须走 `DevToolsZLayer`）。
+DEVTOOLS_RAW_Z_OFFSET_RE = re.compile(r"\bz_handle\s*\+\s*\d+")
+
 
 @dataclass(frozen=True)
 class LegacyExemption:
@@ -269,6 +284,7 @@ def scan_text(rel_posix: str, text: str) -> list[Violation]:
     block_comment_depth = 0
     block_comment_depth_raw = 0
     clean_lines_with_strings: list[str] = [""] * len(lines)
+    clean_code_lines: list[str] = [""] * len(lines)
 
     for idx, line in enumerate(lines):
         stripped = line.strip()
@@ -320,6 +336,7 @@ def scan_text(rel_posix: str, text: str) -> list[Violation]:
             continue
 
         clean_lines_with_strings[idx] = code_with_strings
+        clean_code_lines[idx] = code
         if not code_stripped:
             continue
 
@@ -404,6 +421,17 @@ def scan_text(rel_posix: str, text: str) -> list[Violation]:
                 )
             )
 
+        # 规则 11（DevTools 源码）：严禁手写 `z_handle + <literal>`，必须走 `DevToolsZLayer`。
+        if rel_posix.startswith("crates/unbound-devtools/src/") and DEVTOOLS_RAW_Z_OFFSET_RE.search(code):
+            violations.append(
+                Violation(
+                    idx + 1,
+                    "devtools-raw-z-offset",
+                    "handwritten `z_handle + <literal>` in unbound-devtools (use `DevToolsZLayer`)",
+                    stripped,
+                )
+            )
+
     # 规则 8（全局）：禁止浮层/抽屉关闭按钮使用纯文本标签（须使用 `FluentIcon::Close`），支持跨行调用匹配。
     joined_with_strings = "\n".join(clean_lines_with_strings)
     for match in TEXT_CLOSE_BUTTON_RE.finditer(joined_with_strings):
@@ -413,6 +441,32 @@ def scan_text(rel_posix: str, text: str) -> list[Violation]:
                 line_no,
                 "text-close-button",
                 "pure text close button label in overlay/drawer control (use `FluentIcon::Close` 28px ghost icon button)",
+                lines[line_no - 1].strip(),
+            )
+        )
+
+    joined_code = "\n".join(clean_code_lines)
+
+    # 规则 9（全局）：禁止生产代码 `.resolve(...).primitives` 直接丢弃 `ResolvedSurfaceChrome::backdrop`。
+    for match in DROPPED_BACKDROP_RESOLVE_RE.finditer(joined_code):
+        line_no = joined_code.count("\n", 0, match.start()) + 1
+        violations.append(
+            Violation(
+                line_no,
+                "dropped-backdrop-resolve",
+                "calling `.resolve(...).primitives` drops `ResolvedSurfaceChrome::backdrop` (consume both `primitives` and `backdrop`, or verify `supports_backdrop = false`)",
+                lines[line_no - 1].strip(),
+            )
+        )
+
+    # 规则 10（全局）：禁止 `FlyoutDesc::anchored(...)` 链式误用 `OverlayKind::WindowOverlay` / `FloatingChrome`。
+    for match in FLYOUT_WINDOW_OVERLAY_DOWNGRADE_RE.finditer(joined_code):
+        line_no = joined_code.count("\n", 0, match.start()) + 1
+        violations.append(
+            Violation(
+                line_no,
+                "flyout-window-overlay-downgrade",
+                "`FlyoutDesc::anchored(...)` must not use `OverlayKind::WindowOverlay` or `FloatingChrome` (use `Popover` / `Menu`)",
                 lines[line_no - 1].strip(),
             )
         )
@@ -676,7 +730,54 @@ fn legacy_calls(rect: Rect) {
     ):
         assert required_dir in scan_rel_dirs, f"Missing required scan dir: {required_dir}"
 
-    print("check_overlay_hygiene self-tests: OK (13/13 passed).")
+    # 14. 规则 `dropped-backdrop-resolve`：拦截直接 `.resolve(...).primitives`，放行完整解构消费与豁免注释。
+    sample_drop_backdrop = """
+fn render_bad(chrome: SurfaceChrome, ctx: SurfaceContext) {
+    let _p = chrome.resolve(ctx).primitives;
+    let _p2 = chrome
+        .resolve(ctx)
+        .primitives;
+    let resolved = chrome.resolve(ctx);
+    let _good = (resolved.primitives, resolved.backdrop);
+    let _ok = chrome.resolve(ctx).primitives; // overlay-hygiene-ok
+}
+"""
+    hits = scan_text("crates/unbound-widgets/src/custom.rs", sample_drop_backdrop)
+    assert len(hits) == 2 and all(h.rule_id == "dropped-backdrop-resolve" for h in hits), (
+        f"Expected 2 dropped-backdrop-resolve violations, got {hits}"
+    )
+
+    # 15. 规则 `flyout-window-overlay-downgrade`：拦截锚定 Flyout 误用 WindowOverlay/FloatingChrome，放行 Popover/positioned。
+    sample_flyout_kind = """
+fn build_flyouts() {
+    let _bad1 = FlyoutDesc::anchored(1, Placement::BottomStart).with_kind(OverlayKind::WindowOverlay);
+    let _bad2 = FlyoutDesc::anchored(2, Placement::BottomStart)
+        .with_width(FlyoutExtent::fixed(120.0))
+        .with_kind(unbound_widgets::overlay::OverlayKind::FloatingChrome);
+    let _good1 = FlyoutDesc::anchored(3, Placement::BottomStart).with_kind(OverlayKind::Popover);
+    let _good2 = FlyoutDesc::positioned(Vec2::ZERO).with_kind(OverlayKind::WindowOverlay);
+}
+"""
+    hits = scan_text("crates/unbound-app/src/sample_flyout.rs", sample_flyout_kind)
+    assert len(hits) == 2 and all(h.rule_id == "flyout-window-overlay-downgrade" for h in hits), (
+        f"Expected 2 flyout-window-overlay-downgrade violations, got {hits}"
+    )
+
+    # 16. 规则 `devtools-raw-z-offset`：拦截 `crates/unbound-devtools/src/` 中手写 `z_handle + <literal>`，放行 `DevToolsZLayer` 与其他 crate。
+    sample_dt_z = """
+fn emit_panel(z_handle: u16) {
+    let _bad = z_handle + 42;
+    let _good = DevToolsZLayer::ToolbarDropdown.z();
+}
+"""
+    hits_bad = scan_text("crates/unbound-devtools/src/emit.rs", sample_dt_z)
+    assert len(hits_bad) == 1 and hits_bad[0].rule_id == "devtools-raw-z-offset", (
+        f"Expected 1 devtools-raw-z-offset violation, got {hits_bad}"
+    )
+    hits_other = scan_text("crates/unbound-app/src/other.rs", sample_dt_z)
+    assert len(hits_other) == 0, f"Non-devtools crate must not trigger devtools-raw-z-offset, got {hits_other}"
+
+    print("check_overlay_hygiene self-tests: OK (16/16 passed).")
     return 0
 
 

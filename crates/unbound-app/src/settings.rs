@@ -3521,6 +3521,7 @@ impl<'a> ViewBuilder<'a> {
                     unbound_widgets::layout_transition::ReorderSuppressionSignal::new(true, 0),
                 ),
                 z_base: self.z_base,
+                depth_z: crate::container_depth_z_offset(self.z_base, 0),
             });
         }
 
@@ -3923,6 +3924,7 @@ impl<'a> ViewBuilder<'a> {
                     node: overlay_node,
                     spec: crate::WidgetSpec::SurfaceChrome(popup_chrome),
                     z_base: overlay_z,
+                    depth_z: crate::container_depth_z_offset(overlay_z, 0),
                 });
 
                 let clip_desc = RawNodeDesc::container()

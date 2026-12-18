@@ -600,7 +600,12 @@ pub fn z_spacing_from_slider_x(track_rect: Rect, pointer_x: f32, fine_step: bool
 /// 无头测试入口：使用回退文本度量与默认 [`SurfaceContext`] 发射爆炸视图顶/底双胶囊 2D 悬浮 HUD。
 #[must_use]
 pub fn emit_exploded_hud(host_content_vp: Rect, state: &ExplodedHudState) -> ExplodedHudOutput {
-    emit_exploded_hud_inner(host_content_vp, state, None, SurfaceContext::default())
+    emit_exploded_hud_inner(
+        host_content_vp,
+        state,
+        None,
+        SurfaceContext::default().with_supports_backdrop(false),
+    )
 }
 
 /// 无头/主题矩阵入口：按显式 [`SurfaceContext`] 发射爆炸视图顶/底双胶囊 2D 悬浮 HUD。
@@ -610,21 +615,27 @@ pub fn emit_exploded_hud_with_surface_context(
     state: &ExplodedHudState,
     surface_ctx: SurfaceContext,
 ) -> ExplodedHudOutput {
-    emit_exploded_hud_inner(host_content_vp, state, None, surface_ctx)
+    emit_exploded_hud_inner(
+        host_content_vp,
+        state,
+        None,
+        surface_ctx.with_supports_backdrop(false),
+    )
 }
 
-/// 生产主入口：直通框架 [`TextCtx`] 发射爆炸视图顶/底双胶囊 2D 悬浮 HUD。
+/// 生产主入口：直通框架 [`TextCtx`] 与宿主真实 [`SurfaceContext`] 发射爆炸视图顶/底双胶囊 2D 悬浮 HUD。
 #[must_use]
 pub fn emit_exploded_hud_with_text_ctx(
     host_content_vp: Rect,
     state: &ExplodedHudState,
     text_ctx: &mut TextCtx<'_>,
+    surface_ctx: SurfaceContext,
 ) -> ExplodedHudOutput {
     emit_exploded_hud_inner(
         host_content_vp,
         state,
         Some(text_ctx),
-        SurfaceContext::default(),
+        surface_ctx.with_supports_backdrop(false),
     )
 }
 
@@ -642,7 +653,8 @@ fn emit_hud_overlay_surface(
         .with_node(node)
         .with_radius(radius)
         .with_elevation(tier)
-        .resolve(surface_ctx);
+        .resolve(surface_ctx.with_supports_backdrop(false));
+    debug_assert!(resolved.backdrop.is_none());
     out.primitives.extend(resolved.primitives);
 }
 

@@ -1,7 +1,7 @@
 //! 标准控件族与声明式 `UiWidget` 的延迟发射逻辑。
 
 use super::EmitCtx;
-use super::apply_z_base;
+use super::{apply_z_base, apply_z_base_with_depth};
 use crate::AppRuntime;
 use crate::Application;
 use crate::CaretBlinkController;
@@ -660,7 +660,7 @@ impl<A: Application> AppRuntime<A> {
             .as_any()
             .downcast_ref::<unbound_widgets::TaskHudDesc>()
             .is_some();
-        let mut output = apply_z_base(raw_output, entry.z_base);
+        let mut output = apply_z_base_with_depth(raw_output, entry.z_base, entry.depth_z);
         if entry.key == WORKSPACE_CONTENT_OVERLAY_NODE_KEY
             && i32::from(entry.z_base) >= PORTAL_Z_BASE
         {

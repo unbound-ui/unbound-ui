@@ -76,12 +76,13 @@ pub use console_emit::{
 pub use emit::{
     DEVTOOLS_HIGHLIGHT_Z_BASE, DEVTOOLS_HIGHLIGHT_Z_MAX, DEVTOOLS_PANEL_Z_BASE,
     DEVTOOLS_PANEL_Z_MAX, DEVTOOLS_TOOLBAR_HEIGHT, DevToolsPanelLayout, DevToolsPanelOutput,
-    ExplodedHighlightOutput, ExplodedHighlightProjection, ExplodedWorldHighlights,
+    DevToolsZLayer, ExplodedHighlightOutput, ExplodedHighlightProjection, ExplodedWorldHighlights,
     build_panel_tabs_desc, compute_char_x_offsets, compute_detail_content_height,
     compute_panel_layout, compute_tree_content_height, emit_devtools_exploded_highlight_overlay,
     emit_devtools_exploded_highlight_overlay_with_text_ctx, emit_devtools_highlight_overlay,
     emit_devtools_highlight_overlay_with_text_ctx, emit_devtools_panel,
-    emit_devtools_panel_with_text_ctx, estimate_panel_tabs_rect, project_exploded_box_screen_aabb,
+    emit_devtools_panel_with_surface_context, emit_devtools_panel_with_text_ctx,
+    estimate_panel_tabs_rect, project_exploded_box_screen_aabb,
 };
 pub use exploded_hud::{
     EXPLODED_HUD_BOTTOM_HEIGHT, EXPLODED_HUD_BOTTOM_SCOPE_ID, EXPLODED_HUD_FILTER_MENU_SCOPE_ID,

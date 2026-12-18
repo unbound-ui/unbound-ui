@@ -827,7 +827,7 @@ mod tests {
         assert_eq!(out.surfaces[0].role, crate::SurfaceRole::Panel);
 
         let mut collector = crate::SceneCollector::new(0);
-        collector.set_surface_context(crate::SurfaceContext::default());
+        collector.set_surface_context(crate::SurfaceContext::default().with_supports_backdrop(true));
         collector.push(60, out);
         assert_eq!(collector.backdrops.len(), 1);
         assert_eq!(
@@ -838,7 +838,7 @@ mod tests {
         let locked = pane.with_surface_override(SurfaceOverride::Style(crate::SurfaceStyle::Solid));
         let locked_out = emit_dock_pane(&locked, DockTokens::standard(), 10);
         let mut locked_col = crate::SceneCollector::new(0);
-        locked_col.set_surface_context(crate::SurfaceContext::default());
+        locked_col.set_surface_context(crate::SurfaceContext::default().with_supports_backdrop(true));
         locked_col.push(61, locked_out);
         assert!(locked_col.backdrops.is_empty());
         assert_eq!(locked_col.primitives[0].opacity(), 1.0);

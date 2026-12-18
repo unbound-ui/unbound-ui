@@ -100,6 +100,10 @@ impl<A: Application> AppRuntime<A> {
             key: menu_key,
             node: crate::NodeId::default(),
             z_base: (super::PORTAL_Z_BASE as u16).saturating_add(40),
+            depth_z: crate::container_depth_z_offset(
+                (super::PORTAL_Z_BASE as u16).saturating_add(40),
+                0,
+            ),
             spec: WidgetSpec::ContextMenu(Box::new(crate::ContextMenuSpec {
                 owner_key: BUILTIN_TEXT_CONTEXT_MENU_KEY,
                 anchor_key: menu.target_key,

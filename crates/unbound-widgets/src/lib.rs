@@ -1474,8 +1474,7 @@ pub use overlay::{
     OverlayEscapeFilter, OverlayGroupId, OverlayHub, OverlayHubEntry, OverlayKind,
     OverlayLayerKind, OverlayMotionKind, OverlayPaddingPreset, OverlayStack, POPUP_GAP,
     PlacedPopup, Placement, PopupPlacement, ResolvedOverlayMotion, TOOLTIP_VIEWPORT_MARGIN,
-    acrylic_surface_primitives, nested_hover_bridge_rect, place_adaptive_popup, place_combo_popup,
-    place_tooltip_in_window,
+    nested_hover_bridge_rect, place_adaptive_popup, place_combo_popup, place_tooltip_in_window,
 };
 pub use pagination::{
     PAGINATION_MAX_PAGE_SLOTS, PAGINATION_SLOT_GAP, PAGINATION_SLOT_PAD, PAGINATION_TOTAL_SLOTS,
@@ -3207,6 +3206,17 @@ pub fn intersect_clip_nodes(outer: &GpuClipNode, inner: &GpuClipNode) -> GpuClip
     node
 }
 
+/// 当帧经 [`SurfaceChrome::resolve`] 解析的浮层主底板审计记录（供 `OverlayStackAudit` 校验无幽灵透明底板）。
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct OverlaySurfaceAuditRecord {
+    /// 所属节点键。
+    pub node: u64,
+    /// 浮层主底板矩形。
+    pub rect: Rect,
+    /// `SurfaceChrome::resolve` 解析后的主底板原始填充不透明度（不含外层动效倍率）。
+    pub resolved_fill_opacity: f32,
+}
+
 /// 将多个控件的输出收集到同一帧中。
 ///
 /// 收集器还为每个控件记录其拥有的图元半开区间。该映射使*局部*重绘成为可能：
@@ -3300,6 +3310,10 @@ pub struct SceneCollector {
     overlay_z_floor: u16,
     /// 本帧已分配的 `overlay.key -> overlay_z` 映射表（确保同浮层跨步发射共享基准 Z）。
     overlay_z_alloc: FxHashMap<u64, u16>,
+    /// 本帧 `ZBand::WindowOverlay` 下一个分配槽位序号（步进 128，上限 `WINDOW_OVERLAY_MAX - 127`）。
+    next_window_overlay_slot: u16,
+    /// 当帧经 `SurfaceChrome::resolve` 解析的浮层主底板审计记录（供 `OverlayStackAudit` 校验无幽灵透明底板）。
+    pub overlay_surface_audits: Vec<OverlaySurfaceAuditRecord>,
     /// 本帧 `ZBand::Popup` 下一个分配槽位序号。
     next_popup_slot: u16,
     /// 本帧 `ZBand::Modal` 下一个分配槽位序号。
@@ -3661,6 +3675,7 @@ impl SceneCollector {
     pub fn new(root: u64) -> Self {
         Self {
             semantics: Semantics::new(root),
+            surface_context: SurfaceContext::default().with_supports_backdrop(true),
             ..Self::default()
         }
     }
@@ -3934,6 +3949,8 @@ impl SceneCollector {
         self.viewport = None;
         self.overlay_z_floor = 0;
         self.overlay_z_alloc.clear();
+        self.next_window_overlay_slot = 0;
+        self.overlay_surface_audits.clear();
         self.next_popup_slot = 0;
         self.next_modal_slot = 0;
         self.next_topmost_slot = 0;
@@ -4846,6 +4863,26 @@ impl SceneCollector {
                     chrome.node = owner_key;
                 }
                 let resolved = chrome.resolve(self.surface_context);
+                if chrome.role == SurfaceRole::Overlay
+                    && chrome.rect.width() > 0.0
+                    && chrome.rect.height() > 0.0
+                    && let Some(bg) = resolved.primitives.iter().find(|p| {
+                        p.prim_type() == unbound_gpu::PrimType::RoundedRect
+                            && p.fill_token_or_uv != 0
+                    })
+                {
+                    let visible_in_clip = self
+                        .clip_stack
+                        .last()
+                        .is_none_or(|entry| chrome.rect.intersects(&entry.bounds));
+                    if visible_in_clip {
+                        self.overlay_surface_audits.push(OverlaySurfaceAuditRecord {
+                            node: chrome.node,
+                            rect: chrome.rect,
+                            resolved_fill_opacity: bg.opacity(),
+                        });
+                    }
+                }
                 for primitive in resolved.primitives {
                     self.finalize_and_push_primitive(
                         primitive,
@@ -5064,7 +5101,16 @@ impl SceneCollector {
         }
         let z = match kind {
             crate::overlay::OverlayKind::FloatingChrome
-            | crate::overlay::OverlayKind::WindowOverlay => unbound_abi::ZBand::WINDOW_OVERLAY_BASE,
+            | crate::overlay::OverlayKind::WindowOverlay => {
+                const WINDOW_OVERLAY_STRIDE: u16 = 128;
+                const WINDOW_OVERLAY_SUBBAND_MAX: u16 = unbound_abi::ZBand::WINDOW_OVERLAY_MAX
+                    .saturating_sub(WINDOW_OVERLAY_STRIDE - 1);
+                let slot = self.next_window_overlay_slot;
+                self.next_window_overlay_slot = self.next_window_overlay_slot.saturating_add(1);
+                unbound_abi::ZBand::WINDOW_OVERLAY_BASE
+                    .saturating_add(slot.saturating_mul(WINDOW_OVERLAY_STRIDE))
+                    .min(WINDOW_OVERLAY_SUBBAND_MAX)
+            }
             crate::overlay::OverlayKind::Menu | crate::overlay::OverlayKind::Popover
                 if nested_level > 0 =>
             {
@@ -5195,6 +5241,19 @@ impl SceneCollector {
                 chrome.node = overlay.key;
             }
             let resolved = chrome.resolve(self.surface_context);
+            if chrome.role == SurfaceRole::Overlay
+                && chrome.rect.width() > 0.0
+                && chrome.rect.height() > 0.0
+                && let Some(bg) = resolved.primitives.iter().find(|p| {
+                    p.prim_type() == unbound_gpu::PrimType::RoundedRect && p.fill_token_or_uv != 0
+                })
+            {
+                self.overlay_surface_audits.push(OverlaySurfaceAuditRecord {
+                    node: chrome.node,
+                    rect: chrome.rect,
+                    resolved_fill_opacity: bg.opacity(),
+                });
+            }
             if !resolved.primitives.is_empty() {
                 let mut merged =
                     Vec::with_capacity(resolved.primitives.len() + overlay.primitives.len());

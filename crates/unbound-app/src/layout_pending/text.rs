@@ -9,8 +9,25 @@ use crate::WidgetSpec;
 use crate::push_resolved_widget_output;
 use crate::scale_text_style;
 use unbound_a11y::A11yNode;
+use unbound_abi::PORTAL_Z_BASE;
 use unbound_math::Rect;
 use unbound_widgets::WidgetOutput;
+
+/// 主内容树（`z_base < PORTAL_Z_BASE`）历史文本层偏移，保持常规画布深度体系零扰动。
+const MAIN_TREE_TEXT_Z_OFFSET: u16 = 705;
+
+/// 解析文本图元最终绘制深度：
+/// - 浮层域（`z_base >= PORTAL_Z_BASE`）：紧贴所属容器 `z_base + depth_z + 1`（`5..=53`），严格收敛在 `[z_base, z_base + 63]`；
+/// - 主内容树（`z_base < PORTAL_Z_BASE`）：沿用历史 `MAIN_TREE_TEXT_Z_OFFSET` 偏移。
+#[inline]
+const fn resolve_text_z(z_base: u16, depth_z: u16) -> u16 {
+    if z_base >= PORTAL_Z_BASE as u16 {
+        let clamped_depth = if depth_z > 52 { 52 } else { depth_z };
+        z_base.saturating_add(clamped_depth.saturating_add(1))
+    } else {
+        z_base.saturating_add(MAIN_TREE_TEXT_Z_OFFSET)
+    }
+}
 
 impl<A: Application> AppRuntime<A> {
     /// 发射单行自适应宽度的行内文本标签。
@@ -56,7 +73,7 @@ impl<A: Application> AppRuntime<A> {
             };
             let mut primitives = Vec::with_capacity(quads.len());
             let mut payloads = Vec::with_capacity(quads.len());
-            let z = entry.z_base.saturating_add(705);
+            let z = resolve_text_z(entry.z_base, entry.depth_z);
             unbound_widgets::primitive::glyphs(&quads, *color, z, &mut primitives, &mut payloads);
             push_resolved_widget_output(
                 &mut self.collector,
@@ -97,7 +114,7 @@ impl<A: Application> AppRuntime<A> {
         if !desc.text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
             let mut resolved = desc.clone();
             resolved.rect = rect;
-            resolved.z = entry.z_base.saturating_add(705);
+            resolved.z = resolve_text_z(entry.z_base, entry.depth_z);
             let font_scale = self.ctx.font_scale();
             if (font_scale - 1.0).abs() > 1e-4 {
                 resolved.base_style = scale_text_style(&resolved.base_style, font_scale);
@@ -152,7 +169,7 @@ impl<A: Application> AppRuntime<A> {
             );
             let mut primitives = Vec::new();
             let mut payloads = Vec::new();
-            let z = entry.z_base.saturating_add(705);
+            let z = resolve_text_z(entry.z_base, entry.depth_z);
             for (idx, line) in lines.iter().enumerate() {
                 if line.is_empty() {
                     continue;

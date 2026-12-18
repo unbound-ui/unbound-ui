@@ -3647,7 +3647,7 @@ mod tests {
         assert_eq!(out.surfaces[0].role, crate::SurfaceRole::Panel);
 
         let mut acrylic = crate::SceneCollector::new(0);
-        acrylic.set_surface_context(crate::SurfaceContext::default());
+        acrylic.set_surface_context(crate::SurfaceContext::default().with_supports_backdrop(true));
         acrylic.push(80, out);
         assert_eq!(acrylic.backdrops.len(), 1);
         assert_eq!(
@@ -3665,7 +3665,8 @@ mod tests {
             &mut ctx,
         );
         let mut locked_col = crate::SceneCollector::new(0);
-        locked_col.set_surface_context(crate::SurfaceContext::default());
+        locked_col
+            .set_surface_context(crate::SurfaceContext::default().with_supports_backdrop(true));
         locked_col.push(81, locked_out);
         assert!(locked_col.backdrops.is_empty());
         assert_eq!(locked_col.primitives[0].opacity(), 1.0);
@@ -3879,7 +3880,8 @@ mod tests {
         assert!((nested_focused.primitives[0].opacity() - 1.0).abs() < 0.01);
 
         let mut single_col = crate::SceneCollector::new(0);
-        single_col.set_surface_context(crate::SurfaceContext::default());
+        single_col
+            .set_surface_context(crate::SurfaceContext::default().with_supports_backdrop(true));
         single_col.push(90, single_out);
         assert!(single_col.backdrops.is_empty());
 
@@ -4169,6 +4171,7 @@ mod tests {
             theme: ThemeKind::Dark,
             style: SurfaceStyle::Acrylic,
             system_transparency_enabled: true,
+            supports_backdrop: true,
             ..SurfaceContext::default()
         });
         acrylic.push(56, out.clone());

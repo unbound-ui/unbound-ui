@@ -89,7 +89,7 @@ fn overlay_surface_escapes_clip_elevates_z_portal_hit_opacity_transform_and_back
     ov.hits.push(HitRegion::new(9001, 0, 1, popup_rect));
     ov.backdrop = unbound_widgets::SurfaceChrome::overlay(popup_rect, 0)
         .with_node(overlay_key)
-        .resolve(unbound_widgets::SurfaceContext::default())
+        .resolve(unbound_widgets::SurfaceContext::default().with_supports_backdrop(true))
         .backdrop;
 
     let mut out = WidgetOutput::default();
@@ -500,9 +500,7 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
     use unbound_gpu::data::PrimType;
     use unbound_theme::{SurfaceStyle, ThemeKind};
     use unbound_widgets::button::{ButtonDesc, emit_button};
-    use unbound_widgets::overlay::{
-        ACRYLIC_OVERLAY_RADIUS, AcrylicPreset, acrylic_surface_primitives,
-    };
+    use unbound_widgets::overlay::{ACRYLIC_OVERLAY_RADIUS, AcrylicPreset};
     use unbound_widgets::{
         AnnotatedScrollBarDesc, MediaTransportControlsDesc, MediaTransportControlsState,
         MinimapDesc, MinimapState, OverlayElevationTier, PerfStatusBarItemDesc,
@@ -623,21 +621,7 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
     mtc_flat.push(9104, mtc_out);
     assert!(mtc_flat.backdrops.is_empty());
 
-    // 5. 旧式亚克力辅助函数、Button、Minimap 与 PixelInspector 均彻底消除 PrimType::Shadow。
-    let legacy_prims = acrylic_surface_primitives(
-        Rect::new(0.0, 0.0, 180.0, 96.0),
-        ACRYLIC_OVERLAY_RADIUS,
-        10,
-        AcrylicPreset::Transient,
-        OverlayElevationTier::Island.shadow_radius(),
-    );
-    assert!(!legacy_prims.is_empty());
-    assert!(
-        legacy_prims
-            .iter()
-            .all(|p| p.prim_type() != PrimType::Shadow)
-    );
-
+    // 5. Button、Minimap 与 PixelInspector 均彻底消除 PrimType::Shadow。
     let btn_desc = ButtonDesc::label("Action").with_shadow(6.0);
     let btn_out = emit_button(9105, &btn_desc, ControlState::default(), &mut []);
     assert!(
@@ -720,4 +704,33 @@ fn hover_preview_and_tooltip_respect_topmost_subband_total_order() {
     assert!((ZBand::TOP_MOST_TOOLTIP_BASE..=ZBand::TOP_MOST_TOOLTIP_MAX).contains(&z_tip));
     assert!(z_tip > z_hp && z_tip > z_toast);
     assert!(z_hp > z_mod && z_mod > z_pop && z_pop > z_win && z_win > ZBand::FLOW_MAX);
+}
+
+#[test]
+fn window_overlay_and_floating_chrome_step_monotonically_by_128_and_clamp_to_9872() {
+    let mut collector = SceneCollector::new(1);
+    let r = Rect::new(16.0, 16.0, 200.0, 100.0);
+    let mut out = WidgetOutput::default();
+    for i in 0u64..80 {
+        let key = 50_000 + i;
+        if i % 2 == 0 {
+            out.overlays.push(OverlaySurface::window_overlay(key, r));
+        } else {
+            out.overlays.push(OverlaySurface::floating_chrome(key, r));
+        }
+    }
+    collector.push(50_000, out);
+
+    let z0 = collector.allocated_overlay_z(50_000).expect("slot 0");
+    let z1 = collector.allocated_overlay_z(50_001).expect("slot 1");
+    let z2 = collector.allocated_overlay_z(50_002).expect("slot 2");
+    assert_eq!(z0, ZBand::WINDOW_OVERLAY_BASE);
+    assert_eq!(z1, ZBand::WINDOW_OVERLAY_BASE + 128);
+    assert_eq!(z2, ZBand::WINDOW_OVERLAY_BASE + 256);
+
+    let max_allowed = ZBand::WINDOW_OVERLAY_MAX - 127;
+    assert_eq!(max_allowed, 9_872);
+    let z_last = collector.allocated_overlay_z(50_079).expect("slot 79");
+    assert_eq!(z_last, max_allowed);
+    assert!(z_last + 63 <= ZBand::WINDOW_OVERLAY_MAX);
 }

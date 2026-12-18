@@ -4,6 +4,7 @@ mod keyboard_a11y;
 mod layout_invariants;
 #[cfg(feature = "offscreen")]
 mod offscreen;
+mod overlay_stack_audit;
 mod scroll_geometry;
 mod surface_overlap;
 mod virtual_desktop;
@@ -17,6 +18,9 @@ pub use layout_invariants::{
 };
 #[cfg(feature = "offscreen")]
 pub use offscreen::{OffscreenInitError, OffscreenTestHarness, RgbaImage, shared_offscreen_gpu};
+pub use overlay_stack_audit::{
+    OverlayAuditKind, OverlayAuditViolation, OverlayStackAudit, audit_overlay_stack,
+};
 pub use scroll_geometry::{
     ScrollShiftVerification, assert_scroll_shifts_nodes_visually, drive_wheel_scroll,
     is_descendant_of, node_screen_rect,
@@ -189,6 +193,8 @@ pub struct HeadlessTestHarness<A: Application> {
     last_report: Option<FrameReport>,
     clock: TestClock,
     gestures: GestureSessionManager,
+    /// 每帧结束后是否强制执行 [`OverlayStackAudit`] 4 条硬不变量断言（默认开启）。
+    enforce_overlay_stack_audit: bool,
 }
 
 impl<A: Application> HeadlessTestHarness<A> {
@@ -202,6 +208,7 @@ impl<A: Application> HeadlessTestHarness<A> {
             last_report: None,
             clock: TestClock::virtual_default(),
             gestures: GestureSessionManager::new(),
+            enforce_overlay_stack_audit: true,
         }
     }
 
@@ -210,6 +217,18 @@ impl<A: Application> HeadlessTestHarness<A> {
     pub fn with_gesture_lease_timeout_ms(mut self, timeout_ms: u64) -> Self {
         self.gestures.set_lease_timeout_ms(timeout_ms);
         self
+    }
+
+    /// 显式开启或关闭每帧自动执行的 [`OverlayStackAudit`] 硬断言门禁（默认开启）。
+    #[must_use]
+    pub const fn with_overlay_stack_audit(mut self, enabled: bool) -> Self {
+        self.enforce_overlay_stack_audit = enabled;
+        self
+    }
+
+    /// 动态调整每帧自动执行的 [`OverlayStackAudit`] 硬断言门禁开关。
+    pub const fn set_overlay_stack_audit(&mut self, enabled: bool) {
+        self.enforce_overlay_stack_audit = enabled;
     }
 
     /// 注册每帧构建前执行的钩子（链式构造）。
@@ -274,6 +293,9 @@ impl<A: Application> HeadlessTestHarness<A> {
         }
         let _ = self.runtime.tick(dt);
         let report = self.runtime.frame(0.0);
+        if self.enforce_overlay_stack_audit {
+            self.runtime.last_frame_overlay_audit().assert_clean();
+        }
         self.last_report = Some(report);
         self.last_report.as_ref().expect("last_report just set")
     }
@@ -283,12 +305,16 @@ impl<A: Application> HeadlessTestHarness<A> {
         let runtime = &mut self.runtime;
         let on_before_render = &mut self.on_before_render;
         let last_report = &mut self.last_report;
+        let enforce_overlay_stack_audit = self.enforce_overlay_stack_audit;
         self.clock.advance_ms_with(ms, |dt| {
             if let Some(hook) = on_before_render.as_mut() {
                 hook(runtime);
             }
             let _ = runtime.tick(dt);
             *last_report = Some(runtime.frame(0.0));
+            if enforce_overlay_stack_audit {
+                runtime.last_frame_overlay_audit().assert_clean();
+            }
         })
     }
 
@@ -409,6 +435,17 @@ impl<A: Application> HeadlessTestHarness<A> {
     /// 断言当前帧满足全部布局越界、兄弟重叠与文本输入裁剪不变量。
     pub fn assert_layout_invariants(&self) {
         assert_headless_layout_invariants(&self.runtime);
+    }
+
+    /// 获取最近一帧的浮层栈帧级不变量审计报告 [`OverlayStackAudit`]。
+    #[must_use]
+    pub fn overlay_stack_audit(&self) -> &OverlayStackAudit {
+        self.runtime.last_frame_overlay_audit()
+    }
+
+    /// 断言当前帧满足全部 4 条 [`OverlayStackAudit`] 浮层硬不变量。
+    pub fn assert_overlay_stack_invariants(&self) {
+        self.runtime.last_frame_overlay_audit().assert_clean();
     }
 }
 

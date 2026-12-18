@@ -375,10 +375,11 @@ fn outline_z_order_respects_flow_subband_and_portal_z_base() {
         selected_outline.depth_u16(),
         min_control_z
     );
-    assert_eq!(
-        portal_outline.depth_u16(),
-        u16::try_from(PORTAL_Z_BASE).expect("PORTAL_Z_BASE fits u16") + OUTLINE_Z_ELEVATED,
-        "outline inside Portal must inherit Portal z_base"
+    let portal_base = u16::try_from(PORTAL_Z_BASE).expect("PORTAL_Z_BASE fits u16");
+    assert!(
+        portal_outline.depth_u16() > portal_base && portal_outline.depth_u16() <= portal_base + 63,
+        "outline inside Portal must inherit Portal z_base within atomic +63 envelope, got {}",
+        portal_outline.depth_u16()
     );
 }
 
@@ -656,7 +657,11 @@ fn leaf_add_with_layout_and_widget_emit_outset_outline_and_z_order() {
     let Ok(portal_base) = u16::try_from(PORTAL_Z_BASE) else {
         panic!("PORTAL_Z_BASE must fit u16");
     };
-    assert_eq!(portal_outline.depth_u16(), portal_base + OUTLINE_Z_ELEVATED);
+    assert!(
+        portal_outline.depth_u16() > portal_base && portal_outline.depth_u16() <= portal_base + 63,
+        "leaf outline inside Portal must inherit Portal z_base within atomic +63 envelope, got {}",
+        portal_outline.depth_u16()
+    );
 
     // 校验祖先 ScrollView 裁剪叶子控件的 BoxOutline。
     let Some(scroll_outline) = find_stroke_by_rgba(&scene.primitives, LEAF_SCROLL_RGBA) else {

@@ -195,7 +195,7 @@ mod tests {
             unbound_widgets::SurfaceChrome::overlay(Rect::new(10.0, 20.0, 200.0, 120.0), 1100)
                 .with_node(7)
                 .with_radius(8.0)
-                .resolve(unbound_widgets::SurfaceContext::default())
+                .resolve(unbound_widgets::SurfaceContext::default().with_supports_backdrop(true))
                 .backdrop
                 .expect("backdrop request");
         widget_req.blur = 24.0;
@@ -215,7 +215,7 @@ mod tests {
         let widget_req =
             unbound_widgets::SurfaceChrome::overlay(Rect::new(0.0, 0.0, 160.0, 90.0), 0)
                 .with_node(9)
-                .resolve(unbound_widgets::SurfaceContext::default())
+                .resolve(unbound_widgets::SurfaceContext::default().with_supports_backdrop(true))
                 .backdrop
                 .expect("transient acrylic request");
         let dark = unbound_theme::win11::dark();
@@ -238,14 +238,14 @@ mod tests {
         let default_req =
             unbound_widgets::SurfaceChrome::overlay(Rect::new(0.0, 0.0, 120.0, 48.0), 0)
                 .with_node(11)
-                .resolve(unbound_widgets::SurfaceContext::default())
+                .resolve(unbound_widgets::SurfaceContext::default().with_supports_backdrop(true))
                 .backdrop
                 .expect("default backdrop request");
         let fading_req =
             unbound_widgets::SurfaceChrome::overlay(Rect::new(0.0, 60.0, 120.0, 48.0), 0)
                 .with_node(12)
                 .with_opacity(0.35)
-                .resolve(unbound_widgets::SurfaceContext::default())
+                .resolve(unbound_widgets::SurfaceContext::default().with_supports_backdrop(true))
                 .backdrop
                 .expect("fading backdrop request");
         let gpu_reqs = collect_backdrops(&[default_req, fading_req], 1.0);

@@ -447,7 +447,7 @@ mod tests {
 
         // Acrylic：产出 Transient 档亚克力浮层模糊请求
         let mut acrylic = crate::SceneCollector::new(0);
-        acrylic.set_surface_context(crate::SurfaceContext::default());
+        acrylic.set_surface_context(crate::SurfaceContext::default().with_supports_backdrop(true));
         acrylic.push(7, emitted.output.clone());
         assert_eq!(acrylic.backdrops.len(), 1);
         assert_eq!(
@@ -462,6 +462,7 @@ mod tests {
             style: crate::SurfaceStyle::Flat,
             system_transparency_enabled: true,
             corner: unbound_theme::CornerContext::default(),
+            supports_backdrop: true,
         });
         flat.push(7, emitted.output.clone());
         assert!(flat.backdrops.is_empty());
@@ -480,7 +481,7 @@ mod tests {
             ControlState::default(),
         );
         let mut locked_col = crate::SceneCollector::new(0);
-        locked_col.set_surface_context(crate::SurfaceContext::default());
+        locked_col.set_surface_context(crate::SurfaceContext::default().with_supports_backdrop(true));
         locked_col.push(8, locked.output);
         assert!(locked_col.backdrops.is_empty());
         assert_eq!(locked_col.primitives[0].opacity(), 1.0);

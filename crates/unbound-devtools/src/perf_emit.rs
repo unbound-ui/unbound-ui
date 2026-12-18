@@ -310,7 +310,9 @@ pub(super) fn emit_perf_sub_toolbar(
             strip_tokens.tab = Token::NONE;
             strip_tokens.indicator = Token::PRIMARY;
             let fp = {
-                let mut adapter = DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut());
+                let surface_ctx = emitter.surface_context();
+                let mut adapter =
+                    DevToolsWidgetAdapter::new(out, emitter.text_ctx_mut(), surface_ctx);
                 adapter.emit_tabs_strip(&strip_desc, &TabsState::new(0), strip_tokens, z_bg + 3)
             };
             emitter.focus_payload.extend(fp);

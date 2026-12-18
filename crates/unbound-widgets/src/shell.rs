@@ -1784,7 +1784,7 @@ mod tests {
 
         // Acrylic：0 常驻模糊 Pass + 由令牌自带 alpha（ADR-0128 图元 opacity 为 1.0，不再叠加 1px 顶部微高光白线）
         let mut acrylic = crate::SceneCollector::new(0);
-        acrylic.set_surface_context(crate::SurfaceContext::default());
+        acrylic.set_surface_context(crate::SurfaceContext::default().with_supports_backdrop(true));
         acrylic.push(50, out.clone());
         assert!(acrylic.backdrops.is_empty());
         assert_eq!(acrylic.primitives[0].opacity(), 1.0);
@@ -1803,6 +1803,7 @@ mod tests {
             style: crate::SurfaceStyle::Flat,
             system_transparency_enabled: true,
             corner: unbound_theme::CornerContext::default(),
+            supports_backdrop: true,
         });
         flat.push(50, out);
         assert!(flat.backdrops.is_empty());
@@ -1815,7 +1816,8 @@ mod tests {
         let flat_override_out =
             emit_feature_card(51, &flat_override_desc, ControlState::default(), &[], &[]);
         let mut flat_override_col = crate::SceneCollector::new(0);
-        flat_override_col.set_surface_context(crate::SurfaceContext::default());
+        flat_override_col
+            .set_surface_context(crate::SurfaceContext::default().with_supports_backdrop(true));
         flat_override_col.push(51, flat_override_out);
         assert!(flat_override_col.backdrops.is_empty());
         assert_eq!(flat_override_col.primitives[0].shadow_blur, 0);

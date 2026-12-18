@@ -273,14 +273,14 @@ fn settings_card_and_expander_light_hover_pressed_and_disabled_contracts() {
     );
     assert_eq!(
         hover_out.surfaces[0]
-            .resolve(SurfaceContext::default())
+            .resolve(SurfaceContext::default().with_supports_backdrop(true))
             .primitives[0]
             .fill_token_or_uv,
         u32::from(Token::CARD_BG_HOVER.raw())
     );
     assert_eq!(
         press_out.surfaces[0]
-            .resolve(SurfaceContext::default())
+            .resolve(SurfaceContext::default().with_supports_backdrop(true))
             .primitives[0]
             .fill_token_or_uv,
         u32::from(Token::CARD_BG_PRESSED.raw())
@@ -301,7 +301,7 @@ fn settings_card_and_expander_light_hover_pressed_and_disabled_contracts() {
     );
     assert_eq!(
         static_hover.surfaces[0]
-            .resolve(SurfaceContext::default())
+            .resolve(SurfaceContext::default().with_supports_backdrop(true))
             .primitives[0]
             .fill_token_or_uv,
         u32::from(Token::CARD_BG.raw())
@@ -320,7 +320,7 @@ fn settings_card_and_expander_light_hover_pressed_and_disabled_contracts() {
     );
     assert_eq!(
         disabled_hover.surfaces[0]
-            .resolve(SurfaceContext::default())
+            .resolve(SurfaceContext::default().with_supports_backdrop(true))
             .primitives[0]
             .fill_token_or_uv,
         u32::from(Token::CARD_BG.raw())
@@ -362,21 +362,21 @@ fn settings_card_and_expander_light_hover_pressed_and_disabled_contracts() {
     });
     assert_eq!(
         exp_hover.surfaces[0]
-            .resolve(SurfaceContext::default())
+            .resolve(SurfaceContext::default().with_supports_backdrop(true))
             .primitives[0]
             .fill_token_or_uv,
         u32::from(Token::CARD_BG_HOVER.raw())
     );
     assert_eq!(
         exp_press.surfaces[0]
-            .resolve(SurfaceContext::default())
+            .resolve(SurfaceContext::default().with_supports_backdrop(true))
             .primitives[0]
             .fill_token_or_uv,
         u32::from(Token::CARD_BG_PRESSED.raw())
     );
     assert_eq!(
         exp_disabled.surfaces[0]
-            .resolve(SurfaceContext::default())
+            .resolve(SurfaceContext::default().with_supports_backdrop(true))
             .primitives[0]
             .fill_token_or_uv,
         u32::from(Token::CARD_BG.raw())

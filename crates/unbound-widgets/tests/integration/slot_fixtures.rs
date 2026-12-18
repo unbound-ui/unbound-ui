@@ -1392,7 +1392,7 @@ fn flyout_and_menu_flyout_fixtures_use_surface_chrome_without_handwritten_shadow
             assert_eq!(chrome.corner_radii, [8.0; 4]);
             assert_eq!(chrome.elevation_shadow, expected_shadow);
             assert_eq!(chrome.z, 100);
-            let resolved = chrome.resolve(SurfaceContext::default());
+            let resolved = chrome.resolve(SurfaceContext::default().with_supports_backdrop(true));
             assert!(
                 !resolved.primitives.is_empty(),
                 "SurfaceChrome::overlay must resolve into surface primitives"
@@ -1435,7 +1435,7 @@ fn flyout_and_menu_flyout_fixtures_use_surface_chrome_without_handwritten_shadow
             assert_eq!(chrome.elevation_shadow, expected_shadow);
             assert_eq!(chrome.z, 100);
             assert_eq!(chrome.fill_override, Some(Token::new(330)));
-            let resolved = chrome.resolve(SurfaceContext::default());
+            let resolved = chrome.resolve(SurfaceContext::default().with_supports_backdrop(true));
             assert!(
                 !resolved.primitives.is_empty(),
                 "SurfaceChrome::overlay must resolve into menu surface primitives"
