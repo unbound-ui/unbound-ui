@@ -1313,11 +1313,15 @@ fn emit_standard<T>(
             btn_rect,
             4.0,
             if active {
-                Token::PRIMARY
+                Token::PRIMARY_SOFT
             } else {
                 Token::CONTROL_FILL
             },
-            Token::CARD_BORDER,
+            if active {
+                Token::PRIMARY
+            } else {
+                Token::CONTROL_STROKE_SUBTLE
+            },
             1.0,
             0.0,
             z + 2,
@@ -1328,7 +1332,7 @@ fn emit_standard<T>(
     let pcx = pause_rect.center().x;
     let pcy = pause_rect.center().y;
     let p_tok = if desc.paused {
-        Token::ON_PRIMARY
+        Token::PRIMARY
     } else {
         Token::TEXT_PRIMARY
     };
@@ -1560,7 +1564,15 @@ fn emit_standard<T>(
         tab_rects[idx] = tr;
         let selected = desc.metric == metric;
         if selected {
-            out.primitives.push(surface(tr, 4.0, Token::PRIMARY, z + 2));
+            out.primitives.push(outlined(
+                tr,
+                4.0,
+                Token::PRIMARY_SOFT,
+                Token::CONTROL_STROKE_SUBTLE,
+                1.0,
+                0.0,
+                z + 2,
+            ));
         }
         push_text(
             out,
@@ -1571,7 +1583,7 @@ fn emit_standard<T>(
             AlignX::Center,
             AlignY::Middle,
             if selected {
-                Token::ON_PRIMARY
+                Token::TEXT_PRIMARY
             } else {
                 Token::TEXT_SECONDARY
             },
@@ -1985,11 +1997,15 @@ fn emit_expanded<T>(
             r,
             5.0,
             if active {
-                Token::PRIMARY
+                Token::PRIMARY_SOFT
             } else {
                 Token::CONTROL_FILL
             },
-            Token::CARD_BORDER,
+            if active {
+                Token::PRIMARY
+            } else {
+                Token::CONTROL_STROKE_SUBTLE
+            },
             1.0,
             0.0,
             z + 2,
@@ -2003,7 +2019,7 @@ fn emit_expanded<T>(
             AlignX::Center,
             AlignY::Middle,
             if active {
-                Token::ON_PRIMARY
+                Token::PRIMARY
             } else {
                 Token::TEXT_PRIMARY
             },
