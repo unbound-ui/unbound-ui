@@ -976,9 +976,12 @@ impl WorkspaceTabStripLayout {
             0.0
         };
 
-        let viewport_w =
-            (bounds.size.x - tab_list_reserve - scroll_left_reserve - scroll_right_reserve - add_reserve)
-                .max(0.0);
+        let viewport_w = (bounds.size.x
+            - tab_list_reserve
+            - scroll_left_reserve
+            - scroll_right_reserve
+            - add_reserve)
+            .max(0.0);
         let regular_avail_w =
             (viewport_w - pinned_count as f32 * pinned_w - divider_w - headers_total_w).max(0.0);
         let effective_tab_width = if visible_regular_count == 0 {
@@ -4608,7 +4611,10 @@ mod tests {
             (no_pill.tab_strip.bounds.origin.x - 8.0).abs() < 1e-4,
             "fused layout must reserve at least TAB_SHELL_LEFT_INSET (8.0)"
         );
-        let list_btn = no_pill.tab_strip.tab_list_button_rect.expect("left-end tab list button");
+        let list_btn = no_pill
+            .tab_strip
+            .tab_list_button_rect
+            .expect("left-end tab list button");
         assert!((list_btn.origin.x - 8.0).abs() < 1e-4);
         assert!(
             (no_pill.tab_strip.tab_rects[0].origin.x

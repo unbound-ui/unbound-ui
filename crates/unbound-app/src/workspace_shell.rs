@@ -5168,7 +5168,11 @@ impl WorkspaceWindowShell {
         let group = self.workspace.root().find_group(group_id)?;
         let strip_rect = self.strip_rects.get(&group_id).copied()?;
         let items = self.build_tab_items(group, delegate);
-        let scroll_x = self.tab_scroll_offsets.get(&group_id).copied().unwrap_or(0.0);
+        let scroll_x = self
+            .tab_scroll_offsets
+            .get(&group_id)
+            .copied()
+            .unwrap_or(0.0);
         let fused = self.config.enable_shell_fusion
             && !self.workspace.policy().vertical_tabs
             && self.workspace.root().collect_group_ids().len() == 1;
