@@ -36,5 +36,6 @@ mod widgets_layout_transition;
 mod win11_settings_conformance;
 mod window_region_contract;
 mod workspace_live_drag;
+mod workspace_splitter_bar_contract;
 mod workspace_ux_adversarial_qa;
 mod workspace_zorder_and_live_dock;

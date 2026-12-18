@@ -505,3 +505,115 @@ fn split_pane_and_grid_splitter_preserve_parity_primitive_indices() {
     assert!((grid_out.primitives[0].size[0] - 4.0).abs() < 1e-4);
     assert!((grid_out.primitives[0].size[1] - 24.0).abs() < 1e-4);
 }
+
+#[test]
+fn vertical_tab_strip_resize_edge_uses_emit_splitter_bar_contract() {
+    use unbound_widgets::{
+        VERTICAL_STRIP_DEFAULT_WIDTH, VERTICAL_STRIP_MAX_WIDTH, VERTICAL_STRIP_MIN_WIDTH,
+        VerticalTabStripLayout, VerticalTabStripWidget, WorkspaceTabVisualItem,
+        vertical_tab_resize_edge_node,
+    };
+
+    let group_key = 0x5654_0099;
+    let mut alpha = WorkspaceTabVisualItem::new(1, "Alpha");
+    alpha.active = true;
+    let items = vec![alpha, WorkspaceTabVisualItem::new(2, "Beta")];
+    let rect = Rect::new(0.0, 0.0, VERTICAL_STRIP_DEFAULT_WIDTH, 600.0);
+    let layout = VerticalTabStripLayout::compute(rect, &items, 0.0, true, false, false, true, true);
+    let edge_rect = layout
+        .resize_edge_rect
+        .expect("expanded vertical tab strip must have resize_edge_rect");
+    assert!((edge_rect.width() - SPLIT_HANDLE).abs() < 1e-4);
+    assert!((edge_rect.max().x - rect.max().x).abs() < 1e-4);
+
+    let resize_key = vertical_tab_resize_edge_node(group_key);
+
+    let mut engine = unbound_text::TextEngine::new();
+    let mut cache = unbound_text::GlyphCache::new();
+    let mut text_ctx = TextCtx {
+        engine: &mut engine,
+        cache: &mut cache,
+        atlas_clock: 0,
+        raster_scale: 1.0,
+        caret_blink_visible: true,
+    };
+
+    // 空闲态：`idle_visible = false` 以 `Token::NONE` 占位，且发射 `Role::Splitter` 与 `ResizeEastWest`。
+    let idle_widget = VerticalTabStripWidget::new(group_key, items.clone());
+    let idle_out =
+        idle_widget.emit_laid_out(group_key, rect, ControlState::default(), &(), &mut text_ctx);
+    let idle_hit = idle_out
+        .sub_hits
+        .iter()
+        .find(|h| h.node == resize_key)
+        .expect("vertical strip resize handle must emit sub_hit");
+    assert_eq!(idle_hit.cursor, Some(CursorKind::ResizeEastWest));
+    assert!((idle_hit.bounds.width() - SPLIT_HANDLE).abs() < 1e-4);
+
+    let (_, idle_a11y) = idle_out
+        .sub_a11y
+        .iter()
+        .find(|(k, _)| *k == resize_key)
+        .expect("vertical strip resize handle must emit Role::Splitter a11y");
+    assert_eq!(idle_a11y.role, Role::Splitter);
+    assert!(idle_a11y.actions.contains(A11yAction::Click));
+    assert_eq!(
+        idle_a11y.numeric_value,
+        Some(f64::from(VERTICAL_STRIP_DEFAULT_WIDTH))
+    );
+    assert_eq!(
+        idle_a11y.min_numeric_value,
+        Some(f64::from(VERTICAL_STRIP_MIN_WIDTH))
+    );
+    assert_eq!(
+        idle_a11y.max_numeric_value,
+        Some(f64::from(VERTICAL_STRIP_MAX_WIDTH))
+    );
+    assert!(idle_a11y.actions.contains(A11yAction::Increment));
+    assert!(idle_a11y.actions.contains(A11yAction::Decrement));
+
+    let idle_edge_prim = idle_out
+        .primitives
+        .iter()
+        .find(|p| {
+            (p.local_pos[0] + p.size[0] - rect.max().x).abs() < 1e-3
+                && p.fill_token_or_uv == Token::NONE.raw() as u32
+        })
+        .expect("idle vertical strip resize splitter must emit Token::NONE placeholder at EndEdge");
+    assert!((idle_edge_prim.size[0] - SPLIT_DIVIDER).abs() < 1e-4);
+
+    // 悬停态与拖拽态：图元数严格恒定（ADR-0132），细线变为 `2px Token::PRIMARY` 贴右边界。
+    let mut hover_widget = VerticalTabStripWidget::new(group_key, items.clone());
+    hover_widget.hovered_resize_edge = true;
+    let hover_out =
+        hover_widget.emit_laid_out(group_key, rect, ControlState::default(), &(), &mut text_ctx);
+    assert_eq!(
+        hover_out.primitives.len(),
+        idle_out.primitives.len(),
+        "hover state must preserve constant primitive count (ADR-0132)"
+    );
+    let hover_edge_prim = hover_out
+        .primitives
+        .iter()
+        .find(|p| {
+            p.fill_token_or_uv == Token::PRIMARY.raw() as u32 && (p.size[0] - 2.0).abs() < 1e-4
+        })
+        .expect("hovered vertical strip resize splitter must draw 2px Token::PRIMARY");
+    assert!((hover_edge_prim.local_pos[0] - (rect.max().x - 2.0)).abs() < 1e-3);
+
+    let mut drag_widget = VerticalTabStripWidget::new(group_key, items);
+    drag_widget.dragging_resize_edge = true;
+    let drag_out =
+        drag_widget.emit_laid_out(group_key, rect, ControlState::default(), &(), &mut text_ctx);
+    assert_eq!(
+        drag_out.primitives.len(),
+        idle_out.primitives.len(),
+        "drag state must preserve constant primitive count (ADR-0132)"
+    );
+    assert!(
+        drag_out.primitives.iter().any(|p| {
+            p.fill_token_or_uv == Token::PRIMARY.raw() as u32 && (p.size[0] - 2.0).abs() < 1e-4
+        }),
+        "dragging vertical strip resize splitter must draw 2px Token::PRIMARY"
+    );
+}

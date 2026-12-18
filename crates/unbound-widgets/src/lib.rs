@@ -329,9 +329,9 @@ pub use vertical_tab_strip::{
     VERTICAL_STRIP_DEFAULT_WIDTH, VERTICAL_STRIP_DIVIDER_HEIGHT, VERTICAL_STRIP_FLYOUT_BLUR,
     VERTICAL_STRIP_HEADER_HEIGHT, VERTICAL_STRIP_HOVER_CLOSE_DELAY_MS,
     VERTICAL_STRIP_HOVER_OPEN_DELAY_MS, VERTICAL_STRIP_MAX_WIDTH, VERTICAL_STRIP_MIN_WIDTH,
-    VERTICAL_STRIP_RESIZE_HANDLE_WIDTH, VERTICAL_TAB_ROW_GAP, VERTICAL_TAB_ROW_HEIGHT,
-    VerticalColorGroupHeaderControls, VerticalTabStripHoverState, VerticalTabStripLayout,
-    VerticalTabStripWidget, vertical_tab_flyout_overlay_node, vertical_tab_footer_action_node,
+    VERTICAL_TAB_ROW_GAP, VERTICAL_TAB_ROW_HEIGHT, VerticalColorGroupHeaderControls,
+    VerticalTabStripHoverState, VerticalTabStripLayout, VerticalTabStripWidget,
+    vertical_tab_flyout_overlay_node, vertical_tab_footer_action_node,
     vertical_tab_header_action_node, vertical_tab_pin_toggle_node, vertical_tab_resize_edge_node,
     vertical_tab_scroll_area_node,
 };

@@ -34,34 +34,34 @@ use unbound_widgets::{
     ChromeCollapseState, ColorGroupEditorPopoverWidget, ContextMenuDismissReason, ContextMenuState,
     ControlState, CrossSpaceJumpRequest, DragFeedbackHudSpec, EditTrigger, ExternalSpaceTabEntry,
     FluentIcon, FusedTitleBarLayout, IconDrawCommand, IconRenderOptions, IconSource,
-    InlineEditableTextState, MULTI_SPLIT_GUTTER_SIZE, MenuDesc, NestedFrameMetrics,
-    OpenTabFlyoutEntry, ScrollAxis, ScrollPersistence, SplitPane, TAB_ACTIONS_SEARCH_HEIGHT,
-    TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TabActionsFlyoutState,
-    TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutRow, TabFlyoutRowKind, TextCtx,
-    TitleBarDesc, UiWidget, VERTICAL_STRIP_COLLAPSED_WIDTH, VerticalTabStripHoverState,
-    VerticalTabStripLayout, VerticalTabStripWidget, WORKSPACE_PINNED_TAB_WIDTH, WidgetOutput,
-    WindowCaptionButtons, WorkspaceContentOverlayScrim, WorkspaceDockingPreviewMotionState,
-    WorkspaceDockingPreviewSpec, WorkspaceDockingPreviewWidget, WorkspacePaneFrameWidget,
-    WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutState,
-    WorkspaceSpacesFlyoutWidget, WorkspaceTabColorGroupTag, WorkspaceTabStripLayout,
-    WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
-    collect_recently_closed_entries, compute_fused_title_bar_layout, format_unnamed_nested_title,
-    tab_actions_flyout_action_node, tab_actions_flyout_item_node, tab_actions_flyout_overlay_node,
-    tab_actions_flyout_scroll_node, tab_actions_flyout_search_node, vertical_tab_pin_toggle_node,
-    vertical_tab_resize_edge_node, vertical_tab_scroll_area_node, workspace_color_group_add_node,
-    workspace_color_group_edit_node, workspace_color_group_editor_close_group_node,
-    workspace_color_group_editor_input_node, workspace_color_group_editor_overlay_node,
-    workspace_color_group_editor_swatch_node, workspace_color_group_editor_ungroup_node,
-    workspace_color_group_header_node, workspace_overflow_item_node,
-    workspace_spaces_flyout_cancel_node, workspace_spaces_flyout_color_node,
-    workspace_spaces_flyout_delete_node, workspace_spaces_flyout_edit_node,
-    workspace_spaces_flyout_icon_node, workspace_spaces_flyout_item_node,
-    workspace_spaces_flyout_name_input_node, workspace_spaces_flyout_new_space_node,
-    workspace_spaces_flyout_new_win_node, workspace_spaces_flyout_overlay_node,
-    workspace_spaces_flyout_save_node, workspace_spaces_flyout_scroll_node,
-    workspace_tab_add_dropdown_node, workspace_tab_add_node, workspace_tab_card_node,
-    workspace_tab_close_node, workspace_tab_list_node, workspace_tab_overflow_node,
-    workspace_tab_scroll_left_node, workspace_tab_scroll_right_node,
+    InlineEditableTextState, MenuDesc, NestedFrameMetrics, OpenTabFlyoutEntry, SPLIT_HANDLE,
+    ScrollAxis, ScrollPersistence, SplitGripStyle, SplitPane, SplitterBar, SplitterLineAlign,
+    TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT,
+    TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutRow,
+    TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget, VERTICAL_STRIP_COLLAPSED_WIDTH,
+    VERTICAL_STRIP_DEFAULT_WIDTH, VerticalTabStripHoverState, VerticalTabStripLayout,
+    VerticalTabStripWidget, WORKSPACE_PINNED_TAB_WIDTH, WidgetOutput, WindowCaptionButtons,
+    WorkspaceContentOverlayScrim, WorkspaceDockingPreviewMotionState, WorkspaceDockingPreviewSpec,
+    WorkspaceDockingPreviewWidget, WorkspacePaneFrameWidget, WorkspaceSpaceEditMode,
+    WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget,
+    WorkspaceTabColorGroupTag, WorkspaceTabStripLayout, WorkspaceTabStripWidget,
+    WorkspaceTabVisualItem, WorkspaceZLayer, collect_recently_closed_entries,
+    compute_fused_title_bar_layout, format_unnamed_nested_title, tab_actions_flyout_action_node,
+    tab_actions_flyout_item_node, tab_actions_flyout_overlay_node, tab_actions_flyout_scroll_node,
+    tab_actions_flyout_search_node, vertical_tab_pin_toggle_node, vertical_tab_resize_edge_node,
+    vertical_tab_scroll_area_node, workspace_color_group_add_node, workspace_color_group_edit_node,
+    workspace_color_group_editor_close_group_node, workspace_color_group_editor_input_node,
+    workspace_color_group_editor_overlay_node, workspace_color_group_editor_swatch_node,
+    workspace_color_group_editor_ungroup_node, workspace_color_group_header_node,
+    workspace_overflow_item_node, workspace_spaces_flyout_cancel_node,
+    workspace_spaces_flyout_color_node, workspace_spaces_flyout_delete_node,
+    workspace_spaces_flyout_edit_node, workspace_spaces_flyout_icon_node,
+    workspace_spaces_flyout_item_node, workspace_spaces_flyout_name_input_node,
+    workspace_spaces_flyout_new_space_node, workspace_spaces_flyout_new_win_node,
+    workspace_spaces_flyout_overlay_node, workspace_spaces_flyout_save_node,
+    workspace_spaces_flyout_scroll_node, workspace_tab_add_dropdown_node, workspace_tab_add_node,
+    workspace_tab_card_node, workspace_tab_close_node, workspace_tab_list_node,
+    workspace_tab_overflow_node, workspace_tab_scroll_left_node, workspace_tab_scroll_right_node,
 };
 use unbound_workspace::{
     BatchCloseScope, BatchRestoreItemPlan, CloseTabOutcome, ClosedEntry, ClosedTabCapturePolicy,
@@ -383,9 +383,10 @@ struct MultiSplitGutterDrag {
     split_id: WorkspaceNodeId,
     divider_index: usize,
     horizontal: bool,
-    last_axis_pos: f32,
-    total_extent: f32,
+    start_axis_pos: f32,
+    usable_extent: f32,
     baseline_weights: Vec<f64>,
+    snapped: bool,
 }
 
 /// 色彩组标题头「重命名与配色」轻量气泡状态。
@@ -396,81 +397,6 @@ struct ColorGroupEditorState {
     anchor_pos: Vec2,
     title_edit: InlineEditableTextState,
     selected_color: TabGroupColor,
-}
-
-/// N 路分屏（`N >= 3`）相邻子窗格之间的可拖拽分隔条热区控件。
-#[derive(Clone, Debug)]
-struct MultiSplitGutterWidget {
-    horizontal: bool,
-    active: bool,
-    interaction_blocked: bool,
-}
-
-impl UiWidget for MultiSplitGutterWidget {
-    type State = ();
-
-    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        if self.horizontal {
-            Vec2::new(MULTI_SPLIT_GUTTER_SIZE, 16.0)
-        } else {
-            Vec2::new(16.0, MULTI_SPLIT_GUTTER_SIZE)
-        }
-    }
-
-    fn emit_laid_out(
-        &self,
-        node: u64,
-        rect: Rect,
-        control: ControlState,
-        _state: &Self::State,
-        _text_ctx: &mut TextCtx<'_>,
-    ) -> WidgetOutput {
-        let mut out = WidgetOutput::default();
-        if rect.size.x <= 0.0 || rect.size.y <= 0.0 {
-            return out;
-        }
-        let highlighted = self.active
-            || matches!(
-                control.phase,
-                unbound_widgets::PointerPhase::Hovered | unbound_widgets::PointerPhase::Pressed
-            );
-        let thickness = if highlighted { 2.0 } else { 1.0 };
-        let line_rect = if self.horizontal {
-            Rect::new(
-                rect.origin.x + (rect.size.x - thickness) * 0.5,
-                rect.origin.y,
-                thickness,
-                rect.size.y,
-            )
-        } else {
-            Rect::new(
-                rect.origin.x,
-                rect.origin.y + (rect.size.y - thickness) * 0.5,
-                rect.size.x,
-                thickness,
-            )
-        };
-        let color = if highlighted {
-            Token::PRIMARY
-        } else {
-            Token::OUTLINE
-        };
-        let base_z = WorkspaceZLayer::WorkspacePane.z_base();
-        out.primitives
-            .push(surface(line_rect, 0.5, color, base_z.saturating_add(2)));
-        if !self.interaction_blocked {
-            let cursor = if self.horizontal {
-                CursorKind::ResizeEastWest
-            } else {
-                CursorKind::ResizeNorthSouth
-            };
-            out.hit = Some(
-                HitRegion::new(node, 0, u32::from(base_z.saturating_add(3)), rect)
-                    .with_cursor(cursor),
-            );
-        }
-        out
-    }
 }
 
 /// 窗口顶层左上角「命名工作区切换药丸」的固定紧凑宽度（与 `TabActions` 按钮并列）。
@@ -620,6 +546,8 @@ pub struct WorkspaceWindowShell {
     hovered_vertical_pin_button: bool,
     /// 垂直标签栏当前指针悬停的色彩组 ID。
     hovered_vertical_color_group_id: Option<u64>,
+    /// 垂直标签栏当前指针是否悬停在右边缘调宽分割条上。
+    hovered_vertical_resize_edge: bool,
     /// 单标签慢拖 `400ms` 自动成组纯逻辑状态机。
     slow_drag_group_sm: Option<SlowDragGroupStateMachine>,
     /// 起拖瞬间冻结的标签卡片基线（防止 `0ms` 实时重排后槽位索引与旧渲染矩形错位）。
@@ -716,6 +644,7 @@ impl WorkspaceWindowShell {
             pressed_tab_strip_node: None,
             hovered_vertical_pin_button: false,
             hovered_vertical_color_group_id: None,
+            hovered_vertical_resize_edge: false,
             slow_drag_group_sm: None,
             slow_drag_baseline_slots: Vec::new(),
             group_merge_preview: None,
@@ -1951,7 +1880,15 @@ impl WorkspaceWindowShell {
                 let cleared_pressed = self.pressed_tab_strip_node.take().is_some();
                 let cleared_hovered = self.hovered_tab_strip_node.take().is_some();
                 let cleared_close = self.hovered_close_slot.take().is_some();
-                if cleared_pressed || cleared_hovered || cleared_close {
+                let cleared_v_resize_hover =
+                    core::mem::take(&mut self.hovered_vertical_resize_edge);
+                let cleared_v_resize_drag = self.vertical_resize_drag.take().is_some();
+                if cleared_pressed
+                    || cleared_hovered
+                    || cleared_close
+                    || cleared_v_resize_hover
+                    || cleared_v_resize_drag
+                {
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
                 if self.tab_drag.is_some()
@@ -1969,6 +1906,14 @@ impl WorkspaceWindowShell {
             }
             AppEvent::DragStart { pos, .. } | AppEvent::Drag { pos, .. } => {
                 self.last_pointer_pos = Some(*pos);
+                if let Some((start_x, start_w)) = self.vertical_resize_drag {
+                    let delta_x = pos.x - start_x;
+                    self.workspace
+                        .set_vertical_strip_width_dp(start_w + delta_x);
+                    outcome.handled = true;
+                    outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                    return outcome;
+                }
                 if self.handle_multi_split_gutter_move(*pos) {
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -1992,7 +1937,11 @@ impl WorkspaceWindowShell {
                 if self.pressed_tab_strip_node.take().is_some() {
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
-                if self.finish_multi_split_gutter_drag() || self.commit_shell_tab_drag(delegate) {
+                let resize_done = self.vertical_resize_drag.take().is_some();
+                if resize_done
+                    || self.finish_multi_split_gutter_drag()
+                    || self.commit_shell_tab_drag(delegate)
+                {
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
@@ -2012,6 +1961,7 @@ impl WorkspaceWindowShell {
                     .is_some();
                 let v_group_key = self.group_node_key(self.workspace.focused_group_id());
                 let next_v_pin = *hovered == Some(vertical_tab_pin_toggle_node(v_group_key));
+                let next_v_resize = *hovered == Some(vertical_tab_resize_edge_node(v_group_key));
                 let next_tab_strip_hover =
                     hovered.filter(|node| self.is_tab_strip_pointer_node(*node));
                 let next_v_cg = hovered
@@ -2025,12 +1975,14 @@ impl WorkspaceWindowShell {
                     || next_v_add != self.hovered_vertical_add_button
                     || next_tab_strip_hover != self.hovered_tab_strip_node
                     || next_v_pin != self.hovered_vertical_pin_button
+                    || next_v_resize != self.hovered_vertical_resize_edge
                     || next_v_cg != self.hovered_vertical_color_group_id
                 {
                     self.hovered_vertical_slot_id = next_v_slot;
                     self.hovered_vertical_add_button = next_v_add;
                     self.hovered_tab_strip_node = next_tab_strip_hover;
                     self.hovered_vertical_pin_button = next_v_pin;
+                    self.hovered_vertical_resize_edge = next_v_resize;
                     self.hovered_vertical_color_group_id = next_v_cg;
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
@@ -2109,6 +2061,7 @@ impl WorkspaceWindowShell {
                 pos,
                 target,
                 button: PointerButton::Left,
+                click_count,
                 ..
             } => {
                 self.last_pointer_pos = Some(*pos);
@@ -2137,19 +2090,28 @@ impl WorkspaceWindowShell {
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
 
-                // 命中 N 路分屏（`N >= 3`）相邻分隔条热区：启动可拖拽分隔条调整。
+                // 命中 N 路分屏（`N >= 3`）相邻分隔条热区：双击等分复位，单击启动可拖拽分隔条调整。
                 if let Some((split_id, divider_index)) =
                     self.resolve_multi_split_gutter_node(hit_node)
                 {
+                    if *click_count >= 2 {
+                        self.multi_split_gutter_drag = None;
+                        self.equalize_multi_split_pair(split_id, divider_index);
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
                     if let Some((bounds, horizontal)) =
                         self.multi_split_bounds.get(&split_id).copied()
                     {
                         if let Some(split) = self.workspace.root().find_split(split_id) {
                             let baseline_weights = split.weights.clone();
-                            let total_extent = if horizontal {
-                                bounds.width().max(1.0)
+                            let gutter_total =
+                                split.children.len().saturating_sub(1) as f32 * SPLIT_HANDLE;
+                            let usable_extent = if horizontal {
+                                (bounds.width() - gutter_total).max(1.0)
                             } else {
-                                bounds.height().max(1.0)
+                                (bounds.height() - gutter_total).max(1.0)
                             };
                             let axis_pos = if horizontal { pos.x } else { pos.y };
                             if let Ok(mut coord) = self.drag_coordinator.lock() {
@@ -2166,9 +2128,10 @@ impl WorkspaceWindowShell {
                                 split_id,
                                 divider_index,
                                 horizontal,
-                                last_axis_pos: axis_pos,
-                                total_extent,
+                                start_axis_pos: axis_pos,
+                                usable_extent,
                                 baseline_weights,
+                                snapped: false,
                             });
                             outcome.handled = true;
                             outcome.dirty |= DirtyFlags::PAINT;
@@ -2177,17 +2140,26 @@ impl WorkspaceWindowShell {
                     }
                 }
 
-                // 命中垂直标签栏右边缘调宽手柄（160..=360dp）。
+                // 命中垂直标签栏右边缘调宽手柄（160..=360dp）：双击复位默认宽度，单击启动拖拽。
                 if self.workspace.policy().vertical_tabs
                     && self.workspace.policy().vertical_strip_pinned
                 {
                     let v_group_key = self.group_node_key(self.workspace.focused_group_id());
                     if hit_node == vertical_tab_resize_edge_node(v_group_key) {
+                        if *click_count >= 2 {
+                            self.vertical_resize_drag = None;
+                            self.workspace
+                                .set_vertical_strip_width_dp(VERTICAL_STRIP_DEFAULT_WIDTH);
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            return outcome;
+                        }
                         self.vertical_resize_drag = Some((
                             pos.x,
                             self.workspace.policy().clamped_vertical_strip_width_dp(),
                         ));
                         outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::PAINT;
                         return outcome;
                     }
                 }
@@ -2255,6 +2227,32 @@ impl WorkspaceWindowShell {
                 {
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                }
+            }
+            AppEvent::DoubleClick { node, .. } => {
+                if !self.is_underlying_interaction_blocked() {
+                    if let Some((split_id, divider_index)) =
+                        self.resolve_multi_split_gutter_node(*node)
+                    {
+                        self.multi_split_gutter_drag = None;
+                        self.equalize_multi_split_pair(split_id, divider_index);
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    if self.workspace.policy().vertical_tabs
+                        && self.workspace.policy().vertical_strip_pinned
+                    {
+                        let v_group_key = self.group_node_key(self.workspace.focused_group_id());
+                        if *node == vertical_tab_resize_edge_node(v_group_key) {
+                            self.vertical_resize_drag = None;
+                            self.workspace
+                                .set_vertical_strip_width_dp(VERTICAL_STRIP_DEFAULT_WIDTH);
+                            outcome.handled = true;
+                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                            return outcome;
+                        }
+                    }
                 }
             }
             AppEvent::Click { node, .. } => {
@@ -3513,6 +3511,10 @@ impl WorkspaceWindowShell {
                                     self.hovered_vertical_pin_button;
                                 v_widget.focused_pin_toggle_button =
                                     focused_raw == Some(vertical_tab_pin_toggle_node(group_key));
+                                v_widget.hovered_resize_edge = self.hovered_vertical_resize_edge;
+                                v_widget.dragging_resize_edge = self.vertical_resize_drag.is_some();
+                                v_widget.focused_resize_edge =
+                                    focused_raw == Some(vertical_tab_resize_edge_node(group_key));
                                 v_widget.hovered_color_group_id =
                                     self.hovered_vertical_color_group_id;
                                 v_widget.group_merge_preview = self.group_merge_preview;
@@ -3755,6 +3757,10 @@ impl WorkspaceWindowShell {
                                     self.hovered_vertical_pin_button;
                                 v_widget.focused_pin_toggle_button =
                                     focused_raw == Some(vertical_tab_pin_toggle_node(group_key));
+                                v_widget.hovered_resize_edge = self.hovered_vertical_resize_edge;
+                                v_widget.dragging_resize_edge = self.vertical_resize_drag.is_some();
+                                v_widget.focused_resize_edge =
+                                    focused_raw == Some(vertical_tab_resize_edge_node(group_key));
                                 v_widget.hovered_color_group_id =
                                     self.hovered_vertical_color_group_id;
                                 v_widget.group_merge_preview = self.group_merge_preview;
@@ -4489,7 +4495,7 @@ impl WorkspaceWindowShell {
 
         let child_count = split.children.len();
         let gutter_count = child_count.saturating_sub(1);
-        let gutter_total = gutter_count as f32 * MULTI_SPLIT_GUTTER_SIZE;
+        let gutter_total = gutter_count as f32 * SPLIT_HANDLE;
         let usable_extent = if is_horizontal {
             (bounds.width() - gutter_total).max(1.0)
         } else {
@@ -4544,33 +4550,76 @@ impl WorkspaceWindowShell {
                     );
                 });
 
-                // 在相邻子窗格 `(idx, idx + 1)` 之间插入真实可拖拽分隔条热区。
+                // 在相邻子窗格 `(idx, idx + 1)` 之间直接使用官方 `SplitterBar` 控件。
                 if idx + 1 < child_count {
-                    cursor += MULTI_SPLIT_GUTTER_SIZE;
+                    cursor += SPLIT_HANDLE;
                     let gutter_key = self.multi_split_gutter_node_key(split.id, idx);
-                    let is_active = self
+                    let (is_active, is_snapped) = self
                         .multi_split_gutter_drag
                         .as_ref()
-                        .is_some_and(|d| d.split_id == split.id && d.divider_index == idx);
+                        .filter(|d| d.split_id == split.id && d.divider_index == idx)
+                        .map_or((false, false), |d| (true, d.snapped));
                     let mut gutter_desc = if is_horizontal {
                         RawNodeDesc::container()
-                            .width(Dim::px(MULTI_SPLIT_GUTTER_SIZE))
+                            .width(Dim::px(SPLIT_HANDLE))
                             .height(Dim::percent(100.0))
                     } else {
                         RawNodeDesc::container()
                             .width(Dim::percent(100.0))
-                            .height(Dim::px(MULTI_SPLIT_GUTTER_SIZE))
+                            .height(Dim::px(SPLIT_HANDLE))
                     };
                     gutter_desc.flex_shrink = 0.0;
-                    split_ui.add_with_layout(
-                        gutter_key,
-                        gutter_desc,
-                        MultiSplitGutterWidget {
-                            horizontal: is_horizontal,
-                            active: is_active,
-                            interaction_blocked,
-                        },
-                    );
+                    let axis = if is_horizontal {
+                        ScrollAxis::Horizontal
+                    } else {
+                        ScrollAxis::Vertical
+                    };
+                    let base_z = WorkspaceZLayer::WorkspacePane.z_base();
+                    let pair_first = split.weights.get(idx).copied().unwrap_or(0.5);
+                    let pair_second = split.weights.get(idx + 1).copied().unwrap_or(0.5);
+                    let pair_sum = (pair_first + pair_second).max(1e-6);
+                    let pair_ratio_pct = (pair_first / pair_sum * 100.0).clamp(0.0, 100.0);
+                    let min_pct = (f64::from(min_ratio) * 100.0).clamp(0.0, 50.0);
+                    let max_pct = (f64::from(max_ratio) * 100.0).clamp(50.0, 100.0);
+                    let mut bar = SplitterBar::new(axis)
+                        .with_align(SplitterLineAlign::Center)
+                        .with_grip_style(SplitGripStyle::Dots)
+                        .with_idle_visible(true)
+                        .with_hit_layer(0)
+                        .with_z(base_z.saturating_add(2))
+                        .with_hit_z(u32::from(base_z.saturating_add(3)))
+                        .with_disabled(interaction_blocked)
+                        .with_active(is_active)
+                        .with_snapped(is_snapped)
+                        .with_a11y_label(format!("Split pane divider {}", idx + 1))
+                        .with_numeric_range(pair_ratio_pct, min_pct, max_pct, Some(5.0));
+                    if !interaction_blocked {
+                        let commits_dbl = Arc::clone(&self.pending_split_commits);
+                        let split_id = split.id;
+                        bar = bar.on_double_click(move || {
+                            commits_dbl.lock().expect("split commit lock").push(
+                                PendingSplitCommit {
+                                    split_id,
+                                    divider_index: idx,
+                                    new_first_ratio: 0.5,
+                                },
+                            );
+                        });
+                        let commits_nudge = Arc::clone(&self.pending_split_commits);
+                        bar = bar.on_nudge(move |step_px| {
+                            let delta_w = f64::from(step_px / usable_extent.max(1.0));
+                            let next_ratio = ((pair_first + delta_w) / pair_sum)
+                                .clamp(f64::from(min_ratio), f64::from(max_ratio));
+                            commits_nudge.lock().expect("split commit lock").push(
+                                PendingSplitCommit {
+                                    split_id,
+                                    divider_index: idx,
+                                    new_first_ratio: next_ratio,
+                                },
+                            );
+                        });
+                    }
+                    split_ui.add_with_layout(gutter_key, gutter_desc, bar);
                 }
             }
         });
@@ -6039,23 +6088,70 @@ impl WorkspaceWindowShell {
         }
     }
 
+    fn equalize_multi_split_pair(
+        &mut self,
+        split_id: WorkspaceNodeId,
+        divider_index: usize,
+    ) -> bool {
+        let Some(split) = self.workspace.root().find_split(split_id) else {
+            return false;
+        };
+        let (Some(&w_a), Some(&w_b)) = (
+            split.weights.get(divider_index),
+            split.weights.get(divider_index + 1),
+        ) else {
+            return false;
+        };
+        let target_a = (w_a + w_b) * 0.5;
+        let delta = target_a - w_a;
+        if delta.abs() <= 1e-6 {
+            return false;
+        }
+        self.workspace
+            .commit_split_weights(split_id, divider_index, delta)
+            .is_ok()
+    }
+
     fn handle_multi_split_gutter_move(&mut self, pos: Vec2) -> bool {
         let Some(drag) = self.multi_split_gutter_drag.as_mut() else {
             return false;
         };
         let axis_pos = if drag.horizontal { pos.x } else { pos.y };
-        let delta_px = axis_pos - drag.last_axis_pos;
-        if delta_px.abs() < 0.5 {
-            return true;
-        }
-        let delta_weight = f64::from(delta_px / drag.total_extent.max(1.0));
+        let delta_px = axis_pos - drag.start_axis_pos;
         let split_id = drag.split_id;
         let divider_index = drag.divider_index;
-        drag.last_axis_pos = axis_pos;
-        if self
+        let usable_extent = drag.usable_extent.max(1.0);
+        let (Some(&base_a), Some(&base_b)) = (
+            drag.baseline_weights.get(divider_index),
+            drag.baseline_weights.get(divider_index + 1),
+        ) else {
+            return true;
+        };
+        let pair_sum = base_a + base_b;
+        let equal_weight = pair_sum * 0.5;
+        let raw_weight = (base_a + f64::from(delta_px / usable_extent)).clamp(0.0, pair_sum);
+        let dist_px = ((raw_weight - equal_weight).abs() as f32) * usable_extent;
+        let snap_threshold_px = SPLIT_HANDLE * 2.0;
+        let (target_weight, snapped) =
+            if dist_px <= snap_threshold_px && (delta_px.abs() >= 0.5 || drag.snapped) {
+                (equal_weight, true)
+            } else {
+                (raw_weight, false)
+            };
+        drag.snapped = snapped;
+
+        let current_weight = self
             .workspace
-            .commit_split_weights(split_id, divider_index, delta_weight)
-            .is_ok()
+            .root()
+            .find_split(split_id)
+            .and_then(|s| s.weights.get(divider_index).copied())
+            .unwrap_or(base_a);
+        let delta_weight = target_weight - current_weight;
+        if delta_weight.abs() > 1e-6
+            && self
+                .workspace
+                .commit_split_weights(split_id, divider_index, delta_weight)
+                .is_ok()
         {
             if let Some(split) = self.workspace.root().find_split(split_id) {
                 if let Ok(mut coord) = self.drag_coordinator.lock() {

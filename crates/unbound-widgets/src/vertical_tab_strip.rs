@@ -26,6 +26,10 @@ use crate::primitive::{
 use crate::scroll::{PersistKey, ScrollPersistence, ScrollableArea};
 use crate::shell::{WidgetIcon, icon_badge_rect, push_widget_icon_command_with_opacity};
 use crate::shell::{icon_motion_action, icon_motion_m1_dense};
+use crate::splitter_bar::{
+    SPLIT_HANDLE, SplitGripStyle, SplitterBarDesc, SplitterBarState, SplitterBarTokens,
+    SplitterLineAlign, emit_splitter_bar,
+};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::tab_strip_actions::{
     TAB_STRIP_ACTION_BUTTON_HEIGHT, TAB_STRIP_ACTION_BUTTON_WIDTH, TAB_STRIP_ACTION_DIVIDER_GAP,
@@ -58,9 +62,6 @@ pub const VERTICAL_STRIP_MAX_WIDTH: f32 = 360.0;
 
 /// 垂直标签栏折叠态窄图标条宽度（单位：dp）。
 pub const VERTICAL_STRIP_COLLAPSED_WIDTH: f32 = 48.0;
-
-/// 垂直标签栏右边缘调宽热区厚度（单位：dp）。
-pub const VERTICAL_STRIP_RESIZE_HANDLE_WIDTH: f32 = 5.0;
 
 /// 垂直标签栏顶部工具按钮槽位高度（单位：dp）。
 pub const VERTICAL_STRIP_HEADER_HEIGHT: f32 = 36.0;
@@ -288,7 +289,7 @@ pub struct VerticalTabStripLayout {
     pub add_dropdown_button_rect: Option<Rect>,
     /// `+ New Tab` 当前是否处于溢出吸底固定态。
     pub add_button_sticky: bool,
-    /// 右边缘 `5dp` 调宽手柄矩形（仅非折叠展开态存在）。
+    /// 右边缘 `SPLIT_HANDLE`（`8dp`）调宽分割条热区矩形（仅非折叠展开态存在）。
     pub resize_edge_rect: Option<Rect>,
 }
 
@@ -708,9 +709,9 @@ impl VerticalTabStripLayout {
 
         let resize_edge_rect = if !collapsed_mode {
             Some(Rect::new(
-                bounds.max().x - VERTICAL_STRIP_RESIZE_HANDLE_WIDTH,
+                bounds.max().x - SPLIT_HANDLE,
                 bounds.origin.y,
-                VERTICAL_STRIP_RESIZE_HANDLE_WIDTH,
+                SPLIT_HANDLE,
                 bounds.size.y,
             ))
         } else {
@@ -806,6 +807,12 @@ pub struct VerticalTabStripWidget {
     pub pressed_pin_toggle_button: bool,
     /// 右上角固定/取消固定图钉按钮当前是否获得键盘焦点。
     pub focused_pin_toggle_button: bool,
+    /// 当前指针是否悬停在右边缘调宽分割条上。
+    pub hovered_resize_edge: bool,
+    /// 当前是否正在拖拽右边缘调宽分割条。
+    pub dragging_resize_edge: bool,
+    /// 右边缘调宽分割条当前是否获得键盘焦点。
+    pub focused_resize_edge: bool,
     /// 顶部工具槽扩展声明式操作项列表（渲染于展开态顶部工具栏中部）。
     pub header_actions: Vec<TabStripAction>,
     /// 底部 `+ New Tab` 行右侧扩展声明式操作项列表（渲染于展开态底部右侧）。
@@ -855,6 +862,9 @@ impl VerticalTabStripWidget {
             hovered_pin_toggle_button: false,
             pressed_pin_toggle_button: false,
             focused_pin_toggle_button: false,
+            hovered_resize_edge: false,
+            dragging_resize_edge: false,
+            focused_resize_edge: false,
             header_actions: Vec::new(),
             footer_actions: Vec::new(),
             hovered_action_node: None,
@@ -1978,14 +1988,69 @@ impl VerticalTabStripWidget {
             }
         }
 
-        // 6. 右边缘调宽手柄。
+        // 6. 右边缘调宽手柄（统一复用唯一分割条原语 `emit_splitter_bar`）。
         if let Some(edge_r) = layout.resize_edge_rect {
-            if !self.interaction_blocked {
-                let resize_key = vertical_tab_resize_edge_node(self.group_key);
-                hits.push(
-                    HitRegion::new(resize_key, layer, u32::from(z + 5), edge_r)
-                        .with_cursor(CursorKind::ResizeEastWest),
-                );
+            let resize_key = vertical_tab_resize_edge_node(self.group_key);
+            let width_now = f64::from(
+                layout
+                    .bounds
+                    .size
+                    .x
+                    .clamp(VERTICAL_STRIP_MIN_WIDTH, VERTICAL_STRIP_MAX_WIDTH),
+            );
+            let desc = SplitterBarDesc::horizontal(edge_r)
+                .with_align(SplitterLineAlign::EndEdge)
+                .with_grip_style(SplitGripStyle::None)
+                .with_idle_visible(false)
+                .with_hit_layer(layer)
+                .with_z(z + 4)
+                .with_hit_z(u32::from(z + 5))
+                .with_a11y_label("Resize vertical tab strip")
+                .with_numeric_range(
+                    width_now,
+                    f64::from(VERTICAL_STRIP_MIN_WIDTH),
+                    f64::from(VERTICAL_STRIP_MAX_WIDTH),
+                    Some(8.0),
+                )
+                .with_value_text(format!("{width_now:.0} px"));
+            let splitter_state = SplitterBarState {
+                dragging: self.dragging_resize_edge,
+                snapped: false,
+                drag_origin: None,
+            };
+            let phase = if self.dragging_resize_edge {
+                PointerPhase::Pressed
+            } else if self.hovered_resize_edge {
+                PointerPhase::Hovered
+            } else {
+                PointerPhase::Idle
+            };
+            let splitter_control = ControlState {
+                phase,
+                focused: self.focused_resize_edge,
+                focus_visible: self.focused_resize_edge,
+                disabled: self.interaction_blocked,
+                selected: false,
+            };
+            let splitter_out = emit_splitter_bar(
+                resize_key,
+                &desc,
+                splitter_state,
+                splitter_control,
+                SplitterBarTokens::standard(),
+            );
+            for mut prim in splitter_out.primitives {
+                prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 4, opacity);
+                primitives.push(prim);
+            }
+            if let Some(hit) = splitter_out.hit {
+                hits.push(hit);
+            }
+            if let Some(a11y) = splitter_out.a11y {
+                a11y_children.push((resize_key, a11y));
+            }
+            if splitter_out.focusable {
+                focus_order.push(resize_key);
             }
         }
     }
