@@ -1328,7 +1328,7 @@ impl Application for GestureAbsorptionTestApp {
     }
 }
 
-fn pointer_click_at(rt: &mut AppRuntime<GestureAbsorptionTestApp>, pos: Vec2) {
+fn pointer_click_at<A: Application>(rt: &mut AppRuntime<A>, pos: Vec2) {
     let _ = rt.pointer_move(pos);
     let _ = rt.pointer_down(pos, PointerButton::Left);
     let _ = rt.pointer_up(pos, PointerButton::Left);
@@ -1685,6 +1685,412 @@ fn pointer_gesture_absorption_resets_cleanly_on_cancel_and_window_focus_loss() {
             .borrow()
             .contains(&RecordedHostEvent::Click(ABSORB_OUTSIDE_BTN_KEY)),
         "click after window focus loss must reach outside button: {:?}",
+        rt.state().recorded_events.borrow()
+    );
+}
+
+#[test]
+fn pointer_gesture_absorption_preserves_left_gesture_across_concurrent_right_click() {
+    let mut rt = AppRuntime::new(GestureAbsorptionTestApp, Vec2::new(1024.0, 720.0));
+    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+    rt.set_motion_policy(unbound_anim::MotionPolicy::disabled());
+
+    {
+        let mut mgr = rt.state().manager.borrow_mut();
+        mgr.push(
+            NoticeEntry::system_banner(601, "Multi Button Guard", "Hold left while clicking right")
+                .with_anchor(RectAnchor::TopCenter)
+                .with_copyable(true),
+        );
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+
+    let item_key = notice_host_item_key(ABSORB_HOST_KEY, 601);
+    let card_rect = rt.widget_rect(item_key).expect("notice card rect");
+    let card_center = card_rect.center();
+    let outside_btn_center = rt
+        .widget_rect(ABSORB_OUTSIDE_BTN_KEY)
+        .expect("outside button rect")
+        .center();
+
+    // 1. 左键按住强吸收通知期间，在通知上按下并抬起右键，随后左键拖拽并抬起：
+    //    左键吸收态不得被右键抹除，宿主零收到左键 Drag/Up/Click，底层 AddressBar 保持关闭。
+    rt.state().recorded_events.borrow_mut().clear();
+    let _ = rt.pointer_move(card_center);
+    let _ = rt.pointer_down(card_center, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+
+    let _ = rt.pointer_down(card_center, PointerButton::Right);
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.pointer_up(card_center, PointerButton::Right);
+    let _ = rt.frame(1.0 / 60.0);
+
+    // NoticeEntry 仅强吸收左键，右键事件本身可正常路由；清空右键记录后验证仍在进行的左键拖拽与抬起零泄漏。
+    rt.state().recorded_events.borrow_mut().clear();
+    let drag_end = Vec2::new(card_center.x + 24.0, card_center.y);
+    let _ = rt.pointer_move(drag_end);
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.pointer_up(drag_end, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+
+    assert!(
+        rt.state().recorded_events.borrow().is_empty(),
+        "concurrent right-click on absorbed notice must not leak left gesture to host: {:?}",
+        rt.state().recorded_events.borrow()
+    );
+    assert!(!rt.state().address_bar_state.editing);
+
+    // 若子场景 1 在可复制通知上的右键弹出了内置文本右键菜单，先按 Esc 关闭以隔离场景 2。
+    let _ = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.25);
+
+    // 2. 在左键按住强吸收通知期间于外部普通按钮按下并抬起右键：
+    //    外部右键不得破坏左键活跃吸收态，随后左键抬起与合成 Click 仍零穿透至宿主。
+    let _ = rt.pointer_move(card_center);
+    let _ = rt.pointer_down(card_center, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.pointer_down(outside_btn_center, PointerButton::Right);
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.pointer_up(outside_btn_center, PointerButton::Right);
+    let _ = rt.frame(1.0 / 60.0);
+
+    rt.state().recorded_events.borrow_mut().clear();
+    let _ = rt.pointer_up(card_center, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state().recorded_events.borrow().is_empty(),
+        "left PointerUp/Click after concurrent outside right-click must remain absorbed: {:?}",
+        rt.state().recorded_events.borrow()
+    );
+    assert!(!rt.state().address_bar_state.editing);
+}
+
+#[test]
+fn notice_host_toast_click_preserves_open_select_popup_and_active_search_box() {
+    const GUARD_HOST_KEY: u64 = 0x1491_0001;
+    const GUARD_SELECT_KEY: u64 = 0x1491_0002;
+    const GUARD_SEARCH_KEY: u64 = 0x1491_0003;
+
+    struct ToastDismissGuardState {
+        manager: RefCell<NoticeManager>,
+    }
+
+    impl Default for ToastDismissGuardState {
+        fn default() -> Self {
+            Self {
+                manager: RefCell::new(NoticeManager::new()),
+            }
+        }
+    }
+
+    struct ToastDismissGuardApp;
+
+    impl Application for ToastDismissGuardApp {
+        type State = ToastDismissGuardState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            Self::State::default()
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.column(0x1491_0000, |col| {
+                col.select(
+                    GUARD_SELECT_KEY,
+                    SelectDesc::new(
+                        Rect::new(0.0, 0.0, 200.0, 32.0),
+                        vec!["Alpha".into(), "Beta".into(), "Gamma".into()],
+                    )
+                    .selected(0),
+                );
+                col.search_box(
+                    GUARD_SEARCH_KEY,
+                    unbound_widgets::SearchBoxDesc::new(Rect::new(0.0, 0.0, 260.0, 32.0))
+                        .with_placeholder("Search"),
+                );
+            });
+            let mut mgr = state.manager.borrow_mut();
+            let _ = ui.notice_host(GUARD_HOST_KEY, &mut mgr, NoticeHostConfig::default());
+        }
+    }
+
+    let mut rt = AppRuntime::new(ToastDismissGuardApp, Vec2::new(1024.0, 720.0));
+    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+    rt.set_motion_policy(unbound_anim::MotionPolicy::disabled());
+
+    {
+        let mut mgr = rt.state().manager.borrow_mut();
+        mgr.push(
+            NoticeEntry::system_banner(701, "Toast Guard", "Copy without dismissing popups")
+                .with_anchor(RectAnchor::TopCenter)
+                .with_copyable(true),
+        );
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+
+    let item_key = notice_host_item_key(GUARD_HOST_KEY, 701);
+    let card_rect = rt.widget_rect(item_key).expect("toast card rect");
+    let layout = {
+        let mgr = rt.state().manager.borrow();
+        let entry = mgr.entry(701).expect("notice 701");
+        layout_notice_card(entry, card_rect, false)
+    };
+    let copy_pos = layout.copy_rect.expect("copy button rect").center();
+
+    // 1. 展开 Select 下拉弹层，再点击 OverlayKind::Toast 通知复制按钮：
+    //    Select 弹层必须保持展开，不被外部轻退。
+    let select_rect = rt.widget_rect(GUARD_SELECT_KEY).expect("select rect");
+    let select_click_pos = Vec2::new(select_rect.origin.x + 24.0, select_rect.center().y);
+    let _ = rt.pointer_move(select_click_pos);
+    let _ = rt.pointer_down(select_click_pos, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.pointer_up(select_click_pos, PointerButton::Left);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        rt.context().select_is_open(GUARD_SELECT_KEY),
+        "select popup must open before clicking toast"
+    );
+
+    pointer_click_at(&mut rt, copy_pos);
+    assert!(
+        rt.context().select_is_open(GUARD_SELECT_KEY),
+        "clicking OverlayKind::Toast must not light-dismiss open Select popup"
+    );
+
+    // 2. 点击空白区关闭 Select 后，聚焦并输入 SearchBox，再点击 Toast 通知复制按钮：
+    //    SearchBox 必须保持聚焦且输入内容完整保留。
+    pointer_click_at(&mut rt, Vec2::new(900.0, 650.0));
+    assert!(!rt.context().select_is_open(GUARD_SELECT_KEY));
+
+    let search_rect = rt.widget_rect(GUARD_SEARCH_KEY).expect("search box rect");
+    let search_click_pos = Vec2::new(search_rect.origin.x + 24.0, search_rect.center().y);
+    pointer_click_at(&mut rt, search_click_pos);
+    rt.focus_node(Some(GUARD_SEARCH_KEY));
+    let _ = rt.text("rust");
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(rt.context().focused_raw(), Some(GUARD_SEARCH_KEY));
+    assert_eq!(
+        rt.search_box_value(GUARD_SEARCH_KEY).as_deref(),
+        Some("rust")
+    );
+
+    pointer_click_at(&mut rt, copy_pos);
+    assert_eq!(
+        rt.context().focused_raw(),
+        Some(GUARD_SEARCH_KEY),
+        "clicking OverlayKind::Toast must not blur focused SearchBox"
+    );
+    assert_eq!(
+        rt.search_box_value(GUARD_SEARCH_KEY).as_deref(),
+        Some("rust"),
+        "clicking OverlayKind::Toast must preserve SearchBox text"
+    );
+}
+
+#[test]
+fn notice_host_compact_pill_overflow_bar_and_suppress_row_absorb_without_clickthrough() {
+    const COV_HOST_KEY: u64 = 0x1492_0001;
+    const COV_BG_BTN_KEY: u64 = 0x1492_0002;
+
+    struct HostControlsOverlapState {
+        manager: RefCell<NoticeManager>,
+        prompt_registry: PromptDecisionRegistry,
+        prompt_store: RefCell<PromptDecisionStore>,
+        all_events: RefCell<Vec<NoticeHostEvent>>,
+        last_output: RefCell<NoticeHostOutput>,
+        recorded_events: RefCell<Vec<RecordedHostEvent>>,
+    }
+
+    impl Default for HostControlsOverlapState {
+        fn default() -> Self {
+            let mut registry = PromptDecisionRegistry::empty();
+            registry.register(
+                PromptDescriptor::new("notice.tip.absorb_sync", "Absorb sync", "Absorb sync")
+                    .scope(PromptSuppressionScope::Persistent)
+                    .action(NOTICE_HOST_SUPPRESSION_ACTION_ID, "Suppress", "Suppress"),
+            );
+            Self {
+                manager: RefCell::new(NoticeManager::new()),
+                prompt_registry: registry,
+                prompt_store: RefCell::new(PromptDecisionStore::new()),
+                all_events: RefCell::new(Vec::new()),
+                last_output: RefCell::new(NoticeHostOutput::default()),
+                recorded_events: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    struct HostControlsOverlapApp;
+
+    impl Application for HostControlsOverlapApp {
+        type State = HostControlsOverlapState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            Self::State::default()
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::PointerDown { target, .. } => {
+                    state
+                        .recorded_events
+                        .borrow_mut()
+                        .push(RecordedHostEvent::PointerDown(target));
+                }
+                AppEvent::PointerUp { target, .. } => {
+                    state
+                        .recorded_events
+                        .borrow_mut()
+                        .push(RecordedHostEvent::PointerUp(target));
+                }
+                AppEvent::Click { node, .. } => {
+                    state
+                        .recorded_events
+                        .borrow_mut()
+                        .push(RecordedHostEvent::Click(node));
+                }
+                AppEvent::DoubleClick { node, .. } => {
+                    state
+                        .recorded_events
+                        .borrow_mut()
+                        .push(RecordedHostEvent::DoubleClick(node));
+                }
+                _ => {}
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            // 铺满视口的底层可点击按钮，确保所有锚点下的通知控件均与其几何重叠。
+            ui.button(
+                COV_BG_BTN_KEY,
+                ButtonDesc::new(Rect::new(0.0, 0.0, 1024.0, 720.0), "Background"),
+            );
+            let mut mgr = state.manager.borrow_mut();
+            let mut store = state.prompt_store.borrow_mut();
+            let output = ui.notice_host_with(
+                COV_HOST_KEY,
+                &mut mgr,
+                NoticeHostConfig::default(),
+                NoticeHostCallbacks::new()
+                    .with_prompt_decisions(&state.prompt_registry, &mut store),
+            );
+            state
+                .all_events
+                .borrow_mut()
+                .extend(output.events.iter().cloned());
+            *state.last_output.borrow_mut() = output;
+        }
+    }
+
+    let mut rt = AppRuntime::new(HostControlsOverlapApp, Vec2::new(1024.0, 720.0));
+    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+    rt.set_motion_policy(unbound_anim::MotionPolicy::disabled());
+
+    // 1. CompactPill 重叠点击：零穿透至底层铺满按钮。
+    {
+        let mut mgr = rt.state().manager.borrow_mut();
+        mgr.push(NoticeEntry::compact_pill(801, "Saved").with_anchor(RectAnchor::BottomCenter));
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+
+    let pill_key = notice_host_item_key(COV_HOST_KEY, 801);
+    let pill_center = rt
+        .widget_rect(pill_key)
+        .expect("compact pill rect")
+        .center();
+    rt.state().recorded_events.borrow_mut().clear();
+    pointer_click_at(&mut rt, pill_center);
+    assert!(
+        rt.state().recorded_events.borrow().is_empty(),
+        "clicking overlapping CompactPill must not leak to background button: {:?}",
+        rt.state().recorded_events.borrow()
+    );
+
+    // 2. 抑制行（NoticeHostActionButtonWidget）重叠点击：持久化抑制生效且零穿透。
+    {
+        let mut mgr = rt.state().manager.borrow_mut();
+        mgr.push(
+            NoticeEntry::standard_card(802, "Auto Sync", "Uploads automatically")
+                .with_anchor(RectAnchor::BottomRight)
+                .with_suppression_key("notice.tip.absorb_sync"),
+        );
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+
+    let suppress_key = notice_host_suppress_key(COV_HOST_KEY, 802);
+    let suppress_center = rt
+        .widget_rect(suppress_key)
+        .expect("suppression row rect")
+        .center();
+    rt.state().recorded_events.borrow_mut().clear();
+    pointer_click_at(&mut rt, suppress_center);
+    assert_eq!(
+        rt.state()
+            .prompt_store
+            .borrow()
+            .get("notice.tip.absorb_sync"),
+        Some(NOTICE_HOST_SUPPRESSION_ACTION_ID),
+        "clicking suppression row must persist suppression decision"
+    );
+    assert!(
+        rt.state().recorded_events.borrow().is_empty(),
+        "clicking overlapping suppression row must not leak to background button: {:?}",
+        rt.state().recorded_events.borrow()
+    );
+
+    // 3. 溢出汇总条（NoticeOverflowBarWidget）重叠点击：打开历史抽屉且零穿透。
+    {
+        let mut mgr = rt.state().manager.borrow_mut();
+        for i in 0..5u64 {
+            mgr.push(
+                NoticeEntry::standard_card(
+                    810 + i,
+                    format!("Overflow {i}"),
+                    format!("Message {i}"),
+                )
+                .with_anchor(RectAnchor::BottomRight),
+            );
+        }
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+
+    let summary_key = notice_host_summary_key(
+        COV_HOST_KEY,
+        NoticeChannel::Transient,
+        RectAnchor::BottomRight,
+    );
+    let summary_center = rt
+        .widget_rect(summary_key)
+        .expect("overflow summary bar rect")
+        .center();
+    rt.state().recorded_events.borrow_mut().clear();
+    pointer_click_at(&mut rt, summary_center);
+    assert!(
+        rt.state().last_output.borrow().history_drawer_open,
+        "clicking overflow summary bar must open history drawer"
+    );
+    assert!(
+        rt.state().recorded_events.borrow().is_empty(),
+        "clicking overlapping overflow summary bar must not leak to background button: {:?}",
         rt.state().recorded_events.borrow()
     );
 }

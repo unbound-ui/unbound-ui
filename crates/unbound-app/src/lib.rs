@@ -19821,8 +19821,40 @@ impl PointerGestureAbsorption {
         *self = Self::default();
     }
 
+    /// 新 `PointerDown` 起点按按键语义局部复位：
+    /// - 仅当新按键为可接管捕获的主键（`Left` / `Middle`）或与当前 `active_widget` 同键时，
+    ///   才清除活跃控件强吸收态与控件级派生抑制标志（避免左键按住强吸收通知期间按下右键/侧键
+    ///   抹除左键 `active_widget` 导致后续拖拽与抬起泄漏）；
+    /// - 仅在 `PointerButton::Left` 按下时清除左键专属的弹窗缩放/菜单滑块/滚动条/双击抑制标志。
+    fn on_pointer_down(&mut self, button: PointerButton) {
+        let replaces_active = matches!(button, PointerButton::Left | PointerButton::Middle)
+            || self.active_widget.is_some_and(|(_, btn)| btn == button);
+        if replaces_active {
+            self.active_widget = None;
+            self.widget_drag_end = false;
+            self.widget_click = false;
+            self.widget_double_click = false;
+        }
+        if button == PointerButton::Left {
+            self.popup_resize_click = false;
+            self.context_menu_slider_click = false;
+            self.scrollbar_click = false;
+            self.scrollbar_double_click = false;
+            self.next_double_click = false;
+        }
+    }
+
     /// 记录控件级强吸收活跃手势起点。
+    ///
+    /// 若当前已有主键（`Left` / `Middle`）强吸收手势进行中，次键（`Right` / 侧键）不得覆写主键。
     fn begin_widget(&mut self, owner_key: u64, button: PointerButton) {
+        let primary_already_active = self.active_widget.is_some_and(|(_, active_btn)| {
+            matches!(active_btn, PointerButton::Left | PointerButton::Middle)
+        });
+        if primary_already_active && !matches!(button, PointerButton::Left | PointerButton::Middle)
+        {
+            return;
+        }
         self.active_widget = Some((owner_key, button));
         self.widget_drag_end = false;
         self.widget_click = false;
@@ -25751,18 +25783,20 @@ impl<A: Application> AppRuntime<A> {
             let host_pos = self.to_host_pointer(pos);
             let mut dismissed_nodes: Vec<u64> = Vec::new();
             let mut should_blur = false;
+            fn address_bar_own_overlay_keys(bar_key: u64) -> [u64; 4] {
+                let bdd_key = unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(bar_key);
+                [
+                    unbound_widgets::address_bar_dropdown_overlay_key(bar_key),
+                    bdd_key,
+                    unbound_widgets::input_dropdown_shortcut_popover_key(bar_key),
+                    unbound_widgets::input_dropdown_shortcut_popover_key(bdd_key),
+                ]
+            }
             let bar_occluded: Vec<bool> = self
                 .active_address_bars
                 .iter()
                 .map(|bar| {
-                    let bdd_key =
-                        unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(bar.bar_key);
-                    let own_overlays = [
-                        unbound_widgets::address_bar_dropdown_overlay_key(bar.bar_key),
-                        bdd_key,
-                        unbound_widgets::input_dropdown_shortcut_popover_key(bar.bar_key),
-                        unbound_widgets::input_dropdown_shortcut_popover_key(bdd_key),
-                    ];
+                    let own_overlays = address_bar_own_overlay_keys(bar.bar_key);
                     self.is_occluded_by_higher_non_toast_overlay(
                         top_hit_overlay,
                         bar.bar_key,
@@ -25788,14 +25822,7 @@ impl<A: Application> AppRuntime<A> {
                 bar.active = false;
                 bar.shortcut_popover.close();
                 self.address_bar_hover_popovers.remove(&bar.bar_key);
-                let bdd_key =
-                    unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(bar.bar_key);
-                for overlay_key in [
-                    unbound_widgets::address_bar_dropdown_overlay_key(bar.bar_key),
-                    bdd_key,
-                    unbound_widgets::input_dropdown_shortcut_popover_key(bar.bar_key),
-                    unbound_widgets::input_dropdown_shortcut_popover_key(bdd_key),
-                ] {
+                for overlay_key in address_bar_own_overlay_keys(bar.bar_key) {
                     self.overlays.unregister_hub_overlay(overlay_key);
                     self.registered_address_bar_overlays.remove(&overlay_key);
                 }
@@ -35255,7 +35282,7 @@ impl<A: Application> AppRuntime<A> {
                 button,
                 click_count,
             } => {
-                self.pointer_gesture_absorption.reset();
+                self.pointer_gesture_absorption.on_pointer_down(button);
                 if button == PointerButton::Left {
                     self.scrollbar_press_consumed = false;
                     self.last_click_consumed_target = None;
@@ -37873,22 +37900,24 @@ impl<A: Application> AppRuntime<A> {
                     && !self.focus.is_allowed_by_trap(tree, focus_fid);
                 // 遵循 ADR-0131 / ADR-0149：`OverlayKind::Toast` 非阻断通道禁止抢焦，
                 // 且点击 Toast 内不可聚焦区域时禁止触发 `focus.blur()`。
-                if in_toast_overlay {
-                } else if tree.is_focusable(focus_fid) {
-                    // 强制校验模态焦点陷阱，彻底封堵指针点击穿透模态陷阱。
-                    if !blocked_by_modal_trap {
-                        let prev_visual = self.focus.visual_active();
-                        let changed =
-                            self.focus
-                                .request_focus_in_tree(tree, focus_fid, FocusCause::Pointer);
-                        if changed.is_some() || self.focus.visual_active() != prev_visual {
-                            self.sync_focus_context();
-                            widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                if !in_toast_overlay {
+                    if tree.is_focusable(focus_fid) {
+                        // 强制校验模态焦点陷阱，彻底封堵指针点击穿透模态陷阱。
+                        if !blocked_by_modal_trap {
+                            let prev_visual = self.focus.visual_active();
+                            let changed = self.focus.request_focus_in_tree(
+                                tree,
+                                focus_fid,
+                                FocusCause::Pointer,
+                            );
+                            if changed.is_some() || self.focus.visual_active() != prev_visual {
+                                self.sync_focus_context();
+                                widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                            }
                         }
-                    }
-                } else {
-                    let focusable_ancestor =
-                        self.ancestors_of(*target_key)
+                    } else {
+                        let focusable_ancestor = self
+                            .ancestors_of(*target_key)
                             .into_iter()
                             .find_map(|ancestor| {
                                 let ancestor_fid = FocusId::new(ancestor);
@@ -37901,35 +37930,38 @@ impl<A: Application> AppRuntime<A> {
                                 let resolved_fid = FocusId::new(resolved);
                                 tree.is_focusable(resolved_fid).then_some(resolved_fid)
                             });
-                    if let Some(ancestor_fid) = focusable_ancestor {
-                        let ancestor_allowed = self.focus.active_modal_scope().is_none()
-                            || self.focus.is_allowed_by_trap(tree, ancestor_fid);
-                        if ancestor_allowed {
-                            let prev_visual = self.focus.visual_active();
-                            let changed = self.focus.request_focus_in_tree(
-                                tree,
-                                ancestor_fid,
-                                FocusCause::Pointer,
-                            );
-                            if changed.is_some() || self.focus.visual_active() != prev_visual {
-                                self.sync_focus_context();
-                                widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                        if let Some(ancestor_fid) = focusable_ancestor {
+                            let ancestor_allowed = self.focus.active_modal_scope().is_none()
+                                || self.focus.is_allowed_by_trap(tree, ancestor_fid);
+                            if ancestor_allowed {
+                                let prev_visual = self.focus.visual_active();
+                                let changed = self.focus.request_focus_in_tree(
+                                    tree,
+                                    ancestor_fid,
+                                    FocusCause::Pointer,
+                                );
+                                if changed.is_some() || self.focus.visual_active() != prev_visual {
+                                    self.sync_focus_context();
+                                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                                }
                             }
+                        } else if self.focus.active_modal_scope().is_none()
+                            && self.focus.focused().is_some()
+                        {
+                            let _ = self.focus.blur();
+                            self.sync_focus_context();
+                            widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                        } else if self.focus.visual_active() {
+                            if let Some(cur) = self.focus.focused() {
+                                let _ = self.focus.request_focus_in_tree(
+                                    tree,
+                                    cur,
+                                    FocusCause::Pointer,
+                                );
+                            }
+                            self.sync_focus_context();
+                            widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                         }
-                    } else if self.focus.active_modal_scope().is_none()
-                        && self.focus.focused().is_some()
-                    {
-                        let _ = self.focus.blur();
-                        self.sync_focus_context();
-                        widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
-                    } else if self.focus.visual_active() {
-                        if let Some(cur) = self.focus.focused() {
-                            let _ =
-                                self.focus
-                                    .request_focus_in_tree(tree, cur, FocusCause::Pointer);
-                        }
-                        self.sync_focus_context();
-                        widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                     }
                 }
                 if !blocked_by_modal_trap {

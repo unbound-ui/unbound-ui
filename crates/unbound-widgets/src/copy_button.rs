@@ -139,7 +139,6 @@ pub fn copy_hit_rect(visual_rect: Rect) -> Rect {
     )
 }
 
-
 /// 按提示家族统一规范拼接可复制全文：
 /// 同时存在非空标题与正文时以换行符拼接（`title + "\n" + message`），否则返回非空单段。
 #[must_use]
@@ -335,13 +334,10 @@ const fn copy_check_motion_binding(
     } else {
         IconMotionSlot::new(IconMotionTier::M3)
     };
-    let binding = IconMotionBinding::new(
-        slot_id,
-        slot,
-        SemanticIconMotion::CopyCheck.default_spec(),
-    )
-    .with_spring_profile(SemanticIconMotion::CopyCheck.spring_profile())
-    .with_state_target(if copied { 1.0 } else { 0.0 });
+    let binding =
+        IconMotionBinding::new(slot_id, slot, SemanticIconMotion::CopyCheck.default_spec())
+            .with_spring_profile(SemanticIconMotion::CopyCheck.spring_profile())
+            .with_state_target(if copied { 1.0 } else { 0.0 });
     match trigger_node {
         Some(node_key) => binding.with_trigger_node(node_key),
         None => binding,
@@ -669,7 +665,12 @@ pub fn emit_copy_button(
                 .with_disabled(state.disabled)
                 .with_z(z + 1),
         )
-        .with_motion_slot(copy_check_motion_binding(0, None, desc.copied, state.disabled)),
+        .with_motion_slot(copy_check_motion_binding(
+            0,
+            None,
+            desc.copied,
+            state.disabled,
+        )),
     );
 
     let hit_rect = copy_hit_rect(r);
@@ -750,8 +751,9 @@ impl UiWidget for CopyButtonDesc {
         _ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
         match event {
-            // 按压即强吸收，自闭环完成复制手势，避免冒泡到宿主触发选中或点击穿透。
-            WidgetInputEvent::PointerDown { .. } => WidgetReduceOutcome::absorbed(),
+            // CopyButtonDesc 不持有待复制文本，需由宿主响应 AppEvent::Click 写入剪贴板，
+            // 因此保持观测态 consumed()，不强吸收后续 Click。
+            WidgetInputEvent::PointerDown { .. } => WidgetReduceOutcome::consumed(),
             WidgetInputEvent::PointerUp { .. } => {
                 state.mark_copied();
                 WidgetReduceOutcome::with_intent(WidgetIntent::Activate { sub_key: None })
@@ -1470,8 +1472,10 @@ mod tests {
                                 icons,
                                 ..Default::default()
                             };
-                            IconEmitContext::new(&mut atlas, 1.0)
-                                .resolve_widget_output(&mut out, &mut vec![unbound_gpu::data::GpuTransform::IDENTITY]);
+                            IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(
+                                &mut out,
+                                &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
+                            );
                             assert_eq!(out.primitives.len(), 2);
                             assert_eq!(out.primitives[1].prim_type(), PrimType::Glyph);
                             resolved_counts.push(out.primitives.len());
@@ -1493,7 +1497,10 @@ mod tests {
 
         let with_copy = copy_text_column_rect(card, false);
         assert_eq!(with_copy.max().x, card.max().x - COPY_BUTTON_TEXT_INSET);
-        assert!(with_copy.max().x <= gutter.origin.x, "text column must stop before the gutter");
+        assert!(
+            with_copy.max().x <= gutter.origin.x,
+            "text column must stop before the gutter"
+        );
 
         let with_close = copy_text_column_rect(card, true);
         assert_eq!(
@@ -1514,10 +1521,7 @@ mod tests {
         let desc = CopyButtonDesc::new(Rect::new(0.0, 0.0, 24.0, 24.0)).with_label("Copy");
         assert!(desc.show_label);
         let label_rect = desc.label_rect();
-        assert!(
-            label_rect.origin.x
-                >= 8.0 + COPY_BUTTON_ICON_SIZE + COPY_BUTTON_LABEL_GAP
-        );
+        assert!(label_rect.origin.x >= 8.0 + COPY_BUTTON_ICON_SIZE + COPY_BUTTON_LABEL_GAP);
         assert_eq!(desc.label, "Copy");
         assert!(!desc.copied);
     }
@@ -1537,7 +1541,10 @@ mod tests {
         );
         assert_eq!(rest_out.icons.len(), 1);
         assert_eq!(emph_out.icons.len(), 1);
-        assert_ne!(rest_out.icons[0].options.color, emph_out.icons[0].options.color);
+        assert_ne!(
+            rest_out.icons[0].options.color,
+            emph_out.icons[0].options.color
+        );
         // 按钮在两种卡片态下都可见，绝不靠纯悬停才出现。
         assert!(rest_out.hit.is_some());
         assert!(emph_out.hit.is_some());
@@ -1604,7 +1611,13 @@ mod tests {
         let ro_b = ro_active.icons[0].motion_slot.expect("read_only copy slot");
         assert_eq!(ro_b.trigger_node, Some(read_only_copy_node(20)));
         assert_eq!(ro_b.max_tier(), IconMotionTier::M3);
-        assert!(ro_disabled.icons[0].motion_slot.expect("disabled ro slot").slot.is_silent());
+        assert!(
+            ro_disabled.icons[0]
+                .motion_slot
+                .expect("disabled ro slot")
+                .slot
+                .is_silent()
+        );
 
         // 4. reduced_motion 下 Copy -> Check StateMorph 直接瞬切终态 1.0
         let mut morph = IconMotionState::new(b_normal.spec);
@@ -1680,7 +1693,8 @@ mod tests {
             },
             &ctx,
         );
-        assert_eq!(down, WidgetReduceOutcome::absorbed());
+        assert_eq!(down, WidgetReduceOutcome::consumed());
+        assert!(!down.absorb_gesture);
         assert!(!state.is_copied());
 
         let up = desc.reduce(
