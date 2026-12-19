@@ -733,6 +733,7 @@ fn mirror_rules_render_as_compound_settings_expanders_with_zero_overlap_across_v
                 },
             ];
             vs.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Network);
+            vs.expanded_sections.insert("network.mirrors".to_owned());
             let registry = SettingsRegistry::with_default_modules();
             (state, vs, registry)
         }
@@ -905,7 +906,7 @@ fn mirror_rules_render_as_compound_settings_expanders_with_zero_overlap_across_v
                 )
                 .unwrap();
             assert_eq!(sub_node.desc.min_height, Dim::px(50.0));
-            if viewport.x < 440.0 {
+            if hdr0_rect.size.x < 440.0 {
                 assert_eq!(sub_node.desc.padding.left, 16.0);
                 assert_eq!(sub_node.desc.padding.right, 16.0);
             } else {

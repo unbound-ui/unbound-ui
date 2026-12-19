@@ -10,11 +10,13 @@
 在提交任何设置页或设置容器改动前，必须逐项核对以下硬约束：
 
 - [ ] **设置侧栏 `12px` 对称边距与头部齐平**：全部设置侧栏入口统一消费单一真相源常量 `SETTINGS_SIDEBAR_PADDING_X = 12.0`（左右对称 **`12px`** 内边距，`36px` 项高 + `4px` 项间距，总节距 **`40px`**，L1 分类图标 **`20px`**）；顶部标题与搜索框额外水平内缩归零（`0px`），与导航选中胶囊左缘在 **`12px`** 处严格垂直齐平（严禁各视图硬编码魔数或退回窄边距）。
-- [ ] **设置侧栏三段式分区、单源投影与权威命名（ADR-0079 / ADR-0138）**：设置侧栏必须通过 `SettingsRegistry::project_sidebar` / `project_sidebar_for_state` 渲染三段式首尾锚定（`Experience` 7 项置顶 → `App` 业务区居中 → `System` 8 项+宿主尾项置底，含 5 个条件内置模块，固定 `Footer <= 2` 项），自动去孤儿分隔线；分隔线高 `SETTINGS_SIDEBAR_SEPARATOR_HEIGHT = 9.0`（`1px` `NO_AA` `Token::DIVIDER` 对齐 `12px`），可选分组头高 `SETTINGS_SIDEBAR_GROUP_HEADER_HEIGHT = 24.0`（`11px` 次级灰 Regular，非交互跳过焦点链）；内置模块权威命名锁定（含 `Language & Region` / `语言与区域`、`Network & Proxy` / `网络与代理`、`Updates` / `更新`），严禁下游绕过注册表手写侧栏或篡改内置图标/命名。
+- [ ] **设置侧栏三段式分区、单源投影与权威命名（ADR-0079 / ADR-0138）**：设置侧栏必须通过 `SettingsRegistry::project_sidebar` / `project_sidebar_for_state` 渲染三段式首尾锚定（`Experience` 7 项置顶 → `App` 业务区居中 → `System` 8 项+宿主尾项置底，含 5 个条件内置模块，固定 `Footer <= 2` 项），自动去孤儿分隔线；分隔线高 `SETTINGS_SIDEBAR_SEPARATOR_HEIGHT = 9.0`（`1px` `NO_AA` `Token::DIVIDER` 对齐 `12px`），可选分组头高 `SETTINGS_SIDEBAR_GROUP_HEADER_HEIGHT = 24.0`（`11px` 次级灰 Regular，非交互跳过焦点链）；**当导航总项数 `>= 10` 项时**，必须可见渲染分隔线或分组头，严禁长列表平铺无分隔；内置模块权威命名锁定（含 `Language & Region` / `语言与区域`、`Network & Proxy` / `网络与代理`、`Updates` / `更新`），严禁下游绕过注册表手写侧栏或篡改内置图标/命名。
 - [ ] **外框间距与视觉缝隙**：同节相邻卡片外框间距严格 **`3px`**（含上下各 `1px` 描边形成 **`5px`** 视觉填充缝隙，节距 `72px`/`73px`），严禁硬编码 `4px` 或把独立设置项塞进无间距单卡。
 - [ ] **分节节奏与强类型防逃逸（ADR-0079 Phase 7）**：上节末卡到底下分节标题 **`32px`**（`SectionDensity::Settings`），分节标题统一 `14px` SemiBold（`font_size::BODY_STRONG` + `weight::SEMIBOLD`，行高 **`19px`**），标题到首张卡片 **`8px`**（跨节卡到卡总距 `59px`）；所有设置分节必须经由 `SettingsPage::section*` / `section_with_header` / `composite_section` 构造，且 `SettingsRenderHooks` 的 `render_slot`（含 `PageTopBanner`）/ `render_custom_module` / `render_subpage` 均强类型接收 `&mut SettingsPage`（顶部横幅经 `SettingsPage::banner_block` / `alert` / `banner` 渲染于滚动区首部）。
 - [ ] **卡片基准尺寸**：内容列限宽 **`1000px`**（内填充 `998px`），圆角 **`4px`**，描边 **`1px`**；标准卡最小高 **`69px`**，含 `ToggleSwitch` 卡 **`70px`**（仅当文案超 2 行自然增高，如 3 行 `81px`）。
-- [ ] **显式图标槽位与左缩进**：带前置图标时图标槽 `24×20px`（位图 `24×24px`）位于 `dx = 17px`，文案左缩进 **`59px`**；无图标纯文本卡片文案直接左对齐 **`17px`**（绝不为无图标行保留空白缩进）。
+- [ ] **显式图标槽位与左对齐基线裁决优先级**：带前置图标时图标槽 `24×20px`（位图 `24×24px`）位于 `dx = 17px`，文案左缩进 **`59px`**；无图标纯文本卡片文案直接左对齐 **`17px`**（绝不为无图标行保留空白缩进）。**裁决优先级**：**同卡片或紧邻同组内严禁混排带图标行（`dx = 59px`）与无图标行（`dx = 17px`）**；若确需纯文本摘要行，应单独成节或独立摘要卡，否则统一补齐 L3 单色线框图标以对齐 **`59px`** 基线。
+- [ ] **高条目数同构子列表默认收起**：规则、镜像源、端点等超过舒适展示量的同构子列表（建议 **`>= 5` 条**）必须默认收起于 `SettingsExpander` 折叠卡片中，头卡仅展示条目计数与状态摘要，禁止默认全展开霸屏。
+- [ ] **卡片标题与操作按钮文案去重**：卡片标题表达配置对象或能力（名词短语），右侧按钮表达具体动作（动词短语），严禁完全重名（如标题「连通性自检」+ 按钮「连通性自检」）。
 - [ ] **折叠展开体单外框与 `1px` 接缝**：`SettingsExpander` 由外层单一容器承载唯一 `1px CARD_BORDER`、`[4, 4, 4, 4]` 圆角、`NodeFlags::CLIP` 裁剪与 `gap(0.0)`，内部头卡（`CARD_BG`）与展开体（`EXPANDER_CONTENT_BG`）不重复绘制各自四边 `1px` 外描边（彻底杜绝交界 `3px` 暗带）；严格维持头卡高 **`68px`**（含开关 `70px`）+ 头体交界唯一一条 **`1px` 全宽无缩进分隔线** + **`50px`** 标准子行（左缩进 **`59px`** 与头卡标题严格齐平）。
 - [ ] **多行卡片与展开体统一 `1px` 清晰硬边分隔线**：普通多行 `SettingsCard` 与 `SettingsExpander`（头体交界及子行间）一律统一消费 `Token::SETTINGS_CARD_DIVIDER` + `PrimType::Line` + `PrimFlags::NO_AA` 绘制全宽 `1px` 硬边分隔线（Dark 含不透明与 Mica 透明档位合成命中 `#1D1D1D`，Light 命中 `#E5E5E5`，HighContrast 保持高对比可见），在 `100% / 125% / 150% / 200%` 缩放及滚动/展开动画态下强制物理像素整数对齐与物理高度 `>= 1px` 锐利不发虚；通用非卡片分割线 `DividerDesc::rule()` 继续消费 `Token::DIVIDER`，不混用。
 - [ ] **设置卡片右侧双基线与右侧槽位语义标准宽（ADR-0079 / ADR-0142）**：Standard 密度宽屏（`>= 440px`）下，普通 `SettingsCard`、`SettingsListItemCard`、`full_width_card` 右侧控件统一贴齐距卡右 **`17px`**（`SETTINGS_TRAILING_INSET`，不再因同页存在折叠卡而左移）；带尾随 `32×32px` 箭头的 `SettingsExpander` 头部、`drill_in_card` 与展开子行（`in_expander`）保持距卡右 **`45px`**（`SETTINGS_TRAILING_EXPANDER_INSET`，与箭头热区保持 **`4px`** 安全间隙且无垂直分割线）；`Compact` 密度与 `< 440px` 窄屏回流保持 **`16px`**。设置右侧槽位未显式指定宽度的控件自动收敛至语义标准宽：`Select`/`Combobox` **`200px`**（`SETTINGS_SELECT_WIDTH`，触发器超宽省略不压盖箭头且弹层按最长实测项解耦并靠右向左延展防越界）、`Slider` **`180px`**（`SETTINGS_SLIDER_WIDTH`）、`TextInput` **`200px`**（`SETTINGS_INPUT_WIDTH`）、带文案 `Button` 最小宽 **`90px`**（`SETTINGS_BUTTON_MIN_WIDTH`）。
@@ -86,7 +88,7 @@
   1. **不透明实体表面**：弹层容器填充实体背景令牌（严禁半透明透底导致正文文字穿透干扰阅读）；
   2. **禁用严重度图标徽章**：显式调用 `show_severity_badge(false)`，避免大号红/黄惊叹号制造视觉噪音；
   3. **安全默认焦点**：初始键盘焦点强制落于 **`Cancel`** 按钮，防止连按 `Enter`/`Space` 误确认；
-  4. **中性英文文案**：标题、正文与按钮使用客观克制的中性英文表述（例如 *"Reset this page to defaults?"* / *"Cancel"* / *"Reset"*），避免情绪化或恐吓式措辞。
+  4. **中性本地化文案（i18n）**：标题、正文与按钮使用遵循当前应用语言（i18n）的客观克制中性表述，禁止硬编码异语种主文案，避免情绪化或恐吓式措辞。
 
 ### 4. 声明式 Schema 表单控件映射规范（`ControlSpec`）
 

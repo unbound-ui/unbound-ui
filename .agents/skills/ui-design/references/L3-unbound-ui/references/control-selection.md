@@ -19,7 +19,7 @@
 
 | 控件 | 适用意图 | 典型位置与选型边界 |
 | :--- | :--- | :--- |
-| `Button` | 常规主/次要单步操作（`ButtonVariant::Primary` 实心主 CTA 每浮层/区块最多 1 个；单选列表走 `ButtonDesc::list_item` 浅底 + 3px 竖条） | 对话框底栏、表单、卡片右侧；严禁将多个单选行写成 `ButtonVariant::Primary` 实心框 |
+| `Button` | 常规主/次要单步操作（`ButtonVariant::Primary` 实心主 CTA 每浮层/区块最多 1 个；单选列表走 `ButtonDesc::list_item` 浅底 + 3px 竖条） | 对话框底栏、表单、卡片右侧；异步加载态 spinner 间距 `6–8px` 且锁定按钮宽度防抖动；严禁将多个单选行写成 `ButtonVariant::Primary` 实心框 |
 | `HyperlinkButton` | 跳转文档、外链或非破坏性辅助引导 | 页脚、说明文案旁、关于页 |
 | `RepeatButton` | 按住连续递增/步进（如微调步进、缩放长按） | 数值微调器、帧步进 |
 | `DropDownButton` | 按钮本身不执行动作，点击仅展开一组相关动作菜单 | 工具栏分类操作（如「新建 ▾」） |
@@ -55,7 +55,7 @@
 | :--- | :--- | :--- | :--- |
 | `ToolTip` | 零打断（悬停，提示与引导） | 图标按钮名称、快捷键提示、截断文本全称 | 塞入可点击链接或长段落 |
 | `InfoBadge` | 零打断（角标） | 导航项未读数、工具栏按钮不撑宽激活计数、状态小圆点（瞬态可消除、同容器禁混用，详参 [visual-restraint-and-badges.md](visual-restraint-and-badges.md)） | 替代完整错误说明、常驻不可消除，或用文本拼入按钮导致扩宽 |
-| `InfoBar` / `Banner` | 低打断（**页内**通知横幅，非浮层） | `InfoBar` 承载静态页面/设置页级通知与弹性修复动作；`Banner` 为**页内**通栏强调说明横幅 | 将页内横幅误当作锚定浮层弹窗使用，或在高频工作区动态插槽下推视口 |
+| `InfoBar` / `Banner` | 低打断（**页内**通知横幅，非浮层） | `InfoBar` 承载静态页面/设置页级通知与弹性修复动作；`Banner` 为**页内**通栏强调说明横幅 | 将页内横幅误当作锚定浮层弹窗使用；严禁硬裁切长错误日志（须换行或折叠附复制按钮）；主文案须走 i18n；禁引用当前页面不存在的“幽灵按钮” |
 | `Banner` | 低打断（全局横幅） | 跨页面全局横幅公告（如离线模式、更新就绪） | 局部表单校验错误或高频工作区临时模式条 |
 | **FloatingSurface**（`ViewBuilder::floating_surface()`） / **WindowContentOverlay**（`ViewBuilder::window_content_overlay()`） | 低打断（常驻/半常驻非阻断悬浮面） | 画布浮岛、悬浮工具条、扁平穿透控制胶囊、筛选回显胶囊、媒体播控条（`ZBand::WindowOverlay`，不抢焦、不抑制 Tooltip、不拦截兄弟滚轮，可选分层避让 AvoidanceSession 与空闲隐藏 IdleAutoHideController） | 用裸 `.portal_root()` 或阻断弹层手拼常驻悬浮条，或塞回文档流下推主内容 |
 | **NoticeHost**（`ViewBuilder::notice_host()`） / **Toast** / **ScaleOsd** / `TaskHud` | 低打断（顶层状态与反馈） | **NoticeHost** / **Toast** 承载瞬时异步结果、多锚点通知栈与右侧历史抽屉；**ScaleOsd** 展示缩放倍率瞬时 OSD；`TaskHud` 展示常驻后台任务进度 | 必须用户做二选一决策的确认；历史 ToastHost（`ViewBuilder::toast_host`）已物理移除，严禁自造双轨通知宿主（统一走 **NoticeHost** / `StackedNotificationsBehavior`） |

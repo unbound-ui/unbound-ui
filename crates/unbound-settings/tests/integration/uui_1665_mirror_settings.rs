@@ -31,6 +31,11 @@ impl Application for MirrorSettingsTestApp {
         let state = SettingsStore::default();
         let mut view_state = SettingsViewState::new();
         view_state.network_draft.mirror_rules = self.initial_rules.clone();
+        if !self.initial_rules.is_empty() {
+            view_state
+                .expanded_sections
+                .insert("network.mirrors".to_owned());
+        }
         view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Network);
         (state, view_state, SettingsRegistry::with_default_modules())
     }

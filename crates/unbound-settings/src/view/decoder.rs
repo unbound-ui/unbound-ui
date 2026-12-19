@@ -966,6 +966,9 @@ impl SettingsActionDecoder {
             let inserted_idx = draft.add_mirror_rule_from_preset(preset);
             draft.is_dirty = true;
             if let Some(added) = draft.mirror_rules.get(inserted_idx) {
+                view_state
+                    .expanded_sections
+                    .insert("network.mirrors".to_owned());
                 let sec_key = mirror_rule_section_key(&added.id, inserted_idx);
                 view_state.expanded_sections.insert(sec_key);
                 view_state.pending_mirror_focus_key =
@@ -1118,6 +1121,10 @@ impl SettingsActionDecoder {
         }
         if action_key == SETTINGS_EXPANDER_NETWORK_ADVANCED_KEY {
             view_state.toggle_section("network.advanced");
+            return None;
+        }
+        if action_key == SETTINGS_EXPANDER_NETWORK_MIRRORS_KEY {
+            view_state.toggle_section("network.mirrors");
             return None;
         }
         if action_key == SETTINGS_SLIDER_CORNER_N_KEY {
@@ -1685,8 +1692,13 @@ impl SettingsActionDecoder {
             KIND_NETWORK_ADD_SKELETON => {
                 let mut draft = view_state.network_draft.clone();
                 let inserted_idx = draft.mirror_rules.len();
+                let strings = crate::i18n::SettingsStrings::for_locale(locale);
                 draft.add_common_source_skeleton(
-                    format!("Mirror Rule #{}", draft.mirror_rules.len() + 1),
+                    format!(
+                        "{} #{}",
+                        strings.network_mirror_rule_default_prefix,
+                        draft.mirror_rules.len() + 1
+                    ),
                     vec![
                         "github.com".to_owned(),
                         "objects.githubusercontent.com".to_owned(),
@@ -1694,6 +1706,9 @@ impl SettingsActionDecoder {
                 );
                 draft.is_dirty = true;
                 if let Some(added) = draft.mirror_rules.get(inserted_idx) {
+                    view_state
+                        .expanded_sections
+                        .insert("network.mirrors".to_owned());
                     view_state
                         .expanded_sections
                         .insert(mirror_rule_section_key(&added.id, inserted_idx));
@@ -1802,6 +1817,9 @@ impl SettingsActionDecoder {
                 draft.renumber_mirror_priorities();
                 draft.is_dirty = true;
                 view_state.mirror_hosts_inputs.remove(&restored_id);
+                view_state
+                    .expanded_sections
+                    .insert("network.mirrors".to_owned());
                 view_state
                     .expanded_sections
                     .insert(mirror_rule_section_key(&restored_id, insert_at));

@@ -127,7 +127,7 @@ impl Severity {
     #[must_use]
     pub fn fill(self) -> Token {
         match self {
-            Self::Info => Token::PRIMARY_SOFT,
+            Self::Info => Token::INFO_SOFT,
             Self::Success => Token::SUCCESS_SOFT,
             Self::Warning => Token::WARNING_SOFT,
             Self::Error => Token::ERROR_SOFT,
@@ -138,7 +138,7 @@ impl Severity {
     #[must_use]
     pub fn accent(self) -> Token {
         match self {
-            Self::Info => Token::PRIMARY,
+            Self::Info => Token::INFO,
             Self::Success => Token::SUCCESS,
             Self::Warning => Token::WARNING,
             Self::Error => Token::ERROR,
@@ -2133,5 +2133,11 @@ mod tests {
         );
         assert!(static_state.selection().selection_range().is_none());
         assert!(static_state.take_pending_clipboard_copy().is_none());
+    }
+
+    #[test]
+    fn severity_info_uses_low_saturation_info_tokens() {
+        assert_eq!(Severity::Info.fill(), Token::INFO_SOFT);
+        assert_eq!(Severity::Info.accent(), Token::INFO);
     }
 }

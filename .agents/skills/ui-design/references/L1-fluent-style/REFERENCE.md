@@ -130,7 +130,7 @@ Win11 Fluent 不使用多档死板的实色灰，而是通过**在后景（云�
 本节收录基于 #46、WinUI 3 像素差分闭环以及浮层统一架构（ADR-0060 / 0069 / 0085 / 0087 / 0100 / 0106 / 0109 / 0118 / 0126）锁定的容器类、浮层对话框类以及导航指示条设计规律：
 
 ### 1. 容器类（Card / Border）
-* **圆角阶梯与向内同心（ADR-0152）**：容器外圆角基准为 `8.0 px`（`OverlayCornerRadius = 8`），独立非贴角内嵌控件基准为 `4.0 px`（`ControlCornerRadius`）。贴角子项（如浮层高亮行、菜单项胶囊、`Segmented` 选中块）**不再**采用固定 `8dp / 4dp` 2:1 嵌套比，一律按向内同心公式 `r_inner = max(0.0, R_outer_scaled - max(gap_h, gap_v))`（坐标边差 `gap` 已含内描边 `bw`，严禁双扣）逐角派生，非贴角象限回退至子项语义圆角并继承 `CornerContext::settings.effective_n()`。
+* **圆角阶梯**：统一收敛至 `8.0 px`（`OverlayCornerRadius = 8`），与内嵌输入/按钮控件的 `4.0 px`（`ControlCornerRadius`）形成 2:1 层次嵌套比，杜绝内角顶死外框。
 * **微描边规范**：统一为 `1.0 px` `CardStrokeColorDefaultBrush`（映射至 `Token::CARD_BORDER`，浅色为黑色 5.9% 薄纱，深色为白色 5.1% 薄纱），禁止使用实色灰（如 `Token::OUTLINE`）以免在亚克力/云母背板上变脏。
 * **背景填充**：`Token::CARD_BG`（浅色为白色 70% 薄纱，深色为白色 ~5% 薄纱）。
 * **海拔阶梯**：`CARD_ELEVATIONS = [0.0, 2.0, 6.0, 12.0, 20.0]`，静止卡片默认无阴影或 `2.0 px` 微阴影。

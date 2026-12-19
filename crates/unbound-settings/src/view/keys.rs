@@ -336,6 +336,8 @@ pub const SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY: u64 = encode_action_key(KIND_EXPA
 pub const SETTINGS_EXPANDER_FRAME_PACING_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 8);
 /// 网络「高级设置 / 档案管理」折叠卡片展开/收起触发键。
 pub const SETTINGS_EXPANDER_NETWORK_ADVANCED_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 9);
+/// 网络「镜像源列表」折叠卡片展开/收起触发键。
+pub const SETTINGS_EXPANDER_NETWORK_MIRRORS_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 10);
 /// 显示「主动交互低延迟加速」开关确定性键（ADR-0136）。
 pub const SETTINGS_SWITCH_LOW_LATENCY_INTERACTION_KEY: u64 =
     encode_action_key(KIND_LOW_LATENCY_INTERACTION, 0);

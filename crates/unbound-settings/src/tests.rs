@@ -7735,7 +7735,7 @@ fn appearance_and_network_cards_stack_with_win11_3px_gap() {
         );
     }
 
-    // 2. 网络模块同节 3 块核心卡片均位于 settings_card_stack 内且相邻外框间距严格为 3px。
+    // 2. 网络模块主节 2 块核心卡片（代理、镜像源）位于 settings_card_stack 内且相邻外框间距严格为 3px；高级设置已独立分组。
     let mut rt_net = AppRuntime::new(
         StackSpacingApp {
             module: BuiltinSettingsModule::Network,
@@ -7751,8 +7751,8 @@ fn appearance_and_network_cards_stack_with_win11_3px_gap() {
     let net_children: Vec<_> = rt_net.world().children(net_stack_id).collect();
     assert_eq!(
         net_children.len(),
-        3,
-        "Network settings_card_stack must contain all 3 core card blocks"
+        2,
+        "Network primary settings_card_stack must contain 2 core card blocks (proxy + mirrors)"
     );
     for pair in net_children.windows(2) {
         let prev = rt_net.world().get(pair[0]).unwrap().world_rect;
@@ -8344,6 +8344,9 @@ fn uui_1848_network_mirror_rules_remove_colored_pills_and_use_6px_semantic_dots(
                 },
             ];
             view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Network);
+            view_state
+                .expanded_sections
+                .insert("network.mirrors".to_owned());
             view_state
                 .expanded_sections
                 .insert(mirror_rule_section_key("mirror-ok", 0));

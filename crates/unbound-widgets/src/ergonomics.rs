@@ -1313,17 +1313,18 @@ impl UiWidget for ButtonDesc {
         };
         let has_widget_icon = self.effective_widget_icon() != crate::shell::WidgetIcon::None;
         let icon_size = self.effective_icon_size();
-        let icon_extra = if self.loading {
+        let icon_extra = if has_widget_icon {
+            let slot = icon_size.max(crate::button::BUTTON_LOADING_SIZE);
+            if self.label.is_empty() {
+                slot
+            } else {
+                slot + crate::button::BUTTON_CONTENT_GAP
+            }
+        } else if self.reserve_loading_slot {
             if self.label.is_empty() {
                 crate::button::BUTTON_LOADING_SIZE
             } else {
                 crate::button::BUTTON_LOADING_SIZE + crate::button::BUTTON_CONTENT_GAP
-            }
-        } else if has_widget_icon {
-            if self.label.is_empty() {
-                icon_size
-            } else {
-                icon_size + crate::button::BUTTON_CONTENT_GAP
             }
         } else {
             0.0
@@ -1361,10 +1362,12 @@ impl UiWidget for ButtonDesc {
         desc.centre_label =
             desc.effective_widget_icon() != crate::shell::WidgetIcon::None || desc.dropdown_chevron;
         let has_widget_icon = desc.effective_widget_icon() != crate::shell::WidgetIcon::None;
-        let icon_extra = if desc.loading {
+        let icon_extra = if has_widget_icon {
+            desc.effective_icon_size()
+                .max(crate::button::BUTTON_LOADING_SIZE)
+                + crate::button::BUTTON_CONTENT_GAP
+        } else if desc.reserve_loading_slot {
             crate::button::BUTTON_LOADING_SIZE + crate::button::BUTTON_CONTENT_GAP
-        } else if has_widget_icon {
-            desc.effective_icon_size() + crate::button::BUTTON_CONTENT_GAP
         } else {
             0.0
         };
