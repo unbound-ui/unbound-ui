@@ -179,6 +179,116 @@ fn extract_parent_dir_str(path: &str) -> Option<&str> {
     Some(prefix)
 }
 
+/// 包装共享 [`unbound_widgets::InputDropdownDesc`] 为零占位的锚定浮层 [`unbound_widgets::UiWidget`]，
+/// 承载 `PathPicker` 补全与历史下拉渲染（与 `PathPickerCompletionState` 键隔离，行命中键对齐 `row_base_key`）。
+#[derive(Clone, Debug)]
+pub(crate) struct PathPickerDropdownWidget {
+    row_base_key: u64,
+    desc: unbound_widgets::InputDropdownDesc,
+}
+
+impl PathPickerDropdownWidget {
+    pub(crate) const fn new(row_base_key: u64, desc: unbound_widgets::InputDropdownDesc) -> Self {
+        Self { row_base_key, desc }
+    }
+}
+
+impl unbound_widgets::UiWidget for PathPickerDropdownWidget {
+    type State = unbound_widgets::InputDropdownState;
+
+    fn initial_state(&self) -> Self::State {
+        let mut state = unbound_widgets::InputDropdownState::new();
+        state.open = true;
+        state.selected_index = self.desc.selected_index;
+        state.hovered_index = self.desc.hovered_index;
+        state
+    }
+
+    fn sync_state(&self, state: &mut Self::State) {
+        state.open = true;
+        state.selected_index = self.desc.selected_index;
+        if self.desc.hovered_index.is_some() {
+            state.hovered_index = self.desc.hovered_index;
+        }
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut unbound_widgets::TextCtx<'_>) -> unbound_math::Vec2 {
+        unbound_math::Vec2::ZERO
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        _rect: unbound_math::Rect,
+        event: &unbound_widgets::WidgetInputEvent,
+        _ctx: &unbound_widgets::WidgetReduceCtx,
+    ) -> unbound_widgets::WidgetReduceOutcome {
+        let layout = unbound_widgets::compute_input_dropdown_layout(&self.desc);
+        state.popup_rect = layout.popup_rect;
+        match event {
+            unbound_widgets::WidgetInputEvent::PointerMove { pos } => {
+                let prev_hovered = state.hovered_index;
+                if layout.list_viewport.contains_point(*pos) {
+                    let rel_y = pos.y - layout.list_viewport.origin.y + state.scroll_offset;
+                    let row_h = self.desc.row_height.max(1.0);
+                    let idx = (rel_y / row_h).floor() as usize;
+                    state.hovered_index = (idx < self.desc.items.len()
+                        && self.desc.items[idx].enabled)
+                        .then_some(idx);
+                } else {
+                    state.hovered_index = None;
+                }
+                if state.hovered_index != prev_hovered {
+                    return unbound_widgets::WidgetReduceOutcome::consumed();
+                }
+                unbound_widgets::WidgetReduceOutcome::ignored()
+            }
+            unbound_widgets::WidgetInputEvent::Wheel { delta } => {
+                let total_h = self.desc.items.len() as f32 * self.desc.row_height.max(1.0);
+                let max_scroll = (total_h - layout.list_viewport.height()).max(0.0);
+                let next = (state.scroll_offset - delta.y).clamp(0.0, max_scroll);
+                if (next - state.scroll_offset).abs() > f32::EPSILON {
+                    state.scroll_offset = next;
+                    return unbound_widgets::WidgetReduceOutcome::consumed();
+                }
+                unbound_widgets::WidgetReduceOutcome::ignored()
+            }
+            _ => unbound_widgets::WidgetReduceOutcome::ignored(),
+        }
+    }
+
+    fn emit_laid_out(
+        &self,
+        _node: u64,
+        _rect: unbound_math::Rect,
+        _control: unbound_widgets::ControlState,
+        state: &Self::State,
+        text_ctx: &mut unbound_widgets::TextCtx<'_>,
+    ) -> unbound_widgets::WidgetOutput {
+        let mut local_state = state.clone();
+        local_state.open = true;
+        local_state.selected_index = self.desc.selected_index;
+        if self.desc.hovered_index.is_some() {
+            local_state.hovered_index = self.desc.hovered_index;
+        }
+        unbound_widgets::emit_input_dropdown_with_shaper(
+            self.row_base_key,
+            &self.desc,
+            &mut local_state,
+            |text, origin, size| {
+                text_ctx.shape_line(
+                    text,
+                    unbound_math::Rect::new(origin.x, origin.y, 1024.0, (size * 1.4).max(16.0)),
+                    size,
+                    400,
+                    unbound_widgets::AlignX::Left,
+                    unbound_widgets::AlignY::Top,
+                )
+            },
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

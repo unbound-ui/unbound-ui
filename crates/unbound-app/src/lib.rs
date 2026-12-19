@@ -11265,11 +11265,16 @@ impl<'a> ViewBuilder<'a> {
                     let entry = unbound_widgets::overlay::OverlayEntry::popover(
                         layer_key, input_key, bounds,
                     );
+                    let dd_widget_key = mix_key(dropdown_key, 0x5649_4557);
+                    let dd_widget = crate::path_picker_dialog::PathPickerDropdownWidget::new(
+                        dropdown_key,
+                        dd_desc,
+                    );
                     let _ = ui.overlay_layer(layer_key, entry, |ov| {
                         let dd_layout = RawNodeDesc::container()
                             .absolute()
                             .bounds(0.0, 0.0, bounds.width().max(1.0), bounds.height().max(1.0));
-                        ov.add_with_layout(dropdown_key, dd_layout, dd_desc);
+                        ov.add_with_layout(dd_widget_key, dd_layout, dd_widget);
                     });
                 }
 
