@@ -12,16 +12,31 @@ use unbound_platform::FileDialogConfig;
 use unbound_widgets::{PathPickerMode, normalize_path_input};
 
 /// 托管异步文件/目录对话框编排选项（由 `ViewBuilder::path_picker_managed` 消费）。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathPickerDialogOptions {
     /// 底层平台对话框配置（标题、初始目录、默认文件名、扩展名过滤器等）。
     pub config: FileDialogConfig,
     /// 选中目录后若末尾分段不是该名称（不区分大小写）则自动追加的子目录名。
     pub append_subdir: Option<String>,
+    /// 是否默认启用后台异步文件系统路径补全（`path_picker_managed` 默认 `true`）。
+    pub fs_completion: bool,
+    /// 可选的历史记录持久化键（默认 `None`，仅内存 MRU；遵循 ADR-0062）。
+    pub history_persist_key: Option<unbound_widgets::PersistKey>,
+}
+
+impl Default for PathPickerDialogOptions {
+    fn default() -> Self {
+        Self {
+            config: FileDialogConfig::default(),
+            append_subdir: None,
+            fs_completion: true,
+            history_persist_key: None,
+        }
+    }
 }
 
 impl PathPickerDialogOptions {
-    /// 创建默认对话框编排选项。
+    /// 创建默认对话框编排选项（默认开启后台异步文件系统补全）。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -69,6 +84,20 @@ impl PathPickerDialogOptions {
         self.append_subdir = (!s.trim().is_empty()).then_some(s);
         self
     }
+
+    /// 控制是否启用后台异步文件系统路径补全（`path_picker_managed` 默认 `true`）。
+    #[must_use]
+    pub const fn with_fs_completion(mut self, enabled: bool) -> Self {
+        self.fs_completion = enabled;
+        self
+    }
+
+    /// 显式指定历史路径的持久化键（遵循 ADR-0062，默认 `None` 仅内存 MRU）。
+    #[must_use]
+    pub fn with_history_persist_key(mut self, key: unbound_widgets::PersistKey) -> Self {
+        self.history_persist_key = Some(key);
+        self
+    }
 }
 
 /// 路径选择器在 `WidgetStateStore` 中按 `effective_root` 缓存的已收敛布局与提交状态。
@@ -91,8 +120,14 @@ pub(crate) struct ManagedPathPickerBinding {
     pub input_key: u64,
     /// 路径选择模式（目录 / 打开文件 / 保存文件）。
     pub mode: PathPickerMode,
+    /// 允许的文件扩展名白名单（用于异步补全过滤）。
+    pub accept_extensions: Vec<String>,
     /// 对话框配置与目录补全选项。
     pub options: PathPickerDialogOptions,
+    /// 是否启用后台异步文件系统路径补全。
+    pub fs_completion: bool,
+    /// 可选的历史记录持久化键。
+    pub history_persist_key: Option<unbound_widgets::PersistKey>,
     /// 控件是否处于禁用态（禁用时禁止唤起异步对话框）。
     pub disabled: bool,
 }

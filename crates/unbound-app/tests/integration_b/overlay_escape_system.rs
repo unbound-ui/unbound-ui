@@ -1593,3 +1593,193 @@ fn hover_preview_topmost_non_blocking_cascade_and_open_overlay_contract() {
         assert!(LayerTier::TOP_MOST_TOOLTIP_BASE > LayerTier::TOP_MOST_BASE);
     }
 }
+
+#[test]
+fn address_bar_focused_two_stage_escape_controlled_and_uncontrolled_and_modal_priority() {
+    use unbound_widgets::AddressBarEvent;
+
+    const ROOT_KEY: u64 = 0x9449_0001;
+    const BAR_KEY: u64 = 0x9449_0002;
+    const MODAL_KEY: u64 = 0x9449_0003;
+
+    struct TwoStageBarApp {
+        bar_state: AddressBarState,
+        show_strong_modal: bool,
+        dismissed: Vec<u64>,
+    }
+
+    impl Application for TwoStageBarApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::OverlayDismissed { node } = event {
+                self.dismissed.push(node);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let root_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(640.0))
+                .height(Dim::px(420.0));
+            ui.container(ROOT_KEY, root_desc, |col| {
+                let desc = AddressBarDesc::new(
+                    Rect::new(8.0, 8.0, 624.0, 32.0),
+                    vec!["Root".into(), "Projects".into()],
+                )
+                .with_history_paths(vec!["/Root/Projects".into(), "/Root/Docs".into()]);
+                col.address_bar(BAR_KEY, desc, &self.bar_state);
+                if self.show_strong_modal {
+                    let modal = OverlayEntry::modal(MODAL_KEY, Rect::new(80.0, 80.0, 300.0, 180.0))
+                        .with_escape_policy(EscapePolicy::StrongModal);
+                    col.overlay_layer(MODAL_KEY, modal, |_ov| {});
+                }
+            });
+        }
+    }
+
+    let mut bar_state = AddressBarState::new();
+    bar_state.editing = true;
+    bar_state.dropdown_open = true;
+    bar_state.edit_buffer.set_text("/Root/Draft");
+    let mut rt = AppRuntime::new(
+        TwoStageBarApp {
+            bar_state,
+            show_strong_modal: false,
+            dismissed: Vec::new(),
+        },
+        Vec2::new(640.0, 420.0),
+    );
+    let _ = rt.frame(0.0);
+
+    let dropdown_key = address_bar_dropdown_overlay_key(BAR_KEY);
+    assert!(rt.overlays().stack().contains(dropdown_key));
+    rt.focus_node(BAR_KEY, unbound_input::FocusCause::Keyboard);
+
+    // 第 1 下 Esc：由 AddressBar 自身消费，关闭下拉但保留编辑态与当前文本，发射 HistoryDropdownToggled(false)。
+    let (_, consumed1) =
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    assert!(consumed1);
+    assert!(
+        !rt.overlays().stack().contains(dropdown_key),
+        "first Escape must remove AddressBar dropdown overlay from OverlayManager"
+    );
+    {
+        let mut store = rt.context().widget_state.borrow_mut();
+        let st = store
+            .get_mut::<AddressBarState>(BAR_KEY)
+            .expect("AddressBarState must be mounted");
+        assert!(!st.dropdown_open, "first Escape must close dropdown");
+        assert!(st.editing, "first Escape must preserve editing mode");
+        assert_eq!(
+            st.edit_buffer.text(),
+            "/Root/Draft",
+            "first Escape must preserve typed text"
+        );
+        let events = st.drain_events();
+        assert!(
+            events.contains(&AddressBarEvent::HistoryDropdownToggled(false)),
+            "first Escape must emit HistoryDropdownToggled(false), got: {events:?}"
+        );
+    }
+
+    // 第 2 下 Esc：下拉已关闭时才执行 cancel_edit() 退出编辑态并发射 EditCancelled。
+    let (_, consumed2) =
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    assert!(consumed2);
+    {
+        let mut store = rt.context().widget_state.borrow_mut();
+        let st = store
+            .get_mut::<AddressBarState>(BAR_KEY)
+            .expect("AddressBarState must be mounted");
+        assert!(!st.editing, "second Escape must exit editing mode");
+        let events = st.drain_events();
+        assert!(
+            events.contains(&AddressBarEvent::EditCancelled),
+            "second Escape must emit EditCancelled, got: {events:?}"
+        );
+    }
+
+    // 强模态存在时，AddressBar 不得穿透强模态 Esc 硬屏障。
+    rt.application_mut().bar_state.editing = true;
+    rt.application_mut().bar_state.dropdown_open = true;
+    rt.application_mut().show_strong_modal = true;
+    rt.invalidate();
+    let _ = rt.frame(0.032);
+    rt.focus_node(BAR_KEY, unbound_input::FocusCause::Keyboard);
+    let (_, consumed_modal) =
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    assert!(consumed_modal);
+    assert!(
+        rt.overlays().stack().contains(MODAL_KEY),
+        "StrongModal must block AddressBar Escape penetration"
+    );
+}
+
+#[test]
+fn address_bar_unfocused_escape_closes_uncontrolled_widget_state_store_dropdown() {
+    const ROOT_KEY: u64 = 0x944A_0001;
+    const BAR_KEY: u64 = 0x944A_0002;
+
+    struct UnfocusedFallbackApp {
+        bar_state: AddressBarState,
+    }
+
+    impl Application for UnfocusedFallbackApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let root_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(640.0))
+                .height(Dim::px(420.0));
+            ui.container(ROOT_KEY, root_desc, |col| {
+                let desc = AddressBarDesc::new(
+                    Rect::new(8.0, 8.0, 624.0, 32.0),
+                    vec!["Root".into(), "Projects".into()],
+                )
+                .with_history_paths(vec!["/Root/Projects".into()]);
+                col.address_bar(BAR_KEY, desc, &self.bar_state);
+            });
+        }
+    }
+
+    let mut bar_state = AddressBarState::new();
+    bar_state.dropdown_open = true;
+    let mut rt = AppRuntime::new(
+        UnfocusedFallbackApp { bar_state },
+        Vec2::new(640.0, 420.0),
+    );
+    let _ = rt.frame(0.0);
+
+    let dropdown_key = address_bar_dropdown_overlay_key(BAR_KEY);
+    assert!(rt.overlays().stack().contains(dropdown_key));
+    let (_, consumed) =
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    assert!(consumed);
+    assert!(!rt.overlays().stack().contains(dropdown_key));
+
+    // 验证 finalize_escape_dismissed_overlay 已同步关闭 WidgetStateStore 中的 AddressBarState 下拉态。
+    let store = rt.context().widget_state.borrow();
+    let st = store
+        .get::<AddressBarState>(BAR_KEY)
+        .expect("AddressBarState must exist in WidgetStateStore");
+    assert!(
+        !st.dropdown_open,
+        "unfocused Escape fallback must close AddressBarState.dropdown_open in WidgetStateStore"
+    );
+}
+

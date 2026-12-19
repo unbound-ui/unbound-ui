@@ -520,6 +520,10 @@ pub use crate::external_drag_probe::{
     resolve_drag_hud_carrier,
 };
 pub use crate::i18n::{drag_hud_labels, path_picker_labels};
+pub use crate::path_completion::{
+    AsyncPathCompleter, PATH_COMPLETION_DEBOUNCE, PATH_COMPLETION_MAX_ENTRIES,
+    PathCompletionRequest, PathCompletionResult,
+};
 pub use crate::path_picker_dialog::PathPickerDialogOptions;
 pub use crate::path_picker_drop::{
     PathPickerDropEvaluation, PathPickerDropOutcome, PathPickerDropTargetInfo,
