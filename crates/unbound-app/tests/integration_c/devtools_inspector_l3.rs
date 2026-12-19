@@ -217,13 +217,16 @@ impl Application for InspectorSurfaceCoexistApp {
 
 #[test]
 fn inspector_floating_surface_coexists_with_escape_and_tooltips() {
-    use unbound_abi::ZBand;
+    use unbound_abi::LayerTier;
     use unbound_app::AppRuntime;
     use unbound_app::inspector::{INSPECTOR_OVERLAY_KEY, INSPECTOR_PANEL_Z_BASE, INSPECTOR_Z};
     use unbound_app::settings::overflow_menu_popup_key;
 
-    assert_eq!(INSPECTOR_Z, ZBand::TOP_MOST_MAX);
-    assert_eq!(ZBand::classify(INSPECTOR_PANEL_Z_BASE), ZBand::TopMost);
+    assert_eq!(INSPECTOR_Z, LayerTier::TOP_MOST_MAX);
+    assert_eq!(
+        LayerTier::classify(INSPECTOR_PANEL_Z_BASE),
+        LayerTier::TopMost
+    );
 
     let popup_key = overflow_menu_popup_key(COEXIST_MENU_TRIGGER_KEY);
     let mut runtime = AppRuntime::new(InspectorSurfaceCoexistApp, Vec2::new(1000.0, 640.0));
@@ -256,8 +259,9 @@ fn inspector_floating_surface_coexists_with_escape_and_tooltips() {
         .desc
         .z_index;
     assert!(
-        (i32::from(ZBand::TOP_MOST_BASE)..=i32::from(ZBand::TOP_MOST_MAX)).contains(&inspector_z),
-        "inspector floating surface z_index={inspector_z} must stay within ZBand::TopMost"
+        (i32::from(LayerTier::TOP_MOST_BASE)..=i32::from(LayerTier::TOP_MOST_MAX))
+            .contains(&inspector_z),
+        "inspector floating surface z_index={inspector_z} must stay within LayerTier::TopMost"
     );
 
     // 按下 Esc 经统一键盘分派入口仅退栈前景溢出菜单，非阻断 Inspector 保持开启且不抑制宿主 Tooltip。

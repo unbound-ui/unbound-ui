@@ -552,8 +552,8 @@ pub fn dropdown_menu(
     // 外壳自身管理面板外点击关闭逻辑，避免菜单底板容器热区干扰 `target::decode`。
     output.hit = None;
     output.a11y = None;
-    // 确保顶栏与字体下拉菜单统一落入官方 `ZBand::Popup` 深度区间。
-    canvas.with_z_floor(unbound_abi::ZBand::POPUP_BASE, |c| {
+    // 确保顶栏与字体下拉菜单统一落入官方 `LayerTier::TransientPopup` 深度区间。
+    canvas.with_z_floor(unbound_abi::LayerTier::TRANSIENT_POPUP_BASE, |c| {
         c.widget_output(WidgetCatalogId::MenuFlyout, 0, &output);
     });
 }

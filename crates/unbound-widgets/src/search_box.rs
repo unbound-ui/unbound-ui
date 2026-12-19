@@ -2364,7 +2364,7 @@ fn emit_dropdown_overlay<F>(
     )
     .with_scrollbar_host_rect(popup_rect)
     .with_layer(unbound_input::PORTAL_LAYER)
-    .with_z(unbound_abi::ZBand::POPUP_BASE + 100);
+    .with_z(unbound_abi::LayerTier::TRANSIENT_POPUP_BASE + 100);
     out.scroll_areas.push(scroll_area);
 
     // 视口切片虚拟化：仅发射可见窗口内的行图元与热区。

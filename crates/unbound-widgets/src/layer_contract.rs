@@ -140,21 +140,13 @@ impl StageFocusScope {
 /// 按 `PackedZ` 裁决屏障式 `inert`：
 ///
 /// - 若不存在活跃模态屏障（`barrier_z == None`），任何节点均非 `inert`；
-/// - `TopMost::NoticeHost` 具有旁路逃逸域，永远不被模态屏障锁死；
-/// - 其余节点在 `node_z < barrier_z` 时判定为 `inert`。
+/// - 其余节点（含位于模态下方的 `GlobalNotice` / `NoticeHost`）在 `node_z < barrier_z` 时判定为 `inert`。
 #[inline]
 #[must_use]
 pub const fn is_node_inert_for_barrier(node_z: PackedZ, barrier_z: Option<PackedZ>) -> bool {
     let Some(barrier) = barrier_z else {
         return false;
     };
-    let decoded = decode_layer_z(node_z);
-    if matches!(
-        (decoded.tier, decoded.slot),
-        (LayerTier::TopMost, LocalSlot::NoticeHost)
-    ) {
-        return false;
-    }
     node_z.raw() < barrier.raw()
 }
 
@@ -212,16 +204,17 @@ mod tests {
     }
 
     #[test]
-    fn barrier_inert_respects_packed_z_and_notice_host_bypass() {
+    fn barrier_inert_respects_packed_z_and_blocks_notice_host() {
         let modal_backdrop =
             pack_layer_z(LayerTier::ModalStack, 0, LocalSlot::Backdrop, 0).expect("valid");
         let modal_body = pack_layer_z(LayerTier::ModalStack, 0, LocalSlot::Body, 1).expect("valid");
         let island = pack_layer_z(LayerTier::GlobalIsland, 0, LocalSlot::Body, 0).expect("valid");
-        let notice = pack_layer_z(LayerTier::TopMost, 0, LocalSlot::NoticeHost, 0).expect("valid");
+        let notice =
+            pack_layer_z(LayerTier::GlobalNotice, 0, LocalSlot::NoticeHost, 0).expect("valid");
 
         assert!(is_node_inert_for_barrier(island, Some(modal_backdrop)));
         assert!(!is_node_inert_for_barrier(modal_body, Some(modal_backdrop)));
-        assert!(!is_node_inert_for_barrier(notice, Some(modal_backdrop)));
+        assert!(is_node_inert_for_barrier(notice, Some(modal_backdrop)));
         assert!(!is_node_inert_for_barrier(island, None));
     }
 

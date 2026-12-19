@@ -1802,7 +1802,7 @@ where
             crate::number_input::emit_number_input(node, &desc, &number, state, &mut glyphs)
         }
         WidgetCatalogId::Overlay => {
-            // 通过真实 `place_adaptive_popup` 计算浮层堆叠，底板统一走 `SurfaceChrome::overlay` 与 `ZBand::Popup`。
+            // 通过真实 `place_adaptive_popup` 计算浮层堆叠，底板统一走 `SurfaceChrome::overlay` 与 `LayerTier::TransientPopup`。
             let anchor_r = Rect::new(o.x + 12.0, o.y + 8.0, 132.0, 30.0);
             let popup_sz = Vec2::new(220.0_f32.min(rect.size.x), 56.0);
             let placed = crate::overlay::place_adaptive_popup(
@@ -1814,8 +1814,8 @@ where
                 crate::overlay::TOOLTIP_VIEWPORT_MARGIN,
             )
             .rect;
-            let anchor_z = unbound_abi::ZBand::Flow.base().saturating_add(10);
-            let popup_z = unbound_abi::ZBand::Popup.base();
+            let anchor_z = unbound_abi::LayerTier::Flow.base().saturating_add(10);
+            let popup_z = unbound_abi::LayerTier::TransientPopup.base();
             let mut out = WidgetOutput::default();
             out.primitives.push(crate::primitive::outlined(
                 anchor_r,
@@ -5565,7 +5565,10 @@ mod interactive_tests {
             overlay_chrome.elevation_shadow,
             crate::OverlayElevationTier::Flyout.shadow_radius()
         );
-        assert_eq!(overlay_chrome.z, unbound_abi::ZBand::Popup.base());
+        assert_eq!(
+            overlay_chrome.z,
+            unbound_abi::LayerTier::TransientPopup.base()
+        );
         assert!(
             overlay_out
                 .primitives

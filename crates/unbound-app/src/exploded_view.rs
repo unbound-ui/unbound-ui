@@ -96,7 +96,7 @@ pub const fn zband_rank(band: ExplodedZBand) -> u8 {
     }
 }
 
-/// 单帧非空有序压实与跨 `ZBand` `+1` 空档插入的结果。
+/// 单帧非空有序压实与跨 `LayerTier` `+1` 空档插入的结果。
 #[derive(Clone, Debug, Default)]
 pub struct LayerCompactionResult {
     /// 与 `collector.primitives` 宿主段一一对应的紧凑层级侧表（低 16 位层号）。
@@ -105,13 +105,13 @@ pub struct LayerCompactionResult {
     pub canvas_prim_layers: Vec<u32>,
     /// 与宿主 `HitRegion` 一一对应的压实层号。
     pub region_layers: Vec<u16>,
-    /// 节点 → `(压实层号, 所属 ZBand)` 映射。
+    /// 节点 → `(压实层号, 所属 LayerTier)` 映射。
     pub node_layers: FxHashMap<NodeId, (u16, ExplodedZBand)>,
     /// 实际发射了可见图元的节点集合（用于检查器 3D 拾取穿透透明包装壳）。
     pub node_has_visible_prims: FxHashSet<NodeId>,
     /// 严格升序去重后的全部非空压实层号。
     pub active_layers: Vec<u16>,
-    /// 位于 `ZBand` 切换边界之后的首个层号列表（供 `Layer Wireframe` 加强对比）。
+    /// 位于 `LayerTier` 切换边界之后的首个层号列表（供 `Layer Wireframe` 加强对比）。
     pub zband_boundary_layers: Vec<u16>,
     /// 本帧非空层总数（至少为 1 当存在任意层时；空场景为 0）。
     pub layer_count: u16,
@@ -120,7 +120,7 @@ pub struct LayerCompactionResult {
 }
 
 /// 对单次发射循环采集的原始图元/画布/命中区层级标签执行非空有序压实，
-/// 并在相邻 `ZBand` 切换边界插入 `+1` 个视觉空档（绝不硬截断层号）。
+/// 并在相邻 `LayerTier` 切换边界插入 `+1` 个视觉空档（绝不硬截断层号）。
 #[must_use]
 pub fn compact_exploded_layers(
     raw_prim_tags: &[RawLayerTag],
@@ -155,7 +155,7 @@ pub fn compact_exploded_layers(
     for (idx, &k) in keys.iter().enumerate() {
         if idx > 0 {
             if prev_band.is_some_and(|b| b != k.0) {
-                // 相邻 ZBand 切换边界额外插入 +1 个 z_spacing 视觉空档。
+                // 相邻 LayerTier 切换边界额外插入 +1 个 z_spacing 视觉空档。
                 current_layer = current_layer.saturating_add(2);
                 zband_boundary_layers.push(current_layer);
             } else {
@@ -207,7 +207,7 @@ pub fn compact_exploded_layers(
         node_layers.entry(tag.node).or_insert((layer, tag.z_band));
     }
 
-    // 计算 Popup 占位层号：若已有 Popup 层取其最高层；否则取低于 Popup 分区的最高层 + 2（含 ZBand 空档）。
+    // 计算 Popup 占位层号：若已有 Popup 层取其最高层；否则取低于 Popup 分区的最高层 + 2（含 LayerTier 空档）。
     let popup_rank = zband_rank(ExplodedZBand::Popup);
     let popup_layer = keys
         .iter()
@@ -271,8 +271,8 @@ const fn z16_sort_key(z16: u16, mode: ExplodedGroupingMode) -> (u8, u16) {
 }
 
 /// 非 `ViewBuilder` 场景（直接向 `SceneCollector` 推入图元与热区）CPU 侧 `z16` 回退压实：
-/// 按 `(ZBand, z16)`（`ZBandOnly` 按 `ZBand`）去重压实生成 `prim_layers`、`active_layers`、
-/// `zband_boundary_layers` 并保留相邻 `ZBand` `+1` 空档；同步按 `HitRegion::z` 映射全部
+/// 按 `(ZBand, z16)`（`ZBandOnly` 按 `LayerTier`）去重压实生成 `prim_layers`、`active_layers`、
+/// `zband_boundary_layers` 并保留相邻 `LayerTier` `+1` 空档；同步按 `HitRegion::z` 映射全部
 /// 非 `DEBUG_LAYER` 宿主 `HitRegion::exploded_layer`，确保 GPU、HUD 与 3D 射线 100% 同源。
 /// 混合场景统一压实（`ViewBuilder` 已打标前缀 + 尾部未打标 `z16` 图元/画布/热区）：
 /// 将已打标项与尾部未打标项归入同一 `(band_rank, z_base, depth)` 离散键空间统一排序压实，

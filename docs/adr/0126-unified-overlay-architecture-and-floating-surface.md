@@ -1,6 +1,6 @@
 # ADR 0126：浮层类控件统一架构、非阻断 `FloatingSurface` 原语与设计治理门禁
 
-- **Status**: accepted
+- **Status**: accepted（注：本文表格中的旧 `ZBand` 数值边界已由 [ADR-0147](0147-seven-tier-layer-system-and-adaptive-slider.md) 的 8 档 `LayerTier` 取代，`unbound_abi::ZBand` 已于 `#2334` 物理删除。）
 - **关联议题**：#1732（主 Spec）、#1733、#1734、#1735、#1736、#1737
 - **演进关系**：承接并整合 `ADR-0060`（五段式 `ZBand` 硬分区与统一浮层通道）、`ADR-0062`（零框架侧磁盘 I/O）、`ADR-0069`（应用内亚克力两 Pass 合成）、`ADR-0085`（四档 `SurfaceStyle` 与 `SurfaceChrome`）、`ADR-0087`（无障碍同源投影与模态裁剪）、`ADR-0100`（`AvoidanceSession` 分层避让与 `IdleAutoHideController`）、`ADR-0106`（非流式单帧自适应高度与防溢出定位）、`ADR-0109`（浮层键盘会话、`EscapePolicy` 与 `DefaultActionPolicy`）、`ADR-0112`（后景强度与材质降级）、`ADR-0113`（焦点装饰层与 `BringIntoView`）及 `ADR-0118`（`ResizableSpec` 与四级 `UiStateScope`）；动效契约与 `ADR-0123`（`#1630` 四分类动效策略）解耦对齐。
 

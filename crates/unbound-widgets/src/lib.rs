@@ -2225,7 +2225,7 @@ impl FocusVisualMargin {
 /// 控件在 [`WidgetOutput::focus_visual`] 中上报此规格，由 [`SceneCollector`] 在独立
 /// Focus Adorner Pass 中统一渲染 Win11 双层高对比度焦点框（外层 2px [`Token::FOCUS_RING`] +
 /// 内层 1px [`Token::FOCUS_RING_INNER`]），并自动执行布局裁剪逃逸、滚动视口裁剪、贴边轻推与
-/// `ZBand` 顶槽隔离。
+/// `LayerTier` 顶槽隔离。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct FocusVisualSpec {
     /// 焦点视觉包围的目标语义矩形（与控件图元处于同一局部坐标系）。
@@ -2367,7 +2367,7 @@ pub enum FocusEmit {
 /// 控件内部所有图元与热区仅使用从 `0` 起算的局部相对深度（例如 `0 = 背景`、
 /// `1 = 行高亮`、`2 = 文本/图标`），绝不手写绝对 `popup_z`。合入
 /// [`SceneCollector`] 时由收集器集中执行：
-/// 1. 按 `key` 分配并复用对应 [`ZBand`] 的绝对深度基准（跨多步发射共享同一基准）；
+/// 1. 按 `key` 分配并复用对应 [`LayerTier`] 的绝对深度基准（跨多步发射共享同一基准）；
 /// 2. **裁剪逃逸**：忽略全部祖先 `clip_stack`，仅受自身 `clips` 与 `bounds` 约束；
 /// 3. **屏幕空间锚定与不透明度继承**：按祖先 `transform_stack` 平移至屏幕空间并令
 ///    `transform_idx = 0`，同时继承当前 `opacity_stack`；
@@ -2377,7 +2377,7 @@ pub enum FocusEmit {
 pub struct OverlaySurface {
     /// 浮层稳定唯一键（同键跨步发射如外框与文本层会自动共享同一基准 Z）。
     pub key: u64,
-    /// 语义浮层类别，决定落入的 [`ZBand`]（`Menu`/`Popover` → `Popup`，`Modal` → `Modal`，`Tooltip` → `TopMost`）。
+    /// 语义浮层类别，决定落入的 [`LayerTier`]（`Menu`/`Popover` → `TransientPopup`，`Toast`/`HoverPreview` → `GlobalNotice`，`Modal` → `ModalStack`，`Tooltip` → `TopMost`）。
     pub kind: crate::overlay::OverlayKind,
     /// 浮层在当前坐标系下的边界矩形。
     pub bounds: Rect,
@@ -2403,7 +2403,7 @@ pub struct OverlaySurface {
     pub clip_to_bounds: bool,
     /// 浮层嵌套层级（`0` 为常规一级浮层，`>= 1` 为二级及以上嵌套弹层，抬升至 `TOP_MOST` Z 域与 `PORTAL_LAYER + nested_level`）。
     pub nested_level: u8,
-    /// 浮层内部聚焦控件声明的焦点视觉规格（收集时渲染在当前浮层所属 `ZBand` 切片顶槽）。
+    /// 浮层内部聚焦控件声明的焦点视觉规格（收集时渲染在当前浮层所属 `LayerTier` 切片顶槽）。
     pub focus_visual: Option<FocusVisualSpec>,
     /// 浮层入场动效语义（默认 [`crate::overlay::OverlayMotionKind::None`]；仅 [`crate::overlay::OverlayMotionKind::PopupSlide`] 由运行时驱动滑出）。
     pub motion: crate::overlay::OverlayMotionKind,
@@ -2451,19 +2451,19 @@ impl OverlaySurface {
         }
     }
 
-    /// 创建常驻或半常驻非阻断悬浮面表面（落入 [`ZBand::WindowOverlay`]，高于流层、低于弹层/模态）。
+    /// 创建常驻或半常驻非阻断悬浮面表面（落入 [`LayerTier::GlobalIsland`]，高于流层、低于弹层/模态）。
     #[must_use]
     pub fn floating_chrome(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::FloatingChrome, bounds)
     }
 
-    /// 创建窗口级常驻非模态浮层表面（落入 [`ZBand::WindowOverlay`]，高于流层、低于弹层/模态）。
+    /// 创建窗口级常驻非模态浮层表面（落入 [`LayerTier::GlobalIsland`]，高于流层、低于弹层/模态）。
     #[must_use]
     pub fn window_overlay(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::WindowOverlay, bounds)
     }
 
-    /// 创建菜单类浮层表面（落入 [`ZBand::Popup`]）。
+    /// 创建菜单类浮层表面（落入 [`LayerTier::TransientPopup`]）。
     #[must_use]
     pub fn menu(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::Menu, bounds)
@@ -2490,7 +2490,7 @@ impl OverlaySurface {
         self
     }
 
-    /// 创建锚定弹板类浮层表面（落入 [`ZBand::Popup`]）。
+    /// 创建锚定弹板类浮层表面（落入 [`LayerTier::TransientPopup`]）。
     #[must_use]
     pub fn popover(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::Popover, bounds)
@@ -2512,25 +2512,25 @@ impl OverlaySurface {
         self
     }
 
-    /// 创建模态对话框类浮层表面（落入 [`ZBand::Modal`]）。
+    /// 创建模态对话框类浮层表面（落入 [`LayerTier::ModalStack`]）。
     #[must_use]
     pub fn modal(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::Modal, bounds)
     }
 
-    /// 创建顶层交互式非阻断悬停预览表面（落入 [`ZBand::TopMost`] 低段，保留命中热区以支撑 Interactive Bridge）。
+    /// 创建顶层交互式非阻断悬停预览表面（落入 [`LayerTier::GlobalNotice`]，保留命中热区以支撑 Interactive Bridge）。
     #[must_use]
     pub fn hover_preview(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::HoverPreview, bounds)
     }
 
-    /// 创建提示类浮层表面（落入 [`ZBand::TopMost`] 高段，严格高于 `HoverPreview` 与 `Toast`）。
+    /// 创建提示类浮层表面（落入 [`LayerTier::TopMost`] Tooltip 子段，严格高于 `ModalStack`、`HoverPreview` 与 `Toast`）。
     #[must_use]
     pub fn tooltip(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::Tooltip, bounds)
     }
 
-    /// 创建通知浮卡表面（落入 [`ZBand::TopMost`]，同级互不相交堆叠 Toast 共享同一 `split_z` 合批）。
+    /// 创建通知浮卡表面（落入 [`LayerTier::GlobalNotice`]，同级互不相交堆叠 Toast 共享同一 `split_z` 合批）。
     #[must_use]
     pub fn toast(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::Toast, bounds)
@@ -2632,7 +2632,7 @@ impl OverlaySurface {
 
     /// 将任意子控件产出的 [`WidgetOutput`] 归一化为从 `0` 起算局部相对深度的 [`OverlaySurface`]。
     ///
-    /// 保留子控件内部各图元与热区的相对前后关系，交由 [`SceneCollector`] 统一抬升至对应 [`ZBand`]。
+    /// 保留子控件内部各图元与热区的相对前后关系，交由 [`SceneCollector`] 统一抬升至对应 [`LayerTier`]。
     #[must_use]
     pub fn from_widget_output(
         key: u64,
@@ -3069,7 +3069,7 @@ impl WidgetOutput {
             .chain(icon_max_z)
             .max()
             .unwrap_or(500)
-            .min(unbound_abi::ZBand::FLOW_MAX.saturating_sub(32));
+            .min(unbound_abi::LayerTier::FLOW_MAX.saturating_sub(32));
         for mut ov in overlays {
             let payload_base = u32::try_from(self.payloads.len()).unwrap_or(u32::MAX);
             let clip_base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
@@ -3077,7 +3077,7 @@ impl WidgetOutput {
                 let z = base_z
                     .saturating_add(1)
                     .saturating_add(prim.depth_u16())
-                    .min(unbound_abi::ZBand::FLOW_MAX);
+                    .min(unbound_abi::LayerTier::FLOW_MAX);
                 prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, prim.opacity());
                 if payload_base != 0 && Self::primitive_uses_payload(prim) {
                     prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
@@ -3090,7 +3090,7 @@ impl WidgetOutput {
                 cmd.options.z = base_z
                     .saturating_add(1)
                     .saturating_add(cmd.options.z)
-                    .min(unbound_abi::ZBand::FLOW_MAX);
+                    .min(unbound_abi::LayerTier::FLOW_MAX);
             }
             relocate_and_append_icons(&mut self.icons, ov.icons, clip_base, 0);
             self.primitives.extend(ov.primitives);
@@ -3368,21 +3368,21 @@ pub struct SceneCollector {
     overlay_z_floor: u16,
     /// 本帧已分配的 `overlay.key -> overlay_z` 映射表（确保同浮层跨步发射共享基准 Z）。
     overlay_z_alloc: FxHashMap<u64, u16>,
-    /// 本帧 `ZBand::WindowOverlay` 下一个分配槽位序号（步进 128，上限 `WINDOW_OVERLAY_MAX - 127`）。
+    /// 本帧 `LayerTier::GlobalIsland` 下一个分配槽位序号（步进 128，上限 `GLOBAL_ISLAND_MAX - 127`）。
     next_window_overlay_slot: u16,
     /// 当帧经 `SurfaceChrome::resolve` 解析的浮层主底板审计记录（供 `OverlayStackAudit` 校验无幽灵透明底板）。
     pub overlay_surface_audits: Vec<OverlaySurfaceAuditRecord>,
-    /// 本帧 `ZBand::Popup` 下一个分配槽位序号。
+    /// 本帧 `LayerTier::TransientPopup` 下一个分配槽位序号。
     next_popup_slot: u16,
-    /// 本帧 `ZBand::Modal` 下一个分配槽位序号。
+    /// 本帧 `LayerTier::ModalStack` 下一个分配槽位序号。
     next_modal_slot: u16,
-    /// 本帧 `ZBand::TopMost` 下一个分配槽位序号。
+    /// 本帧 `LayerTier::TopMost` / `GlobalNotice` 下一个分配槽位序号。
     next_topmost_slot: u16,
-    /// 本帧 `OverlayKind::Toast` 各合批分层已占用的屏幕空间边界与对应 `ZBand::TopMost` 基准深度（ADR-0106）。
+    /// 本帧 `OverlayKind::Toast` 各合批分层已占用的屏幕空间边界与对应 `LayerTier::GlobalNotice` 基准深度（ADR-0106）。
     toast_tier_rects: Vec<(u16, Vec<Rect>)>,
-    /// 当前发射节点根 `(z_base, ZBand)` 激活的 `ZBand` 上界守卫（`None` 表示不启用外部基准限制）。
-    active_z_guard: Option<(u16, unbound_abi::ZBand)>,
-    /// 本帧被 `ZBand` 上界守卫捕获并钳制的越界诊断记录。
+    /// 当前发射节点根 `(z_base, LayerTier)` 激活的层级上界守卫（`None` 表示不启用外部基准限制）。
+    active_z_guard: Option<(u16, unbound_abi::LayerTier)>,
+    /// 本帧被层级上界守卫捕获并钳制的越界诊断记录。
     z_band_overflows: Vec<ZBandOverflowRecord>,
 }
 
@@ -3438,9 +3438,9 @@ struct FocusAdornerContext {
     active_transform_idx: Option<u32>,
     /// 收集时的累积仿射变换（用于将 `FocusVisualSpec::rect` 投影至屏幕空间）。
     active_transform: Option<unbound_math::Affine2>,
-    /// 焦点内层 1px 衬边所属的 `ZBand` 顶槽深度。
+    /// 焦点内层 1px 衬边所属的 `LayerTier` 顶槽深度。
     z_inner: u16,
-    /// 焦点外层 2px 主描边所属的 `ZBand` 顶槽深度。
+    /// 焦点外层 2px 主描边所属的 `LayerTier` 顶槽深度。
     z_outer: u16,
     /// 收集时继承的累积不透明度。
     opacity: f32,
@@ -3642,13 +3642,13 @@ fn build_focus_adorner_primitives_in_context(
     )
 }
 
-/// 单次 `ZBand` 上界越界钳制诊断记录（ADR-0060 防穿透硬不变量）。
+/// 单次层级（`LayerTier`）上界越界钳制诊断记录（ADR-0060 / ADR-0147 防穿透硬不变量）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ZBandOverflowRecord {
     /// 触发越界钳制的节点或控件稳定键。
     pub key: u64,
-    /// 节点根 `z_base` 所属的 [`unbound_abi::ZBand`]。
-    pub band: unbound_abi::ZBand,
+    /// 节点根 `z_base` 所属的 [`unbound_abi::LayerTier`]。
+    pub band: unbound_abi::LayerTier,
     /// 节点根基准深度 `z_base`。
     pub z_base: u16,
     /// 叠加局部偏移后尝试输出的原始深度（`> band.max()`）。
@@ -3831,20 +3831,20 @@ impl SceneCollector {
         }
     }
 
-    /// 设置当前节点子树根 `z_base` 及其上界守卫 `ZBand`，使后续收集的图元、背板与命中热区严格受限于该 `band.max()`。
-    pub const fn set_active_z_guard(&mut self, guard: Option<(u16, unbound_abi::ZBand)>) {
+    /// 设置当前节点子树根 `z_base` 及其上界守卫 `LayerTier`，使后续收集的图元、背板与命中热区严格受限于该 `band.max()`。
+    pub const fn set_active_z_guard(&mut self, guard: Option<(u16, unbound_abi::LayerTier)>) {
         self.active_z_guard = guard;
     }
 
-    /// 设置当前节点子树根 `z_base`，按 [`unbound_abi::ZBand::classify`] 推导上界守卫。
+    /// 设置当前节点子树根 `z_base`，按 [`unbound_abi::LayerTier::classify`] 推导上界守卫。
     pub const fn set_active_z_base(&mut self, z_base: Option<u16>) {
         self.active_z_guard = match z_base {
-            Some(z) => Some((z, unbound_abi::ZBand::classify(z))),
+            Some(z) => Some((z, unbound_abi::LayerTier::classify(z))),
             None => None,
         };
     }
 
-    /// 追加单条背板模糊请求；自动应用当前 [`CornerContext`]，并在存在激活 `ZBand` 上界守卫时执行钳制。
+    /// 追加单条背板模糊请求；自动应用当前 [`CornerContext`]，并在存在激活 `LayerTier` 上界守卫时执行钳制。
     pub fn push_backdrop(&mut self, mut request: BackdropRequest) {
         apply_corner_to_backdrop(&mut request, self.corner_context);
         self.push_resolved_backdrop(request);
@@ -3853,7 +3853,7 @@ impl SceneCollector {
     /// 追加已由 [`SurfaceChrome::resolve`] 应用过圆角上下文的背板模糊请求，避免二次缩放。
     ///
     /// 自动应用当前变换作用域偏移/仿射、与当前裁剪栈有效视口区域求交（裁空则跳过提交）、
-    /// 乘算当前作用域不透明度，并在存在激活 `ZBand` 上界守卫时执行钳制。
+    /// 乘算当前作用域不透明度，并在存在激活 `LayerTier` 上界守卫时执行钳制。
     fn push_resolved_backdrop(&mut self, mut request: BackdropRequest) {
         if let Some(entry) = self.transform_stack.last().copied() {
             request.rect = entry.visual_affine.transform_rect_bounds(&request.rect);
@@ -3874,7 +3874,7 @@ impl SceneCollector {
         self.backdrops.push(request);
     }
 
-    /// 返回本帧被 `ZBand` 上界守卫捕获并钳制的越界诊断记录切片。
+    /// 返回本帧被层级（`LayerTier`）上界守卫捕获并钳制的越界诊断记录切片。
     #[must_use]
     pub fn z_band_overflows(&self) -> &[ZBandOverflowRecord] {
         &self.z_band_overflows
@@ -3885,7 +3885,7 @@ impl SceneCollector {
         &mut self,
         key: u64,
         z_base: u16,
-        band: unbound_abi::ZBand,
+        band: unbound_abi::LayerTier,
         z: u16,
     ) -> u16 {
         let band_max = band.max();
@@ -3903,9 +3903,9 @@ impl SceneCollector {
         }
     }
 
-    /// 将任意 `u16` 绘制深度钳制在 `z_base` 所属 [`unbound_abi::ZBand::max`] 之内，越界时记录诊断。
+    /// 将任意 `u16` 绘制深度钳制在 `z_base` 所属 [`unbound_abi::LayerTier::max`] 之内，越界时记录诊断。
     fn clamp_z_for_base(&mut self, key: u64, z_base: u16, z: u16) -> u16 {
-        self.clamp_z_for_guard(key, z_base, unbound_abi::ZBand::classify(z_base), z)
+        self.clamp_z_for_guard(key, z_base, unbound_abi::LayerTier::classify(z_base), z)
     }
 
     /// 将任意 `u32` 命中深度钳制在指定 `band.max()` 之内，越界时记录诊断。
@@ -3913,7 +3913,7 @@ impl SceneCollector {
         &mut self,
         key: u64,
         z_base: u16,
-        band: unbound_abi::ZBand,
+        band: unbound_abi::LayerTier,
         z: u32,
     ) -> u32 {
         let band_max = band.max();
@@ -3931,9 +3931,9 @@ impl SceneCollector {
         }
     }
 
-    /// 将任意 `u32` 命中深度钳制在 `z_base` 所属 [`unbound_abi::ZBand::max`] 之内，越界时记录诊断。
+    /// 将任意 `u32` 命中深度钳制在 `z_base` 所属 [`unbound_abi::LayerTier::max`] 之内，越界时记录诊断。
     fn clamp_hit_z_for_base(&mut self, key: u64, z_base: u16, z: u32) -> u32 {
-        self.clamp_hit_z_for_guard(key, z_base, unbound_abi::ZBand::classify(z_base), z)
+        self.clamp_hit_z_for_guard(key, z_base, unbound_abi::LayerTier::classify(z_base), z)
     }
 
     /// 获取本帧采集构建的 [`FocusTree`] 只读引用，供帧末执行 `FocusManager::reconcile`。
@@ -4631,9 +4631,9 @@ impl SceneCollector {
         self.current_opacity()
     }
 
-    /// 当前激活的 `ZBand` 上界守卫（若有）。
+    /// 当前激活的层级（`LayerTier`）上界守卫（若有）。
     #[must_use]
-    pub const fn active_z_guard(&self) -> Option<(u16, unbound_abi::ZBand)> {
+    pub const fn active_z_guard(&self) -> Option<(u16, unbound_abi::LayerTier)> {
         self.active_z_guard
     }
 
@@ -4651,7 +4651,7 @@ impl SceneCollector {
         clip_idx: u32,
         transform_idx: u32,
         opacity: f32,
-        z_guard: Option<(u16, unbound_abi::ZBand)>,
+        z_guard: Option<(u16, unbound_abi::LayerTier)>,
         mut output: WidgetOutput,
     ) -> bool {
         if output.pass_layer != PassLayer::Ui
@@ -4845,7 +4845,7 @@ impl SceneCollector {
         active_transform_idx: Option<u32>,
         local_clip_base: Option<u32>,
         active_clip_idx: Option<u32>,
-        z_guard: Option<(u16, unbound_abi::ZBand)>,
+        z_guard: Option<(u16, unbound_abi::LayerTier)>,
         payload_base: u32,
         max_z: &mut u16,
     ) {
@@ -5153,7 +5153,7 @@ impl SceneCollector {
             let focus_band = if let Some((_, band)) = z_guard {
                 band
             } else {
-                unbound_abi::ZBand::classify(max_z)
+                unbound_abi::LayerTier::classify(max_z)
             };
             let z_outer = focus_band.max();
             let z_inner = z_outer.saturating_sub(1);
@@ -5292,7 +5292,7 @@ impl SceneCollector {
         self.overlay_z_alloc.get(&overlay_key).copied()
     }
 
-    /// 按语义类别、嵌套层级、屏幕空间边界与稳定键为浮层表面分配（或复用）符合 [`ZBand`] 契约的绝对深度基准。
+    /// 按语义类别、嵌套层级、屏幕空间边界与稳定键为浮层表面分配（或复用）符合 [`unbound_abi::LayerTier`] 契约的绝对深度基准。
     fn allocate_overlay_z(
         &mut self,
         overlay_key: u64,
@@ -5300,6 +5300,7 @@ impl SceneCollector {
         nested_level: u8,
         screen_bounds: Rect,
     ) -> u16 {
+        use unbound_abi::LayerTier;
         if overlay_key != 0 {
             if let Some(&existing) = self.overlay_z_alloc.get(&overlay_key) {
                 return existing;
@@ -5308,38 +5309,41 @@ impl SceneCollector {
         let z = match kind {
             crate::overlay::OverlayKind::FloatingChrome
             | crate::overlay::OverlayKind::WindowOverlay => {
-                const WINDOW_OVERLAY_STRIDE: u16 = 128;
-                const WINDOW_OVERLAY_SUBBAND_MAX: u16 = unbound_abi::ZBand::WINDOW_OVERLAY_MAX
-                    .saturating_sub(WINDOW_OVERLAY_STRIDE - 1);
+                const STRIDE: u16 = LayerTier::GLOBAL_ISLAND_STRIDE;
+                const SUBBAND_MAX: u16 = LayerTier::GLOBAL_ISLAND_MAX.saturating_sub(STRIDE - 1);
                 let slot = self.next_window_overlay_slot;
                 self.next_window_overlay_slot = self.next_window_overlay_slot.saturating_add(1);
-                unbound_abi::ZBand::WINDOW_OVERLAY_BASE
-                    .saturating_add(slot.saturating_mul(WINDOW_OVERLAY_STRIDE))
-                    .min(WINDOW_OVERLAY_SUBBAND_MAX)
+                LayerTier::GLOBAL_ISLAND_BASE
+                    .saturating_add(slot.saturating_mul(STRIDE))
+                    .min(SUBBAND_MAX)
             }
             crate::overlay::OverlayKind::Menu | crate::overlay::OverlayKind::Popover
                 if nested_level > 0 =>
             {
-                let slot = self.next_topmost_slot;
-                self.next_topmost_slot = self.next_topmost_slot.saturating_add(1);
-                let nested_offset = u16::from(nested_level.saturating_sub(1))
-                    .saturating_mul(unbound_abi::ZBand::TOP_MOST_STRIDE);
-                unbound_abi::ZBand::TOP_MOST_BASE
+                let slot = self.next_popup_slot;
+                self.next_popup_slot = self.next_popup_slot.saturating_add(1);
+                let nested_offset =
+                    u16::from(nested_level).saturating_mul(LayerTier::TRANSIENT_POPUP_STRIDE);
+                LayerTier::TRANSIENT_POPUP_BASE
                     .saturating_add(nested_offset)
-                    .saturating_add(slot.saturating_mul(unbound_abi::ZBand::TOP_MOST_STRIDE))
-                    .min(unbound_abi::ZBand::TOP_MOST_MAX.saturating_sub(100))
+                    .saturating_add(slot.saturating_mul(LayerTier::TRANSIENT_POPUP_STRIDE))
+                    .min(LayerTier::TRANSIENT_POPUP_MAX.saturating_sub(100))
+                    .max(
+                        self.overlay_z_floor
+                            .saturating_add(LayerTier::TRANSIENT_POPUP_STRIDE),
+                    )
             }
             crate::overlay::OverlayKind::Menu | crate::overlay::OverlayKind::Popover => {
                 let slot = self.next_popup_slot;
                 self.next_popup_slot = self.next_popup_slot.saturating_add(1);
-                let band_z = unbound_abi::ZBand::POPUP_BASE
-                    .saturating_add(slot.saturating_mul(unbound_abi::ZBand::POPUP_STRIDE))
-                    .min(unbound_abi::ZBand::POPUP_MAX.saturating_sub(100));
-                if self.overlay_z_floor >= unbound_abi::ZBand::POPUP_BASE {
+                let band_z = LayerTier::TRANSIENT_POPUP_BASE
+                    .saturating_add(slot.saturating_mul(LayerTier::TRANSIENT_POPUP_STRIDE))
+                    .min(LayerTier::TRANSIENT_POPUP_MAX.saturating_sub(100));
+                if self.overlay_z_floor >= LayerTier::TRANSIENT_POPUP_BASE {
                     self.overlay_z_floor
-                        .saturating_add(unbound_abi::ZBand::POPUP_STRIDE)
-                        .saturating_add(slot.saturating_mul(unbound_abi::ZBand::POPUP_STRIDE))
-                        .min(unbound_abi::ZBand::TOP_MOST_BASE.saturating_sub(100))
+                        .saturating_add(LayerTier::TRANSIENT_POPUP_STRIDE)
+                        .saturating_add(slot.saturating_mul(LayerTier::TRANSIENT_POPUP_STRIDE))
+                        .min(LayerTier::GLOBAL_NOTICE_BASE.saturating_sub(100))
                         .max(band_z)
                 } else {
                     band_z
@@ -5348,22 +5352,22 @@ impl SceneCollector {
             crate::overlay::OverlayKind::Modal => {
                 let slot = self.next_modal_slot;
                 self.next_modal_slot = self.next_modal_slot.saturating_add(1);
-                unbound_abi::ZBand::MODAL_BASE
-                    .saturating_add(slot.saturating_mul(unbound_abi::ZBand::MODAL_STRIDE))
-                    .min(unbound_abi::ZBand::MODAL_MAX.saturating_sub(100))
+                LayerTier::MODAL_STACK_BASE
+                    .saturating_add(slot.saturating_mul(LayerTier::MODAL_STACK_STRIDE))
+                    .min(LayerTier::MODAL_STACK_MAX.saturating_sub(100))
                     .max(self.overlay_z_floor.saturating_add(100))
             }
-            crate::overlay::OverlayKind::HoverPreview => unbound_abi::ZBand::TOP_MOST_BASE,
+            crate::overlay::OverlayKind::HoverPreview => LayerTier::GLOBAL_NOTICE_BASE,
             crate::overlay::OverlayKind::Tooltip => {
                 let slot = self.next_topmost_slot;
                 self.next_topmost_slot = self.next_topmost_slot.saturating_add(1);
-                unbound_abi::ZBand::TOP_MOST_TOOLTIP_BASE
-                    .saturating_add(slot.saturating_mul(unbound_abi::ZBand::TOP_MOST_STRIDE))
-                    .min(unbound_abi::ZBand::TOP_MOST_TOOLTIP_MAX)
+                LayerTier::TOP_MOST_TOOLTIP_BASE
+                    .saturating_add(slot.saturating_mul(LayerTier::TOP_MOST_STRIDE))
+                    .min(LayerTier::TOP_MOST_MAX)
             }
             crate::overlay::OverlayKind::Toast => {
-                // ADR-0106：互不相交的同级堆叠 Toast 共享同一 `ZBand::TopMost` 低段基准 `split_z`，
-                // 确保 N 张堆叠卡片仅消耗 1 段场景切分与 1 轮全屏 Dual-Kawase 模糊金字塔，且严格低于 `Tooltip` 高段。
+                // ADR-0106 / ADR-0147：互不相交的同级堆叠 Toast 共享同一 `LayerTier::GlobalNotice` 基准 `split_z`，
+                // 确保 N 张堆叠卡片仅消耗 1 段场景切分与 1 轮全屏 Dual-Kawase 模糊金字塔，且高于普通浮层、低于模态。
                 let mut reused_z = None;
                 for (tier_z, rects) in &mut self.toast_tier_rects {
                     if !rects
@@ -5380,11 +5384,11 @@ impl SceneCollector {
                 } else {
                     let slot = self.next_topmost_slot;
                     self.next_topmost_slot = self.next_topmost_slot.saturating_add(1);
-                    let low_subband_max = unbound_abi::ZBand::TOP_MOST_LOW_MAX
-                        .saturating_sub(unbound_abi::ZBand::TOP_MOST_STRIDE);
-                    let tier_z = unbound_abi::ZBand::TOP_MOST_BASE
-                        .saturating_add(slot.saturating_mul(unbound_abi::ZBand::TOP_MOST_STRIDE))
-                        .min(low_subband_max);
+                    let notice_subband_max = LayerTier::GLOBAL_NOTICE_MAX
+                        .saturating_sub(LayerTier::GLOBAL_NOTICE_STRIDE);
+                    let tier_z = LayerTier::GLOBAL_NOTICE_BASE
+                        .saturating_add(slot.saturating_mul(LayerTier::GLOBAL_NOTICE_STRIDE))
+                        .min(notice_subband_max);
                     self.toast_tier_rects.push((tier_z, vec![screen_bounds]));
                     tier_z
                 }
@@ -5586,7 +5590,7 @@ impl SceneCollector {
         self.payloads.extend(overlay.payloads);
         if self.focus_visual_policy != FocusVisualPolicy::Never {
             if let Some(focus_spec) = overlay.focus_visual {
-                let band = unbound_abi::ZBand::classify(overlay_z);
+                let band = unbound_abi::LayerTier::classify(overlay_z);
                 let slice_max = overlay_z
                     .saturating_add(band.stride().saturating_sub(1))
                     .min(band.max());
@@ -5828,8 +5832,8 @@ impl SceneCollector {
                 active_clip_idx: None,
                 active_transform_idx: None,
                 active_transform: None,
-                z_inner: unbound_abi::ZBand::FLOW_MAX.saturating_sub(1),
-                z_outer: unbound_abi::ZBand::FLOW_MAX,
+                z_inner: unbound_abi::LayerTier::FLOW_MAX.saturating_sub(1),
+                z_outer: unbound_abi::LayerTier::FLOW_MAX,
                 opacity: 1.0,
             });
 
@@ -6825,17 +6829,20 @@ mod tests {
         let flow_adorner = collector.focus_adorner_span(300).expect("flow adorner");
         assert_eq!(
             flow_adorner[0].depth_u16(),
-            unbound_abi::ZBand::FLOW_MAX - 1
+            unbound_abi::LayerTier::FLOW_MAX - 1
         );
-        assert_eq!(flow_adorner[1].depth_u16(), unbound_abi::ZBand::FLOW_MAX);
-        assert!(flow_adorner[1].depth_u16() < unbound_abi::ZBand::POPUP_BASE);
+        assert_eq!(
+            flow_adorner[1].depth_u16(),
+            unbound_abi::LayerTier::FLOW_MAX
+        );
+        assert!(flow_adorner[1].depth_u16() < unbound_abi::LayerTier::TRANSIENT_POPUP_BASE);
 
         let popup1_z = collector.allocated_overlay_z(301).expect("popup1 z");
         let popup2_z = collector.allocated_overlay_z(303).expect("popup2 z");
         let popup1_adorner = collector.focus_adorner_span(301).expect("popup1 adorner");
         assert!(popup1_adorner[0].depth_u16() > popup1_z);
         assert!(popup1_adorner[1].depth_u16() < popup2_z);
-        assert!(popup1_adorner[1].depth_u16() < unbound_abi::ZBand::MODAL_BASE);
+        assert!(popup1_adorner[1].depth_u16() < unbound_abi::LayerTier::MODAL_STACK_BASE);
     }
 
     #[test]

@@ -971,7 +971,7 @@ impl<'a> UiCanvas<'a> {
         )
     }
 
-    /// 将当前画布收集到的内容打包为 `ZBand::TopMost` 顶层浮层 [`WidgetOutput`]（供 `draw_scale_osd` 自定义外观使用）。
+    /// 将当前画布收集到的内容打包为 `LayerTier::TopMost` 顶层浮层 [`WidgetOutput`]（供 `draw_scale_osd` 自定义外观使用）。
     pub(crate) fn into_topmost_overlay_output(self, key: u64, bounds: Rect) -> WidgetOutput {
         let mut overlay = OverlaySurface::tooltip(key, bounds).with_clip_to_bounds(false);
         let min_z = self

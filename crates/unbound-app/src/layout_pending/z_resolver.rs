@@ -237,7 +237,7 @@ impl ZResolver {
         z_base.saturating_add(offset)
     }
 
-    /// 解析 `CustomViewport` 最终深度（浮层域严格钳制在原子包络与所属 `ZBand` 上界内）。
+    /// 解析 `CustomViewport` 最终深度（浮层域严格钳制在原子包络与所属 `LayerTier` 上界内）。
     #[inline]
     #[must_use]
     pub(crate) const fn resolve_custom_viewport(z_base: u16, local_z: u16, band_max: u16) -> u16 {
@@ -256,7 +256,7 @@ impl ZResolver {
         if raw > band_max { band_max } else { raw }
     }
 
-    /// 解析 `CustomLayoutWidget` 的有效基准深度（浮层域钳制在原子包络与所属 `ZBand` 上界内）。
+    /// 解析 `CustomLayoutWidget` 的有效基准深度（浮层域钳制在原子包络与所属 `LayerTier` 上界内）。
     #[inline]
     #[must_use]
     pub(crate) const fn resolve_custom_layout_z_base(

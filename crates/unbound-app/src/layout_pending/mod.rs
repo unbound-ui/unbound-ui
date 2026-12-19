@@ -1031,6 +1031,16 @@ impl<A: Application> AppRuntime<A> {
         self.caret_blink.end_frame(self.ctx.window_focused);
         self.finalize_title_bar_slot_shields(&pending_slot_shields);
         self.finalize_scroll_areas_and_overlays();
+        // 将 LayerAllocator 裁决出的同级非重叠共享 split_z 应用到 BackdropRequest.z（不篡改图元 packed_z），
+        // 并在统计前执行 MAX_BACKDROP_TIERS (4) 预算收口，确保 last_frame_split_z_tiers 与实际提交一致。
+        if !self.pending_backdrop_split_z.is_empty() {
+            for backdrop in &mut self.collector.backdrops {
+                if let Some(&split_z) = self.pending_backdrop_split_z.get(&backdrop.node) {
+                    backdrop.z = split_z;
+                }
+            }
+        }
+        let _ = self.collector.enforce_backdrop_tier_budget();
         // 统计本帧提交至 GPU 的唯一 split_z 层级数，供同级合批确定性门禁断言。
         let mut unique_split_z: Vec<u16> = self
             .collector
@@ -1049,7 +1059,7 @@ impl<A: Application> AppRuntime<A> {
                 z_base = overflow.z_base,
                 attempted_z = overflow.attempted_z,
                 clamped_z = overflow.clamped_z,
-                "ZBand upper-bound overflow clamped"
+                "LayerTier upper-bound overflow clamped"
             );
         }
         self.pending = pending;

@@ -3876,7 +3876,7 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
     }
 }
 
-/// 爆炸视图五段式绘制深度分区（与 `unbound-abi::ZBand` 一一对应）。
+/// 爆炸视图五段式绘制深度分区（与 `unbound-abi::LayerTier` 一一对应）。
 #[derive(
     Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -3895,7 +3895,7 @@ pub enum ExplodedZBand {
 }
 
 impl ExplodedZBand {
-    /// 按 `ZBand` 区间边界将原始 `u16` 绘制深度归类为对应分区。
+    /// 按 `LayerTier` 区间边界将原始 `u16` 绘制深度归类为对应分区。
     #[inline]
     #[must_use]
     pub const fn from_z(z: u16) -> Self {

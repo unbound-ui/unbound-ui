@@ -1,7 +1,7 @@
 //! 分层 UI 自动避让系统（ADR-0063）。
 //!
 //! 职责边界：
-//! - 以正交于 [`unbound_abi::ZBand`] 的 [`AvoidanceLayerId`] 划分独立避让域：
+//! - 以正交于 [`unbound_abi::LayerTier`] 的 [`AvoidanceLayerId`] 划分独立避让域：
 //!   同一避让层内的浮动元素互不重叠并按优先级与最近活跃序号（LRU）自动让位，
 //!   不同避让层之间完全互不干扰；
 //! - 支持单向跨层排除区 [`ExclusionZone`]：可将底栏、播控条等区域单向注入目标避让层，
@@ -35,7 +35,7 @@ pub const DEFAULT_AVOIDANCE_ANIMATION_SPEED: f32 = 16.0;
 /// 单个节点允许声明的降级形态最大档数。
 pub const MAX_DEGRADED_VARIANTS: usize = 3;
 
-/// 正交于 `ZBand` 的语义避让层标识。
+/// 正交于 `LayerTier` 的语义避让层标识。
 ///
 /// 同一 [`AvoidanceLayerId`] 内的浮动元素互相避让、避免重叠；不同层之间完全互不干扰
 /// （例如右键菜单、弹窗、Toast 属于另一层，不会推跑底层浮动 Chrome）。

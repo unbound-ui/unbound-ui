@@ -2178,7 +2178,7 @@ impl UiWidget for VerticalTabStripWidget {
             ScrollPersistence::Persist(self.persistence_key.clone()),
         ));
 
-        // 折叠态鼠标悬停时通过 OverlaySurface(ZBand::Popup) + 应用内亚克力（ADR-0069）临时展开完整宽度。
+        // 折叠态鼠标悬停时通过 OverlaySurface(LayerTier::TransientPopup) + 应用内亚克力（ADR-0069）临时展开完整宽度。
         if self.collapsed && self.hover_flyout_open {
             let expanded_w = self
                 .flyout_width

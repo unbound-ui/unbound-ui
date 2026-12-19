@@ -622,8 +622,10 @@ impl<A: Application> AppRuntime<A> {
         let mut tip_desc =
             unbound_widgets::TooltipDesc::labeled(anchor_rect, viewport_rect, tooltip_text)
                 .measured_with_text_ctx(&mut text_ctx);
-        let default_tip_z =
-            crate::ViewBuilder::overlay_layer_z(unbound_widgets::overlay::OverlayKind::Tooltip, 0);
+        let default_tip_z = crate::ViewBuilder::resolve_layer_tier_z(
+            unbound_widgets::overlay::OverlayKind::Tooltip,
+            0,
+        );
         let tip_z_base = default_tip_z.max(min_owner_z.saturating_add(10));
         tip_desc.z = ZResolver::resolve_overlay_panel_z(tip_z_base, 0, 2);
         let bounds = tip_desc.rect();

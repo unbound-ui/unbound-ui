@@ -5,6 +5,7 @@
 //! 点击外部级联轻关闭、按 [`OverlayEscapeFilter`] 过滤的 `Escape` 逐层退栈。
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use unbound_abi::LayerTier;
 use unbound_input::{
     DefaultActionPolicy, EscapePolicy, FocusCause, FocusChanged, FocusManager, FocusTrapLevel,
     FocusTree, ScopeId,
@@ -124,7 +125,9 @@ impl OverlayManager {
     /// 向 [`OverlayHub`] 注册一个不依赖焦点链的浮层条目，返回其注册序号。
     pub fn register_hub_overlay(&mut self, id: u64, kind: OverlayLayerKind) -> u64 {
         self.dismissed.remove(&id);
-        self.hub.register(id, kind)
+        let priority = self.hub_escape_priority(id, kind);
+        self.hub
+            .register_with_escape(id, kind, priority, kind.consumes_escape())
     }
 
     /// 向 [`OverlayHub`] 注册带显式优先级与 `Esc` 消费开关的浮层条目，返回其注册序号。
@@ -382,14 +385,56 @@ impl OverlayManager {
         self.register_focus_trap_on_open(&entry, already_open, focus);
         self.sync_session_from_entry(&entry, escape_policy);
         let key = self.stack.push(entry);
+        let priority = self.hub_escape_priority(node, layer_kind);
         let _ = self.hub.register_with_escape_policy(
             node,
             layer_kind,
-            0,
+            priority,
             escape_dismissible,
             escape_policy,
         );
         key
+    }
+
+    /// 计算浮层在 `OverlayHub` 中的默认 `Escape` 优先级：
+    /// - `Modal` 按栈内模态代际映射到 `LayerTier::MODAL_STACK_BASE` 分带；
+    /// - 位于既有 `Modal` 之上的 `ContextMenu` / `Popup` / `Transient` 抬升至该模态的 `OwnedPopup` 分带；
+    /// - 位于 `Modal` 下方或无模态时的非模态浮层保持 `0`（不越权抢占上层模态）。
+    fn hub_escape_priority(&self, node: u64, kind: OverlayLayerKind) -> i32 {
+        let modal_idx_before = self
+            .stack
+            .entries()
+            .iter()
+            .take_while(|entry| entry.node != node)
+            .filter(|entry| entry.kind == OverlayKind::Modal)
+            .count();
+        match kind {
+            OverlayLayerKind::Modal => {
+                let z = LayerTier::MODAL_STACK_BASE.saturating_add(
+                    u16::try_from(modal_idx_before)
+                        .unwrap_or(u16::MAX)
+                        .saturating_mul(LayerTier::MODAL_STACK_STRIDE),
+                );
+                i32::from(z.min(LayerTier::MODAL_STACK_MAX))
+            }
+            OverlayLayerKind::ContextMenu
+            | OverlayLayerKind::Popup
+            | OverlayLayerKind::Transient
+                if modal_idx_before > 0 =>
+            {
+                let host_modal_idx = modal_idx_before - 1;
+                let modal_z = LayerTier::MODAL_STACK_BASE.saturating_add(
+                    u16::try_from(host_modal_idx)
+                        .unwrap_or(u16::MAX)
+                        .saturating_mul(LayerTier::MODAL_STACK_STRIDE),
+                );
+                let z = modal_z
+                    .saturating_add(LayerTier::MODAL_OWNED_POPUP_OFFSET)
+                    .min(LayerTier::MODAL_STACK_MAX);
+                i32::from(z)
+            }
+            _ => 0,
+        }
     }
 
     /// 打开覆盖层，按浮层类型登记作用域陷阱与 `ReturnFocusEntry` 恢复栈。
@@ -410,10 +455,11 @@ impl OverlayManager {
         self.register_focus_trap_on_open(&entry, already_open, focus);
         self.sync_session_from_entry(&entry, escape_policy);
         let key = self.stack.push(entry);
+        let priority = self.hub_escape_priority(node, layer_kind);
         let _ = self.hub.register_with_escape_policy(
             node,
             layer_kind,
-            0,
+            priority,
             escape_dismissible,
             escape_policy,
         );

@@ -1029,7 +1029,6 @@ pub fn render_settings_backup_and_reset_section(
     });
 }
 
-#[expect(clippy::too_many_arguments)]
 fn render_centered_search_bar(
     parent: &mut ViewBuilder<'_>,
     root_key: u64,

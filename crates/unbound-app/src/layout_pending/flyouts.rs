@@ -29,9 +29,8 @@ use unbound_world::{NodeId, UiWorld};
 
 use super::ZResolver;
 use crate::flyout::{
-    ActiveResizableFlyout, DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutBatchInput, FlyoutExtent,
-    FlyoutPlacement, FlyoutSizing, FrameExclusionZoneDecl, PendingFlyoutPlacement,
-    assign_non_overlapping_flyout_tiers_with_floor, resolve_flyout_surface_override,
+    ActiveResizableFlyout, DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutExtent, FlyoutPlacement, FlyoutSizing,
+    FrameExclusionZoneDecl, PendingFlyoutPlacement, resolve_flyout_surface_override,
 };
 use crate::persistence::AxisDesiredSize;
 use crate::resizable_popup::{
@@ -94,9 +93,11 @@ impl<A: Application> AppRuntime<A> {
         self.flyout_subtree_relayout_count = 0;
         self.pending_flyout_auto_focus_scopes.clear();
         self.active_resizable_flyouts.clear();
+        self.pending_backdrop_split_z.clear();
         let raw_dt_sec = core::mem::take(&mut self.pending_avoidance_dt_sec);
         let placements = core::mem::take(&mut self.pending_flyout_placements);
-        if placements.is_empty() {
+        let has_select_popups = !self.active_select_popups.is_empty();
+        if placements.is_empty() && !has_select_popups {
             self.has_active_avoidance_animations = false;
             return FxHashSet::default();
         }
@@ -113,7 +114,7 @@ impl<A: Application> AppRuntime<A> {
                 surviving.push(p);
             }
         }
-        if surviving.is_empty() {
+        if surviving.is_empty() && !has_select_popups {
             self.has_active_avoidance_animations = false;
             return FxHashSet::default();
         }
@@ -318,7 +319,6 @@ impl<A: Application> AppRuntime<A> {
             Option<Placement>,
             Option<ResolvedResizeBounds>,
         )> = Vec::with_capacity(surviving.len());
-        let mut batch_inputs: Vec<FlyoutBatchInput> = Vec::with_capacity(surviving.len());
 
         for (p, prep) in surviving.iter().zip(prepared.iter()) {
             if suspended_keys.contains(&p.overlay_key) {
@@ -461,60 +461,129 @@ impl<A: Application> AppRuntime<A> {
                 }
             });
 
-            let anchor_effective_z = match p.placement {
-                FlyoutPlacement::Anchored { anchor_key, .. } => {
-                    Some(self.resolve_anchor_effective_z(anchor_key).unwrap_or(0))
-                }
-                FlyoutPlacement::Floating { .. } => None,
-            };
             active_surviving.push((p, final_rect, chosen_anchored_placement, final_bounds));
-            batch_inputs.push(FlyoutBatchInput {
-                key: p.overlay_key,
-                bounds: final_rect,
-                kind: p.kind,
-                parent_overlay: p.parent_overlay,
-                anchor_effective_z,
-            });
         }
 
-        // 执行非重叠同级 Flyout `split_z` 合批，并同步回写子树 `z_base` 与超限自动降级策略。
-        let active_window_content_overlay_z = self
-            .window_content_overlay
-            .active()
-            .map(|active| active.z_index);
-        let assignments = assign_non_overlapping_flyout_tiers_with_floor(
-            &batch_inputs,
-            active_window_content_overlay_z,
-        );
+        // 由单一深度模块 `LayerAllocator` 执行唯一一次后序拓扑分配，同步派生 `packed_z` 与 4 段毛玻璃预算。
+        let mut allocator = crate::layer_allocator::LayerAllocator::new();
+        for (p, final_rect, _, _) in &active_surviving {
+            let (tier, slot) = match p.z_band_override {
+                Some(unbound_abi::LayerTier::TopMost) => (
+                    unbound_abi::LayerTier::TopMost,
+                    unbound_abi::LocalSlot::DragProxy,
+                ),
+                _ => match p.kind {
+                    unbound_widgets::overlay::OverlayKind::Modal => (
+                        unbound_abi::LayerTier::ModalStack,
+                        unbound_abi::LocalSlot::Backdrop,
+                    ),
+                    unbound_widgets::overlay::OverlayKind::Toast
+                    | unbound_widgets::overlay::OverlayKind::HoverPreview => (
+                        unbound_abi::LayerTier::GlobalNotice,
+                        unbound_abi::LocalSlot::NoticeHost,
+                    ),
+                    unbound_widgets::overlay::OverlayKind::Tooltip => (
+                        unbound_abi::LayerTier::TopMost,
+                        unbound_abi::LocalSlot::Tooltip,
+                    ),
+                    unbound_widgets::overlay::OverlayKind::FloatingChrome
+                    | unbound_widgets::overlay::OverlayKind::WindowOverlay => (
+                        unbound_abi::LayerTier::GlobalIsland,
+                        unbound_abi::LocalSlot::Body,
+                    ),
+                    unbound_widgets::overlay::OverlayKind::Popover
+                    | unbound_widgets::overlay::OverlayKind::Menu => (
+                        unbound_abi::LayerTier::TransientPopup,
+                        unbound_abi::LocalSlot::Body,
+                    ),
+                },
+            };
+            let wants_backdrop = p.explicit_surface_override.is_none();
+            allocator.register(
+                p.overlay_key,
+                crate::layer_allocator::LayerSpec::new(tier, slot)
+                    .with_owner(p.parent_overlay)
+                    .with_bounds(*final_rect)
+                    .with_backdrop(wants_backdrop),
+            );
+        }
+        // 将已登记的 `Select` 弹层一并纳入同一 `LayerAllocator`，基于隐式 `owner_key` 自动派生严格高于宿主的 `PackedZ`。
+        let registered_overlay_keys: FxHashSet<u64> = active_surviving
+            .iter()
+            .map(|(p, _, _, _)| p.overlay_key)
+            .collect();
+        let mut seeded_modal_owners: FxHashSet<u64> = FxHashSet::default();
+        for select_popup in &self.active_select_popups {
+            if let Some(owner) = select_popup.owner_key
+                && !registered_overlay_keys.contains(&owner)
+                && seeded_modal_owners.insert(owner)
+                && self
+                    .overlays
+                    .stack()
+                    .entries()
+                    .iter()
+                    .any(|e| e.node == owner && e.kind == OverlayKind::Modal)
+            {
+                allocator.register(
+                    owner,
+                    crate::layer_allocator::LayerSpec::new(
+                        unbound_abi::LayerTier::ModalStack,
+                        unbound_abi::LocalSlot::Backdrop,
+                    ),
+                );
+            }
+            allocator.register(
+                select_popup.popup_key,
+                crate::layer_allocator::LayerSpec::new(
+                    unbound_abi::LayerTier::TransientPopup,
+                    unbound_abi::LocalSlot::OwnedPopup,
+                )
+                .with_owner(select_popup.owner_key)
+                .with_bounds(select_popup.bounds)
+                .with_backdrop(true),
+            );
+        }
+        let layer_plan = match allocator.allocate() {
+            Ok(plan) => plan,
+            Err(overflow) => {
+                tracing::error!(%overflow, "LayerAllocator overflow invariant violated during overlay allocation");
+                debug_assert!(
+                    false,
+                    "LayerAllocator overflow invariant violated: {overflow}"
+                );
+                return suspended_nodes;
+            }
+        };
+
         let mut node_batch_map: FxHashMap<NodeId, (u16, Option<SurfaceOverride>)> =
             FxHashMap::default();
         let mut popup_slide_map: FxHashMap<u64, (Rect, unbound_anim::SlideEdge)> =
             FxHashMap::default();
-        let mut topmost_tier: u16 = 0;
-        for ((p, final_rect, chosen_anchored_placement, final_bounds), assign) in
-            active_surviving.iter().zip(assignments.iter())
-        {
+        for (p, final_rect, chosen_anchored_placement, final_bounds) in &active_surviving {
+            let Some(plan_entry) = layer_plan.get(p.overlay_key) else {
+                continue;
+            };
             let rendered_in_native_popup =
                 self.detached_native_popup_overlays.contains(&p.overlay_key);
             let is_dragging =
                 p.is_dragging_or_resizing || self.is_popup_resizing_node(p.overlay_key);
+            // 毛玻璃 4 段预算完全由 `LayerAllocator::arbitrate_backdrop_tiers` 单源裁决。
+            let effective_tier_rank = if plan_entry.backdrop_degraded {
+                unbound_gpu::MAX_BACKDROP_TIERS
+            } else {
+                0
+            };
             let resolved_override = resolve_flyout_surface_override(
                 p.explicit_surface_override,
-                assign.tier_rank,
+                effective_tier_rank,
                 is_dragging,
                 runtime_resizing,
                 rendered_in_native_popup,
             );
-            let final_batched_z = match p.z_band_override {
-                Some(unbound_abi::ZBand::TopMost) => {
-                    let z = unbound_abi::ZBand::TOP_MOST_BASE.saturating_add(
-                        topmost_tier.saturating_mul(unbound_abi::ZBand::TOP_MOST_STRIDE),
-                    );
-                    topmost_tier = topmost_tier.saturating_add(1);
-                    z
-                }
-                _ => assign.batched_z,
-            };
+            let final_batched_z = plan_entry.packed_z.raw();
+            if let Some(split_z) = plan_entry.backdrop_split_z {
+                self.pending_backdrop_split_z.insert(p.overlay_key, split_z);
+            }
             node_batch_map.insert(p.overlay_node, (final_batched_z, resolved_override));
             if p.motion == unbound_widgets::OverlayMotionKind::PopupSlide {
                 popup_slide_map.insert(
@@ -571,8 +640,46 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
+        // 同步回填 `Select` 弹层的最终 `PackedZ` 与毛玻璃降级裁决。
+        for select_popup in &mut self.active_select_popups {
+            let Some(plan_entry) = layer_plan.get(select_popup.popup_key) else {
+                continue;
+            };
+            let final_z = plan_entry.packed_z.raw();
+            select_popup.popup_z = final_z;
+            let effective_tier_rank = if plan_entry.backdrop_degraded {
+                unbound_gpu::MAX_BACKDROP_TIERS
+            } else {
+                0
+            };
+            let resolved_override = resolve_flyout_surface_override(
+                None,
+                effective_tier_rank,
+                false,
+                runtime_resizing,
+                false,
+            );
+            node_batch_map.insert(select_popup.popup_node, (final_z, resolved_override));
+        }
+
         for entry in &mut self.pending {
             if suspended_nodes.contains(&entry.node) {
+                continue;
+            }
+            // `Select` 等弹层的 `PopupSlideScopeBegin` 挂在宿主节点上，需优先按 `panel_key` 直接只读查表同步 `z_base`。
+            if let WidgetSpec::PopupSlideScopeBegin {
+                panel_key,
+                panel_rect,
+                edge,
+            } = &mut entry.spec
+            {
+                if let Some(plan_z) = layer_plan.z_base(*panel_key) {
+                    entry.z_base = plan_z;
+                }
+                if let Some(&(resolved_rect, resolved_edge)) = popup_slide_map.get(panel_key) {
+                    *panel_rect = resolved_rect;
+                    *edge = resolved_edge;
+                }
                 continue;
             }
             let Some((batched_z, resolved_override)) =
@@ -583,22 +690,9 @@ impl<A: Application> AppRuntime<A> {
             // `BoxSurface`、`BoxOutline` 与 `InteractiveHit` 仅存相对偏移 `local_z_offset`，
             // 在发射阶段由 `ZResolver` 结合此处更新后的最终 `entry.z_base` 统一解析，无需手工重基准补丁。
             entry.z_base = batched_z;
-            match &mut entry.spec {
-                WidgetSpec::SurfaceChrome(chrome) => {
-                    chrome.z = batched_z;
-                    chrome.surface_override = resolved_override;
-                }
-                WidgetSpec::PopupSlideScopeBegin {
-                    panel_key,
-                    panel_rect,
-                    edge,
-                } => {
-                    if let Some(&(resolved_rect, resolved_edge)) = popup_slide_map.get(panel_key) {
-                        *panel_rect = resolved_rect;
-                        *edge = resolved_edge;
-                    }
-                }
-                _ => {}
+            if let WidgetSpec::SurfaceChrome(chrome) = &mut entry.spec {
+                chrome.z = batched_z;
+                chrome.surface_override = resolved_override;
             }
         }
 
@@ -675,73 +769,6 @@ impl<A: Application> AppRuntime<A> {
             .get(&anchor_key)
             .map(|(rect, _)| *rect)
             .filter(|rect| !rect.is_empty())
-    }
-
-    /// 沿 `anchor_key` 所在节点的祖先链与当帧 `pending` 队列求解锚点宿主最高有效 Z。
-    ///
-    /// 用于确保任何锚定弹层严格高于其宿主浮层或高 Z 局部容器，杜绝锚定浮层被宿主反压遮挡。
-    fn resolve_anchor_effective_z(&self, anchor_key: u64) -> Option<u16> {
-        let mut ancestors: Vec<NodeId> = Vec::new();
-        let mut max_z: u16 = 0;
-        let mut found = false;
-
-        if let Some(&anchor_node) = self.node_keys.get(&anchor_key) {
-            found = true;
-            let mut current = Some(anchor_node);
-            for _ in 0..64 {
-                let Some(id) = current else {
-                    break;
-                };
-                ancestors.push(id);
-                if let Some(node) = self.world.get(id) {
-                    if node.desc.z_index > 0 {
-                        let node_z = u16::try_from(node.desc.z_index).unwrap_or(u16::MAX);
-                        max_z = max_z.max(node_z);
-                    }
-                    current = (!node.parent.is_none()).then_some(node.parent);
-                } else {
-                    break;
-                }
-            }
-        }
-
-        for entry in &self.pending {
-            // 弹层滑出动效作用域挂载在根/公共宿主节点上但携带弹层自身的 `z_base`（如 Select 下拉 `11_900`），
-            // 不能计入锚点有效 Z 序，否则会触发 `anchor_floor = popup_z + 1000` 把宿主 Flyout 抬升到自身下拉菜单之上。
-            if matches!(
-                entry.spec,
-                WidgetSpec::PopupSlideScopeBegin { .. } | WidgetSpec::PopupSlideScopeEnd
-            ) {
-                continue;
-            }
-            let matches_anchor = entry.key == anchor_key || ancestors.contains(&entry.node);
-            if !matches_anchor {
-                continue;
-            }
-            found = true;
-            max_z = max_z
-                .max(entry.z_base)
-                .max(ZResolver::resolve_container_element(
-                    entry.z_base,
-                    entry.depth_z,
-                ));
-            match &entry.spec {
-                WidgetSpec::SurfaceChrome(chrome) => {
-                    max_z = max_z.max(chrome.z);
-                }
-                WidgetSpec::BoxSurface { local_z_offset, .. }
-                | WidgetSpec::BoxOutline { local_z_offset, .. }
-                | WidgetSpec::InteractiveHit { local_z_offset, .. } => {
-                    max_z = max_z.max(ZResolver::resolve_container_element(
-                        entry.z_base,
-                        *local_z_offset,
-                    ));
-                }
-                _ => {}
-            }
-        }
-
-        found.then_some(max_z)
     }
 }
 

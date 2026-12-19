@@ -3,7 +3,7 @@
 //! 覆盖：
 //! 1. `WindowOverlay`（`z_base = 1020`）下 `custom_viewport_with_overlay` 的内建 HUD
 //!    （`BoxSurface`/`InteractiveHit` 面板、`Button`、`Text`、`CustomLayoutWidget`、`RawOutput` 及图标/子命中）
-//!    渲染原语、图标与命中 `z_index` 严格高于 `CustomViewport` 表面且 `<= ZBand::WindowOverlay.max()`；
+//!    渲染原语、图标与命中 `z_index` 严格高于 `CustomViewport` 表面且 `<= LayerTier::GlobalIsland.max()`；
 //! 2. `Flow`（模拟 Quick Peek 幽灵窗带 `.fill_color(...)` 外框）与 `WindowOverlay`
 //!    （模拟 Space 全屏 `主舞台` 带 `NodeFlags::INTERACTIVE` + `.fill_token(...)`）下，
 //!    低 `desc.z`（如 `10`/`0`）的 `CustomViewport` 在浅层及 70 层深度饱和边界均零反杀，
@@ -13,7 +13,7 @@
 //! 4. 贴顶封顶（`z_base = 9_995`）绝不跨带越界、overlay 内嵌套高带 `Popup` 不被误降级，
 //!    以及 `Popup` / `Modal` / `TopMost` 多 `ZBand` 下的带内抬升等价类。
 
-use unbound_abi::{Edges, FillColor, NodeFlags, RawNodeDesc, ZBand};
+use unbound_abi::{Edges, FillColor, LayerTier, NodeFlags, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, FlyoutDesc,
     ModalSizePreset, StandardModal, ViewBuilder, WINDOW_CONTENT_OVERLAY_Z_BASE,
@@ -262,16 +262,16 @@ fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_wi
     let mut rt = AppRuntime::new(WindowOverlayHudApp, Vec2::new(800.0, 600.0));
     let _ = rt.frame(1.0 / 60.0);
 
-    let band_max = ZBand::WindowOverlay.max();
+    let band_max = LayerTier::GlobalIsland.max();
     let (vp_min_z, vp_max_z, _) = node_prim_z_range(&rt, VIEWPORT_KEY);
     let (_, vp_hit_z, _) = hit_info(&rt, VIEWPORT_KEY);
     assert!(
         vp_min_z >= WINDOW_CONTENT_OVERLAY_Z_BASE && vp_max_z <= band_max,
-        "viewport primitives ({vp_min_z}..={vp_max_z}) must reside in ZBand::WindowOverlay"
+        "viewport primitives ({vp_min_z}..={vp_max_z}) must reside in LayerTier::GlobalIsland"
     );
 
     // 所有内建 HUD 子组件（含 CustomLayoutWidget 与 RawOutput 光栅化后的图标图元）均严格高于视口表面，
-    // 且严格封顶于 ZBand::WindowOverlay.max()（绝不跨带越界进入 Popup 10_000）。
+    // 且严格封顶于 LayerTier::GlobalIsland.max()（绝不跨带越界进入 Popup 10_000）。
     for key in [HUD_BTN_KEY, HUD_TEXT_KEY, HUD_CUSTOM_KEY, HUD_RAW_KEY] {
         let (min_z, max_z, prim_count) = node_prim_z_range(&rt, key);
         if key == HUD_CUSTOM_KEY || key == HUD_RAW_KEY {
@@ -784,7 +784,7 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
                 },
             );
 
-            // 3. 上层 Popup（ZBand::Popup >= 10_000），覆盖同一重叠点 (16..256, 16..136)
+            // 3. 上层 Popup（LayerTier::TransientPopup >= 10_000），覆盖同一重叠点 (16..256, 16..136)
             if self.show_popup {
                 ui.flyout_simple(
                     POPUP_FLYOUT_KEY,
@@ -800,7 +800,7 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
                 );
             }
 
-            // 4. 上层 Modal（ZBand::Modal >= 50_000），覆盖整个窗口
+            // 4. 上层 Modal（LayerTier::ModalStack >= 50_000），覆盖整个窗口
             if self.show_modal {
                 let modal = StandardModal::new(MODAL_ROOT_KEY, ModalSizePreset::Md)
                     .card_key(MODAL_CARD_KEY)
@@ -842,7 +842,7 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
             && vp_z < hud_btn_z
             && hud_custom_z < chrome_btn_z
             && hud_btn_z < chrome_btn_z
-            && chrome_btn_z <= u32::from(ZBand::WindowOverlay.max()),
+            && chrome_btn_z <= u32::from(LayerTier::GlobalIsland.max()),
         "hit ordering violated: stage={stage_z} vp={vp_z} hud_custom={hud_custom_z} hud_btn={hud_btn_z} chrome_btn={chrome_btn_z}"
     );
     assert!(
@@ -850,7 +850,7 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
             && vp_max_z < hud_btn_min_z
             && hud_custom_max_z < chrome_btn_min_z
             && hud_btn_max_z < chrome_btn_min_z
-            && chrome_btn_max_z <= ZBand::WindowOverlay.max(),
+            && chrome_btn_max_z <= LayerTier::GlobalIsland.max(),
         "primitive ordering violated: vp_max={vp_max_z} hud_custom=({hud_custom_min_z}..={hud_custom_max_z}) hud_btn=({hud_btn_min_z}..={hud_btn_max_z}) chrome=({chrome_btn_min_z}..={chrome_btn_max_z})"
     );
 
@@ -880,13 +880,13 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
     let (_, chrome_btn_z_p, _) = hit_info(&rt_popup, CHROME_BTN_KEY);
 
     assert!(
-        popup_btn_min_z >= ZBand::POPUP_BASE
-            && popup_btn_max_z <= ZBand::Popup.max()
+        popup_btn_min_z >= LayerTier::TRANSIENT_POPUP_BASE
+            && popup_btn_max_z <= LayerTier::TransientPopup.max()
             && popup_btn_min_z > chrome_max_z_p,
         "Popup primitives ({popup_btn_min_z}..={popup_btn_max_z}) must strictly beat WindowOverlay Chrome ({chrome_max_z_p})"
     );
     assert!(
-        popup_btn_z >= u32::from(ZBand::POPUP_BASE) && popup_btn_z > chrome_btn_z_p,
+        popup_btn_z >= u32::from(LayerTier::TRANSIENT_POPUP_BASE) && popup_btn_z > chrome_btn_z_p,
         "Popup hit z={popup_btn_z} must strictly beat WindowOverlay Chrome hit z={chrome_btn_z_p}"
     );
     assert_eq!(
@@ -916,13 +916,13 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
     let (_, popup_btn_z_m, _) = hit_info(&rt_modal, POPUP_BTN_KEY);
 
     assert!(
-        modal_btn_min_z >= ZBand::MODAL_BASE
-            && modal_btn_max_z <= ZBand::Modal.max()
+        modal_btn_min_z >= LayerTier::MODAL_STACK_BASE
+            && modal_btn_max_z <= LayerTier::ModalStack.max()
             && modal_btn_min_z > popup_max_z_m,
         "Modal primitives ({modal_btn_min_z}..={modal_btn_max_z}) must strictly beat Popup ({popup_max_z_m})"
     );
     assert!(
-        modal_btn_z >= u32::from(ZBand::MODAL_BASE) && modal_btn_z > popup_btn_z_m,
+        modal_btn_z >= u32::from(LayerTier::MODAL_STACK_BASE) && modal_btn_z > popup_btn_z_m,
         "Modal hit z={modal_btn_z} must strictly beat Popup hit z={popup_btn_z_m}"
     );
     assert_eq!(
@@ -937,7 +937,7 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
     let scrim_probe = Vec2::new(40.0, 40.0);
     let scrim_pick = rt_modal.router().pick(scrim_probe);
     assert!(
-        scrim_pick.is_some_and(|r| r.z >= u32::from(ZBand::MODAL_BASE)),
+        scrim_pick.is_some_and(|r| r.z >= u32::from(LayerTier::MODAL_STACK_BASE)),
         "Modal scrim must block pointer from reaching underlying WindowOverlay/Popup at {scrim_probe:?}, got {scrim_pick:?}"
     );
     assert!(rt_modal.last_frame_z_band_overflows().is_empty());
@@ -971,7 +971,7 @@ fn custom_viewport_overlay_clamps_near_band_ceiling_and_preserves_nested_higher_
         }
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            let near_ceiling = ZBand::WINDOW_OVERLAY_MAX - 4; // 9_995
+            let near_ceiling = LayerTier::IMMERSIVE_STAGE_MAX - 4;
             ui.window_content_overlay(
                 WindowContentOverlayDesc::new(CEILING_ROOT)
                     .full_window()
@@ -1044,11 +1044,11 @@ fn custom_viewport_overlay_clamps_near_band_ceiling_and_preserves_nested_higher_
     let mut rt_ceiling = AppRuntime::new(CeilingClampApp, Vec2::new(600.0, 400.0));
     let _ = rt_ceiling.frame(1.0 / 60.0);
 
-    let band_max = ZBand::WindowOverlay.max();
+    let band_max = LayerTier::ImmersiveStage.max();
     let (vp_min_z, vp_max_z, _) = node_prim_z_range(&rt_ceiling, CEILING_VP);
     assert!(
         vp_min_z <= band_max && vp_max_z <= band_max,
-        "near-ceiling viewport ({vp_min_z}..={vp_max_z}) must clamp within WindowOverlay.max() ({band_max})"
+        "near-ceiling viewport ({vp_min_z}..={vp_max_z}) must clamp within ImmersiveStage.max() ({band_max})"
     );
     for key in [CEILING_HUD_CUSTOM, CEILING_HUD_RAW] {
         let (min_z, max_z, _) = node_prim_z_range(&rt_ceiling, key);
@@ -1059,8 +1059,8 @@ fn custom_viewport_overlay_clamps_near_band_ceiling_and_preserves_nested_higher_
         let (_, hit_z, _) = hit_info(&rt_ceiling, key);
         assert!(
             hit_z <= u32::from(band_max),
-            "near-ceiling HUD hit {key:#x} z={hit_z} must not leak into Popup ({})",
-            ZBand::POPUP_BASE
+            "near-ceiling HUD hit {key:#x} z={hit_z} must not leak into GlobalIsland ({})",
+            LayerTier::GLOBAL_ISLAND_BASE
         );
     }
     assert!(
@@ -1143,15 +1143,16 @@ fn custom_viewport_overlay_clamps_near_band_ceiling_and_preserves_nested_higher_
     let (_, popup_hit_z, popup_bounds) = hit_info(&rt_nested, NESTED_POPUP_BTN);
 
     assert!(
-        hud_max_z <= ZBand::WindowOverlay.max(),
-        "same-band HUD max z ({hud_max_z}) must stay in ZBand::WindowOverlay"
+        hud_max_z <= LayerTier::GlobalIsland.max(),
+        "same-band HUD max z ({hud_max_z}) must stay in LayerTier::GlobalIsland"
     );
     assert!(
-        popup_min_z >= ZBand::POPUP_BASE && popup_max_z <= ZBand::Popup.max(),
-        "nested Popup primitives ({popup_min_z}..={popup_max_z}) must remain in ZBand::Popup"
+        popup_min_z >= LayerTier::TRANSIENT_POPUP_BASE
+            && popup_max_z <= LayerTier::TransientPopup.max(),
+        "nested Popup primitives ({popup_min_z}..={popup_max_z}) must remain in LayerTier::TransientPopup"
     );
     assert!(
-        popup_hit_z >= u32::from(ZBand::POPUP_BASE),
+        popup_hit_z >= u32::from(LayerTier::TRANSIENT_POPUP_BASE),
         "nested Popup hit z={popup_hit_z} must remain >= POPUP_BASE"
     );
     assert_eq!(
@@ -1260,9 +1261,9 @@ fn custom_viewport_overlay_lifts_hud_across_popup_modal_and_topmost_bands() {
     }
 
     for (band, z_base) in [
-        (ZBand::Popup, ZBand::POPUP_BASE),
-        (ZBand::Modal, ZBand::MODAL_BASE),
-        (ZBand::TopMost, ZBand::TOP_MOST_BASE),
+        (LayerTier::TransientPopup, LayerTier::TRANSIENT_POPUP_BASE),
+        (LayerTier::ModalStack, LayerTier::MODAL_STACK_BASE),
+        (LayerTier::TopMost, LayerTier::TOP_MOST_BASE),
     ] {
         let mut rt = AppRuntime::new(BandHostApp { z_base }, Vec2::new(600.0, 400.0));
         let _ = rt.frame(1.0 / 60.0);

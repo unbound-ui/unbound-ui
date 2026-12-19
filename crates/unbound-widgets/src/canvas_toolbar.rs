@@ -499,7 +499,7 @@ pub fn emit_canvas_toolbar(
 }
 
 /// 将 `CanvasToolbar` 挂载为非阻断 [`OverlaySurface`]（`OverlayKind::FloatingChrome` /
-/// `ZBand::WindowOverlay`），底板统一经由 `SurfaceChrome::overlay` 解析。
+/// `LayerTier::GlobalIsland`），底板统一经由 `SurfaceChrome::overlay` 解析。
 #[must_use]
 pub fn build_canvas_toolbar_overlay(
     node: u64,

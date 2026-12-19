@@ -27,7 +27,7 @@ pub const EXTERNAL_DRAG_PROBE_MAX_ITEMS: usize = 32;
 /// 拖拽预览胶囊的窗内/窗外双轨渲染载体（ADR-0126 / #1930）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DragHudCarrier {
-    /// 光标位于主窗视口内：走主窗内联浮层（`ZBand::TopMost` + `NodeFlags::POINTER_THROUGH`），
+    /// 光标位于主窗视口内：走主窗内联浮层（`LayerTier::TopMost` + `NodeFlags::POINTER_THROUGH`），
     /// 通过 `SurfaceChrome::overlay` 生成真实应用内两 Pass `BackdropRequest::acrylic` 毛玻璃模糊。
     InWindowOverlay,
     /// 光标跨窗拖出至主窗视口外：回退至 `GhostPurpose::DragProxy` 透明幽灵窗（`SurfaceStyle::Translucent` 降级）。

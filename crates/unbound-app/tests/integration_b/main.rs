@@ -15,6 +15,7 @@ mod gpu_primitives;
 mod key_scope_action;
 mod keyboard_p1_28_controls;
 mod keyboard_rebound_tests;
+mod layer_allocator_full_chain;
 mod layout_runtime;
 mod layout_transition_runtime;
 mod marquee;

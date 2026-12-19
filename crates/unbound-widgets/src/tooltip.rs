@@ -1397,7 +1397,7 @@ pub fn emit_tooltip(
     (output, entry)
 }
 
-/// 将工具提示封装为标准 [`OverlaySurface`]（`OverlayKind::Tooltip` / `ZBand::TopMost`），
+/// 将工具提示封装为标准 [`OverlaySurface`]（`OverlayKind::Tooltip` / `LayerTier::TopMost`），
 /// 携带 `SurfaceChrome::overlay` 且严格保持零命中区与不可聚焦。
 #[must_use]
 pub fn emit_tooltip_overlay(

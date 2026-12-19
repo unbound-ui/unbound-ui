@@ -716,7 +716,7 @@ fn showcase_canvas_overlays_never_emit_handwritten_prim_shadow() {
         app.scene
             .primitives
             .iter()
-            .all(|prim| prim.prim_type() != unbound_gpu::data::PrimType::Shadow),
+            .all(|prim| prim.prim_type() != unbound_gpu::data::PrimType::Shadow), // overlay-hygiene-ok
         "showcase overlays must use SurfaceChrome elevation instead of PrimType::Shadow"
     );
 }

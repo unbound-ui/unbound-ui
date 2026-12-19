@@ -299,7 +299,23 @@ impl<A: Application> AppRuntime<A> {
         if !pressed || !should_select_session_intercept(key, modifiers) {
             return None;
         }
-        let popup = self.active_select_popups.last()?.clone();
+        // 仅允许当前顶层模态（若存在）子树内的展开态 `Select` 抢占键盘会话，并按 `(popup_z, idx)` 择优，
+        // 避免底层 `Flyout` 内的 `Select` 越权截获 `Escape` 导致上层 `Modal` 无法退栈。
+        let top_modal = self.overlays.top_modal_node();
+        let popup = self
+            .active_select_popups
+            .iter()
+            .enumerate()
+            .filter(|(_, popup)| {
+                top_modal.is_none_or(|modal_key| {
+                    let popup_key = crate::select_popup_key(popup.select_key);
+                    popup.owner_key == Some(modal_key)
+                        || self.is_key_in_overlay_subtree(popup.select_key, modal_key)
+                        || self.is_key_in_overlay_subtree(popup_key, modal_key)
+                })
+            })
+            .max_by_key(|(idx, popup)| (popup.popup_z, *idx))
+            .map(|(_, popup)| popup.clone())?;
         let select_key = popup.select_key;
         let (rect, widget) = self.mounted_widgets.get(&select_key).cloned()?;
         let chord = key.chord(modifiers);

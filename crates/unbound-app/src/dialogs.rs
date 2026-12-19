@@ -15,7 +15,7 @@
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode, SemanticIntent};
 use unbound_abi::{
-    Align, Dim, DimUnit, Edges, Justify, NodeCursorIcon, NodeFlags, RawNodeDesc, ZBand,
+    Align, Dim, DimUnit, Edges, Justify, LayerTier, NodeCursorIcon, NodeFlags, RawNodeDesc,
 };
 use unbound_icons::FluentIcon;
 use unbound_input::{DefaultActionPolicy, EscapePolicy, FocusCause};
@@ -1994,7 +1994,7 @@ struct ModalScrimSpec {
 }
 
 impl<'a> ViewBuilder<'a> {
-    /// 统一封装模态浮层入栈、焦点初始化、`ZBand::Modal` 深度解析与遮罩容器装配。
+    /// 统一封装模态浮层入栈、焦点初始化、`LayerTier::ModalStack` 深度解析与遮罩容器装配。
     fn open_modal_scrim_layer(
         &mut self,
         spec: ModalScrimSpec,
@@ -2816,9 +2816,9 @@ impl<'a> ViewBuilder<'a> {
                     for (handle, local_rect) in handle_rects {
                         let raw_handle_key = handle.handle_node_key(modal.key);
                         let scoped_handle_key = card.scoped_key(raw_handle_key);
-                        // 模态卡片内缩放热区位于 sub-portal 顶部（由 `ZBand::FLOW_MAX` 派生），
-                        // 叠加于卡片内部常规控件之上且严格留在当前 `ZBand::Modal` 分区内。
-                        let handle_z = i32::from(ZBand::FLOW_MAX);
+                        // 模态卡片内缩放热区位于 sub-portal 顶部（由 `LayerTier::FLOW_MAX` 派生），
+                        // 叠加于卡片内部常规控件之上且严格留在当前 `LayerTier::ModalStack` 分区内。
+                        let handle_z = i32::from(LayerTier::FLOW_MAX);
                         let handle_desc = RawNodeDesc::container()
                             .absolute()
                             .bounds(

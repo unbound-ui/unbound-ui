@@ -958,7 +958,7 @@ impl<A: Application> AppRuntime<A> {
             caret_blink_visible: true,
         };
         let mut out = emitter.emit(&emit_ctx, &mut text_ctx);
-        if *z_offset > 0 {
+        if *z_offset > 0 || i32::from(entry.z_base) >= PORTAL_Z_BASE {
             let floor_z = effective_z_base;
             for prim in &mut out.primitives {
                 if prim.depth_u16() < floor_z {

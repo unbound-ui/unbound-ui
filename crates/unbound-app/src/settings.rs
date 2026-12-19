@@ -3729,7 +3729,7 @@ impl<'a> ViewBuilder<'a> {
     /// - 复用 [`unbound_widgets::overlay::place_adaptive_popup`]（首选 [`Placement::BottomEnd`]）
     ///   进行视口边界自动翻转与钳制，保证靠近右侧或底边时不溢出视口；
     /// - 弹出层经由官方 [`Self::overlay_layer`] 登记至 [`crate::OverlayManager`]（`OverlayKind::Menu` /
-    ///   [`unbound_abi::ZBand::Popup`]），底板统一走 [`SurfaceChrome::overlay`]，
+    ///   [`unbound_abi::LayerTier::TransientPopup`]），底板统一走 [`SurfaceChrome::overlay`]，
     ///   每个可交互菜单项按索引确定性绑定 [`overflow_menu_item_key`]，点击即可精确命中。
     pub fn overflow_menu_popup(
         &mut self,
@@ -4310,7 +4310,7 @@ mod tests {
                         .inset(unbound_abi::Edges::all(0.0))
                         .width(Dim::percent(100.0))
                         .height(Dim::percent(100.0))
-                        .z_index(i32::from(unbound_abi::ZBand::MODAL_BASE))
+                        .z_index(i32::from(unbound_abi::LayerTier::MODAL_STACK_BASE))
                         .fill_token(u32::from(unbound_theme::Token::SCRIM.raw()))
                         .flags(NodeFlags::PORTAL_ROOT | NodeFlags::INTERACTIVE);
                     ui.container(MODAL_OVERLAY_KEY, modal_desc, |_| {});

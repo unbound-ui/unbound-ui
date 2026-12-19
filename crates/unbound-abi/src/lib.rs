@@ -6,7 +6,7 @@
 //! 1. [`desc`] —— guest 发出的扁平 POD 视图树描述符。
 //! 2. [`action`] —— 可序列化的动作记录（树中不含闭包）。
 //! 3. [`plugin`] —— 分配器与插件调用的 `#[repr(C)]` 虚表。
-//! 4. [`layer`] —— 7 档 `LayerTier × LocalSlot -> PackedZ(u16)` 分层契约。
+//! 4. [`layer`] —— 8 档 `LayerTier × LocalSlot -> PackedZ(u16)` 分层契约。
 //!
 //! 本 crate 不依赖任何图形、布局或文本模块，因此 `app_guest` 可在
 //! 毫秒级内完成编译。
@@ -29,7 +29,7 @@ pub use action::{ActionKind, RawAction};
 pub use desc::{
     Align, Dim, DimUnit, Display, Edges, FillColor, FlexDirection, Justify, NO_NODE,
     NodeCursorIcon, NodeFlags, NodeTag, OUTLINE_Z_ELEVATED, OUTLINE_Z_MAX, OUTLINE_Z_NORMAL,
-    PORTAL_Z_BASE, Position, RawNodeDesc, RawNodeId, ZBand, pack_rgba8, unpack_rgba8,
+    PORTAL_Z_BASE, Position, RawNodeDesc, RawNodeId, pack_rgba8, unpack_rgba8,
 };
 pub use layer::{
     DEVTOOLS_Z_BASE, DecodedLayerZ, DismissPolicy, EscapePolicy, INSPECTOR_Z_BASE,

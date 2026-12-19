@@ -143,11 +143,11 @@ pub struct Canvas<'a> {
     /// 当前帧表面材质解析上下文（透传至 `SurfaceChrome::resolve`，ADR-0085）。
     surface_context: unbound_widgets::SurfaceContext,
     static_ids: u64,
-    /// 本帧 `ZBand::Popup` 已分配槽位计数。
+    /// 本帧 `LayerTier::TransientPopup` 已分配槽位计数。
     popup_slot: u16,
-    /// 本帧 `ZBand::Modal` 已分配槽位计数。
+    /// 本帧 `LayerTier::ModalStack` 已分配槽位计数。
     modal_slot: u16,
-    /// 本帧 `ZBand::TopMost` 已分配槽位计数。
+    /// 本帧 `LayerTier::TopMost` 已分配槽位计数。
     top_most_slot: u16,
     /// 本帧已登记的托管浮层条目（记录稳定性键与语义类别）。
     overlay_entries: Vec<(u64, unbound_widgets::overlay::OverlayKind)>,
@@ -380,45 +380,49 @@ impl<'a> Canvas<'a> {
         self.z = prev_z;
     }
 
-    /// 返回指定浮层语义类别对应的官方 [`unbound_abi::ZBand`] 分区。
+    /// 返回指定浮层语义类别对应的官方 [`unbound_abi::LayerTier`] 分区。
     #[must_use]
-    pub const fn overlay_z_band(kind: unbound_widgets::overlay::OverlayKind) -> unbound_abi::ZBand {
-        use unbound_abi::ZBand;
+    pub const fn overlay_z_band(
+        kind: unbound_widgets::overlay::OverlayKind,
+    ) -> unbound_abi::LayerTier {
+        use unbound_abi::LayerTier;
         use unbound_widgets::overlay::OverlayKind;
         match kind {
-            OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => ZBand::WindowOverlay,
-            OverlayKind::Menu | OverlayKind::Popover => ZBand::Popup,
-            OverlayKind::Modal => ZBand::Modal,
-            OverlayKind::Tooltip | OverlayKind::Toast | OverlayKind::HoverPreview => ZBand::TopMost,
+            OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => LayerTier::PageChrome,
+            OverlayKind::Menu | OverlayKind::Popover => LayerTier::TransientPopup,
+            OverlayKind::Modal => LayerTier::ModalStack,
+            OverlayKind::Tooltip | OverlayKind::HoverPreview => LayerTier::TopMost,
+            OverlayKind::Toast => LayerTier::GlobalNotice,
         }
     }
 
-    /// 在当前帧为指定浮层类别分配符合 [`unbound_abi::ZBand`] 契约的起始绘制深度。
+    /// 在当前帧为指定浮层类别分配符合 [`unbound_abi::LayerTier`] 契约的起始绘制深度。
     fn alloc_overlay_z(&mut self, kind: unbound_widgets::overlay::OverlayKind) -> u16 {
-        use unbound_abi::ZBand;
+        use unbound_abi::LayerTier;
         use unbound_widgets::overlay::OverlayKind;
         match kind {
-            OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => ZBand::WINDOW_OVERLAY_BASE,
+            OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => LayerTier::PAGE_CHROME_BASE,
             OverlayKind::Menu | OverlayKind::Popover => {
                 let slot = self.popup_slot;
                 self.popup_slot = self.popup_slot.saturating_add(1);
-                ZBand::POPUP_BASE
-                    .saturating_add(slot.saturating_mul(ZBand::POPUP_STRIDE))
-                    .min(ZBand::POPUP_MAX.saturating_sub(100))
+                LayerTier::TRANSIENT_POPUP_BASE
+                    .saturating_add(slot.saturating_mul(LayerTier::TRANSIENT_POPUP_STRIDE))
+                    .min(LayerTier::TRANSIENT_POPUP_MAX.saturating_sub(100))
             }
             OverlayKind::Modal => {
                 let slot = self.modal_slot;
                 self.modal_slot = self.modal_slot.saturating_add(1);
-                ZBand::MODAL_BASE
-                    .saturating_add(slot.saturating_mul(ZBand::MODAL_STRIDE))
-                    .min(ZBand::MODAL_MAX.saturating_sub(100))
+                LayerTier::MODAL_STACK_BASE
+                    .saturating_add(slot.saturating_mul(LayerTier::MODAL_STACK_STRIDE))
+                    .min(LayerTier::MODAL_STACK_MAX.saturating_sub(100))
             }
-            OverlayKind::Tooltip | OverlayKind::Toast | OverlayKind::HoverPreview => {
+            OverlayKind::Toast => LayerTier::GLOBAL_NOTICE_BASE,
+            OverlayKind::Tooltip | OverlayKind::HoverPreview => {
                 let slot = self.top_most_slot;
                 self.top_most_slot = self.top_most_slot.saturating_add(1);
-                ZBand::TOP_MOST_BASE
-                    .saturating_add(slot.saturating_mul(ZBand::TOP_MOST_STRIDE))
-                    .min(ZBand::TOP_MOST_MAX.saturating_sub(100))
+                LayerTier::TOP_MOST_BASE
+                    .saturating_add(slot.saturating_mul(LayerTier::TOP_MOST_STRIDE))
+                    .min(LayerTier::TOP_MOST_MAX.saturating_sub(100))
             }
         }
     }
@@ -2285,7 +2289,7 @@ mod tests {
 
     #[test]
     fn overlay_surfaces_partition_by_z_band_and_tooltip_coexists() {
-        use unbound_abi::ZBand;
+        use unbound_abi::LayerTier;
         use unbound_widgets::OverlaySurface;
         use unbound_widgets::overlay::OverlayKind;
 
@@ -2309,9 +2313,18 @@ mod tests {
 
         let finished = canvas.finish();
         assert_eq!(finished.overlay_entries.len(), 3);
-        assert_eq!(Canvas::overlay_z_band(OverlayKind::Menu), ZBand::Popup);
-        assert_eq!(Canvas::overlay_z_band(OverlayKind::Modal), ZBand::Modal);
-        assert_eq!(Canvas::overlay_z_band(OverlayKind::Tooltip), ZBand::TopMost);
+        assert_eq!(
+            Canvas::overlay_z_band(OverlayKind::Menu),
+            LayerTier::TransientPopup
+        );
+        assert_eq!(
+            Canvas::overlay_z_band(OverlayKind::Modal),
+            LayerTier::ModalStack
+        );
+        assert_eq!(
+            Canvas::overlay_z_band(OverlayKind::Tooltip),
+            LayerTier::TopMost
+        );
         let menu_z = finished.overlay_entries[0];
         let modal_z = finished.overlay_entries[1];
         let tip_z = finished.overlay_entries[2];

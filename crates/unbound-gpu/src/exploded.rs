@@ -79,11 +79,11 @@ pub struct ExplodedWireframeConfig {
     pub enabled: bool,
     /// 普通非空层的线框颜色（sRGB RGBA8，来自主题语义令牌）。
     pub regular_rgba: [u8; 4],
-    /// `ZBand` 切换边界层的强调线框颜色（sRGB RGBA8，来自主题语义令牌）。
+    /// `LayerTier` 切换边界层的强调线框颜色（sRGB RGBA8，来自主题语义令牌）。
     pub zband_boundary_rgba: [u8; 4],
     /// 线框描边宽度（逻辑像素，默认 `1.0`）。
     pub stroke_width: f32,
-    /// 标记为 `ZBand` 切换边界的层号列表（将使用 `zband_boundary_rgba` 加强对比）。
+    /// 标记为 `LayerTier` 切换边界的层号列表（将使用 `zband_boundary_rgba` 加强对比）。
     pub zband_boundary_layers: Vec<u16>,
 }
 

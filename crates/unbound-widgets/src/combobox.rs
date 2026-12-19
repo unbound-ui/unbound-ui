@@ -1253,7 +1253,7 @@ pub fn emit_combobox_popup_with_placement(
             )
             .with_scrollbar_host_rect(popup)
             .with_layer(unbound_input::PORTAL_LAYER)
-            .with_z(unbound_abi::ZBand::POPUP_BASE + 100),
+            .with_z(unbound_abi::LayerTier::TRANSIENT_POPUP_BASE + 100),
         );
     }
     out.overlays.push(overlay);
@@ -1333,7 +1333,7 @@ mod tests {
         );
         assert_eq!(out.scroll_areas[0].scrollbar_host_rect, Some(popup));
         assert_eq!(out.scroll_areas[0].layer, unbound_input::PORTAL_LAYER);
-        assert!(out.scroll_areas[0].z >= unbound_abi::ZBand::POPUP_BASE);
+        assert!(out.scroll_areas[0].z >= unbound_abi::LayerTier::TRANSIENT_POPUP_BASE);
         assert!(out.scroll_areas[0].content_size.y > out.scroll_areas[0].viewport.height());
     }
 

@@ -623,7 +623,7 @@ pub fn compute_panel_stack_insertion_line_rect(
     )
 }
 
-/// 根据指针位置与面板栈宽度计算紧凑拖拽幽灵条矩形（在 `ZBand::TopMost` 渲染）。
+/// 根据指针位置与面板栈宽度计算紧凑拖拽幽灵条矩形（在 `LayerTier::TopMost` 渲染）。
 #[must_use]
 pub fn compute_panel_stack_ghost_bar_rect(pointer: Vec2, stack_width: f32) -> Rect {
     let width = stack_width.clamp(160.0, 320.0);
