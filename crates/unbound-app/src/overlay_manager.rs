@@ -1,6 +1,6 @@
 //! 运行时覆盖层栈与焦点陷阱管理器。
 //!
-//! 封装 [`OverlayStack`] 与不依赖焦点链的确定性 [`OverlayHub`]，协调 [`FocusManager`]
+//! 封装统一 [`OverlayStack`]，协调 [`FocusManager`]
 //! 作用域焦点陷阱（`Modal` / `LightDismiss`）、`ReturnFocusEntry` 全路径焦点恢复栈、
 //! 点击外部级联轻关闭、按 [`OverlayEscapeFilter`] 过滤的 `Escape` 逐层退栈。
 
@@ -12,8 +12,8 @@ use unbound_input::{
 };
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::overlay::{
-    OverlayEntry, OverlayEscapeFilter, OverlayGroupId, OverlayHub, OverlayHubEscapeOutcome,
-    OverlayKind, OverlayLayerKind, OverlayStack,
+    OverlayEntry, OverlayEscapeFilter, OverlayEscapeOutcome, OverlayGroupId, OverlayKind,
+    OverlayLayerKind, OverlayStack,
 };
 
 /// 顶层浮层键盘会话类型（ADR-0109 Step 2.5）。
@@ -76,19 +76,10 @@ pub enum OverlayEscapeResult {
     SwallowedByStrongModal(u64),
 }
 
-/// 逆序扫描未登记 `hub` 的 `stack` 回退条目得到的 `Escape` 裁决结果。
-enum StackEscapeFallback {
-    /// 顶层可关闭条目及其层级角色。
-    Dismiss(u64, OverlayLayerKind),
-    /// 栈顶存在强模态，吞没 `Escape` 且禁止向下穿透。
-    SwallowedByStrongModal(u64),
-}
-
-/// 协调已打开的覆盖层、确定性 [`OverlayHub`] 退栈表、作用域焦点陷阱与全路径焦点恢复栈。
+/// 协调已打开的覆盖层、确定性 [`OverlayStack`] 退栈表、作用域焦点陷阱与全路径焦点恢复栈。
 #[derive(Debug, Default)]
 pub struct OverlayManager {
     stack: OverlayStack,
-    hub: OverlayHub,
     /// 记录已登记陷阱与恢复栈的浮层节点键到其声明式 [`ScopeId`] 的映射。
     overlay_scopes: FxHashMap<u64, ScopeId>,
     /// 逐层浮层键盘会话与默认动作/强模态策略表。
@@ -108,28 +99,29 @@ impl OverlayManager {
         Self::default()
     }
 
-    /// 借用底层的 [`OverlayStack`]。
+    /// 借用底层的统一 [`OverlayStack`]。
     #[must_use]
     pub fn stack(&self) -> &OverlayStack {
         &self.stack
     }
 
-    /// 借用确定性分层退栈注册表 [`OverlayHub`]。
-    #[must_use]
-    pub fn hub(&self) -> &OverlayHub {
-        &self.hub
+    /// 可变借用底层的统一 [`OverlayStack`]。
+    pub fn stack_mut(&mut self) -> &mut OverlayStack {
+        &mut self.stack
     }
 
-    /// 向 [`OverlayHub`] 注册一个不依赖焦点链的浮层条目，返回其注册序号。
-    pub fn register_hub_overlay(&mut self, id: u64, kind: OverlayLayerKind) -> u64 {
-        self.dismissed.remove(&id);
-        let priority = self.hub_escape_priority(id, kind);
-        self.hub
-            .register_with_escape(id, kind, priority, kind.consumes_escape())
+    /// 向统一 [`OverlayStack`] 注册一个不依赖焦点链的分层浮层条目，返回其注册序号。
+    pub fn register_layer_overlay(&mut self, id: u64, kind: OverlayLayerKind) -> u64 {
+        self.register_layer_overlay_with_escape(
+            id,
+            kind,
+            self.escape_priority(id, kind),
+            kind.consumes_escape(),
+        )
     }
 
-    /// 向 [`OverlayHub`] 注册带显式优先级与 `Esc` 消费开关的浮层条目，返回其注册序号。
-    pub fn register_hub_overlay_with_escape(
+    /// 向统一 [`OverlayStack`] 注册带显式优先级与 `Esc` 消费开关的浮层条目，返回其注册序号。
+    pub fn register_layer_overlay_with_escape(
         &mut self,
         id: u64,
         kind: OverlayLayerKind,
@@ -137,8 +129,13 @@ impl OverlayManager {
         escape_dismissible: bool,
     ) -> u64 {
         self.dismissed.remove(&id);
-        self.hub
-            .register_with_escape(id, kind, priority, escape_dismissible)
+        let escape_policy = if matches!(kind, OverlayLayerKind::Modal) && !escape_dismissible {
+            EscapePolicy::StrongModal
+        } else {
+            EscapePolicy::Dismiss
+        };
+        self.stack
+            .register_layer(id, kind, priority, escape_dismissible, escape_policy)
     }
 
     /// 同步当前运行时帧号（用于记录新打开浮层的 `opened_frame_id`）。
@@ -166,17 +163,22 @@ impl OverlayManager {
         self.sessions.get(&node)
     }
 
-    /// 返回当前浮层栈顶活跃的键盘会话（优先匹配 `OverlayHub` 中 `(priority, order)` 最高条目）。
+    /// 返回当前浮层栈顶活跃的键盘会话（按 `(priority, order)` 最高条目匹配）。
     #[must_use]
     pub fn top_keyboard_session(&self) -> Option<&OverlayKeyboardSession> {
-        let top_hub_id = self
-            .hub
+        let top_id = self
+            .stack
             .entries()
             .iter()
-            .filter(|entry| self.sessions.contains_key(&entry.id))
-            .max_by_key(|entry| (entry.priority, entry.order))
-            .map(|entry| entry.id);
-        if let Some(id) = top_hub_id {
+            .filter(|entry| self.sessions.contains_key(&entry.node))
+            .max_by_key(|entry| {
+                (
+                    self.stack.layer_priority(entry.node).unwrap_or(0),
+                    self.stack.order_of(entry.node).unwrap_or(0),
+                )
+            })
+            .map(|entry| entry.node);
+        if let Some(id) = top_id {
             return self.sessions.get(&id);
         }
         self.stack
@@ -204,10 +206,10 @@ impl OverlayManager {
         self.sessions.get(&modal_node)
     }
 
-    /// 从 [`OverlayHub`] 注销指定浮层并移除其键盘会话。
-    pub fn unregister_hub_overlay(&mut self, id: u64) -> bool {
+    /// 从统一 [`OverlayStack`] 注销指定浮层并移除其键盘会话。
+    pub fn unregister_layer_overlay(&mut self, id: u64) -> bool {
         self.sessions.remove(&id);
-        self.hub.unregister(id)
+        self.stack.close(id)
     }
 
     /// 当前是否存在模态覆盖层正在捕获焦点并锁定背景滚动。
@@ -307,7 +309,7 @@ impl OverlayManager {
 
     /// 声明式打开覆盖层（由 `ViewBuilder::overlay_layer` 调用），并标记为声明式托管。
     ///
-    /// 当后续帧不再声明该浮层时，`sync_declared_overlays` 会自动将其从浮层栈与 `OverlayHub` 中移除，
+    /// 当后续帧不再声明该浮层时，`sync_declared_overlays` 会自动将其从统一浮层栈中移除，
     /// 并统一触发焦点恢复栈还原。
     pub fn open_declared(&mut self, entry: OverlayEntry, focus: &mut FocusManager) -> u64 {
         let node = entry.node;
@@ -383,8 +385,8 @@ impl OverlayManager {
         self.register_focus_trap_on_open(&entry, already_open, focus);
         self.sync_session_from_entry(&entry, escape_policy);
         let key = self.stack.push(entry);
-        let priority = self.hub_escape_priority(node, layer_kind);
-        let _ = self.hub.register_with_escape_policy(
+        let priority = self.escape_priority(node, layer_kind);
+        self.stack.set_layer_meta(
             node,
             layer_kind,
             priority,
@@ -394,11 +396,11 @@ impl OverlayManager {
         key
     }
 
-    /// 计算浮层在 `OverlayHub` 中的默认 `Escape` 优先级：
+    /// 计算浮层在统一 [`OverlayStack`] 中的默认 `Escape` 优先级：
     /// - `Modal` 按栈内模态代际映射到 `LayerTier::MODAL_STACK_BASE` 分带；
     /// - 位于既有 `Modal` 之上的 `ContextMenu` / `Popup` / `Transient` 抬升至该模态的 `OwnedPopup` 分带；
     /// - 位于 `Modal` 下方或无模态时的非模态浮层保持 `0`（不越权抢占上层模态）。
-    fn hub_escape_priority(&self, node: u64, kind: OverlayLayerKind) -> i32 {
+    fn escape_priority(&self, node: u64, kind: OverlayLayerKind) -> i32 {
         let modal_idx_before = self
             .stack
             .entries()
@@ -453,8 +455,8 @@ impl OverlayManager {
         self.register_focus_trap_on_open(&entry, already_open, focus);
         self.sync_session_from_entry(&entry, escape_policy);
         let key = self.stack.push(entry);
-        let priority = self.hub_escape_priority(node, layer_kind);
-        let _ = self.hub.register_with_escape_policy(
+        let priority = self.escape_priority(node, layer_kind);
+        self.stack.set_layer_meta(
             node,
             layer_kind,
             priority,
@@ -466,17 +468,13 @@ impl OverlayManager {
 
     /// 按 `node` 关闭指定覆盖层，释放作用域陷阱并统一触发恢复栈还原。
     pub fn close(&mut self, node: u64, focus: &mut FocusManager, tree: &FocusTree) -> bool {
-        let closed_stack = self.stack.close(node);
-        let closed_hub = self.hub.unregister(node);
-        if !closed_stack && !closed_hub {
+        if !self.stack.close(node) {
             return false;
         }
         self.newly_declared.remove(&node);
         self.sessions.remove(&node);
         self.dismissed.insert(node);
-        if closed_stack {
-            let _ = self.restore_and_sync(node, focus, tree, false);
-        }
+        let _ = self.restore_and_sync(node, focus, tree, false);
         true
     }
 
@@ -490,7 +488,6 @@ impl OverlayManager {
         tree: &FocusTree,
     ) -> Option<u64> {
         let closed = self.stack.close_outside(point)?;
-        self.hub.unregister(closed);
         self.sessions.remove(&closed);
         self.dismissed.insert(closed);
         let _ = self.restore_and_sync_with_cause(closed, focus, tree, false, true);
@@ -511,7 +508,6 @@ impl OverlayManager {
         let closed_nodes = self.stack.close_outside_cascade(point);
         let last_idx = closed_nodes.len().saturating_sub(1);
         for (idx, &closed) in closed_nodes.iter().enumerate() {
-            self.hub.unregister(closed);
             self.sessions.remove(&closed);
             self.dismissed.insert(closed);
             // 级联关闭多层时仅在最外层（最后弹出层）执行焦点恢复，避免中间已被卸载的子浮层反复写焦。
@@ -556,21 +552,12 @@ impl OverlayManager {
     /// [`OverlayEscapeResult::SwallowedByStrongModal`]，彻底阻断 `Esc` 穿透底层浮层。
     #[must_use]
     pub fn peek_escape_outcome(&self, filter: OverlayEscapeFilter) -> OverlayEscapeResult {
-        match self.hub.peek_escape_outcome(filter) {
-            OverlayHubEscapeOutcome::SwallowedByStrongModal(modal_id) => {
-                return OverlayEscapeResult::SwallowedByStrongModal(modal_id);
-            }
-            OverlayHubEscapeOutcome::Dismiss(entry) => {
-                return OverlayEscapeResult::Dismissed(entry.id);
-            }
-            OverlayHubEscapeOutcome::PassThrough => {}
-        }
-        match self.scan_stack_escape_fallback(filter) {
-            Some(StackEscapeFallback::SwallowedByStrongModal(modal_id)) => {
+        match self.stack.peek_escape_outcome(filter) {
+            OverlayEscapeOutcome::SwallowedByStrongModal(modal_id) => {
                 OverlayEscapeResult::SwallowedByStrongModal(modal_id)
             }
-            Some(StackEscapeFallback::Dismiss(node, _)) => OverlayEscapeResult::Dismissed(node),
-            None => OverlayEscapeResult::PassThrough,
+            OverlayEscapeOutcome::Dismiss { id, .. } => OverlayEscapeResult::Dismissed(id),
+            OverlayEscapeOutcome::PassThrough => OverlayEscapeResult::PassThrough,
         }
     }
 
@@ -616,16 +603,13 @@ impl OverlayManager {
     #[must_use]
     pub fn top_escape_dismissible_kind(&self) -> Option<(u64, OverlayLayerKind)> {
         match self
-            .hub
+            .stack
             .peek_escape_outcome(OverlayEscapeFilter::TransientOnly)
         {
-            OverlayHubEscapeOutcome::SwallowedByStrongModal(_) => return None,
-            OverlayHubEscapeOutcome::Dismiss(entry) => return Some((entry.id, entry.kind)),
-            OverlayHubEscapeOutcome::PassThrough => {}
-        }
-        match self.scan_stack_escape_fallback(OverlayEscapeFilter::TransientOnly) {
-            Some(StackEscapeFallback::Dismiss(node, kind)) => Some((node, kind)),
-            Some(StackEscapeFallback::SwallowedByStrongModal(_)) | None => None,
+            OverlayEscapeOutcome::Dismiss { id, kind, .. } => Some((id, kind)),
+            OverlayEscapeOutcome::SwallowedByStrongModal(_) | OverlayEscapeOutcome::PassThrough => {
+                None
+            }
         }
     }
 
@@ -698,34 +682,17 @@ impl OverlayManager {
         focus: &mut FocusManager,
         tree: &FocusTree,
     ) -> OverlayEscapeResult {
-        match self.hub.dismiss_top_on_escape_outcome(filter) {
-            OverlayHubEscapeOutcome::SwallowedByStrongModal(modal_id) => {
-                return OverlayEscapeResult::SwallowedByStrongModal(modal_id);
-            }
-            OverlayHubEscapeOutcome::Dismiss(entry) => {
-                let closed = entry.id;
-                let closed_stack = self.stack.close(closed);
-                self.sessions.remove(&closed);
-                self.dismissed.insert(closed);
-                if closed_stack {
-                    let _ = self.restore_and_sync(closed, focus, tree, false);
-                }
-                return OverlayEscapeResult::Dismissed(closed);
-            }
-            OverlayHubEscapeOutcome::PassThrough => {}
-        }
-        match self.scan_stack_escape_fallback(filter) {
-            Some(StackEscapeFallback::SwallowedByStrongModal(modal_id)) => {
+        match self.stack.dismiss_top_on_escape_outcome(filter) {
+            OverlayEscapeOutcome::SwallowedByStrongModal(modal_id) => {
                 OverlayEscapeResult::SwallowedByStrongModal(modal_id)
             }
-            Some(StackEscapeFallback::Dismiss(closed, _)) => {
-                let _ = self.stack.close(closed);
+            OverlayEscapeOutcome::Dismiss { id: closed, .. } => {
                 self.sessions.remove(&closed);
                 self.dismissed.insert(closed);
                 let _ = self.restore_and_sync(closed, focus, tree, false);
                 OverlayEscapeResult::Dismissed(closed)
             }
-            None => OverlayEscapeResult::PassThrough,
+            OverlayEscapeOutcome::PassThrough => OverlayEscapeResult::PassThrough,
         }
     }
 
@@ -765,7 +732,6 @@ impl OverlayManager {
         if removed > 0 {
             for node in before_nodes {
                 if !self.stack.contains(node) {
-                    self.hub.unregister(node);
                     self.sessions.remove(&node);
                     self.newly_declared.remove(&node);
                     // 标记为已关闭，防止应用尚未收到 `OverlayDismissed` 回执前因锚点短暂重现引发振荡。
@@ -811,15 +777,11 @@ impl OverlayManager {
         let mut closed = Vec::with_capacity(targets.len());
         let last_idx = targets.len().saturating_sub(1);
         for (idx, node) in targets.into_iter().enumerate() {
-            let removed_stack = self.stack.close(node);
-            let removed_hub = self.hub.unregister(node);
-            if removed_stack || removed_hub {
+            if self.stack.close(node) {
                 self.sessions.remove(&node);
                 self.dismissed.insert(node);
-                if removed_stack {
-                    let skip_restore = !restore_focus || idx < last_idx;
-                    let _ = self.restore_and_sync(node, focus, tree, skip_restore);
-                }
+                let skip_restore = !restore_focus || idx < last_idx;
+                let _ = self.restore_and_sync(node, focus, tree, skip_restore);
                 closed.push(node);
             }
         }
@@ -852,12 +814,8 @@ impl OverlayManager {
             self.declarative.remove(&node);
             self.newly_declared.remove(&node);
             self.sessions.remove(&node);
-            let closed_stack = self.stack.close(node);
-            let closed_hub = self.hub.unregister(node);
-            if closed_stack {
+            if self.stack.close(node) {
                 let _ = self.restore_and_sync(node, focus, tree, false);
-            } else if closed_hub {
-                self.overlay_scopes.remove(&node);
             }
         }
         let anchor_alive = |anchor: u64| {
@@ -926,7 +884,6 @@ impl OverlayManager {
         let empty_tree = FocusTree::default();
         for peer in peers {
             let closed_stack = self.stack.close(peer);
-            let closed_hub = self.hub.unregister(peer);
             self.newly_declared.remove(&peer);
             self.sessions.remove(&peer);
             self.dismissed.insert(peer);
@@ -934,7 +891,7 @@ impl OverlayManager {
                 let _ = focus.pop_trap(scope);
                 let _ = focus.restore_return_focus(&empty_tree, scope, true);
             }
-            if (closed_stack || closed_hub) && !self.pending_group_dismissed.contains(&peer) {
+            if closed_stack && !self.pending_group_dismissed.contains(&peer) {
                 self.pending_group_dismissed.push(peer);
             }
         }
@@ -1074,7 +1031,7 @@ mod tests {
             manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus, &tree);
         assert_eq!(pruned, vec![MENU_KEY]);
         assert!(!manager.stack().contains(MENU_KEY));
-        assert!(!manager.hub().contains(MENU_KEY));
+        assert!(!manager.stack().contains(MENU_KEY));
         assert!(manager.is_dismissed(MENU_KEY));
     }
 
@@ -1090,7 +1047,7 @@ mod tests {
             );
         }
         assert_eq!(manager.stack().entries().len(), 1);
-        assert_eq!(manager.hub().len(), 1);
+        assert_eq!(manager.stack().len(), 1);
         assert_eq!(focus.trap_stack().len(), 1);
         assert_eq!(focus.return_focus_stack().len(), 1);
         assert_eq!(
@@ -1138,7 +1095,7 @@ mod tests {
     }
 
     #[test]
-    fn overlay_hub_escape_is_focus_independent_and_passes_through_persistent_panels() {
+    fn overlay_stack_escape_is_focus_independent_and_passes_through_persistent_panels() {
         let mut manager = OverlayManager::new();
         // 故意保持 FocusManager 无任何焦点，验证退栈完全不依赖焦点链。
         let mut focus = FocusManager::new(FocusConfig::default());
@@ -1150,15 +1107,15 @@ mod tests {
         const POPUP_MENU: u64 = 103;
         const INSPECTOR_HUD: u64 = 104;
 
-        manager.register_hub_overlay(INFO_PANEL, OverlayLayerKind::Persistent);
-        manager.register_hub_overlay(PREVIEW_OVERLAY, OverlayLayerKind::Transient);
-        manager.register_hub_overlay(POPUP_MENU, OverlayLayerKind::ContextMenu);
-        manager.register_hub_overlay(INSPECTOR_HUD, OverlayLayerKind::Persistent);
+        manager.register_layer_overlay(INFO_PANEL, OverlayLayerKind::Persistent);
+        manager.register_layer_overlay(PREVIEW_OVERLAY, OverlayLayerKind::Transient);
+        manager.register_layer_overlay(POPUP_MENU, OverlayLayerKind::ContextMenu);
+        manager.register_layer_overlay(INSPECTOR_HUD, OverlayLayerKind::Persistent);
 
         // 第一次 Esc 跳过栈顶 Persistent(INSPECTOR_HUD)，精准关闭 ContextMenu(POPUP_MENU)。
         assert_eq!(manager.handle_escape(&mut focus, &tree), Some(POPUP_MENU));
         assert!(manager.is_dismissed(POPUP_MENU));
-        assert!(manager.hub().contains(INSPECTOR_HUD));
+        assert!(manager.stack().contains(INSPECTOR_HUD));
 
         // 第二次 Esc 关闭下层 Transient(PREVIEW_OVERLAY)。
         assert_eq!(
@@ -1169,8 +1126,8 @@ mod tests {
 
         // 仅剩 Persistent 常驻浮层时，Esc 返回 None 实现透传，且两个常驻面板保持打开。
         assert_eq!(manager.handle_escape(&mut focus, &tree), None);
-        assert!(manager.hub().contains(INFO_PANEL));
-        assert!(manager.hub().contains(INSPECTOR_HUD));
+        assert!(manager.stack().contains(INFO_PANEL));
+        assert!(manager.stack().contains(INSPECTOR_HUD));
     }
 
     struct WarnCounter {
@@ -1360,7 +1317,7 @@ mod tests {
             manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus, &tree);
         assert_eq!(pruned, vec![POPOVER_KEY]);
         assert!(!manager.stack().contains(POPOVER_KEY));
-        assert!(!manager.hub().contains(POPOVER_KEY));
+        assert!(!manager.stack().contains(POPOVER_KEY));
         assert!(manager.is_dismissed(POPOVER_KEY));
 
         // 3. 第三帧：即使锚点短暂恢复，只要应用尚未停止声明，浮层不得静默复活。
@@ -1409,7 +1366,7 @@ mod tests {
         // 空栈或仅含常驻浮层时返回 false。
         assert_eq!(manager.top_escape_dismissible_layer(), None);
         assert!(!manager.has_escape_dismissible_above_focus(Some(BG_INPUT), |_, _| false));
-        manager.register_hub_overlay(HUD_KEY, OverlayLayerKind::Persistent);
+        manager.register_layer_overlay(HUD_KEY, OverlayLayerKind::Persistent);
         assert_eq!(manager.top_escape_dismissible_layer(), None);
         assert!(!manager.has_escape_dismissible_above_focus(None, |_, _| false));
 
@@ -1432,7 +1389,7 @@ mod tests {
         );
 
         // 模态之上再打开右键菜单：即使焦点在模态内部输入框，也不在顶层菜单子树内 -> 返回 true。
-        manager.register_hub_overlay(MENU_KEY, OverlayLayerKind::ContextMenu);
+        manager.register_layer_overlay(MENU_KEY, OverlayLayerKind::ContextMenu);
         assert_eq!(manager.top_escape_dismissible_layer(), Some(MENU_KEY));
         assert!(
             manager.has_escape_dismissible_above_focus(Some(MODAL_INPUT), |focused, top| focused
@@ -1567,90 +1524,126 @@ mod tests {
     }
 
     #[test]
-    fn stack_escape_fallback_unified_across_peek_kind_and_handle() {
-        const ANCHOR: u64 = 7000;
-        const POPOVER: u64 = 7001;
-        const HUB_PERSISTENT: u64 = 7002;
-        const STRONG_MODAL: u64 = 7003;
+    fn stacked_light_dismiss_matrix_toast_non_focus_stealing_and_modal_barrier_inert() {
+        const INPUT_KEY: u64 = 8001;
+        const POPOVER_KEY: u64 = 8002;
+        const SELECT_POPUP_KEY: u64 = 8003;
+        const ADDRESS_BAR_DD_KEY: u64 = 8004;
+        const SEARCH_BOX_DD_KEY: u64 = 8005;
+        const TOAST_KEY: u64 = 8006;
+        const MODAL_KEY: u64 = 8007;
+        const STRONG_MODAL_KEY: u64 = 8008;
+
+        let mut tree = FocusTree::new();
+        tree.push_node(FocusNode::new(FocusId::new(INPUT_KEY)));
+        let mut focus = FocusManager::new(FocusConfig::default());
+        let _ = focus.request_focus_in_tree(&tree, FocusId::new(INPUT_KEY), FocusCause::Keyboard);
+        assert_eq!(focus.focused(), Some(FocusId::new(INPUT_KEY)));
 
         let mut manager = OverlayManager::new();
-        let mut focus = FocusManager::new(FocusConfig::default());
-        let tree = FocusTree::new();
 
-        // 下层未注册 hub 的 Popover；上方叠放已注册为 Persistent 的同键条目，回退扫描必须跳过 hub 已有条目。
-        let _ = manager.stack.push(OverlayEntry::popover(
-            POPOVER,
-            ANCHOR,
-            Rect::new(10.0, 10.0, 160.0, 100.0),
-        ));
-        let _ = manager.stack.push(OverlayEntry::popover(
-            HUB_PERSISTENT,
-            ANCHOR,
-            Rect::new(30.0, 30.0, 160.0, 100.0),
-        ));
-        let _ = manager.register_hub_overlay(HUB_PERSISTENT, OverlayLayerKind::Persistent);
-
-        // 栈顶未注册 hub 的 StrongModal：三处入口均须吞没 Escape 且不穿透下层 Popover。
-        let mut strong_modal = OverlayEntry::modal(
-            STRONG_MODAL,
-            Rect::new(20.0, 20.0, 320.0, 200.0),
-            ScopeId::from_raw(STRONG_MODAL),
+        // 1. 非模态下登记三组旁路弹层 + Toast（GlobalNotice）。
+        manager.open(
+            OverlayEntry::popover(POPOVER_KEY, INPUT_KEY, Rect::new(10.0, 40.0, 200.0, 100.0)),
+            &mut focus,
         );
-        strong_modal.escape_policy = EscapePolicy::StrongModal;
-        let _ = manager.stack.push(strong_modal);
-
-        assert_eq!(
-            manager.peek_escape_outcome(OverlayEscapeFilter::TransientOnly),
-            OverlayEscapeResult::SwallowedByStrongModal(STRONG_MODAL)
+        manager.register_layer_overlay_with_escape(
+            SELECT_POPUP_KEY,
+            OverlayLayerKind::Popup,
+            i32::from(LayerTier::TRANSIENT_POPUP_BASE),
+            true,
         );
-        assert!(manager.is_escape_swallowed_by_strong_modal());
-        assert_eq!(manager.top_escape_dismissible_kind(), None);
-        assert_eq!(
-            manager.handle_escape_outcome_with_filter(
-                OverlayEscapeFilter::TransientOnly,
-                &mut focus,
-                &tree
-            ),
-            OverlayEscapeResult::SwallowedByStrongModal(STRONG_MODAL)
+        manager.register_layer_overlay_with_escape(
+            ADDRESS_BAR_DD_KEY,
+            OverlayLayerKind::Popup,
+            i32::from(LayerTier::TRANSIENT_POPUP_BASE),
+            true,
         );
-        assert!(manager.stack().contains(STRONG_MODAL));
-        assert!(manager.stack().contains(POPOVER));
+        manager.register_layer_overlay_with_escape(
+            SEARCH_BOX_DD_KEY,
+            OverlayLayerKind::Popup,
+            i32::from(LayerTier::TRANSIENT_POPUP_BASE),
+            true,
+        );
+        manager.open(
+            OverlayEntry::toast(TOAST_KEY, Rect::new(500.0, 20.0, 260.0, 64.0)),
+            &mut focus,
+        );
 
-        // 非 TransientOnly 过滤不走 stack 回退扫描，返回 PassThrough。
+        // Toast 不抢焦、不阻断输入、不参与阻塞态。
+        assert_eq!(focus.focused(), Some(FocusId::new(INPUT_KEY)));
+        assert!(manager.is_non_blocking_overlay(TOAST_KEY));
+        assert!(!manager.is_modal_active());
+
+        // 非模态 Escape 跳过 Toast，按 (priority, order) 逆序依次关闭三组旁路弹层与 Popover。
         assert_eq!(
-            manager.peek_escape_outcome(OverlayEscapeFilter::ModalOnly),
+            manager.handle_escape(&mut focus, &tree),
+            Some(SEARCH_BOX_DD_KEY)
+        );
+        assert_eq!(
+            manager.handle_escape(&mut focus, &tree),
+            Some(ADDRESS_BAR_DD_KEY)
+        );
+        assert_eq!(
+            manager.handle_escape(&mut focus, &tree),
+            Some(SELECT_POPUP_KEY)
+        );
+        assert_eq!(manager.handle_escape(&mut focus, &tree), Some(POPOVER_KEY));
+        assert!(manager.stack().contains(TOAST_KEY));
+        assert_eq!(
+            manager.handle_escape_outcome(&mut focus, &tree),
             OverlayEscapeResult::PassThrough
         );
-        assert_eq!(
-            manager.handle_escape_outcome_with_filter(
-                OverlayEscapeFilter::ModalOnly,
-                &mut focus,
-                &tree
-            ),
-            OverlayEscapeResult::PassThrough
-        );
 
-        // 移除 StrongModal 后，跳过 hub 已注册的 HUB_PERSISTENT，统一命中下层未注册 Popover。
-        assert!(manager.stack.close(STRONG_MODAL));
-        assert_eq!(
-            manager.peek_escape_outcome(OverlayEscapeFilter::TransientOnly),
-            OverlayEscapeResult::Dismissed(POPOVER)
-        );
-        assert_eq!(
-            manager.top_escape_dismissible_kind(),
-            Some((POPOVER, OverlayLayerKind::Popup))
-        );
-        assert_eq!(
-            manager.handle_escape_outcome_with_filter(
-                OverlayEscapeFilter::TransientOnly,
-                &mut focus,
-                &tree
+        // 2. ADR-0147 / ADR-0150：模态激活后，位于 ModalStack 之下的 GlobalNotice 自然受屏障阻断为 inert，
+        // 仅位于屏障之上的 TopMost 保持交互豁免。
+        const { assert!(LayerTier::GLOBAL_NOTICE_MAX < LayerTier::MODAL_STACK_BASE) };
+        let notice_z = unbound_abi::pack_layer_z(
+            LayerTier::GlobalNotice,
+            0,
+            unbound_abi::LocalSlot::NoticeHost,
+            0,
+        )
+        .expect("notice z");
+        let modal_z =
+            unbound_abi::pack_layer_z(LayerTier::ModalStack, 0, unbound_abi::LocalSlot::Scrim, 0)
+                .expect("modal z");
+        let topmost_z =
+            unbound_abi::pack_layer_z(LayerTier::TopMost, 0, unbound_abi::LocalSlot::Tooltip, 0)
+                .expect("topmost z");
+        assert!(unbound_widgets::layer_contract::is_node_inert_for_barrier(
+            notice_z,
+            Some(modal_z)
+        ));
+        assert!(!unbound_widgets::layer_contract::is_node_inert_for_barrier(
+            topmost_z,
+            Some(modal_z)
+        ));
+
+        // 3. 普通模态之上的强模态吞没 Escape，严禁向下穿透关闭普通模态。
+        manager.open(
+            OverlayEntry::modal(
+                MODAL_KEY,
+                Rect::new(100.0, 100.0, 320.0, 200.0),
+                ScopeId::from_raw(MODAL_KEY),
             ),
-            OverlayEscapeResult::Dismissed(POPOVER)
+            &mut focus,
         );
-        assert!(!manager.stack().contains(POPOVER));
-        assert!(manager.is_dismissed(POPOVER));
-        assert!(manager.stack().contains(HUB_PERSISTENT));
-        assert!(manager.hub().contains(HUB_PERSISTENT));
+        manager.open_declared_with_escape(
+            OverlayEntry::modal(
+                STRONG_MODAL_KEY,
+                Rect::new(140.0, 120.0, 240.0, 160.0),
+                ScopeId::from_raw(STRONG_MODAL_KEY),
+            ),
+            false,
+            &mut focus,
+        );
+        assert!(manager.is_modal_active());
+        assert_eq!(
+            manager.handle_escape_outcome(&mut focus, &tree),
+            OverlayEscapeResult::SwallowedByStrongModal(STRONG_MODAL_KEY)
+        );
+        assert!(manager.stack().contains(MODAL_KEY));
+        assert!(manager.stack().contains(STRONG_MODAL_KEY));
     }
 }

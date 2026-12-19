@@ -1031,7 +1031,7 @@ impl<A: Application> AppRuntime<A> {
         }
         for stale_key in self.registered_address_bar_overlays.drain() {
             if !self.frame_address_bar_overlays.contains(&stale_key) {
-                self.overlays.unregister_hub_overlay(stale_key);
+                self.overlays.unregister_layer_overlay(stale_key);
             }
         }
         core::mem::swap(

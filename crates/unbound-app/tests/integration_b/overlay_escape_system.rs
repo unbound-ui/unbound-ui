@@ -609,7 +609,7 @@ fn nested_modal_popover_context_menu_dismiss_in_strict_lifo_order() {
     );
     // 注册一个常驻浮层，验证不会干扰临时浮层的 LIFO 退栈且自身不被误关。
     rt.overlays_mut()
-        .register_hub_overlay(PERSISTENT_HUD_KEY, OverlayLayerKind::Persistent);
+        .register_layer_overlay(PERSISTENT_HUD_KEY, OverlayLayerKind::Persistent);
     let _ = rt.frame(0.0);
     assert!(rt.overlays().stack().contains(MODAL_SCRIM_KEY));
 
@@ -653,7 +653,7 @@ fn nested_modal_popover_context_menu_dismiss_in_strict_lifo_order() {
     let _ = rt.frame(0.080);
     assert!(consumed);
     assert!(!rt.app().modal_open);
-    assert!(rt.overlays().hub().contains(PERSISTENT_HUD_KEY));
+    assert!(rt.overlays().stack().contains(PERSISTENT_HUD_KEY));
     assert_eq!(
         rt.app().dismissed,
         vec![MENU_KEY, POPOVER_KEY, MODAL_SCRIM_KEY]
@@ -663,7 +663,7 @@ fn nested_modal_popover_context_menu_dismiss_in_strict_lifo_order() {
     // 第 4 次 Esc：所有临时浮层均已关闭，按键正常到达 app.reduce。
     let _ = rt.key(AppKey::Escape, true, Modifiers::default());
     assert_eq!(rt.app().escape_keys_seen, 1);
-    assert!(rt.overlays().hub().contains(PERSISTENT_HUD_KEY));
+    assert!(rt.overlays().stack().contains(PERSISTENT_HUD_KEY));
 }
 
 #[test]
@@ -748,7 +748,7 @@ fn address_bar_dropdown_and_breadcrumb_dropdown_dismiss_via_overlay_manager_on_e
     // 1. 路径历史下拉应自动登记进 OverlayManager，按 Esc 派发 OverlayDismissed 且不穿透 Key(Escape)。
     let dropdown_key = address_bar_dropdown_overlay_key(BAR_KEY);
     assert!(
-        rt.overlays().hub().contains(dropdown_key),
+        rt.overlays().stack().contains(dropdown_key),
         "AddressBar dropdown must be registered in OverlayManager"
     );
     let (_, consumed) =
@@ -756,7 +756,7 @@ fn address_bar_dropdown_and_breadcrumb_dropdown_dismiss_via_overlay_manager_on_e
     let _ = rt.frame(0.016);
     assert!(consumed);
     assert!(!rt.app().bar_state.dropdown_open);
-    assert!(!rt.overlays().hub().contains(dropdown_key));
+    assert!(!rt.overlays().stack().contains(dropdown_key));
     assert_eq!(rt.app().dismissed, vec![dropdown_key]);
     assert_eq!(rt.app().escape_keys_seen, 0);
 
@@ -767,7 +767,7 @@ fn address_bar_dropdown_and_breadcrumb_dropdown_dismiss_via_overlay_manager_on_e
     let _ = rt.frame(0.032);
     let breadcrumb_key = address_bar_breadcrumb_dropdown_overlay_key(BAR_KEY);
     assert!(
-        rt.overlays().hub().contains(breadcrumb_key),
+        rt.overlays().stack().contains(breadcrumb_key),
         "AddressBar breadcrumb dropdown must be registered in OverlayManager"
     );
     let (_, consumed) =
@@ -775,7 +775,7 @@ fn address_bar_dropdown_and_breadcrumb_dropdown_dismiss_via_overlay_manager_on_e
     let _ = rt.frame(0.048);
     assert!(consumed);
     assert_eq!(rt.app().bar_state.breadcrumb_dropdown_anchor, None);
-    assert!(!rt.overlays().hub().contains(breadcrumb_key));
+    assert!(!rt.overlays().stack().contains(breadcrumb_key));
     assert_eq!(rt.app().dismissed, vec![dropdown_key, breadcrumb_key]);
     assert_eq!(rt.app().escape_keys_seen, 0);
 }
@@ -916,7 +916,7 @@ fn address_bar_breadcrumb_dropdown_host_filtering_empty_state_and_shortcut_popov
     let bdd_key = address_bar_breadcrumb_dropdown_overlay_key(BAR_KEY);
     let popover_key = input_dropdown_shortcut_popover_key(bdd_key);
     assert!(
-        rt.overlays().hub().contains(popover_key),
+        rt.overlays().stack().contains(popover_key),
         "hovering breadcrumb footer keyboard icon must register secondary shortcut popover"
     );
 
@@ -925,11 +925,11 @@ fn address_bar_breadcrumb_dropdown_host_filtering_empty_state_and_shortcut_popov
     let _ = rt.frame(0.048);
     assert!(consumed);
     assert!(
-        !rt.overlays().hub().contains(popover_key),
+        !rt.overlays().stack().contains(popover_key),
         "Escape must dismiss secondary shortcut popover first"
     );
     assert!(
-        rt.overlays().hub().contains(bdd_key),
+        rt.overlays().stack().contains(bdd_key),
         "breadcrumb dropdown must stay open after dismissing shortcut popover"
     );
 

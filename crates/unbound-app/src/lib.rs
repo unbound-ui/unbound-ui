@@ -12953,7 +12953,7 @@ impl<'a> ViewBuilder<'a> {
         } else {
             unbound_widgets::overlay::OverlayLayerKind::Persistent
         };
-        let _ = self.overlays.register_hub_overlay_with_escape(
+        let _ = self.overlays.register_layer_overlay_with_escape(
             effective_key,
             layer_kind,
             0,
@@ -18621,7 +18621,7 @@ impl<'a> ViewBuilder<'a> {
             });
             self.z_base = prev_z_base;
             self.key_scope = old_scope;
-            let _ = self.overlays.register_hub_overlay_with_escape(
+            let _ = self.overlays.register_layer_overlay_with_escape(
                 popup_key,
                 unbound_widgets::overlay::OverlayLayerKind::Popup,
                 popup_z,
@@ -26362,7 +26362,7 @@ impl<A: Application> AppRuntime<A> {
                     st.close();
                     let popup_key = select_popup_key(popup.select_key);
                     self.dismissed_select_popups.insert(popup_key);
-                    self.overlays.unregister_hub_overlay(popup_key);
+                    self.overlays.unregister_layer_overlay(popup_key);
                     closed_select_keys.push(popup.select_key);
                 }
                 drop(store);
@@ -26451,7 +26451,7 @@ impl<A: Application> AppRuntime<A> {
                 bar.shortcut_popover.close();
                 self.address_bar_hover_popovers.remove(&bar.bar_key);
                 for overlay_key in address_bar_own_overlay_keys(bar.bar_key) {
-                    self.overlays.unregister_hub_overlay(overlay_key);
+                    self.overlays.unregister_layer_overlay(overlay_key);
                     self.registered_address_bar_overlays.remove(&overlay_key);
                 }
                 dismissed_nodes.push(bar.bar_key);
@@ -26492,6 +26492,11 @@ impl<A: Application> AppRuntime<A> {
                     return true;
                 }
                 self.search_box_hover_popovers.remove(&sb.box_key);
+                self.overlays
+                    .unregister_layer_overlay(unbound_widgets::input_dropdown_shortcut_popover_key(
+                        sb.box_key,
+                    ));
+                self.overlays.unregister_layer_overlay(sb.box_key);
                 dismissed_nodes.push(sb.box_key);
                 if let Some(focused) = self.focus.focused().map(FocusId::raw) {
                     let focus_owner = self.hit_owners.get(&focused).copied().unwrap_or(focused);
@@ -28965,7 +28970,7 @@ impl<A: Application> AppRuntime<A> {
                 if !now_open {
                     let popup_key = select_popup_key(owner_key);
                     self.dismissed_select_popups.insert(popup_key);
-                    self.overlays.unregister_hub_overlay(popup_key);
+                    self.overlays.unregister_layer_overlay(popup_key);
                     self.active_select_popups
                         .retain(|p| p.select_key != owner_key);
                     self.sync_overlay_context();
@@ -29188,7 +29193,7 @@ impl<A: Application> AppRuntime<A> {
             if !expand {
                 let popup_key = select_popup_key(owner_key);
                 self.dismissed_select_popups.insert(popup_key);
-                self.overlays.unregister_hub_overlay(popup_key);
+                self.overlays.unregister_layer_overlay(popup_key);
                 self.active_select_popups
                     .retain(|p| p.select_key != owner_key);
                 self.sync_overlay_context();
@@ -30348,7 +30353,7 @@ impl<A: Application> AppRuntime<A> {
                     .iter()
                     .any(|popup| select_popup_key(popup.select_key) == prev_key);
                 if !still_open {
-                    self.overlays.unregister_hub_overlay(prev_key);
+                    self.overlays.unregister_layer_overlay(prev_key);
                 }
             }
             self.ctx.active_title_bar_height = self.active_title_bar_height();
@@ -30365,7 +30370,7 @@ impl<A: Application> AppRuntime<A> {
                     .active()
                     .is_some_and(|active| active.key == prev_key);
                 if !still_active {
-                    self.overlays.unregister_hub_overlay(prev_key);
+                    self.overlays.unregister_layer_overlay(prev_key);
                 }
             }
             self.finalize_declared_overlays(
@@ -38295,7 +38300,7 @@ impl<A: Application> AppRuntime<A> {
             self.sync_form_binding(select_key);
             let popup_key = select_popup_key(select_key);
             self.dismissed_select_popups.insert(popup_key);
-            self.overlays.unregister_hub_overlay(popup_key);
+            self.overlays.unregister_layer_overlay(popup_key);
             self.active_select_popups
                 .retain(|p| p.select_key != select_key);
             let select_fid = FocusId::new(select_key);
@@ -39208,7 +39213,7 @@ impl<A: Application> AppRuntime<A> {
                         drop(store);
                         let popup_key = select_popup_key(popup.select_key);
                         self.dismissed_select_popups.insert(popup_key);
-                        self.overlays.unregister_hub_overlay(popup_key);
+                        self.overlays.unregister_layer_overlay(popup_key);
                         self.sync_overlay_context();
                         widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                         widget_consumed = true;

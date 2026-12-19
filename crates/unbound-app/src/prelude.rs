@@ -285,7 +285,7 @@ pub use unbound_widgets::marquee::{
     rects_strictly_intersect,
 };
 pub use unbound_widgets::overlay::{
-    OverlayEntry, OverlayEscapeFilter, OverlayGroupId, OverlayHub, OverlayHubEntry, OverlayKind,
+    OverlayEntry, OverlayEscapeFilter, OverlayEscapeOutcome, OverlayGroupId, OverlayKind,
     OverlayLayerKind, OverlayStack,
 };
 pub use unbound_widgets::{
