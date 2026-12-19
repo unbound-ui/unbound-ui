@@ -220,7 +220,8 @@ mod tests {
         assert_eq!(req.radius, 36.0);
         assert_eq!(req.corner_radii, [12.0, 12.0, 12.0, 12.0]);
         assert_eq!(req.split_z, 1100);
-        assert!(req.luminosity_opacity >= 0.7 && req.luminosity_opacity <= 0.85);
+        // 对齐 #2320 (OPT-4) 暗色瞬态亚克力 luminosity_opacity = 0.58。
+        assert!((req.luminosity_opacity - 0.58).abs() < 1e-6);
         assert!(req.noise_opacity > 0.0);
     }
 
