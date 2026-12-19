@@ -3021,12 +3021,16 @@ impl UiWidget for AlertDesc {
                     }
                 }
             }
-            let full_text = desc.copy_text();
-            let content_r = desc.content_rect();
-            let lines = dual_line_notice_lines(&desc.title, &desc.message, rect, content_r);
-            crate::selectable_text::reduce_notice_selection(
-                state, &full_text, &lines, content_r, event,
-            )
+            if desc.copyable {
+                let full_text = desc.copy_text();
+                let content_r = desc.content_rect();
+                let lines = dual_line_notice_lines(&desc.title, &desc.message, rect, content_r);
+                crate::selectable_text::reduce_notice_selection(
+                    state, &full_text, &lines, content_r, event,
+                )
+            } else {
+                false
+            }
         };
         WidgetReduceOutcome::from_consumed(consumed)
     }
@@ -3085,26 +3089,31 @@ impl UiWidget for AlertDesc {
                 close_hit.z = u32::from(desc.z + 2);
                 out.sub_hits.push(close_hit);
             }
-            out.hit = Some(
-                unbound_input::HitRegion::new(
-                    node,
-                    crate::switch::CONTROL_LAYER,
-                    u32::from(desc.z),
-                    content_r,
-                )
-                .with_cursor(unbound_input::CursorKind::Text),
+            if desc.copyable {
+                out.hit = Some(
+                    unbound_input::HitRegion::new(
+                        node,
+                        crate::switch::CONTROL_LAYER,
+                        u32::from(desc.z),
+                        content_r,
+                    )
+                    .with_cursor(unbound_input::CursorKind::Text),
+                );
+            }
+        }
+        out.focusable =
+            (desc.copyable || desc.dismissible || !desc.actions.is_empty()) && !control.disabled;
+        if desc.copyable {
+            attach_notice_selection_highlights(
+                node,
+                &mut out,
+                &full_text,
+                &lines,
+                state.selection(),
+                1.0,
+                text_ctx,
             );
         }
-        out.focusable = !control.disabled;
-        attach_notice_selection_highlights(
-            node,
-            &mut out,
-            &full_text,
-            &lines,
-            state.selection(),
-            1.0,
-            text_ctx,
-        );
         out
     }
 }
