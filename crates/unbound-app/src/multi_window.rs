@@ -5875,10 +5875,33 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 instance_extensions,
                 self.pipeline_cache_path.clone(),
             );
-            let (gpu, _attempts) = recover_with(conservative_recovery_policy(), || {
-                Gpu::new(gpu_config.clone())
-            })
-            .map_err(|err| format!("shared GPU creation failed: {err:?}"))?;
+            log::warn!(
+                "[unbound-app] Shared GPU recovery: old device released; creating conservative recovery GPU (timeout={}ms).",
+                GPU_DEVICE_LOST_REBUILD_TIMEOUT.as_millis()
+            );
+            let gpu =
+                match create_recovery_gpu_with_timeout(GPU_DEVICE_LOST_REBUILD_TIMEOUT, move || {
+                    recover_with(conservative_recovery_policy(), || {
+                        Gpu::new(gpu_config.clone())
+                    })
+                    .map(|(gpu, _attempts)| gpu)
+                }) {
+                    Ok(gpu) => gpu,
+                    Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker {
+                        summary,
+                        detail,
+                    }) => {
+                        self.gpu_recovery_aborted = true;
+                        return Err(format!("{summary} ({detail})"));
+                    }
+                    Err(SharedGpuRecoveryError::RecoverableFailed(err)) => {
+                        return Err(err);
+                    }
+                };
+            log::warn!(
+                "[unbound-app] Shared GPU recovery: conservative recovery GPU created ({}); recreating surface and swapchain.",
+                gpu.device_name()
+            );
             record_gpu_runtime_metadata(gpu.device_name(), detect_rtss_vulkan_layer_loaded());
             let shared = Arc::new(gpu);
             self.shared_gpu = Some(Arc::clone(&shared));
@@ -6230,9 +6253,23 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     detail: origin.fault_detail(&detail),
                 })
             }
-            Err(SharedGpuRecoveryError::RecoverableFailed(err)) => Err(
-                SharedGpuRecoveryError::RecoverableFailed(origin.fault_detail(&err)),
-            ),
+            Err(SharedGpuRecoveryError::RecoverableFailed(err)) => {
+                if self.gpu_recovery_aborted {
+                    crate::crash::record_breadcrumb(
+                        origin.frame,
+                        "gpu_recovery",
+                        origin.breadcrumb_detail("circuit_breaker_aborted"),
+                    );
+                    Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker {
+                        summary: err.clone(),
+                        detail: origin.fault_detail(&err),
+                    })
+                } else {
+                    Err(SharedGpuRecoveryError::RecoverableFailed(
+                        origin.fault_detail(&err),
+                    ))
+                }
+            }
         }
     }
 
@@ -7681,11 +7718,13 @@ pub(crate) const fn conservative_recovery_policy() -> RecoveryPolicy {
     }
 }
 
-/// 构造设备丢失保守恢复用的 [`GpuConfig`]，显式剥离全部 4 项非必需呈现扩展。
+/// 构造设备丢失保守恢复用的 [`GpuConfig`]，显式剥离全部 4 项非必需呈现扩展并跳过磁盘管线缓存。
+///
+/// TDR 后的保守重建阶段不再读取磁盘管线缓存，避免陈旧或损坏缓存拖慢甚至卡死驱动重建流程。
 #[must_use]
 pub(crate) fn conservative_recovery_gpu_config(
     instance_extensions: Vec<String>,
-    pipeline_cache_path: Option<std::path::PathBuf>,
+    _pipeline_cache_path: Option<std::path::PathBuf>,
 ) -> GpuConfig {
     GpuConfig {
         app_name: "Unbound App (Recovered)".to_string(),
@@ -7699,7 +7738,7 @@ pub(crate) fn conservative_recovery_gpu_config(
             "VK_KHR_dynamic_rendering".to_string(),
             "VK_KHR_synchronization2".to_string(),
         ],
-        pipeline_cache_path,
+        pipeline_cache_path: None,
         ..Default::default()
     }
     .without_optional_present_extensions()
@@ -7708,6 +7747,75 @@ pub(crate) fn conservative_recovery_gpu_config(
 /// 非 RTSS `DeviceLost` 路径下后台销毁旧 `VkDevice` 的超时门控上限。
 pub(crate) const GPU_DEVICE_LOST_DESTROY_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(2);
+
+/// 非 RTSS `DeviceLost` 路径下后台重建新 `VkDevice` 的超时门控上限。
+///
+/// 防止 TDR 后驱动（如 NVIDIA `nvoglv64.dll`）在 `vkCreateDevice` 内部永久阻塞主线程并触发看门狗强杀。
+pub(crate) const GPU_DEVICE_LOST_REBUILD_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(5);
+
+/// 在独立后台线程内以有界超时执行保守 GPU 重建；超时或线程异常退出时立即返回不可恢复熔断错误。
+pub(crate) fn create_recovery_gpu_with_timeout<T, E, F>(
+    timeout: std::time::Duration,
+    create_gpu: F,
+) -> Result<T, SharedGpuRecoveryError>
+where
+    T: Send + 'static,
+    E: core::fmt::Debug + Send + 'static,
+    F: FnOnce() -> Result<T, E> + Send + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<T, E>>(1);
+    let spawn_result = std::thread::Builder::new()
+        .name("unbound-gpu-rebuild".to_string())
+        .spawn(move || {
+            let result = create_gpu();
+            let _ = tx.send(result);
+        });
+    match spawn_result {
+        Ok(_detached_handle) => match rx.recv_timeout(timeout) {
+            Ok(Ok(gpu)) => Ok(gpu),
+            Ok(Err(err)) => Err(SharedGpuRecoveryError::RecoverableFailed(format!(
+                "shared GPU creation failed: {err:?}"
+            ))),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let timeout_ms = timeout.as_millis();
+                log::error!(
+                    "[unbound-app] Background recovery GPU creation timed out after {timeout_ms}ms; detaching hung thread and tripping circuit breaker."
+                );
+                Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker {
+                    summary: format!(
+                        "Unrecoverable GPU device lost: creating recovery GPU device timed out after {timeout_ms}ms."
+                    ),
+                    detail: format!(
+                        "Background GPU rebuild thread did not finish within {timeout_ms}ms after DeviceLost; detached hung thread and tripped circuit breaker."
+                    ),
+                })
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                log::error!(
+                    "[unbound-app] Background recovery GPU creation thread terminated unexpectedly; tripping circuit breaker."
+                );
+                Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker {
+                    summary: "Unrecoverable GPU device lost: background GPU rebuild thread terminated unexpectedly.".to_string(),
+                    detail: "Background GPU rebuild channel disconnected before completion; tripped circuit breaker.".to_string(),
+                })
+            }
+        },
+        Err(err) => {
+            log::error!(
+                "[unbound-app] Failed to spawn background recovery GPU creation thread: {err}; tripping circuit breaker."
+            );
+            Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker {
+                summary:
+                    "Unrecoverable GPU device lost: failed to spawn background GPU rebuild thread."
+                        .to_string(),
+                detail: format!(
+                    "Failed to spawn background GPU rebuild thread ({err}); tripped circuit breaker."
+                ),
+            })
+        }
+    }
+}
 
 /// 执行共享 GPU 恢复准入与旧设备唯一释放门控（默认 `2.0s` 后台销毁超时）。
 ///
@@ -15231,9 +15339,9 @@ mod tests {
             vec!["VK_KHR_surface".to_string()],
             Some(std::path::PathBuf::from("cache.bin")),
         );
-        assert_eq!(
-            cfg.pipeline_cache_path,
-            Some(std::path::PathBuf::from("cache.bin"))
+        assert!(
+            cfg.pipeline_cache_path.is_none(),
+            "conservative recovery config must skip disk pipeline cache after DeviceLost"
         );
         for stripped in unbound_gpu::device::CONSERVATIVE_RECOVERY_STRIPPED_PRESENT_EXTENSIONS {
             assert!(
@@ -15246,6 +15354,59 @@ mod tests {
                 .iter()
                 .any(|e| e == "VK_KHR_swapchain")
         );
+    }
+    #[test]
+    fn recovery_gpu_rebuild_returns_ok_within_timeout() {
+        use std::time::Duration;
+
+        let res = create_recovery_gpu_with_timeout::<u32, &'static str, _>(
+            Duration::from_millis(500),
+            || Ok(42),
+        );
+        assert_eq!(res, Ok(42));
+    }
+
+    #[test]
+    fn recovery_gpu_rebuild_trips_circuit_breaker_on_timeout() {
+        use std::sync::{Arc, Barrier};
+        use std::time::Duration;
+
+        let started = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let started_bg = Arc::clone(&started);
+        let release_bg = Arc::clone(&release);
+
+        let res = create_recovery_gpu_with_timeout::<u32, &'static str, _>(
+            Duration::from_millis(30),
+            move || {
+                started_bg.wait();
+                release_bg.wait();
+                Ok(7)
+            },
+        );
+        started.wait();
+        release.wait();
+
+        assert!(matches!(
+            res,
+            Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { .. })
+        ));
+    }
+
+    #[test]
+    fn recovery_gpu_rebuild_trips_circuit_breaker_on_panic() {
+        use std::time::Duration;
+
+        let res = create_recovery_gpu_with_timeout::<u32, &'static str, _>(
+            Duration::from_millis(500),
+            || -> Result<u32, &'static str> {
+                panic!("simulated vkCreateDevice panic");
+            },
+        );
+        assert!(matches!(
+            res,
+            Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { .. })
+        ));
     }
 
     #[test]

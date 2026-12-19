@@ -564,8 +564,6 @@ struct BlurTargets {
     deferred_destroys: DeferredDestroyQueue<BlurTexture>,
     /// 本帧内已获取但暂缓归还的模糊池槽位，防止同帧后续模糊 Pass 复用并覆盖仍在录制中的图像。
     pending_releases: Vec<unbound_graph::PooledTexture>,
-    /// 按在飞帧槽位隔离的模糊描述符集缓存记录。
-    bindings: Vec<Vec<Option<(vk::ImageView, vk::ImageLayout, vk::ImageView)>>>,
     /// 当前帧录制期间单调递增的模糊描述符集游标。
     set_cursor: usize,
     /// 描述 拷贝 → 模糊 → 合成 流程的已编译渲染图。
@@ -580,7 +578,6 @@ impl BlurTargets {
             textures: Vec::new(),
             deferred_destroys: DeferredDestroyQueue::new(),
             pending_releases: Vec::new(),
-            bindings: Vec::new(),
             set_cursor: 0,
             graph: Self::compile_graph(),
         }
@@ -612,7 +609,6 @@ impl BlurTargets {
             .prior_pool_creations
             .saturating_add(self.pool.creation_count());
         self.pool = unbound_graph::OffscreenPool::new();
-        self.bindings.clear();
         deferred
     }
 
@@ -1424,6 +1420,30 @@ impl BackdropBlurPipeline {
             if quarter_new {
                 Self::transition_blur_image(gpu, cmd, quarter_image);
             }
+            if !half_new || (quarter_handle.is_some() && !quarter_new) {
+                // 复用模糊池图像前确保上一帧片元采样或计算读写已对本次计算写入完全可见，防止跨帧 WAR/WAW 竞争。
+                let pool_reuse = [vk::MemoryBarrier2::default()
+                    .src_stage_mask(
+                        vk::PipelineStageFlags2::FRAGMENT_SHADER
+                            | vk::PipelineStageFlags2::COMPUTE_SHADER,
+                    )
+                    .src_access_mask(
+                        vk::AccessFlags2::SHADER_SAMPLED_READ
+                            | vk::AccessFlags2::SHADER_READ
+                            | vk::AccessFlags2::SHADER_WRITE,
+                    )
+                    .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                    .dst_access_mask(
+                        vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE,
+                    )];
+                // SAFETY: 向当前帧命令缓冲区录制池化模糊目标的跨帧同步屏障。
+                unsafe {
+                    gpu.device.cmd_pipeline_barrier2(
+                        cmd,
+                        &vk::DependencyInfo::default().memory_barriers(&pool_reuse),
+                    );
+                }
+            }
             let (dst_old_layout, src_stage, src_access) = if item.dst_newly_created {
                 (
                     vk::ImageLayout::UNDEFINED,
@@ -1433,7 +1453,8 @@ impl BackdropBlurPipeline {
             } else {
                 (
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                    vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                    vk::PipelineStageFlags2::FRAGMENT_SHADER
+                        | vk::PipelineStageFlags2::COMPUTE_SHADER,
                     vk::AccessFlags2::SHADER_SAMPLED_READ,
                 )
             };
@@ -1682,7 +1703,6 @@ impl BackdropBlurPipeline {
     pub(crate) unsafe fn destroy_blur_targets(&mut self, gpu: &Gpu) {
         // SAFETY: 调用方保证设备已空闲。
         unsafe { self.blur.destroy(gpu) };
-        self.blur.bindings.clear();
         self.blur_idle_frames = 0;
     }
 
@@ -2009,7 +2029,11 @@ impl BackdropBlurPipeline {
         }
     }
 
-    /// 将预分配描述符集指向源/目标图像对，仅当绑定发生变化时才写入描述符。
+    /// 将预分配描述符集指向源/目标图像对并无条件写入描述符。
+    ///
+    /// 严禁按原始 `vk::ImageView` 句柄值缓存跳过更新：外部纹理、视频表面或模糊池图像销毁后，
+    /// 驱动（如 NVIDIA）会立即复用已释放的 `VkImageView` 句柄值；同时 sRGB 预乘 Resolve 亦会
+    /// 覆写同槽位描述符集。若按原始句柄命中旧缓存，计算着色器将采样/写入已释放显存并诱发闪黑与 `DeviceLost`。
     #[allow(clippy::too_many_arguments)]
     fn bind_blur_binding(
         &mut self,
@@ -2024,21 +2048,10 @@ impl BackdropBlurPipeline {
     ) -> Result<vk::DescriptorSet, GpuError> {
         let slot = frame_slot % frame_count.max(1);
         let ds = pipelines.ensure_blur_set(gpu, slot, set_index)?;
-        if self.blur.bindings.len() <= slot {
-            self.blur.bindings.resize_with(slot + 1, Vec::new);
-        }
-        if self.blur.bindings[slot].len() <= set_index {
-            self.blur.bindings[slot].resize(set_index + 1, None);
-        }
-        let binding = (source_view, source_layout, dest_view);
-        if self.blur.bindings[slot][set_index] == Some(binding) {
-            return Ok(ds);
-        }
         // SAFETY: 录制前渲染器已等待该帧槽位退役，且同帧内按单调游标独占 `set_index`。
         unsafe {
             pipelines.update_blur_set(gpu, slot, set_index, source_view, source_layout, dest_view);
         }
-        self.blur.bindings[slot][set_index] = Some(binding);
         Ok(ds)
     }
 
