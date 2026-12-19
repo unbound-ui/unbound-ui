@@ -889,6 +889,8 @@ pub const COMPARE_FLAG_VERTICAL_WIPE: u32 = 1 << 4;
 pub const COMPARE_FLAG_SECOND_LINEAR_SOURCE: u32 = 1 << 5;
 /// [`GpuCompareDiffParams::flags`] 第 6 位：主纹理采样源为线性浮点空间。
 pub const COMPARE_FLAG_PRIMARY_LINEAR_SOURCE: u32 = 1 << 6;
+/// [`GpuCompareDiffParams::flags`] 第 7 位：卷帘模式在屏幕/视口空间裁切（默认 0 为图元局部 UV 空间）。
+pub const COMPARE_FLAG_SCREEN_SPACE_WIPE: u32 = 1 << 7;
 
 /// 64 字节 GPU 双纹理视觉对比差值参数块（经 `PushConstants::scratch_bda4` 物理设备地址按索引读取）。
 ///
