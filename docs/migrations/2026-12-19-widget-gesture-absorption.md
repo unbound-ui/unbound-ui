@@ -5,7 +5,7 @@ crates:
   - unbound-widgets
   - unbound-app
 adrs:
-  - ADR-0149
+  - ADR-0150
 summary: 为 WidgetReduceOutcome 新增公开字段 absorb_gesture: bool 与构造器 WidgetReduceOutcome::absorbed()，建立观测态消费（consumed）与自闭环手势强吸收（absorbed）双语义分层；升级 NoticeEntry 为非退场态整卡指针屏障并将 ReadOnlyInputDesc / AlertDesc / BannerDesc / ToastEntry 等自闭环复制控件切至 absorbed()。
 verification:
   - python3 scripts/check_migration_snippets.py

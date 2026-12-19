@@ -25692,7 +25692,7 @@ impl<A: Application> AppRuntime<A> {
         }
         // 前置轻退 Z 序感知：先解析顶层命中节点所属浮层类型与有效 Z 序。
         // 命中 `OverlayKind::Toast` 时跳过底层外部几何轻退；命中更高 Z 档非 Toast 浮层时
-        // 禁止将几何投影误判为命中底层控件（ADR-0149）。
+        // 禁止将几何投影误判为命中底层控件（ADR-0150）。
         let top_hit_node = if exploded_resolved {
             self.router
                 .pick_resolved(exploded_host_pos)
@@ -37898,7 +37898,7 @@ impl<A: Application> AppRuntime<A> {
                 let tree = self.collector.focus_tree();
                 let blocked_by_modal_trap = self.focus.active_modal_scope().is_some()
                     && !self.focus.is_allowed_by_trap(tree, focus_fid);
-                // 遵循 ADR-0131 / ADR-0149：`OverlayKind::Toast` 非阻断通道禁止抢焦，
+                // 遵循 ADR-0131 / ADR-0150：`OverlayKind::Toast` 非阻断通道禁止抢焦，
                 // 且点击 Toast 内不可聚焦区域时禁止触发 `focus.blur()`。
                 if !in_toast_overlay {
                     if tree.is_focusable(focus_fid) {

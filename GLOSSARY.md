@@ -2198,10 +2198,10 @@ Fluent 2 风格的垂直可折叠、可拖拽排序面板栈布局组件（`Widg
 
 ## Gesture Absorption（手势强吸收）
 
-自闭环 UI 控件通过 `WidgetReduceOutcome::absorbed()`（`consumed: true, absorb_gesture: true`）向运行时声明的指针手势独占语义（见 `ADR-0149`）。手势强吸收一旦在 `PointerDown` 建立，整个指针手势周期（`PointerDown` → `DragStart` / `Drag` → `PointerUp`）仅路由回原托管控件完成内部状态与剪贴板闭环，跳过宿主 `Application::reduce`，并由运行时直接吸收紧随其后合成的 `DragEnd` / `Click` / `DoubleClick`；在 `PointerCancel`、`CaptureLost`、窗口失焦、新 `PointerDown` 起点或手势收尾时彻底清零。适用于通知卡片、溢出条与自闭环复制按钮等不应穿透至底层宿主的交互控件。
+自闭环 UI 控件通过 `WidgetReduceOutcome::absorbed()`（`consumed: true, absorb_gesture: true`）向运行时声明的指针手势独占语义（见 `ADR-0150`）。手势强吸收一旦在 `PointerDown` 建立，整个指针手势周期（`PointerDown` → `DragStart` / `Drag` → `PointerUp`）仅路由回原托管控件完成内部状态与剪贴板闭环，跳过宿主 `Application::reduce`，并由运行时直接吸收紧随其后合成的 `DragEnd` / `Click` / `DoubleClick`；在 `PointerCancel`、`CaptureLost`、窗口失焦、新 `PointerDown` 起点或手势收尾时彻底清零。适用于通知卡片、溢出条与自闭环复制按钮等不应穿透至底层宿主的交互控件。
 *避免使用*：硬编码控件点击拦截、全量吞噬 `consumed()`
 
 ## Observed Consumption（观测态消费）
 
-声明式 UI 控件通过 `WidgetReduceOutcome::consumed()` / `with_intent()`（`consumed: true, absorb_gesture: false`）向运行时声明的常规交互消费语义（见 `ADR-0149`）。控件在内部完成自身状态更新的同时，仍允许 `AppEvent::PointerDown` / `PointerUp`（携 `ctx.is_widget_consumed() == true`）及后续 `AppEvent::Click` 投递至宿主 `Application::reduce`，供宿主同步业务状态或响应点击动作。适用于 `Slider`、`Select`、`Button`、`Tabs`、`TextInput` 与 `Settings` 等需要宿主观测交互的控件。
+声明式 UI 控件通过 `WidgetReduceOutcome::consumed()` / `with_intent()`（`consumed: true, absorb_gesture: false`）向运行时声明的常规交互消费语义（见 `ADR-0150`）。控件在内部完成自身状态更新的同时，仍允许 `AppEvent::PointerDown` / `PointerUp`（携 `ctx.is_widget_consumed() == true`）及后续 `AppEvent::Click` 投递至宿主 `Application::reduce`，供宿主同步业务状态或响应点击动作。适用于 `Slider`、`Select`、`Button`、`Tabs`、`TextInput` 与 `Settings` 等需要宿主观测交互的控件。
 *避免使用*：普通消费态、静默透传
