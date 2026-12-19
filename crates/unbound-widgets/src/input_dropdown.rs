@@ -261,7 +261,7 @@ impl InputDropdownItem {
     }
 }
 
-/// `InputDropdown` 预设视觉密度档位（见 ADR-0147）。
+/// `InputDropdown` 预设视觉密度档位（见 ADR-0149）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum InputDropdownDensity {
     /// 紧凑窄版：面向地址栏路径联想、面包屑下拉与内联过滤（行高 `32px`）。
@@ -528,7 +528,7 @@ impl InputDropdownDesc {
         self
     }
 
-    /// 按 [`InputDropdownDensity`] 同步应用行高与视觉间距预设（ADR-0147）。
+    /// 按 [`InputDropdownDensity`] 同步应用行高与视觉间距预设（ADR-0149）。
     #[must_use]
     pub const fn with_density(mut self, density: InputDropdownDensity) -> Self {
         self.row_height = density.default_row_height();
@@ -1051,7 +1051,7 @@ pub fn emit_input_dropdown_row_highlight_with_indicator(
     );
 }
 
-/// 使用指定 [`InputDropdownStyle`] 发射行高亮胶囊底板与恒定单槽位左侧强调竖条（ADR-0147）。
+/// 使用指定 [`InputDropdownStyle`] 发射行高亮胶囊底板与恒定单槽位左侧强调竖条（ADR-0149）。
 #[expect(
     clippy::too_many_arguments,
     reason = "shared styled row highlight emitter preserving constant indicator slot"
