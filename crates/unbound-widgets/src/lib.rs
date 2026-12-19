@@ -2411,6 +2411,8 @@ pub struct OverlaySurface {
     pub placement: Option<crate::overlay::Placement>,
     /// 由应用运行时注入的当帧滑出入场采样（默认 `None`，表示无活跃滑出过渡）。
     pub slide_sample: Option<unbound_anim::PopupSlideSample>,
+    /// 声明为向内同心圆角结算的图元索引与回退基准四角半径 `(prim_idx, fallback_base_radii)`。
+    pub concentric_prim_fallbacks: smallvec::SmallVec<[(usize, [f32; 4]); 8]>,
 }
 
 impl Default for OverlaySurface {
@@ -2434,6 +2436,7 @@ impl Default for OverlaySurface {
             motion: crate::overlay::OverlayMotionKind::None,
             placement: None,
             slide_sample: None,
+            concentric_prim_fallbacks: smallvec::SmallVec::new(),
         }
     }
 }
@@ -2703,7 +2706,30 @@ impl OverlaySurface {
             motion: OverlayMotionKind::None,
             placement: None,
             slide_sample: None,
+            concentric_prim_fallbacks: output.concentric_prim_fallbacks,
         }
+    }
+
+    /// 追加声明为向内同心圆角结算的图元，并记录回退基准四角半径 `[TL, TR, BR, BL]`。
+    ///
+    /// 在 [`SceneCollector`] 收集浮层时会于宿主容器圆角作用域内执行单次结算
+    /// （先缩放 `R_outer`，再扣逻辑像素 `gap`，保留 `effective_n()`，不设 `CORNER_EXEMPT`）。
+    pub fn push_concentric_primitive(
+        &mut self,
+        prim: GpuPrimitiveInstance,
+        fallback_base_radii: [f32; 4],
+    ) -> usize {
+        let idx = self.primitives.len();
+        self.primitives.push(prim);
+        self.concentric_prim_fallbacks
+            .push((idx, fallback_base_radii));
+        idx
+    }
+
+    /// 将已压入 `self.primitives[prim_idx]` 的图元标记为向内同心圆角单次结算。
+    pub fn mark_concentric_primitive(&mut self, prim_idx: usize, fallback_base_radii: [f32; 4]) {
+        self.concentric_prim_fallbacks
+            .push((prim_idx, fallback_base_radii));
     }
 
     /// 注册浮层内带独立键、相对深度命中热区与无障碍节点的子控件。
@@ -2782,6 +2808,10 @@ pub struct WidgetOutput {
     pub inspector_params: Vec<unbound_gpu::GpuInspectorParams>,
     /// 控件声明的纯外扩选框规格表（ADR-0124，收集时结合 [`OutlineMetrics`] 与 [`CornerContext`] 统一重写几何与同心圆角）。
     pub outset_outlines: Vec<OutsetOutlineSpec>,
+    /// 声明为向内同心圆角结算的图元索引与回退基准四角半径 `(prim_idx, fallback_base_radii)`。
+    pub concentric_prim_fallbacks: smallvec::SmallVec<[(usize, [f32; 4]); 8]>,
+    /// 控件显式声明的外容器圆角作用域 `(outer_rect, outer_base_radii)`（供非 `SurfaceChrome` 控件使用）。
+    pub concentric_outer: Option<(Rect, [f32; 4])>,
 }
 
 impl Default for WidgetOutput {
@@ -2806,11 +2836,42 @@ impl Default for WidgetOutput {
             surfaces: smallvec::SmallVec::new(),
             inspector_params: Vec::new(),
             outset_outlines: Vec::new(),
+            concentric_prim_fallbacks: smallvec::SmallVec::new(),
+            concentric_outer: None,
         }
     }
 }
 
 impl WidgetOutput {
+    /// 追加声明为向内同心圆角结算的图元，并记录回退基准四角半径 `[TL, TR, BR, BL]`。
+    pub fn push_concentric_primitive(
+        &mut self,
+        prim: GpuPrimitiveInstance,
+        fallback_base_radii: [f32; 4],
+    ) -> usize {
+        let idx = self.primitives.len();
+        self.primitives.push(prim);
+        self.concentric_prim_fallbacks
+            .push((idx, fallback_base_radii));
+        idx
+    }
+
+    /// 将已压入 `self.primitives[prim_idx]` 的图元标记为向内同心圆角单次结算。
+    pub fn mark_concentric_primitive(&mut self, prim_idx: usize, fallback_base_radii: [f32; 4]) {
+        self.concentric_prim_fallbacks
+            .push((prim_idx, fallback_base_radii));
+    }
+
+    /// 显式声明向内同心圆角结算所用的外容器矩形与未缩放四角圆角。
+    #[must_use]
+    pub const fn with_concentric_outer(
+        mut self,
+        outer_rect: Rect,
+        outer_base_radii: [f32; 4],
+    ) -> Self {
+        self.concentric_outer = Some((outer_rect, outer_base_radii));
+        self
+    }
     /// 指定当前输出归属的渲染通道（默认 [`PassLayer::Ui`]）。
     #[must_use]
     pub const fn with_pass_layer(mut self, pass_layer: PassLayer) -> Self {
@@ -3352,6 +3413,8 @@ pub struct SceneCollector {
     focus_visual_policy: FocusVisualPolicy,
     /// 当前激活的裁剪作用域栈（携带 `ClipKind` 以区分布局裁剪与滚动视口裁剪）。
     clip_stack: Vec<ClipStackEntry>,
+    /// 当前激活的容器圆角几何上下文栈（与 `clip_stack` 正交，仅用于显式向内同心派生）。
+    container_stack: Vec<ContainerCornerScope>,
     /// 缓存裁剪栈中最近的祖先滚动视口裁剪 `(clip_idx, world_bounds)`，随 `push_clip`/`pop_clip` 同步维护。
     top_scroll_clip: Option<(u32, Rect)>,
     /// 各控件对应的 Focus Adorner 图元半开区间（固定 2 槽：`[inner, outer]`）。
@@ -3692,8 +3755,100 @@ fn is_identity_corner_context(corner: CornerContext) -> bool {
         && (corner.settings.effective_n() - 2.0).abs() <= f32::EPSILON
 }
 
+/// 容器圆角几何上下文栈条目，记录父容器逻辑矩形、已按 `CornerContext` 缩放一次的四角圆角半径与超椭圆曲率指数。
+///
+/// 与 `clip_stack` 正交维护，仅用于显式（opt-in）向内同心圆角派生，绝不隐式改写未声明同心语义的子图元。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContainerCornerScope {
+    /// 父容器逻辑矩形（与子图元处于同一坐标系，坐标边差 `gap` 已含内描边宽度 `bw`）。
+    pub rect: Rect,
+    /// 父容器已按当前 `CornerContext` 缩放一次的四角圆角半径（`[TL, TR, BR, BL]`）。
+    pub scaled_radii: [f32; 4],
+    /// 父容器当前生效的超椭圆曲率指数（`effective_n()`）。
+    pub corner_n: f32,
+}
+
+impl ContainerCornerScope {
+    /// 基于基准未缩放四角圆角与当前 [`CornerContext`] 构建容器作用域条目（仅缩放一次 `R_outer`）。
+    #[must_use]
+    pub fn from_base(rect: Rect, base_radii: [f32; 4], corner: CornerContext) -> Self {
+        let scaled_radii = if corner.settings.is_sharp() {
+            [0.0; 4]
+        } else {
+            corner.apply_to_radii(base_radii, false)
+        };
+        Self {
+            rect,
+            scaled_radii,
+            corner_n: corner.settings.effective_n(),
+        }
+    }
+
+    /// 相对于本容器作用域推导子矩形的向内同心四角圆角（不二次缩放 `R_outer`，保留 `effective_n()`）。
+    #[must_use]
+    pub fn resolve_inner(
+        self,
+        child_rect: Rect,
+        fallback_base_radii: [f32; 4],
+        corner: CornerContext,
+    ) -> unbound_theme::ResolvedCorner {
+        corner.resolve_concentric_inner_from_scaled(
+            [
+                self.rect.origin.x,
+                self.rect.origin.y,
+                self.rect.size.x,
+                self.rect.size.y,
+            ],
+            self.scaled_radii,
+            [
+                child_rect.origin.x,
+                child_rect.origin.y,
+                child_rect.size.x,
+                child_rect.size.y,
+            ],
+            fallback_base_radii,
+        )
+    }
+}
+
+/// [`SceneCollector`] 容器圆角作用域 RAII 守卫，析构时自动弹出对应作用域（对齐 ADR-0147 栈范式）。
+pub struct ContainerCornerGuard<'a> {
+    collector: &'a mut SceneCollector,
+}
+
+impl Drop for ContainerCornerGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.collector.pop_container_corner();
+    }
+}
+
+impl core::ops::Deref for ContainerCornerGuard<'_> {
+    type Target = SceneCollector;
+
+    fn deref(&self) -> &Self::Target {
+        self.collector
+    }
+}
+
+impl core::ops::DerefMut for ContainerCornerGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.collector
+    }
+}
+
 /// 将全局圆角上下文应用到单个 GPU 图元实例（豁免 `PrimFlags::CORNER_EXEMPT` 与非圆角图元）。
 fn apply_corner_to_primitive(prim: &mut GpuPrimitiveInstance, corner: CornerContext) {
+    apply_corner_to_primitive_in_scope(prim, corner, None);
+}
+
+/// 统一圆角结算点：当 `concentric` 为 `Some((scope, fallback_base_radii))` 时执行单次向内同心结算
+/// （复用已缩放一次的 `scope.scaled_radii`，扣除逻辑像素 `gap`，保留 `effective_n()`，不设 `CORNER_EXEMPT`）；
+/// 为 `None` 时执行既有全局圆角缩放。
+fn apply_corner_to_primitive_in_scope(
+    prim: &mut GpuPrimitiveInstance,
+    corner: CornerContext,
+    concentric: Option<(ContainerCornerScope, [f32; 4])>,
+) {
     if prim.is_corner_exempt() {
         return;
     }
@@ -3708,10 +3863,22 @@ fn apply_corner_to_primitive(prim: &mut GpuPrimitiveInstance, corner: CornerCont
             }
         }
         PrimType::RoundedRect | PrimType::Image | PrimType::Stroke | PrimType::Shadow => {
-            let radii = f16::unpack_radii(prim.corner_radii);
-            let scaled = corner.apply_to_radii(radii, false);
-            prim.corner_radii = f16::pack_radii(scaled);
-            prim.set_corner_n(effective_n);
+            if let Some((scope, fallback_base_radii)) = concentric {
+                let child_rect = Rect::new(
+                    prim.local_pos[0],
+                    prim.local_pos[1],
+                    prim.size[0],
+                    prim.size[1],
+                );
+                let resolved = scope.resolve_inner(child_rect, fallback_base_radii, corner);
+                prim.corner_radii = f16::pack_radii(resolved.radii);
+                prim.set_corner_n(resolved.corner_n);
+            } else {
+                let radii = f16::unpack_radii(prim.corner_radii);
+                let scaled = corner.apply_to_radii(radii, false);
+                prim.corner_radii = f16::pack_radii(scaled);
+                prim.set_corner_n(effective_n);
+            }
         }
         PrimType::Glyph
         | PrimType::GlyphColor
@@ -3852,8 +4019,27 @@ impl SceneCollector {
         }
         let outline_metrics = self.outline_metrics;
         for spec in &output.outset_outlines {
+            let resolved_inner_radii = spec
+                .inner_prim_index
+                .and_then(|idx| output.primitives.get(idx))
+                .map(|inner| f16::unpack_radii(inner.corner_radii));
             if let Some(primitive) = output.primitives.get_mut(spec.prim_index) {
-                primitive::apply_outset_outline_spec(primitive, *spec, outline_metrics, corner_ctx);
+                if let Some(inner_radii) = resolved_inner_radii {
+                    primitive::apply_outset_outline_spec_resolved(
+                        primitive,
+                        *spec,
+                        inner_radii,
+                        outline_metrics,
+                        corner_ctx,
+                    );
+                } else {
+                    primitive::apply_outset_outline_spec(
+                        primitive,
+                        *spec,
+                        outline_metrics,
+                        corner_ctx,
+                    );
+                }
             }
         }
     }
@@ -4051,6 +4237,7 @@ impl SceneCollector {
         self.backdrops.clear();
         self.backdrop_surface_bindings.clear();
         self.clip_stack.clear();
+        self.container_stack.clear();
         self.top_scroll_clip = None;
         self.focus_adorner_spans.clear();
         self.focus_adorner_contexts.clear();
@@ -4381,6 +4568,150 @@ impl SceneCollector {
                 .rev()
                 .find(|entry| entry.kind == ClipKind::ScrollViewport)
                 .map(|entry| (entry.index, entry.bounds));
+        }
+    }
+
+    /// 压入容器圆角几何上下文作用域（基准未缩放圆角在此按 `corner_context` 缩放一次，与 `clip_stack` 正交）。
+    pub fn push_container_corner(
+        &mut self,
+        rect: Rect,
+        base_radii: [f32; 4],
+    ) -> ContainerCornerScope {
+        let scope = ContainerCornerScope::from_base(rect, base_radii, self.corner_context);
+        self.container_stack.push(scope);
+        scope
+    }
+
+    /// 压入已按 `corner_context` 缩放一次的容器圆角几何上下文作用域（避免重复缩放）。
+    pub fn push_container_corner_scaled(
+        &mut self,
+        rect: Rect,
+        scaled_radii: [f32; 4],
+        corner_n: f32,
+    ) -> ContainerCornerScope {
+        let scope = ContainerCornerScope {
+            rect,
+            scaled_radii,
+            corner_n,
+        };
+        self.container_stack.push(scope);
+        scope
+    }
+
+    /// 弹出最内层容器圆角几何上下文作用域。
+    pub fn pop_container_corner(&mut self) -> Option<ContainerCornerScope> {
+        self.container_stack.pop()
+    }
+
+    /// 返回当前最内层容器圆角几何上下文作用域（若存在）。
+    #[must_use]
+    pub fn current_container_corner(&self) -> Option<ContainerCornerScope> {
+        self.container_stack.last().copied()
+    }
+
+    /// 在对称 closure 作用域内压入容器圆角几何上下文，退出时自动弹出（与 `clip_stack` 正交）。
+    pub fn with_container_corner<R>(
+        &mut self,
+        rect: Rect,
+        base_radii: [f32; 4],
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let mut guard = self.container_corner_guard(rect, base_radii);
+        f(&mut guard)
+    }
+
+    /// 压入容器圆角几何上下文并返回 RAII 守卫，守卫析构时自动弹出对应作用域。
+    #[must_use]
+    pub fn container_corner_guard(
+        &mut self,
+        rect: Rect,
+        base_radii: [f32; 4],
+    ) -> ContainerCornerGuard<'_> {
+        let _ = self.push_container_corner(rect, base_radii);
+        ContainerCornerGuard { collector: self }
+    }
+
+    /// 基于当前最内层容器圆角作用域推导子矩形的向内同心圆角；无激活作用域时回退至普通角色缩放。
+    #[must_use]
+    pub fn resolve_concentric_inner(
+        &self,
+        child_rect: Rect,
+        fallback_base_radii: [f32; 4],
+    ) -> unbound_theme::ResolvedCorner {
+        if let Some(scope) = self.current_container_corner() {
+            scope.resolve_inner(child_rect, fallback_base_radii, self.corner_context)
+        } else {
+            self.corner_context
+                .resolve_radii(fallback_base_radii, false)
+        }
+    }
+
+    /// 通过单一结算点 [`apply_corner_to_primitive_in_scope`] 将向内同心圆角一次性写入图元
+    /// （先缩放 `R_outer` 再扣逻辑 `gap`，保留 `effective_n()`，绝不二次缩放、绝不复用 `CORNER_EXEMPT`）。
+    pub fn apply_concentric_inner_to_primitive(
+        &self,
+        prim: &mut GpuPrimitiveInstance,
+        fallback_base_radii: [f32; 4],
+    ) {
+        apply_corner_to_primitive_in_scope(
+            prim,
+            self.corner_context,
+            self.current_container_corner()
+                .map(|scope| (scope, fallback_base_radii)),
+        );
+    }
+
+    /// 统一结算图元列表的圆角：对 `fallbacks` 声明的索引在 `outer` 容器圆角作用域内执行单次向内同心结算，
+    /// 其余图元仅在 `apply_default_corner` 为 `true` 时执行常规全局圆角缩放。
+    fn settle_primitives_with_concentric(
+        &mut self,
+        primitives: &mut [GpuPrimitiveInstance],
+        fallbacks: &[(usize, [f32; 4])],
+        outer: Option<(Rect, [f32; 4])>,
+        apply_default_corner: bool,
+    ) {
+        if fallbacks.is_empty() {
+            if apply_default_corner {
+                let corner_ctx = self.corner_context;
+                for primitive in primitives {
+                    apply_corner_to_primitive(primitive, corner_ctx);
+                }
+            }
+            return;
+        }
+        let apply_in_scope = |collector: &Self, prims: &mut [GpuPrimitiveInstance]| {
+            if !apply_default_corner {
+                // 无需触碰非同心图元时直接按索引 O(M) 结算。
+                for &(idx, fallback) in fallbacks {
+                    if let Some(primitive) = prims.get_mut(idx) {
+                        collector.apply_concentric_inner_to_primitive(primitive, fallback);
+                    }
+                }
+                return;
+            }
+            let corner_ctx = collector.corner_context;
+            let mut sorted: smallvec::SmallVec<[(usize, [f32; 4]); 8]> =
+                fallbacks.iter().copied().collect();
+            sorted.sort_unstable_by_key(|&(i, _)| i);
+            let mut cursor = 0usize;
+            for (idx, primitive) in prims.iter_mut().enumerate() {
+                while cursor < sorted.len() && sorted[cursor].0 < idx {
+                    cursor += 1;
+                }
+                if cursor < sorted.len() && sorted[cursor].0 == idx {
+                    collector.apply_concentric_inner_to_primitive(primitive, sorted[cursor].1);
+                    cursor += 1;
+                } else {
+                    apply_corner_to_primitive(primitive, corner_ctx);
+                }
+            }
+        };
+        if let Some((outer_rect, outer_base_radii)) = outer {
+            self.with_container_corner(outer_rect, outer_base_radii, |c| {
+                apply_in_scope(c, primitives);
+            });
+        } else {
+            apply_in_scope(self, primitives);
         }
     }
 
@@ -4742,9 +5073,13 @@ impl SceneCollector {
             return false;
         }
 
-        for primitive in &mut output.primitives {
-            apply_corner_to_primitive(primitive, self.corner_context);
-        }
+        let concentric_outer = output.concentric_outer;
+        self.settle_primitives_with_concentric(
+            &mut output.primitives,
+            &output.concentric_prim_fallbacks,
+            concentric_outer,
+            true,
+        );
         self.apply_outset_outlines(&mut output, self.corner_context);
         if opacity < 0.9999 {
             for primitive in &mut output.primitives {
@@ -5083,6 +5418,18 @@ impl SceneCollector {
         let mut max_z: u16 = 0;
 
         // 先按顺序直写 `surfaces` 解析图元（省去中间 `surface_primitives` 搬移），再单趟写入 `output.primitives`。
+        let concentric_outer = if output.concentric_prim_fallbacks.is_empty() {
+            None
+        } else {
+            output.concentric_outer.or_else(|| {
+                output
+                    .surfaces
+                    .iter()
+                    .find(|c| c.role == SurfaceRole::Overlay)
+                    .or_else(|| output.surfaces.first())
+                    .map(|c| (c.rect, c.corner_radii))
+            })
+        };
         if !output.surfaces.is_empty() {
             for mut chrome in output.surfaces.drain(..) {
                 if chrome.node == 0 {
@@ -5178,11 +5525,12 @@ impl SceneCollector {
             }
         }
 
-        if apply_corner {
-            for primitive in &mut output.primitives {
-                apply_corner_to_primitive(primitive, corner_ctx);
-            }
-        }
+        self.settle_primitives_with_concentric(
+            &mut output.primitives,
+            &output.concentric_prim_fallbacks,
+            concentric_outer,
+            apply_corner,
+        );
         self.apply_outset_outlines(&mut output, corner_ctx);
         for primitive in output.primitives {
             self.finalize_and_push_primitive(
@@ -5513,9 +5861,16 @@ impl SceneCollector {
             overlay.bounds,
         );
         let had_explicit_backdrop = overlay.backdrop.is_some();
-        for primitive in &mut overlay.primitives {
-            apply_corner_to_primitive(primitive, self.corner_context);
-        }
+        let concentric_outer = overlay
+            .surface_chrome
+            .as_ref()
+            .map(|c| (c.rect, c.corner_radii));
+        self.settle_primitives_with_concentric(
+            &mut overlay.primitives,
+            &overlay.concentric_prim_fallbacks,
+            concentric_outer,
+            true,
+        );
 
         let mut overlay_chrome_meta: Option<(usize, Option<usize>, SurfaceRole, bool, f32)> = None;
         if let Some(mut chrome) = overlay.surface_chrome.take() {
@@ -5919,11 +6274,14 @@ impl SceneCollector {
                 opacity: 1.0,
             });
 
-        if !is_identity_corner_context(self.corner_context) {
-            for primitive in &mut output.primitives {
-                apply_corner_to_primitive(primitive, self.corner_context);
-            }
-        }
+        let apply_corner = !is_identity_corner_context(self.corner_context);
+        let concentric_outer = output.concentric_outer;
+        self.settle_primitives_with_concentric(
+            &mut output.primitives,
+            &output.concentric_prim_fallbacks,
+            concentric_outer,
+            apply_corner,
+        );
         self.apply_outset_outlines(&mut output, self.corner_context);
         if ctx.opacity < 0.9999 {
             for primitive in &mut output.primitives {

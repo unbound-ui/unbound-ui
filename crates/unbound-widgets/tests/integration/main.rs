@@ -11,6 +11,7 @@ mod capability_scrollbar_contract;
 mod checkbox_states;
 mod code_editor_and_hex_view;
 mod color_duotone_icons_contract;
+mod concentric_corner_stack;
 mod console_and_codeblock;
 mod control_sizing_contract;
 mod dag_table_and_badge_strip;

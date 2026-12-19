@@ -16,13 +16,13 @@ use unbound_input::{
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_text::pinyin::{PinyinConfig, PinyinMatcher, global_pinyin_config};
-use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
+use unbound_theme::{SurfaceOverride, SurfaceStyle, Token, concentric_inner_radii};
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::icon_renderer::IconDrawCommand;
 use crate::kbd::{KbdSize, KbdVariant};
 use crate::overlay::{NestedHoverPopoverState, OverlayEntry, OverlayMotionKind};
-use crate::primitive::{glyphs, instance, outlined, surface};
+use crate::primitive::{glyphs, instance, outlined, surface, surface_radii};
 use crate::scroll::{
     ScrollBarDesc, ScrollPointerEvent, ScrollState, ScrollViewDesc, emit_scrollbar,
 };
@@ -45,9 +45,9 @@ pub const MENU_LAYER: u8 = PORTAL_LAYER;
 pub const MENU_ITEM_HEIGHT: f32 = 37.0;
 /// Win11 上下文菜单默认项高（`36px`）。
 pub const CONTEXT_MENU_ITEM_HEIGHT: f32 = 36.0;
-/// 菜单面板四边内边距（`6px`）。
-pub const MENU_PANEL_PADDING: f32 = 6.0;
-/// 菜单项高亮胶囊圆角（`4px`）。
+/// 菜单面板四边内边距（`4px`，使标准 `8px` 外圆角下自然呈现流畅向内同心圆角）。
+pub const MENU_PANEL_PADDING: f32 = 4.0;
+/// 菜单项高亮胶囊非贴角回退基准圆角（`CornerRole::ItemSelected = 4px`）。
 pub const MENU_ITEM_RADIUS: f32 = 4.0;
 /// 菜单项前置图标槽尺寸（`16×16px`）。
 pub const MENU_ICON_SIZE: f32 = 16.0;
@@ -2409,11 +2409,19 @@ pub fn emit_menu_with_rows_and_quick_actions(
             } else {
                 (Token::NONE, false)
             };
-            let mut qa_slot = surface(pill, MENU_ITEM_RADIUS, pill_fill, row_z);
+            let qa_radii = concentric_inner_radii(
+                [rect.origin.x, rect.origin.y, rect.width(), rect.height()],
+                [desc.radius; 4],
+                [pill.origin.x, pill.origin.y, pill.width(), pill.height()],
+                [MENU_ITEM_RADIUS; 4],
+            );
+            let mut qa_slot = surface_radii(pill, qa_radii, pill_fill, row_z);
             if !pill_visible {
                 qa_slot.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(row_z, 0.0);
             }
+            let qa_prim_idx = primitives.len();
             primitives.push(qa_slot);
+            out.mark_concentric_primitive(qa_prim_idx, [MENU_ITEM_RADIUS; 4]);
 
             let qa_fg = if qa_disabled {
                 Token::TEXT_DISABLED
@@ -2585,11 +2593,19 @@ pub fn emit_menu_with_rows_and_quick_actions(
             (row.size.x - MENU_PANEL_PADDING * 2.0).max(0.0),
             (row.size.y - 4.0).max(0.0),
         );
-        let mut slot = surface(pill, MENU_ITEM_RADIUS, pill_fill, row_z);
+        let slot_radii = concentric_inner_radii(
+            [rect.origin.x, rect.origin.y, rect.width(), rect.height()],
+            [desc.radius; 4],
+            [pill.origin.x, pill.origin.y, pill.width(), pill.height()],
+            [MENU_ITEM_RADIUS; 4],
+        );
+        let mut slot = surface_radii(pill, slot_radii, pill_fill, row_z);
         if !pill_visible {
             slot.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(row_z, 0.0);
         }
+        let slot_idx = primitives.len();
         primitives.push(slot);
+        out.mark_concentric_primitive(slot_idx, [MENU_ITEM_RADIUS; 4]);
 
         let fg_color = if item.loading {
             Token::TEXT_SECONDARY
@@ -4611,15 +4627,15 @@ mod tests {
     #[test]
     fn context_menu_win11_size_tokens_match_baseline() {
         assert_eq!(CONTEXT_MENU_ITEM_HEIGHT, 36.0);
-        assert_eq!(MENU_PANEL_PADDING, 6.0);
+        assert_eq!(MENU_PANEL_PADDING, 4.0);
         assert_eq!(MENU_QUICK_BAR_HEIGHT, 56.0);
         assert_eq!(MENU_QUICK_ACTION_ICON_SIZE, 18.0);
         assert_eq!(MENU_QUICK_ACTION_LABEL_SIZE, 12.0);
         assert_eq!(MENU_QUICK_ACTION_MIN_WIDTH, 60.0);
-        // 5 项快捷按钮最小保底总宽 = 5 * 60 + 6 * 2 = 312px。
+        // 5 项快捷按钮最小保底总宽 = 5 * 60 + 4 * 2 = 308px。
         assert_eq!(
             5.0 * MENU_QUICK_ACTION_MIN_WIDTH + MENU_PANEL_PADDING * 2.0,
-            312.0
+            308.0
         );
     }
     #[test]

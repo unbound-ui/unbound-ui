@@ -21,8 +21,10 @@ use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::{CornerContext, Token};
 use unbound_widgets::ergonomics::UiWidget;
 use unbound_widgets::overlay::BackdropRequest;
-use unbound_widgets::primitive::{glyphs as emit_glyphs, outlined, surface};
-use unbound_widgets::{ControlState, IconEmitContext, OverlaySurface, TextCtx, WidgetOutput};
+use unbound_widgets::primitive::{glyphs as emit_glyphs, outlined, surface, surface_radii};
+use unbound_widgets::{
+    ContainerCornerScope, ControlState, IconEmitContext, OverlaySurface, TextCtx, WidgetOutput,
+};
 
 use crate::text::TextSystem;
 
@@ -87,6 +89,7 @@ pub struct UiCanvas<'a> {
     viewport_slots: Option<&'a HashMap<ViewportId, u32>>,
     clip_stack: Vec<u32>,
     opaque_surface_depth: u32,
+    container_stack: Vec<ContainerCornerScope>,
     next_depth: u16,
     scale: f32,
     high_contrast: bool,
@@ -113,6 +116,31 @@ impl std::fmt::Debug for UiCanvas<'_> {
     }
 }
 
+/// [`UiCanvas`] 容器圆角几何上下文作用域 RAII 守卫，析构时自动弹出对应作用域。
+pub struct CanvasContainerCornerGuard<'g, 'a> {
+    canvas: &'g mut UiCanvas<'a>,
+}
+
+impl Drop for CanvasContainerCornerGuard<'_, '_> {
+    fn drop(&mut self) {
+        let _ = self.canvas.pop_container_corner();
+    }
+}
+
+impl<'a> core::ops::Deref for CanvasContainerCornerGuard<'_, 'a> {
+    type Target = UiCanvas<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        self.canvas
+    }
+}
+
+impl core::ops::DerefMut for CanvasContainerCornerGuard<'_, '_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.canvas
+    }
+}
+
 impl<'a> UiCanvas<'a> {
     /// 创建绑定每窗持久化 [`IconAtlas`] 的绘图画布（编译期强制零私有图集不变式，ADR-0078）。
     pub fn new(text: &'a mut TextSystem, icon_atlas: &'a mut IconAtlas, scale: f32) -> Self {
@@ -129,6 +157,7 @@ impl<'a> UiCanvas<'a> {
             viewport_slots: None,
             clip_stack: Vec::new(),
             opaque_surface_depth: 0,
+            container_stack: Vec::new(),
             next_depth: 10,
             scale: if scale > 0.0 { scale } else { 1.0 },
             high_contrast: false,
@@ -367,12 +396,27 @@ impl<'a> UiCanvas<'a> {
 
     /// 压入遵循当前 [`CornerContext`] 的圆角裁剪矩形。
     pub fn push_rounded_clip(&mut self, rect: Rect, radius: f32) {
-        let resolved = self.corner_context.resolve_radii([radius; 4], false);
-        self.push_rounded_clip_with_corner_n(rect, resolved.radii[0], resolved.corner_n);
+        self.push_rounded_clip_radii(rect, [radius; 4]);
+    }
+
+    /// 压入遵循当前 [`CornerContext`] 的四角独立圆角裁剪矩形（`[TL, TR, BR, BL]`）。
+    pub fn push_rounded_clip_radii(&mut self, rect: Rect, radii: [f32; 4]) {
+        let resolved = self.corner_context.resolve_radii(radii, false);
+        self.push_rounded_clip_radii_with_corner_n(rect, resolved.radii, resolved.corner_n);
     }
 
     /// 压入带显式超椭圆指数 `corner_n` 的圆角裁剪矩形（供 Showcase 对比实验等显式覆写）。
     pub fn push_rounded_clip_with_corner_n(&mut self, rect: Rect, radius: f32, corner_n: f32) {
+        self.push_rounded_clip_radii_with_corner_n(rect, [radius; 4], corner_n);
+    }
+
+    /// 压入带显式超椭圆指数 `corner_n` 的四角独立圆角裁剪矩形（`[TL, TR, BR, BL]`）。
+    pub fn push_rounded_clip_radii_with_corner_n(
+        &mut self,
+        rect: Rect,
+        radii: [f32; 4],
+        corner_n: f32,
+    ) {
         let idx = self.clips.len() as u32;
         let mut node = GpuClipNode::from_aabb([
             rect.origin.x,
@@ -380,8 +424,9 @@ impl<'a> UiCanvas<'a> {
             rect.origin.x + rect.size.x,
             rect.origin.y + rect.size.y,
         ]);
-        if radius > 0.0 {
-            let packed = f16::pack_radii([radius; 4]);
+        let sanitized = radii.map(|r| if r.is_finite() && r > 0.0 { r } else { 0.0 });
+        if sanitized.iter().any(|&r| r > 0.0) {
+            let packed = f16::pack_radii(sanitized);
             if packed != [0; 4] {
                 let half_w = (rect.size.x * 0.5).max(0.0);
                 let half_h = (rect.size.y * 0.5).max(0.0);
@@ -431,6 +476,65 @@ impl<'a> UiCanvas<'a> {
         apply_opaque_surface_flag_to(prim, self.opaque_surface_depth > 0);
     }
 
+    /// 压入容器圆角几何上下文作用域（基准未缩放圆角在此按 `corner_context` 缩放一次，与 `clip_stack` 正交）。
+    pub fn push_container_corner(
+        &mut self,
+        rect: Rect,
+        base_radii: [f32; 4],
+    ) -> ContainerCornerScope {
+        let scope = ContainerCornerScope::from_base(rect, base_radii, self.corner_context);
+        self.container_stack.push(scope);
+        scope
+    }
+
+    /// 弹出最内层容器圆角几何上下文作用域。
+    pub fn pop_container_corner(&mut self) -> Option<ContainerCornerScope> {
+        self.container_stack.pop()
+    }
+
+    /// 返回当前最内层容器圆角几何上下文作用域（若存在）。
+    #[must_use]
+    pub fn current_container_corner(&self) -> Option<ContainerCornerScope> {
+        self.container_stack.last().copied()
+    }
+
+    /// 在对称 closure 作用域内压入容器圆角几何上下文，退出时自动弹出（与 `clip_stack` 正交）。
+    pub fn with_container_corner<R>(
+        &mut self,
+        rect: Rect,
+        base_radii: [f32; 4],
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let mut guard = self.container_corner_guard(rect, base_radii);
+        f(&mut guard)
+    }
+
+    /// 压入容器圆角几何上下文并返回 RAII 守卫，守卫析构时自动弹出对应作用域。
+    #[must_use]
+    pub fn container_corner_guard<'g>(
+        &'g mut self,
+        rect: Rect,
+        base_radii: [f32; 4],
+    ) -> CanvasContainerCornerGuard<'g, 'a> {
+        let _ = self.push_container_corner(rect, base_radii);
+        CanvasContainerCornerGuard { canvas: self }
+    }
+
+    /// 基于当前最内层容器圆角作用域推导子矩形的向内同心圆角；无激活作用域时回退至普通角色缩放。
+    #[must_use]
+    pub fn resolve_concentric_inner(
+        &self,
+        child_rect: Rect,
+        fallback_base_radii: [f32; 4],
+    ) -> unbound_theme::ResolvedCorner {
+        if let Some(scope) = self.current_container_corner() {
+            scope.resolve_inner(child_rect, fallback_base_radii, self.corner_context)
+        } else {
+            self.corner_context
+                .resolve_radii(fallback_base_radii, false)
+        }
+    }
+
     /// 登记一个领域无关自绘语义区域（零布局节点增量、零 GPU 图元开销）。
     pub fn register_semantic_region(&mut self, region: unbound_app::SemanticRegion) {
         self.semantic_regions.push(region);
@@ -444,9 +548,26 @@ impl<'a> UiCanvas<'a> {
 
     /// 绘制实心圆角矩形（自动遵循当前 [`CornerContext`]）。
     pub fn rect(&mut self, rect: Rect, radius: f32, fill: Token) {
+        self.rect_radii(rect, [radius; 4], fill);
+    }
+
+    /// 绘制四角独立圆角实心矩形（`[TL, TR, BR, BL]`，自动遵循当前 [`CornerContext`]）。
+    pub fn rect_radii(&mut self, rect: Rect, radii: [f32; 4], fill: Token) {
         let z = self.alloc_depth();
-        let mut prim = surface(rect, radius, fill, z);
+        let mut prim = surface_radii(rect, radii, fill, z);
         self.apply_corner_to_prim(&mut prim);
+        prim.clip_idx = self.current_clip();
+        self.apply_opaque_surface_flag(&mut prim);
+        self.primitives.push(prim);
+    }
+
+    /// 绘制显式向内同心实心矩形：单次结算（先缩放 `R_outer` 再扣逻辑 `gap`，保留 `effective_n()`，
+    /// 绝不二次缩放、绝不复用 `CORNER_EXEMPT`）。
+    pub fn concentric_rect(&mut self, rect: Rect, fallback_base_radii: [f32; 4], fill: Token) {
+        let resolved = self.resolve_concentric_inner(rect, fallback_base_radii);
+        let z = self.alloc_depth();
+        let mut prim =
+            surface_radii(rect, resolved.radii, fill, z).with_corner_n(resolved.corner_n);
         prim.clip_idx = self.current_clip();
         self.apply_opaque_surface_flag(&mut prim);
         self.primitives.push(prim);
@@ -465,12 +586,17 @@ impl<'a> UiCanvas<'a> {
 
     /// 绘制带不透明度的实心圆角矩形（用于淡入/淡出过渡，自动遵循当前 [`CornerContext`]）。
     pub fn rect_alpha(&mut self, rect: Rect, radius: f32, fill: Token, opacity: f32) {
+        self.rect_radii_alpha(rect, [radius; 4], fill, opacity);
+    }
+
+    /// 绘制带不透明度的四角独立圆角实心矩形（`[TL, TR, BR, BL]`，自动遵循当前 [`CornerContext`]）。
+    pub fn rect_radii_alpha(&mut self, rect: Rect, radii: [f32; 4], fill: Token, opacity: f32) {
         let alpha = opacity.clamp(0.0, 1.0);
         if alpha <= 0.0 || rect.size.x <= 0.0 || rect.size.y <= 0.0 {
             return;
         }
         let z = self.alloc_depth();
-        let mut prim = surface(rect, radius, fill, z);
+        let mut prim = surface_radii(rect, radii, fill, z);
         self.apply_corner_to_prim(&mut prim);
         prim.clip_idx = self.current_clip();
         prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, alpha);
@@ -1901,5 +2027,53 @@ mod animation_keepalive_tests {
             ((canvas.primitives[1].prim_type_and_flags >> 16) as u16) & flag_bit,
             0
         );
+    }
+
+    #[test]
+    fn ui_canvas_concentric_container_stack_and_radii_overloads() {
+        use super::{CornerContext, f16};
+        use unbound_theme::{CornerPreset, CornerRadiusScale, CornerSettings};
+
+        let mut text = TextSystem::new();
+        let mut atlas = IconAtlas::new();
+        let corner_ctx = CornerContext::new(CornerSettings {
+            preset: CornerPreset::XiaomiAlive,
+            radius_scale: CornerRadiusScale::Generous,
+            custom_n: 3.0,
+        });
+        let mut canvas = UiCanvas::new(&mut text, &mut atlas, 1.0).with_corner_context(corner_ctx);
+
+        let outer = Rect::new(0.0, 0.0, 200.0, 100.0);
+        let child = Rect::new(3.0, 3.0, 194.0, 28.0);
+
+        canvas.push_rounded_clip_radii(outer, [8.0, 6.0, 4.0, 2.0]);
+        assert_eq!(
+            f16::unpack_radii(canvas.clips[0].radii_0),
+            [12.0, 9.0, 6.0, 3.0]
+        );
+
+        let scope = canvas.push_container_corner(outer, [8.0; 4]);
+        assert_eq!(scope.scaled_radii, [12.0; 4]);
+        canvas.pop_clip();
+        assert_eq!(canvas.current_container_corner(), Some(scope));
+
+        canvas.concentric_rect(child, [4.0; 4], Token::ACCENT);
+        let prim = canvas.primitives[0];
+        assert!(!prim.is_corner_exempt());
+        assert_eq!(f16::unpack_radii(prim.corner_radii), [9.0, 9.0, 6.0, 6.0]);
+        assert!((prim.corner_n() - corner_ctx.settings.effective_n()).abs() < 0.05);
+
+        {
+            let mut guard = canvas.container_corner_guard(child, [4.0; 4]);
+            guard.rect_radii(child, [2.0, 4.0, 6.0, 8.0], Token::ACCENT);
+            let rect_prim = guard.primitives[1];
+            assert_eq!(
+                f16::unpack_radii(rect_prim.corner_radii),
+                [3.0, 6.0, 9.0, 12.0]
+            );
+        }
+        assert_eq!(canvas.current_container_corner(), Some(scope));
+        assert_eq!(canvas.pop_container_corner(), Some(scope));
+        assert_eq!(canvas.current_container_corner(), None);
     }
 }

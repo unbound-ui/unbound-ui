@@ -12,16 +12,41 @@ use unbound_input::{
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
-use unbound_theme::Token;
+use unbound_theme::{Token, concentric_inner_radii};
 
-use crate::primitive::{glyphs, outlined, outset_outline, surface};
+use crate::primitive::{glyphs, outlined, outset_outline_radii, surface, surface_radii};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 槽位在其单元格内的内边距。
 pub const SEGMENT_INSET: f32 = 2.0;
+/// 分段控件外槽基准圆角（对齐 WinUI `ControlCornerRadius = 4`）。
+pub const SEGMENTED_FRAME_RADIUS: f32 = 4.0;
+/// 分段控件内部槽位非贴角回退基准圆角（标准档 `4.0 - 2.0 = 2.0`，避免与外槽同半径碰撞）。
+pub const SEGMENTED_ITEM_FALLBACK_RADIUS: f32 = 2.0;
 /// 整体发射时的默认标签字号（逻辑像素）。
 const SEGMENT_FONT_SIZE: f32 = 13.0;
+
+/// 基于外槽矩形与基准圆角计算子槽位/滑块的逐角向内同心圆角。
+#[must_use]
+fn segment_concentric_radii(desc: &SegmentedDesc, child_rect: Rect) -> [f32; 4] {
+    concentric_inner_radii(
+        [
+            desc.rect.origin.x,
+            desc.rect.origin.y,
+            desc.rect.size.x,
+            desc.rect.size.y,
+        ],
+        [SEGMENTED_FRAME_RADIUS; 4],
+        [
+            child_rect.origin.x,
+            child_rect.origin.y,
+            child_rect.size.x,
+            child_rect.size.y,
+        ],
+        [SEGMENTED_ITEM_FALLBACK_RADIUS; 4],
+    )
+}
 
 /// 分段控件绘制所用的颜色槽位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,30 +326,47 @@ fn segmented_indicator_rect(rect: Rect) -> Rect {
 #[must_use]
 pub fn emit_segmented_frame(desc: &SegmentedDesc, tokens: SegmentedTokens) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(4);
+    let mut concentric_prim_fallbacks = smallvec::SmallVec::new();
     // WinUI ControlCornerRadius = 4。
-    primitives.push(surface(desc.rect, 4.0, tokens.frame, desc.z));
+    primitives.push(surface(
+        desc.rect,
+        SEGMENTED_FRAME_RADIUS,
+        tokens.frame,
+        desc.z,
+    ));
     // 动画胶囊驻留在外框中而非槽位中：它必须是单个可移动的图元，
     // 否则填充色会在槽位间瞬移，“动画”就会变成闪烁。
     let mut outset_outlines = Vec::new();
     if desc.thumb.is_some() {
         let thumb_rect = desc.thumb_rect();
-        primitives.push(surface(thumb_rect, 4.0, tokens.selected, desc.z));
-        let outline_idx = primitives.len();
-        primitives.push(outset_outline(
+        let thumb_radii = segment_concentric_radii(desc, thumb_rect);
+        let thumb_idx = primitives.len();
+        primitives.push(surface_radii(
             thumb_rect,
-            4.0,
+            thumb_radii,
+            tokens.selected,
+            desc.z,
+        ));
+        concentric_prim_fallbacks.push((thumb_idx, [SEGMENTED_ITEM_FALLBACK_RADIUS; 4]));
+        let outline_idx = primitives.len();
+        primitives.push(outset_outline_radii(
+            thumb_rect,
+            thumb_radii,
             tokens.selected_border,
             1.0,
             0.0,
             1.0,
             desc.z,
         ));
-        outset_outlines.push(crate::OutsetOutlineSpec::uniform(
-            outline_idx,
-            thumb_rect,
-            4.0,
-            crate::OutlineWidthRole::Scaled(0.5),
-        ));
+        outset_outlines.push(
+            crate::OutsetOutlineSpec::with_radii(
+                outline_idx,
+                thumb_rect,
+                thumb_radii,
+                crate::OutlineWidthRole::Scaled(0.5),
+            )
+            .with_inner_prim_index(thumb_idx),
+        );
         primitives.push(surface(
             segmented_indicator_rect(thumb_rect),
             1.0,
@@ -339,6 +381,8 @@ pub fn emit_segmented_frame(desc: &SegmentedDesc, tokens: SegmentedTokens) -> Wi
         a11y: None,
         focusable: false,
         outset_outlines,
+        concentric_prim_fallbacks,
+        concentric_outer: Some((desc.rect, [SEGMENTED_FRAME_RADIUS; 4])),
         ..Default::default()
     }
 }
@@ -357,8 +401,10 @@ pub fn emit_segmented_segment(
 ) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(3 + label.len());
     let mut payloads = Vec::with_capacity(label.len());
+    let mut concentric_prim_fallbacks = smallvec::SmallVec::new();
     let z = desc.z;
     let segment = desc.segment_rect(index);
+    let seg_radii = segment_concentric_radii(desc, segment);
     let active = index == desc.selected;
     let disabled = state.disabled || desc.is_disabled(index);
 
@@ -392,23 +438,28 @@ pub fn emit_segmented_segment(
     } else {
         (Token::NONE, Token::NONE, 0.0)
     };
-    primitives.push(surface(segment, 4.0, fill, z));
+    let slot_idx = primitives.len();
+    primitives.push(surface_radii(segment, seg_radii, fill, z));
+    concentric_prim_fallbacks.push((slot_idx, [SEGMENTED_ITEM_FALLBACK_RADIUS; 4]));
     let outline_idx = primitives.len();
-    primitives.push(outset_outline(
+    primitives.push(outset_outline_radii(
         segment,
-        4.0,
+        seg_radii,
         outline_token,
         1.0,
         0.0,
         outline_opacity,
         z,
     ));
-    let outset_outlines = vec![crate::OutsetOutlineSpec::uniform(
-        outline_idx,
-        segment,
-        4.0,
-        crate::OutlineWidthRole::Scaled(0.5),
-    )];
+    let outset_outlines = vec![
+        crate::OutsetOutlineSpec::with_radii(
+            outline_idx,
+            segment,
+            seg_radii,
+            crate::OutlineWidthRole::Scaled(0.5),
+        )
+        .with_inner_prim_index(slot_idx),
+    ];
     let indicator_fill = if active && !disabled && desc.thumb.is_none() {
         Token::PRIMARY
     } else {
@@ -432,11 +483,14 @@ pub fn emit_segmented_segment(
 
     // 声明式双层焦点环：禁用槽位不发射焦点环。
     let focus_visual = (state.focus_visible && !disabled)
-        .then(|| crate::FocusVisualSpec::standard(segment, 2.0));
+        .then(|| crate::FocusVisualSpec::standard(segment, SEGMENTED_ITEM_FALLBACK_RADIUS));
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), segment)
-            .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
+            .with_shape(Shape::Rounded {
+                radii: seg_radii,
+                corner_n: 2.0,
+            })
             .with_cursor(CursorKind::Pointer)
     });
     let label_text = desc
@@ -459,6 +513,8 @@ pub fn emit_segmented_segment(
         focusable: !disabled,
         focus_visual,
         outset_outlines,
+        concentric_prim_fallbacks,
+        concentric_outer: Some((desc.rect, [SEGMENTED_FRAME_RADIUS; 4])),
         ..Default::default()
     }
 }
@@ -503,10 +559,11 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     let mut primitives = Vec::with_capacity(2 + count * 2);
     let mut payloads = Vec::new();
     let mut outset_outlines = Vec::with_capacity(count);
+    let mut concentric_prim_fallbacks = smallvec::SmallVec::new();
 
     primitives.push(outlined(
         desc.rect,
-        4.0,
+        SEGMENTED_FRAME_RADIUS,
         frame_bg,
         frame_border,
         1.0,
@@ -518,6 +575,7 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     let text_z = base_z.saturating_add(2);
     for index in 0..count {
         let seg_rect = desc.segment_rect(index);
+        let seg_radii = segment_concentric_radii(desc, seg_rect);
         let is_active = index == active_index;
         let slot_disabled = disabled || desc.is_disabled(index);
 
@@ -544,23 +602,28 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         };
 
         // dot-stamp-ok: 分段控件离散槽位底板而非曲线打点近似
-        primitives.push(surface(seg_rect, 4.0, slot_fill, slot_z));
+        let slot_idx = primitives.len();
+        primitives.push(surface_radii(seg_rect, seg_radii, slot_fill, slot_z));
+        concentric_prim_fallbacks.push((slot_idx, [SEGMENTED_ITEM_FALLBACK_RADIUS; 4]));
         let outline_idx = primitives.len();
-        primitives.push(outset_outline(
+        primitives.push(outset_outline_radii(
             seg_rect,
-            4.0,
+            seg_radii,
             slot_border,
             1.0,
             0.0,
             outline_opacity,
             slot_z,
         ));
-        outset_outlines.push(crate::OutsetOutlineSpec::uniform(
-            outline_idx,
-            seg_rect,
-            4.0,
-            crate::OutlineWidthRole::Scaled(0.5),
-        ));
+        outset_outlines.push(
+            crate::OutsetOutlineSpec::with_radii(
+                outline_idx,
+                seg_rect,
+                seg_radii,
+                crate::OutlineWidthRole::Scaled(0.5),
+            )
+            .with_inner_prim_index(slot_idx),
+        );
         let indicator_fill = if is_active && !slot_disabled {
             Token::PRIMARY
         } else {
@@ -609,7 +672,7 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     }
 
     let focus_visual = (state.focus_visible && !disabled)
-        .then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, SEGMENTED_FRAME_RADIUS));
 
     let mut list_a11y = A11yNode::new(Role::TabList, "Segmented", desc.rect)
         .disabled(disabled)
@@ -621,9 +684,14 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         primitives,
         payloads,
         outset_outlines,
+        concentric_prim_fallbacks,
+        concentric_outer: Some((desc.rect, [SEGMENTED_FRAME_RADIUS; 4])),
         hit: (!disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect)
-                .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
+                .with_shape(Shape::Rounded {
+                    radii: [SEGMENTED_FRAME_RADIUS; 4],
+                    corner_n: 2.0,
+                })
                 .with_cursor(CursorKind::Pointer)
         }),
         a11y: Some(list_a11y),
@@ -724,10 +792,11 @@ pub fn shape_and_emit_segmented(
     let mut primitives = Vec::with_capacity(2 + count * 2);
     let mut payloads = Vec::new();
     let mut outset_outlines = Vec::with_capacity(count);
+    let mut concentric_prim_fallbacks = smallvec::SmallVec::new();
 
     primitives.push(outlined(
         desc.rect,
-        4.0,
+        SEGMENTED_FRAME_RADIUS,
         frame_bg,
         frame_border,
         1.0,
@@ -739,6 +808,7 @@ pub fn shape_and_emit_segmented(
     let text_z = base_z.saturating_add(2);
     for index in 0..count {
         let seg_rect = desc.segment_rect(index);
+        let seg_radii = segment_concentric_radii(desc, seg_rect);
         let is_active = index == active_index;
         let slot_disabled = disabled || desc.is_disabled(index);
 
@@ -765,23 +835,28 @@ pub fn shape_and_emit_segmented(
         };
 
         // dot-stamp-ok: 分段控件离散槽位底板而非曲线打点近似
-        primitives.push(surface(seg_rect, 4.0, slot_fill, slot_z));
+        let slot_idx = primitives.len();
+        primitives.push(surface_radii(seg_rect, seg_radii, slot_fill, slot_z));
+        concentric_prim_fallbacks.push((slot_idx, [SEGMENTED_ITEM_FALLBACK_RADIUS; 4]));
         let outline_idx = primitives.len();
-        primitives.push(outset_outline(
+        primitives.push(outset_outline_radii(
             seg_rect,
-            4.0,
+            seg_radii,
             slot_border,
             1.0,
             0.0,
             outline_opacity,
             slot_z,
         ));
-        outset_outlines.push(crate::OutsetOutlineSpec::uniform(
-            outline_idx,
-            seg_rect,
-            4.0,
-            crate::OutlineWidthRole::Scaled(0.5),
-        ));
+        outset_outlines.push(
+            crate::OutsetOutlineSpec::with_radii(
+                outline_idx,
+                seg_rect,
+                seg_radii,
+                crate::OutlineWidthRole::Scaled(0.5),
+            )
+            .with_inner_prim_index(slot_idx),
+        );
         let indicator_fill = if is_active && !slot_disabled {
             Token::PRIMARY
         } else {
@@ -822,7 +897,7 @@ pub fn shape_and_emit_segmented(
     }
 
     let focus_visual = (state.focus_visible && !disabled)
-        .then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, SEGMENTED_FRAME_RADIUS));
 
     let mut list_a11y = A11yNode::new(Role::TabList, "Segmented", desc.rect)
         .disabled(disabled)
@@ -834,9 +909,14 @@ pub fn shape_and_emit_segmented(
         primitives,
         payloads,
         outset_outlines,
+        concentric_prim_fallbacks,
+        concentric_outer: Some((desc.rect, [SEGMENTED_FRAME_RADIUS; 4])),
         hit: (!disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect)
-                .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
+                .with_shape(Shape::Rounded {
+                    radii: [SEGMENTED_FRAME_RADIUS; 4],
+                    corner_n: 2.0,
+                })
                 .with_cursor(CursorKind::Pointer)
         }),
         a11y: Some(list_a11y),
@@ -911,10 +991,11 @@ pub fn shape_and_emit_segmented_with_state(
     let mut primitives = Vec::with_capacity(2 + count * 2);
     let mut payloads = Vec::new();
     let mut outset_outlines = Vec::with_capacity(count);
+    let mut concentric_prim_fallbacks = smallvec::SmallVec::new();
 
     primitives.push(outlined(
         desc.rect,
-        4.0,
+        SEGMENTED_FRAME_RADIUS,
         frame_bg,
         frame_border,
         1.0,
@@ -926,6 +1007,7 @@ pub fn shape_and_emit_segmented_with_state(
     let text_z = base_z.saturating_add(2);
     for index in 0..count {
         let seg_rect = desc.segment_rect(index);
+        let seg_radii = segment_concentric_radii(desc, seg_rect);
         let is_active = index == active_index;
         let slot_disabled = disabled || desc.is_disabled(index);
         let slot_hovered = !slot_disabled && widget_state.hovered_slot == Some(index);
@@ -958,23 +1040,28 @@ pub fn shape_and_emit_segmented_with_state(
         };
 
         // dot-stamp-ok: 分段控件离散槽位底板而非曲线打点近似
-        primitives.push(surface(seg_rect, 4.0, slot_fill, slot_z));
+        let slot_idx = primitives.len();
+        primitives.push(surface_radii(seg_rect, seg_radii, slot_fill, slot_z));
+        concentric_prim_fallbacks.push((slot_idx, [SEGMENTED_ITEM_FALLBACK_RADIUS; 4]));
         let outline_idx = primitives.len();
-        primitives.push(outset_outline(
+        primitives.push(outset_outline_radii(
             seg_rect,
-            4.0,
+            seg_radii,
             slot_border,
             1.0,
             0.0,
             outline_opacity,
             slot_z,
         ));
-        outset_outlines.push(crate::OutsetOutlineSpec::uniform(
-            outline_idx,
-            seg_rect,
-            4.0,
-            crate::OutlineWidthRole::Scaled(0.5),
-        ));
+        outset_outlines.push(
+            crate::OutsetOutlineSpec::with_radii(
+                outline_idx,
+                seg_rect,
+                seg_radii,
+                crate::OutlineWidthRole::Scaled(0.5),
+            )
+            .with_inner_prim_index(slot_idx),
+        );
         let indicator_fill = if is_active && !slot_disabled {
             Token::PRIMARY
         } else {
@@ -1015,7 +1102,7 @@ pub fn shape_and_emit_segmented_with_state(
     }
 
     let focus_visual = (control.focus_visible && !disabled)
-        .then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
+        .then(|| crate::FocusVisualSpec::standard(desc.rect, SEGMENTED_FRAME_RADIUS));
 
     let mut list_a11y = A11yNode::new(Role::TabList, "Segmented", desc.rect)
         .disabled(disabled)
@@ -1027,6 +1114,8 @@ pub fn shape_and_emit_segmented_with_state(
         primitives,
         payloads,
         outset_outlines,
+        concentric_prim_fallbacks,
+        concentric_outer: Some((desc.rect, [SEGMENTED_FRAME_RADIUS; 4])),
         hit: None,
         a11y: Some(list_a11y),
         focusable: false,
@@ -1036,6 +1125,7 @@ pub fn shape_and_emit_segmented_with_state(
 
     for index in 0..count {
         let seg_rect = desc.segment_rect(index);
+        let seg_radii = segment_concentric_radii(desc, seg_rect);
         let is_active = index == active_index;
         let slot_disabled = disabled || desc.is_disabled(index);
         let sub_key = segmented_slot_node(node, index);
@@ -1054,7 +1144,10 @@ pub fn shape_and_emit_segmented_with_state(
             out.with_sub_control(
                 sub_key,
                 HitRegion::new(sub_key, CONTROL_LAYER, u32::from(slot_z), seg_rect)
-                    .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
+                    .with_shape(Shape::Rounded {
+                        radii: seg_radii,
+                        corner_n: 2.0,
+                    })
                     .with_cursor(CursorKind::Pointer),
                 a11y,
                 false,
@@ -1125,7 +1218,7 @@ mod tests {
         assert!((outline.size[1] - (seg_rect.size.y + 2.0)).abs() < 1e-3);
         assert_eq!(
             outline.corner_radii,
-            unbound_math::f16::pack_radii([5.0; 4])
+            unbound_math::f16::pack_radii([3.0; 4])
         );
         let indicator = output.primitives[2];
         assert_eq!(indicator.fill_token_or_uv, Token::PRIMARY.raw() as u32);
@@ -1404,5 +1497,111 @@ mod tests {
             (p.size[1] - 2.0).abs() < 1e-3 && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
         }));
         assert!(disabled_out.focus_visual.is_none());
+    }
+
+    #[test]
+    fn segmented_concentric_inner_radii_match_slot_position_across_scales() {
+        use unbound_theme::{CornerContext, CornerPreset, CornerRadiusScale, CornerSettings};
+
+        let multi = desc().with_selected(0);
+        let single = SegmentedDesc::new(Rect::new(0.0, 0.0, 120.0, 32.0), &["Only"]);
+
+        // (preset, scale, expected_outer_corner, expected_fallback)
+        let cases = [
+            (CornerPreset::Sharp, CornerRadiusScale::Standard, 0.0, 0.0),
+            (CornerPreset::CssRound, CornerRadiusScale::None, 0.0, 0.0),
+            (CornerPreset::CssRound, CornerRadiusScale::Compact, 1.0, 1.5),
+            (
+                CornerPreset::CssRound,
+                CornerRadiusScale::Standard,
+                2.0,
+                2.0,
+            ),
+            (
+                CornerPreset::XiaomiAlive,
+                CornerRadiusScale::Generous,
+                4.0,
+                3.0,
+            ),
+            (
+                CornerPreset::IosSquircle,
+                CornerRadiusScale::Generous,
+                4.0,
+                3.0,
+            ),
+        ];
+
+        for (preset, scale, exp_outer, exp_fb) in cases {
+            let corner_ctx = CornerContext::new(CornerSettings {
+                preset,
+                radius_scale: scale,
+                custom_n: 3.0,
+            });
+            let mut collector = crate::SceneCollector::default();
+            collector.set_corner_context(corner_ctx);
+            collector.push(
+                0x5E11,
+                emit_segmented(0x5E11, &multi, ControlState::default()),
+            );
+
+            let seg0_x = multi.segment_rect(0).origin.x;
+            let seg1_x = multi.segment_rect(1).origin.x;
+            let seg2_x = multi.segment_rect(2).origin.x;
+            let seg_h = multi.segment_rect(0).size.y;
+            let find_slot = |x: f32| {
+                collector
+                    .primitives
+                    .iter()
+                    .find(|p| (p.local_pos[0] - x).abs() < 0.01 && (p.size[1] - seg_h).abs() < 0.01)
+                    .expect("segment slot primitive must exist")
+            };
+
+            let first = find_slot(seg0_x);
+            let middle = find_slot(seg1_x);
+            let last = find_slot(seg2_x);
+            assert_eq!(
+                unbound_math::f16::unpack_radii(first.corner_radii),
+                [exp_outer, exp_fb, exp_fb, exp_outer],
+                "first slot mismatch for {preset:?}/{scale:?}"
+            );
+            assert_eq!(
+                unbound_math::f16::unpack_radii(middle.corner_radii),
+                [exp_fb; 4],
+                "middle slot mismatch for {preset:?}/{scale:?}"
+            );
+            assert_eq!(
+                unbound_math::f16::unpack_radii(last.corner_radii),
+                [exp_fb, exp_outer, exp_outer, exp_fb],
+                "last slot mismatch for {preset:?}/{scale:?}"
+            );
+            for slot in [first, middle, last] {
+                assert!(!slot.is_corner_exempt());
+                assert!((slot.corner_n() - corner_ctx.settings.effective_n()).abs() < 0.05);
+            }
+
+            // 单项 Segmented 四角全部贴合外槽角位
+            let mut single_collector = crate::SceneCollector::default();
+            single_collector.set_corner_context(corner_ctx);
+            single_collector.push(
+                0x5E12,
+                emit_segmented(0x5E12, &single, ControlState::default()),
+            );
+            let only_rect = single.segment_rect(0);
+            let only = single_collector
+                .primitives
+                .iter()
+                .find(|p| {
+                    (p.local_pos[0] - only_rect.origin.x).abs() < 0.01
+                        && (p.size[1] - only_rect.size.y).abs() < 0.01
+                })
+                .expect("single segment slot primitive must exist");
+            assert_eq!(
+                unbound_math::f16::unpack_radii(only.corner_radii),
+                [exp_outer; 4],
+                "single slot mismatch for {preset:?}/{scale:?}"
+            );
+            assert!(!only.is_corner_exempt());
+            assert!((only.corner_n() - corner_ctx.settings.effective_n()).abs() < 0.05);
+        }
     }
 }

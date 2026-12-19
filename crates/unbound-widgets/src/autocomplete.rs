@@ -7,9 +7,9 @@ use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_text::search::{SearchConfig, SearchMatcher};
-use unbound_theme::Token;
+use unbound_theme::{Token, concentric_inner_radii};
 
-use crate::primitive::{glyphs, outlined, surface};
+use crate::primitive::{glyphs, outlined, surface, surface_radii};
 use crate::selection_indicator::{SelectionIndicatorState, push_selection_indicator};
 use crate::switch::CONTROL_LAYER;
 use crate::{
@@ -529,10 +529,24 @@ pub fn emit_autocomplete_with_suggestions(
                 // ListViewItem 的静息底色是透明，让浮层底色透出来。
                 Token::NONE
             };
+            let row_radii = concentric_inner_radii(
+                [
+                    popup_r.origin.x,
+                    popup_r.origin.y,
+                    popup_r.width(),
+                    popup_r.height(),
+                ],
+                [8.0; 4],
+                [
+                    row_r.origin.x,
+                    row_r.origin.y,
+                    row_r.width(),
+                    row_r.height(),
+                ],
+                [4.0; 4],
+            );
             overlay
-                .primitives
-                // ListViewItem 圆角 = ControlCornerRadius = 4。
-                .push(surface(row_r, 4.0, row_fill, 1));
+                .push_concentric_primitive(surface_radii(row_r, row_radii, row_fill, 1), [4.0; 4]);
             push_selection_indicator(
                 &mut overlay.primitives,
                 row_r,

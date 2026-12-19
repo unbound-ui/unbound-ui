@@ -131,6 +131,12 @@ pub enum Draw2dCommand {
         rgba: [u8; 4],
         radius: f32,
     },
+    /// 任意直接 RGBA8 四角独立圆角实心矩形（`[TL, TR, BR, BL]`）。
+    SolidRectRgbaRadii {
+        rect: Rect,
+        rgba: [u8; 4],
+        radii: [f32; 4],
+    },
     /// 外部纹理批量绘制命令（支持归一化 UV 裁切 `[u_min, v_min, u_max, v_max]`、圆角、不透明度、
     /// 可选局部 2D 仿射变换、通道隔离掩码、Alpha 开关、7 档重建采样滤波与 Halo UV 内缩标志）。
     ///
@@ -313,6 +319,12 @@ impl Draw2dCommand {
         Self::SolidRectRgba { rect, rgba, radius }
     }
 
+    /// 构造任意直接 RGBA8 四角独立圆角实心矩形命令（`[TL, TR, BR, BL]`）。
+    #[must_use]
+    pub const fn solid_rect_rgba_radii(rect: Rect, rgba: [u8; 4], radii: [f32; 4]) -> Self {
+        Self::SolidRectRgbaRadii { rect, rgba, radii }
+    }
+
     /// 构造外部纹理批量绘制命令（`uv_rect` 为 `[u_min, v_min, u_max, v_max]`）。
     #[must_use]
     pub const fn external_image(
@@ -438,6 +450,7 @@ impl Draw2dCommand {
             | Self::GradientRect { .. }
             | Self::CheckerboardRect { .. }
             | Self::SolidRectRgba { .. }
+            | Self::SolidRectRgbaRadii { .. }
             | Self::ExternalImage { .. }
             | Self::AssetImage { .. }
             | Self::Glyph { .. }
@@ -464,7 +477,7 @@ impl Draw2dCommand {
             | Self::Text { opacity: o, .. } => {
                 *o = opacity;
             }
-            Self::SolidRectRgba { rgba, .. } => {
+            Self::SolidRectRgba { rgba, .. } | Self::SolidRectRgbaRadii { rgba, .. } => {
                 let scale = if opacity.is_finite() {
                     opacity.clamp(0.0, 1.0)
                 } else {
@@ -1398,6 +1411,38 @@ fn emit_draw_list_inner(
                 let mut prim = primitive::instance(
                     world_rect,
                     [clamped_radius; 4],
+                    Token::NONE,
+                    Token::NONE,
+                    0.0,
+                    0.0,
+                    PrimType::RoundedRect,
+                    SubElement::Background,
+                    z_base,
+                );
+                prim.fill_token_or_uv = pack_rgba8(*rgba);
+                prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+                    PrimType::RoundedRect,
+                    BlendMode::Normal,
+                    PrimFlags::with_sub(SubElement::Background, PrimFlags::DIRECT_RGBA_FILL).bits(),
+                );
+                prim.clip_idx = clip_idx;
+                prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z_base, 1.0);
+                output.primitives.push(prim);
+            }
+            Draw2dCommand::SolidRectRgbaRadii { rect, rgba, radii } => {
+                if rect.width() <= 0.0 || rect.height() <= 0.0 || rgba[3] == 0 {
+                    continue;
+                }
+                let clamped_radii = radii.map(|r| if r.is_finite() { r.max(0.0) } else { 0.0 });
+                let world_rect = Rect::new(
+                    origin.x + rect.origin.x,
+                    origin.y + rect.origin.y,
+                    rect.width(),
+                    rect.height(),
+                );
+                let mut prim = primitive::instance(
+                    world_rect,
+                    clamped_radii,
                     Token::NONE,
                     Token::NONE,
                     0.0,
