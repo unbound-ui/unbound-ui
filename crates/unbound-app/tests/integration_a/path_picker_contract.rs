@@ -875,7 +875,7 @@ fn path_picker_dropdown_open_hides_focused_validation_bubble_with_zero_shift() {
     let desc = PathPickerDesc::directory(r"C:\Invalid*Path")
         .with_completion_suggestions(vec![r"C:\Apps\".to_owned()]);
     {
-        let mut store = rt.context().widget_state.borrow_mut();
+        let mut store = rt.context().state_store_mut();
         let comp = store.entry::<PathPickerCompletionState>(dropdown_key);
         comp.on_focus_gained(&desc, r"C:\Invalid*Path");
         comp.on_text_changed(&desc, r"C:\Invalid*Path");
@@ -1025,7 +1025,7 @@ fn path_picker_managed_end_to_end_completion_dropdown_history_persistence_and_es
     let _ = rt2.key(AppKey::Delete, true, shift);
     let _ = rt2.frame(0.032);
     {
-        let store = rt2.context().widget_state.borrow();
+        let store = rt2.state_store();
         let comp = store
             .get::<PathPickerCompletionState>(dropdown_key)
             .expect("PathPickerCompletionState mounted");

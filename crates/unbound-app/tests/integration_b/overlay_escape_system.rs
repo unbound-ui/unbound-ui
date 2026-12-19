@@ -1670,7 +1670,7 @@ fn address_bar_focused_two_stage_escape_controlled_and_uncontrolled_and_modal_pr
         "first Escape must remove AddressBar dropdown overlay from OverlayManager"
     );
     {
-        let mut store = rt.context().widget_state.borrow_mut();
+        let mut store = rt.context().state_store_mut();
         let st = store
             .get_mut::<AddressBarState>(BAR_KEY)
             .expect("AddressBarState must be mounted");
@@ -1693,7 +1693,7 @@ fn address_bar_focused_two_stage_escape_controlled_and_uncontrolled_and_modal_pr
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     assert!(consumed2);
     {
-        let mut store = rt.context().widget_state.borrow_mut();
+        let mut store = rt.context().state_store_mut();
         let st = store
             .get_mut::<AddressBarState>(BAR_KEY)
             .expect("AddressBarState must be mounted");
@@ -1770,7 +1770,7 @@ fn address_bar_unfocused_escape_closes_uncontrolled_widget_state_store_dropdown(
     assert!(!rt.overlays().stack().contains(dropdown_key));
 
     // 验证 finalize_escape_dismissed_overlay 已同步关闭 WidgetStateStore 中的 AddressBarState 下拉态。
-    let store = rt.context().widget_state.borrow();
+    let store = rt.state_store();
     let st = store
         .get::<AddressBarState>(BAR_KEY)
         .expect("AddressBarState must exist in WidgetStateStore");
