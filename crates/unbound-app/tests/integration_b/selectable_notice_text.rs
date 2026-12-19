@@ -99,7 +99,7 @@ fn drag_select(rt: &mut AppRuntime<SelectableNoticeApp>, start: Vec2, end: Vec2)
     let _ = rt.frame(0.016);
 }
 
-fn click_at(rt: &mut AppRuntime<SelectableNoticeApp>, pos: Vec2, button: PointerButton) {
+fn click_at<A: Application>(rt: &mut AppRuntime<A>, pos: Vec2, button: PointerButton) {
     rt.pointer_move(pos);
     rt.pointer_down(pos, button);
     rt.pointer_up(pos, button);
@@ -351,4 +351,158 @@ fn toast_stack_pauses_expiration_while_hovered_or_text_selection_active() {
     }
     assert_eq!(expired, vec![101]);
     assert!(stack.is_empty());
+}
+
+#[test]
+fn builtin_text_context_menu_uses_semantic_ids_and_shift_f10_fallback() {
+    let mut rt = AppRuntime::new(SelectableNoticeApp, Vec2::new(640.0, 680.0));
+    let _ = rt.frame(0.016);
+
+    // 1. 既有可选中文本右键打开 Selectable 档菜单（含 builtin.copy_text 与 builtin.select_all）。
+    let sel_rect = rt.widget_rect(SELECTABLE_KEY).expect("selectable rect");
+    let word_pos = Vec2::new(sel_rect.origin.x + 12.0, sel_rect.origin.y + 10.0);
+    click_at(&mut rt, word_pos, PointerButton::Right);
+    let copy_rect = rt
+        .builtin_text_context_menu_item_rect_by_id(unbound_app::BUILTIN_COPY_TEXT_MENU_ID)
+        .expect("builtin.copy_text should exist on selectable widget");
+    let select_all_rect = rt
+        .builtin_text_context_menu_item_rect_by_id(unbound_app::BUILTIN_SELECT_ALL_MENU_ID)
+        .expect("builtin.select_all should exist on selectable widget");
+    assert!(copy_rect.height() > 0.0 && select_all_rect.height() > 0.0);
+
+    // 按 Escape 关闭菜单。
+    rt.dispatch(AppEvent::Key {
+        key: AppKey::Escape,
+        pressed: true,
+        modifiers: Modifiers::default(),
+    });
+    let _ = rt.frame(0.016);
+
+    // 2. 通过 Shift+F10 键盘触发焦点元素回退菜单（与鼠标右键共享 helper）。
+    rt.focus_node(Some(SELECTABLE_KEY));
+    let _ = rt.frame(0.016);
+    rt.key(
+        AppKey::F(10),
+        true,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    let _ = rt.frame(0.016);
+    assert!(
+        rt.builtin_text_context_menu_item_rect_by_id(unbound_app::BUILTIN_COPY_TEXT_MENU_ID)
+            .is_some(),
+        "Shift+F10 should open builtin text context menu via shared fallback"
+    );
+}
+
+#[test]
+fn builtin_text_context_menu_routes_tail_system_group_items() {
+    let mut rt = AppRuntime::new(SelectableNoticeApp, Vec2::new(640.0, 680.0));
+    rt.set_devtools_policy(unbound_devtools::DevToolsPolicy::Enabled);
+    rt.set_context_menu_screenshot_policy(unbound_app::ContextMenuScreenshotPolicy::Always);
+    let _ = rt.frame(0.016);
+
+    let sel_rect = rt.widget_rect(SELECTABLE_KEY).expect("selectable rect");
+    let word_pos = Vec2::new(sel_rect.origin.x + 12.0, sel_rect.origin.y + 10.0);
+
+    // 1. 内置文本菜单左键快路径点击 builtin.copy_screenshot 不得被吞掉，必须进入待截图状态。
+    click_at(&mut rt, word_pos, PointerButton::Right);
+    let shot_rect = rt
+        .builtin_text_context_menu_item_rect_by_id(
+            unbound_devtools::BUILTIN_COPY_SCREENSHOT_MENU_ID,
+        )
+        .expect("builtin.copy_screenshot should be appended to builtin text menu");
+    click_at(&mut rt, shot_rect.center(), PointerButton::Left);
+    assert!(
+        rt.has_pending_clipboard_screenshot(),
+        "clicking builtin.copy_screenshot in builtin text menu must schedule screenshot"
+    );
+    rt.cancel_pending_clipboard_screenshot();
+
+    // 2. 内置文本菜单左键快路径点击 devtools.inspect_element 不得被吞掉，必须开启 DevTools。
+    click_at(&mut rt, word_pos, PointerButton::Right);
+    let inspect_rect = rt
+        .builtin_text_context_menu_item_rect_by_id(
+            unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID,
+        )
+        .expect("devtools.inspect_element should be appended to builtin text menu");
+    click_at(&mut rt, inspect_rect.center(), PointerButton::Left);
+    assert!(
+        rt.inspector().enabled(),
+        "clicking devtools.inspect_element in builtin text menu must open DevTools"
+    );
+}
+
+#[test]
+fn bare_text_arena_end_to_end_right_click_copies_full_unelided_text() {
+    struct ArenaTextApp;
+    impl Application for ArenaTextApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut unbound_app::AppContext) {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut (),
+            _event: AppEvent,
+            _ctx: &mut unbound_app::AppContext,
+        ) -> unbound_app::EventOutcome {
+            unbound_app::EventOutcome::default()
+        }
+
+        fn view(&mut self, _state: &(), view: &mut unbound_app::ViewBuilder<'_>) {
+            view.container(
+                0xBEEF,
+                RawNodeDesc::container().size(640.0, 480.0),
+                |_ui| {},
+            );
+            let unelided = "Full unelided status message beyond visual ellipsis";
+            let mut arena = String::from(unelided);
+            let clipped = "Clipped invisible text";
+            let clipped_start = arena.len();
+            arena.push_str(clipped);
+            let spans = vec![
+                unbound_app::TextHitSpan {
+                    rect: Rect::new(20.0, 20.0, 140.0, 24.0),
+                    clip_idx: u32::MAX,
+                    z: 10,
+                    start: 0,
+                    end: unelided.len(),
+                },
+                unbound_app::TextHitSpan {
+                    rect: Rect::new(20.0, 80.0, 140.0, 24.0),
+                    clip_idx: 0,
+                    z: 10,
+                    start: clipped_start,
+                    end: arena.len(),
+                },
+            ];
+            let clips = vec![[20.0, 0.0, 160.0, 60.0]];
+            view.set_frame_text_arena(arena, spans, clips);
+        }
+    }
+
+    let mut rt = AppRuntime::new(ArenaTextApp, Vec2::new(640.0, 480.0));
+    let _ = rt.frame(0.016);
+
+    // 命中未裁剪的截断原文：右键弹出 CopyOnly 并复制完整原文。
+    click_at(&mut rt, Vec2::new(40.0, 32.0), PointerButton::Right);
+    let copy_rect = rt
+        .builtin_text_context_menu_item_rect_by_id(unbound_app::BUILTIN_COPY_TEXT_MENU_ID)
+        .expect("bare text arena span should open builtin CopyOnly context menu");
+    click_at(&mut rt, copy_rect.center(), PointerButton::Left);
+    assert_eq!(
+        rt.context().clipboard_get().as_deref(),
+        Some("Full unelided status message beyond visual ellipsis")
+    );
+
+    // 命中被裁剪在 clip AABB 之外的文本：不得误弹复制菜单。
+    click_at(&mut rt, Vec2::new(40.0, 92.0), PointerButton::Right);
+    assert!(
+        rt.builtin_text_context_menu_item_rect_by_id(unbound_app::BUILTIN_COPY_TEXT_MENU_ID)
+            .is_none(),
+        "clipped text arena span must not open builtin text context menu"
+    );
 }

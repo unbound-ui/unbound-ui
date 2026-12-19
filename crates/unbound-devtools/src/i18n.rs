@@ -887,6 +887,14 @@ pub struct DevToolsStrings {
     pub tex_hdr_ev: &'static str,
     pub tex_hdr_gamma: &'static str,
     pub tex_reset: &'static str,
+    /// 右键菜单框架项：复制文字。
+    pub copy_text: &'static str,
+    /// 右键菜单框架项：全选。
+    pub select_all: &'static str,
+    /// 右键菜单框架项：复制截图。
+    pub copy_screenshot: &'static str,
+    /// 右键菜单框架项：检查元素。
+    pub inspect_element: &'static str,
 }
 
 impl DevToolsStrings {
@@ -1336,6 +1344,10 @@ impl DevToolsStrings {
         tex_hdr_ev: "EV",
         tex_hdr_gamma: "Gamma",
         tex_reset: "Reset",
+        copy_text: "Copy",
+        select_all: "Select All",
+        copy_screenshot: "Copy Screenshot",
+        inspect_element: "Inspect Element",
     };
 
     /// 简体中文文案表。
@@ -1784,6 +1796,10 @@ impl DevToolsStrings {
         tex_hdr_ev: "曝光",
         tex_hdr_gamma: "伽马",
         tex_reset: "重置",
+        copy_text: "复制",
+        select_all: "全选",
+        copy_screenshot: "复制截图",
+        inspect_element: "检查元素",
     };
 
     /// 将通用 [`unbound_widgets::TreeContextMenuLabel`] 映射为当前语言的菜单文案。

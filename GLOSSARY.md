@@ -1116,7 +1116,15 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 
 ## DevTools 本地化词表（DevToolsStrings）
 
-位于 `unbound-widgets::devtools` 的零分配静态双语（`en-US` / `zh-CN`）文案表，配合 `DevToolsLocale` 与运行时对 `AppContext::locale()` 的同步机制，实现 DevTools 面板工具栏、页签、属性分组与右键菜单的实时语言切换，且不引入 `unbound-widgets` 对 `unbound-app` 的反向依赖。
+位于 `unbound-widgets::devtools` 的零分配静态双语（`en-US` / `zh-CN`）文案表，配合 `DevToolsLocale` 与运行时对 `AppContext::locale()` 的同步机制，实现 DevTools 面板工具栏、页签、属性分组与右键菜单的实时语言切换，且不引入 `unbound-widgets` 对 `unbound-app` 的反向依赖。与上下文菜单及截图相关的标准双语词条包括：`Copy` / `复制`、`Select All` / `全选`、`Copy Screenshot` / `复制截图`、`Inspect Element` / `检查元素`。
+
+## 上下文菜单文本复制回退与截图策略
+
+- **`Selectable` / `CopyOnly`（`BuiltinTextContextMenuMode`）**：内置文本右键菜单的两种模式。`Selectable` 面向具备可编辑/可选区语义的文本控件（提供 `builtin.copy_text` 与 `builtin.select_all`）；`CopyOnly` 面向经几何反查回退命中的静态文本/只读展示区（仅提供 `builtin.copy_text`）。
+- **几何反查回退（Geometry Hit-Test Text Fallback）**：当右键点击未命中显式可选文本控件或业务自定义菜单时，宿主沿命中节点几何范围反查最近文本图元/语义片段以决定是否弹出 `CopyOnly` 菜单的确定性回退机制。
+- **`TextHitSpan`**：单帧连续文本 Arena（`FrameTextArena` / `UiCanvas`）的命中区间描述符，仅存储逻辑矩形 `rect`、裁剪节点索引 `clip_idx`、绘制深度 `z` 与指向底层 `text_arena: String` 的 UTF-8 字节偏移 `[start, end)`，实现稳态零 per-string 堆分配。
+- **`ContextMenuScreenshotPolicy`**：控制所有右键菜单尾部框架系统组中 `builtin.copy_screenshot` 显隐的三态策略枚举（`FollowDevTools` / `Always` / `Disabled`，默认 `FollowDevTools`）；与 `DevToolsPolicy` 组合决定宿主是否注入节点/容器区域截图入口。
+
 
 ## 统一图标系统与物理像素光栅化（ADR-0078）
 

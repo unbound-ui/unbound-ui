@@ -1960,3 +1960,79 @@ fn context_menu_devtools_inspect_rebalance_preserves_footer_min_height() {
         "footer rect must fit inside rebalanced menu rect"
     );
 }
+
+#[test]
+fn context_menu_tail_system_group_order_and_policy_dedup() {
+    // 1. FollowDevTools + Enabled：尾部顺序必须是 [separator] -> builtin.copy_screenshot -> devtools.inspect_element，
+    //    且不向业务自定义菜单自动注入 builtin.copy_text。
+    let mut rt = AppRuntime::new(
+        FooterMenuApp::new(Vec2::new(240.0, 90.0)),
+        Vec2::new(640.0, 320.0),
+    );
+    rt.set_devtools_policy(unbound_devtools::DevToolsPolicy::Enabled);
+    rt.set_context_menu_screenshot_policy(unbound_app::ContextMenuScreenshotPolicy::FollowDevTools);
+    rt.frame(0.0);
+
+    let desc = rt
+        .context_menu_desc(FOOTER_MENU_KEY)
+        .expect("resolved desc with tail system group");
+    let copy_text_count = desc
+        .items
+        .iter()
+        .filter(|i| {
+            i.id.as_ref()
+                .is_some_and(|id| id.as_str() == "builtin.copy_text")
+        })
+        .count();
+    assert_eq!(
+        copy_text_count, 0,
+        "business menu must not receive builtin.copy_text"
+    );
+
+    let screenshot_idx = desc
+        .items
+        .iter()
+        .position(|i| {
+            i.id.as_ref()
+                .is_some_and(|id| id.as_str() == unbound_devtools::BUILTIN_COPY_SCREENSHOT_MENU_ID)
+        })
+        .expect("tail screenshot item present");
+    let inspect_idx = desc
+        .items
+        .iter()
+        .position(|i| {
+            i.id.as_ref()
+                .is_some_and(|id| id.as_str() == unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID)
+        })
+        .expect("tail inspect item present");
+    assert_eq!(inspect_idx, screenshot_idx + 1);
+    assert!(desc.items[screenshot_idx - 1].separator);
+
+    // 2. FollowDevTools + HotkeyOnly：两者均不注入。
+    rt.set_devtools_policy(unbound_devtools::DevToolsPolicy::HotkeyOnly);
+    rt.frame(0.0);
+    let desc_hk = rt
+        .context_menu_desc(FOOTER_MENU_KEY)
+        .expect("resolved desc in HotkeyOnly");
+    assert!(!desc_hk.items.iter().any(|i| {
+        i.id.as_ref().is_some_and(|id| {
+            id.as_str() == unbound_devtools::BUILTIN_COPY_SCREENSHOT_MENU_ID
+                || id.as_str() == unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID
+        })
+    }));
+
+    // 3. Always + HotkeyOnly：仅注入 builtin.copy_screenshot。
+    rt.set_context_menu_screenshot_policy(unbound_app::ContextMenuScreenshotPolicy::Always);
+    rt.frame(0.0);
+    let desc_always = rt
+        .context_menu_desc(FOOTER_MENU_KEY)
+        .expect("resolved desc in Always + HotkeyOnly");
+    assert!(desc_always.items.iter().any(|i| {
+        i.id.as_ref()
+            .is_some_and(|id| id.as_str() == unbound_devtools::BUILTIN_COPY_SCREENSHOT_MENU_ID)
+    }));
+    assert!(!desc_always.items.iter().any(|i| {
+        i.id.as_ref()
+            .is_some_and(|id| id.as_str() == unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID)
+    }));
+}

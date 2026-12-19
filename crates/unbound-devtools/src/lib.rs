@@ -257,6 +257,8 @@ const KIND_CONTEXT_SUBMENU_ITEM: u64 = 0x0000_0000_1900_0000;
 
 /// 统一上下文菜单自动注入的「Inspect Element」保留项语义标识符。
 pub const DEVTOOLS_INSPECT_CONTEXT_MENU_ID: &str = "devtools.inspect_element";
+/// 统一上下文菜单自动注入的「Copy Screenshot」保留项语义标识符。
+pub const BUILTIN_COPY_SCREENSHOT_MENU_ID: &str = "builtin.copy_screenshot";
 
 /// `Frame` 面板事件搜索框的稳定焦点标识（与宿主 `DEVTOOLS_*_FOCUS_ID` 命名空间对齐）。
 pub const DEVTOOLS_FRAME_SEARCH_FOCUS_ID: unbound_input::FocusId =
@@ -446,6 +448,7 @@ const STATIC_PANEL_ADD_BUTTON: u64 = 0x00D0;
 const STATIC_PANEL_ADD_MENU: u64 = 0x00D1;
 const STATIC_PANEL_CLOSE_BASE: u64 = 0x00D2; // 0x00D2..=0x00D6 (5 面板关闭按钮)
 const STATIC_PANEL_ADD_ITEM_BASE: u64 = 0x00D7; // 0x00D7..=0x00DB (5 面板加号菜单项)
+const STATIC_COPY_SCREENSHOT: u64 = 0x00DC;
 
 /// 右侧停靠默认抽屉宽度（逻辑像素）。
 pub const DEVTOOLS_DEFAULT_RIGHT_WIDTH: f32 = 380.0;
@@ -2137,6 +2140,8 @@ pub enum DevToolsHitTarget {
     CopySourceButton,
     /// 紧凑诊断摘要一键复制按钮。
     CopySummaryButton,
+    /// 当前选中节点区域截图复制按钮。
+    CopyScreenshotButton,
     /// Elements 树单行（携带 `snapshot.nodes` 下标索引）。
     TreeRow(usize),
     /// Elements 树行展开/折叠箭头（携带 `snapshot.nodes` 下标索引）。
@@ -2608,6 +2613,12 @@ pub const fn devtools_copy_source_key() -> u64 {
 #[must_use]
 pub const fn devtools_copy_summary_key() -> u64 {
     DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_COPY_SUMMARY
+}
+
+/// 构造当前选中节点区域截图复制按钮热区键。
+#[must_use]
+pub const fn devtools_copy_screenshot_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_COPY_SCREENSHOT
 }
 
 /// 构造 Elements 树区滚动容器静态子键。
@@ -3445,6 +3456,7 @@ pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
         DevToolsHitTarget::EventJumpTargetButton(idx) => devtools_event_jump_key(idx),
         DevToolsHitTarget::CopySourceButton => devtools_copy_source_key(),
         DevToolsHitTarget::CopySummaryButton => devtools_copy_summary_key(),
+        DevToolsHitTarget::CopyScreenshotButton => devtools_copy_screenshot_key(),
         DevToolsHitTarget::TreeRow(node_index) => devtools_tree_row_key(node_index),
         DevToolsHitTarget::TreeToggle(node_index) => devtools_tree_toggle_key(node_index),
         DevToolsHitTarget::ViolationRow(index) => devtools_violation_row_key(index),
@@ -3644,6 +3656,7 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
             )),
             STATIC_COPY_SOURCE => Some(DevToolsHitTarget::CopySourceButton),
             STATIC_COPY_SUMMARY => Some(DevToolsHitTarget::CopySummaryButton),
+            STATIC_COPY_SCREENSHOT => Some(DevToolsHitTarget::CopyScreenshotButton),
             STATIC_CONTEXT_MENU => Some(DevToolsHitTarget::ContextMenu),
             STATIC_PANEL_ELEMENTS => Some(DevToolsHitTarget::PanelTab(DevToolsPanel::Elements)),
             STATIC_PANEL_CONSOLE => Some(DevToolsHitTarget::PanelTab(DevToolsPanel::Console)),
@@ -4285,6 +4298,8 @@ pub enum DevToolsAction {
     CopySourceLoc,
     /// 请求复制当前选中节点的紧凑诊断摘要。
     CopySummary,
+    /// 请求将当前选中节点的区域渲染结果复制到剪贴板（由宿主发起两帧隔离异步捕获）。
+    CopySelectedScreenshot,
     /// 从违规条目跳转并选中目标节点。
     JumpToViolation(u64),
     /// 按逻辑像素增量调整抽屉宽度（Right/Left）或高度（Bottom）。
@@ -4754,6 +4769,8 @@ pub enum DevToolsContextAction {
     CopySourceLocation,
     /// 复制节点紧凑诊断摘要。
     CopyNodeSummary,
+    /// 将该节点的区域渲染结果复制到剪贴板（由宿主发起两帧隔离异步捕获）。
+    CopyNodeScreenshot,
     /// 递归展开该节点及其全部后代子树。
     ExpandRecursively,
     /// 折叠该节点及其全部子节点。
@@ -4845,6 +4862,7 @@ impl DevToolsContextAction {
             Self::CopyNodeKey => strings.menu_copy_key,
             Self::CopySourceLocation => strings.menu_copy_source_loc,
             Self::CopyNodeSummary => strings.menu_copy_summary,
+            Self::CopyNodeScreenshot => strings.copy_screenshot,
             Self::ExpandRecursively => strings.menu_expand_recursively,
             Self::CollapseChildren => strings.menu_collapse_children,
             Self::SelectParent => strings.menu_select_parent,
@@ -6608,7 +6626,9 @@ impl DevToolsState {
                 self.selected_key = Some(node_key);
                 self.pick_mode = DevToolsPickMode::Off;
             }
-            DevToolsAction::CopySourceLoc | DevToolsAction::CopySummary => {}
+            DevToolsAction::CopySourceLoc
+            | DevToolsAction::CopySummary
+            | DevToolsAction::CopySelectedScreenshot => {}
             DevToolsAction::JumpToViolation(node_key) => {
                 self.selected_key = Some(node_key);
                 self.pick_mode = DevToolsPickMode::Off;
@@ -7476,6 +7496,11 @@ impl DevToolsState {
                 false,
             ),
             make(DevToolsContextAction::CopyNodeSummary, true, false),
+            make(
+                DevToolsContextAction::CopyNodeScreenshot,
+                !node.world_rect.is_empty() && !node.clip_rect.is_some_and(|c| c.is_empty()),
+                false,
+            ),
         ];
         items.extend(build_devtools_tree_menu_items(tree_ctx, strings, true));
         items.extend([
@@ -8100,12 +8125,13 @@ mod tests {
     use super::{
         BoxModelMetrics, DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_RIGHT_WIDTH,
         DEVTOOLS_KEY_BASE, DEVTOOLS_MIN_BOTTOM_HEIGHT, DEVTOOLS_MIN_RIGHT_WIDTH, DevToolsAction,
-        DevToolsDockSide, DevToolsEventFilter, DevToolsHitTarget, DevToolsLayoutSnapshot,
-        DevToolsNodeItem, DevToolsPanel, DevToolsPerfStats, DevToolsPickMode, DevToolsSnapshot,
-        DevToolsState, DevToolsTab, DevToolsTargetWindow, EventTraceEntry, PerformanceSubView,
-        PseudoStateKind, decode_devtools_key, devtools_capture_pass_row_key,
-        devtools_capture_primitive_jump_key, devtools_capture_primitive_row_key,
-        devtools_clear_overrides_key, devtools_close_button_key, devtools_copy_source_key,
+        DevToolsContextAction, DevToolsDockSide, DevToolsEventFilter, DevToolsHitTarget,
+        DevToolsLayoutSnapshot, DevToolsLocale, DevToolsNodeItem, DevToolsPanel, DevToolsPerfStats,
+        DevToolsPickMode, DevToolsSnapshot, DevToolsState, DevToolsStrings, DevToolsTab,
+        DevToolsTargetWindow, EventTraceEntry, PerformanceSubView, PseudoStateKind,
+        decode_devtools_key, devtools_capture_pass_row_key, devtools_capture_primitive_jump_key,
+        devtools_capture_primitive_row_key, devtools_clear_overrides_key,
+        devtools_close_button_key, devtools_copy_screenshot_key, devtools_copy_source_key,
         devtools_detail_scroll_key, devtools_dock_menu_key, devtools_dock_option_key,
         devtools_dock_toggle_key, devtools_event_filter_key, devtools_event_jump_key,
         devtools_event_row_key, devtools_events_clear_key, devtools_events_pause_key,
@@ -9119,5 +9145,52 @@ mod tests {
             1200.0,
         );
         assert_eq!(perf_area.persistence, ScrollPersistence::Ephemeral);
+    }
+
+    #[test]
+    fn copy_node_screenshot_menu_item_respects_clipped_out_and_locale() {
+        let key = encode_devtools_key(DevToolsHitTarget::CopyScreenshotButton);
+        assert_eq!(key, devtools_copy_screenshot_key());
+        assert_eq!(
+            decode_devtools_key(key),
+            Some(DevToolsHitTarget::CopyScreenshotButton)
+        );
+
+        let visible_node = DevToolsNodeItem {
+            tree_path: "Root/Card".to_owned(),
+            world_rect: Rect::new(10.0, 10.0, 120.0, 60.0),
+            clip_rect: Some(Rect::new(0.0, 0.0, 800.0, 600.0)),
+            ..sample_node(0x101, None, 0, false, "Card", "Visible")
+        };
+        let clipped_node = DevToolsNodeItem {
+            key: 0x102,
+            clip_rect: Some(Rect::ZERO),
+            ..visible_node.clone()
+        };
+        let snapshot = DevToolsSnapshot {
+            nodes: vec![visible_node, clipped_node],
+            ..DevToolsSnapshot::default()
+        };
+        let mut state = DevToolsState::new();
+        state.locale = DevToolsLocale::ZhCn;
+
+        state.open_tree_context_menu_with_source(&snapshot, 0, Vec2::new(20.0, 20.0), false);
+        let visible_item = state
+            .context_menu
+            .items
+            .iter()
+            .find(|i| i.action == DevToolsContextAction::CopyNodeScreenshot)
+            .expect("CopyNodeScreenshot item must exist for visible node");
+        assert!(visible_item.enabled);
+        assert_eq!(visible_item.label, DevToolsStrings::ZH_CN.copy_screenshot);
+
+        state.open_tree_context_menu_with_source(&snapshot, 1, Vec2::new(20.0, 20.0), false);
+        let clipped_item = state
+            .context_menu
+            .items
+            .iter()
+            .find(|i| i.action == DevToolsContextAction::CopyNodeScreenshot)
+            .expect("CopyNodeScreenshot item must exist for clipped node");
+        assert!(!clipped_item.enabled);
     }
 }

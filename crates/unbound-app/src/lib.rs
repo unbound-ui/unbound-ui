@@ -77,6 +77,11 @@ pub mod bc7_assets;
 pub mod canvas_camera;
 mod caret_blink;
 use caret_blink::{CaretBlinkController, CaretBlinkSnapshot};
+pub mod clipboard_screenshot;
+pub use clipboard_screenshot::{
+    ClipboardScreenshotError, ClipboardScreenshotStage, ContextMenuScreenshotPolicy,
+    PendingClipboardScreenshot,
+};
 pub mod clock;
 pub mod collapsible_split_pane;
 pub use collapsible_split_pane::{
@@ -236,6 +241,10 @@ pub mod scheduler;
 pub mod settings;
 pub mod settings_archetypes;
 pub(crate) mod shell_context_menu;
+pub(crate) mod text_copy_fallback;
+pub use text_copy_fallback::{
+    BUILTIN_COPY_TEXT_MENU_ID, BUILTIN_SELECT_ALL_MENU_ID, FrameTextArena, TextHitSpan,
+};
 pub mod snapshot_cache_pool;
 pub mod splash;
 pub mod startup_trace;
@@ -2531,6 +2540,10 @@ pub struct AppContext {
     pub devtools_policy: unbound_devtools::DevToolsPolicy,
     /// 待同步回运行时的 UI DevTools 策略覆写。
     pending_devtools_policy: Option<unbound_devtools::DevToolsPolicy>,
+    /// 当前生效的宿主右键菜单截图策略（只读镜像，每帧由运行时同步）。
+    pub context_menu_screenshot_policy: ContextMenuScreenshotPolicy,
+    /// 待同步回运行时的宿主右键菜单截图策略覆写。
+    pending_context_menu_screenshot_policy: Option<ContextMenuScreenshotPolicy>,
     /// 待同步回运行时的 UI DevTools 开关切换请求。
     pending_devtools_toggle: bool,
     /// 待同步回运行时的 UI DevTools Pick 模式切换请求。
@@ -2929,6 +2942,8 @@ impl AppContext {
             devtools_open: false,
             devtools_policy: unbound_devtools::DevToolsPolicy::Enabled,
             pending_devtools_policy: None,
+            context_menu_screenshot_policy: ContextMenuScreenshotPolicy::default(),
+            pending_context_menu_screenshot_policy: None,
             pending_devtools_toggle: false,
             pending_devtools_pick: false,
             pending_devtools_inspect_at: None,
@@ -3113,6 +3128,27 @@ impl AppContext {
         self.clipboard
             .borrow_mut()
             .clear()
+            .map_err(|err| err.to_string())
+    }
+
+    /// 从当前激活的剪贴板提供者读取 RGBA8 图像（`width, height, rgba`），并返回底层错误。
+    pub fn try_clipboard_get_image_rgba(&self) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+        self.clipboard
+            .borrow_mut()
+            .read_image_rgba()
+            .map_err(|err| err.to_string())
+    }
+
+    /// 向当前激活的剪贴板提供者写入 RGBA8 图像，并返回底层错误。
+    pub fn try_clipboard_set_image_rgba(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), String> {
+        self.clipboard
+            .borrow_mut()
+            .write_image_rgba(width, height, rgba)
             .map_err(|err| err.to_string())
     }
 
@@ -4239,6 +4275,12 @@ impl AppContext {
     pub fn set_devtools_policy(&mut self, policy: unbound_devtools::DevToolsPolicy) {
         self.devtools_policy = policy;
         self.pending_devtools_policy = Some(policy);
+    }
+
+    /// 设置窗口级宿主右键菜单截图策略（`FollowDevTools` / `Always` / `Disabled`）。
+    pub fn set_context_menu_screenshot_policy(&mut self, policy: ContextMenuScreenshotPolicy) {
+        self.context_menu_screenshot_policy = policy;
+        self.pending_context_menu_screenshot_policy = Some(policy);
     }
 
     /// 请求切换 UI DevTools 面板开关（若当前策略为 `Disabled` 则被忽略）。
@@ -7974,6 +8016,8 @@ pub struct ViewBuilder<'a> {
     semantic_intents: &'a mut FxHashMap<u64, SemanticIntent>,
     /// 本帧通过自绘/批绘通道上报的逻辑语义子区（零 Taffy 节点增量）。
     semantic_regions: &'a mut Vec<(Option<NodeId>, SemanticRegion)>,
+    /// 帧间复用容量的连续文本 Arena（供 `UiCanvas` 写回并在右键回退时同步查询）。
+    frame_text_arena: &'a mut text_copy_fallback::FrameTextArena,
     /// 跨线程事件投递句柄：后台任务（如图片生成）完成后唤醒 UI 线程。
     event_sender: Option<AppEventSender>,
     depth: u16,
@@ -8354,6 +8398,23 @@ impl<'a> ViewBuilder<'a> {
             scale,
             self.ctx.theme == ThemeKind::HighContrast,
         );
+    }
+
+    /// 取出上一帧连续文本 Arena 缓冲区供 `UiCanvas::with_text_arena_bufs` 复用容量。
+    #[must_use]
+    pub fn take_text_arena_bufs(&mut self) -> (String, Vec<TextHitSpan>) {
+        self.frame_text_arena.take_bufs()
+    }
+
+    /// 写回本帧 `UiCanvas` 记录的连续文本 Arena 与裁剪 AABB 快照。
+    pub fn set_frame_text_arena(
+        &mut self,
+        text: String,
+        spans: Vec<TextHitSpan>,
+        clip_aabbs: Vec<[f32; 4]>,
+    ) {
+        self.frame_text_arena
+            .replace_from_bufs(text, spans, clip_aabbs);
     }
 
     /// 追加带 64B 双纹理对比参数表的控件输出（自动重定位 `compare_diff_idx` 索引，ADR-0144）。
@@ -20153,11 +20214,14 @@ struct ActiveContextMenuLevel {
 /// 运行时为只读可选文本与提示家族内置的右键菜单保留键。
 const BUILTIN_TEXT_CONTEXT_MENU_KEY: u64 = 0x5E1E_C7ED_C097_E470;
 
-/// 运行时托管的只读文本右键上下文菜单（「Copy」/「Select All」）打开状态。
-#[derive(Clone, Copy, Debug)]
+/// 运行时托管的内置文本右键上下文菜单打开状态。
+#[derive(Clone, Debug)]
 struct BuiltinTextContextMenu {
     target_key: u64,
     anchor: Vec2,
+    mode: text_copy_fallback::BuiltinTextContextMenuMode,
+    /// `CopyOnly` 模式下预解析的待复制原文（`Selectable` 模式恒为 `None`，实时走选区优先）。
+    copy_payload: Option<String>,
 }
 
 struct ActiveContextMenu {
@@ -20175,6 +20239,8 @@ struct ActiveContextMenu {
     open_submenu_path: Vec<usize>,
     /// 所有已展开层级的面板快照（索引 0 为根菜单，索引 `d` 为第 `d` 级子菜单）。
     levels: Vec<ActiveContextMenuLevel>,
+    /// 若本菜单由运行时自动追加了「Copy Screenshot」保留项，记录其在根菜单中的索引。
+    screenshot_item_index: Option<usize>,
     /// 若本菜单由运行时自动追加了「Inspect Element」保留项，记录其在根菜单中的索引。
     inspect_item_index: Option<usize>,
     /// 触发该上下文菜单时的逻辑坐标（点击「Inspect Element」时据此拾取原目标元素）。
@@ -20692,6 +20758,8 @@ pub struct AppRuntime<A: Application> {
     last_observed_console_revision: u64,
     /// UI DevTools 内置启用策略（默认 [`unbound_devtools::DevToolsPolicy::Enabled`]）。
     devtools_policy: unbound_devtools::DevToolsPolicy,
+    /// 宿主右键菜单尾部系统组「复制截图」项注入策略（默认 [`ContextMenuScreenshotPolicy::FollowDevTools`]）。
+    context_menu_screenshot_policy: ContextMenuScreenshotPolicy,
     /// 最近一次右键按下的逻辑坐标（供上下文菜单「Inspect Element」精准锁定原目标节点）。
     last_right_click_pos: Option<Vec2>,
     /// 宿主通过 [`Self::set_devtools_top_inset`] 显式设置的兼容记录值（顶层视口切分后不再影响布局）。
@@ -20739,6 +20807,10 @@ pub struct AppRuntime<A: Application> {
     pending_frame_pixel_history: Option<(u64, [u32; 2])>,
     /// 待在下一 GPU 帧执行的 Frame 面板当前纹理 PNG 私有目录导出请求。
     pending_frame_export: bool,
+    /// 待处理的两帧隔离异步区域截图槽位。
+    pending_clipboard_screenshot: Option<PendingClipboardScreenshot>,
+    /// 最近一次区域截图的结果状态（成功时为物理像素 `(width, height)`）。
+    last_clipboard_screenshot_feedback: Option<Result<(u32, u32), ClipboardScreenshotError>>,
     /// `Frame` 面板画布最近一次左键点击时间戳（毫秒，用于双击重置 Fit）。
     frame_last_canvas_click_ms: Option<u64>,
     /// 待提交给 GPU 的 VRAM PNG 导出请求资源 ID。
@@ -20789,6 +20861,8 @@ pub struct AppRuntime<A: Application> {
     /// 请求原生材质只会得到「内容盖住材质」的结果，必须继续走自绘。
     premultiplied_surface: bool,
     node_keys: FxHashMap<u64, NodeId>,
+    /// 最近一帧 `UiCanvas` 上报的连续文本 Arena 快照（保留容量，供右键复制回退命中）。
+    last_frame_text_arena: text_copy_fallback::FrameTextArena,
     /// 命中区域键 → 所属控件节点键，由 `SceneCollector` 每帧登记。
     hit_owners: FxHashMap<u64, u64>,
     overlay_hit_owners: FxHashMap<u64, u64>,
@@ -21168,6 +21242,8 @@ impl<A: Application> AppRuntime<A> {
             console_subscription: None,
             last_observed_console_revision: 0,
             devtools_policy: unbound_devtools::DevToolsPolicy::Enabled,
+            context_menu_screenshot_policy: ContextMenuScreenshotPolicy::default(),
+            last_frame_text_arena: text_copy_fallback::FrameTextArena::new(),
             last_right_click_pos: None,
             devtools_top_inset_override: None,
             full_viewport: viewport,
@@ -21192,6 +21268,8 @@ impl<A: Application> AppRuntime<A> {
             frame_pixel_history_cache: None,
             pending_frame_pixel_history: None,
             pending_frame_export: false,
+            pending_clipboard_screenshot: None,
+            last_clipboard_screenshot_feedback: None,
             frame_last_canvas_click_ms: None,
             pending_vram_export: None,
             active_vram_readback: None,
@@ -25124,6 +25202,21 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.try_clipboard_clear()
     }
 
+    /// 从当前激活的剪贴板提供者读取 RGBA8 图像（`width, height, rgba`）并返回底层错误。
+    pub fn try_clipboard_get_image_rgba(&self) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+        self.ctx.try_clipboard_get_image_rgba()
+    }
+
+    /// 向当前激活的剪贴板提供者写入 RGBA8 图像并返回底层错误。
+    pub fn try_clipboard_set_image_rgba(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), String> {
+        self.ctx.try_clipboard_set_image_rgba(width, height, rgba)
+    }
+
     /// 按需基于当前帧布局树执行 `unbound-headless` 7 条纯函数几何规则体检（零常态开销）。
     #[must_use]
     pub fn inspect_geometry(&self) -> (unbound_headless::Frame, unbound_headless::Report) {
@@ -26303,17 +26396,18 @@ impl<A: Application> AppRuntime<A> {
         }
         if self.builtin_text_context_menu.is_some() {
             let host_pos = self.to_host_pointer(pos);
-            let hit_item_idx = self.active_context_menus.iter().rev().find_map(|menu| {
+            let hit_item_id = self.active_context_menus.iter().rev().find_map(|menu| {
                 if menu.owner_key != BUILTIN_TEXT_CONTEXT_MENU_KEY {
                     return None;
                 }
                 menu.levels.first().and_then(|lvl| {
                     lvl.items
                         .iter()
-                        .position(|item| item.rect.contains_point(host_pos))
+                        .find(|item| item.rect.contains_point(host_pos))
+                        .and_then(|item| item.id.clone())
                 })
             });
-            let inside_builtin_menu = hit_item_idx.is_some()
+            let inside_builtin_menu = hit_item_id.is_some()
                 || self.active_context_menus.iter().any(|menu| {
                     menu.owner_key == BUILTIN_TEXT_CONTEXT_MENU_KEY
                         && menu
@@ -26322,20 +26416,12 @@ impl<A: Application> AppRuntime<A> {
                             .any(|lvl| lvl.rect.contains_point(host_pos))
                 });
             // 内置文本右键菜单打开在顶层 Toast（LayerTier::GlobalNotice）上方或重叠区时，
-            // 优先按几何热区响应 Copy/Select All，避免被顶层 Toast 命中截断。
+            // 优先按稳定语义 MenuItemId 响应 Copy/Select All，避免被顶层 Toast 命中截断。
             if button == PointerButton::Left
-                && let Some(item_idx) = hit_item_idx
+                && let Some(item_id) = hit_item_id
                 && let Some(menu) = self.builtin_text_context_menu.take()
             {
-                match item_idx {
-                    0 => {
-                        let _ = self.selectable_widget_copy(menu.target_key);
-                    }
-                    1 => {
-                        let _ = self.selectable_widget_select_all(menu.target_key);
-                    }
-                    _ => {}
-                }
+                self.activate_builtin_text_menu_item(&menu, item_id.as_str());
                 self.pointer_gesture_absorption.suppress_double_click();
                 self.force_rebuild = true;
                 let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
@@ -30296,6 +30382,7 @@ impl<A: Application> AppRuntime<A> {
             self.active_panel_stacks.borrow_mut().clear();
             self.animation_demand.borrow_mut().clear();
             self.active_content_animations.borrow_mut().clear();
+            self.last_frame_text_arena.clear();
             let mut view = ViewBuilder {
                 collector: &mut self.collector,
                 compare_diff_params: &mut self.compare_diff_params,
@@ -30325,6 +30412,7 @@ impl<A: Application> AppRuntime<A> {
                 title_bar_slot_shields: &mut self.title_bar_slot_shields,
                 semantic_intents: &mut self.semantic_intents,
                 semantic_regions: &mut self.semantic_regions,
+                frame_text_arena: &mut self.last_frame_text_arena,
                 event_sender,
                 depth: 0,
                 z_base: 0,
@@ -36864,28 +36952,26 @@ impl<A: Application> AppRuntime<A> {
                                 self.ctx.record_tab_context_target(tabs_key, hit_target);
                             }
                             let overlays_before = self.overlays.stack().len();
-                            flags = flags.merge(self.dispatch_bubbling(
-                                "ContextMenu",
-                                node,
-                                |ancestor| AppEvent::ContextMenu {
-                                    node: ancestor,
-                                    pos: position,
-                                },
-                            ));
-                            if self.overlays.stack().len() == overlays_before
-                                && let Some(owner_key) = self.resolve_mounted_widget_key(node)
-                                && self
-                                    .selectable_widget_info(owner_key)
-                                    .is_some_and(|(text, _)| !text.is_empty())
-                            {
-                                self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
-                                    target_key: owner_key,
-                                    anchor: position,
+                            let (menu_dirty, stopped_at) =
+                                self.dispatch_bubbling_inner("ContextMenu", node, |ancestor| {
+                                    AppEvent::ContextMenu {
+                                        node: ancestor,
+                                        pos: position,
+                                    }
                                 });
-                                self.force_rebuild = true;
+                            flags = flags.merge(menu_dirty);
+                            if stopped_at.is_none()
+                                && self.overlays.stack().len() == overlays_before
+                                && self.try_open_builtin_text_context_menu(node, position)
+                            {
                                 flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                             }
                         }
+                    } else if self.router.hover().is_none()
+                        && self.last_frame_text_arena.hit_test(position).is_some()
+                        && self.try_open_builtin_text_context_menu(0, position)
+                    {
+                        flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                     }
                 }
                 flags
@@ -36997,24 +37083,47 @@ impl<A: Application> AppRuntime<A> {
                 )) = self.resolve_context_menu_item_path(target)
                 {
                     self.pointer_gesture_absorption.suppress_double_click();
-                    if menu_owner_key == BUILTIN_TEXT_CONTEXT_MENU_KEY && item_path.len() == 1 {
-                        if let Some(menu) = self.builtin_text_context_menu.take() {
-                            match item_path[0] {
-                                0 => {
-                                    let _ = self.selectable_widget_copy(menu.target_key);
+                    if item_path.len() == 1 {
+                        let screenshot_origin =
+                            self.active_context_menus.iter().rev().find_map(|m| {
+                                if m.owner_key == menu_owner_key
+                                    && m.screenshot_item_index == Some(item_path[0])
+                                {
+                                    Some(m.inspect_origin)
+                                } else {
+                                    None
                                 }
-                                1 => {
-                                    let _ = self.selectable_widget_select_all(menu.target_key);
+                            });
+                        if let Some(origin) = screenshot_origin {
+                            let mut did_close = false;
+                            if menu_owner_key == BUILTIN_TEXT_CONTEXT_MENU_KEY {
+                                self.builtin_text_context_menu = None;
+                            } else {
+                                self.context_menu_submenu_paths.remove(&menu_owner_key);
+                                self.context_menu_lazy_dispatched.remove(&menu_owner_key);
+                                self.context_menu_hover_popovers.remove(&menu_owner_key);
+                                self.context_menu_hover_sessions.remove(&menu_owner_key);
+                                did_close = self.overlays.close(
+                                    menu_owner_key,
+                                    &mut self.focus,
+                                    self.collector.focus_tree(),
+                                );
+                                if did_close {
+                                    self.sync_focus_context();
+                                    self.sync_overlay_context();
                                 }
-                                _ => {}
+                            }
+                            let _ = self.request_context_menu_screenshot_at(origin);
+                            let mut flags = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                            if did_close {
+                                flags = flags.merge(self.dispatch(AppEvent::OverlayDismissed {
+                                    node: menu_owner_key,
+                                }));
                             }
                             self.force_rebuild = true;
-                            let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
-                            self.mark(dirty);
-                            return dirty;
+                            self.mark(flags);
+                            return flags;
                         }
-                    }
-                    if item_path.len() == 1 {
                         let inspect_origin = self.active_context_menus.iter().rev().find_map(|m| {
                             if m.owner_key == menu_owner_key
                                 && m.inspect_item_index == Some(item_path[0])
@@ -37025,18 +37134,23 @@ impl<A: Application> AppRuntime<A> {
                             }
                         });
                         if let Some(origin) = inspect_origin {
-                            self.context_menu_submenu_paths.remove(&menu_owner_key);
-                            self.context_menu_lazy_dispatched.remove(&menu_owner_key);
-                            self.context_menu_hover_popovers.remove(&menu_owner_key);
-                            self.context_menu_hover_sessions.remove(&menu_owner_key);
-                            let did_close = self.overlays.close(
-                                menu_owner_key,
-                                &mut self.focus,
-                                self.collector.focus_tree(),
-                            );
-                            if did_close {
-                                self.sync_focus_context();
-                                self.sync_overlay_context();
+                            let mut did_close = false;
+                            if menu_owner_key == BUILTIN_TEXT_CONTEXT_MENU_KEY {
+                                self.builtin_text_context_menu = None;
+                            } else {
+                                self.context_menu_submenu_paths.remove(&menu_owner_key);
+                                self.context_menu_lazy_dispatched.remove(&menu_owner_key);
+                                self.context_menu_hover_popovers.remove(&menu_owner_key);
+                                self.context_menu_hover_sessions.remove(&menu_owner_key);
+                                did_close = self.overlays.close(
+                                    menu_owner_key,
+                                    &mut self.focus,
+                                    self.collector.focus_tree(),
+                                );
+                                if did_close {
+                                    self.sync_focus_context();
+                                    self.sync_overlay_context();
+                                }
                             }
                             let _ = self.inspect_at(origin);
                             let mut flags = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
@@ -37048,6 +37162,17 @@ impl<A: Application> AppRuntime<A> {
                             self.force_rebuild = true;
                             self.mark(flags);
                             return flags;
+                        }
+                    }
+                    if menu_owner_key == BUILTIN_TEXT_CONTEXT_MENU_KEY && item_path.len() == 1 {
+                        if let Some(menu) = self.builtin_text_context_menu.take() {
+                            if let Some(id) = item_id.as_ref() {
+                                self.activate_builtin_text_menu_item(&menu, id.as_str());
+                            }
+                            self.force_rebuild = true;
+                            let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                            self.mark(dirty);
+                            return dirty;
                         }
                     }
                     if has_submenu {
@@ -38639,6 +38764,153 @@ impl<A: Application> AppRuntime<A> {
             .and_then(|menu| menu.levels.first())
             .and_then(|lvl| lvl.items.get(index))
             .map(|item| item.rect)
+    }
+
+    /// 若当前打开了内置文本右键菜单，按稳定语义 [`unbound_widgets::MenuItemId`] 返回对应菜单项矩形。
+    #[must_use]
+    pub fn builtin_text_context_menu_item_rect_by_id(&self, item_id: &str) -> Option<Rect> {
+        self.active_context_menus
+            .iter()
+            .rev()
+            .find(|menu| menu.owner_key == BUILTIN_TEXT_CONTEXT_MENU_KEY)
+            .and_then(|menu| menu.levels.first())
+            .and_then(|lvl| {
+                lvl.items
+                    .iter()
+                    .find(|item| item.id.as_ref().is_some_and(|id| id.as_str() == item_id))
+            })
+            .map(|item| item.rect)
+    }
+
+    /// 检查给定已挂载控件是否属于密码字段、显式 `copyable == false` 或已完全裁剪不可见节点。
+    fn is_widget_copy_blocked(&self, key: u64) -> bool {
+        if let Some((_, widget)) = self.mounted_widgets.get(&key) {
+            let any = widget.as_any();
+            if any
+                .downcast_ref::<unbound_widgets::TextInputDesc>()
+                .is_some_and(|desc| desc.password)
+            {
+                return true;
+            }
+            if any
+                .downcast_ref::<unbound_widgets::notice::NoticeEntry>()
+                .or_else(|| {
+                    any.downcast_ref::<crate::notice_host::ManagedNoticeCardWidget>()
+                        .map(crate::notice_host::ManagedNoticeCardWidget::entry)
+                })
+                .is_some_and(|entry| !entry.copyable)
+            {
+                return true;
+            }
+        }
+        if let Some(rect) = self.widget_rect(key) {
+            if rect.size.x <= 0.0 || rect.size.y <= 0.0 {
+                return true;
+            }
+        }
+        if let Some(node) = self.semantics().get(key) {
+            if text_copy_fallback::is_sensitive_a11y_node(node) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 鼠标右键与键盘 `Shift+F10` / `ContextMenu` 共享的内置文本复制回退 helper。
+    ///
+    /// 优先级：
+    /// 1. 既有 6 类 `selectable_widget_info` 可选控件（`Selectable` 档，保留选区优先复制）；
+    /// 2. 本帧 `UiCanvas` 连续文本 Arena 命中的叶子裸文本 / 截断原文（`CopyOnly` 档）；
+    /// 3. 分层语义反查回退（`CopyOnly` 档：语义控件 > 容器直属非交互文本聚合）。
+    pub(crate) fn try_open_builtin_text_context_menu(&mut self, node: u64, anchor: Vec2) -> bool {
+        let owner_key = self.resolve_mounted_widget_key(node);
+        // 显式禁止复制的提示卡片、密码输入框与完全裁剪节点直接拒绝回退。
+        if owner_key.is_some_and(|key| self.is_widget_copy_blocked(key))
+            || self.is_widget_copy_blocked(node)
+        {
+            return false;
+        }
+        // 优先级 1：既有 6 类可选中文本控件（显示 Copy + Select All）。
+        if let Some(key) = owner_key
+            && self
+                .selectable_widget_info(key)
+                .is_some_and(|(text, _)| !text.is_empty())
+        {
+            self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
+                target_key: key,
+                anchor,
+                mode: text_copy_fallback::BuiltinTextContextMenuMode::Selectable,
+                copy_payload: None,
+            });
+            self.force_rebuild = true;
+            return true;
+        }
+        // 优先级 2：本帧 `UiCanvas` 连续文本 Arena 命中的叶子裸文本或未截断原文。
+        if let Some(arena_text) = self.last_frame_text_arena.hit_test(anchor)
+            && !arena_text.is_empty()
+        {
+            self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
+                target_key: owner_key.unwrap_or(node),
+                anchor,
+                mode: text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly,
+                copy_payload: Some(arena_text.to_owned()),
+            });
+            self.force_rebuild = true;
+            return true;
+        }
+        // 优先级 3–4：不可选中静态文本与卡片聚合（仅显示 Copy）。
+        let search_key = owner_key.unwrap_or(node);
+        if let Some((target_key, text)) =
+            text_copy_fallback::resolve_a11y_copy_text(self.semantics(), search_key, anchor)
+        {
+            if !self.is_widget_copy_blocked(target_key) && !text.is_empty() {
+                self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
+                    target_key,
+                    anchor,
+                    mode: text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly,
+                    copy_payload: Some(text),
+                });
+                self.force_rebuild = true;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 返回最近一帧 `UiCanvas` 上报的连续文本 Arena 只读视图。
+    #[must_use]
+    pub fn last_frame_text_arena(&self) -> &text_copy_fallback::FrameTextArena {
+        &self.last_frame_text_arena
+    }
+
+    /// 按稳定语义 [`unbound_widgets::MenuItemId`] 执行内置文本右键菜单动作。
+    fn activate_builtin_text_menu_item(&mut self, menu: &BuiltinTextContextMenu, item_id: &str) {
+        match item_id {
+            BUILTIN_COPY_TEXT_MENU_ID => match menu.mode {
+                text_copy_fallback::BuiltinTextContextMenuMode::Selectable => {
+                    let _ = self.selectable_widget_copy(menu.target_key);
+                }
+                text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly => {
+                    if let Some(payload) = menu.copy_payload.as_deref() {
+                        self.ctx.clipboard_set(payload);
+                    }
+                }
+            },
+            BUILTIN_SELECT_ALL_MENU_ID
+                if menu.mode == text_copy_fallback::BuiltinTextContextMenuMode::Selectable =>
+            {
+                let _ = self.selectable_widget_select_all(menu.target_key);
+            }
+            unbound_devtools::BUILTIN_COPY_SCREENSHOT_MENU_ID => {
+                let origin = self.last_right_click_pos.unwrap_or(menu.anchor);
+                let _ = self.request_context_menu_screenshot_at(origin);
+            }
+            unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID => {
+                let origin = self.last_right_click_pos.unwrap_or(menu.anchor);
+                let _ = self.inspect_at(origin);
+            }
+            _ => {}
+        }
     }
 
     /// 将命中的主热区键或 `sub_hits` 合成键解析为已挂载的 `UiWidget` 宿主键。

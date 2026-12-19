@@ -4588,6 +4588,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         let _ = self.runtime.prepare_docked_preview_slots(renderer);
                         let _ = self.runtime.poll_pending_frame_pixel_history(renderer);
                         let _ = self.runtime.poll_pending_frame_export(renderer);
+                        let _ = self.runtime.poll_pending_clipboard_screenshot(renderer);
                         renderer
                             .set_live_diagnostic_mode(self.runtime.desired_live_diagnostic_mode());
                         let canvas_camera = self.runtime.resolved_canvas_gpu_camera();

@@ -607,6 +607,21 @@ impl RenderCaptureStore {
         matches!(self.machine, MachineState::Armed { .. })
     }
 
+    /// 当前是否已武装了包含 DevTools 叠层的捕获请求。
+    ///
+    /// 纯净区域截图（`include_devtools: false`）在武装前必须检查此状态，
+    /// 避免被 `request_capture` 合流逻辑升格为含叠层帧。
+    #[must_use]
+    pub fn is_armed_with_devtools(&self) -> bool {
+        matches!(
+            self.machine,
+            MachineState::Armed {
+                include_devtools: true,
+                ..
+            }
+        )
+    }
+
     /// 是否存在待在宿主安全边界销毁的已淘汰/过期 GPU RT 纹理。
     #[must_use]
     pub fn has_pending_gpu_destroy(&self) -> bool {

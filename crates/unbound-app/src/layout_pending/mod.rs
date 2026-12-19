@@ -453,6 +453,8 @@ impl<A: Application> AppRuntime<A> {
             && self.collector.scroll_areas.is_empty()
             && self.scroll_areas.is_empty()
             && self.logical_viewports.is_empty()
+            && self.builtin_text_context_menu.is_none()
+            && self.active_context_menus.is_empty()
         {
             self.custom_viewport_nodes.clear();
             self.custom_viewport_last_entries.clear();

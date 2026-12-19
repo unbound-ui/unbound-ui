@@ -72,11 +72,11 @@ use super::{
     DevToolsTab, DevToolsTextSelection, ExplodedZBand, PseudoStateKind, StylePropertyGroup,
     ancestor_chain_indices, devtools_breadcrumb_node_key, devtools_clear_overrides_key,
     devtools_close_button_key, devtools_console_scroll_key, devtools_context_menu_key,
-    devtools_context_submenu_key, devtools_copy_source_key, devtools_copy_summary_key,
-    devtools_detail_scroll_key, devtools_dock_menu_key, devtools_dock_option_key,
-    devtools_dock_toggle_key, devtools_event_filter_key, devtools_event_jump_key,
-    devtools_event_row_key, devtools_events_clear_key, devtools_events_pause_key,
-    devtools_exploded_view_button_key, devtools_force_state_toggle_key,
+    devtools_context_submenu_key, devtools_copy_screenshot_key, devtools_copy_source_key,
+    devtools_copy_summary_key, devtools_detail_scroll_key, devtools_dock_menu_key,
+    devtools_dock_option_key, devtools_dock_toggle_key, devtools_event_filter_key,
+    devtools_event_jump_key, devtools_event_row_key, devtools_events_clear_key,
+    devtools_events_pause_key, devtools_exploded_view_button_key, devtools_force_state_toggle_key,
     devtools_forced_pseudo_state_key, devtools_panel_add_button_key,
     devtools_panel_add_menu_item_key, devtools_panel_add_menu_key, devtools_panel_key,
     devtools_panel_tab_close_key, devtools_panel_tab_key, devtools_panel_tabs_strip_key,
@@ -5353,10 +5353,17 @@ fn emit_styles_tab(
             0.0,
             z_base,
         ));
-        let summary_w = 58.0_f32.min((w * 0.24).max(40.0));
-        let copy_w = 46.0_f32.min((w * 0.2).max(34.0));
+        let summary_w = 58.0_f32.min((w * 0.2).max(40.0));
+        let copy_w = 46.0_f32.min((w * 0.16).max(34.0));
+        let screenshot_w = 78.0_f32.min((w * 0.28).max(52.0));
+        let screenshot_rect = Rect::new(
+            (source_row.max().x - screenshot_w - 3.0).max(source_row.origin.x),
+            source_row.origin.y + 3.0,
+            screenshot_w,
+            (SOURCE_ROW_HEIGHT - 6.0).max(0.0),
+        );
         let summary_rect = Rect::new(
-            (source_row.max().x - summary_w - 3.0).max(source_row.origin.x),
+            (screenshot_rect.origin.x - summary_w - 4.0).max(source_row.origin.x),
             source_row.origin.y + 3.0,
             summary_w,
             (SOURCE_ROW_HEIGHT - 6.0).max(0.0),
@@ -5445,6 +5452,34 @@ fn emit_styles_tab(
                 ..ControlState::default()
             },
             summary_label,
+            10.0,
+            600,
+            z_base + 1,
+            Some(clip),
+        );
+
+        let screenshot_disabled = detail.box_model.border_rect.is_empty()
+            || detail.clip_rect.is_some_and(|c| c.is_empty());
+        let screenshot_desc = ButtonDesc::new(screenshot_rect, strings.copy_screenshot)
+            .with_variant(ButtonVariant::Secondary)
+            .with_radius(4.0);
+        emit_native_button(
+            out,
+            emitter,
+            devtools_copy_screenshot_key(),
+            &screenshot_desc,
+            ControlState {
+                phase: if state.hovered_key == Some(devtools_copy_screenshot_key())
+                    && !screenshot_disabled
+                {
+                    PointerPhase::Hovered
+                } else {
+                    PointerPhase::Idle
+                },
+                disabled: screenshot_disabled,
+                ..ControlState::default()
+            },
+            strings.copy_screenshot,
             10.0,
             600,
             z_base + 1,

@@ -70,28 +70,41 @@ impl<A: Application> AppRuntime<A> {
         );
     }
 
-    /// 发射内置只读文本/提示家族右键菜单（「Copy」/「Select All」）。
+    /// 发射内置文本/卡片右键菜单（按 `Selectable` / `CopyOnly` 经 `MenuComposer` 装配）。
     #[inline(never)]
     pub(super) fn emit_builtin_text_context_menu(&mut self, raster_scale: f32) {
-        let Some(menu) = self.builtin_text_context_menu else {
+        let Some(menu) = self.builtin_text_context_menu.clone() else {
             return;
         };
-        let Some((text, _has_sel)) = self.selectable_widget_info(menu.target_key) else {
+        let has_valid_payload = match menu.mode {
+            crate::text_copy_fallback::BuiltinTextContextMenuMode::Selectable => self
+                .selectable_widget_info(menu.target_key)
+                .is_some_and(|(text, _has_sel)| !text.is_empty()),
+            crate::text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly => menu
+                .copy_payload
+                .as_deref()
+                .is_some_and(|text| !text.is_empty()),
+        };
+        if !has_valid_payload {
             self.builtin_text_context_menu = None;
             return;
-        };
-        if text.is_empty() {
+        }
+        let strings =
+            unbound_devtools::DevToolsStrings::for_locale(self.inspector.devtools().locale);
+        let items = crate::text_copy_fallback::compose_builtin_text_menu_items(menu.mode, strings);
+        if items.is_empty() {
             self.builtin_text_context_menu = None;
             return;
         }
         let mut ctx_state = unbound_widgets::ContextMenuState::new();
         ctx_state.open_at(menu.anchor, menu.target_key, None);
+        let est_height = match menu.mode {
+            crate::text_copy_fallback::BuiltinTextContextMenuMode::Selectable => 72.0,
+            crate::text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly => 40.0,
+        };
         let raw_desc = unbound_widgets::MenuDesc::new(
-            Rect::new(menu.anchor.x, menu.anchor.y, 180.0, 72.0),
-            vec![
-                unbound_widgets::MenuItem::action("Copy").with_shortcut("Ctrl+C"),
-                unbound_widgets::MenuItem::action("Select All").with_shortcut("Ctrl+A"),
-            ],
+            Rect::new(menu.anchor.x, menu.anchor.y, 180.0, est_height),
+            items,
         );
         let viewport = Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y);
         let placed_desc = ctx_state.desc_at(raw_desc, viewport);
@@ -151,21 +164,43 @@ impl<A: Application> AppRuntime<A> {
         };
         let mut desc = desc.clone();
         desc.z = ZResolver::resolve_overlay_panel_z(entry.z_base, 0, 3);
+        let mut screenshot_item_index = desc.items.iter().position(|item| {
+            item.id
+                .as_ref()
+                .is_some_and(|id| id.as_str() == unbound_devtools::BUILTIN_COPY_SCREENSHOT_MENU_ID)
+        });
         let mut inspect_item_index = desc.items.iter().position(|item| {
             item.id
                 .as_ref()
                 .is_some_and(|id| id.as_str() == unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID)
         });
-        if inspect_item_index.is_none() && self.devtools_policy.injects_context_menu_item() {
+        let need_screenshot = screenshot_item_index.is_none()
+            && self
+                .context_menu_screenshot_policy
+                .injects_context_menu_item(self.devtools_policy);
+        let need_inspect =
+            inspect_item_index.is_none() && self.devtools_policy.injects_context_menu_item();
+        if need_screenshot || need_inspect {
             if !desc.items.is_empty() {
                 desc.items.push(unbound_widgets::MenuItem::separator());
             }
-            inspect_item_index = Some(desc.items.len());
-            desc.items.push(
-                unbound_widgets::MenuItem::action("Inspect Element")
-                    .with_id(unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID)
-                    .with_shortcut("Ctrl+Shift+C"),
-            );
+            let strings =
+                unbound_devtools::DevToolsStrings::for_locale(self.inspector.devtools().locale);
+            if need_screenshot {
+                screenshot_item_index = Some(desc.items.len());
+                desc.items.push(
+                    unbound_widgets::MenuItem::action(strings.copy_screenshot)
+                        .with_id(unbound_devtools::BUILTIN_COPY_SCREENSHOT_MENU_ID),
+                );
+            }
+            if need_inspect {
+                inspect_item_index = Some(desc.items.len());
+                desc.items.push(
+                    unbound_widgets::MenuItem::action(strings.inspect_element)
+                        .with_id(unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID)
+                        .with_shortcut("Ctrl+Shift+C"),
+                );
+            }
             let viewport_rect = desc
                 .viewport
                 .unwrap_or_else(|| Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y));
@@ -565,6 +600,7 @@ impl<A: Application> AppRuntime<A> {
             quick_actions,
             open_submenu_path,
             levels,
+            screenshot_item_index,
             inspect_item_index,
             inspect_origin,
             has_footer_popover,

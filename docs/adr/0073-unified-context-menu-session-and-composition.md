@@ -48,7 +48,22 @@
 - **开关菜单项（`MenuItem::switch`）右侧紧凑 Toggle Pill**：`is_switch` 行永不触发或占用左侧指示列，在右侧尾槽以 Fluent 2 紧凑开关胶囊（`28×16px` 底轨 + `10×10px` 滑钮，全状态恒定发射 2 个 `RoundedRect` 图元，满足 `Stable Shape`）渲染，尾槽优先级固定为 `is_switch > has_submenu() > shortcut`，实现默认零左槽与切换零水平跳动；`measure_menu_width` 与文本绘制右边界 `content_right` 同步预留并扣除开关胶囊宽度与 `12px` 间距以防止长文案重叠。
 - **嵌入式滑块轨道左右 `10px` 绝对对称**：`MenuDesc::slider_track_rect_in_row` 轨道左缘固定为 `pill_left + 10.0 + half_thumb`，与右缘 `pill_right - 10.0 - half_thumb` 形成左右 `10px` 对称，渲染与 `slider_value_from_pointer_x` 指针命中换算共用同一几何真相源。
 
+### 第五层：内置文本复制回退、尾部系统组与截图策略（#2391–#2395）
+
+- **内置文本右键菜单语义 ID 化与 `CopyOnly` 模式**：
+  - `BuiltinTextContextMenu` 的内置项统一绑定稳定语义标识：`builtin.copy_text`（`DevToolsStrings::copy_text`）与 `builtin.select_all`（`DevToolsStrings::select_all`），取消对显示文案或固定下标的耦合。
+  - 引入 `BuiltinTextContextMenuMode::{Selectable, CopyOnly}`：支持选区的文本控件使用 `Selectable`（`Copy` + `Select All`），不可选区但命中文本内容的静态文本/只读展示区经几何反查回退进入 `CopyOnly`（仅显示 `Copy`）。
+  - 宿主不会向业务自定义上下文菜单自动注入 `builtin.copy_text`，避免干扰业务自身的编辑/复制语义。
+- **所有右键菜单尾部统一框架系统组**：
+  - `emit_context_menu` 在根菜单尾部按固定顺序幂等追加单个框架系统组：`[separator]` → `builtin.copy_screenshot`（当 `ContextMenuScreenshotPolicy::injects_context_menu_item(devtools_policy)` 为 `true`，使用 `DevToolsStrings::copy_screenshot`）→ `devtools.inspect_element`（当 `devtools_policy.injects_context_menu_item()` 为 `true`，使用 `DevToolsStrings::inspect_element`）。
+  - 去重键为 `MenuItemId`，若业务或内置菜单已显式包含对应 `MenuItemId` 则不再重复追加；全部追加项与主菜单共享同一次 `place_adaptive_popup` 布局与避让计算。
+  - 点击路由优先判定尾部系统组项（`screenshot_item_index` / `inspect_item_index`），保证业务菜单与内置文本菜单行为一致。
+- **`ContextMenuScreenshotPolicy` 三态策略**：
+  - 公开枚举 `ContextMenuScreenshotPolicy::{FollowDevTools, Always, Disabled}`（默认 `FollowDevTools`），在 `AppConfig`、`AppContext`、`AppRuntime` 暴露配置与读写接口，并经 `unbound-ui` Facade 重导出。
+  - 触发 `builtin.copy_screenshot` 时，沿右键命中节点祖先链向上解析至首个语义/控件容器边界（如 `Card`/`SettingsCard`/`SettingsExpander`/`Notice`/`InfoBar` 等），严禁回退至窗口根容器或整页大滚动视图。
+
 ## 权衡与兼容性
 
 - **严格向后兼容**：所有 `MenuItem` 新增字段均通过默认构造器填充，`ContextClose` 保持不变，新增独立 `ContextMenuDismissReason` 与 `From<ContextClose>` 转换，避免破坏任何现有调用方的穷举匹配。
 - **零业务耦合**：框架层不感知文件系统、驱动器或特定业务域规则，所有领域过滤与安全策略由下游应用在各自的 `MenuContributor<Ctx>` 中表达。
+

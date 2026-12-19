@@ -51,6 +51,8 @@ pub(crate) struct CanvasCustomViewport {
     pub prim_range: core::ops::Range<usize>,
 }
 
+pub use unbound_app::TextHitSpan;
+
 /// 当 `opaque_surface == true` 时置位 `PrimFlags::OPAQUE_SURFACE`。
 ///
 /// 着色器（`common.glsl`）已按单通道 `DIRECT_RGBA_FILL` / `DIRECT_RGBA_BORDER` 豁免直接色，
@@ -86,6 +88,10 @@ pub struct UiCanvas<'a> {
     pub(crate) backdrops: Vec<BackdropRequest>,
     pub(crate) semantic_regions: Vec<unbound_app::SemanticRegion>,
     pub(crate) custom_viewports: Vec<CanvasCustomViewport>,
+    /// 帧间复用容量的连续文本 Arena（存储完整未截断原文）。
+    pub(crate) text_arena: String,
+    /// 与 `text_arena` 配套的文本命中区间列表（每帧 `.clear()` 复用容量）。
+    pub(crate) text_spans: Vec<TextHitSpan>,
     viewport_slots: Option<&'a HashMap<ViewportId, u32>>,
     clip_stack: Vec<u32>,
     opaque_surface_depth: u32,
@@ -154,6 +160,8 @@ impl<'a> UiCanvas<'a> {
             backdrops: Vec::new(),
             semantic_regions: Vec::new(),
             custom_viewports: Vec::new(),
+            text_arena: String::new(),
+            text_spans: Vec::new(),
             viewport_slots: None,
             clip_stack: Vec::new(),
             opaque_surface_depth: 0,
@@ -904,6 +912,109 @@ impl<'a> UiCanvas<'a> {
         self.next_depth = max_z.saturating_add(1);
     }
 
+    /// 复用上一帧的连续文本 Arena 缓冲区（清空长度但保留容量，实现稳态 0 per-string 分配）。
+    #[must_use]
+    pub fn with_text_arena_bufs(
+        mut self,
+        mut text_arena: String,
+        mut text_spans: Vec<TextHitSpan>,
+    ) -> Self {
+        text_arena.clear();
+        text_spans.clear();
+        self.text_arena = text_arena;
+        self.text_spans = text_spans;
+        self
+    }
+
+    /// 取出本帧的连续文本 Arena 缓冲区供下一帧复用。
+    #[must_use]
+    pub fn take_text_arena_bufs(&mut self) -> (String, Vec<TextHitSpan>) {
+        (
+            core::mem::take(&mut self.text_arena),
+            core::mem::take(&mut self.text_spans),
+        )
+    }
+
+    /// 导出本帧裁剪节点的逻辑 AABB 列表（无文本命中区间时返回空 `Vec`，零多余分配）。
+    #[must_use]
+    pub fn clip_aabbs(&self) -> Vec<[f32; 4]> {
+        if self.text_spans.is_empty() {
+            Vec::new()
+        } else {
+            self.clips.iter().map(|clip| clip.aabb_clip).collect()
+        }
+    }
+
+    /// 清空本帧已记录的文本 Arena 内容并保留底层容量。
+    pub fn clear_text_arena(&mut self) {
+        self.text_arena.clear();
+        self.text_spans.clear();
+    }
+
+    /// 返回本帧已记录的文本命中区间列表。
+    #[must_use]
+    pub fn text_spans(&self) -> &[TextHitSpan] {
+        &self.text_spans
+    }
+
+    /// 返回本帧连续文本 Arena 的底层字符串缓冲。
+    #[must_use]
+    pub fn text_arena(&self) -> &str {
+        &self.text_arena
+    }
+
+    /// 按顶层优先与裁剪可见性查询给定逻辑坐标命中的未截断文本原文。
+    #[must_use]
+    pub fn text_hit_test(&self, pos: Vec2) -> Option<&str> {
+        let mut best: Option<&TextHitSpan> = None;
+        for span in &self.text_spans {
+            if !span.rect.contains_point(pos) {
+                continue;
+            }
+            if span.clip_idx != CLIP_NONE {
+                if let Some(clip) = self.clips.get(span.clip_idx as usize) {
+                    let [min_x, min_y, max_x, max_y] = clip.aabb_clip;
+                    if pos.x < min_x || pos.x > max_x || pos.y < min_y || pos.y > max_y {
+                        continue;
+                    }
+                    // 若文本整体落在裁剪矩形之外，视为不可见。
+                    let rect_max = span.rect.max();
+                    if rect_max.x <= min_x
+                        || span.rect.origin.x >= max_x
+                        || rect_max.y <= min_y
+                        || span.rect.origin.y >= max_y
+                    {
+                        continue;
+                    }
+                }
+            }
+            let replace = match best {
+                None => true,
+                Some(prev) => span.z >= prev.z,
+            };
+            if replace {
+                best = Some(span);
+            }
+        }
+        best.and_then(|span| self.text_arena.get(span.start..span.end))
+    }
+
+    fn record_text_span(&mut self, rect: Rect, clip_idx: u32, z: u16, content: &str) {
+        if content.is_empty() || rect.size.x <= 0.0 || rect.size.y <= 0.0 {
+            return;
+        }
+        let start = self.text_arena.len();
+        self.text_arena.push_str(content);
+        let end = self.text_arena.len();
+        self.text_spans.push(TextHitSpan {
+            rect,
+            clip_idx,
+            z,
+            start,
+            end,
+        });
+    }
+
     /// 在指定起点绘制单行文本。
     pub fn text(&mut self, origin: Vec2, content: &str, font_size: f32, color: Token) {
         let quads = self.text.shape_line(content, origin, font_size, self.scale);
@@ -918,6 +1029,27 @@ impl<'a> UiCanvas<'a> {
         for prim in &mut self.primitives[start..] {
             prim.clip_idx = clip;
             apply_opaque_surface_flag_to(prim, opaque_surface);
+        }
+        if !content.is_empty() {
+            let mut min_x = f32::INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
+            for q in &quads {
+                let qmax = q.rect.max();
+                min_x = min_x.min(q.rect.origin.x);
+                min_y = min_y.min(q.rect.origin.y);
+                max_x = max_x.max(qmax.x);
+                max_y = max_y.max(qmax.y);
+            }
+            if min_x.is_finite() && min_y.is_finite() && max_x > min_x && max_y > min_y {
+                self.record_text_span(
+                    Rect::new(min_x, min_y, max_x - min_x, max_y - min_y),
+                    clip,
+                    z,
+                    content,
+                );
+            }
         }
     }
 
@@ -953,6 +1085,8 @@ impl<'a> UiCanvas<'a> {
             prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, alpha);
             apply_opaque_surface_flag_to(prim, opaque_surface);
         }
+        // 截断文本始终记录完整未截断原文，确保右键复制得到完整内容。
+        self.record_text_span(rect, clip, z, content);
     }
 
     /// 直接提交任意 `unbound-widgets` 控件产出的 `WidgetOutput`（自动解析延迟图标指令并重映射 payload、裁剪节点与深度）。
@@ -1658,7 +1792,7 @@ mod semantic_region_tests {
 mod animation_keepalive_tests {
     use unbound_gpu::data::{BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement};
     use unbound_icons::{AnimatedIconPreset, AnimatedIconSource, IconAtlas, IconSource};
-    use unbound_math::Rect;
+    use unbound_math::{Rect, Vec2};
     use unbound_theme::Token;
     use unbound_widgets::primitive::surface;
     use unbound_widgets::{
@@ -2075,5 +2209,101 @@ mod animation_keepalive_tests {
         assert_eq!(canvas.current_container_corner(), Some(scope));
         assert_eq!(canvas.pop_container_corner(), Some(scope));
         assert_eq!(canvas.current_container_corner(), None);
+    }
+
+    #[test]
+    fn text_arena_records_untruncated_elided_and_skips_zero_alpha_or_empty() {
+        let mut text = TextSystem::new();
+        let mut atlas = IconAtlas::new();
+        let mut canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
+
+        let full = "A very long untruncated status description that overflows the box";
+        let narrow = Rect::new(10.0, 20.0, 48.0, 24.0);
+        canvas.text_elided(narrow, full, 14.0, Token::TEXT_PRIMARY);
+        canvas.text_elided_alpha(
+            Rect::new(10.0, 50.0, 120.0, 24.0),
+            "Hidden text",
+            14.0,
+            Token::TEXT_PRIMARY,
+            0.0,
+        );
+        canvas.text(Vec2::new(10.0, 90.0), "", 14.0, Token::TEXT_PRIMARY);
+
+        assert_eq!(canvas.text_spans().len(), 1);
+        assert_eq!(canvas.text_arena(), full);
+        assert_eq!(
+            canvas.text_hit_test(Vec2::new(20.0, 30.0)),
+            Some(full),
+            "elided text hit-test must return full untruncated content"
+        );
+        assert_eq!(
+            canvas.text_hit_test(Vec2::new(20.0, 60.0)),
+            None,
+            "zero-opacity text must be skipped"
+        );
+    }
+
+    #[test]
+    fn text_arena_clear_and_reuse_preserves_capacity() {
+        let mut text = TextSystem::new();
+        let mut atlas = IconAtlas::new();
+        let mut canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
+
+        canvas.text_elided(
+            Rect::new(0.0, 0.0, 200.0, 24.0),
+            "Frame one payload text",
+            14.0,
+            Token::TEXT_PRIMARY,
+        );
+        let (arena_buf, spans_buf) = canvas.take_text_arena_bufs();
+        let arena_cap = arena_buf.capacity();
+        let spans_cap = spans_buf.capacity();
+        assert!(arena_cap >= "Frame one payload text".len());
+        assert!(spans_cap >= 1);
+
+        let mut next_canvas =
+            UiCanvas::new(&mut text, &mut atlas, 1.0).with_text_arena_bufs(arena_buf, spans_buf);
+        assert!(next_canvas.text_arena().is_empty());
+        assert!(next_canvas.text_spans().is_empty());
+        next_canvas.text_elided(
+            Rect::new(0.0, 0.0, 200.0, 24.0),
+            "Frame two",
+            14.0,
+            Token::TEXT_PRIMARY,
+        );
+        let (reused_arena, reused_spans) = next_canvas.take_text_arena_bufs();
+        assert_eq!(reused_arena, "Frame two");
+        assert!(reused_arena.capacity() >= arena_cap);
+        assert!(reused_spans.capacity() >= spans_cap);
+    }
+
+    #[test]
+    fn text_arena_hit_test_respects_clip_and_z_order() {
+        let mut text = TextSystem::new();
+        let mut atlas = IconAtlas::new();
+        let mut canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
+
+        let shared_rect = Rect::new(10.0, 10.0, 160.0, 28.0);
+        canvas.text_elided(shared_rect, "Back label", 14.0, Token::TEXT_PRIMARY);
+        canvas.text_elided(shared_rect, "Front label", 14.0, Token::TEXT_PRIMARY);
+        assert_eq!(
+            canvas.text_hit_test(Vec2::new(40.0, 20.0)),
+            Some("Front label"),
+            "higher z span must win"
+        );
+
+        canvas.push_clip(Rect::new(0.0, 100.0, 100.0, 30.0));
+        canvas.text_elided(
+            Rect::new(0.0, 150.0, 100.0, 24.0),
+            "Clipped out",
+            14.0,
+            Token::TEXT_PRIMARY,
+        );
+        canvas.pop_clip();
+        assert_eq!(
+            canvas.text_hit_test(Vec2::new(20.0, 160.0)),
+            None,
+            "clipped-out text must not match hit test"
+        );
     }
 }

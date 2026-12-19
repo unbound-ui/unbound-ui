@@ -176,6 +176,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 设置 UI DevTools 内置策略；切为 [`unbound_devtools::DevToolsPolicy::Disabled`] 时自动关闭面板。
     pub fn set_devtools_policy(&mut self, policy: unbound_devtools::DevToolsPolicy) {
+        let changed = self.devtools_policy != policy;
         self.devtools_policy = policy;
         self.ctx.devtools_policy = policy;
         if policy.is_disabled() && self.inspector.enabled() {
@@ -186,6 +187,37 @@ impl<A: Application> AppRuntime<A> {
             self.sync_devtools_content_viewport();
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+        } else if changed {
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+        }
+    }
+
+    /// 统一处理 DevTools 发起的节点区域截图与失败 Toast 反馈。
+    fn trigger_devtools_node_screenshot(
+        &mut self,
+        target_key: Option<u64>,
+        missing_detail: String,
+        viewport: Vec2,
+    ) {
+        let result = match target_key.and_then(|key| self.world.find_key(key)) {
+            Some(node_id) => self.request_node_screenshot(node_id),
+            None => {
+                let err = crate::ClipboardScreenshotError::NodeNotFound(missing_detail);
+                self.record_clipboard_screenshot_feedback(Err(err.clone()));
+                Err(err)
+            }
+        };
+        if let Err(err) = result {
+            let strings =
+                unbound_devtools::DevToolsStrings::for_locale(self.inspector.devtools().locale);
+            self.inspector.devtools_mut().apply_action(
+                unbound_devtools::DevToolsAction::FrameShowToast(format!(
+                    "{}: {err}",
+                    strings.copy_screenshot
+                )),
+                viewport,
+            );
         }
     }
 
@@ -1713,6 +1745,18 @@ impl<A: Application> AppRuntime<A> {
                     dt.trigger_copy_feedback();
                 }
             }
+            unbound_devtools::DevToolsAction::CopySelectedScreenshot => {
+                let target_key = self.inspector.devtools().selected_key.or_else(|| {
+                    self.inspector
+                        .last_snapshot()
+                        .and_then(|snap| snap.selected.as_ref().map(|d| d.key))
+                });
+                self.trigger_devtools_node_screenshot(
+                    target_key,
+                    "no selected host node".to_owned(),
+                    viewport,
+                );
+            }
             unbound_devtools::DevToolsAction::ResizeDelta(delta) => {
                 self.inspector.devtools_mut().apply_action(
                     unbound_devtools::DevToolsAction::ResizeDelta(delta),
@@ -2371,6 +2415,13 @@ impl<A: Application> AppRuntime<A> {
             Some(unbound_devtools::DevToolsHitTarget::CopySummaryButton) => {
                 let _ = self.handle_devtools_action(
                     unbound_devtools::DevToolsAction::CopySummary,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::CopyScreenshotButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::CopySelectedScreenshot,
                     viewport,
                 );
                 changed = true;
@@ -4008,6 +4059,13 @@ impl<A: Application> AppRuntime<A> {
                         let dt = self.inspector.devtools_mut();
                         dt.last_copied_summary = Some(summary);
                         dt.trigger_copy_feedback();
+                    }
+                    unbound_devtools::DevToolsContextAction::CopyNodeScreenshot => {
+                        self.trigger_devtools_node_screenshot(
+                            Some(node.key),
+                            format!("{:#x}", node.key),
+                            viewport,
+                        );
                     }
                     unbound_devtools::DevToolsContextAction::ExpandRecursively => {
                         let _ = self
@@ -6037,6 +6095,9 @@ impl<A: Application> AppRuntime<A> {
         if let Some(policy) = self.ctx.pending_devtools_policy.take() {
             self.set_devtools_policy(policy);
         }
+        if let Some(policy) = self.ctx.pending_context_menu_screenshot_policy.take() {
+            self.set_context_menu_screenshot_policy(policy);
+        }
         if self.ctx.pending_devtools_toggle {
             self.ctx.pending_devtools_toggle = false;
             let _ = self.toggle_devtools();
@@ -6053,6 +6114,7 @@ impl<A: Application> AppRuntime<A> {
         }
         self.ctx.devtools_open = self.inspector.enabled();
         self.ctx.devtools_policy = self.devtools_policy;
+        self.ctx.context_menu_screenshot_policy = self.context_menu_screenshot_policy;
         self.ctx.devtools_layout_snapshot = self.inspector.devtools().layout_snapshot();
     }
 }
@@ -6807,7 +6869,7 @@ fn resolve_replay_target_for_event(ev: &unbound_gpu::PassEventNode) -> unbound_g
 }
 
 /// 将已捕获的 GPU 纹理（Color 或 Depth）回读为紧凑 RGBA8 像素缓冲。
-fn readback_captured_texture_to_rgba8(
+pub(crate) fn readback_captured_texture_to_rgba8(
     gpu: &unbound_gpu::device::Gpu,
     tex: &unbound_gpu::capture::CapturedRtTexture,
 ) -> Result<(u32, u32, Vec<u8>), String> {
