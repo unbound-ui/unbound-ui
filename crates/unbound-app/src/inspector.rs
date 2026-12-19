@@ -1368,7 +1368,7 @@ impl Inspector {
                         is_hidden,
                         is_portal,
                         exploded_layer: 0,
-                        z_band: unbound_devtools::ExplodedLayerTier::Flow,
+                        z_band: unbound_devtools::ExplodedZBand::Flow,
                     });
                 }
 
@@ -1891,7 +1891,7 @@ fn build_projected_fallback_nodes(
                 is_hidden,
                 is_portal: false,
                 exploded_layer: 0,
-                z_band: unbound_devtools::ExplodedLayerTier::Flow,
+                z_band: unbound_devtools::ExplodedZBand::Flow,
             });
             for &child in children.iter().rev() {
                 stack.push((child, Some(id), depth.saturating_add(1)));
@@ -1935,7 +1935,7 @@ fn build_projected_fallback_nodes(
                 is_hidden: false,
                 is_portal: false,
                 exploded_layer: 0,
-                z_band: unbound_devtools::ExplodedLayerTier::Flow,
+                z_band: unbound_devtools::ExplodedZBand::Flow,
             });
             synthetic_root
         };
@@ -1974,7 +1974,7 @@ fn build_projected_fallback_nodes(
                 is_hidden: bounds.size.x <= 0.0 && bounds.size.y <= 0.0,
                 is_portal,
                 exploded_layer: 0,
-                z_band: unbound_devtools::ExplodedLayerTier::Flow,
+                z_band: unbound_devtools::ExplodedZBand::Flow,
             });
         }
     }
@@ -2125,7 +2125,7 @@ fn build_selected_detail(
         missing_a11y_reason,
         primitive_count,
         exploded_layer: 0,
-        z_band: unbound_devtools::ExplodedLayerTier::Flow,
+        z_band: unbound_devtools::ExplodedZBand::Flow,
     }
 }
 
@@ -3312,7 +3312,7 @@ mod tests {
                     is_hidden: false,
                     is_portal: false,
                     exploded_layer: 0,
-                    z_band: unbound_devtools::ExplodedLayerTier::Flow,
+                    z_band: unbound_devtools::ExplodedZBand::Flow,
                 },
                 DevToolsNodeItem {
                     key: 2,
@@ -3331,7 +3331,7 @@ mod tests {
                     is_hidden: false,
                     is_portal: false,
                     exploded_layer: 0,
-                    z_band: unbound_devtools::ExplodedLayerTier::Flow,
+                    z_band: unbound_devtools::ExplodedZBand::Flow,
                 },
                 DevToolsNodeItem {
                     key: 3,
@@ -3350,7 +3350,7 @@ mod tests {
                     is_hidden: false,
                     is_portal: false,
                     exploded_layer: 0,
-                    z_band: unbound_devtools::ExplodedLayerTier::Flow,
+                    z_band: unbound_devtools::ExplodedZBand::Flow,
                 },
             ],
             violations: vec![ViolationEntry {

@@ -50,6 +50,7 @@ GLOBAL_SCAN_DIRS: tuple[pathlib.Path, ...] = (
     ROOT / "crates" / "unbound-devtools" / "src",
     ROOT / "crates" / "unbound-settings" / "src",
     ROOT / "apps" / "showcase" / "src",
+    ROOT / "apps" / "showcase" / "tests",
 )
 
 # 第 1/2 批及 ADR-0126 已完成收敛的核心浮层模块（严禁为其登记材质/模糊豁免）。

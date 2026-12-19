@@ -647,7 +647,7 @@ impl ViewBuilder<'_> {
                 depth_z: crate::container_depth_z_offset(initial_z, self.depth.saturating_sub(1)),
             });
         }
-        build(self);
+        self.with_owner_scope(effective_key, build);
         if apply_child_opacity {
             self.pending.push(PendingWidget {
                 key: 0,

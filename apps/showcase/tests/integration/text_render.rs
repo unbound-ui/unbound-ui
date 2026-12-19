@@ -1558,8 +1558,8 @@ fn text_render_font_dropdown_and_diagnostic_banner_use_official_overlays() {
         .find(|r| r.node == first_family)
         .expect("font family option hit region must exist");
     assert!(
-        hit.z >= u32::from(unbound_abi::ZBand::POPUP_BASE),
-        "font family dropdown must sit inside ZBand::Popup, got {}",
+        hit.z >= u32::from(unbound_abi::LayerTier::TRANSIENT_POPUP_BASE),
+        "font family dropdown must sit inside LayerTier::TransientPopup, got {}",
         hit.z
     );
 }

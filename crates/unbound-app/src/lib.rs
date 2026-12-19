@@ -7640,6 +7640,10 @@ pub struct ActiveSelectPopup {
     pub option_keys: Vec<u64>,
     /// 展开态下拉弹层根节点键（供无头布局不变量检查器精确关联）。
     pub(crate) popup_key: u64,
+    /// 展开态下拉弹层根节点句柄（供 `LayerAllocator` 布局后回填 `PackedZ` 与 `SurfaceChrome`）。
+    pub(crate) popup_node: NodeId,
+    /// 隐式归属父浮层键（来自 `ViewBuilder::owner_scope_stack` 栈顶）。
+    pub(crate) owner_key: Option<u64>,
     /// 展开态下拉弹层基准渲染深度（确保弹窗内托管工具提示严格位于弹层上方）。
     pub(crate) popup_z: u16,
     /// 按真实文本塑形宽度计算的防截断最小弹层宽度（含左右内边距）。
@@ -10493,8 +10497,9 @@ impl<'a> ViewBuilder<'a> {
                     debug_assert!(false, "{err}");
                     unbound_abi::PackedZ(spec.tier.max())
                 });
+        let effective_key = self.scoped_key(key);
         let desc = RawNodeDesc::container().z_index(i32::from(packed.raw()));
-        self.container(key, desc, build)
+        self.container(key, desc, |ui| ui.with_owner_scope(effective_key, build))
     }
 
     /// 声明式文本输入框快捷方式。
@@ -12562,7 +12567,7 @@ impl<'a> ViewBuilder<'a> {
         result
     }
 
-    /// 按 [`LayerTier`] 计算声明式浮层的确定性基准绘制深度（彻底取代旧 `LayerTier` 与自造 `LAYER_STRIDE = 1_000`）。
+    /// 按 [`LayerTier`] 计算声明式浮层的确定性基准绘制深度（彻底取代旧 `ZBand` 与自造 `LAYER_STRIDE = 1_000`）。
     #[must_use]
     pub(crate) fn resolve_layer_tier_z(
         kind: unbound_widgets::overlay::OverlayKind,
@@ -12630,7 +12635,6 @@ impl<'a> ViewBuilder<'a> {
         let mut effective_z = 0u16;
         for &anc_idx in chain[..chain_len].iter().rev() {
             let anc_base = Self::resolve_layer_tier_z(entries[anc_idx].kind, anc_idx);
-            let anc_tier = LayerTier::classify(anc_base);
             effective_z = if effective_z == 0 {
                 anc_base
             } else if anc_base <= effective_z {
@@ -12639,7 +12643,6 @@ impl<'a> ViewBuilder<'a> {
                     .saturating_add(eff_tier.stride().min(LayerTier::TRANSIENT_POPUP_STRIDE))
                     .min(eff_tier.max())
             } else {
-                let _ = anc_tier;
                 anc_base
             };
         }
@@ -12745,19 +12748,19 @@ impl<'a> ViewBuilder<'a> {
         );
         let pending_start = self.pending.len();
         self.parent = overlay_node;
-        self.push_owner_scope(effective_key);
-        if let Some(scope_id) = overlay_scope_id {
-            let mut scope = FocusScope::new(scope_id);
-            if entry.kind == unbound_widgets::overlay::OverlayKind::Modal {
-                scope = scope.with_navigation(TabNavigationMode::Cycle);
-            } else if entry.kind == unbound_widgets::overlay::OverlayKind::WindowOverlay {
-                scope = scope.with_landmark(true);
+        self.with_owner_scope(effective_key, |ui| {
+            if let Some(scope_id) = overlay_scope_id {
+                let mut scope = FocusScope::new(scope_id);
+                if entry.kind == unbound_widgets::overlay::OverlayKind::Modal {
+                    scope = scope.with_navigation(TabNavigationMode::Cycle);
+                } else if entry.kind == unbound_widgets::overlay::OverlayKind::WindowOverlay {
+                    scope = scope.with_landmark(true);
+                }
+                ui.focus_scope(scope, build);
+            } else {
+                build(ui);
             }
-            self.focus_scope(scope, build);
-        } else {
-            build(self);
-        }
-        let _ = self.pop_owner_scope();
+        });
         let pending_end = self.pending.len();
 
         self.depth = depth_saved;
@@ -17889,30 +17892,9 @@ impl<'a> ViewBuilder<'a> {
             let slide_edge = crate::overlay_motion::slide_edge_from_placement(Some(
                 placed_popup.chosen_placement,
             ));
+            // 捕获隐式归属栈顶，布局后由 `LayerAllocator` 作为唯一真值源统一分配最终 `PackedZ` 并回填。
             let owner_key = self.current_owner_scope();
-            let owner_tier = LayerTier::classify(self.z_base);
-            let popup_z_u16 = match owner_tier {
-                LayerTier::ModalStack => {
-                    let decoded = unbound_abi::PackedZ(self.z_base).decode();
-                    unbound_abi::pack_layer_z(
-                        LayerTier::ModalStack,
-                        decoded.generation,
-                        unbound_abi::LocalSlot::OwnedPopup,
-                        0,
-                    )
-                    .map_or(self.z_base, unbound_abi::PackedZ::raw)
-                }
-                LayerTier::TransientPopup => {
-                    let next_z = self
-                        .z_base
-                        .saturating_add(LayerTier::TRANSIENT_POPUP_STRIDE);
-                    next_z.min(LayerTier::TRANSIENT_POPUP_MAX)
-                }
-                _ => {
-                    let _ = owner_key;
-                    LayerTier::TRANSIENT_POPUP_BASE
-                }
-            };
+            let popup_z_u16 = LayerTier::TRANSIENT_POPUP_BASE;
             let popup_z = i32::from(popup_z_u16);
             let popup_key = select_popup_key(select_key);
             let radius = unbound_widgets::ACRYLIC_OVERLAY_RADIUS;
@@ -18192,6 +18174,8 @@ impl<'a> ViewBuilder<'a> {
                 bounds: placed,
                 option_keys,
                 popup_key,
+                popup_node,
+                owner_key,
                 popup_z: popup_z_u16,
                 required_min_width: measured_max_w.ceil()
                     + (unbound_widgets::select::SELECT_HIGHLIGHT_INSET_X
@@ -25758,7 +25742,7 @@ impl<A: Application> AppRuntime<A> {
                             .iter()
                             .any(|lvl| lvl.rect.contains_point(host_pos))
                 });
-            // 内置文本右键菜单打开在顶层 Toast（LayerTier::TopMost）上方或重叠区时，
+            // 内置文本右键菜单打开在顶层 Toast（LayerTier::GlobalNotice）上方或重叠区时，
             // 优先按几何热区响应 Copy/Select All，避免被顶层 Toast 命中截断。
             if button == PointerButton::Left
                 && let Some(item_idx) = hit_item_idx

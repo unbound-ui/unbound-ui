@@ -8151,7 +8151,7 @@ mod tests {
             is_hidden: false,
             is_portal: false,
             exploded_layer: 0,
-            z_band: crate::ExplodedLayerTier::Flow,
+            z_band: crate::ExplodedZBand::Flow,
         }
     }
 

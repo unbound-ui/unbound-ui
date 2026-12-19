@@ -1760,9 +1760,9 @@ impl<'a> ViewBuilder<'a> {
         let cta_scope_saved = self
             .overlay_primary_cta_scope
             .replace((effective_key, false));
-        let virtual_body_node = {
+        let virtual_body_node = self.with_owner_scope(effective_key, |ui| {
             let mut slots = FlyoutSlots {
-                ui: self,
+                ui,
                 flyout_key: effective_key,
                 flyout_node: overlay_node,
                 flyout_z: initial_z,
@@ -1775,7 +1775,7 @@ impl<'a> ViewBuilder<'a> {
             };
             build(&mut slots);
             slots.virtual_body_node
-        };
+        });
         self.overlay_primary_cta_scope = cta_scope_saved;
         if overlay_scope_id.is_some() {
             self.pending.push(PendingWidget {

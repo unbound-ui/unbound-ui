@@ -279,7 +279,7 @@ impl<A: Application> AppRuntime<A> {
         &self,
         target_layer: u16,
         host_pos: Vec2,
-        node_layers: &rustc_hash::FxHashMap<NodeId, (u16, ExplodedLayerTier)>,
+        node_layers: &rustc_hash::FxHashMap<NodeId, (u16, ExplodedZBand)>,
         visible_nodes: &rustc_hash::FxHashSet<NodeId>,
         allow_transparent: bool,
     ) -> Option<u64> {

@@ -333,10 +333,7 @@ impl LayerAllocator {
             )?;
         }
 
-        let coords: Vec<ResolvedCoords> = resolved
-            .into_iter()
-            .filter_map(|c| c)
-            .collect();
+        let coords: Vec<ResolvedCoords> = resolved.into_iter().flatten().collect();
 
         // 计算轻退排序号 `dismiss_rank`：按 `(packed_z, order)` 严格升序赋予 1..=N。
         let mut dismiss_order: Vec<usize> = (0..count).collect();

@@ -86,13 +86,13 @@ impl RawLayerTag {
 /// 将 `ExplodedZBand` 映射为严格单调的排序序数。
 #[inline]
 #[must_use]
-pub const fn zband_rank(band: ExplodedLayerTier) -> u8 {
+pub const fn zband_rank(band: ExplodedZBand) -> u8 {
     match band {
-        ExplodedLayerTier::Flow => 0,
-        ExplodedLayerTier::GlobalIsland => 1,
-        ExplodedLayerTier::TransientPopup => 2,
-        ExplodedLayerTier::ModalStack => 3,
-        ExplodedLayerTier::TopMost => 4,
+        ExplodedZBand::Flow => 0,
+        ExplodedZBand::WindowOverlay => 1,
+        ExplodedZBand::Popup => 2,
+        ExplodedZBand::Modal => 3,
+        ExplodedZBand::TopMost => 4,
     }
 }
 
@@ -106,7 +106,7 @@ pub struct LayerCompactionResult {
     /// 与宿主 `HitRegion` 一一对应的压实层号。
     pub region_layers: Vec<u16>,
     /// 节点 → `(压实层号, 所属 LayerTier)` 映射。
-    pub node_layers: FxHashMap<NodeId, (u16, ExplodedLayerTier)>,
+    pub node_layers: FxHashMap<NodeId, (u16, ExplodedZBand)>,
     /// 实际发射了可见图元的节点集合（用于检查器 3D 拾取穿透透明包装壳）。
     pub node_has_visible_prims: FxHashSet<NodeId>,
     /// 严格升序去重后的全部非空压实层号。
@@ -167,7 +167,7 @@ pub fn compact_exploded_layers(
         active_layers.push(current_layer);
     }
 
-    let mut node_layers: FxHashMap<NodeId, (u16, ExplodedLayerTier)> = FxHashMap::default();
+    let mut node_layers: FxHashMap<NodeId, (u16, ExplodedZBand)> = FxHashMap::default();
     let mut node_has_visible_prims: FxHashSet<NodeId> = FxHashSet::default();
 
     let mut prim_layers = Vec::with_capacity(raw_prim_tags.len());
@@ -208,7 +208,7 @@ pub fn compact_exploded_layers(
     }
 
     // 计算 Popup 占位层号：若已有 Popup 层取其最高层；否则取低于 Popup 分区的最高层 + 2（含 LayerTier 空档）。
-    let popup_rank = zband_rank(ExplodedLayerTier::TransientPopup);
+    let popup_rank = zband_rank(ExplodedZBand::Popup);
     let popup_layer = keys
         .iter()
         .rev()
@@ -347,7 +347,7 @@ pub fn compact_exploded_layers_unified(
         active_layers.push(current_layer);
     }
 
-    let mut node_layers: FxHashMap<NodeId, (u16, ExplodedLayerTier)> = FxHashMap::default();
+    let mut node_layers: FxHashMap<NodeId, (u16, ExplodedZBand)> = FxHashMap::default();
     let mut node_has_visible_prims: FxHashSet<NodeId> = FxHashSet::default();
     let fallback_layer = active_layers.first().copied().unwrap_or(0);
 
@@ -410,7 +410,7 @@ pub fn compact_exploded_layers_unified(
         }
     }
 
-    let popup_rank = zband_rank(ExplodedLayerTier::TransientPopup);
+    let popup_rank = zband_rank(ExplodedZBand::Popup);
     let popup_layer = keys
         .iter()
         .filter(|k| k.0 == popup_rank)
@@ -516,7 +516,7 @@ pub fn compact_exploded_layers_from_z16(
         }
     }
 
-    let popup_rank = zband_rank(ExplodedLayerTier::TransientPopup);
+    let popup_rank = zband_rank(ExplodedZBand::Popup);
     let popup_layer = keys
         .iter()
         .rev()
@@ -661,7 +661,7 @@ pub struct FrozenExplodedFrame {
     pub zband_boundary_layers: Vec<u16>,
     pub layer_count: u16,
     pub popup_layer: u16,
-    pub node_layers: FxHashMap<NodeId, (u16, ExplodedLayerTier)>,
+    pub node_layers: FxHashMap<NodeId, (u16, ExplodedZBand)>,
     pub node_has_visible_prims: FxHashSet<NodeId>,
     pub devtools_snapshot: Option<DevToolsSnapshot>,
 }
@@ -1170,7 +1170,7 @@ impl ExplodedViewState {
 
     /// 返回当前生效的节点层号与分区映射。
     #[must_use]
-    pub fn active_node_layers(&self) -> &FxHashMap<NodeId, (u16, ExplodedLayerTier)> {
+    pub fn active_node_layers(&self) -> &FxHashMap<NodeId, (u16, ExplodedZBand)> {
         if let Some(frozen) = self.frozen_frame.as_ref().filter(|_| self.frozen) {
             &frozen.node_layers
         } else {
