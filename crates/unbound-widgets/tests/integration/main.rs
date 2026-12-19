@@ -58,6 +58,7 @@ mod switch_spring;
 mod symbol_font_fallback;
 mod tab_nav_loading_contract;
 mod text_input;
+mod title_bar_actions;
 mod tooltip_timer;
 mod unified_icon_system_regression;
 mod update_widgets;
