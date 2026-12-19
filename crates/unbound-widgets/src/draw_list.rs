@@ -2568,7 +2568,8 @@ mod tests {
     #[test]
     fn emit_canvas_tile_layer_preserves_mirrored_uv_rect() {
         let bounds = Rect::new(0.0, 0.0, 512.0, 512.0);
-        let tile = CanvasTileDraw::external(7, Rect::new(0.0, 0.0, 256.0, 256.0), [0.9, 0.8, 0.1, 0.2]);
+        let tile =
+            CanvasTileDraw::external(7, Rect::new(0.0, 0.0, 256.0, 256.0), [0.9, 0.8, 0.1, 0.2]);
         let output = emit_canvas_tile_layer(bounds, &[tile], 20, true);
         assert_eq!(output.payloads.len(), 1);
         assert_eq!(output.payloads[0].p0, [0.9, 0.8]);
