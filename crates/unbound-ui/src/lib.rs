@@ -51,7 +51,7 @@ pub use app::{
     collect_app_viewport_pass_factories, dispatch_app_control_command, hit_test_title_bar,
     is_control_indicator_visible, run_app,
 };
-pub use canvas::UiCanvas;
+pub use canvas::{TextHitSpan, UiCanvas};
 pub use layout::{HStack, ScrollState, VStack, WidgetRouter};
 pub use navigation::{
     NAVIGATION_VIEW_SETTINGS_ID, NavigationShell, NavigationViewBackButtonVisible,

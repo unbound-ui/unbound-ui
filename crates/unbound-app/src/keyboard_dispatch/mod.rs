@@ -1471,12 +1471,13 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
 
-            // 4d. Shift+F10 / ContextMenu 键盘触发上下文菜单事件。
+            // 4d. Shift+F10 / ContextMenu 键盘触发上下文菜单事件（与鼠标右键共享回退 helper）。
             if InputArbiter::is_context_menu_key(key, modifiers) {
                 if let Some(focused_key) = self.ctx.focused_raw() {
                     let pos = self.widget_rect(focused_key).map_or(self.ctx.pointer, |r| {
                         Vec2::new(r.origin.x + r.size.x * 0.5, r.origin.y + r.size.y * 0.5)
                     });
+                    let overlays_before = self.overlays.stack().len();
                     let (menu_dirty, _) =
                         self.dispatch_bubbling_inner("ContextMenu", focused_key, |ancestor| {
                             AppEvent::ContextMenu {
@@ -1485,6 +1486,11 @@ impl<A: Application> AppRuntime<A> {
                             }
                         });
                     flags = flags.merge(menu_dirty);
+                    if self.overlays.stack().len() == overlays_before
+                        && self.try_open_builtin_text_context_menu(focused_key, pos)
+                    {
+                        flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                    }
                     self.mark(flags);
                     return (flags, true);
                 }

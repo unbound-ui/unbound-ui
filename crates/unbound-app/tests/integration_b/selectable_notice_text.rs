@@ -352,3 +352,48 @@ fn toast_stack_pauses_expiration_while_hovered_or_text_selection_active() {
     assert_eq!(expired, vec![101]);
     assert!(stack.is_empty());
 }
+
+#[test]
+fn builtin_text_context_menu_uses_semantic_ids_and_shift_f10_fallback() {
+    let mut rt = AppRuntime::new(SelectableNoticeApp, Vec2::new(640.0, 680.0));
+    let _ = rt.frame(0.016);
+
+    // 1. 既有可选中文本右键打开 Selectable 档菜单（含 builtin.copy_text 与 builtin.select_all）。
+    let sel_rect = rt.widget_rect(SELECTABLE_KEY).expect("selectable rect");
+    let word_pos = Vec2::new(sel_rect.origin.x + 12.0, sel_rect.origin.y + 10.0);
+    click_at(&mut rt, word_pos, PointerButton::Right);
+    let copy_rect = rt
+        .builtin_text_context_menu_item_rect_by_id(unbound_app::BUILTIN_COPY_TEXT_MENU_ID)
+        .expect("builtin.copy_text should exist on selectable widget");
+    let select_all_rect = rt
+        .builtin_text_context_menu_item_rect_by_id(unbound_app::BUILTIN_SELECT_ALL_MENU_ID)
+        .expect("builtin.select_all should exist on selectable widget");
+    assert!(copy_rect.height() > 0.0 && select_all_rect.height() > 0.0);
+
+    // 按 Escape 关闭菜单。
+    rt.dispatch(AppEvent::Key {
+        key: AppKey::Escape,
+        pressed: true,
+        modifiers: Modifiers::default(),
+    });
+    let _ = rt.frame(0.016);
+
+    // 2. 通过 Shift+F10 键盘触发焦点元素回退菜单（与鼠标右键共享 helper）。
+    rt.focus_node(Some(SELECTABLE_KEY));
+    let _ = rt.frame(0.016);
+    rt.dispatch(AppEvent::Key {
+        key: AppKey::F(10),
+        pressed: true,
+        modifiers: Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    });
+    let _ = rt.frame(0.016);
+    assert!(
+        rt.builtin_text_context_menu_item_rect_by_id(unbound_app::BUILTIN_COPY_TEXT_MENU_ID)
+            .is_some(),
+        "Shift+F10 should open builtin text context menu via shared fallback"
+    );
+}
+

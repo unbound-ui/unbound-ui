@@ -236,6 +236,8 @@ pub mod scheduler;
 pub mod settings;
 pub mod settings_archetypes;
 pub(crate) mod shell_context_menu;
+pub(crate) mod text_copy_fallback;
+pub use text_copy_fallback::{BUILTIN_COPY_TEXT_MENU_ID, BUILTIN_SELECT_ALL_MENU_ID};
 pub mod snapshot_cache_pool;
 pub mod splash;
 pub mod startup_trace;
@@ -20115,11 +20117,14 @@ struct ActiveContextMenuLevel {
 /// 运行时为只读可选文本与提示家族内置的右键菜单保留键。
 const BUILTIN_TEXT_CONTEXT_MENU_KEY: u64 = 0x5E1E_C7ED_C097_E470;
 
-/// 运行时托管的只读文本右键上下文菜单（「Copy」/「Select All」）打开状态。
-#[derive(Clone, Copy, Debug)]
+/// 运行时托管的内置文本右键上下文菜单打开状态。
+#[derive(Clone, Debug)]
 struct BuiltinTextContextMenu {
     target_key: u64,
     anchor: Vec2,
+    mode: text_copy_fallback::BuiltinTextContextMenuMode,
+    /// `CopyOnly` 模式下预解析的待复制原文（`Selectable` 模式恒为 `None`，实时走选区优先）。
+    copy_payload: Option<String>,
 }
 
 struct ActiveContextMenu {
@@ -26262,17 +26267,18 @@ impl<A: Application> AppRuntime<A> {
         }
         if self.builtin_text_context_menu.is_some() {
             let host_pos = self.to_host_pointer(pos);
-            let hit_item_idx = self.active_context_menus.iter().rev().find_map(|menu| {
+            let hit_item_id = self.active_context_menus.iter().rev().find_map(|menu| {
                 if menu.owner_key != BUILTIN_TEXT_CONTEXT_MENU_KEY {
                     return None;
                 }
                 menu.levels.first().and_then(|lvl| {
                     lvl.items
                         .iter()
-                        .position(|item| item.rect.contains_point(host_pos))
+                        .find(|item| item.rect.contains_point(host_pos))
+                        .and_then(|item| item.id.clone())
                 })
             });
-            let inside_builtin_menu = hit_item_idx.is_some()
+            let inside_builtin_menu = hit_item_id.is_some()
                 || self.active_context_menus.iter().any(|menu| {
                     menu.owner_key == BUILTIN_TEXT_CONTEXT_MENU_KEY
                         && menu
@@ -26281,20 +26287,12 @@ impl<A: Application> AppRuntime<A> {
                             .any(|lvl| lvl.rect.contains_point(host_pos))
                 });
             // 内置文本右键菜单打开在顶层 Toast（LayerTier::GlobalNotice）上方或重叠区时，
-            // 优先按几何热区响应 Copy/Select All，避免被顶层 Toast 命中截断。
+            // 优先按稳定语义 MenuItemId 响应 Copy/Select All，避免被顶层 Toast 命中截断。
             if button == PointerButton::Left
-                && let Some(item_idx) = hit_item_idx
+                && let Some(item_id) = hit_item_id
                 && let Some(menu) = self.builtin_text_context_menu.take()
             {
-                match item_idx {
-                    0 => {
-                        let _ = self.selectable_widget_copy(menu.target_key);
-                    }
-                    1 => {
-                        let _ = self.selectable_widget_select_all(menu.target_key);
-                    }
-                    _ => {}
-                }
+                self.activate_builtin_text_menu_item(&menu, item_id.as_str());
                 self.pointer_gesture_absorption.suppress_double_click();
                 self.force_rebuild = true;
                 let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
@@ -36813,16 +36811,8 @@ impl<A: Application> AppRuntime<A> {
                                 },
                             ));
                             if self.overlays.stack().len() == overlays_before
-                                && let Some(owner_key) = self.resolve_mounted_widget_key(node)
-                                && self
-                                    .selectable_widget_info(owner_key)
-                                    .is_some_and(|(text, _)| !text.is_empty())
+                                && self.try_open_builtin_text_context_menu(node, position)
                             {
-                                self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
-                                    target_key: owner_key,
-                                    anchor: position,
-                                });
-                                self.force_rebuild = true;
                                 flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                             }
                         }
@@ -36939,14 +36929,8 @@ impl<A: Application> AppRuntime<A> {
                     self.pointer_gesture_absorption.suppress_double_click();
                     if menu_owner_key == BUILTIN_TEXT_CONTEXT_MENU_KEY && item_path.len() == 1 {
                         if let Some(menu) = self.builtin_text_context_menu.take() {
-                            match item_path[0] {
-                                0 => {
-                                    let _ = self.selectable_widget_copy(menu.target_key);
-                                }
-                                1 => {
-                                    let _ = self.selectable_widget_select_all(menu.target_key);
-                                }
-                                _ => {}
+                            if let Some(id) = item_id.as_ref() {
+                                self.activate_builtin_text_menu_item(&menu, id.as_str());
                             }
                             self.force_rebuild = true;
                             let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
@@ -38579,6 +38563,125 @@ impl<A: Application> AppRuntime<A> {
             .and_then(|menu| menu.levels.first())
             .and_then(|lvl| lvl.items.get(index))
             .map(|item| item.rect)
+    }
+
+    /// 若当前打开了内置文本右键菜单，按稳定语义 [`unbound_widgets::MenuItemId`] 返回对应菜单项矩形。
+    #[must_use]
+    pub fn builtin_text_context_menu_item_rect_by_id(&self, item_id: &str) -> Option<Rect> {
+        self.active_context_menus
+            .iter()
+            .rev()
+            .find(|menu| menu.owner_key == BUILTIN_TEXT_CONTEXT_MENU_KEY)
+            .and_then(|menu| menu.levels.first())
+            .and_then(|lvl| {
+                lvl.items
+                    .iter()
+                    .find(|item| item.id.as_ref().is_some_and(|id| id.as_str() == item_id))
+            })
+            .map(|item| item.rect)
+    }
+
+    /// 检查给定已挂载控件是否属于密码字段、显式 `copyable == false` 或已完全裁剪不可见节点。
+    fn is_widget_copy_blocked(&self, key: u64) -> bool {
+        if let Some((_, widget)) = self.mounted_widgets.get(&key) {
+            let any = widget.as_any();
+            if any
+                .downcast_ref::<unbound_widgets::TextInputDesc>()
+                .is_some_and(|desc| desc.password)
+            {
+                return true;
+            }
+            if any
+                .downcast_ref::<unbound_widgets::notice::NoticeEntry>()
+                .or_else(|| {
+                    any.downcast_ref::<crate::notice_host::ManagedNoticeCardWidget>()
+                        .map(crate::notice_host::ManagedNoticeCardWidget::entry)
+                })
+                .is_some_and(|entry| !entry.copyable)
+            {
+                return true;
+            }
+        }
+        if let Some(rect) = self.widget_rect(key) {
+            if rect.size.x <= 0.0 || rect.size.y <= 0.0 {
+                return true;
+            }
+        }
+        if let Some(node) = self.semantics().get(key) {
+            if text_copy_fallback::is_sensitive_a11y_node(node) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 鼠标右键与键盘 `Shift+F10` / `ContextMenu` 共享的内置文本复制回退 helper。
+    ///
+    /// 优先级：
+    /// 1. 既有 6 类 `selectable_widget_info` 可选控件（`Selectable` 档，保留选区优先复制）；
+    /// 2. 分层语义反查回退（`CopyOnly` 档：叶子裸文本 > 语义控件 > 容器直属非交互文本聚合）。
+    pub(crate) fn try_open_builtin_text_context_menu(&mut self, node: u64, anchor: Vec2) -> bool {
+        let owner_key = self.resolve_mounted_widget_key(node);
+        // 显式禁止复制的提示卡片、密码输入框与完全裁剪节点直接拒绝回退。
+        if owner_key.is_some_and(|key| self.is_widget_copy_blocked(key))
+            || self.is_widget_copy_blocked(node)
+        {
+            return false;
+        }
+        // 优先级 1：既有 6 类可选中文本控件（显示 Copy + Select All）。
+        if let Some(key) = owner_key
+            && self
+                .selectable_widget_info(key)
+                .is_some_and(|(text, _)| !text.is_empty())
+        {
+            self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
+                target_key: key,
+                anchor,
+                mode: text_copy_fallback::BuiltinTextContextMenuMode::Selectable,
+                copy_payload: None,
+            });
+            self.force_rebuild = true;
+            return true;
+        }
+        // 优先级 2–4：不可选中静态文本与卡片聚合（仅显示 Copy）。
+        let search_key = owner_key.unwrap_or(node);
+        if let Some((target_key, text)) =
+            text_copy_fallback::resolve_a11y_copy_text(self.semantics(), search_key, anchor)
+        {
+            if !self.is_widget_copy_blocked(target_key) && !text.is_empty() {
+                self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
+                    target_key,
+                    anchor,
+                    mode: text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly,
+                    copy_payload: Some(text),
+                });
+                self.force_rebuild = true;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 按稳定语义 [`unbound_widgets::MenuItemId`] 执行内置文本右键菜单动作。
+    fn activate_builtin_text_menu_item(&mut self, menu: &BuiltinTextContextMenu, item_id: &str) {
+        match item_id {
+            BUILTIN_COPY_TEXT_MENU_ID => match menu.mode {
+                text_copy_fallback::BuiltinTextContextMenuMode::Selectable => {
+                    let _ = self.selectable_widget_copy(menu.target_key);
+                }
+                text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly => {
+                    if let Some(payload) = menu.copy_payload.as_deref() {
+                        self.ctx.clipboard_set(payload);
+                    }
+                }
+            },
+            BUILTIN_SELECT_ALL_MENU_ID
+                if menu.mode == text_copy_fallback::BuiltinTextContextMenuMode::Selectable =>
+            {
+                let _ = self.selectable_widget_select_all(menu.target_key);
+            }
+            _ => {}
+        }
     }
 
     /// 将命中的主热区键或 `sub_hits` 合成键解析为已挂载的 `UiWidget` 宿主键。
