@@ -670,3 +670,111 @@ fn view_builder_video_surface_geometry_boundaries_focus_animation_and_inspector(
         rt.inspector().violations()
     );
 }
+
+#[test]
+fn video_surface_tiling_uses_single_quad_subrect_tile_with_resolved_address_mode() {
+    let mut rt = AppRuntime::new(SingleVideoApp, Vec2::new(800.0, 600.0));
+    let handle = rt.asset_hub_mut().create_video_surface();
+    let frame = make_nv12_frame(64, 64, 1_000, 77);
+    let vram = frame.estimated_vram_bytes();
+    rt.asset_hub_mut()
+        .submit_video_frame(handle, frame)
+        .expect("submit frame");
+    let _ = rt.asset_hub_mut().commit_video_surface_slot(
+        handle,
+        61,
+        64,
+        64,
+        VideoPixelFormat::Nv12,
+        vram,
+    );
+
+    let cases = [
+        (
+            unbound_widgets::TilingMode::FourWay,
+            unbound_gpu::TextureAddressMode::Repeat,
+        ),
+        (
+            unbound_widgets::TilingMode::VerticalTwoWay,
+            unbound_gpu::TextureAddressMode::Repeat,
+        ),
+        (
+            unbound_widgets::TilingMode::Mirror,
+            unbound_gpu::TextureAddressMode::MirroredRepeat,
+        ),
+        (
+            unbound_widgets::TilingMode::VerticalTwoWayMirror,
+            unbound_gpu::TextureAddressMode::MirroredRepeat,
+        ),
+    ];
+
+    for (mode, expected_addr) in cases {
+        rt.state_mut().desc = Some(
+            VideoSurfaceDesc::new(handle, Vec2::new(320.0, 240.0))
+                .with_tiling_mode(mode)
+                .with_tiling_viewport(Rect::new(0.0, 0.0, 320.0, 240.0))
+                .with_tile_rect(Rect::new(0.0, 0.0, 64.0, 64.0)),
+        );
+        rt.invalidate();
+        let _ = rt.frame(0.016);
+
+        let image_prims: Vec<_> = rt
+            .scene()
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Image)
+            .collect();
+        assert_eq!(
+            image_prims.len(),
+            1,
+            "tiling mode {mode:?} must emit a single subrect_tile quad"
+        );
+        let payload = &rt.scene().payloads[image_prims[0].extra_payload_idx as usize];
+        assert_eq!(
+            payload.image_address_mode(),
+            expected_addr,
+            "tiling mode {mode:?} resolved unexpected address mode"
+        );
+        assert!(
+            payload.image_subrect_tiling().is_some(),
+            "tiling mode {mode:?} must set IMAGE_FLAG_SUBRECT_TILE"
+        );
+    }
+}
+
+#[test]
+fn video_surface_with_no_aa_forwards_prim_flag() {
+    let mut rt = AppRuntime::new(SingleVideoApp, Vec2::new(800.0, 600.0));
+    let handle = rt.asset_hub_mut().create_video_surface();
+    let frame = make_nv12_frame(64, 64, 1_000, 88);
+    let vram = frame.estimated_vram_bytes();
+    rt.asset_hub_mut()
+        .submit_video_frame(handle, frame)
+        .expect("submit frame");
+    let _ = rt.asset_hub_mut().commit_video_surface_slot(
+        handle,
+        62,
+        64,
+        64,
+        VideoPixelFormat::Nv12,
+        vram,
+    );
+
+    rt.state_mut().desc =
+        Some(VideoSurfaceDesc::new(handle, Vec2::new(160.0, 120.0)).with_no_aa(true));
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+
+    let prim = rt
+        .scene()
+        .primitives
+        .iter()
+        .find(|p| p.prim_type() == PrimType::Image)
+        .expect("video image primitive");
+    assert_ne!(
+        ((prim.prim_type_and_flags >> 16) as u16) & unbound_gpu::data::PrimFlags::NO_AA.bits(),
+        0,
+        "VideoSurfaceDesc::with_no_aa(true) must forward PrimFlags::NO_AA"
+    );
+}
+

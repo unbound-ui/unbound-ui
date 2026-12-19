@@ -6354,6 +6354,8 @@ pub struct ExternalTextureDesc {
     pub hdr_inspector: Option<unbound_gpu::HdrInspectorParams>,
     /// 可选 64B GPU 双纹理对比差值绑定（ADR-0144，默认 `None`）。
     pub compare_diff: Option<CompareDiffBinding>,
+    /// 是否禁用边缘抗锯齿（置位 `PrimFlags::NO_AA`），用于紧贴无缝拼接图元避免背景渗漏。
+    pub no_aa: bool,
 }
 
 impl ExternalTextureDesc {
@@ -6390,6 +6392,7 @@ impl ExternalTextureDesc {
             blur: unbound_gpu::TextureBlurParams::NONE,
             hdr_inspector: None,
             compare_diff: None,
+            no_aa: false,
         }
     }
 
@@ -6594,6 +6597,13 @@ impl ExternalTextureDesc {
     #[must_use]
     pub const fn hdr_inspector(mut self, params: Option<unbound_gpu::HdrInspectorParams>) -> Self {
         self.hdr_inspector = params;
+        self
+    }
+
+    /// 设置是否禁用边缘抗锯齿（置位 `PrimFlags::NO_AA`），用于紧贴无缝拼接图元避免背景渗漏。
+    #[must_use]
+    pub const fn with_no_aa(mut self, no_aa: bool) -> Self {
+        self.no_aa = no_aa;
         self
     }
 

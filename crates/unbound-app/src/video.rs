@@ -171,6 +171,8 @@ pub struct VideoSurfaceDesc {
     pub tile_rect: Option<Rect>,
     /// 可选 64B GPU 双纹理对比差值绑定（ADR-0144，默认 `None`）。
     pub compare_diff: Option<crate::CompareDiffBinding>,
+    /// 是否禁用边缘抗锯齿（置位 `PrimFlags::NO_AA`），用于紧贴无缝拼接图元避免背景渗漏。
+    pub no_aa: bool,
 }
 
 impl VideoSurfaceDesc {
@@ -201,6 +203,7 @@ impl VideoSurfaceDesc {
             tiling_viewport: None,
             tile_rect: None,
             compare_diff: None,
+            no_aa: false,
         }
     }
 
@@ -381,6 +384,13 @@ impl VideoSurfaceDesc {
     #[must_use]
     pub const fn compare_diff(mut self, binding: Option<crate::CompareDiffBinding>) -> Self {
         self.compare_diff = binding;
+        self
+    }
+
+    /// 设置是否禁用边缘抗锯齿（置位 `PrimFlags::NO_AA`），用于紧贴无缝拼接图元避免背景渗漏。
+    #[must_use]
+    pub const fn with_no_aa(mut self, no_aa: bool) -> Self {
+        self.no_aa = no_aa;
         self
     }
 }
