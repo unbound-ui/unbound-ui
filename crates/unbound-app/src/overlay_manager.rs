@@ -543,9 +543,8 @@ impl OverlayManager {
 
     /// 对托管弹层（如 `Select` 下拉、`AddressBar`、`SearchBox` 等）执行统一的外部点击轻退判定与 [`OverlayStack`] 注销。
     ///
-    /// - 已标记 `occluded`（被更高 Z 档位非 Toast 浮层遮挡）的条目不会误判为命中，按 ADR-0150 计为未命中并随外部点击轻退；
-    /// - `all_or_nothing == true` 时，只要任意未遮挡条目命中 `point`，整体保留不关闭；
-    /// - `all_or_nothing == false` 时，逐条目保留未遮挡的命中条目，其余未命中或被遮挡条目一并注销并关闭。
+    /// - `all_or_nothing == true`（`Select` 等强吸收弹层整批模式）时：跳过被更高 Z 档位浮层遮挡的条目（不轻退下层弹层、不吞没上层模态点击），只要任意未遮挡条目命中 `point` 即整体保留，否则关闭全部未遮挡条目；
+    /// - `all_or_nothing == false`（`AddressBar` / `SearchBox` 等逐条目模式）时：已标记 `occluded` 的条目按 ADR-0150 计为未命中并随外部点击轻退，仅保留未遮挡且命中的条目。
     pub fn dismiss_outside_targets(
         &mut self,
         point: Vec2,
@@ -555,6 +554,9 @@ impl OverlayManager {
         let mut any_hit = false;
         let mut miss_targets: Vec<&ManagedPopupDismissTarget<'_>> = Vec::new();
         for target in targets {
+            if all_or_nothing && target.occluded {
+                continue;
+            }
             let hit = !target.occluded
                 && target
                     .hit_rects
@@ -1731,6 +1733,13 @@ mod tests {
                 occluded: true,
             },
         ];
+
+        // all_or_nothing 模式下被更高 Z 模态遮挡的 C 不参与轻退，避免吞没上层模态交互。
+        let occluded_only =
+            manager.dismiss_outside_targets(Vec2::new(20.0, 20.0), &targets[2..], true);
+        assert!(!occluded_only.any_hit);
+        assert!(occluded_only.dismissed_owners.is_empty());
+        assert!(manager.stack().contains(C_OVERLAY));
 
         // all_or_nothing 命中 A 时整体保留，不注销任何条目。
         let keep_all = manager.dismiss_outside_targets(Vec2::new(20.0, 20.0), &targets, true);
