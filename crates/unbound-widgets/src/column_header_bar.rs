@@ -2378,7 +2378,9 @@ mod tests {
     #[test]
     fn divider_elongates_and_strengthens_contrast_on_resize_hover_and_drag() {
         let desc = sample_desc();
-        let vertical_dividers = |out: &WidgetOutput| {
+        fn vertical_dividers(
+            out: &WidgetOutput,
+        ) -> Vec<&unbound_gpu::data::GpuPrimitiveInstance> {
             out.primitives
                 .iter()
                 .filter(|p| {
@@ -2386,8 +2388,8 @@ mod tests {
                         == SubElement::Border as u16
                         && (p.size[0] - COLUMN_DIVIDER_WIDTH).abs() < 0.01
                 })
-                .collect::<Vec<_>>()
-        };
+                .collect()
+        }
 
         // 1. 静息态：居中短细线（高度 14.08px，top 8.96px）且使用 Token::DIVIDER
         let idle_state = ColumnHeaderBarState::new();

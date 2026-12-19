@@ -1745,6 +1745,7 @@ impl Renderer {
                 let ptr = buf
                     .host_ptr(offset)
                     .ok_or_else(|| GpuError::Allocation("opaque lut not mapped".into()))?;
+                debug_assert!(self.lut_stride >= 4096);
                 core::ptr::copy_nonoverlapping(entries.as_ptr().cast::<u8>(), ptr, entries.len() * 8);
                 self.gpu.flush(buf, offset, self.lut_stride);
             }

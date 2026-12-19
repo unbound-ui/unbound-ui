@@ -2030,7 +2030,7 @@ impl OffscreenSurface {
                 unbound_anim::MotionPolicy::reduced(),
             );
             if outcome.lut_updated {
-                let _ = self.theme_driver.upload_luts_to_renderer(renderer);
+                let _ = self.theme_driver.upload_luts_to_renderer(&mut renderer);
             }
             runtime.context_mut().theme_transition_remaining_secs = outcome.remaining_secs;
 

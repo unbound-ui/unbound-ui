@@ -49,16 +49,13 @@ pub(crate) struct CanvasCustomViewport {
     pub prim_range: core::ops::Range<usize>,
 }
 
-/// 当 `opaque_surface == true` 且图元未使用直接 RGBA 标志时置位 `PrimFlags::OPAQUE_SURFACE`。
+/// 当 `opaque_surface == true` 时置位 `PrimFlags::OPAQUE_SURFACE`。
+///
+/// 着色器（`common.glsl`）已按单通道 `DIRECT_RGBA_FILL` / `DIRECT_RGBA_BORDER` 豁免直接色，
+/// 保留此标志位可确保混合「直接色填充 + 主题令牌边框/阴影」的图元仍正确采样不透明 LUT。
 #[inline]
 fn apply_opaque_surface_flag_to(prim: &mut GpuPrimitiveInstance, opaque_surface: bool) {
     if !opaque_surface {
-        return;
-    }
-    let flags = (prim.prim_type_and_flags >> 16) as u16;
-    let direct_rgba_mask =
-        PrimFlags::DIRECT_RGBA_FILL.bits() | PrimFlags::DIRECT_RGBA_BORDER.bits();
-    if (flags & direct_rgba_mask) != 0 {
         return;
     }
     prim.prim_type_and_flags |= u32::from(PrimFlags::OPAQUE_SURFACE.bits()) << 16;
@@ -417,8 +414,8 @@ impl<'a> UiCanvas<'a> {
 
     /// 进入可嵌套的不透明表面作用域（ADR-0128）。
     ///
-    /// 在 `f` 执行期间发射的所有非直接 RGBA（`!DIRECT_RGBA_FILL && !DIRECT_RGBA_BORDER`）图元
-    /// 会自动置位 `PrimFlags::OPAQUE_SURFACE`，使其在透明云母窗口中采样未校准的不透明副主题 LUT；
+    /// 在 `f` 执行期间发射的图元会自动置位 `PrimFlags::OPAQUE_SURFACE`，使其在透明云母窗口中
+    /// 采样未校准的不透明副主题 LUT（着色器按单通道豁免 `DIRECT_RGBA_FILL` / `DIRECT_RGBA_BORDER`）；
     /// 退出作用域（含提前返回或 panic 展开）时自动恢复外层嵌套深度。
     pub fn with_opaque_surface<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let mut guard = OpaqueSurfaceScopeGuard {
@@ -1808,7 +1805,7 @@ mod animation_keepalive_tests {
     }
 
     #[test]
-    fn canvas_with_opaque_surface_supports_nesting_and_skips_direct_rgba() {
+    fn canvas_with_opaque_surface_supports_nesting_and_preserves_flag_for_mixed_direct_rgba() {
         let mut text = TextSystem::new();
         let mut atlas = IconAtlas::new();
         let mut canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
@@ -1835,7 +1832,7 @@ mod animation_keepalive_tests {
                     1.0,
                 );
 
-                // DIRECT_RGBA_FILL 与 DIRECT_RGBA_BORDER 图元不得被置位 OPAQUE_SURFACE。
+                // 保留 OPAQUE_SURFACE 以便混合「直接色填充 + 主题令牌边框/阴影」图元正确读取不透明 LUT。
                 let mut direct_fill = surface(
                     Rect::new(0.0, 132.0, 40.0, 20.0),
                     0.0,
@@ -1875,8 +1872,8 @@ mod animation_keepalive_tests {
         assert!(!has_opaque_flag(&canvas.primitives[0])); // 作用域外
         assert!(has_opaque_flag(&canvas.primitives[1])); // 外层 rect
         assert!(has_opaque_flag(&canvas.primitives[2])); // 内层 outlined
-        assert!(!has_opaque_flag(&canvas.primitives[3])); // DIRECT_RGBA_FILL
-        assert!(!has_opaque_flag(&canvas.primitives[4])); // DIRECT_RGBA_BORDER
+        assert!(has_opaque_flag(&canvas.primitives[3])); // DIRECT_RGBA_FILL 保留标志位
+        assert!(has_opaque_flag(&canvas.primitives[4])); // DIRECT_RGBA_BORDER 保留标志位
         assert!(has_opaque_flag(&canvas.primitives[5])); // 内层退出后外层 rect
         assert!(!has_opaque_flag(&canvas.primitives[6])); // 外层退出后 rect
     }
