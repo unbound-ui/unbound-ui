@@ -2256,7 +2256,6 @@ struct RunnerHost<A: UnboundApp> {
     #[cfg(feature = "control-plane")]
     control_offscreen_size_override: Option<(u32, u32)>,
     devtools_policy: DevToolsPolicy,
-    context_menu_screenshot_policy: unbound_app::ContextMenuScreenshotPolicy,
     text_arena_buf: String,
     text_spans_buf: Vec<TextHitSpan>,
     shortcut_engine: unbound_app::ShortcutEngine<unbound_app::CommandId>,
@@ -5617,7 +5616,6 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         #[cfg(feature = "control-plane")]
         control_offscreen_size_override: None,
         devtools_policy: config.devtools_policy,
-        context_menu_screenshot_policy: config.context_menu_screenshot_policy,
         text_arena_buf: String::new(),
         text_spans_buf: Vec::new(),
         shortcut_engine: unbound_app::CommandRegistry::with_builtin_defaults()
@@ -6964,6 +6962,10 @@ mod tests {
     fn facade_app_adapter_forwards_devtools_and_screenshot_policies_to_runtime() {
         struct PolicyTestApp;
         impl UnboundApp for PolicyTestApp {
+            fn title(&self) -> &str {
+                "PolicyTest"
+            }
+
             fn draw(&mut self, _ctx: &AppContext, canvas: &mut UiCanvas<'_>) {
                 canvas.text_elided(
                     Rect::new(16.0, 48.0, 120.0, 24.0),

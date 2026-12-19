@@ -36892,20 +36892,27 @@ impl<A: Application> AppRuntime<A> {
                                 self.ctx.record_tab_context_target(tabs_key, hit_target);
                             }
                             let overlays_before = self.overlays.stack().len();
-                            flags = flags.merge(self.dispatch_bubbling(
+                            let (menu_dirty, stopped_at) = self.dispatch_bubbling_inner(
                                 "ContextMenu",
                                 node,
                                 |ancestor| AppEvent::ContextMenu {
                                     node: ancestor,
                                     pos: position,
                                 },
-                            ));
-                            if self.overlays.stack().len() == overlays_before
+                            );
+                            flags = flags.merge(menu_dirty);
+                            if stopped_at.is_none()
+                                && self.overlays.stack().len() == overlays_before
                                 && self.try_open_builtin_text_context_menu(node, position)
                             {
                                 flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                             }
                         }
+                    } else if self.router.hover().is_none()
+                        && self.last_frame_text_arena.hit_test(position).is_some()
+                        && self.try_open_builtin_text_context_menu(0, position)
+                    {
+                        flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                     }
                 }
                 flags

@@ -527,8 +527,13 @@ impl<A: Application> AppRuntime<A> {
 
     /// 设置宿主右键菜单截图策略（`FollowDevTools` / `Always` / `Disabled`）。
     pub fn set_context_menu_screenshot_policy(&mut self, policy: ContextMenuScreenshotPolicy) {
+        let changed = self.context_menu_screenshot_policy != policy;
         self.context_menu_screenshot_policy = policy;
         self.ctx.context_menu_screenshot_policy = policy;
+        if changed {
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+        }
     }
 
     /// 宿主右键菜单「复制截图」入口：按点击坐标拾取节点，沿祖先链解析至首个语义/控件容器边界后发起两帧纯净捕获。
@@ -538,13 +543,51 @@ impl<A: Application> AppRuntime<A> {
     ) -> Result<(), ClipboardScreenshotError> {
         let scroll_offsets = self.collect_scroll_offsets();
         let geometry = inspector::NodeScreenGeometry::compute(&self.world, &scroll_offsets);
-        let picked_key = self.inspector.pick_page_node_key(
-            &self.world,
-            self.router.regions(),
-            pos,
-            self.last_host_offset,
-            &geometry,
-        );
+        // 菜单打开在右键坐标处时，当前帧热区仍包含菜单面板与菜单项；先剔除活跃上下文菜单热区再穿透拾取底层目标节点。
+        let picked_key = if self.active_context_menus.is_empty() {
+            self.inspector.pick_page_node_key(
+                &self.world,
+                self.router.regions(),
+                pos,
+                self.last_host_offset,
+                &geometry,
+            )
+        } else {
+            let filtered_regions: Vec<unbound_input::HitRegion> = self
+                .router
+                .regions()
+                .iter()
+                .filter(|region| {
+                    let node = region.node;
+                    let is_menu_owner = self.overlay_hit_owners.get(&node).is_some_and(|owner| {
+                        self.active_context_menus
+                            .iter()
+                            .any(|m| m.owner_key == *owner)
+                    });
+                    if is_menu_owner {
+                        return false;
+                    }
+                    !self.active_context_menus.iter().any(|menu| {
+                        node == menu.root_panel_key
+                            || node == menu.owner_key
+                            || menu.levels.iter().any(|lvl| {
+                                node == lvl.panel_key
+                                    || (0..lvl.items.len()).any(|idx| {
+                                        node == unbound_widgets::menu_item_node(lvl.panel_key, idx)
+                                    })
+                            })
+                    })
+                })
+                .cloned()
+                .collect();
+            self.inspector.pick_page_node_key(
+                &self.world,
+                &filtered_regions,
+                pos,
+                self.last_host_offset,
+                &geometry,
+            )
+        };
         let Some(node_key) = picked_key else {
             let err =
                 ClipboardScreenshotError::NodeNotFound(format!("({:.1}, {:.1})", pos.x, pos.y));

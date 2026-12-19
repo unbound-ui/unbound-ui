@@ -1478,7 +1478,7 @@ impl<A: Application> AppRuntime<A> {
                         Vec2::new(r.origin.x + r.size.x * 0.5, r.origin.y + r.size.y * 0.5)
                     });
                     let overlays_before = self.overlays.stack().len();
-                    let (menu_dirty, _) =
+                    let (menu_dirty, stopped_at) =
                         self.dispatch_bubbling_inner("ContextMenu", focused_key, |ancestor| {
                             AppEvent::ContextMenu {
                                 node: ancestor,
@@ -1486,7 +1486,8 @@ impl<A: Application> AppRuntime<A> {
                             }
                         });
                     flags = flags.merge(menu_dirty);
-                    if self.overlays.stack().len() == overlays_before
+                    if stopped_at.is_none()
+                        && self.overlays.stack().len() == overlays_before
                         && self.try_open_builtin_text_context_menu(focused_key, pos)
                     {
                         flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);

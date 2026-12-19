@@ -176,6 +176,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 设置 UI DevTools 内置策略；切为 [`unbound_devtools::DevToolsPolicy::Disabled`] 时自动关闭面板。
     pub fn set_devtools_policy(&mut self, policy: unbound_devtools::DevToolsPolicy) {
+        let changed = self.devtools_policy != policy;
         self.devtools_policy = policy;
         self.ctx.devtools_policy = policy;
         if policy.is_disabled() && self.inspector.enabled() {
@@ -184,6 +185,9 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.devtools_open = false;
             self.sync_devtools_perf_consumer();
             self.sync_devtools_content_viewport();
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+        } else if changed {
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
         }
