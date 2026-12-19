@@ -1396,6 +1396,7 @@ mod win32 {
 
     /// 模态缩放即时帧的最小间隔：固定为 `Duration::ZERO`，仅保留作禁止模态缩放跳帧的契约守卫，
     /// 实际防重入由 `MODAL_FRAME_BUSY` 承担，确保高频连续 `WM_SIZE` 不跳过最新尺寸帧。
+    #[cfg(test)]
     pub(crate) const MODAL_FRAME_MIN_INTERVAL: std::time::Duration = std::time::Duration::ZERO;
 
     std::thread_local! {
