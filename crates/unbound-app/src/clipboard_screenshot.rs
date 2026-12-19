@@ -824,7 +824,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 记录截图结果并向 DevTools toast 推送本地化提示。
-    fn record_clipboard_screenshot_feedback(
+    pub(crate) fn record_clipboard_screenshot_feedback(
         &mut self,
         result: Result<(u32, u32), ClipboardScreenshotError>,
     ) {
@@ -1104,17 +1104,19 @@ mod tests {
 
     #[test]
     fn payload_too_large_error_is_mapped_explicitly() {
+        let payload_bytes = MAX_CLIPBOARD_BYTES + 1;
         let mapped = map_clipboard_error(
             ClipboardError::TooLarge {
-                bytes: MAX_CLIPBOARD_BYTES + 1,
+                bytes: payload_bytes,
                 limit: MAX_CLIPBOARD_BYTES,
             }
             .to_string(),
+            payload_bytes,
         );
         assert_eq!(
             mapped,
             ClipboardScreenshotError::PayloadTooLarge {
-                bytes: 0,
+                bytes: payload_bytes,
                 limit: MAX_CLIPBOARD_BYTES,
             }
         );
@@ -1179,7 +1181,7 @@ mod tests {
 
         let label = world.insert(
             card,
-            unbound_abi::RawNodeDesc::text(0).size(180.0, 20.0),
+            unbound_abi::RawNodeDesc::text().size(180.0, 20.0),
             loc,
         );
         world.node_mut(label).world_rect = Rect::new(56.0, 60.0, 180.0, 20.0);
@@ -1216,7 +1218,7 @@ mod tests {
 
         let leaf_text = world.insert(
             plain_wrapper,
-            unbound_abi::RawNodeDesc::text(0).size(120.0, 20.0),
+            unbound_abi::RawNodeDesc::text().size(120.0, 20.0),
             loc,
         );
         world.node_mut(leaf_text).world_rect = Rect::new(32.0, 32.0, 120.0, 20.0);
