@@ -30,7 +30,7 @@ use crate::search::{SettingsSearchHit, SettingsSearchIndex};
 use super::builtin_pages::{render_builtin_module_cards_with_hooks, render_settings_preview_card};
 use super::declarative::{render_declarative_module_definitions, render_soft_restart_banner};
 use super::keys::*;
-use super::overlays::{DisabledButtonWidget, SettingsSearchDropdownWidget};
+use super::overlays::{DisabledAwareWidget, SettingsSearchDropdownWidget};
 use super::{
     SettingsExtensionSlot, SettingsRenderHooks, SettingsSearchResultMode, SettingsViewConfig,
 };
@@ -903,7 +903,10 @@ fn render_page_footer_actions(
                     } else {
                         ui.add(
                             SETTINGS_PAGE_FOOTER_RESET_PAGE_KEY,
-                            DisabledButtonWidget::new(page_reset_btn, true),
+                            DisabledAwareWidget {
+                                inner: page_reset_btn,
+                                disabled: true,
+                            },
                         );
                     }
                 }
@@ -941,7 +944,10 @@ fn render_page_footer_actions(
                     } else {
                         ui.add(
                             SETTINGS_PAGE_FOOTER_RESET_ALL_KEY,
-                            DisabledButtonWidget::new(all_reset_btn, true),
+                            DisabledAwareWidget {
+                                inner: all_reset_btn,
+                                disabled: true,
+                            },
                         );
                     }
                 }
@@ -1020,7 +1026,10 @@ pub fn render_settings_backup_and_reset_section(
                     } else {
                         ui.add(
                             SETTINGS_BACKUP_SECTION_RESET_ALL_KEY,
-                            DisabledButtonWidget::new(all_reset_btn, true),
+                            DisabledAwareWidget {
+                                inner: all_reset_btn,
+                                disabled: true,
+                            },
                         );
                     }
                 });

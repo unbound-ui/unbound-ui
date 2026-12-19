@@ -2,7 +2,7 @@
 //!
 //! 严格遵循 ADR-0062 核心层零磁盘 I/O 红线：
 //! - `unbound-widgets`、`unbound-app` 与 `unbound-settings` 核心层绝不直接读写文件系统；
-//! - 本模块仅位于 `unbound-ui` 门面层，对齐 [`crate::JsonSettingsStore`] 风格，
+//! - 本模块仅位于 `unbound-ui` 门面层，对齐 [`crate::settings::FileSettingsPersistence`] 风格，
 //!   为宿主应用提供开箱即用的 [`PersistedUiStateSnapshot`] 原子读取与写入适配器。
 
 use std::fs;

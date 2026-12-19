@@ -2144,6 +2144,23 @@ fn resolve_facade_backdrop_clear_alpha(
     theme: ThemeKind,
     strength: f32,
 ) -> (f32, bool) {
+    resolve_facade_backdrop_clear_alpha_for_build(
+        channel_applied,
+        transparency_enabled,
+        theme,
+        strength,
+        unbound_platform::windows_build(),
+    )
+}
+
+#[must_use]
+fn resolve_facade_backdrop_clear_alpha_for_build(
+    channel_applied: bool,
+    transparency_enabled: bool,
+    theme: ThemeKind,
+    strength: f32,
+    windows_build: Option<u32>,
+) -> (f32, bool) {
     let active_native_channel =
         channel_applied && transparency_enabled && theme != ThemeKind::HighContrast;
     let selection = if active_native_channel {
@@ -2153,7 +2170,7 @@ fn resolve_facade_backdrop_clear_alpha(
     };
     let plan = BackdropPlan::derive(BackdropInputs {
         selection,
-        windows_build: Some(22621),
+        windows_build,
         premultiplied_alpha_supported: active_native_channel,
         strength,
         ..BackdropInputs::default()
@@ -6806,40 +6823,89 @@ mod tests {
 
     #[test]
     fn resolve_facade_backdrop_clear_alpha_matches_dual_path_contract() {
-        // 标准后景通道激活：clear_alpha = 1.0 - strength，触底 0.0 退出透明态。
-        let (alpha_full, active_full) =
-            resolve_facade_backdrop_clear_alpha(true, true, ThemeKind::Dark, 1.0);
+        // 标准后景通道激活（Win11 22621+）：clear_alpha = 1.0 - strength，触底 0.0 退出透明态。
+        let (alpha_full, active_full) = resolve_facade_backdrop_clear_alpha_for_build(
+            true,
+            true,
+            ThemeKind::Dark,
+            1.0,
+            Some(22621),
+        );
         assert!((alpha_full - 0.0).abs() < 1e-6);
         assert!(active_full);
 
-        let (alpha_half, active_half) =
-            resolve_facade_backdrop_clear_alpha(true, true, ThemeKind::Dark, 0.4);
+        let (alpha_half, active_half) = resolve_facade_backdrop_clear_alpha_for_build(
+            true,
+            true,
+            ThemeKind::Dark,
+            0.4,
+            Some(22621),
+        );
         assert!((alpha_half - 0.6).abs() < 1e-6);
         assert!(active_half);
 
-        let (alpha_zero, active_zero) =
-            resolve_facade_backdrop_clear_alpha(true, true, ThemeKind::Dark, 0.0);
+        let (alpha_zero, active_zero) = resolve_facade_backdrop_clear_alpha_for_build(
+            true,
+            true,
+            ThemeKind::Dark,
+            0.0,
+            Some(22621),
+        );
         assert!((alpha_zero - 1.0).abs() < 1e-6);
         assert!(!active_zero);
 
-        // 非有限值回退默认 1.0；高对比度、透明关闭或无通道时强制退回不透明 1.0。
-        let (alpha_nan, active_nan) =
-            resolve_facade_backdrop_clear_alpha(true, true, ThemeKind::Light, f32::NAN);
+        // 非有限值回退默认 1.0；高对比度、透明关闭、无通道或非 Windows（None）时强制退回不透明 1.0。
+        let (alpha_nan, active_nan) = resolve_facade_backdrop_clear_alpha_for_build(
+            true,
+            true,
+            ThemeKind::Light,
+            f32::NAN,
+            Some(22621),
+        );
         assert!((alpha_nan - 0.0).abs() < 1e-6);
         assert!(active_nan);
 
         assert_eq!(
-            resolve_facade_backdrop_clear_alpha(true, false, ThemeKind::Dark, 0.8),
+            resolve_facade_backdrop_clear_alpha_for_build(
+                true,
+                false,
+                ThemeKind::Dark,
+                0.8,
+                Some(22621)
+            ),
             (1.0, false)
         );
         assert_eq!(
-            resolve_facade_backdrop_clear_alpha(true, true, ThemeKind::HighContrast, 0.8),
+            resolve_facade_backdrop_clear_alpha_for_build(
+                true,
+                true,
+                ThemeKind::HighContrast,
+                0.8,
+                Some(22621)
+            ),
             (1.0, false)
         );
         assert_eq!(
-            resolve_facade_backdrop_clear_alpha(false, true, ThemeKind::Dark, 0.8),
+            resolve_facade_backdrop_clear_alpha_for_build(
+                false,
+                true,
+                ThemeKind::Dark,
+                0.8,
+                Some(22621)
+            ),
             (1.0, false)
         );
+        assert_eq!(
+            resolve_facade_backdrop_clear_alpha_for_build(true, true, ThemeKind::Dark, 0.8, None),
+            (1.0, false)
+        );
+        // 无构建号平台下真实探测入口必须安全返回不透明 1.0。
+        if unbound_platform::windows_build().is_none() {
+            assert_eq!(
+                resolve_facade_backdrop_clear_alpha(true, true, ThemeKind::Dark, 0.8),
+                (1.0, false)
+            );
+        }
     }
 
     #[test]

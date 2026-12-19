@@ -794,9 +794,14 @@ pub fn sync_settings_text_inputs(ctx: &AppContext, state: &mut GalleryState) -> 
         .local_package_sha256_input
         .clone();
 
+    let config = SettingsViewConfig::new(state.locale)
+        .with_sidebar(true)
+        .with_system_dark(state.system_dark)
+        .with_system_accent(state.system_accent)
+        .with_system_transparency(state.system_transparency_enabled);
     let declarative_events = {
         let (store, view_state, registry) = state.settings_controller.parts_mut();
-        SettingsActionDecoder::sync_text_inputs(ctx, view_state, registry);
+        SettingsActionDecoder::sync_text_inputs(ctx, view_state, registry, &config);
         if view_state.local_package_path_input != prev_local_path {
             view_state.updates_runtime.local_package_path =
                 view_state.local_package_path_input.clone();

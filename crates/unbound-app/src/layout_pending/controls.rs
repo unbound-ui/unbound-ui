@@ -16,7 +16,6 @@ use crate::layout_transition::{LayoutTransitionRuntime, OverlayFlipOptions, Over
 use crate::push_resolved_widget_output;
 use crate::resolve_widget_icon;
 use std::sync::Arc;
-use unbound_abi::PORTAL_Z_BASE;
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_widgets::ControlState;
 use unbound_widgets::UiWidget;
@@ -662,11 +661,9 @@ impl<A: Application> AppRuntime<A> {
             .downcast_ref::<unbound_widgets::TaskHudDesc>()
             .is_some();
         let mut output = apply_z_base_with_depth(raw_output, entry.z_base, entry.depth_z);
-        if entry.key == WORKSPACE_CONTENT_OVERLAY_NODE_KEY
-            && i32::from(entry.z_base) >= PORTAL_Z_BASE
-        {
+        if entry.key == WORKSPACE_CONTENT_OVERLAY_NODE_KEY && ZResolver::is_portal(entry.z_base) {
             // `WorkspaceContentOverlayScrim` 自带 L3 绝对深度（660）；挂载于 Portal 级
-            // `window_content_overlay`（`z_base >= PORTAL_Z_BASE`）内时，若再与 `z_base`
+            // `window_content_overlay`（`z_base > LayerTier::FLOW_MAX`）内时，若再与 `z_base`
             // 相加会跃升至 `1680` 并反向盖死同层 `InteractiveHit` 容器（`z_base + 80..=480`）。
             // 此处将其锚定在 `z_base + 1`（紧贴覆盖层底层遮罩之上、严守所有子交互容器之下）。
             let scrim_z = ZResolver::resolve_container_element(entry.z_base, 1);

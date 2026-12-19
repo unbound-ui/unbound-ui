@@ -3,8 +3,8 @@
 //! 严格遵循 ADR-0062 与 ADR-0114 分层红线：
 //! - 核心引擎与唯一声明式设置中心入口（[`render_settings_view`] / [`SettingsViewBuilderExt`]）
 //!   保持纯内存、零磁盘 I/O；
-//! - 本模块在门面层提供完全可选的 [`JsonSettingsStore`] 文件持久化适配器（原子临时文件替换，
-//!   缺失或损坏时安全回退默认配置，绝不 panic）、[`apply_settings_to_facade_context`] 同步辅助，
+//! - 本模块在门面层提供完全可选的 [`FileSettingsPersistence`] 文件持久化适配器（支持原子刷盘、
+//!   `.corrupt` 损坏隔离与 `FutureSchemaVersion` 拒写保护，绝不 panic）、[`apply_settings_to_facade_context`] 同步辅助，
 //!   以及四大零重依赖运行时 Bridge 的确定性纯内存伪后端（[`bridges`]）。
 
 pub mod bridges;
@@ -37,11 +37,7 @@ pub use unbound_settings_core::{
     StoreError, SubscriptionFilter, SubscriptionId, UnknownFieldEntry, UnknownFieldsReport,
 };
 
-use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use unbound_app::i18n::Locale;
 pub use unbound_app::settings::{
@@ -180,79 +176,6 @@ pub use unbound_widgets::{
 
 use crate::app::{AppContext, BackdropPreference, WakeHandle};
 
-/// 可选 JSON 文件设置持久化适配器（仅存在于 `unbound-ui` 门面层，零强制 I/O）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct JsonSettingsStore {
-    path: PathBuf,
-}
-
-impl JsonSettingsStore {
-    /// 基于目标配置文件路径创建持久化适配器。
-    #[must_use]
-    pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
-    }
-
-    /// 返回当前绑定的配置文件路径。
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// 从磁盘读取并反序列化 [`SettingsStore`]；若文件不存在、无法读取或 JSON 损坏，
-    /// 安全回退至默认 [`SettingsStore::new`]，绝不 panic。
-    #[must_use]
-    pub fn load_or_default(&self) -> SettingsStore {
-        let Ok(raw) = fs::read_to_string(&self.path) else {
-            return SettingsStore::new();
-        };
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
-            return SettingsStore::new();
-        };
-        SettingsStore::from_json_value_with_migrations(
-            value,
-            &MigrationPipeline::new(CURRENT_SCHEMA_VERSION),
-        )
-        .map(|outcome| outcome.store)
-        .unwrap_or_else(|_| SettingsStore::new())
-    }
-
-    /// 将 [`SettingsStore`] 以美化 JSON 格式原子写入磁盘（先写同目录临时文件再 `rename`，避免半写损坏）。
-    ///
-    /// # Errors
-    /// 创建父目录、序列化、写临时文件或原子重命名失败时返回对应 [`io::Error`]。
-    pub fn save(&self, store: &SettingsStore) -> io::Result<()> {
-        if let Some(parent) = self.path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)?;
-        }
-        let encoded = store
-            .to_json_string_pretty()
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
-
-        let file_name = self
-            .path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("settings.json");
-        static TMP_SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
-        let seq = TMP_SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
-        let tmp_path = match self.path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
-            _ => PathBuf::from(tmp_name),
-        };
-
-        fs::write(&tmp_path, encoded.as_bytes())?;
-        if let Err(err) = fs::rename(&tmp_path, &self.path) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(err);
-        }
-        Ok(())
-    }
-}
-
 /// 将 [`SettingsStore`] 中的主题、表面材质、圆角、有效窗口后景材质、后景效果强度、界面缩放与日期时间格式
 /// 统一同步至门面 [`AppContext`] 与全局格式器（非 `FollowDesktop` 或高对比度下自动挂起窗口后景，不篡改持久化值）。
 pub fn apply_settings_to_facade_context(
@@ -344,22 +267,26 @@ mod tests {
     };
 
     use super::{
-        JsonSettingsStore, SettingsEvent, SettingsStore, SettingsViewState,
+        FileSettingsPersistence, LoadStatus, MigrationPipeline, SettingsEvent,
+        SettingsPersistenceBackend, SettingsStore, SettingsViewState,
         apply_settings_to_facade_context,
     };
     use crate::app::{AppConfig, AppContext, BackdropPreference, FacadeAppAdapter, UnboundApp};
     use crate::canvas::UiCanvas;
 
     #[test]
-    fn json_settings_store_falls_back_on_missing_and_corrupt_and_roundtrips() {
+    fn file_settings_persistence_falls_back_on_missing_quarantines_corrupt_and_roundtrips() {
         let dir =
             std::env::temp_dir().join(format!("unbound_ui_settings_test_{}", std::process::id()));
         let path = dir.join("settings.json");
         let _ = fs::remove_dir_all(&dir);
 
-        let disk = JsonSettingsStore::new(&path);
+        let disk = FileSettingsPersistence::new(&path);
+        let pipeline = MigrationPipeline::default();
+        let initial = disk.load(&pipeline).expect("missing file creates default");
+        assert_eq!(initial.status, LoadStatus::CreatedDefault);
         assert_eq!(
-            disk.load_or_default().builtin().appearance.theme,
+            initial.store.builtin().appearance.theme,
             SettingsStore::new().builtin().appearance.theme
         );
 
@@ -377,19 +304,28 @@ mod tests {
             &SettingsEvent::LocaleChanged("zh-CN".to_owned()),
         );
 
-        assert!(disk.save(&custom).is_ok());
-        let loaded = disk.load_or_default();
+        assert!(disk.save_store(&custom).is_ok());
+        let loaded = disk.load(&pipeline).expect("reload custom settings");
+        assert_eq!(loaded.status, LoadStatus::Loaded);
         assert_eq!(
-            loaded.builtin().appearance.theme,
+            loaded.store.builtin().appearance.theme,
             custom.builtin().appearance.theme
         );
-        assert!((loaded.builtin().display.ui_scale - 1.5).abs() < 1e-6);
-        assert_eq!(loaded.builtin().language.locale, "zh-CN");
+        assert!((loaded.store.builtin().display.ui_scale - 1.5).abs() < 1e-6);
+        assert_eq!(loaded.store.builtin().language.locale, "zh-CN");
 
-        // 损坏 JSON 时必须安全回退默认值而非 panic。
+        // 损坏 JSON 时必须隔离为 `.corrupt` 备份并安全回退默认值。
         assert!(fs::write(&path, "{ invalid json").is_ok());
+        let recovered = disk
+            .load(&pipeline)
+            .expect("corrupt json should quarantine and recover");
+        assert!(matches!(
+            recovered.status,
+            LoadStatus::RecoveredFromCorrupt { .. }
+        ));
+        assert!(disk.corrupt_backup_path().exists());
         assert_eq!(
-            disk.load_or_default().builtin().language.locale,
+            recovered.store.builtin().language.locale,
             SettingsStore::new().builtin().language.locale
         );
 
