@@ -1313,7 +1313,13 @@ impl UiWidget for ButtonDesc {
         };
         let has_widget_icon = self.effective_widget_icon() != crate::shell::WidgetIcon::None;
         let icon_size = self.effective_icon_size();
-        let icon_extra = if has_widget_icon {
+        let icon_extra = if self.loading {
+            if self.label.is_empty() {
+                crate::button::BUTTON_LOADING_SIZE
+            } else {
+                crate::button::BUTTON_LOADING_SIZE + crate::button::BUTTON_CONTENT_GAP
+            }
+        } else if has_widget_icon {
             if self.label.is_empty() {
                 icon_size
             } else {

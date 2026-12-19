@@ -1599,6 +1599,20 @@ pub enum MirrorRoutingMode {
     MirrorFirst,
 }
 
+/// 连通性自检结果提示严重度等级（与 `unbound-widgets::Severity` 语义一一对应）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConnectivityAlertLevel {
+    /// 进行中或中性信息。
+    #[default]
+    Info,
+    /// 网络与目标清单均正常可达。
+    Success,
+    /// 网络与镜像可达，但目标清单地址返回 404。
+    Warning,
+    /// 网络或 TLS 不可达。
+    Error,
+}
+
 /// 网络设置模块纯内存状态（Layer 1 零 I/O）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1617,6 +1631,12 @@ pub struct NetworkSettingsState {
     /// 最近一次连通性自检摘要（不序列化）。
     #[serde(skip)]
     pub connectivity_status: Option<String>,
+    /// 最近一次连通性自检的可复制技术诊断详情（不序列化）。
+    #[serde(skip)]
+    pub connectivity_detail: Option<String>,
+    /// 最近一次连通性自检的结果严重度等级（不序列化）。
+    #[serde(skip)]
+    pub connectivity_level: Option<ConnectivityAlertLevel>,
     /// 是否正在执行全部镜像规则探针测速（不序列化）。
     #[serde(skip)]
     pub probing_all: bool,
@@ -1868,6 +1888,8 @@ pub enum UpdatePhaseState {
         stage_detail: String,
         /// 当前命中的镜像规则名称（直连原站时为 `None`）。
         active_mirror_name: Option<String>,
+        /// 当前活跃并发下载源数量（`None` 表示未知，`> 1` 时 UI 展示多源并发态）。
+        active_source_count: Option<usize>,
     },
     /// 已暂停下载更新包（保留磁盘断点与下载上下文，支持恢复继续）。
     Paused {

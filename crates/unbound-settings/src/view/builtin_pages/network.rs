@@ -25,8 +25,8 @@ use crate::event::{SettingsEvent, SettingsViewState};
 use crate::i18n::SettingsStrings;
 use crate::module::BuiltinSettingsModule;
 use crate::state::{
-    MirrorProbeStatus, MirrorRewriteMode, MirrorRoutingMode, MirrorRuleView, NetworkProfileMode,
-    ProxyMode, ProxyProtocol,
+    ConnectivityAlertLevel, MirrorProbeStatus, MirrorRewriteMode, MirrorRoutingMode,
+    MirrorRuleView, NetworkProfileMode, ProxyMode, ProxyProtocol,
 };
 
 use super::super::keys::*;
@@ -105,64 +105,9 @@ pub(super) fn render_network_module(
         });
     }
 
-    // 同节核心网络配置卡片统一收敛入 SettingsCardGroup，保持 Win11 规范 3px 外框间距。
+    // 高频核心配置卡片组：代理模式与状态 → 连通性自检 → 加速镜像源（低频超时与档案管理收纳至底部高级设置折叠区）。
     page.card_group(mix_key(mod_key, 0x057a_c401), |stack| {
-        // 1. 顶部配置来源卡片（共享档案 / 本应用独立覆盖 + 导入导出）。
-        stack.card_surface(mix_key(mod_key, 0x10), |card| {
-            card.row_with_icon_highlighted(
-                mix_key(mod_key, 0x11),
-                FluentIcon::Cloud,
-                strings.network_profile_label,
-                "",
-                hl("network.profile_mode"),
-                |right, _| {
-                    let options = vec![
-                        strings.network_profile_shared.to_owned(),
-                        strings.network_profile_override.to_owned(),
-                    ];
-                    let selected = match net.profile_mode {
-                        NetworkProfileMode::Shared => 0,
-                        NetworkProfileMode::AppOverride => 1,
-                    };
-                    let mut desc = SelectDesc::new(Rect::ZERO, options);
-                    desc.initial_selection = Some(selected);
-                    right.unscoped(|ui| {
-                        ui.select_action(SETTINGS_SELECT_NETWORK_PROFILE_KEY, desc, |idx| {
-                            let mode = match idx {
-                                1 => NetworkProfileMode::AppOverride,
-                                _ => NetworkProfileMode::Shared,
-                            };
-                            SettingsEvent::NetworkProfileModeChanged(mode)
-                        });
-                    });
-                },
-            );
-
-            card.custom_row(mix_key(mod_key, 0x12), |row| {
-                row.row_start(mix_key(mod_key, 0x13), 8.0, |btns| {
-                    btns.unscoped(|ui| {
-                        ui.button_action(
-                            encode_action_key(KIND_NETWORK_IMPORT, 0),
-                            ButtonDesc::label(strings.network_btn_import)
-                                .variant(ButtonVariant::Secondary)
-                                .size(ButtonSize::Sm)
-                                .shell_icon(FluentIcon::Download),
-                            SettingsEvent::NetworkImportProfileRequested,
-                        );
-                        ui.button_action(
-                            encode_action_key(KIND_NETWORK_EXPORT, 0),
-                            ButtonDesc::label(strings.network_btn_export)
-                                .variant(ButtonVariant::Secondary)
-                                .size(ButtonSize::Sm)
-                                .shell_icon(FluentIcon::Upload),
-                            SettingsEvent::NetworkExportProfileRequested,
-                        );
-                    });
-                });
-            });
-        });
-
-        // 2. 代理配置卡片（自动/手动/直连、绕过列表、超时与连通性自检）。
+        // 1. 代理配置卡片（自动/手动/直连、绕过列表与分层连通性自检）。
         stack.card_surface(mix_key(mod_key, 0x20), |card| {
             card.row_with_icon_highlighted(
                 mix_key(mod_key, 0x21),
@@ -305,45 +250,11 @@ pub(super) fn render_network_module(
                 ProxyMode::Direct => {}
             }
 
-            // 超时档位选择（5..=300 秒）。
-            card.row(
-                mix_key(mod_key, 0x27),
-                strings.network_proxy_timeout_label,
-                "",
-                |right, _| {
-                    let options: Vec<String> = NETWORK_TIMEOUT_PRESETS
-                        .iter()
-                        .map(|secs| format!("{secs}s"))
-                        .collect();
-                    let current = net.proxy.clamped_timeout_secs();
-                    let selected = NETWORK_TIMEOUT_PRESETS
-                        .iter()
-                        .enumerate()
-                        .min_by_key(|(_, p)| p.abs_diff(current))
-                        .map_or(1, |(i, _)| i);
-                    let mut desc = SelectDesc::new(Rect::ZERO, options);
-                    desc.initial_selection = Some(selected);
-                    let base_net = net.clone();
-                    right.unscoped(|ui| {
-                        ui.select_action(SETTINGS_SELECT_NETWORK_TIMEOUT_KEY, desc, move |idx| {
-                            let secs = NETWORK_TIMEOUT_PRESETS
-                                .get(idx)
-                                .copied()
-                                .unwrap_or(crate::state::DEFAULT_NETWORK_TIMEOUT_SECS);
-                            let mut draft = base_net.clone();
-                            draft.proxy.timeout_secs = secs;
-                            draft.is_dirty = true;
-                            SettingsEvent::NetworkSettingsDraftChanged(draft)
-                        });
-                    });
-                },
-            );
-
-            // 连通性自检入口与脱敏状态回显。
+            // 连通性自检入口。
             card.row(
                 mix_key(mod_key, 0x28),
                 strings.network_btn_test_connectivity,
-                net.connectivity_status.as_deref().unwrap_or(""),
+                "",
                 |right, _| {
                     right.unscoped(|ui| {
                         ui.button_action(
@@ -357,9 +268,40 @@ pub(super) fn render_network_module(
                     });
                 },
             );
+
+            // 分层连通性自检结果容器（可复制、Dim::AUTO 自适应高度，杜绝长报错截断）。
+            if let Some(status_summary) = net
+                .connectivity_status
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                let severity = match net.connectivity_level.unwrap_or_default() {
+                    ConnectivityAlertLevel::Success => Severity::Success,
+                    ConnectivityAlertLevel::Warning => Severity::Warning,
+                    ConnectivityAlertLevel::Error => Severity::Error,
+                    ConnectivityAlertLevel::Info => Severity::Info,
+                };
+                let mut alert_layout = RawNodeDesc::container()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::AUTO);
+                alert_layout.flex_shrink = 0.0;
+                let mut alert_desc = AlertDesc::new(Rect::ZERO, severity, status_summary.trim());
+                if let Some(detail) = net
+                    .connectivity_detail
+                    .as_deref()
+                    .filter(|d| !d.trim().is_empty())
+                {
+                    alert_desc = alert_desc.with_message(detail.trim());
+                }
+                card.custom_row(mix_key(mod_key, 0x29), |row| {
+                    row.unscoped(|ui| {
+                        ui.add_with_layout(mix_key(mod_key, 0x2A), alert_layout, alert_desc);
+                    });
+                });
+            }
         });
 
-        // 3. URL 镜像重写规则列表（Win11 标准复合 SettingsExpander + 正交可重排容器）。
+        // 2. 加速镜像源列表（Win11 标准复合 SettingsExpander + 正交可重排容器）。
         stack.custom_row(mix_key(mod_key, 0x2F), |col| {
             col.settings_card_group(mix_key(mod_key, 0x30), |group| {
                 group.card_surface(mix_key(mod_key, 0x300), |card| {
@@ -377,7 +319,8 @@ pub(super) fn render_network_module(
                                 let presets = MirrorRuleView::multi_source_presets();
                                 let preset_labels: Vec<String> =
                                     presets.iter().map(|p| p.label.to_owned()).collect();
-                                let preset_desc = SelectDesc::new(Rect::ZERO, preset_labels);
+                                let preset_desc = SelectDesc::new(Rect::ZERO, preset_labels)
+                                    .with_placeholder(strings.network_mirrors_preset_placeholder);
                                 let base_net_preset = net.clone();
                                 ui.select_action(
                                     SETTINGS_SELECT_MIRROR_PRESET_KEY,
@@ -394,7 +337,7 @@ pub(super) fn render_network_module(
 
                                 let mut next_draft = net.clone();
                                 next_draft.add_common_source_skeleton(
-                                    format!("Mirror Rule #{}", next_draft.mirror_rules.len() + 1),
+                                    format!("Custom Mirror {}", next_draft.mirror_rules.len() + 1),
                                     vec![
                                         "github.com".to_owned(),
                                         "objects.githubusercontent.com".to_owned(),
@@ -581,10 +524,8 @@ pub(super) fn render_network_module(
                                 MirrorProbeStatus::Idle => None,
                             };
                             let header_subtitle = match probe_status_segment {
-                                Some(status) => {
-                                    format!("#{} | {target_summary} | {status}", rule.priority)
-                                }
-                                None => format!("#{} | {target_summary}", rule.priority),
+                                Some(status) => format!("{target_summary} | {status}"),
+                                None => target_summary.to_owned(),
                             };
 
                             let hosts_summary = if rule.source_hosts.is_empty() {
@@ -1074,6 +1015,121 @@ pub(super) fn render_network_module(
                         }
                     }
                 });
+            });
+        });
+
+        // 3. 低频「高级设置 / 档案管理」折叠区（请求超时、共享网络档案来源与导入/导出）。
+        let advanced_expanded = view_state.is_section_expanded("network.advanced")
+            || hl("network.profile_mode")
+            || hl("network.timeout");
+        stack.custom_row(mix_key(mod_key, 0x50), |row| {
+            row.unscoped(|ui| {
+                ui.settings_expander_with_icon_slot(
+                    SETTINGS_EXPANDER_NETWORK_ADVANCED_KEY,
+                    SettingsIconSlot::fluent(FluentIcon::Settings),
+                    strings.network_advanced_section,
+                    strings.network_advanced_desc,
+                    advanced_expanded,
+                    |body| {
+                        // 超时档位选择（5..=300 秒）。
+                        body.row_highlighted(
+                            mix_key(mod_key, 0x27),
+                            strings.network_proxy_timeout_label,
+                            "",
+                            hl("network.timeout"),
+                            |right, _| {
+                                let options: Vec<String> = NETWORK_TIMEOUT_PRESETS
+                                    .iter()
+                                    .map(|secs| format!("{secs}s"))
+                                    .collect();
+                                let current = net.proxy.clamped_timeout_secs();
+                                let selected = NETWORK_TIMEOUT_PRESETS
+                                    .iter()
+                                    .enumerate()
+                                    .min_by_key(|(_, p)| p.abs_diff(current))
+                                    .map_or(1, |(i, _)| i);
+                                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                                desc.initial_selection = Some(selected);
+                                let base_net = net.clone();
+                                right.unscoped(|ui| {
+                                    ui.select_action(
+                                        SETTINGS_SELECT_NETWORK_TIMEOUT_KEY,
+                                        desc,
+                                        move |idx| {
+                                            let secs = NETWORK_TIMEOUT_PRESETS
+                                                .get(idx)
+                                                .copied()
+                                                .unwrap_or(
+                                                    crate::state::DEFAULT_NETWORK_TIMEOUT_SECS,
+                                                );
+                                            let mut draft = base_net.clone();
+                                            draft.proxy.timeout_secs = secs;
+                                            draft.is_dirty = true;
+                                            SettingsEvent::NetworkSettingsDraftChanged(draft)
+                                        },
+                                    );
+                                });
+                            },
+                        );
+
+                        // 配置来源（共享档案 / 本应用独立覆盖）。
+                        body.row_highlighted(
+                            mix_key(mod_key, 0x11),
+                            strings.network_profile_label,
+                            "",
+                            hl("network.profile_mode"),
+                            |right, _| {
+                                let options = vec![
+                                    strings.network_profile_shared.to_owned(),
+                                    strings.network_profile_override.to_owned(),
+                                ];
+                                let selected = match net.profile_mode {
+                                    NetworkProfileMode::Shared => 0,
+                                    NetworkProfileMode::AppOverride => 1,
+                                };
+                                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                                desc.initial_selection = Some(selected);
+                                right.unscoped(|ui| {
+                                    ui.select_action(
+                                        SETTINGS_SELECT_NETWORK_PROFILE_KEY,
+                                        desc,
+                                        |idx| {
+                                            let mode = match idx {
+                                                1 => NetworkProfileMode::AppOverride,
+                                                _ => NetworkProfileMode::Shared,
+                                            };
+                                            SettingsEvent::NetworkProfileModeChanged(mode)
+                                        },
+                                    );
+                                });
+                            },
+                        );
+
+                        // 档案导入 / 导出操作。
+                        body.custom_row(mix_key(mod_key, 0x12), |row| {
+                            row.row_start(mix_key(mod_key, 0x13), 8.0, |btns| {
+                                btns.unscoped(|ui| {
+                                    ui.button_action(
+                                        encode_action_key(KIND_NETWORK_IMPORT, 0),
+                                        ButtonDesc::label(strings.network_btn_import)
+                                            .variant(ButtonVariant::Secondary)
+                                            .size(ButtonSize::Sm)
+                                            .shell_icon(FluentIcon::Download),
+                                        SettingsEvent::NetworkImportProfileRequested,
+                                    );
+                                    ui.button_action(
+                                        encode_action_key(KIND_NETWORK_EXPORT, 0),
+                                        ButtonDesc::label(strings.network_btn_export)
+                                            .variant(ButtonVariant::Secondary)
+                                            .size(ButtonSize::Sm)
+                                            .shell_icon(FluentIcon::Upload),
+                                        SettingsEvent::NetworkExportProfileRequested,
+                                    );
+                                });
+                            });
+                        });
+                    },
+                );
             });
         });
     });

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use unbound_updater_core::{ManifestSignatureVerifier, SemVer, UpdateError};
 
 use unbound_settings::{
-    BuiltinSettingsModule, MirrorProbeStatus, MirrorRewriteMode,
+    BuiltinSettingsModule, ConnectivityAlertLevel, MirrorProbeStatus, MirrorRewriteMode,
     MirrorRoutingMode as SettingsMirrorRoutingMode, MirrorRuleView,
     NetworkProfileMode as SettingsNetworkProfileMode, NetworkSettingsState,
     ProxyMode as SettingsProxyMode, ProxyProtocol as SettingsProxyProtocol, ProxySettingsView,
@@ -786,6 +786,8 @@ pub fn profile_to_network_settings(
         mirror_rules,
         is_dirty: false,
         connectivity_status: None,
+        connectivity_detail: None,
+        connectivity_level: None,
         probing_all: false,
     }
 }
@@ -2252,6 +2254,8 @@ impl AppUpdaterRuntime {
         {
             let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
             guard.network.connectivity_status = Some(String::from("Testing connectivity..."));
+            guard.network.connectivity_detail = None;
+            guard.network.connectivity_level = Some(ConnectivityAlertLevel::Info);
             guard.last_connectivity_diagnostic = None;
         }
         notify_wake(&wake);
@@ -2260,9 +2264,18 @@ impl AppUpdaterRuntime {
             let _guard = worker_guard;
             let result = backend.check_connectivity(&profile, &user_agent, &probe_url);
             let diagnostic = format_connectivity_diagnostic(&result);
+            let level = match diagnostic.status {
+                ConnectivityCheckStatus::Reachable => ConnectivityAlertLevel::Success,
+                ConnectivityCheckStatus::NetworkReachableManifestNotFound => {
+                    ConnectivityAlertLevel::Warning
+                }
+                ConnectivityCheckStatus::NetworkUnreachable => ConnectivityAlertLevel::Error,
+            };
             {
                 let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
                 guard.network.connectivity_status = Some(diagnostic.summary.clone());
+                guard.network.connectivity_detail = Some(diagnostic.technical_detail.clone());
+                guard.network.connectivity_level = Some(level);
                 guard.last_connectivity_diagnostic = Some(diagnostic);
             }
             notify_wake(&wake);
@@ -2696,6 +2709,7 @@ impl AppUpdaterRuntime {
                     progress_percent: Some(0),
                     stage_detail: String::from("downloading"),
                     active_mirror_name: guard.active_mirror_name.clone(),
+                    active_source_count: guard.active_source_count,
                 };
             }
         }
@@ -2736,6 +2750,9 @@ impl AppUpdaterRuntime {
             view_state.network_draft.probing_all = guard.network.probing_all;
             view_state.network_draft.connectivity_status =
                 guard.network.connectivity_status.clone();
+            view_state.network_draft.connectivity_detail =
+                guard.network.connectivity_detail.clone();
+            view_state.network_draft.connectivity_level = guard.network.connectivity_level;
             view_state.network_draft.proxy.detected_system_proxy =
                 guard.network.proxy.detected_system_proxy.clone();
             apply_probe_overrides(&mut view_state.network_draft, &guard.probe_overrides);
@@ -4109,6 +4126,7 @@ fn apply_progress_snapshot(shared: &Arc<Mutex<RuntimeSharedState>>, snap: &Updat
                 progress_percent,
                 stage_detail: snap.stage_detail.clone(),
                 active_mirror_name: snap.active_mirror_name.clone(),
+                active_source_count: snap.active_source_count,
             };
         }
         UpdateProgressPhase::Paused => {

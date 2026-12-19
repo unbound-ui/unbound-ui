@@ -2117,4 +2117,33 @@ mod tests {
             assert!(glyphs[0].rect.max().x <= btn_rect.max().x);
         }
     }
+
+    #[test]
+    fn loading_button_intrinsic_size_reserves_spinner_and_gap() {
+        use crate::ergonomics::{TextCtx, UiWidget};
+        use unbound_text::{GlyphCache, TextEngine};
+
+        let mut engine = TextEngine::new();
+        let mut cache = GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        let idle_btn = ButtonDesc::label("Probe").size(ButtonSize::Sm);
+        let loading_btn = ButtonDesc::label("Probe")
+            .size(ButtonSize::Sm)
+            .with_loading(true);
+
+        let idle_w = idle_btn.intrinsic_size(&mut text_ctx).x;
+        let loading_w = loading_btn.intrinsic_size(&mut text_ctx).x;
+        let expected_extra = BUTTON_LOADING_SIZE + BUTTON_CONTENT_GAP;
+        assert!(
+            (loading_w - (idle_w + expected_extra)).abs() < 1e-3,
+            "loading intrinsic width ({loading_w}) must equal idle ({idle_w}) + spinner+gap ({expected_extra})"
+        );
+    }
 }
