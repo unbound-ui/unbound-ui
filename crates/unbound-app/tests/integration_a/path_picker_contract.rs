@@ -706,3 +706,334 @@ fn path_picker_validation_focus_hover_bubble_zero_layout_shift_and_custom_error_
         "allow_relative(true) must accept relative file path with matching extension"
     );
 }
+
+#[test]
+fn async_path_completer_debounce_seq_limit_and_mode_extension_filtering() {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use unbound_app::path_completion::{
+        AsyncPathCompleter, PATH_COMPLETION_MAX_ENTRIES, is_bare_unc_host,
+        normalize_drive_prefix_input,
+    };
+    use unbound_widgets::PathPickerMode;
+
+    // 1. 验证裸 UNC 保护与盘符补根纯函数契约。
+    assert!(is_bare_unc_host(r"\\"));
+    assert!(is_bare_unc_host(r"\\server"));
+    assert!(is_bare_unc_host(r"\\server\"));
+    assert!(!is_bare_unc_host(r"\\server\share"));
+    assert_eq!(normalize_drive_prefix_input("C:"), r"C:\");
+
+    // 2. 创建临时目录（包含目录、匹配/不匹配扩展名文件、以及超过 64 条上限的条目）。
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let temp_dir = std::env::temp_dir().join(format!("unbound_path_comp_{stamp}"));
+    std::fs::create_dir_all(temp_dir.join("alpha_dir")).expect("create alpha_dir");
+    std::fs::create_dir_all(temp_dir.join("zeta_dir")).expect("create zeta_dir");
+    std::fs::write(temp_dir.join("b_file.png"), b"").expect("create b_file.png");
+    std::fs::write(temp_dir.join("c_file.txt"), b"").expect("create c_file.txt");
+    for idx in 0..70 {
+        std::fs::write(temp_dir.join(format!("item_{idx:02}.png")), b"").expect("create item file");
+    }
+
+    let query = format!("{}{}", temp_dir.display(), std::path::MAIN_SEPARATOR);
+    let completer = AsyncPathCompleter::new();
+
+    // 3. 连续快速提交验证 80ms 防抖合并与单调 query_seq。
+    let seq1 = completer.request(1, &query, PathPickerMode::Directory, Vec::new());
+    let seq2 = completer.request(1, &query, PathPickerMode::File, vec!["png".to_owned()]);
+    assert!(seq2 > seq1);
+
+    let res = completer
+        .recv_timeout(Duration::from_secs(2))
+        .expect("completer must return debounced result");
+    assert_eq!(
+        res.query_seq, seq2,
+        "debounce must coalesce to latest request"
+    );
+    assert!(
+        res.suggestions.len() <= PATH_COMPLETION_MAX_ENTRIES,
+        "single directory results must be capped at 64 entries"
+    );
+    // File 模式：目录置顶，扩展名过滤掉 `.txt`。
+    assert!(
+        res.suggestions[0].contains("alpha_dir"),
+        "directories must sort before files"
+    );
+    assert!(
+        res.suggestions[1].contains("zeta_dir"),
+        "directories must sort before files"
+    );
+    assert!(
+        !res.suggestions.iter().any(|s| s.ends_with(".txt")),
+        "non-matching extensions must be filtered out"
+    );
+
+    // 4. Directory 模式仅列目录。
+    let dir_seq = completer.request(1, &query, PathPickerMode::Directory, Vec::new());
+    let dir_res = completer
+        .recv_timeout(Duration::from_secs(2))
+        .expect("completer must return directory-only result");
+    assert_eq!(dir_res.query_seq, dir_seq);
+    assert_eq!(dir_res.suggestions.len(), 2);
+
+    // 5. 裸 UNC 主机返回空结果且不阻塞。
+    let unc_seq = completer.request(1, r"\\server", PathPickerMode::Directory, Vec::new());
+    let unc_res = completer
+        .recv_timeout(Duration::from_secs(2))
+        .expect("completer must return empty result for bare UNC");
+    assert_eq!(unc_res.query_seq, unc_seq);
+    assert!(unc_res.suggestions.is_empty());
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn path_picker_managed_fs_completion_defaults_on_and_zero_io_shells_default_off() {
+    use unbound_app::PathPickerDialogOptions;
+
+    let default_opts = PathPickerDialogOptions::new();
+    assert!(
+        default_opts.fs_completion,
+        "path_picker_managed options must enable fs_completion by default"
+    );
+    assert!(
+        default_opts.history_persist_key.is_none(),
+        "history persistence must be opt-in via explicit PersistKey (ADR-0062)"
+    );
+
+    let disabled_opts = PathPickerDialogOptions::new().with_fs_completion(false);
+    assert!(
+        !disabled_opts.fs_completion,
+        "with_fs_completion(false) must disable async fs completion"
+    );
+
+    // 验证纯内存 PathPickerDesc 默认不携带任何磁盘扫描状态。
+    let desc = PathPickerDesc::directory("");
+    assert!(desc.completion_suggestions.is_empty());
+    assert!(desc.history_paths.is_empty());
+    assert!(desc.record_history);
+}
+
+#[test]
+fn path_picker_dropdown_open_hides_focused_validation_bubble_with_zero_shift() {
+    use unbound_widgets::PathPickerCompletionState;
+
+    struct BubbleMutexState {
+        path: String,
+    }
+    struct BubbleMutexApp;
+
+    impl Application for BubbleMutexApp {
+        type State = BubbleMutexState;
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            BubbleMutexState {
+                path: r"C:\Invalid*Path".to_owned(),
+            }
+        }
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let wrap = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(420.0))
+                .gap(8.0);
+            ui.container(10, wrap, |col| {
+                let desc = PathPickerDesc::directory(state.path.clone())
+                    .with_completion_suggestions(vec![r"C:\Apps\".to_owned()]);
+                col.path_picker_bound::<BubbleMutexState>(100, desc, |s, v| {
+                    s.path = v.to_owned();
+                });
+                col.button(200, ButtonDesc::new(Rect::ZERO, "Below"));
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(BubbleMutexApp, Vec2::new(640.0, 360.0));
+    let _ = rt.frame(0.0);
+    let sibling_rect = rt.widget_rect(200).expect("sibling rect baseline");
+    let input_key = PathPickerDesc::input_key(100);
+    let tip_key = PathPickerDesc::validation_tooltip_key(100);
+    let dropdown_key = PathPickerDesc::dropdown_key(100);
+
+    // 聚焦报错输入框且下拉关闭 -> 显示错误气泡。
+    rt.focus_node(Some(input_key));
+    rt.request_full_rebuild();
+    let _ = rt.frame(0.016);
+    assert!(
+        rt.widget_rect(tip_key).is_some(),
+        "focused invalid path picker must show validation bubble when dropdown is closed"
+    );
+
+    // 展开补全下拉 -> 错误气泡自动暂隐（ADR-0143 互斥）且保持 0x0px 零布局偏移。
+    let desc = PathPickerDesc::directory(r"C:\Invalid*Path")
+        .with_completion_suggestions(vec![r"C:\Apps\".to_owned()]);
+    {
+        let mut store = rt.context().state_store_mut();
+        let comp = store.entry::<PathPickerCompletionState>(dropdown_key);
+        comp.on_focus_gained(&desc, r"C:\Invalid*Path");
+        comp.on_text_changed(&desc, r"C:\Invalid*Path");
+        assert!(comp.dropdown_open);
+    }
+    rt.request_full_rebuild();
+    let _ = rt.frame(0.032);
+    assert!(
+        rt.widget_rect(tip_key).is_none(),
+        "open completion dropdown must temporarily hide validation bubble (ADR-0143)"
+    );
+    assert_eq!(
+        rt.widget_rect(200).expect("sibling rect with dropdown"),
+        sibling_rect,
+        "dropdown mutex must preserve 0x0px layout shift"
+    );
+}
+
+#[test]
+fn path_picker_managed_end_to_end_completion_dropdown_history_persistence_and_escape() {
+    use std::time::{Duration, Instant};
+    use unbound_app::{AppKey, Modifiers, PathPickerDialogOptions};
+    use unbound_widgets::{PathPickerCompletionState, PersistKey};
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "unbound_path_picker_e2e_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let alpha_dir = temp_dir.join("alpha_dir");
+    std::fs::create_dir_all(&alpha_dir).expect("create temp alpha_dir");
+    let base_prefix = format!("{}{}", temp_dir.display(), std::path::MAIN_SEPARATOR);
+
+    struct E2eState {
+        path: String,
+        committed: Vec<String>,
+    }
+    struct E2eApp;
+
+    impl Application for E2eApp {
+        type State = E2eState;
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            E2eState {
+                path: String::new(),
+                committed: Vec::new(),
+            }
+        }
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let wrap = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(480.0))
+                .gap(8.0);
+            ui.container(10, wrap, |col| {
+                let opts = PathPickerDialogOptions::new()
+                    .with_history_persist_key(PersistKey::new("test.path_picker.e2e_history"));
+                col.path_picker_managed_with_commit::<E2eState>(
+                    100,
+                    PathPickerDesc::directory(state.path.clone()),
+                    opts,
+                    |s, v| {
+                        s.path = v.to_owned();
+                    },
+                    |s, v| {
+                        s.committed.push(v.to_owned());
+                    },
+                );
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(E2eApp, Vec2::new(640.0, 360.0));
+    let _ = rt.frame(0.0);
+    let input_key = PathPickerDesc::input_key(100);
+    let dropdown_key = PathPickerDesc::dropdown_key(100);
+    let overlay_key = PathPickerDesc::dropdown_overlay_key(100);
+
+    // 1. 聚焦并键入真实临时目录前缀 -> 自动触发 AsyncPathCompleter -> 渲染 InputDropdown(Compact) 浮层。
+    rt.focus_node(Some(input_key));
+    let _ = rt.text(format!("{base_prefix}a"));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while rt.path_completion_suggestions(100).is_empty() && Instant::now() < deadline {
+        let _ = rt.poll_async();
+        let _ = rt.frame(0.016);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        rt.path_completion_suggestions(100)
+            .iter()
+            .any(|s| s.contains("alpha_dir")),
+        "expected alpha_dir in async completion suggestions, got {:?}",
+        rt.path_completion_suggestions(100)
+    );
+    let _ = rt.frame(0.032);
+    assert!(
+        rt.overlays().stack().contains(overlay_key),
+        "open PathPicker completion dropdown must mount popover overlay"
+    );
+
+    // 2. 第 1 下 Escape 仅关闭下拉，保留当前文本；ArrowDown 可重新展开。
+    let (_, esc1_consumed) =
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    assert!(esc1_consumed);
+    let _ = rt.frame(0.048);
+    assert!(!rt.overlays().stack().contains(overlay_key));
+    assert_eq!(rt.state().path, format!("{base_prefix}a"));
+
+    // 3. ArrowDown 显式高亮首个候选 + 智能 Enter 提交 -> 写入 MRU 历史与 PersistKey 快照。
+    let _ = rt.key(AppKey::Down, true, Modifiers::default());
+    let _ = rt.key(AppKey::Enter, true, Modifiers::default());
+    let _ = rt.frame(0.064);
+    assert!(
+        rt.state().committed.iter().any(|p| p.contains("alpha_dir")),
+        "smart Enter on highlighted directory must commit, got {:?}",
+        rt.state().committed
+    );
+    let snapshot = rt.export_persisted_ui_state();
+    assert!(
+        snapshot.extensions.contains_key("path_picker_history"),
+        "history_persist_key must serialize into PersistedUiStateSnapshot::extensions"
+    );
+
+    // 4. 在新运行时中水合快照 -> 空值获焦自动弹出已持久化的历史下拉，Shift+Delete 删除该历史。
+    let mut rt2 = AppRuntime::new(E2eApp, Vec2::new(640.0, 360.0));
+    rt2.hydrate_persisted_ui_state(snapshot);
+    let _ = rt2.frame(0.0);
+    rt2.focus_node(Some(input_key));
+    let _ = rt2.frame(0.016);
+    assert!(
+        rt2.overlays().stack().contains(overlay_key),
+        "empty focused picker with persisted history must auto-open history dropdown"
+    );
+    let _ = rt2.key(AppKey::Down, true, Modifiers::default());
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let _ = rt2.key(AppKey::Delete, true, shift);
+    let _ = rt2.frame(0.032);
+    {
+        let store = rt2.state_store();
+        let comp = store
+            .get::<PathPickerCompletionState>(dropdown_key)
+            .expect("PathPickerCompletionState mounted");
+        assert!(
+            comp.search.history.is_empty(),
+            "Shift+Delete must delete highlighted history item"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

@@ -3433,6 +3433,15 @@ impl AddressBarState {
                     return AddressBarKeyOutcome::from_handled(true);
                 }
                 KeyName::Named("Escape") => {
+                    // 两段式 Esc 退栈（对齐 ADR-0064 SearchBox）：
+                    // 1) 若当前存在可见的候选/历史下拉窗口，第 1 下 Esc 仅关闭下拉并保留编辑态与文本；
+                    // 2) 下拉已关闭（或无可见条目）时，第 2 下 Esc 才取消编辑并回到面包屑态。
+                    if self.dropdown_open && self.active_dropdown_info(desc).is_some() {
+                        self.close_dropdown();
+                        self.pending_events
+                            .push(AddressBarEvent::HistoryDropdownToggled(false));
+                        return AddressBarKeyOutcome::from_handled(true);
+                    }
                     self.cancel_edit();
                     return AddressBarKeyOutcome::from_handled(true);
                 }
@@ -3573,11 +3582,7 @@ impl AddressBarState {
                     }
                 }
                 KeyName::Named("Escape") => {
-                    self.dropdown_open = false;
-                    self.dropdown_highlighted = None;
-                    self.user_selected_suggestion = false;
-                    self.path_search.open = false;
-                    self.path_search.highlighted_index = None;
+                    self.close_dropdown();
                     self.pending_events
                         .push(AddressBarEvent::HistoryDropdownToggled(false));
                     return AddressBarKeyOutcome::from_handled(true);
@@ -4908,11 +4913,12 @@ where
     ));
 
     // 聚焦/编辑态底部 2px 强调线（图元始终存在，通过透明度切换保证 24 态图元数恒定）
+    // 聚焦右侧内联搜索框且非编辑态时，左侧地址栏强调线熄灭。
     primitives.push(focus_underline(
         addr_r,
         bar_radius,
         z,
-        if !control.disabled && (state.editing || control.focused) {
+        if !control.disabled && (state.editing || (control.focused && !state.search_focused)) {
             1.0
         } else {
             0.0
@@ -8487,5 +8493,113 @@ mod tests {
             .expect("completion dropdown snapshot");
         assert_ne!(comp_snap.dataset_epoch, hist_snap.dataset_epoch);
         assert_eq!(comp_snap.snapshot.items.len(), 2);
+    }
+
+    #[test]
+    fn left_focus_underline_turns_off_when_inline_search_focused() {
+        let desc = sample_desc();
+        let layout = compute_layout(&desc);
+        let addr_r = layout.address_rect;
+        let find_left_underline_opacity = |state: &AddressBarState, control: ControlState| -> (usize, f32) {
+            let out = emit_address_bar(1, &desc, state, control, &[]);
+            let count = out.primitives.len();
+            let bar = out
+                .primitives
+                .iter()
+                .find(|p| {
+                    p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
+                        && (p.size[1] - 2.0).abs() < 0.01
+                        && p.local_pos[0] >= addr_r.origin.x
+                        && p.local_pos[0] <= addr_r.max().x
+                })
+                .expect("left address bar focus underline primitive must always exist");
+            (count, bar.opacity())
+        };
+
+        // 1. 右侧内联搜索框聚焦且非编辑态：左侧强调线透明度为 0.0
+        let mut search_state = AddressBarState::new();
+        search_state.search_focused = true;
+        search_state.inline_search.focused = true;
+        let focused = ControlState {
+            focused: true,
+            focus_visible: true,
+            ..Default::default()
+        };
+        let (cnt_search, op_search) = find_left_underline_opacity(&search_state, focused);
+        assert_eq!(op_search, 0.0);
+
+        // 2. 本体聚焦且搜索框未聚焦：左侧强调线透明度为 1.0
+        let idle_state = AddressBarState::new();
+        let (cnt_addr, op_addr) = find_left_underline_opacity(&idle_state, focused);
+        assert_eq!(op_addr, 1.0);
+        assert_eq!(cnt_search, cnt_addr);
+
+        // 3. 编辑态：左侧强调线透明度为 1.0
+        let mut edit_state = AddressBarState::new();
+        edit_state.begin_edit(&desc.full_path());
+        let (cnt_edit, op_edit) = find_left_underline_opacity(&edit_state, ControlState::default());
+        assert_eq!(op_edit, 1.0);
+        assert_eq!(cnt_edit, cnt_addr);
+
+        // 4. 禁用态：左侧强调线透明度为 0.0
+        let disabled = ControlState {
+            disabled: true,
+            focused: true,
+            ..Default::default()
+        };
+        let (cnt_dis, op_dis) = find_left_underline_opacity(&edit_state, disabled);
+        assert_eq!(op_dis, 0.0);
+        assert_eq!(cnt_dis, cnt_addr);
+    }
+
+    #[test]
+    fn editing_two_stage_escape_closes_dropdown_before_cancelling_edit() {
+        // 历史下拉场景
+        let hist_desc = sample_desc().with_history_paths(vec![
+            "C:/Workspace".to_owned(),
+            "D:/Projects".to_owned(),
+        ]);
+        let mut state = AddressBarState::new();
+        state.begin_edit("C:/Workspace/Custom");
+        assert!(state.editing);
+        assert!(state.dropdown_open);
+
+        // 第 1 下 Esc：仅关闭下拉，保留编辑态与已输入文本
+        assert!(state.handle_key(&hist_desc, KeyChord::named("Escape")));
+        assert!(!state.dropdown_open);
+        assert!(state.editing);
+        assert_eq!(state.current_edit_text(), "C:/Workspace/Custom");
+        assert_eq!(
+            state.drain_events(),
+            vec![AddressBarEvent::HistoryDropdownToggled(false)]
+        );
+
+        // 第 2 下 Esc：退出编辑态回到面包屑态
+        assert!(state.handle_key(&hist_desc, KeyChord::named("Escape")));
+        assert!(!state.editing);
+        assert!(!state.dropdown_open);
+        assert_eq!(state.drain_events(), vec![AddressBarEvent::EditCancelled]);
+
+        // 补全候选场景
+        let comp_desc = sample_desc().with_completion_suggestions(vec![
+            "C:/Workspace/Assets/Shaders".to_owned(),
+            "C:/Workspace/Assets/Scripts".to_owned(),
+        ]);
+        state.begin_edit("C:/Workspace/Assets/S");
+        assert!(state.editing);
+        assert!(state.dropdown_open);
+
+        assert!(state.handle_key(&comp_desc, KeyChord::named("Escape")));
+        assert!(!state.dropdown_open);
+        assert!(state.editing);
+        assert_eq!(state.current_edit_text(), "C:/Workspace/Assets/S");
+        assert_eq!(
+            state.drain_events(),
+            vec![AddressBarEvent::HistoryDropdownToggled(false)]
+        );
+
+        assert!(state.handle_key(&comp_desc, KeyChord::named("Escape")));
+        assert!(!state.editing);
+        assert_eq!(state.drain_events(), vec![AddressBarEvent::EditCancelled]);
     }
 }

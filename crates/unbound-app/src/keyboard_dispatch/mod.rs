@@ -968,8 +968,64 @@ impl<A: Application> AppRuntime<A> {
                     }
                     _ => false,
                 };
-                if (!overlay_preempts_text_input || focused_is_attached_popover_anchor)
-                    && self.ctx.is_text_input_active()
+                // 若焦点位于 `AddressBar`（受控或非受控）且顶层可退栈浮层正是该地址栏自身的下拉/快捷气泡，
+                // 则优先交给 `AddressBar` 执行两段式 `Esc`（第 1 下关闭下拉并保留编辑态与文本，第 2 下退出编辑态），
+                // 避免 `OverlayManager` 抢先短路造成失同步；强模态与外部无关浮层优先级不受影响。
+                let focused_address_bar_host = focused_raw.and_then(|fk| {
+                    let route = self.resolve_mounted_widget_route(fk)?;
+                    let is_active_bar = self
+                        .widget_state
+                        .borrow()
+                        .get::<unbound_widgets::AddressBarState>(route.host_key)
+                        .is_some_and(|st| {
+                            st.editing || st.dropdown_open || st.is_breadcrumb_dropdown_open()
+                        });
+                    is_active_bar.then_some(route.host_key)
+                });
+                let focused_is_own_address_bar_overlay =
+                    match (escape_peek, focused_address_bar_host) {
+                        (
+                            crate::overlay_manager::OverlayEscapeResult::Dismissed(top_overlay),
+                            Some(bar_key),
+                        ) => {
+                            let bdd_key =
+                                unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(
+                                    bar_key,
+                                );
+                            let dd_key = unbound_widgets::address_bar_dropdown_overlay_key(bar_key);
+                            let dd_pop =
+                                unbound_widgets::input_dropdown_shortcut_popover_key(bar_key);
+                            let bdd_pop =
+                                unbound_widgets::input_dropdown_shortcut_popover_key(bdd_key);
+                            top_overlay == dd_key
+                                || top_overlay == bdd_key
+                                || top_overlay == dd_pop
+                                || top_overlay == bdd_pop
+                        }
+                        _ => false,
+                    };
+                let focused_is_own_path_picker_overlay = match (escape_peek, focused_raw) {
+                    (
+                        crate::overlay_manager::OverlayEscapeResult::Dismissed(top_overlay),
+                        Some(fk),
+                    ) => self.path_picker_inputs.get(&fk).is_some_and(|&root_key| {
+                        unbound_widgets::PathPickerDesc::dropdown_overlay_key(root_key)
+                            == top_overlay
+                    }),
+                    _ => false,
+                };
+                if focused_is_own_path_picker_overlay
+                    && let Some(fk) = focused_raw
+                    && self.try_handle_path_picker_completion_key(fk, key, modifiers)
+                {
+                    flags = flags.merge(DirtyFlags::ALL);
+                    self.mark(flags);
+                    return (flags, true);
+                }
+                if (!overlay_preempts_text_input
+                    || focused_is_attached_popover_anchor
+                    || focused_is_own_address_bar_overlay)
+                    && (self.ctx.is_text_input_active() || focused_is_own_address_bar_overlay)
                     && let Some(focused_key) = focused_raw
                     && let Some(route) = self.resolve_mounted_widget_route(focused_key)
                     && let Some((rect, widget)) = self.mounted_widgets.get(&route.host_key).cloned()
@@ -981,10 +1037,52 @@ impl<A: Application> AppRuntime<A> {
                         self.current_pointer_modifiers(),
                     );
                     let mut store = self.widget_state.borrow_mut();
+                    let prev_bar_ov = store
+                        .get::<unbound_widgets::AddressBarState>(route.host_key)
+                        .map(|st| (st.dropdown_open, st.is_breadcrumb_dropdown_open()));
                     let outcome =
                         widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);
+                    let next_bar_ov = store
+                        .get::<unbound_widgets::AddressBarState>(route.host_key)
+                        .map(|st| (st.dropdown_open, st.is_breadcrumb_dropdown_open()));
                     drop(store);
                     if outcome.consumed {
+                        // 若 `AddressBar` 自行消费 `Esc` 并关闭了自身下拉，立即同步退栈 `OverlayManager` 登记。
+                        if let (Some((was_dd, was_bdd)), Some((now_dd, now_bdd))) =
+                            (prev_bar_ov, next_bar_ov)
+                        {
+                            let bar_key = route.host_key;
+                            let mut closed_any = false;
+                            if was_dd && !now_dd {
+                                let dd_key =
+                                    unbound_widgets::address_bar_dropdown_overlay_key(bar_key);
+                                let _ = self.overlays.close(
+                                    dd_key,
+                                    &mut self.focus,
+                                    self.collector.focus_tree(),
+                                );
+                                self.registered_address_bar_overlays.remove(&dd_key);
+                                self.address_bar_hover_popovers.remove(&bar_key);
+                                closed_any = true;
+                            }
+                            if was_bdd && !now_bdd {
+                                let bdd_key =
+                                    unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(
+                                        bar_key,
+                                    );
+                                let _ = self.overlays.close(
+                                    bdd_key,
+                                    &mut self.focus,
+                                    self.collector.focus_tree(),
+                                );
+                                self.registered_address_bar_overlays.remove(&bdd_key);
+                                self.address_bar_hover_popovers.remove(&bar_key);
+                                closed_any = true;
+                            }
+                            if closed_any {
+                                self.sync_overlay_context();
+                            }
+                        }
                         if let Some(intent) = outcome.intent {
                             let intent_dirty = self.dispatch_widget_intent(
                                 route.host_key,

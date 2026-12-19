@@ -21,7 +21,9 @@ use unbound_theme::{CornerRole, Token};
 
 use crate::button::{ButtonDesc, ButtonSize, ButtonVariant};
 use crate::icon_renderer::IconDrawCommand;
+use crate::input_dropdown::{InputDropdownDensity, InputDropdownDesc, InputDropdownItem};
 use crate::primitive::{dashed_line_stroke, surface};
+use crate::search_box::{SEARCH_BOX_DEFAULT_HISTORY_CAP, SearchBoxState};
 use crate::shell::{WidgetIcon, push_widget_icon_command_with_motion, widget_icon_motion_action};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{TextInputDesc, ValidationState};
@@ -684,6 +686,16 @@ pub struct PathPickerDesc {
     pub accept_extensions: Vec<String>,
     /// 是否启用外部拖放接收与双阶段变形（默认 `true`；禁用或只读态下始终不生效）。
     pub drop_enabled: bool,
+    /// 纯内存路径补全候选列表（零磁盘 I/O，可由 `unbound-app` 异步补全器或调用方注入）。
+    pub completion_suggestions: Vec<String>,
+    /// 可选内联幽灵补全提示（优先于 `completion_suggestions` 首项）。
+    pub completion_hint: Option<String>,
+    /// 外部注入的历史路径列表（零磁盘 I/O；默认空时使用纯内存 MRU 历史）。
+    pub history_paths: Vec<String>,
+    /// 是否在提交或对话框回填时记录至纯内存 MRU 历史（默认 `true`）。
+    pub record_history: bool,
+    /// 纯内存 MRU 历史最大保留条数（默认 [`SEARCH_BOX_DEFAULT_HISTORY_CAP`]）。
+    pub max_history_entries: usize,
 }
 
 impl Default for PathPickerDesc {
@@ -720,6 +732,11 @@ impl PathPickerDesc {
             description: None,
             accept_extensions: Vec::new(),
             drop_enabled: true,
+            completion_suggestions: Vec::new(),
+            completion_hint: None,
+            history_paths: Vec::new(),
+            record_history: true,
+            max_history_entries: SEARCH_BOX_DEFAULT_HISTORY_CAP,
         }
     }
 
@@ -1116,6 +1133,130 @@ impl PathPickerDesc {
     #[must_use]
     pub const fn validation_tooltip_key(root_key: u64) -> u64 {
         root_key ^ 0x5041_5448_5654
+    }
+
+    /// 派生补全/历史下拉浮层的确定性子节点键。
+    #[must_use]
+    pub const fn dropdown_key(root_key: u64) -> u64 {
+        root_key ^ 0x5041_5448_4444
+    }
+
+    /// 派生补全/历史下拉浮层在 `OverlayManager` 中的确定性层键。
+    #[must_use]
+    pub const fn dropdown_overlay_key(root_key: u64) -> u64 {
+        Self::dropdown_key(root_key) ^ 0x4C41_5952
+    }
+
+    /// 设置纯内存路径补全候选列表（零磁盘 I/O）。
+    #[must_use]
+    pub fn with_completion_suggestions(mut self, suggestions: Vec<String>) -> Self {
+        self.completion_suggestions = suggestions;
+        self
+    }
+
+    /// 设置可选内联幽灵补全提示（优先于 `completion_suggestions` 首项）。
+    #[must_use]
+    pub fn with_completion_hint(mut self, hint: impl Into<String>) -> Self {
+        let h = hint.into();
+        self.completion_hint = (!h.is_empty()).then_some(h);
+        self
+    }
+
+    /// 注入外部历史路径列表（零磁盘 I/O）。
+    #[must_use]
+    pub fn with_history_paths(mut self, history_paths: Vec<String>) -> Self {
+        self.history_paths = history_paths;
+        self
+    }
+
+    /// 控制是否在提交或对话框回填时记录至纯内存 MRU 历史（默认 `true`）。
+    #[must_use]
+    pub const fn with_record_history(mut self, enabled: bool) -> Self {
+        self.record_history = enabled;
+        self
+    }
+
+    /// 设置纯内存 MRU 历史最大保留条数（最小钳制至 `1`）。
+    #[must_use]
+    pub fn with_max_history_entries(mut self, cap: usize) -> Self {
+        self.max_history_entries = cap.max(1);
+        self
+    }
+
+    /// 计算可紧接当前输入展示的内联幽灵补全后缀（大小写不敏感前缀匹配；优先取 `completion_hint`，其次取 `completion_suggestions` 首项）。
+    #[must_use]
+    pub fn inline_completion_suffix<'a>(&'a self, current_text: &str) -> Option<&'a str> {
+        if current_text.is_empty() {
+            return None;
+        }
+        let candidate = self
+            .completion_hint
+            .as_deref()
+            .or_else(|| self.completion_suggestions.first().map(String::as_str))?;
+        let query_chars = current_text.chars().count();
+        let mut char_indices = candidate.char_indices();
+        let split_byte = if query_chars == 0 {
+            0
+        } else {
+            char_indices
+                .nth(query_chars)
+                .map_or(candidate.len(), |(idx, _)| idx)
+        };
+        let prefix = candidate.get(..split_byte)?;
+        if !prefix.eq_ignore_ascii_case(current_text) {
+            return None;
+        }
+        let suffix = candidate.get(split_byte..)?;
+        (!suffix.is_empty()).then_some(suffix)
+    }
+
+    /// 构造复用 [`InputDropdownDesc`]（`Compact` 紧凑密度，`32px` 行高，ADR-0149）的补全/历史下拉描述符。
+    #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "描述符构建需要显式透传浮层几何与状态字段"
+    )]
+    pub fn dropdown_desc(
+        &self,
+        anchor_rect: Rect,
+        viewport_rect: Rect,
+        items: Vec<InputDropdownItem>,
+        selected_index: Option<usize>,
+        hovered_index: Option<usize>,
+        highlight_query: Option<String>,
+        max_visible_rows: usize,
+    ) -> InputDropdownDesc {
+        let mut dd = InputDropdownDesc::new(anchor_rect, viewport_rect)
+            .with_density(InputDropdownDensity::Compact)
+            .with_items(items)
+            .with_show_leading_icons(true)
+            .with_selected_index(selected_index)
+            .with_hovered_index(hovered_index)
+            .with_max_visible_rows(max_visible_rows.max(1));
+        if let Some(q) = highlight_query.filter(|s| !s.is_empty()) {
+            dd = dd.with_highlight_query(q);
+        }
+        dd
+    }
+
+    /// 判定是否应展示下方 `POINTER_THROUGH` 错误气泡（ADR-0143 互斥契约）。
+    ///
+    /// 当补全/历史下拉浮层展开时自动暂隐错误气泡，但 [`Self::text_input_desc`] 始终保留尾部单色错误图标与底部 `2px` 错误强调条；
+    /// 下拉收起且输入框仍处于聚焦报错态时恢复气泡，全程维持纵向 `0×0px` 零布局偏移。
+    #[must_use]
+    pub fn should_show_validation_tooltip(
+        &self,
+        current_text: &str,
+        input_focused: bool,
+        dropdown_open: bool,
+    ) -> bool {
+        if dropdown_open || !input_focused || self.disabled {
+            return false;
+        }
+        matches!(
+            self.effective_validation(current_text),
+            (ValidationState::Error, Some(msg)) if !msg.is_empty()
+        )
     }
 
     /// 返回当前生效的浏览按钮悬停提示与无障碍名称。
@@ -2091,6 +2232,558 @@ impl UiWidget for PathPickerStandbyOutlineDesc {
         _text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
         emit_path_picker_standby_outline_rect(self, rect, control)
+    }
+}
+
+/// 路径选择器下拉浮层当前展示模式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathPickerDropdownMode {
+    /// 纯内存 MRU 历史记录列表。
+    History,
+    /// 路径补全候选列表。
+    Completion,
+}
+
+/// 路径选择器纯内存补全与历史交互事件。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PathPickerCompletionEvent {
+    /// 下拉浮层展开或收起状态变化。
+    DropdownToggled(bool),
+    /// 输入文本通过补全或历史选中更新（不必然触发提交，例如目录补全继续下钻）。
+    TextUpdated(String),
+    /// 用户显式提交路径（回车提交、选中历史、`Directory` 模式选目录、或文件模式选文件）。
+    Committed(String),
+    /// 用户删除了单条历史路径（`Shift+Delete` 或悬停删除）。
+    HistoryDeleted(String),
+    /// 下拉关闭且无幽灵补全时按 `Tab`，按 ADR-0095 将焦点移交至右侧浏览按钮。
+    FocusBrowseButton,
+    /// 下拉已关闭时按 `Esc`，透传给外层（例如关闭所在弹窗）。
+    EscapePassthrough,
+    /// 目录或输入变化后请求异步下级补全（携带当前文本）。
+    RequestCompletion(String),
+}
+
+/// 判断候选路径是否为目录条目（以 `/` 或 `\` 结尾）。
+#[must_use]
+fn is_directory_candidate(path: &str) -> bool {
+    path.ends_with('/') || path.ends_with('\\')
+}
+
+/// 为目录路径追加缺失的末尾分隔符（优先沿用输入风格：含 `\` 或 Windows 盘符用 `\`，否则用 `/`）。
+#[must_use]
+fn ensure_trailing_separator(path: &str) -> String {
+    if path.is_empty() || path.ends_with('/') || path.ends_with('\\') {
+        return path.to_owned();
+    }
+    let sep = if path.contains('\\') || has_windows_drive_prefix(path) {
+        '\\'
+    } else {
+        '/'
+    };
+    format!("{path}{sep}")
+}
+
+/// 路径选择器纯内存补全与历史下拉状态机（复用 [`SearchBoxState`]，严守 ADR-0062 零磁盘 I/O）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathPickerCompletionState {
+    /// 底层复用的搜索框状态机（承载 MRU 历史、高亮索引、查询序列号与防乱序）。
+    pub search: SearchBoxState,
+    /// 下拉浮层是否展开。
+    pub dropdown_open: bool,
+    /// 是否由用户通过方向键显式高亮了下拉项（用于智能 `Enter` 判据）。
+    pub user_selected_suggestion: bool,
+    /// 当前指针悬停的历史/候选行索引。
+    pub hovered_index: Option<usize>,
+    /// 最近一次从描述符同步的外部历史快照（避免重复覆写内存删除结果）。
+    last_desc_history: Vec<String>,
+    /// 是否在空输入历史自动弹出后被用户按下 `Esc` 主动收起（避免同次聚焦内反复重开）。
+    suppressed_auto_open: bool,
+    /// 暂存的待消费事件列表。
+    pending_events: Vec<PathPickerCompletionEvent>,
+}
+
+impl Default for PathPickerCompletionState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PathPickerCompletionState {
+    /// 创建初始路径选择器补全/历史状态。
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            search: SearchBoxState::new(),
+            dropdown_open: false,
+            user_selected_suggestion: false,
+            hovered_index: None,
+            last_desc_history: Vec::new(),
+            suppressed_auto_open: false,
+            pending_events: Vec::new(),
+        }
+    }
+
+    /// 排空并返还暂存的补全/历史交互事件。
+    pub fn drain_events(&mut self) -> Vec<PathPickerCompletionEvent> {
+        std::mem::take(&mut self.pending_events)
+    }
+
+    /// 同步描述符中的外部 `history_paths` 到内存 MRU（仅在外部列表实际变化时覆写，保留内存删除结果）。
+    pub fn sync_history_from_desc(&mut self, desc: &PathPickerDesc) {
+        self.search.history_cap = desc.max_history_entries.max(1);
+        if self.last_desc_history != desc.history_paths {
+            self.last_desc_history = desc.history_paths.clone();
+            self.search.history.clear();
+            for path in desc.history_paths.iter().take(self.search.history_cap) {
+                let trimmed = path.trim();
+                if !trimmed.is_empty() {
+                    let id = format!("history:{trimmed}");
+                    if !self.search.history.iter().any(|e| e.query == trimmed) {
+                        self.search
+                            .history
+                            .push(crate::search_box::SearchHistoryEntry::new(
+                                id,
+                                trimmed.to_owned(),
+                                trimmed.to_owned(),
+                            ));
+                    }
+                }
+            }
+        }
+    }
+
+    /// 将路径写入纯内存 MRU 历史（去重并置顶，遵循 `desc.record_history` 与 `desc.max_history_entries`）。
+    pub fn push_history(&mut self, desc: &PathPickerDesc, path: impl Into<String>) {
+        if !desc.record_history {
+            return;
+        }
+        self.search.history_cap = desc.max_history_entries.max(1);
+        let p = path.into();
+        let trimmed = p.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.search
+            .push_history(trimmed.to_owned(), trimmed.to_owned());
+    }
+
+    /// 删除指定索引的历史记录（供 `Shift+Delete` 与悬停删除按钮共用）。
+    pub fn delete_history_at(&mut self, desc: &PathPickerDesc, index: usize) -> bool {
+        self.sync_history_from_desc(desc);
+        if index >= self.search.history.len() {
+            return false;
+        }
+        let removed = self.search.history.remove(index).query;
+        self.last_desc_history = desc.history_paths.clone();
+        self.pending_events
+            .push(PathPickerCompletionEvent::HistoryDeleted(removed));
+
+        if self.search.history.is_empty() {
+            self.hovered_index = None;
+            self.search.highlighted_index = None;
+            self.user_selected_suggestion = false;
+            if self.dropdown_open
+                && self.active_dropdown_mode(desc) != Some(PathPickerDropdownMode::Completion)
+            {
+                self.close_dropdown_internal(true);
+            }
+        } else {
+            if let Some(hi) = self.search.highlighted_index {
+                self.search.highlighted_index = Some(hi.min(self.search.history.len() - 1));
+            }
+            if let Some(hov) = self.hovered_index {
+                self.hovered_index = Some(hov.min(self.search.history.len() - 1));
+            }
+        }
+        true
+    }
+
+    /// 返回当前生效的下拉模式（无条目时返回 `None`）。
+    #[must_use]
+    pub fn active_dropdown_mode(&self, desc: &PathPickerDesc) -> Option<PathPickerDropdownMode> {
+        let text_empty = self.search.edit.text().trim().is_empty();
+        if !text_empty && !desc.completion_suggestions.is_empty() {
+            Some(PathPickerDropdownMode::Completion)
+        } else if !self.search.history.is_empty() || !desc.history_paths.is_empty() {
+            Some(PathPickerDropdownMode::History)
+        } else {
+            None
+        }
+    }
+
+    /// 构建供 [`PathPickerDesc::dropdown_desc`]（`Compact` 紧凑密度）消费的条目列表。
+    pub fn dropdown_items(
+        &mut self,
+        desc: &PathPickerDesc,
+    ) -> (Option<PathPickerDropdownMode>, Vec<InputDropdownItem>) {
+        self.sync_history_from_desc(desc);
+        let mode = self.active_dropdown_mode(desc);
+        let items = match mode {
+            Some(PathPickerDropdownMode::Completion) => desc
+                .completion_suggestions
+                .iter()
+                .map(|path| {
+                    let icon =
+                        if is_directory_candidate(path) || desc.mode == PathPickerMode::Directory {
+                            FluentIcon::Folder
+                        } else {
+                            FluentIcon::FileText
+                        };
+                    InputDropdownItem::new(format!("completion:{path}"), path.clone())
+                        .with_leading_icon(icon)
+                })
+                .collect(),
+            Some(PathPickerDropdownMode::History) => self
+                .search
+                .history
+                .iter()
+                .map(|entry| {
+                    InputDropdownItem::new(entry.id.clone(), entry.title.clone())
+                        .with_leading_icon(FluentIcon::History)
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        (mode, items)
+    }
+
+    /// 返回当前可紧接输入文本展示的幽灵补全后缀。
+    #[must_use]
+    pub fn inline_ghost_suffix<'a>(&self, desc: &'a PathPickerDesc) -> Option<&'a str> {
+        desc.inline_completion_suffix(self.search.edit.text())
+    }
+
+    /// 输入框获得焦点时调用：
+    /// - 若内容为空且存在历史记录（且未被 `Esc` 抑制），自动展开历史下拉并返回 `false`；
+    /// - 若已有初始路径值，默认全选文本、**不自动弹出**下拉，并返回 `true`。
+    pub fn on_focus_gained(&mut self, desc: &PathPickerDesc, current_text: &str) -> bool {
+        self.sync_history_from_desc(desc);
+        self.search.focused = true;
+        self.search.edit.set_text(current_text);
+        self.hovered_index = None;
+        self.user_selected_suggestion = false;
+        self.search.highlighted_index = None;
+
+        if current_text.trim().is_empty() {
+            if !self.search.history.is_empty() && !self.suppressed_auto_open {
+                self.open_dropdown_internal(true);
+            }
+            false
+        } else {
+            self.search.edit.select_all();
+            self.close_dropdown_internal(false);
+            true
+        }
+    }
+
+    /// 输入框失去焦点时调用：收起下拉浮层并清除聚焦/抑制态。
+    pub fn on_focus_lost(&mut self) {
+        self.search.focused = false;
+        self.suppressed_auto_open = false;
+        self.hovered_index = None;
+        self.close_dropdown_internal(true);
+    }
+
+    /// 输入文本变化时调用：
+    /// - 清空文本后自动切换回历史下拉（若有历史）；
+    /// - 非空文本时发射 [`PathPickerCompletionEvent::RequestCompletion`] 并依据候选非空与否展开/收起下拉。
+    pub fn on_text_changed(&mut self, desc: &PathPickerDesc, new_text: &str) {
+        self.sync_history_from_desc(desc);
+        self.search.edit.set_text(new_text);
+        self.search.query_seq = self.search.query_seq.saturating_add(1);
+        self.suppressed_auto_open = false;
+        self.user_selected_suggestion = false;
+        self.search.highlighted_index = None;
+        self.hovered_index = None;
+
+        if new_text.trim().is_empty() {
+            if !self.search.history.is_empty() {
+                self.open_dropdown_internal(true);
+            } else {
+                self.close_dropdown_internal(true);
+            }
+        } else {
+            self.pending_events
+                .push(PathPickerCompletionEvent::RequestCompletion(
+                    new_text.to_owned(),
+                ));
+            if !desc.completion_suggestions.is_empty() {
+                self.open_dropdown_internal(true);
+            } else {
+                self.close_dropdown_internal(true);
+            }
+        }
+    }
+
+    /// 异步补全候选刷新到达时调用（更新下拉可见性）。
+    pub fn on_completions_updated(&mut self, desc: &PathPickerDesc) {
+        if !self.search.focused || self.suppressed_auto_open {
+            return;
+        }
+        let text_empty = self.search.edit.text().trim().is_empty();
+        if text_empty {
+            if !self.search.history.is_empty() {
+                self.open_dropdown_internal(true);
+            }
+        } else if !desc.completion_suggestions.is_empty() {
+            self.open_dropdown_internal(true);
+        } else {
+            self.close_dropdown_internal(true);
+        }
+    }
+
+    /// 判断当前是否存在可接受的补全（幽灵后缀或高亮候选项）。
+    #[must_use]
+    pub fn has_acceptable_completion(&self, desc: &PathPickerDesc) -> bool {
+        if self.inline_ghost_suffix(desc).is_some() {
+            return true;
+        }
+        self.dropdown_open
+            && self.search.highlighted_index.is_some()
+            && self.active_dropdown_mode(desc).is_some()
+    }
+
+    /// 接受当前幽灵后缀或高亮候选项（目录补全自动追加分隔符并继续请求下级，不提交）。
+    pub fn accept_completion(&mut self, desc: &PathPickerDesc) -> bool {
+        self.sync_history_from_desc(desc);
+        let selected_item = if self.dropdown_open {
+            self.search
+                .highlighted_index
+                .and_then(|idx| match self.active_dropdown_mode(desc)? {
+                    PathPickerDropdownMode::Completion => {
+                        desc.completion_suggestions.get(idx).cloned()
+                    }
+                    PathPickerDropdownMode::History => {
+                        self.search.history.get(idx).map(|e| e.query.clone())
+                    }
+                })
+        } else {
+            None
+        };
+
+        let raw_path = if let Some(item) = selected_item {
+            item
+        } else if let Some(suffix) = self.inline_ghost_suffix(desc) {
+            format!("{}{suffix}", self.search.edit.text())
+        } else {
+            return false;
+        };
+
+        let is_dir = is_directory_candidate(&raw_path) || desc.mode == PathPickerMode::Directory;
+        let next_path = if is_dir {
+            ensure_trailing_separator(&raw_path)
+        } else {
+            raw_path
+        };
+
+        self.search.edit.set_text(&next_path);
+        self.user_selected_suggestion = false;
+        self.search.highlighted_index = None;
+        self.hovered_index = None;
+        self.pending_events
+            .push(PathPickerCompletionEvent::TextUpdated(next_path.clone()));
+        if is_dir {
+            self.pending_events
+                .push(PathPickerCompletionEvent::RequestCompletion(next_path));
+        }
+        true
+    }
+
+    /// 确认指定索引的下拉条目（供智能 `Enter` 与指针单击共用）。
+    pub fn confirm_item_at(&mut self, desc: &PathPickerDesc, index: usize) -> bool {
+        self.sync_history_from_desc(desc);
+        let Some(mode) = self.active_dropdown_mode(desc) else {
+            return false;
+        };
+        match mode {
+            PathPickerDropdownMode::History => {
+                let Some(path) = self.search.history.get(index).map(|e| e.query.clone()) else {
+                    return false;
+                };
+                self.search.edit.set_text(&path);
+                self.close_dropdown_internal(true);
+                self.push_history(desc, path.clone());
+                self.pending_events
+                    .push(PathPickerCompletionEvent::TextUpdated(path.clone()));
+                self.pending_events
+                    .push(PathPickerCompletionEvent::Committed(path));
+                true
+            }
+            PathPickerDropdownMode::Completion => {
+                let Some(raw_path) = desc.completion_suggestions.get(index).cloned() else {
+                    return false;
+                };
+                let is_dir = is_directory_candidate(&raw_path);
+                if desc.mode == PathPickerMode::Directory || !is_dir {
+                    self.search.edit.set_text(&raw_path);
+                    self.close_dropdown_internal(true);
+                    self.push_history(desc, raw_path.clone());
+                    self.pending_events
+                        .push(PathPickerCompletionEvent::TextUpdated(raw_path.clone()));
+                    self.pending_events
+                        .push(PathPickerCompletionEvent::Committed(raw_path));
+                } else {
+                    // File / SaveFile 模式选中目录候选：填入目录并继续下钻，不提交。
+                    let dir_path = ensure_trailing_separator(&raw_path);
+                    self.search.edit.set_text(&dir_path);
+                    self.user_selected_suggestion = false;
+                    self.search.highlighted_index = None;
+                    self.hovered_index = None;
+                    self.pending_events
+                        .push(PathPickerCompletionEvent::TextUpdated(dir_path.clone()));
+                    self.pending_events
+                        .push(PathPickerCompletionEvent::RequestCompletion(dir_path));
+                }
+                true
+            }
+        }
+    }
+
+    /// 处理路径选择器补全/历史相关的键盘按键事件，返回是否已消费。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "按键调度接口直接对齐无头事件字段"
+    )]
+    pub fn handle_key(
+        &mut self,
+        desc: &PathPickerDesc,
+        key_name: &str,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+        meta: bool,
+        cursor_at_end: bool,
+    ) -> bool {
+        self.sync_history_from_desc(desc);
+        match key_name {
+            "Escape" => {
+                // 两段式 Esc 退栈（对齐 ADR-0064 SearchBox）：
+                // 1) 下拉展开时仅收起下拉并抑制自动重开；
+                // 2) 下拉已关闭时透传给外层（例如关闭所在弹窗）。
+                if self.dropdown_open && self.active_dropdown_mode(desc).is_some() {
+                    self.suppressed_auto_open = true;
+                    self.close_dropdown_internal(true);
+                    return true;
+                }
+                self.pending_events
+                    .push(PathPickerCompletionEvent::EscapePassthrough);
+                false
+            }
+            "ArrowDown" if !ctrl && !alt && !meta => {
+                self.suppressed_auto_open = false;
+                self.move_highlight(desc, 1)
+            }
+            "ArrowUp" if !ctrl && !alt && !meta => {
+                self.suppressed_auto_open = false;
+                self.move_highlight(desc, -1)
+            }
+            "Tab" if !ctrl && !alt && !meta && !shift => {
+                if self.has_acceptable_completion(desc) {
+                    return self.accept_completion(desc);
+                }
+                if !self.dropdown_open && self.inline_ghost_suffix(desc).is_none() {
+                    self.pending_events
+                        .push(PathPickerCompletionEvent::FocusBrowseButton);
+                    return true;
+                }
+                false
+            }
+            "ArrowRight" if !ctrl && !alt && !meta && !shift => {
+                if cursor_at_end
+                    && (self.inline_ghost_suffix(desc).is_some()
+                        || (self.dropdown_open && self.user_selected_suggestion))
+                {
+                    return self.accept_completion(desc);
+                }
+                false
+            }
+            "Delete" if shift && !ctrl && !alt && !meta => {
+                if self.dropdown_open
+                    && self.active_dropdown_mode(desc) == Some(PathPickerDropdownMode::History)
+                    && let Some(idx) = self.search.highlighted_index
+                {
+                    return self.delete_history_at(desc, idx);
+                }
+                false
+            }
+            "Enter" if !ctrl && !alt && !meta => {
+                if self.dropdown_open
+                    && self.user_selected_suggestion
+                    && let Some(idx) = self.search.highlighted_index
+                {
+                    return self.confirm_item_at(desc, idx);
+                }
+                let current = self.search.edit.text().to_owned();
+                self.close_dropdown_internal(true);
+                self.push_history(desc, current.clone());
+                self.pending_events
+                    .push(PathPickerCompletionEvent::Committed(current));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn move_highlight(&mut self, desc: &PathPickerDesc, delta: isize) -> bool {
+        let len = match self.active_dropdown_mode(desc) {
+            Some(PathPickerDropdownMode::Completion) => desc.completion_suggestions.len(),
+            Some(PathPickerDropdownMode::History) => self.search.history.len(),
+            None => 0,
+        };
+        if len == 0 {
+            return false;
+        }
+        if !self.dropdown_open {
+            self.open_dropdown_internal(true);
+            let idx = if delta >= 0 { 0 } else { len - 1 };
+            self.search.highlighted_index = Some(idx);
+            self.user_selected_suggestion = true;
+            return true;
+        }
+        let next = match self.search.highlighted_index {
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    len - 1
+                }
+            }
+            Some(cur) => {
+                if delta >= 0 {
+                    (cur + 1) % len
+                } else if cur == 0 {
+                    len - 1
+                } else {
+                    cur - 1
+                }
+            }
+        };
+        self.search.highlighted_index = Some(next);
+        self.user_selected_suggestion = true;
+        true
+    }
+
+    fn open_dropdown_internal(&mut self, emit_event: bool) {
+        let changed = !self.dropdown_open;
+        self.dropdown_open = true;
+        self.search.open = true;
+        if changed && emit_event {
+            self.pending_events
+                .push(PathPickerCompletionEvent::DropdownToggled(true));
+        }
+    }
+
+    fn close_dropdown_internal(&mut self, emit_event: bool) {
+        let changed = self.dropdown_open;
+        self.dropdown_open = false;
+        self.search.open = false;
+        self.search.highlighted_index = None;
+        self.user_selected_suggestion = false;
+        self.hovered_index = None;
+        if changed && emit_event {
+            self.pending_events
+                .push(PathPickerCompletionEvent::DropdownToggled(false));
+        }
     }
 }
 

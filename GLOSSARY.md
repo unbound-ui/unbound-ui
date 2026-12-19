@@ -2254,3 +2254,14 @@ Fluent 2 风格的垂直可折叠、可拖拽排序面板栈布局组件（`Widg
 ## LayerTierOverflowRecord（层级上界溢出诊断记录）
 
 `SceneCollector::layer_tier_overflows()` 与 `AppRuntime::last_frame_layer_tier_overflows()` 返回的 `LayerTier` 上界越界钳制诊断记录（原名 `ZBandOverflowRecord` / `z_band_overflows`，已于 `#2361` 对齐至 `LayerTier` 语义命名）。
+
+## 异步路径补全器（AsyncPathCompleter）
+
+在应用托管层按需为路径输入组件与地址栏提供文件系统候选建议的后台服务。它与零磁盘读写约束的纯内存控件层解耦，确保目录枚举不阻塞界面交互并丢弃过期查询结果。
+*避免使用*：同步目录扫描、控件内置文件枚举
+
+## 两段式下拉退栈
+
+带候选或历史下拉浮层的输入控件对取消按键的分级响应语义：第一次按取消键仅收起下拉浮层并保留编辑态与当前文本，第二次按取消键才退出编辑态或向外层透传。
+*避免使用*：单键清空并退出、直接吞没取消键
+

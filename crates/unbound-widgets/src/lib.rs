@@ -1850,8 +1850,9 @@ pub use path_icon::{PathIconDesc, emit_path_icon};
 pub use path_picker::{
     PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_COMPACT_BREAKPOINT,
     PATH_PICKER_DROP_SUMMARY_MIN_WIDTH, PATH_PICKER_DROP_TWO_LINE_MIN_HEIGHT,
-    PATH_PICKER_EXPANDED_BREAKPOINT, PATH_PICKER_GAP, PathPickerDesc, PathPickerDropRejection,
-    PathPickerDropVisualState, PathPickerDropZoneDesc, PathPickerLabels, PathPickerMode,
+    PATH_PICKER_EXPANDED_BREAKPOINT, PATH_PICKER_GAP, PathPickerCompletionEvent,
+    PathPickerCompletionState, PathPickerDesc, PathPickerDropRejection, PathPickerDropVisualState,
+    PathPickerDropZoneDesc, PathPickerDropdownMode, PathPickerLabels, PathPickerMode,
     PathPickerPayloadCompatibility, PathPickerStandbyOutlineDesc, PathValidationError,
     PathValidationOptions, PathValidationStatus, append_subdir_if_missing,
     emit_path_picker_drop_zone, emit_path_picker_standby_outline,

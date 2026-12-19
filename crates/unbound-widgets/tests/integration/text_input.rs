@@ -11,7 +11,9 @@ use unbound_input::{CursorKind, KeyChord};
 use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphCache, GlyphQuad, TextEngine};
 use unbound_widgets::ergonomics::{TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx};
-use unbound_widgets::path_picker::PathPickerDesc;
+use unbound_widgets::path_picker::{
+    PathPickerCompletionEvent, PathPickerCompletionState, PathPickerDesc, PathPickerDropdownMode,
+};
 use unbound_widgets::search_box::SearchBoxDesc;
 use unbound_widgets::text_input::{
     TEXT_INPUT_CLIP_IDX, TextEditState, TextInputDesc, TextInputEvent, TextInputVisual,
@@ -600,4 +602,242 @@ fn path_picker_input_clips_long_path_and_syncs_horizontal_scroll() {
 
     let _ = input_desc.emit_laid_out(FIELD, rect, ControlState::default(), &state, &mut text_ctx);
     assert_eq!(state.scroll_x(), 0.0);
+}
+
+#[test]
+fn path_picker_empty_focus_clear_and_arrow_down_open_history_while_prefilled_selects_all() {
+    let desc = PathPickerDesc::directory("").with_history_paths(vec![
+        r"C:\Workspace\Alpha".to_owned(),
+        r"D:\Builds\Beta".to_owned(),
+    ]);
+    let mut state = PathPickerCompletionState::new();
+
+    // 空输入获焦：自动展开历史下拉且不全选
+    let should_select_all = state.on_focus_gained(&desc, "");
+    assert!(!should_select_all);
+    assert!(state.dropdown_open);
+    assert_eq!(
+        state.active_dropdown_mode(&desc),
+        Some(PathPickerDropdownMode::History)
+    );
+    assert_eq!(
+        state.drain_events(),
+        vec![PathPickerCompletionEvent::DropdownToggled(true)]
+    );
+
+    // 失焦后以已有初始路径获焦：默认全选但不自动弹出下拉
+    state.on_focus_lost();
+    let _ = state.drain_events();
+    let should_select_all_prefilled = state.on_focus_gained(&desc, r"C:\Workspace\Initial");
+    assert!(should_select_all_prefilled);
+    assert!(!state.dropdown_open);
+    assert_eq!(
+        state.search.edit.selected_text(),
+        Some(r"C:\Workspace\Initial")
+    );
+    assert!(state.drain_events().is_empty());
+
+    // 清空文本：自动展开历史记录
+    state.on_text_changed(&desc, "");
+    assert!(state.dropdown_open);
+    assert_eq!(
+        state.drain_events(),
+        vec![PathPickerCompletionEvent::DropdownToggled(true)]
+    );
+
+    // 按 Esc 收起后，主动按 ArrowDown 重新展开并高亮首项
+    assert!(state.handle_key(&desc, "Escape", false, false, false, false, true));
+    assert!(!state.dropdown_open);
+    let _ = state.drain_events();
+    assert!(state.handle_key(&desc, "ArrowDown", false, false, false, false, true));
+    assert!(state.dropdown_open);
+    assert_eq!(state.search.highlighted_index, Some(0));
+    assert!(state.user_selected_suggestion);
+}
+
+#[test]
+fn path_picker_two_stage_escape_and_tab_arrow_right_completion_or_focus_browse() {
+    let mut state = PathPickerCompletionState::new();
+    let empty_desc = PathPickerDesc::directory("").with_history_paths(vec![r"C:\Prev".to_owned()]);
+
+    // 空输入展开历史后：第 1 下 Esc 仅关闭下拉，第 2 下 Esc 透传给外层
+    state.on_focus_gained(&empty_desc, "");
+    assert!(state.dropdown_open);
+    let _ = state.drain_events();
+    assert!(state.handle_key(&empty_desc, "Escape", false, false, false, false, true));
+    assert!(!state.dropdown_open);
+    assert_eq!(
+        state.drain_events(),
+        vec![PathPickerCompletionEvent::DropdownToggled(false)]
+    );
+    assert!(!state.handle_key(&empty_desc, "Escape", false, false, false, false, true));
+    assert_eq!(
+        state.drain_events(),
+        vec![PathPickerCompletionEvent::EscapePassthrough]
+    );
+
+    // 下拉关闭且无幽灵补全时：Tab 移交焦点至右侧浏览按钮
+    assert!(state.handle_key(&empty_desc, "Tab", false, false, false, false, true));
+    assert_eq!(
+        state.drain_events(),
+        vec![PathPickerCompletionEvent::FocusBrowseButton]
+    );
+
+    // 有幽灵后缀时：光标不在末尾按 ArrowRight 不截获，末尾按 ArrowRight 或 Tab 接受目录补全并追加分隔符继续下钻
+    let comp_desc = PathPickerDesc::directory("")
+        .with_completion_suggestions(vec![r"C:\Workspace\Assets".to_owned()]);
+    state.on_text_changed(&comp_desc, r"C:\Work");
+    let _ = state.drain_events();
+    assert_eq!(state.inline_ghost_suffix(&comp_desc), Some(r"space\Assets"));
+    assert!(!state.handle_key(&comp_desc, "ArrowRight", false, false, false, false, false));
+    assert!(state.handle_key(&comp_desc, "ArrowRight", false, false, false, false, true));
+    assert_eq!(state.search.edit.text(), r"C:\Workspace\Assets\");
+    assert_eq!(
+        state.drain_events(),
+        vec![
+            PathPickerCompletionEvent::TextUpdated(r"C:\Workspace\Assets\".to_owned()),
+            PathPickerCompletionEvent::RequestCompletion(r"C:\Workspace\Assets\".to_owned()),
+        ]
+    );
+
+    // Tab 接受高亮候选项（Directory 模式追加分隔符且不提交）
+    let tab_desc = PathPickerDesc::directory("")
+        .with_completion_suggestions(vec!["/opt/projects/demo".to_owned()]);
+    state.on_text_changed(&tab_desc, "/opt/proj");
+    let _ = state.drain_events();
+    assert!(state.handle_key(&tab_desc, "Tab", false, false, false, false, true));
+    assert_eq!(state.search.edit.text(), "/opt/projects/demo/");
+    let evs = state.drain_events();
+    assert!(evs.contains(&PathPickerCompletionEvent::TextUpdated(
+        "/opt/projects/demo/".to_owned()
+    )));
+    assert!(evs.contains(&PathPickerCompletionEvent::RequestCompletion(
+        "/opt/projects/demo/".to_owned()
+    )));
+    assert!(
+        !evs.iter()
+            .any(|e| matches!(e, PathPickerCompletionEvent::Committed(_)))
+    );
+}
+
+#[test]
+fn path_picker_smart_enter_shift_delete_and_hover_delete_history() {
+    let mut state = PathPickerCompletionState::new();
+
+    // 1. 未显式方向键高亮时：Enter 直接提交当前输入文本
+    let dir_desc = PathPickerDesc::directory("")
+        .with_completion_suggestions(vec![r"C:\Workspace\Shaders\".to_owned()]);
+    state.on_text_changed(&dir_desc, r"C:\Workspace\S");
+    let _ = state.drain_events();
+    assert!(state.dropdown_open);
+    assert!(!state.user_selected_suggestion);
+    assert!(state.handle_key(&dir_desc, "Enter", false, false, false, false, true));
+    assert_eq!(
+        state.drain_events(),
+        vec![
+            PathPickerCompletionEvent::DropdownToggled(false),
+            PathPickerCompletionEvent::Committed(r"C:\Workspace\S".to_owned()),
+        ]
+    );
+
+    // 2. File 模式下方向键高亮目录候选按 Enter：填入并继续下钻，不提交
+    let file_desc = PathPickerDesc::file("").with_completion_suggestions(vec![
+        r"C:\Workspace\Docs\".to_owned(),
+        r"C:\Workspace\readme.md".to_owned(),
+    ]);
+    state.on_text_changed(&file_desc, r"C:\Workspace\");
+    let _ = state.drain_events();
+    assert!(state.handle_key(&file_desc, "ArrowDown", false, false, false, false, true));
+    assert!(state.handle_key(&file_desc, "Enter", false, false, false, false, true));
+    assert_eq!(state.search.edit.text(), r"C:\Workspace\Docs\");
+    let evs = state.drain_events();
+    assert!(evs.contains(&PathPickerCompletionEvent::RequestCompletion(
+        r"C:\Workspace\Docs\".to_owned()
+    )));
+    assert!(
+        !evs.iter()
+            .any(|e| matches!(e, PathPickerCompletionEvent::Committed(_)))
+    );
+
+    // 3. File 模式下方向键高亮文件候选按 Enter：填入并提交
+    assert!(state.handle_key(&file_desc, "ArrowDown", false, false, false, false, true));
+    assert!(state.handle_key(&file_desc, "ArrowDown", false, false, false, false, true));
+    assert_eq!(state.search.highlighted_index, Some(1));
+    assert!(state.handle_key(&file_desc, "Enter", false, false, false, false, true));
+    assert_eq!(
+        state.drain_events(),
+        vec![
+            PathPickerCompletionEvent::DropdownToggled(false),
+            PathPickerCompletionEvent::TextUpdated(r"C:\Workspace\readme.md".to_owned()),
+            PathPickerCompletionEvent::Committed(r"C:\Workspace\readme.md".to_owned()),
+        ]
+    );
+
+    // 4. 历史列表 Shift+Delete 与悬停删除单条历史（删空后自动关闭下拉）
+    let mut hist_state = PathPickerCompletionState::new();
+    let hist_desc = PathPickerDesc::directory("")
+        .with_history_paths(vec![r"C:\Hist\One".to_owned(), r"C:\Hist\Two".to_owned()]);
+    hist_state.on_focus_gained(&hist_desc, "");
+    let _ = hist_state.drain_events();
+    assert!(hist_state.handle_key(&hist_desc, "ArrowDown", false, false, false, false, true));
+    assert!(hist_state.handle_key(&hist_desc, "Delete", true, false, false, false, true));
+    assert_eq!(
+        hist_state.drain_events(),
+        vec![PathPickerCompletionEvent::HistoryDeleted(
+            r"C:\Hist\One".to_owned()
+        )]
+    );
+    assert!(hist_state.dropdown_open);
+    assert_eq!(hist_state.search.history.len(), 1);
+
+    // 悬停删除最后一条历史：下拉自动收起
+    assert!(hist_state.delete_history_at(&hist_desc, 0));
+    assert!(!hist_state.dropdown_open);
+    assert_eq!(
+        hist_state.drain_events(),
+        vec![
+            PathPickerCompletionEvent::HistoryDeleted(r"C:\Hist\Two".to_owned()),
+            PathPickerCompletionEvent::DropdownToggled(false),
+        ]
+    );
+}
+
+#[test]
+fn path_picker_dropdown_hides_error_bubble_but_keeps_icon_and_compact_density() {
+    let desc = PathPickerDesc::directory("").with_history_paths(vec![r"C:\Valid".to_owned()]);
+    let invalid = "not_a_full_path";
+
+    // 聚焦报错且下拉收起：显示错误气泡
+    assert!(desc.should_show_validation_tooltip(invalid, true, false));
+    // 展开下拉：暂隐错误气泡，但尾部错误图标与错误校验态始终保留
+    assert!(!desc.should_show_validation_tooltip(invalid, true, true));
+    let input_desc = desc.text_input_desc(invalid);
+    assert_eq!(input_desc.validation, ValidationState::Error);
+    assert!(input_desc.show_validation_icon);
+    // 下拉收起后仍聚焦报错：恢复错误气泡
+    assert!(desc.should_show_validation_tooltip(invalid, true, false));
+    // 未聚焦或禁用时不显示气泡
+    assert!(!desc.should_show_validation_tooltip(invalid, false, false));
+    assert!(
+        !desc
+            .clone()
+            .with_disabled(true)
+            .should_show_validation_tooltip(invalid, true, false)
+    );
+
+    // 下拉描述符复用 InputDropdown(Compact)（32px 行高）
+    let mut state = PathPickerCompletionState::new();
+    let (mode, items) = state.dropdown_items(&desc);
+    assert_eq!(mode, Some(PathPickerDropdownMode::History));
+    let dd = desc.dropdown_desc(
+        Rect::new(0.0, 0.0, 320.0, 32.0),
+        Rect::new(0.0, 0.0, 1024.0, 768.0),
+        items,
+        None,
+        None,
+        None,
+        8,
+    );
+    assert_eq!(dd.row_height, 32.0);
+    assert_eq!(dd.items.len(), 1);
 }

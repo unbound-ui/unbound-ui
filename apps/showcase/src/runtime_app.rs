@@ -680,7 +680,8 @@ impl Application for GalleryApp {
             | AppEvent::VirtualDesktopChanged
             | AppEvent::Custom { .. }
             | AppEvent::Command { .. }
-            | AppEvent::PathPickerDialogCompleted { .. } => {}
+            | AppEvent::PathPickerDialogCompleted { .. }
+            | AppEvent::PathCompletionReady { .. } => {}
             AppEvent::ModifiersChanged { modifiers } => {
                 if self.state.active_page == PageId::DagTable {
                     crate::pages::dag_table::update_dag_table_modifiers(
