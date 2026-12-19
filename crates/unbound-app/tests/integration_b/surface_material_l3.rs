@@ -414,9 +414,9 @@ mod l3_offscreen_pixel_acceptance {
             acrylic_ov_l[0] > acrylic_ov_r[0] && acrylic_ov_r[1] > acrylic_ov_l[1],
             "Acrylic Overlay must transmit blurred crimson/cyan backdrop: left={acrylic_ov_l:?}, right={acrylic_ov_r:?}"
         );
-        // ADR-0127 / #2281：高饱和红/青实底（bg_cov = 1.0）暗色 Overlay 量化防透脏色度上限门禁（<= 64，< 25% 满量程）
-        // 与接缝处模糊平滑过渡验证：Lavapipe 实测 fill_opacity = 0.12 下 ov_l=[101,46,51]（色度 55，白字对比度 > 7.5:1 WCAG AAA）、
-        // ov_r=[36,79,31]（色度 48），保留健康克制的环境透色同时严格拦截未收敛透脏回归。
+        // ADR-0127 / #2281 / #2317：高饱和红/青实底（bg_cov = 1.0）暗色 Overlay 量化防透脏色度上限门禁（<= 64，< 25% 满量程）
+        // 与接缝处模糊平滑过渡验证：定义域锚定于 Token::ERROR / Token::SUCCESS 实底夹具（非理论满饱和纯红极值），
+        // OPT-4（fill_opacity = 0.04）下保留健康克制的环境透色与更高动态范围，同时严格拦截未收敛透脏回归。
         let acrylic_ov_seam = sample_rgb(&acrylic.rgba, acrylic.width, 260, 265);
         let acrylic_ov_seam_l = sample_rgb(&acrylic.rgba, acrylic.width, 256, 265);
         let acrylic_ov_seam_r = sample_rgb(&acrylic.rgba, acrylic.width, 264, 265);
