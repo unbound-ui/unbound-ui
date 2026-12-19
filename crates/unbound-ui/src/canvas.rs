@@ -418,7 +418,7 @@ impl<'a> UiCanvas<'a> {
     /// 采样未校准的不透明副主题 LUT（着色器按单通道豁免 `DIRECT_RGBA_FILL` / `DIRECT_RGBA_BORDER`）；
     /// 退出作用域（含提前返回或 panic 展开）时自动恢复外层嵌套深度。
     pub fn with_opaque_surface<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let mut guard = OpaqueSurfaceScopeGuard {
+        let guard = OpaqueSurfaceScopeGuard {
             prev_depth: self.opaque_surface_depth,
             canvas: self,
         };
@@ -1530,9 +1530,7 @@ mod semantic_region_tests {
 
 #[cfg(test)]
 mod animation_keepalive_tests {
-    use unbound_gpu::data::{
-        BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
-    };
+    use unbound_gpu::data::{BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement};
     use unbound_icons::{AnimatedIconPreset, AnimatedIconSource, IconAtlas, IconSource};
     use unbound_math::Rect;
     use unbound_theme::Token;
@@ -1816,8 +1814,9 @@ mod animation_keepalive_tests {
         let mut atlas = IconAtlas::new();
         let mut canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
         let flag_bit = PrimFlags::OPAQUE_SURFACE.bits();
-        let has_opaque_flag =
-            |prim: &GpuPrimitiveInstance| (((prim.prim_type_and_flags >> 16) as u16) & flag_bit) != 0;
+        let has_opaque_flag = |prim: &GpuPrimitiveInstance| {
+            (((prim.prim_type_and_flags >> 16) as u16) & flag_bit) != 0
+        };
 
         // 1. 作用域外不置位。
         assert!(!canvas.in_opaque_surface_scope());
@@ -1839,23 +1838,15 @@ mod animation_keepalive_tests {
                 );
 
                 // 保留 OPAQUE_SURFACE 以便混合「直接色填充 + 主题令牌边框/阴影」图元正确读取不透明 LUT。
-                let mut direct_fill = surface(
-                    Rect::new(0.0, 132.0, 40.0, 20.0),
-                    0.0,
-                    Token::NONE,
-                    20,
-                );
+                let mut direct_fill =
+                    surface(Rect::new(0.0, 132.0, 40.0, 20.0), 0.0, Token::NONE, 20);
                 direct_fill.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
                     PrimType::RoundedRect,
                     BlendMode::Normal,
                     PrimFlags::with_sub(SubElement::Background, PrimFlags::DIRECT_RGBA_FILL).bits(),
                 );
-                let mut direct_border = surface(
-                    Rect::new(44.0, 132.0, 40.0, 20.0),
-                    0.0,
-                    Token::NONE,
-                    21,
-                );
+                let mut direct_border =
+                    surface(Rect::new(44.0, 132.0, 40.0, 20.0), 0.0, Token::NONE, 21);
                 direct_border.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
                     PrimType::RoundedRect,
                     BlendMode::Normal,

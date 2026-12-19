@@ -301,8 +301,7 @@ impl ThemeTransitionDriver {
             if let Some(opaque_tr) = &mut self.opaque_transition {
                 opaque_tr.snap_to(opaque_theme.active_palette());
             } else {
-                self.opaque_transition =
-                    Some(ThemeTransition::new(opaque_theme.active_palette()));
+                self.opaque_transition = Some(ThemeTransition::new(opaque_theme.active_palette()));
             }
         } else {
             self.opaque_transition = None;
@@ -430,18 +429,12 @@ impl ThemeTransitionDriver {
                         .begin(self.theme.active_palette(), trigger_secs, duration);
                 if let Some(opaque_theme) = &self.opaque_theme {
                     if let Some(opaque_tr) = &mut self.opaque_transition {
-                        let opaque_mutated = opaque_tr.begin(
-                            opaque_theme.active_palette(),
-                            trigger_secs,
-                            duration,
-                        );
+                        let opaque_mutated =
+                            opaque_tr.begin(opaque_theme.active_palette(), trigger_secs, duration);
                         transition_mutated |= opaque_mutated;
                     } else if let Some(mut opaque_tr) = prev_main_snapshot {
-                        let _ = opaque_tr.begin(
-                            opaque_theme.active_palette(),
-                            trigger_secs,
-                            duration,
-                        );
+                        let _ =
+                            opaque_tr.begin(opaque_theme.active_palette(), trigger_secs, duration);
                         self.opaque_transition = Some(opaque_tr);
                     } else {
                         self.opaque_transition =

@@ -2378,9 +2378,7 @@ mod tests {
     #[test]
     fn divider_elongates_and_strengthens_contrast_on_resize_hover_and_drag() {
         let desc = sample_desc();
-        fn vertical_dividers(
-            out: &WidgetOutput,
-        ) -> Vec<&unbound_gpu::data::GpuPrimitiveInstance> {
+        fn vertical_dividers(out: &WidgetOutput) -> Vec<&unbound_gpu::data::GpuPrimitiveInstance> {
             out.primitives
                 .iter()
                 .filter(|p| {
