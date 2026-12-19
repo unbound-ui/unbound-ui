@@ -1489,6 +1489,7 @@ impl KnobSpec {
             "Outline" => "描边",
             "Present" => "呈现",
             "Persistent" => "持久化",
+            "Plain" => "纯文本",
             "Primary" => "主要",
             "Reduced" => "减弱动效",
             "Range" => "范围",

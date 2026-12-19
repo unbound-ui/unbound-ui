@@ -1423,8 +1423,8 @@ mod tests {
         assert_eq!(output.overlays[0].a11y[0].1.role, Role::ListBox);
         let mut collector = crate::SceneCollector::new(0);
         collector.push(1, output);
-        // 面板底板 + 1px 顶部微高光（#2000）+ 每个可见选项行（底板 + 恒定指示条槽位）。
-        assert_eq!(collector.primitives.len(), 2 + state.filtered().len() * 2);
+        // 面板底板（顶部 1px 浮雕高光线已在 #2277 移除）+ 每个可见选项行（底板 + 恒定指示条槽位）。
+        assert_eq!(collector.primitives.len(), 1 + state.filtered().len() * 2);
         assert_eq!(collector.backdrops.len(), 1);
     }
 

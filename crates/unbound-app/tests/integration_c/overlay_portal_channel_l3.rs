@@ -830,9 +830,11 @@ fn overlay_stack_audit_passes_high_z_host_anchored_flyout_and_window_overlays() 
                 },
             );
 
+            // 与 WIN_OVERLAY_A 部分重叠（避开同级非重叠共享 split_z 合批，见 #2286），
+            // 验证重叠 WindowOverlay/FloatingChrome 仍按步长 128 单调递增。
             ui.flyout_simple(
                 WIN_OVERLAY_B,
-                unbound_app::FlyoutDesc::floating_at(Vec2::new(360.0, 130.0))
+                unbound_app::FlyoutDesc::floating_at(Vec2::new(400.0, 64.0))
                     .with_kind(unbound_widgets::overlay::OverlayKind::FloatingChrome)
                     .with_width(unbound_app::FlyoutExtent::fixed(160.0))
                     .with_height(unbound_app::FlyoutExtent::fixed(64.0)),

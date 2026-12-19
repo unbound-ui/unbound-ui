@@ -621,7 +621,8 @@ mod tests {
             &[],
             20,
         );
-        assert!(out.primitives.len() >= 2);
+        // 顶部 1px 浮雕高光线已在 #2277 移除，未传字形时仅剩左侧 3px 状态强调条。
+        assert_eq!(out.primitives.len(), 1);
         assert!(out.hit.is_none());
         assert!(!out.focusable);
         // 代理卡片通过 SurfaceChrome::overlay 渲染（8px 圆角、20px 阴影）且不得超出视口右/下边缘

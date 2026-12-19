@@ -491,8 +491,8 @@ mod tests {
         assert!(output.overlays[0].surface_chrome.is_some());
         let mut collector = crate::SceneCollector::new(0);
         collector.push(9, output);
-        // 亚克力浮层底板 + 1px 顶部微高光（#2000）。
-        assert_eq!(collector.primitives.len(), 2);
+        // 亚克力浮层底板（顶部 1px 浮雕高光线已在 #2277 移除）。
+        assert_eq!(collector.primitives.len(), 1);
         assert_eq!(collector.backdrops.len(), 1);
     }
 
