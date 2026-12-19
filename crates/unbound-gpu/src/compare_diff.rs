@@ -590,14 +590,7 @@ pub fn evaluate_compare_texels(
     frag_xy: [f32; 2],
     params: &CompareDiffParams,
 ) -> [f32; 4] {
-    evaluate_compare_texels_in_viewport(
-        primary_rgba,
-        second_rgba,
-        local_uv,
-        frag_xy,
-        None,
-        params,
-    )
+    evaluate_compare_texels_in_viewport(primary_rgba, second_rgba, local_uv, frag_xy, None, params)
 }
 
 /// 在可选视口尺寸下执行与片元着色器数学等价的双纹理对比参考求值。
@@ -1151,12 +1144,26 @@ mod tests {
         };
         for (label, uv) in rotated_or_mirrored_uvs {
             assert_eq!(
-                evaluate_compare_texels_in_viewport(a, Some(b), uv, [399.0, 450.0], Some(viewport), &horiz),
+                evaluate_compare_texels_in_viewport(
+                    a,
+                    Some(b),
+                    uv,
+                    [399.0, 450.0],
+                    Some(viewport),
+                    &horiz
+                ),
                 a,
                 "horizontal screen-space wipe left side failed for {label}"
             );
             assert_eq!(
-                evaluate_compare_texels_in_viewport(a, Some(b), uv, [401.0, 50.0], Some(viewport), &horiz),
+                evaluate_compare_texels_in_viewport(
+                    a,
+                    Some(b),
+                    uv,
+                    [401.0, 50.0],
+                    Some(viewport),
+                    &horiz
+                ),
                 b,
                 "horizontal screen-space wipe right side failed for {label}"
             );
@@ -1169,12 +1176,26 @@ mod tests {
         };
         for (label, uv) in rotated_or_mirrored_uvs {
             assert_eq!(
-                evaluate_compare_texels_in_viewport(a, Some(b), uv, [900.0, 199.0], Some(viewport), &vert),
+                evaluate_compare_texels_in_viewport(
+                    a,
+                    Some(b),
+                    uv,
+                    [900.0, 199.0],
+                    Some(viewport),
+                    &vert
+                ),
                 a,
                 "vertical screen-space wipe top side failed for {label}"
             );
             assert_eq!(
-                evaluate_compare_texels_in_viewport(a, Some(b), uv, [100.0, 201.0], Some(viewport), &vert),
+                evaluate_compare_texels_in_viewport(
+                    a,
+                    Some(b),
+                    uv,
+                    [100.0, 201.0],
+                    Some(viewport),
+                    &vert
+                ),
                 b,
                 "vertical screen-space wipe bottom side failed for {label}"
             );
@@ -1189,11 +1210,25 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            evaluate_compare_texels_in_viewport(a, Some(b), [0.2, 0.5], [900.0, 250.0], Some(viewport), &legacy),
+            evaluate_compare_texels_in_viewport(
+                a,
+                Some(b),
+                [0.2, 0.5],
+                [900.0, 250.0],
+                Some(viewport),
+                &legacy
+            ),
             a
         );
         assert_eq!(
-            evaluate_compare_texels_in_viewport(a, Some(b), [0.8, 0.5], [100.0, 250.0], Some(viewport), &legacy),
+            evaluate_compare_texels_in_viewport(
+                a,
+                Some(b),
+                [0.8, 0.5],
+                [100.0, 250.0],
+                Some(viewport),
+                &legacy
+            ),
             b
         );
     }
@@ -1202,7 +1237,10 @@ mod tests {
     fn shaders_enforce_screen_space_wipe_and_secondary_rotation_contract() {
         for (name, src) in [
             ("uber.frag", include_str!("../shaders/uber.frag")),
-            ("exploded_uber.frag", include_str!("../shaders/exploded_uber.frag")),
+            (
+                "exploded_uber.frag",
+                include_str!("../shaders/exploded_uber.frag"),
+            ),
         ] {
             let screen_wipe_checks = src.matches("COMPARE_FLAG_SCREEN_SPACE_WIPE").count();
             assert_eq!(
