@@ -44,6 +44,7 @@
 #define FLAG_MSDF         (1u << 4)
 #define FLAG_ELLIPSIS     (1u << 5)
 #define FLAG_SUBPIXEL     (1u << 6)
+#define FLAG_OPAQUE_SURFACE (1u << 7)
 // 第 8..10 位为 P3.2 图形标记；跳过 5 和 6 是因为这两位已被上方文本运行标记占用。
 #define FLAG_GRADIENT_LINEAR (1u << 8)
 #define FLAG_GRADIENT_RADIAL (1u << 9)
@@ -357,10 +358,19 @@ float unpack_corner_n(uint type_flags) {
     return decode_corner_n_u6((type_flags >> 10) & 0x3Fu);
 }
 
-vec4 theme_color(uint token) {
-    LutBuf lut = LutBuf(pc.theme_lut_bda);
+// 双主题 LUT 查询：当 `use_opaque` 为真且 `pc.scratch_bda2` 非零时读取不透明副 LUT，
+// 否则回退主 `pc.theme_lut_bda`（不透明窗口与非预乘平台 `scratch_bda2 == 0` 零开销回退）。
+vec4 theme_color_for(uint token, bool use_opaque) {
+    uint64_t bda = (use_opaque && pc.scratch_bda2 != uint64_t(0))
+        ? pc.scratch_bda2
+        : pc.theme_lut_bda;
+    LutBuf lut = LutBuf(bda);
     uvec2 e = lut.e[token];
     return vec4(unpackHalf2x16(e.x), unpackHalf2x16(e.y));
+}
+
+vec4 theme_color(uint token) {
+    return theme_color_for(token, false);
 }
 
 // 将小端打包的 sRGB RGBA8 解码为线性 RGBA。
@@ -371,16 +381,20 @@ vec4 unpack_srgb_rgba8(uint packed) {
     return vec4(mix(lo, hi, step(vec3(0.04045), c.rgb)), c.a);
 }
 
-// 统一解析颜色字：支持直接 RGBA8 或主题 LUT 令牌。
+// 统一解析颜色字：支持直接 RGBA8 或双主题 LUT 令牌。
+vec4 resolve_color_for(uint token_or_rgba, bool is_direct, bool use_opaque) {
+    return is_direct ? unpack_srgb_rgba8(token_or_rgba) : theme_color_for(token_or_rgba, use_opaque);
+}
+
 vec4 resolve_color(uint token_or_rgba, bool is_direct) {
-    return is_direct ? unpack_srgb_rgba8(token_or_rgba) : theme_color(token_or_rgba);
+    return resolve_color_for(token_or_rgba, is_direct, false);
 }
 
 // 渐变色标：默认从 `Payload::p2.x` 读取双 16 位主题令牌；若置位 `GRADIENT_FLAG_DIRECT_RGBA`
 // 则从 `Payload::extra` 与 `Payload::pad0` 读取直接 sRGB RGBA8 双色。
 // 在线性预乘 Alpha 空间混合并在 `a > 1e-6` 时解预乘返回 straight RGBA，
 // 避免两端透明度悬殊时在混合管线中出现亮暗倒挂与双白峰污染。
-vec4 gradient_color(Payload pl, float t) {
+vec4 gradient_color_for(Payload pl, float t, bool use_opaque) {
     vec4 c0;
     vec4 c1;
     if ((pl.flags & GRADIENT_FLAG_DIRECT_RGBA) != 0u) {
@@ -388,14 +402,18 @@ vec4 gradient_color(Payload pl, float t) {
         c1 = unpack_srgb_rgba8(pl.pad0);
     } else {
         uint packed = floatBitsToUint(pl.p2.x);
-        c0 = theme_color(packed & 0xFFFFu);
-        c1 = theme_color(packed >> 16);
+        c0 = theme_color_for(packed & 0xFFFFu, use_opaque);
+        c1 = theme_color_for(packed >> 16, use_opaque);
     }
     float u = clamp(t, 0.0, 1.0);
     vec4 p0 = vec4(c0.rgb * c0.a, c0.a);
     vec4 p1 = vec4(c1.rgb * c1.a, c1.a);
     vec4 pm = mix(p0, p1, u);
     return vec4(pm.a > 1e-6 ? (pm.rgb / pm.a) : vec3(0.0), pm.a);
+}
+
+vec4 gradient_color(Payload pl, float t) {
+    return gradient_color_for(pl, t, false);
 }
 
 // 零均值、幅值为 1 LSB 的有序抖动噪声。在线性交换链上，若无此抖动，长渐变会出现马赫带。

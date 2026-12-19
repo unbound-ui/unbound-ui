@@ -982,3 +982,229 @@ fn high_contrast_extreme_black_and_white_backdrops_avoid_div_zero_and_stay_valid
 
     target.destroy(&renderer.gpu);
 }
+
+fn make_rect_with_flags(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    token: u32,
+    z: u16,
+    flags: PrimFlags,
+) -> GpuPrimitiveInstance {
+    let mut prim = make_rect(x, y, w, h, token, z);
+    prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+        PrimType::RoundedRect,
+        BlendMode::Normal,
+        PrimFlags::with_sub(SubElement::Background, flags).bits(),
+    );
+    prim
+}
+
+#[test]
+fn dual_theme_lut_converges_mica_and_opaque_surface_paths_across_formats_and_themes() {
+    let _guard = gpu_test_guard();
+    let Some(gpu) = test_device() else {
+        return;
+    };
+    let width = 96u32;
+    let height = 48u32;
+    let mut renderer = Renderer::new(gpu, width, height).expect("renderer");
+    let surface_slot = unbound_theme::Token::SURFACE.raw() as usize;
+    let transforms = [GpuTransform::IDENTITY];
+
+    struct DualLutCase {
+        name: &'static str,
+        surface: [u8; 3],
+        primary_token: [u8; 4],
+        opaque_token: [u8; 4],
+    }
+    let cases = [
+        DualLutCase {
+            name: "dark",
+            surface: [0x20, 0x20, 0x20],
+            primary_token: [0x44, 0x66, 0xAA, 255],
+            opaque_token: [0xCC, 0x55, 0x33, 255],
+        },
+        DualLutCase {
+            name: "light",
+            surface: [0xF3, 0xF3, 0xF3],
+            primary_token: [0x33, 0x88, 0x55, 255],
+            opaque_token: [0x99, 0x44, 0xBB, 255],
+        },
+    ];
+
+    let mut generation = 400u64;
+    for format in [vk::Format::B8G8R8A8_SRGB, vk::Format::R8G8B8A8_SRGB] {
+        let target = ExternalTestTarget::new(&renderer.gpu, width, height, format);
+        for case in &cases {
+            let mut primary = vec![[0u16; 4]; 512];
+            primary[surface_slot] =
+                Color::from_srgb8(case.surface[0], case.surface[1], case.surface[2], 255)
+                    .to_rgba16f();
+            primary[10] = Color::from_srgb8(
+                case.primary_token[0],
+                case.primary_token[1],
+                case.primary_token[2],
+                case.primary_token[3],
+            )
+            .to_rgba16f();
+
+            let mut opaque = primary.clone();
+            opaque[10] = Color::from_srgb8(
+                case.opaque_token[0],
+                case.opaque_token[1],
+                case.opaque_token[2],
+                case.opaque_token[3],
+            )
+            .to_rgba16f();
+
+            renderer.write_theme(&primary).expect("write primary lut");
+            renderer
+                .write_opaque_theme(&opaque)
+                .expect("write opaque lut");
+
+            // 左侧图元置位 OPAQUE_SURFACE（应命中副 LUT），右侧不置位（应命中主 LUT）。
+            let prims = [
+                make_rect_with_flags(4.0, 4.0, 40.0, 40.0, 10, 10, PrimFlags::OPAQUE_SURFACE),
+                make_rect_with_flags(52.0, 4.0, 40.0, 40.0, 10, 10, PrimFlags::EMPTY),
+            ];
+
+            // 1. 不透明窗口（clear_alpha == 1.0）：副 LUT 通道严格保持为 0。
+            renderer.set_clear_alpha(1.0);
+            generation += 1;
+            let scene_opaque_win = build_scene(width, height, &prims, &transforms, &[], generation);
+            renderer
+                .render_to_view_with_format_and_composite_alpha(
+                    &scene_opaque_win,
+                    target.image,
+                    target.view,
+                    format,
+                    width,
+                    height,
+                    vk::Semaphore::null(),
+                    CompositeAlphaMode::Opaque,
+                )
+                .expect("render opaque window");
+            assert_eq!(
+                renderer.opaque_theme_lut_address_for_slot(0),
+                0,
+                "opaque window must keep scratch_bda2 == 0"
+            );
+
+            // 2. 透明窗口但外部合成模式为 Opaque：同样严格保持 scratch_bda2 == 0。
+            renderer.set_clear_alpha(0.0);
+            generation += 1;
+            let scene_non_premul = build_scene(width, height, &prims, &transforms, &[], generation);
+            renderer
+                .render_to_view_with_format_and_composite_alpha(
+                    &scene_non_premul,
+                    target.image,
+                    target.view,
+                    format,
+                    width,
+                    height,
+                    vk::Semaphore::null(),
+                    CompositeAlphaMode::Opaque,
+                )
+                .expect("render non-premultiplied window");
+            assert_eq!(
+                renderer.opaque_theme_lut_address_for_slot(0),
+                0,
+                "non-premultiplied composite mode must keep scratch_bda2 == 0"
+            );
+
+            // 3. 透明预乘窗口：两侧同帧各自命中对应 LUT。
+            generation += 1;
+            let scene_dual = build_scene(width, height, &prims, &transforms, &[], generation);
+            renderer
+                .render_to_view_with_format_and_composite_alpha(
+                    &scene_dual,
+                    target.image,
+                    target.view,
+                    format,
+                    width,
+                    height,
+                    vk::Semaphore::null(),
+                    CompositeAlphaMode::PreMultiplied,
+                )
+                .expect("render dual lut frame");
+            let rgba_dual = target.readback_rgba(&renderer.gpu);
+            let left_px = pixel_at(&rgba_dual, width, 24, 24);
+            let right_px = pixel_at(&rgba_dual, width, 72, 24);
+            assert_eq!(
+                left_px, case.opaque_token,
+                "format={format:?} theme={}: OPAQUE_SURFACE rect must read secondary LUT",
+                case.name
+            );
+            assert_eq!(
+                right_px, case.primary_token,
+                "format={format:?} theme={}: non-flagged rect must read primary LUT",
+                case.name
+            );
+
+            // 4. 清除副 LUT 后自动回退主 LUT，且地址归零。
+            renderer.clear_opaque_theme_lut();
+            assert_eq!(renderer.opaque_theme_lut_address_for_slot(0), 0);
+            generation += 1;
+            let scene_fallback = build_scene(width, height, &prims, &transforms, &[], generation);
+            renderer
+                .render_to_view_with_format_and_composite_alpha(
+                    &scene_fallback,
+                    target.image,
+                    target.view,
+                    format,
+                    width,
+                    height,
+                    vk::Semaphore::null(),
+                    CompositeAlphaMode::PreMultiplied,
+                )
+                .expect("render fallback frame");
+            let rgba_fallback = target.readback_rgba(&renderer.gpu);
+            assert_eq!(
+                pixel_at(&rgba_fallback, width, 24, 24),
+                case.primary_token,
+                "format={format:?} theme={}: cleared secondary LUT must fall back to primary LUT",
+                case.name
+            );
+        }
+        target.destroy(&renderer.gpu);
+    }
+}
+
+#[test]
+fn dual_theme_lut_shader_mirroring_covers_uber_exploded_and_opaque_core() {
+    let common = include_str!("../../shaders/common.glsl");
+    let uber = include_str!("../../shaders/uber.frag");
+    let exploded = include_str!("../../shaders/exploded_uber.frag");
+    let opaque_core = include_str!("../../shaders/opaque_core.vert");
+
+    assert!(common.contains("#define FLAG_OPAQUE_SURFACE (1u << 7)"));
+    assert!(common.contains("vec4 theme_color_for(uint token, bool use_opaque)"));
+    assert!(common.contains("pc.scratch_bda2"));
+    assert!(common.contains("vec4 resolve_color_for(uint token_or_rgba, bool is_direct, bool use_opaque)"));
+    assert!(common.contains("vec4 gradient_color_for(Payload pl, float t, bool use_opaque)"));
+
+    for (name, src) in [("uber.frag", uber), ("exploded_uber.frag", exploded)] {
+        assert!(
+            src.contains("bool use_opaque_lut = (flags & FLAG_OPAQUE_SURFACE) != 0u;"),
+            "{name} must derive use_opaque_lut from FLAG_OPAQUE_SURFACE"
+        );
+        assert!(
+            !src.contains("resolve_color("),
+            "{name} must use resolve_color_for instead of resolve_color"
+        );
+        assert!(
+            !src.contains("theme_color("),
+            "{name} must use theme_color_for instead of theme_color"
+        );
+        assert!(
+            !src.contains("gradient_color("),
+            "{name} must use gradient_color_for instead of gradient_color"
+        );
+    }
+
+    assert!(opaque_core.contains("bool use_opaque_lut = (flags & FLAG_OPAQUE_SURFACE) != 0u;"));
+    assert!(opaque_core.contains("resolve_color_for(p.fill, (flags & FLAG_DIRECT_RGBA_FILL) != 0u, use_opaque_lut)"));
+}
+

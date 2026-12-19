@@ -741,6 +741,14 @@ pub struct Renderer {
     lut_generation: u64,
     /// 各在飞帧槽位已刷入的 LUT 代次，用于跳过静态帧的重复刷写。
     lut_slot_generations: Vec<u64>,
+    /// 副不透明主题 LUT 按在飞帧槽位隔离的宿主可见 BDA 缓冲（仅在透明窗口启用双 LUT 时懒分配）。
+    opaque_lut_buffer: Option<Buffer>,
+    /// CPU 侧暂存的最新 4 KiB 不透明副主题 LUT 表项（`None` 表示未启用双 LUT）。
+    opaque_lut_entries: Option<Box<[[u16; 4]; 512]>>,
+    /// 副不透明主题 LUT 写入代次；每次更新或清除递增。
+    opaque_lut_generation: u64,
+    /// 各在飞帧槽位已刷入的副不透明 LUT 代次。
+    opaque_lut_slot_generations: Vec<u64>,
     /// 扩展检视参数按在飞帧槽位隔离的宿主可见 BDA 缓冲（懒分配并支持动态扩容）。
     inspector_params_buffer: Option<Buffer>,
     /// 单个扩展检视参数槽位的对齐字节步长。
@@ -954,6 +962,8 @@ pub struct Renderer {
     last_camera: Option<Camera>,
     /// 上一帧生效的主题 LUT 代次（用于检测主题变化）。
     last_theme_generation: u64,
+    /// 上一帧生效的不透明副主题 LUT 代次（用于检测双 LUT 变化）。
+    last_opaque_theme_generation: u64,
     /// 上一帧生效的线性清屏色（用于检测清屏色或清屏 Alpha 变化）。
     last_clear_color: [f32; 4],
     /// 上一帧渲染目标物理像素尺寸（用于检测缩放/尺寸变化）。
@@ -1445,6 +1455,10 @@ impl Renderer {
             lut_entries: [[0u16; 4]; 512],
             lut_generation: 0,
             lut_slot_generations: vec![0; lut_slot_count],
+            opaque_lut_buffer: None,
+            opaque_lut_entries: None,
+            opaque_lut_generation: 0,
+            opaque_lut_slot_generations: vec![0; lut_slot_count],
             inspector_params_buffer: None,
             inspector_params_slot_stride: 0,
             inspector_params_entries: Vec::new(),
@@ -1554,6 +1568,7 @@ impl Renderer {
             offscreen_rendered: false,
             last_camera: None,
             last_theme_generation: 0,
+            last_opaque_theme_generation: 0,
             last_clear_color: [0.07, 0.07, 0.08, 1.0],
             last_target_extent: None,
             offscreen_preserved_generation: None,
@@ -1641,6 +1656,116 @@ impl Renderer {
     /// 透传 Vulkan 调用错误。
     pub fn write_theme_lut(&mut self, lut: &unbound_theme::ThemeLut) -> Result<(), GpuError> {
         self.write_theme(lut.entries())
+    }
+
+    /// 写入透明云母窗口下供 `PrimFlags::OPAQUE_SURFACE` 图元使用的不透明副主题 LUT。
+    ///
+    /// 仅更新 CPU 暂存表并递增代次；GPU 缓冲仅在透明窗口（`clear_alpha < 1.0` 且
+    /// 非 `Opaque` 外部合成模式）渲染时按帧槽位懒分配并同步，不透明窗口保持零显存与零上传开销。
+    ///
+    /// # Errors
+    /// 预留错误返回通道以与 `write_theme` 保持一致。
+    pub fn write_opaque_theme(&mut self, colors: &[[u16; 4]]) -> Result<(), GpuError> {
+        let mut entries = Box::new([[0u16; 4]; 512]);
+        for (i, c) in colors.iter().take(512).enumerate() {
+            entries[i] = *c;
+        }
+        self.opaque_lut_entries = Some(entries);
+        self.opaque_lut_generation = self.opaque_lut_generation.saturating_add(1).max(1);
+        Ok(())
+    }
+
+    /// 上传不透明副 `ThemeLut`，供透明云母窗口内的实底表面子树使用。
+    ///
+    /// # Errors
+    /// 透传 `write_opaque_theme` 错误。
+    pub fn write_opaque_theme_lut(
+        &mut self,
+        lut: &unbound_theme::ThemeLut,
+    ) -> Result<(), GpuError> {
+        self.write_opaque_theme(lut.entries())
+    }
+
+    /// 清除不透明副主题 LUT（后续图形 Pass 的 `scratch_bda2` 回归 `0`）。
+    pub fn clear_opaque_theme_lut(&mut self) {
+        if self.opaque_lut_entries.is_none() {
+            return;
+        }
+        self.opaque_lut_entries = None;
+        self.opaque_lut_generation = self.opaque_lut_generation.saturating_add(1).max(1);
+    }
+
+    /// 判定当前渲染目标是否允许使用双 LUT 通道（`scratch_bda2`）。
+    ///
+    /// 不透明窗口（`clear_alpha >= 1.0`）及外部非 `PreMultiplied` 合成模式或缺少
+    /// `independentBlend` 的设备严格返回 `false`，保证零额外 LUT 上传与零额外显存分配。
+    #[inline]
+    fn dual_lut_allowed(&self) -> bool {
+        if self.clear_alpha >= 1.0 {
+            return false;
+        }
+        if self.external_color.is_some() {
+            return should_enable_srgb_premul_resolve(
+                self.clear_alpha,
+                self.external_composite_alpha,
+                self.gpu.features.independent_blend,
+            );
+        }
+        true
+    }
+
+    /// 将最新不透明副主题 LUT 刷入已退役的 `frame_slot` 环形槽位（仅透明窗口按需懒分配）。
+    fn sync_opaque_lut_slot(&mut self, frame_slot: usize) -> Result<(), GpuError> {
+        if !self.dual_lut_allowed() {
+            return Ok(());
+        }
+        let Some(entries) = self.opaque_lut_entries.as_deref() else {
+            return Ok(());
+        };
+        let slot_count = self.opaque_lut_slot_generations.len().max(1);
+        let slot = frame_slot % slot_count;
+        if self.opaque_lut_slot_generations[slot] == self.opaque_lut_generation {
+            return Ok(());
+        }
+        if self.opaque_lut_buffer.is_none() {
+            let total_bytes = self.lut_stride.saturating_mul(slot_count as u64);
+            let buf = self.gpu.create_buffer(
+                total_bytes,
+                vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+                MemoryKind::HostVisible,
+                "opaque-theme-lut",
+            )?;
+            self.opaque_lut_buffer = Some(buf);
+        }
+        if let Some(buf) = &self.opaque_lut_buffer {
+            let offset = (slot as u64) * self.lut_stride;
+            // SAFETY: `opaque_lut_buffer` 为宿主可见映射缓冲，总容量为 `slot_count * lut_stride`，
+            // 目标槽位已通过围栏退役。
+            unsafe {
+                let ptr = buf
+                    .host_ptr(offset)
+                    .ok_or_else(|| GpuError::Allocation("opaque lut not mapped".into()))?;
+                core::ptr::copy_nonoverlapping(entries.as_ptr().cast::<u8>(), ptr, entries.len() * 8);
+                self.gpu.flush(buf, offset, self.lut_stride);
+            }
+        }
+        self.opaque_lut_slot_generations[slot] = self.opaque_lut_generation;
+        Ok(())
+    }
+
+    /// 返回指定在飞帧槽位对应的不透明副主题 LUT 物理设备地址。
+    ///
+    /// 不透明窗口、非 `PreMultiplied` 外部合成模式或未写入副 LUT 时严格返回 `0`。
+    #[must_use]
+    pub fn opaque_theme_lut_address_for_slot(&self, frame_slot: usize) -> u64 {
+        if !self.dual_lut_allowed() || self.opaque_lut_entries.is_none() {
+            return 0;
+        }
+        let Some(buf) = &self.opaque_lut_buffer else {
+            return 0;
+        };
+        let slot = frame_slot % self.opaque_lut_slot_generations.len().max(1);
+        buf.address + (slot as u64) * self.lut_stride
     }
 
     /// 整体写入当前帧的 64B 扩展检视参数列表（经 `PushConstants::scratch_bda5` BDA 通道传递）。
@@ -2923,6 +3048,7 @@ impl Renderer {
                 }
             });
         self.sync_lut_slot(frame_slot)?;
+        self.sync_opaque_lut_slot(frame_slot)?;
         self.sync_inspector_params_slot(frame_slot)?;
         self.sync_compare_diff_params_slot(frame_slot)?;
         self.pipelines.sync_atlas_bindings(&self.gpu);
@@ -2983,6 +3109,7 @@ impl Renderer {
                 || self.capture_mode != crate::capture::CaptureMode::Off,
             camera_changed: self.last_camera != Some(scene.camera),
             theme_changed: self.last_theme_generation != self.lut_generation
+                || self.last_opaque_theme_generation != self.opaque_lut_generation
                 || self.last_clear_color != self.clear_color,
             external_texture_rebound: self.external_texture_rebound,
             backdrop_active: !scene.backdrops.is_empty() || self.needs_srgb_premul_resolve(),
@@ -3137,6 +3264,7 @@ impl Renderer {
         }
         self.last_camera = Some(scene.camera);
         self.last_theme_generation = self.lut_generation;
+        self.last_opaque_theme_generation = self.opaque_lut_generation;
         self.last_clear_color = self.clear_color;
         self.last_target_extent = Some(target_extent);
         self.external_texture_rebound = false;
@@ -8044,6 +8172,7 @@ impl Renderer {
                 || self.capture_mode != crate::capture::CaptureMode::Off,
             camera_changed: self.last_camera != Some(scene.camera),
             theme_changed: self.last_theme_generation != self.lut_generation
+                || self.last_opaque_theme_generation != self.opaque_lut_generation
                 || self.last_clear_color != self.clear_color,
             external_texture_rebound: self.external_texture_rebound,
             backdrop_active: !scene.backdrops.is_empty()
@@ -8187,6 +8316,7 @@ impl Renderer {
             .committed_generation()
             .or(self.offscreen_preserved_generation);
         let prev_last_theme_generation = self.last_theme_generation;
+        let prev_last_opaque_theme_generation = self.last_opaque_theme_generation;
         let prev_last_clear_color = self.last_clear_color;
         let prev_last_target_extent = self.last_target_extent;
         let prev_last_frame_partial_redraw = self.last_frame_partial_redraw;
@@ -8346,6 +8476,7 @@ impl Renderer {
         self.clear_color = prev_clear;
         self.last_camera = prev_last_camera;
         self.last_theme_generation = prev_last_theme_generation;
+        self.last_opaque_theme_generation = prev_last_opaque_theme_generation;
         self.last_clear_color = prev_last_clear_color;
         self.last_target_extent = prev_last_target_extent;
         self.last_frame_partial_redraw = prev_last_frame_partial_redraw;
@@ -9646,7 +9777,8 @@ impl Renderer {
             exploded_params_bda,
             self.inspector_params_address_for_slot(frame_slot),
             self.compare_diff_params_address_for_slot(frame_slot),
-        );
+        )
+        .with_opaque_theme_lut(self.opaque_theme_lut_address_for_slot(frame_slot));
         // SAFETY: 处于录制状态，管线、描述符集与间接命令缓冲均由本渲染器持有且有效。
         unsafe {
             device.cmd_set_viewport(cmd, 0, &[viewport]);
@@ -9742,7 +9874,8 @@ impl Renderer {
             self.frame_constants_for_pass(scene, frame_slot, camera, prim_start),
             self.inspector_params_address_for_slot(frame_slot),
             self.compare_diff_params_address_for_slot(frame_slot),
-        );
+        )
+        .with_opaque_theme_lut(self.opaque_theme_lut_address_for_slot(frame_slot));
 
         // SAFETY: 处于录制状态；所有句柄均存活且归 `self` 所有。
         unsafe {
@@ -11011,7 +11144,8 @@ impl Renderer {
                         },
                         self.inspector_params_address_for_slot(slot),
                         self.compare_diff_params_address_for_slot(slot),
-                    );
+                    )
+                    .with_opaque_theme_lut(self.opaque_theme_lut_address_for_slot(slot));
 
                     let load_att = [vk::RenderingAttachmentInfo::default()
                         .image_view(temp_color.view)
@@ -11253,6 +11387,9 @@ impl Renderer {
                 target.destroy(&this.gpu);
             }
             this.backdrop_blur.destroy_blur_targets(&this.gpu);
+            if let Some(buf) = &this.opaque_lut_buffer {
+                this.gpu.destroy_buffer(buf);
+            }
             if let Some(buf) = &this.inspector_params_buffer {
                 this.gpu.destroy_buffer(buf);
             }

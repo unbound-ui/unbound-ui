@@ -49,7 +49,7 @@ fn make_rect(x: f32, y: f32, w: f32, h: f32, color: [u8; 4], z: u16) -> GpuPrimi
         prim_type_and_flags: GpuPrimitiveInstance::pack_type(
             PrimType::RoundedRect,
             BlendMode::default(),
-            PrimFlags::OPAQUE_CORE.bits(),
+            PrimFlags::OPAQUE_SURFACE.bits(),
         ),
         z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(z, 1.0),
         ..GpuPrimitiveInstance::default()

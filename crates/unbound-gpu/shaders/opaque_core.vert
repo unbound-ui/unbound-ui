@@ -45,7 +45,8 @@ void main() {
     // 半透明面板不得拥有核心，否则会遮挡本应与之混合的后方内容。
     float opacity = float(p.z_opacity & 0xFFFFu) / 65535.0;
     uint flags = (p.type_flags >> 16) & 0xFFFFu;
-    vec4 fill = resolve_color(p.fill, (flags & FLAG_DIRECT_RGBA_FILL) != 0u);
+    bool use_opaque_lut = (flags & FLAG_OPAQUE_SURFACE) != 0u;
+    vec4 fill = resolve_color_for(p.fill, (flags & FLAG_DIRECT_RGBA_FILL) != 0u, use_opaque_lut);
     bool eligible = (p.type_flags & 0xFFu) == PRIM_ROUNDED_RECT
         && (flags & (FLAG_GRADIENT_ANY | FLAG_CHECKERBOARD)) == 0u
         && opacity >= 0.999

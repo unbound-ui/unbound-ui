@@ -1099,9 +1099,10 @@ void main() {
     uint prim_type = type_flags & 0xFFu;
     float corner_n = unpack_corner_n(type_flags);
     uint flags = (type_flags >> 16) & 0xFFFFu;
+    bool use_opaque_lut = (flags & FLAG_OPAQUE_SURFACE) != 0u;
     uint clip_idx = v_tokens.w;
 
-    vec4 fill = resolve_color(v_tokens.x, (flags & FLAG_DIRECT_RGBA_FILL) != 0u);
+    vec4 fill = resolve_color_for(v_tokens.x, (flags & FLAG_DIRECT_RGBA_FILL) != 0u, use_opaque_lut);
     float opacity = v_opacity;
 
     vec2 size = max(v_size, vec2(1e-4));
@@ -1134,6 +1135,7 @@ void main() {
         (flags & FLAG_INNER_SHADOW) != 0u || sub_element == SUB_INNER_SHADOW;
 
     // ---- 外阴影 ----------------------------------------------------------
+    vec4 shadow_color = theme_color_for(SHADOW_TOKEN, use_opaque_lut);
     float shadow_alpha = 0.0;
     if (v_shadow > 0.0 && !is_inner_shadow) {
         float sigma = max(v_shadow * 0.5, 0.5);
@@ -1141,12 +1143,12 @@ void main() {
         float sd_shadow = (corner_n > 4.5)
             ? sd_superellipse_box(p - center, half_size, v_radii, 4.5)
             : sd;
-        shadow_alpha = box_shadow_alpha(sd_shadow, sigma) * theme_color(SHADOW_TOKEN).a;
+        shadow_alpha = box_shadow_alpha(sd_shadow, sigma) * shadow_color.a;
         // 绝不加深内部区域：虽然填充层会合成在上方，但阴影透出半透明填充会显得发脏。
         shadow_alpha *= 1.0 - self_alpha;
     }
 
-    vec3 rgb = theme_color(SHADOW_TOKEN).rgb;
+    vec3 rgb = shadow_color.rgb;
     float alpha = shadow_alpha;
 
     vec4 surface = vec4(fill.rgb, fill.a * self_alpha);
@@ -1178,7 +1180,7 @@ void main() {
         if (e > 0.0 && abs(e - 1.0) > 1e-4) {
             t = pow(t, e);
         }
-        vec4 g = gradient_color(pl, t);
+        vec4 g = gradient_color_for(pl, t, use_opaque_lut);
         // 叠加 1 LSB 蓝噪声抖动：在线性交换链上，8 位输出量化会使长渐变出现马赫带。
         surface = vec4(g.rgb + gradient_dither(gl_FragCoord.xy), g.a * self_alpha);
     }
@@ -1605,7 +1607,7 @@ void main() {
     } else if (prim_type == PRIM_STROKE) {
         // 描边即无填充的边框：颜色存放在边框令牌中，填充令牌保持为“无”，
         // 与有边框无内部填充的圆角矩形完全一致。
-        vec4 stroke = resolve_color(v_tokens.y, (flags & FLAG_DIRECT_RGBA_BORDER) != 0u);
+        vec4 stroke = resolve_color_for(v_tokens.y, (flags & FLAG_DIRECT_RGBA_BORDER) != 0u, use_opaque_lut);
         float inv_scale = 1.0 / max(pc.camera_zoom * pc.dpi_scale, 1e-5);
         float bw = v_border_pad.x > 0.0 ? v_border_pad.x : inv_scale;
         float outer = self_alpha;
@@ -1626,7 +1628,7 @@ void main() {
         //
         // 外环覆盖率为 `self_alpha - inner_a` 而非 `1 - inner_a`：在图元外部 `inner_a` 为 0，
         // `1 - inner_a` 会把边框颜色涂满矩形周围的整个区域。
-        vec4 border = resolve_color(v_tokens.y, (flags & FLAG_DIRECT_RGBA_BORDER) != 0u);
+        vec4 border = resolve_color_for(v_tokens.y, (flags & FLAG_DIRECT_RGBA_BORDER) != 0u, use_opaque_lut);
         float bw = v_border_pad.x;
         float inner_sd = (bw > 1.5 && abs(corner_n - 2.0) >= 0.05)
             ? sd_superellipse_box(

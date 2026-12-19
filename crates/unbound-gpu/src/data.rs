@@ -1692,8 +1692,12 @@ impl PrimFlags {
     pub const ELLIPSIS: Self = Self(1 << 5);
     /// 使用水平亚像素相位光栅化（`Atlas_R8` 相位层）。
     pub const SUBPIXEL: Self = Self(1 << 6);
-    /// 该图元位于不透明核心顶层（供预 Pass 使用）。
-    pub const OPAQUE_CORE: Self = Self(1 << 7);
+    /// 使用不透明副主题 LUT（`PushConstants::scratch_bda2`）解析语义色。
+    ///
+    /// 透明云母窗口下，叠在窗内不透明实底表面上的图元置位该标志以绕过透明云母校准规则；
+    /// 不透明窗口或 `scratch_bda2 == 0` 时着色器自动回退至主 `theme_lut_bda`。
+    /// `common.glsl` 中的 `FLAG_OPAQUE_SURFACE` 与此值严格镜像。
+    pub const OPAQUE_SURFACE: Self = Self(1 << 7);
     /// 使用 `extra_payload_idx` 中存储的线性渐变填充。
     ///
     /// 第 5、6 位已被 `ELLIPSIS`/`SUBPIXEL` 占用，故渐变标记从第 8 位开始。
@@ -1857,6 +1861,15 @@ impl PushConstants {
             ..Default::default()
         }
     }
+
+    /// 设置图形 Pass 使用的不透明副主题 LUT BDA（复用 `scratch_bda2`，偏移 96）。
+    ///
+    /// 不透明窗口或未启用双 LUT 时传入 `0`，保持零扩容与零额外开销。
+    #[must_use]
+    pub const fn with_opaque_theme_lut(mut self, opaque_theme_lut_bda: u64) -> Self {
+        self.scratch_bda2 = opaque_theme_lut_bda;
+        self
+    }
 }
 
 /// Dual-Kawase 模糊 Pass 的 Push Constant。
@@ -1955,6 +1968,24 @@ mod tests {
         assert_eq!(offset_of!(FramePushConstants, camera_chunk), 40);
         assert_eq!(offset_of!(FramePushConstants, camera_local), 48);
         assert_eq!(offset_of!(FramePushConstants, viewport_size), 56);
+        assert_eq!(offset_of!(PushConstants, scratch_bda2), 96);
+        assert_eq!(PrimFlags::OPAQUE_SURFACE.bits(), 1 << 7);
+    }
+
+    #[test]
+    fn push_constants_with_opaque_theme_lut_preserves_other_slots() {
+        let frame = FramePushConstants {
+            theme_lut_bda: 0x1000,
+            ..Default::default()
+        };
+        let pc = PushConstants::from_frame_with_inspector_and_compare(frame, 0x5000, 0x4000)
+            .with_opaque_theme_lut(0x2000);
+        assert_eq!(size_of::<PushConstants>(), 128);
+        assert_eq!(pc.frame.theme_lut_bda, 0x1000);
+        assert_eq!(pc.scratch_bda2, 0x2000);
+        assert_eq!(pc.scratch_bda4, 0x4000);
+        assert_eq!(pc.scratch_bda5, 0x5000);
+        assert_eq!(pc.with_opaque_theme_lut(0).scratch_bda2, 0);
     }
 
     #[test]

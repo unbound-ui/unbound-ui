@@ -235,7 +235,7 @@ fn inspect_mode_captures_exact_reverse_z_depth_final_color_and_backdrop_anchor()
     fg_rect.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
         PrimType::RoundedRect,
         BlendMode::Normal,
-        PrimFlags::with_sub(SubElement::Background, PrimFlags::OPAQUE_CORE).bits(),
+        PrimFlags::with_sub(SubElement::Background, PrimFlags::OPAQUE_SURFACE).bits(),
     );
     let prims = [make_rect(16.0, 16.0, 32.0, 32.0, 4, 25), fg_rect];
     let transforms = [GpuTransform::IDENTITY];
