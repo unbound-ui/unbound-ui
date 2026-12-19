@@ -1530,10 +1530,16 @@ mod semantic_region_tests {
 
 #[cfg(test)]
 mod animation_keepalive_tests {
+    use unbound_gpu::data::{
+        BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
+    };
     use unbound_icons::{AnimatedIconPreset, AnimatedIconSource, IconAtlas, IconSource};
     use unbound_math::Rect;
     use unbound_theme::Token;
-    use unbound_widgets::{AnimatedIconDesc, ControlState, ProgressDesc, SpinnerDesc};
+    use unbound_widgets::primitive::surface;
+    use unbound_widgets::{
+        AnimatedIconDesc, ControlState, ProgressDesc, SpinnerDesc, WidgetOutput,
+    };
 
     use crate::app::{AppContext, UnboundApp};
     use crate::canvas::UiCanvas;
