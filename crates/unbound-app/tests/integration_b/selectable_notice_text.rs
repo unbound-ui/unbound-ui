@@ -381,14 +381,14 @@ fn builtin_text_context_menu_uses_semantic_ids_and_shift_f10_fallback() {
     // 2. 通过 Shift+F10 键盘触发焦点元素回退菜单（与鼠标右键共享 helper）。
     rt.focus_node(Some(SELECTABLE_KEY));
     let _ = rt.frame(0.016);
-    rt.dispatch(AppEvent::Key {
-        key: AppKey::F(10),
-        pressed: true,
-        modifiers: Modifiers {
+    rt.key(
+        AppKey::F(10),
+        true,
+        Modifiers {
             shift: true,
             ..Modifiers::default()
         },
-    });
+    );
     let _ = rt.frame(0.016);
     assert!(
         rt.builtin_text_context_menu_item_rect_by_id(unbound_app::BUILTIN_COPY_TEXT_MENU_ID)
