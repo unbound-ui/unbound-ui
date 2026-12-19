@@ -8,7 +8,10 @@ pub use unbound_abi::{
     LayerTier, LocalSlot, PackedZ, decode_layer_z, pack_layer_z,
 };
 
-/// 覆盖层归属作用域（决定其最终挂入的宏观档位与模态代际）。
+/// 【未接线草稿 / ADR-0147 预留】覆盖层归属作用域（决定其最终挂入的宏观档位与模态代际）。
+///
+/// 本轮暂未接入运行时生产路径，禁止作为已接线契约依赖。
+#[doc(hidden)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct OwnerScope {
     pub tier: LayerTier,
@@ -23,7 +26,10 @@ impl OwnerScope {
     }
 }
 
-/// 3 级 `OwnerScope` 自动抬升解析结果。
+/// 【未接线草稿 / ADR-0147 预留】3 级 `OwnerScope` 自动抬升解析结果。
+///
+/// 本轮暂未接入运行时生产路径，禁止作为已接线契约依赖。
+#[doc(hidden)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum OwnerScopeResolution {
     /// 正常命中存活归属链或显式档位挂载。
@@ -48,11 +54,13 @@ impl OwnerScopeResolution {
     }
 }
 
-/// 3 级 `OwnerScope` 自动抬升解析：
+/// 【未接线草稿 / ADR-0147 预留】3 级 `OwnerScope` 自动抬升解析：
 ///
+/// 本轮暂未接入运行时生产路径，禁止作为已接线契约依赖。
 /// 1. 有 `anchor_key` 且命中存活 `ModalStack` 归属链时，继承最深祖先模态代际；
 /// 2. 无锚点或仅在 `Flow` / `PageChrome` / `GlobalIsland` 时按显式 `tier` 挂载；
 /// 3. 跨帧 Diff 瞬态找不到 `anchor_key` 时，若提供 `prev_grace` 则宽限 1 帧，严禁掉回低层闪退。
+#[doc(hidden)]
 #[must_use]
 pub fn resolve_owner_scope(
     anchor_key: Option<u64>,
@@ -76,7 +84,7 @@ pub fn resolve_owner_scope(
 
 /// 单次手势消费令牌：拦截同次 `PointerDown -> Click` 对锚点/豁免节点的二次开合翻转。
 ///
-/// 彻底替代 `pass_through_outside_pointer(true)` 的副作用语义。
+/// 已接入 `unbound-app` 的 `pointer_down` 轻关闭级联与 `reduce_pointer(Click)` 生产路径。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DismissedOnSamePointerDown {
     consumed_keys: Vec<u64>,
@@ -103,7 +111,10 @@ impl DismissedOnSamePointerDown {
     }
 }
 
-/// 沉浸舞台焦点作用域：关闭时恢复进入前焦点，但不压入全窗 `Modal` 陷阱以保持 `GlobalIsland` 可交互。
+/// 【未接线草稿 / ADR-0147 预留】沉浸舞台焦点作用域：关闭时恢复进入前焦点，但不压入全窗 `Modal` 陷阱以保持 `GlobalIsland` 可交互。
+///
+/// 本轮暂未接入运行时生产路径，禁止作为已接线契约依赖。
+#[doc(hidden)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StageFocusScope {
     active: bool,
@@ -139,6 +150,7 @@ impl StageFocusScope {
 
 /// 按 `PackedZ` 裁决屏障式 `inert`：
 ///
+/// 已接入 `unbound-app` 的模态屏障命中/拖放裁决生产路径：
 /// - 若不存在活跃模态屏障（`barrier_z == None`），任何节点均非 `inert`；
 /// - 其余节点（含位于模态下方的 `GlobalNotice` / `NoticeHost`）在 `node_z < barrier_z` 时判定为 `inert`。
 #[inline]
@@ -150,7 +162,10 @@ pub const fn is_node_inert_for_barrier(node_z: PackedZ, barrier_z: Option<Packed
     node_z.raw() < barrier.raw()
 }
 
-/// 窄作用域 `dismiss_exempt_nodes` 审计守卫：禁止收录全窗或过宽父容器（面积超过视口 35%）。
+/// 【未接线草稿 / ADR-0147 预留】窄作用域 `dismiss_exempt_nodes` 审计守卫：禁止收录全窗或过宽父容器（面积超过视口 35%）。
+///
+/// 本轮暂未接入运行时生产路径，禁止作为已接线契约依赖。
+#[doc(hidden)]
 #[inline]
 #[must_use]
 pub fn is_narrow_dismiss_exempt(exempt_area: f32, viewport_area: f32) -> bool {

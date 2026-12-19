@@ -1,7 +1,7 @@
 //! 单一后序拓扑叠层深度分配器（`LayerAllocator -> LayerPlan`）。
 //!
 //! 本模块是 `unbound-app` 布局后唯一的深度真值源：
-//! 1. 调用方仅登记 `(key, LayerSpec { tier, slot, owner, bounds, wants_backdrop, dismiss_group })`；
+//! 1. 调用方仅登记 `(key, AllocationInput { tier, slot, owner, bounds, wants_backdrop, dismiss_group })`；
 //! 2. `allocate` 执行唯一一次后序拓扑分配，同步派生 `packed_z: PackedZ`、
 //!    `backdrop_split_z: Option<u16>`、`hit_z: u16`、`dismiss_rank: u16` 与 `backdrop_degraded`；
 //! 3. 严格执行父子压顶不变量（`child.packed_z > parent.packed_z`），越界返回 `Err(LayerOverflow)`，
@@ -27,28 +27,28 @@ pub const STAGE_CHROME_NEST_STRIDE: u16 = 64;
 /// `GlobalIsland` 嵌套步进。
 pub const GLOBAL_ISLAND_NEST_STRIDE: u16 = 16;
 
-/// 单个覆盖层在 [`LayerAllocator`] 中的声明式输入规格。
+/// 单个覆盖层在 [`LayerAllocator`] 中的内部输入规格（避免与 `unbound_abi::LayerSpec` 重名遮蔽）。
 #[derive(Copy, Clone, Debug, PartialEq)]
-pub struct LayerSpec {
+pub(crate) struct AllocationInput {
     /// 声明的宏观语义层级。
-    pub tier: LayerTier,
+    pub(crate) tier: LayerTier,
     /// 层内局部子槽。
-    pub slot: LocalSlot,
+    pub(crate) slot: LocalSlot,
     /// 隐式归属父节点键（来自 `ViewBuilder::owner_scope_stack` 栈顶）。
-    pub owner: Option<OverlayNodeKey>,
+    pub(crate) owner: Option<OverlayNodeKey>,
     /// 布局后的屏幕空间包围盒（用于同级非重叠毛玻璃 `split_z` 共享判定）。
-    pub bounds: Rect,
+    pub(crate) bounds: Rect,
     /// 是否请求毛玻璃背板模糊分段（`BackdropRequest`）。
-    pub wants_backdrop: bool,
+    pub(crate) wants_backdrop: bool,
     /// 轻退分组标识（同一组内仍按 `packed_z` 严格升序排列）。
-    pub dismiss_group: u16,
+    pub(crate) dismiss_group: u16,
 }
 
-impl LayerSpec {
+impl AllocationInput {
     /// 创建常规默认层规格（无父归属、零包围盒、不请求毛玻璃）。
     #[inline]
     #[must_use]
-    pub const fn new(tier: LayerTier, slot: LocalSlot) -> Self {
+    pub(crate) const fn new(tier: LayerTier, slot: LocalSlot) -> Self {
         Self {
             tier,
             slot,
@@ -62,7 +62,7 @@ impl LayerSpec {
     /// 绑定隐式父节点键。
     #[inline]
     #[must_use]
-    pub const fn with_owner(mut self, owner: Option<OverlayNodeKey>) -> Self {
+    pub(crate) const fn with_owner(mut self, owner: Option<OverlayNodeKey>) -> Self {
         self.owner = owner;
         self
     }
@@ -70,7 +70,7 @@ impl LayerSpec {
     /// 设置布局后屏幕包围盒。
     #[inline]
     #[must_use]
-    pub const fn with_bounds(mut self, bounds: Rect) -> Self {
+    pub(crate) const fn with_bounds(mut self, bounds: Rect) -> Self {
         self.bounds = bounds;
         self
     }
@@ -78,7 +78,7 @@ impl LayerSpec {
     /// 声明是否需要毛玻璃背板模糊。
     #[inline]
     #[must_use]
-    pub const fn with_backdrop(mut self, wants_backdrop: bool) -> Self {
+    pub(crate) const fn with_backdrop(mut self, wants_backdrop: bool) -> Self {
         self.wants_backdrop = wants_backdrop;
         self
     }
@@ -86,7 +86,7 @@ impl LayerSpec {
     /// 设置轻退分组标识。
     #[inline]
     #[must_use]
-    pub const fn with_dismiss_group(mut self, dismiss_group: u16) -> Self {
+    pub(crate) const fn with_dismiss_group(mut self, dismiss_group: u16) -> Self {
         self.dismiss_group = dismiss_group;
         self
     }
@@ -234,7 +234,7 @@ struct ResolvedCoords {
 #[derive(Copy, Clone, Debug)]
 struct Registration {
     key: OverlayNodeKey,
-    spec: LayerSpec,
+    spec: AllocationInput,
     order: usize,
 }
 
@@ -259,10 +259,10 @@ impl LayerAllocator {
         self.index_by_key.clear();
     }
 
-    /// 登记一个覆盖层及其声明式规格。
+    /// 登记一个覆盖层及其内部输入规格。
     ///
     /// 若同一 `key` 重复登记，后者覆盖规格并保留原始槽位顺序。
-    pub fn register(&mut self, key: OverlayNodeKey, spec: LayerSpec) {
+    pub(crate) fn register(&mut self, key: OverlayNodeKey, spec: AllocationInput) {
         if let Some(&idx) = self.index_by_key.get(&key) {
             self.entries[idx].spec = spec;
         } else {
@@ -462,7 +462,7 @@ impl LayerAllocator {
     }
 
     fn allocate_root_coords(
-        spec: LayerSpec,
+        spec: AllocationInput,
         node_has_child: bool,
         next_gen: &mut [u8; 8],
         next_notice_offset: &mut u16,
@@ -549,7 +549,7 @@ impl LayerAllocator {
         reason = "internal allocator recursion passes mutable tier cursors"
     )]
     fn allocate_child_coords(
-        spec: LayerSpec,
+        spec: AllocationInput,
         parent: ResolvedCoords,
         node_has_child: bool,
         next_gen: &mut [u8; 8],
@@ -896,51 +896,51 @@ mod tests {
     #[test]
     fn full_chain_monotonicity_across_all_tiers() {
         let mut alloc = LayerAllocator::new();
-        alloc.register(1, LayerSpec::new(LayerTier::Flow, LocalSlot::Body));
-        alloc.register(2, LayerSpec::new(LayerTier::PageChrome, LocalSlot::Body));
+        alloc.register(1, AllocationInput::new(LayerTier::Flow, LocalSlot::Body));
+        alloc.register(2, AllocationInput::new(LayerTier::PageChrome, LocalSlot::Body));
         alloc.register(
             3,
-            LayerSpec::new(LayerTier::ImmersiveStage, LocalSlot::Scrim),
+            AllocationInput::new(LayerTier::ImmersiveStage, LocalSlot::Scrim),
         );
         alloc.register(
             4,
-            LayerSpec::new(LayerTier::ImmersiveStage, LocalSlot::Body).with_owner(Some(3)),
+            AllocationInput::new(LayerTier::ImmersiveStage, LocalSlot::Body).with_owner(Some(3)),
         );
         alloc.register(
             5,
-            LayerSpec::new(LayerTier::ImmersiveStage, LocalSlot::Chrome).with_owner(Some(4)),
+            AllocationInput::new(LayerTier::ImmersiveStage, LocalSlot::Chrome).with_owner(Some(4)),
         );
-        alloc.register(6, LayerSpec::new(LayerTier::GlobalIsland, LocalSlot::Body));
+        alloc.register(6, AllocationInput::new(LayerTier::GlobalIsland, LocalSlot::Body));
         alloc.register(
             7,
-            LayerSpec::new(LayerTier::TransientPopup, LocalSlot::Body),
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Body),
         );
         alloc.register(
             8,
-            LayerSpec::new(LayerTier::GlobalNotice, LocalSlot::NoticeHost),
+            AllocationInput::new(LayerTier::GlobalNotice, LocalSlot::NoticeHost),
         );
         alloc.register(
             9,
-            LayerSpec::new(LayerTier::ModalStack, LocalSlot::Backdrop),
+            AllocationInput::new(LayerTier::ModalStack, LocalSlot::Backdrop),
         );
         alloc.register(
             10,
-            LayerSpec::new(LayerTier::ModalStack, LocalSlot::Body).with_owner(Some(9)),
+            AllocationInput::new(LayerTier::ModalStack, LocalSlot::Body).with_owner(Some(9)),
         );
         alloc.register(
             11,
-            LayerSpec::new(LayerTier::TransientPopup, LocalSlot::Body).with_owner(Some(10)),
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Body).with_owner(Some(10)),
         );
         alloc.register(
             12,
-            LayerSpec::new(LayerTier::TransientPopup, LocalSlot::OwnedHover).with_owner(Some(11)),
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::OwnedHover).with_owner(Some(11)),
         );
         alloc.register(
             13,
-            LayerSpec::new(LayerTier::TransientPopup, LocalSlot::Tooltip).with_owner(Some(11)),
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Tooltip).with_owner(Some(11)),
         );
-        alloc.register(14, LayerSpec::new(LayerTier::TopMost, LocalSlot::DragProxy));
-        alloc.register(15, LayerSpec::new(LayerTier::TopMost, LocalSlot::Tooltip));
+        alloc.register(14, AllocationInput::new(LayerTier::TopMost, LocalSlot::DragProxy));
+        alloc.register(15, AllocationInput::new(LayerTier::TopMost, LocalSlot::Tooltip));
 
         let plan = alloc.allocate().expect("full chain must fit in u16");
         let zs: Vec<u16> = (1u64..=15)
@@ -983,33 +983,33 @@ mod tests {
         // Flyout -> Select -> Submenu 3 层嵌套。
         alloc.register(
             100,
-            LayerSpec::new(LayerTier::TransientPopup, LocalSlot::Body),
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Body),
         );
         alloc.register(
             101,
-            LayerSpec::new(LayerTier::TransientPopup, LocalSlot::Body).with_owner(Some(100)),
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Body).with_owner(Some(100)),
         );
         alloc.register(
             102,
-            LayerSpec::new(LayerTier::TransientPopup, LocalSlot::Body).with_owner(Some(101)),
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Body).with_owner(Some(101)),
         );
         // Modal gen 0 -> Select -> Submenu。
         alloc.register(
             200,
-            LayerSpec::new(LayerTier::ModalStack, LocalSlot::Backdrop),
+            AllocationInput::new(LayerTier::ModalStack, LocalSlot::Backdrop),
         );
         alloc.register(
             201,
-            LayerSpec::new(LayerTier::TransientPopup, LocalSlot::Body).with_owner(Some(200)),
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Body).with_owner(Some(200)),
         );
         alloc.register(
             202,
-            LayerSpec::new(LayerTier::TransientPopup, LocalSlot::Body).with_owner(Some(201)),
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Body).with_owner(Some(201)),
         );
         // Modal gen 1。
         alloc.register(
             300,
-            LayerSpec::new(LayerTier::ModalStack, LocalSlot::Backdrop),
+            AllocationInput::new(LayerTier::ModalStack, LocalSlot::Backdrop),
         );
 
         let plan = alloc.allocate().expect("nested popups must allocate");
@@ -1029,7 +1029,7 @@ mod tests {
         for i in 0..(u16::from(LayerTier::MODAL_STACK_MAX_GENERATIONS) + 1) {
             alloc.register(
                 u64::from(i) + 1,
-                LayerSpec::new(LayerTier::ModalStack, LocalSlot::Backdrop),
+                AllocationInput::new(LayerTier::ModalStack, LocalSlot::Backdrop),
             );
         }
         let err = alloc
@@ -1043,13 +1043,13 @@ mod tests {
         let mut alloc = LayerAllocator::new();
         alloc.register(
             1,
-            LayerSpec::new(LayerTier::TransientPopup, LocalSlot::Body)
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Body)
                 .with_bounds(rect(0.0, 0.0, 100.0, 100.0))
                 .with_backdrop(true),
         );
         alloc.register(
             2,
-            LayerSpec::new(LayerTier::TransientPopup, LocalSlot::Body)
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Body)
                 .with_bounds(rect(200.0, 0.0, 100.0, 100.0))
                 .with_backdrop(true),
         );
@@ -1067,32 +1067,32 @@ mod tests {
         // 5 层重叠毛玻璃：ImmersiveStage < GlobalNotice < 父 Flyout < 活跃顶层 Select < Modal
         alloc.register(
             1,
-            LayerSpec::new(LayerTier::ImmersiveStage, LocalSlot::Body)
+            AllocationInput::new(LayerTier::ImmersiveStage, LocalSlot::Body)
                 .with_bounds(overlap)
                 .with_backdrop(true),
         );
         alloc.register(
             2,
-            LayerSpec::new(LayerTier::GlobalNotice, LocalSlot::NoticeHost)
+            AllocationInput::new(LayerTier::GlobalNotice, LocalSlot::NoticeHost)
                 .with_bounds(overlap)
                 .with_backdrop(true),
         );
         alloc.register(
             3,
-            LayerSpec::new(LayerTier::TransientPopup, LocalSlot::Body)
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Body)
                 .with_bounds(overlap)
                 .with_backdrop(true),
         );
         alloc.register(
             4,
-            LayerSpec::new(LayerTier::TransientPopup, LocalSlot::Body)
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Body)
                 .with_owner(Some(3))
                 .with_bounds(overlap)
                 .with_backdrop(true),
         );
         alloc.register(
             5,
-            LayerSpec::new(LayerTier::ModalStack, LocalSlot::Backdrop)
+            AllocationInput::new(LayerTier::ModalStack, LocalSlot::Backdrop)
                 .with_bounds(overlap)
                 .with_backdrop(true),
         );
@@ -1121,13 +1121,244 @@ mod tests {
         let mut alloc = LayerAllocator::new();
         alloc.register(
             1,
-            LayerSpec::new(LayerTier::TransientPopup, LocalSlot::Body).with_owner(Some(2)),
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Body).with_owner(Some(2)),
         );
         alloc.register(
             2,
-            LayerSpec::new(LayerTier::TransientPopup, LocalSlot::Body).with_owner(Some(1)),
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Body).with_owner(Some(1)),
         );
         let plan = alloc.allocate().expect("cycle must terminate safely");
         assert_eq!(plan.len(), 2);
+    }
+
+    #[test]
+    fn full_chain_six_layer_monotonic_packed_z_and_child_above_parent() {
+        use unbound_abi::LAYER_Z_BUSINESS_MAX;
+        use unbound_widgets::layer_contract::is_node_inert_for_barrier;
+
+        const STAGE_SCRIM_KEY: u64 = 0x2336_0001;
+        const STAGE_BODY_KEY: u64 = 0x2336_0002;
+        const STAGE_CHROME_KEY: u64 = 0x2336_0003;
+        const FLYOUT_KEY: u64 = 0x2336_0004;
+        const FLYOUT_SELECT_KEY: u64 = 0x2336_0005;
+        const NOTICE_KEY: u64 = 0x2336_0006;
+        const MODAL_BACKDROP_KEY: u64 = 0x2336_0007;
+        const MODAL_BODY_KEY: u64 = 0x2336_0008;
+        const MODAL_SELECT_KEY: u64 = 0x2336_0009;
+
+        let mut alloc = LayerAllocator::new();
+        let vp = rect(0.0, 0.0, 1280.0, 720.0);
+
+        alloc.register(
+            STAGE_SCRIM_KEY,
+            AllocationInput::new(LayerTier::ImmersiveStage, LocalSlot::Scrim).with_bounds(vp),
+        );
+        alloc.register(
+            STAGE_BODY_KEY,
+            AllocationInput::new(LayerTier::ImmersiveStage, LocalSlot::Body)
+                .with_owner(Some(STAGE_SCRIM_KEY))
+                .with_bounds(rect(60.0, 40.0, 1160.0, 640.0)),
+        );
+        alloc.register(
+            STAGE_CHROME_KEY,
+            AllocationInput::new(LayerTier::ImmersiveStage, LocalSlot::Chrome)
+                .with_owner(Some(STAGE_BODY_KEY))
+                .with_bounds(rect(80.0, 56.0, 400.0, 48.0))
+                .with_backdrop(true),
+        );
+        alloc.register(
+            FLYOUT_KEY,
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Body)
+                .with_owner(Some(STAGE_CHROME_KEY))
+                .with_bounds(rect(120.0, 110.0, 260.0, 220.0))
+                .with_backdrop(true),
+        );
+        alloc.register(
+            FLYOUT_SELECT_KEY,
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Body)
+                .with_owner(Some(FLYOUT_KEY))
+                .with_bounds(rect(140.0, 160.0, 200.0, 120.0))
+                .with_backdrop(true),
+        );
+        alloc.register(
+            NOTICE_KEY,
+            AllocationInput::new(LayerTier::GlobalNotice, LocalSlot::NoticeHost)
+                .with_bounds(rect(900.0, 24.0, 340.0, 88.0))
+                .with_backdrop(true),
+        );
+        alloc.register(
+            MODAL_BACKDROP_KEY,
+            AllocationInput::new(LayerTier::ModalStack, LocalSlot::Backdrop).with_bounds(vp),
+        );
+        alloc.register(
+            MODAL_BODY_KEY,
+            AllocationInput::new(LayerTier::ModalStack, LocalSlot::Body)
+                .with_owner(Some(MODAL_BACKDROP_KEY))
+                .with_bounds(rect(400.0, 180.0, 480.0, 320.0))
+                .with_backdrop(true),
+        );
+        alloc.register(
+            MODAL_SELECT_KEY,
+            AllocationInput::new(LayerTier::ModalStack, LocalSlot::OwnedPopup)
+                .with_owner(Some(MODAL_BODY_KEY))
+                .with_bounds(rect(440.0, 260.0, 220.0, 140.0))
+                .with_backdrop(true),
+        );
+
+        let plan = alloc.allocate().expect("6-layer chain must not overflow");
+
+        let stage_scrim = plan.packed_z(STAGE_SCRIM_KEY).expect("stage scrim");
+        let stage_body = plan.packed_z(STAGE_BODY_KEY).expect("stage body");
+        let stage_chrome = plan.packed_z(STAGE_CHROME_KEY).expect("stage chrome");
+        let flyout = plan.packed_z(FLYOUT_KEY).expect("flyout");
+        let flyout_select = plan.packed_z(FLYOUT_SELECT_KEY).expect("flyout select");
+        let notice = plan.packed_z(NOTICE_KEY).expect("global notice");
+        let modal_backdrop = plan.packed_z(MODAL_BACKDROP_KEY).expect("modal backdrop");
+        let modal_body = plan.packed_z(MODAL_BODY_KEY).expect("modal body");
+        let modal_select = plan.packed_z(MODAL_SELECT_KEY).expect("modal select");
+
+        let ordered = [
+            stage_scrim,
+            stage_body,
+            stage_chrome,
+            flyout,
+            flyout_select,
+            notice,
+            modal_backdrop,
+            modal_body,
+            modal_select,
+        ];
+        for pair in ordered.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "expected strict monotonic PackedZ: {:?} < {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        assert!(modal_select.raw() <= LAYER_Z_BUSINESS_MAX);
+
+        for key in [
+            STAGE_SCRIM_KEY,
+            STAGE_BODY_KEY,
+            STAGE_CHROME_KEY,
+            FLYOUT_KEY,
+            FLYOUT_SELECT_KEY,
+            NOTICE_KEY,
+            MODAL_BACKDROP_KEY,
+            MODAL_BODY_KEY,
+            MODAL_SELECT_KEY,
+        ] {
+            let entry = plan.get(key).expect("entry plan must exist");
+            assert_eq!(entry.hit_z, entry.packed_z.raw());
+        }
+
+        assert!(is_node_inert_for_barrier(notice, Some(modal_backdrop)));
+        assert!(is_node_inert_for_barrier(flyout, Some(modal_backdrop)));
+        assert!(is_node_inert_for_barrier(
+            flyout_select,
+            Some(modal_backdrop)
+        ));
+        assert!(!is_node_inert_for_barrier(modal_body, Some(modal_backdrop)));
+        assert!(!is_node_inert_for_barrier(
+            modal_select,
+            Some(modal_backdrop)
+        ));
+
+        let r_flyout = plan.dismiss_rank(FLYOUT_KEY).expect("flyout dismiss rank");
+        let r_flyout_sel = plan
+            .dismiss_rank(FLYOUT_SELECT_KEY)
+            .expect("flyout select dismiss rank");
+        let r_modal = plan
+            .dismiss_rank(MODAL_BODY_KEY)
+            .expect("modal dismiss rank");
+        let r_modal_sel = plan
+            .dismiss_rank(MODAL_SELECT_KEY)
+            .expect("modal select dismiss rank");
+        assert!(r_flyout < r_flyout_sel);
+        assert!(r_flyout_sel < r_modal);
+        assert!(r_modal < r_modal_sel);
+    }
+
+    #[test]
+    fn full_chain_backdrop_four_tier_budget_and_priority_degradation() {
+        const STAGE_CHROME_KEY: u64 = 0x2336_0101;
+        const FLYOUT_KEY: u64 = 0x2336_0102;
+        const FLYOUT_SELECT_KEY: u64 = 0x2336_0103;
+        const NOTICE_KEY: u64 = 0x2336_0104;
+        const MODAL_BODY_KEY: u64 = 0x2336_0105;
+        const MODAL_SELECT_KEY: u64 = 0x2336_0106;
+
+        let shared = rect(100.0, 100.0, 320.0, 240.0);
+        let mut alloc = LayerAllocator::new();
+        alloc.register(
+            STAGE_CHROME_KEY,
+            AllocationInput::new(LayerTier::ImmersiveStage, LocalSlot::Chrome)
+                .with_bounds(shared)
+                .with_backdrop(true),
+        );
+        alloc.register(
+            FLYOUT_KEY,
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Body)
+                .with_bounds(shared)
+                .with_backdrop(true),
+        );
+        alloc.register(
+            FLYOUT_SELECT_KEY,
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Body)
+                .with_owner(Some(FLYOUT_KEY))
+                .with_bounds(shared)
+                .with_backdrop(true),
+        );
+        alloc.register(
+            NOTICE_KEY,
+            AllocationInput::new(LayerTier::GlobalNotice, LocalSlot::NoticeHost)
+                .with_bounds(shared)
+                .with_backdrop(true),
+        );
+        alloc.register(
+            MODAL_BODY_KEY,
+            AllocationInput::new(LayerTier::ModalStack, LocalSlot::Body)
+                .with_bounds(shared)
+                .with_backdrop(true),
+        );
+        alloc.register(
+            MODAL_SELECT_KEY,
+            AllocationInput::new(LayerTier::ModalStack, LocalSlot::OwnedPopup)
+                .with_owner(Some(MODAL_BODY_KEY))
+                .with_bounds(shared)
+                .with_backdrop(true),
+        );
+
+        let plan = alloc
+            .allocate()
+            .expect("allocation must succeed even over backdrop budget");
+
+        assert!(
+            plan.split_tiers().len() <= MAX_BACKDROP_TIERS,
+            "split tiers exceeded budget: {:?} > {}",
+            plan.split_tiers(),
+            MAX_BACKDROP_TIERS
+        );
+        assert!(plan.split_tiers().iter().all(|&z| z > 0));
+
+        assert!(plan.backdrop_split_z(MODAL_SELECT_KEY).is_some());
+        assert!(!plan.is_backdrop_degraded(MODAL_SELECT_KEY));
+        assert!(plan.backdrop_split_z(MODAL_BODY_KEY).is_some());
+        assert!(!plan.is_backdrop_degraded(MODAL_BODY_KEY));
+        assert!(plan.backdrop_split_z(FLYOUT_SELECT_KEY).is_some());
+        assert!(!plan.is_backdrop_degraded(FLYOUT_SELECT_KEY));
+
+        assert!(!plan.degradations().is_empty());
+        assert!(plan.is_backdrop_degraded(STAGE_CHROME_KEY));
+        assert!(plan.backdrop_split_z(STAGE_CHROME_KEY).is_none());
+        assert!(plan.is_backdrop_degraded(NOTICE_KEY));
+        assert!(plan.backdrop_split_z(NOTICE_KEY).is_none());
+
+        assert!(plan.packed_z(STAGE_CHROME_KEY).unwrap() < plan.packed_z(FLYOUT_KEY).unwrap());
+        assert!(plan.packed_z(FLYOUT_KEY).unwrap() < plan.packed_z(FLYOUT_SELECT_KEY).unwrap());
+        assert!(plan.packed_z(FLYOUT_SELECT_KEY).unwrap() < plan.packed_z(NOTICE_KEY).unwrap());
+        assert!(plan.packed_z(NOTICE_KEY).unwrap() < plan.packed_z(MODAL_BODY_KEY).unwrap());
+        assert!(plan.packed_z(MODAL_BODY_KEY).unwrap() < plan.packed_z(MODAL_SELECT_KEY).unwrap());
     }
 }

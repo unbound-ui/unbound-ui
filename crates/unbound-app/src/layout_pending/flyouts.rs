@@ -501,7 +501,7 @@ impl<A: Application> AppRuntime<A> {
             let wants_backdrop = p.explicit_surface_override.is_none();
             allocator.register(
                 p.overlay_key,
-                crate::layer_allocator::LayerSpec::new(tier, slot)
+                crate::layer_allocator::AllocationInput::new(tier, slot)
                     .with_owner(p.parent_overlay)
                     .with_bounds(*final_rect)
                     .with_backdrop(wants_backdrop),
@@ -526,7 +526,7 @@ impl<A: Application> AppRuntime<A> {
             {
                 allocator.register(
                     owner,
-                    crate::layer_allocator::LayerSpec::new(
+                    crate::layer_allocator::AllocationInput::new(
                         unbound_abi::LayerTier::ModalStack,
                         unbound_abi::LocalSlot::Backdrop,
                     ),
@@ -534,7 +534,7 @@ impl<A: Application> AppRuntime<A> {
             }
             allocator.register(
                 select_popup.popup_key,
-                crate::layer_allocator::LayerSpec::new(
+                crate::layer_allocator::AllocationInput::new(
                     unbound_abi::LayerTier::TransientPopup,
                     unbound_abi::LocalSlot::OwnedPopup,
                 )
