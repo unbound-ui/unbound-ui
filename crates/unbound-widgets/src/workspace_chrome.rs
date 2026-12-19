@@ -1433,7 +1433,6 @@ impl TitleBarInlineSlotSpec {
     }
 }
 
-
 /// 单窗格壳层融合标题栏的严格互补热区布局结果。
 ///
 /// 不变量：
@@ -1568,13 +1567,23 @@ pub fn compute_fused_title_bar_layout_with_inline_slot(
             )
         } else {
             (
-                Rect::new(drag_start_x, bar_rect.origin.y, full_drag_w, bar_rect.size.y),
+                Rect::new(
+                    drag_start_x,
+                    bar_rect.origin.y,
+                    full_drag_w,
+                    bar_rect.size.y,
+                ),
                 None,
             )
         }
     } else {
         (
-            Rect::new(drag_start_x, bar_rect.origin.y, full_drag_w, bar_rect.size.y),
+            Rect::new(
+                drag_start_x,
+                bar_rect.origin.y,
+                full_drag_w,
+                bar_rect.size.y,
+            ),
             None,
         )
     };
@@ -5099,7 +5108,9 @@ mod tests {
         // 单向测量不变量：内联槽位绝对不能反向改变标签条几何。
         assert_eq!(without.tab_strip, with_slot.tab_strip);
 
-        let slot = with_slot.inline_slot_rect.expect("slot should dock on wide bar");
+        let slot = with_slot
+            .inline_slot_rect
+            .expect("slot should dock on wide bar");
         assert!((slot.width() - 240.0).abs() < 1e-4);
         assert!(with_slot.drag_strip_rect.width() >= TITLE_BAR_MIN_DRAG_WIDTH);
         assert!(with_slot.tab_strip.occupied_right_x <= with_slot.drag_strip_rect.origin.x + 1e-4);
