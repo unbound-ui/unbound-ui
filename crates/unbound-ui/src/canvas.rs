@@ -49,6 +49,33 @@ pub(crate) struct CanvasCustomViewport {
     pub prim_range: core::ops::Range<usize>,
 }
 
+/// 当 `opaque_surface == true` 且图元未使用直接 RGBA 标志时置位 `PrimFlags::OPAQUE_SURFACE`。
+#[inline]
+fn apply_opaque_surface_flag_to(prim: &mut GpuPrimitiveInstance, opaque_surface: bool) {
+    if !opaque_surface {
+        return;
+    }
+    let flags = (prim.prim_type_and_flags >> 16) as u16;
+    let direct_rgba_mask =
+        PrimFlags::DIRECT_RGBA_FILL.bits() | PrimFlags::DIRECT_RGBA_BORDER.bits();
+    if (flags & direct_rgba_mask) != 0 {
+        return;
+    }
+    prim.prim_type_and_flags |= u32::from(PrimFlags::OPAQUE_SURFACE.bits()) << 16;
+}
+
+/// RAII 作用域守卫，确保提前返回或 panic 展开时无损恢复 `opaque_surface_depth`。
+struct OpaqueSurfaceScopeGuard<'c, 'a> {
+    canvas: &'c mut UiCanvas<'a>,
+    prev_depth: u32,
+}
+
+impl Drop for OpaqueSurfaceScopeGuard<'_, '_> {
+    fn drop(&mut self) {
+        self.canvas.opaque_surface_depth = self.prev_depth;
+    }
+}
+
 /// 单个应用帧的场景收集器。
 pub struct UiCanvas<'a> {
     pub(crate) primitives: Vec<GpuPrimitiveInstance>,
@@ -62,6 +89,7 @@ pub struct UiCanvas<'a> {
     pub(crate) custom_viewports: Vec<CanvasCustomViewport>,
     viewport_slots: Option<&'a HashMap<ViewportId, u32>>,
     clip_stack: Vec<u32>,
+    opaque_surface_depth: u32,
     next_depth: u16,
     scale: f32,
     high_contrast: bool,
@@ -103,6 +131,7 @@ impl<'a> UiCanvas<'a> {
             custom_viewports: Vec::new(),
             viewport_slots: None,
             clip_stack: Vec::new(),
+            opaque_surface_depth: 0,
             next_depth: 10,
             scale: if scale > 0.0 { scale } else { 1.0 },
             high_contrast: false,
@@ -379,6 +408,32 @@ impl<'a> UiCanvas<'a> {
         let _ = self.clip_stack.pop();
     }
 
+    /// 返回当前是否处于不透明表面作用域内（[`Self::with_opaque_surface`]）。
+    #[inline]
+    #[must_use]
+    pub const fn in_opaque_surface_scope(&self) -> bool {
+        self.opaque_surface_depth > 0
+    }
+
+    /// 进入可嵌套的不透明表面作用域（ADR-0128）。
+    ///
+    /// 在 `f` 执行期间发射的所有非直接 RGBA（`!DIRECT_RGBA_FILL && !DIRECT_RGBA_BORDER`）图元
+    /// 会自动置位 `PrimFlags::OPAQUE_SURFACE`，使其在透明云母窗口中采样未校准的不透明副主题 LUT；
+    /// 退出作用域（含提前返回或 panic 展开）时自动恢复外层嵌套深度。
+    pub fn with_opaque_surface<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let mut guard = OpaqueSurfaceScopeGuard {
+            prev_depth: self.opaque_surface_depth,
+            canvas: self,
+        };
+        guard.canvas.opaque_surface_depth = guard.prev_depth.saturating_add(1);
+        f(guard.canvas)
+    }
+
+    #[inline]
+    fn apply_opaque_surface_flag(&self, prim: &mut GpuPrimitiveInstance) {
+        apply_opaque_surface_flag_to(prim, self.opaque_surface_depth > 0);
+    }
+
     /// 登记一个领域无关自绘语义区域（零布局节点增量、零 GPU 图元开销）。
     pub fn register_semantic_region(&mut self, region: unbound_app::SemanticRegion) {
         self.semantic_regions.push(region);
@@ -396,6 +451,7 @@ impl<'a> UiCanvas<'a> {
         let mut prim = surface(rect, radius, fill, z);
         self.apply_corner_to_prim(&mut prim);
         prim.clip_idx = self.current_clip();
+        self.apply_opaque_surface_flag(&mut prim);
         self.primitives.push(prim);
     }
 
@@ -406,6 +462,7 @@ impl<'a> UiCanvas<'a> {
             .with_corner_n(corner_n)
             .with_corner_exempt();
         prim.clip_idx = self.current_clip();
+        self.apply_opaque_surface_flag(&mut prim);
         self.primitives.push(prim);
     }
 
@@ -420,6 +477,7 @@ impl<'a> UiCanvas<'a> {
         self.apply_corner_to_prim(&mut prim);
         prim.clip_idx = self.current_clip();
         prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, alpha);
+        self.apply_opaque_surface_flag(&mut prim);
         self.primitives.push(prim);
     }
 
@@ -436,6 +494,7 @@ impl<'a> UiCanvas<'a> {
         let mut prim = outlined(rect, radius, fill, border, border_width, 0.0, z);
         self.apply_corner_to_prim(&mut prim);
         prim.clip_idx = self.current_clip();
+        self.apply_opaque_surface_flag(&mut prim);
         self.primitives.push(prim);
     }
 
@@ -454,6 +513,7 @@ impl<'a> UiCanvas<'a> {
             .with_corner_n(corner_n)
             .with_corner_exempt();
         prim.clip_idx = self.current_clip();
+        self.apply_opaque_surface_flag(&mut prim);
         self.primitives.push(prim);
     }
 
@@ -476,6 +536,7 @@ impl<'a> UiCanvas<'a> {
         self.apply_corner_to_prim(&mut prim);
         prim.clip_idx = self.current_clip();
         prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, alpha);
+        self.apply_opaque_surface_flag(&mut prim);
         self.primitives.push(prim);
     }
 
@@ -531,6 +592,7 @@ impl<'a> UiCanvas<'a> {
             extra_payload_idx: payload_idx,
         };
         self.apply_corner_to_prim(&mut prim);
+        self.apply_opaque_surface_flag(&mut prim);
         self.primitives.push(prim);
     }
 
@@ -582,6 +644,7 @@ impl<'a> UiCanvas<'a> {
             extra_payload_idx: payload_idx,
         };
         self.apply_corner_to_prim(&mut prim);
+        self.apply_opaque_surface_flag(&mut prim);
         self.primitives.push(prim);
     }
 
@@ -708,9 +771,11 @@ impl<'a> UiCanvas<'a> {
             &mut self.primitives,
             &mut self.payloads,
         );
+        let opaque_surface = self.opaque_surface_depth > 0;
         let mut max_z = z;
         for prim in &mut self.primitives[start..] {
             prim.clip_idx = clip;
+            apply_opaque_surface_flag_to(prim, opaque_surface);
             max_z = max_z.max(prim.depth_u16());
         }
         self.next_depth = max_z.saturating_add(1);
@@ -724,10 +789,12 @@ impl<'a> UiCanvas<'a> {
         }
         let z = self.alloc_depth();
         let clip = self.current_clip();
+        let opaque_surface = self.opaque_surface_depth > 0;
         let start = self.primitives.len();
         emit_glyphs(&quads, color, z, &mut self.primitives, &mut self.payloads);
         for prim in &mut self.primitives[start..] {
             prim.clip_idx = clip;
+            apply_opaque_surface_flag_to(prim, opaque_surface);
         }
     }
 
@@ -755,11 +822,13 @@ impl<'a> UiCanvas<'a> {
         }
         let z = self.alloc_depth();
         let clip = self.current_clip();
+        let opaque_surface = self.opaque_surface_depth > 0;
         let start = self.primitives.len();
         emit_glyphs(&quads, color, z, &mut self.primitives, &mut self.payloads);
         for prim in &mut self.primitives[start..] {
             prim.clip_idx = clip;
             prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, alpha);
+            apply_opaque_surface_flag_to(prim, opaque_surface);
         }
     }
 
@@ -828,6 +897,7 @@ impl<'a> UiCanvas<'a> {
 
         let base_z = self.alloc_depth();
         let mut max_z = base_z;
+        let opaque_surface = self.opaque_surface_depth > 0;
         let surface_ctx = self.surface_context.with_corner(self.corner_context);
         for chrome in output.surfaces {
             let resolved = chrome.resolve(surface_ctx);
@@ -840,6 +910,7 @@ impl<'a> UiCanvas<'a> {
                 let z = base_z.saturating_add(prim.depth_u16().min(100));
                 max_z = max_z.max(z);
                 prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, prim.opacity());
+                apply_opaque_surface_flag_to(&mut prim, opaque_surface);
                 self.primitives.push(prim);
             }
         }
@@ -856,6 +927,7 @@ impl<'a> UiCanvas<'a> {
             let z = base_z.saturating_add(prim.depth_u16().min(100));
             max_z = max_z.max(z);
             prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, prim.opacity());
+            apply_opaque_surface_flag_to(&mut prim, opaque_surface);
             self.primitives.push(prim);
         }
         self.next_depth = max_z.saturating_add(1);
@@ -906,6 +978,7 @@ impl<'a> UiCanvas<'a> {
                     let z = ov_base_z.saturating_add(prim.depth_u16().min(100));
                     ov_max_z = ov_max_z.max(z);
                     prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, prim.opacity());
+                    apply_opaque_surface_flag_to(&mut prim, opaque_surface);
                     self.primitives.push(prim);
                 }
             }
@@ -923,6 +996,7 @@ impl<'a> UiCanvas<'a> {
                 let z = ov_base_z.saturating_add(prim.depth_u16().min(100));
                 ov_max_z = ov_max_z.max(z);
                 prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, prim.opacity());
+                apply_opaque_surface_flag_to(&mut prim, opaque_surface);
                 self.primitives.push(prim);
             }
             self.next_depth = ov_max_z.saturating_add(1);
@@ -1731,5 +1805,107 @@ mod animation_keepalive_tests {
         canvas.apply_corner_to_clip_node(&mut exempt);
         assert_eq!(exempt.rounded_clip_0, finite_0);
         assert_eq!(exempt.rounded_clip_1, finite_1);
+    }
+
+    #[test]
+    fn canvas_with_opaque_surface_supports_nesting_and_skips_direct_rgba() {
+        let mut text = TextSystem::new();
+        let mut atlas = IconAtlas::new();
+        let mut canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
+        let flag_bit = PrimFlags::OPAQUE_SURFACE.bits();
+        let has_opaque_flag =
+            |prim: &GpuPrimitiveInstance| (((prim.prim_type_and_flags >> 16) as u16) & flag_bit) != 0;
+
+        // 1. 作用域外不置位。
+        assert!(!canvas.in_opaque_surface_scope());
+        canvas.rect(Rect::new(0.0, 0.0, 100.0, 40.0), 4.0, Token::SURFACE);
+        assert!(!has_opaque_flag(&canvas.primitives[0]));
+
+        // 2. 进入外层作用域、嵌套内层作用域并逐层退出恢复。
+        canvas.with_opaque_surface(|c| {
+            assert!(c.in_opaque_surface_scope());
+            c.rect(Rect::new(0.0, 44.0, 100.0, 40.0), 4.0, Token::CARD_BG);
+            c.with_opaque_surface(|inner| {
+                assert!(inner.in_opaque_surface_scope());
+                inner.outlined(
+                    Rect::new(0.0, 88.0, 100.0, 40.0),
+                    4.0,
+                    Token::CONTROL_FILL,
+                    Token::CONTROL_STROKE,
+                    1.0,
+                );
+
+                // DIRECT_RGBA_FILL 与 DIRECT_RGBA_BORDER 图元不得被置位 OPAQUE_SURFACE。
+                let mut direct_fill = surface(
+                    Rect::new(0.0, 132.0, 40.0, 20.0),
+                    0.0,
+                    Token::NONE,
+                    20,
+                );
+                direct_fill.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+                    PrimType::RoundedRect,
+                    BlendMode::Normal,
+                    PrimFlags::with_sub(SubElement::Background, PrimFlags::DIRECT_RGBA_FILL).bits(),
+                );
+                let mut direct_border = surface(
+                    Rect::new(44.0, 132.0, 40.0, 20.0),
+                    0.0,
+                    Token::NONE,
+                    21,
+                );
+                direct_border.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+                    PrimType::RoundedRect,
+                    BlendMode::Normal,
+                    PrimFlags::with_sub(SubElement::Border, PrimFlags::DIRECT_RGBA_BORDER).bits(),
+                );
+                let mut out = WidgetOutput::default();
+                out.primitives.push(direct_fill);
+                out.primitives.push(direct_border);
+                inner.widget(out);
+            });
+            // 内层退出后外层仍处于作用域内。
+            assert!(c.in_opaque_surface_scope());
+            c.rect(Rect::new(0.0, 160.0, 100.0, 40.0), 4.0, Token::SURFACE);
+        });
+
+        // 3. 外层退出后准确恢复至非作用域状态。
+        assert!(!canvas.in_opaque_surface_scope());
+        canvas.rect(Rect::new(0.0, 204.0, 100.0, 40.0), 4.0, Token::SURFACE);
+
+        assert!(!has_opaque_flag(&canvas.primitives[0])); // 作用域外
+        assert!(has_opaque_flag(&canvas.primitives[1])); // 外层 rect
+        assert!(has_opaque_flag(&canvas.primitives[2])); // 内层 outlined
+        assert!(!has_opaque_flag(&canvas.primitives[3])); // DIRECT_RGBA_FILL
+        assert!(!has_opaque_flag(&canvas.primitives[4])); // DIRECT_RGBA_BORDER
+        assert!(has_opaque_flag(&canvas.primitives[5])); // 内层退出后外层 rect
+        assert!(!has_opaque_flag(&canvas.primitives[6])); // 外层退出后 rect
+    }
+
+    #[test]
+    fn canvas_with_opaque_surface_restores_depth_on_panic() {
+        let mut text = TextSystem::new();
+        let mut atlas = IconAtlas::new();
+        let mut canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
+        let flag_bit = PrimFlags::OPAQUE_SURFACE.bits();
+
+        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            canvas.with_opaque_surface(|c| {
+                assert!(c.in_opaque_surface_scope());
+                c.rect(Rect::new(0.0, 0.0, 20.0, 20.0), 0.0, Token::SURFACE);
+                panic!("simulated failure inside opaque surface scope");
+            });
+        }));
+        assert!(panic_res.is_err());
+        assert!(!canvas.in_opaque_surface_scope());
+
+        canvas.rect(Rect::new(0.0, 24.0, 20.0, 20.0), 0.0, Token::SURFACE);
+        assert_ne!(
+            ((canvas.primitives[0].prim_type_and_flags >> 16) as u16) & flag_bit,
+            0
+        );
+        assert_eq!(
+            ((canvas.primitives[1].prim_type_and_flags >> 16) as u16) & flag_bit,
+            0
+        );
     }
 }

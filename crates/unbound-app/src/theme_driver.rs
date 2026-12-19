@@ -98,6 +98,10 @@ pub struct ThemeTransitionDriver {
     uploaded_custom_id: Option<u64>,
     /// 当前窗口是否处于透明 DWM（Mica/Tabbed）后景态；开启时对深色调色板应用 `mica_veil` 校准。
     transparent_backdrop: bool,
+    /// 透明云母开启时同步维护的未校准不透明 `ThemeState`；不透明窗口恒为 `None`（零开销）。
+    opaque_theme: Option<ThemeState>,
+    /// 透明云母开启时与主 `transition` 共享同一 240ms Oklab 时钟的不透明副 `ThemeTransition`。
+    opaque_transition: Option<ThemeTransition>,
 }
 
 impl ThemeTransitionDriver {
@@ -116,6 +120,8 @@ impl ThemeTransitionDriver {
             state_transparent_backdrop: None,
             uploaded_custom_id: None,
             transparent_backdrop: false,
+            opaque_theme: None,
+            opaque_transition: None,
         }
     }
 
@@ -142,8 +148,12 @@ impl ThemeTransitionDriver {
 
     /// 当前主题过渡是否正在进行中。
     #[must_use]
-    pub const fn is_active(&self) -> bool {
+    pub fn is_active(&self) -> bool {
         self.transition.is_active()
+            || self
+                .opaque_transition
+                .as_ref()
+                .is_some_and(ThemeTransition::is_active)
     }
 
     /// 读取内部 [`ThemeState`] 只读视图（含外框与焦点标准化度量）。
@@ -154,7 +164,11 @@ impl ThemeTransitionDriver {
 
     /// 同步外框与焦点几何度量配置至内部 [`ThemeState`]。
     pub fn sync_outline_settings(&mut self, settings: unbound_theme::OutlineSettings) -> bool {
-        self.theme.set_outline_settings(settings)
+        let mut changed = self.theme.set_outline_settings(settings);
+        if let Some(opaque_theme) = &mut self.opaque_theme {
+            changed |= opaque_theme.set_outline_settings(settings);
+        }
+        changed
     }
 
     fn rebuild_theme_preserving_outline(
@@ -163,10 +177,20 @@ impl ThemeTransitionDriver {
         system_accent: Option<Color>,
     ) {
         let prev_outline = self.theme.outline_settings();
-        let set = build_theme_set(key.1, key.2, system_accent)
-            .with_transparent_mica_calibration(self.transparent_backdrop);
-        self.theme = ThemeState::new(set, key.0);
-        let _ = self.theme.set_outline_settings(prev_outline);
+        let raw_set = build_theme_set(key.1, key.2, system_accent);
+        if self.transparent_backdrop {
+            let mut opaque_state = ThemeState::new(raw_set.clone(), key.0);
+            let _ = opaque_state.set_outline_settings(prev_outline);
+            self.opaque_theme = Some(opaque_state);
+            let calibrated_set = raw_set.with_transparent_mica_calibration(true);
+            self.theme = ThemeState::new(calibrated_set, key.0);
+            let _ = self.theme.set_outline_settings(prev_outline);
+        } else {
+            self.opaque_theme = None;
+            self.opaque_transition = None;
+            self.theme = ThemeState::new(raw_set, key.0);
+            let _ = self.theme.set_outline_settings(prev_outline);
+        }
     }
 
     /// 当前线性进度（`0.0..=1.0`，静止时恒为 `1.0`）。
@@ -191,6 +215,32 @@ impl ThemeTransitionDriver {
     #[must_use]
     pub const fn lut(&self) -> &ThemeLut {
         self.transition.lut()
+    }
+
+    /// 透明云母开启时可供 `PrimFlags::OPAQUE_SURFACE` 图元采样的未校准不透明副 4 KiB LUT；
+    /// 不透明窗口恒返回 `None`。
+    #[must_use]
+    pub fn opaque_lut(&self) -> Option<&ThemeLut> {
+        self.opaque_transition.as_ref().map(ThemeTransition::lut)
+    }
+
+    /// 将当前主 LUT 与（若存在）不透明副 LUT 同步写入渲染器。
+    ///
+    /// 当无不透明副 LUT（如不透明窗口）时调用 `clear_opaque_theme_lut()`，保证副 LUT 槽位恒清空。
+    ///
+    /// # Errors
+    /// 透传 `Renderer::write_theme_lut` 或 `Renderer::write_opaque_theme_lut` 的错误。
+    pub fn upload_luts_to_renderer(
+        &self,
+        renderer: &mut Renderer,
+    ) -> Result<(), unbound_gpu::GpuError> {
+        renderer.write_theme_lut(self.transition.lut())?;
+        if let Some(opaque_lut) = self.opaque_lut() {
+            renderer.write_opaque_theme_lut(opaque_lut)?;
+        } else {
+            renderer.clear_opaque_theme_lut();
+        }
+        Ok(())
     }
 
     /// 依据托盘外观主题模式解析对应的 4 KiB 主题 LUT 与深色窗口标志。
@@ -247,12 +297,22 @@ impl ThemeTransitionDriver {
     ) {
         self.rebuild_theme_preserving_outline(key, system_accent);
         self.transition.snap_to(self.theme.active_palette());
+        if let Some(opaque_theme) = &self.opaque_theme {
+            if let Some(opaque_tr) = &mut self.opaque_transition {
+                opaque_tr.snap_to(opaque_theme.active_palette());
+            } else {
+                self.opaque_transition =
+                    Some(ThemeTransition::new(opaque_theme.active_palette()));
+            }
+        } else {
+            self.opaque_transition = None;
+        }
         self.uploaded_preset = Some(key);
         self.uploaded_transparent_backdrop = Some(self.transparent_backdrop);
         self.state_preset = Some(key);
         self.state_transparent_backdrop = Some(self.transparent_backdrop);
         if let Some(renderer) = renderer {
-            let _ = renderer.write_theme_lut(self.transition.lut());
+            let _ = self.upload_luts_to_renderer(renderer);
         }
     }
 
@@ -274,6 +334,9 @@ impl ThemeTransitionDriver {
             self.rebuild_theme_preserving_outline(key, system_accent);
         } else {
             let _ = self.theme.switch(key.0);
+            if let Some(opaque_theme) = &mut self.opaque_theme {
+                let _ = opaque_theme.switch(key.0);
+            }
         }
     }
 
@@ -313,7 +376,7 @@ impl ThemeTransitionDriver {
         let backdrop_changed =
             self.uploaded_transparent_backdrop != Some(self.transparent_backdrop);
         let needs_sync = key_changed || backdrop_changed;
-        if !needs_sync && !self.transition.is_active() {
+        if !needs_sync && !self.is_active() {
             return ThemeSyncOutcome {
                 lut_updated: false,
                 animating: false,
@@ -327,6 +390,16 @@ impl ThemeTransitionDriver {
             self.ensure_theme_state(key, system_accent);
             if self.uploaded_preset.is_none() {
                 self.transition.snap_to(self.theme.active_palette());
+                if let Some(opaque_theme) = &self.opaque_theme {
+                    if let Some(opaque_tr) = &mut self.opaque_transition {
+                        opaque_tr.snap_to(opaque_theme.active_palette());
+                    } else {
+                        self.opaque_transition =
+                            Some(ThemeTransition::new(opaque_theme.active_palette()));
+                    }
+                } else {
+                    self.opaque_transition = None;
+                }
                 transition_mutated = true;
             } else if !key_changed && backdrop_changed && self.transition.is_active() {
                 // 过渡进行中且目标主题未变，仅因后景透明态翻转触发 `mica_veil` 校准微调：
@@ -334,16 +407,59 @@ impl ThemeTransitionDriver {
                 transition_mutated = self
                     .transition
                     .retarget_without_reset(self.theme.active_palette());
+                if let Some(opaque_theme) = &self.opaque_theme {
+                    if let Some(opaque_tr) = &mut self.opaque_transition {
+                        let _ = opaque_tr.retarget_without_reset(opaque_theme.active_palette());
+                    } else {
+                        // 从不透明态切入透明云母：克隆主过渡以无缝继承起始时间、起点与已走进度。
+                        let mut opaque_tr = self.transition.clone();
+                        let _ = opaque_tr.retarget_without_reset(opaque_theme.active_palette());
+                        self.opaque_transition = Some(opaque_tr);
+                        transition_mutated = true;
+                    }
+                } else {
+                    self.opaque_transition = None;
+                }
             } else {
                 let duration = config.effective_duration_for_policy(policy);
+                let prev_main_snapshot = (self.opaque_theme.is_some()
+                    && self.opaque_transition.is_none())
+                .then(|| self.transition.clone());
                 transition_mutated =
                     self.transition
                         .begin(self.theme.active_palette(), trigger_secs, duration);
+                if let Some(opaque_theme) = &self.opaque_theme {
+                    if let Some(opaque_tr) = &mut self.opaque_transition {
+                        let opaque_mutated = opaque_tr.begin(
+                            opaque_theme.active_palette(),
+                            trigger_secs,
+                            duration,
+                        );
+                        transition_mutated |= opaque_mutated;
+                    } else if let Some(mut opaque_tr) = prev_main_snapshot {
+                        let _ = opaque_tr.begin(
+                            opaque_theme.active_palette(),
+                            trigger_secs,
+                            duration,
+                        );
+                        self.opaque_transition = Some(opaque_tr);
+                    } else {
+                        self.opaque_transition =
+                            Some(ThemeTransition::new(opaque_theme.active_palette()));
+                    }
+                } else {
+                    self.opaque_transition = None;
+                }
             }
         }
 
-        let was_active = self.transition.is_active();
-        let still_active = self.transition.advance_with_policy(now_secs, policy);
+        let was_active = self.is_active();
+        let still_active_main = self.transition.advance_with_policy(now_secs, policy);
+        let still_active_opaque = self
+            .opaque_transition
+            .as_mut()
+            .is_some_and(|tr| tr.advance_with_policy(now_secs, policy));
+        let still_active = still_active_main || still_active_opaque;
         self.uploaded_preset = Some(key);
         self.uploaded_transparent_backdrop = Some(self.transparent_backdrop);
         self.state_preset = Some(key);
@@ -356,7 +472,7 @@ impl ThemeTransitionDriver {
         }
     }
 
-    /// 同步通用预设主题并直接上传 4 KiB LUT 至渲染器。
+    /// 同步通用预设主题并直接上传 4 KiB LUT 至渲染器（透明云母模式下同步上传双 LUT）。
     pub fn sync_preset(
         &mut self,
         key: ThemeSnapshotKey,
@@ -369,7 +485,7 @@ impl ThemeTransitionDriver {
         let outcome = self.sync_preset_at(key, system_accent, config, now_secs, now_secs, policy);
         if outcome.lut_updated {
             if let Some(renderer) = renderer {
-                if let Err(error) = renderer.write_theme_lut(self.transition.lut()) {
+                if let Err(error) = self.upload_luts_to_renderer(renderer) {
                     eprintln!("[unbound-app] Could not upload the theme LUT: {error:?}");
                 }
             }
@@ -400,6 +516,8 @@ impl ThemeTransitionDriver {
         }
 
         if id_changed {
+            self.opaque_theme = None;
+            self.opaque_transition = None;
             if self.uploaded_custom_id.is_none() || force_instant {
                 self.transition.snap_to(palette);
             } else {
@@ -432,7 +550,7 @@ impl ThemeTransitionDriver {
         let outcome = self.sync_palette_at(id, palette, config, now_secs, policy, force_instant);
         if outcome.lut_updated {
             if let Some(renderer) = renderer {
-                if let Err(error) = renderer.write_theme_lut(self.transition.lut()) {
+                if let Err(error) = self.upload_luts_to_renderer(renderer) {
                     eprintln!("[unbound-app] Could not upload the theme LUT: {error:?}");
                 }
             }
@@ -1068,5 +1186,145 @@ mod tests {
         );
         assert!(!hc_flip.animating);
         assert_eq!(hc_flip.remaining_secs, 0.0);
+    }
+
+    #[test]
+    fn opaque_window_keeps_secondary_opaque_lut_absent() {
+        let cfg = ThemeTransitionConfig::default();
+        let key_dark = make_theme_snapshot_key(
+            ThemeKind::Dark,
+            ProductPreset::Win11,
+            AccentBrand::Blue,
+            None,
+        );
+        let key_light = make_theme_snapshot_key(
+            ThemeKind::Light,
+            ProductPreset::Win11,
+            AccentBrand::Blue,
+            None,
+        );
+
+        let mut driver = ThemeTransitionDriver::new(ThemeSet::default_set(), ThemeKind::Dark);
+        assert!(!driver.transparent_backdrop());
+        assert!(driver.opaque_lut().is_none());
+
+        let first = driver.sync_preset_at(key_dark, None, cfg, 0.0, 0.0, MotionPolicy::normal());
+        assert!(first.lut_updated);
+        assert!(driver.opaque_lut().is_none());
+
+        let start = driver.sync_preset_at(key_light, None, cfg, 1.0, 1.0, MotionPolicy::normal());
+        assert!(start.animating);
+        assert!(driver.opaque_lut().is_none());
+
+        let end = driver.sync_preset_at(key_light, None, cfg, 1.24, 1.0, MotionPolicy::normal());
+        assert!(!end.animating);
+        assert!(driver.opaque_lut().is_none());
+    }
+
+    #[test]
+    fn transparent_backdrop_syncs_dual_luts_on_same_clock_and_converges_exactly() {
+        let cfg = ThemeTransitionConfig::default();
+        let key_dark = make_theme_snapshot_key(
+            ThemeKind::Dark,
+            ProductPreset::Win11,
+            AccentBrand::Blue,
+            None,
+        );
+        let key_light = make_theme_snapshot_key(
+            ThemeKind::Light,
+            ProductPreset::Win11,
+            AccentBrand::Blue,
+            None,
+        );
+
+        let raw_set = build_theme_set(ProductPreset::Win11, AccentBrand::Blue, None);
+        let calibrated_set = raw_set.clone().with_transparent_mica_calibration(true);
+        let expected_dark_cal = ThemeLut::from_palette(calibrated_set.palette(ThemeKind::Dark));
+        let expected_dark_op = ThemeLut::from_palette(raw_set.palette(ThemeKind::Dark));
+        let expected_light_cal = ThemeLut::from_palette(calibrated_set.palette(ThemeKind::Light));
+        let expected_light_op = ThemeLut::from_palette(raw_set.palette(ThemeKind::Light));
+        assert_ne!(expected_dark_cal, expected_dark_op);
+        assert_ne!(expected_light_cal, expected_light_op);
+
+        let mut driver = ThemeTransitionDriver::new(raw_set.clone(), ThemeKind::Dark);
+        driver.set_transparent_backdrop(true);
+
+        // 首帧瞬切：双 LUT 同时存在并分别命中校准态与不透明态。
+        let first = driver.sync_preset_at(key_dark, None, cfg, 0.0, 0.0, MotionPolicy::normal());
+        assert!(first.lut_updated);
+        assert!(!first.animating);
+        assert_eq!(driver.lut(), &expected_dark_cal);
+        assert_eq!(driver.opaque_lut(), Some(&expected_dark_op));
+
+        // 切至 Light：共享同一 240ms Oklab 过渡时钟推进。
+        let start = driver.sync_preset_at(key_light, None, cfg, 1.0, 1.0, MotionPolicy::normal());
+        assert!(start.lut_updated);
+        assert!(start.animating);
+        assert!((start.remaining_secs - 0.24).abs() < 1e-4);
+
+        let mid = driver.sync_preset_at(key_light, None, cfg, 1.12, 1.0, MotionPolicy::normal());
+        assert!(mid.lut_updated);
+        assert!(mid.animating);
+        assert!((mid.remaining_secs - 0.12).abs() < 1e-3);
+        let mid_opaque = driver
+            .opaque_lut()
+            .expect("opaque_lut must stay populated during transparent transition");
+        assert_ne!(driver.lut(), &expected_dark_cal);
+        assert_ne!(driver.lut(), &expected_light_cal);
+        assert_ne!(mid_opaque, &expected_dark_op);
+        assert_ne!(mid_opaque, &expected_light_op);
+
+        // 终态精准收敛至各自目标 LUT。
+        let end = driver.sync_preset_at(key_light, None, cfg, 1.24, 1.0, MotionPolicy::normal());
+        assert!(end.lut_updated);
+        assert!(!end.animating);
+        assert_eq!(driver.lut(), &expected_light_cal);
+        assert_eq!(driver.opaque_lut(), Some(&expected_light_op));
+
+        // 关闭透明后景后，副 LUT 清空回归零开销单 LUT。
+        driver.set_transparent_backdrop(false);
+        let _ = driver.sync_preset_at(key_light, None, cfg, 2.0, 2.0, MotionPolicy::normal());
+        assert!(driver.opaque_lut().is_none());
+    }
+
+    #[test]
+    fn mid_transition_backdrop_enable_initializes_opaque_lut_without_clock_reset() {
+        let cfg = ThemeTransitionConfig::default();
+        let key_hc = make_theme_snapshot_key(
+            ThemeKind::HighContrast,
+            ProductPreset::Win11,
+            AccentBrand::Blue,
+            None,
+        );
+        let key_dark = make_theme_snapshot_key(
+            ThemeKind::Dark,
+            ProductPreset::Win11,
+            AccentBrand::Blue,
+            None,
+        );
+        let raw_set = build_theme_set(ProductPreset::Win11, AccentBrand::Blue, None);
+        let calibrated_set = raw_set.clone().with_transparent_mica_calibration(true);
+        let expected_dark_cal = ThemeLut::from_palette(calibrated_set.palette(ThemeKind::Dark));
+        let expected_dark_op = ThemeLut::from_palette(raw_set.palette(ThemeKind::Dark));
+
+        let mut driver = ThemeTransitionDriver::new(raw_set, ThemeKind::HighContrast);
+        let _ = driver.sync_preset_at(key_hc, None, cfg, 0.0, 0.0, MotionPolicy::normal());
+        assert!(driver.opaque_lut().is_none());
+
+        // 从不透明 HighContrast 启动向 Dark 过渡，次帧翻转透明后景开启。
+        let start = driver.sync_preset_at(key_dark, None, cfg, 1.0, 1.0, MotionPolicy::normal());
+        assert!(start.animating);
+        driver.set_transparent_backdrop(true);
+
+        let mid = driver.sync_preset_at(key_dark, None, cfg, 1.12, 1.0, MotionPolicy::normal());
+        assert!(mid.lut_updated);
+        assert!(mid.animating);
+        assert!((mid.remaining_secs - 0.12).abs() < 1e-3);
+        assert!(driver.opaque_lut().is_some());
+
+        let end = driver.sync_preset_at(key_dark, None, cfg, 1.24, 1.0, MotionPolicy::normal());
+        assert!(!end.animating);
+        assert_eq!(driver.lut(), &expected_dark_cal);
+        assert_eq!(driver.opaque_lut(), Some(&expected_dark_op));
     }
 }
