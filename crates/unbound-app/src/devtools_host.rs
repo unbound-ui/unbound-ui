@@ -189,6 +189,34 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
+    /// 统一处理 DevTools 发起的节点区域截图与失败 Toast 反馈。
+    fn trigger_devtools_node_screenshot(
+        &mut self,
+        target_key: Option<u64>,
+        missing_detail: String,
+        viewport: Vec2,
+    ) {
+        let result = match target_key.and_then(|key| self.world.find_key(key)) {
+            Some(node_id) => self.request_node_screenshot(node_id),
+            None => {
+                let err = crate::ClipboardScreenshotError::NodeNotFound(missing_detail);
+                self.record_clipboard_screenshot_feedback(Err(err.clone()));
+                Err(err)
+            }
+        };
+        if let Err(err) = result {
+            let strings =
+                unbound_devtools::DevToolsStrings::for_locale(self.inspector.devtools().locale);
+            self.inspector.devtools_mut().apply_action(
+                unbound_devtools::DevToolsAction::FrameShowToast(format!(
+                    "{}: {err}",
+                    strings.copy_screenshot
+                )),
+                viewport,
+            );
+        }
+    }
+
     /// 按当前 DevTools 开关与顶层面板同步 `TelemetryConsumer::DevToolsPerf` 消费者与控制台订阅守卫。
     ///
     /// 严守 ADR-0103：切入 `DevToolsPanel::Frame` 绝不激活 `TelemetryConsumer::DevToolsPerf`。
@@ -1723,30 +1751,11 @@ impl<A: Application> AppRuntime<A> {
                             .last_snapshot()
                             .and_then(|snap| snap.selected.as_ref().map(|d| d.key))
                     });
-                let result = match target_key.and_then(|key| self.world.find_key(key)) {
-                    Some(node_id) => self.request_node_screenshot(node_id),
-                    None => {
-                        let err = crate::ClipboardScreenshotError::NodeNotFound(
-                            "no selected host node".to_owned(),
-                        );
-                        self.record_clipboard_screenshot_feedback(Err(err.clone()));
-                        Err(err)
-                    }
-                };
-                if let Err(err) = result {
-                    let strings = unbound_devtools::DevToolsStrings::for_locale(
-                        self.inspector.devtools().locale,
-                    );
-                    self.inspector
-                        .devtools_mut()
-                        .apply_action(
-                            unbound_devtools::DevToolsAction::FrameShowToast(format!(
-                                "{}: {err}",
-                                strings.copy_screenshot
-                            )),
-                            viewport,
-                        );
-                }
+                self.trigger_devtools_node_screenshot(
+                    target_key,
+                    "no selected host node".to_owned(),
+                    viewport,
+                );
             }
             unbound_devtools::DevToolsAction::ResizeDelta(delta) => {
                 self.inspector.devtools_mut().apply_action(
@@ -4052,29 +4061,11 @@ impl<A: Application> AppRuntime<A> {
                         dt.trigger_copy_feedback();
                     }
                     unbound_devtools::DevToolsContextAction::CopyNodeScreenshot => {
-                        let result = match self.world.find_key(node.key) {
-                            Some(node_id) => self.request_node_screenshot(node_id),
-                            None => {
-                                let err = crate::ClipboardScreenshotError::NodeNotFound(format!(
-                                    "{:#x}",
-                                    node.key
-                                ));
-                                self.record_clipboard_screenshot_feedback(Err(err.clone()));
-                                Err(err)
-                            }
-                        };
-                        if let Err(err) = result {
-                            let strings = unbound_devtools::DevToolsStrings::for_locale(
-                                self.inspector.devtools().locale,
-                            );
-                            self.inspector.devtools_mut().apply_action(
-                                unbound_devtools::DevToolsAction::FrameShowToast(format!(
-                                    "{}: {err}",
-                                    strings.copy_screenshot
-                                )),
-                                viewport,
-                            );
-                        }
+                        self.trigger_devtools_node_screenshot(
+                            Some(node.key),
+                            format!("{:#x}", node.key),
+                            viewport,
+                        );
                     }
                     unbound_devtools::DevToolsContextAction::ExpandRecursively => {
                         let _ = self

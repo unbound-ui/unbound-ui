@@ -10,13 +10,131 @@
 use accesskit::Role;
 use unbound_a11y::{A11yNode, Semantics};
 use unbound_devtools::DevToolsStrings;
-use unbound_math::Vec2;
+use unbound_math::{Rect, Vec2};
 use unbound_widgets::{MenuComposer, MenuContribution, MenuItem, MenuSection};
 
 /// 内置文本右键菜单「Copy」项稳定语义标识（ADR-0073）。
 pub const BUILTIN_COPY_TEXT_MENU_ID: &str = "builtin.copy_text";
 /// 内置文本右键菜单「Select All」项稳定语义标识（ADR-0073）。
 pub const BUILTIN_SELECT_ALL_MENU_ID: &str = "builtin.select_all";
+/// `TextHitSpan::clip_idx` 表示无裁剪节点的哨兵值（与 `unbound_gpu::CLIP_NONE` 对齐）。
+pub const TEXT_CLIP_NONE: u32 = u32::MAX;
+
+/// 单帧内已绘制文本的连续 Arena 命中区间（稳态零 per-string 堆分配）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextHitSpan {
+    /// 文本在逻辑坐标空间中的包围盒。
+    pub rect: Rect,
+    /// 绘制时的裁剪节点索引（`TEXT_CLIP_NONE` 表示无裁剪）。
+    pub clip_idx: u32,
+    /// 绘制深度 Z 序（数值越大越靠前）。
+    pub z: u16,
+    /// 在 `text_arena` 中的 UTF-8 字节起始偏移。
+    pub start: usize,
+    /// 在 `text_arena` 中的 UTF-8 字节结束偏移（开区间）。
+    pub end: usize,
+}
+
+impl TextHitSpan {
+    /// 返回该命中区间对应的 UTF-8 字节范围。
+    #[must_use]
+    pub const fn byte_range(&self) -> core::ops::Range<usize> {
+        self.start..self.end
+    }
+}
+
+/// 帧间复用容量的连续文本 Arena 快照（由 `UiCanvas` 产出并交还 `AppRuntime` 供右键复制反查）。
+#[derive(Debug, Default, Clone)]
+pub struct FrameTextArena {
+    /// 连续存储的未截断 UTF-8 原文缓冲。
+    pub text: String,
+    /// 与 `text` 偏移一一对应的命中区间列表。
+    pub spans: Vec<TextHitSpan>,
+    /// 对应帧的裁剪节点逻辑 AABB 列表（`[min_x, min_y, max_x, max_y]`）。
+    pub clip_aabbs: Vec<[f32; 4]>,
+}
+
+impl FrameTextArena {
+    /// 创建空的文本 Arena 容器。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            text: String::new(),
+            spans: Vec::new(),
+            clip_aabbs: Vec::new(),
+        }
+    }
+
+    /// 清空当前帧内容但保留底层容量，维持稳态零堆分配。
+    pub fn clear(&mut self) {
+        self.text.clear();
+        self.spans.clear();
+        self.clip_aabbs.clear();
+    }
+
+    /// 取出文本与区间缓冲区供下一帧 `UiCanvas::with_text_arena_bufs` 复用。
+    #[must_use]
+    pub fn take_bufs(&mut self) -> (String, Vec<TextHitSpan>) {
+        (
+            core::mem::take(&mut self.text),
+            core::mem::take(&mut self.spans),
+        )
+    }
+
+    /// 接收本帧 `UiCanvas` 产出的连续文本 Arena 缓冲区与裁剪 AABB 列表。
+    pub fn replace_from_bufs(
+        &mut self,
+        text: String,
+        spans: Vec<TextHitSpan>,
+        clip_aabbs: Vec<[f32; 4]>,
+    ) {
+        self.text = text;
+        self.spans = spans;
+        self.clip_aabbs = clip_aabbs;
+    }
+
+    /// 判断当前帧是否未记录任何文本命中区间。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.spans.is_empty()
+    }
+
+    /// 按顶层 Z 序优先与裁剪可见性查询给定逻辑坐标命中的未截断文本原文。
+    #[must_use]
+    pub fn hit_test(&self, pos: Vec2) -> Option<&str> {
+        let mut best: Option<&TextHitSpan> = None;
+        for span in &self.spans {
+            if !span.rect.contains_point(pos) {
+                continue;
+            }
+            if span.clip_idx != TEXT_CLIP_NONE {
+                if let Some(&[min_x, min_y, max_x, max_y]) =
+                    self.clip_aabbs.get(span.clip_idx as usize)
+                {
+                    if pos.x < min_x || pos.x > max_x || pos.y < min_y || pos.y > max_y {
+                        continue;
+                    }
+                    let rect_max = span.rect.max();
+                    if rect_max.x <= min_x
+                        || span.rect.origin.x >= max_x
+                        || rect_max.y <= min_y
+                        || span.rect.origin.y >= max_y
+                    {
+                        continue;
+                    }
+                }
+            }
+            let replace = match best {
+                None => true,
+                Some(prev) => span.z >= prev.z,
+            };
+            if replace {
+                best = Some(span);
+            }
+        }
+        best.and_then(|span| self.text.get(span.start..span.end))
+    }
+}
 
 /// 内置文本右键菜单语义分组。
 const BUILTIN_TEXT_MENU_SECTION: MenuSection = MenuSection::new("builtin.text", 0);

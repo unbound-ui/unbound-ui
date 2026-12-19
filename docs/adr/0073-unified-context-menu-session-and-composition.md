@@ -51,7 +51,7 @@
 ### 第五层：内置文本复制回退、尾部系统组与截图策略（#2391–#2395）
 
 - **内置文本右键菜单语义 ID 化与 `CopyOnly` 模式**：
-  - `BuiltinTextContextMenu` 的内置项统一绑定稳定语义标识：`builtin.copy_text`（`DevToolsStrings::copy`）与 `builtin.select_all`（`DevToolsStrings::select_all`），取消对显示文案或固定下标的耦合。
+  - `BuiltinTextContextMenu` 的内置项统一绑定稳定语义标识：`builtin.copy_text`（`DevToolsStrings::copy_text`）与 `builtin.select_all`（`DevToolsStrings::select_all`），取消对显示文案或固定下标的耦合。
   - 引入 `BuiltinTextContextMenuMode::{Selectable, CopyOnly}`：支持选区的文本控件使用 `Selectable`（`Copy` + `Select All`），不可选区但命中文本内容的静态文本/只读展示区经几何反查回退进入 `CopyOnly`（仅显示 `Copy`）。
   - 宿主不会向业务自定义上下文菜单自动注入 `builtin.copy_text`，避免干扰业务自身的编辑/复制语义。
 - **所有右键菜单尾部统一框架系统组**：

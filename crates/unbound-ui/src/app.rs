@@ -2256,6 +2256,9 @@ struct RunnerHost<A: UnboundApp> {
     #[cfg(feature = "control-plane")]
     control_offscreen_size_override: Option<(u32, u32)>,
     devtools_policy: DevToolsPolicy,
+    context_menu_screenshot_policy: unbound_app::ContextMenuScreenshotPolicy,
+    text_arena_buf: String,
+    text_spans_buf: Vec<TextHitSpan>,
     shortcut_engine: unbound_app::ShortcutEngine<unbound_app::CommandId>,
     console_devtools: DevToolsState,
     console_subscription: Option<ConsoleSubscriptionGuard>,
@@ -2851,12 +2854,15 @@ impl<A: UnboundApp> RunnerHost<A> {
             unbound_gpu::DevToolsWindowState::Closed,
         );
         let elapsed_secs = now.saturating_duration_since(self.started_at).as_secs_f64();
+        let arena_buf = core::mem::take(&mut self.text_arena_buf);
+        let spans_buf = core::mem::take(&mut self.text_spans_buf);
         let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale)
             .with_high_contrast(self.ctx.theme == ThemeKind::HighContrast)
             .with_surface_context(self.ctx.surface_context())
             .with_animation_context(elapsed_secs, self.ctx.reduced_motion)
             .with_motion_policy(self.ctx.motion_policy)
-            .with_viewport_slots(&self.viewport_slots);
+            .with_viewport_slots(&self.viewport_slots)
+            .with_text_arena_bufs(arena_buf, spans_buf);
 
         match splash_phase {
             SplashPhase::Showing => {
@@ -2956,6 +2962,9 @@ impl<A: UnboundApp> RunnerHost<A> {
         if canvas.animation_requested() {
             self.ctx.request_animation_frame();
         }
+        let (reclaimed_arena, reclaimed_spans) = canvas.take_text_arena_bufs();
+        self.text_arena_buf = reclaimed_arena;
+        self.text_spans_buf = reclaimed_spans;
         BuiltFrameScene {
             primitives: canvas.primitives,
             transforms: canvas.transforms,
@@ -5608,6 +5617,9 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         #[cfg(feature = "control-plane")]
         control_offscreen_size_override: None,
         devtools_policy: config.devtools_policy,
+        context_menu_screenshot_policy: config.context_menu_screenshot_policy,
+        text_arena_buf: String::new(),
+        text_spans_buf: Vec::new(),
         shortcut_engine: unbound_app::CommandRegistry::with_builtin_defaults()
             .build_engine(&unbound_app::KeymapOverrides::new()),
         console_devtools: {
@@ -5937,6 +5949,8 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
         ctx.set_backdrop(self.config.backdrop.to_window_backdrop());
         ctx.set_backdrop_strength(self.config.effective_backdrop_strength());
         ctx.set_frame_pacing_config(self.config.frame_pacing);
+        ctx.set_devtools_policy(self.config.devtools_policy);
+        ctx.set_context_menu_screenshot_policy(self.config.context_menu_screenshot_policy);
         self.sync_from_runtime_ctx(ctx);
     }
 
@@ -5980,10 +5994,15 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
         self.icon_frame_counter = self.icon_frame_counter.saturating_add(1);
         self.icon_atlas.begin_frame(self.icon_frame_counter);
         self.text.begin_frame(self.icon_frame_counter);
+        let (arena_buf, spans_buf) = view.take_text_arena_bufs();
         let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale)
             .with_high_contrast(self.ui_ctx.theme == ThemeKind::HighContrast)
-            .with_surface_context(self.ui_ctx.surface_context());
+            .with_surface_context(self.ui_ctx.surface_context())
+            .with_text_arena_bufs(arena_buf, spans_buf);
         self.app.draw(&self.ui_ctx, &mut canvas);
+        let (arena_buf, spans_buf) = canvas.take_text_arena_bufs();
+        let clip_aabbs = canvas.clip_aabbs();
+        view.set_frame_text_arena(arena_buf, spans_buf, clip_aabbs);
         let (out, backdrops, custom_viewports, compare_diff_params) = canvas.into_widget_output();
         view.push_with_compare_diff(FACADE_CONTENT_NODE_KEY, out, compare_diff_params);
         for req in backdrops {
@@ -6939,5 +6958,39 @@ mod tests {
         let mut sw_present = PresentConfig::from_sync_mode(&[], unbound_gpu::PresentSyncMode::Auto);
         assert!(!upgrade_present_for_backdrop(&mut sw_present, false, true));
         assert_eq!(sw_present.composite_alpha, CompositeAlphaMode::Opaque);
+    }
+
+    #[test]
+    fn facade_app_adapter_forwards_devtools_and_screenshot_policies_to_runtime() {
+        struct PolicyTestApp;
+        impl UnboundApp for PolicyTestApp {
+            fn draw(&mut self, _ctx: &AppContext, canvas: &mut UiCanvas<'_>) {
+                canvas.text_elided(
+                    Rect::new(16.0, 48.0, 120.0, 24.0),
+                    "Complete unelided text from UiCanvas arena",
+                    14.0,
+                    Token::TEXT_PRIMARY,
+                );
+            }
+        }
+
+        let cfg = AppConfig::default()
+            .with_devtools_policy(DevToolsPolicy::HotkeyOnly)
+            .with_context_menu_screenshot_policy(
+                unbound_app::ContextMenuScreenshotPolicy::Always,
+            );
+        let adapter = FacadeAppAdapter::new(cfg, PolicyTestApp);
+        let mut rt = unbound_app::AppRuntime::new(adapter, Vec2::new(640.0, 480.0));
+        let _ = rt.frame(0.016);
+
+        assert_eq!(rt.devtools_policy(), DevToolsPolicy::HotkeyOnly);
+        assert_eq!(
+            rt.context_menu_screenshot_policy(),
+            unbound_app::ContextMenuScreenshotPolicy::Always
+        );
+        assert_eq!(
+            rt.last_frame_text_arena().hit_test(Vec2::new(30.0, 56.0)),
+            Some("Complete unelided text from UiCanvas arena")
+        );
     }
 }

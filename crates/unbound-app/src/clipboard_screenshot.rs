@@ -399,12 +399,12 @@ fn map_capture_error(err: RenderCaptureError) -> ClipboardScreenshotError {
     }
 }
 
-/// 将剪贴板写入错误字符串归类为 [`ClipboardScreenshotError`]。
-fn map_clipboard_error(err: String) -> ClipboardScreenshotError {
+/// 将剪贴板写入错误字符串归类为 [`ClipboardScreenshotError`]，保留真实载荷字节数。
+fn map_clipboard_error(err: String, payload_bytes: usize) -> ClipboardScreenshotError {
     let lower = err.to_ascii_lowercase();
     if lower.contains("too large") || lower.contains("exceeds") || lower.contains("limit") {
         ClipboardScreenshotError::PayloadTooLarge {
-            bytes: 0,
+            bytes: payload_bytes,
             limit: MAX_CLIPBOARD_BYTES,
         }
     } else {
@@ -499,7 +499,6 @@ pub(crate) fn resolve_screenshot_target_node(
         return start_id;
     }
     let mut cur = start_id;
-    let mut deepest_valid = start_id;
     for _ in 0..128 {
         let data = world.node(cur);
         if cur == root || data.parent == cur {
@@ -508,7 +507,6 @@ pub(crate) fn resolve_screenshot_target_node(
         if is_full_page_scroll_container(world, cur, viewport) {
             break;
         }
-        deepest_valid = cur;
         if is_semantic_or_control_container(world, cur) {
             return cur;
         }
@@ -519,7 +517,6 @@ pub(crate) fn resolve_screenshot_target_node(
         cur = parent;
     }
     // 防全屏溢出不变量：绝不回退至窗口根或整页滚动视图；若无语义容器边界，停留在命中节点自身。
-    let _ = deepest_valid;
     start_id
 }
 
@@ -799,7 +796,8 @@ impl<A: Application> AppRuntime<A> {
         let Some(tex) = stored.result.rt_textures.first() else {
             return Err(ClipboardScreenshotError::MissingFinalColor);
         };
-        let _is_bgra = validate_supported_color_format(tex.meta.format, tex.meta.is_depth)?;
+        // BGRA -> RGBA 通道交换由下方 `readback_captured_texture_to_rgba8` 统一完成。
+        validate_supported_color_format(tex.meta.format, tex.meta.is_depth)?;
         let roi = compute_physical_screenshot_roi(
             logical_roi,
             raster_scale,
@@ -811,8 +809,9 @@ impl<A: Application> AppRuntime<A> {
         let cropped = crop_rgba8_roi(&full_rgba, src_w, src_h, roi)?;
         let width = roi[2];
         let height = roi[3];
+        let payload_bytes = cropped.len();
         self.try_clipboard_set_image_rgba(width, height, &cropped)
-            .map_err(map_clipboard_error)?;
+            .map_err(|err| map_clipboard_error(err, payload_bytes))?;
         Ok((width, height))
     }
 

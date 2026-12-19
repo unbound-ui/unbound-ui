@@ -242,7 +242,9 @@ pub mod settings;
 pub mod settings_archetypes;
 pub(crate) mod shell_context_menu;
 pub(crate) mod text_copy_fallback;
-pub use text_copy_fallback::{BUILTIN_COPY_TEXT_MENU_ID, BUILTIN_SELECT_ALL_MENU_ID};
+pub use text_copy_fallback::{
+    BUILTIN_COPY_TEXT_MENU_ID, BUILTIN_SELECT_ALL_MENU_ID, FrameTextArena, TextHitSpan,
+};
 pub mod snapshot_cache_pool;
 pub mod splash;
 pub mod startup_trace;
@@ -8002,6 +8004,8 @@ pub struct ViewBuilder<'a> {
     semantic_intents: &'a mut FxHashMap<u64, SemanticIntent>,
     /// 本帧通过自绘/批绘通道上报的逻辑语义子区（零 Taffy 节点增量）。
     semantic_regions: &'a mut Vec<(Option<NodeId>, SemanticRegion)>,
+    /// 帧间复用容量的连续文本 Arena（供 `UiCanvas` 写回并在右键回退时同步查询）。
+    frame_text_arena: &'a mut text_copy_fallback::FrameTextArena,
     /// 跨线程事件投递句柄：后台任务（如图片生成）完成后唤醒 UI 线程。
     event_sender: Option<AppEventSender>,
     depth: u16,
@@ -8382,6 +8386,23 @@ impl<'a> ViewBuilder<'a> {
             scale,
             self.ctx.theme == ThemeKind::HighContrast,
         );
+    }
+
+    /// 取出上一帧连续文本 Arena 缓冲区供 `UiCanvas::with_text_arena_bufs` 复用容量。
+    #[must_use]
+    pub fn take_text_arena_bufs(&mut self) -> (String, Vec<TextHitSpan>) {
+        self.frame_text_arena.take_bufs()
+    }
+
+    /// 写回本帧 `UiCanvas` 记录的连续文本 Arena 与裁剪 AABB 快照。
+    pub fn set_frame_text_arena(
+        &mut self,
+        text: String,
+        spans: Vec<TextHitSpan>,
+        clip_aabbs: Vec<[f32; 4]>,
+    ) {
+        self.frame_text_arena
+            .replace_from_bufs(text, spans, clip_aabbs);
     }
 
     /// 追加带 64B 双纹理对比参数表的控件输出（自动重定位 `compare_diff_idx` 索引，ADR-0144）。
@@ -20802,6 +20823,8 @@ pub struct AppRuntime<A: Application> {
     /// 请求原生材质只会得到「内容盖住材质」的结果，必须继续走自绘。
     premultiplied_surface: bool,
     node_keys: FxHashMap<u64, NodeId>,
+    /// 最近一帧 `UiCanvas` 上报的连续文本 Arena 快照（保留容量，供右键复制回退命中）。
+    last_frame_text_arena: text_copy_fallback::FrameTextArena,
     /// 命中区域键 → 所属控件节点键，由 `SceneCollector` 每帧登记。
     hit_owners: FxHashMap<u64, u64>,
     overlay_hit_owners: FxHashMap<u64, u64>,
@@ -21180,6 +21203,7 @@ impl<A: Application> AppRuntime<A> {
             last_observed_console_revision: 0,
             devtools_policy: unbound_devtools::DevToolsPolicy::Enabled,
             context_menu_screenshot_policy: ContextMenuScreenshotPolicy::default(),
+            last_frame_text_arena: text_copy_fallback::FrameTextArena::new(),
             last_right_click_pos: None,
             devtools_top_inset_override: None,
             full_viewport: viewport,
@@ -30303,6 +30327,7 @@ impl<A: Application> AppRuntime<A> {
             self.active_panel_stacks.borrow_mut().clear();
             self.animation_demand.borrow_mut().clear();
             self.active_content_animations.borrow_mut().clear();
+            self.last_frame_text_arena.clear();
             let mut view = ViewBuilder {
                 collector: &mut self.collector,
                 compare_diff_params: &mut self.compare_diff_params,
@@ -30332,6 +30357,7 @@ impl<A: Application> AppRuntime<A> {
                 title_bar_slot_shields: &mut self.title_bar_slot_shields,
                 semantic_intents: &mut self.semantic_intents,
                 semantic_regions: &mut self.semantic_regions,
+                frame_text_arena: &mut self.last_frame_text_arena,
                 event_sender,
                 depth: 0,
                 z_base: 0,
@@ -38728,7 +38754,8 @@ impl<A: Application> AppRuntime<A> {
     ///
     /// 优先级：
     /// 1. 既有 6 类 `selectable_widget_info` 可选控件（`Selectable` 档，保留选区优先复制）；
-    /// 2. 分层语义反查回退（`CopyOnly` 档：叶子裸文本 > 语义控件 > 容器直属非交互文本聚合）。
+    /// 2. 本帧 `UiCanvas` 连续文本 Arena 命中的叶子裸文本 / 截断原文（`CopyOnly` 档）；
+    /// 3. 分层语义反查回退（`CopyOnly` 档：语义控件 > 容器直属非交互文本聚合）。
     pub(crate) fn try_open_builtin_text_context_menu(&mut self, node: u64, anchor: Vec2) -> bool {
         let owner_key = self.resolve_mounted_widget_key(node);
         // 显式禁止复制的提示卡片、密码输入框与完全裁剪节点直接拒绝回退。
@@ -38752,7 +38779,20 @@ impl<A: Application> AppRuntime<A> {
             self.force_rebuild = true;
             return true;
         }
-        // 优先级 2–4：不可选中静态文本与卡片聚合（仅显示 Copy）。
+        // 优先级 2：本帧 `UiCanvas` 连续文本 Arena 命中的叶子裸文本或未截断原文。
+        if let Some(arena_text) = self.last_frame_text_arena.hit_test(anchor)
+            && !arena_text.is_empty()
+        {
+            self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
+                target_key: owner_key.unwrap_or(node),
+                anchor,
+                mode: text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly,
+                copy_payload: Some(arena_text.to_owned()),
+            });
+            self.force_rebuild = true;
+            return true;
+        }
+        // 优先级 3–4：不可选中静态文本与卡片聚合（仅显示 Copy）。
         let search_key = owner_key.unwrap_or(node);
         if let Some((target_key, text)) =
             text_copy_fallback::resolve_a11y_copy_text(self.semantics(), search_key, anchor)
@@ -38769,6 +38809,12 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         false
+    }
+
+    /// 返回最近一帧 `UiCanvas` 上报的连续文本 Arena 只读视图。
+    #[must_use]
+    pub fn last_frame_text_arena(&self) -> &text_copy_fallback::FrameTextArena {
+        &self.last_frame_text_arena
     }
 
     /// 按稳定语义 [`unbound_widgets::MenuItemId`] 执行内置文本右键菜单动作。
@@ -38788,6 +38834,14 @@ impl<A: Application> AppRuntime<A> {
                 if menu.mode == text_copy_fallback::BuiltinTextContextMenuMode::Selectable =>
             {
                 let _ = self.selectable_widget_select_all(menu.target_key);
+            }
+            unbound_devtools::BUILTIN_COPY_SCREENSHOT_MENU_ID => {
+                let origin = self.last_right_click_pos.unwrap_or(menu.anchor);
+                let _ = self.request_context_menu_screenshot_at(origin);
+            }
+            unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID => {
+                let origin = self.last_right_click_pos.unwrap_or(menu.anchor);
+                let _ = self.inspect_at(origin);
             }
             _ => {}
         }

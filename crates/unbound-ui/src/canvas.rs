@@ -51,28 +51,7 @@ pub(crate) struct CanvasCustomViewport {
     pub prim_range: core::ops::Range<usize>,
 }
 
-/// 单帧内已绘制文本的连续 Arena 命中区间（稳态零 per-string 堆分配）。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TextHitSpan {
-    /// 文本在逻辑坐标空间中的包围盒。
-    pub rect: Rect,
-    /// 绘制时的裁剪节点索引（`CLIP_NONE` 表示无裁剪）。
-    pub clip_idx: u32,
-    /// 绘制深度 Z 序（数值越大越靠前）。
-    pub z: u16,
-    /// 在 `text_arena` 中的 UTF-8 字节起始偏移。
-    pub start: usize,
-    /// 在 `text_arena` 中的 UTF-8 字节结束偏移（开区间）。
-    pub end: usize,
-}
-
-impl TextHitSpan {
-    /// 返回该命中区间对应的 UTF-8 字节范围。
-    #[must_use]
-    pub const fn byte_range(&self) -> core::ops::Range<usize> {
-        self.start..self.end
-    }
-}
+pub use unbound_app::TextHitSpan;
 
 /// 当 `opaque_surface == true` 时置位 `PrimFlags::OPAQUE_SURFACE`。
 ///
@@ -954,6 +933,16 @@ impl<'a> UiCanvas<'a> {
             core::mem::take(&mut self.text_arena),
             core::mem::take(&mut self.text_spans),
         )
+    }
+
+    /// 导出本帧裁剪节点的逻辑 AABB 列表（无文本命中区间时返回空 `Vec`，零多余分配）。
+    #[must_use]
+    pub fn clip_aabbs(&self) -> Vec<[f32; 4]> {
+        if self.text_spans.is_empty() {
+            Vec::new()
+        } else {
+            self.clips.iter().map(|clip| clip.aabb_clip).collect()
+        }
     }
 
     /// 清空本帧已记录的文本 Arena 内容并保留底层容量。

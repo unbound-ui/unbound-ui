@@ -1122,7 +1122,7 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 
 - **`Selectable` / `CopyOnly`（`BuiltinTextContextMenuMode`）**：内置文本右键菜单的两种模式。`Selectable` 面向具备可编辑/可选区语义的文本控件（提供 `builtin.copy_text` 与 `builtin.select_all`）；`CopyOnly` 面向经几何反查回退命中的静态文本/只读展示区（仅提供 `builtin.copy_text`）。
 - **几何反查回退（Geometry Hit-Test Text Fallback）**：当右键点击未命中显式可选文本控件或业务自定义菜单时，宿主沿命中节点几何范围反查最近文本图元/语义片段以决定是否弹出 `CopyOnly` 菜单的确定性回退机制。
-- **`TextHitSpan`**：几何反查命中的文本片段描述结构，承载归一化后的文本内容与对应源节点/矩形范围，供 `CopyOnly` 右键菜单执行复制写入。
+- **`TextHitSpan`**：单帧连续文本 Arena（`FrameTextArena` / `UiCanvas`）的命中区间描述符，仅存储逻辑矩形 `rect`、裁剪节点索引 `clip_idx`、绘制深度 `z` 与指向底层 `text_arena: String` 的 UTF-8 字节偏移 `[start, end)`，实现稳态零 per-string 堆分配。
 - **`ContextMenuScreenshotPolicy`**：控制所有右键菜单尾部框架系统组中 `builtin.copy_screenshot` 显隐的三态策略枚举（`FollowDevTools` / `Always` / `Disabled`，默认 `FollowDevTools`）；与 `DevToolsPolicy` 组合决定宿主是否注入节点/容器区域截图入口。
 
 
