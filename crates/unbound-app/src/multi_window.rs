@@ -9940,6 +9940,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         let _ = ctx.runtime.prepare_docked_preview_slots(renderer);
                         let _ = ctx.runtime.poll_pending_frame_pixel_history(renderer);
                         let _ = ctx.runtime.poll_pending_frame_export(renderer);
+                        let _ = ctx.runtime.poll_pending_clipboard_screenshot(renderer);
                         renderer
                             .set_live_diagnostic_mode(ctx.runtime.desired_live_diagnostic_mode());
                         let render_started = Instant::now();

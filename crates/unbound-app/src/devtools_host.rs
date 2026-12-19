@@ -6807,7 +6807,7 @@ fn resolve_replay_target_for_event(ev: &unbound_gpu::PassEventNode) -> unbound_g
 }
 
 /// 将已捕获的 GPU 纹理（Color 或 Depth）回读为紧凑 RGBA8 像素缓冲。
-fn readback_captured_texture_to_rgba8(
+pub(crate) fn readback_captured_texture_to_rgba8(
     gpu: &unbound_gpu::device::Gpu,
     tex: &unbound_gpu::capture::CapturedRtTexture,
 ) -> Result<(u32, u32, Vec<u8>), String> {
