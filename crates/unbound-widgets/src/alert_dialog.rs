@@ -9,7 +9,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER, ScopeId};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
@@ -417,7 +417,20 @@ pub fn emit_alert_dialog(
         // 确认按钮：按色调填充。
         surface(layout.confirm, 4.0, desc.tone.fill(), desc.z + 2),
     ];
+    let clip_left = (desc.rect.origin.x + 4.0).min(desc.rect.max().x);
+    let clip_right = (desc.rect.max().x - 4.0).max(clip_left);
+    let clip_top = (desc.rect.origin.y + 4.0).min(desc.rect.max().y);
+    let clip_bottom = (desc.rect.max().y - 4.0).max(clip_top);
+    let dialog_clip_idx: u32 = 0;
+    let clips = vec![GpuClipNode::from_aabb([
+        clip_left,
+        clip_top,
+        clip_right,
+        clip_bottom,
+    ])];
+
     let mut payloads = Vec::with_capacity(glyphs.len());
+    let glyph_start = primitives.len();
     crate::primitive::glyphs(
         glyphs,
         Token::TEXT_PRIMARY,
@@ -425,6 +438,11 @@ pub fn emit_alert_dialog(
         &mut primitives,
         &mut payloads,
     );
+    if let Some(slice) = primitives.get_mut(glyph_start..) {
+        for prim in slice {
+            prim.clip_idx = dialog_clip_idx;
+        }
+    }
 
     let dialog_label = if desc.title.is_empty() {
         "Alert".to_owned()
@@ -460,6 +478,7 @@ pub fn emit_alert_dialog(
     let mut raw_output = WidgetOutput {
         primitives,
         payloads,
+        clips,
         hit: Some(card_hit),
         a11y: Some(a11y),
         focusable: false,
@@ -521,6 +540,7 @@ pub fn emit_alert_dialog(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unbound_gpu::data::CLIP_NONE;
 
     fn desc() -> AlertDialogDesc {
         AlertDialogDesc::new(Rect::new(340.0, 300.0, 420.0, 200.0), "Delete workspace?")
@@ -654,5 +674,35 @@ mod tests {
         let mut solid_collector = crate::SceneCollector::new(0);
         solid_collector.push(7, output.output);
         assert!(solid_collector.backdrops.is_empty());
+    }
+
+    #[test]
+    fn alert_dialog_binds_hardware_clip_for_glyphs() {
+        let dialog = desc();
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let glyph = GlyphQuad {
+            rect: Rect::new(dialog.rect.origin.x + 28.0, dialog.rect.origin.y + 28.0, 12.0, 12.0),
+            uv: [0.0; 4],
+            layer: 0,
+            color: false,
+            msdf: false,
+            phase: 0,
+        };
+        let result = emit_alert_dialog(9, viewport, &dialog, &[glyph], ControlState::default());
+        let ov = &result.output.overlays[0];
+        assert!(!ov.clips.is_empty());
+        let [l, t, r, b] = ov.clips[0].aabb_clip;
+        assert!(l >= dialog.rect.origin.x);
+        assert!(t >= dialog.rect.origin.y);
+        assert!(r <= dialog.rect.max().x);
+        assert!(b <= dialog.rect.max().y);
+        let glyph_prims: Vec<_> = ov
+            .primitives
+            .iter()
+            .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+            .collect();
+        assert_eq!(glyph_prims.len(), 1);
+        assert_ne!(glyph_prims[0].clip_idx, CLIP_NONE);
+        assert!((glyph_prims[0].clip_idx as usize) < ov.clips.len());
     }
 }

@@ -619,14 +619,26 @@ impl UiWidget for ManagedNoticeCardWidget {
         let has_title = !self.entry.display_title().is_empty();
         let mut glyph_set = NoticeGlyphSet::default();
         for (line_idx, line) in lines.iter().enumerate() {
-            let shaped = text_ctx.shape_line(
-                full_text.get(line.text_range.clone()).unwrap_or(""),
-                line.rect,
-                line.font_size,
-                line.weight,
-                AlignX::Left,
-                AlignY::Middle,
-            );
+            let text_slice = full_text.get(line.text_range.clone()).unwrap_or("");
+            let shaped = if has_title && line_idx == 0 {
+                text_ctx.shape_line_ellipsized(
+                    text_slice,
+                    line.rect,
+                    line.font_size,
+                    line.weight,
+                    AlignX::Left,
+                    AlignY::Middle,
+                )
+            } else {
+                text_ctx.shape_line(
+                    text_slice,
+                    line.rect,
+                    line.font_size,
+                    line.weight,
+                    AlignX::Left,
+                    AlignY::Middle,
+                )
+            };
             if has_title && line_idx == 0 {
                 glyph_set.title_glyphs.extend(shaped);
             } else {
@@ -649,7 +661,7 @@ impl UiWidget for ManagedNoticeCardWidget {
                 } else {
                     action_layout.rect
                 };
-                let shaped = text_ctx.shape_line(
+                let shaped = text_ctx.shape_line_ellipsized(
                     &action.label,
                     text_rect,
                     NOTICE_BUTTON_FONT_SIZE,
@@ -665,24 +677,28 @@ impl UiWidget for ManagedNoticeCardWidget {
             }
         }
         if let Some(details_r) = layout.details_rect {
-            glyph_set.button_glyphs.extend(text_ctx.shape_line(
-                NOTICE_DETAILS_DEFAULT_LABEL,
-                details_r,
-                NOTICE_BUTTON_FONT_SIZE,
-                500,
-                AlignX::Center,
-                AlignY::Middle,
-            ));
+            glyph_set
+                .button_glyphs
+                .extend(text_ctx.shape_line_ellipsized(
+                    NOTICE_DETAILS_DEFAULT_LABEL,
+                    details_r,
+                    NOTICE_BUTTON_FONT_SIZE,
+                    500,
+                    AlignX::Center,
+                    AlignY::Middle,
+                ));
         }
         if let Some(expand_r) = layout.expand_rect {
-            glyph_set.button_glyphs.extend(text_ctx.shape_line(
-                notice_expand_label(state.expanded),
-                expand_r,
-                NOTICE_BUTTON_FONT_SIZE,
-                500,
-                AlignX::Center,
-                AlignY::Middle,
-            ));
+            glyph_set
+                .button_glyphs
+                .extend(text_ctx.shape_line_ellipsized(
+                    notice_expand_label(state.expanded),
+                    expand_r,
+                    NOTICE_BUTTON_FONT_SIZE,
+                    500,
+                    AlignX::Center,
+                    AlignY::Middle,
+                ));
         }
 
         let controls = state.control_states(control, self.entry.actions.len());
@@ -812,7 +828,7 @@ impl UiWidget for NoticeOverflowBarWidget {
                 .push(surface(rect, NOTICE_RADIUS, tint, 1));
         }
 
-        let shaped = text_ctx.shape_line(
+        let shaped = text_ctx.shape_line_ellipsized(
             &self.label,
             rect,
             NOTICE_BUTTON_FONT_SIZE,
@@ -920,7 +936,7 @@ impl UiWidget for NoticeHostActionButtonWidget {
             rect.height(),
         );
         let opacity = self.opacity.clamp(0.0, 1.0);
-        let shaped = text_ctx.shape_line(
+        let shaped = text_ctx.shape_line_ellipsized(
             &self.label,
             draw_rect,
             NOTICE_BUTTON_FONT_SIZE,

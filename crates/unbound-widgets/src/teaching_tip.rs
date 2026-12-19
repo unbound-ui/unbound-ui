@@ -10,10 +10,17 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use unbound_gpu::data::GpuClipNode;
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
+
 use crate::button::BUTTON_LAYER;
+use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::{ControlState, PointerPhase, WidgetOutput};
+
+const TEACHING_TIP_CONTENT_CLIP_IDX: u32 = 0;
+const TEACHING_TIP_CLOSE_ICON_SIZE: f32 = 12.0;
 
 /// 卡片圆角。对齐 WinUI `OverlayCornerRadius = 8`（TeachingTip 的 CornerRadius）。
 pub const TEACHING_TIP_RADIUS: f32 = 8.0;
@@ -274,6 +281,35 @@ pub fn emit_teaching_tip(
         0.0,
         z + 4,
     ));
+    let mut icons = Vec::new();
+    if desc.closable {
+        let close_icon_color = if disabled {
+            Token::TEXT_DISABLED
+        } else {
+            Token::TEXT_PRIMARY
+        };
+        icons.push(IconDrawCommand::centered(
+            IconSource::fluent(FluentIcon::Close),
+            desc.close_rect(),
+            TEACHING_TIP_CLOSE_ICON_SIZE,
+            IconRenderOptions::new(close_icon_color)
+                .with_disabled(disabled)
+                .with_z(z + 5),
+        ));
+    }
+
+    let clip_left = (rect.origin.x + 4.0).min(rect.max().x);
+    let clip_right = (rect.max().x - 4.0).max(clip_left);
+    let clip_top = (rect.origin.y + 4.0).min(rect.max().y);
+    let clip_bottom = (rect.max().y - 4.0).max(clip_top);
+    let clips = vec![GpuClipNode::from_aabb([
+        clip_left,
+        clip_top,
+        clip_right,
+        clip_bottom,
+    ])];
+
+    let glyph_start = primitives.len();
     emit_glyphs(
         text_glyphs,
         if disabled {
@@ -285,12 +321,18 @@ pub fn emit_teaching_tip(
         &mut primitives,
         &mut payloads,
     );
+    for prim in &mut primitives[glyph_start..] {
+        prim.clip_idx = TEACHING_TIP_CONTENT_CLIP_IDX;
+    }
+
     let focus_visual = (control.focus_visible && !disabled)
         .then(|| crate::FocusVisualSpec::standard(rect, desc.radius));
 
     let mut out = WidgetOutput {
         primitives,
         payloads,
+        clips,
+        icons,
         hit: (!disabled).then(|| {
             HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)
                 .with_shape(Shape::Rounded {
@@ -525,5 +567,41 @@ mod tests {
             assert!(collector.backdrops.is_empty());
             assert_eq!(collector.primitives[0].opacity(), 1.0);
         }
+    }
+
+    #[test]
+    fn close_icon_and_glyph_hardware_clip_are_emitted() {
+        let d = desc();
+        let raw_glyphs = [GlyphQuad {
+            rect: Rect::new(50.0, 50.0, 12.0, 14.0),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            layer: 0,
+            color: false,
+            msdf: false,
+            phase: 0,
+        }];
+        let out = emit_teaching_tip(42, &d, ControlState::default(), &mut raw_glyphs.clone());
+        assert_eq!(out.icons.len(), 1);
+        assert_eq!(out.icons[0].source, IconSource::fluent(FluentIcon::Close));
+        assert!(d.close_rect().contains_rect(&out.icons[0].rect));
+
+        assert_eq!(out.clips.len(), 1);
+        let [min_x, min_y, max_x, max_y] = out.clips[0].aabb_clip;
+        assert!(min_x >= d.rect.origin.x);
+        assert!(min_y >= d.rect.origin.y);
+        assert!(max_x <= d.rect.max().x);
+        assert!(max_y <= d.rect.max().y);
+
+        let glyph_start = out.primitives.len() - raw_glyphs.len();
+        assert!(
+            out.primitives[glyph_start..]
+                .iter()
+                .all(|p| p.clip_idx == TEACHING_TIP_CONTENT_CLIP_IDX
+                    && p.clip_idx != unbound_gpu::data::CLIP_NONE)
+        );
+
+        let no_close = desc().without_close();
+        let out_no_close = emit_teaching_tip(43, &no_close, ControlState::default(), &mut []);
+        assert!(out_no_close.icons.is_empty());
     }
 }

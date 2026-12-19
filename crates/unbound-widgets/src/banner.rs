@@ -8,6 +8,7 @@
 
 use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
+use unbound_gpu::data::{CLIP_NONE, GpuClipNode, PrimType};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphQuad, TextEngine};
@@ -774,7 +775,40 @@ impl BannerDesc {
     let focus_visual = (state.focus_visible)
         .then(|| crate::FocusVisualSpec::standard(desc.rect, BANNER_RADIUS));
 
+    let content_r = desc.content_rect_with_actions(action_layout);
+    let clip_left = (content_r.origin.x - 2.0)
+        .max(badge_r.max().x + 2.0)
+        .max(desc.rect.origin.x + 1.0)
+        .min(desc.rect.max().x);
+    let clip_right = (content_r.max().x + 2.0)
+        .min(
+            desc.copy_rect()
+                .map_or(desc.rect.max().x - 2.0, |r| r.origin.x - 2.0),
+        )
+        .min(
+            desc.dismiss_rect()
+                .map_or(desc.rect.max().x - 2.0, |r| r.origin.x - 2.0),
+        )
+        .min(desc.rect.max().x - 2.0)
+        .max(clip_left);
+    let clip_top = (desc.rect.origin.y + 4.0).min(desc.rect.max().y);
+    let clip_bottom = if action_layout.wrapped_to_bottom {
+        (content_r.max().y + 2.0)
+            .min(desc.rect.max().y - 4.0)
+            .max(clip_top)
+    } else {
+        (desc.rect.max().y - 4.0).max(clip_top)
+    };
+    let mut clips = vec![GpuClipNode::from_aabb([
+        clip_left,
+        clip_top,
+        clip_right,
+        clip_bottom,
+    ])];
+
     if !label_glyphs.is_empty() {
+        let content_clip_idx = 0;
+        let glyph_start = primitives.len();
         glyphs(
             label_glyphs,
             Token::TEXT_PRIMARY,
@@ -782,6 +816,11 @@ impl BannerDesc {
             &mut primitives,
             &mut payloads,
         );
+        if let Some(slice) = primitives.get_mut(glyph_start..) {
+            for prim in slice {
+                prim.clip_idx = content_clip_idx;
+            }
+        }
     }
 
     let hit = (!state.disabled).then(|| {
@@ -818,6 +857,7 @@ impl BannerDesc {
         ..Default::default()
     };
 
+    let action_prim_start = primitives.len();
     emit_notice_action_buttons(
         node,
         &desc.actions,
@@ -832,6 +872,55 @@ impl BannerDesc {
         &mut icons,
         &mut out,
     );
+    if !action_layout.rects.is_empty()
+        && primitives[action_prim_start..]
+            .iter()
+            .any(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+    {
+        let mut action_union = action_layout.rects[0];
+        for r in &action_layout.rects[1..] {
+            action_union = action_union.union(r);
+        }
+        let act_left = action_union
+            .origin
+            .x
+            .max(desc.rect.origin.x + 2.0)
+            .min(desc.rect.max().x);
+        let mut act_right = action_union.max().x.min(desc.rect.max().x - 2.0);
+        if !action_layout.wrapped_to_bottom {
+            if let Some(copy_r) = desc.copy_rect() {
+                act_right = act_right.min(copy_r.origin.x - 2.0);
+            }
+            if let Some(close_r) = desc.dismiss_rect() {
+                act_right = act_right.min(close_r.origin.x - 2.0);
+            }
+        }
+        let act_right = act_right.max(act_left);
+        let act_top = action_union
+            .origin
+            .y
+            .max(desc.rect.origin.y + 2.0)
+            .min(desc.rect.max().y);
+        let act_bottom = action_union
+            .max()
+            .y
+            .min(desc.rect.max().y - 2.0)
+            .max(act_top);
+        let action_clip_idx = u32::try_from(clips.len()).unwrap_or(CLIP_NONE - 1);
+        clips.push(GpuClipNode::from_aabb([
+            act_left,
+            act_top,
+            act_right,
+            act_bottom,
+        ]));
+        if let Some(slice) = primitives.get_mut(action_prim_start..) {
+            for prim in slice {
+                if matches!(prim.prim_type(), PrimType::Glyph | PrimType::GlyphColor) {
+                    prim.clip_idx = action_clip_idx;
+                }
+            }
+        }
+    }
 
     if let Some(copy_r) = copy_rect
         && !state.disabled
@@ -854,6 +943,7 @@ impl BannerDesc {
 
     out.primitives = primitives;
     out.payloads = payloads;
+    out.clips = clips;
     out.icons = icons;
     out
     }
@@ -1036,5 +1126,64 @@ mod tests {
                 sub_key: Some(banner_action_node(55, 0)),
             })
         );
+    }
+
+    #[test]
+    fn banner_binds_hardware_clips_for_label_and_action_glyphs() {
+        let desc = BannerDesc::new(
+            Rect::new(0.0, 20.0, 520.0, 48.0),
+            "Long banner status message",
+            Severity::Warning,
+        )
+        .with_action(NoticeAction::primary("fix", "Fix"));
+        let action_layout = desc.layout_actions_estimated();
+        let make_glyph = |r: Rect| GlyphQuad {
+            rect: r,
+            uv: [0.0; 4],
+            layer: 0,
+            color: false,
+            msdf: false,
+            phase: 0,
+        };
+        let label_glyph = make_glyph(Rect::new(48.0, 36.0, 14.0, 12.0));
+        let action_glyph = make_glyph(Rect::new(
+            action_layout.rects[0].origin.x + 8.0,
+            action_layout.rects[0].origin.y + 6.0,
+            12.0,
+            12.0,
+        ));
+        let states = BannerControlStates::from_legacy(ControlState::default(), desc.actions.len());
+        let out = desc.render_with_actions(
+            88,
+            &[label_glyph],
+            &action_layout,
+            &[vec![action_glyph]],
+            &states,
+        );
+        assert!(out.clips.len() >= 2, "expected content and action clips");
+        for clip in &out.clips {
+            let [l, t, r, b] = clip.aabb_clip;
+            assert!(l >= desc.rect.origin.x);
+            assert!(t >= desc.rect.origin.y);
+            assert!(r <= desc.rect.max().x);
+            assert!(b <= desc.rect.max().y);
+        }
+        let content_clip = &out.clips[0];
+        if let Some(copy_r) = desc.copy_rect() {
+            assert!(content_clip.aabb_clip[2] <= copy_r.origin.x);
+        }
+        if let Some(close_r) = desc.dismiss_rect() {
+            assert!(content_clip.aabb_clip[2] <= close_r.origin.x);
+        }
+        let glyph_prims: Vec<_> = out
+            .primitives
+            .iter()
+            .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+            .collect();
+        assert_eq!(glyph_prims.len(), 2);
+        for prim in glyph_prims {
+            assert_ne!(prim.clip_idx, CLIP_NONE);
+            assert!((prim.clip_idx as usize) < out.clips.len());
+        }
     }
 }
