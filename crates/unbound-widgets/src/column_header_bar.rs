@@ -63,6 +63,9 @@ const CELL_HORIZONTAL_PADDING: f32 = 8.0;
 /// 独立排序矢量箭头占位边长（`12px`）。
 const SORT_ARROW_SIZE: f32 = 12.0;
 
+/// 未排序列在悬停或按压时 `FluentIcon::Sort` 提示箭头的克制不透明度（落在 `0.45–0.55` 区间）。
+const UNSORTED_SORT_HINT_OPACITY: f32 = 0.48;
+
 /// 表头列标题的水平对齐方式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ColumnHeaderAlign {
@@ -471,7 +474,8 @@ fn compute_column_header_layout_for_order(
         content_width += w;
 
         let cell_rect = Rect::new(cursor_x, bar_y, w, bar_h);
-        let divider_v_inset = (bar_h * 0.18).clamp(3.0, 6.0);
+        // 静息态收敛为 Win11 资源管理器风格的居中短细线（线高约占表头高度 44%）。
+        let divider_v_inset = (bar_h * 0.28).clamp(5.0, 9.0);
         let divider_rect = Rect::new(
             (cursor_x + w - COLUMN_DIVIDER_WIDTH).round(),
             bar_y + divider_v_inset,
@@ -1371,7 +1375,11 @@ pub fn emit_column_header_bar_chrome(
                             } else {
                                 Token::TEXT_SECONDARY
                             },
-                            if hover_visible { 1.0 } else { 0.0 },
+                            if hover_visible {
+                                UNSORTED_SORT_HINT_OPACITY
+                            } else {
+                                0.0
+                            },
                             SemanticIconMotion::SemanticRig.default_spec(),
                             None,
                             None,
@@ -1461,7 +1469,7 @@ pub fn emit_column_header_bar_chrome(
             }
         }
 
-        // 4. 列间 1px 竖分隔线（拖拽中或悬停边界时强调高亮）
+        // 4. 列间 1px 竖分隔线（静息态为居中短细线；拖拽中或悬停边界时拉长并强化对比度）
         if desc.show_dividers {
             let divider_color = if control.disabled {
                 Token::DIVIDER
@@ -1472,8 +1480,20 @@ pub fn emit_column_header_bar_chrome(
             } else {
                 Token::DIVIDER
             };
+            let divider_rect = if !control.disabled && (resizing_this || resize_hovered) {
+                let bar_h = desc.rect.size.y.max(0.0);
+                let active_v_inset = (bar_h * 0.14).clamp(2.0, 4.0);
+                Rect::new(
+                    cell.divider_rect.origin.x,
+                    desc.rect.origin.y + active_v_inset,
+                    cell.divider_rect.size.x,
+                    (bar_h - active_v_inset * 2.0).max(0.0),
+                )
+            } else {
+                cell.divider_rect
+            };
             primitives.push(instance(
-                cell.divider_rect,
+                divider_rect,
                 [0.0; 4],
                 divider_color,
                 Token::NONE,
@@ -1699,9 +1719,16 @@ mod tests {
         let c0 = layout.cells[0];
         assert!((c0.cell_rect.origin.x - (-24.0)).abs() < 0.01);
         assert!((c0.cell_rect.size.x - 200.0).abs() < 0.01);
-        // 1px 竖分隔线位于列右边缘
+        // 1px 竖分隔线位于列右边缘，静息态为居中短细线（高度约占表头高度 40%–44%）
         assert!((c0.divider_rect.size.x - 1.0).abs() < 0.01);
         assert!((c0.divider_rect.origin.x - 175.0).abs() < 0.01);
+        assert!((c0.divider_rect.origin.y - 8.96).abs() < 0.01);
+        assert!((c0.divider_rect.size.y - 14.08).abs() < 0.01);
+        let divider_ratio = c0.divider_rect.size.y / COLUMN_HEADER_BAR_HEIGHT;
+        assert!(
+            (0.40..=0.44).contains(&divider_ratio),
+            "expected rest divider height ratio in 0.40..=0.44, got {divider_ratio}"
+        );
         // 8px 调宽热区以列右边缘 176.0 为中心
         let r0 = c0.resize_rect.expect("column 0 resize handle");
         assert!((r0.size.x - 8.0).abs() < 0.01);
@@ -2255,7 +2282,7 @@ mod tests {
             ));
         }
 
-        // 2. 未排序列悬停：淡入 TEXT_TERTIARY (opacity=1.0)，且过滤按钮严格封顶 M1
+        // 2. 未排序列悬停：克制淡入 TEXT_SECONDARY (opacity=0.48)，且过滤按钮严格封顶 M1
         let out_hover = emit_column_header_bar(
             node,
             &unsorted_desc,
@@ -2270,7 +2297,7 @@ mod tests {
             .collect();
         assert_eq!(sort_icons.len(), 3);
         assert_eq!(sort_icons[0].options.opacity, 0.0);
-        assert_eq!(sort_icons[1].options.opacity, 1.0);
+        assert!((sort_icons[1].options.opacity - 0.48).abs() < 1e-4);
         assert_eq!(sort_icons[1].options.color, Token::TEXT_SECONDARY);
         assert_eq!(sort_icons[2].options.opacity, 0.0);
 
@@ -2346,5 +2373,70 @@ mod tests {
             resolved_shapes.windows(2).all(|w| w[0] == w[1]),
             "sort states must keep constant resolved shape: {resolved_shapes:?}"
         );
+    }
+
+    #[test]
+    fn divider_elongates_and_strengthens_contrast_on_resize_hover_and_drag() {
+        let desc = sample_desc();
+        let vertical_dividers = |out: &WidgetOutput| {
+            out.primitives
+                .iter()
+                .filter(|p| {
+                    unbound_gpu::data::GpuPrimitiveInstance::unpack_type(p.prim_type_and_flags).2
+                        == SubElement::Border as u16
+                        && (p.size[0] - COLUMN_DIVIDER_WIDTH).abs() < 0.01
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // 1. 静息态：居中短细线（高度 14.08px，top 8.96px）且使用 Token::DIVIDER
+        let idle_state = ColumnHeaderBarState::new();
+        let idle_out = emit_column_header_bar(10, &desc, &idle_state, ControlState::default(), &[]);
+        let idle_divs = vertical_dividers(&idle_out);
+        assert_eq!(idle_divs.len(), 3);
+        assert!((idle_divs[0].local_pos[1] - 8.96).abs() < 0.01);
+        assert!((idle_divs[0].size[1] - 14.08).abs() < 0.01);
+        assert_eq!(idle_divs[0].fill_token_or_uv as u16, Token::DIVIDER.raw());
+
+        // 2. 悬停列 0 调宽热区：列 0 竖线拉长至 24.0px（top 4.0px）并使用 Token::OUTLINE_STRONG，邻列保持静息短线
+        let mut hover_state = ColumnHeaderBarState::new();
+        hover_state.hovered_hit = Some(ColumnHeaderHitKind::ResizeHandle(0));
+        let hover_out =
+            emit_column_header_bar(10, &desc, &hover_state, ControlState::default(), &[]);
+        let hover_divs = vertical_dividers(&hover_out);
+        assert_eq!(hover_divs.len(), 3);
+        assert!((hover_divs[0].local_pos[1] - 4.0).abs() < 0.01);
+        assert!((hover_divs[0].size[1] - 24.0).abs() < 0.01);
+        assert!(hover_divs[0].size[1] > idle_divs[0].size[1]);
+        assert_eq!(
+            hover_divs[0].fill_token_or_uv as u16,
+            Token::OUTLINE_STRONG.raw()
+        );
+        assert!((hover_divs[1].size[1] - 14.08).abs() < 0.01);
+        assert_eq!(hover_divs[1].fill_token_or_uv as u16, Token::DIVIDER.raw());
+
+        // 3. 拖拽列 0 边界调宽：列 0 竖线保持拉长 24.0px 并强化为 Token::PRIMARY
+        let mut drag_state = ColumnHeaderBarState::new();
+        assert!(drag_state.handle_pointer_event(
+            &desc,
+            PointerEvent::Down {
+                target: Some(10),
+                position: Vec2::new(200.0, 16.0),
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+            1_000,
+        ));
+        assert!(drag_state.is_resizing());
+        let drag_out = emit_column_header_bar(10, &desc, &drag_state, ControlState::default(), &[]);
+        let drag_divs = vertical_dividers(&drag_out);
+        assert_eq!(drag_divs.len(), 3);
+        assert!((drag_divs[0].local_pos[1] - 4.0).abs() < 0.01);
+        assert!((drag_divs[0].size[1] - 24.0).abs() < 0.01);
+        assert_eq!(drag_divs[0].fill_token_or_uv as u16, Token::PRIMARY.raw());
+
+        // 4. 静息 / 悬停边界 / 拖拽边界三态图元数量严格恒定
+        assert_eq!(idle_out.primitives.len(), hover_out.primitives.len());
+        assert_eq!(idle_out.primitives.len(), drag_out.primitives.len());
     }
 }
