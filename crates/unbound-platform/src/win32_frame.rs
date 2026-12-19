@@ -744,7 +744,9 @@ pub(crate) mod win32 {
                 }
                 0x0232 /* WM_EXITSIZEMOVE */
                 | 0x001F /* WM_CANCELMODE */
-                | 0x0215 /* WM_CAPTURECHANGED */ => {
+                | 0x0215 /* WM_CAPTURECHANGED */
+                | 0x00A2 /* WM_NCLBUTTONUP */
+                | 0x0008 /* WM_KILLFOCUS */ => {
                     metrics.resize_anchor.store(
                         crate::resize::ResizeAnchor::NONE.to_bits(),
                         Ordering::Release,

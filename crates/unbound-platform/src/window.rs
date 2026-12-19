@@ -1306,10 +1306,10 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
             }
         }
         PlatformEvent::Moved { .. } => {
-            // 模态拖拽缩放期间（`nc_mouse_down_or_sizemove` 或存在活跃 `ResizeAnchor`），
-            // 拖拽左/上边缘时 Windows 会先派发 `WM_MOVE` 再紧跟 `WM_SIZE`；
-            // 此时不提前调用 `pacer.request_immediate(now)`，统一由紧随的 `WM_SIZE` 驱动同步刷帧。
-            if !(state.modal_resize_active || state.resize_anchor.is_active()) {
+            // 仅在由 `WM_SIZING` 触发的左/上边缘拖拽缩放期间（`resize_anchor.is_active()`）
+            // 抑制 `Moved` 的 `pacer.request_immediate(now)`，统一由紧随的 `WM_SIZE` 驱动同步刷帧；
+            // 纯标题栏拖拽移动窗口（未触发 `WM_SIZING`，`resize_anchor == NONE`）照常唤醒。
+            if !state.resize_anchor.is_active() {
                 state.pacer.request_immediate(now);
             }
             out.push(event.clone());
@@ -1652,11 +1652,11 @@ mod tests {
     }
 
     #[test]
-    fn moved_does_not_wake_during_modal_resize_or_active_anchor() {
+    fn moved_suppresses_wake_only_when_resize_anchor_is_active() {
         let config = WindowConfig::default();
         let now = Instant::now();
 
-        // 1. 仅置位 modal_resize_active（如 nc_mouse_down_or_sizemove）。
+        // 1. 纯标题栏拖拽移动（未触发 WM_SIZING，resize_anchor == NONE）：不应误抑制 Moved 唤醒。
         let mut state = PlatformState::new(
             &config,
             Extent::new(1280, 800),
@@ -1664,14 +1664,15 @@ mod tests {
         );
         state.pacer.on_present(now);
         state.set_modal_resize_active(true);
+        state.set_resize_anchor(crate::resize::ResizeAnchor::NONE);
         let out = apply(&mut state, &PlatformEvent::Moved { x: 100, y: 120 }, now);
         assert_eq!(out, vec![PlatformEvent::Moved { x: 100, y: 120 }]);
         assert!(
-            !state.pacer.should_render(now),
-            "Moved during modal resize must wait for the trailing WM_SIZE"
+            state.pacer.should_render(now),
+            "Pure title-bar drag-move with ResizeAnchor::NONE must still wake the pacer"
         );
 
-        // 2. 仅存在活跃 ResizeAnchor（如拖拽左/上边缘）。
+        // 2. WM_SIZING 触发的左/上边缘拖拽缩放（存在活跃 ResizeAnchor）：抑制 Moved 抢先唤醒。
         let mut state = PlatformState::new(
             &config,
             Extent::new(1280, 800),
@@ -1683,7 +1684,7 @@ mod tests {
         assert_eq!(out, vec![PlatformEvent::Moved { x: 96, y: 112 }]);
         assert!(
             !state.pacer.should_render(now),
-            "Moved with active ResizeAnchor must not wake the pacer early"
+            "Moved with active ResizeAnchor must wait for the trailing WM_SIZE"
         );
     }
 

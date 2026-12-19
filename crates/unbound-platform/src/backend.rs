@@ -1394,8 +1394,8 @@ mod win32 {
         }
     }
 
-    /// 模态缩放即时帧的最小间隔：设为 `Duration::ZERO`，仅保留 `MODAL_FRAME_BUSY` 防重入守卫，
-    /// 确保高频连续 `WM_SIZE` 不跳过最新尺寸帧。
+    /// 模态缩放即时帧的最小间隔：固定为 `Duration::ZERO`，仅保留作禁止模态缩放跳帧的契约守卫，
+    /// 实际防重入由 `MODAL_FRAME_BUSY` 承担，确保高频连续 `WM_SIZE` 不跳过最新尺寸帧。
     pub(crate) const MODAL_FRAME_MIN_INTERVAL: std::time::Duration = std::time::Duration::ZERO;
 
     std::thread_local! {
@@ -1403,8 +1403,6 @@ mod win32 {
         static MODAL_FRAME_CALLBACK: std::cell::Cell<Option<*mut dyn FnMut(HWND)>> = const { std::cell::Cell::new(None) };
         /// 防止模态缩放即时渲染期间产生递归重入的守卫标志。
         static MODAL_FRAME_BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-        /// 上一次模态即时帧开始时间，用于过滤短时间窗内的重复 `WM_SIZE` 刷帧。
-        static MODAL_LAST_FRAME: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     }
 
     /// 在单次 `DispatchMessageW` 派发期间临时挂载模态即时帧回调，离开作用域即卸载。
@@ -1426,21 +1424,12 @@ mod win32 {
     impl Drop for ModalDispatchGuard {
         fn drop(&mut self) {
             MODAL_FRAME_CALLBACK.with(|slot| slot.set(None));
-            MODAL_LAST_FRAME.with(|slot| slot.set(None));
         }
     }
 
-    /// 模态缩放即时帧入口：请求并同步渲染一帧，避免尺寸变化积压到拖拽结束才消费，
-    /// 同时施加最小帧间隔保护以避免极短时间内重复触发整帧绘制。
+    /// 模态缩放即时帧入口：请求并同步渲染一帧，避免尺寸变化积压到拖拽结束才消费；
+    /// 仅保留 `MODAL_FRAME_BUSY` 防重入守卫，不设帧间隔节流以杜绝跳过最新 `WM_SIZE` 帧。
     fn trigger_modal_immediate_frame(hwnd: HWND) {
-        let now = Instant::now();
-        let throttled = MODAL_LAST_FRAME.with(|slot| {
-            slot.get()
-                .is_some_and(|last| now.duration_since(last) < MODAL_FRAME_MIN_INTERVAL)
-        });
-        if throttled {
-            return;
-        }
         let busy = MODAL_FRAME_BUSY.with(|flag| {
             if flag.get() {
                 true
@@ -1460,7 +1449,6 @@ mod win32 {
         }
         let _busy_guard = ModalBusyResetGuard;
 
-        MODAL_LAST_FRAME.with(|slot| slot.set(Some(now)));
         let cb_ptr = MODAL_FRAME_CALLBACK.with(std::cell::Cell::get);
         if let Some(ptr) = cb_ptr {
             // SAFETY: `ptr` 由当前线程上层的 `ModalDispatchGuard` 挂载，且 `MODAL_FRAME_BUSY` 已阻止重入。
@@ -4152,10 +4140,9 @@ mod win32 {
                             entry.user_data.resize_anchor.load(Ordering::Acquire),
                         );
                         entry.state.set_resize_anchor(active_anchor);
-                        entry.state.set_modal_resize_active(
-                            entry.user_data.nc_mouse_down_or_sizemove.get()
-                                || active_anchor.is_active(),
-                        );
+                        entry
+                            .state
+                            .set_modal_resize_active(active_anchor.is_active());
                         entry
                             .state
                             .set_pointer_captured(entry.window.has_mouse_capture());
@@ -4194,9 +4181,9 @@ mod win32 {
                     entry.user_data.resize_anchor.load(Ordering::Acquire),
                 );
                 entry.state.set_resize_anchor(active_anchor);
-                entry.state.set_modal_resize_active(
-                    entry.user_data.nc_mouse_down_or_sizemove.get() || active_anchor.is_active(),
-                );
+                entry
+                    .state
+                    .set_modal_resize_active(active_anchor.is_active());
                 let events: Vec<PlatformEvent> =
                     entry.user_data.events.borrow_mut().drain(..).collect();
 
