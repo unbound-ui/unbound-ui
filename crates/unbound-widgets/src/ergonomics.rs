@@ -5115,11 +5115,16 @@ impl UiWidget for TourDesc {
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
-        if desc.target.is_empty() {
+        if desc.target.is_empty() && desc.target_id.is_none() {
             desc.target = Rect::new(rect.origin.x + 16.0, rect.origin.y + 12.0, 96.0, 28.0);
         }
-        let bubble_y = (desc.target.max().y + 6.0).min(rect.max().y - 54.0);
-        let title_r = Rect::new(desc.target.origin.x + 10.0, bubble_y + 6.0, 160.0, 20.0);
+        let bubble_r = crate::tour::tour_bubble_rect(rect, desc.target);
+        let title_r = Rect::new(
+            bubble_r.origin.x + 16.0,
+            bubble_r.origin.y + 6.0,
+            (bubble_r.width() - 32.0).max(40.0),
+            20.0,
+        );
         let glyphs = text_ctx.shape_line(
             &desc.title,
             title_r,

@@ -1686,7 +1686,9 @@ pub use tooltip::{
     TooltipDelay, TooltipDesc, TooltipLayout, TooltipPadding, TooltipState, TooltipWidget,
     emit_tooltip, wrap_text,
 };
-pub use tour::{TourDesc, TourState, TourStep, emit_tour};
+pub use tour::{
+    TourAction, TourDesc, TourState, TourStep, classify_tour_click, emit_tour, tour_bubble_rect,
+};
 pub use guidance::{
     DEFAULT_FOCUS_PULSE_DURATION_SECS, FOCUS_PULSE_BORDER_WIDTH, FOCUS_PULSE_CORNER_RADIUS,
     FOCUS_PULSE_DEFAULT_Z, FOCUS_PULSE_OUTSET_PX, FocusPulseConfig, FocusPulseDismissReason,

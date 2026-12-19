@@ -1869,6 +1869,10 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 **浮层卫生静态防回退门禁（Overlay Hygiene Static Gate）**：
 由 `scripts/check_overlay_hygiene.py`（配合 `scripts/check_popup_adaptive_height.py` 与 `scripts/check_design_guide_sync.py` 接入 `justfile`）提供的零编译静态防回退检查，拦截全仓 `FLOATING_ACRYLIC_Z_BASE` 回流以及核心已收口运行态浮层模块手写 `Token::OVERLAY_BG`、`Token::SURFACE_RAISED` 或绕过 `SurfaceChrome::overlay` 的独立 `BackdropRequest` 调用，并自带 `--self-test` 正反例自检。
 *避免使用*：仅靠人工评审守卫浮层材质与 Z 序规范
+
+**语义目标锚点与锚点驱动漫游（`TargetAnchorRegistry` / `FocusPulse` / Anchor-Driven `Tour`）**：
+面向搜索跳转、深链定位与交互式强引导的三层协同原语：① `TargetAnchorRegistry` 按稳定 `target_id` 以帧代际隔离上报并查询实时 `Rect`，缺失/过期安全降级为 `None`；② `FocusPulse`（`FocusPulseState` / `emit_focus_pulse` / `ViewBuilder::focus_pulse`）渲染 `1.5–2.0s` 柔和强调色外框脉冲，无全屏遮罩、不锁屏、不拦截命中，并在超时/交互/切页时自动消退；③ 锚点驱动 `Tour`（`TourStep` / `TourDesc` / `ViewBuilder::tour_with_anchors` / `handle_tour_click`）复刻四块半透明暗化遮罩围合目标镂空，兼容固定 `Rect`，允许真实控件接收镂空透传点击并自动推进（末步收起），同时保留 `Prev` / `Next` / `Skip` 与 `Esc` 退栈及焦点归还。
+*避免使用*：在搜索/深链跳转中锁屏变暗、双套独立坐标上报机制、废弃 `TourDesc` 另建平行引导浮层
 ## 检查视图统一焦点与成体系键鼠交互（ADR-0087 / ADR-0108 / ADR-0109 / Spec #1601）
 
 **无头焦点合流载荷（`FocusPayload`）**：

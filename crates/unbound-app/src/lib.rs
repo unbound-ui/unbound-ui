@@ -129,7 +129,7 @@ pub use dialogs::{
     ConfirmTone, DEFAULT_ALERT_DIALOG_WIDTH, DIALOG_VIEWPORT_INSET, ModalAction, ModalDesc,
     ModalPlacement, ModalSizePreset, StandardAlertDialog, StandardModal, StandardModalSpec,
     StandardModalWithFooter, WindowCloseDialogKeys, WrappedTextDesc, command_palette_input_key,
-    tour_widget_key, wrap_text_lines,
+    handle_tour_click, tour_widget_key, wrap_text_lines,
 };
 pub mod avoidance_session;
 mod devtools_host;

@@ -558,3 +558,199 @@ fn managed_drawer_auto_steps_and_respects_motion_policy_reduced_and_speed_scale(
     assert!(!rt.has_active_animations());
     assert_eq!(rt.tick(1.0 / 60.0), DirtyFlags::NONE);
 }
+
+// ============================================================================
+// 5. 锚点驱动 Tour：实时 Rect 对齐、镂空透传点击推进、末步收起与 Skip/Esc 退栈
+// ============================================================================
+
+const STEP1_TARGET_KEY: u64 = 0x9101;
+const STEP2_TARGET_KEY: u64 = 0x9102;
+const ANCHORED_TOUR_KEY: u64 = 0x9110;
+
+struct AnchoredTourHostState {
+    tour: TourState,
+    registry: unbound_app::prelude::TargetAnchorRegistry,
+    step1_rect: Rect,
+    step2_rect: Rect,
+    register_anchors: bool,
+    step1_clicks: usize,
+    step2_clicks: usize,
+    dismissed: Vec<u64>,
+}
+
+impl AnchoredTourHostState {
+    fn current_desc(&self) -> TourDesc {
+        let viewport = Rect::new(0.0, 0.0, 960.0, 640.0);
+        let (target_id, title) = if self.tour.step == 0 {
+            ("tour.step1", "Step 1: Click primary target")
+        } else {
+            ("tour.step2", "Step 2: Click secondary target")
+        };
+        let mut desc = TourDesc::from_anchor(viewport, target_id, title);
+        desc.step = self.tour.step + 1;
+        desc.total_steps = 2;
+        desc.with_resolved_target(&self.registry)
+    }
+}
+
+struct AnchoredTourHostApp;
+
+impl Application for AnchoredTourHostApp {
+    type State = AnchoredTourHostState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        AnchoredTourHostState {
+            tour: TourState::default(),
+            registry: unbound_app::prelude::TargetAnchorRegistry::new(),
+            step1_rect: Rect::new(100.0, 120.0, 140.0, 36.0),
+            step2_rect: Rect::new(420.0, 260.0, 160.0, 36.0),
+            register_anchors: true,
+            step1_clicks: 0,
+            step2_clicks: 0,
+            dismissed: Vec::new(),
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        match event {
+            AppEvent::Click { node, pos, .. } => {
+                // 真实业务控件先接收点击事件（镂空透传）。
+                if node == STEP1_TARGET_KEY {
+                    state.step1_clicks += 1;
+                } else if node == STEP2_TARGET_KEY {
+                    state.step2_clicks += 1;
+                }
+                let desc = state.current_desc();
+                let _ = unbound_app::handle_tour_click(
+                    ANCHORED_TOUR_KEY,
+                    node,
+                    pos,
+                    &desc,
+                    &mut state.tour,
+                );
+                EventOutcome::new(DirtyFlags::ALL)
+            }
+            AppEvent::OverlayDismissed { node } => {
+                state.dismissed.push(node);
+                if node == ANCHORED_TOUR_KEY {
+                    state.tour.skip();
+                }
+                EventOutcome::new(DirtyFlags::ALL)
+            }
+            _ => EventOutcome::new(DirtyFlags::NONE),
+        }
+    }
+
+    fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        ui.button(
+            STEP1_TARGET_KEY,
+            ButtonDesc::new(state.step1_rect, "Step 1 Action"),
+        );
+        ui.button(
+            STEP2_TARGET_KEY,
+            ButtonDesc::new(state.step2_rect, "Step 2 Action"),
+        );
+        let mut desc = state.current_desc();
+        desc.target = Rect::ZERO; // 交由 tour_with_anchors 从 registry 实时解析
+        let _ = ui.tour_with_anchors(ANCHORED_TOUR_KEY, desc, &state.registry, &state.tour);
+    }
+}
+
+impl AnchoredTourHostState {
+    fn sync_anchors(&mut self) {
+        self.registry.begin_frame();
+        if self.register_anchors {
+            let _ = self.registry.register("tour.step1", self.step1_rect);
+            let _ = self.registry.register("tour.step2", self.step2_rect);
+        }
+    }
+}
+
+#[test]
+fn anchored_tour_passthrough_advances_degrades_and_restores_focus() {
+    let mut rt = AppRuntime::new(AnchoredTourHostApp, Vec2::new(960.0, 640.0));
+    rt.state_mut().sync_anchors();
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 1. 记录初始焦点并启动两步漫游。
+    rt.focus_node(Some(STEP1_TARGET_KEY));
+    let _ = rt.frame(1.0 / 60.0);
+    rt.state_mut().tour.start();
+    rt.state_mut().sync_anchors();
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.overlays().stack().contains(ANCHORED_TOUR_KEY));
+
+    // 2. 模拟窗口缩放/滚动导致 step1 位置改变，重新上报后镂空应跟随新坐标。
+    let moved_step1 = Rect::new(220.0, 180.0, 140.0, 36.0);
+    rt.state_mut().step1_rect = moved_step1;
+    rt.state_mut().sync_anchors();
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+
+    let step1_center = Vec2::new(
+        moved_step1.origin.x + moved_step1.width() * 0.5,
+        moved_step1.origin.y + moved_step1.height() * 0.5,
+    );
+    rt.pointer_move(step1_center);
+    rt.pointer_down(step1_center, unbound_input::PointerButton::Left);
+    rt.pointer_up(step1_center, unbound_input::PointerButton::Left);
+    rt.state_mut().sync_anchors();
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 真实控件收到点击，同时漫游自动推进到第 2 步。
+    assert_eq!(rt.state().step1_clicks, 1);
+    assert!(rt.state().tour.active);
+    assert_eq!(rt.state().tour.step, 1);
+
+    // 3. 在第 2 步（末步）点击镂空内真实控件：业务触发 + 漫游自动关闭 + 焦点归还。
+    let step2_rect = rt.state().step2_rect;
+    let step2_center = Vec2::new(
+        step2_rect.origin.x + step2_rect.width() * 0.5,
+        step2_rect.origin.y + step2_rect.height() * 0.5,
+    );
+    rt.pointer_move(step2_center);
+    rt.pointer_down(step2_center, unbound_input::PointerButton::Left);
+    rt.pointer_up(step2_center, unbound_input::PointerButton::Left);
+    rt.state_mut().sync_anchors();
+    let _ = rt.frame(1.0 / 60.0);
+
+    assert_eq!(rt.state().step2_clicks, 1);
+    assert!(!rt.state().tour.active);
+    assert_eq!(rt.focus().focused(), Some(FocusId::new(STEP1_TARGET_KEY)));
+
+    // 4. 锚点缺失时安全降级且仍可通过 Skip 按钮关闭并归还焦点。
+    rt.state_mut().register_anchors = false;
+    rt.state_mut().tour.start();
+    rt.state_mut().sync_anchors();
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.overlays().stack().contains(ANCHORED_TOUR_KEY));
+
+    let skip_id = unbound_app::prelude::tour_skip_node(tour_widget_key(ANCHORED_TOUR_KEY));
+    let desc = rt.state().current_desc();
+    let mut state_clone = rt.state().tour.clone();
+    let action = unbound_app::handle_tour_click(
+        ANCHORED_TOUR_KEY,
+        skip_id,
+        Vec2::ZERO,
+        &desc,
+        &mut state_clone,
+    );
+    assert_eq!(action, Some(unbound_app::prelude::TourAction::Skip));
+    assert!(!state_clone.active);
+
+    // 同步状态并验证 Esc 退栈同样能从降级态安全关闭并归还焦点。
+    let (_, consumed) =
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    rt.state_mut().sync_anchors();
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(consumed);
+    assert!(!rt.state().tour.active);
+    assert_eq!(rt.focus().focused(), Some(FocusId::new(STEP1_TARGET_KEY)));
+}
