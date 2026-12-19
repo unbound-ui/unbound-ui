@@ -569,6 +569,7 @@ impl<'a> UiCanvas<'a> {
         let mut prim =
             surface_radii(rect, resolved.radii, fill, z).with_corner_n(resolved.corner_n);
         prim.clip_idx = self.current_clip();
+        self.apply_opaque_surface_flag(&mut prim);
         self.primitives.push(prim);
     }
 
