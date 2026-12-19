@@ -8052,6 +8052,10 @@ pub struct ViewBuilder<'a> {
     path_picker_inputs: &'a mut FxHashMap<u64, u64>,
     managed_path_pickers:
         &'a mut FxHashMap<u64, crate::path_picker_dialog::ManagedPathPickerBinding>,
+    path_picker_descs: &'a mut FxHashMap<u64, unbound_widgets::PathPickerDesc>,
+    path_completion_cache: &'a FxHashMap<u64, (u64, String, Vec<String>)>,
+    path_picker_persisted_history:
+        &'a std::collections::BTreeMap<unbound_widgets::PersistKey, Vec<String>>,
     global_drag_state: &'a GlobalDragState,
     blocked_path_picker_roots: &'a [u64],
     overlays: &'a mut OverlayManager,
@@ -11011,6 +11015,20 @@ impl<'a> ViewBuilder<'a> {
                 labels: desc.labels.clone(),
             });
         self.path_picker_inputs.insert(input_key, effective_root);
+        if let Some(binding) = self.managed_path_pickers.get(&browse_key) {
+            if binding.fs_completion
+                && let Some((_, _, suggestions)) = self.path_completion_cache.get(&effective_root)
+            {
+                desc.completion_suggestions = suggestions.clone();
+            }
+            if desc.history_paths.is_empty()
+                && let Some(persist_key) = binding.history_persist_key.as_ref()
+                && let Some(persisted) = self.path_picker_persisted_history.get(persist_key)
+            {
+                desc.history_paths = persisted.clone();
+            }
+        }
+        self.path_picker_descs.insert(effective_root, desc.clone());
 
         let stored_text = self
             .widget_state
@@ -11181,6 +11199,80 @@ impl<'a> ViewBuilder<'a> {
                     );
                 }
 
+                // 补全/历史下拉浮层（固定 Compact 32px 行高，ADR-0149）与下方错误气泡互斥（ADR-0143）。
+                let dropdown_key = unbound_widgets::PathPickerDesc::dropdown_key(effective_root);
+                let dropdown_render_data = if !desc.disabled
+                    && !ui.blocked_path_picker_roots.contains(&effective_root)
+                {
+                    let mut store = ui.widget_state.borrow_mut();
+                    if let Some(comp) =
+                        store.get_mut::<unbound_widgets::PathPickerCompletionState>(dropdown_key)
+                    {
+                        comp.sync_history_from_desc(&desc);
+                        if comp.dropdown_open {
+                            let (mode, items) = comp.dropdown_items(&desc);
+                            if let Some(active_mode) = mode
+                                && !items.is_empty()
+                            {
+                                let highlight_query = if active_mode
+                                    == unbound_widgets::PathPickerDropdownMode::Completion
+                                    && !effective_text.trim().is_empty()
+                                {
+                                    Some(effective_text.clone())
+                                } else {
+                                    None
+                                };
+                                Some((
+                                    items,
+                                    comp.search.highlighted_index,
+                                    comp.hovered_index,
+                                    highlight_query,
+                                ))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let dropdown_open = dropdown_render_data.is_some();
+
+                if let Some((items, selected_index, hovered_index, highlight_query)) =
+                    dropdown_render_data
+                    && let Some(anchor_rect) = ui.widget_rect(input_key)
+                    && anchor_rect.width() > 0.0
+                    && anchor_rect.height() > 0.0
+                {
+                    let viewport = ui.viewport_rect();
+                    let dd_desc = desc.dropdown_desc(
+                        anchor_rect,
+                        viewport,
+                        items,
+                        selected_index,
+                        hovered_index,
+                        highlight_query,
+                        8,
+                    );
+                    let dd_layout_metrics = unbound_widgets::compute_input_dropdown_layout(&dd_desc);
+                    let bounds = dd_layout_metrics.popup_rect;
+                    let layer_key =
+                        unbound_widgets::PathPickerDesc::dropdown_overlay_key(effective_root);
+                    let entry = unbound_widgets::overlay::OverlayEntry::popover(
+                        layer_key, input_key, bounds,
+                    );
+                    let _ = ui.overlay_layer(layer_key, entry, |ov| {
+                        let dd_layout = RawNodeDesc::container()
+                            .absolute()
+                            .bounds(0.0, 0.0, bounds.width().max(1.0), bounds.height().max(1.0));
+                        ov.add_with_layout(dropdown_key, dd_layout, dd_desc);
+                    });
+                }
+
                 // 无常驻 helper_text 且未开启 reserve_helper_height 时，存在校验错误/警告时：
                 // 在输入框聚焦（键入期间）或悬停图标/输入框时，通过 POINTER_THROUGH 不抢焦点浮层
                 // 锚定输入框正下方即刻展示轻量错误提示气泡，严守 ADR-0095 0×0px 零布局偏移与 ADR-0126 LayerTier 规范。
@@ -11191,19 +11283,6 @@ impl<'a> ViewBuilder<'a> {
                 {
                     ui.memo_cache.record_managed_tooltip_anchor(input_key, 0);
                     ui.managed_tooltip_anchors.insert(input_key, 0);
-                    let dropdown_open = {
-                        let dropdown_key =
-                            unbound_widgets::PathPickerDesc::dropdown_key(effective_root);
-                        let mut store = ui.widget_state.borrow_mut();
-                        if let Some(comp) = store
-                            .get_mut::<unbound_widgets::PathPickerCompletionState>(dropdown_key)
-                        {
-                            comp.sync_history_from_desc(&desc);
-                            comp.dropdown_open && comp.active_dropdown_mode(&desc).is_some()
-                        } else {
-                            false
-                        }
-                    };
                     let show_validation_bubble =
                         !ui.blocked_path_picker_roots.contains(&effective_root)
                             && !dropdown_open
@@ -21154,6 +21233,11 @@ pub struct AppRuntime<A: Application> {
     path_completer: Option<crate::path_completion::AsyncPathCompleter>,
     /// 按根键缓存的最新异步补全结果 `(query_seq, query, suggestions)`，用于防乱序丢弃过期响应。
     path_completion_cache: FxHashMap<u64, (u64, String, Vec<String>)>,
+    /// 本帧声明的 `PathPicker` 生效描述符快照（按根键索引，供键盘/点击/异步刷新复用）。
+    path_picker_descs: FxHashMap<u64, unbound_widgets::PathPickerDesc>,
+    /// 显式声明 `history_persist_key` 的 `PathPicker` 持久化历史缓存（零磁盘 I/O，经 `PersistedUiStateSnapshot::extensions` 导出/水合）。
+    path_picker_persisted_history:
+        std::collections::BTreeMap<unbound_widgets::PersistKey, Vec<String>>,
     /// 普通单行文本框最近一次触发 `on_commit` 的值缓存（用于 Blur 判重）。
     text_input_last_committed: FxHashMap<u64, String>,
 }
@@ -21486,6 +21570,8 @@ impl<A: Application> AppRuntime<A> {
             in_flight_path_pickers: FxHashMap::default(),
             path_completer: None,
             path_completion_cache: FxHashMap::default(),
+            path_picker_descs: FxHashMap::default(),
+            path_picker_persisted_history: std::collections::BTreeMap::new(),
             text_input_last_committed: FxHashMap::default(),
         };
         // `init` 中调度的定时器相对于零时钟可能已到期；
@@ -28062,6 +28148,23 @@ impl<A: Application> AppRuntime<A> {
                 break;
             }
         }
+        // 同步收起被 `OverlayManager::handle_escape` 退栈的 `PathPicker` 补全/历史下拉状态。
+        for &root_key in &self.registered_path_pickers {
+            if unbound_widgets::PathPickerDesc::dropdown_overlay_key(root_key) == node {
+                let dropdown_key = unbound_widgets::PathPickerDesc::dropdown_key(root_key);
+                if let Some(comp) = self
+                    .widget_state
+                    .borrow_mut()
+                    .get_mut::<unbound_widgets::PathPickerCompletionState>(dropdown_key)
+                {
+                    comp.dropdown_open = false;
+                    comp.hovered_index = None;
+                    comp.user_selected_suggestion = false;
+                }
+                flags = flags.merge(DirtyFlags::ALL);
+                break;
+            }
+        }
         self.sync_focus_context();
         self.sync_overlay_context();
         flags = flags
@@ -30374,6 +30477,7 @@ impl<A: Application> AppRuntime<A> {
             self.registered_path_pickers_meta.clear();
             self.path_picker_inputs.clear();
             self.managed_path_pickers.clear();
+            self.path_picker_descs.clear();
             let blocked_path_picker_roots: Vec<u64> = self
                 .path_picker_drop_targets
                 .iter()
@@ -30494,6 +30598,9 @@ impl<A: Application> AppRuntime<A> {
                 registered_path_pickers_meta: &mut self.registered_path_pickers_meta,
                 path_picker_inputs: &mut self.path_picker_inputs,
                 managed_path_pickers: &mut self.managed_path_pickers,
+                path_picker_descs: &mut self.path_picker_descs,
+                path_completion_cache: &self.path_completion_cache,
+                path_picker_persisted_history: &self.path_picker_persisted_history,
                 global_drag_state: &self.global_drag_state,
                 blocked_path_picker_roots: &blocked_path_picker_roots,
                 overlays: &mut self.overlays,
@@ -32367,6 +32474,13 @@ impl<A: Application> AppRuntime<A> {
         snapshot.popup_sizes = store.popup_sizes().export_persisted();
         snapshot.reorder_layouts = store.reorder_layouts().export_persisted();
         snapshot.panel_stacks = store.panel_stacks().export_persisted();
+        if !self.path_picker_persisted_history.is_empty()
+            && let Ok(val) = serde_json::to_value(&self.path_picker_persisted_history)
+        {
+            snapshot
+                .extensions
+                .insert("path_picker_history".to_owned(), val);
+        }
         snapshot
     }
 
@@ -32386,6 +32500,13 @@ impl<A: Application> AppRuntime<A> {
             store
                 .panel_stacks_mut()
                 .hydrate_persisted(&snapshot.panel_stacks);
+        }
+        if let Some(raw) = snapshot.extensions.get("path_picker_history")
+            && let Ok(history_map) = serde_json::from_value::<
+                std::collections::BTreeMap<unbound_widgets::PersistKey, Vec<String>>,
+            >(raw.clone())
+        {
+            self.path_picker_persisted_history = history_map;
         }
         self.scroll_persistence.hydrate(snapshot, now_ms);
         self.force_rebuild = true;
@@ -38160,6 +38281,292 @@ impl<A: Application> AppRuntime<A> {
             .map_or(&[], |(_, _, suggestions)| suggestions.as_slice())
     }
 
+    /// 将当前 `PathPickerCompletionState` 内存历史同步至显式声明的 `history_persist_key` 持久化缓存（零磁盘 I/O，ADR-0062）。
+    fn persist_path_picker_history(&mut self, root_key: u64, dropdown_key: u64) {
+        let browse_key = unbound_widgets::PathPickerDesc::browse_key(root_key);
+        let Some(persist_key) = self
+            .managed_path_pickers
+            .get(&browse_key)
+            .and_then(|b| b.history_persist_key.clone())
+        else {
+            return;
+        };
+        let entries: Vec<String> = self
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::PathPickerCompletionState>(dropdown_key)
+            .map(|comp| {
+                comp.search
+                    .history
+                    .iter()
+                    .map(|e| e.query.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if entries.is_empty() {
+            self.path_picker_persisted_history.remove(&persist_key);
+        } else {
+            self.path_picker_persisted_history
+                .insert(persist_key, entries);
+        }
+    }
+
+    /// 排空并应用 `PathPickerCompletionState` 产生的补全/历史交互事件。
+    ///
+    /// 返回是否消费并需要刷新 UI。
+    fn drain_path_picker_completion_events(&mut self, root_key: u64, input_key: u64) -> bool {
+        let dropdown_key = unbound_widgets::PathPickerDesc::dropdown_key(root_key);
+        let events = {
+            let mut store = self.widget_state.borrow_mut();
+            let Some(comp) =
+                store.get_mut::<unbound_widgets::PathPickerCompletionState>(dropdown_key)
+            else {
+                return false;
+            };
+            comp.drain_events()
+        };
+        if events.is_empty() {
+            return false;
+        }
+        let browse_key = unbound_widgets::PathPickerDesc::browse_key(root_key);
+        let layer_key = unbound_widgets::PathPickerDesc::dropdown_overlay_key(root_key);
+        let mut changed = false;
+        for evt in events {
+            match evt {
+                unbound_widgets::PathPickerCompletionEvent::RequestCompletion(query) => {
+                    if let Some(binding) = self.managed_path_pickers.get(&browse_key).cloned()
+                        && binding.fs_completion
+                        && !binding.disabled
+                    {
+                        let _ = self.request_path_completion(
+                            root_key,
+                            query,
+                            binding.mode,
+                            binding.accept_extensions,
+                        );
+                    }
+                    changed = true;
+                }
+                unbound_widgets::PathPickerCompletionEvent::TextUpdated(text) => {
+                    self.ctx.set_text_input_value(input_key, text);
+                    let _ = self.sync_form_binding(input_key);
+                    self.force_rebuild = true;
+                    changed = true;
+                }
+                unbound_widgets::PathPickerCompletionEvent::Committed(raw_path) => {
+                    let final_path = unbound_widgets::normalize_path_input(&raw_path);
+                    self.ctx.set_text_input_value(input_key, final_path.clone());
+                    {
+                        let mut store = self.widget_state.borrow_mut();
+                        let runtime_state = store
+                            .entry::<crate::path_picker_dialog::PathPickerRuntimeState>(root_key);
+                        runtime_state.last_committed = Some(final_path.clone());
+                    }
+                    self.persist_path_picker_history(root_key, dropdown_key);
+                    let _ = self.sync_form_binding(input_key);
+                    let _ = self.form_bindings.apply_commit(
+                        input_key,
+                        &mut *self.state as &mut dyn Any,
+                        &WidgetValue::Text(final_path),
+                    );
+                    self.force_rebuild = true;
+                    changed = true;
+                }
+                unbound_widgets::PathPickerCompletionEvent::HistoryDeleted(_) => {
+                    self.persist_path_picker_history(root_key, dropdown_key);
+                    self.force_rebuild = true;
+                    changed = true;
+                }
+                unbound_widgets::PathPickerCompletionEvent::FocusBrowseButton => {
+                    let _ = self.overlays.close(
+                        layer_key,
+                        &mut self.focus,
+                        self.collector.focus_tree(),
+                    );
+                    self.sync_overlay_context();
+                    self.ctx.request_focus = Some((browse_key, FocusCause::Keyboard));
+                    changed = true;
+                }
+                unbound_widgets::PathPickerCompletionEvent::DropdownToggled(open) => {
+                    if !open {
+                        let _ = self.overlays.close(
+                            layer_key,
+                            &mut self.focus,
+                            self.collector.focus_tree(),
+                        );
+                        self.sync_overlay_context();
+                    }
+                    self.force_rebuild = true;
+                    changed = true;
+                }
+                unbound_widgets::PathPickerCompletionEvent::EscapePassthrough => {}
+            }
+        }
+        changed
+    }
+
+    /// `PathPicker` 输入框获得焦点时同步 `PathPickerCompletionState`：
+    /// - 空值自动弹出历史下拉（若有历史）；
+    /// - 有值默认全选文本且不自动弹出下拉。
+    fn on_path_picker_focus_gained(&mut self, input_key: u64) {
+        let Some(&root_key) = self.path_picker_inputs.get(&input_key) else {
+            return;
+        };
+        let Some(desc) = self.path_picker_descs.get(&root_key).cloned() else {
+            return;
+        };
+        if desc.disabled {
+            return;
+        }
+        let dropdown_key = unbound_widgets::PathPickerDesc::dropdown_key(root_key);
+        let current_text = self
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::TextEditState>(input_key)
+            .map_or_else(|| desc.value.clone(), |st| st.text().to_owned());
+        let should_select_all = {
+            let mut store = self.widget_state.borrow_mut();
+            let comp = store.entry::<unbound_widgets::PathPickerCompletionState>(dropdown_key);
+            let select_all = comp.on_focus_gained(&desc, &current_text);
+            if select_all && let Some(edit) = store.get_mut::<unbound_widgets::TextEditState>(input_key) {
+                edit.select_all();
+            }
+            select_all
+        };
+        let _ = should_select_all;
+        let _ = self.drain_path_picker_completion_events(root_key, input_key);
+    }
+
+    /// `PathPicker` 输入框失去焦点时关闭补全/历史下拉。
+    fn on_path_picker_focus_lost(&mut self, input_key: u64) {
+        let Some(&root_key) = self.path_picker_inputs.get(&input_key) else {
+            return;
+        };
+        let dropdown_key = unbound_widgets::PathPickerDesc::dropdown_key(root_key);
+        {
+            let mut store = self.widget_state.borrow_mut();
+            if let Some(comp) =
+                store.get_mut::<unbound_widgets::PathPickerCompletionState>(dropdown_key)
+            {
+                comp.on_focus_lost();
+            }
+        }
+        let _ = self.drain_path_picker_completion_events(root_key, input_key);
+    }
+
+    /// `PathPicker` 输入文本变更时驱动 `PathPickerCompletionState::on_text_changed` 与异步路径补全。
+    fn on_path_picker_text_changed(&mut self, input_key: u64) {
+        let Some(&root_key) = self.path_picker_inputs.get(&input_key) else {
+            return;
+        };
+        let Some(desc) = self.path_picker_descs.get(&root_key).cloned() else {
+            return;
+        };
+        let dropdown_key = unbound_widgets::PathPickerDesc::dropdown_key(root_key);
+        let new_text = self
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::TextEditState>(input_key)
+            .map_or_else(String::new, |st| st.text().to_owned());
+        {
+            let mut store = self.widget_state.borrow_mut();
+            let comp = store.entry::<unbound_widgets::PathPickerCompletionState>(dropdown_key);
+            comp.on_text_changed(&desc, &new_text);
+        }
+        let _ = self.drain_path_picker_completion_events(root_key, input_key);
+        self.force_rebuild = true;
+    }
+
+    /// 尝试由 `PathPickerCompletionState` 消费补全/历史键盘事件（返回 `true` 表示已消费）。
+    fn try_handle_path_picker_completion_key(
+        &mut self,
+        input_key: u64,
+        key: AppKey,
+        modifiers: Modifiers,
+    ) -> bool {
+        let Some(&root_key) = self.path_picker_inputs.get(&input_key) else {
+            return false;
+        };
+        let Some(key_name) = key.chord_name() else {
+            return false;
+        };
+        if !matches!(
+            key_name,
+            "Escape" | "ArrowDown" | "ArrowUp" | "Tab" | "ArrowRight" | "Delete" | "Enter"
+        ) {
+            return false;
+        }
+        let Some(desc) = self.path_picker_descs.get(&root_key).cloned() else {
+            return false;
+        };
+        if desc.disabled {
+            return false;
+        }
+        let dropdown_key = unbound_widgets::PathPickerDesc::dropdown_key(root_key);
+        let consumed = {
+            let mut store = self.widget_state.borrow_mut();
+            let (current_text, cursor_at_end) = store
+                .get::<unbound_widgets::TextEditState>(input_key)
+                .map_or_else(
+                    || (desc.value.clone(), true),
+                    |st| (st.text().to_owned(), st.cursor() >= st.text().len()),
+                );
+            let comp = store.entry::<unbound_widgets::PathPickerCompletionState>(dropdown_key);
+            comp.search.edit.set_text(&current_text);
+            comp.handle_key(
+                &desc,
+                key_name,
+                modifiers.shift,
+                modifiers.ctrl,
+                modifiers.alt,
+                modifiers.meta,
+                cursor_at_end,
+            )
+        };
+        let _ = self.drain_path_picker_completion_events(root_key, input_key);
+        if consumed {
+            self.force_rebuild = true;
+        }
+        consumed
+    }
+
+    /// 处理点击 `PathPicker` `InputDropdown` 候选/历史行的确认动作。
+    fn handle_path_picker_dropdown_click(&mut self, node: u64) -> bool {
+        let matched = self.path_picker_descs.iter().find_map(|(&root_key, desc)| {
+            let dropdown_key = unbound_widgets::PathPickerDesc::dropdown_key(root_key);
+            let store = self.widget_state.borrow();
+            let comp = store.get::<unbound_widgets::PathPickerCompletionState>(dropdown_key)?;
+            if !comp.dropdown_open {
+                return None;
+            }
+            let item_count = match comp.active_dropdown_mode(desc)? {
+                unbound_widgets::PathPickerDropdownMode::Completion => {
+                    desc.completion_suggestions.len()
+                }
+                unbound_widgets::PathPickerDropdownMode::History => comp.search.history.len(),
+            };
+            (0..item_count).find_map(|idx| {
+                let row_key = unbound_widgets::input_dropdown_row_node(dropdown_key, idx);
+                (row_key == node).then(|| (root_key, desc.clone(), idx))
+            })
+        });
+        let Some((root_key, desc, idx)) = matched else {
+            return false;
+        };
+        let dropdown_key = unbound_widgets::PathPickerDesc::dropdown_key(root_key);
+        let input_key = unbound_widgets::PathPickerDesc::input_key(root_key);
+        let confirmed = {
+            let mut store = self.widget_state.borrow_mut();
+            let comp = store.entry::<unbound_widgets::PathPickerCompletionState>(dropdown_key);
+            comp.confirm_item_at(&desc, idx)
+        };
+        if confirmed {
+            let _ = self.drain_path_picker_completion_events(root_key, input_key);
+            self.force_rebuild = true;
+        }
+        confirmed
+    }
+
     /// 将命中键反解为所属标签栏键与子热区类型（标签主体、关闭按钮或新建按钮）。
     fn resolve_tab_sub_hit(&self, node: u64) -> Option<(u64, TabSubHit)> {
         let owner = *self.hit_owners.get(&node)?;
@@ -39138,7 +39545,8 @@ impl<A: Application> AppRuntime<A> {
                     select_disabled_absorbed = true;
                 }
                 SelectOptionClickOutcome::NotHandled => {
-                    if self.trigger_managed_path_picker_browse(*node)
+                    if self.handle_path_picker_dropdown_click(*node)
+                        || self.trigger_managed_path_picker_browse(*node)
                         || self
                             .resolve_mounted_widget_key(*node)
                             .and_then(|owner| self.mounted_widgets.get(&owner))
@@ -39146,6 +39554,7 @@ impl<A: Application> AppRuntime<A> {
                                 widget.as_any().is::<unbound_widgets::SelectDesc>()
                             })
                     {
+                        widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                         widget_consumed = true;
                     }
                 }
@@ -39164,16 +39573,28 @@ impl<A: Application> AppRuntime<A> {
                             unbound_widgets::append_subdir_if_missing(&final_path, &subdir);
                     }
                     self.ctx.set_text_input_value(input_key, final_path.clone());
+                    let dropdown_key = unbound_widgets::PathPickerDesc::dropdown_key(*key);
                     {
-                        let dropdown_key = unbound_widgets::PathPickerDesc::dropdown_key(*key);
                         let mut store = self.widget_state.borrow_mut();
                         let runtime_state =
                             store.entry::<crate::path_picker_dialog::PathPickerRuntimeState>(*key);
                         runtime_state.last_committed = Some(final_path.clone());
                         let comp =
                             store.entry::<unbound_widgets::PathPickerCompletionState>(dropdown_key);
-                        comp.search.push_history(&final_path);
+                        let record_history = self
+                            .path_picker_descs
+                            .get(key)
+                            .is_none_or(|d| d.record_history);
+                        if record_history {
+                            if let Some(desc) = self.path_picker_descs.get(key) {
+                                comp.push_history(desc, final_path.clone());
+                            } else {
+                                comp.search
+                                    .push_history(final_path.clone(), final_path.clone());
+                            }
+                        }
                     }
+                    self.persist_path_picker_history(*key, dropdown_key);
                     let _ = self.sync_form_binding(input_key);
                     let _ = self.form_bindings.apply_commit(
                         input_key,
@@ -39200,11 +39621,17 @@ impl<A: Application> AppRuntime<A> {
                     self.path_completion_cache
                         .insert(*key, (*query_seq, query.clone(), suggestions.clone()));
                     let dropdown_key = unbound_widgets::PathPickerDesc::dropdown_key(*key);
+                    let updated_desc = self.path_picker_descs.get_mut(key).map(|desc| {
+                        desc.completion_suggestions = suggestions.clone();
+                        desc.clone()
+                    });
                     let mut store = self.widget_state.borrow_mut();
                     let comp =
                         store.entry::<unbound_widgets::PathPickerCompletionState>(dropdown_key);
                     comp.search.query_seq = comp.search.query_seq.max(*query_seq);
-                    if !suggestions.is_empty() && comp.search.focused {
+                    if let Some(desc) = updated_desc.as_ref() {
+                        comp.on_completions_updated(desc);
+                    } else if !suggestions.is_empty() && comp.search.focused {
                         comp.dropdown_open = true;
                     }
                     self.force_rebuild = true;
@@ -39603,6 +40030,10 @@ impl<A: Application> AppRuntime<A> {
                             Some((route.host_key, route.active_sub_key, intent));
                     }
                     if reduce_outcome.consumed {
+                        if self.path_picker_inputs.contains_key(&route.host_key) {
+                            self.on_path_picker_text_changed(route.host_key);
+                            widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                        }
                         if pending_widget_intent.is_none() && self.sync_form_binding(route.host_key)
                         {
                             widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
@@ -39718,6 +40149,12 @@ impl<A: Application> AppRuntime<A> {
                         {
                             widget_consumed = true;
                             clipboard_handled = true;
+                        } else if self
+                            .try_handle_path_picker_completion_key(focused_target, *key, *modifiers)
+                        {
+                            widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                            widget_consumed = true;
+                            clipboard_handled = true;
                         }
                         if !clipboard_handled
                             && self.ctx.event_target.is_none()
@@ -39829,6 +40266,12 @@ impl<A: Application> AppRuntime<A> {
                                 }
                                 widget_consumed = true;
                             } else if changed {
+                                if matches!(*key, AppKey::Backspace | AppKey::Delete)
+                                    && self.path_picker_inputs.contains_key(&target_key)
+                                {
+                                    self.on_path_picker_text_changed(target_key);
+                                    widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                }
                                 widget_dirty = widget_dirty
                                     .merge(self.drain_panel_stack_header_action(target_key));
                                 if pending_widget_intent.is_none()
@@ -40587,6 +41030,11 @@ impl<A: Application> AppRuntime<A> {
             && prev_focused != focused
         {
             let prev_key = prev_fid.raw();
+            if self.path_picker_inputs.contains_key(&prev_key) {
+                self.on_path_picker_focus_lost(prev_key);
+                self.force_rebuild = true;
+                self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            }
             if (self.path_picker_inputs.contains_key(&prev_key)
                 || self.form_bindings.contains_commit(prev_key))
                 && self.commit_text_input(prev_key, false)
@@ -40599,6 +41047,11 @@ impl<A: Application> AppRuntime<A> {
             && prev_focused != focused
         {
             let focused_key = fid.raw();
+            if self.path_picker_inputs.contains_key(&focused_key) {
+                self.on_path_picker_focus_gained(focused_key);
+                self.force_rebuild = true;
+                self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            }
             if !self.path_picker_inputs.contains_key(&focused_key)
                 && self.form_bindings.contains_commit(focused_key)
             {

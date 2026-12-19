@@ -1646,7 +1646,7 @@ fn address_bar_focused_two_stage_escape_controlled_and_uncontrolled_and_modal_pr
     let mut bar_state = AddressBarState::new();
     bar_state.editing = true;
     bar_state.dropdown_open = true;
-    bar_state.edit_buffer.set_text("/Root/Draft");
+    bar_state.edit_buffer = "/Root/Draft".to_owned();
     let mut rt = AppRuntime::new(
         TwoStageBarApp {
             bar_state,
@@ -1659,7 +1659,7 @@ fn address_bar_focused_two_stage_escape_controlled_and_uncontrolled_and_modal_pr
 
     let dropdown_key = address_bar_dropdown_overlay_key(BAR_KEY);
     assert!(rt.overlays().stack().contains(dropdown_key));
-    rt.focus_node(BAR_KEY, unbound_input::FocusCause::Keyboard);
+    rt.focus_node(Some(BAR_KEY));
 
     // 第 1 下 Esc：由 AddressBar 自身消费，关闭下拉但保留编辑态与当前文本，发射 HistoryDropdownToggled(false)。
     let (_, consumed1) =
@@ -1677,7 +1677,7 @@ fn address_bar_focused_two_stage_escape_controlled_and_uncontrolled_and_modal_pr
         assert!(!st.dropdown_open, "first Escape must close dropdown");
         assert!(st.editing, "first Escape must preserve editing mode");
         assert_eq!(
-            st.edit_buffer.text(),
+            st.edit_buffer.as_str(),
             "/Root/Draft",
             "first Escape must preserve typed text"
         );
@@ -1711,7 +1711,7 @@ fn address_bar_focused_two_stage_escape_controlled_and_uncontrolled_and_modal_pr
     rt.application_mut().show_strong_modal = true;
     rt.invalidate();
     let _ = rt.frame(0.032);
-    rt.focus_node(BAR_KEY, unbound_input::FocusCause::Keyboard);
+    rt.focus_node(Some(BAR_KEY));
     let (_, consumed_modal) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     assert!(consumed_modal);

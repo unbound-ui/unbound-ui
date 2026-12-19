@@ -1004,6 +1004,28 @@ impl<A: Application> AppRuntime<A> {
                         }
                         _ => false,
                     };
+                let focused_is_own_path_picker_overlay =
+                    match (escape_peek, focused_raw) {
+                        (
+                            crate::overlay_manager::OverlayEscapeResult::Dismissed(top_overlay),
+                            Some(fk),
+                        ) => self
+                            .path_picker_inputs
+                            .get(&fk)
+                            .is_some_and(|&root_key| {
+                                unbound_widgets::PathPickerDesc::dropdown_overlay_key(root_key)
+                                    == top_overlay
+                            }),
+                        _ => false,
+                    };
+                if focused_is_own_path_picker_overlay
+                    && let Some(fk) = focused_raw
+                    && self.try_handle_path_picker_completion_key(fk, key, modifiers)
+                {
+                    flags = flags.merge(DirtyFlags::ALL);
+                    self.mark(flags);
+                    return (flags, true);
+                }
                 if (!overlay_preempts_text_input
                     || focused_is_attached_popover_anchor
                     || focused_is_own_address_bar_overlay)

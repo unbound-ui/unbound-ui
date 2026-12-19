@@ -860,7 +860,7 @@ fn path_picker_dropdown_open_hides_focused_validation_bubble_with_zero_shift() {
     let dropdown_key = PathPickerDesc::dropdown_key(100);
 
     // 聚焦报错输入框且下拉关闭 -> 显示错误气泡。
-    rt.focus_node(input_key, unbound_input::FocusCause::Keyboard);
+    rt.focus_node(Some(input_key));
     rt.request_full_rebuild();
     let _ = rt.frame(0.016);
     assert!(
@@ -891,3 +891,146 @@ fn path_picker_dropdown_open_hides_focused_validation_bubble_with_zero_shift() {
     );
 }
 
+#[test]
+fn path_picker_managed_end_to_end_completion_dropdown_history_persistence_and_escape() {
+    use std::time::{Duration, Instant};
+    use unbound_app::{AppKey, Modifiers, PathPickerDialogOptions};
+    use unbound_widgets::{PathPickerCompletionState, PersistKey};
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "unbound_path_picker_e2e_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let alpha_dir = temp_dir.join("alpha_dir");
+    std::fs::create_dir_all(&alpha_dir).expect("create temp alpha_dir");
+    let base_prefix = format!("{}{}", temp_dir.display(), std::path::MAIN_SEPARATOR);
+
+    struct E2eState {
+        path: String,
+        committed: Vec<String>,
+    }
+    struct E2eApp;
+
+    impl Application for E2eApp {
+        type State = E2eState;
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            E2eState {
+                path: String::new(),
+                committed: Vec::new(),
+            }
+        }
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let wrap = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(480.0))
+                .gap(8.0);
+            ui.container(10, wrap, |col| {
+                let opts = PathPickerDialogOptions::new()
+                    .with_history_persist_key(PersistKey::new("test.path_picker.e2e_history"));
+                col.path_picker_managed_with_commit::<E2eState>(
+                    100,
+                    PathPickerDesc::directory(state.path.clone()),
+                    opts,
+                    |s, v| {
+                        s.path = v.to_owned();
+                    },
+                    |s, v| {
+                        s.committed.push(v.to_owned());
+                    },
+                );
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(E2eApp, Vec2::new(640.0, 360.0));
+    let _ = rt.frame(0.0);
+    let input_key = PathPickerDesc::input_key(100);
+    let dropdown_key = PathPickerDesc::dropdown_key(100);
+    let overlay_key = PathPickerDesc::dropdown_overlay_key(100);
+
+    // 1. 聚焦并键入真实临时目录前缀 -> 自动触发 AsyncPathCompleter -> 渲染 InputDropdown(Compact) 浮层。
+    rt.focus_node(Some(input_key));
+    let _ = rt.text(format!("{base_prefix}a"));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while rt.path_completion_suggestions(100).is_empty() && Instant::now() < deadline {
+        let _ = rt.poll_async();
+        let _ = rt.frame(0.016);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        rt.path_completion_suggestions(100)
+            .iter()
+            .any(|s| s.contains("alpha_dir")),
+        "expected alpha_dir in async completion suggestions, got {:?}",
+        rt.path_completion_suggestions(100)
+    );
+    let _ = rt.frame(0.032);
+    assert!(
+        rt.overlays().stack().contains(overlay_key),
+        "open PathPicker completion dropdown must mount popover overlay"
+    );
+
+    // 2. 第 1 下 Escape 仅关闭下拉，保留当前文本；ArrowDown 可重新展开。
+    let (_, esc1_consumed) =
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
+    assert!(esc1_consumed);
+    let _ = rt.frame(0.048);
+    assert!(!rt.overlays().stack().contains(overlay_key));
+    assert_eq!(rt.state().path, format!("{base_prefix}a"));
+
+    // 3. ArrowDown 显式高亮首个候选 + 智能 Enter 提交 -> 写入 MRU 历史与 PersistKey 快照。
+    let _ = rt.key(AppKey::Down, true, Modifiers::default());
+    let _ = rt.key(AppKey::Enter, true, Modifiers::default());
+    let _ = rt.frame(0.064);
+    assert!(
+        rt.state().committed.iter().any(|p| p.contains("alpha_dir")),
+        "smart Enter on highlighted directory must commit, got {:?}",
+        rt.state().committed
+    );
+    let snapshot = rt.export_persisted_ui_state();
+    assert!(
+        snapshot.extensions.contains_key("path_picker_history"),
+        "history_persist_key must serialize into PersistedUiStateSnapshot::extensions"
+    );
+
+    // 4. 在新运行时中水合快照 -> 空值获焦自动弹出已持久化的历史下拉，Shift+Delete 删除该历史。
+    let mut rt2 = AppRuntime::new(E2eApp, Vec2::new(640.0, 360.0));
+    rt2.hydrate_persisted_ui_state(snapshot);
+    let _ = rt2.frame(0.0);
+    rt2.focus_node(Some(input_key));
+    let _ = rt2.frame(0.016);
+    assert!(
+        rt2.overlays().stack().contains(overlay_key),
+        "empty focused picker with persisted history must auto-open history dropdown"
+    );
+    let _ = rt2.key(AppKey::Down, true, Modifiers::default());
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let _ = rt2.key(AppKey::Delete, true, shift);
+    let _ = rt2.frame(0.032);
+    {
+        let store = rt2.context().widget_state.borrow();
+        let comp = store
+            .get::<PathPickerCompletionState>(dropdown_key)
+            .expect("PathPickerCompletionState mounted");
+        assert!(
+            comp.search.history.is_empty(),
+            "Shift+Delete must delete highlighted history item"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

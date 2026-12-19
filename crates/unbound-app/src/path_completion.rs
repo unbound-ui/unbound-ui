@@ -199,6 +199,21 @@ impl Drop for AsyncPathCompleter {
     }
 }
 
+fn flush_pending(
+    pending: &mut Option<(PathCompletionRequest, Instant)>,
+    res_tx: &Sender<PathCompletionResult>,
+    max_entries: usize,
+    callback: &Option<CompletionCallback>,
+) {
+    if let Some((req, _)) = pending.take() {
+        let result = execute_completion(req, max_entries);
+        if let Some(cb) = callback {
+            cb(result.clone());
+        }
+        let _ = res_tx.send(result);
+    }
+}
+
 fn run_worker_loop(
     cmd_rx: mpsc::Receiver<WorkerCommand>,
     res_tx: Sender<PathCompletionResult>,
@@ -213,13 +228,7 @@ fn run_worker_loop(
             let now = Instant::now();
             if now >= *deadline {
                 // 防抖窗口到期，执行最新请求。
-                if let Some((req, _)) = pending.take() {
-                    let result = execute_completion(req, max_entries);
-                    if let Some(cb) = &callback {
-                        cb(result.clone());
-                    }
-                    let _ = res_tx.send(result);
-                }
+                flush_pending(&mut pending, &res_tx, max_entries, &callback);
                 continue;
             }
             match cmd_rx.recv_timeout(deadline.saturating_duration_since(now)) {
@@ -242,13 +251,7 @@ fn run_worker_loop(
             }
             Some(WorkerCommand::Shutdown) => break,
             None => {
-                if let Some((req, _)) = pending.take() {
-                    let result = execute_completion(req, max_entries);
-                    if let Some(cb) = &callback {
-                        cb(result.clone());
-                    }
-                    let _ = res_tx.send(result);
-                }
+                flush_pending(&mut pending, &res_tx, max_entries, &callback);
             }
         }
     }

@@ -1141,6 +1141,12 @@ impl PathPickerDesc {
         root_key ^ 0x5041_5448_4444
     }
 
+    /// 派生补全/历史下拉浮层在 `OverlayManager` 中的确定性层键。
+    #[must_use]
+    pub const fn dropdown_overlay_key(root_key: u64) -> u64 {
+        Self::dropdown_key(root_key) ^ 0x4C41_5952
+    }
+
     /// 设置纯内存路径补全候选列表（零磁盘 I/O）。
     #[must_use]
     pub fn with_completion_suggestions(mut self, suggestions: Vec<String>) -> Self {
@@ -1244,7 +1250,7 @@ impl PathPickerDesc {
         }
         matches!(
             self.effective_validation(current_text),
-            (ValidationState::Error, Some(ref msg)) if !msg.is_empty()
+            (ValidationState::Error, Some(msg)) if !msg.is_empty()
         )
     }
 
