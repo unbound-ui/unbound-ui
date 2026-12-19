@@ -549,6 +549,16 @@ pub enum PanelStackPointerOutcome {
     },
 }
 
+/// 过滤非正或非有限的弹性权重覆盖项（水合与运行时写入共用的纯函数）。
+#[must_use]
+pub fn sanitize_flex_weights(weights: &BTreeMap<String, f32>) -> BTreeMap<String, f32> {
+    weights
+        .iter()
+        .filter(|(_, w)| w.is_finite() && **w > 0.0)
+        .map(|(k, &w)| (k.clone(), w))
+        .collect()
+}
+
 /// `PanelStack` 纯逻辑核心状态机（排序覆盖层、展开映射、互斥模式、动画进度与拖拽会话）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelStackState {
@@ -556,6 +566,8 @@ pub struct PanelStackState {
     pub order: LinearOrderOverlay,
     /// 按稳定语义键存储的面板展开状态映射。
     pub expanded: BTreeMap<String, bool>,
+    /// 按稳定语义键存储的自定义弹性高度权重覆盖映射（仅保留正有限值）。
+    pub flex_weights: BTreeMap<String, f32>,
     /// 是否开启“同时只展开一个”互斥模式。
     pub exclusive_mode: bool,
     /// 按稳定语义键存储的归一化展开动画进度（`0.0..=1.0`）。
@@ -582,6 +594,7 @@ impl PanelStackState {
         Self {
             order: LinearOrderOverlay::new(),
             expanded: BTreeMap::new(),
+            flex_weights: BTreeMap::new(),
             exclusive_mode: false,
             anim_progress: BTreeMap::new(),
             drag: ReorderDragSession::new(ReorderAxis::Vertical),
@@ -600,6 +613,17 @@ impl PanelStackState {
         expanded: BTreeMap<String, bool>,
         exclusive_mode: bool,
     ) -> Self {
+        Self::from_persisted_with_weights(order, expanded, exclusive_mode, &BTreeMap::new())
+    }
+
+    /// 从含自定义弹性权重的持久化快照水合状态机（自动清洗非正/非有限值，绝不置脏标）。
+    #[must_use]
+    pub fn from_persisted_with_weights(
+        order: LinearOrderOverlay,
+        expanded: BTreeMap<String, bool>,
+        exclusive_mode: bool,
+        flex_weights: &BTreeMap<String, f32>,
+    ) -> Self {
         let anim_progress = expanded
             .iter()
             .map(|(k, &is_open)| (k.clone(), if is_open { 1.0 } else { 0.0 }))
@@ -607,6 +631,7 @@ impl PanelStackState {
         Self {
             order,
             expanded,
+            flex_weights: sanitize_flex_weights(flex_weights),
             exclusive_mode,
             anim_progress,
             drag: ReorderDragSession::new(ReorderAxis::Vertical),
@@ -937,6 +962,120 @@ impl PanelStackState {
             self.mark_committed();
         }
         had_custom
+    }
+
+    /// 读取指定面板的有效弹性权重（优先取已清洗的自定义覆盖值，否则回退至 `default_weight`）。
+    #[must_use]
+    pub fn effective_flex_weight(&self, panel_id: &str, default_weight: f32) -> f32 {
+        if let Some(&w) = self.flex_weights.get(panel_id)
+            && w.is_finite()
+            && w > 0.0
+        {
+            return w;
+        }
+        if default_weight.is_finite() && default_weight > 0.0 {
+            default_weight
+        } else {
+            PANEL_STACK_DEFAULT_FLEX_WEIGHT
+        }
+    }
+
+    /// 写入指定面板的自定义弹性权重（非正/非有限值会被忽略并返回 `false`）。
+    pub fn set_flex_weight(&mut self, panel_id: &str, weight: f32) -> bool {
+        if !weight.is_finite() || weight <= 0.0 {
+            return false;
+        }
+        let changed = self
+            .flex_weights
+            .get(panel_id)
+            .is_none_or(|prev| (*prev - weight).abs() > 1e-5);
+        if changed {
+            self.flex_weights.insert(panel_id.to_owned(), weight);
+            self.mark_committed();
+        }
+        changed
+    }
+
+    /// 重置相邻面板对的自定义弹性权重，使其回退至配置默认值。
+    pub fn reset_flex_weight_pair(&mut self, upper_id: &str, lower_id: &str) -> bool {
+        let removed_upper = self.flex_weights.remove(upper_id).is_some();
+        let removed_lower = self.flex_weights.remove(lower_id).is_some();
+        let changed = removed_upper || removed_lower;
+        if changed {
+            self.mark_committed();
+        }
+        changed
+    }
+
+    /// 对相邻且均展开的 `Flex` 面板对执行带 `min_height` 钳制的零和高度转移，并保持两者权重之和不变。
+    #[expect(clippy::too_many_arguments)]
+    pub fn resize_flex_pair(
+        &mut self,
+        upper_id: &str,
+        lower_id: &str,
+        upper_height: f32,
+        lower_height: f32,
+        upper_min: f32,
+        lower_min: f32,
+        delta_y: f32,
+        default_upper_weight: f32,
+        default_lower_weight: f32,
+    ) -> bool {
+        if !upper_height.is_finite()
+            || !lower_height.is_finite()
+            || !delta_y.is_finite()
+            || upper_height < 0.0
+            || lower_height < 0.0
+        {
+            return false;
+        }
+        let total_height = upper_height + lower_height;
+        if total_height <= 1e-4 {
+            return false;
+        }
+        let safe_upper_min = if upper_min.is_finite() && upper_min >= 0.0 {
+            upper_min
+        } else {
+            0.0
+        };
+        let safe_lower_min = if lower_min.is_finite() && lower_min >= 0.0 {
+            lower_min
+        } else {
+            0.0
+        };
+        let min_upper_allowed = safe_upper_min.min(total_height);
+        let max_upper_allowed = (total_height - safe_lower_min).max(min_upper_allowed);
+        let next_upper_h = (upper_height + delta_y).clamp(min_upper_allowed, max_upper_allowed);
+        let next_lower_h = (total_height - next_upper_h).max(0.0);
+
+        let w_upper = self.effective_flex_weight(upper_id, default_upper_weight);
+        let w_lower = self.effective_flex_weight(lower_id, default_lower_weight);
+        let w_sum = w_upper + w_lower;
+        if !w_sum.is_finite() || w_sum <= 1e-6 {
+            return false;
+        }
+        // 为极小权重保留最小正下界，避免 0.0 被持久化清洗丢弃。
+        let min_w = (w_sum * 1e-4).max(1e-4);
+        let raw_upper_w = w_sum * (next_upper_h / total_height);
+        let next_upper_w = raw_upper_w.clamp(min_w, (w_sum - min_w).max(min_w));
+        let next_lower_w = (w_sum - next_upper_w).max(min_w);
+
+        let changed = self
+            .flex_weights
+            .get(upper_id)
+            .is_none_or(|prev| (*prev - next_upper_w).abs() > 1e-5)
+            || self
+                .flex_weights
+                .get(lower_id)
+                .is_none_or(|prev| (*prev - next_lower_w).abs() > 1e-5)
+            || (next_upper_h - upper_height).abs() > 1e-4
+            || (next_lower_h - lower_height).abs() > 1e-4;
+        if changed {
+            self.flex_weights.insert(upper_id.to_owned(), next_upper_w);
+            self.flex_weights.insert(lower_id.to_owned(), next_lower_w);
+            self.mark_committed();
+        }
+        changed
     }
 
     /// 消化内置右键菜单动作，返回状态是否实际变化。
@@ -2408,5 +2547,58 @@ mod tests {
             Rect::new(0.0, 0.0, 800.0, 600.0),
         );
         assert_eq!(pop_desc.accessible_name, labels.shortcut_trigger_accessible_name);
+    }
+
+    #[test]
+    fn flex_weights_sanitize_resize_and_reset() {
+        let mut raw = BTreeMap::new();
+        raw.insert("good".to_owned(), 2.5);
+        raw.insert("zero".to_owned(), 0.0);
+        raw.insert("neg".to_owned(), -1.5);
+        raw.insert("nan".to_owned(), f32::NAN);
+        raw.insert("inf".to_owned(), f32::INFINITY);
+
+        let mut state = PanelStackState::from_persisted_with_weights(
+            LinearOrderOverlay::new(),
+            BTreeMap::new(),
+            false,
+            &raw,
+        );
+        assert!(!state.is_dirty());
+        assert_eq!(state.flex_weights.len(), 1);
+        assert_eq!(state.effective_flex_weight("good", 1.0), 2.5);
+        assert_eq!(state.effective_flex_weight("zero", 1.25), 1.25);
+        assert_eq!(state.effective_flex_weight("neg", 1.5), 1.5);
+
+        // 非正/非有限写入被忽略且不置脏标。
+        assert!(!state.set_flex_weight("bad", 0.0));
+        assert!(!state.set_flex_weight("bad", f32::NAN));
+        assert!(!state.is_dirty());
+
+        // 零和高度转移 + 保持权重总和不变（1.0 + 2.0 = 3.0）。
+        let changed = state.resize_flex_pair("a", "b", 100.0, 200.0, 72.0, 120.0, 50.0, 1.0, 2.0);
+        assert!(changed);
+        assert!(state.is_dirty());
+        let wa = state.effective_flex_weight("a", 1.0);
+        let wb = state.effective_flex_weight("b", 2.0);
+        assert!((wa - 1.5).abs() < 1e-4, "expected wa=1.5, got {wa}");
+        assert!((wb - 1.5).abs() < 1e-4, "expected wb=1.5, got {wb}");
+        assert!(((wa + wb) - 3.0).abs() < 1e-4);
+
+        // min_height 钳制：尝试把 b 压到低于 120 -> a 最多到 180，b 停在 120。
+        state.clear_dirty();
+        let clamped = state.resize_flex_pair("a", "b", 100.0, 200.0, 72.0, 120.0, 150.0, 1.0, 2.0);
+        assert!(clamped);
+        let wa_c = state.effective_flex_weight("a", 1.0);
+        let wb_c = state.effective_flex_weight("b", 2.0);
+        assert!((wa_c - 1.8).abs() < 1e-4, "expected wa=1.8, got {wa_c}");
+        assert!((wb_c - 1.2).abs() < 1e-4, "expected wb=1.2, got {wb_c}");
+
+        // 双击重置相邻面板对恢复配置默认值。
+        state.clear_dirty();
+        assert!(state.reset_flex_weight_pair("a", "b"));
+        assert!(state.is_dirty());
+        assert_eq!(state.effective_flex_weight("a", 1.0), 1.0);
+        assert_eq!(state.effective_flex_weight("b", 2.0), 2.0);
     }
 }

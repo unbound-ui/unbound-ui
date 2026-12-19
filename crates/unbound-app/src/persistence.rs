@@ -400,7 +400,7 @@ fn sanitize_persisted_ratio(ratio: f64) -> f64 {
 ///
 /// 统一按稳定语义键（`String`）存储一维排序覆盖层、面板展开态映射与互斥模式，
 /// 严禁使用数组下标，核心层零磁盘 I/O。
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PersistedPanelStackState {
     /// 按稳定语义键存储的一维面板排序覆盖层。
@@ -409,16 +409,22 @@ pub struct PersistedPanelStackState {
     /// 按稳定语义键存储的面板展开/折叠状态映射。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub expanded: BTreeMap<String, bool>,
+    /// 按稳定语义键存储的自定义弹性高度权重覆盖映射（仅保留正有限值）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub flex_weights: BTreeMap<String, f32>,
     /// 是否开启“同时只展开一个”互斥模式。
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
     pub exclusive_mode: bool,
 }
 
 impl PersistedPanelStackState {
-    /// 判断该持久化条目是否全部为默认值（无自定义顺序、无展开记录且非互斥模式）。
+    /// 判断该持久化条目是否全部为默认值（无自定义顺序、无展开记录、无权重覆盖且非互斥模式）。
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.order.is_empty() && self.expanded.is_empty() && !self.exclusive_mode
+        self.order.is_empty()
+            && self.expanded.is_empty()
+            && self.flex_weights.is_empty()
+            && !self.exclusive_mode
     }
 }
 
@@ -430,6 +436,7 @@ pub fn sanitize_persisted_panel_stack_state(
     PersistedPanelStackState {
         order: sanitize_linear_overlay(&state.order, MAX_USER_NODES_PER_CONTAINER),
         expanded: state.expanded.clone(),
+        flex_weights: unbound_widgets::sanitize_flex_weights(&state.flex_weights),
         exclusive_mode: state.exclusive_mode,
     }
 }

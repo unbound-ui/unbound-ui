@@ -391,12 +391,13 @@ pub use overlay_manager::OverlayManager;
 pub use panel_stack::{
     PANEL_STACK_EDGE_AUTOSCROLL_MARGIN_DP, PANEL_STACK_SIDEBAR_GAP, PanelBodySlotHeight,
     PanelLayoutInput, PanelStackBuilder, PanelStackConfig, PanelStackContextMenuCallback,
-    PanelStackHostMenuActionCallback, PanelStackLayoutPlan, PanelStackRuntimeState,
-    compute_panel_stack_ghost_bar_rect, compute_panel_stack_insertion_line_rect,
-    compute_panel_stack_layout, panel_stack_body_inner_key, panel_stack_body_slot_key,
-    panel_stack_context_menu_key, panel_stack_ghost_overlay_key, panel_stack_header_main_key,
-    panel_stack_header_row_key, panel_stack_header_trailing_key, panel_stack_insertion_line_key,
-    panel_stack_item_key, panel_stack_live_region_key, panel_stack_scroll_key,
+    PanelStackHostMenuActionCallback, PanelStackLayoutPlan, PanelStackResizeDrag,
+    PanelStackResizeOp, PanelStackRuntimeState, compute_panel_stack_ghost_bar_rect,
+    compute_panel_stack_insertion_line_rect, compute_panel_stack_layout,
+    panel_stack_body_inner_key, panel_stack_body_slot_key, panel_stack_context_menu_key,
+    panel_stack_ghost_overlay_key, panel_stack_header_main_key, panel_stack_header_row_key,
+    panel_stack_header_trailing_key, panel_stack_insertion_line_key, panel_stack_item_key,
+    panel_stack_live_region_key, panel_stack_scroll_key, panel_stack_splitter_key,
 };
 pub use performance::{
     DISPLAY_THROTTLE_MS, DroppedFrameSpike, FrameTelemetryInput, IDLE_WAKE_THRESHOLD_MS,
@@ -14259,8 +14260,10 @@ impl<'a> ViewBuilder<'a> {
             entry_idx: usize,
             expanded: bool,
             is_drag_source: bool,
+            is_flex: bool,
         }
 
+        let resizable_panels = config.resizable_panels;
         let (
             display_snapshots,
             layout_inputs,
@@ -14268,6 +14271,7 @@ impl<'a> ViewBuilder<'a> {
             live_announcement,
             drag_overlay_info,
             context_menu_snapshot,
+            pending_resize_ops,
         ) = {
             let mut store = self.widget_state.borrow_mut();
             let hydration_gen = store.panel_stacks().hydration_generation();
@@ -14276,106 +14280,283 @@ impl<'a> ViewBuilder<'a> {
                 .get(effective_key, &config.scope)
                 .cloned();
 
-            let ps = store.entry::<PanelStackRuntimeState>(effective_key);
-            ps.ensure_hydrated_from(hydration_gen, &config.scope, persisted_opt.as_ref());
-            ps.scope = config.scope.clone();
-            ps.allow_reorder = config.allow_reorder;
-            ps.density = config.density;
-            ps.variant = config.variant;
-            ps.labels = config.resolved_labels();
-            ps.items = items_meta.clone();
-            ps.scroll_key = effective_scroll_key;
-            ps.context_menu_owner_key = effective_context_menu_key;
-            ps.on_context_menu_items = config.on_context_menu_items.clone();
-            ps.on_context_menu_action = config.on_context_menu_action.clone();
-            let ordered_ids = ps.state.sync_items(&items_meta);
+            let mut committed_sync: Option<(u64, UiStateScope, PersistedPanelStackState)> = None;
+            let result = {
+                let ps = store.entry::<PanelStackRuntimeState>(effective_key);
+                ps.ensure_hydrated_from(hydration_gen, &config.scope, persisted_opt.as_ref());
+                ps.scope = config.scope.clone();
+                ps.allow_reorder = config.allow_reorder;
+                ps.resizable_panels = resizable_panels;
+                ps.density = config.density;
+                ps.variant = config.variant;
+                ps.labels = config.resolved_labels();
+                ps.items = items_meta.clone();
+                ps.scroll_key = effective_scroll_key;
+                ps.context_menu_owner_key = effective_context_menu_key;
+                ps.on_context_menu_items = config.on_context_menu_items.clone();
+                ps.on_context_menu_action = config.on_context_menu_action.clone();
+                let ordered_ids = ps.state.sync_items(&items_meta);
 
-            for (id, h) in &measured_heights {
-                if let Some(it) = items_meta.iter().find(|it| &it.id == id)
-                    && ps.state.is_expanded(it)
-                    && ps.state.progress(it) >= 0.99
-                {
-                    ps.last_measured_body_heights.insert(id.clone(), *h);
+                for (id, h) in &measured_heights {
+                    if let Some(it) = items_meta.iter().find(|it| &it.id == id)
+                        && ps.state.is_expanded(it)
+                        && ps.state.progress(it) >= 0.99
+                    {
+                        ps.last_measured_body_heights.insert(id.clone(), *h);
+                    }
                 }
-            }
 
-            ps.header_main_keys.clear();
-            ps.header_row_keys.clear();
-            ps.ordered_item_keys.clear();
+                // 消费上一帧由 SplitterBar 回调收集的垂直拖拽调高操作。
+                let ops: Vec<PanelStackResizeOp> = ps
+                    .pending_resize_ops
+                    .lock()
+                    .map(|mut q| std::mem::take(&mut *q))
+                    .unwrap_or_default();
+                for op in ops {
+                    if !resizable_panels {
+                        ps.active_resize_drag = None;
+                        break;
+                    }
+                    match op {
+                        PanelStackResizeOp::DragStart {
+                            upper_id,
+                            lower_id,
+                            pointer_y,
+                        } => {
+                            let upper_item = items_meta.iter().find(|it| it.id == upper_id);
+                            let lower_item = items_meta.iter().find(|it| it.id == lower_id);
+                            if let (
+                                Some(unbound_widgets::PanelSizing::Flex {
+                                    weight: def_u,
+                                    min_height: min_u,
+                                }),
+                                Some(unbound_widgets::PanelSizing::Flex {
+                                    weight: def_l,
+                                    min_height: min_l,
+                                }),
+                            ) = (upper_item.map(|i| i.sizing), lower_item.map(|i| i.sizing))
+                            {
+                                let upper_h = measured_heights
+                                    .iter()
+                                    .find(|(id, _)| id == &upper_id)
+                                    .map(|(_, h)| *h)
+                                    .or_else(|| {
+                                        ps.last_measured_body_heights.get(&upper_id).copied()
+                                    })
+                                    .unwrap_or(min_u.max(0.0));
+                                let lower_h = measured_heights
+                                    .iter()
+                                    .find(|(id, _)| id == &lower_id)
+                                    .map(|(_, h)| *h)
+                                    .or_else(|| {
+                                        ps.last_measured_body_heights.get(&lower_id).copied()
+                                    })
+                                    .unwrap_or(min_l.max(0.0));
+                                ps.active_resize_drag = Some(PanelStackResizeDrag {
+                                    upper_id,
+                                    lower_id,
+                                    start_pointer_y: pointer_y,
+                                    start_upper_height: upper_h,
+                                    start_lower_height: lower_h,
+                                    upper_min: min_u,
+                                    lower_min: min_l,
+                                    default_upper_weight: def_u,
+                                    default_lower_weight: def_l,
+                                });
+                            }
+                        }
+                        PanelStackResizeOp::DragMove {
+                            upper_id,
+                            lower_id,
+                            pointer_y,
+                        } => {
+                            if let Some(drag) = ps.active_resize_drag.as_ref().cloned()
+                                && drag.upper_id == upper_id
+                                && drag.lower_id == lower_id
+                            {
+                                let delta_y = pointer_y - drag.start_pointer_y;
+                                let _ = ps.state.resize_flex_pair(
+                                    &drag.upper_id,
+                                    &drag.lower_id,
+                                    drag.start_upper_height,
+                                    drag.start_lower_height,
+                                    drag.upper_min,
+                                    drag.lower_min,
+                                    delta_y,
+                                    drag.default_upper_weight,
+                                    drag.default_lower_weight,
+                                );
+                            }
+                        }
+                        PanelStackResizeOp::DragEnd {
+                            upper_id,
+                            lower_id,
+                            pointer_y,
+                        } => {
+                            if let Some(drag) = ps.active_resize_drag.take()
+                                && drag.upper_id == upper_id
+                                && drag.lower_id == lower_id
+                            {
+                                let delta_y = pointer_y - drag.start_pointer_y;
+                                let _ = ps.state.resize_flex_pair(
+                                    &drag.upper_id,
+                                    &drag.lower_id,
+                                    drag.start_upper_height,
+                                    drag.start_lower_height,
+                                    drag.upper_min,
+                                    drag.lower_min,
+                                    delta_y,
+                                    drag.default_upper_weight,
+                                    drag.default_lower_weight,
+                                );
+                            }
+                        }
+                        PanelStackResizeOp::ResetPair { upper_id, lower_id } => {
+                            ps.active_resize_drag = None;
+                            let _ = ps.state.reset_flex_weight_pair(&upper_id, &lower_id);
+                        }
+                        PanelStackResizeOp::Nudge {
+                            upper_id,
+                            lower_id,
+                            delta_y,
+                        } => {
+                            let upper_item = items_meta.iter().find(|it| it.id == upper_id);
+                            let lower_item = items_meta.iter().find(|it| it.id == lower_id);
+                            if let (
+                                Some(unbound_widgets::PanelSizing::Flex {
+                                    weight: def_u,
+                                    min_height: min_u,
+                                }),
+                                Some(unbound_widgets::PanelSizing::Flex {
+                                    weight: def_l,
+                                    min_height: min_l,
+                                }),
+                            ) = (upper_item.map(|i| i.sizing), lower_item.map(|i| i.sizing))
+                            {
+                                let upper_h = measured_heights
+                                    .iter()
+                                    .find(|(id, _)| id == &upper_id)
+                                    .map(|(_, h)| *h)
+                                    .or_else(|| {
+                                        ps.last_measured_body_heights.get(&upper_id).copied()
+                                    })
+                                    .unwrap_or(min_u.max(0.0));
+                                let lower_h = measured_heights
+                                    .iter()
+                                    .find(|(id, _)| id == &lower_id)
+                                    .map(|(_, h)| *h)
+                                    .or_else(|| {
+                                        ps.last_measured_body_heights.get(&lower_id).copied()
+                                    })
+                                    .unwrap_or(min_l.max(0.0));
+                                let _ = ps.state.resize_flex_pair(
+                                    &upper_id, &lower_id, upper_h, lower_h, min_u, min_l, delta_y,
+                                    def_u, def_l,
+                                );
+                            }
+                        }
+                    }
+                }
+                if let Some((scope, snap)) = ps.take_dirty_persisted() {
+                    committed_sync = Some((effective_key, scope, snap));
+                }
 
-            let mut snapshots = Vec::with_capacity(ordered_ids.len());
-            let mut inputs = Vec::with_capacity(ordered_ids.len());
-            let drag_source_id = if unbound_widgets::is_panel_stack_dragging(&ps.state) {
-                ps.state.drag.source_id().map(ToOwned::to_owned)
-            } else {
-                None
-            };
+                ps.header_main_keys.clear();
+                ps.header_row_keys.clear();
+                ps.ordered_item_keys.clear();
 
-            for id in &ordered_ids {
-                let Some(entry_idx) = items_meta.iter().position(|it| &it.id == id) else {
-                    continue;
+                let mut snapshots = Vec::with_capacity(ordered_ids.len());
+                let mut inputs = Vec::with_capacity(ordered_ids.len());
+                let drag_source_id = if unbound_widgets::is_panel_stack_dragging(&ps.state) {
+                    ps.state.drag.source_id().map(ToOwned::to_owned)
+                } else {
+                    None
                 };
-                let item = &items_meta[entry_idx];
-                let eff_item = self.scoped_key(panel_stack_item_key(key, &item.id));
-                let eff_row = self.scoped_key(panel_stack_header_row_key(key, &item.id));
-                let eff_main = self.scoped_key(panel_stack_header_main_key(key, &item.id));
-                ps.header_main_keys.insert(eff_main, item.id.clone());
-                ps.header_row_keys.insert(eff_row, item.id.clone());
-                ps.ordered_item_keys.push((item.id.clone(), eff_item));
 
-                let expanded = ps.state.is_expanded(item);
-                let progress = ps.state.progress(item);
-                let should_build_body = ps.state.should_build_body(item);
-                let measured = ps.last_measured_body_heights.get(&item.id).copied();
+                for id in &ordered_ids {
+                    let Some(entry_idx) = items_meta.iter().position(|it| &it.id == id) else {
+                        continue;
+                    };
+                    let item = &items_meta[entry_idx];
+                    let eff_item = self.scoped_key(panel_stack_item_key(key, &item.id));
+                    let eff_row = self.scoped_key(panel_stack_header_row_key(key, &item.id));
+                    let eff_main = self.scoped_key(panel_stack_header_main_key(key, &item.id));
+                    ps.header_main_keys.insert(eff_main, item.id.clone());
+                    ps.header_row_keys.insert(eff_row, item.id.clone());
+                    ps.ordered_item_keys.push((item.id.clone(), eff_item));
 
-                snapshots.push(DisplayPanelSnapshot {
-                    entry_idx,
-                    expanded,
-                    is_drag_source: drag_source_id.as_deref() == Some(item.id.as_str()),
-                });
-                inputs.push(PanelLayoutInput {
-                    id: item.id.clone(),
-                    sizing: item.sizing,
-                    progress,
-                    should_build_body,
-                    measured_body_height: measured,
-                });
+                    let expanded = ps.state.is_expanded(item);
+                    let progress = ps.state.progress(item);
+                    let should_build_body = ps.state.should_build_body(item);
+                    let measured = ps.last_measured_body_heights.get(&item.id).copied();
+                    let effective_sizing = match item.sizing {
+                        unbound_widgets::PanelSizing::Flex { weight, min_height }
+                            if resizable_panels =>
+                        {
+                            unbound_widgets::PanelSizing::Flex {
+                                weight: ps.state.effective_flex_weight(&item.id, weight),
+                                min_height,
+                            }
+                        }
+                        other => other,
+                    };
+                    let is_flex = matches!(item.sizing, unbound_widgets::PanelSizing::Flex { .. });
+
+                    snapshots.push(DisplayPanelSnapshot {
+                        entry_idx,
+                        expanded,
+                        is_drag_source: drag_source_id.as_deref() == Some(item.id.as_str()),
+                        is_flex,
+                    });
+                    inputs.push(PanelLayoutInput {
+                        id: item.id.clone(),
+                        sizing: effective_sizing,
+                        progress,
+                        should_build_body,
+                        measured_body_height: measured,
+                    });
+                }
+
+                let drag_overlay = if unbound_widgets::is_panel_stack_dragging(&ps.state) {
+                    let source_title = ps
+                        .state
+                        .drag
+                        .source_id()
+                        .and_then(|sid| items_meta.iter().find(|it| it.id == sid))
+                        .map(|it| it.title.clone());
+                    let pointer = Some(ps.state.drag.current_pointer());
+                    let drop_target: Option<(String, unbound_widgets::reorder::DropPlacement)> = ps
+                        .state
+                        .drag
+                        .drop_target()
+                        .map(|t| (t.target_id.clone(), t.placement));
+                    Some((source_title, pointer, drop_target))
+                } else {
+                    None
+                };
+
+                let menu_snap = if ps.context_menu.is_open() {
+                    ps.context_menu
+                        .current_desc(180.0, 280.0, viewport_rect)
+                        .map(|desc| (desc, ps.context_menu.state().clone()))
+                } else {
+                    None
+                };
+
+                (
+                    snapshots,
+                    inputs,
+                    ps.is_any_animating(),
+                    ps.state.live_announcement().unwrap_or_default().to_owned(),
+                    drag_overlay,
+                    menu_snap,
+                    Arc::clone(&ps.pending_resize_ops),
+                )
+            };
+            if let Some((sk, scope, snap)) = committed_sync {
+                let _ = store.panel_stacks_mut().set(sk, &scope, snap);
             }
-
-            let drag_overlay = if unbound_widgets::is_panel_stack_dragging(&ps.state) {
-                let source_title = ps
-                    .state
-                    .drag
-                    .source_id()
-                    .and_then(|sid| items_meta.iter().find(|it| it.id == sid))
-                    .map(|it| it.title.clone());
-                let pointer = Some(ps.state.drag.current_pointer());
-                let drop_target: Option<(String, unbound_widgets::reorder::DropPlacement)> = ps
-                    .state
-                    .drag
-                    .drop_target()
-                    .map(|t| (t.target_id.clone(), t.placement));
-                Some((source_title, pointer, drop_target))
-            } else {
-                None
-            };
-
-            let menu_snap = if ps.context_menu.is_open() {
-                ps.context_menu
-                    .current_desc(180.0, 280.0, viewport_rect)
-                    .map(|desc| (desc, ps.context_menu.state().clone()))
-            } else {
-                None
-            };
-
-            (
-                snapshots,
-                inputs,
-                ps.is_any_animating(),
-                ps.state.live_announcement().unwrap_or_default().to_owned(),
-                drag_overlay,
-                menu_snap,
-            )
+            result
         };
 
         {
@@ -14424,6 +14605,17 @@ impl<'a> ViewBuilder<'a> {
                     .gap(panel_gap);
                 stack_col_desc.flex_shrink = 0.0;
                 sv.container(key, stack_col_desc, |stack| {
+                    let mut cursor_y = 0.0_f32;
+                    let mut splitter_pairs: Vec<(String, String, f32)> = Vec::new();
+                    let next_flex_expanded: Vec<bool> = display_snapshots
+                        .iter()
+                        .map(|s| s.is_flex && s.expanded)
+                        .collect();
+                    let display_panel_ids: Vec<String> = display_snapshots
+                        .iter()
+                        .filter_map(|s| items_meta.get(s.entry_idx).map(|it| it.id.clone()))
+                        .collect();
+
                     for (slot_idx, snap) in display_snapshots.into_iter().enumerate() {
                         let Some(entry) =
                             opt_entries.get_mut(snap.entry_idx).and_then(Option::take)
@@ -14460,6 +14652,19 @@ impl<'a> ViewBuilder<'a> {
                         let eff_item_key = stack.scoped_key(item_raw_key);
                         let card_insert_idx = stack.pending.len();
                         let card_z = stack.z_base;
+                        let has_sidebar_divider =
+                            !is_card && show_dividers && slot_idx + 1 < total_panels;
+                        let rendered_body_h = match body_height {
+                            PanelBodySlotHeight::Skipped => 0.0,
+                            PanelBodySlotHeight::Auto { .. } => measured_heights
+                                .iter()
+                                .find(|(id, _)| id == &panel_id)
+                                .map(|(_, h)| *h)
+                                .unwrap_or(0.0),
+                            PanelBodySlotHeight::Fixed { slot_height, .. } => slot_height,
+                        };
+                        let panel_est_h =
+                            header_height + rendered_body_h + if has_sidebar_divider { 1.0 } else { 0.0 };
 
                         let item_node = stack.container(item_raw_key, item_desc, |panel_ui| {
                             // 标题栏物理分槽 Row：整行承载统一圆角悬停/按压/拖拽底板（完整包住左侧主热区与右侧 trailing 徽标/动作按钮），
@@ -14621,7 +14826,7 @@ impl<'a> ViewBuilder<'a> {
 
                             // Sidebar 变体在启用分割线时于面板最底部绘整宽 1px Token::DIVIDER；
                             // 关闭分割线（show_dividers = false）时跳过绘制，由外层 4px 组间垂直呼吸间距替代。
-                            if !is_card && show_dividers && slot_idx + 1 < total_panels {
+                            if has_sidebar_divider {
                                 let div_raw_key = mix_key(item_raw_key, 0xD171_0001);
                                 let mut div_desc = RawNodeDesc::container()
                                     .width(Dim::percent(100.0))
@@ -14652,6 +14857,98 @@ impl<'a> ViewBuilder<'a> {
                                     ),
                                 },
                             );
+                        }
+
+                        cursor_y += panel_est_h;
+                        if resizable_panels
+                            && snap.is_flex
+                            && snap.expanded
+                            && slot_idx + 1 < total_panels
+                            && next_flex_expanded.get(slot_idx + 1).copied().unwrap_or(false)
+                            && let Some(lower_id) = display_panel_ids.get(slot_idx + 1)
+                        {
+                            let seam_y = cursor_y + panel_gap * 0.5
+                                - unbound_widgets::SPLIT_HANDLE * 0.5;
+                            splitter_pairs.push((panel_id, lower_id.clone(), seam_y));
+                        }
+                        cursor_y += panel_gap;
+                    }
+
+                    // 仅在相邻且均展开的 Flex 面板之间叠加垂直拖拽分割条（8.0dp 热区、恒定图元数、Role::Splitter）。
+                    if !splitter_pairs.is_empty() {
+                        let splitter_w = stack_rect.width().max(16.0);
+                        let splitter_z = stack.z_base.saturating_add(2);
+                        for (upper_id, lower_id, seam_y) in splitter_pairs {
+                            let splitter_key = panel_stack_splitter_key(key, &upper_id, &lower_id);
+                            let mut bar_desc = RawNodeDesc::container().absolute().bounds(
+                                0.0,
+                                seam_y.max(0.0),
+                                splitter_w,
+                                unbound_widgets::SPLIT_HANDLE,
+                            );
+                            bar_desc.flex_shrink = 0.0;
+                            let ops_start = Arc::clone(&pending_resize_ops);
+                            let ops_drag = Arc::clone(&pending_resize_ops);
+                            let ops_end = Arc::clone(&pending_resize_ops);
+                            let ops_dbl = Arc::clone(&pending_resize_ops);
+                            let ops_nudge = Arc::clone(&pending_resize_ops);
+                            let (u_s, l_s) = (upper_id.clone(), lower_id.clone());
+                            let (u_d, l_d) = (upper_id.clone(), lower_id.clone());
+                            let (u_e, l_e) = (upper_id.clone(), lower_id.clone());
+                            let (u_r, l_r) = (upper_id.clone(), lower_id.clone());
+                            let (u_n, l_n) = (upper_id.clone(), lower_id.clone());
+                            let bar = unbound_widgets::SplitterBar::vertical()
+                                .with_align(unbound_widgets::SplitterLineAlign::Center)
+                                .with_grip_style(unbound_widgets::SplitGripStyle::None)
+                                .with_idle_visible(show_dividers)
+                                .with_z(splitter_z)
+                                .with_hit_z(u32::from(splitter_z.saturating_add(1)))
+                                .with_a11y_label(format!("Resize {upper_id} and {lower_id}"))
+                                .on_drag_start(move |pos| {
+                                    if let Ok(mut q) = ops_start.lock() {
+                                        q.push(PanelStackResizeOp::DragStart {
+                                            upper_id: u_s.clone(),
+                                            lower_id: l_s.clone(),
+                                            pointer_y: pos.y,
+                                        });
+                                    }
+                                })
+                                .on_drag(move |pos| {
+                                    if let Ok(mut q) = ops_drag.lock() {
+                                        q.push(PanelStackResizeOp::DragMove {
+                                            upper_id: u_d.clone(),
+                                            lower_id: l_d.clone(),
+                                            pointer_y: pos.y,
+                                        });
+                                    }
+                                })
+                                .on_drag_end(move |pos| {
+                                    if let Ok(mut q) = ops_end.lock() {
+                                        q.push(PanelStackResizeOp::DragEnd {
+                                            upper_id: u_e.clone(),
+                                            lower_id: l_e.clone(),
+                                            pointer_y: pos.y,
+                                        });
+                                    }
+                                })
+                                .on_double_click(move || {
+                                    if let Ok(mut q) = ops_dbl.lock() {
+                                        q.push(PanelStackResizeOp::ResetPair {
+                                            upper_id: u_r.clone(),
+                                            lower_id: l_r.clone(),
+                                        });
+                                    }
+                                })
+                                .on_nudge(move |step_px| {
+                                    if let Ok(mut q) = ops_nudge.lock() {
+                                        q.push(PanelStackResizeOp::Nudge {
+                                            upper_id: u_n.clone(),
+                                            lower_id: l_n.clone(),
+                                            delta_y: step_px,
+                                        });
+                                    }
+                                });
+                            stack.add_with_layout(splitter_key, bar_desc, bar);
                         }
                     }
 
@@ -32008,6 +32305,45 @@ impl<A: Application> AppRuntime<A> {
         false
     }
 
+    /// 重建并原地刷新指定面板栈已打开的保活右键菜单项树（不关闭菜单、不丢焦点）。
+    ///
+    /// 当宿主在 `on_context_menu_action` 回调中切换了外部可见性或状态后调用此方法，
+    /// 会重新执行 `on_context_menu_items` 钩子与 `build_panel_stack_context_menu`，
+    /// 再经 `ContextMenuService::patch_items` 就地替换菜单项树，确保派生项（如“全部显示”）实时同步。
+    pub fn refresh_panel_stack_context_menu(&mut self, stack_key: u64) -> bool {
+        let refreshed = {
+            let mut store = self.widget_state.borrow_mut();
+            store
+                .get_mut::<PanelStackRuntimeState>(stack_key)
+                .is_some_and(Self::patch_open_panel_stack_context_menu)
+        };
+        if refreshed {
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
+        refreshed
+    }
+
+    fn patch_open_panel_stack_context_menu(ps: &mut PanelStackRuntimeState) -> bool {
+        if !ps.context_menu.is_open() {
+            return false;
+        }
+        let token = ps.context_menu.session_token();
+        let target_panel_id = ps.context_menu_target_panel.clone().unwrap_or_default();
+        let items = ps.items.clone();
+        let next_ctx = ps
+            .state
+            .menu_context(&target_panel_id, ps.allow_reorder, &items);
+        let host_items = ps
+            .on_context_menu_items
+            .as_ref()
+            .map(|hook| hook(&next_ctx))
+            .unwrap_or_default();
+        let rebuilt =
+            unbound_widgets::build_panel_stack_context_menu(&next_ctx, &ps.labels, host_items);
+        ps.context_menu.patch_items(token, rebuilt)
+    }
+
     fn try_handle_panel_stack_context_menu_action(&mut self, menu: u64, path: &[usize]) -> bool {
         let active_keys: Vec<u64> = self.active_panel_stacks.borrow().clone();
         if active_keys.is_empty() {
@@ -32055,18 +32391,7 @@ impl<A: Application> AppRuntime<A> {
                         if builtin == unbound_widgets::PanelStackMenuAction::ToggleExclusiveMode
                             && ps.context_menu.is_open()
                         {
-                            let next_ctx =
-                                ps.state
-                                    .menu_context(&target_panel_id, ps.allow_reorder, &items);
-                            let host_items = ps
-                                .on_context_menu_items
-                                .as_ref()
-                                .map(|hook| hook(&next_ctx))
-                                .unwrap_or_default();
-                            let rebuilt = unbound_widgets::build_panel_stack_context_menu(
-                                &next_ctx, &ps.labels, host_items,
-                            );
-                            let _ = ps.context_menu.patch_items(token, rebuilt);
+                            let _ = Self::patch_open_panel_stack_context_menu(ps);
                         } else if !ps.context_menu.is_open() {
                             ps.context_menu_target_panel = None;
                         }
@@ -38334,11 +38659,15 @@ impl<A: Application> AppRuntime<A> {
                                     widget_gesture_absorbed = true;
                                 }
                                 if changed {
-                                    let is_split_pane = self
-                                        .widget_state
-                                        .borrow()
-                                        .get::<unbound_widgets::SplitPaneState>(owner_key)
-                                        .is_some();
+                                    let is_split_pane = {
+                                        let store = self.widget_state.borrow();
+                                        store
+                                            .get::<unbound_widgets::SplitPaneState>(owner_key)
+                                            .is_some()
+                                            || store
+                                                .get::<unbound_widgets::SplitterBarState>(owner_key)
+                                                .is_some()
+                                    };
                                     if reduce_outcome.absorb_gesture || is_split_pane {
                                         self.force_rebuild = true;
                                         widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
@@ -38355,12 +38684,15 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
             AppEvent::DragStart { node, pos, button } => {
-                let is_split_dragging = *button == PointerButton::Left
-                    && self
-                        .widget_state
-                        .borrow()
+                let is_split_dragging = *button == PointerButton::Left && {
+                    let store = self.widget_state.borrow();
+                    store
                         .get::<unbound_widgets::SplitPaneState>(*node)
-                        .is_some_and(|st| st.dragging);
+                        .is_some_and(|st| st.dragging)
+                        || store
+                            .get::<unbound_widgets::SplitterBarState>(*node)
+                            .is_some_and(|st| st.dragging)
+                };
                 if is_split_dragging {
                     if let Some((rect, widget)) = self.mounted_widgets.get(node).cloned() {
                         let w_evt = unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
@@ -38429,11 +38761,15 @@ impl<A: Application> AppRuntime<A> {
                             .consumed;
                         drop(store);
                         if changed {
-                            let is_split_pane = self
-                                .widget_state
-                                .borrow()
-                                .get::<unbound_widgets::SplitPaneState>(owner_key)
-                                .is_some();
+                            let is_split_pane = {
+                                let store = self.widget_state.borrow();
+                                store
+                                    .get::<unbound_widgets::SplitPaneState>(owner_key)
+                                    .is_some()
+                                    || store
+                                        .get::<unbound_widgets::SplitterBarState>(owner_key)
+                                        .is_some()
+                            };
                             if is_split_pane {
                                 self.force_rebuild = true;
                                 widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
@@ -38487,11 +38823,15 @@ impl<A: Application> AppRuntime<A> {
                         let changed = reduce_outcome.consumed;
                         drop(store);
                         if changed {
-                            let is_split_pane = self
-                                .widget_state
-                                .borrow()
-                                .get::<unbound_widgets::SplitPaneState>(owner_key)
-                                .is_some();
+                            let is_split_pane = {
+                                let store = self.widget_state.borrow();
+                                store
+                                    .get::<unbound_widgets::SplitPaneState>(owner_key)
+                                    .is_some()
+                                    || store
+                                        .get::<unbound_widgets::SplitterBarState>(owner_key)
+                                        .is_some()
+                            };
                             if is_split_pane {
                                 self.force_rebuild = true;
                                 widget_dirty = widget_dirty.merge(DirtyFlags::ALL);

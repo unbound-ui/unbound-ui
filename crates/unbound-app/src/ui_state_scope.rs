@@ -610,7 +610,7 @@ impl ReorderLayoutStore {
 /// - 仅在已提交变更且目标为 `UiStateScope::Persistent` 且值实际变化时置脏并递增版本号；
 /// - 水合（`hydrate_persisted`）自动执行安全清洗，绝不置脏标、绝不递增版本号，并保留未挂载孤立键；
 /// - `Ephemeral` / `Scoped` / `Session` 绝不泄漏进 `export_persisted` 快照。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PanelStackStore {
     /// 瞬态面板栈状态表（按容器节点键索引；卸载时自动回收）。
     ephemeral: FxHashMap<u64, PersistedPanelStackState>,

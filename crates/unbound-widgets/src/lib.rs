@@ -1536,6 +1536,7 @@ pub use panel_stack::{
     PanelStackMenuAction, PanelStackMenuContext, PanelStackPointerOutcome, PanelStackState,
     PanelStackVariant, build_panel_stack_context_menu, build_panel_stack_context_menu_footer,
     emit_panel_stack_header, is_panel_stack_dragging, parse_panel_reorder_command,
+    sanitize_flex_weights,
 };
 pub use pin_input::{PinInputDesc, PinInputState, emit_pin_input};
 pub use popconfirm::{PopconfirmDesc, emit_popconfirm};
