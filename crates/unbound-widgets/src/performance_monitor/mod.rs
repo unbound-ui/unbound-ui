@@ -878,7 +878,7 @@ pub fn place_performance_monitor_with_safe_insets(
     Rect::new(x, y, w, h)
 }
 
-/// 将任意性能浮层矩形夹紧在视口安全区内（含自定义标题栏顶部安全区）。
+/// 将任意性能浮层矩形夹紧在视口安全区内（含自定义标题栏顶部与侧边安全区）。
 #[must_use]
 pub fn clamp_performance_monitor_rect(
     rect: Rect,
@@ -886,6 +886,16 @@ pub fn clamp_performance_monitor_rect(
     margin: f32,
     safe_insets: unbound_abi::Edges,
 ) -> Rect {
+    let left_inset = if safe_insets.left.is_finite() {
+        safe_insets.left.max(0.0)
+    } else {
+        0.0
+    };
+    let right_inset = if safe_insets.right.is_finite() {
+        safe_insets.right.max(0.0)
+    } else {
+        0.0
+    };
     let top_inset = if safe_insets.top.is_finite() {
         safe_insets.top.max(0.0)
     } else {
@@ -896,8 +906,8 @@ pub fn clamp_performance_monitor_rect(
     } else {
         0.0
     };
-    let min_x = viewport.origin.x + margin;
-    let max_x = (viewport.max().x - margin - rect.size.x).max(min_x);
+    let min_x = viewport.origin.x + margin + left_inset;
+    let max_x = (viewport.max().x - margin - right_inset - rect.size.x).max(min_x);
     let min_y = viewport.origin.y + margin + top_inset;
     let max_y = (viewport.max().y - margin - bottom_inset - rect.size.y).max(min_y);
     let x = rect.origin.x.clamp(min_x, max_x);

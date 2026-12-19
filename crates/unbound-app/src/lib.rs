@@ -25584,13 +25584,18 @@ impl<A: Application> AppRuntime<A> {
                 return DirtyFlags::PAINT;
             }
         }
-        if button == PointerButton::Left
-            && self.performance.managed_overlay
+        if self.performance.managed_overlay
             && self.performance.is_overlay_visible()
             && !self.performance.click_through
             && let Some(hit_node) = self.router.pick(pos).map(|hit| hit.node)
             && is_perf_monitor_key(hit_node)
         {
+            if button != PointerButton::Left {
+                // 非穿透模式下同步消费右键与中键，避免穿透至底层误弹业务右键菜单或触发自动滚屏。
+                self.suppress_pointer_up_button = Some(button);
+                self.ctx.pointer = self.to_host_pointer(pos);
+                return DirtyFlags::NONE;
+            }
             let fid = FocusId::new(hit_node);
             if is_perf_monitor_focus_id(fid) {
                 let prev_focus = self.focus.focused();
