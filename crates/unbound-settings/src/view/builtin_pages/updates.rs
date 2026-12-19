@@ -22,7 +22,7 @@ use crate::state::{
 };
 
 use super::super::keys::*;
-use super::super::overlays::{DisabledAwareWidget, DisabledButtonWidget};
+use super::super::overlays::DisabledAwareWidget;
 use super::super::{SettingsExtensionSlot, SettingsRenderHooks};
 
 fn format_bytes_human(bytes: u64) -> String {
@@ -1080,7 +1080,10 @@ pub(super) fn render_updates_module(
                                     ctrl_ui.add_with_layout(
                                         install_key,
                                         btn_layout,
-                                        DisabledButtonWidget::new(install_btn, install_disabled),
+                                        DisabledAwareWidget {
+                                            inner: install_btn,
+                                            disabled: install_disabled,
+                                        },
                                     );
                                 });
                             });

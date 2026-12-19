@@ -432,18 +432,17 @@ fn inline_rename_enter_commits_and_esc_cancels() {
         SETTINGS_SIDEBAR_RENAME_INPUT_KEY,
         "Temporary Name".to_owned(),
     );
-    SettingsActionDecoder::sync_text_inputs(&ctx, &mut view_state, &registry);
-    assert_eq!(
-        SettingsActionDecoder::handle_reorder_key_event(
-            AppKey::Escape,
-            Modifiers::default(),
-            &ctx,
-            &mut view_state,
-            &registry,
-            &cfg,
-        ),
-        crate::SettingsKeyOutcome::Consumed
+    SettingsActionDecoder::sync_text_inputs(&ctx, &mut view_state, &registry, &cfg);
+    let esc_out = SettingsSidebarReorderOps::handle_key_event(
+        AppKey::Escape,
+        Modifiers::default(),
+        &ctx,
+        &mut view_state,
+        &registry,
+        &cfg,
     );
+    SettingsSidebarReorderOps::sync_cached_overlays(&ctx, &mut view_state, &cfg);
+    assert_eq!(esc_out, crate::SettingsKeyOutcome::Consumed);
     assert!(view_state.sidebar_reorder.renaming_group.is_none());
 
     // 再次开启内联重命名并按 Enter 提交。
@@ -458,18 +457,17 @@ fn inline_rename_enter_commits_and_esc_cancels() {
         SETTINGS_SIDEBAR_RENAME_INPUT_KEY,
         "Pinned Visuals".to_owned(),
     );
-    SettingsActionDecoder::sync_text_inputs(&ctx, &mut view_state, &registry);
-    assert_eq!(
-        SettingsActionDecoder::handle_reorder_key_event(
-            AppKey::Enter,
-            Modifiers::default(),
-            &ctx,
-            &mut view_state,
-            &registry,
-            &cfg,
-        ),
-        crate::SettingsKeyOutcome::Consumed
+    SettingsActionDecoder::sync_text_inputs(&ctx, &mut view_state, &registry, &cfg);
+    let enter_out = SettingsSidebarReorderOps::handle_key_event(
+        AppKey::Enter,
+        Modifiers::default(),
+        &ctx,
+        &mut view_state,
+        &registry,
+        &cfg,
     );
+    SettingsSidebarReorderOps::sync_cached_overlays(&ctx, &mut view_state, &cfg);
+    assert_eq!(enter_out, crate::SettingsKeyOutcome::Consumed);
     assert!(view_state.sidebar_reorder.renaming_group.is_none());
 
     let proj = {
@@ -511,15 +509,15 @@ fn footer_stays_anchored_and_only_supports_internal_swap() {
     let help_key = nav_key_for_module(&registry, &SettingsModuleId::Custom("help".to_owned()));
     rt.focus_node(Some(help_key));
     let mut view_state = rt.state().view_state.clone();
-    let settings = SettingsStore::default();
-    let outcome = SettingsActionDecoder::handle_reorder_command(
-        builtin_commands::REORDER_MOVE_UP,
+    let _ = SettingsStore::default();
+    let outcome = SettingsSidebarReorderOps::handle_reorder_command(
         rt.context(),
-        &settings,
         &mut view_state,
         &registry,
         &cfg,
+        builtin_commands::REORDER_MOVE_UP,
     );
+    SettingsSidebarReorderOps::sync_cached_overlays(rt.context(), &mut view_state, &cfg);
     assert_eq!(
         outcome,
         SidebarReorderOutcome::Consumed {
@@ -574,14 +572,14 @@ fn keyboard_reorder_commands_move_sidebar_and_mirror_rules_with_focus_follow() {
         &registry,
         &cfg,
     ));
-    let down_out = SettingsActionDecoder::handle_reorder_command(
-        builtin_commands::REORDER_MOVE_DOWN,
+    let down_out = SettingsSidebarReorderOps::handle_reorder_command(
         rt.context(),
-        &settings,
         &mut view_state,
         &registry,
         &cfg,
+        builtin_commands::REORDER_MOVE_DOWN,
     );
+    SettingsSidebarReorderOps::sync_cached_overlays(rt.context(), &mut view_state, &cfg);
     assert_eq!(
         down_out,
         SidebarReorderOutcome::Consumed {
@@ -600,14 +598,14 @@ fn keyboard_reorder_commands_move_sidebar_and_mirror_rules_with_focus_follow() {
     assert_eq!(ids_down.get(1).map(String::as_str), Some("appearance"));
 
     // 置底后 appearance 位于主列表末尾。
-    let bottom_out = SettingsActionDecoder::handle_reorder_command(
-        builtin_commands::REORDER_MOVE_BOTTOM,
+    let bottom_out = SettingsSidebarReorderOps::handle_reorder_command(
         rt.context(),
-        &settings,
         &mut view_state,
         &registry,
         &cfg,
+        builtin_commands::REORDER_MOVE_BOTTOM,
     );
+    SettingsSidebarReorderOps::sync_cached_overlays(rt.context(), &mut view_state, &cfg);
     assert_eq!(
         bottom_out,
         SidebarReorderOutcome::Consumed {
@@ -635,14 +633,14 @@ fn keyboard_reorder_commands_move_sidebar_and_mirror_rules_with_focus_follow() {
         &registry,
         &cfg,
     ));
-    let mirror_out = SettingsActionDecoder::handle_reorder_command(
-        builtin_commands::REORDER_MOVE_TOP,
+    let mirror_out = SettingsSidebarReorderOps::handle_reorder_command(
         rt.context(),
-        &settings,
         &mut view_state,
         &registry,
         &cfg,
+        builtin_commands::REORDER_MOVE_TOP,
     );
+    SettingsSidebarReorderOps::sync_cached_overlays(rt.context(), &mut view_state, &cfg);
     assert_eq!(
         mirror_out,
         SidebarReorderOutcome::Event {
@@ -709,15 +707,15 @@ fn pointer_drag_preview_esc_rollback_has_zero_dirty_and_commit_persists() {
         &registry,
         &cfg,
     );
-    let _ = SettingsActionDecoder::handle_reorder_pointer_move(
-        drop_below_bg,
+    let _ = SettingsSidebarReorderOps::handle_pointer_move(
         rt.context(),
-        &settings,
         &mut view_state,
         &registry,
         &cfg,
+        drop_below_bg,
         0.016,
     );
+    SettingsSidebarReorderOps::sync_cached_overlays(rt.context(), &mut view_state, &cfg);
     assert!(view_state.sidebar_reorder.main_drag.is_dragging());
     assert!(
         !rt.context()
@@ -767,24 +765,24 @@ fn pointer_drag_preview_esc_rollback_has_zero_dirty_and_commit_persists() {
         &registry,
         &cfg,
     );
-    let _ = SettingsActionDecoder::handle_reorder_pointer_move(
-        drop_below_bg,
+    let _ = SettingsSidebarReorderOps::handle_pointer_move(
         rt.context(),
-        &settings,
         &mut view_state,
         &registry,
         &cfg,
+        drop_below_bg,
         0.016,
     );
+    SettingsSidebarReorderOps::sync_cached_overlays(rt.context(), &mut view_state, &cfg);
     let _ = rt.frame(0.15);
-    let up = SettingsActionDecoder::handle_reorder_pointer_up(
-        drop_below_bg,
+    let up = SettingsSidebarReorderOps::handle_pointer_up(
         rt.context(),
-        &settings,
         &mut view_state,
         &registry,
         &cfg,
+        drop_below_bg,
     );
+    SettingsSidebarReorderOps::sync_cached_overlays(rt.context(), &mut view_state, &cfg);
     assert!(matches!(up, SidebarReorderOutcome::Consumed { .. }));
     assert!(
         rt.context()
@@ -875,3 +873,55 @@ fn context_menu_crud_and_opt_out_escape_hatch() {
         SettingsSidebarZone::Experience,
     );
 }
+
+#[test]
+fn sync_text_inputs_propagates_non_default_config_to_inline_rename() {
+    let ctx = AppContext::new(Vec2::new(1280.0, 900.0));
+    let registry = SettingsRegistry::with_default_modules();
+    let mut view_state = SettingsViewState::default();
+    let enabled_cfg = SettingsViewConfig::default().with_allow_sidebar_reorder(true);
+    let grp_id = SettingsSidebarReorderOps::create_group(
+        &ctx,
+        &registry,
+        &enabled_cfg,
+        Some("appearance"),
+        Some("Group A"),
+    )
+    .expect("create group");
+
+    SettingsSidebarReorderOps::begin_inline_rename(
+        &ctx,
+        &mut view_state,
+        &grp_id,
+        "Group A",
+        false,
+    );
+    ctx.set_text_input_value(SETTINGS_SIDEBAR_RENAME_INPUT_KEY, "Blocked Rename".to_owned());
+    // 清除首次聚焦标志并模拟失焦：当传入 allow_sidebar_reorder = false 的非默认配置时，
+    // 失焦自动提交必须遵从宿主 config 而不是静默回退 SettingsViewConfig::default()（true）。
+    if let Some(rename) = view_state.sidebar_reorder.renaming_group.as_mut() {
+        rename.needs_focus_and_select_all = false;
+    }
+
+    let disabled_cfg = SettingsViewConfig::default().with_allow_sidebar_reorder(false);
+    SettingsActionDecoder::sync_text_inputs(&ctx, &mut view_state, &registry, &disabled_cfg);
+
+    let proj = {
+        let store = ctx.state_store();
+        project_settings_sidebar_for_store(&store, &registry, &enabled_cfg)
+    };
+    assert!(proj.entries.iter().any(|e| matches!(
+        e,
+        SidebarEntry::CollapsibleGroup { id, title, .. }
+            if id == &grp_id && title == "Group A"
+    )));
+    assert!(
+        !proj.entries.iter().any(|e| matches!(
+            e,
+            SidebarEntry::CollapsibleGroup { id, title, .. }
+                if id == &grp_id && title == "Blocked Rename"
+        )),
+        "disabled config must prevent inline rename commit"
+    );
+}
+

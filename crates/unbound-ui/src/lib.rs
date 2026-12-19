@@ -80,7 +80,7 @@ pub use settings::{
     InstallArtifactOperation, InstallArtifactStatus, InstallArtifactsBackend,
     InstallArtifactsBridgeOutcome, InstallArtifactsConfig, InstallArtifactsError,
     InstallArtifactsPhase, InstallArtifactsRuntime, InstallArtifactsSettingsBridge,
-    InstallArtifactsState, InstallArtifactsStrings, InstallScope, JsonSettingsStore,
+    InstallArtifactsState, InstallArtifactsStrings, InstallScope,
     LOADING_DELAY_UI_STEP_MS, LoadingFeedbackPolicy, LoadingFeedbackSettings, Locale, LocaleOption,
     LocalizedText, MAINTENANCE_STUB_FILE_NAME, MAX_BACKGROUND_BLUR_RADIUS, MAX_LOADING_DELAY_UI_MS,
     MAX_TAB_FIXED_WIDTH, MIN_TAB_FIXED_WIDTH, McpRuntimeSnapshot, McpRuntimeState, McpSection,

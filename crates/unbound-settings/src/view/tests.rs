@@ -15,8 +15,8 @@ use unbound_theme::SurfaceStyle;
 
 use crate::{
     AccentMode, BackdropPreferenceKind, BuiltinSettingsModule, SettingsEvent, SettingsModuleId,
-    SettingsRegistry, SettingsStore, SettingsStrings, SettingsViewState, apply_event,
-    store_background_settings, store_set_background_settings, store_theme_preference,
+    SettingsRegistry, SettingsStore, SettingsStrings, SettingsViewConfig, SettingsViewState,
+    apply_event, store_background_settings, store_set_background_settings, store_theme_preference,
 };
 
 #[test]
@@ -1557,18 +1557,18 @@ fn composite_appearance_and_background_dual_hex_inputs_do_not_clobber_each_other
     // 第 1 帧：强调色为 #0078D4，用户输入背景纯色 #112233
     ctx.set_text_input_value(SETTINGS_ACCENT_HEX_INPUT_KEY, "#0078D4");
     ctx.set_text_input_value(SETTINGS_BG_HEX_INPUT_KEY, "#112233");
-    SettingsActionDecoder::sync_text_inputs(&ctx, &mut view_state, &registry);
+    SettingsActionDecoder::sync_text_inputs(&ctx, &mut view_state, &registry, &SettingsViewConfig::default());
     assert_eq!(view_state.hex_input, "#0078D4");
     assert_eq!(view_state.bg_hex_input, "#112233");
 
     // 第 2 帧：用户再次修改背景纯色为 #445566，强调色输入框保持不变
     ctx.set_text_input_value(SETTINGS_BG_HEX_INPUT_KEY, "#445566");
-    SettingsActionDecoder::sync_text_inputs(&ctx, &mut view_state, &registry);
+    SettingsActionDecoder::sync_text_inputs(&ctx, &mut view_state, &registry, &SettingsViewConfig::default());
     assert_eq!(view_state.hex_input, "#0078D4");
     assert_eq!(view_state.bg_hex_input, "#445566");
 
     // 第 3 帧：用户点击背景“应用”按钮，sync_text_inputs 后 decode 必须应用 #445566 而非强调色
-    SettingsActionDecoder::sync_text_inputs(&ctx, &mut view_state, &registry);
+    SettingsActionDecoder::sync_text_inputs(&ctx, &mut view_state, &registry, &SettingsViewConfig::default());
     let bg_ev = SettingsActionDecoder::decode(
         encode_action_key(KIND_BG_SOLID_HEX_APPLY, 0),
         &state,
@@ -4592,7 +4592,7 @@ fn settings_search_bar_config_and_external_docking_preserve_key_and_overlay() {
         .set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, "theme".to_owned());
     let mut vs = rt.state().view_state.clone();
     let registry = rt.state().registry.clone();
-    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry);
+    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry, &SettingsViewConfig::default());
     rt.state_mut().view_state = vs;
     assert!(rt.state().view_state.search_dropdown_open);
 

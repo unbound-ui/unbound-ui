@@ -725,7 +725,16 @@ impl SettingsController {
         system_dark: bool,
         system_accent: Option<Color>,
     ) -> Option<SettingsEvent> {
-        SettingsActionDecoder::sync_text_inputs(ctx, &mut self.view_state, &self.registry);
+        let view_config = unbound_settings::SettingsViewConfig::new(ctx.locale())
+            .with_system_dark(system_dark)
+            .with_system_accent(system_accent)
+            .with_system_transparency(ctx.transparency_enabled());
+        SettingsActionDecoder::sync_text_inputs(
+            ctx,
+            &mut self.view_state,
+            &self.registry,
+            &view_config,
+        );
         let decoded = SettingsActionDecoder::decode_with_locale(
             action_key,
             &self.store,

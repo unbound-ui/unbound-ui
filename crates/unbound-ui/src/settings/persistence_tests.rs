@@ -587,3 +587,35 @@ fn controller_load_from_file_migrates_and_flushes_on_drop() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn in_memory_persistence_roundtrips_and_enforces_future_version_guard() {
+    let backend = InMemorySettingsPersistence::new();
+    let pipeline = MigrationPipeline::default();
+    let initial = backend.load(&pipeline).expect("initial load");
+    assert_eq!(initial.status, LoadStatus::CreatedDefault);
+
+    let mut store = initial.store;
+    let _ = store
+        .set_value("language.locale", json!("zh-TW"))
+        .expect("set locale");
+    let snapshot = super::persistence::SettingsSnapshot::from_store(&store).expect("snapshot");
+    let report = backend.save_snapshot(&snapshot).expect("in-memory save");
+    assert_eq!(report.revision, store.revision());
+    assert!(report.bytes_written > 0);
+
+    let reloaded = backend.load(&pipeline).expect("reload in-memory");
+    assert_eq!(reloaded.status, LoadStatus::Loaded);
+    assert_eq!(reloaded.store.builtin().language.locale, "zh-TW");
+
+    backend.set_future_version_guard(Some((CURRENT_SCHEMA_VERSION + 1, CURRENT_SCHEMA_VERSION)));
+    assert!(backend.is_write_protected());
+    let err = backend
+        .save_snapshot(&snapshot)
+        .expect_err("future schema version must reject writes");
+    assert!(matches!(
+        err,
+        PersistenceError::FutureSchemaVersion { .. }
+    ));
+}
+
