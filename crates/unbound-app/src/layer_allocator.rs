@@ -579,8 +579,7 @@ impl LayerAllocator {
                 LocalSlot::OwnedTooltip | LocalSlot::Tooltip => LocalSlot::OwnedTooltip,
                 LocalSlot::OwnedHover => LocalSlot::OwnedHover,
                 LocalSlot::Body
-                    if spec.tier == LayerTier::ModalStack
-                        && parent.slot == LocalSlot::Backdrop =>
+                    if spec.tier == LayerTier::ModalStack && parent.slot == LocalSlot::Backdrop =>
                 {
                     LocalSlot::Body
                 }
@@ -894,7 +893,10 @@ mod tests {
     fn full_chain_monotonicity_across_all_tiers() {
         let mut alloc = LayerAllocator::new();
         alloc.register(1, AllocationInput::new(LayerTier::Flow, LocalSlot::Body));
-        alloc.register(2, AllocationInput::new(LayerTier::PageChrome, LocalSlot::Body));
+        alloc.register(
+            2,
+            AllocationInput::new(LayerTier::PageChrome, LocalSlot::Body),
+        );
         alloc.register(
             3,
             AllocationInput::new(LayerTier::ImmersiveStage, LocalSlot::Scrim),
@@ -907,7 +909,10 @@ mod tests {
             5,
             AllocationInput::new(LayerTier::ImmersiveStage, LocalSlot::Chrome).with_owner(Some(4)),
         );
-        alloc.register(6, AllocationInput::new(LayerTier::GlobalIsland, LocalSlot::Body));
+        alloc.register(
+            6,
+            AllocationInput::new(LayerTier::GlobalIsland, LocalSlot::Body),
+        );
         alloc.register(
             7,
             AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Body),
@@ -930,14 +935,22 @@ mod tests {
         );
         alloc.register(
             12,
-            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::OwnedHover).with_owner(Some(11)),
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::OwnedHover)
+                .with_owner(Some(11)),
         );
         alloc.register(
             13,
-            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Tooltip).with_owner(Some(11)),
+            AllocationInput::new(LayerTier::TransientPopup, LocalSlot::Tooltip)
+                .with_owner(Some(11)),
         );
-        alloc.register(14, AllocationInput::new(LayerTier::TopMost, LocalSlot::DragProxy));
-        alloc.register(15, AllocationInput::new(LayerTier::TopMost, LocalSlot::Tooltip));
+        alloc.register(
+            14,
+            AllocationInput::new(LayerTier::TopMost, LocalSlot::DragProxy),
+        );
+        alloc.register(
+            15,
+            AllocationInput::new(LayerTier::TopMost, LocalSlot::Tooltip),
+        );
 
         let plan = alloc.allocate().expect("full chain must fit in u16");
         let zs: Vec<u16> = (1u64..=15)

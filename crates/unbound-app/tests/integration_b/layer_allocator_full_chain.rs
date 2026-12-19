@@ -402,7 +402,10 @@ fn light_dismiss_consumes_same_pointer_down_and_preserves_passthrough() {
     let _ = rt.pointer_down(bg_center, PointerButton::Left);
     let _ = rt.pointer_up(bg_center, PointerButton::Left);
     assert!(!rt.overlays().stack().contains(POPOVER_PASS));
-    assert_eq!(rt.application().dismissed, vec![POPOVER_ABSORB, POPOVER_PASS]);
+    assert_eq!(
+        rt.application().dismissed,
+        vec![POPOVER_ABSORB, POPOVER_PASS]
+    );
     assert_eq!(rt.application().clicks, vec![BG_BTN]);
 }
 
