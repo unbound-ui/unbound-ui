@@ -114,10 +114,10 @@ pub(crate) const fn is_interactive_role(role: Role) -> bool {
     )
 }
 
-/// 判断无障碍节点是否为叶子裸文本角色。
+/// 判断无障碍节点是否为叶子裸文本角色（`A11yNode::static_text` 映射到 `Role::Label`）。
 #[must_use]
 pub(crate) const fn is_leaf_text_role(role: Role) -> bool {
-    matches!(role, Role::Label | Role::StaticText | Role::Paragraph)
+    matches!(role, Role::Label | Role::Paragraph)
 }
 
 /// 判断无障碍节点是否属于密码/敏感或显式禁止复制节点。
