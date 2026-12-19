@@ -98,12 +98,12 @@ impl Application for DeepNestedBackdropsApp {
             } else {
                 SurfaceChrome::overlay(rect, z).with_node(key)
             };
-            if z >= unbound_abi::ZBand::WINDOW_OVERLAY_BASE {
+            if z >= unbound_abi::LayerTier::GLOBAL_ISLAND_BASE {
                 ui.container(
                     key ^ 0x55AA_0000,
                     unbound_abi::RawNodeDesc::container()
                         .absolute()
-                        .z_index(i32::from(unbound_abi::ZBand::WINDOW_OVERLAY_BASE))
+                        .z_index(i32::from(unbound_abi::LayerTier::GLOBAL_ISLAND_BASE))
                         .portal_root(),
                     |ov| {
                         ov.push(key, WidgetOutput::default().with_surface(chrome));

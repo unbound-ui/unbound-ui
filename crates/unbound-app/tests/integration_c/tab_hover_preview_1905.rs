@@ -1582,7 +1582,7 @@ fn m1_multi_window_purge_all_delayed_unwrap_never_resurrects_recycle_pool() {
 
 #[test]
 fn tab_hover_preview_card_topmost_z_interactive_bridge_and_roi_cutoff_regression() {
-    use unbound_abi::ZBand;
+    use unbound_abi::LayerTier;
     use unbound_widgets::overlay::OverlayKind;
     use unbound_widgets::{ButtonDesc, TooltipDesc};
 
@@ -1654,7 +1654,7 @@ fn tab_hover_preview_card_topmost_z_interactive_bridge_and_roi_cutoff_regression
                 },
             );
 
-            // 托管 Tooltip（落入 ZBand::TopMost 高段 62_000+）。
+            // 托管 Tooltip（落入 LayerTier::TopMost 高段 62_000+）。
             ui.tooltip_for(
                 TAB_KEY,
                 TooltipDesc::labeled(Rect::new(0.0, 0.0, 0.0, 0.0), self.viewport, "Close tab"),
@@ -1751,13 +1751,13 @@ fn tab_hover_preview_card_topmost_z_interactive_bridge_and_roi_cutoff_regression
         .z_index;
     assert_eq!(drawer_low_z, 1_170);
     assert_eq!(drawer_high_z, 5_000);
-    assert_eq!(preview_z, i32::from(ZBand::TOP_MOST_BASE));
+    assert_eq!(preview_z, i32::from(LayerTier::TOP_MOST_BASE));
     assert!(
         preview_z > drawer_low_z && preview_z > drawer_high_z,
         "TabHoverPreviewCard(z={preview_z}) must strictly sit above high-priority WindowOverlay ({drawer_low_z} / {drawer_high_z})"
     );
     assert!(
-        tooltip_z >= i32::from(ZBand::TOP_MOST_TOOLTIP_BASE),
+        tooltip_z >= i32::from(LayerTier::TOP_MOST_TOOLTIP_BASE),
         "Tooltip(z={tooltip_z}) must sit in TopMost high subband (>= 62_000)"
     );
     assert!(
@@ -1914,7 +1914,7 @@ fn multi_target_split_live_preview_pre_overlay_z_isolation_and_paint_only_redraw
                             overlay_entry.kind,
                             unbound_widgets::overlay::OverlayKind::HoverPreview
                         );
-                        let card_z = unbound_abi::ZBand::TOP_MOST_BASE;
+                        let card_z = unbound_abi::LayerTier::TOP_MOST_BASE;
                         assert!(
                             card_z >= unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF,
                             "hover preview card z={card_z} must remain >= DEFAULT_PRE_OVERLAY_Z_CUTOFF"

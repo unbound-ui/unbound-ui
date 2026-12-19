@@ -204,16 +204,17 @@ mod tests {
     }
 
     #[test]
-    fn barrier_inert_respects_packed_z_and_notice_host_bypass() {
+    fn barrier_inert_respects_packed_z_and_blocks_notice_host() {
         let modal_backdrop =
             pack_layer_z(LayerTier::ModalStack, 0, LocalSlot::Backdrop, 0).expect("valid");
         let modal_body = pack_layer_z(LayerTier::ModalStack, 0, LocalSlot::Body, 1).expect("valid");
         let island = pack_layer_z(LayerTier::GlobalIsland, 0, LocalSlot::Body, 0).expect("valid");
-        let notice = pack_layer_z(LayerTier::TopMost, 0, LocalSlot::NoticeHost, 0).expect("valid");
+        let notice =
+            pack_layer_z(LayerTier::GlobalNotice, 0, LocalSlot::NoticeHost, 0).expect("valid");
 
         assert!(is_node_inert_for_barrier(island, Some(modal_backdrop)));
         assert!(!is_node_inert_for_barrier(modal_body, Some(modal_backdrop)));
-        assert!(!is_node_inert_for_barrier(notice, Some(modal_backdrop)));
+        assert!(is_node_inert_for_barrier(notice, Some(modal_backdrop)));
         assert!(!is_node_inert_for_barrier(island, None));
     }
 

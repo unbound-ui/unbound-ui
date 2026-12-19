@@ -890,7 +890,7 @@ fn assert_topmost_overlay_pushed_before_modal_remains_clickable(
         other => panic!("[{label}] unexpected non-TopMost overlay kind: {other:?}"),
     };
 
-    // 顶层 TopMost 浮层先于 Modal 入栈：虽然栈序在 Modal 之前，但有效 Z 序（ZBand::TopMost）更高。
+    // 顶层 TopMost 浮层先于 Modal 入栈：虽然栈序在 Modal 之前，但有效 Z 序（LayerTier::TopMost）更高。
     rt.open_overlay(topmost_entry);
     rt.open_overlay(OverlayEntry::modal(
         MODAL_NODE,
@@ -943,7 +943,7 @@ fn toast_pushed_before_modal_remains_clickable_while_background_is_blocked() {
 fn all_topmost_overlay_kinds_pushed_before_modal_remain_clickable_while_background_is_blocked() {
     use unbound_widgets::overlay::OverlayKind;
 
-    // 穷举所有 OverlayKind，确保任何归属 ZBand::TopMost 的变体均纳入有效 Z 序命中契约矩阵。
+    // 穷举所有 OverlayKind，确保任何归属 LayerTier::TopMost 的变体均纳入有效 Z 序命中契约矩阵。
     let all_kinds = [
         OverlayKind::FloatingChrome,
         OverlayKind::WindowOverlay,
@@ -978,7 +978,7 @@ fn all_topmost_overlay_kinds_pushed_before_modal_remain_clickable_while_backgrou
     }
     assert_eq!(
         tested_topmost, 3,
-        "expected all 3 ZBand::TopMost OverlayKind variants to be tested"
+        "expected all 3 LayerTier::TopMost OverlayKind variants to be tested"
     );
 }
 
@@ -2164,7 +2164,7 @@ fn focus_visual_text_input_no_outer_ring_and_composite_slider_bounds_e2e() {
 
 #[test]
 fn focus_adorner_layout_clip_escape_scroll_nudge_and_overlay_zband_isolation_e2e() {
-    use unbound_abi::{Dim, NodeFlags, RawNodeDesc, ZBand};
+    use unbound_abi::{Dim, NodeFlags, RawNodeDesc, LayerTier};
     use unbound_gpu::data::{CLIP_NONE, GpuPrimitiveInstance, PrimFlags, SubElement};
     use unbound_widgets::SelectDesc;
 
@@ -2239,7 +2239,7 @@ fn focus_adorner_layout_clip_escape_scroll_nudge_and_overlay_zband_isolation_e2e
         "Focus Adorner must escape non-scroll ClipKind::Layout"
     );
 
-    // 2. 打开 Popup 浮层时，Flow 层 Focus Adorner 的 Z 值仍严格封顶在 ZBand::Flow 内，绝不穿透 Popup/Modal。
+    // 2. 打开 Popup 浮层时，Flow 层 Focus Adorner 的 Z 值仍严格封顶在 LayerTier::Flow 内，绝不穿透 Popup/Modal。
     rt.open_overlay(
         OverlayEntry::menu(
             POPUP_SCOPE_KEY,
@@ -2255,10 +2255,10 @@ fn focus_adorner_layout_clip_escape_scroll_nudge_and_overlay_zband_isolation_e2e
         {
             let depth = prim.depth_u16();
             assert!(
-                depth <= ZBand::Flow.max(),
-                "Flow-layer Focus Adorner depth ({depth}) must stay inside ZBand::Flow (<= {}) and never pierce Popup ({})",
-                ZBand::Flow.max(),
-                ZBand::Popup.base()
+                depth <= LayerTier::Flow.max(),
+                "Flow-layer Focus Adorner depth ({depth}) must stay inside LayerTier::Flow (<= {}) and never pierce Popup ({})",
+                LayerTier::Flow.max(),
+                LayerTier::TransientPopup.base()
             );
         }
     }

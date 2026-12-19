@@ -3,10 +3,10 @@
 //! 复现典型场景：顶部 `AddressBar` 位于带 `NodeFlags::CLIP` 裁剪的容器内，
 //! 展开面包屑下拉菜单后，菜单区域与下方高默认 Z 的工具栏 `Button (703)` 及
 //! 亮黄色 `ExternalTexture / Image (690)` 重叠。
-//! - L2 验证图元深度全部落入 `ZBand::Popup (>= 10_000)`、逃逸祖先裁剪且命中归入 `PORTAL_LAYER`；
+//! - L2 验证图元深度全部落入 `LayerTier::TransientPopup (>= 10_000)`、逃逸祖先裁剪且命中归入 `PORTAL_LAYER`；
 //! - L3（`offscreen-test`）通过真实 Vulkan 离屏渲染逐像素断言下方亮黄色图标与按钮零穿透。
 
-use unbound_abi::{Dim, NodeFlags, RawNodeDesc, ZBand};
+use unbound_abi::{Dim, NodeFlags, RawNodeDesc, LayerTier};
 use unbound_app::prelude::*;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::ThemeKind;
@@ -123,15 +123,15 @@ fn l2_address_bar_dropdown_outranks_toolbar_and_escapes_parent_clip() {
     rt.frame(1.0 / 60.0);
 
     let scene = rt.scene();
-    // 1. 下拉浮层图元全部落入 ZBand::Popup (>= 10_000)，严格高于 Button (703) 与 Image (690)
+    // 1. 下拉浮层图元全部落入 LayerTier::TransientPopup (>= 10_000)，严格高于 Button (703) 与 Image (690)
     let popup_prims: Vec<_> = scene
         .primitives
         .iter()
-        .filter(|p| p.depth_u16() >= ZBand::POPUP_BASE)
+        .filter(|p| p.depth_u16() >= LayerTier::TRANSIENT_POPUP_BASE)
         .collect();
     assert!(
         !popup_prims.is_empty(),
-        "expanded address bar dropdown must emit primitives in ZBand::Popup"
+        "expanded address bar dropdown must emit primitives in LayerTier::TransientPopup"
     );
 
     // 2. 真实端到端指针命中测试：指向位于 40px 裁剪容器下方且与工具栏按钮重叠的下拉条目，
@@ -281,7 +281,7 @@ fn window_overlay_high_z_base_with_text_and_external_texture_stays_below_popup_s
                 ov.container(OVERLAY_HIT, hit_desc, |_| {});
             });
 
-            // 2. 同帧 Popup 亚克力浮层（split_z == ZBand::POPUP_BASE == 10_000）。
+            // 2. 同帧 Popup 亚克力浮层（split_z == LayerTier::TRANSIENT_POPUP_BASE == 10_000）。
             ui.flyout_simple(
                 POPUP_FLYOUT,
                 unbound_app::FlyoutDesc::floating(Vec2::new(40.0, 40.0), 320.0)
@@ -305,10 +305,10 @@ fn window_overlay_high_z_base_with_text_and_external_texture_stays_below_popup_s
         .find(|b| b.node == POPUP_FLYOUT)
         .expect("popup flyout must emit an acrylic backdrop");
     assert!(
-        popup_backdrop.z >= ZBand::POPUP_BASE,
-        "popup acrylic split_z ({}) must be >= ZBand::POPUP_BASE ({})",
+        popup_backdrop.z >= LayerTier::TRANSIENT_POPUP_BASE,
+        "popup acrylic split_z ({}) must be >= LayerTier::TRANSIENT_POPUP_BASE ({})",
         popup_backdrop.z,
-        ZBand::POPUP_BASE
+        LayerTier::TRANSIENT_POPUP_BASE
     );
 
     // 校验 WindowOverlay 全部派生图元严格低于 Popup 亚克力 split_z。
@@ -327,9 +327,9 @@ fn window_overlay_high_z_base_with_text_and_external_texture_stays_below_popup_s
         for prim in prims {
             let z = prim.depth_u16();
             assert!(
-                (8_000..ZBand::POPUP_BASE).contains(&z) && z < popup_backdrop.z,
+                (LayerTier::GLOBAL_ISLAND_BASE..LayerTier::TRANSIENT_POPUP_BASE).contains(&z) && z < popup_backdrop.z,
                 "WindowOverlay child {key:#x} primitive z={z} must stay strictly below POPUP_BASE ({}) and popup split_z ({})",
-                ZBand::POPUP_BASE,
+                LayerTier::TRANSIENT_POPUP_BASE,
                 popup_backdrop.z
             );
         }
@@ -344,8 +344,8 @@ fn window_overlay_high_z_base_with_text_and_external_texture_stays_below_popup_s
         .map(|r| r.z)
         .expect("overlay interactive container must emit hit region");
     assert!(
-        hit_z >= 8_000
-            && hit_z < u32::from(ZBand::POPUP_BASE)
+        hit_z >= u32::from(LayerTier::GLOBAL_ISLAND_BASE)
+            && hit_z < u32::from(LayerTier::TRANSIENT_POPUP_BASE)
             && hit_z < u32::from(popup_backdrop.z),
         "WindowOverlay hit z={hit_z} must stay strictly below POPUP_BASE and popup split_z"
     );
@@ -437,7 +437,7 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
                 ov.request_backdrop(direct_req);
             });
 
-            // 同帧 Popup 亚克力浮层（split_z == ZBand::POPUP_BASE == 10_000）。
+            // 同帧 Popup 亚克力浮层（split_z == LayerTier::TRANSIENT_POPUP_BASE == 10_000）。
             ui.flyout_simple(
                 POPUP_FLYOUT,
                 unbound_app::FlyoutDesc::floating(Vec2::new(40.0, 40.0), 320.0)
@@ -460,7 +460,7 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
         .iter()
         .find(|b| b.node == POPUP_FLYOUT)
         .expect("popup flyout backdrop");
-    assert_eq!(popup_backdrop.z, ZBand::POPUP_BASE);
+    assert_eq!(popup_backdrop.z, LayerTier::TRANSIENT_POPUP_BASE);
 
     // 1. 浮层域紧致原子包络经 ZResolver 统一收口后，z_base=9_600 下的文本与外部纹理均稳定收敛在
     // [9_600, 9_663] 内不再越界；仅显式越界的 Backdrop 与 HitRegion 触发带上限守卫钳制到 9_999。
@@ -492,7 +492,7 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
         .iter()
         .find(|b| b.node == OVERFLOW_BACKDROP)
         .expect("overflowing backdrop must still be emitted");
-    assert_eq!(clamped_bd.z, ZBand::WINDOW_OVERLAY_MAX);
+    assert_eq!(clamped_bd.z, LayerTier::GLOBAL_ISLAND_MAX);
 
     let clamped_hit = rt
         .router()
@@ -500,7 +500,7 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
         .iter()
         .find(|r| r.node == OVERFLOW_HIT)
         .expect("overflowing hit region must still be emitted");
-    assert_eq!(clamped_hit.z, u32::from(ZBand::WINDOW_OVERLAY_MAX));
+    assert_eq!(clamped_hit.z, u32::from(LayerTier::GLOBAL_ISLAND_MAX));
 
     // 3. 诊断守卫必须准确捕获越界记录（含图元、背板与命中热区）。
     let overflows = rt.last_frame_z_band_overflows();
@@ -516,20 +516,20 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
     assert!(
         overflows.iter().any(|r| {
             r.key == OVERFLOW_HIT
-                && r.band == ZBand::WindowOverlay
+                && r.band == LayerTier::GlobalIsland
                 && r.z_base == 9_600
-                && r.attempted_z > ZBand::WINDOW_OVERLAY_MAX
-                && r.clamped_z == ZBand::WINDOW_OVERLAY_MAX
+                && r.attempted_z > LayerTier::GLOBAL_ISLAND_MAX
+                && r.clamped_z == LayerTier::GLOBAL_ISLAND_MAX
         }),
         "expected overflow record for InteractiveHit, got {overflows:?}"
     );
     assert!(
         overflows.iter().any(|r| {
             r.key == OVERFLOW_BACKDROP
-                && r.band == ZBand::WindowOverlay
+                && r.band == LayerTier::GlobalIsland
                 && r.z_base == 9_600
                 && r.attempted_z == 10_500
-                && r.clamped_z == ZBand::WINDOW_OVERLAY_MAX
+                && r.clamped_z == LayerTier::GLOBAL_ISLAND_MAX
         }),
         "expected overflow record for BackdropRequest, got {overflows:?}"
     );
@@ -539,14 +539,14 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
         .iter()
         .find(|b| b.node == OVERFLOW_DIRECT_BACKDROP)
         .expect("direct request_backdrop must still be emitted");
-    assert_eq!(clamped_direct_bd.z, ZBand::WINDOW_OVERLAY_MAX);
+    assert_eq!(clamped_direct_bd.z, LayerTier::GLOBAL_ISLAND_MAX);
     assert!(
         overflows.iter().any(|r| {
             r.key == OVERFLOW_DIRECT_BACKDROP
-                && r.band == ZBand::WindowOverlay
+                && r.band == LayerTier::GlobalIsland
                 && r.z_base == 9_600
                 && r.attempted_z == 10_600
-                && r.clamped_z == ZBand::WINDOW_OVERLAY_MAX
+                && r.clamped_z == LayerTier::GLOBAL_ISLAND_MAX
         }),
         "expected overflow record for ViewBuilder::request_backdrop, got {overflows:?}"
     );
@@ -613,7 +613,7 @@ fn overlay_atomic_z_envelope_keeps_text_above_container_within_63_offset() {
         .map(|p| p.depth_u16())
         .min()
         .expect("flyout surface primitives");
-    assert!(min_surface_z >= ZBand::POPUP_BASE);
+    assert!(min_surface_z >= LayerTier::TRANSIENT_POPUP_BASE);
 
     let card_surface_key = INNER_CARD
         .wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -733,7 +733,7 @@ fn anchored_flyout_inside_high_z_host_auto_lifts_and_receives_click() {
         .find(|b| b.node == ANCHORED_FLYOUT)
         .expect("anchored flyout backdrop");
     assert!(
-        flyout_bd.z >= ZBand::POPUP_BASE,
+        flyout_bd.z >= LayerTier::TRANSIENT_POPUP_BASE,
         "anchored flyout must land at >= POPUP_BASE (10_000), got {}",
         flyout_bd.z
     );
@@ -746,7 +746,7 @@ fn anchored_flyout_inside_high_z_host_auto_lifts_and_receives_click() {
         .find(|r| r.node == POPUP_ACTION_BTN)
         .expect("popup action button hit region");
     assert!(
-        btn_hit.z >= u32::from(ZBand::POPUP_BASE),
+        btn_hit.z >= u32::from(LayerTier::TRANSIENT_POPUP_BASE),
         "popup action button hit z={} must be >= POPUP_BASE",
         btn_hit.z
     );
@@ -871,9 +871,9 @@ fn overlay_stack_audit_passes_high_z_host_anchored_flyout_and_window_overlays() 
         .expect("WIN_OVERLAY_B backdrop")
         .z;
     assert!(
-        z_a >= ZBand::WINDOW_OVERLAY_BASE
+        z_a >= LayerTier::GLOBAL_ISLAND_BASE
             && z_b >= z_a + 128
-            && z_b <= ZBand::WINDOW_OVERLAY_MAX - 127,
+            && z_b <= LayerTier::GLOBAL_ISLAND_MAX - 127,
         "concurrent WindowOverlay/FloatingChrome must step monotonically by 128 within window overlay band: z_a={z_a}, z_b={z_b}"
     );
 
@@ -1546,7 +1546,7 @@ mod composite_wco_five_backdrop_regression {
                 });
             });
 
-            // 4. 第 5 层并发 Backdrop：StandardModal（ZBand::Modal），触发 MAX_BACKDROP_TIERS=4 自动降级为不透明 Solid 实底。
+            // 4. 第 5 层并发 Backdrop：StandardModal（LayerTier::ModalStack），触发 MAX_BACKDROP_TIERS=4 自动降级为不透明 Solid 实底。
             let modal = StandardModal::new(MODAL_KEY, ModalSizePreset::Sm).title("Modal Layer");
             let _ = ui.modal(modal, |body| {
                 body.text_primary(MODAL_TEXT, "Modal Content", 13.0, 400);
@@ -1837,7 +1837,7 @@ mod overlay_review_regressions {
         );
         for hit in portal_hits {
             assert!(
-                hit.z <= u32::from(unbound_abi::ZBand::TOP_MOST_TOOLTIP_MAX),
+                hit.z <= u32::from(unbound_abi::LayerTier::TOP_MOST_MAX),
                 "portal hit region {:?} has doubled/overflowed z={}",
                 hit.node,
                 hit.z

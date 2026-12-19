@@ -67,10 +67,10 @@ pub const MAX_PREVIEW_SNAPSHOT_WIDTH: u32 = 768;
 /// 主帧后 ROI GPU Blit 降采样捕获最大目标物理高度（像素）。
 pub const MAX_PREVIEW_SNAPSHOT_HEIGHT: u32 = 768;
 
-/// 默认预浮层深度截断阈值（与 `unbound_abi::ZBand::WINDOW_OVERLAY_BASE` 对齐）。
+/// 默认预浮层深度截断阈值（与 `unbound_abi::LayerTier::PAGE_CHROME_BASE` 前的哨兵间隙对齐）。
 ///
-/// 仅捕获 `ZBand::Flow`（`z < 1000`）页面内容层，结构性屏蔽 `WindowOverlay`（含悬停预览卡自身）、
-/// `Popup`、`Modal` 与 `TopMost` 浮层污染。
+/// 仅捕获 `LayerTier::Flow`（`z <= 999`）页面内容层，结构性屏蔽 `PageChrome` / `ImmersiveStage`、
+/// `GlobalIsland`、`TransientPopup`、`GlobalNotice`、`ModalStack` 与 `TopMost` 浮层污染。
 pub const DEFAULT_PRE_OVERLAY_Z_CUTOFF: u16 = 1_000;
 
 /// 围栏退役快照纹理有界回收池最大驻留条目硬顶。

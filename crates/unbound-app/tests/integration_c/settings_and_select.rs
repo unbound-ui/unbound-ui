@@ -835,7 +835,7 @@ fn test_overflow_menu_uses_official_overlay_manager_popup_zband_and_escape_dismi
     runtime.invalidate();
     let _ = runtime.frame(0.016);
 
-    // 1. 点击触发器展开溢出菜单，校验其已注册进 OverlayManager 且落入 ZBand::Popup。
+    // 1. 点击触发器展开溢出菜单，校验其已注册进 OverlayManager 且落入 LayerTier::TransientPopup。
     let trigger_rect = runtime
         .widget_rect(OVERFLOW_TRIGGER_KEY)
         .expect("overflow menu trigger must be laid out");
@@ -860,9 +860,9 @@ fn test_overflow_menu_uses_official_overlay_manager_popup_zband_and_escape_dismi
         .desc
         .z_index;
     assert!(
-        (i32::from(unbound_abi::ZBand::POPUP_BASE)..=i32::from(unbound_abi::ZBand::POPUP_MAX))
+        (i32::from(unbound_abi::LayerTier::TRANSIENT_POPUP_BASE)..=i32::from(unbound_abi::LayerTier::TRANSIENT_POPUP_MAX))
             .contains(&popup_z),
-        "overflow menu z_index={popup_z} must stay within ZBand::Popup"
+        "overflow menu z_index={popup_z} must stay within LayerTier::TransientPopup"
     );
 
     // 2. 按下 Escape 由 OverlayManager 统一退栈并隐藏弹层。

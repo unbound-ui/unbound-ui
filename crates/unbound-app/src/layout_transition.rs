@@ -813,7 +813,7 @@ impl LayoutTransitionRuntime {
         let Some(overlay_z) = collector.allocated_overlay_z(overlay_key) else {
             return;
         };
-        let z_band = unbound_abi::ZBand::classify(overlay_z);
+        let z_band = unbound_abi::LayerTier::classify(overlay_z);
         let slice_max = overlay_z
             .saturating_add(z_band.stride().saturating_sub(1))
             .min(z_band.max());

@@ -5,7 +5,7 @@
 //! 2. 标题栏物理分槽零穿透（右侧 `header_trailing` 按钮不触发折叠/拖拽）与整行右键上下文菜单
 //!    （内置动作自动吸收、`Single-Expand Mode` `keep_open` 保活开关、宿主扩展项回调与转发）；
 //! 3. 混合高度布局（`Intrinsic` + `Flex` 加权瓜分、高度不足外层滚动兜底、折叠进度 `< 0.01` 跳过构建 `body`）；
-//! 4. 拖拽重排顶层浮层（`OverlayManager` `ZBand::TopMost` 插入指示线 + 幽灵条）、`24dp` 边缘自动滚动、
+//! 4. 拖拽重排顶层浮层（`OverlayManager` `LayerTier::TopMost` 插入指示线 + 幽灵条）、`24dp` 边缘自动滚动、
 //!    `Esc` 零脏标取消与 3 条严格隔离边界（仅标题栏主热区起手、外拖活跃禁启并零脏标取消、`Dragging` 独占捕获）；
 //! 5. `PersistedUiStateSnapshot::panel_stacks` 强类型持久化往返、`schema_version = 1` 向后兼容与零脏标水合。
 

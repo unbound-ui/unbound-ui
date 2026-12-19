@@ -646,7 +646,7 @@ fn exploded_semantic_stage_backdrop_and_optional_layer_wireframe() {
         );
     }
 
-    // 2. 开启 `Layer Wireframe`：验证非空层发射 3D 线框且 `ZBand` 边界层使用强调语义色。
+    // 2. 开启 `Layer Wireframe`：验证非空层发射 3D 线框且 `LayerTier` 边界层使用强调语义色。
     let mut wf_cfg = make_front_or_back_config(w, h, 0.0, 0.0, 0.0, 0.0, 260.0, false);
     wf_cfg.layer_table = layers;
     wf_cfg.host_content_vp = Some([20.0, 20.0, 120.0, 120.0]);
@@ -665,7 +665,7 @@ fn exploded_semantic_stage_backdrop_and_optional_layer_wireframe() {
     renderer.set_exploded_view(Some(wf_cfg));
     renderer.render(&scene).expect("wireframe render");
     let wf_px = renderer.read_pixels().expect("wireframe readback");
-    // 扫描 `host_content_vp` 区域顶部，验证出现高亮黄色 `ZBand` 边界线框像素。
+    // 扫描 `host_content_vp` 区域顶部，验证出现高亮黄色 `LayerTier` 边界线框像素。
     let mut found_yellow_wireframe = false;
     for y in 15..145 {
         for x in 15..145 {

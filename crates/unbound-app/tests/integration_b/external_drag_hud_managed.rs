@@ -278,7 +278,7 @@ fn dual_track_carrier_uses_in_window_acrylic_overlay_and_falls_back_to_transluce
     let mut rt = AppRuntime::new(ManagedHudTestApp, Vec2::new(800.0, 600.0));
     let _ = rt.step_logic_frame(0.016);
 
-    // 1. 光标位于主窗视口内：走主窗内联浮层（ZBand::TopMost + 零命中穿透），产出真实亚克力背板模糊。
+    // 1. 光标位于主窗视口内：走主窗内联浮层（LayerTier::TopMost + 零命中穿透），产出真实亚克力背板模糊。
     let _ = rt.notify_inbound_drag_event(InboundDragEvent {
         phase: InboundDragPhase::Hover,
         pos: Some((200.0, 180.0)),
@@ -297,8 +297,8 @@ fn dual_track_carrier_uses_in_window_acrylic_overlay_and_falls_back_to_transluce
         rt.scene()
             .primitives
             .iter()
-            .any(|p| unbound_abi::ZBand::classify(p.depth_u16()) == unbound_abi::ZBand::TopMost),
-        "in-window drag HUD must render in ZBand::TopMost"
+            .any(|p| unbound_abi::LayerTier::classify(p.depth_u16()) == unbound_abi::LayerTier::TopMost),
+        "in-window drag HUD must render in LayerTier::TopMost"
     );
     assert!(
         rt.scene().regions.is_empty(),

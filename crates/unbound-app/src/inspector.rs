@@ -14,7 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::{MAX_TREE_DEPTH, Semantics};
 use unbound_abi::{
-    Dim, DimUnit, Display, NodeFlags, NodeTag, PORTAL_Z_BASE, RawNodeDesc, ZBand, unpack_rgba8,
+    Dim, DimUnit, Display, LayerTier, NodeFlags, NodeTag, PORTAL_Z_BASE, RawNodeDesc, unpack_rgba8,
 };
 use unbound_devtools::{
     A11yGapKind, A11yNodeInfo, BoxModelMetrics, DevToolsAction, DevToolsNodeItem, DevToolsPanel,
@@ -43,9 +43,9 @@ use crate::flyout::FlyoutSizing;
 use crate::i18n::I18nBundle;
 use crate::performance::PerformanceCollector;
 
-/// App Inspector 调试覆盖层的最高绘制深度（锚定于 [`ZBand::TopMost`] 上界，消除 `u16::MAX` 硬编码）。
-pub const INSPECTOR_Z: u16 = ZBand::TOP_MOST_MAX;
-/// App Inspector 侧边检查面板底板绘制深度基准（严格位于 [`ZBand::TopMost`] 内）。
+/// App Inspector 调试覆盖层的最高绘制深度（锚定于 [`LayerTier::TopMost`] 上界，消除 `u16::MAX` 硬编码）。
+pub const INSPECTOR_Z: u16 = LayerTier::TOP_MOST_MAX;
+/// App Inspector 侧边检查面板底板绘制深度基准（严格位于 [`LayerTier::TopMost`] 内）。
 pub const INSPECTOR_PANEL_Z_BASE: u16 = INSPECTOR_Z - 20;
 /// App Inspector 官方非阻断悬浮面通道的稳定浮层节点键。
 pub const INSPECTOR_OVERLAY_KEY: u64 = unbound_devtools::devtools_panel_key();
@@ -1368,7 +1368,7 @@ impl Inspector {
                         is_hidden,
                         is_portal,
                         exploded_layer: 0,
-                        z_band: unbound_devtools::ExplodedZBand::Flow,
+                        z_band: unbound_devtools::ExplodedLayerTier::Flow,
                     });
                 }
 
@@ -1564,7 +1564,7 @@ impl Inspector {
     /// 当检查器开启时，返回纳入官方非阻断悬浮面通道（`OverlayKind::FloatingChrome`）的浮层条目。
     ///
     /// 该条目不抢占焦点、不触发轻关闭、不消费默认 `Esc`，且绝不抑制宿主窗口托管 Tooltip。
-    /// 最终渲染 `ZBand` 由 `FloatingSurfaceDesc::with_z_band(ZBand::TopMost)` 在 `layout_pending/flyouts.rs` 中覆盖。
+    /// 最终渲染 `LayerTier` 由 `FloatingSurfaceDesc::with_z_band(LayerTier::TopMost)` 在 `layout_pending/flyouts.rs` 中覆盖。
     #[must_use]
     pub fn overlay_entry(&self, viewport: Vec2) -> Option<OverlayEntry> {
         if !self.enabled {
@@ -1574,7 +1574,7 @@ impl Inspector {
         Some(OverlayEntry::floating_chrome(INSPECTOR_OVERLAY_KEY, panel))
     }
 
-    /// 当检查器开启时，构造纳入官方非阻断悬浮面通道的 [`FloatingSurfaceDesc`]（`ZBand::TopMost`）。
+    /// 当检查器开启时，构造纳入官方非阻断悬浮面通道的 [`FloatingSurfaceDesc`]（`LayerTier::TopMost`）。
     #[must_use]
     pub fn floating_surface_desc(&self, viewport: Vec2) -> Option<FloatingSurfaceDesc> {
         if !self.enabled {
@@ -1584,7 +1584,7 @@ impl Inspector {
         Some(
             FloatingSurfaceDesc::column(panel.origin)
                 .with_sizing(FlyoutSizing::fixed(panel.width(), panel.height()))
-                .with_z_band(ZBand::TopMost)
+                .with_z_band(LayerTier::TopMost)
                 .with_padding_preset(OverlayPaddingPreset::Compact)
                 .with_safe_margin(0.0),
         )
@@ -1670,7 +1670,7 @@ impl crate::ViewBuilder<'_> {
     /// 将 App Inspector 侧边检查面板挂载至官方非阻断悬浮面通道（[`FloatingSurfaceDesc`] + [`SurfaceChrome::overlay`]）。
     ///
     /// - 检查器关闭或视口过窄时返回 `None`，不占用浮层栈与命中区；
-    /// - 经由 [`Self::floating_surface`] 接入 `OverlayKind::FloatingChrome` 与 [`ZBand::TopMost`]，
+    /// - 经由 [`Self::floating_surface`] 接入 `OverlayKind::FloatingChrome` 与 [`LayerTier::TopMost`]，
     ///   保证不抢占焦点、不抑制宿主托管 Tooltip，且与 `Esc` 退栈仲裁一致。
     #[track_caller]
     pub fn inspector_floating_surface(
@@ -1891,7 +1891,7 @@ fn build_projected_fallback_nodes(
                 is_hidden,
                 is_portal: false,
                 exploded_layer: 0,
-                z_band: unbound_devtools::ExplodedZBand::Flow,
+                z_band: unbound_devtools::ExplodedLayerTier::Flow,
             });
             for &child in children.iter().rev() {
                 stack.push((child, Some(id), depth.saturating_add(1)));
@@ -1935,7 +1935,7 @@ fn build_projected_fallback_nodes(
                 is_hidden: false,
                 is_portal: false,
                 exploded_layer: 0,
-                z_band: unbound_devtools::ExplodedZBand::Flow,
+                z_band: unbound_devtools::ExplodedLayerTier::Flow,
             });
             synthetic_root
         };
@@ -1974,7 +1974,7 @@ fn build_projected_fallback_nodes(
                 is_hidden: bounds.size.x <= 0.0 && bounds.size.y <= 0.0,
                 is_portal,
                 exploded_layer: 0,
-                z_band: unbound_devtools::ExplodedZBand::Flow,
+                z_band: unbound_devtools::ExplodedLayerTier::Flow,
             });
         }
     }
@@ -2125,7 +2125,7 @@ fn build_selected_detail(
         missing_a11y_reason,
         primitive_count,
         exploded_layer: 0,
-        z_band: unbound_devtools::ExplodedZBand::Flow,
+        z_band: unbound_devtools::ExplodedLayerTier::Flow,
     }
 }
 
@@ -3312,7 +3312,7 @@ mod tests {
                     is_hidden: false,
                     is_portal: false,
                     exploded_layer: 0,
-                    z_band: unbound_devtools::ExplodedZBand::Flow,
+                    z_band: unbound_devtools::ExplodedLayerTier::Flow,
                 },
                 DevToolsNodeItem {
                     key: 2,
@@ -3331,7 +3331,7 @@ mod tests {
                     is_hidden: false,
                     is_portal: false,
                     exploded_layer: 0,
-                    z_band: unbound_devtools::ExplodedZBand::Flow,
+                    z_band: unbound_devtools::ExplodedLayerTier::Flow,
                 },
                 DevToolsNodeItem {
                     key: 3,
@@ -3350,7 +3350,7 @@ mod tests {
                     is_hidden: false,
                     is_portal: false,
                     exploded_layer: 0,
-                    z_band: unbound_devtools::ExplodedZBand::Flow,
+                    z_band: unbound_devtools::ExplodedLayerTier::Flow,
                 },
             ],
             violations: vec![ViolationEntry {
@@ -3894,9 +3894,9 @@ mod tests {
 
     #[test]
     fn inspector_z_stays_within_top_most_zband_and_uses_surface_chrome_overlay() {
-        assert_eq!(INSPECTOR_Z, ZBand::TOP_MOST_MAX);
-        assert_eq!(ZBand::classify(INSPECTOR_Z), ZBand::TopMost);
-        assert_eq!(ZBand::classify(INSPECTOR_PANEL_Z_BASE), ZBand::TopMost);
+        assert_eq!(INSPECTOR_Z, LayerTier::TOP_MOST_MAX);
+        assert_eq!(LayerTier::classify(INSPECTOR_Z), LayerTier::TopMost);
+        assert_eq!(LayerTier::classify(INSPECTOR_PANEL_Z_BASE), LayerTier::TopMost);
         const {
             assert!(INSPECTOR_Z < u16::MAX);
         }
@@ -3932,7 +3932,7 @@ mod tests {
                 .primitives
                 .iter()
                 .all(|p| (INSPECTOR_PANEL_Z_BASE..=INSPECTOR_Z).contains(&p.depth_u16())),
-            "all inspector primitives must remain within ZBand::TopMost"
+            "all inspector primitives must remain within LayerTier::TopMost"
         );
         // `SurfaceChrome::overlay` 在 Flat 风格下自动归零阴影，在 Acrylic 无背板通道降级 Solid 后仍保留 Island 海拔阴影与不透明底。
         assert_ne!(acrylic_scene.primitives[0].shadow_blur, 0);
@@ -3961,8 +3961,8 @@ mod tests {
         let desc = inspector
             .floating_surface_desc(viewport)
             .expect("enabled inspector must produce a FloatingSurfaceDesc");
-        assert_eq!(desc.z_band, ZBand::TopMost);
-        assert_eq!(desc.effective_z_base(), ZBand::TOP_MOST_BASE);
+        assert_eq!(desc.z_band, LayerTier::TopMost);
+        assert_eq!(desc.effective_z_base(), LayerTier::TOP_MOST_BASE);
 
         let mut overlays = OverlayManager::new();
         let mut focus = FocusManager::new(FocusConfig::default());

@@ -626,7 +626,7 @@ impl<'a, 't> DevToolsWidgetAdapter<'a, 't> {
 
     /// 将任意 `unbound-widgets` 纯发射器产出的 [`WidgetOutput`] 合流至 DevTools 目标输出，
     /// 并可选对所有热区施加裁剪矩形 `hit_clip`；同时按适配器当前 [`SurfaceContext`]
-    /// 解析声明式 [`SurfaceChrome`]（保留标准 `SurfaceChrome::overlay` 材质响应与 `ZBand` 语义分区）；
+    /// 解析声明式 [`SurfaceChrome`]（保留标准 `SurfaceChrome::overlay` 材质响应与 `LayerTier` 语义分区）；
     /// 强制提取并返回 `#[must_use]` [`FocusPayload`]（包含 `focus_emits` 与 `focus_visual`），
     /// 严禁静默丢弃焦点元数据（ADR-0087）。
     pub fn merge_output_clipped(

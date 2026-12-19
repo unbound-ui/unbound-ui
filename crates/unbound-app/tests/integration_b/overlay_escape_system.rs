@@ -1415,7 +1415,7 @@ fn non_pass_through_popover_outside_first_click_still_consumes_without_clicking_
 
 #[test]
 fn hover_preview_topmost_non_blocking_cascade_and_open_overlay_contract() {
-    use unbound_abi::ZBand;
+    use unbound_abi::LayerTier;
 
     const ROOT_KEY: u64 = 0x2113_0000;
     const BTN_WRAP_KEY: u64 = 0x2113_0005;
@@ -1521,7 +1521,7 @@ fn hover_preview_topmost_non_blocking_cascade_and_open_overlay_contract() {
     );
     let _ = rt.frame(0.0);
 
-    // 1. HoverPreview 挂载在 ZBand::TopMost 低段（60_000），非阻断、不抢焦。
+    // 1. HoverPreview 挂载在 LayerTier::TopMost 低段（60_000），非阻断、不抢焦。
     assert!(rt.overlays().stack().contains(POPOVER_KEY));
     assert!(rt.overlays().stack().contains(HOVER_PREVIEW_KEY));
     assert!(rt.overlays().is_non_blocking_overlay(HOVER_PREVIEW_KEY));
@@ -1590,6 +1590,6 @@ fn hover_preview_topmost_non_blocking_cascade_and_open_overlay_contract() {
     // 5. 验证 Z 序常量契约：Tooltip >= TOP_MOST_TOOLTIP_BASE > HoverPreview == TOP_MOST_BASE。
     let _ = rt.frame(0.064);
     const {
-        assert!(ZBand::TOP_MOST_TOOLTIP_BASE > ZBand::TOP_MOST_BASE);
+        assert!(LayerTier::TOP_MOST_TOOLTIP_BASE > LayerTier::TOP_MOST_BASE);
     }
 }

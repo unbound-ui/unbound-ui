@@ -6,8 +6,8 @@
 //!    不消费默认 `Escape`，亦不拦截兄弟或底层常规滚动区滚轮；
 //! 2. **统一表面材质（[`SurfaceChrome::overlay`]）**：自动响应全局 `SurfaceStyle`（Acrylic /
 //!    Translucent / Solid / Flat）与高对比/无透明降级，彻底消除手写底板与非 Portal Z 序补丁；
-//! 3. **Z 域硬分区（[`ZBand`]）**：默认落入 [`ZBand::WindowOverlay`]（`1_000..=9_999`），
-//!    严格高于常规流与画布选框、低于 `Popup`/`Modal`，并支持按需切至 [`ZBand::TopMost`]；
+//! 3. **Z 域硬分区（[`LayerTier`]）**：默认落入 [`LayerTier::GlobalIsland`]（`12_288..=16_383`），
+//!    严格高于常规流与 `ImmersiveStage`、低于 `TransientPopup`/`GlobalNotice`/`ModalStack`，并支持按需切至 [`LayerTier::TopMost`]；
 //! 4. **可选分层避让与空闲自动隐藏**：按需组合 [`FlyoutAvoidanceConfig`]（接入视口级
 //!    [`crate::avoidance_session::AvoidanceSession`]）与 [`IdleAutoHideController`]（空闲淡出与
 //!    隐藏态零命中穿透），以及三档语义内边距 [`OverlayPaddingPreset`] 与动效契约 [`OverlayMotionKind`]。
@@ -16,7 +16,7 @@
 //!    `1px×16dp` 竖分割线（[`ViewBuilder::compact_toolbar_divider`]）与柔底 + `2px` 底部 Accent 激活态。
 
 use unbound_a11y::A11yNode;
-use unbound_abi::{Align, Dim, Edges, FlexDirection, Justify, NodeFlags, RawNodeDesc, ZBand};
+use unbound_abi::{Align, Dim, Edges, FlexDirection, Justify, LayerTier, NodeFlags, RawNodeDesc};
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
@@ -237,8 +237,8 @@ pub struct FloatingSurfaceDesc {
     radius: f32,
     /// 锁定浮层阴影档位（固定 [`OverlayElevationTier::Island`] = `20.0dp`，私有字段禁止外部裸覆写）。
     elevation: OverlayElevationTier,
-    /// 目标 Z 域分区（默认 [`ZBand::WindowOverlay`]；支持 [`ZBand::TopMost`] 顶层状态反馈）。
-    pub z_band: ZBand,
+    /// 目标 Z 域分区（默认 [`LayerTier::GlobalIsland`]；支持 [`LayerTier::TopMost`] 顶层状态反馈）。
+    pub z_band: LayerTier,
     /// 可选显式表面材质覆写（未设置时遵循全局 `SurfaceStyle`）。
     pub surface_override: Option<SurfaceOverride>,
     /// 可选视口级分层避让配置（接入 [`crate::avoidance_session::AvoidanceSession`]）。
@@ -260,7 +260,7 @@ pub struct FloatingSurfaceDesc {
 }
 
 impl FloatingSurfaceDesc {
-    /// 创建默认横向非阻断悬浮面描述符（默认 `Compact` 内边距、`ZBand::WindowOverlay`、`Fade` 动效）。
+    /// 创建默认横向非阻断悬浮面描述符（默认 `Compact` 内边距、`LayerTier::GlobalIsland`、`Fade` 动效）。
     #[must_use]
     pub fn new(origin: Vec2) -> Self {
         Self::row(origin)
@@ -280,7 +280,7 @@ impl FloatingSurfaceDesc {
             gap: DEFAULT_FLOATING_SURFACE_GAP,
             radius: ACRYLIC_OVERLAY_RADIUS,
             elevation: OverlayElevationTier::Island,
-            z_band: ZBand::WindowOverlay,
+            z_band: LayerTier::GlobalIsland,
             surface_override: None,
             avoidance: None,
             safe_margin: DEFAULT_FLYOUT_SAFE_MARGIN,
@@ -312,7 +312,7 @@ impl FloatingSurfaceDesc {
             gap: COMPACT_TOOLBAR_GAP,
             radius: ACRYLIC_OVERLAY_RADIUS,
             elevation: OverlayElevationTier::Island,
-            z_band: ZBand::WindowOverlay,
+            z_band: LayerTier::GlobalIsland,
             surface_override: None,
             avoidance: None,
             safe_margin: DEFAULT_FLYOUT_SAFE_MARGIN,
@@ -394,14 +394,12 @@ impl FloatingSurfaceDesc {
         self
     }
 
-    /// 设置目标 Z 域（仅允许非模态悬浮带 `WindowOverlay` 或 `TopMost`，其余自动归位至 `WindowOverlay`）。
+    /// 设置目标 Z 域（仅允许非模态悬浮带 `GlobalIsland` 或 `TopMost`，其余自动归位至 `GlobalIsland`）。
     #[must_use]
-    pub const fn with_z_band(mut self, band: ZBand) -> Self {
+    pub const fn with_z_band(mut self, band: LayerTier) -> Self {
         self.z_band = match band {
-            ZBand::TopMost => ZBand::TopMost,
-            ZBand::Flow | ZBand::WindowOverlay | ZBand::Popup | ZBand::Modal => {
-                ZBand::WindowOverlay
-            }
+            LayerTier::TopMost => LayerTier::TopMost,
+            _ => LayerTier::GlobalIsland,
         };
         self
     }
@@ -476,14 +474,12 @@ impl FloatingSurfaceDesc {
         !self.idle_hidden && self.idle_opacity.is_finite() && self.idle_opacity > 0.01
     }
 
-    /// 解析悬浮面底板基准绘制深度（严格落入目标 [`ZBand`]）。
+    /// 解析悬浮面底板基准绘制深度（严格落入目标 [`LayerTier`]）。
     #[must_use]
     pub const fn effective_z_base(&self) -> u16 {
         match self.z_band {
-            ZBand::TopMost => ZBand::TOP_MOST_BASE,
-            ZBand::Flow | ZBand::WindowOverlay | ZBand::Popup | ZBand::Modal => {
-                ZBand::WINDOW_OVERLAY_BASE
-            }
+            LayerTier::TopMost => LayerTier::TOP_MOST_BASE,
+            _ => LayerTier::GLOBAL_ISLAND_BASE,
         }
     }
 
@@ -552,7 +548,7 @@ impl ViewBuilder<'_> {
             .open_declared_with_escape(entry, false, self.focus);
 
         let mut initial_z = desc.effective_z_base();
-        if desc.z_band == ZBand::WindowOverlay
+        if desc.z_band == LayerTier::GlobalIsland
             && let Some(active) = self.window_content_overlay.active()
         {
             let floor_z = active
@@ -685,7 +681,7 @@ impl ViewBuilder<'_> {
             avoidance: desc.avoidance,
             auto_focus_scope: None,
             resizable: None,
-            z_band_override: (desc.z_band == ZBand::TopMost).then_some(ZBand::TopMost),
+            z_band_override: (desc.z_band == LayerTier::TopMost).then_some(LayerTier::TopMost),
             motion: unbound_widgets::OverlayMotionKind::None,
             pending_range: (pending_start, pending_end),
             virtual_content_height: None,

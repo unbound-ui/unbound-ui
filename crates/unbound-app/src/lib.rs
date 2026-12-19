@@ -31,7 +31,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub use unbound_a11y::{
     A11yAction, A11yActions, SemanticIntent, SemanticRegion, SemanticRegionSpace,
 };
-use unbound_abi::{Dim, DimUnit, NodeFlags, PORTAL_Z_BASE, RawNodeDesc, ZBand};
+use unbound_abi::{Dim, DimUnit, LayerTier, NodeFlags, PORTAL_Z_BASE, RawNodeDesc};
 pub use unbound_backdrop::{
     BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, DEFAULT_BACKDROP_STRENGTH,
     MaterialKind, sanitize_backdrop_strength,
@@ -155,6 +155,7 @@ pub mod inspector;
 pub mod key_scope;
 pub mod keyboard_dispatch;
 pub mod launch;
+pub mod layer_allocator;
 pub mod layer_transition;
 mod layout_pending;
 pub mod layout_transition;
@@ -573,10 +574,10 @@ pub use window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometry
 
 pub use unbound_widgets::ZBandOverflowRecord;
 
-/// 解析节点根 `z_base` 对应的 `ZBand` 上界守卫。
+/// 解析节点根 `z_base` 对应的 `LayerTier` 上界守卫。
 #[must_use]
-pub(crate) const fn z_band_for_base(z_base: u16) -> unbound_abi::ZBand {
-    unbound_abi::ZBand::classify(z_base)
+pub(crate) const fn z_band_for_base(z_base: u16) -> unbound_abi::LayerTier {
+    unbound_abi::LayerTier::classify(z_base)
 }
 
 /// 将节点描述符声明的 [`NodeCursorIcon`] 映射为输入层 [`CursorKind`]。
@@ -7958,6 +7959,8 @@ pub struct ViewBuilder<'a> {
     z_base: u16,
     /// 当前视图所在的分层键作用域（根级为 `KeyScope::root()`）。
     key_scope: KeyScope,
+    /// 隐式弹层归属栈：进入弹层闭包时自动 push/pop，子浮层自动捕获栈顶作为 `owner`。
+    owner_scope_stack: Vec<u64>,
     form_bindings: &'a mut FormBindingStore,
     bound_action_keys: &'a mut FxHashSet<u64>,
     registered_selects: &'a mut Vec<(u64, unbound_widgets::SelectDesc)>,
@@ -9328,14 +9331,14 @@ impl<'a> ViewBuilder<'a> {
         let base_depth_z = container_depth_z_offset(next_z_base, self.depth);
         // 浮层域（`next_z_base >= PORTAL_Z_BASE`）内子容器的显式 sub-portal `z_index`
         // 严格钳制在原子包络容器上界 `52`（`4 + 48`），防止击穿 `[z_base, z_base + 63]` 并反压内部子文本；
-        // 主内容树（`next_z_base < PORTAL_Z_BASE`）保持 `ZBand::FLOW_MAX` / `680` 原有契约零扰动。
+        // 主内容树（`next_z_base < PORTAL_Z_BASE`）保持 `LayerTier::FLOW_MAX` / `680` 原有契约零扰动。
         let (depth_z, surface_depth_z) = if i32::from(next_z_base) >= PORTAL_Z_BASE {
             let clamped = base_depth_z.saturating_add(sub_portal_z).min(52);
             (clamped, clamped)
         } else {
             let d = base_depth_z
                 .saturating_add(sub_portal_z)
-                .min(ZBand::FLOW_MAX);
+                .min(LayerTier::FLOW_MAX);
             (d, d.min(680))
         };
         let has_clip = desc.has(NodeFlags::CLIP);
@@ -10929,7 +10932,7 @@ impl<'a> ViewBuilder<'a> {
 
                 // 无常驻 helper_text 且未开启 reserve_helper_height 时，存在校验错误/警告时：
                 // 在输入框聚焦（键入期间）或悬停图标/输入框时，通过 POINTER_THROUGH 不抢焦点浮层
-                // 锚定输入框正下方即刻展示轻量错误提示气泡，严守 ADR-0095 0×0px 零布局偏移与 ADR-0126 ZBand 规范。
+                // 锚定输入框正下方即刻展示轻量错误提示气泡，严守 ADR-0095 0×0px 零布局偏移与 ADR-0126 LayerTier 规范。
                 if !show_helper_slot
                     && !desc.disabled
                     && validation != unbound_widgets::text_input::ValidationState::None
@@ -11090,7 +11093,7 @@ impl<'a> ViewBuilder<'a> {
     pub fn file_drop(&mut self, key: u64, desc: unbound_widgets::FileDropDesc) -> NodeId {
         let effective_key = self.scoped_key(key);
         let blocked_by_modal =
-            self.overlays.top_modal_node().is_some() && self.z_base < ZBand::MODAL_BASE;
+            self.overlays.top_modal_node().is_some() && self.z_base < LayerTier::MODAL_STACK_BASE;
         {
             let mut store = self.widget_state.borrow_mut();
             let state = store.use_state::<unbound_widgets::FileDropState>(effective_key);
@@ -11541,7 +11544,7 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
-    /// 声明式后台任务进度悬浮浮卡（挂载至 `ZBand::WindowOverlay` 右下角独立定位，不占用流式布局）。
+    /// 声明式后台任务进度悬浮浮卡（挂载至 `LayerTier::GlobalIsland` 右下角独立定位，不占用流式布局）。
     #[track_caller]
     pub fn task_hud(&mut self, key: u64, mut desc: unbound_widgets::TaskHudDesc) -> NodeId {
         if desc.tasks.is_empty() && desc.total_task_count == 0 {
@@ -11552,12 +11555,12 @@ impl<'a> ViewBuilder<'a> {
         if floating_rect.width() <= 0.0 || floating_rect.height() <= 0.0 {
             return self.world.root();
         }
-        let overlay_z = ZBand::WINDOW_OVERLAY_BASE;
+        let overlay_z = LayerTier::GLOBAL_ISLAND_BASE;
         desc.rect = floating_rect;
         desc.z = overlay_z;
 
         // 经由统一 `overlay_layer` 通道向 `OverlayManager` 登记为非阻断 `FloatingChrome` 悬浮面：
-        // 挂载至 `ZBand::WindowOverlay`，不设遮罩 scrim、不抢占焦点、不抑制托管 Tooltip，
+        // 挂载至 `LayerTier::GlobalIsland`，不设遮罩 scrim、不抢占焦点、不抑制托管 Tooltip，
         // 外部区域完全透传指针与滚轮事件。
         let container_key = key.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(0x7A5C);
         let entry = unbound_widgets::overlay::OverlayEntry::floating_chrome(0, floating_rect);
@@ -12029,11 +12032,11 @@ impl<'a> ViewBuilder<'a> {
         self.custom_viewport_with_layout(key, node_desc, desc)
     }
 
-    /// 计算 `CustomViewport` 在当前节点深度与所属 `ZBand` 下的有效相对 Z 偏移。
+    /// 计算 `CustomViewport` 在当前节点深度与所属 `LayerTier` 下的有效相对 Z 偏移。
     ///
     /// 以当前节点深度对应的祖先容器 `InteractiveHit` 深度上限（`base_depth_z + 1`）作为
     /// 相对 Z 保底下限，从框架层杜绝带填充色或 `NodeFlags::INTERACTIVE` 的祖先容器反杀
-    /// 子 `CustomViewport`；同时将其绝对深度封顶于所属 `ZBand` 上界之内（预留 1 档给
+    /// 子 `CustomViewport`；同时将其绝对深度封顶于所属 `LayerTier` 上界之内（预留 1 档给
     /// 视口边框图元 `z + 1`），严禁跨带越界压过更高层级。
     fn effective_custom_viewport_z(&self, requested_z: u16) -> u16 {
         let base_depth_z = container_depth_z_offset(self.z_base, self.depth);
@@ -12065,8 +12068,8 @@ impl<'a> ViewBuilder<'a> {
     /// 统一单容器外部 GPU 视口，支持在同一布局容器内挂载任意覆盖层子控件。
     ///
     /// 容器本身负责承载离屏 GPU 表面与命中边界（自动以祖先 `InteractiveHit` 深度上限为
-    /// 保底下限并在当前 `ZBand` 内封顶），同时将同 `ZBand` 内的 `overlay` 子树绘制与命中
-    /// 顺序相对抬升至视口表面之上并严格封顶于当前 `ZBand` 上界，确保上层 HUD 按钮与控件
+    /// 保底下限并在当前 `LayerTier` 内封顶），同时将同 `LayerTier` 内的 `overlay` 子树绘制与命中
+    /// 顺序相对抬升至视口表面之上并严格封顶于当前 `LayerTier` 上界，确保上层 HUD 按钮与控件
     /// 恒定高于视口表面且绝不跨带压过更高层级。
     #[track_caller]
     pub fn custom_viewport_with_overlay(
@@ -12141,7 +12144,7 @@ impl<'a> ViewBuilder<'a> {
         self.widget(raw_key, node_desc, spec)
     }
 
-    /// 将自定义视口同 `ZBand` 内的叠加子控件提升至 `vp_abs_z` 之上，并严格封顶于当前 `ZBand` 上界。
+    /// 将自定义视口同 `LayerTier` 内的叠加子控件提升至 `vp_abs_z` 之上，并严格封顶于当前 `LayerTier` 上界。
     fn lift_custom_viewport_overlay_z(&mut self, start_idx: usize, vp_abs_z: u16) {
         let vp_band = z_band_for_base(self.z_base);
         let band_max = vp_band.max();
@@ -12528,62 +12531,82 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 计算声明式浮层的确定性基准绘制深度（严格对齐 [`ZBand`] 语义与 `SceneCollector::allocate_overlay_z`）。
-    ///
-    /// * `OverlayKind::Tooltip` 统一映射至 `ZBand::TOP_MOST_TOOLTIP_BASE`（`62_000..=64_899`），严格高于 `HoverPreview` / `Toast` 与 `Menu`；
-    /// * `OverlayKind::Toast` 与 `OverlayKind::HoverPreview` 映射至 `ZBand::TOP_MOST_BASE`（低段 `60_000..=61_999`）；
-    /// * `OverlayKind::Popover` 与 `OverlayKind::Menu` 共用 `ZBand::POPUP_BASE` 递进栈序，消除 `Menu` 硬压制子 `Popover` 的层级倒置；
-    /// * `OverlayKind::Modal` 映射至 `ZBand::MODAL_BASE`。
+    /// 将当前弹层键压入隐式归属栈（供 `flyout` / `modal` / `overlay` / `select` / `menu` 等闭包使用）。
+    #[inline]
+    pub(crate) fn push_owner_scope(&mut self, owner_key: u64) {
+        self.owner_scope_stack.push(owner_key);
+    }
+
+    /// 弹出隐式归属栈顶弹层键。
+    #[inline]
+    pub(crate) fn pop_owner_scope(&mut self) -> Option<u64> {
+        self.owner_scope_stack.pop()
+    }
+
+    /// 返回当前隐式归属栈顶弹层键（子浮层默认自动捕获为 `owner`）。
+    #[inline]
     #[must_use]
-    pub(crate) fn overlay_layer_z(
+    pub(crate) fn current_owner_scope(&self) -> Option<u64> {
+        self.owner_scope_stack.last().copied()
+    }
+
+    /// 在隐式归属作用域内执行弹层构建闭包，保证异常早退外也能配对 push/pop。
+    pub(crate) fn with_owner_scope<R>(
+        &mut self,
+        owner_key: u64,
+        build: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.push_owner_scope(owner_key);
+        let result = build(self);
+        let _ = self.pop_owner_scope();
+        result
+    }
+
+    /// 按 [`LayerTier`] 计算声明式浮层的确定性基准绘制深度（彻底取代旧 `LayerTier` 与自造 `LAYER_STRIDE = 1_000`）。
+    #[must_use]
+    pub(crate) fn resolve_layer_tier_z(
         kind: unbound_widgets::overlay::OverlayKind,
         stack_idx: usize,
     ) -> u16 {
-        use unbound_abi::ZBand;
-
-        // 同类浮层叠放步进（严格高于单层内控件最大局部 Z 偏移）。
-        const LAYER_STRIDE: u16 = 1_000;
-        const POPUP_SUBBAND_MAX: u16 = ZBand::POPUP_MAX.saturating_sub(LAYER_STRIDE - 1);
-        const MODAL_SUBBAND_MAX: u16 = ZBand::MODAL_MAX.saturating_sub(LAYER_STRIDE);
-
-        let idx = u16::try_from(stack_idx).unwrap_or(40).min(40);
-        const WINDOW_OVERLAY_STRIDE: u16 = 128;
-        const WINDOW_OVERLAY_SUBBAND_MAX: u16 =
-            ZBand::WINDOW_OVERLAY_MAX.saturating_sub(WINDOW_OVERLAY_STRIDE - 1);
-
+        let idx = u16::try_from(stack_idx).unwrap_or(u16::MAX);
         match kind {
             unbound_widgets::overlay::OverlayKind::FloatingChrome
             | unbound_widgets::overlay::OverlayKind::WindowOverlay => {
-                let step = u16::try_from(stack_idx).unwrap_or(u16::MAX);
-                ZBand::WINDOW_OVERLAY_BASE
-                    .saturating_add(step.saturating_mul(WINDOW_OVERLAY_STRIDE))
-                    .min(WINDOW_OVERLAY_SUBBAND_MAX)
+                let gen = idx.min(u16::from(LayerTier::GLOBAL_ISLAND_MAX_GENERATIONS - 1));
+                LayerTier::GLOBAL_ISLAND_BASE.saturating_add(gen.saturating_mul(LayerTier::GLOBAL_ISLAND_STRIDE))
             }
-            unbound_widgets::overlay::OverlayKind::Tooltip => ZBand::TOP_MOST_TOOLTIP_BASE
-                .saturating_add(idx.saturating_mul(ZBand::TOP_MOST_STRIDE))
-                .min(ZBand::TOP_MOST_TOOLTIP_MAX),
-            unbound_widgets::overlay::OverlayKind::Toast
-            | unbound_widgets::overlay::OverlayKind::HoverPreview => ZBand::TOP_MOST_BASE,
-            unbound_widgets::overlay::OverlayKind::Modal => ZBand::MODAL_BASE
-                .saturating_add(idx.min(8).saturating_mul(LAYER_STRIDE))
-                .min(MODAL_SUBBAND_MAX),
             unbound_widgets::overlay::OverlayKind::Popover
-            | unbound_widgets::overlay::OverlayKind::Menu => ZBand::POPUP_BASE
-                .saturating_add(idx.saturating_mul(LAYER_STRIDE))
-                .min(POPUP_SUBBAND_MAX),
+            | unbound_widgets::overlay::OverlayKind::Menu => {
+                let gen = idx.min(u16::from(LayerTier::TRANSIENT_POPUP_MAX_GENERATIONS - 1));
+                LayerTier::TRANSIENT_POPUP_BASE
+                    .saturating_add(gen.saturating_mul(LayerTier::TRANSIENT_POPUP_STRIDE))
+            }
+            unbound_widgets::overlay::OverlayKind::Toast
+            | unbound_widgets::overlay::OverlayKind::HoverPreview => {
+                let gen = idx.min(u16::from(LayerTier::GLOBAL_NOTICE_MAX_GENERATIONS - 1));
+                LayerTier::GLOBAL_NOTICE_BASE
+                    .saturating_add(gen.saturating_mul(LayerTier::GLOBAL_NOTICE_STRIDE))
+            }
+            unbound_widgets::overlay::OverlayKind::Modal => {
+                let gen = idx.min(u16::from(LayerTier::MODAL_STACK_MAX_GENERATIONS - 1));
+                LayerTier::MODAL_STACK_BASE
+                    .saturating_add(gen.saturating_mul(LayerTier::MODAL_STACK_STRIDE))
+            }
+            unbound_widgets::overlay::OverlayKind::Tooltip => LayerTier::TOP_MOST_TOOLTIP_BASE
+                .saturating_add(idx.saturating_mul(LayerTier::TOP_MOST_STRIDE))
+                .min(LayerTier::TOP_MOST_MAX),
         }
     }
 
     /// 沿 `parent_overlay` 祖先链自顶向下迭代计算有效 Z 基准（最多 16 层防环），
-    /// 确保 3 层及以上嵌套（如 `Modal -> Popover A -> Popover B`）严格满足 `Z(B) > Z(A) > Z(Modal)`。
+    /// 确保嵌套浮层严格满足 `child_z > parent_z`，且模态内子浮层归入同代 `OwnedPopup`。
     #[must_use]
     pub(crate) fn effective_overlay_z(
         entries: &[unbound_widgets::overlay::OverlayEntry],
         index: usize,
     ) -> u16 {
         const MAX_PARENT_CHAIN: usize = 16;
-        const LAYER_STRIDE: u16 = 1_000;
-        let max_z = unbound_abi::ZBand::TOP_MOST_TOOLTIP_MAX;
+        let max_z = LayerTier::TOP_MOST_MAX;
         let Some(entry) = entries.get(index) else {
             return 0;
         };
@@ -12606,20 +12629,31 @@ impl<'a> ViewBuilder<'a> {
         }
         let mut effective_z = 0u16;
         for &anc_idx in chain[..chain_len].iter().rev() {
-            let anc_base = Self::overlay_layer_z(entries[anc_idx].kind, anc_idx);
+            let anc_base = Self::resolve_layer_tier_z(entries[anc_idx].kind, anc_idx);
+            let anc_tier = LayerTier::classify(anc_base);
             effective_z = if effective_z == 0 {
                 anc_base
             } else if anc_base <= effective_z {
-                effective_z.saturating_add(LAYER_STRIDE).min(max_z)
+                let eff_tier = LayerTier::classify(effective_z);
+                effective_z
+                    .saturating_add(eff_tier.stride().min(LayerTier::TRANSIENT_POPUP_STRIDE))
+                    .min(eff_tier.max())
             } else {
+                let _ = anc_tier;
                 anc_base
             };
         }
-        let own_base = Self::overlay_layer_z(entry.kind, index);
+        let own_base = Self::resolve_layer_tier_z(entry.kind, index);
         if chain_len == 0 {
             own_base
         } else if own_base <= effective_z {
-            effective_z.saturating_add(LAYER_STRIDE).min(max_z)
+            let eff_tier = LayerTier::classify(effective_z);
+            let step = if eff_tier == LayerTier::ModalStack {
+                LayerTier::MODAL_OWNED_POPUP_OFFSET
+            } else {
+                eff_tier.stride().min(LayerTier::TRANSIENT_POPUP_STRIDE)
+            };
+            effective_z.saturating_add(step).min(max_z)
         } else {
             own_base
         }
@@ -12654,6 +12688,9 @@ impl<'a> ViewBuilder<'a> {
                 None
             }
         };
+        if entry.parent_overlay.is_none() {
+            entry.parent_overlay = self.current_owner_scope();
+        }
         if let Some(parent_node) = entry.parent_overlay {
             let existing = self.overlays.stack().entries();
             if !existing.iter().any(|e| e.node == parent_node) {
@@ -12708,6 +12745,7 @@ impl<'a> ViewBuilder<'a> {
         );
         let pending_start = self.pending.len();
         self.parent = overlay_node;
+        self.push_owner_scope(effective_key);
         if let Some(scope_id) = overlay_scope_id {
             let mut scope = FocusScope::new(scope_id);
             if entry.kind == unbound_widgets::overlay::OverlayKind::Modal {
@@ -12719,6 +12757,7 @@ impl<'a> ViewBuilder<'a> {
         } else {
             build(self);
         }
+        let _ = self.pop_owner_scope();
         let pending_end = self.pending.len();
 
         self.depth = depth_saved;
@@ -13815,10 +13854,10 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 为模态层按 ADR-0060 [`unbound_abi::ZBand::Modal`] 分配绘制基准 Z 序。
+    /// 为模态层按 ADR-0060 [`unbound_abi::LayerTier::ModalStack`] 分配绘制基准 Z 序。
     ///
     /// 同一帧存在多层嵌套模态框时按声明顺序步进 `1000`（严格高于内部控件最大局部 Z 偏移，
-    /// 避免下层模态框的图标或按钮穿透上层模态遮罩与卡片底板），并钳制在 `ZBand::MODAL_MAX` 之内。
+    /// 避免下层模态框的图标或按钮穿透上层模态遮罩与卡片底板），并钳制在 `LayerTier::MODAL_STACK_MAX` 之内。
     pub(crate) fn resolve_modal_z_index(&self, effective_key: u64) -> u16 {
         let mut modal_count = 0usize;
         let mut found_idx = None;
@@ -13834,10 +13873,10 @@ impl<'a> ViewBuilder<'a> {
         // 未登记到 `OverlayManager` 的兜底模态容器自动排在现有已入栈模态层之上，
         // 避免与下层 `StandardModal` 发生 Z 序碰撞。
         let modal_idx = found_idx.unwrap_or(modal_count);
-        Self::overlay_layer_z(unbound_widgets::overlay::OverlayKind::Modal, modal_idx)
+        Self::resolve_layer_tier_z(unbound_widgets::overlay::OverlayKind::Modal, modal_idx)
     }
 
-    /// 声明全屏遮罩居中模态弹窗容器（自动开启 `ZBand::Modal` 浮层、`SCRIM` 命中遮罩与 `Escape` 轻闭）。
+    /// 声明全屏遮罩居中模态弹窗容器（自动开启 `LayerTier::ModalStack` 浮层、`SCRIM` 命中遮罩与 `Escape` 轻闭）。
     #[track_caller]
     pub fn modal_scrim(
         &mut self,
@@ -14610,7 +14649,7 @@ impl<'a> ViewBuilder<'a> {
             },
         );
 
-        // 活跃拖拽态：经 OverlayManager ZBand::TopMost 渲染 2px 强调色插入指示线与紧凑幽灵条（逃逸父滚动裁剪）。
+        // 活跃拖拽态：经 OverlayManager LayerTier::TopMost 渲染 2px 强调色插入指示线与紧凑幽灵条（逃逸父滚动裁剪）。
         if let Some((source_title, pointer, drop_target)) = drag_overlay_info {
             if let Some((target_id, placement)) = drop_target {
                 let target_eff_key = self.scoped_key(panel_stack_item_key(key, &target_id));
@@ -17850,31 +17889,31 @@ impl<'a> ViewBuilder<'a> {
             let slide_edge = crate::overlay_motion::slide_edge_from_placement(Some(
                 placed_popup.chosen_placement,
             ));
-            let stack_overlay_z = self
-                .overlays
-                .stack()
-                .entries()
-                .iter()
-                .enumerate()
-                .map(|(idx, entry)| i32::from(Self::overlay_layer_z(entry.kind, idx)))
-                .max()
-                .unwrap_or(0);
-            let window_overlay_z = self
-                .window_content_overlay
-                .active()
-                .map_or(0, |active| i32::from(active.z_index));
-            let highest_overlay_z = stack_overlay_z
-                .max(window_overlay_z)
-                .max(i32::from(self.z_base));
-            let popup_z = highest_overlay_z
-                .saturating_add(900)
-                .max(i32::from(
-                    unbound_abi::ZBand::POPUP_BASE.saturating_add(900),
-                ))
-                .min(i32::from(
-                    unbound_abi::ZBand::TOP_MOST_BASE.saturating_sub(200),
-                ));
-            let popup_z_u16 = u16::try_from(popup_z.max(0)).unwrap_or(u16::MAX);
+            let owner_key = self.current_owner_scope();
+            let owner_tier = LayerTier::classify(self.z_base);
+            let popup_z_u16 = match owner_tier {
+                LayerTier::ModalStack => {
+                    let decoded = unbound_abi::PackedZ(self.z_base).decode();
+                    unbound_abi::pack_layer_z(
+                        LayerTier::ModalStack,
+                        decoded.generation,
+                        unbound_abi::LocalSlot::OwnedPopup,
+                        0,
+                    )
+                    .map_or(self.z_base, unbound_abi::PackedZ::raw)
+                }
+                LayerTier::TransientPopup => {
+                    let next_z = self
+                        .z_base
+                        .saturating_add(LayerTier::TRANSIENT_POPUP_STRIDE);
+                    next_z.min(LayerTier::TRANSIENT_POPUP_MAX)
+                }
+                _ => {
+                    let _ = owner_key;
+                    LayerTier::TRANSIENT_POPUP_BASE
+                }
+            };
+            let popup_z = i32::from(popup_z_u16);
             let popup_key = select_popup_key(select_key);
             let radius = unbound_widgets::ACRYLIC_OVERLAY_RADIUS;
             let popup_desc = RawNodeDesc::container()
@@ -19422,7 +19461,7 @@ pub(crate) struct RetainedAnimSlot {
     pub(crate) clip_idx: u32,
     pub(crate) transform_idx: u32,
     pub(crate) active_opacity: f32,
-    pub(crate) z_guard: Option<(u16, unbound_abi::ZBand)>,
+    pub(crate) z_guard: Option<(u16, unbound_abi::LayerTier)>,
 }
 
 #[derive(Clone, Debug)]
@@ -25490,7 +25529,7 @@ impl<A: Application> AppRuntime<A> {
         self.last_frame_split_z_tiers
     }
 
-    /// 返回最近一帧被 `ZBand` 上界防穿透守卫捕获并钳制的越界诊断记录切片（ADR-0060）。
+    /// 返回最近一帧被 `LayerTier` 上界防穿透守卫捕获并钳制的越界诊断记录切片（ADR-0060）。
     #[must_use]
     pub fn last_frame_z_band_overflows(&self) -> &[ZBandOverflowRecord] {
         self.collector.z_band_overflows()
@@ -25719,7 +25758,7 @@ impl<A: Application> AppRuntime<A> {
                             .iter()
                             .any(|lvl| lvl.rect.contains_point(host_pos))
                 });
-            // 内置文本右键菜单打开在顶层 Toast（ZBand::TopMost）上方或重叠区时，
+            // 内置文本右键菜单打开在顶层 Toast（LayerTier::TopMost）上方或重叠区时，
             // 优先按几何热区响应 Copy/Select All，避免被顶层 Toast 命中截断。
             if button == PointerButton::Left
                 && let Some(item_idx) = hit_item_idx
@@ -29715,6 +29754,7 @@ impl<A: Application> AppRuntime<A> {
                 memo_cache: &mut self.memo_cache,
                 popup_resize_session: &self.popup_resize_session,
                 pending_resizable_modals: &mut self.pending_resizable_modals,
+                owner_scope_stack: Vec::new(),
             };
             crate::crash::record_breadcrumb(
                 self.frame_count,
@@ -29961,7 +30001,7 @@ impl<A: Application> AppRuntime<A> {
                             &[],
                             &[],
                             Some(&mut text_ctx),
-                            unbound_abi::ZBand::TOP_MOST_BASE.saturating_add(100),
+                            unbound_abi::LayerTier::TOP_MOST_BASE.saturating_add(100),
                         );
                         push_resolved_widget_output(
                             &mut self.collector,
@@ -33912,8 +33952,8 @@ impl<A: Application> AppRuntime<A> {
     fn emit_drag_proxy_view(view: &mut ViewBuilder<'_>, viewport: Vec2, content: DragProxyContent) {
         const DRAG_PROXY_ROOT_KEY: u64 = 0xD2A6_9001_0000_0001;
         const DRAG_PROXY_WIDGET_KEY: u64 = 0xD2A6_9001_0000_0002;
-        // 拖拽幽灵代理归属 `ZBand::TopMost` 顶层非阻塞反馈带（ADR-0060）。
-        const DRAG_PROXY_Z_BASE: u16 = ZBand::TOP_MOST_BASE;
+        // 拖拽幽灵代理归属 `LayerTier::TopMost` 顶层非阻塞反馈带（ADR-0060）。
+        const DRAG_PROXY_Z_BASE: u16 = LayerTier::TOP_MOST_BASE;
 
         let vp_w = viewport.x.max(1.0);
         let vp_h = viewport.y.max(1.0);
@@ -40677,37 +40717,37 @@ mod tests {
 
     #[test]
     fn overlay_layer_z_places_tooltip_in_topmost_and_shares_popup_stack_order() {
-        use unbound_abi::ZBand;
+        use unbound_abi::LayerTier;
         use unbound_widgets::overlay::OverlayKind;
 
-        let win_overlay = ViewBuilder::overlay_layer_z(OverlayKind::WindowOverlay, 0);
-        let menu_first = ViewBuilder::overlay_layer_z(OverlayKind::Menu, 0);
-        let popover_later = ViewBuilder::overlay_layer_z(OverlayKind::Popover, 5);
-        let modal_any = ViewBuilder::overlay_layer_z(OverlayKind::Modal, 0);
-        let hover_preview = ViewBuilder::overlay_layer_z(OverlayKind::HoverPreview, 0);
-        let toast_any = ViewBuilder::overlay_layer_z(OverlayKind::Toast, 0);
-        let tooltip_any = ViewBuilder::overlay_layer_z(OverlayKind::Tooltip, 0);
+        let win_overlay = ViewBuilder::resolve_layer_tier_z(OverlayKind::WindowOverlay, 0);
+        let menu_first = ViewBuilder::resolve_layer_tier_z(OverlayKind::Menu, 0);
+        let popover_later = ViewBuilder::resolve_layer_tier_z(OverlayKind::Popover, 5);
+        let hover_preview = ViewBuilder::resolve_layer_tier_z(OverlayKind::HoverPreview, 0);
+        let toast_any = ViewBuilder::resolve_layer_tier_z(OverlayKind::Toast, 0);
+        let modal_any = ViewBuilder::resolve_layer_tier_z(OverlayKind::Modal, 0);
+        let tooltip_any = ViewBuilder::resolve_layer_tier_z(OverlayKind::Tooltip, 0);
 
-        assert_eq!(ZBand::classify(win_overlay), ZBand::WindowOverlay);
-        assert_eq!(ZBand::classify(menu_first), ZBand::Popup);
-        assert_eq!(ZBand::classify(popover_later), ZBand::Popup);
-        assert_eq!(ZBand::classify(modal_any), ZBand::Modal);
-        assert_eq!(ZBand::classify(hover_preview), ZBand::TopMost);
-        assert_eq!(ZBand::classify(toast_any), ZBand::TopMost);
-        assert_eq!(ZBand::classify(tooltip_any), ZBand::TopMost);
-        assert_eq!(hover_preview, ZBand::TOP_MOST_BASE);
-        assert_eq!(tooltip_any, ZBand::TOP_MOST_TOOLTIP_BASE);
+        assert_eq!(LayerTier::classify(win_overlay), LayerTier::GlobalIsland);
+        assert_eq!(LayerTier::classify(menu_first), LayerTier::TransientPopup);
+        assert_eq!(LayerTier::classify(popover_later), LayerTier::TransientPopup);
+        assert_eq!(LayerTier::classify(hover_preview), LayerTier::GlobalNotice);
+        assert_eq!(LayerTier::classify(toast_any), LayerTier::GlobalNotice);
+        assert_eq!(LayerTier::classify(modal_any), LayerTier::ModalStack);
+        assert_eq!(LayerTier::classify(tooltip_any), LayerTier::TopMost);
+        assert_eq!(hover_preview, LayerTier::GLOBAL_NOTICE_BASE);
+        assert_eq!(tooltip_any, LayerTier::TOP_MOST_TOOLTIP_BASE);
         assert!(
             popover_later > menu_first,
             "nested/later Popover(idx=5, z={popover_later}) must sit above earlier Menu(idx=0, z={menu_first})"
         );
         assert!(
-            tooltip_any > hover_preview
-                && hover_preview > modal_any
-                && modal_any > popover_later
+            tooltip_any > modal_any
+                && modal_any > hover_preview
+                && hover_preview > popover_later
                 && menu_first > win_overlay
-                && win_overlay > ZBand::FLOW_MAX,
-            "global overlay Z total order violated: tooltip={tooltip_any}, hover_preview={hover_preview}, modal={modal_any}, popover={popover_later}, menu={menu_first}, window_overlay={win_overlay}"
+                && win_overlay > LayerTier::FLOW_MAX,
+            "global overlay Z total order violated: tooltip={tooltip_any}, modal={modal_any}, hover_preview={hover_preview}, popover={popover_later}, menu={menu_first}, window_overlay={win_overlay}"
         );
     }
 
@@ -43299,8 +43339,8 @@ mod tests {
         );
 
         // 2. 验证第 2 层 Modal Portal（>= MODAL_BASE + 1000）的 BoxSurface 严格高于第 1 层 Modal Portal（MODAL_BASE..MODAL_BASE + 1000）的所有图元。
-        let modal_base = unbound_abi::ZBand::MODAL_BASE;
-        let modal_layer2_base = modal_base.saturating_add(1000);
+        let modal_base = unbound_abi::LayerTier::MODAL_STACK_BASE;
+        let modal_layer2_base = modal_base.saturating_add(unbound_abi::LayerTier::MODAL_STACK_STRIDE);
         let layer1_max_z = prims
             .iter()
             .map(|p| p.depth_u16())
@@ -46935,12 +46975,12 @@ mod tests {
             .iter()
             .find(|b| b.node == COL_ISLAND)
             .expect("column flyout must emit an acrylic backdrop");
-        assert!(row_bd.z >= unbound_abi::ZBand::WINDOW_OVERLAY_BASE);
-        assert!(col_bd.z >= unbound_abi::ZBand::WINDOW_OVERLAY_BASE);
-        assert!(row_bd.z < unbound_abi::ZBand::POPUP_BASE);
-        assert!(col_bd.z < unbound_abi::ZBand::POPUP_BASE);
+        assert!(row_bd.z >= unbound_abi::LayerTier::GLOBAL_ISLAND_BASE);
+        assert!(col_bd.z >= unbound_abi::LayerTier::GLOBAL_ISLAND_BASE);
+        assert!(row_bd.z < unbound_abi::LayerTier::TRANSIENT_POPUP_BASE);
+        assert!(col_bd.z < unbound_abi::LayerTier::TRANSIENT_POPUP_BASE);
 
-        // 2. 浮岛内全部子控件图元深度均必须 >= 背板深度且 < ZBand::POPUP_BASE。
+        // 2. 浮岛内全部子控件图元深度均必须 >= 背板深度且 < LayerTier::TRANSIENT_POPUP_BASE。
         for child_key in [
             ROW_ICON, ROW_BTN, ROW_SWITCH, ROW_SLIDER, ROW_TEXT, COL_ICON, COL_BTN,
         ] {
@@ -46958,7 +46998,7 @@ mod tests {
             for prim in prims {
                 let z = prim.depth_u16();
                 assert!(
-                    (unbound_abi::ZBand::WINDOW_OVERLAY_BASE..unbound_abi::ZBand::POPUP_BASE)
+                    (unbound_abi::LayerTier::GLOBAL_ISLAND_BASE..unbound_abi::LayerTier::TRANSIENT_POPUP_BASE)
                         .contains(&z),
                     "child {child_key} primitive z={z} must lie in [WINDOW_OVERLAY_BASE, POPUP_BASE)"
                 );
@@ -46974,7 +47014,7 @@ mod tests {
             .expect("background button span");
         for prim in &rt.scene().primitives[bg_span.0 as usize..bg_span.1 as usize] {
             assert!(
-                prim.depth_u16() < unbound_abi::ZBand::WINDOW_OVERLAY_BASE,
+                prim.depth_u16() < unbound_abi::LayerTier::GLOBAL_ISLAND_BASE,
                 "background primitive z={} must be < WINDOW_OVERLAY_BASE",
                 prim.depth_u16()
             );
@@ -47019,7 +47059,7 @@ mod tests {
             .find(|b| b.node == OVERLAY_FLYOUT)
             .expect("popover flyout backdrop");
         assert!(
-            overlay_bd.z >= unbound_abi::ZBand::POPUP_BASE,
+            overlay_bd.z >= unbound_abi::LayerTier::TRANSIENT_POPUP_BASE,
             "popover flyout must inherit overlay_z >= POPUP_BASE, got {}",
             overlay_bd.z
         );
@@ -47097,7 +47137,7 @@ mod tests {
             .iter()
             .find(|b| b.node == ACRYLIC_FLYOUT)
             .expect("acrylic flyout must emit backdrop");
-        assert!(flyout_bd.z >= unbound_abi::ZBand::POPUP_BASE);
+        assert!(flyout_bd.z >= unbound_abi::LayerTier::TRANSIENT_POPUP_BASE);
 
         assert!(
             !rt.scene().backdrops.iter().any(|b| b.node == SOLID_FLYOUT),
@@ -49222,7 +49262,7 @@ mod tests {
                                         .cursor_icon(unbound_abi::NodeCursorIcon::NwseResize),
                                     |_| {},
                                 );
-                                // 非重叠区域测试 sub-portal 上限钳制（不超过 ZBand::FLOW_MAX）。
+                                // 非重叠区域测试 sub-portal 上限钳制（不超过 LayerTier::FLOW_MAX）。
                                 card.container(
                                     MAX_SUB_KEY,
                                     RawNodeDesc::container()
@@ -49263,8 +49303,8 @@ mod tests {
             "expected strictly monotonic hit z: base={z_base}, move={z_move}, canvas={z_canvas}, edge={z_edge}, corner={z_corner}"
         );
         assert!(
-            z_corner < PORTAL_Z_BASE as u32 && z_max_sub <= u32::from(ZBand::FLOW_MAX),
-            "sub-portal hit z must stay within ZBand::Flow: corner={z_corner}, max_sub={z_max_sub}"
+            z_corner < PORTAL_Z_BASE as u32 && z_max_sub <= u32::from(LayerTier::FLOW_MAX),
+            "sub-portal hit z must stay within LayerTier::Flow: corner={z_corner}, max_sub={z_max_sub}"
         );
 
         let pt = Vec2::new(60.0, 60.0);
@@ -49583,14 +49623,14 @@ mod tests {
         rt.set_theme(ThemeKind::Dark);
         rt.frame(1.0 / 60.0);
 
-        // 1. FloatingSurface 背板落入 ZBand::WINDOW_OVERLAY_BASE (1_000)，子控件层级保持在 WindowOverlay 带内。
+        // 1. FloatingSurface 背板落入 LayerTier::GLOBAL_ISLAND_BASE (1_000)，子控件层级保持在 WindowOverlay 带内。
         let island_bd = rt
             .scene()
             .backdrops
             .iter()
             .find(|b| b.node == ISLAND_KEY)
             .expect("floating surface must emit backdrop");
-        assert_eq!(island_bd.z, unbound_abi::ZBand::WINDOW_OVERLAY_BASE);
+        assert_eq!(island_bd.z, unbound_abi::LayerTier::GLOBAL_ISLAND_BASE);
 
         let btn_span = rt
             .scene()
@@ -49624,11 +49664,11 @@ mod tests {
             .expect("text must emit glyph primitives");
         assert!(
             island_bd.z < bg_max_z
-                && bg_max_z > unbound_abi::ZBand::FLOW_MAX
+                && bg_max_z > unbound_abi::LayerTier::FLOW_MAX
                 && bg_max_z <= btn_text_min_z
                 && btn_text_min_z <= caption_min_z
                 && caption_min_z <= island_bd.z.saturating_add(63)
-                && caption_min_z < unbound_abi::ZBand::POPUP_BASE,
+                && caption_min_z < unbound_abi::LayerTier::TRANSIENT_POPUP_BASE,
             "floating surface child z hierarchy must stay unflattened: backdrop={}, btn_bg={}, btn_text={}, caption={}",
             island_bd.z,
             bg_max_z,
@@ -49636,7 +49676,7 @@ mod tests {
             caption_min_z
         );
 
-        // 2. 合法 FloatingSurface 严禁触发任何 ZBand 越界诊断，且在 OverlayManager 中登记为非阻断 FloatingChrome。
+        // 2. 合法 FloatingSurface 严禁触发任何 LayerTier 越界诊断，且在 OverlayManager 中登记为非阻断 FloatingChrome。
         assert!(rt.overlays().is_non_blocking_overlay(ISLAND_KEY));
         assert!(!rt.overlays().has_blocking_overlay());
         assert!(
@@ -49661,14 +49701,13 @@ mod tests {
             .iter()
             .find(|b| b.node == OVERFLOW_BD_KEY)
             .expect("request_backdrop must emit backdrop");
-        assert_eq!(clamped_bd.z, unbound_abi::ZBand::WINDOW_OVERLAY_MAX);
+        assert_eq!(clamped_bd.z, unbound_abi::LayerTier::GLOBAL_ISLAND_MAX);
         assert!(
             rt_ov.last_frame_z_band_overflows().iter().any(|r| {
                 r.key == OVERFLOW_BD_KEY
-                    && r.band == unbound_abi::ZBand::WindowOverlay
-                    && r.z_base == unbound_abi::ZBand::WINDOW_OVERLAY_BASE
-                    && r.attempted_z == 10_500
-                    && r.clamped_z == unbound_abi::ZBand::WINDOW_OVERLAY_MAX
+                    && r.band == unbound_abi::LayerTier::GlobalIsland
+                    && r.z_base == unbound_abi::LayerTier::GLOBAL_ISLAND_BASE
+                    && r.clamped_z == unbound_abi::LayerTier::GLOBAL_ISLAND_MAX
             }),
             "expected WindowOverlay overflow record for request_backdrop, got {:?}",
             rt_ov.last_frame_z_band_overflows()
@@ -51099,7 +51138,7 @@ mod tests {
         );
         assert!(
             rt.last_frame_z_band_overflows().is_empty(),
-            "TaskHud must not trigger ZBand overflow diagnostics"
+            "TaskHud must not trigger LayerTier overflow diagnostics"
         );
 
         // 任务清空后，下一帧必须自动从 OverlayManager 注销该声明式浮层条目。
@@ -51137,14 +51176,14 @@ mod tests {
         for prim in rt.host_primitives() {
             let z = prim.depth_u16();
             assert_eq!(
-                ZBand::classify(z),
-                ZBand::TopMost,
-                "DragProxy primitive z={z} must stay inside ZBand::TopMost"
+                LayerTier::classify(z),
+                LayerTier::TopMost,
+                "DragProxy primitive z={z} must stay inside LayerTier::TopMost"
             );
         }
         assert!(
             rt.last_frame_z_band_overflows().is_empty(),
-            "DragProxy must not trigger ZBand overflow diagnostics"
+            "DragProxy must not trigger LayerTier overflow diagnostics"
         );
     }
 
@@ -51448,8 +51487,8 @@ mod tests {
         let anchor_key = 0x7100_0003u64;
         let outer_node = rt.world.root();
         let tooltip_node = rt.world.root();
-        let outer_z = ViewBuilder::overlay_layer_z(OverlayKind::FloatingChrome, 0);
-        let tooltip_z = ViewBuilder::overlay_layer_z(OverlayKind::Tooltip, 0);
+        let outer_z = ViewBuilder::resolve_layer_tier_z(OverlayKind::FloatingChrome, 0);
+        let tooltip_z = ViewBuilder::resolve_layer_tier_z(OverlayKind::Tooltip, 0);
 
         rt.seen_keys.insert(anchor_key);
         rt.seen_keys.insert(outer_key);

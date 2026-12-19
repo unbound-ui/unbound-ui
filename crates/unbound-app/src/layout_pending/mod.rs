@@ -1049,7 +1049,7 @@ impl<A: Application> AppRuntime<A> {
                 z_base = overflow.z_base,
                 attempted_z = overflow.attempted_z,
                 clamped_z = overflow.clamped_z,
-                "ZBand upper-bound overflow clamped"
+                "LayerTier upper-bound overflow clamped"
             );
         }
         self.pending = pending;

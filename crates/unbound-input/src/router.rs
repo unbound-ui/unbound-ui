@@ -15,7 +15,7 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use smallvec::SmallVec;
-use unbound_abi::ZBand;
+use unbound_abi::LayerTier;
 use unbound_math::Vec2;
 
 use crate::cursor::{CursorKind, CursorSource, CursorStack};
@@ -709,11 +709,11 @@ impl Router {
         self.refresh_cursor_at(position);
     }
 
-    /// 在 `position` 处解析顶层直接命中节点与同层同 `ZBand` 声明式祖先悬停集合。
+    /// 在 `position` 处解析顶层直接命中节点与同层同 `LayerTier` 声明式祖先悬停集合。
     ///
     /// 三重遮挡隔离不变量（详见 ADR-0086）：
     /// 1. 跨 `layer` 绝不穿透：`PORTAL_LAYER` / `DEBUG_LAYER` 浮层命中时立即阻断下层 `UI_LAYER`；
-    /// 2. 同 `layer` 跨 `ZBand` 绝不穿透：`Popup` / `Modal` / `TopMost` / `WindowOverlay` 绝不穿透至 `Flow`；
+    /// 2. 同 `layer` 跨 `LayerTier` 绝不穿透：`TransientPopup` / `GlobalNotice` / `ModalStack` / `TopMost` / `ImmersiveStage` 绝不穿透至 `Flow`；
     /// 3. 显式 `block_ancestor_hover` 屏障立即截断，防止同层浮岛背板或遮罩穿透。
     fn resolve_hover_at(&mut self, position: Vec2) {
         if let Some(resolver) = self.exploded_resolver.as_ref() {
@@ -745,13 +745,13 @@ impl Router {
             return;
         }
         let top_layer = top.layer;
-        let top_band = ZBand::classify(u16::try_from(top.z).unwrap_or(u16::MAX));
+        let top_tier = LayerTier::classify(u16::try_from(top.z).unwrap_or(u16::MAX));
         for &(_, region) in &stack[1..] {
             if region.layer != top_layer {
                 break;
             }
-            let region_band = ZBand::classify(u16::try_from(region.z).unwrap_or(u16::MAX));
-            if region_band != top_band {
+            let region_tier = LayerTier::classify(u16::try_from(region.z).unwrap_or(u16::MAX));
+            if region_tier != top_tier {
                 break;
             }
             if region.receive_ancestor_hover
@@ -968,13 +968,13 @@ fn resolve_exploded_pointer_parts(
     }
     let top_exploded_layer = first.plane.layer;
     let top_layer = top.layer;
-    let top_band = ZBand::classify(u16::try_from(top.z).unwrap_or(u16::MAX));
+    let top_tier = LayerTier::classify(u16::try_from(top.z).unwrap_or(u16::MAX));
     for hit in &stack[1..] {
         if hit.plane.layer != top_exploded_layer || hit.region.layer != top_layer {
             break;
         }
-        let region_band = ZBand::classify(u16::try_from(hit.region.z).unwrap_or(u16::MAX));
-        if region_band != top_band {
+        let region_tier = LayerTier::classify(u16::try_from(hit.region.z).unwrap_or(u16::MAX));
+        if region_tier != top_tier {
             break;
         }
         if hit.region.receive_ancestor_hover
@@ -1687,11 +1687,11 @@ mod tests {
         assert!(r.hovered_ancestors().is_empty());
         assert!(!r.is_hovered(100));
 
-        // 2. 同 UI_LAYER 但更高 ZBand（Popup/Modal）：跨 ZBand 严格阻断，绝不穿透到 Flow 卡片。
+        // 2. 同 UI_LAYER 但更高 LayerTier（TransientPopup/ModalStack）：跨 LayerTier 严格阻断，绝不穿透到 Flow 卡片。
         let modal_scrim = HitRegion::new(
             301,
             crate::hit::UI_LAYER,
-            u32::from(ZBand::MODAL_BASE),
+            u32::from(LayerTier::MODAL_STACK_BASE),
             rect(0.0, 0.0, 400.0, 200.0),
         );
         r.set_regions(vec![card.clone(), child.clone(), modal_scrim]);
@@ -1700,7 +1700,7 @@ mod tests {
         assert!(r.hovered_ancestors().is_empty());
         assert!(!r.is_hovered(100));
 
-        // 3. 同 UI_LAYER 同 ZBand 的显式遮挡屏障（block_ancestor_hover = true）：严格截断。
+        // 3. 同 UI_LAYER 同 LayerTier 的显式遮挡屏障（block_ancestor_hover = true）：严格截断。
         let floating_island = HitRegion::new(
             302,
             crate::hit::UI_LAYER,

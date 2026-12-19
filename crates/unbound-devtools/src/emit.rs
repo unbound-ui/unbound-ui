@@ -90,7 +90,7 @@ use super::{
     devtools_tree_scroll_key, devtools_tree_toggle_key, devtools_violation_row_key,
 };
 
-/// 画布高亮覆盖层基准深度（位于 `ZBand::TopMost` 最大值 `64_999` 之上，区间 `65_000..=65_199`）。
+/// 画布高亮覆盖层基准深度（位于 `LayerTier::TopMost` 最大值 `64_999` 之上，区间 `65_000..=65_199`）。
 pub const DEVTOOLS_HIGHLIGHT_Z_BASE: u16 = 65_000;
 /// 画布高亮覆盖层最大深度。
 pub const DEVTOOLS_HIGHLIGHT_Z_MAX: u16 = 65_199;
@@ -7890,7 +7890,7 @@ mod tests {
             is_hidden: false,
             is_portal: false,
             exploded_layer: 0,
-            z_band: crate::ExplodedZBand::Flow,
+            z_band: crate::ExplodedLayerTier::Flow,
         }
     }
 
@@ -7949,7 +7949,7 @@ mod tests {
             missing_a11y_reason: None,
             primitive_count: 4,
             exploded_layer: 0,
-            z_band: crate::ExplodedZBand::Flow,
+            z_band: crate::ExplodedLayerTier::Flow,
         };
         DevToolsSnapshot {
             viewport: Vec2::new(1280.0, 720.0),

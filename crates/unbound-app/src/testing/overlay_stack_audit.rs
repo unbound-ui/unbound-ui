@@ -5,12 +5,12 @@
 //! 2. **锚点压制**：带几何锚点的活跃浮层严格高于锚点宿主最高有效 Z（`surface_z > anchor_effective_z` 且 `hit_z > anchor_effective_z`）；
 //! 3. **无幽灵透明底板**：经 `SurfaceChrome::overlay` 解析的主底板若 `resolved_fill_opacity < 0.5`，当且仅当同帧 `backdrops` 存在同节点或同矩形的有效 `BackdropRequest`；
 //! 4. **展开态菜单项可点击性**：未被更高浮层遮挡的展开菜单启用选项中心点经 `router.pick(center)` 必须精确命中自身节点（或其内部子控件）；
-//! 5. **跨层非穿透**：常规流与 `WindowContentOverlay` 的最高图元 Z 严格小于上层活跃 `FloatingSurface` / `Popup` / `Modal` / `TopMost` 的 `min_surface_z`，且不同 `ZBand` 浮层间不存在低层图元穿刺高层底板；
+//! 5. **跨层非穿透**：常规流与 `WindowContentOverlay` 的最高图元 Z 严格小于上层活跃 `FloatingSurface` / `Popup` / `Modal` / `TopMost` 的 `min_surface_z`，且不同 `LayerTier` 浮层间不存在低层图元穿刺高层底板；
 //! 6. **多段后景 `split_z` 预算与对齐**：同帧去重正值 `BackdropRequest.z` 数量严守 `<= MAX_BACKDROP_TIERS (4)`，且与所属 `SurfaceChrome::overlay` 主底板 `z` 严格一致；
 //! 7. **常规流禁挂 `SurfaceChrome::overlay`**：任何主底板深度 `< PORTAL_Z_BASE (1000)` 的 `SurfaceChrome::overlay` 记录均触发硬违例。
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use unbound_abi::{NodeFlags, PORTAL_Z_BASE, ZBand};
+use unbound_abi::{LayerTier, NodeFlags, PORTAL_Z_BASE};
 use unbound_gpu::{MAX_BACKDROP_TIERS, PrimType};
 use unbound_math::Rect;
 use unbound_widgets::overlay::OverlayKind;
@@ -29,7 +29,7 @@ pub enum OverlayAuditKind {
     GhostTransparentSurface,
     /// 不变量 4：展开态菜单启用选项中心点未由 `router.pick` 精确命中自身。
     MenuItemClickability,
-    /// 不变量 5：跨层深度穿透（常规流或 `WindowContentOverlay` 的 `max_z >=` 上层活跃浮层 `min_surface_z`，或低 ZBand 图元穿刺高 ZBand 底板）。
+    /// 不变量 5：跨层深度穿透（常规流或 `WindowContentOverlay` 的 `max_z >=` 上层活跃浮层 `min_surface_z`，或低 LayerTier 图元穿刺高 LayerTier 底板）。
     CrossLayerPenetration,
     /// 不变量 6：多段后景 `split_z` 数量超出 `MAX_BACKDROP_TIERS` 上限，或与所属浮层主底板 `z` 错位。
     BackdropSplitAlignment,
@@ -145,16 +145,10 @@ fn is_in_portal_subtree<A: Application>(rt: &AppRuntime<A>, start: NodeId) -> bo
     false
 }
 
-/// `ZBand` 严格层级序号（用于跨层非穿透判定）。
+/// `LayerTier` 严格层级序号（用于跨层非穿透判定）。
 #[inline]
-const fn z_band_rank(band: ZBand) -> u8 {
-    match band {
-        ZBand::Flow => 0,
-        ZBand::WindowOverlay => 1,
-        ZBand::Popup => 2,
-        ZBand::Modal => 3,
-        ZBand::TopMost => 4,
-    }
+const fn layer_tier_rank(tier: LayerTier) -> u8 {
+    tier as u8
 }
 
 /// 归类浮层是否属于需要被低层严格让位的上层浮层（`FloatingSurface` / `Popup` / `Modal` / `TopMost`）。
@@ -707,12 +701,12 @@ pub fn audit_overlay_stack<A: Application>(rt: &AppRuntime<A>) -> OverlayStackAu
     }
 
     for lower in &audited_overlays {
-        let lower_rank = z_band_rank(ZBand::classify(lower.min_surface_z));
+        let lower_rank = layer_tier_rank(LayerTier::classify(lower.min_surface_z));
         for upper in &audited_overlays {
             if lower.overlay_key == upper.overlay_key {
                 continue;
             }
-            let upper_rank = z_band_rank(ZBand::classify(upper.min_surface_z));
+            let upper_rank = layer_tier_rank(LayerTier::classify(upper.min_surface_z));
             if lower_rank < upper_rank && lower.max_prim_z >= upper.min_surface_z {
                 violations.push(OverlayAuditViolation {
                     kind: OverlayAuditKind::CrossLayerPenetration,

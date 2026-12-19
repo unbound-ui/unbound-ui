@@ -110,7 +110,7 @@ fn clickable_card_and_expander_bubble_ancestor_hover_static_does_not_and_overlay
             });
 
             if *overlay_open {
-                // Full-viewport modal scrim in ZBand::Modal that blocks underlying pointer hover.
+                // Full-viewport modal scrim in LayerTier::ModalStack that blocks underlying pointer hover.
                 let modal = StandardModal::new(OVERLAY_MODAL_KEY, ModalSizePreset::Md)
                     .title("Blocking Modal");
                 ui.modal(modal, |_| {});
@@ -170,7 +170,7 @@ fn clickable_card_and_expander_bubble_ancestor_hover_static_does_not_and_overlay
         "SettingsExpander header must stay hovered via ancestor bubbling when hovering header child control"
     );
 
-    // 4. When a ZBand::Modal overlay covers the viewport, pointer hover must NOT pierce through
+    // 4. When a LayerTier::ModalStack overlay covers the viewport, pointer hover must NOT pierce through
     //    to the underlying SettingsExpander header or drill-in card.
     *harness.runtime_mut().state_mut() = true;
     harness.runtime_mut().request_full_rebuild();

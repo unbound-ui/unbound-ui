@@ -206,7 +206,7 @@ pub struct HitRegion {
     pub receive_events: bool,
     /// 指针悬停在该区域上时请求的光标类型（若有）。
     pub cursor: Option<CursorKind>,
-    /// 为 `true` 时声明该区域接收同层同 `ZBand` 子控件的祖先悬停冒泡（默认 `false`）。
+    /// 为 `true` 时声明该区域接收同层同 `LayerTier` 子控件的祖先悬停冒泡（默认 `false`）。
     ///
     /// 适用于可点击设置卡片与可折叠卡片头：指针悬停在内部子控件上时同步保持父卡片悬停态，
     /// 但点击归属仍由最顶层子控件独占，且被高层浮层/弹窗/遮罩拦截时绝不穿透。
@@ -300,7 +300,7 @@ impl HitRegion {
         self
     }
 
-    /// 声明该区域是否接收同层同 `ZBand` 子控件的祖先悬停冒泡。
+    /// 声明该区域是否接收同层同 `LayerTier` 子控件的祖先悬停冒泡。
     #[must_use]
     pub fn with_ancestor_hover(mut self, enabled: bool) -> Self {
         self.receive_ancestor_hover = enabled;

@@ -7,7 +7,7 @@
 //! 3. 模态焦点陷阱（`Tab` 循环严格锁在弹窗作用域内）、2/3 按钮与可选底部勾选槽位、`Esc` 开关控制；
 //! 4. `modal` 在桌面与窄视口（360×480 / 320×300）下的居中钳制（`viewport - 32px`）与关闭按钮布局。
 
-use unbound_abi::{Dim, Edges, RawNodeDesc, ZBand};
+use unbound_abi::{Dim, Edges, RawNodeDesc, LayerTier};
 use unbound_app::{
     AlertDialogAction, AlertDialogCheckbox, AlertDialogSeverity, AlertFocus, AppContext, AppEvent,
     AppKey, AppRuntime, Application, ConfirmTone, DIALOG_VIEWPORT_INSET, DirtyFlags, EventOutcome,
@@ -650,7 +650,7 @@ fn modal_escape_dismissible_flag_is_respected() {
 }
 
 // ============================================================================
-// ADR-0060 ZBand::Modal 回归：模态弹窗与确认框严格盖过悬浮亚克力浮岛子控件
+// ADR-0060 LayerTier::ModalStack 回归：模态弹窗与确认框严格盖过悬浮亚克力浮岛子控件
 // ============================================================================
 
 #[test]
@@ -716,7 +716,7 @@ fn alert_dialog_renders_and_blocks_hits_above_floating_acrylic_island() {
                 },
             );
 
-            // 2. 居中模态确认框（必须完整落入 ZBand::Modal >= 50_000，完全压住浮岛内容）。
+            // 2. 居中模态确认框（必须完整落入 LayerTier::ModalStack >= 50_000，完全压住浮岛内容）。
             let dialog = StandardAlertDialog::new(
                 DLG_SCRIM_KEY,
                 "Confirm Bulk Operation",
@@ -743,34 +743,34 @@ fn alert_dialog_renders_and_blocks_hits_above_floating_acrylic_island() {
         .widget_rect(DLG_CARD_KEY)
         .expect("alert dialog card must lay out");
 
-    // 1. 浮岛内按钮与文本图元深度严格低于 ZBand::POPUP_BASE。
+    // 1. 浮岛内按钮与文本图元深度严格低于 LayerTier::TRANSIENT_POPUP_BASE。
     let island_max_z = rt
         .scene()
         .primitives
         .iter()
         .filter(|p| {
             let z = p.depth_u16();
-            (unbound_abi::ZBand::WINDOW_OVERLAY_BASE..unbound_abi::ZBand::POPUP_BASE).contains(&z)
+            (unbound_abi::LayerTier::GLOBAL_ISLAND_BASE..unbound_abi::LayerTier::TRANSIENT_POPUP_BASE).contains(&z)
         })
         .map(|p| p.depth_u16())
         .max()
         .expect("floating acrylic island must emit primitives");
     assert!(
-        island_max_z < unbound_abi::ZBand::POPUP_BASE,
-        "floating acrylic island max z ({island_max_z}) must stay below ZBand::POPUP_BASE"
+        island_max_z < unbound_abi::LayerTier::TRANSIENT_POPUP_BASE,
+        "floating acrylic island max z ({island_max_z}) must stay below LayerTier::TRANSIENT_POPUP_BASE"
     );
 
-    // 2. 模态遮罩与卡片底板图元全部落入 ZBand::Modal（>= 50_000），严格高于浮岛全部子图元。
+    // 2. 模态遮罩与卡片底板图元全部落入 LayerTier::ModalStack（>= 50_000），严格高于浮岛全部子图元。
     let modal_min_z = rt
         .scene()
         .primitives
         .iter()
-        .filter(|p| p.depth_u16() >= unbound_abi::ZBand::MODAL_BASE)
+        .filter(|p| p.depth_u16() >= unbound_abi::LayerTier::MODAL_STACK_BASE)
         .map(|p| p.depth_u16())
         .min()
-        .expect("alert dialog must emit primitives in ZBand::Modal");
+        .expect("alert dialog must emit primitives in LayerTier::ModalStack");
     assert!(
-        modal_min_z >= unbound_abi::ZBand::MODAL_BASE && modal_min_z > island_max_z,
+        modal_min_z >= unbound_abi::LayerTier::MODAL_STACK_BASE && modal_min_z > island_max_z,
         "modal min z ({modal_min_z}) must be >= MODAL_BASE and strictly > island max z ({island_max_z})"
     );
 
@@ -860,7 +860,7 @@ fn modal_scrim_dismissible_real_click_delivers_declared_scrim_key() {
 }
 
 // ============================================================================
-// StandardModal ZBand::Modal 深化契约、双层嵌套递增与 ModalPlacement 几何测试
+// StandardModal LayerTier::ModalStack 深化契约、双层嵌套递增与 ModalPlacement 几何测试
 // ============================================================================
 
 #[test]
@@ -888,7 +888,7 @@ fn standard_modal_z_order_stays_in_modal_band_and_above_high_z_content_overlay()
         }
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            // 1. 高 Z 序内容覆盖层（z_index = 1800，位于 ZBand::WindowOverlay 高位）。
+            // 1. 高 Z 序内容覆盖层（z_index = 1800，位于 LayerTier::GlobalIsland 高位）。
             let overlay_desc = RawNodeDesc::container()
                 .column()
                 .absolute()
@@ -905,7 +905,7 @@ fn standard_modal_z_order_stays_in_modal_band_and_above_high_z_content_overlay()
                 );
             });
 
-            // 2. 标准通用模态框（必须完整落入 ZBand::Modal >= 50_000，严格高于内容覆盖层）。
+            // 2. 标准通用模态框（必须完整落入 LayerTier::ModalStack >= 50_000，严格高于内容覆盖层）。
             let modal = StandardModal::new(MODAL_ROOT_KEY, ModalSizePreset::Md)
                 .card_key(MODAL_CARD_KEY)
                 .title("Modal Above Content Overlay");
@@ -928,7 +928,7 @@ fn standard_modal_z_order_stays_in_modal_band_and_above_high_z_content_overlay()
         .primitives
         .iter()
         .map(|p| p.depth_u16())
-        .filter(|&z| (1800..ZBand::POPUP_BASE).contains(&z))
+        .filter(|&z| (1800..LayerTier::TRANSIENT_POPUP_BASE).contains(&z))
         .max()
         .expect("high-z content overlay must emit primitives in 1800..POPUP_BASE");
 
@@ -937,27 +937,27 @@ fn standard_modal_z_order_stays_in_modal_band_and_above_high_z_content_overlay()
         .primitives
         .iter()
         .map(|p| p.depth_u16())
-        .filter(|&z| z >= ZBand::MODAL_BASE)
+        .filter(|&z| z >= LayerTier::MODAL_STACK_BASE)
         .min()
-        .expect("standard modal must emit primitives in ZBand::Modal");
+        .expect("standard modal must emit primitives in LayerTier::ModalStack");
 
     assert!(
-        modal_min_z >= ZBand::MODAL_BASE && modal_min_z > content_overlay_max_z,
+        modal_min_z >= LayerTier::MODAL_STACK_BASE && modal_min_z > content_overlay_max_z,
         "modal min z ({modal_min_z}) must be >= MODAL_BASE and strictly > content overlay max z ({content_overlay_max_z})"
     );
 
-    // 验证卡片内所有高于 Popup 的图元全部落入 ZBand::Modal，不发生层带泄漏。
+    // 验证卡片内所有高于 Popup 的图元全部落入 LayerTier::ModalStack，不发生层带泄漏。
     let mut modal_card_prim_count = 0usize;
     for prim in &rt.scene().primitives {
         let within_card = prim.local_pos[0] >= card_rect.origin.x - 0.5
             && prim.local_pos[0] + prim.size[0] <= card_rect.max().x + 0.5
             && prim.local_pos[1] >= card_rect.origin.y - 0.5
             && prim.local_pos[1] + prim.size[1] <= card_rect.max().y + 0.5;
-        if within_card && prim.depth_u16() >= ZBand::POPUP_BASE {
+        if within_card && prim.depth_u16() >= LayerTier::TRANSIENT_POPUP_BASE {
             modal_card_prim_count += 1;
             assert!(
-                prim.depth_u16() >= ZBand::MODAL_BASE,
-                "modal card primitive z ({}) leaked below ZBand::MODAL_BASE",
+                prim.depth_u16() >= LayerTier::MODAL_STACK_BASE,
+                "modal card primitive z ({}) leaked below LayerTier::MODAL_STACK_BASE",
                 prim.depth_u16()
             );
         }
@@ -1046,7 +1046,7 @@ fn nested_standard_modals_assign_strictly_increasing_modal_z_order() {
             .primitives
             .iter()
             .filter(|prim| {
-                prim.depth_u16() >= ZBand::MODAL_BASE
+                prim.depth_u16() >= LayerTier::MODAL_STACK_BASE
                     && prim.local_pos[0] >= card.origin.x - 0.5
                     && prim.local_pos[0] + prim.size[0] <= card.max().x + 0.5
                     && prim.local_pos[1] >= card.origin.y - 0.5
@@ -1072,11 +1072,11 @@ fn nested_standard_modals_assign_strictly_increasing_modal_z_order() {
         .expect("second modal card must emit modal-band primitives");
 
     assert!(
-        layer1_min >= ZBand::MODAL_BASE && layer1_max < ZBand::MODAL_BASE + 1000,
+        layer1_min >= LayerTier::MODAL_STACK_BASE && layer1_max < LayerTier::MODAL_STACK_BASE + LayerTier::MODAL_STACK_STRIDE,
         "first modal layer z range [{layer1_min}, {layer1_max}] must stay in first modal slot"
     );
     assert!(
-        layer2_min >= ZBand::MODAL_BASE + 1000 && layer2_min > layer1_max,
+        layer2_min >= LayerTier::MODAL_STACK_BASE + LayerTier::MODAL_STACK_STRIDE && layer2_min > layer1_max,
         "second modal min z ({layer2_min}) must be >= MODAL_BASE + 1000 and strictly > first modal max z ({layer1_max})"
     );
 }
@@ -2769,13 +2769,13 @@ fn resizable_standard_modal_handles_derive_z_within_modal_band() {
         .expect("resizable StandardModal must register corner resize handle hit region");
     let handle_z = u16::try_from(handle_region.z).expect("resize handle z fits in u16");
     assert_eq!(
-        ZBand::classify(handle_z),
-        ZBand::Modal,
-        "modal resize handle z={handle_z} must stay inside ZBand::Modal"
+        LayerTier::classify(handle_z),
+        LayerTier::ModalStack,
+        "modal resize handle z={handle_z} must stay inside LayerTier::ModalStack"
     );
     assert!(
-        handle_z >= ZBand::MODAL_BASE.saturating_add(52)
-            && handle_z <= ZBand::MODAL_BASE.saturating_add(63),
+        handle_z >= LayerTier::MODAL_STACK_BASE.saturating_add(52)
+            && handle_z <= LayerTier::MODAL_STACK_BASE.saturating_add(63),
         "modal resize handle z={handle_z} must sit at atomic envelope top (+52..=+63) above modal card content"
     );
     assert!(

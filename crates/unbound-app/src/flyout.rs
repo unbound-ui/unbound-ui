@@ -42,17 +42,13 @@ pub const MAX_FLYOUT_BACKDROP_TIERS: usize = 4;
 /// 默认 `Flyout` 距离视口边缘的安全边距（逻辑像素）。
 pub const DEFAULT_FLYOUT_SAFE_MARGIN: f32 = 8.0;
 
-/// 同类浮层叠放 Z 步进（与 `ViewBuilder::overlay_layer_z` 保持一致）。
-pub(crate) const FLYOUT_LAYER_STRIDE: u16 = 1_000;
-/// `WindowOverlay` / `FloatingChrome` 同级堆叠与相对 `WindowContentOverlay` 的最小步进跨度（`>= 128`，覆盖 `[z_base, z_base + 63]` 原子包络）。
-pub(crate) const WINDOW_OVERLAY_LAYER_STRIDE: u16 = 128;
-/// `WindowOverlay` 子带内浮层基线允许的最大起点（为单层 128 步进预留完整尾裕：`9999 - 127 = 9872`）。
+/// `GlobalIsland` / `FloatingChrome` 同级堆叠与相对 `ImmersiveStage` 的最小步进跨度（`>= 128`，覆盖 `[z_base, z_base + 63]` 原子包络）。
+pub(crate) const WINDOW_OVERLAY_LAYER_STRIDE: u16 = unbound_abi::LayerTier::GLOBAL_ISLAND_STRIDE;
+/// `GlobalIsland` 子带内浮层基线允许的最大起点。
 pub(crate) const WINDOW_OVERLAY_SUBBAND_MAX: u16 =
-    unbound_abi::ZBand::WINDOW_OVERLAY_MAX.saturating_sub(WINDOW_OVERLAY_LAYER_STRIDE - 1);
-/// `WindowContentOverlay` 允许的最大基准 Z（确保 `wco_z + 128 <= WINDOW_OVERLAY_SUBBAND_MAX`，
-/// 使 `FloatingSurface` 避让基线始终满足 `>= wco_z + 128` 且绝不发生反向截断）。
-pub(crate) const WINDOW_CONTENT_OVERLAY_Z_MAX: u16 =
-    WINDOW_OVERLAY_SUBBAND_MAX.saturating_sub(WINDOW_OVERLAY_LAYER_STRIDE);
+    unbound_abi::LayerTier::GLOBAL_ISLAND_MAX.saturating_sub(WINDOW_OVERLAY_LAYER_STRIDE - 1);
+/// `ImmersiveStage` / `WindowContentOverlay` 允许的最大基准 Z（确保低于 `GlobalIsland`）。
+pub(crate) const WINDOW_CONTENT_OVERLAY_Z_MAX: u16 = unbound_abi::LayerTier::IMMERSIVE_STAGE_MAX;
 
 /// 单个维度（宽度或高度）的自适应或固定尺寸规格。
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -897,7 +893,7 @@ pub(crate) struct PendingFlyoutPlacement {
     pub(crate) avoidance: Option<FlyoutAvoidanceConfig>,
     pub(crate) auto_focus_scope: Option<unbound_input::ScopeId>,
     pub(crate) resizable: Option<ResizableSpec>,
-    pub(crate) z_band_override: Option<unbound_abi::ZBand>,
+    pub(crate) z_band_override: Option<unbound_abi::LayerTier>,
     pub(crate) motion: OverlayMotionKind,
     pub(crate) pending_range: (usize, usize),
     pub(crate) virtual_content_height: Option<f32>,
@@ -983,11 +979,12 @@ pub fn assign_non_overlapping_flyout_tiers_with_floor(
     inputs: &[FlyoutBatchInput],
     window_content_overlay_z: Option<u16>,
 ) -> Vec<FlyoutTierAssignment> {
-    use unbound_abi::ZBand;
+    use unbound_abi::LayerTier;
 
-    const POPUP_SUBBAND_MAX: u16 = ZBand::POPUP_MAX.saturating_sub(FLYOUT_LAYER_STRIDE - 1);
-    const MODAL_SUBBAND_MAX: u16 = ZBand::MODAL_MAX.saturating_sub(FLYOUT_LAYER_STRIDE);
-    const TOPMOST_SUBBAND_MAX: u16 = ZBand::TOP_MOST_TOOLTIP_MAX;
+    let popup_stride = LayerTier::TRANSIENT_POPUP_STRIDE;
+    let popup_subband_max = LayerTier::TRANSIENT_POPUP_MAX.saturating_sub(popup_stride - 1);
+    let modal_subband_max = LayerTier::MODAL_STACK_MAX.saturating_sub(LayerTier::MODAL_STACK_STRIDE);
+    let topmost_subband_max = LayerTier::TOP_MOST_MAX;
 
     // 每个同级 popup / window_overlay tier 占用的屏幕矩形列表，用于 O(M) 贪心不相交合批。
     let mut popup_tier_rects: Vec<Vec<Rect>> = Vec::new();
@@ -996,26 +993,28 @@ pub fn assign_non_overlapping_flyout_tiers_with_floor(
     let mut result = Vec::with_capacity(inputs.len());
 
     for (idx, item) in inputs.iter().enumerate() {
-        let anchor_floor = item
-            .anchor_effective_z
-            .map(|anchor_z| ZBand::POPUP_BASE.max(anchor_z.saturating_add(FLYOUT_LAYER_STRIDE)));
+        let anchor_floor = item.anchor_effective_z.map(|anchor_z| {
+            LayerTier::TRANSIENT_POPUP_BASE.max(anchor_z.saturating_add(popup_stride))
+        });
         let mut assignment = if let Some(parent_key) = item.parent_overlay {
             // 有父级浮层：严格位于父级之上至少一个步进，不与父级合批。
             let (parent_z, parent_rank) = assigned_by_key
                 .get(&parent_key)
-                .map_or((ZBand::POPUP_BASE, 0usize), |p| (p.batched_z, p.tier_rank));
+                .map_or((LayerTier::TRANSIENT_POPUP_BASE, 0usize), |p| {
+                    (p.batched_z, p.tier_rank)
+                });
             let next_rank = parent_rank.saturating_add(1);
             let max_z = match item.kind {
-                OverlayKind::Tooltip => TOPMOST_SUBBAND_MAX,
-                OverlayKind::Toast | OverlayKind::HoverPreview => ZBand::TOP_MOST_LOW_MAX,
-                OverlayKind::Modal => MODAL_SUBBAND_MAX,
-                OverlayKind::Popover | OverlayKind::Menu => POPUP_SUBBAND_MAX,
+                OverlayKind::Tooltip => topmost_subband_max,
+                OverlayKind::Toast | OverlayKind::HoverPreview => LayerTier::GLOBAL_NOTICE_MAX,
+                OverlayKind::Modal => modal_subband_max,
+                OverlayKind::Popover | OverlayKind::Menu => popup_subband_max,
                 OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => {
                     WINDOW_OVERLAY_SUBBAND_MAX
                 }
             };
             let batched_z = parent_z
-                .saturating_add(FLYOUT_LAYER_STRIDE)
+                .saturating_add(popup_stride)
                 .min(max_z.max(parent_z));
             FlyoutTierAssignment {
                 key: item.key,
@@ -1046,14 +1045,14 @@ pub fn assign_non_overlapping_flyout_tiers_with_floor(
                 }
             };
             let tier_u16 = u16::try_from(tier_rank).unwrap_or(40).min(40);
-            let base = anchor_floor.unwrap_or(ZBand::POPUP_BASE);
-            let max_z = if base > ZBand::POPUP_BASE {
-                TOPMOST_SUBBAND_MAX
+            let base = anchor_floor.unwrap_or(LayerTier::TRANSIENT_POPUP_BASE);
+            let max_z = if base > LayerTier::TRANSIENT_POPUP_BASE {
+                topmost_subband_max
             } else {
-                POPUP_SUBBAND_MAX
+                popup_subband_max
             };
             let batched_z = base
-                .saturating_add(tier_u16.saturating_mul(FLYOUT_LAYER_STRIDE))
+                .saturating_add(tier_u16.saturating_mul(popup_stride))
                 .min(max_z);
             FlyoutTierAssignment {
                 key: item.key,
@@ -1088,12 +1087,14 @@ pub fn assign_non_overlapping_flyout_tiers_with_floor(
                 }
             };
             let step = u16::try_from(tier_rank).unwrap_or(u16::MAX);
-            let floor_base = window_content_overlay_z.map_or(ZBand::WINDOW_OVERLAY_BASE, |wco_z| {
-                ZBand::WINDOW_OVERLAY_BASE.max(wco_z.saturating_add(WINDOW_OVERLAY_LAYER_STRIDE))
-            });
+            let floor_base =
+                window_content_overlay_z.map_or(LayerTier::GLOBAL_ISLAND_BASE, |wco_z| {
+                    LayerTier::GLOBAL_ISLAND_BASE
+                        .max(wco_z.saturating_add(WINDOW_OVERLAY_LAYER_STRIDE))
+                });
             let effective_cap = WINDOW_OVERLAY_SUBBAND_MAX
                 .max(floor_base)
-                .min(TOPMOST_SUBBAND_MAX);
+                .min(topmost_subband_max);
             let batched_z = floor_base
                 .saturating_add(step.saturating_mul(WINDOW_OVERLAY_LAYER_STRIDE))
                 .min(effective_cap);
@@ -1103,7 +1104,7 @@ pub fn assign_non_overlapping_flyout_tiers_with_floor(
                 tier_rank,
             }
         } else {
-            let batched_z = ViewBuilder::overlay_layer_z(item.kind, idx);
+            let batched_z = ViewBuilder::resolve_layer_tier_z(item.kind, idx);
             FlyoutTierAssignment {
                 key: item.key,
                 batched_z,
@@ -1111,9 +1112,9 @@ pub fn assign_non_overlapping_flyout_tiers_with_floor(
             }
         };
 
-        // 带锚点弹层强制满足 `batched_z >= max(band_base, POPUP_BASE, anchor_effective_z + 128)`。
+        // 带锚点弹层强制满足 `batched_z >= max(TRANSIENT_POPUP_BASE, anchor_effective_z + stride)`。
         if let Some(floor) = anchor_floor {
-            assignment.batched_z = assignment.batched_z.max(floor).min(TOPMOST_SUBBAND_MAX);
+            assignment.batched_z = assignment.batched_z.max(floor).min(topmost_subband_max);
         }
 
         assigned_by_key.insert(item.key, assignment);
@@ -1920,7 +1921,7 @@ const fn mix_flyout_key(base: u64, salt: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use unbound_abi::ZBand;
+    use unbound_abi::LayerTier;
 
     #[test]
     fn non_overlapping_sibling_flyouts_share_same_split_z() {
@@ -1950,9 +1951,9 @@ mod tests {
 
         let assigned = assign_non_overlapping_flyout_tiers(&inputs);
         assert_eq!(assigned.len(), 3);
-        assert_eq!(assigned[0].batched_z, ZBand::POPUP_BASE);
-        assert_eq!(assigned[1].batched_z, ZBand::POPUP_BASE);
-        assert_eq!(assigned[2].batched_z, ZBand::POPUP_BASE);
+        assert_eq!(assigned[0].batched_z, LayerTier::TRANSIENT_POPUP_BASE);
+        assert_eq!(assigned[1].batched_z, LayerTier::TRANSIENT_POPUP_BASE);
+        assert_eq!(assigned[2].batched_z, LayerTier::TRANSIENT_POPUP_BASE);
         assert!(assigned.iter().all(|a| a.tier_rank == 0));
     }
 
@@ -2182,9 +2183,12 @@ mod tests {
         ];
 
         let assigned = assign_non_overlapping_flyout_tiers(&inputs);
-        assert_eq!(assigned[0].batched_z, ZBand::WINDOW_OVERLAY_BASE);
-        assert_eq!(assigned[1].batched_z, ZBand::WINDOW_OVERLAY_BASE + 128);
-        assert!(assigned[2].batched_z >= ZBand::POPUP_BASE);
+        assert_eq!(assigned[0].batched_z, LayerTier::GLOBAL_ISLAND_BASE);
+        assert_eq!(
+            assigned[1].batched_z,
+            LayerTier::GLOBAL_ISLAND_BASE + WINDOW_OVERLAY_LAYER_STRIDE
+        );
+        assert!(assigned[2].batched_z >= LayerTier::TRANSIENT_POPUP_BASE);
         assert!(assigned[2].batched_z >= 2_980 + 128);
         assert!(assigned[3].batched_z >= 50_000 + 128);
         assert!(assigned[3].batched_z > assigned[2].batched_z);
@@ -2216,18 +2220,18 @@ mod tests {
             },
         ];
 
-        // 存在 WindowContentOverlay (z=1020) 时，FloatingChrome 起始基线抬升至 >= 1020 + 128 = 1148。
-        let lifted = assign_non_overlapping_flyout_tiers_with_floor(&inputs, Some(1_020));
-        assert_eq!(lifted[0].batched_z, 1_020 + WINDOW_OVERLAY_LAYER_STRIDE);
-        assert_eq!(lifted[1].batched_z, 1_020 + WINDOW_OVERLAY_LAYER_STRIDE * 2);
-        assert_eq!(lifted[2].batched_z, ZBand::POPUP_BASE);
+        // 存在位于 GlobalIsland 内的覆盖层 (z=12_300) 时，FloatingChrome 起始基线抬升至 >= 12_300 + 128。
+        let lifted = assign_non_overlapping_flyout_tiers_with_floor(&inputs, Some(12_300));
+        assert_eq!(lifted[0].batched_z, 12_300 + WINDOW_OVERLAY_LAYER_STRIDE);
+        assert_eq!(lifted[1].batched_z, 12_300 + WINDOW_OVERLAY_LAYER_STRIDE * 2);
+        assert_eq!(lifted[2].batched_z, LayerTier::TRANSIENT_POPUP_BASE);
 
-        // 无 WindowContentOverlay 时保持原始 WINDOW_OVERLAY_BASE (1000)。
+        // 无 WindowContentOverlay 时保持原始 GLOBAL_ISLAND_BASE (12_288)。
         let default_assigned = assign_non_overlapping_flyout_tiers_with_floor(&inputs, None);
-        assert_eq!(default_assigned[0].batched_z, ZBand::WINDOW_OVERLAY_BASE);
+        assert_eq!(default_assigned[0].batched_z, LayerTier::GLOBAL_ISLAND_BASE);
         assert_eq!(
             default_assigned[1].batched_z,
-            ZBand::WINDOW_OVERLAY_BASE + WINDOW_OVERLAY_LAYER_STRIDE
+            LayerTier::GLOBAL_ISLAND_BASE + WINDOW_OVERLAY_LAYER_STRIDE
         );
     }
 
@@ -2241,7 +2245,6 @@ mod tests {
             anchor_effective_z: None,
         }];
 
-        // 高于旧 9000 分裂上界但仍在合法上限内的 wco_z（8900 / WINDOW_CONTENT_OVERLAY_Z_MAX=9744）：
         for wco_z in [8_900u16, WINDOW_CONTENT_OVERLAY_Z_MAX] {
             let assigned = assign_non_overlapping_flyout_tiers_with_floor(&inputs, Some(wco_z));
             assert!(
@@ -2254,8 +2257,8 @@ mod tests {
         }
 
         // 即使直接传入超过 WINDOW_CONTENT_OVERLAY_Z_MAX 的极端值，也不反向截断至 <= wco_z。
-        let extreme = assign_non_overlapping_flyout_tiers_with_floor(&inputs, Some(9_800));
-        assert!(extreme[0].batched_z >= 9_800 + WINDOW_OVERLAY_LAYER_STRIDE);
+        let extreme = assign_non_overlapping_flyout_tiers_with_floor(&inputs, Some(16_300));
+        assert!(extreme[0].batched_z >= 16_300 + WINDOW_OVERLAY_LAYER_STRIDE);
     }
 
     #[test]
@@ -2301,7 +2304,7 @@ mod tests {
         let assigned = assign_non_overlapping_flyout_tiers_with_floor(&inputs, None);
         assert_eq!(assigned.len(), 5);
         for item in &assigned {
-            assert_eq!(item.batched_z, ZBand::WINDOW_OVERLAY_BASE);
+            assert_eq!(item.batched_z, LayerTier::GLOBAL_ISLAND_BASE);
             assert_eq!(item.tier_rank, 0);
         }
 
@@ -2318,7 +2321,7 @@ mod tests {
         assert_eq!(assigned_overlap[5].tier_rank, 1);
         assert_eq!(
             assigned_overlap[5].batched_z,
-            ZBand::WINDOW_OVERLAY_BASE + WINDOW_OVERLAY_LAYER_STRIDE
+            LayerTier::GLOBAL_ISLAND_BASE + WINDOW_OVERLAY_LAYER_STRIDE
         );
     }
 }
