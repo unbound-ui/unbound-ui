@@ -14,8 +14,13 @@
    - 物理删除旧 `unbound_abi::ZBand`（不留 `#[deprecated]` 兼容别名），全仓统一收口至 `LayerTier`。
    - 编译期 `const` 断言严防越界侵入 `INSPECTOR_Z_BASE (64_900..=64_999)` 与 `DevToolsZLayer (65_200..=65_535)`；`pack_layer_z` 对越界或 `NoticeHost` 落入 `TopMost` 返回显式 `Err(LayerOverflow)`。
 2. **统一 `SortKey` 位域**：`SortKey::new` 收口为与 `SortKey::from_cull` 一致的 16-bit `z16` 布局（`z16[35:20] | sub[19:17] | order[16:0]`）。
-3. **统一声明式覆盖层契约**：新增 `ViewBuilder::overlay(key, LayerSpec, build)` 与 `unbound_widgets::layer_contract`（3 级 `OwnerScope` 自动抬升含 1 帧 Diff 宽限、`DismissPolicy::{Auto, Hint, Manual}`、`DismissedOnSamePointerDown` 单次手势消费令牌、`StageFocusScope`、按 `PackedZ` 的屏障式 `inert`、窄作用域 `is_narrow_dismiss_exempt` 审计）。**2026-12-19 修订**：移除 `is_node_inert_for_barrier` 中对 `NoticeHost` 的无条件旁路——当模态激活时，位于模态屏障下方的 `GlobalNotice` 自然受阻断为 `inert`，仅位于屏障之上的 `TopMost`（如 `Tooltip` / `DragProxy`）保持交互豁免。
+3. **统一声明式覆盖层契约**：新增 `ViewBuilder::overlay(key, LayerSpec, build)` 与 `unbound_widgets::layer_contract`（**2026-12-19 `#2360` 收口**：实际已接入生产路径的原语为 `DismissedOnSamePointerDown` 单次手势消费令牌与按 `PackedZ` 的屏障式 `is_node_inert_for_barrier`；其余 `OwnerScope` / `OwnerScopeResolution` / `resolve_owner_scope`、`StageFocusScope` 与 `is_narrow_dismiss_exempt` 暂标注 `#[doc(hidden)]` 未接线草稿，禁止作为已接线契约依赖）。**2026-12-19 修订**：移除 `is_node_inert_for_barrier` 中对 `NoticeHost` 的无条件旁路——当模态激活时，位于模态屏障下方的 `GlobalNotice` 自然受阻断为 `inert`，仅位于屏障之上的 `TopMost`（如 `Tooltip` / `DragProxy`）保持交互豁免。
 4. **自适应滑块变体**：保留 `SLIDER_DEFAULT_LENGTH = 160.0` 与既有 `ViewBuilder::slider` 不变，新增 `ViewBuilder::slider_fill` 与 `ViewBuilder::slider_sized`（强制 `min_width: 0.0`、`flex_shrink: 1.0`、`NodeFlags::CLIP`）。
+5. **单源深度分配、Backdrop 预算仲裁与术语对齐（2026-12-19 `#2360`/`#2361` 修订）**：
+   - 将 `crates/unbound-app/src/layer_allocator.rs` 中的内部 `LayerSpec` 改名为 `pub(crate) struct AllocationInput`，使 `unbound_abi::LayerSpec` 成为全仓唯一名为 `LayerSpec` 的声明式规格。
+   - 严守 `ADR-0150` 边界：不强迁 `active_address_bars` 与 `active_search_boxes` 的生命周期/轻退容器，仅将其与 `window_content_overlay` 的 Z 深度分配统一登记进 `LayerAllocator`；修正 `Select` 弹层默认槽位为 `LocalSlot::Body`（仅在宿主位于 `ModalStack` 时由分配器升格为 `OwnedPopup`）。
+   - 确立 `LayerAllocator` 为全仓唯一的 `MAX_BACKDROP_TIERS = 4` 预算降级仲裁点：`layout_pending/mod.rs` 与 `scene_upload.rs` 两处下游重复截断逻辑退化为 `debug_assert!`（配非破坏性告警日志，不静默吞掉上游超限）。
+   - 溢出诊断接口与记录类型由旧 `ZBand` 语义对齐至 `LayerTier`：`ZBandOverflowRecord` → `LayerTierOverflowRecord`、`z_band_overflows` → `layer_tier_overflows`、`last_frame_z_band_overflows` → `last_frame_layer_tier_overflows`。
 
 ## 后续演进
 

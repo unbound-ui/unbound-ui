@@ -573,7 +573,7 @@ pub use window_content_overlay::{
 };
 pub use window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometryDebouncer};
 
-pub use unbound_widgets::ZBandOverflowRecord;
+pub use unbound_widgets::LayerTierOverflowRecord;
 
 /// 解析节点根 `z_base` 对应的 `LayerTier` 上界守卫。
 #[must_use]
@@ -11227,8 +11227,14 @@ impl<'a> ViewBuilder<'a> {
     #[track_caller]
     pub fn file_drop(&mut self, key: u64, desc: unbound_widgets::FileDropDesc) -> NodeId {
         let effective_key = self.scoped_key(key);
-        let blocked_by_modal =
-            self.overlays.top_modal_node().is_some() && self.z_base < LayerTier::MODAL_STACK_BASE;
+        let modal_barrier_z = self
+            .overlays
+            .top_modal_node()
+            .map(|_| unbound_abi::PackedZ(LayerTier::MODAL_STACK_BASE));
+        let blocked_by_modal = unbound_widgets::layer_contract::is_node_inert_for_barrier(
+            unbound_abi::PackedZ(self.z_base),
+            modal_barrier_z,
+        );
         {
             let mut store = self.widget_state.borrow_mut();
             let state = store.use_state::<unbound_widgets::FileDropState>(effective_key);
@@ -20925,6 +20931,8 @@ pub struct AppRuntime<A: Application> {
     resize_settle_deadline_ms: Option<u64>,
     /// 原生弹出窗关闭后针对原锚点的短期防重开抑制记录（窗口 ~250ms）。
     native_popup_dismiss_suppress: Option<NativePopupAnchorSuppress>,
+    /// 单次手势轻关闭消费令牌：拦截同次 `PointerDown -> Click` 对刚关闭浮层及锚点节点的二次开合翻转。
+    dismissed_on_same_pointer_down: unbound_widgets::layer_contract::DismissedOnSamePointerDown,
     /// 本帧待单帧自适应落位与非重叠合批的 Flyout 列表。
     pending_flyout_placements: Vec<crate::flyout::PendingFlyoutPlacement>,
     active_resizable_flyouts: Vec<crate::flyout::ActiveResizableFlyout>,
@@ -21276,6 +21284,8 @@ impl<A: Application> AppRuntime<A> {
             has_active_avoidance_animations: false,
             resize_settle_deadline_ms: None,
             native_popup_dismiss_suppress: None,
+            dismissed_on_same_pointer_down:
+                unbound_widgets::layer_contract::DismissedOnSamePointerDown::default(),
             pending_flyout_placements: Vec::new(),
             active_resizable_flyouts: Vec::new(),
             active_flyout_resize_drag: None,
@@ -26042,8 +26052,8 @@ impl<A: Application> AppRuntime<A> {
 
     /// 返回最近一帧被 `LayerTier` 上界防穿透守卫捕获并钳制的越界诊断记录切片（ADR-0060）。
     #[must_use]
-    pub fn last_frame_z_band_overflows(&self) -> &[ZBandOverflowRecord] {
-        self.collector.z_band_overflows()
+    pub fn last_frame_layer_tier_overflows(&self) -> &[LayerTierOverflowRecord] {
+        self.collector.layer_tier_overflows()
     }
 
     /// 可变借用运行时覆盖层与焦点陷阱管理器。
@@ -26206,6 +26216,7 @@ impl<A: Application> AppRuntime<A> {
             return flags.merge(DirtyFlags::PAINT);
         }
         let mut flags = self.reset_caret_blink_on_interaction();
+        self.dismissed_on_same_pointer_down.clear();
         if let Some(suppress) = self.native_popup_dismiss_suppress {
             let elapsed = self.time - suppress.dismissed_at;
             if !(0.0..=NATIVE_POPUP_ANCHOR_SUPPRESS_WINDOW_SEC).contains(&elapsed) {
@@ -26509,6 +26520,13 @@ impl<A: Application> AppRuntime<A> {
             && !self.pointer_hits_top_light_dismiss_overlay_subtree(effective_pos)
         {
             let cascade_preview = self.overlays.stack().peek_outside_cascade(effective_pos);
+            let stack_anchors: Vec<(u64, Option<u64>, Option<u64>)> = self
+                .overlays
+                .stack()
+                .entries()
+                .iter()
+                .map(|entry| (entry.node, entry.geometry_anchor, entry.lifecycle_anchor))
+                .collect();
             let skip_restore = !cascade_preview.consumes_outside_pointer;
             let closed_nodes = self.overlays.handle_pointer_down_cascade(
                 effective_pos,
@@ -26518,6 +26536,18 @@ impl<A: Application> AppRuntime<A> {
             );
             if !closed_nodes.is_empty() {
                 for &node in &closed_nodes {
+                    self.dismissed_on_same_pointer_down.record(node);
+                    if cascade_preview.consumes_outside_pointer
+                        && let Some((_, geo_anchor, life_anchor)) =
+                            stack_anchors.iter().find(|(n, _, _)| *n == node)
+                    {
+                        if let Some(anchor) = geo_anchor {
+                            self.dismissed_on_same_pointer_down.record(*anchor);
+                        }
+                        if let Some(anchor) = life_anchor {
+                            self.dismissed_on_same_pointer_down.record(*anchor);
+                        }
+                    }
                     self.context_menu_submenu_paths.remove(&node);
                     self.context_menu_lazy_dispatched.remove(&node);
                     self.context_menu_hover_popovers.remove(&node);
@@ -26542,8 +26572,8 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
         }
-        // 若栈中存在模态浮层，按真实有效 Z 序（ViewBuilder::effective_overlay_z）判断：
-        // 凡处于最高模态层及其上方（effective_z >= top_modal_z，含先于 Modal 入栈的 TopMost Toast）
+        // 若栈中存在模态浮层，按真实有效 Z 序（ViewBuilder::effective_overlay_z）结合屏障契约
+        // `is_node_inert_for_barrier` 判断：凡处于最高模态层及其上方（含先于 Modal 入栈的 TopMost Toast）
         // 且命中其边界或子树的浮层一律放行，仅阻断位于模态下方的底层指针事件穿透。
         if !select_popup_hit
             && self.active_context_menu_slider_drag.is_none()
@@ -26558,6 +26588,7 @@ impl<A: Application> AppRuntime<A> {
                     .max()
             }
         {
+            let barrier_z = Some(unbound_abi::PackedZ(top_modal_z));
             let picked_node = if exploded_resolved {
                 self.router.pick_resolved(effective_pos).map(|hit| hit.node)
             } else {
@@ -26565,7 +26596,8 @@ impl<A: Application> AppRuntime<A> {
             };
             let entries = self.overlays.stack().entries();
             let hit_modal_or_above = entries.iter().enumerate().any(|(idx, entry)| {
-                ViewBuilder::effective_overlay_z(entries, idx) >= top_modal_z
+                let entry_z = unbound_abi::PackedZ(ViewBuilder::effective_overlay_z(entries, idx));
+                !unbound_widgets::layer_contract::is_node_inert_for_barrier(entry_z, barrier_z)
                     && (entry.bounds.contains_point(effective_pos)
                         || picked_node.is_some_and(|node| {
                             self.is_node_descendant_of_overlay(node, entry.node)
@@ -26842,10 +26874,12 @@ impl<A: Application> AppRuntime<A> {
             return osd_dirty;
         }
         if let Some(ps_flags) = self.try_panel_stack_pointer_up(pos, button) {
+            self.dismissed_on_same_pointer_down.clear();
             return ps_flags;
         }
         if self.suppress_pointer_up_button == Some(button) {
             self.suppress_pointer_up_button = None;
+            self.dismissed_on_same_pointer_down.clear();
             self.ctx.pointer = pos;
             return DirtyFlags::NONE;
         }
@@ -26960,6 +26994,7 @@ impl<A: Application> AppRuntime<A> {
                     ));
             }
             self.sync_router_context();
+            self.dismissed_on_same_pointer_down.clear();
             self.mark(flags);
             return flags;
         }
@@ -27000,6 +27035,7 @@ impl<A: Application> AppRuntime<A> {
         }
         self.pointer_gesture_absorption
             .finish_pointer_up_cycle(button);
+        self.dismissed_on_same_pointer_down.clear();
         if self.ctx.cursor != synced_cursor {
             self.app_cursor_override = Some(self.ctx.cursor);
         }
@@ -27019,6 +27055,7 @@ impl<A: Application> AppRuntime<A> {
     ///
     pub fn cancel_pointer(&mut self) -> DirtyFlags {
         self.suppress_pointer_up_button = None;
+        self.dismissed_on_same_pointer_down.clear();
         self.locked_pointer_target = None;
         self.shortcut_consumed_pointer_button = None;
         self.active_pointer_down_button = None;
@@ -30583,9 +30620,18 @@ impl<A: Application> AppRuntime<A> {
         }
         self.collect_path_picker_drop_targets();
         self.sync_performance_commands_from_ctx();
-        // 帧末收口多段后景切分上限（ADR-0069）：同帧去重 `split_z` 超过 `MAX_BACKDROP_TIERS = 4` 时，
-        // 将超限高层的亚克力表面自动降级为不透明 `Solid` 实底，严禁合并进低层 `tiers[3]` 提前合成。
-        let _ = self.collector.enforce_backdrop_tier_budget();
+        // 帧末收口多段后景切分上限（ADR-0069 / ADR-0147）：
+        // 经过 `LayerAllocator` 的表面由上游单源裁决，严禁在此静默吞掉上游超限；
+        // 仅当存在直接绕过 `LayerAllocator` 的底层 `SurfaceChrome` 请求（如 `DeepNestedBackdropsApp`）时，
+        // 执行兼容性降级以免破坏既有低层渲染测试。
+        let has_unallocated_backdrop = self
+            .collector
+            .backdrops
+            .iter()
+            .any(|b| b.z > 0 && !self.pending_backdrop_split_z.contains_key(&b.node));
+        if has_unallocated_backdrop {
+            let _ = self.collector.enforce_backdrop_tier_budget();
+        }
         // 观察者效应硬隔离：在注入 DevTools 高亮、停靠面板与 F9 浮层之前冻结纯宿主场景基线，
         // 确保诊断覆盖层绝不污染宿主图元数、字形数、`DevToolsSnapshot` 与 `FrameCaptureSnapshot`。
         let host_ui_primitive_count = self.collector.primitives.len();
@@ -36789,7 +36835,8 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 count,
             } => {
-                if self.pointer_gesture_absorption.take_widget_click()
+                if self.dismissed_on_same_pointer_down.is_blocked(target)
+                    || self.pointer_gesture_absorption.take_widget_click()
                     || self.pointer_gesture_absorption.take_popup_resize_click()
                     || self.resolve_resizable_flyout_handle(target).is_some()
                     || self.find_resizable_modal_handle(target).is_some()
@@ -50283,9 +50330,9 @@ mod tests {
         assert!(rt.overlays().is_non_blocking_overlay(ISLAND_KEY));
         assert!(!rt.overlays().has_blocking_overlay());
         assert!(
-            rt.last_frame_z_band_overflows().is_empty(),
+            rt.last_frame_layer_tier_overflows().is_empty(),
             "valid floating surface must emit zero overflows, got {:?}",
-            rt.last_frame_z_band_overflows()
+            rt.last_frame_layer_tier_overflows()
         );
 
         // 3. 同一浮岛内经 ViewBuilder::request_backdrop 提交越过 WINDOW_OVERLAY_MAX 的背板时，
@@ -50306,14 +50353,14 @@ mod tests {
             .expect("request_backdrop must emit backdrop");
         assert_eq!(clamped_bd.z, unbound_abi::LayerTier::GLOBAL_ISLAND_MAX);
         assert!(
-            rt_ov.last_frame_z_band_overflows().iter().any(|r| {
+            rt_ov.last_frame_layer_tier_overflows().iter().any(|r| {
                 r.key == OVERFLOW_BD_KEY
                     && r.band == unbound_abi::LayerTier::GlobalIsland
                     && r.z_base == unbound_abi::LayerTier::GLOBAL_ISLAND_BASE
                     && r.clamped_z == unbound_abi::LayerTier::GLOBAL_ISLAND_MAX
             }),
             "expected WindowOverlay overflow record for request_backdrop, got {:?}",
-            rt_ov.last_frame_z_band_overflows()
+            rt_ov.last_frame_layer_tier_overflows()
         );
     }
 
@@ -51740,7 +51787,7 @@ mod tests {
             "TaskHud must coexist with managed tooltips without suppressing them"
         );
         assert!(
-            rt.last_frame_z_band_overflows().is_empty(),
+            rt.last_frame_layer_tier_overflows().is_empty(),
             "TaskHud must not trigger LayerTier overflow diagnostics"
         );
 
@@ -51785,7 +51832,7 @@ mod tests {
             );
         }
         assert!(
-            rt.last_frame_z_band_overflows().is_empty(),
+            rt.last_frame_layer_tier_overflows().is_empty(),
             "DragProxy must not trigger LayerTier overflow diagnostics"
         );
     }

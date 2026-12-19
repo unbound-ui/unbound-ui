@@ -2221,8 +2221,16 @@ Fluent 2 风格的垂直可折叠、可拖拽排序面板栈布局组件（`Widg
 
 ## OwnerScope（覆盖层归属作用域）
 
-`unbound_widgets::layer_contract` 中定义的三级覆盖层归属作用域，用于决定嵌套弹层、悬停预览或提示的自动层级抬升与生命周期联动（含 1 帧 Diff 宽限），确保子浮层在打开时正确继承宿主所在代际的基准深度并随宿主关闭而联动退栈。
+`unbound_widgets::layer_contract` 中预留的三级覆盖层归属作用域（`ADR-0147` 草案，当前 `#[doc(hidden)]` 未接线至生产路径；已接线的运行时契约原语为 `DismissedOnSamePointerDown` 与 `is_node_inert_for_barrier`）。用于未来决定嵌套弹层、悬停预览或提示的自动层级抬升与生命周期联动（含 1 帧 Diff 宽限）。
 
 ## LayerAllocator（统一层级分配器）
 
-围绕 `LayerTier` 8 档硬分区构建的单一深度分配真相源，按语义类别与代际步长（`stride`）单调分配 `PackedZ(u16)`，并对越界或非法槽位返回显式 `Err(LayerOverflow)`，消除跨模块各自硬编码 Z 偏移与静默溢出穿透。
+围绕 `LayerTier` 8 档硬分区构建的单一深度分配真相源与唯一的 `MAX_BACKDROP_TIERS = 4` 毛玻璃预算降级仲裁接缝（`layout_pending` 与 `scene_upload` 下游重复截断已退化为 `debug_assert!`）。按语义类别与代际步长（`stride`）单调分配 `PackedZ(u16)`，并对越界或非法槽位返回显式 `Err(LayerOverflow)`，消除跨模块各自硬编码 Z 偏移与静默溢出穿透。
+
+## AllocationInput（分配器内部输入规格）
+
+`unbound-app/src/layer_allocator.rs` 中 `pub(crate)` 内部输入规格结构（原模块内同名 `LayerSpec`，已于 `#2360` 改名消除与 `unbound_abi::LayerSpec` 的重名遮蔽），仅用于向 `LayerAllocator` 登记 `(tier, slot, owner, bounds, wants_backdrop, dismiss_group)`。全仓唯一名为 `LayerSpec` 的声明式规格是 `unbound_abi::LayerSpec`。
+
+## LayerTierOverflowRecord（层级上界溢出诊断记录）
+
+`SceneCollector::layer_tier_overflows()` 与 `AppRuntime::last_frame_layer_tier_overflows()` 返回的 `LayerTier` 上界越界钳制诊断记录（原名 `ZBandOverflowRecord` / `z_band_overflows`，已于 `#2361` 对齐至 `LayerTier` 语义命名）。

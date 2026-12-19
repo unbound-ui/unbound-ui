@@ -24,7 +24,7 @@ pub fn collect_backdrops_for_theme(
     transparency_enabled: bool,
 ) -> Vec<BackdropRequest> {
     let tint_token = palette.color(Token::ACRYLIC_TINT_TRANSIENT);
-    let mut collected = backdrops
+    let collected = backdrops
         .iter()
         .filter_map(|b| {
             let has_override = b.tint_color.is_some()
@@ -84,8 +84,8 @@ pub fn collect_backdrops_for_theme(
             })
         })
         .collect::<Vec<_>>();
-    // 兜底守卫：即使调用方绕过 `SceneCollector::enforce_backdrop_tier_budget`，
-    // 上传阶段也严禁把超出 `MAX_BACKDROP_TIERS` 的更高 `split_z` 送入 GPU 分段合批。
+    // 单源预算仲裁（ADR-0147 / #2361）：`MAX_BACKDROP_TIERS = 4` 仅在 `LayerAllocator` 执行降级仲裁；
+    // 上传阶段不再静默截断丢弃高层请求，仅以 `debug_assert!` 与告警暴露上游超限。
     let mut distinct_pos_z: Vec<u16> = collected
         .iter()
         .map(|req| req.split_z)
@@ -94,9 +94,19 @@ pub fn collect_backdrops_for_theme(
     distinct_pos_z.sort_unstable();
     distinct_pos_z.dedup();
     if distinct_pos_z.len() > unbound_gpu::MAX_BACKDROP_TIERS {
-        let max_allowed_z = distinct_pos_z[unbound_gpu::MAX_BACKDROP_TIERS - 1];
-        collected.retain(|req| req.split_z <= max_allowed_z);
+        tracing::warn!(
+            tiers = distinct_pos_z.len(),
+            max_tiers = unbound_gpu::MAX_BACKDROP_TIERS,
+            ?distinct_pos_z,
+            "collect_backdrops_for_theme received distinct split_z tiers exceeding MAX_BACKDROP_TIERS"
+        );
     }
+    debug_assert!(
+        distinct_pos_z.len() <= unbound_gpu::MAX_BACKDROP_TIERS,
+        "upstream must arbitrate backdrop tiers to <= MAX_BACKDROP_TIERS ({}), got {} ({distinct_pos_z:?})",
+        unbound_gpu::MAX_BACKDROP_TIERS,
+        distinct_pos_z.len()
+    );
     collected
 }
 
@@ -270,7 +280,9 @@ mod tests {
     }
 
     #[test]
-    fn collect_backdrops_caps_distinct_positive_split_z_at_max_tiers() {
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "MAX_BACKDROP_TIERS")]
+    fn collect_backdrops_asserts_distinct_positive_split_z_within_max_tiers() {
         let ctx = unbound_widgets::SurfaceContext::default().with_supports_backdrop(true);
         let z_list = [100u16, 200, 300, 1200, 1200, 1400, 1600, 0];
         let widget_reqs: Vec<WidgetBackdrop> = z_list
@@ -287,10 +299,7 @@ mod tests {
                 .expect("acrylic backdrop request")
             })
             .collect();
-        let gpu_reqs = collect_backdrops(&widget_reqs, 1.0);
-        // 保留最低 4 个正 split_z（含同层两条 z=1200）及 split_z=0，丢弃超限高层 1400 与 1600。
-        let mut split_zs: Vec<u16> = gpu_reqs.iter().map(|r| r.split_z).collect();
-        split_zs.sort_unstable();
-        assert_eq!(split_zs, vec![0, 100, 200, 300, 1200, 1200]);
+        // 超出 MAX_BACKDROP_TIERS 的未仲裁请求必须在上传边界触发 debug_assert! 而非静默截断。
+        let _ = collect_backdrops(&widget_reqs, 1.0);
     }
 }

@@ -501,7 +501,7 @@ impl<A: Application> AppRuntime<A> {
             let wants_backdrop = p.explicit_surface_override.is_none();
             allocator.register(
                 p.overlay_key,
-                crate::layer_allocator::LayerSpec::new(tier, slot)
+                crate::layer_allocator::AllocationInput::new(tier, slot)
                     .with_owner(p.parent_overlay)
                     .with_bounds(*final_rect)
                     .with_backdrop(wants_backdrop),
@@ -526,7 +526,7 @@ impl<A: Application> AppRuntime<A> {
             {
                 allocator.register(
                     owner,
-                    crate::layer_allocator::LayerSpec::new(
+                    crate::layer_allocator::AllocationInput::new(
                         unbound_abi::LayerTier::ModalStack,
                         unbound_abi::LocalSlot::Backdrop,
                     ),
@@ -534,13 +534,92 @@ impl<A: Application> AppRuntime<A> {
             }
             allocator.register(
                 select_popup.popup_key,
-                crate::layer_allocator::LayerSpec::new(
+                crate::layer_allocator::AllocationInput::new(
                     unbound_abi::LayerTier::TransientPopup,
-                    unbound_abi::LocalSlot::OwnedPopup,
+                    unbound_abi::LocalSlot::Body,
                 )
                 .with_owner(select_popup.owner_key)
                 .with_bounds(select_popup.bounds)
                 .with_backdrop(true),
+            );
+        }
+        // 严守 ADR-0150:30：不强迁 `active_address_bars` 与 `active_search_boxes` 的生命周期/轻退容器，
+        // 仅将其与 `window_content_overlay` 的 Z 深度分配统一登记进单一 `LayerAllocator`，并在分配后回填。
+        let mut extra_allocated_keys: Vec<u64> = Vec::new();
+        for bar in &self.active_address_bars {
+            if bar.active && bar.dropdown_rect != Rect::ZERO {
+                let dd_key = unbound_widgets::address_bar_dropdown_overlay_key(bar.bar_key);
+                if !registered_overlay_keys.contains(&dd_key) {
+                    allocator.register(
+                        dd_key,
+                        crate::layer_allocator::AllocationInput::new(
+                            unbound_abi::LayerTier::TransientPopup,
+                            unbound_abi::LocalSlot::Body,
+                        )
+                        .with_bounds(bar.dropdown_rect)
+                        .with_backdrop(false),
+                    );
+                    extra_allocated_keys.push(dd_key);
+                }
+                if bar.shortcut_popover.open {
+                    let pop_key = unbound_widgets::input_dropdown_shortcut_popover_key(dd_key);
+                    if !registered_overlay_keys.contains(&pop_key) {
+                        allocator.register(
+                            pop_key,
+                            crate::layer_allocator::AllocationInput::new(
+                                unbound_abi::LayerTier::TransientPopup,
+                                unbound_abi::LocalSlot::Body,
+                            )
+                            .with_owner(Some(dd_key))
+                            .with_bounds(bar.shortcut_popover.popover_rect)
+                            .with_backdrop(false),
+                        );
+                        extra_allocated_keys.push(pop_key);
+                    }
+                }
+            }
+        }
+        for sb in &self.active_search_boxes {
+            if sb.dropdown_rect != Rect::ZERO && !registered_overlay_keys.contains(&sb.box_key) {
+                allocator.register(
+                    sb.box_key,
+                    crate::layer_allocator::AllocationInput::new(
+                        unbound_abi::LayerTier::TransientPopup,
+                        unbound_abi::LocalSlot::Body,
+                    )
+                    .with_bounds(sb.dropdown_rect)
+                    .with_backdrop(false),
+                );
+                extra_allocated_keys.push(sb.box_key);
+                if sb.shortcut_popover.open {
+                    let pop_key = unbound_widgets::input_dropdown_shortcut_popover_key(sb.box_key);
+                    if !registered_overlay_keys.contains(&pop_key) {
+                        allocator.register(
+                            pop_key,
+                            crate::layer_allocator::AllocationInput::new(
+                                unbound_abi::LayerTier::TransientPopup,
+                                unbound_abi::LocalSlot::Body,
+                            )
+                            .with_owner(Some(sb.box_key))
+                            .with_bounds(sb.shortcut_popover.popover_rect)
+                            .with_backdrop(false),
+                        );
+                        extra_allocated_keys.push(pop_key);
+                    }
+                }
+            }
+        }
+        if let Some(wco) = self.window_content_overlay.active()
+            && !registered_overlay_keys.contains(&wco.key)
+        {
+            allocator.register(
+                wco.key,
+                crate::layer_allocator::AllocationInput::new(
+                    unbound_abi::LayerTier::ImmersiveStage,
+                    unbound_abi::LocalSlot::Body,
+                )
+                .with_bounds(wco.bounds)
+                .with_backdrop(false),
             );
         }
         let layer_plan = match allocator.allocate() {
@@ -660,6 +739,41 @@ impl<A: Application> AppRuntime<A> {
                 false,
             );
             node_batch_map.insert(select_popup.popup_node, (final_z, resolved_override));
+        }
+
+        // 同步回填 `active_address_bars`、`active_search_boxes` 与 `window_content_overlay` 的最终 `PackedZ` 与毛玻璃降级裁决。
+        if !extra_allocated_keys.is_empty() {
+            let mut key_batch_map: FxHashMap<u64, (u16, Option<SurfaceOverride>)> =
+                FxHashMap::default();
+            for key in extra_allocated_keys {
+                let Some(plan_entry) = layer_plan.get(key) else {
+                    continue;
+                };
+                let final_z = plan_entry.packed_z.raw();
+                if let Some(split_z) = plan_entry.backdrop_split_z {
+                    self.pending_backdrop_split_z.insert(key, split_z);
+                }
+                let effective_tier_rank = if plan_entry.backdrop_degraded {
+                    unbound_gpu::MAX_BACKDROP_TIERS
+                } else {
+                    0
+                };
+                let resolved_override = resolve_flyout_surface_override(
+                    None,
+                    effective_tier_rank,
+                    false,
+                    runtime_resizing,
+                    false,
+                );
+                key_batch_map.insert(key, (final_z, resolved_override));
+            }
+            if !key_batch_map.is_empty() {
+                for entry in &self.pending {
+                    if let Some(&batch) = key_batch_map.get(&entry.key) {
+                        node_batch_map.entry(entry.node).or_insert(batch);
+                    }
+                }
+            }
         }
 
         for entry in &mut self.pending {

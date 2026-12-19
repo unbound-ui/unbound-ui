@@ -1050,7 +1050,22 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
         }
-        let _ = self.collector.enforce_backdrop_tier_budget();
+        // 单源预算仲裁（ADR-0147 / #2361）：`MAX_BACKDROP_TIERS = 4` 仅在 `LayerAllocator` 执行降级仲裁；
+        // 下游不再静默调用 `enforce_backdrop_tier_budget()` 截断，仅以 `debug_assert!` 暴露上游超限。
+        let mut allocator_split_z: Vec<u16> = self
+            .pending_backdrop_split_z
+            .values()
+            .copied()
+            .filter(|&z| z > 0)
+            .collect();
+        allocator_split_z.sort_unstable();
+        allocator_split_z.dedup();
+        debug_assert!(
+            allocator_split_z.len() <= unbound_gpu::MAX_BACKDROP_TIERS,
+            "LayerAllocator produced {} distinct split_z tiers (> MAX_BACKDROP_TIERS={}): {allocator_split_z:?}",
+            allocator_split_z.len(),
+            unbound_gpu::MAX_BACKDROP_TIERS
+        );
         // 统计本帧提交至 GPU 的唯一 split_z 层级数，供同级合批确定性门禁断言。
         let mut unique_split_z: Vec<u16> = self
             .collector
@@ -1060,9 +1075,17 @@ impl<A: Application> AppRuntime<A> {
             .collect();
         unique_split_z.sort_unstable();
         unique_split_z.dedup();
+        if unique_split_z.len() > unbound_gpu::MAX_BACKDROP_TIERS {
+            tracing::warn!(
+                tiers = unique_split_z.len(),
+                max_tiers = unbound_gpu::MAX_BACKDROP_TIERS,
+                ?unique_split_z,
+                "Raw backdrop split_z tiers exceeded MAX_BACKDROP_TIERS prior to end-of-frame budget pass"
+            );
+        }
         self.last_frame_split_z_tiers = unique_split_z.len();
         #[cfg(debug_assertions)]
-        for overflow in self.collector.z_band_overflows() {
+        for overflow in self.collector.layer_tier_overflows() {
             tracing::warn!(
                 key = overflow.key,
                 band = ?overflow.band,

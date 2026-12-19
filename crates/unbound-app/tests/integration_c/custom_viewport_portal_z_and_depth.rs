@@ -308,9 +308,9 @@ fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_wi
     }
 
     assert!(
-        rt.last_frame_z_band_overflows().is_empty(),
-        "WindowOverlay HUD lifting must not trigger ZBand overflow diagnostics: {:?}",
-        rt.last_frame_z_band_overflows()
+        rt.last_frame_layer_tier_overflows().is_empty(),
+        "WindowOverlay HUD lifting must not trigger LayerTier overflow diagnostics: {:?}",
+        rt.last_frame_layer_tier_overflows()
     );
 
     // 验证 HitRouter::pick 与真实点击事件路由到对应 HUD 与视口空白区域。
@@ -470,7 +470,7 @@ fn custom_viewport_depth_floor_prevents_ancestor_interactive_hit_hijack_in_flow_
             "HitRouter::pick inside Flow filled/interactive ancestor must pick CustomViewport {vp_key:#x}"
         );
     }
-    assert!(rt_flow.last_frame_z_band_overflows().is_empty());
+    assert!(rt_flow.last_frame_layer_tier_overflows().is_empty());
 
     // 场景 B：WindowOverlay 层（模拟 Space 全屏主舞台带 NodeFlags::INTERACTIVE + .fill_token）
     #[derive(Default)]
@@ -562,7 +562,7 @@ fn custom_viewport_depth_floor_prevents_ancestor_interactive_hit_hijack_in_flow_
         0,
         "ancestor interactive stage must not hijack pointer events targeting child CustomViewport"
     );
-    assert!(rt_space.last_frame_z_band_overflows().is_empty());
+    assert!(rt_space.last_frame_layer_tier_overflows().is_empty());
 }
 
 // =============================================================================
@@ -661,7 +661,7 @@ fn custom_viewport_depth_floor_holds_at_deep_nesting_saturation_boundary() {
         Some(DEEP_VP_KEY),
         "HitRouter::pick must still select child CustomViewport at depth saturation boundary"
     );
-    assert!(rt.last_frame_z_band_overflows().is_empty());
+    assert!(rt.last_frame_layer_tier_overflows().is_empty());
 }
 
 // =============================================================================
@@ -862,7 +862,7 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
         Some(CHROME_BTN_KEY),
         "high-headroom same-band outer Chrome must beat CustomViewport and built-in HUD at overlap point"
     );
-    assert!(rt_chrome.last_frame_z_band_overflows().is_empty());
+    assert!(rt_chrome.last_frame_layer_tier_overflows().is_empty());
 
     // 阶段 2：开启 Popup（验证 Popup 恒定压过 WindowOverlay 视口、内建 HUD 与高净空外围 Chrome）
     let mut rt_popup = AppRuntime::new(
@@ -897,7 +897,7 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
         Some(POPUP_BTN_KEY),
         "Popup button must intercept pointer above WindowOverlay Chrome, HUD, and CustomViewport"
     );
-    assert!(rt_popup.last_frame_z_band_overflows().is_empty());
+    assert!(rt_popup.last_frame_layer_tier_overflows().is_empty());
 
     // 阶段 3：开启 Modal（验证 Modal 恒定压过 WindowOverlay 全部层级与 Popup）
     let mut rt_modal = AppRuntime::new(
@@ -940,7 +940,7 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
         scrim_pick.is_some_and(|r| r.z >= u32::from(LayerTier::MODAL_STACK_BASE)),
         "Modal scrim must block pointer from reaching underlying WindowOverlay/Popup at {scrim_probe:?}, got {scrim_pick:?}"
     );
-    assert!(rt_modal.last_frame_z_band_overflows().is_empty());
+    assert!(rt_modal.last_frame_layer_tier_overflows().is_empty());
 }
 
 // =============================================================================
@@ -1064,9 +1064,9 @@ fn custom_viewport_overlay_clamps_near_band_ceiling_and_preserves_nested_higher_
         );
     }
     assert!(
-        rt_ceiling.last_frame_z_band_overflows().is_empty(),
-        "near-ceiling clamp must not trigger ZBand overflow diagnostics: {:?}",
-        rt_ceiling.last_frame_z_band_overflows()
+        rt_ceiling.last_frame_layer_tier_overflows().is_empty(),
+        "near-ceiling clamp must not trigger LayerTier overflow diagnostics: {:?}",
+        rt_ceiling.last_frame_layer_tier_overflows()
     );
 
     // 路径 B：在 WindowOverlay 的 custom_viewport_with_overlay 闭包内直接嵌套 Popup 浮层，
@@ -1163,7 +1163,7 @@ fn custom_viewport_overlay_clamps_near_band_ceiling_and_preserves_nested_higher_
         Some(NESTED_POPUP_BTN),
         "nested Popup inside custom_viewport_with_overlay must win hit testing"
     );
-    assert!(rt_nested.last_frame_z_band_overflows().is_empty());
+    assert!(rt_nested.last_frame_layer_tier_overflows().is_empty());
 }
 
 // =============================================================================
@@ -1302,9 +1302,9 @@ fn custom_viewport_overlay_lifts_hud_across_popup_modal_and_topmost_bands() {
         }
 
         assert!(
-            rt.last_frame_z_band_overflows().is_empty(),
-            "{band:?}: must not trigger ZBand overflow diagnostics: {:?}",
-            rt.last_frame_z_band_overflows()
+            rt.last_frame_layer_tier_overflows().is_empty(),
+            "{band:?}: must not trigger LayerTier overflow diagnostics: {:?}",
+            rt.last_frame_layer_tier_overflows()
         );
     }
 }

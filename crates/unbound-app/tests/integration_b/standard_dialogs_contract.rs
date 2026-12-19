@@ -2786,7 +2786,7 @@ fn resizable_standard_modal_handles_derive_z_within_modal_band() {
         "modal resize handle z={handle_z} must sit at atomic envelope top (+52..=+63) above modal card content"
     );
     assert!(
-        rt.last_frame_z_band_overflows().is_empty(),
-        "resizable StandardModal must not trigger ZBand overflow diagnostics"
+        rt.last_frame_layer_tier_overflows().is_empty(),
+        "resizable StandardModal must not trigger LayerTier overflow diagnostics"
     );
 }
