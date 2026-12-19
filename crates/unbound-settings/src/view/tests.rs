@@ -3525,11 +3525,11 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
                     0,
                     "[{label}] single title node must have zero children"
                 );
-                // 整个 header_wrap 子树节点数恒为 4：header_wrap -> readable_column -> header_row -> title_text。
+                // 整个 header_wrap 子树节点数恒为 7：居中搜索框 3 节点（#2311）+ header_wrap -> readable_column -> header_row -> title_text 4 节点。
                 assert_eq!(
                     collect_subtree(world, header_wrap).len(),
-                    4,
-                    "[{label}] sticky header_wrap subtree must stay strictly minimal (4 nodes)"
+                    7,
+                    "[{label}] sticky header_wrap subtree must stay strictly minimal (7 nodes with centered search bar)"
                 );
             }
             ExpectedHeaderKind::BackAndBreadcrumb => {
