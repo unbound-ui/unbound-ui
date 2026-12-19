@@ -1749,7 +1749,7 @@ pub fn emit_canvas_tile_layer(
         if tile.rect.width() <= 0.0 || tile.rect.height() <= 0.0 || clamped_opacity <= 0.0 {
             continue;
         }
-        let [u0, v0, u1, v1] = sanitize_uv_rect(tile.uv_rect);
+        let [u0, v0, u1, v1] = sanitize_mirrored_uv_rect(tile.uv_rect);
         let world_rect = Rect::new(
             origin.x + tile.rect.origin.x,
             origin.y + tile.rect.origin.y,
@@ -1819,6 +1819,19 @@ pub fn emit_canvas_tile_layer(
 
 #[inline]
 fn sanitize_uv_rect(uv_rect: [f32; 4]) -> [f32; 4] {
+    if uv_rect.iter().all(|v| v.is_finite()) {
+        let min_u = uv_rect[0].clamp(0.0, 1.0);
+        let min_v = uv_rect[1].clamp(0.0, 1.0);
+        let max_u = uv_rect[2].clamp(0.0, 1.0).max(min_u);
+        let max_v = uv_rect[3].clamp(0.0, 1.0).max(min_v);
+        [min_u, min_v, max_u, max_v]
+    } else {
+        [0.0, 0.0, 1.0, 1.0]
+    }
+}
+
+#[inline]
+fn sanitize_mirrored_uv_rect(uv_rect: [f32; 4]) -> [f32; 4] {
     if uv_rect.iter().all(|v| v.is_finite()) {
         // 保留 `u0 > u1` / `v0 > v1` 反向镜像 UV（片元着色器 `min/max(p0, p1)` 原生支持），
         // 避免将周期镜像瓦片塌缩为单纹素拉伸条带。
