@@ -3081,4 +3081,3 @@ mod guidance_pulse_tests {
         assert_eq!(focus_pulse_widget_key(42), focus_pulse_widget_key(42));
     }
 }
-

@@ -1953,7 +1953,11 @@ mod guidance_pulse_tests {
             item_id: "display.ui_scale".to_owned(),
         };
 
-        apply_event(&mut store, &mut view, &SettingsEvent::NavigationIntent(intent));
+        apply_event(
+            &mut store,
+            &mut view,
+            &SettingsEvent::NavigationIntent(intent),
+        );
 
         assert_eq!(
             view.highlighted_item_id.as_deref(),
@@ -2039,4 +2043,3 @@ mod guidance_pulse_tests {
         );
     }
 }
-

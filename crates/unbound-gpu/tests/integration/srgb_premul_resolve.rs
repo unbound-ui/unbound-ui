@@ -9,7 +9,7 @@
 //! 3. `uber.frag` 与 `exploded_uber.frag` 的 `glyph_alpha` 逐行镜像一致：
 //!    深色 `light_text` 冻结 `pow(c, 1.05)`，浅底深字 `!light_text` 恢复 `#460` 基线 `c + 0.55 * c * (1.0 - c)`；
 //! 4. `backdrop.frag` 按 `luma(tint_srgb) > 0.5` 明暗分流：
-//!    深色 `translucent_alpha` 校准为 `0.48..0.84`（#2279 / #2280），浅色下限保持 `0.44`。
+//!    深色 `translucent_alpha` 校准为 `0.32..0.84`（#2316 / #2317），浅色下限保持 `0.44`。
 
 use ash::vk;
 use std::sync::Arc;
@@ -487,7 +487,7 @@ fn backdrop_translucent_alpha_splits_by_tint_luma_preserving_dark_floor_and_rela
     let transforms = [GpuTransform::IDENTITY];
 
     // 深色瞬态亚克力（luma(tint_srgb) <= 0.5）：
-    // tint_op(0.16) + lum_op(0.52) * 0.25 = 0.29，应严格钳位至深色下限 0.48（~122/255），守住 ADR-0127（#2279 / #2280 修订）。
+    // tint_op(0.16) + lum_op(0.52) * 0.25 = 0.29，应严格钳位至深色下限 0.32（~82/255），守住 ADR-0127（#2316 / #2317 修订）。
     let dark_bd = [BackdropRequest {
         rect: [16.0, 16.0, 96.0, 96.0],
         corner_radii: [0.0; 4],
@@ -507,8 +507,8 @@ fn backdrop_translucent_alpha_splits_by_tint_luma_preserving_dark_floor_and_rela
     let dark_idx = ((64 * width + 64) * 4) as usize;
     let dark_alpha = dark_bgra[dark_idx + 3];
     assert!(
-        (119..=125).contains(&dark_alpha),
-        "dark backdrop translucent_alpha must stay clamped at 0.48 (~122/255), got {dark_alpha}"
+        (79..=85).contains(&dark_alpha),
+        "dark backdrop translucent_alpha must stay clamped at 0.32 (~82/255), got {dark_alpha}"
     );
 
     // 浅色瞬态亚克力（luma(tint_srgb) > 0.5）：
@@ -537,8 +537,8 @@ fn backdrop_translucent_alpha_splits_by_tint_luma_preserving_dark_floor_and_rela
         "light backdrop translucent_alpha must relax to 0.44 (~112/255), got {light_alpha}"
     );
     assert!(
-        light_alpha + 5 < dark_alpha,
-        "light backdrop alpha ({light_alpha}) must remain more translucent than dark ({dark_alpha})"
+        dark_alpha + 20 < light_alpha,
+        "dark backdrop alpha ({dark_alpha}, floor 0.32) must be more translucent than light ({light_alpha}, floor 0.44)"
     );
 }
 

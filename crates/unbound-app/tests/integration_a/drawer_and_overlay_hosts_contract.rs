@@ -650,17 +650,23 @@ impl Application for AnchoredTourHostApp {
         let s1 = state.step1_rect;
         ui.add_with_layout(
             STEP1_TARGET_KEY,
-            unbound_abi::RawNodeDesc::container()
-                .absolute()
-                .bounds(s1.origin.x, s1.origin.y, s1.width(), s1.height()),
+            unbound_abi::RawNodeDesc::container().absolute().bounds(
+                s1.origin.x,
+                s1.origin.y,
+                s1.width(),
+                s1.height(),
+            ),
             ButtonDesc::new(s1, "Step 1 Action"),
         );
         let s2 = state.step2_rect;
         ui.add_with_layout(
             STEP2_TARGET_KEY,
-            unbound_abi::RawNodeDesc::container()
-                .absolute()
-                .bounds(s2.origin.x, s2.origin.y, s2.width(), s2.height()),
+            unbound_abi::RawNodeDesc::container().absolute().bounds(
+                s2.origin.x,
+                s2.origin.y,
+                s2.width(),
+                s2.height(),
+            ),
             ButtonDesc::new(s2, "Step 2 Action"),
         );
         let mut desc = state.current_desc();

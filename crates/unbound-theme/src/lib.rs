@@ -2290,13 +2290,13 @@ impl AcrylicRecipe {
                         saturation: 1.05,
                     })
                 } else {
-                    // 暗色瞬态浮层禁止对彩色底图增饱和（<= 1.0），并适度抬高灰度遮罩与色调不透明度，
-                    // 避免高饱和媒体底图经压暗后出现暗黄或暗紫红浑浊透底。
+                    // 暗色瞬态浮层禁止对彩色底图增饱和（<= 1.0），在保持 tint_alpha=0.28 守住防透脏色度上限的同时，
+                    // 按 OPT-4（#2316 / #2317）下调 luminosity_opacity 与 noise_opacity 以提升透明云母毛玻璃可见度与信噪比。
                     Some(Self {
                         blur: 20.0,
                         tint_color: [rgb[0], rgb[1], rgb[2], 0.28],
-                        luminosity_opacity: 0.78,
-                        noise_opacity: 0.016,
+                        luminosity_opacity: 0.58,
+                        noise_opacity: 0.008,
                         saturation: 0.85,
                     })
                 }
@@ -2582,10 +2582,10 @@ mod tests {
             AcrylicRecipe::resolve(ThemeKind::Dark, AcrylicPreset::Transient, dark_tint, true)
                 .expect("dark transient acrylic must resolve");
         assert_eq!(dark.blur, 20.0);
-        assert!(dark.luminosity_opacity >= 0.7 && dark.luminosity_opacity <= 0.85);
+        assert!((dark.luminosity_opacity - 0.58).abs() < 1e-6);
         assert!(dark.tint_color[3] >= 0.24 && dark.tint_color[3] < 0.35);
         assert!(dark.saturation > 0.0 && dark.saturation <= 1.0);
-        assert!(dark.noise_opacity > 0.0);
+        assert!((dark.noise_opacity - 0.008).abs() < 1e-6);
 
         let light_tint = win11::light().color(Token::ACRYLIC_TINT_TRANSIENT);
         let light =
@@ -2594,8 +2594,8 @@ mod tests {
         assert!(light.tint_color[0] > 0.9);
         assert!((light.luminosity_opacity - 0.52).abs() < 1e-6);
         assert!((light.saturation - 1.05).abs() < 1e-6);
-        // 核验深色 ADR-0127 参数未被扰动。
-        assert!((dark.luminosity_opacity - 0.78).abs() < 1e-6);
+        // 核验深色 ADR-0127（#2316 / #2317 OPT-4）关键防透脏不变量未被扰动。
+        assert!((dark.tint_color[3] - 0.28).abs() < 1e-6);
         assert!((dark.saturation - 0.85).abs() < 1e-6);
 
         assert!(
