@@ -106,6 +106,42 @@ pub(crate) const fn should_retry_swapchain_after_recreate(
     actual.0 == 0 || actual.1 == 0 || actual.0 != requested.0 || actual.1 != requested.1
 }
 
+/// 将平台层拖拽缩放不动边锚点映射为 GPU 交换链呈现重力。
+///
+/// 拖拽左/上边缘缩放时需固定右/下不动边（`Max`），空闲或拖拽右/下边缘时保持默认的左上锚定（`Min`）。
+#[must_use]
+pub(crate) const fn resize_anchor_to_present_gravity(
+    anchor: unbound_platform::ResizeAnchor,
+) -> unbound_gpu::PresentGravity {
+    let x = if anchor.align_right {
+        unbound_gpu::PresentGravityAxis::Max
+    } else {
+        unbound_gpu::PresentGravityAxis::Min
+    };
+    let y = if anchor.align_bottom {
+        unbound_gpu::PresentGravityAxis::Max
+    } else {
+        unbound_gpu::PresentGravityAxis::Min
+    };
+    unbound_gpu::PresentGravity::new(x, y)
+}
+
+/// 构造携带合成方式与当前拖拽缩放呈现重力的交换链 [`PresentConfig`]。
+///
+/// `WM_EXITSIZEMOVE` 清零锚点后不得单独触发多余的 `Swapchain::recreate()`，
+/// 新重力会在下次尺寸变更创建/重建交换链时自动生效。
+#[must_use]
+pub(crate) fn build_present_config(
+    enabled_device_extensions: &[String],
+    sync_mode: unbound_gpu::PresentSyncMode,
+    composite_alpha: CompositeAlphaMode,
+    resize_anchor: unbound_platform::ResizeAnchor,
+) -> PresentConfig {
+    PresentConfig::from_sync_mode(enabled_device_extensions, sync_mode)
+        .with_composite_alpha(composite_alpha)
+        .with_present_gravity(resize_anchor_to_present_gravity(resize_anchor))
+}
+
 /// 单个窗口的独立运行时与渲染上下文。
 ///
 /// 底层 [`Gpu`] 与 [`AtlasSet`] 由 [`MultiWindowCoordinator`] 统一共享，
@@ -5929,8 +5965,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.runtime
             .set_premultiplied_surface(composite_alpha == CompositeAlphaMode::PreMultiplied);
         let sync_mode = state.pacer.pacing_config().present_sync_mode;
-        let present = PresentConfig::from_sync_mode(&gpu.enabled_device_extensions, sync_mode)
-            .with_composite_alpha(composite_alpha);
+        let present = build_present_config(
+            &gpu.enabled_device_extensions,
+            sync_mode,
+            composite_alpha,
+            window.resize_anchor(),
+        );
         let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
             Ok(sc) => sc,
             Err(err) => {
@@ -6393,8 +6433,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.runtime
             .set_premultiplied_surface(composite_alpha == CompositeAlphaMode::PreMultiplied);
         let sync_mode = state.pacer.pacing_config().present_sync_mode;
-        let present = PresentConfig::from_sync_mode(&gpu.enabled_device_extensions, sync_mode)
-            .with_composite_alpha(composite_alpha);
+        let present = build_present_config(
+            &gpu.enabled_device_extensions,
+            sync_mode,
+            composite_alpha,
+            window.resize_anchor(),
+        );
         let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
             Ok(swapchain) => swapchain,
             Err(error) => {
@@ -9428,11 +9472,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 let composite_alpha =
                     resolve_composite_alpha(ctx.surface_alpha, surface, &renderer.gpu);
                 let sync_mode = state.pacer.pacing_config().present_sync_mode;
-                let present = PresentConfig::from_sync_mode(
+                let present = build_present_config(
                     &renderer.gpu.enabled_device_extensions,
                     sync_mode,
-                )
-                .with_composite_alpha(composite_alpha);
+                    composite_alpha,
+                    window.resize_anchor(),
+                );
                 if let Err(error) =
                     swapchain.recreate(&renderer.gpu, surface, width, height, &present)
                 {
@@ -13085,6 +13130,54 @@ mod tests {
             (1920, 1080),
             (1920, 1080)
         ));
+    }
+
+    #[test]
+    fn resize_anchor_maps_all_four_quadrants_to_present_gravity() {
+        use unbound_gpu::{PresentGravity, PresentGravityAxis};
+        use unbound_platform::ResizeAnchor;
+
+        assert_eq!(
+            resize_anchor_to_present_gravity(ResizeAnchor::NONE),
+            PresentGravity::new(PresentGravityAxis::Min, PresentGravityAxis::Min)
+        );
+        assert_eq!(
+            resize_anchor_to_present_gravity(ResizeAnchor::new(true, false)),
+            PresentGravity::new(PresentGravityAxis::Max, PresentGravityAxis::Min)
+        );
+        assert_eq!(
+            resize_anchor_to_present_gravity(ResizeAnchor::new(false, true)),
+            PresentGravity::new(PresentGravityAxis::Min, PresentGravityAxis::Max)
+        );
+        assert_eq!(
+            resize_anchor_to_present_gravity(ResizeAnchor::new(true, true)),
+            PresentGravity::new(PresentGravityAxis::Max, PresentGravityAxis::Max)
+        );
+    }
+
+    #[test]
+    fn clearing_resize_anchor_does_not_trigger_swapchain_recreate() {
+        use unbound_gpu::{PresentGravity, PresentSyncMode};
+        use unbound_platform::ResizeAnchor;
+
+        let exts = vec!["VK_EXT_swapchain_maintenance1".to_string()];
+        let dragging = build_present_config(
+            &exts,
+            PresentSyncMode::Auto,
+            CompositeAlphaMode::Opaque,
+            ResizeAnchor::new(true, true),
+        );
+        let cleared = build_present_config(
+            &exts,
+            PresentSyncMode::Auto,
+            CompositeAlphaMode::Opaque,
+            ResizeAnchor::NONE,
+        );
+
+        assert_eq!(dragging.present_gravity, PresentGravity::BOTTOM_RIGHT);
+        assert_eq!(cleared.present_gravity, PresentGravity::TOP_LEFT);
+        assert!(!dragging.needs_swapchain_recreate(&cleared));
+        assert!(!cleared.needs_swapchain_recreate(&dragging));
     }
 
     #[test]

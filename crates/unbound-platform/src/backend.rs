@@ -1226,10 +1226,9 @@ mod win32 {
         WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_PAINT, WM_POWERBROADCAST, WM_QUIT,
         WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTEXT,
         WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SIZING, WM_SYSCHAR, WM_SYSCOLORCHANGE,
-        WM_SYSCOMMAND,
-        WM_SYSKEYDOWN, WM_SYSKEYUP, WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WM_WTSSESSION_CHANGE,
-        WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOPMOST,
-        WS_EX_TRANSPARENT, WS_SYSMENU,
+        WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_THEMECHANGED, WM_WINDOWPOSCHANGED,
+        WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW,
+        WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_SYSMENU,
     };
     use ::windows::core::{BOOL, PCWSTR, s, w};
 
@@ -2236,8 +2235,10 @@ mod win32 {
             }
             WM_NCLBUTTONUP => {
                 data.nc_mouse_down_or_sizemove.set(false);
-                data.resize_anchor
-                    .store(crate::resize::ResizeAnchor::NONE.to_bits(), Ordering::Release);
+                data.resize_anchor.store(
+                    crate::resize::ResizeAnchor::NONE.to_bits(),
+                    Ordering::Release,
+                );
                 let ht = wparam.0 as u32;
                 if ht == HTCLOSE {
                     let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
@@ -2278,8 +2279,10 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_DESTROY => {
-                data.resize_anchor
-                    .store(crate::resize::ResizeAnchor::NONE.to_bits(), Ordering::Release);
+                data.resize_anchor.store(
+                    crate::resize::ResizeAnchor::NONE.to_bits(),
+                    Ordering::Release,
+                );
                 if data.clipboard_listener_registered.replace(false) {
                     let _ = unsafe { RemoveClipboardFormatListener(hwnd) };
                 }
@@ -2345,8 +2348,10 @@ mod win32 {
             }
             WM_EXITSIZEMOVE => {
                 data.nc_mouse_down_or_sizemove.set(false);
-                data.resize_anchor
-                    .store(crate::resize::ResizeAnchor::NONE.to_bits(), Ordering::Release);
+                data.resize_anchor.store(
+                    crate::resize::ResizeAnchor::NONE.to_bits(),
+                    Ordering::Release,
+                );
                 MainLoopHeartbeat::global().pop_modal_loop();
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
@@ -2609,8 +2614,10 @@ mod win32 {
             }
             WM_KILLFOCUS => {
                 data.nc_mouse_down_or_sizemove.set(false);
-                data.resize_anchor
-                    .store(crate::resize::ResizeAnchor::NONE.to_bits(), Ordering::Release);
+                data.resize_anchor.store(
+                    crate::resize::ResizeAnchor::NONE.to_bits(),
+                    Ordering::Release,
+                );
                 // 若焦点流向本窗口的嵌入式子窗口（例如 ChildWindowHost / WebView2），激活焦点与 IME 让渡态。
                 let next_focus = HWND(wparam.0 as *mut c_void);
                 let yielded_to_child = !next_focus.0.is_null()
@@ -2802,8 +2809,10 @@ mod win32 {
                 );
                 data.mouse_down_inside.set(false);
                 data.nc_mouse_down_or_sizemove.set(false);
-                data.resize_anchor
-                    .store(crate::resize::ResizeAnchor::NONE.to_bits(), Ordering::Release);
+                data.resize_anchor.store(
+                    crate::resize::ResizeAnchor::NONE.to_bits(),
+                    Ordering::Release,
+                );
                 data.pressed_mouse_mask.set(0);
                 data.tracking_leave.set(false);
                 if plan.release_capture {
@@ -2819,8 +2828,10 @@ mod win32 {
             WM_CAPTURECHANGED => {
                 data.mouse_down_inside.set(false);
                 data.nc_mouse_down_or_sizemove.set(false);
-                data.resize_anchor
-                    .store(crate::resize::ResizeAnchor::NONE.to_bits(), Ordering::Release);
+                data.resize_anchor.store(
+                    crate::resize::ResizeAnchor::NONE.to_bits(),
+                    Ordering::Release,
+                );
                 data.pressed_mouse_mask.set(0);
                 data.tracking_leave.set(false);
                 let new_capture_is_self = lparam.0 == hwnd.0 as isize;
@@ -5302,7 +5313,8 @@ mod style_tests {
         assert_eq!(
             resolve_borderless_nccalcsize_action(false, false, false, false, true, top_left),
             BorderlessNcCalcSizeAction::AdjustAndReturn {
-                wvr_flags: crate::resize::WIN32_WVR_ALIGNRIGHT | crate::resize::WIN32_WVR_ALIGNBOTTOM,
+                wvr_flags: crate::resize::WIN32_WVR_ALIGNRIGHT
+                    | crate::resize::WIN32_WVR_ALIGNBOTTOM,
             }
         );
         assert_eq!(
@@ -5317,12 +5329,7 @@ mod style_tests {
         for is_iconic in [false, true] {
             for is_zoomed in [false, true] {
                 for wparam_non_zero in [false, true] {
-                    for anchor in [
-                        crate::resize::ResizeAnchor::NONE,
-                        left,
-                        top,
-                        top_left,
-                    ] {
+                    for anchor in [crate::resize::ResizeAnchor::NONE, left, top, top_left] {
                         assert_eq!(
                             resolve_borderless_nccalcsize_action(
                                 false,

@@ -2821,9 +2821,12 @@ impl<A: Application> WindowedRunner<A> {
                         window.set_dwm_frame_extension_disabled(true);
                     }
                     let composite_alpha = resolve_composite_alpha(requested_alpha, &surface, &gpu);
-                    let present =
-                        PresentConfig::from_sync_mode(&gpu.enabled_device_extensions, sync_mode)
-                            .with_composite_alpha(composite_alpha);
+                    let present = crate::multi_window::build_present_config(
+                        &gpu.enabled_device_extensions,
+                        sync_mode,
+                        composite_alpha,
+                        window.resize_anchor(),
+                    );
                     let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
                         Ok(sc) => sc,
                         Err(err) => {
@@ -3270,8 +3273,12 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         self.runtime
             .set_premultiplied_surface(composite_alpha == CompositeAlphaMode::PreMultiplied);
         let sync_mode = state.pacer.pacing_config().present_sync_mode;
-        let present = PresentConfig::from_sync_mode(&gpu.enabled_device_extensions, sync_mode)
-            .with_composite_alpha(composite_alpha);
+        let present = crate::multi_window::build_present_config(
+            &gpu.enabled_device_extensions,
+            sync_mode,
+            composite_alpha,
+            window.resize_anchor(),
+        );
         let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
             Ok(swapchain) => swapchain,
             Err(error) => {
@@ -4199,11 +4206,12 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 let composite_alpha =
                     resolve_composite_alpha(self.surface_alpha, surface, &renderer.gpu);
                 let sync_mode = state.pacer.pacing_config().present_sync_mode;
-                let present = PresentConfig::from_sync_mode(
+                let present = crate::multi_window::build_present_config(
                     &renderer.gpu.enabled_device_extensions,
                     sync_mode,
-                )
-                .with_composite_alpha(composite_alpha);
+                    composite_alpha,
+                    window.resize_anchor(),
+                );
                 crate::crash::GLOBAL_FLIGHT_RECORDER
                     .set_phase(crate::crash::FlightFramePhase::Swapchain);
                 if let Err(error) =

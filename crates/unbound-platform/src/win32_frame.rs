@@ -2637,7 +2637,12 @@ mod tests {
 
         // WM_NCCALCSIZE：最小化透传，wparam == 0 返回 0，最大化忽略锚点，非最大化按不动边返回 WVR_ALIGN*。
         assert_eq!(
-            resolve_subclass_nccalcsize_action(true, false, false, crate::resize::ResizeAnchor::NONE),
+            resolve_subclass_nccalcsize_action(
+                true,
+                false,
+                false,
+                crate::resize::ResizeAnchor::NONE
+            ),
             SubclassNcCalcSizeAction::PassThrough
         );
         assert_eq!(
@@ -2675,7 +2680,8 @@ mod tests {
                 crate::resize::ResizeAnchor::new(true, true)
             ),
             SubclassNcCalcSizeAction::AdjustAndReturn {
-                wvr_flags: crate::resize::WIN32_WVR_ALIGNRIGHT | crate::resize::WIN32_WVR_ALIGNBOTTOM,
+                wvr_flags: crate::resize::WIN32_WVR_ALIGNRIGHT
+                    | crate::resize::WIN32_WVR_ALIGNBOTTOM,
             }
         );
     }
