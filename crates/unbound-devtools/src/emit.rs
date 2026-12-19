@@ -5458,8 +5458,8 @@ fn emit_styles_tab(
             Some(clip),
         );
 
-        let screenshot_disabled =
-            detail.world_rect.is_empty() || detail.clip_rect.is_some_and(|c| c.is_empty());
+        let screenshot_disabled = detail.box_model.border_rect.is_empty()
+            || detail.clip_rect.is_some_and(|c| c.is_empty());
         let screenshot_desc = ButtonDesc::new(screenshot_rect, strings.copy_screenshot)
             .with_variant(ButtonVariant::Secondary)
             .with_radius(4.0);

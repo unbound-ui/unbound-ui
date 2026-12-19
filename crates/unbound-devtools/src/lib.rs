@@ -8125,12 +8125,13 @@ mod tests {
     use super::{
         BoxModelMetrics, DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_RIGHT_WIDTH,
         DEVTOOLS_KEY_BASE, DEVTOOLS_MIN_BOTTOM_HEIGHT, DEVTOOLS_MIN_RIGHT_WIDTH, DevToolsAction,
-        DevToolsDockSide, DevToolsEventFilter, DevToolsHitTarget, DevToolsLayoutSnapshot,
-        DevToolsNodeItem, DevToolsPanel, DevToolsPerfStats, DevToolsPickMode, DevToolsSnapshot,
-        DevToolsState, DevToolsTab, DevToolsTargetWindow, EventTraceEntry, PerformanceSubView,
-        PseudoStateKind, decode_devtools_key, devtools_capture_pass_row_key,
-        devtools_capture_primitive_jump_key, devtools_capture_primitive_row_key,
-        devtools_clear_overrides_key, devtools_close_button_key, devtools_copy_source_key,
+        DevToolsContextAction, DevToolsDockSide, DevToolsEventFilter,
+        DevToolsHitTarget, DevToolsLayoutSnapshot, DevToolsLocale, DevToolsNodeItem, DevToolsPanel,
+        DevToolsPerfStats, DevToolsPickMode, DevToolsSnapshot, DevToolsState, DevToolsStrings,
+        DevToolsTab, DevToolsTargetWindow, EventTraceEntry, PerformanceSubView, PseudoStateKind,
+        decode_devtools_key, devtools_capture_pass_row_key, devtools_capture_primitive_jump_key,
+        devtools_capture_primitive_row_key, devtools_clear_overrides_key,
+        devtools_close_button_key, devtools_copy_screenshot_key, devtools_copy_source_key,
         devtools_detail_scroll_key, devtools_dock_menu_key, devtools_dock_option_key,
         devtools_dock_toggle_key, devtools_event_filter_key, devtools_event_jump_key,
         devtools_event_row_key, devtools_events_clear_key, devtools_events_pause_key,
@@ -9156,19 +9157,10 @@ mod tests {
         );
 
         let visible_node = DevToolsNodeItem {
-            key: 0x101,
-            parent_key: None,
-            depth: 0,
-            tag: "Card".to_owned(),
-            label: "Visible".to_owned(),
-            display_name: None,
-            semantic_id: None,
-            i18n_key: None,
             tree_path: "Root/Card".to_owned(),
             world_rect: Rect::new(10.0, 10.0, 120.0, 60.0),
             clip_rect: Some(Rect::new(0.0, 0.0, 800.0, 600.0)),
-            has_children: false,
-            violation_count: 0,
+            ..sample_node(0x101, None, 0, false, "Card", "Visible")
         };
         let clipped_node = DevToolsNodeItem {
             key: 0x102,
