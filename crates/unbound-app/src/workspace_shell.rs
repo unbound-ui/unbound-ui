@@ -38,31 +38,32 @@ use unbound_widgets::{
     ScrollAxis, ScrollPersistence, SplitGripStyle, SplitPane, SplitterBar, SplitterLineAlign,
     TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT,
     TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutRow,
-    TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget, VERTICAL_STRIP_COLLAPSED_WIDTH,
-    VERTICAL_STRIP_DEFAULT_WIDTH, VERTICAL_STRIP_MAX_WIDTH, VERTICAL_STRIP_MIN_WIDTH,
-    VerticalTabStripHoverState, VerticalTabStripLayout, VerticalTabStripWidget,
-    WORKSPACE_PINNED_TAB_WIDTH, WidgetOutput, WindowCaptionButtons, WorkspaceContentOverlayScrim,
-    WorkspaceDockingPreviewMotionState, WorkspaceDockingPreviewSpec, WorkspaceDockingPreviewWidget,
-    WorkspacePaneFrameWidget, WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry,
-    WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget, WorkspaceTabColorGroupTag,
-    WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
-    collect_recently_closed_entries, compute_fused_title_bar_layout, format_unnamed_nested_title,
-    tab_actions_flyout_action_node, tab_actions_flyout_item_node, tab_actions_flyout_overlay_node,
-    tab_actions_flyout_scroll_node, tab_actions_flyout_search_node, vertical_tab_pin_toggle_node,
-    vertical_tab_resize_edge_node, vertical_tab_scroll_area_node, workspace_color_group_add_node,
-    workspace_color_group_edit_node, workspace_color_group_editor_close_group_node,
-    workspace_color_group_editor_input_node, workspace_color_group_editor_overlay_node,
-    workspace_color_group_editor_swatch_node, workspace_color_group_editor_ungroup_node,
-    workspace_color_group_header_node, workspace_overflow_item_node,
-    workspace_spaces_flyout_cancel_node, workspace_spaces_flyout_color_node,
-    workspace_spaces_flyout_delete_node, workspace_spaces_flyout_edit_node,
-    workspace_spaces_flyout_icon_node, workspace_spaces_flyout_item_node,
-    workspace_spaces_flyout_name_input_node, workspace_spaces_flyout_new_space_node,
-    workspace_spaces_flyout_new_win_node, workspace_spaces_flyout_overlay_node,
-    workspace_spaces_flyout_save_node, workspace_spaces_flyout_scroll_node,
-    workspace_tab_add_dropdown_node, workspace_tab_add_node, workspace_tab_card_node,
-    workspace_tab_close_node, workspace_tab_list_node, workspace_tab_overflow_node,
-    workspace_tab_scroll_left_node, workspace_tab_scroll_right_node,
+    TabFlyoutRowKind, TextCtx, TitleBarDesc, TitleBarInlineSlotSpec, UiWidget,
+    VERTICAL_STRIP_COLLAPSED_WIDTH, VERTICAL_STRIP_DEFAULT_WIDTH, VERTICAL_STRIP_MAX_WIDTH,
+    VERTICAL_STRIP_MIN_WIDTH, VerticalTabStripHoverState, VerticalTabStripLayout,
+    VerticalTabStripWidget, WORKSPACE_PINNED_TAB_WIDTH, WidgetOutput, WindowCaptionButtons,
+    WorkspaceContentOverlayScrim, WorkspaceDockingPreviewMotionState, WorkspaceDockingPreviewSpec,
+    WorkspaceDockingPreviewWidget, WorkspacePaneFrameWidget, WorkspaceSpaceEditMode,
+    WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget,
+    WorkspaceTabColorGroupTag, WorkspaceTabStripLayout, WorkspaceTabStripWidget,
+    WorkspaceTabVisualItem, WorkspaceZLayer, collect_recently_closed_entries,
+    compute_fused_title_bar_layout, compute_fused_title_bar_layout_with_inline_slot,
+    format_unnamed_nested_title, tab_actions_flyout_action_node, tab_actions_flyout_item_node,
+    tab_actions_flyout_overlay_node, tab_actions_flyout_scroll_node,
+    tab_actions_flyout_search_node, vertical_tab_pin_toggle_node, vertical_tab_resize_edge_node,
+    vertical_tab_scroll_area_node, workspace_color_group_add_node, workspace_color_group_edit_node,
+    workspace_color_group_editor_close_group_node, workspace_color_group_editor_input_node,
+    workspace_color_group_editor_overlay_node, workspace_color_group_editor_swatch_node,
+    workspace_color_group_editor_ungroup_node, workspace_color_group_header_node,
+    workspace_overflow_item_node, workspace_spaces_flyout_cancel_node,
+    workspace_spaces_flyout_color_node, workspace_spaces_flyout_delete_node,
+    workspace_spaces_flyout_edit_node, workspace_spaces_flyout_icon_node,
+    workspace_spaces_flyout_item_node, workspace_spaces_flyout_name_input_node,
+    workspace_spaces_flyout_new_space_node, workspace_spaces_flyout_new_win_node,
+    workspace_spaces_flyout_overlay_node, workspace_spaces_flyout_save_node,
+    workspace_spaces_flyout_scroll_node, workspace_tab_add_dropdown_node, workspace_tab_add_node,
+    workspace_tab_card_node, workspace_tab_close_node, workspace_tab_list_node,
+    workspace_tab_overflow_node, workspace_tab_scroll_left_node, workspace_tab_scroll_right_node,
 };
 use unbound_workspace::{
     BatchCloseScope, BatchRestoreItemPlan, CloseTabOutcome, ClosedEntry, ClosedTabCapturePolicy,
@@ -523,6 +524,10 @@ pub struct WorkspaceWindowShell {
     strip_rects: FxHashMap<WorkspaceNodeId, Rect>,
     /// 本帧已渲染融合标题栏的互补热区快照（供查询与测试断言使用）。
     last_fused_layout: Option<FusedTitleBarLayout>,
+    /// 融合标题栏可选自适应内联槽位配置（如页面级搜索框动态停靠顶栏）。
+    inline_slot_spec: Option<TitleBarInlineSlotSpec>,
+    /// 上一帧融合标题栏内联槽位是否已停靠（用于迟滞双阈值判定）。
+    last_inline_slot_docked: bool,
     /// 本帧级联传递给每个标签组/嵌套工作台的 `top_inset` 快照。
     rendered_top_insets: FxHashMap<WorkspaceNodeId, f32>,
     /// 本帧记录的每个嵌套深度使用的主题表面与边框令牌快照。
@@ -633,6 +638,8 @@ impl WorkspaceWindowShell {
             multi_split_bounds: FxHashMap::default(),
             strip_rects: FxHashMap::default(),
             last_fused_layout: None,
+            inline_slot_spec: None,
+            last_inline_slot_docked: false,
             rendered_top_insets: FxHashMap::default(),
             rendered_depth_tokens: FxHashMap::default(),
             pending_split_commits: Arc::new(Mutex::new(Vec::new())),
@@ -1648,6 +1655,28 @@ impl WorkspaceWindowShell {
     #[must_use]
     pub fn last_fused_layout(&self) -> Option<&FusedTitleBarLayout> {
         self.last_fused_layout.as_ref()
+    }
+
+    /// 配置融合标题栏可选自适应内联槽位（传入 `None` 时关闭并立即回落为纯拖动带）。
+    pub fn set_title_bar_inline_slot_spec(&mut self, spec: Option<TitleBarInlineSlotSpec>) {
+        if spec.is_none() {
+            self.last_inline_slot_docked = false;
+        }
+        self.inline_slot_spec = spec;
+    }
+
+    /// 返回上一帧融合标题栏内联槽位矩形（未停靠或未启用时返回 `None`）。
+    #[must_use]
+    pub fn title_bar_inline_slot_rect(&self) -> Option<Rect> {
+        self.last_fused_layout
+            .as_ref()
+            .and_then(|layout| layout.inline_slot_rect)
+    }
+
+    /// 返回上一帧融合标题栏内联槽位是否处于停靠状态。
+    #[must_use]
+    pub const fn is_title_bar_inline_slot_docked(&self) -> bool {
+        self.last_inline_slot_docked
     }
 
     /// 获取最近一帧窗口级垂直标签栏布局快照。
@@ -3934,7 +3963,10 @@ impl WorkspaceWindowShell {
                             0.0
                         };
                         let tab_sizing = self.config.tab_sizing.sanitized();
-                        let mut fused_layout = compute_fused_title_bar_layout(
+                        let inline_slot_spec = self
+                            .inline_slot_spec
+                            .map(|spec| spec.with_was_docked(self.last_inline_slot_docked));
+                        let mut fused_layout = compute_fused_title_bar_layout_with_inline_slot(
                             bar_rect,
                             &items,
                             scroll_x,
@@ -3943,6 +3975,7 @@ impl WorkspaceWindowShell {
                             self.config.show_add_dropdown,
                             left_reserve,
                             caption.total_width(),
+                            inline_slot_spec,
                         );
                         let active_changed = self.last_active_slots.get(&root_group.id).copied()
                             != Some(root_group.active_slot);
@@ -3953,7 +3986,7 @@ impl WorkspaceWindowShell {
                             if (reveal_x - scroll_x).abs() > 0.5 {
                                 scroll_x = reveal_x;
                                 self.tab_scroll_offsets.insert(root_group.id, scroll_x);
-                                fused_layout = compute_fused_title_bar_layout(
+                                fused_layout = compute_fused_title_bar_layout_with_inline_slot(
                                     bar_rect,
                                     &items,
                                     scroll_x,
@@ -3962,6 +3995,7 @@ impl WorkspaceWindowShell {
                                     self.config.show_add_dropdown,
                                     left_reserve,
                                     caption.total_width(),
+                                    inline_slot_spec,
                                 );
                             }
                         }
@@ -3977,6 +4011,7 @@ impl WorkspaceWindowShell {
                             26.0,
                             26.0,
                         ));
+                        self.last_inline_slot_docked = fused_layout.inline_slot_rect.is_some();
                         self.last_fused_layout = Some(fused_layout);
                         self.strip_rects.insert(root_group.id, bar_rect);
 

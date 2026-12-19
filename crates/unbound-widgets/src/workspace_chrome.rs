@@ -1346,6 +1346,93 @@ impl WorkspaceTabStripLayout {
     }
 }
 
+/// 融合标题栏可选自适应内联槽位配置（如搜索框在空间充足时弹入顶栏、不足时回落页面）。
+///
+/// 采用单向测量与双阈值迟滞（hysteresis）：先独立计算 `tab_strip` 几何，再根据剩余净空裁决是否停靠，
+/// 避免内联槽位反向挤压标签宽度引发抖动或死循环。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TitleBarInlineSlotSpec {
+    /// 已停靠时维持在标题栏内所需的最小宽度（逻辑像素）。
+    pub min_width: f32,
+    /// 期望宽度与进入标题栏时的基准宽度（逻辑像素）。
+    pub preferred_width: f32,
+    /// 槽位高度（逻辑像素，自动钳制到标题栏高度以内）。
+    pub height: f32,
+    /// 未停靠状态切入标题栏时的额外迟滞缓冲（逻辑像素），防止临界点反复跳变。
+    pub enter_buffer: f32,
+    /// 槽位与左侧标签条占用右沿或右侧保留区左沿之间的最小水平间距（逻辑像素）。
+    pub horizontal_gap: f32,
+    /// 系统窗口控制按钮组左侧的额外保留宽度（例如应用自绘工具图标区，逻辑像素）。
+    pub right_reserved_width: f32,
+    /// 上一帧是否已停靠在标题栏中（用于迟滞双阈值裁决）。
+    pub was_docked: bool,
+}
+
+impl Default for TitleBarInlineSlotSpec {
+    fn default() -> Self {
+        Self {
+            min_width: 180.0,
+            preferred_width: 240.0,
+            height: 28.0,
+            enter_buffer: 24.0,
+            horizontal_gap: 12.0,
+            right_reserved_width: 0.0,
+            was_docked: false,
+        }
+    }
+}
+
+impl TitleBarInlineSlotSpec {
+    /// 创建带指定最小/期望宽度的自适应标题栏内联槽位配置。
+    #[must_use]
+    pub const fn new(min_width: f32, preferred_width: f32) -> Self {
+        Self {
+            min_width,
+            preferred_width,
+            height: 28.0,
+            enter_buffer: 24.0,
+            horizontal_gap: 12.0,
+            right_reserved_width: 0.0,
+            was_docked: false,
+        }
+    }
+
+    /// 设置槽位高度。
+    #[must_use]
+    pub const fn with_height(mut self, height: f32) -> Self {
+        self.height = height;
+        self
+    }
+
+    /// 设置进入标题栏时的额外迟滞缓冲宽度。
+    #[must_use]
+    pub const fn with_enter_buffer(mut self, enter_buffer: f32) -> Self {
+        self.enter_buffer = enter_buffer;
+        self
+    }
+
+    /// 设置槽位两侧最小水平间距。
+    #[must_use]
+    pub const fn with_horizontal_gap(mut self, horizontal_gap: f32) -> Self {
+        self.horizontal_gap = horizontal_gap;
+        self
+    }
+
+    /// 设置窗口控制按钮组左侧的额外保留宽度。
+    #[must_use]
+    pub const fn with_right_reserved_width(mut self, right_reserved_width: f32) -> Self {
+        self.right_reserved_width = right_reserved_width;
+        self
+    }
+
+    /// 设置上一帧的停靠状态以启用迟滞双阈值判定。
+    #[must_use]
+    pub const fn with_was_docked(mut self, was_docked: bool) -> Self {
+        self.was_docked = was_docked;
+        self
+    }
+}
+
 /// 单窗格壳层融合标题栏的严格互补热区布局结果。
 ///
 /// 不变量：
@@ -1361,6 +1448,8 @@ pub struct FusedTitleBarLayout {
     pub tab_strip: WorkspaceTabStripLayout,
     /// 标题栏空白拖动区矩形（双击最大化/还原、单击拖动窗口）。
     pub drag_strip_rect: Rect,
+    /// 可选的自适应内联槽位矩形（空间不足或未启用时为 `None`）。
+    pub inline_slot_rect: Option<Rect>,
     /// 右侧系统窗口控制按钮组矩形。
     pub caption_buttons_rect: Rect,
 }
@@ -1377,6 +1466,38 @@ pub fn compute_fused_title_bar_layout(
     add_dropdown: bool,
     left_reserved_width: f32,
     caption_buttons_width: f32,
+) -> FusedTitleBarLayout {
+    compute_fused_title_bar_layout_with_inline_slot(
+        bar_rect,
+        items,
+        scroll_x,
+        tab_sizing,
+        allow_add,
+        add_dropdown,
+        left_reserved_width,
+        caption_buttons_width,
+        None,
+    )
+}
+
+/// 计算带可选自适应内联槽位（如顶栏搜索框）的单窗格壳层融合标题栏几何布局。
+///
+/// 不变量：
+/// - `tab_strip` 的计算完全独立于 `inline_slot_spec`，避免槽位进出引发标签宽度震荡；
+/// - `tab_strip`、`drag_strip_rect`、`inline_slot_rect` 与 `caption_buttons_rect` 两两面积交集恒为 `0`；
+/// - 槽位停靠时仍保留至少 [`TITLE_BAR_MIN_DRAG_WIDTH`] 的连续空白拖动带。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn compute_fused_title_bar_layout_with_inline_slot(
+    bar_rect: Rect,
+    items: &[WorkspaceTabVisualItem],
+    scroll_x: f32,
+    tab_sizing: TabSizingSettings,
+    allow_add: bool,
+    add_dropdown: bool,
+    left_reserved_width: f32,
+    caption_buttons_width: f32,
+    inline_slot_spec: Option<TitleBarInlineSlotSpec>,
 ) -> FusedTitleBarLayout {
     let total_w = bar_rect.size.x.max(0.0);
     let caption_w = caption_buttons_width.max(0.0).min(total_w);
@@ -1410,17 +1531,68 @@ pub fn compute_fused_title_bar_layout(
         true,
     );
 
-    // 空白拖动带严格从标签条实际占用右沿起始，止于窗口控制钮左沿。
-    let drag_x = tab_strip
+    // 空白拖动带起始位置严格对齐标签条实际占用右沿。
+    let drag_start_x = tab_strip
         .occupied_right_x
         .min(caption_buttons_rect.origin.x);
-    let drag_w = (caption_buttons_rect.origin.x - drag_x).max(0.0);
-    let drag_strip_rect = Rect::new(drag_x, bar_rect.origin.y, drag_w, bar_rect.size.y);
+    let full_drag_w = (caption_buttons_rect.origin.x - drag_start_x).max(0.0);
+
+    let (drag_strip_rect, inline_slot_rect) = if let Some(spec) = inline_slot_spec {
+        let min_w = spec.min_width.max(0.0);
+        let preferred_w = spec.preferred_width.max(min_w);
+        let enter_buf = spec.enter_buffer.max(0.0);
+        let gap = spec.horizontal_gap.max(0.0);
+        let right_reserved = spec.right_reserved_width.max(0.0);
+
+        let right_edge = (caption_buttons_rect.origin.x - right_reserved).max(drag_start_x);
+        let usable_span = (right_edge - drag_start_x).max(0.0);
+        let required_min_drag = TITLE_BAR_MIN_DRAG_WIDTH;
+        let available_for_slot = (usable_span - required_min_drag - gap * 2.0).max(0.0);
+
+        let can_dock = if spec.was_docked {
+            min_w > 0.0 && available_for_slot >= min_w
+        } else {
+            preferred_w > 0.0 && available_for_slot >= preferred_w + enter_buf
+        };
+
+        if can_dock {
+            let slot_w = available_for_slot.min(preferred_w).max(min_w);
+            let slot_h = spec.height.max(0.0).min(bar_rect.size.y.max(0.0));
+            let slot_x = (right_edge - gap - slot_w).max(drag_start_x + required_min_drag);
+            let slot_y = bar_rect.origin.y + (bar_rect.size.y - slot_h).max(0.0) * 0.5;
+            let drag_w = (slot_x - drag_start_x).max(0.0);
+            (
+                Rect::new(drag_start_x, bar_rect.origin.y, drag_w, bar_rect.size.y),
+                Some(Rect::new(slot_x, slot_y, slot_w, slot_h)),
+            )
+        } else {
+            (
+                Rect::new(
+                    drag_start_x,
+                    bar_rect.origin.y,
+                    full_drag_w,
+                    bar_rect.size.y,
+                ),
+                None,
+            )
+        }
+    } else {
+        (
+            Rect::new(
+                drag_start_x,
+                bar_rect.origin.y,
+                full_drag_w,
+                bar_rect.size.y,
+            ),
+            None,
+        )
+    };
 
     FusedTitleBarLayout {
         bar_rect,
         tab_strip,
         drag_strip_rect,
+        inline_slot_rect,
         caption_buttons_rect,
     }
 }
@@ -4868,6 +5040,173 @@ mod tests {
         );
         assert!(
             (revealed_left.tab_rects[0].size.x - revealed_left.effective_tab_width).abs() < 0.5
+        );
+    }
+
+    #[test]
+    fn fused_title_bar_inline_slot_docks_without_overlap_or_tab_feedback() {
+        let items = vec![
+            WorkspaceTabVisualItem {
+                slot_id: 1,
+                title: "This PC".to_owned(),
+                active: false,
+                pinned: false,
+                closable: true,
+                is_nested: false,
+                dirty: false,
+                badge: None,
+                color_group: None,
+                opacity: 1.0,
+                icon: WidgetIcon::None,
+                icon_badge: None,
+                border_highlight: None,
+            },
+            WorkspaceTabVisualItem {
+                slot_id: 2,
+                title: "Settings".to_owned(),
+                active: true,
+                pinned: false,
+                closable: true,
+                is_nested: false,
+                dirty: false,
+                badge: None,
+                color_group: None,
+                opacity: 1.0,
+                icon: WidgetIcon::None,
+                icon_badge: None,
+                border_highlight: None,
+            },
+        ];
+        let bar = Rect::new(0.0, 0.0, 1280.0, TITLE_BAR_FUSED_HEIGHT);
+        let spec = TitleBarInlineSlotSpec::new(180.0, 240.0)
+            .with_enter_buffer(24.0)
+            .with_horizontal_gap(12.0)
+            .with_right_reserved_width(120.0);
+
+        let without = compute_fused_title_bar_layout(
+            bar,
+            &items,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            0.0,
+            138.0,
+        );
+        let with_slot = compute_fused_title_bar_layout_with_inline_slot(
+            bar,
+            &items,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            0.0,
+            138.0,
+            Some(spec),
+        );
+
+        // 单向测量不变量：内联槽位绝对不能反向改变标签条几何。
+        assert_eq!(without.tab_strip, with_slot.tab_strip);
+
+        let slot = with_slot
+            .inline_slot_rect
+            .expect("slot should dock on wide bar");
+        assert!((slot.width() - 240.0).abs() < 1e-4);
+        assert!(with_slot.drag_strip_rect.width() >= TITLE_BAR_MIN_DRAG_WIDTH);
+        assert!(with_slot.tab_strip.occupied_right_x <= with_slot.drag_strip_rect.origin.x + 1e-4);
+        assert!(with_slot.drag_strip_rect.max().x <= slot.origin.x + 1e-4);
+        assert!(slot.max().x <= with_slot.caption_buttons_rect.origin.x - 120.0 + 1e-4);
+        assert!(with_slot.drag_strip_rect.intersect(&slot).is_empty());
+        assert!(with_slot.caption_buttons_rect.intersect(&slot).is_empty());
+    }
+
+    #[test]
+    fn fused_title_bar_inline_slot_applies_hysteresis_and_falls_back_when_narrow() {
+        let items = vec![WorkspaceTabVisualItem {
+            slot_id: 1,
+            title: "Settings".to_owned(),
+            active: true,
+            pinned: false,
+            closable: true,
+            is_nested: false,
+            dirty: false,
+            badge: None,
+            color_group: None,
+            opacity: 1.0,
+            icon: WidgetIcon::None,
+            icon_badge: None,
+            border_highlight: None,
+        }];
+        let base_layout = compute_fused_title_bar_layout(
+            Rect::new(0.0, 0.0, 1280.0, TITLE_BAR_FUSED_HEIGHT),
+            &items,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            0.0,
+            138.0,
+        );
+        // 构造恰好处于迟滞带内的窗口宽度（available = 210dp，介于 min_width=180 与 preferred+buffer=264 之间）。
+        let occupied = base_layout.tab_strip.occupied_right_x;
+        let caption_w = 138.0;
+        let gap = 12.0;
+        let target_bar_w = occupied + TITLE_BAR_MIN_DRAG_WIDTH + gap * 2.0 + 210.0 + caption_w;
+        let bar = Rect::new(0.0, 0.0, target_bar_w, TITLE_BAR_FUSED_HEIGHT);
+        let spec_base = TitleBarInlineSlotSpec::new(180.0, 240.0)
+            .with_enter_buffer(24.0)
+            .with_horizontal_gap(gap);
+
+        let undocked = compute_fused_title_bar_layout_with_inline_slot(
+            bar,
+            &items,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            0.0,
+            caption_w,
+            Some(spec_base.with_was_docked(false)),
+        );
+        assert!(undocked.inline_slot_rect.is_none());
+
+        let stayed_docked = compute_fused_title_bar_layout_with_inline_slot(
+            bar,
+            &items,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            0.0,
+            caption_w,
+            Some(spec_base.with_was_docked(true)),
+        );
+        let slot = stayed_docked
+            .inline_slot_rect
+            .expect("docked slot stays inside hysteresis band");
+        assert!((slot.width() - 210.0).abs() < 0.5);
+
+        // 窄窗口（available < min_width）时即使上一帧已停靠也必须回落，并将空白全数归还拖动带。
+        let narrow_bar = Rect::new(
+            0.0,
+            0.0,
+            occupied + TITLE_BAR_MIN_DRAG_WIDTH + gap * 2.0 + 120.0 + caption_w,
+            TITLE_BAR_FUSED_HEIGHT,
+        );
+        let dropped = compute_fused_title_bar_layout_with_inline_slot(
+            narrow_bar,
+            &items,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            0.0,
+            caption_w,
+            Some(spec_base.with_was_docked(true)),
+        );
+        assert!(dropped.inline_slot_rect.is_none());
+        assert!(
+            (dropped.drag_strip_rect.max().x - dropped.caption_buttons_rect.origin.x).abs() < 1e-4
         );
     }
 }
