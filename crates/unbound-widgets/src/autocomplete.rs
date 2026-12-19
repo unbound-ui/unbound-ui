@@ -648,10 +648,10 @@ mod tests {
         );
         assert_eq!(ov.primitives[3].opacity(), 0.0);
 
-        // 验证四档 SurfaceStyle 解析与顶部微高光响应。
+        // 验证四档 SurfaceStyle 解析（顶部 1px 浮雕高光线已在 #2277 移除）。
         let acrylic = chrome.resolve(crate::SurfaceContext::default().with_supports_backdrop(true));
         assert!(acrylic.backdrop.is_some());
-        assert_eq!(acrylic.primitives.len(), 2);
+        assert_eq!(acrylic.primitives.len(), 1);
         assert_ne!(acrylic.primitives[0].shadow_blur, 0);
 
         let translucent = chrome.resolve(crate::SurfaceContext {
@@ -659,7 +659,7 @@ mod tests {
             ..crate::SurfaceContext::default()
         });
         assert!(translucent.backdrop.is_none());
-        assert_eq!(translucent.primitives.len(), 2);
+        assert_eq!(translucent.primitives.len(), 1);
         assert_ne!(translucent.primitives[0].shadow_blur, 0);
 
         let solid = chrome.resolve(crate::SurfaceContext {

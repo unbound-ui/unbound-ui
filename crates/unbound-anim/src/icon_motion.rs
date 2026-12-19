@@ -3927,7 +3927,7 @@ mod tests {
         }
         .default_spec();
         let mut slot = IconMotionState::new(spec);
-        let policy = MotionPolicy::default();
+        let policy = MotionPolicy::normal();
         let cat = MotionCategory::Decorative;
         let t0 = Instant::now();
 

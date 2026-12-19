@@ -335,8 +335,8 @@ mod tests {
 
         let mut collector = SceneCollector::new(0);
         collector.push(1, output.output);
-        // 亚克力浮层底板 + 1px 顶部微高光（#2000）。
-        assert_eq!(collector.primitives.len(), 2);
+        // 亚克力浮层底板（顶部 1px 浮雕高光线已在 #2277 移除）。
+        assert_eq!(collector.primitives.len(), 1);
         assert_eq!(collector.backdrops.len(), 1);
     }
 }

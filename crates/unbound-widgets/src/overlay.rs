@@ -2908,8 +2908,8 @@ mod tests {
             collector.backdrops[0].corner_radii,
             [ACRYLIC_OVERLAY_RADIUS; 4]
         );
-        // 经 SceneCollector 展开为 2 个图元（主底板 RoundedRect + 1px 顶部微高光）。
-        assert_eq!(collector.primitives.len(), 2);
+        // 经 SceneCollector 展开为 1 个图元（主底板 RoundedRect；顶部 1px 浮雕高光线已在 #2277 移除）。
+        assert_eq!(collector.primitives.len(), 1);
         assert_eq!(
             collector.primitives[0].prim_type(),
             unbound_gpu::data::PrimType::RoundedRect
