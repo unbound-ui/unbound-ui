@@ -3415,7 +3415,7 @@ dependencies = [
 [[package]]
 name = "unbound-updater"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-updater.git?rev=179375f641e5f53b3e5eef6e966e1ae584e49653#179375f641e5f53b3e5eef6e966e1ae584e49653"
+source = "git+https://github.com/unbound-ui/unbound-updater.git?rev=65710644dfde8f2f937fbc2b7cc5722203ccb358#65710644dfde8f2f937fbc2b7cc5722203ccb358"
 dependencies = [
  "ed25519-dalek",
  "flate2",
@@ -3431,7 +3431,7 @@ dependencies = [
 [[package]]
 name = "unbound-updater-core"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-updater.git?rev=179375f641e5f53b3e5eef6e966e1ae584e49653#179375f641e5f53b3e5eef6e966e1ae584e49653"
+source = "git+https://github.com/unbound-ui/unbound-updater.git?rev=65710644dfde8f2f937fbc2b7cc5722203ccb358#65710644dfde8f2f937fbc2b7cc5722203ccb358"
 
 [[package]]
 name = "unbound-updater-ui"

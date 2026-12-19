@@ -23,10 +23,11 @@ use unbound_settings::{
 use unbound_updater_core::{PackManifestOptions, pack_manifest};
 use unbound_updater_ui::{
     AppUpdaterConfig, AppUpdaterRuntime, ArtifactFetcher, BridgeEventOutcome, BridgeHostAction,
-    DetectedSystemProxy, DownloadChunkCallback, ExternalUpdaterLaunchPlan, HttpDownloadResponse,
-    InstallCapability, MirrorLatencyBand, MirrorProbeResult, ProcessLauncher, SharedNetworkProfile,
-    UpdateBannerSnapshot, UpdateSettingsBridge, UpdateStatusBadgeSnapshot, UpdaterBackend,
-    UpdaterError, UpdaterResult, UrlMirrorRule,
+    ConnectivityCheckResult, ConnectivityCheckStatus, DetectedSystemProxy, DownloadChunkCallback,
+    ExternalUpdaterLaunchPlan, HttpDownloadResponse, InstallCapability, MirrorLatencyBand,
+    MirrorProbeResult, ProcessLauncher, SharedNetworkProfile, UpdateBannerSnapshot,
+    UpdateSettingsBridge, UpdateStatusBadgeSnapshot, UpdaterBackend, UpdaterError, UpdaterResult,
+    UrlMirrorRule,
 };
 
 static RT_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1620,4 +1621,141 @@ fn manifest_404_silently_reports_up_to_date_without_network_error() {
         UpdatePhaseState::UpToDate,
         "HTTP 404 on manifest must silently report UpToDate"
     );
+}
+
+struct LayeredConnectivityBackend {
+    result: ConnectivityCheckResult,
+}
+
+impl UpdaterBackend for LayeredConnectivityBackend {
+    fn build_fetcher(
+        &self,
+        _profile: &SharedNetworkProfile,
+        _user_agent: &str,
+    ) -> UpdaterResult<Arc<dyn ArtifactFetcher>> {
+        Err(UpdaterError::network("unused in connectivity test", None))
+    }
+
+    fn probe_mirror(
+        &self,
+        _profile: &SharedNetworkProfile,
+        _user_agent: &str,
+        rule: &UrlMirrorRule,
+    ) -> MirrorProbeResult {
+        MirrorProbeResult {
+            rule_id: rule.id.clone(),
+            probed_url: rule.target.clone(),
+            reachable: false,
+            latency_ms: None,
+            status_code: None,
+            method_used: "NONE",
+            band: MirrorLatencyBand::SlowOrFailed,
+            error: None,
+        }
+    }
+
+    fn test_connectivity(
+        &self,
+        _profile: &SharedNetworkProfile,
+        _user_agent: &str,
+        _probe_url: &str,
+    ) -> Result<String, String> {
+        panic!("test_connectivity_async must call check_connectivity instead of test_connectivity")
+    }
+
+    fn check_connectivity(
+        &self,
+        _profile: &SharedNetworkProfile,
+        _user_agent: &str,
+        _probe_url: &str,
+    ) -> ConnectivityCheckResult {
+        self.result.clone()
+    }
+
+    fn detect_system_proxy(&self) -> DetectedSystemProxy {
+        DetectedSystemProxy::default()
+    }
+
+    fn fetch_rules_document(
+        &self,
+        _profile: &SharedNetworkProfile,
+        _user_agent: &str,
+        _url: &str,
+    ) -> UpdaterResult<String> {
+        Err(UpdaterError::network("unused", None))
+    }
+
+    fn process_launcher(&self) -> Arc<dyn ProcessLauncher> {
+        Arc::new(RecordingLauncher {
+            launched: Arc::new(Mutex::new(Vec::new())),
+        })
+    }
+}
+
+#[test]
+fn test_connectivity_async_separates_manifest_404_summary_and_technical_detail() {
+    let tmp = TempDir::new("layered-connectivity");
+    let app_dir = tmp.path().join("app");
+    let updates_dir = tmp.path().join("updates");
+    fs::create_dir_all(&app_dir).unwrap();
+    fs::create_dir_all(&updates_dir).unwrap();
+    let relaunch_exe = app_dir.join("demo-app");
+    fs::write(&relaunch_exe, b"demo-v1").unwrap();
+
+    let mut config =
+        AppUpdaterConfig::new("unbound-ui/unbound-ui", "demo-app", "1.0.0", "demo-updater")
+            .with_paths(app_dir, updates_dir, relaunch_exe)
+            .with_install_capability(InstallCapability::WritableUserOrPortable);
+    config.target_platform = Some(String::from("linux-x64"));
+    config.app_network_profile_path = Some(tmp.path().join("app-net.toml"));
+
+    let backend = Arc::new(LayeredConnectivityBackend {
+        result: ConnectivityCheckResult {
+            status: ConnectivityCheckStatus::NetworkReachableManifestNotFound,
+            latency_ms: Some(85),
+            primary_url: String::from(
+                "https://github.com/unbound-ui/unbound-ui/releases/latest/download/update-manifest-linux-x64.json",
+            ),
+            primary_status_code: Some(404),
+            primary_error: Some(String::from("HTTP 404 Not Found")),
+            fallback_url: Some(String::from(
+                "https://github.com/unbound-ui/unbound-updater",
+            )),
+            fallback_status_code: Some(200),
+            fallback_error: None,
+            active_mirror_name: Some(String::from("v4.gh-proxy.org")),
+            final_url: Some(String::from("https://v4.gh-proxy.org/probe")),
+        },
+    });
+    let runtime = Arc::new(AppUpdaterRuntime::with_backend(config, backend).unwrap());
+    let bridge = UpdateSettingsBridge::new(Arc::clone(&runtime));
+    let mut store = SettingsStore::new();
+    let mut view_state = SettingsViewState::default();
+
+    bridge.handle_event(
+        &SettingsEvent::NetworkTestConnectivityRequested,
+        &mut store,
+        &mut view_state,
+    );
+    assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+    bridge.sync(&mut view_state);
+
+    let status_text = view_state
+        .network_draft
+        .connectivity_status
+        .expect("connectivity_status should be populated");
+    assert!(status_text.contains("reachable"));
+    assert!(status_text.contains("HTTP 404"));
+
+    let diagnostic = bridge
+        .last_connectivity_diagnostic()
+        .expect("structured diagnostic should be stored");
+    assert_eq!(
+        diagnostic.status,
+        ConnectivityCheckStatus::NetworkReachableManifestNotFound
+    );
+    assert_eq!(diagnostic.summary, status_text);
+    assert!(diagnostic.technical_detail.contains("primary_status=404"));
+    assert!(diagnostic.technical_detail.contains("fallback_status=200"));
+    assert!(diagnostic.technical_detail.contains("v4.gh-proxy.org"));
 }
