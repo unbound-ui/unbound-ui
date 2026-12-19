@@ -1,7 +1,7 @@
 //! 设置系统强类型事件流、视图状态与纯函数状态归约器。
 //!
 //! 严格遵循 ADR-0062 状态持久化红线：
-//! - 所有 [`ScrollableArea`] 均显式声明 `ScrollPersistence::Persist(PersistKey)`；
+//! - 所有 [`ScrollableArea`] 均显式声明 [`ScrollPersistence`]（导航栏 `Persist`，内容区与全页搜索 `Ephemeral`）；
 //! - 所有文件选择、网络探针与更新下载/重启操作仅发射意图事件，框架核心零磁盘 I/O 与零阻塞对话框。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -66,10 +66,10 @@ use super::state::{
 /// 侧边导航栏滚动区的稳定持久化语义键（ADR-0062）。
 pub const NAV_SCROLL_PERSIST_KEY: &str = "settings_system.nav_scroll";
 
-/// 设置主内容区滚动区的稳定持久化语义键（ADR-0062）。
+/// 设置主内容区滚动区的节点哈希基键（ADR-0062 / ADR-0151：当前策略为 `Ephemeral`，保留常量供兼容导出与路由哈希派生）。
 pub const CONTENT_SCROLL_PERSIST_KEY: &str = "settings_system.content_scroll";
 
-/// 全页搜索结果滚动区的稳定持久化语义键（ADR-0062）。
+/// 全页搜索结果滚动区的节点哈希基键（ADR-0062 / ADR-0151：当前策略为 `Ephemeral`，保留常量供兼容导出与查询词哈希派生）。
 pub const FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY: &str = "settings_system.search_results_scroll";
 
 /// 全局全部重置二次确认模态弹窗标识。
@@ -537,9 +537,9 @@ pub struct SettingsViewState {
     pub background_video_path_input: String,
     /// 左侧模块导航列表滚动区（显式声明 ADR-0062 持久化键）。
     pub nav_scroll: ScrollableArea,
-    /// 右侧设置内容面板滚动区（显式声明 ADR-0062 持久化键）。
+    /// 右侧设置内容面板滚动区（显式声明 ADR-0062 `Ephemeral`，渲染时按路由派生独立节点 ID）。
     pub content_scroll: ScrollableArea,
-    /// 全页搜索结果面板滚动区（显式声明 ADR-0062 持久化键）。
+    /// 全页搜索结果面板滚动区（显式声明 ADR-0062 `Ephemeral`，渲染时按查询词派生独立节点 ID）。
     pub search_results_scroll: ScrollableArea,
     /// 历史页面转场状态机字段（内容区转场由 `content_transition_host` 统一自动托管）。
     pub page_transition: PageTransitionState,
@@ -625,13 +625,13 @@ impl Default for SettingsViewState {
             const_fnv1a_hash(CONTENT_SCROLL_PERSIST_KEY, 0, 0),
             Rect::ZERO,
             0.0,
-            ScrollPersistence::Persist(PersistKey::new(CONTENT_SCROLL_PERSIST_KEY)),
+            ScrollPersistence::Ephemeral,
         );
         let search_results_scroll = ScrollableArea::vertical(
             const_fnv1a_hash(FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY, 0, 0),
             Rect::ZERO,
             0.0,
-            ScrollPersistence::Persist(PersistKey::new(FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY)),
+            ScrollPersistence::Ephemeral,
         );
         let initial_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance);
         let initial_route_id = compute_settings_route_id(&initial_module, &[]);

@@ -8401,6 +8401,69 @@ impl<'a> ViewBuilder<'a> {
             .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset)
     }
 
+    /// 在宿主容器存活期间（如单个 Tab 内），为按路由隔离的瞬态滚动区同步偏移记忆。
+    ///
+    /// 状态挂载于 `host_key` 对应的 `WidgetStateStore` 条目下（不落盘、不污染 ADR-0062 快照）：
+    /// - 切换路由时保存上一路由的真实滚动偏移，并在目标路由无既有 `ScrollState` 且未受程序化定位抑制时回填；
+    /// - 宿主容器（如设置 Tab）被关闭卸载后，该内存表随 `host_key` 一并被运行时自动回收。
+    pub fn sync_ephemeral_route_scroll(
+        &self,
+        host_key: u64,
+        route_id: u64,
+        scroll_area_id: u64,
+        suppress_restore: bool,
+    ) {
+        #[derive(Default)]
+        struct EphemeralRouteScrollMemory {
+            last_route: Option<(u64, u64)>,
+            offsets: std::collections::BTreeMap<u64, f32>,
+        }
+
+        let scope_key = |id: u64| {
+            if !self.key_scope.is_root() && id != 0 {
+                self.key_scope.key(id)
+            } else {
+                id
+            }
+        };
+        let effective_host = scope_key(host_key);
+        let effective_scroll = scope_key(scroll_area_id);
+        let mut store = self.widget_state.borrow_mut();
+        let prev = store
+            .get::<EphemeralRouteScrollMemory>(effective_host)
+            .and_then(|mem| mem.last_route);
+        if let Some((prev_route_id, prev_scroll_id)) = prev
+            && prev_route_id != route_id
+        {
+            let prev_y = store
+                .get::<unbound_widgets::ScrollState>(prev_scroll_id)
+                .map_or(0.0, |st| st.offset().y);
+            let saved_target_y = {
+                let mem = store.entry::<EphemeralRouteScrollMemory>(effective_host);
+                if prev_y > 0.0 {
+                    mem.offsets.insert(prev_route_id, prev_y);
+                } else {
+                    mem.offsets.remove(&prev_route_id);
+                }
+                mem.last_route = Some((route_id, effective_scroll));
+                mem.offsets.get(&route_id).copied()
+            };
+            if !suppress_restore
+                && let Some(saved_y) = saved_target_y
+                && saved_y > 0.0
+                && store
+                    .get::<unbound_widgets::ScrollState>(effective_scroll)
+                    .is_none()
+            {
+                let st = store.entry::<unbound_widgets::ScrollState>(effective_scroll);
+                st.set_offset_unclamped(Vec2::new(0.0, saved_y));
+            }
+        } else if prev.is_none() {
+            let mem = store.entry::<EphemeralRouteScrollMemory>(effective_host);
+            mem.last_route = Some((route_id, effective_scroll));
+        }
+    }
+
     /// 只读查询运行时托管的 `ScrollableArea` 最大可滚距离（未注册过时返回 `Vec2::ZERO`）。
     #[must_use]
     pub fn scroll_max_offset(&self, area_id: u64) -> Vec2 {

@@ -19,10 +19,7 @@ use unbound_widgets::{
     NavigationViewPaneDisplayMode, TextInputDesc, WidgetIcon, input_dropdown_row_node,
 };
 
-use crate::event::{
-    CONTENT_SCROLL_PERSIST_KEY, FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY, SettingsEvent,
-    SettingsNavigationIntent, SettingsViewState,
-};
+use crate::event::{SettingsEvent, SettingsNavigationIntent, SettingsViewState};
 use crate::i18n::SettingsStrings;
 use crate::install_artifacts::InstallArtifactsStrings;
 use crate::module::{
@@ -77,11 +74,8 @@ pub(super) fn render_content_pane(
         .map(|d| d.description_for(config.locale))
         .unwrap_or("");
 
-    let (content_scroll_id, content_scroll_persistence) = config.resolve_scroll_target(
-        view_state.content_scroll.id,
-        &view_state.content_scroll.persistence,
-        CONTENT_SCROLL_PERSIST_KEY,
-    );
+    let (content_scroll_id, content_scroll_persistence) =
+        config.resolve_content_scroll_target(view_state.current_route_id());
 
     let mut pane_desc = RawNodeDesc::container()
         .column()
@@ -514,7 +508,7 @@ fn settings_module_page_id(module_id: &SettingsModuleId) -> u64 {
 }
 
 /// 渲染全页搜索结果列表视图（`SettingsSearchResultMode::DropdownAndFullPage`），
-/// 显式声明 ADR-0062 `ScrollPersistence::Persist`，顶部共享极简冻结大标题，
+/// 显式声明 ADR-0062 `ScrollPersistence::Ephemeral`（按查询词隔离节点 ID），顶部共享极简冻结大标题，
 /// 滚动区首部依次承载 `SoftRestart` 横幅、`PageTopBanner` 插槽与搜索命中摘要。
 #[expect(clippy::too_many_arguments)]
 fn render_full_page_search_results(
@@ -536,11 +530,8 @@ fn render_full_page_search_results(
         config.locale,
         usize::MAX,
     );
-    let (search_scroll_id, search_scroll_persistence) = config.resolve_scroll_target(
-        view_state.search_results_scroll.id,
-        &view_state.search_results_scroll.persistence,
-        FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY,
-    );
+    let (search_scroll_id, search_scroll_persistence) =
+        config.resolve_search_results_scroll_target(&view_state.search_query);
 
     let mut scroll_desc = RawNodeDesc::container()
         .column()
