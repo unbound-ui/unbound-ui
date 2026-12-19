@@ -130,7 +130,7 @@ pub(super) fn render_content_pane(
             header_wrap.flex_shrink = 0.0;
             header_wrap.min_width = Dim::px(0.0);
             pane.container(mix_key(root_key, 0xc017_a001), header_wrap, |center| {
-                if registry.search_enabled() {
+                if registry.search_enabled() && config.show_search_bar {
                     render_centered_search_bar(
                         center,
                         root_key,
@@ -1029,6 +1029,38 @@ pub fn render_settings_backup_and_reset_section(
     });
 }
 
+/// 独立渲染设置搜索框及其锚定联想下拉浮层（复用 [`SETTINGS_SEARCH_INPUT_KEY`] 与
+/// [`SETTINGS_SEARCH_DROPDOWN_KEY`]，供宿主在融合标题栏等外部槽位中直接挂载）。
+///
+/// 当 `max_width` 或 `input_height` 为 `None` 时保留默认自适应宽度与标准输入框高度；
+/// 传入紧凑高度（如 `Some(28.0)`）可适配融合标题栏内联槽位。
+/// 联想下拉面板经 `OverlaySurface::popover` 输出至独立浮层通道，不会被带
+/// `NodeFlags::CLIP` 的父容器裁剪。
+#[expect(clippy::too_many_arguments)]
+pub fn render_settings_search_bar(
+    parent: &mut ViewBuilder<'_>,
+    container_key: u64,
+    config: &SettingsViewConfig<'_>,
+    store: &SettingsStore,
+    view_state: &SettingsViewState,
+    registry: &SettingsRegistry,
+    max_width: Option<f32>,
+    input_height: Option<f32>,
+) {
+    let strings = config.resolved_strings();
+    render_settings_search_bar_with_strings(
+        parent,
+        container_key,
+        config,
+        store,
+        view_state,
+        registry,
+        &strings,
+        max_width,
+        input_height,
+    );
+}
+
 fn render_centered_search_bar(
     parent: &mut ViewBuilder<'_>,
     root_key: u64,
@@ -1038,8 +1070,6 @@ fn render_centered_search_bar(
     registry: &SettingsRegistry,
     strings: &SettingsStrings,
 ) {
-    let viewport_rect = parent.viewport_rect();
-    let has_query = !view_state.search_query.trim().is_empty();
     let mut wrap_desc = RawNodeDesc::container()
         .row()
         .width(Dim::percent(100.0))
@@ -1050,107 +1080,153 @@ fn render_centered_search_bar(
     wrap_desc.min_width = Dim::px(0.0);
 
     parent.container(mix_key(root_key, 0xc017_5ea0), wrap_desc, |row| {
-        let mut slot_desc = RawNodeDesc::container().column().width(Dim::percent(100.0));
-        slot_desc.max_width = Dim::px(480.0);
-        slot_desc.min_width = Dim::px(0.0);
-        slot_desc.flex_shrink = 1.0;
+        render_settings_search_bar_with_strings(
+            row,
+            mix_key(root_key, 0xc017_5ea1),
+            config,
+            store,
+            view_state,
+            registry,
+            strings,
+            Some(480.0),
+            None,
+        );
+    });
+}
 
-        row.container(mix_key(root_key, 0xc017_5ea1), slot_desc, |slot| {
-            let effective_anchor = slot
-                .widget_rect(SETTINGS_SEARCH_INPUT_KEY)
-                .filter(|r| !r.is_empty())
-                .unwrap_or_else(|| {
-                    let w = (viewport_rect.width() - 320.0).clamp(240.0, 480.0);
-                    let x = (viewport_rect.origin.x + (viewport_rect.width() - w) * 0.5).max(16.0);
-                    Rect::new(x, 24.0, w, typography::geometry::INPUT_HEIGHT)
-                });
+#[expect(clippy::too_many_arguments)]
+fn render_settings_search_bar_with_strings(
+    parent: &mut ViewBuilder<'_>,
+    container_key: u64,
+    config: &SettingsViewConfig<'_>,
+    store: &SettingsStore,
+    view_state: &SettingsViewState,
+    registry: &SettingsRegistry,
+    strings: &SettingsStrings,
+    max_width: Option<f32>,
+    input_height: Option<f32>,
+) {
+    if !registry.search_enabled() {
+        return;
+    }
 
-            slot.unscoped(|ui| {
-                ui.text_input(
-                    SETTINGS_SEARCH_INPUT_KEY,
-                    TextInputDesc::new(Rect::ZERO)
-                        .placeholder(strings.search_placeholder)
-                        .clearable(true),
+    let viewport_rect = parent.viewport_rect();
+    let has_query = !view_state.search_query.trim().is_empty();
+    let effective_max_width = max_width.filter(|w| w.is_finite() && *w > 0.0);
+    let effective_height = input_height.filter(|h| h.is_finite() && *h > 0.0);
+
+    let mut slot_desc = RawNodeDesc::container().column().width(Dim::percent(100.0));
+    if let Some(w) = effective_max_width {
+        slot_desc.max_width = Dim::px(w);
+    }
+    slot_desc.min_width = Dim::px(0.0);
+    slot_desc.flex_shrink = 1.0;
+
+    parent.container(container_key, slot_desc, |slot| {
+        let effective_anchor = slot
+            .widget_rect(SETTINGS_SEARCH_INPUT_KEY)
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| {
+                let fallback_max = effective_max_width.unwrap_or(480.0);
+                let w = (viewport_rect.width() - 320.0).clamp(240.0, fallback_max.max(240.0));
+                let x = (viewport_rect.origin.x + (viewport_rect.width() - w) * 0.5).max(16.0);
+                let h = effective_height.unwrap_or(typography::geometry::INPUT_HEIGHT);
+                Rect::new(x, 24.0, w, h)
+            });
+
+        slot.unscoped(|ui| {
+            let input_desc = TextInputDesc::new(Rect::ZERO)
+                .placeholder(strings.search_placeholder)
+                .clearable(true);
+            if let Some(h) = effective_height {
+                let mut input_layout = RawNodeDesc::container()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::px(h))
+                    .flags(NodeFlags::CLIP);
+                input_layout.min_width = Dim::px(0.0);
+                input_layout.flex_shrink = 1.0;
+                ui.add_with_layout(SETTINGS_SEARCH_INPUT_KEY, input_layout, input_desc);
+            } else {
+                ui.text_input(SETTINGS_SEARCH_INPUT_KEY, input_desc);
+            }
+
+            if view_state.search_dropdown_open && has_query {
+                let hits = SettingsSearchIndex::search_with_store(
+                    registry,
+                    store,
+                    Some(view_state),
+                    &view_state.search_query,
+                    config.locale,
+                    config.max_search_results.max(1),
                 );
+                let dropdown_items: Vec<InputDropdownItem> = if hits.is_empty() {
+                    vec![
+                        InputDropdownItem::new(
+                            "settings.search.no_results",
+                            strings.search_no_results,
+                        )
+                        .with_enabled(false),
+                    ]
+                } else {
+                    hits.iter()
+                        .enumerate()
+                        .map(|(idx, hit)| {
+                            let row_key =
+                                input_dropdown_row_node(SETTINGS_SEARCH_DROPDOWN_KEY, idx);
+                            ui.bind_action(row_key, search_hit_event(hit));
+                            let leading_icon = registry
+                                .find_module(&hit.module_id)
+                                .map(|m| m.icon.clone())
+                                .unwrap_or_else(|| WidgetIcon::from(FluentIcon::Search));
+                            InputDropdownItem::new(hit.item_id.clone(), hit.title.clone())
+                                .with_leading_icon(leading_icon)
+                                .with_trailing_text(hit.module_title.clone())
+                        })
+                        .collect()
+                };
 
-                if view_state.search_dropdown_open && has_query {
-                    let hits = SettingsSearchIndex::search_with_store(
-                        registry,
-                        store,
-                        Some(view_state),
-                        &view_state.search_query,
-                        config.locale,
-                        config.max_search_results.max(1),
-                    );
-                    let dropdown_items: Vec<InputDropdownItem> = if hits.is_empty() {
-                        vec![
-                            InputDropdownItem::new(
-                                "settings.search.no_results",
-                                strings.search_no_results,
-                            )
-                            .with_enabled(false),
-                        ]
-                    } else {
-                        hits.iter()
-                            .enumerate()
-                            .map(|(idx, hit)| {
-                                let row_key =
-                                    input_dropdown_row_node(SETTINGS_SEARCH_DROPDOWN_KEY, idx);
-                                ui.bind_action(row_key, search_hit_event(hit));
-                                let leading_icon = registry
-                                    .find_module(&hit.module_id)
-                                    .map(|m| m.icon.clone())
-                                    .unwrap_or_else(|| WidgetIcon::from(FluentIcon::Search));
-                                InputDropdownItem::new(hit.item_id.clone(), hit.title.clone())
-                                    .with_leading_icon(leading_icon)
-                                    .with_trailing_text(hit.module_title.clone())
-                            })
-                            .collect()
-                    };
+                let selected_index = if hits.is_empty() {
+                    None
+                } else {
+                    view_state
+                        .search_highlighted_index
+                        .map(|idx| idx.min(hits.len() - 1))
+                };
 
-                    let selected_index = if hits.is_empty() {
-                        None
-                    } else {
-                        view_state
-                            .search_highlighted_index
-                            .map(|idx| idx.min(hits.len() - 1))
-                    };
+                let mut dropdown_desc = InputDropdownDesc::new(effective_anchor, viewport_rect)
+                    .with_density(InputDropdownDensity::Comfortable)
+                    .with_items(dropdown_items)
+                    .with_show_leading_icons(!hits.is_empty())
+                    .with_selected_index(selected_index);
 
-                    let mut dropdown_desc = InputDropdownDesc::new(effective_anchor, viewport_rect)
-                        .with_density(InputDropdownDensity::Comfortable)
-                        .with_items(dropdown_items)
-                        .with_show_leading_icons(!hits.is_empty())
-                        .with_selected_index(selected_index);
-
-                    if config.show_search_shortcut_footer {
-                        dropdown_desc = dropdown_desc.with_footer(
-                            InputDropdownFooter::new()
-                                .with_caption(strings.search_shortcut_footer_caption)
-                                .with_shortcut_popover_title(strings.search_shortcut_popover_title)
-                                .with_shortcuts(vec![
-                                    InputDropdownShortcutItem::new(
-                                        strings.search_shortcut_navigate,
-                                        "Up / Down",
-                                    )
-                                    .with_keys(vec!["Up".to_owned(), "Down".to_owned()]),
-                                    InputDropdownShortcutItem::new(
-                                        strings.search_shortcut_open,
-                                        "Enter",
-                                    ),
-                                    InputDropdownShortcutItem::new(
-                                        strings.search_shortcut_clear,
-                                        "Esc",
-                                    ),
-                                ]),
-                        );
-                    }
-
-                    ui.add(
-                        SETTINGS_SEARCH_DROPDOWN_KEY,
-                        SettingsSearchDropdownWidget::new(dropdown_desc),
+                if config.show_search_shortcut_footer {
+                    dropdown_desc = dropdown_desc.with_footer(
+                        InputDropdownFooter::new()
+                            .with_caption(strings.search_shortcut_footer_caption)
+                            .with_shortcut_popover_title(strings.search_shortcut_popover_title)
+                            .with_shortcuts(vec![
+                                InputDropdownShortcutItem::new(
+                                    strings.search_shortcut_navigate,
+                                    "Up / Down",
+                                )
+                                .with_keys(vec!["Up".to_owned(), "Down".to_owned()]),
+                                InputDropdownShortcutItem::new(
+                                    strings.search_shortcut_open,
+                                    "Enter",
+                                ),
+                                InputDropdownShortcutItem::new(
+                                    strings.search_shortcut_clear,
+                                    "Esc",
+                                ),
+                            ]),
                     );
                 }
-            });
+
+                ui.add(
+                    SETTINGS_SEARCH_DROPDOWN_KEY,
+                    SettingsSearchDropdownWidget::new(dropdown_desc),
+                );
+            }
         });
     });
 }

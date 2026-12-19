@@ -66,7 +66,7 @@ pub use self::declarative::{
     sync_declarative_inputs_to_store,
 };
 pub use self::decoder::SettingsActionDecoder;
-pub use self::header::render_settings_backup_and_reset_section;
+pub use self::header::{render_settings_backup_and_reset_section, render_settings_search_bar};
 pub use self::keys::{
     ANIMATION_SPEED_PRESETS, BASE_FRAME_RATE_CAP_PRESETS, BG_BLUR_PRESETS, BG_OPACITY_PRESETS,
     BG_SCRIM_PRESETS, DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH,
@@ -240,7 +240,9 @@ pub struct SettingsViewConfig<'a> {
     pub show_sidebar: bool,
     /// 左侧导航栏背景材质模式（默认 [`SettingsSidebarSurface::Transparent`]）。
     pub sidebar_surface: SettingsSidebarSurface,
-    /// 是否在外观与背景模块顶部渲染紧凑实时预览卡（默认 `true`，始终随滚动区正文滚动）。
+    /// 是否在设置页内顶部渲染居中搜索框（默认 `true`；宿主将搜索框停靠至标题栏等外部槽位时可设为 `false`）。
+    pub show_search_bar: bool,
+    /// 控制是否在内置模块页面顶部渲染紧凑实时预览卡（默认 `true`，始终随滚动区正文滚动）。
     pub show_preview_card: bool,
     /// 顶部预览卡底层真实壁纸/图片/共享视频表面句柄（默认回退至解析矢量渐变）。
     pub preview_backdrop_visual: PreviewBackdropVisual,
@@ -299,6 +301,7 @@ impl Default for SettingsViewConfig<'_> {
         Self {
             show_sidebar: true,
             sidebar_surface: SettingsSidebarSurface::Transparent,
+            show_search_bar: true,
             show_preview_card: true,
             preview_backdrop_visual: PreviewBackdropVisual::None,
             preview_blurred_backdrop_asset: None,
@@ -343,6 +346,13 @@ impl<'a> SettingsViewConfig<'a> {
     #[must_use]
     pub const fn with_sidebar(mut self, show_sidebar: bool) -> Self {
         self.show_sidebar = show_sidebar;
+        self
+    }
+
+    /// 控制是否在设置页内顶部渲染居中搜索框（默认 `true`；宿主将搜索框停靠至标题栏等外部槽位时可设为 `false`）。
+    #[must_use]
+    pub const fn with_search_bar(mut self, show_search_bar: bool) -> Self {
+        self.show_search_bar = show_search_bar;
         self
     }
 
@@ -1503,6 +1513,20 @@ pub trait SettingsViewBuilderExt {
         hooks: &mut dyn SettingsRenderHooks,
     ) -> NodeId;
 
+    /// 声明式独立挂载设置搜索框及其锚定联想下拉浮层（复用 [`SETTINGS_SEARCH_INPUT_KEY`] 与
+    /// [`SETTINGS_SEARCH_DROPDOWN_KEY`]，供宿主在标题栏内联槽位等外部位置复用）。
+    #[expect(clippy::too_many_arguments)]
+    fn settings_search_bar(
+        &mut self,
+        container_key: u64,
+        config: &SettingsViewConfig<'_>,
+        store: &SettingsStore,
+        view_state: &SettingsViewState,
+        registry: &SettingsRegistry,
+        max_width: Option<f32>,
+        input_height: Option<f32>,
+    );
+
     /// 声明式挂载三态明暗切换按钮（[`ThemeModeToggleDesc`]），点击自动绑定下一主题偏好动作。
     fn theme_mode_toggle(
         &mut self,
@@ -1524,6 +1548,28 @@ impl SettingsViewBuilderExt for ViewBuilder<'_> {
         hooks: &mut dyn SettingsRenderHooks,
     ) -> NodeId {
         render_settings_view(self, key, config, store, view_state, registry, hooks)
+    }
+
+    fn settings_search_bar(
+        &mut self,
+        container_key: u64,
+        config: &SettingsViewConfig<'_>,
+        store: &SettingsStore,
+        view_state: &SettingsViewState,
+        registry: &SettingsRegistry,
+        max_width: Option<f32>,
+        input_height: Option<f32>,
+    ) {
+        render_settings_search_bar(
+            self,
+            container_key,
+            config,
+            store,
+            view_state,
+            registry,
+            max_width,
+            input_height,
+        );
     }
 
     fn theme_mode_toggle(

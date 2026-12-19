@@ -4482,3 +4482,243 @@ fn settings_content_scroll_isolated_per_route_and_ephemeral() {
         cfg.resolve_search_results_scroll_target("  proxy  ").0
     );
 }
+
+#[test]
+fn settings_search_bar_config_and_external_docking_preserve_key_and_overlay() {
+    use super::{
+        SETTINGS_SEARCH_DROPDOWN_KEY, SETTINGS_SEARCH_INPUT_KEY, SettingsViewBuilderExt,
+        SettingsViewConfig, render_settings_view,
+    };
+    use crate::{
+        NoopSettingsHooks, SettingsActionDecoder, SettingsRegistry, SettingsStore,
+        SettingsViewState,
+    };
+    use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
+    use unbound_app::{
+        AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
+        ViewBuilder,
+    };
+    use unbound_math::Vec2;
+    use unbound_widgets::{InputDropdownState, ScrollPersistence, input_dropdown_scroll_node};
+
+    // 1. 默认 show_search_bar 为 true，with_search_bar(false) 正确关闭。
+    let default_cfg = SettingsViewConfig::new(Locale::EnUs);
+    assert!(default_cfg.show_search_bar);
+    let hidden_cfg = SettingsViewConfig::new(Locale::EnUs).with_search_bar(false);
+    assert!(!hidden_cfg.show_search_bar);
+
+    struct DockState {
+        store: SettingsStore,
+        view_state: SettingsViewState,
+        registry: SettingsRegistry,
+        docked_external: bool,
+    }
+
+    struct DockApp;
+
+    impl Application for DockApp {
+        type State = DockState;
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            DockState {
+                store: SettingsStore::default(),
+                view_state: SettingsViewState::new(),
+                registry: SettingsRegistry::with_default_modules(),
+                docked_external: false,
+            }
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+            let mut hooks = NoopSettingsHooks;
+            let cfg = SettingsViewConfig::new(Locale::EnUs).with_search_bar(!state.docked_external);
+            if state.docked_external {
+                // 模拟带有 NodeFlags::CLIP 的融合标题栏 center 容器。
+                let header_desc = RawNodeDesc::container()
+                    .row()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::px(40.0))
+                    .flags(NodeFlags::CLIP);
+                view.container(0x7171_e000, header_desc, |title_bar| {
+                    title_bar.settings_search_bar(
+                        0x7171_e001,
+                        &cfg,
+                        &state.store,
+                        &state.view_state,
+                        &state.registry,
+                        Some(360.0),
+                        Some(28.0),
+                    );
+                });
+            }
+            let mut vs = state.view_state.clone();
+            render_settings_view(
+                view,
+                0x5e77_0001,
+                &cfg,
+                &state.store,
+                &mut vs,
+                &state.registry,
+                &mut hooks,
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(DockApp, Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+
+    // 2. 页内态：默认挂载 SETTINGS_SEARCH_INPUT_KEY，无查询时不挂载下拉浮层。
+    assert!(
+        rt.context()
+            .widget_rect(SETTINGS_SEARCH_INPUT_KEY)
+            .is_some(),
+        "default show_search_bar=true must render SETTINGS_SEARCH_INPUT_KEY in-page"
+    );
+    assert!(
+        rt.context()
+            .widget_rect(SETTINGS_SEARCH_DROPDOWN_KEY)
+            .is_none(),
+        "empty search query must not render SETTINGS_SEARCH_DROPDOWN_KEY"
+    );
+
+    // Tab 聚焦搜索框并输入查询词。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    assert_eq!(rt.context().focused_raw(), Some(SETTINGS_SEARCH_INPUT_KEY));
+    rt.context_mut()
+        .set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, "theme".to_owned());
+    let mut vs = rt.state().view_state.clone();
+    let registry = rt.state().registry.clone();
+    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry);
+    rt.state_mut().view_state = vs;
+    assert!(rt.state().view_state.search_dropdown_open);
+
+    // 3. 切换为外部停靠态（show_search_bar=false + 标题栏 CLIP 容器挂载 settings_search_bar）：
+    //    焦点、文本值、搜索框键与联想下拉键均保持一致，且下拉以独立浮层输出不受 CLIP 裁剪。
+    rt.state_mut().docked_external = true;
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    let _ = rt.frame(0.0);
+
+    let docked_rect = rt
+        .context()
+        .widget_rect(SETTINGS_SEARCH_INPUT_KEY)
+        .expect("docked external settings_search_bar must mount SETTINGS_SEARCH_INPUT_KEY");
+    assert!(
+        (docked_rect.height() - 28.0).abs() <= 1.5,
+        "compact input_height=Some(28.0) should constrain input height near 28px, got {}",
+        docked_rect.height()
+    );
+    assert!(
+        docked_rect.origin.y < 40.0,
+        "docked search bar should reside inside title bar height (<=40px), got y={}",
+        docked_rect.origin.y
+    );
+    assert_eq!(
+        rt.context().focused_raw(),
+        Some(SETTINGS_SEARCH_INPUT_KEY),
+        "focus must survive docking switch"
+    );
+    assert_eq!(
+        rt.context()
+            .text_input_value(SETTINGS_SEARCH_INPUT_KEY)
+            .as_deref(),
+        Some("theme"),
+        "search input text must survive docking switch"
+    );
+    let scroll_node = input_dropdown_scroll_node(SETTINGS_SEARCH_DROPDOWN_KEY);
+    assert!(
+        rt.scroll_areas()
+            .iter()
+            .any(|area| area.id == scroll_node && area.persistence == ScrollPersistence::Ephemeral),
+        "docked search dropdown must register Ephemeral scroll overlay even inside NodeFlags::CLIP parent"
+    );
+    assert!(
+        rt.context()
+            .state_store()
+            .get::<InputDropdownState>(SETTINGS_SEARCH_DROPDOWN_KEY)
+            .is_some(),
+        "docked search bar with query and open flag must mount SETTINGS_SEARCH_DROPDOWN_KEY"
+    );
+
+    // 4. 再切回页内态：焦点与搜索文本仍保持不丢失。
+    rt.state_mut().docked_external = false;
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    let in_page_rect = rt
+        .context()
+        .widget_rect(SETTINGS_SEARCH_INPUT_KEY)
+        .expect("switching back to in-page mode must keep SETTINGS_SEARCH_INPUT_KEY");
+    assert!(
+        in_page_rect.origin.y >= 20.0,
+        "in-page search bar should render inside settings page header"
+    );
+    assert_eq!(
+        rt.context().focused_raw(),
+        Some(SETTINGS_SEARCH_INPUT_KEY),
+        "focus must survive switching back to in-page mode"
+    );
+    assert_eq!(
+        rt.context()
+            .text_input_value(SETTINGS_SEARCH_INPUT_KEY)
+            .as_deref(),
+        Some("theme"),
+        "search input text must survive switching back to in-page mode"
+    );
+}
+
+#[test]
+fn settings_search_bar_hidden_in_page_without_external_host() {
+    use super::{SETTINGS_SEARCH_INPUT_KEY, SettingsViewConfig, render_settings_view};
+    use crate::{NoopSettingsHooks, SettingsRegistry, SettingsStore, SettingsViewState};
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+    };
+    use unbound_math::Vec2;
+
+    struct HiddenSearchApp;
+
+    impl Application for HiddenSearchApp {
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                SettingsStore::default(),
+                SettingsViewState::new(),
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+            let mut hooks = NoopSettingsHooks;
+            let cfg = SettingsViewConfig::new(Locale::EnUs).with_search_bar(false);
+            let mut vs = state.1.clone();
+            render_settings_view(
+                view,
+                0x5e77_0002,
+                &cfg,
+                &state.0,
+                &mut vs,
+                &state.2,
+                &mut hooks,
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(HiddenSearchApp, Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+
+    assert!(
+        rt.context()
+            .widget_rect(SETTINGS_SEARCH_INPUT_KEY)
+            .is_none(),
+        "show_search_bar=false without external host must not mount SETTINGS_SEARCH_INPUT_KEY"
+    );
+}
