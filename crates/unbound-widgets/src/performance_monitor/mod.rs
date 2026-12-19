@@ -1617,10 +1617,13 @@ fn emit_standard<T>(
         );
     }
 
-    // 4. 底部锚定区：紧凑底栏 + CPU/GPU 堆叠占比条（严格收在 `rect.max().y - pad` 内）
+    // 4. 底部锚定区：紧凑底栏 + CPU/GPU 图例与细圆角比例条（严格收在 `rect.max().y - pad` 内）
     let footer_h = 14.0;
     let footer_y = (rect.max().y - pad - footer_h).max(tabs_y + tabs_h + 4.0);
-    let cpu_bar_h = 22.0;
+    let legend_h = 14.0;
+    let bar_gap = 5.0;
+    let bar_h = 7.0;
+    let cpu_bar_h = legend_h + bar_gap + bar_h;
     let cpu_bar_y = footer_y - cpu_bar_h - 6.0;
 
     let cap_str = if snap.fps_limit == 0 {
@@ -1651,93 +1654,96 @@ fn emit_standard<T>(
         );
     }
 
-    // CPU / GPU 堆叠比例条（遵循 ADR-0127 柔底克制配色，消除双高饱和实心块与浅字对比度风险）
+    // CPU / GPU 拆解：上方双端独立图例 + 下方细圆角双段比例条（永不溢出且 24 态图元数恒定）
     if cpu_bar_y >= tabs_y + tabs_h + 6.0 {
         let cpu_ms = snap.cpu.total_ms();
         let gpu_ms = snap.gpu.map_or(0.0, |g| g.total_ms);
         let sum_ms = (cpu_ms + gpu_ms).max(0.001);
-        let cpu_frac = (cpu_ms / sum_ms).clamp(0.15, 0.85);
-        let bar_rect = Rect::new(rect.origin.x + pad, cpu_bar_y, inner_w, cpu_bar_h);
-        out.primitives.push(outlined(
-            bar_rect,
-            5.0,
-            Token::SURFACE_SUNKEN,
-            Token::CARD_BORDER,
-            1.0,
-            0.0,
-            z + 1,
-        ));
-        let cpu_w = ((inner_w - 4.0) * cpu_frac).max(24.0);
-        let gpu_w = (inner_w - 4.0 - cpu_w - 2.0).max(0.0);
-        let cpu_seg = Rect::new(
-            bar_rect.origin.x + 2.0,
-            bar_rect.origin.y + 2.0,
-            cpu_w,
-            cpu_bar_h - 4.0,
-        );
-        out.primitives.push(outlined(
-            cpu_seg,
-            3.0,
-            Token::PRIMARY_SOFT,
-            Token::CONTROL_STROKE_SUBTLE,
-            1.0,
-            0.0,
-            z + 2,
-        ));
+        let cpu_frac = if snap.gpu.is_some() {
+            (cpu_ms / sum_ms).clamp(0.08, 0.92)
+        } else {
+            1.0
+        };
+
+        let dot_size = 6.0;
+        let dot_y = cpu_bar_y + (legend_h - dot_size) * 0.5;
+        let half_w = ((inner_w - 8.0) * 0.5).max(40.0);
+
+        // 左侧图例：圆点 + CPU 耗时
+        let left_dot = Rect::new(rect.origin.x + pad, dot_y, dot_size, dot_size);
+        out.primitives
+            .push(surface(left_dot, dot_size * 0.5, Token::PRIMARY, z + 2));
         let cpu_label = format!("CPU {:.2} ms", cpu_ms);
         push_text(
             out,
             &cpu_label,
             Rect::new(
-                cpu_seg.origin.x + 6.0,
-                cpu_seg.origin.y,
-                (cpu_seg.size.x - 8.0).max(20.0),
-                cpu_seg.size.y,
+                left_dot.max().x + 5.0,
+                cpu_bar_y,
+                (half_w - dot_size - 5.0).max(24.0),
+                legend_h,
             ),
             font_size::MICRO,
-            weight::SEMIBOLD,
+            weight::REGULAR,
             AlignX::Left,
             AlignY::Middle,
             Token::TEXT_PRIMARY,
-            z + 3,
+            z + 2,
         );
-        if gpu_w >= 24.0 {
-            let gpu_seg = Rect::new(
-                cpu_seg.max().x + 2.0,
-                bar_rect.origin.y + 2.0,
-                gpu_w,
-                cpu_bar_h - 4.0,
-            );
-            out.primitives.push(outlined(
-                gpu_seg,
-                3.0,
-                Token::CONTROL_FILL,
-                Token::CONTROL_STROKE_SUBTLE,
-                1.0,
-                0.0,
-                z + 2,
-            ));
-            let gpu_label = snap.gpu.map_or_else(
-                || "GPU N/A".to_owned(),
-                |g| format!("GPU {:.2} ms", g.total_ms),
-            );
-            push_text(
-                out,
-                &gpu_label,
-                Rect::new(
-                    gpu_seg.origin.x + 4.0,
-                    gpu_seg.origin.y,
-                    (gpu_seg.size.x - 8.0).max(20.0),
-                    gpu_seg.size.y,
-                ),
-                font_size::MICRO,
-                weight::SEMIBOLD,
-                AlignX::Right,
-                AlignY::Middle,
-                Token::TEXT_PRIMARY,
-                z + 3,
-            );
-        }
+
+        // 右侧图例：GPU 耗时 / N/A + 圆点
+        let right_dot = Rect::new(rect.max().x - pad - dot_size, dot_y, dot_size, dot_size);
+        out.primitives.push(surface(
+            right_dot,
+            dot_size * 0.5,
+            Token::CONTROL_STROKE_STRONG,
+            z + 2,
+        ));
+        let gpu_label = snap.gpu.map_or_else(
+            || "GPU N/A".to_owned(),
+            |g| format!("GPU {:.2} ms", g.total_ms),
+        );
+        push_text(
+            out,
+            &gpu_label,
+            Rect::new(
+                right_dot.origin.x - 5.0 - (half_w - dot_size - 5.0).max(24.0),
+                cpu_bar_y,
+                (half_w - dot_size - 5.0).max(24.0),
+                legend_h,
+            ),
+            font_size::MICRO,
+            weight::REGULAR,
+            AlignX::Right,
+            AlignY::Middle,
+            Token::TEXT_SECONDARY,
+            z + 2,
+        );
+
+        // 下方 7px 细圆角双段比例条（无内嵌文字，遵循 ADR-0127 克制配色）
+        let bar_y = cpu_bar_y + legend_h + bar_gap;
+        let bar_rect = Rect::new(rect.origin.x + pad, bar_y, inner_w, bar_h);
+        out.primitives
+            .push(surface(bar_rect, bar_h * 0.5, Token::SURFACE_SUNKEN, z + 1));
+
+        let seg_gap = if snap.gpu.is_some() { 2.0 } else { 0.0 };
+        let usable_w = (inner_w - seg_gap).max(0.0);
+        let cpu_w = (usable_w * cpu_frac).clamp(0.0, usable_w);
+        let gpu_w = if snap.gpu.is_some() {
+            (usable_w - cpu_w).max(0.0)
+        } else {
+            0.0
+        };
+        let cpu_seg = Rect::new(bar_rect.origin.x, bar_y, cpu_w, bar_h);
+        out.primitives
+            .push(surface(cpu_seg, bar_h * 0.5, Token::PRIMARY, z + 2));
+        let gpu_seg = Rect::new(cpu_seg.max().x + seg_gap, bar_y, gpu_w, bar_h);
+        out.primitives.push(surface(
+            gpu_seg,
+            bar_h * 0.5,
+            Token::CONTROL_STROKE_STRONG,
+            z + 2,
+        ));
     }
 
     // 5. 严格受控的滚动图表区（绝不向下冲出卡片边框）
@@ -2435,7 +2441,7 @@ fn emit_history_bars(
             let h = (plot.size.y * frac).max(1.5);
             let x = plot.origin.x + idx as f32 * step;
             let color = if sample.is_idle_wake {
-                Token::TEXT_SECONDARY
+                Token::CONTROL_STROKE_STRONG
             } else if metric == PerformanceChartMetric::FrameTimeMs && val > budget_ms {
                 Token::ERROR
             } else if metric == PerformanceChartMetric::FrameTimeMs && val > budget_ms * 0.75 {

@@ -658,6 +658,53 @@ fn f9_overlay_top_dock_avoids_title_bar_safe_insets_ltr_rtl_and_no_chrome() {
             rtl_rect.origin.y
         );
     }
+
+    // 真实宿主运行时场景：启用自定义标题栏（如 showcase 上报 top_inset = 56.0）后，
+    // TopLeft 与 TopRight 停靠矩形顶边必须 >= title_bar_height + DEFAULT_PERF_MARGIN。
+    struct CustomChromeApp {
+        title_bar_height: f32,
+    }
+    impl Application for CustomChromeApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.set_devtools_top_inset(self.title_bar_height);
+            ui.container(9201, RawNodeDesc::container().size(1280.0, 800.0), |_| {});
+        }
+    }
+
+    let title_bar_height = 56.0;
+    let mut h = KeyboardA11yHarness::new(CustomChromeApp { title_bar_height }, 1280, 800);
+    h.settle_frame();
+    h.key_tap(AppKey::F(9), Modifiers::default());
+    h.settle_frame();
+
+    for corner in [
+        PerformanceMonitorCorner::TopLeft,
+        PerformanceMonitorCorner::TopRight,
+    ] {
+        h.runtime_mut().performance_mut().monitor_state.corner = corner;
+        h.runtime_mut().request_full_rebuild();
+        h.settle_frame();
+        let rect = h
+            .runtime()
+            .performance()
+            .effective_overlay_rect(vp, h.runtime().perf_monitor_safe_insets());
+        assert!(
+            rect.origin.y >= title_bar_height + DEFAULT_PERF_MARGIN - 1e-3,
+            "custom title bar {corner:?} top edge {} must be >= {}",
+            rect.origin.y,
+            title_bar_height + DEFAULT_PERF_MARGIN
+        );
+    }
 }
 
 /// 验收 8（#2308）：非穿透模式下消费空白区指针事件、悬停触发反馈、左键拖拽移动并降级跳过模糊 Pass、

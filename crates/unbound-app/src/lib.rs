@@ -26189,7 +26189,7 @@ impl<A: Application> AppRuntime<A> {
             self.performance.update_drag(pos);
             let vp = self.devtools_content_viewport();
             let viewport_rect = Rect::new(vp.origin.x, vp.origin.y, vp.size.x, vp.size.y);
-            let safe_insets = self.ctx.title_bar_safe_insets();
+            let safe_insets = self.perf_monitor_safe_insets();
             self.performance.end_drag(viewport_rect, safe_insets);
             self.ctx.pointer = self.to_host_pointer(pos);
             self.force_rebuild = true;
@@ -30818,7 +30818,7 @@ impl<A: Application> AppRuntime<A> {
                 host_content_vp.size.x,
                 host_content_vp.size.y,
             );
-            let safe_insets = self.ctx.title_bar_safe_insets();
+            let safe_insets = self.perf_monitor_safe_insets();
             let overlay_rect = self
                 .performance
                 .effective_overlay_rect(viewport_rect, safe_insets);
@@ -34483,6 +34483,18 @@ impl<A: Application> AppRuntime<A> {
     pub fn active_caption_buttons_width(&self) -> f32 {
         self.primary_title_bar_binding()
             .map_or(0.0, |b| b.caption_buttons_width)
+    }
+
+    /// 返回 F9 性能监测浮层的安全区内边距：在标题栏安全区基础上，兼容仅通过
+    /// `set_devtools_top_inset` 上报自绘标题栏高度的宿主壳层（如 showcase）。
+    #[must_use]
+    pub fn perf_monitor_safe_insets(&self) -> Edges {
+        let mut insets = self.ctx.title_bar_safe_insets();
+        let devtools_top = self.inspector.devtools().top_inset;
+        if devtools_top.is_finite() && devtools_top > insets.top {
+            insets.top = devtools_top;
+        }
+        insets
     }
 
     /// 应用实例本身，供测试与调试覆盖层检查。
