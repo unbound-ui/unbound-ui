@@ -1701,17 +1701,11 @@ impl Renderer {
     /// `independentBlend` 的设备严格返回 `false`，保证零额外 LUT 上传与零额外显存分配。
     #[inline]
     fn dual_lut_allowed(&self) -> bool {
-        if self.clear_alpha >= 1.0 {
-            return false;
-        }
-        if self.external_color.is_some() {
-            return should_enable_srgb_premul_resolve(
-                self.clear_alpha,
-                self.external_composite_alpha,
-                self.gpu.features.independent_blend,
-            );
-        }
-        true
+        should_enable_srgb_premul_resolve(
+            self.clear_alpha,
+            self.external_composite_alpha,
+            self.gpu.features.independent_blend,
+        )
     }
 
     /// 将最新不透明副主题 LUT 刷入已退役的 `frame_slot` 环形槽位（仅透明窗口按需懒分配）。
