@@ -41,6 +41,7 @@ fn main() {
         "drag_hud",
         "draw_list",
         "ergonomics",
+        "guidance",
         "i18n",
         "icon_renderer",
         "inline_badge_strip",

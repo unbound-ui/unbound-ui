@@ -129,7 +129,7 @@ pub use dialogs::{
     ConfirmTone, DEFAULT_ALERT_DIALOG_WIDTH, DIALOG_VIEWPORT_INSET, ModalAction, ModalDesc,
     ModalPlacement, ModalSizePreset, StandardAlertDialog, StandardModal, StandardModalSpec,
     StandardModalWithFooter, WindowCloseDialogKeys, WrappedTextDesc, command_palette_input_key,
-    tour_widget_key, wrap_text_lines,
+    handle_tour_click, tour_widget_key, wrap_text_lines,
 };
 pub mod avoidance_session;
 mod devtools_host;
@@ -12684,7 +12684,10 @@ impl<'a> ViewBuilder<'a> {
             )
             .z_index(i32::from(overlay_z))
             .portal_root();
-        if is_tooltip {
+        let is_passthrough_overlay = is_tooltip
+            || (entry.kind == unbound_widgets::overlay::OverlayKind::WindowOverlay
+                && entry.pass_through_outside_pointer);
+        if is_passthrough_overlay {
             container_desc = container_desc.flags(NodeFlags::POINTER_THROUGH);
         }
         let (_, overlay_node) =

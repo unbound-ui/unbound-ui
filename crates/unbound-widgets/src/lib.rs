@@ -26,6 +26,7 @@ pub mod docking_overlay;
 pub mod drag_hud;
 pub mod draw_list;
 pub mod ergonomics;
+pub mod guidance;
 pub mod i18n;
 pub mod icon_renderer;
 pub mod inline_badge_strip;
@@ -1687,7 +1688,15 @@ pub use tooltip::{
     TooltipDelay, TooltipDesc, TooltipLayout, TooltipPadding, TooltipState, TooltipWidget,
     emit_tooltip, wrap_text,
 };
-pub use tour::{TourDesc, TourState, TourStep, emit_tour};
+pub use tour::{
+    TourAction, TourDesc, TourState, TourStep, classify_tour_click, emit_tour, tour_bubble_rect,
+};
+pub use guidance::{
+    DEFAULT_FOCUS_PULSE_DURATION_SECS, FOCUS_PULSE_BORDER_WIDTH, FOCUS_PULSE_CORNER_RADIUS,
+    FOCUS_PULSE_DEFAULT_Z, FOCUS_PULSE_OUTSET_PX, FocusPulseConfig, FocusPulseDismissReason,
+    FocusPulseState, MAX_FOCUS_PULSE_DURATION_SECS, MIN_FOCUS_PULSE_DURATION_SECS,
+    TargetAnchorRegistry, emit_focus_pulse, emit_focus_pulse_for_target,
+};
 pub use transfer::{TransferDesc, TransferItem, TransferState, emit_transfer};
 pub use transfer_stage::{
     TRANSFER_STAGE_DEFAULT_HEIGHT, TRANSFER_STAGE_FLYER_SLOTS, TRANSFER_STAGE_MIN_WIDTH,
