@@ -98,7 +98,7 @@ impl Application for DeepNestedBackdropsApp {
             } else {
                 SurfaceChrome::overlay(rect, z).with_node(key)
             };
-            if z >= unbound_abi::LayerTier::GLOBAL_ISLAND_BASE {
+            if z >= unbound_abi::PORTAL_Z_BASE as u16 {
                 ui.container(
                     key ^ 0x55AA_0000,
                     unbound_abi::RawNodeDesc::container()

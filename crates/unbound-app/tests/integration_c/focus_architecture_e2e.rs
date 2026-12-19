@@ -900,7 +900,7 @@ fn assert_topmost_overlay_pushed_before_modal_remains_clickable(
 
     let _ = rt.pointer_down(topmost_btn_center, PointerButton::Left);
     let _ = rt.pointer_up(topmost_btn_center, PointerButton::Left);
-    let expected_clicks = if matches!(kind, unbound_widgets::overlay::OverlayKind::Tooltip) {
+    let expected_clicks: Vec<u64> = if matches!(kind, unbound_widgets::overlay::OverlayKind::Tooltip) {
         // Tooltip 为非交互式纯穿透顶层提示：点击触发轻关闭并回落至模态遮罩拦截底层。
         assert!(
             !rt.overlays().stack().contains(TOPMOST_NODE),
@@ -908,13 +908,14 @@ fn assert_topmost_overlay_pushed_before_modal_remains_clickable(
         );
         Vec::new()
     } else {
-        // 交互式 TopMost 浮层（Toast / HoverPreview）必须放行并正常触发点击事件。
-        vec![TOPMOST_ACTION_BTN]
+        // 按 ADR-0147/0150，Toast 与 HoverPreview 归属 GlobalNotice（严格低于 ModalStack），
+        // Modal 激活态下受模态屏障阻断，不得穿透触发点击事件。
+        Vec::new()
     };
     assert_eq!(
         rt.application().clicks,
         expected_clicks,
-        "[{label}] TopMost overlay pushed before Modal must honor effective_overlay_z hit-test contract"
+        "[{label}] GlobalNotice/Tooltip overlay pushed before Modal must be blocked by active modal barrier"
     );
 
     // 点击 Modal 外部底层非模态背景按钮仍须被模态遮罩拦截。

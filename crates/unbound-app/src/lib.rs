@@ -20468,6 +20468,8 @@ pub struct AppRuntime<A: Application> {
     flyout_subtree_relayout_count: usize,
     /// 本帧最终提交至 GPU 的唯一 split_z 分段数（供非重叠同级合批确定性门禁断言）。
     last_frame_split_z_tiers: usize,
+    /// 本帧由 LayerAllocator 裁决出的节点级共享 BackdropRequest split_z（不篡改 packed_z）。
+    pending_backdrop_split_z: FxHashMap<u64, u16>,
     /// 运行时全局唯一的托管工具提示状态机（ADR-0035）。
     managed_tooltip: ManagedTooltipState,
     /// 应用层在指针事件归约中显式覆写的光标形态（跨重绘帧保活，避免帧末 `sync_router_context` 冲刷导致闪烁）。
@@ -20812,6 +20814,7 @@ impl<A: Application> AppRuntime<A> {
             pending_flyout_auto_focus_scopes: Vec::new(),
             flyout_subtree_relayout_count: 0,
             last_frame_split_z_tiers: 0,
+            pending_backdrop_split_z: FxHashMap::default(),
             managed_tooltip: ManagedTooltipState::default(),
             app_cursor_override: None,
             custom_viewport_slots: FxHashMap::default(),
@@ -49497,8 +49500,10 @@ mod tests {
             .expect("second flyout child button HitRegion");
 
         assert!(
-            panel_barrier_z < 11_000,
-            "batched flyout container barrier z must rebase from 11000 tier to 10000 tier, got {panel_barrier_z}"
+            (u32::from(unbound_abi::LayerTier::TRANSIENT_POPUP_BASE)
+                ..=u32::from(unbound_abi::LayerTier::TRANSIENT_POPUP_MAX))
+                .contains(&panel_barrier_z),
+            "batched flyout container barrier z must stay within TransientPopup tier, got {panel_barrier_z}"
         );
         assert!(
             panel_barrier_z < button_z,
@@ -49513,8 +49518,11 @@ mod tests {
             .map(|p| p.depth_u16())
             .expect("second flyout container BoxSurface primitive");
         assert!(
-            panel_surface_z < 11_000 && u32::from(panel_surface_z) < button_z,
-            "batched flyout BoxSurface z ({panel_surface_z}) must rebase to 10000 tier and stay below child button z ({button_z})"
+            (unbound_abi::LayerTier::TRANSIENT_POPUP_BASE
+                ..=unbound_abi::LayerTier::TRANSIENT_POPUP_MAX)
+                .contains(&panel_surface_z)
+                && u32::from(panel_surface_z) < button_z,
+            "batched flyout BoxSurface z ({panel_surface_z}) must stay within TransientPopup tier and below child button z ({button_z})"
         );
 
         let panel_outline_z = rt
@@ -49528,8 +49536,10 @@ mod tests {
             .map(|p| p.depth_u16())
             .expect("second flyout container BoxOutline primitive");
         assert!(
-            panel_outline_z < 11_000,
-            "batched flyout BoxOutline z must rebase to 10000 tier, got {panel_outline_z}"
+            (unbound_abi::LayerTier::TRANSIENT_POPUP_BASE
+                ..=unbound_abi::LayerTier::TRANSIENT_POPUP_MAX)
+                .contains(&panel_outline_z),
+            "batched flyout BoxOutline z must stay within TransientPopup tier, got {panel_outline_z}"
         );
 
         let center = button_bounds.center();
@@ -49585,7 +49595,7 @@ mod tests {
                     if self.inject_overflow_backdrop {
                         let req = unbound_widgets::SurfaceChrome::overlay(
                             Rect::new(24.0, 24.0, 120.0, 48.0),
-                            10_500,
+                            unbound_abi::LayerTier::GLOBAL_ISLAND_MAX + 500,
                         )
                         .with_node(OVERFLOW_BD_KEY)
                         .resolve(

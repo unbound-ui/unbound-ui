@@ -997,7 +997,7 @@ mod tests {
             rt.last_frame_overlay_audit().violations()
         );
 
-        // 模拟回归：将 WindowContentOverlay 内节点图元深度篡改为 1710（越出 [1020, 1083] 且穿刺 FloatingSurface）。
+        // 模拟回归：将 WindowContentOverlay 内节点图元深度篡改为 GLOBAL_ISLAND_BASE + 10（越出 [1020, 1083] 且穿刺 FloatingSurface）。
         let body_surf_key = container_box_surface_key(WCO_BODY);
         let (s, e) = rt
             .collector
@@ -1005,8 +1005,9 @@ mod tests {
             .get(&body_surf_key)
             .copied()
             .expect("WCO_BODY BoxSurface span");
+        let tamper_z = unbound_abi::LayerTier::GLOBAL_ISLAND_BASE + 10;
         for prim in &mut rt.collector.primitives[s as usize..e as usize] {
-            prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(1710, prim.opacity());
+            prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(tamper_z, prim.opacity());
         }
 
         let audit = audit_overlay_stack(&rt);

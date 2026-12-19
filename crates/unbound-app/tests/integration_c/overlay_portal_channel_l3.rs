@@ -260,7 +260,7 @@ fn window_overlay_high_z_base_with_text_and_external_texture_stays_below_popup_s
                 .column()
                 .absolute()
                 .bounds(24.0, 24.0, 260.0, 200.0)
-                .z_index(8_000)
+                .z_index(i32::from(LayerTier::GLOBAL_ISLAND_BASE) + 2_000)
                 .portal_root()
                 .fill_token(u32::from(Token::SURFACE_RAISED.raw()));
             ui.container(OVERLAY_ROOT, overlay_desc, |ov| {
@@ -384,13 +384,16 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
         }
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            // 故意将 WindowOverlay 基准设在 9_600，使 Text(+705)、ExternalTexture(+500)、
-            // sub-portal 容器(+500) 与 RawOutput 背板(10_500) 全部越过 WINDOW_OVERLAY_MAX (9_999)。
+            // 故意将 WindowOverlay 基准设在 GLOBAL_ISLAND_MAX - 399，使 Text(+705)、ExternalTexture(+500)、
+            // sub-portal 容器(+500) 与 RawOutput 背板(+500/+600) 全部越过 GLOBAL_ISLAND_MAX。
+            let z_base = LayerTier::GLOBAL_ISLAND_MAX - 399;
+            let overflow_bd_z = LayerTier::GLOBAL_ISLAND_MAX + 500;
+            let overflow_direct_bd_z = LayerTier::GLOBAL_ISLAND_MAX + 600;
             let root_desc = RawNodeDesc::container()
                 .column()
                 .absolute()
                 .bounds(20.0, 20.0, 260.0, 200.0)
-                .z_index(9_600)
+                .z_index(i32::from(z_base))
                 .portal_root()
                 .fill_token(u32::from(Token::SURFACE_RAISED.raw()));
             ui.container(OVERFLOW_ROOT, root_desc, |ov| {
@@ -410,7 +413,7 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
                         hit: Some(unbound_input::HitRegion::new(
                             OVERFLOW_HIT,
                             unbound_input::PORTAL_LAYER,
-                            9_600 + 500,
+                            u32::from(z_base) + 500,
                             Rect::new(20.0, 20.0, 120.0, 32.0),
                         )),
                         ..unbound_widgets::WidgetOutput::default()
@@ -419,7 +422,7 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
 
                 let chrome = unbound_widgets::SurfaceChrome::overlay(
                     Rect::new(20.0, 20.0, 120.0, 60.0),
-                    10_500,
+                    overflow_bd_z,
                 )
                 .with_node(OVERFLOW_BACKDROP);
                 ov.push(
@@ -428,7 +431,7 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
                 );
                 let direct_req = unbound_widgets::SurfaceChrome::overlay(
                     Rect::new(30.0, 30.0, 100.0, 50.0),
-                    10_600,
+                    overflow_direct_bd_z,
                 )
                 .with_node(OVERFLOW_DIRECT_BACKDROP)
                 .resolve(unbound_widgets::SurfaceContext::default().with_supports_backdrop(true))
@@ -464,6 +467,9 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
 
     // 1. 浮层域紧致原子包络经 ZResolver 统一收口后，z_base=9_600 下的文本与外部纹理均稳定收敛在
     // [9_600, 9_663] 内不再越界；仅显式越界的 Backdrop 与 HitRegion 触发带上限守卫钳制到 9_999。
+    let z_base = LayerTier::GLOBAL_ISLAND_MAX - 399;
+    let overflow_bd_z = LayerTier::GLOBAL_ISLAND_MAX + 500;
+    let overflow_direct_bd_z = LayerTier::GLOBAL_ISLAND_MAX + 600;
     for (label, node_key) in [
         ("overlay text", OVERFLOW_TEXT),
         ("overlay external image", OVERFLOW_EXT),
@@ -479,13 +485,15 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
         for prim in prims {
             let z = prim.depth_u16();
             assert!(
-                (9_600..=9_663).contains(&z),
-                "{label} must stay within compact atomic envelope [9600, 9663], got {z}"
+                (z_base..=z_base + 63).contains(&z),
+                "{label} must stay within compact atomic envelope [{}, {}], got {z}",
+                z_base,
+                z_base + 63
             );
         }
     }
 
-    // 2. 越界背板与命中热区同样被严格钳制在 WINDOW_OVERLAY_MAX (9_999)。
+    // 2. 越界背板与命中热区同样被严格钳制在 GLOBAL_ISLAND_MAX。
     let clamped_bd = rt
         .scene()
         .backdrops
@@ -508,7 +516,7 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
         !overflows.iter().any(|r| r.key == OVERFLOW_TEXT),
         "compact overlay text must not trigger ZBand overflow, got {overflows:?}"
     );
-    // 经 ZResolver 原子包络收口后，浮层域内的 ExternalTexture(+500) 严格钳制在 [9600, 9655]，不再触发跨带越界。
+    // 经 ZResolver 原子包络收口后，浮层域内的 ExternalTexture(+500) 严格钳制在原子包络内，不再触发跨带越界。
     assert!(
         !overflows.iter().any(|r| r.key == OVERFLOW_EXT),
         "compact overlay ExternalTexture must not trigger ZBand overflow, got {overflows:?}"
@@ -517,7 +525,7 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
         overflows.iter().any(|r| {
             r.key == OVERFLOW_HIT
                 && r.band == LayerTier::GlobalIsland
-                && r.z_base == 9_600
+                && r.z_base == z_base
                 && r.attempted_z > LayerTier::GLOBAL_ISLAND_MAX
                 && r.clamped_z == LayerTier::GLOBAL_ISLAND_MAX
         }),
@@ -527,8 +535,8 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
         overflows.iter().any(|r| {
             r.key == OVERFLOW_BACKDROP
                 && r.band == LayerTier::GlobalIsland
-                && r.z_base == 9_600
-                && r.attempted_z == 10_500
+                && r.z_base == z_base
+                && r.attempted_z == overflow_bd_z
                 && r.clamped_z == LayerTier::GLOBAL_ISLAND_MAX
         }),
         "expected overflow record for BackdropRequest, got {overflows:?}"
@@ -544,8 +552,8 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
         overflows.iter().any(|r| {
             r.key == OVERFLOW_DIRECT_BACKDROP
                 && r.band == LayerTier::GlobalIsland
-                && r.z_base == 9_600
-                && r.attempted_z == 10_600
+                && r.z_base == z_base
+                && r.attempted_z == overflow_direct_bd_z
                 && r.clamped_z == LayerTier::GLOBAL_ISLAND_MAX
         }),
         "expected overflow record for ViewBuilder::request_backdrop, got {overflows:?}"

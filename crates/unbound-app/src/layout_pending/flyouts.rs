@@ -93,6 +93,7 @@ impl<A: Application> AppRuntime<A> {
         self.flyout_subtree_relayout_count = 0;
         self.pending_flyout_auto_focus_scopes.clear();
         self.active_resizable_flyouts.clear();
+        self.pending_backdrop_split_z.clear();
         let raw_dt_sec = core::mem::take(&mut self.pending_avoidance_dt_sec);
         let placements = core::mem::take(&mut self.pending_flyout_placements);
         let has_select_popups = !self.active_select_popups.is_empty();
@@ -556,6 +557,9 @@ impl<A: Application> AppRuntime<A> {
                 rendered_in_native_popup,
             );
             let final_batched_z = plan_entry.packed_z.raw();
+            if let Some(split_z) = plan_entry.backdrop_split_z {
+                self.pending_backdrop_split_z.insert(p.overlay_key, split_z);
+            }
             node_batch_map.insert(p.overlay_node, (final_batched_z, resolved_override));
             if p.motion == unbound_widgets::OverlayMotionKind::PopupSlide {
                 popup_slide_map.insert(
