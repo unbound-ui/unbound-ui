@@ -33,6 +33,12 @@ These are the failure modes of LLM-written interfaces specifically. They matter 
 | 16 | **Perfectly proportional responsive scaling** | `text-4xl md:text-6xl` on everything, uniformly | `§3.5` | Large elements shrink **faster** than small ones |
 | 17 | **Icons in `currentColor` beside text** | Icon components inherit text color by default | `§2.7.1` | Icons a step or two softer — they cover more area |
 | 18 | **Semantic colors used raw** — `text-red-600` for errors | Hue names are what the utility exposes | `§5.2.3` | `--color-danger-600`. Components never name a hue |
+| 19 | **Loading spinner widens button and pushes neighbors** | Spinner inserted inline without reserved space or locked width | `§3.6` | Reserve fixed spinner slot or lock button width during loading; keep comfortable gap (`6–8px`) between spinner and label |
+| 20 | **Error banner hard-clips multi-line logs** | Fixed single-line/short height without wrap or disclosure | `§4.3 §8.4` | Never hard-clip diagnostics; wrap text or put raw logs inside a collapsible detail block with a copy action |
+| 21 | **Saturated bottom note overpowers body content** | Informational strip given alert-level fill saturation | `§5.6.1 §2.4` | Keep supplemental notes low-saturation and neutral so they never outrank primary content or controls |
+| 22 | **Copy cites a non-existent “ghost button”** | Instructional text copied from a save-button model onto an instant-apply screen | `§2.1` | Verify every UI label cited in guidance copy exists on the current screen |
+| 23 | **Toolbar mixes outlined and borderless peer buttons** | Per-button styling chosen locally instead of by action rank | `§2.8` | Use one consistent visual variant across peer actions in the same toolbar or group |
+| 24 | **Card title duplicates its adjacent button label** | Same noun phrase reused for both heading and action | `§2.5` | Name the object/capability in the heading (noun) and the operation on the button (verb) |
 
 **The pattern behind the pattern:** almost every entry is a *local* decision that is individually defensible and wrong in aggregate. Generation is local; design is global. That is the structural reason a generate-only flow needs the audit pass described in `SKILL.md` → *Composing with design generators*.
 
@@ -181,23 +187,6 @@ Not findings. Reporting these costs credibility.
 | A large red button in a confirmation dialog | Correct — destructive **is** primary there — `§2.8.1` |
 | Asymmetric heading margins (`mt-12 mb-4`) | Correct application of `§3.6.a` |
 | Two different background colors and no border | Correct application of `§8.5.2` |
-
----
-
-## Part 5 — Leaking internal engineering details in UI copy
-
-**Never expose internal development artifacts in user-facing interface copy.** This applies to product screens, settings pages, error messages, empty states, and public-facing showcase or demo applications.
-
-| What leaks | Examples to remove | User-facing alternative |
-|---|---|---|
-| Internal decision / tracking IDs | `ADR-0007`, `ADR-0134`, `RFC-0042`, `Issue #123`, `Spec #99`, milestone tags like `M0–M4` | Omit the ID; state the behavior or benefit directly in plain language |
-| Internal config / source paths | `data/config/settings.toml`, `crates/foo/src/bar.rs`, internal type IDs like `WidgetCatalogId` | Refer to the user-facing concept ("Settings", "local log folder", "component") unless inside a dedicated developer-only inspector or code sample |
-| Database / engine implementation jargon | "PostgreSQL data plane", "redline contract", "quality gate", "coverage gate", "disk flush / persistence writeback", "stress test", "dirty region / damage rect", "mock widget", "dogfooded" | Describe what the user experiences ("storage", "key guarantees", "performance status", "save to file", "list preview", "redraw highlight", "built with") |
-| Unfinished / internal-only placeholder notes | "Planned Roadmap Placeholder · Not Yet Implemented", "never emit mock widgets", "interactive acceptance" | "Planned · Coming soon" or hide unfinished items behind feature flags |
-
-**Showcase and demo boundary:** Even in a component showcase or interactive demo, headings, descriptions, control labels, and status banners should read cleanly for external evaluators and users. Restrict crate names, API identifiers, and architecture terminology strictly to explicitly labeled code snippets, API references, or developer-only inspection panels.
-
-**Enforcement:** Treat copy hygiene like a static gate—scan UI text and localization tables for internal IDs, source paths, and engineering jargon, and allow only narrow, justified inline exemptions (for example, SVG path data or literal code-sample blocks).
 
 ---
 

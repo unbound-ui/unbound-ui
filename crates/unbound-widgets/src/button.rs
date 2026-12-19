@@ -258,6 +258,8 @@ pub struct ButtonDesc {
     pub loading: bool,
     /// 加载指示器归一化旋转相位 `[0.0, 1.0)`（由 `UiWidget::tick` 推进；`reduced_motion` 下固定为 `0.0` 静态弧）。
     pub loading_phase: f32,
+    /// 是否在空闲态也为无图标按钮预留加载指示器槽位（避免加载态并排显示时产生水平抖动）。
+    pub reserve_loading_slot: bool,
     /// 解析投影模糊半径。`0.0` 表示不绘制阴影。
     pub shadow: f32,
     /// 按墨水边界居中标签。
@@ -308,6 +310,7 @@ impl ButtonDesc {
             dropdown_chevron: false,
             loading: false,
             loading_phase: 0.0,
+            reserve_loading_slot: false,
             shadow: BUTTON_SHADOW,
             centre_label: true,
             focus_ring_gap: FOCUS_RING_GAP,
@@ -683,6 +686,15 @@ impl ButtonDesc {
         self
     }
 
+    /// 是否在空闲态也为无图标按钮预留加载指示器槽位（`BUTTON_LOADING_SIZE + BUTTON_CONTENT_GAP`）。
+    ///
+    /// 默认 `false`：无图标按钮加载态不扩宽固有尺寸，分配宽度不足时居中绘制 spinner 并隐藏文案以实现零布局抖动。
+    #[must_use]
+    pub fn reserve_loading_slot(mut self, reserve: bool) -> Self {
+        self.reserve_loading_slot = reserve;
+        self
+    }
+
     /// 修改阴影模糊半径的同款按钮（`0.0` 表示无阴影）。
     #[must_use]
     pub fn with_shadow(mut self, shadow: f32) -> Self {
@@ -896,43 +908,92 @@ pub fn emit_button_with_tokens(
         z,
     ));
 
-    // 3. 图标、加载指示器与标签共享同一居中内容行。指示器始终前置，
-    //    因此加载状态切换时按钮不会产生水平跳动。
+    // 3. 图标、加载指示器与标签共享同一居中内容行。
+    //    - 带前置图标或显式 reserve_loading_slot 的按钮：spinner 原地替换图标槽位，保证零布局抖动。
+    //    - 无图标且未预留槽位的按钮：若分配宽度不足以容纳 spinner + gap + 文案，则隐藏文案并居中绘制 spinner。
     let ink = ink_bounds(label);
     let has_label = ink.is_some();
+    let label_w = ink.map_or(0.0, |bounds| bounds.width());
     let shell_gap = if has_label { BUTTON_CONTENT_GAP } else { 0.0 };
     let leading_shell_icon = has_widget_icon && !desc.icon_trailing;
     let trailing_shell_icon = has_widget_icon && desc.icon_trailing;
     let icon_size = desc.effective_icon_size();
-
-    let mut content_width = ink.map_or(0.0, |bounds| bounds.width());
-    if desc.loading {
-        content_width += BUTTON_LOADING_SIZE + shell_gap;
-    } else if leading_shell_icon {
-        content_width += icon_size + shell_gap;
-    }
-    if trailing_shell_icon {
-        content_width += icon_size + shell_gap;
-    }
-    let has_preceding_content =
-        desc.loading || leading_shell_icon || has_label || trailing_shell_icon;
+    let leading_slot_size = if leading_shell_icon {
+        icon_size.max(BUTTON_LOADING_SIZE)
+    } else if desc.reserve_loading_slot {
+        BUTTON_LOADING_SIZE
+    } else {
+        0.0
+    };
+    let trailing_extra = if trailing_shell_icon {
+        icon_size + shell_gap
+    } else {
+        0.0
+    };
+    let has_preceding_content = desc.loading
+        || leading_shell_icon
+        || desc.reserve_loading_slot
+        || has_label
+        || trailing_shell_icon;
     let chevron_gap = if has_preceding_content {
         BUTTON_DROPDOWN_CHEVRON_GAP
     } else {
         0.0
     };
-    if desc.dropdown_chevron {
+    let chevron_extra = if desc.dropdown_chevron {
+        BUTTON_DROPDOWN_CHEVRON_SIZE + chevron_gap
+    } else {
+        0.0
+    };
+    let pad_x = if desc.left_align {
+        desc.effective_label_inset() * 2.0
+    } else if desc.size == ButtonSize::Sm {
+        18.0
+    } else {
+        BUTTON_PADDING.0 + BUTTON_PADDING.2
+    };
+    let hide_label_for_loading = desc.loading
+        && !leading_shell_icon
+        && !desc.reserve_loading_slot
+        && has_label
+        && rect.width()
+            < BUTTON_LOADING_SIZE + shell_gap + label_w + trailing_extra + chevron_extra + pad_x;
+
+    let mut content_width = if hide_label_for_loading {
+        BUTTON_LOADING_SIZE
+    } else {
+        label_w
+            + if desc.loading {
+                if leading_slot_size > 0.0 {
+                    leading_slot_size + shell_gap
+                } else {
+                    BUTTON_LOADING_SIZE + shell_gap
+                }
+            } else if leading_slot_size > 0.0 {
+                leading_slot_size + shell_gap
+            } else {
+                0.0
+            }
+            + trailing_extra
+            + chevron_extra
+    };
+    if hide_label_for_loading && desc.dropdown_chevron {
         content_width += BUTTON_DROPDOWN_CHEVRON_SIZE + chevron_gap;
     }
     let effective_label_inset = desc.effective_label_inset();
-    let mut cursor = if desc.left_align {
+    let mut cursor = if desc.left_align && !hide_label_for_loading {
         rect.origin.x + effective_label_inset
     } else {
         rect.center().x - content_width * 0.5
     };
 
     if desc.loading {
-        let indicator = desc.loading_rect_at(cursor);
+        let spinner_x = if !hide_label_for_loading && leading_slot_size > BUTTON_LOADING_SIZE {
+            cursor + (leading_slot_size - BUTTON_LOADING_SIZE) * 0.5
+        } else {
+            cursor
+        };
+        let indicator = desc.loading_rect_at(spinner_x);
         let center = [indicator.center().x, indicator.center().y];
         let stroke = 2.0;
         let radius = (BUTTON_LOADING_SIZE - stroke) * 0.5;
@@ -967,11 +1028,22 @@ pub fn emit_button_with_tokens(
             &mut primitives,
             &mut payloads,
         );
-        cursor += BUTTON_LOADING_SIZE + shell_gap;
+        cursor += if hide_label_for_loading {
+            BUTTON_LOADING_SIZE
+        } else if leading_slot_size > 0.0 {
+            leading_slot_size + shell_gap
+        } else {
+            BUTTON_LOADING_SIZE + shell_gap
+        };
     } else if leading_shell_icon {
+        let icon_x = if leading_slot_size > icon_size {
+            cursor + (leading_slot_size - icon_size) * 0.5
+        } else {
+            cursor
+        };
         widget_icon_at(
             &effective_icon,
-            cursor,
+            icon_x,
             rect.center().y,
             icon_size,
             fg_token,
@@ -981,11 +1053,15 @@ pub fn emit_button_with_tokens(
             z,
             &mut icons,
         );
-        cursor += icon_size + shell_gap;
+        cursor += leading_slot_size + shell_gap;
+    } else if desc.reserve_loading_slot {
+        cursor += leading_slot_size + shell_gap;
     }
 
     // 标签：与按钮同 `z`，稍后通过 `SubElement::Content` 绘制。
-    if let Some(ink) = ink {
+    if !hide_label_for_loading
+        && let Some(ink) = ink
+    {
         if desc.centre_label || desc.left_align {
             let offset = Vec2::new(
                 cursor - ink.min().x,
@@ -2119,7 +2195,7 @@ mod tests {
     }
 
     #[test]
-    fn loading_button_intrinsic_size_reserves_spinner_and_gap() {
+    fn loading_button_intrinsic_size_has_zero_layout_shift() {
         use crate::ergonomics::{TextCtx, UiWidget};
         use unbound_text::{GlyphCache, TextEngine};
 
@@ -2133,17 +2209,111 @@ mod tests {
             caret_blink_visible: true,
         };
 
+        // 1. 无图标按钮默认零抖动
         let idle_btn = ButtonDesc::label("Probe").size(ButtonSize::Sm);
         let loading_btn = ButtonDesc::label("Probe")
             .size(ButtonSize::Sm)
             .with_loading(true);
-
         let idle_w = idle_btn.intrinsic_size(&mut text_ctx).x;
         let loading_w = loading_btn.intrinsic_size(&mut text_ctx).x;
-        let expected_extra = BUTTON_LOADING_SIZE + BUTTON_CONTENT_GAP;
         assert!(
-            (loading_w - (idle_w + expected_extra)).abs() < 1e-3,
-            "loading intrinsic width ({loading_w}) must equal idle ({idle_w}) + spinner+gap ({expected_extra})"
+            (loading_w - idle_w).abs() < 1e-3,
+            "icon-less loading intrinsic width ({loading_w}) must equal idle ({idle_w})"
         );
+
+        // 2. 带图标按钮：spinner 原地替换图标，零抖动
+        let idle_icon_btn = ButtonDesc::label("Probe")
+            .size(ButtonSize::Sm)
+            .shell_icon(FluentIcon::Refresh);
+        let loading_icon_btn = ButtonDesc::label("Probe")
+            .size(ButtonSize::Sm)
+            .shell_icon(FluentIcon::Refresh)
+            .with_loading(true);
+        let idle_icon_w = idle_icon_btn.intrinsic_size(&mut text_ctx).x;
+        let loading_icon_w = loading_icon_btn.intrinsic_size(&mut text_ctx).x;
+        assert!(
+            (loading_icon_w - idle_icon_w).abs() < 1e-3,
+            "icon loading intrinsic width ({loading_icon_w}) must equal idle ({idle_icon_w})"
+        );
+
+        // 3. 无图标按钮显式开启 reserve_loading_slot：空闲态预留槽位，零抖动
+        let idle_reserved = ButtonDesc::label("Probe")
+            .size(ButtonSize::Sm)
+            .reserve_loading_slot(true);
+        let loading_reserved = ButtonDesc::label("Probe")
+            .size(ButtonSize::Sm)
+            .reserve_loading_slot(true)
+            .with_loading(true);
+        let idle_reserved_w = idle_reserved.intrinsic_size(&mut text_ctx).x;
+        let loading_reserved_w = loading_reserved.intrinsic_size(&mut text_ctx).x;
+        assert!(
+            (loading_reserved_w - idle_reserved_w).abs() < 1e-3,
+            "reserved loading intrinsic width ({loading_reserved_w}) must equal idle ({idle_reserved_w})"
+        );
+        assert!(
+            (idle_reserved_w - (idle_w + BUTTON_LOADING_SIZE + BUTTON_CONTENT_GAP)).abs() < 1e-3,
+            "reserve_loading_slot must reserve spinner + gap in idle state"
+        );
+
+        // 4. 带图标加载态 spinner 与文字间距 >= BUTTON_CONTENT_GAP (8.0px) 且无重叠
+        let btn_rect = Rect::new(0.0, 0.0, loading_icon_w, ButtonSize::Sm.height());
+        let icon_loading = ButtonDesc::new(btn_rect, "Probe")
+            .size(ButtonSize::Sm)
+            .shell_icon(FluentIcon::Refresh)
+            .with_loading(true);
+        let mut glyphs = vec![GlyphQuad {
+            rect: Rect::new(0.0, 0.0, 36.0, 14.0),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            layer: 0,
+            color: false,
+            msdf: false,
+            phase: 0,
+        }];
+        let out = emit_button(1, &icon_loading, ControlState::default(), &mut glyphs);
+        let arcs: Vec<_> = out
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Arc)
+            .collect();
+        assert_eq!(arcs.len(), 2);
+        let spinner_right = arcs[0].local_pos[0] + arcs[0].size[0];
+        let label_left = glyphs[0].rect.origin.x;
+        assert!(
+            label_left - spinner_right >= BUTTON_CONTENT_GAP - 1e-3,
+            "icon loading spinner right ({spinner_right}) and label left ({label_left}) must be separated by >= {BUTTON_CONTENT_GAP}px"
+        );
+    }
+
+    #[test]
+    fn iconless_loading_button_centers_spinner_and_hides_label_when_narrow() {
+        let btn_rect = Rect::new(10.0, 10.0, 60.0, 28.0);
+        let loading_btn = ButtonDesc::new(btn_rect, "Probe")
+            .size(ButtonSize::Sm)
+            .with_loading(true);
+        let mut glyphs = vec![GlyphQuad {
+            rect: Rect::new(0.0, 0.0, 40.0, 14.0),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            layer: 0,
+            color: false,
+            msdf: false,
+            phase: 0,
+        }];
+        let out = emit_button(1, &loading_btn, ControlState::default(), &mut glyphs);
+        let glyph_prims = out
+            .primitives
+            .iter()
+            .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+            .count();
+        assert_eq!(glyph_prims, 0, "label must be hidden when narrow icon-less button loads");
+        let arcs: Vec<_> = out
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Arc)
+            .collect();
+        assert_eq!(arcs.len(), 2);
+        let cx = arcs[0].local_pos[0] + arcs[0].size[0] * 0.5;
+        let cy = arcs[0].local_pos[1] + arcs[0].size[1] * 0.5;
+        assert!((cx - btn_rect.center().x).abs() < 1e-3);
+        assert!((cy - btn_rect.center().y).abs() < 1e-3);
     }
 }

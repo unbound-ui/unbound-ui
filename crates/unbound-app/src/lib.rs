@@ -10601,6 +10601,15 @@ impl<'a> ViewBuilder<'a> {
         }
         let effective_zoom =
             apply_global_font_scale_to_widget(&mut widget as &mut dyn Any, self.ctx.font_scale());
+        if let Some(alert_desc) = (&widget as &dyn Any).downcast_ref::<unbound_widgets::AlertDesc>()
+            && alert_desc.rect.height() <= 0.0
+            && desc.height.unit == unbound_abi::DimUnit::Auto as u8
+        {
+            desc = desc.flags(NodeFlags::WRAP);
+            if desc.width.unit != unbound_abi::DimUnit::Px as u8 {
+                desc.min_width = Dim::px(0.0);
+            }
+        }
         let (effective_key, node) = self.reconcile_node(key, desc, core::panic::Location::caller());
         if let Some(btn) =
             (&mut widget as &mut dyn Any).downcast_mut::<unbound_widgets::ButtonDesc>()
@@ -53149,6 +53158,53 @@ mod tests {
             rt.scene().primitives[after_span.0 as usize..after_span.1 as usize]
                 .iter()
                 .all(|prim| (((prim.prim_type_and_flags >> 16) as u16) & flag_bit) == 0)
+        );
+    }
+
+    #[test]
+    fn add_with_layout_auto_wraps_multiline_alert_without_clipping() {
+        const ALERT_KEY: u64 = 0xA1E2_7001;
+        struct AlertWrapApp;
+        impl Application for AlertWrapApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, view: &mut ViewBuilder<'_>) {
+                let mut layout = RawNodeDesc::container()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::AUTO);
+                layout.flex_shrink = 0.0;
+                let alert = AlertDesc::new(
+                    Rect::ZERO,
+                    unbound_widgets::Severity::Error,
+                    "Network connection failed. Check your proxy settings or try another mirror source.",
+                )
+                .with_message(
+                    "Line 1: connection refused by upstream proxy at 127.0.0.1:7890.\n\
+                     Line 2: fallback direct connection timed out after 30 seconds.\n\
+                     Line 3: verify TLS certificates, DNS resolution, and mirror availability.",
+                );
+                view.add_with_layout(ALERT_KEY, layout, alert);
+            }
+        }
+
+        let mut rt = AppRuntime::new(AlertWrapApp, Vec2::new(360.0, 400.0));
+        let _ = rt.frame(0.0);
+        let rect = rt
+            .context()
+            .widget_rect(ALERT_KEY)
+            .expect("AlertDesc mounted via add_with_layout must have a layout rect");
+        assert!(
+            rect.height() > 68.0,
+            "multiline AlertDesc mounted via add_with_layout must expand beyond 68px, got {}",
+            rect.height()
         );
     }
 }

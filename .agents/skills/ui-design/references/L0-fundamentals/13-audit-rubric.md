@@ -42,6 +42,8 @@ Rendered as a table, most severe first:
 - Measure far outside **45–75 characters** on body content. `§4.3`
 - A destructive action styled as the page's primary action. `§2.8.1`
 - Layout breaks or content is inaccessible at a supported viewport.
+- Content or diagnostic logs are hard-clipped vertically or horizontally by their container, making critical information unreadable.
+- UI guidance copy references a control or action that does not exist on the current screen (ghost button / phantom action).
 
 **Report P0 findings even when the user asked about something else.** They are the one category that overrides scope.
 
@@ -58,6 +60,11 @@ Rendered as a table, most severe first:
 - Uppercase text without letter-spacing. `§4.8.2`
 - Icons at the same color as adjacent text. `§2.7.1`
 - Mixed font sizes on a line, center-aligned rather than baseline-aligned. `§4.4`
+- Async/loading indicator inserted into a button causes its width to shift or pushes neighboring controls (layout shift), or crowds the adjacent label.
+- Peer actions in the same toolbar or button group mix outlined/filled and borderless plain-text styles without a hierarchy difference.
+- User-facing primary copy is inconsistent in language or missing localization (hard-coded foreign-language strings).
+- High-count homogeneous sub-lists (e.g. rules, mirrors, records) default to fully expanded and crowd the initial viewport.
+- Adjacent rows in the same container mix presence and absence of leading icons, producing staggered left-alignment baselines.
 
 ### P2 — polish
 
@@ -66,6 +73,9 @@ Rendered as a table, most severe first:
 - Excess borders that could be shadows, background changes, or space. `§8.5`
 - Components rendered exactly as their library ships them. `§8.6`
 - Missing background variation on a long page. `§8.3`
+- Long flat navigation lists lack visible grouping headers or separators.
+- A card or item title duplicates the exact text of its adjacent action button.
+- Homogeneous list items repeat the same generic icon or long prefix instead of fronting the core differentiator.
 
 **A missing empty state is P0, not P2**, despite living in the Finishing Touches chapter. It is the only state every user is guaranteed to see. `§8.4`
 
@@ -123,7 +133,7 @@ Run in lens order. Every item cites the rule to reference in a finding; full rul
 10. Any element wider at a smaller breakpoint than a larger one? `3.4.2`
 11. Do large elements shrink faster than small ones on mobile? `3.5`
 12. Is component padding em-derived from font size? `3.5.1`
-13. **For every spacing-grouped set: is outer > inner?** Check forms, headings, lists, and horizontal groups. `3.6 3.6.a`
+13. **For every spacing-grouped set: is outer > inner?** Check forms, headings, lists, and horizontal groups. Status indicators (dots/badges) must sit directly beside the value or label they modify, never orphaned away at the opposite edge. `3.6 3.6.a`
 
 ### Typography — `04-typography.md`
 

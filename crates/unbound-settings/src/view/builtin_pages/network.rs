@@ -151,8 +151,9 @@ pub(super) fn render_network_module(
                         .detected_system_proxy
                         .as_deref()
                         .unwrap_or(strings.network_proxy_none_detected);
-                    card.row(
+                    card.row_with_icon(
                         mix_key(mod_key, 0x22),
+                        FluentIcon::Globe,
                         strings.network_proxy_detected_label,
                         detected,
                         |right, _| {
@@ -170,8 +171,9 @@ pub(super) fn render_network_module(
                     );
                 }
                 ProxyMode::Manual => {
-                    card.row(
+                    card.row_with_icon(
                         mix_key(mod_key, 0x23),
+                        FluentIcon::Globe,
                         strings.network_proxy_protocol_label,
                         "",
                         |right, _| {
@@ -232,8 +234,9 @@ pub(super) fn render_network_module(
                         });
                     });
 
-                    card.row(
+                    card.row_with_icon(
                         mix_key(mod_key, 0x26),
+                        FluentIcon::Shield,
                         strings.network_proxy_bypass_label,
                         net.proxy.bypass_list.join(", "),
                         |right, _| {
@@ -250,16 +253,17 @@ pub(super) fn render_network_module(
                 ProxyMode::Direct => {}
             }
 
-            // 连通性自检入口。
-            card.row(
+            // 连通性自检入口（标题用名词短语，按钮用动词短语，左对齐统一 59px 基线）。
+            card.row_with_icon(
                 mix_key(mod_key, 0x28),
+                FluentIcon::Radar,
                 strings.network_btn_test_connectivity,
-                "",
+                strings.network_connectivity_desc,
                 |right, _| {
                     right.unscoped(|ui| {
                         ui.button_action(
                             encode_action_key(KIND_NETWORK_TEST_CONN, 0),
-                            ButtonDesc::label(strings.network_btn_test_connectivity)
+                            ButtonDesc::label(strings.network_connectivity_action)
                                 .variant(ButtonVariant::Secondary)
                                 .size(ButtonSize::Sm)
                                 .shell_icon(FluentIcon::Radar),
@@ -269,7 +273,7 @@ pub(super) fn render_network_module(
                 },
             );
 
-            // 分层连通性自检结果容器（可复制、Dim::AUTO 自适应高度，杜绝长报错截断）。
+            // 分层连通性自检结果（统一使用 ui.alert 自动折行自适应高度，底层原始技术细节可复制）。
             if let Some(status_summary) = net
                 .connectivity_status
                 .as_deref()
@@ -281,11 +285,8 @@ pub(super) fn render_network_module(
                     ConnectivityAlertLevel::Error => Severity::Error,
                     ConnectivityAlertLevel::Info => Severity::Info,
                 };
-                let mut alert_layout = RawNodeDesc::container()
-                    .width(Dim::percent(100.0))
-                    .height(Dim::AUTO);
-                alert_layout.flex_shrink = 0.0;
-                let mut alert_desc = AlertDesc::new(Rect::ZERO, severity, status_summary.trim());
+                let localized_summary = localize_connectivity_summary(status_summary.trim(), strings);
+                let mut alert_desc = AlertDesc::new(Rect::ZERO, severity, localized_summary);
                 if let Some(detail) = net
                     .connectivity_detail
                     .as_deref()
@@ -295,7 +296,7 @@ pub(super) fn render_network_module(
                 }
                 card.custom_row(mix_key(mod_key, 0x29), |row| {
                     row.unscoped(|ui| {
-                        ui.add_with_layout(mix_key(mod_key, 0x2A), alert_layout, alert_desc);
+                        ui.alert(mix_key(mod_key, 0x2A), alert_desc);
                     });
                 });
             }
@@ -357,13 +358,14 @@ pub(super) fn render_network_module(
                                     ButtonDesc::label(strings.network_mirrors_probe_all)
                                         .variant(ButtonVariant::Secondary)
                                         .size(ButtonSize::Sm)
+                                        .shell_icon(FluentIcon::Refresh)
                                         .with_loading(net.probing_all),
                                     SettingsEvent::NetworkProbeMirrorsRequested,
                                 );
                                 ui.button_action(
                                     encode_action_key(KIND_NETWORK_SORT_LATENCY, 0),
                                     ButtonDesc::label(strings.network_mirrors_sort_latency)
-                                        .variant(ButtonVariant::Subtle)
+                                        .variant(ButtonVariant::Secondary)
                                         .size(ButtonSize::Sm)
                                         .shell_icon(FluentIcon::Sort),
                                     SettingsEvent::MirrorRulesSortedByLatency,
@@ -492,8 +494,19 @@ pub(super) fn render_network_module(
                 let indexed_rules: Vec<(usize, &MirrorRuleView)> =
                     net.mirror_rules.iter().enumerate().collect();
                 let total_rules = net.mirror_rules.len();
+                let mirrors_expanded = view_state.is_section_expanded("network.mirrors");
+                let mirrors_summary = format_mirrors_list_summary(&net.mirror_rules, strings);
                 group.custom_row(mix_key(mod_key, 0x3F0), |ui| {
-                    ui.list_with_config(
+                    ui.unscoped(|outer_ui| {
+                        outer_ui.settings_expander_with_icon_slot(
+                            SETTINGS_EXPANDER_NETWORK_MIRRORS_KEY,
+                            SettingsIconSlot::fluent(FluentIcon::Globe),
+                            strings.network_mirrors_list_title,
+                            mirrors_summary,
+                            mirrors_expanded,
+                            |mirrors_body| {
+                                mirrors_body.custom_row(mix_key(mod_key, 0x3F1), |list_host| {
+                    list_host.list_with_config(
                         SETTINGS_MIRROR_RULES_LIST_KEY,
                         &indexed_rules,
                         ListConfig::vertical(typography::geometry::SETTINGS_CARD_STACK_GAP),
@@ -505,28 +518,36 @@ pub(super) fn render_network_module(
                             let expander_key = settings_mirror_rule_expander_key_for_id(&rule.id);
                             let section_key = mirror_rule_section_key(&rule.id, idx);
                             let expanded = view_state.is_section_expanded(&section_key);
+                            let display_title = format_mirror_display_title(&rule.name);
 
                             let target_summary = if rule.target.trim().is_empty() {
                                 strings.network_mirror_target_empty
                             } else {
                                 rule.target.trim()
                             };
-                            let probe_status_segment = match &rule.probe_status {
+                            let (status_dot_token, status_label) = match &rule.probe_status {
                                 MirrorProbeStatus::Reachable { latency_ms } => {
-                                    Some(format!("{latency_ms} ms"))
+                                    let tok = if *latency_ms < 300 {
+                                        Token::SUCCESS
+                                    } else if *latency_ms < 1000 {
+                                        Token::WARNING
+                                    } else {
+                                        Token::ERROR
+                                    };
+                                    (Some(tok), Some(format!("{latency_ms} ms")))
                                 }
-                                MirrorProbeStatus::Failed { .. } => {
-                                    Some(strings.network_mirror_status_unreachable.to_owned())
-                                }
-                                MirrorProbeStatus::Probing => {
-                                    Some(strings.network_mirror_status_probing.to_owned())
-                                }
-                                MirrorProbeStatus::Idle => None,
+                                MirrorProbeStatus::Failed { .. } => (
+                                    Some(Token::ERROR),
+                                    Some(strings.network_mirror_status_unreachable.to_owned()),
+                                ),
+                                MirrorProbeStatus::Probing => (
+                                    Some(Token::ACCENT),
+                                    Some(strings.network_mirror_status_probing.to_owned()),
+                                ),
+                                MirrorProbeStatus::Idle => (None, None),
                             };
-                            let header_subtitle = match probe_status_segment {
-                                Some(status) => format!("{target_summary} | {status}"),
-                                None => target_summary.to_owned(),
-                            };
+                            let is_unreachable =
+                                matches!(rule.probe_status, MirrorProbeStatus::Failed { .. });
 
                             let hosts_summary = if rule.source_hosts.is_empty() {
                                 strings.network_mirror_hosts_any.to_owned()
@@ -568,10 +589,10 @@ pub(super) fn render_network_module(
                             let handle_widget = ReorderHandleSlotWidget::new(
                                 SETTINGS_MIRROR_RULES_LIST_KEY,
                                 stable_id,
-                                rule.name.as_str(),
+                                display_title.as_str(),
                                 idx + 1,
                                 total_rules,
-                                SettingsIconSlot::fluent(FluentIcon::Link),
+                                SettingsIconSlot::ExplicitlyIconless,
                                 active_highlight,
                                 grabbed,
                                 keyboard_grabbed,
@@ -586,66 +607,77 @@ pub(super) fn render_network_module(
                             wrapper_desc.flex_shrink = 0.0;
                             item_ui.focus_scope(focus_scope, |scoped| {
                                 scoped.container(wrapper_key, wrapper_desc, |card_ui| {
-                                    card_ui.settings_expander_with_header_control_and_icon_slot(
+                                    card_ui.settings_expander_with_header_control(
                                         expander_key,
-                                        SettingsIconSlot::fluent(FluentIcon::Link),
-                                        rule.name.as_str(),
-                                        header_subtitle,
+                                        None,
+                                        display_title.as_str(),
+                                        target_summary,
                                         expanded,
                                         |header_right| {
-                                            // 头卡右侧内联区：延迟/测速文案已合并进副标题管道文本，此处仅保留 6px 语义状态点 + 测速按钮 + 启用开关。
+                                            // 头卡右侧：状态圆点紧邻左侧延迟/不可达文本（6px 间距），其后留出 12px 防误触间距再排测速按钮与开关。
                                             header_right.row_center(
                                                 mix_key(row_key, 0x1),
-                                                8.0,
+                                                12.0,
                                                 |ctrls| {
-                                                    let status_dot_token = match &rule.probe_status
+                                                    if let (Some(dot_token), Some(label_text)) =
+                                                        (status_dot_token, status_label.as_deref())
                                                     {
-                                                        MirrorProbeStatus::Reachable {
-                                                            latency_ms,
-                                                        } => {
-                                                            if *latency_ms < 300 {
-                                                                Some(Token::SUCCESS)
-                                                            } else if *latency_ms < 1000 {
-                                                                Some(Token::WARNING)
-                                                            } else {
-                                                                Some(Token::ERROR)
-                                                            }
-                                                        }
-                                                        MirrorProbeStatus::Failed { .. } => {
-                                                            Some(Token::ERROR)
-                                                        }
-                                                        MirrorProbeStatus::Probing => {
-                                                            Some(Token::ACCENT)
-                                                        }
-                                                        MirrorProbeStatus::Idle => None,
-                                                    };
-                                                    if let Some(dot_token) = status_dot_token {
-                                                        let mut dot_desc = RawNodeDesc::container()
-                                                            .width(Dim::px(6.0))
-                                                            .height(Dim::px(6.0))
-                                                            .radius(4.0)
-                                                            .fill_token(u32::from(dot_token.raw()));
-                                                        dot_desc.flex_shrink = 0.0;
-                                                        ctrls.container(
-                                                            mix_key(row_key, 0x2),
-                                                            dot_desc,
-                                                            |_| {},
+                                                        ctrls.row_center(
+                                                            mix_key(row_key, 0x20),
+                                                            6.0,
+                                                            |status_ui| {
+                                                                let mut dot_desc =
+                                                                    RawNodeDesc::container()
+                                                                        .width(Dim::px(6.0))
+                                                                        .height(Dim::px(6.0))
+                                                                        .radius(4.0)
+                                                                        .fill_token(u32::from(
+                                                                            dot_token.raw(),
+                                                                        ));
+                                                                dot_desc.flex_shrink = 0.0;
+                                                                status_ui.container(
+                                                                    mix_key(row_key, 0x2),
+                                                                    dot_desc,
+                                                                    |_| {},
+                                                                );
+                                                                if is_unreachable {
+                                                                    status_ui.text_colored(
+                                                                        mix_key(row_key, 0x21),
+                                                                        label_text,
+                                                                        unbound_app::prelude::TextStyle {
+                                                                            weight: typography::weight::SEMIBOLD,
+                                                                            ..unbound_app::prelude::TextStyle::sized(
+                                                                                typography::font_size::CAPTION,
+                                                                            )
+                                                                        },
+                                                                        Token::ERROR,
+                                                                    );
+                                                                } else {
+                                                                    status_ui.text_muted(
+                                                                        mix_key(row_key, 0x21),
+                                                                        label_text,
+                                                                        typography::font_size::CAPTION,
+                                                                    );
+                                                                }
+                                                            },
                                                         );
                                                     }
 
                                                     ctrls.unscoped(|ctrl_ui| {
                                                         ctrl_ui.button_action(
-                                                encode_action_key(
-                                                    KIND_MIRROR_PROBE_ONE,
-                                                    idx as u32,
-                                                ),
-                                                ButtonDesc::label(strings.network_mirror_probe_one)
-                                                    .variant(ButtonVariant::Subtle)
-                                                    .size(ButtonSize::Sm),
-                                                SettingsEvent::NetworkProbeSingleMirrorRequested(
-                                                    rule.id.clone(),
-                                                ),
-                                            );
+                                                            encode_action_key(
+                                                                KIND_MIRROR_PROBE_ONE,
+                                                                idx as u32,
+                                                            ),
+                                                            ButtonDesc::label(
+                                                                strings.network_mirror_probe_one,
+                                                            )
+                                                            .variant(ButtonVariant::Secondary)
+                                                            .size(ButtonSize::Sm),
+                                                            SettingsEvent::NetworkProbeSingleMirrorRequested(
+                                                                rule.id.clone(),
+                                                            ),
+                                                        );
 
                                                         let en_key = encode_action_key(
                                                             KIND_MIRROR_TOGGLE_ENABLED,
@@ -947,7 +979,7 @@ pub(super) fn render_network_module(
                         .width(Dim::px(0.0))
                         .height(Dim::px(0.0));
                     live_desc.flex_shrink = 0.0;
-                    ui.container_semantic(
+                    list_host.container_semantic(
                         live_key,
                         live_desc,
                         SemanticIntent::new(Role::Status, live_text).with_live(Live::Polite),
@@ -955,19 +987,20 @@ pub(super) fn render_network_module(
                     );
                     // 活跃指针拖拽态：在顶层 Overlay 发射 2px 强调色插入线与紧凑 44px 幽灵条。
                     if let Some(session) = reorder_ctrl.drag.as_ref().filter(|s| s.active) {
-                        let list_rect = ui
+                        let list_rect = list_host
                             .widget_rect(SETTINGS_MIRROR_RULES_LIST_KEY)
-                            .unwrap_or_else(|| ui.viewport_rect());
+                            .unwrap_or_else(|| list_host.viewport_rect());
                         let item_rects: Vec<(u64, Rect)> = net
                             .mirror_rules
                             .iter()
                             .filter_map(|r| {
                                 let id = mirror_rule_key_hash(&r.id);
-                                ui.widget_rect(reorder_item_wrapper_key(
-                                    SETTINGS_MIRROR_RULES_LIST_KEY,
-                                    id,
-                                ))
-                                .map(|rect| (id, rect))
+                                list_host
+                                    .widget_rect(reorder_item_wrapper_key(
+                                        SETTINGS_MIRROR_RULES_LIST_KEY,
+                                        id,
+                                    ))
+                                    .map(|rect| (id, rect))
                             })
                             .collect();
                         if let Some(line_rect) =
@@ -980,7 +1013,7 @@ pub(super) fn render_network_module(
                                 SETTINGS_MIRROR_RULES_LIST_KEY,
                                 line_rect,
                             );
-                            ui.overlay_layer(line_key, line_entry, |ov| {
+                            list_host.overlay_layer(line_key, line_entry, |ov| {
                                 let mut desc = RawNodeDesc::container()
                                     .width(Dim::percent(100.0))
                                     .height(Dim::percent(100.0));
@@ -1001,7 +1034,7 @@ pub(super) fn render_network_module(
                                 ghost_rect,
                             );
                             let ghost_title = session.ghost_title.clone();
-                            ui.overlay_layer(ghost_key, ghost_entry, |ov| {
+                            list_host.overlay_layer(ghost_key, ghost_entry, |ov| {
                                 let mut desc = RawNodeDesc::container()
                                     .width(Dim::percent(100.0))
                                     .height(Dim::percent(100.0));
@@ -1014,15 +1047,21 @@ pub(super) fn render_network_module(
                             });
                         }
                     }
+                                });
+                            },
+                        );
+                    });
                 });
             });
         });
+    });
 
-        // 3. 低频「高级设置 / 档案管理」折叠区（请求超时、共享网络档案来源与导入/导出）。
-        let advanced_expanded = view_state.is_section_expanded("network.advanced")
-            || hl("network.profile_mode")
-            || hl("network.timeout");
-        stack.custom_row(mix_key(mod_key, 0x50), |row| {
+    // 3. 低频「高级设置 / 档案管理」独立分组（与上方镜像源区块拉开清晰的模块间距）。
+    let advanced_expanded = view_state.is_section_expanded("network.advanced")
+        || hl("network.profile_mode")
+        || hl("network.timeout");
+    page.card_group(mix_key(mod_key, 0x4F), |adv_stack| {
+        adv_stack.custom_row(mix_key(mod_key, 0x50), |row| {
             row.unscoped(|ui| {
                 ui.settings_expander_with_icon_slot(
                     SETTINGS_EXPANDER_NETWORK_ADVANCED_KEY,
@@ -1145,4 +1184,83 @@ pub(super) fn render_network_module(
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Network),
         store,
     );
+}
+
+fn localize_connectivity_summary<'a>(summary: &'a str, strings: &SettingsStrings) -> &'a str {
+    let lower = summary.to_ascii_lowercase();
+    if lower.starts_with("tls/certificate verification failed") {
+        strings.network_connectivity_err_tls
+    } else if lower.starts_with("connection timed out") {
+        strings.network_connectivity_err_timeout
+    } else if lower.starts_with("dns lookup failed") {
+        strings.network_connectivity_err_dns
+    } else if lower.starts_with("connection was refused") {
+        strings.network_connectivity_err_refused
+    } else if lower.starts_with("network connection failed") {
+        strings.network_connectivity_err_generic
+    } else {
+        summary
+    }
+}
+
+fn format_mirror_display_title(raw_name: &str) -> String {
+    let trimmed = raw_name.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix("GitHub Mirror (")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        inner.trim().to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn format_mirrors_list_summary(rules: &[MirrorRuleView], strings: &SettingsStrings) -> String {
+    let total = rules.len();
+    if total == 0 {
+        return strings.network_mirrors_empty.to_owned();
+    }
+    let mut reachable = 0usize;
+    let mut failed = 0usize;
+    let mut best_ms: Option<u32> = None;
+    for rule in rules {
+        match rule.probe_status {
+            MirrorProbeStatus::Reachable { latency_ms } => {
+                reachable += 1;
+                best_ms = Some(best_ms.map_or(latency_ms, |b| b.min(latency_ms)));
+            }
+            MirrorProbeStatus::Failed { .. } => {
+                failed += 1;
+            }
+            MirrorProbeStatus::Probing | MirrorProbeStatus::Idle => {}
+        }
+    }
+    let is_zh = strings.network_mirrors_list_title.contains('镜') // lang-ok: localized zh mirror summary
+        || strings.network_mirrors_list_title.contains('鏡'); // lang-ok: localized zh mirror summary
+    let mut parts = Vec::with_capacity(3);
+    if is_zh {
+        parts.push(format!("{total} 个镜像源")); // lang-ok: localized zh mirror summary
+        if reachable > 0 {
+            parts.push(format!("{reachable} 可用")); // lang-ok: localized zh mirror summary
+        }
+        if let Some(best) = best_ms {
+            parts.push(format!("最低 {best} ms")); // lang-ok: localized zh mirror summary
+        } else if failed > 0 {
+            parts.push(format!("{failed} 不可达")); // lang-ok: localized zh mirror summary
+        }
+    } else {
+        parts.push(format!(
+            "{total} {}",
+            if total == 1 { "mirror" } else { "mirrors" }
+        ));
+        if reachable > 0 {
+            parts.push(format!("{reachable} reachable"));
+        }
+        if let Some(best) = best_ms {
+            parts.push(format!("best {best} ms"));
+        } else if failed > 0 {
+            parts.push(format!("{failed} unreachable"));
+        }
+    }
+    parts.join(" · ")
 }

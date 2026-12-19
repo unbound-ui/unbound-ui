@@ -82,6 +82,9 @@ impl Application for ReorderTestApp {
         };
         if self.with_mirrors {
             view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Network);
+            view_state
+                .expanded_sections
+                .insert("network.mirrors".to_owned());
         }
         ReorderTestHarnessState {
             settings,

@@ -62,7 +62,7 @@
 
 | 视觉维度 | 锁定规范（逻辑像素 DIP） | 说明 |
 | :--- | :--- | :--- |
-| **浮层外框圆角** | **`8.0 dp`**（`ACRYLIC_OVERLAY_RADIUS`） | 贴角子项按向内同心公式 `max(0.0, R_outer_scaled - max(gap_h, gap_v))` 逐角派生（ADR-0152，边差已含内描边 `bw`，取代固定 2:1 嵌套比）；非贴角独立控件基准 `4.0 dp`；停靠抽屉贴边侧可为 `0 dp` |
+| **浮层外框圆角** | **`8.0 dp`**（`ACRYLIC_OVERLAY_RADIUS`） | 与内部控件 `4.0 dp` 圆角形成严格 2:1 嵌套比；停靠抽屉贴边侧可为 `0 dp` |
 | **外框微描边与高光** | **`1.0 px` `Token::CARD_BORDER`** + **`Token::SURFACE_TOP_HIGHLIGHT`** | 浅/深色薄纱描边配顶部内沿微高光（高对比度下高光自动透明），严禁实色灰描边 |
 | **`OverlayElevationTier::Tooltip`** | **`8.0 dp`** | `ToolTip` 轻量悬停提示 |
 | **`OverlayElevationTier::Menu`** | **`18.0 dp`** | `MenuFlyout`、`ContextMenu`、下拉菜单 |
