@@ -1635,8 +1635,12 @@ fn address_bar_focused_two_stage_escape_controlled_and_uncontrolled_and_modal_pr
                 .with_history_paths(vec!["/Root/Projects".into(), "/Root/Docs".into()]);
                 col.address_bar(BAR_KEY, desc, &self.bar_state);
                 if self.show_strong_modal {
-                    let modal = OverlayEntry::modal(MODAL_KEY, Rect::new(80.0, 80.0, 300.0, 180.0))
-                        .with_escape_policy(EscapePolicy::StrongModal);
+                    let modal = OverlayEntry::modal(
+                        MODAL_KEY,
+                        Rect::new(80.0, 80.0, 300.0, 180.0),
+                        unbound_input::ScopeId::from_raw(MODAL_KEY),
+                    )
+                    .with_escape_policy(unbound_input::EscapePolicy::StrongModal);
                     col.overlay_layer(MODAL_KEY, modal, |_ov| {});
                 }
             });
