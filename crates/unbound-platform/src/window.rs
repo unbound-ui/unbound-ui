@@ -1177,6 +1177,10 @@ pub struct PlatformState {
     pressed_mouse_buttons: u32,
     /// 窗口当前是否持有指针捕获（捕获期间移动进入低延迟交互加速窗口）。
     pub pointer_captured: bool,
+    /// 当前活跃的拖拽缩放不动边锚点（由 Win32 `WM_SIZING` 更新，`WM_EXITSIZEMOVE` 及取消路径清零）。
+    resize_anchor: crate::resize::ResizeAnchor,
+    /// 是否处于 Win32 模态拖拽/缩放循环（`nc_mouse_down_or_sizemove`）期间。
+    modal_resize_active: bool,
 }
 
 impl PlatformState {
@@ -1203,12 +1207,36 @@ impl PlatformState {
             ime: ImeState::default(),
             pressed_mouse_buttons: 0,
             pointer_captured: false,
+            resize_anchor: crate::resize::ResizeAnchor::NONE,
+            modal_resize_active: false,
         }
     }
 
     /// 同步原生窗口的指针捕获状态。
     pub fn set_pointer_captured(&mut self, captured: bool) {
         self.pointer_captured = captured;
+    }
+
+    /// 读取当前活跃的拖拽缩放不动边锚点。
+    #[must_use]
+    pub const fn resize_anchor(&self) -> crate::resize::ResizeAnchor {
+        self.resize_anchor
+    }
+
+    /// 更新当前活跃的拖拽缩放不动边锚点。
+    pub fn set_resize_anchor(&mut self, anchor: crate::resize::ResizeAnchor) {
+        self.resize_anchor = anchor;
+    }
+
+    /// 当前是否处于模态拖拽/缩放状态。
+    #[must_use]
+    pub const fn is_modal_resize_active(&self) -> bool {
+        self.modal_resize_active
+    }
+
+    /// 更新模态拖拽/缩放状态标志。
+    pub fn set_modal_resize_active(&mut self, active: bool) {
+        self.modal_resize_active = active;
     }
 
     /// 当前是否存在任意鼠标按键处于按下状态。
@@ -1278,8 +1306,12 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
             }
         }
         PlatformEvent::Moved { .. } => {
-            // 位置变化不需要重建布局或交换链，但依赖屏幕锚点的合成结果必须重绘。
-            state.pacer.request_immediate(now);
+            // 仅在由 `WM_SIZING` 触发的左/上边缘拖拽缩放期间（`resize_anchor.is_active()`）
+            // 抑制 `Moved` 的 `pacer.request_immediate(now)`，统一由紧随的 `WM_SIZE` 驱动同步刷帧；
+            // 纯标题栏拖拽移动窗口（未触发 `WM_SIZING`，`resize_anchor == NONE`）照常唤醒。
+            if !state.resize_anchor.is_active() {
+                state.pacer.request_immediate(now);
+            }
             out.push(event.clone());
         }
         PlatformEvent::ScaleFactorChanged(factor) => {
@@ -1616,6 +1648,43 @@ mod tests {
         assert!(
             state.pacer.should_render(now),
             "a resize must make the next frame due right away"
+        );
+    }
+
+    #[test]
+    fn moved_suppresses_wake_only_when_resize_anchor_is_active() {
+        let config = WindowConfig::default();
+        let now = Instant::now();
+
+        // 1. 纯标题栏拖拽移动（未触发 WM_SIZING，resize_anchor == NONE）：不应误抑制 Moved 唤醒。
+        let mut state = PlatformState::new(
+            &config,
+            Extent::new(1280, 800),
+            PresentWaitPolicy::from_extensions(&[]),
+        );
+        state.pacer.on_present(now);
+        state.set_modal_resize_active(true);
+        state.set_resize_anchor(crate::resize::ResizeAnchor::NONE);
+        let out = apply(&mut state, &PlatformEvent::Moved { x: 100, y: 120 }, now);
+        assert_eq!(out, vec![PlatformEvent::Moved { x: 100, y: 120 }]);
+        assert!(
+            state.pacer.should_render(now),
+            "Pure title-bar drag-move with ResizeAnchor::NONE must still wake the pacer"
+        );
+
+        // 2. WM_SIZING 触发的左/上边缘拖拽缩放（存在活跃 ResizeAnchor）：抑制 Moved 抢先唤醒。
+        let mut state = PlatformState::new(
+            &config,
+            Extent::new(1280, 800),
+            PresentWaitPolicy::from_extensions(&[]),
+        );
+        state.pacer.on_present(now);
+        state.set_resize_anchor(crate::resize::ResizeAnchor::new(true, true));
+        let out = apply(&mut state, &PlatformEvent::Moved { x: 96, y: 112 }, now);
+        assert_eq!(out, vec![PlatformEvent::Moved { x: 96, y: 112 }]);
+        assert!(
+            !state.pacer.should_render(now),
+            "Moved with active ResizeAnchor must wait for the trailing WM_SIZE"
         );
     }
 

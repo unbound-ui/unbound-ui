@@ -5,7 +5,7 @@
 
 use std::cell::Cell;
 use std::num::NonZeroIsize;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -623,6 +623,8 @@ pub struct Window {
     geometry_control: Arc<Mutex<Win32WindowGeometryControl>>,
     /// 与 `wnd_proc` 共享的内容护盾策略、Cloak 状态与 Iconic 位图缓存。
     content_shield: Arc<Mutex<WindowContentShieldControl>>,
+    /// 与 `wnd_proc` 共享的拖拽缩放不动边锚点位标志（[`crate::resize::ResizeAnchor`]）。
+    resize_anchor: Arc<AtomicU8>,
     /// 系统级真全屏状态机（保存全屏前的常规样式、外框与最大化状态）。
     fullscreen_state: Cell<FullscreenStateMachine>,
     /// 保捕获视觉隐身与显式鼠标穿透协同状态机。
@@ -660,6 +662,7 @@ impl Window {
             fullscreen,
             geometry_control,
             content_shield: Arc::new(Mutex::new(WindowContentShieldControl::default())),
+            resize_anchor: Arc::new(AtomicU8::new(crate::resize::ResizeAnchor::NONE.to_bits())),
             fullscreen_state: Cell::new(FullscreenStateMachine::default()),
             visual_stealth: Cell::new(Win32VisualStealthStateMachine::new(initial_click_through)),
             ime_allowed: Cell::new(None),
@@ -686,6 +689,20 @@ impl Window {
     ) -> Self {
         self.content_shield = content_shield;
         self
+    }
+
+    /// 绑定与 `wnd_proc` 共享的拖拽缩放不动边锚点状态。
+    #[must_use]
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn with_resize_anchor(mut self, resize_anchor: Arc<AtomicU8>) -> Self {
+        self.resize_anchor = resize_anchor;
+        self
+    }
+
+    /// 读取当前活跃的拖拽缩放不动边锚点。
+    #[must_use]
+    pub fn resize_anchor(&self) -> crate::resize::ResizeAnchor {
+        crate::resize::ResizeAnchor::from_bits(self.resize_anchor.load(Ordering::Acquire))
     }
 
     /// 当前窗口是否为无激活越界原生弹出窗。
