@@ -1585,7 +1585,8 @@ impl<A: Application> WindowedRunner<A> {
         (flow, explicit_visible)
     }
 
-    /// 排空窗口控制命令内部实现：支持 `allow_request_close` 防同帧重入护栏，并返回
+    /// 排空窗口控制命令内部实现：委托 [`crate::window_host_core::dispatch_window_commands`]
+    /// 统一执行 `allow_request_close` 防同帧重入护栏与关闭语义，并返回
     /// `(flow, explicit_visible, handled_close_or_hide)` 供 `ExitOnLastWindow` 兜底闭环判定。
     fn drain_runtime_commands_inner(
         &mut self,
@@ -1593,78 +1594,86 @@ impl<A: Application> WindowedRunner<A> {
         window: &NativeWindow,
         allow_request_close: bool,
     ) -> (Flow, Option<bool>, bool) {
-        let mut outbound_drag = None;
-        let mut explicit_visible = None;
-        let mut handled_close_or_hide = false;
-        let mut handled_request_close = false;
-        for cmd in self.runtime.drain_window_commands() {
-            match cmd {
-                crate::WindowCommand::StartDrag => {
-                    let _ = window.drag_window();
-                }
-                crate::WindowCommand::Minimize => {
-                    window.set_minimized(true);
-                }
-                crate::WindowCommand::ToggleMaximize => {
-                    window.set_maximized(!window.is_maximized());
-                }
-                crate::WindowCommand::RequestClose => {
-                    // 防循环重入护栏：同帧内仅处理首次 `RequestClose`，忽略回调中嵌套推入的重入请求。
-                    if !allow_request_close || handled_request_close {
-                        continue;
+        struct SingleWindowLiveCommandAdapter<'a, A: Application> {
+            runner: &'a mut WindowedRunner<A>,
+            state: &'a mut PlatformState,
+            window: &'a NativeWindow,
+            outbound_drag: &'a mut Option<OutboundDragRequest>,
+        }
+
+        impl<A: Application> crate::window_host_core::WindowCommandHost
+            for SingleWindowLiveCommandAdapter<'_, A>
+        {
+            fn drain_commands(&mut self) -> Vec<crate::WindowCommand> {
+                self.runner.runtime.drain_window_commands()
+            }
+
+            fn begin_request_close(&mut self) -> crate::window_host_core::RequestCloseActionResult {
+                let policy = self.runner.runtime.window_close_policy();
+                let visible_count = usize::from(self.runner.residency.is_visible());
+                let has_live_tray = self.runner.runtime.has_live_tray();
+                match self
+                    .runner
+                    .residency
+                    .handle_close_request(policy, visible_count, has_live_tray)
+                {
+                    crate::CloseAction::HideToTray => {
+                        let _ = self.runner.deferred_reveal.cancel();
+                        let _ = self.runner.deferred_hide.cancel();
+                        self.window.set_visible(false);
+                        self.state.pacer.set_visible(false);
+                        self.runner.was_suspended = true;
+                        crate::window_host_core::RequestCloseActionResult::HiddenToTray {
+                            explicit_visible: Some(false),
+                        }
                     }
-                    handled_request_close = true;
-                    let policy = self.runtime.window_close_policy();
-                    let visible_count = usize::from(self.residency.is_visible());
-                    let has_live_tray = self.runtime.has_live_tray();
-                    match self
-                        .residency
-                        .handle_close_request(policy, visible_count, has_live_tray)
-                    {
-                        crate::CloseAction::HideToTray => {
-                            let _ = self.deferred_reveal.cancel();
-                            let _ = self.deferred_hide.cancel();
-                            window.set_visible(false);
-                            state.pacer.set_visible(false);
-                            self.was_suspended = true;
-                            explicit_visible = Some(false);
-                            handled_close_or_hide = true;
-                        }
-                        crate::CloseAction::Exit => {
-                            self.destroy_vulkan();
-                            return (Flow::Exit, explicit_visible, true);
-                        }
-                        crate::CloseAction::DispatchToApp => {
-                            let outcome = self.runtime.request_close_outcome();
-                            state.pacer.note_activity(Instant::now());
-                            let (nested_flow, nested_visible, nested_handled_close_or_hide) =
-                                self.drain_runtime_commands_inner(state, window, false);
-                            if nested_visible.is_some() {
-                                explicit_visible = nested_visible;
-                            }
-                            if nested_handled_close_or_hide {
-                                handled_close_or_hide = true;
-                            }
-                            if nested_flow == Flow::Exit {
-                                return (Flow::Exit, explicit_visible, true);
-                            }
-                            if policy == crate::WindowClosePolicy::ExitOnLastWindow
-                                && outcome.propagation != crate::Propagation::Stop
-                                && !nested_handled_close_or_hide
-                            {
-                                self.destroy_vulkan();
-                                return (Flow::Exit, explicit_visible, true);
-                            }
+                    crate::CloseAction::Exit => {
+                        self.runner.destroy_vulkan();
+                        crate::window_host_core::RequestCloseActionResult::Exit { exit_now: true }
+                    }
+                    crate::CloseAction::DispatchToApp => {
+                        let outcome = self.runner.runtime.request_close_outcome();
+                        self.state.pacer.note_activity(Instant::now());
+                        crate::window_host_core::RequestCloseActionResult::Dispatched {
+                            policy,
+                            stopped: outcome.propagation == crate::Propagation::Stop,
                         }
                     }
                 }
-                crate::WindowCommand::Close | crate::WindowCommand::ExitApp => {
-                    self.destroy_vulkan();
-                    return (Flow::Exit, explicit_visible, true);
-                }
+            }
+
+            fn apply_fallback_close(&mut self) -> bool {
+                self.runner.destroy_vulkan();
+                true
+            }
+
+            fn dispatch_command(
+                &mut self,
+                cmd: crate::WindowCommand,
+            ) -> crate::window_host_core::CommandStepOutcome {
+                let window = self.window;
+                let state = &mut *self.state;
+                let outbound_drag = &mut *self.outbound_drag;
+                let mut explicit_visible = None;
+                let mut handled_close_or_hide = false;
+                match cmd {
+                    crate::WindowCommand::RequestClose => {}
+                    crate::WindowCommand::StartDrag => {
+                        let _ = window.drag_window();
+                    }
+                    crate::WindowCommand::Minimize => {
+                        window.set_minimized(true);
+                    }
+                    crate::WindowCommand::ToggleMaximize => {
+                        window.set_maximized(!window.is_maximized());
+                    }
+                    crate::WindowCommand::Close | crate::WindowCommand::ExitApp => {
+                        self.runner.destroy_vulkan();
+                        return crate::window_host_core::CommandStepOutcome::exit();
+                    }
                 crate::WindowCommand::ShowSystemMenu { pos } => {
                     let os_scale = (window.scale_factor() as f32).max(0.5);
-                    let ui_scale = (self.runtime.context().effective_scale() / os_scale).max(0.5);
+                    let ui_scale = (self.runner.runtime.context().effective_scale() / os_scale).max(0.5);
                     let os_logical_pos = pos.map(|(x, y)| (x * ui_scale, y * ui_scale));
                     window.show_system_menu(os_logical_pos);
                 }
@@ -1672,7 +1681,7 @@ impl<A: Application> WindowedRunner<A> {
                     state.pacer.set_throttle_policy(policy);
                 }
                 crate::WindowCommand::BeginExternalFileDrag(request) => {
-                    outbound_drag = Some(OutboundDragRequest {
+                    *outbound_drag = Some(OutboundDragRequest {
                         payload: PlatformDragPayload::from_files(request.paths),
                         allow_copy: request.allow_copy,
                         allow_move: request.allow_move,
@@ -1681,16 +1690,16 @@ impl<A: Application> WindowedRunner<A> {
                     });
                 }
                 crate::WindowCommand::BeginExternalDrag(request) => {
-                    outbound_drag = Some(request);
+                    *outbound_drag = Some(request);
                 }
                 crate::WindowCommand::SyncNativePopup { id, config } => {
-                    if self.popup_host.sync_popup(id, config).is_some() {
-                        self.pending_popup_syncs.push((id, config));
+                    if self.runner.popup_host.sync_popup(id, config).is_some() {
+                        self.runner.pending_popup_syncs.push((id, config));
                     }
                 }
                 crate::WindowCommand::CloseNativePopup { id } => {
-                    if self.popup_host.close_popup(id).is_some() {
-                        self.pending_popup_closes.push(id);
+                    if self.runner.popup_host.close_popup(id).is_some() {
+                        self.runner.pending_popup_closes.push(id);
                     }
                 }
                 crate::WindowCommand::OpenWindow(_) => {
@@ -1702,8 +1711,8 @@ impl<A: Application> WindowedRunner<A> {
                 | crate::WindowCommand::CloseFloatingWindow(target) => {
                     handled_close_or_hide = true;
                     if target == WindowId(window.id().0 as u64) {
-                        self.destroy_vulkan();
-                        return (Flow::Exit, explicit_visible, true);
+                        self.runner.destroy_vulkan();
+                        return crate::window_host_core::CommandStepOutcome::exit();
                     }
                 }
                 crate::WindowCommand::SetImeCursorArea {
@@ -1716,8 +1725,8 @@ impl<A: Application> WindowedRunner<A> {
                         unbound_platform::PhysicalPosition::new(x, y),
                         unbound_platform::PhysicalSize::new(width, height),
                     );
-                    self.ime_cursor_sync.record_explicit((x, y, width, height));
-                    self.explicit_ime_area_set = true;
+                    self.runner.ime_cursor_sync.record_explicit((x, y, width, height));
+                    self.runner.explicit_ime_area_set = true;
                 }
                 crate::WindowCommand::SetVisible(visible) => {
                     if !visible {
@@ -1725,44 +1734,44 @@ impl<A: Application> WindowedRunner<A> {
                     }
                     explicit_visible = Some(visible);
                     if visible {
-                        let _ = self.deferred_hide.cancel();
-                        if !self.arm_deferred_reveal(state, window, false) {
+                        let _ = self.runner.deferred_hide.cancel();
+                        if !self.runner.arm_deferred_reveal(state, window, false) {
                             window.set_visible(true);
                             state.pacer.set_visible(true);
-                            self.residency.set_visible(true);
-                            self.was_suspended = false;
-                            self.frame_dropped = true;
-                            self.runtime.invalidate();
+                            self.runner.residency.set_visible(true);
+                            self.runner.was_suspended = false;
+                            self.runner.frame_dropped = true;
+                            self.runner.runtime.invalidate();
                             state.pacer.request_immediate(Instant::now());
                             window.request_redraw();
                         }
                     } else {
-                        let _ = self.deferred_reveal.cancel();
-                        let _ = self.deferred_hide.cancel();
-                        if self.content_shield.is_active() {
-                            self.content_shield.on_immediate_cloak_hide();
+                        let _ = self.runner.deferred_reveal.cancel();
+                        let _ = self.runner.deferred_hide.cancel();
+                        if self.runner.content_shield.is_active() {
+                            self.runner.content_shield.on_immediate_cloak_hide();
                             window.set_dwm_cloaked(true);
                             window.set_needs_clean_present_before_uncloak(true);
                         }
                         window.set_visible(false);
                         state.pacer.set_visible(false);
-                        self.residency.set_visible(false);
-                        self.was_suspended = true;
+                        self.runner.residency.set_visible(false);
+                        self.runner.was_suspended = true;
                     }
                 }
                 crate::WindowCommand::HideAfterCleanPresent => {
                     handled_close_or_hide = true;
                     explicit_visible = Some(false);
-                    if !self.arm_deferred_hide(state, window) {
+                    if !self.runner.arm_deferred_hide(state, window) {
                         window.set_visible(false);
                         state.pacer.set_visible(false);
-                        self.residency.set_visible(false);
-                        self.was_suspended = true;
+                        self.runner.residency.set_visible(false);
+                        self.runner.was_suspended = true;
                     }
                 }
                 crate::WindowCommand::MinimizeAfterCleanPresent => {
-                    if !self.arm_deferred_minimize(state, window) {
-                        self.throttle_lifecycle().apply_deferred_exit_completion(
+                    if !self.runner.arm_deferred_minimize(state, window) {
+                        self.runner.throttle_lifecycle().apply_deferred_exit_completion(
                             crate::DeferredHideTarget::Minimize,
                             Some(state),
                             None,
@@ -1773,23 +1782,23 @@ impl<A: Application> WindowedRunner<A> {
                 crate::WindowCommand::HideAfterImmediateCloak => {
                     handled_close_or_hide = true;
                     explicit_visible = Some(false);
-                    self.throttle_lifecycle().apply_immediate_cloak_hide(
+                    self.runner.throttle_lifecycle().apply_immediate_cloak_hide(
                         Some(state),
                         None,
                         Some(window),
                     );
                 }
                 crate::WindowCommand::SetContentShieldPolicy(policy) => {
-                    self.content_shield.set_policy(policy);
+                    self.runner.content_shield.set_policy(policy);
                     window.set_content_shield_policy(policy);
                 }
                 crate::WindowCommand::SetContentShieldActive {
                     active,
                     iconic_placeholder,
                 } => {
-                    let image_count = self.swapchain_image_count();
+                    let image_count = self.runner.swapchain_image_count();
                     let pacer_suspended = state.pacer.is_suspended();
-                    let _ = self.throttle_lifecycle().apply_content_shield_active(
+                    let _ = self.runner.throttle_lifecycle().apply_content_shield_active(
                         active,
                         iconic_placeholder,
                         image_count,
@@ -1802,15 +1811,15 @@ impl<A: Application> WindowedRunner<A> {
                     );
                 }
                 crate::WindowCommand::SetContentShieldIconicSpec(spec) => {
-                    self.content_shield.set_iconic_spec(spec);
+                    self.runner.content_shield.set_iconic_spec(spec);
                     window.set_iconic_placeholder_spec(spec);
-                    if self.content_shield.is_active() {
+                    if self.runner.content_shield.is_active() {
                         window.invalidate_iconic_bitmaps();
                     }
                 }
                 crate::WindowCommand::ActivateForeground => {
-                    let _ = self.deferred_hide.cancel();
-                    if !self.deferred_reveal.note_activate_foreground() {
+                    let _ = self.runner.deferred_hide.cancel();
+                    if !self.runner.deferred_reveal.note_activate_foreground() {
                         window.activate_foreground();
                     }
                 }
@@ -1838,19 +1847,19 @@ impl<A: Application> WindowedRunner<A> {
                 crate::WindowCommand::SetAlwaysOnTop(topmost) => {
                     let effective = topmost && window.capabilities().supports_topmost;
                     window.set_always_on_top(effective);
-                    self.runtime.sync_window_always_on_top(effective);
+                    self.runner.runtime.sync_window_always_on_top(effective);
                 }
                 crate::WindowCommand::SetWindowRegion(region) => {
                     window.set_window_region(region.as_ref());
                 }
                 crate::WindowCommand::SetFullscreen(fullscreen) => {
                     window.set_fullscreen(fullscreen);
-                    self.runtime.sync_window_fullscreen(window.is_fullscreen());
+                    self.runner.runtime.sync_window_fullscreen(window.is_fullscreen());
                 }
                 crate::WindowCommand::SetWindowFullscreen { id, fullscreen } => {
                     if id == WindowId(window.id().0 as u64) {
                         window.set_fullscreen(fullscreen);
-                        self.runtime.sync_window_fullscreen(window.is_fullscreen());
+                        self.runner.runtime.sync_window_fullscreen(window.is_fullscreen());
                     }
                 }
                 crate::WindowCommand::SetTaskbarProgress {
@@ -1881,7 +1890,7 @@ impl<A: Application> WindowedRunner<A> {
                         let eff = crate::effective_policy(policy, caps);
                         window.set_always_on_top(eff.always_on_top);
                         window.set_click_through(eff.click_through);
-                        self.runtime.sync_window_always_on_top(eff.always_on_top);
+                        self.runner.runtime.sync_window_always_on_top(eff.always_on_top);
                     }
                 }
                 crate::WindowCommand::SetWindowVisibleNoActivate { id, visible } => {
@@ -1894,7 +1903,7 @@ impl<A: Application> WindowedRunner<A> {
                         let caps = window.capabilities();
                         let effective = topmost && caps.supports_topmost;
                         window.set_always_on_top(effective);
-                        self.runtime.sync_window_always_on_top(effective);
+                        self.runner.runtime.sync_window_always_on_top(effective);
                     }
                 }
                 crate::WindowCommand::SetWindowClickThrough { id, click_through } => {
@@ -1958,6 +1967,27 @@ impl<A: Application> WindowedRunner<A> {
                     eprintln!("[unbound-app] Cross-window commands require MultiWindowCoordinator");
                 }
             }
+                crate::window_host_core::CommandStepOutcome {
+                    exit: false,
+                    handled_close_or_hide,
+                    explicit_visible,
+                    stop_draining: false,
+                }
+            }
+        }
+
+        let mut outbound_drag = None;
+        let dispatch_outcome = {
+            let mut adapter = SingleWindowLiveCommandAdapter {
+                runner: self,
+                state,
+                window,
+                outbound_drag: &mut outbound_drag,
+            };
+            crate::window_host_core::dispatch_window_commands(&mut adapter, allow_request_close)
+        };
+        if dispatch_outcome.should_exit {
+            return (Flow::Exit, dispatch_outcome.explicit_visible, true);
         }
         if let Some(request) = outbound_drag {
             // 仅清理底层指针按压态并标记外拖接管，绝不向应用派发误杀内部拖拽会话的 `PointerCancel`。
@@ -1988,7 +2018,11 @@ impl<A: Application> WindowedRunner<A> {
         if window.current_cursor() != desired_cursor {
             window.set_cursor(desired_cursor);
         }
-        (Flow::Continue, explicit_visible, handled_close_or_hide)
+        (
+            Flow::Continue,
+            dispatch_outcome.explicit_visible,
+            dispatch_outcome.handled_close_or_hide,
+        )
     }
 
     /// 排队将自绘托盘菜单弹窗的定位、显隐与重绘请求合并同步至预热原生窗（避免 `None` 覆写已排队的字段）。
@@ -2180,180 +2214,209 @@ impl<A: Application> WindowedRunner<A> {
         (should_exit, explicit_visible)
     }
 
-    /// 无头命令排空内部实现：支持 `allow_request_close` 防重入护栏并返回 `handled_close_or_hide`。
+    /// 无头命令排空内部实现：委托 [`crate::window_host_core::dispatch_window_commands`]
+    /// 统一执行 `allow_request_close` 防重入护栏并返回 `handled_close_or_hide`。
     fn drain_runtime_commands_headless_inner(
         &mut self,
         state: &mut PlatformState,
         allow_request_close: bool,
     ) -> (bool, Option<bool>, bool) {
-        let mut explicit_visible = None;
-        let mut handled_close_or_hide = false;
-        let mut handled_request_close = false;
-        for cmd in self.runtime.drain_window_commands() {
-            match cmd {
-                crate::WindowCommand::RequestClose => {
-                    if !allow_request_close || handled_request_close {
-                        continue;
+        struct SingleWindowHeadlessCommandAdapter<'a, A: Application> {
+            runner: &'a mut WindowedRunner<A>,
+            state: &'a mut PlatformState,
+        }
+
+        impl<A: Application> crate::window_host_core::WindowCommandHost
+            for SingleWindowHeadlessCommandAdapter<'_, A>
+        {
+            fn drain_commands(&mut self) -> Vec<crate::WindowCommand> {
+                self.runner.runtime.drain_window_commands()
+            }
+
+            fn begin_request_close(&mut self) -> crate::window_host_core::RequestCloseActionResult {
+                let policy = self.runner.runtime.window_close_policy();
+                let visible_count = usize::from(self.runner.residency.is_visible());
+                let has_live_tray = self.runner.runtime.has_live_tray();
+                match self
+                    .runner
+                    .residency
+                    .handle_close_request(policy, visible_count, has_live_tray)
+                {
+                    crate::CloseAction::HideToTray => {
+                        let _ = self.runner.deferred_reveal.cancel();
+                        let _ = self.runner.deferred_hide.cancel();
+                        self.state.pacer.set_visible(false);
+                        self.runner.was_suspended = true;
+                        crate::window_host_core::RequestCloseActionResult::HiddenToTray {
+                            explicit_visible: Some(false),
+                        }
                     }
-                    handled_request_close = true;
-                    let policy = self.runtime.window_close_policy();
-                    let visible_count = usize::from(self.residency.is_visible());
-                    let has_live_tray = self.runtime.has_live_tray();
-                    match self
-                        .residency
-                        .handle_close_request(policy, visible_count, has_live_tray)
-                    {
-                        crate::CloseAction::HideToTray => {
-                            let _ = self.deferred_reveal.cancel();
-                            let _ = self.deferred_hide.cancel();
-                            state.pacer.set_visible(false);
-                            self.was_suspended = true;
-                            explicit_visible = Some(false);
+                    crate::CloseAction::Exit => {
+                        self.runner.runtime.invoke_on_app_exit();
+                        crate::window_host_core::RequestCloseActionResult::Exit { exit_now: true }
+                    }
+                    crate::CloseAction::DispatchToApp => {
+                        let outcome = self.runner.runtime.request_close_outcome();
+                        crate::window_host_core::RequestCloseActionResult::Dispatched {
+                            policy,
+                            stopped: outcome.propagation == crate::Propagation::Stop,
+                        }
+                    }
+                }
+            }
+
+            fn apply_fallback_close(&mut self) -> bool {
+                self.runner.runtime.invoke_on_app_exit();
+                true
+            }
+
+            fn dispatch_command(
+                &mut self,
+                cmd: crate::WindowCommand,
+            ) -> crate::window_host_core::CommandStepOutcome {
+                let mut explicit_visible = None;
+                let mut handled_close_or_hide = false;
+                match cmd {
+                    crate::WindowCommand::Close
+                    | crate::WindowCommand::ExitApp
+                    | crate::WindowCommand::CloseWindow(_)
+                    | crate::WindowCommand::CloseFloatingWindow(_) => {
+                        self.runner.runtime.invoke_on_app_exit();
+                        return crate::window_host_core::CommandStepOutcome::exit();
+                    }
+                    crate::WindowCommand::SetVisible(visible) => {
+                        let _ = self.runner.deferred_hide.cancel();
+                        explicit_visible = Some(visible);
+                        if visible {
+                            if self.runner.content_shield.requires_cloak_before_reveal() {
+                                let now = Instant::now();
+                                let non_min = self.runner.residency.is_visible()
+                                    || self.runner.content_shield.needs_swapchain_recreate();
+                                let count = self.runner.swapchain_image_count();
+                                self.runner
+                                    .content_shield
+                                    .arm_cloak_before_reveal(now, count, non_min);
+                                if self.runner.content_shield.needs_swapchain_recreate() {
+                                    self.runner.swapchain_dirty = true;
+                                }
+                                let _ = self
+                                    .runner
+                                    .deferred_reveal
+                                    .request_cloaked_reveal(false, true);
+                            }
+                            self.state.pacer.set_visible(true);
+                            self.state.pacer.set_occluded(false);
+                            self.state.pacer.set_minimized(false);
+                            self.state.pacer.request_immediate(Instant::now());
+                            self.runner.residency.set_visible(true);
+                            self.runner.was_suspended = false;
+                            self.runner.frame_dropped = true;
+                            self.runner.runtime.invalidate();
+                        } else {
+                            let _ = self.runner.deferred_reveal.cancel();
                             handled_close_or_hide = true;
-                        }
-                        crate::CloseAction::Exit => {
-                            self.runtime.invoke_on_app_exit();
-                            return (true, explicit_visible, true);
-                        }
-                        crate::CloseAction::DispatchToApp => {
-                            let outcome = self.runtime.request_close_outcome();
-                            let (nested_exit, nested_visible, nested_handled_close_or_hide) =
-                                self.drain_runtime_commands_headless_inner(state, false);
-                            if nested_visible.is_some() {
-                                explicit_visible = nested_visible;
+                            if self.runner.content_shield.is_active() {
+                                self.runner.content_shield.on_immediate_cloak_hide();
                             }
-                            if nested_handled_close_or_hide {
-                                handled_close_or_hide = true;
-                            }
-                            if nested_exit {
-                                self.runtime.invoke_on_app_exit();
-                                return (true, explicit_visible, true);
-                            }
-                            if policy == crate::WindowClosePolicy::ExitOnLastWindow
-                                && outcome.propagation != crate::Propagation::Stop
-                                && !nested_handled_close_or_hide
-                            {
-                                self.runtime.invoke_on_app_exit();
-                                return (true, explicit_visible, true);
-                            }
+                            self.state.pacer.set_visible(false);
+                            self.runner.residency.set_visible(false);
+                            self.runner.was_suspended = true;
                         }
                     }
-                }
-                crate::WindowCommand::Close
-                | crate::WindowCommand::ExitApp
-                | crate::WindowCommand::CloseWindow(_)
-                | crate::WindowCommand::CloseFloatingWindow(_) => {
-                    self.runtime.invoke_on_app_exit();
-                    return (true, explicit_visible, true);
-                }
-                crate::WindowCommand::SetVisible(visible) => {
-                    let _ = self.deferred_hide.cancel();
-                    explicit_visible = Some(visible);
-                    if visible {
-                        if self.content_shield.requires_cloak_before_reveal() {
-                            let now = Instant::now();
-                            let non_min = self.residency.is_visible()
-                                || self.content_shield.needs_swapchain_recreate();
-                            let count = self.swapchain_image_count();
-                            self.content_shield
-                                .arm_cloak_before_reveal(now, count, non_min);
-                            if self.content_shield.needs_swapchain_recreate() {
-                                self.swapchain_dirty = true;
-                            }
-                            let _ = self.deferred_reveal.request_cloaked_reveal(false, true);
-                        }
-                        state.pacer.set_visible(true);
-                        state.pacer.set_occluded(false);
-                        state.pacer.set_minimized(false);
-                        state.pacer.request_immediate(Instant::now());
-                        self.residency.set_visible(true);
-                        self.was_suspended = false;
-                        self.frame_dropped = true;
-                        self.runtime.invalidate();
-                    } else {
-                        let _ = self.deferred_reveal.cancel();
+                    crate::WindowCommand::HideAfterCleanPresent => {
                         handled_close_or_hide = true;
-                        if self.content_shield.is_active() {
-                            self.content_shield.on_immediate_cloak_hide();
+                        explicit_visible = Some(false);
+                        let currently_visible = self.runner.residency.is_visible();
+                        if !self.runner.throttle_lifecycle().arm_deferred_hide(
+                            currently_visible,
+                            Instant::now(),
+                            &mut self.state.pacer,
+                            None,
+                            None,
+                        ) {
+                            self.state.pacer.set_visible(false);
+                            self.runner.residency.set_visible(false);
+                            self.runner.was_suspended = true;
                         }
-                        state.pacer.set_visible(false);
-                        self.residency.set_visible(false);
-                        self.was_suspended = true;
                     }
-                }
-                crate::WindowCommand::HideAfterCleanPresent => {
-                    handled_close_or_hide = true;
-                    explicit_visible = Some(false);
-                    let currently_visible = self.residency.is_visible();
-                    if !self.throttle_lifecycle().arm_deferred_hide(
-                        currently_visible,
-                        Instant::now(),
-                        &mut state.pacer,
-                        None,
-                        None,
-                    ) {
-                        state.pacer.set_visible(false);
-                        self.residency.set_visible(false);
-                        self.was_suspended = true;
+                    crate::WindowCommand::MinimizeAfterCleanPresent => {
+                        let currently_visible = self.runner.residency.is_visible();
+                        if !self.runner.throttle_lifecycle().arm_deferred_minimize(
+                            currently_visible,
+                            Instant::now(),
+                            &mut self.state.pacer,
+                            None,
+                            None,
+                        ) {
+                            self.runner
+                                .throttle_lifecycle()
+                                .apply_deferred_exit_completion(
+                                    crate::DeferredHideTarget::Minimize,
+                                    Some(self.state),
+                                    None,
+                                    None,
+                                );
+                        }
                     }
-                }
-                crate::WindowCommand::MinimizeAfterCleanPresent => {
-                    let currently_visible = self.residency.is_visible();
-                    if !self.throttle_lifecycle().arm_deferred_minimize(
-                        currently_visible,
-                        Instant::now(),
-                        &mut state.pacer,
-                        None,
-                        None,
-                    ) {
-                        self.throttle_lifecycle().apply_deferred_exit_completion(
-                            crate::DeferredHideTarget::Minimize,
-                            Some(state),
+                    crate::WindowCommand::HideAfterImmediateCloak => {
+                        handled_close_or_hide = true;
+                        explicit_visible = Some(false);
+                        self.runner
+                            .throttle_lifecycle()
+                            .apply_immediate_cloak_hide(Some(self.state), None, None);
+                    }
+                    crate::WindowCommand::SetContentShieldPolicy(policy) => {
+                        self.runner.content_shield.set_policy(policy);
+                    }
+                    crate::WindowCommand::SetContentShieldActive {
+                        active,
+                        iconic_placeholder,
+                    } => {
+                        let image_count = self.runner.swapchain_image_count();
+                        let pacer_suspended = self.state.pacer.is_suspended();
+                        let _ = self.runner.throttle_lifecycle().apply_content_shield_active(
+                            active,
+                            iconic_placeholder,
+                            image_count,
+                            self.state.minimized,
+                            self.state.occluded,
+                            pacer_suspended,
+                            Some(&mut self.state.pacer),
                             None,
                             None,
                         );
                     }
+                    crate::WindowCommand::SetContentShieldIconicSpec(spec) => {
+                        self.runner.content_shield.set_iconic_spec(spec);
+                    }
+                    crate::WindowCommand::ActivateForeground => {
+                        let _ = self.runner.deferred_hide.cancel();
+                    }
+                    crate::WindowCommand::SetThrottlePolicy(policy) => {
+                        self.state.pacer.set_throttle_policy(policy);
+                    }
+                    _ => {}
                 }
-                crate::WindowCommand::HideAfterImmediateCloak => {
-                    handled_close_or_hide = true;
-                    explicit_visible = Some(false);
-                    self.throttle_lifecycle()
-                        .apply_immediate_cloak_hide(Some(state), None, None);
+                crate::window_host_core::CommandStepOutcome {
+                    exit: false,
+                    handled_close_or_hide,
+                    explicit_visible,
+                    stop_draining: false,
                 }
-                crate::WindowCommand::SetContentShieldPolicy(policy) => {
-                    self.content_shield.set_policy(policy);
-                }
-                crate::WindowCommand::SetContentShieldActive {
-                    active,
-                    iconic_placeholder,
-                } => {
-                    let image_count = self.swapchain_image_count();
-                    let pacer_suspended = state.pacer.is_suspended();
-                    let _ = self.throttle_lifecycle().apply_content_shield_active(
-                        active,
-                        iconic_placeholder,
-                        image_count,
-                        state.minimized,
-                        state.occluded,
-                        pacer_suspended,
-                        Some(&mut state.pacer),
-                        None,
-                        None,
-                    );
-                }
-                crate::WindowCommand::SetContentShieldIconicSpec(spec) => {
-                    self.content_shield.set_iconic_spec(spec);
-                }
-                crate::WindowCommand::ActivateForeground => {
-                    let _ = self.deferred_hide.cancel();
-                }
-                crate::WindowCommand::SetThrottlePolicy(policy) => {
-                    state.pacer.set_throttle_policy(policy);
-                }
-                _ => {}
             }
         }
-        (false, explicit_visible, handled_close_or_hide)
+
+        let mut adapter = SingleWindowHeadlessCommandAdapter {
+            runner: self,
+            state,
+        };
+        let outcome =
+            crate::window_host_core::dispatch_window_commands(&mut adapter, allow_request_close);
+        (
+            outcome.should_exit,
+            outcome.explicit_visible,
+            outcome.handled_close_or_hide,
+        )
     }
 
     /// 无头模拟处理一次原生关闭请求（供 L2 集成测试验证 `WindowClosePolicy` 与 0 FPS 休眠闭环）。

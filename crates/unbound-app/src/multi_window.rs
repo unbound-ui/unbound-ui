@@ -5382,64 +5382,41 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.route_window_commands_inner(source_id, true).0
     }
 
-    /// 无头命令路由内部实现：支持 `allow_request_close` 防同帧重入护栏，并返回
+    /// 无头命令路由内部实现：委托 [`crate::window_host_core::dispatch_window_commands`]
+    /// 统一执行 `allow_request_close` 防同帧重入护栏，并返回
     /// `(to_close, handled_close_or_hide)` 供 `ExitOnLastWindow` 策略判定是否需要默认关窗兜底。
     fn route_window_commands_inner(
         &mut self,
         source_id: WindowId,
         allow_request_close: bool,
     ) -> (Vec<WindowId>, bool) {
-        let mut to_close = Vec::new();
-        let mut handled_close_or_hide = false;
-        let mut handled_request_close = false;
-        let mut exit_app = false;
-        let Some(cmds) = self
-            .registry
-            .get_mut(source_id)
-            .map(|ctx| ctx.runtime.drain_window_commands())
-        else {
-            return (to_close, false);
-        };
-        for cmd in cmds {
-            match cmd {
-                WindowCommand::OpenWindow(mut config) => {
-                    config.decorations = false;
-                    let _ = ensure_launch_token(&mut config);
-                    self.pending_windows
-                        .push_back(PendingWindowRequest::plain(config));
-                }
-                WindowCommand::OpenFloatingWindow { config, placement } => {
-                    let mut resolved = self.resolve_open_floating_config(config, placement);
-                    let _ = ensure_launch_token(&mut resolved);
-                    self.pending_windows
-                        .push_back(PendingWindowRequest::floating(resolved, source_id, 0));
-                }
-                WindowCommand::OpenFloatingWindowWithTag {
-                    config,
-                    placement,
-                    tag,
-                } => {
-                    let mut resolved = self.resolve_open_floating_config(config, placement);
-                    let _ = ensure_launch_token(&mut resolved);
-                    self.pending_windows
-                        .push_back(PendingWindowRequest::floating(resolved, source_id, tag));
-                }
-                WindowCommand::CloseWindow(target) | WindowCommand::CloseFloatingWindow(target) => {
-                    handled_close_or_hide = true;
-                    to_close.push(target);
-                }
-                WindowCommand::RequestClose => {
-                    // 防循环重入护栏：同帧内仅处理首次 `RequestClose`，忽略回调中嵌套推入的重入请求。
-                    if !allow_request_close
-                        || handled_request_close
-                        || to_close.contains(&source_id)
-                    {
-                        continue;
-                    }
-                    handled_request_close = true;
-                    let visible_count = self.visible_window_count();
-                    let has_live_tray = self.has_live_tray();
-                    let policy_and_action = self.registry.get_mut(source_id).map(|ctx| {
+        struct MultiWindowHeadlessCommandAdapter<'a, A: Application> {
+            coordinator: &'a mut MultiWindowCoordinator<A>,
+            source_id: WindowId,
+            to_close: &'a mut Vec<WindowId>,
+            exit_app: &'a mut bool,
+        }
+
+        impl<A: Application> crate::window_host_core::WindowCommandHost
+            for MultiWindowHeadlessCommandAdapter<'_, A>
+        {
+            fn drain_commands(&mut self) -> Vec<WindowCommand> {
+                self.coordinator
+                    .registry
+                    .get_mut(self.source_id)
+                    .map(|ctx| ctx.runtime.drain_window_commands())
+                    .unwrap_or_default()
+            }
+
+            fn is_self_closing(&self) -> bool {
+                self.to_close.contains(&self.source_id)
+            }
+
+            fn begin_request_close(&mut self) -> crate::window_host_core::RequestCloseActionResult {
+                let visible_count = self.coordinator.visible_window_count();
+                let has_live_tray = self.coordinator.has_live_tray();
+                let policy_and_action =
+                    self.coordinator.registry.get_mut(self.source_id).map(|ctx| {
                         let policy = ctx.runtime.window_close_policy();
                         let action = ctx.residency.handle_close_request(
                             policy,
@@ -5454,67 +5431,121 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         }
                         (policy, action)
                     });
-                    if let Some((policy, action)) = policy_and_action {
-                        match action {
-                            crate::CloseAction::HideToTray => {
-                                self.registry.set_visible(source_id, false);
-                                handled_close_or_hide = true;
-                            }
-                            crate::CloseAction::Exit => {
-                                to_close.push(source_id);
-                                handled_close_or_hide = true;
-                            }
-                            crate::CloseAction::DispatchToApp => {
-                                let stopped = self.registry.get_mut(source_id).is_some_and(|ctx| {
-                                    ctx.runtime.request_close_outcome().propagation
-                                        == crate::Propagation::Stop
-                                });
-                                let (nested_to_close, nested_handled_close_or_hide) =
-                                    self.route_window_commands_inner(source_id, false);
-                                to_close.extend(nested_to_close);
-                                if nested_handled_close_or_hide {
-                                    handled_close_or_hide = true;
-                                }
-                                if self.pending_app_exit {
-                                    break;
-                                }
-                                if policy != crate::WindowClosePolicy::Custom
-                                    && !stopped
-                                    && !nested_handled_close_or_hide
-                                    && self.registry.get(source_id).is_some()
-                                {
-                                    to_close.push(source_id);
-                                    handled_close_or_hide = true;
-                                }
-                            }
+                let Some((policy, action)) = policy_and_action else {
+                    return crate::window_host_core::RequestCloseActionResult::Skipped;
+                };
+                match action {
+                    crate::CloseAction::HideToTray => {
+                        self.coordinator.registry.set_visible(self.source_id, false);
+                        crate::window_host_core::RequestCloseActionResult::HiddenToTray {
+                            explicit_visible: None,
+                        }
+                    }
+                    crate::CloseAction::Exit => {
+                        self.to_close.push(self.source_id);
+                        crate::window_host_core::RequestCloseActionResult::Exit { exit_now: false }
+                    }
+                    crate::CloseAction::DispatchToApp => {
+                        let stopped = self
+                            .coordinator
+                            .registry
+                            .get_mut(self.source_id)
+                            .is_some_and(|ctx| {
+                                ctx.runtime.request_close_outcome().propagation
+                                    == crate::Propagation::Stop
+                            });
+                        crate::window_host_core::RequestCloseActionResult::Dispatched {
+                            policy,
+                            stopped,
                         }
                     }
                 }
+            }
+
+            fn should_abort_after_nested(&self) -> bool {
+                self.coordinator.pending_app_exit
+            }
+
+            fn should_fallback_close(
+                &self,
+                policy: crate::WindowClosePolicy,
+                stopped: bool,
+                nested_handled_close_or_hide: bool,
+            ) -> bool {
+                policy != crate::WindowClosePolicy::Custom
+                    && !stopped
+                    && !nested_handled_close_or_hide
+                    && self.coordinator.registry.get(self.source_id).is_some()
+            }
+
+            fn apply_fallback_close(&mut self) -> bool {
+                self.to_close.push(self.source_id);
+                false
+            }
+
+            fn dispatch_command(
+                &mut self,
+                cmd: WindowCommand,
+            ) -> crate::window_host_core::CommandStepOutcome {
+                let source_id = self.source_id;
+                let mut handled_close_or_hide = false;
+                match cmd {
+                WindowCommand::OpenWindow(mut config) => {
+                    config.decorations = false;
+                    let _ = ensure_launch_token(&mut config);
+                    self.coordinator.pending_windows
+                        .push_back(PendingWindowRequest::plain(config));
+                }
+                WindowCommand::OpenFloatingWindow { config, placement } => {
+                    let mut resolved = self.coordinator.resolve_open_floating_config(config, placement);
+                    let _ = ensure_launch_token(&mut resolved);
+                    self.coordinator.pending_windows
+                        .push_back(PendingWindowRequest::floating(resolved, self.source_id, 0));
+                }
+                WindowCommand::OpenFloatingWindowWithTag {
+                    config,
+                    placement,
+                    tag,
+                } => {
+                    let mut resolved = self.coordinator.resolve_open_floating_config(config, placement);
+                    let _ = ensure_launch_token(&mut resolved);
+                    self.coordinator.pending_windows
+                        .push_back(PendingWindowRequest::floating(resolved, self.source_id, tag));
+                }
+                WindowCommand::CloseWindow(target) | WindowCommand::CloseFloatingWindow(target) => {
+                    handled_close_or_hide = true;
+                    self.to_close.push(target);
+                }
+                WindowCommand::RequestClose => {}
                 WindowCommand::Close => {
                     handled_close_or_hide = true;
-                    to_close.push(source_id);
+                    self.to_close.push(self.source_id);
                 }
                 WindowCommand::ExitApp => {
-                    handled_close_or_hide = true;
-                    exit_app = true;
-                    break;
+                    *self.exit_app = true;
+                    return crate::window_host_core::CommandStepOutcome {
+                        exit: false,
+                        handled_close_or_hide: true,
+                        explicit_visible: None,
+                        stop_draining: true,
+                    };
                 }
                 WindowCommand::SetThrottlePolicy(policy) => {
-                    if let Some(ctx) = self.registry.get_mut(source_id) {
+                    if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
                         ctx.set_pacer_throttle_policy(policy);
                     }
                 }
                 WindowCommand::SyncNativePopup { id, config } => {
-                    if let Some(ctx) = self.registry.get_mut(source_id) {
+                    if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
                         if ctx.popup_host.sync_popup(id, config).is_some() {
-                            self.pending_popup_syncs.push((id, config));
+                            self.coordinator.pending_popup_syncs.push((id, config));
                         }
                     }
                 }
                 WindowCommand::CloseNativePopup { id } => {
-                    if let Some(ctx) = self.registry.get_mut(source_id) {
+                    if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
                         if ctx.popup_host.close_popup(id).is_some() {
-                            self.pending_popup_closes.push(id);
+                            self.coordinator.pending_popup_closes.push(id);
                         }
                     }
                 }
@@ -5523,10 +5554,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         id: source_id,
                         topmost,
                     };
-                    self.apply_floating_command_state(&cmd);
+                    self.coordinator.apply_floating_command_state(&cmd);
                 }
                 WindowCommand::SetFullscreen(fullscreen) => {
-                    let _ = self.set_fullscreen(source_id, fullscreen);
+                    let _ = self.coordinator.set_fullscreen(self.source_id, fullscreen);
                 }
                 cmd @ (WindowCommand::UpdateFloatingPolicy { .. }
                 | WindowCommand::SetWindowVisibleNoActivate { .. }
@@ -5535,7 +5566,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 | WindowCommand::SetWindowOuterRect { .. }
                 | WindowCommand::SnapFloatingWindow { .. }
                 | WindowCommand::SetWindowFullscreen { .. }) => {
-                    self.apply_floating_command_state(&cmd);
+                    self.coordinator.apply_floating_command_state(&cmd);
                 }
                 WindowCommand::SetVisible(visible) => {
                     if !visible {
@@ -5543,7 +5574,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     }
                     let mut immediate_cloak_hide = false;
                     let mut armed_cloaked_reveal = false;
-                    if let Some(ctx) = self.registry.get_mut(source_id) {
+                    if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
                         let _ = ctx.deferred_hide.cancel();
                         if !visible {
                             let _ = ctx.deferred_reveal.cancel();
@@ -5569,22 +5600,22 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         }
                     }
                     if immediate_cloak_hide {
-                        self.pending_shield_syncs
-                            .entry(source_id)
+                        self.coordinator.pending_shield_syncs
+                            .entry(self.source_id)
                             .or_default()
                             .immediate_cloak_hide = true;
                     } else if armed_cloaked_reveal {
-                        self.pending_shield_syncs
-                            .entry(source_id)
+                        self.coordinator.pending_shield_syncs
+                            .entry(self.source_id)
                             .or_default()
                             .arm_cloaked_reveal = Some(false);
                     }
-                    self.registry.set_visible(source_id, visible);
+                    self.coordinator.registry.set_visible(self.source_id, visible);
                 }
                 WindowCommand::HideAfterCleanPresent => {
                     handled_close_or_hide = true;
                     let mut stay_visible = false;
-                    if let Some(ctx) = self.registry.get_mut(source_id) {
+                    if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
                         let currently_visible = ctx.residency.is_visible();
                         let now = Instant::now();
                         let _ = ctx.deferred_reveal.cancel();
@@ -5604,11 +5635,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         }
                     }
                     if !stay_visible {
-                        self.registry.set_visible(source_id, false);
+                        self.coordinator.registry.set_visible(self.source_id, false);
                     }
                 }
                 WindowCommand::MinimizeAfterCleanPresent => {
-                    if let Some(ctx) = self.registry.get_mut(source_id) {
+                    if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
                         let currently_visible = ctx.residency.is_visible();
                         let now = Instant::now();
                         let _ = ctx.deferred_reveal.cancel();
@@ -5625,29 +5656,29 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 }
                 WindowCommand::HideAfterImmediateCloak => {
                     handled_close_or_hide = true;
-                    let _ = self.hide_target_window_after_immediate_cloak(source_id);
+                    let _ = self.coordinator.hide_target_window_after_immediate_cloak(self.source_id);
                 }
                 WindowCommand::HideTargetAfterImmediateCloak { target } => {
-                    let _ = self.hide_target_window_after_immediate_cloak(target);
+                    let _ = self.coordinator.hide_target_window_after_immediate_cloak(target);
                 }
                 WindowCommand::SetContentShieldPolicy(policy) => {
-                    let _ = self.set_target_content_shield_policy(source_id, policy);
+                    let _ = self.coordinator.set_target_content_shield_policy(self.source_id, policy);
                 }
                 WindowCommand::SetContentShieldActive {
                     active,
                     iconic_placeholder,
                 } => {
-                    let _ = self.set_target_content_shield_active(
-                        source_id,
+                    let _ = self.coordinator.set_target_content_shield_active(
+                        self.source_id,
                         active,
                         iconic_placeholder,
                     );
                 }
                 WindowCommand::SetContentShieldIconicSpec(spec) => {
-                    let _ = self.set_target_content_shield_iconic_spec(source_id, spec);
+                    let _ = self.coordinator.set_target_content_shield_iconic_spec(self.source_id, spec);
                 }
                 WindowCommand::SetTargetContentShieldPolicy { target, policy } => {
-                    let _ = self.set_target_content_shield_policy(target, policy);
+                    let _ = self.coordinator.set_target_content_shield_policy(target, policy);
                 }
                 WindowCommand::SetTargetContentShieldActive {
                     target,
@@ -5655,35 +5686,37 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     iconic_placeholder,
                 } => {
                     let _ =
-                        self.set_target_content_shield_active(target, active, iconic_placeholder);
+                        self.coordinator.set_target_content_shield_active(target, active, iconic_placeholder);
                 }
                 WindowCommand::SetOuterRect(rect) => {
-                    let _ = self.apply_headless_standard_outer_rect(source_id, rect, true, true);
+                    let _ = self.coordinator.apply_headless_standard_outer_rect(self.source_id, rect, true, true);
                 }
                 WindowCommand::SetOuterPosition { x, y } => {
                     if self
+                        .coordinator
                         .floating_host
                         .capabilities()
                         .supports_global_positioning
                     {
                         if let Some(cur) =
-                            self.registry.get(source_id).map(|ctx| ctx.outer_bounds())
+                            self.coordinator.registry.get(self.source_id).map(|ctx| ctx.outer_bounds())
                         {
                             let rect = ScreenRect::new(x, y, cur.width, cur.height);
                             let _ = self
-                                .apply_headless_standard_outer_rect(source_id, rect, false, true);
+                                .coordinator
+                                .apply_headless_standard_outer_rect(self.source_id, rect, false, true);
                         }
                     }
                 }
                 WindowCommand::SetInnerSize { width, height } => {
-                    if let Some(cur) = self.registry.get(source_id).map(|ctx| ctx.outer_bounds()) {
+                    if let Some(cur) = self.coordinator.registry.get(self.source_id).map(|ctx| ctx.outer_bounds()) {
                         let rect = ScreenRect::new(cur.x, cur.y, width, height);
                         let _ =
-                            self.apply_headless_standard_outer_rect(source_id, rect, true, true);
+                            self.coordinator.apply_headless_standard_outer_rect(self.source_id, rect, true, true);
                     }
                 }
                 WindowCommand::SetMinSize(min_size) => {
-                    let current = if let Some(ctx) = self.registry.get_mut(source_id) {
+                    let current = if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
                         ctx.set_min_size(min_size);
                         (!ctx.runtime.is_maximized()).then(|| ctx.outer_bounds())
                     } else {
@@ -5691,11 +5724,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     };
                     if let Some(rect) = current {
                         let _ =
-                            self.apply_headless_standard_outer_rect(source_id, rect, true, true);
+                            self.coordinator.apply_headless_standard_outer_rect(self.source_id, rect, true, true);
                     }
                 }
                 WindowCommand::SetMaxSize(max_size) => {
-                    let current = if let Some(ctx) = self.registry.get_mut(source_id) {
+                    let current = if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
                         ctx.set_max_size(max_size);
                         (!ctx.runtime.is_maximized()).then(|| ctx.outer_bounds())
                     } else {
@@ -5703,7 +5736,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     };
                     if let Some(rect) = current {
                         let _ =
-                            self.apply_headless_standard_outer_rect(source_id, rect, true, true);
+                            self.coordinator.apply_headless_standard_outer_rect(self.source_id, rect, true, true);
                     }
                 }
                 WindowCommand::SetMaximized {
@@ -5711,7 +5744,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     normal_bounds,
                 } => {
                     if maximized {
-                        let ref_rect = if let Some(ctx) = self.registry.get_mut(source_id) {
+                        let ref_rect = if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
                             let cur = ctx.outer_bounds();
                             if let Some(nb) = normal_bounds {
                                 ctx.set_normal_bounds(Some(nb));
@@ -5724,23 +5757,23 @@ impl<A: Application> MultiWindowCoordinator<A> {
                             None
                         };
                         if let Some(ref_rect) = ref_rect {
-                            if !self.headless_work_areas.is_empty() {
-                                let work_area = self.select_work_area_for_rect(ref_rect).work_area;
-                                let _ = self.apply_headless_standard_outer_rect(
-                                    source_id, work_area, false, false,
+                            if !self.coordinator.headless_work_areas.is_empty() {
+                                let work_area = self.coordinator.select_work_area_for_rect(ref_rect).work_area;
+                                let _ = self.coordinator.apply_headless_standard_outer_rect(
+                                    self.source_id, work_area, false, false,
                                 );
                             }
                         }
                     } else {
-                        let restore_target = if let Some(ctx) = self.registry.get_mut(source_id) {
+                        let restore_target = if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
                             ctx.runtime.sync_window_maximized(false);
                             normal_bounds.or_else(|| ctx.normal_bounds())
                         } else {
                             None
                         };
                         if let Some(target_rect) = restore_target {
-                            let _ = self.apply_headless_standard_outer_rect(
-                                source_id,
+                            let _ = self.coordinator.apply_headless_standard_outer_rect(
+                                self.source_id,
                                 target_rect,
                                 true,
                                 true,
@@ -5758,7 +5791,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 | WindowCommand::SetWindowRegion(_)
                 | WindowCommand::SetTaskbarProgress { .. } => {}
                 WindowCommand::ActivateForeground => {
-                    if let Some(ctx) = self.registry.get_mut(source_id) {
+                    if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
                         let _ = ctx.deferred_hide.cancel();
                     }
                 }
@@ -5767,7 +5800,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     screen_rect,
                     visible,
                 } => {
-                    self.sync_drag_proxy_ghost_state(source_id, &title, screen_rect, visible);
+                    self.coordinator.sync_drag_proxy_ghost_state(self.source_id, &title, screen_rect, visible);
                 }
                 WindowCommand::SyncDragProxyComposite {
                     title,
@@ -5775,8 +5808,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     visible,
                     content,
                 } => {
-                    self.sync_drag_proxy_composite_state(
-                        source_id,
+                    self.coordinator.sync_drag_proxy_composite_state(
+                        self.source_id,
                         &title,
                         screen_rect,
                         visible,
@@ -5784,31 +5817,50 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     );
                 }
                 WindowCommand::CloseDragProxyGhost => {
-                    self.close_drag_proxy_ghost_window();
+                    self.coordinator.close_drag_proxy_ghost_window();
                 }
                 WindowCommand::SetTargetOuterPosition { target, x, y } => {
-                    let _ = self.set_target_window_outer_position(target, x, y);
+                    let _ = self.coordinator.set_target_window_outer_position(target, x, y);
                 }
                 WindowCommand::SetTargetVisible { target, visible } => {
-                    let _ = self.set_target_window_visible(target, visible);
+                    let _ = self.coordinator.set_target_window_visible(target, visible);
                 }
                 WindowCommand::SetTargetVisualStealth { target, stealth } => {
-                    let _ = self.set_target_window_visual_stealth(target, stealth);
+                    let _ = self.coordinator.set_target_window_visual_stealth(target, stealth);
                 }
                 WindowCommand::SetTargetVisualOpacity { target, opacity } => {
-                    let _ = self.set_target_window_visual_opacity(target, opacity);
+                    let _ = self.coordinator.set_target_window_visual_opacity(target, opacity);
                 }
                 WindowCommand::SetTargetClickThrough {
                     target,
                     click_through,
                 } => {
-                    let _ = self.set_target_window_click_through(target, click_through);
+                    let _ = self.coordinator.set_target_window_click_through(target, click_through);
                 }
-                WindowCommand::ActivateTargetWindow { target } => {
-                    let _ = self.activate_target_window(target);
+                    WindowCommand::ActivateTargetWindow { target } => {
+                        let _ = self.coordinator.activate_target_window(target);
+                    }
+                }
+                crate::window_host_core::CommandStepOutcome {
+                    exit: false,
+                    handled_close_or_hide,
+                    explicit_visible: None,
+                    stop_draining: false,
                 }
             }
         }
+
+        let mut to_close = Vec::new();
+        let mut exit_app = false;
+        let dispatch_outcome = {
+            let mut adapter = MultiWindowHeadlessCommandAdapter {
+                coordinator: self,
+                source_id,
+                to_close: &mut to_close,
+                exit_app: &mut exit_app,
+            };
+            crate::window_host_core::dispatch_window_commands(&mut adapter, allow_request_close)
+        };
         if exit_app || self.pending_app_exit {
             to_close.extend(self.exit_app_headless());
             return (to_close, true);
@@ -5821,7 +5873,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if self.geometries_dirty {
             self.sync_all_window_geometries_to_runtimes();
         }
-        (to_close, handled_close_or_hide)
+        (to_close, dispatch_outcome.handled_close_or_hide)
     }
 
     /// 在共享设备丢失或释放时，同步失效所有已注册窗口的 BC7 图集与降级缓存并标记重绘。
@@ -6662,9 +6714,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let mut outbound_drag = None;
         let mut close_targets = Vec::new();
         let mut close_self = false;
-        let mut requested_close = false;
-        let mut handled_close_or_hide = false;
-        let mut explicit_visible = None;
+
         let mut deferred_visible = false;
         let mut deferred_floating = Vec::new();
         let mut deferred_cross_drag = Vec::new();
@@ -6679,9 +6729,123 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let mut outbound_drag_outcome = None;
         let mut exit_app = false;
 
-        if let Some(ctx) = self.registry.get_mut(id) {
-            for cmd in ctx.runtime.drain_window_commands() {
-                match cmd {
+        struct MultiWindowLiveCommandAdapter<'a, A: Application> {
+            coordinator: &'a mut MultiWindowCoordinator<A>,
+            id: WindowId,
+            state: &'a mut PlatformState,
+            window: &'a NativeWindow,
+            outbound_drag: &'a mut Option<OutboundDragRequest>,
+            close_targets: &'a mut Vec<WindowId>,
+            close_self: &'a mut bool,
+            deferred_visible: &'a mut bool,
+            deferred_floating: &'a mut Vec<WindowCommand>,
+            deferred_cross_drag: &'a mut Vec<WindowCommand>,
+            exit_app: &'a mut bool,
+        }
+
+        impl<A: Application> crate::window_host_core::WindowCommandHost
+            for MultiWindowLiveCommandAdapter<'_, A>
+        {
+            fn drain_commands(&mut self) -> Vec<WindowCommand> {
+                self.coordinator
+                    .registry
+                    .get_mut(self.id)
+                    .map(|ctx| ctx.runtime.drain_window_commands())
+                    .unwrap_or_default()
+            }
+
+            fn request_close_mode(&self) -> crate::window_host_core::RequestCloseDispatchMode {
+                crate::window_host_core::RequestCloseDispatchMode::Deferred
+            }
+
+            fn begin_request_close(&mut self) -> crate::window_host_core::RequestCloseActionResult {
+                let visible_count = self.coordinator.visible_window_count();
+                let has_live_tray = self.coordinator.has_live_tray();
+                let policy_and_action = self.coordinator.registry.get_mut(self.id).map(|ctx| {
+                    let policy = ctx.runtime.window_close_policy();
+                    let action = ctx.residency.handle_close_request(
+                        policy,
+                        visible_count,
+                        has_live_tray,
+                    );
+                    if action == crate::CloseAction::HideToTray {
+                        let _ = ctx.deferred_reveal.cancel();
+                        let _ = ctx.deferred_hide.cancel();
+                        self.window.set_visible(false);
+                        self.state.pacer.set_visible(false);
+                        ctx.sync_mirror_from_platform_pacer(&self.state.pacer);
+                        ctx.was_suspended = true;
+                    }
+                    (policy, action)
+                });
+                let Some((policy, action)) = policy_and_action else {
+                    return crate::window_host_core::RequestCloseActionResult::Skipped;
+                };
+                match action {
+                    crate::CloseAction::HideToTray => {
+                        self.coordinator.registry.set_visible(self.id, false);
+                        crate::window_host_core::RequestCloseActionResult::HiddenToTray {
+                            explicit_visible: Some(false),
+                        }
+                    }
+                    crate::CloseAction::Exit => {
+                        *self.close_self = true;
+                        crate::window_host_core::RequestCloseActionResult::Exit { exit_now: false }
+                    }
+                    crate::CloseAction::DispatchToApp => {
+                        let stopped = self.coordinator.registry.get_mut(self.id).is_some_and(|ctx| {
+                            let outcome = ctx.runtime.request_close_outcome();
+                            self.state.pacer.note_activity(Instant::now());
+                            outcome.propagation == crate::Propagation::Stop
+                        });
+                        crate::window_host_core::RequestCloseActionResult::Dispatched {
+                            policy,
+                            stopped,
+                        }
+                    }
+                }
+            }
+
+            fn drain_nested_commands(&mut self) -> crate::window_host_core::CommandDispatchOutcome {
+                let (nested_flow, nested_visible, nested_handled_close_or_hide) = self
+                    .coordinator
+                    .drain_window_commands_live_inner(self.id, self.state, self.window, false);
+                crate::window_host_core::CommandDispatchOutcome {
+                    should_exit: nested_flow == Flow::Exit,
+                    explicit_visible: nested_visible,
+                    handled_close_or_hide: nested_handled_close_or_hide,
+                    deferred_request_close: false,
+                }
+            }
+
+            fn should_fallback_close(
+                &self,
+                policy: crate::WindowClosePolicy,
+                stopped: bool,
+                nested_handled_close_or_hide: bool,
+            ) -> bool {
+                policy != crate::WindowClosePolicy::Custom
+                    && !stopped
+                    && !nested_handled_close_or_hide
+                    && self.coordinator.registry.get(self.id).is_some()
+            }
+
+            fn apply_fallback_close(&mut self) -> bool {
+                *self.close_self = true;
+                false
+            }
+
+            fn dispatch_command(
+                &mut self,
+                cmd: WindowCommand,
+            ) -> crate::window_host_core::CommandStepOutcome {
+                let id = self.id;
+                let state = &mut *self.state;
+                let window = self.window;
+                let mut explicit_visible = None;
+                let mut handled_close_or_hide = false;
+                if let Some(ctx) = self.coordinator.registry.get_mut(id) {
+                    match cmd {
                     WindowCommand::StartDrag => {
                         let _ = window.drag_window();
                     }
@@ -6691,20 +6855,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     WindowCommand::ToggleMaximize => {
                         window.set_maximized(!window.is_maximized());
                     }
-                    WindowCommand::RequestClose => {
-                        // 防循环重入护栏：同帧内仅记录一次 `RequestClose`，忽略嵌套重入。
-                        if allow_request_close {
-                            requested_close = true;
-                        }
-                    }
+                    WindowCommand::RequestClose => {}
                     WindowCommand::Close => {
-                        close_self = true;
+                        *self.close_self = true;
                         handled_close_or_hide = true;
                     }
                     WindowCommand::ExitApp => {
-                        exit_app = true;
+                        *self.exit_app = true;
                         handled_close_or_hide = true;
-                        break;
+                        return crate::window_host_core::CommandStepOutcome { exit: false, handled_close_or_hide, explicit_visible, stop_draining: true };
                     }
                     WindowCommand::ShowSystemMenu { pos } => {
                         let os_scale = (window.scale_factor() as f32).max(0.5);
@@ -6718,7 +6877,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         ctx.sync_mirror_from_platform_pacer(&state.pacer);
                     }
                     WindowCommand::BeginExternalFileDrag(request) => {
-                        outbound_drag = Some(OutboundDragRequest {
+                        *self.outbound_drag = Some(OutboundDragRequest {
                             payload: PlatformDragPayload::from_files(request.paths),
                             allow_copy: request.allow_copy,
                             allow_move: request.allow_move,
@@ -6727,29 +6886,29 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         });
                     }
                     WindowCommand::BeginExternalDrag(request) => {
-                        outbound_drag = Some(request);
+                        *self.outbound_drag = Some(request);
                     }
                     WindowCommand::SyncNativePopup {
                         id: popup_id,
                         config,
                     } => {
                         if ctx.popup_host.sync_popup(popup_id, config).is_some() {
-                            self.pending_popup_syncs.push((popup_id, config));
+                            self.coordinator.pending_popup_syncs.push((popup_id, config));
                         }
                     }
                     WindowCommand::CloseNativePopup { id: popup_id } => {
                         if ctx.popup_host.close_popup(popup_id).is_some() {
-                            self.pending_popup_closes.push(popup_id);
+                            self.coordinator.pending_popup_closes.push(popup_id);
                         }
                     }
                     WindowCommand::OpenWindow(mut config) => {
                         config.decorations = false;
                         let _ = ensure_launch_token(&mut config);
-                        self.pending_windows
+                        self.coordinator.pending_windows
                             .push_back(PendingWindowRequest::plain(config));
                     }
                     WindowCommand::OpenFloatingWindow { config, placement } => {
-                        deferred_floating
+                        self.deferred_floating
                             .push(WindowCommand::OpenFloatingWindow { config, placement });
                     }
                     WindowCommand::OpenFloatingWindowWithTag {
@@ -6757,7 +6916,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         placement,
                         tag,
                     } => {
-                        deferred_floating.push(WindowCommand::OpenFloatingWindowWithTag {
+                        self.deferred_floating.push(WindowCommand::OpenFloatingWindowWithTag {
                             config,
                             placement,
                             tag,
@@ -6767,9 +6926,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     | WindowCommand::CloseFloatingWindow(target) => {
                         handled_close_or_hide = true;
                         if target == id {
-                            close_self = true;
+                            *self.close_self = true;
                         } else {
-                            close_targets.push(target);
+                            self.close_targets.push(target);
                         }
                     }
                     WindowCommand::SetImeCursorArea {
@@ -6793,7 +6952,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         if visible {
                             let _ = ctx.deferred_hide.cancel();
                             if ctx.arm_deferred_reveal(state, window, false) {
-                                deferred_visible = true;
+                                *self.deferred_visible = true;
                             } else {
                                 window.set_visible(true);
                                 state.pacer.set_visible(true);
@@ -6805,7 +6964,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                                 let now = Instant::now();
                                 state.pacer.request_immediate(now);
                                 window.request_redraw();
-                                deferred_visible = false;
+                                *self.deferred_visible = false;
                             }
                         } else {
                             let _ = ctx.deferred_reveal.cancel();
@@ -6820,21 +6979,21 @@ impl<A: Application> MultiWindowCoordinator<A> {
                             ctx.sync_mirror_from_platform_pacer(&state.pacer);
                             ctx.residency.set_visible(false);
                             ctx.was_suspended = true;
-                            deferred_visible = false;
+                            *self.deferred_visible = false;
                         }
                     }
                     WindowCommand::HideAfterCleanPresent => {
                         handled_close_or_hide = true;
                         explicit_visible = Some(false);
                         if ctx.arm_deferred_hide(state, window) {
-                            deferred_visible = true;
+                            *self.deferred_visible = true;
                         } else {
                             window.set_visible(false);
                             state.pacer.set_visible(false);
                             ctx.sync_mirror_from_platform_pacer(&state.pacer);
                             ctx.residency.set_visible(false);
                             ctx.was_suspended = true;
-                            deferred_visible = false;
+                            *self.deferred_visible = false;
                         }
                     }
                     WindowCommand::MinimizeAfterCleanPresent => {
@@ -6845,7 +7004,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     WindowCommand::HideAfterImmediateCloak => {
                         handled_close_or_hide = true;
                         explicit_visible = Some(false);
-                        deferred_visible = false;
+                        *self.deferred_visible = false;
                         ctx.apply_immediate_cloak_hide(state, window);
                     }
                     WindowCommand::SetContentShieldPolicy(policy) => {
@@ -6897,7 +7056,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         window.set_maximized_with_bounds(maximized, normal_bounds);
                     }
                     WindowCommand::SetAlwaysOnTop(topmost) => {
-                        deferred_floating.push(WindowCommand::SetWindowAlwaysOnTop { id, topmost });
+                        self.deferred_floating.push(WindowCommand::SetWindowAlwaysOnTop { id, topmost });
                     }
                     WindowCommand::SetWindowRegion(region) => {
                         window.set_window_region(region.as_ref());
@@ -6907,7 +7066,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         window.set_fullscreen(fullscreen);
                         ctx.runtime.sync_window_fullscreen(window.is_fullscreen());
                         if ctx.runtime.runtime_accepts_dock_drop() != prev_accepts {
-                            self.geometries_dirty = true;
+                            self.coordinator.geometries_dirty = true;
                         }
                     }
                     WindowCommand::SetTaskbarProgress {
@@ -6933,7 +7092,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     | WindowCommand::SetWindowOuterRect { .. }
                     | WindowCommand::SnapFloatingWindow { .. }
                     | WindowCommand::SetWindowFullscreen { .. }) => {
-                        deferred_floating.push(other);
+                        self.deferred_floating.push(other);
                     }
                     other @ (WindowCommand::SyncDragProxyGhost { .. }
                     | WindowCommand::SyncDragProxyComposite { .. }
@@ -6947,11 +7106,39 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     | WindowCommand::HideTargetAfterImmediateCloak { .. }
                     | WindowCommand::SetTargetContentShieldPolicy { .. }
                     | WindowCommand::SetTargetContentShieldActive { .. }) => {
-                        deferred_cross_drag.push(other);
+                        self.deferred_cross_drag.push(other);
                     }
                 }
+                            }
+                crate::window_host_core::CommandStepOutcome {
+                    exit: false,
+                    handled_close_or_hide,
+                    explicit_visible,
+                    stop_draining: false,
+                }
             }
-            if let Some(request) = outbound_drag {
+        }
+
+        let mut dispatch_outcome = {
+            let mut adapter = MultiWindowLiveCommandAdapter {
+                coordinator: self,
+                id,
+                state,
+                window,
+                outbound_drag: &mut outbound_drag,
+                close_targets: &mut close_targets,
+                close_self: &mut close_self,
+                deferred_visible: &mut deferred_visible,
+                deferred_floating: &mut deferred_floating,
+                deferred_cross_drag: &mut deferred_cross_drag,
+                exit_app: &mut exit_app,
+            };
+            crate::window_host_core::dispatch_window_commands(&mut adapter, allow_request_close)
+        };
+        let mut explicit_visible = dispatch_outcome.explicit_visible;
+        let mut handled_close_or_hide = dispatch_outcome.handled_close_or_hide;
+        if let Some(ctx) = self.registry.get_mut(id) {
+            if let Some(ref request) = outbound_drag {
                 let mut driver = OutboundDragModalDriver::default();
                 if let Some(hwnd) = pooled_ghost_hwnd {
                     driver = driver.with_ghost_hwnd(hwnd, (14, 18));
@@ -6959,7 +7146,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 let outcome = run_outbound_drag_realtime(
                     ctx,
                     &mut state.pacer,
-                    &request,
+                    request,
                     driver,
                     || window.request_redraw(),
                     begin_outbound_drag_with_driver,
@@ -6988,7 +7175,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if !deferred_floating.is_empty() {
             self.floating_host.set_capabilities(window.capabilities());
             let live_work_area = window.work_area();
-            for cmd in deferred_floating {
+            for cmd in std::mem::take(&mut deferred_floating) {
                 match cmd {
                     WindowCommand::OpenFloatingWindow { config, placement } => {
                         let resolved = if let Some(area) = &live_work_area {
@@ -7083,7 +7270,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
         }
 
-        for cmd in deferred_cross_drag {
+        for cmd in std::mem::take(&mut deferred_cross_drag) {
             match cmd {
                 WindowCommand::SyncDragProxyGhost {
                     title,
@@ -7149,62 +7336,25 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.flush_shield_live_sync(id, state, window);
         self.flush_floating_live_sync(id, window);
 
-        if requested_close && !close_self {
-            let visible_count = self.visible_window_count();
-            let has_live_tray = self.has_live_tray();
-            let policy_and_action = self.registry.get_mut(id).map(|ctx| {
-                let policy = ctx.runtime.window_close_policy();
-                let action =
-                    ctx.residency
-                        .handle_close_request(policy, visible_count, has_live_tray);
-                if action == crate::CloseAction::HideToTray {
-                    let _ = ctx.deferred_reveal.cancel();
-                    let _ = ctx.deferred_hide.cancel();
-                    window.set_visible(false);
-                    state.pacer.set_visible(false);
-                    ctx.sync_mirror_from_platform_pacer(&state.pacer);
-                    ctx.was_suspended = true;
-                }
-                (policy, action)
-            });
-            if let Some((policy, action)) = policy_and_action {
-                match action {
-                    crate::CloseAction::HideToTray => {
-                        self.registry.set_visible(id, false);
-                        explicit_visible = Some(false);
-                        handled_close_or_hide = true;
-                    }
-                    crate::CloseAction::Exit => {
-                        close_self = true;
-                        handled_close_or_hide = true;
-                    }
-                    crate::CloseAction::DispatchToApp => {
-                        let stopped = self.registry.get_mut(id).is_some_and(|ctx| {
-                            let outcome = ctx.runtime.request_close_outcome();
-                            state.pacer.note_activity(Instant::now());
-                            outcome.propagation == crate::Propagation::Stop
-                        });
-                        let (nested_flow, nested_visible, nested_handled_close_or_hide) =
-                            self.drain_window_commands_live_inner(id, state, window, false);
-                        if nested_visible.is_some() {
-                            explicit_visible = nested_visible;
-                        }
-                        if nested_handled_close_or_hide {
-                            handled_close_or_hide = true;
-                        }
-                        if nested_flow == Flow::Exit {
-                            return (Flow::Exit, explicit_visible, true);
-                        }
-                        if policy != crate::WindowClosePolicy::Custom
-                            && !stopped
-                            && !nested_handled_close_or_hide
-                            && self.registry.get(id).is_some()
-                        {
-                            close_self = true;
-                            handled_close_or_hide = true;
-                        }
-                    }
-                }
+        if dispatch_outcome.deferred_request_close && !close_self {
+            let mut adapter = MultiWindowLiveCommandAdapter {
+                coordinator: self,
+                id,
+                state,
+                window,
+                outbound_drag: &mut outbound_drag,
+                close_targets: &mut close_targets,
+                close_self: &mut close_self,
+                deferred_visible: &mut deferred_visible,
+                deferred_floating: &mut deferred_floating,
+                deferred_cross_drag: &mut deferred_cross_drag,
+                exit_app: &mut exit_app,
+            };
+            let _ = crate::window_host_core::run_request_close(&mut adapter, &mut dispatch_outcome);
+            explicit_visible = dispatch_outcome.explicit_visible;
+            handled_close_or_hide = dispatch_outcome.handled_close_or_hide;
+            if dispatch_outcome.should_exit {
+                return (Flow::Exit, explicit_visible, true);
             }
         }
 

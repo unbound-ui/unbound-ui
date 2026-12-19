@@ -1119,56 +1119,64 @@ fn drain_single_window_control_host_commands<A: Application>(
     runtime: &mut AppRuntime<A>,
     allow_request_close: bool,
 ) -> (bool, bool) {
-    let mut should_exit = false;
-    let mut handled_close_or_hide = false;
-    let mut handled_request_close = false;
-    for cmd in runtime.drain_window_commands() {
-        match cmd {
-            crate::WindowCommand::Close | crate::WindowCommand::ExitApp => {
-                should_exit = true;
-                handled_close_or_hide = true;
-            }
-            crate::WindowCommand::SetVisible(false)
-            | crate::WindowCommand::HideAfterCleanPresent
-            | crate::WindowCommand::HideAfterImmediateCloak => {
-                handled_close_or_hide = true;
-            }
-            crate::WindowCommand::RequestClose => {
-                if !allow_request_close || handled_request_close {
-                    continue;
+    struct ControlHostCommandAdapter<'a, A: Application> {
+        runtime: &'a mut AppRuntime<A>,
+    }
+
+    impl<A: Application> crate::window_host_core::WindowCommandHost
+        for ControlHostCommandAdapter<'_, A>
+    {
+        fn drain_commands(&mut self) -> Vec<crate::WindowCommand> {
+            self.runtime.drain_window_commands()
+        }
+
+        fn dispatch_command(
+            &mut self,
+            cmd: crate::WindowCommand,
+        ) -> crate::window_host_core::CommandStepOutcome {
+            match cmd {
+                crate::WindowCommand::Close | crate::WindowCommand::ExitApp => {
+                    crate::window_host_core::CommandStepOutcome::exit()
                 }
-                handled_request_close = true;
-                let policy = runtime.window_close_policy();
-                match crate::decide_window_close(policy, 1, runtime.has_live_tray()) {
-                    crate::CloseAction::HideToTray => {
-                        handled_close_or_hide = true;
-                    }
-                    crate::CloseAction::Exit => {
-                        should_exit = true;
-                        handled_close_or_hide = true;
-                    }
-                    crate::CloseAction::DispatchToApp => {
-                        let outcome = runtime.request_close_outcome();
-                        let (nested_exit, nested_handled_close_or_hide) =
-                            drain_single_window_control_host_commands(runtime, false);
-                        if nested_exit {
-                            should_exit = true;
-                            handled_close_or_hide = true;
-                        } else if nested_handled_close_or_hide {
-                            handled_close_or_hide = true;
-                        } else if policy != crate::WindowClosePolicy::Custom
-                            && outcome.propagation != crate::Propagation::Stop
-                        {
-                            should_exit = true;
-                            handled_close_or_hide = true;
-                        }
+                crate::WindowCommand::SetVisible(false)
+                | crate::WindowCommand::HideAfterCleanPresent
+                | crate::WindowCommand::HideAfterImmediateCloak => {
+                    crate::window_host_core::CommandStepOutcome::handled_close_or_hide(None)
+                }
+                _ => crate::window_host_core::CommandStepOutcome::NONE,
+            }
+        }
+
+        fn begin_request_close(&mut self) -> crate::window_host_core::RequestCloseActionResult {
+            let policy = self.runtime.window_close_policy();
+            match crate::decide_window_close(policy, 1, self.runtime.has_live_tray()) {
+                crate::CloseAction::HideToTray => {
+                    crate::window_host_core::RequestCloseActionResult::HiddenToTray {
+                        explicit_visible: None,
                     }
                 }
+                crate::CloseAction::Exit => {
+                    crate::window_host_core::RequestCloseActionResult::Exit { exit_now: true }
+                }
+                crate::CloseAction::DispatchToApp => {
+                    let outcome = self.runtime.request_close_outcome();
+                    crate::window_host_core::RequestCloseActionResult::Dispatched {
+                        policy,
+                        stopped: outcome.propagation == crate::Propagation::Stop,
+                    }
+                }
             }
-            _ => {}
+        }
+
+        fn apply_fallback_close(&mut self) -> bool {
+            true
         }
     }
-    (should_exit, handled_close_or_hide)
+
+    let mut adapter = ControlHostCommandAdapter { runtime };
+    let outcome =
+        crate::window_host_core::dispatch_window_commands(&mut adapter, allow_request_close);
+    (outcome.should_exit, outcome.handled_close_or_hide)
 }
 
 /// 校验无头冒烟自检模式下单窗运行时的基础不变量（视口有效且语义树快照可正常构建）。
