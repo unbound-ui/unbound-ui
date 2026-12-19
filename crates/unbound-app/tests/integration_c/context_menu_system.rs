@@ -2006,7 +2006,7 @@ fn context_menu_tail_system_group_order_and_policy_dedup() {
         })
         .expect("tail inspect item present");
     assert_eq!(inspect_idx, screenshot_idx + 1);
-    assert!(desc.items[screenshot_idx - 1].is_separator());
+    assert!(desc.items[screenshot_idx - 1].separator);
 
     // 2. FollowDevTools + HotkeyOnly：两者均不注入。
     rt.set_devtools_policy(unbound_devtools::DevToolsPolicy::HotkeyOnly);

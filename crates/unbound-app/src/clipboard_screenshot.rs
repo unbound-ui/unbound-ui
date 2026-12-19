@@ -299,7 +299,7 @@ pub fn validate_supported_color_format(
 
 /// 原地将紧密打包的 4 bpp BGRA8 缓冲交换为 RGBA8。
 pub fn swap_bgra_to_rgba(bytes: &mut [u8]) -> Result<(), ClipboardScreenshotError> {
-    if !bytes.len().is_multiple_of(4) {
+    if bytes.len() % 4 != 0 {
         return Err(ClipboardScreenshotError::UnsupportedFormat(format!(
             "buffer length {} is not divisible by 4",
             bytes.len()

@@ -99,7 +99,7 @@ fn drag_select(rt: &mut AppRuntime<SelectableNoticeApp>, start: Vec2, end: Vec2)
     let _ = rt.frame(0.016);
 }
 
-fn click_at(rt: &mut AppRuntime<SelectableNoticeApp>, pos: Vec2, button: PointerButton) {
+fn click_at<A: Application>(rt: &mut AppRuntime<A>, pos: Vec2, button: PointerButton) {
     rt.pointer_move(pos);
     rt.pointer_down(pos, button);
     rt.pointer_up(pos, button);

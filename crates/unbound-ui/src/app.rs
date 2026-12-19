@@ -80,7 +80,7 @@ use unbound_widgets::{AlignX, AlignY, ControlState, PointerPhase, UiWidget, emit
 
 use std::collections::HashMap;
 
-use crate::canvas::{CanvasCustomViewport, UiCanvas};
+use crate::canvas::{CanvasCustomViewport, TextHitSpan, UiCanvas};
 use crate::text::TextSystem;
 
 /// 交换链图像获取超时时间（1 秒）。
