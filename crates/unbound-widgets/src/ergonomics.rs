@@ -2867,7 +2867,7 @@ pub fn attach_notice_selection_highlights(
         let rects = crate::selectable_text::selection_line_rects(full_text, lines, range, text_ctx);
         if !rects.is_empty() {
             // 浮层类通知（如 Toast 经 OverlaySurface::toast 发射）需将选区高亮注入同一浮层，
-            // 防止滞留在 ZBand::Flow 被顶层亚克力背板遮挡。
+            // 防止滞留在 LayerTier::Flow 被顶层亚克力背板遮挡。
             if output.primitives.is_empty()
                 && let Some(overlay) = output.overlays.first_mut()
             {

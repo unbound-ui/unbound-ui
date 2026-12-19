@@ -1,7 +1,7 @@
 //! 左上角「命名工作空间切换与管理」浮层控件（`WorkspaceSpacesFlyout`，ADR-0060 / ADR-0062 / ADR-0069 / ADR-0070）。
 //!
 //! 锚定于左上角工作空间按钮（或由「标签操作与搜索」浮层中的 `Manage workspaces` 入口唤起），
-//! 采用 `OverlaySurface::popover`（`ZBand::Popup`）+ `place_adaptive_popup` +
+//! 采用 `OverlaySurface::popover`（`LayerTier::TransientPopup`）+ `place_adaptive_popup` +
 //! `SurfaceChrome::overlay` 统一材质通道承载：
 //! - 空间列表区：使用 `ScrollableArea(ScrollPersistence::Ephemeral)` 展示所有命名工作空间
 //!   （图标、强调色点、名称、标签计数、当前激活勾选标记，以及新窗打开/编辑/删除动作）；

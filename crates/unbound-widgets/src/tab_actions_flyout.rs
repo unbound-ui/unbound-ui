@@ -1,7 +1,7 @@
 //! 左上角「标签操作与跨空间搜索」浮层控件（`TabActionsFlyout`，ADR-0060 / ADR-0064 / ADR-0069 / ADR-0070）。
 //!
 //! 锚定于标签栏左上角触发按钮（或由 `Ctrl+Shift+A` 唤起），采用 `OverlaySurface::popover`
-//! （`ZBand::Popup`）+ `place_adaptive_popup` + `SurfaceChrome::overlay` 统一材质通道承载：
+//! （`LayerTier::TransientPopup`）+ `place_adaptive_popup` + `SurfaceChrome::overlay` 统一材质通道承载：
 //! - 顶区标准动作：`Turn on/off vertical tabs`（接入 `ShortcutHint` 显示 `Ctrl+Shift+,`）、
 //!   可选 `Organize tabs`（仅当 `can_organize_tabs` 为 `true` 时显示）与 `Manage workspaces`；
 //! - 搜索区：直接复用 [`SearchBoxState`] + [`SearchMatcher`]（完整支持 `TextEditState`、

@@ -1,4 +1,4 @@
-//! 7 档非均匀 16 位分层叠层契约（`LayerTier × LocalSlot -> PackedZ(u16)`）。
+//! 8 档非均匀 16 位分层叠层契约（`LayerTier × LocalSlot -> PackedZ(u16)`）。
 //!
 //! 本模块是渲染排序、命中裁决、屏障式 `inert`、`Esc` 退栈、毛玻璃分段过滤与
 //! DevTools 3D 爆炸图共享的单一真值源。GPU `GpuPrimitiveInstance` 锁死在 64B 单缓存行与
@@ -18,7 +18,7 @@ pub const PERF_MONITOR_Z_BASE: u16 = 65_480;
 /// `F9` 性能浮层 Tooltip 专属绘制深度下界（严格高于 `F9` 浮层自身且低于双层 `FocusRing` `65_534..=65_535`）。
 pub const PERF_MONITOR_TOOLTIP_Z_BASE: u16 = 65_520;
 
-/// 全框架 7 档宏观叠层（按单调递增的 16 位 `z16` 非均匀划分）。
+/// 全框架 8 档宏观叠层（按单调递增的 16 位 `z16` 非均匀划分）。
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LayerTier {
@@ -33,20 +33,23 @@ pub enum LayerTier {
     GlobalIsland = 3,
     /// 瞬态锚定弹出层（`16_384..=32_767`，64 × 256）。
     TransientPopup = 4,
-    /// 嵌套模态栈层（`32_768..=57_343`，12 代 × 2,048，含自有弹层/悬停/提示子槽）。
-    ModalStack = 5,
-    /// 全局顶层提示与拖拽代理层（`57_344..=64_895`，哨兵间隙 `64_896..=64_899`）。
-    TopMost = 6,
+    /// 全局通知宿主层（`32_768..=36_863`，4,096；高于一切普通浮层与查看器覆盖层，低于模态）。
+    GlobalNotice = 5,
+    /// 嵌套模态栈层（`36_864..=61_439`，12 代 × 2,048，含自有弹层/悬停/提示子槽）。
+    ModalStack = 6,
+    /// 全局顶层非阻断代理与无宿主全局提示层（`61_440..=64_895`，3,456；仅限 `DragProxy` 与无宿主全局 `Tooltip`）。
+    TopMost = 7,
 }
 
 impl LayerTier {
-    /// 全部 7 档宏观层级（严格升序）。
-    pub const ALL: [Self; 7] = [
+    /// 全部 8 档宏观层级（严格升序）。
+    pub const ALL: [Self; 8] = [
         Self::Flow,
         Self::PageChrome,
         Self::ImmersiveStage,
         Self::GlobalIsland,
         Self::TransientPopup,
+        Self::GlobalNotice,
         Self::ModalStack,
         Self::TopMost,
     ];
@@ -75,16 +78,21 @@ impl LayerTier {
     pub const TRANSIENT_POPUP_STRIDE: u16 = 256;
     pub const TRANSIENT_POPUP_MAX_GENERATIONS: u8 = 64;
 
-    pub const MODAL_STACK_BASE: u16 = 32_768;
-    pub const MODAL_STACK_MAX: u16 = 57_343;
+    pub const GLOBAL_NOTICE_BASE: u16 = 32_768;
+    pub const GLOBAL_NOTICE_MAX: u16 = 36_863;
+    pub const GLOBAL_NOTICE_STRIDE: u16 = 128;
+    pub const GLOBAL_NOTICE_MAX_GENERATIONS: u8 = 32;
+
+    pub const MODAL_STACK_BASE: u16 = 36_864;
+    pub const MODAL_STACK_MAX: u16 = 61_439;
     pub const MODAL_STACK_STRIDE: u16 = 2_048;
     pub const MODAL_STACK_MAX_GENERATIONS: u8 = 12;
 
-    pub const TOP_MOST_BASE: u16 = 57_344;
-    pub const TOP_MOST_NOTICE_MAX: u16 = 60_415;
-    pub const TOP_MOST_DRAG_PROXY_BASE: u16 = 60_416;
-    pub const TOP_MOST_DRAG_PROXY_MAX: u16 = 61_439;
-    pub const TOP_MOST_TOOLTIP_BASE: u16 = 61_440;
+    pub const TOP_MOST_BASE: u16 = 61_440;
+    pub const TOP_MOST_DRAG_PROXY_BASE: u16 = 61_440;
+    pub const TOP_MOST_DRAG_PROXY_MAX: u16 = 62_463;
+    pub const TOP_MOST_TOOLTIP_BASE: u16 = 62_464;
+    pub const TOP_MOST_STRIDE: u16 = 100;
     pub const TOP_MOST_MAX: u16 = 64_895;
 
     // `ImmersiveStage` 代内子槽（相对代基址）。
@@ -117,6 +125,7 @@ impl LayerTier {
             Self::ImmersiveStage => Self::IMMERSIVE_STAGE_BASE,
             Self::GlobalIsland => Self::GLOBAL_ISLAND_BASE,
             Self::TransientPopup => Self::TRANSIENT_POPUP_BASE,
+            Self::GlobalNotice => Self::GLOBAL_NOTICE_BASE,
             Self::ModalStack => Self::MODAL_STACK_BASE,
             Self::TopMost => Self::TOP_MOST_BASE,
         }
@@ -132,8 +141,25 @@ impl LayerTier {
             Self::ImmersiveStage => Self::IMMERSIVE_STAGE_MAX,
             Self::GlobalIsland => Self::GLOBAL_ISLAND_MAX,
             Self::TransientPopup => Self::TRANSIENT_POPUP_MAX,
+            Self::GlobalNotice => Self::GLOBAL_NOTICE_MAX,
             Self::ModalStack => Self::MODAL_STACK_MAX,
             Self::TopMost => Self::TOP_MOST_MAX,
+        }
+    }
+
+    /// 返回该层级内多实例叠放的推荐步进。
+    #[inline]
+    #[must_use]
+    pub const fn stride(self) -> u16 {
+        match self {
+            Self::Flow => 1,
+            Self::PageChrome => Self::PAGE_CHROME_STRIDE,
+            Self::ImmersiveStage => Self::IMMERSIVE_STAGE_STRIDE,
+            Self::GlobalIsland => Self::GLOBAL_ISLAND_STRIDE,
+            Self::TransientPopup => Self::TRANSIENT_POPUP_STRIDE,
+            Self::GlobalNotice => Self::GLOBAL_NOTICE_STRIDE,
+            Self::ModalStack => Self::MODAL_STACK_STRIDE,
+            Self::TopMost => Self::TOP_MOST_STRIDE,
         }
     }
 
@@ -146,7 +172,8 @@ impl LayerTier {
             Self::PageChrome => Self::IMMERSIVE_STAGE_BASE,
             Self::ImmersiveStage => Self::GLOBAL_ISLAND_BASE,
             Self::GlobalIsland => Self::TRANSIENT_POPUP_BASE,
-            Self::TransientPopup => Self::MODAL_STACK_BASE,
+            Self::TransientPopup => Self::GLOBAL_NOTICE_BASE,
+            Self::GlobalNotice => Self::MODAL_STACK_BASE,
             Self::ModalStack => Self::TOP_MOST_BASE,
             Self::TopMost => INSPECTOR_Z_BASE,
         }
@@ -166,6 +193,8 @@ impl LayerTier {
             Self::GlobalIsland
         } else if z <= Self::TRANSIENT_POPUP_MAX {
             Self::TransientPopup
+        } else if z <= Self::GLOBAL_NOTICE_MAX {
+            Self::GlobalNotice
         } else if z <= Self::MODAL_STACK_MAX {
             Self::ModalStack
         } else {
@@ -174,13 +203,14 @@ impl LayerTier {
     }
 }
 
-// 编译期硬断言：锁死 7 档区间严格递增、互不重叠、不侵入保留带。
+// 编译期硬断言：锁死 8 档区间严格递增、互不重叠、不侵入保留带。
 const _: () = {
     assert!(LayerTier::FLOW_MAX < LayerTier::PAGE_CHROME_BASE);
     assert!(LayerTier::PAGE_CHROME_MAX < LayerTier::IMMERSIVE_STAGE_BASE);
     assert!(LayerTier::IMMERSIVE_STAGE_MAX < LayerTier::GLOBAL_ISLAND_BASE);
     assert!(LayerTier::GLOBAL_ISLAND_MAX < LayerTier::TRANSIENT_POPUP_BASE);
-    assert!(LayerTier::TRANSIENT_POPUP_MAX < LayerTier::MODAL_STACK_BASE);
+    assert!(LayerTier::TRANSIENT_POPUP_MAX < LayerTier::GLOBAL_NOTICE_BASE);
+    assert!(LayerTier::GLOBAL_NOTICE_MAX < LayerTier::MODAL_STACK_BASE);
     assert!(LayerTier::MODAL_STACK_MAX < LayerTier::TOP_MOST_BASE);
 
     assert!(
@@ -200,6 +230,10 @@ const _: () = {
             == LayerTier::TRANSIENT_POPUP_MAX - LayerTier::TRANSIENT_POPUP_BASE + 1
     );
     assert!(
+        LayerTier::GLOBAL_NOTICE_STRIDE * LayerTier::GLOBAL_NOTICE_MAX_GENERATIONS as u16
+            == LayerTier::GLOBAL_NOTICE_MAX - LayerTier::GLOBAL_NOTICE_BASE + 1
+    );
+    assert!(
         LayerTier::MODAL_STACK_STRIDE * LayerTier::MODAL_STACK_MAX_GENERATIONS as u16
             == LayerTier::MODAL_STACK_MAX - LayerTier::MODAL_STACK_BASE + 1
     );
@@ -213,9 +247,11 @@ const _: () = {
             == LayerTier::MODAL_STACK_STRIDE
     );
 
-    assert!(LayerTier::TOP_MOST_NOTICE_MAX < LayerTier::TOP_MOST_DRAG_PROXY_BASE);
+    assert!(LayerTier::TOP_MOST_BASE == LayerTier::TOP_MOST_DRAG_PROXY_BASE);
     assert!(LayerTier::TOP_MOST_DRAG_PROXY_MAX < LayerTier::TOP_MOST_TOOLTIP_BASE);
+    assert!(LayerTier::TOP_MOST_TOOLTIP_BASE < LayerTier::TOP_MOST_MAX);
     assert!(LayerTier::TOP_MOST_MAX == LAYER_Z_BUSINESS_MAX);
+    assert!(LAYER_Z_BUSINESS_MAX == 64_895);
     assert!(LAYER_Z_BUSINESS_MAX < INSPECTOR_Z_BASE);
     assert!(INSPECTOR_Z_BASE < DEVTOOLS_Z_BASE);
 };
@@ -239,11 +275,11 @@ pub enum LocalSlot {
     OwnedHover = 5,
     /// 模态自有提示（`ModalStack`）。
     OwnedTooltip = 6,
-    /// 全局提示宿主 / Toast / Hover（`TopMost` 低段）。
+    /// 全局通知宿主 / Toast / Hover（`GlobalNotice`）。
     NoticeHost = 7,
-    /// 拖拽代理幽灵（`TopMost` 中段）。
+    /// 非阻断拖拽代理幽灵（`TopMost` 低段）。
     DragProxy = 8,
-    /// 全局顶层提示（`TopMost` 高段）。
+    /// 无宿主全局顶层提示（`TopMost` 高段）。
     Tooltip = 9,
 }
 
@@ -386,6 +422,28 @@ pub const fn pack_layer_z(
             LayerTier::TRANSIENT_POPUP_STRIDE,
             LayerTier::TRANSIENT_POPUP_MAX_GENERATIONS,
         ),
+        LayerTier::GlobalNotice => {
+            if generation != 0 {
+                return Err(LayerOverflow {
+                    tier,
+                    slot,
+                    generation,
+                    requested_offset: generation as u16,
+                    max_offset: 0,
+                });
+            }
+            let max_off = LayerTier::GLOBAL_NOTICE_MAX - LayerTier::GLOBAL_NOTICE_BASE;
+            if local_offset > max_off {
+                return Err(LayerOverflow {
+                    tier,
+                    slot,
+                    generation,
+                    requested_offset: local_offset,
+                    max_offset: max_off,
+                });
+            }
+            Ok(PackedZ(LayerTier::GLOBAL_NOTICE_BASE + local_offset))
+        }
         LayerTier::ModalStack => {
             if generation >= LayerTier::MODAL_STACK_MAX_GENERATIONS {
                 return Err(LayerOverflow {
@@ -436,7 +494,15 @@ pub const fn pack_layer_z(
                     LayerTier::TOP_MOST_DRAG_PROXY_MAX,
                 ),
                 LocalSlot::Tooltip => (LayerTier::TOP_MOST_TOOLTIP_BASE, LayerTier::TOP_MOST_MAX),
-                _ => (LayerTier::TOP_MOST_BASE, LayerTier::TOP_MOST_NOTICE_MAX),
+                _ => {
+                    return Err(LayerOverflow {
+                        tier,
+                        slot,
+                        generation,
+                        requested_offset: local_offset,
+                        max_offset: 0,
+                    });
+                }
             };
             let max_off = slot_max - slot_base;
             if local_offset > max_off {
@@ -540,6 +606,12 @@ pub const fn decode_layer_z(packed: PackedZ) -> DecodedLayerZ {
                 local_offset: rel % LayerTier::TRANSIENT_POPUP_STRIDE,
             }
         }
+        LayerTier::GlobalNotice => DecodedLayerZ {
+            tier,
+            generation: 0,
+            slot: LocalSlot::NoticeHost,
+            local_offset: z - LayerTier::GLOBAL_NOTICE_BASE,
+        },
         LayerTier::ModalStack => {
             let rel = z - LayerTier::MODAL_STACK_BASE;
             let generation = (rel / LayerTier::MODAL_STACK_STRIDE) as u8;
@@ -582,19 +654,12 @@ pub const fn decode_layer_z(packed: PackedZ) -> DecodedLayerZ {
                     slot: LocalSlot::Tooltip,
                     local_offset: z.saturating_sub(LayerTier::TOP_MOST_TOOLTIP_BASE),
                 }
-            } else if z >= LayerTier::TOP_MOST_DRAG_PROXY_BASE {
+            } else {
                 DecodedLayerZ {
                     tier,
                     generation: 0,
                     slot: LocalSlot::DragProxy,
                     local_offset: z - LayerTier::TOP_MOST_DRAG_PROXY_BASE,
-                }
-            } else {
-                DecodedLayerZ {
-                    tier,
-                    generation: 0,
-                    slot: LocalSlot::NoticeHost,
-                    local_offset: z - LayerTier::TOP_MOST_BASE,
                 }
             }
         }
@@ -671,12 +736,12 @@ mod tests {
             (LayerTier::ImmersiveStage, 2, LocalSlot::Chrome, 120),
             (LayerTier::GlobalIsland, 1, LocalSlot::Body, 12),
             (LayerTier::TransientPopup, 10, LocalSlot::Body, 200),
+            (LayerTier::GlobalNotice, 0, LocalSlot::NoticeHost, 15),
             (LayerTier::ModalStack, 4, LocalSlot::Backdrop, 1),
             (LayerTier::ModalStack, 4, LocalSlot::Body, 90),
             (LayerTier::ModalStack, 4, LocalSlot::OwnedPopup, 300),
             (LayerTier::ModalStack, 4, LocalSlot::OwnedHover, 10),
             (LayerTier::ModalStack, 4, LocalSlot::OwnedTooltip, 7),
-            (LayerTier::TopMost, 0, LocalSlot::NoticeHost, 15),
             (LayerTier::TopMost, 0, LocalSlot::DragProxy, 99),
             (LayerTier::TopMost, 0, LocalSlot::Tooltip, 50),
         ];
@@ -696,13 +761,23 @@ mod tests {
         assert!(pack_layer_z(LayerTier::Flow, 0, LocalSlot::Body, 1_000).is_err());
         assert!(pack_layer_z(LayerTier::PageChrome, 24, LocalSlot::Body, 0).is_err());
         assert!(pack_layer_z(LayerTier::ImmersiveStage, 0, LocalSlot::Scrim, 64).is_err());
+        assert!(pack_layer_z(LayerTier::GlobalNotice, 1, LocalSlot::NoticeHost, 0).is_err());
+        assert!(pack_layer_z(LayerTier::GlobalNotice, 0, LocalSlot::NoticeHost, 4_096).is_err());
         assert!(pack_layer_z(LayerTier::ModalStack, 12, LocalSlot::Body, 0).is_err());
         assert!(pack_layer_z(LayerTier::ModalStack, 0, LocalSlot::OwnedTooltip, 128).is_err());
+        assert!(pack_layer_z(LayerTier::TopMost, 0, LocalSlot::NoticeHost, 0).is_err());
         assert!(pack_layer_z(LayerTier::TopMost, 0, LocalSlot::DragProxy, 1_024).is_err());
+        assert!(pack_layer_z(LayerTier::TopMost, 0, LocalSlot::Tooltip, 2_432).is_err());
     }
 
     #[test]
     fn tiers_and_sentinels_are_strictly_monotonic() {
+        assert_eq!(LayerTier::GlobalNotice.base(), 32_768);
+        assert_eq!(LayerTier::GlobalNotice.max(), 36_863);
+        assert_eq!(LayerTier::ModalStack.base(), 36_864);
+        assert_eq!(LayerTier::ModalStack.max(), 61_439);
+        assert_eq!(LayerTier::TopMost.base(), 61_440);
+        assert_eq!(LayerTier::TopMost.max(), 64_895);
         for pair in LayerTier::ALL.windows(2) {
             assert!(pair[0].max() < pair[1].base());
             assert_eq!(pair[0].sentinel_upper(), pair[1].base());

@@ -2209,3 +2209,20 @@ Fluent 2 风格的垂直可折叠、可拖拽排序面板栈布局组件（`Widg
 
 声明式 UI 控件通过 `WidgetReduceOutcome::consumed()` / `with_intent()`（`consumed: true, absorb_gesture: false`）向运行时声明的常规交互消费语义（见 `ADR-0150`）。控件在内部完成自身状态更新的同时，仍允许 `AppEvent::PointerDown` / `PointerUp`（携 `ctx.is_widget_consumed() == true`）及后续 `AppEvent::Click` 投递至宿主 `Application::reduce`，供宿主同步业务状态或响应点击动作。适用于 `Slider`、`Select`、`Button`、`Tabs`、`TextInput` 与 `Settings` 等需要宿主观测交互的控件。
 *避免使用*：普通消费态、静默透传
+
+## LayerTier（8 档非均匀 16 位层级）
+
+`unbound_abi::layer::LayerTier` 定义的全仓唯一 16-bit 硬件 Z 序硬分区（取代已物理删除的旧 `ZBand`，见 `ADR-0147` / `#2333`）：严格升序划分为 `Flow (0..=999)`、`PageChrome (1_024..=4_095)`、`ImmersiveStage (4_096..=12_287)`、`GlobalIsland (12_288..=16_383)`、`TransientPopup (16_384..=32_767)`、`GlobalNotice (32_768..=36_863)`、`ModalStack (36_864..=61_439)`、`TopMost (61_440..=64_895)` 八档，通过编译期 `const` 断言确保不越界侵入 `INSPECTOR_Z_BASE (64_900)` 与 `DEVTOOLS_Z_BASE (65_200)`。
+*避免使用*：旧 `ZBand`、裸魔法整数 `.z_index()`
+
+## GlobalNotice（全局非阻断通知层）
+
+`LayerTier::GlobalNotice (32_768..=36_863, stride 128, 32代)`，承载 `Toast`、`HoverPreview` 等全局非阻断通知与预览浮层，位于 `TransientPopup` 之上、`ModalStack` 之下。非模态场景下不抢占焦点且允许不重叠 Toast 共享 `split_z` 合批；当模态激活时，位于模态屏障下方的 `GlobalNotice` 自然受屏障阻断为 `inert`（见 `ADR-0147` / `ADR-0150`）。
+
+## OwnerScope（覆盖层归属作用域）
+
+`unbound_widgets::layer_contract` 中定义的三级覆盖层归属作用域，用于决定嵌套弹层、悬停预览或提示的自动层级抬升与生命周期联动（含 1 帧 Diff 宽限），确保子浮层在打开时正确继承宿主所在代际的基准深度并随宿主关闭而联动退栈。
+
+## LayerAllocator（统一层级分配器）
+
+围绕 `LayerTier` 8 档硬分区构建的单一深度分配真相源，按语义类别与代际步长（`stride`）单调分配 `PackedZ(u16)`，并对越界或非法槽位返回显式 `Err(LayerOverflow)`，消除跨模块各自硬编码 Z 偏移与静默溢出穿透。

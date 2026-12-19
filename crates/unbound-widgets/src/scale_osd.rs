@@ -1,6 +1,6 @@
 //! 界面缩放浮层胶囊与步进控制器（`ScaleOsd`，ADR-0081）。
 //!
-//! 提供通用的缩放比例状态机（[`ScaleOsdState`]）与基于 [`OverlaySurface`]（`ZBand::TopMost`）
+//! 提供通用的缩放比例状态机（[`ScaleOsdState`]）与基于 [`OverlaySurface`]（`LayerTier::TopMost`）
 //! 和应用内亚克力（[`AcrylicPreset::Transient`]）的横向居中反缩放胶囊发射器（[`emit_scale_osd`]），
 //! 用于响应 `Ctrl+滚轮`、`Ctrl+±/0` 等界面缩放交互，并在无障碍树中以 `Live::Polite`
 //! 播报当前缩放百分比。
@@ -782,7 +782,7 @@ fn subtle_fill(phase: PointerPhase, enabled: bool, opacity: f32) -> (Token, f32)
 /// 发射应用内亚克力居中反缩放界面缩放胶囊。
 ///
 /// 所有可见图元、亚克力背板请求、矢量 `-` / `+` 图标与门户命中区均写入
-/// [`OverlaySurface::tooltip`]（`ZBand::TopMost`），保持 24 态恒定图元数
+/// [`OverlaySurface::tooltip`]（`LayerTier::TopMost`），保持 24 态恒定图元数
 /// （主输出 `primitives = 0`，浮层固定图元 = 海拔阴影 + 釉面/回退底板 + 1px 描边
 /// + 缩小幽灵底 + 中央复位悬停底 + 放大幽灵底 + 焦点环 = `7` 个固定图元，另加可选字形）。
 #[must_use]
@@ -1020,7 +1020,7 @@ mod tests {
     use super::*;
     use crate::SceneCollector;
     use crate::overlay::OverlayKind;
-    use unbound_abi::ZBand;
+    use unbound_abi::LayerTier;
     use unbound_headless::{FrameBuilder, Harness, NodeKind};
 
     #[test]
@@ -1204,7 +1204,7 @@ mod tests {
             .expect("visible ScaleOsd must declare SurfaceChrome");
         assert_eq!(chrome.corner_radii, [desc.pill_corner_radius(); 4]);
 
-        // 经 SceneCollector 收集后应落入 ZBand::TopMost 与 PORTAL_LAYER，并按 SurfaceContext 产出亚克力底板与模糊请求。
+        // 经 SceneCollector 收集后应落入 LayerTier::TopMost 与 PORTAL_LAYER，并按 SurfaceContext 产出亚克力底板与模糊请求。
         let mut collector = SceneCollector::new(0);
         collector.push(42, out);
         assert!(!collector.primitives.is_empty());
@@ -1217,7 +1217,7 @@ mod tests {
             u32::from(Token::FLYOUT_STROKE.raw())
         );
         for prim in &collector.primitives {
-            assert!(prim.depth_u16() >= ZBand::TOP_MOST_BASE);
+            assert!(prim.depth_u16() >= LayerTier::TOP_MOST_TOOLTIP_BASE);
         }
         assert_eq!(collector.backdrops.len(), 1);
         assert_eq!(collector.backdrops[0].preset, AcrylicPreset::Transient);
@@ -1225,10 +1225,10 @@ mod tests {
             collector.backdrops[0].corner_radii,
             [desc.pill_corner_radius(); 4]
         );
-        assert!(collector.backdrops[0].z >= ZBand::TOP_MOST_BASE);
+        assert!(collector.backdrops[0].z >= LayerTier::TOP_MOST_TOOLTIP_BASE);
         for hit in collector.regions {
             assert_eq!(hit.layer, PORTAL_LAYER);
-            assert!(hit.z >= u32::from(ZBand::TOP_MOST_BASE));
+            assert!(hit.z >= u32::from(LayerTier::TOP_MOST_TOOLTIP_BASE));
         }
 
         // 关闭透明效果、高对比度或显式 Solid 均无抖动回退至 ACRYLIC_FALLBACK 且零模糊请求。

@@ -1579,7 +1579,7 @@ fn build_overflow_drawer_overlay(
     )
     .with_scrollbar_host_rect(dl.popup_rect)
     .with_layer(PORTAL_LAYER)
-    .with_z(unbound_abi::ZBand::POPUP_BASE.saturating_add(100));
+    .with_z(unbound_abi::LayerTier::TRANSIENT_POPUP_BASE.saturating_add(100));
 
     let clip_idx = vwin.push_viewport_clip(&mut overlay);
     let prim_start = overlay.primitives.len();

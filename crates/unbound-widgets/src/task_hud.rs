@@ -7,7 +7,7 @@
 //!   [`TaskHudDirtyHint`] 局部重绘分级；
 //! - 统一几何与避让求解（[`TaskHudPlacement`] / [`TaskHudMetrics`]）：右下角固定宽
 //!   `320–360dp`、距右下 `16dp` 悬浮定位，支持底部避让偏移与 `avoid_rects` 避让；
-//! - 24 态恒定图元数发射器（[`emit_task_hud`]）与 `ZBand::WindowOverlay` 浮层封装
+//! - 24 态恒定图元数发射器（[`emit_task_hud`]）与 `LayerTier::GlobalIsland` 浮层封装
 //!   （[`emit_task_hud_overlay`]），内置展开/收起、取消、重试、关闭、清除与跳转独立子热区。
 
 use accesskit::{Live, Role};
@@ -1095,7 +1095,7 @@ impl TaskHudState {
             tasks: visible_tasks,
             collapsed: self.collapsed,
             summary_text: self.summary_text(),
-            z: unbound_abi::ZBand::WINDOW_OVERLAY_BASE,
+            z: unbound_abi::LayerTier::GLOBAL_ISLAND_BASE,
             placement: self.placement.clone(),
             scroll_offset: self.scroll_offset,
             aggregate_progress: self.aggregate_progress(),
@@ -1124,7 +1124,7 @@ pub struct TaskHudDesc {
     pub collapsed: bool,
     /// 折叠态单行摘要与无障碍状态值。
     pub summary_text: String,
-    /// 绘制深度（默认对齐 [`unbound_abi::ZBand::WINDOW_OVERLAY_BASE`]）。
+    /// 绘制深度（默认对齐 [`unbound_abi::LayerTier::GLOBAL_ISLAND_BASE`]）。
     pub z: u16,
     /// 右下角悬浮定位与避让配置。
     pub placement: TaskHudPlacement,
@@ -1154,7 +1154,7 @@ impl TaskHudDesc {
             tasks,
             collapsed: false,
             summary_text,
-            z: unbound_abi::ZBand::WINDOW_OVERLAY_BASE,
+            z: unbound_abi::LayerTier::GLOBAL_ISLAND_BASE,
             placement: TaskHudPlacement::default(),
             scroll_offset: 0.0,
             aggregate_progress: None,
@@ -1429,7 +1429,7 @@ pub fn emit_task_hud(
     .with_surface(chrome)
 }
 
-/// 将 `TaskHud` 挂载为独立 [`OverlaySurface`]（`OverlayKind::WindowOverlay` / `ZBand::WindowOverlay`），
+/// 将 `TaskHud` 挂载为独立 [`OverlaySurface`]（`OverlayKind::WindowOverlay` / `LayerTier::GlobalIsland`），
 /// 零流式占位，外部区域完全透传指针与滚轮事件；零任务时返回空输出自动隐藏。
 #[must_use]
 pub fn emit_task_hud_overlay(

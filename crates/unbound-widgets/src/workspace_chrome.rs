@@ -64,15 +64,15 @@ pub const WORKSPACE_Z_DOCKING_OVERLAY: u16 = 620;
 /// L4：窗口级全幅内容覆盖层（`WindowContentOverlay`）的基准 Z 值。
 ///
 /// 与 `WINDOW_CONTENT_OVERLAY_Z_BASE` 统一对齐至单一真相源（`PORTAL_Z_BASE + 20 = 1020`），
-/// 严格落入 `ZBand::WindowOverlay` 浮层域并彻底消除 `660` 与 `1020` 双常量分裂。
+/// 严格落入 `LayerTier::GlobalIsland` 浮层域并彻底消除 `660` 与 `1020` 双常量分裂。
 pub const WORKSPACE_Z_WINDOW_CONTENT_OVERLAY: u16 =
     (unbound_abi::PORTAL_Z_BASE as u16).saturating_add(20);
 
 /// L4：标题栏 L1 系统控制按钮（最小化 / 最大化 / 关闭）的基准 Z 值（与 `TITLE_BAR_CAPTION_Z` 对齐）。
 pub const WORKSPACE_Z_TITLE_BAR_CONTROLS: u16 = TITLE_BAR_CAPTION_Z;
 
-/// L5：模态弹窗、右键菜单、溢出下拉清单与工具提示的基准 Z 值（对齐 `ZBand::Popup` 区间）。
-pub const WORKSPACE_Z_MODAL_POPUP: u16 = unbound_abi::ZBand::POPUP_BASE + 6000;
+/// L5：模态弹窗、右键菜单、溢出下拉清单与工具提示的基准 Z 值（对齐 `LayerTier::TransientPopup` 区间）。
+pub const WORKSPACE_Z_MODAL_POPUP: u16 = unbound_abi::LayerTier::TRANSIENT_POPUP_BASE + 6000;
 
 /// 窄分屏下标签栏单标签最小宽度钳制值（140dp）。
 pub const WORKSPACE_TAB_MIN_WIDTH: f32 = TAB_MIN_WIDTH;

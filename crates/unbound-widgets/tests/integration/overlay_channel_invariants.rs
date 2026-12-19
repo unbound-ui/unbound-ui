@@ -1,6 +1,6 @@
-//! ADR-0060 统一浮层通道（`OverlaySurface`）与五段式 `ZBand` 不变量守卫测试。
+//! ADR-0060 / ADR-0147 统一浮层通道（`OverlaySurface`）与 8 档 `LayerTier` 不变量守卫测试。
 
-use unbound_abi::{PORTAL_Z_BASE, ZBand};
+use unbound_abi::{LayerTier, PORTAL_Z_BASE};
 use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance, GpuTransform};
 use unbound_input::{HitRegion, PORTAL_LAYER};
 use unbound_math::{Affine2, Rect, Vec2};
@@ -25,41 +25,51 @@ use unbound_widgets::{ControlState, OverlaySurface, SceneCollector, WidgetOutput
 
 #[test]
 fn z_band_partitions_are_strictly_ordered_and_disjoint() {
-    assert_eq!(ZBand::WINDOW_OVERLAY_BASE, PORTAL_Z_BASE as u16);
-    assert_eq!(ZBand::WINDOW_OVERLAY_BASE, 1_000);
-    assert_eq!(ZBand::WINDOW_OVERLAY_MAX, 9_999);
-    assert_eq!(ZBand::POPUP_BASE, 10_000);
-    assert_eq!(ZBand::POPUP_MAX, 49_999);
-    assert_eq!(ZBand::MODAL_BASE, 50_000);
-    assert_eq!(ZBand::MODAL_MAX, 59_999);
-    assert_eq!(ZBand::TOP_MOST_BASE, 60_000);
-    assert_eq!(ZBand::TOP_MOST_MAX, 64_999);
+    assert_eq!(LayerTier::FLOW_MAX + 1, PORTAL_Z_BASE as u16);
+    assert_eq!(LayerTier::FLOW_BASE, 0);
+    assert_eq!(LayerTier::FLOW_MAX, 999);
+    assert_eq!(LayerTier::PAGE_CHROME_BASE, 1_024);
+    assert_eq!(LayerTier::PAGE_CHROME_MAX, 4_095);
+    assert_eq!(LayerTier::IMMERSIVE_STAGE_BASE, 4_096);
+    assert_eq!(LayerTier::IMMERSIVE_STAGE_MAX, 12_287);
+    assert_eq!(LayerTier::GLOBAL_ISLAND_BASE, 12_288);
+    assert_eq!(LayerTier::GLOBAL_ISLAND_MAX, 16_383);
+    assert_eq!(LayerTier::TRANSIENT_POPUP_BASE, 16_384);
+    assert_eq!(LayerTier::TRANSIENT_POPUP_MAX, 32_767);
+    assert_eq!(LayerTier::GLOBAL_NOTICE_BASE, 32_768);
+    assert_eq!(LayerTier::GLOBAL_NOTICE_MAX, 36_863);
+    assert_eq!(LayerTier::MODAL_STACK_BASE, 36_864);
+    assert_eq!(LayerTier::MODAL_STACK_MAX, 61_439);
+    assert_eq!(LayerTier::TOP_MOST_BASE, 61_440);
+    assert_eq!(LayerTier::TOP_MOST_MAX, 64_895);
     const {
-        assert!(ZBand::FLOW_MAX < ZBand::WINDOW_OVERLAY_BASE);
-        assert!(ZBand::WINDOW_OVERLAY_MAX < ZBand::POPUP_BASE);
-        assert!(ZBand::POPUP_MAX < ZBand::MODAL_BASE);
-        assert!(ZBand::MODAL_MAX < ZBand::TOP_MOST_BASE);
+        assert!(LayerTier::FLOW_MAX < LayerTier::PAGE_CHROME_BASE);
+        assert!(LayerTier::PAGE_CHROME_MAX < LayerTier::IMMERSIVE_STAGE_BASE);
+        assert!(LayerTier::IMMERSIVE_STAGE_MAX < LayerTier::GLOBAL_ISLAND_BASE);
+        assert!(LayerTier::GLOBAL_ISLAND_MAX < LayerTier::TRANSIENT_POPUP_BASE);
+        assert!(LayerTier::TRANSIENT_POPUP_MAX < LayerTier::GLOBAL_NOTICE_BASE);
+        assert!(LayerTier::GLOBAL_NOTICE_MAX < LayerTier::MODAL_STACK_BASE);
+        assert!(LayerTier::MODAL_STACK_MAX < LayerTier::TOP_MOST_BASE);
     }
 
-    assert_eq!(ZBand::classify(0), ZBand::Flow);
-    assert_eq!(ZBand::classify(450), ZBand::Flow);
-    assert_eq!(ZBand::classify(703), ZBand::Flow);
-    assert_eq!(ZBand::classify(999), ZBand::Flow);
-    assert_eq!(ZBand::classify(1_000), ZBand::WindowOverlay);
-    assert_eq!(ZBand::classify(1_999), ZBand::WindowOverlay);
-    assert_eq!(ZBand::classify(2_000), ZBand::WindowOverlay);
-    assert_eq!(ZBand::classify(9_999), ZBand::WindowOverlay);
-    assert_eq!(ZBand::classify(10_000), ZBand::Popup);
-    assert_eq!(ZBand::classify(49_999), ZBand::Popup);
-    assert_eq!(ZBand::classify(50_000), ZBand::Modal);
-    assert_eq!(ZBand::classify(59_999), ZBand::Modal);
-    assert_eq!(ZBand::classify(60_000), ZBand::TopMost);
-    assert_eq!(ZBand::classify(64_999), ZBand::TopMost);
-    assert!(ZBand::is_flow(703));
-    assert!(!ZBand::is_portal(703));
-    assert!(ZBand::is_portal(1_000));
-    assert!(ZBand::is_portal(2_000));
-    assert!(ZBand::is_portal(10_000));
+    assert_eq!(LayerTier::classify(0), LayerTier::Flow);
+    assert_eq!(LayerTier::classify(450), LayerTier::Flow);
+    assert_eq!(LayerTier::classify(703), LayerTier::Flow);
+    assert_eq!(LayerTier::classify(999), LayerTier::Flow);
+    assert_eq!(LayerTier::classify(1_024), LayerTier::PageChrome);
+    assert_eq!(LayerTier::classify(4_095), LayerTier::PageChrome);
+    assert_eq!(LayerTier::classify(4_096), LayerTier::ImmersiveStage);
+    assert_eq!(LayerTier::classify(12_287), LayerTier::ImmersiveStage);
+    assert_eq!(LayerTier::classify(12_288), LayerTier::GlobalIsland);
+    assert_eq!(LayerTier::classify(16_383), LayerTier::GlobalIsland);
+    assert_eq!(LayerTier::classify(16_384), LayerTier::TransientPopup);
+    assert_eq!(LayerTier::classify(32_767), LayerTier::TransientPopup);
+    assert_eq!(LayerTier::classify(32_768), LayerTier::GlobalNotice);
+    assert_eq!(LayerTier::classify(36_863), LayerTier::GlobalNotice);
+    assert_eq!(LayerTier::classify(36_864), LayerTier::ModalStack);
+    assert_eq!(LayerTier::classify(61_439), LayerTier::ModalStack);
+    assert_eq!(LayerTier::classify(61_440), LayerTier::TopMost);
+    assert_eq!(LayerTier::classify(64_895), LayerTier::TopMost);
 }
 
 #[test]
@@ -117,7 +127,7 @@ fn overlay_surface_escapes_clip_elevates_z_portal_hit_opacity_transform_and_back
     let bg = collector.primitives[0];
     let txt = collector.primitives[1];
     assert!(
-        bg.depth_u16() >= ZBand::POPUP_BASE,
+        bg.depth_u16() >= LayerTier::TRANSIENT_POPUP_BASE,
         "overlay background must land in Popup band, got {}",
         bg.depth_u16()
     );
@@ -144,7 +154,7 @@ fn overlay_surface_escapes_clip_elevates_z_portal_hit_opacity_transform_and_back
     assert_eq!(collector.regions.len(), 1);
     let hit = &collector.regions[0];
     assert_eq!(hit.layer, PORTAL_LAYER);
-    assert!(hit.z >= u32::from(ZBand::POPUP_BASE));
+    assert!(hit.z >= u32::from(LayerTier::TRANSIENT_POPUP_BASE));
     assert!((hit.bounds.width() - 180.0).abs() < 1e-3);
     // 背板切分点同步
     assert_eq!(collector.backdrops.len(), 1);
@@ -240,7 +250,7 @@ fn address_bar_dropdowns_emit_in_popup_band_and_flip_at_viewport_bottom() {
     let popup_prims: Vec<_> = collector
         .primitives
         .iter()
-        .filter(|p| p.depth_u16() >= ZBand::POPUP_BASE)
+        .filter(|p| p.depth_u16() >= LayerTier::TRANSIENT_POPUP_BASE)
         .collect();
     assert!(
         popup_prims.len() >= 5,
@@ -251,7 +261,7 @@ fn address_bar_dropdowns_emit_in_popup_band_and_flip_at_viewport_bottom() {
         collector
             .regions
             .iter()
-            .any(|h| h.layer == PORTAL_LAYER && h.z >= u32::from(ZBand::POPUP_BASE)),
+            .any(|h| h.layer == PORTAL_LAYER && h.z >= u32::from(LayerTier::TRANSIENT_POPUP_BASE)),
         "dropdown hits must be elevated to PORTAL_LAYER"
     );
 
@@ -348,8 +358,8 @@ fn all_migrated_popup_widgets_emit_above_flow_band_and_escape_ancestor_clip() {
         collector
             .primitives
             .iter()
-            .all(|p| p.depth_u16() >= ZBand::POPUP_BASE),
-        "all migrated popup primitives must be elevated to >= ZBand::POPUP_BASE"
+            .all(|p| p.depth_u16() >= LayerTier::TRANSIENT_POPUP_BASE),
+        "all migrated popup primitives must be elevated to >= LayerTier::TRANSIENT_POPUP_BASE"
     );
     assert!(
         collector.primitives.iter().all(|p| p.clip_idx != 0),
@@ -359,13 +369,13 @@ fn all_migrated_popup_widgets_emit_above_flow_band_and_escape_ancestor_clip() {
         collector
             .primitives
             .iter()
-            .any(|p| p.depth_u16() >= ZBand::MODAL_BASE),
-        "AlertDialog primitives must land in ZBand::Modal (>= 50000)"
+            .any(|p| p.depth_u16() >= LayerTier::MODAL_STACK_BASE),
+        "AlertDialog primitives must land in LayerTier::ModalStack (>= 36864)"
     );
 }
 
 #[test]
-fn stacked_disjoint_toasts_share_single_topmost_split_z_and_stay_within_backdrop_tier_limit() {
+fn stacked_disjoint_toasts_share_single_global_notice_split_z_and_stay_within_backdrop_tier_limit() {
     use std::collections::BTreeSet;
     use unbound_widgets::SurfaceChrome;
 
@@ -402,9 +412,9 @@ fn stacked_disjoint_toasts_share_single_topmost_split_z_and_stay_within_backdrop
     );
     let shared_z = *unique_split_z.iter().next().expect("shared split_z");
     assert_eq!(
-        ZBand::classify(shared_z),
-        ZBand::TopMost,
-        "Toast overlay must land in ZBand::TopMost, got {shared_z}"
+        LayerTier::classify(shared_z),
+        LayerTier::GlobalNotice,
+        "Toast overlay must land in LayerTier::GlobalNotice, got {shared_z}"
     );
     for (i, bd) in collector.backdrops.iter().enumerate() {
         let expected = (i as f32 + 1.0) / toast_count as f32;
@@ -417,7 +427,7 @@ fn stacked_disjoint_toasts_share_single_topmost_split_z_and_stay_within_backdrop
 }
 
 #[test]
-fn overlapping_toasts_allocate_distinct_topmost_split_z() {
+fn overlapping_toasts_allocate_distinct_global_notice_split_z() {
     use unbound_widgets::SurfaceChrome;
 
     let mut collector = SceneCollector::new(1);
@@ -437,8 +447,8 @@ fn overlapping_toasts_allocate_distinct_topmost_split_z() {
         collector.backdrops[0].z, collector.backdrops[1].z,
         "intersecting Toast overlays must use distinct TopMost split_z tiers"
     );
-    assert_eq!(ZBand::classify(collector.backdrops[0].z), ZBand::TopMost);
-    assert_eq!(ZBand::classify(collector.backdrops[1].z), ZBand::TopMost);
+    assert_eq!(LayerTier::classify(collector.backdrops[0].z), LayerTier::GlobalNotice);
+    assert_eq!(LayerTier::classify(collector.backdrops[1].z), LayerTier::GlobalNotice);
 }
 
 #[test]
@@ -463,7 +473,7 @@ fn drag_hud_and_dock_proxy_surface_chrome_resolve_to_acrylic_backdrops() {
         DragHudTokens::standard(),
         &[],
         &[],
-        ZBand::TOP_MOST_BASE,
+        LayerTier::TOP_MOST_DRAG_PROXY_BASE,
     );
     assert_eq!(hud_out.surfaces.len(), 1);
     assert_eq!(
@@ -478,7 +488,7 @@ fn drag_hud_and_dock_proxy_surface_chrome_resolve_to_acrylic_backdrops() {
         Rect::new(0.0, 0.0, 400.0, 300.0),
         DockOverlayTokens::standard(),
         &[],
-        ZBand::TOP_MOST_BASE + 10,
+        LayerTier::TOP_MOST_DRAG_PROXY_BASE + 10,
     );
     assert_eq!(proxy_out.surfaces.len(), 1);
     assert_eq!(
@@ -675,7 +685,7 @@ fn perf_monitor_media_preview_and_legacy_shadow_widgets_converge_to_surface_chro
 }
 
 #[test]
-fn hover_preview_and_tooltip_respect_topmost_subband_total_order() {
+fn hover_preview_modal_and_tooltip_respect_layer_tier_total_order() {
     let mut collector = SceneCollector::new(1);
     let mut out = WidgetOutput::default();
     let r = Rect::new(20.0, 20.0, 200.0, 120.0);
@@ -698,16 +708,17 @@ fn hover_preview_and_tooltip_respect_topmost_subband_total_order() {
     let z_toast = collector.allocated_overlay_z(1005).expect("Toast z");
     let z_tip = collector.allocated_overlay_z(1006).expect("Tooltip z");
 
-    assert_eq!(z_win, ZBand::WINDOW_OVERLAY_BASE);
-    assert_eq!(z_hp, ZBand::TOP_MOST_BASE);
-    assert!((ZBand::TOP_MOST_BASE..=ZBand::TOP_MOST_LOW_MAX).contains(&z_toast));
-    assert!((ZBand::TOP_MOST_TOOLTIP_BASE..=ZBand::TOP_MOST_TOOLTIP_MAX).contains(&z_tip));
-    assert!(z_tip > z_hp && z_tip > z_toast);
-    assert!(z_hp > z_mod && z_mod > z_pop && z_pop > z_win && z_win > ZBand::FLOW_MAX);
+    assert_eq!(z_win, LayerTier::GLOBAL_ISLAND_BASE);
+    assert_eq!(z_hp, LayerTier::GLOBAL_NOTICE_BASE);
+    assert!((LayerTier::GLOBAL_NOTICE_BASE..=LayerTier::GLOBAL_NOTICE_MAX).contains(&z_toast));
+    assert!((LayerTier::MODAL_STACK_BASE..=LayerTier::MODAL_STACK_MAX).contains(&z_mod));
+    assert!((LayerTier::TOP_MOST_TOOLTIP_BASE..=LayerTier::TOP_MOST_MAX).contains(&z_tip));
+    assert!(z_tip > z_mod && z_mod > z_hp && z_mod > z_toast);
+    assert!(z_hp > z_pop && z_pop > z_win && z_win > LayerTier::FLOW_MAX);
 }
 
 #[test]
-fn window_overlay_and_floating_chrome_step_monotonically_by_128_and_clamp_to_9872() {
+fn window_overlay_and_floating_chrome_step_monotonically_by_128_and_clamp_to_16256() {
     let mut collector = SceneCollector::new(1);
     let r = Rect::new(16.0, 16.0, 200.0, 100.0);
     let mut out = WidgetOutput::default();
@@ -724,13 +735,13 @@ fn window_overlay_and_floating_chrome_step_monotonically_by_128_and_clamp_to_987
     let z0 = collector.allocated_overlay_z(50_000).expect("slot 0");
     let z1 = collector.allocated_overlay_z(50_001).expect("slot 1");
     let z2 = collector.allocated_overlay_z(50_002).expect("slot 2");
-    assert_eq!(z0, ZBand::WINDOW_OVERLAY_BASE);
-    assert_eq!(z1, ZBand::WINDOW_OVERLAY_BASE + 128);
-    assert_eq!(z2, ZBand::WINDOW_OVERLAY_BASE + 256);
+    assert_eq!(z0, LayerTier::GLOBAL_ISLAND_BASE);
+    assert_eq!(z1, LayerTier::GLOBAL_ISLAND_BASE + 128);
+    assert_eq!(z2, LayerTier::GLOBAL_ISLAND_BASE + 256);
 
-    let max_allowed = ZBand::WINDOW_OVERLAY_MAX - 127;
-    assert_eq!(max_allowed, 9_872);
+    let max_allowed = LayerTier::GLOBAL_ISLAND_MAX - 127;
+    assert_eq!(max_allowed, 16_256);
     let z_last = collector.allocated_overlay_z(50_079).expect("slot 79");
     assert_eq!(z_last, max_allowed);
-    assert!(z_last + 63 <= ZBand::WINDOW_OVERLAY_MAX);
+    assert!(z_last + 63 <= LayerTier::GLOBAL_ISLAND_MAX);
 }

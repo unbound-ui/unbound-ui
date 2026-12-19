@@ -960,7 +960,7 @@ impl FixedRowVirtualWindow {
 
     /// 向浮层 [`crate::WidgetOutput`] 注册贴靠外框右缘的门户层瞬态纵向滚动区域（ADR-0062）。
     ///
-    /// 默认采用 [`unbound_abi::ZBand::POPUP_BASE`] 作为基准浮层深度；多层叠开或模态内弹层
+    /// 默认采用 [`unbound_abi::LayerTier::TRANSIENT_POPUP_BASE`] 作为基准浮层深度；多层叠开或模态内弹层
     /// 应优先调用 [`Self::register_popup_ephemeral_scroll_with_z`] 传入动态 `overlay_z`。
     pub fn register_popup_ephemeral_scroll(
         &self,
@@ -971,7 +971,7 @@ impl FixedRowVirtualWindow {
         self.register_popup_ephemeral_scroll_with_z(
             scroll_node,
             popup_rect,
-            unbound_abi::ZBand::POPUP_BASE,
+            unbound_abi::LayerTier::TRANSIENT_POPUP_BASE,
             out,
         );
     }
@@ -1031,22 +1031,22 @@ impl FixedRowVirtualWindow {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum OverlayKind {
     /// 常驻或半常驻非阻断悬浮面（画布浮岛、悬浮工具条、播控条与常驻 HUD；落入
-    /// `ZBand::WindowOverlay`，不抑制托管 Tooltip、不抢占焦点、不触发 light-dismiss，
+    /// `LayerTier::GlobalIsland`，不抑制托管 Tooltip、不抢占焦点、不触发 light-dismiss，
     /// 也不拦截兄弟滚动区滚轮）。
     FloatingChrome,
-    /// 窗口级非模态常驻悬浮浮卡（落入 `ZBand::WindowOverlay`，不触发 light-dismiss）。
+    /// 窗口级非模态常驻悬浮浮卡（落入 `LayerTier::GlobalIsland`，不触发 light-dismiss）。
     WindowOverlay,
     /// 下拉框、选择器或气泡框。
     Popover,
     /// 上下文或下拉菜单。
     Menu,
-    /// 顶层交互式非阻断悬停预览（如标签页悬停预览卡片；落入 `ZBand::TopMost` 低段 `60_000..=61_999`，
+    /// 顶层交互式非阻断悬停预览（如标签页悬停预览卡片；落入 `LayerTier::GlobalNotice`（`32_768..=36_863`），
     /// 严格高于 `WindowOverlay` / `FloatingChrome` 且低于 `Tooltip` `62_000+`，保留命中热区以支撑
     /// Interactive Bridge，不抢占焦点、不阻断滚轮、不消费 `Esc`、不抑制托管 Tooltip 且对外部点击级联透明）。
     HoverPreview,
-    /// 非交互式工具提示（落入 `ZBand::TopMost` 高段 `62_000..=64_899`，纯鼠标穿透）。
+    /// 非交互式工具提示（落入 `LayerTier::TopMost` Tooltip 子段（`62_464..=64_895`），纯鼠标穿透）。
     Tooltip,
-    /// 顶层通知浮卡（落入 `ZBand::TopMost` 低段 `60_000..=61_999`，同级互不相交堆叠 Toast 共享 `split_z` 合批，ADR-0060 / ADR-0106）。
+    /// 顶层通知浮卡（落入 `LayerTier::GlobalNotice`（`32_768..=36_863`），同级互不相交堆叠 Toast 共享 `split_z` 合批，ADR-0060 / ADR-0106）。
     Toast,
     /// 带遮罩的模态对话框。
     Modal,
@@ -1340,7 +1340,7 @@ impl OverlayEntry {
         }
     }
 
-    /// 创建锚定到触发器的顶层交互式非阻断悬停预览条目（落入 `ZBand::TopMost` 低段，保留命中热区以支撑
+    /// 创建锚定到触发器的顶层交互式非阻断悬停预览条目（落入 `LayerTier::GlobalNotice`，保留命中热区以支撑
     /// Interactive Bridge，不抢焦点、不阻断滚轮、不消费 `Esc`、不抑制托管 Tooltip 且对外部点击级联透明）。
     #[must_use]
     pub fn hover_preview(node: u64, anchor: u64, bounds: Rect) -> Self {
@@ -1381,7 +1381,7 @@ impl OverlayEntry {
         }
     }
 
-    /// 创建顶层通知浮卡条目（落入 `ZBand::TopMost`，不抢焦点且不触发外部点击或 Escape 关闭）。
+    /// 创建顶层通知浮卡条目（落入 `LayerTier::GlobalNotice`，不抢焦点且不触发外部点击或 Escape 关闭）。
     #[must_use]
     pub fn toast(node: u64, bounds: Rect) -> Self {
         Self {
@@ -1401,7 +1401,7 @@ impl OverlayEntry {
         }
     }
 
-    /// 创建常驻或半常驻非阻断悬浮面条目（落入 `ZBand::WindowOverlay`，不抑制 Tooltip、不抢焦、不触发 light-dismiss）。
+    /// 创建常驻或半常驻非阻断悬浮面条目（落入 `LayerTier::GlobalIsland`，不抑制 Tooltip、不抢焦、不触发 light-dismiss）。
     #[must_use]
     pub fn floating_chrome(node: u64, bounds: Rect) -> Self {
         Self {
@@ -3935,7 +3935,7 @@ mod tests {
         assert_eq!(out_default.scroll_areas.len(), 1);
         assert_eq!(
             out_default.scroll_areas[0].z,
-            unbound_abi::ZBand::POPUP_BASE + 100
+            unbound_abi::LayerTier::TRANSIENT_POPUP_BASE + 100
         );
 
         let mut out_nested = crate::WidgetOutput::default();
