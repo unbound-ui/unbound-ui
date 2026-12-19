@@ -657,6 +657,8 @@ pub enum WidgetInputEvent {
         /// 释放的鼠标按键。
         button: unbound_input::PointerButton,
     },
+    /// 指针捕获被系统或运行时取消（如 `WM_CAPTURECHANGED`、窗口失焦或主动取消拖拽）。
+    PointerCancel,
     /// 鼠标滚轮增量。
     Wheel {
         /// 滚动增量。
@@ -941,6 +943,15 @@ pub trait UiWidget: Clone + core::fmt::Debug + Send + Sync + 'static {
     /// 需要显式处理中键、右键或侧键的控件可覆写此方法声明接管。
     fn accepts_pointer_button(&self, button: unbound_input::PointerButton) -> bool {
         button == unbound_input::PointerButton::Left
+    }
+
+    /// 声明该控件在指针按下捕获期间是否属于直接操纵/拖拽型交互控件（如滑块、进度条、
+    /// 分栏拖拽条、取色器、数值拖动、文本选区、可重排容器等）。
+    ///
+    /// 返回 `true` 时，运行时在其持有指针捕获期间将屏蔽鼠标长按（`TriggerPhase::Hold`）
+    /// 与鼠标拖拽（`TriggerPhase::Drag`）快捷键抢占，防止拖住或按住不动时捕获被意外取消。
+    fn claims_pointer_drag(&self) -> bool {
+        false
     }
 
     /// 在持久化状态上归约控件级输入事件，返回消费状态与可选语义意图。
@@ -1709,6 +1720,10 @@ impl UiWidget for SwitchDesc {
 impl UiWidget for SliderDesc {
     type State = f32;
 
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
     fn initial_state(&self) -> Self::State {
         self.value
     }
@@ -1872,6 +1887,10 @@ fn text_input_pointer_byte_offset(desc: &TextInputDesc, state: &TextEditState, p
 
 impl UiWidget for TextInputDesc {
     type State = TextEditState;
+
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
 
     fn initial_state(&self) -> Self::State {
         match self.controlled_value.as_deref() {
@@ -3860,6 +3879,10 @@ fn shape_highlighted_code_line(
 impl UiWidget for CodeEditorDesc {
     type State = CodeEditorState;
 
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
     fn initial_state(&self) -> Self::State {
         let use_prehighlighted = self.uses_read_only_prehighlighted_slice();
         let mut state = if !use_prehighlighted {
@@ -5651,6 +5674,10 @@ fn terminal_hit_row_col(
 impl UiWidget for TerminalViewDesc {
     type State = TerminalViewState;
 
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
     fn initial_state(&self) -> Self::State {
         let mut st = TerminalViewState::new();
         st.follow_tail_active = self.follow_tail;
@@ -5731,7 +5758,7 @@ impl UiWidget for TerminalViewDesc {
                     }
                     true
                 }
-                WidgetInputEvent::PointerUp { .. } => {
+                WidgetInputEvent::PointerUp { .. } | WidgetInputEvent::PointerCancel => {
                     if !state.dragging_selection {
                         return WidgetReduceOutcome::ignored();
                     }
@@ -6167,6 +6194,10 @@ impl UiWidget for TooltipDesc {
 impl UiWidget for AddressBarDesc {
     type State = AddressBarState;
 
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(
             self.rect.width().max(260.0),
@@ -6197,7 +6228,9 @@ impl UiWidget for AddressBarDesc {
                     }
                 }
                 WidgetInputEvent::PointerDrag { pos } => state.handle_pointer_drag(&desc, *pos),
-                WidgetInputEvent::PointerUp { .. } => state.handle_pointer_up(),
+                WidgetInputEvent::PointerUp { .. } | WidgetInputEvent::PointerCancel => {
+                    state.handle_pointer_up()
+                }
                 WidgetInputEvent::Paste(text) => {
                     state
                         .handle_text_event(&desc, &TextInputEvent::Paste(text.clone()))
@@ -7534,6 +7567,10 @@ impl crate::color_picker::ColorPickerDesc {
 impl UiWidget for crate::color_picker::ColorPickerDesc {
     type State = crate::color_picker::ColorPickerState;
 
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(220.0), self.rect.height().max(180.0))
     }
@@ -7595,7 +7632,7 @@ impl UiWidget for crate::color_picker::ColorPickerDesc {
                     }
                     false
                 }
-                WidgetInputEvent::PointerUp { .. } => {
+                WidgetInputEvent::PointerUp { .. } | WidgetInputEvent::PointerCancel => {
                     if state.active().is_some() {
                         state.end();
                         return WidgetReduceOutcome::consumed();
@@ -7805,6 +7842,10 @@ impl crate::number_input::NumberInputDesc {
 impl UiWidget for crate::number_input::NumberInputDesc {
     type State = crate::number_input::NumberInputState;
 
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
     fn initial_state(&self) -> Self::State {
         crate::number_input::NumberInputState::new(self.min.max(0.0).min(self.max))
     }
@@ -7867,7 +7908,7 @@ impl UiWidget for crate::number_input::NumberInputDesc {
                     WidgetReduceOutcome::ignored()
                 }
             }
-            WidgetInputEvent::PointerUp { .. } => {
+            WidgetInputEvent::PointerUp { .. } | WidgetInputEvent::PointerCancel => {
                 if state.is_dragging() {
                     state.end_drag();
                     WidgetReduceOutcome::consumed()
@@ -8695,6 +8736,10 @@ impl crate::chart::ChartDesc {
 impl UiWidget for crate::chart::ChartDesc {
     type State = crate::chart::ChartState;
 
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(320.0), self.rect.height().max(180.0))
     }
@@ -8782,6 +8827,10 @@ impl crate::split_pane::SplitPaneDesc {
 impl UiWidget for crate::split_pane::SplitPaneDesc {
     type State = crate::split_pane::SplitPaneState;
 
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(240.0), self.rect.height().max(160.0))
     }
@@ -8808,7 +8857,7 @@ impl UiWidget for crate::split_pane::SplitPaneDesc {
                     }
                     false
                 }
-                WidgetInputEvent::PointerUp { .. } => {
+                WidgetInputEvent::PointerUp { .. } | WidgetInputEvent::PointerCancel => {
                     if state.dragging {
                         state.end_drag();
                         return WidgetReduceOutcome::consumed();
@@ -8874,6 +8923,10 @@ impl UiWidget for WidgetCatalogId {
 impl UiWidget for crate::media_transport_controls::MediaProgressBarDesc {
     type State = crate::media_transport_controls::MediaProgressBarState;
 
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(200.0), self.rect.height().max(24.0))
     }
@@ -8927,6 +8980,14 @@ impl UiWidget for crate::media_transport_controls::MediaProgressBarDesc {
                         false
                     }
                 }
+                WidgetInputEvent::PointerCancel => {
+                    if state.is_scrubbing() {
+                        state.end_scrub();
+                        true
+                    } else {
+                        false
+                    }
+                }
                 WidgetInputEvent::Command { id, .. } => match id.as_str() {
                     unbound_input::commands::builtin_commands::MEDIA_SEEK_BACKWARD => {
                         state.step_seconds(
@@ -8972,6 +9033,10 @@ impl UiWidget for crate::media_transport_controls::MediaProgressBarDesc {
 
 impl UiWidget for crate::media_transport_controls::MediaTransportControlsDesc {
     type State = crate::media_transport_controls::MediaTransportControlsState;
+
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let min_h = match self.layout {
@@ -9102,6 +9167,18 @@ impl UiWidget for crate::media_transport_controls::MediaTransportControlsDesc {
                         );
                         let track = p_desc.track_rect(true);
                         state.progress.update_scrub(pos.x, track);
+                        state.progress.end_scrub();
+                        changed = true;
+                    }
+                    if state.is_volume_scrubbing() {
+                        state.set_volume_scrubbing(false);
+                        changed = true;
+                    }
+                    changed
+                }
+                WidgetInputEvent::PointerCancel => {
+                    let mut changed = false;
+                    if state.progress.is_scrubbing() {
                         state.progress.end_scrub();
                         changed = true;
                     }
@@ -10034,6 +10111,10 @@ fn search_box_pointer_byte_offset(
 impl UiWidget for crate::search_box::SearchBoxDesc {
     type State = crate::search_box::SearchBoxState;
 
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
     fn layout_transition_snapshot(
         &self,
         rect: Rect,
@@ -10666,6 +10747,10 @@ fn shape_rich_cached(
 impl UiWidget for crate::copy_button::ReadOnlyInputDesc {
     type State = crate::copy_button::ReadOnlyInputState;
 
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
     fn initial_state(&self) -> Self::State {
         crate::copy_button::ReadOnlyInputState::new(self.value.clone())
     }
@@ -10738,7 +10823,7 @@ impl UiWidget for crate::copy_button::ReadOnlyInputDesc {
                     state.edit_mut().set_cursor(idx, true);
                     true
                 }
-                WidgetInputEvent::PointerUp { .. } => {
+                WidgetInputEvent::PointerUp { .. } | WidgetInputEvent::PointerCancel => {
                     if state.is_dragging() {
                         state.set_dragging(false);
                         return WidgetReduceOutcome::consumed();

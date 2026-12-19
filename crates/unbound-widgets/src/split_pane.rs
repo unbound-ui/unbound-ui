@@ -992,6 +992,10 @@ impl SplitPane {
 impl UiWidget for SplitPane {
     type State = SplitPaneState;
 
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
     fn initial_state(&self) -> Self::State {
         SplitPaneState::new(self.desc.clamp_ratio(self.initial_ratio))
     }
@@ -1061,6 +1065,11 @@ impl UiWidget for SplitPane {
                 WidgetInputEvent::PointerUp { .. } => {
                     if state.dragging {
                         committed = state.commit_drag(&desc);
+                    }
+                }
+                WidgetInputEvent::PointerCancel => {
+                    if state.dragging {
+                        state.end_drag();
                     }
                 }
                 WidgetInputEvent::Command { id, .. } if self.keyboard_resize => {

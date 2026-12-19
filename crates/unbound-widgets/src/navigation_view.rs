@@ -1719,6 +1719,31 @@ impl NavigationViewState {
         }
     }
 
+    /// 指针捕获被系统或运行时取消时，安全中止滚动条拖拽与重排会话（不触发点击或落点提交）。
+    pub fn handle_pointer_cancel(&mut self) -> bool {
+        let mut changed = false;
+        if self.scrollbar_drag.take().is_some() {
+            changed = true;
+        }
+        if self.drag_zone.take().is_some() {
+            changed = true;
+        }
+        if self.pending_click_item_id.take().is_some() {
+            changed = true;
+        }
+        if self.pending_click_group_id.take().is_some() {
+            changed = true;
+        }
+        if self.drag_auto_scroll_velocity != 0.0 {
+            self.drag_auto_scroll_velocity = 0.0;
+            changed = true;
+        }
+        if self.drag_session.cancel() {
+            changed = true;
+        }
+        changed
+    }
+
     /// 计算供 `TitleBarDesc` 双向消费的同步状态。
     #[must_use]
     pub fn title_bar_sync(&self, desc: &NavigationViewDesc) -> NavigationViewTitleBarSync {
@@ -6235,6 +6260,10 @@ fn emit_interactive_nav_item(
 impl UiWidget for NavigationViewDesc {
     type State = NavigationViewState;
 
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
     fn initial_state(&self) -> Self::State {
         NavigationViewState::from_desc(self)
     }
@@ -6290,6 +6319,7 @@ impl UiWidget for NavigationViewDesc {
                 WidgetInputEvent::PointerUp { pos, .. } => {
                     state.handle_pointer_up_with_desc(&laid, &layout, *pos, ctx.now_ms)
                 }
+                WidgetInputEvent::PointerCancel => state.handle_pointer_cancel(),
                 WidgetInputEvent::Wheel { delta } => state.handle_wheel(&layout, -delta.y),
                 WidgetInputEvent::Command { id, .. } => {
                     state.handle_reorder_command(&laid, &layout, id)

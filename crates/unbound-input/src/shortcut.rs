@@ -1049,6 +1049,9 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
         let delta = position - active.down_pos;
         if delta.length() > self.config.click_slop {
             active.exceeded_click_slop = true;
+            // 指针位移超出点击容差后已进入拖拽交互，必须撤销长按候选，
+            // 防止拖拽后按住不动达到 hold_threshold 时误触发 Hold。
+            active.hold_candidate = None;
         }
         if delta.length() < self.config.drag_slop {
             return;
@@ -2474,5 +2477,47 @@ mod tests {
             &[],
         );
         assert!(fresh_press.is_empty());
+    }
+
+    #[test]
+    fn moving_past_click_slop_cancels_mouse_hold_candidate() {
+        let mut engine = ShortcutEngine::<&'static str>::new();
+        let left = InputChord::mouse(MouseButton::Left);
+        engine.bind(ShortcutBinding::new(
+            left,
+            TriggerPhase::Hold,
+            None,
+            "mouse.left.hold",
+        ));
+
+        assert!(
+            engine
+                .process(
+                    ShortcutInputEvent::Press {
+                        chord: left,
+                        position: Vec2::new(100.0, 50.0),
+                        now: 0.0,
+                    },
+                    &[],
+                )
+                .is_empty()
+        );
+        // 拖动超过 click_slop（默认 4px）后按住不动，不应再触发 Hold
+        assert!(
+            engine
+                .process(
+                    ShortcutInputEvent::Move {
+                        position: Vec2::new(140.0, 50.0),
+                        now: 0.05,
+                    },
+                    &[],
+                )
+                .is_empty()
+        );
+        let after_hold = engine.process(ShortcutInputEvent::Tick { now: 1.0 }, &[]);
+        assert!(
+            after_hold.is_empty(),
+            "dragging past click_slop and holding still must not fire TriggerPhase::Hold"
+        );
     }
 }
