@@ -299,7 +299,8 @@ pub use unbound_widgets::title_bar::{
 };
 pub use unbound_widgets::title_bar_widget::TitleBarWidgetDesc;
 pub use unbound_widgets::{
-    AcrylicPreset, CONTROL_RADIUS, ControlState, IconDrawCommand, IconEmitContext,
+    AcrylicPreset, CONTROL_RADIUS, ContainerCornerScope, ControlState, IconDrawCommand,
+    IconEmitContext,
     InputDropdownDensity, InputDropdownDesc, InputDropdownFooter, InputDropdownItem,
     InputDropdownLayout, InputDropdownShortcutItem, InputDropdownState, InputDropdownStyle,
     KbdChordDesc, KbdContent, KbdDesc, KbdSize, KbdVariant, MENU_FOOTER_CAPTION_FONT_SIZE,
