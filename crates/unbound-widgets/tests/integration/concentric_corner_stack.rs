@@ -433,3 +433,260 @@ fn menu_context_menu_and_select_follow_concentric_invariants() {
     );
     assert_eq!(f16::unpack_radii(pills[1].corner_radii), [6.0; 4]);
 }
+
+#[test]
+fn all_five_migrated_controls_satisfy_concentric_invariants_across_all_scales() {
+    use unbound_widgets::autocomplete::{AutoCompleteDesc, emit_autocomplete_with_suggestions};
+    use unbound_widgets::combobox::{
+        COMBO_ROW, ComboItem, ComboboxDesc, ComboboxState, emit_combobox_popup,
+    };
+    use unbound_widgets::input_dropdown::{
+        InputDropdownDensity, InputDropdownDesc, InputDropdownItem, InputDropdownState,
+        emit_input_dropdown,
+    };
+    use unbound_widgets::menu::{MENU_PANEL_PADDING, MenuDesc, MenuItem, MenuState, emit_menu};
+    use unbound_widgets::segmented::{SegmentedDesc, emit_segmented};
+    use unbound_widgets::select::{SelectDesc, SelectState};
+
+    let configs = [
+        (CornerPreset::Sharp, CornerRadiusScale::Standard),
+        (CornerPreset::CssRound, CornerRadiusScale::None),
+        (CornerPreset::CssRound, CornerRadiusScale::Compact),
+        (CornerPreset::CssRound, CornerRadiusScale::Standard),
+        (CornerPreset::CssRound, CornerRadiusScale::Generous),
+        (CornerPreset::XiaomiAlive, CornerRadiusScale::Standard),
+        (CornerPreset::XiaomiAlive, CornerRadiusScale::Generous),
+        (CornerPreset::IosSquircle, CornerRadiusScale::Standard),
+        (CornerPreset::IosSquircle, CornerRadiusScale::Generous),
+    ];
+
+    let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+
+    for (preset, scale) in configs {
+        let corner_ctx = CornerContext::new(CornerSettings {
+            preset,
+            radius_scale: scale,
+            custom_n: 3.0,
+        });
+        let eff_n = corner_ctx.settings.effective_n();
+        let is_zero =
+            matches!(preset, CornerPreset::Sharp) || matches!(scale, CornerRadiusScale::None);
+        let scale_factor = corner_ctx.settings.radius_scale.multiplier();
+        let overlay_r_outer = if is_zero { 0.0 } else { 8.0 * scale_factor };
+        let expected_fb = if is_zero { 0.0 } else { 4.0 * scale_factor };
+        let seg_r_outer = if is_zero { 0.0 } else { 4.0 * scale_factor };
+        let seg_fb = if is_zero { 0.0 } else { 2.0 * scale_factor };
+
+        let assert_prim_common = |p: &GpuPrimitiveInstance, name: &str| {
+            assert!(!p.is_corner_exempt(), "{name} must not set CORNER_EXEMPT");
+            assert!(
+                (p.corner_n() - eff_n).abs() < 0.05,
+                "{name} corner_n mismatch for {preset:?}/{scale:?}"
+            );
+            if is_zero {
+                assert_eq!(
+                    f16::unpack_radii(p.corner_radii),
+                    [0.0; 4],
+                    "{name} must be zero in Sharp/None"
+                );
+            }
+        };
+
+        // 1. ComboBox (gap = (4.0, 4.0))
+        {
+            let desc = ComboboxDesc::new(
+                Rect::new(20.0, 20.0, 200.0, 32.0),
+                vec![
+                    ComboItem::new("a", "Alpha"),
+                    ComboItem::new("b", "Beta"),
+                    ComboItem::new("c", "Gamma"),
+                ],
+            );
+            let popup = desc.popup_rect(viewport);
+            let mut state = ComboboxState::new(&desc);
+            state.open(&desc);
+            let mut collector = SceneCollector::default();
+            collector.set_corner_context(corner_ctx);
+            collector.push(
+                0xCB11,
+                emit_combobox_popup(&desc, &state, popup, None, &mut []),
+            );
+            let mut rows: Vec<_> = collector
+                .primitives
+                .iter()
+                .filter(|p| (p.size[1] - COMBO_ROW).abs() < 0.01 && p.size[0] > 150.0)
+                .collect();
+            rows.sort_by(|a, b| a.local_pos[1].total_cmp(&b.local_pos[1]));
+            assert_eq!(rows.len(), 3);
+            assert_prim_common(rows[0], "combobox first");
+            assert_prim_common(rows[1], "combobox middle");
+            assert_prim_common(rows[2], "combobox last");
+            assert_eq!(f16::unpack_radii(rows[1].corner_radii), [expected_fb; 4]);
+            if !is_zero {
+                let bound = (overlay_r_outer - 4.0).max(0.0);
+                let top = f16::unpack_radii(rows[0].corner_radii);
+                assert!(top[0] <= bound + 0.05 && top[1] <= bound + 0.05);
+            }
+        }
+
+        // 2. InputDropdown (Compact)
+        {
+            let desc = InputDropdownDesc::new(Rect::new(40.0, 40.0, 260.0, 32.0), viewport)
+                .with_density(InputDropdownDensity::Compact)
+                .with_items(vec![
+                    InputDropdownItem::new("1", "One"),
+                    InputDropdownItem::new("2", "Two"),
+                    InputDropdownItem::new("3", "Three"),
+                ])
+                .with_selected_index(Some(0));
+            let mut collector = SceneCollector::default();
+            collector.set_corner_context(corner_ctx);
+            let mut state = InputDropdownState::new();
+            state.open = true;
+            collector.push(0x1D11, emit_input_dropdown(0x1D11, &desc, &mut state));
+            let row_h = (desc.row_height - 2.0).max(1.0);
+            let mut rows: Vec<_> = collector
+                .primitives
+                .iter()
+                .filter(|p| (p.size[1] - row_h).abs() < 0.01 && p.size[0] > 180.0)
+                .collect();
+            rows.sort_by(|a, b| a.local_pos[1].total_cmp(&b.local_pos[1]));
+            assert_eq!(rows.len(), 3);
+            assert_prim_common(rows[0], "input_dropdown first");
+            assert_prim_common(rows[1], "input_dropdown middle");
+            assert_eq!(f16::unpack_radii(rows[1].corner_radii), [expected_fb; 4]);
+        }
+
+        // 2b. Autocomplete (delegates to InputDropdown)
+        {
+            let desc = AutoCompleteDesc::new(Rect::new(20.0, 20.0, 220.0, 32.0), "a", 3)
+                .with_suggestions(vec!["alpha".into(), "beta".into(), "gamma".into()], true);
+            let mut collector = SceneCollector::default();
+            collector.set_corner_context(corner_ctx);
+            let out = emit_autocomplete_with_suggestions(
+                0xAC11,
+                &desc,
+                unbound_widgets::ControlState::default(),
+                Some(0),
+                &[],
+                &[],
+            );
+            let row_h = out.overlays[0].primitives[0].size[1];
+            collector.push(0xAC11, out);
+            let mut rows: Vec<_> = collector
+                .primitives
+                .iter()
+                .filter(|p| (p.size[1] - row_h).abs() < 0.01 && p.size[0] > 180.0)
+                .collect();
+            rows.sort_by(|a, b| a.local_pos[1].total_cmp(&b.local_pos[1]));
+            assert_eq!(rows.len(), 3);
+            assert_prim_common(rows[0], "autocomplete first");
+            assert_prim_common(rows[1], "autocomplete middle");
+            assert_eq!(f16::unpack_radii(rows[1].corner_radii), [expected_fb; 4]);
+        }
+
+        // 3. Menu (ContextMenu)
+        {
+            let mut desc = MenuDesc::context_menu(
+                Rect::new(40.0, 40.0, 220.0, 0.0),
+                vec![
+                    MenuItem::action("Cut"),
+                    MenuItem::action("Copy"),
+                    MenuItem::action("Paste"),
+                ],
+            );
+            desc.rect.size.y = desc.content_height();
+            let mut collector = SceneCollector::default();
+            collector.set_corner_context(corner_ctx);
+            let (out, _) = emit_menu(
+                0x4E11,
+                1,
+                &desc,
+                &MenuState::new(),
+                unbound_widgets::ControlState::default(),
+            );
+            collector.push(0x4E11, out);
+            let pill_w = 220.0 - MENU_PANEL_PADDING * 2.0;
+            let mut pills: Vec<_> = collector
+                .primitives
+                .iter()
+                .filter(|p| (p.size[0] - pill_w).abs() < 0.01 && p.size[1] > 20.0)
+                .collect();
+            pills.sort_by(|a, b| a.local_pos[1].total_cmp(&b.local_pos[1]));
+            assert_eq!(pills.len(), 3);
+            assert_prim_common(pills[0], "menu first");
+            assert_prim_common(pills[1], "menu middle");
+            assert_eq!(f16::unpack_radii(pills[1].corner_radii), [expected_fb; 4]);
+        }
+
+        // 4. Select (delegates to Menu)
+        {
+            let select_desc = SelectDesc::new(
+                Rect::new(20.0, 20.0, 200.0, 32.0),
+                vec!["One".into(), "Two".into(), "Three".into()],
+            );
+            let mut select_state = SelectState::new();
+            select_state.selected = Some(0);
+            let menu_desc = select_desc.menu(&select_state, viewport);
+            let mut collector = SceneCollector::default();
+            collector.set_corner_context(corner_ctx);
+            let (out, _) = emit_menu(
+                0x5E21,
+                1,
+                &menu_desc,
+                &MenuState::new(),
+                unbound_widgets::ControlState::default(),
+            );
+            collector.push(0x5E21, out);
+            let pill_w = menu_desc.rect.width() - MENU_PANEL_PADDING * 2.0;
+            let mut pills: Vec<_> = collector
+                .primitives
+                .iter()
+                .filter(|p| (p.size[0] - pill_w).abs() < 0.01 && p.size[1] > 20.0)
+                .collect();
+            pills.sort_by(|a, b| a.local_pos[1].total_cmp(&b.local_pos[1]));
+            assert_eq!(pills.len(), 3);
+            assert_prim_common(pills[0], "select first");
+            assert_prim_common(pills[1], "select middle");
+            assert_eq!(f16::unpack_radii(pills[1].corner_radii), [expected_fb; 4]);
+        }
+
+        // 5. Segmented (inset = 2.0, frame = 4.0)
+        {
+            let desc = SegmentedDesc::new(
+                Rect::new(0.0, 0.0, 300.0, 32.0),
+                &["Light", "Dark", "System"],
+            )
+            .with_selected(0);
+            let mut collector = SceneCollector::default();
+            collector.set_corner_context(corner_ctx);
+            collector.push(
+                0x5E31,
+                emit_segmented(0x5E31, &desc, unbound_widgets::ControlState::default()),
+            );
+            let seg_h = desc.segment_rect(0).size.y;
+            let find_slot = |idx: usize| {
+                let x = desc.segment_rect(idx).origin.x;
+                collector
+                    .primitives
+                    .iter()
+                    .find(|p| (p.local_pos[0] - x).abs() < 0.01 && (p.size[1] - seg_h).abs() < 0.01)
+                    .expect("segmented slot prim must exist")
+            };
+            let first = find_slot(0);
+            let middle = find_slot(1);
+            let last = find_slot(2);
+            assert_prim_common(first, "segmented first");
+            assert_prim_common(middle, "segmented middle");
+            assert_prim_common(last, "segmented last");
+            assert_eq!(f16::unpack_radii(middle.corner_radii), [seg_fb; 4]);
+            if !is_zero {
+                let bound = (seg_r_outer - 2.0).max(0.0);
+                let r_first = f16::unpack_radii(first.corner_radii);
+                let r_last = f16::unpack_radii(last.corner_radii);
+                assert!(r_first[0] <= bound + 0.05 && r_first[3] <= bound + 0.05);
+                assert!(r_last[1] <= bound + 0.05 && r_last[2] <= bound + 0.05);
+            }
+        }
+    }
+}

@@ -13,7 +13,7 @@
 
 1. **薄纱表面阶梯（Elevation & Veil Layering）**：在纯色、标准云母、云母变体与亚克力底板上，`Rest -> Hover -> Pressed -> Disabled` 四态的填充 Token 与线性空间 alpha 换算规律（`veil()` / `light_base_veil()`）。
 2. **微描边与高光方向（Elevation Border & Bottom Accent）**：Win11 按钮/下拉框的微高光描边（浅色底边加深、深色顶边提亮）与输入框底部强调线（未聚焦 `1px` 次级线、聚焦 `2px` 强调色底边）的绘制规律。
-3. **几何尺寸与圆角阶梯（Geometry & Corner Radius）**：标准控件高度（`32px`）、紧凑高度（`24px/28px`）、内边距非对称基线补偿（如 `11, 5, 11, 6`）、控件内圆角（`4px`）与容器/浮层外圆角（`8px`）。
+3. **几何尺寸与圆角阶梯（Geometry & Corner Radius）**：标准控件高度（`32px`）、紧凑高度（`24px/28px`）、内边距非对称基线补偿（如 `11, 5, 11, 6`）、独立控件基准圆角（`4px`）与容器/浮层外圆角（`8px`）；贴角嵌套子项按向内同心公式 `max(0.0, R_outer_scaled - max(gap_h, gap_v))` 逐角派生（ADR-0152，坐标边差已含内描边 `bw`），不写死固定 `8dp / 4dp` 2:1 嵌套比。
 4. **排版与字阶（Typography & Baseline）**：正文字号（`14px`）、辅助/表头字号（`12px`）、标题字号（`16px/20px`）及与图标并排时的 `8px` 间距。
 5. **状态机与指针/键盘交互规律（Interaction & Focus）**：
    - 瞬态由路由器派生（`PointerPhase::Idle / Hovered / Pressed`），严禁落入持久布尔值；

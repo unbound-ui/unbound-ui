@@ -2810,6 +2810,8 @@ pub struct WidgetOutput {
     pub outset_outlines: Vec<OutsetOutlineSpec>,
     /// 声明为向内同心圆角结算的图元索引与回退基准四角半径 `(prim_idx, fallback_base_radii)`。
     pub concentric_prim_fallbacks: smallvec::SmallVec<[(usize, [f32; 4]); 8]>,
+    /// 控件显式声明的外容器圆角作用域 `(outer_rect, outer_base_radii)`（供非 `SurfaceChrome` 控件使用）。
+    pub concentric_outer: Option<(Rect, [f32; 4])>,
 }
 
 impl Default for WidgetOutput {
@@ -2835,6 +2837,7 @@ impl Default for WidgetOutput {
             inspector_params: Vec::new(),
             outset_outlines: Vec::new(),
             concentric_prim_fallbacks: smallvec::SmallVec::new(),
+            concentric_outer: None,
         }
     }
 }
@@ -2857,6 +2860,17 @@ impl WidgetOutput {
     pub fn mark_concentric_primitive(&mut self, prim_idx: usize, fallback_base_radii: [f32; 4]) {
         self.concentric_prim_fallbacks
             .push((prim_idx, fallback_base_radii));
+    }
+
+    /// 显式声明向内同心圆角结算所用的外容器矩形与未缩放四角圆角。
+    #[must_use]
+    pub const fn with_concentric_outer(
+        mut self,
+        outer_rect: Rect,
+        outer_base_radii: [f32; 4],
+    ) -> Self {
+        self.concentric_outer = Some((outer_rect, outer_base_radii));
+        self
     }
     /// 指定当前输出归属的渲染通道（默认 [`PassLayer::Ui`]）。
     #[must_use]
@@ -5369,12 +5383,14 @@ impl SceneCollector {
         let concentric_outer = if output.concentric_prim_fallbacks.is_empty() {
             None
         } else {
-            output
-                .surfaces
-                .iter()
-                .find(|c| c.role == SurfaceRole::Overlay)
-                .or_else(|| output.surfaces.first())
-                .map(|c| (c.rect, c.corner_radii))
+            output.concentric_outer.or_else(|| {
+                output
+                    .surfaces
+                    .iter()
+                    .find(|c| c.role == SurfaceRole::Overlay)
+                    .or_else(|| output.surfaces.first())
+                    .map(|c| (c.rect, c.corner_radii))
+            })
         };
         if !output.surfaces.is_empty() {
             for mut chrome in output.surfaces.drain(..) {

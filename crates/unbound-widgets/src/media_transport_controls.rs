@@ -1070,6 +1070,7 @@ pub fn emit_media_progress_bar(
         inspector_params: Vec::new(),
         outset_outlines: Vec::new(),
         concentric_prim_fallbacks: smallvec::SmallVec::new(),
+        concentric_outer: None,
         focus_visual,
     }
 }
@@ -1926,6 +1927,7 @@ pub fn emit_media_transport_controls(
         inspector_params: Vec::new(),
         outset_outlines: Vec::new(),
         concentric_prim_fallbacks: smallvec::SmallVec::new(),
+        concentric_outer: None,
         focus_visual: None,
     };
 

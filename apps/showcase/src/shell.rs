@@ -9529,6 +9529,7 @@ fn emit_showcase_search_overlay(
         inspector_params: Vec::new(),
         outset_outlines: Vec::new(),
         concentric_prim_fallbacks: overlay.concentric_prim_fallbacks,
+        concentric_outer: None,
         focus_visual: None,
     };
     if overlay.clip_to_bounds {
