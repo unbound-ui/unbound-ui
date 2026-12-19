@@ -13160,8 +13160,10 @@ mod tests {
         assert!(!hidden_req.defer_show_on_first_frame);
         assert!(!hidden_req.config.visible);
 
-        let mut std_cfg = WindowConfig::default();
-        std_cfg.visible = true;
+        let std_cfg = WindowConfig {
+            visible: true,
+            ..WindowConfig::default()
+        };
         let std_req = PendingWindowRequest::floating(std_cfg, WindowId(1), 44);
         assert!(!std_req.defer_show_on_first_frame);
         assert!(std_req.config.visible);

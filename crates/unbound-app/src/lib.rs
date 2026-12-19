@@ -12577,25 +12577,26 @@ impl<'a> ViewBuilder<'a> {
         match kind {
             unbound_widgets::overlay::OverlayKind::FloatingChrome
             | unbound_widgets::overlay::OverlayKind::WindowOverlay => {
-                let gen = idx.min(u16::from(LayerTier::GLOBAL_ISLAND_MAX_GENERATIONS - 1));
-                LayerTier::GLOBAL_ISLAND_BASE.saturating_add(gen.saturating_mul(LayerTier::GLOBAL_ISLAND_STRIDE))
+                let generation = idx.min(u16::from(LayerTier::GLOBAL_ISLAND_MAX_GENERATIONS - 1));
+                LayerTier::GLOBAL_ISLAND_BASE
+                    .saturating_add(generation.saturating_mul(LayerTier::GLOBAL_ISLAND_STRIDE))
             }
             unbound_widgets::overlay::OverlayKind::Popover
             | unbound_widgets::overlay::OverlayKind::Menu => {
-                let gen = idx.min(u16::from(LayerTier::TRANSIENT_POPUP_MAX_GENERATIONS - 1));
+                let generation = idx.min(u16::from(LayerTier::TRANSIENT_POPUP_MAX_GENERATIONS - 1));
                 LayerTier::TRANSIENT_POPUP_BASE
-                    .saturating_add(gen.saturating_mul(LayerTier::TRANSIENT_POPUP_STRIDE))
+                    .saturating_add(generation.saturating_mul(LayerTier::TRANSIENT_POPUP_STRIDE))
             }
             unbound_widgets::overlay::OverlayKind::Toast
             | unbound_widgets::overlay::OverlayKind::HoverPreview => {
-                let gen = idx.min(u16::from(LayerTier::GLOBAL_NOTICE_MAX_GENERATIONS - 1));
+                let generation = idx.min(u16::from(LayerTier::GLOBAL_NOTICE_MAX_GENERATIONS - 1));
                 LayerTier::GLOBAL_NOTICE_BASE
-                    .saturating_add(gen.saturating_mul(LayerTier::GLOBAL_NOTICE_STRIDE))
+                    .saturating_add(generation.saturating_mul(LayerTier::GLOBAL_NOTICE_STRIDE))
             }
             unbound_widgets::overlay::OverlayKind::Modal => {
-                let gen = idx.min(u16::from(LayerTier::MODAL_STACK_MAX_GENERATIONS - 1));
+                let generation = idx.min(u16::from(LayerTier::MODAL_STACK_MAX_GENERATIONS - 1));
                 LayerTier::MODAL_STACK_BASE
-                    .saturating_add(gen.saturating_mul(LayerTier::MODAL_STACK_STRIDE))
+                    .saturating_add(generation.saturating_mul(LayerTier::MODAL_STACK_STRIDE))
             }
             unbound_widgets::overlay::OverlayKind::Tooltip => LayerTier::TOP_MOST_TOOLTIP_BASE
                 .saturating_add(idx.saturating_mul(LayerTier::TOP_MOST_STRIDE))

@@ -16,16 +16,14 @@ use unbound_app::layer_allocator::{LayerAllocator, LayerSpec};
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, FlyoutDesc,
     FlyoutSizing, Modifiers, NoticeHostConfig, ViewBuilder, WindowContentOverlayDesc,
-    audit_overlay_stack, notice_host_item_key,
+    audit_overlay_stack, notice_host_item_key, select_option_key, select_popup_key,
 };
 use unbound_gpu::MAX_BACKDROP_TIERS;
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::layer_contract::is_node_inert_for_barrier;
 use unbound_widgets::notice::manager::NoticeManager;
-use unbound_widgets::{
-    ButtonDesc, NoticeEntry, Placement, SelectDesc, select_option_key, select_popup_key,
-};
+use unbound_widgets::{ButtonDesc, NoticeEntry, Placement, SelectDesc};
 
 #[test]
 fn full_chain_six_layer_monotonic_packed_z_and_child_above_parent() {

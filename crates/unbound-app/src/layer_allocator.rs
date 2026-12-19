@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use unbound_abi::{LayerOverflow, LayerTier, LocalSlot, PackedZ, pack_layer_z};
-use unbound_gpu::backdrop_blur::MAX_BACKDROP_TIERS;
+use unbound_gpu::MAX_BACKDROP_TIERS;
 use unbound_math::Rect;
 
 /// 覆盖层节点唯一标识键。

@@ -534,7 +534,7 @@ impl<A: Application> AppRuntime<A> {
             FxHashMap::default();
         let mut popup_slide_map: FxHashMap<u64, (Rect, unbound_anim::SlideEdge)> =
             FxHashMap::default();
-        for (p, final_rect, chosen_anchored_placement, _final_bounds) in &active_surviving {
+        for (p, final_rect, chosen_anchored_placement, final_bounds) in &active_surviving {
             let Some(plan_entry) = layer_plan.get(p.overlay_key) else {
                 continue;
             };
@@ -544,7 +544,7 @@ impl<A: Application> AppRuntime<A> {
                 p.is_dragging_or_resizing || self.is_popup_resizing_node(p.overlay_key);
             // 毛玻璃 4 段预算完全由 `LayerAllocator::arbitrate_backdrop_tiers` 单源裁决。
             let effective_tier_rank = if plan_entry.backdrop_degraded {
-                unbound_gpu::backdrop_blur::MAX_BACKDROP_TIERS
+                unbound_gpu::MAX_BACKDROP_TIERS
             } else {
                 0
             };
@@ -620,7 +620,7 @@ impl<A: Application> AppRuntime<A> {
             let final_z = plan_entry.packed_z.raw();
             select_popup.popup_z = final_z;
             let effective_tier_rank = if plan_entry.backdrop_degraded {
-                unbound_gpu::backdrop_blur::MAX_BACKDROP_TIERS
+                unbound_gpu::MAX_BACKDROP_TIERS
             } else {
                 0
             };
