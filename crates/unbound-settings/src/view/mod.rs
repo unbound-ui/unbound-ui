@@ -34,10 +34,8 @@ use unbound_theme::{
 };
 use unbound_widgets::reorder::{DropPlacement, REORDER_INSERTION_LINE_THICKNESS_DP};
 use unbound_widgets::{
-    BadgeDesc, BadgeVariant, DividerDesc, InputDropdownDensity, InputDropdownDesc, InputDropdownFooter,
-    InputDropdownItem, InputDropdownShortcutItem, PersistKey, PreviewBackdropVisual,
-    ScrollPersistence, ShellIconDesc, TextInputDesc, ThemeModeToggleDesc, WidgetIcon,
-    input_dropdown_row_node,
+    BadgeDesc, BadgeVariant, DividerDesc, PersistKey, PreviewBackdropVisual, ScrollPersistence,
+    ShellIconDesc, TextInputDesc, ThemeModeToggleDesc,
 };
 use unbound_world::NodeId;
 
@@ -135,9 +133,8 @@ pub use self::overlays::render_overlays;
 #[cfg(test)]
 pub(crate) use self::builtin_pages::render_builtin_module_cards;
 
-use self::header::{render_content_pane, search_hit_event};
+use self::header::render_content_pane;
 pub(crate) use self::keys::*;
-use self::overlays::SettingsSearchDropdownWidget;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SettingsSidebarSurface {
@@ -1360,112 +1357,7 @@ fn render_sidebar(
                     }
                 });
 
-                if registry.search_enabled() {
-                    let viewport_rect = header.viewport_rect();
-                    let effective_anchor = header
-                        .widget_rect(SETTINGS_SEARCH_INPUT_KEY)
-                        .filter(|r| !r.is_empty())
-                        .unwrap_or_else(|| {
-                            Rect::new(12.0, 56.0, 236.0, typography::geometry::INPUT_HEIGHT)
-                        });
 
-                    header.unscoped(|ui| {
-                        ui.text_input(
-                            SETTINGS_SEARCH_INPUT_KEY,
-                            TextInputDesc::new(Rect::ZERO)
-                                .placeholder(strings.search_placeholder)
-                                .clearable(true),
-                        );
-
-                        if view_state.search_dropdown_open && has_query {
-                            let hits = SettingsSearchIndex::search_with_store(
-                                registry,
-                                store,
-                                Some(view_state),
-                                &view_state.search_query,
-                                config.locale,
-                                config.max_search_results.max(1),
-                            );
-                            let dropdown_items: Vec<InputDropdownItem> = if hits.is_empty() {
-                                vec![
-                                    InputDropdownItem::new(
-                                        "settings.search.no_results",
-                                        strings.search_no_results,
-                                    )
-                                    .with_enabled(false),
-                                ]
-                            } else {
-                                hits.iter()
-                                    .enumerate()
-                                    .map(|(idx, hit)| {
-                                        let row_key = input_dropdown_row_node(
-                                            SETTINGS_SEARCH_DROPDOWN_KEY,
-                                            idx,
-                                        );
-                                        ui.bind_action(row_key, search_hit_event(hit));
-                                        let leading_icon = registry
-                                            .find_module(&hit.module_id)
-                                            .map(|m| m.icon.clone())
-                                            .unwrap_or_else(|| {
-                                                WidgetIcon::from(FluentIcon::Search)
-                                            });
-                                        InputDropdownItem::new(
-                                            hit.item_id.clone(),
-                                            hit.title.clone(),
-                                        )
-                                        .with_leading_icon(leading_icon)
-                                        .with_trailing_text(hit.module_title.clone())
-                                    })
-                                    .collect()
-                            };
-
-                            let selected_index = if hits.is_empty() {
-                                None
-                            } else {
-                                view_state
-                                    .search_highlighted_index
-                                    .map(|idx| idx.min(hits.len() - 1))
-                            };
-
-                            let mut dropdown_desc =
-                                InputDropdownDesc::new(effective_anchor, viewport_rect)
-                                    .with_density(InputDropdownDensity::Comfortable)
-                                    .with_items(dropdown_items)
-                                    .with_show_leading_icons(!hits.is_empty())
-                                    .with_selected_index(selected_index);
-
-                            if config.show_search_shortcut_footer {
-                                dropdown_desc = dropdown_desc.with_footer(
-                                    InputDropdownFooter::new()
-                                        .with_caption(strings.search_shortcut_footer_caption)
-                                        .with_shortcut_popover_title(
-                                            strings.search_shortcut_popover_title,
-                                        )
-                                        .with_shortcuts(vec![
-                                            InputDropdownShortcutItem::new(
-                                                strings.search_shortcut_navigate,
-                                                "Up / Down",
-                                            )
-                                            .with_keys(vec!["Up".to_owned(), "Down".to_owned()]),
-                                            InputDropdownShortcutItem::new(
-                                                strings.search_shortcut_open,
-                                                "Enter",
-                                            ),
-                                            InputDropdownShortcutItem::new(
-                                                strings.search_shortcut_clear,
-                                                "Esc",
-                                            ),
-                                        ]),
-                                );
-                            }
-
-                            ui.add(
-                                SETTINGS_SEARCH_DROPDOWN_KEY,
-                                SettingsSearchDropdownWidget::new(dropdown_desc),
-                            );
-                        }
-                    });
-                }
             });
         });
 

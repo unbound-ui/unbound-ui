@@ -2194,4 +2194,4 @@ Fluent 2 风格的垂直可折叠、可拖拽排序面板栈布局组件（`Widg
 
 ## InputDropdownDensity（输入下拉密度档位）
 
-`unbound-widgets::input_dropdown` 提供的共享输入下拉浮层双档视觉密度预设（见 `ADR-0147`）：`Compact`（窄版，默认行高 `32px`、外框内边距 `4px`、行水平 inset `2px`，面向地址栏路径联想与内联过滤）与 `Comfortable`（宽版，默认行高 `40px`、外框内边距 `6px`、行水平 inset `4px`，面向设置搜索与命令面板）。两档均保留 `InputDropdownStyle` 逐字段覆写能力，并统一遵守主副文本真实测量防碰撞省略与 `InputDropdownFooter` 单一真相源。
+`unbound-widgets::input_dropdown` 提供的共享输入下拉浮层双档视觉密度预设（见 `ADR-0149`）：`Compact`（窄版，默认行高 `32px`、外框内边距 `4px`、行水平 inset `2px`，面向地址栏路径联想与内联过滤）与 `Comfortable`（宽版，默认行高 `40px`、外框内边距 `6px`、行水平 inset `4px`，面向设置搜索与命令面板）。两档均保留 `InputDropdownStyle` 逐字段覆写能力，并统一遵守主副文本真实测量防碰撞省略与 `InputDropdownFooter` 单一真相源。
