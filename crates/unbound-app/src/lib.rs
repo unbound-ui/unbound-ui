@@ -404,6 +404,7 @@ pub use performance::{
     PERF_MONITOR_FOCUS_SCOPE_ID, PerformanceBaselineSample, PerformanceCollector,
     PerformanceDiffReport, PerformanceMetricDelta, PerformanceRecordingSummary, TelemetryConsumer,
     TelemetryConsumers, TelemetryMode, compute_performance_diff, is_perf_monitor_focus_id,
+    is_perf_monitor_key,
 };
 pub use persistence::{
     AxisDesiredSize, DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, LogicalScrollRestoreTicket,
@@ -25168,6 +25169,30 @@ impl<A: Application> AppRuntime<A> {
         // 无论 DevTools 是否短路消费移动事件，都同步更新路由器最近坐标，
         // 杜绝后续 `set_regions` 重放进入面板前的陈旧宿主坐标导致光标闪烁。
         self.router.set_last_position(pos);
+        if self.performance.managed_overlay
+            && self.performance.is_overlay_visible()
+            && !self.performance.click_through
+        {
+            if self.performance.is_dragging() {
+                self.performance.update_drag(pos);
+                self.ctx.pointer = self.to_host_pointer(pos);
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::PAINT;
+                return DirtyFlags::PAINT;
+            }
+            let hover_key = self
+                .router
+                .pick(pos)
+                .map(|hit| hit.node)
+                .filter(|&k| is_perf_monitor_key(k));
+            if hover_key != self.performance.last_hover_key {
+                self.performance.last_hover_key = hover_key;
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::PAINT;
+            }
+        } else if self.performance.last_hover_key.is_some() {
+            self.performance.last_hover_key = None;
+        }
         if let Some(flags) = self.handle_exploded_hud_pointer_move(pos) {
             self.ctx.pointer = self.to_host_pointer(pos);
             return flags;
@@ -25554,25 +25579,30 @@ impl<A: Application> AppRuntime<A> {
             && self.performance.managed_overlay
             && self.performance.is_overlay_visible()
             && !self.performance.click_through
+            && let Some(hit_node) = self.router.pick(pos).map(|hit| hit.node)
+            && is_perf_monitor_key(hit_node)
         {
-            if let Some(hit_node) = self.router.pick(pos).map(|hit| hit.node) {
-                let fid = FocusId::new(hit_node);
-                if is_perf_monitor_focus_id(fid) {
-                    let prev_focus = self.focus.focused();
-                    self.record_perf_monitor_return_focus(prev_focus, Some(fid));
-                    if self.collector.focus_tree().is_focusable(fid) {
-                        let _ = self.focus.request_focus_in_tree(
-                            self.collector.focus_tree(),
-                            fid,
-                            FocusCause::Pointer,
-                        );
-                        self.sync_focus_context();
-                    }
-                }
-                if let Some(perf_dirty) = self.handle_perf_monitor_control_action(hit_node) {
-                    return perf_dirty;
+            let fid = FocusId::new(hit_node);
+            if is_perf_monitor_focus_id(fid) {
+                let prev_focus = self.focus.focused();
+                self.record_perf_monitor_return_focus(prev_focus, Some(fid));
+                if self.collector.focus_tree().is_focusable(fid) {
+                    let _ = self.focus.request_focus_in_tree(
+                        self.collector.focus_tree(),
+                        fid,
+                        FocusCause::Pointer,
+                    );
+                    self.sync_focus_context();
                 }
             }
+            if let Some(perf_dirty) = self.handle_perf_monitor_control_action(hit_node) {
+                return perf_dirty;
+            }
+            self.performance.begin_drag(pos);
+            self.ctx.pointer = self.to_host_pointer(pos);
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::PAINT;
+            return DirtyFlags::PAINT;
         }
         if self.auto_scroll.is_some() {
             self.ctx.pointer = pos;
@@ -26141,6 +26171,17 @@ impl<A: Application> AppRuntime<A> {
 
     /// 释放 `button`。
     pub fn pointer_up(&mut self, pos: Vec2, button: PointerButton) -> DirtyFlags {
+        if button == PointerButton::Left && self.performance.is_dragging() {
+            self.performance.update_drag(pos);
+            let vp = self.devtools_content_viewport();
+            let viewport_rect = Rect::new(vp.origin.x, vp.origin.y, vp.size.x, vp.size.y);
+            let safe_insets = self.ctx.title_bar_safe_insets();
+            self.performance.end_drag(viewport_rect, safe_insets);
+            self.ctx.pointer = self.to_host_pointer(pos);
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::PAINT;
+            return DirtyFlags::PAINT;
+        }
         if let Some(flags) = self.handle_exploded_hud_pointer_up(pos, button) {
             return flags;
         }
@@ -26398,6 +26439,7 @@ impl<A: Application> AppRuntime<A> {
         let _ = self.ctx.set_scale_osd_pressed(None);
         self.app_cursor_override = None;
         self.inspector.cancel_drags();
+        self.performance.cancel_drag();
         self.inspector.clear_pick_swallow_next_up();
         self.inspector.clear_panel_swallow_next_up();
         self.clear_exploded_capture_and_gestures();
@@ -30749,16 +30791,49 @@ impl<A: Application> AppRuntime<A> {
                 host_content_vp.size.x,
                 host_content_vp.size.y,
             );
+            let safe_insets = self.ctx.title_bar_safe_insets();
+            let overlay_rect = self
+                .performance
+                .effective_overlay_rect(viewport_rect, safe_insets);
+            let is_dragging = self.performance.is_dragging();
+            let (hovered_key, pressed_key) = if self.performance.click_through {
+                (None, None)
+            } else {
+                let hovered = self
+                    .router
+                    .hover()
+                    .filter(|&k| is_perf_monitor_key(k))
+                    .or(self.performance.last_hover_key);
+                let pressed = self
+                    .router
+                    .pointer()
+                    .pressed()
+                    .filter(|&k| is_perf_monitor_key(k));
+                (hovered, pressed)
+            };
+            let phase = if is_dragging || pressed_key.is_some() {
+                unbound_widgets::PointerPhase::Pressed
+            } else if hovered_key.is_some() {
+                unbound_widgets::PointerPhase::Hovered
+            } else {
+                unbound_widgets::PointerPhase::Idle
+            };
+            let control = ControlState {
+                phase,
+                ..ControlState::default()
+            };
             let mut desc = PerformanceMonitorDesc::floating(
                 viewport_rect,
                 self.performance.monitor_state.corner,
                 self.performance.monitor_state.mode,
                 self.performance.snapshot().clone(),
             )
+            .with_rect(overlay_rect)
             .with_metric(self.performance.monitor_state.metric)
             .with_paused(self.performance.monitor_state.paused)
-            .with_click_through(self.performance.click_through);
-            if self.ctx.theme == ThemeKind::HighContrast {
+            .with_click_through(self.performance.click_through)
+            .with_pointer_states(hovered_key, pressed_key);
+            if self.ctx.theme == ThemeKind::HighContrast || is_dragging {
                 desc = desc.with_acrylic(unbound_widgets::AcrylicPreset::Solid);
             }
             let scale = self.ctx.effective_scale();
@@ -30772,7 +30847,7 @@ impl<A: Application> AppRuntime<A> {
             let out = unbound_widgets::emit_performance_monitor_with_shaper(
                 MANAGED_PERF_MONITOR_KEY,
                 &desc,
-                ControlState::default(),
+                control,
                 |text, r, size, weight, align_x, align_y| {
                     text_ctx.shape_line(text, r, size, weight, align_x, align_y)
                 },
@@ -30782,8 +30857,27 @@ impl<A: Application> AppRuntime<A> {
                 self.performance.monitor_state.mode,
                 self.performance.click_through,
             );
-            if let Some(req) = desc.backdrop_request(MANAGED_PERF_MONITOR_KEY) {
-                self.backdrops.push(req);
+            // 显式解析 `out.surfaces` 底板与阴影并前置压入 `collector.primitives`；
+            // 背板请求写入 `collector.backdrops`（在 `host_backdrop_count` 冻结之后），
+            // 确保不会被帧末 `self.backdrops.clear()` 覆盖且零污染宿主背板计数。
+            let mut surface_ctx = self.ctx.surface_context();
+            if is_dragging {
+                surface_ctx = surface_ctx.with_supports_backdrop(false);
+            }
+            for mut chrome in out.surfaces {
+                if chrome.node == 0 {
+                    chrome.node = MANAGED_PERF_MONITOR_KEY;
+                }
+                if is_dragging {
+                    chrome = chrome.with_override(unbound_widgets::SurfaceOverride::Style(
+                        unbound_theme::SurfaceStyle::Solid,
+                    ));
+                }
+                let resolved = chrome.resolve(surface_ctx);
+                if let Some(req) = resolved.backdrop {
+                    self.collector.backdrops.push(req);
+                }
+                self.collector.primitives.extend(resolved.primitives);
             }
             let payload_base = self.collector.payloads.len() as u32;
             self.collector.payloads.extend(out.payloads);

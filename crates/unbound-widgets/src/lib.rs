@@ -1159,11 +1159,12 @@ pub use performance_monitor::{
     PerformanceMonitorAction, PerformanceMonitorCorner, PerformanceMonitorDesc,
     PerformanceMonitorMode, PerformanceMonitorState, PerformanceRecordingSummary,
     PerformanceSnapshot, RamLedger, ResourceWatermarks, STANDARD_HUD_SIZE, TelemetryMode,
-    VramLedgerSnapshot, copy_button_key, corner_button_key, emit_perf_status_bar_item,
-    emit_perf_status_bar_item_with_shaper, emit_performance_monitor,
+    VramLedgerSnapshot, clamp_performance_monitor_rect, copy_button_key, corner_button_key,
+    emit_perf_status_bar_item, emit_perf_status_bar_item_with_shaper, emit_performance_monitor,
     emit_performance_monitor_with_shaper, expand_button_key, format_bytes_compact,
-    metric_button_key, metric_tab_key, pause_button_key, perf_status_flyout_overlay_key,
-    place_performance_monitor, status_token, toggle_button_key,
+    is_performance_monitor_key, metric_button_key, metric_tab_key, pause_button_key,
+    perf_status_flyout_overlay_key, place_performance_monitor,
+    place_performance_monitor_with_safe_insets, status_token, toggle_button_key,
 };
 pub use pipeline_view::{
     PipelineStageItem, PipelineStageStatus, PipelineSubStep, PipelineViewDesc, PipelineViewState,

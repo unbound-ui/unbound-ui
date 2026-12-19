@@ -13,6 +13,10 @@ pub const LAYER_Z_BUSINESS_MAX: u16 = 64_895;
 pub const INSPECTOR_Z_BASE: u16 = 64_900;
 /// 开发者工具保留区间下界。
 pub const DEVTOOLS_Z_BASE: u16 = 65_200;
+/// `F9` 性能浮层专属绘制深度下界（位于 `DEVTOOLS_Z_BASE` 保留段内，严格高于业务 `LayerTier::TopMost`）。
+pub const PERF_MONITOR_Z_BASE: u16 = 65_480;
+/// `F9` 性能浮层 Tooltip 专属绘制深度下界（严格高于 `F9` 浮层自身且低于双层 `FocusRing` `65_534..=65_535`）。
+pub const PERF_MONITOR_TOOLTIP_Z_BASE: u16 = 65_520;
 
 /// 全框架 7 档宏观叠层（按单调递增的 16 位 `z16` 非均匀划分）。
 #[repr(u8)]

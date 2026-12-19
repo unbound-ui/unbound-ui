@@ -125,6 +125,12 @@ pub const fn is_performance_monitor_focus_key(node: u64, key: u64) -> bool {
         || key == metric_tab_key(node, 3)
 }
 
+/// 判断给定节点键是否属于以 `node` 为根的 `PerformanceMonitor` 浮层本体或其任一子控件。
+#[must_use]
+pub const fn is_performance_monitor_key(node: u64, key: u64) -> bool {
+    key == node || is_performance_monitor_focus_key(node, key)
+}
+
 /// 构造 `PerformanceMonitor` 独立的地标漫游焦点作用域（`is_landmark = true` + 单停点 `Roving`）。
 #[must_use]
 const fn perf_monitor_focus_scope(node: u64) -> FocusScope {
@@ -798,30 +804,101 @@ pub fn place_performance_monitor(
     mode: PerformanceMonitorMode,
     margin: f32,
 ) -> Rect {
+    place_performance_monitor_with_safe_insets(
+        viewport,
+        corner,
+        mode,
+        margin,
+        unbound_abi::Edges::ZERO,
+    )
+}
+
+/// 根据视口矩形、停靠角、形态与安全区内边距计算浮层默认边界矩形。
+///
+/// 顶部停靠（`TopLeft` / `TopRight`）会在 `margin` 基础上动态叠加 `safe_insets.top`，
+/// 避免覆盖自定义标题栏与系统三键；无自定义标题栏时传入 [`unbound_abi::Edges::ZERO`] 即退化为默认边距，
+/// 兼容 LTR 与 RTL 方向且不硬编码标题栏高度。
+#[must_use]
+pub fn place_performance_monitor_with_safe_insets(
+    viewport: Rect,
+    corner: PerformanceMonitorCorner,
+    mode: PerformanceMonitorMode,
+    margin: f32,
+    safe_insets: unbound_abi::Edges,
+) -> Rect {
     let base = match mode {
         PerformanceMonitorMode::Compact => COMPACT_HUD_SIZE,
         PerformanceMonitorMode::Standard => STANDARD_HUD_SIZE,
         PerformanceMonitorMode::Expanded => EXPANDED_PANEL_MIN_SIZE,
     };
-    let w = base.x.min((viewport.size.x - margin * 2.0).max(140.0));
-    let h = base.y.min((viewport.size.y - margin * 2.0).max(30.0));
+    let top_inset = if safe_insets.top.is_finite() {
+        safe_insets.top.max(0.0)
+    } else {
+        0.0
+    };
+    let bottom_inset = if safe_insets.bottom.is_finite() {
+        safe_insets.bottom.max(0.0)
+    } else {
+        0.0
+    };
+    let left_inset = if safe_insets.left.is_finite() {
+        safe_insets.left.max(0.0)
+    } else {
+        0.0
+    };
+    let right_inset = if safe_insets.right.is_finite() {
+        safe_insets.right.max(0.0)
+    } else {
+        0.0
+    };
+    // 顶部停靠时若无有效 top_inset 则仍尊重侧边安全区，避免 RTL/LTR 下贴边侵入三键区。
+    let use_side_insets = top_inset <= 0.0;
+    let min_x = viewport.origin.x + margin + if use_side_insets { left_inset } else { 0.0 };
+    let max_x = viewport.max().x - margin - if use_side_insets { right_inset } else { 0.0 };
+    let min_y = viewport.origin.y + margin + top_inset;
+    let max_y = viewport.max().y - margin - bottom_inset;
+    let w = base.x.min((max_x - min_x).max(140.0));
+    let h = base.y.min((max_y - min_y).max(30.0));
     let x = match corner {
-        PerformanceMonitorCorner::TopLeft | PerformanceMonitorCorner::BottomLeft => {
-            viewport.origin.x + margin
-        }
+        PerformanceMonitorCorner::TopLeft | PerformanceMonitorCorner::BottomLeft => min_x,
         PerformanceMonitorCorner::TopRight | PerformanceMonitorCorner::BottomRight => {
-            (viewport.max().x - margin - w).max(viewport.origin.x + margin)
+            (max_x - w).max(min_x)
         }
     };
     let y = match corner {
-        PerformanceMonitorCorner::TopLeft | PerformanceMonitorCorner::TopRight => {
-            viewport.origin.y + margin
-        }
+        PerformanceMonitorCorner::TopLeft | PerformanceMonitorCorner::TopRight => min_y,
         PerformanceMonitorCorner::BottomLeft | PerformanceMonitorCorner::BottomRight => {
-            (viewport.max().y - margin - h).max(viewport.origin.y + margin)
+            (max_y - h).max(min_y)
         }
     };
     Rect::new(x, y, w, h)
+}
+
+/// 将任意性能浮层矩形夹紧在视口安全区内（含自定义标题栏顶部安全区）。
+#[must_use]
+pub fn clamp_performance_monitor_rect(
+    rect: Rect,
+    viewport: Rect,
+    margin: f32,
+    safe_insets: unbound_abi::Edges,
+) -> Rect {
+    let top_inset = if safe_insets.top.is_finite() {
+        safe_insets.top.max(0.0)
+    } else {
+        0.0
+    };
+    let bottom_inset = if safe_insets.bottom.is_finite() {
+        safe_insets.bottom.max(0.0)
+    } else {
+        0.0
+    };
+    let min_x = viewport.origin.x + margin;
+    let max_x = (viewport.max().x - margin - rect.size.x).max(min_x);
+    let min_y = viewport.origin.y + margin + top_inset;
+    let max_y = (viewport.max().y - margin - bottom_inset - rect.size.y).max(min_y);
+    let x = rect.origin.x.clamp(min_x, max_x);
+    let y = rect.origin.y.clamp(min_y, max_y);
+    Rect::new(x, y, rect.size.x, rect.size.y)
 }
 
 /// 性能监测器组件描述符。
@@ -839,6 +916,10 @@ pub struct PerformanceMonitorDesc {
     pub show_budget_line: bool,
     /// 当前是否处于冻结采样态（用于显示徽标与暂停/恢复图标）。
     pub paused: bool,
+    /// 当前悬停的子控件键（用于真实悬停微交互反馈）。
+    pub hovered_sub_key: Option<u64>,
+    /// 当前按下的子控件键（用于真实按下微交互反馈）。
+    pub pressed_sub_key: Option<u64>,
     /// 绘制基准 Z 层级。
     pub z: u16,
 }
@@ -856,11 +937,13 @@ impl PerformanceMonitorDesc {
             click_through: false,
             show_budget_line: true,
             paused: false,
+            hovered_sub_key: None,
+            pressed_sub_key: None,
             z: 1,
         }
     }
 
-    /// 按视口与停靠角构造浮层 HUD 描述符（默认应用内亚克力底板）。
+    /// 按视口与停靠角构造浮层 HUD 描述符（默认应用内亚克力底板与 `PERF_MONITOR_Z_BASE`）。
     #[must_use]
     pub fn floating(
         viewport: Rect,
@@ -878,7 +961,9 @@ impl PerformanceMonitorDesc {
             click_through: false,
             show_budget_line: true,
             paused: false,
-            z: unbound_abi::PORTAL_Z_BASE as u16 + 40,
+            hovered_sub_key: None,
+            pressed_sub_key: None,
+            z: unbound_abi::PERF_MONITOR_Z_BASE,
         }
     }
 
@@ -894,8 +979,16 @@ impl PerformanceMonitorDesc {
             click_through: false,
             show_budget_line: true,
             paused: false,
+            hovered_sub_key: None,
+            pressed_sub_key: None,
             z: 1,
         }
+    }
+
+    #[must_use]
+    pub const fn with_rect(mut self, rect: Rect) -> Self {
+        self.rect = rect;
+        self
     }
 
     #[must_use]
@@ -931,6 +1024,17 @@ impl PerformanceMonitorDesc {
     #[must_use]
     pub const fn with_paused(mut self, paused: bool) -> Self {
         self.paused = paused;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_pointer_states(
+        mut self,
+        hovered_sub_key: Option<u64>,
+        pressed_sub_key: Option<u64>,
+    ) -> Self {
+        self.hovered_sub_key = hovered_sub_key;
+        self.pressed_sub_key = pressed_sub_key;
         self
     }
 
@@ -1179,11 +1283,26 @@ fn emit_compact<T>(
     );
 
     // 最右侧展开图标按钮（`+` 解析矢量十字，使用内部控件底色令牌而非浮层壳）
+    let toggle_key = toggle_button_key(node);
+    let compact_pressed = desc.pressed_sub_key == Some(toggle_key);
+    let compact_hovered = desc.hovered_sub_key == Some(toggle_key);
+    let compact_fill = if compact_pressed {
+        Token::CONTROL_PRESSED
+    } else if compact_hovered {
+        Token::CONTROL_HOVER
+    } else {
+        Token::CONTROL_FILL
+    };
+    let compact_border = if compact_hovered || compact_pressed {
+        Token::CARD_BORDER_HOVER
+    } else {
+        Token::CARD_BORDER
+    };
     out.primitives.push(outlined(
         expand_rect,
         5.0,
-        Token::CONTROL_FILL,
-        Token::CARD_BORDER,
+        compact_fill,
+        compact_border,
         1.0,
         0.0,
         z + 2,
@@ -1302,29 +1421,33 @@ fn emit_standard<T>(
     );
 
     // 绘制五个工具按钮底板与解析矢量图标（Pause / Copy / Corner / Collapse / Expand）
-    for (btn_rect, active) in [
-        (pause_rect, desc.paused),
-        (copy_rect, false),
-        (corner_rect, false),
-        (collapse_rect, false),
-        (expand_rect, false),
+    for (btn_key, btn_rect, active) in [
+        (pause_button_key(node), pause_rect, desc.paused),
+        (copy_button_key(node), copy_rect, false),
+        (corner_button_key(node), corner_rect, false),
+        (toggle_button_key(node), collapse_rect, false),
+        (expand_button_key(node), expand_rect, false),
     ] {
+        let is_pressed = desc.pressed_sub_key == Some(btn_key);
+        let is_hovered = desc.hovered_sub_key == Some(btn_key);
+        let fill_tok = if is_pressed {
+            Token::CONTROL_PRESSED
+        } else if is_hovered {
+            Token::CONTROL_HOVER
+        } else if active {
+            Token::PRIMARY_SOFT
+        } else {
+            Token::CONTROL_FILL
+        };
+        let border_tok = if active {
+            Token::PRIMARY
+        } else if is_hovered || is_pressed {
+            Token::CARD_BORDER_HOVER
+        } else {
+            Token::CONTROL_STROKE_SUBTLE
+        };
         out.primitives.push(outlined(
-            btn_rect,
-            4.0,
-            if active {
-                Token::PRIMARY_SOFT
-            } else {
-                Token::CONTROL_FILL
-            },
-            if active {
-                Token::PRIMARY
-            } else {
-                Token::CONTROL_STROKE_SUBTLE
-            },
-            1.0,
-            0.0,
-            z + 2,
+            btn_rect, 4.0, fill_tok, border_tok, 1.0, 0.0, z + 2,
         ));
     }
 
@@ -1563,16 +1686,24 @@ fn emit_standard<T>(
         );
         tab_rects[idx] = tr;
         let selected = desc.metric == metric;
-        if selected {
-            out.primitives.push(outlined(
-                tr,
-                4.0,
-                Token::PRIMARY_SOFT,
-                Token::CONTROL_STROKE_SUBTLE,
-                1.0,
-                0.0,
-                z + 2,
-            ));
+        let tab_key = metric_tab_key(node, idx);
+        let tab_pressed = desc.pressed_sub_key == Some(tab_key);
+        let tab_hovered = desc.hovered_sub_key == Some(tab_key);
+        if selected || tab_hovered || tab_pressed {
+            let tab_fill = if tab_pressed {
+                Token::CONTROL_PRESSED
+            } else if tab_hovered && !selected {
+                Token::CONTROL_HOVER
+            } else {
+                Token::PRIMARY_SOFT
+            };
+            let tab_border = if selected {
+                Token::CONTROL_STROKE_SUBTLE
+            } else {
+                Token::CARD_BORDER_HOVER
+            };
+            out.primitives
+                .push(outlined(tr, 4.0, tab_fill, tab_border, 1.0, 0.0, z + 2));
         }
         push_text(
             out,
