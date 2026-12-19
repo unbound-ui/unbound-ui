@@ -69,7 +69,7 @@ use crate::switch::{
     SwitchTokens, emit_switch,
 };
 use crate::table::{ColumnSpec, TableDesc, TableRow, TableState, emit_table};
-use crate::task_hud::{TaskHudDesc, emit_task_hud};
+use crate::task_hud::{TaskHudDesc, TaskHudWidgetState, emit_task_hud};
 use crate::terminal_view::{
     TerminalViewDesc, TerminalViewState, collect_visible_source_indices,
     emit_terminal_view_with_colored_glyphs, plain_text_for_source_row,
@@ -6656,7 +6656,46 @@ impl UiWidget for PerformanceMonitorDesc {
 }
 
 impl UiWidget for TaskHudDesc {
-    type State = ();
+    type State = TaskHudWidgetState;
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let mut desc = self.clone();
+        desc.rect = if self.rect.width() > 0.0 && self.rect.height() > 0.0 {
+            self.rect
+        } else {
+            rect
+        };
+        let changed = match event {
+            WidgetInputEvent::PointerMove { pos } => {
+                let next_hover = desc.hit_test_action_target(*pos);
+                let dirty = state.hovered_target != next_hover;
+                state.hovered_target = next_hover;
+                dirty
+            }
+            WidgetInputEvent::PointerDown { pos, .. } => {
+                let next = desc.hit_test_action_target(*pos);
+                let dirty = state.hovered_target != next || state.pressed_target != next;
+                state.hovered_target = next;
+                state.pressed_target = next;
+                dirty
+            }
+            WidgetInputEvent::PointerUp { pos, .. } => {
+                let next_hover = desc.hit_test_action_target(*pos);
+                let dirty = state.pressed_target.is_some() || state.hovered_target != next_hover;
+                state.pressed_target = None;
+                state.hovered_target = next_hover;
+                dirty
+            }
+            _ => false,
+        };
+        WidgetReduceOutcome::from_consumed(changed)
+    }
 
     fn layout_transition_snapshot(
         &self,
@@ -6697,7 +6736,7 @@ impl UiWidget for TaskHudDesc {
         node: u64,
         rect: Rect,
         control: ControlState,
-        _state: &Self::State,
+        state: &Self::State,
         text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
         if self.tasks.is_empty() && self.total_task_count == 0 {
@@ -6804,7 +6843,7 @@ impl UiWidget for TaskHudDesc {
                 ));
             }
         }
-        emit_task_hud(node, &desc, control, &glyphs)
+        emit_task_hud(node, &desc, state.control_states(control), &glyphs)
     }
 }
 
