@@ -1630,6 +1630,7 @@ pub fn emit_markdown_text_block_colored(
         surfaces: smallvec::SmallVec::new(),
         inspector_params: Vec::new(),
         outset_outlines: Vec::new(),
+        concentric_prim_fallbacks: smallvec::SmallVec::new(),
         focus_visual,
     };
 

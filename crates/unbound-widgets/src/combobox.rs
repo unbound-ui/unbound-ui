@@ -13,12 +13,14 @@ use unbound_input::{
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_text::search::{SearchConfig, SearchMatcher};
-use unbound_theme::Token;
+use unbound_theme::{Token, concentric_inner_radii};
 
 use crate::overlay::{
     OverlayMotionKind, PlacedPopup, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
 };
-use crate::primitive::{chevron_down_strokes, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{
+    chevron_down_strokes, glyphs as emit_glyphs, outlined, surface, surface_radii,
+};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::selection_indicator::{SelectionIndicatorState, push_selection_indicator};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride};
@@ -77,8 +79,8 @@ impl ComboItem {
 
 /// 弹出列表单行高度。对齐 WinUI `ComboBoxItemThemePadding = 11,5,11,7` 下的约 32px 行高。
 pub const COMBO_ROW: f32 = 32.0;
-/// 弹出列表垂直内边距。对齐 WinUI `ComboBoxItem` 模板的 `Margin="5,2,5,2"`。
-pub const COMBO_PADDING: f32 = 2.0;
+/// 弹出列表垂直内边距（与 [`COMBO_ROW_INSET`] 保持对称 `4.0`，消除不对称圆角间隙）。
+pub const COMBO_PADDING: f32 = 4.0;
 /// 触发器圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const COMBO_RADIUS: f32 = 4.0;
 /// 通用组合框触发器最小固有宽度（与 [`crate::select::SELECT_MIN_WIDTH`] 共享 `140px`，ADR-0142）。
@@ -93,10 +95,10 @@ pub const COMBO_POPUP_CHROME_X: f32 = 32.0;
 /// 弹出层圆角半径。对齐 WinUI `OverlayCornerRadius = 8`。
 const COMBO_POPUP_RADIUS: f32 = 8.0;
 
-/// 弹出列表项左右内缩。对齐 WinUI `ComboBoxItem` 模板的 `Margin="5,2,5,2"`。
-const COMBO_ROW_INSET: f32 = 5.0;
+/// 弹出列表项左右内缩（与 [`COMBO_PADDING`] 保持对称 `4.0`，对齐向内同心圆角几何）。
+const COMBO_ROW_INSET: f32 = 4.0;
 
-/// 弹出列表项圆角。严格遵循 `8dp / 4dp` 2:1 嵌套几何规范（统一为 `4.0dp`）。
+/// 弹出列表项非贴角回退基准圆角（`CornerRole::ItemSelected = 4.0`）。
 const COMBO_ITEM_RADIUS: f32 = 4.0;
 
 /// 组合框的纯描述符。
@@ -1179,9 +1181,16 @@ pub fn emit_combobox_popup_with_placement(
         } else {
             Token::NONE
         };
-        overlay
-            .primitives
-            .push(surface(rect, COMBO_ITEM_RADIUS, fill, 1));
+        let row_radii = concentric_inner_radii(
+            [popup.origin.x, popup.origin.y, popup.size.x, popup.size.y],
+            [COMBO_POPUP_RADIUS; 4],
+            [rect.origin.x, rect.origin.y, rect.size.x, rect.size.y],
+            [COMBO_ITEM_RADIUS; 4],
+        );
+        overlay.push_concentric_primitive(
+            surface_radii(rect, row_radii, fill, 1),
+            [COMBO_ITEM_RADIUS; 4],
+        );
         push_selection_indicator(
             &mut overlay.primitives,
             rect,

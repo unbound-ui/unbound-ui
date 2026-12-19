@@ -1829,7 +1829,7 @@ mod tests {
         state.open_at(Vec2::new(40.0, 40.0), 1, None);
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
 
-        // 5 项短标签快捷按钮应保底 5 * 60 + 6 * 2 = 312px。
+        // 5 项短标签快捷按钮应保底 5 * 60 + 4 * 2 = 308px。
         let short_actions = vec![
             MenuQuickAction::new("qa.cut", "Cut", crate::WidgetIcon::None),
             MenuQuickAction::new("qa.copy", "Copy", crate::WidgetIcon::None),
@@ -1845,12 +1845,12 @@ mod tests {
             viewport,
         );
         assert!(
-            (short_desc.rect.width() - 312.0).abs() < 0.01,
-            "5 short quick actions must enforce 312px floor, got {}",
+            (short_desc.rect.width() - 308.0).abs() < 0.01,
+            "5 short quick actions must enforce 308px floor, got {}",
             short_desc.rect.width()
         );
 
-        // 4 字中文短标签（4 * 12 + 16 = 64px/格 -> 5 * 64 + 12 = 332px），单格可用文本宽严格大于标签宽，零截断。
+        // 4 字中文短标签（4 * 12 + 16 = 64px/格 -> 5 * 64 + 8 = 328px），单格可用文本宽严格大于标签宽，零截断。
         let cjk_four = "\u{590D}\u{5236}\u{8DEF}\u{5F84}";
         let cjk_actions = vec![
             MenuQuickAction::new("qa.1", "\u{526A}\u{5207}", crate::WidgetIcon::None),
@@ -1867,8 +1867,8 @@ mod tests {
             viewport,
         );
         assert!(
-            cjk_desc.rect.width() >= 332.0 - 0.01,
-            "4-char CJK quick label must expand panel to >= 332px, got {}",
+            cjk_desc.rect.width() >= 328.0 - 0.01,
+            "4-char CJK quick label must expand panel to >= 328px, got {}",
             cjk_desc.rect.width()
         );
         let cjk_cell = cjk_desc.quick_action_rect(3).expect("4th quick action cell");

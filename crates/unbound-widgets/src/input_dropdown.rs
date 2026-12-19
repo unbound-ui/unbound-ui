@@ -11,9 +11,9 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, Shape};
-use unbound_math::{Rect, Vec2};
+use unbound_math::{Rect, Vec2, f16};
 use unbound_text::GlyphQuad;
-use unbound_theme::Token;
+use unbound_theme::{Token, concentric_inner_radii};
 
 use crate::kbd::{align_glyphs_left_middle, glyphs_visual_bounds};
 use crate::layout_transition::{
@@ -330,8 +330,8 @@ impl InputDropdownStyle {
         Self {
             corner_radius: ACRYLIC_OVERLAY_RADIUS,
             row_radius: INPUT_DROPDOWN_ROW_RADIUS,
-            padding: 4.0,
-            row_inset_x: 2.0,
+            padding: 3.0,
+            row_inset_x: 0.0,
             content_padding_x: 10.0,
             trailing_gap: 12.0,
             indicator_offset_x: 2.0,
@@ -355,8 +355,8 @@ impl InputDropdownStyle {
         Self {
             corner_radius: ACRYLIC_OVERLAY_RADIUS,
             row_radius: INPUT_DROPDOWN_ROW_RADIUS,
-            padding: 6.0,
-            row_inset_x: 4.0,
+            padding: 4.0,
+            row_inset_x: 1.0,
             content_padding_x: 12.0,
             trailing_gap: 16.0,
             indicator_offset_x: 3.0,
@@ -1295,6 +1295,7 @@ where
         let is_selected_item = effective_selected == Some(idx);
         let is_selected = item.enabled && is_selected_item;
         let is_hovered = item.enabled && effective_hovered == Some(idx);
+        let row_prim_idx = overlay.primitives.len();
         emit_input_dropdown_row_highlight_styled(
             &mut overlay,
             row_rect,
@@ -1305,6 +1306,26 @@ where
             1,
             &desc.style,
         );
+        let row_radii = concentric_inner_radii(
+            [
+                layout.popup_rect.origin.x,
+                layout.popup_rect.origin.y,
+                layout.popup_rect.width(),
+                layout.popup_rect.height(),
+            ],
+            [desc.style.corner_radius; 4],
+            [
+                row_rect.origin.x,
+                row_rect.origin.y,
+                row_rect.width(),
+                row_rect.height(),
+            ],
+            [desc.style.row_radius; 4],
+        );
+        if let Some(row_prim) = overlay.primitives.get_mut(row_prim_idx) {
+            row_prim.corner_radii = f16::pack_radii(row_radii);
+        }
+        overlay.mark_concentric_primitive(row_prim_idx, [desc.style.row_radius; 4]);
 
         let content_pad_x = desc.style.content_padding_x.max(4.0);
         let mut text_left = row_rect.origin.x + content_pad_x;
@@ -1897,11 +1918,20 @@ mod tests {
         let comfortable = InputDropdownDesc::new(anchor, viewport)
             .with_density(InputDropdownDensity::Comfortable);
         assert_eq!(compact.row_height, 32.0);
-        assert_eq!(compact.style.padding, 4.0);
-        assert_eq!(compact.style.row_inset_x, 2.0);
+        assert_eq!(compact.style.padding, 3.0);
+        assert_eq!(compact.style.row_inset_x, 0.0);
         assert_eq!(comfortable.row_height, 40.0);
-        assert_eq!(comfortable.style.padding, 6.0);
-        assert_eq!(comfortable.style.row_inset_x, 4.0);
+        assert_eq!(comfortable.style.padding, 4.0);
+        assert_eq!(comfortable.style.row_inset_x, 1.0);
+        assert!(
+            compact.style.padding + compact.style.row_inset_x < compact.style.corner_radius,
+            "compact horizontal gap must stay below overlay radius"
+        );
+        assert!(
+            comfortable.style.padding + comfortable.style.row_inset_x
+                < comfortable.style.corner_radius,
+            "comfortable horizontal gap must stay below overlay radius"
+        );
         assert!(comfortable.style.trailing_gap > compact.style.trailing_gap);
     }
 

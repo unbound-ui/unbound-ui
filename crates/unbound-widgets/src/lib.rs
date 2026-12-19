@@ -2411,6 +2411,8 @@ pub struct OverlaySurface {
     pub placement: Option<crate::overlay::Placement>,
     /// 由应用运行时注入的当帧滑出入场采样（默认 `None`，表示无活跃滑出过渡）。
     pub slide_sample: Option<unbound_anim::PopupSlideSample>,
+    /// 声明为向内同心圆角结算的图元索引与回退基准四角半径 `(prim_idx, fallback_base_radii)`。
+    pub concentric_prim_fallbacks: smallvec::SmallVec<[(usize, [f32; 4]); 8]>,
 }
 
 impl Default for OverlaySurface {
@@ -2434,6 +2436,7 @@ impl Default for OverlaySurface {
             motion: crate::overlay::OverlayMotionKind::None,
             placement: None,
             slide_sample: None,
+            concentric_prim_fallbacks: smallvec::SmallVec::new(),
         }
     }
 }
@@ -2703,7 +2706,30 @@ impl OverlaySurface {
             motion: OverlayMotionKind::None,
             placement: None,
             slide_sample: None,
+            concentric_prim_fallbacks: output.concentric_prim_fallbacks,
         }
+    }
+
+    /// 追加声明为向内同心圆角结算的图元，并记录回退基准四角半径 `[TL, TR, BR, BL]`。
+    ///
+    /// 在 [`SceneCollector`] 收集浮层时会于宿主容器圆角作用域内执行单次结算
+    /// （先缩放 `R_outer`，再扣逻辑像素 `gap`，保留 `effective_n()`，不设 `CORNER_EXEMPT`）。
+    pub fn push_concentric_primitive(
+        &mut self,
+        prim: GpuPrimitiveInstance,
+        fallback_base_radii: [f32; 4],
+    ) -> usize {
+        let idx = self.primitives.len();
+        self.primitives.push(prim);
+        self.concentric_prim_fallbacks
+            .push((idx, fallback_base_radii));
+        idx
+    }
+
+    /// 将已压入 `self.primitives[prim_idx]` 的图元标记为向内同心圆角单次结算。
+    pub fn mark_concentric_primitive(&mut self, prim_idx: usize, fallback_base_radii: [f32; 4]) {
+        self.concentric_prim_fallbacks
+            .push((prim_idx, fallback_base_radii));
     }
 
     /// 注册浮层内带独立键、相对深度命中热区与无障碍节点的子控件。
@@ -2782,6 +2808,8 @@ pub struct WidgetOutput {
     pub inspector_params: Vec<unbound_gpu::GpuInspectorParams>,
     /// 控件声明的纯外扩选框规格表（ADR-0124，收集时结合 [`OutlineMetrics`] 与 [`CornerContext`] 统一重写几何与同心圆角）。
     pub outset_outlines: Vec<OutsetOutlineSpec>,
+    /// 声明为向内同心圆角结算的图元索引与回退基准四角半径 `(prim_idx, fallback_base_radii)`。
+    pub concentric_prim_fallbacks: smallvec::SmallVec<[(usize, [f32; 4]); 8]>,
 }
 
 impl Default for WidgetOutput {
@@ -2806,11 +2834,30 @@ impl Default for WidgetOutput {
             surfaces: smallvec::SmallVec::new(),
             inspector_params: Vec::new(),
             outset_outlines: Vec::new(),
+            concentric_prim_fallbacks: smallvec::SmallVec::new(),
         }
     }
 }
 
 impl WidgetOutput {
+    /// 追加声明为向内同心圆角结算的图元，并记录回退基准四角半径 `[TL, TR, BR, BL]`。
+    pub fn push_concentric_primitive(
+        &mut self,
+        prim: GpuPrimitiveInstance,
+        fallback_base_radii: [f32; 4],
+    ) -> usize {
+        let idx = self.primitives.len();
+        self.primitives.push(prim);
+        self.concentric_prim_fallbacks
+            .push((idx, fallback_base_radii));
+        idx
+    }
+
+    /// 将已压入 `self.primitives[prim_idx]` 的图元标记为向内同心圆角单次结算。
+    pub fn mark_concentric_primitive(&mut self, prim_idx: usize, fallback_base_radii: [f32; 4]) {
+        self.concentric_prim_fallbacks
+            .push((prim_idx, fallback_base_radii));
+    }
     /// 指定当前输出归属的渲染通道（默认 [`PassLayer::Ui`]）。
     #[must_use]
     pub const fn with_pass_layer(mut self, pass_layer: PassLayer) -> Self {
@@ -4583,6 +4630,43 @@ impl SceneCollector {
         );
     }
 
+    /// 统一结算图元列表的圆角：对 `fallbacks` 声明的索引在 `outer` 容器圆角作用域内执行单次向内同心结算，
+    /// 其余图元仅在 `apply_default_corner` 为 `true` 时执行常规全局圆角缩放。
+    fn settle_primitives_with_concentric(
+        &mut self,
+        primitives: &mut [GpuPrimitiveInstance],
+        fallbacks: &[(usize, [f32; 4])],
+        outer: Option<(Rect, [f32; 4])>,
+        apply_default_corner: bool,
+    ) {
+        if fallbacks.is_empty() {
+            if apply_default_corner {
+                let corner_ctx = self.corner_context;
+                for primitive in primitives {
+                    apply_corner_to_primitive(primitive, corner_ctx);
+                }
+            }
+            return;
+        }
+        let apply_in_scope = |collector: &Self, prims: &mut [GpuPrimitiveInstance]| {
+            let corner_ctx = collector.corner_context;
+            for (idx, primitive) in prims.iter_mut().enumerate() {
+                if let Some(&(_, fallback)) = fallbacks.iter().find(|&&(i, _)| i == idx) {
+                    collector.apply_concentric_inner_to_primitive(primitive, fallback);
+                } else if apply_default_corner {
+                    apply_corner_to_primitive(primitive, corner_ctx);
+                }
+            }
+        };
+        if let Some((outer_rect, outer_base_radii)) = outer {
+            self.with_container_corner(outer_rect, outer_base_radii, |c| {
+                apply_in_scope(c, primitives);
+            });
+        } else {
+            apply_in_scope(self, primitives);
+        }
+    }
+
     /// 为随后推入的所有控件开启变换作用域，直至调用 [`Self::pop_transform`]。
     ///
     /// 作用域平移量为所有激活作用域之和，因此子节点只需引用最内层变换索引。
@@ -5282,6 +5366,16 @@ impl SceneCollector {
         let mut max_z: u16 = 0;
 
         // 先按顺序直写 `surfaces` 解析图元（省去中间 `surface_primitives` 搬移），再单趟写入 `output.primitives`。
+        let concentric_outer = if output.concentric_prim_fallbacks.is_empty() {
+            None
+        } else {
+            output
+                .surfaces
+                .iter()
+                .find(|c| c.role == SurfaceRole::Overlay)
+                .or_else(|| output.surfaces.first())
+                .map(|c| (c.rect, c.corner_radii))
+        };
         if !output.surfaces.is_empty() {
             for mut chrome in output.surfaces.drain(..) {
                 if chrome.node == 0 {
@@ -5377,11 +5471,12 @@ impl SceneCollector {
             }
         }
 
-        if apply_corner {
-            for primitive in &mut output.primitives {
-                apply_corner_to_primitive(primitive, corner_ctx);
-            }
-        }
+        self.settle_primitives_with_concentric(
+            &mut output.primitives,
+            &output.concentric_prim_fallbacks,
+            concentric_outer,
+            apply_corner,
+        );
         self.apply_outset_outlines(&mut output, corner_ctx);
         for primitive in output.primitives {
             self.finalize_and_push_primitive(
@@ -5712,9 +5807,16 @@ impl SceneCollector {
             overlay.bounds,
         );
         let had_explicit_backdrop = overlay.backdrop.is_some();
-        for primitive in &mut overlay.primitives {
-            apply_corner_to_primitive(primitive, self.corner_context);
-        }
+        let concentric_outer = overlay
+            .surface_chrome
+            .as_ref()
+            .map(|c| (c.rect, c.corner_radii));
+        self.settle_primitives_with_concentric(
+            &mut overlay.primitives,
+            &overlay.concentric_prim_fallbacks,
+            concentric_outer,
+            true,
+        );
 
         let mut overlay_chrome_meta: Option<(usize, Option<usize>, SurfaceRole, bool, f32)> = None;
         if let Some(mut chrome) = overlay.surface_chrome.take() {
