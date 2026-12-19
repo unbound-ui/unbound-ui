@@ -160,23 +160,43 @@ impl<A: Application> AppRuntime<A> {
         };
         let mut desc = desc.clone();
         desc.z = ZResolver::resolve_overlay_panel_z(entry.z_base, 0, 3);
+        let mut screenshot_item_index = desc.items.iter().position(|item| {
+            item.id
+                .as_ref()
+                .is_some_and(|id| id.as_str() == unbound_devtools::BUILTIN_COPY_SCREENSHOT_MENU_ID)
+        });
         let mut inspect_item_index = desc.items.iter().position(|item| {
             item.id
                 .as_ref()
                 .is_some_and(|id| id.as_str() == unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID)
         });
-        if inspect_item_index.is_none() && self.devtools_policy.injects_context_menu_item() {
+        let need_screenshot = screenshot_item_index.is_none()
+            && self
+                .context_menu_screenshot_policy
+                .injects_context_menu_item(self.devtools_policy);
+        let need_inspect =
+            inspect_item_index.is_none() && self.devtools_policy.injects_context_menu_item();
+        if need_screenshot || need_inspect {
             if !desc.items.is_empty() {
                 desc.items.push(unbound_widgets::MenuItem::separator());
             }
             let strings =
                 unbound_devtools::DevToolsStrings::for_locale(self.inspector.devtools().locale);
-            inspect_item_index = Some(desc.items.len());
-            desc.items.push(
-                unbound_widgets::MenuItem::action(strings.inspect_element)
-                    .with_id(unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID)
-                    .with_shortcut("Ctrl+Shift+C"),
-            );
+            if need_screenshot {
+                screenshot_item_index = Some(desc.items.len());
+                desc.items.push(
+                    unbound_widgets::MenuItem::action(strings.copy_screenshot)
+                        .with_id(unbound_devtools::BUILTIN_COPY_SCREENSHOT_MENU_ID),
+                );
+            }
+            if need_inspect {
+                inspect_item_index = Some(desc.items.len());
+                desc.items.push(
+                    unbound_widgets::MenuItem::action(strings.inspect_element)
+                        .with_id(unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID)
+                        .with_shortcut("Ctrl+Shift+C"),
+                );
+            }
             let viewport_rect = desc
                 .viewport
                 .unwrap_or_else(|| Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y));
@@ -576,6 +596,7 @@ impl<A: Application> AppRuntime<A> {
             quick_actions,
             open_submenu_path,
             levels,
+            screenshot_item_index,
             inspect_item_index,
             inspect_origin,
             has_footer_popover,

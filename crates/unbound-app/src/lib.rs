@@ -79,7 +79,8 @@ mod caret_blink;
 use caret_blink::{CaretBlinkController, CaretBlinkSnapshot};
 pub mod clipboard_screenshot;
 pub use clipboard_screenshot::{
-    ClipboardScreenshotError, ClipboardScreenshotStage, PendingClipboardScreenshot,
+    ClipboardScreenshotError, ClipboardScreenshotStage, ContextMenuScreenshotPolicy,
+    PendingClipboardScreenshot,
 };
 pub mod clock;
 pub mod collapsible_split_pane;
@@ -2537,6 +2538,10 @@ pub struct AppContext {
     pub devtools_policy: unbound_devtools::DevToolsPolicy,
     /// 待同步回运行时的 UI DevTools 策略覆写。
     pending_devtools_policy: Option<unbound_devtools::DevToolsPolicy>,
+    /// 当前生效的宿主右键菜单截图策略（只读镜像，每帧由运行时同步）。
+    pub context_menu_screenshot_policy: ContextMenuScreenshotPolicy,
+    /// 待同步回运行时的宿主右键菜单截图策略覆写。
+    pending_context_menu_screenshot_policy: Option<ContextMenuScreenshotPolicy>,
     /// 待同步回运行时的 UI DevTools 开关切换请求。
     pending_devtools_toggle: bool,
     /// 待同步回运行时的 UI DevTools Pick 模式切换请求。
@@ -2935,6 +2940,8 @@ impl AppContext {
             devtools_open: false,
             devtools_policy: unbound_devtools::DevToolsPolicy::Enabled,
             pending_devtools_policy: None,
+            context_menu_screenshot_policy: ContextMenuScreenshotPolicy::default(),
+            pending_context_menu_screenshot_policy: None,
             pending_devtools_toggle: false,
             pending_devtools_pick: false,
             pending_devtools_inspect_at: None,
@@ -4266,6 +4273,12 @@ impl AppContext {
     pub fn set_devtools_policy(&mut self, policy: unbound_devtools::DevToolsPolicy) {
         self.devtools_policy = policy;
         self.pending_devtools_policy = Some(policy);
+    }
+
+    /// 设置窗口级宿主右键菜单截图策略（`FollowDevTools` / `Always` / `Disabled`）。
+    pub fn set_context_menu_screenshot_policy(&mut self, policy: ContextMenuScreenshotPolicy) {
+        self.context_menu_screenshot_policy = policy;
+        self.pending_context_menu_screenshot_policy = Some(policy);
     }
 
     /// 请求切换 UI DevTools 面板开关（若当前策略为 `Disabled` 则被忽略）。
@@ -20167,6 +20180,8 @@ struct ActiveContextMenu {
     open_submenu_path: Vec<usize>,
     /// 所有已展开层级的面板快照（索引 0 为根菜单，索引 `d` 为第 `d` 级子菜单）。
     levels: Vec<ActiveContextMenuLevel>,
+    /// 若本菜单由运行时自动追加了「Copy Screenshot」保留项，记录其在根菜单中的索引。
+    screenshot_item_index: Option<usize>,
     /// 若本菜单由运行时自动追加了「Inspect Element」保留项，记录其在根菜单中的索引。
     inspect_item_index: Option<usize>,
     /// 触发该上下文菜单时的逻辑坐标（点击「Inspect Element」时据此拾取原目标元素）。
@@ -20684,6 +20699,8 @@ pub struct AppRuntime<A: Application> {
     last_observed_console_revision: u64,
     /// UI DevTools 内置启用策略（默认 [`unbound_devtools::DevToolsPolicy::Enabled`]）。
     devtools_policy: unbound_devtools::DevToolsPolicy,
+    /// 宿主右键菜单尾部系统组「复制截图」项注入策略（默认 [`ContextMenuScreenshotPolicy::FollowDevTools`]）。
+    context_menu_screenshot_policy: ContextMenuScreenshotPolicy,
     /// 最近一次右键按下的逻辑坐标（供上下文菜单「Inspect Element」精准锁定原目标节点）。
     last_right_click_pos: Option<Vec2>,
     /// 宿主通过 [`Self::set_devtools_top_inset`] 显式设置的兼容记录值（顶层视口切分后不再影响布局）。
@@ -21162,6 +21179,7 @@ impl<A: Application> AppRuntime<A> {
             console_subscription: None,
             last_observed_console_revision: 0,
             devtools_policy: unbound_devtools::DevToolsPolicy::Enabled,
+            context_menu_screenshot_policy: ContextMenuScreenshotPolicy::default(),
             last_right_click_pos: None,
             devtools_top_inset_override: None,
             full_viewport: viewport,
@@ -36973,18 +36991,47 @@ impl<A: Application> AppRuntime<A> {
                 )) = self.resolve_context_menu_item_path(target)
                 {
                     self.pointer_gesture_absorption.suppress_double_click();
-                    if menu_owner_key == BUILTIN_TEXT_CONTEXT_MENU_KEY && item_path.len() == 1 {
-                        if let Some(menu) = self.builtin_text_context_menu.take() {
-                            if let Some(id) = item_id.as_ref() {
-                                self.activate_builtin_text_menu_item(&menu, id.as_str());
+                    if item_path.len() == 1 {
+                        let screenshot_origin =
+                            self.active_context_menus.iter().rev().find_map(|m| {
+                                if m.owner_key == menu_owner_key
+                                    && m.screenshot_item_index == Some(item_path[0])
+                                {
+                                    Some(m.inspect_origin)
+                                } else {
+                                    None
+                                }
+                            });
+                        if let Some(origin) = screenshot_origin {
+                            let mut did_close = false;
+                            if menu_owner_key == BUILTIN_TEXT_CONTEXT_MENU_KEY {
+                                self.builtin_text_context_menu = None;
+                            } else {
+                                self.context_menu_submenu_paths.remove(&menu_owner_key);
+                                self.context_menu_lazy_dispatched.remove(&menu_owner_key);
+                                self.context_menu_hover_popovers.remove(&menu_owner_key);
+                                self.context_menu_hover_sessions.remove(&menu_owner_key);
+                                did_close = self.overlays.close(
+                                    menu_owner_key,
+                                    &mut self.focus,
+                                    self.collector.focus_tree(),
+                                );
+                                if did_close {
+                                    self.sync_focus_context();
+                                    self.sync_overlay_context();
+                                }
+                            }
+                            let _ = self.request_context_menu_screenshot_at(origin);
+                            let mut flags = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                            if did_close {
+                                flags = flags.merge(self.dispatch(AppEvent::OverlayDismissed {
+                                    node: menu_owner_key,
+                                }));
                             }
                             self.force_rebuild = true;
-                            let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
-                            self.mark(dirty);
-                            return dirty;
+                            self.mark(flags);
+                            return flags;
                         }
-                    }
-                    if item_path.len() == 1 {
                         let inspect_origin = self.active_context_menus.iter().rev().find_map(|m| {
                             if m.owner_key == menu_owner_key
                                 && m.inspect_item_index == Some(item_path[0])
@@ -36995,18 +37042,23 @@ impl<A: Application> AppRuntime<A> {
                             }
                         });
                         if let Some(origin) = inspect_origin {
-                            self.context_menu_submenu_paths.remove(&menu_owner_key);
-                            self.context_menu_lazy_dispatched.remove(&menu_owner_key);
-                            self.context_menu_hover_popovers.remove(&menu_owner_key);
-                            self.context_menu_hover_sessions.remove(&menu_owner_key);
-                            let did_close = self.overlays.close(
-                                menu_owner_key,
-                                &mut self.focus,
-                                self.collector.focus_tree(),
-                            );
-                            if did_close {
-                                self.sync_focus_context();
-                                self.sync_overlay_context();
+                            let mut did_close = false;
+                            if menu_owner_key == BUILTIN_TEXT_CONTEXT_MENU_KEY {
+                                self.builtin_text_context_menu = None;
+                            } else {
+                                self.context_menu_submenu_paths.remove(&menu_owner_key);
+                                self.context_menu_lazy_dispatched.remove(&menu_owner_key);
+                                self.context_menu_hover_popovers.remove(&menu_owner_key);
+                                self.context_menu_hover_sessions.remove(&menu_owner_key);
+                                did_close = self.overlays.close(
+                                    menu_owner_key,
+                                    &mut self.focus,
+                                    self.collector.focus_tree(),
+                                );
+                                if did_close {
+                                    self.sync_focus_context();
+                                    self.sync_overlay_context();
+                                }
                             }
                             let _ = self.inspect_at(origin);
                             let mut flags = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
@@ -37018,6 +37070,17 @@ impl<A: Application> AppRuntime<A> {
                             self.force_rebuild = true;
                             self.mark(flags);
                             return flags;
+                        }
+                    }
+                    if menu_owner_key == BUILTIN_TEXT_CONTEXT_MENU_KEY && item_path.len() == 1 {
+                        if let Some(menu) = self.builtin_text_context_menu.take() {
+                            if let Some(id) = item_id.as_ref() {
+                                self.activate_builtin_text_menu_item(&menu, id.as_str());
+                            }
+                            self.force_rebuild = true;
+                            let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                            self.mark(dirty);
+                            return dirty;
                         }
                     }
                     if has_submenu {

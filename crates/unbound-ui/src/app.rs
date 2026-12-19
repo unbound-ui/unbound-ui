@@ -363,6 +363,8 @@ pub struct AppConfig {
     pub console_capture: Option<ConsoleCaptureConfig>,
     /// 轻量内置 Console 抽屉热键策略（`F12` / `Ctrl+Shift+I`，默认 [`DevToolsPolicy::Enabled`]）。
     pub devtools_policy: DevToolsPolicy,
+    /// 宿主右键菜单尾部系统组「复制截图」项注入策略（默认 [`unbound_app::ContextMenuScreenshotPolicy::FollowDevTools`]）。
+    pub context_menu_screenshot_policy: unbound_app::ContextMenuScreenshotPolicy,
     /// 运行时托管的界面缩放浮层（`ScaleOsd`）配置（默认开启、居中、应用内亚克力，ADR-0081）。
     pub scale_osd: ScaleOsdConfig,
     /// 双预算动态帧率节拍与呈现同步配置（默认常规对齐当前显示器、主动交互无限制低延迟）。
@@ -394,6 +396,7 @@ impl Default for AppConfig {
             show_control_indicator: true,
             console_capture: None,
             devtools_policy: DevToolsPolicy::Enabled,
+            context_menu_screenshot_policy: unbound_app::ContextMenuScreenshotPolicy::default(),
             scale_osd: ScaleOsdConfig::default(),
             frame_pacing: FramePacingConfig::default(),
         }
@@ -504,6 +507,16 @@ impl AppConfig {
     #[must_use]
     pub const fn with_devtools_policy(mut self, policy: DevToolsPolicy) -> Self {
         self.devtools_policy = policy;
+        self
+    }
+
+    /// 配置宿主右键菜单尾部系统组「复制截图」项注入策略。
+    #[must_use]
+    pub const fn with_context_menu_screenshot_policy(
+        mut self,
+        policy: unbound_app::ContextMenuScreenshotPolicy,
+    ) -> Self {
+        self.context_menu_screenshot_policy = policy;
         self
     }
 
