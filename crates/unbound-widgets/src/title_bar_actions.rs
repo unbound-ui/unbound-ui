@@ -938,7 +938,7 @@ pub fn a11y_node_for_action_button(item: &TitleBarActionItem, rect: Rect) -> A11
     };
     let mut node = A11yNode::new(Role::Button, name, rect).disabled(!item.enabled);
     if matches!(item.kind, TitleBarActionKind::AlwaysOnTop) {
-        node = node.toggled(if item.active {
+        node = node.with_toggled(if item.active {
             Toggled::True
         } else {
             Toggled::False
@@ -966,7 +966,7 @@ pub fn a11y_node_for_pin_button(
         format!("{}: {}", action_label, item.label),
         rect,
     )
-    .toggled(if pinned {
+    .with_toggled(if pinned {
         Toggled::True
     } else {
         Toggled::False
