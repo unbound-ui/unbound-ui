@@ -777,4 +777,3 @@ fn video_surface_with_no_aa_forwards_prim_flag() {
         "VideoSurfaceDesc::with_no_aa(true) must forward PrimFlags::NO_AA"
     );
 }
-

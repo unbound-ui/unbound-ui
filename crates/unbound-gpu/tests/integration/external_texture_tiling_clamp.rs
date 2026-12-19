@@ -912,4 +912,3 @@ fn adjacent_images_no_aa_eliminates_subpixel_background_leak() {
         .expect("destroy green texture");
     renderer.destroy();
 }
-
