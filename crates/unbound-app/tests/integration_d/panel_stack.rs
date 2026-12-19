@@ -1529,10 +1529,9 @@ impl Application for ResizableThreeFlexApp {
             .height(Dim::percent(100.0));
         root_desc.flex_shrink = 0.0;
         ui.container(10, root_desc, |root| {
-            let config =
-                PanelStackConfig::new(self.scope.clone(), ScrollPersistence::Ephemeral)
-                    .with_dividers(self.show_dividers)
-                    .with_resizable_panels(true);
+            let config = PanelStackConfig::new(self.scope.clone(), ScrollPersistence::Ephemeral)
+                .with_dividers(self.show_dividers)
+                .with_resizable_panels(true);
             root.panel_stack(STACK_KEY, config, |stack| {
                 stack.panel(
                     PanelStackItem::new("alpha", "Alpha")
@@ -1826,8 +1825,7 @@ fn splitter_double_click_reset_keyboard_nudge_and_flex_weights_persistence_round
         .get(&persist_key)
         .expect("persisted panel stack state");
     assert!(
-        persisted.flex_weights.contains_key("alpha")
-            && persisted.flex_weights.contains_key("beta"),
+        persisted.flex_weights.contains_key("alpha") && persisted.flex_weights.contains_key("beta"),
         "persisted snapshot must store resized flex_weights"
     );
 
@@ -1905,4 +1903,3 @@ fn splitter_double_click_reset_keyboard_nudge_and_flex_weights_persistence_round
         "ArrowUp on focused splitter must shrink alpha back: down={alpha_after_down}, up={alpha_after_up}"
     );
 }
-

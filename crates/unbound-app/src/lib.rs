@@ -15107,11 +15107,8 @@ impl<'a> ViewBuilder<'a> {
 
                     // 在展开的 Flex 面板与其下方下一个展开的 Flex 面板（可跨折叠面板）之间叠加垂直拖拽分割条
                     // （8.0dp 热区、恒定图元数、Role::Splitter）。
-                    // 局部 Z 序契约：严格高于 PanelStackHeaderWidget(600)、TreeView(450/451) 与
-                    // ScrollView 视口(80..=480)，且低于 ZResolver::PORTAL_BASE(1_000)；
+                    // 局部 Z 序契约由 crate::panel_stack::PANEL_STACK_SPLITTER_{Z,HIT_Z}（800/801）统一定义，
                     // 严禁在此手动叠加 stack.z_base，统一交由 apply_z_base_with_depth 单次叠加。
-                    const PANEL_STACK_SPLITTER_Z: u16 = 650;
-                    const PANEL_STACK_SPLITTER_HIT_Z: u32 = 651;
                     if !splitter_pairs.is_empty() {
                         let splitter_w = stack_rect.width().max(16.0);
                         let (grip_style, splitter_tokens) = if show_dividers {
@@ -15157,8 +15154,8 @@ impl<'a> ViewBuilder<'a> {
                                 .with_grip_style(grip_style)
                                 .with_tokens(splitter_tokens)
                                 .with_idle_visible(true)
-                                .with_z(PANEL_STACK_SPLITTER_Z)
-                                .with_hit_z(PANEL_STACK_SPLITTER_HIT_Z)
+                                .with_z(crate::panel_stack::PANEL_STACK_SPLITTER_Z)
+                                .with_hit_z(crate::panel_stack::PANEL_STACK_SPLITTER_HIT_Z)
                                 .with_a11y_label(format!("Resize {upper_id} and {lower_id}"))
                                 .on_drag_start(move |pos| {
                                     if let Ok(mut q) = ops_start.lock() {
