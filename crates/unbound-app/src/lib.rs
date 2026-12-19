@@ -20493,6 +20493,9 @@ pub struct AppRuntime<A: Application> {
     active_preview_scheduler: ActivePreviewCaptureScheduler,
     /// 当前声明式实时悬停预览捕获目标集合（空集合时零检测零唤醒）。
     active_preview_capture_targets: Vec<ActivePreviewCaptureTarget>,
+    /// 标志 `set_active_preview_capture_targets` 之后当帧 `reduce` 又产生了 `DirtyFlags::LAYOUT`
+    /// 布局/激活页变更：本帧跳过自动 ROI 捕获并补发一帧 `PAINT`，防止旧目标键原位覆写新页面像素。
+    preview_targets_stale_this_frame: bool,
     /// 自定义视口 Pass 调度/尺寸变更单调代次（纳入内容层轻量修订指纹）。
     active_preview_custom_viewport_epoch: u64,
     /// 快照环境主题世代号（主题或表面材质上下文变化时递增）。
@@ -20999,6 +21002,7 @@ impl<A: Application> AppRuntime<A> {
             snapshot_cache_pool: None,
             active_preview_scheduler: ActivePreviewCaptureScheduler::default(),
             active_preview_capture_targets: Vec::new(),
+            preview_targets_stale_this_frame: false,
             active_preview_custom_viewport_epoch: 0,
             snapshot_theme_generation: 1,
             snapshot_last_viewport_bucket: None,
@@ -23859,6 +23863,46 @@ impl<A: Application> AppRuntime<A> {
                 .retain_active_keys(&active_keys);
         }
         self.active_preview_capture_targets = deduped;
+        self.preview_targets_stale_this_frame = false;
+    }
+
+    /// 判断是否存在与给定逻辑 ROI 重叠且正处于入场/切换转场动画中的 [`ContentTransitionHostState`]。
+    ///
+    /// 在透明清屏（如 Windows 11 Mica `clear_alpha = 0.0`）叠加 `SingleEnter` / 淡入转场首帧时，
+    /// 新页面不透明度从 `0.0` 起步，若此时立即 ROI Blit 会把全透明空白帧写入热快照池；
+    /// 跳过转场中的目标并在转场收敛至 `opacity = 1.0` 的首帧自动补捕即可获得清晰快照。
+    fn has_animating_content_transition_overlapping_roi(&self, roi_logical: [f32; 4]) -> bool {
+        let content_hosts = self
+            .active_content_animations
+            .borrow()
+            .content_hosts
+            .clone();
+        if content_hosts.is_empty() {
+            return false;
+        }
+        let rx0 = roi_logical[0];
+        let ry0 = roi_logical[1];
+        let rx1 = rx0 + roi_logical[2].max(0.0);
+        let ry1 = ry0 + roi_logical[3].max(0.0);
+        let store = self.widget_state.borrow();
+        content_hosts.into_iter().any(|host_key| {
+            let is_anim = store
+                .get::<ContentTransitionHostState>(host_key)
+                .is_some_and(|st| st.transition().is_animating());
+            if !is_anim {
+                return false;
+            }
+            match self.widget_rect(host_key) {
+                Some(rect) => {
+                    let hx0 = rect.origin.x;
+                    let hy0 = rect.origin.y;
+                    let hx1 = hx0 + rect.width().max(0.0);
+                    let hy1 = hy0 + rect.height().max(0.0);
+                    hx0 < rx1 && hx1 > rx0 && hy0 < ry1 && hy1 > ry0
+                }
+                None => true,
+            }
+        })
     }
 
     /// 设置或清除运行时内置托管实时悬停预览的声明式捕获目标（单目标兼容入口，ADR-0133）。
@@ -24395,6 +24439,7 @@ impl<A: Application> AppRuntime<A> {
             return true;
         }
         if self.snapshot_pool_suppress_auto_capture_this_frame
+            || self.preview_targets_stale_this_frame
             || self.active_preview_capture_targets.is_empty()
         {
             return false;
@@ -24415,6 +24460,7 @@ impl<A: Application> AppRuntime<A> {
                 || !target.roi_logical.iter().all(|v| v.is_finite())
                 || target.roi_logical[2] < 1.0
                 || target.roi_logical[3] < 1.0
+                || self.has_animating_content_transition_overlapping_roi(target.roi_logical)
             {
                 return false;
             }
@@ -24460,11 +24506,17 @@ impl<A: Application> AppRuntime<A> {
         self.maintain_snapshot_cache_pool_before_present(renderer);
         let suppress_auto_capture_this_frame =
             core::mem::take(&mut self.snapshot_pool_suppress_auto_capture_this_frame);
+        let targets_stale_this_frame = core::mem::take(&mut self.preview_targets_stale_this_frame);
         let pool_opt = self.snapshot_cache_pool.as_ref().map(|b| b.pool().clone());
 
         let ticket = if let Some(manual) = self.pending_post_frame_roi_capture.take() {
             Some(manual)
         } else if suppress_auto_capture_this_frame {
+            None
+        } else if targets_stale_this_frame {
+            // 当帧 `reduce` 在 `on_before_render` 之后产生了布局/切页变更，声明式目标键可能仍指向旧标签：
+            // 跳过本帧自动捕获并补发一帧纯 PAINT 重绘，由下一帧刷新目标后再捕获，杜绝跨标签覆写。
+            self.dirty |= DirtyFlags::PAINT;
             None
         } else if !self.active_preview_capture_targets.is_empty()
             && let Some(pool) = pool_opt.as_ref()
@@ -24476,6 +24528,9 @@ impl<A: Application> AppRuntime<A> {
             let inputs: Vec<ActiveCaptureInput> = self
                 .active_preview_capture_targets
                 .iter()
+                .filter(|target| {
+                    !self.has_animating_content_transition_overlapping_roi(target.roi_logical)
+                })
                 .map(|target| {
                     let content_revision = self.compute_active_preview_content_revision(target);
                     ActiveCaptureInput {
@@ -24493,7 +24548,11 @@ impl<A: Application> AppRuntime<A> {
                     }
                 })
                 .collect();
-            self.active_preview_scheduler.evaluate_many(pool, &inputs)
+            if inputs.is_empty() {
+                None
+            } else {
+                self.active_preview_scheduler.evaluate_many(pool, &inputs)
+            }
         } else {
             None
         };
@@ -39338,6 +39397,11 @@ impl<A: Application> AppRuntime<A> {
         };
         self.ctx.widget_consumed = false;
         outcome.dirty = outcome.dirty.merge(widget_dirty);
+        if outcome.dirty.contains(DirtyFlags::LAYOUT)
+            && !self.active_preview_capture_targets.is_empty()
+        {
+            self.preview_targets_stale_this_frame = true;
+        }
         if widget_consumed
             || select_committed_stop_propagation
             || core::mem::take(&mut self.ctx.pointer_propagation_stopped)
