@@ -301,7 +301,7 @@ pub use unbound_widgets::title_bar_widget::TitleBarWidgetDesc;
 pub use unbound_widgets::{
     AcrylicPreset, CONTROL_RADIUS, ControlState, IconDrawCommand, IconEmitContext,
     InputDropdownDesc, InputDropdownFooter, InputDropdownItem, InputDropdownLayout,
-    InputDropdownShortcutItem, InputDropdownState, InputDropdownStyle, KbdChordDesc, KbdContent,
+    InputDropdownDensity, InputDropdownShortcutItem, InputDropdownState, InputDropdownStyle, KbdChordDesc, KbdContent,
     KbdDesc, KbdSize, KbdVariant, MENU_FOOTER_CAPTION_FONT_SIZE, MENU_FOOTER_DIVIDER_HEIGHT,
     MENU_FOOTER_HEIGHT, MENU_FOOTER_KEYBOARD_BUTTON_SIZE, MenuFooter, NestedHoverPopoverState,
     OverflowPolicy, OverlayElevationTier, Placement, PointerPhase, ResolvedSurfaceChrome,

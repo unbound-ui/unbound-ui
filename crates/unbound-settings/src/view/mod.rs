@@ -34,7 +34,7 @@ use unbound_theme::{
 };
 use unbound_widgets::reorder::{DropPlacement, REORDER_INSERTION_LINE_THICKNESS_DP};
 use unbound_widgets::{
-    BadgeDesc, BadgeVariant, DividerDesc, InputDropdownDesc, InputDropdownFooter,
+    BadgeDesc, BadgeVariant, DividerDesc, InputDropdownDensity, InputDropdownDesc, InputDropdownFooter,
     InputDropdownItem, InputDropdownShortcutItem, PersistKey, PreviewBackdropVisual,
     ScrollPersistence, ShellIconDesc, TextInputDesc, ThemeModeToggleDesc, WidgetIcon,
     input_dropdown_row_node,
@@ -1429,6 +1429,7 @@ fn render_sidebar(
 
                             let mut dropdown_desc =
                                 InputDropdownDesc::new(effective_anchor, viewport_rect)
+                                    .with_density(InputDropdownDensity::Comfortable)
                                     .with_items(dropdown_items)
                                     .with_show_leading_icons(!hits.is_empty())
                                     .with_selected_index(selected_index);
