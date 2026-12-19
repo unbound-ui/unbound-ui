@@ -245,6 +245,38 @@ impl LayerAllocator {
         Self::default()
     }
 
+    /// 将 [`unbound_widgets::overlay::OverlayKind`] 与可选层级覆写映射为单一真值源 `(LayerTier, LocalSlot)`。
+    #[inline]
+    #[must_use]
+    pub const fn tier_and_slot_for_overlay_kind(
+        kind: unbound_widgets::overlay::OverlayKind,
+        z_band_override: Option<LayerTier>,
+    ) -> (LayerTier, LocalSlot) {
+        if matches!(z_band_override, Some(LayerTier::TopMost)) {
+            return (LayerTier::TopMost, LocalSlot::DragProxy);
+        }
+        match kind {
+            unbound_widgets::overlay::OverlayKind::Modal => {
+                (LayerTier::ModalStack, LocalSlot::Backdrop)
+            }
+            unbound_widgets::overlay::OverlayKind::Toast
+            | unbound_widgets::overlay::OverlayKind::HoverPreview => {
+                (LayerTier::GlobalNotice, LocalSlot::NoticeHost)
+            }
+            unbound_widgets::overlay::OverlayKind::Tooltip => {
+                (LayerTier::TopMost, LocalSlot::Tooltip)
+            }
+            unbound_widgets::overlay::OverlayKind::FloatingChrome
+            | unbound_widgets::overlay::OverlayKind::WindowOverlay => {
+                (LayerTier::GlobalIsland, LocalSlot::Body)
+            }
+            unbound_widgets::overlay::OverlayKind::Popover
+            | unbound_widgets::overlay::OverlayKind::Menu => {
+                (LayerTier::TransientPopup, LocalSlot::Body)
+            }
+        }
+    }
+
     /// 清空本帧全部登记条目（可跨帧复用内存）。
     pub fn clear(&mut self) {
         self.entries.clear();
@@ -1370,5 +1402,90 @@ mod tests {
         assert!(plan.packed_z(FLYOUT_SELECT_KEY).unwrap() < plan.packed_z(NOTICE_KEY).unwrap());
         assert!(plan.packed_z(NOTICE_KEY).unwrap() < plan.packed_z(MODAL_BODY_KEY).unwrap());
         assert!(plan.packed_z(MODAL_BODY_KEY).unwrap() < plan.packed_z(MODAL_SELECT_KEY).unwrap());
+    }
+
+    #[test]
+    fn overlay_kind_mapping_covers_all_kinds_and_respects_tier_bounds() {
+        use unbound_widgets::overlay::OverlayKind;
+
+        let cases = [
+            (
+                OverlayKind::FloatingChrome,
+                None,
+                LayerTier::GlobalIsland,
+                LocalSlot::Body,
+            ),
+            (
+                OverlayKind::WindowOverlay,
+                None,
+                LayerTier::GlobalIsland,
+                LocalSlot::Body,
+            ),
+            (
+                OverlayKind::Popover,
+                None,
+                LayerTier::TransientPopup,
+                LocalSlot::Body,
+            ),
+            (
+                OverlayKind::Menu,
+                None,
+                LayerTier::TransientPopup,
+                LocalSlot::Body,
+            ),
+            (
+                OverlayKind::Toast,
+                None,
+                LayerTier::GlobalNotice,
+                LocalSlot::NoticeHost,
+            ),
+            (
+                OverlayKind::HoverPreview,
+                None,
+                LayerTier::GlobalNotice,
+                LocalSlot::NoticeHost,
+            ),
+            (
+                OverlayKind::Modal,
+                None,
+                LayerTier::ModalStack,
+                LocalSlot::Backdrop,
+            ),
+            (
+                OverlayKind::Tooltip,
+                None,
+                LayerTier::TopMost,
+                LocalSlot::Tooltip,
+            ),
+            (
+                OverlayKind::FloatingChrome,
+                Some(LayerTier::TopMost),
+                LayerTier::TopMost,
+                LocalSlot::DragProxy,
+            ),
+        ];
+
+        for (kind, z_override, expected_tier, expected_slot) in cases {
+            let (tier, slot) = LayerAllocator::tier_and_slot_for_overlay_kind(kind, z_override);
+            assert_eq!(
+                tier, expected_tier,
+                "kind={kind:?}, override={z_override:?}"
+            );
+            assert_eq!(
+                slot, expected_slot,
+                "kind={kind:?}, override={z_override:?}"
+            );
+            let packed = pack_layer_z(tier, 0, slot, 0).expect("must fit in tier bounds");
+            assert_eq!(packed.decode().tier, expected_tier);
+        }
+
+        // 越界偏移必须被 pack_layer_z 显式拒绝而非静默夹紧。
+        let overflow = pack_layer_z(
+            LayerTier::TransientPopup,
+            LayerTier::TRANSIENT_POPUP_MAX_GENERATIONS,
+            LocalSlot::Body,
+            0,
+        );
+        assert!(overflow.is_err());
     }
 }

@@ -467,37 +467,11 @@ impl<A: Application> AppRuntime<A> {
         // 由单一深度模块 `LayerAllocator` 执行唯一一次后序拓扑分配，同步派生 `packed_z` 与 4 段毛玻璃预算。
         let mut allocator = crate::layer_allocator::LayerAllocator::new();
         for (p, final_rect, _, _) in &active_surviving {
-            let (tier, slot) = match p.z_band_override {
-                Some(unbound_abi::LayerTier::TopMost) => (
-                    unbound_abi::LayerTier::TopMost,
-                    unbound_abi::LocalSlot::DragProxy,
-                ),
-                _ => match p.kind {
-                    unbound_widgets::overlay::OverlayKind::Modal => (
-                        unbound_abi::LayerTier::ModalStack,
-                        unbound_abi::LocalSlot::Backdrop,
-                    ),
-                    unbound_widgets::overlay::OverlayKind::Toast
-                    | unbound_widgets::overlay::OverlayKind::HoverPreview => (
-                        unbound_abi::LayerTier::GlobalNotice,
-                        unbound_abi::LocalSlot::NoticeHost,
-                    ),
-                    unbound_widgets::overlay::OverlayKind::Tooltip => (
-                        unbound_abi::LayerTier::TopMost,
-                        unbound_abi::LocalSlot::Tooltip,
-                    ),
-                    unbound_widgets::overlay::OverlayKind::FloatingChrome
-                    | unbound_widgets::overlay::OverlayKind::WindowOverlay => (
-                        unbound_abi::LayerTier::GlobalIsland,
-                        unbound_abi::LocalSlot::Body,
-                    ),
-                    unbound_widgets::overlay::OverlayKind::Popover
-                    | unbound_widgets::overlay::OverlayKind::Menu => (
-                        unbound_abi::LayerTier::TransientPopup,
-                        unbound_abi::LocalSlot::Body,
-                    ),
-                },
-            };
+            let (tier, slot) =
+                crate::layer_allocator::LayerAllocator::tier_and_slot_for_overlay_kind(
+                    p.kind,
+                    p.z_band_override,
+                );
             let wants_backdrop = p.explicit_surface_override.is_none();
             allocator.register(
                 p.overlay_key,
@@ -524,12 +498,14 @@ impl<A: Application> AppRuntime<A> {
                     .iter()
                     .any(|e| e.node == owner && e.kind == OverlayKind::Modal)
             {
+                let (modal_tier, modal_slot) =
+                    crate::layer_allocator::LayerAllocator::tier_and_slot_for_overlay_kind(
+                        OverlayKind::Modal,
+                        None,
+                    );
                 allocator.register(
                     owner,
-                    crate::layer_allocator::AllocationInput::new(
-                        unbound_abi::LayerTier::ModalStack,
-                        unbound_abi::LocalSlot::Backdrop,
-                    ),
+                    crate::layer_allocator::AllocationInput::new(modal_tier, modal_slot),
                 );
             }
             allocator.register(
@@ -776,6 +752,25 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
+        // 自顶向下展开每个浮层根节点的深度上下文映射（嵌套浮层根保留自身更高层级），
+        // 将逐条目 32 层父链启发式回溯收敛为 O(1) 查表。
+        let mut expanded_batch_map: FxHashMap<NodeId, (u16, Option<SurfaceOverride>)> =
+            node_batch_map.clone();
+        let mut propagate_stack: Vec<(NodeId, (u16, Option<SurfaceOverride>))> = node_batch_map
+            .iter()
+            .map(|(&node, &batch)| (node, batch))
+            .collect();
+        while let Some((node_id, batch)) = propagate_stack.pop() {
+            for child in self.world.children(node_id) {
+                if node_batch_map.contains_key(&child) {
+                    continue;
+                }
+                if expanded_batch_map.insert(child, batch).is_none() {
+                    propagate_stack.push((child, batch));
+                }
+            }
+        }
+
         for entry in &mut self.pending {
             if suspended_nodes.contains(&entry.node) {
                 continue;
@@ -796,9 +791,7 @@ impl<A: Application> AppRuntime<A> {
                 }
                 continue;
             }
-            let Some((batched_z, resolved_override)) =
-                find_ancestor_flyout_batch(&self.world, entry.node, &node_batch_map)
-            else {
+            let Some(&(batched_z, resolved_override)) = expanded_batch_map.get(&entry.node) else {
                 continue;
             };
             // `BoxSurface`、`BoxOutline` 与 `InteractiveHit` 仅存相对偏移 `local_z_offset`，
@@ -1185,23 +1178,4 @@ pub(super) fn translate_subtree(world: &mut UiWorld, root: NodeId, delta: Vec2) 
             stack.push((child, false));
         }
     }
-}
-
-/// 沿世界树父链向上查找所属 `Flyout` 根节点的合批结果（树深极浅，最多向上 32 层防环）。
-fn find_ancestor_flyout_batch(
-    world: &UiWorld,
-    start: NodeId,
-    map: &FxHashMap<NodeId, (u16, Option<SurfaceOverride>)>,
-) -> Option<(u16, Option<SurfaceOverride>)> {
-    let mut current = Some(start);
-    for _ in 0..32 {
-        let id = current?;
-        if let Some(&entry) = map.get(&id) {
-            return Some(entry);
-        }
-        current = world
-            .get(id)
-            .and_then(|node| (!node.parent.is_none()).then_some(node.parent));
-    }
-    None
 }

@@ -24,7 +24,7 @@ use crate::WidgetSpec;
 use crate::raw_transform_to_affine;
 use crate::scale_text_style;
 use rustc_hash::FxHashMap;
-use unbound_abi::PORTAL_Z_BASE;
+use unbound_abi::LayerTier;
 use unbound_gpu::data::GpuClipNode;
 use unbound_layout::LayoutEngine;
 use unbound_layout::LayoutStats;
@@ -50,10 +50,10 @@ pub(crate) fn apply_z_base(out: WidgetOutput, z_base: u16) -> WidgetOutput {
 }
 
 /// 将浮层/模态框的基准深度偏移叠加至图元、图标与命中区域：
-/// - 浮层域（`z_base >= PORTAL_Z_BASE`）：将组件内部局部深度重基准至紧致原子包络
+/// - 浮层域（`z_base > LayerTier::FLOW_MAX`）：将组件内部局部深度重基准至紧致原子包络
 ///   `[z_base + depth_z + 1, z_base + 55]`（严守滚动条 `+56` / 框选 `+58` / 手柄 `+60..62` 之下，
 ///   同时保持组件内图元/图标/命中区相对先后关系）；
-/// - 常规 sub-portal（`0 < z_base < PORTAL_Z_BASE`）：维持原有线性叠加；
+/// - 常规 sub-portal（`0 < z_base <= LayerTier::FLOW_MAX`）：维持原有线性叠加；
 /// - 主内容树（`z_base == 0`）：零改动直通。
 pub(crate) fn apply_z_base_with_depth(
     out: WidgetOutput,
@@ -1016,7 +1016,7 @@ impl<A: Application> AppRuntime<A> {
             let post_regions_after = self.collector.regions.len();
             let popup_tag = crate::exploded_view::RawLayerTag {
                 z_band: unbound_devtools::ExplodedZBand::Popup,
-                z_base: 10_000,
+                z_base: LayerTier::TRANSIENT_POPUP_BASE,
                 depth: 0,
                 node: unbound_world::no_node(),
             };

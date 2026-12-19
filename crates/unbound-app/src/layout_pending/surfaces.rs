@@ -7,7 +7,6 @@ use crate::Application;
 use crate::PendingWidget;
 use crate::WidgetSpec;
 use crate::push_resolved_widget_output;
-use unbound_abi::PORTAL_Z_BASE;
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_gpu::data::PrimType;
 use unbound_gpu::data::SubElement;
@@ -481,7 +480,7 @@ impl<A: Application> AppRuntime<A> {
         if matches!(
             chrome.role,
             unbound_widgets::SurfaceRole::Overlay | unbound_widgets::SurfaceRole::Dialog
-        ) && i32::from(entry.z_base) >= PORTAL_Z_BASE
+        ) && ZResolver::is_portal(entry.z_base)
         {
             out.hit = Some(
                 unbound_input::HitRegion::new(
