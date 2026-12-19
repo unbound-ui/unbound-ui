@@ -359,7 +359,9 @@ impl TitleBarActionsConfig {
 
         if self.include_update {
             let (icon, subtitle, enabled) = match update_state {
-                TitleBarUpdateState::Idle => (FluentIcon::Download, labels.update_idle.to_owned(), true),
+                TitleBarUpdateState::Idle => {
+                    (FluentIcon::Download, labels.update_idle.to_owned(), true)
+                }
                 TitleBarUpdateState::Checking => {
                     (FluentIcon::Sync, labels.update_checking.to_owned(), false)
                 }
@@ -449,8 +451,8 @@ pub fn language_dropdown_items() -> Vec<ComboItem> {
 /// 计算语言自适应下拉菜单高度（按选项数量自适应，并在视口空间不足时钳制最大高度）。
 #[must_use]
 pub fn language_dropdown_height(item_count: usize, max_viewport_height: f32) -> f32 {
-    let raw = item_count as f32 * TITLE_BAR_LANGUAGE_ITEM_HEIGHT
-        + TITLE_BAR_LANGUAGE_PADDING_Y * 2.0;
+    let raw =
+        item_count as f32 * TITLE_BAR_LANGUAGE_ITEM_HEIGHT + TITLE_BAR_LANGUAGE_PADDING_Y * 2.0;
     if max_viewport_height.is_finite() && max_viewport_height > 0.0 {
         raw.min(max_viewport_height)
     } else {
@@ -729,10 +731,7 @@ impl TitleBarActionsState {
 
     /// 按动作清单原有顺序筛选出所有已钉住到标题栏外侧的动作。
     #[must_use]
-    pub fn pinned_items<'a>(
-        &self,
-        items: &'a [TitleBarActionItem],
-    ) -> Vec<&'a TitleBarActionItem> {
+    pub fn pinned_items<'a>(&self, items: &'a [TitleBarActionItem]) -> Vec<&'a TitleBarActionItem> {
         items
             .iter()
             .filter(|item| self.is_pinned(&item.id))
@@ -899,7 +898,9 @@ pub fn compute_title_bar_overflow_popover_layout(
             TITLE_BAR_OVERFLOW_ICON_SIZE,
         );
         let pin_button_rect = Rect::new(
-            origin_x + width - TITLE_BAR_OVERFLOW_ROW_PADDING_X - TITLE_BAR_OVERFLOW_PIN_BUTTON_SIZE,
+            origin_x + width
+                - TITLE_BAR_OVERFLOW_ROW_PADDING_X
+                - TITLE_BAR_OVERFLOW_PIN_BUTTON_SIZE,
             y + (TITLE_BAR_OVERFLOW_ROW_HEIGHT - TITLE_BAR_OVERFLOW_PIN_BUTTON_SIZE) * 0.5,
             TITLE_BAR_OVERFLOW_PIN_BUTTON_SIZE,
             TITLE_BAR_OVERFLOW_PIN_BUTTON_SIZE,
@@ -923,14 +924,9 @@ pub fn compute_title_bar_overflow_popover_layout(
 
 /// 为 `...` 溢出按钮构造语义无障碍节点。
 #[must_use]
-pub fn a11y_node_for_more_button(
-    rect: Rect,
-    locale: Locale,
-    popover_open: bool,
-) -> A11yNode {
+pub fn a11y_node_for_more_button(rect: Rect, locale: Locale, popover_open: bool) -> A11yNode {
     let labels = TitleBarActionsLabels::for_locale(locale);
-    A11yNode::new(Role::Button, labels.more_tooltip, rect)
-        .expanded(popover_open)
+    A11yNode::new(Role::Button, labels.more_tooltip, rect).expanded(popover_open)
 }
 
 /// 为标题栏动作图标按钮构造语义无障碍节点。
@@ -965,6 +961,14 @@ pub fn a11y_node_for_pin_button(
     } else {
         labels.pin_to_title_bar
     };
-    A11yNode::new(Role::Button, format!("{}: {}", action_label, item.label), rect)
-        .toggled(if pinned { Toggled::True } else { Toggled::False })
+    A11yNode::new(
+        Role::Button,
+        format!("{}: {}", action_label, item.label),
+        rect,
+    )
+    .toggled(if pinned {
+        Toggled::True
+    } else {
+        Toggled::False
+    })
 }
