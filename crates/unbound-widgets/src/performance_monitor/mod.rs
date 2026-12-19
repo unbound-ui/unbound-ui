@@ -14,6 +14,7 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::GpuPayload;
 use unbound_gpu::{FrameTiming, GpuMemoryWatermark, GpuPrimitiveInstance};
+use unbound_icons::{FluentIcon, IconSource};
 use unbound_input::{
     ActivationPolicy, CursorKind, FocusId, FocusNode, FocusScope, HitRegion, RovingOrientation,
     RovingPolicy, ScopeId, TabNavigationMode,
@@ -21,15 +22,18 @@ use unbound_input::{
 use unbound_math::{Rect, RectAnchor, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
+use unbound_theme::typography::{font_size, weight};
 
 use crate::overlay::{ACRYLIC_OVERLAY_RADIUS, AcrylicPreset, BackdropRequest};
 use crate::primitive::{
-    curve_stroke, dashed_line_stroke, glyphs as emit_glyphs, outlined, polyline_stroke, surface,
+    dashed_line_stroke, glyphs as emit_glyphs, outlined, polyline_stroke, surface,
 };
 use crate::surface_chrome::{
     OverlayElevationTier, SurfaceChrome, SurfaceContext, SurfaceOverride, SurfaceStyle,
 };
-use crate::{ControlState, FocusEmit, PointerPhase, WidgetOutput};
+use crate::{
+    ControlState, FocusEmit, IconDrawCommand, IconRenderOptions, PointerPhase, WidgetOutput,
+};
 
 pub mod status_bar_item;
 pub mod telemetry_types;
@@ -123,6 +127,12 @@ pub const fn is_performance_monitor_focus_key(node: u64, key: u64) -> bool {
         || key == metric_tab_key(node, 1)
         || key == metric_tab_key(node, 2)
         || key == metric_tab_key(node, 3)
+}
+
+/// 判断给定节点键是否属于以 `node` 为根的 `PerformanceMonitor` 浮层本体或其任一子控件。
+#[must_use]
+pub const fn is_performance_monitor_key(node: u64, key: u64) -> bool {
+    key == node || is_performance_monitor_focus_key(node, key)
 }
 
 /// 构造 `PerformanceMonitor` 独立的地标漫游焦点作用域（`is_landmark = true` + 单停点 `Roving`）。
@@ -798,30 +808,111 @@ pub fn place_performance_monitor(
     mode: PerformanceMonitorMode,
     margin: f32,
 ) -> Rect {
+    place_performance_monitor_with_safe_insets(
+        viewport,
+        corner,
+        mode,
+        margin,
+        unbound_abi::Edges::ZERO,
+    )
+}
+
+/// 根据视口矩形、停靠角、形态与安全区内边距计算浮层默认边界矩形。
+///
+/// 顶部停靠（`TopLeft` / `TopRight`）会在 `margin` 基础上动态叠加 `safe_insets.top`，
+/// 避免覆盖自定义标题栏与系统三键；无自定义标题栏时传入 [`unbound_abi::Edges::ZERO`] 即退化为默认边距，
+/// 兼容 LTR 与 RTL 方向且不硬编码标题栏高度。
+#[must_use]
+pub fn place_performance_monitor_with_safe_insets(
+    viewport: Rect,
+    corner: PerformanceMonitorCorner,
+    mode: PerformanceMonitorMode,
+    margin: f32,
+    safe_insets: unbound_abi::Edges,
+) -> Rect {
     let base = match mode {
         PerformanceMonitorMode::Compact => COMPACT_HUD_SIZE,
         PerformanceMonitorMode::Standard => STANDARD_HUD_SIZE,
         PerformanceMonitorMode::Expanded => EXPANDED_PANEL_MIN_SIZE,
     };
-    let w = base.x.min((viewport.size.x - margin * 2.0).max(140.0));
-    let h = base.y.min((viewport.size.y - margin * 2.0).max(30.0));
+    let top_inset = if safe_insets.top.is_finite() {
+        safe_insets.top.max(0.0)
+    } else {
+        0.0
+    };
+    let bottom_inset = if safe_insets.bottom.is_finite() {
+        safe_insets.bottom.max(0.0)
+    } else {
+        0.0
+    };
+    let left_inset = if safe_insets.left.is_finite() {
+        safe_insets.left.max(0.0)
+    } else {
+        0.0
+    };
+    let right_inset = if safe_insets.right.is_finite() {
+        safe_insets.right.max(0.0)
+    } else {
+        0.0
+    };
+    // 顶部停靠时若无有效 top_inset 则仍尊重侧边安全区，避免 RTL/LTR 下贴边侵入三键区。
+    let use_side_insets = top_inset <= 0.0;
+    let min_x = viewport.origin.x + margin + if use_side_insets { left_inset } else { 0.0 };
+    let max_x = viewport.max().x - margin - if use_side_insets { right_inset } else { 0.0 };
+    let min_y = viewport.origin.y + margin + top_inset;
+    let max_y = viewport.max().y - margin - bottom_inset;
+    let w = base.x.min((max_x - min_x).max(140.0));
+    let h = base.y.min((max_y - min_y).max(30.0));
     let x = match corner {
-        PerformanceMonitorCorner::TopLeft | PerformanceMonitorCorner::BottomLeft => {
-            viewport.origin.x + margin
-        }
+        PerformanceMonitorCorner::TopLeft | PerformanceMonitorCorner::BottomLeft => min_x,
         PerformanceMonitorCorner::TopRight | PerformanceMonitorCorner::BottomRight => {
-            (viewport.max().x - margin - w).max(viewport.origin.x + margin)
+            (max_x - w).max(min_x)
         }
     };
     let y = match corner {
-        PerformanceMonitorCorner::TopLeft | PerformanceMonitorCorner::TopRight => {
-            viewport.origin.y + margin
-        }
+        PerformanceMonitorCorner::TopLeft | PerformanceMonitorCorner::TopRight => min_y,
         PerformanceMonitorCorner::BottomLeft | PerformanceMonitorCorner::BottomRight => {
-            (viewport.max().y - margin - h).max(viewport.origin.y + margin)
+            (max_y - h).max(min_y)
         }
     };
     Rect::new(x, y, w, h)
+}
+
+/// 将任意性能浮层矩形夹紧在视口安全区内（含自定义标题栏顶部与侧边安全区）。
+#[must_use]
+pub fn clamp_performance_monitor_rect(
+    rect: Rect,
+    viewport: Rect,
+    margin: f32,
+    safe_insets: unbound_abi::Edges,
+) -> Rect {
+    let left_inset = if safe_insets.left.is_finite() {
+        safe_insets.left.max(0.0)
+    } else {
+        0.0
+    };
+    let right_inset = if safe_insets.right.is_finite() {
+        safe_insets.right.max(0.0)
+    } else {
+        0.0
+    };
+    let top_inset = if safe_insets.top.is_finite() {
+        safe_insets.top.max(0.0)
+    } else {
+        0.0
+    };
+    let bottom_inset = if safe_insets.bottom.is_finite() {
+        safe_insets.bottom.max(0.0)
+    } else {
+        0.0
+    };
+    let min_x = viewport.origin.x + margin + left_inset;
+    let max_x = (viewport.max().x - margin - right_inset - rect.size.x).max(min_x);
+    let min_y = viewport.origin.y + margin + top_inset;
+    let max_y = (viewport.max().y - margin - bottom_inset - rect.size.y).max(min_y);
+    let x = rect.origin.x.clamp(min_x, max_x);
+    let y = rect.origin.y.clamp(min_y, max_y);
+    Rect::new(x, y, rect.size.x, rect.size.y)
 }
 
 /// 性能监测器组件描述符。
@@ -839,6 +930,10 @@ pub struct PerformanceMonitorDesc {
     pub show_budget_line: bool,
     /// 当前是否处于冻结采样态（用于显示徽标与暂停/恢复图标）。
     pub paused: bool,
+    /// 当前悬停的子控件键（用于真实悬停微交互反馈）。
+    pub hovered_sub_key: Option<u64>,
+    /// 当前按下的子控件键（用于真实按下微交互反馈）。
+    pub pressed_sub_key: Option<u64>,
     /// 绘制基准 Z 层级。
     pub z: u16,
 }
@@ -856,11 +951,13 @@ impl PerformanceMonitorDesc {
             click_through: false,
             show_budget_line: true,
             paused: false,
+            hovered_sub_key: None,
+            pressed_sub_key: None,
             z: 1,
         }
     }
 
-    /// 按视口与停靠角构造浮层 HUD 描述符（默认应用内亚克力底板）。
+    /// 按视口与停靠角构造浮层 HUD 描述符（默认应用内亚克力底板与 `PERF_MONITOR_Z_BASE`）。
     #[must_use]
     pub fn floating(
         viewport: Rect,
@@ -878,7 +975,9 @@ impl PerformanceMonitorDesc {
             click_through: false,
             show_budget_line: true,
             paused: false,
-            z: unbound_abi::PORTAL_Z_BASE as u16 + 40,
+            hovered_sub_key: None,
+            pressed_sub_key: None,
+            z: unbound_abi::PERF_MONITOR_Z_BASE,
         }
     }
 
@@ -894,8 +993,16 @@ impl PerformanceMonitorDesc {
             click_through: false,
             show_budget_line: true,
             paused: false,
+            hovered_sub_key: None,
+            pressed_sub_key: None,
             z: 1,
         }
+    }
+
+    #[must_use]
+    pub const fn with_rect(mut self, rect: Rect) -> Self {
+        self.rect = rect;
+        self
     }
 
     #[must_use]
@@ -931,6 +1038,17 @@ impl PerformanceMonitorDesc {
     #[must_use]
     pub const fn with_paused(mut self, paused: bool) -> Self {
         self.paused = paused;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_pointer_states(
+        mut self,
+        hovered_sub_key: Option<u64>,
+        pressed_sub_key: Option<u64>,
+    ) -> Self {
+        self.hovered_sub_key = hovered_sub_key;
+        self.pressed_sub_key = pressed_sub_key;
         self
     }
 
@@ -1158,8 +1276,8 @@ fn emit_compact<T>(
         out,
         &label,
         Rect::new(rect.origin.x + 25.0, rect.origin.y, text_w, rect.size.y),
-        10.5,
-        600,
+        font_size::MICRO,
+        weight::SEMIBOLD,
         AlignX::Left,
         AlignY::Middle,
         Token::TEXT_PRIMARY,
@@ -1178,36 +1296,37 @@ fn emit_compact<T>(
         z + 2,
     );
 
-    // 最右侧展开图标按钮（`+` 解析矢量十字，使用内部控件底色令牌而非浮层壳）
+    // 最右侧幽灵展开图标按钮（Fluent 2 标准 `FluentIcon::Plus`，静止无硬框）
+    let toggle_key = toggle_button_key(node);
+    let compact_pressed = desc.pressed_sub_key == Some(toggle_key);
+    let compact_hovered = desc.hovered_sub_key == Some(toggle_key);
+    let compact_fill = if compact_pressed {
+        Token::CONTROL_PRESSED
+    } else if compact_hovered {
+        Token::CONTROL_HOVER
+    } else {
+        Token::NONE
+    };
+    let compact_border = if compact_hovered || compact_pressed {
+        Token::CARD_BORDER_HOVER
+    } else {
+        Token::NONE
+    };
     out.primitives.push(outlined(
         expand_rect,
-        5.0,
-        Token::CONTROL_FILL,
-        Token::CARD_BORDER,
+        4.0,
+        compact_fill,
+        compact_border,
         1.0,
         0.0,
         z + 2,
     ));
-    let ecx = expand_rect.center().x;
-    let ecy = expand_rect.center().y;
-    curve_stroke(
-        [ecx - 3.5, ecy],
-        [ecx + 3.5, ecy],
-        1.4,
-        Token::TEXT_PRIMARY,
-        z + 3,
-        &mut out.primitives,
-        &mut out.payloads,
-    );
-    curve_stroke(
-        [ecx, ecy - 3.5],
-        [ecx, ecy + 3.5],
-        1.4,
-        Token::TEXT_PRIMARY,
-        z + 3,
-        &mut out.primitives,
-        &mut out.payloads,
-    );
+    out.icons.push(IconDrawCommand::centered(
+        IconSource::fluent(FluentIcon::Plus),
+        expand_rect,
+        12.0,
+        IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(z + 3),
+    ));
 
     if !desc.click_through {
         let toggle_key = toggle_button_key(node);
@@ -1258,8 +1377,8 @@ fn emit_standard<T>(
         out,
         "PERFORMANCE",
         Rect::new(rect.origin.x + pad + 12.0, header_y, 92.0, 20.0),
-        9.5,
-        600,
+        font_size::MICRO,
+        weight::SEMIBOLD,
         AlignX::Left,
         AlignY::Middle,
         Token::TEXT_SECONDARY,
@@ -1293,187 +1412,82 @@ fn emit_standard<T>(
         out,
         &status_label,
         Rect::new(pause_rect.origin.x - badge_w - 6.0, header_y, badge_w, 20.0),
-        9.5,
-        600,
+        font_size::MICRO,
+        weight::SEMIBOLD,
         AlignX::Right,
         AlignY::Middle,
         dot_color,
         z + 2,
     );
 
-    // 绘制五个工具按钮底板与解析矢量图标（Pause / Copy / Corner / Collapse / Expand）
-    for (btn_rect, active) in [
-        (pause_rect, desc.paused),
-        (copy_rect, false),
-        (corner_rect, false),
-        (collapse_rect, false),
-        (expand_rect, false),
+    // 五个 Fluent 2 幽灵工具按钮 + 标准 `FluentIcon`（Pause / Copy / Corner / Collapse / Expand），
+    // 静止态无硬框底板，悬停/按下/激活态消费语义令牌，24 态图元与图标数量恒定。
+    let pause_icon = if desc.paused {
+        FluentIcon::Play
+    } else {
+        FluentIcon::Pause
+    };
+    for (btn_key, btn_rect, active, icon) in [
+        (pause_button_key(node), pause_rect, desc.paused, pause_icon),
+        (copy_button_key(node), copy_rect, false, FluentIcon::Copy),
+        (
+            corner_button_key(node),
+            corner_rect,
+            false,
+            FluentIcon::Snap,
+        ),
+        (
+            toggle_button_key(node),
+            collapse_rect,
+            false,
+            FluentIcon::Minus,
+        ),
+        (
+            expand_button_key(node),
+            expand_rect,
+            false,
+            FluentIcon::Plus,
+        ),
     ] {
+        let is_pressed = desc.pressed_sub_key == Some(btn_key);
+        let is_hovered = desc.hovered_sub_key == Some(btn_key);
+        let fill_tok = if is_pressed {
+            Token::CONTROL_PRESSED
+        } else if is_hovered {
+            Token::CONTROL_HOVER
+        } else if active {
+            Token::PRIMARY_SOFT
+        } else {
+            Token::NONE
+        };
+        let border_tok = if active {
+            Token::CONTROL_STROKE_SUBTLE
+        } else if is_hovered || is_pressed {
+            Token::CARD_BORDER_HOVER
+        } else {
+            Token::NONE
+        };
         out.primitives.push(outlined(
             btn_rect,
             4.0,
-            if active {
-                Token::PRIMARY_SOFT
-            } else {
-                Token::CONTROL_FILL
-            },
-            if active {
-                Token::PRIMARY
-            } else {
-                Token::CONTROL_STROKE_SUBTLE
-            },
+            fill_tok,
+            border_tok,
             1.0,
             0.0,
             z + 2,
         ));
+        let fg_tok = if active {
+            Token::PRIMARY
+        } else {
+            Token::TEXT_PRIMARY
+        };
+        out.icons.push(IconDrawCommand::centered(
+            IconSource::fluent(icon),
+            btn_rect,
+            12.0,
+            IconRenderOptions::new(fg_tok).with_z(z + 3),
+        ));
     }
-
-    // Pause / Resume 图标
-    let pcx = pause_rect.center().x;
-    let pcy = pause_rect.center().y;
-    let p_tok = if desc.paused {
-        Token::PRIMARY
-    } else {
-        Token::TEXT_PRIMARY
-    };
-    if desc.paused {
-        // 播放三角（恢复采样）
-        curve_stroke(
-            [pcx - 2.5, pcy - 3.5],
-            [pcx - 2.5, pcy + 3.5],
-            1.4,
-            p_tok,
-            z + 3,
-            &mut out.primitives,
-            &mut out.payloads,
-        );
-        curve_stroke(
-            [pcx - 2.5, pcy - 3.5],
-            [pcx + 3.5, pcy],
-            1.4,
-            p_tok,
-            z + 3,
-            &mut out.primitives,
-            &mut out.payloads,
-        );
-        curve_stroke(
-            [pcx + 3.5, pcy],
-            [pcx - 2.5, pcy + 3.5],
-            1.4,
-            p_tok,
-            z + 3,
-            &mut out.primitives,
-            &mut out.payloads,
-        );
-    } else {
-        // 双竖暂停线
-        curve_stroke(
-            [pcx - 2.2, pcy - 3.5],
-            [pcx - 2.2, pcy + 3.5],
-            1.6,
-            p_tok,
-            z + 3,
-            &mut out.primitives,
-            &mut out.payloads,
-        );
-        curve_stroke(
-            [pcx + 2.2, pcy - 3.5],
-            [pcx + 2.2, pcy + 3.5],
-            1.6,
-            p_tok,
-            z + 3,
-            &mut out.primitives,
-            &mut out.payloads,
-        );
-    }
-
-    // Copy 图标（双层重叠卡片）
-    let kcx = copy_rect.center().x;
-    let kcy = copy_rect.center().y;
-    out.primitives.push(outlined(
-        Rect::new(kcx - 3.5, kcy - 2.0, 5.5, 6.0),
-        1.0,
-        Token::NONE,
-        Token::TEXT_PRIMARY,
-        1.1,
-        0.0,
-        z + 3,
-    ));
-    out.primitives.push(outlined(
-        Rect::new(kcx - 1.5, kcy - 4.0, 5.5, 6.0),
-        1.0,
-        Token::CONTROL_FILL,
-        Token::TEXT_PRIMARY,
-        1.1,
-        0.0,
-        z + 3,
-    ));
-
-    // Corner Snap 图标（角落折角）
-    let ccx = corner_rect.center().x;
-    let ccy = corner_rect.center().y;
-    curve_stroke(
-        [ccx - 3.5, ccy - 3.5],
-        [ccx + 3.5, ccy - 3.5],
-        1.3,
-        Token::TEXT_PRIMARY,
-        z + 3,
-        &mut out.primitives,
-        &mut out.payloads,
-    );
-    curve_stroke(
-        [ccx + 3.5, ccy - 3.5],
-        [ccx + 3.5, ccy + 3.5],
-        1.3,
-        Token::TEXT_PRIMARY,
-        z + 3,
-        &mut out.primitives,
-        &mut out.payloads,
-    );
-    curve_stroke(
-        [ccx - 3.0, ccy + 3.0],
-        [ccx + 2.5, ccy - 2.5],
-        1.3,
-        Token::TEXT_PRIMARY,
-        z + 3,
-        &mut out.primitives,
-        &mut out.payloads,
-    );
-
-    // Collapse 图标（水平短横 `-`）
-    let lcx = collapse_rect.center().x;
-    let lcy = collapse_rect.center().y;
-    curve_stroke(
-        [lcx - 3.5, lcy],
-        [lcx + 3.5, lcy],
-        1.5,
-        Token::TEXT_PRIMARY,
-        z + 3,
-        &mut out.primitives,
-        &mut out.payloads,
-    );
-
-    // Expand 图标（`+`）
-    let xcx = expand_rect.center().x;
-    let xcy = expand_rect.center().y;
-    curve_stroke(
-        [xcx - 3.5, xcy],
-        [xcx + 3.5, xcy],
-        1.4,
-        Token::TEXT_PRIMARY,
-        z + 3,
-        &mut out.primitives,
-        &mut out.payloads,
-    );
-    curve_stroke(
-        [xcx, xcy - 3.5],
-        [xcx, xcy + 3.5],
-        1.4,
-        Token::TEXT_PRIMARY,
-        z + 3,
-        &mut out.primitives,
-        &mut out.payloads,
-    );
 
     // 2. 双栏核心 KPI 卡（FPS + Frame ms）
     let kpi_y = header_y + 26.0;
@@ -1514,8 +1528,8 @@ fn emit_standard<T>(
                 (card.size.x - 16.0).max(20.0),
                 22.0,
             ),
-            15.0,
-            700,
+            font_size::SUBTITLE,
+            weight::SEMIBOLD,
             AlignX::Center,
             AlignY::Middle,
             val_col,
@@ -1530,8 +1544,8 @@ fn emit_standard<T>(
                 (card.size.x - 12.0).max(20.0),
                 14.0,
             ),
-            8.5,
-            400,
+            font_size::MICRO,
+            weight::REGULAR,
             AlignX::Center,
             AlignY::Middle,
             Token::TEXT_SECONDARY,
@@ -1563,23 +1577,35 @@ fn emit_standard<T>(
         );
         tab_rects[idx] = tr;
         let selected = desc.metric == metric;
-        if selected {
-            out.primitives.push(outlined(
-                tr,
-                4.0,
-                Token::PRIMARY_SOFT,
-                Token::CONTROL_STROKE_SUBTLE,
-                1.0,
-                0.0,
-                z + 2,
-            ));
+        let tab_key = metric_tab_key(node, idx);
+        let tab_pressed = desc.pressed_sub_key == Some(tab_key);
+        let tab_hovered = desc.hovered_sub_key == Some(tab_key);
+        if selected || tab_hovered || tab_pressed {
+            let tab_fill = if tab_pressed {
+                Token::CONTROL_PRESSED
+            } else if tab_hovered && !selected {
+                Token::CONTROL_HOVER
+            } else {
+                Token::PRIMARY_SOFT
+            };
+            let tab_border = if selected {
+                Token::CONTROL_STROKE_SUBTLE
+            } else {
+                Token::CARD_BORDER_HOVER
+            };
+            out.primitives
+                .push(outlined(tr, 4.0, tab_fill, tab_border, 1.0, 0.0, z + 2));
         }
         push_text(
             out,
             metric.short_label(),
             tr,
-            8.5,
-            if selected { 600 } else { 500 },
+            font_size::MICRO,
+            if selected {
+                weight::SEMIBOLD
+            } else {
+                weight::REGULAR
+            },
             AlignX::Center,
             AlignY::Middle,
             if selected {
@@ -1591,10 +1617,13 @@ fn emit_standard<T>(
         );
     }
 
-    // 4. 底部锚定区：紧凑底栏 + CPU/GPU 堆叠占比条（严格收在 `rect.max().y - pad` 内）
+    // 4. 底部锚定区：紧凑底栏 + CPU/GPU 图例与细圆角比例条（严格收在 `rect.max().y - pad` 内）
     let footer_h = 14.0;
     let footer_y = (rect.max().y - pad - footer_h).max(tabs_y + tabs_h + 4.0);
-    let cpu_bar_h = 22.0;
+    let legend_h = 14.0;
+    let bar_gap = 5.0;
+    let bar_h = 7.0;
+    let cpu_bar_h = legend_h + bar_gap + bar_h;
     let cpu_bar_y = footer_y - cpu_bar_h - 6.0;
 
     let cap_str = if snap.fps_limit == 0 {
@@ -1616,8 +1645,8 @@ fn emit_standard<T>(
             out,
             &footer_text,
             Rect::new(rect.origin.x + pad, footer_y, inner_w, footer_h),
-            8.5,
-            400,
+            font_size::MICRO,
+            weight::REGULAR,
             AlignX::Center,
             AlignY::Middle,
             Token::TEXT_SECONDARY,
@@ -1625,79 +1654,96 @@ fn emit_standard<T>(
         );
     }
 
-    // CPU / GPU 堆叠比例条
+    // CPU / GPU 拆解：上方双端独立图例 + 下方细圆角双段比例条（永不溢出且 24 态图元数恒定）
     if cpu_bar_y >= tabs_y + tabs_h + 6.0 {
         let cpu_ms = snap.cpu.total_ms();
         let gpu_ms = snap.gpu.map_or(0.0, |g| g.total_ms);
         let sum_ms = (cpu_ms + gpu_ms).max(0.001);
-        let cpu_frac = (cpu_ms / sum_ms).clamp(0.15, 0.85);
-        let bar_rect = Rect::new(rect.origin.x + pad, cpu_bar_y, inner_w, cpu_bar_h);
-        out.primitives.push(outlined(
-            bar_rect,
-            5.0,
-            Token::SURFACE_SUNKEN,
-            Token::CARD_BORDER,
-            1.0,
-            0.0,
-            z + 1,
-        ));
-        let cpu_w = ((inner_w - 4.0) * cpu_frac).max(24.0);
-        let gpu_w = (inner_w - 4.0 - cpu_w - 2.0).max(0.0);
-        let cpu_seg = Rect::new(
-            bar_rect.origin.x + 2.0,
-            bar_rect.origin.y + 2.0,
-            cpu_w,
-            cpu_bar_h - 4.0,
-        );
+        let cpu_frac = if snap.gpu.is_some() {
+            (cpu_ms / sum_ms).clamp(0.08, 0.92)
+        } else {
+            1.0
+        };
+
+        let dot_size = 6.0;
+        let dot_y = cpu_bar_y + (legend_h - dot_size) * 0.5;
+        let half_w = ((inner_w - 8.0) * 0.5).max(40.0);
+
+        // 左侧图例：圆点 + CPU 耗时
+        let left_dot = Rect::new(rect.origin.x + pad, dot_y, dot_size, dot_size);
         out.primitives
-            .push(surface(cpu_seg, 3.0, Token::PRIMARY, z + 2));
+            .push(surface(left_dot, dot_size * 0.5, Token::PRIMARY, z + 2));
         let cpu_label = format!("CPU {:.2} ms", cpu_ms);
         push_text(
             out,
             &cpu_label,
             Rect::new(
-                cpu_seg.origin.x + 6.0,
-                cpu_seg.origin.y,
-                (cpu_seg.size.x - 8.0).max(20.0),
-                cpu_seg.size.y,
+                left_dot.max().x + 5.0,
+                cpu_bar_y,
+                (half_w - dot_size - 5.0).max(24.0),
+                legend_h,
             ),
-            8.5,
-            600,
+            font_size::MICRO,
+            weight::REGULAR,
             AlignX::Left,
             AlignY::Middle,
-            Token::ON_PRIMARY,
-            z + 3,
+            Token::TEXT_PRIMARY,
+            z + 2,
         );
-        if gpu_w >= 24.0 {
-            let gpu_seg = Rect::new(
-                cpu_seg.max().x + 2.0,
-                bar_rect.origin.y + 2.0,
-                gpu_w,
-                cpu_bar_h - 4.0,
-            );
-            out.primitives
-                .push(surface(gpu_seg, 3.0, Token::WARNING, z + 2));
-            let gpu_label = snap.gpu.map_or_else(
-                || "GPU N/A".to_owned(),
-                |g| format!("GPU {:.2} ms", g.total_ms),
-            );
-            push_text(
-                out,
-                &gpu_label,
-                Rect::new(
-                    gpu_seg.origin.x + 4.0,
-                    gpu_seg.origin.y,
-                    (gpu_seg.size.x - 8.0).max(20.0),
-                    gpu_seg.size.y,
-                ),
-                8.5,
-                600,
-                AlignX::Right,
-                AlignY::Middle,
-                Token::ON_PRIMARY,
-                z + 3,
-            );
-        }
+
+        // 右侧图例：GPU 耗时 / N/A + 圆点
+        let right_dot = Rect::new(rect.max().x - pad - dot_size, dot_y, dot_size, dot_size);
+        out.primitives.push(surface(
+            right_dot,
+            dot_size * 0.5,
+            Token::CONTROL_STROKE_STRONG,
+            z + 2,
+        ));
+        let gpu_label = snap.gpu.map_or_else(
+            || "GPU N/A".to_owned(),
+            |g| format!("GPU {:.2} ms", g.total_ms),
+        );
+        push_text(
+            out,
+            &gpu_label,
+            Rect::new(
+                right_dot.origin.x - 5.0 - (half_w - dot_size - 5.0).max(24.0),
+                cpu_bar_y,
+                (half_w - dot_size - 5.0).max(24.0),
+                legend_h,
+            ),
+            font_size::MICRO,
+            weight::REGULAR,
+            AlignX::Right,
+            AlignY::Middle,
+            Token::TEXT_SECONDARY,
+            z + 2,
+        );
+
+        // 下方 7px 细圆角双段比例条（无内嵌文字，遵循 ADR-0127 克制配色）
+        let bar_y = cpu_bar_y + legend_h + bar_gap;
+        let bar_rect = Rect::new(rect.origin.x + pad, bar_y, inner_w, bar_h);
+        out.primitives
+            .push(surface(bar_rect, bar_h * 0.5, Token::SURFACE_SUNKEN, z + 1));
+
+        let seg_gap = if snap.gpu.is_some() { 2.0 } else { 0.0 };
+        let usable_w = (inner_w - seg_gap).max(0.0);
+        let cpu_w = (usable_w * cpu_frac).clamp(0.0, usable_w);
+        let gpu_w = if snap.gpu.is_some() {
+            (usable_w - cpu_w).max(0.0)
+        } else {
+            0.0
+        };
+        let cpu_seg = Rect::new(bar_rect.origin.x, bar_y, cpu_w, bar_h);
+        out.primitives
+            .push(surface(cpu_seg, bar_h * 0.5, Token::PRIMARY, z + 2));
+        let gpu_seg = Rect::new(cpu_seg.max().x + seg_gap, bar_y, gpu_w, bar_h);
+        out.primitives.push(surface(
+            gpu_seg,
+            bar_h * 0.5,
+            Token::CONTROL_STROKE_STRONG,
+            z + 2,
+        ));
     }
 
     // 5. 严格受控的滚动图表区（绝不向下冲出卡片边框）
@@ -1881,7 +1927,7 @@ fn emit_expanded<T>(
                 cell.size.x - 20.0,
                 12.0,
             ),
-            8.5,
+            font_size::MICRO,
             600,
             AlignX::Left,
             AlignY::Middle,
@@ -1897,7 +1943,7 @@ fn emit_expanded<T>(
                 cell.size.x - 20.0,
                 22.0,
             ),
-            15.5,
+            font_size::SUBTITLE,
             600,
             AlignX::Left,
             AlignY::Middle,
@@ -1913,7 +1959,7 @@ fn emit_expanded<T>(
                 cell.size.x - 20.0,
                 13.0,
             ),
-            8.5,
+            font_size::MICRO,
             400,
             AlignX::Left,
             AlignY::Middle,
@@ -1966,7 +2012,7 @@ fn emit_expanded<T>(
         out,
         desc.metric.label(),
         metric_rect,
-        9.5,
+        font_size::MICRO,
         600,
         AlignX::Center,
         AlignY::Middle,
@@ -2014,7 +2060,7 @@ fn emit_expanded<T>(
             out,
             text,
             r,
-            9.0,
+            font_size::MICRO,
             500,
             AlignX::Center,
             AlignY::Middle,
@@ -2038,7 +2084,7 @@ fn emit_expanded<T>(
                 hint_w,
                 20.0,
             ),
-            8.5,
+            font_size::MICRO,
             400,
             AlignX::Right,
             AlignY::Middle,
@@ -2133,7 +2179,7 @@ fn emit_expanded<T>(
             out,
             "GPU timing: N/A",
             Rect::new(right_rect.origin.x + 10.0, ry, bar_w, 18.0),
-            9.0,
+            font_size::MICRO,
             500,
             AlignX::Left,
             AlignY::Middle,
@@ -2161,7 +2207,7 @@ fn emit_expanded<T>(
             out,
             &pool_text,
             Rect::new(right_rect.origin.x + 10.0, ry, bar_w, 16.0),
-            8.5,
+            font_size::MICRO,
             500,
             AlignX::Left,
             AlignY::Middle,
@@ -2175,7 +2221,7 @@ fn emit_expanded<T>(
             out,
             &tlsf_text,
             Rect::new(right_rect.origin.x + 10.0, ry, bar_w, 16.0),
-            8.5,
+            font_size::MICRO,
             400,
             AlignX::Left,
             AlignY::Middle,
@@ -2215,7 +2261,7 @@ fn emit_expanded<T>(
                     (chip.size.x - 16.0).max(20.0),
                     chip.size.y,
                 ),
-                9.0,
+                font_size::MICRO,
                 500,
                 AlignX::Left,
                 AlignY::Middle,
@@ -2275,7 +2321,7 @@ fn emit_stage_row<T>(
         out,
         label,
         Rect::new(row.origin.x, row.origin.y, row.size.x * 0.58, 12.0),
-        8.5,
+        font_size::MICRO,
         500,
         AlignX::Left,
         AlignY::Middle,
@@ -2291,7 +2337,7 @@ fn emit_stage_row<T>(
             row.size.x * 0.42,
             12.0,
         ),
-        8.5,
+        font_size::MICRO,
         600,
         AlignX::Right,
         AlignY::Middle,
@@ -2395,7 +2441,7 @@ fn emit_history_bars(
             let h = (plot.size.y * frac).max(1.5);
             let x = plot.origin.x + idx as f32 * step;
             let color = if sample.is_idle_wake {
-                Token::TEXT_SECONDARY
+                Token::CONTROL_STROKE_STRONG
             } else if metric == PerformanceChartMetric::FrameTimeMs && val > budget_ms {
                 Token::ERROR
             } else if metric == PerformanceChartMetric::FrameTimeMs && val > budget_ms * 0.75 {
@@ -2565,5 +2611,84 @@ mod tests {
         for (corner, expected) in pairs {
             assert_eq!(RectAnchor::from(corner), expected);
         }
+    }
+
+    #[test]
+    fn stable_shape_24_states_and_fluent_icon_bar_contract() {
+        let snap = PerformanceSnapshot::catalog_preview();
+        let vp = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        for mode in [
+            PerformanceMonitorMode::Compact,
+            PerformanceMonitorMode::Standard,
+        ] {
+            let desc = PerformanceMonitorDesc::floating(
+                vp,
+                PerformanceMonitorCorner::BottomRight,
+                mode,
+                snap.clone(),
+            );
+            let mut prim_counts = Vec::new();
+            let mut icon_counts = Vec::new();
+            for phase in [
+                PointerPhase::Idle,
+                PointerPhase::Hovered,
+                PointerPhase::Pressed,
+            ] {
+                for focused in [false, true] {
+                    for disabled in [false, true] {
+                        for selected in [false, true] {
+                            let state = ControlState {
+                                phase,
+                                focused,
+                                focus_visible: focused,
+                                disabled,
+                                selected,
+                            };
+                            let out = emit_performance_monitor(88, &desc, state);
+                            prim_counts.push(out.primitives.len());
+                            icon_counts.push(out.icons.len());
+                        }
+                    }
+                }
+            }
+            assert_eq!(prim_counts.len(), 24);
+            assert!(
+                prim_counts.iter().all(|&c| c == prim_counts[0]),
+                "{mode:?} primitive count must be constant across 24 states: {prim_counts:?}"
+            );
+            assert!(
+                icon_counts.iter().all(|&c| c == icon_counts[0]),
+                "{mode:?} icon count must be constant across 24 states: {icon_counts:?}"
+            );
+        }
+
+        let std_desc = PerformanceMonitorDesc::floating(
+            vp,
+            PerformanceMonitorCorner::TopRight,
+            PerformanceMonitorMode::Standard,
+            snap,
+        );
+        let std_out = emit_performance_monitor(89, &std_desc, ControlState::default());
+        assert_eq!(std_out.icons.len(), 5);
+        assert_eq!(
+            std_out.icons[0].source,
+            IconSource::fluent(FluentIcon::Pause)
+        );
+        assert_eq!(
+            std_out.icons[1].source,
+            IconSource::fluent(FluentIcon::Copy)
+        );
+        assert_eq!(
+            std_out.icons[2].source,
+            IconSource::fluent(FluentIcon::Snap)
+        );
+        assert_eq!(
+            std_out.icons[3].source,
+            IconSource::fluent(FluentIcon::Minus)
+        );
+        assert_eq!(
+            std_out.icons[4].source,
+            IconSource::fluent(FluentIcon::Plus)
+        );
     }
 }

@@ -14,14 +14,17 @@ use std::collections::{HashMap, VecDeque};
 
 use crate::AppKey;
 use crate::telemetry::DEFAULT_RAM_SAMPLE_INTERVAL_MS;
+use unbound_abi::Edges;
 use unbound_devtools::FocusPayload;
 use unbound_gpu::{FrameStats, FrameTiming, GpuMemoryWatermark, TlsfTopologySnapshot};
 use unbound_input::{FocusId, ScopeId};
+use unbound_math::{Rect, Vec2};
 use unbound_widgets::{
     CpuStageTiming, CustomMetric, DEFAULT_PERF_BUDGET_MS, DEFAULT_PERF_HISTORY_CAP,
-    FocusVisualSpec, GpuStageTiming, PerformanceChartMetric, PerformanceFrameSample,
-    PerformanceMonitorAction, PerformanceMonitorCorner, PerformanceMonitorMode,
-    PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks, WidgetOutput,
+    DEFAULT_PERF_MARGIN, FocusVisualSpec, GpuStageTiming, PerformanceChartMetric,
+    PerformanceFrameSample, PerformanceMonitorAction, PerformanceMonitorCorner,
+    PerformanceMonitorMode, PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
+    WidgetOutput, clamp_performance_monitor_rect, place_performance_monitor_with_safe_insets,
 };
 
 pub use unbound_widgets::{
@@ -45,6 +48,12 @@ pub const fn is_perf_monitor_focus_id(id: FocusId) -> bool {
         MANAGED_PERF_MONITOR_KEY,
         id.raw(),
     )
+}
+
+/// 判断给定节点键是否属于 `F9` 托管性能监测器浮层本体或任一子控件。
+#[must_use]
+pub const fn is_perf_monitor_key(key: u64) -> bool {
+    unbound_widgets::performance_monitor::is_performance_monitor_key(MANAGED_PERF_MONITOR_KEY, key)
 }
 
 /// 基于 `PerformanceMonitor` 纯发射输出构建无头 [`FocusPayload`]（遵循 ADR-0087）。
@@ -460,6 +469,18 @@ pub struct PerformanceCollector {
     pub click_through: bool,
     /// 是否由运行时自动挂载窗口级浮层（默认 `true`）。
     pub managed_overlay: bool,
+    /// 用户拖拽 F9 浮层产生的纯内存偏移量（零磁盘持久化，点击停靠角轮换按钮时归零）。
+    pub drag_offset: Vec2,
+    /// 当前是否正在拖拽 F9 浮层。
+    pub(crate) drag_active: bool,
+    /// 拖拽起点指针坐标。
+    drag_start_pointer: Vec2,
+    /// 拖拽起点对应的历史偏移量。
+    drag_start_offset: Vec2,
+    /// 上次指针命中的 F9 节点键（用于精确驱动悬停重绘）。
+    pub(crate) last_hover_key: Option<u64>,
+    /// 当前帧活跃的 F9 Tooltip 锚点（`(key, text, rect)`），与 `sub_a11y` 同源单一真值。
+    pub(crate) tooltip_anchors: Vec<(u64, String, Rect)>,
 }
 
 impl Default for PerformanceCollector {
@@ -497,7 +518,22 @@ impl PerformanceCollector {
             managed_hotkey: Some(AppKey::F(9)),
             click_through: false,
             managed_overlay: true,
+            drag_offset: Vec2::ZERO,
+            drag_active: false,
+            drag_start_pointer: Vec2::ZERO,
+            drag_start_offset: Vec2::ZERO,
+            last_hover_key: None,
+            tooltip_anchors: Vec::new(),
         }
+    }
+
+    /// 按节点键查询当前帧活跃的 F9 Tooltip 文本与锚点矩形（与 `sub_a11y` 同源）。
+    #[must_use]
+    pub fn tooltip_anchor(&self, key: u64) -> Option<(&str, Rect)> {
+        self.tooltip_anchors
+            .iter()
+            .find(|(k, _, _)| *k == key)
+            .map(|(_, text, rect)| (text.as_str(), *rect))
     }
 
     /// 返回当前只读性能快照。
@@ -802,8 +838,92 @@ impl PerformanceCollector {
         if !self.monitor_state.visible {
             return PerformanceMonitorAction::None;
         }
-        self.monitor_state
-            .handle_action(MANAGED_PERF_MONITOR_KEY, clicked_key)
+        let action = self
+            .monitor_state
+            .handle_action(MANAGED_PERF_MONITOR_KEY, clicked_key);
+        if matches!(action, PerformanceMonitorAction::CornerChanged(_)) {
+            self.clear_drag_offset();
+        }
+        action
+    }
+
+    /// 返回当前是否正在拖拽 `F9` 浮层。
+    #[must_use]
+    pub const fn is_dragging(&self) -> bool {
+        self.drag_active
+    }
+
+    /// 启动 `F9` 浮层左键拖拽会话（记录起点指针与当前偏移）。
+    pub fn begin_drag(&mut self, pointer: Vec2) {
+        self.drag_active = true;
+        self.drag_start_pointer = pointer;
+        self.drag_start_offset = self.drag_offset;
+    }
+
+    /// 更新 `F9` 浮层拖拽中的实时内存偏移量。
+    pub fn update_drag(&mut self, pointer: Vec2) {
+        if !self.drag_active {
+            return;
+        }
+        self.drag_offset = self.drag_start_offset + (pointer - self.drag_start_pointer);
+    }
+
+    /// 结束 `F9` 浮层拖拽并将最终矩形夹紧到安全区内（仅更新内存偏移，零磁盘持久化）。
+    pub fn end_drag(&mut self, viewport: Rect, safe_insets: Edges) {
+        if !self.drag_active {
+            return;
+        }
+        self.drag_active = false;
+        let base = place_performance_monitor_with_safe_insets(
+            viewport,
+            self.monitor_state.corner,
+            self.monitor_state.mode,
+            DEFAULT_PERF_MARGIN,
+            safe_insets,
+        );
+        let moved = Rect::new(
+            base.origin.x + self.drag_offset.x,
+            base.origin.y + self.drag_offset.y,
+            base.size.x,
+            base.size.y,
+        );
+        let clamped =
+            clamp_performance_monitor_rect(moved, viewport, DEFAULT_PERF_MARGIN, safe_insets);
+        self.drag_offset = clamped.origin - base.origin;
+    }
+
+    /// 取消进行中的 `F9` 浮层拖拽（恢复至拖拽起始偏移）。
+    pub fn cancel_drag(&mut self) {
+        if self.drag_active {
+            self.drag_active = false;
+            self.drag_offset = self.drag_start_offset;
+        }
+    }
+
+    /// 清除自定义拖拽偏移，回到当前停靠角标准位置。
+    pub fn clear_drag_offset(&mut self) {
+        self.drag_active = false;
+        self.drag_offset = Vec2::ZERO;
+        self.drag_start_offset = Vec2::ZERO;
+    }
+
+    /// 计算 `F9` 托管浮层当前帧的有效矩形（安全区停靠 + 内存拖拽偏移 + 安全区夹紧）。
+    #[must_use]
+    pub fn effective_overlay_rect(&self, viewport: Rect, safe_insets: Edges) -> Rect {
+        let base = place_performance_monitor_with_safe_insets(
+            viewport,
+            self.monitor_state.corner,
+            self.monitor_state.mode,
+            DEFAULT_PERF_MARGIN,
+            safe_insets,
+        );
+        let moved = Rect::new(
+            base.origin.x + self.drag_offset.x,
+            base.origin.y + self.drag_offset.y,
+            base.size.x,
+            base.size.y,
+        );
+        clamp_performance_monitor_rect(moved, viewport, DEFAULT_PERF_MARGIN, safe_insets)
     }
 
     /// 处理托管浮层子部件点击（折叠/展开、切换曲线指标）；命中返回 `true`。

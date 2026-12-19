@@ -404,6 +404,7 @@ pub use performance::{
     PERF_MONITOR_FOCUS_SCOPE_ID, PerformanceBaselineSample, PerformanceCollector,
     PerformanceDiffReport, PerformanceMetricDelta, PerformanceRecordingSummary, TelemetryConsumer,
     TelemetryConsumers, TelemetryMode, compute_performance_diff, is_perf_monitor_focus_id,
+    is_perf_monitor_key,
 };
 pub use persistence::{
     AxisDesiredSize, DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, LogicalScrollRestoreTicket,
@@ -23015,6 +23016,15 @@ impl<A: Application> AppRuntime<A> {
     }
 
     pub(crate) fn has_tooltip_blocking_overlay_for_anchor(&self, anchor: Option<u64>) -> bool {
+        if anchor.is_some_and(|a| {
+            self.performance.is_overlay_visible()
+                && !self.performance.click_through
+                && is_perf_monitor_key(a)
+        }) {
+            // F9 浮层位于 `DEVTOOLS_Z_BASE`（严格高于全部业务 `LayerTier::TopMost`），
+            // 业务模态/弹出层不阻断其自身 Tooltip。
+            return false;
+        }
         if !self.active_select_popups.is_empty() {
             let Some((popup_owner_key, _, _, _)) =
                 anchor.and_then(|a| self.find_active_select_popup_tooltip_anchor(a))
@@ -25168,6 +25178,30 @@ impl<A: Application> AppRuntime<A> {
         // 无论 DevTools 是否短路消费移动事件，都同步更新路由器最近坐标，
         // 杜绝后续 `set_regions` 重放进入面板前的陈旧宿主坐标导致光标闪烁。
         self.router.set_last_position(pos);
+        if self.performance.managed_overlay
+            && self.performance.is_overlay_visible()
+            && !self.performance.click_through
+        {
+            if self.performance.is_dragging() {
+                self.performance.update_drag(pos);
+                self.ctx.pointer = self.to_host_pointer(pos);
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::PAINT;
+                return DirtyFlags::PAINT;
+            }
+            let hover_key = self
+                .router
+                .pick(pos)
+                .map(|hit| hit.node)
+                .filter(|&k| is_perf_monitor_key(k));
+            if hover_key != self.performance.last_hover_key {
+                self.performance.last_hover_key = hover_key;
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::PAINT;
+            }
+        } else if self.performance.last_hover_key.is_some() {
+            self.performance.last_hover_key = None;
+        }
         if let Some(flags) = self.handle_exploded_hud_pointer_move(pos) {
             self.ctx.pointer = self.to_host_pointer(pos);
             return flags;
@@ -25550,29 +25584,39 @@ impl<A: Application> AppRuntime<A> {
                 return DirtyFlags::PAINT;
             }
         }
-        if button == PointerButton::Left
-            && self.performance.managed_overlay
+        if self.performance.managed_overlay
             && self.performance.is_overlay_visible()
             && !self.performance.click_through
+            && let Some(hit_node) = self.router.pick(pos).map(|hit| hit.node)
+            && is_perf_monitor_key(hit_node)
         {
-            if let Some(hit_node) = self.router.pick(pos).map(|hit| hit.node) {
-                let fid = FocusId::new(hit_node);
-                if is_perf_monitor_focus_id(fid) {
-                    let prev_focus = self.focus.focused();
-                    self.record_perf_monitor_return_focus(prev_focus, Some(fid));
-                    if self.collector.focus_tree().is_focusable(fid) {
-                        let _ = self.focus.request_focus_in_tree(
-                            self.collector.focus_tree(),
-                            fid,
-                            FocusCause::Pointer,
-                        );
-                        self.sync_focus_context();
-                    }
-                }
-                if let Some(perf_dirty) = self.handle_perf_monitor_control_action(hit_node) {
-                    return perf_dirty;
+            if button != PointerButton::Left {
+                // 非穿透模式下同步消费右键与中键，避免穿透至底层误弹业务右键菜单或触发自动滚屏。
+                self.suppress_pointer_up_button = Some(button);
+                self.ctx.pointer = self.to_host_pointer(pos);
+                return DirtyFlags::NONE;
+            }
+            let fid = FocusId::new(hit_node);
+            if is_perf_monitor_focus_id(fid) {
+                let prev_focus = self.focus.focused();
+                self.record_perf_monitor_return_focus(prev_focus, Some(fid));
+                if self.collector.focus_tree().is_focusable(fid) {
+                    let _ = self.focus.request_focus_in_tree(
+                        self.collector.focus_tree(),
+                        fid,
+                        FocusCause::Pointer,
+                    );
+                    self.sync_focus_context();
                 }
             }
+            if let Some(perf_dirty) = self.handle_perf_monitor_control_action(hit_node) {
+                return perf_dirty;
+            }
+            self.performance.begin_drag(pos);
+            self.ctx.pointer = self.to_host_pointer(pos);
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::PAINT;
+            return DirtyFlags::PAINT;
         }
         if self.auto_scroll.is_some() {
             self.ctx.pointer = pos;
@@ -26141,6 +26185,17 @@ impl<A: Application> AppRuntime<A> {
 
     /// 释放 `button`。
     pub fn pointer_up(&mut self, pos: Vec2, button: PointerButton) -> DirtyFlags {
+        if button == PointerButton::Left && self.performance.is_dragging() {
+            self.performance.update_drag(pos);
+            let vp = self.devtools_content_viewport();
+            let viewport_rect = Rect::new(vp.origin.x, vp.origin.y, vp.size.x, vp.size.y);
+            let safe_insets = self.perf_monitor_safe_insets();
+            self.performance.end_drag(viewport_rect, safe_insets);
+            self.ctx.pointer = self.to_host_pointer(pos);
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::PAINT;
+            return DirtyFlags::PAINT;
+        }
         if let Some(flags) = self.handle_exploded_hud_pointer_up(pos, button) {
             return flags;
         }
@@ -26398,6 +26453,7 @@ impl<A: Application> AppRuntime<A> {
         let _ = self.ctx.set_scale_osd_pressed(None);
         self.app_cursor_override = None;
         self.inspector.cancel_drags();
+        self.performance.cancel_drag();
         self.inspector.clear_pick_swallow_next_up();
         self.inspector.clear_panel_swallow_next_up();
         self.clear_exploded_capture_and_gestures();
@@ -29741,6 +29797,19 @@ impl<A: Application> AppRuntime<A> {
             );
             let layout_started = Instant::now();
             self.layout_pending(pass_dirty.contains(DirtyFlags::LAYOUT) || reordered_any);
+            // F9 独立性能浮层的 Tooltip 锚点位于宿主视图之外，需在对账前保留登记；`click_through` 或隐藏态立即清空。
+            if self.performance.managed_overlay
+                && self.performance.is_overlay_visible()
+                && !self.performance.click_through
+            {
+                for &(anchor_key, _, _) in &self.performance.tooltip_anchors {
+                    self.managed_tooltip
+                        .registered_anchors
+                        .insert(anchor_key, unbound_widgets::TOOLTIP_DELAY_MS as u64);
+                }
+            } else {
+                self.performance.tooltip_anchors.clear();
+            }
             // 上下文菜单（含级联子菜单）的托管工具提示锚点在 `layout_pending` 阶段登记，因此统一在布局发射后对账。
             self.reconcile_managed_tooltip_after_view();
             // 原生越界弹出窗检测放在 `layout_pending` 之后，确保直接使用本帧单帧自适应测量落位后的精确边界。
@@ -30749,16 +30818,49 @@ impl<A: Application> AppRuntime<A> {
                 host_content_vp.size.x,
                 host_content_vp.size.y,
             );
+            let safe_insets = self.perf_monitor_safe_insets();
+            let overlay_rect = self
+                .performance
+                .effective_overlay_rect(viewport_rect, safe_insets);
+            let is_dragging = self.performance.is_dragging();
+            let (hovered_key, pressed_key) = if self.performance.click_through {
+                (None, None)
+            } else {
+                let hovered = self
+                    .router
+                    .hover()
+                    .filter(|&k| is_perf_monitor_key(k))
+                    .or(self.performance.last_hover_key);
+                let pressed = self
+                    .router
+                    .pointer()
+                    .pressed()
+                    .filter(|&k| is_perf_monitor_key(k));
+                (hovered, pressed)
+            };
+            let phase = if is_dragging || pressed_key.is_some() {
+                unbound_widgets::PointerPhase::Pressed
+            } else if hovered_key.is_some() {
+                unbound_widgets::PointerPhase::Hovered
+            } else {
+                unbound_widgets::PointerPhase::Idle
+            };
+            let control = ControlState {
+                phase,
+                ..ControlState::default()
+            };
             let mut desc = PerformanceMonitorDesc::floating(
                 viewport_rect,
                 self.performance.monitor_state.corner,
                 self.performance.monitor_state.mode,
                 self.performance.snapshot().clone(),
             )
+            .with_rect(overlay_rect)
             .with_metric(self.performance.monitor_state.metric)
             .with_paused(self.performance.monitor_state.paused)
-            .with_click_through(self.performance.click_through);
-            if self.ctx.theme == ThemeKind::HighContrast {
+            .with_click_through(self.performance.click_through)
+            .with_pointer_states(hovered_key, pressed_key);
+            if self.ctx.theme == ThemeKind::HighContrast || is_dragging {
                 desc = desc.with_acrylic(unbound_widgets::AcrylicPreset::Solid);
             }
             let scale = self.ctx.effective_scale();
@@ -30769,21 +30871,76 @@ impl<A: Application> AppRuntime<A> {
                 raster_scale: scale,
                 caret_blink_visible: true,
             };
-            let out = unbound_widgets::emit_performance_monitor_with_shaper(
+            let mut out = unbound_widgets::emit_performance_monitor_with_shaper(
                 MANAGED_PERF_MONITOR_KEY,
                 &desc,
-                ControlState::default(),
+                control,
                 |text, r, size, weight, align_x, align_y| {
                     text_ctx.shape_line(text, r, size, weight, align_x, align_y)
                 },
+            );
+            // 解析 F9 幽灵工具按钮的标准 `FluentIcon` 图标指令。
+            resolve_widget_output_icons(
+                &mut out,
+                &mut self.icon_atlas,
+                &mut text_ctx,
+                &mut self.collector.transforms,
+                None,
+                scale,
+                self.ctx.theme == ThemeKind::HighContrast,
             );
             let perf_focus_payload = crate::performance::build_perf_monitor_focus_payload(
                 &out,
                 self.performance.monitor_state.mode,
                 self.performance.click_through,
             );
-            if let Some(req) = desc.backdrop_request(MANAGED_PERF_MONITOR_KEY) {
-                self.backdrops.push(req);
+            // 与 `out.sub_a11y` 同源单一真值同步 F9 Tooltip 锚点；`click_through` 下零锚点零 Tooltip。
+            self.managed_tooltip
+                .registered_anchors
+                .retain(|k, _| !is_perf_monitor_key(*k));
+            self.performance.tooltip_anchors.clear();
+            if !self.performance.click_through {
+                for (anchor_key, a11y_node) in &out.sub_a11y {
+                    if !a11y_node.label.is_empty() {
+                        self.managed_tooltip
+                            .registered_anchors
+                            .insert(*anchor_key, unbound_widgets::TOOLTIP_DELAY_MS as u64);
+                        self.performance.tooltip_anchors.push((
+                            *anchor_key,
+                            a11y_node.label.clone(),
+                            a11y_node.bounds,
+                        ));
+                    }
+                }
+            } else if self
+                .managed_tooltip
+                .active_anchor
+                .is_some_and(is_perf_monitor_key)
+            {
+                let now_ms = self.now_ms();
+                let _ = self.managed_tooltip.hide(&mut self.timers, now_ms);
+            }
+            // 显式解析 `out.surfaces` 底板与阴影并前置压入 `collector.primitives`；
+            // 背板请求写入 `collector.backdrops`（在 `host_backdrop_count` 冻结之后），
+            // 确保不会被帧末 `self.backdrops.clear()` 覆盖且零污染宿主背板计数。
+            let mut surface_ctx = self.ctx.surface_context();
+            if is_dragging {
+                surface_ctx = surface_ctx.with_supports_backdrop(false);
+            }
+            for mut chrome in out.surfaces {
+                if chrome.node == 0 {
+                    chrome.node = MANAGED_PERF_MONITOR_KEY;
+                }
+                if is_dragging {
+                    chrome = chrome.with_override(unbound_widgets::SurfaceOverride::Style(
+                        unbound_theme::SurfaceStyle::Solid,
+                    ));
+                }
+                let resolved = chrome.resolve(surface_ctx);
+                if let Some(req) = resolved.backdrop {
+                    self.collector.backdrops.push(req);
+                }
+                self.collector.primitives.extend(resolved.primitives);
             }
             let payload_base = self.collector.payloads.len() as u32;
             self.collector.payloads.extend(out.payloads);
@@ -30811,8 +30968,90 @@ impl<A: Application> AppRuntime<A> {
                     &mut self.collector.clips,
                 );
                 self.sync_focus_context();
+                // 直连 `self.managed_tooltip` 渲染纯穿透、不抢焦的 F9 Tooltip，
+                // 深度严格位于 `PERF_MONITOR_TOOLTIP_Z_BASE`（高于浮层本体且低于双层 `FocusRing`）。
+                let active_perf_tip = if self.ctx.window_focused && !is_dragging {
+                    self.managed_tooltip.visible_anchor().and_then(|anchor| {
+                        self.performance
+                            .tooltip_anchor(anchor)
+                            .map(|(text, rect)| (anchor, text.to_owned(), rect))
+                    })
+                } else {
+                    None
+                };
+                if let Some((tip_anchor, tip_text, anchor_rect)) = active_perf_tip {
+                    let tip_key = mix_key(tip_anchor, 0x4639_5449_5000);
+                    let mut tip_text_ctx = unbound_widgets::TextCtx {
+                        engine: &mut self.text_engine,
+                        cache: &mut self.glyph_cache,
+                        atlas_clock: self.frame_count,
+                        raster_scale: scale,
+                        caret_blink_visible: true,
+                    };
+                    let mut tip_desc = unbound_widgets::TooltipDesc::labeled(
+                        anchor_rect,
+                        viewport_rect,
+                        &tip_text,
+                    )
+                    .measured_with_text_ctx(&mut tip_text_ctx);
+                    tip_desc.z = unbound_abi::PERF_MONITOR_TOOLTIP_Z_BASE;
+                    let (mut tip_out, _) = tip_desc.render_with_text_ctx(
+                        tip_key,
+                        tip_anchor,
+                        ControlState::default(),
+                        &mut tip_text_ctx,
+                    );
+                    tip_out.hit = None;
+                    tip_out.sub_hits.clear();
+                    tip_out.focusable = false;
+                    tip_out.focus_emits.clear();
+                    resolve_widget_output_icons(
+                        &mut tip_out,
+                        &mut self.icon_atlas,
+                        &mut tip_text_ctx,
+                        &mut self.collector.transforms,
+                        None,
+                        scale,
+                        self.ctx.theme == ThemeKind::HighContrast,
+                    );
+                    let tip_surface_ctx = self.ctx.surface_context();
+                    for mut chrome in tip_out.surfaces {
+                        if chrome.node == 0 {
+                            chrome.node = tip_key;
+                        }
+                        let resolved = chrome.resolve(tip_surface_ctx);
+                        if let Some(req) = resolved.backdrop {
+                            self.collector.backdrops.push(req);
+                        }
+                        self.collector.primitives.extend(resolved.primitives);
+                    }
+                    let tip_payload_base = self.collector.payloads.len() as u32;
+                    self.collector.payloads.extend(tip_out.payloads);
+                    for mut prim in tip_out.primitives {
+                        if tip_payload_base != 0
+                            && unbound_widgets::WidgetOutput::primitive_uses_payload(&prim)
+                        {
+                            prim.extra_payload_idx =
+                                prim.extra_payload_idx.saturating_add(tip_payload_base);
+                        }
+                        self.collector.primitives.push(prim);
+                    }
+                }
             } else {
                 debug_assert!(perf_focus_payload.is_empty());
+            }
+        } else {
+            self.performance.tooltip_anchors.clear();
+            self.managed_tooltip
+                .registered_anchors
+                .retain(|k, _| !is_perf_monitor_key(*k));
+            if self
+                .managed_tooltip
+                .active_anchor
+                .is_some_and(is_perf_monitor_key)
+            {
+                let now_ms = self.now_ms();
+                let _ = self.managed_tooltip.hide(&mut self.timers, now_ms);
             }
         }
 
@@ -34244,6 +34483,18 @@ impl<A: Application> AppRuntime<A> {
     pub fn active_caption_buttons_width(&self) -> f32 {
         self.primary_title_bar_binding()
             .map_or(0.0, |b| b.caption_buttons_width)
+    }
+
+    /// 返回 F9 性能监测浮层的安全区内边距：在标题栏安全区基础上，兼容仅通过
+    /// `set_devtools_top_inset` 上报自绘标题栏高度的宿主壳层（如 showcase）。
+    #[must_use]
+    pub fn perf_monitor_safe_insets(&self) -> Edges {
+        let mut insets = self.ctx.title_bar_safe_insets();
+        let devtools_top = self.inspector.devtools().top_inset;
+        if devtools_top.is_finite() && devtools_top > insets.top {
+            insets.top = devtools_top;
+        }
+        insets
     }
 
     /// 应用实例本身，供测试与调试覆盖层检查。
