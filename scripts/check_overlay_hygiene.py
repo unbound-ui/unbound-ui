@@ -11,6 +11,10 @@ against regressions in overlay architecture and Fluent 2 restraint rules:
    - `handwritten-prim-shadow`: `PrimType::Shadow` construction outside `SurfaceChrome`;
    - `deprecated-popup`: any `PopupDesc` / `emit_popup*` re-introduction (physically removed, zero exemptions);
    - `deprecated-pill-filter`: any `ButtonDesc::pill_filter` re-introduction (physically removed, zero exemptions);
+   - `banned-zband`: zero tolerance for removed `ZBand::` (without matching `ExplodedZBand::`),
+     `overlay_layer_z`, and `resolve_anchor_effective_z` (alongside `legacy-z-base` for `FLOATING_ACRYLIC_Z_BASE`);
+   - `raw-popup-z-math`: forbid `highest_overlay_z` or raw `+ 900` / `+ 1_000` Z offset math
+     outside `layer_allocator.rs` and `layer.rs`;
    - `text-close-button`: pure text close buttons (`"Close"` / CJK close / multiply sign)
      instead of `FluentIcon::Close`.
 2. Core overlay modules (`CORE_OVERLAY_FILES`):
@@ -192,6 +196,20 @@ FLOW_SURFACE_CHROME_OVERLAY_CONST_RE = re.compile(
 # 规则 13（#2230）：拦截 `crates/unbound-app/src/layout_pending/`（`z_resolver.rs` 之外）对 `entry.z_base` 做裸线性 Z 偏移。
 LAYOUT_PENDING_RAW_Z_ADD_RE = re.compile(r"\bentry\.z_base\s*\+")
 LAYOUT_PENDING_RAW_Z_SAT_ADD_RE = re.compile(r"\bentry\.z_base\.saturating_add\s*\(")
+
+# 规则 14（ADR-0147 / #2336）：全仓零容忍 `ZBand::`（不误伤 `ExplodedZBand::`）及旧双轨函数。
+BANNED_ZBAND_RE = re.compile(
+    r"(?<!Exploded)\bZBand::|\boverlay_layer_z\b|\bresolve_anchor_effective_z\b"
+)
+
+# 规则 15（ADR-0147 / #2336）：禁止在单一深度分配器外对弹层/浮层执行 `highest_overlay_z` 或 `+ 900` / `+ 1_000` 裸 Z 偏移算术。
+RAW_POPUP_Z_MATH_EXEMPT_FILES: tuple[str, ...] = (
+    "crates/unbound-app/src/layer_allocator.rs",
+    "crates/unbound-abi/src/layer.rs",
+)
+RAW_POPUP_Z_MATH_RE = re.compile(
+    r"\bhighest_overlay_z\b|\+\s*(?:900|1_000|1000)(?:u16|i32|usize)?\b"
+)
 
 
 @dataclass(frozen=True)
@@ -466,6 +484,31 @@ def scan_text(rel_posix: str, text: str) -> list[Violation]:
                 )
             )
 
+        # 规则 14（全局零例外）：废除旧 `ZBand::` 与双轨函数 `overlay_layer_z` / `resolve_anchor_effective_z`。
+        if BANNED_ZBAND_RE.search(code):
+            violations.append(
+                Violation(
+                    idx + 1,
+                    "banned-zband",
+                    "banned legacy `ZBand::` or dual-track function (`overlay_layer_z` / `resolve_anchor_effective_z`); use `LayerTier` + `LayerAllocator`",
+                    stripped,
+                )
+            )
+
+        # 规则 15（分配器外零例外）：禁止对弹层/浮层执行 `highest_overlay_z` 或 `+ 900` / `+ 1_000` 裸 Z 偏移算术。
+        if (
+            rel_posix not in RAW_POPUP_Z_MATH_EXEMPT_FILES
+            and RAW_POPUP_Z_MATH_RE.search(code)
+        ):
+            violations.append(
+                Violation(
+                    idx + 1,
+                    "raw-popup-z-math",
+                    "raw popup Z offset math (`highest_overlay_z` or `+ 900` / `+ 1_000`) outside `layer_allocator.rs` / `layer.rs`",
+                    stripped,
+                )
+            )
+
     # 规则 8（全局）：禁止浮层/抽屉关闭按钮使用纯文本标签（须使用 `FluentIcon::Close`），支持跨行调用匹配。
     joined_with_strings = "\n".join(clean_lines_with_strings)
     for match in TEXT_CLOSE_BUTTON_RE.finditer(joined_with_strings):
@@ -647,12 +690,12 @@ fn emit_drawer_bad(rect: Rect, z: i32) {
         f"Expected 1 drawer token violation, got {hits}"
     )
 
-    # 6. 新规则 `magic-z-index`：拦截魔法整数，放行 `ZBand` 表达式。
+    # 6. 新规则 `magic-z-index`：拦截魔法整数，放行 `LayerTier` 表达式。
     sample_z_index = """
 fn build_nodes() {
     let _bad1 = RawNodeDesc::container().z_index(800);
     let _bad2 = RawNodeDesc::container().z_index(1260i32);
-    let _good = RawNodeDesc::container().z_index(i32::from(ZBand::POPUP_BASE));
+    let _good = RawNodeDesc::container().z_index(i32::from(LayerTier::TRANSIENT_POPUP_BASE));
 }
 """
     hits = scan_text("apps/showcase/src/pages/sample.rs", sample_z_index)
@@ -850,7 +893,8 @@ fn build_surfaces(rect: Rect) {
 }
 """
     hits_flow = scan_text("apps/showcase/src/pages/sample.rs", sample_flow_overlay)
-    assert len(hits_flow) == 4 and all(h.rule_id == "flow-surface-chrome-overlay" for h in hits_flow), (
+    flow_only = [h for h in hits_flow if h.rule_id == "flow-surface-chrome-overlay"]
+    assert len(flow_only) == 4, (
         f"Expected 4 flow-surface-chrome-overlay violations, got {hits_flow}"
     )
 
@@ -870,7 +914,41 @@ fn emit_media(entry: &PendingWidget, desc: &ImageDesc) {
     hits_lp_ok = scan_text("crates/unbound-app/src/layout_pending/z_resolver.rs", sample_raw_z)
     assert len(hits_lp_ok) == 0, f"z_resolver.rs must be exempt, got {hits_lp_ok}"
 
-    print("check_overlay_hygiene self-tests: OK (18/18 passed).")
+    # 19. 规则 `banned-zband`：零容忍 `ZBand::`、`overlay_layer_z`、`resolve_anchor_effective_z`，不误伤 `ExplodedZBand::`。
+    sample_banned_zband = """
+fn legacy_layers() {
+    let _bad1 = ZBand::POPUP_BASE;
+    let _bad2 = overlay_layer_z(1);
+    let _bad3 = resolve_anchor_effective_z(1);
+    let _good1 = ExplodedZBand::Overlay;
+    let _good2 = LayerTier::TRANSIENT_POPUP_BASE;
+}
+"""
+    hits_zb = scan_text("crates/unbound-app/src/flyout.rs", sample_banned_zband)
+    assert len(hits_zb) == 3 and all(h.rule_id == "banned-zband" for h in hits_zb), (
+        f"Expected 3 banned-zband violations, got {hits_zb}"
+    )
+
+    # 20. 规则 `raw-popup-z-math`：拦截分配器外 `highest_overlay_z` 与 `+ 900` / `+ 1_000` 裸 Z 偏移，放行 `layer_allocator.rs` 与 `layer.rs`。
+    sample_raw_popup_math = """
+fn bad_popup_depth(base: u16) {
+    let _bad1 = highest_overlay_z(base);
+    let _bad2 = base + 900;
+    let _bad3 = base + 1_000;
+    let _bad4 = base + 1000u16;
+    let _good = base + 16;
+}
+"""
+    hits_pm_bad = scan_text("crates/unbound-app/src/flyout.rs", sample_raw_popup_math)
+    assert len(hits_pm_bad) == 4 and all(h.rule_id == "raw-popup-z-math" for h in hits_pm_bad), (
+        f"Expected 4 raw-popup-z-math violations, got {hits_pm_bad}"
+    )
+    hits_pm_ok_alloc = scan_text("crates/unbound-app/src/layer_allocator.rs", sample_raw_popup_math)
+    assert len(hits_pm_ok_alloc) == 0, f"layer_allocator.rs must be exempt, got {hits_pm_ok_alloc}"
+    hits_pm_ok_layer = scan_text("crates/unbound-abi/src/layer.rs", sample_raw_popup_math)
+    assert len(hits_pm_ok_layer) == 0, f"layer.rs must be exempt, got {hits_pm_ok_layer}"
+
+    print("check_overlay_hygiene self-tests: OK (20/20 passed).")
     return 0
 
 

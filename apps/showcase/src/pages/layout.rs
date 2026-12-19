@@ -510,7 +510,7 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
                 crate::target::Target::Demo(page_idx, card_idx, 12),
             ),
         ];
-        // 通过官方 `MenuFlyout` 原语渲染（8dp 外框 / 4dp 菜单项 / `OverlayElevationTier::Menu` / `ZBand::Popup`）。
+        // 通过官方 `MenuFlyout` 原语渲染（8dp 外框 / 4dp 菜单项 / `OverlayElevationTier::Menu` / `LayerTier::TransientPopup`）。
         widgets::dropdown_menu(ctx.canvas, menu, &options, usize::MAX);
     }
 
@@ -527,7 +527,7 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
         let modal_node = ctx.part(19);
         let cancel_node = ctx.part(20);
         let delete_node = ctx.part(21);
-        // 通过官方 `ModalDesc` / `emit_modal`（8dp 圆角 + `SurfaceChrome::dialog` + `OverlayElevationTier::Modal` 40dp 阴影 + `ZBand::Modal`）渲染。
+        // 通过官方 `ModalDesc` / `emit_modal`（8dp 圆角 + `SurfaceChrome::dialog` + `OverlayElevationTier::Modal` 40dp 阴影 + `LayerTier::ModalStack`）渲染。
         let modal_desc = unbound_widgets::modal::ModalDesc::new(dialog)
             .with_label(title_label)
             .with_footer(48.0);
@@ -552,7 +552,7 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
         let cancel = Rect::new(dialog.origin.x + 18.0, footer.origin.y + 8.0, 92.0, 32.0);
         let delete = Rect::new(dialog.max().x - 112.0, cancel.origin.y, 94.0, 32.0);
         ctx.canvas
-            .with_z_floor(unbound_abi::ZBand::MODAL_BASE, |canvas| {
+            .with_z_floor(unbound_abi::LayerTier::MODAL_STACK_BASE, |canvas| {
                 canvas.widget_output(
                     unbound_widgets::WidgetCatalogId::ContentDialog,
                     modal_node,
