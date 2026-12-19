@@ -2113,14 +2113,19 @@ impl IconMotionState {
                     return;
                 }
                 IconMotionEvent::Press if trigger != OneShotTrigger::Press => {
-                    // FinishCurrent 策略下点击不应强行打断正在进行的悬停单次旋转/动作，避免半途闪回原点。
-                    if interrupt != InterruptPolicy::FinishCurrent {
+                    // FinishCurrent 策略下点击不应强行打断正在进行的悬停单次旋转/动作，避免半途闪回原点；
+                    // 但尚处于 PendingDelay 等待期的待触发动作尚未起播，仍须按 P2 优先级取消回 Idle。
+                    if interrupt != InterruptPolicy::FinishCurrent
+                        || matches!(self.phase, IconMotionPhase::PendingDelay { .. })
+                    {
                         self.phase = IconMotionPhase::Idle;
                     }
                     return;
                 }
                 IconMotionEvent::Release if trigger != OneShotTrigger::Release => {
-                    if interrupt != InterruptPolicy::FinishCurrent {
+                    if interrupt != InterruptPolicy::FinishCurrent
+                        || matches!(self.phase, IconMotionPhase::PendingDelay { .. })
+                    {
                         self.phase = IconMotionPhase::Idle;
                     }
                     return;

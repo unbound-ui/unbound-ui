@@ -2208,11 +2208,14 @@ fn settings_sidebar_aligns_win11_40px_pitch_and_12px_symmetric_inset() {
         title_rect.origin.x,
         nav0.origin.x
     );
+    // 搜索框已移至内容区顶部居中（#2311），验证其位于侧栏右侧并在内容区水平居中。
+    let content_center_x = sidebar_rect.max().x + (1280.0 - sidebar_rect.max().x) * 0.5;
     assert!(
-        (search_rect.origin.x - nav0.origin.x).abs() < 1.0,
-        "sidebar search x ({}) should align with nav capsule left edge ({})",
+        search_rect.origin.x > sidebar_rect.max().x
+            && (search_rect.center().x - content_center_x).abs() < 4.0,
+        "centered search bar (x={}, center={}) should sit centered inside content pane (center={content_center_x})",
         search_rect.origin.x,
-        nav0.origin.x
+        search_rect.center().x
     );
     assert!(
         ((nav1.origin.y - nav0.origin.y) - 40.0).abs() < 1.0,
@@ -3021,8 +3024,8 @@ fn settings_sidebar_roving_tab_once_selected_bar_coexistence_f6_landmarks_and_ex
     use super::NoopSettingsHooks;
     use super::event::apply_event;
     use super::view::{
-        SETTINGS_EXPANDER_ACCENT_KEY, SETTINGS_SEARCH_INPUT_KEY, SettingsActionDecoder,
-        SettingsViewConfig, encode_action_key, render_settings_view,
+        SETTINGS_EXPANDER_ACCENT_KEY, SettingsActionDecoder, SettingsViewConfig, encode_action_key,
+        render_settings_view,
     };
     use unbound_app::{
         AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
@@ -3077,14 +3080,10 @@ fn settings_sidebar_roving_tab_once_selected_bar_coexistence_f6_landmarks_and_ex
     let nav0 = encode_action_key(0x0001, 0); // Appearance
     let nav1 = encode_action_key(0x0001, 1); // Background
     let sidebar_key = mix_key(ROOT_KEY, 0x51de_ba20);
-    let header_landmark = ScopeId::from_raw(mix_key(sidebar_key, 0x10f6));
     let nav_landmark = ScopeId::from_raw(mix_key(sidebar_key, 0x20f6));
     let content_landmark = ScopeId::from_raw(mix_key(ROOT_KEY, 0xc017_f600));
 
-    // 1. Tab 进入顶部搜索框，再按一次 Tab 进入侧边栏第一项，焦点环与选中态 Accent 竖条独立共存。
-    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
-    assert_eq!(rt.context().focused_raw(), Some(SETTINGS_SEARCH_INPUT_KEY));
-
+    // 1. 搜索框已移至内容区顶部居中（#2311），首次 Tab 直接进入侧边栏第一项，焦点环与选中态 Accent 竖条独立共存。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     let _ = rt.frame(0.0);
     assert_eq!(rt.context().focused_raw(), Some(nav0));
@@ -3145,10 +3144,7 @@ fn settings_sidebar_roving_tab_once_selected_bar_coexistence_f6_landmarks_and_ex
         "TabNavigationMode::Once must exit sidebar in a single Tab press"
     );
 
-    // 5. F6 / Shift+F6 在顶部搜索、侧边栏导航与主内容区三个地标之间确定性循环跳转。
-    let _ = rt.key(AppKey::F(6), true, Modifiers::default());
-    assert!(rt.context().is_focus_within(header_landmark));
-
+    // 5. 搜索框迁入主内容区（#2311）后，F6 / Shift+F6 在侧边栏导航与主内容区两个含焦点地标间确定性循环跳转。
     let _ = rt.key(AppKey::F(6), true, Modifiers::default());
     assert!(rt.context().is_focus_within(nav_landmark));
 
@@ -5509,7 +5505,8 @@ fn settings_search_input_dropdown_keyboard_navigation_and_overlay_row_click() {
     let mut rt = AppRuntime::new(SearchDropdownApp, Vec2::new(1280.0, 860.0));
     let _ = rt.frame(0.0);
 
-    // 聚焦搜索框并输入查询，触发 InputDropdown 浮层渲染（含 Ephemeral 滚动区与行热区）。
+    // 搜索框已移至内容区顶部居中（#2311）：第 1 次 Tab 进入侧边栏，第 2 次 Tab 进入搜索框。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     assert_eq!(rt.context().focused_raw(), Some(SETTINGS_SEARCH_INPUT_KEY));
     rt.context_mut()
