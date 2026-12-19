@@ -71,6 +71,7 @@ fn main() {
         "tiling",
         "tree_search_filter",
         "title_bar",
+        "title_bar_actions",
         "update_banner",
         "update_status_badge",
         "vertical_tab_strip",

@@ -56,6 +56,7 @@ pub mod tab_hover_preview;
 pub mod tab_strip_actions;
 pub mod tiling;
 pub mod title_bar;
+pub mod title_bar_actions;
 pub mod tree_search_filter;
 pub mod update_banner;
 pub mod update_status_badge;
@@ -295,6 +296,20 @@ pub use title_bar::{
     WindowCaptionButtonControlStates, WindowCaptionButtonEntry, WindowCaptionButtons,
     WindowCaptionButtonsLayout, WindowCaptionButtonsOutput, WindowCaptionFrameHitContract,
     WindowCaptionKind, WindowCaptionLabels, emit_window_caption_buttons,
+};
+pub use title_bar_actions::{
+    TITLE_BAR_ACTION_ALWAYS_ON_TOP, TITLE_BAR_ACTION_BUTTON_SIZE, TITLE_BAR_ACTION_GAP,
+    TITLE_BAR_ACTION_LANGUAGE, TITLE_BAR_ACTION_THEME_MODE, TITLE_BAR_ACTION_UPDATE,
+    TITLE_BAR_LANGUAGE_ITEM_HEIGHT, TITLE_BAR_LANGUAGE_PADDING_Y,
+    TITLE_BAR_OVERFLOW_HEADER_HEIGHT, TITLE_BAR_OVERFLOW_ICON_SIZE, TITLE_BAR_OVERFLOW_PADDING,
+    TITLE_BAR_OVERFLOW_PIN_BUTTON_SIZE, TITLE_BAR_OVERFLOW_POPOVER_WIDTH,
+    TITLE_BAR_OVERFLOW_ROW_HEIGHT, TITLE_BAR_OVERFLOW_ROW_PADDING_X, TitleBarActionItem,
+    TitleBarActionKind, TitleBarActionsConfig, TitleBarActionsLabels, TitleBarActionsState,
+    TitleBarActionsStripLayout, TitleBarOverflowPopoverLayout, TitleBarOverflowRowLayout,
+    TitleBarUpdateState, compute_title_bar_actions_strip_layout,
+    compute_title_bar_overflow_popover_layout, cycle_theme_preference_three_state,
+    language_dropdown_height, language_dropdown_items, normalize_theme_preference_three_state,
+    theme_preference_icon,
 };
 pub use unbound_dag_layout::{
     DEFAULT_PALETTE_SLOTS, DagEdgeSegment, DagInputNode, DagLayoutEngine, DagLayoutResult,
