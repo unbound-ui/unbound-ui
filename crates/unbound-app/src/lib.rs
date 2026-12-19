@@ -11201,33 +11201,35 @@ impl<'a> ViewBuilder<'a> {
 
                 // 补全/历史下拉浮层（固定 Compact 32px 行高，ADR-0149）与下方错误气泡互斥（ADR-0143）。
                 let dropdown_key = unbound_widgets::PathPickerDesc::dropdown_key(effective_root);
-                let dropdown_render_data = if !desc.disabled
-                    && !ui.blocked_path_picker_roots.contains(&effective_root)
-                {
-                    let mut store = ui.widget_state.borrow_mut();
-                    if let Some(comp) =
-                        store.get_mut::<unbound_widgets::PathPickerCompletionState>(dropdown_key)
-                    {
-                        comp.sync_history_from_desc(&desc);
-                        if comp.dropdown_open {
-                            let (mode, items) = comp.dropdown_items(&desc);
-                            if let Some(active_mode) = mode
-                                && !items.is_empty()
-                            {
-                                let highlight_query = if active_mode
-                                    == unbound_widgets::PathPickerDropdownMode::Completion
-                                    && !effective_text.trim().is_empty()
+                let dropdown_render_data =
+                    if !desc.disabled && !ui.blocked_path_picker_roots.contains(&effective_root) {
+                        let mut store = ui.widget_state.borrow_mut();
+                        if let Some(comp) = store
+                            .get_mut::<unbound_widgets::PathPickerCompletionState>(dropdown_key)
+                        {
+                            comp.sync_history_from_desc(&desc);
+                            if comp.dropdown_open {
+                                let (mode, items) = comp.dropdown_items(&desc);
+                                if let Some(active_mode) = mode
+                                    && !items.is_empty()
                                 {
-                                    Some(effective_text.clone())
+                                    let highlight_query = if active_mode
+                                        == unbound_widgets::PathPickerDropdownMode::Completion
+                                        && !effective_text.trim().is_empty()
+                                    {
+                                        Some(effective_text.clone())
+                                    } else {
+                                        None
+                                    };
+                                    Some((
+                                        items,
+                                        comp.search.highlighted_index,
+                                        comp.hovered_index,
+                                        highlight_query,
+                                    ))
                                 } else {
                                     None
-                                };
-                                Some((
-                                    items,
-                                    comp.search.highlighted_index,
-                                    comp.hovered_index,
-                                    highlight_query,
-                                ))
+                                }
                             } else {
                                 None
                             }
@@ -11236,10 +11238,7 @@ impl<'a> ViewBuilder<'a> {
                         }
                     } else {
                         None
-                    }
-                } else {
-                    None
-                };
+                    };
                 let dropdown_open = dropdown_render_data.is_some();
 
                 if let Some((items, selected_index, hovered_index, highlight_query)) =
@@ -11258,7 +11257,8 @@ impl<'a> ViewBuilder<'a> {
                         highlight_query,
                         8,
                     );
-                    let dd_layout_metrics = unbound_widgets::compute_input_dropdown_layout(&dd_desc);
+                    let dd_layout_metrics =
+                        unbound_widgets::compute_input_dropdown_layout(&dd_desc);
                     let bounds = dd_layout_metrics.popup_rect;
                     let layer_key =
                         unbound_widgets::PathPickerDesc::dropdown_overlay_key(effective_root);
@@ -11271,9 +11271,12 @@ impl<'a> ViewBuilder<'a> {
                         dd_desc,
                     );
                     let _ = ui.overlay_layer(layer_key, entry, |ov| {
-                        let dd_layout = RawNodeDesc::container()
-                            .absolute()
-                            .bounds(0.0, 0.0, bounds.width().max(1.0), bounds.height().max(1.0));
+                        let dd_layout = RawNodeDesc::container().absolute().bounds(
+                            0.0,
+                            0.0,
+                            bounds.width().max(1.0),
+                            bounds.height().max(1.0),
+                        );
                         ov.add_with_layout(dd_widget_key, dd_layout, dd_widget);
                     });
                 }
@@ -28157,10 +28160,10 @@ impl<A: Application> AppRuntime<A> {
         for &root_key in &self.registered_path_pickers {
             if unbound_widgets::PathPickerDesc::dropdown_overlay_key(root_key) == node {
                 let dropdown_key = unbound_widgets::PathPickerDesc::dropdown_key(root_key);
-                if let Some(comp) = self
-                    .widget_state
-                    .borrow_mut()
-                    .get_mut::<unbound_widgets::PathPickerCompletionState>(dropdown_key)
+                if let Some(comp) =
+                    self.widget_state
+                        .borrow_mut()
+                        .get_mut::<unbound_widgets::PathPickerCompletionState>(dropdown_key)
                 {
                     comp.dropdown_open = false;
                     comp.hovered_index = None;
@@ -38433,7 +38436,9 @@ impl<A: Application> AppRuntime<A> {
             let mut store = self.widget_state.borrow_mut();
             let comp = store.entry::<unbound_widgets::PathPickerCompletionState>(dropdown_key);
             let select_all = comp.on_focus_gained(&desc, &current_text);
-            if select_all && let Some(edit) = store.get_mut::<unbound_widgets::TextEditState>(input_key) {
+            if select_all
+                && let Some(edit) = store.get_mut::<unbound_widgets::TextEditState>(input_key)
+            {
                 edit.select_all();
             }
             select_all
@@ -40154,9 +40159,11 @@ impl<A: Application> AppRuntime<A> {
                         {
                             widget_consumed = true;
                             clipboard_handled = true;
-                        } else if self
-                            .try_handle_path_picker_completion_key(focused_target, *key, *modifiers)
-                        {
+                        } else if self.try_handle_path_picker_completion_key(
+                            focused_target,
+                            *key,
+                            *modifiers,
+                        ) {
                             widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                             widget_consumed = true;
                             clipboard_handled = true;

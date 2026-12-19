@@ -714,7 +714,10 @@ fn path_picker_two_stage_escape_and_tab_arrow_right_completion_or_focus_browse()
     assert!(evs.contains(&PathPickerCompletionEvent::RequestCompletion(
         "/opt/projects/demo/".to_owned()
     )));
-    assert!(!evs.iter().any(|e| matches!(e, PathPickerCompletionEvent::Committed(_))));
+    assert!(
+        !evs.iter()
+            .any(|e| matches!(e, PathPickerCompletionEvent::Committed(_)))
+    );
 }
 
 #[test]
@@ -751,7 +754,10 @@ fn path_picker_smart_enter_shift_delete_and_hover_delete_history() {
     assert!(evs.contains(&PathPickerCompletionEvent::RequestCompletion(
         r"C:\Workspace\Docs\".to_owned()
     )));
-    assert!(!evs.iter().any(|e| matches!(e, PathPickerCompletionEvent::Committed(_))));
+    assert!(
+        !evs.iter()
+            .any(|e| matches!(e, PathPickerCompletionEvent::Committed(_)))
+    );
 
     // 3. File 模式下方向键高亮文件候选按 Enter：填入并提交
     assert!(state.handle_key(&file_desc, "ArrowDown", false, false, false, false, true));
@@ -769,10 +775,8 @@ fn path_picker_smart_enter_shift_delete_and_hover_delete_history() {
 
     // 4. 历史列表 Shift+Delete 与悬停删除单条历史（删空后自动关闭下拉）
     let mut hist_state = PathPickerCompletionState::new();
-    let hist_desc = PathPickerDesc::directory("").with_history_paths(vec![
-        r"C:\Hist\One".to_owned(),
-        r"C:\Hist\Two".to_owned(),
-    ]);
+    let hist_desc = PathPickerDesc::directory("")
+        .with_history_paths(vec![r"C:\Hist\One".to_owned(), r"C:\Hist\Two".to_owned()]);
     hist_state.on_focus_gained(&hist_desc, "");
     let _ = hist_state.drain_events();
     assert!(hist_state.handle_key(&hist_desc, "ArrowDown", false, false, false, false, true));
@@ -814,7 +818,12 @@ fn path_picker_dropdown_hides_error_bubble_but_keeps_icon_and_compact_density() 
     assert!(desc.should_show_validation_tooltip(invalid, true, false));
     // 未聚焦或禁用时不显示气泡
     assert!(!desc.should_show_validation_tooltip(invalid, false, false));
-    assert!(!desc.clone().with_disabled(true).should_show_validation_tooltip(invalid, true, false));
+    assert!(
+        !desc
+            .clone()
+            .with_disabled(true)
+            .should_show_validation_tooltip(invalid, true, false)
+    );
 
     // 下拉描述符复用 InputDropdown(Compact)（32px 行高）
     let mut state = PathPickerCompletionState::new();

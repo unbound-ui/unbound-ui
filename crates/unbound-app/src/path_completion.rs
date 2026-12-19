@@ -87,11 +87,7 @@ impl AsyncPathCompleter {
     /// 使用默认防抖窗口（80ms）与单目录上限（64 条）创建轮询式补全器。
     #[must_use]
     pub fn new() -> Self {
-        Self::with_options(
-            PATH_COMPLETION_DEBOUNCE,
-            PATH_COMPLETION_MAX_ENTRIES,
-            None,
-        )
+        Self::with_options(PATH_COMPLETION_DEBOUNCE, PATH_COMPLETION_MAX_ENTRIES, None)
     }
 
     /// 创建在补全完成时主动回调（例如经 `AppEventSender` + `SharedAppWaker` 唤醒 UI）的补全器。
@@ -141,7 +137,10 @@ impl AsyncPathCompleter {
         mode: PathPickerMode,
         accept_extensions: Vec<String>,
     ) -> u64 {
-        let query_seq = self.next_seq.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+        let query_seq = self
+            .next_seq
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1);
         let req = PathCompletionRequest {
             key,
             query_seq,
@@ -258,12 +257,8 @@ fn run_worker_loop(
 }
 
 fn execute_completion(req: PathCompletionRequest, max_entries: usize) -> PathCompletionResult {
-    let suggestions = enumerate_path_completions(
-        &req.query,
-        req.mode,
-        &req.accept_extensions,
-        max_entries,
-    );
+    let suggestions =
+        enumerate_path_completions(&req.query, req.mode, &req.accept_extensions, max_entries);
     PathCompletionResult {
         key: req.key,
         query_seq: req.query_seq,
@@ -327,7 +322,10 @@ pub fn split_completion_dir_and_prefix(raw: &str) -> Option<(PathBuf, String, ch
         let p_bytes = prefix.as_bytes();
         // Windows 盘符根目录 `C:\foo` -> dir=`C:\`, name_prefix=`foo`。
         if p_bytes.len() == 2 && p_bytes[0].is_ascii_alphabetic() && p_bytes[1] == b':' {
-            (normalized.get(..=split_idx)?, normalized.get(split_idx + 1..)?)
+            (
+                normalized.get(..=split_idx)?,
+                normalized.get(split_idx + 1..)?,
+            )
         } else {
             (prefix, normalized.get(split_idx + 1..)?)
         }
@@ -399,7 +397,11 @@ pub fn enumerate_path_completions(
         entries.push((!is_dir, name_lower, formatted));
     }
 
-    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+    entries.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
     entries
         .into_iter()
         .take(max_entries)

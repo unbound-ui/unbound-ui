@@ -1198,7 +1198,9 @@ impl PathPickerDesc {
         let split_byte = if query_chars == 0 {
             0
         } else {
-            char_indices.nth(query_chars).map_or(candidate.len(), |(idx, _)| idx)
+            char_indices
+                .nth(query_chars)
+                .map_or(candidate.len(), |(idx, _)| idx)
         };
         let prefix = candidate.get(..split_byte)?;
         if !prefix.eq_ignore_ascii_case(current_text) {
@@ -1210,7 +1212,10 @@ impl PathPickerDesc {
 
     /// 构造复用 [`InputDropdownDesc`]（`Compact` 紧凑密度，`32px` 行高，ADR-0149）的补全/历史下拉描述符。
     #[must_use]
-    #[expect(clippy::too_many_arguments, reason = "描述符构建需要显式透传浮层几何与状态字段")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "描述符构建需要显式透传浮层几何与状态字段"
+    )]
     pub fn dropdown_desc(
         &self,
         anchor_rect: Rect,
@@ -2418,13 +2423,12 @@ impl PathPickerCompletionState {
                 .completion_suggestions
                 .iter()
                 .map(|path| {
-                    let icon = if is_directory_candidate(path)
-                        || desc.mode == PathPickerMode::Directory
-                    {
-                        FluentIcon::Folder
-                    } else {
-                        FluentIcon::FileText
-                    };
+                    let icon =
+                        if is_directory_candidate(path) || desc.mode == PathPickerMode::Directory {
+                            FluentIcon::Folder
+                        } else {
+                            FluentIcon::FileText
+                        };
                     InputDropdownItem::new(format!("completion:{path}"), path.clone())
                         .with_leading_icon(icon)
                 })
@@ -2543,16 +2547,16 @@ impl PathPickerCompletionState {
     pub fn accept_completion(&mut self, desc: &PathPickerDesc) -> bool {
         self.sync_history_from_desc(desc);
         let selected_item = if self.dropdown_open {
-            self.search.highlighted_index.and_then(|idx| {
-                match self.active_dropdown_mode(desc)? {
+            self.search
+                .highlighted_index
+                .and_then(|idx| match self.active_dropdown_mode(desc)? {
                     PathPickerDropdownMode::Completion => {
                         desc.completion_suggestions.get(idx).cloned()
                     }
                     PathPickerDropdownMode::History => {
                         self.search.history.get(idx).map(|e| e.query.clone())
                     }
-                }
-            })
+                })
         } else {
             None
         };
@@ -2636,7 +2640,10 @@ impl PathPickerCompletionState {
     }
 
     /// 处理路径选择器补全/历史相关的键盘按键事件，返回是否已消费。
-    #[expect(clippy::too_many_arguments, reason = "按键调度接口直接对齐无头事件字段")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "按键调度接口直接对齐无头事件字段"
+    )]
     pub fn handle_key(
         &mut self,
         desc: &PathPickerDesc,

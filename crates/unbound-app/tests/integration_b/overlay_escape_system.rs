@@ -1759,10 +1759,7 @@ fn address_bar_unfocused_escape_closes_uncontrolled_widget_state_store_dropdown(
 
     let mut bar_state = AddressBarState::new();
     bar_state.dropdown_open = true;
-    let mut rt = AppRuntime::new(
-        UnfocusedFallbackApp { bar_state },
-        Vec2::new(640.0, 420.0),
-    );
+    let mut rt = AppRuntime::new(UnfocusedFallbackApp { bar_state }, Vec2::new(640.0, 420.0));
     let _ = rt.frame(0.0);
 
     let dropdown_key = address_bar_dropdown_overlay_key(BAR_KEY);
@@ -1782,4 +1779,3 @@ fn address_bar_unfocused_escape_closes_uncontrolled_widget_state_store_dropdown(
         "unfocused Escape fallback must close AddressBarState.dropdown_open in WidgetStateStore"
     );
 }
-

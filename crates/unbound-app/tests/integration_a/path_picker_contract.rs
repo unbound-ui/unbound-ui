@@ -747,7 +747,10 @@ fn async_path_completer_debounce_seq_limit_and_mode_extension_filtering() {
     let res = completer
         .recv_timeout(Duration::from_secs(2))
         .expect("completer must return debounced result");
-    assert_eq!(res.query_seq, seq2, "debounce must coalesce to latest request");
+    assert_eq!(
+        res.query_seq, seq2,
+        "debounce must coalesce to latest request"
+    );
     assert!(
         res.suggestions.len() <= PATH_COMPLETION_MAX_ENTRIES,
         "single directory results must be capped at 64 entries"
