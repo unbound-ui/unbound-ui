@@ -234,7 +234,7 @@ impl SubsystemId {
                 "OKLCH-aware palettes, a 4 KiB GPU color LUT, and zero-retransfer theme switching"
             }
             Self::Widgets => {
-                "232 standard widgets, a 24-state constant-shape primitive contract, and in-window adaptive overlays"
+                "232 standard widgets, a 24-state constant-shape primitive model, and in-window adaptive overlays"
             }
             Self::Platform => {
                 "Native Win32 windows on windows 0.62.2, DWM frame resizing, clipboard, and tray"
@@ -329,7 +329,7 @@ const _: () = {
 pub const SYSTEMS_EXAMPLES: &[ExampleDef] = &[
     ExampleDef::new(
         "21 Engine Subsystems Matrix",
-        "Interactive directory of all 21 workspace crates. Click any subsystem tile to inspect its architecture layer, responsibility, and redline contract.",
+        "Interactive directory of all 21 workspace crates. Click any subsystem tile to inspect its architecture layer, responsibility, and key guarantees.",
         &[
             "unbound-math",
             "unbound-abi",

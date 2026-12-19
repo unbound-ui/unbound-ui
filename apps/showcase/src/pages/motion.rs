@@ -98,8 +98,8 @@ tree.step_chevron_animations(dt, motion_policy);"#,
     )
     .with_height(340.0),
     ExampleDef::new(
-        "Icon Motion (M0-M4 Interactive Micro-Animations)",
-        "Dedicated ADR-0134 Icon Motion showcase on the Icons page: M0-M4 restraint matrix, Tier A/B/C 8 core rigs with 1.0x/0.25x/0.05x slow-motion, 50-row virtual table concurrency cap <= 4, reduced_motion switches, and F12 GPU Damage overlay.",
+        "Icon Motion (Interactive Micro-Animations)",
+        "Dedicated Icon Motion showcase on the Icons page: restraint matrix, core animated icon rigs with 1.0x/0.25x/0.05x slow-motion, 50-row virtual table concurrency preview, reduced-motion switches, and redraw overlay.",
         &["unbound-anim", "unbound-icons", "unbound-widgets", "unbound-app"],
         r#"// Jump to PageId::Icons -> Section 11 (Icon Motion)
 // Or launch directly: cargo run -p showcase -- --page Icons --section icon-motion"#,
@@ -1407,8 +1407,8 @@ pub fn icon_motion_link(ctx: &mut DemoCtx<'_, '_>) {
     let text_w = (rect.size.x - 280.0).max(120.0);
     ctx.canvas.text(
         ctx.state.locale.pick(
-            "Icon Motion Showcase (M0-M4 Restraint · Tier A/B/C · 50-Row Stress · F12 Damage)",
-            "图标交互微动效专题区（M0–M4 克制矩阵 · Tier A/B/C 8 专属 Rig · 50 行压测 · F12 脏区）",
+            "Icon Motion Showcase (Restraint Levels · Animated Rigs · 50-Row List · Redraw Overlay)",
+            "图标交互微动效专题区（动效层级对照 · 8 款专属动画图标 · 50 行列表演示 · 重绘提示）",
         ),
         Rect::new(text_x, rect.origin.y + 24.0, text_w, 22.0),
         13.0,

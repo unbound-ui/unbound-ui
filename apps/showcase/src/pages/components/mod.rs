@@ -1581,7 +1581,7 @@ pub const fn component_description_localized(
         WidgetCatalogId::ComboBoxEditable => "带实时过滤建议列表的可编辑下拉组合框。",
         WidgetCatalogId::CommandPalette => "支持模糊搜索与快捷键提示的命令面板。",
         WidgetCatalogId::Containers => "由容器模块绘制的页眉 / 正文 / 页脚卡片表面。",
-        WidgetCatalogId::ContextMenu => "驱动菜单发射器的右键定位上下文菜单状态机。",
+        WidgetCatalogId::ContextMenu => "支持右键定位与子菜单展开的上下文菜单。",
         WidgetCatalogId::CurveEditor => "带可拖拽控制点手柄的贝塞尔曲线编辑器。",
         WidgetCatalogId::CalendarDatePicker => "折叠态日期触发器，点击可展开日历浮层。",
         WidgetCatalogId::CalendarView => "支持单日选择的月历视图控件。",
@@ -1815,7 +1815,7 @@ pub const fn component_description_localized(
             "同屏对比大尺寸超椭圆主样本、CSS n=2 参考轮廓线与微缩语义控件的实时圆角预览。"
         }
         WidgetCatalogId::CopyButton => {
-            "常显低对比、卡片悬停或聚焦升对比的复制按钮，内置 40px 卡片沟槽契约与复制成功反馈。"
+            "常显低对比、卡片悬停或聚焦升对比的复制按钮，内置 40px 卡片右侧间距与复制成功反馈。"
         }
         WidgetCatalogId::WizardSteps => {
             "一条连接线串联带居中标题的圆形节点，区分已完成、当前、未开始与失败，并提供单 Tab 停靠点的方向键导航。"
@@ -3331,9 +3331,9 @@ fn draw_planned_detail(
     let pad = 24.0;
     let inner_w = (stage.size.x - pad * 2.0).max(120.0);
     let heading = if zh {
-        "规划占位舞台 · 尚未实现真实控件" // lang-ok: zh-CN localized placeholder title
+        "规划中 · 敬请期待" // lang-ok: zh-CN localized placeholder title
     } else {
-        "Planned Roadmap Placeholder · Not Yet Implemented"
+        "Planned · Coming Soon"
     };
     canvas.text(
         heading,
@@ -3372,10 +3372,9 @@ fn draw_planned_detail(
             entry.class()
         ),
         if zh {
-            "契约红线：未实现控件不伪造交互假人，不计入 WidgetCatalogId 与真实发射器覆盖率门禁。"
-                .to_string() // lang-ok: zh-CN localized notice
+            "规划中：该组件尚未发布，暂不提供交互预览。".to_string() // lang-ok: zh-CN localized notice
         } else {
-            "Contract Guard: Planned entries never emit mock widgets and stay isolated from WidgetCatalogId coverage.".to_string()
+            "Planned: This component is not yet available for interactive preview.".to_string()
         },
     ];
     for (i, line) in meta_lines.iter().enumerate() {

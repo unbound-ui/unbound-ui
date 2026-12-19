@@ -299,6 +299,11 @@ check-showcase-visual-hygiene:
     @python3 scripts/check_showcase_visual_hygiene.py --self-test
     @python3 scripts/check_showcase_visual_hygiene.py
 
+# 校验面向用户 UI 文案不泄露内部开发信息静态门禁（零编译门禁）
+check-ui-copy-hygiene:
+    @python3 scripts/check_ui_copy_hygiene.py --self-test
+    @python3 scripts/check_ui_copy_hygiene.py
+
 # 校验防误触拖拽守卫防绕过静态门禁（零编译门禁，ADR-0140 / #2069）
 check-drag-guard-hygiene:
     @python3 scripts/check_drag_guard_hygiene.py --self-test

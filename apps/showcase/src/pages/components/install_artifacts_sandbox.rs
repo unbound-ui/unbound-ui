@@ -293,8 +293,8 @@ impl InstallArtifactsSandboxPreset {
                         builtin_i18n_key: None,
                         en_label: "Explorer quick-open action",
                         zh_label: "资源管理器右键快捷入口",
-                        en_desc: "Future installer extension rendered via protocol LocalizedText fallback",
-                        zh_desc: "由协议 LocalizedText 兜底渲染的未来扩展产物",
+                        en_desc: "Future installer extension rendered via default localized text",
+                        zh_desc: "使用默认本地化文本展示的扩展产物",
                     }
                     .into_descriptor(),
                     SandboxArtifactSpec {

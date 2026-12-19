@@ -21,7 +21,7 @@ pub const BUTTONS_INFO: PageInfo = PageInfo {
 pub const TOGGLES_INFO: PageInfo = PageInfo {
     title: "Toggle & selection",
     short: "Selection",
-    description: "Switch, checkbox, radio group and segmented pill. Every control shares the same stable identity and semantics contract.",
+    description: "Switch, checkbox, radio group and segmented pill. Every control shares the same stable identity and semantics model.",
     crates: &["unbound-input", "unbound-a11y"],
     keywords: "toggle switch checkbox radio segmented selection control",
 };
@@ -81,7 +81,7 @@ pub const BUTTON_EXAMPLES: &[ExampleDef] = &[
 pub const TOGGLE_EXAMPLES: &[ExampleDef] = &[
     ExampleDef::new(
         "Switch, check and radio",
-        "Three selection models with the same focus contract. Radio buttons participate in a group; the switch and checkbox are independent.",
+        "Three selection models with the same focus behavior. Radio buttons participate in a group; the switch and checkbox are independent.",
         &["unbound-input", "unbound-a11y"],
         r#"ToggleSwitch { checked: true, on_change: Message::ToggleA }
 CheckBox { checked: false, label: "Notify on completion" }

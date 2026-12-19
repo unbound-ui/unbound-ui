@@ -184,6 +184,23 @@ Not findings. Reporting these costs credibility.
 
 ---
 
+## Part 5 — Leaking internal engineering details in UI copy
+
+**Never expose internal development artifacts in user-facing interface copy.** This applies to product screens, settings pages, error messages, empty states, and public-facing showcase or demo applications.
+
+| What leaks | Examples to remove | User-facing alternative |
+|---|---|---|
+| Internal decision / tracking IDs | `ADR-0007`, `ADR-0134`, `RFC-0042`, `Issue #123`, `Spec #99`, milestone tags like `M0–M4` | Omit the ID; state the behavior or benefit directly in plain language |
+| Internal config / source paths | `data/config/settings.toml`, `crates/foo/src/bar.rs`, internal type IDs like `WidgetCatalogId` | Refer to the user-facing concept ("Settings", "local log folder", "component") unless inside a dedicated developer-only inspector or code sample |
+| Database / engine implementation jargon | "PostgreSQL data plane", "redline contract", "quality gate", "coverage gate", "disk flush / persistence writeback", "stress test", "dirty region / damage rect", "mock widget", "dogfooded" | Describe what the user experiences ("storage", "key guarantees", "performance status", "save to file", "list preview", "redraw highlight", "built with") |
+| Unfinished / internal-only placeholder notes | "Planned Roadmap Placeholder · Not Yet Implemented", "never emit mock widgets", "interactive acceptance" | "Planned · Coming soon" or hide unfinished items behind feature flags |
+
+**Showcase and demo boundary:** Even in a component showcase or interactive demo, headings, descriptions, control labels, and status banners should read cleanly for external evaluators and users. Restrict crate names, API identifiers, and architecture terminology strictly to explicitly labeled code snippets, API references, or developer-only inspection panels.
+
+**Enforcement:** Treat copy hygiene like a static gate—scan UI text and localization tables for internal IDs, source paths, and engineering jargon, and allow only narrow, justified inline exemptions (for example, SVG path data or literal code-sample blocks).
+
+---
+
 ## Cross-references
 
 - Severity and reporting procedure → `13-audit-rubric.md`

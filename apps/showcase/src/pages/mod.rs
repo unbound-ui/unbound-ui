@@ -510,7 +510,7 @@ impl PageId {
             Self::Toggles => (
                 "开关与选择控件",
                 "选择控件",
-                "切换开关、复选框、单选按钮组与分段胶囊，共享统一的稳定节点标识与无障碍语义契约。",
+                "切换开关、复选框、单选按钮组与分段胶囊，共享统一的稳定节点标识与无障碍语义。",
             ),
             Self::Sliders => (
                 "滑块与进度指示器",
@@ -555,7 +555,7 @@ impl PageId {
             Self::DagTable => (
                 "DAG 泳道表格与行内多徽标折叠条",
                 "DAG 泳道表格",
-                "单滚动宿主虚拟化泳道表格：独立冻结可调宽泳道列、解析贝塞尔曲线、140px 行内多徽标省略与 +N 溢出折叠，以及 6 类解耦交互事件。",
+                "单滚动宿主虚拟化泳道表格：独立冻结可调宽泳道列、解析贝塞尔曲线、140px 行内多徽标省略与 +N 溢出折叠，以及 6 类独立交互事件。",
             ),
             Self::Viewport => (
                 "无限画布与四叉树剔除",
@@ -1375,7 +1375,7 @@ impl KnobSpec {
             "CSS n=2 overlay" => "叠加 CSS n=2 参考线",
             "Radius scale" => "圆角尺度",
             "Curvature n" => "曲率指数 n",
-            "GatePhase" => "加载门禁阶段",
+            "GatePhase" => "加载阶段",
             "MountPolicy" => "挂载策略",
             "Reduced motion" => "减弱动效",
             "ReducedMotion" => "减弱动效",
@@ -2001,8 +2001,8 @@ impl ExampleDef {
                 "46 个双层 R8 语义双色预设（含真实 AppBarButton 命令栏交互预览），支持强调色、高对比度与禁用态实时切换。",
             ),
             DemoKind::Icons { .. } => (
-                "11. 图标交互微动效专题区 (Icon Motion · ADR-0134)",
-                "端到端展示 M0–M4 五级克制矩阵、Tier A/B/C 8 个核心专属 Rig（支持 1.0x/0.25x/0.05x 慢放）、50 行防扫过压测（并发 <= 4）、无障碍开关与 F12 GPU 局部脏区核验。",
+                "11. 图标交互微动效（Icon Motion）",
+                "展示图标交互动效层级对照、多款专属动画图标（支持 1.0x/0.25x/0.05x 慢放）、50 行列表并发限流演示、无障碍开关与重绘区域可视化。",
             ),
             DemoKind::CornerSuperellipseLab => (
                 "超椭圆数学与小米 Alive n=3 对比实验室",
@@ -2026,7 +2026,7 @@ impl ExampleDef {
             ),
             DemoKind::Selection { segmented: false } => (
                 "开关、复选与单选 (Switch, Check & Radio)",
-                "三种选择模型遵循相同的焦点契约：单选按钮成组互斥，开关与复选框相互独立。",
+                "三种选择模型遵循相同的焦点行为：单选按钮成组互斥，开关与复选框相互独立。",
             ),
             DemoKind::Selection { segmented: true } => (
                 "分段控制器 (Segmented Control)",
@@ -2133,8 +2133,8 @@ impl ExampleDef {
                 "演练入场、展开、折叠、中途反相推挤过渡与树节点箭头 0°↔90° 平滑旋转，支持倍速与减弱动画切换。",
             ),
             DemoKind::IconMotionLink => (
-                "图标交互微动效专题区入口 (Icon Motion · ADR-0134)",
-                "一键跳转至 Icons 页「Icon Motion」专题区，交互验收 M0–M4 克制矩阵、Tier A/B/C 慢放墙、50 行防扫过压测与 F12 局部脏区。",
+                "图标交互微动效专题区入口 (Icon Motion)",
+                "一键跳转至 Icons 页「Icon Motion」专题区，预览体验动效层级对照、慢放演示墙、50 行列表并发限流与重绘区域提示。",
             ),
             DemoKind::A11y { focus_rings: false } => (
                 "无障碍语义树镜像 (Semantic Tree)",
@@ -2194,7 +2194,7 @@ impl ExampleDef {
             ),
             DemoKind::Backdrop => (
                 "后景模式切换台 (Backdrop Mode Switcher)",
-                "四条后景路径的运行时对照：选择 Auto / Native / SelfDrawn / Off，宿主在下一帧解析并回写实际生效模式。",
+                "四条后景路径的运行时对照：选择 Auto / Native / SelfDrawn / Off，宿主在下一帧解析并更新实际生效模式。",
             ),
             DemoKind::TextRender => (
                 "文本渲染管线控制台 (Text Render Pipeline Console)",
