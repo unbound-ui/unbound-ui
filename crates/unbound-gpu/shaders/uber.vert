@@ -83,12 +83,20 @@ void main() {
     bool bitmap_glyph = prim_type == PRIM_GLYPH
         || (prim_type == PRIM_GLYPH_COLOR && (prim_flags & FLAG_MSDF) == 0u);
     bool hard_line = prim_type == PRIM_LINE && (prim_flags & FLAG_NO_AA) != 0u;
+    // 单四边图集子区连续平铺（`IMAGE_FLAG_SUBRECT_TILE`）需保持精确浮点周期与边界，
+    // 跳过外框整数物理像素取整，同时保持 `axis_aligned` 仅匹配正单位缩放。
+    bool is_subrect_tile = false;
+    if (prim_type == PRIM_IMAGE && (prim_flags & FLAG_MSDF) == 0u && pc.payloads_bda != uint64_t(0)) {
+        Payload pl = PayloadBuf(pc.payloads_bda).p[p.extra_payload_idx];
+        is_subrect_tile = (pl.flags & IMAGE_FLAG_INSPECTOR_PARAMS) == 0u
+            && (pl.flags & IMAGE_FLAG_SUBRECT_TILE) != 0u;
+    }
 
     // 在 chunk 局部空间应用仿射变换，再叠加 chunk_base 转入相机相对空间，
     // 避免非零 camera_local 或跨 chunk 时线性矩阵误旋转/缩放相机偏移。
     vec2 eff_origin = chunk_base + (m * p.local_pos + trans);
     vec2 eff_size = p.size;
-    if ((!animated || hard_line) && axis_aligned && scale > 1e-5) {
+    if (!is_subrect_tile && (!animated || hard_line) && axis_aligned && scale > 1e-5) {
         vec2 box_min_s = floor(rel_to_screen(eff_origin, scale, half_vp) + 0.5);
         vec2 size_s;
         if (bitmap_glyph) {

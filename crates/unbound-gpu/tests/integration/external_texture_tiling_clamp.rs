@@ -585,3 +585,330 @@ fn non_clamp_to_edge_address_modes_require_subrect_tiling_for_zero_bleed_atlas_s
         .expect("destroy mock atlas texture");
     renderer.destroy();
 }
+
+/// 场景 6（极小/极大非整数缩放下单 Quad `subrect_tile` 零接缝）：
+/// 使用纯绿色 8×8 纹理（0px padding 置于 16×16 图集左上角，其余为品红警戒色）搭配
+/// `Repeat` 与 `MirroredRepeat`，在 `0.37x`、`1.37x`、`16.0x`、`32.0x` 四个非整数/极端倍率下
+/// 验证单 Quad `subrect_tile`（`uber.vert` 跳过外框整数物理像素取整）全区域零品红/背景接缝渗漏。
+#[test]
+fn subrect_tile_non_integer_scales_zero_seams() {
+    let _guard = gpu_test_guard();
+    let Some(mut renderer) = create_test_renderer() else {
+        return;
+    };
+
+    let mut atlas_rgba = Vec::with_capacity(16 * 16 * 4);
+    for y in 0..16u32 {
+        for x in 0..16u32 {
+            let color = if x < 8 && y < 8 {
+                [20u8, 220, 40, 255]
+            } else {
+                [255u8, 0, 255, 255]
+            };
+            atlas_rgba.extend_from_slice(&color);
+        }
+    }
+    let slot = renderer
+        .upload_external_rgba8(ManagedExternalTextureDesc::new(16, 16, true), &atlas_rgba)
+        .expect("upload 16x16 mock atlas texture");
+
+    let mut generation = 1u64;
+    for mode in [
+        TextureAddressMode::Repeat,
+        TextureAddressMode::MirroredRepeat,
+    ] {
+        for scale in [0.37f32, 1.37f32, 16.0f32, 32.0f32] {
+            let tile_px = 8.0 * scale;
+            let quad_w = 96.3f32;
+            let quad_h = 96.3f32;
+            let rep_x = quad_w / tile_px;
+            let rep_y = quad_h / tile_px;
+            let payload = GpuPayload::image_sampled(
+                [0.0, 0.0],
+                [0.5, 0.5],
+                ImageChannelMask::Rgba,
+                true,
+                ExternalTextureFilter::Bilinear,
+                false,
+            )
+            .with_image_address_mode(mode)
+            .with_image_subrect_tiling([0.0, 0.0], [rep_x, rep_y]);
+
+            let prim = image_quad(16.25, 16.25, quad_w, quad_h, slot, 0, 0);
+            let scene = SceneUpload {
+                primitives: &[prim],
+                transforms: &[GpuTransform::IDENTITY],
+                clips: &[],
+                payloads: &[payload],
+                generation,
+                camera: Camera::ui((VIEWPORT_W as f32, VIEWPORT_H as f32), 1.0),
+                key_prefix: (PassLayer::Ui as u64) << 56,
+                dirty_ranges: &[],
+                aux_changed: true,
+                backdrops: &[],
+                canvas_camera: None,
+                canvas_primitive_count: 0,
+            };
+            generation += 1;
+            renderer
+                .render(&scene)
+                .expect("render non-integer scale subrect tiling");
+            let pixels = renderer.read_pixels().expect("read pixels");
+
+            // 检查完全覆盖的内部区域（避开最外层 quad 自身 1px 抗锯齿外框）。
+            for y in 18..111u32 {
+                for x in 18..111u32 {
+                    let px = sample_rgba(&pixels, x, y);
+                    assert!(
+                        px[1] >= 190 && px[0] <= 45 && px[2] <= 65 && px[3] >= 250,
+                        "mode={mode:?} scale={scale}: pixel ({x},{y}) expected pure green, got {px:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    renderer
+        .destroy_external_texture(slot)
+        .expect("destroy mock atlas texture");
+    renderer.destroy();
+}
+
+/// 场景 7（多级 Mipmap 非整数 LOD 三线性平滑过渡）：
+/// 构造 32×32 6 级 Mipmap（Mip 0..=1 红，Mip 2 绿，Mip 3..=5 蓝），
+/// 验证 `implicit_lod ≈ 1.5` 时平滑混出红绿中间色、`implicit_lod ≈ 2.5` 时平滑混出绿蓝中间色，
+/// 而非旧版 `floor(lod + 0.5)` 产生的硬阶跃纯色。
+#[test]
+fn subrect_tile_trilinear_mipmap_smooth_transition_at_non_integer_lod() {
+    let _guard = gpu_test_guard();
+    let Some(mut renderer) = create_test_renderer() else {
+        return;
+    };
+
+    let red = [240u8, 20, 20, 255];
+    let green = [20u8, 220, 40, 255];
+    let blue = [20u8, 40, 240, 255];
+    let mip0 = solid_rgba8_slice(32, 32, red);
+    let mip1 = solid_rgba8_slice(16, 16, red);
+    let mip2 = solid_rgba8_slice(8, 8, green);
+    let mip3 = solid_rgba8_slice(4, 4, blue);
+    let mip4 = solid_rgba8_slice(2, 2, blue);
+    let mip5 = solid_rgba8_slice(1, 1, blue);
+
+    let desc =
+        ManagedExternalTextureDesc::new_with_format(32, 32, ExternalTextureFormat::Rgba8Unorm)
+            .with_mip_levels(6)
+            .with_filter(ExternalTextureFilter::Linear)
+            .with_address_mode(TextureAddressMode::ClampToEdge);
+    let slot = renderer
+        .upload_external_texture_mips(desc, &[&mip0, &mip1, &mip2, &mip3, &mip4, &mip5])
+        .expect("upload 32x32 6-level mipmap texture");
+
+    // 1. implicit_lod = 1.5 => 32px / 2^1.5 = 11.313708px per tile
+    let rep_1_5 = 64.0 / (32.0 / 2.0f32.powf(1.5));
+    let payload_1_5 = GpuPayload::image_sampled(
+        [0.0, 0.0],
+        [1.0, 1.0],
+        ImageChannelMask::Rgba,
+        true,
+        ExternalTextureFilter::Bilinear,
+        false,
+    )
+    .with_image_address_mode(TextureAddressMode::Repeat)
+    .with_image_subrect_tiling([0.0, 0.0], [rep_1_5, rep_1_5]);
+    {
+        let prim = image_quad(32.0, 32.0, 64.0, 64.0, slot, 0, 0);
+        let scene = SceneUpload {
+            primitives: &[prim],
+            transforms: &[GpuTransform::IDENTITY],
+            clips: &[],
+            payloads: &[payload_1_5],
+            generation: 1,
+            camera: Camera::ui((VIEWPORT_W as f32, VIEWPORT_H as f32), 1.0),
+            key_prefix: (PassLayer::Ui as u64) << 56,
+            dirty_ranges: &[],
+            aux_changed: true,
+            backdrops: &[],
+            canvas_camera: None,
+            canvas_primitive_count: 0,
+        };
+        renderer
+            .render(&scene)
+            .expect("render implicit_lod=1.5 trilinear mip");
+        let pixels = renderer.read_pixels().expect("read pixels");
+        let center = sample_rgba(&pixels, 64, 64);
+        assert!(
+            center[0] >= 120 && center[1] >= 110 && center[2] <= 60,
+            "implicit_lod=1.5 expected blended red+green (trilinear), got {center:?}"
+        );
+    }
+
+    // 2. implicit_lod = 2.5 => 32px / 2^2.5 = 5.656854px per tile
+    let rep_2_5 = 64.0 / (32.0 / 2.0f32.powf(2.5));
+    let payload_2_5 = GpuPayload::image_sampled(
+        [0.0, 0.0],
+        [1.0, 1.0],
+        ImageChannelMask::Rgba,
+        true,
+        ExternalTextureFilter::Bilinear,
+        false,
+    )
+    .with_image_address_mode(TextureAddressMode::MirroredRepeat)
+    .with_image_subrect_tiling([0.0, 0.0], [rep_2_5, rep_2_5]);
+    {
+        let prim = image_quad(32.0, 32.0, 64.0, 64.0, slot, 0, 0);
+        let scene = SceneUpload {
+            primitives: &[prim],
+            transforms: &[GpuTransform::IDENTITY],
+            clips: &[],
+            payloads: &[payload_2_5],
+            generation: 2,
+            camera: Camera::ui((VIEWPORT_W as f32, VIEWPORT_H as f32), 1.0),
+            key_prefix: (PassLayer::Ui as u64) << 56,
+            dirty_ranges: &[],
+            aux_changed: true,
+            backdrops: &[],
+            canvas_camera: None,
+            canvas_primitive_count: 0,
+        };
+        renderer
+            .render(&scene)
+            .expect("render implicit_lod=2.5 trilinear mip");
+        let pixels = renderer.read_pixels().expect("read pixels");
+        let center = sample_rgba(&pixels, 64, 64);
+        assert!(
+            center[1] >= 110 && center[2] >= 120 && center[0] <= 60,
+            "implicit_lod=2.5 expected blended green+blue (trilinear), got {center:?}"
+        );
+    }
+
+    renderer
+        .destroy_external_texture(slot)
+        .expect("destroy mipmap texture");
+    renderer.destroy();
+}
+
+/// 场景 8（`PrimFlags::NO_AA` 紧贴 `PRIM_IMAGE` 零 25% 背景渗漏回归）：
+/// 在亮品红背景下放置两张紧贴于非整数边界 `x = 64.5` 的纯绿 `PRIM_IMAGE`（启用 `animated` 位防止
+/// `uber.vert` 整像素吸附遮掩问题）：
+/// - `no_aa = false` 时，`x = 64` 接缝列会渗漏背景品红；
+/// - `no_aa = true`（`PrimFlags::NO_AA`）时，`x = 64` 接缝列及全部内部像素零品红混入。
+#[test]
+fn adjacent_images_no_aa_eliminates_subpixel_background_leak() {
+    let _guard = gpu_test_guard();
+    let Some(mut renderer) = create_test_renderer() else {
+        return;
+    };
+
+    let mut lut = vec![[0u16; 4]; 512];
+    lut[usize::from(Token::SURFACE.raw())] = Color::from_srgb8(255, 0, 255, 255).to_rgba16f();
+    renderer
+        .write_theme(&lut)
+        .expect("upload magenta background LUT");
+
+    let green = solid_rgba8_slice(8, 8, [0u8, 220, 0, 255]);
+    let slot = renderer
+        .upload_external_rgba8(ManagedExternalTextureDesc::new(8, 8, true), &green)
+        .expect("upload solid green texture");
+
+    let payload = GpuPayload::image_sampled(
+        [0.0, 0.0],
+        [1.0, 1.0],
+        ImageChannelMask::Rgba,
+        true,
+        ExternalTextureFilter::Bilinear,
+        false,
+    );
+
+    let bg = GpuPrimitiveInstance {
+        chunk_id: [0, 0],
+        local_pos: [0.0, 0.0],
+        size: [VIEWPORT_W as f32, VIEWPORT_H as f32],
+        corner_radii: [0, 0, 0, 0],
+        border_width: 0,
+        shadow_blur: 0,
+        transform_idx: 0,
+        clip_idx: CLIP_NONE,
+        fill_token_or_uv: u32::from(Token::SURFACE.raw()),
+        border_token_or_tex: u32::from(Token::NONE.raw()),
+        prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+            PrimType::RoundedRect,
+            BlendMode::Normal,
+            PrimFlags::with_sub(SubElement::Background, PrimFlags::EMPTY).bits(),
+        ),
+        z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1, 1.0),
+        extra_payload_idx: 0,
+    };
+
+    let make_tile = |x: f32, w: f32, no_aa: bool| {
+        let mut p = image_quad(x, 32.0, w, 64.0, slot, 0, 0x8000_0000);
+        p.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(2, 1.0);
+        if no_aa {
+            p.prim_type_and_flags |= u32::from(PrimFlags::NO_AA.bits()) << 16;
+        }
+        p
+    };
+
+    // 1. no_aa = false: verify seam column x=64 leaks magenta background (R or B noticeably elevated).
+    {
+        let left = make_tile(32.0, 32.5, false);
+        let right = make_tile(64.5, 31.5, false);
+        let scene = SceneUpload {
+            primitives: &[bg, left, right],
+            transforms: &[GpuTransform::IDENTITY],
+            clips: &[],
+            payloads: &[payload],
+            generation: 1,
+            camera: Camera::ui((VIEWPORT_W as f32, VIEWPORT_H as f32), 1.0),
+            key_prefix: (PassLayer::Ui as u64) << 56,
+            dirty_ranges: &[],
+            aux_changed: true,
+            backdrops: &[],
+            canvas_camera: None,
+            canvas_primitive_count: 0,
+        };
+        renderer.render(&scene).expect("render no_aa=false seam");
+        let pixels = renderer.read_pixels().expect("read pixels");
+        let seam_px = sample_rgba(&pixels, 64, 64);
+        assert!(
+            seam_px[0] >= 40 || seam_px[2] >= 40,
+            "expected no_aa=false seam at x=64 to leak magenta background, got {seam_px:?}"
+        );
+    }
+
+    // 2. no_aa = true: verify seam column x=64 and entire interior have zero magenta bleed.
+    {
+        let left = make_tile(32.0, 32.5, true);
+        let right = make_tile(64.5, 31.5, true);
+        let scene = SceneUpload {
+            primitives: &[bg, left, right],
+            transforms: &[GpuTransform::IDENTITY],
+            clips: &[],
+            payloads: &[payload],
+            generation: 2,
+            camera: Camera::ui((VIEWPORT_W as f32, VIEWPORT_H as f32), 1.0),
+            key_prefix: (PassLayer::Ui as u64) << 56,
+            dirty_ranges: &[],
+            aux_changed: true,
+            backdrops: &[],
+            canvas_camera: None,
+            canvas_primitive_count: 0,
+        };
+        renderer.render(&scene).expect("render no_aa=true seam");
+        let pixels = renderer.read_pixels().expect("read pixels");
+        for y in 34..94u32 {
+            for x in 34..94u32 {
+                let px = sample_rgba(&pixels, x, y);
+                assert!(
+                    px[1] >= 190 && px[0] <= 20 && px[2] <= 20 && px[3] >= 250,
+                    "no_aa=true pixel ({x},{y}) leaked background color: {px:?}"
+                );
+            }
+        }
+    }
+
+    renderer
+        .destroy_external_texture(slot)
+        .expect("destroy green texture");
+    renderer.destroy();
+}

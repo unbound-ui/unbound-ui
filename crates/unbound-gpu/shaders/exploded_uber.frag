@@ -163,6 +163,44 @@ float resolve_texel_uv(
     return clamp((float(texel_idx) + 0.5) * inv_dim, clamp_lo, clamp_hi);
 }
 
+// 在指定整数 Mip 层级独立计算子区范围并执行 4-tap 连续回绕/镜像双线性采样。
+vec4 sample_subrect_tile_bilinear_at_mip(
+    uint layer,
+    vec2 uv,
+    vec2 uv_lo,
+    vec2 uv_hi,
+    uint address_mode,
+    int mip_i
+) {
+    ivec2 tex_dim = max(textureSize(u_atlas_rgba[nonuniformEXT(layer)], mip_i), ivec2(1));
+    vec2 tex_size = vec2(tex_dim);
+    vec2 inv_tex = 1.0 / tex_size;
+    vec2 half_texel = 0.5 * inv_tex;
+    vec2 clamp_lo = uv_lo + half_texel;
+    vec2 clamp_hi = uv_hi - half_texel;
+    vec2 mid_uv = 0.5 * (clamp_lo + clamp_hi);
+    clamp_lo = min(clamp_lo, mid_uv);
+    clamp_hi = max(clamp_hi, mid_uv);
+
+    ivec2 sub_min = clamp(ivec2(floor(uv_lo * tex_size + 0.5)), ivec2(0), tex_dim - ivec2(1));
+    ivec2 sub_max = clamp(ivec2(floor(uv_hi * tex_size + 0.5)), sub_min + ivec2(1), tex_dim);
+    ivec2 sub_dim = max(sub_max - sub_min, ivec2(1));
+
+    vec2 pos = uv * tex_size - 0.5;
+    ivec2 base = ivec2(floor(pos));
+    vec2 f = pos - vec2(base);
+    float sx0 = resolve_texel_uv(base.x, sub_min.x, sub_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode);
+    float sx1 = resolve_texel_uv(base.x + 1, sub_min.x, sub_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode);
+    float sy0 = resolve_texel_uv(base.y, sub_min.y, sub_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode);
+    float sy1 = resolve_texel_uv(base.y + 1, sub_min.y, sub_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode);
+    float sample_lod = float(mip_i);
+    vec4 c00 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx0, sy0), sample_lod);
+    vec4 c10 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx1, sy0), sample_lod);
+    vec4 c01 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx0, sy1), sample_lod);
+    vec4 c11 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx1, sy1), sample_lod);
+    return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
+
 // 按 7 档滤波模式与 UV 寻址模式采样 `u_atlas_rgba[layer]`；支持整图与图集子区的重复/镜像连续滤波、隐式 Mip LOD 估算与半纹素防渗色钳制。
 vec4 sample_image_filtered(
     uint layer,
@@ -200,6 +238,21 @@ vec4 sample_image_filtered(
         vec2 dy = tile_grid_dy * uv_span;
         float rho_sq = max(dot(dx, dx), dot(dy, dy));
         float implicit_lod = clamp(0.5 * log2(max(rho_sq, 1e-12)), 0.0, max_lod);
+        if (filter_mode == IMAGE_FILTER_BILINEAR || filter_mode == IMAGE_FILTER_TRILINEAR) {
+            int mip0 = clamp(int(floor(implicit_lod)), 0, levels - 1);
+            int mip1 = min(mip0 + 1, levels - 1);
+            float frac = implicit_lod - float(mip0);
+            vec4 col0 = sample_subrect_tile_bilinear_at_mip(
+                layer, uv, uv_lo, uv_hi, address_mode, mip0
+            );
+            if (mip0 == mip1 || frac <= 1e-4) {
+                return col0;
+            }
+            vec4 col1 = sample_subrect_tile_bilinear_at_mip(
+                layer, uv, uv_lo, uv_hi, address_mode, mip1
+            );
+            return mix(col0, col1, frac);
+        }
         mip_i = clamp(int(floor(implicit_lod + 0.5)), 0, levels - 1);
         sample_lod = float(mip_i);
     }

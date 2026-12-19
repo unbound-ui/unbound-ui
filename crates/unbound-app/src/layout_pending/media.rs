@@ -325,6 +325,7 @@ impl<A: Application> AppRuntime<A> {
         desc.sample_uv = sample_uv;
         desc.z = ZResolver::resolve_leaf_with_headroom(entry.z_base, entry.depth_z, ext.z, 1);
         desc.hdr_inspector = ext.hdr_inspector;
+        desc.no_aa = ext.no_aa;
         let mut out =
             unbound_widgets::emit_image_with_assets(entry.key, &desc, state, &self.asset_hub);
         if is_linear_float || is_hardware_srgb {
@@ -565,12 +566,19 @@ impl<A: Application> AppRuntime<A> {
                 );
                 let tile_rect =
                     resolve_tiling_viewport(&self.world, entry.node, draw_rect, desc.tile_rect);
+                let resolved_address_mode = if desc.tiling_mode.supports_hardware_mirror_repeat() {
+                    unbound_gpu::TextureAddressMode::MirroredRepeat
+                } else if desc.tiling_mode.supports_hardware_repeat() {
+                    unbound_gpu::TextureAddressMode::Repeat
+                } else {
+                    unbound_gpu::TextureAddressMode::ClampToEdge
+                };
                 let tiled_desc = unbound_widgets::TiledImageDesc {
                     tile_rect,
                     viewport,
                     texture_layer: display_slot,
                     tiling_mode: desc.tiling_mode,
-                    address_mode: unbound_gpu::TextureAddressMode::ClampToEdge,
+                    address_mode: resolved_address_mode,
                     rotation: desc.rotation,
                     flip_x: desc.flip_x,
                     flip_y: desc.flip_y,
@@ -649,6 +657,7 @@ impl<A: Application> AppRuntime<A> {
             img.channel_mask = desc.channel_mask;
             img.enable_alpha = desc.enable_alpha;
             img.interactive = desc.interactive;
+            img.no_aa = desc.no_aa;
             if let Some(alt) = &desc.alt {
                 img.alt = alt.clone();
             }

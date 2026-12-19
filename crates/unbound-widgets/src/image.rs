@@ -245,6 +245,8 @@ pub struct ImageDesc {
     pub blur: TextureBlurParams,
     /// 可选 64B 扩展 HDR 检视参数（曝光、色调映射、通道隔离、法线重建与异常诊断，默认 `None`）。
     pub hdr_inspector: Option<HdrInspectorParams>,
+    /// 是否禁用边缘抗锯齿（置位 `PrimFlags::NO_AA`），用于紧贴无缝拼接图元避免背景渗漏。
+    pub no_aa: bool,
 }
 
 impl ImageDesc {
@@ -283,6 +285,7 @@ impl ImageDesc {
             tile_rect: None,
             blur: TextureBlurParams::NONE,
             hdr_inspector: None,
+            no_aa: false,
         }
     }
 
@@ -498,6 +501,13 @@ impl ImageDesc {
         self.hdr_inspector = params;
         self
     }
+
+    /// 设置是否禁用边缘抗锯齿（置位 `PrimFlags::NO_AA`），用于紧贴无缝拼接图元避免背景渗漏。
+    #[must_use]
+    pub const fn with_no_aa(mut self, no_aa: bool) -> Self {
+        self.no_aa = no_aa;
+        self
+    }
 }
 
 /// 绑定了身份标识的图像。
@@ -623,6 +633,10 @@ fn emit_image_inner(
             );
             primitive.border_token_or_tex = image.layer;
             primitive.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(desc.z, opacity);
+            if desc.no_aa {
+                primitive.prim_type_and_flags |=
+                    u32::from(unbound_gpu::data::PrimFlags::NO_AA.bits()) << 16;
+            }
             primitives.push(primitive);
             let mut payload = GpuPayload::image_sampled(
                 [u0, v0],
@@ -1173,5 +1187,26 @@ mod tests {
 
         let cleared = desc.hdr_inspector(None);
         assert!(cleared.hdr_inspector.is_none());
+    }
+
+    #[test]
+    fn image_with_no_aa_sets_prim_flag() {
+        let plain = ImageDesc::new(box_rect(), Vec2::new(100.0, 100.0), 4);
+        assert!(!plain.no_aa);
+        let plain_out = emit_image(14, &plain, ControlState::default());
+        assert_eq!(
+            ((plain_out.primitives[0].prim_type_and_flags >> 16) as u16)
+                & unbound_gpu::data::PrimFlags::NO_AA.bits(),
+            0
+        );
+
+        let hard = plain.with_no_aa(true);
+        assert!(hard.no_aa);
+        let hard_out = emit_image(15, &hard, ControlState::default());
+        assert_ne!(
+            ((hard_out.primitives[0].prim_type_and_flags >> 16) as u16)
+                & unbound_gpu::data::PrimFlags::NO_AA.bits(),
+            0
+        );
     }
 }
