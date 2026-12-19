@@ -5416,21 +5416,24 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 let visible_count = self.coordinator.visible_window_count();
                 let has_live_tray = self.coordinator.has_live_tray();
                 let policy_and_action =
-                    self.coordinator.registry.get_mut(self.source_id).map(|ctx| {
-                        let policy = ctx.runtime.window_close_policy();
-                        let action = ctx.residency.handle_close_request(
-                            policy,
-                            visible_count,
-                            has_live_tray,
-                        );
-                        if action == crate::CloseAction::HideToTray {
-                            let _ = ctx.deferred_reveal.cancel();
-                            let _ = ctx.deferred_hide.cancel();
-                            ctx.set_pacer_visible(false);
-                            ctx.was_suspended = true;
-                        }
-                        (policy, action)
-                    });
+                    self.coordinator
+                        .registry
+                        .get_mut(self.source_id)
+                        .map(|ctx| {
+                            let policy = ctx.runtime.window_close_policy();
+                            let action = ctx.residency.handle_close_request(
+                                policy,
+                                visible_count,
+                                has_live_tray,
+                            );
+                            if action == crate::CloseAction::HideToTray {
+                                let _ = ctx.deferred_reveal.cancel();
+                                let _ = ctx.deferred_hide.cancel();
+                                ctx.set_pacer_visible(false);
+                                ctx.was_suspended = true;
+                            }
+                            (policy, action)
+                        });
                 let Some((policy, action)) = policy_and_action else {
                     return crate::window_host_core::RequestCloseActionResult::Skipped;
                 };
@@ -5490,353 +5493,438 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 let source_id = self.source_id;
                 let mut handled_close_or_hide = false;
                 match cmd {
-                WindowCommand::OpenWindow(mut config) => {
-                    config.decorations = false;
-                    let _ = ensure_launch_token(&mut config);
-                    self.coordinator.pending_windows
-                        .push_back(PendingWindowRequest::plain(config));
-                }
-                WindowCommand::OpenFloatingWindow { config, placement } => {
-                    let mut resolved = self.coordinator.resolve_open_floating_config(config, placement);
-                    let _ = ensure_launch_token(&mut resolved);
-                    self.coordinator.pending_windows
-                        .push_back(PendingWindowRequest::floating(resolved, self.source_id, 0));
-                }
-                WindowCommand::OpenFloatingWindowWithTag {
-                    config,
-                    placement,
-                    tag,
-                } => {
-                    let mut resolved = self.coordinator.resolve_open_floating_config(config, placement);
-                    let _ = ensure_launch_token(&mut resolved);
-                    self.coordinator.pending_windows
-                        .push_back(PendingWindowRequest::floating(resolved, self.source_id, tag));
-                }
-                WindowCommand::CloseWindow(target) | WindowCommand::CloseFloatingWindow(target) => {
-                    handled_close_or_hide = true;
-                    self.to_close.push(target);
-                }
-                WindowCommand::RequestClose => {}
-                WindowCommand::Close => {
-                    handled_close_or_hide = true;
-                    self.to_close.push(self.source_id);
-                }
-                WindowCommand::ExitApp => {
-                    *self.exit_app = true;
-                    return crate::window_host_core::CommandStepOutcome {
-                        exit: false,
-                        handled_close_or_hide: true,
-                        explicit_visible: None,
-                        stop_draining: true,
-                    };
-                }
-                WindowCommand::SetThrottlePolicy(policy) => {
-                    if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
-                        ctx.set_pacer_throttle_policy(policy);
+                    WindowCommand::OpenWindow(mut config) => {
+                        config.decorations = false;
+                        let _ = ensure_launch_token(&mut config);
+                        self.coordinator
+                            .pending_windows
+                            .push_back(PendingWindowRequest::plain(config));
                     }
-                }
-                WindowCommand::SyncNativePopup { id, config } => {
-                    if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
-                        if ctx.popup_host.sync_popup(id, config).is_some() {
-                            self.coordinator.pending_popup_syncs.push((id, config));
-                        }
+                    WindowCommand::OpenFloatingWindow { config, placement } => {
+                        let mut resolved = self
+                            .coordinator
+                            .resolve_open_floating_config(config, placement);
+                        let _ = ensure_launch_token(&mut resolved);
+                        self.coordinator
+                            .pending_windows
+                            .push_back(PendingWindowRequest::floating(resolved, self.source_id, 0));
                     }
-                }
-                WindowCommand::CloseNativePopup { id } => {
-                    if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
-                        if ctx.popup_host.close_popup(id).is_some() {
-                            self.coordinator.pending_popup_closes.push(id);
-                        }
+                    WindowCommand::OpenFloatingWindowWithTag {
+                        config,
+                        placement,
+                        tag,
+                    } => {
+                        let mut resolved = self
+                            .coordinator
+                            .resolve_open_floating_config(config, placement);
+                        let _ = ensure_launch_token(&mut resolved);
+                        self.coordinator
+                            .pending_windows
+                            .push_back(PendingWindowRequest::floating(
+                                resolved,
+                                self.source_id,
+                                tag,
+                            ));
                     }
-                }
-                WindowCommand::SetAlwaysOnTop(topmost) => {
-                    let cmd = WindowCommand::SetWindowAlwaysOnTop {
-                        id: source_id,
-                        topmost,
-                    };
-                    self.coordinator.apply_floating_command_state(&cmd);
-                }
-                WindowCommand::SetFullscreen(fullscreen) => {
-                    let _ = self.coordinator.set_fullscreen(self.source_id, fullscreen);
-                }
-                cmd @ (WindowCommand::UpdateFloatingPolicy { .. }
-                | WindowCommand::SetWindowVisibleNoActivate { .. }
-                | WindowCommand::SetWindowAlwaysOnTop { .. }
-                | WindowCommand::SetWindowClickThrough { .. }
-                | WindowCommand::SetWindowOuterRect { .. }
-                | WindowCommand::SnapFloatingWindow { .. }
-                | WindowCommand::SetWindowFullscreen { .. }) => {
-                    self.coordinator.apply_floating_command_state(&cmd);
-                }
-                WindowCommand::SetVisible(visible) => {
-                    if !visible {
+                    WindowCommand::CloseWindow(target)
+                    | WindowCommand::CloseFloatingWindow(target) => {
                         handled_close_or_hide = true;
+                        self.to_close.push(target);
                     }
-                    let mut immediate_cloak_hide = false;
-                    let mut armed_cloaked_reveal = false;
-                    if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
-                        let _ = ctx.deferred_hide.cancel();
-                        if !visible {
-                            let _ = ctx.deferred_reveal.cancel();
-                            if ctx.content_shield.is_active() {
-                                ctx.content_shield.on_immediate_cloak_hide();
-                                immediate_cloak_hide = true;
+                    WindowCommand::RequestClose => {}
+                    WindowCommand::Close => {
+                        handled_close_or_hide = true;
+                        self.to_close.push(self.source_id);
+                    }
+                    WindowCommand::ExitApp => {
+                        *self.exit_app = true;
+                        return crate::window_host_core::CommandStepOutcome {
+                            exit: false,
+                            handled_close_or_hide: true,
+                            explicit_visible: None,
+                            stop_draining: true,
+                        };
+                    }
+                    WindowCommand::SetThrottlePolicy(policy) => {
+                        if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
+                            ctx.set_pacer_throttle_policy(policy);
+                        }
+                    }
+                    WindowCommand::SyncNativePopup { id, config } => {
+                        if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
+                            if ctx.popup_host.sync_popup(id, config).is_some() {
+                                self.coordinator.pending_popup_syncs.push((id, config));
                             }
-                        } else if ctx.content_shield.requires_cloak_before_reveal() {
-                            let non_min = ctx.content_shield.needs_swapchain_recreate();
-                            ctx.content_shield
-                                .arm_cloak_before_reveal(Instant::now(), 3, non_min);
-                            let _ = ctx.deferred_reveal.request_cloaked_reveal(false, true);
-                            armed_cloaked_reveal = true;
-                        }
-                        ctx.set_pacer_visible(visible);
-                        ctx.residency.set_visible(visible);
-                        if visible {
-                            ctx.was_suspended = false;
-                            ctx.frame_dropped = true;
-                            ctx.runtime.invalidate();
-                        } else {
-                            ctx.was_suspended = true;
                         }
                     }
-                    if immediate_cloak_hide {
-                        self.coordinator.pending_shield_syncs
-                            .entry(self.source_id)
-                            .or_default()
-                            .immediate_cloak_hide = true;
-                    } else if armed_cloaked_reveal {
-                        self.coordinator.pending_shield_syncs
-                            .entry(self.source_id)
-                            .or_default()
-                            .arm_cloaked_reveal = Some(false);
-                    }
-                    self.coordinator.registry.set_visible(self.source_id, visible);
-                }
-                WindowCommand::HideAfterCleanPresent => {
-                    handled_close_or_hide = true;
-                    let mut stay_visible = false;
-                    if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
-                        let currently_visible = ctx.residency.is_visible();
-                        let now = Instant::now();
-                        let _ = ctx.deferred_reveal.cancel();
-                        stay_visible = ctx.deferred_hide.request_hide(currently_visible, now);
-                        if stay_visible {
-                            ctx.set_pacer_visible(true);
-                            ctx.set_pacer_occluded(false);
-                            ctx.set_pacer_minimized(false);
-                            ctx.was_suspended = false;
-                            ctx.frame_dropped = true;
-                            ctx.runtime.invalidate();
-                            ctx.note_pending_pacer_immediate();
-                        } else {
-                            ctx.set_pacer_visible(false);
-                            ctx.residency.set_visible(false);
-                            ctx.was_suspended = true;
+                    WindowCommand::CloseNativePopup { id } => {
+                        if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
+                            if ctx.popup_host.close_popup(id).is_some() {
+                                self.coordinator.pending_popup_closes.push(id);
+                            }
                         }
                     }
-                    if !stay_visible {
-                        self.coordinator.registry.set_visible(self.source_id, false);
+                    WindowCommand::SetAlwaysOnTop(topmost) => {
+                        let cmd = WindowCommand::SetWindowAlwaysOnTop {
+                            id: source_id,
+                            topmost,
+                        };
+                        self.coordinator.apply_floating_command_state(&cmd);
                     }
-                }
-                WindowCommand::MinimizeAfterCleanPresent => {
-                    if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
-                        let currently_visible = ctx.residency.is_visible();
-                        let now = Instant::now();
-                        let _ = ctx.deferred_reveal.cancel();
-                        if ctx.deferred_hide.request_minimize(currently_visible, now) {
-                            ctx.set_pacer_visible(true);
-                            ctx.set_pacer_occluded(false);
-                            ctx.set_pacer_minimized(false);
-                            ctx.was_suspended = false;
-                            ctx.frame_dropped = true;
-                            ctx.runtime.invalidate();
-                            ctx.note_pending_pacer_immediate();
+                    WindowCommand::SetFullscreen(fullscreen) => {
+                        let _ = self.coordinator.set_fullscreen(self.source_id, fullscreen);
+                    }
+                    cmd @ (WindowCommand::UpdateFloatingPolicy { .. }
+                    | WindowCommand::SetWindowVisibleNoActivate { .. }
+                    | WindowCommand::SetWindowAlwaysOnTop { .. }
+                    | WindowCommand::SetWindowClickThrough { .. }
+                    | WindowCommand::SetWindowOuterRect { .. }
+                    | WindowCommand::SnapFloatingWindow { .. }
+                    | WindowCommand::SetWindowFullscreen { .. }) => {
+                        self.coordinator.apply_floating_command_state(&cmd);
+                    }
+                    WindowCommand::SetVisible(visible) => {
+                        if !visible {
+                            handled_close_or_hide = true;
+                        }
+                        let mut immediate_cloak_hide = false;
+                        let mut armed_cloaked_reveal = false;
+                        if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
+                            let _ = ctx.deferred_hide.cancel();
+                            if !visible {
+                                let _ = ctx.deferred_reveal.cancel();
+                                if ctx.content_shield.is_active() {
+                                    ctx.content_shield.on_immediate_cloak_hide();
+                                    immediate_cloak_hide = true;
+                                }
+                            } else if ctx.content_shield.requires_cloak_before_reveal() {
+                                let non_min = ctx.content_shield.needs_swapchain_recreate();
+                                ctx.content_shield.arm_cloak_before_reveal(
+                                    Instant::now(),
+                                    3,
+                                    non_min,
+                                );
+                                let _ = ctx.deferred_reveal.request_cloaked_reveal(false, true);
+                                armed_cloaked_reveal = true;
+                            }
+                            ctx.set_pacer_visible(visible);
+                            ctx.residency.set_visible(visible);
+                            if visible {
+                                ctx.was_suspended = false;
+                                ctx.frame_dropped = true;
+                                ctx.runtime.invalidate();
+                            } else {
+                                ctx.was_suspended = true;
+                            }
+                        }
+                        if immediate_cloak_hide {
+                            self.coordinator
+                                .pending_shield_syncs
+                                .entry(self.source_id)
+                                .or_default()
+                                .immediate_cloak_hide = true;
+                        } else if armed_cloaked_reveal {
+                            self.coordinator
+                                .pending_shield_syncs
+                                .entry(self.source_id)
+                                .or_default()
+                                .arm_cloaked_reveal = Some(false);
+                        }
+                        self.coordinator
+                            .registry
+                            .set_visible(self.source_id, visible);
+                    }
+                    WindowCommand::HideAfterCleanPresent => {
+                        handled_close_or_hide = true;
+                        let mut stay_visible = false;
+                        if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
+                            let currently_visible = ctx.residency.is_visible();
+                            let now = Instant::now();
+                            let _ = ctx.deferred_reveal.cancel();
+                            stay_visible = ctx.deferred_hide.request_hide(currently_visible, now);
+                            if stay_visible {
+                                ctx.set_pacer_visible(true);
+                                ctx.set_pacer_occluded(false);
+                                ctx.set_pacer_minimized(false);
+                                ctx.was_suspended = false;
+                                ctx.frame_dropped = true;
+                                ctx.runtime.invalidate();
+                                ctx.note_pending_pacer_immediate();
+                            } else {
+                                ctx.set_pacer_visible(false);
+                                ctx.residency.set_visible(false);
+                                ctx.was_suspended = true;
+                            }
+                        }
+                        if !stay_visible {
+                            self.coordinator.registry.set_visible(self.source_id, false);
                         }
                     }
-                }
-                WindowCommand::HideAfterImmediateCloak => {
-                    handled_close_or_hide = true;
-                    let _ = self.coordinator.hide_target_window_after_immediate_cloak(self.source_id);
-                }
-                WindowCommand::HideTargetAfterImmediateCloak { target } => {
-                    let _ = self.coordinator.hide_target_window_after_immediate_cloak(target);
-                }
-                WindowCommand::SetContentShieldPolicy(policy) => {
-                    let _ = self.coordinator.set_target_content_shield_policy(self.source_id, policy);
-                }
-                WindowCommand::SetContentShieldActive {
-                    active,
-                    iconic_placeholder,
-                } => {
-                    let _ = self.coordinator.set_target_content_shield_active(
-                        self.source_id,
+                    WindowCommand::MinimizeAfterCleanPresent => {
+                        if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
+                            let currently_visible = ctx.residency.is_visible();
+                            let now = Instant::now();
+                            let _ = ctx.deferred_reveal.cancel();
+                            if ctx.deferred_hide.request_minimize(currently_visible, now) {
+                                ctx.set_pacer_visible(true);
+                                ctx.set_pacer_occluded(false);
+                                ctx.set_pacer_minimized(false);
+                                ctx.was_suspended = false;
+                                ctx.frame_dropped = true;
+                                ctx.runtime.invalidate();
+                                ctx.note_pending_pacer_immediate();
+                            }
+                        }
+                    }
+                    WindowCommand::HideAfterImmediateCloak => {
+                        handled_close_or_hide = true;
+                        let _ = self
+                            .coordinator
+                            .hide_target_window_after_immediate_cloak(self.source_id);
+                    }
+                    WindowCommand::HideTargetAfterImmediateCloak { target } => {
+                        let _ = self
+                            .coordinator
+                            .hide_target_window_after_immediate_cloak(target);
+                    }
+                    WindowCommand::SetContentShieldPolicy(policy) => {
+                        let _ = self
+                            .coordinator
+                            .set_target_content_shield_policy(self.source_id, policy);
+                    }
+                    WindowCommand::SetContentShieldActive {
                         active,
                         iconic_placeholder,
-                    );
-                }
-                WindowCommand::SetContentShieldIconicSpec(spec) => {
-                    let _ = self.coordinator.set_target_content_shield_iconic_spec(self.source_id, spec);
-                }
-                WindowCommand::SetTargetContentShieldPolicy { target, policy } => {
-                    let _ = self.coordinator.set_target_content_shield_policy(target, policy);
-                }
-                WindowCommand::SetTargetContentShieldActive {
-                    target,
-                    active,
-                    iconic_placeholder,
-                } => {
-                    let _ =
-                        self.coordinator.set_target_content_shield_active(target, active, iconic_placeholder);
-                }
-                WindowCommand::SetOuterRect(rect) => {
-                    let _ = self.coordinator.apply_headless_standard_outer_rect(self.source_id, rect, true, true);
-                }
-                WindowCommand::SetOuterPosition { x, y } => {
-                    if self
-                        .coordinator
-                        .floating_host
-                        .capabilities()
-                        .supports_global_positioning
-                    {
-                        if let Some(cur) =
-                            self.coordinator.registry.get(self.source_id).map(|ctx| ctx.outer_bounds())
+                    } => {
+                        let _ = self.coordinator.set_target_content_shield_active(
+                            self.source_id,
+                            active,
+                            iconic_placeholder,
+                        );
+                    }
+                    WindowCommand::SetContentShieldIconicSpec(spec) => {
+                        let _ = self
+                            .coordinator
+                            .set_target_content_shield_iconic_spec(self.source_id, spec);
+                    }
+                    WindowCommand::SetTargetContentShieldPolicy { target, policy } => {
+                        let _ = self
+                            .coordinator
+                            .set_target_content_shield_policy(target, policy);
+                    }
+                    WindowCommand::SetTargetContentShieldActive {
+                        target,
+                        active,
+                        iconic_placeholder,
+                    } => {
+                        let _ = self.coordinator.set_target_content_shield_active(
+                            target,
+                            active,
+                            iconic_placeholder,
+                        );
+                    }
+                    WindowCommand::SetOuterRect(rect) => {
+                        let _ = self.coordinator.apply_headless_standard_outer_rect(
+                            self.source_id,
+                            rect,
+                            true,
+                            true,
+                        );
+                    }
+                    WindowCommand::SetOuterPosition { x, y } => {
+                        if self
+                            .coordinator
+                            .floating_host
+                            .capabilities()
+                            .supports_global_positioning
                         {
-                            let rect = ScreenRect::new(x, y, cur.width, cur.height);
-                            let _ = self
+                            if let Some(cur) = self
                                 .coordinator
-                                .apply_headless_standard_outer_rect(self.source_id, rect, false, true);
-                        }
-                    }
-                }
-                WindowCommand::SetInnerSize { width, height } => {
-                    if let Some(cur) = self.coordinator.registry.get(self.source_id).map(|ctx| ctx.outer_bounds()) {
-                        let rect = ScreenRect::new(cur.x, cur.y, width, height);
-                        let _ =
-                            self.coordinator.apply_headless_standard_outer_rect(self.source_id, rect, true, true);
-                    }
-                }
-                WindowCommand::SetMinSize(min_size) => {
-                    let current = if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
-                        ctx.set_min_size(min_size);
-                        (!ctx.runtime.is_maximized()).then(|| ctx.outer_bounds())
-                    } else {
-                        None
-                    };
-                    if let Some(rect) = current {
-                        let _ =
-                            self.coordinator.apply_headless_standard_outer_rect(self.source_id, rect, true, true);
-                    }
-                }
-                WindowCommand::SetMaxSize(max_size) => {
-                    let current = if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
-                        ctx.set_max_size(max_size);
-                        (!ctx.runtime.is_maximized()).then(|| ctx.outer_bounds())
-                    } else {
-                        None
-                    };
-                    if let Some(rect) = current {
-                        let _ =
-                            self.coordinator.apply_headless_standard_outer_rect(self.source_id, rect, true, true);
-                    }
-                }
-                WindowCommand::SetMaximized {
-                    maximized,
-                    normal_bounds,
-                } => {
-                    if maximized {
-                        let ref_rect = if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
-                            let cur = ctx.outer_bounds();
-                            if let Some(nb) = normal_bounds {
-                                ctx.set_normal_bounds(Some(nb));
-                            } else if !ctx.runtime.is_maximized() {
-                                ctx.set_normal_bounds(Some(cur));
-                            }
-                            ctx.runtime.sync_window_maximized(true);
-                            Some(normal_bounds.unwrap_or(cur))
-                        } else {
-                            None
-                        };
-                        if let Some(ref_rect) = ref_rect {
-                            if !self.coordinator.headless_work_areas.is_empty() {
-                                let work_area = self.coordinator.select_work_area_for_rect(ref_rect).work_area;
+                                .registry
+                                .get(self.source_id)
+                                .map(|ctx| ctx.outer_bounds())
+                            {
+                                let rect = ScreenRect::new(x, y, cur.width, cur.height);
                                 let _ = self.coordinator.apply_headless_standard_outer_rect(
-                                    self.source_id, work_area, false, false,
+                                    self.source_id,
+                                    rect,
+                                    false,
+                                    true,
                                 );
                             }
                         }
-                    } else {
-                        let restore_target = if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
-                            ctx.runtime.sync_window_maximized(false);
-                            normal_bounds.or_else(|| ctx.normal_bounds())
-                        } else {
-                            None
-                        };
-                        if let Some(target_rect) = restore_target {
+                    }
+                    WindowCommand::SetInnerSize { width, height } => {
+                        if let Some(cur) = self
+                            .coordinator
+                            .registry
+                            .get(self.source_id)
+                            .map(|ctx| ctx.outer_bounds())
+                        {
+                            let rect = ScreenRect::new(cur.x, cur.y, width, height);
                             let _ = self.coordinator.apply_headless_standard_outer_rect(
                                 self.source_id,
-                                target_rect,
+                                rect,
                                 true,
                                 true,
                             );
                         }
                     }
-                }
-                WindowCommand::StartDrag
-                | WindowCommand::Minimize
-                | WindowCommand::ToggleMaximize
-                | WindowCommand::ShowSystemMenu { .. }
-                | WindowCommand::BeginExternalFileDrag(_)
-                | WindowCommand::BeginExternalDrag(_)
-                | WindowCommand::SetImeCursorArea { .. }
-                | WindowCommand::SetWindowRegion(_)
-                | WindowCommand::SetTaskbarProgress { .. } => {}
-                WindowCommand::ActivateForeground => {
-                    if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
-                        let _ = ctx.deferred_hide.cancel();
+                    WindowCommand::SetMinSize(min_size) => {
+                        let current =
+                            if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
+                                ctx.set_min_size(min_size);
+                                (!ctx.runtime.is_maximized()).then(|| ctx.outer_bounds())
+                            } else {
+                                None
+                            };
+                        if let Some(rect) = current {
+                            let _ = self.coordinator.apply_headless_standard_outer_rect(
+                                self.source_id,
+                                rect,
+                                true,
+                                true,
+                            );
+                        }
                     }
-                }
-                WindowCommand::SyncDragProxyGhost {
-                    title,
-                    screen_rect,
-                    visible,
-                } => {
-                    self.coordinator.sync_drag_proxy_ghost_state(self.source_id, &title, screen_rect, visible);
-                }
-                WindowCommand::SyncDragProxyComposite {
-                    title,
-                    screen_rect,
-                    visible,
-                    content,
-                } => {
-                    self.coordinator.sync_drag_proxy_composite_state(
-                        self.source_id,
-                        &title,
+                    WindowCommand::SetMaxSize(max_size) => {
+                        let current =
+                            if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
+                                ctx.set_max_size(max_size);
+                                (!ctx.runtime.is_maximized()).then(|| ctx.outer_bounds())
+                            } else {
+                                None
+                            };
+                        if let Some(rect) = current {
+                            let _ = self.coordinator.apply_headless_standard_outer_rect(
+                                self.source_id,
+                                rect,
+                                true,
+                                true,
+                            );
+                        }
+                    }
+                    WindowCommand::SetMaximized {
+                        maximized,
+                        normal_bounds,
+                    } => {
+                        if maximized {
+                            let ref_rect = if let Some(ctx) =
+                                self.coordinator.registry.get_mut(self.source_id)
+                            {
+                                let cur = ctx.outer_bounds();
+                                if let Some(nb) = normal_bounds {
+                                    ctx.set_normal_bounds(Some(nb));
+                                } else if !ctx.runtime.is_maximized() {
+                                    ctx.set_normal_bounds(Some(cur));
+                                }
+                                ctx.runtime.sync_window_maximized(true);
+                                Some(normal_bounds.unwrap_or(cur))
+                            } else {
+                                None
+                            };
+                            if let Some(ref_rect) = ref_rect {
+                                if !self.coordinator.headless_work_areas.is_empty() {
+                                    let work_area = self
+                                        .coordinator
+                                        .select_work_area_for_rect(ref_rect)
+                                        .work_area;
+                                    let _ = self.coordinator.apply_headless_standard_outer_rect(
+                                        self.source_id,
+                                        work_area,
+                                        false,
+                                        false,
+                                    );
+                                }
+                            }
+                        } else {
+                            let restore_target = if let Some(ctx) =
+                                self.coordinator.registry.get_mut(self.source_id)
+                            {
+                                ctx.runtime.sync_window_maximized(false);
+                                normal_bounds.or_else(|| ctx.normal_bounds())
+                            } else {
+                                None
+                            };
+                            if let Some(target_rect) = restore_target {
+                                let _ = self.coordinator.apply_headless_standard_outer_rect(
+                                    self.source_id,
+                                    target_rect,
+                                    true,
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                    WindowCommand::StartDrag
+                    | WindowCommand::Minimize
+                    | WindowCommand::ToggleMaximize
+                    | WindowCommand::ShowSystemMenu { .. }
+                    | WindowCommand::BeginExternalFileDrag(_)
+                    | WindowCommand::BeginExternalDrag(_)
+                    | WindowCommand::SetImeCursorArea { .. }
+                    | WindowCommand::SetWindowRegion(_)
+                    | WindowCommand::SetTaskbarProgress { .. } => {}
+                    WindowCommand::ActivateForeground => {
+                        if let Some(ctx) = self.coordinator.registry.get_mut(self.source_id) {
+                            let _ = ctx.deferred_hide.cancel();
+                        }
+                    }
+                    WindowCommand::SyncDragProxyGhost {
+                        title,
+                        screen_rect,
+                        visible,
+                    } => {
+                        self.coordinator.sync_drag_proxy_ghost_state(
+                            self.source_id,
+                            &title,
+                            screen_rect,
+                            visible,
+                        );
+                    }
+                    WindowCommand::SyncDragProxyComposite {
+                        title,
                         screen_rect,
                         visible,
                         content,
-                    );
-                }
-                WindowCommand::CloseDragProxyGhost => {
-                    self.coordinator.close_drag_proxy_ghost_window();
-                }
-                WindowCommand::SetTargetOuterPosition { target, x, y } => {
-                    let _ = self.coordinator.set_target_window_outer_position(target, x, y);
-                }
-                WindowCommand::SetTargetVisible { target, visible } => {
-                    let _ = self.coordinator.set_target_window_visible(target, visible);
-                }
-                WindowCommand::SetTargetVisualStealth { target, stealth } => {
-                    let _ = self.coordinator.set_target_window_visual_stealth(target, stealth);
-                }
-                WindowCommand::SetTargetVisualOpacity { target, opacity } => {
-                    let _ = self.coordinator.set_target_window_visual_opacity(target, opacity);
-                }
-                WindowCommand::SetTargetClickThrough {
-                    target,
-                    click_through,
-                } => {
-                    let _ = self.coordinator.set_target_window_click_through(target, click_through);
-                }
+                    } => {
+                        self.coordinator.sync_drag_proxy_composite_state(
+                            self.source_id,
+                            &title,
+                            screen_rect,
+                            visible,
+                            content,
+                        );
+                    }
+                    WindowCommand::CloseDragProxyGhost => {
+                        self.coordinator.close_drag_proxy_ghost_window();
+                    }
+                    WindowCommand::SetTargetOuterPosition { target, x, y } => {
+                        let _ = self
+                            .coordinator
+                            .set_target_window_outer_position(target, x, y);
+                    }
+                    WindowCommand::SetTargetVisible { target, visible } => {
+                        let _ = self.coordinator.set_target_window_visible(target, visible);
+                    }
+                    WindowCommand::SetTargetVisualStealth { target, stealth } => {
+                        let _ = self
+                            .coordinator
+                            .set_target_window_visual_stealth(target, stealth);
+                    }
+                    WindowCommand::SetTargetVisualOpacity { target, opacity } => {
+                        let _ = self
+                            .coordinator
+                            .set_target_window_visual_opacity(target, opacity);
+                    }
+                    WindowCommand::SetTargetClickThrough {
+                        target,
+                        click_through,
+                    } => {
+                        let _ = self
+                            .coordinator
+                            .set_target_window_click_through(target, click_through);
+                    }
                     WindowCommand::ActivateTargetWindow { target } => {
                         let _ = self.coordinator.activate_target_window(target);
                     }
@@ -6763,11 +6851,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 let has_live_tray = self.coordinator.has_live_tray();
                 let policy_and_action = self.coordinator.registry.get_mut(self.id).map(|ctx| {
                     let policy = ctx.runtime.window_close_policy();
-                    let action = ctx.residency.handle_close_request(
-                        policy,
-                        visible_count,
-                        has_live_tray,
-                    );
+                    let action =
+                        ctx.residency
+                            .handle_close_request(policy, visible_count, has_live_tray);
                     if action == crate::CloseAction::HideToTray {
                         let _ = ctx.deferred_reveal.cancel();
                         let _ = ctx.deferred_hide.cancel();
@@ -6793,11 +6879,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         crate::window_host_core::RequestCloseActionResult::Exit { exit_now: false }
                     }
                     crate::CloseAction::DispatchToApp => {
-                        let stopped = self.coordinator.registry.get_mut(self.id).is_some_and(|ctx| {
-                            let outcome = ctx.runtime.request_close_outcome();
-                            self.state.pacer.note_activity(Instant::now());
-                            outcome.propagation == crate::Propagation::Stop
-                        });
+                        let stopped =
+                            self.coordinator
+                                .registry
+                                .get_mut(self.id)
+                                .is_some_and(|ctx| {
+                                    let outcome = ctx.runtime.request_close_outcome();
+                                    self.state.pacer.note_activity(Instant::now());
+                                    outcome.propagation == crate::Propagation::Stop
+                                });
                         crate::window_host_core::RequestCloseActionResult::Dispatched {
                             policy,
                             stopped,
@@ -6846,270 +6936,280 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 let mut handled_close_or_hide = false;
                 if let Some(ctx) = self.coordinator.registry.get_mut(id) {
                     match cmd {
-                    WindowCommand::StartDrag => {
-                        let _ = window.drag_window();
-                    }
-                    WindowCommand::Minimize => {
-                        window.set_minimized(true);
-                    }
-                    WindowCommand::ToggleMaximize => {
-                        window.set_maximized(!window.is_maximized());
-                    }
-                    WindowCommand::RequestClose => {}
-                    WindowCommand::Close => {
-                        *self.close_self = true;
-                        handled_close_or_hide = true;
-                    }
-                    WindowCommand::ExitApp => {
-                        *self.exit_app = true;
-                        handled_close_or_hide = true;
-                        return crate::window_host_core::CommandStepOutcome { exit: false, handled_close_or_hide, explicit_visible, stop_draining: true };
-                    }
-                    WindowCommand::ShowSystemMenu { pos } => {
-                        let os_scale = (window.scale_factor() as f32).max(0.5);
-                        let ui_scale =
-                            (ctx.runtime.context().effective_scale() / os_scale).max(0.5);
-                        let os_logical_pos = pos.map(|(x, y)| (x * ui_scale, y * ui_scale));
-                        window.show_system_menu(os_logical_pos);
-                    }
-                    WindowCommand::SetThrottlePolicy(policy) => {
-                        state.pacer.set_throttle_policy(policy);
-                        ctx.sync_mirror_from_platform_pacer(&state.pacer);
-                    }
-                    WindowCommand::BeginExternalFileDrag(request) => {
-                        *self.outbound_drag = Some(OutboundDragRequest {
-                            payload: PlatformDragPayload::from_files(request.paths),
-                            allow_copy: request.allow_copy,
-                            allow_move: request.allow_move,
-                            allow_link: request.allow_link,
-                            excluded_hwnds: Vec::new(),
-                        });
-                    }
-                    WindowCommand::BeginExternalDrag(request) => {
-                        *self.outbound_drag = Some(request);
-                    }
-                    WindowCommand::SyncNativePopup {
-                        id: popup_id,
-                        config,
-                    } => {
-                        if ctx.popup_host.sync_popup(popup_id, config).is_some() {
-                            self.coordinator.pending_popup_syncs.push((popup_id, config));
+                        WindowCommand::StartDrag => {
+                            let _ = window.drag_window();
                         }
-                    }
-                    WindowCommand::CloseNativePopup { id: popup_id } => {
-                        if ctx.popup_host.close_popup(popup_id).is_some() {
-                            self.coordinator.pending_popup_closes.push(popup_id);
+                        WindowCommand::Minimize => {
+                            window.set_minimized(true);
                         }
-                    }
-                    WindowCommand::OpenWindow(mut config) => {
-                        config.decorations = false;
-                        let _ = ensure_launch_token(&mut config);
-                        self.coordinator.pending_windows
-                            .push_back(PendingWindowRequest::plain(config));
-                    }
-                    WindowCommand::OpenFloatingWindow { config, placement } => {
-                        self.deferred_floating
-                            .push(WindowCommand::OpenFloatingWindow { config, placement });
-                    }
-                    WindowCommand::OpenFloatingWindowWithTag {
-                        config,
-                        placement,
-                        tag,
-                    } => {
-                        self.deferred_floating.push(WindowCommand::OpenFloatingWindowWithTag {
+                        WindowCommand::ToggleMaximize => {
+                            window.set_maximized(!window.is_maximized());
+                        }
+                        WindowCommand::RequestClose => {}
+                        WindowCommand::Close => {
+                            *self.close_self = true;
+                            handled_close_or_hide = true;
+                        }
+                        WindowCommand::ExitApp => {
+                            *self.exit_app = true;
+                            handled_close_or_hide = true;
+                            return crate::window_host_core::CommandStepOutcome {
+                                exit: false,
+                                handled_close_or_hide,
+                                explicit_visible,
+                                stop_draining: true,
+                            };
+                        }
+                        WindowCommand::ShowSystemMenu { pos } => {
+                            let os_scale = (window.scale_factor() as f32).max(0.5);
+                            let ui_scale =
+                                (ctx.runtime.context().effective_scale() / os_scale).max(0.5);
+                            let os_logical_pos = pos.map(|(x, y)| (x * ui_scale, y * ui_scale));
+                            window.show_system_menu(os_logical_pos);
+                        }
+                        WindowCommand::SetThrottlePolicy(policy) => {
+                            state.pacer.set_throttle_policy(policy);
+                            ctx.sync_mirror_from_platform_pacer(&state.pacer);
+                        }
+                        WindowCommand::BeginExternalFileDrag(request) => {
+                            *self.outbound_drag = Some(OutboundDragRequest {
+                                payload: PlatformDragPayload::from_files(request.paths),
+                                allow_copy: request.allow_copy,
+                                allow_move: request.allow_move,
+                                allow_link: request.allow_link,
+                                excluded_hwnds: Vec::new(),
+                            });
+                        }
+                        WindowCommand::BeginExternalDrag(request) => {
+                            *self.outbound_drag = Some(request);
+                        }
+                        WindowCommand::SyncNativePopup {
+                            id: popup_id,
+                            config,
+                        } => {
+                            if ctx.popup_host.sync_popup(popup_id, config).is_some() {
+                                self.coordinator
+                                    .pending_popup_syncs
+                                    .push((popup_id, config));
+                            }
+                        }
+                        WindowCommand::CloseNativePopup { id: popup_id } => {
+                            if ctx.popup_host.close_popup(popup_id).is_some() {
+                                self.coordinator.pending_popup_closes.push(popup_id);
+                            }
+                        }
+                        WindowCommand::OpenWindow(mut config) => {
+                            config.decorations = false;
+                            let _ = ensure_launch_token(&mut config);
+                            self.coordinator
+                                .pending_windows
+                                .push_back(PendingWindowRequest::plain(config));
+                        }
+                        WindowCommand::OpenFloatingWindow { config, placement } => {
+                            self.deferred_floating
+                                .push(WindowCommand::OpenFloatingWindow { config, placement });
+                        }
+                        WindowCommand::OpenFloatingWindowWithTag {
                             config,
                             placement,
                             tag,
-                        });
-                    }
-                    WindowCommand::CloseWindow(target)
-                    | WindowCommand::CloseFloatingWindow(target) => {
-                        handled_close_or_hide = true;
-                        if target == id {
-                            *self.close_self = true;
-                        } else {
-                            self.close_targets.push(target);
+                        } => {
+                            self.deferred_floating
+                                .push(WindowCommand::OpenFloatingWindowWithTag {
+                                    config,
+                                    placement,
+                                    tag,
+                                });
                         }
-                    }
-                    WindowCommand::SetImeCursorArea {
-                        x,
-                        y,
-                        width,
-                        height,
-                    } => {
-                        window.set_ime_cursor_area(
-                            unbound_platform::PhysicalPosition::new(x, y),
-                            unbound_platform::PhysicalSize::new(width, height),
-                        );
-                        ctx.ime_cursor_sync.record_explicit((x, y, width, height));
-                        ctx.explicit_ime_area_set = true;
-                    }
-                    WindowCommand::SetVisible(visible) => {
-                        if !visible {
+                        WindowCommand::CloseWindow(target)
+                        | WindowCommand::CloseFloatingWindow(target) => {
                             handled_close_or_hide = true;
-                        }
-                        explicit_visible = Some(visible);
-                        if visible {
-                            let _ = ctx.deferred_hide.cancel();
-                            if ctx.arm_deferred_reveal(state, window, false) {
-                                *self.deferred_visible = true;
+                            if target == id {
+                                *self.close_self = true;
                             } else {
-                                window.set_visible(true);
-                                state.pacer.set_visible(true);
+                                self.close_targets.push(target);
+                            }
+                        }
+                        WindowCommand::SetImeCursorArea {
+                            x,
+                            y,
+                            width,
+                            height,
+                        } => {
+                            window.set_ime_cursor_area(
+                                unbound_platform::PhysicalPosition::new(x, y),
+                                unbound_platform::PhysicalSize::new(width, height),
+                            );
+                            ctx.ime_cursor_sync.record_explicit((x, y, width, height));
+                            ctx.explicit_ime_area_set = true;
+                        }
+                        WindowCommand::SetVisible(visible) => {
+                            if !visible {
+                                handled_close_or_hide = true;
+                            }
+                            explicit_visible = Some(visible);
+                            if visible {
+                                let _ = ctx.deferred_hide.cancel();
+                                if ctx.arm_deferred_reveal(state, window, false) {
+                                    *self.deferred_visible = true;
+                                } else {
+                                    window.set_visible(true);
+                                    state.pacer.set_visible(true);
+                                    ctx.sync_mirror_from_platform_pacer(&state.pacer);
+                                    ctx.residency.set_visible(true);
+                                    ctx.was_suspended = false;
+                                    ctx.frame_dropped = true;
+                                    ctx.runtime.invalidate();
+                                    let now = Instant::now();
+                                    state.pacer.request_immediate(now);
+                                    window.request_redraw();
+                                    *self.deferred_visible = false;
+                                }
+                            } else {
+                                let _ = ctx.deferred_reveal.cancel();
+                                let _ = ctx.deferred_hide.cancel();
+                                if ctx.content_shield.is_active() {
+                                    ctx.content_shield.on_immediate_cloak_hide();
+                                    window.set_dwm_cloaked(true);
+                                    window.set_needs_clean_present_before_uncloak(true);
+                                }
+                                window.set_visible(false);
+                                state.pacer.set_visible(false);
                                 ctx.sync_mirror_from_platform_pacer(&state.pacer);
-                                ctx.residency.set_visible(true);
-                                ctx.was_suspended = false;
-                                ctx.frame_dropped = true;
-                                ctx.runtime.invalidate();
-                                let now = Instant::now();
-                                state.pacer.request_immediate(now);
-                                window.request_redraw();
+                                ctx.residency.set_visible(false);
+                                ctx.was_suspended = true;
                                 *self.deferred_visible = false;
                             }
-                        } else {
-                            let _ = ctx.deferred_reveal.cancel();
-                            let _ = ctx.deferred_hide.cancel();
-                            if ctx.content_shield.is_active() {
-                                ctx.content_shield.on_immediate_cloak_hide();
-                                window.set_dwm_cloaked(true);
-                                window.set_needs_clean_present_before_uncloak(true);
+                        }
+                        WindowCommand::HideAfterCleanPresent => {
+                            handled_close_or_hide = true;
+                            explicit_visible = Some(false);
+                            if ctx.arm_deferred_hide(state, window) {
+                                *self.deferred_visible = true;
+                            } else {
+                                window.set_visible(false);
+                                state.pacer.set_visible(false);
+                                ctx.sync_mirror_from_platform_pacer(&state.pacer);
+                                ctx.residency.set_visible(false);
+                                ctx.was_suspended = true;
+                                *self.deferred_visible = false;
                             }
-                            window.set_visible(false);
-                            state.pacer.set_visible(false);
-                            ctx.sync_mirror_from_platform_pacer(&state.pacer);
-                            ctx.residency.set_visible(false);
-                            ctx.was_suspended = true;
+                        }
+                        WindowCommand::MinimizeAfterCleanPresent => {
+                            if !ctx.arm_deferred_minimize(state, window) {
+                                ctx.apply_deferred_minimize_completion(state, window);
+                            }
+                        }
+                        WindowCommand::HideAfterImmediateCloak => {
+                            handled_close_or_hide = true;
+                            explicit_visible = Some(false);
                             *self.deferred_visible = false;
+                            ctx.apply_immediate_cloak_hide(state, window);
                         }
-                    }
-                    WindowCommand::HideAfterCleanPresent => {
-                        handled_close_or_hide = true;
-                        explicit_visible = Some(false);
-                        if ctx.arm_deferred_hide(state, window) {
-                            *self.deferred_visible = true;
-                        } else {
-                            window.set_visible(false);
-                            state.pacer.set_visible(false);
-                            ctx.sync_mirror_from_platform_pacer(&state.pacer);
-                            ctx.residency.set_visible(false);
-                            ctx.was_suspended = true;
-                            *self.deferred_visible = false;
+                        WindowCommand::SetContentShieldPolicy(policy) => {
+                            ctx.content_shield.set_policy(policy);
+                            window.set_content_shield_policy(policy);
                         }
-                    }
-                    WindowCommand::MinimizeAfterCleanPresent => {
-                        if !ctx.arm_deferred_minimize(state, window) {
-                            ctx.apply_deferred_minimize_completion(state, window);
-                        }
-                    }
-                    WindowCommand::HideAfterImmediateCloak => {
-                        handled_close_or_hide = true;
-                        explicit_visible = Some(false);
-                        *self.deferred_visible = false;
-                        ctx.apply_immediate_cloak_hide(state, window);
-                    }
-                    WindowCommand::SetContentShieldPolicy(policy) => {
-                        ctx.content_shield.set_policy(policy);
-                        window.set_content_shield_policy(policy);
-                    }
-                    WindowCommand::SetContentShieldActive {
-                        active,
-                        iconic_placeholder,
-                    } => {
-                        let _ = ctx.apply_content_shield_active(
+                        WindowCommand::SetContentShieldActive {
                             active,
                             iconic_placeholder,
-                            state,
-                            window,
-                        );
-                    }
-                    WindowCommand::SetContentShieldIconicSpec(spec) => {
-                        ctx.content_shield.set_iconic_spec(spec);
-                        window.set_iconic_placeholder_spec(spec);
-                    }
-                    WindowCommand::ActivateForeground => {
-                        let _ = ctx.deferred_hide.cancel();
-                        if !ctx.deferred_reveal.note_activate_foreground() {
-                            window.activate_foreground();
-                        }
-                    }
-                    WindowCommand::SetOuterPosition { x, y } => {
-                        window.set_outer_position(x, y);
-                    }
-                    WindowCommand::SetInnerSize { width, height } => {
-                        window.set_inner_size(width, height);
-                    }
-                    WindowCommand::SetOuterRect(rect) => {
-                        window.set_outer_rect(rect);
-                    }
-                    WindowCommand::SetMinSize(min_size) => {
-                        ctx.set_min_size(min_size);
-                        window.set_min_size(min_size);
-                    }
-                    WindowCommand::SetMaxSize(max_size) => {
-                        ctx.set_max_size(max_size);
-                        window.set_max_size(max_size);
-                    }
-                    WindowCommand::SetMaximized {
-                        maximized,
-                        normal_bounds,
-                    } => {
-                        window.set_maximized_with_bounds(maximized, normal_bounds);
-                    }
-                    WindowCommand::SetAlwaysOnTop(topmost) => {
-                        self.deferred_floating.push(WindowCommand::SetWindowAlwaysOnTop { id, topmost });
-                    }
-                    WindowCommand::SetWindowRegion(region) => {
-                        window.set_window_region(region.as_ref());
-                    }
-                    WindowCommand::SetFullscreen(fullscreen) => {
-                        let prev_accepts = ctx.runtime.runtime_accepts_dock_drop();
-                        window.set_fullscreen(fullscreen);
-                        ctx.runtime.sync_window_fullscreen(window.is_fullscreen());
-                        if ctx.runtime.runtime_accepts_dock_drop() != prev_accepts {
-                            self.coordinator.geometries_dirty = true;
-                        }
-                    }
-                    WindowCommand::SetTaskbarProgress {
-                        completed,
-                        total,
-                        state: progress_state,
-                    } => {
-                        if let Some(raw_window_handle::RawWindowHandle::Win32(handle)) =
-                            unbound_platform::backend::raw_window_handle(window)
-                        {
-                            unbound_platform::set_taskbar_progress(
-                                handle.hwnd.get(),
-                                completed,
-                                total,
-                                progress_state,
+                        } => {
+                            let _ = ctx.apply_content_shield_active(
+                                active,
+                                iconic_placeholder,
+                                state,
+                                window,
                             );
                         }
-                    }
-                    other @ (WindowCommand::UpdateFloatingPolicy { .. }
-                    | WindowCommand::SetWindowVisibleNoActivate { .. }
-                    | WindowCommand::SetWindowAlwaysOnTop { .. }
-                    | WindowCommand::SetWindowClickThrough { .. }
-                    | WindowCommand::SetWindowOuterRect { .. }
-                    | WindowCommand::SnapFloatingWindow { .. }
-                    | WindowCommand::SetWindowFullscreen { .. }) => {
-                        self.deferred_floating.push(other);
-                    }
-                    other @ (WindowCommand::SyncDragProxyGhost { .. }
-                    | WindowCommand::SyncDragProxyComposite { .. }
-                    | WindowCommand::CloseDragProxyGhost
-                    | WindowCommand::SetTargetOuterPosition { .. }
-                    | WindowCommand::SetTargetVisible { .. }
-                    | WindowCommand::SetTargetVisualStealth { .. }
-                    | WindowCommand::SetTargetVisualOpacity { .. }
-                    | WindowCommand::SetTargetClickThrough { .. }
-                    | WindowCommand::ActivateTargetWindow { .. }
-                    | WindowCommand::HideTargetAfterImmediateCloak { .. }
-                    | WindowCommand::SetTargetContentShieldPolicy { .. }
-                    | WindowCommand::SetTargetContentShieldActive { .. }) => {
-                        self.deferred_cross_drag.push(other);
+                        WindowCommand::SetContentShieldIconicSpec(spec) => {
+                            ctx.content_shield.set_iconic_spec(spec);
+                            window.set_iconic_placeholder_spec(spec);
+                        }
+                        WindowCommand::ActivateForeground => {
+                            let _ = ctx.deferred_hide.cancel();
+                            if !ctx.deferred_reveal.note_activate_foreground() {
+                                window.activate_foreground();
+                            }
+                        }
+                        WindowCommand::SetOuterPosition { x, y } => {
+                            window.set_outer_position(x, y);
+                        }
+                        WindowCommand::SetInnerSize { width, height } => {
+                            window.set_inner_size(width, height);
+                        }
+                        WindowCommand::SetOuterRect(rect) => {
+                            window.set_outer_rect(rect);
+                        }
+                        WindowCommand::SetMinSize(min_size) => {
+                            ctx.set_min_size(min_size);
+                            window.set_min_size(min_size);
+                        }
+                        WindowCommand::SetMaxSize(max_size) => {
+                            ctx.set_max_size(max_size);
+                            window.set_max_size(max_size);
+                        }
+                        WindowCommand::SetMaximized {
+                            maximized,
+                            normal_bounds,
+                        } => {
+                            window.set_maximized_with_bounds(maximized, normal_bounds);
+                        }
+                        WindowCommand::SetAlwaysOnTop(topmost) => {
+                            self.deferred_floating
+                                .push(WindowCommand::SetWindowAlwaysOnTop { id, topmost });
+                        }
+                        WindowCommand::SetWindowRegion(region) => {
+                            window.set_window_region(region.as_ref());
+                        }
+                        WindowCommand::SetFullscreen(fullscreen) => {
+                            let prev_accepts = ctx.runtime.runtime_accepts_dock_drop();
+                            window.set_fullscreen(fullscreen);
+                            ctx.runtime.sync_window_fullscreen(window.is_fullscreen());
+                            if ctx.runtime.runtime_accepts_dock_drop() != prev_accepts {
+                                self.coordinator.geometries_dirty = true;
+                            }
+                        }
+                        WindowCommand::SetTaskbarProgress {
+                            completed,
+                            total,
+                            state: progress_state,
+                        } => {
+                            if let Some(raw_window_handle::RawWindowHandle::Win32(handle)) =
+                                unbound_platform::backend::raw_window_handle(window)
+                            {
+                                unbound_platform::set_taskbar_progress(
+                                    handle.hwnd.get(),
+                                    completed,
+                                    total,
+                                    progress_state,
+                                );
+                            }
+                        }
+                        other @ (WindowCommand::UpdateFloatingPolicy { .. }
+                        | WindowCommand::SetWindowVisibleNoActivate { .. }
+                        | WindowCommand::SetWindowAlwaysOnTop { .. }
+                        | WindowCommand::SetWindowClickThrough { .. }
+                        | WindowCommand::SetWindowOuterRect { .. }
+                        | WindowCommand::SnapFloatingWindow { .. }
+                        | WindowCommand::SetWindowFullscreen { .. }) => {
+                            self.deferred_floating.push(other);
+                        }
+                        other @ (WindowCommand::SyncDragProxyGhost { .. }
+                        | WindowCommand::SyncDragProxyComposite { .. }
+                        | WindowCommand::CloseDragProxyGhost
+                        | WindowCommand::SetTargetOuterPosition { .. }
+                        | WindowCommand::SetTargetVisible { .. }
+                        | WindowCommand::SetTargetVisualStealth { .. }
+                        | WindowCommand::SetTargetVisualOpacity { .. }
+                        | WindowCommand::SetTargetClickThrough { .. }
+                        | WindowCommand::ActivateTargetWindow { .. }
+                        | WindowCommand::HideTargetAfterImmediateCloak { .. }
+                        | WindowCommand::SetTargetContentShieldPolicy { .. }
+                        | WindowCommand::SetTargetContentShieldActive { .. }) => {
+                            self.deferred_cross_drag.push(other);
+                        }
                     }
                 }
-                            }
                 crate::window_host_core::CommandStepOutcome {
                     exit: false,
                     handled_close_or_hide,

@@ -1612,11 +1612,11 @@ impl<A: Application> WindowedRunner<A> {
                 let policy = self.runner.runtime.window_close_policy();
                 let visible_count = usize::from(self.runner.residency.is_visible());
                 let has_live_tray = self.runner.runtime.has_live_tray();
-                match self
-                    .runner
-                    .residency
-                    .handle_close_request(policy, visible_count, has_live_tray)
-                {
+                match self.runner.residency.handle_close_request(
+                    policy,
+                    visible_count,
+                    has_live_tray,
+                ) {
                     crate::CloseAction::HideToTray => {
                         let _ = self.runner.deferred_reveal.cancel();
                         let _ = self.runner.deferred_hide.cancel();
@@ -1671,302 +1671,318 @@ impl<A: Application> WindowedRunner<A> {
                         self.runner.destroy_vulkan();
                         return crate::window_host_core::CommandStepOutcome::exit();
                     }
-                crate::WindowCommand::ShowSystemMenu { pos } => {
-                    let os_scale = (window.scale_factor() as f32).max(0.5);
-                    let ui_scale = (self.runner.runtime.context().effective_scale() / os_scale).max(0.5);
-                    let os_logical_pos = pos.map(|(x, y)| (x * ui_scale, y * ui_scale));
-                    window.show_system_menu(os_logical_pos);
-                }
-                crate::WindowCommand::SetThrottlePolicy(policy) => {
-                    state.pacer.set_throttle_policy(policy);
-                }
-                crate::WindowCommand::BeginExternalFileDrag(request) => {
-                    *outbound_drag = Some(OutboundDragRequest {
-                        payload: PlatformDragPayload::from_files(request.paths),
-                        allow_copy: request.allow_copy,
-                        allow_move: request.allow_move,
-                        allow_link: request.allow_link,
-                        excluded_hwnds: Vec::new(),
-                    });
-                }
-                crate::WindowCommand::BeginExternalDrag(request) => {
-                    *outbound_drag = Some(request);
-                }
-                crate::WindowCommand::SyncNativePopup { id, config } => {
-                    if self.runner.popup_host.sync_popup(id, config).is_some() {
-                        self.runner.pending_popup_syncs.push((id, config));
+                    crate::WindowCommand::ShowSystemMenu { pos } => {
+                        let os_scale = (window.scale_factor() as f32).max(0.5);
+                        let ui_scale =
+                            (self.runner.runtime.context().effective_scale() / os_scale).max(0.5);
+                        let os_logical_pos = pos.map(|(x, y)| (x * ui_scale, y * ui_scale));
+                        window.show_system_menu(os_logical_pos);
                     }
-                }
-                crate::WindowCommand::CloseNativePopup { id } => {
-                    if self.runner.popup_host.close_popup(id).is_some() {
-                        self.runner.pending_popup_closes.push(id);
+                    crate::WindowCommand::SetThrottlePolicy(policy) => {
+                        state.pacer.set_throttle_policy(policy);
                     }
-                }
-                crate::WindowCommand::OpenWindow(_) => {
-                    eprintln!(
-                        "[unbound-app] WindowCommand::OpenWindow requires MultiWindowCoordinator"
-                    );
-                }
-                crate::WindowCommand::CloseWindow(target)
-                | crate::WindowCommand::CloseFloatingWindow(target) => {
-                    handled_close_or_hide = true;
-                    if target == WindowId(window.id().0 as u64) {
-                        self.runner.destroy_vulkan();
-                        return crate::window_host_core::CommandStepOutcome::exit();
+                    crate::WindowCommand::BeginExternalFileDrag(request) => {
+                        *outbound_drag = Some(OutboundDragRequest {
+                            payload: PlatformDragPayload::from_files(request.paths),
+                            allow_copy: request.allow_copy,
+                            allow_move: request.allow_move,
+                            allow_link: request.allow_link,
+                            excluded_hwnds: Vec::new(),
+                        });
                     }
-                }
-                crate::WindowCommand::SetImeCursorArea {
-                    x,
-                    y,
-                    width,
-                    height,
-                } => {
-                    window.set_ime_cursor_area(
-                        unbound_platform::PhysicalPosition::new(x, y),
-                        unbound_platform::PhysicalSize::new(width, height),
-                    );
-                    self.runner.ime_cursor_sync.record_explicit((x, y, width, height));
-                    self.runner.explicit_ime_area_set = true;
-                }
-                crate::WindowCommand::SetVisible(visible) => {
-                    if !visible {
+                    crate::WindowCommand::BeginExternalDrag(request) => {
+                        *outbound_drag = Some(request);
+                    }
+                    crate::WindowCommand::SyncNativePopup { id, config } => {
+                        if self.runner.popup_host.sync_popup(id, config).is_some() {
+                            self.runner.pending_popup_syncs.push((id, config));
+                        }
+                    }
+                    crate::WindowCommand::CloseNativePopup { id } => {
+                        if self.runner.popup_host.close_popup(id).is_some() {
+                            self.runner.pending_popup_closes.push(id);
+                        }
+                    }
+                    crate::WindowCommand::OpenWindow(_) => {
+                        eprintln!(
+                            "[unbound-app] WindowCommand::OpenWindow requires MultiWindowCoordinator"
+                        );
+                    }
+                    crate::WindowCommand::CloseWindow(target)
+                    | crate::WindowCommand::CloseFloatingWindow(target) => {
                         handled_close_or_hide = true;
-                    }
-                    explicit_visible = Some(visible);
-                    if visible {
-                        let _ = self.runner.deferred_hide.cancel();
-                        if !self.runner.arm_deferred_reveal(state, window, false) {
-                            window.set_visible(true);
-                            state.pacer.set_visible(true);
-                            self.runner.residency.set_visible(true);
-                            self.runner.was_suspended = false;
-                            self.runner.frame_dropped = true;
-                            self.runner.runtime.invalidate();
-                            state.pacer.request_immediate(Instant::now());
-                            window.request_redraw();
+                        if target == WindowId(window.id().0 as u64) {
+                            self.runner.destroy_vulkan();
+                            return crate::window_host_core::CommandStepOutcome::exit();
                         }
-                    } else {
-                        let _ = self.runner.deferred_reveal.cancel();
-                        let _ = self.runner.deferred_hide.cancel();
-                        if self.runner.content_shield.is_active() {
-                            self.runner.content_shield.on_immediate_cloak_hide();
-                            window.set_dwm_cloaked(true);
-                            window.set_needs_clean_present_before_uncloak(true);
+                    }
+                    crate::WindowCommand::SetImeCursorArea {
+                        x,
+                        y,
+                        width,
+                        height,
+                    } => {
+                        window.set_ime_cursor_area(
+                            unbound_platform::PhysicalPosition::new(x, y),
+                            unbound_platform::PhysicalSize::new(width, height),
+                        );
+                        self.runner
+                            .ime_cursor_sync
+                            .record_explicit((x, y, width, height));
+                        self.runner.explicit_ime_area_set = true;
+                    }
+                    crate::WindowCommand::SetVisible(visible) => {
+                        if !visible {
+                            handled_close_or_hide = true;
                         }
-                        window.set_visible(false);
-                        state.pacer.set_visible(false);
-                        self.runner.residency.set_visible(false);
-                        self.runner.was_suspended = true;
+                        explicit_visible = Some(visible);
+                        if visible {
+                            let _ = self.runner.deferred_hide.cancel();
+                            if !self.runner.arm_deferred_reveal(state, window, false) {
+                                window.set_visible(true);
+                                state.pacer.set_visible(true);
+                                self.runner.residency.set_visible(true);
+                                self.runner.was_suspended = false;
+                                self.runner.frame_dropped = true;
+                                self.runner.runtime.invalidate();
+                                state.pacer.request_immediate(Instant::now());
+                                window.request_redraw();
+                            }
+                        } else {
+                            let _ = self.runner.deferred_reveal.cancel();
+                            let _ = self.runner.deferred_hide.cancel();
+                            if self.runner.content_shield.is_active() {
+                                self.runner.content_shield.on_immediate_cloak_hide();
+                                window.set_dwm_cloaked(true);
+                                window.set_needs_clean_present_before_uncloak(true);
+                            }
+                            window.set_visible(false);
+                            state.pacer.set_visible(false);
+                            self.runner.residency.set_visible(false);
+                            self.runner.was_suspended = true;
+                        }
                     }
-                }
-                crate::WindowCommand::HideAfterCleanPresent => {
-                    handled_close_or_hide = true;
-                    explicit_visible = Some(false);
-                    if !self.runner.arm_deferred_hide(state, window) {
-                        window.set_visible(false);
-                        state.pacer.set_visible(false);
-                        self.runner.residency.set_visible(false);
-                        self.runner.was_suspended = true;
+                    crate::WindowCommand::HideAfterCleanPresent => {
+                        handled_close_or_hide = true;
+                        explicit_visible = Some(false);
+                        if !self.runner.arm_deferred_hide(state, window) {
+                            window.set_visible(false);
+                            state.pacer.set_visible(false);
+                            self.runner.residency.set_visible(false);
+                            self.runner.was_suspended = true;
+                        }
                     }
-                }
-                crate::WindowCommand::MinimizeAfterCleanPresent => {
-                    if !self.runner.arm_deferred_minimize(state, window) {
-                        self.runner.throttle_lifecycle().apply_deferred_exit_completion(
-                            crate::DeferredHideTarget::Minimize,
+                    crate::WindowCommand::MinimizeAfterCleanPresent => {
+                        if !self.runner.arm_deferred_minimize(state, window) {
+                            self.runner
+                                .throttle_lifecycle()
+                                .apply_deferred_exit_completion(
+                                    crate::DeferredHideTarget::Minimize,
+                                    Some(state),
+                                    None,
+                                    Some(window),
+                                );
+                        }
+                    }
+                    crate::WindowCommand::HideAfterImmediateCloak => {
+                        handled_close_or_hide = true;
+                        explicit_visible = Some(false);
+                        self.runner.throttle_lifecycle().apply_immediate_cloak_hide(
                             Some(state),
                             None,
                             Some(window),
                         );
                     }
-                }
-                crate::WindowCommand::HideAfterImmediateCloak => {
-                    handled_close_or_hide = true;
-                    explicit_visible = Some(false);
-                    self.runner.throttle_lifecycle().apply_immediate_cloak_hide(
-                        Some(state),
-                        None,
-                        Some(window),
-                    );
-                }
-                crate::WindowCommand::SetContentShieldPolicy(policy) => {
-                    self.runner.content_shield.set_policy(policy);
-                    window.set_content_shield_policy(policy);
-                }
-                crate::WindowCommand::SetContentShieldActive {
-                    active,
-                    iconic_placeholder,
-                } => {
-                    let image_count = self.runner.swapchain_image_count();
-                    let pacer_suspended = state.pacer.is_suspended();
-                    let _ = self.runner.throttle_lifecycle().apply_content_shield_active(
+                    crate::WindowCommand::SetContentShieldPolicy(policy) => {
+                        self.runner.content_shield.set_policy(policy);
+                        window.set_content_shield_policy(policy);
+                    }
+                    crate::WindowCommand::SetContentShieldActive {
                         active,
                         iconic_placeholder,
-                        image_count,
-                        state.minimized,
-                        state.occluded,
-                        pacer_suspended,
-                        Some(&mut state.pacer),
-                        None,
-                        Some(window),
-                    );
-                }
-                crate::WindowCommand::SetContentShieldIconicSpec(spec) => {
-                    self.runner.content_shield.set_iconic_spec(spec);
-                    window.set_iconic_placeholder_spec(spec);
-                    if self.runner.content_shield.is_active() {
-                        window.invalidate_iconic_bitmaps();
+                    } => {
+                        let image_count = self.runner.swapchain_image_count();
+                        let pacer_suspended = state.pacer.is_suspended();
+                        let _ = self
+                            .runner
+                            .throttle_lifecycle()
+                            .apply_content_shield_active(
+                                active,
+                                iconic_placeholder,
+                                image_count,
+                                state.minimized,
+                                state.occluded,
+                                pacer_suspended,
+                                Some(&mut state.pacer),
+                                None,
+                                Some(window),
+                            );
                     }
-                }
-                crate::WindowCommand::ActivateForeground => {
-                    let _ = self.runner.deferred_hide.cancel();
-                    if !self.runner.deferred_reveal.note_activate_foreground() {
-                        window.activate_foreground();
+                    crate::WindowCommand::SetContentShieldIconicSpec(spec) => {
+                        self.runner.content_shield.set_iconic_spec(spec);
+                        window.set_iconic_placeholder_spec(spec);
+                        if self.runner.content_shield.is_active() {
+                            window.invalidate_iconic_bitmaps();
+                        }
                     }
-                }
-                crate::WindowCommand::SetOuterPosition { x, y } => {
-                    window.set_outer_position(x, y);
-                }
-                crate::WindowCommand::SetInnerSize { width, height } => {
-                    window.set_inner_size(width, height);
-                }
-                crate::WindowCommand::SetOuterRect(rect) => {
-                    window.set_outer_rect(rect);
-                }
-                crate::WindowCommand::SetMinSize(min_size) => {
-                    window.set_min_size(min_size);
-                }
-                crate::WindowCommand::SetMaxSize(max_size) => {
-                    window.set_max_size(max_size);
-                }
-                crate::WindowCommand::SetMaximized {
-                    maximized,
-                    normal_bounds,
-                } => {
-                    window.set_maximized_with_bounds(maximized, normal_bounds);
-                }
-                crate::WindowCommand::SetAlwaysOnTop(topmost) => {
-                    let effective = topmost && window.capabilities().supports_topmost;
-                    window.set_always_on_top(effective);
-                    self.runner.runtime.sync_window_always_on_top(effective);
-                }
-                crate::WindowCommand::SetWindowRegion(region) => {
-                    window.set_window_region(region.as_ref());
-                }
-                crate::WindowCommand::SetFullscreen(fullscreen) => {
-                    window.set_fullscreen(fullscreen);
-                    self.runner.runtime.sync_window_fullscreen(window.is_fullscreen());
-                }
-                crate::WindowCommand::SetWindowFullscreen { id, fullscreen } => {
-                    if id == WindowId(window.id().0 as u64) {
-                        window.set_fullscreen(fullscreen);
-                        self.runner.runtime.sync_window_fullscreen(window.is_fullscreen());
+                    crate::WindowCommand::ActivateForeground => {
+                        let _ = self.runner.deferred_hide.cancel();
+                        if !self.runner.deferred_reveal.note_activate_foreground() {
+                            window.activate_foreground();
+                        }
                     }
-                }
-                crate::WindowCommand::SetTaskbarProgress {
-                    completed,
-                    total,
-                    state: progress_state,
-                } => {
-                    if let Some(raw_window_handle::RawWindowHandle::Win32(handle)) =
-                        unbound_platform::backend::raw_window_handle(window)
-                    {
-                        unbound_platform::set_taskbar_progress(
-                            handle.hwnd.get(),
-                            completed,
-                            total,
-                            progress_state,
-                        );
+                    crate::WindowCommand::SetOuterPosition { x, y } => {
+                        window.set_outer_position(x, y);
                     }
-                }
-                crate::WindowCommand::OpenFloatingWindow { .. }
-                | crate::WindowCommand::OpenFloatingWindowWithTag { .. } => {
-                    eprintln!(
-                        "[unbound-app] WindowCommand::OpenFloatingWindow requires MultiWindowCoordinator"
-                    );
-                }
-                crate::WindowCommand::UpdateFloatingPolicy { id, policy } => {
-                    if id == WindowId(window.id().0 as u64) {
-                        let caps = window.capabilities();
-                        let eff = crate::effective_policy(policy, caps);
-                        window.set_always_on_top(eff.always_on_top);
-                        window.set_click_through(eff.click_through);
-                        self.runner.runtime.sync_window_always_on_top(eff.always_on_top);
+                    crate::WindowCommand::SetInnerSize { width, height } => {
+                        window.set_inner_size(width, height);
                     }
-                }
-                crate::WindowCommand::SetWindowVisibleNoActivate { id, visible } => {
-                    if id == WindowId(window.id().0 as u64) {
-                        window.set_visible_no_activate(visible);
+                    crate::WindowCommand::SetOuterRect(rect) => {
+                        window.set_outer_rect(rect);
                     }
-                }
-                crate::WindowCommand::SetWindowAlwaysOnTop { id, topmost } => {
-                    if id == WindowId(window.id().0 as u64) {
-                        let caps = window.capabilities();
-                        let effective = topmost && caps.supports_topmost;
+                    crate::WindowCommand::SetMinSize(min_size) => {
+                        window.set_min_size(min_size);
+                    }
+                    crate::WindowCommand::SetMaxSize(max_size) => {
+                        window.set_max_size(max_size);
+                    }
+                    crate::WindowCommand::SetMaximized {
+                        maximized,
+                        normal_bounds,
+                    } => {
+                        window.set_maximized_with_bounds(maximized, normal_bounds);
+                    }
+                    crate::WindowCommand::SetAlwaysOnTop(topmost) => {
+                        let effective = topmost && window.capabilities().supports_topmost;
                         window.set_always_on_top(effective);
                         self.runner.runtime.sync_window_always_on_top(effective);
                     }
-                }
-                crate::WindowCommand::SetWindowClickThrough { id, click_through } => {
-                    if id == WindowId(window.id().0 as u64) {
-                        let caps = window.capabilities();
-                        window.set_click_through(click_through && caps.supports_click_through);
+                    crate::WindowCommand::SetWindowRegion(region) => {
+                        window.set_window_region(region.as_ref());
                     }
-                }
-                crate::WindowCommand::SetWindowOuterRect { id, rect } => {
-                    if id == WindowId(window.id().0 as u64)
-                        && window.capabilities().supports_global_positioning
-                    {
-                        window.set_outer_rect(rect);
+                    crate::WindowCommand::SetFullscreen(fullscreen) => {
+                        window.set_fullscreen(fullscreen);
+                        self.runner
+                            .runtime
+                            .sync_window_fullscreen(window.is_fullscreen());
                     }
-                }
-                crate::WindowCommand::SnapFloatingWindow { .. } => {
-                    eprintln!(
-                        "[unbound-app] WindowCommand::SnapFloatingWindow requires MultiWindowCoordinator"
-                    );
-                }
-                crate::WindowCommand::SetTargetVisualStealth { target, stealth } => {
-                    if target == WindowId(window.id().0 as u64) {
-                        window.set_visual_stealth(stealth);
-                    } else {
+                    crate::WindowCommand::SetWindowFullscreen { id, fullscreen } => {
+                        if id == WindowId(window.id().0 as u64) {
+                            window.set_fullscreen(fullscreen);
+                            self.runner
+                                .runtime
+                                .sync_window_fullscreen(window.is_fullscreen());
+                        }
+                    }
+                    crate::WindowCommand::SetTaskbarProgress {
+                        completed,
+                        total,
+                        state: progress_state,
+                    } => {
+                        if let Some(raw_window_handle::RawWindowHandle::Win32(handle)) =
+                            unbound_platform::backend::raw_window_handle(window)
+                        {
+                            unbound_platform::set_taskbar_progress(
+                                handle.hwnd.get(),
+                                completed,
+                                total,
+                                progress_state,
+                            );
+                        }
+                    }
+                    crate::WindowCommand::OpenFloatingWindow { .. }
+                    | crate::WindowCommand::OpenFloatingWindowWithTag { .. } => {
                         eprintln!(
-                            "[unbound-app] Cross-window visual stealth requires MultiWindowCoordinator"
+                            "[unbound-app] WindowCommand::OpenFloatingWindow requires MultiWindowCoordinator"
+                        );
+                    }
+                    crate::WindowCommand::UpdateFloatingPolicy { id, policy } => {
+                        if id == WindowId(window.id().0 as u64) {
+                            let caps = window.capabilities();
+                            let eff = crate::effective_policy(policy, caps);
+                            window.set_always_on_top(eff.always_on_top);
+                            window.set_click_through(eff.click_through);
+                            self.runner
+                                .runtime
+                                .sync_window_always_on_top(eff.always_on_top);
+                        }
+                    }
+                    crate::WindowCommand::SetWindowVisibleNoActivate { id, visible } => {
+                        if id == WindowId(window.id().0 as u64) {
+                            window.set_visible_no_activate(visible);
+                        }
+                    }
+                    crate::WindowCommand::SetWindowAlwaysOnTop { id, topmost } => {
+                        if id == WindowId(window.id().0 as u64) {
+                            let caps = window.capabilities();
+                            let effective = topmost && caps.supports_topmost;
+                            window.set_always_on_top(effective);
+                            self.runner.runtime.sync_window_always_on_top(effective);
+                        }
+                    }
+                    crate::WindowCommand::SetWindowClickThrough { id, click_through } => {
+                        if id == WindowId(window.id().0 as u64) {
+                            let caps = window.capabilities();
+                            window.set_click_through(click_through && caps.supports_click_through);
+                        }
+                    }
+                    crate::WindowCommand::SetWindowOuterRect { id, rect } => {
+                        if id == WindowId(window.id().0 as u64)
+                            && window.capabilities().supports_global_positioning
+                        {
+                            window.set_outer_rect(rect);
+                        }
+                    }
+                    crate::WindowCommand::SnapFloatingWindow { .. } => {
+                        eprintln!(
+                            "[unbound-app] WindowCommand::SnapFloatingWindow requires MultiWindowCoordinator"
+                        );
+                    }
+                    crate::WindowCommand::SetTargetVisualStealth { target, stealth } => {
+                        if target == WindowId(window.id().0 as u64) {
+                            window.set_visual_stealth(stealth);
+                        } else {
+                            eprintln!(
+                                "[unbound-app] Cross-window visual stealth requires MultiWindowCoordinator"
+                            );
+                        }
+                    }
+                    crate::WindowCommand::SetTargetVisualOpacity { target, opacity } => {
+                        if target == WindowId(window.id().0 as u64) {
+                            window.set_visual_opacity(opacity);
+                        } else {
+                            eprintln!(
+                                "[unbound-app] Cross-window visual opacity requires MultiWindowCoordinator"
+                            );
+                        }
+                    }
+                    crate::WindowCommand::SetTargetClickThrough {
+                        target,
+                        click_through,
+                    } => {
+                        if target == WindowId(window.id().0 as u64) {
+                            let caps = window.capabilities();
+                            window.set_click_through(click_through && caps.supports_click_through);
+                        } else {
+                            eprintln!(
+                                "[unbound-app] Cross-window click-through requires MultiWindowCoordinator"
+                            );
+                        }
+                    }
+                    crate::WindowCommand::SyncDragProxyGhost { .. }
+                    | crate::WindowCommand::SyncDragProxyComposite { .. }
+                    | crate::WindowCommand::CloseDragProxyGhost
+                    | crate::WindowCommand::SetTargetOuterPosition { .. }
+                    | crate::WindowCommand::SetTargetVisible { .. }
+                    | crate::WindowCommand::ActivateTargetWindow { .. }
+                    | crate::WindowCommand::HideTargetAfterImmediateCloak { .. }
+                    | crate::WindowCommand::SetTargetContentShieldPolicy { .. }
+                    | crate::WindowCommand::SetTargetContentShieldActive { .. } => {
+                        eprintln!(
+                            "[unbound-app] Cross-window commands require MultiWindowCoordinator"
                         );
                     }
                 }
-                crate::WindowCommand::SetTargetVisualOpacity { target, opacity } => {
-                    if target == WindowId(window.id().0 as u64) {
-                        window.set_visual_opacity(opacity);
-                    } else {
-                        eprintln!(
-                            "[unbound-app] Cross-window visual opacity requires MultiWindowCoordinator"
-                        );
-                    }
-                }
-                crate::WindowCommand::SetTargetClickThrough {
-                    target,
-                    click_through,
-                } => {
-                    if target == WindowId(window.id().0 as u64) {
-                        let caps = window.capabilities();
-                        window.set_click_through(click_through && caps.supports_click_through);
-                    } else {
-                        eprintln!(
-                            "[unbound-app] Cross-window click-through requires MultiWindowCoordinator"
-                        );
-                    }
-                }
-                crate::WindowCommand::SyncDragProxyGhost { .. }
-                | crate::WindowCommand::SyncDragProxyComposite { .. }
-                | crate::WindowCommand::CloseDragProxyGhost
-                | crate::WindowCommand::SetTargetOuterPosition { .. }
-                | crate::WindowCommand::SetTargetVisible { .. }
-                | crate::WindowCommand::ActivateTargetWindow { .. }
-                | crate::WindowCommand::HideTargetAfterImmediateCloak { .. }
-                | crate::WindowCommand::SetTargetContentShieldPolicy { .. }
-                | crate::WindowCommand::SetTargetContentShieldActive { .. } => {
-                    eprintln!("[unbound-app] Cross-window commands require MultiWindowCoordinator");
-                }
-            }
                 crate::window_host_core::CommandStepOutcome {
                     exit: false,
                     handled_close_or_hide,
@@ -2237,11 +2253,11 @@ impl<A: Application> WindowedRunner<A> {
                 let policy = self.runner.runtime.window_close_policy();
                 let visible_count = usize::from(self.runner.residency.is_visible());
                 let has_live_tray = self.runner.runtime.has_live_tray();
-                match self
-                    .runner
-                    .residency
-                    .handle_close_request(policy, visible_count, has_live_tray)
-                {
+                match self.runner.residency.handle_close_request(
+                    policy,
+                    visible_count,
+                    has_live_tray,
+                ) {
                     crate::CloseAction::HideToTray => {
                         let _ = self.runner.deferred_reveal.cancel();
                         let _ = self.runner.deferred_hide.cancel();
@@ -2361,9 +2377,11 @@ impl<A: Application> WindowedRunner<A> {
                     crate::WindowCommand::HideAfterImmediateCloak => {
                         handled_close_or_hide = true;
                         explicit_visible = Some(false);
-                        self.runner
-                            .throttle_lifecycle()
-                            .apply_immediate_cloak_hide(Some(self.state), None, None);
+                        self.runner.throttle_lifecycle().apply_immediate_cloak_hide(
+                            Some(self.state),
+                            None,
+                            None,
+                        );
                     }
                     crate::WindowCommand::SetContentShieldPolicy(policy) => {
                         self.runner.content_shield.set_policy(policy);
@@ -2374,17 +2392,20 @@ impl<A: Application> WindowedRunner<A> {
                     } => {
                         let image_count = self.runner.swapchain_image_count();
                         let pacer_suspended = self.state.pacer.is_suspended();
-                        let _ = self.runner.throttle_lifecycle().apply_content_shield_active(
-                            active,
-                            iconic_placeholder,
-                            image_count,
-                            self.state.minimized,
-                            self.state.occluded,
-                            pacer_suspended,
-                            Some(&mut self.state.pacer),
-                            None,
-                            None,
-                        );
+                        let _ = self
+                            .runner
+                            .throttle_lifecycle()
+                            .apply_content_shield_active(
+                                active,
+                                iconic_placeholder,
+                                image_count,
+                                self.state.minimized,
+                                self.state.occluded,
+                                pacer_suspended,
+                                Some(&mut self.state.pacer),
+                                None,
+                                None,
+                            );
                     }
                     crate::WindowCommand::SetContentShieldIconicSpec(spec) => {
                         self.runner.content_shield.set_iconic_spec(spec);

@@ -12,10 +12,9 @@ use unbound_settings_core::SettingsStore;
 use unbound_theme::Token;
 use unbound_widgets::primitive::{instance, outlined};
 use unbound_widgets::{
-    AlignX, AlignY, ControlState, FocusVisualSpec, InputDropdownDesc,
-    InputDropdownState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
-    WidgetReduceCtx, WidgetReduceOutcome, compute_input_dropdown_layout,
-    emit_input_dropdown_with_shaper,
+    AlignX, AlignY, ControlState, FocusVisualSpec, InputDropdownDesc, InputDropdownState,
+    PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput, WidgetReduceCtx,
+    WidgetReduceOutcome, compute_input_dropdown_layout, emit_input_dropdown_with_shaper,
 };
 
 use super::SettingsViewConfig;

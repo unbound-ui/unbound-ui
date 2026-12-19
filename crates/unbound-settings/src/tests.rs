@@ -4162,7 +4162,12 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
             event: AppEvent,
             ctx: &mut AppContext,
         ) -> EventOutcome {
-            SettingsActionDecoder::sync_text_inputs(ctx, &mut state.view_state, &state.registry, &SettingsViewConfig::default());
+            SettingsActionDecoder::sync_text_inputs(
+                ctx,
+                &mut state.view_state,
+                &state.registry,
+                &SettingsViewConfig::default(),
+            );
             let node = match event {
                 AppEvent::DragStart { node, .. }
                 | AppEvent::Drag { node, .. }
@@ -4832,7 +4837,12 @@ fn sync_text_inputs_works_when_composite_module_is_active() {
         ..SettingsViewState::default()
     };
 
-    SettingsActionDecoder::sync_text_inputs(&ctx, &mut view_state, &registry, &SettingsViewConfig::default());
+    SettingsActionDecoder::sync_text_inputs(
+        &ctx,
+        &mut view_state,
+        &registry,
+        &SettingsViewConfig::default(),
+    );
 
     assert_eq!(view_state.search_query, "accent");
     assert!(view_state.search_dropdown_open);
@@ -5514,7 +5524,12 @@ fn settings_search_input_dropdown_keyboard_navigation_and_overlay_row_click() {
         .set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, "theme".to_owned());
     let mut vs = rt.state().1.clone();
     let registry = rt.state().2.clone();
-    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry, &SettingsViewConfig::default());
+    SettingsActionDecoder::sync_text_inputs(
+        rt.context(),
+        &mut vs,
+        &registry,
+        &SettingsViewConfig::default(),
+    );
     rt.state_mut().1 = vs;
     assert!(rt.state().1.search_dropdown_open);
     assert_eq!(rt.state().1.search_highlighted_index, Some(0));
@@ -5590,7 +5605,12 @@ fn settings_search_input_dropdown_keyboard_navigation_and_overlay_row_click() {
     // 再次输入查询后按 Esc 清空并收起搜索浮层。
     rt.context_mut()
         .set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, "proxy".to_owned());
-    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry, &SettingsViewConfig::default());
+    SettingsActionDecoder::sync_text_inputs(
+        rt.context(),
+        &mut vs,
+        &registry,
+        &SettingsViewConfig::default(),
+    );
     assert!(vs.search_dropdown_open);
     let esc_outcome = SettingsActionDecoder::handle_key_event(
         AppKey::Escape,
@@ -5613,7 +5633,12 @@ fn settings_search_input_dropdown_keyboard_navigation_and_overlay_row_click() {
     // 验证点击 InputDropdown 行节点键（input_dropdown_row_node）也可直接解码跳转并回写清空输入框。
     rt.context_mut()
         .set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, "proxy".to_owned());
-    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry, &SettingsViewConfig::default());
+    SettingsActionDecoder::sync_text_inputs(
+        rt.context(),
+        &mut vs,
+        &registry,
+        &SettingsViewConfig::default(),
+    );
     let row0_key = input_dropdown_row_node(SETTINGS_SEARCH_DROPDOWN_KEY, 0);
     let settings_state = clone_store_for_test(&rt.state().0);
     let decoded = SettingsActionDecoder::decode_with_locale(
@@ -5630,7 +5655,12 @@ fn settings_search_input_dropdown_keyboard_navigation_and_overlay_row_click() {
             ..
         })
     ));
-    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry, &SettingsViewConfig::default());
+    SettingsActionDecoder::sync_text_inputs(
+        rt.context(),
+        &mut vs,
+        &registry,
+        &SettingsViewConfig::default(),
+    );
     assert!(vs.search_query.is_empty());
     assert_eq!(
         rt.context()
@@ -5710,7 +5740,12 @@ fn settings_full_page_search_mode_switches_pane_badge_and_scroll_persistence() {
         .set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, "proxy".to_owned());
     let mut vs = rt.state().1.clone();
     let registry = rt.state().2.clone();
-    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry, &SettingsViewConfig::default());
+    SettingsActionDecoder::sync_text_inputs(
+        rt.context(),
+        &mut vs,
+        &registry,
+        &SettingsViewConfig::default(),
+    );
     rt.state_mut().1 = vs;
     rt.invalidate();
     let _ = rt.frame(0.0);
@@ -5752,7 +5787,12 @@ fn settings_full_page_search_mode_switches_pane_badge_and_scroll_persistence() {
             ..
         })
     ));
-    SettingsActionDecoder::sync_text_inputs(rt.context(), &mut vs, &registry, &SettingsViewConfig::default());
+    SettingsActionDecoder::sync_text_inputs(
+        rt.context(),
+        &mut vs,
+        &registry,
+        &SettingsViewConfig::default(),
+    );
     rt.state_mut().1 = vs;
     rt.invalidate();
     let _ = rt.frame(0.0);
@@ -7340,7 +7380,12 @@ fn outline_focus_bilingual_search_hits_and_action_decoder_work() {
     let ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
     ctx.set_slider_value(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, 3.0);
     ctx.set_slider_value(SETTINGS_SLIDER_OUTLINE_GAP_KEY, 2.0);
-    SettingsActionDecoder::sync_text_inputs(&ctx, &mut view_state, &registry, &SettingsViewConfig::default());
+    SettingsActionDecoder::sync_text_inputs(
+        &ctx,
+        &mut view_state,
+        &registry,
+        &SettingsViewConfig::default(),
+    );
     assert_eq!(
         SettingsActionDecoder::decode_with_locale(
             SETTINGS_SLIDER_OUTLINE_WIDTH_KEY,

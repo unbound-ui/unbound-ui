@@ -896,7 +896,10 @@ fn sync_text_inputs_propagates_non_default_config_to_inline_rename() {
         "Group A",
         false,
     );
-    ctx.set_text_input_value(SETTINGS_SIDEBAR_RENAME_INPUT_KEY, "Blocked Rename".to_owned());
+    ctx.set_text_input_value(
+        SETTINGS_SIDEBAR_RENAME_INPUT_KEY,
+        "Blocked Rename".to_owned(),
+    );
     // 清除首次聚焦标志并模拟失焦：当传入 allow_sidebar_reorder = false 的非默认配置时，
     // 失焦自动提交必须遵从宿主 config 而不是静默回退 SettingsViewConfig::default()（true）。
     if let Some(rename) = view_state.sidebar_reorder.renaming_group.as_mut() {
@@ -924,4 +927,3 @@ fn sync_text_inputs_propagates_non_default_config_to_inline_rename() {
         "disabled config must prevent inline rename commit"
     );
 }
-

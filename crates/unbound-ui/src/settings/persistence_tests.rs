@@ -613,9 +613,5 @@ fn in_memory_persistence_roundtrips_and_enforces_future_version_guard() {
     let err = backend
         .save_snapshot(&snapshot)
         .expect_err("future schema version must reject writes");
-    assert!(matches!(
-        err,
-        PersistenceError::FutureSchemaVersion { .. }
-    ));
+    assert!(matches!(err, PersistenceError::FutureSchemaVersion { .. }));
 }
-

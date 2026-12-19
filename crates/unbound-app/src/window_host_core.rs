@@ -4267,8 +4267,7 @@ mod tests {
                     CommandStepOutcome::NONE
                 }
                 crate::WindowCommand::SetVisible(visible) => {
-                    self.dispatched
-                        .push(if visible { "show" } else { "hide" });
+                    self.dispatched.push(if visible { "show" } else { "hide" });
                     if visible {
                         CommandStepOutcome {
                             explicit_visible: Some(true),

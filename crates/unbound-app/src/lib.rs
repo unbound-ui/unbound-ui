@@ -26427,9 +26427,8 @@ impl<A: Application> AppRuntime<A> {
                     unbound_widgets::input_dropdown_shortcut_popover_key(bdd_key),
                 ]
             }
-            let mut popup_meta: Vec<(u64, Vec<u64>, [Rect; 3], bool)> = Vec::with_capacity(
-                self.active_address_bars.len() + self.active_search_boxes.len(),
-            );
+            let mut popup_meta: Vec<(u64, Vec<u64>, [Rect; 3], bool)> =
+                Vec::with_capacity(self.active_address_bars.len() + self.active_search_boxes.len());
             for bar in &self.active_address_bars {
                 if !bar.active {
                     continue;
