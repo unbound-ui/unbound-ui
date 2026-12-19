@@ -8428,6 +8428,7 @@ fn uui_1848_updates_and_prompts_remove_redundant_badges() {
         progress_percent: Some(50),
         stage_detail: "Downloading delta patch".to_owned(),
         active_mirror_name: Some("Mirror CN".to_owned()),
+        active_source_count: None,
     };
     let mut rt_dl = AppRuntime::new(
         PhaseApp {

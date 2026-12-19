@@ -237,6 +237,10 @@ impl SettingsSidebarReorderState {
 
 /// 侧边栏指针/键盘排序交互的处理结果。
 #[derive(Clone, Debug, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "keep public SidebarReorderOutcome::Event payload unboxed for API compatibility"
+)]
 pub enum SidebarReorderOutcome {
     /// 未命中排序交互。
     Ignored,

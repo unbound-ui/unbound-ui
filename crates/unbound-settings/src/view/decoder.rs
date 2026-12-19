@@ -1215,6 +1215,10 @@ impl SettingsActionDecoder {
             view_state.toggle_section("display.frame_pacing");
             return None;
         }
+        if action_key == SETTINGS_EXPANDER_NETWORK_ADVANCED_KEY {
+            view_state.toggle_section("network.advanced");
+            return None;
+        }
         if action_key == SETTINGS_SLIDER_CORNER_N_KEY {
             return Some(SettingsEvent::CornerCustomNChanged(
                 view_state.corner_custom_n_input,

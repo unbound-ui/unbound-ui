@@ -95,6 +95,49 @@ pub(crate) fn resolve_local_package_inputs(
     (raw_path.to_owned(), sha)
 }
 
+/// 将增量省流百分比格式化为语义化 i18n 文案（如「增量省流 38%」/「Saved 38%」）。
+pub(crate) fn format_saved_percent_label(strings: &SettingsStrings, saved_percent: u8) -> String {
+    format!("{} {saved_percent}%", strings.updates_delta_saved_label)
+}
+
+/// 在 UI 层将上游英文 `downloading [<file>]` 状态映射为本地化文案（保持上游纯英文门禁）。
+pub(crate) fn localize_stage_detail(raw: &str, strings: &SettingsStrings) -> String {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("downloading") {
+        return strings.updates_stage_downloading_prefix.to_owned();
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("downloading ")
+        .or_else(|| trimmed.strip_prefix("Downloading "))
+    {
+        let file = rest.trim();
+        if !file.is_empty() {
+            return format!("{} {file}", strings.updates_stage_downloading_prefix);
+        }
+        return strings.updates_stage_downloading_prefix.to_owned();
+    }
+    trimmed.to_owned()
+}
+
+/// 格式化下载源展示标签；当 `active_source_count > 1` 时清晰展示多源并发态与主导源。
+pub(crate) fn format_active_source_label(
+    strings: &SettingsStrings,
+    active_mirror_name: Option<&str>,
+    active_source_count: Option<usize>,
+) -> String {
+    let main_name = active_mirror_name
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(strings.updates_mirror_direct);
+    match active_source_count {
+        Some(count) if count > 1 => strings
+            .updates_multi_source_template
+            .replace("{count}", &count.to_string())
+            .replace("{name}", main_name),
+        _ => main_name.to_owned(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_update_progress_card(
     col: &mut ViewBuilder<'_>,
@@ -108,21 +151,20 @@ fn render_update_progress_card(
     bytes_per_sec: Option<u64>,
     progress_percent: Option<u8>,
     active_mirror_name: Option<&str>,
+    active_source_count: Option<usize>,
     active_delta: Option<&crate::state::UpdateDeltaSummary>,
     is_paused: bool,
 ) {
-    let mirror_label = active_mirror_name
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .unwrap_or(strings.updates_mirror_direct);
+    let source_label = format_active_source_label(strings, active_mirror_name, active_source_count);
+    let localized_stage = localize_stage_detail(subtitle, strings);
     let mut subtitle_parts = Vec::with_capacity(3);
-    if !subtitle.trim().is_empty() {
-        subtitle_parts.push(subtitle.trim().to_owned());
+    if !localized_stage.is_empty() {
+        subtitle_parts.push(localized_stage);
     }
-    subtitle_parts.push(mirror_label.to_owned());
+    subtitle_parts.push(source_label);
     if let Some(delta) = active_delta {
         if delta.is_incremental && delta.saved_percent() > 0 {
-            subtitle_parts.push(format!("-{}%", delta.saved_percent()));
+            subtitle_parts.push(format_saved_percent_label(strings, delta.saved_percent()));
         }
     }
     let combined_subtitle = subtitle_parts.join(" | ");
@@ -618,7 +660,7 @@ pub(super) fn render_updates_module(
             if has_local_unverified_warning {
                 let mut alert_layout = RawNodeDesc::container()
                     .width(Dim::percent(100.0))
-                    .height(Dim::px(68.0));
+                    .height(Dim::AUTO);
                 alert_layout.flex_shrink = 0.0;
                 top_band.add_with_layout(
                     mix_key(mod_key, 0x17),
@@ -642,6 +684,7 @@ pub(super) fn render_updates_module(
                     progress_percent,
                     stage_detail,
                     active_mirror_name,
+                    active_source_count,
                 } => {
                     render_update_progress_card(
                         top_band,
@@ -655,6 +698,7 @@ pub(super) fn render_updates_module(
                         Some(*bytes_per_sec),
                         *progress_percent,
                         active_mirror_name.as_deref(),
+                        *active_source_count,
                         upd.active_delta.as_ref(),
                         false,
                     );
@@ -678,6 +722,7 @@ pub(super) fn render_updates_module(
                         None,
                         *progress_percent,
                         active_mirror_name.as_deref(),
+                        None,
                         upd.active_delta.as_ref(),
                         true,
                     );
@@ -696,12 +741,6 @@ pub(super) fn render_updates_module(
             } = &upd.phase
             {
                 let mut msg_parts: Vec<String> = Vec::new();
-                if let Some(detail) = diagnostic_detail
-                    .as_deref()
-                    .filter(|d| !d.trim().is_empty())
-                {
-                    msg_parts.push(detail.trim().to_owned());
-                }
                 if *retry_count > 0 {
                     msg_parts.push(format!(
                         "{}: {}",
@@ -721,13 +760,18 @@ pub(super) fn render_updates_module(
                 if *can_resume {
                     msg_parts.push(strings.updates_failed_can_resume_hint.to_owned());
                 }
+                if let Some(detail) = diagnostic_detail
+                    .as_deref()
+                    .filter(|d| !d.trim().is_empty())
+                {
+                    msg_parts.push(detail.trim().to_owned());
+                }
                 let message = msg_parts.join(" | ");
-                let alert_h = if message.is_empty() { 48.0 } else { 68.0 };
 
                 top_band.settings_card_group(mix_key(mod_key, 0x1B0), |group| {
                     let mut alert_layout = RawNodeDesc::container()
                         .width(Dim::percent(100.0))
-                        .height(Dim::px(alert_h));
+                        .height(Dim::AUTO);
                     alert_layout.flex_shrink = 0.0;
                     let mut alert_desc =
                         AlertDesc::new(Rect::ZERO, Severity::Error, summary.as_str());
@@ -787,10 +831,10 @@ pub(super) fn render_updates_module(
                     .unwrap_or_default();
                 let delta_summary = if delta.is_incremental && delta.full_package_bytes > 0 {
                     format!(
-                        "{target_version}{date_suffix} | {} / {} (-{}%, {} skipped)",
+                        "{target_version}{date_suffix} | {} / {} ({}, {} skipped)",
                         format_bytes_human(delta.download_bytes),
                         format_bytes_human(delta.full_package_bytes),
-                        delta.saved_percent(),
+                        format_saved_percent_label(strings, delta.saved_percent()),
                         delta.skipped_components
                     )
                 } else {

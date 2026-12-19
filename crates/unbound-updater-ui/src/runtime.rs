@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use unbound_updater_core::{ManifestSignatureVerifier, SemVer, UpdateError};
 
 use unbound_settings::{
-    BuiltinSettingsModule, MirrorProbeStatus, MirrorRewriteMode,
+    BuiltinSettingsModule, ConnectivityAlertLevel, MirrorProbeStatus, MirrorRewriteMode,
     MirrorRoutingMode as SettingsMirrorRoutingMode, MirrorRuleView,
     NetworkProfileMode as SettingsNetworkProfileMode, NetworkSettingsState,
     ProxyMode as SettingsProxyMode, ProxyProtocol as SettingsProxyProtocol, ProxySettingsView,
@@ -44,13 +44,13 @@ use unbound_updater::handoff::{
 };
 use unbound_updater::local_package::{LocalPackageStageRequest, LocalPackageVerificationLevel};
 use unbound_updater::network::{
-    DEFAULT_DOWNLOAD_CONNECTIONS, DetectedSystemProxy, MAX_DOWNLOAD_CONNECTIONS,
-    ManualProxyEndpoint, MirrorHttpClient, MirrorLatencyBand, MirrorProbeResult,
-    MirrorRequestOptions, MirrorRoutingMode, MirrorRuleMode, MirrorRuleValidationCode,
-    MirrorRuleValidationError, MirrorRuleValidationField, MirrorSourcePreset, NetworkProfileMode,
-    NetworkProfileStore, ProxyAuth, ProxyMode, ProxyProtocol, SharedNetworkProfile, UrlMirrorRule,
-    detect_system_proxy, format_detected_system_proxy, shared_mirror_race_cache,
-    write_file_atomic_private,
+    ConnectivityCheckResult, ConnectivityCheckStatus, DEFAULT_DOWNLOAD_CONNECTIONS,
+    DetectedSystemProxy, MAX_DOWNLOAD_CONNECTIONS, ManualProxyEndpoint, MirrorHttpClient,
+    MirrorLatencyBand, MirrorProbeResult, MirrorRequestOptions, MirrorRoutingMode, MirrorRuleMode,
+    MirrorRuleValidationCode, MirrorRuleValidationError, MirrorRuleValidationField,
+    MirrorSourcePreset, NetworkProfileMode, NetworkProfileStore, ProxyAuth, ProxyMode,
+    ProxyProtocol, SharedNetworkProfile, UrlMirrorRule, detect_system_proxy,
+    format_detected_system_proxy, shared_mirror_race_cache, write_file_atomic_private,
 };
 use unbound_updater::progress::{
     ThrottledProgressReporter, UpdateProgressPhase, UpdateProgressSnapshot,
@@ -786,6 +786,8 @@ pub fn profile_to_network_settings(
         mirror_rules,
         is_dirty: false,
         connectivity_status: None,
+        connectivity_detail: None,
+        connectivity_level: None,
         probing_all: false,
     }
 }
@@ -888,6 +890,42 @@ pub trait UpdaterBackend: Send + Sync {
         probe_url: &str,
     ) -> Result<String, String>;
 
+    /// 使用分层连通性自检 API 探测目标 URL，并在 HTTP 404 时回退默认探针区分
+    /// 「网络与镜像可达但清单 404」与「网络/TLS 不可达」。
+    fn check_connectivity(
+        &self,
+        profile: &SharedNetworkProfile,
+        user_agent: &str,
+        probe_url: &str,
+    ) -> ConnectivityCheckResult {
+        match self.test_connectivity(profile, user_agent, probe_url) {
+            Ok(summary) => ConnectivityCheckResult {
+                status: ConnectivityCheckStatus::Reachable,
+                latency_ms: None,
+                primary_url: probe_url.to_string(),
+                primary_status_code: None,
+                primary_error: None,
+                fallback_url: None,
+                fallback_status_code: None,
+                fallback_error: None,
+                active_mirror_name: None,
+                final_url: Some(summary),
+            },
+            Err(err) => ConnectivityCheckResult {
+                status: ConnectivityCheckStatus::NetworkUnreachable,
+                latency_ms: None,
+                primary_url: probe_url.to_string(),
+                primary_status_code: None,
+                primary_error: Some(err),
+                fallback_url: None,
+                fallback_status_code: None,
+                fallback_error: None,
+                active_mirror_name: None,
+                final_url: None,
+            },
+        }
+    }
+
     /// 探测当前操作系统代理配置。
     fn detect_system_proxy(&self) -> DetectedSystemProxy;
 
@@ -966,20 +1004,38 @@ impl UpdaterBackend for DefaultUpdaterBackend {
         user_agent: &str,
         probe_url: &str,
     ) -> Result<String, String> {
-        let client = MirrorHttpClient::new(profile.clone(), user_agent)
-            .map_err(|err| format!("failed to build HTTP client: {err}"))?;
-        let started = Instant::now();
-        let resp = client
-            .get_bytes(probe_url, &MirrorRequestOptions::public_read_only(), None)
-            .map_err(|err| format!("connectivity check failed: {err}"))?;
-        let elapsed_ms = started.elapsed().as_millis();
-        let via = resp
-            .active_mirror_name
-            .unwrap_or_else(|| String::from("direct"));
-        Ok(format!(
-            "Reachable via {via} (HTTP {}, {elapsed_ms} ms)",
-            resp.status_code
-        ))
+        let result = self.check_connectivity(profile, user_agent, probe_url);
+        let diagnostic = format_connectivity_diagnostic(&result);
+        if result.is_network_reachable() {
+            Ok(diagnostic.summary)
+        } else {
+            Err(diagnostic.summary)
+        }
+    }
+
+    fn check_connectivity(
+        &self,
+        profile: &SharedNetworkProfile,
+        user_agent: &str,
+        probe_url: &str,
+    ) -> ConnectivityCheckResult {
+        match MirrorHttpClient::new(profile.clone(), user_agent) {
+            Ok(client) => {
+                client.check_connectivity(probe_url, &MirrorRequestOptions::public_read_only())
+            }
+            Err(err) => ConnectivityCheckResult {
+                status: ConnectivityCheckStatus::NetworkUnreachable,
+                latency_ms: None,
+                primary_url: probe_url.to_string(),
+                primary_status_code: None,
+                primary_error: Some(format!("failed to build HTTP client: {err}")),
+                fallback_url: None,
+                fallback_status_code: None,
+                fallback_error: None,
+                active_mirror_name: None,
+                final_url: None,
+            },
+        }
     }
 
     fn detect_system_proxy(&self) -> DetectedSystemProxy {
@@ -1002,6 +1058,17 @@ impl UpdaterBackend for DefaultUpdaterBackend {
     fn process_launcher(&self) -> Arc<dyn ProcessLauncher> {
         Arc::new(SystemProcessLauncher)
     }
+}
+
+/// 分层连通性自检的面向用户摘要与可复制技术诊断详情。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectivityDiagnostic {
+    /// 分层判定状态。
+    pub status: ConnectivityCheckStatus,
+    /// 面向用户的分类摘要（用于主提示正文）。
+    pub summary: String,
+    /// 可复制的完整技术诊断详情（保留状态码、探针 URL、镜像与底层错误）。
+    pub technical_detail: String,
 }
 
 /// 面向设置页局部编辑单条镜像规则的补丁结构。
@@ -1052,9 +1119,11 @@ struct RuntimeSharedState {
     probe_overrides: BTreeMap<String, MirrorProbeStatus>,
     last_deleted_mirror: Option<DeletedMirrorRuleSnapshot>,
     last_check: Option<UpdateCheckSummary>,
+    last_connectivity_diagnostic: Option<ConnectivityDiagnostic>,
     auto_check_triggered: bool,
     active_target_version: Option<String>,
     active_mirror_name: Option<String>,
+    active_source_count: Option<usize>,
     suppress_failure_alert: bool,
     silent_failure_fallback_version: Option<String>,
     staged_ready: Option<StagedReadyRecord>,
@@ -1193,9 +1262,11 @@ impl AppUpdaterRuntime {
             probe_overrides: BTreeMap::new(),
             last_deleted_mirror: None,
             last_check: None,
+            last_connectivity_diagnostic: None,
             auto_check_triggered: false,
             active_target_version,
             active_mirror_name: None,
+            active_source_count: None,
             suppress_failure_alert: false,
             silent_failure_fallback_version: None,
             staged_ready,
@@ -1261,6 +1332,27 @@ impl AppUpdaterRuntime {
     pub fn staged_ready(&self) -> Option<StagedReadyRecord> {
         let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         guard.staged_ready.clone()
+    }
+
+    /// 返回经防抖后的主导下载源名称（直连原站或空闲时为 `None`）。
+    #[must_use]
+    pub fn active_mirror_name(&self) -> Option<String> {
+        let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.active_mirror_name.clone()
+    }
+
+    /// 返回当前活跃传输源数量（直连原站计为独立源；非下载或未统计时为 `None`）。
+    #[must_use]
+    pub fn active_source_count(&self) -> Option<usize> {
+        let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.active_source_count
+    }
+
+    /// 返回最近一次分层连通性自检的结构化诊断（含面向用户摘要与可复制技术详情）。
+    #[must_use]
+    pub fn last_connectivity_diagnostic(&self) -> Option<ConnectivityDiagnostic> {
+        let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.last_connectivity_diagnostic.clone()
     }
 
     /// 返回当前生效的共享网络档案快照。
@@ -2162,17 +2254,29 @@ impl AppUpdaterRuntime {
         {
             let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
             guard.network.connectivity_status = Some(String::from("Testing connectivity..."));
+            guard.network.connectivity_detail = None;
+            guard.network.connectivity_level = Some(ConnectivityAlertLevel::Info);
+            guard.last_connectivity_diagnostic = None;
         }
         notify_wake(&wake);
 
         thread::spawn(move || {
             let _guard = worker_guard;
-            let status = match backend.test_connectivity(&profile, &user_agent, &probe_url) {
-                Ok(msg) | Err(msg) => msg,
+            let result = backend.check_connectivity(&profile, &user_agent, &probe_url);
+            let diagnostic = format_connectivity_diagnostic(&result);
+            let level = match diagnostic.status {
+                ConnectivityCheckStatus::Reachable => ConnectivityAlertLevel::Success,
+                ConnectivityCheckStatus::NetworkReachableManifestNotFound => {
+                    ConnectivityAlertLevel::Warning
+                }
+                ConnectivityCheckStatus::NetworkUnreachable => ConnectivityAlertLevel::Error,
             };
             {
                 let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                guard.network.connectivity_status = Some(status);
+                guard.network.connectivity_status = Some(diagnostic.summary.clone());
+                guard.network.connectivity_detail = Some(diagnostic.technical_detail.clone());
+                guard.network.connectivity_level = Some(level);
+                guard.last_connectivity_diagnostic = Some(diagnostic);
             }
             notify_wake(&wake);
         });
@@ -2605,6 +2709,7 @@ impl AppUpdaterRuntime {
                     progress_percent: Some(0),
                     stage_detail: String::from("downloading"),
                     active_mirror_name: guard.active_mirror_name.clone(),
+                    active_source_count: guard.active_source_count,
                 };
             }
         }
@@ -2645,6 +2750,9 @@ impl AppUpdaterRuntime {
             view_state.network_draft.probing_all = guard.network.probing_all;
             view_state.network_draft.connectivity_status =
                 guard.network.connectivity_status.clone();
+            view_state.network_draft.connectivity_detail =
+                guard.network.connectivity_detail.clone();
+            view_state.network_draft.connectivity_level = guard.network.connectivity_level;
             view_state.network_draft.proxy.detected_system_proxy =
                 guard.network.proxy.detected_system_proxy.clone();
             apply_probe_overrides(&mut view_state.network_draft, &guard.probe_overrides);
@@ -2808,6 +2916,24 @@ impl UpdateSettingsBridge {
     #[must_use]
     pub fn is_background_download(&self) -> bool {
         self.runtime.is_background_download()
+    }
+
+    /// 返回经防抖后的主导下载源名称（直连原站或空闲时为 `None`）。
+    #[must_use]
+    pub fn active_mirror_name(&self) -> Option<String> {
+        self.runtime.active_mirror_name()
+    }
+
+    /// 返回当前活跃传输源数量（直连原站计为独立源；非下载或未统计时为 `None`）。
+    #[must_use]
+    pub fn active_source_count(&self) -> Option<usize> {
+        self.runtime.active_source_count()
+    }
+
+    /// 返回最近一次分层连通性自检的结构化诊断（含面向用户摘要与可复制技术详情）。
+    #[must_use]
+    pub fn last_connectivity_diagnostic(&self) -> Option<ConnectivityDiagnostic> {
+        self.runtime.last_connectivity_diagnostic()
     }
 
     /// 返回面向设置界面的多源/多版本内置镜像预设库。
@@ -3966,7 +4092,12 @@ fn extract_coordinator_failure_context(
 
 fn apply_progress_snapshot(shared: &Arc<Mutex<RuntimeSharedState>>, snap: &UpdateProgressSnapshot) {
     let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(ref mirror) = snap.active_mirror_name {
+    if snap.active_source_count.is_some() {
+        guard
+            .active_mirror_name
+            .clone_from(&snap.active_mirror_name);
+        guard.active_source_count = snap.active_source_count;
+    } else if let Some(ref mirror) = snap.active_mirror_name {
         guard.active_mirror_name = Some(mirror.clone());
     }
     let target_version = guard
@@ -3981,6 +4112,7 @@ fn apply_progress_snapshot(shared: &Arc<Mutex<RuntimeSharedState>>, snap: &Updat
         UpdateProgressPhase::Checking => {
             guard.suppress_failure_alert = false;
             guard.silent_failure_fallback_version = None;
+            guard.active_source_count = None;
             guard.updates.phase = UpdatePhaseState::Checking;
         }
         UpdateProgressPhase::Downloading => {
@@ -3994,6 +4126,7 @@ fn apply_progress_snapshot(shared: &Arc<Mutex<RuntimeSharedState>>, snap: &Updat
                 progress_percent,
                 stage_detail: snap.stage_detail.clone(),
                 active_mirror_name: snap.active_mirror_name.clone(),
+                active_source_count: snap.active_source_count,
             };
         }
         UpdateProgressPhase::Paused => {
@@ -4010,11 +4143,13 @@ fn apply_progress_snapshot(shared: &Arc<Mutex<RuntimeSharedState>>, snap: &Updat
         UpdateProgressPhase::Verifying => {
             guard.suppress_failure_alert = false;
             guard.silent_failure_fallback_version = None;
+            guard.active_source_count = None;
             guard.updates.phase = UpdatePhaseState::Verifying { target_version };
         }
         UpdateProgressPhase::Staging => {
             guard.suppress_failure_alert = false;
             guard.silent_failure_fallback_version = None;
+            guard.active_source_count = None;
             guard.updates.phase = UpdatePhaseState::Staging { target_version };
         }
         UpdateProgressPhase::UpToDate
@@ -4022,6 +4157,7 @@ fn apply_progress_snapshot(shared: &Arc<Mutex<RuntimeSharedState>>, snap: &Updat
         | UpdateProgressPhase::Failed
         | UpdateProgressPhase::Cancelled => {
             // 终态由任务完成分支写入完整元数据（含 requires_elevation、delta 与诊断摘要）
+            guard.active_source_count = None;
         }
     }
 }
@@ -4063,6 +4199,151 @@ fn map_update_channel_to_release_channel(channel: &UpdateChannel) -> ReleaseChan
     }
 }
 
+/// 将分层连通性自检结果格式化为面向用户的分类摘要与可复制的技术诊断详情。
+#[must_use]
+pub fn format_connectivity_diagnostic(result: &ConnectivityCheckResult) -> ConnectivityDiagnostic {
+    let summary = match result.status {
+        ConnectivityCheckStatus::Reachable => {
+            let via = result.active_mirror_name.as_deref().unwrap_or("direct");
+            match (result.primary_status_code, result.latency_ms) {
+                (Some(code), Some(ms)) => format!("Reachable via {via} (HTTP {code}, {ms} ms)"),
+                (Some(code), None) => format!("Reachable via {via} (HTTP {code})"),
+                (None, Some(ms)) => format!("Reachable via {via} ({ms} ms)"),
+                (None, None) => format!("Reachable via {via}"),
+            }
+        }
+        ConnectivityCheckStatus::NetworkReachableManifestNotFound => String::from(
+            "Network and mirrors are reachable, but the update manifest URL returned HTTP 404. Check the update channel or release configuration.",
+        ),
+        ConnectivityCheckStatus::NetworkUnreachable => {
+            let detail = result
+                .fallback_error
+                .as_deref()
+                .or(result.primary_error.as_deref())
+                .unwrap_or("");
+            classify_network_error_summary(
+                detail,
+                result.fallback_status_code.or(result.primary_status_code),
+            )
+        }
+    };
+
+    let mut tech_parts = vec![result.diagnostic_summary()];
+    tech_parts.push(format!("primary_url={}", result.primary_url));
+    if let Some(code) = result.primary_status_code {
+        tech_parts.push(format!("primary_status={code}"));
+    }
+    if let Some(ref fb_url) = result.fallback_url {
+        tech_parts.push(format!("fallback_url={fb_url}"));
+    }
+    if let Some(code) = result.fallback_status_code {
+        tech_parts.push(format!("fallback_status={code}"));
+    }
+    if let Some(ref err) = result.primary_error {
+        tech_parts.push(format!("primary_error={err}"));
+    }
+    if let Some(ref err) = result.fallback_error {
+        tech_parts.push(format!("fallback_error={err}"));
+    }
+
+    ConnectivityDiagnostic {
+        status: result.status,
+        summary,
+        technical_detail: tech_parts.join("\n"),
+    }
+}
+
+/// 将 [`UpdaterError`] 映射为面向用户的分类友好摘要，避免将原始 Rust Debug 文本暴露至主提示正文。
+#[must_use]
+pub fn format_friendly_error_summary(err: &UpdaterError) -> String {
+    match err {
+        UpdaterError::Network {
+            status_code: Some(404),
+            ..
+        } => String::from(
+            "Update manifest or package was not found (HTTP 404). Check the update channel or try again later.",
+        ),
+        UpdaterError::Network {
+            message,
+            status_code,
+            ..
+        } => classify_network_error_summary(message, *status_code),
+        UpdaterError::RedirectLoop(_) => String::from(
+            "Too many redirects while contacting the update server. Check proxy or mirror rules.",
+        ),
+        UpdaterError::InvalidConfig(_) | UpdaterError::InvalidUrl(_) => String::from(
+            "Network or updater configuration is invalid. Review proxy and mirror settings.",
+        ),
+        UpdaterError::AlreadyInProgress { .. } => {
+            String::from("Another update operation is already in progress.")
+        }
+        UpdaterError::Paused => String::from("Update download is paused."),
+        UpdaterError::Cancelled => String::from("Update operation was cancelled."),
+        UpdaterError::ManagedReadOnlyInstall { .. } => {
+            String::from("This installation is managed externally and cannot be updated in place.")
+        }
+        UpdaterError::Handoff(msg) if msg.contains("Another instance") => msg.clone(),
+        UpdaterError::Handoff(_) => String::from(
+            "Could not launch the external updater to finish installation. Try restarting and retrying.",
+        ),
+        UpdaterError::CoreUpdate(UpdateError::Transport(msg)) => {
+            classify_network_error_summary(msg, None)
+        }
+        UpdaterError::CoreUpdate(_) => {
+            String::from("Update package verification failed. Please retry the download.")
+        }
+        UpdaterError::Io(_) => String::from(
+            "Failed to read or write update files. Check available disk space and permissions.",
+        ),
+    }
+}
+
+fn classify_network_error_summary(raw: &str, status_code: Option<u16>) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if status_code == Some(404) {
+        return String::from(
+            "Update manifest or package was not found (HTTP 404). Check the update channel or try again later.",
+        );
+    }
+    if lower.contains("tls")
+        || lower.contains("ssl")
+        || lower.contains("certificate")
+        || lower.contains("cert ")
+        || lower.contains("handshake")
+    {
+        return String::from(
+            "TLS/certificate verification failed. Check system clock, proxy, or network security settings.",
+        );
+    }
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return String::from(
+            "Connection timed out. Check your network connection or try switching mirror sources.",
+        );
+    }
+    if lower.contains("dns")
+        || lower.contains("lookup address")
+        || lower.contains("failed to lookup")
+        || lower.contains("name or service not known")
+        || lower.contains("no such host")
+        || lower.contains("resolve")
+    {
+        return String::from(
+            "DNS lookup failed. Check your network connection, DNS, or proxy settings.",
+        );
+    }
+    if let Some(code) = status_code {
+        return format!("Update server returned an error (HTTP {code}). Please try again later.");
+    }
+    if lower.contains("connection refused") || lower.contains("refused") {
+        return String::from(
+            "Connection was refused by the server or proxy. Check proxy settings and try again.",
+        );
+    }
+    String::from(
+        "Network connection failed. Check your proxy settings or try another mirror source.",
+    )
+}
+
 fn record_runtime_failure_with_context(
     shared: &Arc<Mutex<RuntimeSharedState>>,
     err: &UpdaterError,
@@ -4080,9 +4361,10 @@ fn record_runtime_failure_with_context(
     } else {
         None
     };
+    guard.active_source_count = None;
     let resolved_mirror = active_mirror_name.or_else(|| guard.active_mirror_name.clone());
     guard.updates.phase = UpdatePhaseState::Failed {
-        summary: err.to_string(),
+        summary: format_friendly_error_summary(err),
         diagnostic_detail: Some(format!("{err:?}")),
         is_network_related,
         can_resume,
@@ -4442,5 +4724,180 @@ mod tests {
             "dunting-updater.exe",
         );
         assert_eq!(dunting.user_agent(), "Dunting/0.1.67");
+    }
+
+    #[test]
+    fn apply_progress_snapshot_forwards_active_source_count_and_direct_origin_switch() {
+        let tmp = std::env::temp_dir().join(format!(
+            "unbound-updater-source-count-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let cfg = AppUpdaterConfig::new("owner/repo", "App", "0.1.0", "app-updater").with_paths(
+            tmp.clone(),
+            tmp.join("updates"),
+            tmp.join("app"),
+        );
+        let runtime = AppUpdaterRuntime::new(cfg).unwrap();
+
+        assert_eq!(runtime.active_mirror_name(), None);
+        assert_eq!(runtime.active_source_count(), None);
+
+        // 并发下载阶段：透传防抖主导源与活跃源计数
+        let multi = UpdateProgressSnapshot::new(
+            1,
+            UpdateProgressPhase::Downloading,
+            512,
+            Some(1024),
+            128_000,
+            "downloading bundle",
+            Some(String::from("Mirror Alpha")),
+        )
+        .with_active_source_count(Some(3));
+        apply_progress_snapshot(&runtime.shared, &multi);
+        assert_eq!(
+            runtime.active_mirror_name().as_deref(),
+            Some("Mirror Alpha")
+        );
+        assert_eq!(runtime.active_source_count(), Some(3));
+
+        // 统计器激活状态下主导源切换为直连原站（None）时必须覆盖旧镜像名
+        let direct = UpdateProgressSnapshot::new(
+            1,
+            UpdateProgressPhase::Downloading,
+            768,
+            Some(1024),
+            200_000,
+            "downloading bundle",
+            None,
+        )
+        .with_active_source_count(Some(1));
+        apply_progress_snapshot(&runtime.shared, &direct);
+        assert_eq!(runtime.active_mirror_name(), None);
+        assert_eq!(runtime.active_source_count(), Some(1));
+
+        // 进入校验阶段时清空活跃源计数
+        let verifying = UpdateProgressSnapshot::new(
+            1,
+            UpdateProgressPhase::Verifying,
+            1024,
+            Some(1024),
+            0,
+            "verifying",
+            None,
+        );
+        apply_progress_snapshot(&runtime.shared, &verifying);
+        assert_eq!(runtime.active_source_count(), None);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn friendly_error_summary_classifies_common_errors_without_raw_debug() {
+        let tls = UpdaterError::network("TLS certificate verify failed: self-signed", None);
+        let tls_summary = format_friendly_error_summary(&tls);
+        assert!(tls_summary.contains("TLS/certificate"));
+        assert!(!tls_summary.contains("self-signed"));
+        assert!(!tls_summary.contains("Network {"));
+
+        let timeout = UpdaterError::network("request timed out after 30s", None);
+        assert!(format_friendly_error_summary(&timeout).contains("timed out"));
+
+        let dns = UpdaterError::network("failed to lookup address information", None);
+        assert!(format_friendly_error_summary(&dns).contains("DNS lookup failed"));
+
+        let not_found = UpdaterError::http_status("missing manifest", 404);
+        assert!(format_friendly_error_summary(&not_found).contains("HTTP 404"));
+
+        let server_err = UpdaterError::http_status("bad gateway", 502);
+        assert!(format_friendly_error_summary(&server_err).contains("HTTP 502"));
+
+        // record_runtime_failure_with_context 必须将原始 Debug 隔离在 diagnostic_detail
+        let tmp = std::env::temp_dir().join(format!(
+            "unbound-updater-error-layer-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let cfg = AppUpdaterConfig::new("owner/repo", "App", "0.1.0", "app-updater").with_paths(
+            tmp.clone(),
+            tmp.join("updates"),
+            tmp.join("app"),
+        );
+        let runtime = AppUpdaterRuntime::new(cfg).unwrap();
+        record_runtime_failure_with_context(&runtime.shared, &tls, true, false, 1, None, None);
+
+        let mut view = SettingsViewState::default();
+        runtime.sync_to_settings(&mut view);
+        match view.updates_runtime.phase {
+            UpdatePhaseState::Failed {
+                summary,
+                diagnostic_detail,
+                is_network_related,
+                ..
+            } => {
+                assert!(is_network_related);
+                assert!(summary.contains("TLS/certificate"));
+                assert!(!summary.contains("Network {"));
+                let detail = diagnostic_detail.expect("technical diagnostic detail must exist");
+                assert!(detail.contains("Network {"));
+                assert!(detail.contains("self-signed"));
+            }
+            other => panic!("expected Failed phase, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn format_connectivity_diagnostic_distinguishes_manifest_404_from_unreachable() {
+        let manifest_404 = ConnectivityCheckResult {
+            status: ConnectivityCheckStatus::NetworkReachableManifestNotFound,
+            latency_ms: Some(120),
+            primary_url: String::from("https://example.com/update-manifest.json"),
+            primary_status_code: Some(404),
+            primary_error: Some(String::from("HTTP 404 Not Found")),
+            fallback_url: Some(String::from(
+                "https://github.com/unbound-ui/unbound-updater",
+            )),
+            fallback_status_code: Some(200),
+            fallback_error: None,
+            active_mirror_name: Some(String::from("v4.gh-proxy.org")),
+            final_url: Some(String::from("https://v4.gh-proxy.org/probe")),
+        };
+        let diag_404 = format_connectivity_diagnostic(&manifest_404);
+        assert_eq!(
+            diag_404.status,
+            ConnectivityCheckStatus::NetworkReachableManifestNotFound
+        );
+        assert!(diag_404.summary.contains("reachable"));
+        assert!(diag_404.summary.contains("HTTP 404"));
+        assert!(diag_404.technical_detail.contains("primary_status=404"));
+        assert!(diag_404.technical_detail.contains("fallback_status=200"));
+
+        let unreachable = ConnectivityCheckResult {
+            status: ConnectivityCheckStatus::NetworkUnreachable,
+            latency_ms: None,
+            primary_url: String::from("https://example.com/update-manifest.json"),
+            primary_status_code: None,
+            primary_error: Some(String::from("TLS handshake failed")),
+            fallback_url: None,
+            fallback_status_code: None,
+            fallback_error: None,
+            active_mirror_name: None,
+            final_url: None,
+        };
+        let diag_unreach = format_connectivity_diagnostic(&unreachable);
+        assert_eq!(
+            diag_unreach.status,
+            ConnectivityCheckStatus::NetworkUnreachable
+        );
+        assert!(diag_unreach.summary.contains("TLS/certificate"));
+        assert!(
+            diag_unreach
+                .technical_detail
+                .contains("TLS handshake failed")
+        );
     }
 }

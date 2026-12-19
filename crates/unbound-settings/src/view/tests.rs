@@ -457,6 +457,7 @@ fn updates_and_network_views_render_progress_card_infobar_manual_links_and_local
         progress_percent: Some(50),
         stage_detail: "Downloading delta package".to_owned(),
         active_mirror_name: Some("Mirror A".to_owned()),
+        active_source_count: Some(3),
     };
     rt.request_full_rebuild();
     let _ = rt.frame(0.0);
@@ -4720,5 +4721,127 @@ fn settings_search_bar_hidden_in_page_without_external_host() {
             .widget_rect(SETTINGS_SEARCH_INPUT_KEY)
             .is_none(),
         "show_search_bar=false without external host must not mount SETTINGS_SEARCH_INPUT_KEY"
+    );
+}
+
+#[test]
+fn updates_format_helpers_localize_saved_stage_and_multi_source() {
+    use super::builtin_pages::updates;
+
+    let zh = SettingsStrings::for_locale(Locale::ZhCn);
+    let en = SettingsStrings::for_locale(Locale::EnUs);
+
+    assert_eq!(
+        updates::format_saved_percent_label(&zh, 38),
+        "增量省流 38%" // lang-ok: 校验中文 i18n 文案输出
+    );
+    assert_eq!(updates::format_saved_percent_label(&en, 38), "Saved 38%");
+
+    assert_eq!(
+        updates::localize_stage_detail("downloading app.zip", &zh),
+        "正在下载 app.zip" // lang-ok: 校验中文状态映射
+    );
+    assert_eq!(
+        updates::localize_stage_detail("downloading app.zip", &en),
+        "Downloading app.zip"
+    );
+    assert_eq!(
+        updates::localize_stage_detail("downloading", &zh),
+        "正在下载" // lang-ok: 校验中文状态映射
+    );
+
+    assert_eq!(
+        updates::format_active_source_label(&zh, Some("v4.gh-proxy.org"), Some(3)),
+        "多源并发（3 个源）· 主: v4.gh-proxy.org" // lang-ok: 校验多源并发中文展示
+    );
+    assert_eq!(
+        updates::format_active_source_label(&en, Some("v4.gh-proxy.org"), Some(3)),
+        "Multi-source (3) · Main: v4.gh-proxy.org"
+    );
+    assert_eq!(
+        updates::format_active_source_label(&en, Some("Mirror A"), Some(1)),
+        "Mirror A"
+    );
+    assert_eq!(
+        updates::format_active_source_label(&en, None, Some(2)),
+        "Multi-source (2) · Main: Direct"
+    );
+}
+
+#[test]
+fn network_advanced_expander_auto_expands_on_search_highlight() {
+    use super::SettingsViewConfig;
+    use super::builtin_pages::render_builtin_module_cards;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+    };
+    use unbound_math::Vec2;
+
+    struct NetApp;
+    impl Application for NetApp {
+        type State = (
+            SettingsStore,
+            SettingsViewState,
+            SettingsRegistry,
+            BuiltinSettingsModule,
+        );
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let store = SettingsStore::default();
+            let mut vs = SettingsViewState::new();
+            vs.network_draft.connectivity_status =
+                Some("Network reachable, manifest returned HTTP 404".to_owned());
+            vs.network_draft.connectivity_detail = Some(
+                "primary_url=https://example.com/manifest.json\nprimary_status=404".to_owned(),
+            );
+            vs.network_draft.connectivity_level =
+                Some(crate::state::ConnectivityAlertLevel::Warning);
+            (
+                store,
+                vs,
+                SettingsRegistry::with_default_modules(),
+                BuiltinSettingsModule::Network,
+            )
+        }
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::ZhCn);
+            render_builtin_module_cards(
+                view,
+                0x5e77_0003,
+                state.3,
+                &cfg,
+                &state.0,
+                &state.1,
+                &state.2,
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(NetApp, Vec2::new(1280.0, 900.0));
+    let _ = rt.frame(0.0);
+
+    // 默认折叠高级设置/档案管理，但连通性自检 AlertDesc 正常渲染且处于高优先级位置。
+    assert!(
+        rt.context()
+            .widget_rect(super::SETTINGS_EXPANDER_NETWORK_ADVANCED_KEY)
+            .is_some()
+    );
+    assert!(
+        rt.context()
+            .widget_rect(super::SETTINGS_SELECT_NETWORK_PROFILE_KEY)
+            .is_none()
+    );
+
+    // 命中 network.profile_mode 搜索高亮时自动展开并呈现档案来源选择器。
+    rt.state_mut().1.highlighted_item_id = Some("network.profile_mode".to_owned());
+    rt.request_full_rebuild();
+    let _ = rt.frame(0.016);
+    assert!(
+        rt.context()
+            .widget_rect(super::SETTINGS_SELECT_NETWORK_PROFILE_KEY)
+            .is_some(),
+        "network.profile_mode search highlight must auto-expand advanced section"
     );
 }
