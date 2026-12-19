@@ -1393,25 +1393,27 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                         continue;
                     }
                     let card_layout = layout_notice_card(entry, slot_r, false);
-                    let mut content_glyphs = Vec::new();
-                    content_glyphs.extend(ctx.canvas.shape(
+                    let title_glyphs = ctx.canvas.shape(
                         &entry.display_title(),
                         Vec2::new(
                             card_layout.title_rect.origin.x,
                             card_layout.title_rect.origin.y,
                         ),
                         13.5,
-                    ));
-                    if !entry.body.is_empty() && card_layout.body_rect.height() > 0.0 {
-                        content_glyphs.extend(ctx.canvas.shape(
-                            &entry.body,
-                            Vec2::new(
-                                card_layout.body_rect.origin.x,
-                                card_layout.body_rect.origin.y,
-                            ),
-                            12.0,
-                        ));
-                    }
+                    );
+                    let body_glyphs =
+                        if !entry.body.is_empty() && card_layout.body_rect.height() > 0.0 {
+                            ctx.canvas.shape(
+                                &entry.body,
+                                Vec2::new(
+                                    card_layout.body_rect.origin.x,
+                                    card_layout.body_rect.origin.y,
+                                ),
+                                12.0,
+                            )
+                        } else {
+                            Vec::new()
+                        };
                     let mut button_glyphs = Vec::new();
                     let mut primary_button_glyphs = Vec::new();
                     for act in &card_layout.actions {
@@ -1437,7 +1439,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                         entry,
                         slot_r,
                         &NoticeGlyphSet {
-                            content_glyphs,
+                            title_glyphs,
+                            body_glyphs,
                             button_glyphs,
                             primary_button_glyphs,
                         },

@@ -9731,9 +9731,9 @@ impl UiWidget for crate::notice::NoticeEntry {
         let (full_text, mut lines) =
             crate::notice::notice_entry_selectable_lines(self, &layout, state.expanded, scroll);
         if scroll > 0.0 {
-            let body_top = layout.body_rect.origin.y;
-            for line in &mut lines {
-                if line.rect.origin.y >= body_top - 0.5 {
+            let has_title = !self.display_title().is_empty();
+            for (line_idx, line) in lines.iter_mut().enumerate() {
+                if !(has_title && line_idx == 0) {
                     line.rect.origin.y -= scroll;
                 }
             }
@@ -9776,16 +9776,22 @@ impl UiWidget for crate::notice::NoticeEntry {
         };
         let (full_text, lines) =
             crate::notice::notice_entry_selectable_lines(self, &layout, state.expanded, scroll);
+        let has_title = !self.display_title().is_empty();
         let mut glyph_set = crate::notice::NoticeGlyphSet::default();
-        for line in &lines {
-            glyph_set.content_glyphs.extend(text_ctx.shape_line(
+        for (line_idx, line) in lines.iter().enumerate() {
+            let shaped = text_ctx.shape_line(
                 full_text.get(line.text_range.clone()).unwrap_or(""),
                 line.rect,
                 line.font_size,
                 line.weight,
                 AlignX::Left,
                 AlignY::Middle,
-            ));
+            );
+            if has_title && line_idx == 0 {
+                glyph_set.title_glyphs.extend(shaped);
+            } else {
+                glyph_set.body_glyphs.extend(shaped);
+            }
         }
 
         // Shape all button labels outside the scrollable body clip region.
@@ -9850,7 +9856,6 @@ impl UiWidget for crate::notice::NoticeEntry {
             show_accent_bar: !matches!(self.variant, crate::notice::NoticeVariant::CompactPill),
             surface_override: None,
         };
-        let body_top = layout.body_rect.origin.y;
         let mut out = crate::notice::emit_notice_with_layout(
             node, self, layout, &glyph_set, controls, options,
         )
@@ -9859,8 +9864,9 @@ impl UiWidget for crate::notice::NoticeEntry {
         if self.copyable {
             let shifted_lines: Vec<crate::selectable_text::SelectableTextLine> = lines
                 .into_iter()
-                .map(|mut l| {
-                    if l.rect.origin.y >= body_top - 0.5 {
+                .enumerate()
+                .map(|(line_idx, mut l)| {
+                    if !(has_title && line_idx == 0) {
                         l.rect.origin.y -= scroll;
                     }
                     l

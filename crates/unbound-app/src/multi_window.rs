@@ -5993,6 +5993,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
         log::warn!(
             "[unbound-app] Shared GPU recovery cleanup starting (strong_count_before={strong_before})."
         );
+        if let Some(gpu) = &self.shared_gpu {
+            gpu.mark_device_lost();
+        }
 
         self.devtools_window_to_target.clear();
         self.pending_devtools_creations.clear();
@@ -6036,7 +6039,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
             let swapchain = ctx.swapchain.take();
             let surface = ctx.surface.take();
             if let Some(renderer) = renderer {
-                renderer.gpu.wait_idle();
+                // 设备已处于 DeviceLost 失活态，严禁调用 `wait_idle()` 触发驱动同步阻塞。
+                renderer.gpu.mark_device_lost();
                 if let Some(swapchain) = swapchain {
                     swapchain.destroy(&renderer.gpu);
                 }
@@ -6188,8 +6192,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             old_gpu,
             rtss_loaded,
             |owned| {
-                owned.wait_idle();
-                owned.destroy();
+                owned.destroy_after_device_lost();
             },
             || self.reattach_window_gpu_resources(state, window),
         );
@@ -7693,20 +7696,50 @@ pub(crate) fn conservative_recovery_gpu_config(
     .without_optional_present_extensions()
 }
 
-/// 执行共享 GPU 恢复准入与旧设备唯一释放门控。
+/// 非 RTSS `DeviceLost` 路径下后台销毁旧 `VkDevice` 的超时门控上限。
+pub(crate) const GPU_DEVICE_LOST_DESTROY_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(2);
+
+/// 执行共享 GPU 恢复准入与旧设备唯一释放门控（默认 `2.0s` 后台销毁超时）。
 ///
 /// 硬不变量：
 /// - 若 `rtss_layer_loaded` 为 `true`，`rebuild` 调用次数严格为 `0`；
 /// - 若清理后 `Arc::try_unwrap(shared_gpu)` 失败（`strong_count > 1`），`rebuild` 调用次数严格为 `0`；
-/// - 仅在非 RTSS 且旧设备彻底释放后，才调用 `destroy_old` 与 `rebuild`。
+/// - 非 RTSS 场景下将 `destroy_old` 下沉至独立后台线程并通过 `2.0s` 超时门控：
+///   - 超时内返回确认旧 `VkDevice` 释放完成，才放行单次保守 `rebuild`；
+///   - 超时挂死或后台线程异常退出时，主线程立即脱离阻塞并触发 `UnrecoverableCircuitBreaker`，
+///     `rebuild` 调用次数严格为 `0`（严守零叠建红线）。
 pub(crate) fn run_gpu_recovery_gate<G, T, D, R>(
     shared_gpu: Option<Arc<G>>,
     rtss_layer_loaded: bool,
-    mut destroy_old: D,
+    destroy_old: D,
+    rebuild: R,
+) -> Result<T, SharedGpuRecoveryError>
+where
+    G: Send + 'static,
+    D: FnOnce(G) + Send + 'static,
+    R: FnMut() -> Result<T, String>,
+{
+    run_gpu_recovery_gate_with_timeout(
+        shared_gpu,
+        rtss_layer_loaded,
+        GPU_DEVICE_LOST_DESTROY_TIMEOUT,
+        destroy_old,
+        rebuild,
+    )
+}
+
+/// 带可配置后台销毁超时的 GPU 恢复准入门控（供单测注入短超时验证）。
+pub(crate) fn run_gpu_recovery_gate_with_timeout<G, T, D, R>(
+    shared_gpu: Option<Arc<G>>,
+    rtss_layer_loaded: bool,
+    destroy_timeout: std::time::Duration,
+    destroy_old: D,
     mut rebuild: R,
 ) -> Result<T, SharedGpuRecoveryError>
 where
-    D: FnMut(G),
+    G: Send + 'static,
+    D: FnOnce(G) + Send + 'static,
     R: FnMut() -> Result<T, String>,
 {
     let remaining_strong_count = shared_gpu.as_ref().map_or(0, Arc::strong_count);
@@ -7736,7 +7769,54 @@ where
 
     if let Some(gpu) = shared_gpu {
         match Arc::try_unwrap(gpu) {
-            Ok(owned) => destroy_old(owned),
+            Ok(owned) => {
+                let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+                let spawn_result = std::thread::Builder::new()
+                    .name("unbound-gpu-destroy".to_string())
+                    .spawn(move || {
+                        destroy_old(owned);
+                        let _ = tx.send(());
+                    });
+                match spawn_result {
+                    Ok(_detached_handle) => match rx.recv_timeout(destroy_timeout) {
+                        Ok(()) => {}
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            let timeout_ms = destroy_timeout.as_millis();
+                            log::error!(
+                                "[unbound-app] Background lost GPU device destroy timed out after {timeout_ms}ms; detaching hung thread and tripping circuit breaker without rebuild."
+                            );
+                            return Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker {
+                                summary: format!(
+                                    "Unrecoverable GPU device lost: destroying lost GPU device timed out after {timeout_ms}ms."
+                                ),
+                                detail: format!(
+                                    "Background GPU destroy thread did not finish within {timeout_ms}ms; detached hung thread and refused vkCreateDevice to prevent overlapping VkDevice deadlock."
+                                ),
+                            });
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            log::error!(
+                                "[unbound-app] Background lost GPU device destroy thread terminated unexpectedly; tripping circuit breaker without rebuild."
+                            );
+                            return Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker {
+                                summary: "Unrecoverable GPU device lost: background GPU destroy thread terminated unexpectedly.".to_string(),
+                                detail: "Background GPU destroy channel disconnected before completion; refusing vkCreateDevice to prevent overlapping VkDevice deadlock.".to_string(),
+                            });
+                        }
+                    },
+                    Err(err) => {
+                        log::error!(
+                            "[unbound-app] Failed to spawn background GPU destroy thread: {err}; tripping circuit breaker without rebuild."
+                        );
+                        return Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker {
+                            summary: "Unrecoverable GPU device lost: failed to spawn background destroy thread.".to_string(),
+                            detail: format!(
+                                "Failed to spawn background GPU destroy thread ({err}); refusing vkCreateDevice to prevent overlapping VkDevice deadlock."
+                            ),
+                        });
+                    }
+                }
+            }
             Err(still_shared) => {
                 let remaining = Arc::strong_count(&still_shared);
                 drop(still_shared);
@@ -14916,17 +14996,19 @@ mod tests {
 
     #[test]
     fn gpu_recovery_gate_never_invokes_rebuild_when_rtss_loaded_or_refs_remain() {
+        use std::sync::Mutex;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         // 1. RTSS 注入态：即便旧设备仅剩唯一引用，也严禁调用 destroy_old 或 rebuild，
         // 防止在已丢失设备上触发内核态驱动死锁（destroy_old 与 vkCreateDevice 次数均严格为 0）。
-        let destroyed = AtomicUsize::new(0);
+        let destroyed = Arc::new(AtomicUsize::new(0));
+        let destroyed_rtss = Arc::clone(&destroyed);
         let rebuilds = AtomicUsize::new(0);
         let rtss_res = run_gpu_recovery_gate(
             Some(Arc::new(42_u32)),
             true,
-            |_| {
-                destroyed.fetch_add(1, Ordering::SeqCst);
+            move |_| {
+                destroyed_rtss.fetch_add(1, Ordering::SeqCst);
             },
             || -> Result<(), String> {
                 rebuilds.fetch_add(1, Ordering::SeqCst);
@@ -14946,13 +15028,14 @@ mod tests {
         // 2. 清理后仍残留外部强引用（strong_count == 2）：严禁销毁旧设备，也严禁调用 rebuild。
         let leaked = Arc::new(99_u32);
         let held_by_caller = Arc::clone(&leaked);
-        let destroyed_refs = AtomicUsize::new(0);
+        let destroyed_refs = Arc::new(AtomicUsize::new(0));
+        let destroyed_refs_closure = Arc::clone(&destroyed_refs);
         let rebuilds_refs = AtomicUsize::new(0);
         let refs_res = run_gpu_recovery_gate(
             Some(leaked),
             false,
-            |_| {
-                destroyed_refs.fetch_add(1, Ordering::SeqCst);
+            move |_| {
+                destroyed_refs_closure.fetch_add(1, Ordering::SeqCst);
             },
             || -> Result<(), String> {
                 rebuilds_refs.fetch_add(1, Ordering::SeqCst);
@@ -14968,21 +15051,132 @@ mod tests {
         ));
         drop(held_by_caller);
 
-        // 3. 非 RTSS 且旧设备唯一引用：先彻底销毁旧设备，再精确执行 1 次保守重建。
-        let events = std::cell::RefCell::new(Vec::new());
+        // 3. 非 RTSS 且旧设备唯一引用：先在后台线程彻底销毁旧设备，再精确执行 1 次保守重建。
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let events_destroy = Arc::clone(&events);
+        let events_rebuild = Arc::clone(&events);
         let ok_res = run_gpu_recovery_gate(
             Some(Arc::new(7_u32)),
             false,
-            |old| {
-                events.borrow_mut().push(format!("destroy:{old}"));
+            move |old| {
+                events_destroy
+                    .lock()
+                    .unwrap()
+                    .push(format!("destroy:{old}"));
             },
             || {
-                events.borrow_mut().push("rebuild".to_string());
+                events_rebuild.lock().unwrap().push("rebuild".to_string());
                 Ok("rebuilt")
             },
         );
         assert_eq!(ok_res, Ok("rebuilt"));
-        assert_eq!(*events.borrow(), vec!["destroy:7", "rebuild"]);
+        assert_eq!(*events.lock().unwrap(), vec!["destroy:7", "rebuild"]);
+    }
+
+    #[test]
+    fn gpu_recovery_gate_trips_circuit_breaker_without_rebuild_when_destroy_times_out() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let rebuilds = AtomicUsize::new(0);
+        let start = Instant::now();
+
+        let res = run_gpu_recovery_gate_with_timeout(
+            Some(Arc::new(101_u32)),
+            false,
+            Duration::from_millis(60),
+            move |_| {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+            },
+            || -> Result<(), String> {
+                rebuilds.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        );
+
+        let elapsed = start.elapsed();
+        assert!(
+            started_rx.recv_timeout(Duration::from_secs(1)).is_ok(),
+            "background destroy thread should have started"
+        );
+        // 唤醒被模拟挂死的后台销毁线程，避免单元测试进程退出时残留阻塞线程。
+        let _ = release_tx.send(());
+
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 0);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "timeout gate should detach promptly instead of blocking, elapsed={elapsed:?}"
+        );
+        match res {
+            Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { summary, detail }) => {
+                assert!(summary.contains("timed out"));
+                assert!(detail.contains("60ms"));
+            }
+            other => panic!("expected UnrecoverableCircuitBreaker on timeout, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn gpu_recovery_gate_allows_single_rebuild_when_background_destroy_finishes_within_timeout() {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let events_destroy = Arc::clone(&events);
+        let events_rebuild = Arc::clone(&events);
+        let rebuilds = AtomicUsize::new(0);
+
+        let res = run_gpu_recovery_gate_with_timeout(
+            Some(Arc::new(202_u32)),
+            false,
+            Duration::from_millis(500),
+            move |old| {
+                std::thread::sleep(Duration::from_millis(15));
+                events_destroy
+                    .lock()
+                    .unwrap()
+                    .push(format!("destroy:{old}"));
+            },
+            || {
+                rebuilds.fetch_add(1, Ordering::SeqCst);
+                events_rebuild.lock().unwrap().push("rebuild".to_string());
+                Ok("recovered")
+            },
+        );
+
+        assert_eq!(res, Ok("recovered"));
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 1);
+        assert_eq!(*events.lock().unwrap(), vec!["destroy:202", "rebuild"]);
+    }
+
+    #[test]
+    fn gpu_recovery_gate_trips_circuit_breaker_without_rebuild_when_destroy_thread_panics() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let rebuilds = AtomicUsize::new(0);
+        let res = run_gpu_recovery_gate_with_timeout(
+            Some(Arc::new(303_u32)),
+            false,
+            Duration::from_millis(500),
+            |_| {
+                panic!("simulated destroy panic");
+            },
+            || -> Result<(), String> {
+                rebuilds.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        );
+
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 0);
+        assert!(matches!(
+            res,
+            Err(SharedGpuRecoveryError::UnrecoverableCircuitBreaker { .. })
+        ));
     }
 
     #[test]
