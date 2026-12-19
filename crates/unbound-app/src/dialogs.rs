@@ -2920,8 +2920,18 @@ impl ViewBuilder<'_> {
     pub fn tour(
         &mut self,
         key: u64,
+        desc: unbound_widgets::TourDesc,
+        state: &unbound_widgets::TourState,
+    ) -> Option<NodeId> {
+        self.tour_inner(key, desc, state, false)
+    }
+
+    fn tour_inner(
+        &mut self,
+        key: u64,
         mut desc: unbound_widgets::TourDesc,
         state: &unbound_widgets::TourState,
+        allow_cutout_passthrough: bool,
     ) -> Option<NodeId> {
         if !state.active {
             return None;
@@ -2933,8 +2943,14 @@ impl ViewBuilder<'_> {
             desc.rect = self.viewport_rect();
         }
         let scope_id = unbound_input::ScopeId::from_raw(effective_key);
-        let entry = OverlayEntry::modal(effective_key, desc.rect, scope_id)
-            .with_escape_policy(EscapePolicy::Dismiss);
+        let has_target = desc.target.width() > 0.0 && desc.target.height() > 0.0;
+        let entry = if allow_cutout_passthrough && has_target {
+            OverlayEntry::window_overlay(effective_key, desc.rect)
+                .with_escape_policy(EscapePolicy::Dismiss)
+        } else {
+            OverlayEntry::modal(effective_key, desc.rect, scope_id)
+                .with_escape_policy(EscapePolicy::Dismiss)
+        };
         let widget_key = tour_widget_key(key);
         let widget_rect = desc.rect;
 
@@ -2969,6 +2985,21 @@ impl ViewBuilder<'_> {
         }
 
         Some(overlay_node)
+    }
+
+    /// 绑定语义目标锚点注册表渲染声明式聚光灯引导漫游：
+    /// 每帧自动从 `registry` 解析 `desc.target_id` 对应的实时 `Rect`；
+    /// 缺失或跨帧过期时安全降级为无目标亮框的整页遮罩 + 居中气泡，绝不 panic。
+    #[track_caller]
+    pub fn tour_with_anchors(
+        &mut self,
+        key: u64,
+        desc: unbound_widgets::TourDesc,
+        registry: &unbound_widgets::TargetAnchorRegistry,
+        state: &unbound_widgets::TourState,
+    ) -> Option<NodeId> {
+        let resolved = desc.with_resolved_target(registry);
+        self.tour_inner(key, resolved, state, true)
     }
 
     /// 渲染轻量聚焦脉冲高亮外框（基于语义目标锚点注册表动态解析矩形）。
@@ -3010,6 +3041,34 @@ impl ViewBuilder<'_> {
 #[must_use]
 pub const fn focus_pulse_widget_key(key: u64) -> u64 {
     mix_key(key, 0x5055_4C53_4531)
+}
+
+/// 处理强引导漫游期间的 `AppEvent::Click`：
+/// - 命中气泡内“跳过 / 上一步 / 下一步”按钮时驱动对应状态切换；
+/// - 命中有效目标镂空区域内的真实控件且启用 `advance_on_target_click` 时，自动推进至下一步（末步关闭引导）。
+///
+/// 返回识别到的 [`unbound_widgets::TourAction`]；若当前漫游未激活或点击与漫游无关则返回 `None`。
+pub fn handle_tour_click(
+    overlay_key: u64,
+    clicked_node: u64,
+    pos: Vec2,
+    desc: &unbound_widgets::TourDesc,
+    state: &mut unbound_widgets::TourState,
+) -> Option<unbound_widgets::TourAction> {
+    if !state.active {
+        return None;
+    }
+    let widget_key = tour_widget_key(overlay_key);
+    let action = unbound_widgets::classify_tour_click(widget_key, clicked_node, pos, desc)?;
+    match action {
+        unbound_widgets::TourAction::Skip => state.skip(),
+        unbound_widgets::TourAction::Prev => state.prev(),
+        unbound_widgets::TourAction::Next => state.next(desc.total_steps),
+        unbound_widgets::TourAction::TargetClicked => {
+            let _ = state.handle_target_click(desc.total_steps);
+        }
+    }
+    Some(action)
 }
 
 #[cfg(test)]

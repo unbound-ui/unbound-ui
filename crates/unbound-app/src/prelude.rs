@@ -169,7 +169,7 @@ pub use crate::{
     WindowContentOverlayMode, WindowContentOverlayState, WindowContentShieldPolicy,
     WindowContentShieldState, WindowResidencyState, ZBandOverflowRecord, command_palette_input_key,
     const_fnv1a_hash, cursor_icon_from_kind, decide_window_close, global_locale, mix_key,
-    set_global_locale, should_exit_windowless, tour_widget_key, ui_key,
+    set_global_locale, should_exit_windowless, handle_tour_click, tour_widget_key, ui_key,
 };
 pub use unbound_anim::{
     CollapsiblePaneAnimator, CollapsiblePaneTransition, ENTER_INITIAL_SCALE, EXIT_TARGET_SCALE,
@@ -348,8 +348,8 @@ pub use unbound_widgets::{
     TilingRange, TimelineTrackDesc, TimelineTrackState, TitleBarBackdropMode, TitleBarDesc,
     TitleBarHeight, ToastAnchor, ToastEntry, ToastLayout, ToastStack, ToggleButtonDesc,
     ToggleButtonState, ToggleSplitButtonDesc, ToggleSplitButtonState, ToggleSplitKey,
-    ToggleSplitPart, TooltipDesc, TooltipLayout, TooltipPadding, TooltipState, TourDesc, TourState,
-    TourStep, DEFAULT_FOCUS_PULSE_DURATION_SECS, FOCUS_PULSE_BORDER_WIDTH,
+    ToggleSplitPart, TooltipDesc, TooltipLayout, TooltipPadding, TooltipState, TourAction,
+    TourDesc, TourState, TourStep, classify_tour_click, DEFAULT_FOCUS_PULSE_DURATION_SECS, FOCUS_PULSE_BORDER_WIDTH,
     FOCUS_PULSE_CORNER_RADIUS, FOCUS_PULSE_DEFAULT_Z, FOCUS_PULSE_OUTSET_PX, FocusPulseConfig,
     FocusPulseDismissReason, FocusPulseState, MAX_FOCUS_PULSE_DURATION_SECS,
     MIN_FOCUS_PULSE_DURATION_SECS, TargetAnchorRegistry, emit_focus_pulse,
