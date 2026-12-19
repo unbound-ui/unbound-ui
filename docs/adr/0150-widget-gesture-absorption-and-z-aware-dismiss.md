@@ -27,5 +27,5 @@
 ## 权衡
 
 - **零破坏兼容既有观测态控件**：通过显式 `absorb_gesture` 位而非一刀切拦截所有 `consumed()` 控件，避免破坏依赖 `is_widget_consumed()` 或 `AppEvent::Click` 的声明式业务代码；代价是未来新增自闭环指针控件时需主动选用 `WidgetReduceOutcome::absorbed()`。
-- **旁路收口完成（2026-12-19，`#2368`）**：原暂缓的 `active_select_popups` / `active_address_bars` / `active_search_boxes` 三组裸旁路已正式并入统一浮层栈（`OverlayStack` / `OverlayManager`），解除本条暂缓约束；`pointer_down` Z 序感知轻退与 `OverlayKind::Toast` 不抢焦保护统一基于单一浮层真值运行。
+- **轻退通道收口完成（2026-12-19，`#2368` / `#2370`）**：`active_select_popups` / `active_address_bars` / `active_search_boxes` 的外部点击轻退判定、遮挡过滤与 `OverlayStack` 注销已收拢至统一通道 `OverlayManager::dismiss_outside_targets`，不再在 `pointer_down` 维护三套平行轻退注销逻辑；控件自有的几何、选项与悬停数据载体保留在原 `AppRuntime` 字段中；`OverlayHub` 家族已物理移除。`pointer_down` Z 序感知轻退与 `OverlayKind::Toast` 不抢焦保护统一基于单一浮层真值运行。
 - **模态激活态下的 `GlobalNotice` 屏障注记（`#2334`）**：`Toast` / `HoverPreview` 已重划至 `LayerTier::GlobalNotice (32_768..=36_863)`，严格低于 `LayerTier::ModalStack (36_864..=61_439)`。非模态场景下维持上述不抢焦与 Z 序感知轻退保护；当模态激活时，位于模态屏障下方的 `GlobalNotice` 自然受屏障阻断为 `inert`（不再享受无条件旁路）。

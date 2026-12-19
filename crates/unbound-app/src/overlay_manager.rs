@@ -76,6 +76,30 @@ pub enum OverlayEscapeResult {
     SwallowedByStrongModal(u64),
 }
 
+/// 参与 [`OverlayManager::dismiss_outside_targets`] 统一外部点击轻退判定的托管弹层描述符。
+#[derive(Clone, Copy, Debug)]
+pub struct ManagedPopupDismissTarget<'a> {
+    /// 宿主控件节点键（同时用于清理键盘会话与派发 `OverlayDismissed`）。
+    pub owner_key: u64,
+    /// 该托管弹层在 [`OverlayStack`] 中登记的全部关联浮层键。
+    pub own_overlay_keys: &'a [u64],
+    /// 视为弹层内部（命中时不触发外部轻退）的宿主坐标矩形集合。
+    pub hit_rects: &'a [Rect],
+    /// 是否被更高 Z 档位的非 Toast 浮层遮挡。
+    pub occluded: bool,
+}
+
+/// [`OverlayManager::dismiss_outside_targets`] 的统一轻退裁决结果。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ManagedPopupDismissOutcome {
+    /// 是否有至少一个未遮挡弹层命中了按下坐标。
+    pub any_hit: bool,
+    /// 本次被轻退关闭的宿主控件键集合。
+    pub dismissed_owners: Vec<u64>,
+    /// 本次从 [`OverlayStack`] 注销的全部关联浮层键集合。
+    pub dismissed_overlay_keys: Vec<u64>,
+}
+
 /// 协调已打开的覆盖层、确定性 [`OverlayStack`] 退栈表、作用域焦点陷阱与全路径焦点恢复栈。
 #[derive(Debug, Default)]
 pub struct OverlayManager {
@@ -517,33 +541,55 @@ impl OverlayManager {
         closed_nodes
     }
 
-    /// 逆序扫描尚未登记至 `hub` 的 `stack` 回退条目，返回 `Escape` 裁决结果。
+    /// 对托管弹层（如 `Select` 下拉、`AddressBar`、`SearchBox` 等）执行统一的外部点击轻退判定与 [`OverlayStack`] 注销。
     ///
-    /// 自顶向下扫描：遇到强模态立即吞没并阻断向下穿透，已注册在 `hub` 的条目绝不越权命中。
-    fn scan_stack_escape_fallback(
-        &self,
-        filter: OverlayEscapeFilter,
-    ) -> Option<StackEscapeFallback> {
-        if filter != OverlayEscapeFilter::TransientOnly {
-            return None;
-        }
-        for entry in self.stack.entries().iter().rev() {
-            if self.hub.contains(entry.node) {
+    /// - 已标记 `occluded`（被更高 Z 档位非 Toast 浮层遮挡）的条目不会误判为命中，也不会被外部轻退；
+    /// - `all_or_nothing == true` 时，只要任意未遮挡条目命中 `point`，整体保留不关闭；
+    /// - `all_or_nothing == false` 时，逐条目保留命中条目，仅注销并关闭未命中的未遮挡条目。
+    pub fn dismiss_outside_targets(
+        &mut self,
+        point: Vec2,
+        targets: &[ManagedPopupDismissTarget<'_>],
+        all_or_nothing: bool,
+    ) -> ManagedPopupDismissOutcome {
+        let mut any_hit = false;
+        let mut miss_targets: Vec<&ManagedPopupDismissTarget<'_>> = Vec::new();
+        for target in targets {
+            if target.occluded {
                 continue;
             }
-            if entry.kind == OverlayKind::Modal
-                && matches!(entry.escape_policy, EscapePolicy::StrongModal)
-            {
-                return Some(StackEscapeFallback::SwallowedByStrongModal(entry.node));
-            }
-            if entry.kind.escape_closes() {
-                return Some(StackEscapeFallback::Dismiss(
-                    entry.node,
-                    OverlayLayerKind::from(entry.kind),
-                ));
+            let hit = target
+                .hit_rects
+                .iter()
+                .any(|r| !r.is_empty() && r.contains_point(point));
+            if hit {
+                any_hit = true;
+            } else {
+                miss_targets.push(target);
             }
         }
-        None
+        if all_or_nothing && any_hit {
+            return ManagedPopupDismissOutcome {
+                any_hit: true,
+                dismissed_owners: Vec::new(),
+                dismissed_overlay_keys: Vec::new(),
+            };
+        }
+        let mut dismissed_owners = Vec::with_capacity(miss_targets.len());
+        let mut dismissed_overlay_keys = Vec::new();
+        for target in miss_targets {
+            for &overlay_key in target.own_overlay_keys {
+                self.unregister_layer_overlay(overlay_key);
+                dismissed_overlay_keys.push(overlay_key);
+            }
+            self.sessions.remove(&target.owner_key);
+            dismissed_owners.push(target.owner_key);
+        }
+        ManagedPopupDismissOutcome {
+            any_hit,
+            dismissed_owners,
+            dismissed_overlay_keys,
+        }
     }
 
     /// 预览按指定 [`OverlayEscapeFilter`] 按下 `Escape` 时的确定性裁决结果（不修改栈状态）。
@@ -1030,7 +1076,6 @@ mod tests {
         let pruned =
             manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus, &tree);
         assert_eq!(pruned, vec![MENU_KEY]);
-        assert!(!manager.stack().contains(MENU_KEY));
         assert!(!manager.stack().contains(MENU_KEY));
         assert!(manager.is_dismissed(MENU_KEY));
     }
@@ -1645,5 +1690,65 @@ mod tests {
         );
         assert!(manager.stack().contains(MODAL_KEY));
         assert!(manager.stack().contains(STRONG_MODAL_KEY));
+    }
+
+    #[test]
+    fn dismiss_outside_targets_respects_occlusion_and_batch_mode() {
+        const A_OWNER: u64 = 9001;
+        const A_OVERLAY: u64 = 9002;
+        const B_OWNER: u64 = 9003;
+        const B_OVERLAY: u64 = 9004;
+        const C_OWNER: u64 = 9005;
+        const C_OVERLAY: u64 = 9006;
+
+        let mut manager = OverlayManager::new();
+        manager.register_layer_overlay(A_OVERLAY, OverlayLayerKind::Popup);
+        manager.register_layer_overlay(B_OVERLAY, OverlayLayerKind::Popup);
+        manager.register_layer_overlay(C_OVERLAY, OverlayLayerKind::Popup);
+
+        let a_keys = [A_OVERLAY];
+        let b_keys = [B_OVERLAY];
+        let c_keys = [C_OVERLAY];
+        let a_rects = [Rect::new(10.0, 10.0, 100.0, 40.0)];
+        let b_rects = [Rect::new(200.0, 10.0, 100.0, 40.0)];
+        let c_rects = [Rect::new(400.0, 10.0, 100.0, 40.0)];
+
+        let targets = [
+            ManagedPopupDismissTarget {
+                owner_key: A_OWNER,
+                own_overlay_keys: &a_keys,
+                hit_rects: &a_rects,
+                occluded: false,
+            },
+            ManagedPopupDismissTarget {
+                owner_key: B_OWNER,
+                own_overlay_keys: &b_keys,
+                hit_rects: &b_rects,
+                occluded: false,
+            },
+            ManagedPopupDismissTarget {
+                owner_key: C_OWNER,
+                own_overlay_keys: &c_keys,
+                hit_rects: &c_rects,
+                occluded: true,
+            },
+        ];
+
+        // all_or_nothing 命中 A 时整体保留，不注销任何条目。
+        let keep_all = manager.dismiss_outside_targets(Vec2::new(20.0, 20.0), &targets, true);
+        assert!(keep_all.any_hit);
+        assert!(keep_all.dismissed_owners.is_empty());
+        assert!(manager.stack().contains(A_OVERLAY));
+        assert!(manager.stack().contains(B_OVERLAY));
+        assert!(manager.stack().contains(C_OVERLAY));
+
+        // 逐条目模式命中 A 时：保留 A、保留被遮挡的 C，仅轻退并注销未命中的 B。
+        let partial = manager.dismiss_outside_targets(Vec2::new(20.0, 20.0), &targets, false);
+        assert!(partial.any_hit);
+        assert_eq!(partial.dismissed_owners, vec![B_OWNER]);
+        assert_eq!(partial.dismissed_overlay_keys, vec![B_OVERLAY]);
+        assert!(manager.stack().contains(A_OVERLAY));
+        assert!(!manager.stack().contains(B_OVERLAY));
+        assert!(manager.stack().contains(C_OVERLAY));
     }
 }

@@ -279,8 +279,6 @@ impl UiWidget for SettingsSearchDropdownWidget {
     }
 }
 
-/// 渲染更新页 Win11「更多选项（More options）」分节（`8px` 标题下距 + `3px` 同节卡距 + 扩展插槽）。
-
 #[derive(Clone, Debug)]
 pub(super) struct DisabledAwareWidget<W> {
     pub(super) inner: W,

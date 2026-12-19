@@ -26329,46 +26329,55 @@ impl<A: Application> AppRuntime<A> {
             && !self.active_select_popups.is_empty()
         {
             let host_pos = self.to_host_pointer(pos);
-            let unoccluded_indices: Vec<usize> = self
+            let select_meta: Vec<(u64, [u64; 1], [Rect; 2], bool)> = self
                 .active_select_popups
                 .iter()
-                .enumerate()
-                .filter_map(|(idx, p)| {
+                .map(|p| {
                     let popup_key = select_popup_key(p.select_key);
-                    (!self.is_occluded_by_higher_non_toast_overlay(
+                    let trigger_rect = self.widget_rect(p.select_key).unwrap_or(Rect::ZERO);
+                    let occluded = self.is_occluded_by_higher_non_toast_overlay(
                         top_hit_overlay,
                         p.select_key,
                         &[popup_key],
-                    ))
-                    .then_some(idx)
+                    );
+                    (
+                        p.select_key,
+                        [popup_key],
+                        [p.bounds, trigger_rect],
+                        occluded,
+                    )
                 })
                 .collect();
-            if unoccluded_indices.is_empty() {
-                select_popup_hit = false;
-            } else if unoccluded_indices.iter().any(|&idx| {
-                let p = &self.active_select_popups[idx];
-                p.bounds.contains_point(host_pos)
-                    || self
-                        .widget_rect(p.select_key)
-                        .is_some_and(|r| r.contains_point(host_pos))
-            }) {
+            let targets: Vec<crate::overlay_manager::ManagedPopupDismissTarget<'_>> = select_meta
+                .iter()
+                .map(|(owner_key, overlay_keys, hit_rects, occluded)| {
+                    crate::overlay_manager::ManagedPopupDismissTarget {
+                        owner_key: *owner_key,
+                        own_overlay_keys: overlay_keys,
+                        hit_rects,
+                        occluded: *occluded,
+                    }
+                })
+                .collect();
+            let outcome = self
+                .overlays
+                .dismiss_outside_targets(host_pos, &targets, true);
+            if outcome.any_hit {
                 select_popup_hit = true;
-            } else {
+            } else if !outcome.dismissed_owners.is_empty() {
                 let mut store = self.widget_state.borrow_mut();
-                let mut closed_select_keys: Vec<u64> = Vec::with_capacity(unoccluded_indices.len());
-                for &idx in &unoccluded_indices {
-                    let popup = &self.active_select_popups[idx];
-                    let st = store.entry::<unbound_widgets::SelectState>(popup.select_key);
-                    st.close();
-                    let popup_key = select_popup_key(popup.select_key);
-                    self.dismissed_select_popups.insert(popup_key);
-                    self.overlays.unregister_layer_overlay(popup_key);
-                    closed_select_keys.push(popup.select_key);
+                for &select_key in &outcome.dismissed_owners {
+                    store
+                        .entry::<unbound_widgets::SelectState>(select_key)
+                        .close();
                 }
                 drop(store);
-                for &idx in unoccluded_indices.iter().rev() {
-                    self.active_select_popups.remove(idx);
+                for popup_key in outcome.dismissed_overlay_keys {
+                    self.dismissed_select_popups.insert(popup_key);
                 }
+                let closed_select_keys = outcome.dismissed_owners;
+                self.active_select_popups
+                    .retain(|p| !closed_select_keys.contains(&p.select_key));
                 let tree = self.collector.focus_tree();
                 if let Some(cur) = self.focus.focused() {
                     let focused_in_closed_select = closed_select_keys.contains(&cur.raw())
@@ -26409,8 +26418,6 @@ impl<A: Application> AppRuntime<A> {
             && (!self.active_address_bars.is_empty() || !self.active_search_boxes.is_empty())
         {
             let host_pos = self.to_host_pointer(pos);
-            let mut dismissed_nodes: Vec<u64> = Vec::new();
-            let mut should_blur = false;
             fn address_bar_own_overlay_keys(bar_key: u64) -> [u64; 4] {
                 let bdd_key = unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(bar_key);
                 [
@@ -26420,100 +26427,103 @@ impl<A: Application> AppRuntime<A> {
                     unbound_widgets::input_dropdown_shortcut_popover_key(bdd_key),
                 ]
             }
-            let bar_occluded: Vec<bool> = self
-                .active_address_bars
-                .iter()
-                .map(|bar| {
-                    let own_overlays = address_bar_own_overlay_keys(bar.bar_key);
-                    self.is_occluded_by_higher_non_toast_overlay(
-                        top_hit_overlay,
-                        bar.bar_key,
-                        &own_overlays,
-                    )
-                })
-                .collect();
-            for (bar, occluded) in self.active_address_bars.iter_mut().zip(bar_occluded) {
+            let mut popup_meta: Vec<(u64, Vec<u64>, [Rect; 3], bool)> = Vec::with_capacity(
+                self.active_address_bars.len() + self.active_search_boxes.len(),
+            );
+            for bar in &self.active_address_bars {
                 if !bar.active {
                     continue;
                 }
-                let inside_bar =
-                    !occluded && !bar.bar_rect.is_empty() && bar.bar_rect.contains_point(host_pos);
-                let inside_dd = !occluded
-                    && !bar.dropdown_rect.is_empty()
-                    && bar.dropdown_rect.contains_point(host_pos);
-                let inside_nested = !occluded
-                    && bar.shortcut_popover.open
-                    && bar.shortcut_popover.contains_point(host_pos);
-                if inside_bar || inside_dd || inside_nested {
-                    continue;
-                }
-                bar.active = false;
-                bar.shortcut_popover.close();
-                self.address_bar_hover_popovers.remove(&bar.bar_key);
-                for overlay_key in address_bar_own_overlay_keys(bar.bar_key) {
-                    self.overlays.unregister_layer_overlay(overlay_key);
-                    self.registered_address_bar_overlays.remove(&overlay_key);
-                }
-                dismissed_nodes.push(bar.bar_key);
-                if let Some(focused) = self.focus.focused().map(FocusId::raw) {
-                    let focus_owner = self.hit_owners.get(&focused).copied().unwrap_or(focused);
-                    if focused == bar.bar_key || focus_owner == bar.bar_key {
-                        should_blur = true;
-                    }
-                }
+                let own_overlays = address_bar_own_overlay_keys(bar.bar_key);
+                let occluded = self.is_occluded_by_higher_non_toast_overlay(
+                    top_hit_overlay,
+                    bar.bar_key,
+                    &own_overlays,
+                );
+                let nested_rect = if bar.shortcut_popover.open {
+                    bar.shortcut_popover.popover_rect
+                } else {
+                    Rect::ZERO
+                };
+                popup_meta.push((
+                    bar.bar_key,
+                    own_overlays.to_vec(),
+                    [bar.bar_rect, bar.dropdown_rect, nested_rect],
+                    occluded,
+                ));
             }
-            let sb_occluded: Vec<bool> = self
-                .active_search_boxes
+            for sb in &self.active_search_boxes {
+                let pop_key = unbound_widgets::input_dropdown_shortcut_popover_key(sb.box_key);
+                let own_overlays = [pop_key, sb.box_key];
+                let occluded = self.is_occluded_by_higher_non_toast_overlay(
+                    top_hit_overlay,
+                    sb.box_key,
+                    &own_overlays[..1],
+                );
+                let nested_rect = if sb.shortcut_popover.open {
+                    sb.shortcut_popover.popover_rect
+                } else {
+                    Rect::ZERO
+                };
+                popup_meta.push((
+                    sb.box_key,
+                    own_overlays.to_vec(),
+                    [sb.box_rect, sb.dropdown_rect, nested_rect],
+                    occluded,
+                ));
+            }
+            let targets: Vec<crate::overlay_manager::ManagedPopupDismissTarget<'_>> = popup_meta
                 .iter()
-                .map(|sb| {
-                    let own_overlays = [unbound_widgets::input_dropdown_shortcut_popover_key(
-                        sb.box_key,
-                    )];
-                    self.is_occluded_by_higher_non_toast_overlay(
-                        top_hit_overlay,
-                        sb.box_key,
-                        &own_overlays,
-                    )
+                .map(|(owner_key, overlay_keys, hit_rects, occluded)| {
+                    crate::overlay_manager::ManagedPopupDismissTarget {
+                        owner_key: *owner_key,
+                        own_overlay_keys: overlay_keys,
+                        hit_rects,
+                        occluded: *occluded,
+                    }
                 })
                 .collect();
-            let mut sb_idx = 0usize;
-            self.active_search_boxes.retain(|sb| {
-                let occluded = sb_occluded.get(sb_idx).copied().unwrap_or(false);
-                sb_idx += 1;
-                let inside_box =
-                    !occluded && !sb.box_rect.is_empty() && sb.box_rect.contains_point(host_pos);
-                let inside_dd = !occluded
-                    && !sb.dropdown_rect.is_empty()
-                    && sb.dropdown_rect.contains_point(host_pos);
-                let inside_nested = !occluded
-                    && sb.shortcut_popover.open
-                    && sb.shortcut_popover.contains_point(host_pos);
-                if inside_box || inside_dd || inside_nested {
-                    return true;
+            let outcome = self
+                .overlays
+                .dismiss_outside_targets(host_pos, &targets, false);
+            if !outcome.dismissed_owners.is_empty() {
+                for overlay_key in &outcome.dismissed_overlay_keys {
+                    self.registered_address_bar_overlays.remove(overlay_key);
                 }
-                self.search_box_hover_popovers.remove(&sb.box_key);
-                self.overlays
-                    .unregister_layer_overlay(unbound_widgets::input_dropdown_shortcut_popover_key(
-                        sb.box_key,
-                    ));
-                self.overlays.unregister_layer_overlay(sb.box_key);
-                dismissed_nodes.push(sb.box_key);
-                if let Some(focused) = self.focus.focused().map(FocusId::raw) {
-                    let focus_owner = self.hit_owners.get(&focused).copied().unwrap_or(focused);
-                    if focused == sb.box_key || focus_owner == sb.box_key {
+                let mut should_blur = false;
+                let focused_owner = self.focus.focused().map(|id| {
+                    let raw = id.raw();
+                    (raw, self.hit_owners.get(&raw).copied().unwrap_or(raw))
+                });
+                for &owner_key in &outcome.dismissed_owners {
+                    if let Some((focused, focus_owner)) = focused_owner
+                        && (focused == owner_key || focus_owner == owner_key)
+                    {
                         should_blur = true;
                     }
                 }
-                false
-            });
-            if !dismissed_nodes.is_empty() {
+                for bar in &mut self.active_address_bars {
+                    if outcome.dismissed_owners.contains(&bar.bar_key) {
+                        bar.active = false;
+                        bar.shortcut_popover.close();
+                        self.address_bar_hover_popovers.remove(&bar.bar_key);
+                    }
+                }
+                self.active_search_boxes.retain(|sb| {
+                    if outcome.dismissed_owners.contains(&sb.box_key) {
+                        self.search_box_hover_popovers.remove(&sb.box_key);
+                        false
+                    } else {
+                        true
+                    }
+                });
                 if should_blur {
                     self.focus.blur();
                     self.sync_focus_context();
                 }
                 self.force_rebuild = true;
                 flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
-                for node in dismissed_nodes {
+                for node in outcome.dismissed_owners {
                     flags = flags.merge(self.dispatch(AppEvent::OverlayDismissed { node }));
                 }
             }

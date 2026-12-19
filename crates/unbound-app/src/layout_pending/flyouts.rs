@@ -509,8 +509,8 @@ impl<A: Application> AppRuntime<A> {
                 .with_backdrop(true),
             );
         }
-        // 严守 ADR-0150:30：不强迁 `active_address_bars` 与 `active_search_boxes` 的生命周期/轻退容器，
-        // 仅将其与 `window_content_overlay` 的 Z 深度分配统一登记进单一 `LayerAllocator`，并在分配后回填。
+        // 严守 ADR-0150：控件自有几何/选项/悬停数据载体保留在原字段中，外部轻退已收拢至 `OverlayManager::dismiss_outside_targets`，
+        // 此处仅将其与 `window_content_overlay` 的 Z 深度分配统一登记进单一 `LayerAllocator`，并在分配后回填。
         let mut extra_allocated_keys: Vec<u64> = Vec::new();
         for bar in &self.active_address_bars {
             if bar.active && bar.dropdown_rect != Rect::ZERO {
