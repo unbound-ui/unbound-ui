@@ -9,6 +9,8 @@
 //!   七语种自适应高度下拉菜单（不含搜索框）与可选更新入口；
 //! - 严格遵循 ADR-0062（零磁盘 I/O，仅暴露内存态导出/导入接口）与 ADR-0078（全单色 `FluentIcon`）。
 
+use accesskit::{Role, Toggled};
+use unbound_a11y::A11yNode;
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
 use unbound_theme::{Locale, ThemeKind, ThemePreference};
@@ -917,4 +919,52 @@ pub fn compute_title_bar_overflow_popover_layout(
         header_rect,
         rows,
     }
+}
+
+/// 为 `...` 溢出按钮构造语义无障碍节点。
+#[must_use]
+pub fn a11y_node_for_more_button(
+    rect: Rect,
+    locale: Locale,
+    popover_open: bool,
+) -> A11yNode {
+    let labels = TitleBarActionsLabels::for_locale(locale);
+    A11yNode::new(Role::Button, labels.more_tooltip, rect)
+        .expanded(popover_open)
+}
+
+/// 为标题栏动作图标按钮构造语义无障碍节点。
+#[must_use]
+pub fn a11y_node_for_action_button(item: &TitleBarActionItem, rect: Rect) -> A11yNode {
+    let name = match &item.subtitle {
+        Some(sub) if !sub.is_empty() => format!("{} ({sub})", item.label),
+        _ => item.label.clone(),
+    };
+    let mut node = A11yNode::new(Role::Button, name, rect).disabled(!item.enabled);
+    if matches!(item.kind, TitleBarActionKind::AlwaysOnTop) {
+        node = node.toggled(if item.active {
+            Toggled::True
+        } else {
+            Toggled::False
+        });
+    }
+    node
+}
+
+/// 为溢出浮层行内右侧钉住/取消钉住按钮构造语义无障碍节点。
+#[must_use]
+pub fn a11y_node_for_pin_button(
+    item: &TitleBarActionItem,
+    rect: Rect,
+    pinned: bool,
+    locale: Locale,
+) -> A11yNode {
+    let labels = TitleBarActionsLabels::for_locale(locale);
+    let action_label = if pinned {
+        labels.unpin_from_title_bar
+    } else {
+        labels.pin_to_title_bar
+    };
+    A11yNode::new(Role::Button, format!("{}: {}", action_label, item.label), rect)
+        .toggled(if pinned { Toggled::True } else { Toggled::False })
 }
