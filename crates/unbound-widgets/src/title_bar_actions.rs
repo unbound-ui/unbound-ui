@@ -16,6 +16,8 @@ use unbound_math::Rect;
 use unbound_theme::{Locale, ThemeKind, ThemePreference};
 
 use crate::combobox::ComboItem;
+use crate::menu::{MenuItem, MenuItemId};
+use crate::shell::WidgetIcon;
 
 /// 内置动作 ID：窗口置顶。
 pub const TITLE_BAR_ACTION_ALWAYS_ON_TOP: &str = "framework.always_on_top";
@@ -501,6 +503,10 @@ pub struct TitleBarActionsLabels {
     pub pin_to_title_bar: &'static str,
     /// 右键菜单 / 浮层按钮：从标题栏取消钉住。
     pub unpin_from_title_bar: &'static str,
+    /// 右键菜单：管理工具栏操作（打开溢出浮层）。
+    pub manage_toolbar_actions: &'static str,
+    /// 右键菜单：恢复默认固定项。
+    pub reset_pinned_to_defaults: &'static str,
 }
 
 impl Default for TitleBarActionsLabels {
@@ -534,6 +540,8 @@ impl TitleBarActionsLabels {
                 update_error: "Update failed",
                 pin_to_title_bar: "Pin to title bar",
                 unpin_from_title_bar: "Unpin from title bar",
+                manage_toolbar_actions: "Manage toolbar actions...",
+                reset_pinned_to_defaults: "Reset pinned to defaults",
             },
             Locale::ZhCn => Self {
                 header_title: "工具栏操作",
@@ -555,6 +563,8 @@ impl TitleBarActionsLabels {
                 update_error: "更新失败",
                 pin_to_title_bar: "钉住到标题栏",
                 unpin_from_title_bar: "取消钉住",
+                manage_toolbar_actions: "管理工具栏操作...",
+                reset_pinned_to_defaults: "恢复默认固定项",
             },
             Locale::ZhTw => Self {
                 header_title: "工具列操作",
@@ -576,6 +586,8 @@ impl TitleBarActionsLabels {
                 update_error: "更新失敗",
                 pin_to_title_bar: "釘選至標題列",
                 unpin_from_title_bar: "取消釘選",
+                manage_toolbar_actions: "管理工具列操作...",
+                reset_pinned_to_defaults: "還原預設釘選項目",
             },
             Locale::JaJp => Self {
                 header_title: "ツールバー操作",
@@ -597,6 +609,8 @@ impl TitleBarActionsLabels {
                 update_error: "更新に失敗しました",
                 pin_to_title_bar: "タイトルバーに固定",
                 unpin_from_title_bar: "固定を解除",
+                manage_toolbar_actions: "ツールバー操作を管理...",
+                reset_pinned_to_defaults: "既定の固定項目に戻す",
             },
             Locale::KoKr => Self {
                 header_title: "도구 모음 작업",
@@ -618,6 +632,8 @@ impl TitleBarActionsLabels {
                 update_error: "업데이트 실패",
                 pin_to_title_bar: "제목 표시줄에 고정",
                 unpin_from_title_bar: "고정 해제",
+                manage_toolbar_actions: "도구 모음 작업 관리...",
+                reset_pinned_to_defaults: "기본 고정 항목으로 복원",
             },
             Locale::DeDe => Self {
                 header_title: "Symbolleistenaktionen",
@@ -639,6 +655,8 @@ impl TitleBarActionsLabels {
                 update_error: "Update fehlgeschlagen",
                 pin_to_title_bar: "An Titelleiste anheften",
                 unpin_from_title_bar: "Von Titelleiste lösen",
+                manage_toolbar_actions: "Symbolleistenaktionen verwalten...",
+                reset_pinned_to_defaults: "Angeheftete auf Standard zurücksetzen",
             },
             Locale::FrFr => Self {
                 header_title: "Actions de la barre",
@@ -660,6 +678,8 @@ impl TitleBarActionsLabels {
                 update_error: "Échec de la mise à jour",
                 pin_to_title_bar: "Épingler à la barre",
                 unpin_from_title_bar: "Désépingler de la barre",
+                manage_toolbar_actions: "Gérer les actions de la barre...",
+                reset_pinned_to_defaults: "Rétablir les éléments épinglés par défaut",
             },
         }
     }
@@ -796,6 +816,21 @@ impl TitleBarActionsState {
         } else {
             labels.pin_to_title_bar
         }
+    }
+
+    /// 判断当前已钉住集合是否与 `items` 中 `pinned_by_default == true` 的默认集合完全一致（忽略顺序）。
+    #[must_use]
+    pub fn is_pinned_default(&self, items: &[TitleBarActionItem]) -> bool {
+        let mut default_ids: Vec<&str> = Vec::new();
+        for item in items {
+            if item.pinned_by_default && !default_ids.contains(&item.id.as_str()) {
+                default_ids.push(item.id.as_str());
+            }
+        }
+        self.pinned_ids.len() == default_ids.len()
+            && default_ids
+                .iter()
+                .all(|default_id| self.is_pinned(default_id))
     }
 }
 
@@ -971,4 +1006,266 @@ pub fn a11y_node_for_pin_button(
     } else {
         Toggled::False
     })
+}
+
+/// 右键菜单项 ID 前缀：执行/切换目标动作。
+pub const TITLE_BAR_CTX_ID_TRIGGER_PREFIX: &str = "title_bar.trigger:";
+/// 右键菜单项 ID 前缀：固定/取消固定目标动作。
+pub const TITLE_BAR_CTX_ID_TOGGLE_PIN_PREFIX: &str = "title_bar.toggle_pin:";
+/// 右键菜单项 ID：打开「管理工具栏操作...」溢出浮层。
+pub const TITLE_BAR_CTX_ID_OPEN_OVERFLOW: &str = "title_bar.open_overflow";
+/// 右键菜单项 ID：恢复默认固定项。
+pub const TITLE_BAR_CTX_ID_RESET_DEFAULTS: &str = "title_bar.reset_defaults";
+
+/// 标题栏动作右键上下文菜单命令（纯数据，遵循 ADR-0062 零磁盘 I/O）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TitleBarActionContextCommand {
+    /// 执行或切换当前目标动作。
+    TriggerAction(String),
+    /// 固定到工具栏或从工具栏取消固定目标动作。
+    TogglePin(String),
+    /// 打开「管理工具栏操作...」溢出浮层。
+    OpenOverflowMenu,
+    /// 恢复默认固定项集合。
+    ResetPinnedToDefaults,
+}
+
+impl TitleBarActionContextCommand {
+    /// 返回与当前命令绑定的稳定 [`MenuItemId`]。
+    #[must_use]
+    pub fn menu_item_id(&self) -> MenuItemId {
+        match self {
+            Self::TriggerAction(id) => MenuItemId(format!("{TITLE_BAR_CTX_ID_TRIGGER_PREFIX}{id}")),
+            Self::TogglePin(id) => MenuItemId(format!("{TITLE_BAR_CTX_ID_TOGGLE_PIN_PREFIX}{id}")),
+            Self::OpenOverflowMenu => MenuItemId(TITLE_BAR_CTX_ID_OPEN_OVERFLOW.to_owned()),
+            Self::ResetPinnedToDefaults => MenuItemId(TITLE_BAR_CTX_ID_RESET_DEFAULTS.to_owned()),
+        }
+    }
+
+    /// 将 [`MenuItemId`] 反向解析为对应的 [`TitleBarActionContextCommand`]。
+    #[must_use]
+    pub fn from_menu_item_id(id: &MenuItemId) -> Option<Self> {
+        let raw = id.0.as_str();
+        if let Some(target_id) = raw.strip_prefix(TITLE_BAR_CTX_ID_TRIGGER_PREFIX) {
+            return (!target_id.is_empty()).then(|| Self::TriggerAction(target_id.to_owned()));
+        }
+        if let Some(target_id) = raw.strip_prefix(TITLE_BAR_CTX_ID_TOGGLE_PIN_PREFIX) {
+            return (!target_id.is_empty()).then(|| Self::TogglePin(target_id.to_owned()));
+        }
+        match raw {
+            TITLE_BAR_CTX_ID_OPEN_OVERFLOW => Some(Self::OpenOverflowMenu),
+            TITLE_BAR_CTX_ID_RESET_DEFAULTS => Some(Self::ResetPinnedToDefaults),
+            _ => None,
+        }
+    }
+}
+
+/// 构造标题栏动作右键上下文菜单的标准 [`MenuItem`] 列表（遵循 ADR-0062 与 ADR-0078）。
+///
+/// 菜单顺序固定为：
+/// 1. 执行/切换当前动作（沿用动作自身的单色 [`FluentIcon`] 与 `enabled` 状态）
+/// 2. 分隔线
+/// 3. 从工具栏取消固定 / 固定到工具栏（自动依据当前固定态切换文案与单色图标）
+/// 4. 管理工具栏操作...（打开溢出浮层）
+/// 5. 恢复默认固定项（当前固定集合已等于默认固定集合时置灰禁用）
+#[must_use]
+pub fn build_title_bar_action_context_menu(
+    target: &TitleBarActionItem,
+    all_items: &[TitleBarActionItem],
+    state: &TitleBarActionsState,
+    locale: Locale,
+) -> Vec<MenuItem> {
+    let labels = TitleBarActionsLabels::for_locale(locale);
+    let pinned = state.is_pinned(&target.id);
+    let is_default = state.is_pinned_default(all_items);
+
+    let (pin_label, pin_icon) = if pinned {
+        (labels.unpin_from_title_bar, FluentIcon::Unpin)
+    } else {
+        (labels.pin_to_title_bar, FluentIcon::Pin)
+    };
+
+    vec![
+        MenuItem::action(target.label.clone())
+            .with_id(TitleBarActionContextCommand::TriggerAction(target.id.clone()).menu_item_id())
+            .with_widget_icon(WidgetIcon::fluent(target.icon))
+            .with_disabled(!target.enabled),
+        MenuItem::separator(),
+        MenuItem::action(pin_label)
+            .with_id(TitleBarActionContextCommand::TogglePin(target.id.clone()).menu_item_id())
+            .with_widget_icon(WidgetIcon::fluent(pin_icon)),
+        MenuItem::action(labels.manage_toolbar_actions)
+            .with_id(TitleBarActionContextCommand::OpenOverflowMenu.menu_item_id())
+            .with_widget_icon(WidgetIcon::fluent(FluentIcon::MoreHorizontal)),
+        MenuItem::action(labels.reset_pinned_to_defaults)
+            .with_id(TitleBarActionContextCommand::ResetPinnedToDefaults.menu_item_id())
+            .with_widget_icon(WidgetIcon::fluent(FluentIcon::Refresh))
+            .with_disabled(is_default),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unbound_icons::IconSource;
+
+    fn sample_items(locale: Locale) -> Vec<TitleBarActionItem> {
+        TitleBarActionsConfig::default().build_items(
+            locale,
+            false,
+            ThemePreference::System,
+            ThemeKind::Dark,
+            &TitleBarUpdateState::Idle,
+        )
+    }
+
+    fn assert_monochrome_fluent(icon: &WidgetIcon, expected: FluentIcon) {
+        match icon {
+            WidgetIcon::Source(IconSource::Fluent { icon, .. }) => {
+                assert_eq!(*icon, expected);
+            }
+            other => panic!("expected monochrome FluentIcon::{expected:?}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn context_menu_labels_cover_all_seven_locales_and_are_non_empty() {
+        assert_eq!(Locale::ALL.len(), 7);
+        for locale in Locale::ALL {
+            let labels = TitleBarActionsLabels::for_locale(locale);
+            assert!(
+                !labels.manage_toolbar_actions.trim().is_empty(),
+                "manage_toolbar_actions empty for {locale:?}"
+            );
+            assert!(
+                !labels.reset_pinned_to_defaults.trim().is_empty(),
+                "reset_pinned_to_defaults empty for {locale:?}"
+            );
+            assert!(
+                !labels.pin_to_title_bar.trim().is_empty(),
+                "pin_to_title_bar empty for {locale:?}"
+            );
+            assert!(
+                !labels.unpin_from_title_bar.trim().is_empty(),
+                "unpin_from_title_bar empty for {locale:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn context_menu_command_roundtrips_menu_item_ids() {
+        let cases = [
+            TitleBarActionContextCommand::TriggerAction(TITLE_BAR_ACTION_ALWAYS_ON_TOP.to_owned()),
+            TitleBarActionContextCommand::TogglePin(TITLE_BAR_ACTION_THEME_MODE.to_owned()),
+            TitleBarActionContextCommand::OpenOverflowMenu,
+            TitleBarActionContextCommand::ResetPinnedToDefaults,
+        ];
+        for cmd in cases {
+            let id = cmd.menu_item_id();
+            assert_eq!(
+                TitleBarActionContextCommand::from_menu_item_id(&id),
+                Some(cmd)
+            );
+        }
+        assert_eq!(
+            TitleBarActionContextCommand::from_menu_item_id(&MenuItemId("unknown.cmd".to_owned())),
+            None
+        );
+        assert_eq!(
+            TitleBarActionContextCommand::from_menu_item_id(&MenuItemId(
+                TITLE_BAR_CTX_ID_TRIGGER_PREFIX.to_owned()
+            )),
+            None
+        );
+        assert_eq!(
+            TitleBarActionContextCommand::from_menu_item_id(&MenuItemId(
+                TITLE_BAR_CTX_ID_TOGGLE_PIN_PREFIX.to_owned()
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn context_menu_pinned_default_state_disables_reset_and_uses_unpin() {
+        let items = sample_items(Locale::ZhCn);
+        let mut state = TitleBarActionsState::new();
+        state.init_defaults_if_needed(&items);
+        assert!(state.is_pinned_default(&items));
+
+        let labels = TitleBarActionsLabels::for_locale(Locale::ZhCn);
+        let menu = build_title_bar_action_context_menu(&items[0], &items, &state, Locale::ZhCn);
+        assert_eq!(menu.len(), 5);
+
+        assert_eq!(menu[0].label, items[0].label);
+        assert!(!menu[0].disabled);
+        assert_monochrome_fluent(&menu[0].widget_icon, items[0].icon);
+        assert_eq!(
+            menu[0]
+                .id
+                .as_ref()
+                .and_then(TitleBarActionContextCommand::from_menu_item_id),
+            Some(TitleBarActionContextCommand::TriggerAction(
+                TITLE_BAR_ACTION_ALWAYS_ON_TOP.to_owned()
+            ))
+        );
+
+        assert!(menu[1].separator);
+
+        assert_eq!(menu[2].label, labels.unpin_from_title_bar);
+        assert!(!menu[2].disabled);
+        assert_monochrome_fluent(&menu[2].widget_icon, FluentIcon::Unpin);
+        assert_eq!(
+            menu[2]
+                .id
+                .as_ref()
+                .and_then(TitleBarActionContextCommand::from_menu_item_id),
+            Some(TitleBarActionContextCommand::TogglePin(
+                TITLE_BAR_ACTION_ALWAYS_ON_TOP.to_owned()
+            ))
+        );
+
+        assert_eq!(menu[3].label, labels.manage_toolbar_actions);
+        assert!(!menu[3].disabled);
+        assert_monochrome_fluent(&menu[3].widget_icon, FluentIcon::MoreHorizontal);
+        assert_eq!(
+            menu[3]
+                .id
+                .as_ref()
+                .and_then(TitleBarActionContextCommand::from_menu_item_id),
+            Some(TitleBarActionContextCommand::OpenOverflowMenu)
+        );
+
+        assert_eq!(menu[4].label, labels.reset_pinned_to_defaults);
+        assert!(menu[4].disabled);
+        assert_monochrome_fluent(&menu[4].widget_icon, FluentIcon::Refresh);
+        assert_eq!(
+            menu[4]
+                .id
+                .as_ref()
+                .and_then(TitleBarActionContextCommand::from_menu_item_id),
+            Some(TitleBarActionContextCommand::ResetPinnedToDefaults)
+        );
+    }
+
+    #[test]
+    fn context_menu_unpinned_non_default_enables_reset_and_respects_disabled_target() {
+        let mut items = sample_items(Locale::EnUs);
+        items[1].enabled = false;
+
+        let mut state = TitleBarActionsState::new();
+        state.init_defaults_if_needed(&items);
+        state.set_pinned(TITLE_BAR_ACTION_ALWAYS_ON_TOP, false);
+        assert!(!state.is_pinned_default(&items));
+
+        let labels = TitleBarActionsLabels::for_locale(Locale::EnUs);
+        let menu = build_title_bar_action_context_menu(&items[1], &items, &state, Locale::EnUs);
+        assert_eq!(menu.len(), 5);
+
+        assert!(menu[0].disabled);
+        assert_monochrome_fluent(&menu[0].widget_icon, items[1].icon);
+        assert_eq!(menu[2].label, labels.pin_to_title_bar);
+        assert_monochrome_fluent(&menu[2].widget_icon, FluentIcon::Pin);
+        assert!(!menu[4].disabled);
+        assert_monochrome_fluent(&menu[4].widget_icon, FluentIcon::Refresh);
+    }
 }

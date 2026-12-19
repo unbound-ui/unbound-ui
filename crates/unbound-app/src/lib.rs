@@ -20973,6 +20973,8 @@ pub struct AppRuntime<A: Application> {
     dismissed_on_same_pointer_down: unbound_widgets::layer_contract::DismissedOnSamePointerDown,
     /// 本帧待单帧自适应落位与非重叠合批的 Flyout 列表。
     pending_flyout_placements: Vec<crate::flyout::PendingFlyoutPlacement>,
+    /// 本帧存活的声明式浮层根节点列表（供 `LayerAllocator` 统一分配并回填 `PackedZ`）。
+    pending_declarative_overlay_nodes: Vec<(u64, NodeId)>,
     active_resizable_flyouts: Vec<crate::flyout::ActiveResizableFlyout>,
     active_flyout_resize_drag: Option<ActiveFlyoutResizeDrag>,
     /// 本帧新打开且启用 `auto_focus_on_open` 的 Flyout 焦点作用域列表（在 `reconcile_focus_tree` 中入焦）。
@@ -21325,6 +21327,7 @@ impl<A: Application> AppRuntime<A> {
             dismissed_on_same_pointer_down:
                 unbound_widgets::layer_contract::DismissedOnSamePointerDown::default(),
             pending_flyout_placements: Vec::new(),
+            pending_declarative_overlay_nodes: Vec::new(),
             active_resizable_flyouts: Vec::new(),
             active_flyout_resize_drag: None,
             pending_flyout_auto_focus_scopes: Vec::new(),
@@ -35282,6 +35285,7 @@ impl<A: Application> AppRuntime<A> {
         workspace_pending_ranges: &[(usize, usize)],
     ) {
         self.tooltip_pending_indices.clear();
+        self.pending_declarative_overlay_nodes.clear();
         let pruned_by_anchor = self.overlays.sync_declared_overlays(
             declared_overlays,
             &self.seen_keys,
@@ -35295,7 +35299,7 @@ impl<A: Application> AppRuntime<A> {
         // 若仅有单个已位于队列尾部的存活浮层且无需裁剪工作区，同样零拷贝跳过搬运。
         let single_tail_overlay_fast_path =
             !cull_workspace && overlay_pending_ranges.len() == 1 && {
-                let (overlay_key, _, start, end) = overlay_pending_ranges[0];
+                let (overlay_key, overlay_node, start, end) = overlay_pending_ranges[0];
                 let clamped_end = end.min(self.pending.len());
                 clamped_end == self.pending.len()
                     && self
@@ -35310,6 +35314,8 @@ impl<A: Application> AppRuntime<A> {
                                     self.tooltip_pending_indices.insert(idx);
                                 }
                             }
+                            self.pending_declarative_overlay_nodes
+                                .push((overlay_key, overlay_node));
                             true
                         })
             };
@@ -35389,6 +35395,8 @@ impl<A: Application> AppRuntime<A> {
                             e.kind == unbound_widgets::overlay::OverlayKind::Tooltip
                         });
                     surviving.push((order, ri, start, end.min(slots.len()), is_tooltip));
+                    self.pending_declarative_overlay_nodes
+                        .push((overlay_key, overlay_node));
                 } else {
                     self.seen_keys.remove(&overlay_key);
                     self.node_keys.remove(&overlay_key);
@@ -41442,6 +41450,152 @@ mod tests {
                 && win_overlay > LayerTier::FLOW_MAX,
             "global overlay Z total order violated: tooltip={tooltip_any}, modal={modal_any}, hover_preview={hover_preview}, popover={popover_later}, menu={menu_first}, window_overlay={win_overlay}"
         );
+    }
+
+    #[test]
+    fn concurrent_overlay_layer_and_flyout_simple_share_allocator_without_interleaving() {
+        use unbound_abi::LayerTier;
+        use unbound_widgets::overlay::OverlayEntry;
+
+        struct ConcurrentTransientApp {
+            overlay_first: bool,
+        }
+        impl Application for ConcurrentTransientApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), v: &mut ViewBuilder<'_>) {
+                v.button(
+                    10,
+                    ButtonDesc::new(Rect::new(20.0, 20.0, 80.0, 30.0), "Anchor"),
+                );
+                let draw_overlay = |ui: &mut ViewBuilder<'_>| {
+                    let bounds = Rect::new(320.0, 120.0, 180.0, 80.0);
+                    ui.overlay_layer(60, OverlayEntry::popover(60, 10, bounds), |o| {
+                        o.button(
+                            61,
+                            ButtonDesc::new(Rect::new(324.0, 124.0, 160.0, 36.0), "Overlay Action"),
+                        );
+                    });
+                };
+                let draw_flyout = |ui: &mut ViewBuilder<'_>| {
+                    ui.flyout_simple(
+                        51,
+                        FlyoutDesc::floating(Vec2::new(40.0, 120.0), 180.0)
+                            .with_sizing(FlyoutSizing::fixed(180.0, 80.0)),
+                        |p| {
+                            p.button(
+                                52,
+                                ButtonDesc::new(Rect::new(0.0, 0.0, 160.0, 36.0), "Flyout Action"),
+                            );
+                        },
+                    );
+                };
+                if self.overlay_first {
+                    draw_overlay(v);
+                    draw_flyout(v);
+                } else {
+                    draw_flyout(v);
+                    draw_overlay(v);
+                }
+            }
+        }
+
+        for overlay_first in [true, false] {
+            let mut rt = AppRuntime::new(
+                ConcurrentTransientApp { overlay_first },
+                Vec2::new(800.0, 600.0),
+            );
+            let _ = rt.frame(0.0);
+
+            let overlay_node = *rt
+                .node_keys
+                .get(&60)
+                .expect("declarative overlay_layer root node must exist");
+            let flyout_node = *rt
+                .node_keys
+                .get(&51)
+                .expect("flyout_simple root node must exist");
+            let overlay_z =
+                u16::try_from(rt.world.get(overlay_node).unwrap().desc.z_index).unwrap();
+            let flyout_z = u16::try_from(rt.world.get(flyout_node).unwrap().desc.z_index).unwrap();
+
+            assert_eq!(LayerTier::classify(overlay_z), LayerTier::TransientPopup);
+            assert_eq!(LayerTier::classify(flyout_z), LayerTier::TransientPopup);
+            assert_ne!(
+                overlay_z, flyout_z,
+                "overlay_first={overlay_first}: overlay_layer and flyout_simple must not share the same Z base ({overlay_z})"
+            );
+
+            let (expected_low, expected_high) = (
+                LayerTier::TRANSIENT_POPUP_BASE,
+                LayerTier::TRANSIENT_POPUP_BASE + LayerTier::TRANSIENT_POPUP_STRIDE,
+            );
+            if overlay_first {
+                assert_eq!(overlay_z, expected_low);
+                assert_eq!(flyout_z, expected_high);
+            } else {
+                assert_eq!(flyout_z, expected_low);
+                assert_eq!(overlay_z, expected_high);
+            }
+
+            let overlay_rect = Rect::new(310.0, 110.0, 200.0, 100.0);
+            let flyout_rect = Rect::new(30.0, 110.0, 200.0, 100.0);
+            let mut overlay_zs = Vec::new();
+            let mut flyout_zs = Vec::new();
+            for prim in &rt.collector.primitives {
+                let z = (prim.z_and_opacity >> 16) as u16;
+                if LayerTier::classify(z) != LayerTier::TransientPopup {
+                    continue;
+                }
+                let center = Vec2::new(
+                    prim.local_pos[0] + prim.size[0] * 0.5,
+                    prim.local_pos[1] + prim.size[1] * 0.5,
+                );
+                if overlay_rect.contains_point(center) {
+                    overlay_zs.push(z);
+                } else if flyout_rect.contains_point(center) {
+                    flyout_zs.push(z);
+                }
+            }
+            assert!(
+                !overlay_zs.is_empty(),
+                "overlay_first={overlay_first}: expected overlay_layer primitives"
+            );
+            assert!(
+                !flyout_zs.is_empty(),
+                "overlay_first={overlay_first}: expected flyout_simple primitives"
+            );
+
+            let overlay_min = *overlay_zs.iter().min().unwrap();
+            let overlay_max = *overlay_zs.iter().max().unwrap();
+            let flyout_min = *flyout_zs.iter().min().unwrap();
+            let flyout_max = *flyout_zs.iter().max().unwrap();
+            assert!(
+                overlay_min >= overlay_z
+                    && overlay_max < overlay_z + LayerTier::TRANSIENT_POPUP_STRIDE,
+                "overlay_first={overlay_first}: overlay_layer primitives escaped envelope [{overlay_z}, {}): {overlay_zs:?}",
+                overlay_z + LayerTier::TRANSIENT_POPUP_STRIDE
+            );
+            assert!(
+                flyout_min >= flyout_z && flyout_max < flyout_z + LayerTier::TRANSIENT_POPUP_STRIDE,
+                "overlay_first={overlay_first}: flyout_simple primitives escaped envelope [{flyout_z}, {}): {flyout_zs:?}",
+                flyout_z + LayerTier::TRANSIENT_POPUP_STRIDE
+            );
+            if overlay_first {
+                assert!(
+                    overlay_max < flyout_min,
+                    "overlay_first=true: overlay_layer max z ({overlay_max}) interleaved with flyout_simple min z ({flyout_min})"
+                );
+            } else {
+                assert!(
+                    flyout_max < overlay_min,
+                    "overlay_first=false: flyout_simple max z ({flyout_max}) interleaved with overlay_layer min z ({overlay_min})"
+                );
+            }
+        }
     }
 
     #[test]
