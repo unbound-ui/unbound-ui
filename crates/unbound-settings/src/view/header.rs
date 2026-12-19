@@ -1060,9 +1060,7 @@ fn render_centered_search_bar(
     wrap_desc.min_width = Dim::px(0.0);
 
     parent.container(mix_key(root_key, 0xc017_5ea0), wrap_desc, |row| {
-        let mut slot_desc = RawNodeDesc::container()
-            .column()
-            .width(Dim::percent(100.0));
+        let mut slot_desc = RawNodeDesc::container().column().width(Dim::percent(100.0));
         slot_desc.max_width = Dim::px(480.0);
         slot_desc.min_width = Dim::px(0.0);
         slot_desc.flex_shrink = 1.0;
@@ -1128,20 +1126,17 @@ fn render_centered_search_bar(
                             .map(|idx| idx.min(hits.len() - 1))
                     };
 
-                    let mut dropdown_desc =
-                        InputDropdownDesc::new(effective_anchor, viewport_rect)
-                            .with_density(InputDropdownDensity::Comfortable)
-                            .with_items(dropdown_items)
-                            .with_show_leading_icons(!hits.is_empty())
-                            .with_selected_index(selected_index);
+                    let mut dropdown_desc = InputDropdownDesc::new(effective_anchor, viewport_rect)
+                        .with_density(InputDropdownDensity::Comfortable)
+                        .with_items(dropdown_items)
+                        .with_show_leading_icons(!hits.is_empty())
+                        .with_selected_index(selected_index);
 
                     if config.show_search_shortcut_footer {
                         dropdown_desc = dropdown_desc.with_footer(
                             InputDropdownFooter::new()
                                 .with_caption(strings.search_shortcut_footer_caption)
-                                .with_shortcut_popover_title(
-                                    strings.search_shortcut_popover_title,
-                                )
+                                .with_shortcut_popover_title(strings.search_shortcut_popover_title)
                                 .with_shortcuts(vec![
                                     InputDropdownShortcutItem::new(
                                         strings.search_shortcut_navigate,

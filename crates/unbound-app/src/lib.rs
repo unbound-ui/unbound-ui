@@ -23153,7 +23153,6 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         if deduped.is_empty() {
-            self.active_preview_scheduler.clear_pending_trailing();
             self.active_preview_scheduler.retain_active_keys(&[]);
             self.pending_post_frame_roi_capture = None;
         } else {

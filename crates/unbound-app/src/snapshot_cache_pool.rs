@@ -1788,8 +1788,20 @@ impl ActivePreviewCaptureScheduler {
             self.key_states.clear();
             return None;
         }
+        // 按 active_key 去重（重复键以后者为准），防止直接调用方传入重复键导致同键重复评估或互相挂起尾帧。
+        let mut deduped: Vec<ActiveCaptureInput> = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            if let Some(existing) = deduped
+                .iter_mut()
+                .find(|item| item.active_key == input.active_key)
+            {
+                *existing = *input;
+            } else {
+                deduped.push(*input);
+            }
+        }
         self.key_states
-            .retain(|key, _| inputs.iter().any(|input| input.active_key == *key));
+            .retain(|key, _| deduped.iter().any(|input| input.active_key == *key));
 
         if pool.is_recovering_from_device_lost()
             || pool.effective_max_bytes() == 0
@@ -1807,7 +1819,7 @@ impl ActivePreviewCaptureScheduler {
             PostFrameRoiCaptureTicket,
         )> = Vec::new();
 
-        for input in inputs {
+        for input in &deduped {
             let is_missing_or_stale = matches!(
                 pool.entry_status_and_revision(input.active_key),
                 None | Some((SnapshotEntryStatus::Stale, _))
