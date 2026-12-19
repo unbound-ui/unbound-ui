@@ -1479,3 +1479,427 @@ fn refresh_panel_stack_context_menu_updates_open_keep_open_menu() {
         "refreshed menu must reflect updated derived label"
     );
 }
+
+struct ResizableThreeFlexApp {
+    scope: UiStateScope,
+    show_dividers: bool,
+    gamma_default_expanded: bool,
+    beta_default_expanded: bool,
+}
+
+impl ResizableThreeFlexApp {
+    fn new(scope: UiStateScope) -> Self {
+        Self {
+            scope,
+            show_dividers: false,
+            beta_default_expanded: true,
+            gamma_default_expanded: true,
+        }
+    }
+
+    fn with_beta_expanded(mut self, expanded: bool) -> Self {
+        self.beta_default_expanded = expanded;
+        self
+    }
+
+    fn with_gamma_expanded(mut self, expanded: bool) -> Self {
+        self.gamma_default_expanded = expanded;
+        self
+    }
+}
+
+impl Application for ResizableThreeFlexApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        let mut root_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0));
+        root_desc.flex_shrink = 0.0;
+        ui.container(10, root_desc, |root| {
+            let config = PanelStackConfig::new(self.scope.clone(), ScrollPersistence::Ephemeral)
+                .with_dividers(self.show_dividers)
+                .with_resizable_panels(true);
+            root.panel_stack(STACK_KEY, config, |stack| {
+                stack.panel(
+                    PanelStackItem::new("alpha", "Alpha")
+                        .with_sizing(PanelSizing::flex_weighted(1.0, 60.0))
+                        .with_default_expanded(true),
+                    |body| {
+                        body.add_with_layout(
+                            BODY_BTN_A_KEY,
+                            RawNodeDesc::container()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::percent(100.0)),
+                            ButtonDesc::new(Rect::ZERO, "Alpha Body"),
+                        );
+                    },
+                );
+                stack.panel(
+                    PanelStackItem::new("beta", "Beta")
+                        .with_sizing(PanelSizing::flex_weighted(1.0, 60.0))
+                        .with_default_expanded(self.beta_default_expanded),
+                    |body| {
+                        body.add_with_layout(
+                            BODY_BTN_B_KEY,
+                            RawNodeDesc::container()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::percent(100.0)),
+                            ButtonDesc::new(Rect::ZERO, "Beta Body"),
+                        );
+                    },
+                );
+                stack.panel(
+                    PanelStackItem::new("gamma", "Gamma")
+                        .with_sizing(PanelSizing::flex_weighted(1.0, 60.0))
+                        .with_default_expanded(self.gamma_default_expanded),
+                    |_| {},
+                );
+            });
+        });
+    }
+}
+
+fn drag_vertical<A: Application>(rt: &mut AppRuntime<A>, start: Vec2, end_y: f32) {
+    let end = Vec2::new(start.x, end_y);
+    let _ = rt.pointer_move(start);
+    let _ = rt.pointer_down(start, PointerButton::Left);
+    let _ = rt.pointer_move(end);
+    let _ = rt.frame(0.016);
+    let _ = rt.pointer_up(end, PointerButton::Left);
+    let _ = rt.frame(0.016);
+    let _ = rt.frame(0.016);
+}
+
+#[test]
+fn splitter_real_pointer_drag_resizes_adjacent_flex_panels() {
+    let mut rt = AppRuntime::new(
+        ResizableThreeFlexApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.splitter_drag",
+        ))),
+        Vec2::new(320.0, 600.0),
+    );
+    rt.set_motion_policy(MotionPolicy::reduced());
+    rt.resize(Vec2::new(320.0, 600.0));
+    let _ = rt.frame(0.016);
+    let _ = rt.frame(0.016);
+
+    let splitter_ab = unbound_app::panel_stack_splitter_key(STACK_KEY, "alpha", "beta");
+    let splitter_rect = rt
+        .widget_rect(splitter_ab)
+        .expect("splitter between expanded Flex alpha and beta must exist");
+    let alpha_before = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+        .expect("alpha body before drag")
+        .height();
+    let beta_before = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
+        .expect("beta body before drag")
+        .height();
+
+    // 真实 pointer_down -> drag(+48px) -> pointer_up 拖拽后，上方 alpha 增高、下方 beta 降低。
+    let start = rect_center(splitter_rect);
+    drag_vertical(&mut rt, start, start.y + 48.0);
+
+    let alpha_after = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+        .expect("alpha body after drag")
+        .height();
+    let beta_after = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
+        .expect("beta body after drag")
+        .height();
+
+    assert!(
+        alpha_after > alpha_before + 30.0,
+        "dragging splitter down must grow alpha body: before={alpha_before}, after={alpha_after}"
+    );
+    assert!(
+        beta_after < beta_before - 30.0,
+        "dragging splitter down must shrink beta body: before={beta_before}, after={beta_after}"
+    );
+    assert!(
+        rt.is_panel_stack_persistent_dirty(),
+        "dragging splitter must mark panel stack persistent state dirty"
+    );
+}
+
+#[test]
+fn splitter_8px_hit_zone_wins_over_overlapping_header_top_and_body_bottom() {
+    let mut rt = AppRuntime::new(
+        ResizableThreeFlexApp::new(UiStateScope::Persistent(PersistKey::new(
+            "test.stack.splitter_overlap_z",
+        ))),
+        Vec2::new(320.0, 600.0),
+    );
+    rt.set_motion_policy(MotionPolicy::reduced());
+    rt.resize(Vec2::new(320.0, 600.0));
+    let _ = rt.frame(0.016);
+    let _ = rt.frame(0.016);
+
+    let splitter_ab = unbound_app::panel_stack_splitter_key(STACK_KEY, "alpha", "beta");
+    let splitter_rect = rt.widget_rect(splitter_ab).expect("splitter_ab rect");
+    let beta_header_rect = rt
+        .widget_rect(panel_stack_header_row_key(STACK_KEY, "beta"))
+        .expect("beta header_row rect");
+    let alpha_body_rect = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+        .expect("alpha body slot rect");
+
+    // 1. 侵入下方 header_row 顶部 2px 的重叠点：拖拽归属 SplitterBar，不折叠 beta、不启动重排。
+    let alpha_before = alpha_body_rect.height();
+    let header_overlap = Vec2::new(
+        splitter_rect.origin.x + splitter_rect.width() * 0.5,
+        (beta_header_rect.origin.y + 1.0).min(splitter_rect.max().y - 0.5),
+    );
+    drag_vertical(&mut rt, header_overlap, header_overlap.y + 32.0);
+    assert_eq!(
+        rt.active_drag_kind(),
+        ActiveDragKind::None,
+        "overlapping header top drag must not start panel reorder"
+    );
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
+            .is_some(),
+        "overlapping header top drag must not collapse beta panel"
+    );
+    let alpha_after_header_drag = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+        .expect("alpha body slot after header overlap drag")
+        .height();
+    assert!(
+        alpha_after_header_drag > alpha_before + 15.0,
+        "splitter must win hit ownership over lower header_row top 2px: before={alpha_before}, after={alpha_after_header_drag}"
+    );
+
+    // 2. 侵入上方正文底部 2px 的重叠点：拖拽归属 SplitterBar，调整高度而非被正文控件吞掉。
+    let splitter_rect2 = rt.widget_rect(splitter_ab).expect("splitter_ab rect 2");
+    let alpha_body_rect2 = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+        .expect("alpha body slot rect 2");
+    let body_overlap = Vec2::new(
+        splitter_rect2.origin.x + splitter_rect2.width() * 0.5,
+        (alpha_body_rect2.max().y - 1.0).max(splitter_rect2.origin.y + 0.5),
+    );
+    drag_vertical(&mut rt, body_overlap, body_overlap.y - 32.0);
+    let alpha_after_body_drag = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+        .expect("alpha body slot after body overlap drag")
+        .height();
+    assert!(
+        alpha_after_body_drag < alpha_after_header_drag - 15.0,
+        "splitter must win hit ownership over upper body bottom 2px: before={alpha_after_header_drag}, after={alpha_after_body_drag}"
+    );
+}
+
+#[test]
+fn splitter_pairs_across_collapsed_panel_and_omits_above_bottom_collapsed() {
+    // 场景 A：alpha(展开 Flex) + beta(折叠 Flex) + gamma(展开 Flex)
+    // 应生成跨折叠分割条 (alpha, gamma)，标签为 "Resize alpha and gamma"，拖拽调整 alpha/gamma 且 beta 保持折叠。
+    let mut rt = AppRuntime::new(
+        ResizableThreeFlexApp::new(UiStateScope::Ephemeral).with_beta_expanded(false),
+        Vec2::new(320.0, 600.0),
+    );
+    rt.set_motion_policy(MotionPolicy::reduced());
+    rt.resize(Vec2::new(320.0, 600.0));
+    let _ = rt.frame(0.016);
+    let _ = rt.frame(0.016);
+
+    let splitter_ag = unbound_app::panel_stack_splitter_key(STACK_KEY, "alpha", "gamma");
+    let splitter_ab = unbound_app::panel_stack_splitter_key(STACK_KEY, "alpha", "beta");
+    let splitter_bg = unbound_app::panel_stack_splitter_key(STACK_KEY, "beta", "gamma");
+    assert!(
+        rt.widget_rect(splitter_ab).is_none() && rt.widget_rect(splitter_bg).is_none(),
+        "collapsed beta must not form splitter pairs"
+    );
+    let splitter_rect = rt
+        .widget_rect(splitter_ag)
+        .expect("expanded alpha and gamma must form cross-collapsed splitter pair");
+    let a11y_node = rt
+        .semantics()
+        .get(splitter_ag)
+        .expect("cross-collapsed splitter must emit a11y node");
+    assert_eq!(a11y_node.label, "Resize alpha and gamma");
+
+    let alpha_before = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+        .expect("alpha body before drag")
+        .height();
+    let gamma_before = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "gamma"))
+        .expect("gamma body before drag")
+        .height();
+    let start = rect_center(splitter_rect);
+    drag_vertical(&mut rt, start, start.y + 40.0);
+
+    let alpha_after = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+        .expect("alpha body after drag")
+        .height();
+    let gamma_after = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "gamma"))
+        .expect("gamma body after drag")
+        .height();
+    assert!(
+        alpha_after > alpha_before + 20.0 && gamma_after < gamma_before - 20.0,
+        "dragging cross-collapsed splitter must resize alpha and gamma: alpha {alpha_before}->{alpha_after}, gamma {gamma_before}->{gamma_after}"
+    );
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
+            .is_none(),
+        "dragging cross-collapsed splitter must keep beta collapsed"
+    );
+
+    // 场景 B：最底部折叠面板（alpha 展开 Flex + beta 折叠 Flex + gamma 折叠 Flex）不生成分割条。
+    let mut rt_bottom_collapsed = AppRuntime::new(
+        ResizableThreeFlexApp::new(UiStateScope::Ephemeral)
+            .with_beta_expanded(false)
+            .with_gamma_expanded(false),
+        Vec2::new(320.0, 600.0),
+    );
+    rt_bottom_collapsed.set_motion_policy(MotionPolicy::reduced());
+    rt_bottom_collapsed.resize(Vec2::new(320.0, 600.0));
+    let _ = rt_bottom_collapsed.frame(0.016);
+    let _ = rt_bottom_collapsed.frame(0.016);
+
+    assert!(
+        rt_bottom_collapsed.widget_rect(splitter_ab).is_none()
+            && rt_bottom_collapsed.widget_rect(splitter_ag).is_none()
+            && rt_bottom_collapsed.widget_rect(splitter_bg).is_none(),
+        "no splitter bar must be emitted when only collapsed panels remain below"
+    );
+}
+
+#[test]
+fn splitter_double_click_reset_keyboard_nudge_and_flex_weights_persistence_roundtrip() {
+    let persist_key = PersistKey::new("test.stack.splitter_persist");
+    let mut rt = AppRuntime::new(
+        ResizableThreeFlexApp::new(UiStateScope::Persistent(persist_key.clone())),
+        Vec2::new(320.0, 600.0),
+    );
+    rt.set_motion_policy(MotionPolicy::reduced());
+    rt.register_builtin_commands();
+    rt.resize(Vec2::new(320.0, 600.0));
+    let _ = rt.frame(0.016);
+    let _ = rt.frame(0.016);
+
+    let splitter_ab = unbound_app::panel_stack_splitter_key(STACK_KEY, "alpha", "beta");
+    let splitter_rect = rt.widget_rect(splitter_ab).expect("splitter_ab rect");
+
+    // 1. 拖拽改变 alpha / beta 权重，并验证持久化导出与 JSON 往返水合。
+    let start = rect_center(splitter_rect);
+    drag_vertical(&mut rt, start, start.y + 48.0);
+    let (alpha_w_dragged, beta_w_dragged) = {
+        let store = rt.state_store();
+        let ps = store
+            .get::<PanelStackRuntimeState>(STACK_KEY)
+            .expect("panel stack state");
+        (
+            ps.state.effective_flex_weight("alpha", 1.0),
+            ps.state.effective_flex_weight("beta", 1.0),
+        )
+    };
+    assert!(
+        alpha_w_dragged > beta_w_dragged,
+        "alpha weight ({alpha_w_dragged}) should exceed beta weight ({beta_w_dragged}) after dragging down"
+    );
+
+    let snapshot = rt.export_persisted_ui_state();
+    let json = serde_json::to_string(&snapshot).expect("serialize snapshot");
+    let roundtripped: PersistedUiStateSnapshot =
+        serde_json::from_str(&json).expect("deserialize snapshot");
+    let persisted = roundtripped
+        .panel_stacks
+        .get(&persist_key)
+        .expect("persisted panel stack state");
+    assert!(
+        persisted.flex_weights.contains_key("alpha") && persisted.flex_weights.contains_key("beta"),
+        "persisted snapshot must store resized flex_weights"
+    );
+
+    // 水合到全新运行时：零脏标且精确恢复权重。
+    let mut rt2 = AppRuntime::new(
+        ResizableThreeFlexApp::new(UiStateScope::Persistent(persist_key)),
+        Vec2::new(320.0, 600.0),
+    );
+    rt2.set_motion_policy(MotionPolicy::reduced());
+    rt2.resize(Vec2::new(320.0, 600.0));
+    rt2.hydrate_persisted_ui_state(roundtripped);
+    let _ = rt2.frame(0.016);
+    let _ = rt2.frame(0.016);
+    assert!(
+        !rt2.is_panel_stack_persistent_dirty(),
+        "hydrating flex_weights must be zero-dirty"
+    );
+    {
+        let store = rt2.state_store();
+        let ps = store
+            .get::<PanelStackRuntimeState>(STACK_KEY)
+            .expect("hydrated panel stack state");
+        assert!(
+            (ps.state.effective_flex_weight("alpha", 1.0) - alpha_w_dragged).abs() < 1e-3
+                && (ps.state.effective_flex_weight("beta", 1.0) - beta_w_dragged).abs() < 1e-3,
+            "hydrated flex_weights must match exported weights"
+        );
+    }
+
+    // 2. 双击分割条复位 alpha / beta 默认权重。
+    let splitter_rect_reset = rt.widget_rect(splitter_ab).expect("splitter_ab rect");
+    let dbl_pos = rect_center(splitter_rect_reset);
+    click_at(&mut rt, dbl_pos, PointerButton::Left);
+    click_at(&mut rt, dbl_pos, PointerButton::Left);
+    let _ = rt.frame(0.016);
+    {
+        let store = rt.state_store();
+        let ps = store
+            .get::<PanelStackRuntimeState>(STACK_KEY)
+            .expect("panel stack state after reset");
+        assert!(
+            (ps.state.effective_flex_weight("alpha", 1.0) - 1.0).abs() < 1e-3
+                && (ps.state.effective_flex_weight("beta", 1.0) - 1.0).abs() < 1e-3,
+            "double-clicking splitter must reset alpha/beta weights to default"
+        );
+    }
+
+    // 3. 键盘聚焦分割条并按 Down / Up 微调高度权重。
+    rt.focus_node(Some(splitter_ab));
+    let _ = rt.frame(0.016);
+    let alpha_before_key = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+        .expect("alpha body before key nudge")
+        .height();
+    let _ = rt.key(AppKey::Down, true, Modifiers::default());
+    let _ = rt.frame(0.016);
+    let _ = rt.frame(0.016);
+    let alpha_after_down = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+        .expect("alpha body after Down nudge")
+        .height();
+    assert!(
+        alpha_after_down > alpha_before_key + 5.0,
+        "ArrowDown on focused splitter must grow alpha: before={alpha_before_key}, after={alpha_after_down}"
+    );
+    let _ = rt.key(AppKey::Up, true, Modifiers::default());
+    let _ = rt.frame(0.016);
+    let _ = rt.frame(0.016);
+    let alpha_after_up = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+        .expect("alpha body after Up nudge")
+        .height();
+    assert!(
+        alpha_after_up < alpha_after_down - 5.0,
+        "ArrowUp on focused splitter must shrink alpha back: down={alpha_after_down}, up={alpha_after_up}"
+    );
+}

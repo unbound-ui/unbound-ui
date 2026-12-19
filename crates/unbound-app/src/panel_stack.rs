@@ -35,6 +35,16 @@ pub const PANEL_STACK_EDGE_AUTOSCROLL_MARGIN_DP: f32 = 24.0;
 /// `Sidebar` 变体关闭分割线（`show_dividers = false`）时面板之间的垂直呼吸间距（逻辑像素）。
 pub const PANEL_STACK_SIDEBAR_GAP: f32 = 4.0;
 
+/// `PanelStack` 垂直拖拽分割条的局部绘制层级。
+///
+/// 严格高于 `PanelStackHeaderWidget(600)`、`TreeView(450/451)`、`ScrollView` 视口（`80..=480`）
+/// 以及常见流式正文控件（如 `Button(703)`、`ComboBox(740)`、`DatePicker(742)`），
+/// 同时低于 `ZResolver::PORTAL_BASE(1_000)`；由 `apply_z_base_with_depth` 单次叠加 `z_base`。
+pub(crate) const PANEL_STACK_SPLITTER_Z: u16 = 800;
+
+/// `PanelStack` 垂直拖拽分割条的局部命中层级（确保 `8px` 热区在上下重叠带稳定优先于标题栏与正文控件）。
+pub(crate) const PANEL_STACK_SPLITTER_HIT_Z: u32 = 801;
+
 const MASK_SCROLL: u64 = 0x5053_5F53_4352_0001;
 const MASK_ITEM: u64 = 0x5053_5F49_5445_0002;
 const MASK_HEADER_ROW: u64 = 0x5053_5F48_524F_0003;

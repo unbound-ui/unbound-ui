@@ -76,6 +76,10 @@
 - **键盘与无障碍**：每个 `PanelStackHeaderWidget` 注册独立 `FocusNode`，允许重排时激活 `builtin_contexts::REORDERABLE_ITEM`，支持 `Enter`/`Space`、`Alt + Enter`/`Alt + Space` 与 `REORDER_MOVE_{UP,DOWN,TOP,BOTTOM}` 命令重排并输出 `LiveRegion` 播报。
 - **Fluent 2 视觉与动效分级**：提供 `PanelStackVariant::Sidebar`（默认）与 `PanelStackVariant::Card`，以及 `Compact (28px)` / `Balanced (32px)` / `Spacious (40px)` 三档密度；圆角严格锁定 `4px`；标题栏可选前置业务图标光学尺寸锁定 `16px`（与命令栏/导航树对齐，严格 **M0** 静默），折叠 chevron（`12px`）使用 `IconDrawCommand` 定级 **M2**（`StateMorph` + `RotationExemption::Quarter90`，收敛后 `transform_idx == 0`），拖拽抓手封顶 **M1**（默认 `DragHandleVisibility::OnHover`）。
 - **侧栏分割线增量配置**：`PanelStackConfig::show_dividers: bool`（默认 `true` 保持向后兼容，支持 `.with_dividers(bool)`）；为 `false` 时 `PanelStackVariant::Sidebar` 跳过面板间整宽 `1px` 分割线，改以 `4px` 组间垂直呼吸间距替代并同步计入 `compute_panel_stack_layout` 高度求解。
+- **可拖拽分割条局部 Z 序与跨折叠配对契约**：
+  - `SplitterBar` 局部层级固定为 `PANEL_STACK_SPLITTER_Z = 800` / `PANEL_STACK_SPLITTER_HIT_Z = 801`，严禁在组件构建处手动叠加 `stack.z_base`（统一由 `apply_z_base_with_depth` 单次叠加），确保严格高于 `PanelStackHeaderWidget(600)`、`TreeView(450/451)`、`ScrollView` 视口（`80..=480`）及常见流式正文控件（如 `Button(703)`、`ComboBox(740)`、`DatePicker(742)`），且低于 `ZResolver::PORTAL_BASE(1_000)`。
+  - 每个展开的 `Flex` 面板向后查找下一个展开的 `Flex` 面板 `next_expanded_flex_idx`（跳过中间折叠面板；若遇展开的非 `Flex` 面板或底部无展开 `Flex` 面板则不生成分割条），在当前展开面板底部放置配对 `(upper_id, lower_id)` 的分割条并设置无障碍标签 `Resize {upper_id} and {lower_id}`，拖拽绝不隐式展开中间折叠面板。
+  - `resizable_panels = true` 且 `show_dividers = false` 时，空闲态不绘制贯穿硬分割线（`track = Token::NONE`），仅以 `SplitGripStyle::Pill`（`Token::DIVIDER`）提供柔和居中短抓手提示；悬停/按压/拖拽时高亮 `2px Token::PRIMARY` 并切换 `ResizeNorthSouth` 光标。
 
 ---
 
