@@ -7,6 +7,7 @@
 
 use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
+use unbound_gpu::data::{CLIP_NONE, GpuClipNode};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
@@ -720,16 +721,45 @@ pub fn emit_update_banner(
         ));
     }
 
-    // 7. 焦点环与主文案字形。
+    // 7. 焦点环与主文案字形（硬件裁剪在文本安全区内，避开左侧徽章与右侧按钮/关闭按钮）。
     let focus_visual =
         (states.container.focus_visible).then(|| crate::FocusVisualSpec::standard(desc.rect, 4.0));
+    let clip_left = (layout.text_rect.origin.x - 1.0)
+        .max(layout.badge_rect.max().x + 2.0)
+        .max(desc.rect.origin.x + 1.0)
+        .min(desc.rect.max().x);
+    let mut clip_right = (layout.text_rect.max().x + 1.0)
+        .min(layout.primary_button_rect.origin.x - 2.0)
+        .min(desc.rect.max().x - 2.0);
+    if let Some(sec_r) = layout.secondary_button_rect {
+        clip_right = clip_right.min(sec_r.origin.x - 2.0);
+    }
+    if let Some(close_r) = layout.dismiss_button_rect {
+        clip_right = clip_right.min(close_r.origin.x - 2.0);
+    }
+    let clip_right = clip_right.max(clip_left);
+    let clip_top = (desc.rect.origin.y + 2.0).min(desc.rect.max().y);
+    let clip_bottom = (desc.rect.max().y - 2.0).max(clip_top);
+    let text_clip_idx = 0_u32;
+    let clips = vec![GpuClipNode::from_aabb([
+        clip_left,
+        clip_top,
+        clip_right,
+        clip_bottom,
+    ])];
     if !text_glyphs.is_empty() {
         let ink = if states.container.disabled {
             Token::TEXT_DISABLED
         } else {
             Token::TEXT_PRIMARY
         };
+        let glyph_start = primitives.len();
         glyphs(text_glyphs, ink, desc.z + 3, &mut primitives, &mut payloads);
+        if let Some(slice) = primitives.get_mut(glyph_start..) {
+            for prim in slice {
+                prim.clip_idx = text_clip_idx.min(CLIP_NONE - 1);
+            }
+        }
     }
 
     let hit = (!states.container.disabled).then(|| {
@@ -747,6 +777,7 @@ pub fn emit_update_banner(
     WidgetOutput {
         primitives,
         payloads,
+        clips,
         hit,
         sub_hits,
         a11y: Some(a11y),
@@ -784,4 +815,64 @@ where
         &primary_glyphs,
         &secondary_glyphs,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unbound_gpu::data::PrimType;
+
+    #[test]
+    fn update_banner_binds_hardware_clip_for_text_glyphs() {
+        let desc = UpdateBannerDesc::new(
+            Rect::new(0.0, 10.0, 480.0, UPDATE_BANNER_DEFAULT_HEIGHT),
+            UpdateBannerState::Available {
+                version: "2.1.0".to_owned(),
+                summary: None,
+            },
+        );
+        let layout = desc.layout();
+        let text_glyph = GlyphQuad {
+            rect: Rect::new(
+                layout.text_rect.origin.x,
+                layout.text_rect.origin.y + 4.0,
+                12.0,
+                12.0,
+            ),
+            uv: [0.0; 4],
+            layer: 0,
+            color: false,
+            msdf: false,
+            phase: 0,
+        };
+        let out = emit_update_banner(
+            12,
+            &desc,
+            UpdateBannerPartStates::default(),
+            &[text_glyph],
+            &[],
+            &[],
+        );
+        assert!(!out.clips.is_empty());
+        let [l, t, r, b] = out.clips[0].aabb_clip;
+        assert!(l >= desc.rect.origin.x);
+        assert!(t >= desc.rect.origin.y);
+        assert!(r <= desc.rect.max().x);
+        assert!(b <= desc.rect.max().y);
+        assert!(r <= layout.primary_button_rect.origin.x);
+        if let Some(sec_r) = layout.secondary_button_rect {
+            assert!(r <= sec_r.origin.x);
+        }
+        if let Some(close_r) = layout.dismiss_button_rect {
+            assert!(r <= close_r.origin.x);
+        }
+        let glyph_prims: Vec<_> = out
+            .primitives
+            .iter()
+            .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+            .collect();
+        assert_eq!(glyph_prims.len(), 1);
+        assert_ne!(glyph_prims[0].clip_idx, CLIP_NONE);
+        assert!((glyph_prims[0].clip_idx as usize) < out.clips.len());
+    }
 }

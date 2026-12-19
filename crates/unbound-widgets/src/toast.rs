@@ -14,7 +14,7 @@ use core::ops::Range;
 use rustc_hash::FxHashMap;
 use unbound_a11y::A11yNode;
 use unbound_anim::{MotionCategory, MotionPolicy};
-use unbound_gpu::data::GpuPrimitiveInstance;
+use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
 use unbound_math::Rect;
@@ -1839,6 +1839,24 @@ pub fn render_toast_with_button_glyphs(
         })
         .collect();
     if !visible_glyphs.is_empty() {
+        let content_clip_left = (icon_rect.max().x + 2.0)
+            .max(rect.origin.x + 2.0)
+            .min(rect.max().x);
+        let mut content_clip_right = (rect.max().x - 2.0).min(close.origin.x - 2.0);
+        if let Some(copy_r) = copy {
+            content_clip_right = content_clip_right.min(copy_r.origin.x - 2.0);
+        }
+        let content_clip_right = content_clip_right.max(content_clip_left);
+        let content_clip_top = (rect.origin.y + 2.0).min(rect.max().y);
+        let content_clip_bottom = (rect.max().y - 2.0).max(content_clip_top);
+        let content_clip_idx = u32::try_from(overlay.clips.len()).unwrap_or(CLIP_NONE - 1);
+        overlay.clips.push(GpuClipNode::from_aabb([
+            content_clip_left,
+            content_clip_top,
+            content_clip_right,
+            content_clip_bottom,
+        ]));
+        let glyph_prim_start = overlay.primitives.len();
         crate::primitive::glyphs(
             &visible_glyphs,
             text_color,
@@ -1846,8 +1864,48 @@ pub fn render_toast_with_button_glyphs(
             &mut overlay.primitives,
             &mut overlay.payloads,
         );
+        if let Some(slice) = overlay.primitives.get_mut(glyph_prim_start..) {
+            for prim in slice {
+                prim.clip_idx = content_clip_idx;
+            }
+        }
     }
     if !button_glyphs.is_empty() {
+        let mut btn_union: Option<Rect> = None;
+        for r in [action, details, expand].into_iter().flatten() {
+            btn_union = Some(match btn_union {
+                Some(u) => u.union(&r),
+                None => r,
+            });
+        }
+        let btn_bounds = btn_union.unwrap_or(rect);
+        let btn_clip_left = btn_bounds
+            .origin
+            .x
+            .max(rect.origin.x + 2.0)
+            .min(rect.max().x);
+        let btn_clip_right = btn_bounds
+            .max()
+            .x
+            .min(rect.max().x - 2.0)
+            .max(btn_clip_left);
+        let btn_clip_top = btn_bounds
+            .origin
+            .y
+            .max(rect.origin.y + 2.0)
+            .min(rect.max().y);
+        let btn_clip_bottom = btn_bounds
+            .max()
+            .y
+            .min(rect.max().y - 2.0)
+            .max(btn_clip_top);
+        let btn_clip_idx = u32::try_from(overlay.clips.len()).unwrap_or(CLIP_NONE - 1);
+        overlay.clips.push(GpuClipNode::from_aabb([
+            btn_clip_left,
+            btn_clip_top,
+            btn_clip_right,
+            btn_clip_bottom,
+        ]));
         let shifted_button_glyphs: Vec<GlyphQuad> = button_glyphs
             .iter()
             .copied()
@@ -1856,6 +1914,7 @@ pub fn render_toast_with_button_glyphs(
                 quad
             })
             .collect();
+        let btn_prim_start = overlay.primitives.len();
         crate::primitive::glyphs(
             &shifted_button_glyphs,
             text_color,
@@ -1863,6 +1922,11 @@ pub fn render_toast_with_button_glyphs(
             &mut overlay.primitives,
             &mut overlay.payloads,
         );
+        if let Some(slice) = overlay.primitives.get_mut(btn_prim_start..) {
+            for prim in slice {
+                prim.clip_idx = btn_clip_idx;
+            }
+        }
     }
 
     // 5.1 展开态正文滚动条（固定槽位：不可滚动时透明，保持 24 态图元数恒定）。
@@ -2977,5 +3041,51 @@ mod tests {
         );
         assert_eq!(stack.entry(1).unwrap().layout_y_spring.value, 0.0);
         assert!(stack.entry(3).unwrap().layout_y_spring.value > 40.0);
+    }
+
+    #[test]
+    fn emit_toast_binds_hardware_clips_for_text_and_button_glyphs() {
+        use unbound_gpu::data::PrimType;
+
+        let toast = ToastEntry::new(77, "Clipped", Severity::Info)
+            .copyable(true)
+            .with_action("Retry");
+        let rect = Rect::new(880.0, 560.0, 320.0, 88.0);
+        let title_glyph = glyph_at(Rect::new(rect.origin.x + 40.0, rect.origin.y + 12.0, 12.0, 12.0));
+        let btn_glyph = glyph_at(Rect::new(rect.origin.x + 40.0, rect.max().y - 24.0, 12.0, 12.0));
+        let out = render_toast_with_button_glyphs(
+            77,
+            &toast,
+            rect,
+            &[title_glyph],
+            &[btn_glyph],
+            ControlState::default(),
+        );
+        let ov = &out.output.overlays[0];
+        assert!(ov.clips.len() >= 2, "expected content and button clips");
+        let bounds = ov.bounds;
+        for clip in &ov.clips {
+            let [l, t, r, b] = clip.aabb_clip;
+            assert!(l >= bounds.origin.x);
+            assert!(t >= bounds.origin.y);
+            assert!(r <= bounds.max().x);
+            assert!(b <= bounds.max().y);
+        }
+        let content_clip = &ov.clips[0];
+        let close_r = toast.close_rect(rect);
+        assert!(content_clip.aabb_clip[2] <= close_r.origin.x);
+        if let Some(copy_r) = toast.copy_rect(rect) {
+            assert!(content_clip.aabb_clip[2] <= copy_r.origin.x);
+        }
+        let glyph_prims: Vec<_> = ov
+            .primitives
+            .iter()
+            .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+            .collect();
+        assert_eq!(glyph_prims.len(), 2);
+        for prim in glyph_prims {
+            assert_ne!(prim.clip_idx, CLIP_NONE);
+            assert!((prim.clip_idx as usize) < ov.clips.len());
+        }
     }
 }

@@ -7,8 +7,8 @@
 //!   [`TaskHudDirtyHint`] 局部重绘分级；
 //! - 统一几何与避让求解（[`TaskHudPlacement`] / [`TaskHudMetrics`]）：右下角固定宽
 //!   `320–360dp`、距右下 `16dp` 悬浮定位，支持底部避让偏移与 `avoid_rects` 避让；
-//! - 24 态恒定图元数发射器（[`emit_task_hud`]）与 `LayerTier::GlobalIsland` 浮层封装
-//!   （[`emit_task_hud_overlay`]），内置展开/收起、取消、重试、关闭、清除与跳转独立子热区。
+//! - 图元与图标发射器（[`emit_task_hud`]）与 `LayerTier::GlobalIsland` 浮层封装
+//!   （[`emit_task_hud_overlay`]），内置展开/收起、取消、重试、关闭、清除与跳转独立子热区及内容硬件裁剪。
 
 use accesskit::{Live, Role};
 use unbound_a11y::{A11yAction, A11yNode};
@@ -17,16 +17,20 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use unbound_gpu::data::GpuPrimitiveInstance;
+use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance};
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 
 use crate::avoidance::{
     AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig, LayeredAvoidanceSolver,
 };
+use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::{glyphs as emit_glyphs, surface};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::{ControlState, OverlaySurface, WidgetOutput};
 
 const LAYER: u8 = 1;
+const TASK_HUD_CONTENT_CLIP_IDX: u32 = 0;
+const TASK_HUD_ACTION_ICON_SIZE: f32 = 12.0;
 
 /// 任务稳定唯一标识。
 pub type TaskId = u64;
@@ -1267,7 +1271,7 @@ impl TaskHudDesc {
     }
 }
 
-/// 发射后台任务 HUD（外框交由 `SurfaceChrome::overlay` 统一解析，保持 24 态恒定图元数：`tasks.len() * 3`）。
+/// 发射后台任务 HUD（外框交由 `SurfaceChrome::overlay` 统一解析，有效动作按钮发射对应 Fluent 图标，字形绑定内容安全区硬件裁剪）。
 #[must_use]
 pub fn emit_task_hud(
     node: u64,
@@ -1275,11 +1279,33 @@ pub fn emit_task_hud(
     control: ControlState,
     glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(desc.tasks.len() * 3 + glyphs.len());
+    enum RowAction {
+        Cancel,
+        Retry,
+        Dismiss,
+    }
+
+    let mut primitives = Vec::with_capacity(desc.tasks.len() * 3 + 2 + glyphs.len());
     let mut payloads = Vec::with_capacity(glyphs.len());
+    let mut icons = Vec::with_capacity(desc.tasks.len() + 2);
     let mut sub_hits = smallvec::SmallVec::new();
     let r = desc.rect;
     let z = desc.z;
+
+    let action_fill = if control.disabled {
+        Token::CONTROL_DISABLED_BG
+    } else if control.phase == crate::PointerPhase::Pressed {
+        Token::PRESSED
+    } else if control.phase == crate::PointerPhase::Hovered {
+        Token::HOVER
+    } else {
+        Token::CONTROL_FILL
+    };
+    let icon_color = if control.disabled {
+        Token::TEXT_DISABLED
+    } else {
+        Token::TEXT_PRIMARY
+    };
 
     // 浮层底板、1px 微描边与 Island(20dp) 海拔阴影统一交由 `SurfaceChrome::overlay` 解析。
     let chrome = SurfaceChrome::overlay(r, z)
@@ -1288,18 +1314,45 @@ pub fn emit_task_hud(
         .with_elevation(OverlayElevationTier::Island)
         .with_border_width(1.0);
 
-    if !control.disabled && (desc.collapsed || desc.total_task_count > 1 || desc.tasks.len() > 1) {
+    if desc.collapsed || desc.total_task_count > 1 || desc.tasks.len() > 1 {
         let toggle_r = TaskHudMetrics::toggle_button_rect(r);
-        sub_hits.push(
-            HitRegion::new(task_hud_toggle_key(node), LAYER, u32::from(z) + 5, toggle_r)
-                .with_cursor(CursorKind::Pointer),
-        );
-        if desc.tasks.iter().any(|t| t.status.is_terminal()) {
-            let clear_r = TaskHudMetrics::clear_button_rect(r);
+        let toggle_icon = if desc.collapsed {
+            FluentIcon::ChevronUp
+        } else {
+            FluentIcon::ChevronDown
+        };
+        primitives.push(surface(toggle_r, 4.0, action_fill, z + 2));
+        icons.push(IconDrawCommand::centered(
+            IconSource::fluent(toggle_icon),
+            toggle_r,
+            TASK_HUD_ACTION_ICON_SIZE,
+            IconRenderOptions::new(icon_color)
+                .with_disabled(control.disabled)
+                .with_z(z + 3),
+        ));
+        if !control.disabled {
             sub_hits.push(
-                HitRegion::new(task_hud_clear_key(node), LAYER, u32::from(z) + 5, clear_r)
+                HitRegion::new(task_hud_toggle_key(node), LAYER, u32::from(z) + 5, toggle_r)
                     .with_cursor(CursorKind::Pointer),
             );
+        }
+        if desc.tasks.iter().any(|t| t.status.is_terminal()) {
+            let clear_r = TaskHudMetrics::clear_button_rect(r);
+            primitives.push(surface(clear_r, 4.0, action_fill, z + 2));
+            icons.push(IconDrawCommand::centered(
+                IconSource::fluent(FluentIcon::Delete),
+                clear_r,
+                TASK_HUD_ACTION_ICON_SIZE,
+                IconRenderOptions::new(icon_color)
+                    .with_disabled(control.disabled)
+                    .with_z(z + 3),
+            ));
+            if !control.disabled {
+                sub_hits.push(
+                    HitRegion::new(task_hud_clear_key(node), LAYER, u32::from(z) + 5, clear_r)
+                        .with_cursor(CursorKind::Pointer),
+                );
+            }
         }
     }
 
@@ -1331,71 +1384,75 @@ pub fn emit_task_hud(
         };
         primitives.push(surface(fill_r, 1.5, fill_tok, z + 2));
 
-        let action_fill = if control.disabled {
-            Token::CONTROL_DISABLED_BG
-        } else if control.phase == crate::PointerPhase::Pressed {
-            Token::PRESSED
-        } else if control.phase == crate::PointerPhase::Hovered {
-            Token::HOVER
+        let row_action = if task.status.is_active() && task.cancellable {
+            Some(RowAction::Cancel)
+        } else if task.status == TaskStatus::Failed && task.retryable {
+            Some(RowAction::Retry)
+        } else if task.status.is_terminal() {
+            Some(RowAction::Dismiss)
         } else {
-            Token::CONTROL_FILL
+            None
         };
-        let btn_r = TaskHudMetrics::row_action_button_rect(row_r);
-        primitives.push(surface(btn_r, 4.0, action_fill, z + 2));
 
-        if !control.disabled {
-            if task.status.is_active() && task.cancellable {
+        if let Some(action) = row_action {
+            let btn_r = TaskHudMetrics::row_action_button_rect(row_r);
+            primitives.push(surface(btn_r, 4.0, action_fill, z + 2));
+            let action_icon = match action {
+                RowAction::Cancel | RowAction::Dismiss => FluentIcon::Close,
+                RowAction::Retry => FluentIcon::Refresh,
+            };
+            icons.push(IconDrawCommand::centered(
+                IconSource::fluent(action_icon),
+                btn_r,
+                TASK_HUD_ACTION_ICON_SIZE,
+                IconRenderOptions::new(icon_color)
+                    .with_disabled(control.disabled)
+                    .with_z(z + 3),
+            ));
+            if !control.disabled {
+                let hit_key = match action {
+                    RowAction::Cancel => task_hud_cancel_key(node, task.id),
+                    RowAction::Retry => task_hud_retry_key(node, task.id),
+                    RowAction::Dismiss => task_hud_dismiss_key(node, task.id),
+                };
                 sub_hits.push(
-                    HitRegion::new(
-                        task_hud_cancel_key(node, task.id),
-                        LAYER,
-                        u32::from(z) + 6,
-                        btn_r,
-                    )
-                    .with_cursor(CursorKind::Pointer),
-                );
-            } else if task.status == TaskStatus::Failed && task.retryable {
-                sub_hits.push(
-                    HitRegion::new(
-                        task_hud_retry_key(node, task.id),
-                        LAYER,
-                        u32::from(z) + 6,
-                        btn_r,
-                    )
-                    .with_cursor(CursorKind::Pointer),
-                );
-            } else if task.status.is_terminal() {
-                sub_hits.push(
-                    HitRegion::new(
-                        task_hud_dismiss_key(node, task.id),
-                        LAYER,
-                        u32::from(z) + 6,
-                        btn_r,
-                    )
-                    .with_cursor(CursorKind::Pointer),
-                );
-            }
-
-            if task.target_route.is_some() {
-                let body_r = Rect::new(
-                    row_r.origin.x,
-                    row_r.origin.y,
-                    (row_r.size.x - TaskHudMetrics::ACTION_BTN_SIZE - 4.0).max(20.0),
-                    row_r.size.y,
-                );
-                sub_hits.push(
-                    HitRegion::new(
-                        task_hud_open_key(node, task.id),
-                        LAYER,
-                        u32::from(z) + 4,
-                        body_r,
-                    )
-                    .with_cursor(CursorKind::Pointer),
+                    HitRegion::new(hit_key, LAYER, u32::from(z) + 6, btn_r)
+                        .with_cursor(CursorKind::Pointer),
                 );
             }
         }
+
+        if !control.disabled && task.target_route.is_some() {
+            let body_r = Rect::new(
+                row_r.origin.x,
+                row_r.origin.y,
+                (row_r.size.x - TaskHudMetrics::ACTION_BTN_SIZE - 4.0).max(20.0),
+                row_r.size.y,
+            );
+            sub_hits.push(
+                HitRegion::new(
+                    task_hud_open_key(node, task.id),
+                    LAYER,
+                    u32::from(z) + 4,
+                    body_r,
+                )
+                .with_cursor(CursorKind::Pointer),
+            );
+        }
     }
 
+    let clip_left = (r.origin.x + 4.0).min(r.max().x);
+    let clip_right = (r.max().x - 4.0).max(clip_left);
+    let clip_top = (r.origin.y + 4.0).min(r.max().y);
+    let clip_bottom = (r.max().y - 4.0).max(clip_top);
+    let clips = vec![GpuClipNode::from_aabb([
+        clip_left,
+        clip_top,
+        clip_right,
+        clip_bottom,
+    ])];
+
+    let glyph_start = primitives.len();
     emit_glyphs(
         glyphs,
         Token::HUD_TEXT,
@@ -1403,12 +1460,18 @@ pub fn emit_task_hud(
         &mut primitives,
         &mut payloads,
     );
+    for prim in &mut primitives[glyph_start..] {
+        prim.clip_idx = TASK_HUD_CONTENT_CLIP_IDX;
+    }
+
     let focus_visual = (control.focus_visible && !control.disabled)
         .then(|| crate::FocusVisualSpec::standard(r, 8.0));
 
     WidgetOutput {
         primitives,
         payloads,
+        clips,
+        icons,
         hit: (!control.disabled)
             .then(|| HitRegion::new(node, LAYER, u32::from(z), r).with_cursor(CursorKind::Pointer)),
         sub_hits,
@@ -1800,6 +1863,150 @@ mod tests {
             "TaskHud overlay {:?} must avoid exclusion rect {:?}",
             avoided.overlays[0].bounds,
             blocker
+        );
+    }
+
+    fn dummy_glyph(rect: Rect) -> GlyphQuad {
+        GlyphQuad {
+            rect,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            layer: 0,
+            color: false,
+            msdf: false,
+            phase: 0,
+        }
+    }
+
+    #[test]
+    fn task_hud_row_action_icons_and_non_cancellable_omits_button() {
+        let r = Rect::new(20.0, 20.0, 340.0, 80.0);
+
+        // Completed -> Close
+        let completed = TaskHudDesc::new(
+            r,
+            vec![TaskActivityItem::new(1, "Done", 1.0).with_status(TaskStatus::Completed, None)],
+        );
+        let out_completed = emit_task_hud(10, &completed, ControlState::default(), &[]);
+        let row_r = TaskHudMetrics::task_row_rect(r, &completed, 0);
+        let btn_r = TaskHudMetrics::row_action_button_rect(row_r);
+        assert_eq!(out_completed.primitives.len(), 3);
+        assert_eq!(out_completed.icons.len(), 1);
+        assert_eq!(
+            out_completed.icons[0].source,
+            IconSource::fluent(FluentIcon::Close)
+        );
+        assert!(btn_r.contains_rect(&out_completed.icons[0].rect));
+
+        // Failed (retryable) -> Refresh
+        let failed = TaskHudDesc::new(
+            r,
+            vec![
+                TaskActivityItem::new(2, "Sync", 0.4)
+                    .with_retryable(true)
+                    .with_status(TaskStatus::Failed, Some("Network error".to_owned())),
+            ],
+        );
+        let out_failed = emit_task_hud(11, &failed, ControlState::default(), &[]);
+        assert_eq!(out_failed.primitives.len(), 3);
+        assert_eq!(out_failed.icons.len(), 1);
+        assert_eq!(
+            out_failed.icons[0].source,
+            IconSource::fluent(FluentIcon::Refresh)
+        );
+        assert!(btn_r.contains_rect(&out_failed.icons[0].rect));
+
+        // Running (cancellable) -> Close
+        let running_cancel = TaskHudDesc::new(
+            r,
+            vec![TaskActivityItem::new(3, "Build", 0.5).with_cancellable(true)],
+        );
+        let out_cancel = emit_task_hud(12, &running_cancel, ControlState::default(), &[]);
+        assert_eq!(out_cancel.primitives.len(), 3);
+        assert_eq!(out_cancel.icons.len(), 1);
+        assert_eq!(
+            out_cancel.icons[0].source,
+            IconSource::fluent(FluentIcon::Close)
+        );
+        assert!(btn_r.contains_rect(&out_cancel.icons[0].rect));
+
+        // Running (non-cancellable) -> 不绘制空动作按钮与图标
+        let running_locked = TaskHudDesc::new(
+            r,
+            vec![TaskActivityItem::new(4, "Commit", 0.5).with_cancellable(false)],
+        );
+        let out_locked = emit_task_hud(13, &running_locked, ControlState::default(), &[]);
+        assert_eq!(out_locked.primitives.len(), 2);
+        assert!(out_locked.icons.is_empty());
+        assert!(out_locked.sub_hits.is_empty());
+    }
+
+    #[test]
+    fn task_hud_multi_header_toggle_and_clear_emit_icons() {
+        let r = Rect::new(20.0, 20.0, 340.0, 180.0);
+        let toggle_r = TaskHudMetrics::toggle_button_rect(r);
+        let clear_r = TaskHudMetrics::clear_button_rect(r);
+
+        // 展开态多任务且含终态：toggle=ChevronDown，clear=Delete。
+        let expanded = TaskHudDesc::new(
+            r,
+            vec![
+                TaskActivityItem::new(1, "Upload", 0.6),
+                TaskActivityItem::new(2, "Index", 1.0).with_status(TaskStatus::Completed, None),
+            ],
+        );
+        let out_expanded = emit_task_hud(20, &expanded, ControlState::default(), &[]);
+        assert!(
+            out_expanded.icons.iter().any(|c| {
+                c.source == IconSource::fluent(FluentIcon::ChevronDown)
+                    && toggle_r.contains_rect(&c.rect)
+            }),
+            "expanded header must emit ChevronDown inside toggle_button_rect"
+        );
+        assert!(
+            out_expanded.icons.iter().any(|c| {
+                c.source == IconSource::fluent(FluentIcon::Delete) && clear_r.contains_rect(&c.rect)
+            }),
+            "header with terminal task must emit Delete inside clear_button_rect"
+        );
+
+        // 折叠态胶囊：toggle=ChevronUp。
+        let collapsed = TaskHudDesc::new(
+            Rect::new(20.0, 20.0, 340.0, TaskHudMetrics::CAPSULE_HEIGHT),
+            vec![TaskActivityItem::new(1, "Upload", 0.6)],
+        )
+        .with_collapsed(true);
+        let out_collapsed = emit_task_hud(21, &collapsed, ControlState::default(), &[]);
+        assert!(
+            out_collapsed.icons.iter().any(|c| {
+                c.source == IconSource::fluent(FluentIcon::ChevronUp)
+                    && toggle_r.contains_rect(&c.rect)
+            }),
+            "collapsed capsule must emit ChevronUp inside toggle_button_rect"
+        );
+    }
+
+    #[test]
+    fn task_hud_glyphs_bound_to_hardware_clip_node() {
+        let r = Rect::new(20.0, 20.0, 340.0, 80.0);
+        let desc = TaskHudDesc::new(r, vec![TaskActivityItem::new(1, "Very Long Task", 0.3)]);
+        let raw_glyphs = [
+            dummy_glyph(Rect::new(32.0, 32.0, 10.0, 12.0)),
+            dummy_glyph(Rect::new(400.0, 32.0, 10.0, 12.0)),
+        ];
+        let out = emit_task_hud(30, &desc, ControlState::default(), &raw_glyphs);
+        assert_eq!(out.clips.len(), 1);
+        let [min_x, min_y, max_x, max_y] = out.clips[0].aabb_clip;
+        assert!(min_x >= r.origin.x);
+        assert!(min_y >= r.origin.y);
+        assert!(max_x <= r.max().x);
+        assert!(max_y <= r.max().y);
+
+        let glyph_start = out.primitives.len() - raw_glyphs.len();
+        assert!(
+            out.primitives[glyph_start..]
+                .iter()
+                .all(|p| p.clip_idx == TASK_HUD_CONTENT_CLIP_IDX
+                    && p.clip_idx != unbound_gpu::data::CLIP_NONE)
         );
     }
 }

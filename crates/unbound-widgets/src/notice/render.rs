@@ -669,13 +669,44 @@ pub fn emit_notice_with_layout(
         );
     }
 
-    // 7. Pass A1: Title glyphs emitted OUTSIDE `body_rect` clip (never scrolled or body-clipped).
+    // 7. Pass A1: Title glyphs emitted OUTSIDE `body_rect` clip (never scrolled or body-clipped),
+    // but hardware-clipped to `layout.title_rect` (clamped away from copy/close icons and card border).
     let text_color = if controls.card.disabled {
         Token::TEXT_DISABLED
     } else {
         Token::TEXT_PRIMARY
     };
     if !glyphs.title_glyphs.is_empty() {
+        let base_title_r = if layout.title_rect.width() > 0.0 && layout.title_rect.height() > 0.0 {
+            shift_rect(layout.title_rect, offset_y)
+        } else {
+            shifted_card
+        };
+        let title_clip_left = (base_title_r.origin.x - 1.0)
+            .max(shifted_card.origin.x + 1.0)
+            .min(shifted_card.max().x);
+        let mut title_clip_right = (base_title_r.max().x + 1.0).min(shifted_card.max().x - 2.0);
+        if let Some(copy_r) = layout.copy_rect {
+            title_clip_right = title_clip_right.min(copy_r.origin.x - 2.0);
+        }
+        if let Some(close_r) = layout.close_rect {
+            title_clip_right = title_clip_right.min(close_r.origin.x - 2.0);
+        }
+        let title_clip_right = title_clip_right.max(title_clip_left);
+        let title_clip_top = (base_title_r.origin.y - 1.0)
+            .max(shifted_card.origin.y + 1.0)
+            .min(shifted_card.max().y);
+        let title_clip_bottom = (base_title_r.max().y + 1.0)
+            .min(shifted_card.max().y - 1.0)
+            .max(title_clip_top);
+        let title_clip_idx = u32::try_from(overlay.clips.len()).unwrap_or(CLIP_NONE - 1);
+        overlay.clips.push(GpuClipNode::from_aabb([
+            title_clip_left,
+            title_clip_top,
+            title_clip_right,
+            title_clip_bottom,
+        ]));
+
         let shifted_title_glyphs: Vec<GlyphQuad> = glyphs
             .title_glyphs
             .iter()
@@ -685,6 +716,7 @@ pub fn emit_notice_with_layout(
                 quad
             })
             .collect();
+        let title_prim_start = overlay.primitives.len();
         crate::primitive::glyphs(
             &shifted_title_glyphs,
             text_color,
@@ -692,6 +724,11 @@ pub fn emit_notice_with_layout(
             &mut overlay.primitives,
             &mut overlay.payloads,
         );
+        if let Some(slice) = overlay.primitives.get_mut(title_prim_start..) {
+            for prim in slice {
+                prim.clip_idx = title_clip_idx;
+            }
+        }
     }
 
     // 7b. Pass A2: Scrollable body glyphs — coarse-cull only completely disjoint quads and
@@ -742,47 +779,83 @@ pub fn emit_notice_with_layout(
         }
     }
 
-    // 8. Pass B: Button glyphs (actions, details, expand) emitted OUTSIDE `body_rect` clip!
-    if !glyphs.button_glyphs.is_empty() {
-        let shifted_btn_glyphs: Vec<GlyphQuad> = glyphs
-            .button_glyphs
-            .iter()
-            .copied()
-            .map(|mut quad| {
-                quad.rect.origin.y += offset_y;
-                quad
-            })
-            .collect();
-        crate::primitive::glyphs(
-            &shifted_btn_glyphs,
-            text_color,
-            3,
-            &mut overlay.primitives,
-            &mut overlay.payloads,
-        );
-    }
-    if !glyphs.primary_button_glyphs.is_empty() {
-        let primary_text_color = if controls.card.disabled {
-            Token::TEXT_DISABLED
-        } else {
-            Token::ON_PRIMARY
-        };
-        let shifted_primary_glyphs: Vec<GlyphQuad> = glyphs
-            .primary_button_glyphs
-            .iter()
-            .copied()
-            .map(|mut quad| {
-                quad.rect.origin.y += offset_y;
-                quad
-            })
-            .collect();
-        crate::primitive::glyphs(
-            &shifted_primary_glyphs,
-            primary_text_color,
-            3,
-            &mut overlay.primitives,
-            &mut overlay.payloads,
-        );
+    // 8. Pass B: Button glyphs (actions, details, expand) emitted OUTSIDE `body_rect` clip,
+    // hardware-clipped to the card safe region (excluding top-row icon buttons when inline).
+    if !glyphs.button_glyphs.is_empty() || !glyphs.primary_button_glyphs.is_empty() {
+        let btn_clip_left = (shifted_card.origin.x + 2.0).min(shifted_card.max().x);
+        let mut btn_clip_right = shifted_card.max().x - 2.0;
+        if !layout.actions_wrapped_to_bottom {
+            if let Some(copy_r) = layout.copy_rect {
+                btn_clip_right = btn_clip_right.min(copy_r.origin.x - 2.0);
+            }
+            if let Some(close_r) = layout.close_rect {
+                btn_clip_right = btn_clip_right.min(close_r.origin.x - 2.0);
+            }
+        }
+        let btn_clip_right = btn_clip_right.max(btn_clip_left);
+        let btn_clip_top = (shifted_card.origin.y + 2.0).min(shifted_card.max().y);
+        let btn_clip_bottom = (shifted_card.max().y - 2.0).max(btn_clip_top);
+        let btn_clip_idx = u32::try_from(overlay.clips.len()).unwrap_or(CLIP_NONE - 1);
+        overlay.clips.push(GpuClipNode::from_aabb([
+            btn_clip_left,
+            btn_clip_top,
+            btn_clip_right,
+            btn_clip_bottom,
+        ]));
+
+        if !glyphs.button_glyphs.is_empty() {
+            let shifted_btn_glyphs: Vec<GlyphQuad> = glyphs
+                .button_glyphs
+                .iter()
+                .copied()
+                .map(|mut quad| {
+                    quad.rect.origin.y += offset_y;
+                    quad
+                })
+                .collect();
+            let btn_prim_start = overlay.primitives.len();
+            crate::primitive::glyphs(
+                &shifted_btn_glyphs,
+                text_color,
+                3,
+                &mut overlay.primitives,
+                &mut overlay.payloads,
+            );
+            if let Some(slice) = overlay.primitives.get_mut(btn_prim_start..) {
+                for prim in slice {
+                    prim.clip_idx = btn_clip_idx;
+                }
+            }
+        }
+        if !glyphs.primary_button_glyphs.is_empty() {
+            let primary_text_color = if controls.card.disabled {
+                Token::TEXT_DISABLED
+            } else {
+                Token::ON_PRIMARY
+            };
+            let shifted_primary_glyphs: Vec<GlyphQuad> = glyphs
+                .primary_button_glyphs
+                .iter()
+                .copied()
+                .map(|mut quad| {
+                    quad.rect.origin.y += offset_y;
+                    quad
+                })
+                .collect();
+            let pri_prim_start = overlay.primitives.len();
+            crate::primitive::glyphs(
+                &shifted_primary_glyphs,
+                primary_text_color,
+                3,
+                &mut overlay.primitives,
+                &mut overlay.payloads,
+            );
+            if let Some(slice) = overlay.primitives.get_mut(pri_prim_start..) {
+                for prim in slice {
+                    prim.clip_idx = btn_clip_idx;
+                }
+            }
+        }
     }
 
     // 9. Optional expanded-body scrollbar thumb when scrollable.
@@ -968,5 +1041,76 @@ mod tests {
         assert!(dismissing_out.actions.is_empty());
         assert!(ov.surface_chrome.is_some());
         assert!(!ov.primitives.is_empty());
+    }
+
+    #[test]
+    fn notice_glyphs_bind_hardware_clips_within_card_bounds() {
+        use unbound_gpu::data::PrimType;
+
+        let entry =
+            NoticeEntry::standard_card(2, "Long Title", "Line1\nLine2\nLine3\nLine4\nLine5")
+                .with_copyable(true)
+                .with_details("Details")
+                .with_action(NoticeAction::primary("open", "Open"));
+        let rect = Rect::new(100.0, 200.0, 360.0, 140.0);
+        let layout = layout_notice_card(&entry, rect, false);
+        let make_glyph = |r: Rect| GlyphQuad {
+            rect: r,
+            uv: [0.0; 4],
+            layer: 0,
+            color: false,
+            msdf: false,
+            phase: 0,
+        };
+        let glyphs = NoticeGlyphSet {
+            title_glyphs: vec![make_glyph(Rect::new(
+                layout.title_rect.origin.x,
+                layout.title_rect.origin.y + 2.0,
+                16.0,
+                12.0,
+            ))],
+            body_glyphs: vec![make_glyph(Rect::new(
+                layout.body_rect.origin.x,
+                layout.body_rect.origin.y + 2.0,
+                16.0,
+                12.0,
+            ))],
+            button_glyphs: vec![make_glyph(Rect::new(120.0, 300.0, 16.0, 12.0))],
+            primary_button_glyphs: vec![make_glyph(Rect::new(200.0, 300.0, 16.0, 12.0))],
+        };
+        let out = emit_notice_with_layout(
+            99,
+            &entry,
+            layout.clone(),
+            &glyphs,
+            ControlState::default(),
+            NoticeRenderOptions::default(),
+        );
+        let ov = &out.output.overlays[0];
+        assert!(
+            ov.clips.len() >= 3,
+            "expected title, body, and button clips"
+        );
+        for clip in &ov.clips {
+            let [l, t, r, b] = clip.aabb_clip;
+            assert!(l >= rect.origin.x);
+            assert!(t >= rect.origin.y);
+            assert!(r <= rect.max().x);
+            assert!(b <= rect.max().y);
+        }
+        let glyph_prims: Vec<_> = ov
+            .primitives
+            .iter()
+            .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+            .collect();
+        assert_eq!(glyph_prims.len(), 4);
+        for prim in glyph_prims {
+            assert_ne!(prim.clip_idx, CLIP_NONE);
+            assert!((prim.clip_idx as usize) < ov.clips.len());
+        }
+        let title_clip = &ov.clips[0];
+        if let Some(copy_r) = layout.copy_rect {
+            assert!(title_clip.aabb_clip[2] <= copy_r.origin.x);
+        }
     }
 }

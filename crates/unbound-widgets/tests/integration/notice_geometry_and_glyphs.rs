@@ -627,11 +627,11 @@ fn cjk_12px_single_line_notice_keeps_all_glyphs_across_all_variants() {
 
         assert_eq!(
             overlay.clips.len(),
-            1,
-            "{variant:?} must register one OverlaySurface GpuClipNode for body_rect"
+            3,
+            "{variant:?} must register three OverlaySurface GpuClipNodes for body, title, and buttons"
         );
         assert_eq!(
-            overlay.clips[0].aabb_clip,
+            overlay.clips[1].aabb_clip,
             layout.body_rect.to_min_max_array(),
             "{variant:?} hardware clip AABB must match body_rect"
         );
@@ -651,18 +651,18 @@ fn cjk_12px_single_line_notice_keeps_all_glyphs_across_all_variants() {
             6,
             "{variant:?} must preserve 1 title + 4 oversized 12px CJK body + 1 primary button glyph"
         );
-        let clipped_body_count = glyph_prims.iter().filter(|p| p.clip_idx == 0).count();
+        let clipped_body_count = glyph_prims.iter().filter(|p| p.clip_idx == 1).count();
         let unclipped_count = glyph_prims
             .iter()
             .filter(|p| p.clip_idx == CLIP_NONE)
             .count();
         assert_eq!(
             clipped_body_count, 4,
-            "{variant:?} all 4 body glyphs must bind to hardware body clip_idx=0"
+            "{variant:?} all 4 body glyphs must bind to hardware body clip_idx=1"
         );
         assert_eq!(
-            unclipped_count, 2,
-            "{variant:?} title and primary button glyphs must remain unclipped (CLIP_NONE)"
+            unclipped_count, 0,
+            "{variant:?} title and primary button glyphs must also bind to hardware clips (zero CLIP_NONE)"
         );
 
         // End-to-end real TextCtx shaping through UiWidget::emit_laid_out.
@@ -728,9 +728,10 @@ fn cjk_12px_single_line_notice_keeps_all_glyphs_across_all_variants() {
         NoticeRenderOptions::default(),
     );
     let pill_overlay = &pill_emitted.output.overlays[0];
-    assert!(
-        pill_overlay.clips.is_empty(),
-        "CompactPill without body_rect must not push body clip nodes"
+    assert_eq!(
+        pill_overlay.clips.len(),
+        1,
+        "CompactPill without body_rect must register only the title hardware clip node"
     );
     let pill_glyph_prims: Vec<&GpuPrimitiveInstance> = pill_overlay
         .primitives
@@ -744,8 +745,8 @@ fn cjk_12px_single_line_notice_keeps_all_glyphs_across_all_variants() {
         .collect();
     assert_eq!(pill_glyph_prims.len(), 3);
     assert!(
-        pill_glyph_prims.iter().all(|p| p.clip_idx == CLIP_NONE),
-        "CompactPill title glyphs must stay unclipped (CLIP_NONE)"
+        pill_glyph_prims.iter().all(|p| p.clip_idx == 0),
+        "CompactPill title glyphs must bind to title hardware clip_idx=0"
     );
 }
 
@@ -864,9 +865,9 @@ fn expanded_scrolled_notice_hardware_clips_partial_body_glyphs_and_culls_disjoin
         body.height(),
     )
     .to_min_max_array();
-    assert_eq!(overlay.clips.len(), 1);
+    assert_eq!(overlay.clips.len(), 3);
     assert_eq!(
-        overlay.clips[0].aabb_clip, expected_clip,
+        overlay.clips[1].aabb_clip, expected_clip,
         "hardware clip AABB must track body_rect shifted by offset_y"
     );
 
@@ -887,17 +888,17 @@ fn expanded_scrolled_notice_hardware_clips_partial_body_glyphs_and_culls_disjoin
         8,
         "2 completely disjoint body glyphs must be culled while 3 intersecting body + 1 title + 4 button glyphs survive"
     );
-    let clipped_body = glyph_prims.iter().filter(|p| p.clip_idx == 0).count();
+    let clipped_body = glyph_prims.iter().filter(|p| p.clip_idx == 1).count();
     let unclipped = glyph_prims
         .iter()
         .filter(|p| p.clip_idx == CLIP_NONE)
         .count();
     assert_eq!(
         clipped_body, 3,
-        "exactly the 3 intersecting body glyphs must bind to hardware clip_idx=0"
+        "exactly the 3 intersecting body glyphs must bind to hardware clip_idx=1"
     );
     assert_eq!(
-        unclipped, 5,
-        "title + 4 button glyphs (primary, secondary, details, expand) must remain unclipped"
+        unclipped, 0,
+        "title + 4 button glyphs (primary, secondary, details, expand) must also bind to hardware clips"
     );
 }

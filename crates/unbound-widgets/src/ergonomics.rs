@@ -6697,11 +6697,27 @@ impl UiWidget for TaskHudDesc {
         desc.rect = target_rect;
 
         let mut glyphs = Vec::new();
+        let has_terminal = desc.tasks.iter().any(|t| t.status.is_terminal());
+        let header_right_edge = if has_terminal {
+            crate::task_hud::TaskHudMetrics::clear_button_rect(target_rect)
+                .origin
+                .x
+                - 6.0
+        } else {
+            crate::task_hud::TaskHudMetrics::toggle_button_rect(target_rect)
+                .origin
+                .x
+                - 6.0
+        };
+        let header_avail_w = (header_right_edge
+            - (target_rect.origin.x + crate::task_hud::TaskHudMetrics::PADDING_X))
+            .max(40.0);
+
         if desc.collapsed {
             let title_r = Rect::new(
                 target_rect.origin.x + crate::task_hud::TaskHudMetrics::PADDING_X,
                 target_rect.origin.y + 6.0,
-                (target_rect.size.x - 72.0).max(40.0),
+                header_avail_w,
                 18.0,
             );
             let pct_suffix = desc
@@ -6710,7 +6726,7 @@ impl UiWidget for TaskHudDesc {
                 .map(|f| format!(" ({:.0}%)", f * 100.0))
                 .unwrap_or_default();
             let summary = format!("{}{}", desc.summary_text, pct_suffix);
-            glyphs.extend(text_ctx.shape_line(
+            glyphs.extend(text_ctx.shape_line_ellipsized(
                 &summary,
                 title_r,
                 12.0,
@@ -6723,10 +6739,10 @@ impl UiWidget for TaskHudDesc {
                 let hdr_r = Rect::new(
                     target_rect.origin.x + crate::task_hud::TaskHudMetrics::PADDING_X,
                     target_rect.origin.y + 8.0,
-                    (target_rect.size.x - 80.0).max(40.0),
+                    header_avail_w,
                     20.0,
                 );
-                glyphs.extend(text_ctx.shape_line(
+                glyphs.extend(text_ctx.shape_line_ellipsized(
                     &desc.summary_text,
                     hdr_r,
                     12.0,
@@ -6753,7 +6769,7 @@ impl UiWidget for TaskHudDesc {
                     }
                     crate::task_hud::TaskProgress::Indeterminate => task.title.clone(),
                 };
-                glyphs.extend(text_ctx.shape_line(
+                glyphs.extend(text_ctx.shape_line_ellipsized(
                     &txt,
                     title_r,
                     12.0,
@@ -6763,7 +6779,7 @@ impl UiWidget for TaskHudDesc {
                 ));
                 let sub_r = Rect::new(row_r.origin.x, row_r.origin.y + 22.0, title_r.size.x, 16.0);
                 let sub = task.subtitle_text();
-                glyphs.extend(text_ctx.shape_line(
+                glyphs.extend(text_ctx.shape_line_ellipsized(
                     &sub,
                     sub_r,
                     11.0,
