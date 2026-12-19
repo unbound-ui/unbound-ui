@@ -543,9 +543,9 @@ impl OverlayManager {
 
     /// 对托管弹层（如 `Select` 下拉、`AddressBar`、`SearchBox` 等）执行统一的外部点击轻退判定与 [`OverlayStack`] 注销。
     ///
-    /// - 已标记 `occluded`（被更高 Z 档位非 Toast 浮层遮挡）的条目不会误判为命中，也不会被外部轻退；
+    /// - 已标记 `occluded`（被更高 Z 档位非 Toast 浮层遮挡）的条目不会误判为命中，按 ADR-0150 计为未命中并随外部点击轻退；
     /// - `all_or_nothing == true` 时，只要任意未遮挡条目命中 `point`，整体保留不关闭；
-    /// - `all_or_nothing == false` 时，逐条目保留命中条目，仅注销并关闭未命中的未遮挡条目。
+    /// - `all_or_nothing == false` 时，逐条目保留未遮挡的命中条目，其余未命中或被遮挡条目一并注销并关闭。
     pub fn dismiss_outside_targets(
         &mut self,
         point: Vec2,
@@ -555,13 +555,11 @@ impl OverlayManager {
         let mut any_hit = false;
         let mut miss_targets: Vec<&ManagedPopupDismissTarget<'_>> = Vec::new();
         for target in targets {
-            if target.occluded {
-                continue;
-            }
-            let hit = target
-                .hit_rects
-                .iter()
-                .any(|r| !r.is_empty() && r.contains_point(point));
+            let hit = !target.occluded
+                && target
+                    .hit_rects
+                    .iter()
+                    .any(|r| !r.is_empty() && r.contains_point(point));
             if hit {
                 any_hit = true;
             } else {
@@ -1742,13 +1740,13 @@ mod tests {
         assert!(manager.stack().contains(B_OVERLAY));
         assert!(manager.stack().contains(C_OVERLAY));
 
-        // 逐条目模式命中 A 时：保留 A、保留被遮挡的 C，仅轻退并注销未命中的 B。
+        // 逐条目模式命中 A 时：保留 A，轻退并注销未命中的 B 与被更高 Z 档位浮层遮挡的 C（ADR-0150）。
         let partial = manager.dismiss_outside_targets(Vec2::new(20.0, 20.0), &targets, false);
         assert!(partial.any_hit);
-        assert_eq!(partial.dismissed_owners, vec![B_OWNER]);
-        assert_eq!(partial.dismissed_overlay_keys, vec![B_OVERLAY]);
+        assert_eq!(partial.dismissed_owners, vec![B_OWNER, C_OWNER]);
+        assert_eq!(partial.dismissed_overlay_keys, vec![B_OVERLAY, C_OVERLAY]);
         assert!(manager.stack().contains(A_OVERLAY));
         assert!(!manager.stack().contains(B_OVERLAY));
-        assert!(manager.stack().contains(C_OVERLAY));
+        assert!(!manager.stack().contains(C_OVERLAY));
     }
 }

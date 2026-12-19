@@ -292,6 +292,7 @@ impl Application for GalleryApp {
         self.shift_held = ctx.modifiers.shift;
         let prev_revision = self.state.revision;
         let mut is_tick_event = false;
+        let mut stop_propagation = false;
         let mut tick_moved = false;
         let mut tick_needs_layout = false;
         let prev_content = self.state.content_scroll;
@@ -487,11 +488,15 @@ impl Application for GalleryApp {
                         &mut self.state,
                     )
                 {
+                    stop_propagation = true;
                 } else if !self.is_custom_viewport_hit(pos)
                     && let Some(target) = target::decode(node)
                 {
                     let clipboard_has_text = ctx.clipboard_get().is_some();
                     self.open_editor_menu(target, pos, clipboard_has_text);
+                    if self.editor_menu_open() {
+                        stop_propagation = true;
+                    }
                 }
             }
             AppEvent::Shortcut { .. } => {
@@ -850,7 +855,11 @@ impl Application for GalleryApp {
             return EventOutcome::new(DirtyFlags::NONE);
         }
         // 外壳会绘制被请求的每一帧；`view` 根据交互快照决定是否需要重建场景。
-        EventOutcome::new(DirtyFlags::LAYOUT)
+        if stop_propagation {
+            EventOutcome::stopping(DirtyFlags::LAYOUT)
+        } else {
+            EventOutcome::new(DirtyFlags::LAYOUT)
+        }
     }
 
     fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
