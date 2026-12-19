@@ -780,6 +780,25 @@ pub trait ClipboardProvider {
 
     /// 清空剪贴板。
     fn clear(&mut self) -> Result<(), ClipboardError>;
+
+    /// 从剪贴板读取 RGBA8 图像（`(width, height, rgba)`）。`Ok(None)` 表示为空。
+    ///
+    /// 默认返回 [`ClipboardError::Unavailable`]，以保持对既有外部实现的向后兼容。
+    fn read_image_rgba(&mut self) -> Result<Option<(u32, u32, Vec<u8>)>, ClipboardError> {
+        Err(ClipboardError::Unavailable)
+    }
+
+    /// 将 RGBA8 图像写入剪贴板。
+    ///
+    /// 默认返回 [`ClipboardError::Unavailable`]，以保持对既有外部实现的向后兼容。
+    fn write_image_rgba(
+        &mut self,
+        _width: u32,
+        _height: u32,
+        _rgba: &[u8],
+    ) -> Result<(), ClipboardError> {
+        Err(ClipboardError::Unavailable)
+    }
 }
 
 /// 确定性的内存剪贴板实现。
@@ -886,6 +905,27 @@ impl ClipboardProvider for MemoryClipboard {
 
     fn clear(&mut self) -> Result<(), ClipboardError> {
         self.text = None;
+        Ok(())
+    }
+
+    fn read_image_rgba(&mut self) -> Result<Option<(u32, u32, Vec<u8>)>, ClipboardError> {
+        Ok(self.image.clone())
+    }
+
+    fn write_image_rgba(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), ClipboardError> {
+        validate_image_dimensions(width, height, rgba.len())?;
+        if rgba.len() > self.max_bytes {
+            return Err(ClipboardError::TooLarge {
+                bytes: rgba.len(),
+                limit: self.max_bytes,
+            });
+        }
+        self.image = Some((width, height, rgba.to_vec()));
         Ok(())
     }
 }
@@ -1215,6 +1255,13 @@ impl SystemClipboard {
                 if let Some(loopback) = guard.as_mut() {
                     if let Some(err) = loopback.injected_error {
                         return Err(err);
+                    }
+                    let limit = self.effective_limit();
+                    if rgba.len() > limit {
+                        return Err(ClipboardError::TooLarge {
+                            bytes: rgba.len(),
+                            limit,
+                        });
                     }
                     loopback.image = Some((width, height, rgba.to_vec()));
                     let _ = bump_clipboard_sequence();
@@ -2227,6 +2274,19 @@ impl ClipboardProvider for SystemClipboard {
             self.write_text("")
         }
     }
+
+    fn read_image_rgba(&mut self) -> Result<Option<(u32, u32, Vec<u8>)>, ClipboardError> {
+        Self::read_image_rgba(self)
+    }
+
+    fn write_image_rgba(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), ClipboardError> {
+        Self::write_image_rgba(self, width, height, rgba)
+    }
 }
 
 /// 供测试或辅助工具校验路径是否包含 Win32 扩展长度前缀。
@@ -2415,6 +2475,129 @@ mod tests {
 
         set_headless_clipboard_loopback(false);
         assert!(!is_headless_clipboard_loopback_enabled());
+    }
+
+    #[test]
+    fn clipboard_provider_default_image_methods_return_unavailable() {
+        struct TextOnlyClipboard;
+
+        impl ClipboardProvider for TextOnlyClipboard {
+            fn read_text(&mut self) -> Result<Option<String>, ClipboardError> {
+                Ok(None)
+            }
+
+            fn write_text(&mut self, _text: &str) -> Result<(), ClipboardError> {
+                Ok(())
+            }
+
+            fn clear(&mut self) -> Result<(), ClipboardError> {
+                Ok(())
+            }
+        }
+
+        let mut clipboard = TextOnlyClipboard;
+        let provider: &mut dyn ClipboardProvider = &mut clipboard;
+        assert_eq!(provider.read_image_rgba(), Err(ClipboardError::Unavailable));
+        assert_eq!(
+            provider.write_image_rgba(1, 1, &[255, 0, 0, 255]),
+            Err(ClipboardError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn memory_clipboard_trait_image_round_trip_and_validation() {
+        let mut memory = MemoryClipboard::new();
+        let provider: &mut dyn ClipboardProvider = &mut memory;
+        assert_eq!(provider.read_image_rgba(), Ok(None));
+
+        let rgba = vec![255, 0, 0, 0, 0, 255, 0, 128];
+        provider.write_image_rgba(2, 1, &rgba).unwrap();
+        assert_eq!(provider.read_image_rgba(), Ok(Some((2, 1, rgba.clone()))));
+
+        // 零尺寸、超出 MAX_CLIPBOARD_IMAGE_DIMENSION (8192) 或字节长度不匹配必须显式返回 Os 错误。
+        assert_eq!(
+            provider.write_image_rgba(0, 1, &[]),
+            Err(ClipboardError::Os)
+        );
+        assert_eq!(
+            provider.write_image_rgba(1, 0, &[]),
+            Err(ClipboardError::Os)
+        );
+        assert_eq!(
+            provider.write_image_rgba(MAX_CLIPBOARD_IMAGE_DIMENSION + 1, 1, &rgba),
+            Err(ClipboardError::Os)
+        );
+        assert_eq!(
+            provider.write_image_rgba(1, MAX_CLIPBOARD_IMAGE_DIMENSION + 1, &rgba),
+            Err(ClipboardError::Os)
+        );
+        assert_eq!(
+            provider.write_image_rgba(2, 1, &[255, 0, 0, 255]),
+            Err(ClipboardError::Os)
+        );
+        assert_eq!(provider.read_image_rgba(), Ok(Some((2, 1, rgba))));
+
+        // 超出自定义字节预算（或 MAX_CLIPBOARD_BYTES）必须显式返回 TooLarge 且不覆盖已有数据。
+        let mut limited = MemoryClipboard::with_limit(4);
+        let limited_provider: &mut dyn ClipboardProvider = &mut limited;
+        let err = limited_provider
+            .write_image_rgba(2, 1, &[1, 2, 3, 4, 5, 6, 7, 8])
+            .unwrap_err();
+        assert_eq!(
+            err,
+            ClipboardError::TooLarge {
+                bytes: 8,
+                limit: 4
+            }
+        );
+        assert_eq!(limited_provider.read_image_rgba(), Ok(None));
+    }
+
+    #[test]
+    fn system_clipboard_trait_loopback_image_round_trip_and_errors() {
+        let _guard = LOOPBACK_TEST_GUARD.lock().unwrap();
+        set_headless_clipboard_loopback(true);
+
+        let mut system = SystemClipboard::new();
+        let provider: &mut dyn ClipboardProvider = &mut system;
+        assert_eq!(provider.read_image_rgba(), Ok(None));
+
+        let rgba = vec![10, 20, 30, 0, 40, 50, 60, 255];
+        provider.write_image_rgba(2, 1, &rgba).unwrap();
+        assert_eq!(provider.read_image_rgba(), Ok(Some((2, 1, rgba.clone()))));
+
+        assert_eq!(
+            provider.write_image_rgba(MAX_CLIPBOARD_IMAGE_DIMENSION + 1, 1, &rgba),
+            Err(ClipboardError::Os)
+        );
+        assert_eq!(
+            provider.write_image_rgba(2, 1, &[0, 0, 0, 255]),
+            Err(ClipboardError::Os)
+        );
+
+        // 自定义字节上限在回环模式下也必须触发 TooLarge 错误。
+        let mut limited = SystemClipboard::with_limit(4);
+        let limited_provider: &mut dyn ClipboardProvider = &mut limited;
+        assert_eq!(
+            limited_provider.write_image_rgba(2, 1, &rgba),
+            Err(ClipboardError::TooLarge {
+                bytes: 8,
+                limit: 4
+            })
+        );
+
+        // 注入 Unavailable 错误时读写均须显式失败且不破坏已有数据。
+        let provider: &mut dyn ClipboardProvider = &mut system;
+        set_headless_clipboard_injected_error(Some(ClipboardError::Unavailable));
+        assert_eq!(provider.read_image_rgba(), Err(ClipboardError::Unavailable));
+        assert_eq!(
+            provider.write_image_rgba(2, 1, &rgba),
+            Err(ClipboardError::Unavailable)
+        );
+        set_headless_clipboard_injected_error(None);
+        assert_eq!(provider.read_image_rgba(), Ok(Some((2, 1, rgba))));
+
+        set_headless_clipboard_loopback(false);
     }
 
     #[test]
