@@ -228,6 +228,9 @@ pub(crate) fn capture_runtime_offscreen_rgba<A: Application>(
     let active_palette = runtime.active_palette();
     let theme_lut = unbound_theme::ThemeLut::from_palette(&active_palette);
     let _ = renderer.write_theme_lut(&theme_lut);
+    if clear_alpha >= 0.999 {
+        renderer.clear_opaque_theme_lut();
+    }
     let backdrops = crate::collect_backdrops_for_theme(
         &report.backdrops,
         effective_scale,

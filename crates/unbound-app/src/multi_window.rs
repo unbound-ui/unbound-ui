@@ -1279,7 +1279,7 @@ impl<A: Application> WindowContext<A> {
             self.theme_driver.invalidate_uploaded();
             return false;
         };
-        match renderer.write_theme_lut(self.theme_driver.lut()) {
+        match self.theme_driver.upload_luts_to_renderer(renderer) {
             Ok(()) => {
                 window.request_redraw();
             }

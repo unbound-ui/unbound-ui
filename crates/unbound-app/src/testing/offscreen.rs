@@ -979,7 +979,7 @@ impl<A: Application> OffscreenTestHarness<A> {
             unbound_anim::MotionPolicy::reduced(),
         );
         if outcome.lut_updated {
-            let _ = renderer.write_theme_lut(self.theme_driver.lut());
+            let _ = self.theme_driver.upload_luts_to_renderer(renderer);
         }
         self.runtime.context_mut().theme_transition_remaining_secs = outcome.remaining_secs;
     }
@@ -2030,7 +2030,7 @@ impl OffscreenSurface {
                 unbound_anim::MotionPolicy::reduced(),
             );
             if outcome.lut_updated {
-                let _ = renderer.write_theme_lut(self.theme_driver.lut());
+                let _ = self.theme_driver.upload_luts_to_renderer(&mut renderer);
             }
             runtime.context_mut().theme_transition_remaining_secs = outcome.remaining_secs;
 

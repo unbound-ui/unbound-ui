@@ -1,7 +1,7 @@
 # ADR 0128：透明窗口条件化 sRGB-Premul Resolve 契约与透明云母令牌归一
 
 - **Status**: accepted
-- **关联议题**：#1830（主 Spec）、#1831、#1834、#1933（字形线性等效修订 Spec）、#1934、#1953（双主题全量透明云母对偶校准与卡片透明解耦 Spec）、#1954、#1982（浅色主题视觉打磨 Spec）、#1984
+- **关联议题**：#1830（主 Spec）、#1831、#1834、#1933（字形线性等效修订 Spec）、#1934、#1953（双主题全量透明云母对偶校准与卡片透明解耦 Spec）、#1954、#1982（浅色主题视觉打磨 Spec）、#1984、#2340（透明云母窗内不透明表面双 LUT 修订 Spec）、#2341、#2342
 - **演进关系**：与 `ADR-0085`（全局表面材质体系与 `SurfaceChrome`）互引，承接 `ADR-0112`（连续后景强度与高对比度/关透明降级）及 `ADR-0127`（瞬态亚克力明暗双主题配方）。
 
 ## Context
@@ -62,13 +62,29 @@
   - `w > 1e-6`：计算字形占比 `t = clamp(w / max(a, 1e-6), 0.0, 1.0)` 与线性等效目标色 `target_srgb = linear_to_srgb(buf_rgb + (1 - a) * M_lin)`，逐通道求解最小有效预乘 `(rgb_lin_sw, a_lin)` 满足 `rgb_lin_sw + (1 - a_lin) * M_srgb == target_srgb`，最终按 `mix(srgb_premul, lin_premul, t)` 输出。
 - **高对比度极值防除零与合法预乘不变量**：逐通道求 `a_lin` 下界时，对纯黑背板（`M_srgb[i] <= 1e-5`）跳过 `1 - target_srgb[i] / M_srgb[i]` 分支，对纯白背板（`M_srgb[i] >= 1 - 1e-5`）跳过 `(target_srgb[i] - M_srgb[i]) / (1 - M_srgb[i])` 分支，并强制钳位满足 `0.0 <= rgb_sw[i] <= a_out <= 1.0`，杜绝 `NaN`/`Inf` 或超界预乘字节。
 
+### 5. 透明云母窗内不透明实底双 ThemeLut 与 `OPAQUE_SURFACE` 契约（#2340 / #2341 / #2342）
+
+当透明云母（Mica / Tabbed）窗口内局部存在不透明实底工作区子树（例如 `WORKSPACE_SURFACE`）时，Resolve Pass 对不透明像素（`a >= 0.999999`）严格执行恒等直通；若该子树仍采样经透明云母校准的主 LUT，叠加在实底上的卡片、控件、输入框与分隔线薄纱会以 raw sRGB alpha 参与线性空间混合，导致深色发白、浅色过淡。为此本 ADR 增补双 LUT 分流契约：
+
+- **1-bit 表面选择位**：复用 `GpuPrimitiveInstance` 标志字中未被着色器读取的 bit 7 定义 `PrimFlags::OPAQUE_SURFACE`（`1 << 7`），与 `crates/unbound-gpu/shaders/common.glsl` 中的 `FLAG_OPAQUE_SURFACE` 严格镜像。保持 `GpuPrimitiveInstance` 严格 64B，不依赖裁剪节点存在。
+- **副 LUT 物理地址通道**：复用图形阶段 128B `PushConstants` 尾部空闲槽位 `pc.scratch_bda2`（offset 96）传递 `opaque_theme_lut_bda`。保持 `PushConstants` 严格 128B。
+- **统一着色器查找与 Early-Z 一致性**：`common.glsl` 提供统一的双 LUT 查询辅助；当 `(flags & FLAG_OPAQUE_SURFACE) != 0u && pc.scratch_bda2 != 0` 时采样不透明副 LUT，否则回退主 LUT。该判定必须同步覆盖 `uber.frag`、`exploded_uber.frag`（填充、描边/边框、阴影与渐变全部采样点）以及 `opaque_core.vert`（不透明核心预 Pass 资格判定），防止深度剔除与颜色混合失配。
+- **渲染器 API 与不透明窗口零开销不变量**：`Renderer` 暴露 `write_opaque_theme(&mut self, colors: &[[u16; 4]])`、`write_opaque_theme_lut(&mut self, lut: &ThemeLut)` 与 `clear_opaque_theme_lut(&mut self)`。副 LUT 的 GPU 缓冲仅在透明窗口（`clear_alpha < 1.0` 且非 `Opaque` 外部合成模式）渲染时按帧槽位懒分配并同步；不透明窗口及不支持 `PreMultiplied` 合成的平台严格维持 `scratch_bda2 == 0`，零额外 LUT 上传、零额外显存分配与零额外 Pass。
+- **主题驱动双轨同步**：`ThemeTransitionDriver` 在 `transparent_backdrop == true` 时同步维护校准态（`theme` / `transition`）与未校准不透明态（`opaque_theme` / `opaque_transition`）两份 4 KiB LUT，并随同一 240ms Oklab 过渡时钟推进；中途翻转 `transparent_backdrop`（`false -> true`）时继承主过渡快照避免重置时钟与跳色；`transparent_backdrop == false` 时副状态恒为 `None`。宿主流统一经 `ThemeTransitionDriver::upload_luts_to_renderer` 上传双 LUT 或清空副槽位。
+- **高层画布不透明表面作用域 API**：`UiCanvas` 提供可嵌套、panic 安全（RAII 守卫）的 `with_opaque_surface<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R` 与只读查询 `in_opaque_surface_scope(&self) -> bool`。作用域内发射的非直接 RGBA 图元（不含 `PrimFlags::DIRECT_RGBA_FILL` / `PrimFlags::DIRECT_RGBA_BORDER`）自动置位 `PrimFlags::OPAQUE_SURFACE`，离开作用域（含提前返回或 panic 展开）后无损恢复外层嵌套深度。
+- **双路径测试要求**：
+  - GPU 集成测试须在 `B8G8R8A8_SRGB` 与 `R8G8B8A8_SRGB` 双格式、深浅双主题下同时渲染透明云母底与 `OPAQUE_SURFACE` 实底图元，断言两类表面分别精准命中主 LUT 与副 LUT，且不透明窗口或 `clear_opaque_theme_lut()` 后 `scratch_bda2 == 0`。
+  - 主题驱动单元测试须覆盖透明开启时双 LUT 同步过渡、同钟推进与终态精确收敛，以及不透明窗口下副 LUT 恒为 `None`。
+  - 画布单元测试须覆盖作用域嵌套、逐层恢复、panic 展开恢复以及 `DIRECT_RGBA_*` 图元豁免。
+
 ## Consequences
 
 - **正面收益**：
   - 深浅双主题透明云母下的半透明 UI 底板继续统一至真实 WinUI 3 sRGB alpha 语义（零溢出、悬停自然柔和、边框清晰）；
+  - 透明云母窗口内的不透明实底子树通过双 LUT + `OPAQUE_SURFACE` 精确恢复与纯不透明窗口一致的深浅对比与色彩准确度，且与透明云母底随同一过渡时钟同步收敛；
   - 深浅双主题在纯云母、半透明卡片与不透明底板三类表面上的抗锯齿字形归一化墨量统一收敛至 WinUI 3 线性参考基准（相对误差 `< 2%`），彻底消除深色变细发虚与浅色发糊割裂；
-  - 不透明窗口及不支持 `PreMultiplied` 合成的平台严格保持单附件零额外开销。
+  - 不透明窗口及不支持 `PreMultiplied` 合成的平台严格保持单附件、单 LUT（`scratch_bda2 == 0`）零额外开销。
 - **成本与边界**：
-  - 仅在透明 `PreMultiplied` 窗口路径额外分配一张同尺寸 `R8_UNORM` 附件（约 `1 byte/px`）及双附件管线缓存变体；
+  - 仅在透明 `PreMultiplied` 窗口路径额外分配一张同尺寸 `R8_UNORM` 附件（约 `1 byte/px`）、双附件管线缓存变体以及每帧槽位一份 4 KiB 不透明副主题 LUT 缓冲；
   - 比例线性等效求解以当前主题名义背板色 `Renderer::surface_color` 作为背景估计，当壁纸实际色调与名义云母存在色偏时仍保持亚像素级微小误差（典型 `±12/255` 色偏下 `< 3.3%`）。
 - **与 `ADR-0085` 联动**：`SurfaceRecipe::resolve` 对 `(Acrylic | Translucent, SurfaceRole::Card)` 统一采用 `fill_opacity = 1.0`，卡片透明度完全由 `Token::CARD_BG*` / `Token::EXPANDER_CONTENT_BG` 自身承载（`Overlay` 与 `Panel` 角色维持原亚克力配方不变）；`SurfaceChrome::card` 与声明式层在透明云母与不透明窗口上共用同一套语义令牌契约，无需在控件层编写任何平台或透明态分支。
