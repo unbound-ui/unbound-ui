@@ -251,7 +251,12 @@ pub use portal_logic::{
 pub use reduced_motion::{
     parse_gnome_enable_animations, parse_reduced_motion_env, prefers_reduced_motion,
 };
-pub use resize::{Extent, ResizeAction, ResizeTracker};
+pub use resize::{
+    Extent, NcCalcSizeAction, ResizeAction, ResizeAnchor, ResizeTracker, WIN32_WMSZ_BOTTOM,
+    WIN32_WMSZ_BOTTOMLEFT, WIN32_WMSZ_BOTTOMRIGHT, WIN32_WMSZ_LEFT, WIN32_WMSZ_RIGHT,
+    WIN32_WMSZ_TOP, WIN32_WMSZ_TOPLEFT, WIN32_WMSZ_TOPRIGHT, WIN32_WVR_ALIGNBOTTOM,
+    WIN32_WVR_ALIGNLEFT, WIN32_WVR_ALIGNRIGHT, WIN32_WVR_ALIGNTOP, resolve_nccalcsize_action,
+};
 pub use screen_capture::{
     CaptureError, CapturedScreen, capture_screen_region, clamp_to_screen,
     normalize_x11_bgrx_to_bgra, screen_rect_uv,

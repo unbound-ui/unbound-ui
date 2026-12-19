@@ -67,6 +67,155 @@ pub enum ResizeAction {
     Recreate(Extent),
 }
 
+/// Win32 `WM_SIZING` 拖拽边缘常量。
+pub const WIN32_WMSZ_LEFT: usize = 1;
+pub const WIN32_WMSZ_RIGHT: usize = 2;
+pub const WIN32_WMSZ_TOP: usize = 3;
+pub const WIN32_WMSZ_TOPLEFT: usize = 4;
+pub const WIN32_WMSZ_TOPRIGHT: usize = 5;
+pub const WIN32_WMSZ_BOTTOM: usize = 6;
+pub const WIN32_WMSZ_BOTTOMLEFT: usize = 7;
+pub const WIN32_WMSZ_BOTTOMRIGHT: usize = 8;
+
+/// Win32 `WM_NCCALCSIZE` 客户区对齐标志位常量（不叠加 `WVR_REDRAW`）。
+pub const WIN32_WVR_ALIGNTOP: isize = 0x0010;
+pub const WIN32_WVR_ALIGNLEFT: isize = 0x0020;
+pub const WIN32_WVR_ALIGNBOTTOM: isize = 0x0040;
+pub const WIN32_WVR_ALIGNRIGHT: isize = 0x0080;
+
+const ANCHOR_BIT_RIGHT: u8 = 0b01;
+const ANCHOR_BIT_BOTTOM: u8 = 0b10;
+
+/// 拖拽缩放期间保持不动的边缘锚点。
+///
+/// 拖拽左/上边缘缩放时，窗口左上角原点会随光标移动；此时必须告知 Win32
+/// `WM_NCCALCSIZE` 将旧客户区对齐到保持不动的右/下边缘（`WVR_ALIGNRIGHT` /
+/// `WVR_ALIGNBOTTOM`），以避免画面随新原点跳变后再回弹抖动。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ResizeAnchor {
+    /// 水平方向固定右边缘（拖拽左边缘缩放时为 `true`）。
+    pub align_right: bool,
+    /// 垂直方向固定下边缘（拖拽上边缘缩放时为 `true`）。
+    pub align_bottom: bool,
+}
+
+impl ResizeAnchor {
+    /// 空闲或拖拽右/下边缘时的默认锚点（保持左上角不动）。
+    pub const NONE: Self = Self {
+        align_right: false,
+        align_bottom: false,
+    };
+
+    /// 构造指定不动边组合的锚点。
+    #[must_use]
+    pub const fn new(align_right: bool, align_bottom: bool) -> Self {
+        Self {
+            align_right,
+            align_bottom,
+        }
+    }
+
+    /// 若存在任意非默认不动边（右或下）则返回 `true`。
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        self.align_right || self.align_bottom
+    }
+
+    /// 根据 Win32 `WM_SIZING` 的 `wParam`（`WMSZ_*`）推导不动边锚点。
+    ///
+    /// 未知取值返回 `None`，避免误覆盖当前有效状态。
+    #[must_use]
+    pub const fn from_wmsz(edge: usize) -> Option<Self> {
+        match edge {
+            WIN32_WMSZ_LEFT => Some(Self::new(true, false)),
+            WIN32_WMSZ_TOP => Some(Self::new(false, true)),
+            WIN32_WMSZ_TOPLEFT => Some(Self::new(true, true)),
+            WIN32_WMSZ_TOPRIGHT => Some(Self::new(false, true)),
+            WIN32_WMSZ_BOTTOMLEFT => Some(Self::new(true, false)),
+            WIN32_WMSZ_RIGHT | WIN32_WMSZ_BOTTOM | WIN32_WMSZ_BOTTOMRIGHT => Some(Self::NONE),
+            _ => None,
+        }
+    }
+
+    /// 映射为 Win32 `WM_NCCALCSIZE` 返回的 `WVR_ALIGN*` 位掩码。
+    ///
+    /// 仅返回 `WVR_ALIGNRIGHT` / `WVR_ALIGNBOTTOM` 组合，绝不叠加 `WVR_REDRAW`。
+    #[must_use]
+    pub const fn wvr_align_flags(self) -> isize {
+        let mut flags = 0isize;
+        if self.align_right {
+            flags |= WIN32_WVR_ALIGNRIGHT;
+        }
+        if self.align_bottom {
+            flags |= WIN32_WVR_ALIGNBOTTOM;
+        }
+        flags
+    }
+
+    /// 编码为紧凑位标志，供无锁 `AtomicU8` 跨回调共享。
+    #[must_use]
+    pub const fn to_bits(self) -> u8 {
+        let mut bits = 0u8;
+        if self.align_right {
+            bits |= ANCHOR_BIT_RIGHT;
+        }
+        if self.align_bottom {
+            bits |= ANCHOR_BIT_BOTTOM;
+        }
+        bits
+    }
+
+    /// 从紧凑位标志解码回 [`ResizeAnchor`]。
+    #[must_use]
+    pub const fn from_bits(bits: u8) -> Self {
+        Self {
+            align_right: (bits & ANCHOR_BIT_RIGHT) != 0,
+            align_bottom: (bits & ANCHOR_BIT_BOTTOM) != 0,
+        }
+    }
+}
+
+/// 无边框窗口对 `WM_NCCALCSIZE` 的统一处理决策。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum NcCalcSizeAction {
+    /// 透传给默认窗口过程（最小化图标态或带系统原生装饰窗口）。
+    PassThrough,
+    /// 无边框零非客户区直接返回 `LRESULT(0)`（系统级真全屏或 `wparam == 0`）。
+    ReturnZero,
+    /// 无边框 `wparam != 0` 时按需钳制最大化工作区，并返回 `wvr_flags`。
+    AdjustAndReturn { wvr_flags: isize },
+}
+
+/// 判定无边框窗口对 `WM_NCCALCSIZE` 的共享处理策略（主窗口过程与子类化边框共用）。
+#[must_use]
+pub const fn resolve_nccalcsize_action(
+    decorations: bool,
+    is_iconic: bool,
+    is_fullscreen: bool,
+    is_zoomed: bool,
+    wparam_non_zero: bool,
+    anchor: ResizeAnchor,
+) -> NcCalcSizeAction {
+    if is_iconic {
+        return NcCalcSizeAction::PassThrough;
+    }
+    if is_fullscreen {
+        return NcCalcSizeAction::ReturnZero;
+    }
+    if decorations {
+        return NcCalcSizeAction::PassThrough;
+    }
+    if !wparam_non_zero {
+        return NcCalcSizeAction::ReturnZero;
+    }
+    let wvr_flags = if is_zoomed {
+        0
+    } else {
+        anchor.wvr_align_flags()
+    };
+    NcCalcSizeAction::AdjustAndReturn { wvr_flags }
+}
+
 /// 追踪窗口尺寸并决定交换链何时跟随重建。
 #[derive(Debug)]
 pub struct ResizeTracker {
@@ -448,6 +597,121 @@ mod tests {
         assert_eq!(
             tracker.poll(now + Duration::from_millis(20)),
             ResizeAction::Recreate(extent(900, 600))
+        );
+    }
+
+    #[test]
+    fn resize_anchor_maps_all_wmsz_edges_to_expected_wvr_align_flags() {
+        let cases = [
+            (
+                WIN32_WMSZ_LEFT,
+                ResizeAnchor::new(true, false),
+                WIN32_WVR_ALIGNRIGHT,
+                true,
+            ),
+            (
+                WIN32_WMSZ_TOP,
+                ResizeAnchor::new(false, true),
+                WIN32_WVR_ALIGNBOTTOM,
+                true,
+            ),
+            (
+                WIN32_WMSZ_TOPLEFT,
+                ResizeAnchor::new(true, true),
+                WIN32_WVR_ALIGNRIGHT | WIN32_WVR_ALIGNBOTTOM,
+                true,
+            ),
+            (
+                WIN32_WMSZ_TOPRIGHT,
+                ResizeAnchor::new(false, true),
+                WIN32_WVR_ALIGNBOTTOM,
+                true,
+            ),
+            (
+                WIN32_WMSZ_BOTTOMLEFT,
+                ResizeAnchor::new(true, false),
+                WIN32_WVR_ALIGNRIGHT,
+                true,
+            ),
+            (WIN32_WMSZ_RIGHT, ResizeAnchor::NONE, 0, false),
+            (WIN32_WMSZ_BOTTOM, ResizeAnchor::NONE, 0, false),
+            (WIN32_WMSZ_BOTTOMRIGHT, ResizeAnchor::NONE, 0, false),
+        ];
+
+        for (edge, expected_anchor, expected_flags, expected_active) in cases {
+            let anchor = ResizeAnchor::from_wmsz(edge).expect("known WMSZ edge");
+            assert_eq!(anchor, expected_anchor, "edge={edge}");
+            assert_eq!(anchor.wvr_align_flags(), expected_flags, "edge={edge}");
+            assert_eq!(anchor.is_active(), expected_active, "edge={edge}");
+            assert_eq!(
+                ResizeAnchor::from_bits(anchor.to_bits()),
+                anchor,
+                "edge={edge} bits round-trip"
+            );
+        }
+
+        assert_eq!(ResizeAnchor::from_wmsz(0), None);
+        assert_eq!(ResizeAnchor::from_wmsz(99), None);
+        assert!(!ResizeAnchor::NONE.is_active());
+        assert_eq!(ResizeAnchor::NONE.wvr_align_flags(), 0);
+    }
+
+    #[test]
+    fn resolve_nccalcsize_action_enforces_iconic_fullscreen_zoomed_and_anchor_rules() {
+        let top_left = ResizeAnchor::new(true, true);
+        let left = ResizeAnchor::new(true, false);
+        let top = ResizeAnchor::new(false, true);
+
+        // 最小化优先透传。
+        assert_eq!(
+            resolve_nccalcsize_action(false, true, false, false, true, top_left),
+            NcCalcSizeAction::PassThrough
+        );
+        assert_eq!(
+            resolve_nccalcsize_action(false, true, true, true, true, top_left),
+            NcCalcSizeAction::PassThrough
+        );
+        // 真全屏与 wparam == 0 返回 0。
+        assert_eq!(
+            resolve_nccalcsize_action(false, false, true, false, true, top_left),
+            NcCalcSizeAction::ReturnZero
+        );
+        assert_eq!(
+            resolve_nccalcsize_action(false, false, false, false, false, top_left),
+            NcCalcSizeAction::ReturnZero
+        );
+        // 带原生装饰透传。
+        assert_eq!(
+            resolve_nccalcsize_action(true, false, false, false, true, top_left),
+            NcCalcSizeAction::PassThrough
+        );
+        // 最大化忽略锚点，返回 0 配合 rcWork 钳制。
+        assert_eq!(
+            resolve_nccalcsize_action(false, false, false, true, true, top_left),
+            NcCalcSizeAction::AdjustAndReturn { wvr_flags: 0 }
+        );
+        // 非最大化按不动边返回 WVR_ALIGNRIGHT / WVR_ALIGNBOTTOM。
+        assert_eq!(
+            resolve_nccalcsize_action(false, false, false, false, true, left),
+            NcCalcSizeAction::AdjustAndReturn {
+                wvr_flags: WIN32_WVR_ALIGNRIGHT,
+            }
+        );
+        assert_eq!(
+            resolve_nccalcsize_action(false, false, false, false, true, top),
+            NcCalcSizeAction::AdjustAndReturn {
+                wvr_flags: WIN32_WVR_ALIGNBOTTOM,
+            }
+        );
+        assert_eq!(
+            resolve_nccalcsize_action(false, false, false, false, true, top_left),
+            NcCalcSizeAction::AdjustAndReturn {
+                wvr_flags: WIN32_WVR_ALIGNRIGHT | WIN32_WVR_ALIGNBOTTOM,
+            }
+        );
+        assert_eq!(
+            resolve_nccalcsize_action(false, false, false, false, true, ResizeAnchor::NONE),
+            NcCalcSizeAction::AdjustAndReturn { wvr_flags: 0 }
         );
     }
 }

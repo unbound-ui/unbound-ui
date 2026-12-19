@@ -1102,17 +1102,9 @@ pub(crate) const fn should_post_wake_on_size_change(
     width > 0 && height > 0 && !in_modal_loop
 }
 
-/// 无边框窗口对 `WM_NCCALCSIZE` 的处理决策。
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// 无边框窗口对 `WM_NCCALCSIZE` 的处理决策（复用共享 [`crate::resize::NcCalcSizeAction`]）。
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) enum BorderlessNcCalcSizeAction {
-    /// 透传给 `DefWindowProcW`（最小化图标态或带系统原生装饰窗口）。
-    PassThrough,
-    /// 无边框零非客户区直接返回 `LRESULT(0)`（系统级真全屏或 `wparam == 0`）。
-    ReturnZero,
-    /// 无边框 `wparam != 0` 时调整最大化工作区后返回 `LRESULT(0)`。
-    AdjustAndReturnZero,
-}
+pub(crate) type BorderlessNcCalcSizeAction = crate::resize::NcCalcSizeAction;
 
 /// 判定无边框窗口对 `WM_NCCALCSIZE` 的处理策略。
 #[must_use]
@@ -1121,22 +1113,18 @@ pub(crate) const fn resolve_borderless_nccalcsize_action(
     decorations: bool,
     is_iconic: bool,
     is_fullscreen: bool,
+    is_zoomed: bool,
     wparam_non_zero: bool,
+    anchor: crate::resize::ResizeAnchor,
 ) -> BorderlessNcCalcSizeAction {
-    if is_iconic {
-        return BorderlessNcCalcSizeAction::PassThrough;
-    }
-    if is_fullscreen {
-        return BorderlessNcCalcSizeAction::ReturnZero;
-    }
-    if !decorations {
-        return if wparam_non_zero {
-            BorderlessNcCalcSizeAction::AdjustAndReturnZero
-        } else {
-            BorderlessNcCalcSizeAction::ReturnZero
-        };
-    }
-    BorderlessNcCalcSizeAction::PassThrough
+    crate::resize::resolve_nccalcsize_action(
+        decorations,
+        is_iconic,
+        is_fullscreen,
+        is_zoomed,
+        wparam_non_zero,
+        anchor,
+    )
 }
 
 #[must_use]
@@ -1177,7 +1165,7 @@ mod win32 {
     use std::cell::RefCell;
     use std::path::PathBuf;
     use std::rc::Rc;
-    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
     use std::time::Duration;
 
     use ::windows::Win32::Foundation::{
@@ -1237,7 +1225,8 @@ mod win32 {
         WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
         WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_PAINT, WM_POWERBROADCAST, WM_QUIT,
         WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTEXT,
-        WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSCOLORCHANGE, WM_SYSCOMMAND,
+        WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SIZING, WM_SYSCHAR, WM_SYSCOLORCHANGE,
+        WM_SYSCOMMAND,
         WM_SYSKEYDOWN, WM_SYSKEYUP, WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WM_WTSSESSION_CHANGE,
         WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOPMOST,
         WS_EX_TRANSPARENT, WS_SYSMENU,
@@ -1406,9 +1395,9 @@ mod win32 {
         }
     }
 
-    /// 模态缩放即时帧的最小间隔：防止同 1~2ms 内连续重入两次 `WM_SIZE` 触发冗余整帧绘制。
-    /// 被节流的最新尺寸仍保留在 `push_coalesced_event` 队列中，由下一次 `WM_SIZE` 或退出模态后的主循环兜底消费。
-    const MODAL_FRAME_MIN_INTERVAL: Duration = Duration::from_millis(2);
+    /// 模态缩放即时帧的最小间隔：设为 `Duration::ZERO`，仅保留 `MODAL_FRAME_BUSY` 防重入守卫，
+    /// 确保高频连续 `WM_SIZE` 不跳过最新尺寸帧。
+    pub(crate) const MODAL_FRAME_MIN_INTERVAL: std::time::Duration = std::time::Duration::ZERO;
 
     std::thread_local! {
         /// 在 `DispatchMessageW` 进入系统模态缩放循环期间挂载的单步即时渲染回调。
@@ -1833,6 +1822,8 @@ mod win32 {
         click_through: Arc<AtomicBool>,
         /// 与 `Window` 共享的系统级真全屏标记，避免 `WM_NCCALCSIZE` 将全屏裁切至 `rcWork`。
         fullscreen: Arc<AtomicBool>,
+        /// 与 `Window` 共享的拖拽缩放不动边锚点位标志（[`crate::resize::ResizeAnchor`]）。
+        resize_anchor: Arc<AtomicU8>,
         tracking_leave: std::cell::Cell<bool>,
         minimized: std::cell::Cell<bool>,
         last_modifiers: std::cell::Cell<Modifiers>,
@@ -2055,12 +2046,18 @@ mod win32 {
         match msg {
             WM_NCCALCSIZE => {
                 let is_iconic = unsafe { IsIconic(hwnd) }.as_bool();
+                let is_zoomed = unsafe { IsZoomed(hwnd) }.as_bool();
                 let is_fullscreen = data.fullscreen.load(Ordering::Acquire);
+                let anchor = crate::resize::ResizeAnchor::from_bits(
+                    data.resize_anchor.load(Ordering::Acquire),
+                );
                 match resolve_borderless_nccalcsize_action(
                     data.decorations,
                     is_iconic,
                     is_fullscreen,
+                    is_zoomed,
                     wparam.0 != 0,
+                    anchor,
                 ) {
                     BorderlessNcCalcSizeAction::PassThrough => {
                         // 最小化图标态或带原生装饰窗口交回系统默认计算，
@@ -2071,8 +2068,8 @@ mod win32 {
                         // 系统级真全屏或无边框 wparam == 0 时统一按零非客户区返回 0。
                         LRESULT(0)
                     }
-                    BorderlessNcCalcSizeAction::AdjustAndReturnZero => {
-                        if unsafe { IsZoomed(hwnd) }.as_bool() {
+                    BorderlessNcCalcSizeAction::AdjustAndReturn { wvr_flags } => {
+                        if is_zoomed {
                             let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
                             let monitor =
                                 unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
@@ -2084,7 +2081,7 @@ mod win32 {
                                 params.rgrc[0] = mi.rcWork;
                             }
                         }
-                        LRESULT(0)
+                        LRESULT(wvr_flags)
                     }
                 }
             }
@@ -2239,6 +2236,8 @@ mod win32 {
             }
             WM_NCLBUTTONUP => {
                 data.nc_mouse_down_or_sizemove.set(false);
+                data.resize_anchor
+                    .store(crate::resize::ResizeAnchor::NONE.to_bits(), Ordering::Release);
                 let ht = wparam.0 as u32;
                 if ht == HTCLOSE {
                     let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
@@ -2279,6 +2278,8 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_DESTROY => {
+                data.resize_anchor
+                    .store(crate::resize::ResizeAnchor::NONE.to_bits(), Ordering::Release);
                 if data.clipboard_listener_registered.replace(false) {
                     let _ = unsafe { RemoveClipboardFormatListener(hwnd) };
                 }
@@ -2334,8 +2335,18 @@ mod win32 {
                 MainLoopHeartbeat::global().push_modal_loop();
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
+            WM_SIZING => {
+                if let Some(anchor) = crate::resize::ResizeAnchor::from_wmsz(wparam.0) {
+                    data.resize_anchor
+                        .store(anchor.to_bits(), Ordering::Release);
+                    data.nc_mouse_down_or_sizemove.set(true);
+                }
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
             WM_EXITSIZEMOVE => {
                 data.nc_mouse_down_or_sizemove.set(false);
+                data.resize_anchor
+                    .store(crate::resize::ResizeAnchor::NONE.to_bits(), Ordering::Release);
                 MainLoopHeartbeat::global().pop_modal_loop();
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
@@ -2598,6 +2609,8 @@ mod win32 {
             }
             WM_KILLFOCUS => {
                 data.nc_mouse_down_or_sizemove.set(false);
+                data.resize_anchor
+                    .store(crate::resize::ResizeAnchor::NONE.to_bits(), Ordering::Release);
                 // 若焦点流向本窗口的嵌入式子窗口（例如 ChildWindowHost / WebView2），激活焦点与 IME 让渡态。
                 let next_focus = HWND(wparam.0 as *mut c_void);
                 let yielded_to_child = !next_focus.0.is_null()
@@ -2789,6 +2802,8 @@ mod win32 {
                 );
                 data.mouse_down_inside.set(false);
                 data.nc_mouse_down_or_sizemove.set(false);
+                data.resize_anchor
+                    .store(crate::resize::ResizeAnchor::NONE.to_bits(), Ordering::Release);
                 data.pressed_mouse_mask.set(0);
                 data.tracking_leave.set(false);
                 if plan.release_capture {
@@ -2804,6 +2819,8 @@ mod win32 {
             WM_CAPTURECHANGED => {
                 data.mouse_down_inside.set(false);
                 data.nc_mouse_down_or_sizemove.set(false);
+                data.resize_anchor
+                    .store(crate::resize::ResizeAnchor::NONE.to_bits(), Ordering::Release);
                 data.pressed_mouse_mask.set(0);
                 data.tracking_leave.set(false);
                 let new_capture_is_self = lparam.0 == hwnd.0 as isize;
@@ -3361,6 +3378,7 @@ mod win32 {
         let cursor = Arc::new(AtomicU32::new(CursorIcon::Default.to_u32()));
         let click_through = Arc::new(AtomicBool::new(config.floating_policy.click_through));
         let fullscreen = Arc::new(AtomicBool::new(false));
+        let resize_anchor = Arc::new(AtomicU8::new(crate::resize::ResizeAnchor::NONE.to_bits()));
         let (eff_max_w, eff_max_h) = config.effective_max_size();
         let geometry_control = Arc::new(std::sync::Mutex::new(
             crate::win32_window::Win32WindowGeometryControl::new(
@@ -3387,6 +3405,7 @@ mod win32 {
             cursor: Arc::clone(&cursor),
             click_through: Arc::clone(&click_through),
             fullscreen: Arc::clone(&fullscreen),
+            resize_anchor: Arc::clone(&resize_anchor),
             tracking_leave: std::cell::Cell::new(false),
             minimized: std::cell::Cell::new(false),
             last_modifiers: std::cell::Cell::new(Modifiers::default()),
@@ -3613,7 +3632,8 @@ mod win32 {
                 redraw_requested,
                 destroyed,
             )
-            .with_content_shield(content_shield),
+            .with_content_shield(content_shield)
+            .with_resize_anchor(resize_anchor),
         );
         // AccessKit SubclassingAdapter 必须在 ShowWindow 之前完成窗口子类化（否则 IsWindowVisible
         // 为真会导致 WM_GETOBJECT 永久失效），且其惰性激活在辅助技术接入前几乎零开销，故不纳入延迟列表。
@@ -3779,6 +3799,7 @@ mod win32 {
         let cursor = Arc::new(AtomicU32::new(CursorIcon::Default.to_u32()));
         let click_through = Arc::new(AtomicBool::new(false));
         let fullscreen = Arc::new(AtomicBool::new(false));
+        let resize_anchor = Arc::new(AtomicU8::new(crate::resize::ResizeAnchor::NONE.to_bits()));
         let geometry_control = Arc::new(std::sync::Mutex::new(
             crate::win32_window::Win32WindowGeometryControl::default(),
         ));
@@ -3797,6 +3818,7 @@ mod win32 {
             cursor: Arc::clone(&cursor),
             click_through: Arc::clone(&click_through),
             fullscreen: Arc::clone(&fullscreen),
+            resize_anchor: Arc::clone(&resize_anchor),
             tracking_leave: std::cell::Cell::new(false),
             minimized: std::cell::Cell::new(false),
             last_modifiers: std::cell::Cell::new(Modifiers::default()),
@@ -3867,7 +3889,8 @@ mod win32 {
                 destroyed,
             )
             .with_popup_id(popup_id)
-            .with_content_shield(content_shield),
+            .with_content_shield(content_shield)
+            .with_resize_anchor(resize_anchor),
         );
         // 轻量原生弹出窗的语义已由宿主树 `overlay.a11y` 统一承载，且主循环不泵弹出窗无障碍，
         // 此处不单独挂载 Win32 UIA，避免在 `ShowWindow` 之后误触发 `UiaProvider::new skipped` 告警。
@@ -4114,6 +4137,14 @@ mod win32 {
                             return;
                         }
                         let now = Instant::now();
+                        let active_anchor = crate::resize::ResizeAnchor::from_bits(
+                            entry.user_data.resize_anchor.load(Ordering::Acquire),
+                        );
+                        entry.state.set_resize_anchor(active_anchor);
+                        entry.state.set_modal_resize_active(
+                            entry.user_data.nc_mouse_down_or_sizemove.get()
+                                || active_anchor.is_active(),
+                        );
                         entry
                             .state
                             .set_pointer_captured(entry.window.has_mouse_capture());
@@ -4148,6 +4179,13 @@ mod win32 {
             }
 
             for entry in &mut windows {
+                let active_anchor = crate::resize::ResizeAnchor::from_bits(
+                    entry.user_data.resize_anchor.load(Ordering::Acquire),
+                );
+                entry.state.set_resize_anchor(active_anchor);
+                entry.state.set_modal_resize_active(
+                    entry.user_data.nc_mouse_down_or_sizemove.get() || active_anchor.is_active(),
+                );
                 let events: Vec<PlatformEvent> =
                     entry.user_data.events.borrow_mut().drain(..).collect();
 
@@ -5224,34 +5262,96 @@ mod style_tests {
             );
         }
 
-        // WM_NCCALCSIZE：最小化与装饰窗口透传；无边框无论 wparam 是否为 0 均按零非客户区处理。
+        // WM_NCCALCSIZE：最小化与装饰窗口透传；真全屏与 wparam == 0 返回 0；
+        // 最大化忽略锚点返回 0；非最大化按不动边返回 WVR_ALIGN*，并与子类化边框完全一致。
+        let top_left = crate::resize::ResizeAnchor::new(true, true);
+        let left = crate::resize::ResizeAnchor::new(true, false);
+        let top = crate::resize::ResizeAnchor::new(false, true);
         assert_eq!(
-            resolve_borderless_nccalcsize_action(false, true, false, false),
+            resolve_borderless_nccalcsize_action(false, true, false, false, false, top_left),
             BorderlessNcCalcSizeAction::PassThrough
         );
         assert_eq!(
-            resolve_borderless_nccalcsize_action(false, true, true, true),
+            resolve_borderless_nccalcsize_action(false, true, true, true, true, top_left),
             BorderlessNcCalcSizeAction::PassThrough
         );
         assert_eq!(
-            resolve_borderless_nccalcsize_action(false, false, true, true),
+            resolve_borderless_nccalcsize_action(false, false, true, false, true, top_left),
             BorderlessNcCalcSizeAction::ReturnZero
         );
         assert_eq!(
-            resolve_borderless_nccalcsize_action(false, false, false, false),
+            resolve_borderless_nccalcsize_action(false, false, false, false, false, top_left),
             BorderlessNcCalcSizeAction::ReturnZero
         );
         assert_eq!(
-            resolve_borderless_nccalcsize_action(false, false, false, true),
-            BorderlessNcCalcSizeAction::AdjustAndReturnZero
+            resolve_borderless_nccalcsize_action(false, false, false, true, true, top_left),
+            BorderlessNcCalcSizeAction::AdjustAndReturn { wvr_flags: 0 }
         );
         assert_eq!(
-            resolve_borderless_nccalcsize_action(true, false, false, false),
+            resolve_borderless_nccalcsize_action(false, false, false, false, true, left),
+            BorderlessNcCalcSizeAction::AdjustAndReturn {
+                wvr_flags: crate::resize::WIN32_WVR_ALIGNRIGHT,
+            }
+        );
+        assert_eq!(
+            resolve_borderless_nccalcsize_action(false, false, false, false, true, top),
+            BorderlessNcCalcSizeAction::AdjustAndReturn {
+                wvr_flags: crate::resize::WIN32_WVR_ALIGNBOTTOM,
+            }
+        );
+        assert_eq!(
+            resolve_borderless_nccalcsize_action(false, false, false, false, true, top_left),
+            BorderlessNcCalcSizeAction::AdjustAndReturn {
+                wvr_flags: crate::resize::WIN32_WVR_ALIGNRIGHT | crate::resize::WIN32_WVR_ALIGNBOTTOM,
+            }
+        );
+        assert_eq!(
+            resolve_borderless_nccalcsize_action(true, false, false, false, false, top_left),
             BorderlessNcCalcSizeAction::PassThrough
         );
         assert_eq!(
-            resolve_borderless_nccalcsize_action(true, false, false, true),
+            resolve_borderless_nccalcsize_action(true, false, false, false, true, top_left),
             BorderlessNcCalcSizeAction::PassThrough
+        );
+        // 主窗口与自定义边框子类化过程必须共享完全一致的 WM_NCCALCSIZE 决议。
+        for is_iconic in [false, true] {
+            for is_zoomed in [false, true] {
+                for wparam_non_zero in [false, true] {
+                    for anchor in [
+                        crate::resize::ResizeAnchor::NONE,
+                        left,
+                        top,
+                        top_left,
+                    ] {
+                        assert_eq!(
+                            resolve_borderless_nccalcsize_action(
+                                false,
+                                is_iconic,
+                                false,
+                                is_zoomed,
+                                wparam_non_zero,
+                                anchor,
+                            ),
+                            crate::win32_frame::resolve_subclass_nccalcsize_action(
+                                is_iconic,
+                                is_zoomed,
+                                wparam_non_zero,
+                                anchor,
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn modal_frame_min_interval_is_zero() {
+        assert_eq!(
+            win32::MODAL_FRAME_MIN_INTERVAL,
+            std::time::Duration::ZERO,
+            "modal WM_SIZE immediate frame must not drop latest size frames via time throttling"
         );
     }
 

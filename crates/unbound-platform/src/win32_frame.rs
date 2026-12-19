@@ -12,7 +12,7 @@
 //!   - Windows 10 / 11 窗口阴影恢复（`DwmExtendFrameIntoClientArea`）。
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering};
 
 pub use unbound_math::Rect;
 
@@ -100,6 +100,8 @@ pub struct FrameHitMetrics {
     pub backdrop_material_raw: AtomicI32,
     /// Tracks whether the first `WM_SHOWWINDOW` DWM backdrop refresh has already run.
     pub first_show_refreshed: AtomicBool,
+    /// 当前活跃的拖拽缩放不动边锚点位标志（[`crate::resize::ResizeAnchor`]）。
+    pub resize_anchor: AtomicU8,
     /// 透明覆盖层模式下的动态鼠标穿透策略（为 `Some` 时非交互区返回 `HTTRANSPARENT`）。
     pub pass_through_policy:
         std::sync::RwLock<Option<crate::overlay_host::HitTestPassThroughPolicy>>,
@@ -117,6 +119,7 @@ impl FrameHitMetrics {
                 WindowBackdropMaterial::None.dwm_backdrop_type_raw(),
             ),
             first_show_refreshed: AtomicBool::new(false),
+            resize_anchor: AtomicU8::new(crate::resize::ResizeAnchor::NONE.to_bits()),
             pass_through_policy: std::sync::RwLock::new(None),
             ..Default::default()
         }
@@ -695,9 +698,16 @@ pub(crate) mod win32 {
 
             match msg {
                 WM_NCCALCSIZE => {
+                    let is_iconic = IsIconic(hwnd).as_bool();
+                    let is_zoomed = IsZoomed(hwnd).as_bool();
+                    let anchor = crate::resize::ResizeAnchor::from_bits(
+                        metrics.resize_anchor.load(Ordering::Acquire),
+                    );
                     match super::resolve_subclass_nccalcsize_action(
-                        IsIconic(hwnd).as_bool(),
+                        is_iconic,
+                        is_zoomed,
                         wparam.0 != 0,
+                        anchor,
                     ) {
                         super::SubclassNcCalcSizeAction::PassThrough => {
                             // 最小化图标态交还默认非客户区计算，避免恢复首帧异常。
@@ -707,9 +717,9 @@ pub(crate) mod win32 {
                             // 无边框模式 wparam == 0 时统一按零非客户区返回 0，避免透传默认标题栏区域。
                             LRESULT(0)
                         }
-                        super::SubclassNcCalcSizeAction::AdjustAndReturnZero => {
+                        super::SubclassNcCalcSizeAction::AdjustAndReturn { wvr_flags } => {
                             let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
-                            if IsZoomed(hwnd).as_bool() {
+                            if is_zoomed {
                                 // 最大化模式：钳制到显示器工作区以消除 8px 溢出
                                 let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
                                 let mut mi = MONITORINFO {
@@ -720,9 +730,26 @@ pub(crate) mod win32 {
                                     params.rgrc[0] = mi.rcWork;
                                 }
                             }
-                            LRESULT(0)
+                            LRESULT(wvr_flags)
                         }
                     }
+                }
+                0x0214 /* WM_SIZING */ => {
+                    if let Some(anchor) = crate::resize::ResizeAnchor::from_wmsz(wparam.0) {
+                        metrics
+                            .resize_anchor
+                            .store(anchor.to_bits(), Ordering::Release);
+                    }
+                    DefSubclassProc(hwnd, msg, wparam, lparam)
+                }
+                0x0232 /* WM_EXITSIZEMOVE */
+                | 0x001F /* WM_CANCELMODE */
+                | 0x0215 /* WM_CAPTURECHANGED */ => {
+                    metrics.resize_anchor.store(
+                        crate::resize::ResizeAnchor::NONE.to_bits(),
+                        Ordering::Release,
+                    );
+                    DefSubclassProc(hwnd, msg, wparam, lparam)
                 }
                 WM_NCHITTEST => {
                     // 低 16 位 = X，高 16 位 = Y（屏幕坐标）
@@ -848,6 +875,10 @@ pub(crate) mod win32 {
                     DefSubclassProc(hwnd, msg, wparam, lparam)
                 }
                 WM_NCDESTROY => {
+                    metrics.resize_anchor.store(
+                        crate::resize::ResizeAnchor::NONE.to_bits(),
+                        Ordering::Release,
+                    );
                     destroy_owned_window_icons(hwnd.0 as isize);
                     unregister_subclass_metrics(hwnd.0 as isize);
                     unregister_borderless_dwm_config(hwnd.0 as isize);
@@ -1904,32 +1935,27 @@ pub(crate) const fn resolve_subclass_nc_action(msg: u32) -> SubclassNcAction {
     }
 }
 
-/// 无边框子类化窗口过程对 `WM_NCCALCSIZE` 的处理决策。
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// 无边框子类化窗口过程对 `WM_NCCALCSIZE` 的处理决策（复用共享 [`crate::resize::NcCalcSizeAction`]）。
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) enum SubclassNcCalcSizeAction {
-    /// 最小化图标态交回 `DefSubclassProc`。
-    PassThrough,
-    /// 无边框 `wparam == 0` 时直接返回 `LRESULT(0)`。
-    ReturnZero,
-    /// 无边框 `wparam != 0` 时调整最大化工作区后返回 `LRESULT(0)`。
-    AdjustAndReturnZero,
-}
+pub(crate) type SubclassNcCalcSizeAction = crate::resize::NcCalcSizeAction;
 
 /// 判定无边框子类化窗口过程对 `WM_NCCALCSIZE` 的处理策略。
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const fn resolve_subclass_nccalcsize_action(
     is_iconic: bool,
+    is_zoomed: bool,
     wparam_non_zero: bool,
+    anchor: crate::resize::ResizeAnchor,
 ) -> SubclassNcCalcSizeAction {
-    if is_iconic {
-        SubclassNcCalcSizeAction::PassThrough
-    } else if wparam_non_zero {
-        SubclassNcCalcSizeAction::AdjustAndReturnZero
-    } else {
-        SubclassNcCalcSizeAction::ReturnZero
-    }
+    crate::resize::resolve_nccalcsize_action(
+        false,
+        is_iconic,
+        false,
+        is_zoomed,
+        wparam_non_zero,
+        anchor,
+    )
 }
 
 /// 重刷无边框窗口的 DWM 圆角、帧扩展（含活跃后景材质）与 `SWP_FRAMECHANGED`。
@@ -2609,22 +2635,48 @@ mod tests {
             SubclassNcAction::Unhandled
         );
 
-        // WM_NCCALCSIZE：最小化透传，其余无论 wparam 是否为 0 均按无边框零非客户区处理。
+        // WM_NCCALCSIZE：最小化透传，wparam == 0 返回 0，最大化忽略锚点，非最大化按不动边返回 WVR_ALIGN*。
         assert_eq!(
-            resolve_subclass_nccalcsize_action(true, false),
+            resolve_subclass_nccalcsize_action(true, false, false, crate::resize::ResizeAnchor::NONE),
             SubclassNcCalcSizeAction::PassThrough
         );
         assert_eq!(
-            resolve_subclass_nccalcsize_action(true, true),
+            resolve_subclass_nccalcsize_action(
+                true,
+                true,
+                true,
+                crate::resize::ResizeAnchor::new(true, true)
+            ),
             SubclassNcCalcSizeAction::PassThrough
         );
         assert_eq!(
-            resolve_subclass_nccalcsize_action(false, false),
+            resolve_subclass_nccalcsize_action(
+                false,
+                false,
+                false,
+                crate::resize::ResizeAnchor::new(true, true)
+            ),
             SubclassNcCalcSizeAction::ReturnZero
         );
         assert_eq!(
-            resolve_subclass_nccalcsize_action(false, true),
-            SubclassNcCalcSizeAction::AdjustAndReturnZero
+            resolve_subclass_nccalcsize_action(
+                false,
+                true,
+                true,
+                crate::resize::ResizeAnchor::new(true, true)
+            ),
+            SubclassNcCalcSizeAction::AdjustAndReturn { wvr_flags: 0 }
+        );
+        assert_eq!(
+            resolve_subclass_nccalcsize_action(
+                false,
+                false,
+                true,
+                crate::resize::ResizeAnchor::new(true, true)
+            ),
+            SubclassNcCalcSizeAction::AdjustAndReturn {
+                wvr_flags: crate::resize::WIN32_WVR_ALIGNRIGHT | crate::resize::WIN32_WVR_ALIGNBOTTOM,
+            }
         );
     }
 

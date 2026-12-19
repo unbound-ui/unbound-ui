@@ -562,6 +562,18 @@ impl NativeWindow {
         }
     }
 
+    /// 读取当前活跃的拖拽缩放不动边锚点（非 Win32 后端恒返回 [`crate::resize::ResizeAnchor::NONE`]）。
+    #[must_use]
+    pub fn resize_anchor(&self) -> crate::resize::ResizeAnchor {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.resize_anchor(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => {
+                crate::resize::ResizeAnchor::NONE
+            }
+        }
+    }
+
     /// 切换跨平台系统级真全屏状态（Win32 无边框铺满 `rcMonitor` 并支持退出无损还原）。
     pub fn set_fullscreen(&self, fullscreen: bool) {
         match &self.inner {
