@@ -9963,8 +9963,15 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         };
                         ctx.runtime.sync_renderer_exploded_view(renderer);
                         ctx.runtime.sync_renderer_compare_diff_params(renderer);
-                        let pending_roi_ticket =
-                            ctx.runtime.prepare_post_frame_roi_capture(renderer);
+                        let splash_showing_only =
+                            splash_overlay.as_ref().is_some_and(|(_, phase, _)| {
+                                matches!(phase, crate::splash::SplashPhase::Showing)
+                            });
+                        let pending_roi_ticket = if splash_showing_only {
+                            None
+                        } else {
+                            ctx.runtime.prepare_post_frame_roi_capture(renderer)
+                        };
                         let (scene_data, render_captures) =
                             ctx.runtime.scene_and_render_captures_mut();
                         let capture_node_spans = if capture_armed {
@@ -10101,6 +10108,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                         state.pacer.request_frame(redraw_now);
                                         window.request_redraw();
                                     }
+                                } else if pending_roi_ticket.is_none() && ctx.runtime.dirty() != crate::DirtyFlags::NONE {
+                                    let redraw_now = Instant::now();
+                                    state.pacer.request_frame(redraw_now);
+                                    window.request_redraw();
                                 }
                                 present_damage = dmg;
                                 ctx.frame_dropped = false;

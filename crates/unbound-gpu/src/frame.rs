@@ -8120,7 +8120,8 @@ impl Renderer {
         image_previously_rendered: bool,
         wsi_preserves_contents: bool,
     ) -> Result<FrameStats, GpuError> {
-        self.render_external_with_damage(
+        self.external_supports_transfer_src = acquired.supports_transfer_src;
+        let res = self.render_external_with_damage(
             scene,
             acquired.image,
             acquired.view,
@@ -8135,7 +8136,9 @@ impl Renderer {
             image_previously_rendered,
             wsi_preserves_contents,
             vk::ImageLayout::PRESENT_SRC_KHR,
-        )
+        );
+        self.external_supports_transfer_src = true;
+        res
     }
 
     /// 结合 [`crate::surface::Swapchain`] 的每图脏区历史环执行单帧交换链渲染。

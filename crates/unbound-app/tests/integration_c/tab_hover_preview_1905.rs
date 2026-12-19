@@ -2090,3 +2090,397 @@ fn multi_target_split_live_preview_pre_overlay_z_isolation_and_paint_only_redraw
     );
     assert_eq!(harness.runtime().active_preview_next_deadline_ms(), None);
 }
+
+#[test]
+fn tick_tab_switch_does_not_overwrite_previous_tab_snapshot_with_new_tab() {
+    struct TickSwitchTabApp;
+
+    struct TickSwitchTabState {
+        active_tab: u8,
+        pending_switch_to: Option<u8>,
+        preview_a_handle: Option<unbound_app::ExternalTextureHandle>,
+        preview_b_handle: Option<unbound_app::ExternalTextureHandle>,
+        show_previews: bool,
+    }
+
+    impl Application for TickSwitchTabApp {
+        type State = TickSwitchTabState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            Self::State {
+                active_tab: 0,
+                pending_switch_to: None,
+                preview_a_handle: None,
+                preview_b_handle: None,
+                show_previews: false,
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if matches!(event, AppEvent::Tick { .. })
+                && let Some(next_tab) = state.pending_switch_to.take()
+            {
+                state.active_tab = next_tab;
+                return EventOutcome::new(DirtyFlags::PAINT | DirtyFlags::LAYOUT);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let fill = if state.active_tab == 0 {
+                u32::from(Token::ACCENT.raw())
+            } else {
+                u32::from(Token::SUCCESS.raw())
+            };
+            ui.container(
+                0x2354_0100,
+                RawNodeDesc::container().size(560.0, 240.0),
+                |root| {
+                    root.container(
+                        0x2354_0101,
+                        RawNodeDesc::container()
+                            .absolute()
+                            .bounds(16.0, 16.0, 280.0, 180.0)
+                            .fill(fill),
+                        |_| {},
+                    );
+                    if state.show_previews {
+                        if let Some(h_a) = state.preview_a_handle {
+                            root.container(
+                                0x2354_0110,
+                                RawNodeDesc::container()
+                                    .absolute()
+                                    .bounds(320.0, 16.0, 180.0, 80.0),
+                                |ui| {
+                                    let desc = ExternalTextureDesc::sharp(
+                                        h_a,
+                                        Vec2::new(180.0, 80.0),
+                                        ObjectFit::Fill,
+                                    )
+                                    .with_filter(ExternalTextureFilter::Bilinear);
+                                    ui.image_external_with(0x2354_0112, desc);
+                                },
+                            );
+                        }
+                        if let Some(h_b) = state.preview_b_handle {
+                            root.container(
+                                0x2354_0111,
+                                RawNodeDesc::container()
+                                    .absolute()
+                                    .bounds(320.0, 112.0, 180.0, 80.0),
+                                |ui| {
+                                    let desc = ExternalTextureDesc::sharp(
+                                        h_b,
+                                        Vec2::new(180.0, 80.0),
+                                        ObjectFit::Fill,
+                                    )
+                                    .with_filter(ExternalTextureFilter::Bilinear);
+                                    ui.image_external_with(0x2354_0113, desc);
+                                },
+                            );
+                        }
+                    }
+                },
+            );
+        }
+    }
+
+    let pool = SnapshotCachePool::with_defaults();
+    let key_a = SnapshotCacheKey::new(0x2354_0001);
+    let key_b = SnapshotCacheKey::new(0x2354_0002);
+    let roi = [16.0, 16.0, 280.0, 180.0];
+
+    let mut harness = match OffscreenTestHarness::try_new(TickSwitchTabApp, 560, 240) {
+        Ok(h) => h.with_on_before_render(move |rt| {
+            let active_key = if rt.state().active_tab == 0 {
+                key_a
+            } else {
+                key_b
+            };
+            rt.set_active_preview_capture_targets([ActivePreviewCaptureTarget::new(
+                active_key, roi,
+            )]);
+        }),
+        Err(OffscreenInitError::NoVulkanDevice(_)) => {
+            eprintln!("[skip] no Vulkan device available");
+            return;
+        }
+        Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
+    };
+    harness
+        .runtime_mut()
+        .attach_snapshot_cache_pool(pool.clone());
+
+    // 1. 初始在标签 A（ACCENT）渲染并捕获入池。
+    let frame_a = harness.render_frame(0.0).expect("render tab A frame");
+    let color_a = frame_a.pixel(140, 100);
+    let entry_a_before = pool.peek(key_a).expect("tab A snapshot must be captured");
+    let rev_a_before = entry_a_before.content_revision;
+    assert!(pool.peek(key_b).is_none());
+
+    // 2. 模拟在 `on_before_render` 之后的 `AppEvent::Tick` 中切换激活标签到 B（返回 DirtyFlags::LAYOUT）：
+    //    当帧渲染的已是标签 B，绝不能用旧目标键 `key_a` 把标签 B 覆写进 `key_a`！
+    harness.runtime_mut().state_mut().pending_switch_to = Some(1);
+    let frame_switch = harness
+        .render_frame(0.016)
+        .expect("render tick-switch frame");
+    let color_b = frame_switch.pixel(140, 100);
+    assert_ne!(
+        [color_a[0], color_a[1], color_a[2]],
+        [color_b[0], color_b[1], color_b[2]],
+        "tab A and tab B must render distinct colors"
+    );
+    let entry_a_after_switch = pool.peek(key_a).expect("tab A snapshot must remain intact");
+    assert_eq!(
+        entry_a_after_switch.content_revision, rev_a_before,
+        "switching tab during Tick must NOT overwrite previous tab A snapshot with tab B content"
+    );
+    assert_eq!(
+        pool.stats().total_in_place_overwrites,
+        0,
+        "stale target on tick-switch frame must not overwrite tab A in place"
+    );
+
+    // 3. 下一帧 `on_before_render` 更新目标为 `key_b` 并捕获标签 B，同时保留标签 A 原貌。
+    let _ = harness
+        .render_frame(0.016)
+        .expect("render post-switch frame to capture tab B");
+    assert!(
+        pool.peek(key_b).is_some(),
+        "tab B snapshot must be captured on the follow-up frame"
+    );
+    assert_eq!(
+        pool.stats().total_in_place_overwrites,
+        0,
+        "tab A must still never have been overwritten"
+    );
+
+    // 4. 同时把标签 A 与标签 B 的 L1 快照绘制到浮层，验证两者像素分别忠实还原 A 与 B，零串页。
+    let h_a = match harness.runtime_mut().resolve_preview_source(key_a, None) {
+        ResolvedPreviewTexture::L1WarmSnapshot(h) => h.handle,
+        other => panic!("expected L1WarmSnapshot for tab A, got {other:?}"),
+    };
+    let h_b = match harness.runtime_mut().resolve_preview_source(key_b, None) {
+        ResolvedPreviewTexture::L1WarmSnapshot(h) => h.handle,
+        other => panic!("expected L1WarmSnapshot for tab B, got {other:?}"),
+    };
+    harness.runtime_mut().state_mut().preview_a_handle = Some(h_a);
+    harness.runtime_mut().state_mut().preview_b_handle = Some(h_b);
+    harness.runtime_mut().state_mut().show_previews = true;
+    harness.runtime_mut().invalidate();
+    let frame_verify = harness
+        .render_frame(0.016)
+        .expect("render both tab previews");
+    assert_rgb_within(
+        frame_verify.pixel(410, 56),
+        [color_a[0], color_a[1], color_a[2]],
+        3,
+        "inactive tab A L1 preview must still match tab A color, not tab B",
+    );
+    assert_rgb_within(
+        frame_verify.pixel(410, 152),
+        [color_b[0], color_b[1], color_b[2]],
+        3,
+        "active tab B L1 preview must match tab B color",
+    );
+}
+
+#[test]
+fn content_transition_fade_in_does_not_capture_mid_transition_blank_frame() {
+    use unbound_app::{ContentPageSpec, ContentTransitionHostDesc, MotionPolicy, TransitionMode};
+
+    struct TransitionTabApp;
+
+    struct TransitionTabState {
+        active_page: u64,
+        preview_a_handle: Option<unbound_app::ExternalTextureHandle>,
+        preview_b_handle: Option<unbound_app::ExternalTextureHandle>,
+        show_previews: bool,
+    }
+
+    impl Application for TransitionTabApp {
+        type State = TransitionTabState;
+
+        fn init(&mut self, ctx: &mut AppContext) -> Self::State {
+            ctx.motion_policy = MotionPolicy::normal();
+            Self::State {
+                active_page: 1,
+                preview_a_handle: None,
+                preview_b_handle: None,
+                show_previews: false,
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let desc = ContentTransitionHostDesc::new(
+                vec![
+                    ContentPageSpec::new(1).with_transition_mode(TransitionMode::SingleEnter),
+                    ContentPageSpec::new(2).with_transition_mode(TransitionMode::SingleEnter),
+                ],
+                state.active_page,
+            );
+            ui.container(
+                0x2354_0200,
+                RawNodeDesc::container().size(560.0, 240.0),
+                |root| {
+                    root.container(
+                        0x2354_0201,
+                        RawNodeDesc::container()
+                            .absolute()
+                            .bounds(16.0, 16.0, 280.0, 180.0),
+                        |slot| {
+                            slot.content_transition_host(0x2354_0202, desc, |host, page_id| {
+                                let fill = if page_id == 1 {
+                                    u32::from(Token::ACCENT.raw())
+                                } else {
+                                    u32::from(Token::WARNING.raw())
+                                };
+                                host.container(
+                                    0x2354_0210 + page_id,
+                                    RawNodeDesc::container().size(280.0, 180.0).fill(fill),
+                                    |_| {},
+                                );
+                            });
+                        },
+                    );
+                    if state.show_previews {
+                        if let Some(h_a) = state.preview_a_handle {
+                            root.container(
+                                0x2354_0220,
+                                RawNodeDesc::container()
+                                    .absolute()
+                                    .bounds(320.0, 16.0, 180.0, 80.0),
+                                |ui| {
+                                    let desc = ExternalTextureDesc::sharp(
+                                        h_a,
+                                        Vec2::new(180.0, 80.0),
+                                        ObjectFit::Fill,
+                                    )
+                                    .with_filter(ExternalTextureFilter::Bilinear);
+                                    ui.image_external_with(0x2354_0222, desc);
+                                },
+                            );
+                        }
+                        if let Some(h_b) = state.preview_b_handle {
+                            root.container(
+                                0x2354_0221,
+                                RawNodeDesc::container()
+                                    .absolute()
+                                    .bounds(320.0, 112.0, 180.0, 80.0),
+                                |ui| {
+                                    let desc = ExternalTextureDesc::sharp(
+                                        h_b,
+                                        Vec2::new(180.0, 80.0),
+                                        ObjectFit::Fill,
+                                    )
+                                    .with_filter(ExternalTextureFilter::Bilinear);
+                                    ui.image_external_with(0x2354_0223, desc);
+                                },
+                            );
+                        }
+                    }
+                },
+            );
+        }
+    }
+
+    let pool = SnapshotCachePool::with_defaults();
+    let key_a = SnapshotCacheKey::new(0x2354_0011);
+    let key_b = SnapshotCacheKey::new(0x2354_0012);
+    let roi = [16.0, 16.0, 280.0, 180.0];
+
+    let mut harness = match OffscreenTestHarness::try_new(TransitionTabApp, 560, 240) {
+        Ok(h) => h.with_on_before_render(move |rt| {
+            let active_key = if rt.state().active_page == 1 {
+                key_a
+            } else {
+                key_b
+            };
+            rt.set_active_preview_capture_targets([ActivePreviewCaptureTarget::new(
+                active_key, roi,
+            )]);
+        }),
+        Err(OffscreenInitError::NoVulkanDevice(_)) => {
+            eprintln!("[skip] no Vulkan device available");
+            return;
+        }
+        Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
+    };
+    harness
+        .runtime_mut()
+        .attach_snapshot_cache_pool(pool.clone());
+
+    // 1. 初始页面 1 稳定渲染入池。
+    let frame_a = harness.render_frame(0.0).expect("render initial page 1");
+    let color_a = frame_a.pixel(140, 100);
+    assert!(pool.peek(key_a).is_some(), "page 1 snapshot must be cached");
+
+    // 2. 切到页面 2，触发 SingleEnter 入场淡入转场（首帧 opacity = 0.0）：
+    //    转场进行期间绝不能捕获透明/半透明过渡帧入池。
+    harness.runtime_mut().state_mut().active_page = 2;
+    harness.runtime_mut().invalidate();
+    let _ = harness
+        .render_frame(0.016)
+        .expect("render transition start frame");
+    assert!(
+        pool.peek(key_b).is_none(),
+        "mid-transition SingleEnter frame (opacity ~ 0) must NOT be captured into snapshot pool"
+    );
+
+    // 3. 推进至转场收敛（opacity = 1.0），自动补捕页面 2 的完整不透明画面。
+    let mut settled_color_b = [0u8; 4];
+    for _ in 0..30 {
+        let f = harness.render_frame(0.016).expect("advance transition");
+        settled_color_b = f.pixel(140, 100);
+        if pool.peek(key_b).is_some() {
+            break;
+        }
+    }
+    assert!(
+        pool.peek(key_b).is_some(),
+        "page 2 must be captured automatically once ContentTransitionHost settles"
+    );
+
+    // 4. 校验两页 L1 预览各自还原真实色彩，无空白、无串页。
+    let h_a = match harness.runtime_mut().resolve_preview_source(key_a, None) {
+        ResolvedPreviewTexture::L1WarmSnapshot(h) => h.handle,
+        other => panic!("expected L1WarmSnapshot for page 1, got {other:?}"),
+    };
+    let h_b = match harness.runtime_mut().resolve_preview_source(key_b, None) {
+        ResolvedPreviewTexture::L1WarmSnapshot(h) => h.handle,
+        other => panic!("expected L1WarmSnapshot for page 2, got {other:?}"),
+    };
+    harness.runtime_mut().state_mut().preview_a_handle = Some(h_a);
+    harness.runtime_mut().state_mut().preview_b_handle = Some(h_b);
+    harness.runtime_mut().state_mut().show_previews = true;
+    harness.runtime_mut().invalidate();
+    let frame_verify = harness
+        .render_frame(0.016)
+        .expect("render settled previews");
+    assert_rgb_within(
+        frame_verify.pixel(410, 56),
+        [color_a[0], color_a[1], color_a[2]],
+        3,
+        "page 1 L1 preview must stay crisp and uncorrupted",
+    );
+    assert_rgb_within(
+        frame_verify.pixel(410, 152),
+        [settled_color_b[0], settled_color_b[1], settled_color_b[2]],
+        3,
+        "page 2 L1 preview must capture settled opacity=1.0 frame",
+    );
+}
