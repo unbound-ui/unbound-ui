@@ -940,6 +940,7 @@ vec4 evaluate_compare_diff(
     bool colorblind_safe = (cmp.flags & COMPARE_FLAG_COLORBLIND_SAFE) != 0u;
     bool alpha_checkerboard = (cmp.flags & COMPARE_FLAG_ALPHA_CHECKERBOARD) != 0u;
     bool vertical_wipe = (cmp.flags & COMPARE_FLAG_VERTICAL_WIPE) != 0u;
+    bool screen_space_wipe = (cmp.flags & COMPARE_FLAG_SCREEN_SPACE_WIPE) != 0u;
     bool second_linear_source = (cmp.flags & COMPARE_FLAG_SECOND_LINEAR_SOURCE) != 0u;
     bool primary_linear_source = (cmp.flags & COMPARE_FLAG_PRIMARY_LINEAR_SOURCE) != 0u;
 
@@ -950,7 +951,10 @@ vec4 evaluate_compare_diff(
         float split = (isnan(cmp.split_or_alpha) || isinf(cmp.split_or_alpha))
             ? 0.5
             : clamp(cmp.split_or_alpha, 0.0, 1.0);
-        float coord = vertical_wipe ? local_uv.y : local_uv.x;
+        vec2 wipe_uv = screen_space_wipe
+            ? clamp(frag_xy / max(pc.viewport_size, vec2(1.0)), vec2(0.0), vec2(1.0))
+            : local_uv;
+        float coord = vertical_wipe ? wipe_uv.y : wipe_uv.x;
         vec4 chosen = (coord < split) ? a : b;
         return compare_display_channel_isolated(chosen, linear_diff_space, cmp.channel_mode);
     }
@@ -1051,6 +1055,7 @@ vec4 evaluate_compare_with_inspector(
 
     bool linear_diff_space = (cmp.flags & COMPARE_FLAG_LINEAR_DIFF_SPACE) != 0u;
     bool vertical_wipe = (cmp.flags & COMPARE_FLAG_VERTICAL_WIPE) != 0u;
+    bool screen_space_wipe = (cmp.flags & COMPARE_FLAG_SCREEN_SPACE_WIPE) != 0u;
     bool second_linear_source = (cmp.flags & COMPARE_FLAG_SECOND_LINEAR_SOURCE) != 0u;
     bool primary_linear_source = (cmp.flags & COMPARE_FLAG_PRIMARY_LINEAR_SOURCE) != 0u;
 
@@ -1063,7 +1068,10 @@ vec4 evaluate_compare_with_inspector(
         float split = (isnan(cmp.split_or_alpha) || isinf(cmp.split_or_alpha))
             ? 0.5
             : clamp(cmp.split_or_alpha, 0.0, 1.0);
-        float coord = vertical_wipe ? local_uv.y : local_uv.x;
+        vec2 wipe_uv = screen_space_wipe
+            ? clamp(frag_xy / max(pc.viewport_size, vec2(1.0)), vec2(0.0), vec2(1.0))
+            : local_uv;
+        float coord = vertical_wipe ? wipe_uv.y : wipe_uv.x;
         bool pick_a = coord < split;
         chosen = pick_a ? a : b;
         chosen_raw = pick_a ? primary_raw : second_raw;
@@ -1299,8 +1307,12 @@ void main() {
                 }
                 if (compare_diff) {
                     cmp_params = CompareDiffParamsBuf(pc.scratch_bda4).items[pl.pad2];
+                    // 副源 B 与主源 A 同步应用预旋转变换，杜绝单边旋转错位。
+                    vec2 second_tile = rotate_ccw90
+                        ? vec2(1.0 - tile.y, tile.x)
+                        : tile;
                     vec2 second_uv = cmp_params.second_uv0
-                        + (cmp_params.second_uv1 - cmp_params.second_uv0) * tile
+                        + (cmp_params.second_uv1 - cmp_params.second_uv0) * second_tile
                         + cmp_params.align_offset_uv;
                     bool second_in_bounds = !isnan(second_uv.x) && !isinf(second_uv.x)
                         && !isnan(second_uv.y) && !isinf(second_uv.y)

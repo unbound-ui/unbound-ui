@@ -12,10 +12,10 @@ use crate::data::{
     COMPARE_COLORMAP_TURBO, COMPARE_DIFF_OP_ABS, COMPARE_DIFF_OP_REL_ABS, COMPARE_DIFF_OP_SIGNED,
     COMPARE_DIFF_OP_SQUARED, COMPARE_DIFF_OP_TOLERANCE, COMPARE_FLAG_ALPHA_CHECKERBOARD,
     COMPARE_FLAG_COLORBLIND_SAFE, COMPARE_FLAG_LINEAR_DIFF_SPACE,
-    COMPARE_FLAG_PRIMARY_LINEAR_SOURCE, COMPARE_FLAG_SECOND_LINEAR_SOURCE,
-    COMPARE_FLAG_SWAP_DIRECTION, COMPARE_FLAG_VERTICAL_WIPE, COMPARE_MODE_BLEND,
-    COMPARE_MODE_BLINK, COMPARE_MODE_CHECKERBOARD, COMPARE_MODE_DIFF, COMPARE_MODE_WIPE,
-    GpuCompareDiffParams,
+    COMPARE_FLAG_PRIMARY_LINEAR_SOURCE, COMPARE_FLAG_SCREEN_SPACE_WIPE,
+    COMPARE_FLAG_SECOND_LINEAR_SOURCE, COMPARE_FLAG_SWAP_DIRECTION, COMPARE_FLAG_VERTICAL_WIPE,
+    COMPARE_MODE_BLEND, COMPARE_MODE_BLINK, COMPARE_MODE_CHECKERBOARD, COMPARE_MODE_DIFF,
+    COMPARE_MODE_WIPE, GpuCompareDiffParams,
 };
 use crate::inspector::HdrChannelMode;
 
@@ -146,6 +146,8 @@ pub struct CompareDiffParams {
     pub alpha_checkerboard: bool,
     /// 卷帘模式是否使用垂直上下分割（`false` = 水平左右分割）。
     pub vertical_wipe: bool,
+    /// 卷帘模式是否在屏幕/视口空间裁切（`false` = 图元局部 UV 空间，`true` = `gl_FragCoord.xy / viewport_size`）。
+    pub screen_space_wipe: bool,
     /// 主纹理采样值是否已为线性浮点空间（跨态混合采样时指导空间归一化）。
     pub primary_linear_source: bool,
     /// 副纹理采样值是否已为线性浮点空间（跨态混合采样时指导空间归一化）。
@@ -171,6 +173,7 @@ impl Default for CompareDiffParams {
             colorblind_safe: false,
             alpha_checkerboard: true,
             vertical_wipe: false,
+            screen_space_wipe: false,
             primary_linear_source: false,
             second_linear_source: false,
         }
@@ -220,6 +223,9 @@ impl CompareDiffParams {
         }
         if self.vertical_wipe {
             flags |= COMPARE_FLAG_VERTICAL_WIPE;
+        }
+        if self.screen_space_wipe {
+            flags |= COMPARE_FLAG_SCREEN_SPACE_WIPE;
         }
         if self.second_linear_source {
             flags |= COMPARE_FLAG_SECOND_LINEAR_SOURCE;
@@ -584,6 +590,23 @@ pub fn evaluate_compare_texels(
     frag_xy: [f32; 2],
     params: &CompareDiffParams,
 ) -> [f32; 4] {
+    evaluate_compare_texels_in_viewport(primary_rgba, second_rgba, local_uv, frag_xy, None, params)
+}
+
+/// 在可选视口尺寸下执行与片元着色器数学等价的双纹理对比参考求值。
+///
+/// 当 `params.screen_space_wipe` 为 `true` 且提供了 `viewport_size` 时，卷帘模式使用
+/// `clamp(frag_xy / max(viewport_size, 1.0), 0.0, 1.0)` 作为分割坐标，确保分割线始终
+/// 锚定在屏幕/视口水平或垂直轴上，不随图元旋转或镜像翻转。
+#[must_use]
+pub fn evaluate_compare_texels_in_viewport(
+    primary_rgba: [f32; 4],
+    second_rgba: Option<[f32; 4]>,
+    local_uv: [f32; 2],
+    frag_xy: [f32; 2],
+    viewport_size: Option<[f32; 2]>,
+    params: &CompareDiffParams,
+) -> [f32; 4] {
     let second_in_bounds = params.map_second_uv(local_uv).is_some();
     let raw_b = if second_in_bounds {
         second_rgba.unwrap_or([0.0; 4])
@@ -605,10 +628,22 @@ pub fn evaluate_compare_texels(
             } else {
                 0.5
             };
-            let coord = if params.vertical_wipe {
-                local_uv[1]
+            let wipe_uv = if params.screen_space_wipe {
+                if let Some(vp) = viewport_size {
+                    [
+                        (frag_xy[0] / vp[0].max(1.0)).clamp(0.0, 1.0),
+                        (frag_xy[1] / vp[1].max(1.0)).clamp(0.0, 1.0),
+                    ]
+                } else {
+                    local_uv
+                }
             } else {
-                local_uv[0]
+                local_uv
+            };
+            let coord = if params.vertical_wipe {
+                wipe_uv[1]
+            } else {
+                wipe_uv[0]
             };
             let chosen = if coord < split { a } else { b };
             display_channel_isolated(chosen, params.linear_diff_space, params.channel_mode)
@@ -740,6 +775,7 @@ mod tests {
             colorblind_safe: true,
             alpha_checkerboard: true,
             vertical_wipe: true,
+            screen_space_wipe: true,
             primary_linear_source: true,
             second_linear_source: true,
         };
@@ -761,6 +797,7 @@ mod tests {
             | COMPARE_FLAG_COLORBLIND_SAFE
             | COMPARE_FLAG_ALPHA_CHECKERBOARD
             | COMPARE_FLAG_VERTICAL_WIPE
+            | COMPARE_FLAG_SCREEN_SPACE_WIPE
             | COMPARE_FLAG_SECOND_LINEAR_SOURCE
             | COMPARE_FLAG_PRIMARY_LINEAR_SOURCE;
         assert_eq!(gpu.flags, expected_flags);
@@ -1076,5 +1113,150 @@ mod tests {
 
         assert!(approx_eq(sdr_out[0], 64.0 / 255.0, 1e-4));
         assert!(lin_out[0] < sdr_out[0] * 0.15);
+    }
+
+    #[test]
+    fn screen_space_wipe_stays_axis_aligned_across_rotations_and_mirrors() {
+        let a = [1.0, 0.0, 0.0, 1.0];
+        let b = [0.0, 0.0, 1.0, 1.0];
+        let viewport = [1000.0, 500.0];
+        let split = 0.4;
+
+        // 覆盖 0°/90°/180°/270°/斜角 37° 旋转与水平/垂直镜像，模拟变换后的任意 local_uv。
+        let rotated_or_mirrored_uvs = [
+            ("0deg", [0.9, 0.8]),
+            ("90deg", [0.8, 0.1]),
+            ("180deg", [0.1, 0.2]),
+            ("270deg", [0.2, 0.9]),
+            ("oblique_37deg", [0.73, 0.19]),
+            ("flip_x", [0.95, 0.5]),
+            ("flip_y", [0.5, 0.95]),
+            ("flip_xy", [0.05, 0.05]),
+        ];
+
+        // 水平卷帘（垂直分割线）：仅由 frag_xy.x / viewport.x 决定，与 local_uv 无关。
+        let horiz = CompareDiffParams {
+            mode: CompareMode::Wipe,
+            split_or_alpha: split,
+            vertical_wipe: false,
+            screen_space_wipe: true,
+            ..Default::default()
+        };
+        for (label, uv) in rotated_or_mirrored_uvs {
+            assert_eq!(
+                evaluate_compare_texels_in_viewport(
+                    a,
+                    Some(b),
+                    uv,
+                    [399.0, 450.0],
+                    Some(viewport),
+                    &horiz
+                ),
+                a,
+                "horizontal screen-space wipe left side failed for {label}"
+            );
+            assert_eq!(
+                evaluate_compare_texels_in_viewport(
+                    a,
+                    Some(b),
+                    uv,
+                    [401.0, 50.0],
+                    Some(viewport),
+                    &horiz
+                ),
+                b,
+                "horizontal screen-space wipe right side failed for {label}"
+            );
+        }
+
+        // 垂直卷帘（水平分割线）：仅由 frag_xy.y / viewport.y 决定，与 local_uv 无关。
+        let vert = CompareDiffParams {
+            vertical_wipe: true,
+            ..horiz
+        };
+        for (label, uv) in rotated_or_mirrored_uvs {
+            assert_eq!(
+                evaluate_compare_texels_in_viewport(
+                    a,
+                    Some(b),
+                    uv,
+                    [900.0, 199.0],
+                    Some(viewport),
+                    &vert
+                ),
+                a,
+                "vertical screen-space wipe top side failed for {label}"
+            );
+            assert_eq!(
+                evaluate_compare_texels_in_viewport(
+                    a,
+                    Some(b),
+                    uv,
+                    [100.0, 201.0],
+                    Some(viewport),
+                    &vert
+                ),
+                b,
+                "vertical screen-space wipe bottom side failed for {label}"
+            );
+        }
+
+        // 默认关闭 screen_space_wipe 时仍保持既有局部 UV 卷帘语义（向后兼容）。
+        let legacy = CompareDiffParams {
+            mode: CompareMode::Wipe,
+            split_or_alpha: 0.5,
+            vertical_wipe: false,
+            screen_space_wipe: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            evaluate_compare_texels_in_viewport(
+                a,
+                Some(b),
+                [0.2, 0.5],
+                [900.0, 250.0],
+                Some(viewport),
+                &legacy
+            ),
+            a
+        );
+        assert_eq!(
+            evaluate_compare_texels_in_viewport(
+                a,
+                Some(b),
+                [0.8, 0.5],
+                [100.0, 250.0],
+                Some(viewport),
+                &legacy
+            ),
+            b
+        );
+    }
+
+    #[test]
+    fn shaders_enforce_screen_space_wipe_and_secondary_rotation_contract() {
+        for (name, src) in [
+            ("uber.frag", include_str!("../shaders/uber.frag")),
+            (
+                "exploded_uber.frag",
+                include_str!("../shaders/exploded_uber.frag"),
+            ),
+        ] {
+            let screen_wipe_checks = src.matches("COMPARE_FLAG_SCREEN_SPACE_WIPE").count();
+            assert_eq!(
+                screen_wipe_checks, 2,
+                "{name} must check COMPARE_FLAG_SCREEN_SPACE_WIPE in both evaluate_compare_diff and evaluate_compare_with_inspector"
+            );
+            assert!(
+                src.contains("vec2 second_tile = rotate_ccw90"),
+                "{name} must rotate secondary compare source synchronously with rotate_ccw90"
+            );
+            assert!(
+                src.contains("* second_tile"),
+                "{name} must map second_uv through second_tile rather than unrotated tile"
+            );
+        }
+        let common = include_str!("../shaders/common.glsl");
+        assert!(common.contains("#define COMPARE_FLAG_SCREEN_SPACE_WIPE    (1u << 7)"));
     }
 }
