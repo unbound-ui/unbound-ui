@@ -1271,41 +1271,195 @@ impl TaskHudDesc {
     }
 }
 
+/// `TaskHud` 内部可交互图标按钮子目标（用于独立追踪悬停与按下态，避免整卡悬停串扰）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TaskHudHitTarget {
+    /// 顶部展开/折叠切换按钮。
+    Toggle,
+    /// 顶部一键清除终态任务按钮。
+    Clear,
+    /// 指定任务行尾动作按钮（取消、重试或关闭）。
+    RowAction(TaskId),
+}
+
+impl TaskHudHitTarget {
+    #[must_use]
+    const fn eq_const(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Toggle, Self::Toggle) | (Self::Clear, Self::Clear) => true,
+            (Self::RowAction(a), Self::RowAction(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// `TaskHud` 卡片与内部图标子按钮的独立交互态集合。
+///
+/// 避免将卡片本体的悬停或按下态串扰至折叠、清理或行尾取消/关闭按钮。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskHudControlStates {
+    /// 卡片本体交互态（决定禁用态与焦点环）。
+    pub card: ControlState,
+    /// 当前悬停的子图标按钮目标（如有）。
+    pub hovered_target: Option<TaskHudHitTarget>,
+    /// 当前按下的子图标按钮目标（如有）。
+    pub pressed_target: Option<TaskHudHitTarget>,
+}
+
+impl TaskHudControlStates {
+    /// 仅设置卡片本体交互态，各子图标按钮保持空闲态（仅继承禁用位，不继承悬停/按下态）。
+    #[must_use]
+    pub const fn card_only(card: ControlState) -> Self {
+        Self {
+            card,
+            hovered_target: None,
+            pressed_target: None,
+        }
+    }
+
+    /// 指定当前悬停的子图标按钮目标。
+    #[must_use]
+    pub const fn with_hovered_target(mut self, target: Option<TaskHudHitTarget>) -> Self {
+        self.hovered_target = target;
+        self
+    }
+
+    /// 指定当前按下的子图标按钮目标。
+    #[must_use]
+    pub const fn with_pressed_target(mut self, target: Option<TaskHudHitTarget>) -> Self {
+        self.pressed_target = target;
+        self
+    }
+
+    /// 解析指定子图标按钮对应的独立交互态。
+    #[must_use]
+    pub const fn button_state(&self, target: TaskHudHitTarget) -> ControlState {
+        let phase = if self.card.disabled {
+            crate::PointerPhase::Idle
+        } else if matches!(self.pressed_target, Some(t) if t.eq_const(target)) {
+            crate::PointerPhase::Pressed
+        } else if matches!(self.hovered_target, Some(t) if t.eq_const(target)) {
+            crate::PointerPhase::Hovered
+        } else {
+            crate::PointerPhase::Idle
+        };
+        ControlState {
+            phase,
+            focused: false,
+            focus_visible: false,
+            disabled: self.card.disabled,
+            selected: false,
+        }
+    }
+}
+
+impl From<ControlState> for TaskHudControlStates {
+    fn from(card: ControlState) -> Self {
+        Self::card_only(card)
+    }
+}
+
+/// `TaskHudDesc` 通过 `UiWidget` 挂载时的持久交互态（按子图标按钮独立追踪悬停/按下态）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskHudWidgetState {
+    /// 当前悬停的子图标按钮目标（如有）。
+    pub hovered_target: Option<TaskHudHitTarget>,
+    /// 当前按下的子图标按钮目标（如有）。
+    pub pressed_target: Option<TaskHudHitTarget>,
+}
+
+impl TaskHudWidgetState {
+    /// 构造默认空闲态。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            hovered_target: None,
+            pressed_target: None,
+        }
+    }
+
+    /// 由当前子按钮悬停/按下态构造 [`TaskHudControlStates`]，避免整卡悬停串扰子按钮。
+    #[must_use]
+    pub const fn control_states(&self, card: ControlState) -> TaskHudControlStates {
+        TaskHudControlStates {
+            card,
+            hovered_target: self.hovered_target,
+            pressed_target: self.pressed_target,
+        }
+    }
+}
+
+impl TaskHudDesc {
+    /// 命中检测 `pos` 落入的 `TaskHud` 内部图标按钮子目标（未命中按钮时返回 `None`）。
+    #[must_use]
+    pub fn hit_test_action_target(&self, pos: unbound_math::Vec2) -> Option<TaskHudHitTarget> {
+        let r = self.rect;
+        if !r.contains_point(pos) {
+            return None;
+        }
+        if self.collapsed || self.total_task_count > 1 || self.tasks.len() > 1 {
+            if TaskHudMetrics::toggle_button_rect(r).contains_point(pos) {
+                return Some(TaskHudHitTarget::Toggle);
+            }
+            if self.tasks.iter().any(|t| t.status.is_terminal())
+                && TaskHudMetrics::clear_button_rect(r).contains_point(pos)
+            {
+                return Some(TaskHudHitTarget::Clear);
+            }
+        }
+        for (idx, task) in self.tasks.iter().enumerate() {
+            let has_action = (task.status.is_active() && task.cancellable)
+                || (task.status == TaskStatus::Failed && task.retryable)
+                || task.status.is_terminal();
+            if !has_action {
+                continue;
+            }
+            let row_r = TaskHudMetrics::task_row_rect(r, self, idx);
+            if TaskHudMetrics::row_action_button_rect(row_r).contains_point(pos) {
+                return Some(TaskHudHitTarget::RowAction(task.id));
+            }
+        }
+        None
+    }
+}
+
+/// 计算 Fluent 2 Subtle 图标按钮底板与前景令牌（空闲与禁用态透明底，仅悬停或按下时浮现底板）。
+#[must_use]
+const fn subtle_action_button_visual(btn: ControlState) -> (Token, Token) {
+    if btn.disabled {
+        return (Token::NONE, Token::TEXT_DISABLED);
+    }
+    match btn.phase {
+        crate::PointerPhase::Pressed => (Token::PRESSED, Token::TEXT_PRIMARY),
+        crate::PointerPhase::Hovered => (Token::CONTROL_HOVER, Token::TEXT_PRIMARY),
+        crate::PointerPhase::Idle => (Token::NONE, Token::TEXT_SECONDARY),
+    }
+}
+
 /// 发射后台任务 HUD（外框交由 `SurfaceChrome::overlay` 统一解析，有效动作按钮发射对应 Fluent 图标，字形绑定内容安全区硬件裁剪）。
+///
+/// 卡片悬停态不会串扰内部图标按钮；可传入 `ControlState`（各子按钮保持空闲态）或 [`TaskHudControlStates`] 驱动单个子按钮的悬停/按下态。
 #[must_use]
 pub fn emit_task_hud(
     node: u64,
     desc: &TaskHudDesc,
-    control: ControlState,
+    controls: impl Into<TaskHudControlStates>,
     glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
+    let controls = controls.into();
     enum RowAction {
         Cancel,
         Retry,
         Dismiss,
     }
 
+    let control = controls.card;
     let mut primitives = Vec::with_capacity(desc.tasks.len() * 3 + 2 + glyphs.len());
     let mut payloads = Vec::with_capacity(glyphs.len());
     let mut icons = Vec::with_capacity(desc.tasks.len() + 2);
     let mut sub_hits = smallvec::SmallVec::new();
     let r = desc.rect;
     let z = desc.z;
-
-    let action_fill = if control.disabled {
-        Token::CONTROL_DISABLED_BG
-    } else if control.phase == crate::PointerPhase::Pressed {
-        Token::PRESSED
-    } else if control.phase == crate::PointerPhase::Hovered {
-        Token::HOVER
-    } else {
-        Token::CONTROL_FILL
-    };
-    let icon_color = if control.disabled {
-        Token::TEXT_DISABLED
-    } else {
-        Token::TEXT_PRIMARY
-    };
 
     // 浮层底板、1px 微描边与 Island(20dp) 海拔阴影统一交由 `SurfaceChrome::overlay` 解析。
     let chrome = SurfaceChrome::overlay(r, z)
@@ -1321,12 +1475,14 @@ pub fn emit_task_hud(
         } else {
             FluentIcon::ChevronDown
         };
-        primitives.push(surface(toggle_r, 4.0, action_fill, z + 2));
+        let (toggle_fill, toggle_icon_color) =
+            subtle_action_button_visual(controls.button_state(TaskHudHitTarget::Toggle));
+        primitives.push(surface(toggle_r, 4.0, toggle_fill, z + 2));
         icons.push(IconDrawCommand::centered(
             IconSource::fluent(toggle_icon),
             toggle_r,
             TASK_HUD_ACTION_ICON_SIZE,
-            IconRenderOptions::new(icon_color)
+            IconRenderOptions::new(toggle_icon_color)
                 .with_disabled(control.disabled)
                 .with_z(z + 3),
         ));
@@ -1338,12 +1494,14 @@ pub fn emit_task_hud(
         }
         if desc.tasks.iter().any(|t| t.status.is_terminal()) {
             let clear_r = TaskHudMetrics::clear_button_rect(r);
-            primitives.push(surface(clear_r, 4.0, action_fill, z + 2));
+            let (clear_fill, clear_icon_color) =
+                subtle_action_button_visual(controls.button_state(TaskHudHitTarget::Clear));
+            primitives.push(surface(clear_r, 4.0, clear_fill, z + 2));
             icons.push(IconDrawCommand::centered(
                 IconSource::fluent(FluentIcon::Delete),
                 clear_r,
                 TASK_HUD_ACTION_ICON_SIZE,
-                IconRenderOptions::new(icon_color)
+                IconRenderOptions::new(clear_icon_color)
                     .with_disabled(control.disabled)
                     .with_z(z + 3),
             ));
@@ -1396,7 +1554,10 @@ pub fn emit_task_hud(
 
         if let Some(action) = row_action {
             let btn_r = TaskHudMetrics::row_action_button_rect(row_r);
-            primitives.push(surface(btn_r, 4.0, action_fill, z + 2));
+            let (btn_fill, btn_icon_color) = subtle_action_button_visual(
+                controls.button_state(TaskHudHitTarget::RowAction(task.id)),
+            );
+            primitives.push(surface(btn_r, 4.0, btn_fill, z + 2));
             let action_icon = match action {
                 RowAction::Cancel | RowAction::Dismiss => FluentIcon::Close,
                 RowAction::Retry => FluentIcon::Refresh,
@@ -1405,7 +1566,7 @@ pub fn emit_task_hud(
                 IconSource::fluent(action_icon),
                 btn_r,
                 TASK_HUD_ACTION_ICON_SIZE,
-                IconRenderOptions::new(icon_color)
+                IconRenderOptions::new(btn_icon_color)
                     .with_disabled(control.disabled)
                     .with_z(z + 3),
             ));
@@ -2007,6 +2168,129 @@ mod tests {
                 .iter()
                 .all(|p| p.clip_idx == TASK_HUD_CONTENT_CLIP_IDX
                     && p.clip_idx != unbound_gpu::data::CLIP_NONE)
+        );
+    }
+
+    #[test]
+    fn task_hud_action_buttons_use_subtle_transparent_idle_and_independent_hover() {
+        let r = Rect::new(20.0, 20.0, 340.0, 180.0);
+        let desc = TaskHudDesc::new(
+            r,
+            vec![
+                TaskActivityItem::new(1, "Migrate Data", 0.25),
+                TaskActivityItem::new(2, "Index", 1.0).with_status(TaskStatus::Completed, None),
+            ],
+        );
+
+        let toggle_r = TaskHudMetrics::toggle_button_rect(r);
+        let clear_r = TaskHudMetrics::clear_button_rect(r);
+        let row1_btn =
+            TaskHudMetrics::row_action_button_rect(TaskHudMetrics::task_row_rect(r, &desc, 0));
+        let row2_btn =
+            TaskHudMetrics::row_action_button_rect(TaskHudMetrics::task_row_rect(r, &desc, 1));
+
+        let find_fill = |out: &WidgetOutput, target: Rect| -> u32 {
+            out.primitives
+                .iter()
+                .find(|p| {
+                    (p.local_pos[0] - target.origin.x).abs() < 0.01
+                        && (p.local_pos[1] - target.origin.y).abs() < 0.01
+                        && (p.size[0] - target.size.x).abs() < 0.01
+                        && (p.size[1] - target.size.y).abs() < 0.01
+                })
+                .expect("action button primitive must exist")
+                .fill_token_or_uv
+        };
+        let find_icon_token = |out: &WidgetOutput, target: Rect| -> Token {
+            out.icons
+                .iter()
+                .find(|c| target.contains_rect(&c.rect))
+                .expect("action button icon must exist")
+                .options
+                .color
+        };
+
+        // 1. 空闲态：全部图标按钮均为透明底（Token::NONE）与次级前景色（Token::TEXT_SECONDARY）。
+        let idle = emit_task_hud(40, &desc, ControlState::default(), &[]);
+        for rect in [toggle_r, clear_r, row1_btn, row2_btn] {
+            assert_eq!(find_fill(&idle, rect), Token::NONE.index() as u32);
+            assert_eq!(find_icon_token(&idle, rect), Token::TEXT_SECONDARY);
+        }
+
+        // 2. 卡片本体悬停（未悬停到按钮）绝不串扰至任意图标按钮。
+        let card_hovered = emit_task_hud(
+            40,
+            &desc,
+            ControlState {
+                phase: crate::PointerPhase::Hovered,
+                ..Default::default()
+            },
+            &[],
+        );
+        for rect in [toggle_r, clear_r, row1_btn, row2_btn] {
+            assert_eq!(find_fill(&card_hovered, rect), Token::NONE.index() as u32);
+            assert_eq!(find_icon_token(&card_hovered, rect), Token::TEXT_SECONDARY);
+        }
+
+        // 3. 仅悬停行 1 关闭按钮时，只高亮行 1 按钮，其余按钮仍保持透明底与次级前景色。
+        let row1_hovered = emit_task_hud(
+            40,
+            &desc,
+            TaskHudControlStates::default()
+                .with_hovered_target(Some(TaskHudHitTarget::RowAction(1))),
+            &[],
+        );
+        assert_eq!(find_fill(&row1_hovered, row1_btn), Token::CONTROL_HOVER.index() as u32);
+        assert_eq!(find_icon_token(&row1_hovered, row1_btn), Token::TEXT_PRIMARY);
+        for rect in [toggle_r, clear_r, row2_btn] {
+            assert_eq!(find_fill(&row1_hovered, rect), Token::NONE.index() as u32);
+            assert_eq!(find_icon_token(&row1_hovered, rect), Token::TEXT_SECONDARY);
+        }
+
+        // 4. 仅按下顶部折叠按钮时，只高亮折叠按钮为 Token::PRESSED。
+        let toggle_pressed = emit_task_hud(
+            40,
+            &desc,
+            TaskHudControlStates::default()
+                .with_pressed_target(Some(TaskHudHitTarget::Toggle)),
+            &[],
+        );
+        assert_eq!(find_fill(&toggle_pressed, toggle_r), Token::PRESSED.index() as u32);
+        assert_eq!(find_icon_token(&toggle_pressed, toggle_r), Token::TEXT_PRIMARY);
+        assert_eq!(find_fill(&toggle_pressed, row1_btn), Token::NONE.index() as u32);
+
+        // 5. 禁用态：所有图标按钮保持透明底与禁用前景色（Token::TEXT_DISABLED）。
+        let disabled = emit_task_hud(
+            40,
+            &desc,
+            TaskHudControlStates::card_only(ControlState {
+                disabled: true,
+                ..Default::default()
+            })
+            .with_hovered_target(Some(TaskHudHitTarget::RowAction(1))),
+            &[],
+        );
+        for rect in [toggle_r, clear_r, row1_btn, row2_btn] {
+            assert_eq!(find_fill(&disabled, rect), Token::NONE.index() as u32);
+            assert_eq!(find_icon_token(&disabled, rect), Token::TEXT_DISABLED);
+        }
+
+        // 6. 命中检测精确区分卡片留白与各图标按钮。
+        assert_eq!(
+            desc.hit_test_action_target(row1_btn.center()),
+            Some(TaskHudHitTarget::RowAction(1))
+        );
+        assert_eq!(
+            desc.hit_test_action_target(toggle_r.center()),
+            Some(TaskHudHitTarget::Toggle)
+        );
+        assert_eq!(
+            desc.hit_test_action_target(clear_r.center()),
+            Some(TaskHudHitTarget::Clear)
+        );
+        assert_eq!(
+            desc.hit_test_action_target(unbound_math::Vec2::new(r.origin.x + 24.0, r.origin.y + 52.0)),
+            None
         );
     }
 }

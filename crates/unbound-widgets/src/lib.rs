@@ -1227,9 +1227,10 @@ pub use shortcut_manager::{
     shortcut_manager_row_reset_node, shortcut_manager_search_node,
 };
 pub use task_hud::{
-    TaskActivityItem, TaskDedupPolicy, TaskHudDesc, TaskHudDirtyHint, TaskHudEvent, TaskHudMetrics,
-    TaskHudPlacement, TaskHudState, TaskId, TaskProgress, TaskStatus, TaskTransferStats,
-    UpsertOutcome, decode_task_hud_hit, emit_task_hud, emit_task_hud_overlay, task_hud_cancel_key,
+    TaskActivityItem, TaskDedupPolicy, TaskHudControlStates, TaskHudDesc, TaskHudDirtyHint,
+    TaskHudEvent, TaskHudHitTarget, TaskHudMetrics, TaskHudPlacement, TaskHudState,
+    TaskHudWidgetState, TaskId, TaskProgress, TaskStatus, TaskTransferStats, UpsertOutcome,
+    decode_task_hud_hit, emit_task_hud, emit_task_hud_overlay, task_hud_cancel_key,
     task_hud_clear_key, task_hud_dismiss_key, task_hud_open_key, task_hud_retry_key,
     task_hud_toggle_key,
 };
