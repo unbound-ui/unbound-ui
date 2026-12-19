@@ -20,6 +20,7 @@
    - 将 `crates/unbound-app/src/layer_allocator.rs` 中的内部 `LayerSpec` 改名为 `pub(crate) struct AllocationInput`，使 `unbound_abi::LayerSpec` 成为全仓唯一名为 `LayerSpec` 的声明式规格。
    - 严守 `ADR-0150` 边界：不强迁 `active_address_bars` 与 `active_search_boxes` 的生命周期/轻退容器，仅将其与 `window_content_overlay` 的 Z 深度分配统一登记进 `LayerAllocator`；修正 `Select` 弹层默认槽位为 `LocalSlot::Body`（仅在宿主位于 `ModalStack` 时由分配器升格为 `OwnedPopup`）。
    - 确立 `LayerAllocator` 为全仓唯一的 `MAX_BACKDROP_TIERS = 4` 预算降级仲裁点：`layout_pending/mod.rs` 与 `scene_upload.rs` 两处下游重复截断逻辑退化为 `debug_assert!`（配非破坏性告警日志，不静默吞掉上游超限）。
+   - 声明式 `ViewBuilder::overlay_layer` 与 `flyout_simple` 统一按 `OverlayStack` 顺序登记进 `LayerAllocator`，并由 `layer_plan` 统一回填 `entry.z_base`、`SurfaceChrome.z`（不覆写其子节点自身的 `surface_override`）与 `node.desc.z_index`，消除 `TransientPopup` 域内的双源 Z 分配分叉与底板/文本穿插（`#2389`）。
    - 溢出诊断接口与记录类型由旧 `ZBand` 语义对齐至 `LayerTier`：`ZBandOverflowRecord` → `LayerTierOverflowRecord`、`z_band_overflows` → `layer_tier_overflows`、`last_frame_z_band_overflows` → `last_frame_layer_tier_overflows`。
 
 ## 后续演进

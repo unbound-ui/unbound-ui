@@ -96,8 +96,10 @@ impl<A: Application> AppRuntime<A> {
         self.pending_backdrop_split_z.clear();
         let raw_dt_sec = core::mem::take(&mut self.pending_avoidance_dt_sec);
         let placements = core::mem::take(&mut self.pending_flyout_placements);
+        let declarative_overlay_nodes =
+            core::mem::take(&mut self.pending_declarative_overlay_nodes);
         let has_select_popups = !self.active_select_popups.is_empty();
-        if placements.is_empty() && !has_select_popups {
+        if placements.is_empty() && declarative_overlay_nodes.is_empty() && !has_select_popups {
             self.has_active_avoidance_animations = false;
             return FxHashSet::default();
         }
@@ -107,14 +109,53 @@ impl<A: Application> AppRuntime<A> {
 
         // 筛选本帧在浮层栈与世界树中均存活的 Flyout。
         let mut surviving = Vec::with_capacity(placements.len());
+        let mut surviving_flyout_keys: FxHashSet<u64> = FxHashSet::default();
         for p in placements {
             if self.overlays.stack().contains(p.overlay_key)
                 && self.world.get(p.overlay_node).is_some()
             {
+                surviving_flyout_keys.insert(p.overlay_key);
                 surviving.push(p);
             }
         }
-        if surviving.is_empty() && !has_select_popups {
+        // 筛选仅经由声明式 `ViewBuilder::overlay_layer` 登记、且尚未纳入 `Flyout` 通道的存活浮层。
+        let mut declarative_surviving: Vec<(u64, NodeId, OverlayKind, Option<u64>, Rect)> =
+            Vec::new();
+        if !declarative_overlay_nodes.is_empty() {
+            let mut seen_decl_keys: FxHashSet<u64> = FxHashSet::default();
+            for (overlay_key, overlay_node) in declarative_overlay_nodes {
+                if surviving_flyout_keys.contains(&overlay_key)
+                    || !seen_decl_keys.insert(overlay_key)
+                    || self.world.get(overlay_node).is_none()
+                {
+                    continue;
+                }
+                let Some(entry) = self
+                    .overlays
+                    .stack()
+                    .entries()
+                    .iter()
+                    .find(|e| e.node == overlay_key)
+                else {
+                    continue;
+                };
+                let bounds = self.world.get(overlay_node).map_or(entry.bounds, |n| {
+                    if n.world_rect.is_empty() {
+                        entry.bounds
+                    } else {
+                        n.world_rect
+                    }
+                });
+                declarative_surviving.push((
+                    overlay_key,
+                    overlay_node,
+                    entry.kind,
+                    entry.parent_overlay,
+                    bounds,
+                ));
+            }
+        }
+        if surviving.is_empty() && declarative_surviving.is_empty() && !has_select_popups {
             self.has_active_avoidance_animations = false;
             return FxHashSet::default();
         }
@@ -465,53 +506,72 @@ impl<A: Application> AppRuntime<A> {
         }
 
         // 由单一深度模块 `LayerAllocator` 执行唯一一次后序拓扑分配，同步派生 `packed_z` 与 4 段毛玻璃预算。
+        // 按 `OverlayStack` 实际栈序统一登记 `flyout_simple` 与声明式 `overlay_layer`，
+        // 消除双源 Z 分配分叉并保持 `packed_z` / `dismiss_rank` 与浮层栈序完全一致。
+        let stack_order: FxHashMap<u64, usize> = self
+            .overlays
+            .stack()
+            .entries()
+            .iter()
+            .enumerate()
+            .map(|(idx, e)| (e.node, idx))
+            .collect();
+        enum PendingAllocItem {
+            Flyout(usize),
+            Declarative(usize),
+        }
+        let mut alloc_items: Vec<(usize, usize, PendingAllocItem)> =
+            Vec::with_capacity(active_surviving.len() + declarative_surviving.len());
+        for (idx, (p, _, _, _)) in active_surviving.iter().enumerate() {
+            let order = stack_order
+                .get(&p.overlay_key)
+                .copied()
+                .unwrap_or(usize::MAX);
+            alloc_items.push((order, idx, PendingAllocItem::Flyout(idx)));
+        }
+        let decl_order_offset = active_surviving.len();
+        for (idx, (overlay_key, _, _, _, _)) in declarative_surviving.iter().enumerate() {
+            let order = stack_order.get(overlay_key).copied().unwrap_or(usize::MAX);
+            alloc_items.push((
+                order,
+                decl_order_offset + idx,
+                PendingAllocItem::Declarative(idx),
+            ));
+        }
+        alloc_items.sort_by_key(|&(order, tie, _)| (order, tie));
+
         let mut allocator = crate::layer_allocator::LayerAllocator::new();
-        for (p, final_rect, _, _) in &active_surviving {
-            let (tier, slot) = match p.z_band_override {
-                Some(unbound_abi::LayerTier::TopMost) => (
-                    unbound_abi::LayerTier::TopMost,
-                    unbound_abi::LocalSlot::DragProxy,
-                ),
-                _ => match p.kind {
-                    unbound_widgets::overlay::OverlayKind::Modal => (
-                        unbound_abi::LayerTier::ModalStack,
-                        unbound_abi::LocalSlot::Backdrop,
-                    ),
-                    unbound_widgets::overlay::OverlayKind::Toast
-                    | unbound_widgets::overlay::OverlayKind::HoverPreview => (
-                        unbound_abi::LayerTier::GlobalNotice,
-                        unbound_abi::LocalSlot::NoticeHost,
-                    ),
-                    unbound_widgets::overlay::OverlayKind::Tooltip => (
-                        unbound_abi::LayerTier::TopMost,
-                        unbound_abi::LocalSlot::Tooltip,
-                    ),
-                    unbound_widgets::overlay::OverlayKind::FloatingChrome
-                    | unbound_widgets::overlay::OverlayKind::WindowOverlay => (
-                        unbound_abi::LayerTier::GlobalIsland,
-                        unbound_abi::LocalSlot::Body,
-                    ),
-                    unbound_widgets::overlay::OverlayKind::Popover
-                    | unbound_widgets::overlay::OverlayKind::Menu => (
-                        unbound_abi::LayerTier::TransientPopup,
-                        unbound_abi::LocalSlot::Body,
-                    ),
-                },
-            };
-            let wants_backdrop = p.explicit_surface_override.is_none();
-            allocator.register(
-                p.overlay_key,
-                crate::layer_allocator::AllocationInput::new(tier, slot)
-                    .with_owner(p.parent_overlay)
-                    .with_bounds(*final_rect)
-                    .with_backdrop(wants_backdrop),
-            );
+        let mut registered_overlay_keys: FxHashSet<u64> = FxHashSet::default();
+        for (_, _, item) in alloc_items {
+            match item {
+                PendingAllocItem::Flyout(idx) => {
+                    let (p, final_rect, _, _) = &active_surviving[idx];
+                    let (tier, slot) = overlay_tier_and_slot(p.kind, p.z_band_override);
+                    let wants_backdrop = p.explicit_surface_override.is_none();
+                    allocator.register(
+                        p.overlay_key,
+                        crate::layer_allocator::AllocationInput::new(tier, slot)
+                            .with_owner(p.parent_overlay)
+                            .with_bounds(*final_rect)
+                            .with_backdrop(wants_backdrop),
+                    );
+                    registered_overlay_keys.insert(p.overlay_key);
+                }
+                PendingAllocItem::Declarative(idx) => {
+                    let (overlay_key, _, kind, parent_overlay, bounds) = declarative_surviving[idx];
+                    let (tier, slot) = overlay_tier_and_slot(kind, None);
+                    allocator.register(
+                        overlay_key,
+                        crate::layer_allocator::AllocationInput::new(tier, slot)
+                            .with_owner(parent_overlay)
+                            .with_bounds(bounds)
+                            .with_backdrop(false),
+                    );
+                    registered_overlay_keys.insert(overlay_key);
+                }
+            }
         }
         // 将已登记的 `Select` 弹层一并纳入同一 `LayerAllocator`，基于隐式 `owner_key` 自动派生严格高于宿主的 `PackedZ`。
-        let registered_overlay_keys: FxHashSet<u64> = active_surviving
-            .iter()
-            .map(|(p, _, _, _)| p.overlay_key)
-            .collect();
         let mut seeded_modal_owners: FxHashSet<u64> = FxHashSet::default();
         for select_popup in &self.active_select_popups {
             if let Some(owner) = select_popup.owner_key
@@ -634,7 +694,7 @@ impl<A: Application> AppRuntime<A> {
             }
         };
 
-        let mut node_batch_map: FxHashMap<NodeId, (u16, Option<SurfaceOverride>)> =
+        let mut node_batch_map: FxHashMap<NodeId, (u16, Option<Option<SurfaceOverride>>)> =
             FxHashMap::default();
         let mut popup_slide_map: FxHashMap<u64, (Rect, unbound_anim::SlideEdge)> =
             FxHashMap::default();
@@ -663,7 +723,10 @@ impl<A: Application> AppRuntime<A> {
             if let Some(split_z) = plan_entry.backdrop_split_z {
                 self.pending_backdrop_split_z.insert(p.overlay_key, split_z);
             }
-            node_batch_map.insert(p.overlay_node, (final_batched_z, resolved_override));
+            if let Some(node) = self.world.get_mut(p.overlay_node) {
+                node.desc.z_index = i32::from(final_batched_z);
+            }
+            node_batch_map.insert(p.overlay_node, (final_batched_z, Some(resolved_override)));
             if p.motion == unbound_widgets::OverlayMotionKind::PopupSlide {
                 popup_slide_map.insert(
                     p.overlay_key,
@@ -719,6 +782,21 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
+        // 同步回填声明式 `overlay_layer` 的最终 `PackedZ`（保留其子节点自身的 `surface_override`）。
+        for (overlay_key, overlay_node, _, _, _) in &declarative_surviving {
+            let Some(plan_entry) = layer_plan.get(*overlay_key) else {
+                continue;
+            };
+            let final_batched_z = plan_entry.packed_z.raw();
+            if let Some(split_z) = plan_entry.backdrop_split_z {
+                self.pending_backdrop_split_z.insert(*overlay_key, split_z);
+            }
+            if let Some(node) = self.world.get_mut(*overlay_node) {
+                node.desc.z_index = i32::from(final_batched_z);
+            }
+            node_batch_map.insert(*overlay_node, (final_batched_z, None));
+        }
+
         // 同步回填 `Select` 弹层的最终 `PackedZ` 与毛玻璃降级裁决。
         for select_popup in &mut self.active_select_popups {
             let Some(plan_entry) = layer_plan.get(select_popup.popup_key) else {
@@ -738,12 +816,12 @@ impl<A: Application> AppRuntime<A> {
                 runtime_resizing,
                 false,
             );
-            node_batch_map.insert(select_popup.popup_node, (final_z, resolved_override));
+            node_batch_map.insert(select_popup.popup_node, (final_z, Some(resolved_override)));
         }
 
         // 同步回填 `active_address_bars`、`active_search_boxes` 与 `window_content_overlay` 的最终 `PackedZ` 与毛玻璃降级裁决。
         if !extra_allocated_keys.is_empty() {
-            let mut key_batch_map: FxHashMap<u64, (u16, Option<SurfaceOverride>)> =
+            let mut key_batch_map: FxHashMap<u64, (u16, Option<Option<SurfaceOverride>>)> =
                 FxHashMap::default();
             for key in extra_allocated_keys {
                 let Some(plan_entry) = layer_plan.get(key) else {
@@ -765,7 +843,7 @@ impl<A: Application> AppRuntime<A> {
                     runtime_resizing,
                     false,
                 );
-                key_batch_map.insert(key, (final_z, resolved_override));
+                key_batch_map.insert(key, (final_z, Some(resolved_override)));
             }
             if !key_batch_map.is_empty() {
                 for entry in &self.pending {
@@ -796,7 +874,7 @@ impl<A: Application> AppRuntime<A> {
                 }
                 continue;
             }
-            let Some((batched_z, resolved_override)) =
+            let Some((batched_z, resolved_override_patch)) =
                 find_ancestor_flyout_batch(&self.world, entry.node, &node_batch_map)
             else {
                 continue;
@@ -806,7 +884,9 @@ impl<A: Application> AppRuntime<A> {
             entry.z_base = batched_z;
             if let WidgetSpec::SurfaceChrome(chrome) = &mut entry.spec {
                 chrome.z = batched_z;
-                chrome.surface_override = resolved_override;
+                if let Some(resolved_override) = resolved_override_patch {
+                    chrome.surface_override = resolved_override;
+                }
             }
         }
 
@@ -1187,12 +1267,47 @@ pub(super) fn translate_subtree(world: &mut UiWorld, root: NodeId, delta: Vec2) 
     }
 }
 
-/// 沿世界树父链向上查找所属 `Flyout` 根节点的合批结果（树深极浅，最多向上 32 层防环）。
+/// 将 `OverlayKind` 与可选 `z_band_override` 映射为 `LayerAllocator` 的 `(LayerTier, LocalSlot)`。
+fn overlay_tier_and_slot(
+    kind: OverlayKind,
+    z_band_override: Option<unbound_abi::LayerTier>,
+) -> (unbound_abi::LayerTier, unbound_abi::LocalSlot) {
+    match z_band_override {
+        Some(unbound_abi::LayerTier::TopMost) => (
+            unbound_abi::LayerTier::TopMost,
+            unbound_abi::LocalSlot::DragProxy,
+        ),
+        _ => match kind {
+            OverlayKind::Modal => (
+                unbound_abi::LayerTier::ModalStack,
+                unbound_abi::LocalSlot::Backdrop,
+            ),
+            OverlayKind::Toast | OverlayKind::HoverPreview => (
+                unbound_abi::LayerTier::GlobalNotice,
+                unbound_abi::LocalSlot::NoticeHost,
+            ),
+            OverlayKind::Tooltip => (
+                unbound_abi::LayerTier::TopMost,
+                unbound_abi::LocalSlot::Tooltip,
+            ),
+            OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => (
+                unbound_abi::LayerTier::GlobalIsland,
+                unbound_abi::LocalSlot::Body,
+            ),
+            OverlayKind::Popover | OverlayKind::Menu => (
+                unbound_abi::LayerTier::TransientPopup,
+                unbound_abi::LocalSlot::Body,
+            ),
+        },
+    }
+}
+
+/// 沿世界树父链向上查找所属 `Flyout` / 声明式 `overlay_layer` 根节点的合批结果（树深极浅，最多向上 32 层防环）。
 fn find_ancestor_flyout_batch(
     world: &UiWorld,
     start: NodeId,
-    map: &FxHashMap<NodeId, (u16, Option<SurfaceOverride>)>,
-) -> Option<(u16, Option<SurfaceOverride>)> {
+    map: &FxHashMap<NodeId, (u16, Option<Option<SurfaceOverride>>)>,
+) -> Option<(u16, Option<Option<SurfaceOverride>>)> {
     let mut current = Some(start);
     for _ in 0..32 {
         let id = current?;
