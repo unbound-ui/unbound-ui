@@ -1378,9 +1378,10 @@ pub use input_dropdown::{
     INPUT_DROPDOWN_INDICATOR_WIDTH, INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE, INPUT_DROPDOWN_PADDING,
     INPUT_DROPDOWN_POPOVER_SHADOW, INPUT_DROPDOWN_ROW_RADIUS, InputDropdownDesc,
     InputDropdownFooter, InputDropdownItem, InputDropdownLayout, InputDropdownShortcutItem,
-    InputDropdownState, InputDropdownStyle, compute_input_dropdown_footer_height,
+    InputDropdownDensity, InputDropdownState, InputDropdownStyle, compute_input_dropdown_footer_height,
     compute_input_dropdown_layout, compute_shortcut_popover_rect, emit_input_dropdown,
     emit_input_dropdown_footer_and_popover_with_shaper, emit_input_dropdown_row_highlight,
+    emit_input_dropdown_row_highlight_styled,
     emit_input_dropdown_with_shaper, input_dropdown_keyboard_node, input_dropdown_overlay_key,
     input_dropdown_row_node, input_dropdown_scroll_node, input_dropdown_shortcut_popover_key,
 };

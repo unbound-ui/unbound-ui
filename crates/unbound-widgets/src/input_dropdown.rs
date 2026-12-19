@@ -261,6 +261,27 @@ impl InputDropdownItem {
     }
 }
 
+/// `InputDropdown` 预设视觉密度档位（见 ADR-0147）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum InputDropdownDensity {
+    /// 紧凑窄版：面向地址栏路径联想、面包屑下拉与内联过滤（行高 `32px`）。
+    Compact,
+    /// 舒展宽版：面向设置全局搜索、命令面板与 Ctrl+K 浮层（行高 `40px`）。
+    #[default]
+    Comfortable,
+}
+
+impl InputDropdownDensity {
+    /// 返回该密度档位的默认单行高度（逻辑像素）。
+    #[must_use]
+    pub const fn default_row_height(self) -> f32 {
+        match self {
+            Self::Compact => 32.0,
+            Self::Comfortable => 40.0,
+        }
+    }
+}
+
 /// `InputDropdown` Win11 Fluent 2 视觉样式配置。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct InputDropdownStyle {
@@ -270,6 +291,14 @@ pub struct InputDropdownStyle {
     pub row_radius: f32,
     /// 列表内容区内边距（默认 `4.0`）。
     pub padding: f32,
+    /// 行高亮胶囊相对于列表视口左右边缘的水平缩进（默认 `0.0`，`Compact` `2.0`，`Comfortable` `4.0`）。
+    pub row_inset_x: f32,
+    /// 行内左右内容留白（默认 `10.0`，`Comfortable` `12.0`）。
+    pub content_padding_x: f32,
+    /// 主标题与右侧副文本之间的最小安全间距（默认 `12.0`，`Comfortable` `16.0`）。
+    pub trailing_gap: f32,
+    /// 左侧强调竖条相对行左边缘的水平偏移（默认 `2.0`，`Comfortable` `3.0`）。
+    pub indicator_offset_x: f32,
     /// Footer 区域高度（默认 `36.0`）。
     pub footer_height: f32,
     /// 左侧强调竖条宽度（默认 `3.0`）。
@@ -294,12 +323,77 @@ pub struct InputDropdownStyle {
     pub surface_override: Option<SurfaceOverride>,
 }
 
+impl InputDropdownStyle {
+    /// 紧凑窄版预设（面向地址栏路径联想与内联过滤）。
+    #[must_use]
+    pub const fn compact() -> Self {
+        Self {
+            corner_radius: ACRYLIC_OVERLAY_RADIUS,
+            row_radius: INPUT_DROPDOWN_ROW_RADIUS,
+            padding: 4.0,
+            row_inset_x: 2.0,
+            content_padding_x: 10.0,
+            trailing_gap: 12.0,
+            indicator_offset_x: 2.0,
+            footer_height: INPUT_DROPDOWN_FOOTER_HEIGHT,
+            indicator_width: INPUT_DROPDOWN_INDICATOR_WIDTH,
+            indicator_height: INPUT_DROPDOWN_INDICATOR_HEIGHT,
+            indicator_radius: INPUT_DROPDOWN_INDICATOR_RADIUS,
+            shadow_blur: ACRYLIC_OVERLAY_SHADOW,
+            popover_shadow_blur: INPUT_DROPDOWN_POPOVER_SHADOW,
+            blur_radius: ANCHORED_FLYOUT_DEFAULT_BLUR,
+            acrylic_preset: AcrylicPreset::Transient,
+            body_font_size: 13.5,
+            caption_font_size: INPUT_DROPDOWN_CAPTION_FONT_SIZE,
+            surface_override: None,
+        }
+    }
+
+    /// 舒展宽版预设（面向设置搜索、命令面板与 Ctrl+K 浮层）。
+    #[must_use]
+    pub const fn comfortable() -> Self {
+        Self {
+            corner_radius: ACRYLIC_OVERLAY_RADIUS,
+            row_radius: INPUT_DROPDOWN_ROW_RADIUS,
+            padding: 6.0,
+            row_inset_x: 4.0,
+            content_padding_x: 12.0,
+            trailing_gap: 16.0,
+            indicator_offset_x: 3.0,
+            footer_height: INPUT_DROPDOWN_FOOTER_HEIGHT,
+            indicator_width: INPUT_DROPDOWN_INDICATOR_WIDTH,
+            indicator_height: INPUT_DROPDOWN_INDICATOR_HEIGHT,
+            indicator_radius: INPUT_DROPDOWN_INDICATOR_RADIUS,
+            shadow_blur: ACRYLIC_OVERLAY_SHADOW,
+            popover_shadow_blur: INPUT_DROPDOWN_POPOVER_SHADOW,
+            blur_radius: ANCHORED_FLYOUT_DEFAULT_BLUR,
+            acrylic_preset: AcrylicPreset::Transient,
+            body_font_size: INPUT_DROPDOWN_BODY_FONT_SIZE,
+            caption_font_size: INPUT_DROPDOWN_CAPTION_FONT_SIZE,
+            surface_override: None,
+        }
+    }
+
+    /// 根据 [`InputDropdownDensity`] 构建对应预设样式。
+    #[must_use]
+    pub const fn from_density(density: InputDropdownDensity) -> Self {
+        match density {
+            InputDropdownDensity::Compact => Self::compact(),
+            InputDropdownDensity::Comfortable => Self::comfortable(),
+        }
+    }
+}
+
 impl Default for InputDropdownStyle {
     fn default() -> Self {
         Self {
             corner_radius: ACRYLIC_OVERLAY_RADIUS,
             row_radius: INPUT_DROPDOWN_ROW_RADIUS,
             padding: INPUT_DROPDOWN_PADDING,
+            row_inset_x: 0.0,
+            content_padding_x: 10.0,
+            trailing_gap: 12.0,
+            indicator_offset_x: 2.0,
             footer_height: INPUT_DROPDOWN_FOOTER_HEIGHT,
             indicator_width: INPUT_DROPDOWN_INDICATOR_WIDTH,
             indicator_height: INPUT_DROPDOWN_INDICATOR_HEIGHT,
@@ -431,6 +525,14 @@ impl InputDropdownDesc {
     #[must_use]
     pub const fn with_style(mut self, style: InputDropdownStyle) -> Self {
         self.style = style;
+        self
+    }
+
+    /// 按 [`InputDropdownDensity`] 同步应用行高与视觉间距预设（ADR-0147）。
+    #[must_use]
+    pub const fn with_density(mut self, density: InputDropdownDensity) -> Self {
+        self.row_height = density.default_row_height();
+        self.style = InputDropdownStyle::from_density(density);
         self
     }
 
@@ -937,6 +1039,33 @@ pub fn emit_input_dropdown_row_highlight_with_indicator(
     indicator: SelectionIndicatorState,
     z: u16,
 ) {
+    emit_input_dropdown_row_highlight_styled(
+        overlay,
+        row_rect,
+        selected,
+        hovered,
+        pressed,
+        indicator,
+        z,
+        &InputDropdownStyle::default(),
+    );
+}
+
+/// 使用指定 [`InputDropdownStyle`] 发射行高亮胶囊底板与恒定单槽位左侧强调竖条（ADR-0147）。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared styled row highlight emitter preserving constant indicator slot"
+)]
+pub fn emit_input_dropdown_row_highlight_styled(
+    overlay: &mut OverlaySurface,
+    row_rect: Rect,
+    selected: bool,
+    hovered: bool,
+    pressed: bool,
+    indicator: SelectionIndicatorState,
+    z: u16,
+    style: &InputDropdownStyle,
+) {
     let row_fill = if pressed && !indicator.disabled {
         Token::PRESSED
     } else if selected {
@@ -948,10 +1077,16 @@ pub fn emit_input_dropdown_row_highlight_with_indicator(
     };
     overlay
         .primitives
-        .push(surface(row_rect, INPUT_DROPDOWN_ROW_RADIUS, row_fill, z));
+        .push(surface(row_rect, style.row_radius, row_fill, z));
+    let ind_rect = Rect::new(
+        row_rect.origin.x + (style.indicator_offset_x - 2.0).max(0.0),
+        row_rect.origin.y,
+        row_rect.width(),
+        row_rect.height(),
+    );
     push_selection_indicator(
         &mut overlay.primitives,
-        row_rect,
+        ind_rect,
         indicator,
         z.saturating_add(1),
     );
@@ -1146,14 +1281,21 @@ where
         let Some(item) = desc.items.get(idx) else {
             continue;
         };
-        let row_rect = vwin.row_rect_with_height(idx, (desc.row_height - 2.0).max(1.0));
-        if !vwin.is_row_visible(row_rect) {
+        let base_row_rect = vwin.row_rect_with_height(idx, (desc.row_height - 2.0).max(1.0));
+        if !vwin.is_row_visible(base_row_rect) {
             continue;
         }
+        let inset_x = desc.style.row_inset_x.max(0.0);
+        let row_rect = Rect::new(
+            base_row_rect.origin.x + inset_x,
+            base_row_rect.origin.y,
+            (base_row_rect.width() - inset_x * 2.0).max(1.0),
+            base_row_rect.height(),
+        );
         let is_selected_item = effective_selected == Some(idx);
         let is_selected = item.enabled && is_selected_item;
         let is_hovered = item.enabled && effective_hovered == Some(idx);
-        emit_input_dropdown_row_highlight_with_indicator(
+        emit_input_dropdown_row_highlight_styled(
             &mut overlay,
             row_rect,
             is_selected_item,
@@ -1161,9 +1303,11 @@ where
             false,
             SelectionIndicatorState::new(is_selected_item, false, !item.enabled, false),
             1,
+            &desc.style,
         );
 
-        let mut text_left = row_rect.origin.x + 10.0;
+        let content_pad_x = desc.style.content_padding_x.max(4.0);
+        let mut text_left = row_rect.origin.x + content_pad_x;
         if desc.show_leading_icons && item.leading_icon != WidgetIcon::None {
             let icon_rect = Rect::new(
                 text_left,
@@ -1187,9 +1331,56 @@ where
             text_left += 24.0;
         }
 
+        let inner_right = (row_rect.max().x - content_pad_x).max(text_left);
+        let inner_avail_w = (inner_right - text_left).max(0.0);
+        let trailing_gap = desc.style.trailing_gap.max(4.0);
+
+        let mut measure_width = |s: &str, font_size: f32, _weight: u16| -> f32 {
+            let g = shape(s, Vec2::ZERO, font_size);
+            glyphs_visual_bounds(&g)
+                .map(|b| b.width().max(0.0))
+                .unwrap_or_else(|| estimate_popover_text_width(s, font_size))
+        };
+
+        let trailing_layout = item
+            .trailing_text
+            .as_deref()
+            .filter(|s| !s.is_empty() && inner_avail_w > trailing_gap + 24.0)
+            .map(|trailing| {
+                let max_trailing_w = (inner_avail_w * 0.42).max(24.0);
+                let display_trailing = ellipsize_text_with_measurer(
+                    trailing,
+                    max_trailing_w,
+                    desc.style.caption_font_size,
+                    400,
+                    &mut measure_width,
+                );
+                let trailing_w =
+                    measure_width(&display_trailing, desc.style.caption_font_size, 400)
+                        .min(max_trailing_w);
+                let tx = (inner_right - trailing_w).max(text_left + trailing_gap);
+                (display_trailing, tx)
+            });
+
+        let label_max_w = match &trailing_layout {
+            Some((_, tx)) => (*tx - trailing_gap - text_left).max(0.0),
+            None => inner_avail_w,
+        };
+        let display_label = if label_max_w > 0.0 {
+            ellipsize_text_with_measurer(
+                &item.label,
+                label_max_w,
+                desc.style.body_font_size,
+                400,
+                &mut measure_width,
+            )
+        } else {
+            String::new()
+        };
+
         let label_y = row_rect.origin.y + (row_rect.height() - desc.style.body_font_size) * 0.5;
         let label_glyphs = shape(
-            &item.label,
+            &display_label,
             Vec2::new(text_left, label_y),
             desc.style.body_font_size,
         );
@@ -1207,14 +1398,12 @@ where
             );
         }
 
-        if let Some(trailing) = item.trailing_text.as_deref() {
-            if !trailing.is_empty() {
-                let est_w = (trailing.chars().count() as f32) * 7.0;
-                let tx = (row_rect.max().x - est_w - 10.0).max(text_left + 16.0);
+        if let Some((display_trailing, tx)) = trailing_layout {
+            if !display_trailing.is_empty() {
                 let ty =
                     row_rect.origin.y + (row_rect.height() - desc.style.caption_font_size) * 0.5;
                 let trailing_glyphs =
-                    shape(trailing, Vec2::new(tx, ty), desc.style.caption_font_size);
+                    shape(&display_trailing, Vec2::new(tx, ty), desc.style.caption_font_size);
                 if !trailing_glyphs.is_empty() {
                     emit_glyphs(
                         &trailing_glyphs,
@@ -1694,5 +1883,73 @@ mod tests {
         );
         assert!((disabled_ov.primitives[1].opacity() - 0.30).abs() < 0.01);
         assert!((disabled_ov.primitives[1].size[1] - 16.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn density_presets_configure_row_height_and_spacing_insets() {
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let anchor = Rect::new(40.0, 40.0, 260.0, 32.0);
+        let compact = InputDropdownDesc::new(anchor, viewport).with_density(InputDropdownDensity::Compact);
+        let comfortable = InputDropdownDesc::new(anchor, viewport).with_density(InputDropdownDensity::Comfortable);
+        assert_eq!(compact.row_height, 32.0);
+        assert_eq!(compact.style.padding, 4.0);
+        assert_eq!(compact.style.row_inset_x, 2.0);
+        assert_eq!(comfortable.row_height, 40.0);
+        assert_eq!(comfortable.style.padding, 6.0);
+        assert_eq!(comfortable.style.row_inset_x, 4.0);
+        assert!(comfortable.style.trailing_gap > compact.style.trailing_gap);
+    }
+
+    #[test]
+    fn cjk_label_and_trailing_text_never_overlap_or_clip_outside_row() {
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let anchor = Rect::new(20.0, 20.0, 236.0, 32.0);
+        let desc = InputDropdownDesc::new(anchor, viewport)
+            .with_density(InputDropdownDensity::Comfortable)
+            .with_show_leading_icons(true)
+            .with_selected_index(Some(0))
+            .with_items(vec![
+                InputDropdownItem::new("webview", "内嵌 WebView 网页渲染")
+                    .with_leading_icon(WidgetIcon::from(unbound_icons::FluentIcon::Shield))
+                    .with_trailing_text("隐私与安全"),
+            ]);
+        let mut state = InputDropdownState::new();
+        state.open = true;
+
+        let mut shaped_calls: Vec<(String, f32, f32)> = Vec::new();
+        let out = emit_input_dropdown_with_shaper(42, &desc, &mut state, |s, origin, size| {
+            // 模拟真实 CJK 全角字宽（每个字符约 size 逻辑像素宽）
+            let mut quads = Vec::new();
+            let mut x = origin.x;
+            for _ in s.chars() {
+                quads.push(GlyphQuad {
+                    rect: Rect::new(x, origin.y, size, size),
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                    layer: 0,
+                    color: false,
+                    msdf: false,
+                    phase: 0,
+                });
+                x += size;
+            }
+            if origin.x > 0.0 {
+                shaped_calls.push((s.to_owned(), origin.x, x));
+            }
+            quads
+        });
+
+        assert!(!out.overlays.is_empty());
+        assert!(shaped_calls.len() >= 2, "expected label and trailing draws");
+        let (label_text, _label_l, label_r) = &shaped_calls[shaped_calls.len() - 2];
+        let (trailing_text, trailing_l, trailing_r) = &shaped_calls[shaped_calls.len() - 1];
+        assert!(
+            *label_r + desc.style.trailing_gap <= *trailing_l + 0.5,
+            "label ({label_text:?} right={label_r}) collided with trailing ({trailing_text:?} left={trailing_l})"
+        );
+        assert!(
+            *trailing_r <= state.popup_rect.max().x + 0.5,
+            "trailing ({trailing_text:?} right={trailing_r}) exceeded popup right ({})",
+            state.popup_rect.max().x
+        );
     }
 }
