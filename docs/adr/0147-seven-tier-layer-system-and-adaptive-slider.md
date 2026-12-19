@@ -27,4 +27,5 @@
 
 - Slice 2（`unbound-input` / `unbound-gpu` / `unbound-devtools` / `unbound-app` / `unbound-ui`）统一完成 `ZBand` 残留清理与 `LayerAllocator` 收口。
 - 下游宿主应用升级子模块后按 `#2249` / `#2250` 批次迁移覆盖层、轻关闭、8 处窄容器/弹性槽位滑块与双音频引擎仲裁。
-- 在下游迁移收口后执行旧 `OverlayHub` / `window_content_overlay_slot` / `OverlayEntry::window_overlay` 零兼容层收缩清理。
+- **2026-12-19 收口（`#2367` / `#2368`）**：已完成 `layout_pending` 遗留 `PORTAL_Z_BASE` 基线硬编码清理（统一以 `LayerTier` 为唯一深度上下文），并完成 `OverlayHub` / `OverlayHubEntry`（含相关 `OverlayEscapeOutcome` 切换）的零兼容层物理移除（`unbound-widgets` 与 `unbound-app::prelude`），所有弹层统一收口至 `OverlayStack` / `OverlayManager`。
+- （后续）按需收尾 `window_content_overlay_slot` / `OverlayEntry::window_overlay` 剩余兼容入口。

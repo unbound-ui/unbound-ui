@@ -12,10 +12,9 @@ use unbound_settings_core::SettingsStore;
 use unbound_theme::Token;
 use unbound_widgets::primitive::{instance, outlined};
 use unbound_widgets::{
-    AlignX, AlignY, ButtonDesc, ControlState, FocusVisualSpec, InputDropdownDesc,
-    InputDropdownState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
-    WidgetReduceCtx, WidgetReduceOutcome, compute_input_dropdown_layout,
-    emit_input_dropdown_with_shaper,
+    AlignX, AlignY, ControlState, FocusVisualSpec, InputDropdownDesc, InputDropdownState,
+    PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput, WidgetReduceCtx,
+    WidgetReduceOutcome, compute_input_dropdown_layout, emit_input_dropdown_with_shaper,
 };
 
 use super::SettingsViewConfig;
@@ -278,87 +277,6 @@ impl UiWidget for SettingsSearchDropdownWidget {
         })
     }
 }
-
-/// 返回内置模块在复合设置页中的权威本地化分节标题。
-
-#[derive(Clone, Debug)]
-pub(super) struct DisabledButtonWidget {
-    inner: ButtonDesc,
-    disabled: bool,
-}
-
-impl DisabledButtonWidget {
-    pub(super) fn new(inner: ButtonDesc, disabled: bool) -> Self {
-        Self { inner, disabled }
-    }
-}
-
-impl UiWidget for DisabledButtonWidget {
-    type State = <ButtonDesc as UiWidget>::State;
-
-    fn initial_state(&self) -> Self::State {
-        self.inner.initial_state()
-    }
-
-    fn sync_state(&self, state: &mut Self::State) {
-        self.inner.sync_state(state);
-    }
-
-    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        self.inner.intrinsic_size(text_ctx)
-    }
-
-    fn reduce(
-        &self,
-        state: &mut Self::State,
-        rect: Rect,
-        event: &WidgetInputEvent,
-        ctx: &WidgetReduceCtx,
-    ) -> WidgetReduceOutcome {
-        if self.disabled {
-            return WidgetReduceOutcome::ignored();
-        }
-        self.inner.reduce(state, rect, event, ctx)
-    }
-
-    fn emit_laid_out(
-        &self,
-        node: u64,
-        rect: Rect,
-        control: ControlState,
-        state: &Self::State,
-        text_ctx: &mut TextCtx<'_>,
-    ) -> WidgetOutput {
-        let effective = ControlState {
-            disabled: control.disabled || self.disabled,
-            ..control
-        };
-        let mut out = self
-            .inner
-            .emit_laid_out(node, rect, effective, state, text_ctx);
-        if effective.disabled {
-            // 保留默认光标只读悬停热区，确保挂载在禁用控件上的托管 Tooltip 可由指针悬停稳定触发，
-            // 同时保持不可聚焦且禁止可点击交互。
-            if out.hit.is_none() {
-                let z = out
-                    .primitives
-                    .iter()
-                    .map(|p| u32::from(p.depth_u16()))
-                    .max()
-                    .unwrap_or(0);
-                out.hit = Some(
-                    HitRegion::new(node, 1, z, rect)
-                        .with_shape(Shape::Rect)
-                        .with_cursor(CursorKind::Default),
-                );
-            }
-            out.focusable = false;
-        }
-        out
-    }
-}
-
-/// 渲染更新页 Win11「更多选项（More options）」分节（`8px` 标题下距 + `3px` 同节卡距 + 扩展插槽）。
 
 #[derive(Clone, Debug)]
 pub(super) struct DisabledAwareWidget<W> {

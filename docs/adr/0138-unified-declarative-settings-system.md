@@ -68,7 +68,8 @@ Layer 0: unbound-settings-core（纯数据核心引擎，零 UI、零平台、�
 ### 2.3 Layer 2：`unbound-ui::settings`（门面编排、持久化与 Bridge 沙箱）
 
 - **格式无关持久化（`SettingsPersistenceBackend`）**：
-  - `FileSettingsPersistence` 默认支持 JSON，并在开启 `toml` feature 时支持 TOML，通过 `write_bytes_atomic`（同目录临时文件 + 刷盘 + 原子替换）防止半写损坏；
+  - `FileSettingsPersistence` 默认支持 JSON，并在开启 `toml` feature 时支持 TOML，通过 `write_bytes_atomic`（同目录临时文件 + `sync_all` 刷盘 + 原子替换）防止半写损坏，并支持 `.corrupt` 损坏隔离；
+  - **2026-12-19 收口（`#2366` / `#2369`）**：物理移除重复的门面适配器 `JsonSettingsStore`（`unbound-ui::settings` 与根门面 `unbound-ui` re-export），统一收口至 `FileSettingsPersistence` / `SettingsPersistenceBackend`；同时移除 `SettingsActionDecoder` 中 4 个原样转发 `SettingsSidebarReorderOps` 的浅方法，并将 `SettingsActionDecoder::sync_text_inputs` 改为显式接收 `config: &SettingsViewConfig<'_>` 以杜绝静默回退默认配置；
   - 检测到磁盘 `schema_version > CURRENT_SCHEMA_VERSION` 时进入只读写保护状态（返回 `PersistenceError::FutureSchemaVersion`），绝不覆写高版本用户数据；
   - `InMemorySettingsPersistence` 供展厅沙箱与离线集成测试使用。
 - **统一控制器（`SettingsController`）**：

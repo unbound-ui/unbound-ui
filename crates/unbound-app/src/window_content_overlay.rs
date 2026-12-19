@@ -37,7 +37,7 @@ pub enum WindowContentOverlayMode {
 /// 窗口级内容覆盖层描述符。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct WindowContentOverlayDesc {
-    /// 覆盖层唯一节点键（用于 `OverlayHub` 退栈与 `AppEvent::OverlayDismissed` 标识）。
+    /// 覆盖层唯一节点键（用于 `OverlayStack` 退栈与 `AppEvent::OverlayDismissed` 标识）。
     pub key: u64,
     /// 覆盖区域模式（默认 [`WindowContentOverlayMode::BelowTitleBar`]）。
     pub mode: WindowContentOverlayMode,
@@ -46,7 +46,7 @@ pub struct WindowContentOverlayDesc {
     pub opaque_occludes_background: bool,
     /// 标题栏保留高度（仅在 [`WindowContentOverlayMode::BelowTitleBar`] 生效，默认 [`TITLE_BAR_HEIGHT`]）。
     pub title_bar_height: f32,
-    /// 按 `Esc` 时是否由 `OverlayHub` 确定性关闭（默认 `true`）。
+    /// 按 `Esc` 时是否由 `OverlayManager` 确定性关闭（默认 `true`）。
     pub escape_dismissible: bool,
     /// 在不透明覆盖层激活时是否允许系统文件拖放事件透传（默认 `false`）。
     pub allow_file_drop: bool,
@@ -587,7 +587,7 @@ mod tests {
         assert_eq!(runtime.state().workspace_file_drop_hits, 0);
         assert_eq!(runtime.state().workspace_key_hits, 0);
 
-        // 按 Esc 经由 OverlayHub 确定性关闭覆盖层并通知应用。
+        // 按 Esc 经由 OverlayManager 确定性关闭覆盖层并通知应用。
         let _ = runtime.key(AppKey::Escape, true, Modifiers::default());
         assert_eq!(runtime.state().dismissed_nodes, vec![OVERLAY_KEY]);
         let _ = runtime.frame(1.0 / 60.0);

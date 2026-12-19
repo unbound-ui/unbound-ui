@@ -45,7 +45,12 @@ impl Application for AppearanceSettingsApp {
         ctx: &mut AppContext,
     ) -> EventOutcome {
         let prev_n = state.view_state.corner_custom_n_input;
-        SettingsActionDecoder::sync_text_inputs(ctx, &mut state.view_state, &state.registry);
+        SettingsActionDecoder::sync_text_inputs(
+            ctx,
+            &mut state.view_state,
+            &state.registry,
+            &crate::SettingsViewConfig::default(),
+        );
         if (state.view_state.corner_custom_n_input - prev_n).abs() > 1e-4 {
             let ev = SettingsEvent::CornerCustomNChanged(state.view_state.corner_custom_n_input);
             apply_event(&mut state.settings, &mut state.view_state, &ev);

@@ -97,14 +97,18 @@ impl<A: Application> AppRuntime<A> {
         let placed_desc = ctx_state.desc_at(raw_desc, viewport);
         let menu_rect = placed_desc.rect;
         let menu_key = mix_key(BUILTIN_TEXT_CONTEXT_MENU_KEY, 0x4354_584D);
+        let (menu_tier, menu_slot) =
+            crate::layer_allocator::LayerAllocator::tier_and_slot_for_overlay_kind(
+                unbound_widgets::overlay::OverlayKind::Menu,
+                None,
+            );
+        let menu_z_base = unbound_abi::pack_layer_z(menu_tier, 0, menu_slot, 0)
+            .map_or(menu_tier.base(), unbound_abi::PackedZ::raw);
         let pending = PendingWidget {
             key: menu_key,
             node: crate::NodeId::default(),
-            z_base: (super::PORTAL_Z_BASE as u16).saturating_add(40),
-            depth_z: crate::container_depth_z_offset(
-                (super::PORTAL_Z_BASE as u16).saturating_add(40),
-                0,
-            ),
+            z_base: menu_z_base,
+            depth_z: crate::container_depth_z_offset(menu_z_base, 0),
             spec: WidgetSpec::ContextMenu(Box::new(crate::ContextMenuSpec {
                 owner_key: BUILTIN_TEXT_CONTEXT_MENU_KEY,
                 anchor_key: menu.target_key,

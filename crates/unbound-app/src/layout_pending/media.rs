@@ -15,7 +15,6 @@ use crate::resolve_tiling_viewport;
 use crate::{CustomLayoutEmitContext, CustomViewportFrameEntry, CustomViewportNodePolicy};
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_abi::PORTAL_Z_BASE;
 use unbound_gpu::data::GpuPayload;
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_gpu::data::PrimType;
@@ -885,7 +884,7 @@ impl<A: Application> AppRuntime<A> {
             };
             let mut out =
                 unbound_widgets::emit_custom_viewport(entry.key, rect, &resolved_desc, state);
-            if i32::from(entry.z_base) >= PORTAL_Z_BASE {
+            if ZResolver::is_portal(entry.z_base) {
                 if let Some(hit) = out.hit.as_mut() {
                     hit.layer = unbound_input::PORTAL_LAYER;
                 }
@@ -958,7 +957,7 @@ impl<A: Application> AppRuntime<A> {
             caret_blink_visible: true,
         };
         let mut out = emitter.emit(&emit_ctx, &mut text_ctx);
-        if *z_offset > 0 || i32::from(entry.z_base) >= PORTAL_Z_BASE {
+        if *z_offset > 0 || ZResolver::is_portal(entry.z_base) {
             let floor_z = effective_z_base;
             for prim in &mut out.primitives {
                 if prim.depth_u16() < floor_z {
@@ -984,7 +983,7 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
         }
-        if i32::from(entry.z_base) >= PORTAL_Z_BASE {
+        if ZResolver::is_portal(entry.z_base) {
             if let Some(hit) = out.hit.as_mut() {
                 hit.layer = unbound_input::PORTAL_LAYER;
             }

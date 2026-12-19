@@ -180,7 +180,7 @@ impl<A: Application> AppRuntime<A> {
         );
         for (overlay_key, layer_kind) in active_overlays.into_iter().flatten() {
             self.overlays
-                .register_hub_overlay_with_escape(overlay_key, layer_kind, 0, true);
+                .register_layer_overlay_with_escape(overlay_key, layer_kind, 0, true);
             self.frame_address_bar_overlays.insert(overlay_key);
         }
 

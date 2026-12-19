@@ -16,9 +16,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_abi::Dim;
-use unbound_layout::LayoutEngine;
 use unbound_math::{Rect, Vec2};
-use unbound_text::TextEngine;
 use unbound_theme::SurfaceOverride;
 use unbound_widgets::Placement;
 use unbound_widgets::avoidance::{
@@ -28,6 +26,10 @@ use unbound_widgets::overlay::{OverlayKind, POPUP_GAP, place_adaptive_popup};
 use unbound_world::{NodeId, UiWorld};
 
 use super::ZResolver;
+use super::popup_fit::{
+    clamp_active_resize_min, measure_subtree_content_fit, needs_single_axis_relayout,
+    solve_popup_subtree, translate_subtree,
+};
 use crate::flyout::{
     ActiveResizableFlyout, DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutExtent, FlyoutPlacement, FlyoutSizing,
     FrameExclusionZoneDecl, PendingFlyoutPlacement, resolve_flyout_surface_override,
@@ -199,11 +201,7 @@ impl<A: Application> AppRuntime<A> {
                 if let Some(active) = self.popup_resize_session.active()
                     && active.popup_key == p.overlay_key
                 {
-                    resolved.min = resolved
-                        .min
-                        .min(active.bounds.min)
-                        .min(active.start_size)
-                        .min(resolved.max);
+                    clamp_active_resize_min(&mut resolved, active.bounds.min, active.start_size);
                 }
                 let clamped_desired = self
                     .resolve_popup_desired_size(p.overlay_key, spec)
@@ -216,19 +214,11 @@ impl<A: Application> AppRuntime<A> {
                             target_size = Vec2::new(eff_w, eff_h);
                         }
                         (Some(_), None) | (None, Some(_)) => {
-                            let needs_single_axis_relayout =
-                                match (desired_axes.width, desired_axes.height) {
-                                    (Some(eff_w), None) => {
-                                        (eff_w - measured_size.x).abs() > 0.5
-                                            || measured_size.y > effective_safe.height() + 0.5
-                                    }
-                                    (None, Some(eff_h)) => {
-                                        (eff_h - measured_size.y).abs() > 0.5
-                                            || measured_size.x > effective_safe.width() + 0.5
-                                    }
-                                    _ => false,
-                                };
-                            if needs_single_axis_relayout {
+                            if needs_single_axis_relayout(
+                                desired_axes,
+                                measured_size,
+                                effective_safe.size,
+                            ) {
                                 apply_single_axis_relayout_desc(
                                     &mut self.world,
                                     p.overlay_node,
@@ -546,7 +536,11 @@ impl<A: Application> AppRuntime<A> {
             match item {
                 PendingAllocItem::Flyout(idx) => {
                     let (p, final_rect, _, _) = &active_surviving[idx];
-                    let (tier, slot) = overlay_tier_and_slot(p.kind, p.z_band_override);
+                    let (tier, slot) =
+                        crate::layer_allocator::LayerAllocator::tier_and_slot_for_overlay_kind(
+                            p.kind,
+                            p.z_band_override,
+                        );
                     let wants_backdrop = p.explicit_surface_override.is_none();
                     allocator.register(
                         p.overlay_key,
@@ -559,7 +553,10 @@ impl<A: Application> AppRuntime<A> {
                 }
                 PendingAllocItem::Declarative(idx) => {
                     let (overlay_key, _, kind, parent_overlay, bounds) = declarative_surviving[idx];
-                    let (tier, slot) = overlay_tier_and_slot(kind, None);
+                    let (tier, slot) =
+                        crate::layer_allocator::LayerAllocator::tier_and_slot_for_overlay_kind(
+                            kind, None,
+                        );
                     allocator.register(
                         overlay_key,
                         crate::layer_allocator::AllocationInput::new(tier, slot)
@@ -584,12 +581,14 @@ impl<A: Application> AppRuntime<A> {
                     .iter()
                     .any(|e| e.node == owner && e.kind == OverlayKind::Modal)
             {
+                let (modal_tier, modal_slot) =
+                    crate::layer_allocator::LayerAllocator::tier_and_slot_for_overlay_kind(
+                        OverlayKind::Modal,
+                        None,
+                    );
                 allocator.register(
                     owner,
-                    crate::layer_allocator::AllocationInput::new(
-                        unbound_abi::LayerTier::ModalStack,
-                        unbound_abi::LocalSlot::Backdrop,
-                    ),
+                    crate::layer_allocator::AllocationInput::new(modal_tier, modal_slot),
                 );
             }
             allocator.register(
@@ -603,8 +602,8 @@ impl<A: Application> AppRuntime<A> {
                 .with_backdrop(true),
             );
         }
-        // 严守 ADR-0150:30：不强迁 `active_address_bars` 与 `active_search_boxes` 的生命周期/轻退容器，
-        // 仅将其与 `window_content_overlay` 的 Z 深度分配统一登记进单一 `LayerAllocator`，并在分配后回填。
+        // 严守 ADR-0150：控件自有几何/选项/悬停数据载体保留在原字段中，外部轻退已收拢至 `OverlayManager::dismiss_outside_targets`，
+        // 此处仅将其与 `window_content_overlay` 的 Z 深度分配统一登记进单一 `LayerAllocator`，并在分配后回填。
         let mut extra_allocated_keys: Vec<u64> = Vec::new();
         for bar in &self.active_address_bars {
             if bar.active && bar.dropdown_rect != Rect::ZERO {
@@ -854,6 +853,25 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
+        // 自顶向下展开每个浮层根节点的深度上下文映射（嵌套浮层根保留自身更高层级），
+        // 将逐条目 32 层父链启发式回溯收敛为 O(1) 查表。
+        type OverlayBatchEntry = (u16, Option<Option<SurfaceOverride>>);
+        let mut expanded_batch_map: FxHashMap<NodeId, OverlayBatchEntry> = node_batch_map.clone();
+        let mut propagate_stack: Vec<(NodeId, OverlayBatchEntry)> = node_batch_map
+            .iter()
+            .map(|(&node, &batch)| (node, batch))
+            .collect();
+        while let Some((node_id, batch)) = propagate_stack.pop() {
+            for child in self.world.children(node_id) {
+                if node_batch_map.contains_key(&child) {
+                    continue;
+                }
+                if expanded_batch_map.insert(child, batch).is_none() {
+                    propagate_stack.push((child, batch));
+                }
+            }
+        }
+
         for entry in &mut self.pending {
             if suspended_nodes.contains(&entry.node) {
                 continue;
@@ -874,8 +892,7 @@ impl<A: Application> AppRuntime<A> {
                 }
                 continue;
             }
-            let Some((batched_z, resolved_override_patch)) =
-                find_ancestor_flyout_batch(&self.world, entry.node, &node_batch_map)
+            let Some(&(batched_z, resolved_override_patch)) = expanded_batch_map.get(&entry.node)
             else {
                 continue;
             };
@@ -996,65 +1013,6 @@ fn measure_flyout_content_fit(
     )
 }
 
-/// 结合首趟自然测量尺寸与子树内部 `ScrollScopeBegin` / 虚拟滚动未裁切内容尺寸，计算真实 `content_fit`。
-pub(super) fn measure_subtree_content_fit(
-    world: &UiWorld,
-    pending: &[PendingWidget],
-    pending_range: (usize, usize),
-    measured_size: Vec2,
-    virtual_content: Option<(f32, Option<NodeId>)>,
-) -> Vec2 {
-    let mut fit_w = measured_size.x.max(1.0);
-    let mut fit_h = measured_size.y.max(1.0);
-
-    let (start, end) = pending_range;
-    if start < end && end <= pending.len() {
-        for entry in &pending[start..end] {
-            if let WidgetSpec::ScrollScopeBegin(spec) = &entry.spec {
-                let scroll_size = world
-                    .get(entry.node)
-                    .map(|n| n.world_rect.size)
-                    .unwrap_or(Vec2::ZERO);
-                let content_size = world
-                    .get(spec.content_node)
-                    .map(|n| n.world_rect.size)
-                    .unwrap_or(Vec2::ZERO);
-                if scroll_size.x.is_finite()
-                    && scroll_size.y.is_finite()
-                    && content_size.x.is_finite()
-                    && content_size.y.is_finite()
-                {
-                    let chrome_w = (measured_size.x - scroll_size.x).max(0.0);
-                    let chrome_h = (measured_size.y - scroll_size.y).max(0.0);
-                    if content_size.x > 0.0 {
-                        fit_w = fit_w.max(chrome_w + content_size.x);
-                    }
-                    if content_size.y > 0.0 {
-                        fit_h = fit_h.max(chrome_h + content_size.y);
-                    }
-                }
-            }
-        }
-    }
-
-    if let Some((vh, body_node)) = virtual_content
-        && vh.is_finite()
-        && vh > 0.0
-    {
-        let chrome_h = body_node.and_then(|id| world.get(id)).map_or(0.0, |node| {
-            let body_h = node.world_rect.size.y;
-            if !body_h.is_finite() {
-                return 0.0;
-            }
-            let pad_v = (node.desc.padding.top + node.desc.padding.bottom).max(0.0);
-            (measured_size.y - body_h).max(0.0) + pad_v
-        });
-        fit_h = fit_h.max(chrome_h + vh);
-    }
-
-    Vec2::new(fit_w.max(1.0), fit_h.max(1.0))
-}
-
 /// 为仅锁定单轴的 `Flyout` 覆写根节点布局样式：锁定轴写为 `Dim::px`，未锁轴保留默认自适应并以 `effective_safe` 封顶。
 fn apply_single_axis_relayout_desc(
     world: &mut UiWorld,
@@ -1112,48 +1070,6 @@ fn apply_single_axis_relayout_desc(
     }
 
     world.set_desc(overlay_node, desc);
-}
-
-/// 携带文本折行测量回调与显式 `available_space` 对单个弹窗/浮层子树执行局部重排。
-#[expect(clippy::too_many_arguments)]
-pub(super) fn solve_popup_subtree(
-    layout: &mut LayoutEngine,
-    world: &mut UiWorld,
-    text_engine: &mut TextEngine,
-    pending: &[PendingWidget],
-    pending_range: (usize, usize),
-    overlay_node: NodeId,
-    viewport: Vec2,
-    available_space: Vec2,
-    font_scale: f32,
-) {
-    let (start, end) = pending_range;
-    let pending_slice = if start < end && end <= pending.len() {
-        &pending[start..end]
-    } else {
-        &[]
-    };
-    let text_map = super::build_measurable_text_map(pending_slice, world);
-    let viewport_width = viewport.x;
-    let _ = layout.solve_subtree_with_measurer_and_available_space(
-        world,
-        overlay_node,
-        viewport,
-        available_space,
-        |id, known_width, available| {
-            let Some(item) = text_map.get(&id).copied() else {
-                return Vec2::ZERO;
-            };
-            super::measure_text_node(
-                text_engine,
-                item,
-                known_width,
-                available.width,
-                viewport_width,
-                font_scale,
-            )
-        },
-    );
 }
 
 /// 按给定边缘留白内缩主视口（确保内缩量不超过视口半宽/半高，绝不产出负尺寸）。
@@ -1245,78 +1161,4 @@ fn zero_and_collect_subtree(world: &mut UiWorld, root: NodeId, out: &mut FxHashS
             stack.push(child);
         }
     }
-}
-
-/// 递归平移指定子树全部节点的 `world_rect`（根节点同步平移局部 `rect`）。
-pub(super) fn translate_subtree(world: &mut UiWorld, root: NodeId, delta: Vec2) {
-    if delta.length_squared() <= 1e-6 {
-        return;
-    }
-    let mut stack = vec![(root, true)];
-    while let Some((id, is_root)) = stack.pop() {
-        if let Some(node) = world.get_mut(id) {
-            node.world_rect = node.world_rect.translate(delta);
-            if is_root {
-                node.rect = node.rect.translate(delta);
-            }
-        }
-        let children: Vec<NodeId> = world.children(id).collect();
-        for child in children {
-            stack.push((child, false));
-        }
-    }
-}
-
-/// 将 `OverlayKind` 与可选 `z_band_override` 映射为 `LayerAllocator` 的 `(LayerTier, LocalSlot)`。
-fn overlay_tier_and_slot(
-    kind: OverlayKind,
-    z_band_override: Option<unbound_abi::LayerTier>,
-) -> (unbound_abi::LayerTier, unbound_abi::LocalSlot) {
-    match z_band_override {
-        Some(unbound_abi::LayerTier::TopMost) => (
-            unbound_abi::LayerTier::TopMost,
-            unbound_abi::LocalSlot::DragProxy,
-        ),
-        _ => match kind {
-            OverlayKind::Modal => (
-                unbound_abi::LayerTier::ModalStack,
-                unbound_abi::LocalSlot::Backdrop,
-            ),
-            OverlayKind::Toast | OverlayKind::HoverPreview => (
-                unbound_abi::LayerTier::GlobalNotice,
-                unbound_abi::LocalSlot::NoticeHost,
-            ),
-            OverlayKind::Tooltip => (
-                unbound_abi::LayerTier::TopMost,
-                unbound_abi::LocalSlot::Tooltip,
-            ),
-            OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => (
-                unbound_abi::LayerTier::GlobalIsland,
-                unbound_abi::LocalSlot::Body,
-            ),
-            OverlayKind::Popover | OverlayKind::Menu => (
-                unbound_abi::LayerTier::TransientPopup,
-                unbound_abi::LocalSlot::Body,
-            ),
-        },
-    }
-}
-
-/// 沿世界树父链向上查找所属 `Flyout` / 声明式 `overlay_layer` 根节点的合批结果（树深极浅，最多向上 32 层防环）。
-fn find_ancestor_flyout_batch(
-    world: &UiWorld,
-    start: NodeId,
-    map: &FxHashMap<NodeId, (u16, Option<Option<SurfaceOverride>>)>,
-) -> Option<(u16, Option<Option<SurfaceOverride>>)> {
-    let mut current = Some(start);
-    for _ in 0..32 {
-        let id = current?;
-        if let Some(&entry) = map.get(&id) {
-            return Some(entry);
-        }
-        current = world
-            .get(id)
-            .and_then(|node| (!node.parent.is_none()).then_some(node.parent));
-    }
-    None
 }

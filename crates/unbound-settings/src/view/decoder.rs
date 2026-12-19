@@ -72,6 +72,7 @@ impl SettingsActionDecoder {
         ctx: &AppContext,
         view_state: &mut SettingsViewState,
         registry: &SettingsRegistry,
+        config: &SettingsViewConfig<'_>,
     ) {
         if view_state.search_clear_pending {
             ctx.set_text_input_value(SETTINGS_SEARCH_INPUT_KEY, String::new());
@@ -255,9 +256,7 @@ impl SettingsActionDecoder {
                 view_state.mcp_allowed_origins_input = origins;
             }
         }
-        let default_cfg = SettingsViewConfig::default();
-        let _ =
-            SettingsSidebarReorderOps::sync_inline_rename(ctx, view_state, registry, &default_cfg);
+        let _ = SettingsSidebarReorderOps::sync_inline_rename(ctx, view_state, registry, config);
     }
 
     /// 双向同步每条镜像规则的名称、匹配域名与目标地址输入框到 `SettingsStore`（支持实时预览与编辑保真）。
@@ -527,6 +526,27 @@ impl SettingsActionDecoder {
             }
         }
 
+        let search_hits = |view_state: &SettingsViewState| {
+            let limit = max_results.max(1);
+            match store {
+                Some(s) => SettingsSearchIndex::search_with_store(
+                    registry,
+                    s,
+                    Some(view_state),
+                    &view_state.search_query,
+                    locale,
+                    limit,
+                ),
+                None => SettingsSearchIndex::search_for_state(
+                    registry,
+                    view_state,
+                    &view_state.search_query,
+                    locale,
+                    limit,
+                ),
+            }
+        };
+
         match key {
             AppKey::Escape => {
                 if view_state.search_query.is_empty() && !view_state.search_dropdown_open {
@@ -541,23 +561,7 @@ impl SettingsActionDecoder {
                 if view_state.search_query.trim().is_empty() {
                     return SettingsKeyOutcome::Ignored;
                 }
-                let hits = match store {
-                    Some(s) => SettingsSearchIndex::search_with_store(
-                        registry,
-                        s,
-                        Some(view_state),
-                        &view_state.search_query,
-                        locale,
-                        max_results.max(1),
-                    ),
-                    None => SettingsSearchIndex::search_for_state(
-                        registry,
-                        view_state,
-                        &view_state.search_query,
-                        locale,
-                        max_results.max(1),
-                    ),
-                };
+                let hits = search_hits(view_state);
                 if hits.is_empty() {
                     return SettingsKeyOutcome::Ignored;
                 }
@@ -572,23 +576,7 @@ impl SettingsActionDecoder {
                 if view_state.search_query.trim().is_empty() {
                     return SettingsKeyOutcome::Ignored;
                 }
-                let hits = match store {
-                    Some(s) => SettingsSearchIndex::search_with_store(
-                        registry,
-                        s,
-                        Some(view_state),
-                        &view_state.search_query,
-                        locale,
-                        max_results.max(1),
-                    ),
-                    None => SettingsSearchIndex::search_for_state(
-                        registry,
-                        view_state,
-                        &view_state.search_query,
-                        locale,
-                        max_results.max(1),
-                    ),
-                };
+                let hits = search_hits(view_state);
                 if hits.is_empty() {
                     return SettingsKeyOutcome::Ignored;
                 }
@@ -603,23 +591,7 @@ impl SettingsActionDecoder {
                 if view_state.search_query.trim().is_empty() {
                     return SettingsKeyOutcome::Ignored;
                 }
-                let hits = match store {
-                    Some(s) => SettingsSearchIndex::search_with_store(
-                        registry,
-                        s,
-                        Some(view_state),
-                        &view_state.search_query,
-                        locale,
-                        max_results.max(1),
-                    ),
-                    None => SettingsSearchIndex::search_for_state(
-                        registry,
-                        view_state,
-                        &view_state.search_query,
-                        locale,
-                        max_results.max(1),
-                    ),
-                };
+                let hits = search_hits(view_state);
                 if hits.is_empty() {
                     return SettingsKeyOutcome::Ignored;
                 }
@@ -650,41 +622,6 @@ impl SettingsActionDecoder {
         }
     }
 
-    /// 处理设置侧边栏排序与内联重命名的键盘按键（含 `Esc` 拖拽回滚、菜单关闭、内联重命名 `Enter`/`Esc`）。
-    #[must_use]
-    pub fn handle_reorder_key_event(
-        key: AppKey,
-        modifiers: Modifiers,
-        ctx: &AppContext,
-        view_state: &mut SettingsViewState,
-        registry: &SettingsRegistry,
-        config: &SettingsViewConfig<'_>,
-    ) -> SettingsKeyOutcome {
-        let out = SettingsSidebarReorderOps::handle_key_event(
-            key, modifiers, ctx, view_state, registry, config,
-        );
-        SettingsSidebarReorderOps::sync_cached_overlays(ctx, view_state, config);
-        out
-    }
-
-    /// 处理由 `REORDER_MOVE_{UP,DOWN,TOP,BOTTOM}` 命令分发的侧边栏/底栏/镜像规则键盘重排。
-    #[must_use]
-    pub fn handle_reorder_command(
-        command_id: &str,
-        ctx: &AppContext,
-        store: &SettingsStore,
-        view_state: &mut SettingsViewState,
-        registry: &SettingsRegistry,
-        config: &SettingsViewConfig<'_>,
-    ) -> SidebarReorderOutcome {
-        let _ = store;
-        let out = SettingsSidebarReorderOps::handle_reorder_command(
-            ctx, view_state, registry, config, command_id,
-        );
-        SettingsSidebarReorderOps::sync_cached_overlays(ctx, view_state, config);
-        out
-    }
-
     /// 处理侧边栏与镜像规则列表指针按下事件（开启 `4dp` 延迟拖拽会话，未超阈值抬起保持原点击切页/展开语义）。
     #[must_use]
     pub fn handle_reorder_pointer_down(
@@ -704,42 +641,6 @@ impl SettingsActionDecoder {
             Some(hit_key),
             pos,
         )
-    }
-
-    /// 处理侧边栏与镜像规则列表指针移动事件（`4dp` 阈值激活、`25%-50%-25%` 落点判定、`24dp` 边缘自动滚动与零脏标 Preview）。
-    #[must_use]
-    pub fn handle_reorder_pointer_move(
-        pos: Vec2,
-        ctx: &AppContext,
-        store: &SettingsStore,
-        view_state: &mut SettingsViewState,
-        registry: &SettingsRegistry,
-        config: &SettingsViewConfig<'_>,
-        dt_secs: f32,
-    ) -> SidebarReorderOutcome {
-        let _ = store;
-        let out = SettingsSidebarReorderOps::handle_pointer_move(
-            ctx, view_state, registry, config, pos, dt_secs,
-        );
-        SettingsSidebarReorderOps::sync_cached_overlays(ctx, view_state, config);
-        out
-    }
-
-    /// 处理侧边栏与镜像规则列表指针抬起事件（唯一 Commit 点：提交排序覆盖层或发射 `MirrorRuleReordered`）。
-    #[must_use]
-    pub fn handle_reorder_pointer_up(
-        pos: Vec2,
-        ctx: &AppContext,
-        store: &SettingsStore,
-        view_state: &mut SettingsViewState,
-        registry: &SettingsRegistry,
-        config: &SettingsViewConfig<'_>,
-    ) -> SidebarReorderOutcome {
-        let _ = store;
-        let out =
-            SettingsSidebarReorderOps::handle_pointer_up(ctx, view_state, registry, config, pos);
-        SettingsSidebarReorderOps::sync_cached_overlays(ctx, view_state, config);
-        out
     }
 
     /// 将设置视图内控件点击产生的 `action_key` 解码为强类型 [`SettingsEvent`]。
@@ -1213,6 +1114,10 @@ impl SettingsActionDecoder {
         }
         if action_key == SETTINGS_EXPANDER_FRAME_PACING_KEY {
             view_state.toggle_section("display.frame_pacing");
+            return None;
+        }
+        if action_key == SETTINGS_EXPANDER_NETWORK_ADVANCED_KEY {
+            view_state.toggle_section("network.advanced");
             return None;
         }
         if action_key == SETTINGS_SLIDER_CORNER_N_KEY {

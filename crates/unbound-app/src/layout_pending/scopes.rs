@@ -11,7 +11,6 @@ use crate::LogicalViewportArea;
 use crate::PendingWidget;
 use crate::WidgetSpec;
 use rustc_hash::FxHashSet;
-use unbound_abi::PORTAL_Z_BASE;
 use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_widgets::ControlState;
@@ -69,7 +68,7 @@ impl<A: Application> AppRuntime<A> {
             st.reveal_scrollbar();
             st.clone()
         };
-        let sv_layer = if i32::from(entry.z_base) >= PORTAL_Z_BASE {
+        let sv_layer = if ZResolver::is_portal(entry.z_base) {
             unbound_input::PORTAL_LAYER
         } else {
             unbound_widgets::scroll::SCROLL_LAYER
@@ -158,11 +157,11 @@ impl<A: Application> AppRuntime<A> {
         ));
         if let Some(hit) = sv_out.output.hit.as_mut() {
             hit.z = viewport_hit_z;
-            if i32::from(entry.z_base) >= PORTAL_Z_BASE {
+            if ZResolver::is_portal(entry.z_base) {
                 hit.layer = unbound_input::PORTAL_LAYER;
             }
         }
-        if i32::from(entry.z_base) >= PORTAL_Z_BASE {
+        if ZResolver::is_portal(entry.z_base) {
             for hit in &mut sv_out.hits {
                 hit.layer = unbound_input::PORTAL_LAYER;
             }
@@ -190,7 +189,7 @@ impl<A: Application> AppRuntime<A> {
             return;
         };
         let rect = ctx.rect;
-        let sv_layer = if i32::from(entry.z_base) >= PORTAL_Z_BASE {
+        let sv_layer = if ZResolver::is_portal(entry.z_base) {
             unbound_input::PORTAL_LAYER
         } else {
             unbound_widgets::scroll::SCROLL_LAYER

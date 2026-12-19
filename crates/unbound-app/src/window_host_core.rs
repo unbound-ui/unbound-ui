@@ -2604,6 +2604,246 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
     }
 }
 
+// ============================================================================
+// 第 4 层：统一窗口命令分发与 `RequestClose` 重入护栏
+// ============================================================================
+
+/// 单条非 `RequestClose` 窗口命令被宿主分发器消费后的控制流结果。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CommandStepOutcome {
+    /// 是否立即退出当前窗口/应用并中止本批次剩余命令。
+    pub(crate) exit: bool,
+    /// 本条命令是否已处理关闭或隐藏语义（供非 `Custom` 策略兜底关闭判定）。
+    pub(crate) handled_close_or_hide: bool,
+    /// 本条命令显式声明的窗口可见性变更。
+    pub(crate) explicit_visible: Option<bool>,
+    /// 是否中止继续排空本批次剩余命令（但不一定立刻置 `should_exit = true`）。
+    pub(crate) stop_draining: bool,
+}
+
+impl CommandStepOutcome {
+    /// 普通命令的默认控制流结果（不退出、未处理关闭/隐藏、不中断排空）。
+    pub(crate) const NONE: Self = Self {
+        exit: false,
+        handled_close_or_hide: false,
+        explicit_visible: None,
+        stop_draining: false,
+    };
+
+    /// 构造立即退出当前窗口或应用的结果。
+    pub(crate) const fn exit() -> Self {
+        Self {
+            exit: true,
+            handled_close_or_hide: true,
+            explicit_visible: None,
+            stop_draining: true,
+        }
+    }
+
+    /// 构造已处理关闭或隐藏语义、但继续排空后续命令的结果。
+    pub(crate) const fn handled_close_or_hide(explicit_visible: Option<bool>) -> Self {
+        Self {
+            exit: false,
+            handled_close_or_hide: true,
+            explicit_visible,
+            stop_draining: false,
+        }
+    }
+}
+
+/// 统一命令分发器的 `RequestClose` 裁决时机。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RequestCloseDispatchMode {
+    /// 在命令循环内就地执行 `RequestClose` 裁决与嵌套排空。
+    Immediate,
+    /// 在命令循环内仅按 `allow_request_close` 护栏登记一次，待批次同步后再执行裁决。
+    Deferred,
+}
+
+/// 统一命令分发批次的汇总结果。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CommandDispatchOutcome {
+    /// 是否要求宿主退出当前窗口或应用进程。
+    pub(crate) should_exit: bool,
+    /// 本批次（含嵌套排空）最后一次显式声明的可见性变更。
+    pub(crate) explicit_visible: Option<bool>,
+    /// 本批次（含嵌套排空）是否已处理关闭或隐藏语义。
+    pub(crate) handled_close_or_hide: bool,
+    /// 是否在 `Deferred` 模式下记录到了待裁决的 `RequestClose`。
+    pub(crate) deferred_request_close: bool,
+}
+
+/// `RequestClose` 命中策略裁决后的宿主回调结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RequestCloseActionResult {
+    /// 宿主已完成隐藏到托盘（`HideToTray`）。
+    HiddenToTray { explicit_visible: Option<bool> },
+    /// 策略直接裁决关闭/退出；若 `exit_now` 为 `true`，分发器立即置 `should_exit = true` 并短路。
+    Exit { exit_now: bool },
+    /// 已向应用派发 `CloseRequested` 并完成必要的活动记录，待分发器执行嵌套排空与兜底。
+    Dispatched {
+        policy: crate::WindowClosePolicy,
+        stopped: bool,
+    },
+    /// 目标窗口已不存在，跳过本条关闭请求。
+    Skipped,
+}
+
+/// 供单窗 live/headless、多窗 headless/live 与控制面共用的窗口命令分发宿主接口。
+pub(crate) trait WindowCommandHost {
+    /// 排空当前宿主的一批待处理 [`crate::WindowCommand`]。
+    fn drain_commands(&mut self) -> Vec<crate::WindowCommand>;
+
+    /// 返回当前宿主处理 `WindowCommand::RequestClose` 的时机模式。
+    fn request_close_mode(&self) -> RequestCloseDispatchMode {
+        RequestCloseDispatchMode::Immediate
+    }
+
+    /// 在 `Immediate` 或 `Deferred` 模式下，是否因目标窗口已入队关闭而跳过后续重复 `RequestClose`。
+    fn is_self_closing(&self) -> bool {
+        false
+    }
+
+    /// 分发单条非 `RequestClose` 命令。
+    fn dispatch_command(&mut self, cmd: crate::WindowCommand) -> CommandStepOutcome;
+
+    /// 执行一次 `RequestClose` 的策略裁决与前置动作（隐藏到托盘 / 直接退出 / 派发给应用）。
+    fn begin_request_close(&mut self) -> RequestCloseActionResult;
+
+    /// 执行 `DispatchToApp` 后的嵌套命令排空。
+    ///
+    /// 默认以 `allow_request_close = false` 递归调用 [`dispatch_window_commands`]；
+    /// 宿主若在单批次循环外存在延后同步阶段（如多窗 live），可覆写本方法在嵌套调用中复用同一收尾路径，
+    /// 并同样强制传入 `allow_request_close = false` 保持防重入语义。
+    fn drain_nested_commands(&mut self) -> CommandDispatchOutcome
+    where
+        Self: Sized,
+    {
+        dispatch_window_commands(self, false)
+    }
+
+    /// 在嵌套排空结束后，判断是否应直接中止外层剩余命令循环（如多窗 `pending_app_exit`）。
+    fn should_abort_after_nested(&self) -> bool {
+        false
+    }
+
+    /// 判断是否应在应用未消费 `CloseRequested` 且未自行关闭/隐藏时触发默认关闭兜底。
+    fn should_fallback_close(
+        &self,
+        policy: crate::WindowClosePolicy,
+        stopped: bool,
+        nested_handled_close_or_hide: bool,
+    ) -> bool {
+        policy != crate::WindowClosePolicy::Custom && !stopped && !nested_handled_close_or_hide
+    }
+
+    /// 执行非 `Custom` 策略下的默认关闭/退出兜底；返回 `true` 表示立即置 `should_exit = true` 并短路。
+    fn apply_fallback_close(&mut self) -> bool;
+}
+
+/// 执行单次 `RequestClose` 的策略裁决、嵌套防重入排空与默认关闭兜底。
+///
+/// 在 `Deferred` 模式下（如多窗 live），宿主可在完成本批次显隐与浮层同步后直接调用本函数，
+/// 从而复用与 `Immediate` 模式完全一致的关闭语义与重入护栏。
+pub(crate) fn run_request_close<H: WindowCommandHost>(
+    host: &mut H,
+    outcome: &mut CommandDispatchOutcome,
+) -> bool {
+    match host.begin_request_close() {
+        RequestCloseActionResult::Skipped => false,
+        RequestCloseActionResult::HiddenToTray { explicit_visible } => {
+            outcome.handled_close_or_hide = true;
+            if explicit_visible.is_some() {
+                outcome.explicit_visible = explicit_visible;
+            }
+            false
+        }
+        RequestCloseActionResult::Exit { exit_now } => {
+            outcome.handled_close_or_hide = true;
+            if exit_now {
+                outcome.should_exit = true;
+                true
+            } else {
+                false
+            }
+        }
+        RequestCloseActionResult::Dispatched { policy, stopped } => {
+            let nested = host.drain_nested_commands();
+            if nested.explicit_visible.is_some() {
+                outcome.explicit_visible = nested.explicit_visible;
+            }
+            if nested.handled_close_or_hide {
+                outcome.handled_close_or_hide = true;
+            }
+            if nested.should_exit {
+                outcome.should_exit = true;
+                return true;
+            }
+            if host.should_abort_after_nested() {
+                return true;
+            }
+            if host.should_fallback_close(policy, stopped, nested.handled_close_or_hide) {
+                outcome.handled_close_or_hide = true;
+                if host.apply_fallback_close() {
+                    outcome.should_exit = true;
+                    return true;
+                }
+            }
+            false
+        }
+    }
+}
+
+/// 统一排空并分发一批 [`crate::WindowCommand`]，内置 `allow_request_close` 同帧防重入护栏。
+///
+/// 覆盖单窗 live/headless、多窗 headless/live 及无头控制面全部 5 处宿主入口：
+/// 同帧内最多处理一次 `WindowCommand::RequestClose`，并在 `DispatchToApp` 嵌套排空时
+/// 强制以 `allow_request_close = false` 递归进入，杜绝回调重入导致的双倍关闭或无限递归。
+pub(crate) fn dispatch_window_commands<H: WindowCommandHost>(
+    host: &mut H,
+    allow_request_close: bool,
+) -> CommandDispatchOutcome {
+    let mut outcome = CommandDispatchOutcome::default();
+    let mut handled_request_close = false;
+    let mode = host.request_close_mode();
+    let cmds = host.drain_commands();
+    for cmd in cmds {
+        if matches!(cmd, crate::WindowCommand::RequestClose) {
+            // 防循环重入护栏：同帧内仅处理首次 `RequestClose`，忽略回调中嵌套推入的重入请求。
+            if !allow_request_close || handled_request_close || host.is_self_closing() {
+                continue;
+            }
+            handled_request_close = true;
+            match mode {
+                RequestCloseDispatchMode::Immediate => {
+                    if run_request_close(host, &mut outcome) {
+                        return outcome;
+                    }
+                }
+                RequestCloseDispatchMode::Deferred => {
+                    outcome.deferred_request_close = true;
+                }
+            }
+            continue;
+        }
+        let step = host.dispatch_command(cmd);
+        if step.explicit_visible.is_some() {
+            outcome.explicit_visible = step.explicit_visible;
+        }
+        if step.handled_close_or_hide {
+            outcome.handled_close_or_hide = true;
+        }
+        if step.exit {
+            outcome.should_exit = true;
+            return outcome;
+        }
+        if step.stop_draining {
+            return outcome;
+        }
+    }
+    outcome
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -2616,9 +2856,10 @@ mod tests {
     use unbound_widgets::ContextKey;
 
     use super::{
-        AppModifiers, SignalWaker, WindowThrottleLifecycle, dispatch_platform_key_input,
-        platform_key_text_input, translate_app_key, translate_modifiers, translate_pointer_button,
-        translate_tray_context_key,
+        AppModifiers, CommandStepOutcome, RequestCloseActionResult, RequestCloseDispatchMode,
+        SignalWaker, WindowCommandHost, WindowThrottleLifecycle, dispatch_platform_key_input,
+        dispatch_window_commands, platform_key_text_input, run_request_close, translate_app_key,
+        translate_modifiers, translate_pointer_button, translate_tray_context_key,
     };
     use crate::{
         AppContext, AppEvent, AppKey, AppRuntime, AppWaker, Application, DeferredHideState,
@@ -3968,5 +4209,271 @@ mod tests {
             assert!(lc.content_shield.is_cloaked());
             assert!(win.is_iconic_representation_enabled());
         }
+    }
+
+    struct FakeCommandHost {
+        batches: std::collections::VecDeque<Vec<crate::WindowCommand>>,
+        mode: RequestCloseDispatchMode,
+        close_action: RequestCloseActionResult,
+        exit_now_on_fallback: bool,
+        self_closing: bool,
+        abort_after_nested: bool,
+        request_close_calls: usize,
+        fallback_calls: usize,
+        dispatched: Vec<&'static str>,
+    }
+
+    impl FakeCommandHost {
+        fn new(
+            batches: Vec<Vec<crate::WindowCommand>>,
+            mode: RequestCloseDispatchMode,
+            close_action: RequestCloseActionResult,
+        ) -> Self {
+            Self {
+                batches: batches.into_iter().collect(),
+                mode,
+                close_action,
+                exit_now_on_fallback: true,
+                self_closing: false,
+                abort_after_nested: false,
+                request_close_calls: 0,
+                fallback_calls: 0,
+                dispatched: Vec::new(),
+            }
+        }
+    }
+
+    impl WindowCommandHost for FakeCommandHost {
+        fn drain_commands(&mut self) -> Vec<crate::WindowCommand> {
+            self.batches.pop_front().unwrap_or_default()
+        }
+
+        fn request_close_mode(&self) -> RequestCloseDispatchMode {
+            self.mode
+        }
+
+        fn is_self_closing(&self) -> bool {
+            self.self_closing
+        }
+
+        fn dispatch_command(&mut self, cmd: crate::WindowCommand) -> CommandStepOutcome {
+            match cmd {
+                crate::WindowCommand::StartDrag => {
+                    self.dispatched.push("start_drag");
+                    CommandStepOutcome::NONE
+                }
+                crate::WindowCommand::Minimize => {
+                    self.dispatched.push("minimize");
+                    CommandStepOutcome::NONE
+                }
+                crate::WindowCommand::SetVisible(visible) => {
+                    self.dispatched.push(if visible { "show" } else { "hide" });
+                    if visible {
+                        CommandStepOutcome {
+                            explicit_visible: Some(true),
+                            ..CommandStepOutcome::NONE
+                        }
+                    } else {
+                        CommandStepOutcome::handled_close_or_hide(Some(false))
+                    }
+                }
+                crate::WindowCommand::Close | crate::WindowCommand::ExitApp => {
+                    self.dispatched.push("exit");
+                    CommandStepOutcome::exit()
+                }
+                _ => CommandStepOutcome::NONE,
+            }
+        }
+
+        fn begin_request_close(&mut self) -> RequestCloseActionResult {
+            self.request_close_calls += 1;
+            self.close_action
+        }
+
+        fn should_abort_after_nested(&self) -> bool {
+            self.abort_after_nested
+        }
+
+        fn apply_fallback_close(&mut self) -> bool {
+            self.fallback_calls += 1;
+            self.self_closing = true;
+            self.exit_now_on_fallback
+        }
+    }
+
+    #[test]
+    fn dispatch_window_commands_blocks_duplicate_and_reentrant_request_close() {
+        let mut host = FakeCommandHost::new(
+            vec![
+                vec![
+                    crate::WindowCommand::RequestClose,
+                    crate::WindowCommand::RequestClose,
+                    crate::WindowCommand::Minimize,
+                ],
+                // 嵌套回调中再次推入 RequestClose，必须被 allow_request_close = false 忽略。
+                vec![
+                    crate::WindowCommand::RequestClose,
+                    crate::WindowCommand::SetVisible(false),
+                ],
+            ],
+            RequestCloseDispatchMode::Immediate,
+            RequestCloseActionResult::Dispatched {
+                policy: crate::WindowClosePolicy::ExitOnLastWindow,
+                stopped: false,
+            },
+        );
+
+        let outcome = dispatch_window_commands(&mut host, true);
+        assert_eq!(host.request_close_calls, 1);
+        assert_eq!(host.fallback_calls, 0);
+        assert!(!outcome.should_exit);
+        assert!(outcome.handled_close_or_hide);
+        assert_eq!(outcome.explicit_visible, Some(false));
+        assert_eq!(host.dispatched, vec!["hide", "minimize"]);
+    }
+
+    #[test]
+    fn dispatch_window_commands_applies_fallback_only_for_unhandled_non_custom() {
+        // ExitOnLastWindow 且未 stop、未在嵌套中关闭/隐藏 -> 触发兜底退出。
+        let mut exit_host = FakeCommandHost::new(
+            vec![vec![crate::WindowCommand::RequestClose], vec![]],
+            RequestCloseDispatchMode::Immediate,
+            RequestCloseActionResult::Dispatched {
+                policy: crate::WindowClosePolicy::ExitOnLastWindow,
+                stopped: false,
+            },
+        );
+        let exit_outcome = dispatch_window_commands(&mut exit_host, true);
+        assert!(exit_outcome.should_exit);
+        assert!(exit_outcome.handled_close_or_hide);
+        assert_eq!(exit_host.fallback_calls, 1);
+
+        // ExitOnLastWindow 但应用返回 Propagation::Stop -> 不触发兜底。
+        let mut stopped_host = FakeCommandHost::new(
+            vec![vec![crate::WindowCommand::RequestClose], vec![]],
+            RequestCloseDispatchMode::Immediate,
+            RequestCloseActionResult::Dispatched {
+                policy: crate::WindowClosePolicy::ExitOnLastWindow,
+                stopped: true,
+            },
+        );
+        let stopped_outcome = dispatch_window_commands(&mut stopped_host, true);
+        assert!(!stopped_outcome.should_exit);
+        assert!(!stopped_outcome.handled_close_or_hide);
+        assert_eq!(stopped_host.fallback_calls, 0);
+
+        // Custom 策略下即使未 stop 且未处理关闭/隐藏，也不触发兜底。
+        let mut custom_host = FakeCommandHost::new(
+            vec![vec![crate::WindowCommand::RequestClose], vec![]],
+            RequestCloseDispatchMode::Immediate,
+            RequestCloseActionResult::Dispatched {
+                policy: crate::WindowClosePolicy::Custom,
+                stopped: false,
+            },
+        );
+        let custom_outcome = dispatch_window_commands(&mut custom_host, true);
+        assert!(!custom_outcome.should_exit);
+        assert!(!custom_outcome.handled_close_or_hide);
+        assert_eq!(custom_host.fallback_calls, 0);
+    }
+
+    #[test]
+    fn dispatch_window_commands_hide_to_tray_and_deferred_mode() {
+        // HideToTray 返回 handled_close_or_hide = true 且不退出。
+        let mut tray_host = FakeCommandHost::new(
+            vec![vec![
+                crate::WindowCommand::RequestClose,
+                crate::WindowCommand::RequestClose,
+            ]],
+            RequestCloseDispatchMode::Immediate,
+            RequestCloseActionResult::HiddenToTray {
+                explicit_visible: Some(false),
+            },
+        );
+        let tray_outcome = dispatch_window_commands(&mut tray_host, true);
+        assert_eq!(tray_host.request_close_calls, 1);
+        assert!(!tray_outcome.should_exit);
+        assert!(tray_outcome.handled_close_or_hide);
+        assert_eq!(tray_outcome.explicit_visible, Some(false));
+
+        // Deferred 模式仅在批次循环内登记一次 RequestClose，延后统一执行裁决与防重入嵌套排空。
+        let mut deferred_host = FakeCommandHost::new(
+            vec![
+                vec![
+                    crate::WindowCommand::StartDrag,
+                    crate::WindowCommand::RequestClose,
+                    crate::WindowCommand::RequestClose,
+                    crate::WindowCommand::Minimize,
+                ],
+                vec![crate::WindowCommand::RequestClose],
+            ],
+            RequestCloseDispatchMode::Deferred,
+            RequestCloseActionResult::Dispatched {
+                policy: crate::WindowClosePolicy::ExitOnLastWindow,
+                stopped: false,
+            },
+        );
+        let mut deferred_outcome = dispatch_window_commands(&mut deferred_host, true);
+        assert!(deferred_outcome.deferred_request_close);
+        assert_eq!(deferred_host.request_close_calls, 0);
+        assert_eq!(deferred_host.dispatched, vec!["start_drag", "minimize"]);
+        assert!(run_request_close(&mut deferred_host, &mut deferred_outcome));
+        assert_eq!(deferred_host.request_close_calls, 1);
+        assert_eq!(deferred_host.fallback_calls, 1);
+        assert!(deferred_outcome.should_exit);
+        assert!(deferred_outcome.handled_close_or_hide);
+    }
+
+    #[test]
+    fn dispatch_window_commands_respects_self_closing_and_exit_now_false() {
+        let mut closing_host = FakeCommandHost::new(
+            vec![vec![
+                crate::WindowCommand::RequestClose,
+                crate::WindowCommand::StartDrag,
+            ]],
+            RequestCloseDispatchMode::Immediate,
+            RequestCloseActionResult::Exit { exit_now: true },
+        );
+        closing_host.self_closing = true;
+        let closing_outcome = dispatch_window_commands(&mut closing_host, true);
+        assert_eq!(closing_host.request_close_calls, 0);
+        assert!(!closing_outcome.should_exit);
+        assert_eq!(closing_host.dispatched, vec!["start_drag"]);
+
+        // 多窗无头模式：Exit { exit_now: false } 仅标记 handled_close_or_hide 并继续排空后续命令。
+        let mut multi_headless_host = FakeCommandHost::new(
+            vec![vec![
+                crate::WindowCommand::RequestClose,
+                crate::WindowCommand::StartDrag,
+            ]],
+            RequestCloseDispatchMode::Immediate,
+            RequestCloseActionResult::Exit { exit_now: false },
+        );
+        let mh_outcome = dispatch_window_commands(&mut multi_headless_host, true);
+        assert_eq!(multi_headless_host.request_close_calls, 1);
+        assert!(!mh_outcome.should_exit);
+        assert!(mh_outcome.handled_close_or_hide);
+        assert_eq!(multi_headless_host.dispatched, vec!["start_drag"]);
+
+        // 嵌套排空后若宿主已标记 abort_after_nested，应短路且不触发 fallback close。
+        let mut abort_host = FakeCommandHost::new(
+            vec![
+                vec![
+                    crate::WindowCommand::RequestClose,
+                    crate::WindowCommand::Minimize,
+                ],
+                vec![],
+            ],
+            RequestCloseDispatchMode::Immediate,
+            RequestCloseActionResult::Dispatched {
+                policy: crate::WindowClosePolicy::ExitOnLastWindow,
+                stopped: false,
+            },
+        );
+        abort_host.abort_after_nested = true;
+        let abort_outcome = dispatch_window_commands(&mut abort_host, true);
+        assert_eq!(abort_host.fallback_calls, 0);
+        assert!(!abort_outcome.should_exit);
+        assert!(abort_host.dispatched.is_empty());
     }
 }

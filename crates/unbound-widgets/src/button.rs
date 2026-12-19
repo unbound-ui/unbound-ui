@@ -747,15 +747,33 @@ impl ButtonDesc {
         self
     }
 
-    /// 指示器矩形：左对齐且垂直居中。
-    #[must_use]
-    pub fn loading_rect(&self) -> Rect {
+    fn effective_label_inset(&self) -> f32 {
+        if self.show_selection_indicator {
+            self.label_inset
+                .max(crate::selection_indicator::SELECTION_INDICATOR_MIN_TEXT_INSET)
+        } else {
+            self.label_inset
+        }
+    }
+
+    fn loading_rect_at(&self, cursor_x: f32) -> Rect {
         Rect::new(
-            self.rect.origin.x + BUTTON_CONTENT_GAP,
+            cursor_x,
             self.rect.origin.y + (self.rect.size.y - BUTTON_LOADING_SIZE) * 0.5,
             BUTTON_LOADING_SIZE,
             BUTTON_LOADING_SIZE,
         )
+    }
+
+    /// 指示器矩形：左对齐态贴有效内边距，居中态与内容行坐标系一致且垂直居中。
+    #[must_use]
+    pub fn loading_rect(&self) -> Rect {
+        let cursor_x = if self.left_align {
+            self.rect.origin.x + self.effective_label_inset()
+        } else {
+            self.rect.center().x - BUTTON_LOADING_SIZE * 0.5
+        };
+        self.loading_rect_at(cursor_x)
     }
 }
 
@@ -889,7 +907,7 @@ pub fn emit_button_with_tokens(
 
     let mut content_width = ink.map_or(0.0, |bounds| bounds.width());
     if desc.loading {
-        content_width += BUTTON_LOADING_SIZE + BUTTON_CONTENT_GAP;
+        content_width += BUTTON_LOADING_SIZE + shell_gap;
     } else if leading_shell_icon {
         content_width += icon_size + shell_gap;
     }
@@ -906,12 +924,7 @@ pub fn emit_button_with_tokens(
     if desc.dropdown_chevron {
         content_width += BUTTON_DROPDOWN_CHEVRON_SIZE + chevron_gap;
     }
-    let effective_label_inset = if desc.show_selection_indicator {
-        desc.label_inset
-            .max(crate::selection_indicator::SELECTION_INDICATOR_MIN_TEXT_INSET)
-    } else {
-        desc.label_inset
-    };
+    let effective_label_inset = desc.effective_label_inset();
     let mut cursor = if desc.left_align {
         rect.origin.x + effective_label_inset
     } else {
@@ -919,7 +932,7 @@ pub fn emit_button_with_tokens(
     };
 
     if desc.loading {
-        let indicator = desc.loading_rect();
+        let indicator = desc.loading_rect_at(cursor);
         let center = [indicator.center().x, indicator.center().y];
         let stroke = 2.0;
         let radius = (BUTTON_LOADING_SIZE - stroke) * 0.5;
@@ -954,7 +967,7 @@ pub fn emit_button_with_tokens(
             &mut primitives,
             &mut payloads,
         );
-        cursor += BUTTON_LOADING_SIZE + BUTTON_CONTENT_GAP;
+        cursor += BUTTON_LOADING_SIZE + shell_gap;
     } else if leading_shell_icon {
         widget_icon_at(
             &effective_icon,
@@ -1996,5 +2009,141 @@ mod tests {
             );
             assert_eq!(b_out.primitives[0].border_width(), 0.0);
         }
+    }
+
+    #[test]
+    fn loading_button_centers_indicator_and_label_without_overlap() {
+        let btn_rect = Rect::new(20.0, 10.0, 200.0, 36.0);
+        let loading_btn = ButtonDesc::new(btn_rect, "Testing").with_loading(true);
+        let label_w = 50.0;
+        let mut glyphs = vec![GlyphQuad {
+            rect: Rect::new(0.0, 0.0, label_w, 14.0),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            layer: 0,
+            color: false,
+            msdf: false,
+            phase: 0,
+        }];
+        let out = emit_button(1, &loading_btn, ControlState::default(), &mut glyphs);
+        let arcs: Vec<_> = out
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Arc)
+            .collect();
+        assert_eq!(arcs.len(), 2);
+
+        let content_w = BUTTON_LOADING_SIZE + BUTTON_CONTENT_GAP + label_w;
+        let expected_start = btn_rect.center().x - content_w * 0.5;
+        let expected_cx = expected_start + BUTTON_LOADING_SIZE * 0.5;
+        let expected_cy = btn_rect.center().y;
+        for arc in &arcs {
+            let cx = arc.local_pos[0] + arc.size[0] * 0.5;
+            let cy = arc.local_pos[1] + arc.size[1] * 0.5;
+            assert!((cx - expected_cx).abs() < 1e-3);
+            assert!((cy - expected_cy).abs() < 1e-3);
+        }
+        let spinner_right = expected_start + BUTTON_LOADING_SIZE;
+        let label_left = glyphs[0].rect.origin.x;
+        let label_right = glyphs[0].rect.max().x;
+        assert!(
+            spinner_right + BUTTON_CONTENT_GAP <= label_left + 1e-3,
+            "spinner right ({spinner_right}) + gap must not overlap label left ({label_left})"
+        );
+        assert!(expected_start >= btn_rect.origin.x);
+        assert!(label_right <= btn_rect.max().x);
+        assert!(
+            ((expected_start + label_right) * 0.5 - btn_rect.center().x).abs() < 1e-3,
+            "spinner + gap + label group must be centered in button rect"
+        );
+        // No-label loading_rect() matches button center.
+        let solo_rect = loading_btn.loading_rect();
+        assert!((solo_rect.center().x - btn_rect.center().x).abs() < 1e-3);
+        assert!((solo_rect.center().y - btn_rect.center().y).abs() < 1e-3);
+    }
+
+    #[test]
+    fn loading_button_left_align_anchors_indicator_at_effective_inset_without_overlap() {
+        let btn_rect = Rect::new(20.0, 10.0, 200.0, 36.0);
+        let label_w = 50.0;
+        let cases = [
+            (
+                ButtonDesc::new(btn_rect, "Testing")
+                    .left_align()
+                    .with_label_inset(14.0)
+                    .with_loading(true),
+                14.0,
+            ),
+            (
+                ButtonDesc::new(btn_rect, "Testing")
+                    .left_align()
+                    .with_label_inset(4.0)
+                    .with_selection_indicator(true)
+                    .with_loading(true),
+                crate::selection_indicator::SELECTION_INDICATOR_MIN_TEXT_INSET,
+            ),
+        ];
+
+        for (loading_btn, expected_inset) in cases {
+            let mut glyphs = vec![GlyphQuad {
+                rect: Rect::new(0.0, 0.0, label_w, 14.0),
+                uv: [0.0, 0.0, 1.0, 1.0],
+                layer: 0,
+                color: false,
+                msdf: false,
+                phase: 0,
+            }];
+            let expected_rect = loading_btn.loading_rect();
+            assert!((expected_rect.origin.x - (btn_rect.origin.x + expected_inset)).abs() < 1e-3);
+
+            let out = emit_button(1, &loading_btn, ControlState::default(), &mut glyphs);
+            let arcs: Vec<_> = out
+                .primitives
+                .iter()
+                .filter(|p| p.prim_type() == PrimType::Arc)
+                .collect();
+            assert_eq!(arcs.len(), 2);
+            for arc in &arcs {
+                let cx = arc.local_pos[0] + arc.size[0] * 0.5;
+                let cy = arc.local_pos[1] + arc.size[1] * 0.5;
+                assert!((cx - expected_rect.center().x).abs() < 1e-3);
+                assert!((cy - expected_rect.center().y).abs() < 1e-3);
+            }
+            let expected_label_x = expected_rect.max().x + BUTTON_CONTENT_GAP;
+            assert!(
+                (glyphs[0].rect.origin.x - expected_label_x).abs() < 1e-3,
+                "label left ({}) must follow spinner + gap ({expected_label_x})",
+                glyphs[0].rect.origin.x
+            );
+            assert!(glyphs[0].rect.max().x <= btn_rect.max().x);
+        }
+    }
+
+    #[test]
+    fn loading_button_intrinsic_size_reserves_spinner_and_gap() {
+        use crate::ergonomics::{TextCtx, UiWidget};
+        use unbound_text::{GlyphCache, TextEngine};
+
+        let mut engine = TextEngine::new();
+        let mut cache = GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        let idle_btn = ButtonDesc::label("Probe").size(ButtonSize::Sm);
+        let loading_btn = ButtonDesc::label("Probe")
+            .size(ButtonSize::Sm)
+            .with_loading(true);
+
+        let idle_w = idle_btn.intrinsic_size(&mut text_ctx).x;
+        let loading_w = loading_btn.intrinsic_size(&mut text_ctx).x;
+        let expected_extra = BUTTON_LOADING_SIZE + BUTTON_CONTENT_GAP;
+        assert!(
+            (loading_w - (idle_w + expected_extra)).abs() < 1e-3,
+            "loading intrinsic width ({loading_w}) must equal idle ({idle_w}) + spinner+gap ({expected_extra})"
+        );
     }
 }

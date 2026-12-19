@@ -1992,4 +1992,146 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn long_multiline_error_measure_for_width_expands_height_and_preserves_selectable_text() {
+        use unbound_text::TextEngine;
+
+        let mut engine = TextEngine::new();
+        let error_msg = "Failed to fetch update manifest from https://v4.gh-proxy.org/https://github.com/unbound-ui/unbound-ui/releases/latest/download/manifest.json after 3 retries: TLS handshake timed out while verifying peer certificate chain.";
+        let alert = AlertDesc::new(Rect::ZERO, Severity::Error, "Update check failed")
+            .with_message(error_msg);
+
+        let outer_w = 380.0;
+        let measured = alert.measure_for_width(outer_w, &mut engine);
+        assert!(
+            measured.y > 68.0,
+            "multi-line error banner height ({}) must expand beyond 68px",
+            measured.y
+        );
+
+        let mut laid_out = alert.clone();
+        laid_out.rect = Rect::new(0.0, 0.0, outer_w, measured.y);
+        let content_r = laid_out.content_rect();
+        let lines = laid_out.wrapped_selectable_lines(laid_out.rect, content_r, &mut engine);
+        assert!(
+            lines.len() >= 3,
+            "expected title + multi-line message, got {} selectable lines",
+            lines.len()
+        );
+        let last_bottom = lines.last().map_or(0.0, |l| l.rect.max().y);
+        assert!(
+            last_bottom <= laid_out.rect.max().y + 0.5,
+            "last selectable line bottom ({last_bottom}) must fit inside banner bottom ({})",
+            laid_out.rect.max().y
+        );
+        let full_text = alert.copy_text();
+        for line in &lines {
+            assert!(
+                full_text.get(line.text_range.clone()).is_some(),
+                "selectable line range {:?} must stay within copy_text()",
+                line.text_range
+            );
+        }
+    }
+
+    #[test]
+    fn alert_copyable_default_and_disabled_gate_copy_hit_and_selection_behavior() {
+        use crate::ergonomics::{TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx};
+        use unbound_input::PointerButton;
+        use unbound_text::{GlyphCache, TextEngine};
+
+        let mut engine = TextEngine::new();
+        let mut cache = GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let rect = Rect::new(0.0, 0.0, 420.0, 72.0);
+
+        // Default copyable = true: copy button hit, text cursor hit, selectable lines, and click queues copy.
+        let copyable_alert = AlertDesc::new(rect, Severity::Error, "Network error")
+            .with_message("Connection reset by peer");
+        assert!(copyable_alert.copyable);
+        let mut state = copyable_alert.initial_state();
+        let out_copy = copyable_alert.emit_laid_out(
+            77,
+            rect,
+            ControlState::default(),
+            &state,
+            &mut text_ctx,
+        );
+        assert!(
+            out_copy
+                .sub_hits
+                .iter()
+                .any(|h| h.node == alert_copy_node(77)),
+            "default copyable AlertDesc must expose copy button hit region"
+        );
+        assert_eq!(
+            out_copy.hit.as_ref().and_then(|h| h.cursor),
+            Some(CursorKind::Text)
+        );
+        let copy_pos = copyable_alert.copy_rect().expect("copy rect").center();
+        let click_outcome = copyable_alert.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerDown {
+                pos: copy_pos,
+                button: PointerButton::Left,
+                click_count: 1,
+                shift: false,
+            },
+            &WidgetReduceCtx::new(77),
+        );
+        assert!(click_outcome.consumed);
+        assert_eq!(
+            state.take_pending_clipboard_copy().as_deref(),
+            Some("Network error\nConnection reset by peer")
+        );
+
+        // Explicit .copyable(false): hides copy button hit, disables text cursor hit and drag selection.
+        let static_alert = copyable_alert.copyable(false);
+        let mut static_state = static_alert.initial_state();
+        let out_static = static_alert.emit_laid_out(
+            78,
+            rect,
+            ControlState::default(),
+            &static_state,
+            &mut text_ctx,
+        );
+        assert!(
+            !out_static
+                .sub_hits
+                .iter()
+                .any(|h| h.node == alert_copy_node(78)),
+            "copyable(false) AlertDesc must not expose copy button hit region"
+        );
+        assert!(
+            out_static.hit.is_none(),
+            "copyable(false) non-dismissible AlertDesc must not expose text selection hit region"
+        );
+        assert!(!out_static.focusable);
+        let drag_pos = static_alert.content_rect().center();
+        let sel_outcome = static_alert.reduce(
+            &mut static_state,
+            rect,
+            &WidgetInputEvent::PointerDown {
+                pos: drag_pos,
+                button: PointerButton::Left,
+                click_count: 1,
+                shift: false,
+            },
+            &WidgetReduceCtx::new(78),
+        );
+        assert!(
+            !sel_outcome.consumed,
+            "copyable(false) AlertDesc must not start text selection on pointer down"
+        );
+        assert!(static_state.selection().selection_range().is_none());
+        assert!(static_state.take_pending_clipboard_copy().is_none());
+    }
 }
