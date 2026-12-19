@@ -300,7 +300,10 @@ fn node_contains_anchor(node: &A11yNode, pos: Vec2) -> bool {
 
 /// 聚合容器直属非交互子节点文本（仅 1 层，不跨层吞并按钮/输入框等交互子控件）。
 #[must_use]
-fn aggregate_direct_non_interactive_text(semantics: &Semantics, container_id: u64) -> Option<String> {
+fn aggregate_direct_non_interactive_text(
+    semantics: &Semantics,
+    container_id: u64,
+) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     for &child_id in semantics.children_of(container_id) {
         let Some(child) = semantics.get(child_id) else {
@@ -430,20 +433,28 @@ mod tests {
         let en = DevToolsStrings::for_locale(DevToolsLocale::EnUs);
         let zh = DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
 
-        let selectable = compose_builtin_text_menu_items(BuiltinTextContextMenuMode::Selectable, en);
+        let selectable =
+            compose_builtin_text_menu_items(BuiltinTextContextMenuMode::Selectable, en);
         assert_eq!(selectable.len(), 2);
         assert_eq!(
-            selectable[0].id.as_ref().map(unbound_widgets::MenuItemId::as_str),
+            selectable[0]
+                .id
+                .as_ref()
+                .map(unbound_widgets::MenuItemId::as_str),
             Some(BUILTIN_COPY_TEXT_MENU_ID)
         );
         assert_eq!(selectable[0].label, "Copy");
         assert_eq!(
-            selectable[1].id.as_ref().map(unbound_widgets::MenuItemId::as_str),
+            selectable[1]
+                .id
+                .as_ref()
+                .map(unbound_widgets::MenuItemId::as_str),
             Some(BUILTIN_SELECT_ALL_MENU_ID)
         );
         assert_eq!(selectable[1].label, "Select All");
 
-        let copy_only_zh = compose_builtin_text_menu_items(BuiltinTextContextMenuMode::CopyOnly, zh);
+        let copy_only_zh =
+            compose_builtin_text_menu_items(BuiltinTextContextMenuMode::CopyOnly, zh);
         assert_eq!(copy_only_zh.len(), 1);
         assert_eq!(
             copy_only_zh[0]
@@ -476,8 +487,13 @@ mod tests {
         let mut sem = Semantics::new(1);
         let card = A11yNode::new(Role::Group, "Card", Rect::new(0.0, 0.0, 300.0, 100.0));
         let title = A11yNode::static_text("Update channel", Rect::new(10.0, 10.0, 140.0, 20.0));
-        let desc = A11yNode::static_text("Receive beta releases", Rect::new(10.0, 32.0, 180.0, 20.0));
-        let btn = A11yNode::new(Role::Button, "Check now", Rect::new(200.0, 20.0, 80.0, 30.0));
+        let desc =
+            A11yNode::static_text("Receive beta releases", Rect::new(10.0, 32.0, 180.0, 20.0));
+        let btn = A11yNode::new(
+            Role::Button,
+            "Check now",
+            Rect::new(200.0, 20.0, 80.0, 30.0),
+        );
         sem.upsert(20, card);
         sem.upsert(21, title);
         sem.upsert(22, desc);
@@ -499,7 +515,8 @@ mod tests {
             .with_description("Configure HTTP proxy")
             .with_value("Enabled")
             .expanded(true);
-        let body_child = A11yNode::static_text("Expanded body detail", Rect::new(20.0, 70.0, 200.0, 20.0));
+        let body_child =
+            A11yNode::static_text("Expanded body detail", Rect::new(20.0, 70.0, 200.0, 20.0));
         sem.upsert(30, expander);
         sem.upsert(31, body_child);
         sem.set_children(30, &[31]);
@@ -514,14 +531,24 @@ mod tests {
     #[test]
     fn sensitive_password_and_non_copyable_nodes_are_skipped() {
         let mut sem = Semantics::new(1);
-        let pwd = A11yNode::new(Role::PasswordInput, "Password", Rect::new(0.0, 0.0, 200.0, 30.0))
-            .with_value("secret");
+        let pwd = A11yNode::new(
+            Role::PasswordInput,
+            "Password",
+            Rect::new(0.0, 0.0, 200.0, 30.0),
+        )
+        .with_value("secret");
         let no_copy = A11yNode::static_text("Protected notice", Rect::new(0.0, 40.0, 200.0, 30.0))
             .with_tag("copyable:false");
         sem.upsert(40, pwd);
         sem.upsert(41, no_copy);
 
-        assert_eq!(resolve_a11y_copy_text(&sem, 40, Vec2::new(10.0, 10.0)), None);
-        assert_eq!(resolve_a11y_copy_text(&sem, 41, Vec2::new(10.0, 50.0)), None);
+        assert_eq!(
+            resolve_a11y_copy_text(&sem, 40, Vec2::new(10.0, 10.0)),
+            None
+        );
+        assert_eq!(
+            resolve_a11y_copy_text(&sem, 41, Vec2::new(10.0, 50.0)),
+            None
+        );
     }
 }

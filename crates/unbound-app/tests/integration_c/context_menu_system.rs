@@ -1979,9 +1979,15 @@ fn context_menu_tail_system_group_order_and_policy_dedup() {
     let copy_text_count = desc
         .items
         .iter()
-        .filter(|i| i.id.as_ref().is_some_and(|id| id.as_str() == "builtin.copy_text"))
+        .filter(|i| {
+            i.id.as_ref()
+                .is_some_and(|id| id.as_str() == "builtin.copy_text")
+        })
         .count();
-    assert_eq!(copy_text_count, 0, "business menu must not receive builtin.copy_text");
+    assert_eq!(
+        copy_text_count, 0,
+        "business menu must not receive builtin.copy_text"
+    );
 
     let screenshot_idx = desc
         .items

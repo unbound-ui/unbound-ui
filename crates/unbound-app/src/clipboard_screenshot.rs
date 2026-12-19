@@ -22,9 +22,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_platform::{MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_IMAGE_DIMENSION};
 use unbound_world::{NodeId, UiWorld};
 
-use crate::render_capture_store::{
-    RenderCaptureError, RenderCaptureRequest, WindowRenderability,
-};
+use crate::render_capture_store::{RenderCaptureError, RenderCaptureRequest, WindowRenderability};
 use crate::{AppRuntime, Application, DirtyFlags, inspector};
 
 /// 宿主右键菜单尾部系统组「复制截图」项注入策略。
@@ -376,12 +374,12 @@ pub fn crop_rgba8_roi(
             .saturating_mul(src_stride)
             .saturating_add((roi_x as usize).saturating_mul(4));
         let end = start.saturating_add(dst_stride);
-        let slice = full_rgba.get(start..end).ok_or(
-            ClipboardScreenshotError::OutOfBounds {
+        let slice = full_rgba
+            .get(start..end)
+            .ok_or(ClipboardScreenshotError::OutOfBounds {
                 roi,
                 extent: (src_width, src_height),
-            },
-        )?;
+            })?;
         cropped.extend_from_slice(slice);
     }
 
@@ -548,7 +546,8 @@ impl<A: Application> AppRuntime<A> {
             &geometry,
         );
         let Some(node_key) = picked_key else {
-            let err = ClipboardScreenshotError::NodeNotFound(format!("({:.1}, {:.1})", pos.x, pos.y));
+            let err =
+                ClipboardScreenshotError::NodeNotFound(format!("({:.1}, {:.1})", pos.x, pos.y));
             self.record_clipboard_screenshot_feedback(Err(err.clone()));
             return Err(err);
         };
@@ -768,7 +767,9 @@ impl<A: Application> AppRuntime<A> {
                 let err = if current_epoch != pending.armed_epoch {
                     epoch_change_error(pending.armed_epoch, current_epoch)
                 } else {
-                    ClipboardScreenshotError::CaptureFailed("capture channel disconnected".to_owned())
+                    ClipboardScreenshotError::CaptureFailed(
+                        "capture channel disconnected".to_owned(),
+                    )
                 };
                 self.record_clipboard_screenshot_feedback(Err(err));
                 true
@@ -1183,7 +1184,10 @@ mod tests {
         );
         world.node_mut(label).world_rect = Rect::new(56.0, 60.0, 180.0, 20.0);
 
-        assert_eq!(resolve_screenshot_target_node(&world, label, viewport), card);
+        assert_eq!(
+            resolve_screenshot_target_node(&world, label, viewport),
+            card
+        );
         assert_eq!(resolve_screenshot_target_node(&world, card, viewport), card);
     }
 

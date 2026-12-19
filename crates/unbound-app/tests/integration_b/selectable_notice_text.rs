@@ -410,7 +410,9 @@ fn builtin_text_context_menu_routes_tail_system_group_items() {
     // 1. 内置文本菜单左键快路径点击 builtin.copy_screenshot 不得被吞掉，必须进入待截图状态。
     click_at(&mut rt, word_pos, PointerButton::Right);
     let shot_rect = rt
-        .builtin_text_context_menu_item_rect_by_id(unbound_devtools::BUILTIN_COPY_SCREENSHOT_MENU_ID)
+        .builtin_text_context_menu_item_rect_by_id(
+            unbound_devtools::BUILTIN_COPY_SCREENSHOT_MENU_ID,
+        )
         .expect("builtin.copy_screenshot should be appended to builtin text menu");
     click_at(&mut rt, shot_rect.center(), PointerButton::Left);
     assert!(
@@ -422,7 +424,9 @@ fn builtin_text_context_menu_routes_tail_system_group_items() {
     // 2. 内置文本菜单左键快路径点击 devtools.inspect_element 不得被吞掉，必须开启 DevTools。
     click_at(&mut rt, word_pos, PointerButton::Right);
     let inspect_rect = rt
-        .builtin_text_context_menu_item_rect_by_id(unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID)
+        .builtin_text_context_menu_item_rect_by_id(
+            unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID,
+        )
         .expect("devtools.inspect_element should be appended to builtin text menu");
     click_at(&mut rt, inspect_rect.center(), PointerButton::Left);
     assert!(
@@ -449,7 +453,11 @@ fn bare_text_arena_end_to_end_right_click_copies_full_unelided_text() {
         }
 
         fn view(&mut self, _state: &(), view: &mut unbound_app::ViewBuilder<'_>) {
-            view.container(0xBEEF, RawNodeDesc::container().size(640.0, 480.0), |_ui| {});
+            view.container(
+                0xBEEF,
+                RawNodeDesc::container().size(640.0, 480.0),
+                |_ui| {},
+            );
             let unelided = "Full unelided status message beyond visual ellipsis";
             let mut arena = String::from(unelided);
             let clipped = "Clipped invisible text";
@@ -498,5 +506,3 @@ fn bare_text_arena_end_to_end_right_click_copies_full_unelided_text() {
         "clipped text arena span must not open builtin text context menu"
     );
 }
-
-

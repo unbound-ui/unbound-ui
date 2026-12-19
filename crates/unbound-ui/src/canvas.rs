@@ -2261,8 +2261,8 @@ mod animation_keepalive_tests {
         assert!(arena_cap >= "Frame one payload text".len());
         assert!(spans_cap >= 1);
 
-        let mut next_canvas = UiCanvas::new(&mut text, &mut atlas, 1.0)
-            .with_text_arena_bufs(arena_buf, spans_buf);
+        let mut next_canvas =
+            UiCanvas::new(&mut text, &mut atlas, 1.0).with_text_arena_bufs(arena_buf, spans_buf);
         assert!(next_canvas.text_arena().is_empty());
         assert!(next_canvas.text_spans().is_empty());
         next_canvas.text_elided(

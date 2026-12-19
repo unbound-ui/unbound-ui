@@ -1742,15 +1742,11 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
             unbound_devtools::DevToolsAction::CopySelectedScreenshot => {
-                let target_key = self
-                    .inspector
-                    .devtools()
-                    .selected_key
-                    .or_else(|| {
-                        self.inspector
-                            .last_snapshot()
-                            .and_then(|snap| snap.selected.as_ref().map(|d| d.key))
-                    });
+                let target_key = self.inspector.devtools().selected_key.or_else(|| {
+                    self.inspector
+                        .last_snapshot()
+                        .and_then(|snap| snap.selected.as_ref().map(|d| d.key))
+                });
                 self.trigger_devtools_node_screenshot(
                     target_key,
                     "no selected host node".to_owned(),

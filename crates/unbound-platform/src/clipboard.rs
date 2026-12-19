@@ -2543,13 +2543,7 @@ mod tests {
         let err = limited_provider
             .write_image_rgba(2, 1, &[1, 2, 3, 4, 5, 6, 7, 8])
             .unwrap_err();
-        assert_eq!(
-            err,
-            ClipboardError::TooLarge {
-                bytes: 8,
-                limit: 4
-            }
-        );
+        assert_eq!(err, ClipboardError::TooLarge { bytes: 8, limit: 4 });
         assert_eq!(limited_provider.read_image_rgba(), Ok(None));
     }
 
@@ -2580,10 +2574,7 @@ mod tests {
         let limited_provider: &mut dyn ClipboardProvider = &mut limited;
         assert_eq!(
             limited_provider.write_image_rgba(2, 1, &rgba),
-            Err(ClipboardError::TooLarge {
-                bytes: 8,
-                limit: 4
-            })
+            Err(ClipboardError::TooLarge { bytes: 8, limit: 4 })
         );
 
         // 注入 Unavailable 错误时读写均须显式失败且不破坏已有数据。

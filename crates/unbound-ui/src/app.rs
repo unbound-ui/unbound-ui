@@ -6976,9 +6976,7 @@ mod tests {
 
         let cfg = AppConfig::default()
             .with_devtools_policy(DevToolsPolicy::HotkeyOnly)
-            .with_context_menu_screenshot_policy(
-                unbound_app::ContextMenuScreenshotPolicy::Always,
-            );
+            .with_context_menu_screenshot_policy(unbound_app::ContextMenuScreenshotPolicy::Always);
         let adapter = FacadeAppAdapter::new(cfg, PolicyTestApp);
         let mut rt = unbound_app::AppRuntime::new(adapter, Vec2::new(640.0, 480.0));
         let _ = rt.frame(0.016);
