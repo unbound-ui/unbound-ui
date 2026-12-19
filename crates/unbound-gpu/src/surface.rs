@@ -15,7 +15,8 @@
 
 use crate::device::{Gpu, GpuError};
 use crate::swapchain::{
-    CompositeAlphaMode, PresentConfig, PresentMode, PresentSyncMode, ResizeBehaviour,
+    CompositeAlphaMode, PresentConfig, PresentGravity, PresentGravityAxis, PresentMode,
+    PresentSyncMode, ResizeBehaviour,
 };
 use ash::vk;
 
@@ -967,36 +968,21 @@ impl Swapchain {
         // `VK_EXT_swapchain_maintenance1` 允许指定交换链尺寸与表面不匹配时的缩放行为，
         // 且该行为必须在表面声明的支持范围内，因此需先查询缩放能力。
         // 平台硬限制：预乘 alpha 合成与呈现缩放不能共存，透明模式下不得提交缩放参数。
-        let mut scaling_info = vk::SwapchainPresentScalingCreateInfoEXT::default();
-        let mut use_scaling = false;
-        if has_maintenance1 && composite_alpha.allows_present_scaling() {
-            if let Some(caps) = surface.present_scaling_capabilities(gpu, present_mode) {
-                match config.resize {
-                    ResizeBehaviour::Stretch
-                        if caps
-                            .supported_present_scaling
-                            .contains(vk::PresentScalingFlagsEXT::STRETCH) =>
-                    {
-                        scaling_info =
-                            scaling_info.scaling_behavior(vk::PresentScalingFlagsEXT::STRETCH);
-                        use_scaling = true;
-                    }
-                    ResizeBehaviour::OneToOne
-                        if caps
-                            .supported_present_scaling
-                            .contains(vk::PresentScalingFlagsEXT::ONE_TO_ONE) =>
-                    {
-                        // 绝不拉伸旧图像：将其锚定在左上角，由新帧填充窗口其余区域。
-                        scaling_info = scaling_info
-                            .scaling_behavior(vk::PresentScalingFlagsEXT::ONE_TO_ONE)
-                            .present_gravity_x(vk::PresentGravityFlagsEXT::MIN)
-                            .present_gravity_y(vk::PresentGravityFlagsEXT::MIN);
-                        use_scaling = true;
-                    }
-                    _ => {}
-                }
-            }
-        }
+        let mut scaling_info = if has_maintenance1 && composite_alpha.allows_present_scaling() {
+            surface
+                .present_scaling_capabilities(gpu, present_mode)
+                .and_then(|caps| {
+                    resolve_present_scaling_info(
+                        has_maintenance1,
+                        composite_alpha,
+                        caps.supported_present_scaling,
+                        config.resize,
+                        config.present_gravity,
+                    )
+                })
+        } else {
+            None
+        };
 
         let image_usage = resolve_swapchain_image_usage(capabilities.supported_usage_flags);
         let supports_transfer_src = image_usage.contains(vk::ImageUsageFlags::TRANSFER_SRC);
@@ -1016,8 +1002,8 @@ impl Swapchain {
             .clipped(true)
             // 将旧交换链移交驱动以复用呈现资源，而非先销毁表面。
             .old_swapchain(old_swapchain);
-        if use_scaling {
-            create_info = create_info.push_next(&mut scaling_info);
+        if let Some(info) = scaling_info.as_mut() {
+            create_info = create_info.push_next(info);
         }
 
         let khr_swapchain = ash::khr::swapchain::Device::new(&gpu.instance, &gpu.device);
@@ -1632,6 +1618,52 @@ fn composite_alpha_flag(mode: CompositeAlphaMode) -> vk::CompositeAlphaFlagsKHR 
     }
 }
 
+/// 将零依赖的 [`PresentGravityAxis`] 映射为 Vulkan `VkPresentGravityFlagsEXT`。
+const fn vk_present_gravity(axis: PresentGravityAxis) -> vk::PresentGravityFlagsEXT {
+    match axis {
+        PresentGravityAxis::Min => vk::PresentGravityFlagsEXT::MIN,
+        PresentGravityAxis::Max => vk::PresentGravityFlagsEXT::MAX,
+    }
+}
+
+/// 根据设备维护扩展能力、合成模式与呈现配置构建缩放扩展参数。
+///
+/// 当缺少 `VK_EXT_swapchain_maintenance1` 或合成模式禁止缩放（例如 `PreMultiplied`）时返回 `None`，
+/// 调用方直接跳过挂载 `SwapchainPresentScalingCreateInfoEXT`，实现零报错优雅降级。
+fn resolve_present_scaling_info(
+    has_maintenance1: bool,
+    composite_alpha: CompositeAlphaMode,
+    supported_present_scaling: vk::PresentScalingFlagsEXT,
+    resize: ResizeBehaviour,
+    present_gravity: PresentGravity,
+) -> Option<vk::SwapchainPresentScalingCreateInfoEXT<'static>> {
+    if !has_maintenance1 || !composite_alpha.allows_present_scaling() {
+        return None;
+    }
+    match resize {
+        ResizeBehaviour::Stretch
+            if supported_present_scaling.contains(vk::PresentScalingFlagsEXT::STRETCH) =>
+        {
+            Some(
+                vk::SwapchainPresentScalingCreateInfoEXT::default()
+                    .scaling_behavior(vk::PresentScalingFlagsEXT::STRETCH),
+            )
+        }
+        ResizeBehaviour::OneToOne
+            if supported_present_scaling.contains(vk::PresentScalingFlagsEXT::ONE_TO_ONE) =>
+        {
+            // 绝不拉伸旧图像：按当前呈现重力锚定在对应边角，由新帧填充窗口其余区域。
+            Some(
+                vk::SwapchainPresentScalingCreateInfoEXT::default()
+                    .scaling_behavior(vk::PresentScalingFlagsEXT::ONE_TO_ONE)
+                    .present_gravity_x(vk_present_gravity(present_gravity.x))
+                    .present_gravity_y(vk_present_gravity(present_gravity.y)),
+            )
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2192,5 +2224,111 @@ mod tests {
         );
 
         gpu.destroy();
+    }
+
+    /// 呈现缩放参数映射必须覆盖水平/垂直 `Min`/`Max` 全部四组合，默认空闲态为 `Min`/`Min`。
+    #[test]
+    fn present_scaling_maps_all_gravity_combinations() {
+        let cases = [
+            (
+                PresentGravity::default(),
+                vk::PresentGravityFlagsEXT::MIN,
+                vk::PresentGravityFlagsEXT::MIN,
+            ),
+            (
+                PresentGravity::TOP_RIGHT,
+                vk::PresentGravityFlagsEXT::MAX,
+                vk::PresentGravityFlagsEXT::MIN,
+            ),
+            (
+                PresentGravity::BOTTOM_LEFT,
+                vk::PresentGravityFlagsEXT::MIN,
+                vk::PresentGravityFlagsEXT::MAX,
+            ),
+            (
+                PresentGravity::BOTTOM_RIGHT,
+                vk::PresentGravityFlagsEXT::MAX,
+                vk::PresentGravityFlagsEXT::MAX,
+            ),
+        ];
+        for (gravity, expected_x, expected_y) in cases {
+            let info = resolve_present_scaling_info(
+                true,
+                CompositeAlphaMode::Opaque,
+                vk::PresentScalingFlagsEXT::ONE_TO_ONE,
+                ResizeBehaviour::OneToOne,
+                gravity,
+            )
+            .expect("opaque mode with maintenance1 and ONE_TO_ONE must emit scaling info");
+            assert_eq!(
+                info.scaling_behavior,
+                vk::PresentScalingFlagsEXT::ONE_TO_ONE
+            );
+            assert_eq!(info.present_gravity_x, expected_x);
+            assert_eq!(info.present_gravity_y, expected_y);
+        }
+
+        let stretch = resolve_present_scaling_info(
+            true,
+            CompositeAlphaMode::Opaque,
+            vk::PresentScalingFlagsEXT::STRETCH,
+            ResizeBehaviour::Stretch,
+            PresentGravity::BOTTOM_RIGHT,
+        )
+        .expect("opaque mode with maintenance1 and STRETCH must emit scaling info");
+        assert_eq!(
+            stretch.scaling_behavior,
+            vk::PresentScalingFlagsEXT::STRETCH
+        );
+    }
+
+    /// `PreMultiplied` 或缺少 `VK_EXT_swapchain_maintenance1` 时必须关闭缩放扩展且无 panic。
+    #[test]
+    fn present_scaling_degrades_cleanly_for_premultiplied_or_missing_maintenance1() {
+        let supported =
+            vk::PresentScalingFlagsEXT::ONE_TO_ONE | vk::PresentScalingFlagsEXT::STRETCH;
+        // 缺少 VK_EXT_swapchain_maintenance1（例如被 RTSS 启动期剥离）
+        assert!(
+            resolve_present_scaling_info(
+                false,
+                CompositeAlphaMode::Opaque,
+                supported,
+                ResizeBehaviour::OneToOne,
+                PresentGravity::BOTTOM_RIGHT,
+            )
+            .is_none()
+        );
+        // PreMultiplied 合成与呈现缩放互斥
+        assert!(
+            resolve_present_scaling_info(
+                true,
+                CompositeAlphaMode::PreMultiplied,
+                supported,
+                ResizeBehaviour::OneToOne,
+                PresentGravity::BOTTOM_RIGHT,
+            )
+            .is_none()
+        );
+        assert!(
+            resolve_present_scaling_info(
+                true,
+                CompositeAlphaMode::PreMultiplied,
+                supported,
+                ResizeBehaviour::Stretch,
+                PresentGravity::TOP_LEFT,
+            )
+            .is_none()
+        );
+        // 表面不支持请求的缩放标志时也应返回 None
+        assert!(
+            resolve_present_scaling_info(
+                true,
+                CompositeAlphaMode::Opaque,
+                vk::PresentScalingFlagsEXT::empty(),
+                ResizeBehaviour::OneToOne,
+                PresentGravity::BOTTOM_RIGHT,
+            )
+            .is_none()
+        );
     }
 }

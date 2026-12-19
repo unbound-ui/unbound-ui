@@ -91,6 +91,59 @@ pub enum ResizeBehaviour {
     OneToOne,
 }
 
+/// 交换链在呈现缩放过渡帧中沿单个轴向的锚定重力（对应 `VkPresentGravityFlagBitsEXT`）。
+///
+/// 拖拽窗口上/左边框时应使用 [`Self::Max`] 将旧图像锚定在右/下不动边，
+/// 空闲或拖拽下/右边框时保持默认的 [`Self::Min`]（左上锚定）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PresentGravityAxis {
+    /// 锚定在轴向最小端（左 / 上，默认）。
+    #[default]
+    Min,
+    /// 锚定在轴向最大端（右 / 下）。
+    Max,
+}
+
+/// 交换链在呈现缩放过渡帧中的二维锚定重力。
+///
+/// 零平台依赖，由上层根据窗口缩放不动边映射后写入 [`PresentConfig`]。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PresentGravity {
+    /// 水平轴向呈现重力（默认 `Min`，即左对齐）。
+    pub x: PresentGravityAxis,
+    /// 垂直轴向呈现重力（默认 `Min`，即上对齐）。
+    pub y: PresentGravityAxis,
+}
+
+impl PresentGravity {
+    /// 左上角锚定（`Min / Min`），默认空闲态。
+    pub const TOP_LEFT: Self = Self {
+        x: PresentGravityAxis::Min,
+        y: PresentGravityAxis::Min,
+    };
+    /// 右上角锚定（`Max / Min`），对应拖拽左边缩放。
+    pub const TOP_RIGHT: Self = Self {
+        x: PresentGravityAxis::Max,
+        y: PresentGravityAxis::Min,
+    };
+    /// 左下角锚定（`Min / Max`），对应拖拽上边缩放。
+    pub const BOTTOM_LEFT: Self = Self {
+        x: PresentGravityAxis::Min,
+        y: PresentGravityAxis::Max,
+    };
+    /// 右下角锚定（`Max / Max`），对应拖拽左上角缩放。
+    pub const BOTTOM_RIGHT: Self = Self {
+        x: PresentGravityAxis::Max,
+        y: PresentGravityAxis::Max,
+    };
+
+    /// 由水平与垂直轴向重力构建二维呈现重力。
+    #[must_use]
+    pub const fn new(x: PresentGravityAxis, y: PresentGravityAxis) -> Self {
+        Self { x, y }
+    }
+}
+
 /// 交换链的合成方式（`VkCompositeAlphaFlagBitsKHR`）。
 ///
 /// 只有预乘 alpha 合成才能让 DWM 系统背景材质透过客户区；不透明合成则是既有默认行为。
@@ -195,6 +248,8 @@ pub struct PresentConfig {
     pub sync_mode: PresentSyncMode,
     pub mode: PresentMode,
     pub resize: ResizeBehaviour,
+    /// 呈现缩放过渡帧的二维锚定重力；默认左上角（`Min / Min`）。
+    pub present_gravity: PresentGravity,
     /// 请求的交换链合成方式；创建时按表面能力解析，默认不透明。
     pub composite_alpha: CompositeAlphaMode,
     /// 请求呈现围栏，确保仅当 GPU 完成扫描输出后才销毁交换链。
@@ -229,9 +284,10 @@ impl PresentConfig {
         Self {
             sync_mode,
             mode: PresentMode::choose_for_sync(sync_mode, has_maintenance1 || has_latest_ready),
-            // 在尺寸变更与交换链重建之间的单帧内，将旧图像锚定在左上角而非拉伸铺满
-            // 新窗口。
+            // 在尺寸变更与交换链重建之间的单帧内，按 `present_gravity` 锚定旧图像而非拉伸铺满
+            // 新窗口；默认空闲态为左上角（`Min / Min`）。
             resize: ResizeBehaviour::OneToOne,
+            present_gravity: PresentGravity::default(),
             composite_alpha: CompositeAlphaMode::Opaque,
             present_fence: has_maintenance1,
             // 仅 `StrictVSync` 开启 `VK_KHR_present_wait` 硬件 VSync 步调等待；
@@ -271,10 +327,19 @@ impl PresentConfig {
         self
     }
 
+    /// 覆盖呈现缩放过渡帧的二维锚定重力。
+    #[must_use]
+    pub const fn with_present_gravity(mut self, gravity: PresentGravity) -> Self {
+        self.present_gravity = gravity;
+        self
+    }
+
     /// 判定从当前呈现配置切换至 `target` 时是否需要重建交换链。
     ///
     /// 当 `sync_mode`、请求呈现模式、缩放策略、合成方式或呈现等待标志任一变化时返回 `true`；
     /// `Auto` 模式下常规与交互帧率预算切换不会改变配置，返回 `false`（零交换链重建）。
+    /// 呈现重力变化刻意不纳入重建触发条件：结束拖拽清零锚点时不得引发多余的交换链重建，
+    /// 新重力会在下次尺寸变更重建交换链时自动生效。
     #[must_use]
     pub const fn needs_swapchain_recreate(&self, target: &Self) -> bool {
         self.sync_mode.needs_swapchain_recreate(target.sync_mode)
@@ -600,6 +665,40 @@ mod tests {
         assert!(
             CompositeAlphaMode::Opaque.allows_present_scaling(),
             "opaque presentation keeps the existing scaling behaviour"
+        );
+    }
+
+    /// 呈现重力默认为左上角（`Min / Min`），且支持四象限常量与构建器覆盖。
+    #[test]
+    fn present_gravity_defaults_to_min_min_and_does_not_trigger_recreate() {
+        assert_eq!(PresentGravityAxis::default(), PresentGravityAxis::Min);
+        assert_eq!(
+            PresentGravity::default(),
+            PresentGravity::new(PresentGravityAxis::Min, PresentGravityAxis::Min)
+        );
+        assert_eq!(PresentGravity::default(), PresentGravity::TOP_LEFT);
+        assert_eq!(
+            PresentGravity::TOP_RIGHT,
+            PresentGravity::new(PresentGravityAxis::Max, PresentGravityAxis::Min)
+        );
+        assert_eq!(
+            PresentGravity::BOTTOM_LEFT,
+            PresentGravity::new(PresentGravityAxis::Min, PresentGravityAxis::Max)
+        );
+        assert_eq!(
+            PresentGravity::BOTTOM_RIGHT,
+            PresentGravity::new(PresentGravityAxis::Max, PresentGravityAxis::Max)
+        );
+
+        let stack = exts(&["VK_KHR_swapchain", "VK_EXT_swapchain_maintenance1"]);
+        let base = PresentConfig::from_sync_mode(&stack, PresentSyncMode::Auto);
+        assert_eq!(base.present_gravity, PresentGravity::TOP_LEFT);
+
+        let updated = base.with_present_gravity(PresentGravity::BOTTOM_RIGHT);
+        assert_eq!(updated.present_gravity, PresentGravity::BOTTOM_RIGHT);
+        assert!(
+            !base.needs_swapchain_recreate(&updated),
+            "changing present gravity must not trigger an extra swapchain recreate"
         );
     }
 }
