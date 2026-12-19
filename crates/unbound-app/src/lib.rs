@@ -36892,14 +36892,13 @@ impl<A: Application> AppRuntime<A> {
                                 self.ctx.record_tab_context_target(tabs_key, hit_target);
                             }
                             let overlays_before = self.overlays.stack().len();
-                            let (menu_dirty, stopped_at) = self.dispatch_bubbling_inner(
-                                "ContextMenu",
-                                node,
-                                |ancestor| AppEvent::ContextMenu {
-                                    node: ancestor,
-                                    pos: position,
-                                },
-                            );
+                            let (menu_dirty, stopped_at) =
+                                self.dispatch_bubbling_inner("ContextMenu", node, |ancestor| {
+                                    AppEvent::ContextMenu {
+                                        node: ancestor,
+                                        pos: position,
+                                    }
+                                });
                             flags = flags.merge(menu_dirty);
                             if stopped_at.is_none()
                                 && self.overlays.stack().len() == overlays_before
