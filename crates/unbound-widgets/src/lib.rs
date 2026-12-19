@@ -3397,7 +3397,8 @@ fn apply_opaque_surface_flag_to(prim: &mut GpuPrimitiveInstance, opaque_surface:
     if !opaque_surface {
         return;
     }
-    prim.prim_type_and_flags |= u32::from(unbound_gpu::data::PrimFlags::OPAQUE_SURFACE.bits()) << 16;
+    prim.prim_type_and_flags |=
+        u32::from(unbound_gpu::data::PrimFlags::OPAQUE_SURFACE.bits()) << 16;
 }
 
 /// RAII 作用域守卫，确保提前返回或 panic 展开时无损恢复 `opaque_surface_depth`。
@@ -8040,18 +8041,24 @@ mod tests {
         // 1. 作用域外不置位。
         assert!(!collector.in_opaque_surface_scope());
         let mut out_outside = WidgetOutput::default();
-        out_outside
-            .primitives
-            .push(primitive::surface(Rect::new(0.0, 0.0, 80.0, 32.0), 4.0, Token::SURFACE, 10));
+        out_outside.primitives.push(primitive::surface(
+            Rect::new(0.0, 0.0, 80.0, 32.0),
+            4.0,
+            Token::SURFACE,
+            10,
+        ));
         collector.push(10, out_outside);
 
         // 2. 嵌套作用域内 push / append_scene / overlay / canvas 均置位 OPAQUE_SURFACE。
         collector.with_opaque_surface(|c| {
             assert!(c.in_opaque_surface_scope());
             let mut outer = WidgetOutput::default();
-            outer
-                .primitives
-                .push(primitive::surface(Rect::new(0.0, 40.0, 80.0, 32.0), 4.0, Token::CARD_BG, 11));
+            outer.primitives.push(primitive::surface(
+                Rect::new(0.0, 40.0, 80.0, 32.0),
+                4.0,
+                Token::CARD_BG,
+                11,
+            ));
             c.push(11, outer);
 
             c.with_opaque_surface(|inner| {
@@ -8088,18 +8095,24 @@ mod tests {
             // 内层退出后外层仍处于作用域内。
             assert!(c.in_opaque_surface_scope());
             let mut after_inner = WidgetOutput::default();
-            after_inner
-                .primitives
-                .push(primitive::surface(Rect::new(0.0, 160.0, 80.0, 32.0), 4.0, Token::SURFACE, 15));
+            after_inner.primitives.push(primitive::surface(
+                Rect::new(0.0, 160.0, 80.0, 32.0),
+                4.0,
+                Token::SURFACE,
+                15,
+            ));
             c.push(15, after_inner);
         });
 
         // 3. 外层退出后准确恢复。
         assert!(!collector.in_opaque_surface_scope());
         let mut after_outer = WidgetOutput::default();
-        after_outer
-            .primitives
-            .push(primitive::surface(Rect::new(0.0, 200.0, 80.0, 32.0), 4.0, Token::SURFACE, 16));
+        after_outer.primitives.push(primitive::surface(
+            Rect::new(0.0, 200.0, 80.0, 32.0),
+            4.0,
+            Token::SURFACE,
+            16,
+        ));
         collector.push(16, after_outer);
 
         assert!(!has_opaque_flag(&collector.primitives[0])); // 作用域外
@@ -8124,9 +8137,12 @@ mod tests {
             collector.with_opaque_surface(|c| {
                 assert!(c.in_opaque_surface_scope());
                 let mut inside = WidgetOutput::default();
-                inside
-                    .primitives
-                    .push(primitive::surface(Rect::new(0.0, 0.0, 40.0, 20.0), 0.0, Token::SURFACE, 10));
+                inside.primitives.push(primitive::surface(
+                    Rect::new(0.0, 0.0, 40.0, 20.0),
+                    0.0,
+                    Token::SURFACE,
+                    10,
+                ));
                 c.push(10, inside);
                 panic!("simulated failure inside SceneCollector opaque surface scope");
             });
@@ -8135,9 +8151,12 @@ mod tests {
         assert!(!collector.in_opaque_surface_scope());
 
         let mut after = WidgetOutput::default();
-        after
-            .primitives
-            .push(primitive::surface(Rect::new(0.0, 24.0, 40.0, 20.0), 0.0, Token::SURFACE, 11));
+        after.primitives.push(primitive::surface(
+            Rect::new(0.0, 24.0, 40.0, 20.0),
+            0.0,
+            Token::SURFACE,
+            11,
+        ));
         collector.push(11, after);
 
         assert!(has_opaque_flag(&collector.primitives[0]));

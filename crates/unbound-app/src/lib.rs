@@ -52391,7 +52391,10 @@ mod tests {
                 .node_spans
                 .get(&key)
                 .expect("expected widget node span");
-            assert!(end > start, "expected non-empty primitive span for key {key}");
+            assert!(
+                end > start,
+                "expected non-empty primitive span for key {key}"
+            );
             rt.scene().primitives[start as usize..end as usize]
                 .iter()
                 .map(|prim| (((prim.prim_type_and_flags >> 16) as u16) & flag_bit) != 0)
