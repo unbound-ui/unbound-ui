@@ -855,21 +855,35 @@ pub enum WidgetIntent {
     ClipboardCopy(String),
 }
 
-/// [`UiWidget::reduce`] 的归约结果，统一表达事件消费状态与可选语义意图。
+/// [`UiWidget::reduce`] 的归约结果，统一表达事件消费状态、手势强吸收语义与可选语义意图。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WidgetReduceOutcome {
     /// 当前控件是否消费了该输入事件（为 `true` 时阻止后续默认激活或冒泡）。
     pub consumed: bool,
+    /// 当前控件是否以自闭环方式强吸收本次指针手势（为 `true` 时运行时跳过 `app.reduce`
+    /// 并拦截同次手势后续 `Drag`/`PointerUp`/`Click`/`DoubleClick`）。
+    pub absorb_gesture: bool,
     /// 控件产出的可选单向语义意图。
     pub intent: Option<WidgetIntent>,
 }
 
 impl WidgetReduceOutcome {
-    /// 表示事件已消费且无额外语义意图。
+    /// 表示事件已消费且无额外语义意图（观测态消费，`absorb_gesture == false`）。
     #[must_use]
     pub const fn consumed() -> Self {
         Self {
             consumed: true,
+            absorb_gesture: false,
+            intent: None,
+        }
+    }
+
+    /// 表示事件已由控件自闭环强吸收，阻止本次指针手势穿透至宿主 `app.reduce`。
+    #[must_use]
+    pub const fn absorbed() -> Self {
+        Self {
+            consumed: true,
+            absorb_gesture: true,
             intent: None,
         }
     }
@@ -879,24 +893,27 @@ impl WidgetReduceOutcome {
     pub const fn ignored() -> Self {
         Self {
             consumed: false,
+            absorb_gesture: false,
             intent: None,
         }
     }
 
-    /// 表示事件已消费并附带指定语义意图。
+    /// 表示事件已消费并附带指定语义意图（保持 `absorb_gesture == false`）。
     #[must_use]
     pub const fn with_intent(intent: WidgetIntent) -> Self {
         Self {
             consumed: true,
+            absorb_gesture: false,
             intent: Some(intent),
         }
     }
 
-    /// 按既有布尔消费语义构造结果（`true` 对应已消费、`false` 对应忽略）。
+    /// 按既有布尔消费语义构造结果（`true` 对应观测态已消费、`false` 对应忽略）。
     #[must_use]
     pub const fn from_consumed(consumed: bool) -> Self {
         Self {
             consumed,
+            absorb_gesture: false,
             intent: None,
         }
     }
@@ -2965,7 +2982,7 @@ impl UiWidget for AlertDesc {
             if let WidgetInputEvent::PointerDown { pos, .. } = event {
                 if desc.copy_rect().is_some_and(|r| r.contains_point(*pos)) {
                     let _ = state.queue_copy(desc.copy_text());
-                    return WidgetReduceOutcome::consumed();
+                    return WidgetReduceOutcome::absorbed();
                 }
                 if !desc.actions.is_empty() {
                     let action_layout = desc.layout_actions_estimated();
@@ -9314,7 +9331,7 @@ impl UiWidget for BannerDesc {
             if let WidgetInputEvent::PointerDown { pos, .. } = event {
                 if desc.copy_rect().is_some_and(|r| r.contains_point(*pos)) {
                     let _ = state.queue_copy(desc.copy_text());
-                    return WidgetReduceOutcome::consumed();
+                    return WidgetReduceOutcome::absorbed();
                 }
                 if !desc.actions.is_empty() {
                     let action_layout = desc.layout_actions_estimated();
@@ -9497,7 +9514,7 @@ impl UiWidget for crate::toast::ToastEntry {
                 .is_some_and(|r| r.contains_point(*pos))
         {
             let _ = state.queue_copy(self.copy_text());
-            return WidgetReduceOutcome::consumed();
+            return WidgetReduceOutcome::absorbed();
         }
         let max_scroll = self.max_body_scroll(shifted);
         // 展开态正文可内滚时必须吞掉滚轮：既驱动内部偏移，也阻止穿透到宿主滚动区。
@@ -9632,6 +9649,42 @@ impl UiWidget for crate::toast::ToastEntry {
     }
 }
 
+/// 在通知卡片展开/收起滚动偏移下驱动正文划词归约。
+fn reduce_notice_entry_selection(
+    entry: &crate::notice::NoticeEntry,
+    state: &mut crate::notice::NoticeWidgetState,
+    layout: &crate::notice::NoticeCardLayout,
+    event: &WidgetInputEvent,
+) -> bool {
+    let max_scroll = crate::notice::notice_max_body_scroll(entry, layout, state.expanded);
+    let scroll = if state.expanded {
+        state
+            .copy_state
+            .notice_body_scroll_y()
+            .unwrap_or(0.0)
+            .clamp(0.0, max_scroll)
+    } else {
+        0.0
+    };
+    let (full_text, mut lines) =
+        crate::notice::notice_entry_selectable_lines(entry, layout, state.expanded, scroll);
+    if scroll > 0.0 {
+        let has_title = !entry.display_title().is_empty();
+        for (line_idx, line) in lines.iter_mut().enumerate() {
+            if !(has_title && line_idx == 0) {
+                line.rect.origin.y -= scroll;
+            }
+        }
+    }
+    crate::selectable_text::reduce_notice_selection(
+        &mut state.copy_state,
+        &full_text,
+        &lines,
+        layout.content_rect,
+        event,
+    )
+}
+
 impl UiWidget for crate::notice::NoticeEntry {
     type State = crate::notice::NoticeWidgetState;
 
@@ -9654,6 +9707,10 @@ impl UiWidget for crate::notice::NoticeEntry {
         event: &WidgetInputEvent,
         _ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
+        // 退场动画期间放行底层指针与交互事件，不再作为指针屏障。
+        if self.is_dismissing() {
+            return WidgetReduceOutcome::ignored();
+        }
         let layout = crate::notice::layout_notice_card(self, rect, state.expanded);
         match event {
             WidgetInputEvent::PointerMove { pos } => {
@@ -9662,6 +9719,11 @@ impl UiWidget for crate::notice::NoticeEntry {
                 return WidgetReduceOutcome::ignored();
             }
             WidgetInputEvent::PointerDown { pos, .. } => {
+                if !rect.contains_point(*pos) {
+                    state.hovered_target = None;
+                    state.pressed_target = None;
+                    return WidgetReduceOutcome::ignored();
+                }
                 let target = crate::notice::NoticeWidgetState::hit_test_target(&layout, *pos);
                 state.hovered_target = target;
                 state.pressed_target = target;
@@ -9690,16 +9752,27 @@ impl UiWidget for crate::notice::NoticeEntry {
                             }
                         }
                     }
-                    return WidgetReduceOutcome::consumed();
+                    return WidgetReduceOutcome::absorbed();
                 }
+                // 非退场态整卡指针屏障：即使未命中 5 类子按钮，只要落在卡片矩形内
+                // （含正文划词区、卡片留白/边框及 CompactPill，无论 copyable 真假），
+                // 仍按需驱动正文划词归约并一律返回强吸收，阻止穿透至底层控件。
+                if self.copyable {
+                    let _ = reduce_notice_entry_selection(self, state, &layout, event);
+                }
+                return WidgetReduceOutcome::absorbed();
             }
             WidgetInputEvent::PointerUp { pos, .. } => {
                 let was_pressed = state.pressed_target.take();
                 state.hovered_target =
                     crate::notice::NoticeWidgetState::hit_test_target(&layout, *pos);
                 if was_pressed.is_some() {
-                    return WidgetReduceOutcome::consumed();
+                    return WidgetReduceOutcome::absorbed();
                 }
+                if self.copyable && reduce_notice_entry_selection(self, state, &layout, event) {
+                    return WidgetReduceOutcome::absorbed();
+                }
+                return WidgetReduceOutcome::ignored();
             }
             WidgetInputEvent::Wheel { delta } => {
                 let max_scroll =
@@ -9718,32 +9791,8 @@ impl UiWidget for crate::notice::NoticeEntry {
         if !self.copyable {
             return WidgetReduceOutcome::ignored();
         }
-        let max_scroll = crate::notice::notice_max_body_scroll(self, &layout, state.expanded);
-        let scroll = if state.expanded {
-            state
-                .copy_state
-                .notice_body_scroll_y()
-                .unwrap_or(0.0)
-                .clamp(0.0, max_scroll)
-        } else {
-            0.0
-        };
-        let (full_text, mut lines) =
-            crate::notice::notice_entry_selectable_lines(self, &layout, state.expanded, scroll);
-        if scroll > 0.0 {
-            let has_title = !self.display_title().is_empty();
-            for (line_idx, line) in lines.iter_mut().enumerate() {
-                if !(has_title && line_idx == 0) {
-                    line.rect.origin.y -= scroll;
-                }
-            }
-        }
-        WidgetReduceOutcome::from_consumed(crate::selectable_text::reduce_notice_selection(
-            &mut state.copy_state,
-            &full_text,
-            &lines,
-            layout.content_rect,
-            event,
+        WidgetReduceOutcome::from_consumed(reduce_notice_entry_selection(
+            self, state, &layout, event,
         ))
     }
 
@@ -10588,7 +10637,7 @@ impl UiWidget for crate::copy_button::ReadOnlyInputDesc {
                     if desc.show_copy_button && desc.copy_button_rect().contains_point(*pos) {
                         let _ = state.queue_copy_selection_or_all();
                         state.set_dragging(false);
-                        return WidgetReduceOutcome::consumed();
+                        return WidgetReduceOutcome::absorbed();
                     }
                     if !rect.contains_point(*pos) {
                         return WidgetReduceOutcome::ignored();
@@ -12046,5 +12095,260 @@ mod tests {
                 .consumed
         );
         assert!(!state.has_pending_submit());
+    }
+
+    #[test]
+    fn widget_reduce_outcome_absorbed_vs_consumed_contract() {
+        let absorbed = WidgetReduceOutcome::absorbed();
+        assert!(absorbed.consumed);
+        assert!(absorbed.absorb_gesture);
+        assert_eq!(absorbed.intent, None);
+
+        let consumed = WidgetReduceOutcome::consumed();
+        assert!(consumed.consumed);
+        assert!(!consumed.absorb_gesture);
+        assert_eq!(consumed.intent, None);
+        assert_ne!(absorbed, consumed);
+
+        let ignored = WidgetReduceOutcome::ignored();
+        assert!(!ignored.consumed);
+        assert!(!ignored.absorb_gesture);
+        assert_eq!(ignored.intent, None);
+        assert_eq!(WidgetReduceOutcome::default(), ignored);
+
+        let with_intent = WidgetReduceOutcome::with_intent(WidgetIntent::Toggle(true));
+        assert!(with_intent.consumed);
+        assert!(!with_intent.absorb_gesture);
+        assert_eq!(with_intent.intent, Some(WidgetIntent::Toggle(true)));
+
+        assert_eq!(WidgetReduceOutcome::from_consumed(true), consumed);
+        assert_eq!(WidgetReduceOutcome::from_consumed(false), ignored);
+    }
+
+    #[test]
+    fn notice_entry_non_dismissing_absorbs_whole_card_and_dismissing_ignores() {
+        let rect = Rect::new(20.0, 20.0, 360.0, 140.0);
+        let pointer_down = |pos: Vec2| WidgetInputEvent::PointerDown {
+            button: unbound_input::PointerButton::Left,
+            pos,
+            click_count: 1,
+            shift: false,
+        };
+        let pointer_up = |pos: Vec2| WidgetInputEvent::PointerUp {
+            button: unbound_input::PointerButton::Left,
+            pos,
+        };
+        let ctx = WidgetReduceCtx::default();
+
+        // 1. StandardCard（copyable: true）命中 5 类子按钮、正文区与留白/边框均返回 absorbed()。
+        let long_body = "Detailed diagnostic output line ".repeat(12);
+        let entry = crate::notice::NoticeEntry::standard_card(1, "Build finished", long_body)
+            .with_copyable(true)
+            .with_dismissible(true)
+            .with_details("Full compiler log")
+            .with_action(crate::notice::NoticeAction::primary("retry", "Retry"));
+        let mut state = entry.initial_state();
+        let layout = crate::notice::layout_notice_card(&entry, rect, state.expanded);
+
+        if let Some(copy_rect) = layout.copy_rect {
+            assert_eq!(
+                entry.reduce(&mut state, rect, &pointer_down(copy_rect.center()), &ctx),
+                WidgetReduceOutcome::absorbed()
+            );
+            assert!(state.copy_state.take_pending_clipboard_copy().is_some());
+            assert_eq!(
+                entry.reduce(&mut state, rect, &pointer_up(copy_rect.center()), &ctx),
+                WidgetReduceOutcome::absorbed()
+            );
+        } else {
+            panic!("expected copy_rect on copyable standard notice card");
+        }
+
+        if let Some(expand_rect) = layout.expand_rect {
+            assert_eq!(
+                entry.reduce(&mut state, rect, &pointer_down(expand_rect.center()), &ctx),
+                WidgetReduceOutcome::absorbed()
+            );
+            assert!(state.expanded);
+            let _ = entry.reduce(&mut state, rect, &pointer_up(expand_rect.center()), &ctx);
+            // 恢复收起态以继续测其他按钮与留白。
+            state.expanded = false;
+        }
+
+        if let Some(details_rect) = layout.details_rect {
+            assert_eq!(
+                entry.reduce(&mut state, rect, &pointer_down(details_rect.center()), &ctx),
+                WidgetReduceOutcome::absorbed()
+            );
+            assert!(state.details_requested);
+            let _ = entry.reduce(&mut state, rect, &pointer_up(details_rect.center()), &ctx);
+        }
+
+        if let Some(action_layout) = layout.actions.first() {
+            assert_eq!(
+                entry.reduce(
+                    &mut state,
+                    rect,
+                    &pointer_down(action_layout.rect.center()),
+                    &ctx,
+                ),
+                WidgetReduceOutcome::absorbed()
+            );
+            assert_eq!(state.pending_action_id.as_deref(), Some("retry"));
+            let _ = entry.reduce(
+                &mut state,
+                rect,
+                &pointer_up(action_layout.rect.center()),
+                &ctx,
+            );
+        }
+
+        if let Some(close_rect) = layout.close_rect {
+            assert_eq!(
+                entry.reduce(&mut state, rect, &pointer_down(close_rect.center()), &ctx),
+                WidgetReduceOutcome::absorbed()
+            );
+            assert!(state.dismiss_requested);
+            let _ = entry.reduce(&mut state, rect, &pointer_up(close_rect.center()), &ctx);
+        }
+
+        // 正文划词区与卡片左上留白/边框均返回 absorbed()，卡片外返回 ignored()。
+        assert_eq!(
+            entry.reduce(
+                &mut state,
+                rect,
+                &pointer_down(layout.body_rect.center()),
+                &ctx,
+            ),
+            WidgetReduceOutcome::absorbed()
+        );
+        let padding_point = Vec2::new(rect.origin.x + 2.0, rect.origin.y + 2.0);
+        assert_eq!(
+            entry.reduce(&mut state, rect, &pointer_down(padding_point), &ctx),
+            WidgetReduceOutcome::absorbed()
+        );
+        let outside_point = Vec2::new(rect.origin.x - 5.0, rect.origin.y - 5.0);
+        assert_eq!(
+            entry.reduce(&mut state, rect, &pointer_down(outside_point), &ctx),
+            WidgetReduceOutcome::ignored()
+        );
+
+        // 2. 不可复制卡片（copyable: false）与 CompactPill 在非退场态同样全卡吸收。
+        let non_copyable =
+            crate::notice::NoticeEntry::standard_card(2, "Saved", "All changes saved")
+                .with_copyable(false);
+        let mut nc_state = non_copyable.initial_state();
+        assert_eq!(
+            non_copyable.reduce(&mut nc_state, rect, &pointer_down(rect.center()), &ctx),
+            WidgetReduceOutcome::absorbed()
+        );
+
+        let pill_rect = Rect::new(40.0, 40.0, 220.0, 44.0);
+        let pill = crate::notice::NoticeEntry::compact_pill(3, "Copied to clipboard");
+        assert!(!pill.copyable);
+        let mut pill_state = pill.initial_state();
+        assert_eq!(
+            pill.reduce(
+                &mut pill_state,
+                pill_rect,
+                &pointer_down(pill_rect.center()),
+                &ctx,
+            ),
+            WidgetReduceOutcome::absorbed()
+        );
+
+        // 3. 退场态（is_dismissing() == true）对按钮与卡片留白一律返回 ignored() 放行底层。
+        let mut dismissing = entry.clone();
+        dismissing.lifecycle = crate::notice::NoticeLifecycle::Dismissing;
+        assert!(dismissing.is_dismissing());
+        let mut dis_state = dismissing.initial_state();
+        if let Some(copy_rect) = layout.copy_rect {
+            assert_eq!(
+                dismissing.reduce(
+                    &mut dis_state,
+                    rect,
+                    &pointer_down(copy_rect.center()),
+                    &ctx,
+                ),
+                WidgetReduceOutcome::ignored()
+            );
+        }
+        assert_eq!(
+            dismissing.reduce(&mut dis_state, rect, &pointer_down(padding_point), &ctx),
+            WidgetReduceOutcome::ignored()
+        );
+        assert!(dis_state.copy_state.take_pending_clipboard_copy().is_none());
+    }
+
+    #[test]
+    fn self_contained_copy_controls_absorb_while_observed_controls_stay_false() {
+        let pointer_down = |pos: Vec2| WidgetInputEvent::PointerDown {
+            button: unbound_input::PointerButton::Left,
+            pos,
+            click_count: 1,
+            shift: false,
+        };
+        let ctx = WidgetReduceCtx::default();
+
+        // ReadOnlyInputDesc 的内置复制按钮通过 PointerDown 自闭环完成，必须返回 absorbed()。
+        let ro_rect = Rect::new(0.0, 0.0, 260.0, 32.0);
+        let ro_desc = crate::copy_button::ReadOnlyInputDesc::new(ro_rect, "token-12345");
+        let mut ro_state = ro_desc.initial_state();
+        let ro_outcome = ro_desc.reduce(
+            &mut ro_state,
+            ro_rect,
+            &pointer_down(ro_desc.copy_button_rect().center()),
+            &ctx,
+        );
+        assert_eq!(ro_outcome, WidgetReduceOutcome::absorbed());
+
+        // 观测态控件（ButtonDesc / SliderDesc / SelectDesc / TabsDesc）必须维持 absorb_gesture == false。
+        let btn_rect = Rect::new(0.0, 0.0, 100.0, 32.0);
+        let btn = ButtonDesc::new(btn_rect, "Run");
+        let mut btn_state = btn.initial_state();
+        let btn_out = btn.reduce(
+            &mut btn_state,
+            btn_rect,
+            &pointer_down(btn_rect.center()),
+            &ctx,
+        );
+        assert!(btn_out.consumed);
+        assert!(!btn_out.absorb_gesture);
+
+        let slider_rect = Rect::new(0.0, 0.0, 160.0, 24.0);
+        let slider = SliderDesc::new(slider_rect, "Volume", 0.5, 0.0, 1.0);
+        let mut slider_state = slider.initial_state();
+        let slider_out = slider.reduce(
+            &mut slider_state,
+            slider_rect,
+            &pointer_down(slider_rect.center()),
+            &ctx,
+        );
+        assert!(slider_out.consumed);
+        assert!(!slider_out.absorb_gesture);
+
+        let select_rect = Rect::new(0.0, 0.0, 180.0, 32.0);
+        let select = SelectDesc::new(select_rect, vec!["Alpha".to_owned(), "Beta".to_owned()]);
+        let mut select_state = select.initial_state();
+        let select_out = select.reduce(
+            &mut select_state,
+            select_rect,
+            &pointer_down(select_rect.center()),
+            &ctx,
+        );
+        assert!(select_out.consumed);
+        assert!(!select_out.absorb_gesture);
+
+        let tabs_rect = Rect::new(0.0, 0.0, 240.0, 36.0);
+        let tabs = crate::tabs::TabsDesc::new(tabs_rect, &["One", "Two"]);
+        let mut tabs_state = tabs.initial_state();
+        let tabs_out = tabs.reduce(
+            &mut tabs_state,
+            tabs_rect,
+            &pointer_down(Vec2::new(180.0, 18.0)),
+            &ctx,
+        );
+        assert!(tabs_out.consumed);
+        assert!(!tabs_out.absorb_gesture);
     }
 }

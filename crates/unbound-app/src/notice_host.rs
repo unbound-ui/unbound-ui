@@ -777,7 +777,7 @@ impl UiWidget for NoticeOverflowBarWidget {
             && rect.contains_point(*pos)
         {
             state.clicked = true;
-            return WidgetReduceOutcome::consumed();
+            return WidgetReduceOutcome::absorbed();
         }
         WidgetReduceOutcome::ignored()
     }
@@ -900,7 +900,7 @@ impl UiWidget for NoticeHostActionButtonWidget {
             && rect.contains_point(*pos)
         {
             state.clicked = true;
-            return WidgetReduceOutcome::consumed();
+            return WidgetReduceOutcome::absorbed();
         }
         WidgetReduceOutcome::ignored()
     }
@@ -1048,7 +1048,7 @@ impl UiWidget for NoticeHostDrawerCloseButtonWidget {
             && rect.contains_point(*pos)
         {
             state.clicked = true;
-            return WidgetReduceOutcome::consumed();
+            return WidgetReduceOutcome::absorbed();
         }
         WidgetReduceOutcome::ignored()
     }
@@ -1090,7 +1090,7 @@ impl UiWidget for NoticeHostDrawerButtonWidget {
             && rect.contains_point(*pos)
         {
             state.clicked = true;
-            return WidgetReduceOutcome::consumed();
+            return WidgetReduceOutcome::absorbed();
         }
         WidgetReduceOutcome::ignored()
     }
