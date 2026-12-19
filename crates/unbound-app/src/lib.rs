@@ -7484,6 +7484,10 @@ pub enum WidgetSpec {
     },
     /// 结束最内层不透明度作用域。
     OpacityScopeEnd,
+    /// 开启可嵌套的不透明表面作用域（ADR-0128）。
+    OpaqueSurfaceScopeBegin,
+    /// 结束最内层不透明表面作用域。
+    OpaqueSurfaceScopeEnd,
     /// 弹层滑出动效作用域起始（由 [`crate::overlay_motion::OverlayMotionRuntime`] 统一采样并注入裁剪/平移/淡入）。
     PopupSlideScopeBegin {
         panel_key: u64,
@@ -8022,6 +8026,8 @@ pub struct ViewBuilder<'a> {
     popup_resize_session: &'a PopupResizeSession,
     /// 本帧声明的可缩放标准模态框元数据列表（供 `AppRuntime` 指针拖拽与双击复位接线）。
     pending_resizable_modals: &'a mut Vec<dialogs::PendingResizableModal>,
+    /// 当前激活的不透明表面作用域嵌套深度（ADR-0128）。
+    opaque_surface_depth: u32,
 }
 
 impl<'a> ViewBuilder<'a> {
@@ -9908,6 +9914,64 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
+    /// 返回当前是否处于不透明表面作用域内（[`Self::with_opaque_surface`] 或底层 [`SceneCollector::with_opaque_surface`]）。
+    #[inline]
+    #[must_use]
+    pub const fn in_opaque_surface_scope(&self) -> bool {
+        self.opaque_surface_depth > 0 || self.collector.in_opaque_surface_scope()
+    }
+
+    /// 进入可嵌套的不透明表面作用域（ADR-0128）。
+    ///
+    /// 在 `f` 执行期间通过 [`ViewBuilder`] 声明或直接发射的全部图元（含容器、卡片、按钮、文本、
+    /// 图标、边框及焦点饰框）会在收集/发射时自动置位 `PrimFlags::OPAQUE_SURFACE`，使其在透明云母
+    /// 窗口中采样未校准的不透明副主题 LUT；退出作用域（含提前返回或 panic 展开）时自动恢复嵌套深度并闭合作用域标记。
+    pub fn with_opaque_surface<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        struct OpaqueSurfaceGuard<'v, 'a> {
+            view: &'v mut ViewBuilder<'a>,
+            prev_depth: u32,
+            anchor_node: NodeId,
+            z_base: u16,
+            depth_z: u16,
+        }
+
+        impl Drop for OpaqueSurfaceGuard<'_, '_> {
+            fn drop(&mut self) {
+                self.view.opaque_surface_depth = self.prev_depth;
+                self.view.collector.pop_opaque_surface();
+                self.view.pending.push(PendingWidget {
+                    key: 0,
+                    node: self.anchor_node,
+                    spec: WidgetSpec::OpaqueSurfaceScopeEnd,
+                    z_base: self.z_base,
+                    depth_z: self.depth_z,
+                });
+            }
+        }
+
+        let z_base = self.z_base;
+        let depth_z = container_depth_z_offset(z_base, self.depth.saturating_sub(1));
+        let anchor_node = self.parent;
+        let prev_depth = self.opaque_surface_depth;
+        self.pending.push(PendingWidget {
+            key: 0,
+            node: anchor_node,
+            spec: WidgetSpec::OpaqueSurfaceScopeBegin,
+            z_base,
+            depth_z,
+        });
+        self.collector.push_opaque_surface();
+        self.opaque_surface_depth = prev_depth.saturating_add(1);
+        let guard = OpaqueSurfaceGuard {
+            view: self,
+            prev_depth,
+            anchor_node,
+            z_base,
+            depth_z,
+        };
+        f(guard.view)
+    }
+
     /// 统一弹层滑出入场作用域（供 `Select`、`settings::overflow_menu`、`WorkspaceShell` 溢出菜单等托管容器弹层复用）。
     pub(crate) fn popup_slide_scope<R>(
         &mut self,
@@ -10283,6 +10347,8 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::TransformScopeEnd
             | WidgetSpec::OpacityScopeBegin { .. }
             | WidgetSpec::OpacityScopeEnd
+            | WidgetSpec::OpaqueSurfaceScopeBegin
+            | WidgetSpec::OpaqueSurfaceScopeEnd
             | WidgetSpec::PopupSlideScopeBegin { .. }
             | WidgetSpec::PopupSlideScopeEnd
             | WidgetSpec::LayoutTransitionScopeBegin { .. }
@@ -30148,6 +30214,7 @@ impl<A: Application> AppRuntime<A> {
                 memo_cache: &mut self.memo_cache,
                 popup_resize_session: &self.popup_resize_session,
                 pending_resizable_modals: &mut self.pending_resizable_modals,
+                opaque_surface_depth: 0,
                 owner_scope_stack: Vec::new(),
             };
             crate::crash::record_breadcrumb(
@@ -35775,6 +35842,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::TransformScopeEnd
                     | WidgetSpec::OpacityScopeBegin { .. }
                     | WidgetSpec::OpacityScopeEnd
+                    | WidgetSpec::OpaqueSurfaceScopeBegin
+                    | WidgetSpec::OpaqueSurfaceScopeEnd
                     | WidgetSpec::PopupSlideScopeBegin { .. }
                     | WidgetSpec::PopupSlideScopeEnd
                     | WidgetSpec::LayoutTransitionScopeBegin { .. }
@@ -52240,6 +52309,162 @@ mod tests {
         assert_eq!(rt.active_preview_capture_target(), None);
         assert!(rt.active_preview_capture_targets().is_empty());
         assert!(!rt.has_pending_post_frame_roi_capture_work());
+    }
+
+    #[test]
+    fn view_builder_with_opaque_surface_stamps_widgets_and_supports_nesting() {
+        const OUTER_PANEL: u64 = 98_100;
+        const OUTSIDE_BTN: u64 = 98_101;
+        const OPAQUE_BTN: u64 = 98_102;
+        const OPAQUE_TEXT: u64 = 98_103;
+        const INNER_BTN: u64 = 98_104;
+        const AFTER_INNER_BTN: u64 = 98_105;
+        const AFTER_OUTER_BTN: u64 = 98_106;
+
+        struct OpaqueSurfaceApp;
+
+        impl Application for OpaqueSurfaceApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let root = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(400.0))
+                    .height(Dim::px(320.0));
+                ui.container(OUTER_PANEL, root, |ui| {
+                    assert!(!ui.in_opaque_surface_scope());
+                    ui.button(
+                        OUTSIDE_BTN,
+                        ButtonDesc::new(Rect::new(0.0, 0.0, 120.0, 32.0), "Outside"),
+                    );
+
+                    ui.with_opaque_surface(|ui| {
+                        assert!(ui.in_opaque_surface_scope());
+                        ui.button(
+                            OPAQUE_BTN,
+                            ButtonDesc::new(Rect::new(0.0, 40.0, 120.0, 32.0), "Opaque"),
+                        );
+                        ui.text(OPAQUE_TEXT, "Opaque label", TextStyle::sized(14.0));
+                        ui.with_opaque_surface(|inner| {
+                            assert!(inner.in_opaque_surface_scope());
+                            inner.button(
+                                INNER_BTN,
+                                ButtonDesc::new(Rect::new(0.0, 110.0, 120.0, 32.0), "Inner"),
+                            );
+                        });
+                        // 内层退出后外层仍处于作用域内。
+                        assert!(ui.in_opaque_surface_scope());
+                        ui.button(
+                            AFTER_INNER_BTN,
+                            ButtonDesc::new(Rect::new(0.0, 150.0, 120.0, 32.0), "After Inner"),
+                        );
+                    });
+
+                    // 外层退出后准确恢复。
+                    assert!(!ui.in_opaque_surface_scope());
+                    ui.button(
+                        AFTER_OUTER_BTN,
+                        ButtonDesc::new(Rect::new(0.0, 190.0, 120.0, 32.0), "After Outer"),
+                    );
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(OpaqueSurfaceApp, Vec2::new(400.0, 320.0));
+        let _ = rt.frame(0.0);
+
+        let flag_bit = unbound_gpu::data::PrimFlags::OPAQUE_SURFACE.bits();
+        let span_flag_states = |key: u64| -> Vec<bool> {
+            let &(start, end) = rt
+                .scene()
+                .node_spans
+                .get(&key)
+                .expect("expected widget node span");
+            assert!(end > start, "expected non-empty primitive span for key {key}");
+            rt.scene().primitives[start as usize..end as usize]
+                .iter()
+                .map(|prim| (((prim.prim_type_and_flags >> 16) as u16) & flag_bit) != 0)
+                .collect()
+        };
+
+        assert!(span_flag_states(OUTSIDE_BTN).into_iter().all(|f| !f));
+        assert!(span_flag_states(OPAQUE_BTN).into_iter().all(|f| f));
+        assert!(span_flag_states(OPAQUE_TEXT).into_iter().all(|f| f));
+        assert!(span_flag_states(INNER_BTN).into_iter().all(|f| f));
+        assert!(span_flag_states(AFTER_INNER_BTN).into_iter().all(|f| f));
+        assert!(span_flag_states(AFTER_OUTER_BTN).into_iter().all(|f| !f));
+    }
+
+    #[test]
+    fn view_builder_with_opaque_surface_restores_scope_on_panic() {
+        const INSIDE_BTN: u64 = 98_201;
+        const AFTER_BTN: u64 = 98_202;
+
+        struct PanicOpaqueApp;
+
+        impl Application for PanicOpaqueApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    ui.with_opaque_surface(|inner| {
+                        assert!(inner.in_opaque_surface_scope());
+                        inner.button(
+                            INSIDE_BTN,
+                            ButtonDesc::new(Rect::new(0.0, 0.0, 120.0, 32.0), "Inside"),
+                        );
+                        panic!("simulated panic inside ViewBuilder::with_opaque_surface");
+                    });
+                }));
+                assert!(panic_res.is_err());
+                assert!(!ui.in_opaque_surface_scope());
+                ui.button(
+                    AFTER_BTN,
+                    ButtonDesc::new(Rect::new(0.0, 40.0, 120.0, 32.0), "After"),
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(PanicOpaqueApp, Vec2::new(400.0, 200.0));
+        let _ = rt.frame(0.0);
+
+        let flag_bit = unbound_gpu::data::PrimFlags::OPAQUE_SURFACE.bits();
+        let inside_span = rt.scene().node_spans[&INSIDE_BTN];
+        let after_span = rt.scene().node_spans[&AFTER_BTN];
+        assert!(inside_span.1 > inside_span.0);
+        assert!(after_span.1 > after_span.0);
+        assert!(
+            rt.scene().primitives[inside_span.0 as usize..inside_span.1 as usize]
+                .iter()
+                .all(|prim| (((prim.prim_type_and_flags >> 16) as u16) & flag_bit) != 0)
+        );
+        assert!(
+            rt.scene().primitives[after_span.0 as usize..after_span.1 as usize]
+                .iter()
+                .all(|prim| (((prim.prim_type_and_flags >> 16) as u16) & flag_bit) == 0)
+        );
     }
 }
 

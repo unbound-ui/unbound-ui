@@ -3384,6 +3384,32 @@ pub struct SceneCollector {
     active_z_guard: Option<(u16, unbound_abi::LayerTier)>,
     /// 本帧被层级上界守卫捕获并钳制的越界诊断记录。
     z_band_overflows: Vec<ZBandOverflowRecord>,
+    /// 当前激活的不透明表面作用域嵌套深度（ADR-0128）。
+    opaque_surface_depth: u32,
+}
+
+/// 当 `opaque_surface == true` 时置位 `PrimFlags::OPAQUE_SURFACE`。
+///
+/// 着色器（`common.glsl`）已按单通道 `DIRECT_RGBA_FILL` / `DIRECT_RGBA_BORDER` 豁免直接色，
+/// 保留此标志位可确保混合「直接色填充 + 主题令牌边框/阴影」的图元仍正确采样不透明 LUT。
+#[inline]
+fn apply_opaque_surface_flag_to(prim: &mut GpuPrimitiveInstance, opaque_surface: bool) {
+    if !opaque_surface {
+        return;
+    }
+    prim.prim_type_and_flags |= u32::from(unbound_gpu::data::PrimFlags::OPAQUE_SURFACE.bits()) << 16;
+}
+
+/// RAII 作用域守卫，确保提前返回或 panic 展开时无损恢复 `opaque_surface_depth`。
+struct OpaqueSurfaceScopeGuard<'c> {
+    collector: &'c mut SceneCollector,
+    prev_depth: u32,
+}
+
+impl Drop for OpaqueSurfaceScopeGuard<'_> {
+    fn drop(&mut self) {
+        self.collector.opaque_surface_depth = self.prev_depth;
+    }
 }
 
 /// 记录由 `SurfaceChrome` 产出并与 `backdrops` 绑定的前景底板图元槽位，
@@ -4040,6 +4066,7 @@ impl SceneCollector {
         self.toast_tier_rects.clear();
         self.active_z_guard = None;
         self.z_band_overflows.clear();
+        self.opaque_surface_depth = 0;
         self.semantic_nodes.clear();
     }
 
@@ -4430,6 +4457,41 @@ impl SceneCollector {
         self.opacity_stack.last().copied().unwrap_or(1.0)
     }
 
+    /// 返回当前是否处于不透明表面作用域内（[`Self::with_opaque_surface`]）。
+    #[inline]
+    #[must_use]
+    pub const fn in_opaque_surface_scope(&self) -> bool {
+        self.opaque_surface_depth > 0
+    }
+
+    /// 开启一层可嵌套的不透明表面作用域（ADR-0128）。
+    ///
+    /// 须与 [`Self::pop_opaque_surface`] 成对调用；业务与控件代码优先使用 panic 安全的 [`Self::with_opaque_surface`]。
+    #[inline]
+    pub fn push_opaque_surface(&mut self) {
+        self.opaque_surface_depth = self.opaque_surface_depth.saturating_add(1);
+    }
+
+    /// 关闭最内层不透明表面作用域（下界钳制在 `0`）。
+    #[inline]
+    pub fn pop_opaque_surface(&mut self) {
+        self.opaque_surface_depth = self.opaque_surface_depth.saturating_sub(1);
+    }
+
+    /// 进入可嵌套的不透明表面作用域（ADR-0128）。
+    ///
+    /// 在 `f` 执行期间发射的图元（含常规控件、表面、叠加层、预构建场景与焦点饰框）会自动置位
+    /// `PrimFlags::OPAQUE_SURFACE`，使其在透明云母窗口中采样未校准的不透明副主题 LUT；
+    /// 退出作用域（含提前返回或 panic 展开）时自动恢复外层嵌套深度。
+    pub fn with_opaque_surface<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let guard = OpaqueSurfaceScopeGuard {
+            prev_depth: self.opaque_surface_depth,
+            collector: self,
+        };
+        guard.collector.opaque_surface_depth = guard.prev_depth.saturating_add(1);
+        f(guard.collector)
+    }
+
     /// 返回当前最内层变换作用域累积的屏幕空间平移偏移量。
     #[must_use]
     pub fn active_offset(&self) -> Vec2 {
@@ -4514,9 +4576,11 @@ impl SceneCollector {
         let transform_base = u32::try_from(self.transforms.len()).unwrap_or(u32::MAX);
         let clip_base = u32::try_from(self.clips.len()).unwrap_or(u32::MAX);
         let corner = self.corner_context;
+        let opaque_surface = self.opaque_surface_depth > 0;
         self.primitives.extend(primitives.iter().map(|primitive| {
             let mut primitive = *primitive;
             apply_corner_to_primitive(&mut primitive, corner);
+            apply_opaque_surface_flag_to(&mut primitive, opaque_surface);
             primitive.extra_payload_idx = primitive.extra_payload_idx.saturating_add(payload_base);
             let animated = primitive.transform_idx & TRANSFORM_ANIMATED_BIT;
             let index = (primitive.transform_idx & TRANSFORM_INDEX_MASK)
@@ -4894,6 +4958,8 @@ impl SceneCollector {
             primitive.extra_payload_idx = primitive.extra_payload_idx.saturating_add(payload_base);
         }
 
+        apply_opaque_surface_flag_to(&mut primitive, self.opaque_surface_depth > 0);
+
         if is_canvas {
             self.canvas_primitives.push(primitive);
         } else {
@@ -5170,12 +5236,16 @@ impl SceneCollector {
 
             if self.focus_visual_policy != FocusVisualPolicy::Never {
                 if let Some(focus_spec) = output.focus_visual.filter(|_| !is_canvas) {
-                    let adorner_prims = build_focus_adorner_primitives_in_context(
+                    let mut adorner_prims = build_focus_adorner_primitives_in_context(
                         focus_spec,
                         focus_ctx,
                         self.outline_metrics,
                         self.corner_context,
                     );
+                    let opaque_surface = self.opaque_surface_depth > 0;
+                    for prim in &mut adorner_prims {
+                        apply_opaque_surface_flag_to(prim, opaque_surface);
+                    }
                     let a_start = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
                     self.primitives.extend(adorner_prims);
                     let a_end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
@@ -5585,6 +5655,12 @@ impl SceneCollector {
                     primitive.extra_payload_idx.saturating_add(payload_base);
             }
         }
+        let opaque_surface = self.opaque_surface_depth > 0;
+        if opaque_surface {
+            for primitive in &mut overlay.primitives {
+                apply_opaque_surface_flag_to(primitive, true);
+            }
+        }
         let overlay_prim_start = self.primitives.len();
         self.primitives.extend(overlay.primitives);
         self.payloads.extend(overlay.payloads);
@@ -5607,12 +5683,17 @@ impl SceneCollector {
                     z_outer: slice_max,
                     opacity: visual_opacity,
                 };
-                let adorner_prims = build_focus_adorner_primitives_in_context(
+                let mut adorner_prims = build_focus_adorner_primitives_in_context(
                     focus_spec,
                     overlay_focus_ctx,
                     self.outline_metrics,
                     self.corner_context,
                 );
+                if opaque_surface {
+                    for prim in &mut adorner_prims {
+                        apply_opaque_surface_flag_to(prim, true);
+                    }
+                }
                 let a_start = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
                 self.primitives.extend(adorner_prims);
                 let a_end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
@@ -7946,5 +8027,120 @@ mod tests {
         }
         assert_eq!(collector.enforce_backdrop_tier_budget(), 0);
         assert_eq!(collector.backdrops.len(), 6);
+    }
+
+    #[test]
+    fn scene_collector_with_opaque_surface_supports_nesting_and_stamps_all_paths() {
+        let mut collector = SceneCollector::new(1);
+        let flag_bit = unbound_gpu::data::PrimFlags::OPAQUE_SURFACE.bits();
+        let has_opaque_flag = |prim: &GpuPrimitiveInstance| {
+            (((prim.prim_type_and_flags >> 16) as u16) & flag_bit) != 0
+        };
+
+        // 1. 作用域外不置位。
+        assert!(!collector.in_opaque_surface_scope());
+        let mut out_outside = WidgetOutput::default();
+        out_outside
+            .primitives
+            .push(primitive::surface(Rect::new(0.0, 0.0, 80.0, 32.0), 4.0, Token::SURFACE, 10));
+        collector.push(10, out_outside);
+
+        // 2. 嵌套作用域内 push / append_scene / overlay / canvas 均置位 OPAQUE_SURFACE。
+        collector.with_opaque_surface(|c| {
+            assert!(c.in_opaque_surface_scope());
+            let mut outer = WidgetOutput::default();
+            outer
+                .primitives
+                .push(primitive::surface(Rect::new(0.0, 40.0, 80.0, 32.0), 4.0, Token::CARD_BG, 11));
+            c.push(11, outer);
+
+            c.with_opaque_surface(|inner| {
+                assert!(inner.in_opaque_surface_scope());
+                let appended = [primitive::surface(
+                    Rect::new(0.0, 80.0, 80.0, 32.0),
+                    4.0,
+                    Token::CONTROL_FILL,
+                    12,
+                )];
+                inner.append_scene(&appended, &[GpuTransform::IDENTITY], &[], &[]);
+
+                let mut canvas_out = WidgetOutput::default().with_pass_layer(PassLayer::Canvas);
+                canvas_out.primitives.push(primitive::surface(
+                    Rect::new(0.0, 120.0, 80.0, 32.0),
+                    4.0,
+                    Token::SURFACE,
+                    13,
+                ));
+                inner.push(13, canvas_out);
+
+                let mut ov = OverlaySurface::menu(99, Rect::new(10.0, 10.0, 60.0, 40.0));
+                ov.primitives.push(primitive::surface(
+                    Rect::new(10.0, 10.0, 60.0, 40.0),
+                    4.0,
+                    Token::SURFACE_RAISED,
+                    14,
+                ));
+                let mut host = WidgetOutput::default();
+                host.overlays.push(ov);
+                inner.push(14, host);
+            });
+
+            // 内层退出后外层仍处于作用域内。
+            assert!(c.in_opaque_surface_scope());
+            let mut after_inner = WidgetOutput::default();
+            after_inner
+                .primitives
+                .push(primitive::surface(Rect::new(0.0, 160.0, 80.0, 32.0), 4.0, Token::SURFACE, 15));
+            c.push(15, after_inner);
+        });
+
+        // 3. 外层退出后准确恢复。
+        assert!(!collector.in_opaque_surface_scope());
+        let mut after_outer = WidgetOutput::default();
+        after_outer
+            .primitives
+            .push(primitive::surface(Rect::new(0.0, 200.0, 80.0, 32.0), 4.0, Token::SURFACE, 16));
+        collector.push(16, after_outer);
+
+        assert!(!has_opaque_flag(&collector.primitives[0])); // 作用域外
+        assert!(has_opaque_flag(&collector.primitives[1])); // 外层 push
+        assert!(has_opaque_flag(&collector.primitives[2])); // 内层 append_scene
+        assert!(has_opaque_flag(&collector.primitives[3])); // 内层 overlay
+        assert!(has_opaque_flag(&collector.primitives[4])); // 内层退出后外层 push
+        assert!(!has_opaque_flag(&collector.primitives[5])); // 外层退出后 push
+        assert_eq!(collector.canvas_primitives.len(), 1);
+        assert!(has_opaque_flag(&collector.canvas_primitives[0])); // 内层 canvas
+    }
+
+    #[test]
+    fn scene_collector_with_opaque_surface_restores_depth_on_panic() {
+        let mut collector = SceneCollector::new(1);
+        let flag_bit = unbound_gpu::data::PrimFlags::OPAQUE_SURFACE.bits();
+        let has_opaque_flag = |prim: &GpuPrimitiveInstance| {
+            (((prim.prim_type_and_flags >> 16) as u16) & flag_bit) != 0
+        };
+
+        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            collector.with_opaque_surface(|c| {
+                assert!(c.in_opaque_surface_scope());
+                let mut inside = WidgetOutput::default();
+                inside
+                    .primitives
+                    .push(primitive::surface(Rect::new(0.0, 0.0, 40.0, 20.0), 0.0, Token::SURFACE, 10));
+                c.push(10, inside);
+                panic!("simulated failure inside SceneCollector opaque surface scope");
+            });
+        }));
+        assert!(panic_res.is_err());
+        assert!(!collector.in_opaque_surface_scope());
+
+        let mut after = WidgetOutput::default();
+        after
+            .primitives
+            .push(primitive::surface(Rect::new(0.0, 24.0, 40.0, 20.0), 0.0, Token::SURFACE, 11));
+        collector.push(11, after);
+
+        assert!(has_opaque_flag(&collector.primitives[0]));
+        assert!(!has_opaque_flag(&collector.primitives[1]));
     }
 }
