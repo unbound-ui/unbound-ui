@@ -1803,7 +1803,7 @@ mod semantic_region_tests {
 mod animation_keepalive_tests {
     use unbound_gpu::data::{BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement};
     use unbound_icons::{AnimatedIconPreset, AnimatedIconSource, IconAtlas, IconSource};
-    use unbound_math::Rect;
+    use unbound_math::{Rect, Vec2};
     use unbound_theme::Token;
     use unbound_widgets::primitive::surface;
     use unbound_widgets::{
