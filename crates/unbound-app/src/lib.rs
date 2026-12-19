@@ -14592,10 +14592,12 @@ impl<'a> ViewBuilder<'a> {
                         }
                     }
 
-                    // 键盘重排无障碍 LiveRegion（Polite）。
+                    // 键盘重排无障碍 LiveRegion（Polite）：绝对定位脱离文档流，
+                    // 避免在 `gap(panel_gap)` 启用时于末面板后额外产生一段幽灵间距导致外层滚动条误现。
                     let mut live_desc = RawNodeDesc::container()
                         .width(Dim::px(0.0))
-                        .height(Dim::px(0.0));
+                        .height(Dim::px(0.0))
+                        .absolute();
                     live_desc.flex_shrink = 0.0;
                     stack.container_semantic(
                         live_region_raw_key,

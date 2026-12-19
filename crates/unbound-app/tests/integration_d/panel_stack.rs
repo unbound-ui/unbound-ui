@@ -1266,4 +1266,25 @@ fn sidebar_show_dividers_toggle_switches_between_1px_rule_and_4px_group_spacing(
         "collapsed alpha + Flex layout with 4px spacing must fit 600px viewport exactly, bottom={}",
         gamma_after_collapse.max().y
     );
+    // 回归门禁：脱离文档流的 0x0 LiveRegion 不得在末面板后触发额外 4px flex gap 导致外层滚动条误现。
+    let stack_rect_after = rt_no_div
+        .widget_rect(STACK_KEY)
+        .expect("panel stack container rect after collapsing alpha");
+    assert!(
+        stack_rect_after.height() <= 600.5,
+        "panel stack container must not include phantom trailing gap from LiveRegion, height={}",
+        stack_rect_after.height()
+    );
+    let scroll_key = panel_stack_scroll_key(STACK_KEY);
+    let scroll_area = rt_no_div
+        .scroll_areas()
+        .iter()
+        .find(|a| a.id == scroll_key)
+        .expect("panel stack outer scroll area");
+    assert!(
+        scroll_area.content_size.y <= scroll_area.viewport.size.y + 0.5,
+        "outer scroll view must not overflow when panels fit viewport: content_y={}, viewport_y={}",
+        scroll_area.content_size.y,
+        scroll_area.viewport.size.y
+    );
 }
