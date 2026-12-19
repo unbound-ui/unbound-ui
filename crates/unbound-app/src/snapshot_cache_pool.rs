@@ -1538,16 +1538,37 @@ pub enum CaptureScheduleDecision {
 /// + `pending_trailing_capture` / `next_deadline_ms()` 尾帧保底与静止停表」，
 ///
 /// 使切离与悬停始终呈现最新真实画面，静止零唤醒零开销。
+/// 单个活跃缓存键在调度器中的独立尾帧与稳定状态。
+#[derive(Copy, Clone, Debug)]
+struct KeyCaptureState {
+    active_since_ms: f64,
+    pending_trailing: bool,
+    trailing_deadline_ms: Option<f64>,
+    pending_trailing_revision: Option<u64>,
+}
+
+impl KeyCaptureState {
+    const fn new(now_ms: f64) -> Self {
+        Self {
+            active_since_ms: now_ms,
+            pending_trailing: false,
+            trailing_deadline_ms: None,
+            pending_trailing_revision: None,
+        }
+    }
+
+    fn clear_pending_trailing(&mut self) {
+        self.pending_trailing = false;
+        self.trailing_deadline_ms = None;
+        self.pending_trailing_revision = None;
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ActivePreviewCaptureScheduler {
     config: ActivePreviewCaptureConfig,
-    observed_active_key: Option<SnapshotCacheKey>,
-    active_since_ms: f64,
+    key_states: FxHashMap<SnapshotCacheKey, KeyCaptureState>,
     last_capture_ms_by_key: FxHashMap<SnapshotCacheKey, f64>,
-    pending_trailing_capture: bool,
-    trailing_deadline_ms: Option<f64>,
-    pending_trailing_key: Option<SnapshotCacheKey>,
-    pending_trailing_revision: Option<u64>,
 }
 
 impl Default for ActivePreviewCaptureScheduler {
@@ -1562,13 +1583,8 @@ impl ActivePreviewCaptureScheduler {
     pub fn new(config: ActivePreviewCaptureConfig) -> Self {
         Self {
             config,
-            observed_active_key: None,
-            active_since_ms: 0.0,
+            key_states: FxHashMap::default(),
             last_capture_ms_by_key: FxHashMap::default(),
-            pending_trailing_capture: false,
-            trailing_deadline_ms: None,
-            pending_trailing_key: None,
-            pending_trailing_revision: None,
         }
     }
 
@@ -1583,43 +1599,73 @@ impl ActivePreviewCaptureScheduler {
         self.config = config;
     }
 
-    /// 当前是否存在因节流跳过而登记的待补捕尾帧。
+    /// 当前是否存在任意键因节流或单帧预算上限跳过而登记的待补捕尾帧。
     #[must_use]
-    pub const fn pending_trailing_capture(&self) -> bool {
-        self.pending_trailing_capture
+    pub fn pending_trailing_capture(&self) -> bool {
+        self.key_states.values().any(|state| state.pending_trailing)
     }
 
-    /// 返回下一次尾帧补捕（或稳定延迟到期）的绝对单调时间戳（毫秒）；静止停表时为 `None`。
+    /// 查询指定缓存键当前是否存在待补捕尾帧。
     #[must_use]
-    pub const fn next_deadline_ms(&self) -> Option<f64> {
-        self.trailing_deadline_ms
+    pub fn pending_trailing_capture_for_key(&self, key: SnapshotCacheKey) -> bool {
+        self.key_states
+            .get(&key)
+            .is_some_and(|state| state.pending_trailing)
     }
 
-    /// 返回距离下一次尾帧定时唤醒的剩余时长（供 `AppRuntime::next_wake_in` 使用）；静止时为 `None`。
+    /// 返回所有活跃键中最早的下一次尾帧补捕（或稳定延迟到期）绝对单调时间戳（毫秒）；静止停表时为 `None`。
+    #[must_use]
+    pub fn next_deadline_ms(&self) -> Option<f64> {
+        self.key_states
+            .values()
+            .filter_map(|state| state.trailing_deadline_ms)
+            .reduce(f64::min)
+    }
+
+    /// 返回指定缓存键的下一次尾帧补捕（或稳定延迟到期）绝对单调时间戳（毫秒）；无待补捕时为 `None`。
+    #[must_use]
+    pub fn next_deadline_ms_for_key(&self, key: SnapshotCacheKey) -> Option<f64> {
+        self.key_states
+            .get(&key)
+            .and_then(|state| state.trailing_deadline_ms)
+    }
+
+    /// 返回距离下一次尾帧定时唤醒的最小剩余时长（供 `AppRuntime::next_wake_in` 使用）；静止时为 `None`。
     #[must_use]
     pub fn next_wake_in(&self, now_ms: f64) -> Option<Duration> {
-        let deadline = self.trailing_deadline_ms?;
+        let deadline = self.next_deadline_ms()?;
         let remaining_ms = (deadline - now_ms).max(0.0).ceil() as u64;
         Some(Duration::from_millis(remaining_ms))
     }
 
-    /// 清除当前待补捕尾帧标记与定时器截止时刻（立即停表）。
+    /// 清除所有活跃键的待补捕尾帧标记与定时器截止时刻（立即停表）。
     pub fn clear_pending_trailing(&mut self) {
-        self.pending_trailing_capture = false;
-        self.trailing_deadline_ms = None;
-        self.pending_trailing_key = None;
-        self.pending_trailing_revision = None;
+        for state in self.key_states.values_mut() {
+            state.clear_pending_trailing();
+        }
+    }
+
+    /// 仅清除指定缓存键的待补捕尾帧标记与定时器截止时刻，不影响其余分屏键。
+    pub fn clear_pending_trailing_for_key(&mut self, key: SnapshotCacheKey) {
+        if let Some(state) = self.key_states.get_mut(&key) {
+            state.clear_pending_trailing();
+        }
+    }
+
+    /// 仅保留仍处于活跃目标集合中的缓存键状态，自动清理已移出的旧键，杜绝尾帧定时器泄漏。
+    pub fn retain_active_keys(&mut self, active_keys: &[SnapshotCacheKey]) {
+        self.key_states.retain(|key, _| active_keys.contains(key));
     }
 
     /// 重置内部跟踪状态（如窗口隐藏、`DeviceLost` 或重置后）。
     pub fn reset(&mut self) {
-        self.observed_active_key = None;
-        self.active_since_ms = 0.0;
+        self.key_states.clear();
         self.last_capture_ms_by_key.clear();
-        self.clear_pending_trailing();
     }
 
-    /// 评估当前帧是否应当排入主帧后 ROI Blit 捕获。
+    /// 评估单个激活目标在当前帧是否应当排入主帧后 ROI Blit 捕获。
+    ///
+    /// 仅更新 `input.active_key` 自身的独立状态条目，不会覆盖同窗口其他分屏键的尾帧状态。
     pub fn evaluate(
         &mut self,
         pool: &SnapshotCachePool,
@@ -1630,7 +1676,7 @@ impl ActivePreviewCaptureScheduler {
             return CaptureScheduleDecision::Skip(CaptureSkipReason::RecoveringFromDeviceLost);
         }
         if !pool.is_capture_allowed(input.active_key) {
-            self.clear_pending_trailing();
+            self.clear_pending_trailing_for_key(input.active_key);
             return CaptureScheduleDecision::Skip(CaptureSkipReason::GateDenied);
         }
         if pool.effective_max_bytes() == 0 || pool.max_slots() == 0 {
@@ -1641,24 +1687,25 @@ impl ActivePreviewCaptureScheduler {
             || input.roi_logical[2] < 1.0
             || input.roi_logical[3] < 1.0
         {
-            self.clear_pending_trailing();
+            self.clear_pending_trailing_for_key(input.active_key);
             return CaptureScheduleDecision::Skip(CaptureSkipReason::InvalidRoi);
         }
 
-        // 跟踪激活页切换时刻：默认 stable_delay_ms = 0ms，切页首帧立即捕获；
-        // 若调用方显式配置了正延迟，则登记精确唤醒截止时刻。
-        if self.observed_active_key != Some(input.active_key) {
-            self.observed_active_key = Some(input.active_key);
-            self.active_since_ms = input.now_ms;
-            self.clear_pending_trailing();
-        }
+        // 跟踪该缓存键进入活跃集合的时刻：默认 stable_delay_ms = 0ms，切页首帧立即捕获；
+        // 若调用方显式配置了正延迟，则登记该键独立的精确唤醒截止时刻。
+        let active_since_ms = self
+            .key_states
+            .entry(input.active_key)
+            .or_insert_with(|| KeyCaptureState::new(input.now_ms))
+            .active_since_ms;
         let stable_delay_ms = self.config.stable_delay_ms.max(0.0);
-        let elapsed_since_active = (input.now_ms - self.active_since_ms).max(0.0);
+        let elapsed_since_active = (input.now_ms - active_since_ms).max(0.0);
         if stable_delay_ms > 0.0 && elapsed_since_active < stable_delay_ms {
-            self.pending_trailing_capture = false;
-            self.trailing_deadline_ms = Some(self.active_since_ms + stable_delay_ms);
-            self.pending_trailing_key = Some(input.active_key);
-            self.pending_trailing_revision = Some(input.content_revision);
+            if let Some(state) = self.key_states.get_mut(&input.active_key) {
+                state.pending_trailing = false;
+                state.trailing_deadline_ms = Some(active_since_ms + stable_delay_ms);
+                state.pending_trailing_revision = Some(input.content_revision);
+            }
             return CaptureScheduleDecision::Skip(CaptureSkipReason::NotStabilized);
         }
 
@@ -1675,25 +1722,26 @@ impl ActivePreviewCaptureScheduler {
         match existing {
             // 池中尚无该页热快照，或因主题/DPI/Resize 已标记 Stale：零延迟立即捕获。
             None | Some((SnapshotEntryStatus::Stale, _)) => {
-                self.clear_pending_trailing();
+                self.clear_pending_trailing_for_key(input.active_key);
             }
             Some((SnapshotEntryStatus::Fresh, cached_rev)) => {
                 let dirty_changed = cached_rev != input.content_revision;
                 if !dirty_changed && !input.active_playback {
-                    self.clear_pending_trailing();
+                    self.clear_pending_trailing_for_key(input.active_key);
                     return CaptureScheduleDecision::Skip(CaptureSkipReason::UpToDate);
                 }
                 if min_interval_ms > 0.0
                     && let Some(last_ms) = last_capture_ms
                     && (input.now_ms - last_ms) < min_interval_ms
                 {
-                    self.pending_trailing_capture = true;
-                    self.trailing_deadline_ms = Some(last_ms + min_interval_ms);
-                    self.pending_trailing_key = Some(input.active_key);
-                    self.pending_trailing_revision = Some(input.content_revision);
+                    if let Some(state) = self.key_states.get_mut(&input.active_key) {
+                        state.pending_trailing = true;
+                        state.trailing_deadline_ms = Some(last_ms + min_interval_ms);
+                        state.pending_trailing_revision = Some(input.content_revision);
+                    }
                     return CaptureScheduleDecision::Skip(CaptureSkipReason::Throttled);
                 }
-                self.clear_pending_trailing();
+                self.clear_pending_trailing_for_key(input.active_key);
             }
         }
 
@@ -1722,6 +1770,85 @@ impl ActivePreviewCaptureScheduler {
             purge_epoch: pool.purge_epoch(),
             scheduled_at_ms: input.now_ms,
         })
+    }
+
+    /// 对同窗口多个活跃捕获目标执行单帧优先级仲裁（ADR-0133）。
+    ///
+    /// - 自动清理不再位于 `inputs` 中的旧键状态，防止已关闭或切离分屏残留唤醒；
+    /// - 严格按 `hovering > active_playback > missing/Stale > dirty` 优先级每帧至多排入 **1** 个
+    ///   主帧 ROI Blit 票据；
+    /// - 同帧其余已就绪但受单帧预算上限延后的变更键，各自登记独立 `trailing_deadline_ms`
+    ///   以便下一帧立即收敛，静止后自动停表。
+    pub fn evaluate_many(
+        &mut self,
+        pool: &SnapshotCachePool,
+        inputs: &[ActiveCaptureInput],
+    ) -> Option<PostFrameRoiCaptureTicket> {
+        if inputs.is_empty() {
+            self.key_states.clear();
+            return None;
+        }
+        self.key_states
+            .retain(|key, _| inputs.iter().any(|input| input.active_key == *key));
+
+        if pool.is_recovering_from_device_lost()
+            || pool.effective_max_bytes() == 0
+            || pool.max_slots() == 0
+        {
+            self.clear_pending_trailing();
+            return None;
+        }
+
+        // 记录所有本帧就绪的候选票据及其四档优先级元组：
+        // `(hovering, active_playback, missing_or_stale)`（字典序满足 hovering > active_playback > missing/Stale > dirty）。
+        let mut ready_candidates: Vec<(
+            (bool, bool, bool),
+            ActiveCaptureInput,
+            PostFrameRoiCaptureTicket,
+        )> = Vec::new();
+
+        for input in inputs {
+            let is_missing_or_stale = matches!(
+                pool.entry_status_and_revision(input.active_key),
+                None | Some((SnapshotEntryStatus::Stale, _))
+            );
+            if let CaptureScheduleDecision::Capture(ticket) = self.evaluate(pool, *input) {
+                let priority = (
+                    input.hovering_active_tab,
+                    input.active_playback,
+                    is_missing_or_stale,
+                );
+                ready_candidates.push((priority, *input, ticket));
+            }
+        }
+
+        if ready_candidates.is_empty() {
+            return None;
+        }
+
+        // 选取最高优先级候选项（同优先级保留先出现的顺序）。
+        let mut best_idx = 0usize;
+        let mut best_priority = ready_candidates[0].0;
+        for (idx, (priority, _, _)) in ready_candidates.iter().enumerate().skip(1) {
+            if *priority > best_priority {
+                best_idx = idx;
+                best_priority = *priority;
+            }
+        }
+
+        // 未中选的其余就绪候选键保留独立尾帧截止时刻，确保后续帧按序补捕收敛。
+        for (idx, (_, input, _)) in ready_candidates.iter().enumerate() {
+            if idx == best_idx {
+                continue;
+            }
+            if let Some(state) = self.key_states.get_mut(&input.active_key) {
+                state.pending_trailing = true;
+                state.trailing_deadline_ms = Some(input.now_ms);
+                state.pending_trailing_revision = Some(input.content_revision);
+            }
+        }
+
+        Some(ready_candidates[best_idx].2)
     }
 
     /// 将主帧末产出的 [`PostFrameRoiCaptureResult`] 提交入池并更新节流时间戳与尾帧状态。
@@ -1755,12 +1882,12 @@ impl ActivePreviewCaptureScheduler {
                 | SnapshotInsertOutcome::OverwrittenInPlace { .. }
         ) {
             self.last_capture_ms_by_key.insert(ticket.key, now_ms);
-            if self.pending_trailing_key == Some(ticket.key)
-                && self
+            if let Some(state) = self.key_states.get_mut(&ticket.key)
+                && state
                     .pending_trailing_revision
                     .is_none_or(|rev| rev == ticket.content_revision)
             {
-                self.clear_pending_trailing();
+                state.clear_pending_trailing();
             }
         }
         outcome
@@ -2103,5 +2230,263 @@ mod tests {
         // 释放后不可再命中 L2。
         assert!(hub.release_external_texture(sdr_handle));
         assert!(hub.query_static_sdr_preview_slot(sdr_handle).is_none());
+    }
+
+    #[test]
+    fn active_preview_multi_target_independent_trailing_and_min_wake() {
+        let pool = SnapshotCachePool::with_defaults();
+        let mut sched = ActivePreviewCaptureScheduler::default();
+        let key_a = SnapshotCacheKey(101);
+        let key_b = SnapshotCacheKey(202);
+        let env = make_env(1, 1.0, [1280.0, 800.0], 0);
+
+        // 两枚分屏键先建立初始 Fresh 基线并记录各自最近捕获时刻 t=100ms。
+        let _ = pool.insert_virtual_for_test(key_a, 320, 200, 1, env);
+        let _ = pool.insert_virtual_for_test(key_b, 320, 200, 1, env);
+        sched.last_capture_ms_by_key.insert(key_a, 100.0);
+        sched.last_capture_ms_by_key.insert(key_b, 100.0);
+
+        let make_input =
+            |key: SnapshotCacheKey, now_ms: f64, rev: u64, hovering: bool, playback: bool| {
+                ActiveCaptureInput {
+                    active_key: key,
+                    content_revision: rev,
+                    roi_logical: [0.0, 40.0, 640.0, 760.0],
+                    viewport_logical: [1280.0, 800.0],
+                    dpi_scale: 1.0,
+                    theme_generation: 1,
+                    hovering_active_tab: hovering,
+                    active_playback: playback,
+                    now_ms,
+                    max_target_size: None,
+                    max_z_cutoff: Some(unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF),
+                }
+            };
+
+        // t=110ms：key_a（悬停 33ms 节流 -> 133ms）与 key_b（后台 100ms 节流 -> 200ms）同时变更。
+        let ticket = sched.evaluate_many(
+            &pool,
+            &[
+                make_input(key_a, 110.0, 2, true, false),
+                make_input(key_b, 110.0, 2, false, false),
+            ],
+        );
+        assert!(ticket.is_none());
+        assert!(sched.pending_trailing_capture());
+        assert!(sched.pending_trailing_capture_for_key(key_a));
+        assert!(sched.pending_trailing_capture_for_key(key_b));
+        assert_eq!(sched.next_deadline_ms_for_key(key_a), Some(133.0));
+        assert_eq!(sched.next_deadline_ms_for_key(key_b), Some(200.0));
+        assert_eq!(sched.next_deadline_ms(), Some(133.0));
+        assert_eq!(
+            sched.next_wake_in(110.0),
+            Some(std::time::Duration::from_millis(23))
+        );
+
+        // t=133ms：key_a 到期补捕，key_b 仍保持 200ms 独立尾帧截止时刻。
+        let ticket_a = sched
+            .evaluate_many(
+                &pool,
+                &[
+                    make_input(key_a, 133.0, 2, true, false),
+                    make_input(key_b, 133.0, 2, false, false),
+                ],
+            )
+            .expect("key_a must capture at 133ms deadline");
+        assert_eq!(ticket_a.key, key_a);
+        let _ = pool.insert_virtual_for_test(key_a, 320, 200, 2, ticket_a.env);
+        sched.last_capture_ms_by_key.insert(key_a, 133.0);
+        assert!(!sched.pending_trailing_capture_for_key(key_a));
+        assert!(sched.pending_trailing_capture_for_key(key_b));
+        assert_eq!(sched.next_deadline_ms(), Some(200.0));
+        assert_eq!(
+            sched.next_wake_in(133.0),
+            Some(std::time::Duration::from_millis(67))
+        );
+
+        // t=200ms：key_b 到期补捕后全部收敛停表。
+        let ticket_b = sched
+            .evaluate_many(
+                &pool,
+                &[
+                    make_input(key_a, 200.0, 2, true, false),
+                    make_input(key_b, 200.0, 2, false, false),
+                ],
+            )
+            .expect("key_b must capture at 200ms deadline");
+        assert_eq!(ticket_b.key, key_b);
+        let _ = pool.insert_virtual_for_test(key_b, 320, 200, 2, ticket_b.env);
+        sched.last_capture_ms_by_key.insert(key_b, 200.0);
+        assert!(!sched.pending_trailing_capture());
+        assert_eq!(sched.next_deadline_ms(), None);
+        assert_eq!(sched.next_wake_in(200.0), None);
+    }
+
+    #[test]
+    fn active_preview_multi_target_priority_arbitration_and_budget_cap() {
+        let pool = SnapshotCachePool::with_defaults();
+        let mut sched = ActivePreviewCaptureScheduler::default();
+        let env = make_env(1, 1.0, [1280.0, 800.0], 0);
+
+        let key_dirty = SnapshotCacheKey(1);
+        let key_missing = SnapshotCacheKey(2);
+        let key_playback = SnapshotCacheKey(3);
+        let key_hover = SnapshotCacheKey(4);
+
+        // dirty / playback / hover 均有旧 Fresh 快照，missing 不在池中。
+        let _ = pool.insert_virtual_for_test(key_dirty, 256, 160, 1, env);
+        let _ = pool.insert_virtual_for_test(key_playback, 256, 160, 1, env);
+        let _ = pool.insert_virtual_for_test(key_hover, 256, 160, 1, env);
+
+        let make_input =
+            |key: SnapshotCacheKey, now_ms: f64, rev: u64, hovering: bool, playback: bool| {
+                ActiveCaptureInput {
+                    active_key: key,
+                    content_revision: rev,
+                    roi_logical: [0.0, 0.0, 320.0, 200.0],
+                    viewport_logical: [1280.0, 800.0],
+                    dpi_scale: 1.0,
+                    theme_generation: 1,
+                    hovering_active_tab: hovering,
+                    active_playback: playback,
+                    now_ms,
+                    max_target_size: None,
+                    max_z_cutoff: Some(unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF),
+                }
+            };
+
+        // 第 1 帧：四个候选同时就绪，按 hovering > active_playback > missing/Stale > dirty 仅排入 hovering。
+        let t1 = sched
+            .evaluate_many(
+                &pool,
+                &[
+                    make_input(key_dirty, 500.0, 2, false, false),
+                    make_input(key_missing, 500.0, 1, false, false),
+                    make_input(key_playback, 500.0, 2, false, true),
+                    make_input(key_hover, 500.0, 2, true, false),
+                ],
+            )
+            .expect("hovering target must win frame 1");
+        assert_eq!(t1.key, key_hover);
+        let _ = pool.insert_virtual_for_test(key_hover, 256, 160, 2, t1.env);
+        sched.last_capture_ms_by_key.insert(key_hover, 500.0);
+        // 其余 3 键已登记独立尾帧待补捕。
+        assert!(sched.pending_trailing_capture_for_key(key_dirty));
+        assert!(sched.pending_trailing_capture_for_key(key_missing));
+        assert!(sched.pending_trailing_capture_for_key(key_playback));
+        assert_eq!(sched.next_deadline_ms(), Some(500.0));
+
+        // 第 2 帧：hovering 已 UpToDate，active_playback 胜出。
+        let t2 = sched
+            .evaluate_many(
+                &pool,
+                &[
+                    make_input(key_dirty, 516.0, 2, false, false),
+                    make_input(key_missing, 516.0, 1, false, false),
+                    make_input(key_playback, 516.0, 2, false, true),
+                    make_input(key_hover, 516.0, 2, true, false),
+                ],
+            )
+            .expect("active_playback target must win frame 2");
+        assert_eq!(t2.key, key_playback);
+        let _ = pool.insert_virtual_for_test(key_playback, 256, 160, 2, t2.env);
+        sched.last_capture_ms_by_key.insert(key_playback, 516.0);
+
+        // 第 3 帧：playback 落入 33ms 节流窗，missing/Stale 胜出 dirty。
+        let t3 = sched
+            .evaluate_many(
+                &pool,
+                &[
+                    make_input(key_dirty, 532.0, 2, false, false),
+                    make_input(key_missing, 532.0, 1, false, false),
+                    make_input(key_playback, 532.0, 2, false, true),
+                    make_input(key_hover, 532.0, 2, true, false),
+                ],
+            )
+            .expect("missing/Stale target must win frame 3 over dirty");
+        assert_eq!(t3.key, key_missing);
+        let _ = pool.insert_virtual_for_test(key_missing, 256, 160, 1, t3.env);
+        sched.last_capture_ms_by_key.insert(key_missing, 532.0);
+
+        // 第 4 帧（playback 已停播）：dirty 胜出，随后全部收敛停表。
+        let t4 = sched
+            .evaluate_many(
+                &pool,
+                &[
+                    make_input(key_dirty, 548.0, 2, false, false),
+                    make_input(key_missing, 548.0, 1, false, false),
+                    make_input(key_playback, 548.0, 2, false, false),
+                    make_input(key_hover, 548.0, 2, true, false),
+                ],
+            )
+            .expect("dirty target must win frame 4");
+        assert_eq!(t4.key, key_dirty);
+        let _ = pool.insert_virtual_for_test(key_dirty, 256, 160, 2, t4.env);
+        sched.last_capture_ms_by_key.insert(key_dirty, 548.0);
+        assert!(!sched.pending_trailing_capture());
+        assert_eq!(sched.next_deadline_ms(), None);
+    }
+
+    #[test]
+    fn active_preview_multi_target_removal_cleanup_and_steady_hover_zero_wake() {
+        let pool = SnapshotCachePool::with_defaults();
+        let mut sched = ActivePreviewCaptureScheduler::default();
+        let env = make_env(1, 1.0, [1280.0, 800.0], 0);
+        let key_keep = SnapshotCacheKey(11);
+        let key_removed = SnapshotCacheKey(22);
+
+        let _ = pool.insert_virtual_for_test(key_keep, 256, 160, 1, env);
+        let _ = pool.insert_virtual_for_test(key_removed, 256, 160, 1, env);
+        sched.last_capture_ms_by_key.insert(key_keep, 100.0);
+        sched.last_capture_ms_by_key.insert(key_removed, 100.0);
+
+        let make_input =
+            |key: SnapshotCacheKey, now_ms: f64, rev: u64, hovering: bool| ActiveCaptureInput {
+                active_key: key,
+                content_revision: rev,
+                roi_logical: [0.0, 0.0, 320.0, 200.0],
+                viewport_logical: [1280.0, 800.0],
+                dpi_scale: 1.0,
+                theme_generation: 1,
+                hovering_active_tab: hovering,
+                active_playback: false,
+                now_ms,
+                max_target_size: None,
+                max_z_cutoff: Some(unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF),
+            };
+
+        // 仅 key_removed 变更并落入 100ms 节流窗，挂起 200ms 尾帧；key_keep 保持静止悬停。
+        assert!(
+            sched
+                .evaluate_many(
+                    &pool,
+                    &[
+                        make_input(key_keep, 120.0, 1, true),
+                        make_input(key_removed, 120.0, 2, false),
+                    ],
+                )
+                .is_none()
+        );
+        assert!(sched.pending_trailing_capture_for_key(key_removed));
+        assert_eq!(sched.next_deadline_ms(), Some(200.0));
+
+        // 移出 key_removed：其尾帧截止时刻必须立即清理，静止悬停的 key_keep 零唤醒。
+        sched.retain_active_keys(&[key_keep]);
+        assert!(!sched.pending_trailing_capture());
+        assert_eq!(sched.next_deadline_ms(), None);
+        assert_eq!(sched.next_wake_in(120.0), None);
+
+        // 静止悬停继续评估：必须保持 UpToDate 且零唤醒。
+        assert_eq!(
+            sched.evaluate(&pool, make_input(key_keep, 150.0, 1, true)),
+            CaptureScheduleDecision::Skip(CaptureSkipReason::UpToDate)
+        );
+        assert!(
+            sched
+                .evaluate_many(&pool, &[make_input(key_keep, 150.0, 1, true)])
+                .is_none()
+        );
+        assert_eq!(sched.next_deadline_ms(), None);
+        assert_eq!(sched.next_wake_in(150.0), None);
     }
 }

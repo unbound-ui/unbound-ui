@@ -1,7 +1,7 @@
 # ADR-0133：主帧后 ROI GPU Blit 悬停预览架构、硬件 sRGB 契约与托管快照缓存池
 
-- **状态**：已采纳（2026-12-16，已依 `#2006` / `#2007` / `#2008`、`#2112` / `#2113` / `#2114` 及 `#2155` / `#2156` 修订）
-- **关联工单**：`unbound-ui/unbound-ui#1901`（首期 Spec）、`#1902`、`#1903`、`#1904`、`#1905`；`#2006`（预浮层实时更新与零分配回收池 Spec）、`#2007`、`#2008`；`#2112`（`OverlayKind::HoverPreview` 顶层通道与 `TopMost` 子段分层 Spec）、`#2113`、`#2114`；`#2155`（标签悬停预览比例保真、去描边、视口自适应高度与放大尺寸 Spec）、`#2156`
+- **状态**：已采纳（2026-12-16，已依 `#2006` / `#2007` / `#2008`、`#2112` / `#2113` / `#2114`、`#2155` / `#2156` 及 `#2300` / `#2301` 修订）
+- **关联工单**：`unbound-ui/unbound-ui#1901`（首期 Spec）、`#1902`、`#1903`、`#1904`、`#1905`；`#2006`（预浮层实时更新与零分配回收池 Spec）、`#2007`、`#2008`；`#2112`（`OverlayKind::HoverPreview` 顶层通道与 `TopMost` 子段分层 Spec）、`#2113`、`#2114`；`#2155`（标签悬停预览比例保真、去描边、视口自适应高度与放大尺寸 Spec）、`#2156`；`#2300`（多目标悬停预览实时托管与 per-ROI 内容指纹隔离 Spec）、`#2301`
 - **取代 / 关联 ADR**：部分取代 ADR-0117（废除旧离屏子树与沙盒捕获路径，保留 `ADR-0105` `DragProxy` 元素快照契约）；对齐 ADR-0035、ADR-0062、ADR-0105、ADR-0107、ADR-0123、ADR-0126、ADR-0128
 
 ## 背景
@@ -37,10 +37,10 @@ ADR-0117 曾为框架提供了离屏子树光栅化与隔离 `ViewBuilder` 沙�
 
 - **进程级跨窗零拷贝共享**：`SnapshotCachePool`（`Arc<Mutex<...>>`）在同 `Arc<Gpu>` 多窗口间零拷贝共享与原位覆写，继续维持 `Tier1ZeroLayout` 与 GPU `PartialRedraw` 纯 `PAINT` 局部脏区快路径（ADR-0107）。
 - **双硬顶严格 LRU 淘汰**：同时受**显存字节硬顶（默认 `16 MiB`）+ Bindless 槽位硬顶（`<= 48` 槽，占全局 512 槽 `< 10%`）**双约束严格 LRU 淘汰；淘汰、覆写与清空后的旧纹理一律经 `DeferredDestroyQueue` 按 `frames_in_flight` 延迟销毁或回流回收池。
-- **内置托管实时捕获调度（`AppRuntime` + `ActivePreviewCaptureScheduler`）**：
-  - 业务侧只需通过 `AppRuntime::set_active_preview_capture_target(Option<ActivePreviewCaptureTarget>)`（或 `BeforeRenderContext` 同名接口）声明当前激活页的 `SnapshotCacheKey`、内容区 ROI、悬停/播放态标志与可选显式 `content_revision`。
-  - **零毫秒首帧 / 离散变化即捕 + 连续节流 + 尾帧保底停表**：切入激活页首帧与静态空闲后的首次离散变化默认 `0ms` 即捕（`stable_delay_ms = 0.0`）；连续变化期间默认悬停/活跃播放 `33ms`（`~30 Hz`）、非悬停后台 `100ms`（`~10 Hz`），并支持 `ActivePreviewCaptureConfig::realtime()`（`0ms` 逐帧实时）。被节流拦下的变化自动记录 `pending_trailing_capture` 并通过 `next_deadline_ms()` 接入 `AppRuntime::next_wake_in()` 精准唤醒尾帧，静止后自动停表归零唤醒。
-  - **内容层轻量修订指纹与零自激保证**：`AppRuntime` 在构建/提交阶段计算「与 ROI 相交且 `z < max_z_cutoff`」的 `CanvasPass`、`UiPass`、`BackdropRequest`、`CustomViewport` 与视频帧更新的轻量哈希指纹，并与可选显式 `content_revision` 合并；严格排除 `z >= max_z_cutoff` 的浮层变化及 `sync_snapshot_cache_pool` 重绑引起的纯 `PAINT` 重绘，杜绝「捕获完成 → 重绑预览纹理 → 触发新一轮捕获」的自激循环。
+- **内置托管实时捕获调度（`AppRuntime` + `ActivePreviewCaptureScheduler`，`#2300` / `#2301` 多目标扩展）**：
+  - 业务侧可通过 `AppRuntime::set_active_preview_capture_targets`（或 `BeforeRenderContext` 同名接口）一次性声明单窗口内所有可见激活标签组的 `ActivePreviewCaptureTarget`（`SnapshotCacheKey`、内容区逻辑 ROI、悬停/播放态标志与可选显式 `content_revision`）；既有单目标 `set_active_preview_capture_target(Option<ActivePreviewCaptureTarget>)` 保留为单行薄委托兼容入口。
+  - **Per-key 状态隔离 + 单帧单票据优先级仲裁 + 尾帧保底停表**：`ActivePreviewCaptureScheduler` 按 `SnapshotCacheKey` 独立维护 `active_since_ms`、`pending_trailing`、`trailing_deadline_ms` 与 `pending_trailing_revision`，目标集合更新时自动回收已移出旧键状态。切入激活页首帧与静态空闲后的首次离散变化默认 `0ms` 即捕（`stable_delay_ms = 0.0`）；连续变化期间默认悬停/活跃播放 `33ms`（`~30 Hz`）、非悬停后台 `100ms`（`~10 Hz`），并支持 `ActivePreviewCaptureConfig::realtime()`（`0ms` 逐帧实时）。`prepare_post_frame_roi_capture` 每帧严格按 `hovering > active_playback > missing/Stale > dirty` 优先级至多排入 **1** 个主帧预浮层 ROI Blit 票据，其余变更键保留独立 `trailing_deadline_ms` 并由 `AppRuntime::next_wake_in()` 汇集最小剩余唤醒时长，静止后自动停表归零唤醒；`has_pending_post_frame_roi_capture_work` 与 `should_request_redraw_after_snapshot_commit` 同步覆盖完整多目标集合。
+  - **Per-ROI 内容层轻量修订指纹与零自激保证**：`AppRuntime::compute_active_preview_content_revision` 纳入 `roi_logical` 量化尺寸（捕获分屏拖拽子面板尺寸变化）、仅对与目标 `roi_logical`（含 `aabb_clip`）相交的 `CanvasPass` / `UiPass` / `BackdropRequest` / `CustomViewport` 参与哈希，并将全局视频帧上传计数严格门控于 `target.active_playback == true`，与可选显式 `content_revision` 合并；严格排除 `z >= max_z_cutoff` 的浮层变化（含悬停预览卡片自身）及 `sync_snapshot_cache_pool` 重绑引起的纯 `PAINT` 重绘，杜绝跨分屏误触发与自激重捕循环。
   - **统一闭环提交**：`WindowRunner`、`MultiWindowRunner` 与 `OffscreenTestHarness` 统一通过 `prepare_post_frame_roi_capture` 与 `finish_post_frame_roi_capture` 经由 `ActivePreviewCaptureScheduler::commit_capture` 完成提交与陈旧票据退役，彻底消除绕过调度器的割裂路径。
 - **通用治理扩展接口（零业务耦合）**：提供 `PreviewCaptureGate` 准入拦截回调、`invalidate(key)`、`purge_all()`、`MemoryPressureBudgetCallback` 外部显存压力动态收紧回调，以及主题、DPI、Resize 与 `DeviceLost` 自动失效；支持 L2 静态标准 SDR 外部纹理零拷贝查询（HDR 与自定义视口统一走 L1 主帧 ROI Blit）。
 - **彻底移除旧子树与沙盒路径（零兼容层）**：删除 `capture_subtree_offscreen`、`capture_subtree_snapshot_offscreen`、`capture_sandbox_offscreen`、`capture_offscreen_sandbox_snapshot` 与 `OffscreenSnapshotHost`；**完整保留**面向 ADR-0105 `DragProxy` 的 `capture_element_snapshot` 及其底层光栅化链路。
