@@ -54,6 +54,7 @@ verification:
 3. **`SettingsActionDecoder` reorder 转发方法 → 直调 `SettingsSidebarReorderOps`**
    - Before：
      ```rust
+     // Before
      let out = SettingsActionDecoder::handle_reorder_key_event(key, modifiers, ctx, view_state, registry, config);
      let out = SettingsActionDecoder::handle_reorder_command(command_id, ctx, store, view_state, registry, config);
      let out = SettingsActionDecoder::handle_reorder_pointer_move(pos, ctx, store, view_state, registry, config, dt_secs);
@@ -61,6 +62,7 @@ verification:
      ```
    - After（按需紧跟 `SettingsSidebarReorderOps::sync_cached_overlays(ctx, view_state, config)`）：
      ```rust
+     // After
      let out = SettingsSidebarReorderOps::handle_key_event(key, modifiers, ctx, view_state, registry, config);
      SettingsSidebarReorderOps::sync_cached_overlays(ctx, view_state, config);
 
@@ -77,10 +79,12 @@ verification:
 4. **`SettingsActionDecoder::sync_text_inputs` 补传宿主配置**
    - Before：
      ```rust
+     // Before
      SettingsActionDecoder::sync_text_inputs(ctx, view_state, registry);
      ```
    - After：
      ```rust
+     // After
      SettingsActionDecoder::sync_text_inputs(ctx, view_state, registry, config);
      ```
 
