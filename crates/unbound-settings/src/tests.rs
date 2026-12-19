@@ -3024,8 +3024,8 @@ fn settings_sidebar_roving_tab_once_selected_bar_coexistence_f6_landmarks_and_ex
     use super::NoopSettingsHooks;
     use super::event::apply_event;
     use super::view::{
-        SETTINGS_EXPANDER_ACCENT_KEY, SettingsActionDecoder,
-        SettingsViewConfig, encode_action_key, render_settings_view,
+        SETTINGS_EXPANDER_ACCENT_KEY, SettingsActionDecoder, SettingsViewConfig, encode_action_key,
+        render_settings_view,
     };
     use unbound_app::{
         AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
