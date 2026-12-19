@@ -3639,9 +3639,16 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
             _: &mut AppContext,
         ) -> EventOutcome {
             if let AppEvent::ScrollChanged { target, offset, .. } = event {
-                if target == state.0.content_scroll.id {
+                let cfg = super::SettingsViewConfig::new(Locale::EnUs);
+                let content_id = cfg
+                    .resolve_content_scroll_target(state.0.current_route_id())
+                    .0;
+                let search_id = cfg
+                    .resolve_search_results_scroll_target(&state.0.search_query)
+                    .0;
+                if target == content_id {
                     state.2 = offset.y;
-                } else if target == state.0.search_results_scroll.id {
+                } else if target == search_id {
                     state.3 = offset.y;
                 }
                 return EventOutcome::new(DirtyFlags::PAINT);
@@ -3796,7 +3803,10 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
     let default_preview_y_before = rt_default.widget_rect(preview_card_key).unwrap().origin.y;
     let default_footer_y_before = rt_default.widget_rect(footer_wrap_key).unwrap().origin.y;
     assert!(default_footer_y_before > default_preview_y_before);
-    let default_scroll_key = rt_default.state().0.content_scroll.id;
+    let test_cfg = super::SettingsViewConfig::new(Locale::EnUs);
+    let default_scroll_key = test_cfg
+        .resolve_content_scroll_target(rt_default.state().0.current_route_id())
+        .0;
     let default_header_rect_before = assert_scroll_shifts_nodes_visually(
         &mut rt_default,
         header_wrap_key,
@@ -3835,7 +3845,9 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
         ExpectedHeaderKind::SingleTitle,
         "dirty",
     );
-    let dirty_scroll_key = rt_dirty.state().0.content_scroll.id;
+    let dirty_scroll_key = test_cfg
+        .resolve_content_scroll_target(rt_dirty.state().0.current_route_id())
+        .0;
     let _ = assert_scroll_shifts_nodes_visually(
         &mut rt_dirty,
         header_wrap_key,
@@ -3872,7 +3884,9 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
         soft_banner_rect.origin.y + soft_banner_rect.size.y <= host_banner_rect.origin.y + 0.5,
         "[soft_restart] SoftRestart banner must precede host PageTopBanner inside scroll container"
     );
-    let soft_scroll_key = rt_soft.state().0.content_scroll.id;
+    let soft_scroll_key = test_cfg
+        .resolve_content_scroll_target(rt_soft.state().0.current_route_id())
+        .0;
     let _ = assert_scroll_shifts_nodes_visually(
         &mut rt_soft,
         header_wrap_key,
@@ -3916,7 +3930,9 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
         subtitle_rect.origin.y + subtitle_rect.size.y <= sub_preview_rect.origin.y + 0.5,
         "[module_subtitle] subtitle must precede first content block"
     );
-    let sub_scroll_key = rt_sub.state().0.content_scroll.id;
+    let sub_scroll_key = test_cfg
+        .resolve_content_scroll_target(rt_sub.state().0.current_route_id())
+        .0;
     let _ = assert_scroll_shifts_nodes_visually(
         &mut rt_sub,
         header_wrap_key,
@@ -3954,7 +3970,9 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
         rt_subpage.world().find_key(subtitle_key).is_none(),
         "[subpage] module_subtitle must not render on subpages"
     );
-    let subpage_scroll_key = rt_subpage.state().0.content_scroll.id;
+    let subpage_scroll_key = test_cfg
+        .resolve_content_scroll_target(rt_subpage.state().0.current_route_id())
+        .0;
     let _ = assert_scroll_shifts_nodes_visually(
         &mut rt_subpage,
         header_wrap_key,
@@ -3985,7 +4003,9 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
         ExpectedHeaderKind::SingleTitle,
         "full_page_search",
     );
-    let search_scroll_key = rt_search.state().0.search_results_scroll.id;
+    let search_scroll_key = test_cfg
+        .resolve_search_results_scroll_target(&rt_search.state().0.search_query)
+        .0;
     let search_header_rect_before = assert_scroll_shifts_nodes_visually(
         &mut rt_search,
         header_wrap_key,
@@ -4108,7 +4128,11 @@ fn reusable_backup_and_reset_section_renders_in_scroll_and_decodes_events() {
 
     let scroll_id = rt
         .world()
-        .find_key(rt.state().0.content_scroll.id)
+        .find_key(
+            super::SettingsViewConfig::new(Locale::EnUs)
+                .resolve_content_scroll_target(rt.state().0.current_route_id())
+                .0,
+        )
         .expect("storage content scroll node");
     let header_wrap_id = rt
         .world()
@@ -4317,4 +4341,144 @@ fn settings_list_flip_search_shortcuts_and_mirror_rules_render_cleanly() {
         unbound_math::Vec2::new(1100.0, 800.0),
     );
     let _ = rt_net.frame(0.016);
+}
+
+#[test]
+fn settings_content_scroll_isolated_per_route_and_ephemeral() {
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+    };
+    use unbound_math::Vec2;
+    use unbound_widgets::ScrollPersistence;
+
+    use crate::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
+    use unbound_settings_core::SettingsStore;
+
+    const ROOT_KEY: u64 = 0x5E77_0151_0001;
+
+    struct RouteScrollApp {
+        registry: SettingsRegistry,
+        view_state: SettingsViewState,
+    }
+
+    impl Application for RouteScrollApp {
+        type State = (SettingsStore, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                SettingsStore::default(),
+                self.view_state.clone(),
+                self.registry.clone(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = super::SettingsViewConfig::new(Locale::EnUs)
+                .with_search_result_mode(super::SettingsSearchResultMode::DropdownAndFullPage);
+            let mut vs = state.1.clone();
+            let mut hooks = super::NoopSettingsHooks;
+            super::render_settings_view(
+                ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks,
+            );
+        }
+    }
+
+    let cfg = super::SettingsViewConfig::new(Locale::EnUs)
+        .with_search_result_mode(super::SettingsSearchResultMode::DropdownAndFullPage);
+    let mut rt = AppRuntime::new(
+        RouteScrollApp {
+            registry: SettingsRegistry::with_default_modules(),
+            view_state: SettingsViewState::new(),
+        },
+        Vec2::new(1280.0, 420.0),
+    );
+    let _ = rt.frame(0.0);
+
+    // 1. 初始页（Appearance）向下滚动并确认持久化策略为 Ephemeral。
+    let appearance_route = rt.state().1.current_route_id();
+    let (appearance_scroll_id, appearance_persist) =
+        cfg.resolve_content_scroll_target(appearance_route);
+    assert_eq!(appearance_persist, ScrollPersistence::Ephemeral);
+    assert!(
+        rt.scroll_areas()
+            .iter()
+            .any(|area| area.id == appearance_scroll_id
+                && area.persistence == ScrollPersistence::Ephemeral),
+        "Appearance content scroll area must register Ephemeral persistence"
+    );
+    rt.context_mut()
+        .set_scroll_offset(appearance_scroll_id, Vec2::new(0.0, 180.0));
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    let saved_appearance_y = rt.context().scroll_offset(appearance_scroll_id).y;
+    assert!(
+        saved_appearance_y > 10.0,
+        "Appearance must scroll down before switching, got {saved_appearance_y}"
+    );
+
+    // 2. 切换至另一顶层模块（Network）：不得继承 Appearance 的滚动偏移，必须从顶部开始。
+    rt.state_mut().1.navigate_to(
+        SettingsModuleId::Builtin(BuiltinSettingsModule::Network),
+        None,
+    );
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    let network_route = rt.state().1.current_route_id();
+    let (network_scroll_id, _) = cfg.resolve_content_scroll_target(network_route);
+    assert_ne!(appearance_scroll_id, network_scroll_id);
+    let network_y = rt.context().scroll_offset(network_scroll_id).y;
+    assert!(
+        network_y.abs() < 0.5,
+        "Switching to Network must start at top (0.0), got {network_y}"
+    );
+
+    // 3. 在同一 Tab 存活期内切回 Appearance：自动恢复此前自己的滚动位置。
+    rt.state_mut().1.navigate_to(
+        SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+        None,
+    );
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    let restored_appearance_y = rt.context().scroll_offset(appearance_scroll_id).y;
+    assert!(
+        (restored_appearance_y - saved_appearance_y).abs() < 1.0,
+        "Returning to Appearance in same tab must restore {saved_appearance_y}, got {restored_appearance_y}"
+    );
+
+    // 4. 钻入二级子页：从顶部开始；弹出返回父页：恢复父页位置。
+    rt.state_mut().1.push_subpage("detail");
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    let subpage_route = rt.state().1.current_route_id();
+    let (subpage_scroll_id, _) = cfg.resolve_content_scroll_target(subpage_route);
+    assert_ne!(appearance_scroll_id, subpage_scroll_id);
+    let subpage_y = rt.context().scroll_offset(subpage_scroll_id).y;
+    assert!(
+        subpage_y.abs() < 0.5,
+        "Entering subpage must start at top (0.0), got {subpage_y}"
+    );
+
+    let _ = rt.state_mut().1.pop_subpage();
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    let after_pop_y = rt.context().scroll_offset(appearance_scroll_id).y;
+    assert!(
+        (after_pop_y - saved_appearance_y).abs() < 1.0,
+        "Popping back to parent page must restore {saved_appearance_y}, got {after_pop_y}"
+    );
+
+    // 5. 全页搜索查询词变化时派发独立滚动 ID，确保新结果从顶部开始。
+    let (q1_id, q1_persist) = cfg.resolve_search_results_scroll_target("proxy");
+    let (q2_id, q2_persist) = cfg.resolve_search_results_scroll_target("font");
+    assert_eq!(q1_persist, ScrollPersistence::Ephemeral);
+    assert_eq!(q2_persist, ScrollPersistence::Ephemeral);
+    assert_ne!(q1_id, q2_id);
+    assert_eq!(
+        q1_id,
+        cfg.resolve_search_results_scroll_target("  proxy  ").0
+    );
 }

@@ -17,11 +17,10 @@ use unbound_app::prompt_decisions::{PROMPT_ID_WINDOW_CLOSE, PromptDecisionStore}
 use super::event::reset_builtin_module;
 use super::state::*;
 use super::{
-    BuiltinModuleId, BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY, LocaleOption,
-    LocalizedText, MigrationPipeline, NAV_SCROLL_PERSIST_KEY, SettingsEvent, SettingsItemMeta,
-    SettingsModuleDescriptor, SettingsModuleId, SettingsModuleKind, SettingsModulePlacement,
-    SettingsRegistry, SettingsSearchIndex, SettingsStore, SettingsStrings, SettingsViewState,
-    apply_event,
+    BuiltinModuleId, BuiltinSettingsModule, LocaleOption, LocalizedText, MigrationPipeline,
+    NAV_SCROLL_PERSIST_KEY, SettingsEvent, SettingsItemMeta, SettingsModuleDescriptor,
+    SettingsModuleId, SettingsModuleKind, SettingsModulePlacement, SettingsRegistry,
+    SettingsSearchIndex, SettingsStore, SettingsStrings, SettingsViewState, apply_event,
 };
 
 fn clone_store_for_test(store: &SettingsStore) -> SettingsStore {
@@ -593,7 +592,7 @@ fn view_state_breadcrumb_stack_scroll_persistence_and_i18n_strings() {
     );
     assert_eq!(
         view.content_scroll.persistence,
-        ScrollPersistence::Persist(PersistKey::new(CONTENT_SCROLL_PERSIST_KEY))
+        ScrollPersistence::Ephemeral
     );
 
     // 面包屑钻入、防重复压栈与回退。
@@ -5372,8 +5371,7 @@ fn scroll_persist_prefix_and_reset_button_visibility_work_as_configured() {
     use unbound_widgets::{PersistKey, ScrollPersistence};
 
     use super::{
-        CONTENT_SCROLL_PERSIST_KEY, NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, SettingsViewConfig,
-        render_settings_view,
+        NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, SettingsViewConfig, render_settings_view,
     };
 
     const ROOT_KEY: u64 = 0x5E77_A400;
@@ -5386,7 +5384,7 @@ fn scroll_persist_prefix_and_reset_button_visibility_work_as_configured() {
     );
     assert_eq!(
         default_cfg.content_scroll_persistence(),
-        ScrollPersistence::Persist(PersistKey::new(CONTENT_SCROLL_PERSIST_KEY))
+        ScrollPersistence::Ephemeral
     );
 
     let prefixed_cfg = SettingsViewConfig::default().with_scroll_persist_prefix(Some("host_app"));
@@ -5398,9 +5396,12 @@ fn scroll_persist_prefix_and_reset_button_visibility_work_as_configured() {
     );
     assert_eq!(
         prefixed_cfg.content_scroll_persistence(),
-        ScrollPersistence::Persist(PersistKey::new(format!(
-            "host_app.{CONTENT_SCROLL_PERSIST_KEY}"
-        )))
+        ScrollPersistence::Ephemeral
+    );
+    assert_ne!(
+        default_cfg.resolve_content_scroll_target(1).0,
+        prefixed_cfg.resolve_content_scroll_target(1).0,
+        "scroll_persist_prefix must isolate content scroll node IDs across hosts"
     );
 
     // 2. 验证滚动区页尾动作区本页重置按钮显隐开关。
@@ -5641,18 +5642,14 @@ fn settings_search_input_dropdown_keyboard_navigation_and_overlay_row_click() {
 
 #[test]
 fn settings_full_page_search_mode_switches_pane_badge_and_scroll_persistence() {
-    use unbound_app::{
-        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, const_fnv1a_hash,
-    };
-    use unbound_math::Vec2;
-    use unbound_widgets::{PersistKey, ScrollPersistence};
-
-    use super::event::FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY;
     use super::view::{
         NoopSettingsHooks, SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY, SETTINGS_SEARCH_INPUT_KEY,
         SettingsActionDecoder, SettingsSearchResultMode, SettingsViewConfig, encode_action_key,
         render_settings_view,
     };
+    use unbound_app::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
+    use unbound_math::Vec2;
+    use unbound_widgets::ScrollPersistence;
 
     const ROOT_KEY: u64 = 0x5E77_1564_0002;
     const KIND_SEARCH_HIT: u16 = 0x0002;
@@ -5664,16 +5661,14 @@ fn settings_full_page_search_mode_switches_pane_badge_and_scroll_persistence() {
     );
     assert_eq!(
         default_cfg.search_results_scroll_persistence(),
-        ScrollPersistence::Persist(PersistKey::new(FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY))
+        ScrollPersistence::Ephemeral
     );
     let prefixed_cfg = SettingsViewConfig::default()
         .with_scroll_persist_prefix(Some("custom_host"))
         .with_search_result_mode(SettingsSearchResultMode::DropdownAndFullPage);
     assert_eq!(
         prefixed_cfg.search_results_scroll_persistence(),
-        ScrollPersistence::Persist(PersistKey::new(format!(
-            "custom_host.{FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY}"
-        )))
+        ScrollPersistence::Ephemeral
     );
 
     struct FullPageSearchApp;
@@ -5724,15 +5719,15 @@ fn settings_full_page_search_mode_switches_pane_badge_and_scroll_persistence() {
             .is_some(),
         "DropdownAndFullPage mode must display sidebar hit-count badge for non-empty query"
     );
-    let expected_scroll_key = format!("custom_host.{FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY}");
-    let expected_scroll_id = const_fnv1a_hash(&expected_scroll_key, 0, 0);
+    let (expected_scroll_id, expected_persistence) =
+        prefixed_cfg.resolve_search_results_scroll_target("proxy");
+    assert_eq!(expected_persistence, ScrollPersistence::Ephemeral);
     assert!(
-        rt.scroll_areas().iter().any(|area| {
-            area.id == expected_scroll_id
-                && area.persistence
-                    == ScrollPersistence::Persist(PersistKey::new(expected_scroll_key.clone()))
-        }),
-        "Full-page search results must register explicit Persist ScrollPersistence (ADR-0062)"
+        rt.scroll_areas()
+            .iter()
+            .any(|area| area.id == expected_scroll_id
+                && area.persistence == ScrollPersistence::Ephemeral),
+        "Full-page search results must register explicit Ephemeral ScrollPersistence (ADR-0062 / ADR-0151)"
     );
     let first_card_key = encode_action_key(KIND_SEARCH_HIT, 0);
     assert!(
@@ -7776,7 +7771,9 @@ fn settings_and_full_page_search_preserve_bottom_inset_at_max_scroll() {
         Vec2::new(1280.0, 480.0),
     );
     let _ = rt_settings.frame(0.0);
-    let scroll_key = rt_settings.state().1.content_scroll.id;
+    let scroll_key = SettingsViewConfig::new(Locale::EnUs)
+        .resolve_content_scroll_target(rt_settings.state().1.current_route_id())
+        .0;
     let scroll_id = rt_settings
         .world()
         .find_key(scroll_key)
@@ -7813,7 +7810,10 @@ fn settings_and_full_page_search_preserve_bottom_inset_at_max_scroll() {
         Vec2::new(1280.0, 360.0),
     );
     let _ = rt_search.frame(0.0);
-    let search_scroll_key = rt_search.state().1.search_results_scroll.id;
+    let search_scroll_key = SettingsViewConfig::new(Locale::EnUs)
+        .with_search_result_mode(SettingsSearchResultMode::DropdownAndFullPage)
+        .resolve_search_results_scroll_target("a")
+        .0;
     let search_scroll_id = rt_search
         .world()
         .find_key(search_scroll_key)

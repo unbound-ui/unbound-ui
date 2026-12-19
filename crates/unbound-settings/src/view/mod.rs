@@ -590,20 +590,45 @@ impl<'a> SettingsViewConfig<'a> {
         ))
     }
 
-    /// 返回当前生效的主内容滚动区持久化策略（支持可选命名空间前缀，默认兼容既有键）。
+    /// 返回当前生效的主内容滚动区持久化策略（ADR-0062 / ADR-0151：固定为瞬态 `Ephemeral`）。
     #[must_use]
     pub fn content_scroll_persistence(&self) -> ScrollPersistence {
-        ScrollPersistence::Persist(PersistKey::new(
-            self.prefixed_scroll_key(CONTENT_SCROLL_PERSIST_KEY),
-        ))
+        ScrollPersistence::Ephemeral
     }
 
-    /// 返回当前生效的全页搜索结果滚动区持久化策略（ADR-0062；支持可选命名空间前缀）。
+    /// 返回当前生效的全页搜索结果滚动区持久化策略（ADR-0062 / ADR-0151：固定为瞬态 `Ephemeral`）。
     #[must_use]
     pub fn search_results_scroll_persistence(&self) -> ScrollPersistence {
-        ScrollPersistence::Persist(PersistKey::new(
-            self.prefixed_scroll_key(FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY),
-        ))
+        ScrollPersistence::Ephemeral
+    }
+
+    /// 解析当前设置页路由（模块 + 子页栈）专属的内容区滚动节点 ID 与持久化策略。
+    ///
+    /// 每个设置页拥有独立的 `ScrollableArea` ID（由可选命名空间前缀与 `route_id` 派生），
+    /// 确保切页绝不继承上一页滚动偏移，并在同一次 Tab 存活期内按路由独立记忆；
+    /// 持久化策略显式声明为 `ScrollPersistence::Ephemeral`（关闭 Tab 或重启后自动重置）。
+    #[must_use]
+    pub fn resolve_content_scroll_target(&self, route_id: u64) -> (u64, ScrollPersistence) {
+        let base = const_fnv1a_hash(&self.prefixed_scroll_key(CONTENT_SCROLL_PERSIST_KEY), 0, 0);
+        (mix_key(base, route_id), ScrollPersistence::Ephemeral)
+    }
+
+    /// 解析当前全页搜索结果区（按查询词隔离）的滚动节点 ID 与持久化策略。
+    ///
+    /// 查询词变化时派生新的 `ScrollableArea` ID 使滚动位置自动重置到顶部，
+    /// 持久化策略显式声明为 `ScrollPersistence::Ephemeral`。
+    #[must_use]
+    pub fn resolve_search_results_scroll_target(
+        &self,
+        search_query: &str,
+    ) -> (u64, ScrollPersistence) {
+        let base = const_fnv1a_hash(
+            &self.prefixed_scroll_key(FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY),
+            0,
+            0,
+        );
+        let query_hash = const_fnv1a_hash(search_query.trim(), 0, 0);
+        (mix_key(base, query_hash), ScrollPersistence::Ephemeral)
     }
 
     /// 解析带可选命名空间前缀的滚动持久化键名。
@@ -748,6 +773,15 @@ pub fn render_settings_view(
     registry: &SettingsRegistry,
     hooks: &mut dyn SettingsRenderHooks,
 ) -> NodeId {
+    let active_route_id = view_state.current_route_id();
+    let active_scroll_id = config.resolve_content_scroll_target(active_route_id).0;
+    view.sync_ephemeral_route_scroll(
+        key,
+        active_route_id,
+        active_scroll_id,
+        view_state.pending_scroll_target.is_some(),
+    );
+
     let strings = config.resolved_strings();
     let resolved_active =
         registry.resolve_visible_active_module(&view_state.active_module, Some(view_state));
