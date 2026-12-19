@@ -229,6 +229,12 @@ jobs:
           python3 scripts/check_settings_i18n_and_layout_hygiene.py --self-test
           python3 scripts/check_settings_i18n_and_layout_hygiene.py
 
+      - name: 校验 UI 文案禁止泄露内部开发信息门禁
+        if: steps.changes.outputs.code_changed == 'true'
+        run: |
+          python3 scripts/check_ui_copy_hygiene.py --self-test
+          python3 scripts/check_ui_copy_hygiene.py
+
       - name: 校验防误触拖拽守卫防绕过静态门禁
         if: steps.changes.outputs.code_changed == 'true'
         run: |

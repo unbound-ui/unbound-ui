@@ -10224,14 +10224,14 @@ fn b1_to_b7_builtin_pages_zh_cn_zero_hardcoded_english_residuals() {
         (
             BuiltinSettingsModule::Diagnostics,
             &[
-                "性能门禁健康与目标档位",
+                "性能状态与目标档位",
                 "运行日志级别",
                 "打开日志目录",
                 "打开控制台",
                 "导出诊断包",
             ],
             &[
-                "Performance gate health & target tier",
+                "Performance status & target tier",
                 "Runtime log level",
                 "Write logs to file",
                 "Open log directory",

@@ -67,3 +67,7 @@ test_layout.allowed_top_level_files = ["main.rs", "integration.rs", "common.rs",
 [migration]
 watch_paths = ["crates/*/src/**"]
 doc_dir = "docs/migrations"
+
+[ui_copy]
+scan_paths = ["apps/showcase/src/**", "crates/unbound-settings/src/i18n.rs", "crates/unbound-settings/src/module.rs", "crates/unbound-settings-core/src/i18n.rs", "crates/unbound-settings-core/src/schema_i18n.rs", "crates/unbound-welcome/src/i18n.rs", "crates/unbound-widgets/src/i18n.rs", "crates/unbound-app/src/i18n.rs", "crates/unbound-devtools/src/i18n.rs"]
+exemption_marker = "ui-copy-ok:"

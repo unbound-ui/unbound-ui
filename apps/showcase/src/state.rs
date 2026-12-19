@@ -1618,7 +1618,7 @@ pub fn build_showcase_i18n(locale: Locale) -> I18nBundle {
         (
             "page.code_bar",
             "Rust · ABI · accessibility",
-            "Rust 源码 · ABI · 无障碍契约",
+            "Rust 源码 · ABI · 无障碍支持",
         ),
         ("page.source", "Source", "源码实现"),
         ("hud.title", "Live frame", "实时帧遥测"),
@@ -1648,7 +1648,7 @@ pub fn build_showcase_i18n(locale: Locale) -> I18nBundle {
         ("home.hero.title", "Unbound UI", "Unbound UI"),
         (
             "home.hero.subtitle",
-            "An engine-level UI framework: GPU primitives, MTSDF text, Taffy layout, an infinite canvas and a headless verifier — dogfooded by the application you are looking at.",
+            "An engine-level UI framework: GPU primitives, MTSDF text, Taffy layout, an infinite canvas and a headless verifier — built with the application you are looking at.",
             "引擎级 UI 框架：GPU 图元、MTSDF 矢量文本、Taffy 布局、无限画布与无头几何校验器 —— 全部由你眼前这个应用自举驱动。",
         ),
         ("home.hero.cta_primary", "Explore components", "浏览标准组件"),

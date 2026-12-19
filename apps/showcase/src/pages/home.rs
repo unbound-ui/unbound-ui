@@ -80,7 +80,7 @@ const fn localized_capability(index: usize, locale: Locale) -> (&'static str, &'
             0 => ("字体与排版", "任意缩放比下的高精 MTSDF 字形"),
             1 => ("虚拟化列表", "10 万行数据集，仅 12 个活跃节点"),
             2 => ("无限画布", "四叉树空间剔除与磁吸对齐"),
-            _ => ("像素对照检视", "WinUI 3 ROI 四重门禁与卷帘对比"),
+            _ => ("像素对照检视", "WinUI 3 像素校验与卷帘对比"),
         },
     }
 }
@@ -439,9 +439,9 @@ pub fn draw_landing(canvas: &mut Canvas<'_>, state: &GalleryState, body: Rect) {
             "Explore All 133 Controls by Category"
         },
         if zh {
-            "由 WidgetCatalogId 穷举元数据自动派生"
+            "覆盖全部内建与规划中组件分类"
         } else {
-            "Derived directly from WidgetCatalogId exhaustive metadata"
+            "Covering all built-in and planned component categories"
         },
     );
     y += SECTION_HEAD_H;

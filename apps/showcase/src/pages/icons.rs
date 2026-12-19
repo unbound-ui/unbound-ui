@@ -297,7 +297,7 @@ canvas.control_output(node, &out);"#,
     // 11. Icon Motion（图标交互微动效：M0-M4 克制矩阵、Tier A 预设族、扩编 Tier B Rig、双色动效与自定义 Rig）
     ExampleDef::new(
         "11. Icon Motion (Tier A Profiles, Expanded Tier B Rigs, Duotone & CustomIconRig)",
-        "End-to-end showcase of ADR-0134 icon micro-interactions: M0-M4 restraint matrix, Tier A motion profiles (Spin/Turn/Nudge/Flip/Wiggle/Bounce/Pulse), upgraded Sort & 18 featured Tier B multi-part rigs (out of 26 built-in), first-class DuotonePreset motion, CustomIconRig builder (keyframes + opacity_mul), 50-row anti-sweep stress test (cap <= 4), and F12 GPU Damage overlay.",
+        "Interactive showcase of icon micro-interactions: restraint matrix, motion profiles (Spin/Turn/Nudge/Flip/Wiggle/Bounce/Pulse), upgraded Sort & 18 featured multi-part rigs (out of 26 built-in), first-class DuotonePreset motion, CustomIconRig builder (keyframes + opacity_mul), 50-row virtual table concurrency preview, and redraw overlay.",
         &["unbound-anim", "unbound-icons", "unbound-widgets", "unbound-app"],
         r#"let rig = CustomIconRig::builder()
     .with_layer(CustomIconRigLayer::from_path(frame).with_motion(
@@ -307,7 +307,7 @@ canvas.control_output(node, &out);"#,
     ));
 let src = IconSource::Rig(Arc::new(rig));
 let duo = IconSource::Duotone(DuotonePreset::Filter);"#,
-        "5 interactive panels covering M0-M4 restraint, Tier A profiles, expanded Tier B rigs, DuotonePreset motion, CustomIconRig builder sample, 50-row virtual table concurrency cap <= 4, policy switches, and F12 GPU Damage overlay.",
+        "5 interactive panels covering restraint levels, motion profiles, multi-part rigs, DuotonePreset motion, CustomIconRig builder sample, 50-row virtual table concurrency limiting, policy switches, and redraw overlay.",
         &[
             KnobSpec::segmented("Speed", &["1.0x", "0.25x", "0.05x"], 0),
             KnobSpec::toggle("Reduced Motion", false),
@@ -1562,8 +1562,8 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         .rect(p1, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
     ctx.canvas.text(
         ctx.state.locale.pick(
-            "1. M0-M4 Restraint Matrix (hover or click tiles — entity & disabled stay strictly M0)",
-            "1. M0–M4 五级克制并排对照条（悬停或点击体验；实体图标与禁用态严格 M0 零动效）",
+            "1. Icon Motion Restraint Matrix (hover or click tiles — entity & disabled stay static)",
+            "1. 图标动效克制等级对照（悬停或点击体验；实体图标与禁用态保持静态）",
         ),
         Rect::new(
             p1.origin.x + 12.0,
@@ -1592,7 +1592,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
     );
     let m_specs: [TierTileSpec<'_>; 5] = [
         (
-            "M0 Silent",
+            "Silent",
             "Entity / Disabled (0dp)",
             FluentIcon::Folder,
             1,
@@ -1600,7 +1600,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             true,
         ),
         (
-            "M1 Subtle",
+            "Subtle",
             "Subtle Press (0ms, <=150ms)",
             FluentIcon::Close,
             2,
@@ -1612,7 +1612,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             false,
         ),
         (
-            "M2 Standard",
+            "Standard",
             "Expander 180deg (240ms)",
             FluentIcon::ChevronDown,
             PART_M2_EXPANDER,
@@ -1628,7 +1628,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             false,
         ),
         (
-            "M3 Semantic Rig",
+            "Semantic Rig",
             "Bell Rig (320ms, <=8%)",
             FluentIcon::Bell,
             4,
@@ -1640,7 +1640,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
             false,
         ),
         (
-            "M4 Active Loop",
+            "Active Loop",
             "ActiveSpin 1.2s (no hover)",
             FluentIcon::Refresh,
             5,
@@ -2645,8 +2645,8 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         .rect(p3, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
     ctx.canvas.text(
         ctx.state.locale.pick(
-            "3. 50-Row Virtual Table Anti-Sweep Stress Test (Leading M0 + Trailing M1 40ms + Header M3)",
-            "3. 高密度 50 行虚拟表格防扫过压测区（行前置 M0 + 行尾 M1 40ms 防抖 + 列头 M3 排序）",
+            "3. 50-Row Virtual Table Interaction Preview (Static Icons + Debounced Actions + Sortable Headers)",
+            "3. 高密度 50 行虚拟表格交互演示（静态行图标 + 防抖操作按钮 + 可排序列头）",
         ),
         Rect::new(p3.origin.x + 12.0, p3.origin.y + 8.0, p3.size.x - 240.0, 18.0),
         12.0,
@@ -2881,7 +2881,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
     let foot_y = p3.max().y - 34.0;
     ctx.canvas.text(
         &format!(
-            "Showing rows {}-{} of 50 (M0 leading icons never animate; sweep M1 trailing buttons vertically to verify <= 4 LRU cap)",
+            "Showing rows {}-{} of 50 (leading icons stay static; sweep trailing buttons vertically to preview concurrency limiting)",
             offset + 1,
             offset + visible_rows
         ),
@@ -2918,7 +2918,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         .rect(p4, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
     ctx.canvas.text(
         ctx.state.locale.pick(
-            "4. Accessibility & MotionPolicy Live Switches (synced with card knobs & ADR-0123)",
+            "4. Accessibility & MotionPolicy Live Switches (synced with card knobs)",
             "4. 无障碍 reduced_motion 与 Decorative / Movement 分类开关即时切换条",
         ),
         Rect::new(
@@ -3012,7 +3012,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
     } else if !movement_on {
         "Effective: Decorative ON (hover micro-motion active), Movement OFF (StateMorph snaps immediately)."
     } else {
-        "Effective: Full ADR-0134 motion active (Decorative hover + Movement StateMorph) at selected playback speed."
+        "Effective: Full icon motion active (Decorative hover + Movement StateMorph) at selected playback speed."
     };
     ctx.canvas.text(
         policy_summary,
@@ -3038,8 +3038,8 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         .rect(p5, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
     ctx.canvas.text(
         ctx.state.locale.pick(
-            "5. F12 GPU Damage Overlay & 0-FPS Sleep Verification",
-            "5. F12 GPU Damage 脏区可视化开关与 0-FPS 休眠核验",
+            "5. Redraw Region Overlay & Idle Power Saving",
+            "5. 重绘区域可视化开关与空闲休眠状态",
         ),
         Rect::new(
             p5.origin.x + 12.0,
@@ -3057,9 +3057,9 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
         ctx.part(PART_DAMAGE_TOGGLE),
         Rect::new(p5.origin.x + 12.0, p5.origin.y + 34.0, 260.0, 30.0),
         if st.damage_overlay {
-            "F12 GPU Damage Overlay: ON (click toggle)"
+            "Redraw Region Overlay: ON (click toggle)"
         } else {
-            "Enable F12 GPU Damage Overlay"
+            "Enable Redraw Region Overlay"
         },
         if st.damage_overlay {
             ButtonVariant::Secondary
