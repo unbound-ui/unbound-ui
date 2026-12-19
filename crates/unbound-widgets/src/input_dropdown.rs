@@ -1402,8 +1402,11 @@ where
             if !display_trailing.is_empty() {
                 let ty =
                     row_rect.origin.y + (row_rect.height() - desc.style.caption_font_size) * 0.5;
-                let trailing_glyphs =
-                    shape(&display_trailing, Vec2::new(tx, ty), desc.style.caption_font_size);
+                let trailing_glyphs = shape(
+                    &display_trailing,
+                    Vec2::new(tx, ty),
+                    desc.style.caption_font_size,
+                );
                 if !trailing_glyphs.is_empty() {
                     emit_glyphs(
                         &trailing_glyphs,
@@ -1889,8 +1892,10 @@ mod tests {
     fn density_presets_configure_row_height_and_spacing_insets() {
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
         let anchor = Rect::new(40.0, 40.0, 260.0, 32.0);
-        let compact = InputDropdownDesc::new(anchor, viewport).with_density(InputDropdownDensity::Compact);
-        let comfortable = InputDropdownDesc::new(anchor, viewport).with_density(InputDropdownDensity::Comfortable);
+        let compact =
+            InputDropdownDesc::new(anchor, viewport).with_density(InputDropdownDensity::Compact);
+        let comfortable = InputDropdownDesc::new(anchor, viewport)
+            .with_density(InputDropdownDensity::Comfortable);
         assert_eq!(compact.row_height, 32.0);
         assert_eq!(compact.style.padding, 4.0);
         assert_eq!(compact.style.row_inset_x, 2.0);
@@ -1909,9 +1914,9 @@ mod tests {
             .with_show_leading_icons(true)
             .with_selected_index(Some(0))
             .with_items(vec![
-                InputDropdownItem::new("webview", "内嵌 WebView 网页渲染")
+                InputDropdownItem::new("webview", "内嵌 WebView 网页渲染") // lang-ok: CJK width test fixture
                     .with_leading_icon(WidgetIcon::from(unbound_icons::FluentIcon::Shield))
-                    .with_trailing_text("隐私与安全"),
+                    .with_trailing_text("隐私与安全"), // lang-ok: CJK width test fixture
             ]);
         let mut state = InputDropdownState::new();
         state.open = true;

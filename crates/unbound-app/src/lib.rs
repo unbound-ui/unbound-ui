@@ -19771,7 +19771,15 @@ impl<'a, A: Application> BeforeRenderContext<'a, A> {
         true
     }
 
-    /// 设置或清除运行时托管实时悬停预览的声明式捕获目标（ADR-0133）。
+    /// 设置或更新运行时托管实时悬停预览的多目标声明式捕获列表（ADR-0133）。
+    pub fn set_active_preview_capture_targets(
+        &mut self,
+        targets: impl IntoIterator<Item = ActivePreviewCaptureTarget>,
+    ) {
+        self.runtime.set_active_preview_capture_targets(targets);
+    }
+
+    /// 设置或清除运行时托管实时悬停预览的声明式捕获目标（单目标兼容入口，ADR-0133）。
     pub fn set_active_preview_capture_target(
         &mut self,
         target: Option<ActivePreviewCaptureTarget>,
@@ -19840,8 +19848,8 @@ pub struct AppRuntime<A: Application> {
     snapshot_cache_pool: Option<WindowSnapshotPoolBinding>,
     /// 内置托管激活态实时 ROI Blit 捕获调度器（ADR-0133）。
     active_preview_scheduler: ActivePreviewCaptureScheduler,
-    /// 当前声明式实时悬停预览捕获目标（`None` 时零检测零唤醒）。
-    active_preview_capture_target: Option<ActivePreviewCaptureTarget>,
+    /// 当前声明式实时悬停预览捕获目标集合（空集合时零检测零唤醒）。
+    active_preview_capture_targets: Vec<ActivePreviewCaptureTarget>,
     /// 自定义视口 Pass 调度/尺寸变更单调代次（纳入内容层轻量修订指纹）。
     active_preview_custom_viewport_epoch: u64,
     /// 快照环境主题世代号（主题或表面材质上下文变化时递增）。
@@ -20353,7 +20361,7 @@ impl<A: Application> AppRuntime<A> {
             asset_hub: AssetHub::new(),
             snapshot_cache_pool: None,
             active_preview_scheduler: ActivePreviewCaptureScheduler::default(),
-            active_preview_capture_target: None,
+            active_preview_capture_targets: Vec::new(),
             active_preview_custom_viewport_epoch: 0,
             snapshot_theme_generation: 1,
             snapshot_last_viewport_bucket: None,
@@ -23112,7 +23120,7 @@ impl<A: Application> AppRuntime<A> {
     /// 解除当前窗口的托管 [`SnapshotCachePool`] 挂接并释放本窗已绑定的全部快照槽位。
     pub fn detach_snapshot_cache_pool(&mut self) {
         self.active_preview_scheduler.reset();
-        self.active_preview_capture_target = None;
+        self.active_preview_capture_targets.clear();
         self.pending_post_frame_roi_capture = None;
         if let Some(mut old) = self.snapshot_cache_pool.take() {
             old.release_all(&mut self.asset_hub);
@@ -23125,26 +23133,57 @@ impl<A: Application> AppRuntime<A> {
         self.snapshot_cache_pool.as_ref().map(|b| b.pool())
     }
 
-    /// 设置或清除运行时内置托管实时悬停预览的声明式捕获目标（ADR-0133）。
+    /// 设置或更新运行时内置托管实时悬停预览的多目标声明式捕获列表（ADR-0133）。
     ///
-    /// 传入 `Some(target)` 后，宿主每帧自动执行内容层轻量修订指纹计算、调度评估、
-    /// `next_deadline_ms()` 尾帧定时唤醒、预浮层 ROI Blit 与 `commit_capture` 闭环；
-    /// 传入 `None` 时立即停表并清空待补捕尾帧。
+    /// 支持同窗口多窗格分屏同时托管多个可见激活标签组；按 `active_key` 去重并自动清理
+    /// 调度器中已移出的旧键尾帧状态，防止已关闭或切离分屏泄漏定时唤醒。传入空迭代器时立即停表。
+    pub fn set_active_preview_capture_targets(
+        &mut self,
+        targets: impl IntoIterator<Item = ActivePreviewCaptureTarget>,
+    ) {
+        let mut deduped: Vec<ActivePreviewCaptureTarget> = Vec::new();
+        for target in targets {
+            if let Some(existing) = deduped
+                .iter_mut()
+                .find(|item| item.active_key == target.active_key)
+            {
+                *existing = target;
+            } else {
+                deduped.push(target);
+            }
+        }
+        if deduped.is_empty() {
+            self.active_preview_scheduler.retain_active_keys(&[]);
+            self.pending_post_frame_roi_capture = None;
+        } else {
+            let active_keys: Vec<SnapshotCacheKey> =
+                deduped.iter().map(|target| target.active_key).collect();
+            self.active_preview_scheduler
+                .retain_active_keys(&active_keys);
+        }
+        self.active_preview_capture_targets = deduped;
+    }
+
+    /// 设置或清除运行时内置托管实时悬停预览的声明式捕获目标（单目标兼容入口，ADR-0133）。
+    ///
+    /// 薄委托至 [`Self::set_active_preview_capture_targets`]，保持既有单目标调用方零破坏兼容。
     pub fn set_active_preview_capture_target(
         &mut self,
         target: Option<ActivePreviewCaptureTarget>,
     ) {
-        if target.is_none() {
-            self.active_preview_scheduler.clear_pending_trailing();
-            self.pending_post_frame_roi_capture = None;
-        }
-        self.active_preview_capture_target = target;
+        self.set_active_preview_capture_targets(target);
     }
 
-    /// 返回当前已登记的声明式实时悬停预览捕获目标。
+    /// 返回当前已登记的全部声明式实时悬停预览捕获目标切片。
     #[must_use]
-    pub const fn active_preview_capture_target(&self) -> Option<ActivePreviewCaptureTarget> {
-        self.active_preview_capture_target
+    pub fn active_preview_capture_targets(&self) -> &[ActivePreviewCaptureTarget] {
+        &self.active_preview_capture_targets
+    }
+
+    /// 返回当前已登记的首个声明式实时悬停预览捕获目标（单目标兼容查询）。
+    #[must_use]
+    pub fn active_preview_capture_target(&self) -> Option<ActivePreviewCaptureTarget> {
+        self.active_preview_capture_targets.first().copied()
     }
 
     /// 只读访问内置托管 [`ActivePreviewCaptureScheduler`]。
@@ -23165,7 +23204,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 返回内置实时悬停预览调度器下一次尾帧补捕的绝对单调时间戳（毫秒）；静止停表时为 `None`。
     #[must_use]
-    pub const fn active_preview_next_deadline_ms(&self) -> Option<f64> {
+    pub fn active_preview_next_deadline_ms(&self) -> Option<f64> {
         self.active_preview_scheduler.next_deadline_ms()
     }
 
@@ -23348,7 +23387,10 @@ impl<A: Application> AppRuntime<A> {
         let rx2 = rx + rw;
         let ry2 = ry + rh;
 
-        // 0. 合并可选显式 content_revision。
+        // 0. 合并可选显式 content_revision 与逻辑 ROI 量化尺寸（分屏拖拽改变子面板宽高时必改指纹）。
+        let (roi_w_bucket, roi_h_bucket) = viewport_to_bucket([rw, rh]);
+        h = fnv1a_u32(h, roi_w_bucket);
+        h = fnv1a_u32(h, roi_h_bucket);
         if let Some(explicit_rev) = target.content_revision {
             h = fnv1a_u32(h, 0xE1);
             h = fnv1a_u64(h, explicit_rev);
@@ -23360,20 +23402,111 @@ impl<A: Application> AppRuntime<A> {
         let payloads = &self.collector.payloads;
         let canvas_count = (self.collector.canvas_primitive_count as usize).min(prims.len());
 
-        // 1. CanvasPass 内容图元及画布相机（恒位于 UI 浮层之下）。
-        h = fnv1a_u64(h, canvas_count as u64);
+        // 1. CanvasPass 内容图元及画布相机：仅当图元逻辑包围盒（及裁剪框）与目标 ROI 相交时参与哈希，
+        //    避免相邻分屏面板画布渲染误触发当前静态面板重捕。
+        let mut matched_canvas = 0u64;
         if canvas_count > 0 {
-            if let Some(cam) = self.resolved_canvas_gpu_camera() {
+            let canvas_cam = self.resolved_canvas_gpu_camera();
+            let half_w = self.full_viewport.x * 0.5;
+            let half_h = self.full_viewport.y * 0.5;
+            for prim in &prims[..canvas_count] {
+                let x0 = prim.local_pos[0];
+                let y0 = prim.local_pos[1];
+                let x1 = x0 + prim.size[0];
+                let y1 = y0 + prim.size[1];
+                let t_idx = (prim.transform_idx & unbound_gpu::data::TRANSFORM_INDEX_MASK) as usize;
+                let (mut min_x, mut min_y, mut max_x, mut max_y) = match transforms.get(t_idx) {
+                    Some(t) if !t.is_identity() => {
+                        let m = t.to_affine();
+                        let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)];
+                        let mut lo_x = f32::INFINITY;
+                        let mut lo_y = f32::INFINITY;
+                        let mut hi_x = f32::NEG_INFINITY;
+                        let mut hi_y = f32::NEG_INFINITY;
+                        for (cx, cy) in corners {
+                            let tx = m.m00 * cx + m.m01 * cy + m.tx;
+                            let ty = m.m10 * cx + m.m11 * cy + m.ty;
+                            lo_x = lo_x.min(tx);
+                            lo_y = lo_y.min(ty);
+                            hi_x = hi_x.max(tx);
+                            hi_y = hi_y.max(ty);
+                        }
+                        (lo_x, lo_y, hi_x, hi_y)
+                    }
+                    _ => (x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)),
+                };
+                let (pad_scale, clip_offset_x, clip_offset_y) = if let Some(cam) = canvas_cam {
+                    let zoom = cam.zoom.max(1e-6);
+                    let chunk_bx = (prim.chunk_id[0] - cam.chunk[0]) as f32 * 4096.0 - cam.local[0];
+                    let chunk_by = (prim.chunk_id[1] - cam.chunk[1]) as f32 * 4096.0 - cam.local[1];
+                    min_x = (chunk_bx + min_x) * zoom + half_w;
+                    min_y = (chunk_by + min_y) * zoom + half_h;
+                    max_x = (chunk_bx + max_x) * zoom + half_w;
+                    max_y = (chunk_by + max_y) * zoom + half_h;
+                    (zoom, chunk_bx, chunk_by)
+                } else {
+                    let bx = prim.chunk_id[0] as f32 * 4096.0;
+                    let by = prim.chunk_id[1] as f32 * 4096.0;
+                    min_x += bx;
+                    min_y += by;
+                    max_x += bx;
+                    max_y += by;
+                    (1.0, bx, by)
+                };
+                if prim.clip_idx != unbound_gpu::data::CLIP_NONE
+                    && let Some(clip) = clips.get(prim.clip_idx as usize)
+                {
+                    let (cmin_x, cmin_y, cmax_x, cmax_y) = if canvas_cam.is_some() {
+                        (
+                            (clip_offset_x + clip.aabb_clip[0]) * pad_scale + half_w,
+                            (clip_offset_y + clip.aabb_clip[1]) * pad_scale + half_h,
+                            (clip_offset_x + clip.aabb_clip[2]) * pad_scale + half_w,
+                            (clip_offset_y + clip.aabb_clip[3]) * pad_scale + half_h,
+                        )
+                    } else {
+                        (
+                            clip_offset_x + clip.aabb_clip[0],
+                            clip_offset_y + clip.aabb_clip[1],
+                            clip_offset_x + clip.aabb_clip[2],
+                            clip_offset_y + clip.aabb_clip[3],
+                        )
+                    };
+                    min_x = min_x.max(cmin_x);
+                    min_y = min_y.max(cmin_y);
+                    max_x = max_x.min(cmax_x);
+                    max_y = max_y.min(cmax_y);
+                    if max_x <= min_x || max_y <= min_y {
+                        continue;
+                    }
+                }
+                let pad = if prim.shadow_blur != 0 {
+                    64.0 * pad_scale
+                } else if prim.border_width != 0 {
+                    8.0 * pad_scale
+                } else {
+                    0.0
+                };
+                if max_x + pad <= rx
+                    || min_x - pad >= rx2
+                    || max_y + pad <= ry
+                    || min_y - pad >= ry2
+                {
+                    continue;
+                }
+                matched_canvas = matched_canvas.wrapping_add(1);
+                h = hash_primitive_resolved(h, prim, transforms, clips, payloads);
+            }
+            if matched_canvas > 0
+                && let Some(cam) = canvas_cam
+            {
                 h = fnv1a_u32(h, cam.chunk[0] as u32);
                 h = fnv1a_u32(h, cam.chunk[1] as u32);
                 h = fnv1a_f32(h, cam.local[0]);
                 h = fnv1a_f32(h, cam.local[1]);
                 h = fnv1a_f32(h, cam.zoom);
             }
-            for prim in &prims[..canvas_count] {
-                h = hash_primitive_resolved(h, prim, transforms, clips, payloads);
-            }
         }
+        h = fnv1a_u64(h, matched_canvas);
 
         // 2. UiPass 内容层图元：严格筛选 z < max_z_cutoff 且与 ROI 相交。
         let mut matched_ui = 0u64;
@@ -23484,9 +23617,12 @@ impl<A: Application> AppRuntime<A> {
             h = fnv1a_u64(h, self.active_preview_custom_viewport_epoch);
         }
 
-        let video_metrics = self.asset_hub.video_surface_metrics();
-        if video_metrics.active_surfaces > 0 {
-            h = fnv1a_u64(h, video_metrics.frame_upload_count);
+        // 全局视频帧上传计数仅在目标处于活跃播放态时合入，避免相邻面板播视频误触发静态面板重捕。
+        if target.active_playback {
+            let video_metrics = self.asset_hub.video_surface_metrics();
+            if video_metrics.active_surfaces > 0 {
+                h = fnv1a_u64(h, video_metrics.frame_upload_count);
+            }
         }
 
         h
@@ -23561,37 +23697,44 @@ impl<A: Application> AppRuntime<A> {
         if self.pending_post_frame_roi_capture.is_some() {
             return true;
         }
-        if self.snapshot_pool_suppress_auto_capture_this_frame {
+        if self.snapshot_pool_suppress_auto_capture_this_frame
+            || self.active_preview_capture_targets.is_empty()
+        {
             return false;
         }
-        let (Some(target), Some(binding)) = (
-            self.active_preview_capture_target,
-            self.snapshot_cache_pool.as_ref(),
-        ) else {
+        let Some(binding) = self.snapshot_cache_pool.as_ref() else {
             return false;
         };
         let pool = binding.pool();
         if pool.is_recovering_from_device_lost()
-            || !pool.is_capture_allowed(target.active_key)
             || pool.effective_max_bytes() == 0
             || pool.max_slots() == 0
-            || !target.roi_logical.iter().all(|v| v.is_finite())
-            || target.roi_logical[2] < 1.0
-            || target.roi_logical[3] < 1.0
         {
             return false;
         }
         let now_ms = self.time * 1000.0;
-        if let Some(deadline_ms) = self.active_preview_scheduler.next_deadline_ms() {
-            return now_ms >= deadline_ms;
-        }
-        match pool.entry_status_and_revision(target.active_key) {
-            None | Some((SnapshotEntryStatus::Stale, _)) => true,
-            Some((SnapshotEntryStatus::Fresh, cached_rev)) => {
-                target.active_playback
-                    || cached_rev != self.compute_active_preview_content_revision(&target)
+        self.active_preview_capture_targets.iter().any(|target| {
+            if !pool.is_capture_allowed(target.active_key)
+                || !target.roi_logical.iter().all(|v| v.is_finite())
+                || target.roi_logical[2] < 1.0
+                || target.roi_logical[3] < 1.0
+            {
+                return false;
             }
-        }
+            if let Some(deadline_ms) = self
+                .active_preview_scheduler
+                .next_deadline_ms_for_key(target.active_key)
+            {
+                return now_ms >= deadline_ms;
+            }
+            match pool.entry_status_and_revision(target.active_key) {
+                None | Some((SnapshotEntryStatus::Stale, _)) => true,
+                Some((SnapshotEntryStatus::Fresh, cached_rev)) => {
+                    target.active_playback
+                        || cached_rev != self.compute_active_preview_content_revision(target)
+                }
+            }
+        })
     }
 
     /// 判断某快照键提交新纹理后，当前窗口是否需要请求一次纯 `PAINT` 重绘以刷新悬停预览卡片。
@@ -23601,8 +23744,9 @@ impl<A: Application> AppRuntime<A> {
     #[must_use]
     pub fn should_request_redraw_after_snapshot_commit(&self, key: SnapshotCacheKey) -> bool {
         if self
-            .active_preview_capture_target
-            .is_some_and(|target| target.active_key == key && target.hovering_active_tab)
+            .active_preview_capture_targets
+            .iter()
+            .any(|target| target.active_key == key && target.hovering_active_tab)
         {
             return true;
         }
@@ -23625,27 +23769,34 @@ impl<A: Application> AppRuntime<A> {
             Some(manual)
         } else if suppress_auto_capture_this_frame {
             None
-        } else if let (Some(target), Some(pool)) =
-            (self.active_preview_capture_target, pool_opt.as_ref())
+        } else if !self.active_preview_capture_targets.is_empty()
+            && let Some(pool) = pool_opt.as_ref()
         {
-            let content_revision = self.compute_active_preview_content_revision(&target);
-            let input = ActiveCaptureInput {
-                active_key: target.active_key,
-                content_revision,
-                roi_logical: target.roi_logical,
-                viewport_logical: [self.full_viewport.x, self.full_viewport.y],
-                dpi_scale: self.ctx.effective_scale(),
-                theme_generation: self.snapshot_theme_generation,
-                hovering_active_tab: target.hovering_active_tab,
-                active_playback: target.active_playback,
-                now_ms: self.time * 1000.0,
-                max_target_size: target.max_target_size,
-                max_z_cutoff: target.max_z_cutoff,
-            };
-            match self.active_preview_scheduler.evaluate(pool, input) {
-                CaptureScheduleDecision::Capture(ticket) => Some(ticket),
-                CaptureScheduleDecision::Skip(_) => None,
-            }
+            let viewport_logical = [self.full_viewport.x, self.full_viewport.y];
+            let dpi_scale = self.ctx.effective_scale();
+            let theme_generation = self.snapshot_theme_generation;
+            let now_ms = self.time * 1000.0;
+            let inputs: Vec<ActiveCaptureInput> = self
+                .active_preview_capture_targets
+                .iter()
+                .map(|target| {
+                    let content_revision = self.compute_active_preview_content_revision(target);
+                    ActiveCaptureInput {
+                        active_key: target.active_key,
+                        content_revision,
+                        roi_logical: target.roi_logical,
+                        viewport_logical,
+                        dpi_scale,
+                        theme_generation,
+                        hovering_active_tab: target.hovering_active_tab,
+                        active_playback: target.active_playback,
+                        now_ms,
+                        max_target_size: target.max_target_size,
+                        max_z_cutoff: target.max_z_cutoff,
+                    }
+                })
+                .collect();
+            self.active_preview_scheduler.evaluate_many(pool, &inputs)
         } else {
             None
         };
@@ -50671,6 +50822,235 @@ mod tests {
                 && rt.pending[2].z_base > rt.pending[1].z_base,
             "tooltip slot must keep higher Tooltip layer Z than outer overlay slots"
         );
+    }
+
+    #[test]
+    fn active_preview_content_revision_isolates_overlay_roi_resize_canvas_and_video() {
+        use unbound_theme::Token;
+
+        struct SplitFingerprintApp;
+
+        #[derive(Default)]
+        struct SplitFingerprintState {
+            overlay_color_alt: bool,
+        }
+
+        impl Application for SplitFingerprintApp {
+            type State = SplitFingerprintState;
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+                Self::State::default()
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let overlay_fill = if state.overlay_color_alt {
+                    u32::from(Token::ERROR.raw())
+                } else {
+                    u32::from(Token::ACCENT.raw())
+                };
+                ui.container(
+                    0x2301_0001,
+                    RawNodeDesc::container().size(800.0, 600.0),
+                    |root| {
+                        // 左面板静态内容区。
+                        root.container(
+                            0x2301_0002,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(0.0, 0.0, 400.0, 600.0)
+                                .fill(u32::from(Token::SURFACE.raw())),
+                            |_| {},
+                        );
+                        // 右面板静态内容区。
+                        root.container(
+                            0x2301_0003,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(400.0, 0.0, 400.0, 600.0)
+                                .fill(u32::from(Token::SURFACE_RAISED.raw())),
+                            |_| {},
+                        );
+                        // z >= DEFAULT_PRE_OVERLAY_Z_CUTOFF 的浮层卡片覆盖右面板。
+                        root.container(
+                            0x2301_0004,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(420.0, 40.0, 200.0, 160.0)
+                                .z_index(i32::from(unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF) + 50)
+                                .fill(overlay_fill),
+                            |_| {},
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(SplitFingerprintApp, Vec2::new(800.0, 600.0));
+        let _ = rt.frame(0.0);
+
+        let left_roi = [0.0, 0.0, 400.0, 600.0];
+        let right_roi = [400.0, 0.0, 400.0, 600.0];
+        let left_target = ActivePreviewCaptureTarget::new(SnapshotCacheKey::new(1), left_roi);
+        let right_target = ActivePreviewCaptureTarget::new(SnapshotCacheKey::new(2), right_roi);
+
+        // 1. z >= 1000 浮层变化不改变内容层指纹。
+        let right_rev_before_overlay = rt.compute_active_preview_content_revision(&right_target);
+        rt.state_mut().overlay_color_alt = true;
+        rt.invalidate();
+        let _ = rt.frame(0.016);
+        let right_rev_after_overlay = rt.compute_active_preview_content_revision(&right_target);
+        assert_eq!(
+            right_rev_before_overlay, right_rev_after_overlay,
+            "overlay primitive at z >= DEFAULT_PRE_OVERLAY_Z_CUTOFF must not alter content revision"
+        );
+
+        // 2. 分屏拖拽改变 roi_logical 量化尺寸（即使整窗 full_viewport 不变）必改指纹。
+        let resized_left_target =
+            ActivePreviewCaptureTarget::new(SnapshotCacheKey::new(1), [0.0, 0.0, 320.0, 600.0]);
+        let left_rev_wide = rt.compute_active_preview_content_revision(&left_target);
+        let left_rev_narrow = rt.compute_active_preview_content_revision(&resized_left_target);
+        assert_ne!(
+            left_rev_wide, left_rev_narrow,
+            "changing roi_logical quantized size on split drag must change content revision"
+        );
+
+        // 3. CanvasPass 图元按 ROI 相交隔离：左面板画布图元变化不影响右面板静态设置页指纹。
+        let make_canvas_prim = |x: f32| GpuPrimitiveInstance {
+            local_pos: [x, 40.0],
+            size: [80.0, 80.0],
+            z_and_opacity: 0xFFFF,
+            ..Default::default()
+        };
+        rt.collector.primitives.insert(0, make_canvas_prim(20.0));
+        rt.collector.canvas_primitive_count = 1;
+        let left_canvas_rev_0 = rt.compute_active_preview_content_revision(&left_target);
+        let right_canvas_rev_0 = rt.compute_active_preview_content_revision(&right_target);
+
+        rt.collector.primitives[0] = make_canvas_prim(140.0);
+        let left_canvas_rev_1 = rt.compute_active_preview_content_revision(&left_target);
+        let right_canvas_rev_1 = rt.compute_active_preview_content_revision(&right_target);
+        assert_ne!(
+            left_canvas_rev_0, left_canvas_rev_1,
+            "CanvasPass primitive moving inside left ROI must change left content revision"
+        );
+        assert_eq!(
+            right_canvas_rev_0, right_canvas_rev_1,
+            "CanvasPass primitive outside right ROI must not alter right content revision"
+        );
+
+        // 4. 全局视频帧上传计数仅在 active_playback == true 时合入，不跨面板误触发静态面板。
+        let video = rt.asset_hub_mut().create_video_surface();
+        let _ = rt.asset_hub_mut().commit_video_surface_slot(
+            video,
+            55,
+            4,
+            4,
+            unbound_asset::VideoPixelFormat::Nv12,
+            4 * 4 * 4,
+        );
+        let playing_left = left_target.with_active_playback(true);
+        let static_right = right_target.with_active_playback(false);
+        let left_video_rev_0 = rt.compute_active_preview_content_revision(&playing_left);
+        let right_video_rev_0 = rt.compute_active_preview_content_revision(&static_right);
+
+        // 提交一帧真实 NV12 视频并排空上传操作，递增全局 frame_upload_count。
+        let nv12_frame = unbound_asset::VideoFramePayload::from_nv12(
+            4,
+            4,
+            unbound_asset::VideoColorSpace::default(),
+            16_666,
+            vec![128u8; 4 * 4 * 3 / 2],
+        )
+        .expect("valid 4x4 NV12 video frame");
+        rt.asset_hub_mut()
+            .submit_video_frame(video, nv12_frame)
+            .expect("submit video frame");
+        let ops = rt.asset_hub_mut().drain_video_surface_ops(1);
+        assert!(
+            !ops.is_empty(),
+            "draining video surface must emit upload op"
+        );
+        assert!(
+            rt.asset_hub().video_surface_metrics().frame_upload_count > 0,
+            "frame_upload_count must increment after draining upload op"
+        );
+        let left_video_rev_1 = rt.compute_active_preview_content_revision(&playing_left);
+        let right_video_rev_1 = rt.compute_active_preview_content_revision(&static_right);
+        assert_ne!(
+            left_video_rev_0, left_video_rev_1,
+            "active_playback target must incorporate video frame_upload_count"
+        );
+        assert_eq!(
+            right_video_rev_0, right_video_rev_1,
+            "non-playback peer pane must not be dirtied by global video frame_upload_count"
+        );
+    }
+
+    #[test]
+    fn active_preview_single_target_delegates_compatibly_to_multi_target() {
+        struct EmptyApp;
+        impl Application for EmptyApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    0x2301_0099,
+                    RawNodeDesc::container().size(800.0, 600.0),
+                    |_| {},
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(EmptyApp, Vec2::new(800.0, 600.0));
+        let pool = SnapshotCachePool::with_defaults();
+        rt.attach_snapshot_cache_pool(pool);
+
+        let key_a = SnapshotCacheKey::new(301);
+        let key_b = SnapshotCacheKey::new(302);
+        let target_a = ActivePreviewCaptureTarget::new(key_a, [0.0, 0.0, 400.0, 600.0])
+            .with_hovering_active_tab(true);
+        let target_b = ActivePreviewCaptureTarget::new(key_b, [400.0, 0.0, 400.0, 600.0])
+            .with_hovering_active_tab(false);
+
+        // 单目标兼容入口：与多目标存储完全同步。
+        rt.set_active_preview_capture_target(Some(target_a));
+        assert_eq!(rt.active_preview_capture_target(), Some(target_a));
+        assert_eq!(rt.active_preview_capture_targets(), &[target_a]);
+        assert!(rt.should_request_redraw_after_snapshot_commit(key_a));
+        assert!(rt.has_pending_post_frame_roi_capture_work());
+
+        // 多目标入口：同时覆盖多个可见分屏键并支持按 key 去重。
+        rt.set_active_preview_capture_targets([
+            target_a,
+            target_b,
+            target_b.with_hovering_active_tab(true),
+        ]);
+        assert_eq!(rt.active_preview_capture_targets().len(), 2);
+        assert!(rt.should_request_redraw_after_snapshot_commit(key_a));
+        assert!(rt.should_request_redraw_after_snapshot_commit(key_b));
+
+        // 传入 None 清空全部目标并停表。
+        rt.set_active_preview_capture_target(None);
+        assert_eq!(rt.active_preview_capture_target(), None);
+        assert!(rt.active_preview_capture_targets().is_empty());
+        assert!(!rt.has_pending_post_frame_roi_capture_work());
     }
 }
 

@@ -1803,3 +1803,290 @@ fn tab_hover_preview_card_topmost_z_interactive_bridge_and_roi_cutoff_regression
         "HoverPreview(z={preview_z}) must remain >= DEFAULT_PRE_OVERLAY_Z_CUTOFF(1_000) so pre-overlay ROI capture excludes it"
     );
 }
+
+#[test]
+fn multi_target_split_live_preview_pre_overlay_z_isolation_and_paint_only_redraw() {
+    struct SplitLivePreviewApp;
+
+    #[derive(Default)]
+    struct SplitLivePreviewState {
+        left_alt: bool,
+        left_width: f32,
+        hover_card_visible: bool,
+        l1_left_handle: Option<unbound_app::ExternalTextureHandle>,
+        l1_right_handle: Option<unbound_app::ExternalTextureHandle>,
+    }
+
+    impl Application for SplitLivePreviewApp {
+        type State = SplitLivePreviewState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            Self::State::default()
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let left_w = if state.left_width > 0.0 {
+                state.left_width
+            } else {
+                180.0
+            };
+            let left_fill = if state.left_alt {
+                u32::from(Token::SUCCESS.raw())
+            } else {
+                u32::from(Token::ACCENT.raw())
+            };
+            let right_fill = u32::from(Token::ERROR.raw());
+            ui.container(
+                0x2301_1000,
+                RawNodeDesc::container().size(560.0, 240.0),
+                |root| {
+                    // 左分屏面板内容区。
+                    root.container(
+                        0x2301_1001,
+                        RawNodeDesc::container()
+                            .absolute()
+                            .bounds(16.0, 16.0, left_w, 160.0)
+                            .fill(left_fill),
+                        |_| {},
+                    );
+                    // 右分屏面板内容区。
+                    root.container(
+                        0x2301_1002,
+                        RawNodeDesc::container()
+                            .absolute()
+                            .bounds(212.0, 16.0, 180.0, 160.0)
+                            .fill(right_fill),
+                        |_| {},
+                    );
+                    // 外部预览验证区域（位于右侧 ROI 之外）。
+                    if let Some(h) = state.l1_left_handle {
+                        root.container(
+                            0x2301_1003,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(410.0, 16.0, 130.0, 72.0),
+                            |ui| {
+                                let desc = ExternalTextureDesc::sharp(
+                                    h,
+                                    Vec2::new(130.0, 72.0),
+                                    ObjectFit::Fill,
+                                )
+                                .with_filter(ExternalTextureFilter::Bilinear);
+                                ui.image_external_with(0x2301_1013, desc);
+                            },
+                        );
+                    }
+                    if let Some(h) = state.l1_right_handle {
+                        root.container(
+                            0x2301_1004,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(410.0, 104.0, 130.0, 72.0),
+                            |ui| {
+                                let desc = ExternalTextureDesc::sharp(
+                                    h,
+                                    Vec2::new(130.0, 72.0),
+                                    ObjectFit::Fill,
+                                )
+                                .with_filter(ExternalTextureFilter::Bilinear);
+                                ui.image_external_with(0x2301_1014, desc);
+                            },
+                        );
+                    }
+                    // 悬停预览卡片自身处于 z >= DEFAULT_PRE_OVERLAY_Z_CUTOFF（1000），覆盖左面板上方。
+                    if state.hover_card_visible {
+                        let card_desc = TabHoverPreviewCardDesc::new(
+                            Rect::new(16.0, 0.0, 100.0, 24.0),
+                            Rect::new(0.0, 0.0, 560.0, 240.0),
+                            "SplitTab",
+                        );
+                        let overlay_entry = card_desc.overlay_entry(0x2301_1005, 0x2301_1001);
+                        assert_eq!(
+                            overlay_entry.kind,
+                            unbound_widgets::overlay::OverlayKind::HoverPreview
+                        );
+                        let card_z = unbound_abi::ZBand::TOP_MOST_BASE;
+                        assert!(
+                            card_z >= unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF,
+                            "hover preview card z={card_z} must remain >= DEFAULT_PRE_OVERLAY_Z_CUTOFF"
+                        );
+                        root.container(
+                            0x2301_1005,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(16.0, 16.0, 180.0, 160.0)
+                                .z_index(i32::from(card_z))
+                                .fill(u32::from(Token::SURFACE_RAISED.raw())),
+                            |_| {},
+                        );
+                    }
+                },
+            );
+        }
+    }
+
+    let mut harness = match OffscreenTestHarness::try_new(SplitLivePreviewApp, 560, 240) {
+        Ok(h) => h,
+        Err(OffscreenInitError::NoVulkanDevice(_)) => {
+            eprintln!("[skip] no Vulkan device available");
+            return;
+        }
+        Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
+    };
+
+    let pool = SnapshotCachePool::with_defaults();
+    let key_left = SnapshotCacheKey::new(230_101);
+    let key_right = SnapshotCacheKey::new(230_102);
+    let roi_left = [16.0, 16.0, 180.0, 160.0];
+    let roi_right = [212.0, 16.0, 180.0, 160.0];
+
+    harness
+        .runtime_mut()
+        .attach_snapshot_cache_pool(pool.clone());
+    harness.runtime_mut().set_active_preview_capture_targets([
+        ActivePreviewCaptureTarget::new(key_left, roi_left).with_hovering_active_tab(false),
+        ActivePreviewCaptureTarget::new(key_right, roi_right).with_hovering_active_tab(true),
+    ]);
+
+    // 1. 第 1 帧：单帧至多 1 个 ROI Blit 票据，按优先级由 hovering 的右面板先行捕获，左面板挂起尾帧。
+    let frame1 = harness.render_frame(0.0).expect("render split frame 1");
+    let left_color_0 = frame1.pixel(100, 96);
+    let right_color_0 = frame1.pixel(300, 96);
+    assert_eq!(
+        pool.used_slots(),
+        1,
+        "frame 1 must capture at most 1 split pane"
+    );
+    assert!(
+        pool.peek(key_right).is_some(),
+        "hovered right pane must win frame 1"
+    );
+    assert!(
+        pool.peek(key_left).is_none(),
+        "non-hovered left pane must wait for frame 2"
+    );
+    assert!(
+        harness
+            .runtime()
+            .active_preview_capture_scheduler()
+            .pending_trailing_capture_for_key(key_left),
+        "deferred left pane must arm independent trailing deadline"
+    );
+    assert!(harness.runtime().next_wake_in().is_some());
+
+    // 2. 第 2 帧：左面板自动尾帧补捕完成后双面板均已入池并停表。
+    let _ = harness.render_frame(0.016).expect("render split frame 2");
+    assert_eq!(
+        pool.used_slots(),
+        2,
+        "frame 2 must converge second split pane"
+    );
+    assert!(pool.peek(key_left).is_some());
+    assert_eq!(harness.runtime().active_preview_next_deadline_ms(), None);
+    assert!(!harness.runtime().has_pending_post_frame_roi_capture_work());
+
+    // 3. 绑定双面板 L1 预览并打开 z >= 1000 悬停预览卡：校验像素一致且纯 PAINT 重绘不触发自激重捕。
+    let h_left = match harness.runtime_mut().resolve_preview_source(key_left, None) {
+        ResolvedPreviewTexture::L1WarmSnapshot(h) => h.handle,
+        other => panic!("expected L1WarmSnapshot for left pane, got {other:?}"),
+    };
+    let h_right = match harness
+        .runtime_mut()
+        .resolve_preview_source(key_right, None)
+    {
+        ResolvedPreviewTexture::L1WarmSnapshot(h) => h.handle,
+        other => panic!("expected L1WarmSnapshot for right pane, got {other:?}"),
+    };
+    harness.runtime_mut().state_mut().l1_left_handle = Some(h_left);
+    harness.runtime_mut().state_mut().l1_right_handle = Some(h_right);
+    harness.runtime_mut().state_mut().hover_card_visible = true;
+    harness.runtime_mut().invalidate();
+    let frame_preview = harness.render_frame(0.050).expect("render split previews");
+    assert_rgb_within(
+        frame_preview.pixel(475, 52),
+        [left_color_0[0], left_color_0[1], left_color_0[2]],
+        3,
+        "left split L1 preview must match pre-overlay left pane content",
+    );
+    assert_rgb_within(
+        frame_preview.pixel(475, 140),
+        [right_color_0[0], right_color_0[1], right_color_0[2]],
+        3,
+        "right split L1 preview must match pre-overlay right pane content",
+    );
+    assert!(
+        harness
+            .runtime()
+            .should_request_redraw_after_snapshot_commit(key_right),
+        "hovered target in multi-target set must request paint redraw after commit"
+    );
+    assert_eq!(
+        pool.stats().total_in_place_overwrites,
+        0,
+        "opening hover preview card (z >= 1000) and binding previews must not self-excite recapture"
+    );
+    for _ in 0..3 {
+        let _ = harness.runtime_mut().sync_snapshot_cache_pool();
+        harness.runtime_mut().invalidate_paint();
+        let _ = harness
+            .render_frame(0.050)
+            .expect("render steady paint frame");
+    }
+    assert_eq!(
+        pool.stats().total_in_place_overwrites,
+        0,
+        "pure PAINT redraws after commit must never self-excite recapture"
+    );
+
+    // 4. 分屏拖拽仅改变左面板 roi_logical 宽度（整窗视口不变）：必触发左面板重捕。
+    harness.runtime_mut().state_mut().left_width = 140.0;
+    harness.runtime_mut().set_active_preview_capture_targets([
+        ActivePreviewCaptureTarget::new(key_left, [16.0, 16.0, 140.0, 160.0])
+            .with_hovering_active_tab(false),
+        ActivePreviewCaptureTarget::new(key_right, roi_right).with_hovering_active_tab(true),
+    ]);
+    harness.runtime_mut().invalidate();
+    let _ = harness
+        .render_frame(0.120)
+        .expect("render split resize frame");
+    assert_eq!(
+        pool.stats().total_in_place_overwrites,
+        1,
+        "split ROI resize must trigger recapture even when full window viewport is unchanged"
+    );
+
+    // 5. 移除挂起尾帧的旧目标后，其定时唤醒必须立即清理不泄漏。
+    harness.runtime_mut().state_mut().left_alt = true;
+    harness.runtime_mut().invalidate_paint();
+    let _ = harness
+        .render_frame(0.010)
+        .expect("render throttled left change");
+    assert!(
+        harness
+            .runtime()
+            .active_preview_capture_scheduler()
+            .pending_trailing_capture_for_key(key_left)
+    );
+    harness
+        .runtime_mut()
+        .set_active_preview_capture_targets([ActivePreviewCaptureTarget::new(
+            key_right, roi_right,
+        )
+        .with_hovering_active_tab(true)]);
+    assert!(
+        !harness
+            .runtime()
+            .active_preview_capture_scheduler()
+            .pending_trailing_capture()
+    );
+    assert_eq!(harness.runtime().active_preview_next_deadline_ms(), None);
+}
