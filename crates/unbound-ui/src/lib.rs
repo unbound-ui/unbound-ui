@@ -368,11 +368,12 @@ pub use unbound_widgets::{
 
 pub use unbound_app::{
     CompareColorMap, CompareDiffBinding, CompareDiffOp, CompareDiffParams, CompareMode,
-    CompareSecondarySource, CustomLayoutEmitContext, CustomViewportFrameEntry,
-    ExternalTextureAddressMode, ExternalTextureFilter, ExternalTextureFormat, GpuCompareDiffParams,
-    HdrAlphaMode, HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode,
-    HdrToneMapOp, IMAGE_FLAG_COMPARE_DIFF, ManagedExternalTextureDesc, TextureAddressMode,
-    ViewportId, evaluate_compare_texels, sync_scene_compare_diff_params,
+    CompareSecondarySource, ContextMenuScreenshotPolicy, CustomLayoutEmitContext,
+    CustomViewportFrameEntry, ExternalTextureAddressMode, ExternalTextureFilter,
+    ExternalTextureFormat, GpuCompareDiffParams, HdrAlphaMode, HdrChannelMode,
+    HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode, HdrToneMapOp, IMAGE_FLAG_COMPARE_DIFF,
+    ManagedExternalTextureDesc, TextureAddressMode, ViewportId, evaluate_compare_texels,
+    sync_scene_compare_diff_params,
 };
 pub use unbound_devtools::{
     ConsoleLevel, ConsoleSource, ConsoleSourceFilter, DevToolsConsoleEntry, DevToolsConsoleStats,

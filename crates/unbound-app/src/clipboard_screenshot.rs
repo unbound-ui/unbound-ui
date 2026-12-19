@@ -13,18 +13,50 @@ use std::fmt;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Instant;
 
+use unbound_abi::{NodeFlags, NodeTag};
 use unbound_devtools::DevToolsStrings;
 use unbound_gpu::capture::DualLayerEpoch;
 use unbound_gpu::snapshot::clamp_roi_physical;
 use unbound_gpu::vk::Format;
-use unbound_math::Rect;
+use unbound_math::{Rect, Vec2};
 use unbound_platform::{MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_IMAGE_DIMENSION};
-use unbound_world::NodeId;
+use unbound_world::{NodeId, UiWorld};
 
 use crate::render_capture_store::{
     RenderCaptureError, RenderCaptureRequest, WindowRenderability,
 };
 use crate::{AppRuntime, Application, DirtyFlags, inspector};
+
+/// 宿主右键菜单尾部系统组「复制截图」项注入策略。
+///
+/// 默认遵循 [`unbound_devtools::DevToolsPolicy`]（`FollowDevTools`），确保不破坏 ADR-0074 默认门控；
+/// 下游应用亦可通过 [`AppConfig::with_context_menu_screenshot_policy`] 或
+/// [`AppRuntime::set_context_menu_screenshot_policy`] 显式切换为 `Always` 或 `Disabled`。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ContextMenuScreenshotPolicy {
+    /// 默认跟随 [`unbound_devtools::DevToolsPolicy`]：仅在 `injects_context_menu_item()` 为 `true`（`Enabled`）时注入。
+    #[default]
+    FollowDevTools,
+    /// 无论 `DevToolsPolicy` 为何值，均在右键菜单尾部系统组注入「复制截图」。
+    Always,
+    /// 永不向宿主右键菜单注入「复制截图」。
+    Disabled,
+}
+
+impl ContextMenuScreenshotPolicy {
+    /// 结合当前 [`unbound_devtools::DevToolsPolicy`] 判断是否应向宿主右键菜单注入「复制截图」。
+    #[must_use]
+    pub const fn injects_context_menu_item(
+        self,
+        devtools_policy: unbound_devtools::DevToolsPolicy,
+    ) -> bool {
+        match self {
+            Self::FollowDevTools => devtools_policy.injects_context_menu_item(),
+            Self::Always => true,
+            Self::Disabled => false,
+        }
+    }
+}
 
 /// 默认区域截图异步捕获超时时间（毫秒）。
 const DEFAULT_CLIPBOARD_SCREENSHOT_TIMEOUT_MS: u64 = 3000;
@@ -389,7 +421,149 @@ fn epoch_change_error(armed: DualLayerEpoch, current: DualLayerEpoch) -> Clipboa
     }
 }
 
+/// 判断节点是否为整页大滚动视图或根滚动容器（严禁作为右键截图回退目标）。
+fn is_full_page_scroll_container(world: &UiWorld, id: NodeId, viewport: Vec2) -> bool {
+    let data = world.node(id);
+    let is_scroll = matches!(data.tag(), NodeTag::Scroll)
+        || data.desc.has(NodeFlags::SCROLL_X)
+        || data.desc.has(NodeFlags::SCROLL_Y);
+    if !is_scroll {
+        return false;
+    }
+    let rect = data.world_rect;
+    let vp_area = (viewport.x * viewport.y).max(1.0);
+    let node_area = (rect.size.x * rect.size.y).max(0.0);
+    if node_area / vp_area >= 0.70
+        || (viewport.x > 0.0
+            && viewport.y > 0.0
+            && rect.size.x >= viewport.x * 0.85
+            && rect.size.y >= viewport.y * 0.85)
+    {
+        return true;
+    }
+    world.debug_meta(id).is_some_and(|meta| {
+        let name = meta
+            .role_name
+            .as_deref()
+            .or(meta.semantic_id.as_deref())
+            .unwrap_or("");
+        matches!(
+            name,
+            "PageScroll" | "MainScroll" | "ContentViewport" | "RootScroll"
+        )
+    })
+}
+
+/// 判断节点是否为明确的语义或控件容器边界（如 `Card` / `SettingsCard` / `Notice` / `InfoBar`）。
+fn is_semantic_or_control_container(world: &UiWorld, id: NodeId) -> bool {
+    let Some(meta) = world.debug_meta(id) else {
+        return false;
+    };
+    let matches_boundary = |name: &str| {
+        matches!(
+            name,
+            "Card"
+                | "SettingsCard"
+                | "SettingsExpander"
+                | "Notice"
+                | "InfoBar"
+                | "Alert"
+                | "Banner"
+                | "Toast"
+                | "Dialog"
+                | "Panel"
+                | "Section"
+                | "Tile"
+                | "ListItem"
+                | "TreeItem"
+                | "Toolbar"
+                | "TabBar"
+                | "TitleBar"
+        )
+    };
+    meta.role_name.as_deref().is_some_and(matches_boundary)
+        || meta.semantic_id.as_deref().is_some_and(matches_boundary)
+}
+
+/// 沿命中节点祖先链向上解析至首个语义/控件容器边界，严禁回退至窗口根容器或整页大滚动视图。
+///
+/// 若向上未找到合法容器边界（直接遇到窗口根或整页滚动视图），则停留在其下最后一个有效子块或命中节点自身。
+#[must_use]
+pub(crate) fn resolve_screenshot_target_node(
+    world: &UiWorld,
+    start_id: NodeId,
+    viewport: Vec2,
+) -> NodeId {
+    let root = world.root();
+    if start_id == root {
+        return start_id;
+    }
+    let mut cur = start_id;
+    let mut deepest_valid = start_id;
+    for _ in 0..128 {
+        let data = world.node(cur);
+        if cur == root || data.parent == cur {
+            break;
+        }
+        if is_full_page_scroll_container(world, cur, viewport) {
+            break;
+        }
+        deepest_valid = cur;
+        if is_semantic_or_control_container(world, cur) {
+            return cur;
+        }
+        let parent = data.parent;
+        if parent == cur || parent == root {
+            break;
+        }
+        cur = parent;
+    }
+    // 防全屏溢出不变量：绝不回退至窗口根或整页滚动视图；若无语义容器边界，停留在命中节点自身。
+    let _ = deepest_valid;
+    start_id
+}
+
 impl<A: Application> AppRuntime<A> {
+    /// 返回当前生效的宿主右键菜单截图策略。
+    #[must_use]
+    pub const fn context_menu_screenshot_policy(&self) -> ContextMenuScreenshotPolicy {
+        self.context_menu_screenshot_policy
+    }
+
+    /// 设置宿主右键菜单截图策略（`FollowDevTools` / `Always` / `Disabled`）。
+    pub fn set_context_menu_screenshot_policy(&mut self, policy: ContextMenuScreenshotPolicy) {
+        self.context_menu_screenshot_policy = policy;
+        self.ctx.context_menu_screenshot_policy = policy;
+    }
+
+    /// 宿主右键菜单「复制截图」入口：按点击坐标拾取节点，沿祖先链解析至首个语义/控件容器边界后发起两帧纯净捕获。
+    pub fn request_context_menu_screenshot_at(
+        &mut self,
+        pos: Vec2,
+    ) -> Result<(), ClipboardScreenshotError> {
+        let scroll_offsets = self.collect_scroll_offsets();
+        let geometry = inspector::NodeScreenGeometry::compute(&self.world, &scroll_offsets);
+        let picked_key = self.inspector.pick_page_node_key(
+            &self.world,
+            self.router.regions(),
+            pos,
+            self.last_host_offset,
+            &geometry,
+        );
+        let Some(node_key) = picked_key else {
+            let err = ClipboardScreenshotError::NodeNotFound(format!("({:.1}, {:.1})", pos.x, pos.y));
+            self.record_clipboard_screenshot_feedback(Err(err.clone()));
+            return Err(err);
+        };
+        let Some(hit_id) = self.world.find_key(node_key) else {
+            let err = ClipboardScreenshotError::NodeNotFound(format!("{node_key:#x}"));
+            self.record_clipboard_screenshot_feedback(Err(err.clone()));
+            return Err(err);
+        };
+        let target_id = resolve_screenshot_target_node(&self.world, hit_id, self.ctx.viewport);
+        self.request_node_screenshot(target_id)
+    }
+
     /// 发起基于逻辑矩形与可见裁剪框的两帧隔离异步区域截图。
     ///
     /// Frame N 仅校验裁剪非空、记录待处理槽位、关闭右键菜单并请求重绘，绝不武装 GPU 捕获。
@@ -944,5 +1118,109 @@ mod tests {
                 limit: MAX_CLIPBOARD_BYTES,
             }
         );
+    }
+
+    #[test]
+    fn context_menu_screenshot_policy_matrix_matches_devtools_policy() {
+        use unbound_devtools::DevToolsPolicy;
+
+        assert_eq!(
+            ContextMenuScreenshotPolicy::default(),
+            ContextMenuScreenshotPolicy::FollowDevTools
+        );
+        // FollowDevTools 仅在 DevToolsPolicy::Enabled 时注入，严守 ADR-0074 默认门控。
+        assert!(
+            ContextMenuScreenshotPolicy::FollowDevTools
+                .injects_context_menu_item(DevToolsPolicy::Enabled)
+        );
+        assert!(
+            !ContextMenuScreenshotPolicy::FollowDevTools
+                .injects_context_menu_item(DevToolsPolicy::HotkeyOnly)
+        );
+        assert!(
+            !ContextMenuScreenshotPolicy::FollowDevTools
+                .injects_context_menu_item(DevToolsPolicy::Disabled)
+        );
+
+        // Always 在全部 DevToolsPolicy 态下均注入。
+        for policy in [
+            DevToolsPolicy::Enabled,
+            DevToolsPolicy::HotkeyOnly,
+            DevToolsPolicy::Disabled,
+        ] {
+            assert!(ContextMenuScreenshotPolicy::Always.injects_context_menu_item(policy));
+            assert!(!ContextMenuScreenshotPolicy::Disabled.injects_context_menu_item(policy));
+        }
+    }
+
+    #[test]
+    fn resolve_screenshot_target_stops_at_first_semantic_card_boundary() {
+        let mut world = UiWorld::new();
+        let root = world.root();
+        let loc = core::panic::Location::caller();
+        let viewport = Vec2::new(1280.0, 720.0);
+
+        let page_scroll = world.insert(
+            root,
+            unbound_abi::RawNodeDesc::container()
+                .size(1280.0, 720.0)
+                .flags(NodeFlags::SCROLL_Y | NodeFlags::CLIP),
+            loc,
+        );
+        world.node_mut(page_scroll).world_rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
+
+        let card = world.insert(
+            page_scroll,
+            unbound_abi::RawNodeDesc::container().size(320.0, 120.0),
+            loc,
+        );
+        world.node_mut(card).world_rect = Rect::new(40.0, 40.0, 320.0, 120.0);
+        world.set_debug_meta(card, unbound_world::NodeDebugMeta::new("SettingsCard"));
+
+        let label = world.insert(
+            card,
+            unbound_abi::RawNodeDesc::text(0).size(180.0, 20.0),
+            loc,
+        );
+        world.node_mut(label).world_rect = Rect::new(56.0, 60.0, 180.0, 20.0);
+
+        assert_eq!(resolve_screenshot_target_node(&world, label, viewport), card);
+        assert_eq!(resolve_screenshot_target_node(&world, card, viewport), card);
+    }
+
+    #[test]
+    fn resolve_screenshot_target_never_escalates_to_root_or_full_page_scroll() {
+        let mut world = UiWorld::new();
+        let root = world.root();
+        let loc = core::panic::Location::caller();
+        let viewport = Vec2::new(1280.0, 720.0);
+
+        let page_scroll = world.insert(
+            root,
+            unbound_abi::RawNodeDesc::container()
+                .size(1280.0, 720.0)
+                .flags(NodeFlags::SCROLL_Y | NodeFlags::CLIP),
+            loc,
+        );
+        world.node_mut(page_scroll).world_rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
+
+        let plain_wrapper = world.insert(
+            page_scroll,
+            unbound_abi::RawNodeDesc::container().size(400.0, 60.0),
+            loc,
+        );
+        world.node_mut(plain_wrapper).world_rect = Rect::new(20.0, 20.0, 400.0, 60.0);
+
+        let leaf_text = world.insert(
+            plain_wrapper,
+            unbound_abi::RawNodeDesc::text(0).size(120.0, 20.0),
+            loc,
+        );
+        world.node_mut(leaf_text).world_rect = Rect::new(32.0, 32.0, 120.0, 20.0);
+
+        let resolved = resolve_screenshot_target_node(&world, leaf_text, viewport);
+        assert_ne!(resolved, root);
+        assert_ne!(resolved, page_scroll);
+        assert_eq!(resolved, leaf_text);
     }
 }

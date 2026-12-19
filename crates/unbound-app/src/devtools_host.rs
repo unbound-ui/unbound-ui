@@ -1713,6 +1713,41 @@ impl<A: Application> AppRuntime<A> {
                     dt.trigger_copy_feedback();
                 }
             }
+            unbound_devtools::DevToolsAction::CopySelectedScreenshot => {
+                let target_key = self
+                    .inspector
+                    .devtools()
+                    .selected_key
+                    .or_else(|| {
+                        self.inspector
+                            .last_snapshot()
+                            .and_then(|snap| snap.selected.as_ref().map(|d| d.key))
+                    });
+                let result = match target_key.and_then(|key| self.world.find_key(key)) {
+                    Some(node_id) => self.request_node_screenshot(node_id),
+                    None => {
+                        let err = crate::ClipboardScreenshotError::NodeNotFound(
+                            "no selected host node".to_owned(),
+                        );
+                        self.record_clipboard_screenshot_feedback(Err(err.clone()));
+                        Err(err)
+                    }
+                };
+                if let Err(err) = result {
+                    let strings = unbound_devtools::DevToolsStrings::for_locale(
+                        self.inspector.devtools().locale,
+                    );
+                    self.inspector
+                        .devtools_mut()
+                        .apply_action(
+                            unbound_devtools::DevToolsAction::FrameShowToast(format!(
+                                "{}: {err}",
+                                strings.copy_screenshot
+                            )),
+                            viewport,
+                        );
+                }
+            }
             unbound_devtools::DevToolsAction::ResizeDelta(delta) => {
                 self.inspector.devtools_mut().apply_action(
                     unbound_devtools::DevToolsAction::ResizeDelta(delta),
@@ -2371,6 +2406,13 @@ impl<A: Application> AppRuntime<A> {
             Some(unbound_devtools::DevToolsHitTarget::CopySummaryButton) => {
                 let _ = self.handle_devtools_action(
                     unbound_devtools::DevToolsAction::CopySummary,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::CopyScreenshotButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::CopySelectedScreenshot,
                     viewport,
                 );
                 changed = true;
@@ -4008,6 +4050,31 @@ impl<A: Application> AppRuntime<A> {
                         let dt = self.inspector.devtools_mut();
                         dt.last_copied_summary = Some(summary);
                         dt.trigger_copy_feedback();
+                    }
+                    unbound_devtools::DevToolsContextAction::CopyNodeScreenshot => {
+                        let result = match self.world.find_key(node.key) {
+                            Some(node_id) => self.request_node_screenshot(node_id),
+                            None => {
+                                let err = crate::ClipboardScreenshotError::NodeNotFound(format!(
+                                    "{:#x}",
+                                    node.key
+                                ));
+                                self.record_clipboard_screenshot_feedback(Err(err.clone()));
+                                Err(err)
+                            }
+                        };
+                        if let Err(err) = result {
+                            let strings = unbound_devtools::DevToolsStrings::for_locale(
+                                self.inspector.devtools().locale,
+                            );
+                            self.inspector.devtools_mut().apply_action(
+                                unbound_devtools::DevToolsAction::FrameShowToast(format!(
+                                    "{}: {err}",
+                                    strings.copy_screenshot
+                                )),
+                                viewport,
+                            );
+                        }
                     }
                     unbound_devtools::DevToolsContextAction::ExpandRecursively => {
                         let _ = self
@@ -6037,6 +6104,9 @@ impl<A: Application> AppRuntime<A> {
         if let Some(policy) = self.ctx.pending_devtools_policy.take() {
             self.set_devtools_policy(policy);
         }
+        if let Some(policy) = self.ctx.pending_context_menu_screenshot_policy.take() {
+            self.set_context_menu_screenshot_policy(policy);
+        }
         if self.ctx.pending_devtools_toggle {
             self.ctx.pending_devtools_toggle = false;
             let _ = self.toggle_devtools();
@@ -6053,6 +6123,7 @@ impl<A: Application> AppRuntime<A> {
         }
         self.ctx.devtools_open = self.inspector.enabled();
         self.ctx.devtools_policy = self.devtools_policy;
+        self.ctx.context_menu_screenshot_policy = self.context_menu_screenshot_policy;
         self.ctx.devtools_layout_snapshot = self.inspector.devtools().layout_snapshot();
     }
 }
