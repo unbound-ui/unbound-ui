@@ -16,9 +16,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_abi::Dim;
-use unbound_layout::LayoutEngine;
 use unbound_math::{Rect, Vec2};
-use unbound_text::TextEngine;
 use unbound_theme::SurfaceOverride;
 use unbound_widgets::Placement;
 use unbound_widgets::avoidance::{
@@ -28,6 +26,10 @@ use unbound_widgets::overlay::{OverlayKind, POPUP_GAP, place_adaptive_popup};
 use unbound_world::{NodeId, UiWorld};
 
 use super::ZResolver;
+use super::popup_fit::{
+    clamp_active_resize_min, measure_subtree_content_fit, needs_single_axis_relayout,
+    solve_popup_subtree, translate_subtree,
+};
 use crate::flyout::{
     ActiveResizableFlyout, DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutExtent, FlyoutPlacement, FlyoutSizing,
     FrameExclusionZoneDecl, PendingFlyoutPlacement, resolve_flyout_surface_override,
@@ -158,11 +160,7 @@ impl<A: Application> AppRuntime<A> {
                 if let Some(active) = self.popup_resize_session.active()
                     && active.popup_key == p.overlay_key
                 {
-                    resolved.min = resolved
-                        .min
-                        .min(active.bounds.min)
-                        .min(active.start_size)
-                        .min(resolved.max);
+                    clamp_active_resize_min(&mut resolved, active.bounds.min, active.start_size);
                 }
                 let clamped_desired = self
                     .resolve_popup_desired_size(p.overlay_key, spec)
@@ -175,19 +173,11 @@ impl<A: Application> AppRuntime<A> {
                             target_size = Vec2::new(eff_w, eff_h);
                         }
                         (Some(_), None) | (None, Some(_)) => {
-                            let needs_single_axis_relayout =
-                                match (desired_axes.width, desired_axes.height) {
-                                    (Some(eff_w), None) => {
-                                        (eff_w - measured_size.x).abs() > 0.5
-                                            || measured_size.y > effective_safe.height() + 0.5
-                                    }
-                                    (None, Some(eff_h)) => {
-                                        (eff_h - measured_size.y).abs() > 0.5
-                                            || measured_size.x > effective_safe.width() + 0.5
-                                    }
-                                    _ => false,
-                                };
-                            if needs_single_axis_relayout {
+                            if needs_single_axis_relayout(
+                                desired_axes,
+                                measured_size,
+                                effective_safe.size,
+                            ) {
                                 apply_single_axis_relayout_desc(
                                     &mut self.world,
                                     p.overlay_node,
@@ -909,65 +899,6 @@ fn measure_flyout_content_fit(
     )
 }
 
-/// 结合首趟自然测量尺寸与子树内部 `ScrollScopeBegin` / 虚拟滚动未裁切内容尺寸，计算真实 `content_fit`。
-pub(super) fn measure_subtree_content_fit(
-    world: &UiWorld,
-    pending: &[PendingWidget],
-    pending_range: (usize, usize),
-    measured_size: Vec2,
-    virtual_content: Option<(f32, Option<NodeId>)>,
-) -> Vec2 {
-    let mut fit_w = measured_size.x.max(1.0);
-    let mut fit_h = measured_size.y.max(1.0);
-
-    let (start, end) = pending_range;
-    if start < end && end <= pending.len() {
-        for entry in &pending[start..end] {
-            if let WidgetSpec::ScrollScopeBegin(spec) = &entry.spec {
-                let scroll_size = world
-                    .get(entry.node)
-                    .map(|n| n.world_rect.size)
-                    .unwrap_or(Vec2::ZERO);
-                let content_size = world
-                    .get(spec.content_node)
-                    .map(|n| n.world_rect.size)
-                    .unwrap_or(Vec2::ZERO);
-                if scroll_size.x.is_finite()
-                    && scroll_size.y.is_finite()
-                    && content_size.x.is_finite()
-                    && content_size.y.is_finite()
-                {
-                    let chrome_w = (measured_size.x - scroll_size.x).max(0.0);
-                    let chrome_h = (measured_size.y - scroll_size.y).max(0.0);
-                    if content_size.x > 0.0 {
-                        fit_w = fit_w.max(chrome_w + content_size.x);
-                    }
-                    if content_size.y > 0.0 {
-                        fit_h = fit_h.max(chrome_h + content_size.y);
-                    }
-                }
-            }
-        }
-    }
-
-    if let Some((vh, body_node)) = virtual_content
-        && vh.is_finite()
-        && vh > 0.0
-    {
-        let chrome_h = body_node.and_then(|id| world.get(id)).map_or(0.0, |node| {
-            let body_h = node.world_rect.size.y;
-            if !body_h.is_finite() {
-                return 0.0;
-            }
-            let pad_v = (node.desc.padding.top + node.desc.padding.bottom).max(0.0);
-            (measured_size.y - body_h).max(0.0) + pad_v
-        });
-        fit_h = fit_h.max(chrome_h + vh);
-    }
-
-    Vec2::new(fit_w.max(1.0), fit_h.max(1.0))
-}
-
 /// 为仅锁定单轴的 `Flyout` 覆写根节点布局样式：锁定轴写为 `Dim::px`，未锁轴保留默认自适应并以 `effective_safe` 封顶。
 fn apply_single_axis_relayout_desc(
     world: &mut UiWorld,
@@ -1025,48 +956,6 @@ fn apply_single_axis_relayout_desc(
     }
 
     world.set_desc(overlay_node, desc);
-}
-
-/// 携带文本折行测量回调与显式 `available_space` 对单个弹窗/浮层子树执行局部重排。
-#[expect(clippy::too_many_arguments)]
-pub(super) fn solve_popup_subtree(
-    layout: &mut LayoutEngine,
-    world: &mut UiWorld,
-    text_engine: &mut TextEngine,
-    pending: &[PendingWidget],
-    pending_range: (usize, usize),
-    overlay_node: NodeId,
-    viewport: Vec2,
-    available_space: Vec2,
-    font_scale: f32,
-) {
-    let (start, end) = pending_range;
-    let pending_slice = if start < end && end <= pending.len() {
-        &pending[start..end]
-    } else {
-        &[]
-    };
-    let text_map = super::build_measurable_text_map(pending_slice, world);
-    let viewport_width = viewport.x;
-    let _ = layout.solve_subtree_with_measurer_and_available_space(
-        world,
-        overlay_node,
-        viewport,
-        available_space,
-        |id, known_width, available| {
-            let Some(item) = text_map.get(&id).copied() else {
-                return Vec2::ZERO;
-            };
-            super::measure_text_node(
-                text_engine,
-                item,
-                known_width,
-                available.width,
-                viewport_width,
-                font_scale,
-            )
-        },
-    );
 }
 
 /// 按给定边缘留白内缩主视口（确保内缩量不超过视口半宽/半高，绝不产出负尺寸）。
@@ -1156,26 +1045,6 @@ fn zero_and_collect_subtree(world: &mut UiWorld, root: NodeId, out: &mut FxHashS
         let children: Vec<NodeId> = world.children(id).collect();
         for child in children {
             stack.push(child);
-        }
-    }
-}
-
-/// 递归平移指定子树全部节点的 `world_rect`（根节点同步平移局部 `rect`）。
-pub(super) fn translate_subtree(world: &mut UiWorld, root: NodeId, delta: Vec2) {
-    if delta.length_squared() <= 1e-6 {
-        return;
-    }
-    let mut stack = vec![(root, true)];
-    while let Some((id, is_root)) = stack.pop() {
-        if let Some(node) = world.get_mut(id) {
-            node.world_rect = node.world_rect.translate(delta);
-            if is_root {
-                node.rect = node.rect.translate(delta);
-            }
-        }
-        let children: Vec<NodeId> = world.children(id).collect();
-        for child in children {
-            stack.push((child, false));
         }
     }
 }

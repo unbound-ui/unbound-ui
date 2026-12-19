@@ -11,6 +11,7 @@ mod media;
 mod modals;
 mod navigation;
 mod overlays;
+mod popup_fit;
 mod scopes;
 mod surfaces;
 mod text;

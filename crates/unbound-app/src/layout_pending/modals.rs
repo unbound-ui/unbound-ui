@@ -13,13 +13,14 @@ use unbound_abi::Dim;
 use unbound_math::{Rect, Vec2};
 use unbound_world::{NodeId, UiWorld};
 
+use super::popup_fit::{
+    clamp_active_resize_min, measure_subtree_content_fit, needs_popup_relayout,
+    solve_popup_subtree, sync_resize_handle_nodes, translate_subtree,
+};
 use crate::dialogs::{
     DIALOG_VIEWPORT_INSET, ModalPlacement, PendingResizableModal, RegisteredResizableModal,
 };
 use crate::persistence::AxisDesiredSize;
-use crate::resizable_popup::{
-    DEFAULT_RESIZE_CORNER_SIZE_DP, DEFAULT_RESIZE_EDGE_THICKNESS_DP, compute_handle_rects,
-};
 use crate::{AppRuntime, Application};
 
 const MODAL_ANCHOR_GAP: f32 = 8.0;
@@ -58,7 +59,7 @@ impl<A: Application> AppRuntime<A> {
                 measured_rect.width().max(1.0),
                 measured_rect.height().max(1.0),
             );
-            let content_fit = super::flyouts::measure_subtree_content_fit(
+            let content_fit = measure_subtree_content_fit(
                 &self.world,
                 &self.pending,
                 m.pending_range,
@@ -70,11 +71,7 @@ impl<A: Application> AppRuntime<A> {
             if let Some(active) = self.popup_resize_session.active()
                 && active.popup_key == m.overlay_key
             {
-                resolved.min = resolved
-                    .min
-                    .min(active.bounds.min)
-                    .min(active.start_size)
-                    .min(resolved.max);
+                clamp_active_resize_min(&mut resolved, active.bounds.min, active.start_size);
                 self.popup_resize_session
                     .update_bounds(m.overlay_key, resolved);
             }
@@ -84,20 +81,7 @@ impl<A: Application> AppRuntime<A> {
                 .and_then(|d| resolved.clamp_axis_desired(d).validated());
 
             if let Some(desired_axes) = clamped_desired {
-                let needs_relayout = match (desired_axes.width, desired_axes.height) {
-                    (Some(eff_w), Some(eff_h)) => {
-                        (eff_w - measured_size.x).abs() > 0.5
-                            || (eff_h - measured_size.y).abs() > 0.5
-                    }
-                    (Some(eff_w), None) => {
-                        (eff_w - measured_size.x).abs() > 0.5 || measured_size.y > safe_size.y + 0.5
-                    }
-                    (None, Some(eff_h)) => {
-                        (eff_h - measured_size.y).abs() > 0.5 || measured_size.x > safe_size.x + 0.5
-                    }
-                    (None, None) => false,
-                };
-                if needs_relayout {
+                if needs_popup_relayout(desired_axes, measured_size, safe_size) {
                     apply_modal_relayout_desc(
                         &mut self.world,
                         m.card_node,
@@ -106,7 +90,7 @@ impl<A: Application> AppRuntime<A> {
                         measured_size,
                         safe_size,
                     );
-                    super::flyouts::solve_popup_subtree(
+                    solve_popup_subtree(
                         &mut self.layout,
                         &mut self.world,
                         &mut self.text_engine,
@@ -128,31 +112,18 @@ impl<A: Application> AppRuntime<A> {
             let final_origin = resolve_modal_origin(m.placement, viewport, final_size);
             let delta = final_origin - relaid_rect.origin;
             if delta.length_squared() > 1e-6 {
-                super::flyouts::translate_subtree(&mut self.world, m.card_node, delta);
+                translate_subtree(&mut self.world, m.card_node, delta);
             }
             let final_card_rect =
                 Rect::new(final_origin.x, final_origin.y, final_size.x, final_size.y);
 
             // 基于最终卡片矩形同步更新 8 向缩放热区节点，彻底消除首帧或高度自适应变化时的热区漂移。
-            let local_card_rect = Rect::new(0.0, 0.0, final_size.x, final_size.y);
-            let handle_rects = compute_handle_rects(
-                local_card_rect,
+            let registered_handles = sync_resize_handle_nodes(
+                &mut self.world,
+                final_card_rect,
                 m.resize_edges_mask,
-                DEFAULT_RESIZE_EDGE_THICKNESS_DP,
-                DEFAULT_RESIZE_CORNER_SIZE_DP,
+                &m.handles,
             );
-            let mut registered_handles = Vec::with_capacity(handle_rects.len());
-            for (handle, local_rect) in handle_rects {
-                if let Some(&(_, scoped_handle_key, handle_node)) =
-                    m.handles.iter().find(|(h, _, _)| *h == handle)
-                {
-                    if let Some(node) = self.world.get_mut(handle_node) {
-                        node.rect = local_rect;
-                        node.world_rect = local_rect.translate(final_card_rect.origin);
-                    }
-                    registered_handles.push((handle, scoped_handle_key));
-                }
-            }
 
             let _ = self
                 .overlays
