@@ -1676,6 +1676,7 @@ use unbound_platform::FloatingLiveSync;
 struct PendingWindowRequest {
     config: WindowConfig,
     floating_origin: Option<(WindowId, u64)>,
+    defer_show_on_first_frame: bool,
 }
 
 impl PendingWindowRequest {
@@ -1683,13 +1684,20 @@ impl PendingWindowRequest {
         Self {
             config,
             floating_origin: None,
+            defer_show_on_first_frame: false,
         }
     }
 
-    fn floating(config: WindowConfig, requester_id: WindowId, tag: u64) -> Self {
+    fn floating(mut config: WindowConfig, requester_id: WindowId, tag: u64) -> Self {
+        let defer_show = config.role == WindowRole::Ghost && config.visible;
+        if defer_show {
+            // 幽灵窗首帧提交前保持原生隐藏态，待首帧 present 后再无激活显现，杜绝空壳闪烁。
+            config.visible = false;
+        }
         Self {
             config,
             floating_origin: Some((requester_id, tag)),
+            defer_show_on_first_frame: defer_show,
         }
     }
 }
@@ -5039,6 +5047,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if let Some(target_ctx) = self.registry.get_mut(target) {
             let _ = target_ctx.deferred_hide.cancel();
             if !visible {
+                target_ctx.deferred_show_on_first_frame = false;
                 let _ = target_ctx.deferred_reveal.cancel();
                 if target_ctx.content_shield.is_active() {
                     target_ctx
@@ -8139,7 +8148,17 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             .pop_front()
             .unwrap_or_else(|| PendingWindowRequest::plain(self.primary_config.clone()));
         let new_id = platform_window_id(window);
+        let defer_ghost_show = req.defer_show_on_first_frame;
         self.attach_window_gpu(state, window, req.config);
+        if defer_ghost_show && let Some(ctx) = self.registry.get_mut(new_id) {
+            let now = Instant::now();
+            ctx.deferred_show_on_first_frame = true;
+            ctx.set_pacer_visible(true);
+            state.pacer.set_visible(true);
+            state.pacer.request_immediate(now);
+            window.request_redraw();
+            self.registry.set_visible(new_id, false);
+        }
         if let Some((requester_id, tag)) = req.floating_origin {
             if self.registry.get(new_id).is_some() {
                 self.floating_window_owners.insert(new_id, requester_id);
@@ -13014,6 +13033,30 @@ mod tests {
 
         coord.registry.set_visible(win32_primary_id, false);
         assert!(coord.should_exit_windowless_now());
+    }
+
+    #[test]
+    fn ghost_floating_window_defers_native_show_until_first_present() {
+        let mut ghost_cfg = WindowConfig::default().with_role(WindowRole::Ghost);
+        ghost_cfg.visible = true;
+        let ghost_req = PendingWindowRequest::floating(ghost_cfg, WindowId(1), 42);
+        assert!(ghost_req.defer_show_on_first_frame);
+        assert!(
+            !ghost_req.config.visible,
+            "Ghost 浮窗创建期必须先保持隐藏态，待首帧 present 后再显现"
+        );
+
+        let mut hidden_ghost = WindowConfig::default().with_role(WindowRole::Ghost);
+        hidden_ghost.visible = false;
+        let hidden_req = PendingWindowRequest::floating(hidden_ghost, WindowId(1), 43);
+        assert!(!hidden_req.defer_show_on_first_frame);
+        assert!(!hidden_req.config.visible);
+
+        let mut std_cfg = WindowConfig::default();
+        std_cfg.visible = true;
+        let std_req = PendingWindowRequest::floating(std_cfg, WindowId(1), 44);
+        assert!(!std_req.defer_show_on_first_frame);
+        assert!(std_req.config.visible);
     }
 
     #[test]
