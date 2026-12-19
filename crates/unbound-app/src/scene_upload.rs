@@ -24,7 +24,7 @@ pub fn collect_backdrops_for_theme(
     transparency_enabled: bool,
 ) -> Vec<BackdropRequest> {
     let tint_token = palette.color(Token::ACRYLIC_TINT_TRANSIENT);
-    let mut collected = backdrops
+    let collected = backdrops
         .iter()
         .filter_map(|b| {
             let has_override = b.tint_color.is_some()

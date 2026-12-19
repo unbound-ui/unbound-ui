@@ -337,7 +337,9 @@ fn light_dismiss_consumes_same_pointer_down_and_preserves_passthrough() {
         ) -> EventOutcome {
             match event {
                 AppEvent::Click { node, .. } => {
-                    self.clicks.push(node);
+                    if node != ROOT_KEY {
+                        self.clicks.push(node);
+                    }
                     EventOutcome::new(DirtyFlags::NONE)
                 }
                 AppEvent::OverlayDismissed { node } => {

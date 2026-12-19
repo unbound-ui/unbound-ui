@@ -82,14 +82,6 @@ impl AllocationInput {
         self.wants_backdrop = wants_backdrop;
         self
     }
-
-    /// 设置轻退分组标识。
-    #[inline]
-    #[must_use]
-    pub(crate) const fn with_dismiss_group(mut self, dismiss_group: u16) -> Self {
-        self.dismiss_group = dismiss_group;
-        self
-    }
 }
 
 /// 单个覆盖层经拓扑分配后的只读深度计划条目。

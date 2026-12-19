@@ -621,7 +621,6 @@ impl<A: Application> AppRuntime<A> {
                 .with_bounds(wco.bounds)
                 .with_backdrop(false),
             );
-            extra_allocated_keys.push(wco.key);
         }
         let layer_plan = match allocator.allocate() {
             Ok(plan) => plan,
