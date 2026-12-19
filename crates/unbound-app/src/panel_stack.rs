@@ -13,7 +13,7 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rustc_hash::FxHashMap;
 use unbound_math::{Rect, Vec2};
@@ -46,6 +46,62 @@ const MASK_CONTEXT_MENU: u64 = 0x5053_5F43_4D4E_0008;
 const MASK_INSERTION_LINE: u64 = 0x5053_5F49_4E53_0009;
 const MASK_GHOST_OVERLAY: u64 = 0x5053_5F47_4853_000A;
 const MASK_LIVE_REGION: u64 = 0x5053_5F4C_4956_000B;
+const MASK_SPLITTER: u64 = 0x5053_5F53_504C_000C;
+
+/// 派生相邻展开弹性面板之间垂直拖拽分割条的确定性节点键。
+#[must_use]
+pub fn panel_stack_splitter_key(stack_key: u64, upper_id: &str, lower_id: &str) -> u64 {
+    let pair = mix_key(
+        stable_reorder_item_id(upper_id),
+        stable_reorder_item_id(lower_id),
+    );
+    mix_key(mix_key(stack_key, MASK_SPLITTER), pair)
+}
+
+/// 由 `SplitterBar` 回调收集、等待在下一帧构建前结算的面板栈调高操作。
+#[derive(Clone, Debug)]
+pub enum PanelStackResizeOp {
+    /// 开始拖拽分割条（记录起始指针 Y 坐标）。
+    DragStart {
+        upper_id: String,
+        lower_id: String,
+        pointer_y: f32,
+    },
+    /// 拖拽移动分割条（实时更新相邻两面板权重）。
+    DragMove {
+        upper_id: String,
+        lower_id: String,
+        pointer_y: f32,
+    },
+    /// 结束拖拽分割条。
+    DragEnd {
+        upper_id: String,
+        lower_id: String,
+        pointer_y: f32,
+    },
+    /// 双击分割条将相邻面板对权重重置为配置默认值。
+    ResetPair { upper_id: String, lower_id: String },
+    /// 键盘无障碍微调分割条（正值向下增高上方面板，负值向上）。
+    Nudge {
+        upper_id: String,
+        lower_id: String,
+        delta_y: f32,
+    },
+}
+
+/// 活跃分割条拖拽的基准快照（保证连续拖拽过程无累积浮点漂移）。
+#[derive(Clone, Debug)]
+pub struct PanelStackResizeDrag {
+    pub upper_id: String,
+    pub lower_id: String,
+    pub start_pointer_y: f32,
+    pub start_upper_height: f32,
+    pub start_lower_height: f32,
+    pub upper_min: f32,
+    pub lower_min: f32,
+    pub default_upper_weight: f32,
+    pub default_lower_weight: f32,
+}
 
 /// 派生面板栈外层 `ScrollableArea` 的确定性节点键。
 #[must_use]
@@ -161,6 +217,8 @@ pub struct PanelStackConfig {
     pub drag_handle_visibility: DragHandleVisibility,
     /// 是否允许拖拽与键盘排序（默认 `true`）。
     pub allow_reorder: bool,
+    /// 是否允许在相邻且均展开的 `Flex` 面板之间垂直拖拽调高（默认 `false` 保持向后兼容）。
+    pub resizable_panels: bool,
     /// 可选自定义文案表（为 `None` 时自动使用 [`PanelStackLabels::current`] 跟随全局语种）。
     pub labels: Option<PanelStackLabels>,
     /// 可选宿主右键菜单扩展钩子（注入至顶部分区，非内置项交还宿主）。
@@ -179,6 +237,7 @@ impl fmt::Debug for PanelStackConfig {
             .field("density", &self.density)
             .field("drag_handle_visibility", &self.drag_handle_visibility)
             .field("allow_reorder", &self.allow_reorder)
+            .field("resizable_panels", &self.resizable_panels)
             .field("labels", &self.labels)
             .field(
                 "has_context_menu_hook",
@@ -204,6 +263,7 @@ impl PanelStackConfig {
             density: PanelStackDensity::Balanced,
             drag_handle_visibility: DragHandleVisibility::OnHover,
             allow_reorder: true,
+            resizable_panels: false,
             labels: None,
             on_context_menu_items: None,
             on_context_menu_action: None,
@@ -268,6 +328,13 @@ impl PanelStackConfig {
     #[must_use]
     pub const fn with_allow_reorder(mut self, allow_reorder: bool) -> Self {
         self.allow_reorder = allow_reorder;
+        self
+    }
+
+    /// 设置是否允许在相邻且均展开的 `Flex` 面板之间垂直拖拽调高（默认 `false`）。
+    #[must_use]
+    pub const fn with_resizable_panels(mut self, resizable_panels: bool) -> Self {
+        self.resizable_panels = resizable_panels;
         self
     }
 
@@ -577,6 +644,8 @@ pub struct PanelStackRuntimeState {
     pub scope: UiStateScope,
     /// 本帧配置的是否允许拖拽/键盘重排。
     pub allow_reorder: bool,
+    /// 本帧配置的是否允许在相邻且均展开的 `Flex` 面板之间垂直拖拽调高。
+    pub resizable_panels: bool,
     /// 本帧配置的密度预设。
     pub density: PanelStackDensity,
     /// 本帧配置的表面变体。
@@ -605,6 +674,10 @@ pub struct PanelStackRuntimeState {
     pub header_row_keys: FxHashMap<u64, String>,
     /// 当前显示顺序的 `(panel_id, item_container_key)` 列表（用于拖拽落点命中矩形采集）。
     pub ordered_item_keys: Vec<(String, u64)>,
+    /// 由 `SplitterBar` 回调收集、待结算的调高操作队列。
+    pub pending_resize_ops: Arc<Mutex<Vec<PanelStackResizeOp>>>,
+    /// 当前活跃的分割条拖拽基准快照。
+    pub active_resize_drag: Option<PanelStackResizeDrag>,
     /// 上一次水合时的存储代际号。
     hydrated_generation: Option<u64>,
     /// 上一次水合时的作用域快照（作用域变更时重新水合）。
@@ -619,6 +692,7 @@ impl Default for PanelStackRuntimeState {
             state: PanelStackState::new(),
             scope: UiStateScope::Ephemeral,
             allow_reorder: true,
+            resizable_panels: false,
             density: PanelStackDensity::Balanced,
             variant: PanelStackVariant::Sidebar,
             labels: PanelStackLabels::default(),
@@ -633,6 +707,8 @@ impl Default for PanelStackRuntimeState {
             header_main_keys: FxHashMap::default(),
             header_row_keys: FxHashMap::default(),
             ordered_item_keys: Vec::new(),
+            pending_resize_ops: Arc::new(Mutex::new(Vec::new())),
+            active_resize_drag: None,
             hydrated_generation: None,
             hydrated_scope: None,
             pending_host_menu_action: None,
@@ -645,6 +721,7 @@ impl fmt::Debug for PanelStackRuntimeState {
         f.debug_struct("PanelStackRuntimeState")
             .field("scope", &self.scope)
             .field("allow_reorder", &self.allow_reorder)
+            .field("resizable_panels", &self.resizable_panels)
             .field("items_len", &self.items.len())
             .field("context_menu_open", &self.context_menu.is_open())
             .field("context_menu_target_panel", &self.context_menu_target_panel)
@@ -677,10 +754,11 @@ impl PanelStackRuntimeState {
             return;
         }
         if let Some(persisted) = persisted {
-            self.state = PanelStackState::from_persisted(
+            self.state = PanelStackState::from_persisted_with_weights(
                 persisted.order.clone(),
                 persisted.expanded.clone(),
                 persisted.exclusive_mode,
+                &persisted.flex_weights,
             );
         }
         self.hydrated_generation = Some(hydration_generation);
@@ -696,6 +774,7 @@ impl PanelStackRuntimeState {
         let snapshot = PersistedPanelStackState {
             order: self.state.order.clone(),
             expanded: self.state.expanded.clone(),
+            flex_weights: unbound_widgets::sanitize_flex_weights(&self.state.flex_weights),
             exclusive_mode: self.state.exclusive_mode,
         };
         self.state.clear_dirty();
@@ -980,5 +1059,81 @@ mod tests {
                 target_height: 304.0,
             }
         );
+    }
+
+    #[test]
+    fn resizable_panels_default_false_and_persisted_flex_weights_roundtrip() {
+        let default_cfg =
+            PanelStackConfig::new(UiStateScope::Ephemeral, ScrollPersistence::Ephemeral);
+        assert!(!default_cfg.resizable_panels);
+        assert!(default_cfg.with_resizable_panels(true).resizable_panels);
+
+        // 旧快照缺失 flex_weights 字段时零报错反序列化。
+        let legacy: PersistedPanelStackState =
+            serde_json::from_str(r#"{"expanded":{"nav":true}}"#).expect("legacy json");
+        assert!(legacy.flex_weights.is_empty());
+
+        // 非正/非有限值在 sanitize 与水合时被清洗且不置脏标。
+        let mut dirty = legacy;
+        dirty.flex_weights.insert("nav".to_owned(), 2.25);
+        dirty.flex_weights.insert("zero".to_owned(), 0.0);
+        dirty.flex_weights.insert("neg".to_owned(), -0.5);
+        dirty.flex_weights.insert("nan".to_owned(), f32::NAN);
+
+        let sanitized = crate::persistence::sanitize_persisted_panel_stack_state(&dirty);
+        assert_eq!(sanitized.flex_weights.len(), 1);
+        assert_eq!(sanitized.flex_weights.get("nav").copied(), Some(2.25));
+
+        let mut rt = PanelStackRuntimeState::default();
+        rt.ensure_hydrated_from(1, &UiStateScope::Ephemeral, Some(&dirty));
+        assert!(!rt.state.is_dirty());
+        assert_eq!(rt.state.flex_weights.len(), 1);
+        assert_eq!(rt.state.effective_flex_weight("nav", 1.0), 2.25);
+
+        assert!(rt.state.set_flex_weight("fav", 1.75));
+        let (_, exported) = rt.take_dirty_persisted().expect("dirty snapshot");
+        assert_eq!(exported.flex_weights.get("fav").copied(), Some(1.75));
+    }
+
+    #[test]
+    fn keep_open_menu_and_patch_items_preserves_open_session() {
+        let mut menu = ContextMenuService::new();
+        let items = vec![
+            MenuItem::action("Show All")
+                .with_id("toggle_all")
+                .keep_open(true),
+            MenuItem::action("Item A")
+                .with_id("toggle_a")
+                .checked(true)
+                .keep_open(true),
+        ];
+        let token = menu
+            .open(Vec2::new(10.0, 10.0), 1, None, items)
+            .expect("open menu");
+
+        let interaction = menu
+            .activate_by_path(&[1], token)
+            .expect("activate keep_open item");
+        assert!(matches!(
+            interaction,
+            unbound_widgets::MenuInteraction::Toggled { .. }
+        ));
+        assert!(menu.is_open());
+        assert_eq!(menu.session_token(), token);
+
+        // 原地刷新派生项，保持菜单开启与会话令牌不变。
+        let rebuilt = vec![
+            MenuItem::action("Hide All")
+                .with_id("toggle_all")
+                .checked(false)
+                .keep_open(true),
+            MenuItem::action("Item A")
+                .with_id("toggle_a")
+                .checked(false)
+                .keep_open(true),
+        ];
+        assert!(menu.patch_items(token, rebuilt));
+        assert!(menu.is_open());
+        assert_eq!(menu.session_token(), token);
     }
 }

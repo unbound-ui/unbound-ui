@@ -339,3 +339,26 @@ fn tree_view_exposes_row_label_truncation_state_for_both_elided_and_horizontal_m
         assert!(st.is_row_label_truncated(ROW_LONG_ID));
     }
 }
+
+#[test]
+fn tree_view_pointer_move_updates_hovered_and_repaints() {
+    let rect = Rect::new(0.0, 0.0, 260.0, 200.0);
+    let app = Tree2dApp::new(rect, false, false);
+    let mut rt = AppRuntime::new(app, Vec2::new(640.0, 480.0));
+    let _ = rt.frame(0.0);
+
+    // 1. 指针移入第 1 行（y = 14.0）：hovered 更新为 ROW_SHORT_ID 且触发 PAINT 脏标。
+    let dirty_enter = rt.pointer_move(Vec2::new(80.0, 14.0));
+    assert!(dirty_enter.contains(DirtyFlags::PAINT));
+    assert_eq!(rt.context().hovered, Some(ROW_SHORT_ID));
+
+    // 2. 指针切换到第 2 行（y = 42.0）：hovered 更新为 ROW_LONG_ID 且触发 PAINT 脏标。
+    let dirty_switch = rt.pointer_move(Vec2::new(80.0, 42.0));
+    assert!(dirty_switch.contains(DirtyFlags::PAINT));
+    assert_eq!(rt.context().hovered, Some(ROW_LONG_ID));
+
+    // 3. 指针移出树视口（y = 300.0）：hovered 清空且触发 PAINT 脏标。
+    let dirty_leave = rt.pointer_move(Vec2::new(80.0, 300.0));
+    assert!(dirty_leave.contains(DirtyFlags::PAINT));
+    assert_eq!(rt.context().hovered, None);
+}

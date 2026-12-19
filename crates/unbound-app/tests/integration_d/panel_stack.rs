@@ -252,7 +252,7 @@ fn rect_center(r: Rect) -> Vec2 {
     Vec2::new(r.origin.x + r.width() * 0.5, r.origin.y + r.height() * 0.5)
 }
 
-fn click_at(rt: &mut AppRuntime<PanelStackTestApp>, pos: Vec2, button: PointerButton) {
+fn click_at<A: Application>(rt: &mut AppRuntime<A>, pos: Vec2, button: PointerButton) {
     let _ = rt.pointer_move(pos);
     let _ = rt.pointer_down(pos, button);
     let _ = rt.pointer_up(pos, button);
@@ -1286,5 +1286,196 @@ fn sidebar_show_dividers_toggle_switches_between_1px_rule_and_4px_group_spacing(
         "outer scroll view must not overflow when panels fit viewport: content_y={}, viewport_y={}",
         scroll_area.content_size.y,
         scroll_area.viewport.size.y
+    );
+}
+
+#[test]
+fn resizable_panels_inserts_splitter_only_between_expanded_flex_pairs() {
+    let app = PanelStackTestApp::new(UiStateScope::Ephemeral).with_dividers(false);
+    // 默认 resizable_panels == false 时不渲染分割条。
+    let rt = new_runtime(app, Vec2::new(320.0, 600.0));
+    let splitter_ab = unbound_app::panel_stack_splitter_key(STACK_KEY, "alpha", "beta");
+    let splitter_bc = unbound_app::panel_stack_splitter_key(STACK_KEY, "beta", "gamma");
+    assert!(rt.widget_rect(splitter_ab).is_none());
+    assert!(rt.widget_rect(splitter_bc).is_none());
+    drop(rt);
+
+    // 验证开启后仅在相邻展开 Flex 面板（beta, gamma）间插入分割条，折叠 beta 后消失。
+    struct ResizableApp;
+    impl Application for ResizableApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let mut root_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .height(Dim::percent(100.0));
+            root_desc.flex_shrink = 0.0;
+            ui.container(10, root_desc, |root| {
+                let config =
+                    PanelStackConfig::new(UiStateScope::Ephemeral, ScrollPersistence::Ephemeral)
+                        .with_dividers(false)
+                        .with_resizable_panels(true);
+                root.panel_stack(STACK_KEY, config, |stack| {
+                    stack.panel(
+                        PanelStackItem::new("alpha", "Alpha")
+                            .with_sizing(PanelSizing::intrinsic())
+                            .with_default_expanded(true),
+                        |body| {
+                            body.container(
+                                99_101,
+                                RawNodeDesc::container()
+                                    .width(Dim::percent(100.0))
+                                    .height(Dim::px(40.0)),
+                                |_| {},
+                            );
+                        },
+                    );
+                    stack.panel(
+                        PanelStackItem::new("beta", "Beta")
+                            .with_sizing(PanelSizing::flex_weighted(1.0, 72.0))
+                            .with_default_expanded(true),
+                        |_| {},
+                    );
+                    stack.panel(
+                        PanelStackItem::new("gamma", "Gamma")
+                            .with_sizing(PanelSizing::flex_weighted(2.0, 72.0))
+                            .with_default_expanded(true),
+                        |_| {},
+                    );
+                });
+            });
+        }
+    }
+    let mut rt = AppRuntime::new(ResizableApp, Vec2::new(320.0, 600.0));
+    rt.set_motion_policy(MotionPolicy::reduced());
+    rt.resize(Vec2::new(320.0, 600.0));
+    let _ = rt.frame(0.016);
+    let _ = rt.frame(0.016);
+
+    assert!(
+        rt.widget_rect(splitter_ab).is_none(),
+        "Intrinsic <-> Flex must not render a splitter bar"
+    );
+    assert!(
+        rt.widget_rect(splitter_bc).is_some(),
+        "Expanded Flex <-> Flex must render a SplitterBar"
+    );
+
+    // 折叠 beta 后，相邻展开 Flex 对消失，分割条必须被跳过。
+    let beta_hdr = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "beta"))
+        .expect("beta header");
+    click_at(&mut rt, rect_center(beta_hdr), PointerButton::Left);
+    assert!(
+        rt.widget_rect(splitter_bc).is_none(),
+        "collapsed Flex panel must skip splitter bar"
+    );
+}
+
+#[test]
+fn refresh_panel_stack_context_menu_updates_open_keep_open_menu() {
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let flag_for_items = Arc::clone(&flag);
+    let flag_for_action = Arc::clone(&flag);
+
+    struct KeepOpenMenuApp {
+        flag_items: Arc<std::sync::atomic::AtomicBool>,
+        flag_action: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl Application for KeepOpenMenuApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let fi = Arc::clone(&self.flag_items);
+            let fa = Arc::clone(&self.flag_action);
+            let mut root_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .height(Dim::percent(100.0));
+            root_desc.flex_shrink = 0.0;
+            ui.container(10, root_desc, |root| {
+                let config =
+                    PanelStackConfig::new(UiStateScope::Ephemeral, ScrollPersistence::Ephemeral)
+                        .with_on_context_menu_items(move |_| {
+                            let is_on = fi.load(Ordering::SeqCst);
+                            vec![
+                                unbound_widgets::MenuItem::action(if is_on {
+                                    "Hide All"
+                                } else {
+                                    "Show All"
+                                })
+                                .with_id("host_all")
+                                .keep_open(true),
+                                unbound_widgets::MenuItem::action("Item A")
+                                    .with_id("host_toggle")
+                                    .checked(is_on)
+                                    .keep_open(true),
+                            ]
+                        })
+                        .with_on_context_menu_action(move |_, id| {
+                            if id == "host_toggle" {
+                                let prev = fa.load(Ordering::SeqCst);
+                                fa.store(!prev, Ordering::SeqCst);
+                            }
+                        });
+                root.panel_stack(STACK_KEY, config, |stack| {
+                    stack.panel(PanelStackItem::new("alpha", "Alpha"), |_| {});
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        KeepOpenMenuApp {
+            flag_items: flag_for_items,
+            flag_action: flag_for_action,
+        },
+        Vec2::new(320.0, 400.0),
+    );
+    rt.set_motion_policy(MotionPolicy::reduced());
+    rt.resize(Vec2::new(320.0, 400.0));
+    let _ = rt.frame(0.016);
+    let _ = rt.frame(0.016);
+
+    // 右键标题栏打开菜单。
+    let alpha_hdr = rt
+        .widget_rect(panel_stack_header_main_key(STACK_KEY, "alpha"))
+        .expect("alpha header");
+    click_at(&mut rt, rect_center(alpha_hdr), PointerButton::Right);
+
+    // 翻转外部状态后调用 refresh_panel_stack_context_menu，菜单必须保持开启并刷新派生文案。
+    flag.store(false, Ordering::SeqCst);
+    assert!(rt.refresh_panel_stack_context_menu(STACK_KEY));
+    let _ = rt.frame(0.016);
+
+    let (is_open, has_show_all) = rt.with_state::<PanelStackRuntimeState, _>(STACK_KEY, |ps| {
+        let open = ps.context_menu.is_open();
+        let show_all = ps
+            .context_menu
+            .current_desc(180.0, 280.0, Rect::new(0.0, 0.0, 320.0, 400.0))
+            .is_some_and(|desc| desc.items.iter().any(|it| it.label == "Show All"));
+        (open, show_all)
+    });
+    assert!(is_open, "keep-open menu must stay open");
+    assert!(
+        has_show_all,
+        "refreshed menu must reflect updated derived label"
     );
 }
