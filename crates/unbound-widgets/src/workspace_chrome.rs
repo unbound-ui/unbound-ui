@@ -1488,7 +1488,7 @@ pub fn compute_fused_title_bar_layout(
 /// - `tab_strip`、`drag_strip_rect`、`inline_slot_rect` 与 `caption_buttons_rect` 两两面积交集恒为 `0`；
 /// - 槽位停靠时仍保留至少 [`TITLE_BAR_MIN_DRAG_WIDTH`] 的连续空白拖动带。
 #[must_use]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn compute_fused_title_bar_layout_with_inline_slot(
     bar_rect: Rect,
     items: &[WorkspaceTabVisualItem],
