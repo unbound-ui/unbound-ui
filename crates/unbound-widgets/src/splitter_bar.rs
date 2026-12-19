@@ -770,6 +770,10 @@ impl SplitterBar {
 impl UiWidget for SplitterBar {
     type State = SplitterBarState;
 
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         if self.desc.is_horizontal() {
             Vec2::new(
@@ -843,6 +847,15 @@ impl UiWidget for SplitterBar {
                 if let Some(cb) = &self.on_drag_end {
                     cb(*pos);
                 }
+                WidgetReduceOutcome::consumed()
+            }
+            WidgetInputEvent::PointerCancel => {
+                if !state.dragging {
+                    return WidgetReduceOutcome::ignored();
+                }
+                state.dragging = false;
+                state.snapped = false;
+                state.drag_origin = None;
                 WidgetReduceOutcome::consumed()
             }
             WidgetInputEvent::Command { id, .. } if self.keyboard_resize => {

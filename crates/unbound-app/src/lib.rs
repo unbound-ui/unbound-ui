@@ -1198,6 +1198,8 @@ pub trait ErasedUiWidget: Send + Sync + core::fmt::Debug {
     fn intrinsic_size_erased(&self, text_ctx: &mut unbound_widgets::TextCtx<'_>) -> Vec2;
     /// 声明该控件是否接受指定鼠标按键的指针按下/释放/拖拽输入（默认仅 `PointerButton::Left`）。
     fn accepts_pointer_button_erased(&self, button: PointerButton) -> bool;
+    /// 声明该控件在指针按下捕获期间是否属于直接操纵/拖拽型交互控件。
+    fn claims_pointer_drag_erased(&self) -> bool;
     /// 将输入事件直接 reduce 到局部控件状态，返回消费状态与可选语义意图。
     fn reduce_erased(
         &self,
@@ -1255,6 +1257,10 @@ impl<W: unbound_widgets::UiWidget> ErasedUiWidget for W {
 
     fn accepts_pointer_button_erased(&self, button: PointerButton) -> bool {
         self.accepts_pointer_button(button)
+    }
+
+    fn claims_pointer_drag_erased(&self) -> bool {
+        self.claims_pointer_drag()
     }
 
     fn reduce_erased(
@@ -23710,11 +23716,71 @@ impl<A: Application> AppRuntime<A> {
         self.has_tooltip_blocking_overlay_for_anchor(self.managed_tooltip.active_anchor)
     }
 
+    /// 判断当前是否应抑制指针悬停驱动的托管 Tooltip（指针按下、捕获或直接操纵拖拽期间）。
+    fn is_pointer_tooltip_suppressed(&self) -> bool {
+        self.router.pointer().pressed().is_some()
+            || self.router.pointer().capture().is_some()
+            || self.active_context_menu_slider_drag.is_some()
+            || self.active_split_drag.is_some()
+            || self.popup_resize_session.is_dragging()
+            || self.active_flyout_resize_drag.is_some()
+            || self.active_modal_resize_drag
+    }
+
+    /// 判断当前是否处于直接操纵控件的指针捕获/拖拽会话中（滑块、菜单滑块、滚动条、
+    /// 分栏条、弹窗缩放、可拖拽/可刷选 `UiWidget` 等）。
+    ///
+    /// 此类会话由控件独占指针捕获；运行时在其激活期间必须抑制鼠标 `Hold` / `Drag`
+    /// 快捷键抢占，避免拖住或按住不动时捕获被意外取消并导致值复原。
+    fn has_active_direct_manipulation_capture(&self) -> bool {
+        if self.active_context_menu_slider_drag.is_some()
+            || self.active_split_drag.is_some()
+            || self.popup_resize_session.is_dragging()
+            || self.active_flyout_resize_drag.is_some()
+            || self.active_modal_resize_drag
+            || self.performance.is_dragging()
+        {
+            return true;
+        }
+        if !self.scroll_areas.is_empty() {
+            let store = self.widget_state.borrow();
+            if self.scroll_areas.iter().any(|area| {
+                store
+                    .get::<unbound_widgets::ScrollState>(area.id)
+                    .is_some_and(|st| st.dragging().is_some())
+            }) {
+                return true;
+            }
+        }
+        let Some(target) = self
+            .router
+            .pointer()
+            .capture()
+            .or_else(|| self.router.pointer().pressed())
+        else {
+            return false;
+        };
+        let Some(owner_key) = self.resolve_mounted_widget_key(target) else {
+            return false;
+        };
+        self.mounted_widgets
+            .get(&owner_key)
+            .is_some_and(|(_, widget)| {
+                widget.claims_pointer_drag_erased()
+                    && self
+                        .active_pointer_down_button
+                        .is_none_or(|btn| widget.accepts_pointer_button_erased(btn))
+            })
+    }
+
     fn handle_managed_tooltip_timer(&mut self, token: TimerToken) -> bool {
         if self.managed_tooltip.pending_timer != Some(token) {
             return false;
         }
-        if !self.ctx.window_focused || self.has_tooltip_blocking_overlay() {
+        if !self.ctx.window_focused
+            || self.has_tooltip_blocking_overlay()
+            || self.is_pointer_tooltip_suppressed()
+        {
             let now_ms = self.now_ms();
             let _ = self.managed_tooltip.hide(&mut self.timers, now_ms);
             return true;
@@ -23741,6 +23807,15 @@ impl<A: Application> AppRuntime<A> {
     }
 
     fn update_managed_tooltip_pointer(&mut self) -> bool {
+        if self.is_pointer_tooltip_suppressed() {
+            self.managed_tooltip.last_pointer_hover = None;
+            self.managed_tooltip.cancel_timer(&mut self.timers);
+            return if self.managed_tooltip.source == Some(TooltipTriggerSource::Pointer) {
+                self.dismiss_managed_tooltip(false)
+            } else {
+                false
+            };
+        }
         let hovered = self.resolve_tooltip_anchor(self.router.hover());
         if hovered == self.managed_tooltip.last_pointer_hover {
             return false;
@@ -25086,9 +25161,18 @@ impl<A: Application> AppRuntime<A> {
                 .map(|(_, target)| target.clone());
             let ctx_owned = self.collect_shortcut_contexts_with_pointer(locked_pt.as_ref());
             let ctx_refs: Vec<&str> = ctx_owned.iter().map(String::as_str).collect();
-            let matches = self
+            let mut matches = self
                 .shortcut_engine
                 .process(ShortcutInputEvent::Tick { now: self.time }, &ctx_refs);
+            if self.has_active_direct_manipulation_capture() {
+                // 直接操纵控件（滑块、进度条、分栏、滚动条、取色器等）持有指针捕获期间，
+                // 屏蔽鼠标长按快捷键抢占，防止按住不动时静默丢弃捕获导致滑块/控件状态复原。
+                matches.retain(|m| {
+                    !(m.phase == TriggerPhase::Hold
+                        && matches!(m.chord.key, unbound_input::InputKey::Mouse(_)))
+                });
+            }
+            let mut cancel_dirty = DirtyFlags::NONE;
             if matches.iter().any(|m| {
                 m.phase == TriggerPhase::Hold
                     && matches!(m.chord.key, unbound_input::InputKey::Mouse(_))
@@ -25096,11 +25180,14 @@ impl<A: Application> AppRuntime<A> {
                 if let Some(btn) = self.resolve_consumed_mouse_button(&matches) {
                     self.shortcut_consumed_pointer_button = Some(btn);
                 }
-                let _ = self.router.cancel();
+                let cancelled = self.router.cancel();
                 self.sync_router_context();
+                if let Some(ev) = cancelled {
+                    cancel_dirty = self.reduce_pointer(ev);
+                }
             }
-            shortcut_dirty =
-                self.dispatch_shortcut_matches_with_pointer(matches, locked_pt.as_ref());
+            shortcut_dirty = cancel_dirty
+                .merge(self.dispatch_shortcut_matches_with_pointer(matches, locked_pt.as_ref()));
         }
         let mut readonly_tick_dirty = DirtyFlags::NONE;
         let dt_ms = (clock_dt.max(0.0) * 1000.0).round() as u32;
@@ -25967,7 +26054,10 @@ impl<A: Application> AppRuntime<A> {
         if let Some(ps_flags) = self.try_panel_stack_pointer_move(effective_pos) {
             return flags.merge(ps_flags);
         }
-        if !self.shortcut_engine.bindings().is_empty() && !self.ctx.ime_preedit_active {
+        if !self.shortcut_engine.bindings().is_empty()
+            && !self.ctx.ime_preedit_active
+            && !self.has_active_direct_manipulation_capture()
+        {
             let locked_pt = self
                 .locked_pointer_target
                 .as_ref()
@@ -25985,8 +26075,11 @@ impl<A: Application> AppRuntime<A> {
                 if let Some(btn) = self.resolve_consumed_mouse_button(&matches) {
                     self.shortcut_consumed_pointer_button = Some(btn);
                 }
-                let _ = self.router.cancel();
+                let cancelled = self.router.cancel();
                 self.sync_router_context();
+                if let Some(ev) = cancelled {
+                    flags = flags.merge(self.reduce_pointer(ev));
+                }
                 flags = flags.merge(DirtyFlags::PAINT).merge(
                     self.dispatch_shortcut_matches_with_pointer(matches, locked_pt.as_ref()),
                 );
@@ -26925,6 +27018,9 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         self.sync_router_context();
+        if self.update_managed_tooltip_pointer() {
+            flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
         self.mark(flags.merge(DirtyFlags::PAINT));
         flags
     }
@@ -27079,6 +27175,8 @@ impl<A: Application> AppRuntime<A> {
         };
         let up_pointer_target =
             up_hit_node.and_then(|node| self.resolve_pointer_target_context(node));
+        let suppress_release_shortcut =
+            !was_press_consumed && self.has_active_direct_manipulation_capture();
         let mut shortcut_release_matches = Vec::new();
         if !self.shortcut_engine.bindings().is_empty() && !self.ctx.ime_preedit_active {
             let chord = self.build_mouse_chord(button);
@@ -27109,7 +27207,9 @@ impl<A: Application> AppRuntime<A> {
                     }
                 });
             }
-            shortcut_release_matches = matches;
+            if !suppress_release_shortcut {
+                shortcut_release_matches = matches;
+            }
         }
         if !shortcut_release_matches.is_empty() || was_press_consumed {
             if self.active_pointer_down_button == Some(button) {
@@ -27200,6 +27300,7 @@ impl<A: Application> AppRuntime<A> {
         self.locked_pointer_target = None;
         self.shortcut_consumed_pointer_button = None;
         self.active_pointer_down_button = None;
+        self.shortcut_engine.clear_transient();
         self.scale_osd_captured_left = false;
         let _ = self.ctx.set_scale_osd_pressed(None);
         self.app_cursor_override = None;
@@ -39294,17 +39395,6 @@ impl<A: Application> AppRuntime<A> {
                 } else if let Some(owner_key) = self.resolve_mounted_widget_key(*node)
                     && let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned()
                     && widget.accepts_pointer_button_erased(*button)
-                    && (widget.as_any().is::<SliderDesc>()
-                        || widget.as_any().is::<unbound_widgets::CodeEditorDesc>()
-                        || widget.as_any().is::<unbound_widgets::ReadOnlyInputDesc>()
-                        || widget.as_any().is::<unbound_widgets::SelectableTextDesc>()
-                        || widget.as_any().is::<unbound_widgets::AlertDesc>()
-                        || widget.as_any().is::<unbound_widgets::ToastEntry>()
-                        || widget.as_any().is::<unbound_widgets::BannerDesc>()
-                        || widget.as_any().is::<unbound_widgets::notice::NoticeEntry>()
-                        || widget
-                            .as_any()
-                            .is::<crate::notice_host::ManagedNoticeCardWidget>())
                 {
                     let w_evt = unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
                     let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)
@@ -39360,6 +39450,40 @@ impl<A: Application> AppRuntime<A> {
                                 widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                             }
                             widget_consumed = true;
+                        }
+                    }
+                }
+            }
+            AppEvent::PointerCancel { target } => {
+                if self.icon_motions.on_release_all(self.ctx.motion_policy) {
+                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                }
+                let cancel_targets: Vec<u64> = if let Some(target_key) = target {
+                    self.resolve_mounted_widget_key(*target_key)
+                        .into_iter()
+                        .collect()
+                } else {
+                    self.mounted_widgets
+                        .iter()
+                        .filter_map(|(&k, (_, w))| w.claims_pointer_drag_erased().then_some(k))
+                        .collect()
+                };
+                let w_evt = unbound_widgets::WidgetInputEvent::PointerCancel;
+                for owner_key in cancel_targets {
+                    if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
+                        let sub_key = target.filter(|&tk| tk != owner_key);
+                        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(owner_key)
+                            .with_sub_key(sub_key)
+                            .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64)
+                            .with_modifiers(self.current_pointer_modifiers());
+                        let mut store = self.widget_state.borrow_mut();
+                        let changed = widget
+                            .reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store)
+                            .consumed;
+                        drop(store);
+                        if changed {
+                            self.force_rebuild = true;
+                            widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                         }
                     }
                 }

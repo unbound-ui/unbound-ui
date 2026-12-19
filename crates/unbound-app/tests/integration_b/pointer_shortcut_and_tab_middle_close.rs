@@ -831,3 +831,296 @@ fn key_repeat_drag_blur_clear_transient_and_hotkey_input_mouse_wheel_recording()
         .map(|c| c.key);
     assert_eq!(wheel_key, Some(InputKey::Wheel(WheelDirection::Down)));
 }
+
+/// 回归测试（Issue #2414）：
+/// 1. 拖拽 `Slider` 后按住鼠标左键不动超过 `hold_threshold`（0.45s）与 `TOOLTIP_DELAY_MS`（500ms），
+///    即使全局注册了左键 `Hold` / `Drag` 快捷键且滑块绑定了托管 Tooltip：
+///    - 不得触发鼠标长按/拖拽快捷键；
+///    - `ctx.pressed` 与捕获态必须持续保持，外部按 `ctx.pressed == Some(key)` 同步的应用不得回写旧值导致滑块复原；
+///    - 托管 Tooltip 必须保持抑制不弹出。
+/// 2. 同样验证点击滑块轨道后原地按住不动（未超过 `click_slop`）也不会被鼠标 `Hold` 快捷键抢占取消。
+/// 3. 验证同类可拖拽控件（`MediaProgressBarDesc`、`ColorPickerDesc`、`NumberInputDesc`、`SplitPaneDesc`）
+///    在首次 `DragStart` 即响应拖拽、按住不动不丢捕获，且在外部合法 `cancel_pointer()` 时通过
+///    `WidgetInputEvent::PointerCancel` 正确复位内部拖拽/刷选标志。
+#[test]
+fn slider_and_draggable_widgets_preserve_capture_on_drag_and_hold_still() {
+    use unbound_widgets::{
+        ColorPickerDesc, ColorPickerState, MediaProgressBarDesc, MediaProgressBarState,
+        NumberInputDesc, NumberInputState, SliderDesc, SplitPane, SplitPaneState, TooltipDesc,
+    };
+
+    const SLIDER_KEY: u64 = 0x51_0001;
+    const PROGRESS_KEY: u64 = 0x51_0002;
+    const COLOR_KEY: u64 = 0x51_0003;
+    const NUMBER_KEY: u64 = 0x51_0004;
+    const SPLIT_KEY: u64 = 0x51_0005;
+
+    struct DragHoldAuditApp {
+        commands: Vec<(CommandId, TriggerPhase)>,
+    }
+
+    impl Application for DragHoldAuditApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) {}
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.column(0x51_0000, |ui| {
+                ui.slider(
+                    SLIDER_KEY,
+                    SliderDesc::new(Rect::new(0.0, 0.0, 240.0, 28.0), "Volume", 20.0, 0.0, 100.0),
+                );
+                ui.tooltip_for(
+                    SLIDER_KEY,
+                    TooltipDesc::new(
+                        Rect::new(0.0, 0.0, 240.0, 28.0),
+                        Rect::new(0.0, 0.0, 600.0, 560.0),
+                        Vec2::new(120.0, 28.0),
+                    ),
+                );
+                ui.media_progress_bar(
+                    PROGRESS_KEY,
+                    MediaProgressBarDesc::new(Rect::new(0.0, 0.0, 240.0, 28.0)),
+                );
+                ui.color_picker(
+                    COLOR_KEY,
+                    ColorPickerDesc::new(Rect::new(0.0, 0.0, 240.0, 140.0)),
+                );
+                ui.number_input(
+                    NUMBER_KEY,
+                    NumberInputDesc::new(Rect::new(0.0, 0.0, 240.0, 32.0), 0.0, 100.0)
+                        .with_step(1.0),
+                );
+                let mut split_pane = SplitPane::horizontal();
+                split_pane.desc.rect = Rect::new(0.0, 0.0, 240.0, 80.0);
+                ui.split_pane_with(SPLIT_KEY, split_pane, |_| {}, |_| {});
+            });
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Command { id, phase, .. } = event {
+                self.commands.push((id, phase));
+                return EventOutcome::new(DirtyFlags::PAINT);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        DragHoldAuditApp {
+            commands: Vec::new(),
+        },
+        Vec2::new(600.0, 560.0),
+    );
+    // 注册最严苛的全局左键 Hold + Drag 快捷键（模拟画布/播放器全局鼠标手势）
+    rt.register_command(
+        CommandMeta::new("test.left_hold", "Left Hold", "Test").with_default_binding(
+            DefaultBinding::new(InputChord::mouse(MouseButton::Left), TriggerPhase::Hold),
+        ),
+    );
+    rt.register_command(
+        CommandMeta::new("test.left_drag_right", "Left Drag Right", "Test").with_default_binding(
+            DefaultBinding::new(
+                InputChord::mouse(MouseButton::Left),
+                TriggerPhase::Drag(DragDirection::Right),
+            ),
+        ),
+    );
+    let _ = rt.frame(0.0);
+
+    // 1. 拖拽 Slider 后按住鼠标左键不动 1.2 秒（超过 hold_threshold=0.45s 与 tooltip=500ms）
+    let slider_rect = rt.widget_rect(SLIDER_KEY).expect("slider rect");
+    let start_pos = Vec2::new(
+        slider_rect.origin.x + slider_rect.width() * 0.2,
+        slider_rect.center().y,
+    );
+    let drag_pos = Vec2::new(
+        slider_rect.origin.x + slider_rect.width() * 0.75,
+        slider_rect.center().y,
+    );
+    rt.pointer_move(start_pos);
+    let _ = rt.frame(0.1);
+    rt.pointer_down(start_pos, PointerButton::Left);
+    rt.pointer_move(drag_pos);
+    let _ = rt.frame(0.016);
+    let dragged_val = rt.context().slider_value(SLIDER_KEY).expect("slider value");
+    assert!(
+        dragged_val > 60.0,
+        "dragging slider right must advance value, got {dragged_val}"
+    );
+    assert_eq!(rt.context().pressed, Some(SLIDER_KEY));
+
+    // 按住不动推进多帧超过 1.2 秒（每帧模拟真实业务：非 pressed 时回写旧值 20.0）：
+    // 位置绝不得复原，捕获不得丢失，Tooltip 不得弹出
+    for _ in 0..12 {
+        if rt.context().pressed != Some(SLIDER_KEY) {
+            rt.context().set_slider_value(SLIDER_KEY, 20.0);
+        }
+        let _ = rt.frame(0.1);
+    }
+    assert_eq!(
+        rt.context().pressed,
+        Some(SLIDER_KEY),
+        "holding mouse still after dragging slider must keep pressed/capture"
+    );
+    let held_val = rt.context().slider_value(SLIDER_KEY).expect("slider value");
+    assert!(
+        (held_val - dragged_val).abs() < 1e-3,
+        "slider value must not revert while holding still: dragged={dragged_val}, held={held_val}"
+    );
+    assert!(
+        rt.app().commands.is_empty(),
+        "global mouse Hold/Drag shortcuts must not hijack slider drag: {:?}",
+        rt.app().commands
+    );
+    assert_eq!(
+        rt.active_managed_tooltip(),
+        None,
+        "managed tooltip must remain suppressed while dragging/holding slider"
+    );
+    rt.pointer_up(drag_pos, PointerButton::Left);
+
+    // 2. 点击滑块轨道后原地按住不动（未超过 click_slop）：同样不得被左键 Hold 抢占复原
+    let jump_pos = Vec2::new(
+        slider_rect.origin.x + slider_rect.width() * 0.85,
+        slider_rect.center().y,
+    );
+    rt.pointer_down(jump_pos, PointerButton::Left);
+    let _ = rt.frame(0.016);
+    let jumped_val = rt.context().slider_value(SLIDER_KEY).expect("slider value");
+    assert!(
+        jumped_val > 70.0,
+        "jump value expected > 70, got {jumped_val}"
+    );
+    for _ in 0..8 {
+        if rt.context().pressed != Some(SLIDER_KEY) {
+            rt.context().set_slider_value(SLIDER_KEY, 20.0);
+        }
+        let _ = rt.frame(0.1);
+    }
+    assert_eq!(rt.context().pressed, Some(SLIDER_KEY));
+    let still_val = rt.context().slider_value(SLIDER_KEY).expect("slider value");
+    assert!(
+        (still_val - jumped_val).abs() < 1e-3,
+        "slider clicked and held still must not revert: jumped={jumped_val}, still={still_val}"
+    );
+    assert!(rt.app().commands.is_empty());
+    rt.pointer_up(jump_pos, PointerButton::Left);
+
+    // 3. MediaProgressBarDesc：拖拽 + 按住不动不丢 scrubbing，且 cancel_pointer 触发 PointerCancel 复位
+    let prog_rect = rt.widget_rect(PROGRESS_KEY).expect("progress rect");
+    let prog_start = Vec2::new(
+        prog_rect.origin.x + prog_rect.width() * 0.2,
+        prog_rect.center().y,
+    );
+    let prog_drag = Vec2::new(
+        prog_rect.origin.x + prog_rect.width() * 0.75,
+        prog_rect.center().y,
+    );
+    rt.pointer_down(prog_start, PointerButton::Left);
+    rt.pointer_move(prog_drag);
+    for _ in 0..8 {
+        let _ = rt.frame(0.1);
+    }
+    assert!(
+        rt.state_store()
+            .get::<MediaProgressBarState>(PROGRESS_KEY)
+            .is_some_and(|st| st.is_scrubbing()),
+        "MediaProgressBar must remain scrubbing while held still"
+    );
+    assert!(rt.app().commands.is_empty());
+    rt.cancel_pointer();
+    assert!(
+        rt.state_store()
+            .get::<MediaProgressBarState>(PROGRESS_KEY)
+            .is_some_and(|st| !st.is_scrubbing()),
+        "cancel_pointer must clear MediaProgressBar scrubbing via PointerCancel"
+    );
+
+    // 4. NumberInputDesc：拖拽 + 按住不动不丢 dragging，且 cancel_pointer 复位
+    let num_rect = rt.widget_rect(NUMBER_KEY).expect("number rect");
+    let num_start = Vec2::new(num_rect.origin.x + 30.0, num_rect.center().y);
+    let num_drag = Vec2::new(num_rect.origin.x + 90.0, num_rect.center().y);
+    rt.pointer_down(num_start, PointerButton::Left);
+    rt.pointer_move(num_drag);
+    for _ in 0..8 {
+        let _ = rt.frame(0.1);
+    }
+    assert!(
+        rt.state_store()
+            .get::<NumberInputState>(NUMBER_KEY)
+            .is_some_and(|st| st.is_dragging()),
+        "NumberInput must remain dragging while held still"
+    );
+    rt.cancel_pointer();
+    assert!(
+        rt.state_store()
+            .get::<NumberInputState>(NUMBER_KEY)
+            .is_some_and(|st| !st.is_dragging()),
+        "cancel_pointer must clear NumberInput dragging via PointerCancel"
+    );
+
+    // 5. ColorPickerDesc：拖拽 + 按住不动不丢 active，且 cancel_pointer 复位
+    let color_rect = rt.widget_rect(COLOR_KEY).expect("color rect");
+    let color_start = Vec2::new(color_rect.origin.x + 30.0, color_rect.origin.y + 30.0);
+    let color_drag = Vec2::new(color_rect.origin.x + 80.0, color_rect.origin.y + 60.0);
+    rt.pointer_down(color_start, PointerButton::Left);
+    rt.pointer_move(color_drag);
+    for _ in 0..8 {
+        let _ = rt.frame(0.1);
+    }
+    assert!(
+        rt.state_store()
+            .get::<ColorPickerState>(COLOR_KEY)
+            .is_some_and(|st| st.active().is_some()),
+        "ColorPicker must remain active while held still"
+    );
+    rt.cancel_pointer();
+    assert!(
+        rt.state_store()
+            .get::<ColorPickerState>(COLOR_KEY)
+            .is_some_and(|st| st.active().is_none()),
+        "cancel_pointer must clear ColorPicker active part via PointerCancel"
+    );
+
+    // 6. SplitPaneDesc：拖拽 + 按住不动不丢 dragging，且 cancel_pointer 复位
+    let split_rect = rt.widget_rect(SPLIT_KEY).expect("split rect");
+    let split_start = split_rect.center();
+    let split_drag = Vec2::new(split_start.x + 30.0, split_start.y);
+    rt.pointer_down(split_start, PointerButton::Left);
+    rt.pointer_move(split_drag);
+    for _ in 0..8 {
+        let _ = rt.frame(0.1);
+    }
+    assert!(
+        rt.state_store()
+            .get::<SplitPaneState>(SPLIT_KEY)
+            .is_some_and(|st| st.dragging),
+        "SplitPane must remain dragging while held still"
+    );
+    rt.cancel_pointer();
+    assert!(
+        rt.state_store()
+            .get::<SplitPaneState>(SPLIT_KEY)
+            .is_some_and(|st| !st.dragging),
+        "cancel_pointer must clear SplitPane dragging via PointerCancel"
+    );
+
+    // 7. 空白背景表面仍可正常触发左键 Hold 快捷键（不得误伤非直接操纵表面）
+    let empty_pos = Vec2::new(595.0, 555.0);
+    rt.pointer_down(empty_pos, PointerButton::Left);
+    let _ = rt.frame(0.6);
+    rt.pointer_up(empty_pos, PointerButton::Left);
+    assert!(
+        rt.app()
+            .commands
+            .iter()
+            .any(|(id, phase)| id.as_str() == "test.left_hold" && *phase == TriggerPhase::Hold),
+        "global mouse Hold shortcut must still fire on empty non-widget surface"
+    );
+}

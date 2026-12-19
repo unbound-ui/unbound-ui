@@ -513,7 +513,9 @@ pub(crate) fn reduce_notice_selection(
             let idx = hit_test_selectable_lines(full_text, lines, *pos);
             state.selection_mut().update_drag(full_text, idx)
         }
-        WidgetInputEvent::PointerUp { .. } => state.selection_mut().end_drag(),
+        WidgetInputEvent::PointerUp { .. } | WidgetInputEvent::PointerCancel => {
+            state.selection_mut().end_drag()
+        }
         WidgetInputEvent::Command { id, .. } => match id.as_str() {
             unbound_input::commands::builtin_commands::TEXT_SELECT_ALL => {
                 state.select_all(full_text)
@@ -934,6 +936,10 @@ pub fn render_selectable_text(
 impl UiWidget for SelectableTextDesc {
     type State = SelectableTextState;
 
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
     fn initial_state(&self) -> Self::State {
         SelectableTextState::new(self.text.clone())
     }
@@ -993,7 +999,9 @@ impl UiWidget for SelectableTextDesc {
                     let idx = hit_test_selectable_lines(&self.text, &lines, *pos);
                     state.selection_mut().update_drag(&self.text, idx)
                 }
-                WidgetInputEvent::PointerUp { .. } => state.selection_mut().end_drag(),
+                WidgetInputEvent::PointerUp { .. } | WidgetInputEvent::PointerCancel => {
+            state.selection_mut().end_drag()
+        }
                 WidgetInputEvent::Command { id, .. } => match id.as_str() {
                     unbound_input::commands::builtin_commands::TEXT_SELECT_ALL => {
                         state.select_all()
