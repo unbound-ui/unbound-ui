@@ -77,6 +77,10 @@ pub mod bc7_assets;
 pub mod canvas_camera;
 mod caret_blink;
 use caret_blink::{CaretBlinkController, CaretBlinkSnapshot};
+pub mod clipboard_screenshot;
+pub use clipboard_screenshot::{
+    ClipboardScreenshotError, ClipboardScreenshotStage, PendingClipboardScreenshot,
+};
 pub mod clock;
 pub mod collapsible_split_pane;
 pub use collapsible_split_pane::{
@@ -3115,6 +3119,27 @@ impl AppContext {
         self.clipboard
             .borrow_mut()
             .clear()
+            .map_err(|err| err.to_string())
+    }
+
+    /// 从当前激活的剪贴板提供者读取 RGBA8 图像（`width, height, rgba`），并返回底层错误。
+    pub fn try_clipboard_get_image_rgba(&self) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+        self.clipboard
+            .borrow_mut()
+            .read_image_rgba()
+            .map_err(|err| err.to_string())
+    }
+
+    /// 向当前激活的剪贴板提供者写入 RGBA8 图像，并返回底层错误。
+    pub fn try_clipboard_set_image_rgba(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), String> {
+        self.clipboard
+            .borrow_mut()
+            .write_image_rgba(width, height, rgba)
             .map_err(|err| err.to_string())
     }
 
@@ -20706,6 +20731,10 @@ pub struct AppRuntime<A: Application> {
     pending_frame_pixel_history: Option<(u64, [u32; 2])>,
     /// 待在下一 GPU 帧执行的 Frame 面板当前纹理 PNG 私有目录导出请求。
     pending_frame_export: bool,
+    /// 待处理的两帧隔离异步区域截图槽位。
+    pending_clipboard_screenshot: Option<PendingClipboardScreenshot>,
+    /// 最近一次区域截图的结果状态（成功时为物理像素 `(width, height)`）。
+    last_clipboard_screenshot_feedback: Option<Result<(u32, u32), ClipboardScreenshotError>>,
     /// `Frame` 面板画布最近一次左键点击时间戳（毫秒，用于双击重置 Fit）。
     frame_last_canvas_click_ms: Option<u64>,
     /// 待提交给 GPU 的 VRAM PNG 导出请求资源 ID。
@@ -21157,6 +21186,8 @@ impl<A: Application> AppRuntime<A> {
             frame_pixel_history_cache: None,
             pending_frame_pixel_history: None,
             pending_frame_export: false,
+            pending_clipboard_screenshot: None,
+            last_clipboard_screenshot_feedback: None,
             frame_last_canvas_click_ms: None,
             pending_vram_export: None,
             active_vram_readback: None,
@@ -25086,6 +25117,21 @@ impl<A: Application> AppRuntime<A> {
     /// 清空当前激活的剪贴板提供者内容并返回底层错误。
     pub fn try_clipboard_clear(&self) -> Result<(), String> {
         self.ctx.try_clipboard_clear()
+    }
+
+    /// 从当前激活的剪贴板提供者读取 RGBA8 图像（`width, height, rgba`）并返回底层错误。
+    pub fn try_clipboard_get_image_rgba(&self) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+        self.ctx.try_clipboard_get_image_rgba()
+    }
+
+    /// 向当前激活的剪贴板提供者写入 RGBA8 图像并返回底层错误。
+    pub fn try_clipboard_set_image_rgba(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), String> {
+        self.ctx.try_clipboard_set_image_rgba(width, height, rgba)
     }
 
     /// 按需基于当前帧布局树执行 `unbound-headless` 7 条纯函数几何规则体检（零常态开销）。

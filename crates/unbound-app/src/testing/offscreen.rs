@@ -778,6 +778,9 @@ impl<A: Application> OffscreenTestHarness<A> {
             let _ = self.runtime.prepare_docked_preview_slots(&mut renderer);
             let _ = self.runtime.poll_pending_frame_pixel_history(&mut renderer);
             let _ = self.runtime.poll_pending_frame_export(&mut renderer);
+            let _ = self
+                .runtime
+                .poll_pending_clipboard_screenshot(&mut renderer);
             renderer.set_live_diagnostic_mode(self.runtime.desired_live_diagnostic_mode());
             let effective_scale = self.runtime.context().effective_scale();
             let camera = Camera::ui((actual_w as f32, actual_h as f32), effective_scale);
