@@ -686,7 +686,8 @@ fn f9_overlay_pointer_hover_consumes_clicks_and_drag_clamps_with_blur_downgrade(
     let before_clicks = h.state().host_bg_clicks;
     h.runtime_mut().pointer_move(drag_start);
     h.settle_frame();
-    h.runtime_mut().pointer_down(drag_start, PointerButton::Left);
+    h.runtime_mut()
+        .pointer_down(drag_start, PointerButton::Left);
     assert!(h.runtime().performance().is_dragging());
 
     // 拖拽移动并渲染一帧：验证跳过模糊 Pass（FrameReport.backdrops 为空）。
@@ -736,4 +737,123 @@ fn f9_overlay_pointer_hover_consumes_clicks_and_drag_clamps_with_blur_downgrade(
         Vec2::ZERO,
         "Corner button must clear custom drag offset"
     );
+}
+
+/// 验收 9（#2309）：悬停全部 5 个工具按钮与 4 个 Metric Tab 均触发 `managed_tooltip`，
+/// Tooltip 文案与 `sub_a11y` 同源、纯穿透不抢焦、渲染 Z 严格高于 F9 浮层且低于 `FocusRing`，
+/// `click_through == true` 时零锚点零 Tooltip。
+#[test]
+fn f9_overlay_tooltip_hover_z_order_passthrough_and_click_through_zero() {
+    let mut h = new_harness(false);
+    let baseline_world_nodes = h.host_world_node_count();
+
+    // 聚焦宿主 A 并开启 F9 浮层。
+    h.tab();
+    h.assert_focused(Some(CHILD_A_KEY));
+    h.key_tap(AppKey::F(9), Modifiers::default());
+    h.settle_frame();
+
+    let all_control_keys = [
+        pause_button_key(MANAGED_PERF_MONITOR_KEY),
+        copy_button_key(MANAGED_PERF_MONITOR_KEY),
+        corner_button_key(MANAGED_PERF_MONITOR_KEY),
+        toggle_button_key(MANAGED_PERF_MONITOR_KEY),
+        expand_button_key(MANAGED_PERF_MONITOR_KEY),
+        metric_tab_key(MANAGED_PERF_MONITOR_KEY, 0),
+        metric_tab_key(MANAGED_PERF_MONITOR_KEY, 1),
+        metric_tab_key(MANAGED_PERF_MONITOR_KEY, 2),
+        metric_tab_key(MANAGED_PERF_MONITOR_KEY, 3),
+    ];
+
+    // 1. 校验 5 个工具按钮与 4 个 Metric Tab 均已登记非空 Tooltip 锚点。
+    for key in all_control_keys {
+        let (text, rect) = h
+            .runtime()
+            .performance()
+            .tooltip_anchor(key)
+            .expect("all 5 F9 buttons and 4 metric tabs must register tooltip anchors");
+        assert!(!text.is_empty(), "tooltip text must be non-empty for {key}");
+        assert!(rect.size.x > 0.0 && rect.size.y > 0.0);
+    }
+
+    // 2. 悬停首个工具按钮并推进 400ms 计时器：触发 Tooltip 且不抢焦。
+    let (_, pause_rect) = h
+        .runtime()
+        .performance()
+        .tooltip_anchor(all_control_keys[0])
+        .unwrap();
+    h.runtime_mut().pointer_move(pause_rect.center());
+    assert_eq!(h.runtime().active_managed_tooltip(), None);
+    let dirty = h.runtime_mut().tick_with_clock(0.1, 0.4);
+    assert_ne!(dirty, DirtyFlags::NONE);
+    assert_eq!(
+        h.runtime().active_managed_tooltip(),
+        Some(all_control_keys[0])
+    );
+    h.settle_frame();
+    h.assert_focused(Some(CHILD_A_KEY));
+
+    // 3. 校验 Tooltip 图元深度严格高于 F9 浮层图元且严格低于 FocusRing。
+    let z_ring_inner = DEVTOOLS_PANEL_Z_MAX.saturating_sub(1);
+    let tip_zs: Vec<u16> = h
+        .runtime()
+        .scene()
+        .primitives
+        .iter()
+        .map(|p| (p.z_and_opacity >> 16) as u16)
+        .filter(|&z| z >= unbound_abi::PERF_MONITOR_TOOLTIP_Z_BASE && z < z_ring_inner)
+        .collect();
+    assert!(
+        !tip_zs.is_empty(),
+        "active F9 tooltip must emit primitives at >= PERF_MONITOR_TOOLTIP_Z_BASE ({})",
+        unbound_abi::PERF_MONITOR_TOOLTIP_Z_BASE
+    );
+    for z in tip_zs {
+        assert!(
+            z > unbound_abi::PERF_MONITOR_Z_BASE + 10,
+            "F9 tooltip z={z} must sit strictly above F9 overlay body"
+        );
+        assert!(
+            z < z_ring_inner,
+            "F9 tooltip z={z} must sit strictly below FocusRing ({z_ring_inner})"
+        );
+    }
+
+    // 4. 在预热窗口内依次悬停其余 4 个工具按钮与 4 个 Metric Tab，均立即切换。
+    for key in &all_control_keys[1..] {
+        let (_, rect) = h.runtime().performance().tooltip_anchor(*key).unwrap();
+        h.runtime_mut().pointer_move(rect.center());
+        assert_eq!(
+            h.runtime().active_managed_tooltip(),
+            Some(*key),
+            "hovering F9 control {key} during warmup must immediately show its tooltip"
+        );
+    }
+    h.settle_frame();
+    h.assert_focused(Some(CHILD_A_KEY));
+
+    // 5. 切换 click_through == true：零锚点、零激活 Tooltip、零 Tooltip 图元。
+    h.runtime_mut().performance_mut().click_through = true;
+    h.runtime_mut().request_full_rebuild();
+    h.settle_frame();
+    assert_eq!(h.runtime().active_managed_tooltip(), None);
+    for key in all_control_keys {
+        assert!(
+            h.runtime().performance().tooltip_anchor(key).is_none(),
+            "click_through == true must emit zero F9 tooltip anchors"
+        );
+    }
+    let lingering_tip_prims = h
+        .runtime()
+        .scene()
+        .primitives
+        .iter()
+        .map(|p| (p.z_and_opacity >> 16) as u16)
+        .filter(|&z| z >= unbound_abi::PERF_MONITOR_TOOLTIP_Z_BASE && z < z_ring_inner)
+        .count();
+    assert_eq!(
+        lingering_tip_prims, 0,
+        "click_through == true must emit zero F9 tooltip primitives"
+    );
+    assert_eq!(h.host_world_node_count(), baseline_world_nodes);
 }

@@ -479,6 +479,8 @@ pub struct PerformanceCollector {
     drag_start_offset: Vec2,
     /// 上次指针命中的 F9 节点键（用于精确驱动悬停重绘）。
     pub(crate) last_hover_key: Option<u64>,
+    /// 当前帧活跃的 F9 Tooltip 锚点（`(key, text, rect)`），与 `sub_a11y` 同源单一真值。
+    pub(crate) tooltip_anchors: Vec<(u64, String, Rect)>,
 }
 
 impl Default for PerformanceCollector {
@@ -521,7 +523,17 @@ impl PerformanceCollector {
             drag_start_pointer: Vec2::ZERO,
             drag_start_offset: Vec2::ZERO,
             last_hover_key: None,
+            tooltip_anchors: Vec::new(),
         }
+    }
+
+    /// 按节点键查询当前帧活跃的 F9 Tooltip 文本与锚点矩形（与 `sub_a11y` 同源）。
+    #[must_use]
+    pub fn tooltip_anchor(&self, key: u64) -> Option<(&str, Rect)> {
+        self.tooltip_anchors
+            .iter()
+            .find(|(k, _, _)| *k == key)
+            .map(|(_, text, rect)| (text.as_str(), *rect))
     }
 
     /// 返回当前只读性能快照。
@@ -875,7 +887,8 @@ impl PerformanceCollector {
             base.size.x,
             base.size.y,
         );
-        let clamped = clamp_performance_monitor_rect(moved, viewport, DEFAULT_PERF_MARGIN, safe_insets);
+        let clamped =
+            clamp_performance_monitor_rect(moved, viewport, DEFAULT_PERF_MARGIN, safe_insets);
         self.drag_offset = clamped.origin - base.origin;
     }
 
