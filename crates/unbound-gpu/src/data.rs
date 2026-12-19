@@ -3047,11 +3047,11 @@ mod tests {
     fn common_glsl_gradient_color_uses_premultiplied_alpha_interpolation() {
         let src = include_str!("../shaders/common.glsl");
         let (_, body) = src
-            .split_once("vec4 gradient_color(Payload pl, float t)")
-            .expect("gradient_color must exist in common.glsl");
+            .split_once("vec4 gradient_color_for(Payload pl, float t, bool use_opaque)")
+            .expect("gradient_color_for must exist in common.glsl");
         let (fn_src, _) = body
             .split_once("\n}\n")
-            .expect("gradient_color closing brace");
+            .expect("gradient_color_for closing brace");
 
         assert!(fn_src.contains("c0.rgb * c0.a"));
         assert!(fn_src.contains("c1.rgb * c1.a"));
