@@ -1366,6 +1366,11 @@ pub struct TitleBarInlineSlotSpec {
     pub right_reserved_width: f32,
     /// 上一帧是否已停靠在标题栏中（用于迟滞双阈值裁决）。
     pub was_docked: bool,
+    /// 是否要求内联槽位严格相对整条融合标题栏水平居中。
+    ///
+    /// 开启后仅按整栏中轴两侧对称净空裁决停靠：入场阈值为 `min_width + enter_buffer`，
+    /// 停靠维持阈值为 `min_width`；无法满足对称居中净空时严格返回 `None`（绝不偏左或偏右夹逼）。
+    pub center_in_bar: bool,
 }
 
 impl Default for TitleBarInlineSlotSpec {
@@ -1378,6 +1383,7 @@ impl Default for TitleBarInlineSlotSpec {
             horizontal_gap: 12.0,
             right_reserved_width: 0.0,
             was_docked: false,
+            center_in_bar: false,
         }
     }
 }
@@ -1394,6 +1400,7 @@ impl TitleBarInlineSlotSpec {
             horizontal_gap: 12.0,
             right_reserved_width: 0.0,
             was_docked: false,
+            center_in_bar: false,
         }
     }
 
@@ -1429,6 +1436,13 @@ impl TitleBarInlineSlotSpec {
     #[must_use]
     pub const fn with_was_docked(mut self, was_docked: bool) -> Self {
         self.was_docked = was_docked;
+        self
+    }
+
+    /// 设置是否要求内联槽位严格相对整条融合标题栏水平居中。
+    #[must_use]
+    pub const fn with_center_in_bar(mut self, center_in_bar: bool) -> Self {
+        self.center_in_bar = center_in_bar;
         self
     }
 }
@@ -1547,34 +1561,71 @@ pub fn compute_fused_title_bar_layout_with_inline_slot(
         let right_edge = (caption_buttons_rect.origin.x - right_reserved).max(drag_start_x);
         let usable_span = (right_edge - drag_start_x).max(0.0);
         let required_min_drag = TITLE_BAR_MIN_DRAG_WIDTH;
-        let available_for_slot = (usable_span - required_min_drag - gap * 2.0).max(0.0);
 
-        let can_dock = if spec.was_docked {
-            min_w > 0.0 && available_for_slot >= min_w
+        if spec.center_in_bar {
+            let bar_center_x = bar_rect.origin.x + total_w * 0.5;
+            let left_limit = drag_start_x + required_min_drag.max(gap);
+            let right_limit = right_edge - gap;
+            let centered_available = 2.0
+                * (bar_center_x - left_limit)
+                    .max(0.0)
+                    .min((right_limit - bar_center_x).max(0.0));
+            let can_dock = if spec.was_docked {
+                min_w > 0.0 && centered_available >= min_w
+            } else {
+                min_w > 0.0 && centered_available >= min_w + enter_buf
+            };
+            if can_dock {
+                let slot_w = centered_available.min(preferred_w).max(min_w);
+                let slot_h = spec.height.max(0.0).min(bar_rect.size.y.max(0.0));
+                let slot_x = bar_center_x - slot_w * 0.5;
+                let slot_y = bar_rect.origin.y + (bar_rect.size.y - slot_h).max(0.0) * 0.5;
+                let drag_w = (slot_x - drag_start_x).max(0.0);
+                (
+                    Rect::new(drag_start_x, bar_rect.origin.y, drag_w, bar_rect.size.y),
+                    Some(Rect::new(slot_x, slot_y, slot_w, slot_h)),
+                )
+            } else {
+                (
+                    Rect::new(
+                        drag_start_x,
+                        bar_rect.origin.y,
+                        full_drag_w,
+                        bar_rect.size.y,
+                    ),
+                    None,
+                )
+            }
         } else {
-            preferred_w > 0.0 && available_for_slot >= preferred_w + enter_buf
-        };
+            let available_for_slot = (usable_span - required_min_drag - gap * 2.0).max(0.0);
 
-        if can_dock {
-            let slot_w = available_for_slot.min(preferred_w).max(min_w);
-            let slot_h = spec.height.max(0.0).min(bar_rect.size.y.max(0.0));
-            let slot_x = (right_edge - gap - slot_w).max(drag_start_x + required_min_drag);
-            let slot_y = bar_rect.origin.y + (bar_rect.size.y - slot_h).max(0.0) * 0.5;
-            let drag_w = (slot_x - drag_start_x).max(0.0);
-            (
-                Rect::new(drag_start_x, bar_rect.origin.y, drag_w, bar_rect.size.y),
-                Some(Rect::new(slot_x, slot_y, slot_w, slot_h)),
-            )
-        } else {
-            (
-                Rect::new(
-                    drag_start_x,
-                    bar_rect.origin.y,
-                    full_drag_w,
-                    bar_rect.size.y,
-                ),
-                None,
-            )
+            let can_dock = if spec.was_docked {
+                min_w > 0.0 && available_for_slot >= min_w
+            } else {
+                preferred_w > 0.0 && available_for_slot >= preferred_w + enter_buf
+            };
+
+            if can_dock {
+                let slot_w = available_for_slot.min(preferred_w).max(min_w);
+                let slot_h = spec.height.max(0.0).min(bar_rect.size.y.max(0.0));
+                let slot_x = (right_edge - gap - slot_w).max(drag_start_x + required_min_drag);
+                let slot_y = bar_rect.origin.y + (bar_rect.size.y - slot_h).max(0.0) * 0.5;
+                let drag_w = (slot_x - drag_start_x).max(0.0);
+                (
+                    Rect::new(drag_start_x, bar_rect.origin.y, drag_w, bar_rect.size.y),
+                    Some(Rect::new(slot_x, slot_y, slot_w, slot_h)),
+                )
+            } else {
+                (
+                    Rect::new(
+                        drag_start_x,
+                        bar_rect.origin.y,
+                        full_drag_w,
+                        bar_rect.size.y,
+                    ),
+                    None,
+                )
+            }
         }
     } else {
         (
@@ -5207,6 +5258,265 @@ mod tests {
         assert!(dropped.inline_slot_rect.is_none());
         assert!(
             (dropped.drag_strip_rect.max().x - dropped.caption_buttons_rect.origin.x).abs() < 1e-4
+        );
+    }
+
+    #[test]
+    fn fused_title_bar_inline_slot_center_in_bar_aligns_and_keeps_rects_disjoint() {
+        let items = vec![WorkspaceTabVisualItem {
+            slot_id: 1,
+            title: "Settings".to_owned(),
+            active: true,
+            pinned: false,
+            closable: true,
+            is_nested: false,
+            dirty: false,
+            badge: None,
+            color_group: None,
+            opacity: 1.0,
+            icon: WidgetIcon::None,
+            icon_badge: None,
+            border_highlight: None,
+        }];
+        let bar = Rect::new(0.0, 0.0, 1440.0, TITLE_BAR_FUSED_HEIGHT);
+        let spec = TitleBarInlineSlotSpec::new(320.0, 480.0)
+            .with_height(30.0)
+            .with_enter_buffer(24.0)
+            .with_horizontal_gap(12.0)
+            .with_center_in_bar(true);
+
+        let without = compute_fused_title_bar_layout(
+            bar,
+            &items,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            0.0,
+            138.0,
+        );
+        let with_slot = compute_fused_title_bar_layout_with_inline_slot(
+            bar,
+            &items,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            0.0,
+            138.0,
+            Some(spec),
+        );
+
+        assert_eq!(without.tab_strip, with_slot.tab_strip);
+        let slot = with_slot
+            .inline_slot_rect
+            .expect("centered slot should dock on 1440px bar with 1 tab");
+        assert!(
+            (slot.center().x - bar.center().x).abs() < 0.5,
+            "slot center {} must match bar center {}",
+            slot.center().x,
+            bar.center().x
+        );
+        assert!((slot.width() - 480.0).abs() < 1e-4);
+
+        let tab_rect = Rect::new(
+            bar.origin.x,
+            bar.origin.y,
+            (with_slot.tab_strip.occupied_right_x - bar.origin.x).max(0.0),
+            bar.size.y,
+        );
+        let drag = with_slot.drag_strip_rect;
+        let caption = with_slot.caption_buttons_rect;
+        assert!(drag.width() >= TITLE_BAR_MIN_DRAG_WIDTH - 1e-4);
+        assert!(tab_rect.intersect(&drag).is_empty());
+        assert!(tab_rect.intersect(&slot).is_empty());
+        assert!(tab_rect.intersect(&caption).is_empty());
+        assert!(drag.intersect(&slot).is_empty());
+        assert!(drag.intersect(&caption).is_empty());
+        assert!(slot.intersect(&caption).is_empty());
+    }
+
+    #[test]
+    fn fused_title_bar_inline_slot_center_in_bar_hysteresis_and_asymmetric_fallback() {
+        let single_tab = vec![WorkspaceTabVisualItem {
+            slot_id: 1,
+            title: "Settings".to_owned(),
+            active: true,
+            pinned: false,
+            closable: true,
+            is_nested: false,
+            dirty: false,
+            badge: None,
+            color_group: None,
+            opacity: 1.0,
+            icon: WidgetIcon::None,
+            icon_badge: None,
+            border_highlight: None,
+        }];
+        let base_single = compute_fused_title_bar_layout(
+            Rect::new(0.0, 0.0, 1440.0, TITLE_BAR_FUSED_HEIGHT),
+            &single_tab,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            0.0,
+            138.0,
+        );
+        let occupied = base_single.tab_strip.occupied_right_x;
+        let gap = 12.0;
+        let caption_w = 138.0;
+        let min_drag = TITLE_BAR_MIN_DRAG_WIDTH;
+        let spec_base = TitleBarInlineSlotSpec::new(320.0, 480.0)
+            .with_enter_buffer(24.0)
+            .with_horizontal_gap(gap)
+            .with_center_in_bar(true);
+
+        // 1. 双阈值迟滞验证：入场阈值必须为 min_w + enter_buf = 344.0（而非 preferred_w + enter_buf = 504.0），
+        //    维持阈值为 min_w = 320.0。
+        let left_limit = occupied + min_drag.max(gap);
+        let make_bar_for_centered = |centered_w: f32| {
+            let total_w = 2.0 * (left_limit + centered_w * 0.5);
+            Rect::new(0.0, 0.0, total_w, TITLE_BAR_FUSED_HEIGHT)
+        };
+
+        // 1a. centered_available = 330.0（介于 320 与 344 之间）：未停靠回落，已停靠维持。
+        let bar_330 = make_bar_for_centered(330.0);
+        let undocked_330 = compute_fused_title_bar_layout_with_inline_slot(
+            bar_330,
+            &single_tab,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            0.0,
+            caption_w,
+            Some(spec_base.with_was_docked(false)),
+        );
+        assert!(
+            undocked_330.inline_slot_rect.is_none(),
+            "330px < min_w + enter_buf (344px) must not enter when undocked"
+        );
+        let docked_330 = compute_fused_title_bar_layout_with_inline_slot(
+            bar_330,
+            &single_tab,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            0.0,
+            caption_w,
+            Some(spec_base.with_was_docked(true)),
+        );
+        let slot_330 = docked_330
+            .inline_slot_rect
+            .expect("330px >= min_w (320px) must stay docked");
+        assert!((slot_330.width() - 330.0).abs() < 0.5);
+        assert!((slot_330.center().x - bar_330.center().x).abs() < 0.5);
+
+        // 1b. centered_available = 350.0（>= 344.0 且远小于 preferred_w + enter_buf = 504.0）：允许入场。
+        let bar_350 = make_bar_for_centered(350.0);
+        let entered_350 = compute_fused_title_bar_layout_with_inline_slot(
+            bar_350,
+            &single_tab,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            0.0,
+            caption_w,
+            Some(spec_base.with_was_docked(false)),
+        );
+        let slot_350 = entered_350
+            .inline_slot_rect
+            .expect("350px >= min_w + enter_buf (344px) must enter even when < 504px");
+        assert!((slot_350.width() - 350.0).abs() < 0.5);
+        assert!((slot_350.center().x - bar_350.center().x).abs() < 0.5);
+
+        // 1c. centered_available = 310.0（< min_w = 320.0）：即使已停靠也必须回落 None。
+        let bar_310 = make_bar_for_centered(310.0);
+        let dropped_310 = compute_fused_title_bar_layout_with_inline_slot(
+            bar_310,
+            &single_tab,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            0.0,
+            caption_w,
+            Some(spec_base.with_was_docked(true)),
+        );
+        assert!(dropped_310.inline_slot_rect.is_none());
+
+        // 2. 非对称多标签挤压：左侧 3 个标签压低 left 半宽，虽然总净空仍够右贴合停靠，
+        //    但无法相对整栏居中（centered_available < 320px），必须严格回落 None。
+        let many_tabs: Vec<WorkspaceTabVisualItem> = ["Downloads", "Settings", "Migration"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, title)| WorkspaceTabVisualItem {
+                slot_id: (i + 1) as u64,
+                title: title.to_owned(),
+                active: i == 1,
+                pinned: false,
+                closable: true,
+                is_nested: false,
+                dirty: false,
+                badge: None,
+                color_group: None,
+                opacity: 1.0,
+                icon: WidgetIcon::None,
+                icon_badge: None,
+                border_highlight: None,
+            })
+            .collect();
+        let base_many = compute_fused_title_bar_layout(
+            Rect::new(0.0, 0.0, 1440.0, TITLE_BAR_FUSED_HEIGHT),
+            &many_tabs,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            0.0,
+            caption_w,
+        );
+        let many_left_limit = base_many.tab_strip.occupied_right_x + min_drag.max(gap);
+        // 构造 bar_center_x - many_left_limit = 120px（即 centered_available <= 240px < 320px），
+        // 同时总净空足够右贴合模式停靠（>= 320px）。
+        let bar_asym = Rect::new(
+            0.0,
+            0.0,
+            2.0 * (many_left_limit + 120.0),
+            TITLE_BAR_FUSED_HEIGHT,
+        );
+        let centered_asym = compute_fused_title_bar_layout_with_inline_slot(
+            bar_asym,
+            &many_tabs,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            0.0,
+            caption_w,
+            Some(spec_base.with_was_docked(true)),
+        );
+        assert!(
+            centered_asym.inline_slot_rect.is_none(),
+            "asymmetric tabs squeezing center half-width below min_width must return None"
+        );
+        let right_aligned_asym = compute_fused_title_bar_layout_with_inline_slot(
+            bar_asym,
+            &many_tabs,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            0.0,
+            caption_w,
+            Some(spec_base.with_center_in_bar(false).with_was_docked(true)),
+        );
+        assert!(
+            right_aligned_asym.inline_slot_rect.is_some(),
+            "default right-aligned mode remains backwards compatible on the same bar"
         );
     }
 }

@@ -7606,6 +7606,8 @@ pub struct TitleBarSlots<'a> {
     pub left: Option<TitleBarSlot<'a>>,
     /// 标题栏中间自定义控件区（如全局搜索框 / 命令面板入口）。
     pub center: Option<TitleBarSlot<'a>>,
+    /// 相对整个窗口/标题栏水平绝对居中的自定义控件区（不受左右内容不等宽推偏）。
+    pub center_in_window: Option<TitleBarSlot<'a>>,
     /// 标题栏右侧自定义操作区（位于窗口控制按钮左侧，如主题切换、缩放比、HUD 开关）。
     pub actions: Option<TitleBarSlot<'a>>,
 }
@@ -7627,6 +7629,16 @@ impl<'a> TitleBarSlots<'a> {
     #[must_use]
     pub fn center(mut self, f: impl FnOnce(&mut ViewBuilder<'_>) + 'a) -> Self {
         self.center = Some(Box::new(f));
+        self
+    }
+
+    /// 设置相对整个窗口/标题栏水平绝对居中的插槽（不受左右内容不等宽影响）。
+    ///
+    /// 外层全宽透明容器不会挂载点击屏蔽，确保两侧空白区域继续穿透到底层
+    /// `TitleBarChrome`（拖拽、双击最大化与系统菜单）；仅在实际紧缩内容容器上挂载 shield。
+    #[must_use]
+    pub fn center_in_window(mut self, f: impl FnOnce(&mut ViewBuilder<'_>) + 'a) -> Self {
+        self.center_in_window = Some(Box::new(f));
         self
     }
 
@@ -8996,6 +9008,32 @@ impl<'a> ViewBuilder<'a> {
                 }
                 right.window_caption_buttons(mix_key(root_key, 7), caption);
             });
+            if let Some(build_center_in_window) = slots.center_in_window {
+                // 外层全宽透明壳仅负责绝对水平居中定位，严禁挂载 shield，
+                // 确保两侧空白区域的拖拽、双击最大化与系统菜单穿透到底层 TitleBarChrome。
+                let overlay_desc = RawNodeDesc::container()
+                    .absolute()
+                    .inset(unbound_abi::Edges::all(0.0))
+                    .row()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::px(desc.height))
+                    .align(unbound_abi::Align::Center)
+                    .justify(unbound_abi::Justify::Center);
+                bar.container(mix_key(root_key, 11), overlay_desc, |overlay| {
+                    let mut center_desc = RawNodeDesc::container()
+                        .row()
+                        .align(unbound_abi::Align::Center)
+                        .gap(8.0)
+                        .flags(unbound_abi::NodeFlags::CLIP);
+                    center_desc.min_width = Dim::px(0.0);
+                    center_desc.flex_shrink = 0.0;
+                    let center_key = mix_key(root_key, 12);
+                    overlay.container(center_key, center_desc, |slot_ui| {
+                        slot_ui.attach_title_bar_slot_shield(center_key);
+                        build_center_in_window(slot_ui);
+                    });
+                });
+            }
         })
     }
 
@@ -48628,6 +48666,99 @@ mod tests {
                 unbound_widgets::TITLE_BAR_CLOSE_ID,
             )),
             "overlay title bar must supersede base title bar as primary binding"
+        );
+    }
+
+    #[test]
+    fn title_bar_center_in_window_stays_centered_and_passes_through_drag() {
+        struct CenterInWindowApp;
+
+        impl Application for CenterInWindowApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::default()
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.column(ui_key!("center_win_root"), |col| {
+                    col.title_bar_custom(
+                        unbound_widgets::TitleBarDesc::new("Win")
+                            .height_preset(unbound_widgets::TitleBarHeight::Tall),
+                        TitleBarSlots::default()
+                            .left(|left| {
+                                // 故意放入远宽于右侧的占位按钮，模拟非对称多标签条。
+                                let mut wide_desc = RawNodeDesc::container()
+                                    .width(Dim::px(320.0))
+                                    .height(Dim::px(28.0));
+                                wide_desc.flex_shrink = 0.0;
+                                left.container(ui_key!("wide_left_spacer"), wide_desc, |_| {});
+                            })
+                            .center_in_window(|center| {
+                                let mut btn_desc = RawNodeDesc::container()
+                                    .width(Dim::px(200.0))
+                                    .height(Dim::px(28.0));
+                                btn_desc.flex_shrink = 0.0;
+                                center.container(ui_key!("centered_search_box"), btn_desc, |c| {
+                                    c.button(
+                                        ui_key!("centered_search_btn"),
+                                        unbound_widgets::ButtonDesc::new(
+                                            unbound_math::Rect::ZERO,
+                                            "Search",
+                                        ),
+                                    );
+                                });
+                            }),
+                    );
+                });
+            }
+        }
+
+        let viewport_w = 1200.0;
+        let mut rt = AppRuntime::new(CenterInWindowApp, Vec2::new(viewport_w, 600.0));
+        let _ = rt.frame(0.016);
+
+        let box_rect = rt
+            .widget_rect(ui_key!("centered_search_box"))
+            .expect("center_in_window content container must have a laid-out rect");
+        assert!(
+            (box_rect.center().x - viewport_w * 0.5).abs() < 0.5,
+            "center_in_window box center {} must match viewport center {} regardless of asymmetric left slot",
+            box_rect.center().x,
+            viewport_w * 0.5
+        );
+
+        // 外层全宽透明壳不得挂载 shield：点击居中按钮右侧的空白区域必须穿透到 TitleBarChrome 弹出系统菜单。
+        let blank_pt = Vec2::new(box_rect.max().x + 120.0, box_rect.center().y);
+        let _ = rt.pointer_move(blank_pt);
+        let _ = rt.pointer_down(blank_pt, PointerButton::Right);
+        let _ = rt.pointer_up(blank_pt, PointerButton::Right);
+        assert_eq!(
+            rt.drain_window_commands(),
+            vec![WindowCommand::ShowSystemMenu {
+                pos: Some((blank_pt.x, blank_pt.y)),
+            }],
+            "blank area inside center_in_window full-width overlay must pass through to TitleBarChrome"
+        );
+
+        // 紧缩内容容器内部（含交互按钮）仍受 shield 保护，不误弹系统菜单。
+        let inner_pt = rt
+            .widget_rect(ui_key!("centered_search_btn"))
+            .expect("centered_search_btn must have a laid-out rect")
+            .center();
+        let _ = rt.pointer_move(inner_pt);
+        let _ = rt.pointer_down(inner_pt, PointerButton::Right);
+        let _ = rt.pointer_up(inner_pt, PointerButton::Right);
+        assert!(
+            rt.drain_window_commands().is_empty(),
+            "clicking inside center_in_window tight content container must not emit ShowSystemMenu"
         );
     }
 
