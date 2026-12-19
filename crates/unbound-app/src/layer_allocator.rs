@@ -586,7 +586,12 @@ impl LayerAllocator {
             let target_slot = match spec.slot {
                 LocalSlot::OwnedTooltip | LocalSlot::Tooltip => LocalSlot::OwnedTooltip,
                 LocalSlot::OwnedHover => LocalSlot::OwnedHover,
-                LocalSlot::Body if parent.slot == LocalSlot::Backdrop => LocalSlot::Body,
+                LocalSlot::Body
+                    if spec.tier == LayerTier::ModalStack
+                        && parent.slot == LocalSlot::Backdrop =>
+                {
+                    LocalSlot::Body
+                }
                 _ => LocalSlot::OwnedPopup,
             };
 

@@ -167,7 +167,7 @@ pub use crate::{
     ViewContext, VirtualViewportConfig, WINDOW_CONTENT_OVERLAY_Z_BASE, WidgetSpec,
     WindowCloseDialogKeys, WindowClosePolicy, WindowCommand, WindowContentOverlayDesc,
     WindowContentOverlayMode, WindowContentOverlayState, WindowContentShieldPolicy,
-    WindowContentShieldState, WindowResidencyState, ZBandOverflowRecord, command_palette_input_key,
+    WindowContentShieldState, WindowResidencyState, LayerTierOverflowRecord, command_palette_input_key,
     const_fnv1a_hash, cursor_icon_from_kind, decide_window_close, global_locale, handle_tour_click,
     mix_key, set_global_locale, should_exit_windowless, tour_widget_key, ui_key,
 };

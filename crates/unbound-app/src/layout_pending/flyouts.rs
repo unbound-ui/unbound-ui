@@ -536,11 +536,86 @@ impl<A: Application> AppRuntime<A> {
                 select_popup.popup_key,
                 crate::layer_allocator::AllocationInput::new(
                     unbound_abi::LayerTier::TransientPopup,
-                    unbound_abi::LocalSlot::OwnedPopup,
+                    unbound_abi::LocalSlot::Body,
                 )
                 .with_owner(select_popup.owner_key)
                 .with_bounds(select_popup.bounds)
                 .with_backdrop(true),
+            );
+        }
+        // 严守 ADR-0150:30：不强迁 `active_address_bars` 与 `active_search_boxes` 的生命周期/轻退容器，
+        // 仅将其与 `window_content_overlay` 的 Z 深度分配统一登记进单一 `LayerAllocator`。
+        for bar in &self.active_address_bars {
+            if bar.active && bar.dropdown_rect != Rect::ZERO {
+                let dd_key = unbound_widgets::address_bar_dropdown_overlay_key(bar.bar_key);
+                if !registered_overlay_keys.contains(&dd_key) {
+                    allocator.register(
+                        dd_key,
+                        crate::layer_allocator::AllocationInput::new(
+                            unbound_abi::LayerTier::TransientPopup,
+                            unbound_abi::LocalSlot::Body,
+                        )
+                        .with_owner(Some(bar.bar_key))
+                        .with_bounds(bar.dropdown_rect)
+                        .with_backdrop(false),
+                    );
+                }
+                if bar.shortcut_popover.open {
+                    let pop_key = unbound_widgets::input_dropdown_shortcut_popover_key(dd_key);
+                    if !registered_overlay_keys.contains(&pop_key) {
+                        allocator.register(
+                            pop_key,
+                            crate::layer_allocator::AllocationInput::new(
+                                unbound_abi::LayerTier::TransientPopup,
+                                unbound_abi::LocalSlot::Body,
+                            )
+                            .with_owner(Some(dd_key))
+                            .with_bounds(bar.shortcut_popover.popover_rect)
+                            .with_backdrop(false),
+                        );
+                    }
+                }
+            }
+        }
+        for sb in &self.active_search_boxes {
+            if sb.dropdown_rect != Rect::ZERO && !registered_overlay_keys.contains(&sb.box_key) {
+                allocator.register(
+                    sb.box_key,
+                    crate::layer_allocator::AllocationInput::new(
+                        unbound_abi::LayerTier::TransientPopup,
+                        unbound_abi::LocalSlot::Body,
+                    )
+                    .with_bounds(sb.dropdown_rect)
+                    .with_backdrop(false),
+                );
+                if sb.shortcut_popover.open {
+                    let pop_key = unbound_widgets::input_dropdown_shortcut_popover_key(sb.box_key);
+                    if !registered_overlay_keys.contains(&pop_key) {
+                        allocator.register(
+                            pop_key,
+                            crate::layer_allocator::AllocationInput::new(
+                                unbound_abi::LayerTier::TransientPopup,
+                                unbound_abi::LocalSlot::Body,
+                            )
+                            .with_owner(Some(sb.box_key))
+                            .with_bounds(sb.shortcut_popover.popover_rect)
+                            .with_backdrop(false),
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(wco) = self.window_content_overlay.active()
+            && !registered_overlay_keys.contains(&wco.key)
+        {
+            allocator.register(
+                wco.key,
+                crate::layer_allocator::AllocationInput::new(
+                    unbound_abi::LayerTier::ImmersiveStage,
+                    unbound_abi::LocalSlot::Body,
+                )
+                .with_bounds(wco.bounds)
+                .with_backdrop(false),
             );
         }
         let layer_plan = match allocator.allocate() {

@@ -3383,7 +3383,7 @@ pub struct SceneCollector {
     /// 当前发射节点根 `(z_base, LayerTier)` 激活的层级上界守卫（`None` 表示不启用外部基准限制）。
     active_z_guard: Option<(u16, unbound_abi::LayerTier)>,
     /// 本帧被层级上界守卫捕获并钳制的越界诊断记录。
-    z_band_overflows: Vec<ZBandOverflowRecord>,
+    layer_tier_overflows: Vec<LayerTierOverflowRecord>,
     /// 当前激活的不透明表面作用域嵌套深度（ADR-0128）。
     opaque_surface_depth: u32,
 }
@@ -3671,7 +3671,7 @@ fn build_focus_adorner_primitives_in_context(
 
 /// 单次层级（`LayerTier`）上界越界钳制诊断记录（ADR-0060 / ADR-0147 防穿透硬不变量）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct ZBandOverflowRecord {
+pub struct LayerTierOverflowRecord {
     /// 触发越界钳制的节点或控件稳定键。
     pub key: u64,
     /// 节点根 `z_base` 所属的 [`unbound_abi::LayerTier`]。
@@ -3903,8 +3903,8 @@ impl SceneCollector {
 
     /// 返回本帧被层级（`LayerTier`）上界守卫捕获并钳制的越界诊断记录切片。
     #[must_use]
-    pub fn z_band_overflows(&self) -> &[ZBandOverflowRecord] {
-        &self.z_band_overflows
+    pub fn layer_tier_overflows(&self) -> &[LayerTierOverflowRecord] {
+        &self.layer_tier_overflows
     }
 
     /// 将任意 `u16` 绘制深度钳制在指定 `band.max()` 之内，越界时记录诊断。
@@ -3917,7 +3917,7 @@ impl SceneCollector {
     ) -> u16 {
         let band_max = band.max();
         if z > band_max {
-            self.z_band_overflows.push(ZBandOverflowRecord {
+            self.layer_tier_overflows.push(LayerTierOverflowRecord {
                 key,
                 band,
                 z_base,
@@ -3945,7 +3945,7 @@ impl SceneCollector {
     ) -> u32 {
         let band_max = band.max();
         if z > u32::from(band_max) {
-            self.z_band_overflows.push(ZBandOverflowRecord {
+            self.layer_tier_overflows.push(LayerTierOverflowRecord {
                 key,
                 band,
                 z_base,
@@ -4066,7 +4066,7 @@ impl SceneCollector {
         self.next_topmost_slot = 0;
         self.toast_tier_rects.clear();
         self.active_z_guard = None;
-        self.z_band_overflows.clear();
+        self.layer_tier_overflows.clear();
         self.opaque_surface_depth = 0;
         self.semantic_nodes.clear();
     }

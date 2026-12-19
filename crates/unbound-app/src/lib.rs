@@ -573,7 +573,7 @@ pub use window_content_overlay::{
 };
 pub use window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometryDebouncer};
 
-pub use unbound_widgets::ZBandOverflowRecord;
+pub use unbound_widgets::LayerTierOverflowRecord;
 
 /// 解析节点根 `z_base` 对应的 `LayerTier` 上界守卫。
 #[must_use]
@@ -26052,8 +26052,8 @@ impl<A: Application> AppRuntime<A> {
 
     /// 返回最近一帧被 `LayerTier` 上界防穿透守卫捕获并钳制的越界诊断记录切片（ADR-0060）。
     #[must_use]
-    pub fn last_frame_z_band_overflows(&self) -> &[ZBandOverflowRecord] {
-        self.collector.z_band_overflows()
+    pub fn last_frame_layer_tier_overflows(&self) -> &[LayerTierOverflowRecord] {
+        self.collector.layer_tier_overflows()
     }
 
     /// 可变借用运行时覆盖层与焦点陷阱管理器。
@@ -50319,9 +50319,9 @@ mod tests {
         assert!(rt.overlays().is_non_blocking_overlay(ISLAND_KEY));
         assert!(!rt.overlays().has_blocking_overlay());
         assert!(
-            rt.last_frame_z_band_overflows().is_empty(),
+            rt.last_frame_layer_tier_overflows().is_empty(),
             "valid floating surface must emit zero overflows, got {:?}",
-            rt.last_frame_z_band_overflows()
+            rt.last_frame_layer_tier_overflows()
         );
 
         // 3. 同一浮岛内经 ViewBuilder::request_backdrop 提交越过 WINDOW_OVERLAY_MAX 的背板时，
@@ -50342,14 +50342,14 @@ mod tests {
             .expect("request_backdrop must emit backdrop");
         assert_eq!(clamped_bd.z, unbound_abi::LayerTier::GLOBAL_ISLAND_MAX);
         assert!(
-            rt_ov.last_frame_z_band_overflows().iter().any(|r| {
+            rt_ov.last_frame_layer_tier_overflows().iter().any(|r| {
                 r.key == OVERFLOW_BD_KEY
                     && r.band == unbound_abi::LayerTier::GlobalIsland
                     && r.z_base == unbound_abi::LayerTier::GLOBAL_ISLAND_BASE
                     && r.clamped_z == unbound_abi::LayerTier::GLOBAL_ISLAND_MAX
             }),
             "expected WindowOverlay overflow record for request_backdrop, got {:?}",
-            rt_ov.last_frame_z_band_overflows()
+            rt_ov.last_frame_layer_tier_overflows()
         );
     }
 
@@ -51776,7 +51776,7 @@ mod tests {
             "TaskHud must coexist with managed tooltips without suppressing them"
         );
         assert!(
-            rt.last_frame_z_band_overflows().is_empty(),
+            rt.last_frame_layer_tier_overflows().is_empty(),
             "TaskHud must not trigger LayerTier overflow diagnostics"
         );
 
@@ -51821,7 +51821,7 @@ mod tests {
             );
         }
         assert!(
-            rt.last_frame_z_band_overflows().is_empty(),
+            rt.last_frame_layer_tier_overflows().is_empty(),
             "DragProxy must not trigger LayerTier overflow diagnostics"
         );
     }
