@@ -712,15 +712,161 @@ mod l3_offscreen_pixel_acceptance {
         // 采样两个弹层中心像素：均经历 Pass 2 后景合成 + UI Pass 前景 base 矩形二次叠加。
         let card_ov_px = sample_rgba(&frame.rgba, frame.width, 130, 130);
         let clear_ov_px = sample_rgba(&frame.rgba, frame.width, 390, 130);
+        eprintln!(
+            "[L3 OPT-4 dual-layer] card_only={card_only_px:?}, clear_bg={clear_bg_px:?}, card_ov={card_ov_px:?}, clear_ov={clear_ov_px:?}"
+        );
 
-        // 硬断言最终 Alpha 落在 118..=165（约 0.46..=0.65），显式防止回归至 >= 180（0.70+）的类实底状态。
+        // OPT-4（#2316 / #2317）：硬断言最终 Alpha 落在 108..=132（预期清屏间隙约 114、卡片约 121），
+        // 显式防止回归至 >= 138 的偏厚近实底状态。
         assert!(
-            card_ov_px[3] < 180 && (118..=165).contains(&card_ov_px[3]),
-            "Dark Acrylic Overlay over transparent CARD_BG must land in alpha 118..=165 (never >= 180 near-solid), got {card_ov_px:?}"
+            (108..=132).contains(&card_ov_px[3]),
+            "Dark Acrylic Overlay over transparent CARD_BG must land in alpha 108..=132 (OPT-4), got {card_ov_px:?}"
         );
         assert!(
-            clear_ov_px[3] < 180 && (118..=165).contains(&clear_ov_px[3]),
-            "Dark Acrylic Overlay over pure transparent clear_alpha=0.0 must land in alpha 118..=165 (never >= 180 near-solid), got {clear_ov_px:?}"
+            (108..=132).contains(&clear_ov_px[3]),
+            "Dark Acrylic Overlay over pure transparent clear_alpha=0.0 must land in alpha 108..=132 (OPT-4), got {clear_ov_px:?}"
+        );
+    }
+
+    fn rgba_rect_prim(rect: Rect, rgba: [u8; 4], z: u16) -> GpuPrimitiveInstance {
+        let flags = unbound_gpu::PrimFlags::with_sub(
+            SubElement::Background,
+            unbound_gpu::PrimFlags::DIRECT_RGBA_FILL,
+        )
+        .bits();
+        GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [rect.origin.x, rect.origin.y],
+            size: [rect.size.x, rect.size.y],
+            corner_radii: [0; 4],
+            border_width: 0,
+            shadow_blur: 0,
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(z, 1.0),
+            fill_token_or_uv: unbound_gpu::pack_rgba8(rgba),
+            border_token_or_tex: u32::from(Token::NONE.raw()),
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                PrimType::RoundedRect,
+                BlendMode::Normal,
+                flags,
+            ),
+            extra_payload_idx: 0,
+            clip_idx: CLIP_NONE,
+            transform_idx: 0,
+        }
+    }
+
+    fn region_luma_stats(
+        rgba: &[u8],
+        width: u32,
+        x0: u32,
+        y0: u32,
+        x1: u32,
+        y1: u32,
+    ) -> (f32, f32) {
+        let mut vals = Vec::new();
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let rgb = sample_rgb(rgba, width, x, y);
+                let l =
+                    0.299 * f32::from(rgb[0]) + 0.587 * f32::from(rgb[1]) + 0.114 * f32::from(rgb[2]);
+                vals.push(l);
+            }
+        }
+        let n = vals.len() as f32;
+        let mean = vals.iter().sum::<f32>() / n;
+        let var = vals.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / n;
+        (mean, var.sqrt())
+    }
+
+    /// 暗色云母底色 `rgb(26, 33, 44)` 与其上暗色卡片 `rgb(38, 45, 56)` 交界处的瞬态浮层：
+    /// 直接通过真实 GPU Pass 2 + 前景底板二次叠加验证 OPT-4 下跨边界亮度梯度 `ΔRGB`、噪点标准差与信噪比（SNR）。
+    #[derive(Default)]
+    struct DarkTransparentMicaStraddleApp;
+
+    impl Application for DarkTransparentMicaStraddleApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::default()
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            // 左侧：暗色卡片叠于云母后的实拍参考色 rgb(38, 45, 56)（x = 0..220）。
+            // 右侧：暗色桌面云母参考色 rgb(26, 33, 44)（x = 220..440）。
+            let mut bg_out = WidgetOutput::default();
+            bg_out.primitives.push(rgba_rect_prim(
+                Rect::new(0.0, 0.0, 220.0, 260.0),
+                [38, 45, 56, 255],
+                10,
+            ));
+            bg_out.primitives.push(rgba_rect_prim(
+                Rect::new(220.0, 0.0, 220.0, 260.0),
+                [26, 33, 44, 255],
+                10,
+            ));
+            ui.push(1, bg_out);
+
+            // 单个瞬态 Overlay 横跨 x = 220 边界（左半区覆盖暗色卡片，右半区覆盖暗色云母）。
+            let straddle_overlay =
+                SurfaceChrome::overlay(Rect::new(100.0, 50.0, 240.0, 160.0), 1200)
+                    .with_node(20)
+                    .with_corner_radii([8.0; 4])
+                    .with_shadow(0.0);
+            ui.push(20, WidgetOutput::default().with_surface(straddle_overlay));
+        }
+    }
+
+    #[test]
+    fn l3_offscreen_dark_transparent_mica_overlay_gradient_and_snr_acceptance() {
+        let mut harness =
+            match OffscreenTestHarness::try_new(DarkTransparentMicaStraddleApp, 440, 260) {
+                Ok(h) => h.with_on_before_render(|rt| {
+                    rt.set_theme(ThemeKind::Dark);
+                    rt.set_backdrop(Some(WindowBackdropMaterial::Tabbed));
+                    rt.context_mut().backdrop_active = true;
+                    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+                    rt.context_mut().set_transparency_enabled(true);
+                }),
+                Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+                    eprintln!("skipping L3 dark transparent mica gradient/SNR test: {reason}");
+                    return;
+                }
+                Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
+            };
+
+        let frame = harness
+            .render_frame(1.0 / 60.0)
+            .expect("render dark transparent mica straddle frame");
+
+        let (card_mean, card_std) =
+            region_luma_stats(&frame.rgba, frame.width, 120, 90, 180, 170);
+        let (mica_mean, mica_std) =
+            region_luma_stats(&frame.rgba, frame.width, 260, 90, 320, 170);
+        let delta_luma = (card_mean - mica_mean).abs();
+        let noise_std = mica_std.max(card_std).max(1e-3);
+        let snr = delta_luma / noise_std;
+        eprintln!(
+            "[L3 OPT-4 straddle] card_mean={card_mean:.2}(std={card_std:.2}), mica_mean={mica_mean:.2}(std={mica_std:.2}), delta_luma={delta_luma:.2}, snr={snr:.2}"
+        );
+
+        assert!(
+            card_mean > mica_mean && delta_luma >= 2.0,
+            "OPT-4 dark acrylic overlay straddling card/mica boundary must show visible luminance gradient (>= 2.0), got delta_luma={delta_luma:.2} (card={card_mean:.2}, mica={mica_mean:.2})"
+        );
+        assert!(
+            noise_std <= 1.25,
+            "OPT-4 dark acrylic overlay noise std must stay <= 1.25 (noise_opacity=0.008), got {noise_std:.2}"
+        );
+        assert!(
+            snr >= 1.5,
+            "OPT-4 dark acrylic overlay boundary gradient must clearly exceed noise floor (SNR >= 1.5), got snr={snr:.2} (delta_luma={delta_luma:.2}, noise_std={noise_std:.2})"
         );
     }
 }

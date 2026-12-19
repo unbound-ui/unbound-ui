@@ -197,9 +197,9 @@ impl SurfaceRecipe {
         match (effective_style, role) {
             (SurfaceStyle::Acrylic, SurfaceRole::Overlay) => Self {
                 fill_token: Token::ACRYLIC_TINT_TRANSIENT,
-                // 浅色瞬态浮层大幅下调二次白纱不透明度以防洗白；暗色校准至 0.12（配合 Pass 2 防透脏内核与 0.48 透明下限），
-                // 在透明云母上保留通透层次的同时防止彩色底图透脏（ADR-0127）。
-                fill_opacity: if is_light { 0.08 } else { 0.12 },
+                // 浅色瞬态浮层大幅下调二次白纱不透明度以防洗白；暗色按 OPT-4（#2316 / #2317）校准至 0.04
+                // （配合 Pass 2 防透脏内核与 0.32 透明下限），在透明云母上消除二次灰纱抹平并保留色度安全裕度（ADR-0127）。
+                fill_opacity: if is_light { 0.08 } else { 0.04 },
                 border_token: Token::FLYOUT_STROKE,
                 border_width: 1.0,
                 top_highlight_token: Token::NONE,
@@ -417,7 +417,7 @@ mod tests {
             let expected_overlay_opacity = if matches!(theme, ThemeKind::Light) {
                 0.08
             } else {
-                0.12
+                0.04
             };
             assert!((overlay.fill_opacity - expected_overlay_opacity).abs() < 1e-6);
         }
@@ -614,10 +614,10 @@ mod tests {
         assert_eq!(dark_overlay.fill_token, Token::ACRYLIC_TINT_TRANSIENT);
         assert_eq!(dark_overlay.acrylic_preset, Some(AcrylicPreset::Transient));
         assert!(
-            (dark_overlay.fill_opacity - 0.12).abs() < 1e-6
-                && dark_overlay.fill_opacity > 0.08
-                && dark_overlay.fill_opacity < 0.20,
-            "dark acrylic overlay fill_opacity should stay calibrated at 0.12 for translucent mica parity: {}",
+            (dark_overlay.fill_opacity - 0.04).abs() < 1e-6
+                && dark_overlay.fill_opacity > 0.0
+                && dark_overlay.fill_opacity < 0.08,
+            "dark acrylic overlay fill_opacity should stay calibrated at 0.04 for translucent mica visibility (OPT-4): {}",
             dark_overlay.fill_opacity
         );
 
@@ -677,7 +677,7 @@ mod tests {
             true,
         );
         assert_eq!(dark_overlay.fill_token, Token::ACRYLIC_TINT_TRANSIENT);
-        assert_eq!(dark_overlay.fill_opacity, 0.12);
+        assert_eq!(dark_overlay.fill_opacity, 0.04);
         assert_eq!(dark_overlay.acrylic_preset, Some(AcrylicPreset::Transient));
     }
 

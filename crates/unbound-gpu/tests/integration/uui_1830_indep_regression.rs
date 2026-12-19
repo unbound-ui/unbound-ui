@@ -600,10 +600,10 @@ fn backdrop_split_verifies_luma_threshold_upper_clamp_and_degrade_proxy_parity()
     let proxy_high = degrade_backdrop_to_proxy(&high_clamp, 1.0);
     let proxy_faded = degrade_backdrop_to_proxy(&dark_faded, 1.0);
 
-    assert!((proxy_dark.opacity() - 0.48).abs() < 1e-3);
+    assert!((proxy_dark.opacity() - 0.32).abs() < 1e-3);
     assert!((proxy_light.opacity() - 0.44).abs() < 1e-3);
     assert!((proxy_high.opacity() - 0.84).abs() < 1e-3);
-    assert!((proxy_faded.opacity() - 0.24).abs() < 1e-3);
+    assert!((proxy_faded.opacity() - 0.16).abs() < 1e-3);
 
     // 2. GPU 侧验证 luma 0.49 vs 0.51 临界分流及 0.84 上限钳位。
     let _guard = gpu_test_guard();
@@ -622,7 +622,7 @@ fn backdrop_split_verifies_luma_threshold_upper_clamp_and_degrade_proxy_parity()
             "dark_threshold_0.49",
             [0.49, 0.49, 0.49, 0.10],
             0.40,
-            119u8..=125u8,
+            79u8..=85u8,
         ),
         (
             "light_threshold_0.51",

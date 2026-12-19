@@ -318,7 +318,7 @@ pub fn degrade_backdrop_to_proxy(req: &BackdropRequest, dpi_scale: f32) -> GpuPr
     let tint_luma = 0.299 * req.tint_color[0].clamp(0.0, 1.0)
         + 0.587 * req.tint_color[1].clamp(0.0, 1.0)
         + 0.114 * req.tint_color[2].clamp(0.0, 1.0);
-    let min_translucent_alpha = if tint_luma > 0.5 { 0.44 } else { 0.48 };
+    let min_translucent_alpha = if tint_luma > 0.5 { 0.44 } else { 0.32 };
     let eff_alpha = (tint_op + lum_op * 0.25).clamp(min_translucent_alpha, 0.84) * fade;
 
     let to_u8 = |v: f32| -> u8 {

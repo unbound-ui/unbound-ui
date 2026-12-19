@@ -347,7 +347,8 @@ fn theme_light_dark_mica_acrylic_and_standard_palette_contracts() {
             .expect("dark transient acrylic");
     assert!((light_acrylic.luminosity_opacity - 0.52).abs() < 1e-6);
     assert!((light_acrylic.saturation - 1.05).abs() < 1e-6);
-    assert!((dark_acrylic.luminosity_opacity - 0.78).abs() < 1e-6);
+    assert!((dark_acrylic.luminosity_opacity - 0.58).abs() < 1e-6);
+    assert!((dark_acrylic.noise_opacity - 0.008).abs() < 1e-6);
     assert!((dark_acrylic.saturation - 0.85).abs() < 1e-6);
     assert!(
         AcrylicRecipe::resolve(ThemeKind::Light, AcrylicPreset::Solid, light_tint, true).is_none()
@@ -366,5 +367,5 @@ fn theme_light_dark_mica_acrylic_and_standard_palette_contracts() {
         true,
     );
     assert!((light_overlay.fill_opacity - 0.08).abs() < 1e-6);
-    assert!((dark_overlay.fill_opacity - 0.12).abs() < 1e-6);
+    assert!((dark_overlay.fill_opacity - 0.04).abs() < 1e-6);
 }
