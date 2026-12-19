@@ -592,6 +592,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::TransformScopeEnd
                     | WidgetSpec::OpacityScopeBegin { .. }
                     | WidgetSpec::OpacityScopeEnd
+                    | WidgetSpec::OpaqueSurfaceScopeBegin
+                    | WidgetSpec::OpaqueSurfaceScopeEnd
                     | WidgetSpec::PopupSlideScopeBegin { .. }
                     | WidgetSpec::PopupSlideScopeEnd
                     | WidgetSpec::ClipScopeBegin { .. }
@@ -641,6 +643,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::TransformScopeEnd
                     | WidgetSpec::OpacityScopeBegin { .. }
                     | WidgetSpec::OpacityScopeEnd
+                    | WidgetSpec::OpaqueSurfaceScopeBegin
+                    | WidgetSpec::OpaqueSurfaceScopeEnd
                     | WidgetSpec::PopupSlideScopeBegin { .. }
                     | WidgetSpec::PopupSlideScopeEnd
                     | WidgetSpec::ClipScopeBegin { .. }
@@ -714,6 +718,12 @@ impl<A: Application> AppRuntime<A> {
                 }
                 WidgetSpec::OpacityScopeEnd => {
                     self.collector.pop_opacity();
+                }
+                WidgetSpec::OpaqueSurfaceScopeBegin => {
+                    self.collector.push_opaque_surface();
+                }
+                WidgetSpec::OpaqueSurfaceScopeEnd => {
+                    self.collector.pop_opaque_surface();
                 }
                 WidgetSpec::PopupSlideScopeBegin {
                     panel_key,
