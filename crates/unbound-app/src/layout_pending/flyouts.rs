@@ -706,6 +706,14 @@ impl<A: Application> AppRuntime<A> {
         }
 
         for entry in &self.pending {
+            // 弹层滑出动效作用域挂载在根/公共宿主节点上但携带弹层自身的 `z_base`（如 Select 下拉 `11_900`），
+            // 不能计入锚点有效 Z 序，否则会触发 `anchor_floor = popup_z + 1000` 把宿主 Flyout 抬升到自身下拉菜单之上。
+            if matches!(
+                entry.spec,
+                WidgetSpec::PopupSlideScopeBegin { .. } | WidgetSpec::PopupSlideScopeEnd
+            ) {
+                continue;
+            }
             let matches_anchor = entry.key == anchor_key || ancestors.contains(&entry.node);
             if !matches_anchor {
                 continue;
