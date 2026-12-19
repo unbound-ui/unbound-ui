@@ -647,13 +647,21 @@ impl Application for AnchoredTourHostApp {
     }
 
     fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
-        ui.button(
+        let s1 = state.step1_rect;
+        ui.add_with_layout(
             STEP1_TARGET_KEY,
-            ButtonDesc::new(state.step1_rect, "Step 1 Action"),
+            unbound_abi::RawNodeDesc::container()
+                .absolute()
+                .bounds(s1.origin.x, s1.origin.y, s1.width(), s1.height()),
+            ButtonDesc::new(s1, "Step 1 Action"),
         );
-        ui.button(
+        let s2 = state.step2_rect;
+        ui.add_with_layout(
             STEP2_TARGET_KEY,
-            ButtonDesc::new(state.step2_rect, "Step 2 Action"),
+            unbound_abi::RawNodeDesc::container()
+                .absolute()
+                .bounds(s2.origin.x, s2.origin.y, s2.width(), s2.height()),
+            ButtonDesc::new(s2, "Step 2 Action"),
         );
         let mut desc = state.current_desc();
         desc.target = Rect::ZERO; // 交由 tour_with_anchors 从 registry 实时解析
@@ -722,7 +730,8 @@ fn anchored_tour_passthrough_advances_degrades_and_restores_focus() {
 
     assert_eq!(rt.state().step2_clicks, 1);
     assert!(!rt.state().tour.active);
-    assert_eq!(rt.focus().focused(), Some(FocusId::new(STEP1_TARGET_KEY)));
+    // 透传点击末步真实控件时，焦点自然停留在刚点击的 step2 控件上。
+    assert_eq!(rt.focus().focused(), Some(FocusId::new(STEP2_TARGET_KEY)));
 
     // 4. 锚点缺失时安全降级且仍可通过 Skip 按钮关闭并归还焦点。
     rt.state_mut().register_anchors = false;
@@ -752,5 +761,6 @@ fn anchored_tour_passthrough_advances_degrades_and_restores_focus() {
     let _ = rt.frame(1.0 / 60.0);
     assert!(consumed);
     assert!(!rt.state().tour.active);
-    assert_eq!(rt.focus().focused(), Some(FocusId::new(STEP1_TARGET_KEY)));
+    // 降级模态态 Esc 退栈应将焦点归还给打开前的 step2 控件。
+    assert_eq!(rt.focus().focused(), Some(FocusId::new(STEP2_TARGET_KEY)));
 }

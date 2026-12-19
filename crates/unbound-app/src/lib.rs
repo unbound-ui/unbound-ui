@@ -12683,7 +12683,10 @@ impl<'a> ViewBuilder<'a> {
             )
             .z_index(i32::from(overlay_z))
             .portal_root();
-        if is_tooltip {
+        let is_passthrough_overlay = is_tooltip
+            || (entry.kind == unbound_widgets::overlay::OverlayKind::WindowOverlay
+                && entry.pass_through_outside_pointer);
+        if is_passthrough_overlay {
             container_desc = container_desc.flags(NodeFlags::POINTER_THROUGH);
         }
         let (_, overlay_node) =

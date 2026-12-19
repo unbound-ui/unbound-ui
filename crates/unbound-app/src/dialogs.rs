@@ -2920,8 +2920,18 @@ impl ViewBuilder<'_> {
     pub fn tour(
         &mut self,
         key: u64,
+        desc: unbound_widgets::TourDesc,
+        state: &unbound_widgets::TourState,
+    ) -> Option<NodeId> {
+        self.tour_inner(key, desc, state, false)
+    }
+
+    fn tour_inner(
+        &mut self,
+        key: u64,
         mut desc: unbound_widgets::TourDesc,
         state: &unbound_widgets::TourState,
+        allow_cutout_passthrough: bool,
     ) -> Option<NodeId> {
         if !state.active {
             return None;
@@ -2933,8 +2943,14 @@ impl ViewBuilder<'_> {
             desc.rect = self.viewport_rect();
         }
         let scope_id = unbound_input::ScopeId::from_raw(effective_key);
-        let entry = OverlayEntry::modal(effective_key, desc.rect, scope_id)
-            .with_escape_policy(EscapePolicy::Dismiss);
+        let has_target = desc.target.width() > 0.0 && desc.target.height() > 0.0;
+        let entry = if allow_cutout_passthrough && has_target {
+            OverlayEntry::window_overlay(effective_key, desc.rect)
+                .with_escape_policy(EscapePolicy::Dismiss)
+        } else {
+            OverlayEntry::modal(effective_key, desc.rect, scope_id)
+                .with_escape_policy(EscapePolicy::Dismiss)
+        };
         let widget_key = tour_widget_key(key);
         let widget_rect = desc.rect;
 
@@ -2983,7 +2999,7 @@ impl ViewBuilder<'_> {
         state: &unbound_widgets::TourState,
     ) -> Option<NodeId> {
         let resolved = desc.with_resolved_target(registry);
-        self.tour(key, resolved, state)
+        self.tour_inner(key, resolved, state, true)
     }
 
     /// 渲染轻量聚焦脉冲高亮外框（基于语义目标锚点注册表动态解析矩形）。
