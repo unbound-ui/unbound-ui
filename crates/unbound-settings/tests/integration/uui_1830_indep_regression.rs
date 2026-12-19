@@ -31,6 +31,15 @@ struct SettingsRegressionApp {
     search_query: String,
 }
 
+impl SettingsRegressionApp {
+    fn config(&self) -> SettingsViewConfig<'static> {
+        SettingsViewConfig::new(Locale::EnUs)
+            .with_preview_card(self.show_preview_card)
+            .with_search_result_mode(SettingsSearchResultMode::DropdownAndFullPage)
+            .with_page_footer_actions(SettingsPageFooterActionsConfig::hidden())
+    }
+}
+
 impl Application for SettingsRegressionApp {
     type State = (SettingsStore, SettingsViewState, SettingsRegistry, f32, f32);
 
@@ -54,9 +63,16 @@ impl Application for SettingsRegressionApp {
         _: &mut AppContext,
     ) -> EventOutcome {
         if let AppEvent::ScrollChanged { target, offset, .. } = event {
-            if target == state.1.content_scroll.id {
+            let cfg = self.config();
+            let content_scroll_id = cfg
+                .resolve_content_scroll_target(state.1.current_route_id())
+                .0;
+            let search_scroll_id = cfg
+                .resolve_search_results_scroll_target(&state.1.search_query)
+                .0;
+            if target == content_scroll_id {
                 state.3 = offset.y;
-            } else if target == state.1.search_results_scroll.id {
+            } else if target == search_scroll_id {
                 state.4 = offset.y;
             }
             return EventOutcome::new(DirtyFlags::PAINT);
@@ -65,10 +81,7 @@ impl Application for SettingsRegressionApp {
     }
 
     fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
-        let cfg = SettingsViewConfig::new(Locale::EnUs)
-            .with_preview_card(self.show_preview_card)
-            .with_search_result_mode(SettingsSearchResultMode::DropdownAndFullPage)
-            .with_page_footer_actions(SettingsPageFooterActionsConfig::hidden());
+        let cfg = self.config();
         let mut vs = state.1.clone();
         let mut hooks = NoopSettingsHooks;
         render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
@@ -89,7 +102,12 @@ fn scroll_view_and_settings_pages_bottom_inset_with_live_scroll_to_max() {
     );
     let _ = rt_app.frame(0.0);
 
-    let scroll_key = rt_app.state().1.content_scroll.id;
+    let scroll_key = SettingsViewConfig::new(Locale::EnUs)
+        .with_preview_card(true)
+        .with_search_result_mode(SettingsSearchResultMode::DropdownAndFullPage)
+        .with_page_footer_actions(SettingsPageFooterActionsConfig::hidden())
+        .resolve_content_scroll_target(rt_app.state().1.current_route_id())
+        .0;
     let scroll_id = rt_app.world().find_key(scroll_key).expect("scroll_node");
     let scroll_rect = rt_app.world().get(scroll_id).unwrap().world_rect;
     let center = Vec2::new(
@@ -140,7 +158,12 @@ fn scroll_view_and_settings_pages_bottom_inset_with_live_scroll_to_max() {
     );
     let _ = rt_search.frame(0.0);
 
-    let s_scroll_key = rt_search.state().1.search_results_scroll.id;
+    let s_scroll_key = SettingsViewConfig::new(Locale::EnUs)
+        .with_preview_card(true)
+        .with_search_result_mode(SettingsSearchResultMode::DropdownAndFullPage)
+        .with_page_footer_actions(SettingsPageFooterActionsConfig::hidden())
+        .resolve_search_results_scroll_target(&rt_search.state().1.search_query)
+        .0;
     let s_scroll_id = rt_search
         .world()
         .find_key(s_scroll_key)
