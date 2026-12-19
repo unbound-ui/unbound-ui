@@ -860,7 +860,8 @@ fn test_overflow_menu_uses_official_overlay_manager_popup_zband_and_escape_dismi
         .desc
         .z_index;
     assert!(
-        (i32::from(unbound_abi::LayerTier::TRANSIENT_POPUP_BASE)..=i32::from(unbound_abi::LayerTier::TRANSIENT_POPUP_MAX))
+        (i32::from(unbound_abi::LayerTier::TRANSIENT_POPUP_BASE)
+            ..=i32::from(unbound_abi::LayerTier::TRANSIENT_POPUP_MAX))
             .contains(&popup_z),
         "overflow menu z_index={popup_z} must stay within LayerTier::TransientPopup"
     );

@@ -149,9 +149,15 @@ fn full_chain_six_layer_monotonic_packed_z_and_child_above_parent() {
     // 断言 GlobalNotice 与 Flyout 在模态屏障激活时均自动进入 inert。
     assert!(is_node_inert_for_barrier(notice, Some(modal_backdrop)));
     assert!(is_node_inert_for_barrier(flyout, Some(modal_backdrop)));
-    assert!(is_node_inert_for_barrier(flyout_select, Some(modal_backdrop)));
+    assert!(is_node_inert_for_barrier(
+        flyout_select,
+        Some(modal_backdrop)
+    ));
     assert!(!is_node_inert_for_barrier(modal_body, Some(modal_backdrop)));
-    assert!(!is_node_inert_for_barrier(modal_select, Some(modal_backdrop)));
+    assert!(!is_node_inert_for_barrier(
+        modal_select,
+        Some(modal_backdrop)
+    ));
 
     // 断言 dismiss_rank 随深度严格递增。
     let r_flyout = plan.dismiss_rank(FLYOUT_KEY).expect("flyout dismiss rank");
@@ -220,7 +226,9 @@ fn full_chain_backdrop_four_tier_budget_and_priority_degradation() {
             .with_backdrop(true),
     );
 
-    let plan = alloc.allocate().expect("allocation must succeed even over backdrop budget");
+    let plan = alloc
+        .allocate()
+        .expect("allocation must succeed even over backdrop budget");
 
     // 1. 去重正 split_z 数量严守 <= MAX_BACKDROP_TIERS (4)。
     assert!(
@@ -247,26 +255,11 @@ fn full_chain_backdrop_four_tier_budget_and_priority_degradation() {
     assert!(plan.backdrop_split_z(NOTICE_KEY).is_none());
 
     // 4. 降级不得篡改 packed_z 的严格单调关系。
-    assert!(
-        plan.packed_z(STAGE_CHROME_KEY).unwrap()
-            < plan.packed_z(FLYOUT_KEY).unwrap()
-    );
-    assert!(
-        plan.packed_z(FLYOUT_KEY).unwrap()
-            < plan.packed_z(FLYOUT_SELECT_KEY).unwrap()
-    );
-    assert!(
-        plan.packed_z(FLYOUT_SELECT_KEY).unwrap()
-            < plan.packed_z(NOTICE_KEY).unwrap()
-    );
-    assert!(
-        plan.packed_z(NOTICE_KEY).unwrap()
-            < plan.packed_z(MODAL_BODY_KEY).unwrap()
-    );
-    assert!(
-        plan.packed_z(MODAL_BODY_KEY).unwrap()
-            < plan.packed_z(MODAL_SELECT_KEY).unwrap()
-    );
+    assert!(plan.packed_z(STAGE_CHROME_KEY).unwrap() < plan.packed_z(FLYOUT_KEY).unwrap());
+    assert!(plan.packed_z(FLYOUT_KEY).unwrap() < plan.packed_z(FLYOUT_SELECT_KEY).unwrap());
+    assert!(plan.packed_z(FLYOUT_SELECT_KEY).unwrap() < plan.packed_z(NOTICE_KEY).unwrap());
+    assert!(plan.packed_z(NOTICE_KEY).unwrap() < plan.packed_z(MODAL_BODY_KEY).unwrap());
+    assert!(plan.packed_z(MODAL_BODY_KEY).unwrap() < plan.packed_z(MODAL_SELECT_KEY).unwrap());
 }
 
 #[test]
@@ -502,7 +495,10 @@ fn full_chain_headless_hit_ownership_and_z_aware_dismiss() {
         !rt.context().select_is_open(MODAL_SELECT_KEY),
         "1st Escape must dismiss Modal Select first"
     );
-    assert!(rt.app().modal_open, "Modal must remain open after 1st Escape");
+    assert!(
+        rt.app().modal_open,
+        "Modal must remain open after 1st Escape"
+    );
     assert!(rt.context().select_is_open(FLYOUT_SELECT_KEY));
     assert!(rt.app().flyout_open);
 
@@ -525,7 +521,10 @@ fn full_chain_headless_hit_ownership_and_z_aware_dismiss() {
         !rt.context().select_is_open(FLYOUT_SELECT_KEY),
         "3rd Escape must dismiss Flyout Select"
     );
-    assert!(rt.app().flyout_open, "Flyout must remain open after 3rd Escape");
+    assert!(
+        rt.app().flyout_open,
+        "Flyout must remain open after 3rd Escape"
+    );
 
     let (_, consumed_4) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
@@ -539,7 +538,12 @@ fn full_chain_headless_hit_ownership_and_z_aware_dismiss() {
     );
     assert_eq!(
         rt.app().dismissed,
-        vec![MODAL_SCRIM_KEY, FLYOUT_KEY],
+        vec![
+            modal_popup_key,
+            MODAL_SCRIM_KEY,
+            flyout_popup_key,
+            FLYOUT_KEY
+        ],
         "overlay dismiss order must match strict top-down Z order"
     );
 }

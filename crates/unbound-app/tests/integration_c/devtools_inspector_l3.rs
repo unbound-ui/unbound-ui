@@ -223,7 +223,10 @@ fn inspector_floating_surface_coexists_with_escape_and_tooltips() {
     use unbound_app::settings::overflow_menu_popup_key;
 
     assert_eq!(INSPECTOR_Z, LayerTier::TOP_MOST_MAX);
-    assert_eq!(LayerTier::classify(INSPECTOR_PANEL_Z_BASE), LayerTier::TopMost);
+    assert_eq!(
+        LayerTier::classify(INSPECTOR_PANEL_Z_BASE),
+        LayerTier::TopMost
+    );
 
     let popup_key = overflow_menu_popup_key(COEXIST_MENU_TRIGGER_KEY);
     let mut runtime = AppRuntime::new(InspectorSurfaceCoexistApp, Vec2::new(1000.0, 640.0));
@@ -256,7 +259,8 @@ fn inspector_floating_surface_coexists_with_escape_and_tooltips() {
         .desc
         .z_index;
     assert!(
-        (i32::from(LayerTier::TOP_MOST_BASE)..=i32::from(LayerTier::TOP_MOST_MAX)).contains(&inspector_z),
+        (i32::from(LayerTier::TOP_MOST_BASE)..=i32::from(LayerTier::TOP_MOST_MAX))
+            .contains(&inspector_z),
         "inspector floating surface z_index={inspector_z} must stay within LayerTier::TopMost"
     );
 

@@ -29,8 +29,8 @@ use unbound_world::{NodeId, UiWorld};
 
 use super::ZResolver;
 use crate::flyout::{
-    ActiveResizableFlyout, DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutExtent, FlyoutPlacement,
-    FlyoutSizing, FrameExclusionZoneDecl, PendingFlyoutPlacement, resolve_flyout_surface_override,
+    ActiveResizableFlyout, DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutExtent, FlyoutPlacement, FlyoutSizing,
+    FrameExclusionZoneDecl, PendingFlyoutPlacement, resolve_flyout_surface_override,
 };
 use crate::persistence::AxisDesiredSize;
 use crate::resizable_popup::{
@@ -468,9 +468,10 @@ impl<A: Application> AppRuntime<A> {
         let mut allocator = crate::layer_allocator::LayerAllocator::new();
         for (p, final_rect, _, _) in &active_surviving {
             let (tier, slot) = match p.z_band_override {
-                Some(unbound_abi::LayerTier::TopMost) => {
-                    (unbound_abi::LayerTier::TopMost, unbound_abi::LocalSlot::DragProxy)
-                }
+                Some(unbound_abi::LayerTier::TopMost) => (
+                    unbound_abi::LayerTier::TopMost,
+                    unbound_abi::LocalSlot::DragProxy,
+                ),
                 _ => match p.kind {
                     unbound_widgets::overlay::OverlayKind::Modal => (
                         unbound_abi::LayerTier::ModalStack,
@@ -507,7 +508,30 @@ impl<A: Application> AppRuntime<A> {
             );
         }
         // 将已登记的 `Select` 弹层一并纳入同一 `LayerAllocator`，基于隐式 `owner_key` 自动派生严格高于宿主的 `PackedZ`。
+        let registered_overlay_keys: FxHashSet<u64> = active_surviving
+            .iter()
+            .map(|(p, _, _, _)| p.overlay_key)
+            .collect();
+        let mut seeded_modal_owners: FxHashSet<u64> = FxHashSet::default();
         for select_popup in &self.active_select_popups {
+            if let Some(owner) = select_popup.owner_key
+                && !registered_overlay_keys.contains(&owner)
+                && seeded_modal_owners.insert(owner)
+                && self
+                    .overlays
+                    .stack()
+                    .entries()
+                    .iter()
+                    .any(|e| e.node == owner && e.kind == OverlayKind::Modal)
+            {
+                allocator.register(
+                    owner,
+                    crate::layer_allocator::LayerSpec::new(
+                        unbound_abi::LayerTier::ModalStack,
+                        unbound_abi::LocalSlot::Backdrop,
+                    ),
+                );
+            }
             allocator.register(
                 select_popup.popup_key,
                 crate::layer_allocator::LayerSpec::new(
@@ -746,7 +770,6 @@ impl<A: Application> AppRuntime<A> {
             .map(|(rect, _)| *rect)
             .filter(|rect| !rect.is_empty())
     }
-
 }
 
 /// 清洗浮层安全边距，非有限或负值回退默认安全边距。

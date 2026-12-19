@@ -6,7 +6,7 @@
 //! - L2 验证图元深度全部落入 `LayerTier::TransientPopup (>= 10_000)`、逃逸祖先裁剪且命中归入 `PORTAL_LAYER`；
 //! - L3（`offscreen-test`）通过真实 Vulkan 离屏渲染逐像素断言下方亮黄色图标与按钮零穿透。
 
-use unbound_abi::{Dim, NodeFlags, RawNodeDesc, LayerTier};
+use unbound_abi::{Dim, LayerTier, NodeFlags, RawNodeDesc};
 use unbound_app::prelude::*;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::ThemeKind;
@@ -327,7 +327,8 @@ fn window_overlay_high_z_base_with_text_and_external_texture_stays_below_popup_s
         for prim in prims {
             let z = prim.depth_u16();
             assert!(
-                (LayerTier::GLOBAL_ISLAND_BASE..LayerTier::TRANSIENT_POPUP_BASE).contains(&z) && z < popup_backdrop.z,
+                (LayerTier::GLOBAL_ISLAND_BASE..LayerTier::TRANSIENT_POPUP_BASE).contains(&z)
+                    && z < popup_backdrop.z,
                 "WindowOverlay child {key:#x} primitive z={z} must stay strictly below POPUP_BASE ({}) and popup split_z ({})",
                 LayerTier::TRANSIENT_POPUP_BASE,
                 popup_backdrop.z

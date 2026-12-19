@@ -7,7 +7,7 @@
 //! 3. 模态焦点陷阱（`Tab` 循环严格锁在弹窗作用域内）、2/3 按钮与可选底部勾选槽位、`Esc` 开关控制；
 //! 4. `modal` 在桌面与窄视口（360×480 / 320×300）下的居中钳制（`viewport - 32px`）与关闭按钮布局。
 
-use unbound_abi::{Dim, Edges, RawNodeDesc, LayerTier};
+use unbound_abi::{Dim, Edges, LayerTier, RawNodeDesc};
 use unbound_app::{
     AlertDialogAction, AlertDialogCheckbox, AlertDialogSeverity, AlertFocus, AppContext, AppEvent,
     AppKey, AppRuntime, Application, ConfirmTone, DIALOG_VIEWPORT_INSET, DirtyFlags, EventOutcome,
@@ -750,7 +750,9 @@ fn alert_dialog_renders_and_blocks_hits_above_floating_acrylic_island() {
         .iter()
         .filter(|p| {
             let z = p.depth_u16();
-            (unbound_abi::LayerTier::GLOBAL_ISLAND_BASE..unbound_abi::LayerTier::TRANSIENT_POPUP_BASE).contains(&z)
+            (unbound_abi::LayerTier::GLOBAL_ISLAND_BASE
+                ..unbound_abi::LayerTier::TRANSIENT_POPUP_BASE)
+                .contains(&z)
         })
         .map(|p| p.depth_u16())
         .max()
@@ -1072,11 +1074,13 @@ fn nested_standard_modals_assign_strictly_increasing_modal_z_order() {
         .expect("second modal card must emit modal-band primitives");
 
     assert!(
-        layer1_min >= LayerTier::MODAL_STACK_BASE && layer1_max < LayerTier::MODAL_STACK_BASE + LayerTier::MODAL_STACK_STRIDE,
+        layer1_min >= LayerTier::MODAL_STACK_BASE
+            && layer1_max < LayerTier::MODAL_STACK_BASE + LayerTier::MODAL_STACK_STRIDE,
         "first modal layer z range [{layer1_min}, {layer1_max}] must stay in first modal slot"
     );
     assert!(
-        layer2_min >= LayerTier::MODAL_STACK_BASE + LayerTier::MODAL_STACK_STRIDE && layer2_min > layer1_max,
+        layer2_min >= LayerTier::MODAL_STACK_BASE + LayerTier::MODAL_STACK_STRIDE
+            && layer2_min > layer1_max,
         "second modal min z ({layer2_min}) must be >= MODAL_BASE + 1000 and strictly > first modal max z ({layer1_max})"
     );
 }

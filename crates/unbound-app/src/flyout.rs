@@ -983,7 +983,8 @@ pub fn assign_non_overlapping_flyout_tiers_with_floor(
 
     let popup_stride = LayerTier::TRANSIENT_POPUP_STRIDE;
     let popup_subband_max = LayerTier::TRANSIENT_POPUP_MAX.saturating_sub(popup_stride - 1);
-    let modal_subband_max = LayerTier::MODAL_STACK_MAX.saturating_sub(LayerTier::MODAL_STACK_STRIDE);
+    let modal_subband_max =
+        LayerTier::MODAL_STACK_MAX.saturating_sub(LayerTier::MODAL_STACK_STRIDE);
     let topmost_subband_max = LayerTier::TOP_MOST_MAX;
 
     // 每个同级 popup / window_overlay tier 占用的屏幕矩形列表，用于 O(M) 贪心不相交合批。
@@ -2223,7 +2224,10 @@ mod tests {
         // 存在位于 GlobalIsland 内的覆盖层 (z=12_300) 时，FloatingChrome 起始基线抬升至 >= 12_300 + 128。
         let lifted = assign_non_overlapping_flyout_tiers_with_floor(&inputs, Some(12_300));
         assert_eq!(lifted[0].batched_z, 12_300 + WINDOW_OVERLAY_LAYER_STRIDE);
-        assert_eq!(lifted[1].batched_z, 12_300 + WINDOW_OVERLAY_LAYER_STRIDE * 2);
+        assert_eq!(
+            lifted[1].batched_z,
+            12_300 + WINDOW_OVERLAY_LAYER_STRIDE * 2
+        );
         assert_eq!(lifted[2].batched_z, LayerTier::TRANSIENT_POPUP_BASE);
 
         // 无 WindowContentOverlay 时保持原始 GLOBAL_ISLAND_BASE (12_288)。

@@ -375,7 +375,8 @@ fn all_migrated_popup_widgets_emit_above_flow_band_and_escape_ancestor_clip() {
 }
 
 #[test]
-fn stacked_disjoint_toasts_share_single_global_notice_split_z_and_stay_within_backdrop_tier_limit() {
+fn stacked_disjoint_toasts_share_single_global_notice_split_z_and_stay_within_backdrop_tier_limit()
+{
     use std::collections::BTreeSet;
     use unbound_widgets::SurfaceChrome;
 
@@ -447,8 +448,14 @@ fn overlapping_toasts_allocate_distinct_global_notice_split_z() {
         collector.backdrops[0].z, collector.backdrops[1].z,
         "intersecting Toast overlays must use distinct TopMost split_z tiers"
     );
-    assert_eq!(LayerTier::classify(collector.backdrops[0].z), LayerTier::GlobalNotice);
-    assert_eq!(LayerTier::classify(collector.backdrops[1].z), LayerTier::GlobalNotice);
+    assert_eq!(
+        LayerTier::classify(collector.backdrops[0].z),
+        LayerTier::GlobalNotice
+    );
+    assert_eq!(
+        LayerTier::classify(collector.backdrops[1].z),
+        LayerTier::GlobalNotice
+    );
 }
 
 #[test]

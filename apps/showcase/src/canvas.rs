@@ -382,7 +382,9 @@ impl<'a> Canvas<'a> {
 
     /// 返回指定浮层语义类别对应的官方 [`unbound_abi::LayerTier`] 分区。
     #[must_use]
-    pub const fn overlay_z_band(kind: unbound_widgets::overlay::OverlayKind) -> unbound_abi::LayerTier {
+    pub const fn overlay_z_band(
+        kind: unbound_widgets::overlay::OverlayKind,
+    ) -> unbound_abi::LayerTier {
         use unbound_abi::LayerTier;
         use unbound_widgets::overlay::OverlayKind;
         match kind {
@@ -2311,9 +2313,18 @@ mod tests {
 
         let finished = canvas.finish();
         assert_eq!(finished.overlay_entries.len(), 3);
-        assert_eq!(Canvas::overlay_z_band(OverlayKind::Menu), LayerTier::TransientPopup);
-        assert_eq!(Canvas::overlay_z_band(OverlayKind::Modal), LayerTier::ModalStack);
-        assert_eq!(Canvas::overlay_z_band(OverlayKind::Tooltip), LayerTier::TopMost);
+        assert_eq!(
+            Canvas::overlay_z_band(OverlayKind::Menu),
+            LayerTier::TransientPopup
+        );
+        assert_eq!(
+            Canvas::overlay_z_band(OverlayKind::Modal),
+            LayerTier::ModalStack
+        );
+        assert_eq!(
+            Canvas::overlay_z_band(OverlayKind::Tooltip),
+            LayerTier::TopMost
+        );
         let menu_z = finished.overlay_entries[0];
         let modal_z = finished.overlay_entries[1];
         let tip_z = finished.overlay_entries[2];

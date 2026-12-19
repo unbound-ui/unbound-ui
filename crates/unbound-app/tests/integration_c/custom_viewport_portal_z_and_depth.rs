@@ -13,7 +13,7 @@
 //! 4. 贴顶封顶（`z_base = 9_995`）绝不跨带越界、overlay 内嵌套高带 `Popup` 不被误降级，
 //!    以及 `Popup` / `Modal` / `TopMost` 多 `ZBand` 下的带内抬升等价类。
 
-use unbound_abi::{Edges, FillColor, NodeFlags, RawNodeDesc, LayerTier};
+use unbound_abi::{Edges, FillColor, LayerTier, NodeFlags, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, FlyoutDesc,
     ModalSizePreset, StandardModal, ViewBuilder, WINDOW_CONTENT_OVERLAY_Z_BASE,
@@ -971,7 +971,7 @@ fn custom_viewport_overlay_clamps_near_band_ceiling_and_preserves_nested_higher_
         }
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            let near_ceiling = LayerTier::GLOBAL_ISLAND_MAX - 4;
+            let near_ceiling = LayerTier::IMMERSIVE_STAGE_MAX - 4;
             ui.window_content_overlay(
                 WindowContentOverlayDesc::new(CEILING_ROOT)
                     .full_window()
@@ -1044,11 +1044,11 @@ fn custom_viewport_overlay_clamps_near_band_ceiling_and_preserves_nested_higher_
     let mut rt_ceiling = AppRuntime::new(CeilingClampApp, Vec2::new(600.0, 400.0));
     let _ = rt_ceiling.frame(1.0 / 60.0);
 
-    let band_max = LayerTier::GlobalIsland.max();
+    let band_max = LayerTier::ImmersiveStage.max();
     let (vp_min_z, vp_max_z, _) = node_prim_z_range(&rt_ceiling, CEILING_VP);
     assert!(
         vp_min_z <= band_max && vp_max_z <= band_max,
-        "near-ceiling viewport ({vp_min_z}..={vp_max_z}) must clamp within WindowOverlay.max() ({band_max})"
+        "near-ceiling viewport ({vp_min_z}..={vp_max_z}) must clamp within ImmersiveStage.max() ({band_max})"
     );
     for key in [CEILING_HUD_CUSTOM, CEILING_HUD_RAW] {
         let (min_z, max_z, _) = node_prim_z_range(&rt_ceiling, key);
@@ -1059,8 +1059,8 @@ fn custom_viewport_overlay_clamps_near_band_ceiling_and_preserves_nested_higher_
         let (_, hit_z, _) = hit_info(&rt_ceiling, key);
         assert!(
             hit_z <= u32::from(band_max),
-            "near-ceiling HUD hit {key:#x} z={hit_z} must not leak into Popup ({})",
-            LayerTier::TRANSIENT_POPUP_BASE
+            "near-ceiling HUD hit {key:#x} z={hit_z} must not leak into GlobalIsland ({})",
+            LayerTier::GLOBAL_ISLAND_BASE
         );
     }
     assert!(
@@ -1147,7 +1147,8 @@ fn custom_viewport_overlay_clamps_near_band_ceiling_and_preserves_nested_higher_
         "same-band HUD max z ({hud_max_z}) must stay in LayerTier::GlobalIsland"
     );
     assert!(
-        popup_min_z >= LayerTier::TRANSIENT_POPUP_BASE && popup_max_z <= LayerTier::TransientPopup.max(),
+        popup_min_z >= LayerTier::TRANSIENT_POPUP_BASE
+            && popup_max_z <= LayerTier::TransientPopup.max(),
         "nested Popup primitives ({popup_min_z}..={popup_max_z}) must remain in LayerTier::TransientPopup"
     );
     assert!(

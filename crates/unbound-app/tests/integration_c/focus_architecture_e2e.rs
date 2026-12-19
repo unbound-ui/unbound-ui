@@ -900,18 +900,19 @@ fn assert_topmost_overlay_pushed_before_modal_remains_clickable(
 
     let _ = rt.pointer_down(topmost_btn_center, PointerButton::Left);
     let _ = rt.pointer_up(topmost_btn_center, PointerButton::Left);
-    let expected_clicks: Vec<u64> = if matches!(kind, unbound_widgets::overlay::OverlayKind::Tooltip) {
-        // Tooltip 为非交互式纯穿透顶层提示：点击触发轻关闭并回落至模态遮罩拦截底层。
-        assert!(
-            !rt.overlays().stack().contains(TOPMOST_NODE),
-            "[{label}] non-interactive Tooltip must light-dismiss on pointer down"
-        );
-        Vec::new()
-    } else {
-        // 按 ADR-0147/0150，Toast 与 HoverPreview 归属 GlobalNotice（严格低于 ModalStack），
-        // Modal 激活态下受模态屏障阻断，不得穿透触发点击事件。
-        Vec::new()
-    };
+    let expected_clicks: Vec<u64> =
+        if matches!(kind, unbound_widgets::overlay::OverlayKind::Tooltip) {
+            // Tooltip 为非交互式纯穿透顶层提示：点击触发轻关闭并回落至模态遮罩拦截底层。
+            assert!(
+                !rt.overlays().stack().contains(TOPMOST_NODE),
+                "[{label}] non-interactive Tooltip must light-dismiss on pointer down"
+            );
+            Vec::new()
+        } else {
+            // 按 ADR-0147/0150，Toast 与 HoverPreview 归属 GlobalNotice（严格低于 ModalStack），
+            // Modal 激活态下受模态屏障阻断，不得穿透触发点击事件。
+            Vec::new()
+        };
     assert_eq!(
         rt.application().clicks,
         expected_clicks,
@@ -2165,7 +2166,7 @@ fn focus_visual_text_input_no_outer_ring_and_composite_slider_bounds_e2e() {
 
 #[test]
 fn focus_adorner_layout_clip_escape_scroll_nudge_and_overlay_zband_isolation_e2e() {
-    use unbound_abi::{Dim, NodeFlags, RawNodeDesc, LayerTier};
+    use unbound_abi::{Dim, LayerTier, NodeFlags, RawNodeDesc};
     use unbound_gpu::data::{CLIP_NONE, GpuPrimitiveInstance, PrimFlags, SubElement};
     use unbound_widgets::SelectDesc;
 

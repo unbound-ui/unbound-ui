@@ -3896,7 +3896,10 @@ mod tests {
     fn inspector_z_stays_within_top_most_zband_and_uses_surface_chrome_overlay() {
         assert_eq!(INSPECTOR_Z, LayerTier::TOP_MOST_MAX);
         assert_eq!(LayerTier::classify(INSPECTOR_Z), LayerTier::TopMost);
-        assert_eq!(LayerTier::classify(INSPECTOR_PANEL_Z_BASE), LayerTier::TopMost);
+        assert_eq!(
+            LayerTier::classify(INSPECTOR_PANEL_Z_BASE),
+            LayerTier::TopMost
+        );
         const {
             assert!(INSPECTOR_Z < u16::MAX);
         }

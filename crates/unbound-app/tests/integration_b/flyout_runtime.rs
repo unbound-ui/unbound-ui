@@ -300,7 +300,7 @@ impl Application for FlyoutTestApp {
                     (
                         FLYOUT_E_KEY,
                         Some(FLYOUT_D_KEY),
-                        Rect::new(240.0, 220.0, 240.0, 160.0),
+                        Rect::new(220.0, 200.0, 240.0, 160.0),
                         "Tier 4 Degraded",
                     ),
                 ];

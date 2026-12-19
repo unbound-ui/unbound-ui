@@ -5565,7 +5565,10 @@ mod interactive_tests {
             overlay_chrome.elevation_shadow,
             crate::OverlayElevationTier::Flyout.shadow_radius()
         );
-        assert_eq!(overlay_chrome.z, unbound_abi::LayerTier::TransientPopup.base());
+        assert_eq!(
+            overlay_chrome.z,
+            unbound_abi::LayerTier::TransientPopup.base()
+        );
         assert!(
             overlay_out
                 .primitives

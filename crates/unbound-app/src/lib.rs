@@ -17893,9 +17893,47 @@ impl<'a> ViewBuilder<'a> {
             let slide_edge = crate::overlay_motion::slide_edge_from_placement(Some(
                 placed_popup.chosen_placement,
             ));
-            // 捕获隐式归属栈顶，布局后由 `LayerAllocator` 作为唯一真值源统一分配最终 `PackedZ` 并回填。
-            let owner_key = self.current_owner_scope();
-            let popup_z_u16 = LayerTier::TRANSIENT_POPUP_BASE;
+            // 帧末 `owner_scope_stack` 已弹出，优先沿挂载树祖先回溯所属宿主浮层，保证 `Modal`/`Flyout` 内 `Select` 正确归属。
+            let mut owner_key = self.current_owner_scope();
+            let mut owner_modal_z: Option<u16> = None;
+            if let Some(mut cur) = self.world.find_key(select_key) {
+                let entries = self.overlays.stack().entries();
+                for _ in 0..MAX_BUBBLE_DEPTH {
+                    let Some(data) = self.world.get(cur) else {
+                        break;
+                    };
+                    if let Some((idx, entry)) = entries
+                        .iter()
+                        .enumerate()
+                        .find(|(_, e)| e.node == data.desc.key)
+                    {
+                        owner_key = Some(entry.node);
+                        if entry.kind == unbound_widgets::overlay::OverlayKind::Modal {
+                            let modal_idx = entries
+                                .iter()
+                                .take(idx)
+                                .filter(|e| e.kind == unbound_widgets::overlay::OverlayKind::Modal)
+                                .count();
+                            owner_modal_z = Some(Self::resolve_layer_tier_z(
+                                unbound_widgets::overlay::OverlayKind::Modal,
+                                modal_idx,
+                            ));
+                        }
+                        break;
+                    }
+                    if data.parent == cur {
+                        break;
+                    }
+                    cur = data.parent;
+                }
+            }
+            let popup_z_u16 = if let Some(modal_z) = owner_modal_z {
+                modal_z
+                    .saturating_add(LayerTier::MODAL_OWNED_POPUP_OFFSET)
+                    .min(LayerTier::MODAL_STACK_MAX)
+            } else {
+                LayerTier::TRANSIENT_POPUP_BASE
+            };
             let popup_z = i32::from(popup_z_u16);
             let popup_key = select_popup_key(select_key);
             let radius = unbound_widgets::ACRYLIC_OVERLAY_RADIUS;
@@ -18154,7 +18192,7 @@ impl<'a> ViewBuilder<'a> {
             let _ = self.overlays.register_hub_overlay_with_escape(
                 popup_key,
                 unbound_widgets::overlay::OverlayLayerKind::Popup,
-                0,
+                popup_z,
                 true,
             );
             self.overlays.register_keyboard_session(
@@ -25795,38 +25833,46 @@ impl<A: Application> AppRuntime<A> {
             && !self.active_select_popups.is_empty()
         {
             let host_pos = self.to_host_pointer(pos);
-            let in_any = self.active_select_popups.iter().any(|p| {
-                let popup_key = select_popup_key(p.select_key);
-                if self.is_occluded_by_higher_non_toast_overlay(
-                    top_hit_overlay,
-                    p.select_key,
-                    &[popup_key],
-                ) {
-                    return false;
-                }
+            let unoccluded_indices: Vec<usize> = self
+                .active_select_popups
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, p)| {
+                    let popup_key = select_popup_key(p.select_key);
+                    (!self.is_occluded_by_higher_non_toast_overlay(
+                        top_hit_overlay,
+                        p.select_key,
+                        &[popup_key],
+                    ))
+                    .then_some(idx)
+                })
+                .collect();
+            if unoccluded_indices.is_empty() {
+                select_popup_hit = false;
+            } else if unoccluded_indices.iter().any(|&idx| {
+                let p = &self.active_select_popups[idx];
                 p.bounds.contains_point(host_pos)
                     || self
                         .widget_rect(p.select_key)
                         .is_some_and(|r| r.contains_point(host_pos))
-            });
-            if in_any {
+            }) {
                 select_popup_hit = true;
             } else {
                 let mut store = self.widget_state.borrow_mut();
-                for popup in &self.active_select_popups {
+                let mut closed_select_keys: Vec<u64> = Vec::with_capacity(unoccluded_indices.len());
+                for &idx in &unoccluded_indices {
+                    let popup = &self.active_select_popups[idx];
                     let st = store.entry::<unbound_widgets::SelectState>(popup.select_key);
                     st.close();
                     let popup_key = select_popup_key(popup.select_key);
                     self.dismissed_select_popups.insert(popup_key);
                     self.overlays.unregister_hub_overlay(popup_key);
+                    closed_select_keys.push(popup.select_key);
                 }
-                let closed_select_keys: Vec<u64> = self
-                    .active_select_popups
-                    .iter()
-                    .map(|p| p.select_key)
-                    .collect();
                 drop(store);
-                self.active_select_popups.clear();
+                for &idx in unoccluded_indices.iter().rev() {
+                    self.active_select_popups.remove(idx);
+                }
                 let tree = self.collector.focus_tree();
                 if let Some(cur) = self.focus.focused() {
                     let focused_in_closed_select = closed_select_keys.contains(&cur.raw())
@@ -38555,19 +38601,40 @@ impl<A: Application> AppRuntime<A> {
                     widget_consumed = true;
                 }
                 if *pressed && *key == AppKey::Escape && !self.active_select_popups.is_empty() {
-                    let mut store = self.widget_state.borrow_mut();
-                    for popup in &self.active_select_popups {
+                    let top_modal = self.overlays.top_modal_node();
+                    let candidate_idx = self
+                        .active_select_popups
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, popup)| {
+                            top_modal.is_none_or(|modal_key| {
+                                let popup_key = select_popup_key(popup.select_key);
+                                self.is_key_in_overlay_subtree(popup.select_key, modal_key)
+                                    || self.is_key_in_overlay_subtree(popup_key, modal_key)
+                            })
+                        })
+                        .max_by_key(|(idx, popup)| {
+                            let popup_key = select_popup_key(popup.select_key);
+                            let z = self
+                                .resolve_node_overlay_info(popup_key)
+                                .or_else(|| self.resolve_node_overlay_info(popup.select_key))
+                                .map_or(0, |(_, _, z)| z);
+                            (z, *idx)
+                        })
+                        .map(|(idx, _)| idx);
+                    if let Some(idx) = candidate_idx {
+                        let popup = self.active_select_popups.remove(idx);
+                        let mut store = self.widget_state.borrow_mut();
                         let st = store.entry::<unbound_widgets::SelectState>(popup.select_key);
                         st.close();
+                        drop(store);
                         let popup_key = select_popup_key(popup.select_key);
                         self.dismissed_select_popups.insert(popup_key);
                         self.overlays.unregister_hub_overlay(popup_key);
+                        self.sync_overlay_context();
+                        widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                        widget_consumed = true;
                     }
-                    drop(store);
-                    self.active_select_popups.clear();
-                    self.sync_overlay_context();
-                    widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                    widget_consumed = true;
                 }
                 // 仅当目标节点自身持有键盘焦点时才把 KeyDown/KeyUp 透明路由至宿主 mounted_widgets，
                 // 防止子区域方向键冒泡经过外层容器（如 SplitPane）时误触发分隔条尺寸调节。
@@ -40718,7 +40785,10 @@ mod tests {
 
         assert_eq!(LayerTier::classify(win_overlay), LayerTier::GlobalIsland);
         assert_eq!(LayerTier::classify(menu_first), LayerTier::TransientPopup);
-        assert_eq!(LayerTier::classify(popover_later), LayerTier::TransientPopup);
+        assert_eq!(
+            LayerTier::classify(popover_later),
+            LayerTier::TransientPopup
+        );
         assert_eq!(LayerTier::classify(hover_preview), LayerTier::GlobalNotice);
         assert_eq!(LayerTier::classify(toast_any), LayerTier::GlobalNotice);
         assert_eq!(LayerTier::classify(modal_any), LayerTier::ModalStack);
@@ -43328,7 +43398,8 @@ mod tests {
 
         // 2. 验证第 2 层 Modal Portal（>= MODAL_BASE + 1000）的 BoxSurface 严格高于第 1 层 Modal Portal（MODAL_BASE..MODAL_BASE + 1000）的所有图元。
         let modal_base = unbound_abi::LayerTier::MODAL_STACK_BASE;
-        let modal_layer2_base = modal_base.saturating_add(unbound_abi::LayerTier::MODAL_STACK_STRIDE);
+        let modal_layer2_base =
+            modal_base.saturating_add(unbound_abi::LayerTier::MODAL_STACK_STRIDE);
         let layer1_max_z = prims
             .iter()
             .map(|p| p.depth_u16())
@@ -46986,7 +47057,8 @@ mod tests {
             for prim in prims {
                 let z = prim.depth_u16();
                 assert!(
-                    (unbound_abi::LayerTier::GLOBAL_ISLAND_BASE..unbound_abi::LayerTier::TRANSIENT_POPUP_BASE)
+                    (unbound_abi::LayerTier::GLOBAL_ISLAND_BASE
+                        ..unbound_abi::LayerTier::TRANSIENT_POPUP_BASE)
                         .contains(&z),
                     "child {child_key} primitive z={z} must lie in [WINDOW_OVERLAY_BASE, POPUP_BASE)"
                 );

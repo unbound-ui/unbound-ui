@@ -497,7 +497,8 @@ impl LayerAllocator {
             }
             LayerTier::GlobalNotice => {
                 let off = *next_notice_offset;
-                *next_notice_offset = next_notice_offset.saturating_add(LayerTier::GLOBAL_NOTICE_STRIDE);
+                *next_notice_offset =
+                    next_notice_offset.saturating_add(LayerTier::GLOBAL_NOTICE_STRIDE);
                 (0, LocalSlot::NoticeHost, off)
             }
             LayerTier::ModalStack => {
@@ -585,17 +586,21 @@ impl LayerAllocator {
 
             let local_offset = if parent.slot == target_slot {
                 match target_slot {
-                    LocalSlot::OwnedPopup => parent
-                        .local_offset
-                        .saturating_add(OWNED_POPUP_NEST_STRIDE),
+                    LocalSlot::OwnedPopup => {
+                        parent.local_offset.saturating_add(OWNED_POPUP_NEST_STRIDE)
+                    }
                     _ => parent.local_offset.saturating_add(1),
                 }
             } else {
                 0
             };
 
-            let packed_z =
-                pack_layer_z(LayerTier::ModalStack, parent.generation, target_slot, local_offset)?;
+            let packed_z = pack_layer_z(
+                LayerTier::ModalStack,
+                parent.generation,
+                target_slot,
+                local_offset,
+            )?;
             return Ok(ResolvedCoords {
                 tier: LayerTier::ModalStack,
                 generation: parent.generation,

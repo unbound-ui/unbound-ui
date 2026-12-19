@@ -5321,13 +5321,16 @@ impl SceneCollector {
             {
                 let slot = self.next_popup_slot;
                 self.next_popup_slot = self.next_popup_slot.saturating_add(1);
-                let nested_offset = u16::from(nested_level)
-                    .saturating_mul(LayerTier::TRANSIENT_POPUP_STRIDE);
+                let nested_offset =
+                    u16::from(nested_level).saturating_mul(LayerTier::TRANSIENT_POPUP_STRIDE);
                 LayerTier::TRANSIENT_POPUP_BASE
                     .saturating_add(nested_offset)
                     .saturating_add(slot.saturating_mul(LayerTier::TRANSIENT_POPUP_STRIDE))
                     .min(LayerTier::TRANSIENT_POPUP_MAX.saturating_sub(100))
-                    .max(self.overlay_z_floor.saturating_add(LayerTier::TRANSIENT_POPUP_STRIDE))
+                    .max(
+                        self.overlay_z_floor
+                            .saturating_add(LayerTier::TRANSIENT_POPUP_STRIDE),
+                    )
             }
             crate::overlay::OverlayKind::Menu | crate::overlay::OverlayKind::Popover => {
                 let slot = self.next_popup_slot;
@@ -6827,7 +6830,10 @@ mod tests {
             flow_adorner[0].depth_u16(),
             unbound_abi::LayerTier::FLOW_MAX - 1
         );
-        assert_eq!(flow_adorner[1].depth_u16(), unbound_abi::LayerTier::FLOW_MAX);
+        assert_eq!(
+            flow_adorner[1].depth_u16(),
+            unbound_abi::LayerTier::FLOW_MAX
+        );
         assert!(flow_adorner[1].depth_u16() < unbound_abi::LayerTier::TRANSIENT_POPUP_BASE);
 
         let popup1_z = collector.allocated_overlay_z(301).expect("popup1 z");
