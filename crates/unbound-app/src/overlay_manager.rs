@@ -76,6 +76,14 @@ pub enum OverlayEscapeResult {
     SwallowedByStrongModal(u64),
 }
 
+/// 逆序扫描未登记 `hub` 的 `stack` 回退条目得到的 `Escape` 裁决结果。
+enum StackEscapeFallback {
+    /// 顶层可关闭条目及其层级角色。
+    Dismiss(u64, OverlayLayerKind),
+    /// 栈顶存在强模态，吞没 `Escape` 且禁止向下穿透。
+    SwallowedByStrongModal(u64),
+}
+
 /// 协调已打开的覆盖层、确定性 [`OverlayHub`] 退栈表、作用域焦点陷阱与全路径焦点恢复栈。
 #[derive(Debug, Default)]
 pub struct OverlayManager {
@@ -106,20 +114,10 @@ impl OverlayManager {
         &self.stack
     }
 
-    /// 可变借用底层的 [`OverlayStack`]。
-    pub fn stack_mut(&mut self) -> &mut OverlayStack {
-        &mut self.stack
-    }
-
     /// 借用确定性分层退栈注册表 [`OverlayHub`]。
     #[must_use]
     pub fn hub(&self) -> &OverlayHub {
         &self.hub
-    }
-
-    /// 可变借用确定性分层退栈注册表 [`OverlayHub`]。
-    pub fn hub_mut(&mut self) -> &mut OverlayHub {
-        &mut self.hub
     }
 
     /// 向 [`OverlayHub`] 注册一个不依赖焦点链的浮层条目，返回其注册序号。
@@ -523,6 +521,35 @@ impl OverlayManager {
         closed_nodes
     }
 
+    /// 逆序扫描尚未登记至 `hub` 的 `stack` 回退条目，返回 `Escape` 裁决结果。
+    ///
+    /// 自顶向下扫描：遇到强模态立即吞没并阻断向下穿透，已注册在 `hub` 的条目绝不越权命中。
+    fn scan_stack_escape_fallback(
+        &self,
+        filter: OverlayEscapeFilter,
+    ) -> Option<StackEscapeFallback> {
+        if filter != OverlayEscapeFilter::TransientOnly {
+            return None;
+        }
+        for entry in self.stack.entries().iter().rev() {
+            if self.hub.contains(entry.node) {
+                continue;
+            }
+            if entry.kind == OverlayKind::Modal
+                && matches!(entry.escape_policy, EscapePolicy::StrongModal)
+            {
+                return Some(StackEscapeFallback::SwallowedByStrongModal(entry.node));
+            }
+            if entry.kind.escape_closes() {
+                return Some(StackEscapeFallback::Dismiss(
+                    entry.node,
+                    OverlayLayerKind::from(entry.kind),
+                ));
+            }
+        }
+        None
+    }
+
     /// 预览按指定 [`OverlayEscapeFilter`] 按下 `Escape` 时的确定性裁决结果（不修改栈状态）。
     ///
     /// 当栈顶有效模态为 [`EscapePolicy::StrongModal`] 时，立即终止向下扫描并返回
@@ -538,24 +565,13 @@ impl OverlayManager {
             }
             OverlayHubEscapeOutcome::PassThrough => {}
         }
-        // 兼容直接经 `stack_mut().push(...)` 写入但未同步注册至 `hub` 的调用路径；
-        // 自顶向下扫描：遇到强模态立即吞没，已注册在 `hub` 的条目绝不越权命中。
-        if filter == OverlayEscapeFilter::TransientOnly {
-            for entry in self.stack.entries().iter().rev() {
-                if self.hub.contains(entry.node) {
-                    continue;
-                }
-                if entry.kind == OverlayKind::Modal
-                    && matches!(entry.escape_policy, EscapePolicy::StrongModal)
-                {
-                    return OverlayEscapeResult::SwallowedByStrongModal(entry.node);
-                }
-                if entry.kind.escape_closes() {
-                    return OverlayEscapeResult::Dismissed(entry.node);
-                }
+        match self.scan_stack_escape_fallback(filter) {
+            Some(StackEscapeFallback::SwallowedByStrongModal(modal_id)) => {
+                OverlayEscapeResult::SwallowedByStrongModal(modal_id)
             }
+            Some(StackEscapeFallback::Dismiss(node, _)) => OverlayEscapeResult::Dismissed(node),
+            None => OverlayEscapeResult::PassThrough,
         }
-        OverlayEscapeResult::PassThrough
     }
 
     /// 判断当前栈顶是否存在 [`EscapePolicy::StrongModal`] 强模态吞没 `Escape`。
@@ -607,20 +623,10 @@ impl OverlayManager {
             OverlayHubEscapeOutcome::Dismiss(entry) => return Some((entry.id, entry.kind)),
             OverlayHubEscapeOutcome::PassThrough => {}
         }
-        for entry in self.stack.entries().iter().rev() {
-            if self.hub.contains(entry.node) {
-                continue;
-            }
-            if entry.kind == OverlayKind::Modal
-                && matches!(entry.escape_policy, EscapePolicy::StrongModal)
-            {
-                return None;
-            }
-            if entry.kind.escape_closes() {
-                return Some((entry.node, OverlayLayerKind::from(entry.kind)));
-            }
+        match self.scan_stack_escape_fallback(OverlayEscapeFilter::TransientOnly) {
+            Some(StackEscapeFallback::Dismiss(node, kind)) => Some((node, kind)),
+            Some(StackEscapeFallback::SwallowedByStrongModal(_)) | None => None,
         }
-        None
     }
 
     /// 判断顶层是否存在可按 `Escape` 关闭的浮层，且当前聚焦节点不在该顶层浮层子树内。
@@ -708,32 +714,19 @@ impl OverlayManager {
             }
             OverlayHubEscapeOutcome::PassThrough => {}
         }
-        if filter == OverlayEscapeFilter::TransientOnly {
-            let mut stack_decision = OverlayEscapeResult::PassThrough;
-            for entry in self.stack.entries().iter().rev() {
-                if self.hub.contains(entry.node) {
-                    continue;
-                }
-                if entry.kind == OverlayKind::Modal
-                    && matches!(entry.escape_policy, EscapePolicy::StrongModal)
-                {
-                    stack_decision = OverlayEscapeResult::SwallowedByStrongModal(entry.node);
-                    break;
-                }
-                if entry.kind.escape_closes() {
-                    stack_decision = OverlayEscapeResult::Dismissed(entry.node);
-                    break;
-                }
+        match self.scan_stack_escape_fallback(filter) {
+            Some(StackEscapeFallback::SwallowedByStrongModal(modal_id)) => {
+                OverlayEscapeResult::SwallowedByStrongModal(modal_id)
             }
-            if let OverlayEscapeResult::Dismissed(closed) = stack_decision {
+            Some(StackEscapeFallback::Dismiss(closed, _)) => {
                 let _ = self.stack.close(closed);
                 self.sessions.remove(&closed);
                 self.dismissed.insert(closed);
                 let _ = self.restore_and_sync(closed, focus, tree, false);
+                OverlayEscapeResult::Dismissed(closed)
             }
-            return stack_decision;
+            None => OverlayEscapeResult::PassThrough,
         }
-        OverlayEscapeResult::PassThrough
     }
 
     /// 处理 `Escape` 键：按默认 [`OverlayEscapeFilter::TransientOnly`] 过滤，
@@ -1571,5 +1564,93 @@ mod tests {
         assert!(manager.has_tooltip_blocking_overlay(Some(HOST_BTN), in_subtree));
         assert!(manager.has_tooltip_blocking_overlay(Some(ISLAND_BTN), in_subtree));
         assert!(!manager.has_tooltip_blocking_overlay(Some(POPOVER_BTN), in_subtree));
+    }
+
+    #[test]
+    fn stack_escape_fallback_unified_across_peek_kind_and_handle() {
+        const ANCHOR: u64 = 7000;
+        const POPOVER: u64 = 7001;
+        const HUB_PERSISTENT: u64 = 7002;
+        const STRONG_MODAL: u64 = 7003;
+
+        let mut manager = OverlayManager::new();
+        let mut focus = FocusManager::new(FocusConfig::default());
+        let tree = FocusTree::new();
+
+        // 下层未注册 hub 的 Popover；上方叠放已注册为 Persistent 的同键条目，回退扫描必须跳过 hub 已有条目。
+        let _ = manager.stack.push(OverlayEntry::popover(
+            POPOVER,
+            ANCHOR,
+            Rect::new(10.0, 10.0, 160.0, 100.0),
+        ));
+        let _ = manager.stack.push(OverlayEntry::popover(
+            HUB_PERSISTENT,
+            ANCHOR,
+            Rect::new(30.0, 30.0, 160.0, 100.0),
+        ));
+        let _ = manager.register_hub_overlay(HUB_PERSISTENT, OverlayLayerKind::Persistent);
+
+        // 栈顶未注册 hub 的 StrongModal：三处入口均须吞没 Escape 且不穿透下层 Popover。
+        let mut strong_modal = OverlayEntry::modal(
+            STRONG_MODAL,
+            Rect::new(20.0, 20.0, 320.0, 200.0),
+            ScopeId::from_raw(STRONG_MODAL),
+        );
+        strong_modal.escape_policy = EscapePolicy::StrongModal;
+        let _ = manager.stack.push(strong_modal);
+
+        assert_eq!(
+            manager.peek_escape_outcome(OverlayEscapeFilter::TransientOnly),
+            OverlayEscapeResult::SwallowedByStrongModal(STRONG_MODAL)
+        );
+        assert!(manager.is_escape_swallowed_by_strong_modal());
+        assert_eq!(manager.top_escape_dismissible_kind(), None);
+        assert_eq!(
+            manager.handle_escape_outcome_with_filter(
+                OverlayEscapeFilter::TransientOnly,
+                &mut focus,
+                &tree
+            ),
+            OverlayEscapeResult::SwallowedByStrongModal(STRONG_MODAL)
+        );
+        assert!(manager.stack().contains(STRONG_MODAL));
+        assert!(manager.stack().contains(POPOVER));
+
+        // 非 TransientOnly 过滤不走 stack 回退扫描，返回 PassThrough。
+        assert_eq!(
+            manager.peek_escape_outcome(OverlayEscapeFilter::ModalOnly),
+            OverlayEscapeResult::PassThrough
+        );
+        assert_eq!(
+            manager.handle_escape_outcome_with_filter(
+                OverlayEscapeFilter::ModalOnly,
+                &mut focus,
+                &tree
+            ),
+            OverlayEscapeResult::PassThrough
+        );
+
+        // 移除 StrongModal 后，跳过 hub 已注册的 HUB_PERSISTENT，统一命中下层未注册 Popover。
+        assert!(manager.stack.close(STRONG_MODAL));
+        assert_eq!(
+            manager.peek_escape_outcome(OverlayEscapeFilter::TransientOnly),
+            OverlayEscapeResult::Dismissed(POPOVER)
+        );
+        assert_eq!(
+            manager.top_escape_dismissible_kind(),
+            Some((POPOVER, OverlayLayerKind::Popup))
+        );
+        assert_eq!(
+            manager.handle_escape_outcome_with_filter(
+                OverlayEscapeFilter::TransientOnly,
+                &mut focus,
+                &tree
+            ),
+            OverlayEscapeResult::Dismissed(POPOVER)
+        );
+        assert!(!manager.stack().contains(POPOVER));
+        assert!(manager.is_dismissed(POPOVER));
+        assert!(manager.stack().contains(HUB_PERSISTENT));
+        assert!(manager.hub().contains(HUB_PERSISTENT));
     }
 }
