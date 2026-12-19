@@ -358,12 +358,15 @@ pub fn emit_segmented_frame(desc: &SegmentedDesc, tokens: SegmentedTokens) -> Wi
             1.0,
             desc.z,
         ));
-        outset_outlines.push(crate::OutsetOutlineSpec::with_radii(
-            outline_idx,
-            thumb_rect,
-            thumb_radii,
-            crate::OutlineWidthRole::Scaled(0.5),
-        ));
+        outset_outlines.push(
+            crate::OutsetOutlineSpec::with_radii(
+                outline_idx,
+                thumb_rect,
+                thumb_radii,
+                crate::OutlineWidthRole::Scaled(0.5),
+            )
+            .with_inner_prim_index(thumb_idx),
+        );
         primitives.push(surface(
             segmented_indicator_rect(thumb_rect),
             1.0,
@@ -448,12 +451,15 @@ pub fn emit_segmented_segment(
         outline_opacity,
         z,
     ));
-    let outset_outlines = vec![crate::OutsetOutlineSpec::with_radii(
-        outline_idx,
-        segment,
-        seg_radii,
-        crate::OutlineWidthRole::Scaled(0.5),
-    )];
+    let outset_outlines = vec![
+        crate::OutsetOutlineSpec::with_radii(
+            outline_idx,
+            segment,
+            seg_radii,
+            crate::OutlineWidthRole::Scaled(0.5),
+        )
+        .with_inner_prim_index(slot_idx),
+    ];
     let indicator_fill = if active && !disabled && desc.thumb.is_none() {
         Token::PRIMARY
     } else {
@@ -609,12 +615,15 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
             outline_opacity,
             slot_z,
         ));
-        outset_outlines.push(crate::OutsetOutlineSpec::with_radii(
-            outline_idx,
-            seg_rect,
-            seg_radii,
-            crate::OutlineWidthRole::Scaled(0.5),
-        ));
+        outset_outlines.push(
+            crate::OutsetOutlineSpec::with_radii(
+                outline_idx,
+                seg_rect,
+                seg_radii,
+                crate::OutlineWidthRole::Scaled(0.5),
+            )
+            .with_inner_prim_index(slot_idx),
+        );
         let indicator_fill = if is_active && !slot_disabled {
             Token::PRIMARY
         } else {
@@ -839,12 +848,15 @@ pub fn shape_and_emit_segmented(
             outline_opacity,
             slot_z,
         ));
-        outset_outlines.push(crate::OutsetOutlineSpec::with_radii(
-            outline_idx,
-            seg_rect,
-            seg_radii,
-            crate::OutlineWidthRole::Scaled(0.5),
-        ));
+        outset_outlines.push(
+            crate::OutsetOutlineSpec::with_radii(
+                outline_idx,
+                seg_rect,
+                seg_radii,
+                crate::OutlineWidthRole::Scaled(0.5),
+            )
+            .with_inner_prim_index(slot_idx),
+        );
         let indicator_fill = if is_active && !slot_disabled {
             Token::PRIMARY
         } else {
@@ -1041,12 +1053,15 @@ pub fn shape_and_emit_segmented_with_state(
             outline_opacity,
             slot_z,
         ));
-        outset_outlines.push(crate::OutsetOutlineSpec::with_radii(
-            outline_idx,
-            seg_rect,
-            seg_radii,
-            crate::OutlineWidthRole::Scaled(0.5),
-        ));
+        outset_outlines.push(
+            crate::OutsetOutlineSpec::with_radii(
+                outline_idx,
+                seg_rect,
+                seg_radii,
+                crate::OutlineWidthRole::Scaled(0.5),
+            )
+            .with_inner_prim_index(slot_idx),
+        );
         let indicator_fill = if is_active && !slot_disabled {
             Token::PRIMARY
         } else {

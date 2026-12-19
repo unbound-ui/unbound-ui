@@ -243,6 +243,9 @@ pub struct OutsetOutlineSpec {
     pub role: OutlineWidthRole,
     /// 在全局 [`OutlineMetrics::outset_gap`] 之上额外叠加的局部贴合间距（默认 `0.0`）。
     pub extra_offset: f32,
+    /// 可选的已结算内层基准图元索引；若设置，收集期直接读取该图元已通过
+    /// `concentric_prim_fallbacks` 单点结算的四角圆角作为外扩基准，避免二次缩放。
+    pub inner_prim_index: Option<usize>,
 }
 
 impl OutsetOutlineSpec {
@@ -260,6 +263,7 @@ impl OutsetOutlineSpec {
             inner_radii: [inner_radius; 4],
             role,
             extra_offset: 0.0,
+            inner_prim_index: None,
         }
     }
 
@@ -277,6 +281,7 @@ impl OutsetOutlineSpec {
             inner_radii,
             role,
             extra_offset: 0.0,
+            inner_prim_index: None,
         }
     }
 
@@ -284,6 +289,13 @@ impl OutsetOutlineSpec {
     #[must_use]
     pub const fn with_extra_offset(mut self, extra_offset: f32) -> Self {
         self.extra_offset = extra_offset;
+        self
+    }
+
+    /// 绑定已通过同心圆角单点结算的内层基准图元索引，使外扩描边与内层底板严格同心。
+    #[must_use]
+    pub const fn with_inner_prim_index(mut self, inner_prim_index: usize) -> Self {
+        self.inner_prim_index = Some(inner_prim_index);
         self
     }
 }
@@ -397,6 +409,19 @@ fn resolve_outset_outline_geometry(
     }
 }
 
+/// 将已解析的外扩选框几何结果写入 `prim` 实例。
+#[inline]
+fn write_outset_outline_prim(prim: &mut GpuPrimitiveInstance, geom: ResolvedOutsetOutlineGeometry) {
+    prim.local_pos = [geom.expanded.origin.x, geom.expanded.origin.y];
+    prim.size = [geom.expanded.size.x, geom.expanded.size.y];
+    prim.corner_radii = f16::pack_radii(geom.outer_radii);
+    prim.border_width = f16::f32_to_f16(geom.eff_width);
+    prim.set_corner_n(geom.effective_n);
+    if geom.eff_width <= 0.0 || prim.border_token_or_tex == u32::from(Token::NONE.raw()) {
+        prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(prim.depth_u16(), 0.0);
+    }
+}
+
 /// 结合 [`OutlineMetrics`] 与 [`CornerContext`] 原地重写已发射的 `outset_outline` 图元几何与圆角。
 pub fn apply_outset_outline_spec(
     prim: &mut GpuPrimitiveInstance,
@@ -412,15 +437,39 @@ pub fn apply_outset_outline_spec(
         corner,
         spec.extra_offset,
     );
+    write_outset_outline_prim(prim, geom);
+}
 
-    prim.local_pos = [geom.expanded.origin.x, geom.expanded.origin.y];
-    prim.size = [geom.expanded.size.x, geom.expanded.size.y];
-    prim.corner_radii = f16::pack_radii(geom.outer_radii);
-    prim.border_width = f16::f32_to_f16(geom.eff_width);
-    prim.set_corner_n(geom.effective_n);
-    if geom.eff_width <= 0.0 || prim.border_token_or_tex == u32::from(Token::NONE.raw()) {
-        prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(prim.depth_u16(), 0.0);
-    }
+/// 使用已完成单点缩放与同心内缩结算的内层四角圆角原地重写 `outset_outline` 图元，
+/// 直接在 `resolved_inner_radii` 上叠加外扩距离并保留 `effective_n()`，杜绝二次缩放。
+pub fn apply_outset_outline_spec_resolved(
+    prim: &mut GpuPrimitiveInstance,
+    spec: OutsetOutlineSpec,
+    resolved_inner_radii: [f32; 4],
+    metrics: OutlineMetrics,
+    corner: CornerContext,
+) {
+    let eff_width = spec.role.resolve_width(metrics);
+    let eff_offset =
+        sanitize_non_negative(metrics.outset_gap) + sanitize_non_negative(spec.extra_offset);
+    let expand = eff_offset + eff_width;
+    let expanded = Rect::new(
+        spec.inner_rect.origin.x - expand,
+        spec.inner_rect.origin.y - expand,
+        (spec.inner_rect.size.x + expand * 2.0).max(0.0),
+        (spec.inner_rect.size.y + expand * 2.0).max(0.0),
+    );
+    let outer_radii = concentric_outset_radii(resolved_inner_radii, expand, corner);
+    let effective_n = corner.settings.effective_n();
+    write_outset_outline_prim(
+        prim,
+        ResolvedOutsetOutlineGeometry {
+            expanded,
+            outer_radii,
+            eff_width,
+            effective_n,
+        },
+    );
 }
 
 /// 构造纯外扩动态选框描边图元（`PrimType::Stroke`，遵循 ADR-0084 / ADR-0124 几何契约）。

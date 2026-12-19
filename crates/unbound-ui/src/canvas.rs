@@ -505,10 +505,8 @@ impl<'a> UiCanvas<'a> {
         base_radii: [f32; 4],
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let _ = self.push_container_corner(rect, base_radii);
-        let result = f(self);
-        let _ = self.pop_container_corner();
-        result
+        let mut guard = self.container_corner_guard(rect, base_radii);
+        f(&mut guard)
     }
 
     /// 压入容器圆角几何上下文并返回 RAII 守卫，守卫析构时自动弹出对应作用域。

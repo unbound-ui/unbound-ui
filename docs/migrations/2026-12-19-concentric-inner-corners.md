@@ -1,10 +1,12 @@
 ---
 id: 2026-12-19-concentric-inner-corners
-kind: behavior-change
+kind: behavioral
 crates:
   - unbound-theme
   - unbound-widgets
   - unbound-ui
+adrs:
+  - "0152"
 summary: 新增向内同心圆角纯数学原语（unbound-theme::corner）、与 clip_stack 正交的容器圆角上下文栈及 SceneCollector 单点防二次缩放结算（ADR-0152），并迁移 ComboBox、InputDropdown（含 Autocomplete）、Menu、Select 与 Segmented。
 verification:
   - 若下游直接断言了 ComboBox / Menu 的旧硬编码内边距（COMBO_PADDING=2、MENU_PANEL_PADDING=6）或 Segmented 选中槽位旧外扩圆角（5.0），需同步更新为向内同心值（COMBO_PADDING=4、MENU_PANEL_PADDING=4、Segmented 选中槽位基准 2.0 / 外扩 3.0）。

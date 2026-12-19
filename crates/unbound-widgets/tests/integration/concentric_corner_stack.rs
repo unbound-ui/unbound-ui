@@ -665,27 +665,61 @@ fn all_five_migrated_controls_satisfy_concentric_invariants_across_all_scales() 
                 emit_segmented(0x5E31, &desc, unbound_widgets::ControlState::default()),
             );
             let seg_h = desc.segment_rect(0).size.y;
-            let find_slot = |idx: usize| {
+            let find_slot_and_outline = |idx: usize| {
                 let x = desc.segment_rect(idx).origin.x;
-                collector
+                let pos = collector
                     .primitives
                     .iter()
-                    .find(|p| (p.local_pos[0] - x).abs() < 0.01 && (p.size[1] - seg_h).abs() < 0.01)
-                    .expect("segmented slot prim must exist")
+                    .position(|p| {
+                        (p.local_pos[0] - x).abs() < 0.01 && (p.size[1] - seg_h).abs() < 0.01
+                    })
+                    .expect("segmented slot prim must exist");
+                let slot = &collector.primitives[pos];
+                let outline = &collector.primitives[pos + 1];
+                (slot, outline)
             };
-            let first = find_slot(0);
-            let middle = find_slot(1);
-            let last = find_slot(2);
+            let (first, first_outline) = find_slot_and_outline(0);
+            let (middle, middle_outline) = find_slot_and_outline(1);
+            let (last, last_outline) = find_slot_and_outline(2);
             assert_prim_common(first, "segmented first");
             assert_prim_common(middle, "segmented middle");
             assert_prim_common(last, "segmented last");
+            assert_prim_common(first_outline, "segmented first outline");
+            assert_prim_common(middle_outline, "segmented middle outline");
+            assert_prim_common(last_outline, "segmented last outline");
             assert_eq!(f16::unpack_radii(middle.corner_radii), [seg_fb; 4]);
             if !is_zero {
-                let bound = (seg_r_outer - 2.0).max(0.0);
+                let expected_edge = (seg_r_outer - 2.0).max(0.0);
                 let r_first = f16::unpack_radii(first.corner_radii);
                 let r_last = f16::unpack_radii(last.corner_radii);
-                assert!(r_first[0] <= bound + 0.05 && r_first[3] <= bound + 0.05);
-                assert!(r_last[1] <= bound + 0.05 && r_last[2] <= bound + 0.05);
+                assert_eq!(
+                    r_first,
+                    [expected_edge, seg_fb, seg_fb, expected_edge],
+                    "segmented first slot radii mismatch for {preset:?}/{scale:?}"
+                );
+                assert_eq!(
+                    r_last,
+                    [seg_fb, expected_edge, expected_edge, seg_fb],
+                    "segmented last slot radii mismatch for {preset:?}/{scale:?}"
+                );
+                // 验证外扩描边严格在已结算内层圆角上叠加 expand（消除 Generous 4.0 vs 5.0 与 Compact 2.5 vs 2.0 偏差）。
+                let expand = (first_outline.size[0] - first.size[0]) * 0.5;
+                let expected_outline = |inner: [f32; 4]| inner.map(|r| r + expand);
+                assert_eq!(
+                    f16::unpack_radii(first_outline.corner_radii),
+                    expected_outline(r_first),
+                    "segmented first outline mismatch for {preset:?}/{scale:?}"
+                );
+                assert_eq!(
+                    f16::unpack_radii(middle_outline.corner_radii),
+                    expected_outline([seg_fb; 4]),
+                    "segmented middle outline mismatch for {preset:?}/{scale:?}"
+                );
+                assert_eq!(
+                    f16::unpack_radii(last_outline.corner_radii),
+                    expected_outline(r_last),
+                    "segmented last outline mismatch for {preset:?}/{scale:?}"
+                );
             }
         }
     }

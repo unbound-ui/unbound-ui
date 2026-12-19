@@ -4019,8 +4019,27 @@ impl SceneCollector {
         }
         let outline_metrics = self.outline_metrics;
         for spec in &output.outset_outlines {
+            let resolved_inner_radii = spec
+                .inner_prim_index
+                .and_then(|idx| output.primitives.get(idx))
+                .map(|inner| f16::unpack_radii(inner.corner_radii));
             if let Some(primitive) = output.primitives.get_mut(spec.prim_index) {
-                primitive::apply_outset_outline_spec(primitive, *spec, outline_metrics, corner_ctx);
+                if let Some(inner_radii) = resolved_inner_radii {
+                    primitive::apply_outset_outline_spec_resolved(
+                        primitive,
+                        *spec,
+                        inner_radii,
+                        outline_metrics,
+                        corner_ctx,
+                    );
+                } else {
+                    primitive::apply_outset_outline_spec(
+                        primitive,
+                        *spec,
+                        outline_metrics,
+                        corner_ctx,
+                    );
+                }
             }
         }
     }
@@ -4597,10 +4616,8 @@ impl SceneCollector {
         base_radii: [f32; 4],
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let _ = self.push_container_corner(rect, base_radii);
-        let result = f(self);
-        let _ = self.pop_container_corner();
-        result
+        let mut guard = self.container_corner_guard(rect, base_radii);
+        f(&mut guard)
     }
 
     /// 压入容器圆角几何上下文并返回 RAII 守卫，守卫析构时自动弹出对应作用域。
@@ -4663,11 +4680,28 @@ impl SceneCollector {
             return;
         }
         let apply_in_scope = |collector: &Self, prims: &mut [GpuPrimitiveInstance]| {
+            if !apply_default_corner {
+                // 无需触碰非同心图元时直接按索引 O(M) 结算。
+                for &(idx, fallback) in fallbacks {
+                    if let Some(primitive) = prims.get_mut(idx) {
+                        collector.apply_concentric_inner_to_primitive(primitive, fallback);
+                    }
+                }
+                return;
+            }
             let corner_ctx = collector.corner_context;
+            let mut sorted: smallvec::SmallVec<[(usize, [f32; 4]); 8]> =
+                fallbacks.iter().copied().collect();
+            sorted.sort_unstable_by_key(|&(i, _)| i);
+            let mut cursor = 0usize;
             for (idx, primitive) in prims.iter_mut().enumerate() {
-                if let Some(&(_, fallback)) = fallbacks.iter().find(|&&(i, _)| i == idx) {
-                    collector.apply_concentric_inner_to_primitive(primitive, fallback);
-                } else if apply_default_corner {
+                while cursor < sorted.len() && sorted[cursor].0 < idx {
+                    cursor += 1;
+                }
+                if cursor < sorted.len() && sorted[cursor].0 == idx {
+                    collector.apply_concentric_inner_to_primitive(primitive, sorted[cursor].1);
+                    cursor += 1;
+                } else {
                     apply_corner_to_primitive(primitive, corner_ctx);
                 }
             }
@@ -5039,9 +5073,13 @@ impl SceneCollector {
             return false;
         }
 
-        for primitive in &mut output.primitives {
-            apply_corner_to_primitive(primitive, self.corner_context);
-        }
+        let concentric_outer = output.concentric_outer;
+        self.settle_primitives_with_concentric(
+            &mut output.primitives,
+            &output.concentric_prim_fallbacks,
+            concentric_outer,
+            true,
+        );
         self.apply_outset_outlines(&mut output, self.corner_context);
         if opacity < 0.9999 {
             for primitive in &mut output.primitives {
@@ -6236,11 +6274,14 @@ impl SceneCollector {
                 opacity: 1.0,
             });
 
-        if !is_identity_corner_context(self.corner_context) {
-            for primitive in &mut output.primitives {
-                apply_corner_to_primitive(primitive, self.corner_context);
-            }
-        }
+        let apply_corner = !is_identity_corner_context(self.corner_context);
+        let concentric_outer = output.concentric_outer;
+        self.settle_primitives_with_concentric(
+            &mut output.primitives,
+            &output.concentric_prim_fallbacks,
+            concentric_outer,
+            apply_corner,
+        );
         self.apply_outset_outlines(&mut output, self.corner_context);
         if ctx.opacity < 0.9999 {
             for primitive in &mut output.primitives {
