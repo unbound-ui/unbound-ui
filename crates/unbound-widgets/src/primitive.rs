@@ -54,9 +54,14 @@ pub fn instance(
 
 /// 填充圆角矩形。
 pub fn surface(rect: Rect, radius: f32, fill: Token, z: u16) -> GpuPrimitiveInstance {
+    surface_radii(rect, [radius; 4], fill, z)
+}
+
+/// 填充四角独立圆角矩形（`[TL, TR, BR, BL]`）。
+pub fn surface_radii(rect: Rect, radii: [f32; 4], fill: Token, z: u16) -> GpuPrimitiveInstance {
     instance(
         rect,
-        [radius; 4],
+        radii,
         fill,
         Token::NONE,
         0.0,
@@ -165,9 +170,22 @@ pub fn outlined(
     shadow: f32,
     z: u16,
 ) -> GpuPrimitiveInstance {
+    outlined_radii(rect, [radius; 4], fill, border, border_width, shadow, z)
+}
+
+/// 带细边框的四角独立圆角矩形（`[TL, TR, BR, BL]`）。
+pub fn outlined_radii(
+    rect: Rect,
+    radii: [f32; 4],
+    fill: Token,
+    border: Token,
+    border_width: f32,
+    shadow: f32,
+    z: u16,
+) -> GpuPrimitiveInstance {
     instance(
         rect,
-        [radius; 4],
+        radii,
         fill,
         border,
         border_width,

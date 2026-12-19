@@ -371,6 +371,161 @@ impl CornerContext {
             exempt,
         }
     }
+    /// 解析指定矩形相对外容器基准圆角的向内同心四角圆角（先缩放 `R_outer`，再扣固定逻辑像素 `gap`，并保留 `effective_n()`）。
+    ///
+    /// - 坐标边差语义：由 `(outer_rect, child_rect)` 边差算出的 `gap` 已包含内描边宽度 `bw`，严禁再次扣除 `bw`；
+    /// - 纯直角模式（`Sharp` / `None`）强制归零 `[0.0; 4]`；
+    /// - 非贴角角位回退至按当前上下文缩放后的 `fallback_base_radii`。
+    #[must_use]
+    pub fn resolve_concentric_inner_radii(
+        self,
+        outer_rect: [f32; 4],
+        outer_base_radii: [f32; 4],
+        child_rect: [f32; 4],
+        fallback_base_radii: [f32; 4],
+    ) -> ResolvedCorner {
+        if self.settings.is_sharp() {
+            return ResolvedCorner {
+                radii: [0.0; 4],
+                corner_n: self.settings.effective_n(),
+                exempt: false,
+            };
+        }
+        let outer_scaled = self.apply_to_radii(outer_base_radii, false);
+        self.resolve_concentric_inner_from_scaled(
+            outer_rect,
+            outer_scaled,
+            child_rect,
+            fallback_base_radii,
+        )
+    }
+
+    /// 基于已缩放一次的 `outer_scaled_radii` 计算向内同心四角圆角（防止二次缩放 `R_outer`）。
+    ///
+    /// 适用于容器圆角上下文栈已缓存 `outer_scaled_radii` 的场景：直接扣除逻辑像素 `gap`，
+    /// 并保留 `self.settings.effective_n()`；纯直角模式强制归零。
+    #[must_use]
+    pub fn resolve_concentric_inner_from_scaled(
+        self,
+        outer_rect: [f32; 4],
+        outer_scaled_radii: [f32; 4],
+        child_rect: [f32; 4],
+        fallback_base_radii: [f32; 4],
+    ) -> ResolvedCorner {
+        if self.settings.is_sharp() {
+            return ResolvedCorner {
+                radii: [0.0; 4],
+                corner_n: self.settings.effective_n(),
+                exempt: false,
+            };
+        }
+        let fallback_scaled = self.apply_to_radii(fallback_base_radii, false);
+        let radii =
+            concentric_inner_radii(outer_rect, outer_scaled_radii, child_rect, fallback_scaled);
+        ResolvedCorner {
+            radii,
+            corner_n: self.settings.effective_n(),
+            exempt: false,
+        }
+    }
+}
+
+/// 根据已缩放的外圆角半径与净总内缩量 `total_inset` 计算向内同心圆角半径。
+///
+/// - 若调用方测量的是**描边内侧**净内边距 `inner_pad`，应传入 `bw + inner_pad`；
+/// - 若调用方已通过外轮廓与子矩形坐标边差得到 `gap`，请优先使用 [`concentric_inner_radius_from_gap`]
+///   （避免双扣内描边宽度 `bw`）；
+/// - 任何非有限值（`NaN` / `±Inf`）或非正 `outer_radius` 均安全归零。
+#[must_use]
+pub fn concentric_inner_radius(outer_radius: f32, total_inset: f32) -> f32 {
+    if !outer_radius.is_finite() || outer_radius <= 0.0 || !total_inset.is_finite() {
+        return 0.0;
+    }
+    let inset = total_inset.max(0.0);
+    (outer_radius - inset).max(0.0)
+}
+
+/// 根据已缩放的外圆角半径与坐标边差 `(gap_h, gap_v)` 计算向内同心圆角半径。
+///
+/// `SurfaceChrome` 的描边在着色器中为严格内描边，由 `(outer_rect, child_rect)` 边差算出的
+/// `gap_h` / `gap_v` **已包含** `border_width`，因此公式固定为
+/// `max(0.0, outer_radius - max(gap_h, gap_v))`，严禁再额外扣除 `bw`。
+#[must_use]
+pub fn concentric_inner_radius_from_gap(outer_radius: f32, gap_h: f32, gap_v: f32) -> f32 {
+    if !outer_radius.is_finite() || outer_radius <= 0.0 || !gap_h.is_finite() || !gap_v.is_finite()
+    {
+        return 0.0;
+    }
+    let gap = gap_h.max(0.0).max(gap_v.max(0.0));
+    (outer_radius - gap).max(0.0)
+}
+
+/// 逐角 `[TL, TR, BR, BL]` 计算子矩形在父容器内的向内同心圆角半径。
+///
+/// - `outer_rect` 与 `child_rect` 均为 `[x, y, width, height]`（同一坐标系，逻辑像素）；
+/// - 仅当 `0.0 <= gap_h < outer_radii[i] && 0.0 <= gap_v < outer_radii[i]`（子矩形角位处于
+///   外圆角影响象限内且未越界）时应用 `max(0.0, outer_radii[i] - max(gap_h, gap_v))`；
+/// - 否则（如大内边距容器、列表中间项或越界子矩形）回退至 `fallback[i]`。
+#[must_use]
+pub fn concentric_inner_radii(
+    outer_rect: [f32; 4],
+    outer_radii: [f32; 4],
+    child_rect: [f32; 4],
+    fallback: [f32; 4],
+) -> [f32; 4] {
+    let safe_fallback = [
+        sanitize_radius(fallback[0]),
+        sanitize_radius(fallback[1]),
+        sanitize_radius(fallback[2]),
+        sanitize_radius(fallback[3]),
+    ];
+    let [ox, oy, ow, oh] = outer_rect;
+    let [cx, cy, cw, ch] = child_rect;
+    if !ox.is_finite()
+        || !oy.is_finite()
+        || !ow.is_finite()
+        || !oh.is_finite()
+        || !cx.is_finite()
+        || !cy.is_finite()
+        || !cw.is_finite()
+        || !ch.is_finite()
+        || ow <= 0.0
+        || oh <= 0.0
+        || cw <= 0.0
+        || ch <= 0.0
+    {
+        return safe_fallback;
+    }
+
+    let gap_left = cx - ox;
+    let gap_top = cy - oy;
+    let gap_right = (ox + ow) - (cx + cw);
+    let gap_bottom = (oy + oh) - (cy + ch);
+    let corner_gaps = [
+        (gap_left, gap_top),
+        (gap_right, gap_top),
+        (gap_right, gap_bottom),
+        (gap_left, gap_bottom),
+    ];
+
+    let mut result = [0.0; 4];
+    for i in 0..4 {
+        let r_out = sanitize_radius(outer_radii[i]);
+        let (gap_h, gap_v) = corner_gaps[i];
+        if r_out > 0.0
+            && gap_h.is_finite()
+            && gap_v.is_finite()
+            && gap_h >= 0.0
+            && gap_v >= 0.0
+            && gap_h < r_out
+            && gap_v < r_out
+        {
+            result[i] = (r_out - gap_h.max(gap_v)).max(0.0);
+        } else {
+            result[i] = safe_fallback[i];
+        }
+    }
+    result
 }
 
 /// 清理非有限或负值圆角半径，防止脏数据污染 SDF。
@@ -391,7 +546,8 @@ mod tests {
 
     use super::{
         CornerContext, CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
-        WindowCornerTier,
+        WindowCornerTier, concentric_inner_radii, concentric_inner_radius,
+        concentric_inner_radius_from_gap,
     };
 
     #[test]
@@ -544,5 +700,143 @@ mod tests {
         assert_eq!(custom_override.radii, [10.0, 0.0, 0.0, 0.0]);
         assert!((custom_override.corner_n - CORNER_N_XIAOMI).abs() < 1e-6);
         assert!(custom_override.exempt);
+    }
+
+    #[test]
+    fn concentric_scalar_helpers_clamp_and_avoid_double_stroke_subtraction() {
+        assert_eq!(concentric_inner_radius(8.0, 4.0), 4.0);
+        assert_eq!(concentric_inner_radius(8.0, 10.0), 0.0);
+        assert_eq!(concentric_inner_radius(8.0, -3.0), 8.0);
+        assert_eq!(concentric_inner_radius(-4.0, 1.0), 0.0);
+        assert_eq!(concentric_inner_radius(f32::NAN, 2.0), 0.0);
+        assert_eq!(concentric_inner_radius(8.0, f32::NAN), 0.0);
+        assert_eq!(concentric_inner_radius(8.0, f32::INFINITY), 0.0);
+        assert_eq!(concentric_inner_radius(f32::INFINITY, 2.0), 0.0);
+
+        // 坐标边差 gap 已含内描边宽度 bw，直接使用 max(gap_h, gap_v) 而非再减 bw
+        assert_eq!(concentric_inner_radius_from_gap(8.0, 4.0, 4.0), 4.0);
+        assert_eq!(concentric_inner_radius_from_gap(8.0, 2.0, 5.0), 3.0);
+        assert_eq!(concentric_inner_radius_from_gap(8.0, 10.0, 3.0), 0.0);
+        assert_eq!(concentric_inner_radius_from_gap(8.0, -1.0, 3.0), 5.0);
+        assert_eq!(concentric_inner_radius_from_gap(8.0, f32::NAN, 2.0), 0.0);
+        assert_eq!(
+            concentric_inner_radius_from_gap(8.0, 2.0, f32::NEG_INFINITY),
+            0.0
+        );
+    }
+
+    #[test]
+    fn concentric_inner_radii_evaluates_each_corner_quadrant_independently() {
+        let outer = [0.0, 0.0, 200.0, 120.0];
+        let outer_r = [8.0; 4];
+        let fallback = [4.0; 4];
+
+        // 首项：仅 TL/TR 处于外圆角影响象限 [0, 8)^2 内，BL/BR 回退至 fallback
+        let first_item = [4.0, 4.0, 192.0, 28.0];
+        assert_eq!(
+            concentric_inner_radii(outer, outer_r, first_item, fallback),
+            [4.0, 4.0, 4.0, 4.0]
+        );
+        let first_item_tight = [3.0, 3.0, 194.0, 28.0];
+        assert_eq!(
+            concentric_inner_radii(outer, outer_r, first_item_tight, fallback),
+            [5.0, 5.0, 4.0, 4.0]
+        );
+
+        // 列表中间项：上下间距均 >= R_outer，四角全部回退
+        let middle_item = [4.0, 40.0, 192.0, 32.0];
+        assert_eq!(
+            concentric_inner_radii(outer, outer_r, middle_item, [2.0; 4]),
+            [2.0; 4]
+        );
+
+        // 大内边距容器（如 Dialog pad=24）：四角全部回退
+        let dialog_child = [24.0, 24.0, 152.0, 72.0];
+        assert_eq!(
+            concentric_inner_radii(outer, outer_r, dialog_child, [3.0; 4]),
+            [3.0; 4]
+        );
+
+        // 子矩形非均匀间距：TL=(2,5) -> 3.0，TR=(6,5) -> 2.0，BR=(6,2) -> 2.0，BL=(2,2) -> 6.0
+        let asym_child = [2.0, 5.0, 192.0, 113.0];
+        assert_eq!(
+            concentric_inner_radii(outer, outer_r, asym_child, fallback),
+            [3.0, 2.0, 2.0, 6.0]
+        );
+
+        // 左侧越界子矩形（gap_left=-2）：TL/BL 安全回退，TR 仍独立计算 (2,2)->6.0，BR 回退；非有限矩形四角回退
+        let overflow_child = [-2.0, 2.0, 200.0, 30.0];
+        assert_eq!(
+            concentric_inner_radii(outer, outer_r, overflow_child, [1.5; 4]),
+            [1.5, 6.0, 1.5, 1.5]
+        );
+        assert_eq!(
+            concentric_inner_radii(outer, outer_r, [f32::NAN, 0.0, 10.0, 10.0], [1.0; 4]),
+            [1.0; 4]
+        );
+    }
+
+    #[test]
+    fn corner_context_concentric_resolution_covers_all_scales_and_preserves_curvature() {
+        let outer = [0.0, 0.0, 200.0, 100.0];
+        let child = [3.0, 3.0, 194.0, 28.0];
+        let outer_base = [8.0; 4];
+        let fallback_base = [4.0; 4];
+
+        // Sharp / None 档位强制归零，但仍保留合法超椭圆曲率
+        for (preset, scale) in [
+            (CornerPreset::Sharp, CornerRadiusScale::Generous),
+            (CornerPreset::XiaomiAlive, CornerRadiusScale::None),
+        ] {
+            let ctx = CornerContext::new(CornerSettings {
+                preset,
+                radius_scale: scale,
+                custom_n: 3.0,
+            });
+            let resolved =
+                ctx.resolve_concentric_inner_radii(outer, outer_base, child, fallback_base);
+            assert_eq!(resolved.radii, [0.0; 4]);
+            assert!(!resolved.exempt);
+        }
+
+        // Compact (0.75x)：R_outer_scaled = 6.0，gap = 3.0 => 贴角 3.0，非贴角 fallback = 4.0*0.75 = 3.0
+        let compact = CornerContext::new(CornerSettings {
+            preset: CornerPreset::XiaomiAlive,
+            radius_scale: CornerRadiusScale::Compact,
+            custom_n: 3.0,
+        });
+        let r_compact =
+            compact.resolve_concentric_inner_radii(outer, outer_base, child, fallback_base);
+        assert_eq!(r_compact.radii, [3.0, 3.0, 3.0, 3.0]);
+        assert!((r_compact.corner_n - CORNER_N_XIAOMI).abs() < 1e-6);
+
+        // Standard (1.0x)：R_outer_scaled = 8.0，gap = 3.0 => TL/TR = 5.0，BL/BR = 4.0
+        let standard = CornerContext::new(CornerSettings {
+            preset: CornerPreset::CssRound,
+            radius_scale: CornerRadiusScale::Standard,
+            custom_n: 3.0,
+        });
+        let r_std =
+            standard.resolve_concentric_inner_radii(outer, outer_base, child, fallback_base);
+        assert_eq!(r_std.radii, [5.0, 5.0, 4.0, 4.0]);
+        assert!((r_std.corner_n - CORNER_N_ROUND).abs() < 1e-6);
+
+        // Generous (1.5x)：R_outer_scaled = 12.0，gap = 3.0 => TL/TR = 9.0，BL/BR = 6.0
+        let generous = CornerContext::new(CornerSettings {
+            preset: CornerPreset::IosSquircle,
+            radius_scale: CornerRadiusScale::Generous,
+            custom_n: 3.0,
+        });
+        let r_gen =
+            generous.resolve_concentric_inner_radii(outer, outer_base, child, fallback_base);
+        assert_eq!(r_gen.radii, [9.0, 9.0, 6.0, 6.0]);
+        assert!((r_gen.corner_n - CORNER_N_IOS_SQUIRCLE).abs() < 1e-6);
+        assert!(!r_gen.exempt);
+
+        // 基于已缩放的 outer_scaled_radii (12.0) 调用，绝不二次缩放为 18.0
+        let r_from_scaled =
+            generous.resolve_concentric_inner_from_scaled(outer, [12.0; 4], child, fallback_base);
+        assert_eq!(r_from_scaled.radii, [9.0, 9.0, 6.0, 6.0]);
+        assert!((r_from_scaled.corner_n - CORNER_N_IOS_SQUIRCLE).abs() < 1e-6);
     }
 }

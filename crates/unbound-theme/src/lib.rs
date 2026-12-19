@@ -27,7 +27,8 @@ pub mod zoom;
 
 pub use corner::{
     CornerContext, CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
-    ResolvedCorner, WindowCornerTier,
+    ResolvedCorner, WindowCornerTier, concentric_inner_radii, concentric_inner_radius,
+    concentric_inner_radius_from_gap,
 };
 pub use date_time_format::{
     CalendarDate, DateComponentOrder, DateFormatPreference, DateTimeFormatSettings,
