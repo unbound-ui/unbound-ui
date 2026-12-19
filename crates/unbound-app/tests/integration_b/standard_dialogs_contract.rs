@@ -2787,6 +2787,6 @@ fn resizable_standard_modal_handles_derive_z_within_modal_band() {
     );
     assert!(
         rt.last_frame_layer_tier_overflows().is_empty(),
-        "resizable StandardModal must not trigger ZBand overflow diagnostics"
+        "resizable StandardModal must not trigger LayerTier overflow diagnostics"
     );
 }

@@ -353,7 +353,7 @@ fn window_overlay_high_z_base_with_text_and_external_texture_stays_below_popup_s
 
     assert!(
         rt.last_frame_layer_tier_overflows().is_empty(),
-        "valid high-z WindowOverlay subtree must not trigger ZBand overflow diagnostics: {:?}",
+        "valid high-z WindowOverlay subtree must not trigger LayerTier overflow diagnostics: {:?}",
         rt.last_frame_layer_tier_overflows()
     );
 }
@@ -515,12 +515,12 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
     let overflows = rt.last_frame_layer_tier_overflows();
     assert!(
         !overflows.iter().any(|r| r.key == OVERFLOW_TEXT),
-        "compact overlay text must not trigger ZBand overflow, got {overflows:?}"
+        "compact overlay text must not trigger LayerTier overflow, got {overflows:?}"
     );
     // 经 ZResolver 原子包络收口后，浮层域内的 ExternalTexture(+500) 严格钳制在原子包络内，不再触发跨带越界。
     assert!(
         !overflows.iter().any(|r| r.key == OVERFLOW_EXT),
-        "compact overlay ExternalTexture must not trigger ZBand overflow, got {overflows:?}"
+        "compact overlay ExternalTexture must not trigger LayerTier overflow, got {overflows:?}"
     );
     assert!(
         overflows.iter().any(|r| {

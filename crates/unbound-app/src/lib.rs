@@ -26874,6 +26874,7 @@ impl<A: Application> AppRuntime<A> {
             return osd_dirty;
         }
         if let Some(ps_flags) = self.try_panel_stack_pointer_up(pos, button) {
+            self.dismissed_on_same_pointer_down.clear();
             return ps_flags;
         }
         if self.suppress_pointer_up_button == Some(button) {
@@ -26993,6 +26994,7 @@ impl<A: Application> AppRuntime<A> {
                     ));
             }
             self.sync_router_context();
+            self.dismissed_on_same_pointer_down.clear();
             self.mark(flags);
             return flags;
         }
@@ -30618,9 +30620,18 @@ impl<A: Application> AppRuntime<A> {
         }
         self.collect_path_picker_drop_targets();
         self.sync_performance_commands_from_ctx();
-        // 帧末收口多段后景切分上限（ADR-0069）：同帧去重 `split_z` 超过 `MAX_BACKDROP_TIERS = 4` 时，
-        // 将超限高层的亚克力表面自动降级为不透明 `Solid` 实底，严禁合并进低层 `tiers[3]` 提前合成。
-        let _ = self.collector.enforce_backdrop_tier_budget();
+        // 帧末收口多段后景切分上限（ADR-0069 / ADR-0147）：
+        // 经过 `LayerAllocator` 的表面由上游单源裁决，严禁在此静默吞掉上游超限；
+        // 仅当存在直接绕过 `LayerAllocator` 的底层 `SurfaceChrome` 请求（如 `DeepNestedBackdropsApp`）时，
+        // 执行兼容性降级以免破坏既有低层渲染测试。
+        let has_unallocated_backdrop = self
+            .collector
+            .backdrops
+            .iter()
+            .any(|b| b.z > 0 && !self.pending_backdrop_split_z.contains_key(&b.node));
+        if has_unallocated_backdrop {
+            let _ = self.collector.enforce_backdrop_tier_budget();
+        }
         // 观察者效应硬隔离：在注入 DevTools 高亮、停靠面板与 F9 浮层之前冻结纯宿主场景基线，
         // 确保诊断覆盖层绝不污染宿主图元数、字形数、`DevToolsSnapshot` 与 `FrameCaptureSnapshot`。
         let host_ui_primitive_count = self.collector.primitives.len();

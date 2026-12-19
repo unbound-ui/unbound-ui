@@ -309,7 +309,7 @@ fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_wi
 
     assert!(
         rt.last_frame_layer_tier_overflows().is_empty(),
-        "WindowOverlay HUD lifting must not trigger ZBand overflow diagnostics: {:?}",
+        "WindowOverlay HUD lifting must not trigger LayerTier overflow diagnostics: {:?}",
         rt.last_frame_layer_tier_overflows()
     );
 
@@ -1065,7 +1065,7 @@ fn custom_viewport_overlay_clamps_near_band_ceiling_and_preserves_nested_higher_
     }
     assert!(
         rt_ceiling.last_frame_layer_tier_overflows().is_empty(),
-        "near-ceiling clamp must not trigger ZBand overflow diagnostics: {:?}",
+        "near-ceiling clamp must not trigger LayerTier overflow diagnostics: {:?}",
         rt_ceiling.last_frame_layer_tier_overflows()
     );
 
@@ -1303,7 +1303,7 @@ fn custom_viewport_overlay_lifts_hud_across_popup_modal_and_topmost_bands() {
 
         assert!(
             rt.last_frame_layer_tier_overflows().is_empty(),
-            "{band:?}: must not trigger ZBand overflow diagnostics: {:?}",
+            "{band:?}: must not trigger LayerTier overflow diagnostics: {:?}",
             rt.last_frame_layer_tier_overflows()
         );
     }
