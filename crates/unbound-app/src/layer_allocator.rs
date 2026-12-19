@@ -373,7 +373,10 @@ impl LayerAllocator {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal allocator recursion passes mutable tier cursors"
+    )]
     fn resolve_node(
         &self,
         idx: usize,
@@ -541,7 +544,10 @@ impl LayerAllocator {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal allocator recursion passes mutable tier cursors"
+    )]
     fn allocate_child_coords(
         spec: LayerSpec,
         parent: ResolvedCoords,
