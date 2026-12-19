@@ -183,7 +183,7 @@ impl LayerTier {
     #[inline]
     #[must_use]
     pub const fn classify(z: u16) -> Self {
-        if z < Self::PAGE_CHROME_BASE {
+        if z <= Self::FLOW_MAX {
             Self::Flow
         } else if z <= Self::PAGE_CHROME_MAX {
             Self::PageChrome

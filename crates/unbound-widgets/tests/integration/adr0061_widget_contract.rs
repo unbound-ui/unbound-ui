@@ -234,11 +234,11 @@ fn external_image_clamps_uv_opacity_and_radius_and_skips_invalid_entries() {
     assert_eq!(pay1.p0, [0.0, 0.0]);
     assert_eq!(pay1.p1, [1.0, 1.0]);
 
-    // 校验图元 2：倒置 UV 保持非退化单调顺序（max >= min）且圆角非负有限。
+    // 校验图元 2：倒置/镜像 UV 保留原始方向并钳制在 [0, 1]（#2325），且圆角非负有限。
     let p2 = &output.primitives[2];
     let pay2 = &output.payloads[p2.extra_payload_idx as usize];
-    assert!(pay2.p0[0] >= 0.0 && pay2.p1[0] <= 1.0 && pay2.p1[0] >= pay2.p0[0]);
-    assert!(pay2.p0[1] >= 0.0 && pay2.p1[1] <= 1.0 && pay2.p1[1] >= pay2.p0[1]);
+    assert_eq!(pay2.p0, [0.8, 0.7]);
+    assert_eq!(pay2.p1, [0.2, 0.1]);
     assert_eq!(f16_to_f32(p2.corner_radii[0]), 0.0);
 
     // 校验图元 3：含 NaN / 无穷的 UV 必须回退到有限 [0, 1] 区间。
