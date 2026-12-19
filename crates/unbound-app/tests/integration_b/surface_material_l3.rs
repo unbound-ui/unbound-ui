@@ -767,8 +767,9 @@ mod l3_offscreen_pixel_acceptance {
         for y in y0..y1 {
             for x in x0..x1 {
                 let rgb = sample_rgb(rgba, width, x, y);
-                let l =
-                    0.299 * f32::from(rgb[0]) + 0.587 * f32::from(rgb[1]) + 0.114 * f32::from(rgb[2]);
+                let l = 0.299 * f32::from(rgb[0])
+                    + 0.587 * f32::from(rgb[1])
+                    + 0.114 * f32::from(rgb[2]);
                 vals.push(l);
             }
         }
@@ -845,10 +846,8 @@ mod l3_offscreen_pixel_acceptance {
             .render_frame(1.0 / 60.0)
             .expect("render dark transparent mica straddle frame");
 
-        let (card_mean, card_std) =
-            region_luma_stats(&frame.rgba, frame.width, 120, 90, 180, 170);
-        let (mica_mean, mica_std) =
-            region_luma_stats(&frame.rgba, frame.width, 260, 90, 320, 170);
+        let (card_mean, card_std) = region_luma_stats(&frame.rgba, frame.width, 120, 90, 180, 170);
+        let (mica_mean, mica_std) = region_luma_stats(&frame.rgba, frame.width, 260, 90, 320, 170);
         let delta_luma = (card_mean - mica_mean).abs();
         let noise_std = mica_std.max(card_std).max(1e-3);
         let snr = delta_luma / noise_std;

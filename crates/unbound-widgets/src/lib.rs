@@ -1356,6 +1356,12 @@ pub use gizmo::{
     GRIP_SIZE, GizmoDesc, GizmoOutput, ROTATE_GRIP, ROTATE_OFFSET, SIZE_BUBBLE, emit_gizmo,
     grip_rect_for, grip_rect_rotated,
 };
+pub use guidance::{
+    DEFAULT_FOCUS_PULSE_DURATION_SECS, FOCUS_PULSE_BORDER_WIDTH, FOCUS_PULSE_CORNER_RADIUS,
+    FOCUS_PULSE_DEFAULT_Z, FOCUS_PULSE_OUTSET_PX, FocusPulseConfig, FocusPulseDismissReason,
+    FocusPulseState, MAX_FOCUS_PULSE_DURATION_SECS, MIN_FOCUS_PULSE_DURATION_SECS,
+    TargetAnchorRegistry, emit_focus_pulse, emit_focus_pulse_for_target,
+};
 pub use hex_view::{
     HEX_VIEW_BYTES_PER_ROW, HEX_VIEW_DEFAULT_FONT_SIZE, HEX_VIEW_DEFAULT_LINE_HEIGHT,
     HEX_VIEW_PADDING_X, HEX_VIEW_PADDING_Y, HexDataSource, HexFieldSpan, HexPageReader,
@@ -1690,12 +1696,6 @@ pub use tooltip::{
 };
 pub use tour::{
     TourAction, TourDesc, TourState, TourStep, classify_tour_click, emit_tour, tour_bubble_rect,
-};
-pub use guidance::{
-    DEFAULT_FOCUS_PULSE_DURATION_SECS, FOCUS_PULSE_BORDER_WIDTH, FOCUS_PULSE_CORNER_RADIUS,
-    FOCUS_PULSE_DEFAULT_Z, FOCUS_PULSE_OUTSET_PX, FocusPulseConfig, FocusPulseDismissReason,
-    FocusPulseState, MAX_FOCUS_PULSE_DURATION_SECS, MIN_FOCUS_PULSE_DURATION_SECS,
-    TargetAnchorRegistry, emit_focus_pulse, emit_focus_pulse_for_target,
 };
 pub use transfer::{TransferDesc, TransferItem, TransferState, emit_transfer};
 pub use transfer_stage::{
