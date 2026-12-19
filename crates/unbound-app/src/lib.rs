@@ -21248,6 +21248,8 @@ pub struct AppRuntime<A: Application> {
         std::collections::BTreeMap<unbound_widgets::PersistKey, Vec<String>>,
     /// 普通单行文本框最近一次触发 `on_commit` 的值缓存（用于 Blur 判重）。
     text_input_last_committed: FxHashMap<u64, String>,
+    /// 最近一次通过 `FocusCause::Programmatic` 发起的聚焦请求键（用于抑制已有值 `PathPicker` 的自动全选）。
+    last_programmatic_focus_key: Option<u64>,
 }
 
 impl<A: Application> AppRuntime<A> {
@@ -21581,6 +21583,7 @@ impl<A: Application> AppRuntime<A> {
             path_picker_descs: FxHashMap::default(),
             path_picker_persisted_history: std::collections::BTreeMap::new(),
             text_input_last_committed: FxHashMap::default(),
+            last_programmatic_focus_key: None,
         };
         // `init` 中调度的定时器相对于零时钟可能已到期；
         // 在首帧推进越过它之前先将其入队，并同步 `init` 期间入队的 3D 网格视口命令。
@@ -38432,18 +38435,18 @@ impl<A: Application> AppRuntime<A> {
             .borrow()
             .get::<unbound_widgets::TextEditState>(input_key)
             .map_or_else(|| desc.value.clone(), |st| st.text().to_owned());
-        let should_select_all = {
+        let suppress_select_all = self.last_programmatic_focus_key.take() == Some(input_key);
+        {
             let mut store = self.widget_state.borrow_mut();
             let comp = store.entry::<unbound_widgets::PathPickerCompletionState>(dropdown_key);
             let select_all = comp.on_focus_gained(&desc, &current_text);
             if select_all
+                && !suppress_select_all
                 && let Some(edit) = store.get_mut::<unbound_widgets::TextEditState>(input_key)
             {
                 edit.select_all();
             }
-            select_all
-        };
-        let _ = should_select_all;
+        }
         let _ = self.drain_path_picker_completion_events(root_key, input_key);
     }
 
@@ -40452,6 +40455,7 @@ impl<A: Application> AppRuntime<A> {
             self.backdrop_strength = strength;
         }
         if let Some((key, cause)) = self.ctx.request_focus.take() {
+            self.last_programmatic_focus_key = (cause == FocusCause::Programmatic).then_some(key);
             let fid = FocusId::new(key);
             let tree = self.collector.focus_tree();
             if tree.is_focusable(fid) && self.focus.is_allowed_by_trap(tree, fid) {
@@ -41063,6 +41067,8 @@ impl<A: Application> AppRuntime<A> {
                 self.on_path_picker_focus_gained(focused_key);
                 self.force_rebuild = true;
                 self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            } else {
+                self.last_programmatic_focus_key = None;
             }
             if !self.path_picker_inputs.contains_key(&focused_key)
                 && self.form_bindings.contains_commit(focused_key)
