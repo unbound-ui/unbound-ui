@@ -23,8 +23,8 @@ use unbound_theme::{
     TabSizingSettings, TabWidthModePreference, ThemePreference,
 };
 use unbound_widgets::{
-    PageTransitionState, PageTransitionTransform, PersistKey, ReorderableListController,
-    ScrollPersistence, ScrollableArea, TransitionMode,
+    FocusPulseConfig, FocusPulseState, PageTransitionState, PageTransitionTransform, PersistKey,
+    ReorderableListController, ScrollPersistence, ScrollableArea, TransitionMode,
 };
 
 use unbound_app::prompt_decisions::{
@@ -497,6 +497,8 @@ pub struct SettingsViewState {
     pub pending_scroll_target: Option<String>,
     /// 待消费的自动展开父折叠卡（`SettingsExpander`）分节标识。
     pub pending_expand_section: Option<String>,
+    /// 搜索/深链跳转触发的轻量聚焦脉冲高亮状态（无全屏遮罩、自动消退）。
+    pub focus_pulse: FocusPulseState,
     /// 待消费的统一导航意图（例如 `OpenExternalPopup` 供宿主专用输出通道轮询）。
     pub pending_navigation_intent: Option<SettingsNavigationIntent>,
     /// `SoftRestart` 三态提交栏是否已由用户选择“稍后重启”。
@@ -644,6 +646,7 @@ impl Default for SettingsViewState {
             highlighted_item_id: None,
             pending_scroll_target: None,
             pending_expand_section: None,
+            focus_pulse: FocusPulseState::new(),
             pending_navigation_intent: None,
             soft_restart_deferred: false,
             soft_restart_applied: false,
@@ -789,6 +792,47 @@ impl SettingsViewState {
         }
     }
 
+    /// 为指定设置项挂起轻量聚焦脉冲高亮（绑定当前路由，等待目标矩形就绪后启动）。
+    pub fn arm_focus_pulse(&mut self, item_id: impl Into<String>) {
+        let route_id = self.current_route_id();
+        self.focus_pulse
+            .arm(item_id, Some(route_id), &FocusPulseConfig::default());
+    }
+
+    /// 推进聚焦脉冲动画时钟；若脉冲自然结束且对应当前高亮项，一并清除 `highlighted_item_id`。
+    pub fn tick_focus_pulse(&mut self, dt_secs: f32) -> bool {
+        let target_before = self.focus_pulse.target_id().map(str::to_owned);
+        let still_active = self.focus_pulse.tick(dt_secs);
+        if !still_active
+            && !self.focus_pulse.is_armed()
+            && let Some(dismissed) = target_before
+            && self.highlighted_item_id.as_deref() == Some(dismissed.as_str())
+        {
+            self.highlighted_item_id = None;
+        }
+        still_active
+    }
+
+    /// 通知用户已交互目标控件；若与当前脉冲目标匹配则立即消退高亮。
+    pub fn notify_target_interacted(&mut self, item_id: &str) -> bool {
+        let dismissed = self.focus_pulse.on_target_interaction(item_id);
+        if dismissed && self.highlighted_item_id.as_deref() == Some(item_id) {
+            self.highlighted_item_id = None;
+        }
+        dismissed
+    }
+
+    /// 显式清除当前聚焦脉冲状态。
+    pub fn clear_focus_pulse(&mut self) {
+        self.focus_pulse.clear();
+    }
+
+    fn dismiss_pulse_if_route_changed(&mut self, new_route_id: u64) {
+        if self.focus_pulse.on_route_changed(new_route_id) {
+            self.highlighted_item_id = None;
+        }
+    }
+
     /// 向当前模块的面包屑栈压入子页面（忽略空白字符串，且不重复压入相同栈顶）；
     /// 页面转场由 `content_transition_host` 基于路由 `active_page_id` 自动托管。
     pub fn push_subpage(&mut self, subpage_id: impl Into<String>) {
@@ -801,11 +845,16 @@ impl SettingsViewState {
             return;
         }
         self.subpage_stack.push(trimmed.to_owned());
+        let new_route = self.current_route_id();
+        self.dismiss_pulse_if_route_changed(new_route);
     }
 
     /// 弹出当前最深层子页面并返回其标识；若已处于模块顶层则返回 `None`。
     pub fn pop_subpage(&mut self) -> Option<String> {
-        self.subpage_stack.pop()
+        let popped = self.subpage_stack.pop()?;
+        let new_route = self.current_route_id();
+        self.dismiss_pulse_if_route_changed(new_route);
+        Some(popped)
     }
 
     /// 返回当前所处的最深层子页面标识（若位于模块根页则返回 `None`）。
@@ -822,6 +871,8 @@ impl SettingsViewState {
             return false;
         }
         self.subpage_stack.truncate(segment_index);
+        let new_route = self.current_route_id();
+        self.dismiss_pulse_if_route_changed(new_route);
         true
     }
 
@@ -831,6 +882,7 @@ impl SettingsViewState {
         module_id: impl Into<SettingsModuleId>,
         subpage_id: Option<String>,
     ) {
+        let prev_route = self.current_route_id();
         let target_module = module_id.into();
         let target_subpage = subpage_id
             .map(|s| s.trim().to_owned())
@@ -841,6 +893,10 @@ impl SettingsViewState {
         self.nav_drawer_open = false;
         if let Some(subpage) = target_subpage {
             self.subpage_stack.push(subpage);
+        }
+        let new_route = self.current_route_id();
+        if new_route != prev_route {
+            self.dismiss_pulse_if_route_changed(new_route);
         }
     }
 
@@ -855,7 +911,7 @@ impl SettingsViewState {
     /// 根据搜索命中项执行多入口定位，并返回对应 [`SettingsNavigationIntent`]。
     ///
     /// - 命中 `SettingSurface::SettingsPage`：自动切换目标页面/子页、展开父 `SettingsExpander`、
-    ///   设置高亮与 `pending_scroll_target` 滚动定位目标；
+    ///   设置高亮与 `pending_scroll_target` 滚动定位目标，并挂起轻量聚焦脉冲；
     /// - 命中 `SettingSurface::ExternalPopup`：记录 `OpenExternalPopup` 导航意图交由宿主拉起目标弹窗。
     pub fn navigate_to_hit(&mut self, hit: &SettingsSearchHit) -> SettingsNavigationIntent {
         let intent = match &hit.surface {
@@ -874,6 +930,7 @@ impl SettingsViewState {
                 }
                 self.highlighted_item_id = Some(hit.item_id.clone());
                 self.pending_scroll_target = Some(hit.item_id.clone());
+                self.arm_focus_pulse(hit.item_id.clone());
                 SettingsNavigationIntent::NavigateSettingsPage {
                     module_id: hit.module_id.clone(),
                     subpage_id: hit.subpage_id.clone(),
@@ -1478,6 +1535,7 @@ pub fn apply_event(
                 }
                 view_state.highlighted_item_id = Some(item_id.clone());
                 view_state.pending_scroll_target = Some(item_id.clone());
+                view_state.arm_focus_pulse(item_id.clone());
             }
         }
         SettingsEvent::ResetDomainRequested(domain) => {
@@ -1878,3 +1936,107 @@ pub fn apply_settings_to_context(
     ctx.set_devtools_policy(store_devtools_policy(store));
     let _ = ctx.set_date_time_format_settings(store_date_time_format_settings(store));
 }
+
+#[cfg(test)]
+mod guidance_pulse_tests {
+    use super::*;
+    use unbound_widgets::{FocusPulseDismissReason, TargetAnchorRegistry};
+
+    #[test]
+    fn navigation_intent_arms_focus_pulse_and_dismisses_on_timeout() {
+        let mut store = SettingsStore::default();
+        let mut view = SettingsViewState::default();
+        let intent = SettingsNavigationIntent::NavigateSettingsPage {
+            module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Display),
+            subpage_id: Some("advanced".to_owned()),
+            section_id: Some("display.scale".to_owned()),
+            item_id: "display.ui_scale".to_owned(),
+        };
+
+        apply_event(&mut store, &mut view, &SettingsEvent::NavigationIntent(intent));
+
+        assert_eq!(
+            view.highlighted_item_id.as_deref(),
+            Some("display.ui_scale")
+        );
+        assert_eq!(
+            view.pending_scroll_target.as_deref(),
+            Some("display.ui_scale")
+        );
+        assert_eq!(
+            view.pending_expand_section.as_deref(),
+            Some("display.scale")
+        );
+        assert!(view.expanded_sections.contains("display.scale"));
+        assert!(view.focus_pulse.is_armed());
+        assert_eq!(view.focus_pulse.target_id(), Some("display.ui_scale"));
+        assert!(!view.focus_pulse.is_active());
+
+        // 锚点矩形未就绪前不消耗时长
+        assert!(!view.tick_focus_pulse(1.0));
+        assert!(view.focus_pulse.is_armed());
+
+        // 锚点矩形就绪后启动，播完 1.8s 自动消退并清除高亮
+        let mut anchors = TargetAnchorRegistry::new();
+        anchors.register("display.ui_scale", Rect::new(20.0, 80.0, 240.0, 48.0));
+        assert!(view.focus_pulse.start_if_ready(&anchors).is_some());
+        assert!(view.tick_focus_pulse(1.0));
+        assert!(view.highlighted_item_id.is_some());
+        assert!(!view.tick_focus_pulse(1.0));
+        assert_eq!(view.highlighted_item_id, None);
+        assert_eq!(
+            view.focus_pulse.last_dismiss_reason(),
+            Some(FocusPulseDismissReason::Timeout)
+        );
+    }
+
+    #[test]
+    fn focus_pulse_dismisses_on_target_interaction_and_route_switch() {
+        let mut view = SettingsViewState::default();
+        view.navigate_to(
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+            None,
+        );
+        view.highlighted_item_id = Some("appearance.theme".to_owned());
+        view.arm_focus_pulse("appearance.theme");
+
+        // 无关目标交互不会清除
+        assert!(!view.notify_target_interacted("appearance.accent"));
+        assert!(view.focus_pulse.is_armed());
+
+        // 交互目标控件立即消退
+        assert!(view.notify_target_interacted("appearance.theme"));
+        assert!(!view.focus_pulse.is_armed());
+        assert_eq!(view.highlighted_item_id, None);
+        assert_eq!(
+            view.focus_pulse.last_dismiss_reason(),
+            Some(FocusPulseDismissReason::TargetInteraction)
+        );
+
+        // 切换子页立即消退
+        view.highlighted_item_id = Some("appearance.corner".to_owned());
+        view.arm_focus_pulse("appearance.corner");
+        view.push_subpage("detail");
+        assert!(!view.focus_pulse.is_armed());
+        assert_eq!(view.highlighted_item_id, None);
+        assert_eq!(
+            view.focus_pulse.last_dismiss_reason(),
+            Some(FocusPulseDismissReason::RouteChanged)
+        );
+
+        // 切换模块立即消退
+        view.highlighted_item_id = Some("appearance.detail_opt".to_owned());
+        view.arm_focus_pulse("appearance.detail_opt");
+        view.navigate_to(
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Display),
+            None,
+        );
+        assert!(!view.focus_pulse.is_armed());
+        assert_eq!(view.highlighted_item_id, None);
+        assert_eq!(
+            view.focus_pulse.last_dismiss_reason(),
+            Some(FocusPulseDismissReason::RouteChanged)
+        );
+    }
+}
+

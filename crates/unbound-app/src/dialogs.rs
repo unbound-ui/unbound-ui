@@ -2970,4 +2970,56 @@ impl ViewBuilder<'_> {
 
         Some(overlay_node)
     }
+
+    /// 渲染轻量聚焦脉冲高亮外框（基于语义目标锚点注册表动态解析矩形）。
+    ///
+    /// 硬约束：无全屏半透明遮罩、不锁屏、不注册命中区域、不抢夺键盘焦点。
+    /// 当目标缺失、已卸载、跨帧过期或脉冲已消退时安全返回 `false` 且不发射任何图元。
+    pub fn focus_pulse(
+        &mut self,
+        key: u64,
+        registry: &unbound_widgets::TargetAnchorRegistry,
+        state: &mut unbound_widgets::FocusPulseState,
+        config: &unbound_widgets::FocusPulseConfig,
+    ) -> bool {
+        let Some(rect) = state.start_if_ready(registry) else {
+            return false;
+        };
+        self.focus_pulse_rect(key, rect, state, config)
+    }
+
+    /// 渲染已知矩形处的轻量聚焦脉冲高亮外框（无全屏遮罩、不锁屏、不拦截鼠标/键盘命中）。
+    pub fn focus_pulse_rect(
+        &mut self,
+        key: u64,
+        target_rect: Rect,
+        state: &unbound_widgets::FocusPulseState,
+        config: &unbound_widgets::FocusPulseConfig,
+    ) -> bool {
+        let out = unbound_widgets::emit_focus_pulse(target_rect, state, config);
+        if out.primitives.is_empty() {
+            return false;
+        }
+        let widget_key = self.scoped_key(focus_pulse_widget_key(key));
+        self.collector.push(widget_key, out);
+        true
+    }
 }
+
+/// 由宿主语义键派生轻量聚焦脉冲渲染节点的确定性内部键。
+#[must_use]
+pub const fn focus_pulse_widget_key(key: u64) -> u64 {
+    mix_key(key, 0x5055_4C53_4531)
+}
+
+#[cfg(test)]
+mod guidance_pulse_tests {
+    use super::*;
+
+    #[test]
+    fn focus_pulse_widget_key_differs_from_tour_widget_key() {
+        assert_ne!(focus_pulse_widget_key(42), tour_widget_key(42));
+        assert_eq!(focus_pulse_widget_key(42), focus_pulse_widget_key(42));
+    }
+}
+
