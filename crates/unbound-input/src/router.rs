@@ -1257,7 +1257,8 @@ mod tests {
         let mut r = router();
         r.set_regions(vec![
             HitRegion::new(1, 1, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Default),
-            HitRegion::new(2, 1, 0, rect(200.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Pointer),
+            HitRegion::new(2, 1, 0, rect(200.0, 0.0, 100.0, 100.0))
+                .with_cursor(CursorKind::Pointer),
         ]);
         r.pointer_move(Vec2::new(10.0, 10.0));
         assert_eq!(r.cursor(), CursorKind::Default);
