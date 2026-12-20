@@ -1427,3 +1427,270 @@ fn video_surface_nv12_mirror_tiling_zero_seam_multi_scale() {
         .expect("destroy video surface");
     renderer.destroy();
 }
+
+/// 静态 SPIR-V 二进制不变量守卫（Issue #2471）：
+/// 断言 `uber.frag.spv` 与 `exploded_uber.frag.spv` 不含任何 `OpSRem`（opcode 139），
+/// 彻底杜绝 GLSL 4.60 §5.9 有符号负数取余 UB 在桌面 GPU 驱动上引发镜像平铺 `u=0/v=0` 异色接缝。
+#[test]
+fn uber_frag_spirv_has_zero_signed_rem_instructions() {
+    const OP_SREM: u32 = 139;
+    let modules: &[(&str, &[u8])] = &[
+        (
+            "uber.frag.spv",
+            include_bytes!("../../shaders/spv/uber.frag.spv"),
+        ),
+        (
+            "exploded_uber.frag.spv",
+            include_bytes!("../../shaders/spv/exploded_uber.frag.spv"),
+        ),
+    ];
+    for (name, bytes) in modules {
+        assert!(
+            bytes.len() >= 20 && bytes.len() % 4 == 0,
+            "{name}: invalid SPIR-V byte length {}",
+            bytes.len()
+        );
+        let words: Vec<u32> = bytes
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        let mut idx = 5usize; // skip 5-word SPIR-V header
+        let mut srem_count = 0usize;
+        while idx < words.len() {
+            let word = words[idx];
+            let wc = ((word >> 16) as usize).max(1);
+            let op = word & 0xFFFF;
+            if op == OP_SREM {
+                srem_count += 1;
+            }
+            idx += wc;
+        }
+        assert_eq!(
+            srem_count, 0,
+            "{name} must contain zero OpSRem instructions (found {srem_count}); use unsigned modulo for wrap_texel_index"
+        );
+    }
+}
+
+/// 场景 12（Issue #2471 1D RGB 镜像接缝剖面回归）：
+/// 在非 2 的幂尺寸（13×11）、图集子区毒边（32×32 含品红毒边）与 `pre_rotated_cw90` 组合下，
+/// 跨 `nomip` / `mip` × 全部 7 档滤波 × 多倍率缩放（0.25x / 1.0x / 1.37x / 8.0x / 16.0x），
+/// 断言 `u=0/1` 与 `v=0/1` 镜像交界 1D RGB 剖面零 V 形异色接缝（`max(|ΔR|,|ΔG|,|ΔB|) <= 1`）且零品红毒边渗色。
+#[test]
+fn subrect_tile_mirror_seam_1d_profile_zero_bleed_all_filters_and_npot_dims() {
+    let _guard = gpu_test_guard();
+    let Some(mut renderer) = create_test_renderer() else {
+        return;
+    };
+
+    // 构造 13×11 非 2 的幂纹理：顶 4 行纯暖黄绿 [200,192,127]，中 3 行蓝灰 [103,134,168]，底 4 行深蓝 [40,110,220]。
+    // 顶/底各 4 行纯色保证即使是 6-tap Lanczos3 在 v=0 / v=1 接缝处也应精确等于边缘纯色，无任何对侧或中段渗色。
+    let top_rgb = [200u8, 192, 127];
+    let mid_rgb = [103u8, 134, 168];
+    let bot_rgb = [40u8, 110, 220];
+    let build_banded = |w: u32, h: u32| -> Vec<u8> {
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let band = (h / 3).max(1);
+        for y in 0..h {
+            let c = if y < band || (h == 11 && y < 4) {
+                top_rgb
+            } else if (h == 11 && y >= h - 4) || (h != 11 && y >= h - band) {
+                bot_rgb
+            } else {
+                mid_rgb
+            };
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                buf[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+        }
+        buf
+    };
+    let npot_w = 13u32;
+    let npot_h = 11u32;
+    let mip0 = build_banded(13, 11);
+    let mip1 = build_banded(6, 5);
+    let mip2 = build_banded(3, 2);
+    let mip3 = solid_rgba8_slice(1, 1, mid_rgb_rgba(mid_rgb));
+
+    // 同时构造带品红毒边 [255,0,255] 的 32×32 图集，内嵌 13×11 非 4 倍数子区（偏移 (5, 7)）。
+    let atlas_w = 32u32;
+    let atlas_h = 32u32;
+    let sub_x = 5u32;
+    let sub_y = 7u32;
+    let mut atlas_rgba = vec![0u8; (atlas_w * atlas_h * 4) as usize];
+    for y in 0..atlas_h {
+        for x in 0..atlas_w {
+            let i = ((y * atlas_w + x) * 4) as usize;
+            if x >= sub_x && x < sub_x + npot_w && y >= sub_y && y < sub_y + npot_h {
+                let ly = y - sub_y;
+                let c = if ly < 4 {
+                    top_rgb
+                } else if ly >= npot_h - 4 {
+                    bot_rgb
+                } else {
+                    mid_rgb
+                };
+                atlas_rgba[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+            } else {
+                atlas_rgba[i..i + 4].copy_from_slice(&[255, 0, 255, 255]);
+            }
+        }
+    }
+
+    let slot_npot_nomip = renderer
+        .upload_external_rgba8(
+            ManagedExternalTextureDesc::new(npot_w, npot_h, true)
+                .with_filter(ExternalTextureFilter::Linear)
+                .with_address_mode(TextureAddressMode::ClampToEdge),
+            &mip0,
+        )
+        .expect("upload npot nomip");
+    let slot_npot_mip = renderer
+        .upload_external_texture_mips(
+            ManagedExternalTextureDesc::new_with_format(
+                npot_w,
+                npot_h,
+                ExternalTextureFormat::Rgba8Unorm,
+            )
+            .with_mip_levels(4)
+            .with_filter(ExternalTextureFilter::Linear)
+            .with_address_mode(TextureAddressMode::ClampToEdge),
+            &[&mip0, &mip1, &mip2, &mip3],
+        )
+        .expect("upload npot mip");
+    let slot_atlas_nomip = renderer
+        .upload_external_rgba8(
+            ManagedExternalTextureDesc::new(atlas_w, atlas_h, true)
+                .with_filter(ExternalTextureFilter::Linear)
+                .with_address_mode(TextureAddressMode::ClampToEdge),
+            &atlas_rgba,
+        )
+        .expect("upload atlas nomip");
+
+    let all_filters = [
+        ExternalTextureFilter::Nearest,
+        ExternalTextureFilter::Bilinear,
+        ExternalTextureFilter::Trilinear,
+        ExternalTextureFilter::Bicubic,
+        ExternalTextureFilter::Mitchell,
+        ExternalTextureFilter::Lanczos2,
+        ExternalTextureFilter::Lanczos3,
+    ];
+    let atlas_uv0 = [sub_x as f32 / atlas_w as f32, sub_y as f32 / atlas_h as f32];
+    let atlas_uv1 = [
+        (sub_x + npot_w) as f32 / atlas_w as f32,
+        (sub_y + npot_h) as f32 / atlas_h as f32,
+    ];
+
+    let mut frame_gen = 1u64;
+
+    // 1. 高倍率放大（~1600% 缩放）下，跨 v=0 与 v=1 镜像交界扫描 1D RGB 剖面：
+    //    tile_uv = [-0.25, 0.25] 使 v=0 精确落在视口纵轴中线 y=64，上下区域均处于顶/底 4 行纯色域。
+    for (slot_label, slot, uv0, uv1) in [
+        ("npot_nomip", slot_npot_nomip, [0.0, 0.0], [1.0, 1.0]),
+        ("npot_mip", slot_npot_mip, [0.0, 0.0], [1.0, 1.0]),
+        ("atlas_subrect", slot_atlas_nomip, atlas_uv0, atlas_uv1),
+    ] {
+        for filter in all_filters {
+            for &(seam_name, v_range, expected_rgb) in &[
+                ("v0_seam", [-0.25f32, 0.25f32], top_rgb),
+                ("v1_seam", [0.75f32, 1.25f32], bot_rgb),
+            ] {
+                let payload = subrect_tile_payload(
+                    uv0,
+                    uv1,
+                    [-0.25, v_range[0]],
+                    [0.25, v_range[1]],
+                    TextureAddressMode::MirroredRepeat,
+                    filter,
+                    (false, false),
+                );
+                let prim = image_quad(0.0, 0.0, VIEWPORT_W as f32, VIEWPORT_H as f32, slot, 0, 0);
+                let scene = SceneUpload {
+                    primitives: &[prim],
+                    transforms: &[GpuTransform::IDENTITY],
+                    clips: &[],
+                    payloads: &[payload],
+                    generation: frame_gen,
+                    camera: Camera::ui((VIEWPORT_W as f32, VIEWPORT_H as f32), 1.0),
+                    key_prefix: (PassLayer::Ui as u64) << 56,
+                    dirty_ranges: &[],
+                    aux_changed: true,
+                    backdrops: &[],
+                    canvas_camera: None,
+                    canvas_primitive_count: 0,
+                };
+                frame_gen += 1;
+                renderer.render(&scene).expect("render 1D seam profile");
+                let pixels = renderer.read_pixels().expect("read pixels");
+                // 扫描经过 u=0 (x=64) 与 v=0/1 (y=64) 交界带的一维剖面（y=48..80, x=48..80）
+                for y in 48..80u32 {
+                    for x in 48..80u32 {
+                        let px = sample_rgba(&pixels, x, y);
+                        let err = px[0]
+                            .abs_diff(expected_rgb[0])
+                            .max(px[1].abs_diff(expected_rgb[1]))
+                            .max(px[2].abs_diff(expected_rgb[2]));
+                        assert!(
+                            err <= 1 && px[3] >= 250,
+                            "{slot_label}/{filter:?}/{seam_name} pixel ({x},{y}) = {px:?}, expected {expected_rgb:?} (err={err})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. 多倍率缩放（0.25x / 1.0x / 1.37x / 8.0x）含 `pre_rotated_cw90` 覆盖：断言图集子区零品红毒边渗色。
+    for &scale in &[0.25f32, 1.0, 1.37, 8.0] {
+        for &rotate_ccw90 in &[false, true] {
+            let rep_x = 96.0 / (npot_w as f32 * scale);
+            let rep_y = 96.0 / (npot_h as f32 * scale);
+            let payload = subrect_tile_payload(
+                atlas_uv0,
+                atlas_uv1,
+                [-0.5 * rep_x, -0.5 * rep_y],
+                [0.5 * rep_x, 0.5 * rep_y],
+                TextureAddressMode::MirroredRepeat,
+                ExternalTextureFilter::Bilinear,
+                (false, false),
+            )
+            .with_image_rotate_ccw90(rotate_ccw90);
+            let prim = image_quad(16.0, 16.0, 96.0, 96.0, slot_atlas_nomip, 0, 0);
+            let scene = SceneUpload {
+                primitives: &[prim],
+                transforms: &[GpuTransform::IDENTITY],
+                clips: &[],
+                payloads: &[payload],
+                generation: frame_gen,
+                camera: Camera::ui((VIEWPORT_W as f32, VIEWPORT_H as f32), 1.0),
+                key_prefix: (PassLayer::Ui as u64) << 56,
+                dirty_ranges: &[],
+                aux_changed: true,
+                backdrops: &[],
+                canvas_camera: None,
+                canvas_primitive_count: 0,
+            };
+            frame_gen += 1;
+            renderer.render(&scene).expect("render multi-scale subrect");
+            let pixels = renderer.read_pixels().expect("read pixels");
+            for y in 18..110u32 {
+                for x in 18..110u32 {
+                    let px = sample_rgba(&pixels, x, y);
+                    // 毒边品红特征：R 高、B 高、G 极低；纹理三色均满足 G >= 110。
+                    assert!(
+                        px[1] >= 100 && px[3] >= 250,
+                        "atlas subrect scale={scale} rot={rotate_ccw90} pixel ({x},{y}) leaked poison border: {px:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    renderer.destroy();
+}
+
+const fn mid_rgb_rgba(rgb: [u8; 3]) -> [u8; 4] {
+    [rgb[0], rgb[1], rgb[2], 255]
+}
