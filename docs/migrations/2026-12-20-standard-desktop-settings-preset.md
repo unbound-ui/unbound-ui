@@ -5,7 +5,7 @@ crates:
   - unbound-settings
   - unbound-ui
 adrs:
-  - ADR-0161
+  - ADR-0162
 summary: 新增统一标准桌面设置预设（StandardDesktopCapabilities / SettingsRegistry::with_standard_desktop_preset / SettingsSystemBuilder::standard_desktop）、STANDARD_GENERAL_MODULE_ID 复合常规页、五语种页签常量 SETTINGS_PAGE_TITLE、页顶唯一三态提交/回执栏摘要（soft_restart_applied_summary）以及 reset_cleanup_host_module() 统一重置单入口护栏；完全保留 with_default_modules() 15 原子模块底层基线。
 verification:
   - cargo nextest run -p unbound-settings-core -p unbound-settings -p unbound-ui -p showcase
