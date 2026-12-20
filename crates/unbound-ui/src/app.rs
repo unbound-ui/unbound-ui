@@ -1444,6 +1444,114 @@ impl AppContext {
         self.pending_corner_preference.take()
     }
 
+    #[cfg(test)]
+    fn begin_scale_osd_fade_out(&mut self) {
+        self.scale_osd
+            .begin_fade_out(unbound_app::MotionPolicy::new(self.reduced_motion, 1.0));
+        if self.scale_osd.take_dirty() {
+            self.dirty = true;
+        }
+    }
+
+    #[cfg(test)]
+    fn on_scale_osd_window_focus_changed(&mut self, focused: bool) -> bool {
+        let changed = self.scale_osd.on_window_focus_changed(focused);
+        if changed || self.scale_osd.take_dirty() {
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(test)]
+    fn update_scale_osd_hover(&mut self, pos: Vec2) -> bool {
+        let (inside, btn) = self.scale_osd.hit_test(self.viewport, pos);
+        let changed = self.scale_osd.update_pointer_hover(inside, btn);
+        if changed || self.scale_osd.take_dirty() {
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(test)]
+    fn hit_test_scale_osd(&self, pos: Vec2) -> (bool, Option<ScaleOsdButton>) {
+        self.scale_osd.hit_test(self.viewport, pos)
+    }
+
+    #[cfg(test)]
+    fn set_scale_osd_pressed(&mut self, btn: Option<ScaleOsdButton>) -> bool {
+        let changed = self.scale_osd.set_pressed_button(btn);
+        if changed || self.scale_osd.take_dirty() {
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(test)]
+    const fn scale_osd_pressed(&self) -> Option<ScaleOsdButton> {
+        self.scale_osd.pressed_button()
+    }
+
+    #[cfg(test)]
+    fn physical_to_logical(&self, x: f64, y: f64) -> Vec2 {
+        let eff = self.effective_scale();
+        Vec2::new(x as f32 / eff, y as f32 / eff)
+    }
+
+    #[cfg(test)]
+    fn handle_scale_osd_left_press(&mut self, pos: Vec2, captured: &mut bool) -> bool {
+        let (in_osd, osd_btn) = self.hit_test_scale_osd(pos);
+        if in_osd {
+            *captured = true;
+            let _ = self.set_scale_osd_pressed(osd_btn);
+            true
+        } else {
+            if self.is_scale_osd_visible() {
+                self.begin_scale_osd_fade_out();
+            }
+            false
+        }
+    }
+
+    #[cfg(test)]
+    fn handle_scale_osd_left_release(&mut self, captured: &mut bool) -> bool {
+        if !*captured {
+            return false;
+        }
+        *captured = false;
+        let pressed_osd = self.scale_osd_pressed();
+        let _ = self.set_scale_osd_pressed(None);
+        let old_eff = self.effective_scale();
+        let pos = self.cursor;
+        let (inside, released_btn) = self.hit_test_scale_osd(pos);
+        if inside && pressed_osd.is_some() && released_btn == pressed_osd {
+            match pressed_osd {
+                Some(ScaleOsdButton::ZoomOut) if self.scale_osd.state().can_zoom_out() => {
+                    let _ = self.step_ui_scale(-1);
+                }
+                Some(ScaleOsdButton::ZoomIn) if self.scale_osd.state().can_zoom_in() => {
+                    let _ = self.step_ui_scale(1);
+                }
+                Some(ScaleOsdButton::Reset) if self.scale_osd.state().can_reset() => {
+                    let _ = self.set_ui_scale(1.0);
+                }
+                _ => {}
+            }
+        }
+        let new_eff = self.effective_scale();
+        if (new_eff - old_eff).abs() > f32::EPSILON {
+            let ratio = old_eff / new_eff;
+            self.cursor = Vec2::new(pos.x * ratio, pos.y * ratio);
+        }
+        let _ = self.update_scale_osd_hover(self.cursor);
+        true
+    }
+
     /// 切换目标主题并触发重绘。
     pub fn set_theme(&mut self, theme: ThemeKind) {
         if self.theme != theme {
