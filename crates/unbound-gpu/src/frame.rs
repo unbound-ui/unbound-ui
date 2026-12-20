@@ -38,11 +38,15 @@ use crate::data::{
 };
 use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Buffer, CompressedTextureCapabilities, FrameSync, Gpu, GpuError, MemoryKind};
+use crate::exploded_plan::ExplodedFramePlan;
 use crate::external_texture::ExternalTextureManager;
 use crate::inspector::ExternalHeapCache;
+pub use crate::memory_ledger::{GpuMemoryLedger, GpuMemoryWatermark};
 use crate::pipeline::{
     COLOR_FORMAT, DEPTH_FORMAT, ExternalTextureSlots, GraphicsPipelineSet, Pipelines,
 };
+pub use crate::readback_job::TextureReadbackJob;
+use crate::upload_plan::{UploadGeneration, UploadPlan};
 use crate::pool::{PersistentPool, PoolHandle};
 use crate::ring::TransientRing;
 use crate::staging_policy::{AdaptiveStagingTracker, StagingDecision, StagingShrinkPolicy};
@@ -497,83 +501,6 @@ impl FrameStats {
     }
 }
 
-/// 渲染器持久缓冲池与 TLSF 分配器水位快照，供实时性能监测展示。
-#[derive(Copy, Clone, Debug, Default, PartialEq)]
-pub struct GpuMemoryWatermark {
-    /// 持久场景池当前活跃字节数。
-    pub pool_live_bytes: u32,
-    /// 持久场景池总容量（字节）。
-    pub pool_capacity_bytes: u32,
-    /// 持久场景池活跃槽位数。
-    pub pool_live_slots: u32,
-    /// TLSF 分配器已分配字节数。
-    pub tlsf_allocated_bytes: u32,
-    /// TLSF 分配器总容量（字节）。
-    pub tlsf_capacity_bytes: u32,
-    /// TLSF 空闲碎片率（`0.0..=1.0`）。
-    pub tlsf_fragmentation: f32,
-    /// 当前处于 Epoch 隔离队列等待 GPU 退役的载荷总字节数。
-    pub quarantined_bytes: u64,
-}
-
-/// 全子系统 GPU 显存与宿主可见 Staging 缓冲分类账快照。
-///
-/// 其中 `persistent_pool_used_bytes`、`quarantined_bytes` 为 `persistent_pool_bytes` 内部的子口径，
-/// `transient_ring_used_bytes` 为 `transient_ring_bytes` 内部的子口径，`staging_bytes` 不含
-/// `transient_ring_bytes` 以避免重复计账。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct GpuMemoryLedger {
-    /// 持久化场景池设备缓冲总容量（字节）。
-    pub persistent_pool_bytes: u64,
-    /// 持久化场景池当前活跃已用字节数（子口径，包含于 `persistent_pool_bytes` 内）。
-    pub persistent_pool_used_bytes: u64,
-    /// 持久化场景池 Epoch 隔离队列中等待退役的字节数（子口径，包含于 `persistent_pool_bytes` 内）。
-    pub quarantined_bytes: u64,
-    /// 逐帧瞬态上传环总容量（字节）。
-    pub transient_ring_bytes: u64,
-    /// 逐帧瞬态上传环当前活跃槽位已用字节数（子口径，包含于 `transient_ring_bytes` 内）。
-    pub transient_ring_used_bytes: u64,
-    /// 非瞬态环的宿主可见 Staging 缓冲总字节数（含通用回读 Staging、瓦片/BC7/视频/同步图集 Staging）。
-    pub staging_bytes: u64,
-    /// 同步字形图集（R8）显存字节数。
-    pub glyph_atlas_bytes: u64,
-    /// 同步图像图集（RGBA8）显存字节数。
-    pub image_atlas_bytes: u64,
-    /// 动态 RGBA8 瓦片图集池显存字节数。
-    pub tile_atlas_bytes: u64,
-    /// 动态 BC7 压缩图集与独立 BC7 纹理显存字节数。
-    pub bc7_atlas_bytes: u64,
-    /// 渲染器托管外部 RGBA8 纹理显存字节数。
-    pub external_texture_bytes: u64,
-    /// 离屏 3D 视口（Resolve + MSAA + Depth）显存字节数。
-    pub custom_viewport_bytes: u64,
-    /// 背景亚克力模糊池与中转附件显存字节数。
-    pub backdrop_blur_bytes: u64,
-    /// 视频表面目标纹理与源平面显存字节数。
-    pub video_surface_bytes: u64,
-    /// 外部窗口交换链估算显存字节数（由调用方传入）。
-    pub swapchain_bytes: u64,
-}
-
-impl GpuMemoryLedger {
-    /// 计算全部互不重叠的已追踪底层显存与 Staging 缓冲总字节数（不含子口径重复项）。
-    #[must_use]
-    pub const fn total_tracked_bytes(&self) -> u64 {
-        self.persistent_pool_bytes
-            .saturating_add(self.transient_ring_bytes)
-            .saturating_add(self.staging_bytes)
-            .saturating_add(self.glyph_atlas_bytes)
-            .saturating_add(self.image_atlas_bytes)
-            .saturating_add(self.tile_atlas_bytes)
-            .saturating_add(self.bc7_atlas_bytes)
-            .saturating_add(self.external_texture_bytes)
-            .saturating_add(self.custom_viewport_bytes)
-            .saturating_add(self.backdrop_blur_bytes)
-            .saturating_add(self.video_surface_bytes)
-            .saturating_add(self.swapchain_bytes)
-    }
-}
-
 /// 为单个渲染器分配独立的图形命令池与逐帧同步原语。
 fn create_renderer_frames(gpu: &Gpu) -> Result<(vk::CommandPool, Vec<FrameSync>), GpuError> {
     // SAFETY: 仅在有效设备上创建命令池、命令缓冲区与围栏；若中途失败会完整清理已创建句柄。
@@ -623,96 +550,6 @@ fn create_renderer_frames(gpu: &Gpu) -> Result<(vk::CommandPool, Vec<FrameSync>)
         }
         Ok((command_pool, frames))
     }
-}
-
-/// 异步离屏采样 Blit 读回任务句柄（持有独立围栏与临时 Vulkan 资源，支持非阻塞轮询）。
-pub struct TextureReadbackJob {
-    lifetime: crate::device::DeviceLifetime,
-    width: u32,
-    height: u32,
-    color_image: vk::Image,
-    color_memory: vk::DeviceMemory,
-    color_view: vk::ImageView,
-    depth_image: vk::Image,
-    depth_memory: vk::DeviceMemory,
-    depth_view: vk::ImageView,
-    staging_buffer: Buffer,
-    uniform_buffer: Buffer,
-    descriptor_pool: vk::DescriptorPool,
-    command_pool: vk::CommandPool,
-    fence: vk::Fence,
-    completed: bool,
-}
-
-impl core::fmt::Debug for TextureReadbackJob {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("TextureReadbackJob")
-            .field("width", &self.width)
-            .field("height", &self.height)
-            .field("completed", &self.completed)
-            .finish_non_exhaustive()
-    }
-}
-
-impl TextureReadbackJob {
-    /// 销毁所有临时 Vulkan 对象（幂等）。
-    unsafe fn destroy_resources(&mut self) {
-        if self.completed || !self.lifetime.is_alive() {
-            self.completed = true;
-            return;
-        }
-        let device = self.lifetime.device();
-        // SAFETY: 调用方已确认围栏就绪或主动等待围栏完成，GPU 不再引用以下临时句柄。
-        unsafe {
-            device.destroy_fence(self.fence, None);
-            device.destroy_command_pool(self.command_pool, None);
-            device.destroy_descriptor_pool(self.descriptor_pool, None);
-            device.destroy_buffer(self.uniform_buffer.raw, None);
-            device.free_memory(self.uniform_buffer.memory, None);
-            device.destroy_buffer(self.staging_buffer.raw, None);
-            device.free_memory(self.staging_buffer.memory, None);
-            device.destroy_image_view(self.depth_view, None);
-            device.destroy_image(self.depth_image, None);
-            device.free_memory(self.depth_memory, None);
-            device.destroy_image_view(self.color_view, None);
-            device.destroy_image(self.color_image, None);
-            device.free_memory(self.color_memory, None);
-        }
-        self.completed = true;
-    }
-}
-
-impl Drop for TextureReadbackJob {
-    fn drop(&mut self) {
-        if self.completed || !self.lifetime.is_alive() {
-            return;
-        }
-        let device = self.lifetime.device();
-        // SAFETY: 若任务尚未轮询完成即被丢弃，先等待独立围栏退役再销毁全部临时资源。
-        unsafe {
-            let _ = device.wait_for_fences(&[self.fence], true, u64::MAX);
-            self.destroy_resources();
-        }
-    }
-}
-
-/// 单帧爆炸视图 3D/2D 双段录制计划（仅在爆炸视图激活时构建）。
-#[derive(Copy, Clone, Debug)]
-struct ExplodedFramePlan {
-    /// 3D 爆炸段总图元数（宿主 3D 图元 + 毛玻璃 3D 代理 + 可选层线框），位于 `[0..seg3d_count)`。
-    seg3d_count: u32,
-    /// 2D 屏幕叠加段起始偏移与数量（DevTools 抽屉 + HUD + 2D 标签）。
-    overlay_2d_start: u32,
-    overlay_2d_count: u32,
-    /// 可选语义舞台暗场底板起始偏移与数量（位于 `host_content_vp` 2D 最底层）。
-    stage_start: u32,
-    stage_count: u32,
-    /// 3D 段外扩整数物理像素硬件 Scissor（严格隔离 `host_content_vp`）。
-    host_scissor: vk::Rect2D,
-    /// 本帧槽位对应的 `ExplodedViewParamsBuf` BDA 地址。
-    params_bda: u64,
-    /// 是否冻结 `CustomViewport` 离屏刷新。
-    freeze_custom_viewports: bool,
 }
 
 /// 渲染器主体：管理设备资源与帧执行调度。
@@ -2182,7 +2019,7 @@ impl Renderer {
         self.exploded_staging_payloads = payloads_tmp;
         let upload = upload_res?;
 
-        self.exploded_active_plan = Some(ExplodedFramePlan {
+        let plan = ExplodedFramePlan {
             seg3d_count,
             overlay_2d_start,
             overlay_2d_count,
@@ -2191,10 +2028,9 @@ impl Renderer {
             host_scissor,
             params_bda,
             freeze_custom_viewports,
-        });
-        self.stats.submitted = seg3d_count
-            .saturating_add(overlay_2d_count)
-            .saturating_add(stage_count);
+        };
+        self.stats.submitted = plan.total_submitted();
+        self.exploded_active_plan = Some(plan);
         Ok(upload)
     }
 
@@ -7863,7 +7699,7 @@ impl Renderer {
         job: &mut TextureReadbackJob,
         timeout_ns: u64,
     ) -> Result<Option<crate::vram_inventory::TextureReadbackResult>, GpuError> {
-        if job.completed {
+        if job.is_completed() {
             return Ok(None);
         }
         if timeout_ns > 0 {
@@ -7891,7 +7727,7 @@ impl Renderer {
         &self,
         job: &mut TextureReadbackJob,
     ) -> Result<Option<crate::vram_inventory::TextureReadbackResult>, GpuError> {
-        if job.completed {
+        if job.is_completed() {
             return Ok(None);
         }
         // SAFETY: `job.fence` 为本任务独占围栏；仅在 `get_fence_status == Ok(true)` 时映射并回收资源。
@@ -7900,9 +7736,7 @@ impl Renderer {
             if !ready {
                 return Ok(None);
             }
-            let byte_len = (job.width as usize)
-                .saturating_mul(job.height as usize)
-                .saturating_mul(4);
+            let byte_len = job.byte_len();
             let mut rgba8 = vec![0u8; byte_len];
             let ptr = if !job.staging_buffer.mapped.is_null() {
                 job.staging_buffer.mapped
@@ -11584,65 +11418,6 @@ impl Which {
     }
 }
 
-#[derive(Copy, Clone, Debug, Default)]
-struct UploadPlan {
-    patch_count: u32,
-    bytes: u32,
-    ring_offset: u32,
-    full_upload: bool,
-}
-
-/// 持久化池当前所处的上传版本号追踪器（仅在帧成功提交到 GPU 后才确认）。
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-struct UploadGeneration {
-    /// 池中当前已确认持有的版本号。
-    committed: u64,
-    /// 当前帧已暂存但尚未确认的版本号。
-    staged: Option<u64>,
-}
-
-impl UploadGeneration {
-    /// 尚无任何已上传内容的初始状态。
-    const fn empty() -> Self {
-        Self {
-            committed: u64::MAX,
-            staged: None,
-        }
-    }
-
-    /// 判断当前场景是否需要全量上传。
-    fn needs_full(&self, generation: u64) -> bool {
-        self.committed != generation
-    }
-
-    /// 为即将绘制的帧暂存版本号。
-    fn stage(&mut self, generation: u64) {
-        self.staged = Some(generation);
-    }
-
-    /// 确认已暂存的版本号：帧已成功送达 GPU。
-    fn commit(&mut self) {
-        if let Some(generation) = self.staged.take() {
-            self.committed = generation;
-        }
-    }
-
-    /// 返回已提交到 GPU 的主窗场景代数（未提交或已失效时为 `None`）。
-    const fn committed_generation(&self) -> Option<u64> {
-        if self.committed == u64::MAX {
-            None
-        } else {
-            Some(self.committed)
-        }
-    }
-
-    /// 重置池版本号：强制下一帧执行全量上传。
-    fn invalidate(&mut self) {
-        self.committed = u64::MAX;
-        self.staged = None;
-    }
-}
-
 /// 构造 Scatter 计算着色器写前内存屏障。
 ///
 /// `self.pool_buffer` 在并发在飞帧（`FRAMES_IN_FLIGHT = 2`）之间共享，
@@ -11665,53 +11440,6 @@ mod tests {
     use crate::custom_pass::{ViewportDepthMode, ViewportMsaa, ViewportPassContext};
     use crate::data::{PrimFlags, SubElement};
     use unbound_math::Vec2;
-
-    /// 暂存版本号在帧真正送达 GPU 前不得被确认，防止失败帧导致后续画面永久停留在旧状态。
-    #[test]
-    fn a_staged_generation_is_claimed_only_after_the_frame_reached_the_gpu() {
-        let mut generation = UploadGeneration::empty();
-        assert!(generation.needs_full(1), "an empty pool has to be filled");
-
-        generation.stage(1);
-        assert!(
-            generation.needs_full(1),
-            "a staged generation is not a committed one"
-        );
-
-        generation.commit();
-        assert!(
-            !generation.needs_full(1),
-            "the committed generation is already in the pool"
-        );
-        assert!(
-            generation.needs_full(2),
-            "a new scene has to be uploaded in full"
-        );
-    }
-
-    /// 未送达 GPU 的失败帧不得确认版本号。
-    #[test]
-    fn a_failed_frame_keeps_the_generation_unclaimed() {
-        let mut generation = UploadGeneration::empty();
-        generation.stage(7);
-        // 帧失败：不提交版本号。
-        assert!(generation.needs_full(7));
-        // 下一次尝试必须重新全量上传。
-        generation.stage(7);
-        generation.commit();
-        assert!(!generation.needs_full(7));
-    }
-
-    /// 发生搬迁的池块必须重新填充。
-    #[test]
-    fn an_invalidated_pool_has_to_be_filled_again() {
-        let mut generation = UploadGeneration::empty();
-        generation.stage(3);
-        generation.commit();
-        assert!(!generation.needs_full(3));
-        generation.invalidate();
-        assert!(generation.needs_full(3));
-    }
 
     fn quad(x: f32, y: f32, w: f32, h: f32, token: u32) -> GpuPrimitiveInstance {
         GpuPrimitiveInstance {
@@ -13172,29 +12900,6 @@ mod tests {
             slices.counters_pass_offset(0, MAX_PASSES_PER_FRAME + 4),
             slices.counters_pass_offset(0, MAX_PASSES_PER_FRAME - 1)
         );
-    }
-
-    #[test]
-    fn gpu_memory_ledger_total_tracked_bytes_sums_disjoint_subsystems_without_double_counting() {
-        let ledger = GpuMemoryLedger {
-            persistent_pool_bytes: 64 * 1024 * 1024,
-            persistent_pool_used_bytes: 12 * 1024 * 1024,
-            quarantined_bytes: 2 * 1024 * 1024,
-            transient_ring_bytes: 4 * 1024 * 1024,
-            transient_ring_used_bytes: 512 * 1024,
-            staging_bytes: 16 * 1024 * 1024,
-            glyph_atlas_bytes: 4 * 1024 * 1024,
-            image_atlas_bytes: 16 * 1024 * 1024,
-            tile_atlas_bytes: 8 * 1024 * 1024,
-            bc7_atlas_bytes: 4 * 1024 * 1024,
-            external_texture_bytes: 2 * 1024 * 1024,
-            custom_viewport_bytes: 32 * 1024 * 1024,
-            backdrop_blur_bytes: 6 * 1024 * 1024,
-            video_surface_bytes: 10 * 1024 * 1024,
-            swapchain_bytes: 24 * 1024 * 1024,
-        };
-        let expected = (64 + 4 + 16 + 4 + 16 + 8 + 4 + 2 + 32 + 6 + 10 + 24) * 1024 * 1024;
-        assert_eq!(ledger.total_tracked_bytes(), expected);
     }
 
     /// ADR-0069 验收：单轮高精度 Dual-Kawase 应用内亚克力必须保留局部透色光晕，
