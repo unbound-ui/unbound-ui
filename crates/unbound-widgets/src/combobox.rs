@@ -1841,7 +1841,7 @@ mod tests {
             .iter()
             .find(|p| (p.size[1] - COMBO_ROW).abs() < 0.01)
             .expect("combobox item row primitive");
-        assert_eq!(crate::f16::unpack_radii(item_prim.corner_radii), [4.0; 4]);
+        assert_eq!(unbound_math::f16::unpack_radii(item_prim.corner_radii), [4.0; 4]);
     }
 
     #[test]

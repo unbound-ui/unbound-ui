@@ -4814,7 +4814,7 @@ mod tests {
         fn new(runtime_count: usize) -> Self {
             let mut runtimes = Vec::with_capacity(runtime_count);
             for i in 0..runtime_count {
-                runtimes.push((AppRuntime::new(DummyApp), format!("win-{i}")));
+                runtimes.push((AppRuntime::new(DummyApp, Vec2::new(800.0, 600.0)), format!("win-{i}")));
             }
             Self {
                 runtimes,

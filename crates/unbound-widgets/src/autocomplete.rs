@@ -860,7 +860,7 @@ mod tests {
         // 每行固定 1 个底板 + 1 个恒定槽位左侧选中指示条（2 行 × 2 = 4）。
         assert_eq!(ov.primitives.len(), 4);
         assert_eq!(
-            crate::f16::unpack_radii(ov.primitives[0].corner_radii),
+            unbound_math::f16::unpack_radii(ov.primitives[0].corner_radii),
             [4.0; 4]
         );
         assert_eq!(

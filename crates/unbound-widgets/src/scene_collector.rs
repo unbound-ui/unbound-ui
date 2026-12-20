@@ -24,7 +24,8 @@ use unbound_world::{NodeId, UiWorld};
 use crate::{
     BackdropRequest, CanvasTileDraw, ClipKind, ControlState, CornerContext, DEFAULT_VIEWPORT,
     FOCUS_ADORNER_INNER_STROKE_WIDTH, FOCUS_ADORNER_OUTER_STROKE_WIDTH, FocusEmit, FocusVisualSpec,
-    IconDrawCommand, OutlineMetrics, OutlineSettings, OutsetOutlineSpec, ScrollableArea,
+    IconDrawCommand, OutlineMetrics, OutlineSettings, OutsetOutlineSpec, OverlayMotionKind,
+    ScrollableArea, primitive,
     SurfaceChrome, SurfaceContext, SurfaceRole, SurfaceStyle, ThemeState, TiledImageDesc,
     WidgetDesc, emit_canvas_tile_layer_in_layer, emit_marquee_overlay, emit_tiled_image,
 };
