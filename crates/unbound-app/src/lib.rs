@@ -2847,6 +2847,10 @@ pub struct AppContext {
     pending_viewport_render_scales: Vec<(unbound_gpu::ViewportId, f32)>,
     /// 应用通过 [`AppContext`] 排队等待运行时执行的自定义视口 Pass 注册与注销队列。
     pending_viewport_pass_ops: Vec<ViewportPassOp>,
+    /// 应用通过 [`Self::invalidate`] 或 [`Self::set_theme`] 标记的待消费重绘请求标志。
+    pending_dirty: Cell<bool>,
+    /// 应用通过 [`Self::request_animation_frame`] 在只读绘制期间发起的动画保活请求标志。
+    animation_requested: Cell<bool>,
 }
 
 impl core::fmt::Debug for AppContext {
@@ -2980,6 +2984,135 @@ impl AppContext {
             self.active_caption_buttons_width,
             self.i18n.borrow().direction(),
         )
+    }
+
+    /// 返回当前窗口的逻辑像素视口矩形（与公开字段 [`Self::viewport`] 的宽高一致）。
+    #[must_use]
+    pub const fn viewport(&self) -> Rect {
+        Rect::new(0.0, 0.0, self.viewport.x, self.viewport.y)
+    }
+
+    /// 返回扣除自绘标题栏高度之后的内容区逻辑像素矩形。
+    #[must_use]
+    pub fn content_rect(&self) -> Rect {
+        Rect::new(
+            0.0,
+            self.active_title_bar_height,
+            self.viewport.x,
+            (self.viewport.y - self.active_title_bar_height).max(0.0),
+        )
+    }
+
+    /// 返回当前阅读布局方向（LTR / RTL）。
+    #[must_use]
+    pub fn layout_direction(&self) -> LayoutDirection {
+        self.i18n.borrow().direction()
+    }
+
+    /// 设置当前阅读布局方向覆写（供 RTL 场景下同步标题栏安全区避让方向）。
+    pub fn set_layout_direction(&mut self, direction: LayoutDirection) {
+        self.i18n
+            .borrow_mut()
+            .set_rtl_override(Some(direction == LayoutDirection::Rtl));
+    }
+
+    /// 返回当前操作系统 DPI 缩放因子（等价于 [`Self::os_scale`]）。
+    #[must_use]
+    pub const fn scale(&self) -> f32 {
+        self.os_scale
+    }
+
+    /// 返回当前全局 UI 逻辑缩放比例。
+    #[must_use]
+    pub const fn ui_scale(&self) -> f32 {
+        self.ui_scale
+    }
+
+    /// 返回当前激活主题类型（Dark / Light / HighContrast）。
+    #[must_use]
+    pub const fn theme(&self) -> ThemeKind {
+        self.theme
+    }
+
+    /// 切换目标主题并标记待重绘。
+    pub fn set_theme(&mut self, theme: ThemeKind) {
+        if self.theme != theme {
+            self.theme = theme;
+            self.pending_dirty.set(true);
+        }
+    }
+
+    /// 在暗色与浅色主题间切换并标记待重绘。
+    pub fn toggle_theme(&mut self) {
+        let next = match self.theme {
+            ThemeKind::Dark => ThemeKind::Light,
+            ThemeKind::Light | ThemeKind::HighContrast => ThemeKind::Dark,
+        };
+        self.set_theme(next);
+    }
+
+    /// 返回当前原生窗口是否实际启用了半透明后景材质（如 Mica / Acrylic）。
+    #[must_use]
+    pub const fn is_backdrop_active(&self) -> bool {
+        self.backdrop_active
+    }
+
+    /// 返回最近一次从操作系统收到的或显式覆盖的系统强调色。
+    #[must_use]
+    pub const fn system_accent(&self) -> Option<unbound_math::Color> {
+        self.system_accent
+    }
+
+    /// 返回当前顶层窗口是否处于激活聚焦态。
+    #[must_use]
+    pub const fn is_window_focused(&self) -> bool {
+        self.window_focused
+    }
+
+    /// 返回当前顶层窗口是否处于激活态（与键盘焦点解耦）。
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.window_active
+    }
+
+    /// 返回当前原生窗口是否处于最大化状态。
+    #[must_use]
+    pub const fn is_maximized(&self) -> bool {
+        self.window_maximized
+    }
+
+    /// 查询操作系统剪贴板当前变更序列号（无副作用轻量只读查询）。
+    #[must_use]
+    pub fn clipboard_sequence_number(&self) -> u64 {
+        unbound_platform::clipboard::SystemClipboard::sequence_number()
+    }
+
+    /// 标记当前界面需要重绘。
+    pub fn invalidate(&mut self) {
+        self.pending_dirty.set(true);
+    }
+
+    /// 取出并重置待消费的重绘请求标志（供适配器消费转为 `DirtyFlags::PAINT`）。
+    #[must_use]
+    pub fn take_pending_dirty(&self) -> bool {
+        self.pending_dirty.replace(false)
+    }
+
+    /// 请求持续推进一帧过渡动画；通过内部可变性支持在只读 `draw(&self, ...)` 中零破坏调用（ADR-0107）。
+    pub fn request_animation_frame(&self) {
+        self.animation_requested.set(true);
+    }
+
+    /// 返回当前帧是否已收到动画保活请求。
+    #[must_use]
+    pub fn is_animation_requested(&self) -> bool {
+        self.animation_requested.get()
+    }
+
+    /// 取出并重置动画保活请求标志。
+    #[must_use]
+    pub fn take_animation_requested(&self) -> bool {
+        self.animation_requested.replace(false)
     }
 
     /// 构造默认应用上下文（供测试与扩展设置系统 crate 复用）。
@@ -3151,6 +3284,8 @@ impl AppContext {
             custom_viewport_slots: FxHashMap::default(),
             pending_viewport_render_scales: Vec::new(),
             pending_viewport_pass_ops: Vec::new(),
+            pending_dirty: Cell::new(false),
+            animation_requested: Cell::new(false),
         }
     }
 
@@ -8201,9 +8336,17 @@ pub struct ViewBuilder<'a> {
     pending_resizable_modals: &'a mut Vec<dialogs::PendingResizableModal>,
     /// 当前激活的不透明表面作用域嵌套深度（ADR-0128）。
     opaque_surface_depth: u32,
+    /// 当前帧唯一运行时 [`AppContext`] 的只读借用。
+    app_ctx: &'a AppContext,
 }
 
 impl<'a> ViewBuilder<'a> {
+    /// 零拷贝只读访问当前帧唯一运行时 [`AppContext`]。
+    #[must_use]
+    pub const fn app_context(&self) -> &AppContext {
+        self.app_ctx
+    }
+
     /// 零拷贝只读访问当前窗口单一事实源的全局拖拽状态快照。
     #[must_use]
     pub const fn global_drag_state(&self) -> &GlobalDragState {
@@ -31320,6 +31463,7 @@ impl<A: Application> AppRuntime<A> {
                 popup_resize_session: &self.popup_resize_session,
                 pending_resizable_modals: &mut self.pending_resizable_modals,
                 opaque_surface_depth: 0,
+                app_ctx: &self.ctx,
                 owner_scope_stack: Vec::new(),
                 transition_scope: TransitionScopeContext::new(),
             };

@@ -1863,7 +1863,7 @@ mod animation_keepalive_tests {
     #[test]
     fn facade_draw_can_request_animation_frame_with_shared_app_context() {
         let mut app = DrawKeepaliveApp;
-        let ctx = AppContext::new_for_test();
+        let ctx = AppContext::new(Vec2::new(800.0, 600.0));
         assert!(!ctx.is_animation_requested());
         let mut text = TextSystem::new();
         let mut atlas = IconAtlas::new();
