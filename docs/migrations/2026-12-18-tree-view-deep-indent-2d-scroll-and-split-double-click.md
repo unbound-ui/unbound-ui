@@ -1,6 +1,6 @@
 ---
 id: 2026-12-18-tree-view-deep-indent-2d-scroll-and-split-double-click
-kind: behavioral
+kind: new-system
 crates:
   - unbound-widgets
   - unbound-app

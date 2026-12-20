@@ -1,6 +1,6 @@
 ---
 id: 2026-12-17-settings-trailing-alignment-and-control-sizing-policy
-kind: behavior-change
+kind: breaking
 crates:
   - unbound-theme
   - unbound-widgets

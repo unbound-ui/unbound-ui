@@ -1,3 +1,20 @@
+---
+id: 2026-12-19-path-picker-completion-and-address-bar-escape
+kind: new-system
+crates:
+  - unbound-widgets
+  - unbound-app
+adrs:
+  - ADR-0154
+  - ADR-0062
+  - ADR-0143
+summary: 为 PathPicker 新增异步路径补全与历史记录下拉（零磁盘 I/O 与可选持久化），并修复 AddressBar 焦点强调线与编辑态两段式 Esc 退栈。
+verification:
+  - python3 scripts/check_migration_snippets.py
+  - node .agents/skills/dependency-migrate/scripts/migration-ledger.mjs lint --dir docs/migrations
+  - 确认下游若需跨会话持久化 PathPicker 历史记录，显式调用 PathPickerDialogOptions::with_history_persist_key。
+---
+
 # PathPicker 异步补全/历史下拉与 AddressBar 两段式 Esc / 焦点强调线修复
 
 - **日期**：2026-12-19

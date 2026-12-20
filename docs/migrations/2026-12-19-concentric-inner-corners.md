@@ -1,6 +1,6 @@
 ---
 id: 2026-12-19-concentric-inner-corners
-kind: behavioral
+kind: breaking
 crates:
   - unbound-theme
   - unbound-widgets

@@ -1,6 +1,6 @@
 ---
 id: 2026-12-17-panel-stack-vertical-collapsible-reorderable
-kind: additive
+kind: new-system
 crates:
   - unbound-widgets
   - unbound-app

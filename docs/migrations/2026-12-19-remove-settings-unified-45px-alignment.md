@@ -1,6 +1,6 @@
 ---
 id: 2026-12-19-remove-settings-unified-45px-alignment
-kind: breaking-api
+kind: breaking
 crates:
   - unbound-app
   - unbound-settings

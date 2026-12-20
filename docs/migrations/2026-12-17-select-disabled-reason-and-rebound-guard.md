@@ -1,6 +1,6 @@
 ---
 id: 2026-12-17-select-disabled-reason-and-rebound-guard
-kind: behavior
+kind: breaking
 crates:
   - unbound-widgets
   - unbound-settings-core

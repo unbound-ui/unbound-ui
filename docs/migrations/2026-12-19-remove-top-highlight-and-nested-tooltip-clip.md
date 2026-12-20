@@ -1,6 +1,6 @@
 ---
 id: 2026-12-19-remove-top-highlight-and-nested-tooltip-clip
-kind: behavioral
+kind: breaking
 crates:
   - unbound-theme
   - unbound-widgets

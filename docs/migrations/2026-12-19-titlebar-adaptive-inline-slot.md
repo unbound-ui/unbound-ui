@@ -1,6 +1,6 @@
 ---
 id: 2026-12-19-titlebar-adaptive-inline-slot
-kind: additive-api
+kind: new-system
 crates:
   - unbound-widgets
   - unbound-app
