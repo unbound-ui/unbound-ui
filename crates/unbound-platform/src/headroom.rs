@@ -406,6 +406,7 @@ impl FrameHeadroomMonitor {
             .min(MAX_WINDOW_CAPACITY)
             .min(self.window_len);
 
+        let mut recent_sample_count: u32 = 0;
         let mut recent_cpu_stutter_count: u32 = 0;
         let mut recent_gpu_stutter_count: u32 = 0;
         let mut recent_budget_stutter_count: u32 = 0;
@@ -416,6 +417,7 @@ impl FrameHeadroomMonitor {
                 && entry.now_ms >= min_ms
                 && entry.now_ms <= now_ms
             {
+                recent_sample_count = recent_sample_count.saturating_add(1);
                 if entry.cpu_stutter {
                     recent_cpu_stutter_count = recent_cpu_stutter_count.saturating_add(1);
                 }
@@ -430,15 +432,17 @@ impl FrameHeadroomMonitor {
 
         let cpu_hot = recent_cpu_stutter_count > 0;
         let gpu_hot = recent_gpu_stutter_count > 0;
-        let cpu_pressure = if self.cpu_pressure == FramePressureLevel::Overloaded
-            && recent_cpu_stutter_count == 0
+        let cpu_pressure = if (self.cpu_pressure == FramePressureLevel::Overloaded
+            && recent_cpu_stutter_count == 0)
+            || (self.cpu_pressure == FramePressureLevel::Tight && recent_sample_count == 0)
         {
             FramePressureLevel::Healthy
         } else {
             self.cpu_pressure
         };
-        let gpu_pressure = if self.gpu_pressure == FramePressureLevel::Overloaded
-            && recent_gpu_stutter_count == 0
+        let gpu_pressure = if (self.gpu_pressure == FramePressureLevel::Overloaded
+            && recent_gpu_stutter_count == 0)
+            || (self.gpu_pressure == FramePressureLevel::Tight && recent_sample_count == 0)
         {
             if self.current_tier < BlurQualityTier::High {
                 FramePressureLevel::Tight
