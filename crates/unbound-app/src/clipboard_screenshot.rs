@@ -547,18 +547,20 @@ fn snapshot_clip_state_for_key(
     key: u64,
     screen_rect: Rect,
 ) -> (Option<Rect>, bool) {
-    let visible_clip = snapshot.and_then(|snap| {
-        snap.selected
-            .as_ref()
-            .filter(|sel| sel.key == key)
-            .map(|sel| sel.clip_rect)
-            .or_else(|| {
-                snap.nodes
-                    .iter()
-                    .find(|item| item.key == key)
-                    .map(|item| item.clip_rect)
-            })
-    });
+    let visible_clip = snapshot
+        .and_then(|snap| {
+            snap.selected
+                .as_ref()
+                .filter(|sel| sel.key == key)
+                .map(|sel| sel.clip_rect)
+                .or_else(|| {
+                    snap.nodes
+                        .iter()
+                        .find(|item| item.key == key)
+                        .map(|item| item.clip_rect)
+                })
+        })
+        .flatten();
     (visible_clip, is_rect_clipped_out(screen_rect, visible_clip))
 }
 
