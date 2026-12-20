@@ -175,6 +175,35 @@ pub struct FramePacingTelemetry {
     pub interactive_boost_active: bool,
     /// 实测呈现 FPS（基于真实呈现间隔的 EMA 平滑值；尚未有连续呈现帧时为 `0.0`）。
     pub measured_present_fps: f32,
+    /// 最近一次退役帧的整帧 GPU 耗时（毫秒）；硬件不支持时间戳或尚无新鲜样本时为 `None`。
+    pub gpu_frame_ms: Option<f32>,
+    /// 最近一次退役帧中纹理模糊 Pass 的 GPU 耗时（毫秒）；未执行模糊 Pass 或不支持时为 `None`。
+    pub gpu_blur_pass_ms: Option<f32>,
+    /// 硬件图形队列族是否支持 `TIMESTAMP_QUERY`。
+    pub gpu_timestamp_supported: bool,
+    /// 单调递增的退役 GPU 样本序号；仅在活跃渲染提交且读回新鲜退役样本时递增。
+    pub gpu_sample_seq: u64,
+    /// 最近一次活跃帧的 CPU 渲染耗时（毫秒）。
+    pub cpu_frame_ms: f32,
+}
+
+impl Default for FramePacingTelemetry {
+    fn default() -> Self {
+        Self {
+            display_refresh_hz: DEFAULT_DISPLAY_REFRESH_HZ,
+            effective_cap_hz: Some(DEFAULT_DISPLAY_REFRESH_HZ),
+            throttle_state: RenderThrottleState::Active,
+            present_sync_mode: unbound_gpu::PresentSyncMode::Auto,
+            actual_present_mode: None,
+            interactive_boost_active: false,
+            measured_present_fps: 0.0,
+            gpu_frame_ms: None,
+            gpu_blur_pass_ms: None,
+            gpu_timestamp_supported: false,
+            gpu_sample_seq: 0,
+            cpu_frame_ms: 0.0,
+        }
+    }
 }
 
 /// CPU 与显示器同步的方式。
@@ -380,6 +409,16 @@ pub struct FramePacer {
     last_real_present: Option<Instant>,
     /// 实测呈现 FPS（EMA 平滑值）。
     measured_present_fps: f32,
+    /// 最近一次退役帧的整帧 GPU 耗时（毫秒）。
+    gpu_frame_ms: Option<f32>,
+    /// 最近一次退役帧的纹理模糊 Pass GPU 耗时（毫秒）。
+    gpu_blur_pass_ms: Option<f32>,
+    /// 硬件图形队列族是否支持 `TIMESTAMP_QUERY`。
+    gpu_timestamp_supported: bool,
+    /// 单调递增的退役 GPU 样本序号。
+    gpu_sample_seq: u64,
+    /// 最近一次活跃帧的 CPU 渲染耗时（毫秒）。
+    cpu_frame_ms: f32,
 }
 
 impl FramePacer {
@@ -403,6 +442,11 @@ impl FramePacer {
             actual_present_mode: None,
             last_real_present: None,
             measured_present_fps: 0.0,
+            gpu_frame_ms: None,
+            gpu_blur_pass_ms: None,
+            gpu_timestamp_supported: false,
+            gpu_sample_seq: 0,
+            cpu_frame_ms: 0.0,
         }
     }
 
@@ -759,6 +803,54 @@ impl FramePacer {
             actual_present_mode: self.actual_present_mode,
             interactive_boost_active: self.is_interactive_boost_active(now),
             measured_present_fps: self.measured_present_fps,
+            gpu_frame_ms: self.gpu_frame_ms,
+            gpu_blur_pass_ms: self.gpu_blur_pass_ms,
+            gpu_timestamp_supported: self.gpu_timestamp_supported,
+            gpu_sample_seq: self.gpu_sample_seq,
+            cpu_frame_ms: self.cpu_frame_ms,
+        }
+    }
+
+    /// 设置当前渲染设备是否支持 `TIMESTAMP_QUERY`。
+    ///
+    /// 当不支持时清空 GPU 耗时且不推进 `gpu_sample_seq`。
+    pub fn set_gpu_timestamp_supported(&mut self, supported: bool) {
+        self.gpu_timestamp_supported = supported;
+        if !supported {
+            self.gpu_frame_ms = None;
+            self.gpu_blur_pass_ms = None;
+        }
+    }
+
+    /// 记录一次真实活跃渲染提交的 CPU 耗时与（可选）新鲜退役 GPU 耗时样本。
+    ///
+    /// - 硬件不支持 `TIMESTAMP_QUERY` 时强制保持 `gpu_frame_ms` / `gpu_blur_pass_ms` 为 `None`，
+    ///   严禁用墙钟 `cpu_frame_ms` 替代或推进 `gpu_sample_seq`；
+    /// - 仅当 `gpu_timing` 的 `sample_seq` 严格大于当前序号时才覆盖 GPU 耗时并推进 `gpu_sample_seq`。
+    pub fn record_active_frame_timing(
+        &mut self,
+        cpu_frame_ms: f32,
+        gpu_timing: Option<unbound_gpu::LightweightGpuTiming>,
+        timestamp_supported: bool,
+    ) {
+        self.cpu_frame_ms = if cpu_frame_ms.is_finite() {
+            cpu_frame_ms.max(0.0)
+        } else {
+            0.0
+        };
+        self.gpu_timestamp_supported = timestamp_supported;
+        if !timestamp_supported {
+            self.gpu_frame_ms = None;
+            self.gpu_blur_pass_ms = None;
+            return;
+        }
+        if let Some(sample) = gpu_timing
+            && sample.timestamp_query_supported
+            && sample.sample_seq > self.gpu_sample_seq
+        {
+            self.gpu_frame_ms = Some(sample.frame_ms);
+            self.gpu_blur_pass_ms = sample.blur_pass_ms;
+            self.gpu_sample_seq = sample.sample_seq;
         }
     }
 
@@ -1761,5 +1853,63 @@ mod tests {
         vsync.note_interaction(t0);
         assert!(vsync.is_interactive_boost_active(t0));
         assert_eq!(vsync.effective_cap_hz(t0), Some(60.0));
+    }
+
+    #[test]
+    fn frame_pacing_telemetry_defaults_gpu_fields_safely() {
+        let snap = FramePacingTelemetry::default();
+        assert_eq!(snap.gpu_frame_ms, None);
+        assert_eq!(snap.gpu_blur_pass_ms, None);
+        assert!(!snap.gpu_timestamp_supported);
+        assert_eq!(snap.gpu_sample_seq, 0);
+        assert_eq!(snap.cpu_frame_ms, 0.0);
+    }
+
+    #[test]
+    fn active_frame_timing_advances_gpu_sample_seq_only_on_fresh_samples() {
+        let mut pacer = FramePacer::with_config(FramePacingConfig::default(), 60.0);
+        let t0 = Instant::now();
+
+        let s1 = unbound_gpu::LightweightGpuTiming {
+            frame_ms: 4.5,
+            blur_pass_ms: Some(1.2),
+            timestamp_query_supported: true,
+            sample_seq: 1,
+        };
+        pacer.record_active_frame_timing(2.3, Some(s1), true);
+        let snap1 = pacer.telemetry(t0);
+        assert_eq!(snap1.gpu_frame_ms, Some(4.5));
+        assert_eq!(snap1.gpu_blur_pass_ms, Some(1.2));
+        assert!(snap1.gpu_timestamp_supported);
+        assert_eq!(snap1.gpu_sample_seq, 1);
+        assert!((snap1.cpu_frame_ms - 2.3).abs() < 1e-4);
+
+        // 重复或旧序号不得覆盖 GPU 耗时或推进序号，但 CPU 耗时仍应刷新。
+        let stale = unbound_gpu::LightweightGpuTiming {
+            frame_ms: 9.9,
+            blur_pass_ms: None,
+            timestamp_query_supported: true,
+            sample_seq: 1,
+        };
+        pacer.record_active_frame_timing(3.1, Some(stale), true);
+        let snap2 = pacer.telemetry(t0);
+        assert_eq!(snap2.gpu_frame_ms, Some(4.5));
+        assert_eq!(snap2.gpu_blur_pass_ms, Some(1.2));
+        assert_eq!(snap2.gpu_sample_seq, 1);
+        assert!((snap2.cpu_frame_ms - 3.1).abs() < 1e-4);
+
+        // 短路呈现/空闲不得推进 gpu_sample_seq。
+        pacer.on_skipped_present(t0 + Duration::from_millis(16));
+        let snap_idle = pacer.telemetry(t0 + Duration::from_millis(16));
+        assert_eq!(snap_idle.gpu_sample_seq, 1);
+
+        // 硬件不支持 TIMESTAMP_QUERY 时强制清为 None，严禁用 cpu_frame_ms 替代。
+        pacer.record_active_frame_timing(8.0, Some(s1), false);
+        let snap_unsupported = pacer.telemetry(t0 + Duration::from_millis(32));
+        assert!(!snap_unsupported.gpu_timestamp_supported);
+        assert_eq!(snap_unsupported.gpu_frame_ms, None);
+        assert_eq!(snap_unsupported.gpu_blur_pass_ms, None);
+        assert_eq!(snap_unsupported.gpu_sample_seq, 1);
+        assert!((snap_unsupported.cpu_frame_ms - 8.0).abs() < 1e-4);
     }
 }

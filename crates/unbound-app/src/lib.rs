@@ -2520,6 +2520,11 @@ const fn default_frame_pacing_telemetry() -> unbound_platform::FramePacingTeleme
         actual_present_mode: None,
         interactive_boost_active: false,
         measured_present_fps: 0.0,
+        gpu_frame_ms: None,
+        gpu_blur_pass_ms: None,
+        gpu_timestamp_supported: false,
+        gpu_sample_seq: 0,
+        cpu_frame_ms: 0.0,
     }
 }
 
@@ -54009,6 +54014,40 @@ mod tests {
             "multiline AlertDesc mounted via add_with_layout must expand beyond 68px, got {}",
             rect.height()
         );
+    }
+
+    #[test]
+    fn app_context_exposes_gpu_timing_fields_via_frame_pacing_telemetry() {
+        let mut ctx = AppContext::new(Vec2::new(800.0, 600.0));
+        let initial = ctx.frame_pacing_telemetry();
+        assert_eq!(initial.gpu_frame_ms, None);
+        assert_eq!(initial.gpu_blur_pass_ms, None);
+        assert!(!initial.gpu_timestamp_supported);
+        assert_eq!(initial.gpu_sample_seq, 0);
+        assert_eq!(initial.cpu_frame_ms, 0.0);
+
+        let mut pacer = unbound_platform::FramePacer::with_config(
+            unbound_platform::FramePacingConfig::default(),
+            60.0,
+        );
+        pacer.record_active_frame_timing(
+            1.75,
+            Some(unbound_gpu::LightweightGpuTiming {
+                frame_ms: 3.25,
+                blur_pass_ms: Some(0.9),
+                timestamp_query_supported: true,
+                sample_seq: 42,
+            }),
+            true,
+        );
+        let synced = pacer.telemetry(std::time::Instant::now());
+        ctx.sync_frame_pacing_telemetry(synced);
+        let readback = ctx.frame_pacing_telemetry();
+        assert_eq!(readback.gpu_frame_ms, Some(3.25));
+        assert_eq!(readback.gpu_blur_pass_ms, Some(0.9));
+        assert!(readback.gpu_timestamp_supported);
+        assert_eq!(readback.gpu_sample_seq, 42);
+        assert!((readback.cpu_frame_ms - 1.75).abs() < 1e-4);
     }
 }
 

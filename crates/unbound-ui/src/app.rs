@@ -645,6 +645,11 @@ const fn default_facade_frame_pacing_telemetry(config: FramePacingConfig) -> Fra
         actual_present_mode: None,
         interactive_boost_active: false,
         measured_present_fps: 0.0,
+        gpu_frame_ms: None,
+        gpu_blur_pass_ms: None,
+        gpu_timestamp_supported: false,
+        gpu_sample_seq: 0,
+        cpu_frame_ms: 0.0,
     }
 }
 

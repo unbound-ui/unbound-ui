@@ -6658,6 +6658,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 return;
             }
         };
+        let _ = renderer.set_lightweight_timing_enabled(true);
+        state
+            .pacer
+            .set_gpu_timestamp_supported(renderer.timestamp_query_supported());
 
         // 每个窗口拥有独立的 AppRuntime（独立的 GlyphCache 与 AssetHub），因此必须分配
         // 独立的 AtlasSet，避免多窗口各自从 (layer=0, x=0, y=0) 分配时互相覆盖字形槽位。
@@ -10462,6 +10466,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                     swapchain.estimated_vram_bytes(),
                                     render_ms,
                                     incremental_upload,
+                                );
+                                state.pacer.record_active_frame_timing(
+                                    render_ms,
+                                    renderer.last_lightweight_gpu_timing(),
+                                    renderer.timestamp_query_supported(),
                                 );
                                 if ctx
                                     .runtime

@@ -1344,6 +1344,12 @@ impl BackdropBlurPipeline {
         }
     }
 
+    /// 当前帧是否存在待录制的零拷贝外部纹理模糊 Pass。
+    #[must_use]
+    pub(crate) fn has_pending_texture_blurs(&self) -> bool {
+        !self.pending_texture_blurs.is_empty()
+    }
+
     /// 在当前帧命令缓冲区中录制所有待处理的零拷贝外部纹理模糊计算 Pass。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_pending_texture_blurs(

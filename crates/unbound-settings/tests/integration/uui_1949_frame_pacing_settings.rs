@@ -494,6 +494,7 @@ fn frame_pacing_headless_view_renders_telemetry_and_strict_vsync_notice() {
         actual_present_mode: Some(PresentMode::Mailbox),
         interactive_boost_active: true,
         measured_present_fps: 980.5,
+        ..FramePacingTelemetry::default()
     };
 
     // 1. 默认 Auto 模式下展示探测 144 Hz、实际呈现模式与交互加速态，且不出现 StrictVSync 钳制横幅。
@@ -544,6 +545,7 @@ fn frame_pacing_headless_view_renders_telemetry_and_strict_vsync_notice() {
         actual_present_mode: Some(PresentMode::Fifo),
         interactive_boost_active: false,
         measured_present_fps: 59.9,
+        ..FramePacingTelemetry::default()
     };
     let rt_strict_zh = render_display_settings(
         Locale::ZhCn,
