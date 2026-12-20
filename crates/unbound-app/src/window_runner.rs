@@ -577,6 +577,10 @@ pub struct WindowedRunner<A: Application> {
     renderer: Option<Renderer>,
     surface: Option<Surface>,
     swapchain: Option<Swapchain>,
+    /// 可跨交换链重建稳定持有的 Win32 DirectComposition visual 控制器。
+    dcomp_controller: Option<Arc<unbound_gpu::Win32DCompVisualController>>,
+    /// 当前原生窗口是否已按硬件 `Win32DComp` 策略启用 `WS_EX_NOREDIRECTIONBITMAP`。
+    win32_dcomp_window_enabled: bool,
     atlases: Option<Arc<AtlasSet>>,
     pointer: Vec2,
     modifiers: Modifiers,
@@ -705,6 +709,8 @@ pub struct WindowedRunner<A: Application> {
     deferred_show_on_first_frame: bool,
     /// 与原生建窗并发重叠的后台 `Gpu::new` 预热线程句柄（仅 Windows）。
     preloaded_gpu: Option<std::thread::JoinHandle<Result<Gpu, unbound_gpu::GpuError>>>,
+    /// 在 `CreateWindowExW` 前已收敛完毕的预热 `Gpu` 结果（避免重复创建设备）。
+    preloaded_gpu_ready: Option<Result<Gpu, unbound_gpu::GpuError>>,
     /// 与原生建窗并发重叠的后台 `SharedFontDb` 核心字体预热线程句柄。
     preloaded_font_db: Option<std::thread::JoinHandle<()>>,
     /// 首帧呈现后一次性后台能力（Tier 1 管线预热与全量系统字体扫描）是否已触发。
@@ -769,6 +775,12 @@ impl<A: Application> WindowedRunner<A> {
             renderer: None,
             surface: None,
             swapchain: None,
+            dcomp_controller: None,
+            win32_dcomp_window_enabled:
+                crate::win32_dcomp_bridge::should_enable_win32_no_redirection_bitmap(
+                    config,
+                    config.win32_no_redirection_bitmap,
+                ),
             atlases: None,
             pointer: Vec2::ZERO,
             modifiers: Modifiers::default(),
@@ -835,6 +847,7 @@ impl<A: Application> WindowedRunner<A> {
             first_frame_presented: false,
             deferred_show_on_first_frame: false,
             preloaded_gpu: None,
+            preloaded_gpu_ready: None,
             preloaded_font_db: None,
             post_present_warmup_triggered: false,
         }
@@ -2892,6 +2905,8 @@ impl<A: Application> WindowedRunner<A> {
                     instance_extensions,
                     None,
                 );
+                let existing_dcomp_controller = self.dcomp_controller.clone();
+                let allow_win32_dcomp = self.win32_dcomp_window_enabled;
                 recover_with(policy, || {
                     let gpu = Gpu::new(device_config.clone())?;
                     let surface = match window.create_vulkan_surface(&gpu) {
@@ -2911,14 +2926,24 @@ impl<A: Application> WindowedRunner<A> {
                         composite_alpha,
                         window.resize_anchor(),
                     );
-                    let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
-                        Ok(sc) => sc,
-                        Err(err) => {
-                            surface.destroy(&gpu);
-                            gpu.destroy();
-                            return Err(err);
-                        }
-                    };
+                    let (swapchain, _dcomp_controller) =
+                        match crate::win32_dcomp_bridge::create_swapchain_with_dcomp_hook(
+                            &gpu,
+                            &surface,
+                            window,
+                            width,
+                            height,
+                            &present,
+                            allow_win32_dcomp,
+                            existing_dcomp_controller.clone(),
+                        ) {
+                            Ok(result) => result,
+                            Err(err) => {
+                                surface.destroy(&gpu);
+                                gpu.destroy();
+                                return Err(err);
+                            }
+                        };
                     let mut renderer = match Renderer::new(gpu, width, height) {
                         Ok(r) => r,
                         Err(err) => {
@@ -2974,6 +2999,7 @@ impl<A: Application> WindowedRunner<A> {
                     .asset_hub_mut()
                     .set_gpu_device_luid(renderer.device_luid().map(|luid| luid.bytes));
                 self.renderer = Some(renderer);
+                self.dcomp_controller = swapchain.dcomp_controller();
                 self.swapchain = Some(swapchain);
                 self.surface = Some(surface);
                 self.atlases = Some(atlases);
@@ -3285,10 +3311,15 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             .sync_physical_viewport(Vec2::new(width as f32, height as f32), os_scale);
 
         let preloaded = self
-            .preloaded_gpu
+            .preloaded_gpu_ready
             .take()
-            .and_then(|handle| handle.join().ok())
-            .and_then(Result::ok);
+            .and_then(Result::ok)
+            .or_else(|| {
+                self.preloaded_gpu
+                    .take()
+                    .and_then(|handle| handle.join().ok())
+                    .and_then(Result::ok)
+            });
         let gpu = if let Some(gpu) = preloaded {
             gpu
         } else {
@@ -3363,19 +3394,29 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             composite_alpha,
             window.resize_anchor(),
         );
-        let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {
-            Ok(swapchain) => swapchain,
-            Err(error) => {
-                eprintln!(
-                    "[unbound-app] Could not create swapchain ({width}x{height}):\n{}",
-                    error.diagnostic_report()
-                );
-                surface.destroy(&gpu);
-                gpu.destroy();
-                window.request_close();
-                return;
-            }
-        };
+        let (swapchain, dcomp_controller) =
+            match crate::win32_dcomp_bridge::create_swapchain_with_dcomp_hook(
+                &gpu,
+                &surface,
+                window,
+                width,
+                height,
+                &present,
+                self.win32_dcomp_window_enabled,
+                self.dcomp_controller.clone(),
+            ) {
+                Ok(result) => result,
+                Err(error) => {
+                    eprintln!(
+                        "[unbound-app] Could not create swapchain ({width}x{height}):\n{}",
+                        error.diagnostic_report()
+                    );
+                    surface.destroy(&gpu);
+                    gpu.destroy();
+                    window.request_close();
+                    return;
+                }
+            };
 
         state
             .pacer
@@ -3449,6 +3490,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             .set_gpu_device_luid(renderer.device_luid().map(|luid| luid.bytes));
         self.atlases = Some(atlases);
         self.swapchain = Some(swapchain);
+        self.dcomp_controller = dcomp_controller;
         let video_tier = renderer.video_upload_capabilities().active_tier;
         self.runtime
             .asset_hub_mut()
@@ -5014,9 +5056,25 @@ fn prepare_windowed_startup<A: Application>(
     if deferred_show {
         config.visible = false;
     }
+    // 仅在确认硬件 Win32DComp 能力且为普通顶层窗时启用 WS_EX_NOREDIRECTIONBITMAP；
+    // 软光栅（Lavapipe）或非 Windows 路径一律禁用。
+    #[cfg(windows)]
+    let preloaded_gpu_ready = crate::win32_dcomp_bridge::resolve_preloaded_gpu_for_window_config(
+        preloaded_gpu,
+        &mut config,
+    );
+    #[cfg(windows)]
+    let preloaded_gpu = None;
+    #[cfg(not(windows))]
+    let preloaded_gpu_ready = {
+        crate::win32_dcomp_bridge::apply_win32_no_redirection_bitmap_policy(&mut config, false);
+        None
+    };
+    runner.win32_dcomp_window_enabled = config.win32_no_redirection_bitmap;
     runner.startup_trace = startup_trace;
     runner.deferred_show_on_first_frame = deferred_show;
     runner.preloaded_gpu = preloaded_gpu;
+    runner.preloaded_gpu_ready = preloaded_gpu_ready;
     runner.preloaded_font_db = preloaded_font_db;
     (config, runner)
 }

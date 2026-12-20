@@ -53,4 +53,4 @@
 - 上层桌面应用可通过声明式 `WindowContentShieldPolicy`、护盾命令与纯 CPU `IconicPlaceholderSpec` 实现端到端零旧帧闪现保护，且无需接触底层 Win32 DWM/GDI 细节或引入磁盘 I/O。
 - 普通未启用内容护盾的窗口 100% 保持既有行为、零额外延迟与原生缩略图体验。
 - 单窗与多窗（主窗/副窗/幽灵窗）及剪贴板序列号查询全部在 `unbound-ui` 门面层统一可用，且核心状态机与位图管线具备全离线无头单测与契约测试覆盖。
-- 关联架构基线：承接 ADR-0092（净帧隐藏机制）与 ADR-0062（状态持久化零磁盘 I/O 红线）。
+- 关联架构基线：承接 ADR-0092（净帧隐藏机制）与 ADR-0062（状态持久化零磁盘 I/O 红线）；与 `ADR-0156`（Win32 DirectComposition 后端）保持正交：DComp Visual Opacity 与 `DWMWA_CLOAK` 相互独立，不干扰 `DWM_CLOAKED_APP` 与外部遮挡区分，也不阻塞 Cloak-Before-Reveal 净帧呈现。

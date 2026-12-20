@@ -706,6 +706,43 @@ pub(crate) mod style_bits {
     #[cfg(test)]
     pub const CS_CLASSDC: u32 = 0x0040;
 
+    /// Win32 顶层任务栏应用窗口扩展样式位（`WS_EX_APPWINDOW`）。
+    pub const WS_EX_APPWINDOW: u32 = 0x0004_0000;
+    /// Win32 DirectComposition 无 GDI 重定向位图扩展样式位（`WS_EX_NOREDIRECTIONBITMAP`）。
+    pub const WS_EX_NOREDIRECTIONBITMAP: u32 = 0x0020_0000;
+
+    /// 判断当前建窗配置是否应附加 `WS_EX_NOREDIRECTIONBITMAP`。
+    ///
+    /// 仅在显式开启 `win32_no_redirection_bitmap` 且为普通顶层窗（非幽灵窗、非浮窗、
+    /// 非纯穿透窗）时返回 `true`；Lavapipe 软光栅与回退路径绝不启用该标志。
+    #[must_use]
+    pub const fn should_use_no_redirection_bitmap(config: &crate::window::WindowConfig) -> bool {
+        config.win32_no_redirection_bitmap
+            && matches!(config.role, crate::floating::WindowRole::Standard)
+            && !config.floating_policy.click_through
+    }
+
+    /// 计算 Win32 `CreateWindowExW` 的完整扩展样式位（`dwExStyle`）。
+    #[must_use]
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn compute_window_ex_style(config: &crate::window::WindowConfig) -> u32 {
+        use crate::floating::{WIN32_WS_EX_LAYERED, WIN32_WS_EX_TOPMOST, WIN32_WS_EX_TRANSPARENT};
+        if config.role != crate::floating::WindowRole::Standard {
+            return config.floating_policy.win32_ex_style_bits();
+        }
+        let mut bits = WS_EX_APPWINDOW;
+        if config.floating_policy.always_on_top {
+            bits |= WIN32_WS_EX_TOPMOST;
+        }
+        if config.floating_policy.click_through {
+            bits |= WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT;
+        }
+        if should_use_no_redirection_bitmap(config) {
+            bits |= WS_EX_NOREDIRECTIONBITMAP;
+        }
+        bits
+    }
+
     /// Returns `true` when the window should use the dedicated Win32 ghost class without `CS_OWNDC`
     /// so `WS_EX_LAYERED` never conflicts with `CS_OWNDC` or `CS_CLASSDC`.
     #[must_use]
@@ -716,12 +753,18 @@ pub(crate) mod style_bits {
         matches!(role, crate::floating::WindowRole::Ghost) || policy.click_through
     }
 
-    /// 计算 Win32 `WNDCLASSEXW::style` 位：标准窗与幽灵窗均不设置 `CS_OWNDC`/`CS_CLASSDC`，
-    /// 确保运行时动态施加 `WS_EX_LAYERED`（保捕获视觉隐身与临时窗穿透）在所有顶层窗上均有效。
+    /// 计算 Win32 `WNDCLASSEXW::style` 位：
+    /// - 标准窗（`UnboundUiWindowClass`）移除 `CS_HREDRAW | CS_VREDRAW`，避免缩放整窗无效化重绘；
+    /// - 幽灵窗（`UnboundUiGhostClass`）保留原 `CS_HREDRAW | CS_VREDRAW`；
+    /// - 两者均不设置 `CS_OWNDC`/`CS_CLASSDC`，确保运行时动态施加 `WS_EX_LAYERED` 有效。
     #[cfg(test)]
     #[must_use]
-    pub const fn window_class_style_bits(_use_ghost_class: bool) -> u32 {
-        CS_HREDRAW | CS_VREDRAW
+    pub const fn window_class_style_bits(use_ghost_class: bool) -> u32 {
+        if use_ghost_class {
+            CS_HREDRAW | CS_VREDRAW
+        } else {
+            0
+        }
     }
 }
 
@@ -1227,8 +1270,7 @@ mod win32 {
         WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTEXT,
         WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SIZING, WM_SYSCHAR, WM_SYSCOLORCHANGE,
         WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_THEMECHANGED, WM_WINDOWPOSCHANGED,
-        WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW,
-        WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_SYSMENU,
+        WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED, WS_SYSMENU,
     };
     use ::windows::core::{BOOL, PCWSTR, s, w};
 
@@ -1812,6 +1854,8 @@ mod win32 {
         fullscreen: Arc<AtomicBool>,
         /// 与 `Window` 共享的拖拽缩放不动边锚点位标志（[`crate::resize::ResizeAnchor`]）。
         resize_anchor: Arc<AtomicU8>,
+        /// 与 `Window` / `FrameHitMetrics` 共享的 DirectComposition 轻量回调钩子槽。
+        composition_hook: crate::resize::SharedWin32CompositionHook,
         tracking_leave: std::cell::Cell<bool>,
         minimized: std::cell::Cell<bool>,
         last_modifiers: std::cell::Cell<Modifiers>,
@@ -2067,6 +2111,19 @@ mod win32 {
                             };
                             if unsafe { GetMonitorInfoW(monitor, &mut mi) }.as_bool() {
                                 params.rgrc[0] = mi.rcWork;
+                            }
+                        } else if anchor.is_active() {
+                            let params = unsafe { &*(lparam.0 as *const NCCALCSIZE_PARAMS) };
+                            if let Some((dx, dy)) = crate::resize::compute_nccalcsize_anchor_offset(
+                                anchor,
+                                params.rgrc[1].left,
+                                params.rgrc[1].top,
+                                params.rgrc[0].left,
+                                params.rgrc[0].top,
+                            ) && let Some(hook) =
+                                crate::resize::load_composition_hook(&data.composition_hook)
+                            {
+                                hook.set_visual_offset(dx, dy);
                             }
                         }
                         LRESULT(wvr_flags)
@@ -3379,6 +3436,8 @@ mod win32 {
         let click_through = Arc::new(AtomicBool::new(config.floating_policy.click_through));
         let fullscreen = Arc::new(AtomicBool::new(false));
         let resize_anchor = Arc::new(AtomicU8::new(crate::resize::ResizeAnchor::NONE.to_bits()));
+        let composition_hook = crate::resize::new_shared_composition_hook();
+        let use_no_redirection_bitmap = super::style_bits::should_use_no_redirection_bitmap(config);
         let (eff_max_w, eff_max_h) = config.effective_max_size();
         let geometry_control = Arc::new(std::sync::Mutex::new(
             crate::win32_window::Win32WindowGeometryControl::new(
@@ -3406,6 +3465,7 @@ mod win32 {
             click_through: Arc::clone(&click_through),
             fullscreen: Arc::clone(&fullscreen),
             resize_anchor: Arc::clone(&resize_anchor),
+            composition_hook: Arc::clone(&composition_hook),
             tracking_leave: std::cell::Cell::new(false),
             minimized: std::cell::Cell::new(false),
             last_modifiers: std::cell::Cell::new(Modifiers::default()),
@@ -3436,18 +3496,7 @@ mod win32 {
             destroyed: Arc::clone(&destroyed),
         });
 
-        let ex_style = if config.role != crate::floating::WindowRole::Standard {
-            WINDOW_EX_STYLE(config.floating_policy.win32_ex_style_bits())
-        } else {
-            let mut bits = WS_EX_APPWINDOW;
-            if config.floating_policy.always_on_top {
-                bits |= WS_EX_TOPMOST;
-            }
-            if config.floating_policy.click_through {
-                bits |= WS_EX_LAYERED | WS_EX_TRANSPARENT;
-            }
-            bits
-        };
+        let ex_style = WINDOW_EX_STYLE(super::style_bits::compute_window_ex_style(config));
         let hwnd = unsafe {
             CreateWindowExW(
                 ex_style,
@@ -3633,7 +3682,9 @@ mod win32 {
                 destroyed,
             )
             .with_content_shield(content_shield)
-            .with_resize_anchor(resize_anchor),
+            .with_resize_anchor(resize_anchor)
+            .with_no_redirection_bitmap(use_no_redirection_bitmap)
+            .with_composition_hook(composition_hook),
         );
         // AccessKit SubclassingAdapter 必须在 ShowWindow 之前完成窗口子类化（否则 IsWindowVisible
         // 为真会导致 WM_GETOBJECT 永久失效），且其惰性激活在辅助技术接入前几乎零开销，故不纳入延迟列表。
@@ -3819,6 +3870,7 @@ mod win32 {
             click_through: Arc::clone(&click_through),
             fullscreen: Arc::clone(&fullscreen),
             resize_anchor: Arc::clone(&resize_anchor),
+            composition_hook: crate::resize::new_shared_composition_hook(),
             tracking_leave: std::cell::Cell::new(false),
             minimized: std::cell::Cell::new(false),
             last_modifiers: std::cell::Cell::new(Modifiers::default()),
@@ -4019,10 +4071,11 @@ mod win32 {
         let ghost_class_name = w!("UnboundUiGhostClass");
         let default_cursor = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default();
 
-        // 不设置 `CS_OWNDC`，确保标准顶层窗在运行时可无障碍切换 `WS_EX_LAYERED`（保捕获视觉隐身与穿透）。
+        // 不设置 `CS_OWNDC`（确保运行时可无障碍切换 `WS_EX_LAYERED`），且移除 `CS_HREDRAW | CS_VREDRAW`
+        // 以避免缩放期间触发整窗无效化重绘；幽灵窗保留原样式。
         let wc = WNDCLASSEXW {
             cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW,
+            style: Default::default(),
             lpfnWndProc: Some(wnd_proc),
             cbClsExtra: 0,
             cbWndExtra: 0,
@@ -4844,7 +4897,7 @@ mod style_tests {
         ));
         let std_bits = window_class_style_bits(false);
         assert_eq!(std_bits & (CS_OWNDC | CS_CLASSDC), 0);
-        assert_ne!(std_bits & (CS_HREDRAW | CS_VREDRAW), 0);
+        assert_eq!(std_bits & (CS_HREDRAW | CS_VREDRAW), 0);
 
         // Even a non-ghost floating window with click_through=true (which sets WS_EX_LAYERED)
         // must select the non-CS_OWNDC class.
@@ -4855,6 +4908,56 @@ mod style_tests {
             crate::floating::WindowRole::FloatingIsland,
             click_through_policy,
         ));
+    }
+
+    #[test]
+    fn no_redirection_bitmap_only_applies_to_standard_non_click_through_windows() {
+        use crate::floating::{
+            FloatingWindowPolicy, WIN32_WS_EX_LAYERED, WIN32_WS_EX_TRANSPARENT, WindowRole,
+        };
+
+        // 默认（Lavapipe / 回退路径）：绝不设置 WS_EX_NOREDIRECTIONBITMAP。
+        let default_cfg = config(false, true);
+        assert!(!default_cfg.win32_no_redirection_bitmap);
+        assert!(!should_use_no_redirection_bitmap(&default_cfg));
+        assert_eq!(
+            compute_window_ex_style(&default_cfg) & WS_EX_NOREDIRECTIONBITMAP,
+            0
+        );
+
+        // 显式开启且为普通顶层窗（非穿透）：应设置 WS_EX_NOREDIRECTIONBITMAP 且不含 WS_EX_LAYERED。
+        let dcomp_cfg = config(false, true).with_win32_no_redirection_bitmap(true);
+        assert!(should_use_no_redirection_bitmap(&dcomp_cfg));
+        let dcomp_ex = compute_window_ex_style(&dcomp_cfg);
+        assert_ne!(dcomp_ex & WS_EX_NOREDIRECTIONBITMAP, 0);
+        assert_eq!(dcomp_ex & WIN32_WS_EX_LAYERED, 0);
+
+        // 普通窗但开启了 click_through（纯穿透）：严禁设置 WS_EX_NOREDIRECTIONBITMAP，保留 WS_EX_LAYERED。
+        let mut ct_cfg = dcomp_cfg.clone();
+        ct_cfg.floating_policy.click_through = true;
+        assert!(!should_use_no_redirection_bitmap(&ct_cfg));
+        let ct_ex = compute_window_ex_style(&ct_cfg);
+        assert_eq!(ct_ex & WS_EX_NOREDIRECTIONBITMAP, 0);
+        assert_ne!(ct_ex & (WIN32_WS_EX_LAYERED | WIN32_WS_EX_TRANSPARENT), 0);
+
+        // 幽灵窗与浮窗即使显式传 true 也绝不设置 WS_EX_NOREDIRECTIONBITMAP。
+        let mut ghost_cfg = dcomp_cfg.clone();
+        ghost_cfg.role = WindowRole::Ghost;
+        ghost_cfg.floating_policy = FloatingWindowPolicy::drag_proxy_default();
+        assert!(!should_use_no_redirection_bitmap(&ghost_cfg));
+        assert_eq!(
+            compute_window_ex_style(&ghost_cfg) & WS_EX_NOREDIRECTIONBITMAP,
+            0
+        );
+
+        let mut island_cfg = dcomp_cfg;
+        island_cfg.role = WindowRole::FloatingIsland;
+        island_cfg.floating_policy = FloatingWindowPolicy::floating_island_default();
+        assert!(!should_use_no_redirection_bitmap(&island_cfg));
+        assert_eq!(
+            compute_window_ex_style(&island_cfg) & WS_EX_NOREDIRECTIONBITMAP,
+            0
+        );
     }
 
     #[test]

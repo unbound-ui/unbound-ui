@@ -606,6 +606,48 @@ impl Win32VisualStealthStateMachine {
             needs_dwm_frame_refresh: !keeps_layered,
         }
     }
+
+    /// DComp 无重定向位图模式下更新显式鼠标穿透开关，不触发 `WS_EX_LAYERED` 快照。
+    pub fn set_explicit_click_through_dcomp(&mut self, click_through: bool) -> bool {
+        self.explicit_click_through = click_through;
+        self.effective_click_through()
+    }
+
+    /// DComp 无重定向位图模式下的视觉隐身切换：仅更新状态机并返回 `(effective_click_through, target_opacity)`，
+    /// 不动态切换 `WS_EX_LAYERED`。
+    pub fn set_stealth_dcomp(&mut self, stealth: bool) -> Option<(bool, f32)> {
+        if self.stealth == stealth {
+            return None;
+        }
+        self.stealth = stealth;
+        let target_opacity = if stealth { 0.0 } else { self.visual_opacity() };
+        Some((self.effective_click_through(), target_opacity))
+    }
+
+    /// DComp 无重定向位图模式下的透明度切换：仅更新状态机并返回需下发的不透明度，
+    /// 隐身态下保持 `0.0` 不被覆写。
+    pub fn set_opacity_u8_dcomp(&mut self, opacity_u8: u8) -> Option<f32> {
+        if self.opacity_u8 == opacity_u8 {
+            return None;
+        }
+        self.opacity_u8 = opacity_u8;
+        if self.stealth {
+            return None;
+        }
+        Some(self.visual_opacity())
+    }
+}
+
+/// 为启用 `WS_EX_NOREDIRECTIONBITMAP` 的 DComp 窗口仅切换 `WS_EX_TRANSPARENT` 穿透位，
+/// 保留其他扩展样式并绝不动态修改 `WS_EX_LAYERED`。
+#[must_use]
+pub const fn win32_dcomp_click_through_ex_style(current_ex_style: u32, click_through: bool) -> u32 {
+    use crate::floating::WIN32_WS_EX_TRANSPARENT;
+    if click_through {
+        current_ex_style | WIN32_WS_EX_TRANSPARENT
+    } else {
+        current_ex_style & !WIN32_WS_EX_TRANSPARENT
+    }
 }
 
 /// 原生 Win32 窗口句柄包装。
@@ -625,6 +667,10 @@ pub struct Window {
     content_shield: Arc<Mutex<WindowContentShieldControl>>,
     /// 与 `wnd_proc` 共享的拖拽缩放不动边锚点位标志（[`crate::resize::ResizeAnchor`]）。
     resize_anchor: Arc<AtomicU8>,
+    /// 窗口是否在 `CreateWindowExW` 创建时启用了 `WS_EX_NOREDIRECTIONBITMAP`（DComp 无重定向位图模式）。
+    no_redirection_bitmap: bool,
+    /// 与 `wnd_proc` / `FrameHitMetrics` 共享的 DirectComposition 轻量回调钩子槽。
+    composition_hook: crate::resize::SharedWin32CompositionHook,
     /// 系统级真全屏状态机（保存全屏前的常规样式、外框与最大化状态）。
     fullscreen_state: Cell<FullscreenStateMachine>,
     /// 保捕获视觉隐身与显式鼠标穿透协同状态机。
@@ -663,6 +709,8 @@ impl Window {
             geometry_control,
             content_shield: Arc::new(Mutex::new(WindowContentShieldControl::default())),
             resize_anchor: Arc::new(AtomicU8::new(crate::resize::ResizeAnchor::NONE.to_bits())),
+            no_redirection_bitmap: false,
+            composition_hook: crate::resize::new_shared_composition_hook(),
             fullscreen_state: Cell::new(FullscreenStateMachine::default()),
             visual_stealth: Cell::new(Win32VisualStealthStateMachine::new(initial_click_through)),
             ime_allowed: Cell::new(None),
@@ -697,6 +745,42 @@ impl Window {
     pub(crate) fn with_resize_anchor(mut self, resize_anchor: Arc<AtomicU8>) -> Self {
         self.resize_anchor = resize_anchor;
         self
+    }
+
+    /// 标记当前窗口在 `CreateWindowExW` 创建时是否启用了 `WS_EX_NOREDIRECTIONBITMAP`。
+    #[must_use]
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn with_no_redirection_bitmap(mut self, enabled: bool) -> Self {
+        self.no_redirection_bitmap = enabled;
+        self
+    }
+
+    /// 绑定与 `wnd_proc` / `FrameHitMetrics` 共享的 DirectComposition 回调钩子槽。
+    #[must_use]
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn with_composition_hook(
+        mut self,
+        composition_hook: crate::resize::SharedWin32CompositionHook,
+    ) -> Self {
+        self.composition_hook = composition_hook;
+        self
+    }
+
+    /// 查询当前窗口是否启用了 `WS_EX_NOREDIRECTIONBITMAP`。
+    #[must_use]
+    pub fn no_redirection_bitmap(&self) -> bool {
+        self.no_redirection_bitmap
+    }
+
+    /// 安装或清除 DirectComposition 轻量回调钩子。
+    pub fn set_composition_hook(&self, hook: Option<Arc<dyn crate::resize::Win32CompositionHook>>) {
+        crate::resize::store_composition_hook(&self.composition_hook, hook);
+    }
+
+    /// 返回与 `wnd_proc` 共享的 DirectComposition 回调钩子槽句柄。
+    #[must_use]
+    pub fn composition_hook_slot(&self) -> crate::resize::SharedWin32CompositionHook {
+        Arc::clone(&self.composition_hook)
     }
 
     /// 读取当前活跃的拖拽缩放不动边锚点。
@@ -938,6 +1022,15 @@ impl Window {
 
     /// 运行时无闪烁切换窗口鼠标穿透状态。
     pub fn set_click_through(&self, click_through: bool) {
+        if self.no_redirection_bitmap {
+            let mut sm = self.visual_stealth.get();
+            let effective = sm.set_explicit_click_through_dcomp(click_through);
+            self.visual_stealth.set(sm);
+            self.click_through.store(effective, Ordering::Release);
+            #[cfg(windows)]
+            win32::set_dcomp_click_through(self.hwnd, effective);
+            return;
+        }
         let mut sm = self.visual_stealth.get();
         let apply_now = sm.set_explicit_click_through(click_through);
         self.visual_stealth.set(sm);
@@ -957,9 +1050,26 @@ impl Window {
         self.visual_stealth.get().is_explicit_click_through()
     }
 
-    /// 切换保捕获视觉隐身状态（Win32 下通过 `WS_EX_LAYERED` + `alpha=0` + `WS_EX_TRANSPARENT`
-    /// 实现零可见与零 Z 序遮挡，全程不调用 `SW_HIDE` 以保留源窗 `SetCapture`）。
+    /// 切换保捕获视觉隐身状态（Win32 传统路径通过 `WS_EX_LAYERED` + `alpha=0` + `WS_EX_TRANSPARENT`，
+    /// DComp 无重定向位图路径通过 `Win32CompositionHook::set_visual_opacity` + 仅 `WS_EX_TRANSPARENT`，
+    /// 全程不调用 `SW_HIDE` 以保留源窗 `SetCapture`，且不耦合 `DWMWA_CLOAK`）。
     pub fn set_visual_stealth(&self, stealth: bool) {
+        if self.no_redirection_bitmap {
+            let mut sm = self.visual_stealth.get();
+            let Some((effective_click_through, target_opacity)) = sm.set_stealth_dcomp(stealth)
+            else {
+                return;
+            };
+            self.visual_stealth.set(sm);
+            self.click_through
+                .store(effective_click_through, Ordering::Release);
+            #[cfg(windows)]
+            win32::set_dcomp_click_through(self.hwnd, effective_click_through);
+            if let Some(hook) = crate::resize::load_composition_hook(&self.composition_hook) {
+                hook.set_visual_opacity(target_opacity);
+            }
+            return;
+        }
         let mut sm = self.visual_stealth.get();
         #[cfg(windows)]
         let (current_ex_style, current_layered_attrs) = if stealth != sm.is_stealth() {
@@ -998,6 +1108,17 @@ impl Window {
             1.0
         };
         let alpha_u8 = (clamped * 255.0).round().clamp(0.0, 255.0) as u8;
+        if self.no_redirection_bitmap {
+            let mut sm = self.visual_stealth.get();
+            let target_opacity = sm.set_opacity_u8_dcomp(alpha_u8);
+            self.visual_stealth.set(sm);
+            if let Some(opacity) = target_opacity
+                && let Some(hook) = crate::resize::load_composition_hook(&self.composition_hook)
+            {
+                hook.set_visual_opacity(opacity);
+            }
+            return;
+        }
         let mut sm = self.visual_stealth.get();
         #[cfg(windows)]
         let (current_ex_style, current_layered_attrs) = if !sm.is_layered_override_active() {
@@ -1830,6 +1951,31 @@ pub(crate) mod win32 {
     pub(crate) fn is_always_on_top(hwnd: isize) -> bool {
         let ex_style = unsafe { GetWindowLongPtrW(hwnd_from_isize(hwnd), GWL_EXSTYLE) } as u32;
         (ex_style & WS_EX_TOPMOST.0) != 0
+    }
+
+    pub(crate) fn set_dcomp_click_through(raw_hwnd: isize, click_through: bool) {
+        if raw_hwnd == 0 {
+            return;
+        }
+        let hwnd = hwnd_from_isize(raw_hwnd);
+        // SAFETY: 已排除 `raw_hwnd == 0`，`hwnd` 指向当前进程持有的原生 DComp 窗口；
+        // 仅切换 `WS_EX_TRANSPARENT` 穿透位，绝不修改 `WS_EX_LAYERED` 或 `DWMWA_CLOAK`。
+        unsafe {
+            let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let updated = win32_dcomp_click_through_ex_style(current, click_through);
+            if updated != current {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, updated as isize);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+        }
     }
 
     pub(crate) fn set_click_through(raw_hwnd: isize, decorated: bool, click_through: bool) {
@@ -3541,5 +3687,91 @@ mod tests {
             sm.set_opacity_u8(255, base_ex, None),
             Win32VisualStealthTransition::Noop
         );
+    }
+
+    #[test]
+    fn dcomp_click_through_ex_style_never_touches_ws_ex_layered() {
+        use crate::floating::{WIN32_WS_EX_LAYERED, WIN32_WS_EX_TOPMOST, WIN32_WS_EX_TRANSPARENT};
+
+        const WS_EX_NOREDIRECTIONBITMAP: u32 = 0x0020_0000;
+        let base = WS_EX_NOREDIRECTIONBITMAP | WIN32_WS_EX_TOPMOST;
+
+        let enabled = win32_dcomp_click_through_ex_style(base, true);
+        assert_eq!(enabled, base | WIN32_WS_EX_TRANSPARENT);
+        assert_eq!(enabled & WIN32_WS_EX_LAYERED, 0);
+
+        let disabled = win32_dcomp_click_through_ex_style(enabled, false);
+        assert_eq!(disabled, base);
+        assert_eq!(disabled & WIN32_WS_EX_LAYERED, 0);
+
+        // 即使原本带 WS_EX_LAYERED，也绝不清除或修改该位。
+        let with_layered = base | WIN32_WS_EX_LAYERED;
+        assert_eq!(
+            win32_dcomp_click_through_ex_style(with_layered, true),
+            with_layered | WIN32_WS_EX_TRANSPARENT
+        );
+        assert_eq!(
+            win32_dcomp_click_through_ex_style(with_layered | WIN32_WS_EX_TRANSPARENT, false),
+            with_layered
+        );
+    }
+
+    #[test]
+    fn dcomp_stealth_and_opacity_route_to_composition_hook() {
+        #[derive(Default)]
+        struct RecordingHook {
+            opacities: Mutex<Vec<f32>>,
+        }
+
+        impl crate::resize::Win32CompositionHook for RecordingHook {
+            fn set_visual_offset(&self, _dx: f32, _dy: f32) {}
+            fn set_visual_opacity(&self, opacity: f32) {
+                self.opacities.lock().unwrap().push(opacity);
+            }
+        }
+
+        let click_through = Arc::new(AtomicBool::new(false));
+        let win = Window::new(
+            0,
+            0,
+            false,
+            Arc::new(AtomicU32::new(CursorIcon::Default.to_u32())),
+            Arc::clone(&click_through),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new(Win32WindowGeometryControl::default())),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .with_no_redirection_bitmap(true);
+
+        let hook = Arc::new(RecordingHook::default());
+        win.set_composition_hook(Some(hook.clone()));
+
+        assert!(win.no_redirection_bitmap());
+
+        // 半透明 -> 回调收到目标透明度，不触发点击穿透。
+        win.set_visual_opacity(0.5);
+        assert!(!click_through.load(Ordering::Acquire));
+
+        // 隐身 -> 回调收到 0.0，点击穿透开启；重复隐身幂等跳过。
+        win.set_visual_stealth(true);
+        win.set_visual_stealth(true);
+        assert!(click_through.load(Ordering::Acquire));
+        assert!(win.is_visual_stealth());
+
+        // 隐身期间改透明度不覆盖 0.0。
+        win.set_visual_opacity(0.75);
+        assert!(win.is_visual_stealth());
+
+        // 退出隐身 -> 恢复为隐身期间记录的透明度，且退出隐身穿透。
+        win.set_visual_stealth(false);
+        assert!(!click_through.load(Ordering::Acquire));
+        assert!(!win.is_visual_stealth());
+
+        let recorded = hook.opacities.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 3);
+        assert!((recorded[0] - (128.0 / 255.0)).abs() < 1e-4);
+        assert_eq!(recorded[1], 0.0);
+        assert!((recorded[2] - (191.0 / 255.0)).abs() < 1e-4);
     }
 }

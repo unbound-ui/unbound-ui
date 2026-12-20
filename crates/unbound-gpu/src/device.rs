@@ -1203,7 +1203,7 @@ pub struct Gpu {
     pub frames: Vec<FrameSync>,
     command_pool: vk::CommandPool,
     /// 保护共享图形队列提交与呈现的互斥锁（满足 Vulkan 队列外部同步契约）。
-    graphics_queue_lock: std::sync::Mutex<()>,
+    graphics_queue_lock: std::sync::Arc<std::sync::Mutex<()>>,
     /// 保护设备级一次性命令池分配与释放的互斥锁。
     single_time_lock: std::sync::Mutex<()>,
     /// 进程级磁盘持久化 `VkPipelineCache` 句柄，供所有 Tier 0 / Tier 1 管线共享。
@@ -2496,7 +2496,7 @@ impl Gpu {
             timeline,
             frames,
             command_pool,
-            graphics_queue_lock: std::sync::Mutex::new(()),
+            graphics_queue_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             single_time_lock: std::sync::Mutex::new(()),
             pipeline_cache,
             pipeline_cache_key,
@@ -2839,6 +2839,11 @@ impl Gpu {
         self.graphics_queue_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn clone_graphics_queue_lock(&self) -> std::sync::Arc<std::sync::Mutex<()>> {
+        std::sync::Arc::clone(&self.graphics_queue_lock)
     }
 
     /// 在图形队列互斥锁保护下执行 `vkQueueSubmit`。

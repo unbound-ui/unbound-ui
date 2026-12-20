@@ -471,6 +471,11 @@ pub struct WindowConfig {
     ///
     /// 当 `visible == false`（零白屏延迟显窗）时平台层会自动延迟挂载，无需显式开启此项。
     pub defer_post_present_integrations: bool,
+    /// 是否在 Win32 `CreateWindowExW` 创建普通顶层窗时附加 `WS_EX_NOREDIRECTIONBITMAP`（默认 `false`）。
+    ///
+    /// 仅当已确认启用硬件 `Win32DComp` 交换链后端，且窗口为普通顶层窗（非幽灵窗、非纯穿透浮窗、
+    /// 非弹出窗）时生效；Lavapipe 软光栅与回退路径必须保持 `false`。
+    pub win32_no_redirection_bitmap: bool,
 }
 
 impl Default for WindowConfig {
@@ -503,11 +508,19 @@ impl Default for WindowConfig {
             corner_preference: WindowCornerPreference::Default,
             borderless_shadow: true,
             defer_post_present_integrations: false,
+            win32_no_redirection_bitmap: false,
         }
     }
 }
 
 impl WindowConfig {
+    /// 控制是否在 Win32 创建普通顶层窗时附加 `WS_EX_NOREDIRECTIONBITMAP`。
+    #[must_use]
+    pub const fn with_win32_no_redirection_bitmap(mut self, enabled: bool) -> Self {
+        self.win32_no_redirection_bitmap = enabled;
+        self
+    }
+
     /// 控制是否将 Win32 OLE Drop 与 AccessKit A11y 等重型集成推迟至首帧呈现后挂载。
     #[must_use]
     pub const fn with_defer_post_present_integrations(mut self, defer: bool) -> Self {

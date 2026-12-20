@@ -2285,4 +2285,19 @@ Fluent 2 风格的垂直可折叠、可拖拽排序面板栈布局组件（`Widg
 
 `unbound_settings_core::maintenance::ResetExecutionReport` 定义的统一执行结果汇总结构（见 `ADR-0155`），按 best-effort 语义记录每个目标的阶段与状态（`Succeeded` / `Skipped` / `DeferredToRestart` / `Failed`），绝不静默吞错。跨重启冷清理完成后可经 `write_last_reset_report` / `take_last_reset_report` 在重启后的 UI 中一次性消费回显。
 
+## Win32DComp（DirectComposition 交换链后端）
+
+`Swapchain` 在 Windows 硬件 GPU 上的内部呈现后端枚举变体（与默认/回退的 `VulkanKhr` 并列）：通过 D3D11 `CreateSwapChainForComposition`、离屏 NT-Handle 共享纹理与 `VK_KHR_win32_keyed_mutex` 接入 DirectComposition Visual 树，以支持拖拽缩放偏移锚定与 Visual Opacity 隐身（详见 `ADR-0156`）。它不是公开 API 分叉，软光栅（Lavapipe）与缺失互操作扩展的环境一律回退 `VulkanKhr`。
+
+## WS_EX_NOREDIRECTIONBITMAP
+
+Win32 `CreateWindowExW` 扩展窗口样式位，指示操作系统不为该窗口分配 GDI redirection bitmap。在本框架中**仅**用于已确认启用硬件 `Win32DComp` 的普通顶层窗；它严禁用于依赖 GDI 重定向位图的 Lavapipe 软光栅路径，也不得在建窗后动态补加。
+
+## 双轨偏移锚定（Dual-Track Anchor Offset）
+
+拖拽上/左边缘缩放时消除边缘抖动的两阶段协同机制：`WM_NCCALCSIZE` 阶段由 `old - new` 计算 `(dx, dy)` 并立即调用 DComp `SetOffsetX2/Y2` + `Commit()` 锁定右/下不动边；`WM_SIZE` 阶段完成新帧渲染与 `Present(0, 0)` 后在同一同步点将偏移归零并 `Commit()`。热路径严禁调用 `DwmFlush()`、`WaitForCommitCompletion()` 或全局 `gpu.wait_idle()`。
+
+## Raw-Byte 等价契约
+
+`Win32DComp` 互操作链路延续 `ADR-0128` 色彩准确度的跨 API 格式约定：离屏共享纹理采用 `DXGI_FORMAT_B8G8R8A8_TYPELESS`，Vulkan 侧以 `VK_FORMAT_B8G8R8A8_SRGB` + `MUTABLE_FORMAT` 渲染并 `vkCmdCopyImage` 零转换写入，D3D11 侧经 `CopyResource` 零转换拷贝至 `DXGI_FORMAT_B8G8R8A8_UNORM` 交换链背缓冲，确保不做任何二次 sRGB/gamma 编码。
 
