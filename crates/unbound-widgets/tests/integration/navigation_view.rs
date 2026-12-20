@@ -688,7 +688,7 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
                 },
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     // 点击轨道底端直接跳转至底部最大偏移。
     assert!((state.scroll_offset - state.scroll_max).abs() < 0.5);
@@ -707,7 +707,7 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
                 },
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     assert_eq!(state.scroll_offset, 0.0);
 
@@ -725,7 +725,7 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
                 },
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     assert!(state.scrollbar_drag.is_some());
     assert!(
@@ -741,7 +741,7 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
                 },
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     assert!((state.scroll_offset - state.scroll_max).abs() < 0.5);
     assert!(
@@ -755,7 +755,7 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
                 },
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     assert!(state.scrollbar_drag.is_none());
 

@@ -1231,7 +1231,7 @@ fn soft_wrap_renders_sublines_empty_continuation_gutter_and_locks_horizontal_scr
             },
             &unbound_widgets::WidgetReduceCtx::default(),
         )
-        .consumed;
+        .is_consumed();
     assert!(!wheel_changed);
     assert_eq!(state.scroll_x, 0.0);
 
@@ -1294,7 +1294,7 @@ fn soft_wrap_renders_sublines_empty_continuation_gutter_and_locks_horizontal_scr
                 },
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     assert!(state.scroll_x > 0.0);
 }
@@ -1341,7 +1341,7 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
             &key("ArrowDown"),
             &unbound_widgets::WidgetReduceCtx::default()
         )
-        .consumed
+        .is_consumed()
     );
     assert_eq!(state.cursor_line, 0);
     assert_eq!(state.cursor_col, max_cols + 5);
@@ -1359,7 +1359,7 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
                 &key("ArrowDown"),
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
         );
     }
     // 现在落在逻辑行 1 ("ab")，列被钳制为 2，但 preferred_visual_col 依然保持 Some(5)。
@@ -1375,7 +1375,7 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
             &key("ArrowDown"),
             &unbound_widgets::WidgetReduceCtx::default()
         )
-        .consumed
+        .is_consumed()
     );
     assert_eq!(state.cursor_line, 2);
     assert_eq!(state.cursor_col, 5);
@@ -1389,7 +1389,7 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
             &key("PageUp"),
             &unbound_widgets::WidgetReduceCtx::default()
         )
-        .consumed
+        .is_consumed()
     );
     assert_eq!(state.preferred_visual_col, Some(5));
     assert!(
@@ -1399,7 +1399,7 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
             &key("PageDown"),
             &unbound_widgets::WidgetReduceCtx::default()
         )
-        .consumed
+        .is_consumed()
     );
     assert_eq!(state.preferred_visual_col, Some(5));
 
@@ -1411,7 +1411,7 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
             &key("ArrowRight"),
             &unbound_widgets::WidgetReduceCtx::default()
         )
-        .consumed
+        .is_consumed()
     );
     assert_eq!(state.preferred_visual_col, None);
 
@@ -1423,7 +1423,7 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
             &key("ArrowUp"),
             &unbound_widgets::WidgetReduceCtx::default()
         )
-        .consumed
+        .is_consumed()
     );
     assert!(state.preferred_visual_col.is_some());
     assert!(
@@ -1433,7 +1433,7 @@ fn soft_wrap_vertical_navigation_maintains_preferred_visual_col_and_clears_on_ho
             &WidgetInputEvent::TextInput("X".to_owned()),
             &unbound_widgets::WidgetReduceCtx::default()
         )
-        .consumed
+        .is_consumed()
     );
     assert_eq!(state.preferred_visual_col, None);
 }
@@ -1484,7 +1484,7 @@ fn soft_wrap_home_end_two_stage_vs_unwrapped_direct_jump() {
                 &key("Home"),
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     assert_eq!(state.cursor_col, subs[1].char_start);
     assert!(
@@ -1495,7 +1495,7 @@ fn soft_wrap_home_end_two_stage_vs_unwrapped_direct_jump() {
                 &key("Home"),
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     assert_eq!(state.cursor_col, 0);
 
@@ -1509,7 +1509,7 @@ fn soft_wrap_home_end_two_stage_vs_unwrapped_direct_jump() {
                 &key("End"),
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     assert_eq!(state.cursor_col, subs[1].char_end);
     assert!(
@@ -1520,7 +1520,7 @@ fn soft_wrap_home_end_two_stage_vs_unwrapped_direct_jump() {
                 &key("End"),
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     assert_eq!(state.cursor_col, long_line.chars().count());
 
@@ -1535,7 +1535,7 @@ fn soft_wrap_home_end_two_stage_vs_unwrapped_direct_jump() {
                 &key("Home"),
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     assert_eq!(state.cursor_col, 0);
     state.move_cursor_to(0, mid_col, false);
@@ -1547,7 +1547,7 @@ fn soft_wrap_home_end_two_stage_vs_unwrapped_direct_jump() {
                 &key("End"),
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     assert_eq!(state.cursor_col, long_line.chars().count());
 }
@@ -1591,7 +1591,7 @@ fn soft_wrap_pointer_click_drag_selection_and_cross_subline_search_highlights() 
             },
             &unbound_widgets::WidgetReduceCtx::default()
         )
-        .consumed
+        .is_consumed()
     );
     assert_eq!(state.cursor_line, 0);
     assert_eq!(state.cursor_col, subs[1].char_start + 3);
@@ -1608,7 +1608,7 @@ fn soft_wrap_pointer_click_drag_selection_and_cross_subline_search_highlights() 
             &WidgetInputEvent::PointerDrag { pos: p_end },
             &unbound_widgets::WidgetReduceCtx::default()
         )
-        .consumed
+        .is_consumed()
     );
     assert!(
         desc.reduce(
@@ -1620,7 +1620,7 @@ fn soft_wrap_pointer_click_drag_selection_and_cross_subline_search_highlights() 
             },
             &unbound_widgets::WidgetReduceCtx::default()
         )
-        .consumed
+        .is_consumed()
     );
     assert_eq!(
         state.selection,
@@ -1895,7 +1895,7 @@ fn soft_wrap_ime_preedit_wraps_across_sublines_and_restores_without_viewport_jum
             },
             &unbound_widgets::WidgetReduceCtx::default()
         )
-        .consumed
+        .is_consumed()
     );
     let preedit_out = desc.emit_laid_out(
         702,
@@ -1945,7 +1945,7 @@ fn soft_wrap_ime_preedit_wraps_across_sublines_and_restores_without_viewport_jum
             &WidgetInputEvent::ImeCancel,
             &unbound_widgets::WidgetReduceCtx::default()
         )
-        .consumed
+        .is_consumed()
     );
     assert_eq!(
         state.scroll_y, initial_scroll_y,
@@ -1993,7 +1993,7 @@ fn soft_wrap_ime_preedit_wraps_across_sublines_and_restores_without_viewport_jum
             },
             &unbound_widgets::WidgetReduceCtx::default()
         )
-        .consumed
+        .is_consumed()
     );
     assert!(
         desc.reduce(
@@ -2002,7 +2002,7 @@ fn soft_wrap_ime_preedit_wraps_across_sublines_and_restores_without_viewport_jum
             &WidgetInputEvent::ImeCommit(preedit_text.to_owned()),
             &unbound_widgets::WidgetReduceCtx::default()
         )
-        .consumed
+        .is_consumed()
     );
     assert!(state.source.contains(preedit_text));
     assert!(state.ime_preedit.is_none());
@@ -2081,7 +2081,7 @@ fn soft_wrap_static_frames_and_layout_width_mismatch_never_rebuild_per_frame() {
                 &WidgetInputEvent::TextInput("Z".to_owned()),
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     let _ = desc_same.emit_laid_out(
         819,
@@ -2276,7 +2276,7 @@ fn word_wrap_mode_renders_navigates_selects_and_wraps_english_ime_preedit() {
                 &key("ArrowDown"),
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     assert_eq!(state.cursor_line, 0);
     assert_eq!(state.cursor_col, word_subs[1].char_start + 2);
@@ -2305,7 +2305,7 @@ fn word_wrap_mode_renders_navigates_selects_and_wraps_english_ime_preedit() {
                 },
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     assert_eq!(state.cursor_col, word_subs[1].char_start + 1);
     assert!(
@@ -2316,7 +2316,7 @@ fn word_wrap_mode_renders_navigates_selects_and_wraps_english_ime_preedit() {
                 &WidgetInputEvent::PointerDrag { pos: p_end },
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     assert!(
         word_desc
@@ -2329,7 +2329,7 @@ fn word_wrap_mode_renders_navigates_selects_and_wraps_english_ime_preedit() {
                 },
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     assert_eq!(
         state.selection,
@@ -2354,7 +2354,7 @@ fn word_wrap_mode_renders_navigates_selects_and_wraps_english_ime_preedit() {
                 },
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     let ime_out = word_desc.emit_laid_out(
         902,
@@ -2523,7 +2523,7 @@ fn read_only_prehighlighted_slice_skips_secondary_wrap_and_locks_horizontal_scro
             },
             &unbound_widgets::WidgetReduceCtx::default(),
         )
-        .consumed;
+        .is_consumed();
     assert!(!wheel_changed);
     assert_eq!(state.scroll_x, 0.0);
 

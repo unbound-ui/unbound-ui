@@ -165,7 +165,7 @@ pub use unbound_app::splash::{
 pub use unbound_app::ui_state_scope::PanelStackStore;
 pub use unbound_widgets as widgets;
 pub use unbound_widgets::ergonomics::{
-    UiWidget, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome,
+    UiWidget, WidgetEventHandling, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome,
 };
 pub use unbound_widgets::panel_stack::{
     DragHandleVisibility, PANEL_STACK_BODY_SKIP_EPSILON, PANEL_STACK_CARD_GAP,

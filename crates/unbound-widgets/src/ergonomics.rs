@@ -857,35 +857,62 @@ pub enum WidgetIntent {
     ClipboardCopy(String),
 }
 
-/// [`UiWidget::reduce`] 的归约结果，统一表达事件消费状态、手势强吸收语义与可选语义意图。
+/// 控件对单次输入事件的三态消费档位，在类型层面排除“未消费但强吸收”的非法组合。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub enum WidgetEventHandling {
+    /// 未消费该输入事件，允许后续默认激活或冒泡。
+    #[default]
+    Ignored,
+    /// 观测态消费：控件已处理并更新自身状态，但仍允许宿主观测该事件及后续合成点击。
+    Observed,
+    /// 强吸收消费：控件以自闭环方式独占本次指针手势，阻止穿透至宿主 `app.reduce`。
+    Absorbed,
+}
+
+impl WidgetEventHandling {
+    /// 是否消费了该输入事件（[`Self::Observed`] 或 [`Self::Absorbed`]）。
+    #[must_use]
+    pub const fn is_consumed(self) -> bool {
+        !matches!(self, Self::Ignored)
+    }
+
+    /// 是否强吸收本次指针手势（仅 [`Self::Absorbed`]）。
+    #[must_use]
+    pub const fn absorbs_gesture(self) -> bool {
+        matches!(self, Self::Absorbed)
+    }
+}
+
+/// [`UiWidget::reduce`] 的归约结果，统一表达三态消费语义与可选单向语义意图。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WidgetReduceOutcome {
-    /// 当前控件是否消费了该输入事件（为 `true` 时阻止后续默认激活或冒泡）。
-    pub consumed: bool,
-    /// 当前控件是否以自闭环方式强吸收本次指针手势（为 `true` 时运行时跳过 `app.reduce`
-    /// 并拦截同次手势后续 `Drag`/`PointerUp`/`Click`/`DoubleClick`）。
-    pub absorb_gesture: bool,
+    /// 当前控件对该输入事件的三态消费档位。
+    pub handling: WidgetEventHandling,
     /// 控件产出的可选单向语义意图。
     pub intent: Option<WidgetIntent>,
 }
 
 impl WidgetReduceOutcome {
-    /// 表示事件已消费且无额外语义意图（观测态消费，`absorb_gesture == false`）。
+    /// 表示事件已以观测态消费且无额外语义意图。
     #[must_use]
-    pub const fn consumed() -> Self {
+    pub const fn observed() -> Self {
         Self {
-            consumed: true,
-            absorb_gesture: false,
+            handling: WidgetEventHandling::Observed,
             intent: None,
         }
+    }
+
+    /// 表示事件已消费且无额外语义意图（等价于 [`Self::observed`]）。
+    #[must_use]
+    pub const fn consumed() -> Self {
+        Self::observed()
     }
 
     /// 表示事件已由控件自闭环强吸收，阻止本次指针手势穿透至宿主 `app.reduce`。
     #[must_use]
     pub const fn absorbed() -> Self {
         Self {
-            consumed: true,
-            absorb_gesture: true,
+            handling: WidgetEventHandling::Absorbed,
             intent: None,
         }
     }
@@ -894,30 +921,40 @@ impl WidgetReduceOutcome {
     #[must_use]
     pub const fn ignored() -> Self {
         Self {
-            consumed: false,
-            absorb_gesture: false,
+            handling: WidgetEventHandling::Ignored,
             intent: None,
         }
     }
 
-    /// 表示事件已消费并附带指定语义意图（保持 `absorb_gesture == false`）。
+    /// 表示事件已以观测态消费并附带指定语义意图。
     #[must_use]
     pub const fn with_intent(intent: WidgetIntent) -> Self {
         Self {
-            consumed: true,
-            absorb_gesture: false,
+            handling: WidgetEventHandling::Observed,
             intent: Some(intent),
         }
     }
 
-    /// 按既有布尔消费语义构造结果（`true` 对应观测态已消费、`false` 对应忽略）。
+    /// 按既有布尔消费语义构造结果（`true` 对应观测态消费、`false` 对应忽略）。
     #[must_use]
     pub const fn from_consumed(consumed: bool) -> Self {
-        Self {
-            consumed,
-            absorb_gesture: false,
-            intent: None,
+        if consumed {
+            Self::observed()
+        } else {
+            Self::ignored()
         }
+    }
+
+    /// 当前结果是否消费了该输入事件（[`WidgetEventHandling::Observed`] 或 [`WidgetEventHandling::Absorbed`]）。
+    #[must_use]
+    pub const fn is_consumed(&self) -> bool {
+        self.handling.is_consumed()
+    }
+
+    /// 当前结果是否强吸收本次指针手势（仅 [`WidgetEventHandling::Absorbed`]）。
+    #[must_use]
+    pub const fn absorbs_gesture(&self) -> bool {
+        self.handling.absorbs_gesture()
     }
 }
 
@@ -8104,7 +8141,7 @@ mod tests {
                 },
                 &WidgetReduceCtx::default(),
             )
-            .consumed;
+            .is_consumed();
         assert!(!clicked_disabled);
         assert_eq!(state.selected, 0);
 
@@ -8121,7 +8158,7 @@ mod tests {
                 },
                 &WidgetReduceCtx::default(),
             )
-            .consumed;
+            .is_consumed();
         assert!(clicked_enabled);
         assert_eq!(state.selected, 2);
 
@@ -8177,7 +8214,7 @@ mod tests {
                 },
                 &WidgetReduceCtx::default(),
             )
-            .consumed;
+            .is_consumed();
         assert!(changed);
         assert_eq!(state.page, 2);
     }
@@ -8442,7 +8479,7 @@ mod tests {
                 &WidgetInputEvent::Paste("sub/file.txt".to_owned()),
                 &WidgetReduceCtx::default(),
             )
-            .consumed;
+            .is_consumed();
         assert!(pasted);
         assert_eq!(state.text(), "prefix/sub/file.txt");
         assert!(!state.has_pending_submit());
@@ -8454,7 +8491,7 @@ mod tests {
                 &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Enter")),
                 &WidgetReduceCtx::default(),
             )
-            .consumed;
+            .is_consumed();
         assert!(submitted);
         assert!(state.take_pending_submit());
         assert!(!state.has_pending_submit());
@@ -8471,7 +8508,7 @@ mod tests {
                     &WidgetInputEvent::KeyDown(ctrl_enter),
                     &WidgetReduceCtx::default()
                 )
-                .consumed
+                .is_consumed()
         );
         assert!(!state.has_pending_submit());
     }
@@ -8479,29 +8516,51 @@ mod tests {
     #[test]
     fn widget_reduce_outcome_absorbed_vs_consumed_contract() {
         let absorbed = WidgetReduceOutcome::absorbed();
-        assert!(absorbed.consumed);
-        assert!(absorbed.absorb_gesture);
+        assert_eq!(absorbed.handling, WidgetEventHandling::Absorbed);
+        assert!(absorbed.is_consumed());
+        assert!(absorbed.absorbs_gesture());
         assert_eq!(absorbed.intent, None);
 
+        let observed = WidgetReduceOutcome::observed();
+        assert_eq!(observed.handling, WidgetEventHandling::Observed);
+        assert!(observed.is_consumed());
+        assert!(!observed.absorbs_gesture());
+        assert_eq!(observed.intent, None);
+        assert_ne!(absorbed, observed);
+
         let consumed = WidgetReduceOutcome::consumed();
-        assert!(consumed.consumed);
-        assert!(!consumed.absorb_gesture);
-        assert_eq!(consumed.intent, None);
-        assert_ne!(absorbed, consumed);
+        assert_eq!(consumed, observed);
 
         let ignored = WidgetReduceOutcome::ignored();
-        assert!(!ignored.consumed);
-        assert!(!ignored.absorb_gesture);
+        assert_eq!(ignored.handling, WidgetEventHandling::Ignored);
+        assert!(!ignored.is_consumed());
+        assert!(!ignored.absorbs_gesture());
         assert_eq!(ignored.intent, None);
         assert_eq!(WidgetReduceOutcome::default(), ignored);
+        assert_eq!(WidgetEventHandling::default(), WidgetEventHandling::Ignored);
 
         let with_intent = WidgetReduceOutcome::with_intent(WidgetIntent::Toggle(true));
-        assert!(with_intent.consumed);
-        assert!(!with_intent.absorb_gesture);
+        assert_eq!(with_intent.handling, WidgetEventHandling::Observed);
+        assert!(with_intent.is_consumed());
+        assert!(!with_intent.absorbs_gesture());
         assert_eq!(with_intent.intent, Some(WidgetIntent::Toggle(true)));
 
-        assert_eq!(WidgetReduceOutcome::from_consumed(true), consumed);
+        assert_eq!(WidgetReduceOutcome::from_consumed(true), observed);
         assert_eq!(WidgetReduceOutcome::from_consumed(false), ignored);
+
+        // 穷尽匹配三态枚举，确保“未消费但强吸收”非法组合在类型层面不可表达。
+        for handling in [
+            WidgetEventHandling::Ignored,
+            WidgetEventHandling::Observed,
+            WidgetEventHandling::Absorbed,
+        ] {
+            let expected = match handling {
+                WidgetEventHandling::Ignored => (false, false),
+                WidgetEventHandling::Observed => (true, false),
+                WidgetEventHandling::Absorbed => (true, true),
+            };
+            assert_eq!((handling.is_consumed(), handling.absorbs_gesture()), expected);
+        }
     }
 
     #[test]
@@ -8681,7 +8740,7 @@ mod tests {
         );
         assert_eq!(ro_outcome, WidgetReduceOutcome::absorbed());
 
-        // 观测态控件（ButtonDesc / SliderDesc / SelectDesc / TabsDesc）必须维持 absorb_gesture == false。
+        // 观测态控件（ButtonDesc / SliderDesc / SelectDesc / TabsDesc）必须维持 absorbs_gesture() == false。
         let btn_rect = Rect::new(0.0, 0.0, 100.0, 32.0);
         let btn = ButtonDesc::new(btn_rect, "Run");
         let mut btn_state = btn.initial_state();
@@ -8691,8 +8750,8 @@ mod tests {
             &pointer_down(btn_rect.center()),
             &ctx,
         );
-        assert!(btn_out.consumed);
-        assert!(!btn_out.absorb_gesture);
+        assert!(btn_out.is_consumed());
+        assert!(!btn_out.absorbs_gesture());
 
         let slider_rect = Rect::new(0.0, 0.0, 160.0, 24.0);
         let slider = SliderDesc::new(slider_rect, "Volume", 0.5, 0.0, 1.0);
@@ -8703,8 +8762,8 @@ mod tests {
             &pointer_down(slider_rect.center()),
             &ctx,
         );
-        assert!(slider_out.consumed);
-        assert!(!slider_out.absorb_gesture);
+        assert!(slider_out.is_consumed());
+        assert!(!slider_out.absorbs_gesture());
 
         let select_rect = Rect::new(0.0, 0.0, 180.0, 32.0);
         let select = SelectDesc::new(select_rect, vec!["Alpha".to_owned(), "Beta".to_owned()]);
@@ -8715,8 +8774,8 @@ mod tests {
             &pointer_down(select_rect.center()),
             &ctx,
         );
-        assert!(select_out.consumed);
-        assert!(!select_out.absorb_gesture);
+        assert!(select_out.is_consumed());
+        assert!(!select_out.absorbs_gesture());
 
         let tabs_rect = Rect::new(0.0, 0.0, 240.0, 36.0);
         let tabs = crate::tabs::TabsDesc::new(tabs_rect, &["One", "Two"]);
@@ -8727,7 +8786,7 @@ mod tests {
             &pointer_down(Vec2::new(180.0, 18.0)),
             &ctx,
         );
-        assert!(tabs_out.consumed);
-        assert!(!tabs_out.absorb_gesture);
+        assert!(tabs_out.is_consumed());
+        assert!(!tabs_out.absorbs_gesture());
     }
 }

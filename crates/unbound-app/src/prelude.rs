@@ -272,8 +272,8 @@ pub use unbound_widgets::custom_viewport::{
     CUSTOM_VIEWPORT_DEFAULT_Z, CUSTOM_VIEWPORT_RADIUS, CustomViewportDesc, emit_custom_viewport,
 };
 pub use unbound_widgets::ergonomics::{
-    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx,
-    WidgetReduceOutcome,
+    AlignX, AlignY, TextCtx, UiWidget, WidgetEventHandling, WidgetInputEvent, WidgetIntent,
+    WidgetReduceCtx, WidgetReduceOutcome,
 };
 pub use unbound_widgets::marquee::{
     DEFAULT_EDGE_AUTOSCROLL_INNER_MAX_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_MARGIN_DP,

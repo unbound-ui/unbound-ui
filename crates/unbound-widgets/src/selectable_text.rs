@@ -1077,7 +1077,7 @@ mod tests {
                 click_count: 2,
                 shift: false,
             }, &crate::WidgetReduceCtx::default()
-        ).consumed);
+        ).is_consumed());
         assert_eq!(state.selected_text(), Some("beta_two"));
 
         // 三击全选跨行完整文本。
@@ -1090,7 +1090,7 @@ mod tests {
                 click_count: 3,
                 shift: false,
             }, &crate::WidgetReduceCtx::default()
-        ).consumed);
+        ).is_consumed());
         assert_eq!(state.selected_text(), Some("alpha beta_two\ngamma delta"));
     }
 
@@ -1104,14 +1104,14 @@ mod tests {
             id: unbound_input::CommandId::new(unbound_input::commands::builtin_commands::TEXT_SELECT_ALL),
             phase: unbound_input::TriggerPhase::Press,
         };
-        assert!(desc.reduce(&mut state, rect, &cmd_select_all, &crate::WidgetReduceCtx::default()).consumed);
+        assert!(desc.reduce(&mut state, rect, &cmd_select_all, &crate::WidgetReduceCtx::default()).is_consumed());
         assert_eq!(state.selected_text(), Some("Sync complete"));
 
         let cmd_copy = WidgetInputEvent::Command {
             id: unbound_input::CommandId::new(unbound_input::commands::builtin_commands::TEXT_COPY),
             phase: unbound_input::TriggerPhase::Press,
         };
-        assert!(desc.reduce(&mut state, rect, &cmd_copy, &crate::WidgetReduceCtx::default()).consumed);
+        assert!(desc.reduce(&mut state, rect, &cmd_copy, &crate::WidgetReduceCtx::default()).is_consumed());
         assert_eq!(
             state.take_pending_clipboard_copy().as_deref(),
             Some("Sync complete")

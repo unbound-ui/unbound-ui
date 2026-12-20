@@ -259,7 +259,7 @@ fn calendar_date_picker_open_flyout_renders_calendar_and_reduces_clicks() {
             },
             &unbound_widgets::WidgetReduceCtx::default(),
         )
-        .consumed;
+        .is_consumed();
     assert!(toggled);
     assert!(
         interactive.open,

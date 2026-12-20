@@ -2950,7 +2950,7 @@ mod tests {
             },
             &WidgetReduceCtx::default(),
         );
-        assert!(outcome.consumed);
+        assert!(outcome.is_consumed());
         let first = state.notice_body_scroll_y();
         assert!(first.is_some_and(|offset| (offset - TOAST_WHEEL_STEP).abs() < 0.01));
 
@@ -2987,7 +2987,7 @@ mod tests {
             },
             &WidgetReduceCtx::default(),
         );
-        assert!(!collapsed_outcome.consumed);
+        assert!(!collapsed_outcome.is_consumed());
         assert_eq!(collapsed_state.notice_body_scroll_y(), None);
 
         // 宿主侧同一套 `scroll_body_by` 口径同样生效并被夹紧。

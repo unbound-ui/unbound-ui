@@ -1119,7 +1119,7 @@ mod tests {
             },
             &WidgetReduceCtx::new(55),
         );
-        assert!(outcome.consumed);
+        assert!(outcome.is_consumed());
         assert_eq!(
             outcome.intent,
             Some(WidgetIntent::Activate {

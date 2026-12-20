@@ -409,7 +409,7 @@ fn declarative_text_input_scrolls_with_caret_hits_scrolled_offset_and_resets_on_
         &WidgetInputEvent::Paste(long_path.to_owned()),
         &reduce_ctx,
     );
-    assert!(paste_out.consumed);
+    assert!(paste_out.is_consumed());
     let focused = ControlState {
         focused: true,
         ..ControlState::default()
@@ -451,7 +451,7 @@ fn declarative_text_input_scrolls_with_caret_hits_scrolled_offset_and_resets_on_
         },
         &reduce_ctx,
     );
-    assert!(click_scrolled.consumed);
+    assert!(click_scrolled.is_consumed());
     let scrolled_hit_cursor = state.cursor();
     assert!(
         scrolled_hit_cursor > 8,

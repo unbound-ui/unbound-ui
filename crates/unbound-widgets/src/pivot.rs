@@ -505,7 +505,7 @@ mod tests {
                 click_count: 1,
                 shift: false,
             }, &crate::WidgetReduceCtx::default()
-        ).consumed);
+        ).is_consumed());
         assert_eq!(state.selected, 2);
         let home_cmd = WidgetInputEvent::Command {
             id: unbound_input::commands::CommandId::new(
@@ -518,14 +518,14 @@ mod tests {
             desc.rect,
             &home_cmd,
             &crate::WidgetReduceCtx::default()
-        ).consumed);
+        ).is_consumed());
         assert_eq!(state.selected, 0);
         assert!(!desc.reduce(
             &mut state,
             desc.rect,
             &home_cmd,
             &crate::WidgetReduceCtx::default()
-        ).consumed);
+        ).is_consumed());
 
         // 描述符矩形为空时，reduce 必须使用布局后的 rect 判定命中。
         let zero_desc = PivotDesc::new(Rect::ZERO, &["Overview", "Activity", "Settings"]);
@@ -542,7 +542,7 @@ mod tests {
                 click_count: 1,
                 shift: false,
             }, &crate::WidgetReduceCtx::default()
-        ).consumed);
+        ).is_consumed());
         assert_eq!(state.selected, 1);
     }
 }

@@ -359,12 +359,12 @@ impl<A: Application> AppRuntime<A> {
                 };
                 let candidate =
                     widget.reduce_erased(select_key, rect, &w_evt, &reduce_ctx, &mut store);
-                if candidate.consumed {
+                if candidate.is_consumed() {
                     outcome = candidate;
                     break;
                 }
             }
-            if !outcome.consumed {
+            if !outcome.is_consumed() {
                 let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
                 outcome = widget.reduce_erased(select_key, rect, &w_evt, &reduce_ctx, &mut store);
             }
@@ -376,7 +376,7 @@ impl<A: Application> AppRuntime<A> {
                 st.and_then(|s| s.highlighted),
             )
         };
-        if !outcome.consumed {
+        if !outcome.is_consumed() {
             return None;
         }
         let mut dirty = DirtyFlags::ALL;
@@ -476,12 +476,12 @@ impl<A: Application> AppRuntime<A> {
                 };
                 let candidate =
                     widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);
-                if candidate.consumed {
+                if candidate.is_consumed() {
                     outcome = candidate;
                     break;
                 }
             }
-            if !outcome.consumed {
+            if !outcome.is_consumed() {
                 let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
                 outcome =
                     widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);
@@ -493,7 +493,7 @@ impl<A: Application> AppRuntime<A> {
                 st.and_then(unbound_widgets::ComboboxState::highlighted),
             )
         };
-        if !outcome.consumed {
+        if !outcome.is_consumed() {
             return None;
         }
         let mut dirty = DirtyFlags::ALL;
@@ -742,7 +742,7 @@ impl<A: Application> AppRuntime<A> {
             let mut store = self.widget_state.borrow_mut();
             widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store)
         };
-        if !outcome.consumed {
+        if !outcome.is_consumed() {
             return None;
         }
         let mut dirty = DirtyFlags::ALL;
@@ -1046,7 +1046,7 @@ impl<A: Application> AppRuntime<A> {
                         .get::<unbound_widgets::AddressBarState>(route.host_key)
                         .map(|st| (st.dropdown_open, st.is_breadcrumb_dropdown_open()));
                     drop(store);
-                    if outcome.consumed {
+                    if outcome.is_consumed() {
                         // 若 `AddressBar` 自行消费 `Esc` 并关闭了自身下拉，立即同步退栈 `OverlayManager` 登记。
                         if let (Some((was_dd, was_bdd)), Some((now_dd, now_bdd))) =
                             (prev_bar_ov, next_bar_ov)

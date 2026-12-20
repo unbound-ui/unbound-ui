@@ -686,7 +686,7 @@ pub use unbound_platform::{
 };
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_widgets::ergonomics::{
-    UiWidget, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome,
+    UiWidget, WidgetEventHandling, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome,
 };
 pub use unbound_widgets::slider::{Orientation, SliderOrientation};
 pub use unbound_widgets::{
@@ -1296,7 +1296,7 @@ impl<W: unbound_widgets::UiWidget> ErasedUiWidget for W {
             let state = store.use_state_or_init::<W::State>(key, || self.initial_state());
             self.reduce(state, rect, event, ctx)
         };
-        if outcome.consumed
+        if outcome.is_consumed()
             && let Some(nav_desc) = self
                 .as_any()
                 .downcast_ref::<unbound_widgets::NavigationViewDesc>()
@@ -1849,8 +1849,6 @@ pub enum AppEvent {
     /// 原生窗口关闭请求（如 `Alt+F4` 或任务栏关窗）；应用可选择拦截或显式调用关窗命令。
     CloseRequested,
     /// 窗口遮挡状态变更（`true` 表示窗口完全不可见/被遮挡，可跳过高耗渲染与后台动画）。
-    Occluded(bool),
-    /// 窗口遮挡状态变更（与 [`Self::Occluded`] 同义，供新生命周期监听统一匹配）。
     WindowOccluded(bool),
     /// 窗口最小化状态变更（`true` 表示已最小化，后台动画/视频背景应自动暂停）。
     WindowMinimized(bool),
@@ -35891,15 +35889,13 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
-    /// 同步窗口遮挡状态并在状态变化时向应用派发 [`AppEvent::Occluded`] 与 [`AppEvent::WindowOccluded`]。
+    /// 同步窗口遮挡状态并在状态变化时向应用单发 [`AppEvent::WindowOccluded`]。
     pub fn set_window_occluded(&mut self, occluded: bool) -> DirtyFlags {
         if self.ctx.window_occluded == occluded {
             return DirtyFlags::NONE;
         }
         self.ctx.window_occluded = occluded;
-        let legacy = self.dispatch(AppEvent::Occluded(occluded));
-        let modern = self.dispatch(AppEvent::WindowOccluded(occluded));
-        legacy.merge(modern)
+        self.dispatch(AppEvent::WindowOccluded(occluded))
     }
 
     /// 同步窗口最小化状态并在状态变化时向应用派发 [`AppEvent::WindowMinimized`]。
@@ -37269,7 +37265,7 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.clipboard_set(&copy_text);
         }
         let mut dirty = DirtyFlags::NONE;
-        if reduce_outcome.consumed || reduce_outcome.absorb_gesture {
+        if reduce_outcome.is_consumed() {
             let is_split_pane = self.is_split_widget_key(owner_key);
             if rebuild_on_change || is_split_pane {
                 self.force_rebuild = true;
@@ -40307,7 +40303,7 @@ impl<A: Application> AppRuntime<A> {
                                         &reduce_ctx,
                                         &mut store,
                                     )
-                                    .consumed;
+                                    .is_consumed();
                                 drop(store);
                                 if changed {
                                     if self.sync_form_binding(prev_key) {
@@ -40331,7 +40327,7 @@ impl<A: Application> AppRuntime<A> {
                             .with_modifiers(self.current_pointer_modifiers());
                         let changed = widget
                             .reduce_erased(target_key, rect, &w_evt, &reduce_ctx, &mut store)
-                            .consumed;
+                            .is_consumed();
                         drop(store);
                         if changed {
                             if self.sync_form_binding(target_key) {
@@ -40606,7 +40602,7 @@ impl<A: Application> AppRuntime<A> {
                                     &mut store,
                                 );
                                 let changed =
-                                    reduce_outcome.consumed || reduce_outcome.absorb_gesture;
+                                    reduce_outcome.is_consumed();
                                 let pending_copy = Self::take_widget_pending_clipboard_copy(
                                     widget.as_ref(),
                                     owner_key,
@@ -40616,14 +40612,14 @@ impl<A: Application> AppRuntime<A> {
                                 if let Some(copy_text) = pending_copy {
                                     self.ctx.clipboard_set(&copy_text);
                                 }
-                                if reduce_outcome.absorb_gesture {
+                                if reduce_outcome.absorbs_gesture() {
                                     self.pointer_gesture_absorption
                                         .begin_widget(owner_key, *button);
                                     widget_gesture_absorbed = true;
                                 }
                                 if changed {
                                     let is_split_pane = self.is_split_widget_key(owner_key);
-                                    if reduce_outcome.absorb_gesture || is_split_pane {
+                                    if reduce_outcome.absorbs_gesture() || is_split_pane {
                                         self.force_rebuild = true;
                                         widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                                     } else if self.sync_form_binding(owner_key) {
@@ -40652,7 +40648,7 @@ impl<A: Application> AppRuntime<A> {
                             .with_modifiers(self.current_pointer_modifiers());
                         let changed = widget
                             .reduce_erased(resolved_node, rect, &w_evt, &reduce_ctx, &mut store)
-                            .consumed;
+                            .is_consumed();
                         drop(store);
                         if changed {
                             self.force_rebuild = true;
@@ -40671,7 +40667,7 @@ impl<A: Application> AppRuntime<A> {
                     let mut store = self.widget_state.borrow_mut();
                     let changed = widget
                         .reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store)
-                        .consumed;
+                        .is_consumed();
                     drop(store);
                     if changed {
                         if self.sync_form_binding(owner_key) {
@@ -40697,7 +40693,7 @@ impl<A: Application> AppRuntime<A> {
                         let mut store = self.widget_state.borrow_mut();
                         let changed = widget
                             .reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store)
-                            .consumed;
+                            .is_consumed();
                         drop(store);
                         if changed {
                             let is_split_pane = {
@@ -40747,7 +40743,7 @@ impl<A: Application> AppRuntime<A> {
                         let mut store = self.widget_state.borrow_mut();
                         let changed = widget
                             .reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store)
-                            .consumed;
+                            .is_consumed();
                         drop(store);
                         if changed {
                             self.force_rebuild = true;
@@ -40793,7 +40789,7 @@ impl<A: Application> AppRuntime<A> {
                         let mut store = self.widget_state.borrow_mut();
                         let reduce_outcome =
                             widget.reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store);
-                        let changed = reduce_outcome.consumed;
+                        let changed = reduce_outcome.is_consumed();
                         drop(store);
                         if changed {
                             let is_split_pane = {
@@ -40837,7 +40833,7 @@ impl<A: Application> AppRuntime<A> {
                         pending_widget_intent =
                             Some((route.host_key, route.active_sub_key, intent));
                     }
-                    if reduce_outcome.consumed {
+                    if reduce_outcome.is_consumed() {
                         if pending_widget_intent.is_none() && self.sync_form_binding(route.host_key)
                         {
                             widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
@@ -40864,7 +40860,7 @@ impl<A: Application> AppRuntime<A> {
                         pending_widget_intent =
                             Some((route.host_key, route.active_sub_key, intent));
                     }
-                    if reduce_outcome.consumed {
+                    if reduce_outcome.is_consumed() {
                         if self.path_picker_inputs.contains_key(&route.host_key) {
                             self.on_path_picker_text_changed(route.host_key);
                             widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
@@ -40966,7 +40962,7 @@ impl<A: Application> AppRuntime<A> {
                             pending_widget_intent =
                                 Some((target_key, route.active_sub_key, intent));
                         }
-                        if reduce_outcome.consumed {
+                        if reduce_outcome.is_consumed() {
                             if pending_widget_intent.is_none() && self.sync_form_binding(target_key)
                             {
                                 widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
@@ -41043,7 +41039,7 @@ impl<A: Application> AppRuntime<A> {
                                     pending_widget_intent =
                                         Some((target_key, route.active_sub_key, intent));
                                 }
-                                if reduce_outcome.consumed {
+                                if reduce_outcome.is_consumed() {
                                     widget_dirty = widget_dirty
                                         .merge(self.drain_panel_stack_header_action(target_key));
                                     if pending_widget_intent.is_none()
@@ -41074,7 +41070,7 @@ impl<A: Application> AppRuntime<A> {
                                 &reduce_ctx,
                                 &mut store,
                             );
-                            let changed = reduce_outcome.consumed;
+                            let changed = reduce_outcome.is_consumed();
                             if let Some(intent) = reduce_outcome.intent {
                                 pending_widget_intent =
                                     Some((target_key, route.active_sub_key, intent));
@@ -41159,7 +41155,7 @@ impl<A: Application> AppRuntime<A> {
                             pending_widget_intent =
                                 Some((route.host_key, route.active_sub_key, intent));
                         }
-                        if reduce_outcome.consumed {
+                        if reduce_outcome.is_consumed() {
                             if pending_widget_intent.is_none()
                                 && self.sync_form_binding(route.host_key)
                             {
@@ -45538,6 +45534,7 @@ mod tests {
     fn window_occluded_dispatches_only_on_state_transition() {
         struct OcclusionApp {
             transitions: Vec<bool>,
+            total_events: usize,
         }
 
         impl Application for OcclusionApp {
@@ -45551,7 +45548,8 @@ mod tests {
                 event: AppEvent,
                 _: &mut AppContext,
             ) -> EventOutcome {
-                if let AppEvent::Occluded(occluded) = event {
+                self.total_events += 1;
+                if let AppEvent::WindowOccluded(occluded) = event {
                     self.transitions.push(occluded);
                     return EventOutcome::new(DirtyFlags::PAINT);
                 }
@@ -45564,6 +45562,7 @@ mod tests {
         let mut rt = AppRuntime::new(
             OcclusionApp {
                 transitions: Vec::new(),
+                total_events: 0,
             },
             Vec2::new(640.0, 480.0),
         );
@@ -45575,6 +45574,7 @@ mod tests {
         assert_ne!(rt.set_window_occluded(false), DirtyFlags::NONE);
         assert!(!rt.context().is_window_occluded());
         assert_eq!(rt.app().transitions, vec![true, false]);
+        assert_eq!(rt.app().total_events, 2);
     }
 
     #[test]

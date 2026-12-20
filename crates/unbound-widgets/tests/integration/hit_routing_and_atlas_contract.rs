@@ -104,7 +104,7 @@ fn pivot_reduce_uses_laid_out_rect_instead_of_zero_desc_rect() {
             },
             &unbound_widgets::WidgetReduceCtx::default(),
         )
-        .consumed;
+        .is_consumed();
     assert!(
         changed_to_1,
         "clicking the second pivot tab with laid_out rect must update state"
@@ -125,7 +125,7 @@ fn pivot_reduce_uses_laid_out_rect_instead_of_zero_desc_rect() {
             },
             &unbound_widgets::WidgetReduceCtx::default(),
         )
-        .consumed;
+        .is_consumed();
     assert!(
         changed_to_2,
         "clicking the third pivot tab with laid_out rect must update state"

@@ -1949,7 +1949,7 @@ mod tests {
             &ctx,
         );
         assert_eq!(down, WidgetReduceOutcome::consumed());
-        assert!(!down.absorb_gesture);
+        assert!(!down.absorbs_gesture());
         assert!(!state.is_copied());
 
         let up = desc.reduce(

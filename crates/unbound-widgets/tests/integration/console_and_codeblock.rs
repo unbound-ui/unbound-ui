@@ -154,7 +154,7 @@ fn terminal_view_50k_lines_o1_virtualization_clip_and_ephemeral_scroll() {
             &WidgetInputEvent::KeyDown(KeyChord::new(KeyName::Named("End"))),
             &unbound_widgets::WidgetReduceCtx::default(),
         )
-        .consumed;
+        .is_consumed();
     assert!(state.follow_tail_active);
     let bottom_scroll = state.scroll_y;
     assert!(bottom_scroll > 0.0);
@@ -168,7 +168,7 @@ fn terminal_view_50k_lines_o1_virtualization_clip_and_ephemeral_scroll() {
             },
             &unbound_widgets::WidgetReduceCtx::default(),
         )
-        .consumed;
+        .is_consumed();
     assert!(!state.follow_tail_active);
     assert!(state.scroll_y < bottom_scroll);
 
@@ -179,7 +179,7 @@ fn terminal_view_50k_lines_o1_virtualization_clip_and_ephemeral_scroll() {
             &WidgetInputEvent::KeyDown(KeyChord::new(KeyName::Named("End"))),
             &unbound_widgets::WidgetReduceCtx::default(),
         )
-        .consumed;
+        .is_consumed();
     assert!(state.follow_tail_active);
     assert!((state.scroll_y - bottom_scroll).abs() < 1.0);
 }
