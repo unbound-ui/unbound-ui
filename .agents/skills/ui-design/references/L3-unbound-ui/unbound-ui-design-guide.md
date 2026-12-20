@@ -20,7 +20,8 @@
 | :--- | :--- | :--- |
 | 规划页面骨架、间距、圆角、材质层级或验证三档密度 | [density-and-layout.md](references/density-and-layout.md) | 共享基因 + 三档像素步距、页面骨架与零布局扰动 |
 | 按交互意图挑选控件，或纠结近似控件选哪一个 | [control-selection.md](references/control-selection.md) | 交互意图决策树、分类索引与近似控件对比 |
-| 设计弹层、菜单、模态、停靠抽屉、悬浮工具条/HUD、Toast 或 Tooltip | [overlays-and-floating-chrome.md](references/overlays-and-floating-chrome.md) | 五类官方浮层、材质/内边距、Accent 预算与交互硬契约 |
+| 设计弹层、菜单、模态、停靠抽屉、悬浮工具条/HUD 或 Tooltip | [overlays-and-floating-chrome.md](references/overlays-and-floating-chrome.md) | 五类官方浮层、材质/内边距、Accent 预算与交互硬契约 |
+| 设计或审查通知、Toast、InfoBar、弹窗去重防滥用或耗时任务进度条（实时速率、多阶段双层进度） | [notifications-and-progress.md](references/notifications-and-progress.md) | 四步定性决策树、单一反馈源/同源去重、实时速率与双层进度条规范 |
 | 设计状态反馈、徽标/角标、表格/状态栏/设置页去噪或核对色彩/排版/圆角克制 | [visual-restraint-and-badges.md](references/visual-restraint-and-badges.md) | Calm/Neutral-First、L0–L5 反馈谱系、`InfoBadge`/Tag 边界与三大去噪范式 |
 | 设计/改造设置页、设置卡片、应用/扩展列表或更新页 | 技能 **`win11-settings-design`** | 设置页唯一像素级真源（直接转交，不重复复写） |
 | 决定图标是否上色、选单色/双色/多色或 `unbound-icons` API | `<unbound-ui-root>/docs/icon-style-guide.md` | T0–T4 五层图标色彩决策矩阵真源 |
@@ -35,8 +36,8 @@
 3. **禁止裸拼浮层与野生 Z 序**：所有浮层与常驻悬浮面必须按 [overlays-and-floating-chrome.md](references/overlays-and-floating-chrome.md) 走标准通道、`ZBand`、`SurfaceChrome::overlay`（联动 `Token::SURFACE_TOP_HIGHLIGHT` 与 `OverlayElevationTier` 五档阴影）、`FloatingSurfaceDesc::compact_toolbar` 与三档 `OverlayPaddingPreset`，本仓零临时豁免（`LEGACY_EXEMPTIONS == {}`），严禁裸 `.portal_root()`、魔法 `.z_index()` 或手写 `OVERLAY_BG`。
 4. **默认单色图标，内容优先**：工具栏、菜单、HUD 与常规列表行默认 T0 单色（或 T1 主题双色），把彩色留给真实媒体缩略图、T3 实体对象与 T4 顶层导航/品牌。
 5. **溢出与持久化显式声明**：可滚动区域与可调尺寸浮层显式声明 `ScrollPersistence` / `UiStateScope`，避免无意图落盘或丢失用户状态。
-6. **不打断连续工作流**：非破坏性状态提示用 `InfoBar` / `Toast` / `TaskHud` / `TeachingTip`，仅在需要阻断确认时使用 `ContentDialog` / `StandardModal`。
+6. **通知定性与单一反馈源红线**：严格按 [notifications-and-progress.md](references/notifications-and-progress.md) 四步定性选型；控件自身已呈现状态的常规成功操作零弹窗；单次动作最多触发 1 种通知通道并绑定 `dedup_key` 原地替换，由单一协调层统一派发，杜绝 `InfoBar` + `CompactPill` + `StandardCard` 多重弹窗与堆叠。
 7. **禁止中途插入与布局扰动（Zero Layout Shift）**：工具栏固定前缀顺序与宽度永久锁定，上下文动态项一律尾部追加并优先溢出折叠；**动作按钮加载态** spinner 与文本间距保持 `6–8px` 且加载期间锁定按钮宽度，避免推挤兄弟控件；严禁在工作区内容上方流内插入条件横幅或筛选芯片条下推视口，详见 [density-and-layout.md](references/density-and-layout.md)。
 8. **浮层视觉克制与 Accent 实心预算**：每张浮层/每区块最多 1 个 `Token::PRIMARY` 主 CTA（`StandardModal` 双区 `SURFACE_SUNKEN` 托盘内置多余主按钮自动降级）；多选/分段、工具栏开关与单选列表走柔底 + 指示条，禁止大药丸按钮进入桌面浮层（历史 `ButtonDesc::pill_filter` 已物理移除），暗色浮层统一走低饱和防透脏亚克力，详见 [overlays-and-floating-chrome.md](references/overlays-and-floating-chrome.md) 与 `<unbound-ui-root>/docs/adr/0127-dark-transient-acrylic-restrained-selection-and-layout-stability.md`。
 9. **视觉克制与 Badge 去噪红线**：默认中性基底优先，静态属性走纯次级文本或微图标，严禁表格/状态栏/设置卡堆砌高饱和彩色大药丸或常驻不可消除角标；`InfoBadge` 仅限瞬态可消除提醒且同容器禁混用类型/尺寸，详见 [visual-restraint-and-badges.md](references/visual-restraint-and-badges.md)。
-10. **耗时操作进度与已耗时反馈红线**：所有耗时操作（扫描、导入导出、迁移、索引、远程拉取等）必须尽可能提供可见进度（`ProgressBar` / `ProgressDesc::circular` 搭配计数、百分比或阶段）；实在无法估算总量时，也必须展示旋转加载指示器（`ProgressRing` / 不确定进度，设置卡图标槽可用 `SettingsIconSlot::spinner()`）+ **实时已耗时（elapsed time）**，杜绝静止无反馈假死态。
+10. **耗时进度、实时速率与多阶段双层进度红线**：所有耗时操作（下载、扫描、导入导出、迁移、索引等）必须按 [notifications-and-progress.md](references/notifications-and-progress.md) 提供进度条 + 专属单位实时速率（`MB/s` / `文件/秒` / `条/秒`，250–500ms 平滑节流）+ ETA；多阶段任务采用「总体大进度条 + 当前阶段小进度条」双层结构；无法估算总量时展示不确定态动效 + 已处理计数 + 实时已耗时，杜绝静止假死态。

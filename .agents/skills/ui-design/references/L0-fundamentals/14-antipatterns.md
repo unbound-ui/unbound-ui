@@ -39,6 +39,9 @@ These are the failure modes of LLM-written interfaces specifically. They matter 
 | 22 | **Copy cites a non-existent “ghost button”** | Instructional text copied from a save-button model onto an instant-apply screen | `§2.1` | Verify every UI label cited in guidance copy exists on the current screen |
 | 23 | **Toolbar mixes outlined and borderless peer buttons** | Per-button styling chosen locally instead of by action rank | `§2.8` | Use one consistent visual variant across peer actions in the same toolbar or group |
 | 24 | **Card title duplicates its adjacent button label** | Same noun phrase reused for both heading and action | `§2.5` | Name the object/capability in the heading (noun) and the operation on the button (verb) |
+| 25 | **Multiple notification channels fire for one action** | Inline banner, toast, and corner card each emit independently without a single feedback source | `§2.4 §8.4` | One action produces at most one feedback channel; in-place controls (toggles, filters, sorts) need zero popup on success |
+| 26 | **Rapid repeated actions stack duplicate toasts** | No logical deduplication key, so toggling off/on piles conflicting notifications | `§8.4` | Key notifications by source and replace in place instead of stacking; aggregate batch loops into one summary |
+| 27 | **Long-running progress bar omits rate or stage hierarchy** | Single flat bar without throughput or phase breakdown leaves users guessing whether work is stalled | `§8.4` | Show smoothed real-time throughput (items/s, records/s, or bytes/s) and ETA; use an outer overall bar plus an inner current-stage bar for multi-phase tasks |
 
 **The pattern behind the pattern:** almost every entry is a *local* decision that is individually defensible and wrong in aggregate. Generation is local; design is global. That is the structural reason a generate-only flow needs the audit pass described in `SKILL.md` → *Composing with design generators*.
 
