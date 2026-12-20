@@ -1,6 +1,6 @@
 ---
 id: 2026-12-20-alert-fluent2-infobar-no-accent-bar
-kind: breaking-api
+kind: breaking
 crates:
   - unbound-widgets
   - unbound-settings
