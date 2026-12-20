@@ -582,10 +582,14 @@ pub struct SettingsViewState {
     pub nav_drawer_open: bool,
     /// 圆角系统自定义超椭圆曲率滑块的最新瞬态值缓冲。
     pub corner_custom_n_input: f32,
-    /// 外框与焦点主宽度滑块的最新瞬态值缓冲。
+    /// 外框主宽度滑块的最新瞬态值缓冲。
     pub outline_primary_width_input: f32,
-    /// 外框与焦点外扩贴合间距滑块的最新瞬态值缓冲。
+    /// 外扩贴合间距滑块的最新瞬态值缓冲。
     pub outline_outset_gap_input: f32,
+    /// 外框主宽度「自定义」下拉模式的非持久化粘性标志（选中自定义后即使数值等于预设或拖过预设也不收起）。
+    pub outline_primary_width_custom_active: bool,
+    /// 外扩贴合间距「自定义」下拉模式的非持久化粘性标志（选中自定义后即使数值等于预设或拖过预设也不收起）。
+    pub outline_outset_gap_custom_active: bool,
     /// 窗口后景效果强度滑块的最新瞬态值缓冲。
     pub backdrop_strength_input: f32,
     /// 全局加载占位延迟滑块的最新瞬态值缓冲（毫秒，`0..=1000`）。
@@ -709,6 +713,8 @@ impl Default for SettingsViewState {
             corner_custom_n_input: CORNER_N_ROUND,
             outline_primary_width_input: DEFAULT_OUTLINE_PRIMARY_WIDTH,
             outline_outset_gap_input: DEFAULT_OUTLINE_OUTSET_GAP,
+            outline_primary_width_custom_active: false,
+            outline_outset_gap_custom_active: false,
             backdrop_strength_input: DEFAULT_BACKDROP_STRENGTH,
             loading_delay_ms_input: DEFAULT_LOADING_FEEDBACK_DELAY_MS,
             tab_fixed_width_input: DEFAULT_TAB_FIXED_WIDTH,
@@ -1136,6 +1142,8 @@ pub fn reset_builtin_module(
             });
             let _ =
                 store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &UiAppearanceExtras::default());
+            view_state.outline_primary_width_custom_active = false;
+            view_state.outline_outset_gap_custom_active = false;
         }
         BuiltinSettingsModule::Background => {
             let _ = store.update_builtin(BuiltinModuleId::Background, |b| {
@@ -1240,6 +1248,8 @@ pub fn reset_all_settings(store: &mut SettingsStore, view_state: &mut SettingsVi
     view_state.network_save_error = None;
     view_state.updates_runtime = UpdateSettingsState::default();
     view_state.session_prompt_decisions = PromptDecisionStore::default();
+    view_state.outline_primary_width_custom_active = false;
+    view_state.outline_outset_gap_custom_active = false;
     view_state.install_artifacts.discard_pending();
 }
 

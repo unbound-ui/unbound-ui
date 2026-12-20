@@ -312,7 +312,6 @@ fn builtin_settings_all_selects_e2e_zero_rebound_and_zero_deserialize_errors() {
         for section in [
             "appearance.accent",
             "appearance.corner_system",
-            "appearance.outline_focus",
             "appearance.animations",
         ] {
             ensure_section_expanded(&mut vs, section);

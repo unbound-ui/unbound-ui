@@ -716,6 +716,30 @@ impl SettingsActionDecoder {
             };
             return Some(SettingsEvent::FocusVisualPolicyChanged(policy));
         }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_OUTLINE_WIDTH_KEY,
+            OUTLINE_PRIMARY_WIDTH_PRESETS.len() + 1,
+        ) {
+            if let Some(&width) = OUTLINE_PRIMARY_WIDTH_PRESETS.get(idx) {
+                view_state.outline_primary_width_custom_active = false;
+                view_state.outline_primary_width_input = width;
+                return Some(SettingsEvent::OutlinePrimaryWidthChanged(width));
+            }
+            view_state.outline_primary_width_custom_active = true;
+            return None;
+        }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_OUTLINE_GAP_KEY,
+            OUTLINE_OUTSET_GAP_PRESETS.len() + 1,
+        ) {
+            if let Some(&gap) = OUTLINE_OUTSET_GAP_PRESETS.get(idx) {
+                view_state.outline_outset_gap_custom_active = false;
+                view_state.outline_outset_gap_input = gap;
+                return Some(SettingsEvent::OutlineOutsetGapChanged(gap));
+            }
+            view_state.outline_outset_gap_custom_active = true;
+            return None;
+        }
         if let Some(idx) = match_idx(SETTINGS_SELECT_TAB_WIDTH_MODE_KEY, 2) {
             let mode = match idx {
                 0 => TabWidthModePreference::Adaptive,
@@ -1107,10 +1131,6 @@ impl SettingsActionDecoder {
             view_state.toggle_section("appearance.corner_system");
             return None;
         }
-        if action_key == SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY {
-            view_state.toggle_section("appearance.outline_focus");
-            return None;
-        }
         if action_key == SETTINGS_EXPANDER_ANIMATIONS_KEY {
             view_state.toggle_section("appearance.animations");
             return None;
@@ -1379,16 +1399,6 @@ impl SettingsActionDecoder {
                     _ => return None,
                 };
                 Some(SettingsEvent::SurfaceStyleChanged(style))
-            }
-            KIND_OUTLINE_WIDTH_PRESET => {
-                let width = *OUTLINE_PRIMARY_WIDTH_PRESETS.get(payload as usize)?;
-                view_state.outline_primary_width_input = width;
-                Some(SettingsEvent::OutlinePrimaryWidthChanged(width))
-            }
-            KIND_OUTLINE_GAP_PRESET => {
-                let gap = *OUTLINE_OUTSET_GAP_PRESETS.get(payload as usize)?;
-                view_state.outline_outset_gap_input = gap;
-                Some(SettingsEvent::OutlineOutsetGapChanged(gap))
             }
             KIND_BACKDROP => {
                 let backdrop = match payload {

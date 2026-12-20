@@ -7306,38 +7306,32 @@ fn outline_focus_events_reduce_clamp_and_reset_module() {
 #[test]
 fn outline_focus_bilingual_search_hits_and_action_decoder_work() {
     use super::view::{
-        SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY, SETTINGS_SELECT_FOCUS_POLICY_KEY,
-        SETTINGS_SLIDER_OUTLINE_GAP_KEY, SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, SettingsActionDecoder,
+        OUTLINE_OUTSET_GAP_PRESETS, OUTLINE_PRIMARY_WIDTH_PRESETS,
+        SETTINGS_SELECT_FOCUS_POLICY_KEY, SETTINGS_SELECT_OUTLINE_GAP_KEY,
+        SETTINGS_SELECT_OUTLINE_WIDTH_KEY, SETTINGS_SLIDER_OUTLINE_GAP_KEY,
+        SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, SettingsActionDecoder,
     };
     use unbound_app::settings::select_option_key;
     use unbound_input::FocusVisualPolicy;
 
     let registry = SettingsRegistry::with_default_modules();
     let queries = [
-        ("外框", Locale::ZhCn, "appearance.outline_focus"),
-        ("选框", Locale::ZhCn, "appearance.outline_focus"),
-        ("焦点环", Locale::ZhCn, "appearance.outline_focus"),
-        (
-            "贴合间距",
-            Locale::ZhCn,
-            "appearance.outline_focus.outset_gap",
-        ),
+        ("外框", Locale::ZhCn, "appearance.outline_primary_width"),
+        ("选框", Locale::ZhCn, "appearance.outline_primary_width"),
+        ("贴合间距", Locale::ZhCn, "appearance.outline_outset_gap"),
         (
             "焦点显示策略",
             Locale::ZhCn,
-            "appearance.outline_focus.policy",
+            "appearance.focus_visual_policy",
         ),
-        ("outline", Locale::EnUs, "appearance.outline_focus"),
-        ("focus ring", Locale::EnUs, "appearance.outline_focus"),
-        (
-            "outset gap",
-            Locale::EnUs,
-            "appearance.outline_focus.outset_gap",
-        ),
+        ("焦点环", Locale::ZhCn, "appearance.focus_visual_policy"),
+        ("outline", Locale::EnUs, "appearance.outline_primary_width"),
+        ("outset gap", Locale::EnUs, "appearance.outline_outset_gap"),
+        ("focus ring", Locale::EnUs, "appearance.focus_visual_policy"),
         (
             "focus policy",
             Locale::EnUs,
-            "appearance.outline_focus.policy",
+            "appearance.focus_visual_policy",
         ),
     ];
     for (query, locale, expected_id) in queries {
@@ -7362,11 +7356,12 @@ fn outline_focus_bilingual_search_hits_and_action_decoder_work() {
     let state = SettingsStore::default();
     let mut view_state = SettingsViewState::default();
 
-    // 折叠卡展开/收起切换。
-    assert!(!view_state.is_section_expanded("appearance.outline_focus"));
+    // 下拉选择末项「自定义」置粘性标志为 true 且不改值；拖滑条经过预设值不关闭粘性标志；切回预设值关闭标志。
+    assert!(!view_state.outline_primary_width_custom_active);
+    let custom_width_idx = OUTLINE_PRIMARY_WIDTH_PRESETS.len();
     assert_eq!(
         SettingsActionDecoder::decode_with_locale(
-            SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY,
+            select_option_key(SETTINGS_SELECT_OUTLINE_WIDTH_KEY, custom_width_idx),
             &state,
             &mut view_state,
             &registry,
@@ -7374,9 +7369,23 @@ fn outline_focus_bilingual_search_hits_and_action_decoder_work() {
         ),
         None
     );
-    assert!(view_state.is_section_expanded("appearance.outline_focus"));
+    assert!(view_state.outline_primary_width_custom_active);
 
-    // 滑块同步与解码。
+    assert!(!view_state.outline_outset_gap_custom_active);
+    let custom_gap_idx = OUTLINE_OUTSET_GAP_PRESETS.len();
+    assert_eq!(
+        SettingsActionDecoder::decode_with_locale(
+            select_option_key(SETTINGS_SELECT_OUTLINE_GAP_KEY, custom_gap_idx),
+            &state,
+            &mut view_state,
+            &registry,
+            Locale::ZhCn,
+        ),
+        None
+    );
+    assert!(view_state.outline_outset_gap_custom_active);
+
+    // 滑块同步与解码（拖拽经过预设值 3.0 / 2.0 不关闭自定义标志）。
     let ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
     ctx.set_slider_value(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, 3.0);
     ctx.set_slider_value(SETTINGS_SLIDER_OUTLINE_GAP_KEY, 2.0);
@@ -7396,6 +7405,7 @@ fn outline_focus_bilingual_search_hits_and_action_decoder_work() {
         ),
         Some(SettingsEvent::OutlinePrimaryWidthChanged(3.0))
     );
+    assert!(view_state.outline_primary_width_custom_active);
     assert_eq!(
         SettingsActionDecoder::decode_with_locale(
             SETTINGS_SLIDER_OUTLINE_GAP_KEY,
@@ -7406,6 +7416,31 @@ fn outline_focus_bilingual_search_hits_and_action_decoder_work() {
         ),
         Some(SettingsEvent::OutlineOutsetGapChanged(2.0))
     );
+    assert!(view_state.outline_outset_gap_custom_active);
+
+    // 下拉切回预设值：关闭自定义标志并写入预设值。
+    assert_eq!(
+        SettingsActionDecoder::decode_with_locale(
+            select_option_key(SETTINGS_SELECT_OUTLINE_WIDTH_KEY, 2),
+            &state,
+            &mut view_state,
+            &registry,
+            Locale::EnUs,
+        ),
+        Some(SettingsEvent::OutlinePrimaryWidthChanged(2.0))
+    );
+    assert!(!view_state.outline_primary_width_custom_active);
+    assert_eq!(
+        SettingsActionDecoder::decode_with_locale(
+            select_option_key(SETTINGS_SELECT_OUTLINE_GAP_KEY, 1),
+            &state,
+            &mut view_state,
+            &registry,
+            Locale::EnUs,
+        ),
+        Some(SettingsEvent::OutlineOutsetGapChanged(1.0))
+    );
+    assert!(!view_state.outline_outset_gap_custom_active);
 
     // 焦点显示策略下拉选项解码。
     assert_eq!(
@@ -7435,10 +7470,11 @@ fn outline_focus_bilingual_search_hits_and_action_decoder_work() {
 }
 
 #[test]
-fn outline_focus_card_renders_and_auto_expands_on_search_hit() {
+fn outline_focus_cards_render_independently_and_show_sticky_custom_sliders() {
     use super::view::{
-        SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY, SETTINGS_SELECT_FOCUS_POLICY_KEY,
-        SETTINGS_SLIDER_OUTLINE_GAP_KEY, SETTINGS_SLIDER_OUTLINE_WIDTH_KEY,
+        SETTINGS_SELECT_FOCUS_POLICY_KEY, SETTINGS_SELECT_OUTLINE_GAP_KEY,
+        SETTINGS_SELECT_OUTLINE_WIDTH_KEY, SETTINGS_SLIDER_OUTLINE_GAP_KEY,
+        SETTINGS_SLIDER_OUTLINE_WIDTH_KEY,
     };
     use unbound_app::AppRuntime;
     use unbound_math::Vec2;
@@ -7448,46 +7484,143 @@ fn outline_focus_card_renders_and_auto_expands_on_search_hit() {
     let hits = SettingsSearchIndex::search(&registry, "贴合间距", Locale::ZhCn, 8);
     let gap_hit = hits
         .into_iter()
-        .find(|h| h.item_id == "appearance.outline_focus.outset_gap")
+        .find(|h| h.item_id == "appearance.outline_outset_gap")
         .expect("outset_gap search hit must exist");
 
-    let mut view_state = SettingsViewState {
+    // 1. 默认预设态：三个独立下拉框挂载，两个自定义滑条隐藏。
+    let mut default_vs = SettingsViewState {
         active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Display),
         ..Default::default()
     };
-    view_state.navigate_to_hit(&gap_hit);
+    default_vs.navigate_to_hit(&gap_hit);
 
-    let mut rt = AppRuntime::new(
+    let mut rt_default = AppRuntime::new(
         AnimationsTestApp {
             locale: Locale::ZhCn,
             motion: MotionSettings::default(),
             sys_reduced: false,
-            view_state,
+            view_state: default_vs,
         },
         Vec2::new(1280.0, 1200.0),
     );
-    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt_default.frame(1.0 / 60.0);
     for _ in 0..30 {
-        let _ = rt.tick(0.05);
-        let _ = rt.frame(0.05);
+        let _ = rt_default.tick(0.05);
+        let _ = rt_default.frame(0.05);
     }
 
     assert!(
-        rt.widget_rect(SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY)
+        rt_default
+            .widget_rect(SETTINGS_SELECT_OUTLINE_WIDTH_KEY)
             .is_some(),
-        "outline & focus expander header must mount"
+        "outline primary width dropdown must mount"
     );
     assert!(
-        rt.widget_rect(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY).is_some(),
-        "primary width slider must mount when outline_focus is auto-expanded"
+        rt_default
+            .widget_rect(SETTINGS_SELECT_OUTLINE_GAP_KEY)
+            .is_some(),
+        "outline outset gap dropdown must mount"
     );
     assert!(
-        rt.widget_rect(SETTINGS_SLIDER_OUTLINE_GAP_KEY).is_some(),
-        "outset gap slider must mount when outline_focus is auto-expanded"
+        rt_default
+            .widget_rect(SETTINGS_SELECT_FOCUS_POLICY_KEY)
+            .is_some(),
+        "focus visual policy dropdown must mount"
     );
     assert!(
-        rt.widget_rect(SETTINGS_SELECT_FOCUS_POLICY_KEY).is_some(),
-        "focus visual policy selector must mount when outline_focus is auto-expanded"
+        rt_default
+            .widget_rect(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY)
+            .is_none(),
+        "width custom slider must stay hidden on preset value"
+    );
+    assert!(
+        rt_default
+            .widget_rect(SETTINGS_SLIDER_OUTLINE_GAP_KEY)
+            .is_none(),
+        "gap custom slider must stay hidden on preset value"
+    );
+
+    // 2. 粘性自定义态：即使当前值仍等于默认预设（1.0px / 0.0px），两滑条仍须展开。
+    let custom_vs = SettingsViewState {
+        active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+        outline_primary_width_custom_active: true,
+        outline_outset_gap_custom_active: true,
+        ..Default::default()
+    };
+    let mut rt_custom = AppRuntime::new(
+        AnimationsTestApp {
+            locale: Locale::ZhCn,
+            motion: MotionSettings::default(),
+            sys_reduced: false,
+            view_state: custom_vs,
+        },
+        Vec2::new(1280.0, 1200.0),
+    );
+    let _ = rt_custom.frame(1.0 / 60.0);
+    for _ in 0..30 {
+        let _ = rt_custom.tick(0.05);
+        let _ = rt_custom.frame(0.05);
+    }
+
+    assert!(
+        rt_custom
+            .widget_rect(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY)
+            .is_some(),
+        "primary width slider must mount when sticky custom flag is active"
+    );
+    assert!(
+        rt_custom
+            .widget_rect(SETTINGS_SLIDER_OUTLINE_GAP_KEY)
+            .is_some(),
+        "outset gap slider must mount when sticky custom flag is active"
+    );
+
+    // 3. 外观模块重置：必须清零粘性自定义标志并收起自定义滑条子卡。
+    let mut reset_store = SettingsStore::default();
+    let mut reset_vs = SettingsViewState {
+        active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+        outline_primary_width_custom_active: true,
+        outline_outset_gap_custom_active: true,
+        ..Default::default()
+    };
+    apply_event(
+        &mut reset_store,
+        &mut reset_vs,
+        &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Appearance)),
+    );
+    assert!(
+        !reset_vs.outline_primary_width_custom_active,
+        "Appearance reset must clear outline_primary_width_custom_active"
+    );
+    assert!(
+        !reset_vs.outline_outset_gap_custom_active,
+        "Appearance reset must clear outline_outset_gap_custom_active"
+    );
+    let mut rt_reset = AppRuntime::new(
+        AnimationsTestApp {
+            locale: Locale::ZhCn,
+            motion: MotionSettings::default(),
+            sys_reduced: false,
+            view_state: reset_vs,
+        },
+        Vec2::new(1280.0, 1200.0),
+    );
+    let _ = rt_reset.frame(1.0 / 60.0);
+    for _ in 0..30 {
+        let _ = rt_reset.tick(0.05);
+        let _ = rt_reset.frame(0.05);
+    }
+    assert!(
+        rt_reset
+            .widget_rect(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY)
+            .is_none(),
+        "primary width custom slider must collapse after Appearance reset"
+    );
+    assert!(
+        rt_reset
+            .widget_rect(SETTINGS_SLIDER_OUTLINE_GAP_KEY)
+            .is_none(),
+        "outset gap custom slider must collapse after Appearance reset"
     );
 }
 
@@ -7722,8 +7855,8 @@ fn appearance_and_network_cards_stack_with_win11_3px_gap() {
     let app_children: Vec<_> = rt_app.world().children(app_stack_id).collect();
     assert_eq!(
         app_children.len(),
-        7,
-        "Appearance settings_card_stack must contain all 7 core cards"
+        9,
+        "Appearance settings_card_stack must contain all 9 core cards"
     );
     for pair in app_children.windows(2) {
         let prev = rt_app.world().get(pair[0]).unwrap().world_rect;
