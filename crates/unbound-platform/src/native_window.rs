@@ -461,6 +461,37 @@ impl NativeWindow {
         }
     }
 
+    /// 查询窗口是否在 Win32 `CreateWindowExW` 创建时启用了 `WS_EX_NOREDIRECTIONBITMAP`。
+    #[must_use]
+    pub fn no_redirection_bitmap(&self) -> bool {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.no_redirection_bitmap(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => false,
+        }
+    }
+
+    /// 安装或清除 Win32 DirectComposition 轻量回调钩子（非 Win32 平台为无操作）。
+    pub fn set_composition_hook(&self, hook: Option<Arc<dyn crate::resize::Win32CompositionHook>>) {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.set_composition_hook(hook),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => {
+                let _ = hook;
+            }
+        }
+    }
+
+    /// 返回与 Win32 `wnd_proc` 共享的 DirectComposition 回调钩子槽（非 Win32 平台返回 `None`）。
+    #[must_use]
+    pub fn composition_hook_slot(&self) -> Option<crate::resize::SharedWin32CompositionHook> {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => Some(w.composition_hook_slot()),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => None,
+        }
+    }
+
     /// 设置原生窗口的物理像素裁剪区域；传入 `None` 时清除裁剪并恢复完整窗口外形。
     pub fn set_window_region(&self, region: Option<&WindowRegion>) {
         match &self.inner {

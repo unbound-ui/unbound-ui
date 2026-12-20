@@ -69,7 +69,7 @@ impl Default for BorderlessDwmConfig {
 }
 
 /// 用于自定义标题栏与窗口按钮命中测试的原子指标。
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct FrameHitMetrics {
     /// 标题栏高度（单位：逻辑像素）。为 `0` 时标题栏拖拽交由客户端逻辑判断。
     pub title_bar_height: AtomicI32,
@@ -105,6 +105,25 @@ pub struct FrameHitMetrics {
     /// 透明覆盖层模式下的动态鼠标穿透策略（为 `Some` 时非交互区返回 `HTTRANSPARENT`）。
     pub pass_through_policy:
         std::sync::RwLock<Option<crate::overlay_host::HitTestPassThroughPolicy>>,
+    /// 与 `Window` / `WindowUserData` 共享的 DirectComposition 轻量回调钩子槽。
+    pub composition_hook: crate::resize::SharedWin32CompositionHook,
+}
+
+impl core::fmt::Debug for FrameHitMetrics {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let has_hook = crate::resize::load_composition_hook(&self.composition_hook).is_some();
+        f.debug_struct("FrameHitMetrics")
+            .field("title_bar_height", &self.title_bar_height)
+            .field("scale_permille", &self.scale_permille)
+            .field("active", &self.active)
+            .field("lock_mica_active", &self.lock_mica_active)
+            .field("backdrop_extended", &self.backdrop_extended)
+            .field("backdrop_material_raw", &self.backdrop_material_raw)
+            .field("first_show_refreshed", &self.first_show_refreshed)
+            .field("resize_anchor", &self.resize_anchor)
+            .field("has_composition_hook", &has_hook)
+            .finish_non_exhaustive()
+    }
 }
 
 impl FrameHitMetrics {
@@ -121,8 +140,27 @@ impl FrameHitMetrics {
             first_show_refreshed: AtomicBool::new(false),
             resize_anchor: AtomicU8::new(crate::resize::ResizeAnchor::NONE.to_bits()),
             pass_through_policy: std::sync::RwLock::new(None),
+            composition_hook: crate::resize::new_shared_composition_hook(),
             ..Default::default()
         }
+    }
+
+    /// 绑定与 `Window` 共享的 DirectComposition 轻量回调钩子槽。
+    #[must_use]
+    pub fn with_composition_hook(
+        mut self,
+        composition_hook: crate::resize::SharedWin32CompositionHook,
+    ) -> Self {
+        self.composition_hook = composition_hook;
+        self
+    }
+
+    /// 在当前指标的回调槽中安装或清除 [`crate::resize::Win32CompositionHook`]。
+    pub fn set_composition_hook(
+        &self,
+        hook: Option<std::sync::Arc<dyn crate::resize::Win32CompositionHook>>,
+    ) {
+        crate::resize::store_composition_hook(&self.composition_hook, hook);
     }
 
     /// 设置云母/亚克力激活态锁定开关：为 `true` 时在 `WM_NCACTIVATE` 中强制传递 `WPARAM(1)`。
@@ -729,6 +767,18 @@ pub(crate) mod win32 {
                                 if GetMonitorInfoW(monitor, &mut mi).as_bool() {
                                     params.rgrc[0] = mi.rcWork;
                                 }
+                            } else if let Some((dx, dy)) =
+                                crate::resize::compute_nccalcsize_anchor_offset(
+                                    anchor,
+                                    params.rgrc[1].left,
+                                    params.rgrc[1].top,
+                                    params.rgrc[0].left,
+                                    params.rgrc[0].top,
+                                )
+                                && let Some(hook) =
+                                    crate::resize::load_composition_hook(&metrics.composition_hook)
+                            {
+                                hook.set_visual_offset(dx, dy);
                             }
                             LRESULT(wvr_flags)
                         }

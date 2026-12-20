@@ -15,6 +15,7 @@
 //! 两种模式均绝不阻塞消息循环：尺寸调整仅**记录**新尺寸，实际重建在帧内完成。
 //!
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// 默认使用的稳定窗口时长：交换链立即跟随窗口尺寸。
@@ -214,6 +215,76 @@ pub const fn resolve_nccalcsize_action(
         anchor.wvr_align_flags()
     };
     NcCalcSizeAction::AdjustAndReturn { wvr_flags }
+}
+
+/// 计算 `WM_NCCALCSIZE` 阶段用于锁定不动边的 DComp visual 偏移量 `(dx, dy)`。
+///
+/// 仅当 `anchor.is_active()` 时，按保持不动的右/下边缘分别计算：
+/// - `dx = if anchor.align_right { (old_left - new_left) as f32 } else { 0.0 }`
+/// - `dy = if anchor.align_bottom { (old_top - new_top) as f32 } else { 0.0 }`
+///
+/// 当锚点未激活或两轴偏移均为 `0.0` 时返回 `None`，避免无意义 DComp 提交。
+#[must_use]
+pub fn compute_nccalcsize_anchor_offset(
+    anchor: ResizeAnchor,
+    old_left: i32,
+    old_top: i32,
+    new_left: i32,
+    new_top: i32,
+) -> Option<(f32, f32)> {
+    if !anchor.is_active() {
+        return None;
+    }
+    let dx = if anchor.align_right {
+        old_left.saturating_sub(new_left) as f32
+    } else {
+        0.0
+    };
+    let dy = if anchor.align_bottom {
+        old_top.saturating_sub(new_top) as f32
+    } else {
+        0.0
+    };
+    if dx == 0.0 && dy == 0.0 {
+        None
+    } else {
+        Some((dx, dy))
+    }
+}
+
+/// Win32 DirectComposition 轻量回调钩子（保持 `unbound-platform` 与交换链后端解耦）。
+pub trait Win32CompositionHook: Send + Sync {
+    /// 在 `WM_NCCALCSIZE` 阶段下发用于锁定不动边的 visual 偏移量 `(dx, dy)`。
+    fn set_visual_offset(&self, dx: f32, dy: f32);
+    /// 在视觉隐身或透明度更新时下发 root visual 不透明度（`0.0..=1.0`）。
+    fn set_visual_opacity(&self, opacity: f32);
+}
+
+/// 跨 `Window`、`WindowUserData` 与 `FrameHitMetrics` 共享的回调钩子槽。
+pub type SharedWin32CompositionHook = Arc<Mutex<Option<Arc<dyn Win32CompositionHook>>>>;
+
+/// 创建空的共享 [`Win32CompositionHook`] 回调槽。
+#[must_use]
+pub fn new_shared_composition_hook() -> SharedWin32CompositionHook {
+    Arc::new(Mutex::new(None))
+}
+
+/// 克隆当前已安装的回调钩子，便于在锁外调用以避免重入死锁。
+#[must_use]
+pub fn load_composition_hook(
+    slot: &SharedWin32CompositionHook,
+) -> Option<Arc<dyn Win32CompositionHook>> {
+    slot.lock().ok().and_then(|guard| guard.clone())
+}
+
+/// 更新共享回调槽中的 [`Win32CompositionHook`] 实例。
+pub fn store_composition_hook(
+    slot: &SharedWin32CompositionHook,
+    hook: Option<Arc<dyn Win32CompositionHook>>,
+) {
+    if let Ok(mut guard) = slot.lock() {
+        *guard = hook;
+    }
 }
 
 /// 追踪窗口尺寸并决定交换链何时跟随重建。
@@ -713,5 +784,78 @@ mod tests {
             resolve_nccalcsize_action(false, false, false, false, true, ResizeAnchor::NONE),
             NcCalcSizeAction::AdjustAndReturn { wvr_flags: 0 }
         );
+    }
+
+    #[test]
+    fn compute_nccalcsize_anchor_offset_tracks_only_active_fixed_edges() {
+        // 锚点未激活时，即使原点变化也不产生偏移。
+        assert_eq!(
+            compute_nccalcsize_anchor_offset(ResizeAnchor::NONE, 200, 150, 180, 120),
+            None
+        );
+        // 仅左边缘拖拽：dx = old_left - new_left，dy 恒为 0。
+        let left = ResizeAnchor::new(true, false);
+        assert_eq!(
+            compute_nccalcsize_anchor_offset(left, 200, 150, 180, 120),
+            Some((20.0, 0.0))
+        );
+        assert_eq!(
+            compute_nccalcsize_anchor_offset(left, 200, 150, 200, 120),
+            None
+        );
+        // 仅上边缘拖拽：dx 恒为 0，dy = old_top - new_top。
+        let top = ResizeAnchor::new(false, true);
+        assert_eq!(
+            compute_nccalcsize_anchor_offset(top, 200, 150, 180, 130),
+            Some((0.0, 20.0))
+        );
+        assert_eq!(
+            compute_nccalcsize_anchor_offset(top, 200, 150, 180, 150),
+            None
+        );
+        // 左上角拖拽：同时计算两轴偏移，支持向内收缩产生的负值。
+        let top_left = ResizeAnchor::new(true, true);
+        assert_eq!(
+            compute_nccalcsize_anchor_offset(top_left, 200, 150, 215, 165),
+            Some((-15.0, -15.0))
+        );
+        assert_eq!(
+            compute_nccalcsize_anchor_offset(top_left, 200, 150, 200, 150),
+            None
+        );
+    }
+
+    #[test]
+    fn shared_composition_hook_store_load_and_clear_work() {
+        #[derive(Default)]
+        struct RecordingHook {
+            offsets: Mutex<Vec<(f32, f32)>>,
+            opacities: Mutex<Vec<f32>>,
+        }
+
+        impl Win32CompositionHook for RecordingHook {
+            fn set_visual_offset(&self, dx: f32, dy: f32) {
+                self.offsets.lock().unwrap().push((dx, dy));
+            }
+            fn set_visual_opacity(&self, opacity: f32) {
+                self.opacities.lock().unwrap().push(opacity);
+            }
+        }
+
+        let slot = new_shared_composition_hook();
+        assert!(load_composition_hook(&slot).is_none());
+
+        let hook = Arc::new(RecordingHook::default());
+        store_composition_hook(&slot, Some(hook.clone()));
+
+        let loaded = load_composition_hook(&slot).expect("hook should be installed");
+        loaded.set_visual_offset(12.0, -4.0);
+        loaded.set_visual_opacity(0.0);
+
+        assert_eq!(*hook.offsets.lock().unwrap(), vec![(12.0, -4.0)]);
+        assert_eq!(*hook.opacities.lock().unwrap(), vec![0.0]);
+
+        store_composition_hook(&slot, None);
+        assert!(load_composition_hook(&slot).is_none());
     }
 }
