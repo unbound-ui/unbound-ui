@@ -522,6 +522,34 @@ impl MockWebViewHost {
         self.breaker.consecutive_failures()
     }
 
+    /// 模拟跨进程 `AcceleratorKeyPressed` 按键回调。
+    ///
+    /// 仅当宿主处于 [`WebViewLifecycleState::Active`] 且按键匹配纯 `F6` / `Shift+F6` 时
+    /// 派发 [`WebViewEvent::FocusEscapeRequested`] 并返回 `true`（表示已标记为已处理）；
+    /// 其他按键或非活跃生命周期状态返回 `false` 且不产生任何事件。
+    pub fn simulate_accelerator_key(
+        &mut self,
+        virtual_key: u32,
+        key_down: bool,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+    ) -> bool {
+        if let Some(backwards) = crate::types::classify_focus_escape_key(
+            virtual_key,
+            key_down,
+            shift,
+            ctrl,
+            alt,
+            self.lifecycle_state,
+        ) {
+            self.push_event(WebViewEvent::FocusEscapeRequested { backwards });
+            true
+        } else {
+            false
+        }
+    }
+
     fn notify_wake(&self) {
         if let Some(ref on_wake) = self.on_wake {
             on_wake();

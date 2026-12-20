@@ -38,7 +38,7 @@ pub use crate::types::{
     ProcessFailureKind, WebViewCapabilities, WebViewCreateOptions, WebViewEvent, WebViewFrame,
     WebViewHostResourceAccessKind, WebViewKeyEvent, WebViewLifecycleState, WebViewModifiers,
     WebViewMouseButton, WebViewMouseEvent, WebViewPreviewPng, WebViewRenderMode,
-    WebViewRuntimeAvailability, WebViewViewport, WebViewWakeCallback,
+    WebViewRuntimeAvailability, WebViewViewport, WebViewWakeCallback, classify_focus_escape_key,
 };
 #[cfg(all(target_os = "windows", feature = "webview2"))]
 pub use crate::webview2::{

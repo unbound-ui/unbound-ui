@@ -31,7 +31,8 @@ use unbound_platform::ChildWindowRect;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND,
     COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY,
-    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS, COREWEBVIEW2_MOUSE_EVENT_KIND,
+    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MOUSE_EVENT_KIND,
     COREWEBVIEW2_MOUSE_EVENT_KIND_HORIZONTAL_WHEEL, COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE,
     COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOWN, COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_UP,
     COREWEBVIEW2_MOUSE_EVENT_KIND_MIDDLE_BUTTON_DOWN,
@@ -52,9 +53,9 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2NavigationCompletedEventArgs2,
 };
 use webview2_com::{
-    CapturePreviewCompletedHandler, CreateCoreWebView2CompositionControllerCompletedHandler,
-    DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler,
+    CreateCoreWebView2CompositionControllerCompletedHandler, DocumentTitleChangedEventHandler,
+    ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, ProcessFailedEventHandler, TrySuspendCompletedHandler,
     string_from_pcwstr,
 };
@@ -69,6 +70,9 @@ use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STREAM_SEEK_SET};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, VK_CONTROL, VK_F6, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, EnumChildWindows, GWL_STYLE,
@@ -92,7 +96,7 @@ use crate::types::{
     ProcessFailureKind, WebViewCapabilities, WebViewCreateOptions, WebViewEvent, WebViewFrame,
     WebViewHostResourceAccessKind, WebViewKeyEvent, WebViewLifecycleState, WebViewModifiers,
     WebViewMouseButton, WebViewMouseEvent, WebViewPreviewPng, WebViewRenderMode, WebViewViewport,
-    WebViewWakeCallback,
+    WebViewWakeCallback, classify_focus_escape_key,
 };
 
 pub use self::environment::detect_webview2_runtime_availability;
@@ -357,7 +361,7 @@ fn push_event_and_wake(callback_state: &RefCell<CallbackState>, event: WebViewEv
     invoke_wake(wake);
 }
 
-/// 已注册到 `ICoreWebView2` 的 5 个 COM 事件令牌，销毁旧 Controller 前必须逐一注销。
+/// 已注册到 `ICoreWebView2` 与 `ICoreWebView2Controller` 的 COM 事件令牌，销毁旧 Controller 前必须逐一注销。
 #[derive(Default)]
 struct WebViewEventTokens {
     nav_starting: Option<i64>,
@@ -365,6 +369,7 @@ struct WebViewEventTokens {
     title_changed: Option<i64>,
     new_window_requested: Option<i64>,
     process_failed: Option<i64>,
+    accelerator_key_pressed: Option<i64>,
 }
 
 /// 托管内部创建的 Win32 窗口句柄的 RAII 守卫，确保构造中途失败与 Drop 均零泄漏。
@@ -418,7 +423,7 @@ struct ActiveController {
 impl ActiveController {
     /// 先注销全部 COM 事件回调，再解绑 Visual 并关闭底层 Controller，防止陈旧回调污染状态。
     fn unregister_events_and_close(self) {
-        // SAFETY: 所有 token 均由同一 ICoreWebView2 实例注册，注销后立即关闭 Controller。
+        // SAFETY: 所有 token 均由同一 ICoreWebView2 / Controller 实例注册，注销后立即关闭 Controller。
         unsafe {
             if let Some(token) = self.event_tokens.nav_starting {
                 let _ = self.webview.remove_NavigationStarting(token);
@@ -434,6 +439,9 @@ impl ActiveController {
             }
             if let Some(token) = self.event_tokens.process_failed {
                 let _ = self.webview.remove_ProcessFailed(token);
+            }
+            if let Some(token) = self.event_tokens.accelerator_key_pressed {
+                let _ = self.controller.remove_AcceleratorKeyPressed(token);
             }
             let _ = self.composition_controller.SetRootVisualTarget(None);
             let _ = self.controller.Close();
@@ -2482,7 +2490,8 @@ fn start_create_composition_controller_async(
                         .CoreWebView2()
                         .map_err(|err| format!("CoreWebView2() failed: {err}"))?
                 };
-                let event_tokens = subscribe_webview_events(&webview, Rc::clone(&cb_state));
+                let event_tokens =
+                    subscribe_webview_events(&controller, &webview, Rc::clone(&cb_state));
                 Ok(ActiveController {
                     composition_controller,
                     controller,
@@ -2574,8 +2583,10 @@ fn start_create_composition_controller_async(
     Ok(())
 }
 
-/// 订阅导航开始/完成（含真实 HTTP/Web 错误码）、标题变化、`NewWindowRequested` 拦截与 `ProcessFailed` 熔断回调。
+/// 订阅导航开始/完成（含真实 HTTP/Web 错误码）、标题变化、`NewWindowRequested` 拦截、
+/// `ProcessFailed` 熔断回调与 `AcceleratorKeyPressed` 跨进程 `F6` / `Shift+F6` 焦点逃生回调。
 fn subscribe_webview_events(
+    controller: &ICoreWebView2Controller,
     webview: &ICoreWebView2,
     callback_state: Rc<RefCell<CallbackState>>,
 ) -> WebViewEventTokens {
@@ -2754,8 +2765,61 @@ fn subscribe_webview_events(
         Ok(())
     }));
 
+    // AcceleratorKeyPressed：仅在 Active 态拦截纯 F6 / Shift+F6 焦点逃生，放行 Tab 与其他常规快捷键。
+    let accel_state = Rc::clone(&callback_state);
+    let accel_handler =
+        AcceleratorKeyPressedEventHandler::create(Box::new(move |_sender, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut kind = Default::default();
+            let mut virtual_key = 0u32;
+            // SAFETY: args 为 WebView2 COM 回调传入的有效 ICoreWebView2AcceleratorKeyPressedEventArgs。
+            unsafe {
+                if args.KeyEventKind(&mut kind).is_err()
+                    || args.VirtualKey(&mut virtual_key).is_err()
+                {
+                    return Ok(());
+                }
+            }
+            let key_down = kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN;
+            if !key_down || virtual_key != u32::from(VK_F6.0) {
+                return Ok(());
+            }
+            // SAFETY: `GetKeyState` 读取与当前 STA 线程消息队列同步的修饰键状态。
+            let (shift, ctrl, alt) = unsafe {
+                (
+                    (GetKeyState(i32::from(VK_SHIFT.0)) as u16 & 0x8000) != 0,
+                    (GetKeyState(i32::from(VK_CONTROL.0)) as u16 & 0x8000) != 0,
+                    (GetKeyState(i32::from(VK_MENU.0)) as u16 & 0x8000) != 0,
+                )
+            };
+            let wake = {
+                let mut state = accel_state.borrow_mut();
+                if let Some(backwards) = classify_focus_escape_key(
+                    virtual_key,
+                    key_down,
+                    shift,
+                    ctrl,
+                    alt,
+                    state.lifecycle_state,
+                ) {
+                    // SAFETY: 标记事件已处理，防止 WebView2 再次消费 F6 / Shift+F6。
+                    unsafe {
+                        let _ = args.SetHandled(true);
+                    }
+                    state.push_event_deferred(WebViewEvent::FocusEscapeRequested { backwards })
+                } else {
+                    None
+                }
+            };
+            invoke_wake(wake);
+            Ok(())
+        }));
+
     let mut tokens = WebViewEventTokens::default();
-    // SAFETY: 五个事件处理器均为有效 COM 对象，成功注册的令牌保存在 ActiveController 中供销毁前注销。
+    // SAFETY: 六个事件处理器均为有效 COM 对象，成功注册的令牌保存在 ActiveController 中供销毁前注销。
     unsafe {
         let mut token = 0i64;
         if webview
@@ -2788,6 +2852,13 @@ fn subscribe_webview_events(
         let mut token = 0i64;
         if webview.add_ProcessFailed(&fail_handler, &mut token).is_ok() {
             tokens.process_failed = Some(token);
+        }
+        let mut token = 0i64;
+        if controller
+            .add_AcceleratorKeyPressed(&accel_handler, &mut token)
+            .is_ok()
+        {
+            tokens.accelerator_key_pressed = Some(token);
         }
     }
     tokens

@@ -2740,6 +2740,8 @@ pub struct AppContext {
     pub request_focus: Option<(u64, FocusCause)>,
     /// 请求运行时在本次归约后失焦。
     pub request_blur: bool,
+    /// 请求运行时在本次归约后执行一次 `F6` / `Shift+F6` 地标焦点环切（`Some(backwards)`）。
+    pub pending_landmark_cycle: Option<bool>,
     /// 请求运行时在本次归约后清除当前指针捕获/拖拽状态。
     request_cancel_drag: bool,
     /// 请求运行时在本次归约后受控接管或释放指针捕获。
@@ -3093,6 +3095,7 @@ impl AppContext {
             time: 0.0,
             request_focus: None,
             request_blur: false,
+            pending_landmark_cycle: None,
             request_cancel_drag: false,
             request_capture: None,
             edge_autoscroll: None,
@@ -41302,6 +41305,22 @@ impl<A: Application> AppRuntime<A> {
             if let Some(fc) = changed {
                 let host_dirty = self.emit_focus_changed(fc);
                 outcome.dirty = outcome.dirty.merge(host_dirty);
+            }
+        }
+        if let Some(backwards) = self.ctx.pending_landmark_cycle.take() {
+            match self.focus.handle_f6(self.collector.focus_tree(), backwards) {
+                F6Result::Moved(fc) => {
+                    self.record_perf_monitor_return_focus(fc.from, fc.to);
+                    if let Some(next_fid) = fc.to {
+                        self.request_bring_into_view(next_fid.raw());
+                    }
+                    self.sync_focus_context();
+                    let host_dirty = self.emit_focus_changed(fc);
+                    outcome.dirty = outcome
+                        .dirty
+                        .merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT | host_dirty);
+                }
+                F6Result::Consumed | F6Result::PassThrough => {}
             }
         }
         self.sync_edge_autoscroll_request();
