@@ -41,7 +41,7 @@ After:
 match event {
     AppEvent::FocusChanged(_changed) => {
         // 可按需消费 left_scopes / entered_scopes / cause 并返回 DirtyFlags::PAINT
-        EventOutcome::none()
+        DirtyFlags::NONE
     }
     AppEvent::PointerMove { .. } => { /* ... */ }
     AppEvent::Key { .. } => { /* ... */ }
