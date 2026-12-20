@@ -670,7 +670,8 @@ pub(super) fn render_updates_module(
                         Severity::Warning,
                         strings.updates_local_unverified_title,
                     )
-                    .with_message(strings.updates_local_unverified_desc),
+                    .with_message(strings.updates_local_unverified_desc)
+                    .copyable(false),
                 );
             }
 

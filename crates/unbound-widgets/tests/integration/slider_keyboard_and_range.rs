@@ -59,18 +59,29 @@ fn a_vertical_slider_runs_bottom_to_top() {
     desc.rect = Rect::new(0.0, 0.0, 32.0, 200.0);
     let track = desc.track_rect();
     assert_eq!(track.origin.x, 14.0);
+    assert_eq!(track.origin.y, 11.0);
     assert_eq!(track.size.x, 4.0);
-    assert_eq!(track.size.y, 200.0);
+    assert_eq!(track.size.y, 178.0);
 
     desc.value = 0.0;
-    assert_eq!(desc.thumb_rect().origin.y, 190.0);
+    assert_eq!(desc.thumb_rect().origin.y, 179.0);
+    assert!(desc.thumb_rect().max().y + 1.0 <= desc.rect.max().y);
     desc.value = 100.0;
-    assert_eq!(desc.thumb_rect().origin.y, -10.0);
+    assert_eq!(desc.thumb_rect().origin.y, 1.0);
+    assert!(desc.thumb_rect().origin.y - 1.0 >= desc.rect.origin.y);
     desc.value = 50.0;
     assert_eq!(desc.thumb_rect().origin.y, 90.0);
 
     assert_eq!(value_from_pointer(Vec2::new(0.0, 0.0), &desc), 100.0);
+    assert_eq!(
+        value_from_pointer(Vec2::new(0.0, track.origin.y), &desc),
+        100.0
+    );
     assert_eq!(value_from_pointer(Vec2::new(0.0, 100.0), &desc), 50.0);
+    assert_eq!(
+        value_from_pointer(Vec2::new(0.0, track.max().y), &desc),
+        0.0
+    );
     assert_eq!(value_from_pointer(Vec2::new(0.0, 200.0), &desc), 0.0);
 }
 
@@ -85,20 +96,25 @@ fn a_range_fills_between_the_two_thumbs() {
     )
     .with_step(5.0)
     .with_range_start(25.0);
+    let track = desc.track_rect();
     let fill = desc.fill_rect();
-    assert_eq!(fill.origin.x, 50.0);
-    assert_eq!(fill.size.x, 100.0);
+    assert_eq!(fill.origin.x, track.origin.x + track.size.x * 0.25);
+    assert_eq!(fill.size.x, track.size.x * 0.5);
     assert_eq!(
         desc.range_start_thumb_rect().map(|thumb| thumb.origin.x),
-        Some(40.0)
+        Some(track.origin.x + track.size.x * 0.25 - desc.thumb_size * 0.5)
     );
-    assert_eq!(desc.thumb_rect().origin.x, 140.0);
+    assert_eq!(
+        desc.thumb_rect().origin.x,
+        track.origin.x + track.size.x * 0.75 - desc.thumb_size * 0.5
+    );
 }
 
 #[test]
 fn a_single_thumb_has_no_range_start() {
-    assert!(desc().range_start_thumb_rect().is_none());
-    assert_eq!(desc().fill_rect().origin.x, 0.0);
+    let desc = desc();
+    assert!(desc.range_start_thumb_rect().is_none());
+    assert_eq!(desc.fill_rect().origin.x, desc.track_rect().origin.x);
 }
 
 #[test]
@@ -150,4 +166,42 @@ fn a_disabled_slider_paints_the_disabled_slots() {
         output.primitives[3].fill_token_or_uv,
         tokens.thumb_disabled.raw() as u32
     );
+}
+
+#[test]
+fn thumb_with_bleed_stays_within_bounds_for_horizontal_vertical_and_range_sliders() {
+    let bleed = 1.0_f32;
+
+    // Horizontal single thumb at 0% and 100%
+    for value in [0.0_f32, 100.0] {
+        let s = SliderDesc::new(Rect::new(12.0, 8.0, 200.0, 32.0), "", value, 0.0, 100.0);
+        let thumb = s.thumb_rect();
+        assert!(thumb.origin.x - bleed >= s.rect.origin.x);
+        assert!(thumb.max().x + bleed <= s.rect.max().x);
+    }
+
+    // Vertical single thumb at 0% and 100%
+    for value in [0.0_f32, 100.0] {
+        let s = SliderDesc::new(Rect::new(12.0, 8.0, 32.0, 200.0), "", value, 0.0, 100.0)
+            .with_orientation(Orientation::Vertical);
+        let thumb = s.thumb_rect();
+        assert!(thumb.origin.y - bleed >= s.rect.origin.y);
+        assert!(thumb.max().y + bleed <= s.rect.max().y);
+    }
+
+    // Dual-thumb range slider at 0% and 100% (horizontal & vertical)
+    let h_range = SliderDesc::new(Rect::new(12.0, 8.0, 200.0, 32.0), "", 100.0, 0.0, 100.0)
+        .with_range_start(0.0);
+    let start_h = h_range.range_start_thumb_rect().expect("range start thumb");
+    let end_h = h_range.thumb_rect();
+    assert!(start_h.origin.x - bleed >= h_range.rect.origin.x);
+    assert!(end_h.max().x + bleed <= h_range.rect.max().x);
+
+    let v_range = SliderDesc::new(Rect::new(12.0, 8.0, 32.0, 200.0), "", 100.0, 0.0, 100.0)
+        .with_orientation(Orientation::Vertical)
+        .with_range_start(0.0);
+    let start_v = v_range.range_start_thumb_rect().expect("range start thumb");
+    let end_v = v_range.thumb_rect();
+    assert!(start_v.max().y + bleed <= v_range.rect.max().y);
+    assert!(end_v.origin.y - bleed >= v_range.rect.origin.y);
 }

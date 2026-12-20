@@ -322,31 +322,162 @@ pub const fn settings_prompt_decision_select_key(row_idx: usize) -> u64 {
 pub const fn settings_prompt_decision_clear_key(row_idx: usize) -> u64 {
     encode_action_key(KIND_PROMPT_DECISION_CLEAR_ONE, row_idx as u32)
 }
+/// 内置设置折叠卡片（`SettingsExpander`）的单一编译期穷举枚举。
+///
+/// 新增内置折叠卡时必须在此处追加变体，并在 [`Self::action_key`]、[`Self::section_id`]
+/// 与 [`Self::ALL`] 中补齐映射，否则编译器直接拒绝编译。
+/// [`crate::view::SettingsActionDecoder::decode_with_locale`] 与下游宿主应统一通过本枚举
+/// 与 [`is_builtin_expander_key`] 识别和解码内置折叠卡，严禁手抄白名单。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum BuiltinExpander {
+    /// 外观：强调色折叠卡。
+    Accent,
+    /// 外观：圆角系统折叠卡。
+    CornerSystem,
+    /// 外观：外框与焦点折叠卡。
+    OutlineFocus,
+    /// 外观：动画折叠卡。
+    Animations,
+    /// 显示：帧率与呈现调度折叠卡（ADR-0136）。
+    FramePacing,
+    /// 网络：高级设置 / 档案管理折叠卡。
+    NetworkAdvanced,
+    /// 网络：镜像源列表折叠卡。
+    NetworkMirrors,
+    /// 输入与搜索：防误拖拽高级参数折叠卡（ADR-0140）。
+    DragGuard,
+    /// 更新：变更日志折叠卡。
+    ReleaseNotes,
+    /// 更新：手动下载引导折叠卡。
+    ManualDownload,
+    /// 更新：从本地安装包更新折叠卡。
+    LocalPackage,
+}
+
+impl BuiltinExpander {
+    /// 全部内置折叠卡片变体清单（供穷举测试与下游统一遍历）。
+    pub const ALL: &'static [Self] = &[
+        Self::Accent,
+        Self::CornerSystem,
+        Self::OutlineFocus,
+        Self::Animations,
+        Self::FramePacing,
+        Self::NetworkAdvanced,
+        Self::NetworkMirrors,
+        Self::DragGuard,
+        Self::ReleaseNotes,
+        Self::ManualDownload,
+        Self::LocalPackage,
+    ];
+
+    /// 返回该内置折叠卡对应的确定性动作键。
+    #[must_use]
+    pub const fn action_key(self) -> u64 {
+        match self {
+            Self::Accent => encode_action_key(KIND_EXPANDER_TOGGLE, 1),
+            Self::ReleaseNotes => encode_action_key(KIND_EXPANDER_TOGGLE, 2),
+            Self::ManualDownload => encode_action_key(KIND_EXPANDER_TOGGLE, 3),
+            Self::LocalPackage => encode_action_key(KIND_EXPANDER_TOGGLE, 4),
+            Self::CornerSystem => encode_action_key(KIND_EXPANDER_TOGGLE, 5),
+            Self::Animations => encode_action_key(KIND_EXPANDER_TOGGLE, 6),
+            Self::OutlineFocus => encode_action_key(KIND_EXPANDER_TOGGLE, 7),
+            Self::FramePacing => encode_action_key(KIND_EXPANDER_TOGGLE, 8),
+            Self::NetworkAdvanced => encode_action_key(KIND_EXPANDER_TOGGLE, 9),
+            Self::NetworkMirrors => encode_action_key(KIND_EXPANDER_TOGGLE, 10),
+            Self::DragGuard => encode_action_key(KIND_EXPANDER_TOGGLE, 11),
+        }
+    }
+
+    /// 返回该内置折叠卡在 [`crate::event::SettingsViewState::expanded_sections`] 中的分区标识。
+    #[must_use]
+    pub const fn section_id(self) -> &'static str {
+        match self {
+            Self::Accent => "appearance.accent",
+            Self::CornerSystem => "appearance.corner_system",
+            Self::OutlineFocus => "appearance.outline_focus",
+            Self::Animations => "appearance.animations",
+            Self::FramePacing => "display.frame_pacing",
+            Self::NetworkAdvanced => "network.advanced",
+            Self::NetworkMirrors => "network.mirrors",
+            Self::DragGuard => "input_and_search.drag_guard.advanced",
+            Self::ReleaseNotes => "updates.release_notes",
+            Self::ManualDownload => "updates.manual_download",
+            Self::LocalPackage => "updates.local_package",
+        }
+    }
+
+    /// 根据确定性动作键反查对应的 [`BuiltinExpander`]；非内置固定折叠卡键返回 `None`。
+    #[must_use]
+    pub const fn from_action_key(key: u64) -> Option<Self> {
+        let Some((kind, payload)) = decode_action_key(key) else {
+            return None;
+        };
+        if kind != KIND_EXPANDER_TOGGLE {
+            return None;
+        }
+        match payload {
+            1 => Some(Self::Accent),
+            2 => Some(Self::ReleaseNotes),
+            3 => Some(Self::ManualDownload),
+            4 => Some(Self::LocalPackage),
+            5 => Some(Self::CornerSystem),
+            6 => Some(Self::Animations),
+            7 => Some(Self::OutlineFocus),
+            8 => Some(Self::FramePacing),
+            9 => Some(Self::NetworkAdvanced),
+            10 => Some(Self::NetworkMirrors),
+            11 => Some(Self::DragGuard),
+            _ => None,
+        }
+    }
+}
+
+/// 判断给定 `action_key` 是否为内置折叠卡触发键（含 [`BuiltinExpander`] 固定键、
+/// 动态镜像规则折叠键与声明式分节折叠键）。
+#[must_use]
+pub fn is_builtin_expander_key(key: u64) -> bool {
+    if BuiltinExpander::from_action_key(key).is_some() {
+        return true;
+    }
+    matches!(
+        decode_action_key(key),
+        Some((
+            KIND_MIRROR_TOGGLE_EXPANDED
+                | KIND_MIRROR_TOGGLE_EXPANDED_ID
+                | KIND_DECLARATIVE_EXPANDER,
+            _
+        ))
+    )
+}
+
 /// 强调色折叠卡片展开/收起触发键。
-pub const SETTINGS_EXPANDER_ACCENT_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 1);
+pub const SETTINGS_EXPANDER_ACCENT_KEY: u64 = BuiltinExpander::Accent.action_key();
 pub(crate) const KIND_NAV_DRAWER: u16 = 0x0073;
 /// 窄窗口导航汉堡菜单按钮确定性键。
 pub const SETTINGS_NAV_DRAWER_TOGGLE_KEY: u64 = encode_action_key(KIND_NAV_DRAWER, 1);
 /// 窄窗口导航抽屉遮罩层确定性键。
 pub const SETTINGS_NAV_DRAWER_SCRIM_KEY: u64 = encode_action_key(KIND_NAV_DRAWER, 2);
 /// 更新变更日志折叠卡片展开/收起触发键。
-pub const SETTINGS_EXPANDER_RELEASE_NOTES_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 2);
+pub const SETTINGS_EXPANDER_RELEASE_NOTES_KEY: u64 = BuiltinExpander::ReleaseNotes.action_key();
 /// 更新手动下载引导折叠卡片展开/收起触发键。
-pub const SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 3);
+pub const SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY: u64 = BuiltinExpander::ManualDownload.action_key();
 /// 更新「从本地安装包更新」折叠卡片展开/收起触发键。
-pub const SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 4);
+pub const SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY: u64 = BuiltinExpander::LocalPackage.action_key();
 /// 圆角系统折叠卡片展开/收起触发键。
-pub const SETTINGS_EXPANDER_CORNER_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 5);
+pub const SETTINGS_EXPANDER_CORNER_KEY: u64 = BuiltinExpander::CornerSystem.action_key();
 /// 外观「动画」折叠卡片展开/收起触发键。
-pub const SETTINGS_EXPANDER_ANIMATIONS_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 6);
+pub const SETTINGS_EXPANDER_ANIMATIONS_KEY: u64 = BuiltinExpander::Animations.action_key();
+/// 外观「外框与焦点」折叠卡片展开/收起触发键。
+pub const SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY: u64 = BuiltinExpander::OutlineFocus.action_key();
 /// 显示「帧率与呈现调度」折叠卡片展开/收起触发键（ADR-0136）。
-pub const SETTINGS_EXPANDER_FRAME_PACING_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 8);
+pub const SETTINGS_EXPANDER_FRAME_PACING_KEY: u64 = BuiltinExpander::FramePacing.action_key();
 /// 网络「高级设置 / 档案管理」折叠卡片展开/收起触发键。
-pub const SETTINGS_EXPANDER_NETWORK_ADVANCED_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 9);
+pub const SETTINGS_EXPANDER_NETWORK_ADVANCED_KEY: u64 =
+    BuiltinExpander::NetworkAdvanced.action_key();
 /// 网络「镜像源列表」折叠卡片展开/收起触发键。
-pub const SETTINGS_EXPANDER_NETWORK_MIRRORS_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 10);
+pub const SETTINGS_EXPANDER_NETWORK_MIRRORS_KEY: u64 = BuiltinExpander::NetworkMirrors.action_key();
 /// 输入与搜索「防误拖拽高级参数」折叠卡片展开/收起触发键（ADR-0140）。
-pub const SETTINGS_EXPANDER_DRAG_GUARD_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 11);
+pub const SETTINGS_EXPANDER_DRAG_GUARD_KEY: u64 = BuiltinExpander::DragGuard.action_key();
 /// 显示「主动交互低延迟加速」开关确定性键（ADR-0136）。
 pub const SETTINGS_SWITCH_LOW_LATENCY_INTERACTION_KEY: u64 =
     encode_action_key(KIND_LOW_LATENCY_INTERACTION, 0);

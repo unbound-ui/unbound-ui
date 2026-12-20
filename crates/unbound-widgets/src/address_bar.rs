@@ -1594,14 +1594,47 @@ impl AddressBarDesc {
     }
 }
 
-/// 估算面包屑分段标签的逻辑像素宽度（非 ASCII / CJK 宽字符按 `13.8px`、ASCII 按 `7.5px` 估算）。
+/// 估算面包屑分段标签在 `ADDRESS_BAR_FONT_SIZE`（`14px`）下的自然逻辑像素宽度。
+///
+/// 不施加固定像素上限，由 `compute_layout` 根据地址栏实际剩余空间按需折叠前段或裁切末段，
+/// 避免地址栏存在充足空余空间时过早触发省略号；同时细分宽/窄 ASCII 与 CJK 字符宽度，
+/// 防止大写或长中文目录名因估算偏小而被渲染层误截断。
 #[must_use]
 fn estimate_segment_label_width(label: &str) -> f32 {
     let text_w: f32 = label
         .chars()
-        .map(|ch| if ch.is_ascii() { 7.5 } else { 13.8 })
+        .map(|ch| {
+            if !ch.is_ascii() {
+                14.5
+            } else if matches!(ch, 'W' | 'M' | 'm' | 'w' | '@' | '%') {
+                11.5
+            } else if ch.is_ascii_uppercase() {
+                9.5
+            } else if matches!(
+                ch,
+                'i' | 'l'
+                    | 'I'
+                    | '1'
+                    | 't'
+                    | 'f'
+                    | 'r'
+                    | 'j'
+                    | '.'
+                    | ','
+                    | ':'
+                    | ';'
+                    | '\''
+                    | '!'
+                    | '|'
+                    | ' '
+            ) {
+                5.0
+            } else {
+                7.8
+            }
+        })
         .sum();
-    (text_w + 16.0).clamp(32.0, 220.0)
+    (text_w + 16.0).max(32.0)
 }
 
 /// 计算地址栏三段式确定性几何布局。
@@ -1748,15 +1781,15 @@ pub fn compute_layout(desc: &AddressBarDesc) -> AddressBarLayout {
         root_chevron_rect.map_or(root_icon_rect.max().x + 4.0, |rc| rc.max().x + 2.0);
     let available_total = (right_content_edge - content_start_x - MIN_EDIT_TRIGGER_WIDTH).max(0.0);
 
-    // 预估每段所需宽度（标签 + 可选 `›` 箭头），对 CJK 宽字符按双倍宽度系数估算
+    // 预估每段所需自然宽度（标签 + 可选尾图标及右边距 + 可选 `›` 箭头），
+    // 不施加固定像素上限，仅在超出地址栏实际剩余空间时按序折叠前段或裁切末段。
     let seg_widths: Vec<(f32, f32)> = desc
         .segments
         .iter()
         .map(|seg| {
             let mut label_w = estimate_segment_label_width(&seg.label);
             if seg.trailing_icon.is_some() {
-                label_w =
-                    (label_w + SEGMENT_TRAILING_ICON_SIZE + SEGMENT_TRAILING_ICON_GAP).min(240.0);
+                label_w += SEGMENT_TRAILING_ICON_SIZE + SEGMENT_TRAILING_ICON_GAP + 4.0;
             }
             let chev_w = if seg.has_subfolders {
                 CHEVRON_WIDTH
@@ -6720,7 +6753,7 @@ mod tests {
     }
 
     #[test]
-    fn cjk_segment_width_exceeds_same_char_count_ascii_and_clamps_upper_bound() {
+    fn cjk_segment_expands_beyond_legacy_220px_cap_when_bar_has_room() {
         // 使用 Unicode 转义构造 CJK 目录名，满足代码语言守卫同时覆盖宽字符估算
         let cjk_short = "\u{6B64}\u{7535}\u{8111}";
         let ascii_short = "abc";
@@ -6749,9 +6782,113 @@ mod tests {
                 > layout_ascii.segments[0].label_rect.width() + 10.0,
             "CJK segment width must exceed same-char-count ASCII width"
         );
+        assert_eq!(
+            layout_cjk.overflow_count, 0,
+            "wide address bar must keep all segments visible without overflow"
+        );
         assert!(
-            layout_cjk.segments[1].label_rect.width() <= 220.0 + 0.01,
-            "long CJK segment width must clamp to 220px"
+            layout_cjk.segments[1].label_rect.width() > 300.0,
+            "long CJK segment must expand to its natural width instead of clamping at 220px, got {}",
+            layout_cjk.segments[1].label_rect.width()
+        );
+        assert!(
+            layout_cjk.edit_trigger_rect.width() >= MIN_EDIT_TRIGGER_WIDTH - 2.1,
+            "wide address bar must preserve trailing edit trigger room"
+        );
+    }
+
+    #[test]
+    fn long_mixed_segment_expands_in_wide_bar_and_clamps_to_available_width_when_narrow() {
+        let root = "\u{6B64}\u{7535}\u{8111}";
+        let mixed_long = "\u{9648}\u{81F4}\u{9038} - \u{5E7B}\u{60F3}\u{4E50}\u{56ED} Fantasyland [2024-07-01] (FLAC)";
+
+        let wide_desc = AddressBarDesc::with_path_segments(
+            Rect::new(0.0, 0.0, 1280.0, ADDRESS_BAR_HEIGHT),
+            mixed_long,
+            vec![
+                PathSegment::new(root, root),
+                PathSegment::new("Lib (D:)", "D:\\"),
+                PathSegment::new("Music", "D:\\Music"),
+                PathSegment::new(mixed_long, "D:\\Music\\Album").with_subfolders(false),
+            ],
+        );
+        let wide_layout = compute_layout(&wide_desc);
+        assert_eq!(wide_layout.overflow_count, 0);
+        let last_wide = wide_layout.segments.last().expect("last segment");
+        let expected_natural = estimate_segment_label_width(mixed_long);
+        assert!(
+            (last_wide.label_rect.width() - expected_natural).abs() < 0.01,
+            "wide bar must allocate full natural width {expected_natural}, got {}",
+            last_wide.label_rect.width()
+        );
+        assert!(
+            last_wide.label_rect.width() > 320.0,
+            "mixed CJK+ASCII album folder must not truncate at 220px"
+        );
+
+        // 窄地址栏场景：前段按序折叠进溢出按钮，末段裁切至剩余可用空间且保留右侧编辑触发区
+        let narrow_desc = AddressBarDesc::with_path_segments(
+            Rect::new(0.0, 0.0, 420.0, ADDRESS_BAR_HEIGHT),
+            mixed_long,
+            vec![
+                PathSegment::new(root, root),
+                PathSegment::new("Lib (D:)", "D:\\"),
+                PathSegment::new("Music", "D:\\Music"),
+                PathSegment::new(mixed_long, "D:\\Music\\Album").with_subfolders(false),
+            ],
+        )
+        .without_search();
+        let narrow_layout = compute_layout(&narrow_desc);
+        assert!(narrow_layout.overflow_count > 0);
+        let last_narrow = narrow_layout.segments.last().expect("narrow last segment");
+        assert!(
+            last_narrow.label_rect.max().x
+                <= narrow_layout.address_rect.max().x - MIN_EDIT_TRIGGER_WIDTH + 0.01,
+            "narrow bar segment must stay within address_rect minus edit trigger width"
+        );
+        assert!(
+            last_narrow.label_rect.width() < expected_natural,
+            "narrow bar must clamp oversized segment to remaining width"
+        );
+    }
+
+    #[test]
+    fn wide_uppercase_ascii_and_trailing_icon_segments_reserve_full_text_width() {
+        let upper = "ARCHIVE_2026_FINAL_MASTER_RELEASE";
+        let lower = "archive_2026_final_master_release";
+        assert!(
+            estimate_segment_label_width(upper) > estimate_segment_label_width(lower) + 20.0,
+            "uppercase ASCII estimate must exceed same-length lowercase estimate"
+        );
+
+        let desc_plain = AddressBarDesc::with_path_segments(
+            Rect::new(0.0, 0.0, 1000.0, ADDRESS_BAR_HEIGHT),
+            upper,
+            vec![PathSegment::new(upper, upper).with_subfolders(false)],
+        )
+        .without_search();
+        let desc_icon = AddressBarDesc::with_path_segments(
+            Rect::new(0.0, 0.0, 1000.0, ADDRESS_BAR_HEIGHT),
+            upper,
+            vec![
+                PathSegment::new(upper, upper)
+                    .with_subfolders(false)
+                    .with_trailing_icon(Some((FluentIcon::Lock, None))),
+            ],
+        )
+        .without_search();
+
+        let plain_layout = compute_layout(&desc_plain);
+        let icon_layout = compute_layout(&desc_icon);
+        let plain_w = plain_layout.segments[0].text_rect().width();
+        let icon_text_w = icon_layout.segments[0].text_rect().width();
+        assert!(
+            (icon_text_w - plain_w).abs() < 0.01,
+            "segment with trailing icon must preserve full text_rect width ({plain_w}), got {icon_text_w}"
+        );
+        assert!(
+            icon_layout.segments[0].label_rect.width() > 240.0,
+            "segment with trailing icon must not clamp at legacy 240px cap"
         );
     }
 

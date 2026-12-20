@@ -1160,33 +1160,34 @@ impl SettingsActionDecoder {
         registry: &SettingsRegistry,
         locale: Locale,
     ) -> Option<SettingsEvent> {
-        if action_key == SETTINGS_EXPANDER_ACCENT_KEY {
-            view_state.toggle_section("appearance.accent");
-            return None;
-        }
-        if action_key == SETTINGS_EXPANDER_CORNER_KEY {
-            view_state.toggle_section("appearance.corner_system");
-            return None;
-        }
-        if action_key == SETTINGS_EXPANDER_ANIMATIONS_KEY {
-            view_state.toggle_section("appearance.animations");
-            return None;
-        }
-        if action_key == SETTINGS_EXPANDER_FRAME_PACING_KEY {
-            view_state.toggle_section("display.frame_pacing");
-            return None;
-        }
-        if action_key == SETTINGS_EXPANDER_NETWORK_ADVANCED_KEY {
-            view_state.toggle_section("network.advanced");
-            return None;
-        }
-        if action_key == SETTINGS_EXPANDER_NETWORK_MIRRORS_KEY {
-            view_state.toggle_section("network.mirrors");
-            return None;
-        }
-        if action_key == SETTINGS_EXPANDER_DRAG_GUARD_KEY {
-            view_state.toggle_section("input_and_search.drag_guard.advanced");
-            return None;
+        if let Some(exp) = BuiltinExpander::from_action_key(action_key) {
+            return match exp {
+                BuiltinExpander::ReleaseNotes => {
+                    let next = !view_state.updates_runtime.release_notes_expanded;
+                    Some(SettingsEvent::UpdateReleaseNotesToggled(next))
+                }
+                BuiltinExpander::ManualDownload => {
+                    let next = !view_state
+                        .updates_runtime
+                        .effective_manual_download_expanded();
+                    Some(SettingsEvent::UpdateManualDownloadToggled(next))
+                }
+                BuiltinExpander::LocalPackage => {
+                    let next = !view_state.updates_runtime.local_package_expanded;
+                    Some(SettingsEvent::UpdateLocalPackageToggled(next))
+                }
+                BuiltinExpander::Accent
+                | BuiltinExpander::CornerSystem
+                | BuiltinExpander::OutlineFocus
+                | BuiltinExpander::Animations
+                | BuiltinExpander::FramePacing
+                | BuiltinExpander::NetworkAdvanced
+                | BuiltinExpander::NetworkMirrors
+                | BuiltinExpander::DragGuard => {
+                    view_state.toggle_section(exp.section_id());
+                    None
+                }
+            };
         }
         if action_key == SETTINGS_SLIDER_CORNER_N_KEY {
             return Some(SettingsEvent::CornerCustomNChanged(
@@ -1232,20 +1233,6 @@ impl SettingsActionDecoder {
         if action_key == SETTINGS_NAV_DRAWER_SCRIM_KEY {
             view_state.nav_drawer_open = false;
             return None;
-        }
-        if action_key == SETTINGS_EXPANDER_RELEASE_NOTES_KEY {
-            let next = !view_state.updates_runtime.release_notes_expanded;
-            return Some(SettingsEvent::UpdateReleaseNotesToggled(next));
-        }
-        if action_key == SETTINGS_EXPANDER_MANUAL_DOWNLOAD_KEY {
-            let next = !view_state
-                .updates_runtime
-                .effective_manual_download_expanded();
-            return Some(SettingsEvent::UpdateManualDownloadToggled(next));
-        }
-        if action_key == SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY {
-            let next = !view_state.updates_runtime.local_package_expanded;
-            return Some(SettingsEvent::UpdateLocalPackageToggled(next));
         }
         if action_key == PathPickerDesc::browse_key(SETTINGS_BG_PICTURE_PICKER_KEY) {
             return Some(SettingsEvent::BrowsePictureRequested);

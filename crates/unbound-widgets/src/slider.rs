@@ -37,6 +37,9 @@ pub const SLIDER_DEFAULT_LENGTH: f32 = 160.0;
 /// 启用双区防重叠轨道偏移的最小容器高度阈值。
 const SLIDER_LABELED_MIN_HEIGHT: f32 = 40.0;
 
+/// 滑块拇指外盘描边与抗锯齿出血预留（像素），与 `thumb_size * 0.5` 共同构成轨道两端安全内缩。
+const SLIDER_THUMB_BLEED: f32 = 1.0;
+
 /// 滑块的运行方向。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Orientation {
@@ -303,12 +306,15 @@ impl SliderDesc {
 
     /// 在行内居中的轨道矩形。
     ///
+    /// 轨道主轴两端各安全内缩 `thumb_size * 0.5 + 1.0`（含 1px 描边与抗锯齿出血），
+    /// 确保 `0%`–`100%` 的完整拇指始终落在 `self.rect` 内；窄容器下有效长度以 `0.0` 保底。
     /// 当 `label` 非空且容器高度不低于 `40.0` 时，将水平轨道垂直居中于底部轨道区
     /// （`y + 20.0 + (height - 20.0) * 0.5`），并对中心 Y 施加底边上限钳制，
     /// 避免顶部 12px 标签与 20px 拇指重叠且确保拇指不向下溢出容器底边；
     /// 空标签或紧凑高度保持原有居中逻辑向后兼容。
     #[must_use]
     pub fn track_rect(&self) -> Rect {
+        let end_inset = (self.thumb_size * 0.5 + SLIDER_THUMB_BLEED).max(0.0);
         match self.orientation {
             Orientation::Horizontal => {
                 let center_y =
@@ -322,10 +328,13 @@ impl SliderDesc {
                     } else {
                         self.rect.origin.y + self.rect.size.y * 0.5
                     };
+                let avail_w = self.rect.size.x.max(0.0);
+                let inset_x = end_inset.min(avail_w * 0.5);
+                let track_w = (avail_w - end_inset * 2.0).max(0.0);
                 Rect::new(
-                    self.rect.origin.x,
+                    self.rect.origin.x + inset_x,
                     center_y - self.track_height * 0.5,
-                    self.rect.size.x,
+                    track_w,
                     self.track_height,
                 )
             }
@@ -337,11 +346,14 @@ impl SliderDesc {
                     } else {
                         0.0
                     };
+                let avail_h = (self.rect.size.y - top_inset).max(0.0);
+                let inset_y = end_inset.min(avail_h * 0.5);
+                let track_h = (avail_h - end_inset * 2.0).max(0.0);
                 Rect::new(
                     self.rect.origin.x + self.rect.size.x * 0.5 - self.track_height * 0.5,
-                    self.rect.origin.y + top_inset,
+                    self.rect.origin.y + top_inset + inset_y,
                     self.track_height,
-                    (self.rect.size.y - top_inset).max(0.0),
+                    track_h,
                 )
             }
         }
@@ -762,10 +774,14 @@ mod tests {
     #[test]
     fn the_thumb_follows_the_value() {
         let mut desc = desc();
+        let inset = desc.thumb_size * 0.5 + SLIDER_THUMB_BLEED;
+        assert_eq!(inset, 11.0);
         desc.value = 0.0;
-        assert_eq!(desc.thumb_rect().origin.x, -10.0);
+        assert_eq!(desc.thumb_rect().origin.x, 1.0);
+        assert!(desc.thumb_rect().origin.x - SLIDER_THUMB_BLEED >= desc.rect.origin.x);
         desc.value = 100.0;
-        assert_eq!(desc.thumb_rect().origin.x, 190.0);
+        assert_eq!(desc.thumb_rect().origin.x, 179.0);
+        assert!(desc.thumb_rect().max().x + SLIDER_THUMB_BLEED <= desc.rect.max().x);
         desc.value = 50.0;
         assert_eq!(desc.thumb_rect().origin.x, 90.0);
     }
@@ -773,8 +789,17 @@ mod tests {
     #[test]
     fn the_pointer_maps_onto_the_value_range() {
         let desc = desc();
+        let track = desc.track_rect();
         assert_eq!(value_from_pointer(Vec2::new(0.0, 0.0), &desc), 0.0);
+        assert_eq!(
+            value_from_pointer(Vec2::new(track.origin.x, 0.0), &desc),
+            0.0
+        );
         assert_eq!(value_from_pointer(Vec2::new(100.0, 0.0), &desc), 50.0);
+        assert_eq!(
+            value_from_pointer(Vec2::new(track.max().x, 0.0), &desc),
+            100.0
+        );
         assert_eq!(value_from_pointer(Vec2::new(200.0, 0.0), &desc), 100.0);
     }
 
@@ -789,9 +814,11 @@ mod tests {
     fn a_step_snaps_relative_to_the_minimum() {
         let desc = SliderDesc::new(Rect::new(0.0, 0.0, 200.0, 32.0), "Size", 0.0, 10.0, 20.0)
             .with_step(0.5);
-        assert_eq!(value_from_pointer(Vec2::new(50.0, 0.0), &desc), 12.5);
-        assert_eq!(value_from_pointer(Vec2::new(52.0, 0.0), &desc), 12.5);
-        assert_eq!(value_from_pointer(Vec2::new(56.0, 0.0), &desc), 13.0);
+        let track = desc.track_rect();
+        let at_ratio = |ratio: f32| Vec2::new(track.origin.x + track.size.x * ratio, 0.0);
+        assert_eq!(value_from_pointer(at_ratio(0.25), &desc), 12.5);
+        assert_eq!(value_from_pointer(at_ratio(0.26), &desc), 12.5);
+        assert_eq!(value_from_pointer(at_ratio(0.28), &desc), 13.0);
     }
 
     #[test]
@@ -806,10 +833,12 @@ mod tests {
     #[test]
     fn the_fill_grows_with_the_value() {
         let mut desc = desc();
+        let track = desc.track_rect();
         desc.value = 25.0;
-        assert_eq!(desc.fill_rect().size.x, 50.0);
+        assert_eq!(desc.fill_rect().origin.x, track.origin.x);
+        assert_eq!(desc.fill_rect().size.x, track.size.x * 0.25);
         desc.value = 75.0;
-        assert_eq!(desc.fill_rect().size.x, 150.0);
+        assert_eq!(desc.fill_rect().size.x, track.size.x * 0.75);
     }
 
     #[test]
@@ -931,12 +960,16 @@ mod tests {
         assert!(u_size.y >= 160.0);
         assert_eq!(l_size.y, 160.0 + SLIDER_LABEL_AREA_HEIGHT);
 
-        // 2. 带标签垂直滑块的轨道顶部避让标签区。
+        // 2. 带标签垂直滑块的轨道顶部避让标签区，并满足两端安全内缩。
         let mut laid_labeled = v_labeled.clone();
         laid_labeled.rect = Rect::new(0.0, 10.0, 32.0, 180.0);
         let labeled_track = laid_labeled.track_rect();
-        assert_eq!(labeled_track.origin.y, 10.0 + SLIDER_LABEL_AREA_HEIGHT);
-        assert_eq!(labeled_track.size.y, 160.0);
+        let inset = laid_labeled.thumb_size * 0.5 + SLIDER_THUMB_BLEED;
+        assert_eq!(
+            labeled_track.origin.y,
+            10.0 + SLIDER_LABEL_AREA_HEIGHT + inset
+        );
+        assert_eq!(labeled_track.size.y, 160.0 - inset * 2.0);
 
         // 3. 指针点击与拖拽：底部为 min，顶部为 max。
         let rect = Rect::new(0.0, 0.0, 32.0, 200.0);
@@ -1009,5 +1042,41 @@ mod tests {
         assert_eq!(kstate, 0.0);
         assert!(send_cmd(&mut kstate, unbound_input::commands::builtin_commands::NAV_END));
         assert_eq!(kstate, 100.0);
+    }
+
+    #[test]
+    fn narrow_container_produces_non_negative_track_and_no_nan() {
+        for width in [0.0_f32, 10.0, 21.0, 22.0] {
+            let h = SliderDesc::new(Rect::new(5.0, 0.0, width, 32.0), "", 50.0, 0.0, 100.0);
+            let track = h.track_rect();
+            assert!(track.size.x >= 0.0, "width={width}: negative track width");
+            assert!(track.size.x.is_finite());
+            assert!(track.origin.x.is_finite());
+            assert!(track.origin.x >= h.rect.origin.x);
+            assert!(track.max().x <= h.rect.max().x);
+
+            let v = value_from_pointer(Vec2::new(5.0 + width * 0.5, 16.0), &h);
+            assert!(v.is_finite(), "width={width}: value_from_pointer is NaN");
+            assert!((0.0..=100.0).contains(&v));
+            assert!(h.fill_rect().size.x >= 0.0);
+            assert!(h.fill_rect().size.x.is_finite());
+        }
+
+        for height in [0.0_f32, 10.0, 21.0, 22.0] {
+            let v = SliderDesc::new(Rect::new(0.0, 5.0, 32.0, height), "", 50.0, 0.0, 100.0)
+                .with_orientation(Orientation::Vertical);
+            let track = v.track_rect();
+            assert!(track.size.y >= 0.0, "height={height}: negative track height");
+            assert!(track.size.y.is_finite());
+            assert!(track.origin.y.is_finite());
+            assert!(track.origin.y >= v.rect.origin.y);
+            assert!(track.max().y <= v.rect.max().y);
+
+            let val = value_from_pointer(Vec2::new(16.0, 5.0 + height * 0.5), &v);
+            assert!(val.is_finite(), "height={height}: value_from_pointer is NaN");
+            assert!((0.0..=100.0).contains(&val));
+            assert!(v.fill_rect().size.y >= 0.0);
+            assert!(v.fill_rect().size.y.is_finite());
+        }
     }
 }

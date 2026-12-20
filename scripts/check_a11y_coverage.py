@@ -28,6 +28,7 @@ INFRASTRUCTURE_MODULES = frozenset(
         "catalog",
         "avoidance",
         "canonical",
+        "viewport_stage",
         "diff",
         "ergonomics",
         "i18n",
@@ -41,6 +42,7 @@ INFRASTRUCTURE_MODULES = frozenset(
         "soft_wrap",
         "surface_chrome",
         "tree_search_filter",
+        "viewport_stage",  # 统一画板视口与网格舞台纯逻辑求解器（ADR-0159），不渲染控件节点
     }
 )
 

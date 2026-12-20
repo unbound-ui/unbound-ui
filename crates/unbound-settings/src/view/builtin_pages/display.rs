@@ -562,7 +562,8 @@ pub(super) fn render_display_module(
                                             Rect::ZERO,
                                             Severity::Info,
                                             strict_notice.as_str(),
-                                        ),
+                                        )
+                                        .copyable(false),
                                     );
                                 });
                             },

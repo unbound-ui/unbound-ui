@@ -339,6 +339,12 @@ pub struct SettingsStrings {
     pub corner_preview_pill_exempt_note: &'static str,
     /// 圆角实时预览无障碍描述名称。
     pub corner_preview_a11y_label: &'static str,
+    /// 外观分节标题：主题与材质。
+    pub appearance_section_theme_material: &'static str,
+    /// 外观分节标题：界面与交互细节。
+    pub appearance_section_details: &'static str,
+    /// 外框与焦点折叠卡片标题。
+    pub outline_focus_label: &'static str,
     /// 外框与焦点折叠卡片说明。
     pub outline_focus_description: &'static str,
     /// 外框主宽度设置行标题。
@@ -1615,6 +1621,9 @@ impl SettingsStrings {
         corner_preview_reference_exact: "Matches standard CSS n = 2.0 arc",
         corner_preview_pill_exempt_note: "Pill controls remain circular",
         corner_preview_a11y_label: "Live superellipse corner preview",
+        appearance_section_theme_material: "Theme & material",
+        appearance_section_details: "Interface & interaction details",
+        outline_focus_label: "Outline & focus",
         outline_focus_description: "Adjust selection outline width, outset fit gap, and focus ring visibility",
         outline_primary_width_label: "Outline primary width",
         outline_primary_width_description: "Selection outline width (1.0–4.0 px); focus ring thickness scales proportionally",
@@ -2298,6 +2307,9 @@ impl SettingsStrings {
         corner_preview_reference_exact: "当前与标准 CSS n = 2.0 圆弧重合",
         corner_preview_pill_exempt_note: "胶囊控件保持正圆不受影响",
         corner_preview_a11y_label: "超椭圆圆角实时预览",
+        appearance_section_theme_material: "主题与材质",
+        appearance_section_details: "界面与交互细节",
+        outline_focus_label: "外框与焦点",
         outline_focus_description: "调节选中外框主宽度、外扩贴合间距与焦点环显示策略",
         outline_primary_width_label: "外框主宽度",
         outline_primary_width_description: "控制选中外框主宽度（1.0–4.0 px），焦点环线宽同步按比例缩放",
@@ -2981,6 +2993,9 @@ impl SettingsStrings {
         corner_preview_reference_exact: "目前與標準 CSS n = 2.0 圓弧重合",
         corner_preview_pill_exempt_note: "膠囊控制項維持正圓不受影響",
         corner_preview_a11y_label: "超橢圓圓角即時預覽",
+        appearance_section_theme_material: "主題與材質",
+        appearance_section_details: "介面與互動細節",
+        outline_focus_label: "外框與焦點",
         outline_focus_description: "調整選取外框主寬度、外擴貼合間距與焦點環顯示策略",
         outline_primary_width_label: "外框主寬度",
         outline_primary_width_description: "控制選取外框主寬度（1.0–4.0 px），焦點環線寬同步依比例縮放",
@@ -3664,6 +3679,9 @@ impl SettingsStrings {
         corner_preview_reference_exact: "標準 CSS n = 2.0 円弧と一致しています",
         corner_preview_pill_exempt_note: "ピル型コントロールは正円を維持します",
         corner_preview_a11y_label: "スーパー楕円角丸のライブプレビュー",
+        appearance_section_theme_material: "テーマとマテリアル",
+        appearance_section_details: "インターフェースと操作の細部",
+        outline_focus_label: "アウトラインとフォーカス",
         outline_focus_description: "選択アウトラインの幅、外向きフィット間隔、フォーカスリングの表示方針を調整します",
         outline_primary_width_label: "アウトライン主幅",
         outline_primary_width_description: "選択アウトラインの幅（1.0–4.0 px）を設定し、フォーカスリング線幅を比例連動させます",
@@ -4347,6 +4365,9 @@ impl SettingsStrings {
         corner_preview_reference_exact: "표준 CSS n = 2.0 원호와 일치합니다",
         corner_preview_pill_exempt_note: "필 형태 컨트롤은 원형을 유지합니다",
         corner_preview_a11y_label: "실시간 초타원 모서리 미리보기",
+        appearance_section_theme_material: "테마 및 재질",
+        appearance_section_details: "인터페이스 및 상호작용 세부 정보",
+        outline_focus_label: "외곽선 및 포커스",
         outline_focus_description: "선택 외곽선 너비, 바깥쪽 맞춤 간격 및 포커스 링 표시 정책을 조정합니다",
         outline_primary_width_label: "외곽선 기본 너비",
         outline_primary_width_description: "선택 외곽선 너비(1.0–4.0 px)를 설정하며 포커스 링 두께도 비례하여 조정됩니다",

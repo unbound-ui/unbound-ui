@@ -44,120 +44,166 @@ pub(super) fn render_appearance_module(
 ) {
     let mod_key = mix_key(root_key, 0xa99e_a200);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
-    // 9 张核心外观设置卡（外框主宽度、外扩贴合间距、焦点显示策略已独立拆分）统一收敛入 SettingsCardGroup，保持 Win11 规范 3px 外框间距。
-    page.card_group(mix_key(mod_key, 0x057a_c400), |stack| {
-        stack.custom_row(mix_key(mod_key, 0x057a_c401), |col| {
-            render_theme_preview_card_selector(col, mod_key, config, store, hl("appearance.theme"));
-        });
-
-        // 表面材质与窗口后景材质由语义化 SettingsCardGroup 自动管理 3px 卡间间距与显式图标槽位（ADR-0085）。
-        stack.custom_row(mix_key(mod_key, 0x057a_c402), |col| {
-            col.settings_card_group(mix_key(mod_key, 0x10), |group| {
-                group.card_highlighted(
-                    mix_key(mod_key, 0x102),
-                    SettingsIconSlot::fluent(FluentIcon::Layers),
-                    strings.surface_style_label,
-                    strings.surface_style_description,
-                    hl("appearance.surface_style"),
-                    |right, _| {
-                        let options = vec![
-                            strings.surface_style_acrylic.to_owned(),
-                            strings.surface_style_solid.to_owned(),
-                            strings.surface_style_translucent.to_owned(),
-                            strings.surface_style_flat.to_owned(),
-                        ];
-                        let selected = match store_surface_style(store) {
-                            SurfaceStyle::Acrylic => 0,
-                            SurfaceStyle::Solid => 1,
-                            SurfaceStyle::Translucent => 2,
-                            SurfaceStyle::Flat => 3,
-                        };
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(selected);
-                        right.unscoped(|ui| {
-                            ui.select_action(SETTINGS_SELECT_SURFACE_STYLE_KEY, desc, |idx| {
-                                let style = match idx {
-                                    1 => SurfaceStyle::Solid,
-                                    2 => SurfaceStyle::Translucent,
-                                    3 => SurfaceStyle::Flat,
-                                    _ => SurfaceStyle::Acrylic,
-                                };
-                                SettingsEvent::SurfaceStyleChanged(style)
-                            });
-                        });
-                    },
+    // 分节 1：主题与材质（3 张卡片：应用主题预览卡、表面材质、强调色折叠卡）。
+    page.section(
+        mix_key(mod_key, 0x057a_c400),
+        strings.appearance_section_theme_material,
+        |stack| {
+            stack.custom_row(mix_key(mod_key, 0x057a_c401), |col| {
+                render_theme_preview_card_selector(
+                    col,
+                    mod_key,
+                    config,
+                    store,
+                    hl("appearance.theme"),
                 );
             });
-        });
 
-        // 强调色可动画折叠卡片（遵循 Win11 规范：折叠头内置「跟随系统 / 手动」下拉框，展开体直出响应式 48 色板与自定义 Hex）。
-        stack.custom_row(mix_key(mod_key, 0x057a_c403), |col| {
-            let accent_expanded = view_state.is_section_expanded("appearance.accent");
-            let is_system_accent = matches!(store_accent_mode(store), AccentMode::System);
-            let accent_summary = match store_accent_mode(store) {
-                AccentMode::System => strings.accent_system.to_owned(),
-                AccentMode::Brand(brand) => accent_brand_name(brand).to_owned(),
-                AccentMode::Custom(rgb) => format_hex_rgb(rgb),
-            };
-            let fallback_manual_rgb = match store_accent_mode(store) {
-                AccentMode::Custom(rgb) => rgb,
-                _ => store
-                    .builtin()
-                    .appearance
-                    .recent_accent_colors
-                    .first()
-                    .copied()
-                    .unwrap_or(crate::state::DEFAULT_FALLBACK_ACCENT_RGB),
-            };
-
-            col.unscoped(|ui| {
-                ui.settings_expander_with_header_control_and_icon_slot(
-                    SETTINGS_EXPANDER_ACCENT_KEY,
-                    SettingsIconSlot::fluent(FluentIcon::Palette),
-                    strings.accent_label,
-                    accent_summary,
-                    accent_expanded,
-                    |header_right| {
-                        let options = vec![
-                            strings.accent_system.to_owned(),
-                            strings.accent_manual.to_owned(),
-                        ];
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(if is_system_accent { 0 } else { 1 });
-                        header_right.unscoped(|u| {
-                            u.select_action(SETTINGS_SELECT_ACCENT_MODE_KEY, desc, move |idx| {
-                                if idx == 0 {
-                                    SettingsEvent::AccentModeChanged(AccentMode::System)
-                                } else {
-                                    SettingsEvent::AccentModeChanged(AccentMode::Custom(
-                                        fallback_manual_rgb,
-                                    ))
-                                }
+            // 表面材质与窗口后景材质由语义化 SettingsCardGroup 自动管理 3px 卡间间距与显式图标槽位（ADR-0085）。
+            stack.custom_row(mix_key(mod_key, 0x057a_c402), |col| {
+                col.settings_card_group(mix_key(mod_key, 0x10), |group| {
+                    group.card_highlighted(
+                        mix_key(mod_key, 0x102),
+                        SettingsIconSlot::fluent(FluentIcon::Layers),
+                        strings.surface_style_label,
+                        strings.surface_style_description,
+                        hl("appearance.surface_style"),
+                        |right, _| {
+                            let options = vec![
+                                strings.surface_style_acrylic.to_owned(),
+                                strings.surface_style_solid.to_owned(),
+                                strings.surface_style_translucent.to_owned(),
+                                strings.surface_style_flat.to_owned(),
+                            ];
+                            let selected = match store_surface_style(store) {
+                                SurfaceStyle::Acrylic => 0,
+                                SurfaceStyle::Solid => 1,
+                                SurfaceStyle::Translucent => 2,
+                                SurfaceStyle::Flat => 3,
+                            };
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(selected);
+                            right.unscoped(|ui| {
+                                ui.select_action(SETTINGS_SELECT_SURFACE_STYLE_KEY, desc, |idx| {
+                                    let style = match idx {
+                                        1 => SurfaceStyle::Solid,
+                                        2 => SurfaceStyle::Translucent,
+                                        3 => SurfaceStyle::Flat,
+                                        _ => SurfaceStyle::Acrylic,
+                                    };
+                                    SettingsEvent::SurfaceStyleChanged(style)
+                                });
                             });
-                        });
-                    },
-                    |card| {
-                        // 最近使用的自定义强调色。
-                        if !store.builtin().appearance.recent_accent_colors.is_empty() {
-                            card.custom_row(mix_key(mod_key, 0x23), |row| {
-                                row.col_stretch(mix_key(mod_key, 0x230), 8.0, |inner| {
-                                    inner.text_muted(
-                                        mix_key(mod_key, 0x231),
-                                        strings.accent_recent,
-                                        typography::font_size::CAPTION,
-                                    );
-                                    inner.row_wrap(mix_key(mod_key, 0x232), 6.0, |wrap| {
-                                        for (idx, &rgb) in store
-                                            .builtin()
-                                            .appearance
-                                            .recent_accent_colors
-                                            .iter()
-                                            .enumerate()
-                                        {
+                        },
+                    );
+                });
+            });
+
+            // 强调色可动画折叠卡片（遵循 Win11 规范：折叠头内置「跟随系统 / 手动」下拉框，展开体直出响应式 48 色板与自定义 Hex）。
+            stack.custom_row(mix_key(mod_key, 0x057a_c403), |col| {
+                let accent_expanded =
+                    view_state.is_section_expanded(BuiltinExpander::Accent.section_id());
+                let is_system_accent = matches!(store_accent_mode(store), AccentMode::System);
+                let accent_summary = match store_accent_mode(store) {
+                    AccentMode::System => strings.accent_system.to_owned(),
+                    AccentMode::Brand(brand) => accent_brand_name(brand).to_owned(),
+                    AccentMode::Custom(rgb) => format_hex_rgb(rgb),
+                };
+                let fallback_manual_rgb = match store_accent_mode(store) {
+                    AccentMode::Custom(rgb) => rgb,
+                    _ => store
+                        .builtin()
+                        .appearance
+                        .recent_accent_colors
+                        .first()
+                        .copied()
+                        .unwrap_or(crate::state::DEFAULT_FALLBACK_ACCENT_RGB),
+                };
+
+                col.unscoped(|ui| {
+                    ui.settings_expander_with_header_control_and_icon_slot(
+                        BuiltinExpander::Accent.action_key(),
+                        SettingsIconSlot::fluent(FluentIcon::Palette),
+                        strings.accent_label,
+                        accent_summary,
+                        accent_expanded,
+                        |header_right| {
+                            let options = vec![
+                                strings.accent_system.to_owned(),
+                                strings.accent_manual.to_owned(),
+                            ];
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(if is_system_accent { 0 } else { 1 });
+                            header_right.unscoped(|u| {
+                                u.select_action(
+                                    SETTINGS_SELECT_ACCENT_MODE_KEY,
+                                    desc,
+                                    move |idx| {
+                                        if idx == 0 {
+                                            SettingsEvent::AccentModeChanged(AccentMode::System)
+                                        } else {
+                                            SettingsEvent::AccentModeChanged(AccentMode::Custom(
+                                                fallback_manual_rgb,
+                                            ))
+                                        }
+                                    },
+                                );
+                            });
+                        },
+                        |card| {
+                            // 最近使用的自定义强调色。
+                            if !store.builtin().appearance.recent_accent_colors.is_empty() {
+                                card.custom_row(mix_key(mod_key, 0x23), |row| {
+                                    row.col_stretch(mix_key(mod_key, 0x230), 8.0, |inner| {
+                                        inner.text_muted(
+                                            mix_key(mod_key, 0x231),
+                                            strings.accent_recent,
+                                            typography::font_size::CAPTION,
+                                        );
+                                        inner.row_wrap(mix_key(mod_key, 0x232), 6.0, |wrap| {
+                                            for (idx, &rgb) in store
+                                                .builtin()
+                                                .appearance
+                                                .recent_accent_colors
+                                                .iter()
+                                                .enumerate()
+                                            {
+                                                let selected = store_accent_mode(store)
+                                                    == AccentMode::Custom(rgb);
+                                                let k = encode_action_key(
+                                                    KIND_ACCENT_RECENT,
+                                                    idx as u32,
+                                                );
+                                                let ev = SettingsEvent::AccentModeChanged(
+                                                    AccentMode::Custom(rgb),
+                                                );
+                                                wrap.unscoped(|ui| {
+                                                    ui.bind_action(k, ev);
+                                                    ui.add(
+                                                        k,
+                                                        HexColorSwatchWidget::new(
+                                                            rgb,
+                                                            32.0,
+                                                            selected,
+                                                            format_hex_rgb(rgb),
+                                                        ),
+                                                    );
+                                                });
+                                            }
+                                        });
+                                    });
+                                });
+                            }
+
+                            // 48 色 Win11 标准强调色板（响应式流式换行，窄屏自动折列、宽屏自然展开）。
+                            card.custom_row(mix_key(mod_key, 0x25), |row| {
+                                row.col_stretch(mix_key(mod_key, 0x250), 8.0, |inner| {
+                                    inner.row_wrap(mix_key(mod_key, 0x251), 6.0, |wrap| {
+                                        for (idx, &rgb) in WIN11_ACCENT_PALETTE.iter().enumerate() {
                                             let selected =
                                                 store_accent_mode(store) == AccentMode::Custom(rgb);
                                             let k =
-                                                encode_action_key(KIND_ACCENT_RECENT, idx as u32);
+                                                encode_action_key(KIND_ACCENT_PALETTE, idx as u32);
                                             let ev = SettingsEvent::AccentModeChanged(
                                                 AccentMode::Custom(rgb),
                                             );
@@ -177,304 +223,290 @@ pub(super) fn render_appearance_module(
                                     });
                                 });
                             });
-                        }
 
-                        // 48 色 Win11 标准强调色板（响应式流式换行，窄屏自动折列、宽屏自然展开）。
-                        card.custom_row(mix_key(mod_key, 0x25), |row| {
-                            row.col_stretch(mix_key(mod_key, 0x250), 8.0, |inner| {
-                                inner.row_wrap(mix_key(mod_key, 0x251), 6.0, |wrap| {
-                                    for (idx, &rgb) in WIN11_ACCENT_PALETTE.iter().enumerate() {
-                                        let selected =
-                                            store_accent_mode(store) == AccentMode::Custom(rgb);
-                                        let k = encode_action_key(KIND_ACCENT_PALETTE, idx as u32);
-                                        let ev = SettingsEvent::AccentModeChanged(
-                                            AccentMode::Custom(rgb),
-                                        );
-                                        wrap.unscoped(|ui| {
-                                            ui.bind_action(k, ev);
-                                            ui.add(
-                                                k,
-                                                HexColorSwatchWidget::new(
-                                                    rgb,
-                                                    32.0,
-                                                    selected,
-                                                    format_hex_rgb(rgb),
-                                                ),
+                            // 自定义颜色区域：Win11 风格 ColorPicker（二维色盘 + 色相滑块）与 #RRGGBB 输入框联动。
+                            let mut picker_rgb =
+                                parse_hex_rgb(&view_state.hex_input).unwrap_or(fallback_manual_rgb);
+                            card.custom_row(mix_key(mod_key, 0x260), |row| {
+                                row.col_stretch(mix_key(mod_key, 0x261), 8.0, |inner| {
+                                    inner.text_muted(
+                                        mix_key(mod_key, 0x262),
+                                        strings.accent_custom,
+                                        typography::font_size::CAPTION,
+                                    );
+                                    inner.unscoped(|ui| {
+                                        let current_rgb = {
+                                            let st = ui.use_state::<ColorPickerState>(
+                                                SETTINGS_ACCENT_COLOR_PICKER_KEY,
                                             );
-                                        });
-                                    }
-                                });
-                            });
-                        });
-
-                        // 自定义颜色区域：Win11 风格 ColorPicker（二维色盘 + 色相滑块）与 #RRGGBB 输入框联动。
-                        let mut picker_rgb =
-                            parse_hex_rgb(&view_state.hex_input).unwrap_or(fallback_manual_rgb);
-                        card.custom_row(mix_key(mod_key, 0x260), |row| {
-                            row.col_stretch(mix_key(mod_key, 0x261), 8.0, |inner| {
-                                inner.text_muted(
-                                    mix_key(mod_key, 0x262),
-                                    strings.accent_custom,
-                                    typography::font_size::CAPTION,
-                                );
-                                inner.unscoped(|ui| {
-                                    let current_rgb = {
-                                        let st = ui.use_state::<ColorPickerState>(
+                                            color_to_hex_rgb(st.color())
+                                        };
+                                        picker_rgb = current_rgb;
+                                        let mut desc =
+                                            ColorPickerDesc::picker().with_format(ColorFormat::Hex);
+                                        desc.rect = Rect::new(0.0, 0.0, 280.0, 200.0);
+                                        desc.swatches.clear();
+                                        desc.label = strings.accent_custom.to_owned();
+                                        ui.bind_action(
                                             SETTINGS_ACCENT_COLOR_PICKER_KEY,
+                                            SettingsEvent::AccentModeChanged(AccentMode::Custom(
+                                                current_rgb,
+                                            )),
                                         );
-                                        color_to_hex_rgb(st.color())
-                                    };
-                                    picker_rgb = current_rgb;
-                                    let mut desc =
-                                        ColorPickerDesc::picker().with_format(ColorFormat::Hex);
-                                    desc.rect = Rect::new(0.0, 0.0, 280.0, 200.0);
-                                    desc.swatches.clear();
-                                    desc.label = strings.accent_custom.to_owned();
-                                    ui.bind_action(
-                                        SETTINGS_ACCENT_COLOR_PICKER_KEY,
-                                        SettingsEvent::AccentModeChanged(AccentMode::Custom(
-                                            current_rgb,
-                                        )),
-                                    );
-                                    ui.color_picker(SETTINGS_ACCENT_COLOR_PICKER_KEY, desc);
+                                        ui.color_picker(SETTINGS_ACCENT_COLOR_PICKER_KEY, desc);
+                                    });
                                 });
                             });
-                        });
 
-                        // 自定义 #RRGGBB Hex 输入与应用按钮（按钮文案随语言本地化）。
-                        card.row(
-                            mix_key(mod_key, 0x26),
-                            strings.accent_custom,
-                            format_hex_rgb(
-                                parse_hex_rgb(&view_state.hex_input).unwrap_or(picker_rgb),
-                            ),
-                            |right, _| {
-                                right.unscoped(|ui| {
-                                    ui.text_input(
-                                        SETTINGS_ACCENT_HEX_INPUT_KEY,
-                                        TextInputDesc::new(Rect::ZERO).placeholder("#0078D4"),
-                                    );
-                                    let apply_key = encode_action_key(KIND_ACCENT_HEX_APPLY, 0);
-                                    let apply_btn = ButtonDesc::label(strings.action_apply)
-                                        .variant(ButtonVariant::Primary)
-                                        .size(ButtonSize::Sm);
-                                    let target_rgb =
-                                        parse_hex_rgb(&view_state.hex_input).unwrap_or(picker_rgb);
-                                    ui.button_action(
-                                        apply_key,
-                                        apply_btn,
-                                        SettingsEvent::AccentModeChanged(AccentMode::Custom(
-                                            target_rgb,
-                                        )),
-                                    );
-                                });
-                            },
-                        );
+                            // 自定义 #RRGGBB Hex 输入与应用按钮（按钮文案随语言本地化）。
+                            card.row(
+                                mix_key(mod_key, 0x26),
+                                strings.accent_custom,
+                                format_hex_rgb(
+                                    parse_hex_rgb(&view_state.hex_input).unwrap_or(picker_rgb),
+                                ),
+                                |right, _| {
+                                    right.unscoped(|ui| {
+                                        ui.text_input(
+                                            SETTINGS_ACCENT_HEX_INPUT_KEY,
+                                            TextInputDesc::new(Rect::ZERO).placeholder("#0078D4"),
+                                        );
+                                        let apply_key = encode_action_key(KIND_ACCENT_HEX_APPLY, 0);
+                                        let apply_btn = ButtonDesc::label(strings.action_apply)
+                                            .variant(ButtonVariant::Primary)
+                                            .size(ButtonSize::Sm);
+                                        let target_rgb = parse_hex_rgb(&view_state.hex_input)
+                                            .unwrap_or(picker_rgb);
+                                        ui.button_action(
+                                            apply_key,
+                                            apply_btn,
+                                            SettingsEvent::AccentModeChanged(AccentMode::Custom(
+                                                target_rgb,
+                                            )),
+                                        );
+                                    });
+                                },
+                            );
 
-                        // 标题栏与窗口边框强调色开关。
-                        card.row_highlighted(
-                            mix_key(mod_key, 0x27),
-                            strings.accent_title_bar_label,
-                            "",
-                            hl("appearance.title_bar_accent"),
-                            |right, _| {
-                                let k = encode_action_key(KIND_TITLE_BAR_ACCENT, 0);
-                                let next = !store.builtin().appearance.title_bar_accent;
-                                right.unscoped(|ui| {
-                                    ui.bind_action(
-                                        k,
-                                        SettingsEvent::ShowAccentOnTitleBarChanged(next),
-                                    );
-                                    ui.switch(
-                                        k,
-                                        SwitchDesc::labeled(
-                                            "",
-                                            store.builtin().appearance.title_bar_accent,
-                                        )
-                                        .with_state_labels(strings.toggle_on, strings.toggle_off),
-                                    );
-                                });
-                            },
-                        );
-                    },
-                );
+                            // 标题栏与窗口边框强调色开关。
+                            card.row_highlighted(
+                                mix_key(mod_key, 0x27),
+                                strings.accent_title_bar_label,
+                                "",
+                                hl("appearance.title_bar_accent"),
+                                |right, _| {
+                                    let k = encode_action_key(KIND_TITLE_BAR_ACCENT, 0);
+                                    let next = !store.builtin().appearance.title_bar_accent;
+                                    right.unscoped(|ui| {
+                                        ui.bind_action(
+                                            k,
+                                            SettingsEvent::ShowAccentOnTitleBarChanged(next),
+                                        );
+                                        ui.switch(
+                                            k,
+                                            SwitchDesc::labeled(
+                                                "",
+                                                store.builtin().appearance.title_bar_accent,
+                                            )
+                                            .with_state_labels(
+                                                strings.toggle_on,
+                                                strings.toggle_off,
+                                            ),
+                                        );
+                                    });
+                                },
+                            );
+                        },
+                    );
+                });
             });
-        });
+        },
+    );
 
-        // 圆角系统可动画折叠卡片（Win11 规范：保留 68px 折叠头与 28px 双基线 + 1px 分隔线，
-        stack.custom_row(mix_key(mod_key, 0x057a_c404), |col| {
-            // 展开体内宽屏左控右预览双栏、窄屏 < 640px 自动上下堆叠）。
-            let corner_settings = store_corner_settings(store);
-            let corner_expanded = view_state.is_section_expanded("appearance.corner_system")
-                || hl("appearance.corner_system");
-            let effective_n = corner_settings.effective_n();
-            let css_k = corner_settings.css_k();
-            let viewport_w = col.viewport_rect().size.x;
-            let sidebar_occupied = if config.show_sidebar
-                && viewport_w >= typography::geometry::SETTINGS_NAV_COLLAPSE_BREAKPOINT
-            {
-                config.sidebar_width
-            } else {
-                0.0
-            };
-            let available_content_w = (viewport_w - sidebar_occupied)
-                .min(config.max_content_width)
-                .max(0.0);
-            let stacked_preview = available_content_w < CORNER_PREVIEW_STACK_BREAKPOINT;
-            let preview_w = if stacked_preview {
-                (available_content_w - 136.0).clamp(0.0, CORNER_PREVIEW_WIDTH)
-            } else {
-                CORNER_PREVIEW_WIDTH
-            };
-            let preview_h = (CORNER_PREVIEW_HEIGHT * (preview_w / CORNER_PREVIEW_WIDTH)).round();
-            let preview_readout = if corner_settings.is_sharp() {
-                strings.corner_preview_sharp_readout.to_owned()
-            } else {
-                format!(
-                    "n = {:.2} · K = {:.2} · ×{:.2}",
-                    effective_n,
-                    css_k,
-                    corner_settings.effective_radius_scale()
-                )
-            };
-            let preview_a11y_label =
-                format!("{}: {}", strings.corner_preview_a11y_label, preview_readout);
-            let preview_desc = CornerPreviewDesc::new(corner_settings)
-                .with_size(preview_w, preview_h)
-                .with_label(preview_a11y_label);
-            let preview_rect = Rect::new(0.0, 0.0, preview_w, preview_h);
-            let preview_legend = if corner_settings.is_sharp() {
-                None
-            } else if preview_desc.shows_css_reference_for_rect(preview_rect) {
-                Some(strings.corner_preview_reference_legend)
-            } else {
-                Some(strings.corner_preview_reference_exact)
-            };
-            col.unscoped(|ui| {
-                ui.settings_expander_with_header_control_and_icon_slot(
-                    SETTINGS_EXPANDER_CORNER_KEY,
-                    SettingsIconSlot::fluent(FluentIcon::Square),
-                    strings.corner_label,
-                    strings.corner_description,
-                    corner_expanded,
-                    |header_right| {
-                        let options = vec![
-                            strings.corner_preset_sharp.to_owned(),
-                            strings.corner_preset_css_round.to_owned(),
-                            strings.corner_preset_xiaomi.to_owned(),
-                            strings.corner_preset_ios.to_owned(),
-                            strings.corner_preset_custom.to_owned(),
-                        ];
-                        let selected = match corner_settings.preset {
-                            CornerPreset::Sharp => 0,
-                            CornerPreset::CssRound => 1,
-                            CornerPreset::XiaomiAlive => 2,
-                            CornerPreset::IosSquircle => 3,
-                            CornerPreset::Custom => 4,
-                        };
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(selected);
-                        header_right.unscoped(|u| {
-                            u.select_action(SETTINGS_SELECT_CORNER_PRESET_KEY, desc, |idx| {
-                                let preset = match idx {
-                                    0 => CornerPreset::Sharp,
-                                    2 => CornerPreset::XiaomiAlive,
-                                    3 => CornerPreset::IosSquircle,
-                                    4 => CornerPreset::Custom,
-                                    _ => CornerPreset::CssRound,
-                                };
-                                SettingsEvent::CornerPresetChanged(preset)
-                            });
-                        });
-                    },
-                    |card| {
-                        card.custom_row(mix_key(mod_key, 0x31), |row| {
-                            let mut split_desc = if stacked_preview {
-                                RawNodeDesc::container()
-                                    .column()
-                                    .width(Dim::percent(100.0))
-                                    .gap(16.0)
-                                    .align(Align::Stretch)
-                            } else {
-                                RawNodeDesc::container()
-                                    .row()
-                                    .width(Dim::percent(100.0))
-                                    .gap(24.0)
-                                    .align(Align::FlexStart)
+    // 分节 2：界面与交互细节（4 张卡片：圆角系统、外框与焦点折叠卡、标签宽度模式、动画折叠卡）。
+    page.section(
+        mix_key(mod_key, 0x057a_c410),
+        strings.appearance_section_details,
+        |stack| {
+            // 圆角系统可动画折叠卡片（Win11 规范：保留 68px 折叠头与 28px 双基线 + 1px 分隔线，
+            stack.custom_row(mix_key(mod_key, 0x057a_c404), |col| {
+                // 展开体内宽屏左控右预览双栏、窄屏 < 640px 自动上下堆叠）。
+                let corner_settings = store_corner_settings(store);
+                let corner_expanded = view_state
+                    .is_section_expanded(BuiltinExpander::CornerSystem.section_id())
+                    || hl("appearance.corner_system");
+                let effective_n = corner_settings.effective_n();
+                let css_k = corner_settings.css_k();
+                let viewport_w = col.viewport_rect().size.x;
+                let sidebar_occupied = if config.show_sidebar
+                    && viewport_w >= typography::geometry::SETTINGS_NAV_COLLAPSE_BREAKPOINT
+                {
+                    config.sidebar_width
+                } else {
+                    0.0
+                };
+                let available_content_w = (viewport_w - sidebar_occupied)
+                    .min(config.max_content_width)
+                    .max(0.0);
+                let stacked_preview = available_content_w < CORNER_PREVIEW_STACK_BREAKPOINT;
+                let preview_w = if stacked_preview {
+                    (available_content_w - 136.0).clamp(0.0, CORNER_PREVIEW_WIDTH)
+                } else {
+                    CORNER_PREVIEW_WIDTH
+                };
+                let preview_h =
+                    (CORNER_PREVIEW_HEIGHT * (preview_w / CORNER_PREVIEW_WIDTH)).round();
+                let preview_readout = if corner_settings.is_sharp() {
+                    strings.corner_preview_sharp_readout.to_owned()
+                } else {
+                    format!(
+                        "n = {:.2} · K = {:.2} · ×{:.2}",
+                        effective_n,
+                        css_k,
+                        corner_settings.effective_radius_scale()
+                    )
+                };
+                let preview_a11y_label =
+                    format!("{}: {}", strings.corner_preview_a11y_label, preview_readout);
+                let preview_desc = CornerPreviewDesc::new(corner_settings)
+                    .with_size(preview_w, preview_h)
+                    .with_label(preview_a11y_label);
+                let preview_rect = Rect::new(0.0, 0.0, preview_w, preview_h);
+                let preview_legend = if corner_settings.is_sharp() {
+                    None
+                } else if preview_desc.shows_css_reference_for_rect(preview_rect) {
+                    Some(strings.corner_preview_reference_legend)
+                } else {
+                    Some(strings.corner_preview_reference_exact)
+                };
+                col.unscoped(|ui| {
+                    ui.settings_expander_with_header_control_and_icon_slot(
+                        BuiltinExpander::CornerSystem.action_key(),
+                        SettingsIconSlot::fluent(FluentIcon::Square),
+                        strings.corner_label,
+                        strings.corner_description,
+                        corner_expanded,
+                        |header_right| {
+                            let options = vec![
+                                strings.corner_preset_sharp.to_owned(),
+                                strings.corner_preset_css_round.to_owned(),
+                                strings.corner_preset_xiaomi.to_owned(),
+                                strings.corner_preset_ios.to_owned(),
+                                strings.corner_preset_custom.to_owned(),
+                            ];
+                            let selected = match corner_settings.preset {
+                                CornerPreset::Sharp => 0,
+                                CornerPreset::CssRound => 1,
+                                CornerPreset::XiaomiAlive => 2,
+                                CornerPreset::IosSquircle => 3,
+                                CornerPreset::Custom => 4,
                             };
-                            split_desc.min_width = Dim::px(0.0);
-
-                            row.container(mix_key(mod_key, 0x310), split_desc, |split| {
-                                // 左列（窄屏为上方）：圆角尺度下拉框 + 连续曲率滑块 + DWM 档位说明。
-                                let mut controls_desc = RawNodeDesc::container()
-                                    .column()
-                                    .gap(12.0)
-                                    .align(Align::Stretch);
-                                if stacked_preview {
-                                    controls_desc = controls_desc.width(Dim::percent(100.0));
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(selected);
+                            header_right.unscoped(|u| {
+                                u.select_action(SETTINGS_SELECT_CORNER_PRESET_KEY, desc, |idx| {
+                                    let preset = match idx {
+                                        0 => CornerPreset::Sharp,
+                                        2 => CornerPreset::XiaomiAlive,
+                                        3 => CornerPreset::IosSquircle,
+                                        4 => CornerPreset::Custom,
+                                        _ => CornerPreset::CssRound,
+                                    };
+                                    SettingsEvent::CornerPresetChanged(preset)
+                                });
+                            });
+                        },
+                        |card| {
+                            card.custom_row(mix_key(mod_key, 0x31), |row| {
+                                let mut split_desc = if stacked_preview {
+                                    RawNodeDesc::container()
+                                        .column()
+                                        .width(Dim::percent(100.0))
+                                        .gap(16.0)
+                                        .align(Align::Stretch)
                                 } else {
-                                    controls_desc.flex_grow = 1.0;
-                                    controls_desc.flex_shrink = 1.0;
-                                }
-                                controls_desc.min_width = Dim::px(0.0);
+                                    RawNodeDesc::container()
+                                        .row()
+                                        .width(Dim::percent(100.0))
+                                        .gap(24.0)
+                                        .align(Align::FlexStart)
+                                };
+                                split_desc.min_width = Dim::px(0.0);
 
-                                split.container(
-                                    mix_key(mod_key, 0x311),
-                                    controls_desc,
-                                    |controls| {
-                                        // 圆角尺度选择行（无 / 紧凑 / 标准 / 宽松）。
-                                        let mut scale_row_desc = RawNodeDesc::container()
-                                            .row()
-                                            .width(Dim::percent(100.0))
-                                            .gap(12.0)
-                                            .align(Align::Center);
-                                        scale_row_desc.min_width = Dim::px(0.0);
-                                        controls.container(
-                                            mix_key(mod_key, 0x312),
-                                            scale_row_desc,
-                                            |scale_row| {
-                                                let mut text_col_desc = RawNodeDesc::container()
-                                                    .column()
-                                                    .gap(2.0)
-                                                    .align(Align::Stretch);
-                                                text_col_desc.flex_grow = 1.0;
-                                                text_col_desc.flex_shrink = 1.0;
-                                                text_col_desc.min_width = Dim::px(0.0);
-                                                scale_row.container(
-                                                    mix_key(mod_key, 0x313),
-                                                    text_col_desc,
-                                                    |text_col| {
-                                                        text_col.text_primary(
-                                                            mix_key(mod_key, 0x314),
-                                                            strings.corner_radius_scale_label,
-                                                            typography::font_size::BODY,
-                                                            typography::weight::REGULAR,
-                                                        );
-                                                        text_col.text_muted_wrap(
+                                row.container(mix_key(mod_key, 0x310), split_desc, |split| {
+                                    // 左列（窄屏为上方）：圆角尺度下拉框 + 连续曲率滑块 + DWM 档位说明。
+                                    let mut controls_desc = RawNodeDesc::container()
+                                        .column()
+                                        .gap(12.0)
+                                        .align(Align::Stretch);
+                                    if stacked_preview {
+                                        controls_desc = controls_desc.width(Dim::percent(100.0));
+                                    } else {
+                                        controls_desc.flex_grow = 1.0;
+                                        controls_desc.flex_shrink = 1.0;
+                                    }
+                                    controls_desc.min_width = Dim::px(0.0);
+
+                                    split.container(
+                                        mix_key(mod_key, 0x311),
+                                        controls_desc,
+                                        |controls| {
+                                            // 圆角尺度选择行（无 / 紧凑 / 标准 / 宽松）。
+                                            let mut scale_row_desc = RawNodeDesc::container()
+                                                .row()
+                                                .width(Dim::percent(100.0))
+                                                .gap(12.0)
+                                                .align(Align::Center);
+                                            scale_row_desc.min_width = Dim::px(0.0);
+                                            controls.container(
+                                                mix_key(mod_key, 0x312),
+                                                scale_row_desc,
+                                                |scale_row| {
+                                                    let mut text_col_desc =
+                                                        RawNodeDesc::container()
+                                                            .column()
+                                                            .gap(2.0)
+                                                            .align(Align::Stretch);
+                                                    text_col_desc.flex_grow = 1.0;
+                                                    text_col_desc.flex_shrink = 1.0;
+                                                    text_col_desc.min_width = Dim::px(0.0);
+                                                    scale_row.container(
+                                                        mix_key(mod_key, 0x313),
+                                                        text_col_desc,
+                                                        |text_col| {
+                                                            text_col.text_primary(
+                                                                mix_key(mod_key, 0x314),
+                                                                strings.corner_radius_scale_label,
+                                                                typography::font_size::BODY,
+                                                                typography::weight::REGULAR,
+                                                            );
+                                                            text_col.text_muted_wrap(
                                                             mix_key(mod_key, 0x315),
                                                             strings.corner_radius_scale_description,
                                                             TextStyle::sized(
                                                                 typography::font_size::CAPTION,
                                                             ),
                                                         );
-                                                    },
-                                                );
-                                                let options = vec![
-                                                    strings.corner_scale_none.to_owned(),
-                                                    strings.corner_scale_compact.to_owned(),
-                                                    strings.corner_scale_standard.to_owned(),
-                                                    strings.corner_scale_generous.to_owned(),
-                                                ];
-                                                let selected = match corner_settings.radius_scale {
-                                                    CornerRadiusScale::None => 0,
-                                                    CornerRadiusScale::Compact => 1,
-                                                    CornerRadiusScale::Standard => 2,
-                                                    CornerRadiusScale::Generous => 3,
-                                                };
-                                                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                                                desc.initial_selection = Some(selected);
-                                                scale_row.unscoped(|u| {
-                                                    u.select_action(
+                                                        },
+                                                    );
+                                                    let options = vec![
+                                                        strings.corner_scale_none.to_owned(),
+                                                        strings.corner_scale_compact.to_owned(),
+                                                        strings.corner_scale_standard.to_owned(),
+                                                        strings.corner_scale_generous.to_owned(),
+                                                    ];
+                                                    let selected =
+                                                        match corner_settings.radius_scale {
+                                                            CornerRadiusScale::None => 0,
+                                                            CornerRadiusScale::Compact => 1,
+                                                            CornerRadiusScale::Standard => 2,
+                                                            CornerRadiusScale::Generous => 3,
+                                                        };
+                                                    let mut desc =
+                                                        SelectDesc::new(Rect::ZERO, options);
+                                                    desc.initial_selection = Some(selected);
+                                                    scale_row.unscoped(|u| {
+                                                        u.select_action(
                                                         SETTINGS_SELECT_CORNER_SCALE_KEY,
                                                         desc,
                                                         |idx| {
@@ -489,631 +521,679 @@ pub(super) fn render_appearance_module(
                                                             )
                                                         },
                                                     );
-                                                });
-                                            },
-                                        );
+                                                    });
+                                                },
+                                            );
 
-                                        // 连续曲率滑块（1.0..=10.0，步进 0.1，实时展示 n 与 CSS superellipse(K)）。
-                                        controls.col_stretch(
-                                            mix_key(mod_key, 0x320),
-                                            6.0,
-                                            |inner| {
-                                                let readout = format!(
-                                                    "{} — n = {:.2} · CSS superellipse({:.2})",
-                                                    strings.corner_curvature_label,
-                                                    effective_n,
-                                                    css_k
+                                            // 连续曲率滑块（1.0..=10.0，步进 0.1，实时展示 n 与 CSS superellipse(K)）。
+                                            controls.col_stretch(
+                                                mix_key(mod_key, 0x320),
+                                                6.0,
+                                                |inner| {
+                                                    let readout = format!(
+                                                        "{} — n = {:.2} · CSS superellipse({:.2})",
+                                                        strings.corner_curvature_label,
+                                                        effective_n,
+                                                        css_k
+                                                    );
+                                                    inner.text_muted_wrap(
+                                                        mix_key(mod_key, 0x321),
+                                                        readout,
+                                                        TextStyle::sized(
+                                                            typography::font_size::CAPTION,
+                                                        ),
+                                                    );
+                                                    inner.unscoped(|u| {
+                                                        let slider = SliderDesc::new(
+                                                            Rect::ZERO,
+                                                            strings.corner_curvature_label,
+                                                            effective_n,
+                                                            1.0,
+                                                            10.0,
+                                                        )
+                                                        .with_step(0.1);
+                                                        u.slider(
+                                                            SETTINGS_SLIDER_CORNER_N_KEY,
+                                                            slider,
+                                                        );
+                                                    });
+                                                },
+                                            );
+
+                                            // 超椭圆方程与 OS 窗口 DWM 离散档位说明文案。
+                                            controls.text_muted_wrap(
+                                                mix_key(mod_key, 0x330),
+                                                strings.corner_curvature_note,
+                                                TextStyle::sized(typography::font_size::CAPTION),
+                                            );
+                                        },
+                                    );
+
+                                    // 右列（窄屏为下方）：大尺寸超椭圆实时预览画布 + 实时参数读数与 n=2.0 参考线图例。
+                                    let mut preview_col_desc = RawNodeDesc::container()
+                                        .column()
+                                        .gap(6.0)
+                                        .align(Align::Stretch);
+                                    if stacked_preview {
+                                        preview_col_desc =
+                                            preview_col_desc.width(Dim::percent(100.0));
+                                    } else {
+                                        preview_col_desc =
+                                            preview_col_desc.width(Dim::px(preview_w));
+                                        preview_col_desc.flex_shrink = 0.0;
+                                    }
+                                    preview_col_desc.min_width = Dim::px(0.0);
+
+                                    split.container(
+                                        mix_key(mod_key, 0x340),
+                                        preview_col_desc,
+                                        |preview_col| {
+                                            preview_col.text_primary(
+                                                mix_key(mod_key, 0x341),
+                                                strings.corner_preview_title,
+                                                typography::font_size::CAPTION,
+                                                typography::weight::SEMIBOLD,
+                                            );
+                                            preview_col.unscoped(|u| {
+                                                let mut preview_layout = RawNodeDesc::container()
+                                                    .size(preview_w, preview_h)
+                                                    .pointer_through();
+                                                preview_layout.flex_shrink = 0.0;
+                                                u.corner_preview_with_layout(
+                                                    SETTINGS_CORNER_PREVIEW_KEY,
+                                                    preview_layout,
+                                                    preview_desc,
                                                 );
-                                                inner.text_muted_wrap(
-                                                    mix_key(mod_key, 0x321),
-                                                    readout,
+                                            });
+                                            preview_col.text_muted_wrap(
+                                                mix_key(mod_key, 0x342),
+                                                preview_readout,
+                                                TextStyle::sized(typography::font_size::CAPTION),
+                                            );
+                                            if let Some(legend) = preview_legend {
+                                                preview_col.text_muted_wrap(
+                                                    mix_key(mod_key, 0x343),
+                                                    legend,
                                                     TextStyle::sized(
                                                         typography::font_size::CAPTION,
                                                     ),
                                                 );
-                                                inner.unscoped(|u| {
-                                                    let slider = SliderDesc::new(
-                                                        Rect::ZERO,
-                                                        strings.corner_curvature_label,
-                                                        effective_n,
-                                                        1.0,
-                                                        10.0,
-                                                    )
-                                                    .with_step(0.1);
-                                                    u.slider(SETTINGS_SLIDER_CORNER_N_KEY, slider);
-                                                });
-                                            },
-                                        );
-
-                                        // 超椭圆方程与 OS 窗口 DWM 离散档位说明文案。
-                                        controls.text_muted_wrap(
-                                            mix_key(mod_key, 0x330),
-                                            strings.corner_curvature_note,
-                                            TextStyle::sized(typography::font_size::CAPTION),
-                                        );
-                                    },
-                                );
-
-                                // 右列（窄屏为下方）：大尺寸超椭圆实时预览画布 + 实时参数读数与 n=2.0 参考线图例。
-                                let mut preview_col_desc = RawNodeDesc::container()
-                                    .column()
-                                    .gap(6.0)
-                                    .align(Align::Stretch);
-                                if stacked_preview {
-                                    preview_col_desc = preview_col_desc.width(Dim::percent(100.0));
-                                } else {
-                                    preview_col_desc = preview_col_desc.width(Dim::px(preview_w));
-                                    preview_col_desc.flex_shrink = 0.0;
-                                }
-                                preview_col_desc.min_width = Dim::px(0.0);
-
-                                split.container(
-                                    mix_key(mod_key, 0x340),
-                                    preview_col_desc,
-                                    |preview_col| {
-                                        preview_col.text_primary(
-                                            mix_key(mod_key, 0x341),
-                                            strings.corner_preview_title,
-                                            typography::font_size::CAPTION,
-                                            typography::weight::SEMIBOLD,
-                                        );
-                                        preview_col.unscoped(|u| {
-                                            let mut preview_layout = RawNodeDesc::container()
-                                                .size(preview_w, preview_h)
-                                                .pointer_through();
-                                            preview_layout.flex_shrink = 0.0;
-                                            u.corner_preview_with_layout(
-                                                SETTINGS_CORNER_PREVIEW_KEY,
-                                                preview_layout,
-                                                preview_desc,
-                                            );
-                                        });
-                                        preview_col.text_muted_wrap(
-                                            mix_key(mod_key, 0x342),
-                                            preview_readout,
-                                            TextStyle::sized(typography::font_size::CAPTION),
-                                        );
-                                        if let Some(legend) = preview_legend {
-                                            preview_col.text_muted_wrap(
-                                                mix_key(mod_key, 0x343),
-                                                legend,
-                                                TextStyle::sized(typography::font_size::CAPTION),
-                                            );
-                                        }
-                                    },
-                                );
-                            });
-                        });
-                    },
-                );
-            });
-        });
-
-        // 外观「外框主宽度 / 外扩贴合间距 / 焦点显示策略」三组独立设置卡片（ADR-0114 / ADR-0124）：
-        // 严格对齐 Win11 设置规范与 appearance.tab_sizing 范式——独立设置项间保持 3px 外框间距，
-        // 预设下拉框末项为「自定义」，仅当处于自定义模式（或非预设值）时在同组内条件展开 180px 滑条子卡。
-        let outline_focus = store_outline_focus_settings(store);
-        let outline_metrics = outline_focus.metrics();
-        let effective_policy = outline_focus.effective_focus_visual_policy();
-
-        // 1. 独立卡片组：外框主宽度（Outline primary width）。
-        stack.custom_row(mix_key(mod_key, 0x057a_c405), |col| {
-            col.settings_card_group(mix_key(mod_key, 0x51), |group| {
-                let current_width = outline_metrics.selection_outline_width;
-                let width_preset_idx = match_outline_primary_width_preset(current_width);
-                let show_custom_width =
-                    view_state.outline_primary_width_custom_active || width_preset_idx.is_none();
-                let selected_idx = if show_custom_width {
-                    OUTLINE_PRIMARY_WIDTH_PRESETS.len()
-                } else {
-                    width_preset_idx.unwrap_or(0)
-                };
-
-                group.card_highlighted(
-                    mix_key(mod_key, 0x511),
-                    SettingsIconSlot::fluent(FluentIcon::SelectAll),
-                    strings.outline_primary_width_label,
-                    strings.outline_primary_width_description,
-                    hl("appearance.outline_primary_width"),
-                    |right, _| {
-                        let mut options: Vec<String> = OUTLINE_PRIMARY_WIDTH_PRESETS
-                            .iter()
-                            .map(|&preset_w| format!("{preset_w:.1}px"))
-                            .collect();
-                        options.push(strings.outline_preset_custom.to_owned());
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(selected_idx);
-                        right.unscoped(|u| {
-                            u.select(SETTINGS_SELECT_OUTLINE_WIDTH_KEY, desc);
-                        });
-                    },
-                );
-
-                if show_custom_width {
-                    let width_readout = format!(
-                        "{:.2}px · {} {:.2}px · {} {:.2} / {:.2}px",
-                        current_width,
-                        strings.outline_light_focus_hint,
-                        outline_metrics.light_focus_outline_width,
-                        strings.outline_focus_ring_hint,
-                        outline_metrics.focus_ring_outer_width,
-                        outline_metrics.focus_ring_inner_width,
-                    );
-                    group.card_highlighted(
-                        mix_key(mod_key, 0x512),
-                        SettingsIconSlot::ExplicitlyIconless,
-                        strings.outline_primary_width_custom_label,
-                        width_readout,
-                        hl("appearance.outline_primary_width.custom"),
-                        |right, _| {
-                            right.row_start(mix_key(mod_key, 0x513), 8.0, |ctrls| {
-                                ctrls.text_muted(
-                                    mix_key(mod_key, 0x514),
-                                    format!("{current_width:.2}px"),
-                                    typography::font_size::BODY,
-                                );
-                                ctrls.unscoped(|u| {
-                                    let slider = SliderDesc::new(
-                                        Rect::ZERO,
-                                        strings.outline_primary_width_label,
-                                        current_width,
-                                        MIN_OUTLINE_PRIMARY_WIDTH,
-                                        MAX_OUTLINE_PRIMARY_WIDTH,
-                                    )
-                                    .with_step(0.25);
-                                    u.slider(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, slider);
+                                            }
+                                        },
+                                    );
                                 });
                             });
                         },
                     );
-                }
-            });
-        });
-
-        // 2. 独立卡片组：外扩贴合间距（Outline outset gap）。
-        stack.custom_row(mix_key(mod_key, 0x057a_c408), |col| {
-            col.settings_card_group(mix_key(mod_key, 0x52), |group| {
-                let current_gap = outline_metrics.outset_gap;
-                let gap_preset_idx = match_outline_outset_gap_preset(current_gap);
-                let show_custom_gap =
-                    view_state.outline_outset_gap_custom_active || gap_preset_idx.is_none();
-                let selected_idx = if show_custom_gap {
-                    OUTLINE_OUTSET_GAP_PRESETS.len()
-                } else {
-                    gap_preset_idx.unwrap_or(0)
-                };
-
-                group.card_highlighted(
-                    mix_key(mod_key, 0x521),
-                    SettingsIconSlot::fluent(FluentIcon::FitToScreen),
-                    strings.outline_outset_gap_label,
-                    strings.outline_outset_gap_description,
-                    hl("appearance.outline_outset_gap"),
-                    |right, _| {
-                        let mut options: Vec<String> = OUTLINE_OUTSET_GAP_PRESETS
-                            .iter()
-                            .map(|&preset_g| format!("{preset_g:.1}px"))
-                            .collect();
-                        options.push(strings.outline_preset_custom.to_owned());
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(selected_idx);
-                        right.unscoped(|u| {
-                            u.select(SETTINGS_SELECT_OUTLINE_GAP_KEY, desc);
-                        });
-                    },
-                );
-
-                if show_custom_gap {
-                    let gap_readout = if current_gap <= 0.01 {
-                        format!("{current_gap:.2}px ({})", strings.outline_gap_flush_hint)
-                    } else {
-                        format!("{current_gap:.2}px")
-                    };
-                    group.card_highlighted(
-                        mix_key(mod_key, 0x522),
-                        SettingsIconSlot::ExplicitlyIconless,
-                        strings.outline_outset_gap_custom_label,
-                        gap_readout,
-                        hl("appearance.outline_outset_gap.custom"),
-                        |right, _| {
-                            right.row_start(mix_key(mod_key, 0x523), 8.0, |ctrls| {
-                                ctrls.text_muted(
-                                    mix_key(mod_key, 0x524),
-                                    format!("{current_gap:.2}px"),
-                                    typography::font_size::BODY,
-                                );
-                                ctrls.unscoped(|u| {
-                                    let slider = SliderDesc::new(
-                                        Rect::ZERO,
-                                        strings.outline_outset_gap_label,
-                                        current_gap,
-                                        MIN_OUTLINE_OUTSET_GAP,
-                                        MAX_OUTLINE_OUTSET_GAP,
-                                    )
-                                    .with_step(0.25);
-                                    u.slider(SETTINGS_SLIDER_OUTLINE_GAP_KEY, slider);
-                                });
-                            });
-                        },
-                    );
-                }
-            });
-        });
-
-        // 3. 独立卡片：焦点显示策略（Focus visual policy）。
-        stack.custom_row(mix_key(mod_key, 0x057a_c409), |col| {
-            col.settings_card_group(mix_key(mod_key, 0x53), |group| {
-                group.card_highlighted(
-                    mix_key(mod_key, 0x531),
-                    SettingsIconSlot::fluent(FluentIcon::Eye),
-                    strings.focus_visual_policy_label,
-                    strings.focus_visual_policy_description,
-                    hl("appearance.focus_visual_policy"),
-                    |right, _| {
-                        let options = vec![
-                            strings.focus_policy_auto.to_owned(),
-                            strings.focus_policy_always.to_owned(),
-                        ];
-                        let selected = match effective_policy {
-                            FocusVisualPolicy::Auto | FocusVisualPolicy::Never => 0,
-                            FocusVisualPolicy::Always => 1,
-                        };
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(selected);
-                        right.unscoped(|u| {
-                            u.select_action(SETTINGS_SELECT_FOCUS_POLICY_KEY, desc, |idx| {
-                                let policy = match idx {
-                                    1 => FocusVisualPolicy::Always,
-                                    _ => FocusVisualPolicy::Auto,
-                                };
-                                SettingsEvent::FocusVisualPolicyChanged(policy)
-                            });
-                        });
-                    },
-                );
-            });
-        });
-
-        // 外观「标签宽度模式（Tab Width Mode）」设置卡片组：
-        // 选择 Adaptive / Fixed 模式；仅当选中 Fixed 时条件展示固定宽度滑块（100..=280dp，步进 10dp）。
-        stack.custom_row(mix_key(mod_key, 0x057a_c406), |col| {
-            col.settings_card_group(mix_key(mod_key, 0x60), |group| {
-                let tab_sizing = store_tab_sizing(store);
-                group.card_highlighted(
-                    mix_key(mod_key, 0x61),
-                    SettingsIconSlot::fluent(FluentIcon::Window),
-                    strings.tab_width_mode_label,
-                    strings.tab_width_mode_description,
-                    hl("appearance.tab_sizing"),
-                    |right, _| {
-                        let options = vec![
-                            strings.tab_width_mode_adaptive.to_owned(),
-                            strings.tab_width_mode_fixed.to_owned(),
-                        ];
-                        let selected = match tab_sizing.mode {
-                            TabWidthModePreference::Adaptive => 0,
-                            TabWidthModePreference::Fixed => 1,
-                        };
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(selected);
-                        right.unscoped(|u| {
-                            u.select_action(SETTINGS_SELECT_TAB_WIDTH_MODE_KEY, desc, |idx| {
-                                let mode = match idx {
-                                    1 => TabWidthModePreference::Fixed,
-                                    _ => TabWidthModePreference::Adaptive,
-                                };
-                                SettingsEvent::TabWidthModeChanged(mode)
-                            });
-                        });
-                    },
-                );
-
-                if tab_sizing.mode == TabWidthModePreference::Fixed {
-                    let fixed_width = tab_sizing.clamped_fixed_width();
-                    let fixed_width_dp = fixed_width.round() as u32;
-                    group.card_highlighted(
-                        mix_key(mod_key, 0x62),
-                        SettingsIconSlot::ExplicitlyIconless,
-                        strings.tab_fixed_width_label,
-                        strings.tab_fixed_width_description,
-                        hl("appearance.tab_sizing.fixed_width"),
-                        |right, _| {
-                            right.row_start(mix_key(mod_key, 0x63), 8.0, |ctrls| {
-                                ctrls.text_muted(
-                                    mix_key(mod_key, 0x64),
-                                    format!("{fixed_width_dp} dp"),
-                                    typography::font_size::BODY,
-                                );
-                                ctrls.unscoped(|u| {
-                                    let slider = SliderDesc::new(
-                                        Rect::ZERO,
-                                        "",
-                                        fixed_width,
-                                        MIN_TAB_FIXED_WIDTH,
-                                        MAX_TAB_FIXED_WIDTH,
-                                    )
-                                    .with_step(TAB_FIXED_WIDTH_UI_STEP_DP);
-                                    u.slider(SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY, slider);
-                                });
-                            });
-                        },
-                    );
-                }
-            });
-        });
-
-        // 外观「动画（Animations）」折叠块（ADR-0123：L3 单色 Sparkles、动态状态副标题、内联总开关与 6 条子行）。
-        stack.custom_row(mix_key(mod_key, 0x057a_c407), |col| {
-            let os_reduced = config
-                .system_reduced_motion
-                .unwrap_or_else(unbound_platform::prefers_reduced_motion);
-            let master_enabled = store_motion_settings(store).enabled;
-            let reduced_active =
-                master_enabled && store_motion_settings(store).effective_reduced_motion(os_reduced);
-            let animations_subtitle = if !master_enabled {
-                strings.animations_status_off.to_owned()
-            } else if reduced_active {
-                match store_motion_settings(store).reduced_motion {
-                    ReducedMotionMode::AlwaysOn => strings.animations_status_reduced_on.to_owned(),
-                    ReducedMotionMode::FollowSystem | ReducedMotionMode::AlwaysOff => {
-                        strings.animations_status_reduced_system.to_owned()
-                    }
-                }
-            } else {
-                format!(
-                    "{} · {}",
-                    strings.animations_status_enabled,
-                    format_animation_speed_label(store_motion_settings(store).animation_speed)
-                )
-            };
-            let animations_expanded = view_state.is_section_expanded("appearance.animations")
-                || view_state.highlighted_item_id.as_deref().is_some_and(|id| {
-                    id == "appearance.animations" || id.starts_with("appearance.animations.")
                 });
-            let speed_options: Vec<String> = ANIMATION_SPEED_PRESETS
-                .iter()
-                .map(|&speed| format_animation_speed_label(speed))
-                .collect();
-            let master_disabled = !master_enabled;
-            let controls_disabled = master_disabled || reduced_active;
+            });
 
-            col.unscoped(|ui| {
-                ui.settings_expander_with_header_control_and_icon_slot(
-                    SETTINGS_EXPANDER_ANIMATIONS_KEY,
-                    SettingsIconSlot::fluent(FluentIcon::Sparkles),
-                    strings.animations_label,
-                    animations_subtitle,
-                    animations_expanded,
-                    |header_right| {
-                        let mut next_motion = store_motion_settings(store);
-                        next_motion.enabled = !master_enabled;
-                        header_right.unscoped(|u| {
-                            u.bind_action(
-                                SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY,
-                                SettingsEvent::MotionChanged(next_motion),
-                            );
-                            u.switch(
-                                SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY,
-                                SwitchDesc::labeled("", master_enabled)
-                                    .with_state_labels(strings.toggle_on, strings.toggle_off),
-                            );
-                        });
-                    },
-                    |card| {
-                        // 第 1 行：减弱动态效果（总开关开启且减弱动态生效时必须保持可用，防锁死）。
-                        card.row_highlighted(
-                            mix_key(mod_key, 0x41),
-                            strings.reduced_motion_label,
-                            "",
-                            hl("appearance.animations.reduced_motion"),
-                            |right, _| {
-                                let options = vec![
-                                    strings.reduced_motion_system.to_owned(),
-                                    strings.reduced_motion_on.to_owned(),
-                                    strings.reduced_motion_off.to_owned(),
-                                ];
-                                let selected = match store_motion_settings(store).reduced_motion {
-                                    ReducedMotionMode::FollowSystem => 0,
-                                    ReducedMotionMode::AlwaysOn => 1,
-                                    ReducedMotionMode::AlwaysOff => 2,
-                                };
-                                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                                desc.initial_selection = Some(selected);
-                                let base_motion = store_motion_settings(store);
-                                right.unscoped(|u| {
-                                    if master_disabled {
-                                        u.add(
-                                            SETTINGS_SELECT_REDUCED_MOTION_KEY,
-                                            DisabledAwareWidget {
-                                                inner: desc,
-                                                disabled: true,
-                                            },
-                                        );
-                                    } else {
-                                        u.select_action(
-                                            SETTINGS_SELECT_REDUCED_MOTION_KEY,
-                                            desc,
-                                            move |idx| {
-                                                let mode = match idx {
-                                                    1 => ReducedMotionMode::AlwaysOn,
-                                                    2 => ReducedMotionMode::AlwaysOff,
-                                                    _ => ReducedMotionMode::FollowSystem,
-                                                };
-                                                SettingsEvent::MotionChanged(MotionSettings {
-                                                    reduced_motion: mode,
-                                                    ..base_motion.clone()
-                                                })
-                                            },
-                                        );
-                                    }
-                                });
-                            },
-                        );
+            // 外观「外框与焦点」默认折叠卡片（ADR-0114 / ADR-0124 / ADR-0160）：
+            // 同族细粒度微调项（外框主宽度、外扩贴合间距、焦点显示策略）收口于默认折叠的
+            // `SettingsExpander`，头卡副标题展示实时摘要；搜索命中任一子项时自动展开。
+            stack.custom_row(mix_key(mod_key, 0x057a_c405), |col| {
+                let outline_focus = store_outline_focus_settings(store);
+                let outline_metrics = outline_focus.metrics();
+                let effective_policy = outline_focus.effective_focus_visual_policy();
+                let current_width = outline_metrics.selection_outline_width;
+                let current_gap = outline_metrics.outset_gap;
+                let policy_label = match effective_policy {
+                    FocusVisualPolicy::Auto | FocusVisualPolicy::Never => strings.focus_policy_auto,
+                    FocusVisualPolicy::Always => strings.focus_policy_always,
+                };
+                let outline_focus_summary =
+                    format!("{current_width:.1}px · {current_gap:.1}px · {policy_label}");
+                let outline_focus_expanded = view_state
+                    .is_section_expanded(BuiltinExpander::OutlineFocus.section_id())
+                    || view_state.highlighted_item_id.as_deref().is_some_and(|id| {
+                        matches!(
+                            id,
+                            "appearance.outline_focus"
+                                | "appearance.outline_primary_width"
+                                | "appearance.outline_primary_width.custom"
+                                | "appearance.outline_outset_gap"
+                                | "appearance.outline_outset_gap.custom"
+                                | "appearance.focus_visual_policy"
+                        )
+                    });
 
-                        // 第 2 行：默认动画速度（0.5x..2.0x）。
-                        card.row_highlighted(
-                            mix_key(mod_key, 0x42),
-                            strings.animation_speed_label,
-                            "",
-                            hl("appearance.animations.speed"),
-                            |right, _| {
-                                let selected = nearest_preset_index(
-                                    &ANIMATION_SPEED_PRESETS,
-                                    store_motion_settings(store).animation_speed,
-                                );
-                                let mut desc = SelectDesc::new(Rect::ZERO, speed_options.clone());
-                                desc.initial_selection = Some(selected);
-                                let base_motion = store_motion_settings(store);
-                                right.unscoped(|u| {
-                                    if controls_disabled {
-                                        u.add(
-                                            SETTINGS_SELECT_ANIM_SPEED_KEY,
-                                            DisabledAwareWidget {
-                                                inner: desc,
-                                                disabled: true,
-                                            },
-                                        );
-                                    } else {
-                                        u.select_action(
-                                            SETTINGS_SELECT_ANIM_SPEED_KEY,
-                                            desc,
-                                            move |idx| {
-                                                let speed = ANIMATION_SPEED_PRESETS
-                                                    .get(idx)
-                                                    .copied()
-                                                    .unwrap_or(1.0);
-                                                SettingsEvent::MotionChanged(MotionSettings {
-                                                    animation_speed: speed,
-                                                    ..base_motion.clone()
-                                                })
-                                            },
-                                        );
-                                    }
-                                });
-                            },
-                        );
-
-                        // 第 3–7 行：五分类动效独立开关与速度覆写复合行（[速度 Select] + 8px + [ToggleSwitch]）。
-                        let categories = [
-                            (
-                                unbound_anim::MotionCategory::Movement,
-                                0x43_u64,
-                                "appearance.animations.movement",
-                                strings.motion_cat_movement_label,
-                            ),
-                            (
-                                unbound_anim::MotionCategory::SurfaceFade,
-                                0x44_u64,
-                                "appearance.animations.surface_fade",
-                                strings.motion_cat_surface_fade_label,
-                            ),
-                            (
-                                unbound_anim::MotionCategory::Scrolling,
-                                0x45_u64,
-                                "appearance.animations.scrolling",
-                                strings.motion_cat_scrolling_label,
-                            ),
-                            (
-                                unbound_anim::MotionCategory::Decorative,
-                                0x46_u64,
-                                "appearance.animations.decorative",
-                                strings.motion_cat_decorative_label,
-                            ),
-                            (
-                                unbound_anim::MotionCategory::LayoutTransition,
-                                0x47_u64,
-                                "appearance.animations.layout_transition",
-                                strings.motion_cat_layout_transition_label,
-                            ),
-                        ];
-
-                        for (category, row_salt, item_id, label) in categories {
-                            let cat_cfg = store_motion_settings(store).categories.get(category);
-                            let select_disabled = controls_disabled || !cat_cfg.enabled;
-                            let switch_disabled = controls_disabled;
-                            let select_key = settings_motion_category_speed_key(category);
-                            let switch_key = settings_motion_category_toggle_key(category);
-                            let subtitle = if category == unbound_anim::MotionCategory::Decorative {
-                                strings.motion_cat_decorative_subtitle
+                col.unscoped(|ui| {
+                    ui.settings_expander_with_icon_slot(
+                        BuiltinExpander::OutlineFocus.action_key(),
+                        SettingsIconSlot::fluent(FluentIcon::SelectAll),
+                        strings.outline_focus_label,
+                        outline_focus_summary,
+                        outline_focus_expanded,
+                        |card| {
+                            // 子行 1：外框主宽度预设下拉。
+                            let width_preset_idx =
+                                match_outline_primary_width_preset(current_width);
+                            let show_custom_width = view_state.outline_primary_width_custom_active
+                                || width_preset_idx.is_none();
+                            let width_selected_idx = if show_custom_width {
+                                OUTLINE_PRIMARY_WIDTH_PRESETS.len()
                             } else {
-                                ""
+                                width_preset_idx.unwrap_or(0)
                             };
 
                             card.row_highlighted(
-                                mix_key(mod_key, row_salt),
-                                label,
-                                subtitle,
-                                hl(item_id),
+                                mix_key(mod_key, 0x511),
+                                strings.outline_primary_width_label,
+                                strings.outline_primary_width_description,
+                                hl("appearance.outline_primary_width"),
                                 |right, _| {
-                                    let mut cat_options =
-                                        Vec::with_capacity(ANIMATION_SPEED_PRESETS.len() + 1);
-                                    cat_options
-                                        .push(strings.animation_speed_follow_default.to_owned());
-                                    cat_options.extend(speed_options.iter().cloned());
-                                    let selected = match cat_cfg.speed_scale {
-                                        None => 0,
-                                        Some(s) => {
-                                            nearest_preset_index(&ANIMATION_SPEED_PRESETS, s) + 1
-                                        }
-                                    };
-                                    let mut select_desc = SelectDesc::new(Rect::ZERO, cat_options);
-                                    select_desc.initial_selection = Some(selected);
-                                    let base_motion_sel = store_motion_settings(store);
-
-                                    let mut next_motion_sw = store_motion_settings(store);
-                                    next_motion_sw.categories.get_mut(category).enabled =
-                                        !cat_cfg.enabled;
-                                    let switch_desc = SwitchDesc::labeled("", cat_cfg.enabled)
-                                        .with_state_labels(strings.toggle_on, strings.toggle_off);
-
+                                    let mut options: Vec<String> = OUTLINE_PRIMARY_WIDTH_PRESETS
+                                        .iter()
+                                        .map(|&preset_w| format!("{preset_w:.1}px"))
+                                        .collect();
+                                    options.push(strings.outline_preset_custom.to_owned());
+                                    let mut desc = SelectDesc::new(Rect::ZERO, options);
+                                    desc.initial_selection = Some(width_selected_idx);
                                     right.unscoped(|u| {
-                                        if select_disabled {
-                                            u.add(
-                                                select_key,
-                                                DisabledAwareWidget {
-                                                    inner: select_desc,
-                                                    disabled: true,
-                                                },
-                                            );
-                                        } else {
-                                            u.select_action(select_key, select_desc, move |idx| {
-                                                let mut next = base_motion_sel.clone();
-                                                next.categories.get_mut(category).speed_scale =
-                                                    if idx == 0 {
-                                                        None
-                                                    } else {
-                                                        ANIMATION_SPEED_PRESETS
-                                                            .get(idx - 1)
-                                                            .copied()
-                                                    };
-                                                SettingsEvent::MotionChanged(next)
-                                            });
-                                        }
+                                        u.select(SETTINGS_SELECT_OUTLINE_WIDTH_KEY, desc);
+                                    });
+                                },
+                            );
 
-                                        if switch_disabled {
+                            if show_custom_width {
+                                let width_readout = format!(
+                                    "{:.2}px · {} {:.2}px · {} {:.2} / {:.2}px",
+                                    current_width,
+                                    strings.outline_light_focus_hint,
+                                    outline_metrics.light_focus_outline_width,
+                                    strings.outline_focus_ring_hint,
+                                    outline_metrics.focus_ring_outer_width,
+                                    outline_metrics.focus_ring_inner_width,
+                                );
+                                card.row_highlighted(
+                                    mix_key(mod_key, 0x512),
+                                    strings.outline_primary_width_custom_label,
+                                    width_readout,
+                                    hl("appearance.outline_primary_width.custom"),
+                                    |right, _| {
+                                        right.row_start(mix_key(mod_key, 0x513), 8.0, |ctrls| {
+                                            ctrls.text_muted(
+                                                mix_key(mod_key, 0x514),
+                                                format!("{current_width:.2}px"),
+                                                typography::font_size::BODY,
+                                            );
+                                            ctrls.unscoped(|u| {
+                                                let slider = SliderDesc::new(
+                                                    Rect::ZERO,
+                                                    strings.outline_primary_width_label,
+                                                    current_width,
+                                                    MIN_OUTLINE_PRIMARY_WIDTH,
+                                                    MAX_OUTLINE_PRIMARY_WIDTH,
+                                                )
+                                                .with_step(0.25);
+                                                u.slider(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, slider);
+                                            });
+                                        });
+                                    },
+                                );
+                            }
+
+                            // 子行 2：外扩贴合间距预设下拉。
+                            let gap_preset_idx = match_outline_outset_gap_preset(current_gap);
+                            let show_custom_gap = view_state.outline_outset_gap_custom_active
+                                || gap_preset_idx.is_none();
+                            let gap_selected_idx = if show_custom_gap {
+                                OUTLINE_OUTSET_GAP_PRESETS.len()
+                            } else {
+                                gap_preset_idx.unwrap_or(0)
+                            };
+
+                            card.row_highlighted(
+                                mix_key(mod_key, 0x521),
+                                strings.outline_outset_gap_label,
+                                strings.outline_outset_gap_description,
+                                hl("appearance.outline_outset_gap"),
+                                |right, _| {
+                                    let mut options: Vec<String> = OUTLINE_OUTSET_GAP_PRESETS
+                                        .iter()
+                                        .map(|&preset_g| format!("{preset_g:.1}px"))
+                                        .collect();
+                                    options.push(strings.outline_preset_custom.to_owned());
+                                    let mut desc = SelectDesc::new(Rect::ZERO, options);
+                                    desc.initial_selection = Some(gap_selected_idx);
+                                    right.unscoped(|u| {
+                                        u.select(SETTINGS_SELECT_OUTLINE_GAP_KEY, desc);
+                                    });
+                                },
+                            );
+
+                            if show_custom_gap {
+                                let gap_readout = if current_gap <= 0.01 {
+                                    format!(
+                                        "{current_gap:.2}px ({})",
+                                        strings.outline_gap_flush_hint
+                                    )
+                                } else {
+                                    format!("{current_gap:.2}px")
+                                };
+                                card.row_highlighted(
+                                    mix_key(mod_key, 0x522),
+                                    strings.outline_outset_gap_custom_label,
+                                    gap_readout,
+                                    hl("appearance.outline_outset_gap.custom"),
+                                    |right, _| {
+                                        right.row_start(mix_key(mod_key, 0x523), 8.0, |ctrls| {
+                                            ctrls.text_muted(
+                                                mix_key(mod_key, 0x524),
+                                                format!("{current_gap:.2}px"),
+                                                typography::font_size::BODY,
+                                            );
+                                            ctrls.unscoped(|u| {
+                                                let slider = SliderDesc::new(
+                                                    Rect::ZERO,
+                                                    strings.outline_outset_gap_label,
+                                                    current_gap,
+                                                    MIN_OUTLINE_OUTSET_GAP,
+                                                    MAX_OUTLINE_OUTSET_GAP,
+                                                )
+                                                .with_step(0.25);
+                                                u.slider(SETTINGS_SLIDER_OUTLINE_GAP_KEY, slider);
+                                            });
+                                        });
+                                    },
+                                );
+                            }
+
+                            // 子行 3：焦点显示策略下拉。
+                            card.row_highlighted(
+                                mix_key(mod_key, 0x531),
+                                strings.focus_visual_policy_label,
+                                strings.focus_visual_policy_description,
+                                hl("appearance.focus_visual_policy"),
+                                |right, _| {
+                                    let options = vec![
+                                        strings.focus_policy_auto.to_owned(),
+                                        strings.focus_policy_always.to_owned(),
+                                    ];
+                                    let selected = match effective_policy {
+                                        FocusVisualPolicy::Auto | FocusVisualPolicy::Never => 0,
+                                        FocusVisualPolicy::Always => 1,
+                                    };
+                                    let mut desc = SelectDesc::new(Rect::ZERO, options);
+                                    desc.initial_selection = Some(selected);
+                                    right.unscoped(|u| {
+                                        u.select_action(
+                                            SETTINGS_SELECT_FOCUS_POLICY_KEY,
+                                            desc,
+                                            |idx| {
+                                                let policy = match idx {
+                                                    1 => FocusVisualPolicy::Always,
+                                                    _ => FocusVisualPolicy::Auto,
+                                                };
+                                                SettingsEvent::FocusVisualPolicyChanged(policy)
+                                            },
+                                        );
+                                    });
+                                },
+                            );
+                        },
+                    );
+                });
+            });
+
+            // 外观「标签宽度模式（Tab Width Mode）」设置卡片组：
+            // 选择 Adaptive / Fixed 模式；仅当选中 Fixed 时条件展示固定宽度滑块（100..=280dp，步进 10dp）。
+            stack.custom_row(mix_key(mod_key, 0x057a_c406), |col| {
+                col.settings_card_group(mix_key(mod_key, 0x60), |group| {
+                    let tab_sizing = store_tab_sizing(store);
+                    group.card_highlighted(
+                        mix_key(mod_key, 0x61),
+                        SettingsIconSlot::fluent(FluentIcon::Window),
+                        strings.tab_width_mode_label,
+                        strings.tab_width_mode_description,
+                        hl("appearance.tab_sizing"),
+                        |right, _| {
+                            let options = vec![
+                                strings.tab_width_mode_adaptive.to_owned(),
+                                strings.tab_width_mode_fixed.to_owned(),
+                            ];
+                            let selected = match tab_sizing.mode {
+                                TabWidthModePreference::Adaptive => 0,
+                                TabWidthModePreference::Fixed => 1,
+                            };
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(selected);
+                            right.unscoped(|u| {
+                                u.select_action(SETTINGS_SELECT_TAB_WIDTH_MODE_KEY, desc, |idx| {
+                                    let mode = match idx {
+                                        1 => TabWidthModePreference::Fixed,
+                                        _ => TabWidthModePreference::Adaptive,
+                                    };
+                                    SettingsEvent::TabWidthModeChanged(mode)
+                                });
+                            });
+                        },
+                    );
+
+                    if tab_sizing.mode == TabWidthModePreference::Fixed {
+                        let fixed_width = tab_sizing.clamped_fixed_width();
+                        let fixed_width_dp = fixed_width.round() as u32;
+                        group.card_highlighted(
+                            mix_key(mod_key, 0x62),
+                            SettingsIconSlot::fluent(FluentIcon::Window),
+                            strings.tab_fixed_width_label,
+                            strings.tab_fixed_width_description,
+                            hl("appearance.tab_sizing.fixed_width"),
+                            |right, _| {
+                                right.row_start(mix_key(mod_key, 0x63), 8.0, |ctrls| {
+                                    ctrls.text_muted(
+                                        mix_key(mod_key, 0x64),
+                                        format!("{fixed_width_dp} dp"),
+                                        typography::font_size::BODY,
+                                    );
+                                    ctrls.unscoped(|u| {
+                                        let slider = SliderDesc::new(
+                                            Rect::ZERO,
+                                            "",
+                                            fixed_width,
+                                            MIN_TAB_FIXED_WIDTH,
+                                            MAX_TAB_FIXED_WIDTH,
+                                        )
+                                        .with_step(TAB_FIXED_WIDTH_UI_STEP_DP);
+                                        u.slider(SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY, slider);
+                                    });
+                                });
+                            },
+                        );
+                    }
+                });
+            });
+
+            // 外观「动画（Animations）」折叠块（ADR-0123：L3 单色 Sparkles、动态状态副标题、内联总开关与 6 条子行）。
+            stack.custom_row(mix_key(mod_key, 0x057a_c407), |col| {
+                let os_reduced = config
+                    .system_reduced_motion
+                    .unwrap_or_else(unbound_platform::prefers_reduced_motion);
+                let master_enabled = store_motion_settings(store).enabled;
+                let reduced_active = master_enabled
+                    && store_motion_settings(store).effective_reduced_motion(os_reduced);
+                let animations_subtitle = if !master_enabled {
+                    strings.animations_status_off.to_owned()
+                } else if reduced_active {
+                    match store_motion_settings(store).reduced_motion {
+                        ReducedMotionMode::AlwaysOn => {
+                            strings.animations_status_reduced_on.to_owned()
+                        }
+                        ReducedMotionMode::FollowSystem | ReducedMotionMode::AlwaysOff => {
+                            strings.animations_status_reduced_system.to_owned()
+                        }
+                    }
+                } else {
+                    format!(
+                        "{} · {}",
+                        strings.animations_status_enabled,
+                        format_animation_speed_label(store_motion_settings(store).animation_speed)
+                    )
+                };
+                let animations_expanded = view_state
+                    .is_section_expanded(BuiltinExpander::Animations.section_id())
+                    || view_state.highlighted_item_id.as_deref().is_some_and(|id| {
+                        id == "appearance.animations" || id.starts_with("appearance.animations.")
+                    });
+                let speed_options: Vec<String> = ANIMATION_SPEED_PRESETS
+                    .iter()
+                    .map(|&speed| format_animation_speed_label(speed))
+                    .collect();
+                let master_disabled = !master_enabled;
+                let controls_disabled = master_disabled || reduced_active;
+
+                col.unscoped(|ui| {
+                    ui.settings_expander_with_header_control_and_icon_slot(
+                        BuiltinExpander::Animations.action_key(),
+                        SettingsIconSlot::fluent(FluentIcon::Sparkles),
+                        strings.animations_label,
+                        animations_subtitle,
+                        animations_expanded,
+                        |header_right| {
+                            let mut next_motion = store_motion_settings(store);
+                            next_motion.enabled = !master_enabled;
+                            header_right.unscoped(|u| {
+                                u.bind_action(
+                                    SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY,
+                                    SettingsEvent::MotionChanged(next_motion),
+                                );
+                                u.switch(
+                                    SETTINGS_SWITCH_ANIMATIONS_MASTER_KEY,
+                                    SwitchDesc::labeled("", master_enabled)
+                                        .with_state_labels(strings.toggle_on, strings.toggle_off),
+                                );
+                            });
+                        },
+                        |card| {
+                            // 第 1 行：减弱动态效果（总开关开启且减弱动态生效时必须保持可用，防锁死）。
+                            card.row_highlighted(
+                                mix_key(mod_key, 0x41),
+                                strings.reduced_motion_label,
+                                "",
+                                hl("appearance.animations.reduced_motion"),
+                                |right, _| {
+                                    let options = vec![
+                                        strings.reduced_motion_system.to_owned(),
+                                        strings.reduced_motion_on.to_owned(),
+                                        strings.reduced_motion_off.to_owned(),
+                                    ];
+                                    let selected = match store_motion_settings(store).reduced_motion
+                                    {
+                                        ReducedMotionMode::FollowSystem => 0,
+                                        ReducedMotionMode::AlwaysOn => 1,
+                                        ReducedMotionMode::AlwaysOff => 2,
+                                    };
+                                    let mut desc = SelectDesc::new(Rect::ZERO, options);
+                                    desc.initial_selection = Some(selected);
+                                    let base_motion = store_motion_settings(store);
+                                    right.unscoped(|u| {
+                                        if master_disabled {
                                             u.add(
-                                                switch_key,
+                                                SETTINGS_SELECT_REDUCED_MOTION_KEY,
                                                 DisabledAwareWidget {
-                                                    inner: switch_desc,
+                                                    inner: desc,
                                                     disabled: true,
                                                 },
                                             );
                                         } else {
-                                            u.bind_action(
-                                                switch_key,
-                                                SettingsEvent::MotionChanged(next_motion_sw),
+                                            u.select_action(
+                                                SETTINGS_SELECT_REDUCED_MOTION_KEY,
+                                                desc,
+                                                move |idx| {
+                                                    let mode = match idx {
+                                                        1 => ReducedMotionMode::AlwaysOn,
+                                                        2 => ReducedMotionMode::AlwaysOff,
+                                                        _ => ReducedMotionMode::FollowSystem,
+                                                    };
+                                                    SettingsEvent::MotionChanged(MotionSettings {
+                                                        reduced_motion: mode,
+                                                        ..base_motion.clone()
+                                                    })
+                                                },
                                             );
-                                            u.switch(switch_key, switch_desc);
                                         }
                                     });
                                 },
                             );
-                        }
-                    },
-                );
+
+                            // 第 2 行：默认动画速度（0.5x..2.0x）。
+                            card.row_highlighted(
+                                mix_key(mod_key, 0x42),
+                                strings.animation_speed_label,
+                                "",
+                                hl("appearance.animations.speed"),
+                                |right, _| {
+                                    let selected = nearest_preset_index(
+                                        &ANIMATION_SPEED_PRESETS,
+                                        store_motion_settings(store).animation_speed,
+                                    );
+                                    let mut desc =
+                                        SelectDesc::new(Rect::ZERO, speed_options.clone());
+                                    desc.initial_selection = Some(selected);
+                                    let base_motion = store_motion_settings(store);
+                                    right.unscoped(|u| {
+                                        if controls_disabled {
+                                            u.add(
+                                                SETTINGS_SELECT_ANIM_SPEED_KEY,
+                                                DisabledAwareWidget {
+                                                    inner: desc,
+                                                    disabled: true,
+                                                },
+                                            );
+                                        } else {
+                                            u.select_action(
+                                                SETTINGS_SELECT_ANIM_SPEED_KEY,
+                                                desc,
+                                                move |idx| {
+                                                    let speed = ANIMATION_SPEED_PRESETS
+                                                        .get(idx)
+                                                        .copied()
+                                                        .unwrap_or(1.0);
+                                                    SettingsEvent::MotionChanged(MotionSettings {
+                                                        animation_speed: speed,
+                                                        ..base_motion.clone()
+                                                    })
+                                                },
+                                            );
+                                        }
+                                    });
+                                },
+                            );
+
+                            // 第 3–7 行：五分类动效独立开关与速度覆写复合行（[速度 Select] + 8px + [ToggleSwitch]）。
+                            let categories = [
+                                (
+                                    unbound_anim::MotionCategory::Movement,
+                                    0x43_u64,
+                                    "appearance.animations.movement",
+                                    strings.motion_cat_movement_label,
+                                ),
+                                (
+                                    unbound_anim::MotionCategory::SurfaceFade,
+                                    0x44_u64,
+                                    "appearance.animations.surface_fade",
+                                    strings.motion_cat_surface_fade_label,
+                                ),
+                                (
+                                    unbound_anim::MotionCategory::Scrolling,
+                                    0x45_u64,
+                                    "appearance.animations.scrolling",
+                                    strings.motion_cat_scrolling_label,
+                                ),
+                                (
+                                    unbound_anim::MotionCategory::Decorative,
+                                    0x46_u64,
+                                    "appearance.animations.decorative",
+                                    strings.motion_cat_decorative_label,
+                                ),
+                                (
+                                    unbound_anim::MotionCategory::LayoutTransition,
+                                    0x47_u64,
+                                    "appearance.animations.layout_transition",
+                                    strings.motion_cat_layout_transition_label,
+                                ),
+                            ];
+
+                            for (category, row_salt, item_id, label) in categories {
+                                let cat_cfg = store_motion_settings(store).categories.get(category);
+                                let select_disabled = controls_disabled || !cat_cfg.enabled;
+                                let switch_disabled = controls_disabled;
+                                let select_key = settings_motion_category_speed_key(category);
+                                let switch_key = settings_motion_category_toggle_key(category);
+                                let subtitle =
+                                    if category == unbound_anim::MotionCategory::Decorative {
+                                        strings.motion_cat_decorative_subtitle
+                                    } else {
+                                        ""
+                                    };
+
+                                card.row_highlighted(
+                                    mix_key(mod_key, row_salt),
+                                    label,
+                                    subtitle,
+                                    hl(item_id),
+                                    |right, _| {
+                                        let mut cat_options =
+                                            Vec::with_capacity(ANIMATION_SPEED_PRESETS.len() + 1);
+                                        cat_options.push(
+                                            strings.animation_speed_follow_default.to_owned(),
+                                        );
+                                        cat_options.extend(speed_options.iter().cloned());
+                                        let selected = match cat_cfg.speed_scale {
+                                            None => 0,
+                                            Some(s) => {
+                                                nearest_preset_index(&ANIMATION_SPEED_PRESETS, s)
+                                                    + 1
+                                            }
+                                        };
+                                        let mut select_desc =
+                                            SelectDesc::new(Rect::ZERO, cat_options);
+                                        select_desc.initial_selection = Some(selected);
+                                        let base_motion_sel = store_motion_settings(store);
+
+                                        let mut next_motion_sw = store_motion_settings(store);
+                                        next_motion_sw.categories.get_mut(category).enabled =
+                                            !cat_cfg.enabled;
+                                        let switch_desc = SwitchDesc::labeled("", cat_cfg.enabled)
+                                            .with_state_labels(
+                                                strings.toggle_on,
+                                                strings.toggle_off,
+                                            );
+
+                                        right.unscoped(|u| {
+                                            if select_disabled {
+                                                u.add(
+                                                    select_key,
+                                                    DisabledAwareWidget {
+                                                        inner: select_desc,
+                                                        disabled: true,
+                                                    },
+                                                );
+                                            } else {
+                                                u.select_action(
+                                                    select_key,
+                                                    select_desc,
+                                                    move |idx| {
+                                                        let mut next = base_motion_sel.clone();
+                                                        next.categories
+                                                            .get_mut(category)
+                                                            .speed_scale = if idx == 0 {
+                                                            None
+                                                        } else {
+                                                            ANIMATION_SPEED_PRESETS
+                                                                .get(idx - 1)
+                                                                .copied()
+                                                        };
+                                                        SettingsEvent::MotionChanged(next)
+                                                    },
+                                                );
+                                            }
+
+                                            if switch_disabled {
+                                                u.add(
+                                                    switch_key,
+                                                    DisabledAwareWidget {
+                                                        inner: switch_desc,
+                                                        disabled: true,
+                                                    },
+                                                );
+                                            } else {
+                                                u.bind_action(
+                                                    switch_key,
+                                                    SettingsEvent::MotionChanged(next_motion_sw),
+                                                );
+                                                u.switch(switch_key, switch_desc);
+                                            }
+                                        });
+                                    },
+                                );
+                            }
+                        },
+                    );
+                });
             });
-        });
-    });
+        },
+    );
 
     hooks.render_slot(
         page,

@@ -14,8 +14,8 @@ use unbound_app::{
 use unbound_input::FocusVisualPolicy;
 use unbound_math::Vec2;
 use unbound_settings::{
-    BuiltinSettingsModule, MigrationPipeline, NoopSettingsHooks, OutlineFocusSettings,
-    SETTINGS_SELECT_FOCUS_POLICY_KEY, SETTINGS_SELECT_OUTLINE_GAP_KEY,
+    BuiltinExpander, BuiltinSettingsModule, MigrationPipeline, NoopSettingsHooks,
+    OutlineFocusSettings, SETTINGS_SELECT_FOCUS_POLICY_KEY, SETTINGS_SELECT_OUTLINE_GAP_KEY,
     SETTINGS_SELECT_OUTLINE_WIDTH_KEY, SETTINGS_SLIDER_OUTLINE_GAP_KEY,
     SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, SettingsEvent, SettingsModuleId, SettingsRegistry,
     SettingsSearchIndex, SettingsStore, SettingsViewConfig, SettingsViewState, apply_event,
@@ -72,6 +72,9 @@ fn render_outline_settings(
     view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance);
     view_state.outline_primary_width_custom_active = custom_sliders_active;
     view_state.outline_outset_gap_custom_active = custom_sliders_active;
+    view_state
+        .expanded_sections
+        .insert(BuiltinExpander::OutlineFocus.section_id().to_owned());
 
     let mut rt = AppRuntime::new(
         OutlineSettingsTestApp {
