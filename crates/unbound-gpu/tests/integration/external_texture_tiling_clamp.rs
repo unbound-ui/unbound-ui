@@ -912,3 +912,518 @@ fn adjacent_images_no_aa_eliminates_subpixel_background_leak() {
         .expect("destroy green texture");
     renderer.destroy();
 }
+
+/// 生成 2x2 盒式下采样 RGBA8 Mipmap 链（覆盖奇数尺寸 `max(dim / 2, 1)`）。
+fn build_box_mip_chain(base_w: u32, base_h: u32, base: Vec<u8>) -> Vec<(u32, u32, Vec<u8>)> {
+    let mut chain = vec![(base_w, base_h, base)];
+    while let Some((pw, ph, prev)) = chain.last() {
+        if *pw == 1 && *ph == 1 {
+            break;
+        }
+        let nw = (*pw / 2).max(1);
+        let nh = (*ph / 2).max(1);
+        let mut next = vec![0u8; (nw * nh * 4) as usize];
+        for y in 0..nh {
+            for x in 0..nw {
+                let mut acc = [0u32; 4];
+                let mut count = 0u32;
+                for dy in 0..2u32 {
+                    let sy = (y * 2 + dy).min(*ph - 1);
+                    for dx in 0..2u32 {
+                        let sx = (x * 2 + dx).min(*pw - 1);
+                        let i = ((sy * *pw + sx) * 4) as usize;
+                        for c in 0..4 {
+                            acc[c] += u32::from(prev[i + c]);
+                        }
+                        count += 1;
+                    }
+                }
+                let o = ((y * nw + x) * 4) as usize;
+                for c in 0..4 {
+                    next[o + c] = (acc[c] / count) as u8;
+                }
+            }
+        }
+        chain.push((nw, nh, next));
+    }
+    chain
+}
+
+/// 构造 `w x h` 图集测试层：在保守内收 `[ceil(uv_lo*w - 1e-4), floor(uv_hi*h + 1e-4))` 内填充纯绿，
+/// 其外全部填充洋红毒边 `[255, 0, 255, 255]`。
+fn build_poisoned_subrect_level(
+    w: u32,
+    h: u32,
+    uv_lo: [f32; 2],
+    uv_hi: [f32; 2],
+    inside: [u8; 4],
+    poison: [u8; 4],
+) -> Vec<u8> {
+    let min_x = ((uv_lo[0] * w as f32 - 1e-4).ceil().max(0.0) as u32).min(w.saturating_sub(1));
+    let min_y = ((uv_lo[1] * h as f32 - 1e-4).ceil().max(0.0) as u32).min(h.saturating_sub(1));
+    let max_x = ((uv_hi[0] * w as f32 + 1e-4).floor().max((min_x + 1) as f32) as u32).min(w);
+    let max_y = ((uv_hi[1] * h as f32 + 1e-4).floor().max((min_y + 1) as f32) as u32).min(h);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let is_inside = x >= min_x && x < max_x && y >= min_y && y < max_y;
+            rgba.extend_from_slice(if is_inside { &inside } else { &poison });
+        }
+    }
+    rgba
+}
+
+/// 构造四边异色高对比非均匀纹理（上红、下青、左黄、右蓝、内部深棕）。
+fn build_four_edge_non_uniform(w: u32, h: u32) -> Vec<u8> {
+    let red = [235u8, 40, 40, 255];
+    let cyan = [30u8, 210, 220, 255];
+    let yellow = [235u8, 210, 40, 255];
+    let blue = [40u8, 90, 235, 255];
+    let brown = [75u8, 45, 30, 255];
+    let border = 4u32;
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let c = if y < border {
+                red
+            } else if y + border >= h {
+                cyan
+            } else if x < border {
+                yellow
+            } else if x + border >= w {
+                blue
+            } else {
+                brown
+            };
+            rgba.extend_from_slice(&c);
+        }
+    }
+    rgba
+}
+
+/// 构造单次 `subrect_tile` 渲染用的带变换/翻转的 `GpuPayload`。
+fn subrect_tile_payload(
+    uv_lo: [f32; 2],
+    uv_hi: [f32; 2],
+    tile_uv0: [f32; 2],
+    tile_uv1: [f32; 2],
+    address_mode: TextureAddressMode,
+    filter: ExternalTextureFilter,
+    flip: (bool, bool),
+) -> GpuPayload {
+    let p0 = [
+        if flip.0 { uv_hi[0] } else { uv_lo[0] },
+        if flip.1 { uv_hi[1] } else { uv_lo[1] },
+    ];
+    let p1 = [
+        if flip.0 { uv_lo[0] } else { uv_hi[0] },
+        if flip.1 { uv_lo[1] } else { uv_hi[1] },
+    ];
+    GpuPayload::image_sampled(p0, p1, ImageChannelMask::Rgba, true, filter, false)
+        .with_image_address_mode(address_mode)
+        .with_image_subrect_tiling(tile_uv0, tile_uv1)
+}
+
+/// 场景 9（半纹素错位图集子区洋红毒边零渗色）：
+/// 在 `66x66` 图集内取 `uv=[0.25, 0.25, 0.75, 0.75]`（理论边界 `16.5..49.5`，`0.5px` 半纹素错位），
+/// 跨 11 档缩放（`0.25x..32.0x`）× `Repeat`/`MirroredRepeat` × `Bilinear`/`Nearest`/`Bicubic`/`Lanczos3`
+/// × 有/无 Mipmap 断言 **0 洋红渗色像素、0 异色接缝像素**。
+#[test]
+fn subrect_tile_half_texel_atlas_poison_border_zero_magenta_bleed_all_scales() {
+    let _guard = gpu_test_guard();
+    let Some(mut renderer) = create_test_renderer() else {
+        return;
+    };
+
+    let green = [20u8, 220, 40, 255];
+    let magenta = [255u8, 0, 255, 255];
+    let uv_lo = [0.25f32, 0.25];
+    let uv_hi = [0.75f32, 0.75];
+
+    let mip0 = build_poisoned_subrect_level(66, 66, uv_lo, uv_hi, green, magenta);
+    let mip1 = build_poisoned_subrect_level(33, 33, uv_lo, uv_hi, green, magenta);
+    let mip2 = build_poisoned_subrect_level(16, 16, uv_lo, uv_hi, green, magenta);
+    let mip3 = build_poisoned_subrect_level(8, 8, uv_lo, uv_hi, green, magenta);
+    let mip4 = build_poisoned_subrect_level(4, 4, uv_lo, uv_hi, green, magenta);
+    let mip5 = build_poisoned_subrect_level(2, 2, uv_lo, uv_hi, green, magenta);
+    let mip6 = solid_rgba8_slice(1, 1, green);
+
+    let slot_nomip = renderer
+        .upload_external_rgba8(
+            ManagedExternalTextureDesc::new(66, 66, true)
+                .with_filter(ExternalTextureFilter::Linear)
+                .with_address_mode(TextureAddressMode::ClampToEdge),
+            &mip0,
+        )
+        .expect("upload 66x66 atlas without mip");
+    let slot_mip = renderer
+        .upload_external_texture_mips(
+            ManagedExternalTextureDesc::new_with_format(66, 66, ExternalTextureFormat::Rgba8Unorm)
+                .with_mip_levels(7)
+                .with_filter(ExternalTextureFilter::Linear)
+                .with_address_mode(TextureAddressMode::ClampToEdge),
+            &[&mip0, &mip1, &mip2, &mip3, &mip4, &mip5, &mip6],
+        )
+        .expect("upload 66x66 atlas with mip chain");
+
+    let scales = [
+        0.25f32, 0.37, 0.5, 0.73, 1.0, 1.37, 2.0, 3.33, 8.0, 16.0, 32.0,
+    ];
+    let mut generation = 1u64;
+
+    for (slot_name, slot) in [("nomip", slot_nomip), ("mip", slot_mip)] {
+        for mode in [
+            TextureAddressMode::Repeat,
+            TextureAddressMode::MirroredRepeat,
+        ] {
+            for filter in [
+                ExternalTextureFilter::Bilinear,
+                ExternalTextureFilter::Nearest,
+                ExternalTextureFilter::Bicubic,
+                ExternalTextureFilter::Lanczos3,
+            ] {
+                for scale in scales {
+                    // 高阶核在极小缩放下耗时偏高，保留代表性缩放矩阵。
+                    if matches!(
+                        filter,
+                        ExternalTextureFilter::Bicubic | ExternalTextureFilter::Lanczos3
+                    ) && !matches!(scale, 0.25 | 0.73 | 1.0 | 1.37 | 3.33 | 8.0)
+                    {
+                        continue;
+                    }
+                    let tile_px = 32.0 * scale;
+                    let rep = 96.0 / tile_px;
+                    let payload = subrect_tile_payload(
+                        uv_lo,
+                        uv_hi,
+                        [0.0, 0.0],
+                        [rep, rep],
+                        mode,
+                        filter,
+                        (false, false),
+                    );
+                    let prim = image_quad(16.0, 16.0, 96.0, 96.0, slot, 0, 0);
+                    let scene = SceneUpload {
+                        primitives: &[prim],
+                        transforms: &[GpuTransform::IDENTITY],
+                        clips: &[],
+                        payloads: &[payload],
+                        generation,
+                        camera: Camera::ui((VIEWPORT_W as f32, VIEWPORT_H as f32), 1.0),
+                        key_prefix: (PassLayer::Ui as u64) << 56,
+                        dirty_ranges: &[],
+                        aux_changed: true,
+                        backdrops: &[],
+                        canvas_camera: None,
+                        canvas_primitive_count: 0,
+                    };
+                    generation += 1;
+                    renderer
+                        .render(&scene)
+                        .expect("render half-texel atlas subrect tiling");
+                    let pixels = renderer.read_pixels().expect("read pixels");
+                    for y in 18..110u32 {
+                        for x in 18..110u32 {
+                            let px = sample_rgba(&pixels, x, y);
+                            let is_magenta_bleed = px[0] > 45 || px[2] > 65 || px[1] < 180;
+                            assert!(
+                                !is_magenta_bleed,
+                                "{slot_name} mode={mode:?} filter={filter:?} scale={scale}: \
+                                 pixel ({x},{y}) expected pure green with 0 magenta bleed, got {px:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    renderer
+        .destroy_external_texture(slot_nomip)
+        .expect("destroy nomip atlas");
+    renderer
+        .destroy_external_texture(slot_mip)
+        .expect("destroy mip atlas");
+    renderer.destroy();
+}
+
+/// 场景 10（四边异色高对比偶/奇尺寸纹理 × 全缩放 × 旋转 × 翻转 × 滤波模式零背景渗漏与零异常接缝）。
+#[test]
+fn non_uniform_four_edge_texture_mirror_repeat_rotations_flips_and_filters() {
+    let _guard = gpu_test_guard();
+    let Some(mut renderer) = create_test_renderer() else {
+        return;
+    };
+
+    let bg = [12u8, 12, 16];
+    let mut textures = Vec::new();
+    for (name, w, h, with_mip) in [
+        ("even_64x64_nomip", 64u32, 64u32, false),
+        ("even_64x64_mip", 64u32, 64u32, true),
+        ("odd_63x65_nomip", 63u32, 65u32, false),
+        ("odd_63x65_mip", 63u32, 65u32, true),
+    ] {
+        let base = build_four_edge_non_uniform(w, h);
+        let slot = if with_mip {
+            let chain = build_box_mip_chain(w, h, base);
+            let slices: Vec<&[u8]> = chain.iter().map(|(_, _, b)| b.as_slice()).collect();
+            renderer
+                .upload_external_texture_mips(
+                    ManagedExternalTextureDesc::new_with_format(
+                        w,
+                        h,
+                        ExternalTextureFormat::Rgba8Unorm,
+                    )
+                    .with_mip_levels(chain.len() as u32)
+                    .with_filter(ExternalTextureFilter::Linear)
+                    .with_address_mode(TextureAddressMode::ClampToEdge),
+                    &slices,
+                )
+                .expect("upload 4-edge mip texture")
+        } else {
+            renderer
+                .upload_external_rgba8(
+                    ManagedExternalTextureDesc::new(w, h, true)
+                        .with_filter(ExternalTextureFilter::Linear)
+                        .with_address_mode(TextureAddressMode::ClampToEdge),
+                    &base,
+                )
+                .expect("upload 4-edge texture")
+        };
+        textures.push((name, w, h, slot));
+    }
+
+    let scales = [
+        0.25f32, 0.37, 0.5, 0.73, 1.0, 1.37, 2.0, 3.33, 8.0, 16.0, 32.0,
+    ];
+    let mut generation = 1u64;
+
+    // 1. 全 11 档缩放 × 偶/奇 × 有/无 Mipmap：断言内部零背景渗漏。
+    for &(name, w, h, slot) in &textures {
+        for scale in scales {
+            let rep_x = 96.0 / (w as f32 * scale);
+            let rep_y = 96.0 / (h as f32 * scale);
+            let payload = subrect_tile_payload(
+                [0.0, 0.0],
+                [1.0, 1.0],
+                [0.0, 0.0],
+                [rep_x, rep_y],
+                TextureAddressMode::MirroredRepeat,
+                ExternalTextureFilter::Bilinear,
+                (false, false),
+            );
+            let prim = image_quad(16.0, 16.0, 96.0, 96.0, slot, 0, 0);
+            let scene = SceneUpload {
+                primitives: &[prim],
+                transforms: &[GpuTransform::IDENTITY],
+                clips: &[],
+                payloads: &[payload],
+                generation,
+                camera: Camera::ui((VIEWPORT_W as f32, VIEWPORT_H as f32), 1.0),
+                key_prefix: (PassLayer::Ui as u64) << 56,
+                dirty_ranges: &[],
+                aux_changed: true,
+                backdrops: &[],
+                canvas_camera: None,
+                canvas_primitive_count: 0,
+            };
+            generation += 1;
+            renderer.render(&scene).expect("render 4-edge scale sweep");
+            let pixels = renderer.read_pixels().expect("read pixels");
+            for y in 18..110u32 {
+                for x in 18..110u32 {
+                    let px = sample_rgba(&pixels, x, y);
+                    let is_bg = px[0].abs_diff(bg[0]) <= 3
+                        && px[1].abs_diff(bg[1]) <= 3
+                        && px[2].abs_diff(bg[2]) <= 3;
+                    assert!(
+                        !is_bg && px[3] >= 250,
+                        "{name} scale={scale}: pixel ({x},{y}) leaked background: {px:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. 旋转 (0/15/45/90/180/270°) × 翻转 × Repeat/MirroredRepeat × Bilinear/Nearest/Lanczos3。
+    let (_, _, _, rot_slot) = textures[3];
+    let center = Vec2::new(64.0, 64.0);
+    for deg in [0.0f32, 15.0, 45.0, 90.0, 180.0, 270.0] {
+        let rad = deg.to_radians();
+        let aff = Affine2::around(center, Vec2::new(1.0, 1.0), rad, Vec2::ZERO);
+        let xf = GpuTransform::from_affine(aff);
+        for (flip_x, flip_y) in [(false, false), (true, false), (false, true), (true, true)] {
+            for mode in [
+                TextureAddressMode::Repeat,
+                TextureAddressMode::MirroredRepeat,
+            ] {
+                for filter in [
+                    ExternalTextureFilter::Bilinear,
+                    ExternalTextureFilter::Nearest,
+                    ExternalTextureFilter::Lanczos3,
+                ] {
+                    // 仅对关键角度跑 Lanczos3，保持软渲染耗时紧凑。
+                    if filter == ExternalTextureFilter::Lanczos3
+                        && !matches!(deg as i32, 0 | 45 | 90)
+                    {
+                        continue;
+                    }
+                    let payload = subrect_tile_payload(
+                        [0.0, 0.0],
+                        [1.0, 1.0],
+                        [0.0, 0.0],
+                        [3.2, 3.2],
+                        mode,
+                        filter,
+                        (flip_x, flip_y),
+                    );
+                    let prim = image_quad(-32.0, -32.0, 192.0, 192.0, rot_slot, 0, 0);
+                    let scene = SceneUpload {
+                        primitives: &[prim],
+                        transforms: &[xf],
+                        clips: &[],
+                        payloads: &[payload],
+                        generation,
+                        camera: Camera::ui((VIEWPORT_W as f32, VIEWPORT_H as f32), 1.0),
+                        key_prefix: (PassLayer::Ui as u64) << 56,
+                        dirty_ranges: &[],
+                        aux_changed: true,
+                        backdrops: &[],
+                        canvas_camera: None,
+                        canvas_primitive_count: 0,
+                    };
+                    generation += 1;
+                    renderer
+                        .render(&scene)
+                        .expect("render rotated/flipped 4-edge tiling");
+                    let pixels = renderer.read_pixels().expect("read pixels");
+                    for y in 24..104u32 {
+                        for x in 24..104u32 {
+                            let px = sample_rgba(&pixels, x, y);
+                            let is_bg = px[0].abs_diff(bg[0]) <= 3
+                                && px[1].abs_diff(bg[1]) <= 3
+                                && px[2].abs_diff(bg[2]) <= 3;
+                            assert!(
+                                !is_bg && px[3] >= 250,
+                                "deg={deg} flip=({flip_x},{flip_y}) mode={mode:?} filter={filter:?}: \
+                                 pixel ({x},{y}) leaked background: {px:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for (_, _, _, slot) in textures {
+        renderer
+            .destroy_external_texture(slot)
+            .expect("destroy 4-edge texture");
+    }
+    renderer.destroy();
+}
+
+/// 场景 11（真实 `NV12` → `video_convert.comp` → `MirroredRepeat` 多缩放比例像素级零接缝回归）。
+#[test]
+fn video_surface_nv12_mirror_tiling_zero_seam_multi_scale() {
+    let _guard = gpu_test_guard();
+    let Some(mut renderer) = create_test_renderer() else {
+        return;
+    };
+
+    let w = 64u32;
+    let h = 64u32;
+    let mut nv12 = vec![0u8; (w * h * 3 / 2) as usize];
+    // Y 平面：四周高对比边界与内部暗色块，确保镜像接缝可见。
+    for y in 0..h {
+        for x in 0..w {
+            let luma = if x >= w - 8 {
+                210u8
+            } else if y >= h - 8 {
+                180u8
+            } else if x < 8 || y < 8 {
+                90u8
+            } else {
+                128u8
+            };
+            nv12[(y * w + x) as usize] = luma;
+        }
+    }
+    // UV 平面：左右/上下色度分区。
+    let uv_offset = (w * h) as usize;
+    for cy in 0..(h / 2) {
+        for cx in 0..(w / 2) {
+            let i = uv_offset + ((cy * (w / 2) + cx) * 2) as usize;
+            if cx >= (w / 2) - 4 {
+                nv12[i] = 64;
+                nv12[i + 1] = 208;
+            } else if cy >= (h / 2) - 4 {
+                nv12[i] = 192;
+                nv12[i + 1] = 80;
+            } else {
+                nv12[i] = 128;
+                nv12[i + 1] = 128;
+            }
+        }
+    }
+
+    let frame = unbound_asset::video::VideoFramePayload::from_nv12(
+        w,
+        h,
+        unbound_asset::video::VideoColorSpace::bt709_limited(),
+        0,
+        nv12,
+    )
+    .expect("valid nv12 payload");
+    let uploaded = renderer
+        .upload_video_frame(None, &frame)
+        .expect("upload nv12 video frame via video_convert.comp");
+
+    let bg = [12u8, 12, 16];
+    for (idx, scale) in [0.5f32, 0.73, 1.0, 1.37, 2.0, 3.33].into_iter().enumerate() {
+        let rep = 96.0 / (w as f32 * scale);
+        let payload = subrect_tile_payload(
+            [0.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 0.0],
+            [rep, rep],
+            TextureAddressMode::MirroredRepeat,
+            ExternalTextureFilter::Bilinear,
+            (false, false),
+        );
+        let prim = image_quad(16.0, 16.0, 96.0, 96.0, uploaded.slot, 0, 0);
+        let scene = SceneUpload {
+            primitives: &[prim],
+            transforms: &[GpuTransform::IDENTITY],
+            clips: &[],
+            payloads: &[payload],
+            generation: (idx as u64) + 1,
+            camera: Camera::ui((VIEWPORT_W as f32, VIEWPORT_H as f32), 1.0),
+            key_prefix: (PassLayer::Ui as u64) << 56,
+            dirty_ranges: &[],
+            aux_changed: true,
+            backdrops: &[],
+            canvas_camera: None,
+            canvas_primitive_count: 0,
+        };
+        renderer.render(&scene).expect("render nv12 mirror tiling");
+        let pixels = renderer.read_pixels().expect("read pixels");
+        for y in 18..110u32 {
+            for x in 18..110u32 {
+                let px = sample_rgba(&pixels, x, y);
+                let is_bg = px[0].abs_diff(bg[0]) <= 3
+                    && px[1].abs_diff(bg[1]) <= 3
+                    && px[2].abs_diff(bg[2]) <= 3;
+                assert!(
+                    !is_bg && px[3] >= 250,
+                    "nv12 mirror scale={scale}: pixel ({x},{y}) leaked background: {px:?}"
+                );
+            }
+        }
+    }
+
+    renderer
+        .destroy_video_surface(uploaded.slot)
+        .expect("destroy video surface");
+    renderer.destroy();
+}

@@ -163,7 +163,15 @@ float resolve_texel_uv(
     return clamp((float(texel_idx) + 0.5) * inv_dim, clamp_lo, clamp_hi);
 }
 
-// 在指定整数 Mip 层级独立计算子区范围并执行 4-tap 连续回绕/镜像双线性采样。
+// 将图集子区整数纹素索引折叠或钳制到 `[sub_min, sub_min + sub_dim)` 有效纹素域，供 `texelFetch` 精确读取。
+int resolve_texel_index(int texel_idx, int sub_min, int sub_dim, uint address_mode) {
+    if (address_mode != IMAGE_ADDRESS_CLAMP_TO_EDGE) {
+        return sub_min + wrap_texel_index(texel_idx - sub_min, sub_dim, address_mode);
+    }
+    return clamp(texel_idx, sub_min, sub_min + sub_dim - 1);
+}
+
+// 在指定整数 Mip 层级按保守内收子区范围执行 4-tap 精确整数 texelFetch 连续回绕/镜像双线性采样。
 vec4 sample_subrect_tile_bilinear_at_mip(
     uint layer,
     vec2 uv,
@@ -174,30 +182,28 @@ vec4 sample_subrect_tile_bilinear_at_mip(
 ) {
     ivec2 tex_dim = max(textureSize(u_atlas_rgba[nonuniformEXT(layer)], mip_i), ivec2(1));
     vec2 tex_size = vec2(tex_dim);
-    vec2 inv_tex = 1.0 / tex_size;
-    vec2 half_texel = 0.5 * inv_tex;
-    vec2 clamp_lo = uv_lo + half_texel;
-    vec2 clamp_hi = uv_hi - half_texel;
-    vec2 mid_uv = 0.5 * (clamp_lo + clamp_hi);
-    clamp_lo = min(clamp_lo, mid_uv);
-    clamp_hi = max(clamp_hi, mid_uv);
 
-    ivec2 sub_min = clamp(ivec2(floor(uv_lo * tex_size + 0.5)), ivec2(0), tex_dim - ivec2(1));
-    ivec2 sub_max = clamp(ivec2(floor(uv_hi * tex_size + 0.5)), sub_min + ivec2(1), tex_dim);
+    ivec2 sub_min = clamp(ivec2(ceil(uv_lo * tex_size - 1e-4)), ivec2(0), tex_dim - ivec2(1));
+    ivec2 sub_max = clamp(ivec2(floor(uv_hi * tex_size + 1e-4)), sub_min + ivec2(1), tex_dim);
     ivec2 sub_dim = max(sub_max - sub_min, ivec2(1));
 
-    vec2 pos = uv * tex_size - 0.5;
+    vec2 uv_span_safe = max(uv_hi - uv_lo, vec2(1e-6));
+    vec2 local_uv = clamp((uv - uv_lo) / uv_span_safe, vec2(0.0), vec2(1.0));
+    vec2 pos = vec2(sub_min) + local_uv * vec2(sub_dim) - 0.5;
     ivec2 base = ivec2(floor(pos));
     vec2 f = pos - vec2(base);
-    float sx0 = resolve_texel_uv(base.x, sub_min.x, sub_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode);
-    float sx1 = resolve_texel_uv(base.x + 1, sub_min.x, sub_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode);
-    float sy0 = resolve_texel_uv(base.y, sub_min.y, sub_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode);
-    float sy1 = resolve_texel_uv(base.y + 1, sub_min.y, sub_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode);
+    int wx0 = resolve_texel_index(base.x, sub_min.x, sub_dim.x, address_mode);
+    int wx1 = resolve_texel_index(base.x + 1, sub_min.x, sub_dim.x, address_mode);
+    int wy0 = resolve_texel_index(base.y, sub_min.y, sub_dim.y, address_mode);
+    int wy1 = resolve_texel_index(base.y + 1, sub_min.y, sub_dim.y, address_mode);
+    vec2 inv_tex = 1.0 / tex_size;
     float sample_lod = float(mip_i);
-    vec4 c00 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx0, sy0), sample_lod);
-    vec4 c10 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx1, sy0), sample_lod);
-    vec4 c01 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx0, sy1), sample_lod);
-    vec4 c11 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx1, sy1), sample_lod);
+    // 保守内收整型索引后的精确纹素中心坐标：避免 Mesa llvmpipe (Vulkan 1.4.318) 在非一致层 + mip>=1 下
+    // `texelFetch` 偶发返回 (0,0,0,0) 暴露背景色，同时仍严格隔离相邻图集格毒边。
+    vec4 c00 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], (vec2(wx0, wy0) + 0.5) * inv_tex, sample_lod);
+    vec4 c10 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], (vec2(wx1, wy0) + 0.5) * inv_tex, sample_lod);
+    vec4 c01 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], (vec2(wx0, wy1) + 0.5) * inv_tex, sample_lod);
+    vec4 c11 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], (vec2(wx1, wy1) + 0.5) * inv_tex, sample_lod);
     return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
 }
 
@@ -268,24 +274,27 @@ vec4 sample_image_filtered(
 
     ivec2 sub_min = ivec2(0);
     ivec2 sub_dim = tex_dim;
+    vec2 subrect_local_uv = uv;
     if (subrect_tile) {
-        sub_min = clamp(ivec2(floor(uv_lo * tex_size + 0.5)), ivec2(0), tex_dim - ivec2(1));
-        ivec2 sub_max = clamp(ivec2(floor(uv_hi * tex_size + 0.5)), sub_min + ivec2(1), tex_dim);
+        sub_min = clamp(ivec2(ceil(uv_lo * tex_size - 1e-4)), ivec2(0), tex_dim - ivec2(1));
+        ivec2 sub_max = clamp(ivec2(floor(uv_hi * tex_size + 1e-4)), sub_min + ivec2(1), tex_dim);
         sub_dim = max(sub_max - sub_min, ivec2(1));
+        vec2 uv_span_safe = max(uv_hi - uv_lo, vec2(1e-6));
+        subrect_local_uv = clamp((uv - uv_lo) / uv_span_safe, vec2(0.0), vec2(1.0));
     }
     if (filter_mode == IMAGE_FILTER_BILINEAR || filter_mode == IMAGE_FILTER_TRILINEAR) {
         if (subrect_tile && address_mode != IMAGE_ADDRESS_CLAMP_TO_EDGE) {
-            vec2 pos = uv * tex_size - 0.5;
+            vec2 pos = vec2(sub_min) + subrect_local_uv * vec2(sub_dim) - 0.5;
             ivec2 base = ivec2(floor(pos));
             vec2 f = pos - vec2(base);
-            float sx0 = resolve_texel_uv(base.x, sub_min.x, sub_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode);
-            float sx1 = resolve_texel_uv(base.x + 1, sub_min.x, sub_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode);
-            float sy0 = resolve_texel_uv(base.y, sub_min.y, sub_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode);
-            float sy1 = resolve_texel_uv(base.y + 1, sub_min.y, sub_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode);
-            vec4 c00 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx0, sy0), sample_lod);
-            vec4 c10 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx1, sy0), sample_lod);
-            vec4 c01 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx0, sy1), sample_lod);
-            vec4 c11 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx1, sy1), sample_lod);
+            int wx0 = resolve_texel_index(base.x, sub_min.x, sub_dim.x, address_mode);
+            int wx1 = resolve_texel_index(base.x + 1, sub_min.x, sub_dim.x, address_mode);
+            int wy0 = resolve_texel_index(base.y, sub_min.y, sub_dim.y, address_mode);
+            int wy1 = resolve_texel_index(base.y + 1, sub_min.y, sub_dim.y, address_mode);
+            vec4 c00 = texelFetch(u_atlas_rgba[nonuniformEXT(layer)], ivec2(wx0, wy0), mip_i);
+            vec4 c10 = texelFetch(u_atlas_rgba[nonuniformEXT(layer)], ivec2(wx1, wy0), mip_i);
+            vec4 c01 = texelFetch(u_atlas_rgba[nonuniformEXT(layer)], ivec2(wx0, wy1), mip_i);
+            vec4 c11 = texelFetch(u_atlas_rgba[nonuniformEXT(layer)], ivec2(wx1, wy1), mip_i);
             return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
         }
         vec2 safe_uv = clamp(uv, clamp_lo, clamp_hi);
@@ -296,13 +305,21 @@ vec4 sample_image_filtered(
     }
 
     if (filter_mode == IMAGE_FILTER_NEAREST) {
+        if (subrect_tile) {
+            ivec2 ti = ivec2(floor(vec2(sub_min) + subrect_local_uv * vec2(sub_dim)));
+            int wx = resolve_texel_index(ti.x, sub_min.x, sub_dim.x, address_mode);
+            int wy = resolve_texel_index(ti.y, sub_min.y, sub_dim.y, address_mode);
+            return texelFetch(u_atlas_rgba[nonuniformEXT(layer)], ivec2(wx, wy), mip_i);
+        }
         ivec2 ti = ivec2(floor(uv * tex_size));
         float sx = resolve_texel_uv(ti.x, sub_min.x, sub_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode);
         float sy = resolve_texel_uv(ti.y, sub_min.y, sub_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode);
         return textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx, sy), sample_lod);
     }
 
-    vec2 pos = uv * tex_size - 0.5;
+    vec2 pos = subrect_tile
+        ? (vec2(sub_min) + subrect_local_uv * vec2(sub_dim) - 0.5)
+        : (uv * tex_size - 0.5);
     ivec2 base = ivec2(floor(pos));
     vec2 f = pos - vec2(base);
 
@@ -317,17 +334,27 @@ vec4 sample_image_filtered(
         vec4 acc = vec4(0.0);
         float w_sum = 0.0;
         for (int j = 0; j < 6; ++j) {
-            float sy = resolve_texel_uv(
-                base.y + j - 2, sub_min.y, sub_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode
-            );
             float wj = wy[j];
-            for (int i = 0; i < 6; ++i) {
-                float sx = resolve_texel_uv(
-                    base.x + i - 2, sub_min.x, sub_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode
+            if (subrect_tile) {
+                int iy = resolve_texel_index(base.y + j - 2, sub_min.y, sub_dim.y, address_mode);
+                for (int i = 0; i < 6; ++i) {
+                    int ix = resolve_texel_index(base.x + i - 2, sub_min.x, sub_dim.x, address_mode);
+                    float w = wx[i] * wj;
+                    acc += texelFetch(u_atlas_rgba[nonuniformEXT(layer)], ivec2(ix, iy), mip_i) * w;
+                    w_sum += w;
+                }
+            } else {
+                float sy = resolve_texel_uv(
+                    base.y + j - 2, sub_min.y, sub_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode
                 );
-                float w = wx[i] * wj;
-                acc += textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx, sy), sample_lod) * w;
-                w_sum += w;
+                for (int i = 0; i < 6; ++i) {
+                    float sx = resolve_texel_uv(
+                        base.x + i - 2, sub_min.x, sub_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode
+                    );
+                    float w = wx[i] * wj;
+                    acc += textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx, sy), sample_lod) * w;
+                    w_sum += w;
+                }
             }
         }
         vec4 res = acc / max(w_sum, 1e-6);
@@ -354,17 +381,27 @@ vec4 sample_image_filtered(
     vec4 acc = vec4(0.0);
     float w_sum = 0.0;
     for (int j = 0; j < 4; ++j) {
-        float sy = resolve_texel_uv(
-            base.y + j - 1, sub_min.y, sub_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode
-        );
         float wj = wy[j];
-        for (int i = 0; i < 4; ++i) {
-            float sx = resolve_texel_uv(
-                base.x + i - 1, sub_min.x, sub_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode
+        if (subrect_tile) {
+            int iy = resolve_texel_index(base.y + j - 1, sub_min.y, sub_dim.y, address_mode);
+            for (int i = 0; i < 4; ++i) {
+                int ix = resolve_texel_index(base.x + i - 1, sub_min.x, sub_dim.x, address_mode);
+                float w = wx[i] * wj;
+                acc += texelFetch(u_atlas_rgba[nonuniformEXT(layer)], ivec2(ix, iy), mip_i) * w;
+                w_sum += w;
+            }
+        } else {
+            float sy = resolve_texel_uv(
+                base.y + j - 1, sub_min.y, sub_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode
             );
-            float w = wx[i] * wj;
-            acc += textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx, sy), sample_lod) * w;
-            w_sum += w;
+            for (int i = 0; i < 4; ++i) {
+                float sx = resolve_texel_uv(
+                    base.x + i - 1, sub_min.x, sub_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode
+                );
+                float w = wx[i] * wj;
+                acc += textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx, sy), sample_lod) * w;
+                w_sum += w;
+            }
         }
     }
     vec4 res = acc / max(w_sum, 1e-6);
@@ -403,21 +440,17 @@ vec4 sample_image_raw_texel(
     vec2 tex_size = vec2(tex_dim);
     ivec2 sub_min = ivec2(0);
     ivec2 sub_dim = tex_dim;
-    if (subrect_tile || any(greaterThan(uv_lo, vec2(0.0))) || any(lessThan(uv_hi, vec2(1.0)))) {
-        sub_min = clamp(ivec2(floor(uv_lo * tex_size + 0.5)), ivec2(0), tex_dim - ivec2(1));
-        ivec2 sub_max = clamp(ivec2(floor(uv_hi * tex_size + 0.5)), sub_min + ivec2(1), tex_dim);
-        sub_dim = max(sub_max - sub_min, ivec2(1));
-    }
     ivec2 ti = ivec2(floor(uv * tex_size));
-    int wx;
-    int wy;
-    if (address_mode != IMAGE_ADDRESS_CLAMP_TO_EDGE) {
-        wx = sub_min.x + wrap_texel_index(ti.x - sub_min.x, sub_dim.x, address_mode);
-        wy = sub_min.y + wrap_texel_index(ti.y - sub_min.y, sub_dim.y, address_mode);
-    } else {
-        wx = clamp(ti.x, sub_min.x, sub_min.x + sub_dim.x - 1);
-        wy = clamp(ti.y, sub_min.y, sub_min.y + sub_dim.y - 1);
+    if (subrect_tile || any(greaterThan(uv_lo, vec2(0.0))) || any(lessThan(uv_hi, vec2(1.0)))) {
+        sub_min = clamp(ivec2(ceil(uv_lo * tex_size - 1e-4)), ivec2(0), tex_dim - ivec2(1));
+        ivec2 sub_max = clamp(ivec2(floor(uv_hi * tex_size + 1e-4)), sub_min + ivec2(1), tex_dim);
+        sub_dim = max(sub_max - sub_min, ivec2(1));
+        vec2 uv_span_safe = max(uv_hi - uv_lo, vec2(1e-6));
+        vec2 local_uv = clamp((uv - uv_lo) / uv_span_safe, vec2(0.0), vec2(1.0));
+        ti = ivec2(floor(vec2(sub_min) + local_uv * vec2(sub_dim)));
     }
+    int wx = resolve_texel_index(ti.x, sub_min.x, sub_dim.x, address_mode);
+    int wy = resolve_texel_index(ti.y, sub_min.y, sub_dim.y, address_mode);
     return texelFetch(u_atlas_rgba[nonuniformEXT(layer)], ivec2(wx, wy), mip_i);
 }
 
