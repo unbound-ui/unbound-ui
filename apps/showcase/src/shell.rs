@@ -295,6 +295,12 @@ pub struct GalleryApp {
     pub ranges: Vec<RangeZone>,
     pub scroll_zones: Vec<(Rect, u8)>,
     pub semantics: unbound_a11y::Semantics,
+    /// 上次重建产生的连续文本 Arena 快照（供 `view()` 回传至运行时右键复制反查）。
+    pub text_arena: String,
+    /// 上次重建产生的文本命中区间列表。
+    pub text_spans: Vec<unbound_app::TextHitSpan>,
+    /// 上次重建产生的裁剪 AABB 快照（与 `text_spans` 中 `clip_idx` 一一对应）。
+    pub clip_aabbs: Vec<[f32; 4]>,
     /// 外壳几何信息所源自的布局树。
     ///
     /// 该树是外壳矩形的单一事实来源：标题栏、导航窗格与页面均由 `LayoutEngine` 求解，
@@ -586,6 +592,9 @@ impl GalleryApp {
             ranges: Vec::new(),
             scroll_zones: Vec::new(),
             semantics: unbound_a11y::Semantics::new(ROOT),
+            text_arena: String::new(),
+            text_spans: Vec::new(),
+            clip_aabbs: Vec::new(),
             tree,
             page_layout: None,
             nav_view,
@@ -2551,6 +2560,9 @@ impl GalleryApp {
         self.ranges = output.ranges;
         self.scroll_zones = output.scroll_zones;
         self.semantics = output.semantics;
+        self.text_arena = output.text_arena;
+        self.text_spans = output.text_spans;
+        self.clip_aabbs = output.clip_aabbs;
         self.node_spans = output.node_spans;
         self.emitted_widgets = output.emitted_widgets;
         self.layout = layout;
