@@ -1,6 +1,6 @@
 ---
 id: 2026-12-20-settings-core-unified-enums
-kind: breaking-api
+kind: breaking
 crates:
   - unbound-settings-core
   - unbound-settings
