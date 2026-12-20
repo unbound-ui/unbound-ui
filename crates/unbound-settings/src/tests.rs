@@ -10483,7 +10483,7 @@ fn b1_to_b7_builtin_pages_zh_cn_zero_hardcoded_english_residuals() {
             BuiltinSettingsModule::InputAndSearch,
             &[
                 "滚轮滚动倍率",
-                "鼠标拖拽防抖阈值",
+                "防误拖拽保护",
                 "默认右键菜单模式",
                 "全拼搜索匹配",
                 "双拼键位方案",
