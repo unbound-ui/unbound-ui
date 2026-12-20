@@ -2361,3 +2361,10 @@ Win32 `CreateWindowExW` 扩展窗口样式位，指示操作系统不为该窗�
 
 `unbound-app` 提供的声明式多栏一等原语（详见 `ADR-0161`），按稳定 `pane_key` 识别新增、移除、重排与方向切换，关闭副栏当帧立即卸载业务子树并回收数据源，受 `MAX_ANIMATED_ITEMS = 96` 预算护栏约束。
 
+## `BuiltinSelect`（内置下拉选项穷举枚举）
+
+`crates/unbound-settings/src/view/keys.rs` 定义的编译期穷举枚举（延续 `ADR-0160` 的 `BuiltinExpander` 模式），集中登记全部固定选项内置下拉框的 `action_key()`、`from_action_key()`、`ALL` 列表与选项索引解码，既有 `SETTINGS_SELECT_*_KEY` 常量委托给它。它不覆盖动态长度下拉（如 `locale`、`mirror_preset`、`download_threads`）。
+
+## `WindowHostDriver`（统一窗口宿主调度器）
+
+`crates/unbound-app/src/window_host_core.rs` 定义的内部统一宿主调度 trait，将单窗 `WindowedRunner` 与多窗 `MultiWindowCoordinator` 共享的 `event()`、`frame()`、`next_wake()`、无障碍回调与 `take_*` 队列消费骨架收拢至单一路径。它不是对外部公开的窗口抽象（外部接缝仍为 `unbound_platform::PlatformApp`），单窗与多窗仅作为薄适配器提供窗口槽位解析与多窗恢复熔断策略。
