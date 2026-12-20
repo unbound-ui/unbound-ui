@@ -10800,3 +10800,227 @@ fn declarative_builtin_schema_all_29_items_render_localized_in_zh_cn() {
         );
     }
 }
+
+#[test]
+fn standard_desktop_preset_enforces_three_zone_skeleton_and_five_locale_constants() {
+    use super::module::{
+        BuiltinSettingsModule, SETTINGS_PAGE_TITLE, STANDARD_GENERAL_MODULE_ID, SettingsModuleId,
+        SettingsModuleKind, SettingsRegistry, SettingsSidebarZone, StandardDesktopCapabilities,
+        settings_page_title, standard_general_module_title,
+    };
+    use unbound_app::i18n::Locale;
+
+    // 1. 底层 15 项原子基线零破坏
+    let baseline = SettingsRegistry::with_default_modules();
+    assert_eq!(baseline.modules().len(), 15);
+    assert!(!baseline.is_standard_desktop_preset());
+
+    // 2. 五语种顶层页签标准常量校验
+    assert_eq!(
+        SETTINGS_PAGE_TITLE,
+        [
+            ("en-US", "Settings"),
+            ("zh-CN", "设置"),
+            ("zh-TW", "設定"),
+            ("ja-JP", "設定"),
+            ("ko-KR", "설정"),
+        ]
+    );
+    assert_eq!(settings_page_title(Locale::ZhCn), "设置");
+    assert_eq!(settings_page_title(Locale::ZhTw), "設定");
+    assert_eq!(settings_page_title(Locale::EnUs), "Settings");
+    assert_eq!(settings_page_title(Locale::JaJp), "設定");
+    assert_eq!(settings_page_title(Locale::KoKr), "설정");
+
+    // 3. general 复合页五语种标题校验
+    let general_title = standard_general_module_title();
+    assert_eq!(general_title.resolve(Locale::EnUs), "General & Appearance");
+    assert_eq!(general_title.resolve(Locale::ZhCn), "常规与外观");
+    assert_eq!(general_title.resolve(Locale::ZhTw), "一般與外觀");
+    assert_eq!(general_title.resolve(Locale::JaJp), "一般と外観");
+    assert_eq!(general_title.resolve(Locale::KoKr), "일반 및 모양");
+
+    // 4. 默认/最小能力集
+    let min_caps = StandardDesktopCapabilities::default();
+    assert_eq!(min_caps, StandardDesktopCapabilities::minimal());
+    let min_reg = SettingsRegistry::with_standard_desktop_preset(&min_caps);
+    assert!(min_reg.is_standard_desktop_preset());
+    let min_ids: Vec<&str> = min_reg.modules().iter().map(|m| m.id.id_str()).collect();
+    assert_eq!(
+        min_ids,
+        vec![
+            STANDARD_GENERAL_MODULE_ID,
+            "language",
+            "network",
+            "prompts_and_behavior",
+            "updates",
+        ]
+    );
+    let general_desc = min_reg
+        .find_module(&SettingsModuleId::Custom(
+            STANDARD_GENERAL_MODULE_ID.to_owned(),
+        ))
+        .expect("general composite module must exist");
+    assert_eq!(
+        general_desc.kind,
+        SettingsModuleKind::Composite {
+            builtins: vec![
+                BuiltinSettingsModule::Appearance,
+                BuiltinSettingsModule::Background,
+                BuiltinSettingsModule::Display,
+            ],
+        }
+    );
+    assert_eq!(
+        min_reg.zone_of(&SettingsModuleId::Custom(
+            STANDARD_GENERAL_MODULE_ID.to_owned()
+        )),
+        Some(SettingsSidebarZone::Experience)
+    );
+    assert_eq!(
+        min_reg.zone_of(&SettingsModuleId::Builtin(BuiltinSettingsModule::Updates)),
+        Some(SettingsSidebarZone::System)
+    );
+
+    // 5. 全开能力集
+    let full_reg =
+        SettingsRegistry::with_standard_desktop_preset(&StandardDesktopCapabilities::all());
+    let full_ids: Vec<&str> = full_reg.modules().iter().map(|m| m.id.id_str()).collect();
+    assert_eq!(
+        full_ids,
+        vec![
+            STANDARD_GENERAL_MODULE_ID,
+            "language",
+            "workspace",
+            "input_and_search",
+            "shortcuts",
+            "storage",
+            "mcp",
+            "system_and_permissions",
+            "network",
+            "prompts_and_behavior",
+            "diagnostics",
+            "installation",
+            "updates",
+        ]
+    );
+    for app_mod in [
+        BuiltinSettingsModule::Workspace,
+        BuiltinSettingsModule::InputAndSearch,
+        BuiltinSettingsModule::Shortcuts,
+        BuiltinSettingsModule::Storage,
+        BuiltinSettingsModule::Mcp,
+        BuiltinSettingsModule::SystemAndPermissions,
+    ] {
+        assert_eq!(
+            full_reg.zone_of(&SettingsModuleId::Builtin(app_mod)),
+            Some(SettingsSidebarZone::App),
+            "optional module {app_mod:?} must live in App zone under standard desktop preset"
+        );
+    }
+    for sys_mod in [
+        BuiltinSettingsModule::Network,
+        BuiltinSettingsModule::PromptsAndBehavior,
+        BuiltinSettingsModule::Diagnostics,
+        BuiltinSettingsModule::Installation,
+        BuiltinSettingsModule::Updates,
+    ] {
+        assert_eq!(
+            full_reg.zone_of(&SettingsModuleId::Builtin(sys_mod)),
+            Some(SettingsSidebarZone::System),
+            "system module {sys_mod:?} must live in System zone under standard desktop preset"
+        );
+    }
+}
+
+#[test]
+fn standard_desktop_general_composite_renders_declarative_definitions_without_duplication() {
+    use super::builder::SettingsSystemBuilder;
+    use super::module::{STANDARD_GENERAL_MODULE_ID, StandardDesktopCapabilities};
+    use super::view::{NoopSettingsHooks, SettingsViewConfig};
+    use serde_json::json;
+    use unbound_app::testing::assert_headless_layout_invariants;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, Locale,
+    };
+    use unbound_math::Vec2;
+    use unbound_settings_core::{ControlSpec, SettingDefinition, SettingValueType};
+
+    const ROOT_KEY: u64 = 0x5E77_2507;
+
+    struct CompositeDeclApp {
+        system: super::builder::SettingsSystem,
+    }
+
+    impl Application for CompositeDeclApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) {}
+
+        fn on_event(&mut self, _state: &mut Self::State, _event: AppEvent) -> EventOutcome {
+            EventOutcome::unhandled(DirtyFlags::NONE)
+        }
+
+        fn build_view(
+            &mut self,
+            _state: &mut Self::State,
+            _ctx: &AppContext,
+            view: &mut unbound_app::ViewBuilder<'_>,
+        ) {
+            let mut hooks = NoopSettingsHooks;
+            let cfg = SettingsViewConfig {
+                locale: Locale::EnUs,
+                ..SettingsViewConfig::default()
+            };
+            self.system.render(view, ROOT_KEY, &cfg, &mut hooks);
+        }
+    }
+
+    let system = SettingsSystemBuilder::standard_desktop(StandardDesktopCapabilities::minimal())
+        .register_definition(SettingDefinition::new(
+            "general.custom_toggle",
+            STANDARD_GENERAL_MODULE_ID,
+            SettingValueType::Bool,
+            json!(true),
+            unbound_settings_core::LocalizedText::new("Custom General Option"),
+            ControlSpec::Toggle,
+        ))
+        .register_definition(SettingDefinition::new(
+            "appearance.host_extra_toggle",
+            "appearance",
+            SettingValueType::Bool,
+            json!(false),
+            unbound_settings_core::LocalizedText::new("Host Appearance Extension"),
+            ControlSpec::Toggle,
+        ))
+        .build();
+
+    assert_eq!(
+        system.view_state().active_module.id_str(),
+        STANDARD_GENERAL_MODULE_ID
+    );
+
+    let mut rt = AppRuntime::new(CompositeDeclApp { system }, Vec2::new(1280.0, 1400.0));
+    let _ = rt.frame(0.016);
+    assert_headless_layout_invariants(&rt, "standard_desktop_general_composite");
+    let sem = rt.semantics();
+    let custom_general_count = sem
+        .nodes()
+        .iter()
+        .filter(|n| n.name.as_deref() == Some("Custom General Option"))
+        .count();
+    let host_appearance_count = sem
+        .nodes()
+        .iter()
+        .filter(|n| n.name.as_deref() == Some("Host Appearance Extension"))
+        .count();
+    assert_eq!(
+        custom_general_count, 1,
+        "composite declarative definition must render exactly once"
+    );
+    assert_eq!(
+        host_appearance_count, 1,
+        "host extension definition on child builtin must render exactly once"
+    );
+}
+
