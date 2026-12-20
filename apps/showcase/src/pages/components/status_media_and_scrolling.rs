@@ -863,9 +863,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let text_x = if show_icon {
                 content.origin.x
             } else {
-                desc.rect.origin.x
-                    + unbound_widgets::ALERT_ACCENT_WIDTH
-                    + unbound_widgets::ALERT_PADDING
+                desc.rect.origin.x + unbound_widgets::ALERT_PADDING
             };
             let mut alert_glyphs =
                 ctx.canvas
@@ -876,8 +874,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 11.5,
             ));
             let mut out = emit_alert(node, &desc, &alert_glyphs, state);
-            if !show_icon && out.primitives.len() >= 5 {
-                for p in out.primitives.iter_mut().skip(2).take(3) {
+            if !show_icon && out.primitives.len() >= 4 {
+                for p in out.primitives.iter_mut().skip(1).take(3) {
                     p.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(p.depth_u16(), 0.0);
                 }
             }

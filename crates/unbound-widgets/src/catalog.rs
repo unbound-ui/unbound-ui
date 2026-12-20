@@ -871,15 +871,15 @@ where
             let text_x = if params.show_icon {
                 content.origin.x
             } else {
-                desc.rect.origin.x + crate::alert::ALERT_ACCENT_WIDTH + crate::alert::ALERT_PADDING
+                desc.rect.origin.x + crate::alert::ALERT_PADDING
             };
             let mut alert_glyphs = shape(title, Vec2::new(text_x, content.origin.y), 13.0);
             let msg_glyphs = shape(msg, Vec2::new(text_x, content.origin.y + 20.0), 11.5);
             alert_glyphs.extend(msg_glyphs);
             let mut out = crate::alert::emit_alert(node, &desc, &alert_glyphs, state);
-            if !params.show_icon && out.primitives.len() >= 5 {
+            if !params.show_icon && out.primitives.len() >= 4 {
                 // 保持图元数量恒定，仅将图标背景与符号透明化
-                for p in out.primitives.iter_mut().skip(2).take(3) {
+                for p in out.primitives.iter_mut().skip(1).take(3) {
                     p.z_and_opacity =
                         unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(p.depth_u16(), 0.0);
                 }
