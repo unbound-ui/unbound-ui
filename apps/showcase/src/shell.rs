@@ -1581,8 +1581,8 @@ impl GalleryApp {
             .settings_controller
             .view_state_mut()
             .active_module = if matches!(preset, InstallArtifactsSandboxPreset::Unavailable) {
-            unbound_settings::SettingsModuleId::Builtin(
-                unbound_settings::BuiltinSettingsModule::Appearance,
+            unbound_settings::SettingsModuleId::Custom(
+                unbound_settings::STANDARD_GENERAL_MODULE_ID.to_owned(),
             )
         } else {
             unbound_settings::SettingsModuleId::Builtin(

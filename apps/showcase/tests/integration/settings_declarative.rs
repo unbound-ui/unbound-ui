@@ -21,9 +21,9 @@ use unbound_app::{AppContext, AppRuntime, Locale};
 use unbound_installer_bridge::{InstallArtifactsConfig, InstallArtifactsSettingsBridge};
 use unbound_math::Vec2;
 use unbound_settings::{
-    BuiltinSettingsModule, SettingSurface, SettingsEvent, SettingsModuleId,
-    SettingsNavigationIntent, SettingsSearchIndex, SidebarEntry, declarative_control_key,
-    declarative_toggle_key, sync_declarative_controls_from_store,
+    BuiltinSettingsModule, STANDARD_GENERAL_MODULE_ID, SettingSurface, SettingsEvent,
+    SettingsModuleId, SettingsNavigationIntent, SettingsSearchIndex, SidebarEntry,
+    declarative_control_key, declarative_toggle_key, sync_declarative_controls_from_store,
 };
 
 #[test]
@@ -38,7 +38,18 @@ fn showcase_exposes_all_seven_new_builtin_modules_and_four_sandbox_bridges() {
     assert!(vs.mcp_runtime.enabled);
     assert!(vs.system_integration_runtime.enabled);
 
-    // 2. 全部 7 大新增内置模块均出现在侧栏投影中。
+    // 2. 标准桌面预设默认激活 general 复合页，且统一重置严格单入口挂载于 Storage。
+    assert!(controller.registry().is_standard_desktop_preset());
+    assert_eq!(
+        vs.active_module,
+        SettingsModuleId::Custom(STANDARD_GENERAL_MODULE_ID.to_owned())
+    );
+    assert_eq!(
+        controller.registry().reset_cleanup_host_module(),
+        BuiltinSettingsModule::Storage
+    );
+
+    // 3. 全部 7 大可选内置模块均出现在侧栏投影中。
     let projection = controller
         .registry()
         .project_sidebar_for_state(Locale::EnUs, vs);
@@ -68,6 +79,24 @@ fn showcase_exposes_all_seven_new_builtin_modules_and_four_sandbox_bridges() {
             "expected builtin module {required:?} to be active in Showcase settings sidebar"
         );
     }
+
+    // 4. 注入 Appearance 的可扩展行在标准桌面预设下归属 general 复合页并可被搜索命中。
+    let pixel_hits = SettingsSearchIndex::search_with_store(
+        controller.registry(),
+        controller.store(),
+        Some(vs),
+        "pixel snap",
+        Locale::EnUs,
+        10,
+    );
+    let pixel_hit = pixel_hits
+        .iter()
+        .find(|hit| hit.item_id == "appearance.showcase_pixel_snap")
+        .expect("global search must hit Pixel Snap extension row inside general composite page");
+    assert_eq!(
+        pixel_hit.module_id,
+        SettingsModuleId::Custom(STANDARD_GENERAL_MODULE_ID.to_owned())
+    );
 }
 
 #[test]
