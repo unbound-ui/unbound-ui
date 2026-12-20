@@ -12,9 +12,8 @@ use unbound_backdrop::{
     DwmMaterial, MaterialKind, sanitize_backdrop_strength,
 };
 use unbound_platform::{
-    NativeWindow, WindowBackdropMaterial, accent_policy_export_available,
-    clear_window_accent_tint, set_window_accent_tint, set_window_backdrop, set_window_dark_mode,
-    windows_build,
+    NativeWindow, WindowBackdropMaterial, accent_policy_export_available, clear_window_accent_tint,
+    set_window_accent_tint, set_window_backdrop, set_window_dark_mode, windows_build,
 };
 use unbound_theme::ThemeKind;
 

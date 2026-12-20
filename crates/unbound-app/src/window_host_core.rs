@@ -25,7 +25,7 @@ use unbound_gpu::surface::{Surface, Swapchain};
 use unbound_gpu::swapchain::CompositeAlphaMode;
 use unbound_gpu::{ManagedExternalTextureDesc, Renderer};
 use unbound_input::PointerButton;
-use unbound_platform::win32_frame::{FrameHitMetrics, WindowBackdropMaterial};
+use unbound_platform::win32_frame::WindowBackdropMaterial;
 use unbound_platform::window::{
     Modifiers, MouseButton, PlatformKey, PlatformState, SurfaceAlpha, SystemSessionEvent,
 };
@@ -1735,13 +1735,12 @@ pub(crate) const fn is_dark_window_icon_theme(theme: ThemeKind) -> bool {
     matches!(theme, ThemeKind::Dark | ThemeKind::HighContrast)
 }
 
-/// 窗口外观同步宿主上下文（收拢外观账本、渲染器、表面合成模式、边框指标与任务栏图标状态）。
+/// 窗口外观同步宿主上下文（收拢外观账本、渲染器、表面合成模式与任务栏图标状态）。
 pub(crate) struct WindowAppearanceHost<'a> {
     pub(crate) appearance: &'a mut WindowAppearance,
     pub(crate) renderer: &'a mut Option<Renderer>,
     pub(crate) surface_alpha: &'a mut SurfaceAlpha,
     pub(crate) swapchain_dirty: &'a mut bool,
-    pub(crate) frame_metrics: Option<&'a FrameHitMetrics>,
     pub(crate) app_icon: &'a crate::icon::AppIcon,
     pub(crate) applied_icon_dark: &'a mut Option<bool>,
 }

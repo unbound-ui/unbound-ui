@@ -1421,7 +1421,6 @@ impl<A: Application> WindowContext<A> {
             renderer: &mut self.renderer,
             surface_alpha: &mut self.surface_alpha,
             swapchain_dirty: &mut self.swapchain_dirty,
-            frame_metrics: self.frame_metrics.as_deref(),
             app_icon: &self.app_icon,
             applied_icon_dark: &mut self.applied_icon_dark,
         }
