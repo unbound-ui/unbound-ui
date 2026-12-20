@@ -58,7 +58,7 @@ fn states() -> Vec<ControlState> {
 ///   `TableState`、`PropertyGridState` 等）而非 `ControlState::phase` 中的组件：
 ///   `MenuFlyout`、`ContextMenu`、`Chart`、`Table`、`PropertyGrid`、`CommandPalette`、
 ///   `BreadcrumbBar`、`ColorPicker`、`CurveEditor`、`Minimap`、
-///   `Gizmo`、`NodeGraph`、`Ruler`。
+///   `Gizmo`、`NodeGraph`、`Ruler`、`TaskHud`（子图标按钮悬停态由 `TaskHudControlStates::hovered_target` 独立追踪，避免整卡悬停串扰）。
 /// * `Overlay` 仅做定位/栈记账，不输出任何图元。
 /// * `Pivot` 的整排只有一个命中区域，`ControlState` 不携带「悬停在哪一项」，
 ///   逐标签悬停反馈由调用方用独立命中区域自行维护。
@@ -107,6 +107,7 @@ const INERT_BY_DESIGN: &[WidgetCatalogId] = &[
     WidgetCatalogId::StackPanel,
     WidgetCatalogId::StatusBar,
     WidgetCatalogId::Table,
+    WidgetCatalogId::TaskHud,
     WidgetCatalogId::TerminalView,
     WidgetCatalogId::Toast,
     WidgetCatalogId::ToolTip,
