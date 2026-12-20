@@ -91,49 +91,36 @@ pub fn is_control_indicator_visible(
     last_activity.is_some_and(|at| now.saturating_duration_since(at) < CONTROL_INDICATOR_TTL)
 }
 
-/// 窗口后景材质偏好。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum BackdropPreference {
-    /// Windows 11 标准云母材质（默认值；不支持环境自动无感退回不透明底色）。
-    #[default]
-    Mica,
-    /// 高浓度云母标签页材质（`DWMSBT_TABBEDWINDOW`）。
-    Tabbed,
-    /// 桌面亚克力毛玻璃材质（`DWMSBT_TRANSIENTWINDOW`）。
-    Acrylic,
-    /// 跟随系统默认策略（`DWMSBT_AUTO`）。
-    System,
-    /// 纯透明无系统材质（按像素 Alpha 合成透视桌面，关闭系统圆角）。
-    Transparent,
-    /// 禁用窗口级透明后景，始终使用不透明主题表面底色。
-    None,
+/// 统一复用 `unbound-settings-core` 六态窗口后景材质偏好（零兼容层）。
+pub use unbound_settings_core::BackdropPreference;
+
+/// 将统一后景偏好映射为平台层 DWM 材质枚举；`None` 表示关闭后景材质。
+#[must_use]
+pub(crate) const fn backdrop_to_window_material(
+    preference: BackdropPreference,
+) -> Option<WindowBackdropMaterial> {
+    match preference {
+        BackdropPreference::Mica => Some(WindowBackdropMaterial::Mica),
+        BackdropPreference::Tabbed => Some(WindowBackdropMaterial::Tabbed),
+        BackdropPreference::Acrylic => Some(WindowBackdropMaterial::Acrylic),
+        BackdropPreference::System => Some(WindowBackdropMaterial::System),
+        BackdropPreference::Transparent => Some(WindowBackdropMaterial::Transparent),
+        BackdropPreference::None => None,
+    }
 }
 
-impl BackdropPreference {
-    /// 转换为平台层 DWM 材质枚举；`None` 表示关闭后景材质。
-    #[must_use]
-    pub const fn to_window_backdrop(self) -> Option<WindowBackdropMaterial> {
-        match self {
-            Self::Mica => Some(WindowBackdropMaterial::Mica),
-            Self::Tabbed => Some(WindowBackdropMaterial::Tabbed),
-            Self::Acrylic => Some(WindowBackdropMaterial::Acrylic),
-            Self::System => Some(WindowBackdropMaterial::System),
-            Self::Transparent => Some(WindowBackdropMaterial::Transparent),
-            Self::None => None,
-        }
-    }
-
-    /// 从平台层 DWM 材质枚举反向解析门面后景偏好。
-    #[must_use]
-    pub const fn from_window_backdrop(material: Option<WindowBackdropMaterial>) -> Self {
-        match material {
-            Some(WindowBackdropMaterial::Mica) => Self::Mica,
-            Some(WindowBackdropMaterial::Tabbed) => Self::Tabbed,
-            Some(WindowBackdropMaterial::Acrylic) => Self::Acrylic,
-            Some(WindowBackdropMaterial::System) => Self::System,
-            Some(WindowBackdropMaterial::Transparent) => Self::Transparent,
-            Some(WindowBackdropMaterial::None) | None => Self::None,
-        }
+/// 从平台层 DWM 材质枚举反向解析统一后景偏好。
+#[must_use]
+pub(crate) const fn backdrop_from_window_material(
+    material: Option<WindowBackdropMaterial>,
+) -> BackdropPreference {
+    match material {
+        Some(WindowBackdropMaterial::Mica) => BackdropPreference::Mica,
+        Some(WindowBackdropMaterial::Tabbed) => BackdropPreference::Tabbed,
+        Some(WindowBackdropMaterial::Acrylic) => BackdropPreference::Acrylic,
+        Some(WindowBackdropMaterial::System) => BackdropPreference::System,
+        Some(WindowBackdropMaterial::Transparent) => BackdropPreference::Transparent,
+        Some(WindowBackdropMaterial::None) | None => BackdropPreference::None,
     }
 }
 
@@ -2435,7 +2422,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, app: A) -> Result<(), Strin
         system_prefers_dark_mode(),
         config.initial_theme,
     );
-    let wants_backdrop = config.backdrop.to_window_backdrop();
+    let wants_backdrop = backdrop_to_window_material(config.backdrop);
 
     let mut title_bar = config.title_bar.clone();
     if !config.custom_title_bar {
@@ -2706,7 +2693,7 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
         self.ui_ctx.surface_style = rt_ctx.surface_style();
         self.ui_ctx.corner_settings = rt_ctx.corner_settings();
         self.ui_ctx.tab_sizing = rt_ctx.tab_sizing();
-        self.ui_ctx.backdrop = BackdropPreference::from_window_backdrop(rt_ctx.backdrop());
+        self.ui_ctx.backdrop = backdrop_from_window_material(rt_ctx.backdrop());
         self.ui_ctx.backdrop_strength = rt_ctx.backdrop_strength();
         self.ui_ctx.motion_policy = rt_ctx.motion_policy();
         self.ui_ctx.reduced_motion = rt_ctx.motion_policy().reduced_motion;
@@ -2802,7 +2789,7 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
                     rt_ctx.set_corner_preference(pref);
                 }
                 PendingContextOp::SetBackdrop(pref) => {
-                    rt_ctx.set_backdrop(pref.to_window_backdrop());
+                    rt_ctx.set_backdrop(backdrop_to_window_material(pref));
                 }
                 PendingContextOp::SetBackdropStrength(strength) => {
                     rt_ctx.set_backdrop_strength(strength);
@@ -2884,7 +2871,7 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
 
     fn init(&mut self, ctx: &mut RuntimeAppContext) -> Self::State {
         ctx.set_scale_osd_config(self.config.scale_osd);
-        ctx.set_backdrop(self.config.backdrop.to_window_backdrop());
+        ctx.set_backdrop(backdrop_to_window_material(self.config.backdrop));
         ctx.set_backdrop_strength(self.config.effective_backdrop_strength());
         ctx.set_frame_pacing_config(self.config.frame_pacing);
         ctx.set_devtools_policy(self.config.devtools_policy);
@@ -3180,10 +3167,10 @@ mod tests {
     #[test]
     fn backdrop_preference_maps_transparent_to_platform_material() {
         assert_eq!(
-            BackdropPreference::Transparent.to_window_backdrop(),
+            backdrop_to_window_material(BackdropPreference::Transparent),
             Some(WindowBackdropMaterial::Transparent)
         );
-        assert_eq!(BackdropPreference::None.to_window_backdrop(), None);
+        assert_eq!(backdrop_to_window_material(BackdropPreference::None), None);
     }
 
     #[test]

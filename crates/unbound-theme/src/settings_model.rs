@@ -357,37 +357,26 @@ pub fn compute_readability_scrim_for_surface(
     compute_readability_scrim(kind, allow_transparency, scrim_strength)
 }
 
-/// 窗口后景材质偏好。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum BackdropPreferenceKind {
-    /// Windows 11 标准 Mica 云母材质（默认）。
-    #[default]
-    Mica,
-    /// Windows 11 Tabbed（Mica Alt）高对比度云母材质。
-    Tabbed,
-    /// 透明模糊 Acrylic 亚克力材质。
-    Acrylic,
-    /// 禁用系统后景材质，使用纯色表面。
-    None,
-}
+/// 统一复用 `unbound-settings-core` 六态窗口后景材质偏好（零兼容层）。
+pub use unbound_settings_core::BackdropPreference;
 
 /// 解析运行期实际生效的窗口后景材质偏好（ADR-0091 严格二选一契约）。
 ///
 /// 仅当处于 [`BackgroundMode::FollowDesktop`]、非 [`ThemeKind::HighContrast`] 且系统透明策略开启时，
 /// 保留用户配置的 `preference`；切入任意自定义背景模式（`Picture` / `SolidColor` / `Slideshow` / `Video`）、
-/// 高对比度或关闭系统透明时统一挂起为 [`BackdropPreferenceKind::None`]，不篡改持久化偏好。
+/// 高对比度或关闭系统透明时统一挂起为 [`BackdropPreference::None`]，不篡改持久化偏好。
 #[must_use]
 pub const fn resolve_effective_backdrop_preference(
     mode: BackgroundMode,
-    preference: BackdropPreferenceKind,
+    preference: BackdropPreference,
     theme: ThemeKind,
     system_transparency_enabled: bool,
-) -> BackdropPreferenceKind {
+) -> BackdropPreference {
     if !matches!(mode, BackgroundMode::FollowDesktop)
         || matches!(theme, ThemeKind::HighContrast)
         || !system_transparency_enabled
     {
-        BackdropPreferenceKind::None
+        BackdropPreference::None
     } else {
         preference
     }
@@ -891,7 +880,7 @@ impl TabSizingSettings {
 #[cfg(test)]
 mod tests {
     use crate::settings_model::{
-        BackdropPreferenceKind, BackgroundFit, BackgroundMode, BackgroundSettings,
+        BackdropPreference, BackgroundFit, BackgroundMode, BackgroundSettings,
         DEFAULT_BACKGROUND_BLUR_STRENGTH, DEFAULT_BACKGROUND_SCRIM_STRENGTH,
         DEFAULT_SLIDESHOW_INTERVAL_SECS, DEFAULT_SOLID_BACKGROUND_COLOR, FontSettings,
         MAX_BACKGROUND_BLUR_RADIUS, MAX_FONT_SCALE, MAX_RECENT_PICTURES, MIN_FONT_SCALE,
@@ -1327,10 +1316,12 @@ mod tests {
     #[test]
     fn resolve_effective_backdrop_preference_enforces_strict_mutual_exclusion() {
         let all_prefs = [
-            BackdropPreferenceKind::Mica,
-            BackdropPreferenceKind::Tabbed,
-            BackdropPreferenceKind::Acrylic,
-            BackdropPreferenceKind::None,
+            BackdropPreference::Mica,
+            BackdropPreference::Tabbed,
+            BackdropPreference::Acrylic,
+            BackdropPreference::System,
+            BackdropPreference::Transparent,
+            BackdropPreference::None,
         ];
         // FollowDesktop + 非高对比 + 系统透明开启：完整保留偏好。
         for theme in [ThemeKind::Light, ThemeKind::Dark] {
@@ -1355,7 +1346,7 @@ mod tests {
                     ThemeKind::HighContrast,
                     true
                 ),
-                BackdropPreferenceKind::None
+                BackdropPreference::None
             );
             assert_eq!(
                 resolve_effective_backdrop_preference(
@@ -1364,7 +1355,7 @@ mod tests {
                     ThemeKind::Dark,
                     false
                 ),
-                BackdropPreferenceKind::None
+                BackdropPreference::None
             );
         }
         // 全部 4 种自定义背景模式无论偏好、主题与透明开关均严格挂起为 None。
@@ -1379,7 +1370,7 @@ mod tests {
                     for pref in all_prefs {
                         assert_eq!(
                             resolve_effective_backdrop_preference(mode, pref, theme, transparency),
-                            BackdropPreferenceKind::None
+                            BackdropPreference::None
                         );
                     }
                 }

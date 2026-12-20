@@ -60,7 +60,7 @@ pub use unbound_settings::{
     ANIMATION_SPEED_PRESETS, AccentMode, AppCapabilityPermission, BG_BLUR_PRESETS,
     BG_OPACITY_PRESETS, BG_SCRIM_PRESETS, BUILTIN_ARTIFACT_KEY_DESKTOP_SHORTCUT,
     BUILTIN_ARTIFACT_KEY_FILE_ASSOCIATIONS, BUILTIN_ARTIFACT_KEY_PATH_ENTRY,
-    BUILTIN_ARTIFACT_KEY_START_MENU_SHORTCUT, BackdropPreferenceKind, BuiltinSettingsModule,
+    BUILTIN_ARTIFACT_KEY_START_MENU_SHORTCUT, BackdropPreference, BuiltinSettingsModule,
     CONTENT_SCROLL_PERSIST_KEY, DEFAULT_BACKDROP_STRENGTH, DEFAULT_EXPANDED_SECTIONS,
     DEFAULT_FALLBACK_ACCENT_RGB, DEFAULT_LINUX_READONLY_COMMAND_HINT, DEFAULT_LOCALE_TAG,
     DEFAULT_NETWORK_TIMEOUT_SECS, DEFAULT_SETTINGS_MAX_SEARCH_RESULTS,
@@ -196,7 +196,7 @@ pub fn apply_settings_to_facade_context(
     ctx.set_frame_pacing_config(store_frame_pacing_config(store));
     let target_backdrop =
         store_effective_window_backdrop(store, effective_theme, ctx.transparency_enabled());
-    ctx.set_backdrop(BackdropPreference::from_window_backdrop(Some(
+    ctx.set_backdrop(crate::app::backdrop_from_window_material(Some(
         target_backdrop,
     )));
     ctx.set_backdrop_strength(store_effective_backdrop_strength(store));
@@ -268,7 +268,7 @@ mod tests {
         store_set_background_settings, store_set_loading_feedback, store_set_motion_settings,
     };
     use unbound_theme::{
-        BackdropPreferenceKind, BackgroundMode, BackgroundSettings, ThemePreference,
+        BackdropPreference, BackgroundMode, BackgroundSettings, ThemePreference,
     };
 
     use super::{
@@ -354,7 +354,7 @@ mod tests {
         super::apply_event(
             &mut store,
             &mut vs,
-            &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Acrylic),
+            &SettingsEvent::BackdropChanged(BackdropPreference::Acrylic),
         );
         super::apply_event(
             &mut store,

@@ -1520,3 +1520,35 @@ fn drag_guard_schema_reset_and_search_index_hit() {
             .is_some()
     }));
 }
+
+#[test]
+fn backdrop_preference_serde_roundtrip_and_mica_alt_alias() {
+    use crate::BackdropPreference;
+
+    let cases = [
+        (BackdropPreference::None, "\"none\""),
+        (BackdropPreference::Mica, "\"mica\""),
+        (BackdropPreference::Tabbed, "\"tabbed\""),
+        (BackdropPreference::Acrylic, "\"acrylic\""),
+        (BackdropPreference::System, "\"system\""),
+        (BackdropPreference::Transparent, "\"transparent\""),
+    ];
+
+    for (variant, expected_json) in cases {
+        let serialized = serde_json::to_string(&variant).expect("serialize BackdropPreference");
+        assert_eq!(serialized, expected_json);
+        let decoded: BackdropPreference =
+            serde_json::from_str(&serialized).expect("deserialize BackdropPreference");
+        assert_eq!(decoded, variant);
+    }
+
+    // 历史持久化配置中的 "mica_alt" 必须无损反序列化为 Tabbed。
+    let legacy: BackdropPreference =
+        serde_json::from_str("\"mica_alt\"").expect("deserialize legacy mica_alt alias");
+    assert_eq!(legacy, BackdropPreference::Tabbed);
+    assert_eq!(
+        serde_json::to_string(&legacy).expect("re-serialize legacy alias"),
+        "\"tabbed\""
+    );
+}
+

@@ -18,7 +18,7 @@ use unbound_gpu::data::{
 use unbound_math::color::linear_to_srgb;
 use unbound_math::{Color, Rect, Vec2, f16};
 use unbound_theme::{
-    BackdropPreferenceKind, BackgroundFit, BackgroundMode, DEFAULT_BACKGROUND_BLUR_STRENGTH,
+    BackdropPreference, BackgroundFit, BackgroundMode, DEFAULT_BACKGROUND_BLUR_STRENGTH,
     DEFAULT_BACKGROUND_SCRIM_STRENGTH, DEFAULT_SOLID_BACKGROUND_COLOR, SurfaceRecipe, SurfaceRole,
     SurfaceStyle, ThemeKind, Token, background_blur_radius, compute_readability_scrim_for_surface,
 };
@@ -104,8 +104,8 @@ pub struct SettingsPreviewCardDesc {
     pub transparency_enabled: bool,
     /// 全局表面材质风格（毛玻璃 / 纯色 / 半透明薄纱 / 极简扁平，默认 [`SurfaceStyle::Acrylic`]）。
     pub surface_style: SurfaceStyle,
-    /// 窗口后景材质偏好（云母 / 云母替代 / 亚克力 / 无，默认 [`BackdropPreferenceKind::Mica`]）。
-    pub backdrop_kind: BackdropPreferenceKind,
+    /// 窗口后景材质偏好（云母 / 云母替代 / 亚克力 / 无，默认 [`BackdropPreference::Mica`]）。
+    pub backdrop_kind: BackdropPreference,
     /// 背景图或视频的契合方式（默认 [`BackgroundFit::Fill`]）。
     pub background_fit: BackgroundFit,
     /// 背景图层不透明度（`0.0..=1.0`，默认 `1.0`）。
@@ -140,7 +140,7 @@ impl Default for SettingsPreviewCardDesc {
             solid_color: Color::from_hex(DEFAULT_SOLID_BACKGROUND_COLOR),
             transparency_enabled: true,
             surface_style: SurfaceStyle::Acrylic,
-            backdrop_kind: BackdropPreferenceKind::Mica,
+            backdrop_kind: BackdropPreference::Mica,
             background_fit: BackgroundFit::Fill,
             background_opacity: 1.0,
             show_accent_on_title_bar: false,
@@ -208,7 +208,7 @@ impl SettingsPreviewCardDesc {
 
     /// 设置窗口后景材质偏好（云母 / 云母替代 / 亚克力 / 无）。
     #[must_use]
-    pub const fn with_backdrop_kind(mut self, kind: BackdropPreferenceKind) -> Self {
+    pub const fn with_backdrop_kind(mut self, kind: BackdropPreference) -> Self {
         self.backdrop_kind = kind;
         self
     }
@@ -484,7 +484,7 @@ fn resolve_backdrop_palette(
     match desc.background_mode {
         BackgroundMode::SolidColor => (solid_rgba, solid_rgba, accent_rgba, solid_rgba, 0.0),
         BackgroundMode::FollowDesktop
-            if desc.backdrop_kind == BackdropPreferenceKind::None =>
+            if desc.backdrop_kind == BackdropPreference::None =>
         {
             let neutral = match theme_kind {
                 ThemeKind::Light => [243, 243, 243, 255],
@@ -802,7 +802,7 @@ fn emit_theme_foreground_layers(
         .min(win_rect.height() * 0.5);
     let win_body_alpha = if theme_kind == ThemeKind::HighContrast
         || card_recipe.fill_opacity >= 0.999
-        || (desc.backdrop_kind == BackdropPreferenceKind::None
+        || (desc.backdrop_kind == BackdropPreference::None
             && desc.background_mode == BackgroundMode::FollowDesktop)
     {
         1.0
@@ -1171,7 +1171,7 @@ pub fn render_settings_preview_card_with_assets(
 
     let resolved_outer_image = if desc.background_mode == BackgroundMode::SolidColor
         || (desc.background_mode == BackgroundMode::FollowDesktop
-            && desc.backdrop_kind == BackdropPreferenceKind::None)
+            && desc.backdrop_kind == BackdropPreference::None)
     {
         None
     } else {
@@ -1358,7 +1358,7 @@ pub fn render_settings_preview_card_with_assets(
             PreviewThemeMode::Single(ThemeKind::HighContrast)
         )
         && match desc.background_mode {
-            BackgroundMode::FollowDesktop => desc.backdrop_kind != BackdropPreferenceKind::None,
+            BackgroundMode::FollowDesktop => desc.backdrop_kind != BackdropPreference::None,
             BackgroundMode::SolidColor => false,
             BackgroundMode::Picture | BackgroundMode::Slideshow | BackgroundMode::Video => {
                 background_blur_radius(desc.blur_strength) > 0.0
@@ -1622,7 +1622,7 @@ mod tests {
         use unbound_asset::{AssetId, VideoSurfaceHandle};
         use unbound_gpu::data::PrimType;
         use unbound_math::Vec2;
-        use unbound_theme::{BackdropPreferenceKind, BackgroundFit, Token};
+        use unbound_theme::{BackdropPreference, BackgroundFit, Token};
 
         use crate::image::{ImageAssetResolver, ResolvedImage};
         use crate::settings_preview_card::{
@@ -1644,7 +1644,7 @@ mod tests {
         let rect = preview_rect();
         let static_desc = SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
             .with_background_mode(BackgroundMode::Picture)
-            .with_backdrop_kind(BackdropPreferenceKind::None)
+            .with_backdrop_kind(BackdropPreference::None)
             .with_blur_strength(0.5)
             .with_background_fit(BackgroundFit::Fill)
             .with_background_opacity(0.85)
@@ -1671,7 +1671,7 @@ mod tests {
 
         let video_desc = SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
             .with_background_mode(BackgroundMode::Video)
-            .with_backdrop_kind(BackdropPreferenceKind::None)
+            .with_backdrop_kind(BackdropPreference::None)
             .with_blur_strength(0.5)
             .with_backdrop_visual(PreviewBackdropVisual::VideoSurface(VideoSurfaceHandle(42)));
         let video_img = ResolvedImage {
@@ -1736,7 +1736,7 @@ mod tests {
         use unbound_asset::AssetId;
         use unbound_gpu::data::{CLIP_NONE, GpuClipNode, PrimType, pack_rgba8, unpack_rgba8};
         use unbound_math::Vec2;
-        use unbound_theme::BackdropPreferenceKind;
+        use unbound_theme::BackdropPreference;
 
         use crate::image::{ImageAssetResolver, ResolvedImage};
         use crate::settings_preview_card::{
@@ -1759,7 +1759,7 @@ mod tests {
         let desc = SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
             .with_theme_mode(PreviewThemeMode::TriSplit)
             .with_background_mode(BackgroundMode::Picture)
-            .with_backdrop_kind(BackdropPreferenceKind::Mica)
+            .with_backdrop_kind(BackdropPreference::Mica)
             .with_blur_strength(0.5)
             .with_backdrop_visual(PreviewBackdropVisual::StaticImage(AssetId(11)))
             .with_blurred_backdrop_asset(Some(AssetId(12)));
@@ -1904,7 +1904,7 @@ mod tests {
         use unbound_asset::AssetId;
         use unbound_gpu::data::{PrimType, unpack_rgba8};
         use unbound_math::Vec2;
-        use unbound_theme::BackdropPreferenceKind;
+        use unbound_theme::BackdropPreference;
 
         use crate::image::{ImageAssetResolver, ResolvedImage};
         use crate::settings_preview_card::{
@@ -1932,7 +1932,7 @@ mod tests {
         for (theme_kind, expected_rgba) in expected_neutrals {
             let desc = SettingsPreviewCardDesc::new(theme_kind, Color::from_hex(0x00_78D4))
                 .with_background_mode(BackgroundMode::FollowDesktop)
-                .with_backdrop_kind(BackdropPreferenceKind::None)
+                .with_backdrop_kind(BackdropPreference::None)
                 .with_solid_color(Color::from_hex(0xFF_00AA))
                 .with_scrim_strength(0.9)
                 .with_blur_strength(0.8)
@@ -1963,7 +1963,7 @@ mod tests {
         use unbound_asset::AssetId;
         use unbound_gpu::data::{PrimType, unpack_rgba8};
         use unbound_math::Vec2;
-        use unbound_theme::BackdropPreferenceKind;
+        use unbound_theme::BackdropPreference;
 
         use crate::image::{ImageAssetResolver, ResolvedImage};
         use crate::settings_preview_card::{
@@ -1988,7 +1988,7 @@ mod tests {
             &SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
                 .with_background_mode(BackgroundMode::SolidColor)
                 .with_solid_color(custom_rgb)
-                .with_backdrop_kind(BackdropPreferenceKind::None)
+                .with_backdrop_kind(BackdropPreference::None)
                 .with_scrim_strength(0.0)
                 .with_blur_strength(0.0)
                 .with_backdrop_visual(PreviewBackdropVisual::StaticImage(AssetId(1)))
@@ -2002,7 +2002,7 @@ mod tests {
             &SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
                 .with_background_mode(BackgroundMode::SolidColor)
                 .with_solid_color(custom_rgb)
-                .with_backdrop_kind(BackdropPreferenceKind::Tabbed)
+                .with_backdrop_kind(BackdropPreference::Tabbed)
                 .with_scrim_strength(0.95)
                 .with_blur_strength(1.0)
                 .with_backdrop_visual(PreviewBackdropVisual::StaticImage(AssetId(1)))
@@ -2024,7 +2024,7 @@ mod tests {
         use unbound_asset::{AssetId, VideoSurfaceHandle};
         use unbound_gpu::data::PrimType;
         use unbound_math::Vec2;
-        use unbound_theme::BackdropPreferenceKind;
+        use unbound_theme::BackdropPreference;
 
         use crate::image::{ImageAssetResolver, ResolvedImage};
         use crate::settings_preview_card::{
@@ -2049,7 +2049,7 @@ mod tests {
             let crisp_mica = render_settings_preview_card_with_assets(
                 &SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
                     .with_background_mode(mode)
-                    .with_backdrop_kind(BackdropPreferenceKind::Mica)
+                    .with_backdrop_kind(BackdropPreference::Mica)
                     .with_scrim_strength(0.4)
                     .with_backdrop_visual(PreviewBackdropVisual::StaticImage(AssetId(21)))
                     .with_blurred_backdrop_asset(Some(AssetId(22))),
@@ -2068,9 +2068,9 @@ mod tests {
 
             // 改变 backdrop_kind 对自定义媒体预览结果零影响。
             for kind in [
-                BackdropPreferenceKind::Tabbed,
-                BackdropPreferenceKind::Acrylic,
-                BackdropPreferenceKind::None,
+                BackdropPreference::Tabbed,
+                BackdropPreference::Acrylic,
+                BackdropPreference::None,
             ] {
                 let other = render_settings_preview_card_with_assets(
                     &SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
@@ -2103,7 +2103,7 @@ mod tests {
         let video_crisp = render_settings_preview_card_with_assets(
             &SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
                 .with_background_mode(BackgroundMode::Video)
-                .with_backdrop_kind(BackdropPreferenceKind::Acrylic)
+                .with_backdrop_kind(BackdropPreference::Acrylic)
                 .with_backdrop_visual(PreviewBackdropVisual::VideoSurface(VideoSurfaceHandle(9))),
             rect,
             None,

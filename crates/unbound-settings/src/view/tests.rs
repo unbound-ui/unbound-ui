@@ -14,7 +14,7 @@ use unbound_app::i18n::Locale;
 use unbound_theme::SurfaceStyle;
 
 use crate::{
-    AccentMode, BackdropPreferenceKind, BuiltinSettingsModule, SettingsEvent, SettingsModuleId,
+    AccentMode, BackdropPreference, BuiltinSettingsModule, SettingsEvent, SettingsModuleId,
     SettingsRegistry, SettingsStore, SettingsStrings, SettingsViewConfig, SettingsViewState,
     apply_event, store_background_settings, store_set_background_settings, store_theme_preference,
 };
@@ -74,7 +74,7 @@ fn decoder_maps_core_actions_into_typed_settings_events() {
     assert_eq!(
         ev,
         Some(SettingsEvent::BackdropChanged(
-            BackdropPreferenceKind::Acrylic
+            BackdropPreference::Acrylic
         ))
     );
 
@@ -664,14 +664,14 @@ fn build_preview_card_passes_real_mode_backdrop_and_blur_without_solid_color_spo
     apply_event(
         &mut state,
         &mut SettingsViewState::default(),
-        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::None),
+        &SettingsEvent::BackdropChanged(BackdropPreference::None),
     );
 
     let config = super::SettingsViewConfig::default();
 
     let desc = super::builtin_pages::build_preview_card(&config, &state);
     assert_eq!(desc.background_mode, BackgroundMode::FollowDesktop);
-    assert_eq!(desc.backdrop_kind, BackdropPreferenceKind::None);
+    assert_eq!(desc.backdrop_kind, BackdropPreference::None);
     assert_eq!(desc.blur_strength, 0.0);
 
     let mut bg2 = store_background_settings(&state);

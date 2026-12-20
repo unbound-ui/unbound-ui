@@ -66,7 +66,7 @@ pub use settings::{
     ArtifactOperationOutcome, ArtifactOperationResult, ArtifactsApplyPlan, ArtifactsApplyResult,
     ArtifactsApplyStatus, ArtifactsQueryResponse, BUILTIN_ARTIFACT_KEY_DESKTOP_SHORTCUT,
     BUILTIN_ARTIFACT_KEY_FILE_ASSOCIATIONS, BUILTIN_ARTIFACT_KEY_PATH_ENTRY,
-    BUILTIN_ARTIFACT_KEY_START_MENU_SHORTCUT, BackdropPreferenceKind, BackgroundFit,
+    BUILTIN_ARTIFACT_KEY_START_MENU_SHORTCUT, BackgroundFit,
     BackgroundMode, BackgroundSettings, BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY,
     CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH, CalendarDate, ContentSection, CornerPreviewDesc,
     DEFAULT_BACKDROP_STRENGTH, DEFAULT_BACKGROUND_BLUR_STRENGTH,
