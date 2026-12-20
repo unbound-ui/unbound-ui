@@ -129,7 +129,9 @@ pub use unbound_app::prompt_decisions::{
 };
 pub use unbound_gpu::PresentSyncMode;
 pub use unbound_platform::{
-    FramePacingConfig, FramePacingTelemetry, FrameRateCap, InteractiveFrameRateCap,
+    FrameBottleneck, FrameHeadroomConfig, FrameHeadroomMonitor, FrameHeadroomSample,
+    FrameHeadroomSnapshot, FramePacingConfig, FramePacingTelemetry, FramePressureLevel,
+    FrameRateCap, InteractiveFrameRateCap,
 };
 pub use unbound_settings_core::{
     BuiltinModuleId, BuiltinSettingsData, ControlSpec, DeadKeyGuard, DeadKeyReport,

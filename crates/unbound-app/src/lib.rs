@@ -664,10 +664,11 @@ pub use unbound_input::{
     TextInputMode, builtin_commands,
 };
 pub use unbound_platform::{
-    FramePacingConfig, FramePacingTelemetry, FrameRateCap, HostMemoryTelemetry,
-    InteractiveFrameRateCap, MainLoopGpuRecoveryGuard, MainLoopHeartbeat,
-    MainLoopHeartbeatSnapshot, MainLoopPhase, SystemSessionEvent, WindowBackdropMaterial,
-    WindowCornerPreference,
+    FrameBottleneck, FrameHeadroomConfig, FrameHeadroomMonitor, FrameHeadroomSample,
+    FrameHeadroomSnapshot, FramePacingConfig, FramePacingTelemetry, FramePressureLevel,
+    FrameRateCap, HostMemoryTelemetry, InteractiveFrameRateCap, MainLoopGpuRecoveryGuard,
+    MainLoopHeartbeat, MainLoopHeartbeatSnapshot, MainLoopPhase, SystemSessionEvent,
+    WindowBackdropMaterial, WindowCornerPreference,
 };
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_widgets::ergonomics::{
@@ -2549,6 +2550,8 @@ pub struct AppContext {
     pending_interactive_notify: bool,
     /// 当前窗口只读帧率节拍遥测快照（由运行器每帧同步，下游只读消费）。
     frame_pacing_telemetry: unbound_platform::FramePacingTelemetry,
+    /// Read-only frame headroom and blur quality tier recommendation snapshot synced by the runner.
+    frame_headroom: unbound_platform::FrameHeadroomSnapshot,
     /// 待同步回运行时的自定义性能指标变更队列。
     pending_custom_metrics: Vec<(String, String, Option<String>)>,
     /// 是否请求清空自定义性能指标。
@@ -2879,6 +2882,12 @@ impl AppContext {
         self.frame_pacing_telemetry
     }
 
+    /// Returns the read-only frame headroom snapshot for the current window.
+    #[must_use]
+    pub const fn frame_headroom(&self) -> unbound_platform::FrameHeadroomSnapshot {
+        self.frame_headroom
+    }
+
     /// 取出应用排队的帧率节拍配置变更（由运行器消费）。
     pub(crate) fn take_pending_frame_pacing_config(
         &mut self,
@@ -2897,6 +2906,11 @@ impl AppContext {
         telemetry: unbound_platform::FramePacingTelemetry,
     ) {
         self.frame_pacing_telemetry = telemetry;
+    }
+
+    /// Synchronizes the current window's frame headroom snapshot into the application context.
+    pub(crate) fn sync_frame_headroom(&mut self, headroom: unbound_platform::FrameHeadroomSnapshot) {
+        self.frame_headroom = headroom;
     }
 
     /// 窗口初始化时同步初始帧率节拍配置镜像（不覆写应用在初始化期已排队的新配置）。
@@ -2965,6 +2979,7 @@ impl AppContext {
             pending_frame_pacing_config: None,
             pending_interactive_notify: false,
             frame_pacing_telemetry: default_frame_pacing_telemetry(),
+            frame_headroom: unbound_platform::FrameHeadroomSnapshot::default_const(),
             pending_custom_metrics: Vec::new(),
             pending_clear_custom_metrics: false,
             pending_perf_visible: None,
@@ -54408,6 +54423,51 @@ mod tests {
         assert!(readback.gpu_timestamp_supported);
         assert_eq!(readback.gpu_sample_seq, 42);
         assert!((readback.cpu_frame_ms - 1.75).abs() < 1e-4);
+    }
+
+    #[test]
+    fn app_context_exposes_and_syncs_frame_headroom() {
+        let mut ctx = AppContext::new(Vec2::new(800.0, 600.0));
+        let initial = ctx.frame_headroom();
+        assert_eq!(initial.active_frame_seq, 0);
+        assert_eq!(initial.gpu_sample_seq, 0);
+        assert_eq!(initial.cpu_pressure, unbound_platform::FramePressureLevel::Healthy);
+        assert_eq!(initial.gpu_pressure, unbound_platform::FramePressureLevel::Unavailable);
+        assert_eq!(initial.bottleneck, unbound_platform::FrameBottleneck::None);
+        assert_eq!(
+            initial.recommended_gpu_quality_tier,
+            unbound_gpu::BlurQualityTier::High
+        );
+
+        let mut pacer = unbound_platform::FramePacer::with_config(
+            unbound_platform::FramePacingConfig::default(),
+            60.0,
+        );
+        let t0 = std::time::Instant::now();
+        for i in 1..=3 {
+            pacer.record_active_frame_timing_at(
+                t0 + std::time::Duration::from_millis(i * 100),
+                2.0,
+                Some(unbound_gpu::LightweightGpuTiming {
+                    frame_ms: 16.0,
+                    blur_pass_ms: Some(5.0),
+                    timestamp_query_supported: true,
+                    sample_seq: i,
+                }),
+                true,
+            );
+        }
+        let synced = pacer.frame_headroom(t0 + std::time::Duration::from_millis(300));
+        ctx.sync_frame_headroom(synced);
+        let readback = ctx.frame_headroom();
+        assert_eq!(readback.active_frame_seq, 3);
+        assert_eq!(readback.gpu_sample_seq, 3);
+        assert_eq!(readback.bottleneck, unbound_platform::FrameBottleneck::GpuBound);
+        assert_eq!(
+            readback.recommended_gpu_quality_tier,
+            unbound_gpu::BlurQualityTier::Medium
+        );
+        assert_eq!(readback.recent_gpu_stutter_count, 3);
     }
 
     #[test]

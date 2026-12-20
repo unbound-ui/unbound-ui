@@ -235,9 +235,10 @@ pub use unbound_platform::crash_guard;
 pub use unbound_platform::window::{Modifiers, PlatformKey};
 pub use unbound_platform::{
     ClipboardError, ClipboardProvider, ContentShieldSyncDecision, ContentShieldTrigger,
-    DEFAULT_ICONIC_LIVE_PREVIEW_SIZE, DwmCloakState, FramePacingConfig, FramePacingTelemetry,
-    FrameRateCap, IconicPlaceholderBitmap, IconicPlaceholderCache, IconicPlaceholderEmblem,
-    IconicPlaceholderSpec, InteractiveFrameRateCap, MAX_ICONIC_BITMAP_DIMENSION,
+    DEFAULT_ICONIC_LIVE_PREVIEW_SIZE, DwmCloakState, FrameBottleneck, FrameHeadroomConfig,
+    FrameHeadroomMonitor, FrameHeadroomSample, FrameHeadroomSnapshot, FramePacingConfig,
+    FramePacingTelemetry, FramePressureLevel, FrameRateCap, IconicPlaceholderBitmap,
+    IconicPlaceholderCache, IconicPlaceholderEmblem, IconicPlaceholderSpec, InteractiveFrameRateCap, MAX_ICONIC_BITMAP_DIMENSION,
     MAX_ICONIC_CACHE_ENTRIES, MemoryClipboard, MonitorBounds, ScreenRect, SystemClipboard,
     TopologyAnchorKind, TopologySolveRequest, TopologySolveResult, WIN32_DWM_CLOAKED_APP,
     WIN32_DWM_CLOAKED_INHERITED, WIN32_DWM_CLOAKED_SHELL, WIN32_WM_DWMSENDICONICLIVEPREVIEWBITMAP,

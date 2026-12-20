@@ -6206,9 +6206,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .set_video_upload_tier(renderer.video_upload_capabilities().active_tier);
         let actual_mode = Some(swapchain.present_mode());
         state.pacer.set_actual_present_mode(actual_mode);
+        let init_now = Instant::now();
         ctx.runtime
             .context_mut()
-            .sync_frame_pacing_telemetry(state.pacer.telemetry(Instant::now()));
+            .sync_frame_pacing_telemetry(state.pacer.telemetry(init_now));
+        ctx.runtime
+            .context_mut()
+            .sync_frame_headroom(state.pacer.frame_headroom(init_now));
         ctx.swapchain = Some(swapchain);
         ctx.dcomp_controller = dcomp_controller;
         ctx.surface = Some(surface);
@@ -6637,9 +6641,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
         let actual_mode = Some(swapchain.present_mode());
         state.pacer.set_actual_present_mode(actual_mode);
+        let init_now = Instant::now();
         ctx.runtime
             .context_mut()
-            .sync_frame_pacing_telemetry(state.pacer.telemetry(Instant::now()));
+            .sync_frame_pacing_telemetry(state.pacer.telemetry(init_now));
+        ctx.runtime
+            .context_mut()
+            .sync_frame_headroom(state.pacer.frame_headroom(init_now));
         let device_extensions = gpu.enabled_device_extensions.clone();
         let mut renderer = match Renderer::new_shared_with_format(
             Arc::clone(&gpu),
@@ -8306,6 +8314,9 @@ fn sync_window_context_refresh_rate<A: Application>(
     ctx.runtime
         .context_mut()
         .sync_frame_pacing_telemetry(state.pacer.telemetry(now));
+    ctx.runtime
+        .context_mut()
+        .sync_frame_headroom(state.pacer.frame_headroom(now));
 }
 
 /// 排空窗口上下文中应用排队的帧率配置变更与主动交互声明，并直接同步至平台单一真相源 `state.pacer` 与遥测快照。
@@ -8330,6 +8341,9 @@ fn sync_window_context_frame_pacing<A: Application>(
     ctx.runtime
         .context_mut()
         .sync_frame_pacing_telemetry(state.pacer.telemetry(now));
+    ctx.runtime
+        .context_mut()
+        .sync_frame_headroom(state.pacer.frame_headroom(now));
 }
 
 /// 计算多窗原生窗口的 DPI 缩放因子与逻辑像素尺寸（供无障碍出口物理坐标换算与根节点回填）。
@@ -10623,6 +10637,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 ctx.runtime.context_mut().sync_frame_pacing_telemetry(
                                     state.pacer.telemetry(presented_at),
                                 );
+                                ctx.runtime.context_mut().sync_frame_headroom(
+                                    state.pacer.frame_headroom(presented_at),
+                                );
                                 self.gpu_recovery_breaker.record_healthy_frame();
                             }
                         }
@@ -10661,6 +10678,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             ctx.runtime
                 .context_mut()
                 .sync_frame_pacing_telemetry(state.pacer.telemetry(skipped_at));
+            ctx.runtime
+                .context_mut()
+                .sync_frame_headroom(state.pacer.frame_headroom(skipped_at));
         }
 
         // 新帧成功 present 后推进/完成显窗（护盾态下需满足多缓冲清零后解除 Cloak）；
