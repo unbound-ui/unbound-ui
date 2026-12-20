@@ -282,6 +282,15 @@ impl LayoutTransitionConfig {
         self
     }
 
+    /// 根据祖先过渡作用域（`ParentTransitionActive`）自动并入抑制标志，不影响 `reduced_motion` 或拖拽抢占。
+    #[must_use]
+    pub const fn with_parent_transition_active(mut self, active: bool) -> Self {
+        if active {
+            self.suppressed = true;
+        }
+        self
+    }
+
     /// 设置布局主轴方向（决定视口外滑入 `±28dp` 方向）。
     #[must_use]
     pub const fn with_axis(mut self, axis: LayoutTransitionAxis) -> Self {

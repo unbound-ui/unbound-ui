@@ -6,6 +6,7 @@
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
+use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_gpu::data::{
     BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
@@ -2848,7 +2849,10 @@ pub struct WorkspaceDockingPreviewSpec {
 
 /// Fluent 2 分屏预览叠加层动效状态机（`OverlayMotionKind::Fade` + `120ms` ease-out 矩形插值）。
 ///
-/// - 当 `reduced_motion == true` 时所有淡入淡出与矩形切换立即退化为 `0ms` 瞬切；
+/// 完整遵循五分类正交 [`MotionPolicy`]（ADR-0123 / ADR-0161）：
+/// - 透明度淡入淡出归属 [`MotionCategory::SurfaceFade`]；
+/// - 预览矩形象限切换 ease-out 插值归属 [`MotionCategory::Movement`]；
+/// - 单分类关闭时仅退化对应通道；`enabled == false`、`reduced_motion == true` 或双关时退化为 `0ms` 瞬切；
 /// - 离开预览区时平滑淡出并在 `opacity <= 0.001` 时自动复位几何缓存。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WorkspaceDockingPreviewMotionState {
@@ -2862,20 +2866,20 @@ pub struct WorkspaceDockingPreviewMotionState {
 }
 
 impl WorkspaceDockingPreviewMotionState {
-    /// 解析当前 `reduced_motion` 开关下的叠层动效语义（严格使用 [`OverlayMotionKind::Fade`]）。
+    /// 解析当前 [`MotionPolicy`] 下的淡变通道叠层动效语义（严格归属 [`MotionCategory::SurfaceFade`]）。
     #[must_use]
-    pub const fn resolved_motion(reduced_motion: bool) -> ResolvedOverlayMotion {
-        OverlayMotionKind::Fade.resolve(reduced_motion)
+    pub const fn resolved_motion(policy: MotionPolicy) -> ResolvedOverlayMotion {
+        OverlayMotionKind::Fade.resolve(policy.should_snap_for(MotionCategory::SurfaceFade, false))
     }
 
-    /// 设置最新目标预览矩形；传 `None` 触发淡出（`reduced_motion = true` 时立即隐藏）。
+    /// 设置最新目标预览矩形；传 `None` 触发淡出（按五分类 [`MotionPolicy`] 门控）。
     pub fn set_target(
         &mut self,
         target: Option<WorkspaceDockingPreviewSpec>,
-        reduced_motion: bool,
+        policy: MotionPolicy,
     ) {
-        let motion = Self::resolved_motion(reduced_motion);
-        let instant = motion.effective_kind == OverlayMotionKind::None;
+        let snap_fade = policy.should_snap_for(MotionCategory::SurfaceFade, false);
+        let snap_move = policy.should_snap_for(MotionCategory::Movement, false);
         match target {
             Some(spec) => {
                 let target_changed = self.target_rect.is_none_or(|prev| {
@@ -2886,7 +2890,7 @@ impl WorkspaceDockingPreviewMotionState {
                 });
                 self.is_nest = spec.is_nest;
                 self.visible_target = true;
-                if instant || self.current_rect.is_none() || self.opacity <= 0.001 {
+                if snap_move || self.current_rect.is_none() || self.opacity <= 0.001 {
                     self.from_rect = Some(spec.rect);
                     self.current_rect = Some(spec.rect);
                     self.target_rect = Some(spec.rect);
@@ -2896,42 +2900,40 @@ impl WorkspaceDockingPreviewMotionState {
                     self.target_rect = Some(spec.rect);
                     self.rect_elapsed_secs = 0.0;
                 }
-                if instant {
+                if snap_fade {
                     self.opacity = 1.0;
                 }
             }
             None => {
                 self.visible_target = false;
-                if instant {
+                if snap_fade {
                     self.opacity = 0.0;
                     self.from_rect = None;
                     self.current_rect = None;
                     self.target_rect = None;
                     self.rect_elapsed_secs = WORKSPACE_DOCK_PREVIEW_MOTION_SECS;
                     self.is_nest = false;
+                } else if snap_move {
+                    let settled = self.target_rect.or(self.current_rect);
+                    self.from_rect = settled;
+                    self.current_rect = settled;
+                    self.rect_elapsed_secs = WORKSPACE_DOCK_PREVIEW_MOTION_SECS;
                 }
             }
         }
     }
 
-    /// 按帧步长推进 `120ms` ease-out 矩形插值与 `Fade` 淡入淡出；返回本帧是否仍在动画中。
-    pub fn step(&mut self, dt_secs: f32, reduced_motion: bool) -> bool {
-        let motion = Self::resolved_motion(reduced_motion);
-        let instant = motion.effective_kind == OverlayMotionKind::None;
-        let dt = if dt_secs.is_finite() {
-            dt_secs.max(0.0)
-        } else {
-            0.0
-        };
+    /// 按帧步长与五分类 [`MotionPolicy`] 正交推进 `SurfaceFade` 淡变与 `Movement` 矩形插值；
+    /// 返回本帧是否仍在动画中。
+    pub fn step(&mut self, dt_secs: f32, policy: MotionPolicy) -> bool {
+        let snap_fade = policy.should_snap_for(MotionCategory::SurfaceFade, false);
+        let snap_move = policy.should_snap_for(MotionCategory::Movement, false);
+        let fade_dt = policy.effective_dt_for(MotionCategory::SurfaceFade, dt_secs);
+        let move_dt = policy.effective_dt_for(MotionCategory::Movement, dt_secs);
 
-        if instant {
+        if snap_fade {
             if self.visible_target {
                 self.opacity = 1.0;
-                if let Some(target) = self.target_rect {
-                    self.from_rect = Some(target);
-                    self.current_rect = Some(target);
-                    self.rect_elapsed_secs = WORKSPACE_DOCK_PREVIEW_MOTION_SECS;
-                }
             } else {
                 self.opacity = 0.0;
                 self.from_rect = None;
@@ -2939,22 +2941,28 @@ impl WorkspaceDockingPreviewMotionState {
                 self.target_rect = None;
                 self.rect_elapsed_secs = WORKSPACE_DOCK_PREVIEW_MOTION_SECS;
                 self.is_nest = false;
+                return false;
             }
-            return false;
-        }
-
-        let target_opacity = if self.visible_target { 1.0 } else { 0.0 };
-        let alpha_step = dt / WORKSPACE_DOCK_PREVIEW_MOTION_SECS;
-        if self.opacity < target_opacity {
-            self.opacity = (self.opacity + alpha_step).min(target_opacity);
-        } else if self.opacity > target_opacity {
-            self.opacity = (self.opacity - alpha_step).max(target_opacity);
+        } else {
+            let target_opacity = if self.visible_target { 1.0 } else { 0.0 };
+            let alpha_step = fade_dt / WORKSPACE_DOCK_PREVIEW_MOTION_SECS;
+            if self.opacity < target_opacity {
+                self.opacity = (self.opacity + alpha_step).min(target_opacity);
+            } else if self.opacity > target_opacity {
+                self.opacity = (self.opacity - alpha_step).max(target_opacity);
+            }
         }
 
         let mut rect_animating = false;
-        if let (Some(from), Some(target)) = (self.from_rect, self.target_rect) {
+        if snap_move {
+            if let Some(target) = self.target_rect {
+                self.from_rect = Some(target);
+                self.current_rect = Some(target);
+                self.rect_elapsed_secs = WORKSPACE_DOCK_PREVIEW_MOTION_SECS;
+            }
+        } else if let (Some(from), Some(target)) = (self.from_rect, self.target_rect) {
             self.rect_elapsed_secs =
-                (self.rect_elapsed_secs + dt).min(WORKSPACE_DOCK_PREVIEW_MOTION_SECS);
+                (self.rect_elapsed_secs + move_dt).min(WORKSPACE_DOCK_PREVIEW_MOTION_SECS);
             let t = (self.rect_elapsed_secs / WORKSPACE_DOCK_PREVIEW_MOTION_SECS).clamp(0.0, 1.0);
             // 三次 ease-out 缓动曲线：`1 - (1 - t)^3`。
             let inv = 1.0 - t;
@@ -2978,7 +2986,8 @@ impl WorkspaceDockingPreviewMotionState {
             return false;
         }
 
-        let opacity_animating = (self.opacity - target_opacity).abs() > 0.001;
+        let target_opacity = if self.visible_target { 1.0 } else { 0.0 };
+        let opacity_animating = !snap_fade && (self.opacity - target_opacity).abs() > 0.001;
         rect_animating || opacity_animating
     }
 
@@ -4471,9 +4480,21 @@ mod tests {
     }
 
     #[test]
-    fn docking_preview_motion_interpolates_120ms_and_snaps_on_reduced_motion() {
+    fn docking_preview_motion_interpolates_120ms_and_respects_motion_policy() {
+        use unbound_anim::CategoryMotionPolicy;
+
         let left = Rect::new(0.0, 36.0, 400.0, 564.0);
         let right = Rect::new(400.0, 36.0, 400.0, 564.0);
+        let normal = MotionPolicy::normal();
+        let reduced_policy = MotionPolicy::reduced();
+        let no_movement = normal.with_category(
+            MotionCategory::Movement,
+            CategoryMotionPolicy::new(false, 1.0),
+        );
+        let no_fade = normal.with_category(
+            MotionCategory::SurfaceFade,
+            CategoryMotionPolicy::new(false, 1.0),
+        );
 
         // 常规动效：象限切换在 120ms 内 ease-out 插值并在满 120ms 收敛。
         let mut motion = WorkspaceDockingPreviewMotionState::default();
@@ -4482,9 +4503,9 @@ mod tests {
                 rect: left,
                 is_nest: false,
             }),
-            false,
+            normal,
         );
-        assert!(!motion.step(0.120, false));
+        assert!(!motion.step(0.120, normal));
         let (r0, _, a0) = motion
             .current_render_state()
             .expect("visible after fade in");
@@ -4496,21 +4517,76 @@ mod tests {
                 rect: right,
                 is_nest: true,
             }),
-            false,
+            normal,
         );
-        assert!(motion.step(0.060, false));
+        assert!(motion.step(0.060, normal));
         let (mid, is_nest, _) = motion.current_render_state().expect("mid interpolation");
         assert!(is_nest);
         // ease-out 50% 时间点已过半程：`1 - 0.5^3 = 0.875`，400 * 0.875 = 350dp。
         assert!(mid.origin.x > 200.0 && mid.origin.x < 400.0);
-        assert!(!motion.step(0.060, false));
+        assert!(!motion.step(0.060, normal));
         let (end, _, _) = motion.current_render_state().expect("settled");
         assert!((end.origin.x - 400.0).abs() < 1e-3);
+
+        // 单关 Movement：透明度仍按 120ms 淡入淡出，但象限矩形 0ms 瞬切。
+        let mut move_off = WorkspaceDockingPreviewMotionState::default();
+        move_off.set_target(
+            Some(WorkspaceDockingPreviewSpec {
+                rect: left,
+                is_nest: false,
+            }),
+            no_movement,
+        );
+        assert!(move_off.step(0.060, no_movement));
+        let (mf_rect, _, mf_alpha) = move_off.current_render_state().expect("fading in");
+        assert!((mf_alpha - 0.5).abs() < 1e-3);
+        assert!((mf_rect.origin.x - 0.0).abs() < 1e-4);
+        move_off.set_target(
+            Some(WorkspaceDockingPreviewSpec {
+                rect: right,
+                is_nest: true,
+            }),
+            no_movement,
+        );
+        let (mf_switch, _, _) = move_off
+            .current_render_state()
+            .expect("movement snapped immediately");
+        assert!((mf_switch.origin.x - 400.0).abs() < 1e-4);
+
+        // 单关 SurfaceFade：透明度 0ms 瞬显/瞬隐，但可见态切换象限仍按 120ms 位移插值。
+        let mut fade_off = WorkspaceDockingPreviewMotionState::default();
+        assert_eq!(
+            WorkspaceDockingPreviewMotionState::resolved_motion(no_fade).effective_kind,
+            OverlayMotionKind::None
+        );
+        fade_off.set_target(
+            Some(WorkspaceDockingPreviewSpec {
+                rect: left,
+                is_nest: false,
+            }),
+            no_fade,
+        );
+        let (fo_rect, _, fo_alpha) = fade_off.current_render_state().expect("instant opacity");
+        assert!((fo_alpha - 1.0).abs() < 1e-4);
+        assert!((fo_rect.origin.x - 0.0).abs() < 1e-4);
+        fade_off.set_target(
+            Some(WorkspaceDockingPreviewSpec {
+                rect: right,
+                is_nest: false,
+            }),
+            no_fade,
+        );
+        assert!(fade_off.step(0.060, no_fade));
+        let (fo_mid, _, fo_mid_alpha) = fade_off.current_render_state().expect("still moving");
+        assert!((fo_mid_alpha - 1.0).abs() < 1e-4);
+        assert!(fo_mid.origin.x > 200.0 && fo_mid.origin.x < 400.0);
+        fade_off.set_target(None, no_fade);
+        assert!(fade_off.current_render_state().is_none());
 
         // reduced_motion = true：0ms 即时切换与瞬隐。
         let mut reduced = WorkspaceDockingPreviewMotionState::default();
         assert_eq!(
-            WorkspaceDockingPreviewMotionState::resolved_motion(true).effective_kind,
+            WorkspaceDockingPreviewMotionState::resolved_motion(reduced_policy).effective_kind,
             OverlayMotionKind::None
         );
         reduced.set_target(
@@ -4518,7 +4594,7 @@ mod tests {
                 rect: left,
                 is_nest: false,
             }),
-            true,
+            reduced_policy,
         );
         let (snap_l, _, snap_a) = reduced.current_render_state().expect("instant show");
         assert!((snap_a - 1.0).abs() < 1e-4);
@@ -4528,12 +4604,12 @@ mod tests {
                 rect: right,
                 is_nest: true,
             }),
-            true,
+            reduced_policy,
         );
         let (snap_r, snap_nest, _) = reduced.current_render_state().expect("instant switch");
         assert!(snap_nest);
         assert!((snap_r.origin.x - 400.0).abs() < 1e-4);
-        reduced.set_target(None, true);
+        reduced.set_target(None, reduced_policy);
         assert!(reduced.current_render_state().is_none());
     }
 

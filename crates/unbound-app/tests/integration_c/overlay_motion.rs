@@ -319,11 +319,13 @@ struct FlyoutMotionApp {
 }
 
 impl Application for FlyoutMotionApp {
-    type State = ();
+    type State = bool;
 
-    fn init(&mut self, _ctx: &mut AppContext) {}
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        self.open
+    }
 
-    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder) {
         view.container(
             0xE200,
             RawNodeDesc::container().size(800.0, 320.0),
@@ -337,7 +339,7 @@ impl Application for FlyoutMotionApp {
                 );
             },
         );
-        if self.open {
+        if *state {
             let desc = FlyoutDesc::anchored(ANCHOR_KEY, Placement::BottomStart)
                 .with_sizing(FlyoutSizing::fixed(200.0, 120.0))
                 .with_motion(self.motion);
@@ -1222,15 +1224,22 @@ fn mid_frame_hit_testing_targets_settled_rect_without_drift() {
         Some(last_opt_key),
         "mid-frame click near settled rect bottom edge must hit target option"
     );
+    // 关闭当帧：命中区域立即释放，同时允许只读 Ghost 在 <= 120ms 内平滑退场并精确停表。
+    assert!(
+        harness.runtime().has_active_overlay_motions(),
+        "closing Select with PopupSlide should play readonly exit ghost"
+    );
+    let _ = harness.advance_ms(140);
     assert!(
         !harness.runtime().has_active_overlay_motions(),
-        "selecting and closing should stop animation immediately at 0ms"
+        "Select exit ghost should converge and stop cleanly"
     );
+    assert_eq!(harness.runtime_mut().tick(0.016), DirtyFlags::NONE);
 }
 
 #[test]
-fn dismiss_by_click_escape_and_light_dismiss_clears_instantly() {
-    // 1. Escape 瞬切停表。
+fn dismiss_by_click_escape_and_light_dismiss_releases_hit_and_converges_ghost() {
+    // 1. Escape 关闭当帧释放命中并触发退场 Ghost，<= 140ms 精确收敛停表。
     let mut h_esc = HeadlessTestHarness::new(
         SelectPositionedApp {
             anchor_y: 20.0,
@@ -1255,10 +1264,19 @@ fn dismiss_by_click_escape_and_light_dismiss_clears_instantly() {
         .runtime_mut()
         .key(AppKey::Escape, true, Modifiers::default());
     let _ = h_esc.step_frame(0.0);
+    assert!(
+        h_esc
+            .runtime()
+            .widget_rect(select_option_key(SELECT_KEY, 0))
+            .is_none(),
+        "Escape must release Select option HitRegions immediately on close frame"
+    );
+    assert!(h_esc.runtime().has_active_overlay_motions());
+    let _ = h_esc.advance_ms(140);
     assert!(!h_esc.runtime().has_active_overlay_motions());
     assert_eq!(h_esc.runtime_mut().tick(0.016), DirtyFlags::NONE);
 
-    // 2. 外部轻关闭（Light-Dismiss）瞬切停表。
+    // 2. 外部轻关闭（Light-Dismiss）当帧释放命中并收敛停表。
     let mut h_light = HeadlessTestHarness::new(
         SelectPositionedApp {
             anchor_y: 20.0,
@@ -1287,10 +1305,19 @@ fn dismiss_by_click_escape_and_light_dismiss_clears_instantly() {
         .runtime_mut()
         .pointer_up(outside, PointerButton::Left);
     let _ = h_light.step_frame(0.0);
+    assert!(
+        h_light
+            .runtime()
+            .widget_rect(select_option_key(SELECT_KEY, 0))
+            .is_none(),
+        "light-dismiss must release Select option HitRegions immediately on close frame"
+    );
+    assert!(h_light.runtime().has_active_overlay_motions());
+    let _ = h_light.advance_ms(140);
     assert!(!h_light.runtime().has_active_overlay_motions());
     assert_eq!(h_light.runtime_mut().tick(0.016), DirtyFlags::NONE);
 
-    // 3. 点击右键二级子菜单项 0ms 瞬切并停表。
+    // 3. 点击右键二级子菜单项当帧释放菜单并收敛停表。
     let mut h_menu = HeadlessTestHarness::new(
         ContextMenuMotionApp::nested_three_level(OverlayMotionKind::None),
         800,
@@ -1311,6 +1338,8 @@ fn dismiss_by_click_escape_and_light_dismiss_clears_instantly() {
     let _ = h_menu.runtime_mut().pointer_up(target, PointerButton::Left);
     let _ = h_menu.step_frame(0.0);
     assert_eq!(h_menu.runtime().state().clicked_paths, vec![vec![0, 1]]);
+    assert!(h_menu.runtime().has_active_overlay_motions());
+    let _ = h_menu.advance_ms(140);
     assert!(!h_menu.runtime().has_active_overlay_motions());
     assert_eq!(h_menu.runtime_mut().tick(0.016), DirtyFlags::NONE);
 }
@@ -1321,11 +1350,16 @@ fn motion_policy_snap_and_category_isolation_matrix() {
         ("reduced_motion", MotionPolicy::reduced()),
         ("master_disabled", MotionPolicy::disabled()),
         (
-            "movement_disabled",
-            MotionPolicy::normal().with_category(
-                MotionCategory::Movement,
-                CategoryMotionPolicy::new(false, 1.0),
-            ),
+            "movement_and_fade_disabled",
+            MotionPolicy::normal()
+                .with_category(
+                    MotionCategory::Movement,
+                    CategoryMotionPolicy::new(false, 1.0),
+                )
+                .with_category(
+                    MotionCategory::SurfaceFade,
+                    CategoryMotionPolicy::new(false, 1.0),
+                ),
         ),
     ];
 
@@ -1353,9 +1387,45 @@ fn motion_policy_snap_and_category_isolation_matrix() {
             non_zero_slide_tys(harness.runtime()).is_empty(),
             "policy {label} must not inject slide transform"
         );
+        *harness.runtime_mut().state_mut() = false;
+        harness.runtime_mut().invalidate();
+        let _ = harness.step_frame(0.0);
+        assert!(
+            !harness.runtime().has_active_overlay_motions(),
+            "policy {label} must not play exit ghost on close"
+        );
     }
 
-    // SurfaceFade 关闭但 Movement 开启时，PopupSlide 属于 Movement 分类，仍应正常滑出并收敛。
+    // 仅关闭 Movement、保留 SurfaceFade：正交退化位移与裁剪，但淡入仍活跃。
+    let move_off_fade_on = MotionPolicy::normal().with_category(
+        MotionCategory::Movement,
+        CategoryMotionPolicy::new(false, 1.0),
+    );
+    let mut h_fade_only = HeadlessTestHarness::new(
+        FlyoutMotionApp {
+            open: true,
+            motion: OverlayMotionKind::PopupSlide,
+            anchor_y: 20.0,
+        },
+        800,
+        320,
+    );
+    h_fade_only
+        .runtime_mut()
+        .set_motion_policy(move_off_fade_on);
+    let _ = h_fade_only.step_frame(0.0);
+    assert!(
+        h_fade_only.runtime().has_active_overlay_motions(),
+        "SurfaceFade should still animate when only Movement is disabled"
+    );
+    assert!(
+        non_zero_slide_tys(h_fade_only.runtime()).is_empty(),
+        "Movement disabled must not emit slide translation"
+    );
+    let _ = h_fade_only.advance_ms(170);
+    assert!(!h_fade_only.runtime().has_active_overlay_motions());
+
+    // SurfaceFade 关闭但 Movement 开启时，仍应正常滑出并收敛。
     let fade_off_move_on = MotionPolicy::normal().with_category(
         MotionCategory::SurfaceFade,
         CategoryMotionPolicy::new(false, 1.0),
@@ -1381,6 +1451,105 @@ fn motion_policy_snap_and_category_isolation_matrix() {
             .any(|&ty| ty < -1.0)
     );
     let _ = harness.advance_ms(170);
+    assert!(!harness.runtime().has_active_overlay_motions());
+    assert_eq!(harness.runtime_mut().tick(0.016), DirtyFlags::NONE);
+}
+
+#[test]
+fn flyout_close_replays_exit_ghost_on_paint_only_tier1_zero_layout_and_converges() {
+    let mut harness = HeadlessTestHarness::new(
+        FlyoutMotionApp {
+            open: true,
+            motion: OverlayMotionKind::PopupSlide,
+            anchor_y: 20.0,
+        },
+        800,
+        320,
+    );
+    let _ = harness.step_frame(0.0);
+    let _ = harness.advance_ms(170);
+    assert!(!harness.runtime().has_active_overlay_motions());
+    let settled_prims = harness.runtime().scene().primitives.len();
+    let settled_backdrops = harness.runtime().scene().backdrops.len();
+
+    // 关闭 Flyout：活体与 HitRegion 当帧释放，只读 Ghost 开始退场重放且零新增 backdrop。
+    *harness.runtime_mut().state_mut() = false;
+    harness.runtime_mut().invalidate();
+    let close_rep = harness.step_frame(0.0);
+    let close_backdrops = close_rep.backdrops.len();
+    assert!(
+        harness.runtime().has_active_overlay_motions(),
+        "closing Flyout should activate readonly exit ghost"
+    );
+    assert!(
+        harness.runtime().widget_rect(FLYOUT_KEY).is_none(),
+        "closing Flyout must release live node/HitRegion immediately"
+    );
+    assert!(
+        close_backdrops < settled_backdrops || close_backdrops == 0,
+        "exit ghost must not keep/add live BackdropRequest tiers"
+    );
+    assert!(
+        harness.runtime().scene().primitives.len() >= settled_prims.saturating_sub(2)
+            || !non_zero_slide_tys(harness.runtime()).is_empty(),
+        "close frame must replay readonly exit ghost primitives"
+    );
+
+    // 仅由 overlay_motion 活跃置位 DirtyFlags::PAINT 时，Paint 路径必须命中 Tier1ZeroLayout 并继续重放 Ghost。
+    let dirty_mid = harness.runtime_mut().tick(0.05);
+    assert!(dirty_mid.contains(DirtyFlags::PAINT));
+    assert!(!dirty_mid.contains(DirtyFlags::LAYOUT));
+    let mid_rep = harness.runtime_mut().frame(0.0);
+    assert_eq!(mid_rep.cpu_redraw_tier, CpuRedrawTier::Tier1ZeroLayout);
+    assert!(harness.runtime().has_active_overlay_motions());
+    let mid_tys = non_zero_slide_tys(harness.runtime());
+    assert!(
+        mid_tys.iter().any(|&ty| ty < -0.5),
+        "Paint-only Tier1ZeroLayout frame must actively replay moving exit ghost, got: {mid_tys:?}"
+    );
+    assert!(
+        mid_rep.backdrops.len() <= unbound_gpu::MAX_BACKDROP_TIERS,
+        "exit ghost must never exceed MAX_BACKDROP_TIERS"
+    );
+
+    // 推进至收敛 -> 停表为 DirtyFlags::NONE 且无残留 Ghost。
+    let _ = harness.advance_ms(120);
+    assert!(!harness.runtime().has_active_overlay_motions());
+    assert!(!harness.runtime().has_active_animations());
+    assert_eq!(harness.runtime_mut().tick(0.016), DirtyFlags::NONE);
+    assert!(non_zero_slide_tys(harness.runtime()).is_empty());
+}
+
+#[test]
+fn flyout_rapid_open_close_reopen_reverses_and_respects_backdrop_budget() {
+    let mut harness = HeadlessTestHarness::new(
+        FlyoutMotionApp {
+            open: true,
+            motion: OverlayMotionKind::PopupSlide,
+            anchor_y: 20.0,
+        },
+        800,
+        320,
+    );
+    // 连续快速开关 5 次（> MAX_BACKDROP_TIERS = 4），不得触发 tier 预算断言，且同键重开可平滑衔接。
+    for _ in 0..5 {
+        *harness.runtime_mut().state_mut() = true;
+        harness.runtime_mut().invalidate();
+        let rep_open = harness.step_frame(0.0);
+        assert!(rep_open.backdrops.len() <= unbound_gpu::MAX_BACKDROP_TIERS);
+        let _ = harness.advance_ms(40);
+
+        *harness.runtime_mut().state_mut() = false;
+        harness.runtime_mut().invalidate();
+        let rep_close = harness.step_frame(0.0);
+        assert!(rep_close.backdrops.len() <= unbound_gpu::MAX_BACKDROP_TIERS);
+        let _ = harness.advance_ms(30);
+    }
+    *harness.runtime_mut().state_mut() = true;
+    harness.runtime_mut().invalidate();
+    let _ = harness.step_frame(0.0);
+    assert!(harness.runtime().has_active_overlay_motions());
+    let _ = harness.advance_ms(200);
     assert!(!harness.runtime().has_active_overlay_motions());
     assert_eq!(harness.runtime_mut().tick(0.016), DirtyFlags::NONE);
 }

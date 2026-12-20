@@ -2333,3 +2333,31 @@ Win32 `CreateWindowExW` 扩展窗口样式位，指示操作系统不为该窗�
 
 设置页单个语义分节卡片数控制在 `<= 5–6` 张（超出按语义拆分子分节），且 `>= 2` 项同族精细调节参数应默认收起于 `SettingsExpander` 折叠卡（头卡副标题呈现实时紧凑摘要，搜索命中子项自动展开，见 `ADR-0160`）。
 
+## Presence 阶段（`PresencePhase`）
+
+`unbound-anim::presence::PresencePhase` 定义的统一显隐状态机三态（`Entering | Settled | Exiting`，详见 `ADR-0161`），支持 `reverse_to_exit()` 与 `reverse_to_enter()` 在任意中途进度平滑反相衔接；`PopupSlideMotion` 与其同构并新增快速收起令牌 `MotionToken::PopupSlideExit`（Accelerate，110–120ms）。
+
+## Presence 抑制位掩码（`PresenceSuppressionReason`）
+
+`unbound-anim::presence::PresenceSuppressionReason` 定义的单一可组合位掩码（详见 `ADR-0161`），统一覆盖冷启动首帧（`COLD_START`）、后台切页冻结（`SCOPED_FREEZE`）、窗口/交叉轴缩放（`RESIZE`）、虚拟滚动复用（`VIRTUAL_REUSE`）、整批数据换代（`DATASET_EPOCH_CHANGE`）、拖拽重排抢占（`DRAG_PREEMPT`）、策略关闭（`POLICY_DISABLED`）与父过渡抑制（`PARENT_TRANSITION_ACTIVE`）。任一位命中即 0ms 瞬切、立即清空活跃 Ghost 且不请求连续帧唤醒。
+
+## Ghost 快照退场策略（`GhostPolicy`）
+
+`unbound-anim::presence::GhostPolicy` 声明的只读退场重放策略（详见 `ADR-0161`）：`Snapshot`（标准只读图元快照退场）、`ShellPlaceholder`（安全壳层占位淡出，外部纹理/媒体/3D/自定义绘制视口默认，严禁保活外部纹理句柄）与 `Suppress`（关闭当帧 0ms 瞬切）。
+
+## OverlayMotion 只读 Ghost 退场
+
+浮层关闭当帧立即完成 `OverlayManager` 退栈、焦点恢复与 `HitRegion` 释放，仅以关闭前只读图元切片重放退场动画（详见 `ADR-0161`）。全程锁定关闭前原子包络 `z_base`（`[z_base, z_base + 63]`）、零新增 `split_z` 毛玻璃 tier（严守 `MAX_BACKDROP_TIERS = 4`）、与父级裁剪框求交，并保持在 `CpuRedrawTier::Tier1ZeroLayout` 仅置位 `DirtyFlags::PAINT` 重放。
+
+## 无节点 Presence 原语（`use_presence_motion`）
+
+`unbound-app::presence` 提供的纯状态机 Hook 原语（详见 `ADR-0161`），不创建任何 `UiWorld` 节点、不占布局槽位、不输出空节点描述，用于消除“零尺寸侧栏借壳”反模式。
+
+## 过渡作用域上下文（`TransitionScopeContext`）
+
+`ViewBuilder` 维护的轻量栈式上下文（详见 `ADR-0161`），在分栏/动态多栏/侧栏过渡期自动向子树压栈广播 `ParentTransitionActive`，提供 `is_in_layout_transition()` 并向后兼容保留 `is_pane_transitioning(key)`，使下游 `layout_transitions` 默认抑制次级 FLIP。
+
+## 动态多栏原语（`dynamic_split_panes`）
+
+`unbound-app` 提供的声明式多栏一等原语（详见 `ADR-0161`），按稳定 `pane_key` 识别新增、移除、重排与方向切换，关闭副栏当帧立即卸载业务子树并回收数据源，受 `MAX_ANIMATED_ITEMS = 96` 预算护栏约束。
+

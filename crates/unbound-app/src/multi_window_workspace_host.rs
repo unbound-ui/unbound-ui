@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use rustc_hash::FxHashMap;
+use unbound_anim::MotionPolicy;
 use unbound_math::Rect;
 use unbound_platform::{
     PlatformDragProbe, WindowConfig, WindowId as PlatformWindowId, WindowLaunchToken, WindowRole,
@@ -1108,7 +1109,7 @@ impl<D: WorkspaceDelegate> MultiWindowWorkspaceHost<D> {
     fn clear_all_docking_previews(&mut self) {
         for win in self.windows.values_mut() {
             win.shell
-                .set_docking_preview_target_with_reduced_motion(None, true);
+                .set_docking_preview_target_with_policy(None, MotionPolicy::disabled());
         }
     }
 

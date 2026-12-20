@@ -774,6 +774,95 @@ impl Default for ResizablePopupDemoState {
     }
 }
 
+/// 自动显隐 Presence、Overlay 退场与动态分栏演练状态（ADR-0161）。
+#[derive(Debug, Clone)]
+pub struct PresenceDynamicSplitDemoState {
+    pub popup_motion: unbound_anim::PopupSlideMotion,
+    pub popup_open: bool,
+    pub modal_dropdown_open: bool,
+    pub split_vertical: bool,
+    pub split_crossfade: f32,
+    pub dynamic_panes: Vec<&'static str>,
+    pub ghost_policy: unbound_anim::GhostPolicy,
+    pub suppression: unbound_anim::PresenceSuppressionReason,
+    pub disable_movement: bool,
+    pub disable_fade: bool,
+    pub reduced_motion: bool,
+}
+
+impl Default for PresenceDynamicSplitDemoState {
+    fn default() -> Self {
+        Self {
+            popup_motion: unbound_anim::PopupSlideMotion::settled(
+                unbound_anim::SlideEdge::FromTop,
+                true,
+                unbound_anim::MotionCategory::Movement,
+            ),
+            popup_open: true,
+            modal_dropdown_open: true,
+            split_vertical: false,
+            split_crossfade: 1.0,
+            dynamic_panes: vec!["A", "B", "C"],
+            ghost_policy: unbound_anim::GhostPolicy::ShellPlaceholder,
+            suppression: unbound_anim::PresenceSuppressionReason::NONE,
+            disable_movement: false,
+            disable_fade: false,
+            reduced_motion: false,
+        }
+    }
+}
+
+impl PresenceDynamicSplitDemoState {
+    pub fn motion_policy(&self) -> unbound_anim::MotionPolicy {
+        use unbound_anim::{CategoryMotionPolicy, MotionCategory, MotionPolicy};
+        let mut policy = if self.reduced_motion {
+            MotionPolicy::reduced()
+        } else {
+            MotionPolicy::normal()
+        };
+        if self.disable_movement {
+            policy = policy.with_category(
+                MotionCategory::Movement,
+                CategoryMotionPolicy::new(false, 1.0),
+            );
+        }
+        if self.disable_fade {
+            policy = policy.with_category(
+                MotionCategory::SurfaceFade,
+                CategoryMotionPolicy::new(false, 1.0),
+            );
+        }
+        policy
+    }
+
+    pub fn step(&mut self, dt: f32) -> bool {
+        let policy = self.motion_policy();
+        let mut active = self
+            .popup_motion
+            .step_with_suppression(
+                dt,
+                unbound_anim::MotionCategory::Movement,
+                policy,
+                self.suppression,
+            )
+            .keep_animating;
+        if self.split_crossfade < 1.0 {
+            if !self.suppression.is_empty()
+                || policy.should_snap_for(unbound_anim::MotionCategory::SurfaceFade, false)
+            {
+                self.split_crossfade = 1.0;
+            } else {
+                let eff_dt = policy.effective_dt_for(unbound_anim::MotionCategory::SurfaceFade, dt);
+                self.split_crossfade = (self.split_crossfade + eff_dt / 0.160).min(1.0);
+                if self.split_crossfade < 1.0 {
+                    active = true;
+                }
+            }
+        }
+        active
+    }
+}
+
 /// `PageId::Icons`「Icon Motion」专题区的交互状态与实时遥测快照（ADR-0134）。
 #[derive(Debug, Clone)]
 pub struct IconMotionDemoState {
@@ -869,6 +958,8 @@ pub struct DemoState {
     pub collapsible_tree: unbound_widgets::TreeViewState,
     /// 可折叠分栏目标展开比例。
     pub collapsible_ratio: f32,
+    /// 自动显隐 Presence、Overlay 退场与动态分栏演练状态（ADR-0161）。
+    pub presence_split: PresenceDynamicSplitDemoState,
     /// `PageId::Icons`「Icon Motion」专题区实时交互与遥测状态（ADR-0134）。
     pub icon_motion: IconMotionDemoState,
     pub a11y_focus: usize,
@@ -959,6 +1050,7 @@ impl Default for DemoState {
             pill_spring,
             spring_high: false,
             collapsible_pane: unbound_anim::CollapsiblePaneAnimator::settled(1.0),
+            presence_split: PresenceDynamicSplitDemoState::default(),
             collapsible_tree: {
                 let mut tree = unbound_widgets::TreeViewState::new(28.0);
                 let roots = collapsible_demo_tree_roots();
@@ -2272,6 +2364,9 @@ impl GalleryState {
             .collapsible_tree
             .step_chevron_animations(dt, collapsible_policy)
         {
+            moving = true;
+        }
+        if self.demo.presence_split.step(dt) {
             moving = true;
         }
         if self.list_transitions.borrow_mut().step(dt) {

@@ -3044,12 +3044,12 @@ fn spec_1970_l2_docking_overlay_fluent2_preview_primitives_and_offscreen_render(
     rt.app()
         .shell
         .borrow_mut()
-        .set_docking_preview_target_with_reduced_motion(
+        .set_docking_preview_target_with_policy(
             Some(WorkspaceDockingPreviewSpec {
                 rect: preview_rect,
                 is_nest: false,
             }),
-            true,
+            MotionPolicy::reduced(),
         );
     rt.invalidate();
     rt.frame(1.0 / 60.0);
@@ -3082,12 +3082,12 @@ fn spec_1970_l2_docking_overlay_fluent2_preview_primitives_and_offscreen_render(
     rt.app()
         .shell
         .borrow_mut()
-        .set_docking_preview_target_with_reduced_motion(
+        .set_docking_preview_target_with_policy(
             Some(WorkspaceDockingPreviewSpec {
                 rect: preview_rect,
                 is_nest: true,
             }),
-            true,
+            MotionPolicy::reduced(),
         );
     rt.invalidate();
     rt.frame(1.0 / 60.0);
@@ -3113,7 +3113,7 @@ fn spec_1970_l2_docking_overlay_fluent2_preview_primitives_and_offscreen_render(
     rt.app()
         .shell
         .borrow_mut()
-        .set_docking_preview_target_with_reduced_motion(None, true);
+        .set_docking_preview_target_with_policy(None, MotionPolicy::reduced());
     rt.invalidate();
     rt.frame(1.0 / 60.0);
     assert_eq!(
@@ -3152,12 +3152,12 @@ fn spec_1970_l2_docking_overlay_fluent2_preview_primitives_and_offscreen_render(
                 .app()
                 .shell
                 .borrow_mut()
-                .set_docking_preview_target_with_reduced_motion(
+                .set_docking_preview_target_with_policy(
                     Some(WorkspaceDockingPreviewSpec {
                         rect: preview_rect,
                         is_nest: false,
                     }),
-                    true,
+                    MotionPolicy::reduced(),
                 );
             harness.runtime_mut(wid).expect("rt").invalidate();
             harness.step_frame(1.0 / 60.0);
@@ -3169,12 +3169,12 @@ fn spec_1970_l2_docking_overlay_fluent2_preview_primitives_and_offscreen_render(
                 .app()
                 .shell
                 .borrow_mut()
-                .set_docking_preview_target_with_reduced_motion(
+                .set_docking_preview_target_with_policy(
                     Some(WorkspaceDockingPreviewSpec {
                         rect: preview_rect,
                         is_nest: true,
                     }),
-                    true,
+                    MotionPolicy::reduced(),
                 );
             harness.runtime_mut(wid).expect("rt").invalidate();
             harness.step_frame(1.0 / 60.0);
@@ -3331,4 +3331,71 @@ fn l2_docking_preview_fades_in_and_interpolates_under_default_motion_on_tick() {
         faded_l2_count, 0,
         "after fade-out completes, L2 preview primitives must return to 0"
     );
+}
+
+#[test]
+fn docking_preview_motion_respects_five_category_motion_policy() {
+    use unbound_anim::{CategoryMotionPolicy, MotionCategory};
+    use unbound_widgets::WorkspaceDockingPreviewSpec;
+
+    let (ws, _) = make_workspace(1, true, &[10]);
+    let mut shell = WorkspaceWindowShell::new(ws, WorkspaceShellConfig::default());
+    let left = Rect::new(0.0, 36.0, 400.0, 564.0);
+    let right = Rect::new(400.0, 36.0, 400.0, 564.0);
+
+    // 1. 单关 Movement：透明度保持 0.0 等待淡入，矩形瞬切到目标。
+    let no_movement = MotionPolicy::normal().with_category(
+        MotionCategory::Movement,
+        CategoryMotionPolicy::new(false, 1.0),
+    );
+    shell.set_docking_preview_target_with_policy(
+        Some(WorkspaceDockingPreviewSpec {
+            rect: left,
+            is_nest: false,
+        }),
+        no_movement,
+    );
+    let (r_left, _, a_left) = shell
+        .active_docking_preview_spec()
+        .expect("active preview target");
+    assert!((r_left.origin.x - 0.0).abs() < 1e-4);
+    assert!((a_left - 0.0).abs() < 1e-4);
+
+    // 2. 单关 SurfaceFade：透明度 0ms 瞬显为 1.0，清除时 0ms 瞬隐为 None。
+    let no_fade = MotionPolicy::normal().with_category(
+        MotionCategory::SurfaceFade,
+        CategoryMotionPolicy::new(false, 1.0),
+    );
+    shell.set_docking_preview_target_with_policy(
+        Some(WorkspaceDockingPreviewSpec {
+            rect: right,
+            is_nest: true,
+        }),
+        no_fade,
+    );
+    let (r_right, is_nest, a_right) = shell
+        .active_docking_preview_spec()
+        .expect("instant visible when SurfaceFade disabled");
+    assert!(is_nest);
+    assert!((a_right - 1.0).abs() < 1e-4);
+    assert!((r_right.origin.x - 400.0).abs() < 1e-4);
+    shell.set_docking_preview_target_with_policy(None, no_fade);
+    assert!(shell.active_docking_preview_spec().is_none());
+
+    // 3. reduced_motion = true：0ms 瞬显、瞬切、瞬隐。
+    let reduced = MotionPolicy::reduced();
+    shell.set_docking_preview_target_with_policy(
+        Some(WorkspaceDockingPreviewSpec {
+            rect: left,
+            is_nest: false,
+        }),
+        reduced,
+    );
+    let (sr, _, sa) = shell
+        .active_docking_preview_spec()
+        .expect("instant show on reduced_motion");
+    assert!((sa - 1.0).abs() < 1e-4);
+    assert!((sr.origin.x - 0.0).abs() < 1e-4);
+    shell.set_docking_preview_target_with_policy(None, reduced);
+    assert!(shell.active_docking_preview_spec().is_none());
 }

@@ -22,6 +22,7 @@ pub mod collapsible_pane;
 pub mod icon_motion;
 pub mod layout_transition;
 pub mod popup_slide;
+pub mod presence;
 pub mod tokens;
 
 pub use collapsible_pane::{CollapsiblePaneAnimator, CollapsiblePaneTransition};
@@ -45,6 +46,10 @@ pub use layout_transition::{
 pub use popup_slide::{
     POPUP_SLIDE_BASE_OFFSET_DP, POPUP_SLIDE_MAX_HEIGHT_RATIO, POPUP_SLIDE_SHADOW_BLEED_DP,
     PopupSlideMotion, PopupSlideSample, SlideEdge, clamped_slide_distance, shadow_safe_clip_rect,
+};
+pub use presence::{
+    GhostPolicy, PresenceMotion, PresenceMotionOptions, PresencePhase, PresenceSample,
+    PresenceStepOutcome, PresenceSuppressionReason, satisfies_no_double_image,
 };
 pub use tokens::{
     CategoryMotionPolicy, DurationToken, EasingToken, LoopCycleToken, MAX_SPEED_SCALE,

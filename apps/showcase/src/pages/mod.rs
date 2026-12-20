@@ -1826,6 +1826,8 @@ pub enum DemoKind {
     CollapsiblePane,
     /// `Motion` 页直达 `Icons` 页「Icon Motion」专题区的跳转入口卡片（ADR-0134）。
     IconMotionLink,
+    /// 自动显隐 Presence、Overlay 双向退场/原子 Z 序与动态分栏演示场景（ADR-0161）。
+    PresenceAndDynamicSplit,
     A11y {
         focus_rings: bool,
     },
@@ -2136,6 +2138,10 @@ impl ExampleDef {
                 "图标交互微动效专题区入口 (Icon Motion)",
                 "一键跳转至 Icons 页「Icon Motion」专题区，预览体验动效层级对照、慢放演示墙、50 行列表并发限流与重绘区域提示。",
             ),
+            DemoKind::PresenceAndDynamicSplit => (
+                "自动显隐 Presence、Overlay 退场与动态分栏",
+                "演示双向 PopupSlide 退场与同键快速重开、模态内下拉原子 Z 序包络、分栏方向交叉淡出、dynamic_split_panes 动态增删重排、外部纹理 GhostPolicy 占位对比与五分类策略/抑制开关。",
+            ),
             DemoKind::A11y { focus_rings: false } => (
                 "无障碍语义树镜像 (Semantic Tree)",
                 "点击左侧按钮切换焦点，右侧面板实时镜像导出的语义节点角色、名称与聚焦状态。",
@@ -2344,6 +2350,7 @@ pub fn render_demo(ctx: &mut DemoCtx<'_, '_>, demo: DemoKind) {
         DemoKind::Springs { easing } => motion::springs(ctx, easing),
         DemoKind::CollapsiblePane => motion::collapsible_pane(ctx),
         DemoKind::IconMotionLink => motion::icon_motion_link(ctx),
+        DemoKind::PresenceAndDynamicSplit => motion::presence_and_dynamic_split(ctx),
         DemoKind::A11y { focus_rings } => motion::a11y(ctx, focus_rings),
         DemoKind::Telemetry { graph } => motion::telemetry(ctx, graph),
         DemoKind::About => motion::about(ctx),

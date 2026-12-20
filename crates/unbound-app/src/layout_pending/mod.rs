@@ -569,7 +569,10 @@ impl<A: Application> AppRuntime<A> {
             self.exploded_raw_canvas_tags.clear();
             self.exploded_raw_region_tags.clear();
         }
-        self.overlay_motion.begin_frame();
+        self.overlay_motion.begin_frame_with_context(
+            Some(self.ctx.viewport),
+            unbound_anim::PresenceSuppressionReason::NONE,
+        );
         let pending = core::mem::take(&mut self.pending);
         let mut active_transform_nodes: Vec<NodeId> = Vec::new();
         let mut active_lt_scopes: Vec<(u64, Vec2)> = Vec::new();
@@ -580,9 +583,17 @@ impl<A: Application> AppRuntime<A> {
             unbound_widgets::layout_transition::WidgetLayoutTransitionSnapshot,
             crate::OverlayFlipOptions,
         )> = Vec::new();
-        let mut active_popup_slide_scopes: Vec<
-            Option<crate::overlay_motion::PopupSlideScopeGuard>,
-        > = Vec::new();
+        struct ActivePopupSlideScope {
+            panel_key: u64,
+            panel_rect: Rect,
+            edge: unbound_anim::SlideEdge,
+            z_base: u16,
+            parent_clip_rect: Option<Rect>,
+            prims_start: usize,
+            canvas_start: usize,
+            guard: Option<crate::overlay_motion::PopupSlideScopeGuard>,
+        }
+        let mut active_popup_slide_scopes: Vec<ActivePopupSlideScope> = Vec::new();
         let mut pending_slot_shields: Vec<(u64, Rect)> = Vec::new();
         for (entry_idx, entry) in pending.iter().enumerate() {
             // `AutoSuspended` 挂起浮层整棵子树（含作用域、滚动区、底板与子控件）彻底跳过发射与命中注册。
@@ -738,20 +749,69 @@ impl<A: Application> AppRuntime<A> {
                     } else {
                         rect
                     };
+                    let parent_clip_rect =
+                        crate::overlay_motion::current_parent_clip_rect(&self.collector);
                     let guard = self
                         .overlay_motion
-                        .sample_or_start(*panel_key, effective_rect, *edge, self.ctx.motion_policy)
+                        .sample_or_start_with_meta(
+                            *panel_key,
+                            effective_rect,
+                            *edge,
+                            entry.z_base,
+                            parent_clip_rect,
+                            unbound_anim::GhostPolicy::Snapshot,
+                            self.ctx.motion_policy,
+                        )
                         .map(|sample| {
                             crate::overlay_motion::push_popup_slide_scope(
                                 &mut self.collector,
                                 sample,
                             )
                         });
-                    active_popup_slide_scopes.push(guard);
+                    let prims_start = self.collector.primitives.len();
+                    let canvas_start = self.collector.canvas_primitives.len();
+                    active_popup_slide_scopes.push(ActivePopupSlideScope {
+                        panel_key: *panel_key,
+                        panel_rect: effective_rect,
+                        edge: *edge,
+                        z_base: entry.z_base,
+                        parent_clip_rect,
+                        prims_start,
+                        canvas_start,
+                        guard,
+                    });
                 }
                 WidgetSpec::PopupSlideScopeEnd => {
-                    if let Some(Some(guard)) = active_popup_slide_scopes.pop() {
-                        guard.pop(&mut self.collector);
+                    if let Some(ActivePopupSlideScope {
+                        panel_key,
+                        panel_rect,
+                        edge,
+                        z_base,
+                        parent_clip_rect,
+                        prims_start,
+                        canvas_start,
+                        guard: guard_opt,
+                    }) = active_popup_slide_scopes.pop()
+                    {
+                        let pushed_opacity = if let Some(guard) = guard_opt {
+                            let op = guard.pushed_opacity();
+                            guard.pop(&mut self.collector);
+                            op
+                        } else {
+                            1.0
+                        };
+                        self.overlay_motion.capture_ghost_snapshot(
+                            panel_key,
+                            panel_rect,
+                            edge,
+                            z_base,
+                            parent_clip_rect,
+                            unbound_anim::GhostPolicy::Snapshot,
+                            &self.collector.primitives[prims_start..],
+                            &self.collector.canvas_primitives[canvas_start..],
+                            pushed_opacity,
+                            self.ctx.motion_policy,
+                        );
                     }
                 }
                 WidgetSpec::LayoutTransitionSuppress(_) => {}
@@ -1003,7 +1063,19 @@ impl<A: Application> AppRuntime<A> {
         }
         self.collector.set_active_z_guard(None);
         self.layout_transitions.end_reconcile_frame();
-        self.overlay_motion.end_frame();
+        let post_menu_prims_before = self.collector.primitives.len();
+        let post_menu_regions_before = self.collector.regions.len();
+        self.pending_select_commits.clear();
+        // 内置文本右键菜单与上下文菜单提示须在 `overlay_motion.end_frame_and_replay` 前完成发射，
+        // 确保其 `panel_key` 正确计入 `seen_this_frame`，避免被帧尾误回收或每帧重播。
+        self.emit_builtin_text_context_menu(raster_scale);
+        self.emit_active_context_menu_tooltip();
+        let _replayed_ghosts = self.overlay_motion.end_frame_and_replay(
+            &mut self.collector,
+            self.ctx.motion_policy,
+            unbound_anim::PresenceSuppressionReason::NONE,
+        );
+        self.replay_and_capture_split_pane_ghosts();
         if self.layout_transitions.has_active_animations()
             || self.overlay_motion.has_active_animations()
         {
@@ -1011,11 +1083,6 @@ impl<A: Application> AppRuntime<A> {
                 .borrow_mut()
                 .request(crate::AnimationDemand::Continuous);
         }
-        let post_menu_prims_before = self.collector.primitives.len();
-        let post_menu_regions_before = self.collector.regions.len();
-        self.pending_select_commits.clear();
-        self.emit_builtin_text_context_menu(raster_scale);
-        self.emit_active_context_menu_tooltip();
         if capture_exploded_layers {
             let post_prims_after = self.collector.primitives.len();
             let post_regions_after = self.collector.regions.len();
@@ -1101,5 +1168,144 @@ impl<A: Application> AppRuntime<A> {
             );
         }
         self.pending = pending;
+    }
+
+    /// 帧尾重放活跃的对称可折叠分栏 / 动态多栏只读退场与方向切换 Ghost 快照，
+    /// 并采集本帧存活槽位的真实 `(bounds, primitives)` 供下一帧关闭或方向切换复用。
+    fn replay_and_capture_split_pane_ghosts(&mut self) {
+        let (collapsible_snaps, dynamic_snaps) = {
+            let mut anims = self.active_content_animations.borrow_mut();
+            (
+                core::mem::take(&mut anims.collapsible_split_snapshots),
+                core::mem::take(&mut anims.dynamic_split_snapshots),
+            )
+        };
+        if collapsible_snaps.is_empty() && dynamic_snaps.is_empty() {
+            return;
+        }
+        let policy = self.ctx.motion_policy;
+        let prim_union_rect = |slice: &[unbound_gpu::data::GpuPrimitiveInstance],
+                               fallback: Rect| {
+            let mut min_x = f32::INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
+            for p in slice {
+                if p.size[0] <= 0.0 || p.size[1] <= 0.0 {
+                    continue;
+                }
+                min_x = min_x.min(p.local_pos[0]);
+                min_y = min_y.min(p.local_pos[1]);
+                max_x = max_x.max(p.local_pos[0] + p.size[0]);
+                max_y = max_y.max(p.local_pos[1] + p.size[1]);
+            }
+            if min_x.is_finite() && min_y.is_finite() && max_x > min_x && max_y > min_y {
+                Rect::new(min_x, min_y, max_x - min_x, max_y - min_y)
+            } else {
+                fallback
+            }
+        };
+
+        let mut store = self.widget_state.borrow_mut();
+        for (effective_key, slot_key, fallback_bounds, z_base) in collapsible_snaps {
+            let Some(st) = store.get_mut::<crate::CollapsiblePaneRuntimeState>(effective_key)
+            else {
+                continue;
+            };
+            // 1. 重放关闭退场 Ghost（仅当真实子树已卸载且退场活跃时重放，严防双影）。
+            if st.is_ghost_exiting() && st.ghost_payload().is_active() {
+                let op = st.ghost_exit_opacity(policy);
+                crate::presence::replay_ghost_payload_into_collector(
+                    &mut self.collector,
+                    st.ghost_payload(),
+                    z_base,
+                    op,
+                );
+            }
+            // 2. 重放方向切换 CrossFade 退场 Ghost。
+            if st.is_orientation_fading() && st.orientation_fade().outgoing_ghost().is_active() {
+                let op = st.orientation_fade().outgoing_opacity();
+                crate::presence::replay_ghost_payload_into_collector(
+                    &mut self.collector,
+                    st.orientation_fade().outgoing_ghost(),
+                    z_base,
+                    op,
+                );
+            }
+            // 3. 采集本帧槽位真实图元切片与边界矩形供下帧关闭/方向切换复用。
+            if let Some(&(start, end)) = self.collector.node_spans.get(&slot_key) {
+                let s = (start as usize).min(self.collector.primitives.len());
+                let e = (end as usize).min(self.collector.primitives.len());
+                if e > s {
+                    let slice = &self.collector.primitives[s..e];
+                    let bounds = prim_union_rect(slice, fallback_bounds);
+                    st.record_slot_snapshot(bounds, slice);
+                }
+            }
+        }
+
+        for snap in dynamic_snaps {
+            let crate::DynamicSplitSnapshotEntry {
+                effective_key,
+                container_key,
+                container_policy,
+                pane_meta,
+                z_base,
+            } = snap;
+            let Some(st) = store.get_mut::<crate::DynamicSplitPanesRuntimeState>(effective_key)
+            else {
+                continue;
+            };
+            // 1. 重放被移除分栏的只读 Ghost 退场载荷。
+            for exiting in st.exiting_panes() {
+                if !exiting.ghost.is_active() {
+                    continue;
+                }
+                let sample = exiting.motion.sample(
+                    unbound_anim::MotionCategory::LayoutTransition,
+                    unbound_anim::MotionCategory::SurfaceFade,
+                    policy,
+                );
+                crate::presence::replay_ghost_payload_into_collector(
+                    &mut self.collector,
+                    &exiting.ghost,
+                    z_base,
+                    sample.opacity,
+                );
+            }
+            // 2. 重放方向切换 CrossFade 退场 Ghost。
+            if st.orientation_fade().is_active()
+                && st.orientation_fade().outgoing_ghost().is_active()
+            {
+                let op = st.orientation_fade().outgoing_opacity();
+                crate::presence::replay_ghost_payload_into_collector(
+                    &mut self.collector,
+                    st.orientation_fade().outgoing_ghost(),
+                    z_base,
+                    op,
+                );
+            }
+            // 3. 采集容器及每个存活分栏槽位的真实边界矩形与只读图元切片。
+            if let Some(&(start, end)) = self.collector.node_spans.get(&container_key) {
+                let s = (start as usize).min(self.collector.primitives.len());
+                let e = (end as usize).min(self.collector.primitives.len());
+                if e > s {
+                    let slice = &self.collector.primitives[s..e];
+                    let bounds = prim_union_rect(slice, Rect::ZERO);
+                    st.record_container_snapshot(bounds, slice, container_policy);
+                }
+            }
+            for (pane_key, pane_policy) in pane_meta {
+                if let Some(&(start, end)) = self.collector.node_spans.get(&pane_key) {
+                    let s = (start as usize).min(self.collector.primitives.len());
+                    let e = (end as usize).min(self.collector.primitives.len());
+                    if e > s {
+                        let slice = &self.collector.primitives[s..e];
+                        let bounds = prim_union_rect(slice, Rect::ZERO);
+                        st.record_pane_snapshot(pane_key, bounds, slice, pane_policy);
+                    }
+                }
+            }
+        }
     }
 }

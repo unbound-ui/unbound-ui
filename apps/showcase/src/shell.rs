@@ -5568,6 +5568,96 @@ impl GalleryApp {
                 }
                 _ => {}
             },
+            PageId::Springs if card == 4 => {
+                let demo = &mut self.state.demo.presence_split;
+                let policy = demo.motion_policy();
+                match part {
+                    1 => {
+                        demo.popup_open = !demo.popup_open;
+                        if demo.popup_open {
+                            demo.popup_motion
+                                .reverse_to_enter(unbound_anim::MotionCategory::Movement, policy);
+                        } else {
+                            demo.popup_motion
+                                .reverse_to_exit(unbound_anim::MotionCategory::Movement, policy);
+                        }
+                        self.state.bump();
+                    }
+                    2 => {
+                        demo.modal_dropdown_open = !demo.modal_dropdown_open;
+                        self.state.bump();
+                    }
+                    3 => {
+                        demo.split_vertical = !demo.split_vertical;
+                        demo.split_crossfade = if policy
+                            .should_snap_for(unbound_anim::MotionCategory::SurfaceFade, false)
+                        {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                        self.state.bump();
+                    }
+                    4 => {
+                        let labels = ["A", "B", "C", "D", "E", "F"];
+                        if let Some(next) = labels
+                            .iter()
+                            .copied()
+                            .find(|k| !demo.dynamic_panes.contains(k))
+                        {
+                            demo.dynamic_panes.push(next);
+                        }
+                        self.state.bump();
+                    }
+                    5 => {
+                        if demo.dynamic_panes.len() > 1 {
+                            demo.dynamic_panes.pop();
+                        }
+                        self.state.bump();
+                    }
+                    6 => {
+                        if demo.dynamic_panes.len() > 1 {
+                            demo.dynamic_panes.rotate_left(1);
+                        }
+                        self.state.bump();
+                    }
+                    7 => {
+                        demo.ghost_policy = match demo.ghost_policy {
+                            unbound_anim::GhostPolicy::Snapshot => {
+                                unbound_anim::GhostPolicy::ShellPlaceholder
+                            }
+                            unbound_anim::GhostPolicy::ShellPlaceholder => {
+                                unbound_anim::GhostPolicy::Suppress
+                            }
+                            unbound_anim::GhostPolicy::Suppress => {
+                                unbound_anim::GhostPolicy::Snapshot
+                            }
+                        };
+                        self.state.bump();
+                    }
+                    8 => {
+                        demo.disable_movement = !demo.disable_movement;
+                        self.state.bump();
+                    }
+                    9 => {
+                        demo.disable_fade = !demo.disable_fade;
+                        self.state.bump();
+                    }
+                    10 => {
+                        demo.reduced_motion = !demo.reduced_motion;
+                        self.state.bump();
+                    }
+                    11 => {
+                        demo.suppression = if demo.suppression.is_empty() {
+                            unbound_anim::PresenceSuppressionReason::PARENT_TRANSITION_ACTIVE
+                        } else {
+                            unbound_anim::PresenceSuppressionReason::NONE
+                        };
+                        self.state.bump();
+                    }
+                    _ => {}
+                }
+            }
             PageId::DragDrop if card == pages::layout::PANEL_STACK_CARD => {
                 if (pages::layout::PANEL_STACK_TRAILING_ADD_BASE
                     ..pages::layout::PANEL_STACK_TRAILING_ADD_BASE + 10)

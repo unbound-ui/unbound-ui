@@ -108,6 +108,20 @@ tree.step_chevron_animations(dt, motion_policy);"#,
         DemoKind::IconMotionLink,
     )
     .with_height(200.0),
+    ExampleDef::new(
+        "Presence, overlay exit & dynamic splits",
+        "Demonstrates bidirectional PopupSlide exit with mid-flight reversal, modal-nested dropdown atomic Z envelope, horizontal/vertical split cross-fade, dynamic_split_panes add/remove/reorder, external texture GhostPolicy comparison, and five-category MotionPolicy / suppression toggles.",
+        &["unbound-anim", "unbound-widgets", "unbound-app"],
+        r#"// PopupSlideMotion bidirectional exit & reversal
+motion.reverse_to_exit(MotionCategory::Movement, policy);
+motion.reverse_to_enter(MotionCategory::Movement, policy);
+// GhostPolicy::ShellPlaceholder vs GhostPolicy::Suppress
+// dynamic_split_panes(&desc, panes, opts)"#,
+        "Interactive controls for popup exit/reopen, modal Z-order, axis switch, dynamic panes, GhostPolicy, and suppression switches.",
+        &[],
+        DemoKind::PresenceAndDynamicSplit,
+    )
+    .with_height(360.0),
 ];
 
 pub const A11Y_EXAMPLES: &[ExampleDef] = &[
@@ -1443,4 +1457,304 @@ pub fn icon_motion_link(ctx: &mut DemoCtx<'_, '_>) {
         ButtonVariant::Primary,
         true,
     );
+}
+
+/// 自动显隐 Presence、Overlay 双向退场/原子 Z 序与动态分栏演示场景（ADR-0161）。
+pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
+    use unbound_anim::{GhostPolicy, SlideEdge};
+
+    let rect = ctx.rect;
+    let pal = *ctx.canvas.palette;
+    let locale = ctx.state.locale;
+    let demo = &ctx.state.demo.presence_split;
+
+    // 第一行操作栏：浮层退场/同键重开、模态内下拉 Z 序、方向切换、动态分栏增删重排。
+    let row1_y = rect.origin.y + 10.0;
+    let btn_h = 28.0;
+    let mut bx = rect.origin.x + 14.0;
+    let row1_btns = [
+        (
+            1u16,
+            if demo.popup_open {
+                locale.pick("Close Popup", "关闭浮层")
+            } else {
+                locale.pick("Reopen Popup", "重开浮层")
+            },
+            ButtonVariant::Primary,
+            106.0,
+        ),
+        (
+            2u16,
+            if demo.modal_dropdown_open {
+                locale.pick("Modal Menu: ON", "模态下拉: 开")
+            } else {
+                locale.pick("Modal Menu: OFF", "模态下拉: 关")
+            },
+            ButtonVariant::Secondary,
+            116.0,
+        ),
+        (
+            3u16,
+            if demo.split_vertical {
+                locale.pick("Axis: Vertical", "方向: 垂直")
+            } else {
+                locale.pick("Axis: Horizontal", "方向: 水平")
+            },
+            ButtonVariant::Secondary,
+            112.0,
+        ),
+        (
+            4u16,
+            locale.pick("+ Pane", "+ 分栏"),
+            ButtonVariant::Secondary,
+            74.0,
+        ),
+        (
+            5u16,
+            locale.pick("- Pane", "- 分栏"),
+            ButtonVariant::Secondary,
+            74.0,
+        ),
+        (
+            6u16,
+            locale.pick("Reorder", "重排"),
+            ButtonVariant::Secondary,
+            78.0,
+        ),
+    ];
+    for (part, label, variant, width) in row1_btns {
+        widgets::button(
+            ctx.canvas,
+            ctx.part(part),
+            Rect::new(bx, row1_y, width, btn_h),
+            label,
+            variant,
+            true,
+        );
+        bx += width + 6.0;
+    }
+
+    // 第二行策略栏：GhostPolicy 轮换、五分类开关（Movement / SurfaceFade / Reduced）与抑制位。
+    let row2_y = row1_y + btn_h + 6.0;
+    let mut bx2 = rect.origin.x + 14.0;
+    let ghost_label = match demo.ghost_policy {
+        GhostPolicy::Snapshot => locale.pick("Ghost: Snapshot", "Ghost: 快照"),
+        GhostPolicy::ShellPlaceholder => locale.pick("Ghost: ShellFade", "Ghost: 壳层占位"),
+        GhostPolicy::Suppress => locale.pick("Ghost: Suppress", "Ghost: 抑制瞬切"),
+    };
+    let row2_btns = [
+        (7u16, ghost_label, 128.0, true),
+        (
+            8u16,
+            if demo.disable_movement {
+                locale.pick("Move: OFF", "位移: 关")
+            } else {
+                locale.pick("Move: ON", "位移: 开")
+            },
+            86.0,
+            !demo.disable_movement,
+        ),
+        (
+            9u16,
+            if demo.disable_fade {
+                locale.pick("Fade: OFF", "淡变: 关")
+            } else {
+                locale.pick("Fade: ON", "淡变: 开")
+            },
+            84.0,
+            !demo.disable_fade,
+        ),
+        (
+            10u16,
+            if demo.reduced_motion {
+                locale.pick("Reduced: ON", "减弱: 开")
+            } else {
+                locale.pick("Reduced: OFF", "减弱: 关")
+            },
+            102.0,
+            demo.reduced_motion,
+        ),
+        (
+            11u16,
+            if demo.suppression.is_empty() {
+                locale.pick("Suppress: NONE", "抑制: 无")
+            } else {
+                locale.pick("Suppress: PARENT", "抑制: 父过渡")
+            },
+            122.0,
+            !demo.suppression.is_empty(),
+        ),
+    ];
+    for (part, label, width, active) in row2_btns {
+        let variant = if active {
+            ButtonVariant::Secondary
+        } else {
+            ButtonVariant::Subtle
+        };
+        widgets::button(
+            ctx.canvas,
+            ctx.part(part),
+            Rect::new(bx2, row2_y, width, btn_h),
+            label,
+            variant,
+            true,
+        );
+        bx2 += width + 6.0;
+    }
+
+    // 舞台区域：左侧浮层退场/模态 Z 序预览；右侧动态分栏与方向交叉淡出预览。
+    let stage_top = row2_y + btn_h + 10.0;
+    let stage_h = (rect.max().y - stage_top - 12.0).max(160.0);
+    let stage_w = (rect.size.x - 28.0).max(320.0);
+    let left_w = (stage_w * 0.42).max(160.0);
+    let right_x = rect.origin.x + 14.0 + left_w + 10.0;
+    let right_w = (stage_w - left_w - 10.0).max(160.0);
+
+    // 左侧卡片：PopupSlide 双向退场 + 模态内下拉原子 Z 序包络（[z_base, z_base + 63]）。
+    let left_rect = Rect::new(rect.origin.x + 14.0, stage_top, left_w, stage_h);
+    ctx.canvas
+        .rect(left_rect, 8.0, pal.stage_bg, pal.card_border, 1.0, 0.0);
+    ctx.canvas.text(
+        locale.pick(
+            "Overlay Exit & Modal Z-Envelope",
+            "浮层双向退场与模态原子 Z 序",
+        ),
+        Rect::new(
+            left_rect.origin.x + 10.0,
+            left_rect.origin.y + 8.0,
+            left_w - 20.0,
+            18.0,
+        ),
+        12.0,
+        pal.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+
+    let panel_base = Rect::new(
+        left_rect.origin.x + 16.0,
+        left_rect.origin.y + 38.0,
+        (left_w - 32.0).max(100.0),
+        (stage_h - 62.0).max(90.0),
+    );
+    let _edge = SlideEdge::FromTop;
+    let opacity = demo.popup_motion.opacity().clamp(0.0, 1.0);
+    let offset = demo.popup_motion.offset(panel_base.height());
+    let modal_rect = Rect::new(
+        panel_base.origin.x,
+        panel_base.origin.y + 6.0,
+        panel_base.width(),
+        (panel_base.height() - 12.0).max(60.0),
+    );
+    // 模态底板（示意 z_base）
+    ctx.canvas
+        .rect(modal_rect, 6.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+    if opacity > 0.01 {
+        let popup_rect = Rect::new(
+            modal_rect.origin.x + 12.0 + offset.x,
+            modal_rect.origin.y + 12.0 + offset.y,
+            (modal_rect.width() - 24.0).max(60.0),
+            56.0,
+        );
+        let fill = if matches!(demo.ghost_policy, GhostPolicy::ShellPlaceholder) {
+            pal.surface
+        } else {
+            pal.accent_soft
+        };
+        ctx.canvas
+            .rect(popup_rect, 6.0, fill, pal.primary, 1.5, 0.0);
+        let popup_status = format!("Popup {:.0}% | {:?}", opacity * 100.0, demo.ghost_policy);
+        ctx.canvas.text(
+            &popup_status,
+            popup_rect,
+            11.0,
+            pal.text,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
+    if demo.modal_dropdown_open {
+        let dd_rect = Rect::new(
+            modal_rect.origin.x + 24.0,
+            modal_rect.origin.y + 76.0,
+            (modal_rect.width() - 48.0).max(60.0),
+            44.0,
+        );
+        ctx.canvas
+            .rect(dd_rect, 6.0, pal.card_bg, pal.primary, 1.5, 0.0);
+        ctx.canvas.text(
+            locale.pick(
+                "Dropdown inside Modal [z_base+1..+63]",
+                "模态内下拉 [z_base+1..+63]",
+            ),
+            dd_rect,
+            11.0,
+            pal.text,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
+
+    // 右侧卡片：dynamic_split_panes 动态增删重排 + 方向切换交叉淡出。
+    let right_rect = Rect::new(right_x, stage_top, right_w, stage_h);
+    ctx.canvas
+        .rect(right_rect, 8.0, pal.stage_bg, pal.card_border, 1.0, 0.0);
+    let split_hdr = format!(
+        "{} ({} panes | crossfade {:.0}%)",
+        locale.pick("Dynamic Split Panes", "动态多栏"),
+        demo.dynamic_panes.len(),
+        demo.split_crossfade * 100.0
+    );
+    ctx.canvas.text(
+        &split_hdr,
+        Rect::new(
+            right_rect.origin.x + 10.0,
+            right_rect.origin.y + 8.0,
+            right_w - 20.0,
+            18.0,
+        ),
+        12.0,
+        pal.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+
+    let area = Rect::new(
+        right_rect.origin.x + 12.0,
+        right_rect.origin.y + 34.0,
+        (right_w - 24.0).max(80.0),
+        (stage_h - 46.0).max(80.0),
+    );
+    let count = demo.dynamic_panes.len().max(1);
+    let gap = 6.0;
+    for (idx, label) in demo.dynamic_panes.iter().enumerate() {
+        let pane_rect = if demo.split_vertical {
+            let h = ((area.height() - gap * (count - 1) as f32) / count as f32).max(16.0);
+            Rect::new(
+                area.origin.x,
+                area.origin.y + idx as f32 * (h + gap),
+                area.width(),
+                h,
+            )
+        } else {
+            let w = ((area.width() - gap * (count - 1) as f32) / count as f32).max(20.0);
+            Rect::new(
+                area.origin.x + idx as f32 * (w + gap),
+                area.origin.y,
+                w,
+                area.height(),
+            )
+        };
+        ctx.canvas
+            .rect(pane_rect, 6.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+        let text = format!("pane_key={label}");
+        ctx.canvas.text(
+            &text,
+            pane_rect,
+            11.0,
+            pal.text,
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
 }
