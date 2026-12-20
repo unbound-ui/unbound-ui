@@ -61,9 +61,14 @@
 - **`ContextMenuScreenshotPolicy` 三态策略**：
   - 公开枚举 `ContextMenuScreenshotPolicy::{FollowDevTools, Always, Disabled}`（默认 `FollowDevTools`），在 `AppConfig`、`AppContext`、`AppRuntime` 暴露配置与读写接口，并经 `unbound-ui` Facade 重导出。
   - 触发 `builtin.copy_screenshot` 时，沿右键命中节点祖先链向上解析至首个语义/控件容器边界（如 `Card`/`SettingsCard`/`SettingsExpander`/`Notice`/`InfoBar` 等），严禁回退至窗口根容器或整页大滚动视图。
+- **`BuiltinTextContextMenuMode::SystemOnly` 兜底与 `FrameTextArena` 同帧共存不变量（#2496–#2499）**：
+  - 在 `BuiltinTextContextMenuMode` 中增加 `SystemOnly` 档位：当右键命中区域（含无 `HitRegion` 的 `target == None` 空白区/卡片）不存在可选文本、`FrameTextArena` 命中或 A11y 文本，且 `context_menu_screenshot_policy.injects_context_menu_item(devtools_policy) || devtools_policy.injects_context_menu_item()` 时，允许弹出仅含尾部框架系统组（`builtin.copy_screenshot` / `devtools.inspect_element`）的右键菜单，不注入无效的 `builtin.copy_text` / `builtin.select_all`；显式 `copyable:false` 与密码框仍严格禁止复制文本。
+  - **`FrameTextArena` 同帧共存不变量**：`view.set_frame_text_arena(...)`（`view()` 阶段，如 `FacadeAppAdapter` 与 `apps/showcase` `GalleryApp`）与 `layout_pending/text.rs`（`emit` 阶段）写入同一帧 `last_frame_text_arena` 时必须走追加合并（`extend_from_bufs` / `push_span`），严禁互相清空或覆盖，并对追加区间的 `clip_idx` 做基址偏移重映射与越界保护（越界降级为 `TEXT_CLIP_NONE`）。
+  - **非 `UiWorld` 回退投影树截图**：`trigger_devtools_node_screenshot` 保留 `self.world.find_key(key)` 为第一优先级；对回退投影树节点（ADR-0074 §3），允许从 `DevToolsSnapshot` / `Semantics` 提取 `border_rect` 与 `clip_rect` 后直接复用 `request_region_screenshot_with_clip_state(...)`。
 
 ## 权衡与兼容性
 
 - **严格向后兼容**：所有 `MenuItem` 新增字段均通过默认构造器填充，`ContextClose` 保持不变，新增独立 `ContextMenuDismissReason` 与 `From<ContextClose>` 转换，避免破坏任何现有调用方的穷举匹配。
 - **零业务耦合**：框架层不感知文件系统、驱动器或特定业务域规则，所有领域过滤与安全策略由下游应用在各自的 `MenuContributor<Ctx>` 中表达。
+- **`RunnerHost` 轻量残余边界**：`unbound_ui::run_app` 驱动的轻量 `RunnerHost` 不挂载完整 `AppRuntime`、`Inspector`/`Elements` 面板与右键复制/截图菜单；需要完整上下文菜单复制、区域截图与 DevTools 检查能力的宿主应使用 `AppRuntime` / `FacadeAppAdapter`。
 

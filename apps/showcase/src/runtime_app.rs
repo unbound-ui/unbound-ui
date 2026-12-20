@@ -259,6 +259,9 @@ impl Application for GalleryApp {
         ctx.theme = crate::theme::kind(self.state.theme);
         crate::pages::settings::sync_effective_backdrop_to_showcase(&mut self.state, ctx);
         ctx.set_locale_enum(self.state.locale);
+        let devtools_policy =
+            unbound_settings::store_devtools_policy(self.state.settings_controller.store());
+        ctx.set_devtools_policy(devtools_policy);
         self.mount_default_tray(ctx);
         let _ = self
             .updater
@@ -989,6 +992,13 @@ impl Application for GalleryApp {
         // 外壳每帧都会从头重建语义树，因此交出一份拷贝可使上一帧保持可检查状态。
         //
         collector.semantics = self.semantics.clone();
+        // 将外壳 `Canvas` 产出的文本 Arena 与裁剪 AABB 快照回传至运行时（同帧共存追加，
+        // 确保展厅内纯画布文本与声明式控件文本均可右键命中复制）。
+        view.set_frame_text_arena(
+            self.text_arena.clone(),
+            self.text_spans.clone(),
+            self.clip_aabbs.clone(),
+        );
         // 将本帧全部可滚动区域（主页面、侧边栏、演示列表卡片、检视台列表）注册至运行时底层基础设施。
         for area in self.scroll_areas() {
             view.register_scroll_area(area);
@@ -1720,5 +1730,77 @@ mod focus_navigation_tests {
             !rt.context().is_focus_within(nav_scope),
             "TabNavigationMode::Once must exit showcase sidebar in a single Tab press"
         );
+    }
+
+    #[test]
+    fn showcase_reports_frame_text_arena_and_hits_canvas_text() {
+        let mut rt = AppRuntime::new(GalleryApp::new(), Vec2::new(1440.0, 900.0));
+        let _ = rt.frame(0.0);
+
+        let arena = rt.last_frame_text_arena();
+        assert!(
+            !arena.text.is_empty(),
+            "showcase must forward Canvas text_arena to AppRuntime::last_frame_text_arena"
+        );
+        assert!(
+            !arena.spans.is_empty(),
+            "showcase must forward Canvas text_spans to AppRuntime::last_frame_text_arena"
+        );
+        let first_span = arena
+            .spans
+            .first()
+            .copied()
+            .unwrap_or(unbound_app::TextHitSpan {
+                rect: unbound_math::Rect::ZERO,
+                clip_idx: u32::MAX,
+                z: 0,
+                start: 0,
+                end: 0,
+            });
+        let hit = arena.hit_test(first_span.rect.center());
+        assert!(
+            hit.is_some_and(|s| !s.is_empty()),
+            "hit_test at a reported span center must return non-empty text"
+        );
+    }
+
+    #[test]
+    fn showcase_syncs_devtools_policy_on_init_and_settings_event() {
+        let mut rt = AppRuntime::new(GalleryApp::new(), Vec2::new(1440.0, 900.0));
+        let _ = rt.frame(0.0);
+        // 默认策略应与 ADR-0074 §1 及 DevToolsAccessPolicy::AlwaysEnabled 一致。
+        assert_eq!(
+            rt.context().devtools_policy,
+            unbound_settings::DevToolsPolicy::Enabled
+        );
+
+        // AppRuntime 不暴露 parts_mut()，在独立 GalleryApp 状态与 AppContext 上验证设置事件同步。
+        let mut app = GalleryApp::new();
+        let mut ctx = AppContext::new(Vec2::new(1440.0, 900.0));
+        app.state.show_devtools = true;
+        crate::pages::settings::apply_settings_event_to_showcase(
+            &mut app.state,
+            &unbound_settings::SettingsEvent::DevToolsPolicyChanged(
+                unbound_settings::DevToolsPolicy::HotkeyOnly,
+            ),
+            &mut ctx,
+        );
+        assert_eq!(
+            ctx.devtools_policy,
+            unbound_settings::DevToolsPolicy::HotkeyOnly
+        );
+
+        crate::pages::settings::apply_settings_event_to_showcase(
+            &mut app.state,
+            &unbound_settings::SettingsEvent::DevToolsPolicyChanged(
+                unbound_settings::DevToolsPolicy::Disabled,
+            ),
+            &mut ctx,
+        );
+        assert_eq!(
+            ctx.devtools_policy,
+            unbound_settings::DevToolsPolicy::Disabled
+        );
+        assert!(!app.state.show_devtools);
     }
 }

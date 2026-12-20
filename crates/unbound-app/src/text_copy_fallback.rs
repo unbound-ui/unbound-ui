@@ -81,7 +81,7 @@ impl FrameTextArena {
         )
     }
 
-    /// 接收本帧 `UiCanvas` 产出的连续文本 Arena 缓冲区与裁剪 AABB 列表。
+    /// 接收本帧 `UiCanvas` 产出的连续文本 Arena 缓冲区与裁剪 AABB 列表（覆盖替换）。
     pub fn replace_from_bufs(
         &mut self,
         text: String,
@@ -91,6 +91,83 @@ impl FrameTextArena {
         self.text = text;
         self.spans = spans;
         self.clip_aabbs = clip_aabbs;
+    }
+
+    /// 在当前帧已有数据基础上共存追加文本 Arena 缓冲区，并对 `clip_idx` 做基址偏移重映射。
+    ///
+    /// 若当前 Arena 为空则直接接管输入缓冲以保持零拷贝快速路径；若非空则追加并重映射
+    /// `start`/`end` 与 `clip_idx`，越界或溢出时降级为 `TEXT_CLIP_NONE`。
+    pub fn extend_from_bufs(
+        &mut self,
+        text: String,
+        spans: Vec<TextHitSpan>,
+        clip_aabbs: Vec<[f32; 4]>,
+    ) {
+        if self.text.is_empty() && self.spans.is_empty() && self.clip_aabbs.is_empty() {
+            self.replace_from_bufs(text, spans, clip_aabbs);
+            return;
+        }
+        let text_base = self.text.len();
+        let clip_base = u32::try_from(self.clip_aabbs.len()).unwrap_or(u32::MAX);
+        self.text.push_str(&text);
+        self.clip_aabbs.extend(clip_aabbs);
+        let clip_len = self.clip_aabbs.len();
+        self.spans.reserve(spans.len());
+        for mut span in spans {
+            span.start = span.start.saturating_add(text_base);
+            span.end = span.end.saturating_add(text_base);
+            if span.clip_idx != TEXT_CLIP_NONE {
+                let remapped = span.clip_idx.saturating_add(clip_base);
+                span.clip_idx = if remapped != TEXT_CLIP_NONE && (remapped as usize) < clip_len {
+                    remapped
+                } else {
+                    TEXT_CLIP_NONE
+                };
+            }
+            self.spans.push(span);
+        }
+    }
+
+    /// 追加单条裁剪 AABB 并返回其索引（对尾部连续相同矩形做 O(1) 去重）。
+    pub fn push_clip_aabb(&mut self, aabb: [f32; 4]) -> u32 {
+        if let Some(last) = self.clip_aabbs.last()
+            && *last == aabb
+            && let Some(last_idx) = self.clip_aabbs.len().checked_sub(1)
+            && let Ok(idx) = u32::try_from(last_idx)
+        {
+            return idx;
+        }
+        let Ok(idx) = u32::try_from(self.clip_aabbs.len()) else {
+            return TEXT_CLIP_NONE;
+        };
+        if idx == TEXT_CLIP_NONE {
+            return TEXT_CLIP_NONE;
+        }
+        self.clip_aabbs.push(aabb);
+        idx
+    }
+
+    /// 追加单条未截断文本命中区间（与 `view.set_frame_text_arena` 共存，绝不清空覆盖）。
+    pub fn push_span(&mut self, rect: Rect, clip_idx: u32, z: u16, text: &str) {
+        if text.is_empty() || rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
+        let safe_clip_idx =
+            if clip_idx != TEXT_CLIP_NONE && (clip_idx as usize) < self.clip_aabbs.len() {
+                clip_idx
+            } else {
+                TEXT_CLIP_NONE
+            };
+        let start = self.text.len();
+        self.text.push_str(text);
+        let end = self.text.len();
+        self.spans.push(TextHitSpan {
+            rect,
+            clip_idx: safe_clip_idx,
+            z,
+            start,
+            end,
+        });
     }
 
     /// 判断当前帧是否未记录任何文本命中区间。
@@ -146,6 +223,8 @@ pub(crate) enum BuiltinTextContextMenuMode {
     Selectable,
     /// 不可选中静态文本与卡片聚合：仅显示复制，隐藏无效的全选按钮。
     CopyOnly,
+    /// 无可复制文本或命中敏感/禁复制节点时的系统组兜底：不含复制/全选，仅由 `emit_context_menu` 注入尾部系统组。
+    SystemOnly,
 }
 
 /// 声明式装配内置文本右键菜单所需的上下文。
@@ -160,6 +239,9 @@ pub(crate) fn compose_builtin_text_menu_items(
     mode: BuiltinTextContextMenuMode,
     strings: &DevToolsStrings,
 ) -> Vec<MenuItem> {
+    if mode == BuiltinTextContextMenuMode::SystemOnly {
+        return Vec::new();
+    }
     let ctx = BuiltinTextMenuCtx { mode, strings };
     let mut composer = MenuComposer::<BuiltinTextMenuCtx<'_>>::new();
     composer.register_fn(|menu_ctx, out| {
@@ -550,5 +632,62 @@ mod tests {
             resolve_a11y_copy_text(&sem, 41, Vec2::new(10.0, 50.0)),
             None
         );
+    }
+
+    #[test]
+    fn compose_builtin_text_menu_system_only_is_empty() {
+        let en = DevToolsStrings::for_locale(DevToolsLocale::EnUs);
+        assert!(
+            compose_builtin_text_menu_items(BuiltinTextContextMenuMode::SystemOnly, en).is_empty()
+        );
+    }
+
+    #[test]
+    fn frame_text_arena_extend_and_push_span_coexist_with_remapped_clips() {
+        let mut arena = FrameTextArena::new();
+        arena.extend_from_bufs(
+            "CanvasText".to_owned(),
+            vec![TextHitSpan {
+                rect: Rect::new(10.0, 10.0, 100.0, 20.0),
+                clip_idx: 0,
+                z: 5,
+                start: 0,
+                end: "CanvasText".len(),
+            }],
+            vec![[0.0, 0.0, 120.0, 40.0]],
+        );
+        arena.extend_from_bufs(
+            "SecondCanvas".to_owned(),
+            vec![TextHitSpan {
+                rect: Rect::new(10.0, 60.0, 100.0, 20.0),
+                clip_idx: 0,
+                z: 5,
+                start: 0,
+                end: "SecondCanvas".len(),
+            }],
+            vec![[0.0, 50.0, 120.0, 90.0]],
+        );
+        let clip_idx = arena.push_clip_aabb([0.0, 100.0, 200.0, 140.0]);
+        arena.push_span(
+            Rect::new(10.0, 110.0, 120.0, 20.0),
+            clip_idx,
+            6,
+            "EmittedInline",
+        );
+
+        assert_eq!(arena.clip_aabbs.len(), 3);
+        assert_eq!(arena.spans.len(), 3);
+        assert_eq!(arena.spans[0].clip_idx, 0);
+        assert_eq!(arena.spans[1].clip_idx, 1);
+        assert_eq!(arena.spans[2].clip_idx, 2);
+        assert_eq!(arena.hit_test(Vec2::new(20.0, 20.0)), Some("CanvasText"));
+        assert_eq!(arena.hit_test(Vec2::new(20.0, 70.0)), Some("SecondCanvas"));
+        assert_eq!(
+            arena.hit_test(Vec2::new(20.0, 120.0)),
+            Some("EmittedInline")
+        );
+        // 相同 clip 尾部 O(1) 去重不重复扩容。
+        assert_eq!(arena.push_clip_aabb([0.0, 100.0, 200.0, 140.0]), clip_idx);
+        assert_eq!(arena.clip_aabbs.len(), 3);
     }
 }

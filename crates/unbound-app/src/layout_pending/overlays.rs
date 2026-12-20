@@ -84,6 +84,11 @@ impl<A: Application> AppRuntime<A> {
                 .copy_payload
                 .as_deref()
                 .is_some_and(|text| !text.is_empty()),
+            crate::text_copy_fallback::BuiltinTextContextMenuMode::SystemOnly => {
+                self.context_menu_screenshot_policy
+                    .injects_context_menu_item(self.devtools_policy)
+                    || self.devtools_policy.injects_context_menu_item()
+            }
         };
         if !has_valid_payload {
             self.builtin_text_context_menu = None;
@@ -92,7 +97,9 @@ impl<A: Application> AppRuntime<A> {
         let strings =
             unbound_devtools::DevToolsStrings::for_locale(self.inspector.devtools().locale);
         let items = crate::text_copy_fallback::compose_builtin_text_menu_items(menu.mode, strings);
-        if items.is_empty() {
+        if items.is_empty()
+            && menu.mode != crate::text_copy_fallback::BuiltinTextContextMenuMode::SystemOnly
+        {
             self.builtin_text_context_menu = None;
             return;
         }
@@ -101,6 +108,7 @@ impl<A: Application> AppRuntime<A> {
         let est_height = match menu.mode {
             crate::text_copy_fallback::BuiltinTextContextMenuMode::Selectable => 72.0,
             crate::text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly => 40.0,
+            crate::text_copy_fallback::BuiltinTextContextMenuMode::SystemOnly => 0.0,
         };
         let raw_desc = unbound_widgets::MenuDesc::new(
             Rect::new(menu.anchor.x, menu.anchor.y, 180.0, est_height),

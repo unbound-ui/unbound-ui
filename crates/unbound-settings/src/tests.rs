@@ -2514,6 +2514,8 @@ fn prompts_and_behavior_serde_roundtrip_persists_only_persistent_and_syncs_devto
     );
 
     let mut state = SettingsStore::default();
+    assert_eq!(store_devtools_policy(&state), DevToolsPolicy::Enabled);
+    assert!(store_devtools_policy(&state).injects_context_menu_item());
     apply_event(
         &mut state,
         &mut SettingsViewState::default(),
