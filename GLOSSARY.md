@@ -320,6 +320,10 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 默认常规帧率上限策略，由平台后端按窗口实时探测其当前所在显示器的刷新率（Win32 走 `MonitorFromWindow` + `EnumDisplaySettingsW`，Wayland 走 `wl_output`，X11 走 RandR，统一钳制至 `24.0..=1000.0 Hz`），并在建窗、`MonitorChanged` 与 `DisplayTopologyChanged` 时自动同步至窗口专属 `FramePacer`，取代固定 `120 Hz` 或主屏硬编码上限。
 *避免使用*：硬编码 `REFRESH_120`、主屏全局刷新率
 
+**帧性能余量（Frame Headroom）**：
+`FramePacer` 随活跃帧持续产出的只读预算余量与瓶颈归因视图（详见 ADR-0157）：基于当前有效帧预算区分 CPU 压力、GPU 压力与 `CpuBound` / `GpuBound` / `Both` 瓶颈归因，在缺乏硬件 GPU 时间戳或处于节流/挂起态时保持安全豁免，并通过滞回窗口向宿主提供稳定的模糊质量档位推荐，而不直接侵入渲染器或布局状态。
+*避免使用*：盲目墙钟降档、瞬时 FPS 抖动切档
+
 ## 滚动与能力边界
 
 **可滚动区域（ScrollableArea）**：

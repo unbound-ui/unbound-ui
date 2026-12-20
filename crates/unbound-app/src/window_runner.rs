@@ -1213,6 +1213,9 @@ impl<A: Application> WindowedRunner<A> {
         self.runtime
             .context_mut()
             .sync_frame_pacing_telemetry(state.pacer.telemetry(now));
+        self.runtime
+            .context_mut()
+            .sync_frame_headroom(state.pacer.frame_headroom(now));
     }
 
     /// 排空应用上下文排队的帧率配置变更与主动交互声明，并回填最新遥测快照。
@@ -1235,6 +1238,9 @@ impl<A: Application> WindowedRunner<A> {
         self.runtime
             .context_mut()
             .sync_frame_pacing_telemetry(state.pacer.telemetry(now));
+        self.runtime
+            .context_mut()
+            .sync_frame_headroom(state.pacer.frame_headroom(now));
     }
 
     /// 无渲染器依赖地刷新内部 `theme_driver` 状态（供主窗隐藏态下自绘托盘菜单读取最新主题与强调色）。
@@ -3426,9 +3432,13 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         state
             .pacer
             .set_actual_present_mode(Some(swapchain.present_mode()));
+        let init_now = Instant::now();
         self.runtime
             .context_mut()
-            .sync_frame_pacing_telemetry(state.pacer.telemetry(Instant::now()));
+            .sync_frame_pacing_telemetry(state.pacer.telemetry(init_now));
+        self.runtime
+            .context_mut()
+            .sync_frame_headroom(state.pacer.frame_headroom(init_now));
         let device_extensions = gpu.enabled_device_extensions.clone();
         let swapchain_format = swapchain.format();
         let mut renderer = match Renderer::new_shared_with_format(
@@ -4879,6 +4889,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         self.runtime
                             .context_mut()
                             .sync_frame_pacing_telemetry(state.pacer.telemetry(presented_at));
+                        self.runtime
+                            .context_mut()
+                            .sync_frame_headroom(state.pacer.frame_headroom(presented_at));
                         self.gpu_recovery_breaker.record_healthy_frame();
                     }
                     Ok(AcquireOutcome::OutOfDate) => {
@@ -4914,6 +4927,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             self.runtime
                 .context_mut()
                 .sync_frame_pacing_telemetry(state.pacer.telemetry(skipped_at));
+            self.runtime
+                .context_mut()
+                .sync_frame_headroom(state.pacer.frame_headroom(skipped_at));
         }
 
         // 新帧成功 present 后立即显窗；若因无交换链/渲染器、OutOfDate 或呈现失败未能 present，

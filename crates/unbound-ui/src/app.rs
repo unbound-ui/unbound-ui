@@ -68,7 +68,9 @@ use unbound_platform::window::{
 use unbound_platform::{
     Extent, FrameHitMetrics, NativeWindow, WindowBackdropMaterial, system_prefers_dark_mode,
 };
-use unbound_platform::{FramePacingConfig, FramePacingTelemetry, resolve_display_refresh_hz};
+use unbound_platform::{
+    FrameHeadroomSnapshot, FramePacingConfig, FramePacingTelemetry, resolve_display_refresh_hz,
+};
 use unbound_theme::{ThemeKind, ThemeLut, ThemeSet, Token};
 use unbound_widgets::overlay::BackdropRequest;
 use unbound_widgets::title_bar::{
@@ -629,6 +631,7 @@ pub struct AppContext {
     pending_frame_pacing_config: Option<FramePacingConfig>,
     pending_interactive_notify: bool,
     frame_pacing_telemetry: FramePacingTelemetry,
+    frame_headroom: FrameHeadroomSnapshot,
     global_drag_state: unbound_workspace::GlobalDragState,
     last_drag_consumed_by_widget: bool,
     pending_ops: Vec<PendingContextOp>,
@@ -681,6 +684,12 @@ impl AppContext {
     #[must_use]
     pub const fn frame_pacing_telemetry(&self) -> FramePacingTelemetry {
         self.frame_pacing_telemetry
+    }
+
+    /// Returns the read-only frame headroom snapshot for the current window.
+    #[must_use]
+    pub const fn frame_headroom(&self) -> FrameHeadroomSnapshot {
+        self.frame_headroom
     }
 
     /// 零拷贝只读访问当前窗口单一事实源的全局拖拽状态快照。
@@ -801,6 +810,11 @@ impl AppContext {
     /// 同步最新帧率节拍遥测快照至门面上下文。
     pub(crate) fn sync_frame_pacing_telemetry(&mut self, telemetry: FramePacingTelemetry) {
         self.frame_pacing_telemetry = telemetry;
+    }
+
+    /// Synchronizes the latest frame headroom snapshot into the facade context.
+    pub(crate) fn sync_frame_headroom(&mut self, headroom: FrameHeadroomSnapshot) {
+        self.frame_headroom = headroom;
     }
 
     /// 整个窗口的逻辑像素矩形。
@@ -1655,6 +1669,7 @@ impl AppContext {
             frame_pacing_telemetry: default_facade_frame_pacing_telemetry(
                 FramePacingConfig::default(),
             ),
+            frame_headroom: FrameHeadroomSnapshot::default_const(),
             global_drag_state: unbound_workspace::GlobalDragState::new(),
             last_drag_consumed_by_widget: false,
             pending_ops: Vec::new(),
@@ -3884,6 +3899,8 @@ impl<A: UnboundApp> RunnerHost<A> {
         state.pacer.set_display_refresh_hz(hz);
         self.ctx
             .sync_frame_pacing_telemetry(state.pacer.telemetry(now));
+        self.ctx
+            .sync_frame_headroom(state.pacer.frame_headroom(now));
     }
 
     /// 排空门面上下文排队的帧率配置变更与主动交互声明，按需标记 Swapchain 重建并回填遥测快照。
@@ -3917,6 +3934,8 @@ impl<A: UnboundApp> RunnerHost<A> {
         }
         self.ctx
             .sync_frame_pacing_telemetry(state.pacer.telemetry(now));
+        self.ctx
+            .sync_frame_headroom(state.pacer.frame_headroom(now));
     }
 }
 
@@ -4206,6 +4225,8 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         let init_now = Instant::now();
         self.ctx
             .sync_frame_pacing_telemetry(state.pacer.telemetry(init_now));
+        self.ctx
+            .sync_frame_headroom(state.pacer.frame_headroom(init_now));
         state.pacer.request_immediate(init_now);
 
         self.gpu = Some(GpuResources {
@@ -5238,6 +5259,7 @@ fn run_app_headless<A: UnboundApp>(
         pending_frame_pacing_config: None,
         pending_interactive_notify: false,
         frame_pacing_telemetry: default_facade_frame_pacing_telemetry(config.frame_pacing),
+        frame_headroom: FrameHeadroomSnapshot::default_const(),
         global_drag_state: unbound_workspace::GlobalDragState::new(),
         last_drag_consumed_by_widget: false,
         pending_ops: Vec::new(),
@@ -5572,6 +5594,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         pending_frame_pacing_config: None,
         pending_interactive_notify: false,
         frame_pacing_telemetry: default_facade_frame_pacing_telemetry(config.frame_pacing),
+        frame_headroom: FrameHeadroomSnapshot::default_const(),
         global_drag_state: unbound_workspace::GlobalDragState::new(),
         last_drag_consumed_by_widget: false,
         pending_ops: Vec::new(),
@@ -5740,6 +5763,7 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
             frame_pacing_telemetry: default_facade_frame_pacing_telemetry(
                 FramePacingConfig::default(),
             ),
+            frame_headroom: FrameHeadroomSnapshot::default_const(),
             global_drag_state: unbound_workspace::GlobalDragState::new(),
             last_drag_consumed_by_widget: false,
             pending_ops: Vec::new(),
@@ -5810,6 +5834,7 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
         self.ui_ctx.frame_pacing_config = rt_ctx.frame_pacing_config();
         self.ui_ctx
             .sync_frame_pacing_telemetry(rt_ctx.frame_pacing_telemetry());
+        self.ui_ctx.sync_frame_headroom(rt_ctx.frame_headroom());
         self.ui_ctx.global_drag_state = rt_ctx.global_drag_state().clone();
         self.ui_ctx.last_drag_consumed_by_widget = rt_ctx.last_drag_consumed_by_widget();
     }
@@ -6179,6 +6204,7 @@ mod tests {
             frame_pacing_telemetry: default_facade_frame_pacing_telemetry(
                 FramePacingConfig::default(),
             ),
+            frame_headroom: FrameHeadroomSnapshot::default_const(),
             global_drag_state: unbound_workspace::GlobalDragState::new(),
             last_drag_consumed_by_widget: false,
             pending_ops: Vec::new(),
@@ -6540,6 +6566,7 @@ mod tests {
             frame_pacing_telemetry: default_facade_frame_pacing_telemetry(
                 FramePacingConfig::default(),
             ),
+            frame_headroom: FrameHeadroomSnapshot::default_const(),
             global_drag_state: unbound_workspace::GlobalDragState::new(),
             last_drag_consumed_by_widget: false,
             pending_ops: Vec::new(),
