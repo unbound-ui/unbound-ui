@@ -179,8 +179,9 @@ pub use swapchain::{
 };
 pub use tile_atlas::TileAtlasPageInfo;
 pub use timing::{
-    DynamicTimestampPool, FrameTiming, MAX_QUERIES_PER_FRAME, RetiredTimingFrame, TimestampScope,
-    resolve_event_gpu_ms, timestamp_elapsed_ms, timestamp_tick_delta,
+    DynamicTimestampPool, FrameTiming, LightweightGpuTiming, MAX_QUERIES_PER_FRAME,
+    RetiredTimingFrame, TimestampScope, resolve_event_gpu_ms, resolve_lightweight_gpu_timing,
+    timestamp_elapsed_ms, timestamp_tick_delta,
 };
 pub use tlsf::{
     AllocError, MIN_BLOCK, Tlsf, TlsfBlockSegment, TlsfBlockState, TlsfBucketCell, TlsfStats,
@@ -238,7 +239,7 @@ pub use replay::{
     select_segment_primitives,
 };
 pub use texture_blur::{
-    DEFAULT_MAX_BLUR_RADIUS, KawasePassKind, KawasePassStep, MAX_KAWASE_ROUNDS,
+    BlurQualityTier, DEFAULT_MAX_BLUR_RADIUS, KawasePassKind, KawasePassStep, MAX_KAWASE_ROUNDS,
     MAX_SUB_REGION_BLUR_SLOTS, MIN_TWO_LEVEL_EXTENT, TextureBlurParams, TextureBlurPlan,
     TextureBlurSlotTracker, TextureBlurSourceKey, TextureBlurSyncDecision, quantize_blur_radius,
 };

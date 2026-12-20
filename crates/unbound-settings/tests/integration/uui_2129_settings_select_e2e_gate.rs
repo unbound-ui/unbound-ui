@@ -648,6 +648,7 @@ fn builtin_settings_disabled_select_options_e2e_guard_and_tooltip_whitelist() {
             actual_present_mode: Some(PresentMode::Fifo),
             interactive_boost_active: false,
             measured_present_fps: 143.5,
+            ..FramePacingTelemetry::default()
         };
 
         let mut rt = AppRuntime::new(

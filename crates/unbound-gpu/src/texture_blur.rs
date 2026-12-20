@@ -44,7 +44,44 @@ pub fn quantize_blur_radius(radius: f32) -> u32 {
     (clamped * 100.0).round() as u32
 }
 
-/// 零拷贝模糊源纹理缓存键：区分源纹理槽位、图集页内归一化 UV 子区域以及量化模糊半径。
+/// 零拷贝纹理模糊输出分辨率与金字塔抗混叠质量档位。
+///
+/// 默认档位为 [`Self::Low`]（`512px`），保持既有非视频调用方的显存开销；
+/// 高分辨率动态源可显式切换至 [`Self::Medium`] 或 [`Self::High`]，输出尺寸始终按源尺寸
+/// 等比钳制，不会放大低分辨率源图。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BlurQualityTier {
+    /// 超低档位：输出长边上限 `256px`。
+    UltraLow,
+    /// 低档位（默认）：输出长边上限 `512px`。
+    #[default]
+    Low,
+    /// 中档位：输出长边上限 `1024px`。
+    Medium,
+    /// 高档位：输出长边上限 `1920px`，并收敛降采样策略与采样偏移以抑制动态边缘混叠。
+    High,
+}
+
+impl BlurQualityTier {
+    /// 返回当前档位允许的模糊输出纹理最大长边像素数。
+    #[must_use]
+    pub const fn max_output_extent(self) -> u32 {
+        match self {
+            Self::UltraLow => 256,
+            Self::Low => 512,
+            Self::Medium => 1024,
+            Self::High => 1920,
+        }
+    }
+
+    /// 是否为高画质低混叠档位（[`Self::Medium`] 或 [`Self::High`]）。
+    #[must_use]
+    pub const fn is_low_aliasing(self) -> bool {
+        matches!(self, Self::Medium | Self::High)
+    }
+}
+
+/// 零拷贝模糊源纹理缓存键：区分源纹理槽位、图集页内归一化 UV 子区域、量化模糊半径与质量档位。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TextureBlurSourceKey {
     /// 源纹理 Bindless 槽位索引。
@@ -53,41 +90,66 @@ pub struct TextureBlurSourceKey {
     pub uv_rect_bits: [u32; 4],
     /// 归一化并按 `0.01` 逻辑像素量化后的模糊半径（`0` 表示未指定半径或直通）。
     pub radius_centipx: u32,
+    /// 零拷贝模糊质量档位（避免不同输出上限或抗混叠规划彼此命中陈旧缓存）。
+    pub quality_tier: BlurQualityTier,
 }
 
 impl TextureBlurSourceKey {
     /// 全幅归一化 UV 矩形常量 `[0.0, 0.0, 1.0, 1.0]`。
     pub const FULL_UV_RECT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
-    /// 构造整张纹理（全幅 `[0.0, 0.0, 1.0, 1.0]`）对应的默认模糊缓存键（`radius_centipx = 0`）。
+    /// 构造整张纹理（全幅 `[0.0, 0.0, 1.0, 1.0]`）对应的默认模糊缓存键（`radius_centipx = 0`，[`BlurQualityTier::Low`]）。
     #[must_use]
     pub fn full(source_slot: u32) -> Self {
-        Self::full_with_radius(source_slot, 0.0)
+        Self::full_with_radius_and_tier(source_slot, 0.0, BlurQualityTier::Low)
     }
 
-    /// 构造整张纹理（全幅 `[0.0, 0.0, 1.0, 1.0]`）及指定模糊半径对应的缓存键。
+    /// 构造整张纹理（全幅 `[0.0, 0.0, 1.0, 1.0]`）及指定模糊半径对应的缓存键（默认 [`BlurQualityTier::Low`]）。
     #[must_use]
     pub fn full_with_radius(source_slot: u32, radius: f32) -> Self {
+        Self::full_with_radius_and_tier(source_slot, radius, BlurQualityTier::Low)
+    }
+
+    /// 构造整张纹理、指定模糊半径与质量档位对应的缓存键。
+    #[must_use]
+    pub fn full_with_radius_and_tier(
+        source_slot: u32,
+        radius: f32,
+        quality_tier: BlurQualityTier,
+    ) -> Self {
         Self {
             source_slot,
             uv_rect_bits: Self::FULL_UV_RECT.map(f32::to_bits),
             radius_centipx: quantize_blur_radius(radius),
+            quality_tier,
         }
     }
 
     /// 构造指定图集子区域对应的默认模糊缓存键（自动将 `-0.0` 与非有限值归一化为 `0.0`）。
     #[must_use]
     pub fn sub_rect(source_slot: u32, uv_rect: [f32; 4]) -> Self {
-        Self::sub_rect_with_radius(source_slot, uv_rect, 0.0)
+        Self::sub_rect_with_radius_and_tier(source_slot, uv_rect, 0.0, BlurQualityTier::Low)
     }
 
     /// 构造指定图集子区域及模糊半径对应的缓存键（自动将 `-0.0` 与非有限值归一化为 `0.0`）。
     #[must_use]
     pub fn sub_rect_with_radius(source_slot: u32, uv_rect: [f32; 4], radius: f32) -> Self {
+        Self::sub_rect_with_radius_and_tier(source_slot, uv_rect, radius, BlurQualityTier::Low)
+    }
+
+    /// 构造指定图集子区域、模糊半径及质量档位对应的缓存键。
+    #[must_use]
+    pub fn sub_rect_with_radius_and_tier(
+        source_slot: u32,
+        uv_rect: [f32; 4],
+        radius: f32,
+        quality_tier: BlurQualityTier,
+    ) -> Self {
         Self {
             source_slot,
             uv_rect_bits: uv_rect.map(normalize_uv_bits),
             radius_centipx: quantize_blur_radius(radius),
+            quality_tier,
         }
     }
 
@@ -95,6 +157,13 @@ impl TextureBlurSourceKey {
     #[must_use]
     pub fn with_radius(mut self, radius: f32) -> Self {
         self.radius_centipx = quantize_blur_radius(radius);
+        self
+    }
+
+    /// 附带质量档位返回新的缓存键。
+    #[must_use]
+    pub const fn with_quality_tier(mut self, quality_tier: BlurQualityTier) -> Self {
+        self.quality_tier = quality_tier;
         self
     }
 
@@ -126,6 +195,8 @@ pub struct TextureBlurParams {
     pub darken_alpha: f32,
     /// 暗化层 RGBA8 颜色（默认纯黑 `[0, 0, 0, 255]`）。
     pub darken_color: [u8; 4],
+    /// 零拷贝模糊质量档位（默认 [`BlurQualityTier::Low`]，即 `512px` 输出长边上限）。
+    pub quality_tier: BlurQualityTier,
 }
 
 impl Default for TextureBlurParams {
@@ -140,15 +211,17 @@ impl TextureBlurParams {
         radius: 0.0,
         darken_alpha: 0.0,
         darken_color: [0, 0, 0, 255],
+        quality_tier: BlurQualityTier::Low,
     };
 
-    /// 以指定模糊半径构造参数，默认无暗化叠加。
+    /// 以指定模糊半径构造参数，默认无暗化叠加且质量档位为 [`BlurQualityTier::Low`]。
     #[must_use]
     pub const fn new(radius: f32) -> Self {
         Self {
             radius,
             darken_alpha: 0.0,
             darken_color: [0, 0, 0, 255],
+            quality_tier: BlurQualityTier::Low,
         }
     }
 
@@ -174,6 +247,19 @@ impl TextureBlurParams {
         self
     }
 
+    /// 设置零拷贝模糊质量档位。
+    #[must_use]
+    pub const fn with_quality_tier(mut self, quality_tier: BlurQualityTier) -> Self {
+        self.quality_tier = quality_tier;
+        self
+    }
+
+    /// 返回当前参数允许的最大模糊输出长边像素数。
+    #[must_use]
+    pub const fn max_output_extent(self) -> u32 {
+        self.quality_tier.max_output_extent()
+    }
+
     /// 返回清理非有限值与越界值后的归一化参数。
     #[must_use]
     pub fn normalized(self) -> Self {
@@ -191,6 +277,7 @@ impl TextureBlurParams {
             radius,
             darken_alpha,
             darken_color: self.darken_color,
+            quality_tier: self.quality_tier,
         }
     }
 
@@ -300,6 +387,8 @@ pub struct TextureBlurPlan {
     pub darken_alpha: f32,
     /// 暗化层 RGBA8 颜色。
     pub darken_color: [u8; 4],
+    /// 生成该计划时使用的质量档位。
+    pub quality_tier: BlurQualityTier,
 }
 
 impl TextureBlurPlan {
@@ -320,6 +409,7 @@ impl TextureBlurPlan {
                 steps: Vec::new(),
                 darken_alpha,
                 darken_color: norm.darken_color,
+                quality_tier: norm.quality_tier,
             };
         }
 
@@ -327,34 +417,66 @@ impl TextureBlurPlan {
         let can_two_levels =
             source_width >= MIN_TWO_LEVEL_EXTENT && source_height >= MIN_TWO_LEVEL_EXTENT;
         let source_size = (source_width, source_height);
+        let half_res = ((source_width / 2).max(1), (source_height / 2).max(1));
         // 连续半径分段映射：
         // - 微弱模糊（<= 4.0）：保持全分辨率 1 轮轻量柔化与亚像素偏移，避免小半径一上来就因降采样而过糊；
         // - 轻中模糊（4.0..=18.0）：半分辨率 1 轮平滑过渡；
-        // - 中高模糊（18.0..=48.0）：2 轮双级金字塔拉开中段层次；
-        // - 重度模糊（> 48.0）：3 轮双级金字塔持续扩展大范围散焦光晕。
-        let (rounds, use_two_levels, half_size, step_radius) = if r <= 4.0 {
-            (1, false, source_size, (r * 0.25).clamp(0.08, 1.0))
-        } else if r <= 18.0 {
-            (
-                1,
-                false,
-                ((source_width / 2).max(1), (source_height / 2).max(1)),
-                0.35 + (r - 4.0) * 0.14,
-            )
-        } else if r <= 48.0 {
-            (
-                2,
-                can_two_levels,
-                ((source_width / 2).max(1), (source_height / 2).max(1)),
-                0.75 + (r - 18.0) * 0.075,
-            )
-        } else {
-            (
-                MAX_KAWASE_ROUNDS,
-                can_two_levels,
-                ((source_width / 2).max(1), (source_height / 2).max(1)),
-                1.6 + (r - 48.0) * 0.075,
-            )
+        // - 中高模糊（18.0..=48.0）：2 轮金字塔拉开中段层次（High 档位收敛为单级半分辨率抑制时间混叠）；
+        // - 重度模糊（> 48.0）：3 轮双级金字塔持续扩展大范围散焦光晕，High/Medium 收敛采样偏移上限。
+        let (rounds, use_two_levels, half_size, step_radius) = match norm.quality_tier {
+            BlurQualityTier::High => {
+                if r <= 4.0 {
+                    (1, false, source_size, (r * 0.25).clamp(0.08, 1.0))
+                } else if r <= 18.0 {
+                    (1, false, half_res, (0.35 + (r - 4.0) * 0.07).min(1.35))
+                } else if r <= 48.0 {
+                    (2, false, half_res, (0.70 + (r - 18.0) * 0.022).min(1.35))
+                } else {
+                    (
+                        MAX_KAWASE_ROUNDS,
+                        can_two_levels,
+                        half_res,
+                        (0.95 + (r - 48.0) * 0.005).min(1.35),
+                    )
+                }
+            }
+            BlurQualityTier::Medium => {
+                if r <= 4.0 {
+                    (1, false, source_size, (r * 0.25).clamp(0.08, 1.0))
+                } else if r <= 18.0 {
+                    (1, false, half_res, (0.35 + (r - 4.0) * 0.08).min(1.35))
+                } else if r <= 48.0 {
+                    (
+                        2,
+                        can_two_levels,
+                        half_res,
+                        (0.65 + (r - 18.0) * 0.023).min(1.35),
+                    )
+                } else {
+                    (
+                        MAX_KAWASE_ROUNDS,
+                        can_two_levels,
+                        half_res,
+                        (1.05 + (r - 48.0) * 0.004).min(1.45),
+                    )
+                }
+            }
+            BlurQualityTier::Low | BlurQualityTier::UltraLow => {
+                if r <= 4.0 {
+                    (1, false, source_size, (r * 0.25).clamp(0.08, 1.0))
+                } else if r <= 18.0 {
+                    (1, false, half_res, 0.35 + (r - 4.0) * 0.14)
+                } else if r <= 48.0 {
+                    (2, can_two_levels, half_res, 0.75 + (r - 18.0) * 0.075)
+                } else {
+                    (
+                        MAX_KAWASE_ROUNDS,
+                        can_two_levels,
+                        half_res,
+                        1.6 + (r - 48.0) * 0.075,
+                    )
+                }
+            }
         };
         let quarter_size =
             use_two_levels.then_some(((source_width / 4).max(1), (source_height / 4).max(1)));
@@ -363,8 +485,13 @@ impl TextureBlurPlan {
         let mut steps = Vec::with_capacity((rounds as usize) * steps_per_round);
         for round in 0..rounds {
             let base = (round as usize) * 4;
-            // 随着轮次推进微调采样核偏移，衰减高频棋盘格伪影。
-            let round_offset = step_radius * (1.0 + round as f32 * 0.15);
+            // 随着轮次推进微调采样核偏移，衰减高频棋盘格伪影；
+            // 高画质档位收敛单步偏移上限，避免动态视频边缘跨纹素欠采样产生闪烁。
+            let round_offset = if norm.quality_tier.is_low_aliasing() {
+                (step_radius * (1.0 + round as f32 * 0.10)).min(1.75)
+            } else {
+                step_radius * (1.0 + round as f32 * 0.15)
+            };
             steps.push(KawasePassStep {
                 kind: KawasePassKind::Downsample,
                 descriptor_set_index: base,
@@ -421,6 +548,7 @@ impl TextureBlurPlan {
             steps,
             darken_alpha,
             darken_color: norm.darken_color,
+            quality_tier: norm.quality_tier,
         }
     }
 }
@@ -511,7 +639,11 @@ impl TextureBlurSlotTracker {
         params: TextureBlurParams,
     ) -> TextureBlurSyncDecision {
         self.evaluate_region(
-            TextureBlurSourceKey::full_with_radius(source_slot, params.radius),
+            TextureBlurSourceKey::full_with_radius_and_tier(
+                source_slot,
+                params.radius,
+                params.quality_tier,
+            ),
             width,
             height,
             source_generation,
@@ -541,6 +673,7 @@ impl TextureBlurSlotTracker {
                 if entry.source_generation == source_generation
                     && quantize_blur_radius(entry.params.radius)
                         == quantize_blur_radius(norm.radius)
+                    && entry.params.quality_tier == norm.quality_tier
                 {
                     return TextureBlurSyncDecision::Cached {
                         output_slot: entry.output_slot,
@@ -582,7 +715,11 @@ impl TextureBlurSlotTracker {
         params: TextureBlurParams,
     ) {
         let _ = self.commit_region(
-            TextureBlurSourceKey::full_with_radius(source_slot, params.radius),
+            TextureBlurSourceKey::full_with_radius_and_tier(
+                source_slot,
+                params.radius,
+                params.quality_tier,
+            ),
             output_slot,
             width,
             height,
@@ -638,7 +775,7 @@ impl TextureBlurSlotTracker {
         evicted
     }
 
-    /// 查询全幅源槽位当前绑定的模糊输出槽位（存在多半径时返回最近使用的全幅条目）。
+    /// 查询全幅源槽位当前绑定的模糊输出槽位（存在多半径/多档位时返回最近使用的全幅条目）。
     #[must_use]
     pub fn output_slot_for(&self, source_slot: u32) -> Option<u32> {
         self.entries
@@ -648,10 +785,39 @@ impl TextureBlurSlotTracker {
             .map(|(_, entry)| entry.output_slot)
     }
 
-    /// 按指定模糊半径查询全幅源槽位当前绑定的模糊输出槽位。
+    /// 按源槽位查询上一有效模糊输出槽位（在质量档位切换或半径重算尚未提交前保留旧槽位）。
+    ///
+    /// 优先返回最近使用的全幅条目；若无全幅条目，则退回该源槽位最近使用的任意有效模糊条目。
+    #[must_use]
+    pub fn previous_output_slot_for(&self, source_slot: u32) -> Option<u32> {
+        self.output_slot_for(source_slot).or_else(|| {
+            self.entries
+                .iter()
+                .filter(|(k, _)| k.source_slot == source_slot)
+                .max_by_key(|(_, entry)| entry.last_used_seq)
+                .map(|(_, entry)| entry.output_slot)
+        })
+    }
+
+    /// 按指定模糊半径查询全幅源槽位当前绑定的模糊输出槽位（默认 [`BlurQualityTier::Low`]）。
     #[must_use]
     pub fn output_slot_for_radius(&self, source_slot: u32, radius: f32) -> Option<u32> {
-        self.output_slot_for_region(TextureBlurSourceKey::full_with_radius(source_slot, radius))
+        self.output_slot_for_radius_and_tier(source_slot, radius, BlurQualityTier::Low)
+    }
+
+    /// 按指定模糊半径与质量档位查询全幅源槽位当前绑定的模糊输出槽位。
+    #[must_use]
+    pub fn output_slot_for_radius_and_tier(
+        &self,
+        source_slot: u32,
+        radius: f32,
+        quality_tier: BlurQualityTier,
+    ) -> Option<u32> {
+        self.output_slot_for_region(TextureBlurSourceKey::full_with_radius_and_tier(
+            source_slot,
+            radius,
+            quality_tier,
+        ))
     }
 
     /// 查询指定源子区域键当前绑定的模糊输出槽位。
@@ -1019,5 +1185,129 @@ mod tests {
         removed.sort_unstable();
         assert_eq!(removed, vec![70, 71]);
         assert!(tracker.is_empty());
+    }
+
+    #[test]
+    fn quality_tier_max_output_extents_and_default_compatibility() {
+        assert_eq!(BlurQualityTier::default(), BlurQualityTier::Low);
+        assert_eq!(BlurQualityTier::UltraLow.max_output_extent(), 256);
+        assert_eq!(BlurQualityTier::Low.max_output_extent(), 512);
+        assert_eq!(BlurQualityTier::Medium.max_output_extent(), 1024);
+        assert_eq!(BlurQualityTier::High.max_output_extent(), 1920);
+        assert!(!BlurQualityTier::UltraLow.is_low_aliasing());
+        assert!(!BlurQualityTier::Low.is_low_aliasing());
+        assert!(BlurQualityTier::Medium.is_low_aliasing());
+        assert!(BlurQualityTier::High.is_low_aliasing());
+
+        assert_eq!(TextureBlurParams::NONE.quality_tier, BlurQualityTier::Low);
+        assert_eq!(TextureBlurParams::NONE.max_output_extent(), 512);
+        let high = TextureBlurParams::new(24.0).with_quality_tier(BlurQualityTier::High);
+        assert_eq!(high.quality_tier, BlurQualityTier::High);
+        assert_eq!(high.max_output_extent(), 1920);
+        assert_eq!(high.normalized().quality_tier, BlurQualityTier::High);
+    }
+
+    #[test]
+    fn high_and_medium_tiers_converge_step_radius_and_downsample_levels() {
+        let low_mid = TextureBlurPlan::compute(
+            1920,
+            1080,
+            TextureBlurParams::new(32.0).with_quality_tier(BlurQualityTier::Low),
+        );
+        let high_mid = TextureBlurPlan::compute(
+            1920,
+            1080,
+            TextureBlurParams::new(32.0).with_quality_tier(BlurQualityTier::High),
+        );
+        assert!(low_mid.use_two_levels);
+        assert!(!high_mid.use_two_levels);
+        assert_eq!(high_mid.quarter_size, None);
+        assert_eq!(high_mid.rounds, 2);
+        assert_eq!(high_mid.steps.len(), 4);
+        assert!(high_mid.step_radius < low_mid.step_radius);
+        for step in &high_mid.steps {
+            assert!(step.offset_radius <= 1.75);
+            assert!(step.descriptor_set_index < 12);
+        }
+
+        let low_large = TextureBlurPlan::compute(
+            1920,
+            1080,
+            TextureBlurParams::new(96.0).with_quality_tier(BlurQualityTier::Low),
+        );
+        let medium_large = TextureBlurPlan::compute(
+            1920,
+            1080,
+            TextureBlurParams::new(96.0).with_quality_tier(BlurQualityTier::Medium),
+        );
+        let high_large = TextureBlurPlan::compute(
+            1920,
+            1080,
+            TextureBlurParams::new(96.0).with_quality_tier(BlurQualityTier::High),
+        );
+        assert_eq!(high_large.quality_tier, BlurQualityTier::High);
+        assert_eq!(medium_large.quality_tier, BlurQualityTier::Medium);
+        assert!(high_large.step_radius < low_large.step_radius);
+        assert!(medium_large.step_radius < low_large.step_radius);
+        for step in high_large.steps.iter().chain(medium_large.steps.iter()) {
+            assert!(step.offset_radius <= 1.75);
+            assert!(step.descriptor_set_index < 12);
+        }
+        assert_eq!(
+            high_large.steps.last().map(|s| s.dst_size),
+            Some((1920, 1080))
+        );
+    }
+
+    #[test]
+    fn slot_tracker_isolates_quality_tiers_and_retains_previous_slot_during_switch() {
+        let mut tracker = TextureBlurSlotTracker::new();
+        let low = TextureBlurParams::new(24.0).with_quality_tier(BlurQualityTier::Low);
+        let high = TextureBlurParams::new(24.0).with_quality_tier(BlurQualityTier::High);
+
+        let key_low =
+            TextureBlurSourceKey::full_with_radius_and_tier(48, 24.0, BlurQualityTier::Low);
+        let key_high =
+            TextureBlurSourceKey::full_with_radius_and_tier(48, 24.0, BlurQualityTier::High);
+        assert_ne!(key_low, key_high);
+
+        // 先提交 Low 档位模糊槽位 80。
+        tracker.commit(48, 80, 1920, 1080, 1, low);
+        assert_eq!(
+            tracker.output_slot_for_radius_and_tier(48, 24.0, BlurQualityTier::Low),
+            Some(80)
+        );
+        assert_eq!(tracker.previous_output_slot_for(48), Some(80));
+
+        // 切换至 High 档位时不得命中 Low 缓存，且不得提前将旧槽位 80 标为 stale。
+        assert!(matches!(
+            tracker.evaluate(48, 1920, 1080, 1, high),
+            TextureBlurSyncDecision::AllocateAndBlur {
+                stale_output_slot: None,
+                ..
+            }
+        ));
+        assert_eq!(tracker.previous_output_slot_for(48), Some(80));
+        assert_eq!(
+            tracker.output_slot_for_radius_and_tier(48, 24.0, BlurQualityTier::High),
+            None
+        );
+
+        // High 档位提交槽位 81 后，上一有效槽位更新为 81，且 Low 槽位仍可按档位精确查询。
+        tracker.commit(48, 81, 1920, 1080, 1, high);
+        assert_eq!(
+            tracker.evaluate(48, 1920, 1080, 1, high),
+            TextureBlurSyncDecision::Cached { output_slot: 81 }
+        );
+        assert_eq!(
+            tracker.evaluate(48, 1920, 1080, 1, low),
+            TextureBlurSyncDecision::Cached { output_slot: 80 }
+        );
+        assert_eq!(tracker.previous_output_slot_for(48), Some(81));
+
+        let mut removed = tracker.remove_all_for_source(48);
+        removed.sort_unstable();
+        assert_eq!(removed, vec![80, 81]);
+        assert_eq!(tracker.previous_output_slot_for(48), None);
     }
 }

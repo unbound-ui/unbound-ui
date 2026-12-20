@@ -121,6 +121,57 @@ pub struct RetiredTimingFrame {
     pub frame_timing: Option<FrameTiming>,
 }
 
+/// 极轻量常驻 GPU 耗时读回快照（仅记录帧起止与可选纹理模糊 Pass 起止）。
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct LightweightGpuTiming {
+    /// 整帧 GPU 耗时（毫秒）。
+    pub frame_ms: f32,
+    /// 本帧纹理模糊 Pass 的 GPU 耗时（毫秒）；本帧未执行纹理模糊 Pass 时为 `None`。
+    pub blur_pass_ms: Option<f32>,
+    /// 硬件队列族是否支持 `TIMESTAMP_QUERY`。
+    pub timestamp_query_supported: bool,
+    /// 单调递增样本序号；仅在成功读回新鲜退役 GPU 样本时递增。
+    pub sample_seq: u64,
+}
+
+/// 由原始 64 位时间戳切片与槽位标记解析极轻量 GPU 耗时样本。
+///
+/// - 硬件不支持时间戳或帧起止标记缺失/倒退时返回 `None`；
+/// - 模糊 Pass 起止标记缺失或无效时仅将 `blur_pass_ms` 置为 `None`，不影响整帧耗时。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "stateless pure resolver requires explicit query indices, raw ticks, valid bits, and timestamp period"
+)]
+#[must_use]
+pub fn resolve_lightweight_gpu_timing(
+    frame_start: Option<u32>,
+    frame_end: Option<u32>,
+    blur_start: Option<u32>,
+    blur_end: Option<u32>,
+    raw_ticks: &[u64],
+    valid_bits: u32,
+    period_ns: f32,
+    timestamp_supported: bool,
+    next_seq: u64,
+) -> Option<LightweightGpuTiming> {
+    if !timestamp_supported {
+        return None;
+    }
+    let pair_ms = |s: Option<u32>, e: Option<u32>| -> Option<f32> {
+        let start = raw_ticks.get(s? as usize).copied()?;
+        let end = raw_ticks.get(e? as usize).copied()?;
+        timestamp_elapsed_ms(start, end, valid_bits, period_ns)
+    };
+    let frame_ms = pair_ms(frame_start, frame_end)?;
+    let blur_pass_ms = pair_ms(blur_start, blur_end);
+    Some(LightweightGpuTiming {
+        frame_ms,
+        blur_pass_ms,
+        timestamp_query_supported: true,
+        sample_seq: next_seq,
+    })
+}
+
 /// 单个在飞帧槽位的纯状态记录（同时用于无 GPU 单元测试与真实池管理）。
 #[derive(Clone, Debug, Default)]
 struct DynamicSlotState {
@@ -134,6 +185,16 @@ struct DynamicSlotState {
     initialized: bool,
     /// 是否存在已录制且尚未读回的退役查询。
     pending_readback: bool,
+    /// 本帧是否以轻量常驻模式录制了起止时间戳。
+    lightweight_active: bool,
+    /// 轻量模式：帧起始时间戳槽位索引。
+    lightweight_frame_start: Option<u32>,
+    /// 轻量模式：帧结束时间戳槽位索引。
+    lightweight_frame_end: Option<u32>,
+    /// 轻量模式：纹理模糊 Pass 起始时间戳槽位索引。
+    lightweight_blur_start: Option<u32>,
+    /// 轻量模式：纹理模糊 Pass 结束时间戳槽位索引。
+    lightweight_blur_end: Option<u32>,
     /// 本帧录制的逻辑 `PassScope` 事件树骨架。
     events: Vec<PassEventNode>,
 }
@@ -147,9 +208,12 @@ pub struct DynamicTimestampPool {
     valid_bits: u32,
     timestamp_supported: bool,
     enabled: bool,
+    lightweight_enabled: bool,
     slots: Vec<DynamicSlotState>,
     last_timing: Option<FrameTiming>,
     last_retired: Option<RetiredTimingFrame>,
+    last_lightweight: Option<LightweightGpuTiming>,
+    lightweight_sample_seq: u64,
 }
 
 impl DynamicTimestampPool {
@@ -196,18 +260,24 @@ impl DynamicTimestampPool {
             valid_bits: gpu.families.timestamp_valid_bits,
             timestamp_supported,
             enabled: false,
+            lightweight_enabled: false,
             slots,
             last_timing: None,
             last_retired: None,
+            last_lightweight: None,
+            lightweight_sample_seq: 0,
         })
     }
 
-    /// 启停动态时间戳与事件树采集；关闭时清空缓存并确保零查询/零重置。
+    /// 启停动态时间戳与事件树采集；关闭时清空缓存并确保零全量事件树采集。
+    /// 若轻量常驻模式仍开启，则保留各槽位待读回标记以免丢弃轻量样本。
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
         if !enabled {
             for s in &mut self.slots {
-                s.pending_readback = false;
+                if !self.lightweight_enabled {
+                    s.pending_readback = false;
+                }
                 s.events.clear();
                 s.truncated = false;
             }
@@ -216,9 +286,42 @@ impl DynamicTimestampPool {
         }
     }
 
+    /// 启停极轻量常驻 GPU 计时模式（仅记录帧起止与纹理模糊 Pass 起止，独立于全量事件树采集）。
+    pub fn set_lightweight_enabled(&mut self, enabled: bool) {
+        self.lightweight_enabled = enabled;
+        if !enabled {
+            for s in &mut self.slots {
+                s.lightweight_active = false;
+                s.lightweight_frame_start = None;
+                s.lightweight_frame_end = None;
+                s.lightweight_blur_start = None;
+                s.lightweight_blur_end = None;
+                if !self.enabled {
+                    s.pending_readback = false;
+                }
+            }
+            self.last_lightweight = None;
+        }
+    }
+
     #[must_use]
     pub const fn is_enabled(&self) -> bool {
         self.enabled
+    }
+
+    #[must_use]
+    pub const fn is_lightweight_enabled(&self) -> bool {
+        self.lightweight_enabled
+    }
+
+    #[must_use]
+    pub const fn last_lightweight(&self) -> Option<LightweightGpuTiming> {
+        self.last_lightweight
+    }
+
+    #[must_use]
+    pub const fn lightweight_sample_seq(&self) -> u64 {
+        self.lightweight_sample_seq
     }
 
     #[must_use]
@@ -256,7 +359,7 @@ impl DynamicTimestampPool {
         cmd: vk::CommandBuffer,
         slot: usize,
     ) -> Result<(), GpuError> {
-        if !self.enabled {
+        if !self.enabled && !self.lightweight_enabled {
             return Ok(());
         }
         let slot_idx = slot % self.slots.len();
@@ -290,6 +393,11 @@ impl DynamicTimestampPool {
         state.used_marks = 0;
         state.truncated = false;
         state.pending_readback = true;
+        state.lightweight_active = self.lightweight_enabled;
+        state.lightweight_frame_start = None;
+        state.lightweight_frame_end = None;
+        state.lightweight_blur_start = None;
+        state.lightweight_blur_end = None;
         state.events.clear();
         Ok(())
     }
@@ -307,7 +415,10 @@ impl DynamicTimestampPool {
         slot: usize,
         stage: vk::PipelineStageFlags,
     ) -> Option<u32> {
-        if !self.enabled || !self.timestamp_supported || self.pool == vk::QueryPool::null() {
+        if (!self.enabled && !self.lightweight_enabled)
+            || !self.timestamp_supported
+            || self.pool == vk::QueryPool::null()
+        {
             return None;
         }
         let slot_idx = slot % self.slots.len();
@@ -327,6 +438,81 @@ impl DynamicTimestampPool {
             gpu.device.cmd_write_timestamp(cmd, stage, self.pool, query);
         }
         Some(local_mark)
+    }
+
+    /// 轻量模式：写入帧起始时间戳标记。
+    ///
+    /// # Safety
+    /// 调用方须保证 `cmd` 处于录制状态且属于 `gpu`。
+    pub unsafe fn write_lightweight_frame_start(
+        &mut self,
+        gpu: &Gpu,
+        cmd: vk::CommandBuffer,
+        slot: usize,
+    ) {
+        if !self.lightweight_enabled {
+            return;
+        }
+        let mark = unsafe { self.write_mark(gpu, cmd, slot, vk::PipelineStageFlags::TOP_OF_PIPE) };
+        let slot_idx = slot % self.slots.len();
+        self.slots[slot_idx].lightweight_frame_start = mark;
+    }
+
+    /// 轻量模式：写入帧结束时间戳标记。
+    ///
+    /// # Safety
+    /// 调用方须保证 `cmd` 处于录制状态且属于 `gpu`。
+    pub unsafe fn write_lightweight_frame_end(
+        &mut self,
+        gpu: &Gpu,
+        cmd: vk::CommandBuffer,
+        slot: usize,
+    ) {
+        if !self.lightweight_enabled {
+            return;
+        }
+        let mark =
+            unsafe { self.write_mark(gpu, cmd, slot, vk::PipelineStageFlags::BOTTOM_OF_PIPE) };
+        let slot_idx = slot % self.slots.len();
+        self.slots[slot_idx].lightweight_frame_end = mark;
+    }
+
+    /// 轻量模式：写入纹理模糊 Pass 起始时间戳标记。
+    ///
+    /// # Safety
+    /// 调用方须保证 `cmd` 处于录制状态且属于 `gpu`。
+    pub unsafe fn write_lightweight_blur_start(
+        &mut self,
+        gpu: &Gpu,
+        cmd: vk::CommandBuffer,
+        slot: usize,
+    ) {
+        if !self.lightweight_enabled {
+            return;
+        }
+        let mark =
+            unsafe { self.write_mark(gpu, cmd, slot, vk::PipelineStageFlags::COMPUTE_SHADER) };
+        let slot_idx = slot % self.slots.len();
+        self.slots[slot_idx].lightweight_blur_start = mark;
+    }
+
+    /// 轻量模式：写入纹理模糊 Pass 结束时间戳标记。
+    ///
+    /// # Safety
+    /// 调用方须保证 `cmd` 处于录制状态且属于 `gpu`。
+    pub unsafe fn write_lightweight_blur_end(
+        &mut self,
+        gpu: &Gpu,
+        cmd: vk::CommandBuffer,
+        slot: usize,
+    ) {
+        if !self.lightweight_enabled {
+            return;
+        }
+        let mark =
+            unsafe { self.write_mark(gpu, cmd, slot, vk::PipelineStageFlags::COMPUTE_SHADER) };
+        let slot_idx = slot % self.slots.len();
+        self.slots[slot_idx].lightweight_blur_end = mark;
     }
 
     /// 向指定帧槽位的逻辑事件树追加节点（即使时间戳已超 128 槽截断，仍完整保留事件树骨架）。
@@ -402,6 +588,27 @@ impl DynamicTimestampPool {
         self.read_slot_internal(gpu, slot, false).ok().flatten()
     }
 
+    /// 在目标槽位围栏已完成的前提下，零阻塞读回极轻量 GPU 耗时样本。
+    ///
+    /// 仅在本次成功读回新鲜退役 GPU 样本时递增 `sample_seq` 并返回 `Some(...)`；
+    /// 未启用、未就绪、重复读回或硬件不支持时返回 `None`。
+    pub fn try_read_retired_lightweight(
+        &mut self,
+        gpu: &Gpu,
+        slot: usize,
+    ) -> Option<LightweightGpuTiming> {
+        if !self.lightweight_enabled || !self.timestamp_supported {
+            return None;
+        }
+        let prev_seq = self.lightweight_sample_seq;
+        let _ = self.read_slot_internal(gpu, slot, false);
+        if self.lightweight_sample_seq != prev_seq {
+            self.last_lightweight
+        } else {
+            None
+        }
+    }
+
     /// 阻塞按 `0..used_marks` 读回指定槽位（供离屏测试与 `read_frame_timing` / `read_gpu_ms` 复用）。
     ///
     /// # Errors
@@ -420,12 +627,16 @@ impl DynamicTimestampPool {
         slot: usize,
         blocking: bool,
     ) -> Result<Option<RetiredTimingFrame>, GpuError> {
-        if !self.enabled {
+        if !self.enabled && !self.lightweight_enabled {
             return Ok(None);
         }
         let slot_idx = slot % self.slots.len();
         if !self.slots[slot_idx].pending_readback {
-            return Ok(self.last_retired.clone());
+            return Ok(if self.enabled {
+                self.last_retired.clone()
+            } else {
+                None
+            });
         }
 
         let used_marks = self.slots[slot_idx].used_marks;
@@ -448,7 +659,11 @@ impl DynamicTimestampPool {
                 match res {
                     Ok(()) => raw,
                     Err(vk::Result::NOT_READY) if !blocking => {
-                        return Ok(self.last_retired.clone());
+                        return Ok(if self.enabled {
+                            self.last_retired.clone()
+                        } else {
+                            None
+                        });
                     }
                     Err(err) if blocking => {
                         self.slots[slot_idx].pending_readback = false;
@@ -456,18 +671,49 @@ impl DynamicTimestampPool {
                     }
                     Err(_) => {
                         self.slots[slot_idx].pending_readback = false;
-                        return Ok(self.last_retired.clone());
+                        return Ok(if self.enabled {
+                            self.last_retired.clone()
+                        } else {
+                            None
+                        });
                     }
                 }
             } else {
                 Vec::new()
             };
 
+        let lw_sample = if self.slots[slot_idx].lightweight_active {
+            let next_seq = self.lightweight_sample_seq.wrapping_add(1);
+            resolve_lightweight_gpu_timing(
+                self.slots[slot_idx].lightweight_frame_start,
+                self.slots[slot_idx].lightweight_frame_end,
+                self.slots[slot_idx].lightweight_blur_start,
+                self.slots[slot_idx].lightweight_blur_end,
+                &raw_ticks,
+                self.valid_bits,
+                self.period_ns,
+                self.timestamp_supported,
+                next_seq,
+            )
+        } else {
+            None
+        };
+        if let Some(lw) = lw_sample {
+            self.lightweight_sample_seq = lw.sample_seq;
+            self.last_lightweight = Some(lw);
+        }
+
+        self.slots[slot_idx].pending_readback = false;
+        self.slots[slot_idx].lightweight_active = false;
+
+        if !self.enabled {
+            return Ok(None);
+        }
+
         let mut events = self.slots[slot_idx].events.clone();
         resolve_event_gpu_ms(&mut events, &raw_ticks, self.valid_bits, self.period_ns);
         let frame_timing = derive_frame_timing_from_events(&events);
 
-        self.slots[slot_idx].pending_readback = false;
         if let Some(t) = frame_timing {
             self.last_timing = Some(t);
         }
@@ -793,5 +1039,78 @@ mod tests {
         resolve_event_gpu_ms(&mut events, &raw, 64, 1.0);
         assert!((events[0].gpu_ms.expect("root ms") - 2.1).abs() < 1e-4);
         assert_eq!(events[1].gpu_ms, None);
+    }
+
+    #[test]
+    fn resolve_lightweight_gpu_timing_returns_frame_and_optional_blur() {
+        let raw = vec![1_000u64, 501_000u64, 1_751_000u64, 4_001_000u64];
+        let full = resolve_lightweight_gpu_timing(
+            Some(0),
+            Some(3),
+            Some(1),
+            Some(2),
+            &raw,
+            64,
+            1.0,
+            true,
+            7,
+        )
+        .expect("lightweight timing with blur");
+        assert!((full.frame_ms - 4.0).abs() < 1e-4);
+        assert!((full.blur_pass_ms.expect("blur ms") - 1.25).abs() < 1e-4);
+        assert!(full.timestamp_query_supported);
+        assert_eq!(full.sample_seq, 7);
+
+        let no_blur =
+            resolve_lightweight_gpu_timing(Some(0), Some(3), None, None, &raw, 64, 1.0, true, 8)
+                .expect("lightweight timing without blur");
+        assert!((no_blur.frame_ms - 4.0).abs() < 1e-4);
+        assert_eq!(no_blur.blur_pass_ms, None);
+        assert_eq!(no_blur.sample_seq, 8);
+    }
+
+    #[test]
+    fn resolve_lightweight_gpu_timing_handles_unsupported_and_wraparound() {
+        let raw = vec![0xFFFF_F000u64, 0x0000_1000u64];
+        // 硬件不支持 TIMESTAMP_QUERY 时安全返回 None。
+        assert_eq!(
+            resolve_lightweight_gpu_timing(Some(0), Some(1), None, None, &raw, 32, 1.0, false, 1),
+            None
+        );
+        // valid_bits == 0 时安全返回 None。
+        assert_eq!(
+            resolve_lightweight_gpu_timing(Some(0), Some(1), None, None, &raw, 0, 1.0, true, 1),
+            None
+        );
+        // 32 位计数器回绕正确换算：0x2000 ticks * 1_000 ns / 1_000_000 = 8.192 ms。
+        let wrapped = resolve_lightweight_gpu_timing(
+            Some(0),
+            Some(1),
+            None,
+            None,
+            &raw,
+            32,
+            1_000.0,
+            true,
+            3,
+        )
+        .expect("wrapped 32-bit timing");
+        assert!((wrapped.frame_ms - 8.192).abs() < 1e-3);
+        assert_eq!(wrapped.sample_seq, 3);
+        // 64 位时间戳倒退安全返回 None。
+        assert_eq!(
+            resolve_lightweight_gpu_timing(
+                Some(0),
+                Some(1),
+                None,
+                None,
+                &[200, 100],
+                64,
+                1.0,
+                true,
+                4,
+            ),
+            None
+        );
     }
 }

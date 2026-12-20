@@ -1458,10 +1458,11 @@ impl<A: Application> WindowContext<A> {
     fn process_video_surface_ops(
         &mut self,
         ops: Vec<VideoSurfaceOp>,
+        texture_blurs: &mut [crate::TextureBlurRequest],
         window: &NativeWindow,
     ) -> bool {
         self.gpu_ops_context()
-            .process_video_surface_ops(ops, window)
+            .process_video_surface_ops(ops, Some(texture_blurs), window)
     }
 
     /// 执行本窗口外部纹理与视频表面的零拷贝 GPU 高斯模糊 Pass 并缓存输出槽位。
@@ -6658,6 +6659,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 return;
             }
         };
+        let _ = renderer.set_lightweight_timing_enabled(true);
+        state
+            .pacer
+            .set_gpu_timestamp_supported(renderer.timestamp_query_supported());
 
         // 每个窗口拥有独立的 AppRuntime（独立的 GlyphCache 与 AssetHub），因此必须分配
         // 独立的 AtlasSet，避免多窗口各自从 (layer=0, x=0, y=0) 分配时互相覆盖字形槽位。
@@ -9858,7 +9863,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             .splash
             .as_ref()
             .is_some_and(crate::splash::SplashController::should_skip_underlying_frame);
-        let report = if skip_underlying_frame {
+        let mut report = if skip_underlying_frame {
             crate::FrameReport::empty()
         } else {
             let _ = ctx.runtime.tick_with_clock(dt, raw_dt);
@@ -10023,7 +10028,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             });
         }
         if device_lost_origin.is_none()
-            && ctx.process_video_surface_ops(report.video_surface_ops, window)
+            && ctx.process_video_surface_ops(
+                report.video_surface_ops,
+                &mut report.texture_blurs,
+                window,
+            )
         {
             ctx.frame_dropped = true;
             device_lost_origin = Some(DeviceLostOrigin {
@@ -10462,6 +10471,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                     swapchain.estimated_vram_bytes(),
                                     render_ms,
                                     incremental_upload,
+                                );
+                                state.pacer.record_active_frame_timing(
+                                    render_ms,
+                                    renderer.last_lightweight_gpu_timing(),
+                                    renderer.timestamp_query_supported(),
                                 );
                                 if ctx
                                     .runtime

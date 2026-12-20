@@ -21,9 +21,6 @@ pub const MAX_BACKDROP_TIERS: usize = 4;
 /// 应用内亚克力单轮 Dual-Kawase 金字塔的最大降采样级数（最高 1/32，覆盖 4K 高 DPI）。
 pub(crate) const MAX_BACKDROP_BLUR_LEVELS: usize = 5;
 
-/// 零拷贝纹理模糊输出的最大长边分辨率（像素），避免高分辨率源图分配全尺寸模糊纹理。
-const MAX_BLUR_OUTPUT_EXTENT: u32 = 512;
-
 /// 背景模糊金字塔的 256px 桶对齐步长（与 `ensure_depth_size` 对齐策略一致）。
 const BLUR_BUCKET_PX: u32 = 256;
 
@@ -366,18 +363,23 @@ pub fn plan_frame_backdrop_stats(
     stats
 }
 
-/// 按长边 `<= MAX_BLUR_OUTPUT_EXTENT` 保持宽高比计算模糊输出尺寸。
+/// 按长边 `<= max_extent` 保持宽高比计算模糊输出尺寸（按源尺寸钳制，不放大）。
 #[must_use]
-pub(crate) fn capped_blur_output_extent(width: u32, height: u32) -> (u32, u32) {
+pub(crate) fn capped_blur_output_extent_with_limit(
+    width: u32,
+    height: u32,
+    max_extent: u32,
+) -> (u32, u32) {
     let w = width.max(1);
     let h = height.max(1);
+    let cap = max_extent.max(1);
     let long_edge = w.max(h);
-    if long_edge <= MAX_BLUR_OUTPUT_EXTENT {
+    if long_edge <= cap {
         return (w, h);
     }
-    let scale = MAX_BLUR_OUTPUT_EXTENT as f32 / long_edge as f32;
-    let out_w = ((w as f32 * scale).round() as u32).clamp(1, MAX_BLUR_OUTPUT_EXTENT);
-    let out_h = ((h as f32 * scale).round() as u32).clamp(1, MAX_BLUR_OUTPUT_EXTENT);
+    let scale = cap as f32 / long_edge as f32;
+    let out_w = ((w as f32 * scale).round() as u32).clamp(1, cap);
+    let out_h = ((h as f32 * scale).round() as u32).clamp(1, cap);
     (out_w, out_h)
 }
 
@@ -1342,6 +1344,12 @@ impl BackdropBlurPipeline {
                 dst_newly_created,
             });
         }
+    }
+
+    /// 当前帧是否存在待录制的零拷贝外部纹理模糊 Pass。
+    #[must_use]
+    pub(crate) fn has_pending_texture_blurs(&self) -> bool {
+        !self.pending_texture_blurs.is_empty()
     }
 
     /// 在当前帧命令缓冲区中录制所有待处理的零拷贝外部纹理模糊计算 Pass。
@@ -2378,9 +2386,10 @@ mod tests {
     use super::{
         BackdropBlurPipeline, BackdropBlurPyramidKey, BackdropBlurStats, BackdropRequest,
         BlurTargets, MAX_BACKDROP_TIERS, backdrop_blur_plan, backdrop_overlay_split_tiers,
-        backdrop_overlay_split_z, blur_bucket_dim, blur_uv_rect, capped_blur_output_extent,
-        external_scratch_copy_init_barrier, external_srgb_premul_resolve_init_barrier,
-        plan_frame_backdrop_stats, plan_tier_backdrop_pyramids,
+        backdrop_overlay_split_z, blur_bucket_dim, blur_uv_rect,
+        capped_blur_output_extent_with_limit, external_scratch_copy_init_barrier,
+        external_srgb_premul_resolve_init_barrier, plan_frame_backdrop_stats,
+        plan_tier_backdrop_pyramids,
     };
     use crate::texture_blur::{TextureBlurParams, TextureBlurPlan};
 
@@ -2466,12 +2475,94 @@ mod tests {
 
     #[test]
     fn capped_blur_output_extent_preserves_aspect_ratio_and_caps_long_edge() {
-        assert_eq!(capped_blur_output_extent(3840, 2160), (512, 288));
-        assert_eq!(capped_blur_output_extent(2160, 3840), (288, 512));
-        assert_eq!(capped_blur_output_extent(7680, 4320), (512, 288));
-        assert_eq!(capped_blur_output_extent(400, 300), (400, 300));
-        assert_eq!(capped_blur_output_extent(512, 512), (512, 512));
-        assert_eq!(capped_blur_output_extent(0, 0), (1, 1));
+        use crate::texture_blur::BlurQualityTier;
+        let limit = BlurQualityTier::Low.max_output_extent();
+        assert_eq!(
+            capped_blur_output_extent_with_limit(3840, 2160, limit),
+            (512, 288)
+        );
+        assert_eq!(
+            capped_blur_output_extent_with_limit(2160, 3840, limit),
+            (288, 512)
+        );
+        assert_eq!(
+            capped_blur_output_extent_with_limit(7680, 4320, limit),
+            (512, 288)
+        );
+        assert_eq!(
+            capped_blur_output_extent_with_limit(400, 300, limit),
+            (400, 300)
+        );
+        assert_eq!(
+            capped_blur_output_extent_with_limit(512, 512, limit),
+            (512, 512)
+        );
+        assert_eq!(capped_blur_output_extent_with_limit(0, 0, limit), (1, 1));
+    }
+
+    #[test]
+    fn capped_blur_output_extent_respects_all_quality_tier_limits_without_upscaling() {
+        use crate::texture_blur::BlurQualityTier;
+
+        assert_eq!(
+            capped_blur_output_extent_with_limit(
+                3840,
+                2160,
+                BlurQualityTier::UltraLow.max_output_extent()
+            ),
+            (256, 144)
+        );
+        assert_eq!(
+            capped_blur_output_extent_with_limit(
+                3840,
+                2160,
+                BlurQualityTier::Low.max_output_extent()
+            ),
+            (512, 288)
+        );
+        assert_eq!(
+            capped_blur_output_extent_with_limit(
+                3840,
+                2160,
+                BlurQualityTier::Medium.max_output_extent()
+            ),
+            (1024, 576)
+        );
+        assert_eq!(
+            capped_blur_output_extent_with_limit(
+                3840,
+                2160,
+                BlurQualityTier::High.max_output_extent()
+            ),
+            (1920, 1080)
+        );
+        assert_eq!(
+            capped_blur_output_extent_with_limit(
+                2160,
+                3840,
+                BlurQualityTier::High.max_output_extent()
+            ),
+            (1080, 1920)
+        );
+        // 源尺寸小于高档位上限时必须保持原尺寸，不放大。
+        assert_eq!(
+            capped_blur_output_extent_with_limit(
+                1280,
+                720,
+                BlurQualityTier::High.max_output_extent()
+            ),
+            (1280, 720)
+        );
+        assert_eq!(
+            capped_blur_output_extent_with_limit(
+                1920,
+                1080,
+                BlurQualityTier::High.max_output_extent()
+            ),
+            (1920, 1080)
+        );
+        // 非法上限 0 仍钳制到至少 1x1。
+        assert_eq!(capped_blur_output_extent_with_limit(0, 0, 0), (1, 1));
     }
 
     #[test]
