@@ -139,8 +139,8 @@ fn outline_focus_reduction_clamps_bounds_switches_policy_resets_module_and_syncs
     for (input, expected) in [
         (0.2_f32, 1.0_f32),
         (9.0, 4.0),
-        (f32::NAN, 2.0),
-        (f32::NEG_INFINITY, 2.0),
+        (f32::NAN, 1.0),
+        (f32::NEG_INFINITY, 1.0),
     ] {
         apply_event(
             &mut state,
@@ -281,7 +281,7 @@ fn outline_focus_bilingual_search_hits_chinese_and_english_terms() {
 
 #[test]
 fn outline_focus_card_builds_expands_and_displays_live_readouts_without_panic() {
-    // 1. 默认态（2.0px / 0.0px / Auto）：中英文展开渲染无 panic，读数包含 2.00px、1.50px、2.00 / 1.00px、0.0px。
+    // 1. 默认态（1.0px / 0.0px / Auto）：中英文展开渲染无 panic，读数包含 1.00px、0.75px、1.00 / 0.50px、0.0px。
     for locale in [Locale::ZhCn, Locale::EnUs] {
         let rt = render_outline_settings(locale, SettingsStore::default(), true);
         assert!(
@@ -305,9 +305,9 @@ fn outline_focus_card_builds_expands_and_displays_live_readouts_without_panic() 
         let texts = collect_semantic_texts(&rt);
         let joined = texts.join(" | ");
         assert!(
-            joined.contains("2.00px")
-                && joined.contains("1.50px")
-                && joined.contains("2.00 / 1.00px"),
+            joined.contains("1.00px")
+                && joined.contains("0.75px")
+                && joined.contains("1.00 / 0.50px"),
             "default width live readout missing ({locale:?}): {joined}"
         );
         assert!(

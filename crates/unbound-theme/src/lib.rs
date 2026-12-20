@@ -41,9 +41,9 @@ pub use date_time_format::{
 pub use locale::{AUTO_LOCALE_TAG, Locale, global_locale, set_global_locale};
 pub use outline::{
     DEFAULT_FOCUS_RING_INNER_BASE_WIDTH, DEFAULT_FOCUS_RING_OUTER_BASE_WIDTH,
-    DEFAULT_OUTLINE_OUTSET_GAP, DEFAULT_OUTLINE_PRIMARY_WIDTH, LIGHT_FOCUS_OUTLINE_WIDTH_RATIO,
-    MAX_OUTLINE_OUTSET_GAP, MAX_OUTLINE_PRIMARY_WIDTH, MIN_OUTLINE_OUTSET_GAP,
-    MIN_OUTLINE_PRIMARY_WIDTH, OutlineMetrics, OutlineSettings,
+    DEFAULT_OUTLINE_OUTSET_GAP, DEFAULT_OUTLINE_PRIMARY_WIDTH, FOCUS_RING_SCALE_REFERENCE_WIDTH,
+    LIGHT_FOCUS_OUTLINE_WIDTH_RATIO, MAX_OUTLINE_OUTSET_GAP, MAX_OUTLINE_PRIMARY_WIDTH,
+    MIN_OUTLINE_OUTSET_GAP, MIN_OUTLINE_PRIMARY_WIDTH, OutlineMetrics, OutlineSettings,
 };
 pub use presets::{
     AccentBrand, CANONICAL_SCALE_STEPS, ProductPreset, snap_ui_scale, step_ui_scale,
@@ -2180,13 +2180,13 @@ impl ThemeState {
         self.outline.metrics()
     }
 
-    /// 选中外框宽度（主宽度的 `1.0x`，范围 `1.0..=4.0px`，默认 `2.0px`）。
+    /// 选中外框宽度（主宽度的 `1.0x`，范围 `1.0..=4.0px`，默认 `1.0px`）。
     #[must_use]
     pub fn selection_outline_width(&self) -> f32 {
         self.outline.metrics().selection_outline_width
     }
 
-    /// 轻焦点派生外框宽度（主宽度的 `0.75x`，范围 `0.75..=3.0px`，默认 `1.5px`）。
+    /// 轻焦点派生外框宽度（主宽度的 `0.75x`，范围 `0.75..=3.0px`，默认 `0.75px`）。
     #[must_use]
     pub fn light_focus_outline_width(&self) -> f32 {
         self.outline.metrics().light_focus_outline_width
@@ -2198,13 +2198,13 @@ impl ThemeState {
         self.outline.metrics().outset_gap
     }
 
-    /// 焦点环双层线宽缩放倍率（以默认 `2.0px` 为基准 `1.0x`，范围 `0.5..=2.0`）。
+    /// 焦点环双层线宽缩放倍率（以 `FOCUS_RING_SCALE_REFERENCE_WIDTH` `2.0px` 为基准 `1.0x`，默认 `0.5x`，范围 `0.5..=2.0`）。
     #[must_use]
     pub fn focus_ring_scale(&self) -> f32 {
         self.outline.metrics().focus_ring_scale
     }
 
-    /// 缩放后的焦点环双层描边宽度 `(outer_width, inner_width)`。
+    /// 缩放后的焦点环双层描边宽度 `(outer_width, inner_width)`（默认 `(1.0, 0.5)`）。
     #[must_use]
     pub fn focus_ring_widths(&self) -> (f32, f32) {
         let m = self.outline.metrics();
@@ -2781,11 +2781,11 @@ mod tests {
     #[test]
     fn theme_state_exposes_outline_metrics_and_clamps_updates() {
         let mut state = ThemeState::default();
-        assert_eq!(state.selection_outline_width(), 2.0);
-        assert_eq!(state.light_focus_outline_width(), 1.5);
+        assert_eq!(state.selection_outline_width(), 1.0);
+        assert_eq!(state.light_focus_outline_width(), 0.75);
         assert_eq!(state.outline_outset_gap(), 0.0);
-        assert_eq!(state.focus_ring_scale(), 1.0);
-        assert_eq!(state.focus_ring_widths(), (2.0, 1.0));
+        assert_eq!(state.focus_ring_scale(), 0.5);
+        assert_eq!(state.focus_ring_widths(), (1.0, 0.5));
 
         assert!(state.set_outline_settings(OutlineSettings {
             primary_width: 3.0,

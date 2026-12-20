@@ -132,18 +132,18 @@ fn runtime_syncs_outline_metrics_and_focus_policy_to_collector_and_sandbox() {
     harness.runtime_mut().invalidate_paint();
     let _ = harness.step_frame(1.0 / 60.0);
 
-    // 默认度量（primary_width = 2.0, outset_gap = 0.0）下选中外框与焦点环均按默认宽度渲染。
+    // 默认度量（primary_width = 1.0, outset_gap = 0.0）下选中外框与焦点环均按默认宽度渲染。
     {
         let prims = &harness.runtime().scene().primitives;
         let sel = find_stroke_by_token(prims, Token::PRIMARY)
             .expect("selected outset outline must be emitted");
-        assert!(approx_eq(f16::f16_to_f32(sel.border_width), 2.0, 0.05));
+        assert!(approx_eq(f16::f16_to_f32(sel.border_width), 1.0, 0.05));
         let radii = f16::unpack_radii(sel.corner_radii);
-        assert!(approx_eq(radii[0], 10.0, 0.1));
+        assert!(approx_eq(radii[0], 9.0, 0.1));
 
         let focus = find_stroke_by_token(prims, Token::FOCUS_RING)
             .expect("focus ring outer stroke must be emitted under FocusVisualPolicy::Always");
-        assert!(approx_eq(f16::f16_to_f32(focus.border_width), 2.0, 0.05));
+        assert!(approx_eq(f16::f16_to_f32(focus.border_width), 1.0, 0.05));
     }
 
     // 运行期动态修改外框宽度与外扩贴合间距，主帧与离屏沙盒快照均须实时生效。

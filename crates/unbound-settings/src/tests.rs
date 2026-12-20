@@ -7041,7 +7041,7 @@ fn outline_focus_legacy_json_deserializes_to_defaults_and_round_trips() {
     .store;
     let legacy_of = store_outline_focus_settings(&legacy);
     assert_eq!(legacy_of, super::OutlineFocusSettings::default());
-    assert_eq!(legacy_of.primary_width, 2.0);
+    assert_eq!(legacy_of.primary_width, 1.0);
     assert_eq!(legacy_of.outset_gap, 0.0);
     assert_eq!(legacy_of.focus_visual_policy, FocusVisualPolicy::Auto);
 
@@ -7128,15 +7128,15 @@ fn apply_settings_to_context_syncs_and_clamps_outline_focus_settings() {
     let mut state = SettingsStore::default();
     let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
 
-    // 默认值同步：2.0px 主框、1.5px 轻焦点、0.0px 间距、1.0x 焦点环缩放、Auto 策略。
+    // 默认值同步：1.0px 主框、0.75px 轻焦点、0.0px 间距、0.5x 焦点环缩放、Auto 策略。
     super::event::apply_settings_to_context(&state, &mut ctx, true, None);
     let metrics = ctx.outline_metrics();
-    assert_eq!(metrics.selection_outline_width, 2.0);
-    assert_eq!(metrics.light_focus_outline_width, 1.5);
+    assert_eq!(metrics.selection_outline_width, 1.0);
+    assert_eq!(metrics.light_focus_outline_width, 0.75);
     assert_eq!(metrics.outset_gap, 0.0);
-    assert_eq!(metrics.focus_ring_scale, 1.0);
-    assert_eq!(metrics.focus_ring_outer_width, 2.0);
-    assert_eq!(metrics.focus_ring_inner_width, 1.0);
+    assert_eq!(metrics.focus_ring_scale, 0.5);
+    assert_eq!(metrics.focus_ring_outer_width, 1.0);
+    assert_eq!(metrics.focus_ring_inner_width, 0.5);
     assert_eq!(ctx.focus_visual_policy(), FocusVisualPolicy::Auto);
 
     // 正常范围自定义值 + Always 策略。
@@ -7245,7 +7245,7 @@ fn outline_focus_events_reduce_clamp_and_reset_module() {
         &mut SettingsViewState::default(),
         &SettingsEvent::OutlinePrimaryWidthChanged(f32::NAN),
     );
-    assert_eq!(store_outline_focus_settings(&state).primary_width, 2.0);
+    assert_eq!(store_outline_focus_settings(&state).primary_width, 1.0);
 
     apply_event(
         &mut state,
