@@ -281,6 +281,8 @@ pub struct DagTableDesc {
     pub selection_mode: SelectionMode,
     /// 是否处于高对比度模式（启用后线宽自动增至 `2.5px` 并强化几何双编码）。
     pub high_contrast: bool,
+    /// 是否启用透明背景模式（跟随窗口 Mica/云雾背景；高对比度模式下强制回退为实底）。
+    pub transparent_background: bool,
     /// 触发 [`DagTableEvent::ScrollNearEnd`] 的距底剩余行阈值（默认 `20`）。
     pub near_end_threshold_rows: usize,
     /// 虚拟列表上下过扫描缓冲行数（默认 `2`）。
@@ -309,6 +311,7 @@ impl DagTableDesc {
             scroll_persistence,
             selection_mode: SelectionMode::Extended,
             high_contrast: false,
+            transparent_background: false,
             near_end_threshold_rows: 20,
             overscan_rows: 2,
             z: 640,
@@ -347,6 +350,13 @@ impl DagTableDesc {
     #[must_use]
     pub const fn with_high_contrast(mut self, high_contrast: bool) -> Self {
         self.high_contrast = high_contrast;
+        self
+    }
+
+    /// 设置是否启用透明背景模式（跟随窗口 Mica/云雾背景；高对比度模式下强制回退为实底）。
+    #[must_use]
+    pub const fn with_transparent_background(mut self, transparent: bool) -> Self {
+        self.transparent_background = transparent;
         self
     }
 
@@ -920,22 +930,44 @@ pub struct MergedPassThroughRun {
     pub end_row: usize,
 }
 
-/// 对可见行序列中的连续同泳道直通竖线（[`DagEdgeSegment::PassThrough`]）执行纵向游程合并。
+type RunKey = (LaneIndex, LaneColorSlot, EdgeStyle);
+
+/// [`merge_passthrough_runs_into`] 的可复用暂存缓冲，用于消除可见窗口每帧游程合并时的循环内堆分配。
+#[derive(Default, Debug)]
+pub struct DagPassthroughScratch {
+    active: FxHashMap<RunKey, (usize, usize)>,
+    seen_this_row: FxHashSet<RunKey>,
+}
+
+impl DagPassthroughScratch {
+    /// 创建空暂存缓冲。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// 对可见行序列中的连续同泳道直通竖线（[`DagEdgeSegment::PassThrough`]）执行纵向游程合并，
+/// 并写入调用方复用的 `out` 缓冲区。
 ///
 /// 当相邻可见行（`row.index == prev_row.index + 1`）在同一 `(lane, color, style)` 均存在
 /// `PassThrough` 时，将其合并为单条跨行竖线，消除行间接缝并显著压缩 GPU 图元数量。
-#[must_use]
-pub fn merge_passthrough_runs(rows: &[DagTableRow<'_>]) -> Vec<MergedPassThroughRun> {
-    type RunKey = (LaneIndex, LaneColorSlot, EdgeStyle);
-    let mut active: FxHashMap<RunKey, (usize, usize)> = FxHashMap::default();
-    let mut completed: Vec<MergedPassThroughRun> = Vec::new();
+/// 循环内部复用 `scratch.seen_this_row` 与 `active.retain(...)`，零循环内堆分配。
+pub fn merge_passthrough_runs_into(
+    rows: &[DagTableRow<'_>],
+    scratch: &mut DagPassthroughScratch,
+    out: &mut Vec<MergedPassThroughRun>,
+) {
+    scratch.active.clear();
+    scratch.seen_this_row.clear();
+    out.clear();
     let mut prev_row_index: Option<usize> = None;
 
     for row in rows {
         let contiguous = prev_row_index.is_some_and(|prev| row.index == prev + 1);
         if !contiguous {
-            for ((lane, color, style), (start_row, end_row)) in active.drain() {
-                completed.push(MergedPassThroughRun {
+            for ((lane, color, style), (start_row, end_row)) in scratch.active.drain() {
+                out.push(MergedPassThroughRun {
                     lane,
                     color,
                     style,
@@ -945,41 +977,42 @@ pub fn merge_passthrough_runs(rows: &[DagTableRow<'_>]) -> Vec<MergedPassThrough
             }
         }
 
-        let mut seen_this_row: FxHashSet<RunKey> = FxHashSet::default();
+        scratch.seen_this_row.clear();
         for &seg in &row.layout.segments {
             if let DagEdgeSegment::PassThrough { lane, color, style } = seg {
                 let key = (lane, color, style);
-                seen_this_row.insert(key);
-                active
+                scratch.seen_this_row.insert(key);
+                scratch
+                    .active
                     .entry(key)
                     .and_modify(|(_, end_row)| *end_row = row.index)
                     .or_insert((row.index, row.index));
             }
         }
 
-        // 将本行中断的活跃游程结算落盘。
-        let finished_keys: Vec<RunKey> = active
-            .keys()
-            .copied()
-            .filter(|k| !seen_this_row.contains(k))
-            .collect();
-        for key in finished_keys {
-            if let Some((start_row, end_row)) = active.remove(&key) {
-                completed.push(MergedPassThroughRun {
-                    lane: key.0,
-                    color: key.1,
-                    style: key.2,
-                    start_row,
-                    end_row,
-                });
-            }
-        }
+        // 原地结算本行中断的活跃游程，避免每行分配临时 Vec。
+        scratch
+            .active
+            .retain(|&(lane, color, style), &mut (start_row, end_row)| {
+                if scratch.seen_this_row.contains(&(lane, color, style)) {
+                    true
+                } else {
+                    out.push(MergedPassThroughRun {
+                        lane,
+                        color,
+                        style,
+                        start_row,
+                        end_row,
+                    });
+                    false
+                }
+            });
 
         prev_row_index = Some(row.index);
     }
 
-    for ((lane, color, style), (start_row, end_row)) in active.drain() {
-        completed.push(MergedPassThroughRun {
+    for ((lane, color, style), (start_row, end_row)) in scratch.active.drain() {
+        out.push(MergedPassThroughRun {
             lane,
             color,
             style,
@@ -988,7 +1021,18 @@ pub fn merge_passthrough_runs(rows: &[DagTableRow<'_>]) -> Vec<MergedPassThrough
         });
     }
 
-    completed.sort_by_key(|run| (run.lane, run.start_row, run.end_row));
+    out.sort_by_key(|run| (run.lane, run.start_row, run.end_row));
+}
+
+/// 对可见行序列中的连续同泳道直通竖线（[`DagEdgeSegment::PassThrough`]）执行纵向游程合并。
+///
+/// 当相邻可见行（`row.index == prev_row.index + 1`）在同一 `(lane, color, style)` 均存在
+/// `PassThrough` 时，将其合并为单条跨行竖线，消除行间接缝并显著压缩 GPU 图元数量。
+#[must_use]
+pub fn merge_passthrough_runs(rows: &[DagTableRow<'_>]) -> Vec<MergedPassThroughRun> {
+    let mut scratch = DagPassthroughScratch::default();
+    let mut completed = Vec::new();
+    merge_passthrough_runs_into(rows, &mut scratch, &mut completed);
     completed
 }
 
@@ -1212,19 +1256,35 @@ pub fn emit_dag_table(
     let pitch = desc.density.lane_pitch();
     let node_radius = desc.density.node_radius();
 
-    // 强制数据区使用 `Solid` 纯色底板（严禁铺设 Mica / Acrylic）。
-    out.surfaces.push(
-        SurfaceChrome::panel(desc.rect, desc.z)
-            .with_node(node)
-            .with_radius(0.0)
-            .with_override(SurfaceOverride::Style(SurfaceStyle::Solid)),
-    );
-    out.primitives
-        .push(surface(desc.rect, 0.0, Token::SURFACE, desc.z));
+    let use_transparent = desc.transparent_background && !desc.high_contrast;
+    if use_transparent {
+        // 透底模式：使用半透明表面让窗口 Mica 云雾自然透出，省略不透明全屏底板。
+        out.surfaces.push(
+            SurfaceChrome::panel(desc.rect, desc.z)
+                .with_node(node)
+                .with_radius(0.0)
+                .with_override(SurfaceOverride::Style(SurfaceStyle::Translucent)),
+        );
+    } else {
+        // 默认或高对比度模式：强制数据区使用 `Solid` 纯色底板（严禁铺设 Mica / Acrylic）。
+        out.surfaces.push(
+            SurfaceChrome::panel(desc.rect, desc.z)
+                .with_node(node)
+                .with_radius(0.0)
+                .with_override(SurfaceOverride::Style(SurfaceStyle::Solid)),
+        );
+        out.primitives
+            .push(surface(desc.rect, 0.0, Token::SURFACE, desc.z));
+    }
 
     // 固定表头底板与底部分隔线。
+    let header_bg_token = if use_transparent {
+        Token::CHROME_SURFACE
+    } else {
+        Token::HEADER_BG
+    };
     out.primitives
-        .push(surface(header, 0.0, Token::HEADER_BG, desc.z + 1));
+        .push(surface(header, 0.0, header_bg_token, desc.z + 1));
     out.primitives.push(surface(
         Rect::new(header.origin.x, header.max().y - 1.0, header.size.x, 1.0),
         0.0,
@@ -1245,7 +1305,7 @@ pub fn emit_dag_table(
     // 注册主体视口裁剪节点，确保半行滚动时行装饰与单元格文本绝不越界覆绘固定表头或溢出表底。
     let body_clip_idx = out.push_clip(GpuClipNode::from_aabb(body.to_min_max_array()));
 
-    // 1. 发射每行 Stable Shape 恒定 4 槽行级装饰图元（底板 + 状态叠层 + 左侧选中条 + 1px 底线）与数据字形。
+    // 1. 发射每行行级装饰图元（实底模式恒定 4 槽 Stable Shape；透底模式省略不透明底板）与数据字形。
     let body_prim_start = out.primitives.len();
     for row in rows {
         let row_rect = desc.row_rect(row.index, state.scroll_y_f64());
@@ -1255,13 +1315,15 @@ pub fn emit_dag_table(
         let is_selected = state.is_selected(row.layout.id);
         let is_hovered = state.hovered() == Some(row.layout.id);
 
-        let base_token = if row.index % 2 == 1 {
-            Token::SURFACE_RAISED
-        } else {
-            Token::SURFACE
-        };
-        out.primitives
-            .push(surface(row_rect, 0.0, base_token, desc.z + 2));
+        if !use_transparent {
+            let base_token = if row.index % 2 == 1 {
+                Token::SURFACE_RAISED
+            } else {
+                Token::SURFACE
+            };
+            out.primitives
+                .push(surface(row_rect, 0.0, base_token, desc.z + 2));
+        }
 
         let (state_token, state_opacity) = if is_selected {
             (Token::PRIMARY_SOFT, 1.0)

@@ -172,10 +172,11 @@ pub use dag_table::{
     DAG_LANE_COLUMN_AUTO_MAX_WIDTH, DAG_LANE_COLUMN_MIN_WIDTH, DAG_LANE_COLUMN_PADDING_X,
     DAG_LANE_PITCH_BALANCED, DAG_LANE_PITCH_COMPACT, DAG_NODE_RADIUS_STANDARD,
     DAG_ROW_CHROME_PRIMITIVE_COUNT, DAG_ROW_HEIGHT_BALANCED, DAG_ROW_HEIGHT_COMPACT,
-    DAG_STROKE_WIDTH_HIGH_CONTRAST, DAG_STROKE_WIDTH_STANDARD, DagTableDensity, DagTableDesc,
-    DagTableEvent, DagTableRow, DagTableState, MergedPassThroughRun, RowEmphasis,
-    SelectionMode as DagSelectionMode, SelectionModifiers, dag_lane_resize_node, dag_row_node,
-    emit_dag_table, merge_passthrough_runs, recommended_lane_column_width,
+    DAG_STROKE_WIDTH_HIGH_CONTRAST, DAG_STROKE_WIDTH_STANDARD, DagPassthroughScratch,
+    DagTableDensity, DagTableDesc, DagTableEvent, DagTableRow, DagTableState,
+    MergedPassThroughRun, RowEmphasis, SelectionMode as DagSelectionMode, SelectionModifiers,
+    dag_lane_resize_node, dag_row_node, emit_dag_table, merge_passthrough_runs,
+    merge_passthrough_runs_into, recommended_lane_column_width,
 };
 pub use drag_hud::{
     DRAG_COMPOSITE_CURSOR_OFFSET, DRAG_COMPOSITE_HUD_GAP_DP, DRAG_COMPOSITE_HUD_MAX_GAP_DP,

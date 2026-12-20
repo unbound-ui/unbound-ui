@@ -51,3 +51,7 @@ criterion.workspace = true
 [[bench]]
 name = "avoidance_bench"
 harness = false
+
+[[bench]]
+name = "dag_table_bench"
+harness = false
