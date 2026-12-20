@@ -26,7 +26,7 @@
   - 深色中性控件：Hover **变亮**、Pressed **比 Rest 更暗**；深色 `AccentButton` 反向（Hover/Pressed 变暗）。
 - [ ] **祖先悬停冒泡边界**：鼠标悬停在**可点击钻入卡**或**折叠展开卡头**的子控件（如 `ToggleSwitch`）上时，父卡片必须同步进入 Hover 态；悬停在**静态承载卡**的子控件上时，父卡片严禁高亮。
 - [ ] **`ToggleSwitch` 零裁剪**：视觉轨道 **`40×20px`**（`r = 10px`），旋钮 Rest `12×12` / Hover `14×14` / Pressed `17×14`；布局安全包围盒必须 **`>= 42×22px`**（保留 `>= 1px` 抗锯齿出血），避免边沿被裁切。
-- [ ] **`Slider` 零溢出包围盒（ADR-0160）**：滑块轨道两端必须预留 `thumb_size / 2 + bleed`（`bleed >= 1px`）的水平安全内缩，确保旋钮在极值、悬停与按下态下均不越出布局边界或被父容器裁剪。
+- [ ] **`Slider` 零溢出包围盒（ADR-0160）**：滑块轨道两端必须预留 `thumb_size / 2 + bleed`（`bleed >= 1px`）的主轴两端（水平左右、垂直上下）安全内缩，确保旋钮在极值、悬停与按下态下均不越出布局边界或被父容器裁剪。
 - [ ] **单节 `5–6` 卡上限与同族微调进折叠卡（ADR-0160）**：单个语义分节建议 **`<= 5–6` 张**卡片，超出时按语义拆分子分节；**2 项及以上同族精细调节参数**默认收起于 `SettingsExpander`（头卡副标题展示实时摘要，搜索高亮命中子项时自动展开）。
 - [ ] **禁止 `card_surface` 替代独立设置卡（ADR-0160）**：`card_surface` 仅允许用于单行空态、提示或只读摘要卡；多条可交互配置项必须使用独立 `SettingsCard`（严格 `3px` 外框间距），并补齐 `SettingsIconSlot::fluent(...)` 严守 `59px` 左基线。
 - [ ] **`BuiltinExpander` 编译期穷举契约（ADR-0160）**：所有内置 `SettingsExpander` 必须登记至 `crates/unbound-settings/src/view/keys.rs` 的 `BuiltinExpander` 枚举，并经 `from_action_key` + `decoder.rs` 单一穷举 `match` 分发，严禁手写散落的 `if action_key == ...` 分支。

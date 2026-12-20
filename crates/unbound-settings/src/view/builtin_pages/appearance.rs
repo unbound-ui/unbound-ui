@@ -844,7 +844,7 @@ pub(super) fn render_appearance_module(
                     let fixed_width_dp = fixed_width.round() as u32;
                     group.card_highlighted(
                         mix_key(mod_key, 0x62),
-                        SettingsIconSlot::ExplicitlyIconless,
+                        SettingsIconSlot::fluent(FluentIcon::Window),
                         strings.tab_fixed_width_label,
                         strings.tab_fixed_width_description,
                         hl("appearance.tab_sizing.fixed_width"),
