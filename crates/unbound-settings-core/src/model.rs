@@ -661,9 +661,9 @@ pub enum DevToolsAccessPolicy {
     /// 禁用。
     Disabled,
     /// 仅开发或显式命令开启。
-    #[default]
     OnDemand,
     /// 始终允许快捷键（F12）开启。
+    #[default]
     AlwaysEnabled,
 }
 
@@ -688,7 +688,7 @@ impl Default for PromptsAndBehaviorSection {
         Self {
             window_close_policy: WindowClosePolicy::Ask,
             remembered_decisions: BTreeMap::new(),
-            devtools_policy: DevToolsAccessPolicy::OnDemand,
+            devtools_policy: DevToolsAccessPolicy::AlwaysEnabled,
             loading_delay_ms: 150,
             single_click_cooldown_ms: 0,
         }
@@ -1437,12 +1437,24 @@ impl BuiltinSettingsData {
 
 #[cfg(test)]
 mod tests {
-    use super::AppearanceSection;
+    use super::{AppearanceSection, DevToolsAccessPolicy, PromptsAndBehaviorSection};
 
     #[test]
     fn appearance_section_outline_defaults_match_theme_baseline() {
         let appearance = AppearanceSection::default();
         assert_eq!(appearance.outline_primary_width, 1.0);
         assert_eq!(appearance.outline_outset_gap, 0.0);
+    }
+
+    #[test]
+    fn devtools_access_policy_defaults_to_always_enabled() {
+        assert_eq!(
+            DevToolsAccessPolicy::default(),
+            DevToolsAccessPolicy::AlwaysEnabled
+        );
+        assert_eq!(
+            PromptsAndBehaviorSection::default().devtools_policy,
+            DevToolsAccessPolicy::AlwaysEnabled
+        );
     }
 }
