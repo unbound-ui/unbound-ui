@@ -768,3 +768,47 @@ mod offscreen_pixel_regression {
         }
     }
 }
+
+#[test]
+fn external_image_tiling_auto_resolves_address_mode_from_tiling_mode() {
+    let mut rt = AppRuntime::new(SwitchTilingApp, Vec2::new(256.0, 256.0));
+    let handle = rt
+        .asset_hub_mut()
+        .upload_external_rgba8(8, 8, true, vec![200u8; 8 * 8 * 4]);
+    let _ = rt.frame(0.0);
+
+    rt.asset_hub_mut()
+        .commit_external_texture_slot(handle, Ok(62));
+    rt.state_mut().handle = Some(handle);
+    // 仅设置 TilingMode::Mirror 且保留默认 ClampToEdge：emit_external_image 应自动解析为 MirroredRepeat + SUBRECT_TILE。
+    rt.state_mut().address_mode = TextureAddressMode::ClampToEdge;
+    rt.state_mut().tiling_mode = TilingMode::Mirror;
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    let mirror_prim = rt
+        .scene()
+        .primitives
+        .iter()
+        .find(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 62)
+        .expect("Mirror tiled image primitive must be emitted");
+    let mirror_pl = rt.scene().payloads[mirror_prim.extra_payload_idx as usize];
+    assert_ne!(mirror_pl.flags & IMAGE_FLAG_SUBRECT_TILE, 0);
+    assert_eq!(
+        mirror_pl.image_address_mode(),
+        TextureAddressMode::MirroredRepeat
+    );
+
+    // 切换为 TilingMode::FourWay 且保留默认 ClampToEdge：应自动解析为 Repeat + SUBRECT_TILE。
+    rt.state_mut().tiling_mode = TilingMode::FourWay;
+    rt.invalidate();
+    let _ = rt.frame(0.0);
+    let repeat_prim = rt
+        .scene()
+        .primitives
+        .iter()
+        .find(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 62)
+        .expect("FourWay tiled image primitive must be emitted");
+    let repeat_pl = rt.scene().payloads[repeat_prim.extra_payload_idx as usize];
+    assert_ne!(repeat_pl.flags & IMAGE_FLAG_SUBRECT_TILE, 0);
+    assert_eq!(repeat_pl.image_address_mode(), TextureAddressMode::Repeat);
+}

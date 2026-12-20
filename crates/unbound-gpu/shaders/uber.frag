@@ -126,21 +126,33 @@ float weight_lanczos(float d, float a) {
 }
 
 // 按 UV 寻址模式将整数纹素索引折叠至有效范围 `[0, dim - 1]`。
+// 严禁对可能为负的 `idx` 执行有符号 GLSL `%`（GLSL 4.60 §5.9 规定负数取余为未定义行为，
+// 部分桌面 GPU 驱动会按无符号取余降级，导致 `idx = -1` 在非 2 的幂尺寸下跳变到图内无关行/列，
+// 在 `u=0` / `v=0` 镜像交界产生 0.5 纹素宽的对称线性异色接缝）。
 int wrap_texel_index(int idx, int dim, uint address_mode) {
     if (dim <= 1) {
         return 0;
     }
+    uint udim = uint(dim);
     if (address_mode == IMAGE_ADDRESS_REPEAT) {
-        int m = idx % dim;
-        return m < 0 ? (m + dim) : m;
+        if (idx >= 0 && idx < dim) {
+            return idx;
+        }
+        uint um = (idx >= 0)
+            ? (uint(idx) % udim)
+            : ((udim - (uint(-idx) % udim)) % udim);
+        return int(um);
     }
     if (address_mode == IMAGE_ADDRESS_MIRRORED_REPEAT) {
-        int period = dim * 2;
-        int m = idx % period;
-        if (m < 0) {
-            m += period;
+        if (idx >= 0 && idx < dim) {
+            return idx;
         }
-        return m >= dim ? (period - 1 - m) : m;
+        uint uperiod = udim * 2u;
+        uint um = (idx >= 0)
+            ? (uint(idx) % uperiod)
+            : ((uperiod - (uint(-idx) % uperiod)) % uperiod);
+        uint mirrored = (um >= udim) ? (uperiod - 1u - um) : um;
+        return int(mirrored);
     }
     return clamp(idx, 0, dim - 1);
 }
