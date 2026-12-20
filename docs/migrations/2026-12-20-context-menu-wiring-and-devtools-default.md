@@ -1,6 +1,6 @@
 ---
 id: 2026-12-20-context-menu-wiring-and-devtools-default
-kind: behavior-change
+kind: breaking
 crates:
   - unbound-settings-core
   - unbound-settings
