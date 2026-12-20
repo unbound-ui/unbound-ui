@@ -344,13 +344,12 @@ impl FrameHeadroomMonitor {
                     self.gpu_drop_streak = 0;
                 }
 
-                self.gpu_pressure = if self.current_tier < BlurQualityTier::High
-                    || reached_threshold
-                {
-                    FramePressureLevel::Overloaded
-                } else {
-                    FramePressureLevel::Tight
-                };
+                self.gpu_pressure =
+                    if self.current_tier < BlurQualityTier::High || reached_threshold {
+                        FramePressureLevel::Overloaded
+                    } else {
+                        FramePressureLevel::Tight
+                    };
             } else {
                 self.gpu_drop_streak = 0;
                 if gpu_ms < budget_ms * self.config.gpu_upgrade_budget_ratio {
@@ -663,7 +662,8 @@ mod tests {
 
         // Next 3 bad samples before 1000 ms dwell expires must NOT downgrade to Low.
         for i in 4..=6 {
-            let snap = monitor.record_active_frame(sample(300 + (i - 3) * 100, 2.0, Some(16.0), None, i));
+            let snap =
+                monitor.record_active_frame(sample(300 + (i - 3) * 100, 2.0, Some(16.0), None, i));
             assert_eq!(snap.recommended_gpu_quality_tier, BlurQualityTier::Medium);
         }
 
@@ -682,14 +682,23 @@ mod tests {
 
         // 10 stable frames before cooldown (1500 + 4000 = 5500 ms) must NOT upgrade.
         for offset in 0..10 {
-            let snap = monitor.record_active_frame(sample(2_000 + offset * 100, 2.0, Some(4.0), None, seq));
+            let snap = monitor.record_active_frame(sample(
+                2_000 + offset * 100,
+                2.0,
+                Some(4.0),
+                None,
+                seq,
+            ));
             seq += 1;
             assert_eq!(snap.recommended_gpu_quality_tier, BlurQualityTier::Low);
         }
 
         // Once cooldown has elapsed, the next stable frame steps up one tier (Low -> Medium).
         let upgraded = monitor.record_active_frame(sample(5_600, 2.0, Some(4.0), None, seq));
-        assert_eq!(upgraded.recommended_gpu_quality_tier, BlurQualityTier::Medium);
+        assert_eq!(
+            upgraded.recommended_gpu_quality_tier,
+            BlurQualityTier::Medium
+        );
         assert_eq!(upgraded.gpu_pressure, FramePressureLevel::Tight);
     }
 
@@ -887,7 +896,10 @@ mod tests {
             seq += 1;
         }
         let final_snap = monitor.snapshot_at(8_800, 1000.0 / 60.0, false);
-        assert_eq!(final_snap.recommended_gpu_quality_tier, BlurQualityTier::High);
+        assert_eq!(
+            final_snap.recommended_gpu_quality_tier,
+            BlurQualityTier::High
+        );
         assert_eq!(final_snap.gpu_pressure, FramePressureLevel::Healthy);
         assert_eq!(final_snap.bottleneck, FrameBottleneck::None);
     }

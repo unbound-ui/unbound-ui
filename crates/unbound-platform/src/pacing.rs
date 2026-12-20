@@ -1992,7 +1992,10 @@ mod tests {
 
         let initial = pacer.frame_headroom(t0);
         assert_eq!(initial.active_frame_seq, 0);
-        assert_eq!(initial.gpu_pressure, crate::headroom::FramePressureLevel::Unavailable);
+        assert_eq!(
+            initial.gpu_pressure,
+            crate::headroom::FramePressureLevel::Unavailable
+        );
         assert_eq!(initial.bottleneck, crate::headroom::FrameBottleneck::None);
         assert!(!initial.throttled_exempt);
 
@@ -2011,7 +2014,10 @@ mod tests {
         let after_drop = pacer.frame_headroom(t0 + Duration::from_millis(300));
         assert_eq!(after_drop.active_frame_seq, 3);
         assert_eq!(after_drop.gpu_sample_seq, 3);
-        assert_eq!(after_drop.bottleneck, crate::headroom::FrameBottleneck::GpuBound);
+        assert_eq!(
+            after_drop.bottleneck,
+            crate::headroom::FrameBottleneck::GpuBound
+        );
         assert_eq!(
             after_drop.recommended_gpu_quality_tier,
             unbound_gpu::BlurQualityTier::Medium

@@ -2909,7 +2909,10 @@ impl AppContext {
     }
 
     /// Synchronizes the current window's frame headroom snapshot into the application context.
-    pub(crate) fn sync_frame_headroom(&mut self, headroom: unbound_platform::FrameHeadroomSnapshot) {
+    pub(crate) fn sync_frame_headroom(
+        &mut self,
+        headroom: unbound_platform::FrameHeadroomSnapshot,
+    ) {
         self.frame_headroom = headroom;
     }
 
@@ -54431,8 +54434,14 @@ mod tests {
         let initial = ctx.frame_headroom();
         assert_eq!(initial.active_frame_seq, 0);
         assert_eq!(initial.gpu_sample_seq, 0);
-        assert_eq!(initial.cpu_pressure, unbound_platform::FramePressureLevel::Healthy);
-        assert_eq!(initial.gpu_pressure, unbound_platform::FramePressureLevel::Unavailable);
+        assert_eq!(
+            initial.cpu_pressure,
+            unbound_platform::FramePressureLevel::Healthy
+        );
+        assert_eq!(
+            initial.gpu_pressure,
+            unbound_platform::FramePressureLevel::Unavailable
+        );
         assert_eq!(initial.bottleneck, unbound_platform::FrameBottleneck::None);
         assert_eq!(
             initial.recommended_gpu_quality_tier,
@@ -54462,7 +54471,10 @@ mod tests {
         let readback = ctx.frame_headroom();
         assert_eq!(readback.active_frame_seq, 3);
         assert_eq!(readback.gpu_sample_seq, 3);
-        assert_eq!(readback.bottleneck, unbound_platform::FrameBottleneck::GpuBound);
+        assert_eq!(
+            readback.bottleneck,
+            unbound_platform::FrameBottleneck::GpuBound
+        );
         assert_eq!(
             readback.recommended_gpu_quality_tier,
             unbound_gpu::BlurQualityTier::Medium

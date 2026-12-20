@@ -10637,9 +10637,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 ctx.runtime.context_mut().sync_frame_pacing_telemetry(
                                     state.pacer.telemetry(presented_at),
                                 );
-                                ctx.runtime.context_mut().sync_frame_headroom(
-                                    state.pacer.frame_headroom(presented_at),
-                                );
+                                ctx.runtime
+                                    .context_mut()
+                                    .sync_frame_headroom(state.pacer.frame_headroom(presented_at));
                                 self.gpu_recovery_breaker.record_healthy_frame();
                             }
                         }
