@@ -416,6 +416,11 @@ fn scroll_view_custom_style_hooks_intercept_track_click_thumb_drag_and_right_cli
         rt.state().right_ups
     );
 
+    // 步骤 4 右键未消费 ContextMenu 事件，在 DevToolsAccessPolicy::AlwaysEnabled 默认策略下会打开 SystemOnly 兜底菜单，
+    // 先按 Escape 关闭该菜单，避免步骤 5 首次左键按下被用于关闭浮层。
+    rt.key(AppKey::Escape, true, Modifiers::default());
+    rt.frame(1.0 / 60.0);
+
     // 5. 滑块左键拖拽在 intercept_track_click = true 下依然生效。
     rt.pointer_move(thumb_center);
     rt.pointer_down(thumb_center, PointerButton::Left);

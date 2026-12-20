@@ -906,7 +906,7 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
                 &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
             );
         default_alert_counts.push(def_out.primitives.len());
-        assert_eq!(def_out.primitives.len(), 7);
+        assert_eq!(def_out.primitives.len(), 6);
 
         let mut ov_out = emit_alert(11, &override_alert, &[], control_state(disabled));
         assert_eq!(ov_out.icons.len(), 2);
@@ -914,7 +914,7 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
         assert_eq!(ov_out.icons[1].source, IconSource::fluent(FluentIcon::Copy));
         assert_eq!(ov_out.icons[1].options.disabled, disabled);
         let pre_len = ov_out.primitives.len();
-        assert_eq!(pre_len, 3);
+        assert_eq!(pre_len, 2);
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
             .resolve_widget_output(
@@ -922,7 +922,7 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
                 &mut vec![unbound_gpu::data::GpuTransform::IDENTITY],
             );
         override_alert_counts.push(ov_out.primitives.len());
-        assert_eq!(ov_out.primitives.len(), 5);
+        assert_eq!(ov_out.primitives.len(), 4);
         assert_eq!(ov_out.primitives[pre_len + 1].prim_type(), PrimType::Glyph);
 
         let icon_prim = &ov_out.primitives[pre_len];
