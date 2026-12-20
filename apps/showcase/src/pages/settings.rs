@@ -303,8 +303,11 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
 /// 声明式自定义模块与 `ExternalPopup` 设置项，绑定纯内存隔离持久化后端，并注入四大零重依赖纯内存沙箱 Bridge。
 #[must_use]
 pub fn build_showcase_settings_controller() -> SettingsController {
-    let mut builder = SettingsSystemBuilder::standard_desktop(StandardDesktopCapabilities::all())
-        .with_registry(build_showcase_settings_registry());
+    let mut builder = SettingsSystemBuilder::new()
+        .with_registry(build_showcase_settings_registry())
+        .with_initial_module(SettingsModuleId::Custom(
+            unbound_settings::STANDARD_GENERAL_MODULE_ID.to_owned(),
+        ));
     for def in build_showcase_declarative_definitions() {
         builder = builder.register_definition(def);
     }

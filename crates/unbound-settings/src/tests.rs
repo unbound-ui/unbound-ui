@@ -11058,7 +11058,7 @@ fn soft_restart_banner_renders_custom_applied_summary_and_diagnostics_footer_slo
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use super::builder::SettingsSystemBuilder;
-    use super::event::{SettingsEvent, SoftRestartBannerState, apply_event};
+    use super::event::{SettingsEvent, SoftRestartBannerState};
     use super::module::{
         BuiltinSettingsModule, SettingsModuleId, StandardDesktopCapabilities,
     };
@@ -11202,12 +11202,6 @@ fn soft_restart_banner_renders_custom_applied_summary_and_diagnostics_footer_slo
     assert!(sem.contains_text("Extra Diagnostics Card"));
 
     // 3. 点击关闭（再次派发 SoftRestartApplied）回到 Hidden 零占位
-    let (store, _reg, view_state) = {
-        let sys = &mut rt.state_mut().0;
-        let _ = sys;
-        ((), (), ())
-    };
-    let _ = (store, view_state);
     rt.state_mut().0.apply_event(&SettingsEvent::SoftRestartApplied);
     assert_eq!(
         rt.state()
@@ -11223,7 +11217,6 @@ fn soft_restart_banner_renders_custom_applied_summary_and_diagnostics_footer_slo
             .soft_restart_applied_summary
             .is_none()
     );
-    let _ = apply_event;
 
     // 4. 切换至 Updates（未启用 Storage）应回落渲染统一重置入口
     let mut upd_system =
@@ -11245,6 +11238,50 @@ fn soft_restart_banner_renders_custom_applied_summary_and_diagnostics_footer_slo
             .contains_text(upd_strings.storage_reset_section_title),
         "Updates must host reset cleanup section when Storage is disabled"
     );
+}
+
+#[test]
+fn declarative_value_changed_clears_soft_restart_applied_summary() {
+    use super::event::{SettingsEvent, SettingsViewState, apply_event};
+    use unbound_settings_core::{
+        ControlSpec, LocalizedText, SettingDefinition, SettingEffectLevel, SettingValueType,
+        SettingsStore,
+    };
+
+    let mut store = SettingsStore::new();
+    store.register_definition(
+        SettingDefinition::new(
+            "demo.worker_count",
+            "demo",
+            SettingValueType::Int,
+            serde_json::json!(4),
+            LocalizedText::new("Worker count"),
+            ControlSpec::Slider {
+                min: 1.0,
+                max: 16.0,
+                step: 1.0,
+                unit: None,
+            },
+        )
+        .with_effect_level(SettingEffectLevel::SoftRestart),
+    );
+    store.capture_soft_restart_baseline();
+
+    let mut view_state = SettingsViewState::default();
+    view_state.soft_restart_applied = true;
+    view_state.soft_restart_applied_summary = Some("Stale applied summary".to_owned());
+
+    apply_event(
+        &mut store,
+        &mut view_state,
+        &SettingsEvent::DeclarativeValueChanged {
+            key: "demo.worker_count".to_owned(),
+            value: serde_json::json!(8),
+        },
+    );
+
+    assert!(!view_state.soft_restart_applied);
+    assert!(view_state.soft_restart_applied_summary.is_none());
 }
 
 

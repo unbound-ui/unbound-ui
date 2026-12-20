@@ -157,6 +157,7 @@ pub fn sync_declarative_inputs_to_store(
             if patch.requires_soft_restart {
                 view_state.soft_restart_deferred = false;
                 view_state.soft_restart_applied = false;
+                view_state.soft_restart_applied_summary = None;
             }
             if let Some(committed) = store.get_value(&def.id) {
                 emitted.push(SettingsEvent::DeclarativeValueChanged {

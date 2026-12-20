@@ -1575,6 +1575,7 @@ pub fn apply_event(
                 if patch.requires_soft_restart {
                     view_state.soft_restart_deferred = false;
                     view_state.soft_restart_applied = false;
+                    view_state.soft_restart_applied_summary = None;
                 } else if !store.requires_soft_restart() {
                     view_state.soft_restart_deferred = false;
                 }
@@ -1726,6 +1727,7 @@ pub fn apply_event(
                 });
                 view_state.soft_restart_deferred = false;
                 view_state.soft_restart_applied = false;
+                view_state.soft_restart_applied_summary = None;
                 let _ = strategy;
             }
             view_state.active_modal = None;
