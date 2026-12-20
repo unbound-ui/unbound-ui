@@ -328,6 +328,14 @@ pub const fn should_suppress_mouse_leave(has_capture: bool, inside_client: bool)
     has_capture || inside_client
 }
 
+/// 纯逻辑判定 `WM_NCMOUSELEAVE` 是否应派发 `(-1.0, -1.0)` 离窗哨兵坐标。
+///
+/// 当光标从自定义标题栏或非客户区边框移入客户区时，`inside_client` 为真，必须抑制假性离窗哨兵，
+/// 避免查看器/放大镜等指针消费者把 `(-1.0, -1.0)` 误判为真实光标位置引发单帧跳变。
+pub const fn should_emit_nc_mouse_leave_sentinel(has_capture: bool, inside_client: bool) -> bool {
+    !should_suppress_mouse_leave(has_capture, inside_client)
+}
+
 /// 纯逻辑判定收到 `WM_CAPTURECHANGED` 时是否应向事件队列派发 [`PlatformEvent::CaptureLost`]。
 ///
 /// 当本窗口在 `WM_*BUTTONUP` 路径主动调用 `ReleaseCapture()` 时，Win32 会同步重入
@@ -2839,7 +2847,18 @@ mod win32 {
             }
             WM_NCMOUSELEAVE => {
                 let has_capture = unsafe { GetCapture() } == hwnd;
-                if !should_suppress_mouse_leave(has_capture, false) {
+                let mut pt = POINT::default();
+                let mut rect = RECT::default();
+                let inside_client = unsafe {
+                    GetCursorPos(&mut pt).is_ok()
+                        && ScreenToClient(hwnd, &mut pt).as_bool()
+                        && GetClientRect(hwnd, &mut rect).is_ok()
+                        && pt.x >= rect.left
+                        && pt.x < rect.right
+                        && pt.y >= rect.top
+                        && pt.y < rect.bottom
+                };
+                if should_emit_nc_mouse_leave_sentinel(has_capture, inside_client) {
                     data.events
                         .borrow_mut()
                         .push(PlatformEvent::CursorMoved { x: -1.0, y: -1.0 });
@@ -5195,6 +5214,9 @@ mod style_tests {
         assert!(should_suppress_mouse_leave(true, true));
         assert!(should_suppress_mouse_leave(false, true));
         assert!(!should_suppress_mouse_leave(false, false));
+        assert!(!should_emit_nc_mouse_leave_sentinel(false, true));
+        assert!(!should_emit_nc_mouse_leave_sentinel(true, false));
+        assert!(should_emit_nc_mouse_leave_sentinel(false, false));
     }
 
     #[test]
