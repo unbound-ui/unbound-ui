@@ -426,7 +426,7 @@ pub(crate) fn input_drag_guard_preset() -> (LocalizedText, LocalizedText) {
         ),
         (
             "Choose a preset balance between responsiveness and accidental-drop protection",
-            "选择敏捷响应与防误触保护之间的平衡档位（与开关正交，切换关闭时保留）",
+            "选择敏捷响应与防误触保护之间的平衡档位（关闭开关后仍会保留此档位）", // ui-copy-ok: 面向用户的产品术语
             "選擇敏捷回應與防誤觸保護之間的平衡檔位（與開關正交，關閉時保留）",
             "応答性と誤ドロップ防止のバランスプリセットを選択します",
             "반응성과 실수 드롭 방지 간의 균형 프리셋을 선택합니다",
