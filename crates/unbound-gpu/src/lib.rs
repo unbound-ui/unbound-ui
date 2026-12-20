@@ -220,7 +220,9 @@ pub use pipeline::{
 };
 pub use pipeline_cache::{
     CACHE_HEADER_BYTES, CacheLoadOutcome, PipelineCacheKey, default_pipeline_cache_path,
-    load_pipeline_cache_blob, save_pipeline_cache_blob, spirv_fingerprint,
+    flush_pipeline_cache_blob_with_guard, invalidate_pipeline_cache_with_guard,
+    load_pipeline_cache_blob, pipeline_cache_file_size, remove_pipeline_cache_file,
+    save_pipeline_cache_blob, spirv_fingerprint,
 };
 pub use pixel_history::{
     CpuPixelCandidate, CustomViewportPlacement, NodePrimitiveSpan, PixelHistoryQuery,

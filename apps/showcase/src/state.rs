@@ -1278,6 +1278,8 @@ pub struct GalleryState {
     pub system_transparency_enabled: bool,
     /// 统一声明式 Win11 设置控制器（托管 `SettingsStore`、`SettingsRegistry`、`SettingsViewState`、防抖持久化与四大沙箱 Bridge）。
     pub settings_controller: SettingsController,
+    /// 统一重置与清理纯内存演示桥接器（预注册全部框架内置目标）。
+    pub reset_bridge: unbound_ui::InMemoryResetBridge,
     /// 外部弹窗表面演示浮层瞬态状态（响应 `SettingsNavigationIntent::OpenExternalPopup`）。
     pub external_popup_demo: crate::pages::settings::ExternalPopupDemoState,
     /// 设置页连续 UI 缩放覆写（`None` 时按 `zoom_step` 查表）。
@@ -1363,6 +1365,7 @@ impl Default for GalleryState {
             system_accent: None,
             system_transparency_enabled: true,
             settings_controller: crate::pages::settings::build_showcase_settings_controller(),
+            reset_bridge: unbound_ui::InMemoryResetBridge::new(),
             external_popup_demo: crate::pages::settings::ExternalPopupDemoState::default(),
             custom_ui_scale: None,
             zoom_step: 0,

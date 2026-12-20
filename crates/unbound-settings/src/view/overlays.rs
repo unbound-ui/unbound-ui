@@ -2,7 +2,8 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_app::{AlertFocus, StandardAlertDialog, ViewBuilder, mix_key};
+use unbound_app::prompt_decisions::PromptSuppressionScope;
+use unbound_app::{AlertDialogAction, AlertFocus, StandardAlertDialog, ViewBuilder, mix_key};
 use unbound_gpu::data::{
     BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
 };
@@ -24,6 +25,8 @@ use super::keys::{
     SETTINGS_MCP_UI_CONTROL_CANCEL_KEY, SETTINGS_MCP_UI_CONTROL_DIALOG_KEY,
     SETTINGS_MCP_UI_CONTROL_OK_KEY, SETTINGS_RESET_CONFIRM_CANCEL_KEY,
     SETTINGS_RESET_CONFIRM_DIALOG_KEY, SETTINGS_RESET_CONFIRM_OK_KEY,
+    SETTINGS_RESET_TARGETS_ACK_CHECKBOX_KEY, SETTINGS_RESET_TARGETS_CANCEL_KEY,
+    SETTINGS_RESET_TARGETS_DIALOG_KEY, SETTINGS_RESET_TARGETS_OK_KEY,
     SETTINGS_SHORTCUTS_CONFLICT_CANCEL_KEY, SETTINGS_SHORTCUTS_CONFLICT_DIALOG_KEY,
     SETTINGS_SHORTCUTS_CONFLICT_OK_KEY, SETTINGS_SHORTCUTS_RESET_CANCEL_KEY,
     SETTINGS_SHORTCUTS_RESET_DIALOG_KEY, SETTINGS_SHORTCUTS_RESET_OK_KEY,
@@ -614,5 +617,91 @@ pub fn render_overlays(
             );
             ui.alert_dialog(dialog);
         });
+        return;
+    }
+
+    if view_state.is_reset_targets_confirm_open()
+        && let Some(pending) = view_state.reset_runtime.pending_confirmation.as_ref()
+    {
+        let dialog = build_reset_targets_confirm_dialog(view_state, strings.dialog_btn_cancel);
+        let confirm_ids = pending.target_ids.clone();
+        let next_acked = !pending.irreversible_acked;
+        view.unscoped(|ui| {
+            ui.bind_action(
+                SETTINGS_RESET_TARGETS_CANCEL_KEY,
+                SettingsEvent::ModalClosed,
+            );
+            ui.bind_action(
+                SETTINGS_RESET_TARGETS_OK_KEY,
+                SettingsEvent::ResetTargetsConfirmed(confirm_ids),
+            );
+            if pending.requires_irreversible_ack {
+                ui.bind_action(
+                    SETTINGS_RESET_TARGETS_ACK_CHECKBOX_KEY,
+                    SettingsEvent::ResetIrreversibleAckToggled(next_acked),
+                );
+            }
+            ui.alert_dialog(dialog);
+        });
+    }
+}
+
+/// 构建破坏性重置与清理目标的标准化不透明确认弹窗（`StandardAlertDialog`）。
+///
+/// 安全护栏：
+/// - 固定 `.destructive()` 与 `.initial_focus(AlertFocus::Cancel)`（默认焦点落在取消按钮）；
+/// - 隐藏彩色圆标 `.show_severity_badge(false)`；
+/// - 列出待清理的具体目标清单；
+/// - 若包含 `requires_irreversible_ack` 高危目标，要求勾选「我已知晓此操作不可恢复」复选框解锁确认按钮
+///   （注意：`StandardAlertDialog::suppression_scope(NeverSuppress)` 会清空底部勾选槽位，因此仅在无不可恢复
+///   勾选框时显式设置 `NeverSuppress`；重置确认弹窗本身绝不写入抑制决策存储）。
+#[must_use]
+pub fn build_reset_targets_confirm_dialog(
+    view_state: &SettingsViewState,
+    cancel_label: &str,
+) -> StandardAlertDialog {
+    let pending = view_state.reset_runtime.pending_confirmation.as_ref();
+    let target_ids: Vec<String> = pending.map(|p| p.target_ids.clone()).unwrap_or_default();
+    let requires_ack = pending.is_some_and(|p| p.requires_irreversible_ack);
+    let acked = pending.is_some_and(|p| p.irreversible_acked);
+
+    let plan = view_state.reset_runtime.registry.plan_targets(&target_ids);
+    let mut lines = Vec::with_capacity(plan.targets.len() + 2);
+    lines.push("The following targets will be reset or cleared:".to_owned());
+    for target in &plan.targets {
+        let mut line = format!("- {} ({})", target.title, target.risk_tier.as_str());
+        if target.phase.requires_restart() {
+            line.push_str(" [on restart]");
+        }
+        lines.push(line);
+    }
+    if plan.requires_restart {
+        lines.push(
+            "Targets marked [on restart] will be applied after restarting the host app.".to_owned(),
+        );
+    }
+
+    let cancel_action = AlertDialogAction::new(SETTINGS_RESET_TARGETS_CANCEL_KEY, cancel_label);
+    let confirm_action = AlertDialogAction::new(SETTINGS_RESET_TARGETS_OK_KEY, "Confirm Reset")
+        .disabled(requires_ack && !acked);
+
+    let dialog = StandardAlertDialog::new(
+        SETTINGS_RESET_TARGETS_DIALOG_KEY,
+        "Confirm Reset & Cleanup",
+        lines.join("\n"),
+    )
+    .destructive()
+    .show_severity_badge(false)
+    .initial_focus(AlertFocus::Cancel)
+    .with_actions(cancel_action, confirm_action);
+
+    if requires_ack {
+        dialog.checkbox(
+            SETTINGS_RESET_TARGETS_ACK_CHECKBOX_KEY,
+            "I understand this action cannot be undone",
+            acked,
+        )
+    } else {
+        dialog.suppression_scope(PromptSuppressionScope::NeverSuppress)
     }
 }

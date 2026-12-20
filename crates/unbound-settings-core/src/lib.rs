@@ -7,10 +7,12 @@
 //! - [`migration::MigrationPipeline`]：顶层 `schema_version` 有序迁移管线与高版本拒写保护；
 //! - [`unknown::UnknownFieldsReport`]：未知字段扫描、首次告警与无损保真回写；
 //! - [`reset::ResetRegistry`]：单项/按域/全量三档重置与 [`reset::DeadKeyGuard`] 死配置键守卫；
+//! - [`maintenance::ResetTargetRegistry`]：正交统一重置/清理目标注册表、风险分层、执行阶段排序与跨重启 [`maintenance::PendingResetPlan`] 契约；
 //! - [`redaction`]：敏感字段脱敏导出与安全导入；
 //! - [`pinyin::PinyinMatcher`]：纯内存英文/中文/全拼/6 套主流双拼/首字母检索匹配引擎。
 
 pub mod i18n;
+pub mod maintenance;
 pub mod migration;
 pub mod model;
 pub mod pinyin;
@@ -25,6 +27,16 @@ pub mod unknown;
 mod tests;
 
 pub use i18n::{LocalizedText, REQUIRED_BUILTIN_LOCALES, normalize_bcp47_tag};
+pub use maintenance::{
+    CURRENT_PENDING_RESET_PLAN_SCHEMA_VERSION, PendingResetPlan, PendingResetPlanError,
+    RESET_TARGET_GPU_PIPELINE_CACHE, RESET_TARGET_GPU_REPLAY_CACHE, RESET_TARGET_POPUP_SIZES,
+    RESET_TARGET_PROMPT_DECISIONS_DEDICATED, RESET_TARGET_PROMPT_DECISIONS_GENERIC,
+    RESET_TARGET_REORDER_LAYOUT, RESET_TARGET_SCROLL_PERSISTENCE, RESET_TARGET_SETTINGS_ALL,
+    RESET_TARGET_SNAPSHOT_CACHE, RESET_TARGET_WORKSPACE_CLOSED_HISTORY, ResetExecutionPhase,
+    ResetExecutionReport, ResetPreset, ResetRiskTier, ResetTarget, ResetTargetOutcome,
+    ResetTargetPlan, ResetTargetRegistry, ResetTargetStatus, builtin_framework_reset_targets,
+    execute_settings_all_target,
+};
 pub use migration::{
     CURRENT_SCHEMA_VERSION, Migration, MigrationError, MigrationPipeline, MigrationReport,
 };
