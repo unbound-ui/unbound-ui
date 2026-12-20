@@ -64,6 +64,7 @@ pub mod wallpaper_watch;
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
 pub mod wayland_backend;
 pub mod wayland_logic;
+pub mod win32_backend;
 pub mod win32_frame;
 pub mod win32_icon;
 pub mod win32_window;
