@@ -3426,6 +3426,8 @@ pub struct SceneCollector {
     focus_adorner_spans: FxHashMap<u64, (u32, u32)>,
     /// 各控件收集时的 Focus Adorner 与增量更新上下文（供 `update_owner_primitives` 同步重算）。
     focus_adorner_contexts: FxHashMap<u64, FocusAdornerContext>,
+    /// 声明为 `self_focusable == true` 的焦点作用域容器几何与装饰上下文（仅在 `self_focusable` 为真时写入）。
+    self_focusable_scope_adorners: FxHashMap<u64, (Rect, FocusAdornerContext)>,
     /// 当前激活的变换作用域栈（分别维护视觉累积仿射与命中测试累积仿射，支持纯视觉动画不偏移命中热区）。
     transform_stack: Vec<TransformStackEntry>,
     /// 当前激活的不透明度作用域栈（按嵌套层累乘后的归一化值 `0.0..=1.0`）。
@@ -4171,6 +4173,84 @@ impl SceneCollector {
         self.focus_tree.begin_scope(scope);
     }
 
+    /// 仅在 `scope.self_focusable == true` 时记录容器几何与当前 [`FocusAdornerContext`]，
+    /// 供帧末 Focus Adorner Pass 在缺乏显式 `WidgetOutput::focus_visual` 时兜底自动补画。
+    pub fn record_self_focusable_scope_rect(&mut self, scope: FocusScope, rect: Rect) {
+        if !scope.self_focusable {
+            return;
+        }
+        let key = scope.id.as_focus_id().raw();
+        if key == 0 {
+            return;
+        }
+        let focus_band = if let Some((_, band)) = self.active_z_guard {
+            band
+        } else {
+            unbound_abi::LayerTier::Flow
+        };
+        let z_outer = focus_band.max();
+        let z_inner = z_outer.saturating_sub(1);
+        let focus_ctx = FocusAdornerContext {
+            scroll_clip: self.active_scroll_clip(),
+            active_clip_idx: self.clip_stack.last().map(|entry| entry.index),
+            active_transform_idx: self.transform_stack.last().map(|entry| entry.index),
+            active_transform: self.transform_stack.last().map(|entry| entry.visual_affine),
+            z_inner,
+            z_outer,
+            opacity: self.current_opacity(),
+        };
+        self.self_focusable_scope_adorners
+            .insert(key, (rect, focus_ctx));
+    }
+
+    /// 在 Focus Adorner Pass 末尾为当前键盘聚焦的自聚焦容器兜底补画双层焦点指示器。
+    ///
+    /// 严格满足全部守卫条件才发射图元：
+    /// 1. `show_focus_ring == true`（隔绝指针点击态与失活窗口）；
+    /// 2. `focus_visual_policy != FocusVisualPolicy::Never`；
+    /// 3. `!self.focus_adorner_spans.contains_key(&focused_id.raw())`（避免与显式上报双画）；
+    /// 4. 目标不属于文本输入家族（`!self.focus_tree.text_input_mode(focused_id).is_active()`）；
+    /// 5. 对应 `scope_id.as_focus_id() == focused_id` 且已登记非零矩形。
+    pub fn apply_self_focusable_scope_adorner_fallback(
+        &mut self,
+        focused_id: FocusId,
+        show_focus_ring: bool,
+        base_radius: f32,
+    ) -> bool {
+        if !show_focus_ring || self.focus_visual_policy == FocusVisualPolicy::Never {
+            return false;
+        }
+        let key = focused_id.raw();
+        if key == 0 || self.focus_adorner_spans.contains_key(&key) {
+            return false;
+        }
+        if self.focus_tree.text_input_mode(focused_id).is_active() {
+            return false;
+        }
+        let Some(&(rect, focus_ctx)) = self.self_focusable_scope_adorners.get(&key) else {
+            return false;
+        };
+        if rect.size.x <= 0.0 || rect.size.y <= 0.0 {
+            return false;
+        }
+        let mut adorner_prims = build_focus_adorner_primitives_in_context(
+            FocusVisualSpec::new(rect, base_radius),
+            focus_ctx,
+            self.outline_metrics,
+            self.corner_context,
+        );
+        let opaque_surface = self.opaque_surface_depth > 0;
+        for prim in &mut adorner_prims {
+            apply_opaque_surface_flag_to(prim, opaque_surface);
+        }
+        let a_start = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
+        self.primitives.extend(adorner_prims);
+        let a_end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
+        self.focus_adorner_contexts.insert(key, focus_ctx);
+        self.focus_adorner_spans.insert(key, (a_start, a_end));
+        true
+    }
+
     /// 在焦点拓扑树中关闭当前栈顶 [`FocusScope`]。
     pub fn end_focus_scope(&mut self) {
         self.focus_tree.end_scope();
@@ -4246,6 +4326,7 @@ impl SceneCollector {
         self.top_scroll_clip = None;
         self.focus_adorner_spans.clear();
         self.focus_adorner_contexts.clear();
+        self.self_focusable_scope_adorners.clear();
         self.transform_stack.clear();
         self.opacity_stack.clear();
         self.viewport = None;

@@ -681,7 +681,8 @@ impl Application for GalleryApp {
             | AppEvent::Custom { .. }
             | AppEvent::Command { .. }
             | AppEvent::PathPickerDialogCompleted { .. }
-            | AppEvent::PathCompletionReady { .. } => {}
+            | AppEvent::PathCompletionReady { .. }
+            | AppEvent::FocusChanged(_) => {}
             AppEvent::ModifiersChanged { modifiers } => {
                 if self.state.active_page == PageId::DagTable {
                     crate::pages::dag_table::update_dag_table_modifiers(

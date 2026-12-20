@@ -916,6 +916,8 @@ impl<A: Application> AppRuntime<A> {
                 }
                 WidgetSpec::FocusScopeBegin(scope) => {
                     self.collector.begin_focus_scope(*scope);
+                    self.collector
+                        .record_self_focusable_scope_rect(*scope, rect);
                 }
                 WidgetSpec::FocusScopeEnd => {
                     self.collector.end_focus_scope();
