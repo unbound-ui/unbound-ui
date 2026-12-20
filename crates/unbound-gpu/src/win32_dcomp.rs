@@ -1,6 +1,6 @@
 //! Win32 DirectComposition (`Win32DComp`) 交换链后端与跨平台选型/偏移纯逻辑。
 //!
-//! 方案要点（ADR-0155）：
+//! 方案要点（ADR-0156）：
 //! - D3D11 + `IDXGIFactory2::CreateSwapChainForComposition`（`DXGI_FORMAT_B8G8R8A8_UNORM`，
 //!   `DXGI_SWAP_EFFECT_FLIP_DISCARD`，`DXGI_SCALING_STRETCH`）。
 //! - 离屏 D3D11 共享纹理（`DXGI_FORMAT_B8G8R8A8_TYPELESS` + `SHARED_NTHANDLE | SHARED_KEYEDMUTEX`），
@@ -345,6 +345,19 @@ pub(crate) mod platform {
     unsafe impl Sync for DCompVisualBinding {}
 
     impl DCompVisualBinding {
+        #[cfg(test)]
+        pub(super) fn new(
+            device: IDCompositionDevice,
+            visual: IDCompositionVisual,
+            effect_group: IDCompositionEffectGroup,
+        ) -> Self {
+            Self {
+                device,
+                visual,
+                effect_group,
+            }
+        }
+
         pub(crate) fn set_offset(&self, dx: f32, dy: f32) -> bool {
             // SAFETY: COM 指针在绑定期间存活且外部持锁串行化。
             unsafe {
@@ -920,7 +933,7 @@ pub(crate) mod platform {
         let shared_handle = unsafe {
             dxgi_resource.CreateSharedHandle(
                 None,
-                (DXGI_SHARED_RESOURCE_READ.0 | DXGI_SHARED_RESOURCE_WRITE.0) as u32,
+                DXGI_SHARED_RESOURCE_READ.0 | DXGI_SHARED_RESOURCE_WRITE.0,
                 None,
             )
         }
@@ -1224,5 +1237,238 @@ mod tests {
         assert_eq!(ctrl.current_opacity(), 1.0);
         assert!(!ctrl.set_opacity(f32::NAN));
         assert_eq!(ctrl.current_opacity(), 1.0);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod dcomp_warp_tests {
+    use super::platform::DCompVisualBinding;
+    use super::*;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Direct3D::{
+        D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+    };
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
+        ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11Texture2D,
+    };
+    use windows::Win32::Graphics::DirectComposition::{
+        DCompositionCreateDevice, IDCompositionDevice,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{
+        DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+    };
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+        DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        IDXGIDevice, IDXGIFactory2,
+    };
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, HDC, ReleaseDC,
+        SelectObject,
+    };
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WS_EX_NOREDIRECTIONBITMAP, WS_POPUP,
+    };
+    use windows::core::{BOOL, Interface, s, w};
+
+    type PrintWindowFn = unsafe extern "system" fn(HWND, HDC, u32) -> BOOL;
+    const PW_RENDERFULLCONTENT: u32 = 0x0000_0002;
+
+    struct ScopedHwnd(HWND);
+
+    impl Drop for ScopedHwnd {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: 由本测试创建的隐藏顶层窗口，退出作用域时销毁。
+                unsafe {
+                    let _ = DestroyWindow(self.0);
+                }
+            }
+        }
+    }
+
+    fn resolve_print_window() -> Option<PrintWindowFn> {
+        // SAFETY: `user32.dll` 为进程必载系统库，函数签名与 Win32 `PrintWindow` 严格一致。
+        unsafe {
+            let module = GetModuleHandleW(w!("user32.dll")).ok()?;
+            let proc = GetProcAddress(module, s!("PrintWindow"))?;
+            Some(core::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                PrintWindowFn,
+            >(proc))
+        }
+    }
+
+    #[test]
+    fn win32_dcomp_warp_lifecycle_offset_opacity_resize_and_print_window() {
+        // 1. 创建真实隐藏顶层 HWND（带 WS_EX_NOREDIRECTIONBITMAP）。
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP,
+                w!("STATIC"),
+                w!("unbound-gpu-dcomp-warp-test"),
+                WS_POPUP,
+                0,
+                0,
+                320,
+                240,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP) failed");
+        let _scoped_hwnd = ScopedHwnd(hwnd);
+
+        // 2. 使用 D3D_DRIVER_TYPE_WARP 创建真实 ID3D11Device 与上下文。
+        let feature_levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
+        let mut d3d_device: Option<ID3D11Device> = None;
+        let mut d3d_context: Option<ID3D11DeviceContext> = None;
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                windows::Win32::Foundation::HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&feature_levels),
+                D3D11_SDK_VERSION,
+                Some(&mut d3d_device),
+                None,
+                Some(&mut d3d_context),
+            )
+        }
+        .expect("D3D11CreateDevice(WARP) failed");
+        let d3d_device = d3d_device.expect("WARP d3d_device is null");
+        let d3d_context = d3d_context.expect("WARP d3d_context is null");
+
+        // 3. 创建 IDCompositionDevice、Target、Visual、EffectGroup 与 Composition SwapChain。
+        let dxgi_device: IDXGIDevice = d3d_device.cast().expect("cast IDXGIDevice failed");
+        let dxgi_factory: IDXGIFactory2 =
+            unsafe { CreateDXGIFactory1() }.expect("CreateDXGIFactory1 failed");
+
+        let sc_desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: 320,
+            Height: 240,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            Stereo: false.into(),
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+            Flags: 0,
+        };
+        let dxgi_swapchain =
+            unsafe { dxgi_factory.CreateSwapChainForComposition(&d3d_device, &sc_desc, None) }
+                .expect("CreateSwapChainForComposition failed");
+
+        let dcomp_device: IDCompositionDevice =
+            unsafe { DCompositionCreateDevice(&dxgi_device) }
+                .expect("DCompositionCreateDevice failed");
+        let dcomp_target = unsafe { dcomp_device.CreateTargetForHwnd(hwnd, true) }
+            .expect("CreateTargetForHwnd failed");
+        let dcomp_visual = unsafe { dcomp_device.CreateVisual() }.expect("CreateVisual failed");
+        let dcomp_effect_group =
+            unsafe { dcomp_device.CreateEffectGroup() }.expect("CreateEffectGroup failed");
+        unsafe {
+            dcomp_visual
+                .SetEffect(&dcomp_effect_group)
+                .expect("SetEffect failed");
+            dcomp_visual
+                .SetContent(&dxgi_swapchain)
+                .expect("SetContent failed");
+            dcomp_target
+                .SetRoot(&dcomp_visual)
+                .expect("SetRoot failed");
+            dcomp_device.Commit().expect("initial DComp Commit failed");
+        }
+
+        // 4. 绑定 Win32DCompVisualController，实测偏移锚定与视觉隐身。
+        let controller = Win32DCompVisualController::new_shared();
+        controller.attach(DCompVisualBinding::new(
+            dcomp_device.clone(),
+            dcomp_visual.clone(),
+            dcomp_effect_group.clone(),
+        ));
+        assert!(controller.is_attached());
+
+        let (dx, dy) = compute_dcomp_anchor_offset(100, 200, 80, 170);
+        assert_eq!((dx, dy), (20.0, 30.0));
+        assert!(controller.set_offset(dx, dy));
+        assert_eq!(controller.current_offset(), (20.0, 30.0));
+        assert!(controller.commit());
+
+        assert!(controller.set_opacity(0.0));
+        assert_eq!(controller.current_opacity(), 0.0);
+        assert!(controller.set_opacity(1.0));
+        assert_eq!(controller.current_opacity(), 1.0);
+        assert!(controller.commit());
+
+        // 5. 实测 ResizeBuffers + 清屏渲染 + Present(0, 0) + 同批次归零 offset & Commit。
+        unsafe {
+            dxgi_swapchain
+                .ResizeBuffers(
+                    0,
+                    480,
+                    360,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                    DXGI_SWAP_CHAIN_FLAG(0),
+                )
+                .expect("ResizeBuffers failed");
+            let backbuffer: ID3D11Texture2D =
+                dxgi_swapchain.GetBuffer(0).expect("GetBuffer(0) failed");
+            let mut rtv: Option<ID3D11RenderTargetView> = None;
+            d3d_device
+                .CreateRenderTargetView(&backbuffer, None, Some(&mut rtv))
+                .expect("CreateRenderTargetView failed");
+            let rtv = rtv.expect("RTV is null");
+            let clear_color = [0.15_f32, 0.45_f32, 0.85_f32, 1.0_f32];
+            d3d_context.ClearRenderTargetView(&rtv, &clear_color);
+            drop(rtv);
+            drop(backbuffer);
+
+            let hr = dxgi_swapchain.Present(0, DXGI_PRESENT(0));
+            assert!(hr.is_ok(), "Present(0, 0) failed: {hr:?}");
+        }
+        assert!(controller.reset_offset());
+        assert_eq!(controller.current_offset(), (0.0, 0.0));
+        assert!(controller.commit());
+
+        // 6. 实测 PrintWindow(PW_RENDERFULLCONTENT) 调用安全无崩溃且返回有效 BOOL。
+        let print_window = resolve_print_window().expect("resolve PrintWindow failed");
+        unsafe {
+            let screen_dc = GetDC(Some(hwnd));
+            assert!(!screen_dc.is_invalid(), "GetDC returned invalid HDC");
+            let mem_dc = CreateCompatibleDC(Some(screen_dc));
+            assert!(!mem_dc.is_invalid(), "CreateCompatibleDC failed");
+            let bitmap = CreateCompatibleBitmap(screen_dc, 480, 360);
+            assert!(!bitmap.is_invalid(), "CreateCompatibleBitmap failed");
+            let prev_obj = SelectObject(mem_dc, bitmap.into());
+            let _pw_ok = print_window(hwnd, mem_dc, PW_RENDERFULLCONTENT);
+            let _ = SelectObject(mem_dc, prev_obj);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(mem_dc);
+            let _ = ReleaseDC(Some(hwnd), screen_dc);
+        }
+
+        // 7. 解除绑定并有序销毁 COM 对象与 HWND（由 _scoped_hwnd 自动 DestroyWindow）。
+        controller.detach();
+        assert!(!controller.is_attached());
+        drop(dcomp_effect_group);
+        drop(dcomp_visual);
+        drop(dcomp_target);
+        drop(dcomp_device);
+        drop(dxgi_swapchain);
+        drop(dxgi_factory);
+        drop(dxgi_device);
+        drop(d3d_context);
+        drop(d3d_device);
     }
 }

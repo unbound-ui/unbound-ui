@@ -1292,10 +1292,9 @@ impl Swapchain {
     ) -> Option<std::sync::Arc<crate::win32_dcomp::Win32DCompVisualController>> {
         #[cfg(windows)]
         {
-            return self
-                .win32_dcomp
+            self.win32_dcomp
                 .as_ref()
-                .map(crate::win32_dcomp::platform::Win32DCompBackend::controller);
+                .map(crate::win32_dcomp::platform::Win32DCompBackend::controller)
         }
         #[cfg(not(windows))]
         {
