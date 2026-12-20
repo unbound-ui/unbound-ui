@@ -228,7 +228,7 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 
 ## 指针
 
-* **指针捕获（pointer capture）**：指针从按下到释放期间，事件归属于按下时命中的控件。捕获不接管光标形状——显示形状仍取自被捕获控件声明的光标，只有非文本捕获在拖拽中切换为抓取手。
+* **指针捕获（pointer capture）**：指针从按下到释放期间，事件归属于按下时命中的控件。捕获不接管光标形状——显示形状仍取自被捕获区域声明的光标（未声明或区域缺失时兜底为 `Default`），仅显式声明 `Grab` 的捕获在拖拽中切换为 `Grabbing`。
 
 * **非左键默认隔离（Non-Left-Button Default Isolation）**：挂载控件的 `WidgetInputEvent::PointerDown` / `PointerUp` 携带鼠标按键字段（`PointerButton`），默认仅响应左键（`UiWidget::accepts_pointer_button` 默认仅放行 `PointerButton::Left`），运行时在按下、释放与拖拽阶段执行对称过滤，彻底取代硬编码控件黑名单；需要响应中键、右键或侧键的控件必须显式覆写声明接管，防止非左键误触发常规左键交互或打断左键拖拽。
 

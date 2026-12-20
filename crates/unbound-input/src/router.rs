@@ -796,30 +796,7 @@ impl Router {
             return;
         }
         self.cursors.clear();
-        if let Some(capture) = self.pointer.capture() {
-            // 捕获只说明事件归属，形状仍由被捕获区域声明：文本区域全程保持工字，
-            // 缩放手柄或分割条在拖拽全程保持原声明的缩放光标，其余捕获在拖拽中才切到抓取手。
-            // 见 ADR 0012。
-            let declared = self
-                .regions
-                .iter()
-                .find(|region| region.node == capture)
-                .and_then(|region| region.cursor)
-                .unwrap_or(CursorKind::Pointer);
-            let kind = if matches!(
-                declared,
-                CursorKind::Text
-                    | CursorKind::ResizeEastWest
-                    | CursorKind::ResizeNorthSouth
-                    | CursorKind::ResizeNorthWestSouthEast
-                    | CursorKind::ResizeNorthEastSouthWest
-            ) {
-                declared
-            } else if self.pointer.is_dragging() {
-                CursorKind::Grabbing
-            } else {
-                declared
-            };
+        if let Some(kind) = self.resolve_capture_cursor() {
             self.cursors.push(CursorSource::Capture, kind);
         }
         // 第一遍：找出覆盖 `position` 的所有命中区域中的最高 `layer`。
@@ -869,6 +846,11 @@ impl Router {
         }
     }
 
+    /// 解析当前指针捕获槽位的光标形状。
+    ///
+    /// 捕获只说明事件归属，形状仍由被捕获区域声明：未声明或未找到捕获区域时兜底为
+    /// `CursorKind::Default`；仅当区域显式声明 `CursorKind::Grab` 且进入拖拽态时才切换为
+    /// `CursorKind::Grabbing`，其余声明光标在按下与拖动期间均保持不变。见 ADR 0012。
     fn resolve_capture_cursor(&self) -> Option<CursorKind> {
         let capture = self.pointer.capture()?;
         let declared = self
@@ -876,17 +858,8 @@ impl Router {
             .iter()
             .find(|region| region.node == capture)
             .and_then(|region| region.cursor)
-            .unwrap_or(CursorKind::Pointer);
-        let kind = if matches!(
-            declared,
-            CursorKind::Text
-                | CursorKind::ResizeEastWest
-                | CursorKind::ResizeNorthSouth
-                | CursorKind::ResizeNorthWestSouthEast
-                | CursorKind::ResizeNorthEastSouthWest
-        ) {
-            declared
-        } else if self.pointer.is_dragging() {
+            .unwrap_or(CursorKind::Default);
+        let kind = if declared == CursorKind::Grab && self.pointer.is_dragging() {
             CursorKind::Grabbing
         } else {
             declared
@@ -1158,7 +1131,7 @@ mod tests {
     fn a_capture_keeps_the_grabbing_cursor_over_other_regions() {
         let mut r = router();
         r.set_regions(vec![
-            region(1, rect(0.0, 0.0, 100.0, 100.0)),
+            HitRegion::new(1, 1, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Grab),
             HitRegion::new(2, 1, 0, rect(200.0, 200.0, 100.0, 100.0)).with_cursor(CursorKind::Text),
         ]);
         r.pointer_down(Vec2::new(10.0, 10.0), 0.0);
@@ -1255,7 +1228,7 @@ mod tests {
         }
     }
 
-    /// 非文本且非缩放捕获继承目标声明的光标，只在拖拽中改写为抓取手。
+    /// 仅显式声明 Grab 的捕获在拖拽中切换为抓取手，其余声明光标与未声明兜底均保持不变。
     ///
     #[test]
     fn a_grab_capture_turns_grabbing_only_while_dragging() {
@@ -1276,6 +1249,140 @@ mod tests {
         r.pointer_move(Vec2::new(40.0, 10.0));
         assert!(r.pointer().is_dragging());
         assert_eq!(r.cursor(), CursorKind::Grabbing);
+    }
+
+    /// 空白背景（CursorKind::Default）在按下与拖动超过 drag_slop 后均应保持 Default。
+    #[test]
+    fn a_default_capture_keeps_default_cursor_while_pressed_and_dragging() {
+        let mut r = router();
+        r.set_regions(vec![
+            HitRegion::new(1, 1, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Default),
+            HitRegion::new(2, 1, 0, rect(200.0, 0.0, 100.0, 100.0))
+                .with_cursor(CursorKind::Pointer),
+        ]);
+        r.pointer_move(Vec2::new(10.0, 10.0));
+        assert_eq!(r.cursor(), CursorKind::Default);
+
+        r.pointer_down(Vec2::new(10.0, 10.0), 0.0);
+        assert_eq!(r.cursor(), CursorKind::Default);
+
+        r.pointer_move(Vec2::new(40.0, 10.0));
+        assert!(r.pointer().is_dragging());
+        assert_eq!(r.cursor(), CursorKind::Default);
+
+        // 划过 Pointer 区域时捕获仍保持 Default，松开后恢复悬停区域光标。
+        r.pointer_move(Vec2::new(220.0, 10.0));
+        assert_eq!(r.cursor(), CursorKind::Default);
+
+        r.pointer_up(Vec2::new(220.0, 10.0), 0.5);
+        assert_eq!(r.cursor(), CursorKind::Pointer);
+    }
+
+    /// 未声明光标（None）或捕获节点已从 regions 中移除时，兜底应为 Default 而非 Pointer 或 Grabbing。
+    #[test]
+    fn an_undeclared_or_missing_capture_falls_back_to_default_cursor() {
+        let mut r = router();
+        r.set_regions(vec![HitRegion::new(1, 1, 0, rect(0.0, 0.0, 100.0, 100.0))]);
+
+        r.pointer_down(Vec2::new(10.0, 10.0), 0.0);
+        assert_eq!(r.cursor(), CursorKind::Default);
+
+        r.pointer_move(Vec2::new(40.0, 10.0));
+        assert!(r.pointer().is_dragging());
+        assert_eq!(r.cursor(), CursorKind::Default);
+
+        // 捕获节点被替换移除后，缺失区域兜底仍保持 Default。
+        r.set_regions(vec![
+            HitRegion::new(2, 1, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Pointer),
+        ]);
+        assert_eq!(r.pointer().capture(), Some(1));
+        assert_eq!(r.cursor(), CursorKind::Default);
+    }
+
+    /// 可点击控件（CursorKind::Pointer）在按下与拖动期间应保持 Pointer，不应变成 Grabbing。
+    #[test]
+    fn a_pointer_capture_keeps_pointer_cursor_while_pressed_and_dragging() {
+        let mut r = router();
+        r.set_regions(vec![
+            region(1, rect(0.0, 0.0, 100.0, 100.0)),
+            HitRegion::new(2, 1, 0, rect(200.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Text),
+        ]);
+
+        r.pointer_down(Vec2::new(10.0, 10.0), 0.0);
+        assert_eq!(r.cursor(), CursorKind::Pointer);
+
+        r.pointer_move(Vec2::new(40.0, 10.0));
+        assert!(r.pointer().is_dragging());
+        assert_eq!(r.cursor(), CursorKind::Pointer);
+
+        r.pointer_move(Vec2::new(220.0, 10.0));
+        assert_eq!(r.cursor(), CursorKind::Pointer);
+
+        r.pointer_up(Vec2::new(220.0, 10.0), 0.5);
+        assert_eq!(r.cursor(), CursorKind::Text);
+    }
+
+    /// 除 Grab 外的所有声明光标在捕获按下与拖动期间都必须保持原状。
+    #[test]
+    fn non_grab_declared_cursors_stay_unchanged_while_dragging() {
+        for expected in [
+            CursorKind::Crosshair,
+            CursorKind::Move,
+            CursorKind::NotAllowed,
+            CursorKind::Hidden,
+            CursorKind::Custom(7),
+        ] {
+            let mut r = router();
+            r.set_regions(vec![
+                HitRegion::new(1, 1, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(expected),
+            ]);
+            r.pointer_down(Vec2::new(10.0, 10.0), 0.0);
+            assert_eq!(r.cursor(), expected);
+
+            r.pointer_move(Vec2::new(40.0, 10.0));
+            assert!(r.pointer().is_dragging());
+            assert_eq!(r.cursor(), expected);
+        }
+    }
+
+    /// 3D 爆炸视图捕获路径复用同一解析规则：仅 Grab 拖动切为 Grabbing，其余与未声明兜底均为原值或 Default。
+    #[test]
+    fn exploded_capture_shares_default_and_grab_only_cursor_rules() {
+        use crate::exploded::{ExplodedCamera, ExplodedCameraPreset};
+
+        let vp = rect(0.0, 0.0, 400.0, 300.0);
+        let mut cam = ExplodedCamera::default();
+        cam.apply_preset(ExplodedCameraPreset::Top);
+        cam.set_z_spacing(0.0);
+        let press = cam
+            .project_host_point(Vec2::new(100.0, 100.0), 0.0, vp)
+            .expect("host point should project");
+        let resolver = ExplodedRaycastResolver::new(cam, vp, vec![0]);
+
+        for (declared, expected_drag) in [
+            (None, CursorKind::Default),
+            (Some(CursorKind::Default), CursorKind::Default),
+            (Some(CursorKind::Pointer), CursorKind::Pointer),
+            (Some(CursorKind::Grab), CursorKind::Grabbing),
+        ] {
+            let mut r = router();
+            let mut region_hit =
+                HitRegion::new(1, crate::hit::UI_LAYER, 10, rect(50.0, 50.0, 150.0, 150.0))
+                    .with_exploded_layer(0);
+            if let Some(kind) = declared {
+                region_hit = region_hit.with_cursor(kind);
+            }
+            r.set_regions(vec![region_hit]);
+            r.set_exploded_resolver(Some(resolver.clone()));
+
+            r.pointer_down(press, 0.0);
+            assert_eq!(r.pointer().capture(), Some(1));
+            assert_eq!(r.cursor(), declared.unwrap_or(CursorKind::Default));
+
+            r.pointer_move(Vec2::new(press.x + 40.0, press.y));
+            assert!(r.pointer().is_dragging());
+            assert_eq!(r.cursor(), expected_drag);
+        }
     }
 
     #[test]
