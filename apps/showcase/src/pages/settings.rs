@@ -2,14 +2,14 @@
 //! lang-allow: bilingual settings module metadata; Chinese is the zh-CN half
 //!
 //! 展示下游桌面应用如何零样板接入三层统一设置架构：
-//! - 通过 [`SettingsSystemBuilder`] + [`SettingsController`] + [`InMemorySettingsPersistence`] 驱动统一状态与防抖落盘；
+//! - 通过 [`SettingsSystemBuilder::standard_desktop`] + [`SettingsController`] + [`InMemorySettingsPersistence`] 驱动标准桌面预设与统一状态防抖落盘；
 //! - 注入四大零重依赖纯内存沙箱伪后端（`InMemoryShortcutsBridge`、`InMemoryDiagnosticsBridge`、
-//!   `InMemoryMcpSettingsBridge`、`InMemorySystemIntegrationBridge`），在展厅完整开放全部新增内置模块隔离沙箱；
+//!   `InMemoryMcpSettingsBridge`、`InMemorySystemIntegrationBridge`），在展厅完整开放全部标准预设可选内置模块隔离沙箱；
 //! - 示范声明式自定义业务模块 `"showcase_custom"`（通过 [`SettingDefinition`] 注册 Toggle / Select / SoftRestart Slider，
 //!   由声明式表单渲染器自动渲染与 `revision` 双向同步，零手写胶水）；
 //! - 示范外部弹窗表面设置项（[`SettingSurface::ExternalPopup`]），全局搜索命中后响应
 //!   [`SettingsNavigationIntent::OpenExternalPopup`] 并打开高亮轻量演示浮层；
-//! - 向内置 `Appearance` 模块注入 Showcase 专属扩展行插槽（Pixel Snap 与 Live FPS HUD）。
+//! - 向 `general` 复合页内 `Appearance` 分节注入 Showcase 专属扩展行插槽（Pixel Snap 与 Live FPS HUD），并在 `Diagnostics` 页脚演示扩展槽。
 
 use std::sync::Arc;
 
@@ -28,7 +28,7 @@ use unbound_settings::{
     SettingsEvent, SettingsExtensionSlot, SettingsItemMeta, SettingsModuleDescriptor,
     SettingsModuleId, SettingsNavigationIntent, SettingsRegistry, SettingsRenderHooks,
     SettingsStore, SettingsStrings, SettingsSystemBuilder, SettingsViewBuilderExt,
-    SettingsViewConfig, SettingsViewState, ValueConstraint,
+    SettingsViewConfig, SettingsViewState, StandardDesktopCapabilities, ValueConstraint,
     render_settings_backup_and_reset_section_with_targets, store_backdrop_preference,
     store_background_settings, store_clamped_ui_scale, store_devtools_policy,
     store_effective_backdrop_strength, store_effective_theme_kind, store_resolve_accent_color,
@@ -231,13 +231,14 @@ pub fn build_showcase_declarative_definitions() -> Vec<SettingDefinition> {
 }
 
 /// 构建 Showcase 专属的 [`SettingsRegistry`]：
-/// 保留全部 15 大内置模块权威注册表（常显 10 项 + 条件 5 项），追加 1 个声明式自定义模块 `"showcase_custom"`，
-/// 并向内置 `Appearance` 模块注入可搜索的扩展行元数据。
+/// 采用标准桌面设置预设（`StandardDesktopCapabilities::all()`），追加 1 个声明式自定义模块 `"showcase_custom"`，
+/// 并向聚合于 `general` 复合页的内置 `Appearance` 模块注入可搜索的扩展行元数据。
 #[must_use]
 pub fn build_showcase_settings_registry() -> SettingsRegistry {
-    let mut registry = SettingsRegistry::with_default_modules();
+    let mut registry =
+        SettingsRegistry::with_standard_desktop_preset(&StandardDesktopCapabilities::all());
 
-    // 向内置 Appearance 模块注入可搜索扩展行插槽元数据。
+    // 向内置 Appearance 模块注入可搜索扩展行插槽元数据（标准桌面预设下自动归入 general 复合页）。
     registry.register_extra_items(
         BuiltinSettingsModule::Appearance,
         vec![
@@ -298,12 +299,15 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
 }
 
 /// 构建 Showcase 统一设置控制器：
-/// 使用 [`SettingsSystemBuilder`] 装配全部内置模块、声明式自定义模块与 `ExternalPopup` 设置项，
-/// 绑定纯内存隔离持久化后端，并注入四大零重依赖纯内存沙箱 Bridge。
+/// 使用 [`SettingsSystemBuilder::standard_desktop`] 装配标准桌面预设（默认首屏 `general` 复合页）、
+/// 声明式自定义模块与 `ExternalPopup` 设置项，绑定纯内存隔离持久化后端，并注入四大零重依赖纯内存沙箱 Bridge。
 #[must_use]
 pub fn build_showcase_settings_controller() -> SettingsController {
-    let mut builder =
-        SettingsSystemBuilder::new().with_registry(build_showcase_settings_registry());
+    let mut builder = SettingsSystemBuilder::new()
+        .with_registry(build_showcase_settings_registry())
+        .with_initial_module(SettingsModuleId::Custom(
+            unbound_settings::STANDARD_GENERAL_MODULE_ID.to_owned(),
+        ));
     for def in build_showcase_declarative_definitions() {
         builder = builder.register_definition(def);
     }
@@ -394,6 +398,47 @@ impl SettingsRenderHooks for ShowcaseSettingsHooks {
                 store,
                 &strings,
                 true,
+            );
+            return;
+        }
+        if slot == SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Diagnostics) {
+            let is_zh = self.locale.is_zh();
+            page.section(
+                mix_key(SETTINGS_VIEW_ROOT_KEY, 0xd1a6_0001),
+                if is_zh {
+                    "宿主诊断扩展"
+                } else {
+                    "Host diagnostics extensions"
+                },
+                |sec| {
+                    sec.toggle_card(
+                        mix_key(SETTINGS_VIEW_ROOT_KEY, 0xd1a6_0002),
+                        SettingsIconSlot::ExplicitlyIconless,
+                        if is_zh {
+                            "Showcase 诊断工具与版本摘要"
+                        } else {
+                            "Showcase diagnostics tools & about summary"
+                        },
+                        if is_zh {
+                            "通过 ModuleFooterSections(Diagnostics) 扩展槽挂载宿主专属诊断入口与运行时摘要。"
+                        } else {
+                            "Mounted via ModuleFooterSections(Diagnostics) for host-specific diagnostic tools and runtime summary."
+                        },
+                        |right, _| {
+                            right.unscoped(|ui| {
+                                ui.text_muted(
+                                    mix_key(SETTINGS_VIEW_ROOT_KEY, 0xd1a6_0003),
+                                    if is_zh {
+                                        "独立诊断页"
+                                    } else {
+                                        "Dedicated page"
+                                    },
+                                    typography::font_size::CAPTION,
+                                );
+                            });
+                        },
+                    );
+                },
             );
             return;
         }
@@ -754,6 +799,14 @@ pub fn apply_settings_event_to_showcase(
         SettingsEvent::SoftRestartRequested => {
             state
                 .settings_controller
+                .view_state_mut()
+                .soft_restart_applied_summary = Some(if state.locale.is_zh() {
+                "已热应用暂存更改并完成沙箱软重启回执。".to_owned() // lang-allow: bilingual ZhCn receipt summary
+            } else {
+                "Staged changes applied and sandbox soft restart completed.".to_owned()
+            });
+            state
+                .settings_controller
                 .handle_settings_event(&SettingsEvent::SoftRestartApplied, WriteUrgency::Discrete);
         }
         SettingsEvent::DevToolsOpenRequested => {
@@ -1036,12 +1089,22 @@ pub fn current_theme_preference(state: &GalleryState) -> ThemePreference {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unbound_settings::STANDARD_GENERAL_MODULE_ID;
 
     #[test]
     fn showcase_settings_registry_exposes_all_builtin_and_custom_modules() {
         let controller = build_showcase_settings_controller();
         let registry = controller.registry();
-        assert_eq!(registry.modules().len(), 16);
+        assert!(registry.is_standard_desktop_preset());
+        assert_eq!(registry.modules().len(), 14);
+        assert_eq!(
+            controller.view_state().active_module,
+            SettingsModuleId::Custom(STANDARD_GENERAL_MODULE_ID.to_owned())
+        );
+        assert_eq!(
+            registry.reset_cleanup_host_module(),
+            BuiltinSettingsModule::Storage
+        );
         assert!(
             registry
                 .find_module(&SettingsModuleId::Custom(
@@ -1231,7 +1294,7 @@ mod tests {
 
         let controller = build_showcase_settings_controller();
 
-        // 1. 验证英文与中文下均投影为 Experience(7 项) -> Separator -> App(Header + Showcase Demo) -> Separator -> System(7 项，Installation 条件隐藏)。
+        // 1. 验证英文与中文下均投影为 Experience(2 项) -> Separator -> App(6 可选通用 + Header + Showcase Demo) -> Separator -> System(4 项，Installation 条件隐藏)。
         for (locale, expected_header) in [
             (Locale::EnUs, "Showcase"),
             (Locale::ZhCn, "展厅扩展"), // lang-allow: bilingual ZhCn header assertion
@@ -1240,10 +1303,10 @@ mod tests {
                 .registry()
                 .project_sidebar_for_state(locale, controller.view_state());
             assert!(projection.footer_items.is_empty());
-            assert_eq!(projection.entries.len(), 18);
+            assert_eq!(projection.entries.len(), 16);
 
-            // 顶部 Experience 7 项（含 Workspace / InputAndSearch / Shortcuts）。
-            let exp_ids: Vec<_> = projection.entries[..7]
+            // 顶部 Experience 2 项：general 复合页 -> Language。
+            let exp_ids: Vec<_> = projection.entries[..2]
                 .iter()
                 .map(|entry| match entry {
                     SidebarEntry::Item { module_id, .. } => module_id.clone(),
@@ -1253,35 +1316,48 @@ mod tests {
             assert_eq!(
                 exp_ids,
                 vec![
-                    SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
-                    SettingsModuleId::Builtin(BuiltinSettingsModule::Background),
-                    SettingsModuleId::Builtin(BuiltinSettingsModule::Display),
+                    SettingsModuleId::Custom(STANDARD_GENERAL_MODULE_ID.to_owned()),
                     SettingsModuleId::Builtin(BuiltinSettingsModule::Language),
-                    SettingsModuleId::Builtin(BuiltinSettingsModule::Workspace),
-                    SettingsModuleId::Builtin(BuiltinSettingsModule::InputAndSearch),
-                    SettingsModuleId::Builtin(BuiltinSettingsModule::Shortcuts),
                 ]
             );
 
-            // 自动分隔线 + App 分组头 + 声明式自定义模块 + 自动分隔线。
-            assert_eq!(projection.entries[7], SidebarEntry::Separator);
+            // 自动分隔线 + App 区 6 个可选通用模块 + 分组头 + 声明式自定义模块 + 自动分隔线。
+            assert_eq!(projection.entries[2], SidebarEntry::Separator);
+            let app_optional_ids: Vec<_> = projection.entries[3..9]
+                .iter()
+                .map(|entry| match entry {
+                    SidebarEntry::Item { module_id, .. } => module_id.clone(),
+                    other => panic!("expected App optional item, got {other:?}"),
+                })
+                .collect();
             assert_eq!(
-                projection.entries[8],
+                app_optional_ids,
+                vec![
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::Workspace),
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::InputAndSearch),
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::Shortcuts),
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::Storage),
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::Mcp),
+                    SettingsModuleId::Builtin(BuiltinSettingsModule::SystemAndPermissions),
+                ]
+            );
+            assert_eq!(
+                projection.entries[9],
                 SidebarEntry::Header {
                     title: expected_header.to_owned(),
                 }
             );
             assert!(matches!(
-                &projection.entries[9],
+                &projection.entries[10],
                 SidebarEntry::Item {
                     module_id: SettingsModuleId::Custom(id),
                     ..
                 } if id == SHOWCASE_CUSTOM_MODULE_ID
             ));
-            assert_eq!(projection.entries[10], SidebarEntry::Separator);
+            assert_eq!(projection.entries[11], SidebarEntry::Separator);
 
-            // 末尾 System 7 项（含 Storage / Diagnostics / Mcp / SystemAndPermissions，Installation 默认隐藏）。
-            let sys_ids: Vec<_> = projection.entries[11..18]
+            // 末尾 System 4 项（Network -> PromptsAndBehavior -> Diagnostics -> Updates；Installation 默认隐藏）。
+            let sys_ids: Vec<_> = projection.entries[12..16]
                 .iter()
                 .map(|entry| match entry {
                     SidebarEntry::Item { module_id, .. } => module_id.clone(),
@@ -1293,10 +1369,7 @@ mod tests {
                 vec![
                     SettingsModuleId::Builtin(BuiltinSettingsModule::Network),
                     SettingsModuleId::Builtin(BuiltinSettingsModule::PromptsAndBehavior),
-                    SettingsModuleId::Builtin(BuiltinSettingsModule::Storage),
                     SettingsModuleId::Builtin(BuiltinSettingsModule::Diagnostics),
-                    SettingsModuleId::Builtin(BuiltinSettingsModule::Mcp),
-                    SettingsModuleId::Builtin(BuiltinSettingsModule::SystemAndPermissions),
                     SettingsModuleId::Builtin(BuiltinSettingsModule::Updates),
                 ]
             );
@@ -1538,7 +1611,10 @@ mod tests {
         }
 
         for module in [
-            SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+            SettingsModuleId::Custom(STANDARD_GENERAL_MODULE_ID.to_owned()),
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Storage),
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Diagnostics),
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Updates),
             SettingsModuleId::Custom(SHOWCASE_CUSTOM_MODULE_ID.to_owned()),
         ] {
             let mut gallery = GalleryState::default();
@@ -1660,5 +1736,14 @@ mod tests {
         assert_eq!(restart_hits.load(Ordering::SeqCst), 1);
         assert!(!state.settings_controller.store().requires_soft_restart());
         assert!(state.settings_controller.view_state().soft_restart_applied);
+        assert!(
+            state
+                .settings_controller
+                .view_state()
+                .soft_restart_applied_summary
+                .as_deref()
+                .is_some_and(|s| !s.is_empty()),
+            "expected Applied receipt banner summary to be populated"
+        );
     }
 }

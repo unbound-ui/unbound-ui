@@ -56,9 +56,11 @@ pub use install_artifacts::{
     InstallArtifactsStrings, InstallScope, resolve_builtin_artifact_i18n,
 };
 pub use module::{
-    BuiltinSettingsModule, LocaleOption, SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS, SettingsItemMeta,
-    SettingsModuleDescriptor, SettingsModuleId, SettingsModuleKind, SettingsModulePlacement,
-    SettingsRegistry, SettingsSidebarZone, SidebarEntry, SidebarFooterItem, SidebarProjection,
+    BuiltinSettingsModule, LocaleOption, SETTINGS_PAGE_TITLE, SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS,
+    STANDARD_GENERAL_MODULE_ID, SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId,
+    SettingsModuleKind, SettingsModulePlacement, SettingsRegistry, SettingsSidebarZone,
+    SidebarEntry, SidebarFooterItem, SidebarProjection, StandardDesktopCapabilities,
+    settings_page_title, standard_general_module_description, standard_general_module_title,
 };
 pub use release_notes::{
     sanitize_release_notes_groups, sanitize_release_notes_line, sanitize_release_notes_markdown,

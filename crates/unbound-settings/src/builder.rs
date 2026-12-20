@@ -20,7 +20,10 @@ use super::bridges::{
 };
 use super::event::{SettingsEvent, SettingsViewState, apply_event, apply_settings_to_context};
 use super::install_artifacts::InstallArtifactsState;
-use super::module::{LocaleOption, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry};
+use super::module::{
+    LocaleOption, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
+    StandardDesktopCapabilities,
+};
 use super::search::{SettingsSearchHit, SettingsSearchIndex};
 use super::view::{
     SettingsActionDecoder, SettingsRenderHooks, SettingsViewConfig, render_settings_view,
@@ -189,6 +192,21 @@ impl SettingsSystemBuilder {
             store: SettingsStore::new(),
             registry: SettingsRegistry::with_default_modules(),
             view_state: SettingsViewState::default(),
+        }
+    }
+
+    /// 创建采用标准桌面设置预设（三段式权威骨架）的构建器，并默认激活首个模块 `general`。
+    #[must_use]
+    pub fn standard_desktop(caps: StandardDesktopCapabilities) -> Self {
+        let registry = SettingsRegistry::with_standard_desktop_preset(&caps);
+        let mut view_state = SettingsViewState::default();
+        if let Some(first) = registry.modules().first() {
+            view_state.active_module = first.id.clone();
+        }
+        Self {
+            store: SettingsStore::new(),
+            registry,
+            view_state,
         }
     }
 

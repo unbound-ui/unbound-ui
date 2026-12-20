@@ -351,6 +351,33 @@ pub(super) fn render_content_pane(
                                                                     hooks,
                                                                 );
                                                             }
+                                                            render_declarative_module_definitions(
+                                                                page,
+                                                                root_key,
+                                                                builtin.id(),
+                                                                view_state.current_subpage(),
+                                                                true,
+                                                                &inline_config,
+                                                                store,
+                                                                view_state,
+                                                                hooks,
+                                                            );
+                                                        }
+                                                        if !builtins
+                                                            .iter()
+                                                            .any(|b| b.id() == composite_id)
+                                                        {
+                                                            render_declarative_module_definitions(
+                                                                page,
+                                                                root_key,
+                                                                composite_id,
+                                                                view_state.current_subpage(),
+                                                                false,
+                                                                &inline_config,
+                                                                store,
+                                                                view_state,
+                                                                hooks,
+                                                            );
                                                         }
                                                         hooks.render_slot(
                                                             page,

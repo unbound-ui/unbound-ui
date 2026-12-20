@@ -10800,3 +10800,491 @@ fn declarative_builtin_schema_all_29_items_render_localized_in_zh_cn() {
         );
     }
 }
+
+#[test]
+fn standard_desktop_preset_enforces_three_zone_skeleton_and_five_locale_constants() {
+    use super::module::{
+        BuiltinSettingsModule, SETTINGS_PAGE_TITLE, STANDARD_GENERAL_MODULE_ID, SettingsModuleId,
+        SettingsModuleKind, SettingsRegistry, SettingsSidebarZone, StandardDesktopCapabilities,
+        settings_page_title, standard_general_module_title,
+    };
+    use unbound_app::i18n::Locale;
+
+    // 1. 底层 15 项原子基线零破坏
+    let baseline = SettingsRegistry::with_default_modules();
+    assert_eq!(baseline.modules().len(), 15);
+    assert!(!baseline.is_standard_desktop_preset());
+
+    // 2. 五语种顶层页签标准常量校验
+    assert_eq!(
+        SETTINGS_PAGE_TITLE,
+        [
+            ("en-US", "Settings"),
+            ("zh-CN", "设置"),
+            ("zh-TW", "設定"),
+            ("ja-JP", "設定"),
+            ("ko-KR", "설정"),
+        ]
+    );
+    assert_eq!(settings_page_title(Locale::ZhCn), "设置");
+    assert_eq!(settings_page_title(Locale::ZhTw), "設定");
+    assert_eq!(settings_page_title(Locale::EnUs), "Settings");
+    assert_eq!(settings_page_title(Locale::JaJp), "設定");
+    assert_eq!(settings_page_title(Locale::KoKr), "설정");
+
+    // 3. general 复合页五语种标题校验
+    let general_title = standard_general_module_title();
+    assert_eq!(general_title.resolve(Locale::EnUs), "General & Appearance");
+    assert_eq!(general_title.resolve(Locale::ZhCn), "常规与外观");
+    assert_eq!(general_title.resolve(Locale::ZhTw), "一般與外觀");
+    assert_eq!(general_title.resolve(Locale::JaJp), "一般と外観");
+    assert_eq!(general_title.resolve(Locale::KoKr), "일반 및 모양");
+
+    // 4. 默认/最小能力集
+    let min_caps = StandardDesktopCapabilities::default();
+    assert_eq!(min_caps, StandardDesktopCapabilities::minimal());
+    let min_reg = SettingsRegistry::with_standard_desktop_preset(&min_caps);
+    assert!(min_reg.is_standard_desktop_preset());
+    let min_ids: Vec<&str> = min_reg.modules().iter().map(|m| m.id.id_str()).collect();
+    assert_eq!(
+        min_ids,
+        vec![
+            STANDARD_GENERAL_MODULE_ID,
+            "language",
+            "network",
+            "prompts_and_behavior",
+            "updates",
+        ]
+    );
+    let general_desc = min_reg
+        .find_module(&SettingsModuleId::Custom(
+            STANDARD_GENERAL_MODULE_ID.to_owned(),
+        ))
+        .expect("general composite module must exist");
+    assert_eq!(
+        general_desc.kind,
+        SettingsModuleKind::Composite {
+            builtins: vec![
+                BuiltinSettingsModule::Appearance,
+                BuiltinSettingsModule::Background,
+                BuiltinSettingsModule::Display,
+            ],
+        }
+    );
+    assert_eq!(
+        min_reg.zone_of(&SettingsModuleId::Custom(
+            STANDARD_GENERAL_MODULE_ID.to_owned()
+        )),
+        Some(SettingsSidebarZone::Experience)
+    );
+    assert_eq!(
+        min_reg.zone_of(&SettingsModuleId::Builtin(BuiltinSettingsModule::Updates)),
+        Some(SettingsSidebarZone::System)
+    );
+
+    // 5. 全开能力集
+    let full_reg =
+        SettingsRegistry::with_standard_desktop_preset(&StandardDesktopCapabilities::all());
+    let full_ids: Vec<&str> = full_reg.modules().iter().map(|m| m.id.id_str()).collect();
+    assert_eq!(
+        full_ids,
+        vec![
+            STANDARD_GENERAL_MODULE_ID,
+            "language",
+            "workspace",
+            "input_and_search",
+            "shortcuts",
+            "storage",
+            "mcp",
+            "system_and_permissions",
+            "network",
+            "prompts_and_behavior",
+            "diagnostics",
+            "installation",
+            "updates",
+        ]
+    );
+    for app_mod in [
+        BuiltinSettingsModule::Workspace,
+        BuiltinSettingsModule::InputAndSearch,
+        BuiltinSettingsModule::Shortcuts,
+        BuiltinSettingsModule::Storage,
+        BuiltinSettingsModule::Mcp,
+        BuiltinSettingsModule::SystemAndPermissions,
+    ] {
+        assert_eq!(
+            full_reg.zone_of(&SettingsModuleId::Builtin(app_mod)),
+            Some(SettingsSidebarZone::App),
+            "optional module {app_mod:?} must live in App zone under standard desktop preset"
+        );
+    }
+    for sys_mod in [
+        BuiltinSettingsModule::Network,
+        BuiltinSettingsModule::PromptsAndBehavior,
+        BuiltinSettingsModule::Diagnostics,
+        BuiltinSettingsModule::Installation,
+        BuiltinSettingsModule::Updates,
+    ] {
+        assert_eq!(
+            full_reg.zone_of(&SettingsModuleId::Builtin(sys_mod)),
+            Some(SettingsSidebarZone::System),
+            "system module {sys_mod:?} must live in System zone under standard desktop preset"
+        );
+    }
+}
+
+#[test]
+fn standard_desktop_general_composite_renders_declarative_definitions_without_duplication() {
+    use super::builder::SettingsSystemBuilder;
+    use super::module::{STANDARD_GENERAL_MODULE_ID, StandardDesktopCapabilities};
+    use super::view::{NoopSettingsHooks, SettingsViewConfig};
+    use serde_json::json;
+    use unbound_app::testing::assert_headless_layout_invariants;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, Locale,
+    };
+    use unbound_math::Vec2;
+    use unbound_settings_core::{ControlSpec, SettingDefinition, SettingValueType};
+
+    const ROOT_KEY: u64 = 0x5E77_2507;
+
+    struct CompositeDeclApp {
+        system: super::builder::SettingsSystem,
+    }
+
+    impl Application for CompositeDeclApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut unbound_app::ViewBuilder<'_>) {
+            let mut hooks = NoopSettingsHooks;
+            let cfg = SettingsViewConfig {
+                locale: Locale::EnUs,
+                ..SettingsViewConfig::default()
+            };
+            self.system.render(view, ROOT_KEY, &cfg, &mut hooks);
+        }
+    }
+
+    let system = SettingsSystemBuilder::standard_desktop(StandardDesktopCapabilities::minimal())
+        .register_definition(SettingDefinition::new(
+            "general.custom_toggle",
+            STANDARD_GENERAL_MODULE_ID,
+            SettingValueType::Bool,
+            json!(true),
+            unbound_settings_core::LocalizedText::new("Custom General Option"),
+            ControlSpec::Toggle,
+        ))
+        .register_definition(SettingDefinition::new(
+            "appearance.host_extra_toggle",
+            "appearance",
+            SettingValueType::Bool,
+            json!(false),
+            unbound_settings_core::LocalizedText::new("Host Appearance Extension"),
+            ControlSpec::Toggle,
+        ))
+        .build();
+
+    assert_eq!(
+        system.view_state().active_module.id_str(),
+        STANDARD_GENERAL_MODULE_ID
+    );
+
+    let mut rt = AppRuntime::new(CompositeDeclApp { system }, Vec2::new(1280.0, 1400.0));
+    let _ = rt.frame(0.016);
+    assert_headless_layout_invariants(&rt);
+    let sem = rt.semantics();
+    assert!(
+        sem.contains_text("Custom General Option"),
+        "composite declarative definition must render"
+    );
+    assert!(
+        sem.contains_text("Host Appearance Extension"),
+        "host extension definition on child builtin must render"
+    );
+}
+
+#[test]
+fn reset_runtime_state_single_entry_routes_to_storage_or_falls_back_to_updates() {
+    use super::module::{
+        BuiltinSettingsModule, SettingsModuleId, SettingsRegistry, StandardDesktopCapabilities,
+    };
+
+    // 1. 启用 Storage：唯一承载模块为 Storage
+    let with_storage =
+        SettingsRegistry::with_standard_desktop_preset(&StandardDesktopCapabilities {
+            storage: true,
+            ..StandardDesktopCapabilities::minimal()
+        });
+    assert_eq!(
+        with_storage.reset_cleanup_host_module(),
+        BuiltinSettingsModule::Storage
+    );
+
+    // 2. 未启用 Storage：自动回落至 Updates，避免双入口并存
+    let without_storage =
+        SettingsRegistry::with_standard_desktop_preset(&StandardDesktopCapabilities::minimal());
+    assert_eq!(
+        without_storage.reset_cleanup_host_module(),
+        BuiltinSettingsModule::Updates
+    );
+
+    // 3. 15 项原子默认注册表包含 Storage，故唯一承载模块为 Storage
+    let default_reg = SettingsRegistry::with_default_modules();
+    assert_eq!(
+        default_reg.reset_cleanup_host_module(),
+        BuiltinSettingsModule::Storage
+    );
+    let mut trimmed = default_reg.clone();
+    trimmed.without_module(SettingsModuleId::Builtin(BuiltinSettingsModule::Storage));
+    assert_eq!(
+        trimmed.reset_cleanup_host_module(),
+        BuiltinSettingsModule::Updates
+    );
+}
+
+#[test]
+fn soft_restart_banner_renders_custom_applied_summary_and_diagnostics_footer_slot() {
+    use super::builder::SettingsSystemBuilder;
+    use super::event::{SettingsEvent, SoftRestartBannerState};
+    use super::module::{BuiltinSettingsModule, SettingsModuleId, StandardDesktopCapabilities};
+    use super::view::{SettingsExtensionSlot, SettingsRenderHooks, SettingsViewConfig};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use unbound_app::settings::SettingsPage;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, Locale,
+    };
+    use unbound_icons::FluentIcon;
+    use unbound_math::Vec2;
+    use unbound_settings_core::{
+        ControlSpec, SettingDefinition, SettingEffectLevel, SettingValueType, SettingsStore,
+    };
+
+    struct DiagFooterHook {
+        diag_footer_called: Arc<AtomicBool>,
+    }
+
+    impl SettingsRenderHooks for DiagFooterHook {
+        fn render_slot(
+            &mut self,
+            page: &mut SettingsPage<'_, '_>,
+            slot: SettingsExtensionSlot<'_>,
+            _store: &SettingsStore,
+        ) {
+            if slot
+                == SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Diagnostics)
+            {
+                self.diag_footer_called.store(true, Ordering::SeqCst);
+                page.section(0x01A6_F001, "Host Diagnostics Extra", |sec| {
+                    sec.card(
+                        0x01A6_F002,
+                        unbound_app::settings::SettingsIconSlot::fluent(FluentIcon::Pulse),
+                        "Extra Diagnostics Card",
+                        "Diagnostics footer slot",
+                        |_, _| {},
+                    );
+                });
+            }
+        }
+    }
+
+    struct BannerAndResetApp {
+        diag_footer_called: Arc<AtomicBool>,
+        initial_system: Option<super::builder::SettingsSystem>,
+    }
+
+    impl Application for BannerAndResetApp {
+        type State = (super::builder::SettingsSystem,);
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            (self.initial_system.take().unwrap_or_default(),)
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut unbound_app::ViewBuilder<'_>) {
+            let mut hooks = DiagFooterHook {
+                diag_footer_called: Arc::clone(&self.diag_footer_called),
+            };
+            let cfg = SettingsViewConfig {
+                locale: Locale::EnUs,
+                ..SettingsViewConfig::default()
+            };
+            let mut view_state = state.0.view_state().clone();
+            let _ = super::view::render_settings_view(
+                view,
+                0x5E77_2508,
+                &cfg,
+                state.0.store(),
+                &mut view_state,
+                state.0.registry(),
+                &mut hooks,
+            );
+        }
+    }
+
+    let mut system = SettingsSystemBuilder::standard_desktop(StandardDesktopCapabilities {
+        diagnostics: true,
+        ..StandardDesktopCapabilities::minimal()
+    })
+    .register_definition(
+        SettingDefinition::new(
+            "engine.restart_flag",
+            "diagnostics",
+            SettingValueType::Bool,
+            serde_json::json!(false),
+            unbound_settings_core::LocalizedText::new("Restart Flag"),
+            ControlSpec::Toggle,
+        )
+        .with_effect_level(SettingEffectLevel::SoftRestart),
+    )
+    .build();
+
+    // 1. 触发 SoftRestart 变更 -> Applied 自定义摘要 -> 一键关闭回 Hidden
+    system.apply_event(&SettingsEvent::DeclarativeValueChanged {
+        key: "engine.restart_flag".to_owned(),
+        value: serde_json::json!(true),
+    });
+    assert_eq!(
+        system
+            .view_state()
+            .soft_restart_banner_state(system.store()),
+        SoftRestartBannerState::PendingChanges { count: 1 }
+    );
+    system.apply_event(&SettingsEvent::SoftRestartApplied);
+    system.view_state_mut().soft_restart_applied_summary =
+        Some("Hot-applied 1 setting.".to_owned());
+    assert_eq!(
+        system
+            .view_state()
+            .soft_restart_banner_state(system.store()),
+        SoftRestartBannerState::Applied
+    );
+
+    // 2. 激活 Diagnostics 条件模块并校验 ModuleFooterSections(Diagnostics) 与 Applied 自定义摘要
+    system.view_state_mut().diagnostics_runtime.enabled = true;
+    system.view_state_mut().active_module =
+        SettingsModuleId::Builtin(BuiltinSettingsModule::Diagnostics);
+
+    let diag_footer_called = Arc::new(AtomicBool::new(false));
+    let mut rt = AppRuntime::new(
+        BannerAndResetApp {
+            diag_footer_called: Arc::clone(&diag_footer_called),
+            initial_system: Some(system),
+        },
+        Vec2::new(1280.0, 1200.0),
+    );
+    let _ = rt.frame(0.016);
+    assert!(
+        diag_footer_called.load(Ordering::SeqCst),
+        "ModuleFooterSections(Diagnostics) must be invoked"
+    );
+    let sem = rt.semantics();
+    assert!(
+        sem.contains_text("Hot-applied 1 setting."),
+        "Applied banner must render custom receipt summary"
+    );
+    assert!(sem.contains_text("Extra Diagnostics Card"));
+
+    // 3. 点击关闭（再次派发 SoftRestartApplied）回到 Hidden 零占位
+    rt.state_mut()
+        .0
+        .apply_event(&SettingsEvent::SoftRestartApplied);
+    assert_eq!(
+        rt.state()
+            .0
+            .view_state()
+            .soft_restart_banner_state(rt.state().0.store()),
+        SoftRestartBannerState::Hidden
+    );
+    assert!(
+        rt.state()
+            .0
+            .view_state()
+            .soft_restart_applied_summary
+            .is_none()
+    );
+
+    // 4. 切换至 Updates（未启用 Storage）应回落渲染统一重置入口
+    let mut upd_system =
+        SettingsSystemBuilder::standard_desktop(StandardDesktopCapabilities::minimal()).build();
+    upd_system.view_state_mut().active_module =
+        SettingsModuleId::Builtin(BuiltinSettingsModule::Updates);
+    let mut upd_rt = AppRuntime::new(
+        BannerAndResetApp {
+            diag_footer_called: Arc::new(AtomicBool::new(false)),
+            initial_system: Some(upd_system),
+        },
+        Vec2::new(1280.0, 2400.0),
+    );
+    let _ = upd_rt.frame(0.016);
+    let upd_strings = super::i18n::SettingsStrings::for_locale(Locale::EnUs);
+    assert!(
+        upd_rt
+            .semantics()
+            .contains_text(upd_strings.storage_reset_section_title),
+        "Updates must host reset cleanup section when Storage is disabled"
+    );
+}
+
+#[test]
+fn declarative_value_changed_clears_soft_restart_applied_summary() {
+    use super::event::{SettingsEvent, SettingsViewState, apply_event};
+    use unbound_settings_core::{
+        ControlSpec, LocalizedText, SettingDefinition, SettingEffectLevel, SettingValueType,
+        SettingsStore,
+    };
+
+    let mut store = SettingsStore::new();
+    store.register_definition(
+        SettingDefinition::new(
+            "demo.worker_count",
+            "demo",
+            SettingValueType::Int,
+            serde_json::json!(4),
+            LocalizedText::new("Worker count"),
+            ControlSpec::Slider {
+                min: 1.0,
+                max: 16.0,
+                step: 1.0,
+                unit: None,
+            },
+        )
+        .with_effect_level(SettingEffectLevel::SoftRestart),
+    );
+    store.capture_soft_restart_baseline();
+
+    let mut view_state = SettingsViewState::default();
+    view_state.soft_restart_applied = true;
+    view_state.soft_restart_applied_summary = Some("Stale applied summary".to_owned());
+
+    apply_event(
+        &mut store,
+        &mut view_state,
+        &SettingsEvent::DeclarativeValueChanged {
+            key: "demo.worker_count".to_owned(),
+            value: serde_json::json!(8),
+        },
+    );
+
+    assert!(!view_state.soft_restart_applied);
+    assert!(view_state.soft_restart_applied_summary.is_none());
+}

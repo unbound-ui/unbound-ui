@@ -175,6 +175,7 @@ pub(crate) fn render_builtin_module_cards_with_hooks(
                 config.max_content_width,
                 store,
                 view_state,
+                registry,
                 &strings,
                 hooks,
             );
@@ -194,7 +195,7 @@ pub(crate) fn render_builtin_module_cards_with_hooks(
             render_shortcuts_module(page, root_key, store, view_state, &strings, hooks);
         }
         BuiltinSettingsModule::Storage => {
-            render_storage_module(page, root_key, store, view_state, &strings, hooks);
+            render_storage_module(page, root_key, store, view_state, registry, &strings, hooks);
         }
         BuiltinSettingsModule::Diagnostics => {
             render_diagnostics_module(page, root_key, store, view_state, &strings, hooks);

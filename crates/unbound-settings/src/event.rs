@@ -538,6 +538,8 @@ pub struct SettingsViewState {
     pub soft_restart_deferred: bool,
     /// `SoftRestart` 三态提交栏是否刚完成软重启应用反馈。
     pub soft_restart_applied: bool,
+    /// `Applied` 绿色回执栏的可选自定义摘要文本（为空时回退至五语种标准文案）。
+    pub soft_restart_applied_summary: Option<String>,
     /// `SoftRestart` 提示条多项变更明细列表是否处于展开状态。
     pub soft_restart_details_expanded: bool,
     /// 未知字段首次告警弹窗是否已在本视图会话中被用户确认。
@@ -689,6 +691,7 @@ impl Default for SettingsViewState {
             pending_navigation_intent: None,
             soft_restart_deferred: false,
             soft_restart_applied: false,
+            soft_restart_applied_summary: None,
             soft_restart_details_expanded: false,
             unknown_fields_acknowledged: false,
             active_modal: None,
@@ -1572,6 +1575,7 @@ pub fn apply_event(
                 if patch.requires_soft_restart {
                     view_state.soft_restart_deferred = false;
                     view_state.soft_restart_applied = false;
+                    view_state.soft_restart_applied_summary = None;
                 } else if !store.requires_soft_restart() {
                     view_state.soft_restart_deferred = false;
                 }
@@ -1638,6 +1642,7 @@ pub fn apply_event(
             let _ = store.revert_pending_soft_restart();
             view_state.soft_restart_deferred = false;
             view_state.soft_restart_applied = false;
+            view_state.soft_restart_applied_summary = None;
             view_state.soft_restart_details_expanded = false;
         }
         SettingsEvent::SoftRestartApplied => {
@@ -1648,6 +1653,7 @@ pub fn apply_event(
                 view_state.soft_restart_details_expanded = false;
             } else {
                 view_state.soft_restart_applied = false;
+                view_state.soft_restart_applied_summary = None;
             }
         }
         SettingsEvent::SoftRestartDetailsToggled => {
@@ -1721,6 +1727,7 @@ pub fn apply_event(
                 });
                 view_state.soft_restart_deferred = false;
                 view_state.soft_restart_applied = false;
+                view_state.soft_restart_applied_summary = None;
                 let _ = strategy;
             }
             view_state.active_modal = None;

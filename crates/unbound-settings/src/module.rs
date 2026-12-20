@@ -657,6 +657,136 @@ impl SidebarProjection {
     }
 }
 
+/// 标准桌面预设中聚合 `Appearance`、`Background`、`Display` 的复合常规模块稳定标识。
+pub const STANDARD_GENERAL_MODULE_ID: &str = "general";
+
+/// 五语种顶层设置页签标准文案常量（`en-US` / `zh-CN` / `zh-TW` / `ja-JP` / `ko-KR`）。
+pub const SETTINGS_PAGE_TITLE: [(&str, &str); 5] = [
+    ("en-US", "Settings"),
+    ("zh-CN", "设置"),
+    ("zh-TW", "設定"),
+    ("ja-JP", "設定"),
+    ("ko-KR", "설정"),
+];
+
+/// 按 [`Locale`] 解析顶层设置页签标准标题（未知语种回退英文 `"Settings"`）。
+#[must_use]
+pub const fn settings_page_title(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "设置",
+        Locale::ZhTw => "設定",
+        Locale::JaJp => "設定",
+        Locale::KoKr => "설정",
+        Locale::EnUs | Locale::DeDe | Locale::FrFr => "Settings",
+    }
+}
+
+/// 返回标准桌面预设复合常规模块 `general` 的五语种标题（`常规与外观` / `General & Appearance`）。
+#[must_use]
+pub fn standard_general_module_title() -> LocalizedText {
+    five_locale(
+        "General & Appearance",
+        "常规与外观",
+        "一般與外觀",
+        "一般と外観",
+        "일반 및 모양",
+    )
+}
+
+/// 返回标准桌面预设复合常规模块 `general` 的五语种简介。
+#[must_use]
+pub fn standard_general_module_description() -> LocalizedText {
+    five_locale(
+        "Theme, background, display scaling, fonts, and frame pacing",
+        "主题、背景、显示缩放、字体与帧率节流",
+        "主題、背景、顯示縮放、字型與影格率節流",
+        "テーマ、背景、表示スケーリング、フォント、フレーム制御",
+        "테마, 배경, 디스플레이 배율, 글꼴 및 프레임 제어",
+    )
+}
+
+/// 标准桌面设置预设的可选通用模块能力开关。
+///
+/// 默认仅启用最小三段式闭环（`Experience`: `general` + `Language`；`System`: `Network` +
+/// `PromptsAndBehavior` + `Updates`）。其余通用模块通过本结构体按白名单显式开启：
+/// - 可选 `App` 区模块按框架权威顺序排列：`workspace`、`input_and_search`、`shortcuts`、
+///   `storage`、`mcp`、`system_and_permissions`；
+/// - 可选 `System` 区模块按框架权威顺序排列于 `PromptsAndBehavior` 与 `Updates` 之间：
+///   `diagnostics`、`installation`。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct StandardDesktopCapabilities {
+    /// 是否启用工作区与标签页模块（`App` 区）。
+    pub workspace: bool,
+    /// 是否启用输入与搜索模块（`App` 区）。
+    pub input_and_search: bool,
+    /// 是否启用快捷键管理模块（`App` 区）。
+    pub shortcuts: bool,
+    /// 是否启用存储与缓存模块（`App` 区；启用时统一重置入口挂载于此页脚）。
+    pub storage: bool,
+    /// 是否启用 MCP 服务与权限模块（`App` 区）。
+    pub mcp: bool,
+    /// 是否启用系统集成与权限模块（`App` 区）。
+    pub system_and_permissions: bool,
+    /// 是否启用诊断与性能模块（`System` 区，`Updates` 之上）。
+    pub diagnostics: bool,
+    /// 是否启用安装产物管理模块（`System` 区，`Updates` 之上）。
+    pub installation: bool,
+}
+
+impl StandardDesktopCapabilities {
+    /// 最小能力集（仅保留 `general`、`Language`、`Network`、`PromptsAndBehavior`、`Updates`）。
+    #[must_use]
+    pub const fn minimal() -> Self {
+        Self {
+            workspace: false,
+            input_and_search: false,
+            shortcuts: false,
+            storage: false,
+            mcp: false,
+            system_and_permissions: false,
+            diagnostics: false,
+            installation: false,
+        }
+    }
+
+    /// 全开能力集（开启全部 6 个可选 `App` 模块与全部 2 个可选 `System` 模块）。
+    #[must_use]
+    pub const fn all() -> Self {
+        Self {
+            workspace: true,
+            input_and_search: true,
+            shortcuts: true,
+            storage: true,
+            mcp: true,
+            system_and_permissions: true,
+            diagnostics: true,
+            installation: true,
+        }
+    }
+}
+
+/// 标准桌面预设下各内置模块所属的权威侧栏分区。
+#[must_use]
+const fn standard_desktop_zone_for(builtin: BuiltinSettingsModule) -> SettingsSidebarZone {
+    match builtin {
+        BuiltinSettingsModule::Appearance
+        | BuiltinSettingsModule::Background
+        | BuiltinSettingsModule::Display
+        | BuiltinSettingsModule::Language => SettingsSidebarZone::Experience,
+        BuiltinSettingsModule::Workspace
+        | BuiltinSettingsModule::InputAndSearch
+        | BuiltinSettingsModule::Shortcuts
+        | BuiltinSettingsModule::Storage
+        | BuiltinSettingsModule::Mcp
+        | BuiltinSettingsModule::SystemAndPermissions => SettingsSidebarZone::App,
+        BuiltinSettingsModule::Network
+        | BuiltinSettingsModule::PromptsAndBehavior
+        | BuiltinSettingsModule::Diagnostics
+        | BuiltinSettingsModule::Installation
+        | BuiltinSettingsModule::Updates => SettingsSidebarZone::System,
+    }
+}
+
 /// 模块化设置系统核心注册表与统筹管理器。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsRegistry {
@@ -668,6 +798,8 @@ pub struct SettingsRegistry {
     locales: Vec<LocaleOption>,
     search_enabled: bool,
     prompt_decisions: PromptDecisionRegistry,
+    /// 是否由 [`Self::with_standard_desktop_preset`] 构建（决定可选通用模块归属 `App` 区）。
+    standard_desktop_preset: bool,
 }
 
 impl Default for SettingsRegistry {
@@ -687,10 +819,11 @@ impl SettingsRegistry {
             locales: LocaleOption::default_locales(),
             search_enabled: true,
             prompt_decisions: PromptDecisionRegistry::with_builtins(),
+            standard_desktop_preset: false,
         }
     }
 
-    /// 创建默认配置：开启全部 8 大内置模块、启用全局搜索、注册默认语种表、内置弹窗决策注册表与全部可搜索设置项。
+    /// 创建默认配置：开启全部 15 大内置原子模块、启用全局搜索、注册默认语种表、内置弹窗决策注册表与全部可搜索设置项。
     #[must_use]
     pub fn with_default_modules() -> Self {
         let mut module_zones =
@@ -709,6 +842,106 @@ impl SettingsRegistry {
             locales: LocaleOption::default_locales(),
             search_enabled: true,
             prompt_decisions: PromptDecisionRegistry::with_builtins(),
+            standard_desktop_preset: false,
+        }
+    }
+
+    /// 创建统一标准桌面设置预设（三段式权威骨架）：
+    /// - `Experience`：`general`（复合 `Appearance + Background + Display`）→ `Language`；
+    /// - `App`：按白名单能力开关开启可选通用模块（`workspace`、`input_and_search`、`shortcuts`、
+    ///   `storage`、`mcp`、`system_and_permissions`），宿主自定义分组继续挂载于此区；
+    /// - `System`：`Network` → `PromptsAndBehavior` → 可选 `Diagnostics` → 可选 `Installation` → `Updates` 置底。
+    #[must_use]
+    pub fn with_standard_desktop_preset(caps: &StandardDesktopCapabilities) -> Self {
+        let mut registry = Self {
+            modules: Vec::new(),
+            module_zones: std::collections::HashMap::new(),
+            footer_order: Vec::new(),
+            locales: LocaleOption::default_locales(),
+            search_enabled: true,
+            prompt_decisions: PromptDecisionRegistry::with_builtins(),
+            standard_desktop_preset: true,
+        };
+
+        // 1. Experience 区：general 复合页 -> Language
+        let general = SettingsModuleDescriptor::composite(
+            STANDARD_GENERAL_MODULE_ID,
+            vec![
+                BuiltinSettingsModule::Appearance,
+                BuiltinSettingsModule::Background,
+                BuiltinSettingsModule::Display,
+            ],
+            standard_general_module_title(),
+            standard_general_module_description(),
+            WidgetIcon::fluent_color(BuiltinSettingsModule::Appearance.color_icon()),
+        );
+        registry.register_module_in_zone(SettingsSidebarZone::Experience, general);
+        registry.push_standard_builtin(BuiltinSettingsModule::Language);
+
+        // 2. App 区：按权威顺序开启白名单可选通用模块
+        let app_optionals = [
+            (caps.workspace, BuiltinSettingsModule::Workspace),
+            (caps.input_and_search, BuiltinSettingsModule::InputAndSearch),
+            (caps.shortcuts, BuiltinSettingsModule::Shortcuts),
+            (caps.storage, BuiltinSettingsModule::Storage),
+            (caps.mcp, BuiltinSettingsModule::Mcp),
+            (
+                caps.system_and_permissions,
+                BuiltinSettingsModule::SystemAndPermissions,
+            ),
+        ];
+        for (enabled, builtin) in app_optionals {
+            if enabled {
+                registry.push_standard_builtin(builtin);
+            }
+        }
+
+        // 3. System 区：Network -> PromptsAndBehavior -> 可选 Diagnostics -> 可选 Installation -> Updates
+        registry.push_standard_builtin(BuiltinSettingsModule::Network);
+        registry.push_standard_builtin(BuiltinSettingsModule::PromptsAndBehavior);
+        if caps.diagnostics {
+            registry.push_standard_builtin(BuiltinSettingsModule::Diagnostics);
+        }
+        if caps.installation {
+            registry.push_standard_builtin(BuiltinSettingsModule::Installation);
+        }
+        registry.push_standard_builtin(BuiltinSettingsModule::Updates);
+
+        registry
+    }
+
+    /// 内部按标准桌面分区顺序直接推入内置模块。
+    fn push_standard_builtin(&mut self, builtin: BuiltinSettingsModule) {
+        let id = SettingsModuleId::Builtin(builtin);
+        self.module_zones
+            .insert(id, standard_desktop_zone_for(builtin));
+        self.modules.push(builtin_module_descriptor(builtin));
+    }
+
+    /// 是否由 [`Self::with_standard_desktop_preset`] 构建。
+    #[must_use]
+    pub const fn is_standard_desktop_preset(&self) -> bool {
+        self.standard_desktop_preset
+    }
+
+    /// 判断注册表中是否存在包含指定内置模块（含复合模块聚合）的条目。
+    #[must_use]
+    pub fn has_builtin_module(&self, builtin: BuiltinSettingsModule) -> bool {
+        self.modules
+            .iter()
+            .any(|module| module.kind.contains_builtin(builtin))
+    }
+
+    /// 返回当前注册表下「统一重置与清理」（`ResetRuntimeState`）的唯一承载模块。
+    ///
+    /// - 启用 `Storage` 时严格挂载至 `Storage` 页脚；
+    /// - 未启用 `Storage` 时自动回落至 `Updates` 页脚，避免双重置入口并存。
+    #[must_use]
+    pub fn reset_cleanup_host_module(&self) -> BuiltinSettingsModule {
+        if self.has_builtin_module(BuiltinSettingsModule::Storage) {
+            BuiltinSettingsModule::Storage
+        } else {
+            BuiltinSettingsModule::Updates
         }
     }
 
@@ -724,6 +957,9 @@ impl SettingsRegistry {
     /// 内部解析模块的有效分区。
     fn effective_zone_for(&self, id: &SettingsModuleId) -> SettingsSidebarZone {
         match id {
+            SettingsModuleId::Builtin(builtin) if self.standard_desktop_preset => {
+                standard_desktop_zone_for(*builtin)
+            }
             SettingsModuleId::Builtin(builtin) => builtin.default_zone(),
             SettingsModuleId::Custom(_) => self
                 .module_zones
@@ -801,7 +1037,7 @@ impl SettingsRegistry {
     ///   仅合并额外可搜索设置项。
     pub fn register_module(&mut self, desc: SettingsModuleDescriptor) -> &mut Self {
         if let SettingsModuleId::Builtin(builtin) = desc.id {
-            let zone = builtin.default_zone();
+            let zone = self.effective_zone_for(&desc.id);
             self.module_zones.insert(desc.id.clone(), zone);
             self.footer_order.retain(|fid| fid != &desc.id);
             if let Some(existing) = self.modules.iter_mut().find(|m| m.id == desc.id) {

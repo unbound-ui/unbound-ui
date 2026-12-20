@@ -45,7 +45,7 @@ fn risk_tier_section_title(tier: ResetRiskTier, strings: &SettingsStrings) -> &'
     }
 }
 
-fn render_reset_cleanup_section(
+pub(super) fn render_reset_cleanup_section(
     page: &mut SettingsPage<'_, '_>,
     mod_key: u64,
     view_state: &SettingsViewState,
@@ -211,6 +211,7 @@ pub(super) fn render_storage_module(
     root_key: u64,
     store: &SettingsStore,
     view_state: &SettingsViewState,
+    registry: &crate::module::SettingsRegistry,
     strings: &SettingsStrings,
     hooks: &mut dyn SettingsRenderHooks,
 ) {
@@ -389,8 +390,10 @@ pub(super) fn render_storage_module(
         );
     });
 
-    // 5. 统一重置与清理区块（按风险分层：SafeCache / PreferenceState / DestructiveData）
-    render_reset_cleanup_section(page, mod_key, view_state, strings);
+    // 5. 统一重置与清理区块（按风险分层：SafeCache / PreferenceState / DestructiveData；严格单入口）
+    if registry.reset_cleanup_host_module() == BuiltinSettingsModule::Storage {
+        render_reset_cleanup_section(page, mod_key, view_state, strings);
+    }
 
     hooks.render_slot(
         page,

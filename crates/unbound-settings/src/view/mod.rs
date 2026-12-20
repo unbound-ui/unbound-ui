@@ -701,7 +701,9 @@ impl<'a> SettingsViewConfig<'a> {
 /// 宿主向设置页滚动区首部、内置模块或复合模块挂载强类型横幅、分节或卡片组的对称结构化语义扩展插槽。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsExtensionSlot<'a> {
-    /// 滚动容器首部、紧随内置 `SoftRestart` 三态提交栏之后的宿主顶部横幅位点（随正文自然滚动）。
+    /// 滚动容器首部、紧随唯一内置三态提交/回执栏（`render_soft_restart_banner`）之后的宿主额外通知位点（随正文自然滚动）。
+    ///
+    /// 宿主严禁在此插槽叠加第二套「热生效回执 / 待软重启提交」栏。
     PageTopBanner,
     /// 紧随指定内置模块主选项区之后的扩展选项位点。
     ModuleExtraOptions(BuiltinSettingsModule),
