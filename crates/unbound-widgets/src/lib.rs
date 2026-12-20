@@ -2373,7 +2373,6 @@ pub enum FocusEmit {
     Node(FocusNode),
 }
 
-
 /// 控件描述符：决定控件场景的纯数据。
 ///
 /// 该 trait 使同一个测试工具（[`WidgetHarness`]）能驱动任意控件：
@@ -2473,7 +2472,6 @@ mod tests {
         assert!(!state.focused);
     }
 
-
     #[test]
     fn control_state_splits_logical_focus_and_focus_visible() {
         let router = Router::default();
@@ -2511,5 +2509,4 @@ mod tests {
         let sharp_spec = FocusVisualSpec::standard(rect, 0.0);
         assert_eq!(sharp_spec.concentric_radii(), (0.0, 0.0));
     }
-
 }

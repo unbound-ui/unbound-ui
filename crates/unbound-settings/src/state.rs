@@ -18,9 +18,6 @@ use unbound_input::FocusVisualPolicy;
 use unbound_math::color::Color;
 use unbound_math::corner::{CORNER_N_MAX, CORNER_N_MIN, CORNER_N_ROUND};
 use unbound_platform::{FramePacingConfig, FrameRateCap, InteractiveFrameRateCap, MIN_FPS_LIMIT};
-pub use unbound_settings_core::{
-    DownloadConcurrencyMode, NetworkProfileMode, ProxyMode, ProxyProtocol, UpdateChannel,
-};
 use unbound_settings_core::{
     AccentSource, BackdropPreference, BackgroundFit as CoreBackgroundFit,
     BackgroundMode as CoreBackgroundMode, BuiltinModuleId, ClockFormat as CoreClockFormat,
@@ -30,6 +27,9 @@ use unbound_settings_core::{
     MIN_DOWNLOAD_MANUAL_THREADS, MirrorRule, ReducedMotionPolicy,
     SecondsDisplay as CoreSecondsDisplay, SettingsStore, SurfaceStyle as CoreSurfaceStyle,
     ThemeMode, WindowClosePolicy,
+};
+pub use unbound_settings_core::{
+    DownloadConcurrencyMode, NetworkProfileMode, ProxyMode, ProxyProtocol, UpdateChannel,
 };
 use unbound_theme::{
     AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, CornerPreset,

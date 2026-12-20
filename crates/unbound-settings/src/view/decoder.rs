@@ -819,9 +819,9 @@ impl SettingsActionDecoder {
                     bg.slideshow_interval_secs = SLIDESHOW_INTERVAL_PRESETS.get(idx)?.0;
                     Some(SettingsEvent::BackgroundChanged(bg))
                 }
-                BuiltinSelect::UiScale => {
-                    Some(SettingsEvent::UiScaleChanged(*UI_SCALE_DROPDOWN_PRESETS.get(idx)?))
-                }
+                BuiltinSelect::UiScale => Some(SettingsEvent::UiScaleChanged(
+                    *UI_SCALE_DROPDOWN_PRESETS.get(idx)?,
+                )),
                 BuiltinSelect::UiFont => {
                     let mut font = store_font_settings(store);
                     font.ui_font_family = UI_FONT_PRESETS.get(idx)?.map(str::to_owned);

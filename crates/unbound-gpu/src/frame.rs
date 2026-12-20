@@ -45,13 +45,13 @@ pub use crate::memory_ledger::{GpuMemoryLedger, GpuMemoryWatermark};
 use crate::pipeline::{
     COLOR_FORMAT, DEPTH_FORMAT, ExternalTextureSlots, GraphicsPipelineSet, Pipelines,
 };
-pub use crate::readback_job::TextureReadbackJob;
-use crate::upload_plan::{UploadGeneration, UploadPlan};
 use crate::pool::{PersistentPool, PoolHandle};
+pub use crate::readback_job::TextureReadbackJob;
 use crate::ring::TransientRing;
 use crate::staging_policy::{AdaptiveStagingTracker, StagingDecision, StagingShrinkPolicy};
 use crate::tile_atlas::{TileAtlasConfig, TileAtlasLayout, TileAtlasManager};
 use crate::tlsf::TlsfTopologySnapshot;
+use crate::upload_plan::{UploadGeneration, UploadPlan};
 
 pub use crate::backdrop_blur::{
     BackdropBlurPyramidKey, BackdropBlurStats, BackdropPyramidGroup, BackdropRequest,

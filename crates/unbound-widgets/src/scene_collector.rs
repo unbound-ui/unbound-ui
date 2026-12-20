@@ -25,9 +25,9 @@ use crate::{
     BackdropRequest, CanvasTileDraw, ClipKind, ControlState, CornerContext, DEFAULT_VIEWPORT,
     FOCUS_ADORNER_INNER_STROKE_WIDTH, FOCUS_ADORNER_OUTER_STROKE_WIDTH, FocusEmit, FocusVisualSpec,
     IconDrawCommand, OutlineMetrics, OutlineSettings, OutsetOutlineSpec, OverlayMotionKind,
-    ScrollableArea, primitive,
-    SurfaceChrome, SurfaceContext, SurfaceRole, SurfaceStyle, ThemeState, TiledImageDesc,
-    WidgetDesc, emit_canvas_tile_layer_in_layer, emit_marquee_overlay, emit_tiled_image,
+    ScrollableArea, SurfaceChrome, SurfaceContext, SurfaceRole, SurfaceStyle, ThemeState,
+    TiledImageDesc, WidgetDesc, emit_canvas_tile_layer_in_layer, emit_marquee_overlay,
+    emit_tiled_image, primitive,
 };
 
 /// 控件通过独立浮层通道（Overlay Channel）产出的弹出层表面（ADR-0060）。
@@ -4239,17 +4239,16 @@ impl<D: WidgetDesc> WidgetHarness<D> {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use unbound_input::Router;
     use crate::{
         CornerPreset, CornerRadiusScale, CornerSettings, FeatureCardDesc, FluentIcon,
         HdrInspectorParams, ImageDesc, ItemsViewDesc, SwitchDesc, SwitchTokens,
         concentric_outset_radius, emit_feature_card, emit_image, emit_items_view,
         resolve_concentric_outset_radii,
     };
+    use unbound_input::Router;
 
     #[test]
     fn the_collector_records_a_span_per_widget() {

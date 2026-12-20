@@ -16,22 +16,22 @@ use crate::a11y_platform::PlatformA11y;
 use crate::native_window::NativeWindow;
 use crate::window::{PlatformError, PlatformEvent, PlatformState, WindowConfig};
 
+#[cfg_attr(not(windows), allow(unused_imports))]
+pub(crate) use crate::win32_backend::compute_window_style;
 pub use crate::win32_backend::{
     CancelModePlan, MK_LBUTTON_MASK, MK_MBUTTON_MASK, MK_RBUTTON_MASK, MK_TRACKED_BUTTONS_MASK,
     MK_XBUTTON1_MASK, MK_XBUTTON2_MASK, MouseMoveHealPlan, WIN32_PBT_APMRESUMEAUTOMATIC,
     WIN32_PBT_APMRESUMECRITICAL, WIN32_PBT_APMRESUMESUSPEND, WIN32_PBT_APMSUSPEND,
-    WIN32_SIZE_MAXIMIZED, WIN32_SIZE_MINIMIZED, WIN32_SIZE_RESTORED,
-    WIN32_WTS_CONSOLE_DISCONNECT, WIN32_WTS_REMOTE_DISCONNECT, WIN32_WTS_SESSION_LOCK,
-    WIN32_WTS_SESSION_LOGOFF, WIN32_WTS_SESSION_UNLOCK, Win32NcMinButtonAction,
-    Win32SizeTransition, classify_power_broadcast, classify_wts_session_change,
-    enqueue_win32_size_event, is_alt_space_sys_command, resolve_cancel_mode_action,
-    resolve_mouse_move_heal, resolve_win32_nc_min_button_action,
-    should_attach_win32_a11y_before_show, should_check_locale_format_for_message,
-    should_show_no_activate, should_suppress_mouse_activate, should_swallow_sys_command,
-    should_swallow_sys_key_up, update_cached_date_time_format,
+    WIN32_SIZE_MAXIMIZED, WIN32_SIZE_MINIMIZED, WIN32_SIZE_RESTORED, WIN32_WTS_CONSOLE_DISCONNECT,
+    WIN32_WTS_REMOTE_DISCONNECT, WIN32_WTS_SESSION_LOCK, WIN32_WTS_SESSION_LOGOFF,
+    WIN32_WTS_SESSION_UNLOCK, Win32NcMinButtonAction, Win32SizeTransition,
+    classify_power_broadcast, classify_wts_session_change, enqueue_win32_size_event,
+    is_alt_space_sys_command, resolve_cancel_mode_action, resolve_mouse_move_heal,
+    resolve_win32_nc_min_button_action, should_attach_win32_a11y_before_show,
+    should_check_locale_format_for_message, should_show_no_activate,
+    should_suppress_mouse_activate, should_swallow_sys_command, should_swallow_sys_key_up,
+    update_cached_date_time_format,
 };
-#[cfg_attr(not(windows), allow(unused_imports))]
-pub(crate) use crate::win32_backend::compute_window_style;
 
 /// 引擎期望平台下一步执行的操作。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

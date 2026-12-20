@@ -24,6 +24,10 @@ use unbound_text::search::{
 use unbound_text::{GlyphQuad, TextSpan, TextStyle};
 use unbound_theme::Token;
 
+use crate::ergonomics::{
+    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx,
+    WidgetReduceOutcome, display_prefix_for_byte_offset, sync_edit_scroll_estimate,
+};
 use crate::icon_renderer::IconDrawCommand;
 use crate::input_dropdown::{
     InputDropdownFooter, compute_input_dropdown_footer_height,
@@ -50,7 +54,6 @@ use crate::text_input::{
 use crate::{ControlState, OverlaySurface, WidgetOutput};
 use unbound_anim::{EnterDelayToken, IconMotionOverride};
 use unbound_input::KeyName;
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome, display_prefix_for_byte_offset, sync_edit_scroll_estimate};
 
 /// 搜索框默认圆角（对齐 WinUI `ControlCornerRadius = 4`）。
 pub const SEARCH_BOX_RADIUS: f32 = 4.0;

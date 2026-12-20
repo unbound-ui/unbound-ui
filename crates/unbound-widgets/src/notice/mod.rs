@@ -28,6 +28,10 @@ use crate::shell::WidgetIcon;
 use crate::toast::ToastAnchor;
 
 pub use crate::ergonomics::attach_notice_selection_highlights;
+use crate::ergonomics::{
+    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome,
+};
+use crate::{ControlState, WidgetOutput};
 pub use history::{
     DEFAULT_HISTORY_CAPACITY, NotificationHistoryEntry, NotificationHistoryFilter,
     NotificationHistoryStore,
@@ -61,8 +65,6 @@ pub use render::{
     notice_details_node, notice_expand_label, notice_expand_node,
 };
 use unbound_math::{Rect, Vec2};
-use crate::{ControlState, WidgetOutput};
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 
 /// Viewport anchor for floating notices, reusing the 9-grid [`RectAnchor`] primitive.
 ///

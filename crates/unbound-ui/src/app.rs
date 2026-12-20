@@ -31,12 +31,13 @@ use unbound_app::{
 };
 #[cfg(test)]
 use unbound_app::{BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, MaterialKind};
-use unbound_app::{DEFAULT_BACKDROP_STRENGTH, sanitize_backdrop_strength};
 pub use unbound_app::{
     CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
     ViewportPassFactory,
 };
+use unbound_app::{DEFAULT_BACKDROP_STRENGTH, sanitize_backdrop_strength};
 use unbound_devtools::DevToolsPolicy;
+use unbound_gpu::CustomViewportPass;
 #[cfg(test)]
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
 #[cfg(windows)]
@@ -48,9 +49,8 @@ use unbound_platform::clipboard::SystemClipboard;
 use unbound_platform::window::{
     Modifiers, PlatformKey, SurfaceAlpha, WindowConfig, WindowCornerPreference,
 };
-use unbound_gpu::CustomViewportPass;
-use unbound_platform::{WindowBackdropMaterial, system_prefers_dark_mode};
 use unbound_platform::{FrameHeadroomSnapshot, FramePacingConfig, FramePacingTelemetry};
+use unbound_platform::{WindowBackdropMaterial, system_prefers_dark_mode};
 use unbound_theme::ThemeKind;
 use unbound_widgets::title_bar::{
     TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_HEIGHT, TITLE_BAR_MIN_DRAG_WIDTH, TitleBarBackdropMode,
@@ -2426,7 +2426,10 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, app: A) -> Result<(), Strin
     if launch.is_headless() {
         return run_app_headless(config, app, launch);
     }
-    let resolved_icon = config.icon.clone().unwrap_or_else(AppIcon::framework_default);
+    let resolved_icon = config
+        .icon
+        .clone()
+        .unwrap_or_else(AppIcon::framework_default);
     let resolved_theme = resolve_theme_preference(
         config.theme_preference,
         system_prefers_dark_mode(),
@@ -2536,7 +2539,8 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, app: A) -> Result<(), Strin
     let mut adapter = FacadeAppAdapter::new(config, app);
     let viewport_pass_factories = adapter.collect_viewport_pass_factories();
     let startup_handle = StartupHandle::new(adapter.ui_ctx.wake.clone());
-    let splash = SplashController::with_system_motion(adapter.config.splash.clone(), Instant::now());
+    let splash =
+        SplashController::with_system_motion(adapter.config.splash.clone(), Instant::now());
     adapter.app.attach_wakeup(adapter.ui_ctx.wake.clone());
     adapter.app.attach_startup(startup_handle.clone());
 

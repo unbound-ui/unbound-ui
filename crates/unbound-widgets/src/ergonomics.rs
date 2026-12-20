@@ -1849,7 +1849,11 @@ pub(crate) fn display_prefix_for_byte_offset<'a>(
 }
 
 /// 在归约阶段使用字符宽估算值同步单行编辑态的 `scroll_x`，确保光标保持在可见视口内。
-pub(crate) fn sync_edit_scroll_estimate(state: &mut TextEditState, viewport_width: f32, font_size: f32) {
+pub(crate) fn sync_edit_scroll_estimate(
+    state: &mut TextEditState,
+    viewport_width: f32,
+    font_size: f32,
+) {
     let approx_char_w = (font_size * 0.56).max(6.0);
     let clamped = floor_char_boundary(state.text(), state.cursor());
     let caret_chars = state.text().get(..clamped).unwrap_or("").chars().count();

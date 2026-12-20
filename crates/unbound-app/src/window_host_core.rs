@@ -4802,7 +4802,10 @@ mod tests {
         popup_syncs: Vec<(u64, unbound_platform::PopupWindowConfig)>,
         popup_closes: Vec<u64>,
         window_closes: Vec<unbound_platform::WindowId>,
-        floating_syncs: Vec<(unbound_platform::WindowId, unbound_platform::FloatingLiveSync)>,
+        floating_syncs: Vec<(
+            unbound_platform::WindowId,
+            unbound_platform::FloatingLiveSync,
+        )>,
         shield_syncs: Vec<(
             unbound_platform::WindowId,
             unbound_platform::PendingShieldLiveSync,
@@ -4814,7 +4817,10 @@ mod tests {
         fn new(runtime_count: usize) -> Self {
             let mut runtimes = Vec::with_capacity(runtime_count);
             for i in 0..runtime_count {
-                runtimes.push((AppRuntime::new(DummyApp, Vec2::new(800.0, 600.0)), format!("win-{i}")));
+                runtimes.push((
+                    AppRuntime::new(DummyApp, Vec2::new(800.0, 600.0)),
+                    format!("win-{i}"),
+                ));
             }
             Self {
                 runtimes,
@@ -4922,7 +4928,10 @@ mod tests {
 
         fn take_pending_floating_syncs_slot(
             &mut self,
-        ) -> Vec<(unbound_platform::WindowId, unbound_platform::FloatingLiveSync)> {
+        ) -> Vec<(
+            unbound_platform::WindowId,
+            unbound_platform::FloatingLiveSync,
+        )> {
             core::mem::take(&mut self.floating_syncs)
         }
 
@@ -4978,13 +4987,18 @@ mod tests {
         driver.urgent_wake = true;
         let before_urgent = std::time::Instant::now();
         let wake_urgent = super::drive_next_wake(&driver);
-        assert!(wake_urgent.is_some_and(|t| t >= before_urgent && t <= before_urgent + Duration::from_millis(10)));
+        assert!(
+            wake_urgent.is_some_and(
+                |t| t >= before_urgent && t <= before_urgent + Duration::from_millis(10)
+            )
+        );
     }
 
     #[test]
     fn window_host_driver_take_window_request_enforces_priority_and_gpu_gate() {
         let mut driver = FakeWindowHostDriver::new(1);
-        driver.app_window_req = Some(unbound_platform::window::WindowConfig::default().with_title("app"));
+        driver.app_window_req =
+            Some(unbound_platform::window::WindowConfig::default().with_title("app"));
         driver.devtools_window_req =
             Some(unbound_platform::window::WindowConfig::default().with_title("devtools"));
         driver.tray_prewarm_req =
@@ -5024,7 +5038,10 @@ mod tests {
         driver.popup_closes = vec![1, 2];
         driver.window_closes = vec![unbound_platform::WindowId(10)];
         driver.window_activations = vec![unbound_platform::WindowId(20)];
-        assert_eq!(super::drive_take_popup_close_requests(&mut driver), vec![1, 2]);
+        assert_eq!(
+            super::drive_take_popup_close_requests(&mut driver),
+            vec![1, 2]
+        );
         assert!(super::drive_take_popup_close_requests(&mut driver).is_empty());
         assert_eq!(
             super::drive_take_window_close_requests(&mut driver),

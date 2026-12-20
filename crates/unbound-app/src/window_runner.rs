@@ -1185,10 +1185,7 @@ impl<A: Application> WindowedRunner<A> {
 
     /// 注入在建窗前已完成收敛的预热 `Gpu` 结果（避免重复创建设备，ADR-0096）。
     #[must_use]
-    pub fn with_preloaded_gpu_ready(
-        mut self,
-        ready: Result<Gpu, unbound_gpu::GpuError>,
-    ) -> Self {
+    pub fn with_preloaded_gpu_ready(mut self, ready: Result<Gpu, unbound_gpu::GpuError>) -> Self {
         self.preloaded_gpu_ready = Some(ready);
         self
     }
@@ -4304,7 +4301,9 @@ impl<A: Application> WindowedRunner<A> {
                     && let Some(hit) = hit_test_title_bar(regions, self.pointer.x, self.pointer.y)
                 {
                     match hit {
-                        TitleBarHit::Close | TitleBarHit::Minimize | TitleBarHit::ToggleMaximize => {
+                        TitleBarHit::Close
+                        | TitleBarHit::Minimize
+                        | TitleBarHit::ToggleMaximize => {
                             self.pressed_caption = Some(hit);
                             state.pacer.note_dirty();
                             return Flow::Continue;
@@ -4332,9 +4331,9 @@ impl<A: Application> WindowedRunner<A> {
                     && button == MouseButton::Left
                     && let Some(pressed) = self.pressed_caption.take()
                 {
-                    let released_hit = self
-                        .title_bar_regions(viewport_w)
-                        .and_then(|regions| hit_test_title_bar(regions, self.pointer.x, self.pointer.y));
+                    let released_hit = self.title_bar_regions(viewport_w).and_then(|regions| {
+                        hit_test_title_bar(regions, self.pointer.x, self.pointer.y)
+                    });
                     if released_hit == Some(pressed) {
                         match pressed {
                             TitleBarHit::Close => return Flow::Exit,
@@ -6738,8 +6737,8 @@ mod tests {
     #[test]
     fn title_bar_config_and_hit_test_seam_respect_splash_and_buttons() {
         let cfg = WindowConfig::default();
-        let mut runner = WindowedRunner::new(DummyApp, &cfg)
-            .with_title_bar_config(TitleBarConfig {
+        let mut runner =
+            WindowedRunner::new(DummyApp, &cfg).with_title_bar_config(TitleBarConfig {
                 enabled: true,
                 height: 40.0,
                 show_icon: true,

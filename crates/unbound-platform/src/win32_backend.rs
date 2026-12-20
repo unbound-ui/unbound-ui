@@ -656,8 +656,9 @@ mod win32 {
     use crate::backend::{
         Flow, PlatformApp, apply_content_shield_live_sync, apply_floating_live_sync,
         is_outbound_drag_capture_isolated, pump_a11y, push_coalesced_event,
-        should_defer_post_present_integrations, should_emit_capture_lost_with_drag, should_emit_nc_mouse_leave_sentinel,
-        should_suppress_mouse_leave, sync_modifiers_if_changed,
+        should_defer_post_present_integrations, should_emit_capture_lost_with_drag,
+        should_emit_nc_mouse_leave_sentinel, should_suppress_mouse_leave,
+        sync_modifiers_if_changed,
     };
     use crate::native_window::NativeWindow;
     use crate::win32_window::Window;
@@ -671,12 +672,12 @@ mod win32 {
         enqueue_win32_size_event, is_alt_space_sys_command, resolve_borderless_nc_action,
         resolve_borderless_nccalcsize_action, resolve_cancel_mode_action,
         resolve_deferred_maximized_bounds, resolve_mouse_move_heal,
-        resolve_win32_nc_min_button_action, resolve_win32_paint_action,
-        should_accept_file_drops, should_attach_win32_a11y_before_show,
-        should_check_locale_format_for_message, should_emit_wallpaper_changed_for_message,
-        should_post_wake_on_size_change, should_show_no_activate, should_suppress_mouse_activate,
-        should_swallow_sys_command, should_swallow_sys_key_up, style_bits,
-        update_cached_date_time_format, win32_nchittest_passthrough,
+        resolve_win32_nc_min_button_action, resolve_win32_paint_action, should_accept_file_drops,
+        should_attach_win32_a11y_before_show, should_check_locale_format_for_message,
+        should_emit_wallpaper_changed_for_message, should_post_wake_on_size_change,
+        should_show_no_activate, should_suppress_mouse_activate, should_swallow_sys_command,
+        should_swallow_sys_key_up, style_bits, update_cached_date_time_format,
+        win32_nchittest_passthrough,
     };
     use core::ffi::c_void;
     use std::cell::RefCell;
@@ -1087,7 +1088,9 @@ mod win32 {
     /// 刷新窗口缓存的修饰键并在变化时先于当前消息压入 `PlatformEvent::ModifiersChanged`。
     fn refresh_modifiers(data: &WindowUserData) {
         let mut cached = data.last_modifiers.get();
-        if let Some(event) = crate::backend::sync_modifiers_if_changed(&mut cached, current_modifiers()) {
+        if let Some(event) =
+            crate::backend::sync_modifiers_if_changed(&mut cached, current_modifiers())
+        {
             data.last_modifiers.set(cached);
             data.events.borrow_mut().push(event);
         }
@@ -4293,8 +4296,8 @@ mod style_tests {
     use crate::window::{PlatformEvent, WindowConfig};
 
     use super::style_bits::{
-        CS_CLASSDC, CS_HREDRAW, CS_OWNDC, CS_VREDRAW, WS_CAPTION, WS_CLIPCHILDREN,
-        WS_CLIPSIBLINGS, WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED,
+        CS_CLASSDC, CS_HREDRAW, CS_OWNDC, CS_VREDRAW, WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+        WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED,
         WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, compute_window_ex_style,
         should_use_layered_ghost_class, should_use_no_redirection_bitmap, window_class_style_bits,
     };
@@ -5249,8 +5252,8 @@ mod deferred_integration_tests {
     use crate::window::WindowConfig;
 
     use super::{
-        DeferredWindowIntegrations, Win32PaintAction, should_attach_win32_a11y_before_show,
-        resolve_win32_paint_action,
+        DeferredWindowIntegrations, Win32PaintAction, resolve_win32_paint_action,
+        should_attach_win32_a11y_before_show,
     };
 
     #[test]
