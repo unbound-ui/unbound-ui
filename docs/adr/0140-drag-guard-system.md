@@ -42,15 +42,15 @@
    - `DataPayload` / `InteractiveMenu` 默认起拖位移阈值 **`8.0dp`**（`LayoutReorder` 默认 **`6.0dp`**）；
    - 保留 **`280ms`** 双击防抖护栏（`click_count >= 2`），但在双击窗口内若位移 **`>= 18.0dp`** 自动提前解锁起拖，兼顾双击打开与“点选后立刻拖”；
    - 越过阈值即刻进入 `Arming` 态并展示跟手预览，未越阈值松手裁决 `NotDragging` 保留单击语义。
-2. **意图武装层（Intent Arming Guard，专杀 80–219ms 快速误甩）**：
+2. **意图武装层（Intent Arming Guard，专杀 80–279ms 快速误甩）**：
    - 起拖后进入 `DragGuardPhase::Arming` 态；
-   - `DataPayload` 须**同时满足**拖拽持续时长 **`>= 220ms`** 且有效离原点位移 **`>= 16.0dp`** 才晋升为 `Armed`（`LayoutReorder` 轻量档位为 **`>= 120ms`**）；
+   - `DataPayload` 须**同时满足**拖拽持续时长 **`>= 280ms`**（`Standard` 默认，原 `220ms`；`Relaxed` `140ms`；`Strict` `360ms`）且有效离原点位移 **`>= 16.0dp`** 才晋升为 `Armed`（`LayoutReorder` 轻量档位为 **`>= 120ms`**）；
    - 在 `Arming` 态松手一律裁决 `DropCommitVerdict::Cancel(DragGuardCancelReason::AccidentalQuickRelease)`，零磁盘/状态变更、静默弹回。
 3. **目标切换防抖与分级停留层（Target Dwell + Risk-Tiered Hold，专杀末帧擦边误落）**：
    - 每次切换至不同稳定 `DropTargetId` 时自动重置目标驻留计时器；
    - 按 `DropSafetyClass` 分级执行稳定停留确认，并支持 **`3500ms`** 快速连拖记忆窗口（`chain_window_ms`）：
      - **`Destructive`**：首次 **`500ms`** / 连拖 **`200ms`**；
-     - **`Mutating`**：首次 **`120ms`** / 连拖 **`80ms`**；
+     - **`Mutating`**：`Standard` 默认首次 **`220ms`**（原 `120ms`）/ 连拖 **`140ms`**（原 `80ms`）；
      - **`Reversible`**：首次 **`60ms`** / 连拖 **`40ms`**；
      - **`InteractiveMenu`**：**`0ms`**（松手即弹确认菜单）。
    - 停留未满松手裁决 `Cancel(DragGuardCancelReason::TargetDwellNotMet)`。
@@ -65,17 +65,32 @@
 | `DirectManipulation` | `SplitterBar`、`SplitPane`、`Slider`、`ScrollBar`、`ColumnHeaderBar`、`Marquee`、画布平移缩放、文本框选 | **0ms 豁免延迟**，仅接入 `DragSessionArbitrator` 互斥防串台 |
 | `WorkspaceTopology` | `TabDrag`、`WindowDrag` | 严格维持 `ADR-0067` 独立真窗视觉与 `36dp / 80ms / 12dp` 滞回，仅对齐全局仲裁与 `Esc` 取消 |
 | `LayoutReorder` | `ItemReorder`（导航树根重排、收藏重排、`ReorderableList`、列头/工具栏重排） | 轻量防误触：`6.0dp` 起拖 + `120ms` 意图时长 + `14.0dp` 原点取消 + 强制 `Esc` 取消 |
-| `DataPayload` | 进程内文件、资产与数据载荷拖拽 | 完整四层防护（`8.0dp` + `220ms/16.0dp` + 目标切换防抖/分级停留 + 原点/自落取消） |
+| `DataPayload` | 进程内文件、资产与数据载荷拖拽 | 完整四层防护（`8.0dp` + `280ms/16.0dp` + 目标切换防抖/分级停留 + 原点/自落取消） |
 | `ExternalInbound` | OS → App 外部拖入（含提权 `WM_DROPFILES`） | 初始即 `Armed`（免起拖与意图门控），但强制保留目标切换防抖（`Mutating` `80ms`/`40ms`、`Reversible` `40ms`）与 `Destructive` 完整长按武装（`500ms`/`200ms`） |
 | `InteractiveMenu` | 右键拖拽、`Alt` 菜单模式拖拽 | 仅保留 `8.0dp` 起拖防抖动，豁免意图时长与落点停留门控 |
 
 - **跨窗与回窗连续性不变量**：通过 `notify_window_transition(inside_own_window)` 标记跨窗迁移；内部拖拽离开源窗进入同进程其他窗口或延迟外拖后折返本窗时，已进入 `Armed` 态的会话**不得**回退至 `Arming`。
 - **延迟外拖交棒门控（`OutboundExternal`）**：Windows OLE `DoDragDrop` 与 Linux XDND 仅在 `DragGuardSession::can_start_outbound_external_drag(...)` 放行（已 `Armed` 或已越过起拖门控且显式离开本窗边界）后才允许拉起系统级模态外拖。
 
-### 2.4 视觉反馈收敛与纯内存安全下限配置
+### 2.4 视觉反馈收敛、显式开关与纯内存安全下限配置（2026-12-20 修订）
 
 - **统一 HUD 视觉投影**：在 `DragFeedbackHudSpec::InAppFileDrag` 中扩展 `guard_state: DragGuardVisualState`（`Arming { progress }` / `Armed` / `DwellConfirming { progress, destructive }` / `OriginCancel`），同步扩展 `DragHudLabels` 7 语种本地化文案，100% 复用既有 `DragFeedbackHudWidget`、`DragCompositeLayout`、`GhostPurpose::DragProxy` 与 `ZBand` 规范，严守 `ADR-0067`（Tab 拖拽禁叠 HUD）。
-- **零磁盘 I/O 与安全下限钳制（ADR-0062）**：导出纯内存可序列化 `DragGuardConfig` 与三档预设 `DragGuardPreset::{Standard, Strict, Relaxed}`；**严禁提供 `Off` / `Disabled` 档位**；构造器与 Serde 反序列化（`#[serde(from = "DragGuardConfigRaw")]`）双重强制执行安全下限 `clamp`（`drag_start_dp >= 5.0`、`min_intent_ms >= 120`、`min_intent_distance_dp >= 10.0`、`target_dwell_ms >= 40`、`destructive_hold_ms >= 250`、`destructive_chain_hold_ms >= 100`、`origin_cancel_radius_dp >= 8.0`、`double_click_early_unlock_dp >= 12.0`）。配置持久化由下游宿主自行托管。
+- **与预设正交的显式开关 `DragGuardConfig::enabled: bool`（修订原“严禁关闭”条款）**：
+  - `DragGuardConfig` 新增 `enabled: bool`（默认 `true`，`#[serde(default = "default_true")]` 兼容旧 JSON），并提供便捷 API `DragGuardConfig::disabled()` 与 `DragGuardConfig::with_enabled(bool)`；关闭开关时**无损保留**当前预设与自定义微调参数，重新开启即刻恢复。
+  - **严格严禁 `DragGuardPreset::Off` / `Disabled` 变体**：开关与灵敏度档位必须正交。
+  - **`enabled == false` 语义边界**：仅跳过防误触时间与位移门控（起拖阈值、意图武装 `min_intent_ms`/`min_intent_distance_dp`、目标停留确认 `dwell`/`hold`、原点取消区 `origin_cancel_radius_dp`）；**仍强制保留** `DropCommitGrant` 唯一签发链、`SelfDrop` 自落拦截、`TargetRejected` 校验与 `Esc`/右键/`CaptureLost`/看门狗显式取消语义。
+- **收紧后的三档预设参数表（严格单调递增 `Relaxed < Standard < Strict`）**：
+
+| 预设档位 | `min_intent_ms` | `mutating_dwell_ms` | `mutating_chain_dwell_ms` | `destructive_hold_ms` | `drag_start_dp` | `origin_cancel_radius_dp` |
+|---|---|---|---|---|---|---|
+| `Relaxed` | `140` | `80` | `50` | `350` | `6.0` | `10.0` |
+| `Standard`（默认） | **`280`**（原 `220`） | **`220`**（原 `120`） | **`140`**（原 `80`） | `500` | `8.0` | `14.0` |
+| `Strict` | **`360`**（原 `320`） | **`300`**（原 `200`） | **`180`**（原 `120`） | `700` | `10.0` | `18.0` |
+
+- **零磁盘 I/O、单源设置收口与运行时热联动（ADR-0062）**：
+  - `enabled == true` 时继续在构造器与 Serde 反序列化（`#[serde(from = "DragGuardConfigRaw")]`）双重强制执行安全下限 `clamp`（`drag_start_dp >= 5.0`、`min_intent_ms >= 120`、`min_intent_distance_dp >= 10.0`、`target_dwell_ms >= 40`、`destructive_hold_ms >= 250`、`destructive_chain_hold_ms >= 100`、`origin_cancel_radius_dp >= 8.0`、`double_click_early_unlock_dp >= 12.0`）。
+  - `unbound-settings-core::InputAndSearchSection` 新增结构化 `drag_guard: DragGuardSettings` 并提供旧 `mouse_drag_threshold_px` 单向迁移；`unbound-settings` 导出可复用 `render_drag_guard_settings_group(...)` 并在内置 `input_and_search` 页移除并列冲突的旧 `mouse_drag_threshold_px` 下拉控件。
+  - `apply_settings_to_context`（及 `SettingsController::apply_to_context`）经 `AppContext::set_drag_guard_config(...)` 实时热同步至 `AppRuntime` 的 `DragGuardSession`，全程零磁盘 I/O。
 
 ### 2.5 确定性单调时钟、控件收口与 Facade 出口
 
@@ -93,7 +108,8 @@
 | 将防误触延迟下沉至 `unbound-input::PointerState` | 输入层缺少业务落点语义，会破坏 `Slider` / `SplitPane` / `ScrollBar` 等直接操纵控件的 0ms 跟手性。 |
 | 起拖前强制长按 `250ms` 才允许进入拖拽 | 破坏桌面“按下即拖”肌肉记忆，正常操作体感明显粘滞。 |
 | 恢复全局无差别 `500ms` `HoldGate` | 高频整理场景过重，易迫使业务方寻找绕过手段。 |
-| 提供 `DragGuardPreset::Off` 关闭开关 | 易退化为下游默认关闭的逃生门，违背框架级防误触基线。 |
+| 新增 `DragGuardPreset::Off` 变体并把下限放宽至 `0` | 破坏灵敏度档位与开关正交性，且关闭时会丢失用户此前选中的档位与自定义微调值；改为与预设正交的 `DragGuardConfig::enabled: bool`。 |
+| 并列保留 `mouse_drag_threshold_px` 与 `drag_start_dp` 控件 | 同一页面出现两个语义冲突的拖拽阈值入口，用户无法判断哪项生效。 |
 | 在 `#[cfg(test)]` 下默认跳过时间门控 | 违背端到端真实 UX 质检红线，使回归套件丧失防误触验证效力。 |
 
 ---

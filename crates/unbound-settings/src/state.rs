@@ -9,11 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use unbound_app::DevToolsPolicy;
 use unbound_app::prompt_decisions::{
     PROMPT_ACTION_WINDOW_CLOSE_EXIT, PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
     PROMPT_ID_WINDOW_CLOSE, PromptDecisionStore, PromptSuppressionScope,
 };
+use unbound_app::{DevToolsPolicy, DragGuardConfig, DragGuardPreset};
 use unbound_input::FocusVisualPolicy;
 use unbound_math::color::Color;
 use unbound_math::corner::{CORNER_N_MAX, CORNER_N_MIN, CORNER_N_ROUND};
@@ -22,7 +22,7 @@ use unbound_settings_core::{
     AccentSource, BackdropPreference, BackgroundFit as CoreBackgroundFit,
     BackgroundMode as CoreBackgroundMode, BuiltinModuleId, ClockFormat as CoreClockFormat,
     CornerPreset as CoreCornerPreset, DateTimeRegionPolicy as CoreDateTimeRegionPolicy,
-    DevToolsAccessPolicy, FocusRingPolicy, MirrorRule,
+    DevToolsAccessPolicy, DragGuardPresetSetting, DragGuardSettings, FocusRingPolicy, MirrorRule,
     NetworkProfileMode as CoreNetworkProfileMode, ProxyMode as CoreProxyMode,
     ProxyProtocol as CoreProxyProtocol, ReducedMotionPolicy, SecondsDisplay as CoreSecondsDisplay,
     SettingsStore, SurfaceStyle as CoreSurfaceStyle, ThemeMode, UpdateChannel as CoreUpdateChannel,
@@ -2263,6 +2263,36 @@ pub fn store_set_tab_sizing(store: &mut SettingsStore, sizing: TabSizingSettings
     let mut extras = read_ui_appearance_extras(store);
     extras.tab_sizing = sizing.sanitized();
     let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
+}
+
+/// 将设置核心的防误拖拽预设枚举无损映射为运行期 [`DragGuardPreset`]。
+#[must_use]
+pub const fn drag_guard_preset_to_runtime(preset: DragGuardPresetSetting) -> DragGuardPreset {
+    match preset {
+        DragGuardPresetSetting::Relaxed => DragGuardPreset::Relaxed,
+        DragGuardPresetSetting::Standard => DragGuardPreset::Standard,
+        DragGuardPresetSetting::Strict => DragGuardPreset::Strict,
+    }
+}
+
+/// 将设置核心的 [`DragGuardSettings`] 无损转换为经安全下限钳制的运行期 [`DragGuardConfig`]。
+#[must_use]
+pub fn drag_guard_settings_to_config(settings: &DragGuardSettings) -> DragGuardConfig {
+    let s = settings.clone().sanitized();
+    let base = DragGuardConfig::from_preset(drag_guard_preset_to_runtime(s.preset));
+    base.with_drag_start_dp(s.drag_start_dp)
+        .with_intent_guard(s.min_intent_ms, base.min_intent_distance_dp())
+        .with_mutating_dwell_ms(s.mutating_dwell_ms, s.mutating_chain_dwell_ms)
+        .with_destructive_hold_ms(s.destructive_hold_ms, base.destructive_chain_hold_ms())
+        .with_origin_cancel_radius_dp(s.origin_cancel_radius_dp)
+        .with_enabled(s.enabled)
+        .sanitized()
+}
+
+/// 从 [`SettingsStore`] 读取经安全下限钳制的防误拖拽守卫运行期配置。
+#[must_use]
+pub fn store_drag_guard_config(store: &SettingsStore) -> DragGuardConfig {
+    drag_guard_settings_to_config(&store.builtin().input_and_search.drag_guard)
 }
 
 /// 存储于 [`SettingsStore`] `_ui_background` 扩展命名空间中的 UI 细分背景偏好。

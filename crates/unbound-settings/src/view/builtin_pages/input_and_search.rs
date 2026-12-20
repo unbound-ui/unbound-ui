@@ -4,19 +4,30 @@ use unbound_app::mix_key;
 use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
-use unbound_settings_core::{ContextMenuMode, SettingsStore, ShuangpinScheme};
-use unbound_widgets::{SelectDesc, SwitchDesc};
+use unbound_settings_core::{
+    ContextMenuMode, DragGuardPresetSetting, DragGuardSettings, SettingsStore, ShuangpinScheme,
+};
+use unbound_widgets::{ButtonDesc, SelectDesc, SwitchDesc};
 
 use crate::event::{SettingsEvent, SettingsViewState};
 use crate::i18n::SettingsStrings;
 use crate::module::BuiltinSettingsModule;
 
-use super::super::keys::nearest_preset_index;
+use super::super::keys::{SETTINGS_EXPANDER_DRAG_GUARD_KEY, nearest_preset_index};
 use super::super::{SettingsExtensionSlot, SettingsRenderHooks};
 
 const WHEEL_MULTIPLIER_PRESETS: [f32; 6] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0];
-const DRAG_THRESHOLD_PRESETS: [u32; 5] = [2, 4, 6, 8, 12];
 const CLICK_COOLDOWN_PRESETS: [u32; 5] = [0, 80, 150, 250, 400];
+const DRAG_GUARD_START_DP_PRESETS: [f64; 6] = [5.0, 6.0, 8.0, 10.0, 12.0, 16.0];
+const DRAG_GUARD_MIN_INTENT_MS_PRESETS: [u64; 6] = [120, 140, 200, 280, 360, 450];
+const DRAG_GUARD_MUTATING_DWELL_MS_PRESETS: [u64; 6] = [40, 80, 120, 220, 300, 400];
+const DRAG_GUARD_MUTATING_CHAIN_DWELL_MS_PRESETS: [u64; 6] = [40, 50, 80, 140, 180, 240];
+const DRAG_GUARD_DESTRUCTIVE_HOLD_MS_PRESETS: [u64; 5] = [250, 350, 500, 700, 900];
+const DRAG_GUARD_ORIGIN_CANCEL_RADIUS_DP_PRESETS: [f64; 5] = [8.0, 10.0, 14.0, 18.0, 24.0];
+
+/// 防误拖拽高级参数折叠区稳定标识。
+pub const DRAG_GUARD_ADVANCED_SECTION_ID: &str = "input_and_search.drag_guard.advanced";
+
 const CONTEXT_MENU_MODE_VARIANTS: [ContextMenuMode; 2] =
     [ContextMenuMode::Compact, ContextMenuMode::Full];
 const SHUANGPIN_SCHEME_VARIANTS: [ShuangpinScheme; 6] = [
@@ -27,6 +38,41 @@ const SHUANGPIN_SCHEME_VARIANTS: [ShuangpinScheme; 6] = [
     ShuangpinScheme::SmartAbc,
     ShuangpinScheme::Ziguang,
 ];
+
+fn drag_guard_preset_label(
+    preset: DragGuardPresetSetting,
+    strings: &SettingsStrings,
+) -> &'static str {
+    match preset {
+        DragGuardPresetSetting::Relaxed => strings.drag_guard_preset_relaxed,
+        DragGuardPresetSetting::Standard => strings.drag_guard_preset_standard,
+        DragGuardPresetSetting::Strict => strings.drag_guard_preset_strict,
+    }
+}
+
+fn nearest_u64_preset_index(presets: &[u64], value: u64) -> usize {
+    presets
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, p)| p.abs_diff(value))
+        .map_or(0, |(idx, _)| idx)
+}
+
+fn format_dp(value: f64) -> String {
+    if (value - value.round()).abs() < 1e-6 {
+        format!("{:.0} dp", value.round())
+    } else {
+        format!("{value:.1} dp")
+    }
+}
+
+fn nearest_f64_preset_index(presets: &[f64], value: f64) -> usize {
+    presets
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| (*a - value).abs().total_cmp(&(*b - value).abs()))
+        .map_or(0, |(idx, _)| idx)
+}
 
 fn context_menu_mode_label(mode: ContextMenuMode, strings: &SettingsStrings) -> &'static str {
     match mode {
@@ -46,6 +92,316 @@ fn shuangpin_scheme_label(scheme: ShuangpinScheme, strings: &SettingsStrings) ->
     }
 }
 
+/// 渲染可复用的防误拖拽设置卡片组（主开关 + 预设档位 + 可折叠高级参数与恢复默认）。
+///
+/// 供内置「输入与搜索」页与宿主自定义设置分区共源调用，避免同一页面并列重复的拖拽阈值控件。
+pub fn render_drag_guard_settings_group(
+    page: &mut SettingsPage<'_, '_>,
+    root_key: u64,
+    store: &SettingsStore,
+    view_state: &SettingsViewState,
+    strings: &SettingsStrings,
+) {
+    let group_key = mix_key(root_key, 0x195e_0300);
+    let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
+    let cfg = &store.builtin().input_and_search;
+    let dg = &cfg.drag_guard;
+    let advanced_expanded = view_state.is_section_expanded(DRAG_GUARD_ADVANCED_SECTION_ID);
+
+    page.card_group(mix_key(group_key, 0x10), |group| {
+        // 1. 防误拖拽总开关（关闭时保留预设与高级微调值，且保留 DropCommitGrant / 自落 / Esc 取消底线）
+        let base_enabled = cfg.clone();
+        group.card_highlighted(
+            mix_key(group_key, 0x101),
+            SettingsIconSlot::fluent(FluentIcon::Shield),
+            strings.drag_guard_enabled_title,
+            strings.drag_guard_enabled_desc,
+            hl("input_and_search.drag_guard.enabled"),
+            |right, _| {
+                let k = mix_key(group_key, 0x201);
+                let mut next = base_enabled.clone();
+                next.drag_guard = next
+                    .drag_guard
+                    .with_enabled(!base_enabled.drag_guard.enabled);
+                right.unscoped(|ui| {
+                    ui.bind_action(k, SettingsEvent::InputAndSearchChanged(next));
+                    ui.switch(
+                        k,
+                        SwitchDesc::labeled("", base_enabled.drag_guard.enabled)
+                            .with_state_labels(strings.toggle_on, strings.toggle_off),
+                    );
+                });
+            },
+        );
+
+        // 2. 防误拖拽预设档位（Relaxed / Standard / Strict）
+        let base_preset = cfg.clone();
+        group.card_highlighted(
+            mix_key(group_key, 0x102),
+            SettingsIconSlot::fluent(FluentIcon::Grid),
+            strings.drag_guard_preset_title,
+            strings.drag_guard_preset_desc,
+            hl("input_and_search.drag_guard.preset"),
+            |right, _| {
+                let options: Vec<String> = DragGuardPresetSetting::ALL
+                    .iter()
+                    .map(|&preset| drag_guard_preset_label(preset, strings).to_owned())
+                    .collect();
+                let selected = DragGuardPresetSetting::ALL
+                    .iter()
+                    .position(|&p| p == base_preset.drag_guard.preset)
+                    .unwrap_or(1);
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                let base = base_preset.clone();
+                right.unscoped(|ui| {
+                    ui.select_action(mix_key(group_key, 0x202), desc, move |idx| {
+                        let mut next = base.clone();
+                        let preset = DragGuardPresetSetting::ALL
+                            .get(idx)
+                            .copied()
+                            .unwrap_or(DragGuardPresetSetting::Standard);
+                        next.drag_guard.apply_preset(preset);
+                        SettingsEvent::InputAndSearchChanged(next)
+                    });
+                });
+            },
+        );
+    });
+
+    // 3. 可折叠高级参数与恢复默认
+    page.custom_block(mix_key(group_key, 0x20), |col| {
+        col.unscoped(|ui| {
+            ui.settings_expander_with_icon_slot(
+                SETTINGS_EXPANDER_DRAG_GUARD_KEY,
+                SettingsIconSlot::fluent(FluentIcon::Settings),
+                strings.drag_guard_advanced_title,
+                strings.drag_guard_advanced_desc,
+                advanced_expanded,
+                |card| {
+                    // 3.1 drag_start_dp
+                    let base_start = cfg.clone();
+                    card.row_highlighted(
+                        mix_key(group_key, 0x301),
+                        strings.drag_guard_start_dp_title,
+                        format_dp(dg.drag_start_dp),
+                        hl("input_and_search.drag_guard.drag_start_dp"),
+                        |right, _| {
+                            let options: Vec<String> = DRAG_GUARD_START_DP_PRESETS
+                                .iter()
+                                .map(|&v| format_dp(v))
+                                .collect();
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(nearest_f64_preset_index(
+                                &DRAG_GUARD_START_DP_PRESETS,
+                                base_start.drag_guard.drag_start_dp,
+                            ));
+                            let base = base_start.clone();
+                            right.unscoped(|u| {
+                                u.select_action(mix_key(group_key, 0x401), desc, move |idx| {
+                                    let mut next = base.clone();
+                                    next.drag_guard.drag_start_dp = DRAG_GUARD_START_DP_PRESETS
+                                        .get(idx)
+                                        .copied()
+                                        .unwrap_or(8.0);
+                                    next.drag_guard = next.drag_guard.sanitized();
+                                    SettingsEvent::InputAndSearchChanged(next)
+                                });
+                            });
+                        },
+                    );
+
+                    // 3.2 min_intent_ms
+                    let base_intent = cfg.clone();
+                    card.row_highlighted(
+                        mix_key(group_key, 0x302),
+                        strings.drag_guard_min_intent_ms_title,
+                        format!("{} ms", dg.min_intent_ms),
+                        hl("input_and_search.drag_guard.min_intent_ms"),
+                        |right, _| {
+                            let options: Vec<String> = DRAG_GUARD_MIN_INTENT_MS_PRESETS
+                                .iter()
+                                .map(|&v| format!("{v} ms"))
+                                .collect();
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(nearest_u64_preset_index(
+                                &DRAG_GUARD_MIN_INTENT_MS_PRESETS,
+                                base_intent.drag_guard.min_intent_ms,
+                            ));
+                            let base = base_intent.clone();
+                            right.unscoped(|u| {
+                                u.select_action(mix_key(group_key, 0x402), desc, move |idx| {
+                                    let mut next = base.clone();
+                                    next.drag_guard.min_intent_ms =
+                                        DRAG_GUARD_MIN_INTENT_MS_PRESETS
+                                            .get(idx)
+                                            .copied()
+                                            .unwrap_or(280);
+                                    next.drag_guard = next.drag_guard.sanitized();
+                                    SettingsEvent::InputAndSearchChanged(next)
+                                });
+                            });
+                        },
+                    );
+
+                    // 3.3 mutating_dwell_ms
+                    let base_mut_dwell = cfg.clone();
+                    card.row_highlighted(
+                        mix_key(group_key, 0x303),
+                        strings.drag_guard_mutating_dwell_ms_title,
+                        format!("{} ms", dg.mutating_dwell_ms),
+                        hl("input_and_search.drag_guard.mutating_dwell_ms"),
+                        |right, _| {
+                            let options: Vec<String> = DRAG_GUARD_MUTATING_DWELL_MS_PRESETS
+                                .iter()
+                                .map(|&v| format!("{v} ms"))
+                                .collect();
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(nearest_u64_preset_index(
+                                &DRAG_GUARD_MUTATING_DWELL_MS_PRESETS,
+                                base_mut_dwell.drag_guard.mutating_dwell_ms,
+                            ));
+                            let base = base_mut_dwell.clone();
+                            right.unscoped(|u| {
+                                u.select_action(mix_key(group_key, 0x403), desc, move |idx| {
+                                    let mut next = base.clone();
+                                    next.drag_guard.mutating_dwell_ms =
+                                        DRAG_GUARD_MUTATING_DWELL_MS_PRESETS
+                                            .get(idx)
+                                            .copied()
+                                            .unwrap_or(220);
+                                    next.drag_guard = next.drag_guard.sanitized();
+                                    SettingsEvent::InputAndSearchChanged(next)
+                                });
+                            });
+                        },
+                    );
+
+                    // 3.4 mutating_chain_dwell_ms
+                    let base_mut_chain = cfg.clone();
+                    card.row_highlighted(
+                        mix_key(group_key, 0x304),
+                        strings.drag_guard_mutating_chain_dwell_ms_title,
+                        format!("{} ms", dg.mutating_chain_dwell_ms),
+                        hl("input_and_search.drag_guard.mutating_chain_dwell_ms"),
+                        |right, _| {
+                            let options: Vec<String> = DRAG_GUARD_MUTATING_CHAIN_DWELL_MS_PRESETS
+                                .iter()
+                                .map(|&v| format!("{v} ms"))
+                                .collect();
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(nearest_u64_preset_index(
+                                &DRAG_GUARD_MUTATING_CHAIN_DWELL_MS_PRESETS,
+                                base_mut_chain.drag_guard.mutating_chain_dwell_ms,
+                            ));
+                            let base = base_mut_chain.clone();
+                            right.unscoped(|u| {
+                                u.select_action(mix_key(group_key, 0x404), desc, move |idx| {
+                                    let mut next = base.clone();
+                                    next.drag_guard.mutating_chain_dwell_ms =
+                                        DRAG_GUARD_MUTATING_CHAIN_DWELL_MS_PRESETS
+                                            .get(idx)
+                                            .copied()
+                                            .unwrap_or(140);
+                                    next.drag_guard = next.drag_guard.sanitized();
+                                    SettingsEvent::InputAndSearchChanged(next)
+                                });
+                            });
+                        },
+                    );
+
+                    // 3.5 destructive_hold_ms
+                    let base_dest = cfg.clone();
+                    card.row_highlighted(
+                        mix_key(group_key, 0x305),
+                        strings.drag_guard_destructive_hold_ms_title,
+                        format!("{} ms", dg.destructive_hold_ms),
+                        hl("input_and_search.drag_guard.destructive_hold_ms"),
+                        |right, _| {
+                            let options: Vec<String> = DRAG_GUARD_DESTRUCTIVE_HOLD_MS_PRESETS
+                                .iter()
+                                .map(|&v| format!("{v} ms"))
+                                .collect();
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(nearest_u64_preset_index(
+                                &DRAG_GUARD_DESTRUCTIVE_HOLD_MS_PRESETS,
+                                base_dest.drag_guard.destructive_hold_ms,
+                            ));
+                            let base = base_dest.clone();
+                            right.unscoped(|u| {
+                                u.select_action(mix_key(group_key, 0x405), desc, move |idx| {
+                                    let mut next = base.clone();
+                                    next.drag_guard.destructive_hold_ms =
+                                        DRAG_GUARD_DESTRUCTIVE_HOLD_MS_PRESETS
+                                            .get(idx)
+                                            .copied()
+                                            .unwrap_or(500);
+                                    next.drag_guard = next.drag_guard.sanitized();
+                                    SettingsEvent::InputAndSearchChanged(next)
+                                });
+                            });
+                        },
+                    );
+
+                    // 3.6 origin_cancel_radius_dp
+                    let base_origin = cfg.clone();
+                    card.row_highlighted(
+                        mix_key(group_key, 0x306),
+                        strings.drag_guard_origin_cancel_radius_dp_title,
+                        format_dp(dg.origin_cancel_radius_dp),
+                        hl("input_and_search.drag_guard.origin_cancel_radius_dp"),
+                        |right, _| {
+                            let options: Vec<String> = DRAG_GUARD_ORIGIN_CANCEL_RADIUS_DP_PRESETS
+                                .iter()
+                                .map(|&v| format_dp(v))
+                                .collect();
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(nearest_f64_preset_index(
+                                &DRAG_GUARD_ORIGIN_CANCEL_RADIUS_DP_PRESETS,
+                                base_origin.drag_guard.origin_cancel_radius_dp,
+                            ));
+                            let base = base_origin.clone();
+                            right.unscoped(|u| {
+                                u.select_action(mix_key(group_key, 0x406), desc, move |idx| {
+                                    let mut next = base.clone();
+                                    next.drag_guard.origin_cancel_radius_dp =
+                                        DRAG_GUARD_ORIGIN_CANCEL_RADIUS_DP_PRESETS
+                                            .get(idx)
+                                            .copied()
+                                            .unwrap_or(14.0);
+                                    next.drag_guard = next.drag_guard.sanitized();
+                                    SettingsEvent::InputAndSearchChanged(next)
+                                });
+                            });
+                        },
+                    );
+
+                    // 3.7 恢复默认
+                    let base_reset = cfg.clone();
+                    card.row_highlighted(
+                        mix_key(group_key, 0x307),
+                        strings.drag_guard_reset_default_title,
+                        strings.drag_guard_preset_standard,
+                        hl("input_and_search.drag_guard.reset"),
+                        |right, _| {
+                            let k = mix_key(group_key, 0x407);
+                            let mut next = base_reset.clone();
+                            next.drag_guard = DragGuardSettings::default();
+                            right.unscoped(|u| {
+                                u.bind_action(k, SettingsEvent::InputAndSearchChanged(next));
+                                u.button(
+                                    k,
+                                    ButtonDesc::label(strings.drag_guard_reset_default_action),
+                                );
+                            });
+                        },
+                    );
+                },
+            );
+        });
+    });
+}
+
 pub(super) fn render_input_and_search_module(
     page: &mut SettingsPage<'_, '_>,
     root_key: u64,
@@ -57,6 +413,8 @@ pub(super) fn render_input_and_search_module(
     let mod_key = mix_key(root_key, 0x195e_0000);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
     let cfg = &store.builtin().input_and_search;
+
+    render_drag_guard_settings_group(page, mod_key, store, view_state, strings);
 
     page.card_group(mix_key(mod_key, 0x10), |group| {
         // 1. 滚轮倍率
@@ -90,38 +448,7 @@ pub(super) fn render_input_and_search_module(
             },
         );
 
-        // 2. 鼠标拖拽防抖阈值
-        let base_drag = cfg.clone();
-        group.card_highlighted(
-            mix_key(mod_key, 0x102),
-            SettingsIconSlot::fluent(FluentIcon::Grid),
-            strings.input_drag_threshold_title,
-            format!("{} px", cfg.mouse_drag_threshold_px),
-            hl("input_and_search.pointer"),
-            |right, _| {
-                let options: Vec<String> = DRAG_THRESHOLD_PRESETS
-                    .iter()
-                    .map(|&v| format!("{v} px"))
-                    .collect();
-                let selected = DRAG_THRESHOLD_PRESETS
-                    .iter()
-                    .position(|&v| v == base_drag.mouse_drag_threshold_px)
-                    .unwrap_or(1);
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                let base = base_drag.clone();
-                right.unscoped(|ui| {
-                    ui.select_action(mix_key(mod_key, 0x202), desc, move |idx| {
-                        let mut next = base.clone();
-                        next.mouse_drag_threshold_px =
-                            DRAG_THRESHOLD_PRESETS.get(idx).copied().unwrap_or(4);
-                        SettingsEvent::InputAndSearchChanged(next)
-                    });
-                });
-            },
-        );
-
-        // 3. 单击误触冷却
+        // 2. 单击误触冷却
         let base_click = cfg.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x103),

@@ -3,6 +3,7 @@
 //! 将单个设置项的标识符、所属域、值类型与约束、默认值、多语种标题/说明/搜索别名、
 //! 生效级别（[`SettingEffectLevel`]）、所属表面（[`SettingSurface`]）、敏感脱敏标记、
 //! UI 控件规约（[`ControlSpec`]）与重置粒度（[`ResetScope`]）收敛为单一真相源。
+//! lang-allow: bilingual search aliases for drag-guard settings
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -991,6 +992,223 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
                 "ziguang".to_owned(),
             ],
         }),
+    );
+
+    // 防误拖拽保护（ADR-0140 / #2448）
+    let (title, desc) = t::input_drag_guard_enabled();
+    reg.register(
+        SettingDefinition::new(
+            "input_and_search.drag_guard.enabled",
+            "input_and_search",
+            SettingValueType::Bool,
+            Value::Bool(true),
+            title,
+            ControlSpec::Toggle,
+        )
+        .with_description(desc)
+        .with_search_aliases([
+            LocalizedText::new("drag guard"),
+            LocalizedText::new("anti accidental drag"),
+            LocalizedText::new("防误拖拽"),
+            LocalizedText::new("防误触"),
+            LocalizedText::new("拖拽保护"),
+        ]),
+    );
+    let (title, desc) = t::input_drag_guard_preset();
+    reg.register(
+        SettingDefinition::new(
+            "input_and_search.drag_guard.preset",
+            "input_and_search",
+            SettingValueType::String,
+            Value::String("standard".to_owned()),
+            title,
+            ControlSpec::Select {
+                options: vec![
+                    SelectOption::new("relaxed", t::opt_drag_guard_relaxed()),
+                    SelectOption::new("standard", t::opt_drag_guard_standard()),
+                    SelectOption::new("strict", t::opt_drag_guard_strict()),
+                ],
+            },
+        )
+        .with_description(desc)
+        .with_constraint(ValueConstraint::EnumValues {
+            allowed: vec![
+                "relaxed".to_owned(),
+                "standard".to_owned(),
+                "strict".to_owned(),
+            ],
+        })
+        .with_search_aliases([
+            LocalizedText::new("drag guard preset"),
+            LocalizedText::new("拖拽档位"),
+            LocalizedText::new("灵敏度"),
+            LocalizedText::new("防误拖拽"),
+        ]),
+    );
+    let (title, desc) = t::input_drag_guard_start_dp();
+    reg.register(
+        SettingDefinition::new(
+            "input_and_search.drag_guard.drag_start_dp",
+            "input_and_search",
+            SettingValueType::Float,
+            Value::from(8.0_f64),
+            title,
+            ControlSpec::Slider {
+                min: 5.0,
+                max: 32.0,
+                step: 0.5,
+                unit: Some("dp".to_owned()),
+            },
+        )
+        .with_description(desc)
+        .with_constraint(ValueConstraint::FloatRange {
+            min: 5.0,
+            max: 32.0,
+            clamp: true,
+        })
+        .with_search_aliases([
+            LocalizedText::new("drag threshold"),
+            LocalizedText::new("drag start dp"),
+            LocalizedText::new("起拖阈值"),
+            LocalizedText::new("拖拽阈值"),
+        ]),
+    );
+    let (title, desc) = t::input_drag_guard_min_intent_ms();
+    reg.register(
+        SettingDefinition::new(
+            "input_and_search.drag_guard.min_intent_ms",
+            "input_and_search",
+            SettingValueType::Int,
+            Value::from(280_i64),
+            title,
+            ControlSpec::Slider {
+                min: 120.0,
+                max: 1000.0,
+                step: 10.0,
+                unit: Some("ms".to_owned()),
+            },
+        )
+        .with_description(desc)
+        .with_constraint(ValueConstraint::IntRange {
+            min: 120,
+            max: 1000,
+            clamp: true,
+        })
+        .with_search_aliases([
+            LocalizedText::new("intent ms"),
+            LocalizedText::new("min intent"),
+            LocalizedText::new("意图武装"),
+            LocalizedText::new("拖拽延迟"),
+        ]),
+    );
+    let (title, desc) = t::input_drag_guard_mutating_dwell_ms();
+    reg.register(
+        SettingDefinition::new(
+            "input_and_search.drag_guard.mutating_dwell_ms",
+            "input_and_search",
+            SettingValueType::Int,
+            Value::from(220_i64),
+            title,
+            ControlSpec::Slider {
+                min: 40.0,
+                max: 1000.0,
+                step: 10.0,
+                unit: Some("ms".to_owned()),
+            },
+        )
+        .with_description(desc)
+        .with_constraint(ValueConstraint::IntRange {
+            min: 40,
+            max: 1000,
+            clamp: true,
+        })
+        .with_search_aliases([
+            LocalizedText::new("mutating dwell"),
+            LocalizedText::new("folder dwell"),
+            LocalizedText::new("停留确认"),
+            LocalizedText::new("变更落点"),
+        ]),
+    );
+    let (title, desc) = t::input_drag_guard_mutating_chain_dwell_ms();
+    reg.register(
+        SettingDefinition::new(
+            "input_and_search.drag_guard.mutating_chain_dwell_ms",
+            "input_and_search",
+            SettingValueType::Int,
+            Value::from(140_i64),
+            title,
+            ControlSpec::Slider {
+                min: 40.0,
+                max: 1000.0,
+                step: 10.0,
+                unit: Some("ms".to_owned()),
+            },
+        )
+        .with_description(desc)
+        .with_constraint(ValueConstraint::IntRange {
+            min: 40,
+            max: 1000,
+            clamp: true,
+        })
+        .with_search_aliases([
+            LocalizedText::new("chain dwell"),
+            LocalizedText::new("连拖停留"),
+            LocalizedText::new("防误拖拽"),
+        ]),
+    );
+    let (title, desc) = t::input_drag_guard_destructive_hold_ms();
+    reg.register(
+        SettingDefinition::new(
+            "input_and_search.drag_guard.destructive_hold_ms",
+            "input_and_search",
+            SettingValueType::Int,
+            Value::from(500_i64),
+            title,
+            ControlSpec::Slider {
+                min: 250.0,
+                max: 2000.0,
+                step: 50.0,
+                unit: Some("ms".to_owned()),
+            },
+        )
+        .with_description(desc)
+        .with_constraint(ValueConstraint::IntRange {
+            min: 250,
+            max: 2000,
+            clamp: true,
+        })
+        .with_search_aliases([
+            LocalizedText::new("destructive hold"),
+            LocalizedText::new("高危落点"),
+            LocalizedText::new("长按确认"),
+        ]),
+    );
+    let (title, desc) = t::input_drag_guard_origin_cancel_radius_dp();
+    reg.register(
+        SettingDefinition::new(
+            "input_and_search.drag_guard.origin_cancel_radius_dp",
+            "input_and_search",
+            SettingValueType::Float,
+            Value::from(14.0_f64),
+            title,
+            ControlSpec::Slider {
+                min: 8.0,
+                max: 48.0,
+                step: 1.0,
+                unit: Some("dp".to_owned()),
+            },
+        )
+        .with_description(desc)
+        .with_constraint(ValueConstraint::FloatRange {
+            min: 8.0,
+            max: 48.0,
+            clamp: true,
+        })
+        .with_search_aliases([
+            LocalizedText::new("origin cancel"),
+            LocalizedText::new("原点取消"),
+            LocalizedText::new("取消半径"),
+        ]),
     );
 
     // 网络与代理（含敏感代理密码字段）

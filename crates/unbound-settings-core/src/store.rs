@@ -843,6 +843,9 @@ impl SettingsStore {
         pipeline: &MigrationPipeline,
     ) -> Result<LoadOutcome, StoreError> {
         let migration_report = pipeline.migrate_value(&mut doc)?;
+        let drag_threshold_migrated = doc
+            .as_object_mut()
+            .is_some_and(crate::migration::migrate_legacy_drag_threshold_in_document);
 
         // 构造参考模板用于识别未知字段。
         let reference = serde_json::to_value(StoreEnvelope::default())
@@ -858,8 +861,8 @@ impl SettingsStore {
         store.builtin = envelope.builtin;
         store.extensions = envelope.extensions;
         store.unknown_fields = unknown_fields;
-        // 若发生了版本升级，标记为脏以便调用方落盘新版本。
-        store.dirty = migration_report.was_migrated();
+        // 若发生了版本升级或遗留字段单向迁移，标记为脏以便调用方落盘新版本。
+        store.dirty = migration_report.was_migrated() || drag_threshold_migrated;
         store.capture_soft_restart_baseline();
 
         Ok(LoadOutcome {

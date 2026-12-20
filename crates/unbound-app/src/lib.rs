@@ -570,12 +570,12 @@ pub use unbound_widgets::{
 };
 pub use unbound_workspace::{
     ActiveDragKind, DragConflict, DragEntryKind, DragGatePhase, DragGuardCancelReason,
-    DragGuardConfig, DragGuardPhase, DragGuardProfile, DragGuardSession, DragGuardVisualState,
-    DragImageData, DragModifiers, DragMoveOutcome, DragPathEntry, DragPayload, DragPayloadSummary,
-    DragReleaseOutcome, DragSessionArbitrator, DragSourceGate, DragStartSurface, DragTypeId,
-    DropAcceptance, DropCommitGrant, DropCommitVerdict, DropContext, DropEffect, DropResponse,
-    DropSafetyClass, DropTarget, DropTargetId, GlobalDragState, HoldGate, StandardPayload,
-    TabHoverActivateTimer, TabHoverActivated, TabHoverTarget, VirtualFileDesc,
+    DragGuardConfig, DragGuardPhase, DragGuardPreset, DragGuardProfile, DragGuardSession,
+    DragGuardVisualState, DragImageData, DragModifiers, DragMoveOutcome, DragPathEntry,
+    DragPayload, DragPayloadSummary, DragReleaseOutcome, DragSessionArbitrator, DragSourceGate,
+    DragStartSurface, DragTypeId, DropAcceptance, DropCommitGrant, DropCommitVerdict, DropContext,
+    DropEffect, DropResponse, DropSafetyClass, DropTarget, DropTargetId, GlobalDragState, HoldGate,
+    StandardPayload, TabHoverActivateTimer, TabHoverActivated, TabHoverTarget, VirtualFileDesc,
     negotiate_drop_target, resolve_file_drop_effect,
 };
 pub use viewport_2d_state::{
@@ -2688,6 +2688,10 @@ pub struct AppContext {
     single_click_cooldown_ms: u32,
     /// 应用通过 [`Self::set_single_click_cooldown_ms`] 排队的左键单击误触冷却变更。
     pending_single_click_cooldown_ms: Option<u32>,
+    /// 框架级防误触拖拽守卫配置。
+    drag_guard_config: unbound_workspace::DragGuardConfig,
+    /// 应用通过 [`Self::set_drag_guard_config`] 排队的防误触拖拽守卫配置变更。
+    pending_drag_guard_config: Option<unbound_workspace::DragGuardConfig>,
     /// 当前聚焦节点在 [`FocusTree`] 中由内向外的祖先作用域链。
     focused_scope_ancestors: Vec<ScopeId>,
     /// 当前聚焦节点声明的文本编辑与 IME 模式。
@@ -3035,6 +3039,8 @@ impl AppContext {
             pending_focus_visual_policy: None,
             single_click_cooldown_ms: 0,
             pending_single_click_cooldown_ms: None,
+            drag_guard_config: unbound_workspace::DragGuardConfig::default(),
+            pending_drag_guard_config: None,
             focused_scope_ancestors: Vec::new(),
             focused_text_input_mode: TextInputMode::None,
             hovered: None,
@@ -4521,6 +4527,24 @@ impl AppContext {
     /// 取出待同步至 [`Router`] 的左键单击误触冷却变更。
     pub fn take_pending_single_click_cooldown_ms(&mut self) -> Option<u32> {
         self.pending_single_click_cooldown_ms.take()
+    }
+
+    /// 设置框架级防误触拖拽守卫配置（自动强制执行安全下限钳制），并入队热同步至 [`AppRuntime`]。
+    pub fn set_drag_guard_config(&mut self, config: unbound_workspace::DragGuardConfig) {
+        let sanitized = config.sanitized();
+        self.drag_guard_config = sanitized;
+        self.pending_drag_guard_config = Some(sanitized);
+    }
+
+    /// 读取当前框架级防误触拖拽守卫配置。
+    #[must_use]
+    pub const fn drag_guard_config(&self) -> unbound_workspace::DragGuardConfig {
+        self.drag_guard_config
+    }
+
+    /// 取出待同步至 [`AppRuntime`] 的防误触拖拽守卫配置变更。
+    pub fn take_pending_drag_guard_config(&mut self) -> Option<unbound_workspace::DragGuardConfig> {
+        self.pending_drag_guard_config.take()
     }
 
     /// 显式入队原生窗口圆角偏好（由窗口运行器同步至 `NativeWindow::set_corner_preference`）。
@@ -25636,6 +25660,13 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
+    /// 消费 [`AppContext`] 中排队的防误触拖拽守卫配置更新并同步至 [`DragGuardSession`]。
+    fn sync_drag_guard_config_from_context(&mut self) {
+        if let Some(config) = self.ctx.take_pending_drag_guard_config() {
+            self.drag_guard.set_config(config);
+        }
+    }
+
     /// 设置指定下拉选择框的展开/收起状态，并标脏触发下一帧浮层重建。
     pub fn set_select_open(&mut self, key: u64, open: bool) {
         self.ctx.set_select_open(key, open);
@@ -26562,6 +26593,7 @@ impl<A: Application> AppRuntime<A> {
                 } => (true, window_pos, host_pos, plane),
             };
         self.sync_pointer_cooldown_from_context();
+        self.sync_drag_guard_config_from_context();
         let bypass_select_popup_cooldown =
             button == PointerButton::Left && !self.active_select_popups.is_empty() && {
                 let hit_node = if exploded_resolved {
@@ -34242,9 +34274,18 @@ impl<A: Application> AppRuntime<A> {
         &mut self.drag_guard
     }
 
-    /// 运行期更新窗口级防误触拖拽守卫配置（自动强制执行安全下限钳制）。
+    /// 返回运行时当前生效的框架级防误触拖拽守卫配置。
+    #[must_use]
+    pub const fn drag_guard_config(&self) -> unbound_workspace::DragGuardConfig {
+        self.ctx.drag_guard_config
+    }
+
+    /// 运行期更新窗口级防误触拖拽守卫配置（自动强制执行安全下限钳制，并同步至 [`AppContext`]）。
     pub fn set_drag_guard_config(&mut self, config: unbound_workspace::DragGuardConfig) {
-        self.drag_guard.set_config(config);
+        let sanitized = config.sanitized();
+        self.ctx.drag_guard_config = sanitized;
+        let _ = self.ctx.take_pending_drag_guard_config();
+        self.drag_guard.set_config(sanitized);
     }
 
     /// 原子取消当前活跃拖拽会话（清空 `DragGuardSession`、`DragSessionArbitrator`、边缘滚动与指针捕获）。
@@ -40785,6 +40826,7 @@ impl<A: Application> AppRuntime<A> {
 
     fn sync_router_context(&mut self) {
         self.sync_pointer_cooldown_from_context();
+        self.sync_drag_guard_config_from_context();
         if let Some(session) = self.auto_scroll {
             self.ctx.hovered = None;
             self.ctx.hovered_ancestors.clear();
@@ -54366,6 +54408,32 @@ mod tests {
         assert!(readback.gpu_timestamp_supported);
         assert_eq!(readback.gpu_sample_seq, 42);
         assert!((readback.cpu_frame_ms - 1.75).abs() < 1e-4);
+    }
+
+    #[test]
+    fn runtime_syncs_drag_guard_config_from_context() {
+        struct EmptyApp;
+        impl Application for EmptyApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), _: &mut ViewBuilder<'_>) {}
+        }
+
+        let mut rt = AppRuntime::new(EmptyApp, Vec2::new(800.0, 600.0));
+        let custom = unbound_workspace::DragGuardConfig::from_preset(
+            unbound_workspace::DragGuardPreset::Strict,
+        )
+        .with_drag_start_dp(12.5)
+        .with_enabled(false);
+        rt.context_mut().set_drag_guard_config(custom);
+        assert_eq!(rt.drag_guard_config(), custom);
+        rt.sync_router_context();
+        assert_eq!(rt.drag_guard().config(), &custom);
+        assert!(!rt.drag_guard().config().enabled());
+        assert_eq!(rt.context_mut().take_pending_drag_guard_config(), None);
     }
 }
 

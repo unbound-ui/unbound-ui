@@ -396,6 +396,170 @@ pub(crate) fn opt_shuangpin_ziguang() -> LocalizedText {
     opt("Ziguang", "紫光双拼", "紫光雙拼", "紫光双拼", "쯔광 쌍병음")
 }
 
+pub(crate) fn input_drag_guard_enabled() -> (LocalizedText, LocalizedText) {
+    pair(
+        (
+            "Enable Drag Guard",
+            "启用防误拖拽保护",
+            "啟用防誤拖曳保護",
+            "誤ドラッグ防止を有効化",
+            "실수 드래그 방지 사용",
+        ),
+        (
+            "Guard against accidental quick releases and drive-by drops using time and distance gates",
+            "通过时间与位移门控拦截快速误甩与擦边误落（关闭时仍保留自落拦截与显式取消）",
+            "透過時間與位移門控攔截快速誤甩與擦邊誤落（關閉時仍保留自落攔截與顯式取消）",
+            "時間と距離のゲートで誤った即時ドロップや通過時の誤操作を防ぎます",
+            "시간 및 거리 게이트로 실수로 인한 빠른 드롭과 통과 중 오작동을 방지합니다",
+        ),
+    )
+}
+
+pub(crate) fn input_drag_guard_preset() -> (LocalizedText, LocalizedText) {
+    pair(
+        (
+            "Drag Guard Sensitivity",
+            "防误拖拽灵敏度档位",
+            "防誤拖曳靈敏度檔位",
+            "誤ドラッグ防止の感度プリセット",
+            "실수 드래그 방지 민감도 프리셋",
+        ),
+        (
+            "Choose a preset balance between responsiveness and accidental-drop protection",
+            "选择敏捷响应与防误触保护之间的平衡档位（与开关正交，切换关闭时保留）",
+            "選擇敏捷回應與防誤觸保護之間的平衡檔位（與開關正交，關閉時保留）",
+            "応答性と誤ドロップ防止のバランスプリセットを選択します",
+            "반응성과 실수 드롭 방지 간의 균형 프리셋을 선택합니다",
+        ),
+    )
+}
+
+pub(crate) fn opt_drag_guard_relaxed() -> LocalizedText {
+    opt("Relaxed", "敏捷", "敏捷", "緩め", "여유")
+}
+
+pub(crate) fn opt_drag_guard_standard() -> LocalizedText {
+    opt("Standard", "标准", "標準", "標準", "표준")
+}
+
+pub(crate) fn opt_drag_guard_strict() -> LocalizedText {
+    opt("Strict", "严格", "嚴格", "厳格", "엄격")
+}
+
+pub(crate) fn input_drag_guard_start_dp() -> (LocalizedText, LocalizedText) {
+    pair(
+        (
+            "Drag Start Threshold",
+            "起拖位移阈值",
+            "起拖位移閾值",
+            "ドラッグ開始しきい値",
+            "드래그 시작 임계값",
+        ),
+        (
+            "Minimum pointer travel in dp before a drag gesture begins (floor: 5.0 dp)",
+            "开始拖拽前指针需移动的最小逻辑距离（下限 5.0 dp）",
+            "開始拖曳前指標需移動的最小邏輯距離（下限 5.0 dp）",
+            "ドラッグ開始に必要な最小ポインター移動量（下限 5.0 dp）",
+            "드래그를 시작하기 위한 최소 포인터 이동 거리(하한 5.0 dp)",
+        ),
+    )
+}
+
+pub(crate) fn input_drag_guard_min_intent_ms() -> (LocalizedText, LocalizedText) {
+    pair(
+        (
+            "Minimum Intent Duration",
+            "意图武装最小时长",
+            "意圖武裝最小時間",
+            "ドラッグ意図確定の最小時間",
+            "드래그 의도 확정 최소 시간",
+        ),
+        (
+            "Minimum drag duration in milliseconds before a release can commit (floor: 120 ms)",
+            "越过起拖阈值后允许确认放置前所需的最小拖拽时长（下限 120 ms）",
+            "越過起拖閾值後允許提交落盤前所需的最小拖曳時長（下限 120 ms）",
+            "ドロップ確定を許可するまでの最小ドラッグ継続時間（下限 120 ms）",
+            "드롭 확정을 허용하기 전 필요한 최소 드래그 지속 시간(하한 120 ms)",
+        ),
+    )
+}
+
+pub(crate) fn input_drag_guard_mutating_dwell_ms() -> (LocalizedText, LocalizedText) {
+    pair(
+        (
+            "Mutating Target Dwell Time",
+            "变更落点停留确认时长",
+            "變更落點停留確認時間",
+            "変更系ドロップ先の滞在時間",
+            "변경 대상 머무름 확인 시간",
+        ),
+        (
+            "Dwell time in milliseconds required on mutating targets such as folders (floor: 40 ms)",
+            "首次悬停在文件夹等变更类落点时所需的确认停留时长（下限 40 ms）",
+            "首次懸停在資料夾等變更類落點時所需的確認停留時間（下限 40 ms）",
+            "フォルダなどの変更系ドロップ先で確定に必要な滞在時間（下限 40 ms）",
+            "폴더 등 변경 대상 위에서 확정에 필요한 머무름 시간(하한 40 ms)",
+        ),
+    )
+}
+
+pub(crate) fn input_drag_guard_mutating_chain_dwell_ms() -> (LocalizedText, LocalizedText) {
+    pair(
+        (
+            "Chained Mutating Dwell Time",
+            "连拖变更落点停留时长",
+            "連拖變更落點停留時間",
+            "連続ドラッグ時の滞在時間",
+            "연속 드래그 머무름 확인 시간",
+        ),
+        (
+            "Shorter dwell time in milliseconds during consecutive drag operations (floor: 40 ms)",
+            "连续拖拽记忆窗口内悬停变更类落点所需的确认时长（下限 40 ms）",
+            "連續拖曳記憶視窗內懸停變更類落點所需的確認時間（下限 40 ms）",
+            "連続ドラッグ中に変更系ドロップ先で必要な短縮滞在時間（下限 40 ms）",
+            "연속 드래그 중 변경 대상 위에서 필요한 단축 머무름 시간(하한 40 ms)",
+        ),
+    )
+}
+
+pub(crate) fn input_drag_guard_destructive_hold_ms() -> (LocalizedText, LocalizedText) {
+    pair(
+        (
+            "Destructive Target Hold Time",
+            "高危落点长按确认时长",
+            "高危落點長按確認時間",
+            "破壊的ドロップ先の長押し時間",
+            "위험 대상 길게 누르기 시간",
+        ),
+        (
+            "Hold duration in milliseconds required on destructive targets (floor: 250 ms)",
+            "在高危删除/销毁类落点上确认提交所需的停留时长（下限 250 ms）",
+            "在高危刪除/銷毀類落點上確認提交所需的停留時間（下限 250 ms）",
+            "削除などの破壊的ドロップ先で確定に必要な長押し時間（下限 250 ms）",
+            "삭제 등 위험 대상 위에서 확정에 필요한 유지 시간(하한 250 ms)",
+        ),
+    )
+}
+
+pub(crate) fn input_drag_guard_origin_cancel_radius_dp() -> (LocalizedText, LocalizedText) {
+    pair(
+        (
+            "Origin Cancel Radius",
+            "原点取消区半径",
+            "原點取消區半徑",
+            "開始地点キャンセル半径",
+            "원점 취소 영역 반경",
+        ),
+        (
+            "Radius in dp around the drag start point where releasing cancels silently (floor: 8.0 dp)",
+            "松手时若指针落回起拖原点该半径内则静默取消拖拽（下限 8.0 dp）",
+            "放開時若指標落回起拖原點該半徑內則靜默取消拖曳（下限 8.0 dp）",
+            "開始地点からこの半径内で離すとキャンセル扱いになります（下限 8.0 dp）",
+            "드래그 시작점에서 이 반경 내에 놓으면 취소됩니다(하한 8.0 dp)",
+        ),
+    )
+}
+
 // ── 网络与代理 ──
 
 pub(crate) fn network_timeout_secs() -> (LocalizedText, LocalizedText) {
