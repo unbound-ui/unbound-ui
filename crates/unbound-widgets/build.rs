@@ -55,6 +55,7 @@ fn main() {
         "primitive",
         "procedural_grid",
         "reorder",
+        "scene_collector",
         "search_box",
         "selection_indicator",
         "shell",
