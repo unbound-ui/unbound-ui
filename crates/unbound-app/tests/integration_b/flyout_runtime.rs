@@ -6,7 +6,7 @@ use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, AvoidanceSession, DirtyFlags, EventOutcome,
     FlyoutDesc, FlyoutExtent, FlyoutPadding, FlyoutScrollBody, FlyoutSizing,
-    MAX_FLYOUT_BACKDROP_TIERS, ViewBuilder, collect_backdrops,
+    MAX_FLYOUT_BACKDROP_TIERS, ScrollViewConfig, ViewBuilder, collect_backdrops,
 };
 use unbound_gpu::plan_frame_backdrop_stats;
 use unbound_math::{Rect, Vec2};
@@ -464,9 +464,11 @@ impl Application for FlyoutTestApp {
                             state.two_col_left_node.set(Some(left_node));
 
                             // 右栏自适应滚动容器（12 项 × 36px = 432px，高于左栏 160px）。
-                            row.adaptive_scroll_view(
+                            row.scroll_view(
                                 TWO_COL_RIGHT_SCROLL_KEY,
-                                ScrollPersistence::Ephemeral,
+                                ScrollViewConfig::vertical()
+                                    .adaptive(true)
+                                    .persistence(ScrollPersistence::Ephemeral),
                                 |content| {
                                     let count = state.long_items.max(1) as u64;
                                     for idx in 0..count {

@@ -9,7 +9,7 @@
 //!   语义过滤变样引导 / 扩展名不符静默 / 悬停 `HoverReject` / 松手经 `DragGuardSession` 投放回填闭环。
 
 use unbound_abi::{Align, Dim, Edges, NodeFlags, Position, RawNodeDesc};
-use unbound_app::{AppContext, Locale, ViewBuilder};
+use unbound_app::{AppContext, Locale, ScrollViewConfig, ViewBuilder};
 use unbound_icons::FluentIcon;
 use unbound_math::{Rect, Vec2};
 use unbound_text::TextStyle;
@@ -207,11 +207,11 @@ pub fn render_path_picker_page(
     scroll_desc.flex_shrink = 0.0;
 
     view.container(PATH_PICKER_PAGE_HOST_KEY, host_desc, |host| {
-        host.scroll_view_with_persistence(
+        host.scroll_view(
             PATH_PICKER_SCROLL_KEY,
-            scroll_desc,
-            true,
-            ScrollPersistence::Ephemeral,
+            ScrollViewConfig::vertical()
+                .layout(scroll_desc)
+                .persistence(ScrollPersistence::Ephemeral),
             |page| {
                 // 顶部标题与当前全局拖拽状态摘要。
                 page.container(

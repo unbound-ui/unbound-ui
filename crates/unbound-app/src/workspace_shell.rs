@@ -27,6 +27,7 @@ use unbound_theme::{TabSizingSettings, TabWidthModePreference, Token};
 use unbound_widgets::overlay::{
     OverlayEntry, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
 };
+use crate::ScrollViewConfig;
 use unbound_widgets::primitive::surface;
 use unbound_widgets::search_box::{SearchBoxEscapeStage, SearchBoxEvent, search_box_clear_node};
 use unbound_widgets::text_input::TextInputEvent;
@@ -4306,10 +4307,12 @@ impl WorkspaceWindowShell {
                                 .width(Dim::percent(100.0))
                                 .padding(Edges::all(pad))
                                 .gap(row_gap);
-                            menu_ui.adaptive_scroll_view_with(
+                            menu_ui.scroll_view(
                                 mix_key(popup_key, 1),
-                                list_desc,
-                                ScrollPersistence::Ephemeral,
+                                ScrollViewConfig::vertical()
+                                    .layout(list_desc)
+                                    .adaptive(true)
+                                    .persistence(ScrollPersistence::Ephemeral),
                                 |list| {
                                     for item in &items {
                                         let item_key =

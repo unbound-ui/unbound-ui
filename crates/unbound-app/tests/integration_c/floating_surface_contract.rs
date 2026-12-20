@@ -210,7 +210,7 @@ impl Application for ScrollWheelApp {
                 .absolute()
                 .bounds(0.0, 0.0, 800.0, 600.0),
             |host| {
-                host.scroll_view(SCROLL_KEY, true, |sv| {
+                host.scroll_view(SCROLL_KEY, ScrollViewConfig::vertical(), |sv| {
                     sv.container(
                         ui_key!("fs_scroll_inner"),
                         RawNodeDesc::container()

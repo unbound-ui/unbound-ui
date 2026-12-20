@@ -249,11 +249,11 @@ pub fn render_welcome_view(
                 None
             };
 
-            root.scroll_view_with_persistence(
+            root.scroll_view(
                 view_state.content_scroll.id,
-                scroll_desc,
-                true,
-                view_state.content_scroll.persistence.clone(),
+                unbound_app::ScrollViewConfig::vertical()
+                    .layout(scroll_desc)
+                    .persistence(view_state.content_scroll.persistence.clone()),
                 |scroll| {
                     let mut center_desc = RawNodeDesc::container()
                         .column()

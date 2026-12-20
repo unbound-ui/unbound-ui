@@ -727,7 +727,7 @@ fn scrolled_out_path_picker_is_culled_by_clipped_rect_and_not_hit() {
                 .width(Dim::px(400.0))
                 .height(Dim::px(120.0));
             view.container(9000, root, |col| {
-                col.scroll_view(KEY_SCROLL, true, |scroll| {
+                col.scroll_view(KEY_SCROLL, ScrollViewConfig::vertical(), |scroll| {
                     // 顶部占位把 PathPicker 推到滚动视口之外（y = 300..332 > 100）。
                     let spacer = RawNodeDesc::container()
                         .width(Dim::px(360.0))

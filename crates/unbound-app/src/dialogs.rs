@@ -22,6 +22,7 @@ use unbound_input::{DefaultActionPolicy, EscapePolicy, FocusCause};
 use unbound_math::{Rect, Vec2};
 use unbound_text::TextStyle;
 use unbound_theme::{OverlayElevationTier, Token};
+use crate::ScrollViewConfig;
 use unbound_widgets::SurfaceRole;
 use unbound_widgets::alert_dialog::{
     DIALOG_BORDER_WIDTH, DIALOG_ICON, DIALOG_PADDING, DIALOG_RADIUS, alert_cancel_node,
@@ -2342,10 +2343,12 @@ impl<'a> ViewBuilder<'a> {
                     // 正文：自动折行 + 按需垂直滚动（遵循 ADR-0062 显式声明瞬态滚动策略）。
                     let body_scroll_desc =
                         RawNodeDesc::container().column().width(Dim::percent(100.0));
-                    content.adaptive_scroll_view_with(
+                    content.scroll_view(
                         mix_key(dialog.key, 5),
-                        body_scroll_desc,
-                        unbound_widgets::ScrollPersistence::Ephemeral,
+                        ScrollViewConfig::vertical()
+                            .layout(body_scroll_desc)
+                            .adaptive(true)
+                            .persistence(unbound_widgets::ScrollPersistence::Ephemeral),
                         |body| {
                             body.text_wrapped_muted(
                                 mix_key(dialog.key, 6),
@@ -2685,10 +2688,12 @@ impl<'a> ViewBuilder<'a> {
                     .flags(NodeFlags::CLIP);
                 if adaptive_height {
                     // 自适应高度模态框正文接入按需纵向滚动容器（遵循 ADR-0062 显式声明瞬态策略）。
-                    card.adaptive_scroll_view_with(
+                    card.scroll_view(
                         mix_key(modal.key, 6),
-                        body_desc,
-                        unbound_widgets::ScrollPersistence::Ephemeral,
+                        ScrollViewConfig::vertical()
+                            .layout(body_desc)
+                            .adaptive(true)
+                            .persistence(unbound_widgets::ScrollPersistence::Ephemeral),
                         build,
                     );
                 } else {

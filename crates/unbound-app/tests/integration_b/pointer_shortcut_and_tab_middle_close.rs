@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, FocusScope,
-    Modifiers, ScopeId, ViewBuilder, WorkspaceContentRenderContext, WorkspaceDelegate,
+    Modifiers, ScopeId, ScrollViewConfig, ViewBuilder, WorkspaceContentRenderContext, WorkspaceDelegate,
     WorkspaceShellConfig, WorkspaceTabMeta, WorkspaceWindowShell,
 };
 use unbound_input::{
@@ -45,7 +45,7 @@ impl Application for HorizontalTabsApp {
 
     fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
         // 将标签栏放入纵向溢出的可滚动容器内，用于同时校验按下可关闭标签时抑制中键自动滚动。
-        ui.scroll_view(H_SCROLL_KEY, true, |sv| {
+        ui.scroll_view(H_SCROLL_KEY, ScrollViewConfig::vertical(), |sv| {
             sv.tabs(H_TABS_KEY, self.desc.clone());
             sv.container(
                 H_SPACER_KEY,

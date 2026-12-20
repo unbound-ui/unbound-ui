@@ -267,7 +267,7 @@ pub use unbound_app::{
     PathPickerDropOutcome, PathPickerDropTargetInfo, PathPickerDropTargetSnapshot,
     PathPickerDropTargetsHandle, PathPickerOverlayLayer, ResourceKey, ResourceLease,
     ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry, ResourceTelemetrySnapshot, Role,
-    RotationDirection, RotationExemption, RovingPolicy, ScopeId, SemanticIconMotion,
+    RotationDirection, RotationExemption, RovingPolicy, ScopeId, ScrollViewConfig, SemanticIconMotion,
     SemanticIntent, SemanticRegion, SemanticRegionSpace, StandardAlertDialog, StandardModal,
     StandardModalSpec, StandardModalWithFooter, TabNavigationMode, TextInputMode, TextOverflow,
     Toggled, WrappedTextDesc, app_args, build_external_drop_hint_from_payload, drag_hud_labels,

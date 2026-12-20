@@ -16,7 +16,7 @@ use accesskit::Role;
 use unbound_a11y::{A11yNode, Semantics};
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, ImeUpdate,
-    InputArbiter, InputArbiterSnapshot, KeyArbitrationDecision, Modifiers, ViewBuilder,
+    InputArbiter, InputArbiterSnapshot, KeyArbitrationDecision, Modifiers, ScrollViewConfig, ViewBuilder,
 };
 use unbound_devtools::DevToolsDockSide;
 use unbound_input::{
@@ -1693,7 +1693,7 @@ fn scroll_viewport_clips_focus_adorner_while_layout_clip_escapes() {
                     .width(Dim::px(220.0))
                     .height(Dim::px(100.0));
                 col.container(10_927, scroll_host, |host| {
-                    host.scroll_view(10_926, false, |scroll| {
+                    host.scroll_view(10_926, ScrollViewConfig::horizontal(), |scroll| {
                         let card = RawNodeDesc::container()
                             .width(Dim::px(220.0))
                             .height(Dim::px(40.0))
@@ -2214,7 +2214,7 @@ fn focus_adorner_layout_clip_escape_scroll_nudge_and_overlay_zband_isolation_e2e
                     .width(Dim::px(260.0))
                     .height(Dim::px(80.0))
                     .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
-                col.scroll_view_with(SCROLL_KEY, scroll_box, true, |scroll| {
+                col.scroll_view(SCROLL_KEY, ScrollViewConfig::vertical().layout(scroll_box), |scroll| {
                     scroll.button(SCROLL_TOP_BTN, ButtonDesc::label("Top Scrolled Button"));
                     for i in 0..8u64 {
                         scroll.button(10_990 + i, ButtonDesc::label(format!("Filler Row {i}")));
