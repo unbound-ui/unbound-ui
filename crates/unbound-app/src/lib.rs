@@ -34238,6 +34238,58 @@ impl<A: Application> AppRuntime<A> {
         prev
     }
 
+    /// 查询指定节点键是否挂载为 `SplitPane` 或 `SplitterBar` 状态。
+    fn is_split_widget_key(&self, key: u64) -> bool {
+        let store = self.widget_state.borrow();
+        store.get::<unbound_widgets::SplitPaneState>(key).is_some()
+            || store
+                .get::<unbound_widgets::SplitterBarState>(key)
+                .is_some()
+    }
+
+    /// 查询指定节点键对应的 `SplitPane` 或 `SplitterBar` 是否处于拖拽态。
+    fn is_split_widget_dragging(&self, key: u64) -> bool {
+        let store = self.widget_state.borrow();
+        store
+            .get::<unbound_widgets::SplitPaneState>(key)
+            .is_some_and(|st| st.dragging)
+            || store
+                .get::<unbound_widgets::SplitterBarState>(key)
+                .is_some_and(|st| st.dragging)
+    }
+
+    /// 清理指定节点键对应的 `SplitPane` 或 `SplitterBar` 拖拽态；若发生状态清理则返回 `true`。
+    fn clear_split_widget_drag(&mut self, key: u64) -> bool {
+        let mut store = self.widget_state.borrow_mut();
+        let mut cleared = false;
+        if let Some(st) = store.get_mut::<unbound_widgets::SplitPaneState>(key)
+            && st.dragging
+        {
+            st.end_drag();
+            cleared = true;
+        }
+        if let Some(st) = store.get_mut::<unbound_widgets::SplitterBarState>(key)
+            && (st.dragging || st.snapped || st.drag_origin.is_some())
+        {
+            st.dragging = false;
+            st.snapped = false;
+            st.drag_origin = None;
+            cleared = true;
+        }
+        cleared
+    }
+
+    /// 查询当前是否处于 `SplitPane` 或 `SplitterBar` 拖拽会话中（供下游宿主在拖拽期暂停远端状态水合）。
+    #[must_use]
+    pub fn is_split_dragging(&self) -> bool {
+        if self.active_split_drag.is_some() {
+            return true;
+        }
+        self.pointer_gesture_absorption
+            .active_widget_owner()
+            .is_some_and(|owner_key| self.is_split_widget_dragging(owner_key))
+    }
+
     /// 开启 `ActiveDragKind::MarqueeSelect` 框选拖拽会话锁（同时退出活跃的中键自动滚动）。
     pub fn begin_marquee_select(&mut self, region_id: u64) -> Result<(), DragConflict> {
         self.drag_arbitrator
@@ -36478,14 +36530,12 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 在候选节点链中查找当前已进入拖拽态的 `SplitPane` 控件键。
+    /// 在候选节点链中查找当前已进入拖拽态的 `SplitPane` 或 `SplitterBar` 控件键。
     fn find_dragging_split_pane(&self, candidates: &[u64]) -> Option<u64> {
-        let store = self.widget_state.borrow();
-        candidates.iter().copied().find(|key| {
-            store
-                .get::<unbound_widgets::SplitPaneState>(*key)
-                .is_some_and(|st| st.dragging)
-        })
+        candidates
+            .iter()
+            .copied()
+            .find(|key| self.is_split_widget_dragging(*key))
     }
 
     /// 若任意物理滚动容器或虚拟视口正处于滑块拖拽态，立即推进拖拽并派发对应变更事件。
@@ -36654,11 +36704,7 @@ impl<A: Application> AppRuntime<A> {
         }
         let mut dirty = DirtyFlags::NONE;
         if reduce_outcome.consumed || reduce_outcome.absorb_gesture {
-            let is_split_pane = self
-                .widget_state
-                .borrow()
-                .get::<unbound_widgets::SplitPaneState>(owner_key)
-                .is_some();
+            let is_split_pane = self.is_split_widget_key(owner_key);
             if rebuild_on_change || is_split_pane {
                 self.force_rebuild = true;
                 dirty = dirty.merge(DirtyFlags::ALL);
@@ -37246,6 +37292,9 @@ impl<A: Application> AppRuntime<A> {
                     } else if self.icon_motions.on_release_all(self.ctx.motion_policy) {
                         dirty = dirty.merge(DirtyFlags::PAINT);
                     }
+                    if button == PointerButton::Left {
+                        self.active_split_drag = None;
+                    }
                     self.last_pointer_down_target = None;
                     self.last_pointer_down_path.clear();
                     return dirty.merge(self.reduce_absorbed_widget_event(
@@ -37278,12 +37327,7 @@ impl<A: Application> AppRuntime<A> {
                     }),
                 };
                 if let Some(split_key) = split_drag_target {
-                    let still_dragging = self
-                        .widget_state
-                        .borrow()
-                        .get::<unbound_widgets::SplitPaneState>(split_key)
-                        .is_some_and(|st| st.dragging);
-                    if still_dragging {
+                    if self.is_split_widget_dragging(split_key) {
                         flags = flags.merge(self.dispatch(AppEvent::PointerUp {
                             pos: position,
                             target: Some(split_key),
@@ -37676,6 +37720,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     fn cleanup_internal_pointer_drags(&mut self) -> DirtyFlags {
+        let absorbed_owner = self.pointer_gesture_absorption.active_widget_owner();
         self.pointer_gesture_absorption.reset();
         self.scrollbar_press_consumed = false;
         self.active_context_menu_slider_drag = None;
@@ -37702,13 +37747,19 @@ impl<A: Application> AppRuntime<A> {
             self.force_rebuild = true;
             dirty = dirty.merge(DirtyFlags::ALL);
         }
-        if let Some(split_key) = self.active_split_drag.take() {
-            let mut store = self.widget_state.borrow_mut();
-            if let Some(st) = store.get_mut::<unbound_widgets::SplitPaneState>(split_key) {
-                st.end_drag();
-                self.force_rebuild = true;
-                dirty = dirty.merge(DirtyFlags::ALL);
-            }
+        let split_key = self.active_split_drag.take();
+        if let Some(key) = split_key
+            && self.clear_split_widget_drag(key)
+        {
+            self.force_rebuild = true;
+            dirty = dirty.merge(DirtyFlags::ALL);
+        }
+        if let Some(owner_key) = absorbed_owner
+            && Some(owner_key) != split_key
+            && self.clear_split_widget_drag(owner_key)
+        {
+            self.force_rebuild = true;
+            dirty = dirty.merge(DirtyFlags::ALL);
         }
         dirty
     }
@@ -39959,15 +40010,7 @@ impl<A: Application> AppRuntime<A> {
                                     widget_gesture_absorbed = true;
                                 }
                                 if changed {
-                                    let is_split_pane = {
-                                        let store = self.widget_state.borrow();
-                                        store
-                                            .get::<unbound_widgets::SplitPaneState>(owner_key)
-                                            .is_some()
-                                            || store
-                                                .get::<unbound_widgets::SplitterBarState>(owner_key)
-                                                .is_some()
-                                    };
+                                    let is_split_pane = self.is_split_widget_key(owner_key);
                                     if reduce_outcome.absorb_gesture || is_split_pane {
                                         self.force_rebuild = true;
                                         widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
@@ -39984,24 +40027,19 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
             AppEvent::DragStart { node, pos, button } => {
-                let is_split_dragging = *button == PointerButton::Left && {
-                    let store = self.widget_state.borrow();
-                    store
-                        .get::<unbound_widgets::SplitPaneState>(*node)
-                        .is_some_and(|st| st.dragging)
-                        || store
-                            .get::<unbound_widgets::SplitterBarState>(*node)
-                            .is_some_and(|st| st.dragging)
-                };
+                let resolved_node = self.resolve_mounted_widget_key(*node).unwrap_or(*node);
+                let is_split_dragging =
+                    *button == PointerButton::Left && self.is_split_widget_dragging(resolved_node);
                 if is_split_dragging {
-                    if let Some((rect, widget)) = self.mounted_widgets.get(node).cloned() {
+                    if let Some((rect, widget)) = self.mounted_widgets.get(&resolved_node).cloned()
+                    {
                         let w_evt = unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
                         let mut store = self.widget_state.borrow_mut();
-                        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(*node)
+                        let reduce_ctx = unbound_widgets::WidgetReduceCtx::new(resolved_node)
                             .with_now_ms((self.time.max(0.0) * 1000.0).round() as u64)
                             .with_modifiers(self.current_pointer_modifiers());
                         let changed = widget
-                            .reduce_erased(*node, rect, &w_evt, &reduce_ctx, &mut store)
+                            .reduce_erased(resolved_node, rect, &w_evt, &reduce_ctx, &mut store)
                             .consumed;
                         drop(store);
                         if changed {

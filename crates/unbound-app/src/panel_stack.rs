@@ -501,7 +501,29 @@ pub fn compute_panel_stack_layout(
     // 计算各 Flex 面板的目标高度与本帧槽位高度。
     let mut flex_resolved: Vec<Option<(f32, f32)>> = vec![None; count];
     if !flex_indices.is_empty() {
-        if overflows_viewport || safe_viewport <= 0.0 {
+        if overflows_viewport && safe_viewport > 0.0 {
+            let active_p_sum: f32 = flex_indices.iter().map(|&(_, _, _, p)| p).sum();
+            let weight_sum: f32 = flex_indices.iter().map(|&(_, w, _, p)| w * p).sum();
+            let w_avg = if active_p_sum > f32::EPSILON && weight_sum.is_finite() {
+                weight_sum / active_p_sum
+            } else {
+                0.0
+            };
+            for &(idx, w, min_h, p) in &flex_indices {
+                let raw_target = if w_avg.is_finite() && w_avg > f32::EPSILON {
+                    min_h * (w / w_avg)
+                } else {
+                    min_h
+                };
+                let target_h = if raw_target.is_finite() {
+                    raw_target.max(min_h)
+                } else {
+                    min_h
+                }
+                .max(0.0);
+                flex_resolved[idx] = Some(((target_h * p).max(0.0), target_h));
+            }
+        } else if safe_viewport <= 0.0 {
             for &(idx, _, min_h, p) in &flex_indices {
                 flex_resolved[idx] = Some(((min_h * p).max(0.0), min_h.max(0.0)));
             }
@@ -965,6 +987,45 @@ mod tests {
         );
         assert_eq!(
             plan.body_heights[2],
+            PanelBodySlotHeight::Fixed {
+                slot_height: 120.0,
+                target_height: 120.0,
+            }
+        );
+    }
+
+    #[test]
+    fn hybrid_layout_overflow_preserves_unequal_flex_weights_above_min_height() {
+        let panels = vec![
+            PanelLayoutInput {
+                id: "outline".to_owned(),
+                sizing: PanelSizing::flex_weighted(2.0, 120.0),
+                progress: 1.0,
+                should_build_body: true,
+                measured_body_height: None,
+            },
+            PanelLayoutInput {
+                id: "layers".to_owned(),
+                sizing: PanelSizing::flex_weighted(1.0, 120.0),
+                progress: 1.0,
+                should_build_body: true,
+                measured_body_height: None,
+            },
+        ];
+        // min required = 2*32 + 120 + 120 = 304 > 220
+        // w_avg = (2.0 + 1.0) / 2.0 = 1.5
+        // outline: max(120 * 2.0 / 1.5, 120) = 160.0; layers: max(120 * 1.0 / 1.5, 120) = 120.0
+        let plan = compute_panel_stack_layout(220.0, 32.0, 0.0, &panels);
+        assert!(plan.overflows_viewport);
+        assert_eq!(
+            plan.body_heights[0],
+            PanelBodySlotHeight::Fixed {
+                slot_height: 160.0,
+                target_height: 160.0,
+            }
+        );
+        assert_eq!(
+            plan.body_heights[1],
             PanelBodySlotHeight::Fixed {
                 slot_height: 120.0,
                 target_height: 120.0,
