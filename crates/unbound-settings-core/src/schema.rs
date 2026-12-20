@@ -993,6 +993,191 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
         }),
     );
 
+    // 防误拖拽保护（ADR-0140 / #2448）
+    let (title, desc) = t::input_drag_guard_enabled();
+    reg.register(
+        SettingDefinition::new(
+            "input_and_search.drag_guard.enabled",
+            "input_and_search",
+            SettingValueType::Bool,
+            Value::Bool(true),
+            title,
+            ControlSpec::Toggle,
+        )
+        .with_description(desc)
+        .with_search_aliases([
+            "drag guard",
+            "anti accidental drag",
+            "防误拖拽",
+            "防误触",
+            "拖拽保护",
+        ]),
+    );
+    let (title, desc) = t::input_drag_guard_preset();
+    reg.register(
+        SettingDefinition::new(
+            "input_and_search.drag_guard.preset",
+            "input_and_search",
+            SettingValueType::String,
+            Value::String("standard".to_owned()),
+            title,
+            ControlSpec::Select {
+                options: vec![
+                    SelectOption::new("relaxed", t::opt_drag_guard_relaxed()),
+                    SelectOption::new("standard", t::opt_drag_guard_standard()),
+                    SelectOption::new("strict", t::opt_drag_guard_strict()),
+                ],
+            },
+        )
+        .with_description(desc)
+        .with_constraint(ValueConstraint::EnumValues {
+            allowed: vec![
+                "relaxed".to_owned(),
+                "standard".to_owned(),
+                "strict".to_owned(),
+            ],
+        })
+        .with_search_aliases(["drag guard preset", "拖拽档位", "灵敏度", "防误拖拽"]),
+    );
+    let (title, desc) = t::input_drag_guard_start_dp();
+    reg.register(
+        SettingDefinition::new(
+            "input_and_search.drag_guard.drag_start_dp",
+            "input_and_search",
+            SettingValueType::Float,
+            Value::from(8.0_f64),
+            title,
+            ControlSpec::Slider {
+                min: 5.0,
+                max: 32.0,
+                step: 0.5,
+                unit: Some("dp".to_owned()),
+            },
+        )
+        .with_description(desc)
+        .with_constraint(ValueConstraint::FloatRange {
+            min: 5.0,
+            max: 32.0,
+            clamp: true,
+        })
+        .with_search_aliases(["drag threshold", "drag start dp", "起拖阈值", "拖拽阈值"]),
+    );
+    let (title, desc) = t::input_drag_guard_min_intent_ms();
+    reg.register(
+        SettingDefinition::new(
+            "input_and_search.drag_guard.min_intent_ms",
+            "input_and_search",
+            SettingValueType::Int,
+            Value::from(280_i64),
+            title,
+            ControlSpec::Slider {
+                min: 120.0,
+                max: 1000.0,
+                step: 10.0,
+                unit: Some("ms".to_owned()),
+            },
+        )
+        .with_description(desc)
+        .with_constraint(ValueConstraint::IntRange {
+            min: 120,
+            max: 1000,
+            clamp: true,
+        })
+        .with_search_aliases(["intent ms", "min intent", "意图武装", "拖拽延迟"]),
+    );
+    let (title, desc) = t::input_drag_guard_mutating_dwell_ms();
+    reg.register(
+        SettingDefinition::new(
+            "input_and_search.drag_guard.mutating_dwell_ms",
+            "input_and_search",
+            SettingValueType::Int,
+            Value::from(220_i64),
+            title,
+            ControlSpec::Slider {
+                min: 40.0,
+                max: 1000.0,
+                step: 10.0,
+                unit: Some("ms".to_owned()),
+            },
+        )
+        .with_description(desc)
+        .with_constraint(ValueConstraint::IntRange {
+            min: 40,
+            max: 1000,
+            clamp: true,
+        })
+        .with_search_aliases(["mutating dwell", "folder dwell", "停留确认", "变更落点"]),
+    );
+    let (title, desc) = t::input_drag_guard_mutating_chain_dwell_ms();
+    reg.register(
+        SettingDefinition::new(
+            "input_and_search.drag_guard.mutating_chain_dwell_ms",
+            "input_and_search",
+            SettingValueType::Int,
+            Value::from(140_i64),
+            title,
+            ControlSpec::Slider {
+                min: 40.0,
+                max: 1000.0,
+                step: 10.0,
+                unit: Some("ms".to_owned()),
+            },
+        )
+        .with_description(desc)
+        .with_constraint(ValueConstraint::IntRange {
+            min: 40,
+            max: 1000,
+            clamp: true,
+        })
+        .with_search_aliases(["chain dwell", "连拖停留", "防误拖拽"]),
+    );
+    let (title, desc) = t::input_drag_guard_destructive_hold_ms();
+    reg.register(
+        SettingDefinition::new(
+            "input_and_search.drag_guard.destructive_hold_ms",
+            "input_and_search",
+            SettingValueType::Int,
+            Value::from(500_i64),
+            title,
+            ControlSpec::Slider {
+                min: 250.0,
+                max: 2000.0,
+                step: 50.0,
+                unit: Some("ms".to_owned()),
+            },
+        )
+        .with_description(desc)
+        .with_constraint(ValueConstraint::IntRange {
+            min: 250,
+            max: 2000,
+            clamp: true,
+        })
+        .with_search_aliases(["destructive hold", "高危落点", "长按确认"]),
+    );
+    let (title, desc) = t::input_drag_guard_origin_cancel_radius_dp();
+    reg.register(
+        SettingDefinition::new(
+            "input_and_search.drag_guard.origin_cancel_radius_dp",
+            "input_and_search",
+            SettingValueType::Float,
+            Value::from(14.0_f64),
+            title,
+            ControlSpec::Slider {
+                min: 8.0,
+                max: 48.0,
+                step: 1.0,
+                unit: Some("dp".to_owned()),
+            },
+        )
+        .with_description(desc)
+        .with_constraint(ValueConstraint::FloatRange {
+            min: 8.0,
+            max: 48.0,
+            clamp: true,
+        })
+        .with_search_aliases(["origin cancel", "原点取消", "取消半径"]),
+    );
+
     // 网络与代理（含敏感代理密码字段）
     let (title, desc) = t::network_timeout_secs();
     reg.register(

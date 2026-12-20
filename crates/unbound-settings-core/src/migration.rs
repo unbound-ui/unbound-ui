@@ -284,3 +284,36 @@ impl MigrationPipeline {
         })
     }
 }
+
+/// 将遗留 `input_and_search.mouse_drag_threshold_px` 单向迁移至
+/// `input_and_search.drag_guard.drag_start_dp`（按安全下限 `>= 5.0dp` 钳制）。
+///
+/// 仅当文档中不存在非空 `input_and_search.drag_guard` 对象且存在有限数值
+/// `input_and_search.mouse_drag_threshold_px` 时执行写入，避免覆盖新结构配置。
+/// 返回本次是否实际写入了迁移结果。
+pub fn migrate_legacy_drag_threshold_in_document(root: &mut Map<String, Value>) -> bool {
+    let Some(section) = root
+        .get_mut("input_and_search")
+        .and_then(Value::as_object_mut)
+    else {
+        return false;
+    };
+    let has_drag_guard = section
+        .get("drag_guard")
+        .is_some_and(|val| !val.is_null());
+    if has_drag_guard {
+        return false;
+    }
+    let Some(legacy_px) = section
+        .get("mouse_drag_threshold_px")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+    else {
+        return false;
+    };
+    let clamped_dp = legacy_px.max(crate::model::MIN_DRAG_GUARD_START_DP);
+    let mut drag_guard = Map::new();
+    drag_guard.insert("drag_start_dp".to_owned(), Value::from(clamped_dp));
+    section.insert("drag_guard".to_owned(), Value::Object(drag_guard));
+    true
+}

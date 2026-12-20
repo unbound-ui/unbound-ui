@@ -933,8 +933,8 @@ fn builtin_schema_five_locales_completeness_gate() {
     let reg = crate::default_builtin_schema();
     assert_eq!(
         reg.len(),
-        30,
-        "default_builtin_schema() expected 30 SettingDefinitions"
+        38,
+        "default_builtin_schema() expected 38 SettingDefinitions"
     );
 
     let mut select_option_count = 0usize;
@@ -959,8 +959,8 @@ fn builtin_schema_five_locales_completeness_gate() {
     }
 
     assert_eq!(
-        select_option_count, 20,
-        "default_builtin_schema() expected 20 SelectOptions across all Select definitions"
+        select_option_count, 23,
+        "default_builtin_schema() expected 23 SelectOptions across all Select definitions"
     );
 
     // 显式抽检 MCP 四项在 zh-CN 下均返回本地化译文而非英文默认值。
@@ -1126,3 +1126,278 @@ fn update_channel_deserializes_legacy_aliases_to_preview() {
         );
     }
 }
+
+// ============================================================================
+// 场景：防误拖拽设置模型、默认值单调性、钳制、单向迁移、重置与检索（#2448）
+// ============================================================================
+
+#[test]
+fn drag_guard_defaults_and_presets_are_strictly_monotonic() {
+    use crate::{DragGuardPresetSetting, DragGuardSettings};
+
+    let relaxed = DragGuardSettings::from_preset(DragGuardPresetSetting::Relaxed);
+    let standard = DragGuardSettings::default();
+    let strict = DragGuardSettings::from_preset(DragGuardPresetSetting::Strict);
+
+    assert!(relaxed.enabled);
+    assert!(standard.enabled);
+    assert!(strict.enabled);
+    assert_eq!(standard.preset, DragGuardPresetSetting::Standard);
+
+    // 严格对齐 Spec #2446 三档精确参数
+    assert_eq!(relaxed.min_intent_ms, 140);
+    assert_eq!(relaxed.mutating_dwell_ms, 80);
+    assert_eq!(relaxed.mutating_chain_dwell_ms, 50);
+
+    assert_eq!(standard.min_intent_ms, 280);
+    assert_eq!(standard.mutating_dwell_ms, 220);
+    assert_eq!(standard.mutating_chain_dwell_ms, 140);
+
+    assert_eq!(strict.min_intent_ms, 360);
+    assert_eq!(strict.mutating_dwell_ms, 300);
+    assert_eq!(strict.mutating_chain_dwell_ms, 180);
+
+    // 严格单调递增 Relaxed < Standard < Strict
+    assert!(relaxed.drag_start_dp < standard.drag_start_dp);
+    assert!(standard.drag_start_dp < strict.drag_start_dp);
+    assert!(relaxed.min_intent_ms < standard.min_intent_ms);
+    assert!(standard.min_intent_ms < strict.min_intent_ms);
+    assert!(relaxed.mutating_dwell_ms < standard.mutating_dwell_ms);
+    assert!(standard.mutating_dwell_ms < strict.mutating_dwell_ms);
+    assert!(relaxed.mutating_chain_dwell_ms < standard.mutating_chain_dwell_ms);
+    assert!(standard.mutating_chain_dwell_ms < strict.mutating_chain_dwell_ms);
+    assert!(relaxed.destructive_hold_ms < standard.destructive_hold_ms);
+    assert!(standard.destructive_hold_ms < strict.destructive_hold_ms);
+    assert!(relaxed.origin_cancel_radius_dp < standard.origin_cancel_radius_dp);
+    assert!(standard.origin_cancel_radius_dp < strict.origin_cancel_radius_dp);
+}
+
+#[test]
+fn drag_guard_serde_defaults_clamping_and_lossless_toggle() {
+    use crate::{
+        DragGuardPresetSetting, DragGuardSettings, MIN_DRAG_GUARD_DESTRUCTIVE_HOLD_MS,
+        MIN_DRAG_GUARD_INTENT_MS, MIN_DRAG_GUARD_ORIGIN_CANCEL_RADIUS_DP, MIN_DRAG_GUARD_START_DP,
+        MIN_DRAG_GUARD_TARGET_DWELL_MS,
+    };
+
+    // 空 JSON 自动补齐 Standard 默认值且 enabled == true
+    let empty: DragGuardSettings = serde_json::from_value(json!({})).expect("empty json");
+    assert_eq!(empty, DragGuardSettings::default());
+
+    // 仅指定 preset 时按目标档位补齐默认高级参数
+    let only_strict: DragGuardSettings =
+        serde_json::from_value(json!({ "preset": "strict" })).expect("strict preset json");
+    assert!(only_strict.enabled);
+    assert_eq!(only_strict.min_intent_ms, 360);
+    assert_eq!(only_strict.mutating_dwell_ms, 300);
+
+    // 低于安全下限的非法零延迟值在反序列化期自动钳制
+    let clamped: DragGuardSettings = serde_json::from_value(json!({
+        "enabled": true,
+        "drag_start_dp": 0.0,
+        "min_intent_ms": 0,
+        "mutating_dwell_ms": 10,
+        "mutating_chain_dwell_ms": 999,
+        "destructive_hold_ms": 0,
+        "origin_cancel_radius_dp": -5.0
+    }))
+    .expect("clamped json");
+    assert!((clamped.drag_start_dp - MIN_DRAG_GUARD_START_DP).abs() < 1e-6);
+    assert_eq!(clamped.min_intent_ms, MIN_DRAG_GUARD_INTENT_MS);
+    assert_eq!(clamped.mutating_dwell_ms, MIN_DRAG_GUARD_TARGET_DWELL_MS);
+    assert_eq!(
+        clamped.mutating_chain_dwell_ms,
+        clamped.mutating_dwell_ms,
+        "chain dwell must not exceed first dwell"
+    );
+    assert_eq!(
+        clamped.destructive_hold_ms,
+        MIN_DRAG_GUARD_DESTRUCTIVE_HOLD_MS
+    );
+    assert!(
+        (clamped.origin_cancel_radius_dp - MIN_DRAG_GUARD_ORIGIN_CANCEL_RADIUS_DP).abs() < 1e-6
+    );
+
+    // 关闭开关无损保留预设与自定义微调值
+    let custom = DragGuardSettings::from_preset(DragGuardPresetSetting::Strict)
+        .with_enabled(false);
+    assert!(!custom.enabled);
+    assert_eq!(custom.preset, DragGuardPresetSetting::Strict);
+    assert_eq!(custom.min_intent_ms, 360);
+    let roundtripped: DragGuardSettings =
+        serde_json::from_value(serde_json::to_value(&custom).expect("serialize"))
+            .expect("deserialize");
+    assert_eq!(roundtripped, custom);
+    assert!(roundtripped.with_enabled(true).enabled);
+
+    // apply_preset 保留 enabled 状态
+    let mut toggled = DragGuardSettings::default().with_enabled(false);
+    toggled.apply_preset(DragGuardPresetSetting::Relaxed);
+    assert!(!toggled.enabled);
+    assert_eq!(toggled.preset, DragGuardPresetSetting::Relaxed);
+    assert_eq!(toggled.min_intent_ms, 140);
+}
+
+#[test]
+fn legacy_mouse_drag_threshold_migrates_one_way_with_floor_clamping() {
+    use crate::MIN_DRAG_GUARD_START_DP;
+
+    // 旧 JSON 缺省 drag_guard 但带高于下限的 mouse_drag_threshold_px -> 单向迁移
+    let legacy_high = json!({
+        "schema_version": 1,
+        "input_and_search": {
+            "mouse_drag_threshold_px": 12
+        }
+    });
+    let outcome_high =
+        SettingsStore::from_json_value_with_migrations(legacy_high, &MigrationPipeline::default())
+            .expect("load legacy high");
+    assert!(outcome_high.store.is_dirty());
+    assert!(
+        (outcome_high
+            .store
+            .builtin()
+            .input_and_search
+            .drag_guard
+            .drag_start_dp
+            - 12.0)
+            .abs()
+            < 1e-6
+    );
+    assert_eq!(
+        outcome_high
+            .store
+            .builtin()
+            .input_and_search
+            .drag_guard
+            .min_intent_ms,
+        280
+    );
+
+    // 旧 JSON 低于安全下限 -> 自动钳制到 >= 5.0dp
+    let legacy_low = json!({
+        "schema_version": 1,
+        "input_and_search": {
+            "mouse_drag_threshold_px": 2
+        }
+    });
+    let outcome_low =
+        SettingsStore::from_json_value_with_migrations(legacy_low, &MigrationPipeline::default())
+            .expect("load legacy low");
+    assert!(outcome_low.store.is_dirty());
+    assert!(
+        (outcome_low
+            .store
+            .builtin()
+            .input_and_search
+            .drag_guard
+            .drag_start_dp
+            - MIN_DRAG_GUARD_START_DP)
+            .abs()
+            < 1e-6
+    );
+
+    // 新 JSON 已存在 drag_guard -> 单向保护，绝不被旧字段覆盖
+    let modern = json!({
+        "schema_version": 1,
+        "input_and_search": {
+            "mouse_drag_threshold_px": 24,
+            "drag_guard": {
+                "enabled": true,
+                "preset": "strict",
+                "drag_start_dp": 10.0
+            }
+        }
+    });
+    let outcome_modern =
+        SettingsStore::from_json_value_with_migrations(modern, &MigrationPipeline::default())
+            .expect("load modern");
+    assert!(!outcome_modern.store.is_dirty());
+    assert!(
+        (outcome_modern
+            .store
+            .builtin()
+            .input_and_search
+            .drag_guard
+            .drag_start_dp
+            - 10.0)
+            .abs()
+            < 1e-6
+    );
+    assert!(outcome_modern.store.unknown_fields().is_empty());
+}
+
+#[test]
+fn drag_guard_schema_reset_and_search_index_hit() {
+    let mut store = SettingsStore::new();
+    assert!(store.audit_dead_keys().is_clean());
+
+    // 通过 Schema 写入越界值会被自动钳制
+    let patch = store
+        .set_value("input_and_search.drag_guard.min_intent_ms", json!(10))
+        .expect("clamp min_intent_ms");
+    assert!(patch.changes[0].clamped);
+    assert_eq!(
+        store
+            .builtin()
+            .input_and_search
+            .drag_guard
+            .min_intent_ms,
+        120
+    );
+
+    store
+        .set_value("input_and_search.drag_guard.enabled", json!(false))
+        .expect("disable drag guard");
+    assert!(!store.builtin().input_and_search.drag_guard.enabled);
+
+    // 单项重置恢复默认值
+    let (item_outcome, _) = store
+        .reset(&ResetLevel::Item {
+            key: "input_and_search.drag_guard.min_intent_ms".to_owned(),
+        })
+        .expect("reset single item");
+    assert_eq!(
+        item_outcome.reset_keys,
+        vec!["input_and_search.drag_guard.min_intent_ms".to_owned()]
+    );
+    assert_eq!(
+        store
+            .builtin()
+            .input_and_search
+            .drag_guard
+            .min_intent_ms,
+        280
+    );
+    assert!(!store.builtin().input_and_search.drag_guard.enabled);
+
+    // 按域重置恢复剩余项
+    let (domain_outcome, _) = store
+        .reset(&ResetLevel::Domain {
+            domain: "input_and_search".to_owned(),
+        })
+        .expect("reset input_and_search domain");
+    assert!(
+        domain_outcome
+            .reset_keys
+            .contains(&"input_and_search.drag_guard.enabled".to_owned())
+    );
+    assert!(store.builtin().input_and_search.drag_guard.enabled);
+
+    // 搜索索引可命中中英文与拼音别名
+    let matcher = PinyinMatcher::new(PinyinSearchConfig::default());
+    let enabled_def = store
+        .schema()
+        .get("input_and_search.drag_guard.enabled")
+        .expect("enabled schema definition");
+    let zh_title = enabled_def.title.resolve_tag("zh-CN");
+    assert!(matcher.match_text(zh_title, "防误拖拽").is_some());
+    assert!(matcher.match_text(zh_title, "tz").is_some());
+    assert!(
+        enabled_def
+            .search_aliases
+            .iter()
+            .any(|a| matcher.match_text(a.resolve_tag("en-US"), "drag guard").is_some())
+    );
+}
+

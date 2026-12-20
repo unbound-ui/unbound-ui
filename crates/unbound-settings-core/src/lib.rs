@@ -39,18 +39,21 @@ pub use maintenance::{
 };
 pub use migration::{
     CURRENT_SCHEMA_VERSION, Migration, MigrationError, MigrationPipeline, MigrationReport,
+    migrate_legacy_drag_threshold_in_document,
 };
 pub use model::{
     AccentSource, AppearanceSection, BackdropPreference, BackgroundFit, BackgroundMode,
     BackgroundSection, BuiltinModuleId, BuiltinSettingsData, ClockFormat, ContextMenuMode,
     CornerPreset, DEFAULT_MAX_CACHE_MB, DEFAULT_MCP_PORT, DEFAULT_NETWORK_TIMEOUT_SECS,
     DataRootMode, DateTimeRegionPolicy, DevToolsAccessPolicy, DiagnosticsSection, DisplaySection,
-    FocusRingPolicy, InputAndSearchSection, InstallationSection, LanguageSection, LogLevel,
-    McpSection, McpTransportMode, MirrorRule, NetworkProfileMode, NetworkSection,
-    PagePersistencePolicy, PerformanceTargetTier, PromptsAndBehaviorSection, ProxyMode,
-    ProxyProtocol, ReducedMotionPolicy, SecondsDisplay, ShortcutsSection, ShuangpinScheme,
-    SidebarZone, StorageSection, SurfaceStyle, SystemAndPermissionsSection, ThemeMode,
-    UpdateChannel, UpdatesSection, WindowClosePolicy, WorkspaceSection,
+    DragGuardPresetSetting, DragGuardSettings, FocusRingPolicy, InputAndSearchSection,
+    InstallationSection, LanguageSection, LogLevel, MIN_DRAG_GUARD_DESTRUCTIVE_HOLD_MS,
+    MIN_DRAG_GUARD_INTENT_MS, MIN_DRAG_GUARD_ORIGIN_CANCEL_RADIUS_DP, MIN_DRAG_GUARD_START_DP,
+    MIN_DRAG_GUARD_TARGET_DWELL_MS, McpSection, McpTransportMode, MirrorRule, NetworkProfileMode,
+    NetworkSection, PagePersistencePolicy, PerformanceTargetTier, PromptsAndBehaviorSection,
+    ProxyMode, ProxyProtocol, ReducedMotionPolicy, SecondsDisplay, ShortcutsSection,
+    ShuangpinScheme, SidebarZone, StorageSection, SurfaceStyle, SystemAndPermissionsSection,
+    ThemeMode, UpdateChannel, UpdatesSection, WindowClosePolicy, WorkspaceSection,
 };
 pub use pinyin::{MatchKind, MatchResult, PinyinMatcher, PinyinSearchConfig};
 pub use redaction::{

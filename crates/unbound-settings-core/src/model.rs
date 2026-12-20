@@ -846,14 +846,239 @@ impl ShuangpinScheme {
     }
 }
 
+/// 防误拖拽起拖位移安全下限（dp，对齐 ADR-0140）。
+pub const MIN_DRAG_GUARD_START_DP: f64 = 5.0;
+/// 防误拖拽意图武装最小时长安全下限（ms，对齐 ADR-0140）。
+pub const MIN_DRAG_GUARD_INTENT_MS: u64 = 120;
+/// 防误拖拽变更落点停留确认安全下限（ms，对齐 ADR-0140）。
+pub const MIN_DRAG_GUARD_TARGET_DWELL_MS: u64 = 40;
+/// 防误拖拽高危落点首次停留确认安全下限（ms，对齐 ADR-0140）。
+pub const MIN_DRAG_GUARD_DESTRUCTIVE_HOLD_MS: u64 = 250;
+/// 防误拖拽原点取消区半径安全下限（dp，对齐 ADR-0140）。
+pub const MIN_DRAG_GUARD_ORIGIN_CANCEL_RADIUS_DP: f64 = 8.0;
+
+/// 防误拖拽灵敏度预设档位（B4 InputAndSearch，与 `enabled` 开关正交）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DragGuardPresetSetting {
+    /// 敏捷防护档位（`min_intent_ms = 140` / `mutating_dwell_ms = 80` / `mutating_chain_dwell_ms = 50`）。
+    Relaxed,
+    /// 默认平衡档位（`min_intent_ms = 280` / `mutating_dwell_ms = 220` / `mutating_chain_dwell_ms = 140`）。
+    #[default]
+    Standard,
+    /// 严格防护档位（`min_intent_ms = 360` / `mutating_dwell_ms = 300` / `mutating_chain_dwell_ms = 180`）。
+    Strict,
+}
+
+impl DragGuardPresetSetting {
+    /// 全部三档预设（严格按 `Relaxed < Standard < Strict` 递增）。
+    pub const ALL: [Self; 3] = [Self::Relaxed, Self::Standard, Self::Strict];
+
+    /// 返回预设稳定字符串标识。
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Relaxed => "relaxed",
+            Self::Standard => "standard",
+            Self::Strict => "strict",
+        }
+    }
+
+    /// 按字符串标识解析预设档位。
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "relaxed" => Some(Self::Relaxed),
+            "standard" => Some(Self::Standard),
+            "strict" => Some(Self::Strict),
+            _ => None,
+        }
+    }
+}
+
+fn default_drag_guard_enabled() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+struct DragGuardSettingsRaw {
+    #[serde(default = "default_drag_guard_enabled")]
+    enabled: bool,
+    preset: DragGuardPresetSetting,
+    drag_start_dp: Option<f64>,
+    min_intent_ms: Option<u64>,
+    mutating_dwell_ms: Option<u64>,
+    mutating_chain_dwell_ms: Option<u64>,
+    destructive_hold_ms: Option<u64>,
+    origin_cancel_radius_dp: Option<f64>,
+}
+
+impl Default for DragGuardSettingsRaw {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            preset: DragGuardPresetSetting::Standard,
+            drag_start_dp: None,
+            min_intent_ms: None,
+            mutating_dwell_ms: None,
+            mutating_chain_dwell_ms: None,
+            destructive_hold_ms: None,
+            origin_cancel_radius_dp: None,
+        }
+    }
+}
+
+fn clamp_guard_dp(value: f64, floor: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.max(floor)
+    } else {
+        fallback.max(floor)
+    }
+}
+
+/// 纯内存可序列化防误拖拽设置（B4 InputAndSearch，对齐 ADR-0140 / #2446）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "DragGuardSettingsRaw")]
+pub struct DragGuardSettings {
+    /// 是否启用防误拖拽时间与位移门控（默认 `true`）。
+    ///
+    /// 关闭时仍保留 `DropCommitGrant`、自落拦截、目标拒绝与显式取消语义；
+    /// 原有预设与微调参数无损保留，重新开启即刻恢复。
+    pub enabled: bool,
+    /// 当前灵敏度预设档位（默认 `Standard`）。
+    pub preset: DragGuardPresetSetting,
+    /// 起拖位移阈值（dp，安全下限 `>= 5.0`）。
+    pub drag_start_dp: f64,
+    /// 意图武装最小持续时长（ms，安全下限 `>= 120`）。
+    pub min_intent_ms: u64,
+    /// `Mutating` 变更落点首次停留确认时长（ms，安全下限 `>= 40`）。
+    pub mutating_dwell_ms: u64,
+    /// `Mutating` 变更落点连拖窗口内停留确认时长（ms，安全下限 `>= 40` 且 `<= mutating_dwell_ms`）。
+    pub mutating_chain_dwell_ms: u64,
+    /// `Destructive` 高危落点首次停留确认时长（ms，安全下限 `>= 250`）。
+    pub destructive_hold_ms: u64,
+    /// 原点取消区半径（dp，安全下限 `>= 8.0`）。
+    pub origin_cancel_radius_dp: f64,
+}
+
+impl Default for DragGuardSettings {
+    fn default() -> Self {
+        Self::from_preset(DragGuardPresetSetting::Standard)
+    }
+}
+
+impl From<DragGuardSettingsRaw> for DragGuardSettings {
+    fn from(raw: DragGuardSettingsRaw) -> Self {
+        let base = Self::from_preset(raw.preset);
+        Self {
+            enabled: raw.enabled,
+            preset: raw.preset,
+            drag_start_dp: raw.drag_start_dp.unwrap_or(base.drag_start_dp),
+            min_intent_ms: raw.min_intent_ms.unwrap_or(base.min_intent_ms),
+            mutating_dwell_ms: raw.mutating_dwell_ms.unwrap_or(base.mutating_dwell_ms),
+            mutating_chain_dwell_ms: raw
+                .mutating_chain_dwell_ms
+                .unwrap_or(base.mutating_chain_dwell_ms),
+            destructive_hold_ms: raw.destructive_hold_ms.unwrap_or(base.destructive_hold_ms),
+            origin_cancel_radius_dp: raw
+                .origin_cancel_radius_dp
+                .unwrap_or(base.origin_cancel_radius_dp),
+        }
+        .sanitized()
+    }
+}
+
+impl DragGuardSettings {
+    /// 按预设档位创建已满足全部安全下限的默认防误拖拽设置（默认 `enabled = true`）。
+    #[must_use]
+    pub const fn from_preset(preset: DragGuardPresetSetting) -> Self {
+        match preset {
+            DragGuardPresetSetting::Relaxed => Self {
+                enabled: true,
+                preset,
+                drag_start_dp: 6.0,
+                min_intent_ms: 140,
+                mutating_dwell_ms: 80,
+                mutating_chain_dwell_ms: 50,
+                destructive_hold_ms: 350,
+                origin_cancel_radius_dp: 10.0,
+            },
+            DragGuardPresetSetting::Standard => Self {
+                enabled: true,
+                preset,
+                drag_start_dp: 8.0,
+                min_intent_ms: 280,
+                mutating_dwell_ms: 220,
+                mutating_chain_dwell_ms: 140,
+                destructive_hold_ms: 500,
+                origin_cancel_radius_dp: 14.0,
+            },
+            DragGuardPresetSetting::Strict => Self {
+                enabled: true,
+                preset,
+                drag_start_dp: 10.0,
+                min_intent_ms: 360,
+                mutating_dwell_ms: 300,
+                mutating_chain_dwell_ms: 180,
+                destructive_hold_ms: 700,
+                origin_cancel_radius_dp: 18.0,
+            },
+        }
+    }
+
+    /// 切换开关并无损保留既有预设与高级微调参数。
+    #[must_use]
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// 应用指定预设档位的高级参数默认值，同时保留当前 `enabled` 状态。
+    pub fn apply_preset(&mut self, preset: DragGuardPresetSetting) {
+        let enabled = self.enabled;
+        *self = Self::from_preset(preset);
+        self.enabled = enabled;
+    }
+
+    /// 强制执行全部安全下限钳制，杜绝构造出零延迟或非有限值非法配置。
+    #[must_use]
+    pub fn sanitized(mut self) -> Self {
+        let fallback = Self::from_preset(self.preset);
+        self.drag_start_dp = clamp_guard_dp(
+            self.drag_start_dp,
+            MIN_DRAG_GUARD_START_DP,
+            fallback.drag_start_dp,
+        );
+        self.min_intent_ms = self.min_intent_ms.max(MIN_DRAG_GUARD_INTENT_MS);
+        self.mutating_dwell_ms = self.mutating_dwell_ms.max(MIN_DRAG_GUARD_TARGET_DWELL_MS);
+        self.mutating_chain_dwell_ms = self
+            .mutating_chain_dwell_ms
+            .max(MIN_DRAG_GUARD_TARGET_DWELL_MS)
+            .min(self.mutating_dwell_ms);
+        self.destructive_hold_ms = self
+            .destructive_hold_ms
+            .max(MIN_DRAG_GUARD_DESTRUCTIVE_HOLD_MS);
+        self.origin_cancel_radius_dp = clamp_guard_dp(
+            self.origin_cancel_radius_dp,
+            MIN_DRAG_GUARD_ORIGIN_CANCEL_RADIUS_DP,
+            fallback.origin_cancel_radius_dp,
+        );
+        self
+    }
+}
+
 /// B4：输入与搜索设置段。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InputAndSearchSection {
     /// 鼠标滚轮滚动倍率（`0.25..=5.0`）。
     pub wheel_scroll_multiplier: f32,
-    /// 鼠标拖拽防抖阈值（px，`1..=32`）。
+    /// 旧版鼠标拖拽防抖阈值（px，`1..=32`；已由 `drag_guard.drag_start_dp` 单源接管，
+    /// 仅保留用于持久化单向迁移与兼容窗口，UI 引用由 `[3/3]` 统一清理）。
     pub mouse_drag_threshold_px: u32,
+    /// 结构化防误拖拽设置（默认开启、`Standard` 档位）。
+    pub drag_guard: DragGuardSettings,
     /// 单击误触冷却（毫秒，`0..=1000`）。
     pub single_click_cooldown_ms: u32,
     /// 默认右键菜单模式。
@@ -875,6 +1100,7 @@ impl Default for InputAndSearchSection {
         Self {
             wheel_scroll_multiplier: 1.0,
             mouse_drag_threshold_px: 4,
+            drag_guard: DragGuardSettings::default(),
             single_click_cooldown_ms: 0,
             default_context_menu_mode: ContextMenuMode::Compact,
             show_dropdown_shortcut_footer: true,
