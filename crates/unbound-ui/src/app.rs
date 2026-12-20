@@ -48,12 +48,13 @@ use unbound_platform::clipboard::SystemClipboard;
 use unbound_platform::window::{
     Modifiers, PlatformKey, SurfaceAlpha, WindowConfig, WindowCornerPreference,
 };
+use unbound_gpu::CustomViewportPass;
 use unbound_platform::{WindowBackdropMaterial, system_prefers_dark_mode};
 use unbound_platform::{FrameHeadroomSnapshot, FramePacingConfig, FramePacingTelemetry};
 use unbound_theme::ThemeKind;
 use unbound_widgets::title_bar::{
     TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_HEIGHT, TITLE_BAR_MIN_DRAG_WIDTH, TitleBarBackdropMode,
-    TitleBarHeight, WindowCaptionButton, WindowCaptionButtons,
+    TitleBarHeight, WindowCaptionButtons,
 };
 
 use crate::canvas::UiCanvas;
@@ -1443,124 +1444,6 @@ impl AppContext {
         self.pending_corner_preference.take()
     }
 
-    fn build_scale_osd_desc(&self) -> unbound_widgets::ScaleOsdDesc {
-        self.scale_osd.build_desc(
-            self.viewport,
-            self.transparency_enabled,
-            self.theme == ThemeKind::HighContrast,
-        )
-    }
-
-    fn tick_scale_osd(&mut self, dt_secs: f32) -> bool {
-        self.scale_osd.tick(
-            dt_secs,
-            unbound_app::MotionPolicy::new(self.reduced_motion, 1.0),
-        )
-    }
-
-    fn take_scale_osd_dirty(&mut self) -> bool {
-        self.scale_osd.take_dirty()
-    }
-
-    fn begin_scale_osd_fade_out(&mut self) {
-        self.scale_osd
-            .begin_fade_out(unbound_app::MotionPolicy::new(self.reduced_motion, 1.0));
-        if self.scale_osd.take_dirty() {
-            self.dirty = true;
-        }
-    }
-
-    fn on_scale_osd_window_focus_changed(&mut self, focused: bool) -> bool {
-        let changed = self.scale_osd.on_window_focus_changed(focused);
-        if changed || self.scale_osd.take_dirty() {
-            self.dirty = true;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn update_scale_osd_hover(&mut self, pos: Vec2) -> bool {
-        let (inside, btn) = self.scale_osd.hit_test(self.viewport, pos);
-        let changed = self.scale_osd.update_pointer_hover(inside, btn);
-        if changed || self.scale_osd.take_dirty() {
-            self.dirty = true;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn hit_test_scale_osd(&self, pos: Vec2) -> (bool, Option<ScaleOsdButton>) {
-        self.scale_osd.hit_test(self.viewport, pos)
-    }
-
-    fn set_scale_osd_pressed(&mut self, btn: Option<ScaleOsdButton>) -> bool {
-        let changed = self.scale_osd.set_pressed_button(btn);
-        if changed || self.scale_osd.take_dirty() {
-            self.dirty = true;
-            true
-        } else {
-            false
-        }
-    }
-
-    const fn scale_osd_pressed(&self) -> Option<ScaleOsdButton> {
-        self.scale_osd.pressed_button()
-    }
-
-    fn physical_to_logical(&self, x: f64, y: f64) -> Vec2 {
-        let eff = self.effective_scale();
-        Vec2::new(x as f32 / eff, y as f32 / eff)
-    }
-
-    fn handle_scale_osd_left_press(&mut self, pos: Vec2, captured: &mut bool) -> bool {
-        let (in_osd, osd_btn) = self.hit_test_scale_osd(pos);
-        if in_osd {
-            *captured = true;
-            let _ = self.set_scale_osd_pressed(osd_btn);
-            true
-        } else {
-            if self.is_scale_osd_visible() {
-                self.begin_scale_osd_fade_out();
-            }
-            false
-        }
-    }
-
-    fn handle_scale_osd_left_release(&mut self, captured: &mut bool) -> bool {
-        if !*captured {
-            return false;
-        }
-        *captured = false;
-        let pressed_osd = self.scale_osd_pressed();
-        let _ = self.set_scale_osd_pressed(None);
-        let old_eff = self.effective_scale();
-        let pos = self.cursor;
-        let (inside, released_btn) = self.hit_test_scale_osd(pos);
-        if inside && pressed_osd.is_some() && released_btn == pressed_osd {
-            match pressed_osd {
-                Some(ScaleOsdButton::ZoomOut) if self.scale_osd.state().can_zoom_out() => {
-                    let _ = self.step_ui_scale(-1);
-                }
-                Some(ScaleOsdButton::ZoomIn) if self.scale_osd.state().can_zoom_in() => {
-                    let _ = self.step_ui_scale(1);
-                }
-                Some(ScaleOsdButton::Reset) if self.scale_osd.state().can_reset() => {
-                    let _ = self.set_ui_scale(1.0);
-                }
-                _ => {}
-            }
-        }
-        let new_eff = self.effective_scale();
-        if (new_eff - old_eff).abs() > f32::EPSILON {
-            let ratio = old_eff / new_eff;
-            self.cursor = Vec2::new(pos.x * ratio, pos.y * ratio);
-        }
-        let _ = self.update_scale_osd_hover(self.cursor);
-        true
-    }
-
     /// 切换目标主题并触发重绘。
     pub fn set_theme(&mut self, theme: ThemeKind) {
         if self.theme != theme {
@@ -1594,11 +1477,6 @@ impl AppContext {
     #[must_use]
     pub fn is_animation_requested(&self) -> bool {
         self.animation_requested.get()
-    }
-
-    /// 消费并重置本帧的动画保活请求。
-    pub(crate) fn take_animation_requested(&self) -> bool {
-        self.animation_requested.replace(false)
     }
 
     /// 获取可传入后台线程的窗口唤醒句柄。
@@ -4004,7 +3882,7 @@ mod tests {
                     Rect::new(16.0, 48.0, 120.0, 24.0),
                     "Complete unelided text from UiCanvas arena",
                     14.0,
-                    Token::TEXT_PRIMARY,
+                    unbound_theme::Token::TEXT_PRIMARY,
                 );
             }
         }

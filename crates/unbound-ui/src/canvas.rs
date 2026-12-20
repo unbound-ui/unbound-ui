@@ -364,13 +364,6 @@ impl<'a> UiCanvas<'a> {
         clip.set_corner_n_pair(effective_n, effective_n);
     }
 
-    /// 注入宿主当前帧已绑定的外部 GPU 视口 Bindless 纹理槽位表。
-    #[must_use]
-    pub(crate) fn with_viewport_slots(mut self, slots: &'a HashMap<ViewportId, u32>) -> Self {
-        self.viewport_slots = Some(slots);
-        self
-    }
-
     /// 创建绑定每窗持久化 [`IconAtlas`] 的绘图画布（[`Self::new`] 的兼容别名）。
     pub fn with_icon_atlas(
         text: &'a mut TextSystem,
