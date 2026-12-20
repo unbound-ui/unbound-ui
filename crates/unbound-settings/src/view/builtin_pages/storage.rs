@@ -37,11 +37,11 @@ fn data_root_mode_label(mode: DataRootMode, strings: &SettingsStrings) -> &'stat
     }
 }
 
-fn risk_tier_section_title(tier: ResetRiskTier) -> &'static str {
+fn risk_tier_section_title(tier: ResetRiskTier, strings: &SettingsStrings) -> &'static str {
     match tier {
-        ResetRiskTier::SafeCache => "Safe Cache",
-        ResetRiskTier::PreferenceState => "Preference State",
-        ResetRiskTier::DestructiveData => "Destructive Data",
+        ResetRiskTier::SafeCache => strings.storage_reset_tier_safe,
+        ResetRiskTier::PreferenceState => strings.storage_reset_tier_preference,
+        ResetRiskTier::DestructiveData => strings.storage_reset_tier_destructive,
     }
 }
 
@@ -53,18 +53,18 @@ fn render_reset_cleanup_section(
     let reset_key = mix_key(mod_key, 0x30);
     let runtime = &view_state.reset_runtime;
 
-    page.section(reset_key, "Reset & Cleanup", |sec| {
+    page.section(reset_key, strings.storage_reset_section_title, |sec| {
         // 预设快捷入口：Safe / SoftReset / HardReset
         sec.card(
             mix_key(reset_key, 0x101),
             SettingsIconSlot::fluent(FluentIcon::Refresh),
-            "Safe Cache Cleanup",
-            "Clear rebuildable caches without touching preferences or user data.",
+            strings.storage_reset_safe_title,
+            strings.storage_reset_safe_desc,
             |right, _| {
                 right.unscoped(|ui| {
                     ui.button_action(
                         mix_key(reset_key, 0x201),
-                        ButtonDesc::label("Run Safe")
+                        ButtonDesc::label(strings.storage_reset_safe_btn)
                             .variant(ButtonVariant::Subtle)
                             .size(ButtonSize::Sm),
                         SettingsEvent::ResetPresetRequested(ResetPreset::Safe),
@@ -75,13 +75,13 @@ fn render_reset_cleanup_section(
         sec.card(
             mix_key(reset_key, 0x102),
             SettingsIconSlot::fluent(FluentIcon::Refresh),
-            "Soft Reset",
-            "Clear safe caches and restore preference state (excludes destructive data and dedicated controls).",
+            strings.storage_reset_soft_title,
+            strings.storage_reset_soft_desc,
             |right, _| {
                 right.unscoped(|ui| {
                     ui.button_action(
                         mix_key(reset_key, 0x202),
-                        ButtonDesc::label("Soft Reset")
+                        ButtonDesc::label(strings.storage_reset_soft_btn)
                             .variant(ButtonVariant::Subtle)
                             .size(ButtonSize::Sm),
                         SettingsEvent::ResetPresetRequested(ResetPreset::SoftReset),
@@ -92,13 +92,13 @@ fn render_reset_cleanup_section(
         sec.card(
             mix_key(reset_key, 0x103),
             SettingsIconSlot::fluent(FluentIcon::Delete),
-            "Hard Reset",
-            "Reset all default-selected targets (protected dedicated controls remain excluded unless explicitly checked).",
+            strings.storage_reset_hard_title,
+            strings.storage_reset_hard_desc,
             |right, _| {
                 right.unscoped(|ui| {
                     ui.button_action(
                         mix_key(reset_key, 0x203),
-                        ButtonDesc::label("Hard Reset")
+                        ButtonDesc::label(strings.storage_reset_hard_btn)
                             .variant(ButtonVariant::Subtle)
                             .size(ButtonSize::Sm),
                         SettingsEvent::ResetPresetRequested(ResetPreset::HardReset),
@@ -113,21 +113,21 @@ fn render_reset_cleanup_section(
         let run_desc = if let Some(status) = runtime.last_status_message.as_deref() {
             status.to_owned()
         } else if selected_count == 0 {
-            "Select one or more targets below to run a custom cleanup.".to_owned()
+            strings.storage_reset_selected_empty_desc.to_owned()
         } else {
-            format!("{selected_count} target(s) selected for cleanup.")
+            format!("{selected_count} {}", strings.storage_reset_selected_count_suffix)
         };
         sec.card(
             mix_key(reset_key, 0x104),
             SettingsIconSlot::fluent(FluentIcon::Check),
-            "Selected Targets",
+            strings.storage_reset_selected_title,
             run_desc,
             |right, _| {
                 right.unscoped(|ui| {
                     if selected_count > 0 {
                         ui.button_action(
                             mix_key(reset_key, 0x204),
-                            ButtonDesc::label(format!("Run Selected ({selected_count})"))
+                            ButtonDesc::label(format!("{} ({selected_count})", strings.storage_reset_run_selected_btn))
                                 .variant(ButtonVariant::Primary)
                                 .size(ButtonSize::Sm),
                             SettingsEvent::ResetTargetsRequested(selected_ids),
@@ -155,7 +155,7 @@ fn render_reset_cleanup_section(
             continue;
         }
         let tier_key = mix_key(reset_key, 0x40 + tier_idx as u64);
-        page.section(tier_key, risk_tier_section_title(tier), |sec| {
+        page.section(tier_key, risk_tier_section_title(tier, strings), |sec| {
             for (idx, target) in targets.iter().enumerate() {
                 let item_key = mix_key(tier_key, 0x1000 + idx as u64);
                 let toggle_key = mix_key(tier_key, 0x2000 + idx as u64);
@@ -165,10 +165,10 @@ fn render_reset_cleanup_section(
                     desc_parts.push(format_reset_bytes(bytes));
                 }
                 if target.phase.requires_restart() {
-                    desc_parts.push("Requires restart".to_owned());
+                    desc_parts.push(strings.storage_reset_requires_restart.to_owned());
                 }
                 if target.requires_irreversible_ack {
-                    desc_parts.push("Irreversible".to_owned());
+                    desc_parts.push(strings.storage_reset_irreversible.to_owned());
                 }
                 let icon = match tier {
                     ResetRiskTier::SafeCache => FluentIcon::Folder,
