@@ -651,7 +651,13 @@ pub(crate) mod platform {
             // SAFETY: 共享纹理已释放且无活跃拷贝批次，执行原地 `ResizeBuffers`。
             unsafe {
                 self.dxgi_swapchain
-                    .ResizeBuffers(0, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, 0)
+                    .ResizeBuffers(
+                        0,
+                        width,
+                        height,
+                        DXGI_FORMAT_B8G8R8A8_UNORM,
+                        windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG(0),
+                    )
             }
             .map_err(|err| GpuError::Allocation(format!("DXGI ResizeBuffers failed: {err}")))?;
 
@@ -841,7 +847,10 @@ pub(crate) mod platform {
                 let _ = res.keyed_mutex.ReleaseSync(KEYED_MUTEX_D3D11_RELEASE_KEY);
                 copy_result?;
 
-                let hr = self.dxgi_swapchain.Present(0, 0);
+                let hr = self.dxgi_swapchain.Present(
+                    0,
+                    windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0),
+                );
                 if hr.is_err() {
                     return Err(GpuError::Allocation(format!(
                         "IDXGISwapChain1::Present(0, 0) failed: {hr:?}"

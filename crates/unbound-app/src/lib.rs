@@ -263,6 +263,7 @@ pub mod tray_menu_host;
 pub mod ui_state_scope;
 pub mod video;
 pub mod viewport_2d_state;
+mod win32_dcomp_bridge;
 pub mod window_content_overlay;
 pub mod window_geometry_debouncer;
 mod window_host_core;
