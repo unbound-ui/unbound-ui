@@ -1774,13 +1774,16 @@ mod focus_navigation_tests {
             unbound_settings::DevToolsPolicy::Enabled
         );
 
-        let (app, _state, ctx) = rt.parts_mut();
+        // AppRuntime 不暴露 parts_mut()，在独立 GalleryApp 状态与 AppContext 上验证设置事件同步。
+        let mut app = GalleryApp::new();
+        let mut ctx = AppContext::new(Vec2::new(1440.0, 900.0));
+        app.state.show_devtools = true;
         crate::pages::settings::apply_settings_event_to_showcase(
             &mut app.state,
             &unbound_settings::SettingsEvent::DevToolsPolicyChanged(
                 unbound_settings::DevToolsPolicy::HotkeyOnly,
             ),
-            ctx,
+            &mut ctx,
         );
         assert_eq!(
             ctx.devtools_policy,
@@ -1792,7 +1795,7 @@ mod focus_navigation_tests {
             &unbound_settings::SettingsEvent::DevToolsPolicyChanged(
                 unbound_settings::DevToolsPolicy::Disabled,
             ),
-            ctx,
+            &mut ctx,
         );
         assert_eq!(
             ctx.devtools_policy,
