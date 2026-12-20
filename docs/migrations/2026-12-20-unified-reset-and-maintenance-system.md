@@ -1,6 +1,6 @@
 ---
 id: 2026-12-20-unified-reset-and-maintenance-system
-kind: additive
+kind: new-system
 crates:
   - unbound-settings-core
   - unbound-settings

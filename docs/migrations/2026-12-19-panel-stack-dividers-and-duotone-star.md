@@ -1,6 +1,6 @@
 ---
 id: 2026-12-19-panel-stack-dividers-and-duotone-star
-kind: additive
+kind: new-system
 crates:
   - unbound-icons
   - unbound-widgets

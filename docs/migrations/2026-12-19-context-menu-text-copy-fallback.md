@@ -1,6 +1,6 @@
 ---
 id: 2026-12-19-context-menu-text-copy-fallback
-kind: additive
+kind: new-system
 crates:
   - unbound-app
   - unbound-devtools

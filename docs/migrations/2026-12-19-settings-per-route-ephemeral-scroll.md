@@ -1,6 +1,6 @@
 ---
 id: 2026-12-19-settings-per-route-ephemeral-scroll
-kind: behavior-change
+kind: breaking
 crates:
   - unbound-app
   - unbound-settings

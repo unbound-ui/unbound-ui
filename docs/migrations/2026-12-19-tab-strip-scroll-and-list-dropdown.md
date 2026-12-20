@@ -1,6 +1,6 @@
 ---
 id: 2026-12-19-tab-strip-scroll-and-list-dropdown
-kind: behavioral
+kind: breaking
 crates:
   - unbound-theme
   - unbound-widgets

@@ -1,6 +1,6 @@
 ---
 id: 2026-12-18-shell-chrome-tab-unification
-kind: behavioral
+kind: breaking
 crates:
   - unbound-widgets
   - unbound-app

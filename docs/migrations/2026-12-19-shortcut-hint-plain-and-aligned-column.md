@@ -1,6 +1,6 @@
 ---
 id: 2026-12-19-shortcut-hint-plain-and-aligned-column
-kind: behavioral
+kind: breaking
 crates:
   - unbound-widgets
   - unbound-app

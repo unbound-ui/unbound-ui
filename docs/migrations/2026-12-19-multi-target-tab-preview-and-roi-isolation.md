@@ -1,6 +1,6 @@
 ---
 id: 2026-12-19-multi-target-tab-preview-and-roi-isolation
-kind: feature
+kind: new-system
 crates:
   - unbound-app
   - unbound-ui
