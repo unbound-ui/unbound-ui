@@ -3,6 +3,7 @@
 //! 将单个设置项的标识符、所属域、值类型与约束、默认值、多语种标题/说明/搜索别名、
 //! 生效级别（[`SettingEffectLevel`]）、所属表面（[`SettingSurface`]）、敏感脱敏标记、
 //! UI 控件规约（[`ControlSpec`]）与重置粒度（[`ResetScope`]）收敛为单一真相源。
+//! lang-allow: bilingual search aliases for drag-guard settings
 
 use std::collections::BTreeMap;
 use std::fmt;
