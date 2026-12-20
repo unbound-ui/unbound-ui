@@ -339,7 +339,7 @@ fn tree_view_background_right_click_dispatches_context_menu_and_context_target_h
     );
     assert_eq!(
         row2_outline.border_width,
-        unbound_math::f16::f32_to_f16(1.5)
+        unbound_math::f16::f32_to_f16(0.75)
     );
     assert!((row2_outline.opacity() - 1.0).abs() < 0.01);
 

@@ -4797,20 +4797,20 @@ mod tests {
             Token::FOCUS_RING_INNER.raw()
         );
         assert_eq!(outer.border_token_or_tex as u16, Token::FOCUS_RING.raw());
-        assert!((unbound_math::f16_to_f32(inner.border_width) - 1.0).abs() < 1e-4);
-        assert!((unbound_math::f16_to_f32(outer.border_width) - 2.0).abs() < 1e-4);
+        assert!((unbound_math::f16_to_f32(inner.border_width) - 0.5).abs() < 1e-4);
+        assert!((unbound_math::f16_to_f32(outer.border_width) - 1.0).abs() < 1e-4);
         assert!((inner.opacity() - 1.0).abs() < 1e-3);
         assert!((outer.opacity() - 1.0).abs() < 1e-3);
 
-        // 校验外扩矩形与内层紧贴外层 2px 描边内侧。
-        assert_eq!(outer.local_pos, [17.0, 11.0]);
-        assert_eq!(outer.size, [94.0, 38.0]);
-        assert_eq!(inner.local_pos, [19.0, 13.0]);
-        assert_eq!(inner.size, [90.0, 34.0]);
+        // 校验外扩矩形与内层紧贴外层 1px 描边内侧（默认外扩 1.5px）。
+        assert_eq!(outer.local_pos, [18.5, 12.5]);
+        assert_eq!(outer.size, [91.0, 35.0]);
+        assert_eq!(inner.local_pos, [19.5, 13.5]);
+        assert_eq!(inner.size, [89.0, 33.0]);
 
-        // 校验几何真同心圆角 r_outer = 7.0, r_inner = 5.0（r_outer - r_inner == 2.0）。
-        assert!((unbound_math::f16_to_f32(inner.corner_radii[0]) - 5.0).abs() < 0.05);
-        assert!((unbound_math::f16_to_f32(outer.corner_radii[0]) - 7.0).abs() < 0.05);
+        // 校验几何真同心圆角 r_outer = 5.5, r_inner = 4.5（r_outer - r_inner == 1.0）。
+        assert!((unbound_math::f16_to_f32(inner.corner_radii[0]) - 4.5).abs() < 0.05);
+        assert!((unbound_math::f16_to_f32(outer.corner_radii[0]) - 5.5).abs() < 0.05);
     }
 
     #[test]
@@ -4830,7 +4830,7 @@ mod tests {
         );
         assert_ne!(scroll_clip_idx, layout_clip_idx);
 
-        // 场景 A：控件主体完全位于滚动视口内，但右边缘紧贴 x=200，外扩 +3px 触边，应向内轻推至 x=200。
+        // 场景 A：控件主体完全位于滚动视口内，但右边缘紧贴 x=200，外扩 +1.5px 触边，应向内轻推至 x=200。
         let flush_right_ctrl = Rect::new(120.0, 10.0, 80.0, 32.0);
         let out_a = WidgetOutput::default()
             .with_focus_visual(FocusVisualSpec::standard(flush_right_ctrl, 4.0));
@@ -4847,15 +4847,15 @@ mod tests {
 
         let adorner_a = collector.focus_adorner_span(201).expect("adorner A");
         assert_eq!(adorner_a[1].clip_idx, scroll_clip_idx);
-        // 轻推后外框右边界严格钳制在 viewport.max().x = 200.0（左边界 120-3=117，宽度 200-117=83）。
-        assert_eq!(adorner_a[1].local_pos, [117.0, 7.0]);
-        assert_eq!(adorner_a[1].size, [83.0, 38.0]);
+        // 轻推后外框右边界严格钳制在 viewport.max().x = 200.0（左边界 120-1.5=118.5，宽度 200-118.5=81.5）。
+        assert_eq!(adorner_a[1].local_pos, [118.5, 8.5]);
+        assert_eq!(adorner_a[1].size, [81.5, 35.0]);
 
         let adorner_b = collector.focus_adorner_span(202).expect("adorner B");
         assert_eq!(adorner_b[1].clip_idx, scroll_clip_idx);
-        // 部分滚出时不轻推，保留自然外扩高度 32 + 6 = 38，由 scroll_clip_idx 裁剪。
-        assert_eq!(adorner_b[1].local_pos, [17.0, 95.0]);
-        assert_eq!(adorner_b[1].size, [86.0, 38.0]);
+        // 部分滚出时不轻推，保留自然外扩高度 32 + 3 = 35，由 scroll_clip_idx 裁剪。
+        assert_eq!(adorner_b[1].local_pos, [18.5, 96.5]);
+        assert_eq!(adorner_b[1].size, [83.0, 35.0]);
     }
 
     #[test]
@@ -4939,7 +4939,7 @@ mod tests {
         assert!(collector.update_owner_primitives(401, focused_out));
         let len_after_focus = collector.primitives.len();
         let adorner = collector.focus_adorner_span(401).expect("adorner added");
-        assert_eq!(adorner[1].local_pos, [23.0, 27.0]);
+        assert_eq!(adorner[1].local_pos, [24.5, 28.5]);
         assert!((adorner[0].opacity() - 1.0).abs() < 1e-3);
         assert!((adorner[1].opacity() - 1.0).abs() < 1e-3);
 
@@ -4952,7 +4952,7 @@ mod tests {
         assert!(collector.update_owner_primitives(401, single_out));
         assert_eq!(collector.primitives.len(), len_after_focus);
         let adorner = collector.focus_adorner_span(401).expect("adorner updated");
-        assert_eq!(adorner[1].local_pos, [23.0, 30.0]);
+        assert_eq!(adorner[1].local_pos, [24.5, 30.0]);
         assert!((adorner[0].opacity() - 0.0).abs() < 1e-3);
         assert!((adorner[1].opacity() - 1.0).abs() < 1e-3);
 

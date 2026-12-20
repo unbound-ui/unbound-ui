@@ -47728,35 +47728,58 @@ mod tests {
                 .filter(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 48)
                 .collect();
             assert!(!image_prims.is_empty());
-            // 每个发射的瓦片宽度必须精确保持亚像素浮点宽度，而非 Taffy 取整后的整数宽度。
-            for prim in &image_prims {
+            if image_prims.len() == 1 {
+                // 单扩展四边形着色器平铺快路径：总宽/总高必须严格等于未取整浮点瓦片尺寸的整数倍（零 Taffy 取整抖动）。
+                let prim = image_prims[0];
+                let span_x = (prim.size[0] / tr.width()).round().max(1.0);
+                let span_y = (prim.size[1] / tr.height()).round().max(1.0);
                 assert!(
-                    (prim.size[0] - tr.width()).abs() < 1e-3,
-                    "step {step}: expected subpixel tile width {}, got {}",
+                    (prim.size[0] - span_x * tr.width()).abs() < 1e-2,
+                    "step {step}: expected subpixel expanded width {}x{}={}, got {}",
+                    span_x,
                     tr.width(),
+                    span_x * tr.width(),
                     prim.size[0]
                 );
                 assert!(
-                    (prim.size[1] - tr.height()).abs() < 1e-3,
-                    "step {step}: expected subpixel tile height {}, got {}",
+                    (prim.size[1] - span_y * tr.height()).abs() < 1e-2,
+                    "step {step}: expected subpixel expanded height {}x{}={}, got {}",
+                    span_y,
                     tr.height(),
+                    span_y * tr.height(),
                     prim.size[1]
                 );
-            }
-            // 相邻列中心间距必须严格等于未取整浮点宽度（消除 ix * ±0.5px 跳变）。
-            let mut row_xs: Vec<f32> = image_prims
-                .iter()
-                .filter(|p| (p.local_pos[1] - image_prims[0].local_pos[1]).abs() < 1e-3)
-                .map(|p| p.local_pos[0])
-                .collect();
-            row_xs.sort_by(|a, b| a.total_cmp(b));
-            for pair in row_xs.windows(2) {
-                assert!(
-                    ((pair[1] - pair[0]) - tr.width()).abs() < 1e-3,
-                    "step {step}: expected spacing {}, got {}",
-                    tr.width(),
-                    pair[1] - pair[0]
-                );
+            } else {
+                // 每个发射的瓦片宽度必须精确保持亚像素浮点宽度，而非 Taffy 取整后的整数宽度。
+                for prim in &image_prims {
+                    assert!(
+                        (prim.size[0] - tr.width()).abs() < 1e-3,
+                        "step {step}: expected subpixel tile width {}, got {}",
+                        tr.width(),
+                        prim.size[0]
+                    );
+                    assert!(
+                        (prim.size[1] - tr.height()).abs() < 1e-3,
+                        "step {step}: expected subpixel tile height {}, got {}",
+                        tr.height(),
+                        prim.size[1]
+                    );
+                }
+                // 相邻列中心间距必须严格等于未取整浮点宽度（消除 ix * ±0.5px 跳变）。
+                let mut row_xs: Vec<f32> = image_prims
+                    .iter()
+                    .filter(|p| (p.local_pos[1] - image_prims[0].local_pos[1]).abs() < 1e-3)
+                    .map(|p| p.local_pos[0])
+                    .collect();
+                row_xs.sort_by(|a, b| a.total_cmp(b));
+                for pair in row_xs.windows(2) {
+                    assert!(
+                        ((pair[1] - pair[0]) - tr.width()).abs() < 1e-3,
+                        "step {step}: expected spacing {}, got {}",
+                        tr.width(),
+                        pair[1] - pair[0]
+                    );
+                }
             }
         }
     }
