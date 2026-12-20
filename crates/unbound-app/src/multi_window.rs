@@ -9680,6 +9680,25 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
             return Flow::Continue;
         }
+        // 0-FPS 挂起态（隐藏到托盘/最小化/遮挡）收到后台异步唤醒（如全局热键、单实例 IPC 激活）时，
+        // 必须在节流跳过之前先排空 `poll_async()` 并执行由此产生的窗口命令（如 `SetVisible(true)` / `ActivateForeground`），
+        // 避免 `AppEvent::Custom` 滞留于通道而无法恢复窗口。
+        let should_pre_drain_async = self.registry.get(id).is_some_and(|ctx| {
+            state.pacer.is_suspended() || !ctx.residency.is_visible() || window.is_minimized()
+        });
+        if should_pre_drain_async {
+            let _ = self
+                .registry
+                .get_mut(id)
+                .map(|ctx| ctx.runtime.poll_async());
+            let (cmd_flow, _) = self.drain_window_commands_live_with_outcome(id, state, window);
+            if cmd_flow == Flow::Exit {
+                return Flow::Exit;
+            }
+            if self.should_exit_windowless_now() {
+                return self.prepare_app_exit_live();
+            }
+        }
         let needs_reattach = self
             .registry
             .get(id)
@@ -13779,6 +13798,68 @@ mod tests {
         assert!(hide.is_timed_out(t0 + Duration::from_millis(60)));
         assert!(hide.poll_timeout(t0 + Duration::from_millis(60)));
         assert!(!hide.is_pending());
+    }
+
+    #[test]
+    fn suspended_hidden_window_drains_async_custom_event_and_arms_reveal() {
+        struct AsyncWakeApp;
+        impl Application for AsyncWakeApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::Custom {
+                    id: 0x5749_4E45, ..
+                } = event
+                {
+                    ctx.set_window_visible(true);
+                    ctx.activate_window_foreground();
+                    return EventOutcome::new(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, _view: &mut ViewBuilder<'_>) {}
+        }
+
+        let cfg = WindowConfig::default();
+        let mut coord =
+            MultiWindowCoordinator::new(cfg.clone(), |_: WindowId, _: &WindowConfig| AsyncWakeApp);
+        coord.register_headless_window(WindowId(1), cfg);
+
+        let sender = {
+            let ctx = coord.registry.get_mut(WindowId(1)).unwrap();
+            ctx.residency.set_visible(false);
+            ctx.set_pacer_visible(false);
+            assert!(ctx.should_skip_frame_for_throttle());
+            ctx.runtime
+                .context()
+                .event_sender()
+                .expect("async event sender")
+        };
+
+        assert!(sender.send(AppEvent::Custom {
+            id: 0x5749_4E45,
+            payload: String::new(),
+        }));
+
+        // 模拟隐藏挂起态收到跨线程唤醒：先 poll_async 再路由窗口命令，必须解除挂起并武装复显。
+        {
+            let ctx = coord.registry.get_mut(WindowId(1)).unwrap();
+            let dirty = ctx.runtime.poll_async();
+            assert_ne!(dirty, DirtyFlags::NONE);
+        }
+        let _ = coord.route_window_commands(WindowId(1));
+
+        let ctx = coord.registry.get_mut(WindowId(1)).unwrap();
+        assert!(ctx.deferred_reveal.is_pending() || ctx.residency.is_visible());
+        assert!(!ctx.should_skip_frame_for_throttle());
     }
 
     #[test]
