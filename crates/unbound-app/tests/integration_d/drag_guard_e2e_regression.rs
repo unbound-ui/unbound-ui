@@ -150,18 +150,18 @@ fn drag_guard_blocks_last_frame_trash_brush_and_commits_after_500ms_dwell() {
         DragGuardPhase::Arming
     );
     assert_eq!(
-        guard.on_pointer_move([160.0, 20.0], 1300),
+        guard.on_pointer_move([160.0, 20.0], 1350),
         DragGuardPhase::Armed
     );
 
-    // 末帧擦入回收站区域（t=1310ms），经过 DropTarget 协商返回 Destructive。
+    // 末帧擦入回收站区域（t=1360ms），经过 DropTarget 协商返回 Destructive。
     let ctx = DropContext {
         pointer: [240.0, 40.0],
         modifiers: DragModifiers::default(),
         same_volume: true,
         is_external: false,
     };
-    let resp = file_drop_state.negotiate_with_guard(&trash_desc, &payload, &ctx, &mut guard, 1310);
+    let resp = file_drop_state.negotiate_with_guard(&trash_desc, &payload, &ctx, &mut guard, 1360);
     assert!(matches!(
         resp,
         DropResponse::Accept {
@@ -170,8 +170,8 @@ fn drag_guard_blocks_last_frame_trash_brush_and_commits_after_500ms_dwell() {
         }
     ));
 
-    // t=1326ms（仅停留 16ms）视觉态为 DwellConfirming(destructive=true)，HUD 警示文案。
-    let vis = guard.visual_state(1326).expect("destructive dwell visual");
+    // t=1376ms（仅停留 16ms）视觉态为 DwellConfirming(destructive=true)，HUD 警示文案。
+    let vis = guard.visual_state(1376).expect("destructive dwell visual");
     assert!(matches!(
         vis,
         DragGuardVisualState::DwellConfirming {
@@ -196,14 +196,14 @@ fn drag_guard_blocks_last_frame_trash_brush_and_commits_after_500ms_dwell() {
     // 仅停留 16ms 松手：拦截为 TargetDwellNotMet。
     let mut quick_guard = guard.clone();
     let brushed_verdict =
-        quick_guard.evaluate_release([240.0, 40.0], Some(trash_desc.target_id), &resp, 1326);
+        quick_guard.evaluate_release([240.0, 40.0], Some(trash_desc.target_id), &resp, 1376);
     assert_eq!(
         brushed_verdict,
         DropCommitVerdict::Cancel(DragGuardCancelReason::TargetDwellNotMet)
     );
 
-    // 停留满 500ms（t=1810ms）后松手：签发唯一 DropCommitGrant，FileDropState 凭凭证放行。
-    let ok_verdict = guard.evaluate_release([240.0, 40.0], Some(trash_desc.target_id), &resp, 1810);
+    // 停留满 500ms（t=1860ms）后松手：签发唯一 DropCommitGrant，FileDropState 凭凭证放行。
+    let ok_verdict = guard.evaluate_release([240.0, 40.0], Some(trash_desc.target_id), &resp, 1860);
     let grant = ok_verdict.into_grant().expect("must issue DropCommitGrant");
     assert_eq!(grant.target_id(), trash_desc.target_id);
     assert_eq!(grant.effective_safety(), DropSafetyClass::Destructive);
@@ -464,7 +464,7 @@ fn runtime_esc_right_click_capture_lost_and_watchdog_atomically_clear_drag_guard
         None,
     );
     let _ = coord.drag_guard_mut().on_pointer_move([60.0, 0.0], 150);
-    let _ = coord.drag_guard_mut().on_pointer_move([80.0, 0.0], 420);
+    let _ = coord.drag_guard_mut().on_pointer_move([80.0, 0.0], 450);
     assert!(coord.drag_guard().is_armed());
     let _ = coord.cancel_active_drag(DragCancelReason::EscapeKey);
     assert_eq!(coord.active_drag_kind(), ActiveDragKind::None);
@@ -579,7 +579,7 @@ fn outbound_external_handoff_gated_by_drag_guard_and_preserves_armed_across_wind
 
     // 越过本窗边界或晋升 Armed 后：允许延迟外拖交棒。
     assert_eq!(
-        guard.on_pointer_move([40.0, 10.0], 1300),
+        guard.on_pointer_move([40.0, 10.0], 1350),
         DragGuardPhase::Armed
     );
     assert!(guard.can_start_outbound_external_drag(false));

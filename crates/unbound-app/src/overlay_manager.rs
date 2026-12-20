@@ -1829,9 +1829,9 @@ mod tests {
 
         let mut tree = FocusTree::default();
         let scope = ScopeId::from_raw(POPOVER);
-        tree.push_scope(FocusScope::new(scope).trapped());
-        tree.push_node(FocusNode::new(FocusId::from_raw(CHILD_INPUT)).with_tab_index(0));
-        tree.pop_scope();
+        tree.begin_scope(FocusScope::new(scope));
+        tree.push_node(FocusNode::new(FocusId::new(CHILD_INPUT)).with_tab_index(0));
+        tree.end_scope();
 
         let mut focus = FocusManager::new(FocusConfig::default());
         let mut manager = OverlayManager::new();
@@ -1847,10 +1847,10 @@ mod tests {
         manager.open(entry, &mut focus);
         let _ = focus.request_focus_in_tree(
             &tree,
-            FocusId::from_raw(CHILD_INPUT),
+            FocusId::new(CHILD_INPUT),
             FocusCause::Pointer,
         );
-        assert_eq!(focus.focused(), Some(FocusId::from_raw(CHILD_INPUT)));
+        assert_eq!(focus.focused(), Some(FocusId::new(CHILD_INPUT)));
 
         // 未挂载锚点裁剪时应递增诊断计数并自动释放浮层内子输入焦点。
         let pruned = manager.prune_anchors(|_| false, &mut focus, &tree);
@@ -1866,14 +1866,14 @@ mod tests {
         const TRIGGER: u64 = 9103;
 
         let mut tree = FocusTree::default();
-        tree.push_node(FocusNode::new(FocusId::from_raw(TRIGGER)).with_tab_index(0));
+        tree.push_node(FocusNode::new(FocusId::new(TRIGGER)).with_tab_index(0));
         let scope = ScopeId::from_raw(POPOVER);
-        tree.push_scope(FocusScope::new(scope).trapped());
-        tree.push_node(FocusNode::new(FocusId::from_raw(CHILD_INPUT)).with_tab_index(0));
-        tree.pop_scope();
+        tree.begin_scope(FocusScope::new(scope));
+        tree.push_node(FocusNode::new(FocusId::new(CHILD_INPUT)).with_tab_index(0));
+        tree.end_scope();
 
         let mut focus = FocusManager::new(FocusConfig::default());
-        let _ = focus.request_focus_in_tree(&tree, FocusId::from_raw(TRIGGER), FocusCause::Pointer);
+        let _ = focus.request_focus_in_tree(&tree, FocusId::new(TRIGGER), FocusCause::Pointer);
         let mut manager = OverlayManager::new();
 
         let entry = unbound_widgets::overlay::OverlayEntry::popover(
@@ -1887,13 +1887,13 @@ mod tests {
         manager.open(entry, &mut focus);
         let _ = focus.request_focus_in_tree(
             &tree,
-            FocusId::from_raw(CHILD_INPUT),
+            FocusId::new(CHILD_INPUT),
             FocusCause::Pointer,
         );
-        assert_eq!(focus.focused(), Some(FocusId::from_raw(CHILD_INPUT)));
+        assert_eq!(focus.focused(), Some(FocusId::new(CHILD_INPUT)));
 
         // 关闭 blur_on_dismiss == false 的浮层时不强行覆盖当前焦点。
         assert!(manager.close(POPOVER, &mut focus, &tree));
-        assert_eq!(focus.focused(), Some(FocusId::from_raw(CHILD_INPUT)));
+        assert_eq!(focus.focused(), Some(FocusId::new(CHILD_INPUT)));
     }
 }

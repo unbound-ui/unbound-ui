@@ -1499,12 +1499,12 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
     }
 
     fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
-        let ctx = view.app_context();
+        let (arena_buf, spans_buf) = view.take_text_arena_bufs();
         let scale = view.ctx.effective_scale;
+        let ctx = view.app_context();
         self.icon_frame_counter = self.icon_frame_counter.saturating_add(1);
         self.icon_atlas.begin_frame(self.icon_frame_counter);
         self.text.begin_frame(self.icon_frame_counter);
-        let (arena_buf, spans_buf) = view.take_text_arena_bufs();
         let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale)
             .with_high_contrast(ctx.theme == ThemeKind::HighContrast)
             .with_surface_context(ctx.surface_context())
@@ -2267,7 +2267,7 @@ mod tests {
             fn on_pointer_move(&mut self, ctx: &mut AppContext, _x: f32, _y: f32) {
                 if self.stage == 0 {
                     self.stage = 1;
-                    assert_eq!(ctx.backdrop(), BackdropPreference::Tabbed);
+                    assert_eq!(ctx.backdrop(), Some(WindowBackdropMaterial::Tabbed));
                     assert!((ctx.backdrop_strength() - 0.35).abs() < 1e-6);
                     ctx.set_backdrop(Some(WindowBackdropMaterial::Acrylic));
                     ctx.set_backdrop_strength(0.65);

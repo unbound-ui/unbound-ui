@@ -9231,9 +9231,9 @@ mod tests {
     #[test]
     fn exploded_z_band_aligns_with_layer_band() {
         for band in unbound_widgets::LayerBand::ALL {
-            let exploded = ExplodedZBand::from(band);
+            let exploded = crate::ExplodedZBand::from(band);
             assert_eq!(unbound_widgets::LayerBand::from(exploded), band);
-            assert_eq!(ExplodedZBand::from_z(band.base_z()), exploded);
+            assert_eq!(crate::ExplodedZBand::from_z(band.base_z()), exploded);
         }
     }
 }

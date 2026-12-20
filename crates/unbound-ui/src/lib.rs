@@ -222,7 +222,6 @@ pub use unbound_app::splash::{
     StartupHandle,
 };
 pub use unbound_app::ui_state_scope::PanelStackStore;
-pub use unbound_widgets as widgets;
 pub use unbound_widgets::ergonomics::{
     UiWidget, WidgetEventHandling, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome,
 };

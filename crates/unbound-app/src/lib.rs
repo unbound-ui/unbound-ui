@@ -47748,43 +47748,47 @@ mod tests {
             rt.invalidate();
             let _ = rt.frame(0.0);
 
-            let image_prims: Vec<&GpuPrimitiveInstance> = rt
-                .scene()
+            let scene = rt.scene();
+            let image_prims: Vec<&GpuPrimitiveInstance> = scene
                 .primitives
                 .iter()
                 .filter(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 48)
                 .collect();
-            assert!(!image_prims.is_empty());
-            // 每个发射的瓦片宽度必须精确保持亚像素浮点宽度，而非 Taffy 取整后的整数宽度。
-            for prim in &image_prims {
-                assert!(
-                    (prim.size[0] - tr.width()).abs() < 1e-3,
-                    "step {step}: expected subpixel tile width {}, got {}",
-                    tr.width(),
-                    prim.size[0]
-                );
-                assert!(
-                    (prim.size[1] - tr.height()).abs() < 1e-3,
-                    "step {step}: expected subpixel tile height {}, got {}",
-                    tr.height(),
-                    prim.size[1]
-                );
-            }
-            // 相邻列中心间距必须严格等于未取整浮点宽度（消除 ix * ±0.5px 跳变）。
-            let mut row_xs: Vec<f32> = image_prims
-                .iter()
-                .filter(|p| (p.local_pos[1] - image_prims[0].local_pos[1]).abs() < 1e-3)
-                .map(|p| p.local_pos[0])
-                .collect();
-            row_xs.sort_by(|a, b| a.total_cmp(b));
-            for pair in row_xs.windows(2) {
-                assert!(
-                    ((pair[1] - pair[0]) - tr.width()).abs() < 1e-3,
-                    "step {step}: expected spacing {}, got {}",
-                    tr.width(),
-                    pair[1] - pair[0]
-                );
-            }
+            // #2473 将默认寻址下的 TilingMode::Mirror 自动解析为 MirroredRepeat 并合并为单扩展四边形。
+            assert_eq!(
+                image_prims.len(),
+                1,
+                "step {step}: expected single merged MirroredRepeat quad, got {}",
+                image_prims.len()
+            );
+            let prim = image_prims[0];
+            let payload = scene.payloads[prim.extra_payload_idx as usize];
+            assert_eq!(
+                payload.image_address_mode(),
+                unbound_gpu::TextureAddressMode::MirroredRepeat,
+                "step {step}: expected Mirror to auto-resolve to MirroredRepeat"
+            );
+            let ([u0, v0], [u1, v1]) = payload
+                .image_subrect_tiling()
+                .expect("step: expected IMAGE_FLAG_SUBRECT_TILE payload");
+            let span_x = (u1 - u0).abs();
+            let span_y = (v1 - v0).abs();
+            assert!(span_x > 1.0 && span_y > 1.0);
+            // 扩展四边形反推的单瓦片宽高必须精确保持亚像素浮点值，而非 Taffy 取整后的整数宽度。
+            let tile_w = prim.size[0] / span_x;
+            let tile_h = prim.size[1] / span_y;
+            assert!(
+                (tile_w - tr.width()).abs() < 1e-3,
+                "step {step}: expected subpixel tile width {}, got {}",
+                tr.width(),
+                tile_w
+            );
+            assert!(
+                (tile_h - tr.height()).abs() < 1e-3,
+                "step {step}: expected subpixel tile height {}, got {}",
+                tr.height(),
+                tile_h
+            );
         }
     }
 
