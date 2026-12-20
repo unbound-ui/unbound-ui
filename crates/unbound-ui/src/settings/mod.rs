@@ -196,9 +196,7 @@ pub fn apply_settings_to_facade_context(
     ctx.set_frame_pacing_config(store_frame_pacing_config(store));
     let target_backdrop =
         store_effective_window_backdrop(store, effective_theme, ctx.transparency_enabled());
-    ctx.set_backdrop(crate::app::backdrop_from_window_material(Some(
-        target_backdrop,
-    )));
+    ctx.set_backdrop(Some(target_backdrop));
     ctx.set_backdrop_strength(store_effective_backdrop_strength(store));
     let _ = ctx.set_ui_scale(store_clamped_ui_scale(store));
     ctx.apply_motion_settings(&store_motion_settings(store));
@@ -394,10 +392,10 @@ mod tests {
         assert_eq!(rt.backdrop(), Some(WindowBackdropMaterial::Acrylic));
         assert!((rt.backdrop_strength() - 0.42).abs() < 1e-6);
         assert_eq!(
-            rt.app().ui_context().backdrop(),
-            BackdropPreference::Acrylic
+            rt.context().backdrop(),
+            Some(WindowBackdropMaterial::Acrylic)
         );
-        assert!((rt.app().ui_context().backdrop_strength() - 0.42).abs() < 1e-6);
+        assert!((rt.context().backdrop_strength() - 0.42).abs() < 1e-6);
     }
 
     #[test]
@@ -455,10 +453,10 @@ mod tests {
         assert!(!rt.motion_policy().enabled);
         assert!(rt.motion_policy().reduced_motion);
         assert_eq!(rt.loading_feedback_policy(), expected_loading);
-        assert!(!rt.app().ui_context().motion_policy().enabled);
-        assert!(rt.app().ui_context().motion_policy().reduced_motion);
+        assert!(!rt.context().motion_policy().enabled);
+        assert!(rt.context().motion_policy().reduced_motion);
         assert_eq!(
-            rt.app().ui_context().loading_feedback_policy(),
+            rt.context().loading_feedback_policy(),
             expected_loading
         );
     }
@@ -900,7 +898,7 @@ mod tests {
 
         assert_eq!(rt.single_click_cooldown_ms(), 90);
         assert_eq!(rt.context().single_click_cooldown_ms(), 90);
-        assert_eq!(rt.app().ui_context().single_click_cooldown_ms(), 90);
+        assert_eq!(rt.context().single_click_cooldown_ms(), 90);
     }
 
     #[test]
@@ -951,6 +949,6 @@ mod tests {
         });
 
         assert_eq!(rt.context().tab_sizing(), expected);
-        assert_eq!(rt.app().ui_context().tab_sizing(), expected);
+        assert_eq!(rt.context().tab_sizing(), expected);
     }
 }

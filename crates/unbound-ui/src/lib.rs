@@ -22,6 +22,65 @@ pub mod settings;
 pub mod text;
 pub mod welcome;
 
+/// 按域分级导出的组件库公开面（`unbound-widgets`）。
+pub mod widgets {
+    pub use unbound_widgets::*;
+}
+
+/// 按域分级导出的主题与令牌公开面（`unbound-theme`）。
+pub mod theme {
+    pub use unbound_theme::*;
+}
+
+/// 按域分级导出的输入、快捷键与焦点路由公开面（经由 `unbound-app` 透出）。
+pub mod input {
+    pub use unbound_app::input_arbiter;
+    pub use unbound_app::{
+        CommandId, CommandRegistry, CustomCursorId, F6Result, FocusCause, FocusChanged, FocusId,
+        FocusNode, FocusScope, FocusTrapLevel, FocusVisualPolicy, FocusVisualState, InputChord,
+        KeymapOverrides, RovingKey, RovingPolicy, ScopeId, ShortcutEngine, ShortcutInputEvent,
+        TabNavigationMode, TextInputMode, TriggerPhase, builtin_commands, builtin_contexts,
+    };
+}
+
+/// 按域分级导出的几何与色彩数学类型公开面（`unbound-math`）。
+pub mod math {
+    pub use unbound_math::*;
+}
+
+/// 按域分级导出的节点与绘制 ABI 基础类型公开面（经由 `unbound-app` 透出）。
+pub mod abi {
+    pub use unbound_app::{Edges, FillColor, NodeCursorIcon};
+}
+
+/// 按域分级导出的跨平台窗口与系统能力公开面（`unbound-platform`）。
+pub mod platform {
+    pub use unbound_platform::*;
+}
+
+/// 高频桌面 UI 核心类型预导入模块（精简为 30–50 个常用类型，避免内部实现细节污染命名空间）。
+pub mod prelude {
+    pub use crate::app::{
+        AppConfig, AppContext, BackdropPreference, FacadeAppAdapter, ThemePreference,
+        TitleBarConfig, TitleBarHit, TitleBarRegions, UnboundApp, WakeHandle, run_app,
+    };
+    pub use crate::canvas::{TextHitSpan, UiCanvas};
+    pub use crate::layout::{HStack, ScrollState, VStack, WidgetRouter};
+    pub use crate::navigation::{
+        NavigationShell, NavigationViewDesc, NavigationViewEvent, NavigationViewItem,
+        NavigationViewState,
+    };
+    pub use crate::text::TextSystem;
+    pub use unbound_app::{
+        AppEvent, Application, DirtyFlags, Edges, EventOutcome, ViewBuilder, WidgetEventHandling,
+        WidgetReduceOutcome,
+    };
+    pub use unbound_icons::{FluentIcon, IconVariant};
+    pub use unbound_math::{Color, Rect, RectAnchor, Vec2};
+    pub use unbound_platform::WindowBackdropMaterial;
+    pub use unbound_theme::{Palette, ThemeKind, ThemeSet, Token};
+}
+
 pub use unbound_app::console_capture as console;
 pub use unbound_app::console_capture::ConsoleCaptureConfig;
 pub use unbound_app::crash;
