@@ -122,8 +122,7 @@ pub use settings::{
     ShortcutsSnapshot, SidebarEntry, SidebarFooterItem, SidebarProjection,
     StandardDesktopCapabilities, StorageMigrationConflict, StorageMigrationStrategy,
     SystemDateTimeFormat, SystemIntegrationBridge, SystemIntegrationRuntimeState,
-    SystemIntegrationSnapshot, settings_page_title, standard_general_module_description,
-    standard_general_module_title, TAB_FIXED_WIDTH_UI_STEP_DP, TabSizingSettings,
+    SystemIntegrationSnapshot, TAB_FIXED_WIDTH_UI_STEP_DP, TabSizingSettings,
     TabWidthModePreference, ThemeModeToggleDesc, TimeClockPreference, TimeSecondsPreference,
     WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, WakeCallback, WallTime, Weekday,
     apply_event, apply_settings_to_context, apply_settings_to_facade_context,
@@ -137,8 +136,9 @@ pub use settings::{
     render_theme_preview_card_selector, resolve_builtin_artifact_i18n,
     resolve_effective_backdrop_preference, route_settings_event_with_install_artifacts,
     sanitize_backdrop_strength, settings_install_artifact_repair_key,
-    settings_install_artifact_toggle_key, settings_prompt_decision_clear_key,
-    settings_prompt_decision_select_key, shortcut_entry_matches_filters, store_drag_guard_config,
+    settings_install_artifact_toggle_key, settings_page_title, settings_prompt_decision_clear_key,
+    settings_prompt_decision_select_key, shortcut_entry_matches_filters,
+    standard_general_module_description, standard_general_module_title, store_drag_guard_config,
     window_close_prompt_descriptor,
 };
 pub use text::TextSystem;

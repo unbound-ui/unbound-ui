@@ -881,10 +881,7 @@ impl SettingsRegistry {
         // 2. App 区：按权威顺序开启白名单可选通用模块
         let app_optionals = [
             (caps.workspace, BuiltinSettingsModule::Workspace),
-            (
-                caps.input_and_search,
-                BuiltinSettingsModule::InputAndSearch,
-            ),
+            (caps.input_and_search, BuiltinSettingsModule::InputAndSearch),
             (caps.shortcuts, BuiltinSettingsModule::Shortcuts),
             (caps.storage, BuiltinSettingsModule::Storage),
             (caps.mcp, BuiltinSettingsModule::Mcp),

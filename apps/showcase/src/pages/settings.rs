@@ -25,14 +25,14 @@ use unbound_platform::WindowBackdropMaterial;
 use unbound_settings::{
     BackdropPreferenceKind, BuiltinSettingsModule, ControlSpec, LocalizedText, ResetScope,
     SettingDefinition, SettingEffectLevel, SettingSurface, SettingValueType, SettingsActionDecoder,
-    SettingsEvent, SettingsExtensionSlot, SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsNavigationIntent,
-    SettingsRegistry, SettingsRenderHooks, SettingsStore, SettingsStrings, SettingsSystemBuilder,
-    SettingsViewBuilderExt, SettingsViewConfig, SettingsViewState, StandardDesktopCapabilities,
-    ValueConstraint, render_settings_backup_and_reset_section_with_targets,
-    store_backdrop_preference, store_background_settings, store_clamped_ui_scale,
-    store_devtools_policy, store_effective_backdrop_strength, store_effective_theme_kind,
-    store_resolve_accent_color, store_theme_preference, sync_declarative_controls_from_store,
-    sync_declarative_inputs_to_store,
+    SettingsEvent, SettingsExtensionSlot, SettingsItemMeta, SettingsModuleDescriptor,
+    SettingsModuleId, SettingsNavigationIntent, SettingsRegistry, SettingsRenderHooks,
+    SettingsStore, SettingsStrings, SettingsSystemBuilder, SettingsViewBuilderExt,
+    SettingsViewConfig, SettingsViewState, StandardDesktopCapabilities, ValueConstraint,
+    render_settings_backup_and_reset_section_with_targets, store_backdrop_preference,
+    store_background_settings, store_clamped_ui_scale, store_devtools_policy,
+    store_effective_backdrop_strength, store_effective_theme_kind, store_resolve_accent_color,
+    store_theme_preference, sync_declarative_controls_from_store, sync_declarative_inputs_to_store,
 };
 use unbound_settings_core::LocalizedText as CoreLocalizedText;
 use unbound_settings_core::SelectOption;

@@ -11055,14 +11055,12 @@ fn reset_runtime_state_single_entry_routes_to_storage_or_falls_back_to_updates()
 
 #[test]
 fn soft_restart_banner_renders_custom_applied_summary_and_diagnostics_footer_slot() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use super::builder::SettingsSystemBuilder;
     use super::event::{SettingsEvent, SoftRestartBannerState};
-    use super::module::{
-        BuiltinSettingsModule, SettingsModuleId, StandardDesktopCapabilities,
-    };
+    use super::module::{BuiltinSettingsModule, SettingsModuleId, StandardDesktopCapabilities};
     use super::view::{SettingsExtensionSlot, SettingsRenderHooks, SettingsViewConfig};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use unbound_app::settings::SettingsPage;
     use unbound_app::{
         AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, Locale,
@@ -11084,7 +11082,8 @@ fn soft_restart_banner_renders_custom_applied_summary_and_diagnostics_footer_slo
             slot: SettingsExtensionSlot<'_>,
             _store: &SettingsStore,
         ) {
-            if slot == SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Diagnostics)
+            if slot
+                == SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Diagnostics)
             {
                 self.diag_footer_called.store(true, Ordering::SeqCst);
                 page.section(0x01A6_F001, "Host Diagnostics Extra", |sec| {
@@ -11165,14 +11164,18 @@ fn soft_restart_banner_renders_custom_applied_summary_and_diagnostics_footer_slo
         value: serde_json::json!(true),
     });
     assert_eq!(
-        system.view_state().soft_restart_banner_state(system.store()),
+        system
+            .view_state()
+            .soft_restart_banner_state(system.store()),
         SoftRestartBannerState::PendingChanges { count: 1 }
     );
     system.apply_event(&SettingsEvent::SoftRestartApplied);
     system.view_state_mut().soft_restart_applied_summary =
         Some("Hot-applied 1 setting.".to_owned());
     assert_eq!(
-        system.view_state().soft_restart_banner_state(system.store()),
+        system
+            .view_state()
+            .soft_restart_banner_state(system.store()),
         SoftRestartBannerState::Applied
     );
 
@@ -11202,7 +11205,9 @@ fn soft_restart_banner_renders_custom_applied_summary_and_diagnostics_footer_slo
     assert!(sem.contains_text("Extra Diagnostics Card"));
 
     // 3. 点击关闭（再次派发 SoftRestartApplied）回到 Hidden 零占位
-    rt.state_mut().0.apply_event(&SettingsEvent::SoftRestartApplied);
+    rt.state_mut()
+        .0
+        .apply_event(&SettingsEvent::SoftRestartApplied);
     assert_eq!(
         rt.state()
             .0
@@ -11283,6 +11288,3 @@ fn declarative_value_changed_clears_soft_restart_applied_summary() {
     assert!(!view_state.soft_restart_applied);
     assert!(view_state.soft_restart_applied_summary.is_none());
 }
-
-
-
