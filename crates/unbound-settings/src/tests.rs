@@ -981,11 +981,11 @@ fn network_and_updates_modules_state_reduction_search_and_trimming() {
     apply_event(
         &mut state,
         &mut view_state,
-        &SettingsEvent::NetworkProfileModeChanged(NetworkProfileMode::AppOverride),
+        &SettingsEvent::NetworkProfileModeChanged(NetworkProfileMode::Independent),
     );
     assert_eq!(
         view_state.network_draft.profile_mode,
-        NetworkProfileMode::AppOverride
+        NetworkProfileMode::Independent
     );
     assert!(view_state.network_draft.is_dirty);
 
@@ -1294,7 +1294,7 @@ fn settings_action_decoder_decodes_network_and_updates_controls() {
     assert_eq!(
         ev_prof,
         Some(SettingsEvent::NetworkProfileModeChanged(
-            NetworkProfileMode::AppOverride
+            NetworkProfileMode::Independent
         ))
     );
 
@@ -1333,6 +1333,43 @@ fn settings_action_decoder_decodes_network_and_updates_controls() {
         ev_notes,
         Some(SettingsEvent::UpdateReleaseNotesToggled(true))
     );
+}
+
+#[test]
+fn store_sync_network_section_writes_unified_enums() {
+    use super::{
+        NetworkProfileMode, NetworkSettingsState, ProxyMode, ProxyProtocol,
+        store_sync_network_section,
+    };
+
+    let mut store = SettingsStore::default();
+    let mut draft = NetworkSettingsState::default();
+    draft.profile_mode = NetworkProfileMode::Independent;
+    draft.proxy.mode = ProxyMode::Manual;
+    draft.proxy.protocol = ProxyProtocol::Socks5;
+    store_sync_network_section(&mut store, &draft);
+
+    assert_eq!(
+        store.builtin().network.profile_mode,
+        NetworkProfileMode::Independent
+    );
+    assert_eq!(store.builtin().network.proxy_mode, ProxyMode::Manual);
+    assert_eq!(
+        store.builtin().network.proxy_protocol,
+        ProxyProtocol::Socks5
+    );
+
+    draft.profile_mode = NetworkProfileMode::Shared;
+    draft.proxy.mode = ProxyMode::System;
+    draft.proxy.protocol = ProxyProtocol::Https;
+    store_sync_network_section(&mut store, &draft);
+
+    assert_eq!(
+        store.builtin().network.profile_mode,
+        NetworkProfileMode::Shared
+    );
+    assert_eq!(store.builtin().network.proxy_mode, ProxyMode::System);
+    assert_eq!(store.builtin().network.proxy_protocol, ProxyProtocol::Https);
 }
 
 #[test]

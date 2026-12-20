@@ -896,14 +896,14 @@ impl SettingsActionDecoder {
                 BuiltinSelect::NetworkProfile => {
                     let mode = match idx {
                         0 => NetworkProfileMode::Shared,
-                        1 => NetworkProfileMode::AppOverride,
+                        1 => NetworkProfileMode::Independent,
                         _ => return None,
                     };
                     Some(SettingsEvent::NetworkProfileModeChanged(mode))
                 }
                 BuiltinSelect::ProxyMode => {
                     let mode = match idx {
-                        0 => ProxyMode::Auto,
+                        0 => ProxyMode::System,
                         1 => ProxyMode::Manual,
                         2 => ProxyMode::Direct,
                         _ => return None,
