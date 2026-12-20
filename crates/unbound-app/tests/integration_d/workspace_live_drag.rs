@@ -3344,8 +3344,10 @@ fn docking_preview_motion_respects_five_category_motion_policy() {
     let right = Rect::new(400.0, 36.0, 400.0, 564.0);
 
     // 1. 单关 Movement：透明度保持 0.0 等待淡入，矩形瞬切到目标。
-    let no_movement = MotionPolicy::normal()
-        .with_category(MotionCategory::Movement, CategoryMotionPolicy::new(false, 1.0));
+    let no_movement = MotionPolicy::normal().with_category(
+        MotionCategory::Movement,
+        CategoryMotionPolicy::new(false, 1.0),
+    );
     shell.set_docking_preview_target_with_policy(
         Some(WorkspaceDockingPreviewSpec {
             rect: left,
@@ -3360,8 +3362,10 @@ fn docking_preview_motion_respects_five_category_motion_policy() {
     assert!((a_left - 0.0).abs() < 1e-4);
 
     // 2. 单关 SurfaceFade：透明度 0ms 瞬显为 1.0，清除时 0ms 瞬隐为 None。
-    let no_fade = MotionPolicy::normal()
-        .with_category(MotionCategory::SurfaceFade, CategoryMotionPolicy::new(false, 1.0));
+    let no_fade = MotionPolicy::normal().with_category(
+        MotionCategory::SurfaceFade,
+        CategoryMotionPolicy::new(false, 1.0),
+    );
     shell.set_docking_preview_target_with_policy(
         Some(WorkspaceDockingPreviewSpec {
             rect: right,
@@ -3395,4 +3399,3 @@ fn docking_preview_motion_respects_five_category_motion_policy() {
     shell.set_docking_preview_target_with_policy(None, reduced);
     assert!(shell.active_docking_preview_spec().is_none());
 }
-

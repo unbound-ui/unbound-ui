@@ -2869,8 +2869,7 @@ impl WorkspaceDockingPreviewMotionState {
     /// 解析当前 [`MotionPolicy`] 下的淡变通道叠层动效语义（严格归属 [`MotionCategory::SurfaceFade`]）。
     #[must_use]
     pub const fn resolved_motion(policy: MotionPolicy) -> ResolvedOverlayMotion {
-        OverlayMotionKind::Fade
-            .resolve(policy.should_snap_for(MotionCategory::SurfaceFade, false))
+        OverlayMotionKind::Fade.resolve(policy.should_snap_for(MotionCategory::SurfaceFade, false))
     }
 
     /// 设置最新目标预览矩形；传 `None` 触发淡出（按五分类 [`MotionPolicy`] 门控）。
@@ -4488,10 +4487,14 @@ mod tests {
         let right = Rect::new(400.0, 36.0, 400.0, 564.0);
         let normal = MotionPolicy::normal();
         let reduced_policy = MotionPolicy::reduced();
-        let no_movement =
-            normal.with_category(MotionCategory::Movement, CategoryMotionPolicy::new(false, 1.0));
-        let no_fade =
-            normal.with_category(MotionCategory::SurfaceFade, CategoryMotionPolicy::new(false, 1.0));
+        let no_movement = normal.with_category(
+            MotionCategory::Movement,
+            CategoryMotionPolicy::new(false, 1.0),
+        );
+        let no_fade = normal.with_category(
+            MotionCategory::SurfaceFade,
+            CategoryMotionPolicy::new(false, 1.0),
+        );
 
         // 常规动效：象限切换在 120ms 内 ease-out 插值并在满 120ms 收敛。
         let mut motion = WorkspaceDockingPreviewMotionState::default();

@@ -606,6 +606,8 @@ pub struct CollapsiblePaneRuntimeState {
     effective_ghost_policy: GhostPolicy,
     on_settled: Option<CollapsiblePaneSettledCallback>,
     just_settled: bool,
+    last_slot_bounds: Rect,
+    last_slot_primitives: Vec<unbound_gpu::data::GpuPrimitiveInstance>,
 }
 
 impl Default for CollapsiblePaneRuntimeState {
@@ -627,6 +629,8 @@ impl Default for CollapsiblePaneRuntimeState {
             effective_ghost_policy: GhostPolicy::Snapshot,
             on_settled: None,
             just_settled: false,
+            last_slot_bounds: Rect::ZERO,
+            last_slot_primitives: Vec::new(),
         }
     }
 }
@@ -637,7 +641,10 @@ impl fmt::Debug for CollapsiblePaneRuntimeState {
             .field("animator", &self.animator)
             .field("ghost_exit", &self.ghost_exit)
             .field("ghost_active", &self.ghost_payload.is_active())
-            .field("orientation_fade_active", &self.orientation_fade.is_active())
+            .field(
+                "orientation_fade_active",
+                &self.orientation_fade.is_active(),
+            )
             .field("last_open", &self.last_open)
             .field("collapsed_extent", &self.collapsed_extent)
             .field("effective_ghost_policy", &self.effective_ghost_policy)
@@ -667,6 +674,21 @@ impl CollapsiblePaneRuntimeState {
         )
     }
 
+    /// 记录上一帧对应分栏槽位的真实边界矩形与只读图元切片（供关闭退场与方向切换 CrossFade 复用）。
+    pub fn record_slot_snapshot(
+        &mut self,
+        bounds: Rect,
+        primitives: &[unbound_gpu::data::GpuPrimitiveInstance],
+    ) {
+        self.last_slot_bounds = bounds;
+        if self.effective_ghost_policy.captures_primitives() {
+            self.last_slot_primitives.clear();
+            self.last_slot_primitives.extend_from_slice(primitives);
+        } else {
+            self.last_slot_primitives.clear();
+        }
+    }
+
     /// 完整分栏同步入口：支持关闭当帧卸载 + 只读 Ghost 退场、同键反相重开、
     /// 方向切换（`Vertical ↔ Horizontal`）Ghost 交叉淡出及并发抢占合并。
     pub fn sync_declarative_split(
@@ -684,9 +706,20 @@ impl CollapsiblePaneRuntimeState {
         self.just_settled = false;
 
         let ghost_policy = self.effective_ghost_policy;
+        let effective_bounds = if bounds.size.x > 0.0 || bounds.size.y > 0.0 {
+            bounds
+        } else {
+            self.last_slot_bounds
+        };
         let orientation_changed = orientation.is_some_and(|ori| {
-            self.orientation_fade
-                .sync_orientation(ori, ghost_policy, policy, suppression, bounds, &[])
+            self.orientation_fade.sync_orientation(
+                ori,
+                ghost_policy,
+                policy,
+                suppression,
+                effective_bounds,
+                &self.last_slot_primitives,
+            )
         });
 
         let should_snap_move = policy.should_snap_for(MotionCategory::Movement, false);
@@ -797,8 +830,11 @@ impl CollapsiblePaneRuntimeState {
                         suppression,
                     );
                     if outcome.keep_animating {
-                        self.ghost_payload =
-                            GhostSnapshotPayload::capture_for_policy(ghost_policy, bounds, &[]);
+                        self.ghost_payload = GhostSnapshotPayload::capture_for_policy(
+                            ghost_policy,
+                            effective_bounds,
+                            &self.last_slot_primitives,
+                        );
                         None
                     } else {
                         self.ghost_payload.clear();
@@ -880,7 +916,9 @@ impl CollapsiblePaneRuntimeState {
         let still_animating = ori_still || anim_still || ghost_still;
         let settled = if changed && !still_animating {
             self.just_settled = true;
-            let target_open = self.last_open.unwrap_or_else(|| self.animator.is_expanded_target());
+            let target_open = self
+                .last_open
+                .unwrap_or_else(|| self.animator.is_expanded_target());
             Some((target_open, self.on_settled.clone()))
         } else {
             self.just_settled = false;
@@ -966,6 +1004,22 @@ impl CollapsiblePaneRuntimeState {
     #[must_use]
     pub const fn ghost_payload(&self) -> &GhostSnapshotPayload {
         &self.ghost_payload
+    }
+
+    /// 返回当前关闭退场 Ghost 的不透明度倍率（未在退场时为 `0.0`）。
+    #[must_use]
+    pub fn ghost_exit_opacity(&self, policy: MotionPolicy) -> f32 {
+        if !self.ghost_exit.is_active() {
+            return 0.0;
+        }
+        self.ghost_exit
+            .sample(
+                MotionCategory::Movement,
+                MotionCategory::SurfaceFade,
+                policy,
+            )
+            .opacity
+            .clamp(0.0, 1.0)
     }
 
     /// 返回当前归一化展开进度（`0.0..=1.0`）。

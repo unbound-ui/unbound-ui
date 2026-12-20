@@ -1,6 +1,6 @@
 ---
 id: 2026-12-20-auto-presence-overlay-exit-and-dynamic-split
-kind: breaking-change
+kind: breaking
 crates:
   - unbound-anim
   - unbound-widgets

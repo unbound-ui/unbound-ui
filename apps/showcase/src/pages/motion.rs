@@ -1503,8 +1503,18 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
             ButtonVariant::Secondary,
             112.0,
         ),
-        (4u16, locale.pick("+ Pane", "+ 分栏"), ButtonVariant::Secondary, 74.0),
-        (5u16, locale.pick("- Pane", "- 分栏"), ButtonVariant::Secondary, 74.0),
+        (
+            4u16,
+            locale.pick("+ Pane", "+ 分栏"),
+            ButtonVariant::Secondary,
+            74.0,
+        ),
+        (
+            5u16,
+            locale.pick("- Pane", "- 分栏"),
+            ButtonVariant::Secondary,
+            74.0,
+        ),
         (
             6u16,
             locale.pick("Reorder", "重排"),
@@ -1609,7 +1619,12 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
             "Overlay Exit & Modal Z-Envelope",
             "浮层双向退场与模态原子 Z 序",
         ),
-        Rect::new(left_rect.origin.x + 10.0, left_rect.origin.y + 8.0, left_w - 20.0, 18.0),
+        Rect::new(
+            left_rect.origin.x + 10.0,
+            left_rect.origin.y + 8.0,
+            left_w - 20.0,
+            18.0,
+        ),
         12.0,
         pal.text_muted,
         AlignX::Start,
@@ -1648,11 +1663,7 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
         };
         ctx.canvas
             .rect(popup_rect, 6.0, fill, pal.primary, 1.5, 0.0);
-        let popup_status = format!(
-            "Popup {:.0}% | {:?}",
-            opacity * 100.0,
-            demo.ghost_policy
-        );
+        let popup_status = format!("Popup {:.0}% | {:?}", opacity * 100.0, demo.ghost_policy);
         ctx.canvas.text(
             &popup_status,
             popup_rect,
@@ -1696,7 +1707,12 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
     );
     ctx.canvas.text(
         &split_hdr,
-        Rect::new(right_rect.origin.x + 10.0, right_rect.origin.y + 8.0, right_w - 20.0, 18.0),
+        Rect::new(
+            right_rect.origin.x + 10.0,
+            right_rect.origin.y + 8.0,
+            right_w - 20.0,
+            18.0,
+        ),
         12.0,
         pal.text_muted,
         AlignX::Start,
@@ -1742,4 +1758,3 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
         );
     }
 }
-

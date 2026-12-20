@@ -1876,9 +1876,8 @@ impl WorkspaceWindowShell {
                 }
                 if self.docking_preview_motion.is_active() {
                     let prev_state = self.docking_preview_motion.current_render_state();
-                    let still_animating = self
-                        .docking_preview_motion
-                        .step(*dt, ctx.motion_policy());
+                    let still_animating =
+                        self.docking_preview_motion.step(*dt, ctx.motion_policy());
                     self.last_docking_preview_clock_secs = Some(ctx.time);
                     if still_animating
                         || self.docking_preview_motion.current_render_state() != prev_state

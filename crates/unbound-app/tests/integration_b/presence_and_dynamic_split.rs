@@ -13,8 +13,8 @@ use std::sync::{
 
 use unbound_abi::RawNodeDesc;
 use unbound_anim::{
-    GhostPolicy, MAX_ANIMATED_ITEMS, MotionCategory, MotionPolicy, MotionToken, PresencePhase,
-    PresenceMotionOptions, PresenceSuppressionReason,
+    GhostPolicy, MAX_ANIMATED_ITEMS, MotionCategory, MotionPolicy, MotionToken,
+    PresenceMotionOptions, PresencePhase, PresenceSuppressionReason,
 };
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, CollapsiblePaneOptions,
@@ -124,7 +124,11 @@ fn use_presence_motion_creates_zero_ui_world_nodes_and_reverses_smoothly() {
 
     // 退场中途重开 -> 平滑反相回 Entering，进度连续不跳回 0.0。
     let _ = step_frame(&mut rt, 0.04);
-    let mid_exit_progress = last_output.lock().expect("lock").expect("output").progress();
+    let mid_exit_progress = last_output
+        .lock()
+        .expect("lock")
+        .expect("output")
+        .progress();
     assert!(mid_exit_progress > 0.0 && mid_exit_progress < 1.0);
     rt.state_mut().open = true;
     rt.invalidate();
@@ -190,21 +194,17 @@ impl Application for ScopeBroadcastApp {
             |second| {
                 seen_in.store(second.is_in_layout_transition(), Ordering::Relaxed);
                 seen_pane.store(second.is_pane_transitioning(88_100), Ordering::Relaxed);
-                second.layout_transition_scope(
-                    88_200,
-                    LayoutTransitionConfig::new(),
-                    |list| {
-                        for item_key in order {
-                            list.layout_transition_item(item_key, |row| {
-                                row.container(
-                                    88_300 + item_key,
-                                    RawNodeDesc::container().size(200.0, 32.0),
-                                    |_| {},
-                                );
-                            });
-                        }
-                    },
-                );
+                second.layout_transition_scope(88_200, LayoutTransitionConfig::new(), |list| {
+                    for item_key in order {
+                        list.layout_transition_item(item_key, |row| {
+                            row.container(
+                                88_300 + item_key,
+                                RawNodeDesc::container().size(200.0, 32.0),
+                                |_| {},
+                            );
+                        });
+                    }
+                });
             },
         );
     }
@@ -310,7 +310,10 @@ fn external_viewport_ghost_policy_downgrades_to_shell_placeholder_or_suppress() 
     let suppress_opts = CollapsiblePaneOptions::new()
         .with_external_viewport(true)
         .with_ghost_policy(GhostPolicy::Suppress);
-    assert_eq!(suppress_opts.effective_ghost_policy(), GhostPolicy::Suppress);
+    assert_eq!(
+        suppress_opts.effective_ghost_policy(),
+        GhostPolicy::Suppress
+    );
     let suppressed = GhostSnapshotPayload::capture_for_policy(
         suppress_opts.effective_ghost_policy(),
         bounds,
@@ -357,8 +360,8 @@ impl Application for DynamicSplitApp {
 
     fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
         self.mounted_count.store(0, Ordering::Relaxed);
-        let config = DynamicSplitPanesConfig::new(state.orientation)
-            .with_dataset_epoch(state.dataset_epoch);
+        let config =
+            DynamicSplitPanesConfig::new(state.orientation).with_dataset_epoch(state.dataset_epoch);
         let entries: Vec<DynamicSplitPaneEntry<'_>> = state
             .pane_keys
             .iter()
@@ -370,11 +373,7 @@ impl Application for DynamicSplitApp {
                     if pane_ui.is_in_layout_transition() {
                         saw_tx.store(true, Ordering::Relaxed);
                     }
-                    pane_ui.container(
-                        k + 1000,
-                        RawNodeDesc::container().size(80.0, 40.0),
-                        |_| {},
-                    );
+                    pane_ui.container(k + 1000, RawNodeDesc::container().size(80.0, 40.0), |_| {});
                 })
             })
             .collect();
@@ -433,9 +432,76 @@ fn dynamic_split_panes_enforces_max_animated_items_budget() {
     let empty: Vec<(u64, GhostPolicy)> = Vec::new();
     let _ = rt_state.sync_panes(&empty, &cfg, policy, PresenceSuppressionReason::NONE);
 
-    let many: Vec<(u64, GhostPolicy)> = (1..=140u64)
-        .map(|k| (k, GhostPolicy::Snapshot))
-        .collect();
+    let many: Vec<(u64, GhostPolicy)> = (1..=140u64).map(|k| (k, GhostPolicy::Snapshot)).collect();
     let _ = rt_state.sync_panes(&many, &cfg, policy, PresenceSuppressionReason::NONE);
     assert_eq!(rt_state.entering_pane_count(), MAX_ANIMATED_ITEMS);
+}
+
+struct StyledDynamicSplitApp {
+    pane_keys: Vec<u64>,
+    orientation: SplitOrientation,
+    ghost_policy: GhostPolicy,
+}
+
+impl Application for StyledDynamicSplitApp {
+    fn view(&mut self, ui: &mut ViewBuilder<'_>) {
+        let cfg =
+            DynamicSplitPanesConfig::new(self.orientation).with_ghost_policy(self.ghost_policy);
+        let entries = self
+            .pane_keys
+            .iter()
+            .copied()
+            .map(|k| {
+                DynamicSplitPaneEntry::new(k, move |pane_ui| {
+                    pane_ui.container(
+                        k + 2000,
+                        RawNodeDesc::container()
+                            .size(120.0, 80.0)
+                            .fill(unbound_theme::Token::SURFACE),
+                        |_| {},
+                    );
+                })
+            })
+            .collect();
+        ui.dynamic_split_panes(99_100, cfg, entries);
+    }
+}
+
+#[test]
+fn dynamic_split_panes_replays_real_nonempty_ghost_and_uses_tier1_zero_layout() {
+    let mut rt = AppRuntime::new(
+        StyledDynamicSplitApp {
+            pane_keys: vec![10, 20],
+            orientation: SplitOrientation::Horizontal,
+            ghost_policy: GhostPolicy::Snapshot,
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    rt.frame(0.0);
+    let baseline_prims = rt.scene().primitives.len();
+    assert!(
+        baseline_prims >= 2,
+        "styled panes must emit real primitives"
+    );
+
+    // 移除分栏 20：必须采集并重放非空真实 Ghost 图元，而不是硬编码空切片。
+    rt.state_mut().pane_keys = vec![10];
+    rt.invalidate();
+    let close_report = rt.frame(0.0);
+    assert!(close_report.primitives > 0);
+    assert!(rt.is_pane_transitioning(99_100));
+
+    // 中间纯视觉过渡帧严禁置位 force_rebuild（Tier1ZeroLayout）。
+    let mid_dirty = step_frame(&mut rt, 0.03);
+    assert_eq!(mid_dirty, DirtyFlags::PAINT);
+    let mid_report = rt.frame(0.0);
+    assert_eq!(
+        mid_report.cpu_redraw_tier,
+        unbound_app::CpuRedrawTier::Tier1ZeroLayout
+    );
+
+    // 收敛后精确归零 DirtyFlags::NONE。
+    let _ = step_frame(&mut rt, 0.30);
+    assert!(!rt.is_pane_transitioning(99_100));
+    assert_eq!(step_frame(&mut rt, 1.0 / 60.0), DirtyFlags::NONE);
 }

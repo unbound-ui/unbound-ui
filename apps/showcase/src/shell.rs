@@ -5562,15 +5562,11 @@ impl GalleryApp {
                     1 => {
                         demo.popup_open = !demo.popup_open;
                         if demo.popup_open {
-                            demo.popup_motion.reverse_to_enter(
-                                unbound_anim::MotionCategory::Movement,
-                                policy,
-                            );
+                            demo.popup_motion
+                                .reverse_to_enter(unbound_anim::MotionCategory::Movement, policy);
                         } else {
-                            demo.popup_motion.reverse_to_exit(
-                                unbound_anim::MotionCategory::Movement,
-                                policy,
-                            );
+                            demo.popup_motion
+                                .reverse_to_exit(unbound_anim::MotionCategory::Movement, policy);
                         }
                         self.state.bump();
                     }
@@ -5580,10 +5576,9 @@ impl GalleryApp {
                     }
                     3 => {
                         demo.split_vertical = !demo.split_vertical;
-                        demo.split_crossfade = if policy.should_snap_for(
-                            unbound_anim::MotionCategory::SurfaceFade,
-                            false,
-                        ) {
+                        demo.split_crossfade = if policy
+                            .should_snap_for(unbound_anim::MotionCategory::SurfaceFade, false)
+                        {
                             1.0
                         } else {
                             0.0

@@ -1075,6 +1075,7 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.motion_policy,
             unbound_anim::PresenceSuppressionReason::NONE,
         );
+        self.replay_and_capture_split_pane_ghosts();
         if self.layout_transitions.has_active_animations()
             || self.overlay_motion.has_active_animations()
         {
@@ -1167,5 +1168,144 @@ impl<A: Application> AppRuntime<A> {
             );
         }
         self.pending = pending;
+    }
+
+    /// 帧尾重放活跃的对称可折叠分栏 / 动态多栏只读退场与方向切换 Ghost 快照，
+    /// 并采集本帧存活槽位的真实 `(bounds, primitives)` 供下一帧关闭或方向切换复用。
+    fn replay_and_capture_split_pane_ghosts(&mut self) {
+        let (collapsible_snaps, dynamic_snaps) = {
+            let mut anims = self.active_content_animations.borrow_mut();
+            (
+                core::mem::take(&mut anims.collapsible_split_snapshots),
+                core::mem::take(&mut anims.dynamic_split_snapshots),
+            )
+        };
+        if collapsible_snaps.is_empty() && dynamic_snaps.is_empty() {
+            return;
+        }
+        let policy = self.ctx.motion_policy;
+        let prim_union_rect = |slice: &[unbound_gpu::data::GpuPrimitiveInstance],
+                               fallback: Rect| {
+            let mut min_x = f32::INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
+            for p in slice {
+                if p.size[0] <= 0.0 || p.size[1] <= 0.0 {
+                    continue;
+                }
+                min_x = min_x.min(p.local_pos[0]);
+                min_y = min_y.min(p.local_pos[1]);
+                max_x = max_x.max(p.local_pos[0] + p.size[0]);
+                max_y = max_y.max(p.local_pos[1] + p.size[1]);
+            }
+            if min_x.is_finite() && min_y.is_finite() && max_x > min_x && max_y > min_y {
+                Rect::new(min_x, min_y, max_x - min_x, max_y - min_y)
+            } else {
+                fallback
+            }
+        };
+
+        let mut store = self.widget_state.borrow_mut();
+        for (effective_key, slot_key, fallback_bounds, z_base) in collapsible_snaps {
+            let Some(st) = store.get_mut::<crate::CollapsiblePaneRuntimeState>(effective_key)
+            else {
+                continue;
+            };
+            // 1. 重放关闭退场 Ghost（仅当真实子树已卸载且退场活跃时重放，严防双影）。
+            if st.is_ghost_exiting() && st.ghost_payload().is_active() {
+                let op = st.ghost_exit_opacity(policy);
+                crate::presence::replay_ghost_payload_into_collector(
+                    &mut self.collector,
+                    st.ghost_payload(),
+                    z_base,
+                    op,
+                );
+            }
+            // 2. 重放方向切换 CrossFade 退场 Ghost。
+            if st.is_orientation_fading() && st.orientation_fade().outgoing_ghost().is_active() {
+                let op = st.orientation_fade().outgoing_opacity();
+                crate::presence::replay_ghost_payload_into_collector(
+                    &mut self.collector,
+                    st.orientation_fade().outgoing_ghost(),
+                    z_base,
+                    op,
+                );
+            }
+            // 3. 采集本帧槽位真实图元切片与边界矩形供下帧关闭/方向切换复用。
+            if let Some(&(start, end)) = self.collector.node_spans.get(&slot_key) {
+                let s = (start as usize).min(self.collector.primitives.len());
+                let e = (end as usize).min(self.collector.primitives.len());
+                if e > s {
+                    let slice = &self.collector.primitives[s..e];
+                    let bounds = prim_union_rect(slice, fallback_bounds);
+                    st.record_slot_snapshot(bounds, slice);
+                }
+            }
+        }
+
+        for snap in dynamic_snaps {
+            let crate::DynamicSplitSnapshotEntry {
+                effective_key,
+                container_key,
+                container_policy,
+                pane_meta,
+                z_base,
+            } = snap;
+            let Some(st) = store.get_mut::<crate::DynamicSplitPanesRuntimeState>(effective_key)
+            else {
+                continue;
+            };
+            // 1. 重放被移除分栏的只读 Ghost 退场载荷。
+            for exiting in st.exiting_panes() {
+                if !exiting.ghost.is_active() {
+                    continue;
+                }
+                let sample = exiting.motion.sample(
+                    unbound_anim::MotionCategory::LayoutTransition,
+                    unbound_anim::MotionCategory::SurfaceFade,
+                    policy,
+                );
+                crate::presence::replay_ghost_payload_into_collector(
+                    &mut self.collector,
+                    &exiting.ghost,
+                    z_base,
+                    sample.opacity,
+                );
+            }
+            // 2. 重放方向切换 CrossFade 退场 Ghost。
+            if st.orientation_fade().is_active()
+                && st.orientation_fade().outgoing_ghost().is_active()
+            {
+                let op = st.orientation_fade().outgoing_opacity();
+                crate::presence::replay_ghost_payload_into_collector(
+                    &mut self.collector,
+                    st.orientation_fade().outgoing_ghost(),
+                    z_base,
+                    op,
+                );
+            }
+            // 3. 采集容器及每个存活分栏槽位的真实边界矩形与只读图元切片。
+            if let Some(&(start, end)) = self.collector.node_spans.get(&container_key) {
+                let s = (start as usize).min(self.collector.primitives.len());
+                let e = (end as usize).min(self.collector.primitives.len());
+                if e > s {
+                    let slice = &self.collector.primitives[s..e];
+                    let bounds = prim_union_rect(slice, Rect::ZERO);
+                    st.record_container_snapshot(bounds, slice, container_policy);
+                }
+            }
+            for (pane_key, pane_policy) in pane_meta {
+                if let Some(&(start, end)) = self.collector.node_spans.get(&pane_key) {
+                    let s = (start as usize).min(self.collector.primitives.len());
+                    let e = (end as usize).min(self.collector.primitives.len());
+                    if e > s {
+                        let slice = &self.collector.primitives[s..e];
+                        let bounds = prim_union_rect(slice, Rect::ZERO);
+                        st.record_pane_snapshot(pane_key, bounds, slice, pane_policy);
+                    }
+                }
+            }
+        }
     }
 }

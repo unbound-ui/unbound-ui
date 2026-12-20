@@ -19,7 +19,8 @@ use std::fmt;
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_anim::{
     DurationToken, GhostPolicy, MAX_ANIMATED_ITEMS, MotionCategory, MotionPolicy, MotionToken,
-    PresenceMotion, PresenceMotionOptions, PresencePhase, PresenceSample, PresenceSuppressionReason,
+    PresenceMotion, PresenceMotionOptions, PresencePhase, PresenceSample,
+    PresenceSuppressionReason,
 };
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_math::Rect;
@@ -144,6 +145,67 @@ impl GhostSnapshotPayload {
     #[inline]
     pub fn clear(&mut self) {
         *self = Self::Suppressed;
+    }
+}
+
+/// 构造一个安全的壳层占位淡出图元（零外部纹理句柄、零原始子图元引用）。
+#[must_use]
+pub(crate) fn make_shell_placeholder_prim(
+    bounds: Rect,
+    z: u16,
+    opacity: f32,
+) -> GpuPrimitiveInstance {
+    let r = unbound_math::f16::f32_to_f16(6.0);
+    GpuPrimitiveInstance {
+        local_pos: [bounds.origin.x, bounds.origin.y],
+        size: [bounds.size.x.max(0.0), bounds.size.y.max(0.0)],
+        corner_radii: [r, r, r, r],
+        fill_token_or_uv: u32::from(unbound_theme::Token::SURFACE.raw()),
+        z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(z, opacity.clamp(0.0, 1.0)),
+        prim_type_and_flags: u32::from(unbound_gpu::data::PrimType::RoundedRect as u8),
+        clip_idx: unbound_gpu::data::CLIP_NONE,
+        ..Default::default()
+    }
+}
+
+/// 将只读 [`GhostSnapshotPayload`] 重放进 `SceneCollector`（支持 `Snapshot` 与 `ShellPlaceholder`）。
+pub(crate) fn replay_ghost_payload_into_collector(
+    collector: &mut unbound_widgets::SceneCollector,
+    payload: &GhostSnapshotPayload,
+    z_fallback: u16,
+    opacity_scale: f32,
+) -> usize {
+    let op = opacity_scale.clamp(0.0, 1.0);
+    if op <= 1e-4 {
+        return 0;
+    }
+    match payload {
+        GhostSnapshotPayload::Suppressed => 0,
+        GhostSnapshotPayload::ShellPlaceholder { bounds } => {
+            if bounds.size.x <= 0.0 || bounds.size.y <= 0.0 {
+                return 0;
+            }
+            collector
+                .primitives
+                .push(make_shell_placeholder_prim(*bounds, z_fallback, op));
+            1
+        }
+        GhostSnapshotPayload::Snapshot {
+            bounds: _,
+            primitives,
+        } => {
+            let clip_idx = collector.active_clip_index();
+            let tx_idx = collector.active_transform_index();
+            for &raw in primitives {
+                let mut p = raw;
+                p.clip_idx = clip_idx;
+                p.transform_idx = tx_idx;
+                let scaled = (p.opacity() * op).clamp(0.0, 1.0);
+                p.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(p.depth_u16(), scaled);
+                collector.primitives.push(p);
+            }
+            primitives.len()
+        }
     }
 }
 
@@ -829,6 +891,9 @@ pub struct DynamicSplitPanesRuntimeState {
     reorder_duration: f32,
     orientation_fade: OrientationCrossFadeState,
     needs_layout_align: bool,
+    last_container_bounds: Rect,
+    last_container_primitives: Vec<GpuPrimitiveInstance>,
+    last_pane_snapshots: FxHashMap<u64, (Rect, Vec<GpuPrimitiveInstance>)>,
 }
 
 impl DynamicSplitPanesRuntimeState {
@@ -836,6 +901,43 @@ impl DynamicSplitPanesRuntimeState {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 记录上一帧容器整体只读图元快照（用于方向切换交叉淡出）。
+    pub fn record_container_snapshot(
+        &mut self,
+        bounds: Rect,
+        primitives: &[GpuPrimitiveInstance],
+        policy: GhostPolicy,
+    ) {
+        self.last_container_bounds = bounds;
+        if policy.captures_primitives() {
+            self.last_container_primitives.clear();
+            self.last_container_primitives.extend_from_slice(primitives);
+        } else {
+            self.last_container_primitives.clear();
+        }
+    }
+
+    /// 记录上一帧单个分栏槽位的只读图元快照（用于分栏移除 Ghost 退场）。
+    pub fn record_pane_snapshot(
+        &mut self,
+        pane_key: u64,
+        bounds: Rect,
+        primitives: &[GpuPrimitiveInstance],
+        policy: GhostPolicy,
+    ) {
+        let entry = self
+            .last_pane_snapshots
+            .entry(pane_key)
+            .or_insert_with(|| (Rect::ZERO, Vec::new()));
+        entry.0 = bounds;
+        if policy.captures_primitives() {
+            entry.1.clear();
+            entry.1.extend_from_slice(primitives);
+        } else {
+            entry.1.clear();
+        }
     }
 
     /// 对账当前帧声明式稳定 `pane_key` 列表。
@@ -846,6 +948,13 @@ impl DynamicSplitPanesRuntimeState {
         policy: MotionPolicy,
         external_suppression: PresenceSuppressionReason,
     ) -> DynamicSplitPanesSyncOutcome {
+        let mut seen_keys = FxHashSet::with_capacity_and_hasher(panes.len(), Default::default());
+        for &(k, _) in panes {
+            debug_assert!(
+                seen_keys.insert(k),
+                "DynamicSplitPanesRuntimeState::sync_panes: duplicate pane_key {k:#x}"
+            );
+        }
         let mut suppression = external_suppression;
         if config.suppressed {
             suppression |= PresenceSuppressionReason::DRAG_PREEMPT;
@@ -863,8 +972,8 @@ impl DynamicSplitPanesRuntimeState {
             config.ghost_policy,
             policy,
             suppression,
-            Rect::ZERO,
-            &[],
+            self.last_container_bounds,
+            &self.last_container_primitives,
         );
 
         let current_order: Vec<u64> = panes.iter().map(|(k, _)| *k).collect();
@@ -902,9 +1011,8 @@ impl DynamicSplitPanesRuntimeState {
             .map(|(i, &k)| (k, i))
             .collect();
 
-        let mut animated_budget = self.entering_panes.len()
-            + self.exiting_panes.len()
-            + self.reordering_keys.len();
+        let mut animated_budget =
+            self.entering_panes.len() + self.exiting_panes.len() + self.reordering_keys.len();
 
         // 1. 移除分栏：立即进入只读 Ghost 退场队列（受 MAX_ANIMATED_ITEMS 护栏限制）。
         let removed_keys: Vec<u64> = self
@@ -916,6 +1024,7 @@ impl DynamicSplitPanesRuntimeState {
         for removed_key in removed_keys {
             self.entering_panes.remove(&removed_key);
             self.reordering_keys.remove(&removed_key);
+            let prev_snapshot = self.last_pane_snapshots.remove(&removed_key);
             let pane_policy = self
                 .last_policies
                 .get(&removed_key)
@@ -939,7 +1048,11 @@ impl DynamicSplitPanesRuntimeState {
                 suppression,
             );
             if outcome.keep_animating {
-                let ghost = GhostSnapshotPayload::capture_for_policy(pane_policy, Rect::ZERO, &[]);
+                let (pane_bounds, pane_prims) = prev_snapshot
+                    .as_ref()
+                    .map_or((Rect::ZERO, &[][..]), |(b, p)| (*b, p.as_slice()));
+                let ghost =
+                    GhostSnapshotPayload::capture_for_policy(pane_policy, pane_bounds, pane_prims);
                 if ghost.is_active() {
                     self.exiting_panes.retain(|e| e.key != removed_key);
                     self.exiting_panes.push(DynamicExitingPane {

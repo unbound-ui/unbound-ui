@@ -821,7 +821,10 @@ impl PresenceDynamicSplitDemoState {
             MotionPolicy::normal()
         };
         if self.disable_movement {
-            policy = policy.with_category(MotionCategory::Movement, CategoryMotionPolicy::new(false, 1.0));
+            policy = policy.with_category(
+                MotionCategory::Movement,
+                CategoryMotionPolicy::new(false, 1.0),
+            );
         }
         if self.disable_fade {
             policy = policy.with_category(

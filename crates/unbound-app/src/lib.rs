@@ -8048,6 +8048,20 @@ pub(crate) struct ActiveContentAnimations {
     /// 活跃加载门控中下一次离散阈值唤醒的精确剩余时长（绝不为 `Duration::ZERO`）。
     pub(crate) loading_discrete_wake: Option<Duration>,
     pub(crate) ready_scroll_keys: Vec<unbound_widgets::PersistKey>,
+    /// 本帧挂载的对称可折叠分栏快照元数据：`(effective_key, slot_key, fallback_bounds, z_base)`。
+    pub(crate) collapsible_split_snapshots: Vec<(u64, u64, Rect, u16)>,
+    /// 本帧挂载的动态多栏快照元数据。
+    pub(crate) dynamic_split_snapshots: Vec<DynamicSplitSnapshotEntry>,
+}
+
+/// 单帧动态多栏快照采集与退场重放元数据。
+#[derive(Debug)]
+pub(crate) struct DynamicSplitSnapshotEntry {
+    pub(crate) effective_key: u64,
+    pub(crate) container_key: u64,
+    pub(crate) container_policy: unbound_anim::GhostPolicy,
+    pub(crate) pane_meta: Vec<(u64, unbound_anim::GhostPolicy)>,
+    pub(crate) z_base: u16,
 }
 
 impl ActiveContentAnimations {
@@ -8064,6 +8078,8 @@ impl ActiveContentAnimations {
         self.has_continuous = false;
         self.loading_discrete_wake = None;
         self.ready_scroll_keys.clear();
+        self.collapsible_split_snapshots.clear();
+        self.dynamic_split_snapshots.clear();
     }
 
     pub(crate) fn record_discrete_wake_ms(&mut self, ms: u32) {
@@ -17695,10 +17711,9 @@ impl<'a> ViewBuilder<'a> {
         };
         let (sample, is_active, last_suppression, target_present, ghost_policy, immediate_cb) = {
             let mut store = self.widget_state.borrow_mut();
-            let st = store.use_state_or_init::<PresenceRuntimeState>(
-                effective_key,
-                || PresenceRuntimeState::new(open, options),
-            );
+            let st = store.use_state_or_init::<PresenceRuntimeState>(effective_key, || {
+                PresenceRuntimeState::new(open, options)
+            });
             let cb = st.sync_declarative(open, options, false, policy, suppression, None);
             (
                 st.sample(policy),
@@ -17720,8 +17735,7 @@ impl<'a> ViewBuilder<'a> {
             anims.has_continuous = true;
         }
         let should_mount_live = target_present;
-        let should_emit_ghost =
-            !should_mount_live && is_active && ghost_policy.allows_ghost();
+        let should_emit_ghost = !should_mount_live && is_active && ghost_policy.allows_ghost();
         PresenceMotionOutput {
             sample,
             ghost_policy,
@@ -17814,12 +17828,24 @@ impl<'a> ViewBuilder<'a> {
         if let Some((settled_open, cb)) = immediate_cb {
             cb(settled_open);
         }
-        if is_animating {
+        {
+            let slot_key = match side {
+                unbound_widgets::SplitSide::First => collapsible_split_first_key(key),
+                unbound_widgets::SplitSide::Second => collapsible_split_second_key(key),
+            };
             let mut anims = self.active_content_animations.borrow_mut();
-            if !anims.collapsible_panes.contains(&effective_key) {
+            if is_animating && !anims.collapsible_panes.contains(&effective_key) {
                 anims.collapsible_panes.push(effective_key);
             }
-            anims.has_continuous = true;
+            if is_animating {
+                anims.has_continuous = true;
+            }
+            anims.collapsible_split_snapshots.push((
+                effective_key,
+                slot_key,
+                clamped_desc.rect,
+                self.z_base,
+            ));
         }
 
         let is_horizontal = split_pane.desc.is_horizontal();
@@ -17840,7 +17866,11 @@ impl<'a> ViewBuilder<'a> {
                     main_desc.flex_basis = Dim::px(0.0);
                     match side {
                         unbound_widgets::SplitSide::First => {
-                            inner_ui.container(collapsible_split_second_key(key), main_desc, second);
+                            inner_ui.container(
+                                collapsible_split_second_key(key),
+                                main_desc,
+                                second,
+                            );
                         }
                         unbound_widgets::SplitSide::Second => {
                             inner_ui.container(collapsible_split_first_key(key), main_desc, first);
@@ -17995,12 +18025,24 @@ impl<'a> ViewBuilder<'a> {
                 .collect();
             (outcome, ops)
         };
-        if sync_outcome.is_transitioning {
+        {
             let mut anims = self.active_content_animations.borrow_mut();
-            if !anims.dynamic_split_panes.contains(&effective_key) {
+            if sync_outcome.is_transitioning && !anims.dynamic_split_panes.contains(&effective_key)
+            {
                 anims.dynamic_split_panes.push(effective_key);
             }
-            anims.has_continuous = true;
+            if sync_outcome.is_transitioning {
+                anims.has_continuous = true;
+            }
+            anims
+                .dynamic_split_snapshots
+                .push(DynamicSplitSnapshotEntry {
+                    effective_key,
+                    container_key: key,
+                    container_policy: config.ghost_policy,
+                    pane_meta,
+                    z_base: self.z_base,
+                });
         }
 
         let is_horizontal = matches!(
@@ -18102,10 +18144,9 @@ impl<'a> ViewBuilder<'a> {
         };
         let (sample, is_animating, immediate_cb) = {
             let mut store = self.widget_state.borrow_mut();
-            let st = store.use_state_or_init::<PresenceRuntimeState>(
-                effective_key,
-                || PresenceRuntimeState::new(open, presence_opts),
-            );
+            let st = store.use_state_or_init::<PresenceRuntimeState>(effective_key, || {
+                PresenceRuntimeState::new(open, presence_opts)
+            });
             let cb = st.sync_declarative(
                 open,
                 presence_opts,
@@ -18132,13 +18173,14 @@ impl<'a> ViewBuilder<'a> {
         } else {
             0.0
         };
-        let collapsed_extent = if options.collapsed_extent.is_finite() && options.collapsed_extent > 0.0 {
-            options.collapsed_extent.min(target_extent)
-        } else {
-            0.0
-        };
+        let collapsed_extent =
+            if options.collapsed_extent.is_finite() && options.collapsed_extent > 0.0 {
+                options.collapsed_extent.min(target_extent)
+            } else {
+                0.0
+            };
         let has_compact_collapsed = collapsed_extent > 0.0;
-        let mount_content = has_compact_collapsed || open || (is_animating && has_compact_collapsed);
+        let mount_content = has_compact_collapsed || open;
         let is_horizontal = matches!(
             side,
             unbound_widgets::DrawerSide::Left | unbound_widgets::DrawerSide::Right
@@ -30418,6 +30460,7 @@ impl<A: Application> AppRuntime<A> {
                 )
             };
             let mut paint_changed = false;
+            let mut zero_layout_paint_changed = false;
             let mut layout_changed = false;
             let mut still_continuous = false;
             let mut next_discrete_wake_ms: Option<u32> = None;
@@ -30520,7 +30563,7 @@ impl<A: Application> AppRuntime<A> {
                             layout_changed = true;
                             paint_changed = true;
                         } else if outcome.changed {
-                            paint_changed = true;
+                            zero_layout_paint_changed = true;
                         }
                         if outcome.still_animating {
                             still_continuous = true;
@@ -30579,13 +30622,10 @@ impl<A: Application> AppRuntime<A> {
                             let _ = st.snap_to_target();
                             continue;
                         }
-                        let outcome = st.step(
-                            step,
-                            policy,
-                            unbound_anim::PresenceSuppressionReason::NONE,
-                        );
+                        let outcome =
+                            st.step(step, policy, unbound_anim::PresenceSuppressionReason::NONE);
                         if outcome.changed {
-                            paint_changed = true;
+                            zero_layout_paint_changed = true;
                         }
                         if outcome.still_animating {
                             still_continuous = true;
@@ -30608,7 +30648,7 @@ impl<A: Application> AppRuntime<A> {
                             layout_changed = true;
                             paint_changed = true;
                         } else if changed {
-                            paint_changed = true;
+                            zero_layout_paint_changed = true;
                         }
                         if still_anim {
                             still_continuous = true;
@@ -30645,6 +30685,11 @@ impl<A: Application> AppRuntime<A> {
                 content_anim_dirty = content_anim_dirty.merge(flags);
             } else if paint_changed {
                 self.force_rebuild = true;
+                self.mark(DirtyFlags::PAINT);
+                content_anim_dirty = content_anim_dirty.merge(DirtyFlags::PAINT);
+            } else if zero_layout_paint_changed {
+                // 纯视觉过渡帧（Ghost / GPU translate / opacity）严格走 Tier1ZeroLayout：
+                // 仅置位 `DirtyFlags::PAINT`，绝不触发 `force_rebuild` 或 Taffy 重排。
                 self.mark(DirtyFlags::PAINT);
                 content_anim_dirty = content_anim_dirty.merge(DirtyFlags::PAINT);
             }
@@ -43136,7 +43181,6 @@ mod tests {
             "downward wheel inside flex_grow column must advance scroll_y > 0, got {scroll_y}"
         );
     }
-
 
     #[test]
     fn overlay_layer_z_places_tooltip_in_topmost_and_shares_popup_stack_order() {

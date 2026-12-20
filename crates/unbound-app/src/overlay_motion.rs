@@ -65,6 +65,8 @@ pub(crate) struct OverlayGhostSnapshot {
     pub edge: SlideEdge,
     /// 关闭前锁定的原子 Z 序基址（重放期间严格钳制在 `[z_base, z_base + 63]`）。
     pub z_base: u16,
+    /// 是否以安全壳层占位矩形淡出（`GhostPolicy::ShellPlaceholder`，零原始图元/外部纹理）。
+    pub shell_placeholder: bool,
 }
 
 /// 活跃/已收敛弹层条目状态。
@@ -142,8 +144,7 @@ pub(crate) fn intersect_rect(a: Rect, b: Rect) -> Option<Rect> {
     let min_y = a.origin.y.max(b.origin.y);
     let max_x = a.max().x.min(b.max().x);
     let max_y = a.max().y.min(b.max().y);
-    (max_x > min_x && max_y > min_y)
-        .then(|| Rect::new(min_x, min_y, max_x - min_x, max_y - min_y))
+    (max_x > min_x && max_y > min_y).then(|| Rect::new(min_x, min_y, max_x - min_x, max_y - min_y))
 }
 
 /// 计算阴影保护裁剪框（`POPUP_SLIDE_SHADOW_BLEED_DP = 32.0`）与父级裁剪框的交集。
@@ -371,7 +372,10 @@ impl OverlayMotionRuntime {
             if fully_clipped {
                 continue;
             }
-            if ghost.primitives.is_empty() && ghost.canvas_primitives.is_empty() {
+            if !ghost.shell_placeholder
+                && ghost.primitives.is_empty()
+                && ghost.canvas_primitives.is_empty()
+            {
                 continue;
             }
             Self::replay_ghost_into_collector(collector, ghost, sample);
@@ -458,17 +462,32 @@ impl OverlayMotionRuntime {
 
         let opacity_scale = sample.opacity.clamp(0.0, 1.0);
         if opacity_scale > 1e-4 {
-            for &raw in &ghost.primitives {
-                let mut p = clamp_ghost_primitive_z_and_opacity(raw, ghost.z_base, opacity_scale);
-                p.clip_idx = clip_idx;
-                p.transform_idx = tx_idx;
-                collector.primitives.push(p);
-            }
-            for &raw in &ghost.canvas_primitives {
-                let mut p = clamp_ghost_primitive_z_and_opacity(raw, ghost.z_base, opacity_scale);
-                p.clip_idx = clip_idx;
-                p.transform_idx = tx_idx;
-                collector.canvas_primitives.push(p);
+            if ghost.shell_placeholder {
+                if ghost.panel_rect.size.x > 0.0 && ghost.panel_rect.size.y > 0.0 {
+                    let mut p = crate::presence::make_shell_placeholder_prim(
+                        ghost.panel_rect,
+                        ghost.z_base,
+                        opacity_scale,
+                    );
+                    p.clip_idx = clip_idx;
+                    p.transform_idx = tx_idx;
+                    collector.primitives.push(p);
+                }
+            } else {
+                for &raw in &ghost.primitives {
+                    let mut p =
+                        clamp_ghost_primitive_z_and_opacity(raw, ghost.z_base, opacity_scale);
+                    p.clip_idx = clip_idx;
+                    p.transform_idx = tx_idx;
+                    collector.primitives.push(p);
+                }
+                for &raw in &ghost.canvas_primitives {
+                    let mut p =
+                        clamp_ghost_primitive_z_and_opacity(raw, ghost.z_base, opacity_scale);
+                    p.clip_idx = clip_idx;
+                    p.transform_idx = tx_idx;
+                    collector.canvas_primitives.push(p);
+                }
             }
         }
 
@@ -589,7 +608,7 @@ impl OverlayMotionRuntime {
         policy: MotionPolicy,
     ) {
         if driving_category(policy).is_none()
-            || !ghost_policy.captures_primitives()
+            || !ghost_policy.allows_ghost()
             || self.frame_suppression.suppresses_exit()
         {
             if let Some(entry) = self.entries.get_mut(&panel_key) {
@@ -603,6 +622,7 @@ impl OverlayMotionRuntime {
         if !entry.live_mounted {
             return;
         }
+        let is_shell_placeholder = ghost_policy == GhostPolicy::ShellPlaceholder;
         let restore_opacity = pushed_opacity.is_finite()
             && pushed_opacity > 0.01
             && (pushed_opacity - 1.0).abs() > 1e-4;
@@ -626,10 +646,13 @@ impl OverlayMotionRuntime {
             parent_clip_rect,
             edge,
             z_base,
+            shell_placeholder: is_shell_placeholder,
             ..Default::default()
         };
-        normalize(primitives, &mut ghost.primitives);
-        normalize(canvas_primitives, &mut ghost.canvas_primitives);
+        if !is_shell_placeholder {
+            normalize(primitives, &mut ghost.primitives);
+            normalize(canvas_primitives, &mut ghost.canvas_primitives);
+        }
 
         entry.panel_rect = panel_rect;
         entry.parent_clip_rect = parent_clip_rect;
@@ -715,9 +738,7 @@ impl OverlayMotionRuntime {
     #[cfg(test)]
     #[must_use]
     pub(crate) fn is_live_mounted(&self, panel_key: u64) -> bool {
-        self.entries
-            .get(&panel_key)
-            .is_some_and(|e| e.live_mounted)
+        self.entries.get(&panel_key).is_some_and(|e| e.live_mounted)
     }
 
     /// 查询指定 `panel_key` 当前生命周期阶段。
@@ -776,25 +797,12 @@ impl OverlayMotionRuntime {
 }
 
 /// 弹层滑出作用域的栈平衡守卫（确保 `pop_opacity` → `pop_transform` → `pop_clip` 严格逆序出栈）。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub(crate) struct PopupSlideScopeGuard {
     pushed_clip: bool,
     pushed_transform: bool,
     pushed_opacity: bool,
-    pushed_opacity_value: f32_wrapper::F32Wrap,
-}
-
-mod f32_wrapper {
-    #[derive(Copy, Clone, Debug, PartialEq)]
-    pub(crate) struct F32Wrap(pub f32);
-
-    impl Default for F32Wrap {
-        fn default() -> Self {
-            Self(1.0)
-        }
-    }
-
-    impl Eq for F32Wrap {}
+    pushed_opacity_value: Option<f32>,
 }
 
 impl PopupSlideScopeGuard {
@@ -802,7 +810,10 @@ impl PopupSlideScopeGuard {
     #[inline]
     #[must_use]
     pub(crate) const fn pushed_opacity(&self) -> f32 {
-        self.pushed_opacity_value.0
+        match self.pushed_opacity_value {
+            Some(v) => v,
+            None => 1.0,
+        }
     }
 
     /// 按与入栈严格相反的顺序弹出作用域状态。
@@ -847,7 +858,7 @@ pub(crate) fn push_popup_slide_scope(
     if sample.opacity < 0.9999 {
         collector.push_opacity(sample.opacity);
         guard.pushed_opacity = true;
-        guard.pushed_opacity_value = f32_wrapper::F32Wrap(sample.opacity);
+        guard.pushed_opacity_value = Some(sample.opacity);
     }
     guard
 }
@@ -1052,7 +1063,10 @@ mod tests {
         let z_base: u16 = 4096;
 
         // 帧 1：打开并采集带图元（含超出 z_base+63 的异常测试图元与正常图元）与毛玻璃背板的弹层。
-        rt.begin_frame_with_context(Some(Vec2::new(1280.0, 720.0)), PresenceSuppressionReason::NONE);
+        rt.begin_frame_with_context(
+            Some(Vec2::new(1280.0, 720.0)),
+            PresenceSuppressionReason::NONE,
+        );
         with_popup_slide_scope_with_z(
             &mut rt,
             &mut collector,
@@ -1065,7 +1079,8 @@ mod tests {
             |c| {
                 c.primitives.push(make_test_prim(z_base + 5, 1.0));
                 c.primitives.push(make_test_prim(z_base + 200, 1.0));
-                c.primitives.push(make_test_prim(z_base.saturating_sub(50), 1.0));
+                c.primitives
+                    .push(make_test_prim(z_base.saturating_sub(50), 1.0));
             },
         );
         rt.end_frame_and_replay(&mut collector, policy, PresenceSuppressionReason::NONE);
@@ -1079,15 +1094,24 @@ mod tests {
         collector.regions.clear();
         collector.backdrops.clear();
 
-        rt.begin_frame_with_context(Some(Vec2::new(1280.0, 720.0)), PresenceSuppressionReason::NONE);
+        rt.begin_frame_with_context(
+            Some(Vec2::new(1280.0, 720.0)),
+            PresenceSuppressionReason::NONE,
+        );
         let replayed =
             rt.end_frame_and_replay(&mut collector, policy, PresenceSuppressionReason::NONE);
         assert_eq!(replayed, 1);
         assert!(rt.is_ghost_active(panel_key));
         assert!(!rt.is_live_mounted(panel_key));
         assert!(rt.has_active_animations());
-        assert!(collector.regions.is_empty(), "exit ghost must emit zero HitRegions");
-        assert!(collector.backdrops.is_empty(), "exit ghost must emit zero BackdropRequests");
+        assert!(
+            collector.regions.is_empty(),
+            "exit ghost must emit zero HitRegions"
+        );
+        assert!(
+            collector.backdrops.is_empty(),
+            "exit ghost must emit zero BackdropRequests"
+        );
         assert_eq!(collector.primitives.len(), 3);
         for p in &collector.primitives {
             let z = p.depth_u16();
@@ -1102,7 +1126,10 @@ mod tests {
         let mid = rt.tick(0.060, policy);
         assert!(mid.active);
         collector.primitives.clear();
-        rt.begin_frame_with_context(Some(Vec2::new(1280.0, 720.0)), PresenceSuppressionReason::NONE);
+        rt.begin_frame_with_context(
+            Some(Vec2::new(1280.0, 720.0)),
+            PresenceSuppressionReason::NONE,
+        );
         let replayed_mid =
             rt.end_frame_and_replay(&mut collector, policy, PresenceSuppressionReason::NONE);
         assert_eq!(replayed_mid, 1);
@@ -1311,7 +1338,10 @@ mod tests {
         // 4. Resize 或 DATASET_EPOCH_CHANGE 立即清空退场 Ghost。
         let normal = MotionPolicy::normal();
         let mut rt4 = OverlayMotionRuntime::new();
-        rt4.begin_frame_with_context(Some(Vec2::new(1000.0, 700.0)), PresenceSuppressionReason::NONE);
+        rt4.begin_frame_with_context(
+            Some(Vec2::new(1000.0, 700.0)),
+            PresenceSuppressionReason::NONE,
+        );
         with_popup_slide_scope_with_z(
             &mut rt4,
             &mut collector,
@@ -1326,7 +1356,10 @@ mod tests {
         rt4.end_frame_and_replay(&mut collector, normal, PresenceSuppressionReason::NONE);
         let _ = rt4.tick(0.20, normal);
 
-        rt4.begin_frame_with_context(Some(Vec2::new(1000.0, 700.0)), PresenceSuppressionReason::NONE);
+        rt4.begin_frame_with_context(
+            Some(Vec2::new(1000.0, 700.0)),
+            PresenceSuppressionReason::NONE,
+        );
         assert_eq!(
             rt4.end_frame_and_replay(&mut collector, normal, PresenceSuppressionReason::NONE),
             1
@@ -1334,7 +1367,10 @@ mod tests {
         assert!(rt4.is_ghost_active(0x7004));
 
         // 触发视口 Resize -> Ghost 立即清空。
-        rt4.begin_frame_with_context(Some(Vec2::new(1280.0, 720.0)), PresenceSuppressionReason::NONE);
+        rt4.begin_frame_with_context(
+            Some(Vec2::new(1280.0, 720.0)),
+            PresenceSuppressionReason::NONE,
+        );
         assert_eq!(rt4.active_ghost_count(), 0);
         assert!(!rt4.has_active_animations());
     }
@@ -1437,5 +1473,50 @@ mod tests {
         assert_eq!(collector.backdrops[0].rect.origin.y, panel_rect.origin.y);
         assert!(collector.backdrops[0].rect.height() < panel_rect.height());
         assert!(collector.backdrops[0].opacity > 0.0 && collector.backdrops[0].opacity < 1.0);
+    }
+
+    #[test]
+    fn shell_placeholder_ghost_fades_out_without_capturing_raw_primitives() {
+        let mut rt = OverlayMotionRuntime::new();
+        let policy = MotionPolicy::normal();
+        let mut collector = SceneCollector::new(1);
+        let key = 0x7001;
+        let rect = Rect::new(40.0, 60.0, 180.0, 120.0);
+
+        // 帧 1：ShellPlaceholder 策略弹层挂载并产生原始图元。
+        rt.begin_frame();
+        with_popup_slide_scope_with_z(
+            &mut rt,
+            &mut collector,
+            policy,
+            key,
+            rect,
+            SlideEdge::FromTop,
+            3072,
+            GhostPolicy::ShellPlaceholder,
+            |c| c.primitives.push(make_test_prim(3075, 1.0)),
+        );
+        rt.end_frame_and_replay(&mut collector, policy, PresenceSuppressionReason::NONE);
+        let _ = rt.tick(0.20, policy);
+
+        // 帧 2：弹层关闭 -> 不得退化为 0ms 瞬切，必须以单张安全壳层占位图元淡出（不含原始图元）。
+        collector.primitives.clear();
+        rt.begin_frame();
+        let replayed =
+            rt.end_frame_and_replay(&mut collector, policy, PresenceSuppressionReason::NONE);
+        assert_eq!(replayed, 1);
+        assert!(rt.is_ghost_active(key));
+        assert_eq!(collector.primitives.len(), 1);
+        assert_eq!(
+            collector.primitives[0].local_pos,
+            [rect.origin.x, rect.origin.y]
+        );
+        assert_eq!(collector.primitives[0].size, [rect.size.x, rect.size.y]);
+        assert_eq!(collector.primitives[0].depth_u16(), 3072);
+
+        // 推进至收敛 -> 占位 Ghost 自动释放并停表。
+        let _ = rt.tick(0.25, policy);
+        assert!(!rt.has_active_animations());
+        assert_eq!(rt.active_ghost_count(), 0);
     }
 }
