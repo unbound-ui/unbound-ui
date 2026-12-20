@@ -44,8 +44,11 @@ pub(super) fn render_appearance_module(
 ) {
     let mod_key = mix_key(root_key, 0xa99e_a200);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
-    // 9 张核心外观设置卡（外框主宽度、外扩贴合间距、焦点显示策略已独立拆分）统一收敛入 SettingsCardGroup，保持 Win11 规范 3px 外框间距。
-    page.card_group(mix_key(mod_key, 0x057a_c400), |stack| {
+    // 分节 1：主题与材质（3 张卡片：应用主题预览卡、表面材质、强调色折叠卡）。
+    page.section(
+        mix_key(mod_key, 0x057a_c400),
+        strings.appearance_section_theme_material,
+        |stack| {
         stack.custom_row(mix_key(mod_key, 0x057a_c401), |col| {
             render_theme_preview_card_selector(col, mod_key, config, store, hl("appearance.theme"));
         });
@@ -92,7 +95,8 @@ pub(super) fn render_appearance_module(
 
         // 强调色可动画折叠卡片（遵循 Win11 规范：折叠头内置「跟随系统 / 手动」下拉框，展开体直出响应式 48 色板与自定义 Hex）。
         stack.custom_row(mix_key(mod_key, 0x057a_c403), |col| {
-            let accent_expanded = view_state.is_section_expanded("appearance.accent");
+            let accent_expanded =
+                view_state.is_section_expanded(BuiltinExpander::Accent.section_id());
             let is_system_accent = matches!(store_accent_mode(store), AccentMode::System);
             let accent_summary = match store_accent_mode(store) {
                 AccentMode::System => strings.accent_system.to_owned(),
@@ -112,7 +116,7 @@ pub(super) fn render_appearance_module(
 
             col.unscoped(|ui| {
                 ui.settings_expander_with_header_control_and_icon_slot(
-                    SETTINGS_EXPANDER_ACCENT_KEY,
+                    BuiltinExpander::Accent.action_key(),
                     SettingsIconSlot::fluent(FluentIcon::Palette),
                     strings.accent_label,
                     accent_summary,
@@ -300,13 +304,21 @@ pub(super) fn render_appearance_module(
                 );
             });
         });
+        },
+    );
 
+    // 分节 2：界面与交互细节（4 张卡片：圆角系统、外框与焦点折叠卡、标签宽度模式、动画折叠卡）。
+    page.section(
+        mix_key(mod_key, 0x057a_c410),
+        strings.appearance_section_details,
+        |stack| {
         // 圆角系统可动画折叠卡片（Win11 规范：保留 68px 折叠头与 28px 双基线 + 1px 分隔线，
         stack.custom_row(mix_key(mod_key, 0x057a_c404), |col| {
             // 展开体内宽屏左控右预览双栏、窄屏 < 640px 自动上下堆叠）。
             let corner_settings = store_corner_settings(store);
-            let corner_expanded = view_state.is_section_expanded("appearance.corner_system")
-                || hl("appearance.corner_system");
+            let corner_expanded =
+                view_state.is_section_expanded(BuiltinExpander::CornerSystem.section_id())
+                    || hl("appearance.corner_system");
             let effective_n = corner_settings.effective_n();
             let css_k = corner_settings.css_k();
             let viewport_w = col.viewport_rect().size.x;
@@ -352,7 +364,7 @@ pub(super) fn render_appearance_module(
             };
             col.unscoped(|ui| {
                 ui.settings_expander_with_header_control_and_icon_slot(
-                    SETTINGS_EXPANDER_CORNER_KEY,
+                    BuiltinExpander::CornerSystem.action_key(),
                     SettingsIconSlot::fluent(FluentIcon::Square),
                     strings.corner_label,
                     strings.corner_description,
@@ -589,186 +601,205 @@ pub(super) fn render_appearance_module(
             });
         });
 
-        // 外观「外框主宽度 / 外扩贴合间距 / 焦点显示策略」三组独立设置卡片（ADR-0114 / ADR-0124）：
-        // 严格对齐 Win11 设置规范与 appearance.tab_sizing 范式——独立设置项间保持 3px 外框间距，
-        // 预设下拉框末项为「自定义」，仅当处于自定义模式（或非预设值）时在同组内条件展开 180px 滑条子卡。
-        let outline_focus = store_outline_focus_settings(store);
-        let outline_metrics = outline_focus.metrics();
-        let effective_policy = outline_focus.effective_focus_visual_policy();
-
-        // 1. 独立卡片组：外框主宽度（Outline primary width）。
+        // 外观「外框与焦点」默认折叠卡片（ADR-0114 / ADR-0124 / ADR-0160）：
+        // 同族细粒度微调项（外框主宽度、外扩贴合间距、焦点显示策略）收口于默认折叠的
+        // `SettingsExpander`，头卡副标题展示实时摘要；搜索命中任一子项时自动展开。
         stack.custom_row(mix_key(mod_key, 0x057a_c405), |col| {
-            col.settings_card_group(mix_key(mod_key, 0x51), |group| {
-                let current_width = outline_metrics.selection_outline_width;
-                let width_preset_idx = match_outline_primary_width_preset(current_width);
-                let show_custom_width =
-                    view_state.outline_primary_width_custom_active || width_preset_idx.is_none();
-                let selected_idx = if show_custom_width {
-                    OUTLINE_PRIMARY_WIDTH_PRESETS.len()
-                } else {
-                    width_preset_idx.unwrap_or(0)
-                };
+            let outline_focus = store_outline_focus_settings(store);
+            let outline_metrics = outline_focus.metrics();
+            let effective_policy = outline_focus.effective_focus_visual_policy();
+            let current_width = outline_metrics.selection_outline_width;
+            let current_gap = outline_metrics.outset_gap;
+            let policy_label = match effective_policy {
+                FocusVisualPolicy::Auto | FocusVisualPolicy::Never => strings.focus_policy_auto,
+                FocusVisualPolicy::Always => strings.focus_policy_always,
+            };
+            let outline_focus_summary =
+                format!("{current_width:.1}px · {current_gap:.1}px · {policy_label}");
+            let outline_focus_expanded = view_state
+                .is_section_expanded(BuiltinExpander::OutlineFocus.section_id())
+                || view_state.highlighted_item_id.as_deref().is_some_and(|id| {
+                    matches!(
+                        id,
+                        "appearance.outline_focus"
+                            | "appearance.outline_primary_width"
+                            | "appearance.outline_primary_width.custom"
+                            | "appearance.outline_outset_gap"
+                            | "appearance.outline_outset_gap.custom"
+                            | "appearance.focus_visual_policy"
+                    )
+                });
 
-                group.card_highlighted(
-                    mix_key(mod_key, 0x511),
+            col.unscoped(|ui| {
+                ui.settings_expander_with_icon_slot(
+                    BuiltinExpander::OutlineFocus.action_key(),
                     SettingsIconSlot::fluent(FluentIcon::SelectAll),
-                    strings.outline_primary_width_label,
-                    strings.outline_primary_width_description,
-                    hl("appearance.outline_primary_width"),
-                    |right, _| {
-                        let mut options: Vec<String> = OUTLINE_PRIMARY_WIDTH_PRESETS
-                            .iter()
-                            .map(|&preset_w| format!("{preset_w:.1}px"))
-                            .collect();
-                        options.push(strings.outline_preset_custom.to_owned());
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(selected_idx);
-                        right.unscoped(|u| {
-                            u.select(SETTINGS_SELECT_OUTLINE_WIDTH_KEY, desc);
-                        });
-                    },
-                );
-
-                if show_custom_width {
-                    let width_readout = format!(
-                        "{:.2}px · {} {:.2}px · {} {:.2} / {:.2}px",
-                        current_width,
-                        strings.outline_light_focus_hint,
-                        outline_metrics.light_focus_outline_width,
-                        strings.outline_focus_ring_hint,
-                        outline_metrics.focus_ring_outer_width,
-                        outline_metrics.focus_ring_inner_width,
-                    );
-                    group.card_highlighted(
-                        mix_key(mod_key, 0x512),
-                        SettingsIconSlot::ExplicitlyIconless,
-                        strings.outline_primary_width_custom_label,
-                        width_readout,
-                        hl("appearance.outline_primary_width.custom"),
-                        |right, _| {
-                            right.row_start(mix_key(mod_key, 0x513), 8.0, |ctrls| {
-                                ctrls.text_muted(
-                                    mix_key(mod_key, 0x514),
-                                    format!("{current_width:.2}px"),
-                                    typography::font_size::BODY,
-                                );
-                                ctrls.unscoped(|u| {
-                                    let slider = SliderDesc::new(
-                                        Rect::ZERO,
-                                        strings.outline_primary_width_label,
-                                        current_width,
-                                        MIN_OUTLINE_PRIMARY_WIDTH,
-                                        MAX_OUTLINE_PRIMARY_WIDTH,
-                                    )
-                                    .with_step(0.25);
-                                    u.slider(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, slider);
-                                });
-                            });
-                        },
-                    );
-                }
-            });
-        });
-
-        // 2. 独立卡片组：外扩贴合间距（Outline outset gap）。
-        stack.custom_row(mix_key(mod_key, 0x057a_c408), |col| {
-            col.settings_card_group(mix_key(mod_key, 0x52), |group| {
-                let current_gap = outline_metrics.outset_gap;
-                let gap_preset_idx = match_outline_outset_gap_preset(current_gap);
-                let show_custom_gap =
-                    view_state.outline_outset_gap_custom_active || gap_preset_idx.is_none();
-                let selected_idx = if show_custom_gap {
-                    OUTLINE_OUTSET_GAP_PRESETS.len()
-                } else {
-                    gap_preset_idx.unwrap_or(0)
-                };
-
-                group.card_highlighted(
-                    mix_key(mod_key, 0x521),
-                    SettingsIconSlot::fluent(FluentIcon::FitToScreen),
-                    strings.outline_outset_gap_label,
-                    strings.outline_outset_gap_description,
-                    hl("appearance.outline_outset_gap"),
-                    |right, _| {
-                        let mut options: Vec<String> = OUTLINE_OUTSET_GAP_PRESETS
-                            .iter()
-                            .map(|&preset_g| format!("{preset_g:.1}px"))
-                            .collect();
-                        options.push(strings.outline_preset_custom.to_owned());
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(selected_idx);
-                        right.unscoped(|u| {
-                            u.select(SETTINGS_SELECT_OUTLINE_GAP_KEY, desc);
-                        });
-                    },
-                );
-
-                if show_custom_gap {
-                    let gap_readout = if current_gap <= 0.01 {
-                        format!("{current_gap:.2}px ({})", strings.outline_gap_flush_hint)
-                    } else {
-                        format!("{current_gap:.2}px")
-                    };
-                    group.card_highlighted(
-                        mix_key(mod_key, 0x522),
-                        SettingsIconSlot::ExplicitlyIconless,
-                        strings.outline_outset_gap_custom_label,
-                        gap_readout,
-                        hl("appearance.outline_outset_gap.custom"),
-                        |right, _| {
-                            right.row_start(mix_key(mod_key, 0x523), 8.0, |ctrls| {
-                                ctrls.text_muted(
-                                    mix_key(mod_key, 0x524),
-                                    format!("{current_gap:.2}px"),
-                                    typography::font_size::BODY,
-                                );
-                                ctrls.unscoped(|u| {
-                                    let slider = SliderDesc::new(
-                                        Rect::ZERO,
-                                        strings.outline_outset_gap_label,
-                                        current_gap,
-                                        MIN_OUTLINE_OUTSET_GAP,
-                                        MAX_OUTLINE_OUTSET_GAP,
-                                    )
-                                    .with_step(0.25);
-                                    u.slider(SETTINGS_SLIDER_OUTLINE_GAP_KEY, slider);
-                                });
-                            });
-                        },
-                    );
-                }
-            });
-        });
-
-        // 3. 独立卡片：焦点显示策略（Focus visual policy）。
-        stack.custom_row(mix_key(mod_key, 0x057a_c409), |col| {
-            col.settings_card_group(mix_key(mod_key, 0x53), |group| {
-                group.card_highlighted(
-                    mix_key(mod_key, 0x531),
-                    SettingsIconSlot::fluent(FluentIcon::Eye),
-                    strings.focus_visual_policy_label,
-                    strings.focus_visual_policy_description,
-                    hl("appearance.focus_visual_policy"),
-                    |right, _| {
-                        let options = vec![
-                            strings.focus_policy_auto.to_owned(),
-                            strings.focus_policy_always.to_owned(),
-                        ];
-                        let selected = match effective_policy {
-                            FocusVisualPolicy::Auto | FocusVisualPolicy::Never => 0,
-                            FocusVisualPolicy::Always => 1,
+                    strings.outline_focus_label,
+                    outline_focus_summary,
+                    outline_focus_expanded,
+                    |card| {
+                        // 子行 1：外框主宽度预设下拉。
+                        let width_preset_idx = match_outline_primary_width_preset(current_width);
+                        let show_custom_width = view_state.outline_primary_width_custom_active
+                            || width_preset_idx.is_none();
+                        let width_selected_idx = if show_custom_width {
+                            OUTLINE_PRIMARY_WIDTH_PRESETS.len()
+                        } else {
+                            width_preset_idx.unwrap_or(0)
                         };
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(selected);
-                        right.unscoped(|u| {
-                            u.select_action(SETTINGS_SELECT_FOCUS_POLICY_KEY, desc, |idx| {
-                                let policy = match idx {
-                                    1 => FocusVisualPolicy::Always,
-                                    _ => FocusVisualPolicy::Auto,
+
+                        card.row_highlighted(
+                            mix_key(mod_key, 0x511),
+                            strings.outline_primary_width_label,
+                            strings.outline_primary_width_description,
+                            hl("appearance.outline_primary_width"),
+                            |right, _| {
+                                let mut options: Vec<String> = OUTLINE_PRIMARY_WIDTH_PRESETS
+                                    .iter()
+                                    .map(|&preset_w| format!("{preset_w:.1}px"))
+                                    .collect();
+                                options.push(strings.outline_preset_custom.to_owned());
+                                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                                desc.initial_selection = Some(width_selected_idx);
+                                right.unscoped(|u| {
+                                    u.select(SETTINGS_SELECT_OUTLINE_WIDTH_KEY, desc);
+                                });
+                            },
+                        );
+
+                        if show_custom_width {
+                            let width_readout = format!(
+                                "{:.2}px · {} {:.2}px · {} {:.2} / {:.2}px",
+                                current_width,
+                                strings.outline_light_focus_hint,
+                                outline_metrics.light_focus_outline_width,
+                                strings.outline_focus_ring_hint,
+                                outline_metrics.focus_ring_outer_width,
+                                outline_metrics.focus_ring_inner_width,
+                            );
+                            card.row_highlighted(
+                                mix_key(mod_key, 0x512),
+                                strings.outline_primary_width_custom_label,
+                                width_readout,
+                                hl("appearance.outline_primary_width.custom"),
+                                |right, _| {
+                                    right.row_start(mix_key(mod_key, 0x513), 8.0, |ctrls| {
+                                        ctrls.text_muted(
+                                            mix_key(mod_key, 0x514),
+                                            format!("{current_width:.2}px"),
+                                            typography::font_size::BODY,
+                                        );
+                                        ctrls.unscoped(|u| {
+                                            let slider = SliderDesc::new(
+                                                Rect::ZERO,
+                                                strings.outline_primary_width_label,
+                                                current_width,
+                                                MIN_OUTLINE_PRIMARY_WIDTH,
+                                                MAX_OUTLINE_PRIMARY_WIDTH,
+                                            )
+                                            .with_step(0.25);
+                                            u.slider(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, slider);
+                                        });
+                                    });
+                                },
+                            );
+                        }
+
+                        // 子行 2：外扩贴合间距预设下拉。
+                        let gap_preset_idx = match_outline_outset_gap_preset(current_gap);
+                        let show_custom_gap =
+                            view_state.outline_outset_gap_custom_active || gap_preset_idx.is_none();
+                        let gap_selected_idx = if show_custom_gap {
+                            OUTLINE_OUTSET_GAP_PRESETS.len()
+                        } else {
+                            gap_preset_idx.unwrap_or(0)
+                        };
+
+                        card.row_highlighted(
+                            mix_key(mod_key, 0x521),
+                            strings.outline_outset_gap_label,
+                            strings.outline_outset_gap_description,
+                            hl("appearance.outline_outset_gap"),
+                            |right, _| {
+                                let mut options: Vec<String> = OUTLINE_OUTSET_GAP_PRESETS
+                                    .iter()
+                                    .map(|&preset_g| format!("{preset_g:.1}px"))
+                                    .collect();
+                                options.push(strings.outline_preset_custom.to_owned());
+                                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                                desc.initial_selection = Some(gap_selected_idx);
+                                right.unscoped(|u| {
+                                    u.select(SETTINGS_SELECT_OUTLINE_GAP_KEY, desc);
+                                });
+                            },
+                        );
+
+                        if show_custom_gap {
+                            let gap_readout = if current_gap <= 0.01 {
+                                format!("{current_gap:.2}px ({})", strings.outline_gap_flush_hint)
+                            } else {
+                                format!("{current_gap:.2}px")
+                            };
+                            card.row_highlighted(
+                                mix_key(mod_key, 0x522),
+                                strings.outline_outset_gap_custom_label,
+                                gap_readout,
+                                hl("appearance.outline_outset_gap.custom"),
+                                |right, _| {
+                                    right.row_start(mix_key(mod_key, 0x523), 8.0, |ctrls| {
+                                        ctrls.text_muted(
+                                            mix_key(mod_key, 0x524),
+                                            format!("{current_gap:.2}px"),
+                                            typography::font_size::BODY,
+                                        );
+                                        ctrls.unscoped(|u| {
+                                            let slider = SliderDesc::new(
+                                                Rect::ZERO,
+                                                strings.outline_outset_gap_label,
+                                                current_gap,
+                                                MIN_OUTLINE_OUTSET_GAP,
+                                                MAX_OUTLINE_OUTSET_GAP,
+                                            )
+                                            .with_step(0.25);
+                                            u.slider(SETTINGS_SLIDER_OUTLINE_GAP_KEY, slider);
+                                        });
+                                    });
+                                },
+                            );
+                        }
+
+                        // 子行 3：焦点显示策略下拉。
+                        card.row_highlighted(
+                            mix_key(mod_key, 0x531),
+                            strings.focus_visual_policy_label,
+                            strings.focus_visual_policy_description,
+                            hl("appearance.focus_visual_policy"),
+                            |right, _| {
+                                let options = vec![
+                                    strings.focus_policy_auto.to_owned(),
+                                    strings.focus_policy_always.to_owned(),
+                                ];
+                                let selected = match effective_policy {
+                                    FocusVisualPolicy::Auto | FocusVisualPolicy::Never => 0,
+                                    FocusVisualPolicy::Always => 1,
                                 };
-                                SettingsEvent::FocusVisualPolicyChanged(policy)
-                            });
-                        });
+                                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                                desc.initial_selection = Some(selected);
+                                right.unscoped(|u| {
+                                    u.select_action(
+                                        SETTINGS_SELECT_FOCUS_POLICY_KEY,
+                                        desc,
+                                        |idx| {
+                                            let policy = match idx {
+                                                1 => FocusVisualPolicy::Always,
+                                                _ => FocusVisualPolicy::Auto,
+                                            };
+                                            SettingsEvent::FocusVisualPolicyChanged(policy)
+                                        },
+                                    );
+                                });
+                            },
+                        );
                     },
                 );
             });
@@ -866,7 +897,8 @@ pub(super) fn render_appearance_module(
                     format_animation_speed_label(store_motion_settings(store).animation_speed)
                 )
             };
-            let animations_expanded = view_state.is_section_expanded("appearance.animations")
+            let animations_expanded = view_state
+                .is_section_expanded(BuiltinExpander::Animations.section_id())
                 || view_state.highlighted_item_id.as_deref().is_some_and(|id| {
                     id == "appearance.animations" || id.starts_with("appearance.animations.")
                 });
@@ -879,7 +911,7 @@ pub(super) fn render_appearance_module(
 
             col.unscoped(|ui| {
                 ui.settings_expander_with_header_control_and_icon_slot(
-                    SETTINGS_EXPANDER_ANIMATIONS_KEY,
+                    BuiltinExpander::Animations.action_key(),
                     SettingsIconSlot::fluent(FluentIcon::Sparkles),
                     strings.animations_label,
                     animations_subtitle,
