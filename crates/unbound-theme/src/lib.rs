@@ -49,7 +49,7 @@ pub use presets::{
     AccentBrand, CANONICAL_SCALE_STEPS, ProductPreset, snap_ui_scale, step_ui_scale,
 };
 pub use settings_model::{
-    BackdropPreferenceKind, BackgroundFit, BackgroundMode, BackgroundSettings,
+    BackdropPreference, BackgroundFit, BackgroundMode, BackgroundSettings,
     DEFAULT_BACKGROUND_BLUR_STRENGTH, DEFAULT_BACKGROUND_SCRIM_STRENGTH,
     DEFAULT_LOADING_FEEDBACK_DELAY_MS, DEFAULT_LOADING_FEEDBACK_MIN_VISIBLE_MS,
     DEFAULT_SLIDESHOW_INTERVAL_SECS, DEFAULT_SOLID_BACKGROUND_COLOR, DEFAULT_TAB_FIXED_WIDTH,

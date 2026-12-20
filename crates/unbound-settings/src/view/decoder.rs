@@ -27,7 +27,7 @@ use crate::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
 use crate::reorder::{SettingsSidebarReorderOps, SidebarReorderOutcome};
 use crate::search::SettingsSearchIndex;
 use crate::state::{
-    AccentMode, BackdropPreferenceKind, DownloadConcurrencyMode, MirrorRewriteMode,
+    AccentMode, BackdropPreference, DownloadConcurrencyMode, MirrorRewriteMode,
     MirrorRoutingMode, MirrorRuleView, NetworkProfileMode, ProxyMode, ProxyProtocol, UpdateChannel,
     UpdateInstallCapability, UpdatePhaseState, sanitize_backdrop_strength, store_accent_mode,
     store_background_settings, store_clamped_ui_scale, store_date_time_format_settings,
@@ -745,10 +745,10 @@ impl SettingsActionDecoder {
                 }
                 BuiltinSelect::Backdrop => {
                     let kind = match idx {
-                        0 => BackdropPreferenceKind::Mica,
-                        1 => BackdropPreferenceKind::Tabbed,
-                        2 => BackdropPreferenceKind::Acrylic,
-                        3 => BackdropPreferenceKind::None,
+                        0 => BackdropPreference::Mica,
+                        1 => BackdropPreference::Tabbed,
+                        2 => BackdropPreference::Acrylic,
+                        3 => BackdropPreference::None,
                         _ => return None,
                     };
                     Some(SettingsEvent::BackdropChanged(kind))
@@ -1393,10 +1393,10 @@ impl SettingsActionDecoder {
             }
             KIND_BACKDROP => {
                 let backdrop = match payload {
-                    0 => BackdropPreferenceKind::Mica,
-                    1 => BackdropPreferenceKind::Tabbed,
-                    2 => BackdropPreferenceKind::Acrylic,
-                    3 => BackdropPreferenceKind::None,
+                    0 => BackdropPreference::Mica,
+                    1 => BackdropPreference::Tabbed,
+                    2 => BackdropPreference::Acrylic,
+                    3 => BackdropPreference::None,
                     _ => return None,
                 };
                 Some(SettingsEvent::BackdropChanged(backdrop))

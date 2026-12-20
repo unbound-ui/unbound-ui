@@ -1074,7 +1074,7 @@ fn resolve_preview_video_blur_radius(desc: &unbound_widgets::SettingsPreviewCard
 #[cfg(test)]
 mod preview_video_blur_tests {
     use unbound_math::Color;
-    use unbound_theme::{BackdropPreferenceKind, BackgroundMode, SurfaceStyle, ThemeKind};
+    use unbound_theme::{BackdropPreference, BackgroundMode, SurfaceStyle, ThemeKind};
     use unbound_widgets::SettingsPreviewCardDesc;
 
     use super::resolve_preview_video_blur_radius;
@@ -1084,12 +1084,12 @@ mod preview_video_blur_tests {
         let default_video =
             SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
                 .with_background_mode(BackgroundMode::Video)
-                .with_backdrop_kind(BackdropPreferenceKind::Mica);
+                .with_backdrop_kind(BackdropPreference::Mica);
         assert_eq!(resolve_preview_video_blur_radius(&default_video), 0.0);
 
         let blurred_video = default_video
             .clone()
-            .with_backdrop_kind(BackdropPreferenceKind::None)
+            .with_backdrop_kind(BackdropPreference::None)
             .with_blur_strength(0.5);
         assert!(resolve_preview_video_blur_radius(&blurred_video) > 0.0);
 
