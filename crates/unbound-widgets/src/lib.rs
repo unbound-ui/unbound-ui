@@ -1513,15 +1513,17 @@ pub use number_input::{
     emit_number_input, evaluate_expression, format_number, number_text_rect, round_to,
     spin_down_rect, spin_up_rect,
 };
+pub use layer_contract::LayerBand;
 pub use overlay::{
     ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, ACRYLIC_SURFACE_GLAZE_OPACITY,
     ANCHORED_FLYOUT_DEFAULT_BLUR, ANCHORED_FLYOUT_DEFAULT_SURFACE_OPACITY, AcrylicPreset,
     AnchoredFlyoutFrame, AnchoredFlyoutStyle, BackdropRequest, DEFAULT_NESTED_HOVER_GRACE_MS,
-    FixedRowVirtualWindow, NESTED_HOVER_BRIDGE_TOLERANCE, NestedHoverPopoverState, OverlayEntry,
-    OverlayEscapeFilter, OverlayEscapeOutcome, OverlayGroupId, OverlayKind, OverlayLayerKind,
-    OverlayMotionKind, OverlayPaddingPreset, OverlayStack, POPUP_GAP, PlacedPopup, Placement,
-    PopupPlacement, ResolvedOverlayMotion, TOOLTIP_VIEWPORT_MARGIN, nested_hover_bridge_rect,
-    place_adaptive_popup, place_combo_popup, place_tooltip_in_window,
+    FixedRowVirtualWindow, MountedKey, NESTED_HOVER_BRIDGE_TOLERANCE, NestedHoverPopoverState,
+    OverlayAnchor, OverlayEntry, OverlayEscapeFilter, OverlayEscapeOutcome, OverlayGroupId,
+    OverlayKind, OverlayLayerKind, OverlayMotionKind, OverlayPaddingPreset, OverlayStack,
+    POPUP_GAP, PlacedPopup, Placement, PopupPlacement, ResolvedOverlayMotion,
+    TOOLTIP_VIEWPORT_MARGIN, nested_hover_bridge_rect, place_adaptive_popup, place_combo_popup,
+    place_tooltip_in_window,
 };
 pub use pagination::{
     PAGINATION_MAX_PAGE_SLOTS, PAGINATION_SLOT_GAP, PAGINATION_SLOT_PAD, PAGINATION_TOTAL_SLOTS,

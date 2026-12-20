@@ -423,9 +423,16 @@ mod tests {
                 if let Some(desc) = state.overlay {
                     let _ = view.window_content_overlay(desc, build_overlay);
                 }
+            } else if let Some(desc) = state.overlay {
+                if desc.opaque_occludes_background {
+                    let _ = view.window_content_overlay(desc, build_overlay);
+                    view.workspace_content(build_workspace);
+                } else {
+                    view.workspace_content(build_workspace);
+                    let _ = view.window_content_overlay(desc, build_overlay);
+                }
             } else {
-                let _ =
-                    view.window_content_overlay_slot(state.overlay, build_workspace, build_overlay);
+                view.workspace_content(build_workspace);
             }
         }
     }

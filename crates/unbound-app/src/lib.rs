@@ -11369,7 +11369,11 @@ impl<'a> ViewBuilder<'a> {
                     let layer_key =
                         unbound_widgets::PathPickerDesc::dropdown_overlay_key(effective_root);
                     let entry = unbound_widgets::overlay::OverlayEntry::popover(
-                        layer_key, input_key, bounds,
+                        layer_key,
+                        unbound_widgets::overlay::OverlayAnchor::Mounted(
+                            unbound_widgets::overlay::MountedKey::from_raw(input_key),
+                        ),
+                        bounds,
                     );
                     let dd_widget_key = mix_key(dropdown_key, 0x5649_4557);
                     let dd_widget = crate::path_picker_dialog::PathPickerDropdownWidget::new(
@@ -13131,6 +13135,41 @@ impl<'a> ViewBuilder<'a> {
         }
     }
 
+    /// 查询节点键是否已在本帧或节点映射表中挂载，并返回强类型 [`unbound_widgets::overlay::MountedKey`]。
+    #[inline]
+    #[must_use]
+    pub fn mounted_key(&self, key: u64) -> Option<unbound_widgets::overlay::MountedKey> {
+        let effective_key = self.scoped_key(key);
+        if self.seen_keys.contains(&effective_key) || self.node_keys.contains_key(&effective_key) {
+            Some(unbound_widgets::overlay::MountedKey::from_raw(effective_key))
+        } else {
+            None
+        }
+    }
+
+    /// 解析节点键对应的强类型 [`unbound_widgets::overlay::OverlayAnchor`]：
+    /// 已挂载时返回 `Mounted`，否则回退为 `SelfKey`。
+    #[inline]
+    #[must_use]
+    pub fn overlay_anchor(&self, key: u64) -> unbound_widgets::overlay::OverlayAnchor {
+        self.mounted_key(key).map_or(
+            unbound_widgets::overlay::OverlayAnchor::SelfKey,
+            unbound_widgets::overlay::OverlayAnchor::Mounted,
+        )
+    }
+
+    /// 在指定公开 [`unbound_widgets::LayerBand`] 分层档位下声明子树，自动设置并恢复基础 `z_base`。
+    pub fn with_layer_band<R>(
+        &mut self,
+        band: unbound_widgets::LayerBand,
+        build: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let prev_z = core::mem::replace(&mut self.z_base, band.base_z());
+        let out = build(self);
+        self.z_base = prev_z;
+        out
+    }
+
     /// 声明式统一浮层容器：接入 [`OverlayManager`] Z 序、焦点陷阱、外部点击与 `Esc` 关闭以及锚点裁剪。
     #[track_caller]
     pub fn overlay_layer(
@@ -13352,26 +13391,6 @@ impl<'a> ViewBuilder<'a> {
         self.z_base = z_saved;
         self.parent = parent_saved;
         Some(overlay_node)
-    }
-
-    /// 标准窗口级内容覆盖层插槽：在不透明覆盖层激活时跳过底层工作区子树构建、布局与绘制提交。
-    pub fn window_content_overlay_slot(
-        &mut self,
-        overlay: Option<WindowContentOverlayDesc>,
-        build_workspace: impl FnOnce(&mut Self),
-        build_overlay: impl FnOnce(&mut Self, Rect),
-    ) -> Option<NodeId> {
-        if let Some(desc) = overlay {
-            let effective_key = self.scoped_key(desc.key);
-            if !self.overlays.is_dismissed(effective_key) && desc.opaque_occludes_background {
-                self.window_content_overlay.record_workspace_skipped();
-                return self.window_content_overlay(desc, build_overlay);
-            }
-            self.workspace_content(build_workspace);
-            return self.window_content_overlay(desc, build_overlay);
-        }
-        self.workspace_content(build_workspace);
-        None
     }
 
     /// 声明式纯展示富内容工具提示浮层（ADR-0030）：
@@ -43282,7 +43301,7 @@ mod tests {
                 );
                 let draw_overlay = |ui: &mut ViewBuilder<'_>| {
                     let bounds = Rect::new(320.0, 120.0, 180.0, 80.0);
-                    ui.overlay_layer(60, OverlayEntry::popover(60, 10, bounds), |o| {
+                    ui.overlay_layer(60, OverlayEntry::popover(60, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(10)), bounds), |o| {
                         o.button(
                             61,
                             ButtonDesc::new(Rect::new(324.0, 124.0, 160.0, 36.0), "Overlay Action"),
@@ -43439,7 +43458,7 @@ mod tests {
                 if self.show_second {
                     v.overlay_layer(
                         60,
-                        OverlayEntry::popover(60, 50, Rect::new(300.0, 100.0, 120.0, 60.0)),
+                        OverlayEntry::popover(60, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(50)), Rect::new(300.0, 100.0, 120.0, 60.0)),
                         |o| {
                             o.spacer(61);
                         },
@@ -43543,7 +43562,7 @@ mod tests {
                     ButtonDesc::new(Rect::new(10.0, 10.0, 80.0, 30.0), "Anchor"),
                 );
                 if let Some(bounds) = self.bounds {
-                    v.overlay_layer(20, OverlayEntry::popover(20, 10, bounds), |o| {
+                    v.overlay_layer(20, OverlayEntry::popover(20, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(10)), bounds), |o| {
                         o.spacer(21);
                     });
                 }
@@ -43602,7 +43621,7 @@ mod tests {
                     10,
                     ButtonDesc::new(Rect::new(10.0, 10.0, 80.0, 30.0), "Anchor"),
                 );
-                let entry = OverlayEntry::popover(20, 10, Rect::new(100.0, 100.0, 150.0, 80.0))
+                let entry = OverlayEntry::popover(20, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(10)), Rect::new(100.0, 100.0, 150.0, 80.0))
                     .with_prefer_native_popup(true);
                 v.overlay_layer(20, entry, |o| {
                     o.spacer(21);
@@ -43671,7 +43690,7 @@ mod tests {
                 );
                 if state.open {
                     // 故意声明较矮的 bounds（高度 60），内部 5 个按钮自然排布会向下溢出该矩形。
-                    let entry = OverlayEntry::popover(20, 10, Rect::new(100.0, 50.0, 180.0, 60.0));
+                    let entry = OverlayEntry::popover(20, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(10)), Rect::new(100.0, 50.0, 180.0, 60.0));
                     v.overlay_layer(20, entry, |o| {
                         o.col_stretch(21, 4.0, |col| {
                             for idx in 0..4_u64 {
@@ -50253,7 +50272,7 @@ mod tests {
                     let bounds = Rect::new(200.0, 120.0, 260.0, 140.0);
                     ui.overlay_layer(
                         OVERLAY_KEY,
-                        OverlayEntry::popover(OVERLAY_KEY, ANCHOR_BTN_KEY, bounds),
+                        OverlayEntry::popover(OVERLAY_KEY, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(ANCHOR_BTN_KEY)), bounds),
                         |ov| {
                             ov.slider(
                                 OVERLAY_SLIDER_KEY,
