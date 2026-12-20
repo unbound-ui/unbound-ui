@@ -948,7 +948,7 @@ impl PlatformApp for Showcase {
         window.install_custom_frame(Arc::clone(&metrics));
         self.frame_metrics = Some(metrics);
 
-        // 首帧外观意图同步：通过账本派生的变更集下发材质、深色模式与失焦锁定。
+        // 首帧外观意图同步：通过账本派生的变更集下发材质与深色模式。
         self.sync_appearance(window);
 
         // 呈现链刚刚按窗口尺寸创建：该请求已提交，因此首帧不会再次重建。

@@ -2147,14 +2147,11 @@ mod win32 {
                             if unsafe { IsIconic(hwnd) }.as_bool() {
                                 return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
                             }
-                            let lock_active =
-                                crate::win32_frame::win32::is_mica_active_locked(hwnd.0 as isize);
-                            let effective_wparam = if lock_active { WPARAM(1) } else { wparam };
                             unsafe {
                                 crate::win32_frame::win32::call_def_without_caption_style(
                                     hwnd,
                                     msg,
-                                    effective_wparam,
+                                    wparam,
                                     LPARAM(-1),
                                     |h, m, w, l| DefWindowProcW(h, m, w, l),
                                 )

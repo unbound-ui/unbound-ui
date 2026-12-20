@@ -244,7 +244,6 @@ impl WindowBackdropController {
             return AppearanceDiff {
                 channel: None,
                 dark_mode: None,
-                lock_mica: None,
                 clear_alpha: None,
             };
         }

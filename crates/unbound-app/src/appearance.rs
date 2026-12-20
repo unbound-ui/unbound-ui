@@ -78,8 +78,6 @@ pub struct AppearanceDiff {
     pub channel: Option<BackdropChannel>,
     /// 沉浸式深色模式标记；`None` 表示深色状态无变化。
     pub dark_mode: Option<bool>,
-    /// 失焦激活态锁定；`None` 表示锁定状态无变化。
-    pub lock_mica: Option<bool>,
     /// 清屏 Alpha；`None` 表示清屏透明度无变化。
     pub clear_alpha: Option<f32>,
 }
@@ -88,10 +86,7 @@ impl AppearanceDiff {
     /// 是否存在任何需要执行的变更。
     #[must_use]
     pub fn has_changes(&self) -> bool {
-        self.channel.is_some()
-            || self.dark_mode.is_some()
-            || self.lock_mica.is_some()
-            || self.clear_alpha.is_some()
+        self.channel.is_some() || self.dark_mode.is_some() || self.clear_alpha.is_some()
     }
 }
 
@@ -142,10 +137,10 @@ pub const fn dwm_material_to_platform(dwm: DwmMaterial) -> WindowBackdropMateria
     }
 }
 
-/// 把后景计划翻译为后景通道与失焦锁定状态。
+/// 把后景计划翻译为平台后景通道请求。
 #[must_use]
-pub fn backdrop_channel_request(plan: &BackdropPlan) -> (BackdropChannel, bool) {
-    let channel = if let Some(argb) = plan.accent_tint {
+pub fn backdrop_channel_request(plan: &BackdropPlan) -> BackdropChannel {
+    if let Some(argb) = plan.accent_tint {
         BackdropChannel::AccentTint(argb)
     } else if plan.source == BackdropSource::Native && plan.material != DwmMaterial::None {
         let mat = dwm_material_to_platform(plan.material);
@@ -156,10 +151,7 @@ pub fn backdrop_channel_request(plan: &BackdropPlan) -> (BackdropChannel, bool) 
         }
     } else {
         BackdropChannel::Off
-    };
-    let lock_mica =
-        plan.source == BackdropSource::Native && plan.material_kind != MaterialKind::None;
-    (channel, lock_mica)
+    }
 }
 
 /// 窗口外观意图账本。
@@ -169,7 +161,6 @@ pub fn backdrop_channel_request(plan: &BackdropPlan) -> (BackdropChannel, bool) 
 pub struct WindowAppearance {
     applied_channel: BackdropChannel,
     applied_dark_mode: Option<bool>,
-    applied_lock_mica: bool,
     applied_clear_alpha: f32,
     host_clear_alpha: Option<f32>,
     backdrop_strength: f32,
@@ -181,7 +172,6 @@ impl Default for WindowAppearance {
         Self {
             applied_channel: BackdropChannel::Off,
             applied_dark_mode: None,
-            applied_lock_mica: false,
             applied_clear_alpha: 1.0,
             host_clear_alpha: None,
             backdrop_strength: DEFAULT_BACKDROP_STRENGTH,
@@ -300,7 +290,7 @@ impl WindowAppearance {
                 BackdropChannel::Off
             };
             let target_clear_alpha = plan.clear_alpha;
-            return self.sync_targets(&plan, target_channel, false, target_clear_alpha, theme);
+            return self.sync_targets(&plan, target_channel, target_clear_alpha, theme);
         }
 
         let (selection, accent_tint_argb, is_open) = match intent {
@@ -391,7 +381,7 @@ impl WindowAppearance {
         caps: AppearanceCaps,
         theme: ThemeKind,
     ) -> AppearanceDiff {
-        let (target_channel, target_lock_mica) = backdrop_channel_request(plan);
+        let target_channel = backdrop_channel_request(plan);
 
         // 优先级：意图关闭 -> 保留宿主设置值（默认 1.0）；意图开启 -> 计划派生值，且非预乘强制 1.0。
         let target_clear_alpha = if is_open {
@@ -404,21 +394,14 @@ impl WindowAppearance {
             self.host_clear_alpha.unwrap_or(1.0)
         };
 
-        self.sync_targets(
-            plan,
-            target_channel,
-            target_lock_mica,
-            target_clear_alpha,
-            theme,
-        )
+        self.sync_targets(plan, target_channel, target_clear_alpha, theme)
     }
 
-    /// 按已解析的目标通道、失焦锁定与清屏 Alpha 执行增量比对与账本落账。
+    /// 按已解析的目标通道与清屏 Alpha 执行增量比对与账本落账。
     fn sync_targets(
         &mut self,
         plan: &BackdropPlan,
         target_channel: BackdropChannel,
-        target_lock_mica: bool,
         target_clear_alpha: f32,
         theme: ThemeKind,
     ) -> AppearanceDiff {
@@ -438,12 +421,6 @@ impl WindowAppearance {
             None
         };
 
-        let diff_lock_mica = if target_lock_mica != self.applied_lock_mica {
-            Some(target_lock_mica)
-        } else {
-            None
-        };
-
         let diff_clear_alpha = if (target_clear_alpha - self.applied_clear_alpha).abs() > 1e-6 {
             Some(target_clear_alpha)
         } else {
@@ -452,14 +429,12 @@ impl WindowAppearance {
 
         self.applied_channel = target_channel;
         self.applied_dark_mode = Some(target_dark_mode);
-        self.applied_lock_mica = target_lock_mica;
         self.applied_clear_alpha = target_clear_alpha;
         self.plan = Some(plan.clone());
 
         AppearanceDiff {
             channel: diff_channel,
             dark_mode: diff_dark_mode,
-            lock_mica: diff_lock_mica,
             clear_alpha: diff_clear_alpha,
         }
     }
@@ -467,12 +442,12 @@ impl WindowAppearance {
 
 /// 将外观差异中的操作系统平台级设置下发到 Win32 原生窗口。
 ///
-/// 涵盖 DWM 后景材质、Accent Policy 自定义色调、DWM 沉浸式深色模式以及失焦 Mica 激活锁定。
+/// 涵盖 DWM 后景材质、Accent Policy 自定义色调与 DWM 沉浸式深色模式。
 /// 注意：`diff.clear_alpha` 属于 GPU 渲染器状态，由调用方在持有渲染器可变引用时单独设置。
 pub fn apply_appearance_diff_to_platform(
     diff: &AppearanceDiff,
     hwnd: isize,
-    metrics: Option<&FrameHitMetrics>,
+    _metrics: Option<&FrameHitMetrics>,
 ) {
     // 优先同步 DWM 沉浸式深色模式，避免开启系统后景材质的首帧出现浅色闪白。
     if let Some(dark) = diff.dark_mode {
@@ -494,11 +469,6 @@ pub fn apply_appearance_diff_to_platform(
             }
         }
     }
-    if let Some(lock_mica) = diff.lock_mica {
-        if let Some(metrics) = metrics {
-            metrics.set_lock_mica_active(lock_mica);
-        }
-    }
 }
 
 /// 将外观差异中的平台级设置通过跨平台 [`NativeWindow`] 下发到原生窗口。
@@ -508,7 +478,7 @@ pub fn apply_appearance_diff_to_platform(
 pub fn apply_appearance_diff_to_window(
     diff: &AppearanceDiff,
     window: &NativeWindow,
-    metrics: Option<&FrameHitMetrics>,
+    _metrics: Option<&FrameHitMetrics>,
 ) {
     // 优先同步 DWM 沉浸式深色模式，避免开启系统后景材质的首帧出现浅色闪白。
     if let Some(dark) = diff.dark_mode {
@@ -528,11 +498,6 @@ pub fn apply_appearance_diff_to_window(
                 let _ = window.clear_accent_tint();
                 let _ = window.set_backdrop(WindowBackdropMaterial::None);
             }
-        }
-    }
-    if let Some(lock_mica) = diff.lock_mica {
-        if let Some(metrics) = metrics {
-            metrics.set_lock_mica_active(lock_mica);
         }
     }
 }
@@ -602,7 +567,6 @@ mod tests {
             Some(BackdropChannel::Dwm(WindowBackdropMaterial::Transparent))
         );
         assert_eq!(to_transparent.clear_alpha, Some(0.0));
-        assert_eq!(to_transparent.lock_mica, None);
         assert_eq!(ledger.applied_clear_alpha(), 0.0);
 
         // 重复同步幂等零写入。
@@ -613,7 +577,7 @@ mod tests {
         );
         assert!(!repeat.has_changes());
 
-        // 切换至 Tabbed：通道切换且清屏保持 0.0，同时开启失焦锁定。
+        // 切换至 Tabbed：通道切换且清屏保持 0.0。
         let to_tabbed = ledger.set_intent(
             AppearanceIntent::Material(Some(WindowBackdropMaterial::Tabbed)),
             caps,
@@ -624,9 +588,8 @@ mod tests {
             Some(BackdropChannel::Dwm(WindowBackdropMaterial::Tabbed))
         );
         assert_eq!(to_tabbed.clear_alpha, None);
-        assert_eq!(to_tabbed.lock_mica, Some(true));
 
-        // 切回 Transparent：关闭失焦锁定、清屏仍为 0.0。
+        // 切回 Transparent：清屏仍为 0.0。
         let back_transparent = ledger.set_intent(
             AppearanceIntent::Material(Some(WindowBackdropMaterial::Transparent)),
             caps,
@@ -637,7 +600,6 @@ mod tests {
             Some(BackdropChannel::Dwm(WindowBackdropMaterial::Transparent))
         );
         assert_eq!(back_transparent.clear_alpha, None);
-        assert_eq!(back_transparent.lock_mica, Some(false));
 
         // 切换至 None：恢复不透明清屏 1.0。
         let to_none = ledger.set_intent(
@@ -720,23 +682,21 @@ mod tests {
         let caps = AppearanceCaps::new(Some(22631), true, true);
         let mut ledger = WindowAppearance::new();
 
-        // 默认强度 1.0：下发 DWM 材质、深色标记、失焦锁定与 clear_alpha = 0.0。
+        // 默认强度 1.0：下发 DWM 材质、深色标记与 clear_alpha = 0.0。
         let init = ledger.set(Some(WindowBackdropMaterial::Mica), caps, ThemeKind::Dark);
         assert_eq!(
             init.channel,
             Some(BackdropChannel::Dwm(WindowBackdropMaterial::Mica))
         );
         assert_eq!(init.dark_mode, Some(true));
-        assert_eq!(init.lock_mica, Some(true));
         assert_eq!(init.clear_alpha, Some(0.0));
         assert_eq!(ledger.applied_clear_alpha(), 0.0);
 
-        // 强度降至 0.5：仅下发 clear_alpha = 0.5，通道与锁定均去重。
+        // 强度降至 0.5：仅下发 clear_alpha = 0.5，通道均去重。
         ledger.set_backdrop_strength(0.5);
         let half = ledger.set(Some(WindowBackdropMaterial::Mica), caps, ThemeKind::Dark);
         assert_eq!(half.channel, None);
         assert_eq!(half.dark_mode, None);
-        assert_eq!(half.lock_mica, None);
         assert_eq!(half.clear_alpha, Some(0.5));
         assert!((ledger.applied_clear_alpha() - 0.5).abs() < 1e-6);
 
@@ -744,22 +704,20 @@ mod tests {
         let repeat_half = ledger.set(Some(WindowBackdropMaterial::Mica), caps, ThemeKind::Dark);
         assert!(!repeat_half.has_changes());
 
-        // 拖拽触底至 0.0：保留 DWM 材质通道与 lock_mica（不关闭 DWM 通道），仅清屏回到 1.0。
+        // 拖拽触底至 0.0：保留 DWM 材质通道（不关闭 DWM 通道），仅清屏回到 1.0。
         ledger.set_backdrop_strength(0.0);
         let zero = ledger.set(Some(WindowBackdropMaterial::Mica), caps, ThemeKind::Dark);
         assert_eq!(zero.channel, None);
-        assert_eq!(zero.lock_mica, None);
         assert_eq!(zero.clear_alpha, Some(1.0));
         assert_eq!(ledger.applied_clear_alpha(), 1.0);
         let zero_plan = ledger.plan().expect("plan must be recorded");
         assert_eq!(zero_plan.material, DwmMaterial::Mica);
         assert!(!zero_plan.root_background_transparent);
 
-        // 从 0.0 回拉至 0.25：无通道重建、无 lock_mica 抖动，仅下发 clear_alpha = 0.75。
+        // 从 0.0 回拉至 0.25：无通道重建，仅下发 clear_alpha = 0.75。
         ledger.set_backdrop_strength(0.25);
         let pull_back = ledger.set(Some(WindowBackdropMaterial::Mica), caps, ThemeKind::Dark);
         assert_eq!(pull_back.channel, None);
-        assert_eq!(pull_back.lock_mica, None);
         assert_eq!(pull_back.clear_alpha, Some(0.75));
         assert!((ledger.applied_clear_alpha() - 0.75).abs() < 1e-6);
 

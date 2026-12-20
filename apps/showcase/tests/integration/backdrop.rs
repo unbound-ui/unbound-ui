@@ -222,12 +222,11 @@ fn acrylic_native_source_requests_acrylic_dwm_channel() {
     assert_eq!(app.state.backdrop_plan.fallback, None);
     assert_eq!(app.state.backdrop_plan.unavailable, None);
 
-    let (request, lock) = backdrop_channel_request(&app.state.backdrop_plan);
+    let request = backdrop_channel_request(&app.state.backdrop_plan);
     assert_eq!(
         request,
         BackdropChannel::Dwm(WindowBackdropMaterial::Acrylic)
     );
-    assert!(lock, "native acrylic must keep the inactive-window lock");
 }
 
 /// 亚克力没有自绘变体：在自绘来源下选择后必须给出回退原因、可见非法标记并在无原生能力时回退标准云母。
@@ -440,12 +439,11 @@ fn tinted_acrylic_tier_is_selectable_and_uses_accent_channel() {
     assert_eq!(plan.clear_alpha, 0.0);
     assert!(app.root_background_transparent());
 
-    let (request, lock) = backdrop_channel_request(plan);
+    let request = backdrop_channel_request(plan);
     assert_eq!(
         request,
         BackdropChannel::AccentTint(DEFAULT_ACRYLIC_TINT_ARGB)
     );
-    assert!(lock);
 }
 
 /// accent policy 通道关闭时，自定义色调亚克力禁用并暴露专属原因，且绝不影响其他 DWM 材质请求。
@@ -486,7 +484,7 @@ fn tinted_acrylic_disabled_without_accent_capability_and_isolates_dwm_materials(
 
         assert!(native_available(kind, &app.state.backdrop_capabilities()));
         assert_eq!(app.state.backdrop_plan.accent_tint, None);
-        let (request, _) = backdrop_channel_request(&app.state.backdrop_plan);
+        let request = backdrop_channel_request(&app.state.backdrop_plan);
         assert_eq!(request, BackdropChannel::Dwm(expected));
     }
 }
@@ -693,9 +691,8 @@ fn backdrop_strength_slider_drives_dual_path_plan_and_mica_opacity() {
     assert!((app.state.backdrop_plan.clear_alpha - 1.0).abs() < 1e-6);
     assert!(!app.state.backdrop_plan.root_background_transparent);
     assert_eq!(app.state.backdrop_plan.material, DwmMaterial::Mica);
-    let (channel, lock_mica) = backdrop_channel_request(&app.state.backdrop_plan);
+    let channel = backdrop_channel_request(&app.state.backdrop_plan);
     assert_eq!(channel, BackdropChannel::Dwm(WindowBackdropMaterial::Mica));
-    assert!(lock_mica);
 
     // 3. 自绘路径：切换至 SelfDrawn 并设为 0.4，验证 `clear_alpha == 1.0`、`self_drawn_opacity == 0.4` 及 `mica.strength()` 同步。
     click_node(&mut app, source_node(BackdropSource::SelfDrawn));
