@@ -32,6 +32,7 @@ pub mod dialogs;
 pub mod drag_bridge;
 pub mod floating;
 pub mod global_input;
+pub mod headroom;
 pub mod heartbeat;
 pub mod latency;
 pub mod linux_backend;
@@ -191,6 +192,10 @@ pub use global_input::{
     PointerDelta, PointerWrapFilter, RawPointerSample, WIN32_LLMHF_INJECTED, is_key_physical_down,
     logical_to_physical_cursor_pos, monitor_local_logical_to_physical, set_cursor_pos_logical,
     set_cursor_pos_physical,
+};
+pub use headroom::{
+    FrameBottleneck, FrameHeadroomConfig, FrameHeadroomMonitor, FrameHeadroomSample,
+    FrameHeadroomSnapshot, FramePressureLevel,
 };
 pub use heartbeat::{
     MainLoopGpuRecoveryGuard, MainLoopHeartbeat, MainLoopHeartbeatSnapshot, MainLoopModalGuard,

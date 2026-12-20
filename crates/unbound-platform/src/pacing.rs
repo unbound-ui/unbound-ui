@@ -419,6 +419,10 @@ pub struct FramePacer {
     gpu_sample_seq: u64,
     /// 最近一次活跃帧的 CPU 渲染耗时（毫秒）。
     cpu_frame_ms: f32,
+    /// Monotonic origin timestamp used to compute millisecond timestamps for headroom tracking.
+    headroom_origin: Instant,
+    /// Zero-allocation frame headroom and blur quality tier hysteresis monitor.
+    headroom: crate::headroom::FrameHeadroomMonitor,
 }
 
 impl FramePacer {
@@ -447,6 +451,8 @@ impl FramePacer {
             gpu_timestamp_supported: false,
             gpu_sample_seq: 0,
             cpu_frame_ms: 0.0,
+            headroom_origin: Instant::now(),
+            headroom: crate::headroom::FrameHeadroomMonitor::new(),
         }
     }
 
@@ -822,13 +828,14 @@ impl FramePacer {
         }
     }
 
-    /// 记录一次真实活跃渲染提交的 CPU 耗时与（可选）新鲜退役 GPU 耗时样本。
+    /// Records CPU and optional fresh retired GPU timing for an active frame at `now`.
     ///
-    /// - 硬件不支持 `TIMESTAMP_QUERY` 时强制保持 `gpu_frame_ms` / `gpu_blur_pass_ms` 为 `None`，
-    ///   严禁用墙钟 `cpu_frame_ms` 替代或推进 `gpu_sample_seq`；
-    /// - 仅当 `gpu_timing` 的 `sample_seq` 严格大于当前序号时才覆盖 GPU 耗时并推进 `gpu_sample_seq`。
-    pub fn record_active_frame_timing(
+    /// - When hardware `TIMESTAMP_QUERY` is unsupported, `gpu_frame_ms` and `gpu_blur_pass_ms`
+    ///   stay `None` and `gpu_sample_seq` is never advanced.
+    /// - Updates the internal [`crate::headroom::FrameHeadroomMonitor`] using the active budget.
+    pub fn record_active_frame_timing_at(
         &mut self,
+        now: Instant,
         cpu_frame_ms: f32,
         gpu_timing: Option<unbound_gpu::LightweightGpuTiming>,
         timestamp_supported: bool,
@@ -842,9 +849,7 @@ impl FramePacer {
         if !timestamp_supported {
             self.gpu_frame_ms = None;
             self.gpu_blur_pass_ms = None;
-            return;
-        }
-        if let Some(sample) = gpu_timing
+        } else if let Some(sample) = gpu_timing
             && sample.timestamp_query_supported
             && sample.sample_seq > self.gpu_sample_seq
         {
@@ -852,6 +857,73 @@ impl FramePacer {
             self.gpu_blur_pass_ms = sample.blur_pass_ms;
             self.gpu_sample_seq = sample.sample_seq;
         }
+
+        let throttled_exempt = matches!(
+            self.throttle_state(now),
+            RenderThrottleState::Suspended | RenderThrottleState::ThrottledFps(_)
+        );
+        let now_ms = now
+            .saturating_duration_since(self.headroom_origin)
+            .as_millis()
+            .min(u128::from(u64::MAX)) as u64;
+        self.headroom
+            .record_active_frame(crate::headroom::FrameHeadroomSample {
+                cpu_frame_ms: self.cpu_frame_ms,
+                gpu_frame_ms: self.gpu_frame_ms,
+                gpu_blur_pass_ms: self.gpu_blur_pass_ms,
+                gpu_timestamp_supported: self.gpu_timestamp_supported,
+                gpu_sample_seq: self.gpu_sample_seq,
+                effective_cap_hz: self.effective_cap_hz(now),
+                display_refresh_hz: self.display_refresh_hz,
+                throttled_exempt,
+                now_ms,
+            });
+    }
+
+    /// 记录一次真实活跃渲染提交的 CPU 耗时与（可选）新鲜退役 GPU 耗时样本。
+    ///
+    /// - 硬件不支持 `TIMESTAMP_QUERY` 时强制保持 `gpu_frame_ms` / `gpu_blur_pass_ms` 为 `None`，
+    ///   严禁用墙钟 `cpu_frame_ms` 替代或推进 `gpu_sample_seq`；
+    /// - 仅当 `gpu_timing` 的 `sample_seq` 严格大于当前序号时才覆盖 GPU 耗时并推进 `gpu_sample_seq`。
+    pub fn record_active_frame_timing(
+        &mut self,
+        cpu_frame_ms: f32,
+        gpu_timing: Option<unbound_gpu::LightweightGpuTiming>,
+        timestamp_supported: bool,
+    ) {
+        self.record_active_frame_timing_at(
+            Instant::now(),
+            cpu_frame_ms,
+            gpu_timing,
+            timestamp_supported,
+        );
+    }
+
+    /// Returns a read-only frame headroom snapshot evaluated at `now`.
+    #[must_use]
+    pub fn frame_headroom(&self, now: Instant) -> crate::headroom::FrameHeadroomSnapshot {
+        let throttled_exempt = matches!(
+            self.throttle_state(now),
+            RenderThrottleState::Suspended | RenderThrottleState::ThrottledFps(_)
+        );
+        let now_ms = now
+            .saturating_duration_since(self.headroom_origin)
+            .as_millis()
+            .min(u128::from(u64::MAX)) as u64;
+        let budget_ms = crate::headroom::FrameHeadroomSample {
+            cpu_frame_ms: self.cpu_frame_ms,
+            gpu_frame_ms: self.gpu_frame_ms,
+            gpu_blur_pass_ms: self.gpu_blur_pass_ms,
+            gpu_timestamp_supported: self.gpu_timestamp_supported,
+            gpu_sample_seq: self.gpu_sample_seq,
+            effective_cap_hz: self.effective_cap_hz(now),
+            display_refresh_hz: self.display_refresh_hz,
+            throttled_exempt,
+            now_ms,
+        }
+        .effective_budget_ms();
+        self.headroom
+            .snapshot_at(now_ms, budget_ms, throttled_exempt)
     }
 
     /// 当前常规帧率上限（整数 FPS；无限制时为 `0`）。
@@ -1911,5 +1983,47 @@ mod tests {
         assert_eq!(snap_unsupported.gpu_blur_pass_ms, None);
         assert_eq!(snap_unsupported.gpu_sample_seq, 1);
         assert!((snap_unsupported.cpu_frame_ms - 8.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn frame_pacer_exposes_frame_headroom_and_exempts_throttled_frames() {
+        let mut pacer = FramePacer::with_config(FramePacingConfig::default(), 60.0);
+        let t0 = pacer.headroom_origin + Duration::from_millis(100);
+
+        let initial = pacer.frame_headroom(t0);
+        assert_eq!(initial.active_frame_seq, 0);
+        assert_eq!(initial.gpu_pressure, crate::headroom::FramePressureLevel::Unavailable);
+        assert_eq!(initial.bottleneck, crate::headroom::FrameBottleneck::None);
+        assert!(!initial.throttled_exempt);
+
+        // Record 3 GPU-dominated over-budget samples -> downgrade High -> Medium.
+        for i in 1..=3 {
+            let now = t0 + Duration::from_millis(i * 100);
+            let sample = unbound_gpu::LightweightGpuTiming {
+                frame_ms: 16.0,
+                blur_pass_ms: Some(5.0),
+                timestamp_query_supported: true,
+                sample_seq: i,
+            };
+            pacer.record_active_frame_timing_at(now, 2.0, Some(sample), true);
+        }
+
+        let after_drop = pacer.frame_headroom(t0 + Duration::from_millis(300));
+        assert_eq!(after_drop.active_frame_seq, 3);
+        assert_eq!(after_drop.gpu_sample_seq, 3);
+        assert_eq!(after_drop.bottleneck, crate::headroom::FrameBottleneck::GpuBound);
+        assert_eq!(
+            after_drop.recommended_gpu_quality_tier,
+            unbound_gpu::BlurQualityTier::Medium
+        );
+        assert_eq!(after_drop.recent_gpu_stutter_count, 3);
+
+        // Suspended frames are exempt and must not advance active_frame_seq.
+        pacer.set_visible(false);
+        let exempt_at = t0 + Duration::from_millis(400);
+        pacer.record_active_frame_timing_at(exempt_at, 50.0, None, false);
+        let exempt_snap = pacer.frame_headroom(exempt_at);
+        assert!(exempt_snap.throttled_exempt);
+        assert_eq!(exempt_snap.active_frame_seq, 3);
     }
 }
