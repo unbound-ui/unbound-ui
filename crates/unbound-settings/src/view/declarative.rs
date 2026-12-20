@@ -733,12 +733,19 @@ pub fn render_soft_restart_banner(
             });
         }
         SoftRestartBannerState::Applied => {
+            let applied_summary = view_state
+                .soft_restart_applied_summary
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(strings.soft_restart_summary_applied)
+                .to_owned();
             render_soft_restart_top_row(
                 bar,
                 mix_key(banner_key, 0x50),
                 strings.soft_restart_badge_applied,
                 BadgeVariant::Success,
-                strings.soft_restart_summary_applied.to_owned(),
+                applied_summary,
                 false,
                 false,
                 false,

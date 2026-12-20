@@ -392,12 +392,14 @@ fn render_updates_more_options_section(
 }
 
 /// 渲染「更新（Updates）」内置模块（Win11 无框 `96px` Hero → 条件态详情块 → 「更多选项」分节 → 默认折叠本地包与手动下载 → 页脚插槽）。
+#[expect(clippy::too_many_arguments)]
 pub(super) fn render_updates_module(
     page: &mut SettingsPage<'_, '_>,
     root_key: u64,
     max_content_width: f32,
     store: &SettingsStore,
     view_state: &SettingsViewState,
+    registry: &crate::module::SettingsRegistry,
     strings: &SettingsStrings,
     hooks: &mut dyn SettingsRenderHooks,
 ) {
@@ -1139,7 +1141,12 @@ pub(super) fn render_updates_module(
         });
     });
 
-    // 区块 4：宿主底部扩展插槽。
+    // 区块 4：未启用 Storage 时自动回落承载统一重置入口（严格单入口）。
+    if registry.reset_cleanup_host_module() == BuiltinSettingsModule::Updates {
+        super::storage::render_reset_cleanup_section(page, mod_key, view_state, strings);
+    }
+
+    // 区块 5：宿主底部扩展插槽。
     hooks.render_slot(
         page,
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Updates),

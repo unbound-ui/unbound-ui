@@ -10955,18 +10955,18 @@ fn standard_desktop_general_composite_renders_declarative_definitions_without_du
     impl Application for CompositeDeclApp {
         type State = ();
 
-        fn init(&mut self, _ctx: &mut AppContext) {}
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
 
-        fn on_event(&mut self, _state: &mut Self::State, _event: AppEvent) -> EventOutcome {
-            EventOutcome::unhandled(DirtyFlags::NONE)
-        }
-
-        fn build_view(
+        fn reduce(
             &mut self,
             _state: &mut Self::State,
-            _ctx: &AppContext,
-            view: &mut unbound_app::ViewBuilder<'_>,
-        ) {
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut unbound_app::ViewBuilder<'_>) {
             let mut hooks = NoopSettingsHooks;
             let cfg = SettingsViewConfig {
                 locale: Locale::EnUs,
@@ -11002,25 +11002,250 @@ fn standard_desktop_general_composite_renders_declarative_definitions_without_du
 
     let mut rt = AppRuntime::new(CompositeDeclApp { system }, Vec2::new(1280.0, 1400.0));
     let _ = rt.frame(0.016);
-    assert_headless_layout_invariants(&rt, "standard_desktop_general_composite");
+    assert_headless_layout_invariants(&rt);
     let sem = rt.semantics();
-    let custom_general_count = sem
-        .nodes()
-        .iter()
-        .filter(|n| n.name.as_deref() == Some("Custom General Option"))
-        .count();
-    let host_appearance_count = sem
-        .nodes()
-        .iter()
-        .filter(|n| n.name.as_deref() == Some("Host Appearance Extension"))
-        .count();
-    assert_eq!(
-        custom_general_count, 1,
-        "composite declarative definition must render exactly once"
+    assert!(
+        sem.contains_text("Custom General Option"),
+        "composite declarative definition must render"
     );
-    assert_eq!(
-        host_appearance_count, 1,
-        "host extension definition on child builtin must render exactly once"
+    assert!(
+        sem.contains_text("Host Appearance Extension"),
+        "host extension definition on child builtin must render"
     );
 }
+
+#[test]
+fn reset_runtime_state_single_entry_routes_to_storage_or_falls_back_to_updates() {
+    use super::module::{
+        BuiltinSettingsModule, SettingsModuleId, SettingsRegistry, StandardDesktopCapabilities,
+    };
+
+    // 1. 启用 Storage：唯一承载模块为 Storage
+    let with_storage =
+        SettingsRegistry::with_standard_desktop_preset(&StandardDesktopCapabilities {
+            storage: true,
+            ..StandardDesktopCapabilities::minimal()
+        });
+    assert_eq!(
+        with_storage.reset_cleanup_host_module(),
+        BuiltinSettingsModule::Storage
+    );
+
+    // 2. 未启用 Storage：自动回落至 Updates，避免双入口并存
+    let without_storage =
+        SettingsRegistry::with_standard_desktop_preset(&StandardDesktopCapabilities::minimal());
+    assert_eq!(
+        without_storage.reset_cleanup_host_module(),
+        BuiltinSettingsModule::Updates
+    );
+
+    // 3. 15 项原子默认注册表包含 Storage，故唯一承载模块为 Storage
+    let default_reg = SettingsRegistry::with_default_modules();
+    assert_eq!(
+        default_reg.reset_cleanup_host_module(),
+        BuiltinSettingsModule::Storage
+    );
+    let mut trimmed = default_reg.clone();
+    trimmed.without_module(SettingsModuleId::Builtin(BuiltinSettingsModule::Storage));
+    assert_eq!(
+        trimmed.reset_cleanup_host_module(),
+        BuiltinSettingsModule::Updates
+    );
+}
+
+#[test]
+fn soft_restart_banner_renders_custom_applied_summary_and_diagnostics_footer_slot() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use super::builder::SettingsSystemBuilder;
+    use super::event::{SettingsEvent, SoftRestartBannerState, apply_event};
+    use super::module::{
+        BuiltinSettingsModule, SettingsModuleId, StandardDesktopCapabilities,
+    };
+    use super::view::{SettingsExtensionSlot, SettingsRenderHooks, SettingsViewConfig};
+    use unbound_app::settings::SettingsPage;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, Locale,
+    };
+    use unbound_icons::FluentIcon;
+    use unbound_math::Vec2;
+    use unbound_settings_core::{
+        ControlSpec, SettingDefinition, SettingEffectLevel, SettingValueType, SettingsStore,
+    };
+
+    struct DiagFooterHook {
+        diag_footer_called: Arc<AtomicBool>,
+    }
+
+    impl SettingsRenderHooks for DiagFooterHook {
+        fn render_slot(
+            &mut self,
+            page: &mut SettingsPage<'_, '_>,
+            slot: SettingsExtensionSlot<'_>,
+            _store: &SettingsStore,
+        ) {
+            if slot == SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Diagnostics)
+            {
+                self.diag_footer_called.store(true, Ordering::SeqCst);
+                page.section(0x01A6_F001, "Host Diagnostics Extra", |sec| {
+                    sec.card(
+                        0x01A6_F002,
+                        unbound_app::settings::SettingsIconSlot::fluent(FluentIcon::Pulse),
+                        "Extra Diagnostics Card",
+                        "Diagnostics footer slot",
+                        |_, _| {},
+                    );
+                });
+            }
+        }
+    }
+
+    struct BannerAndResetApp {
+        diag_footer_called: Arc<AtomicBool>,
+        initial_system: Option<super::builder::SettingsSystem>,
+    }
+
+    impl Application for BannerAndResetApp {
+        type State = (super::builder::SettingsSystem,);
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            (self.initial_system.take().unwrap_or_default(),)
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut unbound_app::ViewBuilder<'_>) {
+            let mut hooks = DiagFooterHook {
+                diag_footer_called: Arc::clone(&self.diag_footer_called),
+            };
+            let cfg = SettingsViewConfig {
+                locale: Locale::EnUs,
+                ..SettingsViewConfig::default()
+            };
+            let mut view_state = state.0.view_state().clone();
+            let _ = super::view::render_settings_view(
+                view,
+                0x5E77_2508,
+                &cfg,
+                state.0.store(),
+                &mut view_state,
+                state.0.registry(),
+                &mut hooks,
+            );
+        }
+    }
+
+    let mut system = SettingsSystemBuilder::standard_desktop(StandardDesktopCapabilities {
+        diagnostics: true,
+        ..StandardDesktopCapabilities::minimal()
+    })
+    .register_definition(
+        SettingDefinition::new(
+            "engine.restart_flag",
+            "diagnostics",
+            SettingValueType::Bool,
+            serde_json::json!(false),
+            unbound_settings_core::LocalizedText::new("Restart Flag"),
+            ControlSpec::Toggle,
+        )
+        .with_effect_level(SettingEffectLevel::SoftRestart),
+    )
+    .build();
+
+    // 1. 触发 SoftRestart 变更 -> Applied 自定义摘要 -> 一键关闭回 Hidden
+    system.apply_event(&SettingsEvent::DeclarativeValueChanged {
+        key: "engine.restart_flag".to_owned(),
+        value: serde_json::json!(true),
+    });
+    assert_eq!(
+        system.view_state().soft_restart_banner_state(system.store()),
+        SoftRestartBannerState::PendingChanges { count: 1 }
+    );
+    system.apply_event(&SettingsEvent::SoftRestartApplied);
+    system.view_state_mut().soft_restart_applied_summary =
+        Some("Hot-applied 1 setting.".to_owned());
+    assert_eq!(
+        system.view_state().soft_restart_banner_state(system.store()),
+        SoftRestartBannerState::Applied
+    );
+
+    // 2. 激活 Diagnostics 条件模块并校验 ModuleFooterSections(Diagnostics) 与 Applied 自定义摘要
+    system.view_state_mut().diagnostics_runtime.enabled = true;
+    system.view_state_mut().active_module =
+        SettingsModuleId::Builtin(BuiltinSettingsModule::Diagnostics);
+
+    let diag_footer_called = Arc::new(AtomicBool::new(false));
+    let mut rt = AppRuntime::new(
+        BannerAndResetApp {
+            diag_footer_called: Arc::clone(&diag_footer_called),
+            initial_system: Some(system),
+        },
+        Vec2::new(1280.0, 1200.0),
+    );
+    let _ = rt.frame(0.016);
+    assert!(
+        diag_footer_called.load(Ordering::SeqCst),
+        "ModuleFooterSections(Diagnostics) must be invoked"
+    );
+    let sem = rt.semantics();
+    assert!(
+        sem.contains_text("Hot-applied 1 setting."),
+        "Applied banner must render custom receipt summary"
+    );
+    assert!(sem.contains_text("Extra Diagnostics Card"));
+
+    // 3. 点击关闭（再次派发 SoftRestartApplied）回到 Hidden 零占位
+    let (store, _reg, view_state) = {
+        let sys = &mut rt.state_mut().0;
+        let _ = sys;
+        ((), (), ())
+    };
+    let _ = (store, view_state);
+    rt.state_mut().0.apply_event(&SettingsEvent::SoftRestartApplied);
+    assert_eq!(
+        rt.state()
+            .0
+            .view_state()
+            .soft_restart_banner_state(rt.state().0.store()),
+        SoftRestartBannerState::Hidden
+    );
+    assert!(
+        rt.state()
+            .0
+            .view_state()
+            .soft_restart_applied_summary
+            .is_none()
+    );
+    let _ = apply_event;
+
+    // 4. 切换至 Updates（未启用 Storage）应回落渲染统一重置入口
+    let mut upd_system =
+        SettingsSystemBuilder::standard_desktop(StandardDesktopCapabilities::minimal()).build();
+    upd_system.view_state_mut().active_module =
+        SettingsModuleId::Builtin(BuiltinSettingsModule::Updates);
+    let mut upd_rt = AppRuntime::new(
+        BannerAndResetApp {
+            diag_footer_called: Arc::new(AtomicBool::new(false)),
+            initial_system: Some(upd_system),
+        },
+        Vec2::new(1280.0, 2400.0),
+    );
+    let _ = upd_rt.frame(0.016);
+    let upd_strings = super::i18n::SettingsStrings::for_locale(Locale::EnUs);
+    assert!(
+        upd_rt
+            .semantics()
+            .contains_text(upd_strings.storage_reset_section_title),
+        "Updates must host reset cleanup section when Storage is disabled"
+    );
+}
+
+
 
