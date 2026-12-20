@@ -49,6 +49,7 @@ fn render_reset_cleanup_section(
     page: &mut SettingsPage<'_, '_>,
     mod_key: u64,
     view_state: &SettingsViewState,
+    strings: &SettingsStrings,
 ) {
     let reset_key = mix_key(mod_key, 0x30);
     let runtime = &view_state.reset_runtime;
@@ -389,7 +390,7 @@ pub(super) fn render_storage_module(
     });
 
     // 5. 统一重置与清理区块（按风险分层：SafeCache / PreferenceState / DestructiveData）
-    render_reset_cleanup_section(page, mod_key, view_state);
+    render_reset_cleanup_section(page, mod_key, view_state, strings);
 
     hooks.render_slot(
         page,
