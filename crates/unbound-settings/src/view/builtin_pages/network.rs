@@ -353,13 +353,7 @@ pub(super) fn render_network_module(
                     |right, _| {
                         let options: Vec<String> = DOWNLOAD_MANUAL_THREAD_PRESETS
                             .iter()
-                            .map(|&n| {
-                                if n == 1 {
-                                    format!("{n}{}", strings.network_download_default_suffix)
-                                } else {
-                                    n.to_string()
-                                }
-                            })
+                            .map(|&n| n.to_string())
                             .collect();
                         let current = net.normalized_download_manual_threads();
                         let selected = DOWNLOAD_MANUAL_THREAD_PRESETS

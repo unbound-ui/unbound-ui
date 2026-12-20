@@ -571,18 +571,14 @@ pub const MAX_DOWNLOAD_THREADS: u8 = 16;
 /// 自适应模式显式配置非零上限时的最小值（`2`）。
 pub const MIN_DOWNLOAD_ADAPTIVE_MAX_THREADS: u8 = 2;
 
-const fn default_download_manual_threads() -> u8 {
-    DEFAULT_DOWNLOAD_MANUAL_THREADS
-}
-
 /// 下载并发控制模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DownloadConcurrencyMode {
-    /// 手动固定并发线程数（默认）。
-    #[default]
+    /// 手动固定并发线程数。
     Manual,
-    /// 智能自适应并发线程数。
+    /// 智能自适应并发线程数（默认）。
+    #[default]
     Adaptive,
 }
 
@@ -608,14 +604,11 @@ pub struct NetworkSection {
     pub proxy_bypass: String,
     /// 网络超时（秒，`1..=300`）。
     pub timeout_secs: u32,
-    /// 下载并发控制模式（默认 `Manual`）。
-    #[serde(default)]
+    /// 下载并发控制模式（默认 `Adaptive`）。
     pub download_concurrency_mode: DownloadConcurrencyMode,
     /// 手动固定下载并发线程数（默认 `1`，合法范围 `1..=16`）。
-    #[serde(default = "default_download_manual_threads")]
     pub download_manual_threads: u8,
     /// 智能自适应最大线程上限（`0` 表示按设备自适应，非零合法范围 `2..=16`）。
-    #[serde(default)]
     pub download_adaptive_max_threads: u8,
     /// URL 镜像重写规则列表。
     pub mirrors: Vec<MirrorRule>,
@@ -633,7 +626,7 @@ impl Default for NetworkSection {
             proxy_password: String::new(),
             proxy_bypass: "localhost,127.0.0.1".to_owned(),
             timeout_secs: DEFAULT_NETWORK_TIMEOUT_SECS,
-            download_concurrency_mode: DownloadConcurrencyMode::Manual,
+            download_concurrency_mode: DownloadConcurrencyMode::Adaptive,
             download_manual_threads: DEFAULT_DOWNLOAD_MANUAL_THREADS,
             download_adaptive_max_threads: 0,
             mirrors: Vec::new(),
