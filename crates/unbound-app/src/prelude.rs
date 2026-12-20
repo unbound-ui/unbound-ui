@@ -161,7 +161,7 @@ pub use crate::{
     LogicalScrollRestoreTicket, LogicalScrollSource, LogicalViewportArea, ManagedExternalTextureOp,
     ModalPlacement, Modifiers, NodeDebugMeta, OcclusionCullingStats, OverlayManager,
     OverlayMotionKind, OverlayPaddingPreset, PendingWidget, Propagation, ROOT,
-    ResolvedOverlayMotion, ShieldRevealFallbackOutcome, SwapchainFlushMode, TabHitTarget,
+    ResolvedOverlayMotion, ScrollViewConfig, ShieldRevealFallbackOutcome, SwapchainFlushMode, TabHitTarget,
     TextOverflow, TextureBlurRequest, ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver,
     TitleBarSlots, VideoSurfaceDesc, VideoSurfaceHandle, VideoSurfaceMetrics, VideoSurfaceOp,
     VideoSurfaceState, VideoUploadTier, ViewBuilder, ViewContext, VirtualViewportConfig,

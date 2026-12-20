@@ -20,6 +20,7 @@ use unbound_input::{FocusCause, FocusScope, KeyDisplayDialect, PointerButton, Sc
 use unbound_math::{Rect, Vec2};
 use unbound_theme::OverlayElevationTier;
 pub use unbound_theme::SectionDensity;
+use crate::ScrollViewConfig;
 use unbound_widgets::divider::DividerDesc;
 use unbound_widgets::kbd::{KbdSize, KbdVariant};
 use unbound_widgets::menu::{
@@ -3859,10 +3860,12 @@ impl<'a> ViewBuilder<'a> {
                     .flags(NodeFlags::CLIP)
                     .radius(MENU_RADIUS);
                 scope_ui.container(mix_key(popup_key, 0x434C_4950), clip_desc, |popup_root| {
-                    popup_root.adaptive_scroll_view_with(
+                    popup_root.scroll_view(
                         mix_key(popup_key, 0x5343_524C),
-                        scroll_desc,
-                        unbound_widgets::ScrollPersistence::Ephemeral,
+                        ScrollViewConfig::vertical()
+                            .layout(scroll_desc)
+                            .adaptive(true)
+                            .persistence(unbound_widgets::ScrollPersistence::Ephemeral),
                         |popup| {
                             for (idx, item) in items.iter().enumerate() {
                                 if item.separator {

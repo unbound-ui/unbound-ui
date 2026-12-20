@@ -124,7 +124,7 @@ impl Application for ReorderTestApp {
                     .width(Dim::px(640.0))
                     .height(Dim::px(h)),
                 |wrap| {
-                    wrap.scroll_view(SCROLL_KEY, true, build_list);
+                    wrap.scroll_view(SCROLL_KEY, ScrollViewConfig::vertical(), build_list);
                 },
             );
         } else {

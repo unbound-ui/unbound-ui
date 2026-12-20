@@ -566,7 +566,7 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         }
         WidgetCatalogId::Ruler => "view.add(ui_key!(\"rlr\"), RulerDesc::new(rect));",
         WidgetCatalogId::ScrollView => {
-            "view.scroll_view(ui_key!(\"sc\"), true, |ui| { /* content */ });"
+            "view.scroll_view(ui_key!(\"sc\"), ScrollViewConfig::vertical(), |ui| { /* content */ });"
         }
         WidgetCatalogId::SelectorBar => {
             "view.add(ui_key!(\"seg\"), SegmentedDesc::new(rect, options));"
