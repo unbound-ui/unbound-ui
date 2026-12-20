@@ -20,6 +20,7 @@ use accesskit::Role;
 use rustc_hash::FxHashMap;
 use unbound_a11y::{A11yAction, A11yNode};
 use unbound_abi::{Align, Dim, Edges, Justify, NodeCursorIcon, NodeFlags, RawNodeDesc};
+use unbound_anim::MotionPolicy;
 use unbound_input::{CursorKind, HitRegion, PointerButton, builtin_commands};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::{TabSizingSettings, TabWidthModePreference, Token};
@@ -730,17 +731,17 @@ impl WorkspaceWindowShell {
 
     /// 更新目标窗 L2 分屏预览叠加层目标（由多窗宿主按目标窗本地逻辑坐标分发，或单窗模式自驱）。
     pub fn set_docking_preview_target(&mut self, spec: Option<WorkspaceDockingPreviewSpec>) {
-        self.set_docking_preview_target_with_reduced_motion(spec, false);
+        self.set_docking_preview_target_with_policy(spec, MotionPolicy::normal());
     }
 
-    /// 更新目标窗 L2 分屏预览叠加层目标，显式指定是否启用减弱动画（`reduced_motion = true` 退化 `0ms` 即时切换）。
-    pub fn set_docking_preview_target_with_reduced_motion(
+    /// 更新目标窗 L2 分屏预览叠加层目标，显式传入完整五分类 [`MotionPolicy`]（ADR-0123 / ADR-0160）。
+    pub fn set_docking_preview_target_with_policy(
         &mut self,
         spec: Option<WorkspaceDockingPreviewSpec>,
-        reduced_motion: bool,
+        policy: MotionPolicy,
     ) {
         self.docking_overlay_active = spec.is_some();
-        self.docking_preview_motion.set_target(spec, reduced_motion);
+        self.docking_preview_motion.set_target(spec, policy);
     }
 
     /// 查询当前激活的 L2 分屏预览叠加层状态 `(local_rect, is_nest, opacity)`。
@@ -1877,7 +1878,7 @@ impl WorkspaceWindowShell {
                     let prev_state = self.docking_preview_motion.current_render_state();
                     let still_animating = self
                         .docking_preview_motion
-                        .step(*dt, ctx.motion_policy().reduced_motion);
+                        .step(*dt, ctx.motion_policy());
                     self.last_docking_preview_clock_secs = Some(ctx.time);
                     if still_animating
                         || self.docking_preview_motion.current_render_state() != prev_state
@@ -4191,10 +4192,9 @@ impl WorkspaceWindowShell {
             // L2：Fluent 2 分屏预览叠加层（严格在目标窗自身 `WorkspaceZLayer::DockingOverlay`，
             //     z = 620 绘制；绝不新建独立原生浮窗，遵循 ADR-0132 单表面所有权）。
             // ----------------------------------------------------------------
-            let reduced_motion = root_ui.ctx.motion_policy.reduced_motion;
             let _ = self
                 .docking_preview_motion
-                .step(preview_dt_secs, reduced_motion);
+                .step(preview_dt_secs, root_ui.ctx.motion_policy);
             if let Some((preview_rect, is_nest, preview_opacity)) =
                 self.docking_preview_motion.current_render_state()
             {
@@ -6057,7 +6057,7 @@ impl WorkspaceWindowShell {
             .take()
             .and_then(|sm| sm.resolve_drop());
         self.group_merge_preview = None;
-        self.set_docking_preview_target_with_reduced_motion(None, true);
+        self.set_docking_preview_target_with_policy(None, MotionPolicy::disabled());
         self.dock_forbid_cursor_active = false;
         let was_pinned = self.live_drag_slot_pinned;
         let was_singleton = self.live_drag_slot_singleton;
@@ -6202,7 +6202,7 @@ impl WorkspaceWindowShell {
         self.slow_drag_group_sm = None;
         self.slow_drag_baseline_slots.clear();
         self.group_merge_preview = None;
-        self.set_docking_preview_target_with_reduced_motion(None, true);
+        self.set_docking_preview_target_with_policy(None, MotionPolicy::disabled());
         self.dock_forbid_cursor_active = false;
         self.live_drag_nest_level_step = 0;
         self.live_drag_nest_anchor = None;
