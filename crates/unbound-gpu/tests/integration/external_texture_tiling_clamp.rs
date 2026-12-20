@@ -1058,14 +1058,10 @@ fn subrect_tile_half_texel_atlas_poison_border_zero_magenta_bleed_all_scales() {
         .expect("upload 66x66 atlas without mip");
     let slot_mip = renderer
         .upload_external_texture_mips(
-            ManagedExternalTextureDesc::new_with_format(
-                66,
-                66,
-                ExternalTextureFormat::Rgba8Unorm,
-            )
-            .with_mip_levels(7)
-            .with_filter(ExternalTextureFilter::Linear)
-            .with_address_mode(TextureAddressMode::ClampToEdge),
+            ManagedExternalTextureDesc::new_with_format(66, 66, ExternalTextureFormat::Rgba8Unorm)
+                .with_mip_levels(7)
+                .with_filter(ExternalTextureFilter::Linear)
+                .with_address_mode(TextureAddressMode::ClampToEdge),
             &[&mip0, &mip1, &mip2, &mip3, &mip4, &mip5, &mip6],
         )
         .expect("upload 66x66 atlas with mip chain");
@@ -1232,9 +1228,7 @@ fn non_uniform_four_edge_texture_mirror_repeat_rotations_flips_and_filters() {
                 canvas_primitive_count: 0,
             };
             generation += 1;
-            renderer
-                .render(&scene)
-                .expect("render 4-edge scale sweep");
+            renderer.render(&scene).expect("render 4-edge scale sweep");
             let pixels = renderer.read_pixels().expect("read pixels");
             for y in 18..110u32 {
                 for x in 18..110u32 {
@@ -1412,9 +1406,7 @@ fn video_surface_nv12_mirror_tiling_zero_seam_multi_scale() {
             canvas_camera: None,
             canvas_primitive_count: 0,
         };
-        renderer
-            .render(&scene)
-            .expect("render nv12 mirror tiling");
+        renderer.render(&scene).expect("render nv12 mirror tiling");
         let pixels = renderer.read_pixels().expect("read pixels");
         for y in 18..110u32 {
             for x in 18..110u32 {
