@@ -2368,3 +2368,31 @@ Win32 `CreateWindowExW` 扩展窗口样式位，指示操作系统不为该窗�
 ## `WindowHostDriver`（统一窗口宿主调度器）
 
 `crates/unbound-app/src/window_host_core.rs` 定义的内部统一宿主调度 trait，将单窗 `WindowedRunner` 与多窗 `MultiWindowCoordinator` 共享的 `event()`、`frame()`、`next_wake()`、无障碍回调与 `take_*` 队列消费骨架收拢至单一路径。它不是对外部公开的窗口抽象（外部接缝仍为 `unbound_platform::PlatformApp`），单窗与多窗仅作为薄适配器提供窗口槽位解析与多窗恢复熔断策略。
+
+## `WidgetEventHandling`（控件输入三态消费档位）
+
+`unbound-widgets::ergonomics` 定义的三态枚举（`Ignored` / `Observed` / `Absorbed`，详见 `ADR-0150`、`ADR-0163`），用于替代 `WidgetReduceOutcome` 中易产生非法组合的双布尔字段，在编译期排除“未消费但强吸收”的无效状态。
+
+## `BackdropPreference`（唯一六态后景材质偏好）
+
+`unbound-settings-core::model` 定义并由 `unbound-theme`、`unbound-settings` 与 `unbound-ui` 统一重导出的唯一六态后景材质枚举（`None` / `Mica` / `Tabbed` / `Acrylic` / `System` / `Transparent`，详见 `ADR-0163`），采用 `snake_case` 序列化并对历史值（如 `mica_alt`）保留 JSON 反序列化别名。
+
+## `ScrollViewConfig`（滚动容器单入口配置对象）
+
+`unbound-app` 提供的链式滚动配置对象（详见 `ADR-0163`），统一声明滚动轴向、滚动条可见性、样式、持久化策略与自适应开关，取代原有的十个 `scroll_view*` 排列组合重载方法。
+
+## `MountedKey`（已挂载节点强类型键）
+
+`unbound-widgets::overlay` 定义的强类型新类型包装（`MountedKey(u64)`，详见 `ADR-0163`），显式约束传入键须对应已挂载节点，用于降低关键浮层锚点边界上的裸整数误传风险。
+
+## `OverlayAnchor`（强类型浮层锚点）
+
+`unbound-widgets::overlay` 定义的强类型浮层锚点枚举（详见 `ADR-0163`），区分相对自身定位（`SelfKey`）与锚定已挂载节点（`Mounted(MountedKey)`），在锚点失联裁剪时配合 `unmounted_anchor_prune_count()` 提供可观测计数。
+
+## `LayerBand`（公开五档浮层层级枚举）
+
+`unbound-widgets::layer_contract` 公开的五档语义层级枚举（`Flow` / `Chrome` / `Popup` / `Modal` / `TopMost`，详见 `ADR-0147`、`ADR-0163`），与底层 `LayerTier`、场景收集器及开发者工具分层视图保持单源映射。
+
+## 统一输入路由仲裁管线（`InputRoutingPipeline`）
+
+`unbound-input::routing_pipeline` 定义并由 `unbound-app::input_arbiter::InputArbiter` 桥接的四级单向有序输入仲裁契约（详见 `ADR-0158`、`ADR-0163`），严格按 `ModalTrap`（捕获 `Tab`/`Esc`）→ `OverlayLayer`（浮层按键与轻退）→ `TextInputCapture`（IME 预编辑与文本输入聚焦态阻断非豁免快捷键）→ `ShortcutScope`（作用域快捷键栈）执行；普通 `AppEvent::Text` 仅在未被焦点控件消费时进入应用兜底。
