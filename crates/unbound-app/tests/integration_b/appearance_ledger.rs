@@ -621,15 +621,15 @@ fn apply_appearance_diff_to_platform_safe_with_null_hwnd() {
         dark_mode: Some(true),
         clear_alpha: Some(0.0),
     };
-    // 在无真实窗口句柄（hwnd = 0）与无 metrics 下安全执行，不发生 panic
-    apply_appearance_diff_to_platform(&diff, 0, None);
+    // 在无真实窗口句柄（hwnd = 0）下安全执行，不发生 panic
+    apply_appearance_diff_to_platform(&diff, 0);
 
     let diff_off = AppearanceDiff {
         channel: Some(BackdropChannel::Off),
         dark_mode: Some(false),
         clear_alpha: Some(1.0),
     };
-    apply_appearance_diff_to_platform(&diff_off, 0, None);
+    apply_appearance_diff_to_platform(&diff_off, 0);
 }
 
 #[test]

@@ -268,7 +268,7 @@ impl WindowBackdropController {
             ThemeKind::Light
         };
         let diff = self.appearance.set_plan(&self.plan, self.caps, theme);
-        apply_appearance_diff_to_platform(&diff, hwnd, None);
+        apply_appearance_diff_to_platform(&diff, hwnd);
         diff
     }
 

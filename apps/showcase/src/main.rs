@@ -560,7 +560,7 @@ impl Showcase {
 
     /// 执行外观变更 Diff。
     fn apply_appearance_diff(&mut self, window: &NativeWindow, diff: AppearanceDiff) {
-        apply_appearance_diff_to_window(&diff, window, self.frame_metrics.as_deref());
+        apply_appearance_diff_to_window(&diff, window);
         if let Some(clear_alpha) = diff.clear_alpha {
             if let Some(renderer) = &mut self.renderer {
                 renderer.set_clear_alpha(clear_alpha);

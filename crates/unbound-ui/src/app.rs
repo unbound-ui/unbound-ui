@@ -2184,12 +2184,14 @@ fn resolve_facade_backdrop_clear_alpha(
     transparency_enabled: bool,
     theme: ThemeKind,
     strength: f32,
+    window_active: bool,
 ) -> (f32, bool) {
     resolve_facade_backdrop_clear_alpha_for_build(
         channel_applied,
         transparency_enabled,
         theme,
         strength,
+        window_active,
         unbound_platform::windows_build(),
     )
 }
@@ -2200,6 +2202,7 @@ fn resolve_facade_backdrop_clear_alpha_for_build(
     transparency_enabled: bool,
     theme: ThemeKind,
     strength: f32,
+    window_active: bool,
     windows_build: Option<u32>,
 ) -> (f32, bool) {
     let active_native_channel =
@@ -2214,6 +2217,7 @@ fn resolve_facade_backdrop_clear_alpha_for_build(
         windows_build,
         premultiplied_alpha_supported: active_native_channel,
         strength,
+        window_active,
         ..BackdropInputs::default()
     });
     (plan.clear_alpha, plan.root_background_transparent)
@@ -2625,6 +2629,7 @@ impl<A: UnboundApp> RunnerHost<A> {
             self.ctx.transparency_enabled,
             self.ctx.theme,
             self.ctx.backdrop_strength,
+            self.ctx.window_active,
         );
         if let Some(renderer) = self.gpu.as_mut().and_then(|g| g.renderer.as_mut()) {
             renderer.set_clear_alpha(clear_alpha);
@@ -4126,6 +4131,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             self.ctx.transparency_enabled,
             self.ctx.theme,
             self.ctx.backdrop_strength,
+            self.ctx.window_active,
         );
         renderer.set_clear_alpha(clear_alpha);
         self.ctx.backdrop_active = backdrop_active;
@@ -6912,6 +6918,7 @@ mod tests {
             true,
             ThemeKind::Dark,
             1.0,
+            true,
             Some(22621),
         );
         assert!((alpha_full - 0.0).abs() < 1e-6);
@@ -6922,6 +6929,7 @@ mod tests {
             true,
             ThemeKind::Dark,
             0.4,
+            true,
             Some(22621),
         );
         assert!((alpha_half - 0.6).abs() < 1e-6);
@@ -6932,10 +6940,23 @@ mod tests {
             true,
             ThemeKind::Dark,
             0.0,
+            true,
             Some(22621),
         );
         assert!((alpha_zero - 1.0).abs() < 1e-6);
         assert!(!active_zero);
+
+        // 原生 DWM Mica 路径失活时（window_active = false）不强写 clear_alpha，交由 DWM 原生响应 WM_NCACTIVATE(0)。
+        let (alpha_inactive, active_inactive) = resolve_facade_backdrop_clear_alpha_for_build(
+            true,
+            true,
+            ThemeKind::Dark,
+            0.8,
+            false,
+            Some(22621),
+        );
+        assert!((alpha_inactive - 0.2).abs() < 1e-6);
+        assert!(active_inactive);
 
         // 非有限值回退默认 1.0；高对比度、透明关闭、无通道或非 Windows（None）时强制退回不透明 1.0。
         let (alpha_nan, active_nan) = resolve_facade_backdrop_clear_alpha_for_build(
@@ -6943,6 +6964,7 @@ mod tests {
             true,
             ThemeKind::Light,
             f32::NAN,
+            true,
             Some(22621),
         );
         assert!((alpha_nan - 0.0).abs() < 1e-6);
@@ -6954,6 +6976,7 @@ mod tests {
                 false,
                 ThemeKind::Dark,
                 0.8,
+                true,
                 Some(22621)
             ),
             (1.0, false)
@@ -6964,6 +6987,7 @@ mod tests {
                 true,
                 ThemeKind::HighContrast,
                 0.8,
+                true,
                 Some(22621)
             ),
             (1.0, false)
@@ -6974,18 +6998,26 @@ mod tests {
                 true,
                 ThemeKind::Dark,
                 0.8,
+                true,
                 Some(22621)
             ),
             (1.0, false)
         );
         assert_eq!(
-            resolve_facade_backdrop_clear_alpha_for_build(true, true, ThemeKind::Dark, 0.8, None),
+            resolve_facade_backdrop_clear_alpha_for_build(
+                true,
+                true,
+                ThemeKind::Dark,
+                0.8,
+                true,
+                None
+            ),
             (1.0, false)
         );
         // 无构建号平台下真实探测入口必须安全返回不透明 1.0。
         if unbound_platform::windows_build().is_none() {
             assert_eq!(
-                resolve_facade_backdrop_clear_alpha(true, true, ThemeKind::Dark, 0.8),
+                resolve_facade_backdrop_clear_alpha(true, true, ThemeKind::Dark, 0.8, true),
                 (1.0, false)
             );
         }

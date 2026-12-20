@@ -1749,7 +1749,7 @@ pub(crate) struct WindowAppearanceHost<'a> {
 impl WindowAppearanceHost<'_> {
     /// 执行外观变更 Diff（同步原生窗口材质与渲染器清屏透明度）。
     pub(crate) fn apply_appearance_diff(&mut self, window: &NativeWindow, diff: AppearanceDiff) {
-        crate::appearance::apply_appearance_diff_to_window(&diff, window, self.frame_metrics);
+        crate::appearance::apply_appearance_diff_to_window(&diff, window);
         if let (Some(clear_alpha), Some(renderer)) = (diff.clear_alpha, self.renderer.as_mut()) {
             renderer.set_clear_alpha(clear_alpha);
         }

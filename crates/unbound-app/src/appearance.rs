@@ -12,7 +12,7 @@ use unbound_backdrop::{
     DwmMaterial, MaterialKind, sanitize_backdrop_strength,
 };
 use unbound_platform::{
-    FrameHitMetrics, NativeWindow, WindowBackdropMaterial, accent_policy_export_available,
+    NativeWindow, WindowBackdropMaterial, accent_policy_export_available,
     clear_window_accent_tint, set_window_accent_tint, set_window_backdrop, set_window_dark_mode,
     windows_build,
 };
@@ -458,11 +458,7 @@ impl WindowAppearance {
 ///
 /// 涵盖 DWM 后景材质、Accent Policy 自定义色调与 DWM 沉浸式深色模式。
 /// 注意：`diff.clear_alpha` 属于 GPU 渲染器状态，由调用方在持有渲染器可变引用时单独设置。
-pub fn apply_appearance_diff_to_platform(
-    diff: &AppearanceDiff,
-    hwnd: isize,
-    _metrics: Option<&FrameHitMetrics>,
-) {
+pub fn apply_appearance_diff_to_platform(diff: &AppearanceDiff, hwnd: isize) {
     // 优先同步 DWM 沉浸式深色模式，避免开启系统后景材质的首帧出现浅色闪白。
     if let Some(dark) = diff.dark_mode {
         set_window_dark_mode(hwnd, dark);
@@ -489,11 +485,7 @@ pub fn apply_appearance_diff_to_platform(
 ///
 /// Windows 侧转发至 DWM / Accent Policy / 沉浸式深色模式；Linux/Wayland 侧对不支持的
 /// 原生后景能力安全无操作，不向业务层暴露裸 `hwnd`。
-pub fn apply_appearance_diff_to_window(
-    diff: &AppearanceDiff,
-    window: &NativeWindow,
-    _metrics: Option<&FrameHitMetrics>,
-) {
+pub fn apply_appearance_diff_to_window(diff: &AppearanceDiff, window: &NativeWindow) {
     // 优先同步 DWM 沉浸式深色模式，避免开启系统后景材质的首帧出现浅色闪白。
     if let Some(dark) = diff.dark_mode {
         window.set_dark_mode(dark);
