@@ -3934,6 +3934,16 @@ impl Renderer {
                 scratch_bda3: self.ring_buffer.address,
                 ..Default::default()
             };
+            // 写前屏障：pool_buffer 在并发在飞帧间共享，必须先等上一帧 Cull/Vertex 读取及前序 Scatter 写完成，
+            // 避免连续平移更新图元时触发 Vulkan WAR/WAW 数据竞争导致单帧闪跳。
+            let pre_barriers = [scatter_pre_barrier()];
+            // SAFETY: 向自有命令缓冲区录制命令。
+            unsafe {
+                self.gpu.device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().memory_barriers(&pre_barriers),
+                );
+            }
             // 每个补丁一个工作组：着色器用全部 64 个通道并行拷贝。
             self.dispatch(
                 cmd,
@@ -11633,6 +11643,22 @@ impl UploadGeneration {
     }
 }
 
+/// 构造 Scatter 计算着色器写前内存屏障。
+///
+/// `self.pool_buffer` 在并发在飞帧（`FRAMES_IN_FLIGHT = 2`）之间共享，
+/// Scatter 覆盖写入图元/变换/裁剪/载荷数据前必须等待上一帧 Cull/Vertex 读取与前序 Scatter 写入完成，
+/// 防止视频播放叠加连续平移时上一帧着色器读到撕裂或下一帧的图元变换导致单帧闪跳。
+#[inline]
+fn scatter_pre_barrier() -> vk::MemoryBarrier2<'static> {
+    vk::MemoryBarrier2::default()
+        .src_stage_mask(
+            vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::VERTEX_SHADER,
+        )
+        .src_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE)
+        .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+        .dst_access_mask(vk::AccessFlags2::SHADER_WRITE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -14953,5 +14979,35 @@ mod tests {
         assert_eq!(renderer.compare_diff_params_address_for_slot(0), 0);
 
         renderer.destroy();
+    }
+
+    #[test]
+    fn scatter_pre_barrier_guards_shared_pool_buffer_war_and_waw() {
+        let barrier = scatter_pre_barrier();
+        assert!(
+            barrier
+                .src_stage_mask
+                .contains(vk::PipelineStageFlags2::COMPUTE_SHADER)
+        );
+        assert!(
+            barrier
+                .src_stage_mask
+                .contains(vk::PipelineStageFlags2::VERTEX_SHADER)
+        );
+        assert!(
+            barrier
+                .src_access_mask
+                .contains(vk::AccessFlags2::SHADER_READ)
+        );
+        assert!(
+            barrier
+                .src_access_mask
+                .contains(vk::AccessFlags2::SHADER_WRITE)
+        );
+        assert_eq!(
+            barrier.dst_stage_mask,
+            vk::PipelineStageFlags2::COMPUTE_SHADER
+        );
+        assert_eq!(barrier.dst_access_mask, vk::AccessFlags2::SHADER_WRITE);
     }
 }
