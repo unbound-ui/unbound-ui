@@ -25,7 +25,8 @@ use crate::event::{SettingsEvent, SettingsViewState};
 use crate::i18n::SettingsStrings;
 use crate::module::BuiltinSettingsModule;
 use crate::state::{
-    ConnectivityAlertLevel, MirrorProbeStatus, MirrorRewriteMode, MirrorRoutingMode,
+    ConnectivityAlertLevel, DOWNLOAD_ADAPTIVE_MAX_THREAD_PRESETS, DOWNLOAD_MANUAL_THREAD_PRESETS,
+    DownloadConcurrencyMode, MirrorProbeStatus, MirrorRewriteMode, MirrorRoutingMode,
     MirrorRuleView, NetworkProfileMode, ProxyMode, ProxyProtocol,
 };
 
@@ -299,6 +300,137 @@ pub(super) fn render_network_module(
                         ui.alert(mix_key(mod_key, 0x2A), alert_desc);
                     });
                 });
+            }
+        });
+
+        // 1.5 下载加速卡片（下载线程模式 + 手动固定线程数 / 智能自适应最大上限）。
+        stack.card_surface(mix_key(mod_key, 0x2B), |card| {
+            // 第 1 行：下载线程模式（手动固定 / 智能自适应）。
+            card.row_with_icon_highlighted(
+                mix_key(mod_key, 0x2C),
+                FluentIcon::Download,
+                strings.network_download_mode_label,
+                strings.network_download_mode_desc,
+                hl("network.download_concurrency_mode"),
+                |right, _| {
+                    let options = vec![
+                        strings.network_download_mode_manual.to_owned(),
+                        strings.network_download_mode_adaptive.to_owned(),
+                    ];
+                    let selected = match net.download_concurrency_mode {
+                        DownloadConcurrencyMode::Manual => 0,
+                        DownloadConcurrencyMode::Adaptive => 1,
+                    };
+                    let mut desc = SelectDesc::new(Rect::ZERO, options);
+                    desc.initial_selection = Some(selected);
+                    let base_net = net.clone();
+                    right.unscoped(|ui| {
+                        ui.select_action(SETTINGS_SELECT_DOWNLOAD_MODE_KEY, desc, move |idx| {
+                            let mut draft = base_net.clone();
+                            draft.download_concurrency_mode = match idx {
+                                1 => DownloadConcurrencyMode::Adaptive,
+                                _ => DownloadConcurrencyMode::Manual,
+                            };
+                            draft.is_dirty = true;
+                            SettingsEvent::NetworkSettingsDraftChanged(draft)
+                        });
+                    });
+                },
+            );
+
+            // 第 2 行：按当前模式动态切换选项（手动固定线程数 / 自适应最大线程上限）。
+            match net.download_concurrency_mode {
+                DownloadConcurrencyMode::Manual => {
+                    card.row_with_icon_highlighted(
+                        mix_key(mod_key, 0x2D),
+                        FluentIcon::Bolt,
+                        strings.network_download_manual_threads_label,
+                        strings.network_download_manual_threads_desc,
+                        hl("network.download_manual_threads"),
+                        |right, _| {
+                            let options: Vec<String> = DOWNLOAD_MANUAL_THREAD_PRESETS
+                                .iter()
+                                .map(|&n| {
+                                    if n == 1 {
+                                        format!("{n}{}", strings.network_download_default_suffix)
+                                    } else {
+                                        n.to_string()
+                                    }
+                                })
+                                .collect();
+                            let current = net.normalized_download_manual_threads();
+                            let selected = DOWNLOAD_MANUAL_THREAD_PRESETS
+                                .iter()
+                                .enumerate()
+                                .min_by_key(|(_, p)| p.abs_diff(current))
+                                .map_or(0, |(i, _)| i);
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(selected);
+                            let base_net = net.clone();
+                            right.unscoped(|ui| {
+                                ui.select_action(
+                                    SETTINGS_SELECT_DOWNLOAD_THREADS_KEY,
+                                    desc,
+                                    move |idx| {
+                                        let threads = DOWNLOAD_MANUAL_THREAD_PRESETS
+                                            .get(idx)
+                                            .copied()
+                                            .unwrap_or(1);
+                                        let mut draft = base_net.clone();
+                                        draft.download_manual_threads = threads;
+                                        draft.is_dirty = true;
+                                        SettingsEvent::NetworkSettingsDraftChanged(draft)
+                                    },
+                                );
+                            });
+                        },
+                    );
+                }
+                DownloadConcurrencyMode::Adaptive => {
+                    card.row_with_icon_highlighted(
+                        mix_key(mod_key, 0x2E),
+                        FluentIcon::Bolt,
+                        strings.network_download_adaptive_max_label,
+                        strings.network_download_adaptive_max_desc,
+                        hl("network.download_adaptive_max_threads"),
+                        |right, _| {
+                            let options: Vec<String> = DOWNLOAD_ADAPTIVE_MAX_THREAD_PRESETS
+                                .iter()
+                                .map(|&n| {
+                                    if n == 0 {
+                                        strings.network_download_adaptive_auto.to_owned()
+                                    } else {
+                                        n.to_string()
+                                    }
+                                })
+                                .collect();
+                            let current = net.normalized_download_adaptive_max_threads();
+                            let selected = DOWNLOAD_ADAPTIVE_MAX_THREAD_PRESETS
+                                .iter()
+                                .position(|&p| p == current)
+                                .unwrap_or(0);
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(selected);
+                            let base_net = net.clone();
+                            right.unscoped(|ui| {
+                                ui.select_action(
+                                    SETTINGS_SELECT_DOWNLOAD_THREADS_KEY,
+                                    desc,
+                                    move |idx| {
+                                        let max_threads = DOWNLOAD_ADAPTIVE_MAX_THREAD_PRESETS
+                                            .get(idx)
+                                            .copied()
+                                            .unwrap_or(0);
+                                        let mut draft = base_net.clone();
+                                        draft.download_adaptive_max_threads = max_threads;
+                                        draft.is_dirty = true;
+                                        SettingsEvent::NetworkSettingsDraftChanged(draft)
+                                    },
+                                );
+                            });
+                        },
+                    );
+                }
             }
         });
 

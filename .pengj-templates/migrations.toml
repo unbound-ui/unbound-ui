@@ -32,7 +32,7 @@ name = "unbound-updater"
 repo = "unbound-ui/unbound-updater"
 kind = "cargo-git"
 manifest_path = "Cargo.toml"
-last_migrated_ref = "65710644dfde8f2f937fbc2b7cc5722203ccb358"
+last_migrated_ref = "c13413461bd712bcc98f9771b21a20f69c9f0108"
 applied_ids = ["2026-12-18-asset-verified-preview-channel"]
 dismissed_ids = []
 

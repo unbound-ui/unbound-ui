@@ -19,8 +19,9 @@ use std::time::{Duration, Instant};
 use unbound_updater_core::{ManifestSignatureVerifier, SemVer, UpdateError};
 
 use unbound_settings::{
-    BuiltinSettingsModule, ConnectivityAlertLevel, MirrorProbeStatus, MirrorRewriteMode,
-    MirrorRoutingMode as SettingsMirrorRoutingMode, MirrorRuleView,
+    BuiltinSettingsModule, ConnectivityAlertLevel,
+    DownloadConcurrencyMode as SettingsDownloadConcurrencyMode, MirrorProbeStatus,
+    MirrorRewriteMode, MirrorRoutingMode as SettingsMirrorRoutingMode, MirrorRuleView,
     NetworkProfileMode as SettingsNetworkProfileMode, NetworkSettingsState,
     ProxyMode as SettingsProxyMode, ProxyProtocol as SettingsProxyProtocol, ProxySettingsView,
     ResolvedDateTimeFormat, SecondsOverride, SettingsEvent, SettingsStore, SettingsViewState,
@@ -45,12 +46,13 @@ use unbound_updater::handoff::{
 use unbound_updater::local_package::{LocalPackageStageRequest, LocalPackageVerificationLevel};
 use unbound_updater::network::{
     ConnectivityCheckResult, ConnectivityCheckStatus, DEFAULT_DOWNLOAD_CONNECTIONS,
-    DetectedSystemProxy, MAX_DOWNLOAD_CONNECTIONS, ManualProxyEndpoint, MirrorHttpClient,
-    MirrorLatencyBand, MirrorProbeResult, MirrorRequestOptions, MirrorRoutingMode, MirrorRuleMode,
-    MirrorRuleValidationCode, MirrorRuleValidationError, MirrorRuleValidationField,
-    MirrorSourcePreset, NetworkProfileMode, NetworkProfileStore, ProxyAuth, ProxyMode,
-    ProxyProtocol, SharedNetworkProfile, UrlMirrorRule, detect_system_proxy,
-    format_detected_system_proxy, shared_mirror_race_cache, write_file_atomic_private,
+    DetectedSystemProxy, DownloadConcurrencyMode, MAX_DOWNLOAD_CONNECTIONS, ManualProxyEndpoint,
+    MirrorHttpClient, MirrorLatencyBand, MirrorProbeResult, MirrorRequestOptions,
+    MirrorRoutingMode, MirrorRuleMode, MirrorRuleValidationCode, MirrorRuleValidationError,
+    MirrorRuleValidationField, MirrorSourcePreset, NetworkDownloadConfig, NetworkProfileMode,
+    NetworkProfileStore, ProxyAuth, ProxyMode, ProxyProtocol, SharedNetworkProfile, UrlMirrorRule,
+    detect_system_proxy, format_detected_system_proxy, shared_mirror_race_cache,
+    write_file_atomic_private,
 };
 use unbound_updater::progress::{
     ThrottledProgressReporter, UpdateProgressPhase, UpdateProgressSnapshot,
@@ -768,6 +770,12 @@ pub fn profile_to_network_settings(
         MirrorRoutingMode::MirrorFirst => SettingsMirrorRoutingMode::MirrorFirst,
     };
 
+    let download = profile.download.normalize();
+    let download_concurrency_mode = match download.mode {
+        DownloadConcurrencyMode::Manual => SettingsDownloadConcurrencyMode::Manual,
+        DownloadConcurrencyMode::Adaptive => SettingsDownloadConcurrencyMode::Adaptive,
+    };
+
     NetworkSettingsState {
         profile_mode,
         proxy: ProxySettingsView {
@@ -783,6 +791,9 @@ pub fn profile_to_network_settings(
             detected_system_proxy: None,
         },
         mirror_routing_mode,
+        download_concurrency_mode,
+        download_manual_threads: download.manual_threads,
+        download_adaptive_max_threads: download.adaptive_max_threads,
         mirror_rules,
         is_dirty: false,
         connectivity_status: None,
@@ -804,6 +815,15 @@ pub fn network_settings_to_profile(
         SettingsMirrorRoutingMode::DirectOnly => MirrorRoutingMode::DirectOnly,
         SettingsMirrorRoutingMode::MirrorFirst => MirrorRoutingMode::MirrorFirst,
     };
+    profile.download = NetworkDownloadConfig {
+        mode: match view.download_concurrency_mode {
+            SettingsDownloadConcurrencyMode::Manual => DownloadConcurrencyMode::Manual,
+            SettingsDownloadConcurrencyMode::Adaptive => DownloadConcurrencyMode::Adaptive,
+        },
+        manual_threads: view.download_manual_threads,
+        adaptive_max_threads: view.download_adaptive_max_threads,
+    }
+    .normalize();
     profile.proxy.mode = match view.proxy.mode {
         SettingsProxyMode::Auto => ProxyMode::Auto,
         SettingsProxyMode::Manual => ProxyMode::Manual,
@@ -2816,6 +2836,7 @@ impl AppUpdaterRuntime {
             full_package_fallback: None,
             max_concurrent_downloads: self.config.max_concurrent_downloads,
             max_connections_per_file: self.config.max_connections_per_file,
+            concurrency: None,
             github_repo: self.config.resolved_github_repo(),
             channel,
         }

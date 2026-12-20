@@ -27,12 +27,12 @@ use crate::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
 use crate::reorder::{SettingsSidebarReorderOps, SidebarReorderOutcome};
 use crate::search::SettingsSearchIndex;
 use crate::state::{
-    AccentMode, BackdropPreferenceKind, MirrorRewriteMode, MirrorRoutingMode, MirrorRuleView,
-    NetworkProfileMode, ProxyMode, ProxyProtocol, UpdateChannel, UpdateInstallCapability,
-    UpdatePhaseState, sanitize_backdrop_strength, store_accent_mode, store_background_settings,
-    store_clamped_ui_scale, store_date_time_format_settings, store_devtools_policy,
-    store_font_settings, store_frame_pacing_config, store_loading_feedback, store_motion_settings,
-    store_prompt_decision_store,
+    AccentMode, BackdropPreferenceKind, DownloadConcurrencyMode, MirrorRewriteMode,
+    MirrorRoutingMode, MirrorRuleView, NetworkProfileMode, ProxyMode, ProxyProtocol, UpdateChannel,
+    UpdateInstallCapability, UpdatePhaseState, sanitize_backdrop_strength, store_accent_mode,
+    store_background_settings, store_clamped_ui_scale, store_date_time_format_settings,
+    store_devtools_policy, store_font_settings, store_frame_pacing_config, store_loading_feedback,
+    store_motion_settings, store_prompt_decision_store,
 };
 
 use super::builtin_pages::updates::{resolve_download_link_slot, resolve_local_package_inputs};
@@ -981,6 +981,43 @@ impl SettingsActionDecoder {
             let mut draft = view_state.network_draft.clone();
             draft.mirror_routing_mode = mode;
             draft.is_dirty = true;
+            return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_DOWNLOAD_MODE_KEY, 2) {
+            let mode = match idx {
+                0 => DownloadConcurrencyMode::Manual,
+                1 => DownloadConcurrencyMode::Adaptive,
+                _ => return None,
+            };
+            let mut draft = view_state.network_draft.clone();
+            draft.download_concurrency_mode = mode;
+            draft.is_dirty = true;
+            return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
+        }
+        let thread_option_count = match view_state.network_draft.download_concurrency_mode {
+            DownloadConcurrencyMode::Manual => crate::state::DOWNLOAD_MANUAL_THREAD_PRESETS.len(),
+            DownloadConcurrencyMode::Adaptive => {
+                crate::state::DOWNLOAD_ADAPTIVE_MAX_THREAD_PRESETS.len()
+            }
+        };
+        if let Some(idx) = match_idx(SETTINGS_SELECT_DOWNLOAD_THREADS_KEY, thread_option_count) {
+            let mut draft = view_state.network_draft.clone();
+            match draft.download_concurrency_mode {
+                DownloadConcurrencyMode::Manual => {
+                    if let Some(&threads) = crate::state::DOWNLOAD_MANUAL_THREAD_PRESETS.get(idx) {
+                        draft.download_manual_threads = threads;
+                        draft.is_dirty = true;
+                    }
+                }
+                DownloadConcurrencyMode::Adaptive => {
+                    if let Some(&max_threads) =
+                        crate::state::DOWNLOAD_ADAPTIVE_MAX_THREAD_PRESETS.get(idx)
+                    {
+                        draft.download_adaptive_max_threads = max_threads;
+                        draft.is_dirty = true;
+                    }
+                }
+            }
             return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
         }
         let presets = MirrorRuleView::multi_source_presets();

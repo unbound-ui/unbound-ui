@@ -18,15 +18,17 @@ use unbound_input::FocusVisualPolicy;
 use unbound_math::color::Color;
 use unbound_math::corner::{CORNER_N_MAX, CORNER_N_MIN, CORNER_N_ROUND};
 use unbound_platform::{FramePacingConfig, FrameRateCap, InteractiveFrameRateCap, MIN_FPS_LIMIT};
+pub use unbound_settings_core::DownloadConcurrencyMode;
 use unbound_settings_core::{
     AccentSource, BackdropPreference, BackgroundFit as CoreBackgroundFit,
     BackgroundMode as CoreBackgroundMode, BuiltinModuleId, ClockFormat as CoreClockFormat,
-    CornerPreset as CoreCornerPreset, DateTimeRegionPolicy as CoreDateTimeRegionPolicy,
-    DevToolsAccessPolicy, DragGuardPresetSetting, DragGuardSettings, FocusRingPolicy, MirrorRule,
-    NetworkProfileMode as CoreNetworkProfileMode, ProxyMode as CoreProxyMode,
-    ProxyProtocol as CoreProxyProtocol, ReducedMotionPolicy, SecondsDisplay as CoreSecondsDisplay,
-    SettingsStore, SurfaceStyle as CoreSurfaceStyle, ThemeMode, UpdateChannel as CoreUpdateChannel,
-    WindowClosePolicy,
+    CornerPreset as CoreCornerPreset, DEFAULT_DOWNLOAD_MANUAL_THREADS,
+    DateTimeRegionPolicy as CoreDateTimeRegionPolicy, DevToolsAccessPolicy, DragGuardPresetSetting,
+    DragGuardSettings, FocusRingPolicy, MAX_DOWNLOAD_THREADS, MIN_DOWNLOAD_ADAPTIVE_MAX_THREADS,
+    MIN_DOWNLOAD_MANUAL_THREADS, MirrorRule, NetworkProfileMode as CoreNetworkProfileMode,
+    ProxyMode as CoreProxyMode, ProxyProtocol as CoreProxyProtocol, ReducedMotionPolicy,
+    SecondsDisplay as CoreSecondsDisplay, SettingsStore, SurfaceStyle as CoreSurfaceStyle,
+    ThemeMode, UpdateChannel as CoreUpdateChannel, WindowClosePolicy,
 };
 use unbound_theme::{
     AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, CornerPreset,
@@ -1613,8 +1615,18 @@ pub enum ConnectivityAlertLevel {
     Error,
 }
 
+const fn default_download_manual_threads() -> u8 {
+    DEFAULT_DOWNLOAD_MANUAL_THREADS
+}
+
+/// 手动模式下下载线程数预设选项（`1` 为默认）。
+pub const DOWNLOAD_MANUAL_THREAD_PRESETS: [u8; 5] = [1, 2, 4, 8, 16];
+
+/// 智能自适应模式下最大线程上限预设选项（`0` 表示按设备自适应）。
+pub const DOWNLOAD_ADAPTIVE_MAX_THREAD_PRESETS: [u8; 4] = [0, 4, 8, 16];
+
 /// 网络设置模块纯内存状态（Layer 1 零 I/O）。
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NetworkSettingsState {
     /// 档案来源模式（共享档案 / 本应用独立覆盖）。
@@ -1623,6 +1635,15 @@ pub struct NetworkSettingsState {
     pub proxy: ProxySettingsView,
     /// 镜像路由策略模式（默认 `Auto` 区域与测速自动优选）。
     pub mirror_routing_mode: MirrorRoutingMode,
+    /// 下载并发控制模式（默认 `Manual`）。
+    #[serde(default)]
+    pub download_concurrency_mode: DownloadConcurrencyMode,
+    /// 手动固定下载线程数（默认 `1`，合法范围 `1..=16`）。
+    #[serde(default = "default_download_manual_threads")]
+    pub download_manual_threads: u8,
+    /// 智能自适应最大线程上限（`0` 表示按设备自适应，非零合法范围 `2..=16`）。
+    #[serde(default)]
+    pub download_adaptive_max_threads: u8,
     /// URL 镜像重写规则列表（默认空列表，严守零硬编码域名）。
     pub mirror_rules: Vec<MirrorRuleView>,
     /// 当前表单草稿是否包含未保存修改（不序列化）。
@@ -1642,7 +1663,52 @@ pub struct NetworkSettingsState {
     pub probing_all: bool,
 }
 
+impl Default for NetworkSettingsState {
+    fn default() -> Self {
+        Self {
+            profile_mode: NetworkProfileMode::default(),
+            proxy: ProxySettingsView::default(),
+            mirror_routing_mode: MirrorRoutingMode::default(),
+            download_concurrency_mode: DownloadConcurrencyMode::Manual,
+            download_manual_threads: DEFAULT_DOWNLOAD_MANUAL_THREADS,
+            download_adaptive_max_threads: 0,
+            mirror_rules: Vec::new(),
+            is_dirty: false,
+            connectivity_status: None,
+            connectivity_detail: None,
+            connectivity_level: None,
+            probing_all: false,
+        }
+    }
+}
+
 impl NetworkSettingsState {
+    /// 返回归一化后的手动固定下载线程数（钳制至 `1..=16`）。
+    #[must_use]
+    pub const fn normalized_download_manual_threads(&self) -> u8 {
+        if self.download_manual_threads < MIN_DOWNLOAD_MANUAL_THREADS {
+            MIN_DOWNLOAD_MANUAL_THREADS
+        } else if self.download_manual_threads > MAX_DOWNLOAD_THREADS {
+            MAX_DOWNLOAD_THREADS
+        } else {
+            self.download_manual_threads
+        }
+    }
+
+    /// 返回归一化后的自适应最大线程上限（保持 `0` 表示自动，非零钳制至 `2..=16`）。
+    #[must_use]
+    pub const fn normalized_download_adaptive_max_threads(&self) -> u8 {
+        if self.download_adaptive_max_threads == 0 {
+            0
+        } else if self.download_adaptive_max_threads < MIN_DOWNLOAD_ADAPTIVE_MAX_THREADS {
+            MIN_DOWNLOAD_ADAPTIVE_MAX_THREADS
+        } else if self.download_adaptive_max_threads > MAX_DOWNLOAD_THREADS {
+            MAX_DOWNLOAD_THREADS
+        } else {
+            self.download_adaptive_max_threads
+        }
+    }
+
     /// 调整镜像规则顺序并重新编号连续优先级。
     pub fn reorder_mirror_rule(&mut self, from: usize, to: usize) {
         if from >= self.mirror_rules.len() || to >= self.mirror_rules.len() || from == to {
@@ -3177,6 +3243,9 @@ pub fn store_sync_network_section(store: &mut SettingsStore, draft: &NetworkSett
         })
         .collect();
     let bypass_joined = draft.proxy.bypass_list.join(",");
+    let download_mode = draft.download_concurrency_mode;
+    let download_manual_threads = draft.normalized_download_manual_threads();
+    let download_adaptive_max_threads = draft.normalized_download_adaptive_max_threads();
     let _ = store.update_builtin(BuiltinModuleId::Network, |b| {
         b.network.profile_mode = profile_mode;
         b.network.proxy_mode = proxy_mode;
@@ -3189,6 +3258,9 @@ pub fn store_sync_network_section(store: &mut SettingsStore, draft: &NetworkSett
         }
         b.network.proxy_bypass = bypass_joined;
         b.network.timeout_secs = u32::from(draft.proxy.clamped_timeout_secs());
+        b.network.download_concurrency_mode = download_mode;
+        b.network.download_manual_threads = download_manual_threads;
+        b.network.download_adaptive_max_threads = download_adaptive_max_threads;
         b.network.mirrors = mirrors;
     });
 }

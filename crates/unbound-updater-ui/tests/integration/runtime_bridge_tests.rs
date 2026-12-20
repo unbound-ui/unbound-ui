@@ -1759,3 +1759,95 @@ fn test_connectivity_async_separates_manifest_404_summary_and_technical_detail()
     assert!(diagnostic.technical_detail.contains("fallback_status=200"));
     assert!(diagnostic.technical_detail.contains("v4.gh-proxy.org"));
 }
+
+#[test]
+fn network_download_concurrency_profile_bridge_roundtrip_and_normalize() {
+    use unbound_settings::{DownloadConcurrencyMode as SettingsMode, NetworkSettingsState};
+    use unbound_updater::network::{
+        DownloadConcurrencyMode as ProfileMode, NetworkDownloadConfig,
+        NetworkProfileMode as ProfileInheritMode,
+    };
+    use unbound_updater_ui::{network_settings_to_profile, profile_to_network_settings};
+
+    let base_profile = SharedNetworkProfile::default();
+
+    // 1. Default: Manual, 1 thread, adaptive max 0.
+    let default_view =
+        profile_to_network_settings(&base_profile, ProfileInheritMode::InheritShared);
+    assert_eq!(default_view.download_concurrency_mode, SettingsMode::Manual);
+    assert_eq!(default_view.download_manual_threads, 1);
+    assert_eq!(default_view.download_adaptive_max_threads, 0);
+    let back_default = network_settings_to_profile(&default_view, &base_profile);
+    assert_eq!(back_default.download, NetworkDownloadConfig::default());
+
+    // 2. Manual 8 threads roundtrip.
+    let mut manual_profile = base_profile.clone();
+    manual_profile.download = NetworkDownloadConfig {
+        mode: ProfileMode::Manual,
+        manual_threads: 8,
+        adaptive_max_threads: 0,
+    };
+    let manual_view =
+        profile_to_network_settings(&manual_profile, ProfileInheritMode::InheritShared);
+    assert_eq!(manual_view.download_concurrency_mode, SettingsMode::Manual);
+    assert_eq!(manual_view.download_manual_threads, 8);
+    assert_eq!(manual_view.download_adaptive_max_threads, 0);
+    let back_manual = network_settings_to_profile(&manual_view, &base_profile);
+    assert_eq!(back_manual.download, manual_profile.download);
+
+    // 3. Adaptive auto (0) roundtrip.
+    let mut adaptive_auto_profile = base_profile.clone();
+    adaptive_auto_profile.download = NetworkDownloadConfig {
+        mode: ProfileMode::Adaptive,
+        manual_threads: 1,
+        adaptive_max_threads: 0,
+    };
+    let adaptive_auto_view =
+        profile_to_network_settings(&adaptive_auto_profile, ProfileInheritMode::AppOverride);
+    assert_eq!(
+        adaptive_auto_view.download_concurrency_mode,
+        SettingsMode::Adaptive
+    );
+    assert_eq!(adaptive_auto_view.download_adaptive_max_threads, 0);
+    let back_adaptive_auto = network_settings_to_profile(&adaptive_auto_view, &base_profile);
+    assert_eq!(back_adaptive_auto.download, adaptive_auto_profile.download);
+
+    // 4. Adaptive explicit cap 16 roundtrip.
+    let mut adaptive_16_profile = base_profile.clone();
+    adaptive_16_profile.download = NetworkDownloadConfig {
+        mode: ProfileMode::Adaptive,
+        manual_threads: 4,
+        adaptive_max_threads: 16,
+    };
+    let adaptive_16_view =
+        profile_to_network_settings(&adaptive_16_profile, ProfileInheritMode::AppOverride);
+    assert_eq!(
+        adaptive_16_view.download_concurrency_mode,
+        SettingsMode::Adaptive
+    );
+    assert_eq!(adaptive_16_view.download_manual_threads, 4);
+    assert_eq!(adaptive_16_view.download_adaptive_max_threads, 16);
+    let back_adaptive_16 = network_settings_to_profile(&adaptive_16_view, &base_profile);
+    assert_eq!(back_adaptive_16.download, adaptive_16_profile.download);
+
+    // 5. Boundary normalization (out-of-range values clamped safely).
+    let out_of_range_view = NetworkSettingsState {
+        download_concurrency_mode: SettingsMode::Manual,
+        download_manual_threads: 0,
+        download_adaptive_max_threads: 1,
+        ..NetworkSettingsState::default()
+    };
+    let clamped_low = network_settings_to_profile(&out_of_range_view, &base_profile);
+    assert_eq!(clamped_low.download.manual_threads, 1);
+    assert_eq!(clamped_low.download.adaptive_max_threads, 2);
+
+    let out_of_range_high = NetworkSettingsState {
+        download_concurrency_mode: SettingsMode::Adaptive,
+        download_manual_threads: 99,
+        download_adaptive_max_threads: 99,
+        ..NetworkSettingsState::default()
+    };
+    let clamped_high = network_settings_to_profile(&out_of_range_high, &base_profile);
+    assert_eq!(clamped_high.download.manual_threads, 16);
+    assert_eq!(clamped_high.download.adaptive_max_threads, 16);
+}
