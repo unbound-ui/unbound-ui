@@ -569,7 +569,10 @@ impl<A: Application> AppRuntime<A> {
             self.exploded_raw_canvas_tags.clear();
             self.exploded_raw_region_tags.clear();
         }
-        self.overlay_motion.begin_frame();
+        self.overlay_motion.begin_frame_with_context(
+            Some(self.ctx.viewport),
+            unbound_anim::PresenceSuppressionReason::NONE,
+        );
         let pending = core::mem::take(&mut self.pending);
         let mut active_transform_nodes: Vec<NodeId> = Vec::new();
         let mut active_lt_scopes: Vec<(u64, Vec2)> = Vec::new();
@@ -580,9 +583,17 @@ impl<A: Application> AppRuntime<A> {
             unbound_widgets::layout_transition::WidgetLayoutTransitionSnapshot,
             crate::OverlayFlipOptions,
         )> = Vec::new();
-        let mut active_popup_slide_scopes: Vec<
-            Option<crate::overlay_motion::PopupSlideScopeGuard>,
-        > = Vec::new();
+        struct ActivePopupSlideScope {
+            panel_key: u64,
+            panel_rect: Rect,
+            edge: unbound_anim::SlideEdge,
+            z_base: u16,
+            parent_clip_rect: Option<Rect>,
+            prims_start: usize,
+            canvas_start: usize,
+            guard: Option<crate::overlay_motion::PopupSlideScopeGuard>,
+        }
+        let mut active_popup_slide_scopes: Vec<ActivePopupSlideScope> = Vec::new();
         let mut pending_slot_shields: Vec<(u64, Rect)> = Vec::new();
         for (entry_idx, entry) in pending.iter().enumerate() {
             // `AutoSuspended` 挂起浮层整棵子树（含作用域、滚动区、底板与子控件）彻底跳过发射与命中注册。
@@ -738,20 +749,69 @@ impl<A: Application> AppRuntime<A> {
                     } else {
                         rect
                     };
+                    let parent_clip_rect =
+                        crate::overlay_motion::current_parent_clip_rect(&self.collector);
                     let guard = self
                         .overlay_motion
-                        .sample_or_start(*panel_key, effective_rect, *edge, self.ctx.motion_policy)
+                        .sample_or_start_with_meta(
+                            *panel_key,
+                            effective_rect,
+                            *edge,
+                            entry.z_base,
+                            parent_clip_rect,
+                            unbound_anim::GhostPolicy::Snapshot,
+                            self.ctx.motion_policy,
+                        )
                         .map(|sample| {
                             crate::overlay_motion::push_popup_slide_scope(
                                 &mut self.collector,
                                 sample,
                             )
                         });
-                    active_popup_slide_scopes.push(guard);
+                    let prims_start = self.collector.primitives.len();
+                    let canvas_start = self.collector.canvas_primitives.len();
+                    active_popup_slide_scopes.push(ActivePopupSlideScope {
+                        panel_key: *panel_key,
+                        panel_rect: effective_rect,
+                        edge: *edge,
+                        z_base: entry.z_base,
+                        parent_clip_rect,
+                        prims_start,
+                        canvas_start,
+                        guard,
+                    });
                 }
                 WidgetSpec::PopupSlideScopeEnd => {
-                    if let Some(Some(guard)) = active_popup_slide_scopes.pop() {
-                        guard.pop(&mut self.collector);
+                    if let Some(ActivePopupSlideScope {
+                        panel_key,
+                        panel_rect,
+                        edge,
+                        z_base,
+                        parent_clip_rect,
+                        prims_start,
+                        canvas_start,
+                        guard: guard_opt,
+                    }) = active_popup_slide_scopes.pop()
+                    {
+                        let pushed_opacity = if let Some(guard) = guard_opt {
+                            let op = guard.pushed_opacity();
+                            guard.pop(&mut self.collector);
+                            op
+                        } else {
+                            1.0
+                        };
+                        self.overlay_motion.capture_ghost_snapshot(
+                            panel_key,
+                            panel_rect,
+                            edge,
+                            z_base,
+                            parent_clip_rect,
+                            unbound_anim::GhostPolicy::Snapshot,
+                            &self.collector.primitives[prims_start..],
+                            &self.collector.canvas_primitives[canvas_start..],
+                            pushed_opacity,
+                            self.ctx.motion_policy,
+                        );
                     }
                 }
                 WidgetSpec::LayoutTransitionSuppress(_) => {}
@@ -1003,7 +1063,18 @@ impl<A: Application> AppRuntime<A> {
         }
         self.collector.set_active_z_guard(None);
         self.layout_transitions.end_reconcile_frame();
-        self.overlay_motion.end_frame();
+        let post_menu_prims_before = self.collector.primitives.len();
+        let post_menu_regions_before = self.collector.regions.len();
+        self.pending_select_commits.clear();
+        // 内置文本右键菜单与上下文菜单提示须在 `overlay_motion.end_frame_and_replay` 前完成发射，
+        // 确保其 `panel_key` 正确计入 `seen_this_frame`，避免被帧尾误回收或每帧重播。
+        self.emit_builtin_text_context_menu(raster_scale);
+        self.emit_active_context_menu_tooltip();
+        let _replayed_ghosts = self.overlay_motion.end_frame_and_replay(
+            &mut self.collector,
+            self.ctx.motion_policy,
+            unbound_anim::PresenceSuppressionReason::NONE,
+        );
         if self.layout_transitions.has_active_animations()
             || self.overlay_motion.has_active_animations()
         {
@@ -1011,11 +1082,6 @@ impl<A: Application> AppRuntime<A> {
                 .borrow_mut()
                 .request(crate::AnimationDemand::Continuous);
         }
-        let post_menu_prims_before = self.collector.primitives.len();
-        let post_menu_regions_before = self.collector.regions.len();
-        self.pending_select_commits.clear();
-        self.emit_builtin_text_context_menu(raster_scale);
-        self.emit_active_context_menu_tooltip();
         if capture_exploded_layers {
             let post_prims_after = self.collector.primitives.len();
             let post_regions_after = self.collector.regions.len();

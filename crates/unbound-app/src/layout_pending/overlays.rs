@@ -350,13 +350,15 @@ impl<A: Application> AppRuntime<A> {
         }
         let high_contrast = self.ctx.theme == unbound_theme::ThemeKind::HighContrast;
         if desc.motion == unbound_widgets::OverlayMotionKind::PopupSlide {
-            crate::overlay_motion::with_popup_slide_scope(
+            crate::overlay_motion::with_popup_slide_scope_with_z(
                 &mut self.overlay_motion,
                 &mut self.collector,
                 self.ctx.motion_policy,
                 entry.key,
                 desc.rect,
                 unbound_anim::SlideEdge::FromTop,
+                entry.z_base,
+                unbound_anim::GhostPolicy::Snapshot,
                 |collector| {
                     push_resolved_widget_output(
                         collector,
@@ -528,13 +530,15 @@ impl<A: Application> AppRuntime<A> {
             // 二级及更深层级联子菜单默认统一启用 `PopupSlide` + `SlideEdge::FromTop` 滑出动效，
             // 并将面板与子项热区归属至根菜单节点，确保轻关闭不会误判子菜单为外部点击。
             let sub_high_contrast = self.ctx.theme == unbound_theme::ThemeKind::HighContrast;
-            crate::overlay_motion::with_popup_slide_scope(
+            crate::overlay_motion::with_popup_slide_scope_with_z(
                 &mut self.overlay_motion,
                 &mut self.collector,
                 self.ctx.motion_policy,
                 panel_key,
                 sub_desc.rect,
                 unbound_anim::SlideEdge::FromTop,
+                sub_desc.z,
+                unbound_anim::GhostPolicy::Snapshot,
                 |collector| {
                     push_resolved_widget_output_with_owner(
                         collector,
