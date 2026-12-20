@@ -45966,6 +45966,212 @@ mod tests {
     }
 
     #[test]
+    fn video_surface_blur_first_frame_miss_does_not_bind_raw_source_slot() {
+        struct VideoBlurState {
+            video_handle: Option<VideoSurfaceHandle>,
+            blur: unbound_gpu::TextureBlurParams,
+        }
+        struct VideoBlurApp;
+        impl Application for VideoBlurApp {
+            type State = VideoBlurState;
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                VideoBlurState {
+                    video_handle: None,
+                    blur: unbound_gpu::TextureBlurParams::new(16.0)
+                        .with_quality_tier(unbound_gpu::BlurQualityTier::High),
+                }
+            }
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    0x4281_1001,
+                    RawNodeDesc::container().size(640.0, 480.0),
+                    |ui| {
+                        if let Some(video) = state.video_handle {
+                            let desc = VideoSurfaceDesc::new(video, Vec2::new(320.0, 180.0))
+                                .with_blur(state.blur);
+                            ui.video_surface(0x4281_1002, desc);
+                        }
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(VideoBlurApp, Vec2::new(640.0, 480.0));
+        let video = rt.asset_hub_mut().create_video_surface();
+        let _ = rt.asset_hub_mut().commit_video_surface_slot(
+            video,
+            70,
+            320,
+            180,
+            unbound_asset::VideoPixelFormat::Nv12,
+            320 * 180 * 4,
+        );
+        rt.state_mut().video_handle = Some(video);
+        rt.invalidate();
+
+        // 绝对首帧无任何模糊输出槽位：仍发射模糊请求，但绝不将清晰原视频槽位 70 作为图像图元绘制。
+        let report1 = rt.frame(0.0);
+        assert_eq!(report1.texture_blurs.len(), 1);
+        assert_eq!(
+            report1.texture_blurs[0].source_key().quality_tier,
+            unbound_gpu::BlurQualityTier::High
+        );
+        let first_frame_image_slots: Vec<u32> = rt
+            .scene()
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Image)
+            .map(|p| p.border_token_or_tex)
+            .collect();
+        assert!(
+            first_frame_image_slots.is_empty(),
+            "first frame without blur output must not emit sharp raw video slot: {first_frame_image_slots:?}"
+        );
+
+        // 模糊结果提交后，下一帧正常绑定模糊输出槽位 80。
+        let _ = rt.asset_hub_mut().commit_blurred_texture_slot_for_key(
+            unbound_gpu::TextureBlurSourceKey::full_with_radius_and_tier(
+                70,
+                16.0,
+                unbound_gpu::BlurQualityTier::High,
+            ),
+            Some(80),
+        );
+        rt.invalidate();
+        let _ = rt.frame(0.0);
+        let ready_slots: Vec<u32> = rt
+            .scene()
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Image)
+            .map(|p| p.border_token_or_tex)
+            .collect();
+        assert_eq!(ready_slots, vec![80]);
+    }
+
+    #[test]
+    fn video_surface_blur_tier_and_radius_switch_retains_previous_blurred_slot_until_ready() {
+        struct VideoBlurState {
+            video_handle: Option<VideoSurfaceHandle>,
+            blur: unbound_gpu::TextureBlurParams,
+        }
+        struct VideoBlurApp;
+        impl Application for VideoBlurApp {
+            type State = VideoBlurState;
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                VideoBlurState {
+                    video_handle: None,
+                    blur: unbound_gpu::TextureBlurParams::new(16.0)
+                        .with_quality_tier(unbound_gpu::BlurQualityTier::Low),
+                }
+            }
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    0x4281_2001,
+                    RawNodeDesc::container().size(640.0, 480.0),
+                    |ui| {
+                        if let Some(video) = state.video_handle {
+                            let desc = VideoSurfaceDesc::new(video, Vec2::new(320.0, 180.0))
+                                .with_blur(state.blur);
+                            ui.video_surface(0x4281_2002, desc);
+                        }
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(VideoBlurApp, Vec2::new(640.0, 480.0));
+        let video = rt.asset_hub_mut().create_video_surface();
+        let _ = rt.asset_hub_mut().commit_video_surface_slot(
+            video,
+            71,
+            320,
+            180,
+            unbound_asset::VideoPixelFormat::Nv12,
+            320 * 180 * 4,
+        );
+        let _ = rt.asset_hub_mut().commit_blurred_texture_slot_for_key(
+            unbound_gpu::TextureBlurSourceKey::full_with_radius_and_tier(
+                71,
+                16.0,
+                unbound_gpu::BlurQualityTier::Low,
+            ),
+            Some(81),
+        );
+        rt.state_mut().video_handle = Some(video);
+        rt.invalidate();
+        let _ = rt.frame(0.0);
+
+        // 切换至 High 档位但新档位模糊尚未提交：保留上一有效模糊槽位 81，绝不闪回原视频槽位 71。
+        rt.state_mut().blur = unbound_gpu::TextureBlurParams::new(16.0)
+            .with_quality_tier(unbound_gpu::BlurQualityTier::High);
+        rt.invalidate();
+        let report_tier_switch = rt.frame(0.0);
+        assert_eq!(report_tier_switch.texture_blurs.len(), 1);
+        assert_eq!(
+            report_tier_switch.texture_blurs[0].params.quality_tier,
+            unbound_gpu::BlurQualityTier::High
+        );
+        let tier_switch_slots: Vec<u32> = rt
+            .scene()
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Image)
+            .map(|p| p.border_token_or_tex)
+            .collect();
+        assert_eq!(tier_switch_slots, vec![81]);
+
+        // 同帧回填 High 档位模糊槽位 82 后，场景图元原地切换至 82。
+        let _ = rt.asset_hub_mut().commit_blurred_texture_slot_for_key(
+            unbound_gpu::TextureBlurSourceKey::full_with_radius_and_tier(
+                71,
+                16.0,
+                unbound_gpu::BlurQualityTier::High,
+            ),
+            Some(82),
+        );
+        rt.backfill_blurred_texture_slots();
+        let backfilled_slots: Vec<u32> = rt
+            .scene()
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Image)
+            .map(|p| p.border_token_or_tex)
+            .collect();
+        assert_eq!(backfilled_slots, vec![82]);
+
+        // 继续调整模糊半径至 28.0 且新结果尚未就绪：保留上一有效模糊槽位 82。
+        rt.state_mut().blur = unbound_gpu::TextureBlurParams::new(28.0)
+            .with_quality_tier(unbound_gpu::BlurQualityTier::High);
+        rt.invalidate();
+        let _ = rt.frame(0.0);
+        let radius_switch_slots: Vec<u32> = rt
+            .scene()
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Image)
+            .map(|p| p.border_token_or_tex)
+            .collect();
+        assert_eq!(radius_switch_slots, vec![82]);
+    }
+
+    #[test]
     fn video_surface_rotation_and_flip_pushes_affine_transform() {
         struct VideoTfApp {
             handle: Option<VideoSurfaceHandle>,

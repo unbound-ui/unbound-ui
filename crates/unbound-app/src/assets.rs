@@ -466,10 +466,11 @@ impl TextureBlurRequest {
     /// 返回该模糊请求对应的归一化源缓存键（含源槽位、归一化 UV 子区域与量化半径）。
     #[must_use]
     pub fn source_key(&self) -> TextureBlurSourceKey {
-        TextureBlurSourceKey::sub_rect_with_radius(
+        TextureBlurSourceKey::sub_rect_with_radius_and_tier(
             self.source_slot,
             self.source_uv_rect,
             self.params.radius,
+            self.params.quality_tier,
         )
     }
 }
@@ -782,6 +783,7 @@ pub struct AssetHub {
     next_external_id: u64,
     external_dirty: bool,
     blurred_slots: FxHashMap<TextureBlurSourceKey, u32>,
+    last_blurred_slots: FxHashMap<u32, u32>,
     blurred_region_lru: Vec<TextureBlurSourceKey>,
     slot_generations: FxHashMap<u32, u64>,
     video_surfaces: VideoSurfaceManager,
@@ -844,6 +846,7 @@ impl AssetHub {
             next_external_id: 1,
             external_dirty: false,
             blurred_slots: FxHashMap::default(),
+            last_blurred_slots: FxHashMap::default(),
             blurred_region_lru: Vec::new(),
             slot_generations: FxHashMap::default(),
             video_surfaces: VideoSurfaceManager::new(),
@@ -2650,6 +2653,7 @@ impl AssetHub {
         self.external_ops.clear();
         self.managed_external_ops.clear();
         self.blurred_slots.clear();
+        self.last_blurred_slots.clear();
         self.blurred_region_lru.clear();
         self.slot_generations.clear();
         self.external_content_cache.clear();
@@ -2801,8 +2805,30 @@ impl AssetHub {
     fn remove_blurred_slots_for_source(&mut self, source_slot: u32) {
         self.blurred_slots
             .retain(|key, _| key.source_slot != source_slot);
+        self.last_blurred_slots.remove(&source_slot);
         self.blurred_region_lru
             .retain(|key| key.source_slot != source_slot);
+    }
+
+    fn refresh_last_blurred_slot_for_source(&mut self, source_slot: u32) {
+        let replacement = self
+            .blurred_slots
+            .iter()
+            .find(|(k, _)| k.source_slot == source_slot && k.is_full())
+            .or_else(|| {
+                self.blurred_slots
+                    .iter()
+                    .find(|(k, _)| k.source_slot == source_slot)
+            })
+            .map(|(_, &slot)| slot);
+        match replacement {
+            Some(slot) => {
+                self.last_blurred_slots.insert(source_slot, slot);
+            }
+            None => {
+                self.last_blurred_slots.remove(&source_slot);
+            }
+        }
     }
 
     /// 清除指定源纹理槽位下全部（含多半径与子区域）零拷贝模糊输出槽位映射。
@@ -2823,6 +2849,40 @@ impl AssetHub {
             source_slot,
             radius,
         ))
+    }
+
+    /// 按指定模糊半径与质量档位查询全幅源纹理槽位当前绑定的零拷贝模糊输出槽位。
+    #[must_use]
+    pub fn blurred_texture_slot_with_radius_and_tier(
+        &self,
+        source_slot: u32,
+        radius: f32,
+        quality_tier: unbound_gpu::BlurQualityTier,
+    ) -> Option<u32> {
+        self.blurred_texture_slot_for_key(TextureBlurSourceKey::full_with_radius_and_tier(
+            source_slot,
+            radius,
+            quality_tier,
+        ))
+    }
+
+    /// 查询指定源纹理槽位的上一有效模糊输出槽位（用于半径或质量档位切换未命中时无缝保持）。
+    #[must_use]
+    pub fn previous_blurred_texture_slot_for_source(&self, source_slot: u32) -> Option<u32> {
+        self.last_blurred_slots
+            .get(&source_slot)
+            .copied()
+            .or_else(|| {
+                self.blurred_slots
+                    .iter()
+                    .find(|(k, _)| k.source_slot == source_slot && k.is_full())
+                    .or_else(|| {
+                        self.blurred_slots
+                            .iter()
+                            .find(|(k, _)| k.source_slot == source_slot)
+                    })
+                    .map(|(_, &slot)| slot)
+            })
     }
 
     /// 查询指定源纹理槽位及归一化子区域当前绑定的默认零拷贝模糊输出槽位。
@@ -2882,7 +2942,7 @@ impl AssetHub {
         )
     }
 
-    /// 按完整 [`TextureBlurSourceKey`]（含源槽位、UV 子区域与量化半径）回写或清除模糊输出槽位。
+    /// 按完整 [`TextureBlurSourceKey`]（含源槽位、UV 子区域、量化半径与质量档位）回写或清除模糊输出槽位。
     ///
     /// 当子区域缓存超过 [`MAX_SUB_REGION_BLUR_SLOTS`] 时按 LRU 淘汰最久未使用条目，
     /// 并返回被淘汰的输出槽位供调用方释放。
@@ -2894,6 +2954,9 @@ impl AssetHub {
         match output_slot {
             Some(out) => {
                 self.blurred_slots.insert(key, out);
+                if key.is_full() || !self.last_blurred_slots.contains_key(&key.source_slot) {
+                    self.last_blurred_slots.insert(key.source_slot, out);
+                }
                 if !key.is_full() {
                     if let Some(pos) = self.blurred_region_lru.iter().position(|k| *k == key) {
                         self.blurred_region_lru.remove(pos);
@@ -2901,7 +2964,14 @@ impl AssetHub {
                     self.blurred_region_lru.push(key);
                     if self.blurred_region_lru.len() > MAX_SUB_REGION_BLUR_SLOTS {
                         let evicted_key = self.blurred_region_lru.remove(0);
-                        return self.blurred_slots.remove(&evicted_key);
+                        let removed = self.blurred_slots.remove(&evicted_key);
+                        if removed.is_some()
+                            && self.last_blurred_slots.get(&evicted_key.source_slot)
+                                == removed.as_ref()
+                        {
+                            self.refresh_last_blurred_slot_for_source(evicted_key.source_slot);
+                        }
+                        return removed;
                     }
                 }
                 None
@@ -2910,7 +2980,13 @@ impl AssetHub {
                 if !key.is_full() {
                     self.blurred_region_lru.retain(|k| *k != key);
                 }
-                self.blurred_slots.remove(&key)
+                let removed = self.blurred_slots.remove(&key);
+                if removed.is_some()
+                    && self.last_blurred_slots.get(&key.source_slot) == removed.as_ref()
+                {
+                    self.refresh_last_blurred_slot_for_source(key.source_slot);
+                }
+                removed
             }
         }
     }
@@ -2941,6 +3017,7 @@ impl AssetHub {
     pub fn invalidate_all_video_surfaces(&mut self) {
         self.video_surfaces.invalidate_all();
         self.blurred_slots.clear();
+        self.last_blurred_slots.clear();
         self.blurred_region_lru.clear();
         self.slot_generations.clear();
     }
@@ -3055,6 +3132,7 @@ impl AssetHub {
     pub fn invalidate_all_bc7_pages(&mut self) {
         self.bc7.invalidate_all_pages();
         self.blurred_slots.clear();
+        self.last_blurred_slots.clear();
         self.blurred_region_lru.clear();
     }
 

@@ -940,6 +940,7 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
     pub(crate) fn process_video_surface_ops(
         &mut self,
         ops: Vec<VideoSurfaceOp>,
+        mut texture_blurs: Option<&mut [crate::TextureBlurRequest]>,
         window: &NativeWindow,
     ) -> bool {
         if ops.is_empty() {
@@ -972,6 +973,22 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                             self.runtime
                                 .asset_hub_mut()
                                 .clear_blurred_texture_slots_for_source(stale_slot);
+                            if stale_slot != result.slot
+                                && let Some(requests) = texture_blurs.as_deref_mut()
+                            {
+                                let new_gen = self
+                                    .runtime
+                                    .asset_hub()
+                                    .source_slot_generation(result.slot);
+                                for req in requests.iter_mut() {
+                                    if req.source_slot == stale_slot {
+                                        req.source_slot = result.slot;
+                                        req.width = frame.width;
+                                        req.height = frame.height;
+                                        req.source_generation = new_gen;
+                                    }
+                                }
+                            }
                             if let Err(error) = renderer.destroy_video_surface(stale_slot) {
                                 eprintln!(
                                     "[unbound-app] Could not destroy previous video surface {handle:?} (slot {stale_slot}): {error:?}"

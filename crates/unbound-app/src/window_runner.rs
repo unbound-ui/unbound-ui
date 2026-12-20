@@ -2608,10 +2608,15 @@ impl<A: Application> WindowedRunner<A> {
     }
 
     /// 消费本帧视频表面上传、离屏驱逐与主动释放操作，并将分配结果回写至 `AssetHub`。
-    fn process_video_surface_ops(&mut self, ops: Vec<VideoSurfaceOp>, window: &NativeWindow) {
+    fn process_video_surface_ops(
+        &mut self,
+        ops: Vec<VideoSurfaceOp>,
+        texture_blurs: &mut [crate::TextureBlurRequest],
+        window: &NativeWindow,
+    ) {
         let _ = self
             .gpu_ops_context()
-            .process_video_surface_ops(ops, window);
+            .process_video_surface_ops(ops, Some(texture_blurs), window);
     }
 
     /// 执行本帧外部纹理与视频表面的零拷贝 GPU 高斯模糊 Pass 并缓存输出槽位。
@@ -4435,7 +4440,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 .mark(crate::startup_trace::StartupMilestone::TextReady);
         }
         let _ = self.runtime.tick_with_clock(dt, raw_dt);
-        let report = self.runtime.frame(0.0);
+        let mut report = self.runtime.frame(0.0);
         if !self.first_frame_presented {
             self.startup_trace
                 .mark(crate::startup_trace::StartupMilestone::FirstFrameCpu);
@@ -4504,7 +4509,11 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         }
         self.process_external_texture_ops(report.external_texture_ops, window);
         self.process_managed_external_texture_ops(report.managed_external_texture_ops, window);
-        self.process_video_surface_ops(report.video_surface_ops, window);
+        self.process_video_surface_ops(
+            report.video_surface_ops,
+            &mut report.texture_blurs,
+            window,
+        );
         let blur_backfilled = self.process_texture_blurs(&report.texture_blurs, window);
         if self.sync_custom_viewports(&report.custom_viewports, window) {
             self.frame_dropped = true;

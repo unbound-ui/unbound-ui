@@ -1458,10 +1458,11 @@ impl<A: Application> WindowContext<A> {
     fn process_video_surface_ops(
         &mut self,
         ops: Vec<VideoSurfaceOp>,
+        texture_blurs: &mut [crate::TextureBlurRequest],
         window: &NativeWindow,
     ) -> bool {
         self.gpu_ops_context()
-            .process_video_surface_ops(ops, window)
+            .process_video_surface_ops(ops, Some(texture_blurs), window)
     }
 
     /// 执行本窗口外部纹理与视频表面的零拷贝 GPU 高斯模糊 Pass 并缓存输出槽位。
@@ -9862,7 +9863,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             .splash
             .as_ref()
             .is_some_and(crate::splash::SplashController::should_skip_underlying_frame);
-        let report = if skip_underlying_frame {
+        let mut report = if skip_underlying_frame {
             crate::FrameReport::empty()
         } else {
             let _ = ctx.runtime.tick_with_clock(dt, raw_dt);
@@ -10027,7 +10028,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             });
         }
         if device_lost_origin.is_none()
-            && ctx.process_video_surface_ops(report.video_surface_ops, window)
+            && ctx.process_video_surface_ops(
+                report.video_surface_ops,
+                &mut report.texture_blurs,
+                window,
+            )
         {
             ctx.frame_dropped = true;
             device_lost_origin = Some(DeviceLostOrigin {
