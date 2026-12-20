@@ -275,6 +275,12 @@ pub const SETTINGS_SELECT_OUTLINE_WIDTH_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 45 << 16);
 /// 外扩贴合间距预设/自定义下拉选择框确定性键（ADR-0124）。
 pub const SETTINGS_SELECT_OUTLINE_GAP_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 46 << 16);
+/// 下载线程模式下拉选择框确定性键。
+pub const SETTINGS_SELECT_DOWNLOAD_MODE_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 47 << 16);
+/// 下载线程数 / 自适应最大线程上限下拉选择框确定性键。
+pub const SETTINGS_SELECT_DOWNLOAD_THREADS_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 48 << 16);
 /// URL 镜像重写规则正交可重排容器确定性节点键。
 pub const SETTINGS_MIRROR_RULES_LIST_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 100);
 /// 撤销删除最后一条镜像规则按钮确定性键。

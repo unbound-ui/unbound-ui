@@ -779,3 +779,129 @@ fn builtin_pages_conditional_disabled_reasons_cover_all_five_locales() {
             .is_some()
     );
 }
+
+#[test]
+fn network_download_concurrency_legacy_defaults_and_serde_roundtrip() {
+    use unbound_settings::{
+        DownloadConcurrencyMode, NetworkSettingsState, SETTINGS_SELECT_DOWNLOAD_MODE_KEY,
+        SETTINGS_SELECT_DOWNLOAD_THREADS_KEY, store_sync_network_section,
+    };
+    use unbound_settings_core::{BuiltinModuleId, NetworkSection};
+
+    // 1. Legacy configs missing download fields default to Manual / 1 / 0.
+    let legacy_section: NetworkSection =
+        serde_json::from_value(json!({ "timeout_secs": 45 })).expect("legacy NetworkSection");
+    assert_eq!(
+        legacy_section.download_concurrency_mode,
+        DownloadConcurrencyMode::Manual
+    );
+    assert_eq!(legacy_section.download_manual_threads, 1);
+    assert_eq!(legacy_section.download_adaptive_max_threads, 0);
+
+    let legacy_state: NetworkSettingsState =
+        serde_json::from_value(json!({})).expect("legacy NetworkSettingsState");
+    assert_eq!(
+        legacy_state.download_concurrency_mode,
+        DownloadConcurrencyMode::Manual
+    );
+    assert_eq!(legacy_state.download_manual_threads, 1);
+    assert_eq!(legacy_state.download_adaptive_max_threads, 0);
+
+    // 2. Manual mode serde roundtrip.
+    let manual_section = NetworkSection {
+        download_concurrency_mode: DownloadConcurrencyMode::Manual,
+        download_manual_threads: 8,
+        download_adaptive_max_threads: 0,
+        ..NetworkSection::default()
+    };
+    let manual_json = serde_json::to_value(&manual_section).expect("serialize manual");
+    assert_eq!(manual_json["download_concurrency_mode"], "manual");
+    assert_eq!(manual_json["download_manual_threads"], 8);
+    assert_eq!(manual_json["download_adaptive_max_threads"], 0);
+    let manual_back: NetworkSection =
+        serde_json::from_value(manual_json).expect("deserialize manual");
+    assert_eq!(manual_back, manual_section);
+
+    // 3. Adaptive mode serde roundtrip.
+    let adaptive_state = NetworkSettingsState {
+        download_concurrency_mode: DownloadConcurrencyMode::Adaptive,
+        download_manual_threads: 4,
+        download_adaptive_max_threads: 16,
+        ..NetworkSettingsState::default()
+    };
+    let adaptive_json = serde_json::to_value(&adaptive_state).expect("serialize adaptive");
+    assert_eq!(adaptive_json["download_concurrency_mode"], "adaptive");
+    assert_eq!(adaptive_json["download_manual_threads"], 4);
+    assert_eq!(adaptive_json["download_adaptive_max_threads"], 16);
+    let adaptive_back: NetworkSettingsState =
+        serde_json::from_value(adaptive_json).expect("deserialize adaptive");
+    assert_eq!(adaptive_back, adaptive_state);
+
+    // 4. store_sync_network_section writes normalized values.
+    let mut store = SettingsStore::default();
+    let draft = NetworkSettingsState {
+        download_concurrency_mode: DownloadConcurrencyMode::Adaptive,
+        download_manual_threads: 99,
+        download_adaptive_max_threads: 1,
+        ..NetworkSettingsState::default()
+    };
+    store_sync_network_section(&mut store, &draft);
+    let _ = store.update_builtin(BuiltinModuleId::Network, |b| {
+        assert_eq!(
+            b.network.download_concurrency_mode,
+            DownloadConcurrencyMode::Adaptive
+        );
+        assert_eq!(b.network.download_manual_threads, 16);
+        assert_eq!(b.network.download_adaptive_max_threads, 2);
+    });
+
+    // 5. Decoder maps mode and thread dropdown selections.
+    let registry = SettingsRegistry::with_default_modules();
+    let mut view_state = SettingsViewState::default();
+    let switch_to_adaptive = SettingsActionDecoder::decode(
+        select_option_key(SETTINGS_SELECT_DOWNLOAD_MODE_KEY, 1),
+        &store,
+        &mut view_state,
+        &registry,
+    );
+    match switch_to_adaptive {
+        Some(SettingsEvent::NetworkSettingsDraftChanged(next)) => {
+            assert_eq!(
+                next.download_concurrency_mode,
+                DownloadConcurrencyMode::Adaptive
+            );
+            assert!(next.is_dirty);
+            view_state.network_draft = next;
+        }
+        other => panic!("unexpected event for mode switch: {other:?}"),
+    }
+
+    let select_adaptive_16 = SettingsActionDecoder::decode(
+        select_option_key(SETTINGS_SELECT_DOWNLOAD_THREADS_KEY, 3),
+        &store,
+        &mut view_state,
+        &registry,
+    );
+    match select_adaptive_16 {
+        Some(SettingsEvent::NetworkSettingsDraftChanged(next)) => {
+            assert_eq!(next.download_adaptive_max_threads, 16);
+            assert!(next.is_dirty);
+        }
+        other => panic!("unexpected event for adaptive max select: {other:?}"),
+    }
+
+    view_state.network_draft.download_concurrency_mode = DownloadConcurrencyMode::Manual;
+    let select_manual_8 = SettingsActionDecoder::decode(
+        select_option_key(SETTINGS_SELECT_DOWNLOAD_THREADS_KEY, 3),
+        &store,
+        &mut view_state,
+        &registry,
+    );
+    match select_manual_8 {
+        Some(SettingsEvent::NetworkSettingsDraftChanged(next)) => {
+            assert_eq!(next.download_manual_threads, 8);
+            assert!(next.is_dirty);
+        }
+        other => panic!("unexpected event for manual threads select: {other:?}"),
+    }
+}
