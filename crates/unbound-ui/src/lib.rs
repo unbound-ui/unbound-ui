@@ -17,6 +17,7 @@ pub mod canvas;
 pub mod json_ui_state_store;
 pub mod layout;
 pub mod navigation;
+pub mod reset;
 pub mod settings;
 pub mod text;
 pub mod welcome;
@@ -409,6 +410,20 @@ pub use unbound_widgets::{
 };
 pub use unbound_world::NodeDebugMeta;
 
+pub use reset::{
+    CURRENT_PENDING_RESET_PLAN_SCHEMA_VERSION, DefaultResetBridge, InMemoryResetBridge,
+    PendingResetConfirmation, PendingResetPlan, PendingResetPlanError,
+    RESET_TARGET_GPU_PIPELINE_CACHE, RESET_TARGET_GPU_REPLAY_CACHE, RESET_TARGET_POPUP_SIZES,
+    RESET_TARGET_PROMPT_DECISIONS_DEDICATED, RESET_TARGET_PROMPT_DECISIONS_GENERIC,
+    RESET_TARGET_REORDER_LAYOUT, RESET_TARGET_SCROLL_PERSISTENCE, RESET_TARGET_SETTINGS_ALL,
+    RESET_TARGET_SNAPSHOT_CACHE, RESET_TARGET_WORKSPACE_CLOSED_HISTORY, ResetBridge,
+    ResetEstimateCallback, ResetExecutionPhase, ResetExecutionReport, ResetPreset, ResetRiskTier,
+    ResetRuntimeState, ResetTarget, ResetTargetHandler, ResetTargetOutcome, ResetTargetPlan,
+    ResetTargetRegistry, ResetTargetStatus, builtin_framework_reset_targets,
+    claim_pending_reset_plan, execute_settings_all_target, format_reset_bytes,
+    format_reset_report_summary, handle_settings_reset_event, take_last_reset_report,
+    write_last_reset_report, write_pending_reset_plan,
+};
 pub use settings::{
     CURRENT_SCHEMA_VERSION, DEFAULT_CONTINUOUS_DEBOUNCE_MS, DEFAULT_DISCRETE_DEBOUNCE_MS,
     DeadKeyGuard, DeadKeyReport, DebounceConfig, ExportOptions, ExportRedactionMode, ExportResult,

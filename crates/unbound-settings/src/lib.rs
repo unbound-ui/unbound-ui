@@ -15,6 +15,7 @@ pub mod install_artifacts;
 pub mod module;
 pub mod release_notes;
 pub mod reorder;
+pub mod reset;
 pub mod search;
 pub mod state;
 pub mod view;
@@ -25,6 +26,8 @@ mod contract_tests;
 mod keyboard_rebound_tests;
 #[cfg(test)]
 mod reorder_tests;
+#[cfg(test)]
+mod reset_tests;
 #[cfg(test)]
 mod tests;
 
@@ -38,9 +41,10 @@ pub use bridges::{
 pub use builder::{SettingsSystem, SettingsSystemBuilder};
 pub use event::{
     CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY,
-    MODAL_ID_CONFIRM_RESET_ALL, MODAL_ID_CONFIRM_RESET_DOMAIN_PREFIX, NAV_SCROLL_PERSIST_KEY,
-    SettingsEvent, SettingsNavigationIntent, SettingsViewState, SoftRestartBannerState,
-    apply_event, apply_settings_to_context, reset_all_settings, reset_builtin_module,
+    MODAL_ID_CONFIRM_RESET_ALL, MODAL_ID_CONFIRM_RESET_DOMAIN_PREFIX,
+    MODAL_ID_CONFIRM_RESET_TARGETS, NAV_SCROLL_PERSIST_KEY, SettingsEvent,
+    SettingsNavigationIntent, SettingsViewState, SoftRestartBannerState, apply_event,
+    apply_settings_to_context, reset_all_settings, reset_builtin_module,
 };
 pub use i18n::{LocalizedText, SettingsStrings};
 pub use install_artifacts::{
@@ -69,6 +73,10 @@ pub use reorder::{
     parse_reorder_command, project_settings_sidebar_for_store, resolve_sidebar_context_target,
     resolve_sidebar_overlays, settings_sidebar_group_key, settings_sidebar_sanitize_config,
     settings_sidebar_user_sep_key,
+};
+pub use reset::{
+    InMemoryResetBridge, PendingResetConfirmation, ResetBridge, ResetRuntimeState,
+    format_reset_bytes, format_reset_report_summary,
 };
 pub use search::{
     SettingsSearchHit, SettingsSearchIndex, core_shuangpin_to_text, locale_to_bcp47,
@@ -161,7 +169,9 @@ pub use view::{
     SETTINGS_PAGE_TRANSITION_KEY, SETTINGS_PROMPT_CLEAR_ALL_KEY, SETTINGS_PROXY_BYPASS_INPUT_KEY,
     SETTINGS_PROXY_HOST_INPUT_KEY, SETTINGS_PROXY_PORT_INPUT_KEY,
     SETTINGS_RESET_CONFIRM_CANCEL_KEY, SETTINGS_RESET_CONFIRM_DIALOG_KEY,
-    SETTINGS_RESET_CONFIRM_OK_KEY, SETTINGS_SEARCH_DROPDOWN_KEY,
+    SETTINGS_RESET_CONFIRM_OK_KEY, SETTINGS_RESET_TARGETS_ACK_CHECKBOX_KEY,
+    SETTINGS_RESET_TARGETS_CANCEL_KEY, SETTINGS_RESET_TARGETS_DIALOG_KEY,
+    SETTINGS_RESET_TARGETS_OK_KEY, SETTINGS_SEARCH_DROPDOWN_KEY,
     SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY, SETTINGS_SEARCH_INPUT_KEY,
     SETTINGS_SELECT_ACCENT_MODE_KEY, SETTINGS_SELECT_ANIM_SPEED_KEY, SETTINGS_SELECT_BACKDROP_KEY,
     SETTINGS_SELECT_BASE_FRAME_CAP_KEY, SETTINGS_SELECT_BG_BLUR_KEY,
@@ -191,13 +201,15 @@ pub use view::{
     SettingsBadge, SettingsExtensionSlot, SettingsKeyOutcome, SettingsPageFooterActionsConfig,
     SettingsRenderHooks, SettingsSearchResultMode, SettingsSidebarSurface, SettingsViewBuilderExt,
     SettingsViewConfig, TAB_FIXED_WIDTH_UI_STEP_DP, UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS,
-    UI_SCALE_PRESETS, UNFOCUSED_IDLE_FPS_PRESETS, declarative_action_key, declarative_control_key,
-    declarative_expander_key, declarative_item_card_key, declarative_item_reset_key,
-    declarative_modified_dot_key, declarative_number_dec_key, declarative_number_inc_key,
-    declarative_setting_hash, declarative_toggle_key, decode_action_key, encode_action_key,
-    format_hex_rgb, mirror_rule_key_hash, mirror_rule_section_key, parse_hex_rgb,
-    render_declarative_definitions, render_declarative_module_definitions, render_overlays,
-    render_settings_backup_and_reset_section, render_settings_preview_card,
+    UI_SCALE_PRESETS, UNFOCUSED_IDLE_FPS_PRESETS, build_reset_targets_confirm_dialog,
+    declarative_action_key, declarative_control_key, declarative_expander_key,
+    declarative_item_card_key, declarative_item_reset_key, declarative_modified_dot_key,
+    declarative_number_dec_key, declarative_number_inc_key, declarative_setting_hash,
+    declarative_toggle_key, decode_action_key, encode_action_key, format_hex_rgb,
+    mirror_rule_key_hash, mirror_rule_section_key, parse_hex_rgb, render_declarative_definitions,
+    render_declarative_module_definitions, render_overlays,
+    render_settings_backup_and_reset_section,
+    render_settings_backup_and_reset_section_with_targets, render_settings_preview_card,
     render_settings_search_bar, render_settings_view, render_soft_restart_banner,
     render_theme_preview_card_selector, settings_install_artifact_repair_key,
     settings_install_artifact_toggle_key, settings_mirror_rule_expander_key,

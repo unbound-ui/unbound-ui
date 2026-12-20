@@ -706,6 +706,15 @@ pub const SETTINGS_STORAGE_MIGRATION_OK_KEY: u64 = encode_action_key(KIND_MODAL_
 /// 存储数据根迁移冲突二次确认弹窗取消按钮键。
 pub const SETTINGS_STORAGE_MIGRATION_CANCEL_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 24);
 
+/// 破坏性重置与清理目标二次确认弹窗根键。
+pub const SETTINGS_RESET_TARGETS_DIALOG_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 25);
+/// 破坏性重置与清理目标二次确认弹窗确认按钮键。
+pub const SETTINGS_RESET_TARGETS_OK_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 26);
+/// 破坏性重置与清理目标二次确认弹窗取消按钮键。
+pub const SETTINGS_RESET_TARGETS_CANCEL_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 27);
+/// 破坏性重置与清理目标二次确认弹窗「不可恢复确认」勾选框键。
+pub const SETTINGS_RESET_TARGETS_ACK_CHECKBOX_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 28);
+
 /// 存储缓存目录输入框确定性节点键。
 pub const SETTINGS_STORAGE_CACHE_DIR_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 30);
 /// 存储自定义数据根输入框确定性节点键。

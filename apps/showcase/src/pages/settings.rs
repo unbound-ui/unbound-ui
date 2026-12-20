@@ -29,10 +29,10 @@ use unbound_settings::{
     SettingsModuleId, SettingsNavigationIntent, SettingsRegistry, SettingsRenderHooks,
     SettingsStore, SettingsStrings, SettingsSystemBuilder, SettingsViewBuilderExt,
     SettingsViewConfig, SettingsViewState, ValueConstraint,
-    render_settings_backup_and_reset_section, store_backdrop_preference, store_background_settings,
-    store_clamped_ui_scale, store_devtools_policy, store_effective_backdrop_strength,
-    store_effective_theme_kind, store_resolve_accent_color, store_theme_preference,
-    sync_declarative_controls_from_store, sync_declarative_inputs_to_store,
+    render_settings_backup_and_reset_section_with_targets, store_backdrop_preference,
+    store_background_settings, store_clamped_ui_scale, store_devtools_policy,
+    store_effective_backdrop_strength, store_effective_theme_kind, store_resolve_accent_color,
+    store_theme_preference, sync_declarative_controls_from_store, sync_declarative_inputs_to_store,
 };
 use unbound_settings_core::LocalizedText as CoreLocalizedText;
 use unbound_settings_core::SelectOption;
@@ -388,11 +388,12 @@ impl SettingsRenderHooks for ShowcaseSettingsHooks {
     ) {
         if slot == SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Storage) {
             let strings = SettingsStrings::for_locale(self.locale);
-            render_settings_backup_and_reset_section(
+            render_settings_backup_and_reset_section_with_targets(
                 page,
                 mix_key(SETTINGS_VIEW_ROOT_KEY, 0x570a_bace),
                 store,
                 &strings,
+                true,
             );
             return;
         }
@@ -721,6 +722,15 @@ pub fn apply_settings_event_to_showcase(
     state
         .settings_controller
         .handle_settings_event(event, WriteUrgency::Discrete);
+    {
+        let (store, view_state, _) = state.settings_controller.parts_mut();
+        let _ = unbound_ui::handle_settings_reset_event(
+            &mut state.reset_bridge,
+            event,
+            store,
+            view_state,
+        );
+    }
 
     // 消费待处理的统一导航意图（例如全局搜索命中 ExternalPopup）。
     if let Some(SettingsNavigationIntent::OpenExternalPopup {
@@ -935,6 +945,21 @@ pub fn handle_settings_click(
         .take_pending_navigation_intent()
     {
         state.external_popup_demo.open_for(surface_id, item_id);
+    }
+
+    // 路由统一重置与清理事件至纯内存演示桥接器。
+    {
+        let (store, view_state, _) = state.settings_controller.parts_mut();
+        if unbound_ui::handle_settings_reset_event(
+            &mut state.reset_bridge,
+            &event,
+            store,
+            view_state,
+        ) {
+            sync_showcase_shell_from_store(state, ctx);
+            state.bump();
+            return SettingsClickOutcome::Handled;
+        }
     }
 
     // 路由安装产物事件。

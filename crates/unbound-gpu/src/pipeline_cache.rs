@@ -18,8 +18,8 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use ash::vk;
 
@@ -292,6 +292,71 @@ pub fn save_pipeline_cache_blob(
     }
 
     Ok(true)
+}
+
+/// 安全移除磁盘 `VkPipelineCache` 文件。
+///
+/// - 文件存在且删除成功时返回 `Ok(true)`；
+/// - 文件原本不存在（[`io::ErrorKind::NotFound`]）时视为幂等成功并返回 `Ok(false)`。
+///
+/// # Errors
+/// 当文件存在但因权限或占用等原因删除失败时返回底层 [`io::Error`]。
+pub fn remove_pipeline_cache_file(path: &Path) -> io::Result<bool> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+/// 探测磁盘 `VkPipelineCache` 普通文件的字节体积。
+///
+/// 若路径不存在、非普通文件或无读取元数据权限则返回 `None`。
+#[must_use]
+pub fn pipeline_cache_file_size(path: &Path) -> Option<u64> {
+    fs::metadata(path)
+        .ok()
+        .and_then(|meta| meta.is_file().then_some(meta.len()))
+}
+
+/// 在写盘互斥锁保护下原子置位 `skip_flush` 并安全移除磁盘管线缓存文件。
+///
+/// 先持锁置位跳过退出回写标志，再删除磁盘文件，确保与并发 `flush_pipeline_cache`
+/// 或退出销毁路径之间零竞态。
+///
+/// # Errors
+/// 当目标缓存文件存在但删除失败时返回底层 [`io::Error`]。
+pub fn invalidate_pipeline_cache_with_guard(
+    save_lock: &Mutex<()>,
+    skip_flush: &AtomicBool,
+    path: Option<&Path>,
+) -> io::Result<bool> {
+    let _save_guard = save_lock.lock().unwrap_or_else(|e| e.into_inner());
+    skip_flush.store(true, Ordering::Release);
+    match path {
+        Some(cache_path) => remove_pipeline_cache_file(cache_path),
+        None => Ok(false),
+    }
+}
+
+/// 在写盘互斥锁保护下检查 `skip_flush` 并按需原子落盘管线缓存载荷。
+///
+/// 若 `skip_flush` 已置位，则严格跳过写盘并返回 `Ok(false)`，绝不将内存旧缓存重新写回磁盘。
+///
+/// # Errors
+/// 当未置位跳过标志且底层目录创建/写入/原子重命名失败时返回 [`io::Error`]。
+pub fn flush_pipeline_cache_blob_with_guard(
+    save_lock: &Mutex<()>,
+    skip_flush: &AtomicBool,
+    path: &Path,
+    key: &PipelineCacheKey,
+    payload: &[u8],
+) -> io::Result<bool> {
+    let _save_guard = save_lock.lock().unwrap_or_else(|e| e.into_inner());
+    if skip_flush.load(Ordering::Acquire) {
+        return Ok(false);
+    }
+    save_pipeline_cache_blob(path, key, payload)
 }
 
 /// 纯 Rust 无外部依赖的 FIPS 180-4 SHA-256 实现。
@@ -691,5 +756,107 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_and_size_helpers_handle_missing_and_existing_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "unbound-gpu-pipeline-cache-fs-helpers-{}",
+            std::process::id()
+        ));
+        let path = dir.join("pipeline_cache.bin");
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(pipeline_cache_file_size(&path), None);
+        assert!(!remove_pipeline_cache_file(&path).expect("remove missing"));
+
+        let key = sample_key();
+        let payload = b"sample-pipeline-cache-payload-for-size";
+        assert!(save_pipeline_cache_blob(&path, &key, payload).expect("save"));
+        assert_eq!(
+            pipeline_cache_file_size(&path),
+            Some((CACHE_HEADER_BYTES + payload.len()) as u64)
+        );
+
+        assert!(remove_pipeline_cache_file(&path).expect("remove existing"));
+        assert_eq!(pipeline_cache_file_size(&path), None);
+        assert!(!remove_pipeline_cache_file(&path).expect("remove twice"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalidate_guard_blocks_subsequent_flush_without_resurrecting_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "unbound-gpu-pipeline-cache-invalidate-guard-{}",
+            std::process::id()
+        ));
+        let path = dir.join("pipeline_cache.bin");
+        let _ = fs::remove_dir_all(&dir);
+
+        let key = sample_key();
+        let save_lock = Mutex::new(());
+        let skip_flush = AtomicBool::new(false);
+
+        // 未置位时正常落盘回写。
+        let initial_blob = b"initial-pipeline-cache-generation";
+        assert!(
+            flush_pipeline_cache_blob_with_guard(
+                &save_lock,
+                &skip_flush,
+                &path,
+                &key,
+                initial_blob
+            )
+            .expect("flush before invalidate")
+        );
+        assert_eq!(
+            load_pipeline_cache_blob(&path, &key),
+            CacheLoadOutcome::Hit(initial_blob.to_vec())
+        );
+
+        // 作废后置位跳过回写标志并移除磁盘文件。
+        assert!(
+            invalidate_pipeline_cache_with_guard(&save_lock, &skip_flush, Some(&path))
+                .expect("invalidate existing")
+        );
+        assert!(skip_flush.load(Ordering::Acquire));
+        assert_eq!(pipeline_cache_file_size(&path), None);
+        assert_eq!(
+            load_pipeline_cache_blob(&path, &key),
+            CacheLoadOutcome::Miss
+        );
+
+        // 置位后再次触发 flush 必须严格跳过写盘，磁盘文件不得复活。
+        let stale_blob = b"stale-in-memory-pipeline-cache-data";
+        assert!(
+            !flush_pipeline_cache_blob_with_guard(&save_lock, &skip_flush, &path, &key, stale_blob)
+                .expect("flush after invalidate")
+        );
+        assert_eq!(pipeline_cache_file_size(&path), None);
+        assert_eq!(
+            load_pipeline_cache_blob(&path, &key),
+            CacheLoadOutcome::Miss
+        );
+
+        // 重复作废保持幂等。
+        assert!(
+            !invalidate_pipeline_cache_with_guard(&save_lock, &skip_flush, Some(&path))
+                .expect("invalidate again")
+        );
+        assert!(skip_flush.load(Ordering::Acquire));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalidate_guard_with_no_path_still_sets_skip_flag() {
+        let save_lock = Mutex::new(());
+        let skip_flush = AtomicBool::new(false);
+        assert!(
+            !invalidate_pipeline_cache_with_guard(&save_lock, &skip_flush, None)
+                .expect("invalidate without path")
+        );
+        assert!(skip_flush.load(Ordering::Acquire));
     }
 }

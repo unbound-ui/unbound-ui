@@ -66,7 +66,10 @@ pub use self::declarative::{
     sync_declarative_inputs_to_store,
 };
 pub use self::decoder::SettingsActionDecoder;
-pub use self::header::{render_settings_backup_and_reset_section, render_settings_search_bar};
+pub use self::header::{
+    render_settings_backup_and_reset_section,
+    render_settings_backup_and_reset_section_with_targets, render_settings_search_bar,
+};
 pub use self::keys::{
     ANIMATION_SPEED_PRESETS, BASE_FRAME_RATE_CAP_PRESETS, BG_BLUR_PRESETS, BG_OPACITY_PRESETS,
     BG_SCRIM_PRESETS, DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH,
@@ -88,7 +91,9 @@ pub use self::keys::{
     SETTINGS_PAGE_FOOTER_RESET_PAGE_KEY, SETTINGS_PAGE_TRANSITION_KEY,
     SETTINGS_PROMPT_CLEAR_ALL_KEY, SETTINGS_PROXY_BYPASS_INPUT_KEY, SETTINGS_PROXY_HOST_INPUT_KEY,
     SETTINGS_PROXY_PORT_INPUT_KEY, SETTINGS_RESET_CONFIRM_CANCEL_KEY,
-    SETTINGS_RESET_CONFIRM_DIALOG_KEY, SETTINGS_RESET_CONFIRM_OK_KEY, SETTINGS_SEARCH_DROPDOWN_KEY,
+    SETTINGS_RESET_CONFIRM_DIALOG_KEY, SETTINGS_RESET_CONFIRM_OK_KEY,
+    SETTINGS_RESET_TARGETS_ACK_CHECKBOX_KEY, SETTINGS_RESET_TARGETS_CANCEL_KEY,
+    SETTINGS_RESET_TARGETS_DIALOG_KEY, SETTINGS_RESET_TARGETS_OK_KEY, SETTINGS_SEARCH_DROPDOWN_KEY,
     SETTINGS_SEARCH_HIT_COUNT_BADGE_KEY, SETTINGS_SEARCH_INPUT_KEY,
     SETTINGS_SELECT_ACCENT_MODE_KEY, SETTINGS_SELECT_ANIM_SPEED_KEY, SETTINGS_SELECT_BACKDROP_KEY,
     SETTINGS_SELECT_BASE_FRAME_CAP_KEY, SETTINGS_SELECT_BG_BLUR_KEY,
@@ -129,7 +134,7 @@ pub use self::keys::{
     settings_motion_category_toggle_key, settings_prompt_decision_clear_key,
     settings_prompt_decision_select_key,
 };
-pub use self::overlays::render_overlays;
+pub use self::overlays::{build_reset_targets_confirm_dialog, render_overlays};
 
 #[cfg(test)]
 pub(crate) use self::builtin_pages::render_builtin_module_cards;

@@ -2265,3 +2265,24 @@ Fluent 2 风格的垂直可折叠、可拖拽排序面板栈布局组件（`Widg
 带候选或历史下拉浮层的输入控件对取消按键的分级响应语义：第一次按取消键仅收起下拉浮层并保留编辑态与当前文本，第二次按取消键才退出编辑态或向外层透传。
 *避免使用*：单键清空并退出、直接吞没取消键
 
+## ResetTarget（重置目标）
+
+`unbound_settings_core::maintenance::ResetTarget` 定义的统一重置与清理目标描述符（见 `ADR-0155`）。包含全局唯一 `id`、逻辑域 `domain`、风险分层（`ResetRiskTier::{SafeCache, PreferenceState, DestructiveData}`）、执行生命周期阶段（`ResetExecutionPhase::{LiveHot, InvalidateAndSkipFlush, OnRestartCold}`）以及是否默认纳入硬重置预设与是否要求不可恢复确认勾选。框架内置目标由 `builtin_framework_reset_targets()` 提供，宿主应用可扩展注册自定义目标。
+
+## ResetTargetRegistry（重置目标注册表）
+
+`unbound_settings_core::maintenance::ResetTargetRegistry` 定义的纯内存、零磁盘 I/O 正交目标注册表（见 `ADR-0155`）。与既有仅管理 `SettingsStore` 键值的 `ResetRegistry` 保持组合关系（配置项重置作为 `unbound.settings.all` 委托给既有 `ResetRegistry`），负责按风险分层分组、按 `ResetPreset` 展开以及按 `LiveHot` → `InvalidateAndSkipFlush` → `OnRestartCold` 稳定排序生成 `ResetTargetPlan`。
+
+## ResetBridge（统一重置桥接契约）
+
+`unbound_settings::reset::ResetBridge` 定义的同步桥接 trait（见 `ADR-0155`），严守 `ADR-0062` 零磁盘 I/O 与零异步运行时依赖边界，向上承接 `ResetTargetRegistry` 编排执行计划并聚合 `ResetExecutionReport` 与可选 `PendingResetPlan`。Layer 1 提供纯内存参考实现 `InMemoryResetBridge`，Layer 2（`unbound-ui::reset`）提供可装配框架真实运行时组件并支持宿主扩展的 `DefaultResetBridge`。
+
+## PendingResetPlan（跨重启冷清理计划）
+
+`unbound_settings_core::maintenance::PendingResetPlan` 定义的最小 JSON 跨重启交接契约（见 `ADR-0155`），包含 `schema_version`、`created_at_unix_ms`、`target_ids` 与 `reset_boot_sentinel`。由 `unbound-ui::reset` 的 `write_pending_reset_plan` 原子落盘，并由新进程在打开任何数据库前经 `claim_pending_reset_plan` 先原子重命名认领并删除再执行冷清理，防止异常重启死循环。
+
+## ResetExecutionReport（重置执行汇总报告）
+
+`unbound_settings_core::maintenance::ResetExecutionReport` 定义的统一执行结果汇总结构（见 `ADR-0155`），按 best-effort 语义记录每个目标的阶段与状态（`Succeeded` / `Skipped` / `DeferredToRestart` / `Failed`），绝不静默吞错。跨重启冷清理完成后可经 `write_last_reset_report` / `take_last_reset_report` 在重启后的 UI 中一次性消费回显。
+
+

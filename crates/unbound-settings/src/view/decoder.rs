@@ -1254,6 +1254,26 @@ impl SettingsActionDecoder {
             }
             return None;
         }
+        if action_key == SETTINGS_RESET_TARGETS_CANCEL_KEY {
+            return Some(SettingsEvent::ModalClosed);
+        }
+        if action_key == SETTINGS_RESET_TARGETS_ACK_CHECKBOX_KEY {
+            let next_acked = view_state
+                .reset_runtime
+                .pending_confirmation
+                .as_ref()
+                .is_some_and(|pending| !pending.irreversible_acked);
+            return Some(SettingsEvent::ResetIrreversibleAckToggled(next_acked));
+        }
+        if action_key == SETTINGS_RESET_TARGETS_OK_KEY {
+            let pending = view_state.reset_runtime.pending_confirmation.as_ref()?;
+            if pending.requires_irreversible_ack && !pending.irreversible_acked {
+                return None;
+            }
+            return Some(SettingsEvent::ResetTargetsConfirmed(
+                pending.target_ids.clone(),
+            ));
+        }
         if !view_state.search_query.trim().is_empty() {
             let hits = SettingsSearchIndex::search_with_store(
                 registry,

@@ -11,6 +11,7 @@ use unbound_anim::MotionPolicy;
 use unbound_input::FocusVisualPolicy;
 use unbound_math::Rect;
 use unbound_math::corner::CORNER_N_ROUND;
+use unbound_settings_core::maintenance::{PendingResetPlan, ResetExecutionReport, ResetPreset};
 use unbound_settings_core::{
     BuiltinModuleId, DataRootMode, DiagnosticsSection, InputAndSearchSection, McpSection,
     McpTransportMode, ResetLevel, SettingSurface, SettingsStore, StorageSection,
@@ -41,6 +42,7 @@ use super::bridges::{
 use super::install_artifacts::InstallArtifactsState;
 use super::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
 use super::reorder::SettingsSidebarReorderState;
+use super::reset::{PendingResetConfirmation, ResetRuntimeState, format_reset_report_summary};
 use super::search::SettingsSearchHit;
 use super::state::{
     AccentMode, BackdropPreferenceKind, DEFAULT_BACKDROP_STRENGTH,
@@ -77,6 +79,9 @@ pub const MODAL_ID_CONFIRM_RESET_ALL: &str = "settings.confirm_reset_all";
 
 /// 按页/按域重置二次确认模态弹窗标识前缀（后接目标域 ID）。
 pub const MODAL_ID_CONFIRM_RESET_DOMAIN_PREFIX: &str = "settings.confirm_reset_domain:";
+
+/// 破坏性重置与清理目标二次确认模态弹窗标识。
+pub const MODAL_ID_CONFIRM_RESET_TARGETS: &str = "settings.confirm_reset_targets";
 
 /// 统一搜索命中或跨表面跳转产出的导航意图。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -458,6 +463,34 @@ pub enum SettingsEvent {
         /// 目标授权状态。
         granted: bool,
     },
+    /// 切换 `Storage` 页「重置与清理」区块中单个目标的勾选状态。
+    ResetTargetSelectionToggled {
+        /// 目标 ID。
+        target_id: String,
+        /// 是否勾选。
+        selected: bool,
+    },
+    /// 请求执行统一重置预设（`Safe` / `SoftReset` / `HardReset`）。
+    ///
+    /// 若预设展开结果包含 `DestructiveData` 或 `requires_irreversible_ack` 目标，
+    /// 归约器将自动拉起二次确认弹窗并等待用户显式确认。
+    ResetPresetRequested(ResetPreset),
+    /// 请求执行一组显式勾选的重置/清理目标 ID。
+    ///
+    /// 若包含 `DestructiveData` 或 `requires_irreversible_ack` 目标，
+    /// 归约器将自动拉起二次确认弹窗并等待用户显式确认。
+    ResetTargetsRequested(Vec<String>),
+    /// 切换破坏性确认弹窗中「我已知晓此操作不可恢复」勾选框状态。
+    ResetIrreversibleAckToggled(bool),
+    /// 用户在破坏性确认弹窗中确认执行目标集合。
+    ResetTargetsConfirmed(Vec<String>),
+    /// 宿主通过 `ResetBridge` 完成执行后回传结果报告与可选冷清理计划。
+    ResetTargetsExecuted {
+        /// 各目标执行结果汇总报告。
+        report: ResetExecutionReport,
+        /// 若包含 `OnRestartCold` 目标，则返回待交接的重启冷清理计划。
+        pending_plan: Option<PendingResetPlan>,
+    },
 }
 
 /// 基于模块 ID 与子页面栈计算确定性路由哈希，驱动内置页面转场状态机。
@@ -591,6 +624,8 @@ pub struct SettingsViewState {
     pub mcp_runtime: McpRuntimeState,
     /// 系统集成与权限条件模块纯内存运行态（未激活时侧栏与搜索隐藏）。
     pub system_integration_runtime: SystemIntegrationRuntimeState,
+    /// 统一重置与清理纯内存运行态（默认预注册框架内置目标）。
+    pub reset_runtime: ResetRuntimeState,
     /// 待确认的存储数据根迁移冲突上下文。
     pub pending_storage_migration: Option<StorageMigrationConflict>,
     /// 存储缓存目录输入框缓冲文本。
@@ -693,6 +728,7 @@ impl Default for SettingsViewState {
             diagnostics_runtime: DiagnosticsRuntimeState::default(),
             mcp_runtime: McpRuntimeState::default(),
             system_integration_runtime: SystemIntegrationRuntimeState::default(),
+            reset_runtime: ResetRuntimeState::default(),
             pending_storage_migration: None,
             storage_cache_dir_input: String::new(),
             storage_custom_root_input: String::new(),
@@ -736,6 +772,7 @@ impl SettingsViewState {
     /// 关闭当前激活的模态弹窗。
     pub fn close_modal(&mut self) {
         self.active_modal = None;
+        self.reset_runtime.pending_confirmation = None;
     }
 
     /// 消费并取出待展开的父 `SettingsExpander` 分节标识。
@@ -761,6 +798,22 @@ impl SettingsViewState {
         self.active_modal = Some(MODAL_ID_CONFIRM_RESET_ALL.to_owned());
     }
 
+    /// 打开破坏性重置与清理目标二次确认弹窗（初始未勾选不可恢复确认框）。
+    pub fn open_reset_targets_confirm(
+        &mut self,
+        target_ids: Vec<String>,
+        requires_irreversible_ack: bool,
+        label: Option<String>,
+    ) {
+        self.reset_runtime.pending_confirmation = Some(PendingResetConfirmation {
+            target_ids,
+            requires_irreversible_ack,
+            irreversible_acked: false,
+            label,
+        });
+        self.active_modal = Some(MODAL_ID_CONFIRM_RESET_TARGETS.to_owned());
+    }
+
     /// 若当前激活模态弹窗为按域重置确认弹窗，返回目标域标识。
     #[must_use]
     pub fn reset_confirm_domain(&self) -> Option<&str> {
@@ -773,6 +826,12 @@ impl SettingsViewState {
     #[must_use]
     pub fn is_reset_all_confirm_open(&self) -> bool {
         self.active_modal.as_deref() == Some(MODAL_ID_CONFIRM_RESET_ALL)
+    }
+
+    /// 当前激活模态弹窗是否为破坏性重置目标二次确认弹窗。
+    #[must_use]
+    pub fn is_reset_targets_confirm_open(&self) -> bool {
+        self.active_modal.as_deref() == Some(MODAL_ID_CONFIRM_RESET_TARGETS)
     }
 
     /// 计算当前 `SoftRestart` 三态提交栏应呈现的状态。
@@ -1592,6 +1651,7 @@ pub fn apply_event(
             view_state.active_modal = None;
             view_state.shortcuts_runtime.pending_conflict = None;
             view_state.pending_storage_migration = None;
+            view_state.reset_runtime.pending_confirmation = None;
         }
         SettingsEvent::WorkspaceChanged(section) => {
             let mut sanitized = section.clone();
@@ -1881,6 +1941,77 @@ pub fn apply_event(
                 .find(|p| p.id == *permission_id)
             {
                 perm.granted = *granted;
+            }
+        }
+        SettingsEvent::ResetTargetSelectionToggled {
+            target_id,
+            selected,
+        } => {
+            if *selected {
+                view_state
+                    .reset_runtime
+                    .selected_target_ids
+                    .insert(target_id.clone());
+            } else {
+                view_state
+                    .reset_runtime
+                    .selected_target_ids
+                    .remove(target_id);
+            }
+        }
+        SettingsEvent::ResetPresetRequested(preset) => {
+            let plan = view_state.reset_runtime.plan_preset(*preset);
+            if plan.is_empty() {
+                view_state.reset_runtime.last_status_message =
+                    Some("No cleanable targets registered for this preset.".to_owned());
+            } else if ResetRuntimeState::plan_requires_confirmation(&plan) {
+                let ids: Vec<String> = plan.targets.iter().map(|t| t.id.clone()).collect();
+                view_state.open_reset_targets_confirm(
+                    ids,
+                    plan.requires_irreversible_ack,
+                    Some(preset.as_str().to_owned()),
+                );
+            }
+        }
+        SettingsEvent::ResetTargetsRequested(target_ids) => {
+            let plan = view_state.reset_runtime.registry.plan_targets(target_ids);
+            if plan.is_empty() {
+                view_state.reset_runtime.last_status_message =
+                    Some("No reset targets selected.".to_owned());
+            } else if ResetRuntimeState::plan_requires_confirmation(&plan) {
+                let ids: Vec<String> = plan.targets.iter().map(|t| t.id.clone()).collect();
+                view_state.open_reset_targets_confirm(
+                    ids,
+                    plan.requires_irreversible_ack,
+                    Some("custom".to_owned()),
+                );
+            }
+        }
+        SettingsEvent::ResetIrreversibleAckToggled(acked) => {
+            if let Some(pending) = view_state.reset_runtime.pending_confirmation.as_mut() {
+                pending.irreversible_acked = *acked;
+            }
+        }
+        SettingsEvent::ResetTargetsConfirmed(_target_ids) => {
+            if let Some(pending) = view_state.reset_runtime.pending_confirmation.as_ref()
+                && pending.requires_irreversible_ack
+                && !pending.irreversible_acked
+            {
+                // 安全门禁：未勾选「我已知晓此操作不可恢复」前禁止确认并保持弹窗打开。
+                return;
+            }
+            view_state.close_modal();
+        }
+        SettingsEvent::ResetTargetsExecuted {
+            report,
+            pending_plan,
+        } => {
+            view_state.reset_runtime.last_status_message =
+                Some(format_reset_report_summary(report));
+            view_state.reset_runtime.last_report = Some(report.clone());
+            view_state.reset_runtime.last_pending_plan = pending_plan.clone();
+            if view_state.is_reset_targets_confirm_open() {
+                view_state.close_modal();
             }
         }
     }

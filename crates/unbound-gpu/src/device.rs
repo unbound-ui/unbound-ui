@@ -1216,6 +1216,9 @@ pub struct Gpu {
     pipeline_cache_hit: bool,
     /// 串行化 `flush_pipeline_cache` 原子写盘，避免后台预热与退出路径并发写盘冲突。
     pipeline_cache_save_lock: std::sync::Mutex<()>,
+    /// 标记磁盘管线缓存是否已作废；置位后 `flush_pipeline_cache` 与销毁路径严格跳过写盘，
+    /// 阻断运行期删除缓存文件后退出阶段把内存旧缓存重新写回磁盘的竞态。
+    pipeline_cache_skip_flush: std::sync::atomic::AtomicBool,
     /// 标记设备是否已执行销毁，保证显式 `destroy` 与 `Drop` 路径均幂等。
     destroyed: std::sync::atomic::AtomicBool,
     /// 标记设备是否已进入 `VK_ERROR_DEVICE_LOST` 失活态；失活后跳过全部同步等待与管线缓存落盘。
@@ -2500,6 +2503,7 @@ impl Gpu {
             pipeline_cache_path,
             pipeline_cache_hit,
             pipeline_cache_save_lock: std::sync::Mutex::new(()),
+            pipeline_cache_skip_flush: std::sync::atomic::AtomicBool::new(false),
             destroyed: std::sync::atomic::AtomicBool::new(false),
             device_lost: std::sync::atomic::AtomicBool::new(false),
             config,
@@ -3076,14 +3080,37 @@ impl Gpu {
         self.pipeline_cache_path.as_deref()
     }
 
+    /// 返回磁盘管线缓存是否已被作废并启用跳过退出回写守卫。
+    #[must_use]
+    pub fn is_pipeline_cache_invalidated(&self) -> bool {
+        self.pipeline_cache_skip_flush.load(Ordering::Acquire)
+    }
+
+    /// 作废磁盘 `VkPipelineCache` 并置位「跳过退出回写」守卫，阻断退出阶段旧缓存回写竞态。
+    ///
+    /// 在 `pipeline_cache_save_lock` 保护下先原子置位 `pipeline_cache_skip_flush = true`，
+    /// 再安全删除磁盘缓存文件：
+    /// - 返回 `Ok(true)` 表示已成功删除磁盘缓存文件；
+    /// - 返回 `Ok(false)` 表示无有效路径或磁盘文件原本不存在（守卫仍保持置位）。
+    ///
+    /// # Errors
+    /// 当磁盘缓存文件存在但删除失败时返回底层 [`std::io::Error`]。
+    pub fn invalidate_pipeline_cache_and_skip_flush(&self) -> std::io::Result<bool> {
+        crate::pipeline_cache::invalidate_pipeline_cache_with_guard(
+            &self.pipeline_cache_save_lock,
+            &self.pipeline_cache_skip_flush,
+            self.pipeline_cache_path.as_deref(),
+        )
+    }
+
     /// 将当前驱动 `VkPipelineCache` 数据以原子写盘方式持久化到磁盘。
     ///
-    /// 返回 `Ok(true)` 表示实际写盘，`Ok(false)` 表示无有效路径或驱动返回空缓存。
+    /// 返回 `Ok(true)` 表示实际写盘，`Ok(false)` 表示设备失活、缓存已作废、无有效路径或驱动返回空缓存。
     ///
     /// # Errors
     /// 透传 Vulkan 读取或磁盘写入错误。
     pub fn flush_pipeline_cache(&self) -> Result<bool, GpuError> {
-        if self.is_device_lost() {
+        if self.is_device_lost() || self.is_pipeline_cache_invalidated() {
             return Ok(false);
         }
         let Some(path) = self.pipeline_cache_path.as_deref() else {
@@ -3096,6 +3123,9 @@ impl Gpu {
             .pipeline_cache_save_lock
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        if self.pipeline_cache_skip_flush.load(Ordering::Acquire) {
+            return Ok(false);
+        }
         // SAFETY: 设备存活且 `self.pipeline_cache` 为有效管线缓存句柄。
         let data = unsafe { self.device.get_pipeline_cache_data(self.pipeline_cache) }
             .map_err(GpuError::Vulkan)?;
@@ -3129,6 +3159,7 @@ impl Gpu {
         let pipeline_cache_key = self.pipeline_cache_key;
         let pipeline_cache_path = self.pipeline_cache_path.as_deref();
         let pipeline_cache_save_lock = &self.pipeline_cache_save_lock;
+        let pipeline_cache_skip_flush = &self.pipeline_cache_skip_flush;
         let lifetime = &self.lifetime;
         let device = &self.device;
         let frames = &self.frames;
@@ -3142,14 +3173,18 @@ impl Gpu {
             device_lost,
             mode,
             || {
-                // 在使设备句柄失效前尝试将最新管线缓存原子落盘（静默忽略磁盘 I/O 错误）。
+                // 在使设备句柄失效前尝试将最新管线缓存原子落盘（已作废或磁盘 I/O 错误时跳过/静默忽略）。
                 if let Some(path) = pipeline_cache_path
                     && pipeline_cache != vk::PipelineCache::null()
                     && lifetime.is_alive()
+                    && !pipeline_cache_skip_flush.load(Ordering::Acquire)
                 {
                     let _save_guard = pipeline_cache_save_lock
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
+                    if pipeline_cache_skip_flush.load(Ordering::Acquire) {
+                        return;
+                    }
                     // SAFETY: 设备存活且 `pipeline_cache` 为有效管线缓存句柄。
                     if let Ok(data) = unsafe { device.get_pipeline_cache_data(pipeline_cache) }
                         && !data.is_empty()

@@ -866,6 +866,7 @@ fn render_page_footer_actions(
 
     let domain_modified = module_has_modified_settings(store, &view_state.active_module, registry);
     let any_modified = !store.modified_keys().is_empty();
+    let can_reset_all = any_modified || view_state.reset_runtime.has_cleanable_targets();
     let active_domain = view_state.active_module.id_str().to_owned();
     let footer_key = mix_key(root_key, 0xc017_f007);
 
@@ -935,7 +936,7 @@ fn render_page_footer_actions(
                         .variant(ButtonVariant::Subtle)
                         .size(ButtonSize::Sm)
                         .shell_icon(FluentIcon::Refresh);
-                    if any_modified {
+                    if can_reset_all {
                         ui.button_action(
                             SETTINGS_PAGE_FOOTER_RESET_ALL_KEY,
                             all_reset_btn,
@@ -962,13 +963,29 @@ fn render_page_footer_actions(
 /// [`SettingsPageFooterActionsConfig::all`] 也不会发生节点键冲突），自动绑定并解码为
 /// [`SettingsEvent::ImportSettingsRequested`]、[`SettingsEvent::ExportSettingsRequested`] 与
 /// [`SettingsEvent::ResetAllRequested`]（全局重置继续走标准化二次确认弹窗）。
+///
+/// 当宿主未接入 [`crate::reset::ResetBridge`] 时，保持既有 `store.modified_keys().is_empty()` 禁用语义；
+/// 若需在配置全部为默认值但存在可清理目标时仍允许触发，请使用
+/// [`render_settings_backup_and_reset_section_with_targets`]。
 pub fn render_settings_backup_and_reset_section(
     page: &mut SettingsPage<'_, '_>,
     key: u64,
     store: &SettingsStore,
     strings: &SettingsStrings,
 ) {
-    let any_modified = !store.modified_keys().is_empty();
+    render_settings_backup_and_reset_section_with_targets(page, key, store, strings, false);
+}
+
+/// 同 [`render_settings_backup_and_reset_section`]，但在 `has_cleanable_targets` 为 `true` 时
+/// 解除对 `store.modified_keys().is_empty()` 的禁用。
+pub fn render_settings_backup_and_reset_section_with_targets(
+    page: &mut SettingsPage<'_, '_>,
+    key: u64,
+    store: &SettingsStore,
+    strings: &SettingsStrings,
+    has_cleanable_targets: bool,
+) {
+    let any_modified = !store.modified_keys().is_empty() || has_cleanable_targets;
     page.section(key, strings.backup_reset_section_title, |sec| {
         sec.card(
             mix_key(key, 0x101),
