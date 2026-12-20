@@ -959,6 +959,8 @@ pub enum PlatformEvent {
     ModifiersChanged(Modifiers),
     /// 窗口获得或失去焦点。
     Focused(bool),
+    /// 顶层窗口激活态发生变化（与客户区键盘焦点解耦；焦点让渡给嵌入式子窗口时仍为 `true`）。
+    ActiveChanged(bool),
     /// 窗口变为可见或隐藏。
     VisibilityChanged(bool),
     /// 窗口被其他不透明窗口完全遮挡或恢复未被遮挡。
@@ -1395,6 +1397,13 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
                 state.pacer.request_frame(now);
             }
             out.push(PlatformEvent::Focused(*focused));
+        }
+        PlatformEvent::ActiveChanged(active) => {
+            state.pacer.note_activity(now);
+            if *active {
+                state.pacer.request_frame(now);
+            }
+            out.push(PlatformEvent::ActiveChanged(*active));
         }
         PlatformEvent::VisibilityChanged(visible) => {
             state.visible = *visible;

@@ -164,6 +164,7 @@ pub struct WindowAppearance {
     applied_clear_alpha: f32,
     host_clear_alpha: Option<f32>,
     backdrop_strength: f32,
+    window_active: bool,
     plan: Option<BackdropPlan>,
 }
 
@@ -175,6 +176,7 @@ impl Default for WindowAppearance {
             applied_clear_alpha: 1.0,
             host_clear_alpha: None,
             backdrop_strength: DEFAULT_BACKDROP_STRENGTH,
+            window_active: true,
             plan: None,
         }
     }
@@ -201,6 +203,17 @@ impl WindowAppearance {
     #[must_use]
     pub const fn backdrop_strength(&self) -> f32 {
         self.backdrop_strength
+    }
+
+    /// 设置顶层窗口激活态（默认 `true`；与客户区键盘焦点解耦）。
+    pub fn set_window_active(&mut self, active: bool) {
+        self.window_active = active;
+    }
+
+    /// 当前顶层窗口激活态。
+    #[must_use]
+    pub const fn window_active(&self) -> bool {
+        self.window_active
     }
 
     /// 最近一次推导计划的自绘后景绘制不透明度（非自绘路径或尚无计划时为 `0.0`）。
@@ -368,6 +381,7 @@ impl WindowAppearance {
             dark,
             self_drawn_ready: false,
             strength: self.backdrop_strength,
+            window_active: self.window_active,
         });
 
         self.sync_with_plan(&plan, is_open, caps, theme)
@@ -747,5 +761,67 @@ mod tests {
         assert_eq!(diff.clear_alpha, None);
         assert_eq!(ledger.applied_clear_alpha(), 1.0);
         assert!((ledger.self_drawn_opacity() - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn window_active_degrades_accent_tint_and_self_drawn_without_dropping_channel() {
+        let caps = AppearanceCaps::new(Some(22631), true, true);
+        let tint = 0xCCD07800;
+
+        // 1. AccentTint 失活：保留通道不闪烁，清屏 alpha 覆盖为 1.0；重新激活恢复 0.0。
+        let mut accent_ledger = WindowAppearance::new();
+        let d_on = accent_ledger.set_accent_tint(tint, caps, ThemeKind::Dark);
+        assert_eq!(d_on.channel, Some(BackdropChannel::AccentTint(tint)));
+        assert_eq!(d_on.clear_alpha, Some(0.0));
+
+        accent_ledger.set_window_active(false);
+        let d_off = accent_ledger.set_accent_tint(tint, caps, ThemeKind::Dark);
+        assert_eq!(d_off.channel, None);
+        assert_eq!(d_off.clear_alpha, Some(1.0));
+        assert_eq!(accent_ledger.applied_clear_alpha(), 1.0);
+
+        accent_ledger.set_window_active(true);
+        let d_back = accent_ledger.set_accent_tint(tint, caps, ThemeKind::Dark);
+        assert_eq!(d_back.channel, None);
+        assert_eq!(d_back.clear_alpha, Some(0.0));
+
+        // 2. 原生 DWM（Mica）失活：不强写 clear_alpha，交给 Win11 DWM 原生过渡。
+        let mut mica_ledger = WindowAppearance::new();
+        let m_on = mica_ledger.set(Some(WindowBackdropMaterial::Mica), caps, ThemeKind::Dark);
+        assert_eq!(m_on.clear_alpha, Some(0.0));
+        mica_ledger.set_window_active(false);
+        let m_off = mica_ledger.set(Some(WindowBackdropMaterial::Mica), caps, ThemeKind::Dark);
+        assert_eq!(m_off.channel, None);
+        assert_eq!(m_off.clear_alpha, None);
+        assert_eq!(mica_ledger.applied_clear_alpha(), 0.0);
+
+        // 3. 自绘路径失活：self_drawn_opacity 归零，重新激活恢复原强度。
+        let mut self_ledger = WindowAppearance::new();
+        self_ledger.set_backdrop_strength(0.6);
+        let _ = self_ledger.set_selection(
+            BackdropSelection::new(MaterialKind::Mica, BackdropSource::SelfDrawn),
+            None,
+            caps,
+            ThemeKind::Dark,
+        );
+        assert!((self_ledger.self_drawn_opacity() - 0.6).abs() < 1e-6);
+
+        self_ledger.set_window_active(false);
+        let _ = self_ledger.set_selection(
+            BackdropSelection::new(MaterialKind::Mica, BackdropSource::SelfDrawn),
+            None,
+            caps,
+            ThemeKind::Dark,
+        );
+        assert_eq!(self_ledger.self_drawn_opacity(), 0.0);
+
+        self_ledger.set_window_active(true);
+        let _ = self_ledger.set_selection(
+            BackdropSelection::new(MaterialKind::Mica, BackdropSource::SelfDrawn),
+            None,
+            caps,
+            ThemeKind::Dark,
+        );
+        assert!((self_ledger.self_drawn_opacity() - 0.6).abs() < 1e-6);
     }
 }

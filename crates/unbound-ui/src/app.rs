@@ -621,6 +621,7 @@ pub struct AppContext {
     backdrop_strength: f32,
     backdrop_active: bool,
     window_focused: bool,
+    window_active: bool,
     window_maximized: bool,
     supports_global_window_positioning: bool,
     dirty: bool,
@@ -964,6 +965,12 @@ impl AppContext {
     #[must_use]
     pub const fn is_focused(&self) -> bool {
         self.window_focused
+    }
+
+    /// 当前顶层窗口是否处于激活态（与键盘焦点 `is_focused` 解耦）。
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.window_active
     }
 
     /// 当前窗口是否处于最大化状态。
@@ -1657,6 +1664,7 @@ impl AppContext {
             backdrop_strength: DEFAULT_BACKDROP_STRENGTH,
             backdrop_active: false,
             window_focused: true,
+            window_active: true,
             window_maximized: false,
             supports_global_window_positioning: false,
             dirty: false,
@@ -4302,6 +4310,14 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 }
                 Flow::Continue
             }
+            PlatformEvent::ActiveChanged(active) => {
+                if self.ctx.window_active != active {
+                    self.ctx.window_active = active;
+                    self.ctx.dirty = true;
+                    state.pacer.request_frame(Instant::now());
+                }
+                Flow::Continue
+            }
             PlatformEvent::CaptureLost => {
                 if self.pressed_caption.take().is_some() {
                     self.ctx.dirty = true;
@@ -5247,6 +5263,7 @@ fn run_app_headless<A: UnboundApp>(
         backdrop_strength: sanitize_backdrop_strength(config.backdrop_strength),
         backdrop_active: false,
         window_focused: true,
+        window_active: true,
         window_maximized: false,
         supports_global_window_positioning:
             unbound_platform::FloatingWindowCapabilities::current_platform()
@@ -5582,6 +5599,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, mut app: A) -> Result<(), S
         backdrop_strength: sanitize_backdrop_strength(config.backdrop_strength),
         backdrop_active: false,
         window_focused: true,
+        window_active: true,
         window_maximized: false,
         supports_global_window_positioning:
             unbound_platform::FloatingWindowCapabilities::current_platform()
@@ -5749,6 +5767,7 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
             backdrop_strength: sanitize_backdrop_strength(config.backdrop_strength),
             backdrop_active: false,
             window_focused: true,
+            window_active: true,
             window_maximized: false,
             supports_global_window_positioning:
                 unbound_platform::FloatingWindowCapabilities::current_platform()
@@ -6192,6 +6211,7 @@ mod tests {
             backdrop_strength: DEFAULT_BACKDROP_STRENGTH,
             backdrop_active: false,
             window_focused: true,
+            window_active: true,
             window_maximized: false,
             supports_global_window_positioning: true,
             dirty: false,
@@ -6554,6 +6574,7 @@ mod tests {
             backdrop_strength: DEFAULT_BACKDROP_STRENGTH,
             backdrop_active: false,
             window_focused: true,
+            window_active: true,
             window_maximized: false,
             supports_global_window_positioning: true,
             dirty: false,

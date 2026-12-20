@@ -3998,6 +3998,13 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 }
                 let _ = self.runtime.set_window_focused(focused);
             }
+            PlatformEvent::ActiveChanged(active) => {
+                let flags = self.runtime.set_window_active(active);
+                if flags != DirtyFlags::NONE {
+                    state.pacer.note_activity(Instant::now());
+                    window.request_redraw();
+                }
+            }
             PlatformEvent::CaptureLost => {
                 if !self.runtime.is_outbound_drag_active() {
                     let _ = self.runtime.cancel_pointer();

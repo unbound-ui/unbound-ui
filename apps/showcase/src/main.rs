@@ -549,6 +549,8 @@ impl Showcase {
         };
         self.appearance
             .set_backdrop_strength(self.shell().state.backdrop_strength);
+        self.appearance
+            .set_window_active(self.shell().state.window_active);
         let diff = self.appearance.set_intent(intent, caps, theme);
         self.apply_appearance_diff(window, diff);
         if plan_changed {
@@ -1143,6 +1145,13 @@ impl PlatformApp for Showcase {
                     self.app.cancel_pointer();
                     self.app
                         .pointer_up(self.logical(self.pointer), PointerButton::Left);
+                }
+            }
+            PlatformEvent::ActiveChanged(active) => {
+                if self.shell().state.window_active != active {
+                    self.shell_mut().state.window_active = active;
+                    self.sync_appearance(window);
+                    self.app.invalidate();
                 }
             }
             PlatformEvent::RedrawRequested => {

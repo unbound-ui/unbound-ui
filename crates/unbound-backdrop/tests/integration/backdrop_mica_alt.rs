@@ -210,6 +210,7 @@ fn inputs(
         dark: false,
         self_drawn_ready,
         strength: 1.0,
+        window_active: true,
     }
 }
 

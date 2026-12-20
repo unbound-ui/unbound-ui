@@ -79,6 +79,7 @@ pub struct WindowBackdropController {
     dark: bool,
     accent_tint_argb: u32,
     strength: f32,
+    window_active: bool,
 }
 
 impl Default for WindowBackdropController {
@@ -105,6 +106,7 @@ impl WindowBackdropController {
             dark: false,
             accent_tint_argb: DEFAULT_ACRYLIC_TINT_ARGB,
             strength: DEFAULT_BACKDROP_STRENGTH,
+            window_active: true,
         }
     }
 
@@ -143,6 +145,18 @@ impl WindowBackdropController {
         self.strength
     }
 
+    /// 设置顶层窗口激活态（默认 `true`；与客户区键盘焦点解耦）。
+    pub fn set_window_active(&mut self, active: bool) {
+        self.window_active = active;
+        self.appearance.set_window_active(active);
+    }
+
+    /// 当前顶层窗口激活态。
+    #[must_use]
+    pub const fn window_active(&self) -> bool {
+        self.window_active
+    }
+
     /// 推导后景计划的唯一接缝（纯函数逻辑）。
     #[must_use]
     pub fn derive_plan(
@@ -164,6 +178,7 @@ impl WindowBackdropController {
             dark,
             self_drawn_ready,
             strength: self.strength,
+            window_active: self.window_active,
         })
     }
 
@@ -344,6 +359,7 @@ impl WindowBackdropController {
             dark,
             self_drawn_ready: false,
             strength: DEFAULT_BACKDROP_STRENGTH,
+            window_active: true,
         });
         plan_summary_zh(&plan)
     }
@@ -448,5 +464,34 @@ mod tests {
         assert!(self_ctrl.update_plan(selection, false, None));
         assert_eq!(self_ctrl.plan().clear_alpha, 1.0);
         assert!((self_ctrl.plan().self_drawn_opacity - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn controller_window_active_degrades_self_drawn_and_accent_tint() {
+        let caps = AppearanceCaps::new(Some(22631), true, true);
+        let mut ctrl = WindowBackdropController::with_caps(caps);
+        assert!(ctrl.window_active());
+
+        // 自绘路径失活：self_drawn_opacity 归零且根背景恢复不透明。
+        let self_sel = BackdropSelection::new(MaterialKind::Mica, BackdropSource::SelfDrawn);
+        ctrl.set_strength(0.7);
+        assert!(ctrl.update_plan(self_sel, true, None));
+        assert!((ctrl.plan().self_drawn_opacity - 0.7).abs() < 1e-6);
+
+        ctrl.set_window_active(false);
+        assert!(!ctrl.window_active());
+        assert!(ctrl.update_plan(self_sel, true, None));
+        assert_eq!(ctrl.plan().self_drawn_opacity, 0.0);
+        assert!(!ctrl.plan().root_background_transparent);
+
+        // AccentTint 失活：保留 accent_tint 通道，clear_alpha 覆盖为 1.0。
+        let accent_sel = BackdropSelection::new(MaterialKind::AcrylicTint, BackdropSource::Native);
+        assert!(ctrl.update_plan(accent_sel, true, None));
+        assert_eq!(ctrl.plan().accent_tint, Some(DEFAULT_ACRYLIC_TINT_ARGB));
+        assert_eq!(ctrl.plan().clear_alpha, 1.0);
+
+        ctrl.set_window_active(true);
+        assert!(ctrl.update_plan(accent_sel, true, None));
+        assert!((ctrl.plan().clear_alpha - 0.3).abs() < 1e-6);
     }
 }

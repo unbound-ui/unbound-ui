@@ -1973,6 +1973,7 @@ impl GalleryApp {
             dark: crate::theme::is_dark(self.state.theme),
             self_drawn_ready: self.mica.visible(),
             strength: self.state.backdrop_strength,
+            window_active: self.state.window_active,
         });
         let plan_changed = plan != self.state.backdrop_plan;
         self.state.backdrop_combination = BackdropCombination {

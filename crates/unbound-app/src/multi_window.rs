@@ -9307,6 +9307,16 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     let _ = ctx.runtime.set_window_focused(focused);
                 }
             }
+            PlatformEvent::ActiveChanged(active) => {
+                let no_activate = ctx.config.role != WindowRole::Standard
+                    && ctx.config.floating_policy.no_activate;
+                let effective_active = if no_activate { false } else { active };
+                let flags = ctx.runtime.set_window_active(effective_active);
+                if flags != DirtyFlags::NONE {
+                    state.pacer.note_activity(Instant::now());
+                    window.request_redraw();
+                }
+            }
             PlatformEvent::CaptureLost => {
                 if !ctx.runtime.is_outbound_drag_active() {
                     let _ = ctx.runtime.cancel_pointer();

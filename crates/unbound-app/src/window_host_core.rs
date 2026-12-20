@@ -1790,6 +1790,7 @@ impl WindowAppearanceHost<'_> {
         self.appearance.set_host_clear_alpha(runtime.clear_alpha());
         self.appearance
             .set_backdrop_strength(runtime.backdrop_strength());
+        self.appearance.set_window_active(runtime.window_active());
         let diff = self.appearance.set_intent(intent, caps, theme);
         self.apply_appearance_diff(window, diff);
         let is_dark = is_dark_window_icon_theme(theme);

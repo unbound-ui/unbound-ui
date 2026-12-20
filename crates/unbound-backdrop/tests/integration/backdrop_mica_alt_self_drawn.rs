@@ -35,6 +35,7 @@ fn inputs(material: MaterialKind, source: BackdropSource) -> BackdropInputs {
         dark: true,
         self_drawn_ready: false,
         strength: 1.0,
+        window_active: true,
     }
 }
 
