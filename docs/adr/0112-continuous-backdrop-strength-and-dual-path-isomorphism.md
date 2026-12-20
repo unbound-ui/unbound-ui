@@ -47,14 +47,24 @@ $$C_{\text{out}} = (1 - s)\,C_{\text{surface}} + s\,C_{\text{backdrop}}$$
 ### 4. `strength == 0.0` 保留系统材质通道防闪烁决策
 
 - 当存在有效系统材质请求（`has_system_request == true`，即 `FollowDesktop` + 非 `None` 有效原生材质 + 非高对比度 + 系统透明开启）且 `strength == 0.0` 时：
-  - `BackdropPlan::derive` **保留** `material` / `accent_tint` 及 `lock_mica` 不变；
+  - `BackdropPlan::derive` **保留** `material` / `accent_tint` 不变；
   - 仅输出 `clear_alpha = 1.0`、`self_drawn_opacity = 0.0`、`root_background_transparent = false`。
 - 由此，用户将滑块拖到 `0%` 再回拉至 `> 0%` 的整个过程仅改变硬件清屏 `clear_alpha`，绝不反复调用 `DwmSetWindowAttribute` 或 `SWP_FRAMECHANGED`，从根源消除窗口闪烁。
 - 当切入 `BackdropPreferenceKind::None`、非 `FollowDesktop` 自定义背景模式（ADR-0091）、`ThemeKind::HighContrast` 或系统关闭透明效果时，按既有契约正常挂起并关闭系统材质通道，且绝不篡改持久化保存的 `appearance.backdrop_strength`。
 
-### 5. 单一真相源数据流与消费者闭环（ADR-0014）
+### 5. 顶层窗口激活态（`window_active`）与双路径失焦退化契约
 
-- **唯一真相源链路**：`BackdropInputs.strength` → `BackdropPlan::derive` 产出 `{ clear_alpha, self_drawn_opacity, root_background_transparent }` → `WindowAppearance` 账本持状态并产出 `AppearanceDiff` → `WindowAppearanceHost` / `WindowBackdropController` 下发 `renderer.set_clear_alpha(clear_alpha)` 与 `MicaBackdrop::set_strength(plan.self_drawn_opacity)`。
+- `BackdropInputs` 新增 `pub window_active: bool`（默认 `true`），代表**顶层窗口激活态**而非客户区键盘焦点：
+  - 平台层新增 `PlatformEvent::ActiveChanged(bool)`；Win32 由 `WM_ACTIVATE` 驱动（`WM_KILLFOCUS` 焦点让渡给嵌入式子窗口时仍保持 `window_active == true`），`WM_NCACTIVATE` 恒透传真实 `wparam`（保留 `IsIconic` 早退与临时摘除 `WS_CAPTION` + `LPARAM(-1)` 防经典标题栏穿帮）；
+  - 彻底移除 `lock_mica` 机制（零兼容层、零死开关）。
+- 失活退化（`window_active == false`）规则收束于纯函数 `BackdropPlan::derive`：
+  - **自绘路径（`BackdropSource::SelfDrawn`）**：输出 `self_drawn_opacity = 0.0`、`root_background_transparent = false`，跳过壁纸模糊图元提交，零交换链重建、零 CPU 模糊重算；
+  - **自定义色调亚克力通道（`MaterialChannel::AccentPolicy`）**：保留 `accent_tint` 系统通道不变（零闪烁），将 `clear_alpha` 覆盖为 `1.0` 退化回 `Token::SURFACE` 纯色底；
+  - **原生 DWM 通道（`Mica` / `Tabbed` / `Acrylic`）**：不强写 `clear_alpha`，交由 Win11 DWM 原生响应 `WM_NCACTIVATE(0)` 完成过渡，不叠加引擎侧逐帧补间动画。
+
+### 6. 单一真相源数据流与消费者闭环（ADR-0014）
+
+- **唯一真相源链路**：`BackdropInputs { strength, window_active }` → `BackdropPlan::derive` 产出 `{ clear_alpha, self_drawn_opacity, root_background_transparent }` → `WindowAppearance` 账本持状态并产出 `AppearanceDiff` → `WindowAppearanceHost` / `WindowBackdropController` 下发 `renderer.set_clear_alpha(clear_alpha)` 与 `MicaBackdrop::set_strength(plan.self_drawn_opacity)`。
 - **Facade 与设置闭环**：`unbound-settings` 在背景模块 `FollowDesktop` 静态 `SettingsCard` 下以条件附属子行提供 `0.0..=1.0`（步进 `0.01`）实时滑块与双语搜索项 `appearance.backdrop_strength`；`unbound-ui` Facade 与 `apps/showcase`（设置页 + 后景对照页）同步接入 `SettingsEvent::BackdropStrengthChanged` 与双路径实时预览。
 - **边界保持**：本次不将 `MicaBackdrop` / `WindowBackdropController` 自动托管强塞进 `WindowedRunner` 或 `unbound-ui` Facade，自绘控制器继续由显式自绘宿主与展台持有。
 

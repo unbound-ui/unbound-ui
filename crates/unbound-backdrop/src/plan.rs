@@ -337,6 +337,8 @@ pub struct BackdropInputs {
     pub self_drawn_ready: bool,
     /// 后景效果强度（`0.0..=1.0`，默认 `1.0`；非有限值自动回退 `1.0` 并钳制）。
     pub strength: f32,
+    /// 顶层窗口是否处于激活态（默认 `true`）；与客户区键盘焦点解耦，嵌入式子窗口让渡焦点时仍为 `true`。
+    pub window_active: bool,
 }
 
 impl Default for BackdropInputs {
@@ -353,6 +355,7 @@ impl Default for BackdropInputs {
             dark: false,
             self_drawn_ready: false,
             strength: DEFAULT_BACKDROP_STRENGTH,
+            window_active: true,
         }
     }
 }
@@ -372,10 +375,10 @@ pub struct BackdropPlan {
     pub composition: BackdropCompositeAlpha,
     /// 清屏 alpha：原生系统材质路径下按 `1.0 - strength` 连续插值，其余路径保持 `1.0`。
     ///
-    /// 拿不到系统材质请求的路径（含实验档与所有自绘路径）一律保持 `1.0`，
-    /// 否则窗口会变成「透明却没有材质」的空壳。
+    /// 拿不到系统材质请求的路径（含实验档与所有自绘路径）以及失活状态下的 `AccentPolicy`
+    /// 兜底通道一律保持 `1.0`（保留系统通道不闪烁），避免窗口出现无材质透明空壳。
     pub clear_alpha: f32,
-    /// 自绘后景绘制不透明度：自绘路径下等于规范化后的 `strength`，其余路径为 `0.0`。
+    /// 自绘后景绘制不透明度：仅在自绘路径且顶层窗口激活时等于规范化后的 `strength`，其余情况为 `0.0`。
     pub self_drawn_opacity: f32,
     /// 根背景是否应为透明，交给后景透出。
     pub root_background_transparent: bool,
@@ -496,12 +499,18 @@ impl BackdropPlan {
             None
         };
         let strength = sanitize_backdrop_strength(inputs.strength);
-        let clear_alpha = if has_system_request {
-            (1.0 - strength).clamp(0.0, 1.0)
-        } else {
+        let clear_alpha = if !has_system_request
+            || (channel == MaterialChannel::AccentPolicy && !inputs.window_active)
+        {
             1.0
+        } else {
+            (1.0 - strength).clamp(0.0, 1.0)
         };
-        let self_drawn_opacity = if self_drawn { strength } else { 0.0 };
+        let self_drawn_opacity = if self_drawn && inputs.window_active {
+            strength
+        } else {
+            0.0
+        };
         Self {
             material_kind: combination.material,
             source: combination.source,
@@ -613,6 +622,7 @@ mod tests {
             dark: false,
             self_drawn_ready: false,
             strength: DEFAULT_BACKDROP_STRENGTH,
+            window_active: true,
         }
     }
 
@@ -1276,6 +1286,75 @@ mod tests {
             assert_eq!(plan.clear_alpha, 1.0);
             assert_eq!(plan.self_drawn_opacity, 0.0);
             assert!(!plan.root_background_transparent);
+        }
+    }
+
+    #[test]
+    fn window_active_degrades_self_drawn_and_accent_without_dropping_channel() {
+        for active in [true, false] {
+            for strength in [0.0_f32, 0.4, 1.0] {
+                // 原生 DWM 通道（Mica / Tabbed / Acrylic）：失活时不强写 clear_alpha，保留通道交由 DWM 过渡。
+                for material in [
+                    MaterialKind::Mica,
+                    MaterialKind::MicaAlt,
+                    MaterialKind::Acrylic,
+                ] {
+                    let mut input = inputs(
+                        BackdropSelection::new(material, BackdropSource::Native),
+                        Some(26100),
+                        true,
+                    );
+                    input.strength = strength;
+                    input.window_active = active;
+                    let plan = BackdropPlan::derive(input);
+                    assert_eq!(plan.material, expected_system_request(material).unwrap());
+                    assert_eq!(plan.accent_tint, None);
+                    assert_eq!(plan.self_drawn_opacity, 0.0);
+                    assert!((plan.clear_alpha - (1.0 - strength)).abs() < 1e-6);
+                    assert_eq!(plan.root_background_transparent, (1.0 - strength) < 0.999);
+                }
+
+                // AccentPolicy（AcrylicTint）通道：失活时保留 accent_tint 通道防闪烁，并将 clear_alpha 覆盖为 1.0。
+                let mut accent_input = inputs(
+                    BackdropSelection::new(MaterialKind::AcrylicTint, BackdropSource::Native),
+                    Some(26100),
+                    true,
+                );
+                accent_input.strength = strength;
+                accent_input.window_active = active;
+                let accent_plan = BackdropPlan::derive(accent_input);
+                assert_eq!(accent_plan.material, DwmMaterial::None);
+                assert_eq!(accent_plan.accent_tint, Some(DEFAULT_ACRYLIC_TINT_ARGB));
+                assert_eq!(accent_plan.self_drawn_opacity, 0.0);
+                let expected_clear = if active { 1.0 - strength } else { 1.0 };
+                assert!((accent_plan.clear_alpha - expected_clear).abs() < 1e-6);
+                assert_eq!(
+                    accent_plan.root_background_transparent,
+                    expected_clear < 0.999
+                );
+
+                // 自绘路径（Mica / MicaAlt）：失活时 self_drawn_opacity 归零且根背景恢复不透明。
+                for material in [MaterialKind::Mica, MaterialKind::MicaAlt] {
+                    let mut self_input = inputs(
+                        BackdropSelection::new(material, BackdropSource::SelfDrawn),
+                        Some(26100),
+                        true,
+                    );
+                    self_input.strength = strength;
+                    self_input.self_drawn_ready = true;
+                    self_input.window_active = active;
+                    let self_plan = BackdropPlan::derive(self_input);
+                    assert_eq!(self_plan.clear_alpha, 1.0);
+                    assert_eq!(self_plan.material, DwmMaterial::None);
+                    assert_eq!(self_plan.accent_tint, None);
+                    let expected_opacity = if active { strength } else { 0.0 };
+                    assert!((self_plan.self_drawn_opacity - expected_opacity).abs() < 1e-6);
+                    assert_eq!(
+                        self_plan.root_background_transparent,
+                        active && expected_opacity > 0.001
+                    );
+                }
+            }
         }
     }
 }

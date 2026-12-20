@@ -2624,6 +2624,8 @@ pub struct AppContext {
     pub window_maximized: bool,
     /// 当前原生窗口是否处于激活聚焦状态（由窗口运行器自动同步）。
     pub window_focused: bool,
+    /// 当前顶层原生窗口是否处于激活态（与客户区键盘焦点解耦；嵌入式子窗口让渡焦点时仍为 `true`）。
+    pub window_active: bool,
     /// 当前原生窗口是否处于最小化状态（由窗口运行器自动同步）。
     pub window_minimized: bool,
     /// 当前原生窗口是否处于可见状态（由窗口运行器自动同步）。
@@ -3029,6 +3031,7 @@ impl AppContext {
             theme_transition_remaining_secs: 0.0,
             window_maximized: false,
             window_focused: true,
+            window_active: true,
             window_minimized: false,
             window_visible: true,
             window_always_on_top: false,
@@ -35611,6 +35614,22 @@ impl<A: Application> AppRuntime<A> {
             )
             || self.exploded_view.hud_dragging_z_slider
             || self.pointer_gesture_absorption.is_active()
+    }
+
+    /// 当前顶层原生窗口是否处于激活态（与客户区键盘焦点解耦；嵌入式子窗口让渡焦点时仍为 `true`）。
+    #[must_use]
+    pub const fn window_active(&self) -> bool {
+        self.ctx.window_active
+    }
+
+    /// 同步顶层原生窗口激活态；变化时仅标记重绘，不清除键盘/IME/浮层焦点。
+    pub fn set_window_active(&mut self, active: bool) -> DirtyFlags {
+        if self.ctx.window_active != active {
+            self.ctx.window_active = active;
+            DirtyFlags::PAINT
+        } else {
+            DirtyFlags::NONE
+        }
     }
 
     /// 同步原生窗口激活聚焦状态，并在变化时向应用派发 [`AppEvent::WindowFocused`] 与触发重绘。

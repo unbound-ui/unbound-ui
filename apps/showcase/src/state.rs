@@ -1221,6 +1221,8 @@ pub struct GalleryState {
     pub backdrop_accent_tint: u32,
     /// 窗口后景效果混合强度（`0.0..=1.0`，默认 `1.0`）。
     pub backdrop_strength: f32,
+    /// 顶层窗口是否处于激活态（默认 `true`；与客户区键盘焦点解耦）。
+    pub window_active: bool,
     /// Windows 构建号；`None` 表示非 Windows 环境或探测失败。
     pub windows_build: Option<u32>,
     /// 客户区在屏幕坐标系中的物理矩形（后景锚点）。
@@ -1338,6 +1340,7 @@ impl Default for GalleryState {
             accent_policy_export: false,
             backdrop_accent_tint: DEFAULT_ACRYLIC_TINT_ARGB,
             backdrop_strength: DEFAULT_BACKDROP_STRENGTH,
+            window_active: true,
             windows_build: None,
             window_screen_rect: None,
             active_component: None,

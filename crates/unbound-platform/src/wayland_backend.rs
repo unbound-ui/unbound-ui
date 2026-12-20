@@ -2310,6 +2310,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandState {
                 state.focused_surface_id = Some(proto_id);
                 if let Some(entry) = state.window_by_surface_mut(proto_id) {
                     entry.a11y.set_focus(true);
+                    entry
+                        .pending_events
+                        .push(PlatformEvent::ActiveChanged(true));
                     entry.pending_events.push(PlatformEvent::Focused(true));
                 }
             }
@@ -2326,6 +2329,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandState {
                         entry.pending_events.push(PlatformEvent::Ime(ev));
                     }
                     entry.a11y.set_focus(false);
+                    entry
+                        .pending_events
+                        .push(PlatformEvent::ActiveChanged(false));
                     entry.pending_events.push(PlatformEvent::Focused(false));
                 }
             }
