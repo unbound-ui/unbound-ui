@@ -23262,20 +23262,22 @@ impl<A: Application> AppRuntime<A> {
     /// 将焦点从 `F9` 独立性能监测器浮层归还至先前的宿主焦点（保持浮层可见状态不变）。
     pub(crate) fn restore_perf_monitor_return_focus(&mut self, cause: FocusCause) -> bool {
         let return_target = self.perf_monitor_return_focus.take();
-        if let Some(prev) = return_target
+        let changed = if let Some(prev) = return_target
             && !is_perf_monitor_focus_id(prev)
             && self.collector.focus_tree().is_focusable(prev)
             && self
                 .focus
                 .is_allowed_by_trap(self.collector.focus_tree(), prev)
         {
-            let _ = self
-                .focus
-                .request_focus_in_tree(self.collector.focus_tree(), prev, cause);
+            self.focus
+                .request_focus_in_tree(self.collector.focus_tree(), prev, cause)
         } else {
-            let _ = self.focus.blur();
-        }
+            self.focus.blur()
+        };
         self.sync_focus_context();
+        if let Some(fc) = changed {
+            let _ = self.emit_focus_changed(fc);
+        }
         self.force_rebuild = true;
         self.dirty |= DirtyFlags::PAINT;
         true
@@ -25974,27 +25976,32 @@ impl<A: Application> AppRuntime<A> {
     ///
     pub fn focus_node(&mut self, node: Option<u64>) {
         self.pending_focus_request = None;
-        let changed = match node {
+        let (changed, focus_event) = match node {
             Some(node) => {
                 let fid = FocusId::new(node);
                 if self.collector.focus_tree().is_focusable(fid) {
-                    self.focus
-                        .request_focus_in_tree(
-                            self.collector.focus_tree(),
-                            fid,
-                            FocusCause::Programmatic,
-                        )
-                        .is_some()
+                    let fc = self.focus.request_focus_in_tree(
+                        self.collector.focus_tree(),
+                        fid,
+                        FocusCause::Programmatic,
+                    );
+                    (fc.is_some(), fc)
                 } else {
                     self.focus.request_focus(fid, FocusCause::Programmatic);
                     self.pending_focus_request = Some((node, FocusCause::Programmatic));
-                    true
+                    (true, None)
                 }
             }
-            None => self.focus.blur().is_some(),
+            None => {
+                let fc = self.focus.blur();
+                (fc.is_some(), fc)
+            }
         };
         if changed {
             self.sync_focus_context();
+            if let Some(fc) = focus_event {
+                let _ = self.emit_focus_changed(fc);
+            }
             self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
     }
@@ -26672,12 +26679,15 @@ impl<A: Application> AppRuntime<A> {
                 let prev_focus = self.focus.focused();
                 self.record_perf_monitor_return_focus(prev_focus, Some(fid));
                 if self.collector.focus_tree().is_focusable(fid) {
-                    let _ = self.focus.request_focus_in_tree(
+                    let changed = self.focus.request_focus_in_tree(
                         self.collector.focus_tree(),
                         fid,
                         FocusCause::Pointer,
                     );
                     self.sync_focus_context();
+                    if let Some(fc) = changed {
+                        let _ = self.emit_focus_changed(fc);
+                    }
                 }
             }
             if let Some(perf_dirty) = self.handle_perf_monitor_control_action(hit_node) {
@@ -27006,8 +27016,11 @@ impl<A: Application> AppRuntime<A> {
                     }
                 });
                 if should_blur {
-                    self.focus.blur();
+                    let changed = self.focus.blur();
                     self.sync_focus_context();
+                    if let Some(fc) = changed {
+                        flags = flags.merge(self.emit_focus_changed(fc));
+                    }
                 }
                 self.force_rebuild = true;
                 flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -29362,9 +29375,9 @@ impl<A: Application> AppRuntime<A> {
                     .merge(focus_dirty);
             }
             A11yAction::Blur => {
-                if self.focus.blur().is_some() {
+                if let Some(fc) = self.focus.blur() {
                     self.sync_focus_context();
-                    focus_dirty = DirtyFlags::PAINT;
+                    focus_dirty = DirtyFlags::PAINT.merge(self.emit_focus_changed(fc));
                 }
                 return self
                     .dispatch(AppEvent::A11y {
@@ -36907,17 +36920,22 @@ impl<A: Application> AppRuntime<A> {
                                 value,
                             );
                             let slider_fid = FocusId::new(node);
-                            if self
+                            let changed = if self
                                 .focus
                                 .is_allowed_by_trap(self.collector.focus_tree(), slider_fid)
                             {
-                                let _ = self.focus.request_focus_in_tree(
+                                self.focus.request_focus_in_tree(
                                     self.collector.focus_tree(),
                                     slider_fid,
                                     FocusCause::Pointer,
-                                );
-                            }
+                                )
+                            } else {
+                                None
+                            };
                             self.sync_focus_context();
+                            if let Some(fc) = changed {
+                                let _ = self.emit_focus_changed(fc);
+                            }
                             self.pointer_gesture_absorption.suppress_double_click();
                             self.last_pointer_down_target = None;
                             self.last_pointer_down_path.clear();
@@ -39300,14 +39318,14 @@ impl<A: Application> AppRuntime<A> {
                 .retain(|p| p.select_key != select_key);
             let select_fid = FocusId::new(select_key);
             let tree = self.collector.focus_tree();
-            if tree.is_focusable(select_fid) {
-                let _ = self.focus.request_focus_in_tree(
+            let changed = if tree.is_focusable(select_fid) {
+                self.focus.request_focus_in_tree(
                     tree,
                     select_fid,
                     FocusCause::Restoration {
                         inherit_visible: false,
                     },
-                );
+                )
             } else {
                 self.focus.request_focus(
                     select_fid,
@@ -39315,8 +39333,12 @@ impl<A: Application> AppRuntime<A> {
                         inherit_visible: false,
                     },
                 );
-            }
+                None
+            };
             self.sync_focus_context();
+            if let Some(fc) = changed {
+                let _ = self.emit_focus_changed(fc);
+            }
             self.sync_overlay_context();
             self.mark(DirtyFlags::ALL);
             return SelectOptionClickOutcome::Committed;
@@ -39958,17 +39980,22 @@ impl<A: Application> AppRuntime<A> {
                     widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                 }
                 if self.focus.active_modal_scope().is_none() && self.focus.focused().is_some() {
-                    let _ = self.focus.blur();
+                    let changed = self.focus.blur();
                     self.sync_focus_context();
+                    if let Some(fc) = changed {
+                        widget_dirty = widget_dirty.merge(self.emit_focus_changed(fc));
+                    }
                     widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                 } else if self.focus.visual_active() {
-                    if let Some(cur) = self.focus.focused() {
+                    let changed = self.focus.focused().and_then(|cur| {
                         let tree = self.collector.focus_tree();
-                        let _ = self
-                            .focus
-                            .request_focus_in_tree(tree, cur, FocusCause::Pointer);
-                    }
+                        self.focus
+                            .request_focus_in_tree(tree, cur, FocusCause::Pointer)
+                    });
                     self.sync_focus_context();
+                    if let Some(fc) = changed {
+                        widget_dirty = widget_dirty.merge(self.emit_focus_changed(fc));
+                    }
                     widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                 }
             }
@@ -41329,8 +41356,8 @@ impl<A: Application> AppRuntime<A> {
         }
         self.sync_focus_context();
         if let Some(fc) = changed {
-            let host_dirty = self.emit_focus_changed(fc);
-            self.mark(DirtyFlags::PAINT.merge(host_dirty));
+            let _ = self.emit_focus_changed(fc);
+            self.mark(DirtyFlags::PAINT);
             true
         } else {
             false
