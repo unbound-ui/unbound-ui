@@ -896,4 +896,3 @@ fn merge_passthrough_runs_into_matches_allocating_version_and_reuses_scratch() {
     merge_passthrough_runs_into(&[], &mut scratch, &mut actual);
     assert!(actual.is_empty());
 }
-

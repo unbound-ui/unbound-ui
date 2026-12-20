@@ -27,14 +27,17 @@ impl<A: Application> AppRuntime<A> {
         }
         let active_clip = self.collector.active_clip_index();
         let clip_idx = if active_clip != unbound_gpu::data::CLIP_NONE {
-            self.collector.clips.get(active_clip as usize).map_or(
-                crate::text_copy_fallback::TEXT_CLIP_NONE,
-                |clip| self.last_frame_text_arena.push_clip_aabb(clip.aabb_clip),
-            )
+            self.collector
+                .clips
+                .get(active_clip as usize)
+                .map_or(crate::text_copy_fallback::TEXT_CLIP_NONE, |clip| {
+                    self.last_frame_text_arena.push_clip_aabb(clip.aabb_clip)
+                })
         } else {
             crate::text_copy_fallback::TEXT_CLIP_NONE
         };
-        self.last_frame_text_arena.push_span(rect, clip_idx, z, text);
+        self.last_frame_text_arena
+            .push_span(rect, clip_idx, z, text);
     }
 
     /// 发射单行自适应宽度的行内文本标签。

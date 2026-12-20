@@ -637,7 +637,9 @@ mod tests {
     #[test]
     fn compose_builtin_text_menu_system_only_is_empty() {
         let en = DevToolsStrings::for_locale(DevToolsLocale::EnUs);
-        assert!(compose_builtin_text_menu_items(BuiltinTextContextMenuMode::SystemOnly, en).is_empty());
+        assert!(
+            compose_builtin_text_menu_items(BuiltinTextContextMenuMode::SystemOnly, en).is_empty()
+        );
     }
 
     #[test]
@@ -680,7 +682,10 @@ mod tests {
         assert_eq!(arena.spans[2].clip_idx, 2);
         assert_eq!(arena.hit_test(Vec2::new(20.0, 20.0)), Some("CanvasText"));
         assert_eq!(arena.hit_test(Vec2::new(20.0, 70.0)), Some("SecondCanvas"));
-        assert_eq!(arena.hit_test(Vec2::new(20.0, 120.0)), Some("EmittedInline"));
+        assert_eq!(
+            arena.hit_test(Vec2::new(20.0, 120.0)),
+            Some("EmittedInline")
+        );
         // 相同 clip 尾部 O(1) 去重不重复扩容。
         assert_eq!(arena.push_clip_aabb([0.0, 100.0, 200.0, 140.0]), clip_idx);
         assert_eq!(arena.clip_aabbs.len(), 3);

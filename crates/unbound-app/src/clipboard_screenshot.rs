@@ -1554,8 +1554,8 @@ mod tests {
         sem.set_children(2, &[10]);
         sem.set_children(10, &[11]);
 
-        let make_node = |key: u64, rect: Rect, clip_rect: Option<Rect>| {
-            unbound_devtools::DevToolsNodeItem {
+        let make_node =
+            |key: u64, rect: Rect, clip_rect: Option<Rect>| unbound_devtools::DevToolsNodeItem {
                 key,
                 parent_key: None,
                 depth: 0,
@@ -1573,8 +1573,7 @@ mod tests {
                 is_portal: false,
                 exploded_layer: 0,
                 z_band: unbound_devtools::ExplodedZBand::Flow,
-            }
-        };
+            };
 
         let snapshot = DevToolsSnapshot {
             viewport,
