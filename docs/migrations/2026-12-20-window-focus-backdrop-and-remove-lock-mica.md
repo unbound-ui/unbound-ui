@@ -1,6 +1,6 @@
 ---
 id: 2026-12-20-window-focus-backdrop-and-remove-lock-mica
-kind: breaking-api
+kind: breaking
 crates:
   - unbound-backdrop
   - unbound-platform
