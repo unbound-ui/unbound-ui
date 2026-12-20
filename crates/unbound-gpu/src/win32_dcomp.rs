@@ -804,6 +804,25 @@ pub(crate) mod platform {
                     &[],
                     &post_barriers,
                 );
+                let render_restore_barrier = [vk::ImageMemoryBarrier::default()
+                    .image(res.vk_render_image)
+                    .subresource_range(subresource)
+                    .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                    .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
+                    .src_access_mask(vk::AccessFlags::TRANSFER_READ)
+                    .dst_access_mask(
+                        vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                            | vk::AccessFlags::COLOR_ATTACHMENT_READ,
+                    )];
+                gpu.device.cmd_pipeline_barrier(
+                    self.copy_cmd,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &render_restore_barrier,
+                );
                 gpu.device
                     .end_command_buffer(self.copy_cmd)
                     .map_err(GpuError::from)?;
@@ -872,8 +891,10 @@ pub(crate) mod platform {
             }
 
             // 与 Present 同一同步点将 visual 偏移原子归零并 Commit（严禁 DwmFlush / WaitForCommitCompletion）。
-            let _ = self.controller.reset_offset();
-            let _ = unsafe { self.dcomp_device.Commit() };
+            // `reset_offset()` 内部已调用 `set_offset_and_commit(0.0, 0.0)`，仅在返回 false 时兜底 Commit。
+            if !self.controller.reset_offset() {
+                let _ = unsafe { self.dcomp_device.Commit() };
+            }
             Ok(PresentOutcome::Optimal)
         }
 
