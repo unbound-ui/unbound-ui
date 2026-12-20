@@ -309,6 +309,7 @@ fn key_bubbles_before_overlay_escape_and_exposes_event_target() {
         parent_overlay: None,
         default_action: unbound_input::DefaultActionPolicy::None,
         escape_policy: unbound_input::EscapePolicy::Dismiss,
+        blur_on_dismiss: true,
     });
     // 当前浮层条目只安装焦点陷阱、不自动移动焦点，显式聚焦模态内的输入节点。
     rt.focus_node(Some(PORTAL_INPUT));

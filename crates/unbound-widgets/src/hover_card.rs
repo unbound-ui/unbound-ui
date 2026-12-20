@@ -216,7 +216,16 @@ pub fn emit_hover_card(
 
     let mut out = WidgetOutput::default();
     out.overlays.push(overlay);
-    (out, OverlayEntry::popover(node, anchor_node, rect))
+    (
+        out,
+        OverlayEntry::popover(
+            node,
+            crate::overlay::OverlayAnchor::Mounted(crate::overlay::MountedKey::from_raw(
+                anchor_node,
+            )),
+            rect,
+        ),
+    )
 }
 
 /// 空状态的图标直径。

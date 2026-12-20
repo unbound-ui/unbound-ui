@@ -292,7 +292,7 @@ fn gate_3_strong_modal_escape_and_destructive_cancel_safe_first_frame_guard() {
                 if state.popover_open {
                     let pop = OverlayEntry::popover(
                         POPOVER_KEY,
-                        ROOT,
+                        unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(ROOT)),
                         Rect::new(20.0, 20.0, 180.0, 100.0),
                     );
                     col.overlay_layer(POPOVER_KEY, pop, |ov| {

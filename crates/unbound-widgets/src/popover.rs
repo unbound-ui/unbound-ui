@@ -194,7 +194,13 @@ pub fn emit_popover(
             ..Default::default()
         }
         .with_surface(chrome),
-        entry: OverlayEntry::popover(node, anchor_node, rect),
+        entry: OverlayEntry::popover(
+            node,
+            crate::overlay::OverlayAnchor::Mounted(crate::overlay::MountedKey::from_raw(
+                anchor_node,
+            )),
+            rect,
+        ),
         // 背板模糊请求现由 `output.surfaces` 中的 `SurfaceChrome(SurfaceRole::Overlay)` 随运行时 `SurfaceContext` 统一产出。
         backdrop: None,
     }

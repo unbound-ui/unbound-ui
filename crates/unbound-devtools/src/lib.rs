@@ -3908,17 +3908,37 @@ pub enum ExplodedZBand {
 }
 
 impl ExplodedZBand {
-    /// 按 `LayerTier` 区间边界将原始 `u16` 绘制深度归类为对应分区。
+    /// 从权威 [`unbound_widgets::LayerBand`] 映射到开发者工具分层分区。
+    #[inline]
+    #[must_use]
+    pub const fn from_layer_band(band: unbound_widgets::LayerBand) -> Self {
+        match band {
+            unbound_widgets::LayerBand::Flow => Self::Flow,
+            unbound_widgets::LayerBand::Chrome => Self::WindowOverlay,
+            unbound_widgets::LayerBand::Popup => Self::Popup,
+            unbound_widgets::LayerBand::Modal => Self::Modal,
+            unbound_widgets::LayerBand::TopMost => Self::TopMost,
+        }
+    }
+
+    /// 转换为权威 [`unbound_widgets::LayerBand`]。
+    #[inline]
+    #[must_use]
+    pub const fn to_layer_band(self) -> unbound_widgets::LayerBand {
+        match self {
+            Self::Flow => unbound_widgets::LayerBand::Flow,
+            Self::WindowOverlay => unbound_widgets::LayerBand::Chrome,
+            Self::Popup => unbound_widgets::LayerBand::Popup,
+            Self::Modal => unbound_widgets::LayerBand::Modal,
+            Self::TopMost => unbound_widgets::LayerBand::TopMost,
+        }
+    }
+
+    /// 按 [`unbound_widgets::LayerBand`] 单一真值源将原始 `u16` 绘制深度归类为对应分区。
     #[inline]
     #[must_use]
     pub const fn from_z(z: u16) -> Self {
-        match z {
-            0..=999 => Self::Flow,
-            1_000..=9_999 => Self::WindowOverlay,
-            10_000..=49_999 => Self::Popup,
-            50_000..=59_999 => Self::Modal,
-            _ => Self::TopMost,
-        }
+        Self::from_layer_band(unbound_widgets::LayerBand::from_z(z))
     }
 
     /// 返回用于 2D 投影标签展示的分区短名（英文）。
@@ -3932,6 +3952,20 @@ impl ExplodedZBand {
             Self::Modal => "Modal",
             Self::TopMost => "TopMost",
         }
+    }
+}
+
+impl From<unbound_widgets::LayerBand> for ExplodedZBand {
+    #[inline]
+    fn from(band: unbound_widgets::LayerBand) -> Self {
+        Self::from_layer_band(band)
+    }
+}
+
+impl From<ExplodedZBand> for unbound_widgets::LayerBand {
+    #[inline]
+    fn from(band: ExplodedZBand) -> Self {
+        band.to_layer_band()
     }
 }
 
@@ -9192,5 +9226,14 @@ mod tests {
             .find(|i| i.action == DevToolsContextAction::CopyNodeScreenshot)
             .expect("CopyNodeScreenshot item must exist for clipped node");
         assert!(!clipped_item.enabled);
+    }
+
+    #[test]
+    fn exploded_z_band_aligns_with_layer_band() {
+        for band in unbound_widgets::LayerBand::ALL {
+            let exploded = ExplodedZBand::from(band);
+            assert_eq!(unbound_widgets::LayerBand::from(exploded), band);
+            assert_eq!(ExplodedZBand::from_z(band.base_z()), exploded);
+        }
     }
 }

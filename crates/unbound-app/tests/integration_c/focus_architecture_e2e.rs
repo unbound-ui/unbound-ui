@@ -671,7 +671,7 @@ fn escape_three_stage_downgrade_ime_then_edit_then_overlay() {
     // 打开一个可 Esc 关闭的轻关闭浮层，并让 AddressBar 处于编辑态 + IME preedit 态。
     rt.open_overlay(OverlayEntry::popover(
         POPOVER_NODE,
-        ANCHOR_BTN,
+        unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(ANCHOR_BTN)),
         Rect::new(40.0, 80.0, 320.0, 160.0),
     ));
     rt.focus_node(Some(ADDR_K));
@@ -792,14 +792,14 @@ fn modal_blocks_outside_pointer_and_light_dismiss_absorbs_or_passes_through() {
     assert!(rt.close_overlay(MODAL_NODE));
 
     // 5b. 轻关闭浮层默认吸收外部点击（pass_through_outside_pointer: false）。
-    rt.open_overlay(OverlayEntry::popover(POPOVER_ABSORB, BG_BTN, overlay_rect));
+    rt.open_overlay(OverlayEntry::popover(POPOVER_ABSORB, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(BG_BTN)), overlay_rect));
     let _ = rt.pointer_down(bg_center, PointerButton::Left);
     let _ = rt.pointer_up(bg_center, PointerButton::Left);
     assert!(!rt.overlays().stack().contains(POPOVER_ABSORB));
     assert!(rt.application().clicks.is_empty());
 
     // 5c. 显式开启 pass_through_outside_pointer: true 时，外部点击关闭浮层并透传触发背景按钮。
-    let mut pass_entry = OverlayEntry::popover(POPOVER_PASS, BG_BTN, overlay_rect);
+    let mut pass_entry = OverlayEntry::popover(POPOVER_PASS, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(BG_BTN)), overlay_rect);
     pass_entry.pass_through_outside_pointer = true;
     rt.open_overlay(pass_entry);
     let _ = rt.pointer_down(bg_center, PointerButton::Left);
@@ -1030,7 +1030,7 @@ fn declarative_overlay_unmount_and_anchor_clip_restore_focus_and_ring() {
                 if self.show_popover {
                     let mut popover = OverlayEntry::popover(
                         POPOVER_NODE,
-                        TRIGGER_BTN,
+                        unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(TRIGGER_BTN)),
                         Rect::new(40.0, 80.0, 220.0, 100.0),
                     );
                     popover.anchor_clipped = self.anchor_clipped;
@@ -1151,7 +1151,7 @@ fn window_deactivation_preserves_focus_hides_ring_pauses_ime_and_dismisses_light
     });
     rt.open_overlay(OverlayEntry::popover(
         POPOVER_K,
-        INPUT_K,
+        unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(INPUT_K)),
         Rect::new(20.0, 60.0, 200.0, 80.0),
     ));
     assert!(rt.context().is_ime_composing());
