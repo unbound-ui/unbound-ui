@@ -1903,3 +1903,225 @@ fn splitter_double_click_reset_keyboard_nudge_and_flex_weights_persistence_round
         "ArrowUp on focused splitter must shrink alpha back: down={alpha_after_down}, up={alpha_after_up}"
     );
 }
+
+struct OverflowWeightedFlexApp {
+    scope: UiStateScope,
+}
+
+impl Application for OverflowWeightedFlexApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        let mut root_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0));
+        root_desc.flex_shrink = 0.0;
+        ui.container(10, root_desc, |root| {
+            let config = PanelStackConfig::new(self.scope.clone(), ScrollPersistence::Ephemeral)
+                .with_dividers(false)
+                .with_resizable_panels(true);
+            root.panel_stack(STACK_KEY, config, |stack| {
+                stack.panel(
+                    PanelStackItem::new("alpha", "Alpha")
+                        .with_sizing(PanelSizing::flex_weighted(2.0, 60.0))
+                        .with_default_expanded(true),
+                    |_| {},
+                );
+                stack.panel(
+                    PanelStackItem::new("beta", "Beta")
+                        .with_sizing(PanelSizing::flex_weighted(1.0, 60.0))
+                        .with_default_expanded(true),
+                    |_| {},
+                );
+                stack.panel(
+                    PanelStackItem::new("gamma", "Gamma")
+                        .with_sizing(PanelSizing::flex_weighted(1.0, 60.0))
+                        .with_default_expanded(true),
+                    |_| {},
+                );
+            });
+        });
+    }
+}
+
+#[test]
+fn overflow_splitter_drag_resizes_flex_panels() {
+    let mut rt = AppRuntime::new(
+        OverflowWeightedFlexApp {
+            scope: UiStateScope::Ephemeral,
+        },
+        Vec2::new(320.0, 200.0),
+    );
+    rt.set_motion_policy(MotionPolicy::reduced());
+    rt.resize(Vec2::new(320.0, 200.0));
+    let _ = rt.frame(0.016);
+    let _ = rt.frame(0.016);
+
+    let scroll_key = panel_stack_scroll_key(STACK_KEY);
+    let scroll_area = rt
+        .scroll_areas()
+        .iter()
+        .find(|a| a.id == scroll_key)
+        .expect("outer scroll area must exist");
+    assert!(
+        scroll_area.content_size.y > scroll_area.viewport.height(),
+        "viewport 200px must trigger overflow scroll mode"
+    );
+
+    let splitter_ab = unbound_app::panel_stack_splitter_key(STACK_KEY, "alpha", "beta");
+    let splitter_rect = rt
+        .widget_rect(splitter_ab)
+        .expect("splitter between alpha and beta must exist in overflow mode");
+    let alpha_before = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+        .expect("alpha body before overflow drag")
+        .height();
+    let beta_before = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
+        .expect("beta body before overflow drag")
+        .height();
+    assert!(
+        alpha_before > beta_before + 10.0,
+        "unequal flex weights must take effect in overflow mode: alpha={alpha_before}, beta={beta_before}"
+    );
+
+    let start = rect_center(splitter_rect);
+    drag_vertical(&mut rt, start, start.y - 25.0);
+
+    let alpha_after = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+        .expect("alpha body after overflow drag")
+        .height();
+    let beta_after = rt
+        .widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
+        .expect("beta body after overflow drag")
+        .height();
+    assert!(
+        alpha_after < alpha_before - 10.0,
+        "overflow viewport must still allow resizing adjacent flex panels via splitter drag: alpha {alpha_before}->{alpha_after}, beta {beta_before}->{beta_after}"
+    );
+}
+
+struct SplitterLeakProbeApp {
+    leaked_events: Vec<&'static str>,
+}
+
+impl Application for SplitterLeakProbeApp {
+    type State = Vec<&'static str>;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        std::mem::take(&mut self.leaked_events)
+    }
+
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        match event {
+            AppEvent::PointerDown { .. } => state.push("PointerDown"),
+            AppEvent::DragStart { .. } => state.push("DragStart"),
+            AppEvent::Drag { .. } => state.push("Drag"),
+            AppEvent::PointerUp { .. } => state.push("PointerUp"),
+            _ => {}
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        let mut root_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0));
+        root_desc.flex_shrink = 0.0;
+        ui.container(10, root_desc, |root| {
+            let config =
+                PanelStackConfig::new(UiStateScope::Ephemeral, ScrollPersistence::Ephemeral)
+                    .with_dividers(false)
+                    .with_resizable_panels(true);
+            root.panel_stack(STACK_KEY, config, |stack| {
+                stack.panel(
+                    PanelStackItem::new("alpha", "Alpha")
+                        .with_sizing(PanelSizing::flex_weighted(1.0, 60.0))
+                        .with_default_expanded(true),
+                    |_| {},
+                );
+                stack.panel(
+                    PanelStackItem::new("beta", "Beta")
+                        .with_sizing(PanelSizing::flex_weighted(1.0, 60.0))
+                        .with_default_expanded(true),
+                    |_| {},
+                );
+            });
+        });
+    }
+}
+
+#[test]
+fn splitter_drag_absorbs_gesture_and_tracks_is_split_dragging() {
+    let mut rt = AppRuntime::new(
+        SplitterLeakProbeApp {
+            leaked_events: Vec::new(),
+        },
+        Vec2::new(320.0, 600.0),
+    );
+    rt.set_motion_policy(MotionPolicy::reduced());
+    rt.resize(Vec2::new(320.0, 600.0));
+    let _ = rt.frame(0.016);
+    let _ = rt.frame(0.016);
+
+    assert!(!rt.is_split_dragging());
+
+    let splitter_ab = unbound_app::panel_stack_splitter_key(STACK_KEY, "alpha", "beta");
+    let splitter_rect = rt.widget_rect(splitter_ab).expect("splitter_ab rect");
+    let start = rect_center(splitter_rect);
+    let outside_end = Vec2::new(start.x, start.y + 80.0);
+
+    let _ = rt.pointer_move(start);
+    let _ = rt.pointer_down(start, PointerButton::Left);
+    assert!(
+        rt.is_split_dragging(),
+        "is_split_dragging() must become true immediately after PointerDown on SplitterBar"
+    );
+
+    let _ = rt.pointer_move(Vec2::new(start.x, start.y + 30.0));
+    assert!(
+        rt.is_split_dragging(),
+        "is_split_dragging() must remain true during SplitterBar drag"
+    );
+
+    let _ = rt.pointer_move(outside_end);
+    let _ = rt.pointer_up(outside_end, PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    assert!(
+        !rt.is_split_dragging(),
+        "is_split_dragging() must reset to false after releasing outside 8px hit zone"
+    );
+    assert!(
+        rt.state().is_empty(),
+        "SplitterBar drag must not leak PointerDown/DragStart/Drag/PointerUp to Application::reduce, got: {:?}",
+        rt.state()
+    );
+    let bar_state = rt
+        .state_store()
+        .get::<unbound_widgets::SplitterBarState>(splitter_ab)
+        .copied()
+        .expect("SplitterBarState must exist");
+    assert!(!bar_state.dragging);
+    assert!(!bar_state.snapped);
+    assert_eq!(bar_state.drag_origin, None);
+}

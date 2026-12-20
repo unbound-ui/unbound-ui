@@ -825,7 +825,14 @@ impl UiWidget for SplitterBar {
                     if let Some(cb) = &self.on_drag_start {
                         cb(*pos);
                     }
-                    WidgetReduceOutcome::consumed()
+                    let owns_drag_callbacks = self.on_drag_start.is_some()
+                        || self.on_drag.is_some()
+                        || self.on_drag_end.is_some();
+                    if owns_drag_callbacks {
+                        WidgetReduceOutcome::absorbed()
+                    } else {
+                        WidgetReduceOutcome::consumed()
+                    }
                 }
             }
             WidgetInputEvent::PointerDrag { pos } => {

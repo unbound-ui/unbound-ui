@@ -348,6 +348,7 @@ fn splitter_bar_widget_direct_manipulation_double_click_and_keyboard() {
         &ctx,
     );
     assert!(down.consumed);
+    assert!(down.absorb_gesture);
     assert!(state.dragging);
     assert_eq!(starts.load(Ordering::Relaxed), 1);
 
@@ -375,7 +376,27 @@ fn splitter_bar_widget_direct_manipulation_double_click_and_keyboard() {
     assert!(!state.dragging);
     assert_eq!(ends.load(Ordering::Relaxed), 1);
 
-    // 双击触发 on_double_click，不进入拖拽态。
+    // 再次进入拖拽后接收 PointerCancel：应清理 dragging、snapped 与 drag_origin。
+    let down_cancel = bar.reduce(
+        &mut state,
+        rect,
+        &WidgetInputEvent::PointerDown {
+            button: PointerButton::Left,
+            pos: Vec2::new(404.0, 150.0),
+            click_count: 1,
+            shift: false,
+        },
+        &ctx,
+    );
+    assert!(down_cancel.consumed && down_cancel.absorb_gesture);
+    state.snapped = true;
+    let cancel = bar.reduce(&mut state, rect, &WidgetInputEvent::PointerCancel, &ctx);
+    assert!(cancel.consumed);
+    assert!(!state.dragging);
+    assert!(!state.snapped);
+    assert_eq!(state.drag_origin, None);
+
+    // 双击触发 on_double_click，不进入拖拽态，且不强吸收手势。
     let dbl = bar.reduce(
         &mut state,
         rect,
@@ -388,8 +409,27 @@ fn splitter_bar_widget_direct_manipulation_double_click_and_keyboard() {
         &ctx,
     );
     assert!(dbl.consumed);
+    assert!(!dbl.absorb_gesture);
     assert!(!state.dragging);
     assert_eq!(double_clicks.load(Ordering::Relaxed), 1);
+
+    // 无拖拽回调的事件驱动 SplitterBar（如 WorkspaceShell N 路分屏）：单击按下仅返回 consumed()，不强吸收手势。
+    let event_driven_bar = SplitterBar::horizontal();
+    let mut ed_state = event_driven_bar.initial_state();
+    let ed_down = event_driven_bar.reduce(
+        &mut ed_state,
+        rect,
+        &WidgetInputEvent::PointerDown {
+            button: PointerButton::Left,
+            pos: Vec2::new(404.0, 150.0),
+            click_count: 1,
+            shift: false,
+        },
+        &ctx,
+    );
+    assert!(ed_down.consumed);
+    assert!(!ed_down.absorb_gesture);
+    assert!(ed_state.dragging);
 
     // 键盘微调。
     let key_right = bar.reduce(
