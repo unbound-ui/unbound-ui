@@ -298,9 +298,11 @@ pub fn migrate_legacy_drag_threshold_in_document(root: &mut Map<String, Value>) 
     else {
         return false;
     };
-    let has_drag_guard = section
-        .get("drag_guard")
-        .is_some_and(|val| !val.is_null());
+    let has_drag_guard = section.get("drag_guard").is_some_and(|val| match val {
+        Value::Null => false,
+        Value::Object(map) => !map.is_empty(),
+        _ => true,
+    });
     if has_drag_guard {
         return false;
     }

@@ -55,6 +55,14 @@ fn nearest_u64_preset_index(presets: &[u64], value: u64) -> usize {
         .map_or(0, |(idx, _)| idx)
 }
 
+fn format_dp(value: f64) -> String {
+    if (value - value.round()).abs() < 1e-6 {
+        format!("{:.0} dp", value.round())
+    } else {
+        format!("{value:.1} dp")
+    }
+}
+
 fn nearest_f64_preset_index(presets: &[f64], value: f64) -> usize {
     presets
         .iter()
@@ -171,12 +179,12 @@ pub fn render_drag_guard_settings_group(
                     card.row_highlighted(
                         mix_key(group_key, 0x301),
                         strings.drag_guard_start_dp_title,
-                        format!("{:.0} dp", dg.drag_start_dp),
+                        format_dp(dg.drag_start_dp),
                         hl("input_and_search.drag_guard.drag_start_dp"),
                         |right, _| {
                             let options: Vec<String> = DRAG_GUARD_START_DP_PRESETS
                                 .iter()
-                                .map(|&v| format!("{v:.0} dp"))
+                                .map(|&v| format_dp(v))
                                 .collect();
                             let mut desc = SelectDesc::new(Rect::ZERO, options);
                             desc.initial_selection = Some(nearest_f64_preset_index(
@@ -335,12 +343,12 @@ pub fn render_drag_guard_settings_group(
                     card.row_highlighted(
                         mix_key(group_key, 0x306),
                         strings.drag_guard_origin_cancel_radius_dp_title,
-                        format!("{:.0} dp", dg.origin_cancel_radius_dp),
+                        format_dp(dg.origin_cancel_radius_dp),
                         hl("input_and_search.drag_guard.origin_cancel_radius_dp"),
                         |right, _| {
                             let options: Vec<String> = DRAG_GUARD_ORIGIN_CANCEL_RADIUS_DP_PRESETS
                                 .iter()
-                                .map(|&v| format!("{v:.0} dp"))
+                                .map(|&v| format_dp(v))
                                 .collect();
                             let mut desc = SelectDesc::new(Rect::ZERO, options);
                             desc.initial_selection = Some(nearest_f64_preset_index(

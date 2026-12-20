@@ -1006,11 +1006,11 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
         )
         .with_description(desc)
         .with_search_aliases([
-            "drag guard",
-            "anti accidental drag",
-            "防误拖拽",
-            "防误触",
-            "拖拽保护",
+            LocalizedText::new("drag guard"),
+            LocalizedText::new("anti accidental drag"),
+            LocalizedText::new("防误拖拽"),
+            LocalizedText::new("防误触"),
+            LocalizedText::new("拖拽保护"),
         ]),
     );
     let (title, desc) = t::input_drag_guard_preset();
@@ -1037,7 +1037,12 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
                 "strict".to_owned(),
             ],
         })
-        .with_search_aliases(["drag guard preset", "拖拽档位", "灵敏度", "防误拖拽"]),
+        .with_search_aliases([
+            LocalizedText::new("drag guard preset"),
+            LocalizedText::new("拖拽档位"),
+            LocalizedText::new("灵敏度"),
+            LocalizedText::new("防误拖拽"),
+        ]),
     );
     let (title, desc) = t::input_drag_guard_start_dp();
     reg.register(
@@ -1060,7 +1065,12 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
             max: 32.0,
             clamp: true,
         })
-        .with_search_aliases(["drag threshold", "drag start dp", "起拖阈值", "拖拽阈值"]),
+        .with_search_aliases([
+            LocalizedText::new("drag threshold"),
+            LocalizedText::new("drag start dp"),
+            LocalizedText::new("起拖阈值"),
+            LocalizedText::new("拖拽阈值"),
+        ]),
     );
     let (title, desc) = t::input_drag_guard_min_intent_ms();
     reg.register(
@@ -1083,7 +1093,12 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
             max: 1000,
             clamp: true,
         })
-        .with_search_aliases(["intent ms", "min intent", "意图武装", "拖拽延迟"]),
+        .with_search_aliases([
+            LocalizedText::new("intent ms"),
+            LocalizedText::new("min intent"),
+            LocalizedText::new("意图武装"),
+            LocalizedText::new("拖拽延迟"),
+        ]),
     );
     let (title, desc) = t::input_drag_guard_mutating_dwell_ms();
     reg.register(
@@ -1106,7 +1121,12 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
             max: 1000,
             clamp: true,
         })
-        .with_search_aliases(["mutating dwell", "folder dwell", "停留确认", "变更落点"]),
+        .with_search_aliases([
+            LocalizedText::new("mutating dwell"),
+            LocalizedText::new("folder dwell"),
+            LocalizedText::new("停留确认"),
+            LocalizedText::new("变更落点"),
+        ]),
     );
     let (title, desc) = t::input_drag_guard_mutating_chain_dwell_ms();
     reg.register(
@@ -1129,7 +1149,11 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
             max: 1000,
             clamp: true,
         })
-        .with_search_aliases(["chain dwell", "连拖停留", "防误拖拽"]),
+        .with_search_aliases([
+            LocalizedText::new("chain dwell"),
+            LocalizedText::new("连拖停留"),
+            LocalizedText::new("防误拖拽"),
+        ]),
     );
     let (title, desc) = t::input_drag_guard_destructive_hold_ms();
     reg.register(
@@ -1152,7 +1176,11 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
             max: 2000,
             clamp: true,
         })
-        .with_search_aliases(["destructive hold", "高危落点", "长按确认"]),
+        .with_search_aliases([
+            LocalizedText::new("destructive hold"),
+            LocalizedText::new("高危落点"),
+            LocalizedText::new("长按确认"),
+        ]),
     );
     let (title, desc) = t::input_drag_guard_origin_cancel_radius_dp();
     reg.register(
@@ -1175,7 +1203,11 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
             max: 48.0,
             clamp: true,
         })
-        .with_search_aliases(["origin cancel", "原点取消", "取消半径"]),
+        .with_search_aliases([
+            LocalizedText::new("origin cancel"),
+            LocalizedText::new("原点取消"),
+            LocalizedText::new("取消半径"),
+        ]),
     );
 
     // 网络与代理（含敏感代理密码字段）

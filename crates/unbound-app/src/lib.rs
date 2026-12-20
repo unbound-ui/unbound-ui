@@ -54409,6 +54409,22 @@ mod tests {
         assert_eq!(readback.gpu_sample_seq, 42);
         assert!((readback.cpu_frame_ms - 1.75).abs() < 1e-4);
     }
+
+    #[test]
+    fn runtime_syncs_drag_guard_config_from_context() {
+        let mut rt = AppRuntime::new(Vec2::new(800.0, 600.0));
+        let custom = unbound_workspace::DragGuardConfig::from_preset(
+            unbound_workspace::DragGuardPreset::Strict,
+        )
+        .with_drag_start_dp(12.5)
+        .with_enabled(false);
+        rt.context_mut().set_drag_guard_config(custom);
+        assert_eq!(rt.drag_guard_config(), custom);
+        rt.sync_router_context();
+        assert_eq!(rt.drag_guard().config(), &custom);
+        assert!(!rt.drag_guard().config().enabled());
+        assert_eq!(rt.context_mut().take_pending_drag_guard_config(), None);
+    }
 }
 
 #[cfg(test)]
