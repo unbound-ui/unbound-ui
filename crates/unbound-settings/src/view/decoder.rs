@@ -1147,6 +1147,10 @@ impl SettingsActionDecoder {
             view_state.toggle_section("network.mirrors");
             return None;
         }
+        if action_key == SETTINGS_EXPANDER_DRAG_GUARD_KEY {
+            view_state.toggle_section("input_and_search.drag_guard.advanced");
+            return None;
+        }
         if action_key == SETTINGS_SLIDER_CORNER_N_KEY {
             return Some(SettingsEvent::CornerCustomNChanged(
                 view_state.corner_custom_n_input,

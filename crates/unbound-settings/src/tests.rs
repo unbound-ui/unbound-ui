@@ -9664,6 +9664,62 @@ fn apply_settings_to_context_syncs_tab_sizing() {
 }
 
 #[test]
+fn apply_settings_to_context_syncs_drag_guard_toggle_preset_and_advanced_params() {
+    let mut store = SettingsStore::new();
+    let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 720.0));
+
+    // 默认开启且使用收紧后的 Standard 档位参数。
+    super::event::apply_settings_to_context(&store, &mut ctx, true, None);
+    let default_cfg = ctx.drag_guard_config();
+    assert!(default_cfg.enabled());
+    assert_eq!(default_cfg.min_intent_ms(), 280);
+    assert_eq!(default_cfg.mutating_dwell_ms(), 220);
+    assert_eq!(default_cfg.mutating_chain_dwell_ms(), 140);
+    assert_eq!(ctx.take_pending_drag_guard_config(), Some(default_cfg));
+
+    // 切换至 Strict 档位并微调高级参数。
+    let _ = store.update_builtin(BuiltinModuleId::InputAndSearch, |b| {
+        b.input_and_search
+            .drag_guard
+            .apply_preset(unbound_settings_core::DragGuardPresetSetting::Strict);
+        b.input_and_search.drag_guard.drag_start_dp = 12.0;
+        b.input_and_search.drag_guard.origin_cancel_radius_dp = 20.0;
+    });
+    super::event::apply_settings_to_context(&store, &mut ctx, true, None);
+    let strict_cfg = ctx.drag_guard_config();
+    assert!(strict_cfg.enabled());
+    assert_eq!(strict_cfg.min_intent_ms(), 360);
+    assert_eq!(strict_cfg.mutating_dwell_ms(), 300);
+    assert_eq!(strict_cfg.mutating_chain_dwell_ms(), 180);
+    assert_eq!(strict_cfg.drag_start_dp(), 12.0);
+    assert_eq!(strict_cfg.origin_cancel_radius_dp(), 20.0);
+
+    // 关闭开关应保留原有预设与微调参数，重新开启无损恢复。
+    let _ = store.update_builtin(BuiltinModuleId::InputAndSearch, |b| {
+        b.input_and_search.drag_guard.enabled = false;
+    });
+    super::event::apply_settings_to_context(&store, &mut ctx, false, None);
+    let disabled_cfg = ctx.drag_guard_config();
+    assert!(!disabled_cfg.enabled());
+    assert_eq!(disabled_cfg.min_intent_ms(), 360);
+    assert_eq!(disabled_cfg.drag_start_dp(), 12.0);
+
+    // 非法低值应在同步时经安全下限钳制。
+    let _ = store.update_builtin(BuiltinModuleId::InputAndSearch, |b| {
+        b.input_and_search.drag_guard.enabled = true;
+        b.input_and_search.drag_guard.drag_start_dp = 0.0;
+        b.input_and_search.drag_guard.min_intent_ms = 0;
+        b.input_and_search.drag_guard.mutating_dwell_ms = 0;
+    });
+    super::event::apply_settings_to_context(&store, &mut ctx, true, None);
+    let clamped_cfg = ctx.drag_guard_config();
+    assert!(clamped_cfg.enabled());
+    assert_eq!(clamped_cfg.drag_start_dp(), 5.0);
+    assert_eq!(clamped_cfg.min_intent_ms(), 120);
+    assert_eq!(clamped_cfg.mutating_dwell_ms(), 40);
+}
+
+#[test]
 fn builtin_settings_modules_pass_headless_layout_invariants() {
     use super::state::{ReleaseNotesGroup, UpdatePhaseState};
     use super::{

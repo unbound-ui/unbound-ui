@@ -54,6 +54,9 @@ use self::system_and_permissions::render_system_and_permissions_module;
 use self::updates::render_updates_module;
 use self::workspace::render_workspace_module;
 
+pub use self::input_and_search::{
+    DRAG_GUARD_ADVANCED_SECTION_ID, render_drag_guard_settings_group,
+};
 pub use self::shortcuts::{render_shortcuts_manager_content, shortcut_entry_matches_filters};
 
 pub(super) fn build_preview_card_with_mode(

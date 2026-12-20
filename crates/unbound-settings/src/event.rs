@@ -1679,6 +1679,7 @@ pub fn apply_event(
             let mut sanitized = section.clone();
             sanitized.wheel_scroll_multiplier = sanitized.wheel_scroll_multiplier.clamp(0.25, 5.0);
             sanitized.mouse_drag_threshold_px = sanitized.mouse_drag_threshold_px.clamp(1, 32);
+            sanitized.drag_guard = sanitized.drag_guard.sanitized();
             sanitized.single_click_cooldown_ms = sanitized.single_click_cooldown_ms.min(1000);
             let cooldown = sanitized.single_click_cooldown_ms;
             let _ = store.update_builtin(BuiltinModuleId::InputAndSearch, |b| {
@@ -2074,6 +2075,7 @@ pub fn apply_settings_to_context(
             .prompts_and_behavior
             .single_click_cooldown_ms,
     );
+    ctx.set_drag_guard_config(crate::state::store_drag_guard_config(store));
     ctx.set_devtools_policy(store_devtools_policy(store));
     let _ = ctx.set_date_time_format_settings(store_date_time_format_settings(store));
 }
