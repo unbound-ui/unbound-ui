@@ -285,7 +285,7 @@ pub struct AppearanceSection {
     pub corner_superellipse_n: f32,
     /// 外框主宽度（px，`1.0..=4.0`）。
     pub outline_primary_width: f32,
-    /// 外框外扩间距（px，`0.0..=6.0`）。
+    /// 外框外扩间距（px，`0.0..=4.0`）。
     pub outline_outset_gap: f32,
     /// 焦点环策略。
     pub focus_policy: FocusRingPolicy,
@@ -321,8 +321,8 @@ impl Default for AppearanceSection {
             corner_preset: CornerPreset::Rounded,
             corner_scale: 1.0,
             corner_superellipse_n: 4.0,
-            outline_primary_width: 2.0,
-            outline_outset_gap: 2.0,
+            outline_primary_width: 1.0,
+            outline_outset_gap: 0.0,
             focus_policy: FocusRingPolicy::KeyboardOnly,
             animations_enabled: true,
             reduced_motion: ReducedMotionPolicy::System,
@@ -1170,5 +1170,17 @@ impl BuiltinSettingsData {
             BuiltinModuleId::Installation => self.installation = InstallationSection::default(),
             BuiltinModuleId::Updates => self.updates = UpdatesSection::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppearanceSection;
+
+    #[test]
+    fn appearance_section_outline_defaults_match_theme_baseline() {
+        let appearance = AppearanceSection::default();
+        assert_eq!(appearance.outline_primary_width, 1.0);
+        assert_eq!(appearance.outline_outset_gap, 0.0);
     }
 }

@@ -217,7 +217,7 @@ pub const fn backdrop_preference_to_window_backdrop(
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OutlineFocusSettings {
-    /// 选中外框与焦点外框主宽度（逻辑像素，钳制至 `1.0..=4.0`，默认 `2.0`）。
+    /// 选中外框与焦点外框主宽度（逻辑像素，钳制至 `1.0..=4.0`，默认 `1.0`）。
     pub primary_width: f32,
     /// 外框相对内层控件边界的外扩贴合间距（逻辑像素，钳制至 `0.0..=4.0`，默认 `0.0`）。
     pub outset_gap: f32,
@@ -236,7 +236,7 @@ impl Default for OutlineFocusSettings {
 }
 
 impl OutlineFocusSettings {
-    /// 返回钳制到 `1.0..=4.0px` 的主外框宽度（非有限值回退默认 `2.0px`）。
+    /// 返回钳制到 `1.0..=4.0px` 的主外框宽度（非有限值回退默认 `1.0px`）。
     #[must_use]
     pub fn clamped_primary_width(self) -> f32 {
         OutlineSettings {

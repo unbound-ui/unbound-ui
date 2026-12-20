@@ -20,8 +20,6 @@ pub(crate) const KIND_NAV_BACK: u16 = 0x0003;
 pub(crate) const KIND_THEME_PREF: u16 = 0x0010;
 pub(crate) const KIND_BACKDROP: u16 = 0x0012;
 pub(crate) const KIND_SURFACE_STYLE: u16 = 0x0019;
-pub(crate) const KIND_OUTLINE_WIDTH_PRESET: u16 = 0x001A;
-pub(crate) const KIND_OUTLINE_GAP_PRESET: u16 = 0x001B;
 pub(crate) const KIND_ACCENT_SYSTEM: u16 = 0x0013;
 pub(crate) const KIND_ACCENT_BRAND: u16 = 0x0014;
 pub(crate) const KIND_ACCENT_PALETTE: u16 = 0x0015;
@@ -269,9 +267,14 @@ pub const SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY: u64 =
 /// 呈现同步模式下拉选择框确定性键（ADR-0136）。
 pub const SETTINGS_SELECT_PRESENT_SYNC_MODE_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 43 << 16);
-/// 后台失焦降帧策略下拉选择框确定性键（ADR-0136）。
+/// 后台失焦降帧策略下拉选择框确定性键（ADR-0030 / ADR-0136）。
 pub const SETTINGS_SELECT_UNFOCUSED_IDLE_FPS_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 44 << 16);
+/// 外框主宽度预设/自定义下拉选择框确定性键（ADR-0124）。
+pub const SETTINGS_SELECT_OUTLINE_WIDTH_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 45 << 16);
+/// 外扩贴合间距预设/自定义下拉选择框确定性键（ADR-0124）。
+pub const SETTINGS_SELECT_OUTLINE_GAP_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 46 << 16);
 /// URL 镜像重写规则正交可重排容器确定性节点键。
 pub const SETTINGS_MIRROR_RULES_LIST_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 100);
 /// 撤销删除最后一条镜像规则按钮确定性键。
@@ -330,8 +333,6 @@ pub const SETTINGS_EXPANDER_LOCAL_PACKAGE_KEY: u64 = encode_action_key(KIND_EXPA
 pub const SETTINGS_EXPANDER_CORNER_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 5);
 /// 外观「动画」折叠卡片展开/收起触发键。
 pub const SETTINGS_EXPANDER_ANIMATIONS_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 6);
-/// 外观「外框与焦点」折叠卡片展开/收起触发键。
-pub const SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 7);
 /// 显示「帧率与呈现调度」折叠卡片展开/收起触发键（ADR-0136）。
 pub const SETTINGS_EXPANDER_FRAME_PACING_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 8);
 /// 网络「高级设置 / 档案管理」折叠卡片展开/收起触发键。
@@ -482,10 +483,26 @@ pub const UNFOCUSED_IDLE_FPS_PRESETS: [Option<u32>; 5] =
     [None, Some(5), Some(10), Some(15), Some(30)];
 /// 常用动画速度倍率档位（彻底废弃 `0.0x Off`，开关与速度解耦）。
 pub const ANIMATION_SPEED_PRESETS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
-/// 外框主宽度快捷预设档位（逻辑像素，受控范围 `1.0..=4.0px`，默认 `2.0px`）。
+/// 外框主宽度快捷预设档位（逻辑像素，受控范围 `1.0..=4.0px`，默认 `1.0px`）。
 pub const OUTLINE_PRIMARY_WIDTH_PRESETS: [f32; 5] = [1.0, 1.5, 2.0, 3.0, 4.0];
 /// 外扩贴合间距快捷预设档位（逻辑像素，受控范围 `0.0..=4.0px`，默认 `0.0px`）。
 pub const OUTLINE_OUTSET_GAP_PRESETS: [f32; 5] = [0.0, 1.0, 2.0, 3.0, 4.0];
+
+/// 返回给定外框主宽度匹配的预设下拉索引（误差容限 `0.01px`），不匹配时返回 `None`。
+#[must_use]
+pub fn match_outline_primary_width_preset(width: f32) -> Option<usize> {
+    OUTLINE_PRIMARY_WIDTH_PRESETS
+        .iter()
+        .position(|&preset| (width - preset).abs() < 0.01)
+}
+
+/// 返回给定外扩贴合间距匹配的预设下拉索引（误差容限 `0.01px`），不匹配时返回 `None`。
+#[must_use]
+pub fn match_outline_outset_gap_preset(gap: f32) -> Option<usize> {
+    OUTLINE_OUTSET_GAP_PRESETS
+        .iter()
+        .position(|&preset| (gap - preset).abs() < 0.01)
+}
 /// 常用背景不透明度档位。
 pub const BG_OPACITY_PRESETS: [f32; 4] = [0.4, 0.6, 0.8, 1.0];
 /// 常用自定义媒体背景模糊强度档位（默认 `0.0` 清晰直出）。

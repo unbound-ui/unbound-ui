@@ -15,11 +15,11 @@ use unbound_input::FocusVisualPolicy;
 use unbound_math::Vec2;
 use unbound_settings::{
     BuiltinSettingsModule, MigrationPipeline, NoopSettingsHooks, OutlineFocusSettings,
-    SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY, SETTINGS_SELECT_FOCUS_POLICY_KEY,
-    SETTINGS_SLIDER_OUTLINE_GAP_KEY, SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, SettingsEvent,
-    SettingsModuleId, SettingsRegistry, SettingsSearchIndex, SettingsStore, SettingsViewConfig,
-    SettingsViewState, apply_event, apply_settings_to_context, render_settings_view,
-    store_outline_focus_settings,
+    SETTINGS_SELECT_FOCUS_POLICY_KEY, SETTINGS_SELECT_OUTLINE_GAP_KEY,
+    SETTINGS_SELECT_OUTLINE_WIDTH_KEY, SETTINGS_SLIDER_OUTLINE_GAP_KEY,
+    SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, SettingsEvent, SettingsModuleId, SettingsRegistry,
+    SettingsSearchIndex, SettingsStore, SettingsViewConfig, SettingsViewState, apply_event,
+    apply_settings_to_context, render_settings_view, store_outline_focus_settings,
 };
 
 struct OutlineSettingsTestApp {
@@ -66,13 +66,12 @@ impl Application for OutlineSettingsTestApp {
 fn render_outline_settings(
     locale: Locale,
     state: SettingsStore,
-    expand_outline_card: bool,
+    custom_sliders_active: bool,
 ) -> AppRuntime<OutlineSettingsTestApp> {
     let mut view_state = SettingsViewState::default();
     view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance);
-    if expand_outline_card {
-        view_state.toggle_section("appearance.outline_focus");
-    }
+    view_state.outline_primary_width_custom_active = custom_sliders_active;
+    view_state.outline_outset_gap_custom_active = custom_sliders_active;
 
     let mut rt = AppRuntime::new(
         OutlineSettingsTestApp {
@@ -139,8 +138,8 @@ fn outline_focus_reduction_clamps_bounds_switches_policy_resets_module_and_syncs
     for (input, expected) in [
         (0.2_f32, 1.0_f32),
         (9.0, 4.0),
-        (f32::NAN, 2.0),
-        (f32::NEG_INFINITY, 2.0),
+        (f32::NAN, 1.0),
+        (f32::NEG_INFINITY, 1.0),
     ] {
         apply_event(
             &mut state,
@@ -233,37 +232,25 @@ fn outline_focus_reduction_clamps_bounds_switches_policy_resets_module_and_syncs
 fn outline_focus_bilingual_search_hits_chinese_and_english_terms() {
     let registry = SettingsRegistry::with_default_modules();
     let cases = [
-        ("外框", Locale::ZhCn, "appearance.outline_focus"),
-        ("选框", Locale::ZhCn, "appearance.outline_focus"),
-        ("焦点环", Locale::ZhCn, "appearance.outline_focus"),
-        (
-            "贴合间距",
-            Locale::ZhCn,
-            "appearance.outline_focus.outset_gap",
-        ),
-        ("外扩间距", Locale::ZhCn, "appearance.outline_focus"),
-        ("外框宽度", Locale::ZhCn, "appearance.outline_focus"),
-        (
-            "轻焦点",
-            Locale::ZhCn,
-            "appearance.outline_focus.primary_width",
-        ),
-        ("outline", Locale::EnUs, "appearance.outline_focus"),
-        ("focus ring", Locale::EnUs, "appearance.outline_focus"),
-        (
-            "outset gap",
-            Locale::EnUs,
-            "appearance.outline_focus.outset_gap",
-        ),
+        ("外框", Locale::ZhCn, "appearance.outline_primary_width"),
+        ("选框", Locale::ZhCn, "appearance.outline_primary_width"),
+        ("焦点环", Locale::ZhCn, "appearance.focus_visual_policy"),
+        ("贴合间距", Locale::ZhCn, "appearance.outline_outset_gap"),
+        ("外扩间距", Locale::ZhCn, "appearance.outline_outset_gap"),
+        ("外框宽度", Locale::ZhCn, "appearance.outline_primary_width"),
+        ("轻焦点", Locale::ZhCn, "appearance.outline_primary_width"),
+        ("outline", Locale::EnUs, "appearance.outline_primary_width"),
+        ("focus ring", Locale::EnUs, "appearance.focus_visual_policy"),
+        ("outset gap", Locale::EnUs, "appearance.outline_outset_gap"),
         (
             "focus policy",
             Locale::EnUs,
-            "appearance.outline_focus.policy",
+            "appearance.focus_visual_policy",
         ),
         (
             "selection outline",
             Locale::EnUs,
-            "appearance.outline_focus",
+            "appearance.outline_primary_width",
         ),
     ];
 
@@ -280,54 +267,80 @@ fn outline_focus_bilingual_search_hits_chinese_and_english_terms() {
 }
 
 #[test]
-fn outline_focus_card_builds_expands_and_displays_live_readouts_without_panic() {
-    // 1. 默认态（2.0px / 0.0px / Auto）：中英文展开渲染无 panic，读数包含 2.00px、1.50px、2.00 / 1.00px、0.0px。
+fn outline_focus_card_builds_independently_and_displays_live_readouts_without_panic() {
+    // 1. 默认预设态：3 个独立下拉挂载，自定义滑条默认收起。
+    for locale in [Locale::ZhCn, Locale::EnUs] {
+        let rt_preset = render_outline_settings(locale, SettingsStore::default(), false);
+        assert!(
+            rt_preset
+                .widget_rect(SETTINGS_SELECT_OUTLINE_WIDTH_KEY)
+                .is_some_and(|r| r.size.x > 0.0 && r.size.y > 0.0),
+            "outline width dropdown must render ({locale:?})"
+        );
+        assert!(
+            rt_preset
+                .widget_rect(SETTINGS_SELECT_OUTLINE_GAP_KEY)
+                .is_some_and(|r| r.size.x > 0.0 && r.size.y > 0.0),
+            "outline gap dropdown must render ({locale:?})"
+        );
+        assert!(
+            rt_preset
+                .widget_rect(SETTINGS_SELECT_FOCUS_POLICY_KEY)
+                .is_some_and(|r| r.size.x > 0.0 && r.size.y > 0.0),
+            "focus policy dropdown must render ({locale:?})"
+        );
+        assert!(
+            rt_preset
+                .widget_rect(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY)
+                .is_none(),
+            "width slider must be hidden on default preset ({locale:?})"
+        );
+        assert!(
+            rt_preset
+                .widget_rect(SETTINGS_SLIDER_OUTLINE_GAP_KEY)
+                .is_none(),
+            "gap slider must be hidden on default preset ({locale:?})"
+        );
+    }
+
+    // 2. 粘性自定义态（1.0px / 0.0px / Auto）：两滑条展开，读数包含 1.00px、0.75px、1.00 / 0.50px、0.00px。
     for locale in [Locale::ZhCn, Locale::EnUs] {
         let rt = render_outline_settings(locale, SettingsStore::default(), true);
         assert!(
-            rt.widget_rect(SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY)
-                .is_some_and(|r| r.size.x > 0.0 && r.size.y > 0.0),
-            "outline & focus expander must render with non-empty rect ({locale:?})"
-        );
-        assert!(
             rt.widget_rect(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY).is_some(),
-            "width slider must mount ({locale:?})"
+            "width slider must mount when sticky custom is active ({locale:?})"
         );
         assert!(
             rt.widget_rect(SETTINGS_SLIDER_OUTLINE_GAP_KEY).is_some(),
-            "gap slider must mount ({locale:?})"
-        );
-        assert!(
-            rt.widget_rect(SETTINGS_SELECT_FOCUS_POLICY_KEY).is_some(),
-            "focus policy selector must mount ({locale:?})"
+            "gap slider must mount when sticky custom is active ({locale:?})"
         );
 
         let texts = collect_semantic_texts(&rt);
         let joined = texts.join(" | ");
         assert!(
-            joined.contains("2.00px")
-                && joined.contains("1.50px")
-                && joined.contains("2.00 / 1.00px"),
+            joined.contains("1.00px")
+                && joined.contains("0.75px")
+                && joined.contains("1.00 / 0.50px"),
             "default width live readout missing ({locale:?}): {joined}"
         );
         assert!(
-            joined.contains("0.0px"),
+            joined.contains("0.00px"),
             "default gap live readout missing ({locale:?}): {joined}"
         );
     }
 
-    // 2. 自定义态（3.0px / 2.0px / Always）：验证实时读数动态更新为 3.00px / 2.25px / 3.00 / 1.50px / 2.0px。
+    // 3. 非预设值态（2.25px / 1.50px / Always）：即使粘性标志为 false，滑条也必须自动展开并展示实时读数。
     let mut custom = SettingsStore::default();
     let mut custom_vs = SettingsViewState::default();
     apply_event(
         &mut custom,
         &mut custom_vs,
-        &SettingsEvent::OutlinePrimaryWidthChanged(3.0),
+        &SettingsEvent::OutlinePrimaryWidthChanged(2.25),
     );
     apply_event(
         &mut custom,
         &mut custom_vs,
-        &SettingsEvent::OutlineOutsetGapChanged(2.0),
+        &SettingsEvent::OutlineOutsetGapChanged(1.5),
     );
     apply_event(
         &mut custom,
@@ -342,22 +355,20 @@ fn outline_focus_card_builds_expands_and_displays_live_readouts_without_panic() 
         )
         .expect("clone")
         .store;
-        let rt = render_outline_settings(locale, cloned_custom, true);
+        let rt = render_outline_settings(locale, cloned_custom, false);
+        assert!(
+            rt.widget_rect(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY).is_some(),
+            "width slider must auto-expand for non-preset value ({locale:?})"
+        );
+        assert!(
+            rt.widget_rect(SETTINGS_SLIDER_OUTLINE_GAP_KEY).is_some(),
+            "gap slider must auto-expand for non-preset value ({locale:?})"
+        );
         let texts = collect_semantic_texts(&rt);
         let joined = texts.join(" | ");
         assert!(
-            joined.contains("3.0px · 2.0px"),
-            "header summary readout missing ({locale:?}): {joined}"
-        );
-        assert!(
-            joined.contains("3.00px")
-                && joined.contains("2.25px")
-                && joined.contains("3.00 / 1.50px"),
-            "custom width live readout missing ({locale:?}): {joined}"
-        );
-        assert!(
-            joined.contains("2.0px"),
-            "custom gap live readout missing ({locale:?}): {joined}"
+            joined.contains("2.25px") && joined.contains("1.50px"),
+            "non-preset live readout missing ({locale:?}): {joined}"
         );
     }
 }

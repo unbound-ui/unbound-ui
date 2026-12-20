@@ -1,7 +1,7 @@
 //! Spec #1755（ADR-0124）独立黑盒契约与回归测试：`unbound-widgets` 无头 `Scene` 图元输出接缝。
 //!
 //! 仅通过 `unbound-widgets` 与 `unbound-theme` 公开 API 验证：
-//! 1. 不同外框主宽度（`1.0 / 2.0 / 4.0px` 与超界钳制 `0.2 -> 1.0`, `9.0 -> 4.0`, `NaN -> 2.0`）及
+//! 1. 不同外框主宽度（`1.0 / 2.0 / 4.0px` 与超界钳制 `0.2 -> 1.0`, `9.0 -> 4.0`, `NaN -> 1.0`）及
 //!    外扩间距（`0.0 / 2.0 / 4.0px` 与超界钳制）在无头 `SceneCollector` 中的图元几何输出；
 //! 2. 多种 `CornerSettings` 组合（`Sharp`、`RadiusScale::None`、`XiaomiAlive`、`Generous`）及
 //!    `inner_radius == 0.0` 下的严格同心圆角归零、外扩与超椭圆曲率 `n` 继承；
@@ -44,7 +44,7 @@ fn outset_outline_and_focus_ring_scale_across_widths_clamps_and_gaps() {
         (4.0, 4.0),
         (0.2, 1.0),
         (9.0, 4.0),
-        (f32::NAN, 2.0),
+        (f32::NAN, 1.0),
     ];
     let gap_cases: &[(f32, f32)] = &[(0.0, 0.0), (2.0, 2.0), (4.0, 4.0), (-1.5, 0.0), (9.0, 4.0)];
 
