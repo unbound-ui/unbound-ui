@@ -471,7 +471,8 @@ impl DynamicTimestampPool {
         if !self.lightweight_enabled {
             return;
         }
-        let mark = unsafe { self.write_mark(gpu, cmd, slot, vk::PipelineStageFlags::BOTTOM_OF_PIPE) };
+        let mark =
+            unsafe { self.write_mark(gpu, cmd, slot, vk::PipelineStageFlags::BOTTOM_OF_PIPE) };
         let slot_idx = slot % self.slots.len();
         self.slots[slot_idx].lightweight_frame_end = mark;
     }
@@ -1060,18 +1061,9 @@ mod tests {
         assert!(full.timestamp_query_supported);
         assert_eq!(full.sample_seq, 7);
 
-        let no_blur = resolve_lightweight_gpu_timing(
-            Some(0),
-            Some(3),
-            None,
-            None,
-            &raw,
-            64,
-            1.0,
-            true,
-            8,
-        )
-        .expect("lightweight timing without blur");
+        let no_blur =
+            resolve_lightweight_gpu_timing(Some(0), Some(3), None, None, &raw, 64, 1.0, true, 8)
+                .expect("lightweight timing without blur");
         assert!((no_blur.frame_ms - 4.0).abs() < 1e-4);
         assert_eq!(no_blur.blur_pass_ms, None);
         assert_eq!(no_blur.sample_seq, 8);

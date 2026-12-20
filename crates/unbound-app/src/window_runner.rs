@@ -4509,11 +4509,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         }
         self.process_external_texture_ops(report.external_texture_ops, window);
         self.process_managed_external_texture_ops(report.managed_external_texture_ops, window);
-        self.process_video_surface_ops(
-            report.video_surface_ops,
-            &mut report.texture_blurs,
-            window,
-        );
+        self.process_video_surface_ops(report.video_surface_ops, &mut report.texture_blurs, window);
         let blur_backfilled = self.process_texture_blurs(&report.texture_blurs, window);
         if self.sync_custom_viewports(&report.custom_viewports, window) {
             self.frame_dropped = true;

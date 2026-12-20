@@ -2386,9 +2386,10 @@ mod tests {
     use super::{
         BackdropBlurPipeline, BackdropBlurPyramidKey, BackdropBlurStats, BackdropRequest,
         BlurTargets, MAX_BACKDROP_TIERS, backdrop_blur_plan, backdrop_overlay_split_tiers,
-        backdrop_overlay_split_z, blur_bucket_dim, blur_uv_rect, capped_blur_output_extent_with_limit,
-        external_scratch_copy_init_barrier, external_srgb_premul_resolve_init_barrier,
-        plan_frame_backdrop_stats, plan_tier_backdrop_pyramids,
+        backdrop_overlay_split_z, blur_bucket_dim, blur_uv_rect,
+        capped_blur_output_extent_with_limit, external_scratch_copy_init_barrier,
+        external_srgb_premul_resolve_init_barrier, plan_frame_backdrop_stats,
+        plan_tier_backdrop_pyramids,
     };
     use crate::texture_blur::{TextureBlurParams, TextureBlurPlan};
 

@@ -3886,9 +3886,7 @@ impl Renderer {
         )?;
         let lw_record_blur =
             self.lightweight_timing_enabled && self.backdrop_blur.has_pending_texture_blurs();
-        if lw_record_blur
-            && let Some(pool) = &mut self.timing
-        {
+        if lw_record_blur && let Some(pool) = &mut self.timing {
             // SAFETY: 命令缓冲区处于录制状态且本帧已调用 `begin_slot`。
             unsafe {
                 pool.write_lightweight_blur_start(&self.gpu, cmd, frame_slot);
@@ -3906,9 +3904,7 @@ impl Renderer {
             self.frame_index,
             frames_in_flight,
         )?;
-        if lw_record_blur
-            && let Some(pool) = &mut self.timing
-        {
+        if lw_record_blur && let Some(pool) = &mut self.timing {
             // SAFETY: 命令缓冲区处于录制状态且本帧已调用 `begin_slot`。
             unsafe {
                 pool.write_lightweight_blur_end(&self.gpu, cmd, frame_slot);
@@ -8893,9 +8889,10 @@ impl Renderer {
     /// 返回极轻量 GPU 耗时单调样本序号（仅在成功读回新鲜退役样本时递增）。
     #[must_use]
     pub fn lightweight_gpu_sample_seq(&self) -> u64 {
-        self.timing
-            .as_ref()
-            .map_or(0, crate::timing::DynamicTimestampPool::lightweight_sample_seq)
+        self.timing.as_ref().map_or(
+            0,
+            crate::timing::DynamicTimestampPool::lightweight_sample_seq,
+        )
     }
 
     /// 获取最近一次已退役槽位零阻塞读回的 GPU 阶段耗时；未启用或首轮未退役时返回 `None`。

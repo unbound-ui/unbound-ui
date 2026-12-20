@@ -472,7 +472,10 @@ impl<A: Application> AppRuntime<A> {
                             blur.radius,
                             blur.quality_tier,
                         )
-                        .or_else(|| self.asset_hub.previous_blurred_texture_slot_for_source(slot))
+                        .or_else(|| {
+                            self.asset_hub
+                                .previous_blurred_texture_slot_for_source(slot)
+                        })
                     {
                         resolved_video_blurred = Some(unbound_widgets::ResolvedImage {
                             layer: blur_slot,
@@ -554,7 +557,10 @@ impl<A: Application> AppRuntime<A> {
                             desc.blur.radius,
                             desc.blur.quality_tier,
                         )
-                        .or_else(|| self.asset_hub.previous_blurred_texture_slot_for_source(slot))
+                        .or_else(|| {
+                            self.asset_hub
+                                .previous_blurred_texture_slot_for_source(slot)
+                        })
                     else {
                         // 首帧尚无任何模糊输出槽位：跳过绘制以避免闪现清晰原视频帧，
                         // 待同帧/下一帧模糊结果提交后由 `request_redraw` 补绘。
@@ -665,7 +671,8 @@ impl<A: Application> AppRuntime<A> {
                                 desc.blur.quality_tier,
                             )
                             .or_else(|| {
-                                self.asset_hub.previous_blurred_texture_slot_for_source(slot)
+                                self.asset_hub
+                                    .previous_blurred_texture_slot_for_source(slot)
                             })?;
                         Some((blurred_slot, w, h))
                     } else {
