@@ -750,6 +750,7 @@ fn builtin_pages_conditional_disabled_reasons_cover_all_five_locales() {
         actual_present_mode: Some(PresentMode::Fifo),
         interactive_boost_active: false,
         measured_present_fps: 143.5,
+        ..FramePacingTelemetry::default()
     };
     let mut rt = AppRuntime::new(
         BuiltinPageTestApp {

@@ -3442,6 +3442,10 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 return;
             }
         };
+        let _ = renderer.set_lightweight_timing_enabled(true);
+        state
+            .pacer
+            .set_gpu_timestamp_supported(renderer.timestamp_query_supported());
 
         let atlases = match AtlasSet::new(&renderer.gpu, 64) {
             Ok(atlases) => Arc::new(atlases),
@@ -4756,6 +4760,11 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                                         swapchain.estimated_vram_bytes(),
                                         render_ms,
                                         incremental_upload,
+                                    );
+                                    state.pacer.record_active_frame_timing(
+                                        render_ms,
+                                        renderer.last_lightweight_gpu_timing(),
+                                        renderer.timestamp_query_supported(),
                                     );
                                     if self
                                         .runtime

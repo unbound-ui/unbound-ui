@@ -771,6 +771,8 @@ pub struct Renderer {
     compare_diff_params_slot_generations: Vec<u64>,
     /// 按 `frames_in_flight` 隔离的 128 槽动态 GPU 时间戳查询池（ADR-0116）。
     timing: Option<crate::timing::DynamicTimestampPool>,
+    /// 是否开启极轻量常驻 GPU 计时模式（仅记录帧起止与纹理模糊 Pass 起止）。
+    lightweight_timing_enabled: bool,
     /// 常驻观测模式（`Off` / `TimingOnly` / `Inspect`）。
     capture_mode: crate::capture::CaptureMode,
     /// 单帧一次性武装的抓帧模式（消费一帧后自动回归 `capture_mode`）。
@@ -1480,6 +1482,7 @@ impl Renderer {
             exploded_synthetic_scene_uploaded: false,
             exploded_active_plan: None,
             timing: None,
+            lightweight_timing_enabled: false,
             capture_mode: crate::capture::CaptureMode::Off,
             one_shot_capture_mode: None,
             active_frame_capture_mode: crate::capture::CaptureMode::Off,
@@ -3167,6 +3170,7 @@ impl Renderer {
             self.ensure_capture_resources()?;
             if let Some(pool) = &mut self.timing {
                 pool.set_enabled(true);
+                pool.set_lightweight_enabled(self.lightweight_timing_enabled);
                 // SAFETY: 刚开启的自有命令缓冲区，且当前槽位前序帧已退役。
                 unsafe {
                     pool.begin_slot(&self.gpu, cmd, frame_slot)?;
@@ -3196,6 +3200,14 @@ impl Renderer {
                 rt_collector: crate::capture::FrameRtCollector::new(vp_w, vp_h),
                 frozen_scene,
             });
+        } else if self.lightweight_timing_enabled
+            && let Some(pool) = &mut self.timing
+        {
+            pool.set_lightweight_enabled(true);
+            // SAFETY: 刚开启的自有命令缓冲区，且当前槽位前序帧已退役；仅记录最小起止标记，不分配捕获资源。
+            unsafe {
+                pool.begin_slot(&self.gpu, cmd, frame_slot)?;
+            }
         }
         // `record_frame` 内部的 `PassScope` 负责完整事件树、时间戳、Indirect 回读与混合 RT 截存。
         self.record_frame(cmd, scene, &upload, frame_slot)?;
@@ -3819,6 +3831,14 @@ impl Renderer {
             scene.primitives.len() as u32,
         );
         let root_event_id = root_scope.map(|(id, _)| id);
+        if self.lightweight_timing_enabled
+            && let Some(pool) = &mut self.timing
+        {
+            // SAFETY: 命令缓冲区处于录制状态且本帧已调用 `begin_slot`。
+            unsafe {
+                pool.write_lightweight_frame_start(&self.gpu, cmd, frame_slot);
+            }
+        }
 
         // ---- 0. 非阻塞外部纹理布局过渡、异步外部纹理/图集/BC7/瓦片批量上传与帧内纹理模糊 ---
         let upload_scope = self.begin_capture_scope(
@@ -3864,6 +3884,16 @@ impl Renderer {
             self.frame_index,
             frames_in_flight,
         )?;
+        let lw_record_blur =
+            self.lightweight_timing_enabled && self.backdrop_blur.has_pending_texture_blurs();
+        if lw_record_blur
+            && let Some(pool) = &mut self.timing
+        {
+            // SAFETY: 命令缓冲区处于录制状态且本帧已调用 `begin_slot`。
+            unsafe {
+                pool.write_lightweight_blur_start(&self.gpu, cmd, frame_slot);
+            }
+        }
         self.backdrop_blur.record_pending_texture_blurs(
             &self.gpu,
             &mut self.pipelines,
@@ -3876,6 +3906,14 @@ impl Renderer {
             self.frame_index,
             frames_in_flight,
         )?;
+        if lw_record_blur
+            && let Some(pool) = &mut self.timing
+        {
+            // SAFETY: 命令缓冲区处于录制状态且本帧已调用 `begin_slot`。
+            unsafe {
+                pool.write_lightweight_blur_end(&self.gpu, cmd, frame_slot);
+            }
+        }
         self.end_capture_scope(cmd, frame_slot, upload_scope);
 
         let patches_offset = self.frame_slices.patches_offset(frame_slot);
@@ -4068,6 +4106,14 @@ impl Renderer {
                 };
             self.finish_frame_color_output(cmd, frame_slot, root_event_id, resolve_pipe)?;
             self.backdrop_blur.release_frame_pool_handles();
+            if self.lightweight_timing_enabled
+                && let Some(pool) = &mut self.timing
+            {
+                // SAFETY: 命令缓冲区处于录制状态且本帧已调用 `begin_slot`。
+                unsafe {
+                    pool.write_lightweight_frame_end(&self.gpu, cmd, frame_slot);
+                }
+            }
             self.end_capture_scope(cmd, frame_slot, root_scope);
             return Ok(());
         }
@@ -4495,6 +4541,14 @@ impl Renderer {
 
         self.backdrop_blur.release_frame_pool_handles();
 
+        if self.lightweight_timing_enabled
+            && let Some(pool) = &mut self.timing
+        {
+            // SAFETY: 命令缓冲区处于录制状态且本帧已调用 `begin_slot`。
+            unsafe {
+                pool.write_lightweight_frame_end(&self.gpu, cmd, frame_slot);
+            }
+        }
         self.end_capture_scope(cmd, frame_slot, root_scope);
 
         Ok(())
@@ -8782,6 +8836,66 @@ impl Renderer {
         self.timing
             .as_ref()
             .is_some_and(crate::timing::DynamicTimestampPool::is_enabled)
+    }
+
+    /// 启停极轻量常驻 GPU 计时模式（仅帧起止与纹理模糊 Pass 起止，不开启全量事件树采集）。
+    ///
+    /// 硬件不支持 `TIMESTAMP_QUERY` 时安全返回 `Ok(false)` 且不分配查询池。
+    ///
+    /// # Errors
+    /// 当底层 Vulkan 时间戳查询池创建失败时返回 [`GpuError::Vulkan`]。
+    pub fn set_lightweight_timing_enabled(&mut self, enabled: bool) -> Result<bool, GpuError> {
+        if !enabled {
+            self.lightweight_timing_enabled = false;
+            if let Some(pool) = &mut self.timing {
+                pool.set_lightweight_enabled(false);
+            }
+            return Ok(false);
+        }
+        if !self.gpu.timestamp_supported() {
+            self.lightweight_timing_enabled = false;
+            return Ok(false);
+        }
+        if self.timing.is_none() {
+            let pool = crate::timing::DynamicTimestampPool::new(&self.gpu, self.frames.len())?;
+            self.timing = Some(pool);
+        }
+        if let Some(pool) = &mut self.timing {
+            pool.set_lightweight_enabled(true);
+            let active = pool.is_lightweight_enabled() && pool.is_timestamp_supported();
+            self.lightweight_timing_enabled = active;
+            return Ok(active);
+        }
+        self.lightweight_timing_enabled = false;
+        Ok(false)
+    }
+
+    /// 当前是否已启用极轻量常驻 GPU 计时模式。
+    #[must_use]
+    pub const fn lightweight_timing_enabled(&self) -> bool {
+        self.lightweight_timing_enabled
+    }
+
+    /// 硬件图形队列族是否支持 `TIMESTAMP_QUERY`。
+    #[must_use]
+    pub fn timestamp_query_supported(&self) -> bool {
+        self.gpu.timestamp_supported()
+    }
+
+    /// 获取最近一次已退役槽位非阻塞读回的极轻量 GPU 耗时快照；未启用、不支持或尚无样本时返回 `None`。
+    #[must_use]
+    pub fn last_lightweight_gpu_timing(&self) -> Option<crate::timing::LightweightGpuTiming> {
+        self.timing
+            .as_ref()
+            .and_then(crate::timing::DynamicTimestampPool::last_lightweight)
+    }
+
+    /// 返回极轻量 GPU 耗时单调样本序号（仅在成功读回新鲜退役样本时递增）。
+    #[must_use]
+    pub fn lightweight_gpu_sample_seq(&self) -> u64 {
+        self.timing
+            .as_ref()
+            .map_or(0, crate::timing::DynamicTimestampPool::lightweight_sample_seq)
     }
 
     /// 获取最近一次已退役槽位零阻塞读回的 GPU 阶段耗时；未启用或首轮未退役时返回 `None`。
