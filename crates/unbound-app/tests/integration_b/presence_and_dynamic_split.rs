@@ -437,17 +437,38 @@ fn dynamic_split_panes_enforces_max_animated_items_budget() {
     assert_eq!(rt_state.entering_pane_count(), MAX_ANIMATED_ITEMS);
 }
 
-struct StyledDynamicSplitApp {
+struct StyledDynamicSplitState {
     pane_keys: Vec<u64>,
     orientation: SplitOrientation,
     ghost_policy: GhostPolicy,
 }
 
+struct StyledDynamicSplitApp;
+
 impl Application for StyledDynamicSplitApp {
-    fn view(&mut self, ui: &mut ViewBuilder<'_>) {
+    type State = StyledDynamicSplitState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        StyledDynamicSplitState {
+            pane_keys: vec![10, 20],
+            orientation: SplitOrientation::Horizontal,
+            ghost_policy: GhostPolicy::Snapshot,
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::default()
+    }
+
+    fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
         let cfg =
-            DynamicSplitPanesConfig::new(self.orientation).with_ghost_policy(self.ghost_policy);
-        let entries = self
+            DynamicSplitPanesConfig::new(state.orientation).with_ghost_policy(state.ghost_policy);
+        let entries = state
             .pane_keys
             .iter()
             .copied()
@@ -457,7 +478,7 @@ impl Application for StyledDynamicSplitApp {
                         k + 2000,
                         RawNodeDesc::container()
                             .size(120.0, 80.0)
-                            .fill(unbound_theme::Token::SURFACE),
+                            .fill_rgba([64, 128, 220, 255]),
                         |_| {},
                     );
                 })
@@ -469,18 +490,10 @@ impl Application for StyledDynamicSplitApp {
 
 #[test]
 fn dynamic_split_panes_replays_real_nonempty_ghost_and_uses_tier1_zero_layout() {
-    let mut rt = AppRuntime::new(
-        StyledDynamicSplitApp {
-            pane_keys: vec![10, 20],
-            orientation: SplitOrientation::Horizontal,
-            ghost_policy: GhostPolicy::Snapshot,
-        },
-        Vec2::new(800.0, 600.0),
-    );
-    rt.frame(0.0);
-    let baseline_prims = rt.scene().primitives.len();
+    let mut rt = AppRuntime::new(StyledDynamicSplitApp, Vec2::new(800.0, 600.0));
+    let baseline_report = rt.frame(0.0);
     assert!(
-        baseline_prims >= 2,
+        baseline_report.primitives >= 2,
         "styled panes must emit real primitives"
     );
 
@@ -492,7 +505,7 @@ fn dynamic_split_panes_replays_real_nonempty_ghost_and_uses_tier1_zero_layout() 
     assert!(rt.is_pane_transitioning(99_100));
 
     // 中间纯视觉过渡帧严禁置位 force_rebuild（Tier1ZeroLayout）。
-    let mid_dirty = step_frame(&mut rt, 0.03);
+    let mid_dirty = rt.tick(0.03);
     assert_eq!(mid_dirty, DirtyFlags::PAINT);
     let mid_report = rt.frame(0.0);
     assert_eq!(
