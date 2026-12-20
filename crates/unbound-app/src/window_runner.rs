@@ -4303,6 +4303,19 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             }
             return Flow::Continue;
         }
+        // 0-FPS 挂起态（隐藏到托盘/最小化/遮挡）收到后台异步唤醒时，
+        // 在节流跳过之前先排空 `poll_async()` 并执行由此产生的窗口命令，避免唤醒事件滞留。
+        if state.pacer.is_suspended() || !self.residency.is_visible() || window.is_minimized() {
+            let _ = self.runtime.poll_async();
+            let (cmd_flow, _) = self.drain_runtime_commands_with_outcome(state, window);
+            if cmd_flow == Flow::Exit {
+                return Flow::Exit;
+            }
+            if self.should_exit_zombie_now() {
+                self.destroy_vulkan();
+                return Flow::Exit;
+            }
+        }
         let is_minimized = window.is_minimized();
         if self.should_skip_frame_for_throttle(state) || is_minimized {
             #[cfg(feature = "control-plane")]
