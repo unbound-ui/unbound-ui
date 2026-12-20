@@ -2810,17 +2810,24 @@ impl AssetHub {
             .retain(|key| key.source_slot != source_slot);
     }
 
-    fn refresh_last_blurred_slot_for_source(&mut self, source_slot: u32) {
-        let replacement = self
-            .blurred_slots
+    fn deterministic_fallback_blurred_slot_for_source(&self, source_slot: u32) -> Option<u32> {
+        self.blurred_slots
             .iter()
-            .find(|(k, _)| k.source_slot == source_slot && k.is_full())
-            .or_else(|| {
-                self.blurred_slots
-                    .iter()
-                    .find(|(k, _)| k.source_slot == source_slot)
+            .filter(|(k, _)| k.source_slot == source_slot)
+            .max_by_key(|(k, slot)| {
+                (
+                    k.is_full(),
+                    k.quality_tier,
+                    k.radius_centipx,
+                    k.uv_rect_bits,
+                    **slot,
+                )
             })
-            .map(|(_, &slot)| slot);
+            .map(|(_, &slot)| slot)
+    }
+
+    fn refresh_last_blurred_slot_for_source(&mut self, source_slot: u32) {
+        let replacement = self.deterministic_fallback_blurred_slot_for_source(source_slot);
         match replacement {
             Some(slot) => {
                 self.last_blurred_slots.insert(source_slot, slot);
@@ -2872,17 +2879,7 @@ impl AssetHub {
         self.last_blurred_slots
             .get(&source_slot)
             .copied()
-            .or_else(|| {
-                self.blurred_slots
-                    .iter()
-                    .find(|(k, _)| k.source_slot == source_slot && k.is_full())
-                    .or_else(|| {
-                        self.blurred_slots
-                            .iter()
-                            .find(|(k, _)| k.source_slot == source_slot)
-                    })
-                    .map(|(_, &slot)| slot)
-            })
+            .or_else(|| self.deterministic_fallback_blurred_slot_for_source(source_slot))
     }
 
     /// 查询指定源纹理槽位及归一化子区域当前绑定的默认零拷贝模糊输出槽位。

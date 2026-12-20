@@ -973,19 +973,21 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                             self.runtime
                                 .asset_hub_mut()
                                 .clear_blurred_texture_slots_for_source(stale_slot);
-                            if stale_slot != result.slot
-                                && let Some(requests) = texture_blurs.as_deref_mut()
-                            {
-                                let new_gen = self
-                                    .runtime
-                                    .asset_hub()
-                                    .source_slot_generation(result.slot);
-                                for req in requests.iter_mut() {
-                                    if req.source_slot == stale_slot {
-                                        req.source_slot = result.slot;
-                                        req.width = frame.width;
-                                        req.height = frame.height;
-                                        req.source_generation = new_gen;
+                            if stale_slot != result.slot {
+                                self.runtime
+                                    .redirect_blur_primitive_targets_source(stale_slot, result.slot);
+                                if let Some(requests) = texture_blurs.as_deref_mut() {
+                                    let new_gen = self
+                                        .runtime
+                                        .asset_hub()
+                                        .source_slot_generation(result.slot);
+                                    for req in requests.iter_mut() {
+                                        if req.source_slot == stale_slot {
+                                            req.source_slot = result.slot;
+                                            req.width = frame.width;
+                                            req.height = frame.height;
+                                            req.source_generation = new_gen;
+                                        }
                                     }
                                 }
                             }

@@ -25728,6 +25728,23 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
+    /// 在视频表面同帧换槽时，将已发射场景图元关联的模糊回填目标键从旧源槽位重定向至新源槽位，
+    /// 避免 [`Self::backfill_blurred_texture_slots`] 查键断链或残留已销毁的旧模糊槽位引用。
+    pub(crate) fn redirect_blur_primitive_targets_source(
+        &mut self,
+        old_source_slot: u32,
+        new_source_slot: u32,
+    ) {
+        if old_source_slot == new_source_slot {
+            return;
+        }
+        for &mut (_, ref mut blur_key, _) in &mut self.last_blur_primitive_targets {
+            if blur_key.source_slot == old_source_slot {
+                blur_key.source_slot = new_source_slot;
+            }
+        }
+    }
+
     /// 只读访问最近一帧的语义树。
     ///
     /// 这是 Agent 与屏幕阅读器**共享**的那棵树 —— 不存在第二套供 Agent 自学的
@@ -46169,6 +46186,101 @@ mod tests {
             .map(|p| p.border_token_or_tex)
             .collect();
         assert_eq!(radius_switch_slots, vec![82]);
+    }
+
+    #[test]
+    fn redirect_blur_primitive_targets_source_retargets_backfill_to_new_slot() {
+        struct VideoBlurState {
+            video_handle: Option<VideoSurfaceHandle>,
+            blur: unbound_gpu::TextureBlurParams,
+        }
+        struct VideoBlurApp;
+        impl Application for VideoBlurApp {
+            type State = VideoBlurState;
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                VideoBlurState {
+                    video_handle: None,
+                    blur: unbound_gpu::TextureBlurParams::new(16.0)
+                        .with_quality_tier(unbound_gpu::BlurQualityTier::High),
+                }
+            }
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    0x4281_3001,
+                    RawNodeDesc::container().size(640.0, 480.0),
+                    |ui| {
+                        if let Some(video) = state.video_handle {
+                            let desc = VideoSurfaceDesc::new(video, Vec2::new(320.0, 180.0))
+                                .with_blur(state.blur);
+                            ui.video_surface(0x4281_3002, desc);
+                        }
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(VideoBlurApp, Vec2::new(640.0, 480.0));
+        let video = rt.asset_hub_mut().create_video_surface();
+        let _ = rt.asset_hub_mut().commit_video_surface_slot(
+            video,
+            72,
+            320,
+            180,
+            unbound_asset::VideoPixelFormat::Nv12,
+            320 * 180 * 4,
+        );
+        let _ = rt.asset_hub_mut().commit_blurred_texture_slot_for_key(
+            unbound_gpu::TextureBlurSourceKey::full_with_radius_and_tier(
+                72,
+                16.0,
+                unbound_gpu::BlurQualityTier::High,
+            ),
+            Some(92),
+        );
+        rt.state_mut().video_handle = Some(video);
+        rt.invalidate();
+        let _ = rt.frame(0.0);
+
+        // 模拟同帧视频表面从旧槽位 72 切换至新槽位 73，并销毁旧槽位模糊输出 92。
+        let old = rt.asset_hub_mut().commit_video_surface_slot(
+            video,
+            73,
+            640,
+            360,
+            unbound_asset::VideoPixelFormat::Nv12,
+            640 * 360 * 4,
+        );
+        assert_eq!(old, Some(72));
+        rt.asset_hub_mut()
+            .clear_blurred_texture_slots_for_source(72);
+        rt.redirect_blur_primitive_targets_source(72, 73);
+        let _ = rt.asset_hub_mut().commit_blurred_texture_slot_for_key(
+            unbound_gpu::TextureBlurSourceKey::full_with_radius_and_tier(
+                73,
+                16.0,
+                unbound_gpu::BlurQualityTier::High,
+            ),
+            Some(93),
+        );
+
+        // 回填后场景图元必须准确切换至新模糊输出槽位 93，绝不残留已销毁的旧槽位 92。
+        rt.backfill_blurred_texture_slots();
+        let slots: Vec<u32> = rt
+            .scene()
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Image)
+            .map(|p| p.border_token_or_tex)
+            .collect();
+        assert_eq!(slots, vec![93]);
     }
 
     #[test]

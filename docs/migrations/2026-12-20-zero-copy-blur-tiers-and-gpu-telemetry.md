@@ -23,7 +23,7 @@ verification:
   - `TextureBlurRequest::source_key()` 纳入 `quality_tier`，避免高档位模糊无限未命中。
   - `AssetHub` 新增 `blurred_texture_slot_with_radius_and_tier` 与 `previous_blurred_texture_slot_for_source`。
   - `emit_video_surface` 与 `emit_settings_preview_card` 在模糊未命中或切档期间优先保留同一源槽位的上一有效模糊输出槽位，首帧尚无模糊槽位时不再回退绑定清晰原视频槽位。
-  - `WindowHostCore::process_video_surface_ops` 在视频表面换槽时同帧重定向关联 `TextureBlurRequest`，消除换槽引起的额外 1 帧滞后。
+  - `WindowGpuOpsContext::process_video_surface_ops` 在视频表面换槽时同帧重定向关联 `TextureBlurRequest` 与 `last_blur_primitive_targets`，消除换槽引起的额外 1 帧滞后与回填断链。
 
 ## 宿主应用接入指南（可选升级）
 
