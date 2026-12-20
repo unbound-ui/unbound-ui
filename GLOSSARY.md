@@ -2313,3 +2313,10 @@ Win32 `CreateWindowExW` 扩展窗口样式位，指示操作系统不为该窗�
 
 `Win32DComp` 互操作链路延续 `ADR-0128` 色彩准确度的跨 API 格式约定：离屏共享纹理采用 `DXGI_FORMAT_B8G8R8A8_TYPELESS`，Vulkan 侧以 `VK_FORMAT_B8G8R8A8_SRGB` + `MUTABLE_FORMAT` 渲染并 `vkCmdCopyImage` 零转换写入，D3D11 侧经 `CopyResource` 零转换拷贝至 `DXGI_FORMAT_B8G8R8A8_UNORM` 交换链背缓冲，确保不做任何二次 sRGB/gamma 编码。
 
+## 画板世界与画板视图（Canvas World & Canvas Viewport）
+
+`unbound-widgets::viewport_stage` 定义的领域无关两层抽象（见 `ADR-0159`）：**画板世界（`CanvasWorldKind`）**刻画底层 2D 元素集合的组织形态（单元素聚焦 `SingleItem`、线性连续流 `LinearFilmstrip`、自由编排 `FreeformBoard`）；**画板视图（`CanvasViewportSpec`）**是观测世界的独立窗口，每个视图独立持有呈现特效（`ViewportEffect`：背景模糊、无缝平铺、7 档采样滤波、通道隔离与网格）与正交交互策略（`InteractionPolicy`：只读检视 `ReadOnlyInspect` 或可编辑画板 `EditableBoard`），并可选叠加双源对比合成层。
+
+## 视图组（Viewport Stage / `StageLayout`）
+
+`unbound-widgets::viewport_stage` 提供的扁平双层网格多视图容器与求解器（见 `ADR-0159`），硬上限 4 窗格、最多 2 条带，严守 `[0.15, 0.85]` 权重双钳制与 `0.5px` 相邻零重叠不变量；配合 `unbound-app::camera_sync` 的 `CameraSyncGroup`（`Synced` / `Independent` / `OverviewDetail` 三态联动与 `Alt` 临时破锁）及 `compute_ortho_dual_source_uv` 正交双源 UV 反投影，使单图预览、多视口对比与自由画布共享同一底座。
