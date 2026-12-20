@@ -8493,7 +8493,7 @@ impl<'a> ViewBuilder<'a> {
         self.frame_text_arena.take_bufs()
     }
 
-    /// 写回本帧 `UiCanvas` 记录的连续文本 Arena 与裁剪 AABB 快照。
+    /// 写回本帧 `UiCanvas` 记录的连续文本 Arena 与裁剪 AABB 快照（同帧共存追加，不覆盖既有条目）。
     pub fn set_frame_text_arena(
         &mut self,
         text: String,
@@ -8501,7 +8501,7 @@ impl<'a> ViewBuilder<'a> {
         clip_aabbs: Vec<[f32; 4]>,
     ) {
         self.frame_text_arena
-            .replace_from_bufs(text, spans, clip_aabbs);
+            .extend_from_bufs(text, spans, clip_aabbs);
     }
 
     /// 追加带 64B 双纹理对比参数表的控件输出（自动重定位 `compare_diff_idx` 索引，ADR-0144）。
@@ -37487,7 +37487,6 @@ impl<A: Application> AppRuntime<A> {
                             }
                         }
                     } else if self.router.hover().is_none()
-                        && self.last_frame_text_arena.hit_test(position).is_some()
                         && self.try_open_builtin_text_context_menu(0, position)
                     {
                         flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -39668,63 +39667,83 @@ impl<A: Application> AppRuntime<A> {
         false
     }
 
+    /// 判断当前策略下右键菜单是否会注入至少一项尾部系统组条目（「复制截图」或「检查元素」）。
+    #[inline]
+    const fn has_context_menu_system_items(&self) -> bool {
+        self.context_menu_screenshot_policy
+            .injects_context_menu_item(self.devtools_policy)
+            || self.devtools_policy.injects_context_menu_item()
+    }
+
     /// 鼠标右键与键盘 `Shift+F10` / `ContextMenu` 共享的内置文本复制回退 helper。
     ///
     /// 优先级：
     /// 1. 既有 6 类 `selectable_widget_info` 可选控件（`Selectable` 档，保留选区优先复制）；
-    /// 2. 本帧 `UiCanvas` 连续文本 Arena 命中的叶子裸文本 / 截断原文（`CopyOnly` 档）；
-    /// 3. 分层语义反查回退（`CopyOnly` 档：语义控件 > 容器直属非交互文本聚合）。
+    /// 2. 本帧 `UiCanvas` / `layout_pending::text` 连续文本 Arena 命中的叶子裸文本 / 截断原文（`CopyOnly` 档）；
+    /// 3. 分层语义反查回退（`CopyOnly` 档：语义控件 > 容器直属非交互文本聚合）；
+    /// 4. 系统组兜底（`SystemOnly` 档：无可选/可复制文本或命中 `copyable:false`/密码敏感节点时，
+    ///    若策略允许注入系统组条目，则仅打开「复制截图 / 检查元素」，绝不注入 `builtin.copy_text`）。
     pub(crate) fn try_open_builtin_text_context_menu(&mut self, node: u64, anchor: Vec2) -> bool {
         let owner_key = self.resolve_mounted_widget_key(node);
-        // 显式禁止复制的提示卡片、密码输入框与完全裁剪节点直接拒绝回退。
-        if owner_key.is_some_and(|key| self.is_widget_copy_blocked(key))
-            || self.is_widget_copy_blocked(node)
-        {
-            return false;
-        }
-        // 优先级 1：既有 6 类可选中文本控件（显示 Copy + Select All）。
-        if let Some(key) = owner_key
-            && self
-                .selectable_widget_info(key)
-                .is_some_and(|(text, _)| !text.is_empty())
-        {
-            self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
-                target_key: key,
-                anchor,
-                mode: text_copy_fallback::BuiltinTextContextMenuMode::Selectable,
-                copy_payload: None,
-            });
-            self.force_rebuild = true;
-            return true;
-        }
-        // 优先级 2：本帧 `UiCanvas` 连续文本 Arena 命中的叶子裸文本或未截断原文。
-        if let Some(arena_text) = self.last_frame_text_arena.hit_test(anchor)
-            && !arena_text.is_empty()
-        {
-            self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
-                target_key: owner_key.unwrap_or(node),
-                anchor,
-                mode: text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly,
-                copy_payload: Some(arena_text.to_owned()),
-            });
-            self.force_rebuild = true;
-            return true;
-        }
-        // 优先级 3–4：不可选中静态文本与卡片聚合（仅显示 Copy）。
-        let search_key = owner_key.unwrap_or(node);
-        if let Some((target_key, text)) =
-            text_copy_fallback::resolve_a11y_copy_text(self.semantics(), search_key, anchor)
-        {
-            if !self.is_widget_copy_blocked(target_key) && !text.is_empty() {
+        // 显式禁止复制的提示卡片、密码输入框与完全裁剪节点严格跳过所有复制路径。
+        let copy_blocked = owner_key.is_some_and(|key| self.is_widget_copy_blocked(key))
+            || self.is_widget_copy_blocked(node);
+        if !copy_blocked {
+            // 优先级 1：既有 6 类可选中文本控件（显示 Copy + Select All）。
+            if let Some(key) = owner_key
+                && self
+                    .selectable_widget_info(key)
+                    .is_some_and(|(text, _)| !text.is_empty())
+            {
                 self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
-                    target_key,
+                    target_key: key,
                     anchor,
-                    mode: text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly,
-                    copy_payload: Some(text),
+                    mode: text_copy_fallback::BuiltinTextContextMenuMode::Selectable,
+                    copy_payload: None,
                 });
                 self.force_rebuild = true;
                 return true;
             }
+            // 优先级 2：本帧连续文本 Arena 命中的叶子裸文本或未截断原文。
+            if let Some(arena_text) = self.last_frame_text_arena.hit_test(anchor)
+                && !arena_text.is_empty()
+            {
+                self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
+                    target_key: owner_key.unwrap_or(node),
+                    anchor,
+                    mode: text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly,
+                    copy_payload: Some(arena_text.to_owned()),
+                });
+                self.force_rebuild = true;
+                return true;
+            }
+            // 优先级 3–4：不可选中静态文本与卡片聚合（仅显示 Copy）。
+            let search_key = owner_key.unwrap_or(node);
+            if let Some((target_key, text)) =
+                text_copy_fallback::resolve_a11y_copy_text(self.semantics(), search_key, anchor)
+            {
+                if !self.is_widget_copy_blocked(target_key) && !text.is_empty() {
+                    self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
+                        target_key,
+                        anchor,
+                        mode: text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly,
+                        copy_payload: Some(text),
+                    });
+                    self.force_rebuild = true;
+                    return true;
+                }
+            }
+        }
+        // 系统组兜底：无文本可复制或命中禁复制/敏感节点时，按策略仅开放尾部系统组。
+        if self.has_context_menu_system_items() {
+            self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
+                target_key: owner_key.unwrap_or(node),
+                anchor,
+                mode: text_copy_fallback::BuiltinTextContextMenuMode::SystemOnly,
+                copy_payload: None,
+            });
+            self.force_rebuild = true;
+            return true;
         }
         false
     }
@@ -39747,6 +39766,7 @@ impl<A: Application> AppRuntime<A> {
                         self.ctx.clipboard_set(payload);
                     }
                 }
+                text_copy_fallback::BuiltinTextContextMenuMode::SystemOnly => {}
             },
             BUILTIN_SELECT_ALL_MENU_ID
                 if menu.mode == text_copy_fallback::BuiltinTextContextMenuMode::Selectable =>

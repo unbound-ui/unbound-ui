@@ -506,3 +506,166 @@ fn bare_text_arena_end_to_end_right_click_copies_full_unelided_text() {
         "clipped text arena span must not open builtin text context menu"
     );
 }
+
+#[test]
+fn blank_area_and_non_copyable_open_system_only_menu_without_copy_text() {
+    struct VisualAndProtectedApp;
+
+    impl Application for VisualAndProtectedApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut (),
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &(), view: &mut ViewBuilder<'_>) {
+            view.container(
+                0xC100,
+                RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(640.0))
+                    .height(Dim::px(480.0)),
+                |root| {
+                    root.add(
+                        0xC101,
+                        NoticeEntry::standard_card(301, "Secret Key", "DO-NOT-COPY-TOKEN")
+                            .with_severity(Severity::Warning)
+                            .with_copyable(false),
+                    );
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(VisualAndProtectedApp, Vec2::new(640.0, 480.0));
+    let _ = rt.frame(0.016);
+
+    // 1. 空白区（target == None）右键：移除硬短路后弹出 SystemOnly（仅系统组，不含 Copy/SelectAll）。
+    click_at(&mut rt, Vec2::new(500.0, 380.0), PointerButton::Right);
+    assert!(
+        rt.builtin_text_context_menu_item_rect_by_id(unbound_app::BUILTIN_COPY_TEXT_MENU_ID)
+            .is_none(),
+        "SystemOnly menu on blank area must not include builtin.copy_text"
+    );
+    assert!(
+        rt.builtin_text_context_menu_item_rect_by_id(unbound_app::BUILTIN_SELECT_ALL_MENU_ID)
+            .is_none(),
+        "SystemOnly menu on blank area must not include builtin.select_all"
+    );
+    assert!(
+        rt.builtin_text_context_menu_item_rect_by_id(
+            unbound_devtools::BUILTIN_COPY_SCREENSHOT_MENU_ID
+        )
+        .is_some(),
+        "SystemOnly menu must include copy screenshot action under default policy"
+    );
+    assert!(
+        rt.builtin_text_context_menu_item_rect_by_id(
+            unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID
+        )
+        .is_some(),
+        "SystemOnly menu must include inspect element action under default policy"
+    );
+
+    // 2. 命中 copyable:false 卡片：绝不注入 builtin.copy_text，也不复制敏感文本。
+    rt.context_mut().clipboard_set("");
+    let protected_rect = rt.widget_rect(0xC101).expect("protected notice rect");
+    click_at(&mut rt, protected_rect.center(), PointerButton::Right);
+    assert!(
+        rt.builtin_text_context_menu_item_rect_by_id(unbound_app::BUILTIN_COPY_TEXT_MENU_ID)
+            .is_none(),
+        "copyable:false card must not expose builtin.copy_text"
+    );
+    assert!(
+        rt.builtin_text_context_menu_item_rect_by_id(
+            unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID
+        )
+        .is_some(),
+        "copyable:false card may still expose system inspect item"
+    );
+    assert_eq!(rt.context().clipboard_get().as_deref(), Some(""));
+}
+
+#[test]
+fn emitted_text_widgets_coexist_with_view_frame_text_arena() {
+    struct CoexistTextApp;
+
+    impl Application for CoexistTextApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut (),
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &(), view: &mut ViewBuilder<'_>) {
+            view.container(
+                0xC200,
+                RawNodeDesc::container()
+                    .column()
+                    .gap(8.0)
+                    .width(Dim::px(480.0))
+                    .height(Dim::px(320.0)),
+                |root| {
+                    root.text_inline(
+                        0xC201,
+                        "Emitted inline full text",
+                        unbound_text::TextStyle::sized(14.0),
+                        unbound_theme::Token::TEXT_PRIMARY,
+                    );
+                },
+            );
+            let canvas_text = "Canvas coexistence text";
+            view.set_frame_text_arena(
+                canvas_text.to_owned(),
+                vec![unbound_app::TextHitSpan {
+                    rect: Rect::new(20.0, 220.0, 180.0, 24.0),
+                    clip_idx: 0,
+                    z: 10,
+                    start: 0,
+                    end: canvas_text.len(),
+                }],
+                vec![[0.0, 200.0, 240.0, 260.0]],
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(CoexistTextApp, Vec2::new(480.0, 320.0));
+    let _ = rt.frame(0.016);
+
+    let arena = rt.last_frame_text_arena();
+    assert_eq!(
+        arena.hit_test(Vec2::new(40.0, 232.0)),
+        Some("Canvas coexistence text"),
+        "view.set_frame_text_arena span must survive emit phase"
+    );
+    let inline_rect = rt.widget_rect(0xC201).expect("inline text rect");
+    assert_eq!(
+        arena.hit_test(inline_rect.center()),
+        Some("Emitted inline full text"),
+        "emit_text_inline must append span into FrameTextArena"
+    );
+    for span in &arena.spans {
+        if span.clip_idx != u32::MAX {
+            assert!(
+                (span.clip_idx as usize) < arena.clip_aabbs.len(),
+                "clip_idx {} must be in bounds of clip_aabbs len {}",
+                span.clip_idx,
+                arena.clip_aabbs.len()
+            );
+        }
+    }
+}

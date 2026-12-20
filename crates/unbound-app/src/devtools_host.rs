@@ -194,19 +194,26 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 统一处理 DevTools 发起的节点区域截图与失败 Toast 反馈。
+    ///
+    /// 保留 `world.find_key(key)` 为第一优先级；对非 `UiWorld` 回退投影树节点（ADR-0074 §3），
+    /// 回退从当前 `DevToolsSnapshot` / `selected_detail` / `Semantics` 提取 `border_rect` 与
+    /// `clip_rect` 并复用 `request_region_screenshot_with_clip_state(...)`。
     fn trigger_devtools_node_screenshot(
         &mut self,
         target_key: Option<u64>,
         missing_detail: String,
         viewport: Vec2,
     ) {
-        let result = match target_key.and_then(|key| self.world.find_key(key)) {
-            Some(node_id) => self.request_node_screenshot(node_id),
-            None => {
-                let err = crate::ClipboardScreenshotError::NodeNotFound(missing_detail);
-                self.record_clipboard_screenshot_feedback(Err(err.clone()));
-                Err(err)
-            }
+        let result = if let Some(node_id) = target_key.and_then(|key| self.world.find_key(key)) {
+            self.request_node_screenshot(node_id)
+        } else if let Some((screen_rect, visible_clip, clipped_out)) =
+            target_key.and_then(|key| self.resolve_projected_node_screenshot_geometry(key))
+        {
+            self.request_region_screenshot_with_clip_state(screen_rect, visible_clip, clipped_out)
+        } else {
+            let err = crate::ClipboardScreenshotError::NodeNotFound(missing_detail);
+            self.record_clipboard_screenshot_feedback(Err(err.clone()));
+            Err(err)
         };
         if let Err(err) = result {
             let strings =

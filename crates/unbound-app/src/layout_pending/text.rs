@@ -20,6 +20,23 @@ const fn resolve_text_z(z_base: u16, depth_z: u16) -> u16 {
 }
 
 impl<A: Application> AppRuntime<A> {
+    /// 将发射阶段的纯文本记录到本帧 `last_frame_text_arena`，与 `view.set_frame_text_arena` 共存追加。
+    fn record_emitted_text_span(&mut self, rect: Rect, z: u16, text: &str) {
+        if text.is_empty() || rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
+        let active_clip = self.collector.active_clip_index();
+        let clip_idx = if active_clip != unbound_gpu::data::CLIP_NONE {
+            self.collector.clips.get(active_clip as usize).map_or(
+                crate::text_copy_fallback::TEXT_CLIP_NONE,
+                |clip| self.last_frame_text_arena.push_clip_aabb(clip.aabb_clip),
+            )
+        } else {
+            crate::text_copy_fallback::TEXT_CLIP_NONE
+        };
+        self.last_frame_text_arena.push_span(rect, clip_idx, z, text);
+    }
+
     /// 发射单行自适应宽度的行内文本标签。
     #[inline(never)]
     pub(super) fn emit_text_inline(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
@@ -83,6 +100,7 @@ impl<A: Application> AppRuntime<A> {
                 raster_scale,
                 self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
             );
+            self.record_emitted_text_span(rect, z, text);
         }
     }
 
@@ -131,6 +149,7 @@ impl<A: Application> AppRuntime<A> {
                 raster_scale,
                 self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
             );
+            self.record_emitted_text_span(rect, resolved.z, &resolved.text);
         }
     }
 
@@ -204,6 +223,7 @@ impl<A: Application> AppRuntime<A> {
                 raster_scale,
                 self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
             );
+            self.record_emitted_text_span(rect, z, text);
         }
     }
 }
