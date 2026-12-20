@@ -776,10 +776,11 @@ impl<A: Application> WindowedRunner<A> {
             surface: None,
             swapchain: None,
             dcomp_controller: None,
-            win32_dcomp_window_enabled: crate::win32_dcomp_bridge::should_enable_win32_no_redirection_bitmap(
-                config,
-                config.win32_no_redirection_bitmap,
-            ),
+            win32_dcomp_window_enabled:
+                crate::win32_dcomp_bridge::should_enable_win32_no_redirection_bitmap(
+                    config,
+                    config.win32_no_redirection_bitmap,
+                ),
             atlases: None,
             pointer: Vec2::ZERO,
             modifiers: Modifiers::default(),
@@ -5058,11 +5059,10 @@ fn prepare_windowed_startup<A: Application>(
     // 仅在确认硬件 Win32DComp 能力且为普通顶层窗时启用 WS_EX_NOREDIRECTIONBITMAP；
     // 软光栅（Lavapipe）或非 Windows 路径一律禁用。
     #[cfg(windows)]
-    let preloaded_gpu_ready =
-        crate::win32_dcomp_bridge::resolve_preloaded_gpu_for_window_config(
-            preloaded_gpu,
-            &mut config,
-        );
+    let preloaded_gpu_ready = crate::win32_dcomp_bridge::resolve_preloaded_gpu_for_window_config(
+        preloaded_gpu,
+        &mut config,
+    );
     #[cfg(windows)]
     let preloaded_gpu = None;
     #[cfg(not(windows))]

@@ -6117,10 +6117,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
             composite_alpha,
             window.resize_anchor(),
         );
-        let allow_win32_dcomp = crate::win32_dcomp_bridge::should_enable_win32_no_redirection_bitmap(
-            &ctx.config,
-            ctx.config.win32_no_redirection_bitmap,
-        );
+        let allow_win32_dcomp =
+            crate::win32_dcomp_bridge::should_enable_win32_no_redirection_bitmap(
+                &ctx.config,
+                ctx.config.win32_no_redirection_bitmap,
+            );
         let (swapchain, dcomp_controller) =
             match crate::win32_dcomp_bridge::create_swapchain_with_dcomp_hook(
                 &gpu,
@@ -6605,10 +6606,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
             composite_alpha,
             window.resize_anchor(),
         );
-        let allow_win32_dcomp = crate::win32_dcomp_bridge::should_enable_win32_no_redirection_bitmap(
-            &ctx.config,
-            ctx.config.win32_no_redirection_bitmap,
-        );
+        let allow_win32_dcomp =
+            crate::win32_dcomp_bridge::should_enable_win32_no_redirection_bitmap(
+                &ctx.config,
+                ctx.config.win32_no_redirection_bitmap,
+            );
         let (swapchain, dcomp_controller) =
             match crate::win32_dcomp_bridge::create_swapchain_with_dcomp_hook(
                 &gpu,
@@ -10912,11 +10914,10 @@ where
     // 仅在确认硬件 Win32DComp 能力且为普通顶层窗时启用 WS_EX_NOREDIRECTIONBITMAP；
     // 软光栅（Lavapipe）或非 Windows 路径一律禁用。
     #[cfg(windows)]
-    let preloaded_gpu_ready =
-        crate::win32_dcomp_bridge::resolve_preloaded_gpu_for_window_config(
-            preloaded_gpu,
-            &mut primary_config,
-        );
+    let preloaded_gpu_ready = crate::win32_dcomp_bridge::resolve_preloaded_gpu_for_window_config(
+        preloaded_gpu,
+        &mut primary_config,
+    );
     #[cfg(windows)]
     let preloaded_gpu = None;
     #[cfg(not(windows))]

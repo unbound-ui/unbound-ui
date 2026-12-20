@@ -295,8 +295,8 @@ impl Win32DCompVisualController {
 pub(crate) mod platform {
     use super::{
         KEYED_MUTEX_D3D11_ACQUIRE_KEY, KEYED_MUTEX_D3D11_RELEASE_KEY,
-        KEYED_MUTEX_VULKAN_ACQUIRE_KEY, KEYED_MUTEX_VULKAN_RELEASE_KEY,
-        Win32DCompVisualController, dxgi_alpha_mode_value,
+        KEYED_MUTEX_VULKAN_ACQUIRE_KEY, KEYED_MUTEX_VULKAN_RELEASE_KEY, Win32DCompVisualController,
+        dxgi_alpha_mode_value,
     };
     use crate::device::{Gpu, GpuError};
     use crate::surface::PresentOutcome;
@@ -360,9 +360,7 @@ pub(crate) mod platform {
 
         pub(crate) fn set_offset(&self, dx: f32, dy: f32) -> bool {
             // SAFETY: COM 指针在绑定期间存活且外部持锁串行化。
-            unsafe {
-                self.visual.SetOffsetX2(dx).is_ok() && self.visual.SetOffsetY2(dy).is_ok()
-            }
+            unsafe { self.visual.SetOffsetX2(dx).is_ok() && self.visual.SetOffsetY2(dy).is_ok() }
         }
 
         pub(crate) fn set_offset_and_commit(&self, dx: f32, dy: f32) -> bool {
@@ -483,8 +481,9 @@ pub(crate) mod platform {
             }
             .map_err(|err| GpuError::Allocation(format!("D3D11CreateDevice failed: {err}")))?;
 
-            let d3d_device = d3d_device
-                .ok_or_else(|| GpuError::Allocation("D3D11CreateDevice returned null device".into()))?;
+            let d3d_device = d3d_device.ok_or_else(|| {
+                GpuError::Allocation("D3D11CreateDevice returned null device".into())
+            })?;
             let d3d_context = d3d_context.ok_or_else(|| {
                 GpuError::Allocation("D3D11CreateDevice returned null context".into())
             })?;
@@ -493,9 +492,8 @@ pub(crate) mod platform {
                 .cast()
                 .map_err(|err| GpuError::Allocation(format!("cast IDXGIDevice failed: {err}")))?;
             // SAFETY: 创建 DXGI 工厂与 Composition 交换链。
-            let dxgi_factory: IDXGIFactory2 = unsafe { CreateDXGIFactory1() }.map_err(|err| {
-                GpuError::Allocation(format!("CreateDXGIFactory1 failed: {err}"))
-            })?;
+            let dxgi_factory: IDXGIFactory2 = unsafe { CreateDXGIFactory1() }
+                .map_err(|err| GpuError::Allocation(format!("CreateDXGIFactory1 failed: {err}")))?;
 
             let alpha_mode = DXGI_ALPHA_MODE(dxgi_alpha_mode_value(composite_alpha) as i32);
             let sc_desc = DXGI_SWAP_CHAIN_DESC1 {
@@ -515,35 +513,34 @@ pub(crate) mod platform {
                 Flags: 0,
             };
             // SAFETY: `d3d_device` 有效，描述结构体完全初始化。
-            let dxgi_swapchain = unsafe {
-                dxgi_factory.CreateSwapChainForComposition(&d3d_device, &sc_desc, None)
-            }
-            .map_err(|err| {
-                GpuError::Allocation(format!("CreateSwapChainForComposition failed: {err}"))
-            })?;
+            let dxgi_swapchain =
+                unsafe { dxgi_factory.CreateSwapChainForComposition(&d3d_device, &sc_desc, None) }
+                    .map_err(|err| {
+                        GpuError::Allocation(format!("CreateSwapChainForComposition failed: {err}"))
+                    })?;
 
             // SAFETY: 使用已创建的 DXGI 设备构建 DirectComposition 设备、目标与视觉节点。
-            let dcomp_device: IDCompositionDevice = unsafe { DCompositionCreateDevice(&dxgi_device) }
-                .map_err(|err| {
+            let dcomp_device: IDCompositionDevice =
+                unsafe { DCompositionCreateDevice(&dxgi_device) }.map_err(|err| {
                     GpuError::Allocation(format!("DCompositionCreateDevice failed: {err}"))
                 })?;
             let dcomp_target = unsafe { dcomp_device.CreateTargetForHwnd(hwnd_handle, true) }
                 .map_err(|err| {
                     GpuError::Allocation(format!("CreateTargetForHwnd failed: {err}"))
                 })?;
-            let dcomp_visual = unsafe { dcomp_device.CreateVisual() }.map_err(|err| {
-                GpuError::Allocation(format!("DComp CreateVisual failed: {err}"))
-            })?;
-            let dcomp_effect_group = unsafe { dcomp_device.CreateEffectGroup() }.map_err(|err| {
-                GpuError::Allocation(format!("DComp CreateEffectGroup failed: {err}"))
-            })?;
+            let dcomp_visual = unsafe { dcomp_device.CreateVisual() }
+                .map_err(|err| GpuError::Allocation(format!("DComp CreateVisual failed: {err}")))?;
+            let dcomp_effect_group =
+                unsafe { dcomp_device.CreateEffectGroup() }.map_err(|err| {
+                    GpuError::Allocation(format!("DComp CreateEffectGroup failed: {err}"))
+                })?;
             unsafe {
-                dcomp_visual
-                    .SetEffect(&dcomp_effect_group)
-                    .map_err(|err| GpuError::Allocation(format!("DComp SetEffect failed: {err}")))?;
-                dcomp_visual
-                    .SetContent(&dxgi_swapchain)
-                    .map_err(|err| GpuError::Allocation(format!("DComp SetContent failed: {err}")))?;
+                dcomp_visual.SetEffect(&dcomp_effect_group).map_err(|err| {
+                    GpuError::Allocation(format!("DComp SetEffect failed: {err}"))
+                })?;
+                dcomp_visual.SetContent(&dxgi_swapchain).map_err(|err| {
+                    GpuError::Allocation(format!("DComp SetContent failed: {err}"))
+                })?;
                 dcomp_target
                     .SetRoot(&dcomp_visual)
                     .map_err(|err| GpuError::Allocation(format!("DComp SetRoot failed: {err}")))?;
@@ -654,7 +651,12 @@ pub(crate) mod platform {
         }
 
         /// 通过 `ResizeBuffers` 与离屏共享纹理重建完成缩放（不调用全局 `gpu.wait_idle()`）。
-        pub(crate) fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) -> Result<(), GpuError> {
+        pub(crate) fn resize(
+            &mut self,
+            gpu: &Gpu,
+            width: u32,
+            height: u32,
+        ) -> Result<(), GpuError> {
             let width = width.max(1);
             let height = height.max(1);
             self.wait_copy_fence(gpu)?;
@@ -663,14 +665,13 @@ pub(crate) mod platform {
             }
             // SAFETY: 共享纹理已释放且无活跃拷贝批次，执行原地 `ResizeBuffers`。
             unsafe {
-                self.dxgi_swapchain
-                    .ResizeBuffers(
-                        0,
-                        width,
-                        height,
-                        DXGI_FORMAT_B8G8R8A8_UNORM,
-                        windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG(0),
-                    )
+                self.dxgi_swapchain.ResizeBuffers(
+                    0,
+                    width,
+                    height,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                    windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG(0),
+                )
             }
             .map_err(|err| GpuError::Allocation(format!("DXGI ResizeBuffers failed: {err}")))?;
 
@@ -867,22 +868,20 @@ pub(crate) mod platform {
                         GpuError::Allocation(format!("IDXGIKeyedMutex::AcquireSync failed: {err}"))
                     })?;
                 let copy_result = (|| -> Result<(), GpuError> {
-                    let backbuffer: ID3D11Texture2D = self
-                        .dxgi_swapchain
-                        .GetBuffer(0)
-                        .map_err(|err| {
+                    let backbuffer: ID3D11Texture2D =
+                        self.dxgi_swapchain.GetBuffer(0).map_err(|err| {
                             GpuError::Allocation(format!("DXGI GetBuffer(0) failed: {err}"))
                         })?;
-                    self.d3d_context.CopyResource(&backbuffer, &res.shared_texture);
+                    self.d3d_context
+                        .CopyResource(&backbuffer, &res.shared_texture);
                     Ok(())
                 })();
                 let _ = res.keyed_mutex.ReleaseSync(KEYED_MUTEX_D3D11_RELEASE_KEY);
                 copy_result?;
 
-                let hr = self.dxgi_swapchain.Present(
-                    0,
-                    windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0),
-                );
+                let hr = self
+                    .dxgi_swapchain
+                    .Present(0, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0));
                 if hr.is_err() {
                     return Err(GpuError::Allocation(format!(
                         "IDXGISwapChain1::Present(0, 0) failed: {hr:?}"
@@ -937,19 +936,18 @@ pub(crate) mod platform {
         };
         let mut shared_texture: Option<ID3D11Texture2D> = None;
         // SAFETY: `d3d_device` 有效，描述结构体完整。
-        unsafe { d3d_device.CreateTexture2D(&tex_desc, None, Some(&mut shared_texture)) }
-            .map_err(|err| {
-                GpuError::Allocation(format!("D3D11 CreateTexture2D shared failed: {err}"))
-            })?;
+        unsafe { d3d_device.CreateTexture2D(&tex_desc, None, Some(&mut shared_texture)) }.map_err(
+            |err| GpuError::Allocation(format!("D3D11 CreateTexture2D shared failed: {err}")),
+        )?;
         let shared_texture = shared_texture.ok_or_else(|| {
             GpuError::Allocation("D3D11 CreateTexture2D returned null texture".into())
         })?;
-        let keyed_mutex: IDXGIKeyedMutex = shared_texture.cast().map_err(|err| {
-            GpuError::Allocation(format!("cast IDXGIKeyedMutex failed: {err}"))
-        })?;
-        let dxgi_resource: IDXGIResource1 = shared_texture.cast().map_err(|err| {
-            GpuError::Allocation(format!("cast IDXGIResource1 failed: {err}"))
-        })?;
+        let keyed_mutex: IDXGIKeyedMutex = shared_texture
+            .cast()
+            .map_err(|err| GpuError::Allocation(format!("cast IDXGIKeyedMutex failed: {err}")))?;
+        let dxgi_resource: IDXGIResource1 = shared_texture
+            .cast()
+            .map_err(|err| GpuError::Allocation(format!("cast IDXGIResource1 failed: {err}")))?;
         // SAFETY: 导出 NT 句柄供 Vulkan `VK_KHR_external_memory_win32` 零拷贝导入。
         let shared_handle = unsafe {
             dxgi_resource.CreateSharedHandle(
@@ -962,12 +960,10 @@ pub(crate) mod platform {
             GpuError::Allocation(format!("IDXGIResource1::CreateSharedHandle failed: {err}"))
         })?;
 
-        let imported = unsafe {
-            import_shared_d3d11_image(gpu, shared_handle, width, height)
-        }
-        .inspect_err(|_| unsafe {
-            let _ = CloseHandle(shared_handle);
-        })?;
+        let imported = unsafe { import_shared_d3d11_image(gpu, shared_handle, width, height) }
+            .inspect_err(|_| unsafe {
+                let _ = CloseHandle(shared_handle);
+            })?;
 
         let (vk_render_image, vk_render_memory, vk_render_view) =
             create_local_render_target(gpu, width, height).inspect_err(|_| unsafe {
@@ -1168,7 +1164,10 @@ mod tests {
             has_win32_keyed_mutex: true,
             allow_win32_dcomp: true,
         };
-        assert_eq!(select_swapchain_backend(full_hw), SwapchainBackend::Win32DComp);
+        assert_eq!(
+            select_swapchain_backend(full_hw),
+            SwapchainBackend::Win32DComp
+        );
         assert!(select_swapchain_backend(full_hw).is_win32_dcomp());
 
         // 非 Windows 一律回退 VulkanKhr
@@ -1216,7 +1215,10 @@ mod tests {
     #[test]
     fn compute_dcomp_anchor_offset_tracks_top_left_edge_delta_and_saturates() {
         assert_eq!(compute_dcomp_anchor_offset(100, 200, 80, 170), (20.0, 30.0));
-        assert_eq!(compute_dcomp_anchor_offset(100, 200, 120, 250), (-20.0, -50.0));
+        assert_eq!(
+            compute_dcomp_anchor_offset(100, 200, 120, 250),
+            (-20.0, -50.0)
+        );
         assert_eq!(compute_dcomp_anchor_offset(100, 200, 100, 200), (0.0, 0.0));
         // 极值饱和防溢出
         assert_eq!(
@@ -1235,8 +1237,14 @@ mod tests {
     fn keyed_mutex_keys_alternate_between_vulkan_and_d3d11() {
         assert_eq!(KEYED_MUTEX_VULKAN_ACQUIRE_KEY, 0);
         assert_eq!(KEYED_MUTEX_VULKAN_RELEASE_KEY, 1);
-        assert_eq!(KEYED_MUTEX_D3D11_ACQUIRE_KEY, KEYED_MUTEX_VULKAN_RELEASE_KEY);
-        assert_eq!(KEYED_MUTEX_D3D11_RELEASE_KEY, KEYED_MUTEX_VULKAN_ACQUIRE_KEY);
+        assert_eq!(
+            KEYED_MUTEX_D3D11_ACQUIRE_KEY,
+            KEYED_MUTEX_VULKAN_RELEASE_KEY
+        );
+        assert_eq!(
+            KEYED_MUTEX_D3D11_RELEASE_KEY,
+            KEYED_MUTEX_VULKAN_ACQUIRE_KEY
+        );
     }
 
     #[test]
@@ -1390,9 +1398,8 @@ mod dcomp_warp_tests {
             unsafe { dxgi_factory.CreateSwapChainForComposition(&d3d_device, &sc_desc, None) }
                 .expect("CreateSwapChainForComposition failed");
 
-        let dcomp_device: IDCompositionDevice =
-            unsafe { DCompositionCreateDevice(&dxgi_device) }
-                .expect("DCompositionCreateDevice failed");
+        let dcomp_device: IDCompositionDevice = unsafe { DCompositionCreateDevice(&dxgi_device) }
+            .expect("DCompositionCreateDevice failed");
         let dcomp_target = unsafe { dcomp_device.CreateTargetForHwnd(hwnd, true) }
             .expect("CreateTargetForHwnd failed");
         let dcomp_visual = unsafe { dcomp_device.CreateVisual() }.expect("CreateVisual failed");
@@ -1405,9 +1412,7 @@ mod dcomp_warp_tests {
             dcomp_visual
                 .SetContent(&dxgi_swapchain)
                 .expect("SetContent failed");
-            dcomp_target
-                .SetRoot(&dcomp_visual)
-                .expect("SetRoot failed");
+            dcomp_target.SetRoot(&dcomp_visual).expect("SetRoot failed");
             dcomp_device.Commit().expect("initial DComp Commit failed");
         }
 

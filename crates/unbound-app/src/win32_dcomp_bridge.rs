@@ -79,6 +79,7 @@ pub(crate) fn apply_win32_no_redirection_bitmap_policy(
 /// 在 `CreateWindowExW` 之前收敛后台预热 `Gpu` 句柄并回填 `WS_EX_NOREDIRECTIONBITMAP` 策略。
 ///
 /// 返回已 join 的预热 `Gpu` 结果（供后续 `resumed` 直接复用，避免重复创建 Vulkan 设备）。
+#[cfg(windows)]
 pub(crate) fn resolve_preloaded_gpu_for_window_config(
     preloaded_gpu: Option<std::thread::JoinHandle<Result<Gpu, GpuError>>>,
     config: &mut WindowConfig,
