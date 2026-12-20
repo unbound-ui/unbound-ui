@@ -27,6 +27,7 @@ use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::switch::CONTROL_LAYER;
 use crate::virtual_views::FixedVirtualList;
 use crate::{ControlState, WidgetOutput, sanitize_widget_zoom};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget};
 
 /// 代码块默认等宽字号（逻辑像素）。
 pub const CODE_DEFAULT_FONT_SIZE: f32 = 12.0;
@@ -1735,6 +1736,148 @@ fn line(rect: Rect, color: Token, z: u16) -> GpuPrimitiveInstance {
         SubElement::Background,
         z,
     )
+}
+
+impl CodeBlockDesc {
+    /// 创建无 Rect 的只读语法代码块描述符。
+    #[must_use]
+    pub fn code(text: impl Into<String>, language: impl Into<String>) -> Self {
+        Self::new(Rect::ZERO, text, language)
+    }
+
+    /// 设置高亮行号列表（1-based）。
+    #[must_use]
+    pub fn with_highlight_lines(mut self, lines: Vec<usize>) -> Self {
+        self.highlight_lines = lines;
+        self
+    }
+
+    /// 设置是否显示行号栏。
+    #[must_use]
+    pub fn with_line_numbers(mut self, show_numbers: bool) -> Self {
+        self.show_numbers = show_numbers;
+        self
+    }
+}
+
+impl UiWidget for CodeBlockDesc {
+    type State = crate::code_block::CodeBlockState;
+
+    fn sync_state(&self, state: &mut Self::State) {
+        state.highlight_cache.set_language(self.syntax_language());
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let z = self.effective_zoom();
+        let lines = self.line_count().clamp(2, 32) as f32;
+        Vec2::new(
+            self.rect.width().max(320.0),
+            (lines * self.effective_line_height() + 12.0 * z)
+                .max(self.rect.height())
+                .max(48.0 * z),
+        )
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let z = desc.effective_zoom();
+        let lang = desc.syntax_language();
+        let lines: Vec<&str> = desc.text.lines().collect();
+        let scroll_y = if state.scroll_y.is_finite() {
+            state.scroll_y.max(0.0)
+        } else {
+            0.0
+        };
+        let visible = desc.visible_line_range(scroll_y);
+        let mut cache = state.highlight_cache.clone();
+        cache.set_language(lang);
+        let base_style = unbound_text::TextStyle::monospace(desc.effective_font_size());
+        let line_num_font_size = desc.effective_line_number_font_size();
+        let gutter_w = desc.gutter_width();
+        let mut colored_glyphs: Vec<crate::rich_text_line::ColoredGlyphQuad> = Vec::new();
+        let mut decorations: Vec<crate::rich_text_line::SpanDecoration> = Vec::new();
+        let mut syntax_spans: Vec<unbound_text::syntax::SyntaxSpan> = Vec::new();
+
+        for idx in visible {
+            let Some(&line) = lines.get(idx) else {
+                continue;
+            };
+            let mut line_r = desc.line_rect(idx);
+            line_r.origin.y -= scroll_y;
+            if desc.show_numbers {
+                let num_r = Rect::new(
+                    rect.origin.x + 4.0 * z,
+                    line_r.origin.y,
+                    (gutter_w - 10.0 * z).max(8.0 * z),
+                    line_r.height(),
+                );
+                for quad in text_ctx.shape_line_monospace(
+                    &format!("{}", desc.start_line + idx),
+                    num_r,
+                    line_num_font_size,
+                    400,
+                    AlignX::Right,
+                    AlignY::Middle,
+                ) {
+                    colored_glyphs.push(crate::rich_text_line::ColoredGlyphQuad {
+                        quad,
+                        color: unbound_text::SpanColor::Token(unbound_theme::Token::TEXT_SECONDARY),
+                        opacity: 1.0,
+                    });
+                }
+            }
+            let code_r = Rect::new(
+                rect.origin.x + gutter_w + 10.0 * z,
+                line_r.origin.y,
+                (rect.width() - gutter_w - 18.0 * z).max(16.0 * z),
+                line_r.height(),
+            );
+            cache.highlight_visible_line(&lines, idx, &mut syntax_spans);
+            let text_spans = unbound_text::syntax::spans_to_text_spans(&syntax_spans, &base_style);
+            let rich_desc = crate::rich_text_line::RichTextLineDesc::new(code_r, line, text_spans)
+                .with_base_style(base_style.clone())
+                .with_default_color(unbound_theme::Token::CODE_TEXT)
+                .with_monospace(true)
+                .with_align(AlignX::Left, AlignY::Middle);
+            let (line_glyphs, line_decs) = text_ctx.shape_rich_line(&rich_desc);
+            colored_glyphs.extend(line_glyphs);
+            decorations.extend(line_decs);
+        }
+
+        if let Some(badge_r) = desc.language_badge_rect() {
+            for quad in text_ctx.shape_line(
+                lang.display_name(),
+                badge_r,
+                desc.effective_badge_font_size(),
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+            ) {
+                colored_glyphs.push(crate::rich_text_line::ColoredGlyphQuad {
+                    quad,
+                    color: unbound_text::SpanColor::Token(unbound_theme::Token::TEXT_SECONDARY),
+                    opacity: 1.0,
+                });
+            }
+        }
+
+        crate::code_block::emit_code_block_colored(
+            node,
+            &desc,
+            state,
+            &colored_glyphs,
+            &decorations,
+            control,
+        )
+    }
 }
 
 #[cfg(test)]

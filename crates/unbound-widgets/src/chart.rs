@@ -17,6 +17,7 @@ use unbound_vector::cubic_to_quads;
 use crate::primitive::{glyphs, instance, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 
 /// 绘图区内边距：左侧留给数值标签，底部留给分类标签。
 pub const CHART_INSET: (f32, f32, f32, f32) = (36.0, 10.0, 10.0, 20.0);
@@ -497,6 +498,99 @@ fn push_line(
             primitive.extra_payload_idx = payload_idx;
             primitives.push(primitive);
         }
+    }
+}
+
+impl ChartDesc {
+    /// 创建无 Rect 的折线/柱状/面积图表描述符。
+    #[must_use]
+    pub fn plot(series: Vec<crate::chart::ChartSeries>) -> Self {
+        Self::new(Rect::ZERO).with_series(series)
+    }
+
+    /// 显式指定 X/Y 轴数据范围。
+    #[must_use]
+    pub fn with_ranges(mut self, x_range: (f32, f32), y_range: (f32, f32)) -> Self {
+        self.x_range = x_range;
+        self.y_range = y_range;
+        self
+    }
+}
+
+impl UiWidget for ChartDesc {
+    type State = crate::chart::ChartState;
+
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(320.0), self.rect.height().max(180.0))
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            match event {
+                WidgetInputEvent::PointerMove { pos }
+                | WidgetInputEvent::PointerDown { pos, .. }
+                | WidgetInputEvent::PointerDrag { pos } => {
+                    if rect.contains_point(*pos) {
+                        state.hover(*pos);
+                        true
+                    } else if state.pointer.is_some() {
+                        state.clear();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let mut tooltip_glyphs = Vec::new();
+        if let Some(ptr) = state.pointer {
+            if let Some((s_idx, p_idx)) = desc.nearest(ptr) {
+                let pt = desc.series[s_idx].points[p_idx];
+                let mapped = desc.map_point(pt);
+                let plot = desc.plot_rect();
+                let bubble = Rect::new(
+                    (mapped.x + 14.0)
+                        .min(plot.max().x - crate::chart::TOOLTIP_SIZE.0)
+                        .max(plot.origin.x),
+                    (mapped.y - crate::chart::TOOLTIP_SIZE.1 - 8.0).max(plot.origin.y),
+                    crate::chart::TOOLTIP_SIZE.0 - 8.0,
+                    crate::chart::TOOLTIP_SIZE.1,
+                );
+                tooltip_glyphs = text_ctx.shape_line(
+                    &format!("({:.2}, {:.2})", pt.x, pt.y),
+                    bubble,
+                    11.5,
+                    500,
+                    AlignX::Center,
+                    AlignY::Middle,
+                );
+            }
+        }
+        crate::chart::emit_chart(node, &desc, state, &tooltip_glyphs, control).output
     }
 }
 

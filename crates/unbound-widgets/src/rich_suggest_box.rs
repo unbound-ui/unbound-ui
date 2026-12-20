@@ -17,6 +17,7 @@ use crate::search_box::{SearchBoxState, SearchItem};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::TextEditState;
 use crate::{ControlState, PointerPhase, WidgetOutput};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget};
 
 /// 输入框外框圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const BOX_RADIUS: f32 = 4.0;
@@ -572,6 +573,82 @@ pub fn apply_rich_suggestion(
     let new_cursor = next.len();
     next.push_str(after_cursor);
     Some((next, new_cursor))
+}
+
+impl UiWidget for RichSuggestBoxDesc {
+    type State = crate::search_box::SearchBoxState;
+
+    fn initial_state(&self) -> Self::State {
+        crate::search_box::SearchBoxState::new()
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(220.0), self.rect.height().max(36.0))
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let viewport = desc
+            .viewport
+            .filter(|v| v.width() > 0.0 && v.height() > 0.0)
+            .unwrap_or_else(|| {
+                Rect::new(
+                    0.0,
+                    0.0,
+                    (rect.max().x + 400.0).max(1280.0),
+                    (rect.max().y + 400.0).max(800.0),
+                )
+            });
+        Some(desc.layout_transition_snapshot_for_state(state, viewport))
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let mut out = crate::rich_suggest_box::emit_rich_suggest_box_with_shaper(
+            node,
+            &desc,
+            control,
+            |text, pos, size| {
+                text_ctx.shape_line(
+                    text,
+                    Rect::new(pos.x, pos.y, (rect.width() - 20.0).max(40.0), size + 6.0),
+                    size,
+                    400,
+                    AlignX::Left,
+                    AlignY::Top,
+                )
+            },
+        );
+        if !control.disabled && state.open {
+            let viewport = desc
+                .viewport
+                .filter(|v| v.width() > 0.0 && v.height() > 0.0)
+                .unwrap_or_else(|| {
+                    Rect::new(
+                        0.0,
+                        0.0,
+                        (rect.max().x + 400.0).max(1280.0),
+                        (rect.max().y + 400.0).max(800.0),
+                    )
+                });
+            let dd_out = desc.render_dropdown_overlay(node, state, viewport, text_ctx);
+            out.overlays.extend(dd_out.overlays);
+        }
+        out
+    }
 }
 
 #[cfg(test)]

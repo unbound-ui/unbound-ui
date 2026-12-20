@@ -1128,6 +1128,86 @@ impl UiWidget for SplitPane {
     }
 }
 
+impl SplitPaneDesc {
+    /// 创建无 Rect 的左右分割面板描述符。
+    #[must_use]
+    pub fn horizontal_pane() -> Self {
+        Self::horizontal(Rect::ZERO)
+    }
+
+    /// 创建无 Rect 的上下分割面板描述符。
+    #[must_use]
+    pub fn vertical_pane() -> Self {
+        Self::vertical(Rect::ZERO)
+    }
+}
+
+impl UiWidget for SplitPaneDesc {
+    type State = crate::split_pane::SplitPaneState;
+
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(240.0), self.rect.height().max(160.0))
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let mut desc = self.clone();
+            desc.rect = rect;
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    state.begin_drag(&desc, *pos);
+                    true
+                }
+                WidgetInputEvent::PointerDrag { pos } => {
+                    if state.dragging {
+                        state.drag_to(&desc, *pos);
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    false
+                }
+                WidgetInputEvent::PointerUp { .. } | WidgetInputEvent::PointerCancel => {
+                    if state.dragging {
+                        state.end_drag();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    false
+                }
+                _ => false,
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        _text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        crate::split_pane::emit_split_pane(
+            node,
+            &desc,
+            state,
+            control,
+            crate::split_pane::SplitPaneTokens::standard(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use accesskit::Role;

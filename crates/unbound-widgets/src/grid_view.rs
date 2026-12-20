@@ -16,6 +16,8 @@ use crate::ergonomics::{WidgetIntent, WidgetReduceOutcome};
 use crate::primitive::{glyphs as emit_glyphs, outlined, outset_outline};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, FocusEmit, PointerPhase, WidgetOutput};
+use unbound_math::Vec2;
+use crate::ergonomics::{TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx};
 
 /// 网格单元间距。
 pub const GRID_VIEW_GAP: f32 = 8.0;
@@ -442,6 +444,94 @@ pub fn emit_grid_view(
     }
 
     out
+}
+
+impl UiWidget for GridViewDesc {
+    type State = Option<usize>;
+
+    fn initial_state(&self) -> Self::State {
+        self.selected
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(240.0), self.rect.height().max(160.0))
+    }
+
+    fn sync_state(&self, state: &mut Self::State) {
+        if let Some(sel) = self.selected {
+            if state.is_none() {
+                *state = Some(sel);
+            }
+        }
+        if let Some(cur) = *state {
+            let count = self.cell_count();
+            if count == 0 {
+                *state = None;
+            } else if cur >= count {
+                *state = Some(count - 1);
+            }
+        }
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        match event {
+            WidgetInputEvent::Command { id, .. } => {
+                crate::grid_view::reduce_grid_view_command(&desc, state, id)
+            }
+            // shortcut-gate: allow: 兼容既有网格键盘导航归约入口
+            WidgetInputEvent::KeyDown(chord) => {
+                crate::grid_view::reduce_grid_view_key(&desc, state, chord)
+            }
+            WidgetInputEvent::PointerDown { pos, .. } if !desc.disabled => {
+                for idx in 0..desc.cell_count() {
+                    if let Some(cell) = desc.cell_rect(idx) {
+                        if cell.contains_point(*pos) {
+                            *state = Some(idx);
+                            return WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(
+                                idx,
+                            ));
+                        }
+                    }
+                }
+                WidgetReduceOutcome::ignored()
+            }
+            _ => WidgetReduceOutcome::ignored(),
+        }
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        _state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        Some(desc.layout_transition_snapshot())
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        _text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        if state.is_some() {
+            desc.selected = *state;
+        }
+        crate::grid_view::emit_grid_view(node, &desc, control, &mut [])
+    }
 }
 
 #[cfg(test)]

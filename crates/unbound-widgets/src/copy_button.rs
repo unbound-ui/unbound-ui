@@ -29,6 +29,8 @@ use crate::switch::CONTROL_LAYER;
 use crate::text_input::{TEXT_INPUT_RADIUS, TextEditState};
 use crate::tooltip::TooltipDesc;
 use crate::{ControlState, PointerPhase, WidgetOutput};
+use unbound_input::KeyName;
+use crate::text_input::TextInputEvent;
 
 /// 复制成功瞬态反馈的默认持续时长（毫秒）。
 pub const COPY_FEEDBACK_DURATION_MS: u32 = 1500;
@@ -1263,6 +1265,259 @@ pub fn emit_read_only_input(
     }
 
     out
+}
+
+impl UiWidget for ReadOnlyInputDesc {
+    type State = crate::copy_button::ReadOnlyInputState;
+
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
+    fn initial_state(&self) -> Self::State {
+        crate::copy_button::ReadOnlyInputState::new(self.value.clone())
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let width = if self.rect.width() > 0.0 {
+            self.rect.width()
+        } else {
+            crate::copy_button::READ_ONLY_INPUT_DEFAULT_WIDTH
+        };
+        Vec2::new(
+            width,
+            self.rect
+                .height()
+                .max(unbound_theme::typography::geometry::INPUT_HEIGHT),
+        )
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            state.sync_external_value(&self.value);
+            let mut desc = self.clone();
+            desc.rect = rect;
+            let font_size = crate::text_input::TEXT_INPUT_FONT_SIZE;
+            let byte_index_at = |x: f32, text: &str| -> usize {
+                let text_start_x = desc.text_rect().origin.x;
+                let approx_char_w = (font_size * 0.56).max(6.0);
+                let rel_x = (x - text_start_x).max(0.0);
+                let target_chars = (rel_x / approx_char_w).round() as usize;
+                text.char_indices()
+                    .nth(target_chars)
+                    .map_or(text.len(), |(idx, _)| idx)
+            };
+            match event {
+                WidgetInputEvent::PointerDown {
+                    pos,
+                    click_count,
+                    shift,
+                    ..
+                } => {
+                    if desc.show_copy_button && desc.copy_button_rect().contains_point(*pos) {
+                        let _ = state.queue_copy_selection_or_all();
+                        state.set_dragging(false);
+                        return WidgetReduceOutcome::absorbed();
+                    }
+                    if !rect.contains_point(*pos) {
+                        return WidgetReduceOutcome::ignored();
+                    }
+                    if *click_count >= 2 {
+                        state.select_all();
+                        state.set_dragging(false);
+                    } else {
+                        let idx = byte_index_at(pos.x, state.value());
+                        state.edit_mut().set_cursor(idx, *shift);
+                        state.set_dragging(true);
+                    }
+                    true
+                }
+                WidgetInputEvent::PointerDrag { pos } => {
+                    if !state.is_dragging() {
+                        return WidgetReduceOutcome::ignored();
+                    }
+                    let idx = byte_index_at(pos.x, state.value());
+                    state.edit_mut().set_cursor(idx, true);
+                    true
+                }
+                WidgetInputEvent::PointerUp { .. } | WidgetInputEvent::PointerCancel => {
+                    if state.is_dragging() {
+                        state.set_dragging(false);
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    false
+                }
+                WidgetInputEvent::Command { id, .. } => match id.as_str() {
+                    unbound_input::commands::builtin_commands::TEXT_SELECT_ALL => {
+                        state.select_all();
+                        true
+                    }
+                    unbound_input::commands::builtin_commands::TEXT_COPY => {
+                        let copied = state.queue_copy_selection_or_all();
+                        if !copied.is_empty() {
+                            return WidgetReduceOutcome::with_intent(WidgetIntent::ClipboardCopy(
+                                copied,
+                            ));
+                        }
+                        true
+                    }
+                    _ => false,
+                },
+                // shortcut-gate: allow: L0 只读文本选择光标移动
+                WidgetInputEvent::KeyDown(chord) => match chord.key {
+                    KeyName::Named("ArrowLeft") => {
+                        let ev = if chord.ctrl {
+                            TextInputEvent::MoveWordLeft {
+                                extend: chord.shift,
+                            }
+                        } else {
+                            TextInputEvent::MoveLeft {
+                                extend: chord.shift,
+                            }
+                        };
+                        let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
+                        let _ =
+                            crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
+                        true
+                    }
+                    KeyName::Named("ArrowRight") => {
+                        let ev = if chord.ctrl {
+                            TextInputEvent::MoveWordRight {
+                                extend: chord.shift,
+                            }
+                        } else {
+                            TextInputEvent::MoveRight {
+                                extend: chord.shift,
+                            }
+                        };
+                        let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
+                        let _ =
+                            crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
+                        true
+                    }
+                    KeyName::Named("Home") => {
+                        let ev = TextInputEvent::Home {
+                            extend: chord.shift,
+                        };
+                        let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
+                        let _ =
+                            crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
+                        true
+                    }
+                    KeyName::Named("End") => {
+                        let ev = TextInputEvent::End {
+                            extend: chord.shift,
+                        };
+                        let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
+                        let _ =
+                            crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
+                        true
+                    }
+                    _ => false,
+                },
+                _ => false,
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
+    }
+
+    fn tick(
+        &self,
+        state: &mut Self::State,
+        dt: f32,
+        _policy: unbound_anim::MotionPolicy,
+    ) -> WidgetTickOutcome {
+        if !state.copy_button().is_copied() {
+            return WidgetTickOutcome::IDLE;
+        }
+        // 运行时挂载探测阶段可能传入 dt == 0.0，此时不推进倒计时但如实声明保活。
+        if !dt.is_finite() || dt <= 0.0 {
+            return WidgetTickOutcome {
+                repaint: false,
+                relayout: false,
+                keep_animating: true,
+            };
+        }
+        let dt_ms = ((dt * 1000.0).round().max(1.0)).min(u32::MAX as f32) as u32;
+        if state.tick(dt_ms) {
+            WidgetTickOutcome::repaint_once()
+        } else {
+            WidgetTickOutcome {
+                repaint: false,
+                relayout: false,
+                keep_animating: true,
+            }
+        }
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        desc.copied = self.copied || state.copy_button().is_copied();
+        let font_size = crate::text_input::TEXT_INPUT_FONT_SIZE;
+        let resolved = desc.resolved_display_text(|s| text_ctx.measure_line(s, font_size, 400).x);
+        let text_r = desc.text_rect();
+        let glyphs = text_ctx.shape_line(
+            &resolved.display,
+            text_r,
+            font_size,
+            400,
+            AlignX::Left,
+            AlignY::Middle,
+        );
+        let mut out = crate::copy_button::emit_read_only_input(node, &desc, control, &glyphs);
+        if !control.disabled
+            && let Some((sel_start, sel_end)) = state.edit().selection()
+        {
+            let full_len = state.value().len().max(1);
+            let display_text = &resolved.display;
+            let (sel_x0, sel_x1) = if sel_start == 0 && sel_end >= state.value().len() {
+                let w = text_ctx
+                    .measure_line(display_text, font_size, 400)
+                    .x
+                    .min(text_r.width());
+                (text_r.origin.x, text_r.origin.x + w)
+            } else {
+                let start_ratio = (sel_start as f32) / (full_len as f32);
+                let end_ratio = (sel_end as f32) / (full_len as f32);
+                let total_w = text_ctx
+                    .measure_line(display_text, font_size, 400)
+                    .x
+                    .min(text_r.width());
+                (
+                    text_r.origin.x + total_w * start_ratio,
+                    text_r.origin.x + total_w * end_ratio,
+                )
+            };
+            let sel_w = (sel_x1 - sel_x0).max(2.0).min(text_r.width());
+            let sel_rect = Rect::new(
+                sel_x0,
+                text_r.origin.y + 4.0,
+                sel_w,
+                (text_r.height() - 8.0).max(8.0),
+            );
+            out.primitives.push(crate::primitive::surface(
+                sel_rect,
+                2.0,
+                unbound_theme::Token::PRIMARY_SOFT,
+                desc.z + 2,
+            ));
+        }
+        out
+    }
 }
 
 #[cfg(test)]

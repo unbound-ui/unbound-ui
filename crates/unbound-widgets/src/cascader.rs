@@ -14,6 +14,8 @@ use crate::search_box::SearchBoxState;
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::TextEditState;
 use crate::{ControlState, PointerPhase, WidgetOutput};
+use unbound_math::Vec2;
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 
 const MAX_LEVELS: usize = 3;
 
@@ -523,6 +525,124 @@ pub fn emit_cascader(
     }
 
     out
+}
+
+impl UiWidget for CascaderDesc {
+    type State = crate::cascader::CascaderState;
+
+    fn initial_state(&self) -> Self::State {
+        crate::cascader::CascaderState {
+            path: self.path.clone(),
+            ..Default::default()
+        }
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(220.0), self.rect.height().max(36.0))
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        match event {
+            WidgetInputEvent::PointerDown { .. } => {
+                state.open = !state.open;
+                WidgetReduceOutcome::consumed()
+            }
+            WidgetInputEvent::TextInput(txt) if self.searchable => {
+                let mut next = state.search.query().to_owned();
+                next.push_str(txt);
+                state.set_search_query(next);
+                state.open = true;
+                WidgetReduceOutcome::consumed()
+            }
+            WidgetInputEvent::Command { id, .. } => {
+                use unbound_input::commands::builtin_commands as bc;
+                match id.as_str() {
+                    bc::DROPDOWN_OPEN if !state.open => {
+                        state.open = true;
+                        WidgetReduceOutcome::consumed()
+                    }
+                    bc::DROPDOWN_CLOSE | bc::NAV_CANCEL if state.open => {
+                        state.open = false;
+                        WidgetReduceOutcome::consumed()
+                    }
+                    _ => WidgetReduceOutcome::ignored(),
+                }
+            }
+            _ => WidgetReduceOutcome::ignored(),
+        }
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        if !self.searchable {
+            return None;
+        }
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let viewport = desc
+            .viewport
+            .filter(|v| v.width() > 0.0 && v.height() > 0.0)
+            .unwrap_or_else(|| {
+                Rect::new(0.0, 0.0, rect.max().x.max(1280.0), rect.max().y.max(800.0))
+            });
+        Some(desc.layout_transition_snapshot(state, viewport))
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        if !state.path.is_empty() {
+            desc.path = state.path.clone();
+        }
+        let display = desc.path.join(" / ");
+        let text_r = Rect::new(
+            rect.origin.x + 10.0,
+            rect.origin.y + 2.0,
+            (rect.width() - 36.0).max(16.0),
+            (rect.height() - 4.0).max(16.0),
+        );
+        let label_glyphs = if display.is_empty() {
+            Vec::new()
+        } else {
+            text_ctx.shape_line_ellipsized(
+                &display,
+                text_r,
+                13.0,
+                400,
+                AlignX::Left,
+                AlignY::Middle,
+            )
+        };
+        let mut out = crate::cascader::emit_cascader(node, &desc, control, &label_glyphs);
+        if desc.searchable && state.open && !control.disabled {
+            let viewport = desc
+                .viewport
+                .filter(|v| v.width() > 0.0 && v.height() > 0.0)
+                .unwrap_or_else(|| {
+                    Rect::new(0.0, 0.0, rect.max().x.max(1280.0), rect.max().y.max(800.0))
+                });
+            let dd_out = desc.render_searchable_dropdown_overlay(node, state, viewport, text_ctx);
+            out.overlays.extend(dd_out.overlays);
+            out.scroll_areas.extend(dd_out.scroll_areas);
+        }
+        out
+    }
 }
 
 #[cfg(test)]

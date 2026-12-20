@@ -21,6 +21,7 @@ use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 
 /// 默认媒体帧率（用于 `TimeDisplayFormat::Frames` 换算）。
 pub const MEDIA_DEFAULT_FPS: f32 = 24.0;
@@ -2482,6 +2483,345 @@ fn emit_fullscreen_glyph(
         primitives,
         payloads,
     );
+}
+
+impl UiWidget for MediaProgressBarDesc {
+    type State = crate::media_transport_controls::MediaProgressBarState;
+
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(200.0), self.rect.height().max(24.0))
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let mut desc = self.clone();
+            desc.rect = rect;
+            let track = desc.track_rect(true);
+            match event {
+                WidgetInputEvent::PointerMove { pos } => {
+                    if rect.contains_point(*pos) {
+                        let prev = state.hover_ratio();
+                        let next = state.update_hover(pos.x, track);
+                        prev.is_none_or(|p| (p - next).abs() > 1e-4)
+                    } else if state.hover_ratio().is_some() {
+                        state.clear_hover();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    if rect.contains_point(*pos) {
+                        state.begin_scrub(pos.x, track);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                WidgetInputEvent::PointerDrag { pos } => {
+                    if state.is_scrubbing() {
+                        state.update_scrub(pos.x, track);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                WidgetInputEvent::PointerUp { pos, .. } => {
+                    if state.is_scrubbing() {
+                        state.update_scrub(pos.x, track);
+                        state.end_scrub();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                WidgetInputEvent::PointerCancel => {
+                    if state.is_scrubbing() {
+                        state.end_scrub();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                WidgetInputEvent::Command { id, .. } => match id.as_str() {
+                    unbound_input::commands::builtin_commands::MEDIA_SEEK_BACKWARD => {
+                        state.step_seconds(
+                            -crate::media_transport_controls::MEDIA_DEFAULT_STEP_SECONDS,
+                        );
+                        true
+                    }
+                    unbound_input::commands::builtin_commands::MEDIA_SEEK_FORWARD => {
+                        state.step_seconds(
+                            crate::media_transport_controls::MEDIA_DEFAULT_STEP_SECONDS,
+                        );
+                        true
+                    }
+                    unbound_input::commands::builtin_commands::MEDIA_SEEK_START => {
+                        state.seek_to_ratio(0.0);
+                        true
+                    }
+                    unbound_input::commands::builtin_commands::MEDIA_SEEK_END => {
+                        state.seek_to_ratio(1.0);
+                        true
+                    }
+                    _ => false,
+                },
+                _ => false,
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        _text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        crate::media_transport_controls::emit_media_progress_bar(node, &desc, state, control, &[])
+    }
+}
+
+impl UiWidget for MediaTransportControlsDesc {
+    type State = crate::media_transport_controls::MediaTransportControlsState;
+
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let min_h = match self.layout {
+            crate::media_transport_controls::MediaTransportLayout::Full => {
+                crate::media_transport_controls::MEDIA_TRANSPORT_FULL_HEIGHT
+            }
+            crate::media_transport_controls::MediaTransportLayout::Compact => {
+                crate::media_transport_controls::MEDIA_TRANSPORT_COMPACT_HEIGHT
+            }
+        };
+        let min_w = match self.layout {
+            crate::media_transport_controls::MediaTransportLayout::Full => 420.0,
+            crate::media_transport_controls::MediaTransportLayout::Compact => 280.0,
+        };
+        Vec2::new(self.rect.width().max(min_w), self.rect.height().max(min_h))
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let mut desc = self.clone();
+            desc.rect = rect;
+            let layout = desc.compute_layout();
+            match event {
+                WidgetInputEvent::PointerMove { pos } => {
+                    let inside = rect.contains_point(*pos);
+                    let mut changed = state.is_hovered() != inside;
+                    state.set_hovered(inside);
+                    if layout.progress_bar.contains_point(*pos) {
+                        let p_desc = crate::media_transport_controls::MediaProgressBarDesc::new(
+                            layout.progress_bar,
+                        );
+                        let track = p_desc.track_rect(true);
+                        let prev = state.progress.hover_ratio();
+                        let next = state.progress.update_hover(pos.x, track);
+                        if prev.is_none_or(|p| (p - next).abs() > 1e-4) {
+                            changed = true;
+                        }
+                    } else if state.progress.hover_ratio().is_some() {
+                        state.progress.clear_hover();
+                        changed = true;
+                    }
+                    changed
+                }
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    if layout.progress_bar.contains_point(*pos) {
+                        let p_desc = crate::media_transport_controls::MediaProgressBarDesc::new(
+                            layout.progress_bar,
+                        );
+                        state.progress.begin_scrub(pos.x, p_desc.track_rect(true));
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.play_pause.contains_point(*pos) {
+                        state.toggle_play_pause();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.step_backward.is_some_and(|r| r.contains_point(*pos)) {
+                        state.step_backward();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.step_forward.is_some_and(|r| r.contains_point(*pos)) {
+                        state.step_forward();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.volume_toggle.is_some_and(|r| r.contains_point(*pos)) {
+                        state.toggle_mute();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if let Some(vol_rect) = layout.volume_slider.filter(|r| r.contains_point(*pos))
+                    {
+                        let ratio =
+                            crate::media_transport_controls::media_ratio_from_x(pos.x, vol_rect);
+                        state.set_volume(ratio);
+                        state.set_volume_scrubbing(true);
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.time_label.contains_point(*pos) {
+                        state.progress.toggle_time_mode();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.playback_rate.is_some_and(|r| r.contains_point(*pos)) {
+                        state.cycle_playback_rate();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.audio_track.is_some_and(|r| r.contains_point(*pos)) {
+                        state.cycle_audio_track();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.repeat_mode.is_some_and(|r| r.contains_point(*pos)) {
+                        state.cycle_repeat_mode();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.fullscreen.is_some_and(|r| r.contains_point(*pos)) {
+                        state.toggle_fullscreen();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    false
+                }
+                WidgetInputEvent::PointerDrag { pos } => {
+                    if state.progress.is_scrubbing() {
+                        let p_desc = crate::media_transport_controls::MediaProgressBarDesc::new(
+                            layout.progress_bar,
+                        );
+                        state.progress.update_scrub(pos.x, p_desc.track_rect(true));
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if state.is_volume_scrubbing() {
+                        if let Some(vol_rect) = layout.volume_slider {
+                            let ratio = crate::media_transport_controls::media_ratio_from_x(
+                                pos.x, vol_rect,
+                            );
+                            state.set_volume(ratio);
+                            return WidgetReduceOutcome::consumed();
+                        }
+                    }
+                    false
+                }
+                WidgetInputEvent::PointerUp { pos, .. } => {
+                    let mut changed = false;
+                    if state.progress.is_scrubbing() {
+                        let p_desc = crate::media_transport_controls::MediaProgressBarDesc::new(
+                            layout.progress_bar,
+                        );
+                        let track = p_desc.track_rect(true);
+                        state.progress.update_scrub(pos.x, track);
+                        state.progress.end_scrub();
+                        changed = true;
+                    }
+                    if state.is_volume_scrubbing() {
+                        state.set_volume_scrubbing(false);
+                        changed = true;
+                    }
+                    changed
+                }
+                WidgetInputEvent::PointerCancel => {
+                    let mut changed = false;
+                    if state.progress.is_scrubbing() {
+                        state.progress.end_scrub();
+                        changed = true;
+                    }
+                    if state.is_volume_scrubbing() {
+                        state.set_volume_scrubbing(false);
+                        changed = true;
+                    }
+                    changed
+                }
+                WidgetInputEvent::Command { id, .. } => match id.as_str() {
+                    unbound_input::commands::builtin_commands::MEDIA_PLAY_PAUSE => {
+                        state.toggle_play_pause();
+                        true
+                    }
+                    unbound_input::commands::builtin_commands::MEDIA_SEEK_BACKWARD => {
+                        state.step_backward();
+                        true
+                    }
+                    unbound_input::commands::builtin_commands::MEDIA_SEEK_FORWARD => {
+                        state.step_forward();
+                        true
+                    }
+                    unbound_input::commands::builtin_commands::MEDIA_SEEK_START => {
+                        state.progress.seek_to_ratio(0.0);
+                        true
+                    }
+                    unbound_input::commands::builtin_commands::MEDIA_SEEK_END => {
+                        state.progress.seek_to_ratio(1.0);
+                        true
+                    }
+                    _ => false,
+                },
+                _ => false,
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let layout = desc.compute_layout();
+        let mut glyphs = Vec::new();
+        let time_str = format!(
+            "{} / {}",
+            state.progress.formatted_time(),
+            state.progress.formatted_duration()
+        );
+        glyphs.extend(text_ctx.shape_line_ellipsized(
+            &time_str,
+            layout.time_label,
+            12.0,
+            400,
+            AlignX::Right,
+            AlignY::Middle,
+        ));
+        if let Some(rate_rect) = layout.playback_rate {
+            let rate_str = state.formatted_playback_rate();
+            glyphs.extend(text_ctx.shape_line_ellipsized(
+                &rate_str,
+                rate_rect,
+                12.0,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+            ));
+        }
+        crate::media_transport_controls::emit_media_transport_controls(
+            node, &desc, state, control, &glyphs,
+        )
+    }
 }
 
 #[cfg(test)]

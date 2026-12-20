@@ -49,6 +49,8 @@ use crate::text_input::{
 };
 use crate::{ControlState, OverlaySurface, WidgetOutput};
 use unbound_anim::{EnterDelayToken, IconMotionOverride};
+use unbound_input::KeyName;
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome, display_prefix_for_byte_offset, sync_edit_scroll_estimate};
 
 /// 搜索框默认圆角（对齐 WinUI `ControlCornerRadius = 4`）。
 pub const SEARCH_BOX_RADIUS: f32 = 4.0;
@@ -2625,6 +2627,527 @@ fn emit_dropdown_overlay<F>(
     }
     overlay.a11y.push((overlay_key, list_a11y));
     out.overlays.insert(overlay_insert_idx, overlay);
+}
+
+/// 根据指针横坐标估算搜索框内的最近 UTF-8 字符边界字节偏移（计入水平滚动偏移 `scroll_x`）。
+fn search_box_pointer_byte_offset(
+    desc: &crate::search_box::SearchBoxDesc,
+    state: &crate::search_box::SearchBoxState,
+    pos: Vec2,
+) -> usize {
+    let text_r = desc.text_content_rect(!state.edit.text().is_empty(), desc.disabled);
+    let approx_char_w = (desc.font_size * 0.56).max(6.0);
+    let rel_x = (pos.x - text_r.origin.x + state.edit.scroll_x()).max(0.0);
+    let target_chars = (rel_x / approx_char_w).round() as usize;
+    state
+        .edit
+        .text()
+        .char_indices()
+        .nth(target_chars)
+        .map_or_else(|| state.edit.text().len(), |(idx, _)| idx)
+}
+
+impl UiWidget for SearchBoxDesc {
+    type State = crate::search_box::SearchBoxState;
+
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let viewport = desc
+            .viewport
+            .filter(|v| v.width() > 0.0 && v.height() > 0.0)
+            .unwrap_or_else(|| {
+                Rect::new(
+                    0.0,
+                    0.0,
+                    (rect.max().x + 400.0).max(1280.0),
+                    (rect.max().y + 400.0).max(800.0),
+                )
+            });
+        Some(desc.layout_transition_snapshot_for_state(state, viewport))
+    }
+
+    fn initial_state(&self) -> Self::State {
+        crate::search_box::SearchBoxState::new()
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let width = if self.rect.width() > 0.0 {
+            self.rect.width()
+        } else {
+            let measured = text_ctx.measure_line(&self.placeholder, self.font_size, 400);
+            (measured.x + 64.0).max(180.0)
+        };
+        Vec2::new(
+            width,
+            self.rect
+                .height()
+                .max(unbound_theme::typography::geometry::INPUT_HEIGHT),
+        )
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            if self.disabled {
+                return WidgetReduceOutcome::ignored();
+            }
+            let mut desc = self.clone();
+            desc.rect = rect;
+            match event {
+                WidgetInputEvent::PointerDown {
+                    pos, click_count, ..
+                } => {
+                    if !state.edit.text().is_empty()
+                        && desc.clear_button_rect().contains_point(*pos)
+                    {
+                        let out = crate::search_box::reduce_search_box(
+                            &desc,
+                            state,
+                            &crate::search_box::SearchBoxEvent::ClickClear,
+                        );
+                        state.edit.set_scroll_x(0.0);
+                        state.focused = true;
+                        return WidgetReduceOutcome::from_consumed(
+                            out.handled || out.query_changed,
+                        );
+                    }
+                    if !rect.contains_point(*pos) {
+                        return WidgetReduceOutcome::ignored();
+                    }
+                    state.focused = true;
+                    let _ = crate::search_box::reduce_search_box(
+                        &desc,
+                        state,
+                        &crate::search_box::SearchBoxEvent::ClickTrigger { now_ms: 0 },
+                    );
+                    if *click_count >= 2 {
+                        state.edit.select_all();
+                    } else {
+                        let byte_idx = search_box_pointer_byte_offset(&desc, state, *pos);
+                        state.edit.set_cursor(byte_idx, false);
+                    }
+                    true
+                }
+                WidgetInputEvent::PointerDrag { pos } => {
+                    let byte_idx = search_box_pointer_byte_offset(&desc, state, *pos);
+                    let handled = crate::search_box::reduce_search_box(
+                        &desc,
+                        state,
+                        &crate::search_box::SearchBoxEvent::Text(TextInputEvent::PointerDrag {
+                            offset: byte_idx,
+                        }),
+                    )
+                    .handled;
+                    let text_r =
+                        desc.text_content_rect(!state.edit.text().is_empty(), desc.disabled);
+                    sync_edit_scroll_estimate(&mut state.edit, text_r.width(), desc.font_size);
+                    handled
+                }
+                WidgetInputEvent::PointerUp { .. } => {
+                    crate::search_box::reduce_search_box(
+                        &desc,
+                        state,
+                        &crate::search_box::SearchBoxEvent::Text(TextInputEvent::PointerUp),
+                    )
+                    .handled
+                }
+                WidgetInputEvent::TextInput(text) => {
+                    let handled = crate::search_box::reduce_search_box(
+                        &desc,
+                        state,
+                        &crate::search_box::SearchBoxEvent::Text(TextInputEvent::Insert(
+                            text.clone(),
+                        )),
+                    )
+                    .handled;
+                    if handled {
+                        let text_r =
+                            desc.text_content_rect(!state.edit.text().is_empty(), desc.disabled);
+                        sync_edit_scroll_estimate(&mut state.edit, text_r.width(), desc.font_size);
+                    }
+                    handled
+                }
+                WidgetInputEvent::Paste(text) => {
+                    let handled = crate::search_box::reduce_search_box(
+                        &desc,
+                        state,
+                        &crate::search_box::SearchBoxEvent::Text(TextInputEvent::Paste(
+                            text.clone(),
+                        )),
+                    )
+                    .handled;
+                    if handled {
+                        let text_r =
+                            desc.text_content_rect(!state.edit.text().is_empty(), desc.disabled);
+                        sync_edit_scroll_estimate(&mut state.edit, text_r.width(), desc.font_size);
+                    }
+                    handled
+                }
+                WidgetInputEvent::ImePreedit { text, cursor } => {
+                    let handled = crate::search_box::reduce_search_box(
+                        &desc,
+                        state,
+                        &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImePreedit {
+                            text: text.clone(),
+                            cursor: *cursor,
+                        }),
+                    )
+                    .handled;
+                    if handled {
+                        let text_r =
+                            desc.text_content_rect(!state.edit.text().is_empty(), desc.disabled);
+                        sync_edit_scroll_estimate(&mut state.edit, text_r.width(), desc.font_size);
+                    }
+                    handled
+                }
+                WidgetInputEvent::ImeCommit(text) => {
+                    let handled = crate::search_box::reduce_search_box(
+                        &desc,
+                        state,
+                        &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImeCommit {
+                            text: text.clone(),
+                        }),
+                    )
+                    .handled;
+                    if handled {
+                        let text_r =
+                            desc.text_content_rect(!state.edit.text().is_empty(), desc.disabled);
+                        sync_edit_scroll_estimate(&mut state.edit, text_r.width(), desc.font_size);
+                    }
+                    handled
+                }
+                WidgetInputEvent::ImeCancel => {
+                    let handled = crate::search_box::reduce_search_box(
+                        &desc,
+                        state,
+                        &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImeCancel),
+                    )
+                    .handled;
+                    if handled {
+                        let text_r =
+                            desc.text_content_rect(!state.edit.text().is_empty(), desc.disabled);
+                        sync_edit_scroll_estimate(&mut state.edit, text_r.width(), desc.font_size);
+                    }
+                    handled
+                }
+                WidgetInputEvent::Command { id, .. } => {
+                    if let Some(ev) = TextInputEvent::from_command(id, None) {
+                        match ev {
+                            TextInputEvent::Copy | TextInputEvent::Cut => {
+                                let ti_desc = desc.text_input_desc();
+                                let out = reduce_text_input(&ti_desc, &mut state.edit, &ev);
+                                if out.changed {
+                                    let text_r = desc.text_content_rect(
+                                        !state.edit.text().is_empty(),
+                                        desc.disabled,
+                                    );
+                                    sync_edit_scroll_estimate(
+                                        &mut state.edit,
+                                        text_r.width(),
+                                        desc.font_size,
+                                    );
+                                }
+                                if let Some(copied) = out.copied.or(out.cut) {
+                                    return WidgetReduceOutcome::with_intent(
+                                        WidgetIntent::ClipboardCopy(copied),
+                                    );
+                                }
+                                return WidgetReduceOutcome::consumed();
+                            }
+                            TextInputEvent::Paste(_) => {
+                                return WidgetReduceOutcome::consumed();
+                            }
+                            other => {
+                                let handled = crate::search_box::reduce_search_box(
+                                    &desc,
+                                    state,
+                                    &crate::search_box::SearchBoxEvent::Text(other),
+                                )
+                                .handled;
+                                if handled {
+                                    let text_r = desc.text_content_rect(
+                                        !state.edit.text().is_empty(),
+                                        desc.disabled,
+                                    );
+                                    sync_edit_scroll_estimate(
+                                        &mut state.edit,
+                                        text_r.width(),
+                                        desc.font_size,
+                                    );
+                                }
+                                return WidgetReduceOutcome::consumed();
+                            }
+                        }
+                    }
+                    false
+                }
+                // shortcut-gate: allow: L0 搜索框原生文本编辑与建议导航
+                WidgetInputEvent::KeyDown(chord) => {
+                    // 优先将搜索框导航/提交/四段式 Escape 按键交由 `reduce_search_box` 归约。
+                    let nav_key = match chord.key {
+                        KeyName::Named("Escape") => Some(crate::search_box::SearchBoxKey::Escape),
+                        KeyName::Named("Enter") => Some(crate::search_box::SearchBoxKey::Enter),
+                        KeyName::Named("ArrowDown") => {
+                            Some(crate::search_box::SearchBoxKey::ArrowDown)
+                        }
+                        KeyName::Named("ArrowUp") => Some(crate::search_box::SearchBoxKey::ArrowUp),
+                        KeyName::Named("PageDown") => {
+                            Some(crate::search_box::SearchBoxKey::PageDown)
+                        }
+                        KeyName::Named("PageUp") => Some(crate::search_box::SearchBoxKey::PageUp),
+                        KeyName::Named("Tab") => Some(crate::search_box::SearchBoxKey::Tab),
+                        KeyName::Named("ArrowRight")
+                            if self.completion
+                                == crate::search_box::CompletionMode::InlineGhost
+                                && state.edit.cursor() == state.edit.text().len() =>
+                        {
+                            Some(crate::search_box::SearchBoxKey::ArrowRight)
+                        }
+                        _ => None,
+                    };
+                    if let Some(sb_key) = nav_key {
+                        let out = crate::search_box::reduce_search_box(
+                            &desc,
+                            state,
+                            &crate::search_box::SearchBoxEvent::Key {
+                                key: sb_key,
+                                ctrl: chord.ctrl,
+                                alt: chord.alt,
+                                shift: chord.shift,
+                            },
+                        );
+                        if out.handled {
+                            let text_r = desc
+                                .text_content_rect(!state.edit.text().is_empty(), desc.disabled);
+                            sync_edit_scroll_estimate(
+                                &mut state.edit,
+                                text_r.width(),
+                                desc.font_size,
+                            );
+                            return WidgetReduceOutcome::consumed();
+                        }
+                    }
+                    let text_ev = match chord.key {
+                        KeyName::Named("Backspace") => {
+                            if chord.ctrl {
+                                Some(TextInputEvent::DeleteWordBack)
+                            } else {
+                                Some(TextInputEvent::Backspace)
+                            }
+                        }
+                        KeyName::Named("Delete") => {
+                            if chord.ctrl {
+                                Some(TextInputEvent::DeleteWordForward)
+                            } else {
+                                Some(TextInputEvent::Delete)
+                            }
+                        }
+                        KeyName::Named("ArrowLeft") => {
+                            if chord.ctrl {
+                                Some(TextInputEvent::MoveWordLeft {
+                                    extend: chord.shift,
+                                })
+                            } else {
+                                Some(TextInputEvent::MoveLeft {
+                                    extend: chord.shift,
+                                })
+                            }
+                        }
+                        KeyName::Named("ArrowRight") => {
+                            if chord.ctrl {
+                                Some(TextInputEvent::MoveWordRight {
+                                    extend: chord.shift,
+                                })
+                            } else {
+                                Some(TextInputEvent::MoveRight {
+                                    extend: chord.shift,
+                                })
+                            }
+                        }
+                        KeyName::Named("Home") => Some(TextInputEvent::Home {
+                            extend: chord.shift,
+                        }),
+                        KeyName::Named("End") => Some(TextInputEvent::End {
+                            extend: chord.shift,
+                        }),
+                        _ => None,
+                    };
+                    if let Some(ev) = text_ev {
+                        let handled = crate::search_box::reduce_search_box(
+                            &desc,
+                            state,
+                            &crate::search_box::SearchBoxEvent::Text(ev),
+                        )
+                        .handled;
+                        if handled {
+                            let text_r = desc
+                                .text_content_rect(!state.edit.text().is_empty(), desc.disabled);
+                            sync_edit_scroll_estimate(
+                                &mut state.edit,
+                                text_r.width(),
+                                desc.font_size,
+                            );
+                        }
+                        handled
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let has_text = !state.edit.text().is_empty();
+        let text_r = desc.text_content_rect(has_text, control.disabled);
+        // 直接同步回写持久化 `state.edit` 的 `scroll_x`，确保下一次指针点击命中坐标与渲染严格一致。
+        let (scroll_x, total_w, caret_offset_x) = if has_text {
+            let raw = state.edit.text();
+            let total_w = text_ctx.measure_line(raw, desc.font_size, 400).x;
+            let prefix = display_prefix_for_byte_offset(raw, raw, state.edit.cursor());
+            let caret_off = text_ctx.measure_line(prefix, desc.font_size, 400).x;
+            let sx = state.edit.sync_scroll_for_viewport(
+                control.focused,
+                caret_off,
+                text_r.width(),
+                total_w,
+            );
+            (sx, total_w, caret_off)
+        } else {
+            let sx = state
+                .edit
+                .sync_scroll_for_viewport(false, 0.0, text_r.width(), 0.0);
+            (sx, 0.0, 0.0)
+        };
+        let mut emit_state = state.clone();
+        emit_state.focused = control.focused;
+
+        let display = if has_text {
+            emit_state.edit.text()
+        } else {
+            desc.placeholder.as_str()
+        };
+        let shape_rect = if has_text && scroll_x > 0.0 {
+            Rect::new(
+                text_r.origin.x - scroll_x,
+                text_r.origin.y,
+                (text_r.width() + scroll_x).max(total_w),
+                text_r.height(),
+            )
+        } else {
+            text_r
+        };
+        let input_glyphs = text_ctx.shape_line(
+            display,
+            shape_rect,
+            desc.font_size,
+            400,
+            AlignX::Left,
+            AlignY::Middle,
+        );
+        let caret_x = text_r.origin.x + caret_offset_x - scroll_x;
+        let caret_y = rect.origin.y + 6.0;
+        let caret_h = (rect.height() - 12.0).max(1.0);
+        let selection = if has_text {
+            let raw = emit_state.edit.text();
+            emit_state.edit.selection().and_then(|(start, end)| {
+                let start_prefix = display_prefix_for_byte_offset(raw, raw, start);
+                let end_prefix = display_prefix_for_byte_offset(raw, raw, end);
+                let x0 = text_r.origin.x
+                    + text_ctx.measure_line(start_prefix, desc.font_size, 400).x
+                    - scroll_x;
+                let x1 = text_r.origin.x + text_ctx.measure_line(end_prefix, desc.font_size, 400).x
+                    - scroll_x;
+                let w = (x1 - x0).max(0.0);
+                (w > 0.5).then_some(Rect::new(x0, caret_y, w, caret_h))
+            })
+        } else {
+            None
+        };
+        let preedit = if has_text {
+            let raw = emit_state.edit.text();
+            emit_state.edit.preedit().map(|(start, end)| {
+                let start_prefix = display_prefix_for_byte_offset(raw, raw, start);
+                let end_prefix = display_prefix_for_byte_offset(raw, raw, end);
+                let x0 = text_r.origin.x
+                    + text_ctx.measure_line(start_prefix, desc.font_size, 400).x
+                    - scroll_x;
+                let x1 = text_r.origin.x + text_ctx.measure_line(end_prefix, desc.font_size, 400).x
+                    - scroll_x;
+                Rect::new(x0, caret_y + caret_h - 1.5, (x1 - x0).max(1.0), 1.5)
+            })
+        } else {
+            None
+        };
+        let visual = crate::search_box::SearchBoxVisual {
+            text_visual: TextInputVisual {
+                caret: Rect::new(caret_x, caret_y, 1.5, caret_h),
+                selection,
+                preedit,
+                caret_visible: control.focused
+                    && !self.disabled
+                    && emit_state.edit.selection().is_none()
+                    && (emit_state.edit.preedit().is_some() || text_ctx.caret_blink_visible),
+            },
+            input_glyphs: &input_glyphs,
+            shortcut_glyphs: &[],
+            ..crate::search_box::SearchBoxVisual::default()
+        };
+        let viewport = desc
+            .viewport
+            .filter(|v| v.width() > 0.0 && v.height() > 0.0)
+            .unwrap_or_else(|| {
+                Rect::new(
+                    0.0,
+                    0.0,
+                    (rect.max().x + 400.0).max(1280.0),
+                    (rect.max().y + 400.0).max(800.0),
+                )
+            });
+        crate::search_box::emit_search_box_with_shaper(
+            node,
+            &desc,
+            &mut emit_state,
+            control,
+            viewport,
+            &visual,
+            |text, pos, size| {
+                text_ctx.shape_line(
+                    text,
+                    Rect::new(pos.x, pos.y, 240.0, size + 4.0),
+                    size,
+                    400,
+                    AlignX::Left,
+                    AlignY::Top,
+                )
+            },
+        )
+    }
 }
 
 #[cfg(test)]

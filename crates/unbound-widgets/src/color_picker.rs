@@ -19,6 +19,8 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::TextEditState;
 use crate::{ControlState, WidgetOutput};
+use unbound_math::Vec2;
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 
 /// 控件边框与内部内容之间的内边距。
 pub const PICKER_PADDING: f32 = 10.0;
@@ -716,6 +718,124 @@ impl ThemeSettingsState {
             accent,
             ui_scale: 1.0,
         }
+    }
+}
+
+impl ColorPickerDesc {
+    /// 创建无 Rect 的颜色选择器描述符。
+    #[must_use]
+    pub fn picker() -> Self {
+        Self::new(Rect::ZERO)
+    }
+    /// 设置颜色文本显示格式。
+    #[must_use]
+    pub fn with_format(mut self, format: crate::color_picker::ColorFormat) -> Self {
+        self.format = format;
+        self
+    }
+}
+
+impl UiWidget for ColorPickerDesc {
+    type State = crate::color_picker::ColorPickerState;
+
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(220.0), self.rect.height().max(180.0))
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let mut desc = self.clone();
+            desc.rect = rect;
+            let layout = desc.layout();
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    if layout.sv.contains_point(*pos) {
+                        state.begin(crate::color_picker::ColorPart::Sv);
+                        state.set_from_pointer(
+                            crate::color_picker::ColorPart::Sv,
+                            pos.x,
+                            pos.y,
+                            layout.sv,
+                        );
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.hue.contains_point(*pos) {
+                        state.begin(crate::color_picker::ColorPart::Hue);
+                        state.set_from_pointer(
+                            crate::color_picker::ColorPart::Hue,
+                            pos.x,
+                            pos.y,
+                            layout.hue,
+                        );
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    if layout.alpha.contains_point(*pos) {
+                        state.begin(crate::color_picker::ColorPart::Alpha);
+                        state.set_from_pointer(
+                            crate::color_picker::ColorPart::Alpha,
+                            pos.x,
+                            pos.y,
+                            layout.alpha,
+                        );
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    false
+                }
+                WidgetInputEvent::PointerDrag { pos } => {
+                    if let Some(part) = state.active() {
+                        let target_r = match part {
+                            crate::color_picker::ColorPart::Sv => layout.sv,
+                            crate::color_picker::ColorPart::Hue => layout.hue,
+                            crate::color_picker::ColorPart::Alpha => layout.alpha,
+                        };
+                        state.set_from_pointer(part, pos.x, pos.y, target_r);
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    false
+                }
+                WidgetInputEvent::PointerUp { .. } | WidgetInputEvent::PointerCancel => {
+                    if state.active().is_some() {
+                        state.end();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    false
+                }
+                _ => false,
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let txt = desc.format.format(state.hsva());
+        let label_r = Rect::new(
+            rect.origin.x + 12.0,
+            rect.max().y - 26.0,
+            (rect.width() - 24.0).max(24.0),
+            20.0,
+        );
+        let mut glyphs =
+            text_ctx.shape_line(&txt, label_r, 11.5, 500, AlignX::Right, AlignY::Middle);
+        crate::color_picker::emit_color_picker(node, &desc, state, control, &mut glyphs)
     }
 }
 

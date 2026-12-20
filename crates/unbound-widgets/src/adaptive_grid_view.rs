@@ -13,6 +13,7 @@ use unbound_theme::Token;
 use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget};
 
 /// 网格单元圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const CELL_RADIUS: f32 = 4.0;
@@ -266,6 +267,51 @@ pub fn emit_adaptive_grid_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
         focusable: !disabled,
         focus_visual,
         ..Default::default()
+    }
+}
+
+impl UiWidget for AdaptiveGridViewDesc {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(240.0), self.rect.height().max(120.0))
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        _state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        Some(desc.layout_transition_snapshot())
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        crate::adaptive_grid_view::emit_adaptive_grid_view_with_shaper(
+            node,
+            &desc,
+            control,
+            |text, pos, size| {
+                text_ctx.shape_line(
+                    text,
+                    Rect::new(pos.x, pos.y, self.desired_width.max(64.0), size + 4.0),
+                    size,
+                    400,
+                    AlignX::Left,
+                    AlignY::Top,
+                )
+            },
+        )
     }
 }
 

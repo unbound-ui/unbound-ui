@@ -13,6 +13,8 @@ use unbound_theme::Token;
 use crate::primitive::{glyphs as emit_glyphs, outlined, outset_outline};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
+use unbound_math::Vec2;
+use crate::ergonomics::{TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome};
 
 /// 条目间距。
 pub const ITEMS_VIEW_GAP: f32 = 6.0;
@@ -312,6 +314,84 @@ pub fn emit_items_view(
     }
 
     out
+}
+
+impl UiWidget for ItemsViewDesc {
+    type State = Option<usize>;
+
+    fn initial_state(&self) -> Self::State {
+        self.selected
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(240.0), self.rect.height().max(120.0))
+    }
+
+    fn sync_state(&self, state: &mut Self::State) {
+        if let Some(sel) = self.selected {
+            if state.is_none() {
+                *state = Some(sel);
+            }
+        }
+        if let Some(cur) = *state {
+            if self.items == 0 {
+                *state = None;
+            } else if cur >= self.items {
+                *state = Some(self.items - 1);
+            }
+        }
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        if self.disabled {
+            return WidgetReduceOutcome::ignored();
+        }
+        let mut desc = self.clone();
+        desc.rect = rect;
+        if let WidgetInputEvent::PointerDown { pos, .. } = event {
+            for idx in 0..desc.items {
+                if let Some(item_r) = desc.item_rect(idx) {
+                    if item_r.contains_point(*pos) {
+                        *state = Some(idx);
+                        return WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx));
+                    }
+                }
+            }
+        }
+        WidgetReduceOutcome::ignored()
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        _state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        Some(desc.layout_transition_snapshot())
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        _text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        if state.is_some() {
+            desc.selected = *state;
+        }
+        crate::items_view::emit_items_view(node, &desc, control, &mut [])
+    }
 }
 
 #[cfg(test)]

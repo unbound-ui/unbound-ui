@@ -13,6 +13,7 @@ use unbound_theme::Token;
 use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget};
 
 /// 单张卡片圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const CARD_RADIUS: f32 = 4.0;
@@ -231,6 +232,51 @@ pub fn emit_items_repeater_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQua
         focusable: !disabled,
         focus_visual,
         ..Default::default()
+    }
+}
+
+impl UiWidget for ItemsRepeaterDesc {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(220.0), self.rect.height().max(120.0))
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        _state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        Some(desc.layout_transition_snapshot())
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        crate::items_repeater::emit_items_repeater_with_shaper(
+            node,
+            &desc,
+            control,
+            |text, pos, size| {
+                text_ctx.shape_line(
+                    text,
+                    Rect::new(pos.x, pos.y, rect.width().max(80.0), size + 4.0),
+                    size,
+                    400,
+                    AlignX::Left,
+                    AlignY::Top,
+                )
+            },
+        )
     }
 }
 
