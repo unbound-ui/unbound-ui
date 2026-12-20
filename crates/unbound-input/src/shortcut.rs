@@ -910,6 +910,25 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
         self.bindings.push(binding);
     }
 
+    /// 校验单条快捷键绑定是否符合焦点保留键护栏。
+    pub fn validate_binding(
+        binding: &ShortcutBinding<A>,
+        exemption: Option<crate::commands::FocusKeyExemption>,
+    ) -> Result<(), crate::commands::ReservedFocusKeyError> {
+        crate::commands::check_reserved_focus_key(&binding.sequence, exemption)
+    }
+
+    /// 经过焦点保留键护栏校验后添加一条绑定；命中硬拦截时返回 `Err` 且不写入引擎。
+    pub fn try_bind(
+        &mut self,
+        binding: ShortcutBinding<A>,
+        exemption: Option<crate::commands::FocusKeyExemption>,
+    ) -> Result<(), crate::commands::ReservedFocusKeyError> {
+        Self::validate_binding(&binding, exemption)?;
+        self.bindings.push(binding);
+        Ok(())
+    }
+
     /// 批量替换全部绑定。
     pub fn set_bindings(&mut self, bindings: Vec<ShortcutBinding<A>>) {
         self.bindings = bindings;
@@ -2519,5 +2538,71 @@ mod tests {
             after_hold.is_empty(),
             "dragging past click_slop and holding still must not fire TriggerPhase::Hold"
         );
+    }
+
+    #[test]
+    fn shortcut_engine_try_bind_and_validate_binding_guard_reserved_keys() {
+        use crate::commands::{FocusKeyExemption, ReservedFocusKeyError};
+
+        let mut engine = ShortcutEngine::<&'static str>::new();
+        let exemption = FocusKeyExemption {
+            captures_tab: true,
+            has_escapable_f6_landmark: true,
+        };
+
+        let bare_f6 =
+            ShortcutBinding::new(InputChord::function(6), TriggerPhase::Press, None, "bad.f6");
+        let shift_f6 = ShortcutBinding::new(
+            InputChord::function(6).with_shift(),
+            TriggerPhase::Press,
+            None,
+            "bad.shift_f6",
+        );
+        let bare_tab = ShortcutBinding::new(
+            InputChord::named("Tab"),
+            TriggerPhase::Press,
+            None,
+            "tab.action",
+        );
+        let ctrl_tab = ShortcutBinding::new(
+            InputChord::named("Tab").with_ctrl(),
+            TriggerPhase::Press,
+            None,
+            "ok.ctrl_tab",
+        );
+        let chord_then_tab = ShortcutBinding::new(
+            InputSequence::from([
+                InputChord::character('k').with_ctrl(),
+                InputChord::named("Tab"),
+            ]),
+            TriggerPhase::Press,
+            None,
+            "ok.seq_tab",
+        );
+
+        assert_eq!(
+            ShortcutEngine::validate_binding(&bare_f6, None),
+            Err(ReservedFocusKeyError::BareF6Forbidden)
+        );
+        assert_eq!(
+            engine.try_bind(bare_f6, Some(exemption)),
+            Err(ReservedFocusKeyError::BareF6Forbidden)
+        );
+        assert_eq!(
+            engine.try_bind(shift_f6, Some(exemption)),
+            Err(ReservedFocusKeyError::BareF6Forbidden)
+        );
+        assert!(engine.bindings().is_empty());
+
+        assert_eq!(
+            engine.try_bind(bare_tab.clone(), None),
+            Err(ReservedFocusKeyError::BareTabForbidden)
+        );
+        assert!(engine.bindings().is_empty());
+
+        assert_eq!(engine.try_bind(bare_tab, Some(exemption)), Ok(()));
+        assert_eq!(engine.try_bind(ctrl_tab, None), Ok(()));
+        assert_eq!(engine.try_bind(chord_then_tab, None), Ok(()));
+        assert_eq!(engine.bindings().len(), 3);
     }
 }
