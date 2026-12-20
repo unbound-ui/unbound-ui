@@ -366,19 +366,30 @@ pub fn plan_frame_backdrop_stats(
     stats
 }
 
-/// 按长边 `<= MAX_BLUR_OUTPUT_EXTENT` 保持宽高比计算模糊输出尺寸。
+/// 按长边 `<= max_extent` 保持宽高比计算模糊输出尺寸（按源尺寸钳制，不放大）。
 #[must_use]
-pub(crate) fn capped_blur_output_extent(width: u32, height: u32) -> (u32, u32) {
+pub(crate) fn capped_blur_output_extent_with_limit(
+    width: u32,
+    height: u32,
+    max_extent: u32,
+) -> (u32, u32) {
     let w = width.max(1);
     let h = height.max(1);
+    let cap = max_extent.max(1);
     let long_edge = w.max(h);
-    if long_edge <= MAX_BLUR_OUTPUT_EXTENT {
+    if long_edge <= cap {
         return (w, h);
     }
-    let scale = MAX_BLUR_OUTPUT_EXTENT as f32 / long_edge as f32;
-    let out_w = ((w as f32 * scale).round() as u32).clamp(1, MAX_BLUR_OUTPUT_EXTENT);
-    let out_h = ((h as f32 * scale).round() as u32).clamp(1, MAX_BLUR_OUTPUT_EXTENT);
+    let scale = cap as f32 / long_edge as f32;
+    let out_w = ((w as f32 * scale).round() as u32).clamp(1, cap);
+    let out_h = ((h as f32 * scale).round() as u32).clamp(1, cap);
     (out_w, out_h)
+}
+
+/// 按默认长边 `<= MAX_BLUR_OUTPUT_EXTENT` 保持宽高比计算模糊输出尺寸。
+#[must_use]
+pub(crate) fn capped_blur_output_extent(width: u32, height: u32) -> (u32, u32) {
+    capped_blur_output_extent_with_limit(width, height, MAX_BLUR_OUTPUT_EXTENT)
 }
 
 /// 将背景模糊逻辑维度向上对齐到 256px 桶尺寸，消除窗口拖拽缩放时的逐像素纹理重建。
@@ -2472,6 +2483,72 @@ mod tests {
         assert_eq!(capped_blur_output_extent(400, 300), (400, 300));
         assert_eq!(capped_blur_output_extent(512, 512), (512, 512));
         assert_eq!(capped_blur_output_extent(0, 0), (1, 1));
+    }
+
+    #[test]
+    fn capped_blur_output_extent_respects_all_quality_tier_limits_without_upscaling() {
+        use crate::backdrop_blur::capped_blur_output_extent_with_limit;
+        use crate::texture_blur::BlurQualityTier;
+
+        assert_eq!(
+            capped_blur_output_extent_with_limit(
+                3840,
+                2160,
+                BlurQualityTier::UltraLow.max_output_extent()
+            ),
+            (256, 144)
+        );
+        assert_eq!(
+            capped_blur_output_extent_with_limit(
+                3840,
+                2160,
+                BlurQualityTier::Low.max_output_extent()
+            ),
+            (512, 288)
+        );
+        assert_eq!(
+            capped_blur_output_extent_with_limit(
+                3840,
+                2160,
+                BlurQualityTier::Medium.max_output_extent()
+            ),
+            (1024, 576)
+        );
+        assert_eq!(
+            capped_blur_output_extent_with_limit(
+                3840,
+                2160,
+                BlurQualityTier::High.max_output_extent()
+            ),
+            (1920, 1080)
+        );
+        assert_eq!(
+            capped_blur_output_extent_with_limit(
+                2160,
+                3840,
+                BlurQualityTier::High.max_output_extent()
+            ),
+            (1080, 1920)
+        );
+        // 源尺寸小于高档位上限时必须保持原尺寸，不放大。
+        assert_eq!(
+            capped_blur_output_extent_with_limit(
+                1280,
+                720,
+                BlurQualityTier::High.max_output_extent()
+            ),
+            (1280, 720)
+        );
+        assert_eq!(
+            capped_blur_output_extent_with_limit(
+                1920,
+                1080,
+                BlurQualityTier::High.max_output_extent()
+            ),
+            (1920, 1080)
+        );
+        // 非法上限 0 仍钳制到至少 1x1。
+        assert_eq!(capped_blur_output_extent_with_limit(0, 0, 0), (1, 1));
     }
 
     #[test]

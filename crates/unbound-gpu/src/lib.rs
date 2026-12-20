@@ -238,7 +238,7 @@ pub use replay::{
     select_segment_primitives,
 };
 pub use texture_blur::{
-    DEFAULT_MAX_BLUR_RADIUS, KawasePassKind, KawasePassStep, MAX_KAWASE_ROUNDS,
+    BlurQualityTier, DEFAULT_MAX_BLUR_RADIUS, KawasePassKind, KawasePassStep, MAX_KAWASE_ROUNDS,
     MAX_SUB_REGION_BLUR_SLOTS, MIN_TWO_LEVEL_EXTENT, TextureBlurParams, TextureBlurPlan,
     TextureBlurSlotTracker, TextureBlurSourceKey, TextureBlurSyncDecision, quantize_blur_radius,
 };

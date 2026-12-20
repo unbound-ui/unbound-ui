@@ -24,7 +24,7 @@ use ash::vk;
 
 use crate::atlas::AtlasKind;
 use crate::backdrop_blur::{
-    BackdropBlurPipeline, backdrop_overlay_split_tiers, capped_blur_output_extent,
+    BackdropBlurPipeline, backdrop_overlay_split_tiers, capped_blur_output_extent_with_limit,
 };
 use crate::bc7_atlas::Bc7AtlasManager;
 use crate::custom_pass::{
@@ -5943,7 +5943,8 @@ impl Renderer {
             ),
         };
 
-        let (dst_w, dst_h) = capped_blur_output_extent(width, height);
+        let (dst_w, dst_h) =
+            capped_blur_output_extent_with_limit(width, height, params.max_output_extent());
         let plan = crate::texture_blur::TextureBlurPlan::compute(dst_w, dst_h, params);
         if plan.passthrough {
             return Ok(source_slot);

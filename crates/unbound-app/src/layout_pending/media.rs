@@ -456,11 +456,7 @@ impl<A: Application> AppRuntime<A> {
                 let blur_radius = resolve_preview_video_blur_radius(desc);
                 if blur_radius > 0.0 {
                     let generation = self.asset_hub.source_slot_generation(slot);
-                    let blur = unbound_gpu::TextureBlurParams {
-                        radius: blur_radius,
-                        darken_alpha: 0.0,
-                        darken_color: [0, 0, 0, 255],
-                    };
+                    let blur = unbound_gpu::TextureBlurParams::new(blur_radius);
                     record_texture_blur_request(
                         &mut self.last_texture_blurs,
                         slot,
