@@ -3,7 +3,8 @@
 //! `AlertDesc` is an in-page persistent status and remediation banner: unlike floating toasts
 //! it does not auto-expire, and unlike modal dialogs it does not block the user's workflow.
 //! Severity is communicated simultaneously through semantic `WidgetIcon` + text dual coding,
-//! a left semantic accent bar, a `1px Token::CARD_BORDER` outline, and an accessible live region.
+//! a soft semantic fill with `1px Token::CARD_BORDER` outline (matching WinUI 3 Fluent 2 `InfoBar`
+//! without a left accent stripe), and an accessible live region.
 //!
 //! Fluent 2 visual restraint invariants:
 //! - Zero `BadgeDesc` usage and zero `999.0` full-pill radii (`4.0dp` banner and action corners).
@@ -32,8 +33,6 @@ use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// Left semantic accent bar width (`4dp`, matching WinUI `InfoBar`).
-pub const ALERT_ACCENT_WIDTH: f32 = 4.0;
 /// Horizontal banner padding (`16dp`, matching WinUI `InfoBarContentRootPadding`).
 pub const ALERT_PADDING: f32 = 16.0;
 /// Semantic severity icon diameter (`16dp`, matching WinUI `InfoBarIconFontSize`).
@@ -134,7 +133,7 @@ impl Severity {
         }
     }
 
-    /// Semantic accent token used for the left bar and leading icon.
+    /// Semantic accent token used for the leading icon.
     #[must_use]
     pub fn accent(self) -> Token {
         match self {
@@ -333,17 +332,6 @@ impl AlertDesc {
         format_copyable_notice_text(&self.title, &self.message)
     }
 
-    /// Left semantic accent bar rectangle.
-    #[must_use]
-    pub fn accent_rect(&self) -> Rect {
-        Rect::new(
-            self.rect.origin.x,
-            self.rect.origin.y,
-            ALERT_ACCENT_WIDTH.min(self.rect.size.x),
-            self.rect.size.y,
-        )
-    }
-
     /// Vertical alignment band height for leading/trailing chrome controls.
     fn chrome_band_height(&self) -> f32 {
         if !self.actions.is_empty() && self.rect.height() > ALERT_HEADER_BAND_HEIGHT + 16.0 {
@@ -358,7 +346,7 @@ impl AlertDesc {
     pub fn icon_rect(&self) -> Rect {
         let band_h = self.chrome_band_height();
         Rect::new(
-            self.rect.origin.x + ALERT_ACCENT_WIDTH + ALERT_PADDING,
+            self.rect.origin.x + ALERT_PADDING,
             self.rect.origin.y + (band_h - ALERT_ICON_SIZE) * 0.5,
             ALERT_ICON_SIZE,
             ALERT_ICON_SIZE,
@@ -489,7 +477,7 @@ impl AlertDesc {
         self.content_rect_with_actions(&action_layout)
     }
 
-    /// Total horizontal width consumed by non-text chrome (accent bar, icon, padding, copy/close).
+    /// Total horizontal width consumed by non-text chrome (icon, padding, copy/close).
     #[must_use]
     pub fn chrome_horizontal_inset(&self) -> f32 {
         let right_inset = match (self.copyable, self.dismissible) {
@@ -500,7 +488,7 @@ impl AlertDesc {
             (false, true) => ALERT_CLOSE_MARGIN + ALERT_CLOSE_SIZE + 6.0,
             (false, false) => ALERT_PADDING,
         };
-        ALERT_ACCENT_WIDTH + ALERT_PADDING + ALERT_ICON_SIZE + 10.0 + right_inset
+        ALERT_PADDING + ALERT_ICON_SIZE + 10.0 + right_inset
     }
 
     /// Computes available horizontal text width for a given outer banner width.
@@ -1131,7 +1119,6 @@ impl AlertDesc {
         0.0,
         desc.z,
     ));
-    primitives.push(surface(desc.accent_rect(), 2.0, accent, desc.z + 1));
 
     let mut icons = Vec::new();
     let icon = desc.icon_rect();
@@ -1162,7 +1149,7 @@ impl AlertDesc {
     }
 
     let content_r = desc.content_rect_with_actions(action_layout);
-    let clip_left = (content_r.origin.x - 2.0).max(desc.rect.origin.x + ALERT_ACCENT_WIDTH);
+    let clip_left = (content_r.origin.x - 2.0).max(desc.rect.origin.x + 1.0);
     let clip_right = (content_r.max().x + 2.0)
         .min(
             desc.copy_rect()
@@ -1475,12 +1462,14 @@ mod tests {
     }
 
     #[test]
-    fn the_accent_bar_hugs_the_left_edge() {
+    fn fluent2_infobar_has_no_left_accent_bar_and_aligns_icon_to_padding() {
         let alert = desc();
-        let accent = alert.accent_rect();
-        assert_eq!(accent.origin.x, alert.rect.origin.x);
-        assert_eq!(accent.size.x, ALERT_ACCENT_WIDTH);
-        assert_eq!(accent.size.y, alert.rect.size.y);
+        let icon = alert.icon_rect();
+        assert_eq!(icon.origin.x, alert.rect.origin.x + ALERT_PADDING);
+        let output = emit_alert(1, &alert, &[], ControlState::default());
+        // 背景底板（索引 0）之后直接是圆形语义图标底圆（索引 1），不再绘制左侧 4dp 竖条。
+        assert_eq!(output.primitives[1].local_pos, [icon.origin.x, icon.origin.y]);
+        assert_eq!(output.primitives[1].size, [icon.size.x, icon.size.y]);
     }
 
     #[test]
@@ -1537,8 +1526,8 @@ mod tests {
             let alert = AlertDesc::new(Rect::new(0.0, 0.0, 400.0, 64.0), severity, "x");
             let output = emit_alert(1, &alert, &[], ControlState::default());
             let icon = alert.icon_rect();
-            // Background, accent bar, and icon circle occupy indices 0..=2; marks are 3..5.
-            let marks = &output.primitives[3..5];
+            // Background and icon circle occupy indices 0..=1; marks are 2..4.
+            let marks = &output.primitives[2..4];
             for primitive in marks {
                 let bounds = Rect::new(
                     primitive.local_pos[0],
@@ -1599,8 +1588,8 @@ mod tests {
             default_out.icons[0].source,
             IconSource::fluent(FluentIcon::Copy)
         );
-        // Background + accent bar + icon circle + 2 severity marks + copy button surface = 6.
-        assert_eq!(default_out.primitives.len(), 6);
+        // Background + icon circle + 2 severity marks + copy button surface = 5.
+        assert_eq!(default_out.primitives.len(), 5);
 
         let mut copied_alert = desc();
         copied_alert.copied = true;
@@ -1631,8 +1620,8 @@ mod tests {
                             selected,
                         };
                         let mut out = emit_alert(9, &custom_alert, &[], control);
-                        // Custom icon skips default circle + 2 marks: background + accent + copy = 3.
-                        assert_eq!(out.primitives.len(), 3);
+                        // Custom icon skips default circle + 2 marks: background + copy = 2.
+                        assert_eq!(out.primitives.len(), 2);
                         assert_eq!(out.icons.len(), 2);
                         assert_eq!(out.icons[0].rect, custom_alert.icon_rect());
                         assert_eq!(out.icons[0].options.disabled, disabled);
@@ -1648,7 +1637,7 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "Alert custom icon 24-state primitive counts diverged: {counts:?}"
         );
-        assert!(counts[0] > 3);
+        assert!(counts[0] > 2);
     }
 
     #[test]

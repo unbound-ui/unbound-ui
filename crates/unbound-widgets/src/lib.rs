@@ -1246,7 +1246,7 @@ pub use accordion::{
     emit_accordion_header,
 };
 pub use alert::{
-    ALERT_ACCENT_WIDTH, ALERT_CLOSE_SIZE, ALERT_ICON_SIZE, ALERT_PADDING, ALERT_RADIUS, AlertDesc,
+    ALERT_CLOSE_SIZE, ALERT_ICON_SIZE, ALERT_PADDING, ALERT_RADIUS, AlertDesc,
     Severity, alert_copy_node, emit_alert,
 };
 pub use alert_dialog::{
