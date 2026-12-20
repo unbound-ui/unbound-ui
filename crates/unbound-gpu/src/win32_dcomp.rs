@@ -98,7 +98,6 @@ pub fn supports_win32_dcomp(gpu: &Gpu) -> bool {
 /// 当 `WM_NCCALCSIZE` 将窗口左上角从 `(old_left, old_top)` 移动到 `(new_left, new_top)` 时，
 /// 需要将旧画面视觉节点反向平移 `(old_left - new_left, old_top - new_top)`，直至新帧呈像时原子归零。
 #[must_use]
-#[allow(clippy::cast_precision_loss)]
 pub const fn compute_dcomp_anchor_offset(
     old_left: i32,
     old_top: i32,
