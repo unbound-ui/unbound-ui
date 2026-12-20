@@ -9,11 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use unbound_app::{DevToolsPolicy, DragGuardConfig, DragGuardPreset};
 use unbound_app::prompt_decisions::{
     PROMPT_ACTION_WINDOW_CLOSE_EXIT, PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
     PROMPT_ID_WINDOW_CLOSE, PromptDecisionStore, PromptSuppressionScope,
 };
+use unbound_app::{DevToolsPolicy, DragGuardConfig, DragGuardPreset};
 use unbound_input::FocusVisualPolicy;
 use unbound_math::color::Color;
 use unbound_math::corner::{CORNER_N_MAX, CORNER_N_MIN, CORNER_N_ROUND};

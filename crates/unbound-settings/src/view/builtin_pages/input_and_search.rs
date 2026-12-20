@@ -39,7 +39,10 @@ const SHUANGPIN_SCHEME_VARIANTS: [ShuangpinScheme; 6] = [
     ShuangpinScheme::Ziguang,
 ];
 
-fn drag_guard_preset_label(preset: DragGuardPresetSetting, strings: &SettingsStrings) -> &'static str {
+fn drag_guard_preset_label(
+    preset: DragGuardPresetSetting,
+    strings: &SettingsStrings,
+) -> &'static str {
     match preset {
         DragGuardPresetSetting::Relaxed => strings.drag_guard_preset_relaxed,
         DragGuardPresetSetting::Standard => strings.drag_guard_preset_standard,
@@ -117,7 +120,9 @@ pub fn render_drag_guard_settings_group(
             |right, _| {
                 let k = mix_key(group_key, 0x201);
                 let mut next = base_enabled.clone();
-                next.drag_guard = next.drag_guard.with_enabled(!base_enabled.drag_guard.enabled);
+                next.drag_guard = next
+                    .drag_guard
+                    .with_enabled(!base_enabled.drag_guard.enabled);
                 right.unscoped(|ui| {
                     ui.bind_action(k, SettingsEvent::InputAndSearchChanged(next));
                     ui.switch(
@@ -384,7 +389,10 @@ pub fn render_drag_guard_settings_group(
                             next.drag_guard = DragGuardSettings::default();
                             right.unscoped(|u| {
                                 u.bind_action(k, SettingsEvent::InputAndSearchChanged(next));
-                                u.button(k, ButtonDesc::label(strings.drag_guard_reset_default_action));
+                                u.button(
+                                    k,
+                                    ButtonDesc::label(strings.drag_guard_reset_default_action),
+                                );
                             });
                         },
                     );

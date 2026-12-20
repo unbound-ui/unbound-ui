@@ -1206,8 +1206,7 @@ fn drag_guard_serde_defaults_clamping_and_lossless_toggle() {
     assert_eq!(clamped.min_intent_ms, MIN_DRAG_GUARD_INTENT_MS);
     assert_eq!(clamped.mutating_dwell_ms, MIN_DRAG_GUARD_TARGET_DWELL_MS);
     assert_eq!(
-        clamped.mutating_chain_dwell_ms,
-        clamped.mutating_dwell_ms,
+        clamped.mutating_chain_dwell_ms, clamped.mutating_dwell_ms,
         "chain dwell must not exceed first dwell"
     );
     assert_eq!(
@@ -1219,8 +1218,7 @@ fn drag_guard_serde_defaults_clamping_and_lossless_toggle() {
     );
 
     // 关闭开关无损保留预设与自定义微调值
-    let custom = DragGuardSettings::from_preset(DragGuardPresetSetting::Strict)
-        .with_enabled(false);
+    let custom = DragGuardSettings::from_preset(DragGuardPresetSetting::Strict).with_enabled(false);
     assert!(!custom.enabled);
     assert_eq!(custom.preset, DragGuardPresetSetting::Strict);
     assert_eq!(custom.min_intent_ms, 360);
@@ -1338,11 +1336,7 @@ fn drag_guard_schema_reset_and_search_index_hit() {
         .expect("clamp min_intent_ms");
     assert!(patch.changes[0].clamped);
     assert_eq!(
-        store
-            .builtin()
-            .input_and_search
-            .drag_guard
-            .min_intent_ms,
+        store.builtin().input_and_search.drag_guard.min_intent_ms,
         120
     );
 
@@ -1362,11 +1356,7 @@ fn drag_guard_schema_reset_and_search_index_hit() {
         vec!["input_and_search.drag_guard.min_intent_ms".to_owned()]
     );
     assert_eq!(
-        store
-            .builtin()
-            .input_and_search
-            .drag_guard
-            .min_intent_ms,
+        store.builtin().input_and_search.drag_guard.min_intent_ms,
         280
     );
     assert!(!store.builtin().input_and_search.drag_guard.enabled);
@@ -1393,11 +1383,9 @@ fn drag_guard_schema_reset_and_search_index_hit() {
     let zh_title = enabled_def.title.resolve_tag("zh-CN");
     assert!(matcher.match_text(zh_title, "防误拖拽").is_some());
     assert!(matcher.match_text(zh_title, "tz").is_some());
-    assert!(
-        enabled_def
-            .search_aliases
-            .iter()
-            .any(|a| matcher.match_text(a.resolve_tag("en-US"), "drag guard").is_some())
-    );
+    assert!(enabled_def.search_aliases.iter().any(|a| {
+        matcher
+            .match_text(a.resolve_tag("en-US"), "drag guard")
+            .is_some()
+    }));
 }
-
