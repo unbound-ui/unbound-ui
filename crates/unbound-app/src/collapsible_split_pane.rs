@@ -12,11 +12,16 @@
 use std::fmt;
 use std::sync::Arc;
 
-use unbound_anim::{CollapsiblePaneAnimator, MotionCategory, MotionPolicy};
+use unbound_anim::{
+    CollapsiblePaneAnimator, GhostPolicy, MotionCategory, MotionPolicy, MotionToken,
+    PresenceMotion, PresenceMotionOptions, PresenceSuppressionReason,
+};
 use unbound_math::Rect;
 use unbound_widgets::{DrawerSide, SplitPaneDesc, SplitSide, TreeViewState};
+use unbound_workspace::SplitOrientation;
 
 use crate::DirtyFlags;
+use crate::presence::{GhostSnapshotPayload, OrientationCrossFadeState};
 
 /// 分栏第一个面板（或过渡期外层裁切槽位）节点键掩码（与 `ViewBuilder::split_pane_with` 保持一致）。
 const SPLIT_FIRST_KEY_MASK: u64 = 0x5350_4C54_5F31u64;
@@ -90,9 +95,13 @@ pub struct CollapsiblePaneOptions {
     pub appear_on_mount: bool,
     /// 完全折叠时的保留主轴尺寸（逻辑像素）。
     ///
-    /// - `0.0`（默认）：完全收起，收敛后延迟卸载面板子树；
+    /// - `0.0`（默认）：完全收起，关闭当帧即卸载真实子树并经只读 Ghost 完成退场；
     /// - `> 0.0`：折叠为紧凑图标条，始终保持挂载并在 `[collapsed_extent, target_extent]` 之间平滑插值。
     pub collapsed_extent: f32,
+    /// 退场只读 Ghost 快照策略（默认 [`GhostPolicy::Snapshot`]）。
+    pub ghost_policy: GhostPolicy,
+    /// 是否包含外部纹理/媒体/3D/自定义绘制视口（为 `true` 时将默认 `Snapshot` 安全降级至 `ShellPlaceholder`）。
+    pub external_viewport: bool,
     /// 可选单次收敛回调：仅在面板从活跃过渡抵达终态的精确收敛帧触发一次。
     pub on_settled: Option<CollapsiblePaneSettledCallback>,
 }
@@ -102,6 +111,8 @@ impl fmt::Debug for CollapsiblePaneOptions {
         f.debug_struct("CollapsiblePaneOptions")
             .field("appear_on_mount", &self.appear_on_mount)
             .field("collapsed_extent", &self.collapsed_extent)
+            .field("ghost_policy", &self.ghost_policy)
+            .field("external_viewport", &self.external_viewport)
             .field("has_on_settled", &self.on_settled.is_some())
             .finish()
     }
@@ -126,6 +137,30 @@ impl CollapsiblePaneOptions {
     pub fn with_collapsed_extent(mut self, collapsed_extent: f32) -> Self {
         self.collapsed_extent = sanitize_non_negative(collapsed_extent);
         self
+    }
+
+    /// 显式设置退场只读 Ghost 策略。
+    #[must_use]
+    pub const fn with_ghost_policy(mut self, ghost_policy: GhostPolicy) -> Self {
+        self.ghost_policy = ghost_policy;
+        self
+    }
+
+    /// 标记面板包含外部纹理/媒体/3D/自定义绘制视口（自动将 `Snapshot` 降级为 `ShellPlaceholder`）。
+    #[must_use]
+    pub const fn with_external_viewport(mut self, external_viewport: bool) -> Self {
+        self.external_viewport = external_viewport;
+        self
+    }
+
+    /// 解析最终生效的退场 Ghost 策略。
+    #[must_use]
+    pub const fn effective_ghost_policy(&self) -> GhostPolicy {
+        if self.external_viewport && matches!(self.ghost_policy, GhostPolicy::Snapshot) {
+            GhostPolicy::ShellPlaceholder
+        } else {
+            self.ghost_policy
+        }
     }
 
     /// 注册动画收敛事件回调（仅在活跃过渡抵达终态的精确收敛帧触发一次）。
@@ -541,8 +576,10 @@ pub fn compute_collapsible_side_pane_geometry(
 
 /// 单帧步进 [`CollapsiblePaneRuntimeState`] 的结果快照。
 pub struct CollapsiblePaneStepOutcome {
-    /// 本帧是否产生可见几何变化（含精确收敛帧）。
+    /// 本帧是否产生可见几何/视觉变化（含精确收敛帧）。
     pub changed: bool,
+    /// 本帧是否需要触发 Taffy 布局重算（仅精确收敛帧或需对齐几何时为 `true`，过渡中间帧保持 `Tier1ZeroLayout`）。
+    pub needs_layout: bool,
     /// 收敛后是否仍需后续帧继续步进。
     pub still_animating: bool,
     /// 若本帧为精确收敛帧，携带终态 `open` 与待触发的收敛回调。
@@ -551,26 +588,59 @@ pub struct CollapsiblePaneStepOutcome {
 
 /// 由 [`crate::WidgetStateStore`] 与 [`crate::AppRuntime`] 全自动托管的可折叠面板运行态。
 ///
-/// 零持久化纯内存瞬态（遵循 ADR-0048 / ADR-0107 / ADR-0110）：
+/// 零持久化纯内存瞬态（遵循 ADR-0048 / ADR-0107 / ADR-0110 / ADR-0160）：
 /// - 首次挂载按 `options.appear_on_mount` 决定是否触发 220 ms `Appear`，否则静息直达；
-/// - 声明态 `open: bool` 翻转时自动触发 180 ms `Expand` 或 160 ms `Collapse`（支持中途反相等比缩放）；
-/// - `AppRuntime` 自动按 [`MotionPolicy`]（[`MotionCategory::Movement`]）步进、在 `ScopedFreeze` 切离后台时
-///   自动吸附终态、并在指针拖拽分隔条时即时抢占。
-#[derive(Default)]
+/// - 声明态 `open` 从 `true` 翻转为 `false` 且 `collapsed_extent == 0.0` 时，**当帧立即卸载真实子树**
+///   并释放 `HitRegion`/焦点，非抑制态改以只读 Ghost 快照完成退场（同键重开沿当前进度平滑反相）；
+/// - 方向切换（`Vertical ↔ Horizontal`）走只读 Ghost 交叉淡出（`scale_x = scale_y = 1.0`），
+///   与开合切换同帧并发时抢占合并为方向切换，杜绝双状态机叠加；
+/// - Push 过渡中间帧仅置 `DirtyFlags::PAINT`（`Tier1ZeroLayout`），收敛帧补 1 次布局对齐；
+/// - 配合 `ScopedFreeze` 在后台切页时自动吸附终态、并在指针拖拽分隔条时由运行时内聚抢占。
 pub struct CollapsiblePaneRuntimeState {
     animator: CollapsiblePaneAnimator,
+    ghost_exit: PresenceMotion,
+    ghost_payload: GhostSnapshotPayload,
+    orientation_fade: OrientationCrossFadeState,
     last_open: Option<bool>,
     collapsed_extent: f32,
+    effective_ghost_policy: GhostPolicy,
     on_settled: Option<CollapsiblePaneSettledCallback>,
     just_settled: bool,
+}
+
+impl Default for CollapsiblePaneRuntimeState {
+    fn default() -> Self {
+        let opts = PresenceMotionOptions::new(
+            MotionToken::OverlayEnter,
+            MotionToken::OverlayExit,
+            MotionCategory::Movement,
+            MotionCategory::SurfaceFade,
+            GhostPolicy::Snapshot,
+        );
+        Self {
+            animator: CollapsiblePaneAnimator::default(),
+            ghost_exit: PresenceMotion::settled(false, opts),
+            ghost_payload: GhostSnapshotPayload::Suppressed,
+            orientation_fade: OrientationCrossFadeState::new(),
+            last_open: None,
+            collapsed_extent: 0.0,
+            effective_ghost_policy: GhostPolicy::Snapshot,
+            on_settled: None,
+            just_settled: false,
+        }
+    }
 }
 
 impl fmt::Debug for CollapsiblePaneRuntimeState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CollapsiblePaneRuntimeState")
             .field("animator", &self.animator)
+            .field("ghost_exit", &self.ghost_exit)
+            .field("ghost_active", &self.ghost_payload.is_active())
+            .field("orientation_fade_active", &self.orientation_fade.is_active())
             .field("last_open", &self.last_open)
             .field("collapsed_extent", &self.collapsed_extent)
+            .field("effective_ghost_policy", &self.effective_ghost_policy)
             .field("just_settled", &self.just_settled)
             .field("has_on_settled", &self.on_settled.is_some())
             .finish()
@@ -578,7 +648,7 @@ impl fmt::Debug for CollapsiblePaneRuntimeState {
 }
 
 impl CollapsiblePaneRuntimeState {
-    /// 根据声明式 `open` 与 [`CollapsiblePaneOptions`] 同步运行态。
+    /// 根据声明式 `open` 与 [`CollapsiblePaneOptions`] 同步运行态（兼容旧调用方，无方向切换语义）。
     ///
     /// 若 `MotionPolicy` 要求 0ms 瞬切且本次同步触发了状态切换，则返回需立即触发的收敛回调与终态 `open`。
     pub fn sync_declarative(
@@ -587,42 +657,173 @@ impl CollapsiblePaneRuntimeState {
         options: &CollapsiblePaneOptions,
         policy: MotionPolicy,
     ) -> Option<(bool, CollapsiblePaneSettledCallback)> {
+        self.sync_declarative_split(
+            open,
+            None,
+            options,
+            policy,
+            PresenceSuppressionReason::NONE,
+            Rect::ZERO,
+        )
+    }
+
+    /// 完整分栏同步入口：支持关闭当帧卸载 + 只读 Ghost 退场、同键反相重开、
+    /// 方向切换（`Vertical ↔ Horizontal`）Ghost 交叉淡出及并发抢占合并。
+    pub fn sync_declarative_split(
+        &mut self,
+        open: bool,
+        orientation: Option<SplitOrientation>,
+        options: &CollapsiblePaneOptions,
+        policy: MotionPolicy,
+        suppression: PresenceSuppressionReason,
+        bounds: Rect,
+    ) -> Option<(bool, CollapsiblePaneSettledCallback)> {
         self.collapsed_extent = sanitize_non_negative(options.collapsed_extent);
+        self.effective_ghost_policy = options.effective_ghost_policy();
         self.on_settled = options.on_settled.clone();
         self.just_settled = false;
 
-        let should_snap = policy.should_snap_for(MotionCategory::Movement, false);
+        let ghost_policy = self.effective_ghost_policy;
+        let orientation_changed = orientation.is_some_and(|ori| {
+            self.orientation_fade
+                .sync_orientation(ori, ghost_policy, policy, suppression, bounds, &[])
+        });
+
+        let should_snap_move = policy.should_snap_for(MotionCategory::Movement, false);
+
+        // 并发方向切换 + 开合变化：抢占合并为方向切换交叉淡出，禁止双状态机叠加。
+        if orientation_changed {
+            self.last_open = Some(open);
+            self.animator.snap_to(if open { 1.0 } else { 0.0 });
+            self.ghost_exit.snap_to(open);
+            self.ghost_payload.clear();
+            if !self.orientation_fade.is_active() {
+                self.just_settled = true;
+                return self.on_settled.clone().map(|cb| (open, cb));
+            }
+            return None;
+        }
+
+        let ghost_opts = PresenceMotionOptions::new(
+            MotionToken::OverlayEnter,
+            MotionToken::OverlayExit,
+            MotionCategory::Movement,
+            MotionCategory::SurfaceFade,
+            ghost_policy,
+        );
 
         match self.last_open {
             None => {
                 self.last_open = Some(open);
                 if open && options.appear_on_mount {
-                    if should_snap {
+                    if should_snap_move || suppression.suppresses_enter() {
                         self.animator = CollapsiblePaneAnimator::settled(1.0);
+                        self.ghost_exit = PresenceMotion::settled(true, ghost_opts);
+                        self.ghost_payload.clear();
                         self.just_settled = true;
                         return self.on_settled.clone().map(|cb| (true, cb));
                     }
                     self.animator = CollapsiblePaneAnimator::settled(0.0);
                     self.animator.appear();
+                    self.ghost_exit = PresenceMotion::settled(true, ghost_opts);
+                    self.ghost_payload.clear();
                 } else {
                     self.animator = CollapsiblePaneAnimator::settled(if open { 1.0 } else { 0.0 });
+                    self.ghost_exit = PresenceMotion::settled(open, ghost_opts);
+                    self.ghost_payload.clear();
                 }
                 None
             }
             Some(prev_open) if prev_open != open => {
                 self.last_open = Some(open);
-                if should_snap {
-                    self.animator.snap_to(if open { 1.0 } else { 0.0 });
-                    self.just_settled = true;
-                    return self.on_settled.clone().map(|cb| (open, cb));
+                if open {
+                    // 同键在退场未收敛时重开：从当前 Ghost 退场进度平滑反相切回入场。
+                    let reopen_from = if self.ghost_exit.is_active() {
+                        let p = self.ghost_exit.raw_progress();
+                        let _ = self.ghost_exit.reverse_to_enter(
+                            MotionCategory::Movement,
+                            MotionCategory::SurfaceFade,
+                            policy,
+                            suppression,
+                        );
+                        self.ghost_payload.clear();
+                        Some(p)
+                    } else {
+                        self.ghost_exit.snap_to(true);
+                        self.ghost_payload.clear();
+                        None
+                    };
+                    if should_snap_move || suppression.suppresses_enter() {
+                        self.animator.snap_to(1.0);
+                        self.ghost_exit.snap_to(true);
+                        self.just_settled = true;
+                        return self.on_settled.clone().map(|cb| (true, cb));
+                    }
+                    if let Some(p) = reopen_from {
+                        self.animator.snap_to(p);
+                    }
+                    self.animator.set_expanded(true);
+                    None
+                } else if self.collapsed_extent > 0.0 {
+                    // 紧凑图标条模式：保持挂载，平滑插值至 collapsed_extent。
+                    self.ghost_exit.snap_to(false);
+                    self.ghost_payload.clear();
+                    if should_snap_move || suppression.suppresses_exit() {
+                        self.animator.snap_to(0.0);
+                        self.just_settled = true;
+                        return self.on_settled.clone().map(|cb| (false, cb));
+                    }
+                    self.animator.set_expanded(false);
+                    None
+                } else {
+                    // 全收起模式（ADR-0160）：关闭当帧立即卸载真实子树（animator 瞬切 0.0），
+                    // 非抑制态且策略允许时改以只读 Ghost 快照完成退场。
+                    let start_progress = self.animator.progress().clamp(0.0, 1.0);
+                    self.animator.snap_to(0.0);
+                    if should_snap_move
+                        || suppression.suppresses_exit()
+                        || !ghost_policy.allows_ghost()
+                    {
+                        self.ghost_exit.snap_to(false);
+                        self.ghost_payload.clear();
+                        self.just_settled = true;
+                        return self.on_settled.clone().map(|cb| (false, cb));
+                    }
+                    self.ghost_exit = PresenceMotion::settled(start_progress > 0.01, ghost_opts);
+                    let outcome = self.ghost_exit.reverse_to_exit(
+                        MotionCategory::Movement,
+                        MotionCategory::SurfaceFade,
+                        policy,
+                        suppression,
+                    );
+                    if outcome.keep_animating {
+                        self.ghost_payload =
+                            GhostSnapshotPayload::capture_for_policy(ghost_policy, bounds, &[]);
+                        None
+                    } else {
+                        self.ghost_payload.clear();
+                        self.just_settled = true;
+                        self.on_settled.clone().map(|cb| (false, cb))
+                    }
                 }
-                self.animator.set_expanded(open);
-                None
             }
             Some(_) => {
-                if self.animator.is_animating() && should_snap {
-                    let target_open = self.animator.is_expanded_target();
+                if self.is_transitioning()
+                    && (should_snap_move
+                        || (!open && !ghost_policy.allows_ghost() && self.collapsed_extent == 0.0)
+                        || suppression.should_snap_for_target(open))
+                {
+                    let target_open = if self.orientation_fade.is_active() {
+                        open
+                    } else if self.ghost_exit.is_active() {
+                        self.ghost_exit.target_present()
+                    } else {
+                        self.animator.is_expanded_target()
+                    };
                     self.animator.snap_to(if target_open { 1.0 } else { 0.0 });
+                    self.ghost_exit.snap_to(target_open);
+                    self.ghost_payload.clear();
+                    self.orientation_fade.snap();
                     self.just_settled = true;
                     return self.on_settled.clone().map(|cb| (target_open, cb));
                 }
@@ -632,22 +833,54 @@ impl CollapsiblePaneRuntimeState {
     }
 
     /// 在 `AppRuntime` 帧循环中推进 `dt` 秒。
+    ///
+    /// - 过渡中间帧仅请求 `DirtyFlags::PAINT`（`needs_layout = false`，`Tier1ZeroLayout`）；
+    /// - 精确收敛帧置 `needs_layout = true` 补 1 次布局对齐并触发单次 `on_settled` 回调。
     pub fn step(&mut self, dt: f32, policy: MotionPolicy) -> CollapsiblePaneStepOutcome {
-        let was_animating = self.animator.is_animating();
-        if !was_animating {
+        let was_transitioning = self.is_transitioning();
+        if !was_transitioning {
             self.just_settled = false;
             return CollapsiblePaneStepOutcome {
                 changed: false,
+                needs_layout: false,
                 still_animating: false,
                 settled: None,
             };
         }
 
-        let changed = self.animator.step(dt, policy);
-        let still_animating = self.animator.is_animating();
+        let mut changed = false;
+        let (ori_changed, ori_still) = self.orientation_fade.step(dt, policy);
+        changed |= ori_changed;
+
+        let anim_changed = if self.animator.is_animating() {
+            self.animator.step(dt, policy)
+        } else {
+            false
+        };
+        changed |= anim_changed;
+        let anim_still = self.animator.is_animating();
+
+        let ghost_still = if self.ghost_exit.is_active() {
+            let outcome = self.ghost_exit.step(
+                dt,
+                MotionCategory::Movement,
+                MotionCategory::SurfaceFade,
+                policy,
+                PresenceSuppressionReason::NONE,
+            );
+            changed = true;
+            if outcome.clear_ghost || !outcome.keep_animating {
+                self.ghost_payload.clear();
+            }
+            outcome.keep_animating
+        } else {
+            false
+        };
+
+        let still_animating = ori_still || anim_still || ghost_still;
         let settled = if changed && !still_animating {
             self.just_settled = true;
-            let target_open = self.animator.is_expanded_target();
+            let target_open = self.last_open.unwrap_or_else(|| self.animator.is_expanded_target());
             Some((target_open, self.on_settled.clone()))
         } else {
             self.just_settled = false;
@@ -656,6 +889,7 @@ impl CollapsiblePaneRuntimeState {
 
         CollapsiblePaneStepOutcome {
             changed,
+            needs_layout: changed && !still_animating,
             still_animating,
             settled,
         }
@@ -663,11 +897,18 @@ impl CollapsiblePaneRuntimeState {
 
     /// 供 `ScopedFreeze` 后台切页调用：立即吸附至当前目标终态，防止后台页空转。
     pub fn snap_to_target(&mut self) -> bool {
-        if !self.animator.is_animating() {
+        if !self.is_transitioning() {
             return false;
         }
-        let target = self.animator.target();
+        let target = if let Some(open) = self.last_open {
+            if open { 1.0 } else { 0.0 }
+        } else {
+            self.animator.target()
+        };
         self.animator.snap_to(target);
+        self.ghost_exit.snap_to(target >= 0.5);
+        self.ghost_payload.clear();
+        self.orientation_fade.snap();
         self.just_settled = false;
         true
     }
@@ -675,12 +916,15 @@ impl CollapsiblePaneRuntimeState {
     /// 供运行时分隔条拖拽抢占调用：若当前处于过渡态，立即吸附至 `1.0` 展开终态并返回 `true`。
     pub fn preempt_to_expanded(&mut self) -> bool {
         let progress = self.animator.progress();
-        let in_transition = self.animator.is_animating()
+        let in_transition = self.is_transitioning()
             || (progress > SETTLED_EPSILON && progress < 1.0 - SETTLED_EPSILON);
         if !in_transition {
             return false;
         }
         self.animator.snap_to(1.0);
+        self.ghost_exit.snap_to(true);
+        self.ghost_payload.clear();
+        self.orientation_fade.snap();
         self.last_open = Some(true);
         self.just_settled = false;
         true
@@ -692,16 +936,52 @@ impl CollapsiblePaneRuntimeState {
         &self.animator
     }
 
-    /// 当前是否处于活跃展开/折叠/入场过渡中。
+    /// 当前是否处于活跃展开/折叠/入场/Ghost退场/方向切换过渡中。
     #[must_use]
     pub const fn is_transitioning(&self) -> bool {
         self.animator.is_animating()
+            || self.ghost_exit.is_active()
+            || self.orientation_fade.is_active()
+    }
+
+    /// 当前是否正在执行关闭后的只读 Ghost 退场动画。
+    #[must_use]
+    pub const fn is_ghost_exiting(&self) -> bool {
+        self.ghost_exit.is_active()
+    }
+
+    /// 当前是否正在执行方向切换（`Vertical ↔ Horizontal`）交叉淡出。
+    #[must_use]
+    pub const fn is_orientation_fading(&self) -> bool {
+        self.orientation_fade.is_active()
+    }
+
+    /// 只读访问当前方向切换交叉淡出状态。
+    #[must_use]
+    pub const fn orientation_fade(&self) -> &OrientationCrossFadeState {
+        &self.orientation_fade
+    }
+
+    /// 只读访问当前退场 Ghost 载荷。
+    #[must_use]
+    pub const fn ghost_payload(&self) -> &GhostSnapshotPayload {
+        &self.ghost_payload
     }
 
     /// 返回当前归一化展开进度（`0.0..=1.0`）。
     #[must_use]
     pub fn progress(&self) -> f32 {
-        self.animator.progress()
+        if self.ghost_exit.is_active() {
+            self.ghost_exit.raw_progress()
+        } else {
+            self.animator.progress()
+        }
+    }
+
+    /// 返回当前生效的退场 Ghost 策略。
+    #[must_use]
+    pub const fn effective_ghost_policy(&self) -> GhostPolicy {
+        self.effective_ghost_policy
     }
 
     /// 最近一次同步或步进是否刚好抵达终态。

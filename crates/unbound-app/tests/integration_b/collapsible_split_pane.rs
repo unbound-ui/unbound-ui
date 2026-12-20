@@ -213,10 +213,12 @@ fn collapsible_split_pane_first_side_declarative_lifecycle_and_zero_idle_wakeups
     assert!(rt.has_active_animations());
     assert!(first_mounted.load(Ordering::Relaxed));
 
-    // 2. 步进 20ms：外层裁切槽位绕过 min_first 钳制，内层定宽锁定 target_extent，主内容区 Push 推挤。
+    // 2. 步进 20ms：中间帧保持 Tier1ZeroLayout（仅 DirtyFlags::PAINT，无 LAYOUT 重排），
+    //    外层裁切槽位绕过 min_first 钳制，内层定宽锁定 target_extent，主内容区 Push 推挤。
     let target_extent = (1000.0 - 6.0) * 0.30;
     let mid_dirty = step_frame(&mut rt, 0.02);
-    assert!(mid_dirty.contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT));
+    assert!(mid_dirty.contains(DirtyFlags::PAINT));
+    assert!(!mid_dirty.contains(DirtyFlags::LAYOUT));
     let mid_progress = rt.collapsible_pane_progress(SPLIT_KEY).expect("progress");
     assert!(mid_progress > 0.0 && mid_progress < 1.0);
 
@@ -232,7 +234,7 @@ fn collapsible_split_pane_first_side_declarative_lifecycle_and_zero_idle_wakeups
     assert!((second_rect.origin.x - spacer_rect.max().x).abs() < 1.0);
     assert!((second_rect.width() - (1000.0 - slot_rect.width() - 6.0)).abs() < 1.0);
 
-    // 3. 步进至精确收敛帧：交还静态 SplitPane 零像素跳变，触发一次 on_settled(true)。
+    // 3. 步进至精确收敛帧：补 1 次 LAYOUT 对齐交还静态 SplitPane 零像素跳变，触发一次 on_settled(true)。
     let settle_dirty = step_frame(&mut rt, 0.25);
     assert!(settle_dirty.contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT));
     assert!(!rt.is_pane_transitioning(SPLIT_KEY));
@@ -251,15 +253,18 @@ fn collapsible_split_pane_first_side_declarative_lifecycle_and_zero_idle_wakeups
     assert_eq!(idle_dirty, DirtyFlags::NONE);
     assert!(!rt.has_active_animations());
 
-    // 5. 声明态翻转 open = false -> 自动触发 160ms Collapse，收敛后延迟卸载 first。
+    // 5. 声明态翻转 open = false -> 当帧立即卸载真实子树 first 并经只读 Ghost 退场，收敛后停表。
     rt.state_mut().open = false;
     rt.invalidate();
     rt.frame(0.0);
     assert!(rt.is_pane_transitioning(SPLIT_KEY));
-    let _ = step_frame(&mut rt, 0.08);
-    assert!(first_mounted.load(Ordering::Relaxed));
+    assert!(!first_mounted.load(Ordering::Relaxed));
+    let exit_mid_dirty = step_frame(&mut rt, 0.08);
+    assert!(exit_mid_dirty.contains(DirtyFlags::PAINT));
+    assert!(!exit_mid_dirty.contains(DirtyFlags::LAYOUT));
+    assert!(!first_mounted.load(Ordering::Relaxed));
 
-    let _ = step_frame(&mut rt, 0.12);
+    let _ = step_frame(&mut rt, 0.20);
     assert!(!rt.is_pane_transitioning(SPLIT_KEY));
     assert!(!first_mounted.load(Ordering::Relaxed));
     assert_eq!(*settled_log.lock().expect("lock"), vec![true, false]);
