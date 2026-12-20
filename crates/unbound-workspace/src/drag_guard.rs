@@ -5,7 +5,7 @@
 //!
 //! 四层正交防误触架构：
 //! 1. **起拖消歧层（Source Gate）**：高风险载荷默认 `8.0dp`（重排 `6.0dp`），保留 `280ms` 双击防抖护栏并在位移 `>= 18.0dp` 时提前解锁，越阈值即刻跟手预览；
-//! 2. **意图武装层（Intent Arming Guard）**：越阈值后进入 `Arming` 态，须同时满足拖拽持续时长 `>= 220ms` 且有效离原点位移 `>= 16.0dp` 才晋升 `Armed`，未武装松手裁决 `AccidentalQuickRelease`；
+//! 2. **意图武装层（Intent Arming Guard）**：越阈值后进入 `Arming` 态，须同时满足拖拽持续时长 `>= 280ms` 且有效离原点位移 `>= 16.0dp` 才晋升 `Armed`，未武装松手裁决 `AccidentalQuickRelease`；
 //! 3. **目标切换防抖与分级停留层（Target Dwell + Risk-Tiered Hold）**：切换稳定 [`DropTargetId`] 重置驻留计时，按 [`DropSafetyClass`] 分级执行停留门控（含 `3500ms` 连拖记忆窗口，且 `Copy` 语义自动将 `Mutating` 降档为 `Reversible`）；
 //! 4. **原点取消与自落拦截层（Origin Cancel Zone & Self-Drop Guard）**：落回原点 `<= 14.0dp` 裁决 `ReturnedToOrigin`，落点与源条目或源容器同源裁决 `SelfDrop`。
 //!
@@ -34,7 +34,7 @@ pub const DEFAULT_GUARD_REORDER_DRAG_START_DP: f64 = 6.0;
 pub const DEFAULT_GUARD_DOUBLE_CLICK_EARLY_UNLOCK_DP: f64 = 18.0;
 
 /// `DataPayload` 意图武装最小拖拽持续时长（ms）。
-pub const DEFAULT_GUARD_INTENT_MS: u64 = 220;
+pub const DEFAULT_GUARD_INTENT_MS: u64 = 280;
 
 /// `LayoutReorder` 意图武装最小拖拽持续时长（ms）。
 pub const DEFAULT_GUARD_REORDER_INTENT_MS: u64 = 120;
@@ -52,10 +52,10 @@ pub const DEFAULT_GUARD_DESTRUCTIVE_HOLD_MS: u64 = 500;
 pub const DEFAULT_GUARD_DESTRUCTIVE_CHAIN_HOLD_MS: u64 = 200;
 
 /// `Mutating` 变更落点首次停留确认时长（ms）。
-pub const DEFAULT_GUARD_MUTATING_DWELL_MS: u64 = 120;
+pub const DEFAULT_GUARD_MUTATING_DWELL_MS: u64 = 220;
 
 /// `Mutating` 变更落点连拖窗口内停留确认时长（ms）。
-pub const DEFAULT_GUARD_MUTATING_CHAIN_DWELL_MS: u64 = 80;
+pub const DEFAULT_GUARD_MUTATING_CHAIN_DWELL_MS: u64 = 140;
 
 /// `Reversible` 可逆落点首次停留确认时长（ms）。
 pub const DEFAULT_GUARD_REVERSIBLE_DWELL_MS: u64 = 60;
@@ -141,7 +141,7 @@ pub enum DragGuardProfile {
     InteractiveMenu,
 }
 
-/// 框架级防误触拖拽守卫灵敏度预设（严禁提供 `Off` 或 `Disabled` 档位）。
+/// 框架级防误触拖拽守卫灵敏度预设（与 [`DragGuardConfig::enabled`] 显式开关正交，严禁提供 `Off` 或 `Disabled` 档位）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum DragGuardPreset {
     /// 默认平衡档位（ADR-0140 标准参数）。
@@ -193,7 +193,7 @@ pub enum DragGuardVisualState {
 pub enum DragGuardCancelReason {
     /// 当前无活跃拖拽会话或尚未越过起拖阈值（保留单击语义）。
     NotDragging,
-    /// 在 `Arming` 意图武装阶段提前松手（拦截 80–219ms 或短距快速误甩）。
+    /// 在 `Arming` 意图武装阶段提前松手（拦截 80–279ms 或短距快速误甩）。
     AccidentalQuickRelease,
     /// 指针在目标落点上的稳定驻留时长未达到该风险等级所需阈值（拦截末帧擦边误落或高危误松手）。
     TargetDwellNotMet,
@@ -211,10 +211,16 @@ pub enum DragGuardCancelReason {
 // 纯内存可序列化配置与构造期安全下限钳制（ADR-0062 / ADR-0140）
 // ============================================================================
 
+const fn default_true() -> bool {
+    true
+}
+
 /// 反序列化中介结构，确保外部 JSON/TOML 恢复配置时同样强制执行安全下限钳制。
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(default)]
 struct DragGuardConfigRaw {
+    #[serde(default = "default_true")]
+    enabled: bool,
     drag_start_dp: f64,
     reorder_drag_start_dp: f64,
     double_click_guard_ms: u64,
@@ -238,6 +244,7 @@ impl Default for DragGuardConfigRaw {
     fn default() -> Self {
         let std_cfg = DragGuardConfig::from_preset(DragGuardPreset::Standard);
         Self {
+            enabled: std_cfg.enabled,
             drag_start_dp: std_cfg.drag_start_dp,
             reorder_drag_start_dp: std_cfg.reorder_drag_start_dp,
             double_click_guard_ms: std_cfg.double_click_guard_ms,
@@ -263,6 +270,8 @@ impl Default for DragGuardConfigRaw {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(from = "DragGuardConfigRaw")]
 pub struct DragGuardConfig {
+    #[serde(default = "default_true")]
+    enabled: bool,
     drag_start_dp: f64,
     reorder_drag_start_dp: f64,
     double_click_guard_ms: u64,
@@ -291,6 +300,7 @@ impl Default for DragGuardConfig {
 impl From<DragGuardConfigRaw> for DragGuardConfig {
     fn from(raw: DragGuardConfigRaw) -> Self {
         Self {
+            enabled: raw.enabled,
             drag_start_dp: raw.drag_start_dp,
             reorder_drag_start_dp: raw.reorder_drag_start_dp,
             double_click_guard_ms: raw.double_click_guard_ms,
@@ -329,6 +339,7 @@ impl DragGuardConfig {
     pub const fn from_preset(preset: DragGuardPreset) -> Self {
         match preset {
             DragGuardPreset::Standard => Self {
+                enabled: true,
                 drag_start_dp: DEFAULT_GUARD_DRAG_START_DP,
                 reorder_drag_start_dp: DEFAULT_GUARD_REORDER_DRAG_START_DP,
                 double_click_guard_ms: DEFAULT_DOUBLE_CLICK_GUARD_MS,
@@ -348,25 +359,27 @@ impl DragGuardConfig {
                 external_reversible_dwell_ms: DEFAULT_GUARD_EXTERNAL_REVERSIBLE_DWELL_MS,
             },
             DragGuardPreset::Strict => Self {
+                enabled: true,
                 drag_start_dp: 10.0,
                 reorder_drag_start_dp: 8.0,
                 double_click_guard_ms: 320,
                 double_click_early_unlock_dp: 22.0,
-                min_intent_ms: 320,
+                min_intent_ms: 360,
                 reorder_min_intent_ms: 180,
                 min_intent_distance_dp: 22.0,
                 origin_cancel_radius_dp: 18.0,
                 chain_window_ms: 2500,
                 destructive_hold_ms: 700,
                 destructive_chain_hold_ms: 350,
-                mutating_dwell_ms: 200,
-                mutating_chain_dwell_ms: 120,
+                mutating_dwell_ms: 300,
+                mutating_chain_dwell_ms: 180,
                 reversible_dwell_ms: 100,
                 reversible_chain_dwell_ms: 60,
                 external_mutating_dwell_ms: 120,
                 external_reversible_dwell_ms: 60,
             },
             DragGuardPreset::Relaxed => Self {
+                enabled: true,
                 drag_start_dp: 6.0,
                 reorder_drag_start_dp: 5.0,
                 double_click_guard_ms: 220,
@@ -386,6 +399,25 @@ impl DragGuardConfig {
                 external_reversible_dwell_ms: 40,
             },
         }
+    }
+
+    /// 创建一个关闭时间与位移防误触门控的配置（仍保留 `DropCommitGrant`、自落拦截、目标校验与显式取消底线）。
+    #[must_use]
+    pub const fn disabled() -> Self {
+        Self::from_preset(DragGuardPreset::Standard).with_enabled(false)
+    }
+
+    /// 设置防误触时间与位移门控开关（保留原有预设与微调参数，重新开启可无损恢复）。
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// 返回防误触时间与位移门控开关状态。
+    #[must_use]
+    pub const fn enabled(&self) -> bool {
+        self.enabled
     }
 
     /// 强制对全部配置项执行安全下限钳制，杜绝构造出零延迟或绕过门控的非法配置。
@@ -801,6 +833,11 @@ impl DragGuardSession {
     /// 运行期更新配置（自动经 [`DragGuardConfig::sanitized`] 执行安全下限钳制）。
     pub fn set_config(&mut self, config: DragGuardConfig) {
         self.config = config.sanitized();
+        if !self.config.enabled
+            && matches!(self.phase, DragGuardPhase::Pending | DragGuardPhase::Arming)
+        {
+            self.phase = DragGuardPhase::Armed;
+        }
     }
 
     /// 返回当前拖拽档案。
@@ -884,13 +921,17 @@ impl DragGuardSession {
         self.source_item_id = source_item_id;
         self.source_container_id = source_container_id;
 
-        self.phase = match profile {
-            DragGuardProfile::DirectManipulation
-            | DragGuardProfile::WorkspaceTopology
-            | DragGuardProfile::ExternalInbound => DragGuardPhase::Armed,
-            DragGuardProfile::LayoutReorder
-            | DragGuardProfile::DataPayload
-            | DragGuardProfile::InteractiveMenu => DragGuardPhase::Pending,
+        self.phase = if !self.config.enabled {
+            DragGuardPhase::Armed
+        } else {
+            match profile {
+                DragGuardProfile::DirectManipulation
+                | DragGuardProfile::WorkspaceTopology
+                | DragGuardProfile::ExternalInbound => DragGuardPhase::Armed,
+                DragGuardProfile::LayoutReorder
+                | DragGuardProfile::DataPayload
+                | DragGuardProfile::InteractiveMenu => DragGuardPhase::Pending,
+            }
         };
         self.phase
     }
@@ -1202,6 +1243,10 @@ impl DragGuardSession {
         if self.phase != DragGuardPhase::Arming {
             return;
         }
+        if !self.config.enabled {
+            self.phase = DragGuardPhase::Armed;
+            return;
+        }
         let elapsed = now_ms.saturating_sub(self.drag_started_at_ms);
         let ready = match self.profile {
             DragGuardProfile::DataPayload => {
@@ -1222,6 +1267,9 @@ impl DragGuardSession {
     /// 计算当前档案对应的意图武装最小时长（ms）。
     #[must_use]
     const fn required_intent_ms(&self) -> u64 {
+        if !self.config.enabled {
+            return 0;
+        }
         match self.profile {
             DragGuardProfile::DataPayload => self.config.min_intent_ms,
             DragGuardProfile::LayoutReorder => self.config.reorder_min_intent_ms,
@@ -1235,6 +1283,9 @@ impl DragGuardSession {
     /// 按当前档案、有效安全分级与连拖记忆窗口计算所需目标停留确认时长（ms）。
     #[must_use]
     const fn required_dwell_ms_for(&self, effective_safety: DropSafetyClass, now_ms: u64) -> u64 {
+        if !self.config.enabled {
+            return 0;
+        }
         let in_chain = self.in_fast_chain_window(now_ms);
         match self.profile {
             DragGuardProfile::DirectManipulation
@@ -1289,10 +1340,11 @@ impl DragGuardSession {
     /// 当前档案是否启用原点取消区。
     #[must_use]
     const fn uses_origin_cancel(&self) -> bool {
-        matches!(
-            self.profile,
-            DragGuardProfile::DataPayload | DragGuardProfile::LayoutReorder
-        )
+        self.config.enabled
+            && matches!(
+                self.profile,
+                DragGuardProfile::DataPayload | DragGuardProfile::LayoutReorder
+            )
     }
 
     /// 当前档案是否启用自落拦截。
@@ -1386,7 +1438,7 @@ mod tests {
             DropCommitVerdict::Cancel(DragGuardCancelReason::NotDragging)
         );
 
-        // 2. 越过 8.0dp 立即进入 Arming（允许跟手预览），但 219ms 即使位移 40dp 松手仍被拦截。
+        // 2. 越过 8.0dp 立即进入 Arming（允许跟手预览），但 279ms 即使位移 40dp 松手仍被拦截。
         guard.begin_pointer_down(
             DragGuardProfile::DataPayload,
             [0.0, 0.0],
@@ -1405,11 +1457,11 @@ mod tests {
         );
         guard.update_hover(Some(target), &resp, 2_100);
         assert_eq!(
-            guard.evaluate_release([40.0, 0.0], Some(target), &resp, 2_229),
+            guard.evaluate_release([40.0, 0.0], Some(target), &resp, 2_289),
             DropCommitVerdict::Cancel(DragGuardCancelReason::AccidentalQuickRelease)
         );
 
-        // 3. 时长满 220ms 但位移仅 15.9dp（< 16.0dp）仍保持 Arming，松手拦截。
+        // 3. 时长满 280ms 但位移仅 15.9dp（< 16.0dp）仍保持 Arming，松手拦截。
         guard.begin_pointer_down(
             DragGuardProfile::DataPayload,
             [0.0, 0.0],
@@ -1430,7 +1482,7 @@ mod tests {
     }
 
     #[test]
-    fn intent_arming_promotes_at_220ms_and_16dp_and_projects_visual_state() {
+    fn intent_arming_promotes_at_280ms_and_16dp_and_projects_visual_state() {
         let mut guard = DragGuardSession::new();
         let target = DropTargetId::new(200);
         let resp = accept(DropEffect::Move, DropSafetyClass::Mutating);
@@ -1451,36 +1503,36 @@ mod tests {
             DragGuardPhase::Arming
         );
         assert_eq!(
-            guard.visual_state(1_120),
+            guard.visual_state(1_150),
             Some(DragGuardVisualState::Arming { progress: 0.5 })
         );
 
-        // 位移达 16.0dp 但时长差 1ms（219ms）仍为 Arming。
+        // 位移达 16.0dp 但时长差 1ms（279ms）仍为 Arming。
         assert_eq!(
-            guard.on_pointer_move([16.0, 0.0], 1_229),
+            guard.on_pointer_move([16.0, 0.0], 1_289),
             DragGuardPhase::Arming
         );
-        // 精确 220ms + 16.0dp -> 晋升 Armed。
-        assert_eq!(guard.tick(1_230), DragGuardPhase::Armed);
-        assert_eq!(guard.visual_state(1_230), Some(DragGuardVisualState::Armed));
+        // 精确 280ms + 16.0dp -> 晋升 Armed。
+        assert_eq!(guard.tick(1_290), DragGuardPhase::Armed);
+        assert_eq!(guard.visual_state(1_290), Some(DragGuardVisualState::Armed));
 
-        // 悬停 Mutating 目标未满 120ms -> DwellConfirming，满 120ms -> Armed 并签发凭证。
-        guard.update_hover(Some(target), &resp, 1_230);
+        // 悬停 Mutating 目标未满 220ms -> DwellConfirming，满 220ms -> Armed 并签发凭证。
+        guard.update_hover(Some(target), &resp, 1_290);
         assert_eq!(
-            guard.visual_state(1_290),
+            guard.visual_state(1_400),
             Some(DragGuardVisualState::DwellConfirming {
                 progress: 0.5,
                 destructive: false,
             })
         );
-        assert_eq!(guard.visual_state(1_350), Some(DragGuardVisualState::Armed));
-        let verdict = guard.evaluate_release([24.0, 0.0], Some(target), &resp, 1_350);
+        assert_eq!(guard.visual_state(1_510), Some(DragGuardVisualState::Armed));
+        let verdict = guard.evaluate_release([24.0, 0.0], Some(target), &resp, 1_510);
         let grant = verdict.into_grant().expect("must issue DropCommitGrant");
         assert_eq!(grant.target_id(), target);
         assert_eq!(grant.effect(), DropEffect::Move);
         assert_eq!(grant.declared_safety(), DropSafetyClass::Mutating);
         assert_eq!(grant.effective_safety(), DropSafetyClass::Mutating);
-        assert_eq!(grant.issued_at_ms(), 1_350);
+        assert_eq!(grant.issued_at_ms(), 1_510);
     }
 
     #[test]
@@ -1500,23 +1552,23 @@ mod tests {
             None,
         );
         guard.on_pointer_move([30.0, 0.0], 1_010);
-        assert_eq!(guard.tick(1_230), DragGuardPhase::Armed);
+        assert_eq!(guard.tick(1_290), DragGuardPhase::Armed);
 
-        // 在 folder_a 停留满 200ms 已就绪。
-        guard.update_hover(Some(folder_a), &resp_a, 1_230);
-        assert_eq!(guard.visual_state(1_430), Some(DragGuardVisualState::Armed));
+        // 在 folder_a 停留满 220ms 已就绪。
+        guard.update_hover(Some(folder_a), &resp_a, 1_290);
+        assert_eq!(guard.visual_state(1_510), Some(DragGuardVisualState::Armed));
 
         // 末帧 16ms 擦过回收站并松手 -> 切换目标重置计时，拦截！
-        guard.update_hover(Some(trash), &resp_trash, 1_430);
+        guard.update_hover(Some(trash), &resp_trash, 1_510);
         assert_eq!(
-            guard.visual_state(1_446),
+            guard.visual_state(1_526),
             Some(DragGuardVisualState::DwellConfirming {
                 progress: 16.0 / 500.0,
                 destructive: true,
             })
         );
         assert_eq!(
-            guard.evaluate_release([80.0, 0.0], Some(trash), &resp_trash, 1_446),
+            guard.evaluate_release([80.0, 0.0], Some(trash), &resp_trash, 1_526),
             DropCommitVerdict::Cancel(DragGuardCancelReason::TargetDwellNotMet)
         );
     }
@@ -1530,10 +1582,10 @@ mod tests {
         let destructive = accept(DropEffect::Move, DropSafetyClass::Destructive);
         guard.begin_pointer_down(DragGuardProfile::DataPayload, [0.0, 0.0], 0, 1, None, None);
         guard.on_pointer_move([20.0, 0.0], 10);
-        guard.tick(230);
-        guard.update_hover(Some(target), &destructive, 230);
+        guard.tick(290);
+        guard.update_hover(Some(target), &destructive, 290);
         assert_eq!(
-            guard.evaluate_release([20.0, 0.0], Some(target), &destructive, 729),
+            guard.evaluate_release([20.0, 0.0], Some(target), &destructive, 789),
             DropCommitVerdict::Cancel(DragGuardCancelReason::TargetDwellNotMet)
         );
 
@@ -1546,11 +1598,11 @@ mod tests {
             None,
         );
         guard.on_pointer_move([20.0, 0.0], 1_010);
-        guard.tick(1_230);
-        guard.update_hover(Some(target), &destructive, 1_230);
+        guard.tick(1_290);
+        guard.update_hover(Some(target), &destructive, 1_290);
         assert!(
             guard
-                .evaluate_release([20.0, 0.0], Some(target), &destructive, 1_730)
+                .evaluate_release([20.0, 0.0], Some(target), &destructive, 1_790)
                 .is_commit()
         );
 
@@ -1564,10 +1616,10 @@ mod tests {
             None,
         );
         guard.on_pointer_move([20.0, 0.0], 2_010);
-        guard.tick(2_230);
-        guard.update_hover(Some(target), &destructive, 2_230);
+        guard.tick(2_290);
+        guard.update_hover(Some(target), &destructive, 2_290);
         assert_eq!(
-            guard.evaluate_release([20.0, 0.0], Some(target), &destructive, 2_429),
+            guard.evaluate_release([20.0, 0.0], Some(target), &destructive, 2_489),
             DropCommitVerdict::Cancel(DragGuardCancelReason::TargetDwellNotMet)
         );
 
@@ -1580,15 +1632,15 @@ mod tests {
             None,
         );
         guard.on_pointer_move([20.0, 0.0], 2_510);
-        guard.tick(2_730);
-        guard.update_hover(Some(target), &destructive, 2_730);
+        guard.tick(2_790);
+        guard.update_hover(Some(target), &destructive, 2_790);
         assert!(
             guard
-                .evaluate_release([20.0, 0.0], Some(target), &destructive, 2_930)
+                .evaluate_release([20.0, 0.0], Some(target), &destructive, 2_990)
                 .is_commit()
         );
 
-        // 3. 连拖窗口内 Mutating(Move) 为 80ms，Mutating(Copy) 自动降档为 Reversible 40ms。
+        // 3. 连拖窗口内 Mutating(Move) 为 140ms，Mutating(Copy) 自动降档为 Reversible 40ms。
         let mutating_move = accept(DropEffect::Move, DropSafetyClass::Mutating);
         guard.begin_pointer_down(
             DragGuardProfile::DataPayload,
@@ -1599,10 +1651,10 @@ mod tests {
             None,
         );
         guard.on_pointer_move([20.0, 0.0], 3_110);
-        guard.tick(3_330);
-        guard.update_hover(Some(target), &mutating_move, 3_330);
+        guard.tick(3_390);
+        guard.update_hover(Some(target), &mutating_move, 3_390);
         assert_eq!(
-            guard.evaluate_release([20.0, 0.0], Some(target), &mutating_move, 3_409),
+            guard.evaluate_release([20.0, 0.0], Some(target), &mutating_move, 3_529),
             DropCommitVerdict::Cancel(DragGuardCancelReason::TargetDwellNotMet)
         );
 
@@ -1616,10 +1668,10 @@ mod tests {
             None,
         );
         guard.on_pointer_move([20.0, 0.0], 3_510);
-        guard.tick(3_730);
-        guard.update_hover(Some(target), &mutating_copy, 3_730);
+        guard.tick(3_790);
+        guard.update_hover(Some(target), &mutating_copy, 3_790);
         let grant = guard
-            .evaluate_release([20.0, 0.0], Some(target), &mutating_copy, 3_770)
+            .evaluate_release([20.0, 0.0], Some(target), &mutating_copy, 3_830)
             .into_grant()
             .expect("Copy downgrade must satisfy 40ms chain dwell");
         assert_eq!(grant.declared_safety(), DropSafetyClass::Mutating);
@@ -1635,10 +1687,10 @@ mod tests {
             None,
         );
         guard.on_pointer_move([20.0, 0.0], 9_010);
-        guard.tick(9_230);
-        guard.update_hover(Some(target), &mutating_copy, 9_230);
+        guard.tick(9_290);
+        guard.update_hover(Some(target), &mutating_copy, 9_290);
         assert_eq!(
-            guard.evaluate_release([20.0, 0.0], Some(target), &mutating_copy, 9_289),
+            guard.evaluate_release([20.0, 0.0], Some(target), &mutating_copy, 9_349),
             DropCommitVerdict::Cancel(DragGuardCancelReason::TargetDwellNotMet)
         );
 
@@ -1652,11 +1704,11 @@ mod tests {
             None,
         );
         guard.on_pointer_move([20.0, 0.0], 10_010);
-        guard.tick(10_230);
-        guard.update_hover(Some(target), &destructive_copy, 10_230);
+        guard.tick(10_290);
+        guard.update_hover(Some(target), &destructive_copy, 10_290);
         assert_eq!(guard.current_required_dwell_ms(), Some(500));
         assert_eq!(
-            guard.evaluate_release([20.0, 0.0], Some(target), &destructive_copy, 10_729),
+            guard.evaluate_release([20.0, 0.0], Some(target), &destructive_copy, 10_789),
             DropCommitVerdict::Cancel(DragGuardCancelReason::TargetDwellNotMet)
         );
 
@@ -1671,10 +1723,10 @@ mod tests {
             None,
         );
         guard.on_pointer_move([20.0, 0.0], 12_010);
-        guard.tick(12_230);
+        guard.tick(12_290);
         assert!(
             guard
-                .evaluate_release([20.0, 0.0], Some(target), &menu_resp, 12_230)
+                .evaluate_release([20.0, 0.0], Some(target), &menu_resp, 12_290)
                 .is_commit()
         );
     }
@@ -1697,15 +1749,15 @@ mod tests {
             Some(src_container),
         );
         guard.on_pointer_move([140.0, 100.0], 1_010);
-        assert_eq!(guard.tick(1_230), DragGuardPhase::Armed);
-        guard.update_hover(Some(other), &resp, 1_230);
-        guard.on_pointer_move([114.0, 100.0], 1_300);
+        assert_eq!(guard.tick(1_290), DragGuardPhase::Armed);
+        guard.update_hover(Some(other), &resp, 1_290);
+        guard.on_pointer_move([114.0, 100.0], 1_360);
         assert_eq!(
-            guard.visual_state(1_300),
+            guard.visual_state(1_360),
             Some(DragGuardVisualState::OriginCancel)
         );
         assert_eq!(
-            guard.evaluate_release([114.0, 100.0], Some(other), &resp, 1_300),
+            guard.evaluate_release([114.0, 100.0], Some(other), &resp, 1_360),
             DropCommitVerdict::Cancel(DragGuardCancelReason::ReturnedToOrigin)
         );
 
@@ -1719,10 +1771,10 @@ mod tests {
             Some(src_container),
         );
         guard.on_pointer_move([140.0, 100.0], 2_010);
-        guard.tick(2_230);
-        guard.update_hover(Some(src_item), &resp, 2_230);
+        guard.tick(2_290);
+        guard.update_hover(Some(src_item), &resp, 2_290);
         assert_eq!(
-            guard.evaluate_release([140.0, 100.0], Some(src_item), &resp, 2_350),
+            guard.evaluate_release([140.0, 100.0], Some(src_item), &resp, 2_410),
             DropCommitVerdict::Cancel(DragGuardCancelReason::SelfDrop)
         );
 
@@ -1736,10 +1788,10 @@ mod tests {
             Some(src_container),
         );
         guard.on_pointer_move([140.0, 100.0], 3_010);
-        guard.tick(3_230);
-        guard.update_hover(Some(src_container), &resp, 3_230);
+        guard.tick(3_290);
+        guard.update_hover(Some(src_container), &resp, 3_290);
         assert_eq!(
-            guard.evaluate_release([140.0, 100.0], Some(src_container), &resp, 3_350),
+            guard.evaluate_release([140.0, 100.0], Some(src_container), &resp, 3_410),
             DropCommitVerdict::Cancel(DragGuardCancelReason::SelfDrop)
         );
     }
@@ -1817,7 +1869,7 @@ mod tests {
         assert!(guard.can_start_outbound_external_drag(true));
 
         // 进入 Armed 后，跨本进程窗与折返原窗绝不回退 Arming。
-        assert_eq!(guard.tick(1_230), DragGuardPhase::Armed);
+        assert_eq!(guard.tick(1_290), DragGuardPhase::Armed);
         guard.notify_window_transition(false);
         assert_eq!(guard.phase(), DragGuardPhase::Armed);
         assert!(guard.can_start_outbound_external_drag(false));
@@ -2033,15 +2085,224 @@ mod tests {
             MIN_GUARD_TARGET_DWELL_MS
         );
 
-        // 3. 三档预设序列化往返保持一致，且 Strict > Standard > Relaxed 严格单调。
+        // 3. 三档预设精确参数、序列化往返保持一致，且 Relaxed < Standard < Strict 严格单调。
         let strict = DragGuardConfig::from_preset(DragGuardPreset::Strict);
         let standard = DragGuardConfig::from_preset(DragGuardPreset::Standard);
         let relaxed = DragGuardConfig::from_preset(DragGuardPreset::Relaxed);
+        assert!(strict.enabled());
+        assert!(standard.enabled());
+        assert!(relaxed.enabled());
+        assert_eq!(relaxed.min_intent_ms(), 140);
+        assert_eq!(relaxed.mutating_dwell_ms(), 80);
+        assert_eq!(relaxed.mutating_chain_dwell_ms(), 50);
+        assert_eq!(standard.min_intent_ms(), 280);
+        assert_eq!(standard.mutating_dwell_ms(), 220);
+        assert_eq!(standard.mutating_chain_dwell_ms(), 140);
+        assert_eq!(strict.min_intent_ms(), 360);
+        assert_eq!(strict.mutating_dwell_ms(), 300);
+        assert_eq!(strict.mutating_chain_dwell_ms(), 180);
         assert!(strict.min_intent_ms() > standard.min_intent_ms());
         assert!(standard.min_intent_ms() > relaxed.min_intent_ms());
+        assert!(strict.mutating_dwell_ms() > standard.mutating_dwell_ms());
+        assert!(standard.mutating_dwell_ms() > relaxed.mutating_dwell_ms());
+        assert!(strict.mutating_chain_dwell_ms() > standard.mutating_chain_dwell_ms());
+        assert!(standard.mutating_chain_dwell_ms() > relaxed.mutating_chain_dwell_ms());
         let roundtrip: DragGuardConfig =
             serde_json::from_str(&serde_json::to_string(&standard).expect("serialize"))
                 .expect("deserialize");
         assert_eq!(roundtrip, standard);
+    }
+
+    #[test]
+    fn disabled_config_skips_timing_and_distance_gates_but_preserves_safety_invariants() {
+        let mut guard = DragGuardSession::with_config(DragGuardConfig::disabled());
+        let src_item = DropTargetId::new(11);
+        let src_container = DropTargetId::new(12);
+        let other = DropTargetId::new(13);
+        let accept_destructive = accept(DropEffect::Move, DropSafetyClass::Destructive);
+
+        // 1. 起拖直接 Armed，跳过位移阈值、意图时长、停留确认与原点取消区，仍签发 DropCommitGrant。
+        assert_eq!(
+            guard.begin_pointer_down(
+                DragGuardProfile::DataPayload,
+                [100.0, 100.0],
+                1_000,
+                1,
+                Some(src_item),
+                Some(src_container),
+            ),
+            DragGuardPhase::Armed
+        );
+        assert_eq!(guard.visual_state(1_000), Some(DragGuardVisualState::Armed));
+        guard.update_hover(Some(other), &accept_destructive, 1_000);
+        assert_eq!(guard.current_required_dwell_ms(), Some(0));
+        let grant = guard
+            .evaluate_release([101.0, 100.0], Some(other), &accept_destructive, 1_001)
+            .into_grant()
+            .expect("disabled guard must still issue DropCommitGrant");
+        assert_eq!(grant.target_id(), other);
+        assert_eq!(grant.effective_safety(), DropSafetyClass::Destructive);
+
+        // 2. 自落（源条目与源容器）仍强制拦截 SelfDrop。
+        guard.begin_pointer_down(
+            DragGuardProfile::DataPayload,
+            [100.0, 100.0],
+            2_000,
+            1,
+            Some(src_item),
+            Some(src_container),
+        );
+        assert_eq!(
+            guard.evaluate_release([120.0, 100.0], Some(src_item), &accept_destructive, 2_001),
+            DropCommitVerdict::Cancel(DragGuardCancelReason::SelfDrop)
+        );
+
+        guard.begin_pointer_down(
+            DragGuardProfile::DataPayload,
+            [100.0, 100.0],
+            3_000,
+            1,
+            Some(src_item),
+            Some(src_container),
+        );
+        assert_eq!(
+            guard.evaluate_release(
+                [120.0, 100.0],
+                Some(src_container),
+                &accept_destructive,
+                3_001
+            ),
+            DropCommitVerdict::Cancel(DragGuardCancelReason::SelfDrop)
+        );
+
+        // 3. 目标拒绝/缺失目标标识仍强制拦截 TargetRejected。
+        guard.begin_pointer_down(
+            DragGuardProfile::DataPayload,
+            [100.0, 100.0],
+            4_000,
+            1,
+            Some(src_item),
+            Some(src_container),
+        );
+        assert_eq!(
+            guard.evaluate_release([120.0, 100.0], None, &accept_destructive, 4_001),
+            DropCommitVerdict::Cancel(DragGuardCancelReason::TargetRejected)
+        );
+
+        guard.begin_pointer_down(
+            DragGuardProfile::DataPayload,
+            [100.0, 100.0],
+            5_000,
+            1,
+            Some(src_item),
+            Some(src_container),
+        );
+        assert_eq!(
+            guard.evaluate_release(
+                [120.0, 100.0],
+                Some(other),
+                &DropResponse::Reject {
+                    reason: "unsupported".to_owned()
+                },
+                5_001
+            ),
+            DropCommitVerdict::Cancel(DragGuardCancelReason::TargetRejected)
+        );
+
+        // 4. 显式取消语义依然生效。
+        guard.begin_pointer_down(
+            DragGuardProfile::DataPayload,
+            [100.0, 100.0],
+            6_000,
+            1,
+            Some(src_item),
+            Some(src_container),
+        );
+        assert_eq!(guard.cancel(), DragGuardCancelReason::ExplicitCancel);
+        assert_eq!(guard.phase(), DragGuardPhase::Idle);
+        assert_eq!(
+            guard.evaluate_release([120.0, 100.0], Some(other), &accept_destructive, 6_001),
+            DropCommitVerdict::Cancel(DragGuardCancelReason::NotDragging)
+        );
+
+        // 5. 会话中途关闭开关可立即晋升 Pending/Arming 至 Armed。
+        let mut mid = DragGuardSession::new();
+        assert_eq!(
+            mid.begin_pointer_down(
+                DragGuardProfile::DataPayload,
+                [0.0, 0.0],
+                7_000,
+                1,
+                None,
+                None,
+            ),
+            DragGuardPhase::Pending
+        );
+        mid.set_config(DragGuardConfig::disabled());
+        assert_eq!(mid.phase(), DragGuardPhase::Armed);
+        assert!(
+            mid.evaluate_release([1.0, 0.0], Some(other), &accept_destructive, 7_001)
+                .is_commit()
+        );
+    }
+
+    #[test]
+    fn enabled_roundtrip_preserves_preset_and_custom_tuning_losslessly() {
+        let custom = DragGuardConfig::from_preset(DragGuardPreset::Strict)
+            .with_drag_start_dp(12.5)
+            .with_intent_guard(420, 26.0)
+            .with_mutating_dwell_ms(340, 210);
+        let disabled = custom.with_enabled(false);
+        assert!(!disabled.enabled());
+        assert_eq!(disabled.drag_start_dp(), 12.5);
+        assert_eq!(disabled.min_intent_ms(), 420);
+        assert_eq!(disabled.mutating_dwell_ms(), 340);
+        assert_eq!(disabled.mutating_chain_dwell_ms(), 210);
+
+        let reenabled = disabled.with_enabled(true);
+        assert_eq!(reenabled, custom);
+        assert!(reenabled.enabled());
+    }
+
+    #[test]
+    fn legacy_json_without_enabled_defaults_to_true_and_clamps_invalid_values() {
+        let legacy_json = r#"{
+            "drag_start_dp": 2.0,
+            "min_intent_ms": 50,
+            "mutating_dwell_ms": 10
+        }"#;
+        let parsed: DragGuardConfig =
+            serde_json::from_str(legacy_json).expect("must deserialize legacy json");
+        assert!(parsed.enabled());
+        assert_eq!(parsed.drag_start_dp(), MIN_GUARD_DRAG_START_DP);
+        assert_eq!(parsed.min_intent_ms(), MIN_GUARD_INTENT_MS);
+        assert_eq!(parsed.mutating_dwell_ms(), MIN_GUARD_TARGET_DWELL_MS);
+
+        let explicit_false_json = r#"{
+            "enabled": false,
+            "drag_start_dp": 0.0,
+            "min_intent_ms": 0,
+            "mutating_dwell_ms": 0
+        }"#;
+        let parsed_disabled: DragGuardConfig =
+            serde_json::from_str(explicit_false_json).expect("must deserialize disabled json");
+        assert!(!parsed_disabled.enabled());
+        assert_eq!(parsed_disabled.drag_start_dp(), MIN_GUARD_DRAG_START_DP);
+        assert_eq!(parsed_disabled.min_intent_ms(), MIN_GUARD_INTENT_MS);
+        assert_eq!(
+            parsed_disabled.mutating_dwell_ms(),
+            MIN_GUARD_TARGET_DWELL_MS
+        );
+
+        let inf_nan = DragGuardConfig::default()
+            .with_drag_start_dp(f64::INFINITY)
+            .with_origin_cancel_radius_dp(f64::NEG_INFINITY)
+            .with_double_click_guard(100, f64::NAN);
+        assert!(inf_nan.drag_start_dp().is_finite());
+        assert!(inf_nan.origin_cancel_radius_dp().is_finite());
+        assert!(inf_nan.double_click_early_unlock_dp().is_finite());
+        assert!(inf_nan.drag_start_dp() >= MIN_GUARD_DRAG_START_DP);
+        assert!(inf_nan.origin_cancel_radius_dp() >= MIN_GUARD_ORIGIN_CANCEL_RADIUS_DP);
+        assert!(inf_nan.double_click_early_unlock_dp() >= MIN_GUARD_DOUBLE_CLICK_EARLY_UNLOCK_DP);
     }
 }
