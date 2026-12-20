@@ -476,7 +476,7 @@ pub(crate) fn input_drag_guard_min_intent_ms() -> (LocalizedText, LocalizedText)
         ),
         (
             "Minimum drag duration in milliseconds before a release can commit (floor: 120 ms)",
-            "越过起拖阈值后允许提交落盘前所需的最小拖拽时长（下限 120 ms）",
+            "越过起拖阈值后允许确认放置前所需的最小拖拽时长（下限 120 ms）",
             "越過起拖閾值後允許提交落盤前所需的最小拖曳時長（下限 120 ms）",
             "ドロップ確定を許可するまでの最小ドラッグ継続時間（下限 120 ms）",
             "드롭 확정을 허용하기 전 필요한 최소 드래그 지속 시간(하한 120 ms)",
