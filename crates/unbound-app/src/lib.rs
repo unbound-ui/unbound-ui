@@ -13877,7 +13877,10 @@ impl<'a> ViewBuilder<'a> {
             .max(0.0);
         let visible = list.visible_range(scroll_y, viewport_rect.height(), overscan);
 
-        let desc = layout.column().flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
+        let mut desc = layout.column().flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
+        if desc.min_height == Dim::AUTO {
+            desc.min_height = Dim::px(0.0);
+        }
         let (_, scroll_node) = self.reconcile_node(key, desc, core::panic::Location::caller());
         self.world.set_debug_meta_if_absent(
             scroll_node,
@@ -13987,9 +13990,11 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let mut desc = RawNodeDesc::container()
             .width(Dim::percent(100.0))
-            .height(Dim::percent(100.0));
-        // 满高容器在纵向父容器里必须禁止收缩，否则同层还有其它满高兄弟时会被压扁。
-        desc.flex_shrink = 0.0;
+            .height(Dim::fr(1.0));
+        // 使用 flex_basis=0 / flex_grow=1 并显式归零 min_height 与允许收缩，
+        // 防止嵌套在 flex_grow 列容器内时被数千像素内容撑开导致 max_scroll_y == 0。
+        desc.min_height = Dim::px(0.0);
+        desc.flex_shrink = 1.0;
         self.virtual_list_fixed_with(
             key,
             desc,
@@ -42578,6 +42583,91 @@ mod tests {
             rt.world().len()
         );
     }
+
+    #[test]
+    fn virtual_list_fixed_in_flex_grow_column_bounds_viewport_and_scrolls_down() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use unbound_widgets::{ButtonDesc, FixedVirtualList};
+
+        const LIST_KEY: u64 = 4201;
+        struct NestedFlexVirtApp {
+            list: FixedVirtualList,
+            calls: Arc<AtomicUsize>,
+        }
+        impl Application for NestedFlexVirtApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), v: &mut ViewBuilder<'_>) {
+                self.calls.store(0, Ordering::SeqCst);
+                let root = RawNodeDesc::container()
+                    .width(Dim::px(400.0))
+                    .height(Dim::px(400.0))
+                    .column();
+                v.container(4200, root, |outer| {
+                    let mut flex_col = RawNodeDesc::container()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::fr(1.0))
+                        .column();
+                    flex_col.flex_grow = 1.0;
+                    outer.container(4202, flex_col, |inner| {
+                        inner.virtual_list_fixed(
+                            LIST_KEY,
+                            &self.list,
+                            LayoutTransitionConfig::new(),
+                            |idx| idx as u64 + 1,
+                            |row, idx, item_rect| {
+                                self.calls.fetch_add(1, Ordering::SeqCst);
+                                row.button(
+                                    mix_key(4300, idx as u64),
+                                    ButtonDesc::new(
+                                        Rect::new(0.0, 0.0, item_rect.width(), item_rect.height()),
+                                        "Row",
+                                    ),
+                                );
+                            },
+                        );
+                    });
+                });
+            }
+        }
+
+        // 200 行 × 32px = 6400px，远大于 400px 视口。
+        let list = FixedVirtualList::new(200, 32.0);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = NestedFlexVirtApp {
+            list,
+            calls: Arc::clone(&calls),
+        };
+        let mut rt = AppRuntime::new(app, Vec2::new(400.0, 400.0));
+        let _ = rt.frame(0.0);
+
+        let list_rect = rt
+            .widget_rect(LIST_KEY)
+            .expect("virtual_list_fixed scroll node must have laid out rect");
+        assert!(
+            list_rect.height() <= 400.5,
+            "virtual_list_fixed viewport height should be bounded by parent (<= 400px), got {}",
+            list_rect.height()
+        );
+        assert!(
+            calls.load(Ordering::SeqCst) < 40,
+            "expected only visible window rows to be built, got {}",
+            calls.load(Ordering::SeqCst)
+        );
+
+        let _ = rt.wheel(Vec2::new(200.0, 200.0), Vec2::new(0.0, -3.0));
+        let _ = rt.frame(0.0);
+        let scroll_y =
+            rt.with_state::<unbound_widgets::ScrollState, _>(LIST_KEY, |st| st.offset().y);
+        assert!(
+            scroll_y > 0.0,
+            "downward wheel inside flex_grow column must advance scroll_y > 0, got {scroll_y}"
+        );
+    }
+
 
     #[test]
     fn overlay_layer_z_places_tooltip_in_topmost_and_shares_popup_stack_order() {

@@ -10,13 +10,13 @@ use unbound_widgets::{
     ColumnSpec, ControlState, DAG_LANE_COLUMN_AUTO_MAX_WIDTH, DAG_LANE_PITCH_BALANCED,
     DAG_LANE_PITCH_COMPACT, DAG_ROW_HEIGHT_BALANCED, DAG_ROW_HEIGHT_COMPACT,
     DAG_STROKE_WIDTH_HIGH_CONTRAST, DAG_STROKE_WIDTH_STANDARD, DagEdgeSegment, DagInputNode,
-    DagLayoutEngine, DagNodeGlyph, DagNodeId, DagTableDensity, DagTableDesc, DagTableEvent,
-    DagTableRow, DagTableState, EdgeStyle, INLINE_BADGE_DEFAULT_MAX_COLUMN_RATIO,
+    DagLayoutEngine, DagNodeGlyph, DagNodeId, DagPassthroughScratch, DagTableDensity, DagTableDesc,
+    DagTableEvent, DagTableRow, DagTableState, EdgeStyle, INLINE_BADGE_DEFAULT_MAX_COLUMN_RATIO,
     INLINE_BADGE_DEFAULT_MAX_WIDTH, InlineBadgeItem, InlineBadgeStripDesc, LaneColorSlot,
     LaneIndex, PersistKey, RowEmphasis, ScrollPersistence, SelectionModifiers,
     dag_lane_resize_node, dag_row_node, emit_dag_table, emit_inline_badge_strip,
     inline_badge_overflow_node, measure_inline_badge_strip, merge_passthrough_runs,
-    recommended_lane_column_width,
+    merge_passthrough_runs_into, recommended_lane_column_width,
 };
 
 /// 等宽模拟文本测量器（每字符 7.0 逻辑像素），提供稳定可重复的几何测试基线。
@@ -771,3 +771,129 @@ fn row_emphasis_exposes_distinct_visual_semantics_and_reexports_are_domain_agnos
     };
     assert_eq!(jump.z_order(), 4);
 }
+
+#[test]
+fn dag_table_transparent_background_omits_solid_base_and_falls_back_in_high_contrast() {
+    let sample = sample_dag_layout();
+    let rows: Vec<DagTableRow<'_>> = sample
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(index, layout)| DagTableRow {
+            index,
+            layout,
+            emphasis: RowEmphasis::Normal,
+            cell_glyphs: &[],
+        })
+        .collect();
+    let state = DagTableState::new();
+    let solid_desc = DagTableDesc::new(
+        Rect::new(0.0, 0.0, 800.0, 320.0),
+        vec![ColumnSpec::new("Summary", 400.0)],
+        ScrollPersistence::Ephemeral,
+    );
+    assert!(!solid_desc.transparent_background);
+
+    let transparent_desc = solid_desc.clone().with_transparent_background(true);
+    let trans_out = emit_dag_table(
+        2001,
+        &transparent_desc,
+        &state,
+        rows.len(),
+        sample.max_lanes,
+        &rows,
+        &[],
+        ControlState::default(),
+    );
+    assert!(
+        trans_out
+            .surfaces
+            .iter()
+            .all(|s| s.surface_override != Some(SurfaceOverride::Style(SurfaceStyle::Solid))),
+        "transparent mode must not emit SurfaceStyle::Solid override"
+    );
+    assert!(
+        trans_out
+            .surfaces
+            .iter()
+            .any(|s| s.surface_override == Some(SurfaceOverride::Style(SurfaceStyle::Translucent))),
+        "transparent mode should emit SurfaceStyle::Translucent override"
+    );
+    // 全屏表底与每行不透明底板均已省略，图元数应严格小于默认实底模式（至少少 1 + visible_rows）。
+    let solid_out = emit_dag_table(
+        2001,
+        &solid_desc,
+        &state,
+        rows.len(),
+        sample.max_lanes,
+        &rows,
+        &[],
+        ControlState::default(),
+    );
+    assert!(
+        trans_out.primitives.len() + 1 + rows.len() <= solid_out.primitives.len(),
+        "transparent mode should omit full-rect surface and per-row opaque base fills"
+    );
+
+    // 透底模式下仍保留 1px 表头底线与选中态指示条，且表头底色切换为半透明 `CHROME_SURFACE`。
+    assert!(
+        trans_out
+            .primitives
+            .iter()
+            .any(|p| p.fill_token_or_uv == u32::from(Token::CHROME_SURFACE.raw())),
+        "transparent mode header should use Token::CHROME_SURFACE"
+    );
+
+    // 高对比度模式开启时，即使 `transparent_background = true` 也必须强制回退至实底。
+    let hc_trans_desc = transparent_desc.with_high_contrast(true);
+    let hc_trans_out = emit_dag_table(
+        2001,
+        &hc_trans_desc,
+        &state,
+        rows.len(),
+        sample.max_lanes,
+        &rows,
+        &[],
+        ControlState::default(),
+    );
+    assert!(
+        hc_trans_out
+            .surfaces
+            .iter()
+            .any(|s| s.surface_override == Some(SurfaceOverride::Style(SurfaceStyle::Solid))),
+        "high-contrast mode must force fallback to SurfaceStyle::Solid"
+    );
+    assert_eq!(hc_trans_out.primitives.len(), solid_out.primitives.len());
+}
+
+#[test]
+fn merge_passthrough_runs_into_matches_allocating_version_and_reuses_scratch() {
+    let sample = sample_dag_layout();
+    let rows: Vec<DagTableRow<'_>> = sample
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(index, layout)| DagTableRow {
+            index,
+            layout,
+            emphasis: RowEmphasis::Normal,
+            cell_glyphs: &[],
+        })
+        .collect();
+
+    let expected = merge_passthrough_runs(&rows);
+    let mut scratch = DagPassthroughScratch::new();
+    let mut actual = Vec::new();
+    // 连续复用两次，验证清空与残留状态隔离。
+    merge_passthrough_runs_into(&rows, &mut scratch, &mut actual);
+    assert_eq!(actual, expected);
+
+    let sub = &rows[1..rows.len().min(4)];
+    let expected_sub = merge_passthrough_runs(sub);
+    merge_passthrough_runs_into(sub, &mut scratch, &mut actual);
+    assert_eq!(actual, expected_sub);
+
+    merge_passthrough_runs_into(&[], &mut scratch, &mut actual);
+    assert!(actual.is_empty());
+}
+
