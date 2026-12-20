@@ -140,7 +140,7 @@ pub struct LightweightGpuTiming {
 /// - 模糊 Pass 起止标记缺失或无效时仅将 `blur_pass_ms` 置为 `None`，不影响整帧耗时。
 #[expect(
     clippy::too_many_arguments,
-    reason = "纯函数无状态解析需要同时传入起止标记、原始滴答切片与设备位宽/周期参数"
+    reason = "stateless pure resolver requires explicit query indices, raw ticks, valid bits, and timestamp period"
 )]
 #[must_use]
 pub fn resolve_lightweight_gpu_timing(
