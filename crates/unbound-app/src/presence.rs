@@ -1,4 +1,4 @@
-//! 无节点纯状态机 Presence 原语、祖先过渡抑制广播上下文与动态多栏一等原语（ADR-0160）。
+//! 无节点纯状态机 Presence 原语、祖先过渡抑制广播上下文与动态多栏一等原语（ADR-0161）。
 //!
 //! 本模块与 [`unbound_anim::presence`] 分层协作，不修改 `overlay_motion`、`layout_pending/`
 //! 或 `flyout`，并与 [`crate::collapsible_split_pane`] 共享统一的退场 Ghost 策略与抑制语义：

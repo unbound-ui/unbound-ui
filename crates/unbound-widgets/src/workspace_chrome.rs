@@ -2849,7 +2849,7 @@ pub struct WorkspaceDockingPreviewSpec {
 
 /// Fluent 2 分屏预览叠加层动效状态机（`OverlayMotionKind::Fade` + `120ms` ease-out 矩形插值）。
 ///
-/// 完整遵循五分类正交 [`MotionPolicy`]（ADR-0123 / ADR-0160）：
+/// 完整遵循五分类正交 [`MotionPolicy`]（ADR-0123 / ADR-0161）：
 /// - 透明度淡入淡出归属 [`MotionCategory::SurfaceFade`]；
 /// - 预览矩形象限切换 ease-out 插值归属 [`MotionCategory::Movement`]；
 /// - 单分类关闭时仅退化对应通道；`enabled == false`、`reduced_motion == true` 或双关时退化为 `0ms` 瞬切；

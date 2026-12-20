@@ -701,6 +701,7 @@ pub fn sync_showcase_shell_from_store(state: &mut GalleryState, ctx: &mut AppCon
     }
     ctx.set_locale_enum(resolved_locale);
 
+    ctx.set_devtools_policy(devtools_policy);
     if devtools_policy == unbound_settings::DevToolsPolicy::Disabled {
         state.show_devtools = false;
     }
@@ -762,10 +763,11 @@ pub fn apply_settings_event_to_showcase(
                 state.show_devtools = true;
             }
         }
-        SettingsEvent::DevToolsPolicyChanged(policy)
-            if *policy == unbound_settings::DevToolsPolicy::Disabled =>
-        {
-            state.show_devtools = false;
+        SettingsEvent::DevToolsPolicyChanged(policy) => {
+            ctx.set_devtools_policy(*policy);
+            if *policy == unbound_settings::DevToolsPolicy::Disabled {
+                state.show_devtools = false;
+            }
         }
         _ => {}
     }

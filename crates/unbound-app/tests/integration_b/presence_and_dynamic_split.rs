@@ -1,4 +1,4 @@
-//! L2 无头集成测试：验证 ADR-0160 / #2486 新增原语与不变量：
+//! L2 无头集成测试：验证 ADR-0161 / #2486 新增原语与不变量：
 //! - `use_presence_motion` 零 `UiWorld` 节点、零布局槽位，与 `collapsible_side_pane` 共享底层状态机；
 //! - `TransitionScopeContext` 自动向子树广播 `is_in_layout_transition()` 并抑制下游次级 FLIP；
 //! - `collapsible_split_pane` 关闭当帧卸载 + 只读 Ghost 退场、同键反相重开、方向切换交叉淡出

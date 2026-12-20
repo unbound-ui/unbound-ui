@@ -92,8 +92,6 @@ pub struct FrameHitMetrics {
     pub scale_permille: AtomicU32,
     /// 自定义边框钩子是否处于激活状态。
     pub active: AtomicBool,
-    /// 是否在 `WM_NCACTIVATE` 中强制向 DWM 传递 `WPARAM(1)`，以锁定 Mica/Acrylic 激活态外观。
-    pub lock_mica_active: AtomicBool,
     /// Whether full-client-area DWM backdrop frame extension `(-1, -1, -1, -1)` is active.
     pub backdrop_extended: AtomicBool,
     /// Cached `DWMWA_SYSTEMBACKDROP_TYPE` value when `backdrop_extended` is `true`.
@@ -116,7 +114,6 @@ impl core::fmt::Debug for FrameHitMetrics {
             .field("title_bar_height", &self.title_bar_height)
             .field("scale_permille", &self.scale_permille)
             .field("active", &self.active)
-            .field("lock_mica_active", &self.lock_mica_active)
             .field("backdrop_extended", &self.backdrop_extended)
             .field("backdrop_material_raw", &self.backdrop_material_raw)
             .field("first_show_refreshed", &self.first_show_refreshed)
@@ -132,7 +129,6 @@ impl FrameHitMetrics {
         Self {
             scale_permille: AtomicU32::new(1000),
             active: AtomicBool::new(true),
-            lock_mica_active: AtomicBool::new(false),
             backdrop_extended: AtomicBool::new(false),
             backdrop_material_raw: AtomicI32::new(
                 WindowBackdropMaterial::None.dwm_backdrop_type_raw(),
@@ -161,11 +157,6 @@ impl FrameHitMetrics {
         hook: Option<std::sync::Arc<dyn crate::resize::Win32CompositionHook>>,
     ) {
         crate::resize::store_composition_hook(&self.composition_hook, hook);
-    }
-
-    /// 设置云母/亚克力激活态锁定开关：为 `true` 时在 `WM_NCACTIVATE` 中强制传递 `WPARAM(1)`。
-    pub fn set_lock_mica_active(&self, lock: bool) {
-        self.lock_mica_active.store(lock, Ordering::Release);
     }
 
     /// 更新覆盖层窗口的动态鼠标穿透策略。
@@ -863,16 +854,10 @@ pub(crate) mod win32 {
                                 if IsIconic(hwnd).as_bool() {
                                     return DefSubclassProc(hwnd, msg, wparam, lparam);
                                 }
-                                let effective_wparam =
-                                    if metrics.lock_mica_active.load(Ordering::Acquire) {
-                                        WPARAM(1)
-                                    } else {
-                                        wparam
-                                    };
                                 call_def_without_caption_style(
                                     hwnd,
                                     msg,
-                                    effective_wparam,
+                                    wparam,
                                     LPARAM(-1),
                                     |h, m, w, l| DefSubclassProc(h, m, w, l),
                                 )
@@ -974,12 +959,6 @@ pub(crate) mod win32 {
         map.get(&hwnd).cloned()
     }
 
-    /// 查询指定窗口是否启用了 Mica/Acrylic 激活态锁定。
-    pub(crate) fn is_mica_active_locked(hwnd: isize) -> bool {
-        subclass_metrics(hwnd)
-            .is_some_and(|metrics| metrics.lock_mica_active.load(Ordering::Acquire))
-    }
-
     /// 进程内无边框窗口 DWM 配置注册表（按窗口记录圆角偏好与 1px 阴影开关）。
     fn borderless_dwm_config_registry() -> &'static Mutex<HashMap<isize, BorderlessDwmConfig>> {
         static REGISTRY: OnceLock<Mutex<HashMap<isize, BorderlessDwmConfig>>> = OnceLock::new();
@@ -1052,7 +1031,6 @@ pub(crate) mod win32 {
                     WindowBackdropMaterial::None.dwm_backdrop_type_raw(),
                     Ordering::Release,
                 );
-                metrics.lock_mica_active.store(false, Ordering::Release);
             }
             let hwnd_ptr = hwnd_from_isize(hwnd);
             let none_val = WindowBackdropMaterial::None.dwm_backdrop_type_raw();

@@ -14,7 +14,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Instant;
 
 use unbound_abi::{NodeFlags, NodeTag};
-use unbound_devtools::DevToolsStrings;
+use unbound_devtools::{DevToolsSnapshot, DevToolsStrings};
 use unbound_gpu::capture::DualLayerEpoch;
 use unbound_gpu::snapshot::clamp_roi_physical;
 use unbound_gpu::vk::Format;
@@ -457,30 +457,13 @@ fn is_semantic_or_control_container(world: &UiWorld, id: NodeId) -> bool {
     let Some(meta) = world.debug_meta(id) else {
         return false;
     };
-    let matches_boundary = |name: &str| {
-        matches!(
-            name,
-            "Card"
-                | "SettingsCard"
-                | "SettingsExpander"
-                | "Notice"
-                | "InfoBar"
-                | "Alert"
-                | "Banner"
-                | "Toast"
-                | "Dialog"
-                | "Panel"
-                | "Section"
-                | "Tile"
-                | "ListItem"
-                | "TreeItem"
-                | "Toolbar"
-                | "TabBar"
-                | "TitleBar"
-        )
-    };
-    meta.role_name.as_deref().is_some_and(matches_boundary)
-        || meta.semantic_id.as_deref().is_some_and(matches_boundary)
+    meta.role_name
+        .as_deref()
+        .is_some_and(is_semantic_boundary_label)
+        || meta
+            .semantic_id
+            .as_deref()
+            .is_some_and(is_semantic_boundary_label)
 }
 
 /// 沿命中节点祖先链向上解析至首个语义/控件容器边界，严禁回退至窗口根容器或整页大滚动视图。
@@ -518,6 +501,200 @@ pub(crate) fn resolve_screenshot_target_node(
     start_id
 }
 
+/// 判断语义标签或控件角色名是否匹配明确的语义/控件容器边界名称。
+fn is_semantic_boundary_label(name: &str) -> bool {
+    matches!(
+        name,
+        "Card"
+            | "SettingsCard"
+            | "SettingsExpander"
+            | "Notice"
+            | "InfoBar"
+            | "Alert"
+            | "Banner"
+            | "Toast"
+            | "Dialog"
+            | "Panel"
+            | "Section"
+            | "Tile"
+            | "ListItem"
+            | "TreeItem"
+            | "Toolbar"
+            | "TabBar"
+            | "TitleBar"
+    )
+}
+
+/// 判断语义节点是否为整页大面积容器（严禁作为右键截图回退目标）。
+fn is_full_page_semantics_rect(rect: Rect, viewport: Vec2) -> bool {
+    let vp_area = (viewport.x * viewport.y).max(1.0);
+    let node_area = (rect.size.x * rect.size.y).max(0.0);
+    node_area / vp_area >= 0.70
+        || (viewport.x > 0.0
+            && viewport.y > 0.0
+            && rect.size.x >= viewport.x * 0.85
+            && rect.size.y >= viewport.y * 0.85)
+}
+
+/// 判定逻辑矩形在给定可见裁剪框下是否已完全不可见。
+fn is_rect_clipped_out(screen_rect: Rect, visible_clip: Option<Rect>) -> bool {
+    visible_clip.is_some_and(|clip| clip.is_empty() || screen_rect.intersect(&clip).is_empty())
+}
+
+/// 从 `DevToolsSnapshot` 提取指定 `key` 的 `(visible_clip, clipped_out)` 裁剪状态。
+fn snapshot_clip_state_for_key(
+    snapshot: Option<&DevToolsSnapshot>,
+    key: u64,
+    screen_rect: Rect,
+) -> (Option<Rect>, bool) {
+    let visible_clip = snapshot
+        .and_then(|snap| {
+            snap.selected
+                .as_ref()
+                .filter(|sel| sel.key == key)
+                .map(|sel| sel.clip_rect)
+                .or_else(|| {
+                    snap.nodes
+                        .iter()
+                        .find(|item| item.key == key)
+                        .map(|item| item.clip_rect)
+                })
+        })
+        .flatten();
+    (visible_clip, is_rect_clipped_out(screen_rect, visible_clip))
+}
+
+/// 从 `DevToolsSnapshot` 或 `Semantics` 解析指定 `key` 的投影几何 `(screen_rect, visible_clip, clipped_out)`。
+fn resolve_projected_node_geometry_from_sources(
+    snapshot: Option<&DevToolsSnapshot>,
+    semantics: &unbound_a11y::Semantics,
+    key: u64,
+) -> Option<(Rect, Option<Rect>, bool)> {
+    if let Some(snap) = snapshot {
+        if let Some(selected) = snap.selected.as_ref().filter(|sel| sel.key == key) {
+            let screen_rect = selected.box_model.border_rect;
+            let visible_clip = selected.clip_rect;
+            if !screen_rect.is_empty() {
+                return Some((
+                    screen_rect,
+                    visible_clip,
+                    is_rect_clipped_out(screen_rect, visible_clip),
+                ));
+            }
+        }
+        if let Some(node) = snap.nodes.iter().find(|item| item.key == key) {
+            let screen_rect = node.world_rect;
+            let visible_clip = node.clip_rect;
+            if !screen_rect.is_empty() {
+                return Some((
+                    screen_rect,
+                    visible_clip,
+                    is_rect_clipped_out(screen_rect, visible_clip),
+                ));
+            }
+        }
+    }
+    let sem_node = semantics.get(key)?;
+    if sem_node.bounds.is_empty() {
+        return None;
+    }
+    Some((sem_node.bounds, None, false))
+}
+
+/// 面向右键菜单「复制截图」的非 `UiWorld` 节点几何解析：
+/// - 若 `node_key` 存在于 `Semantics` 中，严守根节点与整页大面积防全屏溢出守卫——
+///   被拒绝时**严禁**回退到未检查防溢出的 `DevToolsSnapshot` 几何。
+/// - 命中合法语义容器边界 `target_key` 后，优先从 `DevToolsSnapshot` 查找该 `target_key` 的
+///   `visible_clip` 与 `clipped_out`（无记录时按 `(None, false)` 兜底）。
+/// - 仅当 `node_key` 不在 `Semantics` 中时，才查询 `DevToolsSnapshot` 并同步执行防全屏溢出拦截。
+fn resolve_non_world_context_menu_screenshot_geometry(
+    semantics: &unbound_a11y::Semantics,
+    snapshot: Option<&DevToolsSnapshot>,
+    node_key: u64,
+    viewport: Vec2,
+) -> Option<(Rect, Option<Rect>, bool)> {
+    if semantics.get(node_key).is_some() {
+        let (target_key, screen_rect) =
+            resolve_semantics_screenshot_target(semantics, node_key, viewport)?;
+        let (visible_clip, clipped_out) =
+            snapshot_clip_state_for_key(snapshot, target_key, screen_rect);
+        return Some((screen_rect, visible_clip, clipped_out));
+    }
+    let (screen_rect, visible_clip, clipped_out) =
+        resolve_projected_node_geometry_from_sources(snapshot, semantics, node_key)?;
+    if node_key == semantics.root() || is_full_page_semantics_rect(screen_rect, viewport) {
+        return None;
+    }
+    Some((screen_rect, visible_clip, clipped_out))
+}
+
+/// 在 `Semantics` 树中沿祖先链解析非 `UiWorld` 节点的截图容器边界 `(target_key, bounds)`（防全屏溢出）。
+fn resolve_semantics_screenshot_target(
+    semantics: &unbound_a11y::Semantics,
+    start_key: u64,
+    viewport: Vec2,
+) -> Option<(u64, Rect)> {
+    let root = semantics.root();
+    if start_key == root {
+        return None;
+    }
+    let start_node = semantics.get(start_key)?;
+    if start_node.bounds.is_empty() || is_full_page_semantics_rect(start_node.bounds, viewport) {
+        return None;
+    }
+    let mut cur = Some(start_key);
+    for _ in 0..128 {
+        let Some(id) = cur else {
+            break;
+        };
+        if id == root {
+            break;
+        }
+        let Some(node) = semantics.get(id) else {
+            break;
+        };
+        if node.bounds.is_empty() || is_full_page_semantics_rect(node.bounds, viewport) {
+            break;
+        }
+        if is_semantic_boundary_label(&node.label)
+            || node.tags.iter().any(|tag| is_semantic_boundary_label(tag))
+        {
+            return Some((id, node.bounds));
+        }
+        cur = semantics.parent_of(id);
+    }
+    Some((start_key, start_node.bounds))
+}
+
+/// 在 `Semantics` 树中按点击坐标寻找最小非空非根非整页节点，并解析至容器边界 `(target_key, bounds)`。
+fn resolve_semantics_screenshot_target_at(
+    semantics: &unbound_a11y::Semantics,
+    pos: Vec2,
+    viewport: Vec2,
+) -> Option<(u64, Rect)> {
+    let root = semantics.root();
+    let mut best: Option<(u64, i32, f32)> = None;
+    for (id, node) in semantics.iter() {
+        if id == root || node.bounds.is_empty() || !node.bounds.contains_point(pos) {
+            continue;
+        }
+        if is_full_page_semantics_rect(node.bounds, viewport) {
+            continue;
+        }
+        let area = node.bounds.size.x * node.bounds.size.y;
+        let replace = match best {
+            None => true,
+            Some((_, prev_z, prev_area)) => {
+                node.z_index > prev_z || (node.z_index == prev_z && area < prev_area)
+            }
+        };
+        if replace {
+            best = Some((id, node.z_index, area));
+        }
+    }
+    best.and_then(|(id, _, _)| resolve_semantics_screenshot_target(semantics, id, viewport))
+}
+
 impl<A: Application> AppRuntime<A> {
     /// 返回当前生效的宿主右键菜单截图策略。
     #[must_use]
@@ -534,6 +711,20 @@ impl<A: Application> AppRuntime<A> {
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
         }
+    }
+
+    /// 从当前 `DevToolsSnapshot` / `selected_detail` / `Semantics` 解析非 `UiWorld` 投影树节点的
+    /// `(screen_rect, visible_clip, clipped_out)` 几何信息，供组件截图与右键截图回退使用。
+    #[must_use]
+    pub(crate) fn resolve_projected_node_screenshot_geometry(
+        &self,
+        key: u64,
+    ) -> Option<(Rect, Option<Rect>, bool)> {
+        resolve_projected_node_geometry_from_sources(
+            self.inspector.last_snapshot(),
+            self.semantics(),
+            key,
+        )
     }
 
     /// 宿主右键菜单「复制截图」入口：按点击坐标拾取节点，沿祖先链解析至首个语义/控件容器边界后发起两帧纯净捕获。
@@ -589,18 +780,46 @@ impl<A: Application> AppRuntime<A> {
             )
         };
         let Some(node_key) = picked_key else {
+            if let Some((target_key, screen_rect)) =
+                resolve_semantics_screenshot_target_at(self.semantics(), pos, self.ctx.viewport)
+            {
+                let (visible_clip, clipped_out) = snapshot_clip_state_for_key(
+                    self.inspector.last_snapshot(),
+                    target_key,
+                    screen_rect,
+                );
+                return self.request_region_screenshot_with_clip_state(
+                    screen_rect,
+                    visible_clip,
+                    clipped_out,
+                );
+            }
             let err =
                 ClipboardScreenshotError::NodeNotFound(format!("({:.1}, {:.1})", pos.x, pos.y));
             self.record_clipboard_screenshot_feedback(Err(err.clone()));
             return Err(err);
         };
-        let Some(hit_id) = self.world.find_key(node_key) else {
-            let err = ClipboardScreenshotError::NodeNotFound(format!("{node_key:#x}"));
-            self.record_clipboard_screenshot_feedback(Err(err.clone()));
-            return Err(err);
-        };
-        let target_id = resolve_screenshot_target_node(&self.world, hit_id, self.ctx.viewport);
-        self.request_node_screenshot(target_id)
+        if let Some(hit_id) = self.world.find_key(node_key) {
+            let target_id = resolve_screenshot_target_node(&self.world, hit_id, self.ctx.viewport);
+            return self.request_node_screenshot(target_id);
+        }
+        if let Some((screen_rect, visible_clip, clipped_out)) =
+            resolve_non_world_context_menu_screenshot_geometry(
+                self.semantics(),
+                self.inspector.last_snapshot(),
+                node_key,
+                self.ctx.viewport,
+            )
+        {
+            return self.request_region_screenshot_with_clip_state(
+                screen_rect,
+                visible_clip,
+                clipped_out,
+            );
+        }
+        let err = ClipboardScreenshotError::NodeNotFound(format!("{node_key:#x}"));
+        self.record_clipboard_screenshot_feedback(Err(err.clone()));
+        Err(err)
     }
 
     /// 发起基于逻辑矩形与可见裁剪框的两帧隔离异步区域截图。
@@ -1270,5 +1489,140 @@ mod tests {
         assert_ne!(resolved, root);
         assert_ne!(resolved, page_scroll);
         assert_eq!(resolved, leaf_text);
+    }
+
+    #[test]
+    fn semantics_screenshot_fallback_resolves_boundary_and_blocks_root_or_full_page() {
+        let mut sem = unbound_a11y::Semantics::new(1);
+        let viewport = Vec2::new(1280.0, 720.0);
+        let page_rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let card_rect = Rect::new(40.0, 40.0, 320.0, 120.0);
+        let label_rect = Rect::new(56.0, 60.0, 180.0, 20.0);
+
+        sem.upsert(
+            1,
+            unbound_a11y::A11yNode::new(accesskit::Role::Window, "Root", page_rect),
+        );
+        sem.upsert(
+            10,
+            unbound_a11y::A11yNode::new(accesskit::Role::Group, "SettingsCard", card_rect),
+        );
+        sem.upsert(
+            11,
+            unbound_a11y::A11yNode::static_text("Projected label", label_rect),
+        );
+        sem.set_children(1, &[10]);
+        sem.set_children(10, &[11]);
+
+        assert_eq!(
+            resolve_semantics_screenshot_target(&sem, 11, viewport),
+            Some((10, card_rect))
+        );
+        assert_eq!(
+            resolve_semantics_screenshot_target_at(&sem, Vec2::new(64.0, 70.0), viewport),
+            Some((10, card_rect))
+        );
+        assert_eq!(resolve_semantics_screenshot_target(&sem, 1, viewport), None);
+    }
+
+    #[test]
+    fn non_world_context_menu_screenshot_blocks_full_page_and_preserves_snapshot_clip() {
+        let mut sem = unbound_a11y::Semantics::new(1);
+        let viewport = Vec2::new(1280.0, 720.0);
+        let page_rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let scroll_rect = Rect::new(0.0, 0.0, 1260.0, 700.0);
+        let card_rect = Rect::new(40.0, 40.0, 320.0, 120.0);
+        let label_rect = Rect::new(56.0, 60.0, 180.0, 20.0);
+        let partial_clip = Rect::new(40.0, 40.0, 200.0, 80.0);
+        let offscreen_clip = Rect::new(900.0, 500.0, 100.0, 60.0);
+
+        sem.upsert(
+            1,
+            unbound_a11y::A11yNode::new(accesskit::Role::Window, "Root", page_rect),
+        );
+        sem.upsert(
+            2,
+            unbound_a11y::A11yNode::new(accesskit::Role::ScrollView, "PageScroll", scroll_rect),
+        );
+        sem.upsert(
+            10,
+            unbound_a11y::A11yNode::new(accesskit::Role::Group, "SettingsCard", card_rect),
+        );
+        sem.upsert(
+            11,
+            unbound_a11y::A11yNode::static_text("Projected label", label_rect),
+        );
+        sem.set_children(1, &[2]);
+        sem.set_children(2, &[10]);
+        sem.set_children(10, &[11]);
+
+        let make_node =
+            |key: u64, rect: Rect, clip_rect: Option<Rect>| unbound_devtools::DevToolsNodeItem {
+                key,
+                parent_key: None,
+                depth: 0,
+                has_children: false,
+                tag: "Box".to_string(),
+                label: String::new(),
+                semantic_id: None,
+                display_name: None,
+                tree_path: String::new(),
+                world_rect: rect,
+                clip_rect,
+                primitive_count: 0,
+                has_violation: false,
+                is_hidden: false,
+                is_portal: false,
+                exploded_layer: 0,
+                z_band: unbound_devtools::ExplodedZBand::Flow,
+            };
+
+        let snapshot = DevToolsSnapshot {
+            viewport,
+            nodes: vec![
+                make_node(1, page_rect, None),
+                make_node(2, scroll_rect, None),
+                make_node(10, card_rect, Some(partial_clip)),
+            ],
+            ..DevToolsSnapshot::default()
+        };
+
+        // 即使 DevToolsSnapshot 中存在 root 与整页滚动容器，也严禁绕过防全屏溢出守卫。
+        assert_eq!(
+            resolve_non_world_context_menu_screenshot_geometry(&sem, Some(&snapshot), 1, viewport),
+            None
+        );
+        assert_eq!(
+            resolve_non_world_context_menu_screenshot_geometry(&sem, Some(&snapshot), 2, viewport),
+            None
+        );
+
+        // 命中合法语义容器边界时，必须保留 DevToolsSnapshot 的真实 visible_clip。
+        assert_eq!(
+            resolve_non_world_context_menu_screenshot_geometry(&sem, Some(&snapshot), 11, viewport),
+            Some((card_rect, Some(partial_clip), false))
+        );
+
+        // 若目标节点在 DevToolsSnapshot 中已被完全裁剪，clipped_out 必须为 true。
+        let clipped_snapshot = DevToolsSnapshot {
+            viewport,
+            nodes: vec![make_node(10, card_rect, Some(offscreen_clip))],
+            ..DevToolsSnapshot::default()
+        };
+        assert_eq!(
+            resolve_non_world_context_menu_screenshot_geometry(
+                &sem,
+                Some(&clipped_snapshot),
+                11,
+                viewport
+            ),
+            Some((card_rect, Some(offscreen_clip), true))
+        );
+
+        // 若 DevToolsSnapshot 无该节点记录，按 (None, false) 兜底。
+        assert_eq!(
+            resolve_non_world_context_menu_screenshot_geometry(&sem, None, 11, viewport),
+            Some((card_rect, None, false))
+        );
     }
 }

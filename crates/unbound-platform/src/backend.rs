@@ -2147,14 +2147,11 @@ mod win32 {
                             if unsafe { IsIconic(hwnd) }.as_bool() {
                                 return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
                             }
-                            let lock_active =
-                                crate::win32_frame::win32::is_mica_active_locked(hwnd.0 as isize);
-                            let effective_wparam = if lock_active { WPARAM(1) } else { wparam };
                             unsafe {
                                 crate::win32_frame::win32::call_def_without_caption_style(
                                     hwnd,
                                     msg,
-                                    effective_wparam,
+                                    wparam,
                                     LPARAM(-1),
                                     |h, m, w, l| DefWindowProcW(h, m, w, l),
                                 )
@@ -2653,10 +2650,15 @@ mod win32 {
                 LRESULT(0)
             }
             WM_ACTIVATE => {
+                let active = (wparam.0 & 0xFFFF) as u32 != WA_INACTIVE;
                 // 顶层窗口失活（如 Alt+Tab 切走）时撤销子窗口焦点让渡态，防止切回后残留陈旧状态。
-                if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                if !active {
                     data.child_focus_yielded.set(false);
                 }
+                data.events
+                    .borrow_mut()
+                    .push(PlatformEvent::ActiveChanged(active));
+                data.redraw_requested.store(true, Ordering::Release);
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_SETFOCUS => {

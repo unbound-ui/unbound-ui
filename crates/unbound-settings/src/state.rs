@@ -1615,11 +1615,7 @@ pub enum ConnectivityAlertLevel {
     Error,
 }
 
-const fn default_download_manual_threads() -> u8 {
-    DEFAULT_DOWNLOAD_MANUAL_THREADS
-}
-
-/// 手动模式下下载线程数预设选项（`1` 为默认）。
+/// 手动模式下下载线程数预设选项。
 pub const DOWNLOAD_MANUAL_THREAD_PRESETS: [u8; 5] = [1, 2, 4, 8, 16];
 
 /// 智能自适应模式下最大线程上限预设选项（`0` 表示按设备自适应）。
@@ -1635,14 +1631,11 @@ pub struct NetworkSettingsState {
     pub proxy: ProxySettingsView,
     /// 镜像路由策略模式（默认 `Auto` 区域与测速自动优选）。
     pub mirror_routing_mode: MirrorRoutingMode,
-    /// 下载并发控制模式（默认 `Manual`）。
-    #[serde(default)]
+    /// 下载并发控制模式（默认 `Adaptive`）。
     pub download_concurrency_mode: DownloadConcurrencyMode,
     /// 手动固定下载线程数（默认 `1`，合法范围 `1..=16`）。
-    #[serde(default = "default_download_manual_threads")]
     pub download_manual_threads: u8,
     /// 智能自适应最大线程上限（`0` 表示按设备自适应，非零合法范围 `2..=16`）。
-    #[serde(default)]
     pub download_adaptive_max_threads: u8,
     /// URL 镜像重写规则列表（默认空列表，严守零硬编码域名）。
     pub mirror_rules: Vec<MirrorRuleView>,
@@ -1669,7 +1662,7 @@ impl Default for NetworkSettingsState {
             profile_mode: NetworkProfileMode::default(),
             proxy: ProxySettingsView::default(),
             mirror_routing_mode: MirrorRoutingMode::default(),
-            download_concurrency_mode: DownloadConcurrencyMode::Manual,
+            download_concurrency_mode: DownloadConcurrencyMode::Adaptive,
             download_manual_threads: DEFAULT_DOWNLOAD_MANUAL_THREADS,
             download_adaptive_max_threads: 0,
             mirror_rules: Vec::new(),

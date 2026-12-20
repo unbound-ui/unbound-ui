@@ -6,7 +6,7 @@ crates:
   - unbound-widgets
   - unbound-app
 adrs:
-  - ADR-0160
+  - ADR-0161
 summary: 统一 Presence 状态机与抑制位掩码（unbound-anim）、接入 OverlayMotion 只读 Ghost 退场与原子 Z 序锁定、新增 use_presence_motion / TransitionScopeContext / dynamic_split_panes 一等原语，并将 docking_preview_motion 收敛至完整五分类 MotionPolicy（移除仅传 reduced_motion: bool 的遗留签名）。
 verification:
   - cargo test -p unbound-anim --lib

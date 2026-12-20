@@ -1421,7 +1421,6 @@ impl<A: Application> WindowContext<A> {
             renderer: &mut self.renderer,
             surface_alpha: &mut self.surface_alpha,
             swapchain_dirty: &mut self.swapchain_dirty,
-            frame_metrics: self.frame_metrics.as_deref(),
             app_icon: &self.app_icon,
             applied_icon_dark: &mut self.applied_icon_dark,
         }
@@ -9305,6 +9304,16 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         ctx.modifiers = Modifiers::default();
                     }
                     let _ = ctx.runtime.set_window_focused(focused);
+                }
+            }
+            PlatformEvent::ActiveChanged(active) => {
+                let no_activate = ctx.config.role != WindowRole::Standard
+                    && ctx.config.floating_policy.no_activate;
+                let effective_active = if no_activate { false } else { active };
+                let flags = ctx.runtime.set_window_active(effective_active);
+                if flags != DirtyFlags::NONE {
+                    state.pacer.note_activity(Instant::now());
+                    window.request_redraw();
                 }
             }
             PlatformEvent::CaptureLost => {

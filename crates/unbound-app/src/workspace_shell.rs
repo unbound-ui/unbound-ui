@@ -734,7 +734,7 @@ impl WorkspaceWindowShell {
         self.set_docking_preview_target_with_policy(spec, MotionPolicy::normal());
     }
 
-    /// 更新目标窗 L2 分屏预览叠加层目标，显式传入完整五分类 [`MotionPolicy`]（ADR-0123 / ADR-0160）。
+    /// 更新目标窗 L2 分屏预览叠加层目标，显式传入完整五分类 [`MotionPolicy`]（ADR-0123 / ADR-0161）。
     pub fn set_docking_preview_target_with_policy(
         &mut self,
         spec: Option<WorkspaceDockingPreviewSpec>,

@@ -1771,10 +1771,13 @@ fn network_download_concurrency_profile_bridge_roundtrip_and_normalize() {
 
     let base_profile = SharedNetworkProfile::default();
 
-    // 1. Default: Manual, 1 thread, adaptive max 0.
+    // 1. Default: Adaptive, 1 manual thread, adaptive max 0 (auto).
     let default_view =
         profile_to_network_settings(&base_profile, ProfileInheritMode::InheritShared);
-    assert_eq!(default_view.download_concurrency_mode, SettingsMode::Manual);
+    assert_eq!(
+        default_view.download_concurrency_mode,
+        SettingsMode::Adaptive
+    );
     assert_eq!(default_view.download_manual_threads, 1);
     assert_eq!(default_view.download_adaptive_max_threads, 0);
     let back_default = network_settings_to_profile(&default_view, &base_profile);

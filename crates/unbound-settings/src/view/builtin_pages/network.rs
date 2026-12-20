@@ -108,107 +108,111 @@ pub(super) fn render_network_module(
 
     // 高频核心配置卡片组：代理模式与状态 → 连通性自检 → 加速镜像源（低频超时与档案管理收纳至底部高级设置折叠区）。
     page.card_group(mix_key(mod_key, 0x057a_c401), |stack| {
-        // 1. 代理配置卡片（自动/手动/直连、绕过列表与分层连通性自检）。
-        stack.card_surface(mix_key(mod_key, 0x20), |card| {
-            card.row_with_icon_highlighted(
-                mix_key(mod_key, 0x21),
-                FluentIcon::Shield,
-                strings.network_proxy_mode_label,
-                "",
-                hl("network.proxy"),
-                |right, _| {
-                    let options = vec![
-                        strings.network_proxy_auto.to_owned(),
-                        strings.network_proxy_manual.to_owned(),
-                        strings.network_proxy_direct.to_owned(),
-                    ];
-                    let selected = match net.proxy.mode {
-                        ProxyMode::Auto => 0,
-                        ProxyMode::Manual => 1,
-                        ProxyMode::Direct => 2,
-                    };
-                    let mut desc = SelectDesc::new(Rect::ZERO, options);
-                    desc.initial_selection = Some(selected);
-                    let base_net = net.clone();
-                    right.unscoped(|ui| {
-                        ui.select_action(SETTINGS_SELECT_PROXY_MODE_KEY, desc, move |idx| {
-                            let mut draft = base_net.clone();
-                            draft.proxy.mode = match idx {
-                                1 => ProxyMode::Manual,
-                                2 => ProxyMode::Direct,
-                                _ => ProxyMode::Auto,
-                            };
-                            draft.is_dirty = true;
-                            SettingsEvent::NetworkSettingsDraftChanged(draft)
-                        });
+        // 1. 代理配置独立设置卡（自动/手动/直连、绕过列表与分层连通性自检，严格 3px 卡间间距与 59px 左基线）。
+        stack.card_highlighted(
+            mix_key(mod_key, 0x21),
+            SettingsIconSlot::fluent(FluentIcon::Shield),
+            strings.network_proxy_mode_label,
+            "",
+            hl("network.proxy"),
+            |right, _| {
+                let options = vec![
+                    strings.network_proxy_auto.to_owned(),
+                    strings.network_proxy_manual.to_owned(),
+                    strings.network_proxy_direct.to_owned(),
+                ];
+                let selected = match net.proxy.mode {
+                    ProxyMode::Auto => 0,
+                    ProxyMode::Manual => 1,
+                    ProxyMode::Direct => 2,
+                };
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                let base_net = net.clone();
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_PROXY_MODE_KEY, desc, move |idx| {
+                        let mut draft = base_net.clone();
+                        draft.proxy.mode = match idx {
+                            1 => ProxyMode::Manual,
+                            2 => ProxyMode::Direct,
+                            _ => ProxyMode::Auto,
+                        };
+                        draft.is_dirty = true;
+                        SettingsEvent::NetworkSettingsDraftChanged(draft)
                     });
-                },
-            );
+                });
+            },
+        );
 
-            match net.proxy.mode {
-                ProxyMode::Auto => {
-                    let detected = net
-                        .proxy
-                        .detected_system_proxy
-                        .as_deref()
-                        .unwrap_or(strings.network_proxy_none_detected);
-                    card.row_with_icon(
-                        mix_key(mod_key, 0x22),
-                        FluentIcon::Globe,
-                        strings.network_proxy_detected_label,
-                        detected,
-                        |right, _| {
-                            right.unscoped(|ui| {
-                                ui.button_action(
-                                    encode_action_key(KIND_NETWORK_DETECT_PROXY, 0),
-                                    ButtonDesc::label(strings.network_proxy_redetect)
-                                        .variant(ButtonVariant::Secondary)
-                                        .size(ButtonSize::Sm)
-                                        .shell_icon(FluentIcon::Refresh),
-                                    SettingsEvent::NetworkDetectSystemProxyRequested,
-                                );
-                            });
-                        },
-                    );
-                }
-                ProxyMode::Manual => {
-                    card.row_with_icon(
-                        mix_key(mod_key, 0x23),
-                        FluentIcon::Globe,
-                        strings.network_proxy_protocol_label,
-                        "",
-                        |right, _| {
-                            let options =
-                                vec!["HTTP".to_owned(), "HTTPS".to_owned(), "SOCKS5".to_owned()];
-                            let selected = match net.proxy.protocol {
-                                ProxyProtocol::Http => 0,
-                                ProxyProtocol::Https => 1,
-                                ProxyProtocol::Socks5 => 2,
-                            };
-                            let mut desc = SelectDesc::new(Rect::ZERO, options);
-                            desc.initial_selection = Some(selected);
-                            let base_net = net.clone();
-                            right.unscoped(|ui| {
-                                ui.select_action(
-                                    SETTINGS_SELECT_PROXY_PROTOCOL_KEY,
-                                    desc,
-                                    move |idx| {
-                                        let mut draft = base_net.clone();
-                                        draft.proxy.protocol = match idx {
-                                            1 => ProxyProtocol::Https,
-                                            2 => ProxyProtocol::Socks5,
-                                            _ => ProxyProtocol::Http,
-                                        };
-                                        draft.is_dirty = true;
-                                        SettingsEvent::NetworkSettingsDraftChanged(draft)
-                                    },
-                                );
-                            });
-                        },
-                    );
+        match net.proxy.mode {
+            ProxyMode::Auto => {
+                let detected = net
+                    .proxy
+                    .detected_system_proxy
+                    .as_deref()
+                    .unwrap_or(strings.network_proxy_none_detected);
+                stack.card(
+                    mix_key(mod_key, 0x22),
+                    SettingsIconSlot::fluent(FluentIcon::Globe),
+                    strings.network_proxy_detected_label,
+                    detected,
+                    |right, _| {
+                        right.unscoped(|ui| {
+                            ui.button_action(
+                                encode_action_key(KIND_NETWORK_DETECT_PROXY, 0),
+                                ButtonDesc::label(strings.network_proxy_redetect)
+                                    .variant(ButtonVariant::Secondary)
+                                    .size(ButtonSize::Sm)
+                                    .shell_icon(FluentIcon::Refresh),
+                                SettingsEvent::NetworkDetectSystemProxyRequested,
+                            );
+                        });
+                    },
+                );
+            }
+            ProxyMode::Manual => {
+                stack.card(
+                    mix_key(mod_key, 0x23),
+                    SettingsIconSlot::fluent(FluentIcon::Globe),
+                    strings.network_proxy_protocol_label,
+                    "",
+                    |right, _| {
+                        let options =
+                            vec!["HTTP".to_owned(), "HTTPS".to_owned(), "SOCKS5".to_owned()];
+                        let selected = match net.proxy.protocol {
+                            ProxyProtocol::Http => 0,
+                            ProxyProtocol::Https => 1,
+                            ProxyProtocol::Socks5 => 2,
+                        };
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(selected);
+                        let base_net = net.clone();
+                        right.unscoped(|ui| {
+                            ui.select_action(
+                                SETTINGS_SELECT_PROXY_PROTOCOL_KEY,
+                                desc,
+                                move |idx| {
+                                    let mut draft = base_net.clone();
+                                    draft.proxy.protocol = match idx {
+                                        1 => ProxyProtocol::Https,
+                                        2 => ProxyProtocol::Socks5,
+                                        _ => ProxyProtocol::Http,
+                                    };
+                                    draft.is_dirty = true;
+                                    SettingsEvent::NetworkSettingsDraftChanged(draft)
+                                },
+                            );
+                        });
+                    },
+                );
 
-                    card.custom_row(mix_key(mod_key, 0x24), |row| {
-                        row.row_wrap(mix_key(mod_key, 0x25), 8.0, |inputs| {
+                stack.full_width_card(
+                    mix_key(mod_key, 0x24),
+                    SettingsIconSlot::fluent(FluentIcon::Settings),
+                    strings.network_proxy_host_label,
+                    strings.network_proxy_port_label,
+                    |slot, _| {
+                        slot.row_wrap(mix_key(mod_key, 0x25), 8.0, |inputs| {
                             inputs.unscoped(|ui| {
                                 ui.text_input_sized(
                                     SETTINGS_PROXY_HOST_INPUT_KEY,
@@ -233,221 +237,210 @@ pub(super) fn render_network_module(
                                 );
                             });
                         });
-                    });
+                    },
+                );
 
-                    card.row_with_icon(
-                        mix_key(mod_key, 0x26),
-                        FluentIcon::Shield,
-                        strings.network_proxy_bypass_label,
-                        net.proxy.bypass_list.join(", "),
-                        |right, _| {
-                            right.unscoped(|ui| {
-                                ui.text_input(
-                                    SETTINGS_PROXY_BYPASS_INPUT_KEY,
-                                    TextInputDesc::new(Rect::ZERO)
-                                        .placeholder("localhost, 127.0.0.1, [::1]"),
-                                );
-                            });
-                        },
-                    );
-                }
-                ProxyMode::Direct => {}
+                stack.card(
+                    mix_key(mod_key, 0x26),
+                    SettingsIconSlot::fluent(FluentIcon::Shield),
+                    strings.network_proxy_bypass_label,
+                    net.proxy.bypass_list.join(", "),
+                    |right, _| {
+                        right.unscoped(|ui| {
+                            ui.text_input(
+                                SETTINGS_PROXY_BYPASS_INPUT_KEY,
+                                TextInputDesc::new(Rect::ZERO)
+                                    .placeholder("localhost, 127.0.0.1, [::1]"),
+                            );
+                        });
+                    },
+                );
             }
+            ProxyMode::Direct => {}
+        }
 
-            // 连通性自检入口（标题用名词短语，按钮用动词短语，左对齐统一 59px 基线）。
-            card.row_with_icon(
-                mix_key(mod_key, 0x28),
-                FluentIcon::Radar,
-                strings.network_btn_test_connectivity,
-                strings.network_connectivity_desc,
-                |right, _| {
-                    right.unscoped(|ui| {
-                        ui.button_action(
-                            encode_action_key(KIND_NETWORK_TEST_CONN, 0),
-                            ButtonDesc::label(strings.network_connectivity_action)
-                                .variant(ButtonVariant::Secondary)
-                                .size(ButtonSize::Sm)
-                                .shell_icon(FluentIcon::Radar),
-                            SettingsEvent::NetworkTestConnectivityRequested,
-                        );
-                    });
-                },
-            );
+        // 连通性自检入口（标题用名词短语，按钮用动词短语，左对齐统一 59px 基线）。
+        stack.card(
+            mix_key(mod_key, 0x28),
+            SettingsIconSlot::fluent(FluentIcon::Radar),
+            strings.network_btn_test_connectivity,
+            strings.network_connectivity_desc,
+            |right, _| {
+                right.unscoped(|ui| {
+                    ui.button_action(
+                        encode_action_key(KIND_NETWORK_TEST_CONN, 0),
+                        ButtonDesc::label(strings.network_connectivity_action)
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Sm)
+                            .shell_icon(FluentIcon::Radar),
+                        SettingsEvent::NetworkTestConnectivityRequested,
+                    );
+                });
+            },
+        );
 
-            // 分层连通性自检结果（统一使用 ui.alert 自动折行自适应高度，底层原始技术细节可复制）。
-            if let Some(status_summary) = net
-                .connectivity_status
+        // 分层连通性自检结果（统一使用 ui.alert 自动折行自适应高度，底层原始技术细节可复制）。
+        if let Some(status_summary) = net
+            .connectivity_status
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            let severity = match net.connectivity_level.unwrap_or_default() {
+                ConnectivityAlertLevel::Success => Severity::Success,
+                ConnectivityAlertLevel::Warning => Severity::Warning,
+                ConnectivityAlertLevel::Error => Severity::Error,
+                ConnectivityAlertLevel::Info => Severity::Info,
+            };
+            let localized_summary = localize_connectivity_summary(status_summary.trim(), strings);
+            let mut alert_desc = AlertDesc::new(Rect::ZERO, severity, localized_summary);
+            if let Some(detail) = net
+                .connectivity_detail
                 .as_deref()
-                .filter(|s| !s.trim().is_empty())
+                .filter(|d| !d.trim().is_empty())
             {
-                let severity = match net.connectivity_level.unwrap_or_default() {
-                    ConnectivityAlertLevel::Success => Severity::Success,
-                    ConnectivityAlertLevel::Warning => Severity::Warning,
-                    ConnectivityAlertLevel::Error => Severity::Error,
-                    ConnectivityAlertLevel::Info => Severity::Info,
+                alert_desc = alert_desc.with_message(detail.trim());
+            }
+            stack.custom_row(mix_key(mod_key, 0x29), |row| {
+                row.unscoped(|ui| {
+                    ui.alert(mix_key(mod_key, 0x2A), alert_desc);
+                });
+            });
+        }
+
+        // 1.5 下载加速独立设置卡（下载线程模式 + 手动固定线程数 / 智能自适应最大上限）。
+        // 第 1 张：下载线程模式（手动固定 / 智能自适应）。
+        stack.card_highlighted(
+            mix_key(mod_key, 0x2C),
+            SettingsIconSlot::fluent(FluentIcon::Download),
+            strings.network_download_mode_label,
+            strings.network_download_mode_desc,
+            hl("network.download_concurrency_mode"),
+            |right, _| {
+                let options = vec![
+                    strings.network_download_mode_manual.to_owned(),
+                    strings.network_download_mode_adaptive.to_owned(),
+                ];
+                let selected = match net.download_concurrency_mode {
+                    DownloadConcurrencyMode::Manual => 0,
+                    DownloadConcurrencyMode::Adaptive => 1,
                 };
-                let localized_summary = localize_connectivity_summary(status_summary.trim(), strings);
-                let mut alert_desc = AlertDesc::new(Rect::ZERO, severity, localized_summary);
-                if let Some(detail) = net
-                    .connectivity_detail
-                    .as_deref()
-                    .filter(|d| !d.trim().is_empty())
-                {
-                    alert_desc = alert_desc.with_message(detail.trim());
-                }
-                card.custom_row(mix_key(mod_key, 0x29), |row| {
-                    row.unscoped(|ui| {
-                        ui.alert(mix_key(mod_key, 0x2A), alert_desc);
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                let base_net = net.clone();
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_DOWNLOAD_MODE_KEY, desc, move |idx| {
+                        let mut draft = base_net.clone();
+                        draft.download_concurrency_mode = match idx {
+                            1 => DownloadConcurrencyMode::Adaptive,
+                            _ => DownloadConcurrencyMode::Manual,
+                        };
+                        draft.is_dirty = true;
+                        SettingsEvent::NetworkSettingsDraftChanged(draft)
                     });
                 });
-            }
-        });
+            },
+        );
 
-        // 1.5 下载加速卡片（下载线程模式 + 手动固定线程数 / 智能自适应最大上限）。
-        stack.card_surface(mix_key(mod_key, 0x2B), |card| {
-            // 第 1 行：下载线程模式（手动固定 / 智能自适应）。
-            card.row_with_icon_highlighted(
-                mix_key(mod_key, 0x2C),
-                FluentIcon::Download,
-                strings.network_download_mode_label,
-                strings.network_download_mode_desc,
-                hl("network.download_concurrency_mode"),
-                |right, _| {
-                    let options = vec![
-                        strings.network_download_mode_manual.to_owned(),
-                        strings.network_download_mode_adaptive.to_owned(),
-                    ];
-                    let selected = match net.download_concurrency_mode {
-                        DownloadConcurrencyMode::Manual => 0,
-                        DownloadConcurrencyMode::Adaptive => 1,
-                    };
-                    let mut desc = SelectDesc::new(Rect::ZERO, options);
-                    desc.initial_selection = Some(selected);
-                    let base_net = net.clone();
-                    right.unscoped(|ui| {
-                        ui.select_action(SETTINGS_SELECT_DOWNLOAD_MODE_KEY, desc, move |idx| {
-                            let mut draft = base_net.clone();
-                            draft.download_concurrency_mode = match idx {
-                                1 => DownloadConcurrencyMode::Adaptive,
-                                _ => DownloadConcurrencyMode::Manual,
-                            };
-                            draft.is_dirty = true;
-                            SettingsEvent::NetworkSettingsDraftChanged(draft)
+        // 第 2 张：按当前模式动态切换选项（手动固定线程数 / 自适应最大线程上限）。
+        match net.download_concurrency_mode {
+            DownloadConcurrencyMode::Manual => {
+                stack.card_highlighted(
+                    mix_key(mod_key, 0x2D),
+                    SettingsIconSlot::fluent(FluentIcon::Bolt),
+                    strings.network_download_manual_threads_label,
+                    strings.network_download_manual_threads_desc,
+                    hl("network.download_manual_threads"),
+                    |right, _| {
+                        let options: Vec<String> = DOWNLOAD_MANUAL_THREAD_PRESETS
+                            .iter()
+                            .map(|&n| n.to_string())
+                            .collect();
+                        let current = net.normalized_download_manual_threads();
+                        let selected = DOWNLOAD_MANUAL_THREAD_PRESETS
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(_, p)| p.abs_diff(current))
+                            .map_or(0, |(i, _)| i);
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(selected);
+                        let base_net = net.clone();
+                        right.unscoped(|ui| {
+                            ui.select_action(
+                                SETTINGS_SELECT_DOWNLOAD_THREADS_KEY,
+                                desc,
+                                move |idx| {
+                                    let threads = DOWNLOAD_MANUAL_THREAD_PRESETS
+                                        .get(idx)
+                                        .copied()
+                                        .unwrap_or(1);
+                                    let mut draft = base_net.clone();
+                                    draft.download_manual_threads = threads;
+                                    draft.is_dirty = true;
+                                    SettingsEvent::NetworkSettingsDraftChanged(draft)
+                                },
+                            );
                         });
-                    });
-                },
-            );
-
-            // 第 2 行：按当前模式动态切换选项（手动固定线程数 / 自适应最大线程上限）。
-            match net.download_concurrency_mode {
-                DownloadConcurrencyMode::Manual => {
-                    card.row_with_icon_highlighted(
-                        mix_key(mod_key, 0x2D),
-                        FluentIcon::Bolt,
-                        strings.network_download_manual_threads_label,
-                        strings.network_download_manual_threads_desc,
-                        hl("network.download_manual_threads"),
-                        |right, _| {
-                            let options: Vec<String> = DOWNLOAD_MANUAL_THREAD_PRESETS
-                                .iter()
-                                .map(|&n| {
-                                    if n == 1 {
-                                        format!("{n}{}", strings.network_download_default_suffix)
-                                    } else {
-                                        n.to_string()
-                                    }
-                                })
-                                .collect();
-                            let current = net.normalized_download_manual_threads();
-                            let selected = DOWNLOAD_MANUAL_THREAD_PRESETS
-                                .iter()
-                                .enumerate()
-                                .min_by_key(|(_, p)| p.abs_diff(current))
-                                .map_or(0, |(i, _)| i);
-                            let mut desc = SelectDesc::new(Rect::ZERO, options);
-                            desc.initial_selection = Some(selected);
-                            let base_net = net.clone();
-                            right.unscoped(|ui| {
-                                ui.select_action(
-                                    SETTINGS_SELECT_DOWNLOAD_THREADS_KEY,
-                                    desc,
-                                    move |idx| {
-                                        let threads = DOWNLOAD_MANUAL_THREAD_PRESETS
-                                            .get(idx)
-                                            .copied()
-                                            .unwrap_or(1);
-                                        let mut draft = base_net.clone();
-                                        draft.download_manual_threads = threads;
-                                        draft.is_dirty = true;
-                                        SettingsEvent::NetworkSettingsDraftChanged(draft)
-                                    },
-                                );
-                            });
-                        },
-                    );
-                }
-                DownloadConcurrencyMode::Adaptive => {
-                    card.row_with_icon_highlighted(
-                        mix_key(mod_key, 0x2E),
-                        FluentIcon::Bolt,
-                        strings.network_download_adaptive_max_label,
-                        strings.network_download_adaptive_max_desc,
-                        hl("network.download_adaptive_max_threads"),
-                        |right, _| {
-                            let options: Vec<String> = DOWNLOAD_ADAPTIVE_MAX_THREAD_PRESETS
-                                .iter()
-                                .map(|&n| {
-                                    if n == 0 {
-                                        strings.network_download_adaptive_auto.to_owned()
-                                    } else {
-                                        n.to_string()
-                                    }
-                                })
-                                .collect();
-                            let current = net.normalized_download_adaptive_max_threads();
-                            let selected = DOWNLOAD_ADAPTIVE_MAX_THREAD_PRESETS
-                                .iter()
-                                .position(|&p| p == current)
-                                .unwrap_or(0);
-                            let mut desc = SelectDesc::new(Rect::ZERO, options);
-                            desc.initial_selection = Some(selected);
-                            let base_net = net.clone();
-                            right.unscoped(|ui| {
-                                ui.select_action(
-                                    SETTINGS_SELECT_DOWNLOAD_THREADS_KEY,
-                                    desc,
-                                    move |idx| {
-                                        let max_threads = DOWNLOAD_ADAPTIVE_MAX_THREAD_PRESETS
-                                            .get(idx)
-                                            .copied()
-                                            .unwrap_or(0);
-                                        let mut draft = base_net.clone();
-                                        draft.download_adaptive_max_threads = max_threads;
-                                        draft.is_dirty = true;
-                                        SettingsEvent::NetworkSettingsDraftChanged(draft)
-                                    },
-                                );
-                            });
-                        },
-                    );
-                }
+                    },
+                );
             }
-        });
+            DownloadConcurrencyMode::Adaptive => {
+                stack.card_highlighted(
+                    mix_key(mod_key, 0x2E),
+                    SettingsIconSlot::fluent(FluentIcon::Bolt),
+                    strings.network_download_adaptive_max_label,
+                    strings.network_download_adaptive_max_desc,
+                    hl("network.download_adaptive_max_threads"),
+                    |right, _| {
+                        let options: Vec<String> = DOWNLOAD_ADAPTIVE_MAX_THREAD_PRESETS
+                            .iter()
+                            .map(|&n| {
+                                if n == 0 {
+                                    strings.network_download_adaptive_auto.to_owned()
+                                } else {
+                                    n.to_string()
+                                }
+                            })
+                            .collect();
+                        let current = net.normalized_download_adaptive_max_threads();
+                        let selected = DOWNLOAD_ADAPTIVE_MAX_THREAD_PRESETS
+                            .iter()
+                            .position(|&p| p == current)
+                            .unwrap_or(0);
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(selected);
+                        let base_net = net.clone();
+                        right.unscoped(|ui| {
+                            ui.select_action(
+                                SETTINGS_SELECT_DOWNLOAD_THREADS_KEY,
+                                desc,
+                                move |idx| {
+                                    let max_threads = DOWNLOAD_ADAPTIVE_MAX_THREAD_PRESETS
+                                        .get(idx)
+                                        .copied()
+                                        .unwrap_or(0);
+                                    let mut draft = base_net.clone();
+                                    draft.download_adaptive_max_threads = max_threads;
+                                    draft.is_dirty = true;
+                                    SettingsEvent::NetworkSettingsDraftChanged(draft)
+                                },
+                            );
+                        });
+                    },
+                );
+            }
+        }
 
-        // 2. 加速镜像源列表（Win11 标准复合 SettingsExpander + 正交可重排容器）。
+        // 2. 加速镜像源列表（独立设置卡 + Win11 标准复合 SettingsExpander + 正交可重排容器）。
         stack.custom_row(mix_key(mod_key, 0x2F), |col| {
             col.settings_card_group(mix_key(mod_key, 0x30), |group| {
-                group.card_surface(mix_key(mod_key, 0x300), |card| {
-                    card.row_with_icon_highlighted(
-                        mix_key(mod_key, 0x31),
-                        FluentIcon::Link,
-                        strings.network_mirrors_section,
-                        "",
-                        hl("network.mirrors"),
-                        |_, _| {},
-                    );
-                    card.custom_row(mix_key(mod_key, 0x31_0001), |row| {
-                        row.row_wrap(mix_key(mod_key, 0x32), 6.0, |btns| {
+                group.full_width_card_highlighted(
+                    mix_key(mod_key, 0x31),
+                    SettingsIconSlot::fluent(FluentIcon::Link),
+                    strings.network_mirrors_section,
+                    "",
+                    hl("network.mirrors"),
+                    |slot, _| {
+                        slot.row_wrap(mix_key(mod_key, 0x32), 6.0, |btns| {
                             btns.unscoped(|ui| {
                                 let presets = MirrorRuleView::multi_source_presets();
                                 let preset_labels: Vec<String> =
@@ -512,84 +505,84 @@ pub(super) fn render_network_module(
                                 );
                             });
                         });
-                    });
+                    },
+                );
 
-                    card.row(
-                        mix_key(mod_key, 0x310),
-                        strings.network_mirror_routing_label,
-                        strings.network_mirror_routing_desc,
+                group.card(
+                    mix_key(mod_key, 0x310),
+                    SettingsIconSlot::fluent(FluentIcon::Globe),
+                    strings.network_mirror_routing_label,
+                    strings.network_mirror_routing_desc,
+                    |right, _| {
+                        let options = vec![
+                            strings.network_mirror_routing_auto.to_owned(),
+                            strings.network_mirror_routing_direct.to_owned(),
+                            strings.network_mirror_routing_mirror_first.to_owned(),
+                        ];
+                        let selected = match net.mirror_routing_mode {
+                            MirrorRoutingMode::Auto => 0,
+                            MirrorRoutingMode::DirectOnly => 1,
+                            MirrorRoutingMode::MirrorFirst => 2,
+                        };
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(selected);
+                        let base_net = net.clone();
+                        right.unscoped(|ui| {
+                            ui.select_action(
+                                SETTINGS_SELECT_MIRROR_ROUTING_KEY,
+                                desc,
+                                move |idx| {
+                                    let mut draft = base_net.clone();
+                                    draft.mirror_routing_mode = match idx {
+                                        1 => MirrorRoutingMode::DirectOnly,
+                                        2 => MirrorRoutingMode::MirrorFirst,
+                                        _ => MirrorRoutingMode::Auto,
+                                    };
+                                    draft.is_dirty = true;
+                                    SettingsEvent::NetworkSettingsDraftChanged(draft)
+                                },
+                            );
+                        });
+                    },
+                );
+
+                if let Some((deleted_idx, deleted)) = view_state.last_deleted_mirror_rule.as_ref() {
+                    let mut restored_draft = net.clone();
+                    let insert_at = (*deleted_idx).min(restored_draft.mirror_rules.len());
+                    restored_draft
+                        .mirror_rules
+                        .insert(insert_at, deleted.clone());
+                    restored_draft.renumber_mirror_priorities();
+                    restored_draft.is_dirty = true;
+                    group.card(
+                        mix_key(mod_key, 0x312),
+                        SettingsIconSlot::fluent(FluentIcon::Restore),
+                        strings.network_mirror_undo_banner,
+                        deleted.name.as_str(),
                         |right, _| {
-                            let options = vec![
-                                strings.network_mirror_routing_auto.to_owned(),
-                                strings.network_mirror_routing_direct.to_owned(),
-                                strings.network_mirror_routing_mirror_first.to_owned(),
-                            ];
-                            let selected = match net.mirror_routing_mode {
-                                MirrorRoutingMode::Auto => 0,
-                                MirrorRoutingMode::DirectOnly => 1,
-                                MirrorRoutingMode::MirrorFirst => 2,
-                            };
-                            let mut desc = SelectDesc::new(Rect::ZERO, options);
-                            desc.initial_selection = Some(selected);
-                            let base_net = net.clone();
                             right.unscoped(|ui| {
-                                ui.select_action(
-                                    SETTINGS_SELECT_MIRROR_ROUTING_KEY,
-                                    desc,
-                                    move |idx| {
-                                        let mut draft = base_net.clone();
-                                        draft.mirror_routing_mode = match idx {
-                                            1 => MirrorRoutingMode::DirectOnly,
-                                            2 => MirrorRoutingMode::MirrorFirst,
-                                            _ => MirrorRoutingMode::Auto,
-                                        };
-                                        draft.is_dirty = true;
-                                        SettingsEvent::NetworkSettingsDraftChanged(draft)
-                                    },
+                                ui.button_action(
+                                    SETTINGS_MIRROR_UNDO_REMOVE_KEY,
+                                    ButtonDesc::label(strings.network_mirror_undo_btn)
+                                        .variant(ButtonVariant::Secondary)
+                                        .size(ButtonSize::Sm)
+                                        .shell_icon(FluentIcon::Restore),
+                                    SettingsEvent::NetworkSettingsDraftChanged(restored_draft),
                                 );
                             });
                         },
                     );
+                }
 
-                    if let Some((deleted_idx, deleted)) =
-                        view_state.last_deleted_mirror_rule.as_ref()
-                    {
-                        let mut restored_draft = net.clone();
-                        let insert_at = (*deleted_idx).min(restored_draft.mirror_rules.len());
-                        restored_draft
-                            .mirror_rules
-                            .insert(insert_at, deleted.clone());
-                        restored_draft.renumber_mirror_priorities();
-                        restored_draft.is_dirty = true;
-                        card.row(
-                            mix_key(mod_key, 0x312),
-                            strings.network_mirror_undo_banner,
-                            deleted.name.as_str(),
-                            |right, _| {
-                                right.unscoped(|ui| {
-                                    ui.button_action(
-                                        SETTINGS_MIRROR_UNDO_REMOVE_KEY,
-                                        ButtonDesc::label(strings.network_mirror_undo_btn)
-                                            .variant(ButtonVariant::Secondary)
-                                            .size(ButtonSize::Sm)
-                                            .shell_icon(FluentIcon::Restore),
-                                        SettingsEvent::NetworkSettingsDraftChanged(restored_draft),
-                                    );
-                                });
-                            },
-                        );
-                    }
-
-                    if net.mirror_rules.is_empty() {
-                        card.custom_row(mix_key(mod_key, 0x33), |row| {
-                            row.text_muted(
-                                mix_key(mod_key, 0x34),
-                                strings.network_mirrors_empty,
-                                typography::font_size::CAPTION,
-                            );
-                        });
-                    }
-                });
+                if net.mirror_rules.is_empty() {
+                    group.card(
+                        mix_key(mod_key, 0x33),
+                        SettingsIconSlot::fluent(FluentIcon::Info),
+                        strings.network_mirrors_empty,
+                        "",
+                        |_, _| {},
+                    );
+                }
 
                 fn mirror_draft_event(
                     net: &crate::state::NetworkSettingsState,

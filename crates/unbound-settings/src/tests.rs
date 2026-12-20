@@ -2514,6 +2514,8 @@ fn prompts_and_behavior_serde_roundtrip_persists_only_persistent_and_syncs_devto
     );
 
     let mut state = SettingsStore::default();
+    assert_eq!(store_devtools_policy(&state), DevToolsPolicy::Enabled);
+    assert!(store_devtools_policy(&state).injects_context_menu_item());
     apply_event(
         &mut state,
         &mut SettingsViewState::default(),
@@ -7540,13 +7542,18 @@ fn outline_focus_cards_render_independently_and_show_sticky_custom_sliders() {
         "gap custom slider must stay hidden on preset value"
     );
 
-    // 2. 粘性自定义态：即使当前值仍等于默认预设（1.0px / 0.0px），两滑条仍须展开。
-    let custom_vs = SettingsViewState {
+    // 2. 粘性自定义态：展开「外框与焦点」后，即使当前值仍等于默认预设（1.0px / 0.0px），两滑条仍须展开。
+    let mut custom_vs = SettingsViewState {
         active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
         outline_primary_width_custom_active: true,
         outline_outset_gap_custom_active: true,
         ..Default::default()
     };
+    custom_vs.expanded_sections.insert(
+        super::view::BuiltinExpander::OutlineFocus
+            .section_id()
+            .to_owned(),
+    );
     let mut rt_custom = AppRuntime::new(
         AnimationsTestApp {
             locale: Locale::ZhCn,
@@ -7625,6 +7632,99 @@ fn outline_focus_cards_render_independently_and_show_sticky_custom_sliders() {
 }
 
 #[test]
+fn builtin_expander_all_roundtrip_and_decode_toggle() {
+    use super::view::{
+        BuiltinExpander, SettingsActionDecoder, declarative_expander_key, is_builtin_expander_key,
+        settings_mirror_rule_expander_key, settings_mirror_rule_expander_key_for_id,
+    };
+
+    let store = SettingsStore::default();
+    let registry = SettingsRegistry::with_default_modules();
+
+    for &exp in BuiltinExpander::ALL {
+        let key = exp.action_key();
+        assert!(
+            is_builtin_expander_key(key),
+            "is_builtin_expander_key must recognize {exp:?}"
+        );
+        assert_eq!(
+            BuiltinExpander::from_action_key(key),
+            Some(exp),
+            "from_action_key must roundtrip {exp:?}"
+        );
+
+        let mut view_state = SettingsViewState::default();
+        match exp {
+            BuiltinExpander::ReleaseNotes => {
+                let before = view_state.updates_runtime.release_notes_expanded;
+                let ev = SettingsActionDecoder::decode_with_locale(
+                    key,
+                    &store,
+                    &mut view_state,
+                    &registry,
+                    Locale::EnUs,
+                )
+                .expect("release notes expander must emit toggle event");
+                assert_eq!(ev, SettingsEvent::UpdateReleaseNotesToggled(!before));
+            }
+            BuiltinExpander::ManualDownload => {
+                let before = view_state
+                    .updates_runtime
+                    .effective_manual_download_expanded();
+                let ev = SettingsActionDecoder::decode_with_locale(
+                    key,
+                    &store,
+                    &mut view_state,
+                    &registry,
+                    Locale::EnUs,
+                )
+                .expect("manual download expander must emit toggle event");
+                assert_eq!(ev, SettingsEvent::UpdateManualDownloadToggled(!before));
+            }
+            BuiltinExpander::LocalPackage => {
+                let before = view_state.updates_runtime.local_package_expanded;
+                let ev = SettingsActionDecoder::decode_with_locale(
+                    key,
+                    &store,
+                    &mut view_state,
+                    &registry,
+                    Locale::EnUs,
+                )
+                .expect("local package expander must emit toggle event");
+                assert_eq!(ev, SettingsEvent::UpdateLocalPackageToggled(!before));
+            }
+            _ => {
+                let before = view_state.is_section_expanded(exp.section_id());
+                let ev = SettingsActionDecoder::decode_with_locale(
+                    key,
+                    &store,
+                    &mut view_state,
+                    &registry,
+                    Locale::EnUs,
+                );
+                assert!(ev.is_none(), "{exp:?} should toggle view_state directly");
+                assert_eq!(
+                    view_state.is_section_expanded(exp.section_id()),
+                    !before,
+                    "decode_with_locale must flip section state for {exp:?}"
+                );
+            }
+        }
+    }
+
+    assert!(is_builtin_expander_key(settings_mirror_rule_expander_key(
+        0
+    )));
+    assert!(is_builtin_expander_key(
+        settings_mirror_rule_expander_key_for_id("ghproxy")
+    ));
+    assert!(is_builtin_expander_key(declarative_expander_key(
+        "custom.section"
+    )));
+    assert!(!is_builtin_expander_key(0));
+}
+
+#[test]
 fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
     use super::NoopSettingsHooks;
     use super::i18n::LocalizedText;
@@ -7670,7 +7770,7 @@ fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
     let app_mod_key = mix_key(ROOT_KEY, 0xa99e_a200);
     let app_first_card_key = mix_key(app_mod_key, 0x100);
     let bg_mod_key = mix_key(ROOT_KEY, 0xbac4_0000);
-    let bg_first_card_key = mix_key(bg_mod_key, 0x10);
+    let bg_first_card_key = mix_key(bg_mod_key, 0x11);
 
     // 1. 默认滚动预览模式：Appearance 单页预览卡位于滚动区主列内，距首张设置卡 18px。
     let mut rt_app = AppRuntime::new(
@@ -7694,8 +7794,8 @@ fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
     );
     let app_gap = first_card_rect.origin.y - (preview_rect.origin.y + preview_rect.size.y);
     assert!(
-        (app_gap - 18.0).abs() < 1.0,
-        "scrolling preview to first Appearance card gap must be 18px, got {app_gap}"
+        (app_gap - 46.0).abs() < 2.0,
+        "scrolling preview to first Appearance card (via section title) gap must be ~46px, got {app_gap}"
     );
 
     // 2. 默认非吸顶模式：Background 单页统一渲染一次预览卡，距首张设置卡 18px，无重复内联预览卡。
@@ -7723,7 +7823,7 @@ fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
         "scrolling preview to first Background card gap must be 18px, got {bg_gap}"
     );
 
-    // 3. 复合模块 [Appearance, Background, Display] 在非吸顶模式下仅渲染一次预览卡（18px 距首卡），
+    // 3. 复合模块 [Appearance, Background, Display] 在非吸顶模式下仅渲染一次预览卡，
     //    且第 2/3 个内置子模块补齐 Win11 标准分节标题（32px + 标题高 + 8px = ~59px 跨节节奏）。
     let mut composite_reg = SettingsRegistry::empty();
     let composite_id = SettingsModuleId::Custom("general_appearance".to_owned());
@@ -7758,14 +7858,14 @@ fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
     );
     let comp_preview_gap = comp_first_card.origin.y - (comp_preview.origin.y + comp_preview.size.y);
     assert!(
-        (comp_preview_gap - 18.0).abs() < 1.0,
-        "composite preview to first card gap must be 18px, got {comp_preview_gap}"
+        (comp_preview_gap - 46.0).abs() < 2.0,
+        "composite preview to first card (via section title) gap must be ~46px, got {comp_preview_gap}"
     );
 
     // 验证 Background 与 Display 子模块分节标题存在，且跨节间距满足 32px + title_h + 8px。
-    let app_stack_rect = rt_comp
-        .widget_rect(mix_key(app_mod_key, 0x057a_c400))
-        .expect("Appearance card stack must exist");
+    let app_details_sec_rect = rt_comp
+        .widget_rect(mix_key(app_mod_key, 0x057a_c410))
+        .expect("Appearance details section must exist");
     let bg_sec_key = mix_key(ROOT_KEY, 0xc017_5ec0 ^ 1);
     let bg_title_rect = rt_comp
         .widget_rect(mix_key(bg_sec_key, 0x5ec7_0001))
@@ -7774,10 +7874,10 @@ fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
         .widget_rect(bg_first_card_key)
         .expect("Background first card must render");
     let gap_prev_to_title =
-        bg_title_rect.origin.y - (app_stack_rect.origin.y + app_stack_rect.size.y);
+        bg_title_rect.origin.y - (app_details_sec_rect.origin.y + app_details_sec_rect.size.y);
     let gap_title_to_card = bg_card_rect.origin.y - (bg_title_rect.origin.y + bg_title_rect.size.y);
     let total_cross_section =
-        bg_card_rect.origin.y - (app_stack_rect.origin.y + app_stack_rect.size.y);
+        bg_card_rect.origin.y - (app_details_sec_rect.origin.y + app_details_sec_rect.size.y);
     assert!(
         (gap_prev_to_title - 32.0).abs() < 1.0,
         "cross-section gap from previous card to next section title must be 32px, got {gap_prev_to_title}"
@@ -7839,7 +7939,7 @@ fn appearance_and_network_cards_stack_with_win11_3px_gap() {
         }
     }
 
-    // 1. 外观模块 7 张核心设置卡均位于 settings_card_stack 内且相邻外框间距严格为 3px。
+    // 1. 外观模块按语义拆分为两节：「主题与材质」3 张卡 + 「界面与交互细节」4 张卡，相邻外框间距均严格为 3px。
     let mut rt_app = AppRuntime::new(
         StackSpacingApp {
             module: BuiltinSettingsModule::Appearance,
@@ -7847,28 +7947,40 @@ fn appearance_and_network_cards_stack_with_win11_3px_gap() {
         Vec2::new(1280.0, 1400.0),
     );
     let _ = rt_app.frame(0.0);
-    let app_stack_key = mix_key(mix_key(ROOT_KEY, 0xa99e_a200), 0x057a_c400);
-    let app_stack_id = rt_app
-        .world()
-        .find_key(app_stack_key)
-        .expect("Appearance settings_card_stack must exist");
-    let app_children: Vec<_> = rt_app.world().children(app_stack_id).collect();
-    assert_eq!(
-        app_children.len(),
-        9,
-        "Appearance settings_card_stack must contain all 9 core cards"
-    );
-    for pair in app_children.windows(2) {
-        let prev = rt_app.world().get(pair[0]).unwrap().world_rect;
-        let next = rt_app.world().get(pair[1]).unwrap().world_rect;
-        let gap = next.origin.y - (prev.origin.y + prev.size.y);
-        assert!(
-            (gap - 3.0).abs() < 0.5,
-            "adjacent Appearance cards must have 3px outer frame gap, got {gap}"
+    let app_mod_key = mix_key(ROOT_KEY, 0xa99e_a200);
+    for (sec_suffix, expected_cards, label) in [
+        (0x057a_c400_u64, 3usize, "Theme & material"),
+        (0x057a_c410_u64, 4usize, "Interface & interaction details"),
+    ] {
+        let sec_key = mix_key(app_mod_key, sec_suffix);
+        let sec_id = rt_app
+            .world()
+            .find_key(sec_key)
+            .unwrap_or_else(|| panic!("Appearance section '{label}' must exist"));
+        let sec_children: Vec<_> = rt_app.world().children(sec_id).collect();
+        assert_eq!(
+            sec_children.len(),
+            2,
+            "Appearance section '{label}' must contain [title, card_stack]"
         );
+        let cards: Vec<_> = rt_app.world().children(sec_children[1]).collect();
+        assert_eq!(
+            cards.len(),
+            expected_cards,
+            "Appearance section '{label}' must contain {expected_cards} cards"
+        );
+        for pair in cards.windows(2) {
+            let prev = rt_app.world().get(pair[0]).unwrap().world_rect;
+            let next = rt_app.world().get(pair[1]).unwrap().world_rect;
+            let gap = next.origin.y - (prev.origin.y + prev.size.y);
+            assert!(
+                (gap - 3.0).abs() < 0.5,
+                "adjacent Appearance cards in '{label}' must have 3px outer frame gap, got {gap}"
+            );
+        }
     }
 
-    // 2. 网络模块主节 3 块核心卡片（代理、下载加速、镜像源）位于 settings_card_stack 内且相邻外框间距严格为 3px；高级设置已独立分组。
+    // 2. 网络模块主节 6 张独立核心卡片（代理 3 张 + 下载加速 2 张 + 镜像源 1 张）位于 settings_card_stack 内且相邻外框间距严格为 3px；高级设置已独立分组。
     let mut rt_net = AppRuntime::new(
         StackSpacingApp {
             module: BuiltinSettingsModule::Network,
@@ -7884,8 +7996,8 @@ fn appearance_and_network_cards_stack_with_win11_3px_gap() {
     let net_children: Vec<_> = rt_net.world().children(net_stack_id).collect();
     assert_eq!(
         net_children.len(),
-        3,
-        "Network primary settings_card_stack must contain 3 core card blocks (proxy + download acceleration + mirrors)"
+        6,
+        "Network primary settings_card_stack must contain 6 independent core cards"
     );
     for pair in net_children.windows(2) {
         let prev = rt_net.world().get(pair[0]).unwrap().world_rect;

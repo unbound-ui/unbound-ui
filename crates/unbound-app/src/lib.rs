@@ -2631,6 +2631,8 @@ pub struct AppContext {
     pub window_maximized: bool,
     /// 当前原生窗口是否处于激活聚焦状态（由窗口运行器自动同步）。
     pub window_focused: bool,
+    /// 当前顶层原生窗口是否处于激活态（与客户区键盘焦点解耦；嵌入式子窗口让渡焦点时仍为 `true`）。
+    pub window_active: bool,
     /// 当前原生窗口是否处于最小化状态（由窗口运行器自动同步）。
     pub window_minimized: bool,
     /// 当前原生窗口是否处于可见状态（由窗口运行器自动同步）。
@@ -3036,6 +3038,7 @@ impl AppContext {
             theme_transition_remaining_secs: 0.0,
             window_maximized: false,
             window_focused: true,
+            window_active: true,
             window_minimized: false,
             window_visible: true,
             window_always_on_top: false,
@@ -8522,7 +8525,7 @@ impl<'a> ViewBuilder<'a> {
         self.frame_text_arena.take_bufs()
     }
 
-    /// 写回本帧 `UiCanvas` 记录的连续文本 Arena 与裁剪 AABB 快照。
+    /// 写回本帧 `UiCanvas` 记录的连续文本 Arena 与裁剪 AABB 快照（同帧共存追加，不覆盖既有条目）。
     pub fn set_frame_text_arena(
         &mut self,
         text: String,
@@ -8530,7 +8533,7 @@ impl<'a> ViewBuilder<'a> {
         clip_aabbs: Vec<[f32; 4]>,
     ) {
         self.frame_text_arena
-            .replace_from_bufs(text, spans, clip_aabbs);
+            .extend_from_bufs(text, spans, clip_aabbs);
     }
 
     /// 追加带 64B 双纹理对比参数表的控件输出（自动重定位 `compare_diff_idx` 索引，ADR-0144）。
@@ -17662,7 +17665,7 @@ impl<'a> ViewBuilder<'a> {
     /// 返回当前视图构建路径是否处于任意活跃的祖先布局过渡作用域内（`ParentTransitionActive`）。
     ///
     /// 分栏、侧栏与动态多栏在活跃过渡期间会自动压栈广播该信号，
-    /// 下游 [`Self::layout_transition_scope_with_desc`] 默认据此抑制次级 FLIP 重排（ADR-0160）。
+    /// 下游 [`Self::layout_transition_scope_with_desc`] 默认据此抑制次级 FLIP 重排（ADR-0161）。
     #[inline]
     #[must_use]
     pub fn is_in_layout_transition(&self) -> bool {
@@ -17686,7 +17689,7 @@ impl<'a> ViewBuilder<'a> {
         result
     }
 
-    /// 无节点纯状态机 Presence 原语（ADR-0160）。
+    /// 无节点纯状态机 Presence 原语（ADR-0161）。
     ///
     /// **严格保证**：零 `UiWorld` 节点、零布局槽位、零空节点描述。
     /// 可驱动自定义浮动面板、自绘覆盖层或条件显隐容器，并在退场帧立即指示
@@ -17747,7 +17750,7 @@ impl<'a> ViewBuilder<'a> {
 
     /// 查询由运行时自动托管的可折叠分栏、侧栏、Presence 状态机或动态多栏当前是否处于活跃过渡态。
     ///
-    /// 供外层列表/网格视图在侧栏推挤过渡期抑制 FLIP 重排或延迟调度缩略图（ADR-0129 / ADR-0160）。
+    /// 供外层列表/网格视图在侧栏推挤过渡期抑制 FLIP 重排或延迟调度缩略图（ADR-0129 / ADR-0161）。
     /// 向后兼容保留；新代码可优先读取 [`Self::is_in_layout_transition`]。
     #[must_use]
     pub fn is_pane_transitioning(&self, key: u64) -> bool {
@@ -17771,7 +17774,7 @@ impl<'a> ViewBuilder<'a> {
                 .is_some_and(DynamicSplitPanesRuntimeState::is_transitioning)
     }
 
-    /// 声明式对称可折叠分栏容器（运行时自动托管 [`CollapsiblePaneRuntimeState`]，ADR-0129 / ADR-0160）。
+    /// 声明式对称可折叠分栏容器（运行时自动托管 [`CollapsiblePaneRuntimeState`]，ADR-0129 / ADR-0161）。
     ///
     /// - 对称支持 [`unbound_widgets::SplitSide::First`]（左/上）与 [`unbound_widgets::SplitSide::Second`]
     ///   （右/下，内层定宽且 `inner_axial_offset = 0.0` 贴紧分隔条零回流裁切展开）；
@@ -17984,7 +17987,7 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 基于稳定 `pane_key` 的声明式动态多栏一等原语（ADR-0160）。
+    /// 基于稳定 `pane_key` 的声明式动态多栏一等原语（ADR-0161）。
     ///
     /// - 识别新增、移除、重排与方向变更（与工作区 `SplitOrientation` 拓扑对齐）；
     /// - 移除分栏当帧立即卸载真实子树并释放 `HitRegion`/焦点，非抑制态以只读 Ghost 退场；
@@ -18105,7 +18108,7 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明式非分栏通用可折叠侧栏（支持 `Push` 推挤与 `Overlay` 贴边覆盖两种模式，ADR-0129 / ADR-0160）。
+    /// 声明式非分栏通用可折叠侧栏（支持 `Push` 推挤与 `Overlay` 贴边覆盖两种模式，ADR-0129 / ADR-0161）。
     ///
     /// 底层已迁移复用与 [`Self::use_presence_motion`] 相同的 [`PresenceRuntimeState`]（[`unbound_anim::PresenceMotion`]）
     /// 状态机，消除零尺寸借壳与双份状态机漂移；过渡期间自动向子树压栈广播
@@ -36040,6 +36043,22 @@ impl<A: Application> AppRuntime<A> {
             || self.pointer_gesture_absorption.is_active()
     }
 
+    /// 当前顶层原生窗口是否处于激活态（与客户区键盘焦点解耦；嵌入式子窗口让渡焦点时仍为 `true`）。
+    #[must_use]
+    pub const fn window_active(&self) -> bool {
+        self.ctx.window_active
+    }
+
+    /// 同步顶层原生窗口激活态；变化时仅标记重绘，不清除键盘/IME/浮层焦点。
+    pub fn set_window_active(&mut self, active: bool) -> DirtyFlags {
+        if self.ctx.window_active != active {
+            self.ctx.window_active = active;
+            DirtyFlags::PAINT
+        } else {
+            DirtyFlags::NONE
+        }
+    }
+
     /// 同步原生窗口激活聚焦状态，并在变化时向应用派发 [`AppEvent::WindowFocused`] 与触发重绘。
     pub fn set_window_focused(&mut self, focused: bool) -> DirtyFlags {
         if self.ctx.window_focused != focused {
@@ -37914,7 +37933,6 @@ impl<A: Application> AppRuntime<A> {
                             }
                         }
                     } else if self.router.hover().is_none()
-                        && self.last_frame_text_arena.hit_test(position).is_some()
                         && self.try_open_builtin_text_context_menu(0, position)
                     {
                         flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -40095,63 +40113,83 @@ impl<A: Application> AppRuntime<A> {
         false
     }
 
+    /// 判断当前策略下右键菜单是否会注入至少一项尾部系统组条目（「复制截图」或「检查元素」）。
+    #[inline]
+    const fn has_context_menu_system_items(&self) -> bool {
+        self.context_menu_screenshot_policy
+            .injects_context_menu_item(self.devtools_policy)
+            || self.devtools_policy.injects_context_menu_item()
+    }
+
     /// 鼠标右键与键盘 `Shift+F10` / `ContextMenu` 共享的内置文本复制回退 helper。
     ///
     /// 优先级：
     /// 1. 既有 6 类 `selectable_widget_info` 可选控件（`Selectable` 档，保留选区优先复制）；
-    /// 2. 本帧 `UiCanvas` 连续文本 Arena 命中的叶子裸文本 / 截断原文（`CopyOnly` 档）；
-    /// 3. 分层语义反查回退（`CopyOnly` 档：语义控件 > 容器直属非交互文本聚合）。
+    /// 2. 本帧 `UiCanvas` / `layout_pending::text` 连续文本 Arena 命中的叶子裸文本 / 截断原文（`CopyOnly` 档）；
+    /// 3. 分层语义反查回退（`CopyOnly` 档：语义控件 > 容器直属非交互文本聚合）；
+    /// 4. 系统组兜底（`SystemOnly` 档：无可选/可复制文本或命中 `copyable:false`/密码敏感节点时，
+    ///    若策略允许注入系统组条目，则仅打开「复制截图 / 检查元素」，绝不注入 `builtin.copy_text`）。
     pub(crate) fn try_open_builtin_text_context_menu(&mut self, node: u64, anchor: Vec2) -> bool {
         let owner_key = self.resolve_mounted_widget_key(node);
-        // 显式禁止复制的提示卡片、密码输入框与完全裁剪节点直接拒绝回退。
-        if owner_key.is_some_and(|key| self.is_widget_copy_blocked(key))
-            || self.is_widget_copy_blocked(node)
-        {
-            return false;
-        }
-        // 优先级 1：既有 6 类可选中文本控件（显示 Copy + Select All）。
-        if let Some(key) = owner_key
-            && self
-                .selectable_widget_info(key)
-                .is_some_and(|(text, _)| !text.is_empty())
-        {
-            self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
-                target_key: key,
-                anchor,
-                mode: text_copy_fallback::BuiltinTextContextMenuMode::Selectable,
-                copy_payload: None,
-            });
-            self.force_rebuild = true;
-            return true;
-        }
-        // 优先级 2：本帧 `UiCanvas` 连续文本 Arena 命中的叶子裸文本或未截断原文。
-        if let Some(arena_text) = self.last_frame_text_arena.hit_test(anchor)
-            && !arena_text.is_empty()
-        {
-            self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
-                target_key: owner_key.unwrap_or(node),
-                anchor,
-                mode: text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly,
-                copy_payload: Some(arena_text.to_owned()),
-            });
-            self.force_rebuild = true;
-            return true;
-        }
-        // 优先级 3–4：不可选中静态文本与卡片聚合（仅显示 Copy）。
-        let search_key = owner_key.unwrap_or(node);
-        if let Some((target_key, text)) =
-            text_copy_fallback::resolve_a11y_copy_text(self.semantics(), search_key, anchor)
-        {
-            if !self.is_widget_copy_blocked(target_key) && !text.is_empty() {
+        // 显式禁止复制的提示卡片、密码输入框与完全裁剪节点严格跳过所有复制路径。
+        let copy_blocked = owner_key.is_some_and(|key| self.is_widget_copy_blocked(key))
+            || self.is_widget_copy_blocked(node);
+        if !copy_blocked {
+            // 优先级 1：既有 6 类可选中文本控件（显示 Copy + Select All）。
+            if let Some(key) = owner_key
+                && self
+                    .selectable_widget_info(key)
+                    .is_some_and(|(text, _)| !text.is_empty())
+            {
                 self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
-                    target_key,
+                    target_key: key,
                     anchor,
-                    mode: text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly,
-                    copy_payload: Some(text),
+                    mode: text_copy_fallback::BuiltinTextContextMenuMode::Selectable,
+                    copy_payload: None,
                 });
                 self.force_rebuild = true;
                 return true;
             }
+            // 优先级 2：本帧连续文本 Arena 命中的叶子裸文本或未截断原文。
+            if let Some(arena_text) = self.last_frame_text_arena.hit_test(anchor)
+                && !arena_text.is_empty()
+            {
+                self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
+                    target_key: owner_key.unwrap_or(node),
+                    anchor,
+                    mode: text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly,
+                    copy_payload: Some(arena_text.to_owned()),
+                });
+                self.force_rebuild = true;
+                return true;
+            }
+            // 优先级 3–4：不可选中静态文本与卡片聚合（仅显示 Copy）。
+            let search_key = owner_key.unwrap_or(node);
+            if let Some((target_key, text)) =
+                text_copy_fallback::resolve_a11y_copy_text(self.semantics(), search_key, anchor)
+            {
+                if !self.is_widget_copy_blocked(target_key) && !text.is_empty() {
+                    self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
+                        target_key,
+                        anchor,
+                        mode: text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly,
+                        copy_payload: Some(text),
+                    });
+                    self.force_rebuild = true;
+                    return true;
+                }
+            }
+        }
+        // 系统组兜底：无文本可复制或命中禁复制/敏感节点时，按策略仅开放尾部系统组。
+        if self.has_context_menu_system_items() {
+            self.builtin_text_context_menu = Some(BuiltinTextContextMenu {
+                target_key: owner_key.unwrap_or(node),
+                anchor,
+                mode: text_copy_fallback::BuiltinTextContextMenuMode::SystemOnly,
+                copy_payload: None,
+            });
+            self.force_rebuild = true;
+            return true;
         }
         false
     }
@@ -40174,6 +40212,7 @@ impl<A: Application> AppRuntime<A> {
                         self.ctx.clipboard_set(payload);
                     }
                 }
+                text_copy_fallback::BuiltinTextContextMenuMode::SystemOnly => {}
             },
             BUILTIN_SELECT_ALL_MENU_ID
                 if menu.mode == text_copy_fallback::BuiltinTextContextMenuMode::Selectable =>

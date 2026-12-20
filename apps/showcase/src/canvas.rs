@@ -76,6 +76,12 @@ pub struct CanvasOutput {
     pub emitted_widgets: FxHashSet<WidgetCatalogId>,
     /// 本帧经官方浮层栈登记并按 `ZBand` 分区发射的托管浮层条目（供 `Esc` 退栈与 Tooltip 仲裁）。
     pub overlay_entries: Vec<(u64, unbound_widgets::overlay::OverlayKind)>,
+    /// 本帧绘制文本的连续 UTF-8 原文缓冲（供 `AppRuntime::last_frame_text_arena` 右键复制反查）。
+    pub text_arena: String,
+    /// 与 `text_arena` 字节偏移对应的文本命中区间列表。
+    pub text_spans: Vec<unbound_app::TextHitSpan>,
+    /// 本帧场景裁剪节点对应的逻辑 AABB 列表（与 `scene.clips` 下标一一对应）。
+    pub clip_aabbs: Vec<[f32; 4]>,
 }
 
 /// 类似滑块的区域，其值由指针的 x 坐标推导。
@@ -160,6 +166,10 @@ pub struct Canvas<'a> {
     ///
     ///
     emitted_widgets: FxHashSet<WidgetCatalogId>,
+    /// 本帧绘制文本的连续 UTF-8 原文缓冲。
+    text_arena_buf: String,
+    /// 与 `text_arena_buf` 偏移一一对应的文本命中区间列表。
+    text_spans_buf: Vec<unbound_app::TextHitSpan>,
 }
 
 impl<'a> Canvas<'a> {
@@ -218,6 +228,8 @@ impl<'a> Canvas<'a> {
             overlay_entries: Vec::new(),
             node_spans: FxHashMap::default(),
             emitted_widgets: FxHashSet::default(),
+            text_arena_buf: String::new(),
+            text_spans_buf: Vec::new(),
         }
     }
 
@@ -846,7 +858,25 @@ impl<'a> Canvas<'a> {
         }
         self.glyphs_emitted += quads.len();
         self.apply_clip(start);
+        self.record_text_span(ink, z, text);
         ink
+    }
+
+    /// 记录单段未截断文本的逻辑包围盒与裁剪索引，供运行时右键复制反查。
+    fn record_text_span(&mut self, rect: Rect, z: u16, text: &str) {
+        if text.is_empty() || rect.size.x <= 0.0 || rect.size.y <= 0.0 {
+            return;
+        }
+        let start = self.text_arena_buf.len();
+        self.text_arena_buf.push_str(text);
+        let end = self.text_arena_buf.len();
+        self.text_spans_buf.push(unbound_app::TextHitSpan {
+            rect,
+            clip_idx: self.clip_index(),
+            z,
+            start,
+            end,
+        });
     }
 
     /// 在对齐位置塑形一段文本，**不**进行绘制。
@@ -930,7 +960,14 @@ impl<'a> Canvas<'a> {
         align_y: AlignY,
     ) -> Rect {
         let (quads, ink) = self.layout_text_styled(text, rect, style, align_x, align_y);
-        self.glyphs(&quads, color);
+        let z = self.next_z();
+        let start = self.scene.primitives.len();
+        for quad in &quads {
+            self.scene.glyph(quad, color, z);
+        }
+        self.glyphs_emitted += quads.len();
+        self.apply_clip(start);
+        self.record_text_span(ink, z, text);
         ink
     }
 
@@ -1413,6 +1450,7 @@ impl<'a> Canvas<'a> {
         }
         self.glyphs_emitted += quads.len();
         self.apply_clip(start);
+        self.record_text_span(ink, z, text);
         ink
     }
 
@@ -1470,6 +1508,7 @@ impl<'a> Canvas<'a> {
         }
         self.glyphs_emitted += quads.len();
         self.apply_clip(start);
+        self.record_text_span(ink, z, text);
         self.end_clip();
         ink
     }
@@ -1535,6 +1574,7 @@ impl<'a> Canvas<'a> {
         }
         self.glyphs_emitted += quads.len();
         self.apply_clip(start);
+        self.record_text_span(ink, z, text);
         self.end_clip();
         ink
     }
@@ -2045,6 +2085,7 @@ impl<'a> Canvas<'a> {
         }
         self.semantics.set_children(ROOT, &self.a11y_nodes);
         self.semantics.set_focus(self.focused.unwrap_or(ROOT));
+        let clip_aabbs = self.scene.clips.iter().map(|clip| clip.aabb_clip).collect();
         CanvasOutput {
             regions: self.regions,
             semantics: self.semantics,
@@ -2056,6 +2097,9 @@ impl<'a> Canvas<'a> {
             node_spans: self.node_spans,
             emitted_widgets: self.emitted_widgets,
             overlay_entries: self.overlay_entries,
+            text_arena: self.text_arena_buf,
+            text_spans: self.text_spans_buf,
+            clip_aabbs,
         }
     }
 }

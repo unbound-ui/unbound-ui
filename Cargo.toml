@@ -83,8 +83,8 @@ unbound-welcome = { path = "crates/unbound-welcome" }
 unbound-ui = { path = "crates/unbound-ui" }
 unbound-workspace = { path = "crates/unbound-workspace" }
 unbound-updater-ui = { path = "crates/unbound-updater-ui" }
-unbound-updater = { git = "https://github.com/unbound-ui/unbound-updater.git", rev = "c13413461bd712bcc98f9771b21a20f69c9f0108" }
-unbound-updater-core = { git = "https://github.com/unbound-ui/unbound-updater.git", rev = "c13413461bd712bcc98f9771b21a20f69c9f0108" }
+unbound-updater = { git = "https://github.com/unbound-ui/unbound-updater.git", rev = "ec2a1afb8291eb0588dab5f0cb8f787eab08af4b" }
+unbound-updater-core = { git = "https://github.com/unbound-ui/unbound-updater.git", rev = "ec2a1afb8291eb0588dab5f0cb8f787eab08af4b" }
 unbound-mcp = { path = "crates/unbound-mcp" }
 unbound-webview = { path = "crates/unbound-webview" }
 

@@ -2421,6 +2421,9 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                 X11Event::FocusIn(ev) => {
                     if let Some(entry) = windows.iter_mut().find(|w| w.xid == ev.event) {
                         entry.a11y.set_focus(true);
+                        entry
+                            .pending_events
+                            .push(PlatformEvent::ActiveChanged(true));
                         entry.pending_events.push(PlatformEvent::Focused(true));
                         let _ = conn.convert_selection(
                             entry.xid,
@@ -2439,6 +2442,9 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                             entry.shared.mouse_captured.store(false, Ordering::Release);
                         }
                         entry.a11y.set_focus(false);
+                        entry
+                            .pending_events
+                            .push(PlatformEvent::ActiveChanged(false));
                         entry.pending_events.push(PlatformEvent::Focused(false));
                     }
                 }

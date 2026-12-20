@@ -588,7 +588,7 @@ pub struct CollapsiblePaneStepOutcome {
 
 /// 由 [`crate::WidgetStateStore`] 与 [`crate::AppRuntime`] 全自动托管的可折叠面板运行态。
 ///
-/// 零持久化纯内存瞬态（遵循 ADR-0048 / ADR-0107 / ADR-0110 / ADR-0160）：
+/// 零持久化纯内存瞬态（遵循 ADR-0048 / ADR-0107 / ADR-0110 / ADR-0161）：
 /// - 首次挂载按 `options.appear_on_mount` 决定是否触发 220 ms `Appear`，否则静息直达；
 /// - 声明态 `open` 从 `true` 翻转为 `false` 且 `collapsed_extent == 0.0` 时，**当帧立即卸载真实子树**
 ///   并释放 `HitRegion`/焦点，非抑制态改以只读 Ghost 快照完成退场（同键重开沿当前进度平滑反相）；
@@ -809,7 +809,7 @@ impl CollapsiblePaneRuntimeState {
                     self.animator.set_expanded(false);
                     None
                 } else {
-                    // 全收起模式（ADR-0160）：关闭当帧立即卸载真实子树（animator 瞬切 0.0），
+                    // 全收起模式（ADR-0161）：关闭当帧立即卸载真实子树（animator 瞬切 0.0），
                     // 非抑制态且策略允许时改以只读 Ghost 快照完成退场。
                     let start_progress = self.animator.progress().clamp(0.0, 1.0);
                     self.animator.snap_to(0.0);

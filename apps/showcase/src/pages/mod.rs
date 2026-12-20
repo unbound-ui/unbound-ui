@@ -1826,7 +1826,7 @@ pub enum DemoKind {
     CollapsiblePane,
     /// `Motion` 页直达 `Icons` 页「Icon Motion」专题区的跳转入口卡片（ADR-0134）。
     IconMotionLink,
-    /// 自动显隐 Presence、Overlay 双向退场/原子 Z 序与动态分栏演示场景（ADR-0160）。
+    /// 自动显隐 Presence、Overlay 双向退场/原子 Z 序与动态分栏演示场景（ADR-0161）。
     PresenceAndDynamicSplit,
     A11y {
         focus_rings: bool,
@@ -2139,7 +2139,7 @@ impl ExampleDef {
                 "一键跳转至 Icons 页「Icon Motion」专题区，预览体验动效层级对照、慢放演示墙、50 行列表并发限流与重绘区域提示。",
             ),
             DemoKind::PresenceAndDynamicSplit => (
-                "自动显隐 Presence、Overlay 退场与动态分栏 (ADR-0160)",
+                "自动显隐 Presence、Overlay 退场与动态分栏 (ADR-0161)",
                 "演示双向 PopupSlide 退场与同键快速重开、模态内下拉原子 Z 序包络、分栏方向交叉淡出、dynamic_split_panes 动态增删重排、外部纹理 GhostPolicy 占位对比与五分类策略/抑制开关。",
             ),
             DemoKind::A11y { focus_rings: false } => (

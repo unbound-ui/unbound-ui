@@ -781,31 +781,36 @@ fn builtin_pages_conditional_disabled_reasons_cover_all_five_locales() {
 }
 
 #[test]
-fn network_download_concurrency_legacy_defaults_and_serde_roundtrip() {
+fn network_download_concurrency_defaults_and_serde_roundtrip() {
     use unbound_settings::{
         DownloadConcurrencyMode, NetworkSettingsState, SETTINGS_SELECT_DOWNLOAD_MODE_KEY,
         SETTINGS_SELECT_DOWNLOAD_THREADS_KEY, store_sync_network_section,
     };
     use unbound_settings_core::{BuiltinModuleId, NetworkSection};
 
-    // 1. Legacy configs missing download fields default to Manual / 1 / 0.
-    let legacy_section: NetworkSection =
-        serde_json::from_value(json!({ "timeout_secs": 45 })).expect("legacy NetworkSection");
+    // 1. Default values and struct-level serde defaults resolve to Adaptive / 1 / 0.
     assert_eq!(
-        legacy_section.download_concurrency_mode,
-        DownloadConcurrencyMode::Manual
+        DownloadConcurrencyMode::default(),
+        DownloadConcurrencyMode::Adaptive
     );
-    assert_eq!(legacy_section.download_manual_threads, 1);
-    assert_eq!(legacy_section.download_adaptive_max_threads, 0);
 
-    let legacy_state: NetworkSettingsState =
-        serde_json::from_value(json!({})).expect("legacy NetworkSettingsState");
+    let default_section: NetworkSection =
+        serde_json::from_value(json!({ "timeout_secs": 45 })).expect("default NetworkSection");
     assert_eq!(
-        legacy_state.download_concurrency_mode,
-        DownloadConcurrencyMode::Manual
+        default_section.download_concurrency_mode,
+        DownloadConcurrencyMode::Adaptive
     );
-    assert_eq!(legacy_state.download_manual_threads, 1);
-    assert_eq!(legacy_state.download_adaptive_max_threads, 0);
+    assert_eq!(default_section.download_manual_threads, 1);
+    assert_eq!(default_section.download_adaptive_max_threads, 0);
+
+    let default_state: NetworkSettingsState =
+        serde_json::from_value(json!({})).expect("default NetworkSettingsState");
+    assert_eq!(
+        default_state.download_concurrency_mode,
+        DownloadConcurrencyMode::Adaptive
+    );
+    assert_eq!(default_state.download_manual_threads, 1);
+    assert_eq!(default_state.download_adaptive_max_threads, 0);
 
     // 2. Manual mode serde roundtrip.
     let manual_section = NetworkSection {

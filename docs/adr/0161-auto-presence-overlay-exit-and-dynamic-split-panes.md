@@ -1,4 +1,4 @@
-# ADR-0160：自动显隐 Presence、OverlayMotion 双向退场与动态分栏一等原语
+# ADR-0161：自动显隐 Presence、OverlayMotion 双向退场与动态分栏一等原语
 
 - **状态**：已采纳（关联 Issue `unbound-ui/unbound-ui#2483`，子工单 `#2484`–`#2487`）
 - **日期**：2026-12-20

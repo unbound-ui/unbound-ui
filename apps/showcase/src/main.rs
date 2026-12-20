@@ -549,6 +549,8 @@ impl Showcase {
         };
         self.appearance
             .set_backdrop_strength(self.shell().state.backdrop_strength);
+        self.appearance
+            .set_window_active(self.shell().state.window_active);
         let diff = self.appearance.set_intent(intent, caps, theme);
         self.apply_appearance_diff(window, diff);
         if plan_changed {
@@ -558,7 +560,7 @@ impl Showcase {
 
     /// 执行外观变更 Diff。
     fn apply_appearance_diff(&mut self, window: &NativeWindow, diff: AppearanceDiff) {
-        apply_appearance_diff_to_window(&diff, window, self.frame_metrics.as_deref());
+        apply_appearance_diff_to_window(&diff, window);
         if let Some(clear_alpha) = diff.clear_alpha {
             if let Some(renderer) = &mut self.renderer {
                 renderer.set_clear_alpha(clear_alpha);
@@ -948,7 +950,7 @@ impl PlatformApp for Showcase {
         window.install_custom_frame(Arc::clone(&metrics));
         self.frame_metrics = Some(metrics);
 
-        // 首帧外观意图同步：通过账本派生的变更集下发材质、深色模式与失焦锁定。
+        // 首帧外观意图同步：通过账本派生的变更集下发材质与深色模式。
         self.sync_appearance(window);
 
         // 呈现链刚刚按窗口尺寸创建：该请求已提交，因此首帧不会再次重建。
@@ -1143,6 +1145,13 @@ impl PlatformApp for Showcase {
                     self.app.cancel_pointer();
                     self.app
                         .pointer_up(self.logical(self.pointer), PointerButton::Left);
+                }
+            }
+            PlatformEvent::ActiveChanged(active) => {
+                if self.shell().state.window_active != active {
+                    self.shell_mut().state.window_active = active;
+                    self.sync_appearance(window);
+                    self.app.invalidate();
                 }
             }
             PlatformEvent::RedrawRequested => {

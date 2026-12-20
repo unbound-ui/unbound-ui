@@ -25,7 +25,7 @@ use unbound_gpu::surface::{Surface, Swapchain};
 use unbound_gpu::swapchain::CompositeAlphaMode;
 use unbound_gpu::{ManagedExternalTextureDesc, Renderer};
 use unbound_input::PointerButton;
-use unbound_platform::win32_frame::{FrameHitMetrics, WindowBackdropMaterial};
+use unbound_platform::win32_frame::WindowBackdropMaterial;
 use unbound_platform::window::{
     Modifiers, MouseButton, PlatformKey, PlatformState, SurfaceAlpha, SystemSessionEvent,
 };
@@ -1735,13 +1735,12 @@ pub(crate) const fn is_dark_window_icon_theme(theme: ThemeKind) -> bool {
     matches!(theme, ThemeKind::Dark | ThemeKind::HighContrast)
 }
 
-/// 窗口外观同步宿主上下文（收拢外观账本、渲染器、表面合成模式、边框指标与任务栏图标状态）。
+/// 窗口外观同步宿主上下文（收拢外观账本、渲染器、表面合成模式与任务栏图标状态）。
 pub(crate) struct WindowAppearanceHost<'a> {
     pub(crate) appearance: &'a mut WindowAppearance,
     pub(crate) renderer: &'a mut Option<Renderer>,
     pub(crate) surface_alpha: &'a mut SurfaceAlpha,
     pub(crate) swapchain_dirty: &'a mut bool,
-    pub(crate) frame_metrics: Option<&'a FrameHitMetrics>,
     pub(crate) app_icon: &'a crate::icon::AppIcon,
     pub(crate) applied_icon_dark: &'a mut Option<bool>,
 }
@@ -1749,7 +1748,7 @@ pub(crate) struct WindowAppearanceHost<'a> {
 impl WindowAppearanceHost<'_> {
     /// 执行外观变更 Diff（同步原生窗口材质与渲染器清屏透明度）。
     pub(crate) fn apply_appearance_diff(&mut self, window: &NativeWindow, diff: AppearanceDiff) {
-        crate::appearance::apply_appearance_diff_to_window(&diff, window, self.frame_metrics);
+        crate::appearance::apply_appearance_diff_to_window(&diff, window);
         if let (Some(clear_alpha), Some(renderer)) = (diff.clear_alpha, self.renderer.as_mut()) {
             renderer.set_clear_alpha(clear_alpha);
         }
@@ -1790,6 +1789,7 @@ impl WindowAppearanceHost<'_> {
         self.appearance.set_host_clear_alpha(runtime.clear_alpha());
         self.appearance
             .set_backdrop_strength(runtime.backdrop_strength());
+        self.appearance.set_window_active(runtime.window_active());
         let diff = self.appearance.set_intent(intent, caps, theme);
         self.apply_appearance_diff(window, diff);
         let is_dark = is_dark_window_icon_theme(theme);

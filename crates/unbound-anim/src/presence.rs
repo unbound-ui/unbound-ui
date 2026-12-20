@@ -1,4 +1,4 @@
-//! 统一自动显隐 Presence 状态机、抑制位掩码与退场策略契约（ADR-0160）。
+//! 统一自动显隐 Presence 状态机、抑制位掩码与退场策略契约（ADR-0161）。
 //!
 //! 为浮层只读 Ghost 退场、可折叠分栏与动态多栏原语提供单一真理源：
 //! - [`PresencePhase`]：三态双向生命周期（`Entering | Settled | Exiting`）；

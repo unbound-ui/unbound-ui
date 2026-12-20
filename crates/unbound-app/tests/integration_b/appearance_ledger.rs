@@ -24,13 +24,12 @@ fn default_config_closed_produces_initial_dark_mode_and_no_backdrop_channel() {
     let mut appearance = WindowAppearance::new();
     let diff = appearance.set(None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
 
-    // 未开启后景材质的普通窗口：首帧正常广播深色模式，但不产生任何后景通道写入或失焦锁定
+    // 未开启后景材质的普通窗口：首帧正常广播深色模式，但不产生任何后景通道写入
     assert_eq!(
         diff,
         AppearanceDiff {
             channel: None,
             dark_mode: Some(true),
-            lock_mica: None,
             clear_alpha: None,
         }
     );
@@ -44,7 +43,6 @@ fn default_config_closed_produces_initial_dark_mode_and_no_backdrop_channel() {
         AppearanceDiff {
             channel: None,
             dark_mode: None,
-            lock_mica: None,
             clear_alpha: None,
         }
     );
@@ -65,7 +63,6 @@ fn mica_intent_produces_dwm_write_and_initial_dark_mode() {
         AppearanceDiff {
             channel: Some(BackdropChannel::Dwm(WindowBackdropMaterial::Mica)),
             dark_mode: Some(true),
-            lock_mica: Some(true),
             clear_alpha: Some(0.0),
         }
     );
@@ -93,7 +90,6 @@ fn duplicate_sync_produces_no_writes() {
         AppearanceDiff {
             channel: None,
             dark_mode: None,
-            lock_mica: None,
             clear_alpha: None,
         }
     );
@@ -116,7 +112,6 @@ fn non_premultiplied_surface_clamps_clear_alpha_and_no_material() {
         AppearanceDiff {
             channel: None,
             dark_mode: Some(true),
-            lock_mica: None,
             clear_alpha: None,
         }
     );
@@ -148,7 +143,6 @@ fn insufficient_build_number_produces_no_material() {
         AppearanceDiff {
             channel: None,
             dark_mode: Some(true),
-            lock_mica: None,
             clear_alpha: None,
         }
     );
@@ -185,7 +179,6 @@ fn theme_flip_only_emits_dark_mode() {
         AppearanceDiff {
             channel: None,
             dark_mode: Some(false),
-            lock_mica: None,
             clear_alpha: None,
         }
     );
@@ -202,7 +195,6 @@ fn accent_tint_intent_only_emits_accent_channel() {
         AppearanceDiff {
             channel: Some(BackdropChannel::AccentTint(tint_argb)),
             dark_mode: Some(true),
-            lock_mica: Some(true),
             clear_alpha: Some(0.0),
         }
     );
@@ -254,7 +246,6 @@ fn runtime_disable_emits_off_and_restores_clear_alpha() {
         AppearanceDiff {
             channel: Some(BackdropChannel::Off),
             dark_mode: None,
-            lock_mica: Some(false),
             clear_alpha: Some(1.0),
         }
     );
@@ -303,7 +294,6 @@ fn none_variant_same_as_none_option() {
         AppearanceDiff {
             channel: None,
             dark_mode: Some(true),
-            lock_mica: None,
             clear_alpha: None,
         }
     );
@@ -325,12 +315,11 @@ fn runtime_continuous_material_switching_and_deduplication() {
         AppearanceDiff {
             channel: Some(BackdropChannel::Dwm(WindowBackdropMaterial::System)),
             dark_mode: Some(true),
-            lock_mica: Some(true),
             clear_alpha: Some(0.0),
         }
     );
 
-    // 2. 切到云母 (Mica)：仅通道变化，深色/锁定/清屏均保持不变
+    // 2. 切到云母 (Mica)：仅通道变化，深色与清屏均保持不变
     let d2 = appearance.set(
         Some(WindowBackdropMaterial::Mica),
         CAPS_WIN11_NATIVE_OK,
@@ -341,7 +330,6 @@ fn runtime_continuous_material_switching_and_deduplication() {
         AppearanceDiff {
             channel: Some(BackdropChannel::Dwm(WindowBackdropMaterial::Mica)),
             dark_mode: None,
-            lock_mica: None,
             clear_alpha: None,
         }
     );
@@ -357,7 +345,6 @@ fn runtime_continuous_material_switching_and_deduplication() {
         AppearanceDiff {
             channel: Some(BackdropChannel::Dwm(WindowBackdropMaterial::Tabbed)),
             dark_mode: None,
-            lock_mica: None,
             clear_alpha: None,
         }
     );
@@ -373,7 +360,6 @@ fn runtime_continuous_material_switching_and_deduplication() {
         AppearanceDiff {
             channel: Some(BackdropChannel::Dwm(WindowBackdropMaterial::Acrylic)),
             dark_mode: None,
-            lock_mica: None,
             clear_alpha: None,
         }
     );
@@ -386,14 +372,13 @@ fn runtime_continuous_material_switching_and_deduplication() {
     );
     assert!(!d5.has_changes());
 
-    // 6. 可逆关闭：切回 None，发出 Off、清屏恢复 1.0、失焦锁定关闭
+    // 6. 可逆关闭：切回 None，发出 Off、清屏恢复 1.0
     let d6 = appearance.set(None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert_eq!(
         d6,
         AppearanceDiff {
             channel: Some(BackdropChannel::Off),
             dark_mode: None,
-            lock_mica: Some(false),
             clear_alpha: Some(1.0),
         }
     );
@@ -410,7 +395,7 @@ fn runtime_continuous_material_switching_and_deduplication() {
     );
     assert!(!d8.has_changes());
 
-    // 9. 重新开启云母：恢复云母材质通道、清屏透明与失焦锁定
+    // 9. 重新开启云母：恢复云母材质通道与清屏透明
     let d9 = appearance.set(
         Some(WindowBackdropMaterial::Mica),
         CAPS_WIN11_NATIVE_OK,
@@ -421,7 +406,6 @@ fn runtime_continuous_material_switching_and_deduplication() {
         AppearanceDiff {
             channel: Some(BackdropChannel::Dwm(WindowBackdropMaterial::Mica)),
             dark_mode: None,
-            lock_mica: Some(true),
             clear_alpha: Some(0.0),
         }
     );
@@ -464,64 +448,11 @@ fn accent_policy_unavailable_does_not_fallback_to_dwm_acrylic() {
 
     let d2 = appearance.set_accent_tint(tint_argb, caps_no_accent, ThemeKind::Dark);
     assert_eq!(d2.channel, Some(BackdropChannel::Off));
-    assert_eq!(d2.lock_mica, Some(false));
     assert_eq!(d2.clear_alpha, Some(1.0));
     assert_ne!(
         d2.channel,
         Some(BackdropChannel::Dwm(WindowBackdropMaterial::Acrylic))
     );
-}
-
-#[test]
-fn lock_mica_strictly_tracks_effective_native_material() {
-    let mut appearance = WindowAppearance::new();
-
-    // 1. 原生云母在场：锁定
-    let d1 = appearance.set(
-        Some(WindowBackdropMaterial::Mica),
-        CAPS_WIN11_NATIVE_OK,
-        ThemeKind::Dark,
-    );
-    assert_eq!(d1.lock_mica, Some(true));
-
-    // 2. 切回无后景：不锁定
-    let d2 = appearance.set(None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
-    assert_eq!(d2.lock_mica, Some(false));
-
-    // 3. 原生亚克力在场：锁定
-    let d3 = appearance.set(
-        Some(WindowBackdropMaterial::Acrylic),
-        CAPS_WIN11_NATIVE_OK,
-        ThemeKind::Dark,
-    );
-    assert_eq!(d3.lock_mica, Some(true));
-
-    // 4. 原生自定义色调在场：锁定
-    let d4 = appearance.set_accent_tint(0xCCD07800, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
-    // 从 Acrylic (lock=true) 到 AccentTint (lock=true)，锁定状态无变化所以 diff 为 None
-    assert_eq!(d4.lock_mica, None);
-
-    // 5. 切到关闭：取消锁定
-    let d5 = appearance.set(None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
-    assert_eq!(d5.lock_mica, Some(false));
-
-    // 6. 构建号过低 (Win10 19045) 请求云母：不满足原生门槛，不锁定
-    let caps_win10 = AppearanceCaps::new(Some(19045), true, true);
-    let d6 = appearance.set(
-        Some(WindowBackdropMaterial::Mica),
-        caps_win10,
-        ThemeKind::Dark,
-    );
-    assert_eq!(d6.lock_mica, None); // 未从 false 变化
-
-    // 7. 表面不支持预乘 alpha 请求云母：不满足原生门槛，不锁定
-    let caps_no_pm = AppearanceCaps::new(Some(22621), false, true);
-    let d7 = appearance.set(
-        Some(WindowBackdropMaterial::Mica),
-        caps_no_pm,
-        ThemeKind::Dark,
-    );
-    assert_eq!(d7.lock_mica, None);
 }
 
 struct DummyApp;
@@ -572,7 +503,7 @@ fn selection_intent_native_to_self_drawn_and_back() {
 
     let mut appearance = WindowAppearance::new();
 
-    // 1. 原生云母意图：下发 DWM 云母、清屏 0.0、激活失焦锁定
+    // 1. 原生云母意图：下发 DWM 云母与清屏 0.0
     let native_sel = BackdropSelection::new(MaterialKind::Mica, BackdropSource::Native);
     let d1 = appearance.set_selection(native_sel, None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert_eq!(
@@ -580,7 +511,6 @@ fn selection_intent_native_to_self_drawn_and_back() {
         AppearanceDiff {
             channel: Some(BackdropChannel::Dwm(WindowBackdropMaterial::Mica)),
             dark_mode: Some(true),
-            lock_mica: Some(true),
             clear_alpha: Some(0.0),
         }
     );
@@ -590,7 +520,7 @@ fn selection_intent_native_to_self_drawn_and_back() {
     let d2 = appearance.set_selection(native_sel, None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert!(!d2.has_changes());
 
-    // 3. 运行期切为自绘后景：关闭 DWM 通道、清屏钳回 1.0、解除失焦锁定
+    // 3. 运行期切为自绘后景：关闭 DWM 通道、清屏钳回 1.0
     let self_drawn_sel = BackdropSelection::new(MaterialKind::Mica, BackdropSource::SelfDrawn);
     let d3 = appearance.set_selection(self_drawn_sel, None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert_eq!(
@@ -598,7 +528,6 @@ fn selection_intent_native_to_self_drawn_and_back() {
         AppearanceDiff {
             channel: Some(BackdropChannel::Off),
             dark_mode: None,
-            lock_mica: Some(false),
             clear_alpha: Some(1.0),
         }
     );
@@ -608,20 +537,19 @@ fn selection_intent_native_to_self_drawn_and_back() {
     let d4 = appearance.set_selection(self_drawn_sel, None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert!(!d4.has_changes());
 
-    // 5. 运行期切回原生：恢复 DWM 云母、清屏 0.0、恢复失焦锁定
+    // 5. 运行期切回原生：恢复 DWM 云母与清屏 0.0
     let d5 = appearance.set_selection(native_sel, None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert_eq!(
         d5,
         AppearanceDiff {
             channel: Some(BackdropChannel::Dwm(WindowBackdropMaterial::Mica)),
             dark_mode: None,
-            lock_mica: Some(true),
             clear_alpha: Some(0.0),
         }
     );
     assert_eq!(appearance.applied_clear_alpha(), 0.0);
 
-    // 6. 运行期切为关闭：关闭 DWM 通道、清屏 1.0、解除失焦锁定
+    // 6. 运行期切为关闭：关闭 DWM 通道、清屏 1.0
     let off_sel = BackdropSelection::new(MaterialKind::None, BackdropSource::Auto);
     let d6 = appearance.set_selection(off_sel, None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert_eq!(
@@ -629,7 +557,6 @@ fn selection_intent_native_to_self_drawn_and_back() {
         AppearanceDiff {
             channel: Some(BackdropChannel::Off),
             dark_mode: None,
-            lock_mica: Some(false),
             clear_alpha: Some(1.0),
         }
     );
@@ -650,7 +577,6 @@ fn selection_intent_accent_tint_roundtrip() {
         AppearanceDiff {
             channel: Some(BackdropChannel::AccentTint(tint)),
             dark_mode: Some(true),
-            lock_mica: Some(true),
             clear_alpha: Some(0.0),
         }
     );
@@ -668,7 +594,6 @@ fn normal_window_without_backdrop_synchronizes_dark_mode_and_theme_flips() {
     let d1 = appearance.set(None, CAPS_WIN11_NATIVE_OK, ThemeKind::Dark);
     assert_eq!(d1.channel, None);
     assert_eq!(d1.dark_mode, Some(true));
-    assert_eq!(d1.lock_mica, None);
     assert_eq!(d1.clear_alpha, None);
 
     // 2. 相同主题再次帧同步：去重为 None
@@ -694,19 +619,17 @@ fn apply_appearance_diff_to_platform_safe_with_null_hwnd() {
     let diff = AppearanceDiff {
         channel: Some(BackdropChannel::Dwm(WindowBackdropMaterial::Mica)),
         dark_mode: Some(true),
-        lock_mica: Some(true),
         clear_alpha: Some(0.0),
     };
-    // 在无真实窗口句柄（hwnd = 0）与无 metrics 下安全执行，不发生 panic
-    apply_appearance_diff_to_platform(&diff, 0, None);
+    // 在无真实窗口句柄（hwnd = 0）下安全执行，不发生 panic
+    apply_appearance_diff_to_platform(&diff, 0);
 
     let diff_off = AppearanceDiff {
         channel: Some(BackdropChannel::Off),
         dark_mode: Some(false),
-        lock_mica: Some(false),
         clear_alpha: Some(1.0),
     };
-    apply_appearance_diff_to_platform(&diff_off, 0, None);
+    apply_appearance_diff_to_platform(&diff_off, 0);
 }
 
 #[test]
@@ -723,7 +646,6 @@ fn transparent_backdrop_switches_cleanly_with_mica_tabbed_and_none() {
         Some(BackdropChannel::Dwm(WindowBackdropMaterial::Transparent))
     );
     assert_eq!(d1.clear_alpha, Some(0.0));
-    assert_eq!(d1.lock_mica, None);
 
     let d2 = appearance.set(
         Some(WindowBackdropMaterial::Tabbed),
@@ -735,7 +657,6 @@ fn transparent_backdrop_switches_cleanly_with_mica_tabbed_and_none() {
         Some(BackdropChannel::Dwm(WindowBackdropMaterial::Tabbed))
     );
     assert_eq!(d2.clear_alpha, None);
-    assert_eq!(d2.lock_mica, Some(true));
 
     let d3 = appearance.set(
         Some(WindowBackdropMaterial::Transparent),
@@ -747,7 +668,6 @@ fn transparent_backdrop_switches_cleanly_with_mica_tabbed_and_none() {
         Some(BackdropChannel::Dwm(WindowBackdropMaterial::Transparent))
     );
     assert_eq!(d3.clear_alpha, None);
-    assert_eq!(d3.lock_mica, Some(false));
 
     let d4 = appearance.set(
         Some(WindowBackdropMaterial::None),

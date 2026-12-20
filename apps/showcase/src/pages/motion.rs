@@ -109,7 +109,7 @@ tree.step_chevron_animations(dt, motion_policy);"#,
     )
     .with_height(200.0),
     ExampleDef::new(
-        "Presence, overlay exit & dynamic splits (ADR-0160)",
+        "Presence, overlay exit & dynamic splits (ADR-0161)",
         "Demonstrates bidirectional PopupSlide exit with mid-flight reversal, modal-nested dropdown atomic Z envelope, horizontal/vertical split cross-fade, dynamic_split_panes add/remove/reorder, external texture GhostPolicy comparison, and five-category MotionPolicy / suppression toggles.",
         &["unbound-anim", "unbound-widgets", "unbound-app"],
         r#"// PopupSlideMotion bidirectional exit & reversal
@@ -1459,7 +1459,7 @@ pub fn icon_motion_link(ctx: &mut DemoCtx<'_, '_>) {
     );
 }
 
-/// 自动显隐 Presence、Overlay 双向退场/原子 Z 序与动态分栏演示场景（ADR-0160）。
+/// 自动显隐 Presence、Overlay 双向退场/原子 Z 序与动态分栏演示场景（ADR-0161）。
 pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
     use unbound_anim::{GhostPolicy, SlideEdge};
 

@@ -774,7 +774,7 @@ impl Default for ResizablePopupDemoState {
     }
 }
 
-/// 自动显隐 Presence、Overlay 退场与动态分栏演练状态（ADR-0160）。
+/// 自动显隐 Presence、Overlay 退场与动态分栏演练状态（ADR-0161）。
 #[derive(Debug, Clone)]
 pub struct PresenceDynamicSplitDemoState {
     pub popup_motion: unbound_anim::PopupSlideMotion,
@@ -958,7 +958,7 @@ pub struct DemoState {
     pub collapsible_tree: unbound_widgets::TreeViewState,
     /// 可折叠分栏目标展开比例。
     pub collapsible_ratio: f32,
-    /// 自动显隐 Presence、Overlay 退场与动态分栏演练状态（ADR-0160）。
+    /// 自动显隐 Presence、Overlay 退场与动态分栏演练状态（ADR-0161）。
     pub presence_split: PresenceDynamicSplitDemoState,
     /// `PageId::Icons`「Icon Motion」专题区实时交互与遥测状态（ADR-0134）。
     pub icon_motion: IconMotionDemoState,
@@ -1313,6 +1313,8 @@ pub struct GalleryState {
     pub backdrop_accent_tint: u32,
     /// 窗口后景效果混合强度（`0.0..=1.0`，默认 `1.0`）。
     pub backdrop_strength: f32,
+    /// 顶层窗口是否处于激活态（默认 `true`；与客户区键盘焦点解耦）。
+    pub window_active: bool,
     /// Windows 构建号；`None` 表示非 Windows 环境或探测失败。
     pub windows_build: Option<u32>,
     /// 客户区在屏幕坐标系中的物理矩形（后景锚点）。
@@ -1430,6 +1432,7 @@ impl Default for GalleryState {
             accent_policy_export: false,
             backdrop_accent_tint: DEFAULT_ACRYLIC_TINT_ARGB,
             backdrop_strength: DEFAULT_BACKDROP_STRENGTH,
+            window_active: true,
             windows_build: None,
             window_screen_rect: None,
             active_component: None,

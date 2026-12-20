@@ -1,6 +1,6 @@
 //! 弹层与下拉菜单滑出双向动效运行时（[`OverlayMotionRuntime`]）、只读 Ghost 退场队列与统一作用域包装。
 //!
-//! 严格遵循 ADR-0107（Tier 1 ZeroLayout）、ADR-0123（五分类动效策略）、ADR-0126（统一浮层架构）与 ADR-0160：
+//! 严格遵循 ADR-0107（Tier 1 ZeroLayout）、ADR-0123（五分类动效策略）、ADR-0126（统一浮层架构）与 ADR-0161：
 //! - 按确定性 `panel_key: u64` 追踪全部活跃 `PopupSlide` 弹层的入场、静息与退场进度；
 //! - 仅在 `panel_key` 从「未出现 → 首次出现」时以 `t = 0` 启动 [`PopupSlideMotion`]；
 //!   同一 `panel_key` 连续帧保持出现期间，即使高度或内容变化（如实时过滤、懒加载回填）也绝不重播，
