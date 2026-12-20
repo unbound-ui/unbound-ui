@@ -2320,3 +2320,16 @@ Win32 `CreateWindowExW` 扩展窗口样式位，指示操作系统不为该窗�
 ## 视图组（Viewport Stage / `StageLayout`）
 
 `unbound-widgets::viewport_stage` 提供的扁平双层网格多视图容器与求解器（见 `ADR-0159`），硬上限 4 窗格、最多 2 条带，严守 `[0.15, 0.85]` 权重双钳制与 `0.5px` 相邻零重叠不变量；配合 `unbound-app::camera_sync` 的 `CameraSyncGroup`（`Synced` / `Independent` / `OverviewDetail` 三态联动与 `Alt` 临时破锁）及 `compute_ortho_dual_source_uv` 正交双源 UV 反投影，使单图预览、多视口对比与自由画布共享同一底座。
+
+## `BuiltinExpander`（内置折叠卡穷举枚举）
+
+`crates/unbound-settings/src/view/keys.rs` 定义的编译期穷举枚举（见 `ADR-0160`），集中登记全部内置 `SettingsExpander` 折叠卡的 `action_key()`、`section_id()`、`from_action_key()` 与 `ALL` 列表，并驱动 `decoder.rs` 单一穷举 `match` 与 `is_builtin_expander_key` 判定，防止新增内置折叠卡时漏接解码分支。它不覆盖动态生成的 `mirror_rule` 或声明式 `declarative` 折叠键（二者由 `is_builtin_expander_key` 单独兼容）。
+
+## `card_surface` 使用边界
+
+设置页中 `card_surface` 仅用于单行空态、纯文本提示或只读状态摘要卡；严禁将多条可交互配置项塞入同一个无外框间距的 `card_surface` 替代独立 `SettingsCard`（相邻独立卡必须保留严格 `3px` 外框间距与 `59px` 图标左对齐基线，见 `ADR-0160`）。
+
+## 设置分节卡片上限与同族微调折叠
+
+设置页单个语义分节卡片数控制在 `<= 5–6` 张（超出按语义拆分子分节），且 `>= 2` 项同族精细调节参数应默认收起于 `SettingsExpander` 折叠卡（头卡副标题呈现实时紧凑摘要，搜索命中子项自动展开，见 `ADR-0160`）。
+
