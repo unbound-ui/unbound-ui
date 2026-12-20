@@ -13,6 +13,7 @@
 
 use unbound_math::{Rect, Vec2};
 
+use crate::presence::{PresencePhase, PresenceStepOutcome, PresenceSuppressionReason};
 use crate::tokens::{EasingToken, MotionCategory, MotionPolicy, MotionToken};
 
 /// 弹层滑出动画的基准位移距离（dp）。
@@ -37,11 +38,11 @@ pub enum SlideEdge {
 /// 弹层滑出状态机在当前帧的采样结果（定长 `Copy`）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PopupSlideSample {
-    /// 经缓动曲线采样后的归一化进度（范围 `[0.0, 1.0]`，收敛后精确为 `1.0`）。
+    /// 经缓动曲线采样后的归一化可见进度（范围 `[0.0, 1.0]`，入场收敛为 `1.0`，退场收敛为 `0.0`）。
     pub progress: f32,
-    /// 当前帧应施加给面板与毛玻璃背板的视觉平移偏移（dp，收敛后精确为 `Vec2::ZERO`）。
+    /// 当前帧应施加给面板与毛玻璃背板的视觉平移偏移（dp，入场收敛后精确为 `Vec2::ZERO`）。
     pub offset: Vec2,
-    /// 当前帧应施加给面板与毛玻璃背板的透明度（范围 `[0.0, 1.0]`，收敛后精确为 `1.0`）。
+    /// 当前帧应施加给面板与毛玻璃背板的透明度（范围 `[0.0, 1.0]`，入场收敛为 `1.0`，退场收敛为 `0.0`）。
     pub opacity: f32,
     /// 当前帧的锚点侧单边裁剪框（其余三边外扩 `32.0 dp` 保护阴影）；收敛后为 `None`。
     pub clip_rect: Option<Rect>,
@@ -85,21 +86,33 @@ pub fn shadow_safe_clip_rect(panel_rect: Rect, edge: SlideEdge) -> Rect {
     }
 }
 
-/// 纯数据弹层滑出入场动画状态机（定长 `Copy`，零堆分配）。
+/// 纯数据双向弹层滑出动画状态机（定长 `Copy`，零堆分配）。
 ///
-/// 仅负责入场时间轴步进与几何/透明度/阴影保护裁剪采样，不耦合布局、命中测试或渲染管线。
+/// 支持 `Entering | Settled | Exiting` 三态切换与中途无跳变反相（[`Self::reverse_to_exit`] /
+/// [`Self::reverse_to_enter`]），仅负责时间轴步进与几何/透明度/阴影保护裁剪采样，
+/// 不耦合布局、命中测试或渲染管线。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PopupSlideMotion {
     /// 滑出接入边方向。
     edge: SlideEdge,
     /// 绑定的动效分类（常规为 [`MotionCategory::Movement`]）。
     category: MotionCategory,
+    /// 双向 Presence 生命周期阶段。
+    phase: PresencePhase,
+    /// 目标可见态（`true` 为展开呈现，`false` 为收起隐藏）。
+    target_present: bool,
+    /// 当前过渡起始归一化可见进度（反相时锁定为实时进度，保证零跳变）。
+    from_progress: f32,
     /// 已推进的基准时间（秒，范围 `[0.0, duration]`）。
     elapsed: f32,
     /// 基准总时长（秒）。
     duration: f32,
     /// 缓动曲线令牌。
     easing: EasingToken,
+    /// 入场语义令牌（默认 [`MotionToken::PopupSlideEnter`]）。
+    enter_token: MotionToken,
+    /// 退场语义令牌（默认 [`MotionToken::PopupSlideExit`]）。
+    exit_token: MotionToken,
     /// 当前是否处于活跃过渡中；收敛后严格为 `false`。
     active: bool,
 }
@@ -112,6 +125,37 @@ impl PopupSlideMotion {
     #[must_use]
     pub fn start(edge: SlideEdge, category: MotionCategory, policy: MotionPolicy) -> Self {
         Self::with_token(edge, MotionToken::PopupSlideEnter, category, policy)
+    }
+
+    /// 以默认 [`MotionToken::PopupSlideExit`]（120 ms / `Accelerate`）从可见终态启动退场动画。
+    #[must_use]
+    pub fn start_exit(edge: SlideEdge, category: MotionCategory, policy: MotionPolicy) -> Self {
+        let mut motion = Self::settled(edge, true, category);
+        let _ = motion.reverse_to_exit(category, policy);
+        motion
+    }
+
+    /// 构造处于指定静息可见态的状态机（`present = true` 为 `1.0`，`false` 为 `0.0`）。
+    #[must_use]
+    pub fn settled(edge: SlideEdge, present: bool, category: MotionCategory) -> Self {
+        let p = if present { 1.0 } else { 0.0 };
+        Self {
+            edge,
+            category,
+            phase: PresencePhase::Settled,
+            target_present: present,
+            from_progress: p,
+            elapsed: 0.0,
+            duration: 0.0,
+            easing: if present {
+                MotionToken::PopupSlideEnter.easing()
+            } else {
+                MotionToken::PopupSlideExit.easing()
+            },
+            enter_token: MotionToken::PopupSlideEnter,
+            exit_token: MotionToken::PopupSlideExit,
+            active: false,
+        }
     }
 
     /// 使用指定语义 [`MotionToken`] 启动入场滑出动画，显式接收 `category` 与 `policy`。
@@ -133,11 +177,96 @@ impl PopupSlideMotion {
         Self {
             edge,
             category,
+            phase: if snap {
+                PresencePhase::Settled
+            } else {
+                PresencePhase::Entering
+            },
+            target_present: true,
+            from_progress: if snap { 1.0 } else { 0.0 },
             elapsed: if snap { clean_duration } else { 0.0 },
             duration: clean_duration,
             easing: token.easing(),
+            enter_token: token,
+            exit_token: MotionToken::PopupSlideExit,
             active: !snap,
         }
+    }
+
+    /// 从当前实时进度平滑反相至退场（[`PresencePhase::Exiting`]）。
+    ///
+    /// - 以 [`MotionToken::PopupSlideExit`]（120 ms / `Accelerate`）为基准，按剩余行程 `p` 等比缩放时长；
+    /// - 反相瞬间可见进度精确保持连续（零跳变）；
+    /// - 若策略要求瞬切或当前已隐藏，则立即落入 `Settled(false)` 并返回 `false`。
+    pub fn reverse_to_exit(&mut self, category: MotionCategory, policy: MotionPolicy) -> bool {
+        self.category = category;
+        if policy.should_snap_for(category, false) {
+            self.snap_to_hidden();
+            return false;
+        }
+        if !self.target_present && !self.phase.is_entering() {
+            return self.active;
+        }
+
+        let current = self.eased_progress();
+        let base_duration = self.exit_token.duration().secs();
+        let scaled_duration = if base_duration.is_finite() && base_duration > 0.0 {
+            base_duration * current.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if current <= f32::EPSILON || scaled_duration <= 0.0 {
+            self.snap_to_hidden();
+            return false;
+        }
+
+        self.phase = PresencePhase::Exiting;
+        self.target_present = false;
+        self.from_progress = current.clamp(0.0, 1.0);
+        self.elapsed = 0.0;
+        self.duration = scaled_duration;
+        self.easing = self.exit_token.easing();
+        self.active = true;
+        true
+    }
+
+    /// 从当前实时进度平滑反相至入场（[`PresencePhase::Entering`]）。
+    ///
+    /// - 以 `enter_token`（默认 [`MotionToken::PopupSlideEnter`]，150 ms / `Decelerate`）为基准，
+    ///   按剩余行程 `1.0 - p` 等比缩放时长；
+    /// - 反相瞬间可见进度精确保持连续（零跳变）；
+    /// - 若策略要求瞬切或当前已完全可见，则立即落入 `Settled(true)` 并返回 `false`。
+    pub fn reverse_to_enter(&mut self, category: MotionCategory, policy: MotionPolicy) -> bool {
+        self.category = category;
+        if policy.should_snap_for(category, false) {
+            self.snap_to_end();
+            return false;
+        }
+        if self.target_present && !self.phase.is_exiting() {
+            return self.active;
+        }
+
+        let current = self.eased_progress();
+        let remaining = (1.0 - current).clamp(0.0, 1.0);
+        let base_duration = self.enter_token.duration().secs();
+        let scaled_duration = if base_duration.is_finite() && base_duration > 0.0 {
+            base_duration * remaining
+        } else {
+            0.0
+        };
+        if remaining <= f32::EPSILON || scaled_duration <= 0.0 {
+            self.snap_to_end();
+            return false;
+        }
+
+        self.phase = PresencePhase::Entering;
+        self.target_present = true;
+        self.from_progress = current.clamp(0.0, 1.0);
+        self.elapsed = 0.0;
+        self.duration = scaled_duration;
+        self.easing = self.enter_token.easing();
+        self.active = true;
+        true
     }
 
     /// 在显式 [`MotionCategory`] 与 [`MotionPolicy`] 约束下推进 `dt` 秒。
@@ -147,38 +276,109 @@ impl PopupSlideMotion {
     /// - 到达终态（含策略触发 `should_snap_for` 瞬切）时精确吸附终态并停表，返回 `false`；
     /// - 已收敛状态下的后续调用恒返回 `false`，确保静息零唤醒。
     pub fn step(&mut self, dt: f32, category: MotionCategory, policy: MotionPolicy) -> bool {
+        self.step_with_suppression(dt, category, policy, PresenceSuppressionReason::NONE)
+            .keep_animating
+    }
+
+    /// 在显式 [`MotionCategory`]、[`MotionPolicy`] 与 [`PresenceSuppressionReason`] 下推进 `dt` 秒。
+    pub fn step_with_suppression(
+        &mut self,
+        dt: f32,
+        category: MotionCategory,
+        policy: MotionPolicy,
+        suppression: PresenceSuppressionReason,
+    ) -> PresenceStepOutcome {
         self.category = category;
-        if !self.active {
-            return false;
+        let mut effective_suppression = suppression;
+        if policy.should_snap_for(category, false) {
+            effective_suppression |= PresenceSuppressionReason::POLICY_DISABLED;
         }
-        if policy.should_snap_for(category, false)
-            || !self.duration.is_finite()
-            || self.duration <= 0.0
-        {
-            self.snap_to_end();
-            return false;
+        if effective_suppression.should_snap_for_target(self.target_present) {
+            let was_exiting = self.phase.is_exiting();
+            self.snap_to_target();
+            return PresenceStepOutcome {
+                keep_animating: false,
+                clear_ghost: effective_suppression.should_clear_ghost() || was_exiting,
+                suppression: effective_suppression,
+                phase: PresencePhase::Settled,
+            };
+        }
+
+        if !self.active {
+            return PresenceStepOutcome {
+                keep_animating: false,
+                clear_ghost: false,
+                suppression: PresenceSuppressionReason::NONE,
+                phase: PresencePhase::Settled,
+            };
+        }
+        if !self.duration.is_finite() || self.duration <= 0.0 {
+            let was_exiting = self.phase.is_exiting();
+            self.snap_to_target();
+            return PresenceStepOutcome {
+                keep_animating: false,
+                clear_ghost: was_exiting,
+                suppression: PresenceSuppressionReason::NONE,
+                phase: PresencePhase::Settled,
+            };
         }
 
         let scaled_dt = policy.effective_dt_for(category, dt);
         if scaled_dt <= 0.0 {
-            return true;
+            return PresenceStepOutcome {
+                keep_animating: true,
+                clear_ghost: false,
+                suppression: PresenceSuppressionReason::NONE,
+                phase: self.phase,
+            };
         }
 
         self.elapsed = (self.elapsed + scaled_dt).min(self.duration);
         // 吸收 IEEE 754 浮点累计误差（例如 0.5x / 2.0x 速率或定长帧步累计导致的 1 ULP 偏差），
         // 确保收敛帧精确停表、不额外多出一帧幽灵帧。
         if self.elapsed >= self.duration || (self.duration - self.elapsed) <= self.duration * 1e-5 {
-            self.snap_to_end();
-            false
+            let was_exiting = self.phase.is_exiting();
+            self.snap_to_target();
+            PresenceStepOutcome {
+                keep_animating: false,
+                clear_ghost: was_exiting,
+                suppression: PresenceSuppressionReason::NONE,
+                phase: PresencePhase::Settled,
+            }
         } else {
-            true
+            PresenceStepOutcome {
+                keep_animating: true,
+                clear_ghost: false,
+                suppression: PresenceSuppressionReason::NONE,
+                phase: self.phase,
+            }
         }
     }
 
-    /// 立即吸附至终态并停止活跃状态。
+    /// 立即吸附至可见终态（`1.0`）并停止活跃状态。
     pub fn snap_to_end(&mut self) {
+        self.target_present = true;
+        self.from_progress = 1.0;
         self.elapsed = self.duration.max(0.0);
+        self.phase = PresencePhase::Settled;
         self.active = false;
+    }
+
+    /// 立即吸附至隐藏终态（`0.0`）并停止活跃状态。
+    pub fn snap_to_hidden(&mut self) {
+        self.target_present = false;
+        self.from_progress = 0.0;
+        self.elapsed = self.duration.max(0.0);
+        self.phase = PresencePhase::Settled;
+        self.active = false;
+    }
+
+    fn snap_to_target(&mut self) {
+        if self.target_present {
+            self.snap_to_end();
+        } else {
+            self.snap_to_hidden();
+        }
     }
 
     /// 更新接入边方向而不重置当前时间轴进度（用于面板打开期间位置翻转但不重播动画）。
@@ -195,32 +395,36 @@ impl PopupSlideMotion {
         (self.elapsed / self.duration).clamp(0.0, 1.0)
     }
 
-    /// 经缓动曲线映射后的进度（`[0.0, 1.0]`）；收敛后精确返回 `1.0`。
+    /// 经缓动曲线映射后的归一化可见进度（`[0.0, 1.0]`）。
+    ///
+    /// 入场收敛为 `1.0`，退场收敛为 `0.0`；反相瞬间与前帧值精确连续。
     #[must_use]
     pub fn eased_progress(&self) -> f32 {
         if !self.active {
-            return 1.0;
+            return if self.target_present { 1.0 } else { 0.0 };
         }
+        let target = if self.target_present { 1.0 } else { 0.0 };
         let t = self.linear_progress();
         if t <= 0.0 {
-            0.0
-        } else if t >= 1.0 {
-            1.0
-        } else {
-            self.easing.sample(t)
+            return self.from_progress;
         }
+        if t >= 1.0 {
+            return target;
+        }
+        let eased = self.easing.sample(t);
+        (self.from_progress + (target - self.from_progress) * eased).clamp(0.0, 1.0)
     }
 
-    /// 当前帧淡入透明度（`0.0 -> 1.0`）；收敛后精确返回 `1.0`。
+    /// 当前帧透明度（范围 `[0.0, 1.0]`）。
     #[must_use]
     pub fn opacity(&self) -> f32 {
         self.eased_progress()
     }
 
-    /// 根据面板高度计算当前帧视觉平移偏移（dp）；收敛后精确返回 `Vec2::ZERO`。
+    /// 根据面板高度计算当前帧视觉平移偏移（dp）；入场收敛后精确返回 `Vec2::ZERO`。
     #[must_use]
     pub fn offset(&self, panel_height: f32) -> Vec2 {
-        if !self.active {
+        if !self.active && self.target_present {
             return Vec2::ZERO;
         }
         let distance = clamped_slide_distance(panel_height);
@@ -247,10 +451,20 @@ impl PopupSlideMotion {
     #[must_use]
     pub fn sample(&self, panel_rect: Rect) -> PopupSlideSample {
         if !self.active {
+            let target = if self.target_present { 1.0 } else { 0.0 };
+            let distance = clamped_slide_distance(panel_rect.height());
+            let dy = if self.target_present {
+                0.0
+            } else {
+                match self.edge {
+                    SlideEdge::FromTop => -distance,
+                    SlideEdge::FromBottom => distance,
+                }
+            };
             return PopupSlideSample {
-                progress: 1.0,
-                offset: Vec2::ZERO,
-                opacity: 1.0,
+                progress: target,
+                offset: Vec2::new(0.0, if dy == 0.0 { 0.0 } else { dy }),
+                opacity: target,
                 clip_rect: None,
             };
         }
@@ -270,6 +484,51 @@ impl PopupSlideMotion {
         }
     }
 
+    /// 按显式双分类（位移与淡变）正交门控采样当前帧参数。
+    #[must_use]
+    pub fn sample_with_categories(
+        &self,
+        panel_rect: Rect,
+        movement_category: MotionCategory,
+        fade_category: MotionCategory,
+        policy: MotionPolicy,
+    ) -> PopupSlideSample {
+        let base = self.sample(panel_rect);
+        let target = if self.target_present { 1.0 } else { 0.0 };
+        let movement_enabled = !policy.should_snap_for(movement_category, false);
+        let fade_enabled = !policy.should_snap_for(fade_category, false);
+        let distance = clamped_slide_distance(panel_rect.height());
+        let target_offset_y = if self.target_present {
+            0.0
+        } else {
+            match self.edge {
+                SlideEdge::FromTop => -distance,
+                SlideEdge::FromBottom => distance,
+            }
+        };
+        PopupSlideSample {
+            progress: base.progress,
+            offset: if movement_enabled {
+                base.offset
+            } else {
+                Vec2::new(
+                    0.0,
+                    if target_offset_y == 0.0 {
+                        0.0
+                    } else {
+                        target_offset_y
+                    },
+                )
+            },
+            opacity: if fade_enabled { base.opacity } else { target },
+            clip_rect: if movement_enabled {
+                base.clip_rect
+            } else {
+                None
+            },
+        }
+    }
+
     /// 当前是否仍在活跃滑出动画中。
     #[must_use]
     pub const fn is_active(&self) -> bool {
@@ -280,6 +539,18 @@ impl PopupSlideMotion {
     #[must_use]
     pub const fn is_settled(&self) -> bool {
         !self.active
+    }
+
+    /// 当前双向 Presence 生命周期阶段。
+    #[must_use]
+    pub const fn phase(&self) -> PresencePhase {
+        self.phase
+    }
+
+    /// 当前目标是否为可见态。
+    #[must_use]
+    pub const fn target_present(&self) -> bool {
+        self.target_present
     }
 
     /// 当前滑出接入边方向。
@@ -508,5 +779,111 @@ mod tests {
         assert!(motion.step(f32::NAN, MotionCategory::Movement, policy));
         assert_eq!(motion.linear_progress(), 0.0);
         assert!(motion.is_active());
+    }
+
+    #[test]
+    fn exit_uses_popup_slide_exit_token_and_reaches_hidden_settled_state() {
+        let policy = MotionPolicy::normal();
+        let panel_rect = Rect::new(100.0, 200.0, 240.0, 180.0);
+        let mut motion =
+            PopupSlideMotion::start_exit(SlideEdge::FromTop, MotionCategory::Movement, policy);
+
+        assert!(motion.is_active());
+        assert_eq!(motion.phase(), PresencePhase::Exiting);
+        assert!(!motion.target_present());
+        assert_eq!(
+            motion.duration_secs(),
+            MotionToken::PopupSlideExit.duration().secs()
+        );
+        assert_eq!(motion.easing(), EasingToken::Accelerate);
+
+        let s0 = motion.sample(panel_rect);
+        assert_eq!(s0.progress, 1.0);
+        assert_eq!(s0.opacity, 1.0);
+        assert_eq!(s0.offset, Vec2::ZERO);
+        assert!(s0.clip_rect.is_some());
+
+        assert!(motion.step(0.06, MotionCategory::Movement, policy));
+        let s_mid = motion.sample(panel_rect);
+        assert!(s_mid.progress > 0.0 && s_mid.progress < 1.0);
+        assert!(s_mid.offset.y < 0.0 && s_mid.offset.y > -12.0);
+
+        let outcome = motion.step_with_suppression(
+            0.06,
+            MotionCategory::Movement,
+            policy,
+            PresenceSuppressionReason::NONE,
+        );
+        assert!(!outcome.keep_animating);
+        assert!(outcome.clear_ghost);
+        assert_eq!(outcome.phase, PresencePhase::Settled);
+        let s1 = motion.sample(panel_rect);
+        assert_eq!(s1.progress, 0.0);
+        assert_eq!(s1.opacity, 0.0);
+        assert_eq!(s1.offset, Vec2::new(0.0, -12.0));
+        assert_eq!(s1.clip_rect, None);
+    }
+
+    #[test]
+    fn mid_flight_reverse_to_exit_and_reenter_has_zero_jump() {
+        let policy = MotionPolicy::normal();
+        let panel_rect = Rect::new(20.0, 40.0, 160.0, 120.0);
+        let mut motion =
+            PopupSlideMotion::start(SlideEdge::FromBottom, MotionCategory::Movement, policy);
+
+        assert!(motion.step(0.03, MotionCategory::Movement, policy));
+        let before_exit = motion.sample(panel_rect).progress;
+        assert!(motion.reverse_to_exit(MotionCategory::Movement, policy));
+        assert_eq!(motion.phase(), PresencePhase::Exiting);
+        let after_exit = motion.sample(panel_rect).progress;
+        assert!((before_exit - after_exit).abs() < 1e-6);
+
+        assert!(motion.step(0.02, MotionCategory::Movement, policy));
+        let before_reenter = motion.sample(panel_rect).progress;
+        assert!(motion.reverse_to_enter(MotionCategory::Movement, policy));
+        assert_eq!(motion.phase(), PresencePhase::Entering);
+        let after_reenter = motion.sample(panel_rect).progress;
+        assert!((before_reenter - after_reenter).abs() < 1e-6);
+
+        assert!(!motion.step(0.3, MotionCategory::Movement, policy));
+        assert_eq!(motion.phase(), PresencePhase::Settled);
+        assert!(motion.target_present());
+        assert_eq!(motion.sample(panel_rect).progress, 1.0);
+    }
+
+    #[test]
+    fn suppression_and_orthogonal_category_sampling() {
+        let panel_rect = Rect::new(0.0, 0.0, 180.0, 120.0);
+        let mut motion = PopupSlideMotion::start(
+            SlideEdge::FromTop,
+            MotionCategory::Movement,
+            MotionPolicy::normal(),
+        );
+        let outcome = motion.step_with_suppression(
+            0.016,
+            MotionCategory::Movement,
+            MotionPolicy::normal(),
+            PresenceSuppressionReason::RESIZE,
+        );
+        assert!(!outcome.keep_animating);
+        assert!(outcome.clear_ghost);
+        assert_eq!(outcome.phase, PresencePhase::Settled);
+        assert_eq!(outcome.suppression, PresenceSuppressionReason::RESIZE);
+
+        // 仅关闭 SurfaceFade：位移与裁剪仍保留过渡，透明度瞬切至目标态 1.0。
+        let no_fade = MotionPolicy::normal().with_category(
+            MotionCategory::SurfaceFade,
+            CategoryMotionPolicy::new(false, 1.0),
+        );
+        let active = PopupSlideMotion::start(SlideEdge::FromTop, MotionCategory::Movement, no_fade);
+        let sample = active.sample_with_categories(
+            panel_rect,
+            MotionCategory::Movement,
+            MotionCategory::SurfaceFade,
+            no_fade,
+        );
+        assert_eq!(sample.offset, Vec2::new(0.0, -12.0));
+        assert!(sample.clip_rect.is_some());
+        assert_eq!(sample.opacity, 1.0);
     }
 }

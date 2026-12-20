@@ -304,6 +304,8 @@ pub enum MotionToken {
     OverlayExit,
     /// 下拉菜单与右键级联子菜单滑出入场（150 ms / Decelerate / Movement）。
     PopupSlideEnter,
+    /// 下拉菜单与右键级联子菜单滑出退场（120 ms / Accelerate / Movement）。
+    PopupSlideExit,
     /// 分割面板或抽屉尺寸调整（180 ms / FastOutSlowIn / Movement）。
     PanelResize,
     /// 可折叠面板收起过渡（160 ms / FastOutSlowIn / Movement）。
@@ -332,7 +334,9 @@ impl MotionToken {
     pub const fn duration(self) -> DurationToken {
         match self {
             Self::MicroInteraction | Self::OverlayExit => DurationToken::Quick,
-            Self::OverlayPreview | Self::OverlayEnter | Self::LayoutExit => DurationToken::Short,
+            Self::OverlayPreview | Self::OverlayEnter | Self::PopupSlideExit | Self::LayoutExit => {
+                DurationToken::Short
+            }
             Self::PopupSlideEnter => DurationToken::PopupSlide,
             Self::PanelCollapse => DurationToken::PanelCollapse,
             Self::PanelResize | Self::ExpanderExpand | Self::LayoutReorder | Self::LayoutEnter => {
@@ -368,7 +372,7 @@ impl MotionToken {
             | Self::PageDrillIn
             | Self::PageEntrance
             | Self::LayoutEnter => EasingToken::Decelerate,
-            Self::OverlayExit | Self::LayoutExit => EasingToken::Accelerate,
+            Self::OverlayExit | Self::PopupSlideExit | Self::LayoutExit => EasingToken::Accelerate,
         }
     }
 
@@ -378,6 +382,7 @@ impl MotionToken {
         match self {
             Self::OverlayPreview
             | Self::PopupSlideEnter
+            | Self::PopupSlideExit
             | Self::PanelResize
             | Self::PanelCollapse
             | Self::PageSlide
@@ -839,6 +844,15 @@ mod tests {
             MotionToken::PopupSlideEnter.category(),
             MotionCategory::Movement
         );
+        assert_eq!(MotionToken::PopupSlideExit.duration_ms(), 120);
+        assert_eq!(
+            MotionToken::PopupSlideExit.easing(),
+            EasingToken::Accelerate
+        );
+        assert_eq!(
+            MotionToken::PopupSlideExit.category(),
+            MotionCategory::Movement
+        );
         assert_eq!(MotionToken::ExpanderExpand.duration_ms(), 180);
         assert_eq!(
             MotionToken::ExpanderExpand.easing(),
@@ -924,6 +938,7 @@ mod tests {
         let movement_tokens = [
             MotionToken::OverlayPreview,
             MotionToken::PopupSlideEnter,
+            MotionToken::PopupSlideExit,
             MotionToken::PanelResize,
             MotionToken::PanelCollapse,
             MotionToken::PageSlide,
