@@ -115,7 +115,10 @@ fn render_reset_cleanup_section(
         } else if selected_count == 0 {
             strings.storage_reset_selected_empty_desc.to_owned()
         } else {
-            format!("{selected_count} {}", strings.storage_reset_selected_count_suffix)
+            format!(
+                "{selected_count} {}",
+                strings.storage_reset_selected_count_suffix
+            )
         };
         sec.card(
             mix_key(reset_key, 0x104),
@@ -127,9 +130,12 @@ fn render_reset_cleanup_section(
                     if selected_count > 0 {
                         ui.button_action(
                             mix_key(reset_key, 0x204),
-                            ButtonDesc::label(format!("{} ({selected_count})", strings.storage_reset_run_selected_btn))
-                                .variant(ButtonVariant::Primary)
-                                .size(ButtonSize::Sm),
+                            ButtonDesc::label(format!(
+                                "{} ({selected_count})",
+                                strings.storage_reset_run_selected_btn
+                            ))
+                            .variant(ButtonVariant::Primary)
+                            .size(ButtonSize::Sm),
                             SettingsEvent::ResetTargetsRequested(selected_ids),
                         );
                     }
