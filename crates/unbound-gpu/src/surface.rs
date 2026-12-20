@@ -29,6 +29,9 @@ pub struct Surface {
     #[cfg(windows)]
     #[allow(dead_code)]
     win32_surface: Option<ash::khr::win32_surface::Instance>,
+    /// 绑定的原始 Win32 `HWND`（供 `Win32DComp` 交换链后端创建 `IDCompositionTarget`）。
+    #[cfg(windows)]
+    win32_hwnd: Option<isize>,
     /// Wayland 专用加载器。需在表面存活期间保持有效，因为表面由其函数指针创建。
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
     #[allow(dead_code)]
@@ -83,6 +86,7 @@ impl Surface {
             surface,
             khr_surface,
             win32_surface: Some(win32_surface),
+            win32_hwnd: Some(hwnd),
         })
     }
 
@@ -821,6 +825,11 @@ pub struct Swapchain {
     preserves_contents: bool,
     /// 每张交换链图像的物理像素脏区历史环（ADR-0107）。
     damage_ring: crate::damage::SwapchainDamageRing,
+    /// 当前激活的呈像后端（`VulkanKhr` 或 `Win32DComp`）。
+    backend: crate::win32_dcomp::SwapchainBackend,
+    /// Windows 硬件 DirectComposition 后端状态（启用且初始化成功时为 `Some`）。
+    #[cfg(windows)]
+    win32_dcomp: Option<crate::win32_dcomp::platform::Win32DCompBackend>,
 }
 
 impl core::fmt::Debug for Swapchain {
@@ -855,6 +864,132 @@ impl Swapchain {
             config,
             vk::SwapchainKHR::null(),
         )
+    }
+
+    /// 按显式后端策略创建交换链。
+    ///
+    /// 当 `allow_win32_dcomp` 为 `true` 且当前环境满足硬件 Windows + 互操作扩展条件时，
+    /// 优先尝试启用 `Win32DComp` 后端；软光栅、缺少扩展或 DComp/D3D11 初始化失败时自动回退至 `VulkanKhr`。
+    ///
+    /// # Errors
+    /// 当回退后的 `VulkanKhr` 路径仍创建失败时透传 Vulkan 错误。
+    pub fn new_with_backend(
+        gpu: &Gpu,
+        surface: &Surface,
+        width: u32,
+        height: u32,
+        config: &PresentConfig,
+        allow_win32_dcomp: bool,
+        controller: Option<std::sync::Arc<crate::win32_dcomp::Win32DCompVisualController>>,
+    ) -> Result<Self, GpuError> {
+        #[cfg(windows)]
+        {
+            let selected = crate::win32_dcomp::select_swapchain_backend(
+                crate::win32_dcomp::SwapchainBackendInputs {
+                    is_windows: true,
+                    is_software_rasterizer: gpu.is_software_rasterizer(),
+                    has_external_memory_win32: gpu.features.external_memory_win32,
+                    has_win32_keyed_mutex: gpu.features.win32_keyed_mutex,
+                    allow_win32_dcomp,
+                },
+            );
+            if selected.is_win32_dcomp() {
+                if let Some(hwnd) = surface.win32_hwnd {
+                    if let Ok(sc) =
+                        Self::new_win32_dcomp(gpu, hwnd, width, height, config, controller)
+                    {
+                        return Ok(sc);
+                    }
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (allow_win32_dcomp, controller);
+        }
+        Self::with_old(
+            gpu,
+            surface,
+            width,
+            height,
+            config,
+            vk::SwapchainKHR::null(),
+        )
+    }
+
+    #[cfg(windows)]
+    fn new_win32_dcomp(
+        gpu: &Gpu,
+        hwnd: isize,
+        width: u32,
+        height: u32,
+        config: &PresentConfig,
+        controller: Option<std::sync::Arc<crate::win32_dcomp::Win32DCompVisualController>>,
+    ) -> Result<Self, GpuError> {
+        let width = width.max(1);
+        let height = height.max(1);
+        let dcomp = crate::win32_dcomp::platform::Win32DCompBackend::new(
+            gpu,
+            hwnd,
+            width,
+            height,
+            config.composite_alpha,
+            controller,
+        )?;
+        let (render_image, render_view) = dcomp.render_image_and_view()?;
+        // SAFETY: 设备生命周期长于交换链。
+        let acquire_semaphores = unsafe {
+            let sem = gpu
+                .device
+                .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+                .map_err(GpuError::from)?;
+            vec![sem]
+        };
+        let render_finished_semaphores = unsafe {
+            let sem = gpu
+                .device
+                .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+                .map_err(|err| {
+                    gpu.device.destroy_semaphore(acquire_semaphores[0], None);
+                    GpuError::from(err)
+                })?;
+            vec![sem]
+        };
+        let khr_swapchain = ash::khr::swapchain::Device::new(&gpu.instance, &gpu.device);
+        let extent = dcomp.extent();
+        crate::breadcrumb::GpuPhaseBreadcrumb::set_extent(extent.0, extent.1);
+        Ok(Self {
+            swapchain: vk::SwapchainKHR::null(),
+            khr_swapchain,
+            images: vec![render_image],
+            views: vec![render_view],
+            acquire_semaphores,
+            render_finished_semaphores,
+            next_semaphore: 0,
+            format: crate::pipeline::COLOR_FORMAT,
+            supports_transfer_src: true,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+            composite_alpha: dcomp.composite_alpha(),
+            sync_mode: config.sync_mode,
+            present_mode: config.mode,
+            next_index: 0,
+            acquired: None,
+            extent,
+            next_present_id: 1,
+            last_presented_id: 0,
+            wait_for_present: false,
+            has_present_wait: false,
+            has_maintenance1: false,
+            present_timeouts: 0,
+            consecutive_timeouts: 0,
+            skip_present_wait_once: false,
+            used_on_queue: false,
+            has_incremental_present: false,
+            preserves_contents: true,
+            damage_ring: crate::damage::SwapchainDamageRing::new(1, extent),
+            backend: crate::win32_dcomp::SwapchainBackend::Win32DComp,
+            win32_dcomp: Some(dcomp),
+        })
     }
 
     /// 创建交换链，并可选地退役旧交换链。
@@ -976,6 +1111,8 @@ impl Swapchain {
                         has_maintenance1,
                         composite_alpha,
                         caps.supported_present_scaling,
+                        caps.supported_present_gravity_x,
+                        caps.supported_present_gravity_y,
                         config.resize,
                         config.present_gravity,
                     )
@@ -1124,6 +1261,9 @@ impl Swapchain {
                 swapchain_image_count,
                 (extent.width, extent.height),
             ),
+            backend: crate::win32_dcomp::SwapchainBackend::VulkanKhr,
+            #[cfg(windows)]
+            win32_dcomp: None,
         })
     }
 
@@ -1131,6 +1271,48 @@ impl Swapchain {
     #[must_use]
     pub const fn format(&self) -> vk::Format {
         self.format
+    }
+
+    /// 当前交换链激活的呈像后端类型。
+    #[must_use]
+    pub const fn backend(&self) -> crate::win32_dcomp::SwapchainBackend {
+        self.backend
+    }
+
+    /// 当前交换链是否激活了硬件 `Win32DComp` 后端。
+    #[must_use]
+    pub const fn is_win32_dcomp_active(&self) -> bool {
+        self.backend.is_win32_dcomp()
+    }
+
+    /// 获取可跨重建稳定持有的 DirectComposition visual 同步控制器（仅 `Win32DComp` 激活时返回 `Some`）。
+    #[must_use]
+    pub fn dcomp_controller(
+        &self,
+    ) -> Option<std::sync::Arc<crate::win32_dcomp::Win32DCompVisualController>> {
+        #[cfg(windows)]
+        {
+            return self
+                .win32_dcomp
+                .as_ref()
+                .map(crate::win32_dcomp::platform::Win32DCompBackend::controller);
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
+    /// 设置 DirectComposition visual 偏移并立即 `Commit()`（非 `Win32DComp` 后端返回 `false`）。
+    pub fn set_visual_offset(&mut self, dx: f32, dy: f32) -> bool {
+        self.dcomp_controller()
+            .is_some_and(|ctrl| ctrl.set_offset(dx, dy))
+    }
+
+    /// 设置 DirectComposition visual 不透明度并立即 `Commit()`（非 `Win32DComp` 后端返回 `false`）。
+    pub fn set_visual_opacity(&mut self, opacity: f32) -> bool {
+        self.dcomp_controller()
+            .is_some_and(|ctrl| ctrl.set_opacity(opacity))
     }
 
     /// 交换链呈现使用的色彩空间。
@@ -1295,6 +1477,21 @@ impl Swapchain {
         crate::breadcrumb::GpuPhaseBreadcrumb::record(
             crate::breadcrumb::GpuPhaseBreadcrumb::SwapchainRecreateBegin,
         );
+        #[cfg(windows)]
+        if let Some(dcomp) = self.win32_dcomp.as_mut() {
+            dcomp.resize(gpu, width, height)?;
+            let (render_image, render_view) = dcomp.render_image_and_view()?;
+            self.images = vec![render_image];
+            self.views = vec![render_view];
+            self.extent = dcomp.extent();
+            self.acquired = None;
+            self.damage_ring = crate::damage::SwapchainDamageRing::new(1, self.extent);
+            crate::breadcrumb::GpuPhaseBreadcrumb::set_extent(self.extent.0, self.extent.1);
+            crate::breadcrumb::GpuPhaseBreadcrumb::record(
+                crate::breadcrumb::GpuPhaseBreadcrumb::SwapchainRecreateEnd,
+            );
+            return Ok(());
+        }
         gpu.wait_idle();
         let mut replacement = Self::with_old(gpu, surface, width, height, config, self.swapchain)?;
         // 继承旧交换链的 WSI 保真降级标志与局部重绘面积阈值，防止缩放重建覆盖配置。
@@ -1348,6 +1545,27 @@ impl Swapchain {
     pub fn acquire_outcome(&mut self, timeout_ns: u64) -> Result<AcquireOutcome, GpuError> {
         // 信号量取自轮转池：二值信号量同时仅能承载一个待消费信号，槽位仅在前一帧消费后复用。
         let semaphore = self.acquire_semaphores[self.next_semaphore];
+        #[cfg(windows)]
+        if let Some(dcomp) = self.win32_dcomp.as_mut() {
+            dcomp.signal_acquire_semaphore(semaphore)?;
+            self.next_semaphore = (self.next_semaphore + 1) % self.acquire_semaphores.len();
+            self.next_index = 0;
+            self.acquired = Some(0);
+            self.used_on_queue = true;
+            return Ok(AcquireOutcome::Ready {
+                image: AcquiredImage {
+                    index: 0,
+                    view: self.views[0],
+                    available: semaphore,
+                    image: self.images[0],
+                    format: self.format,
+                    supports_transfer_src: self.supports_transfer_src,
+                    composite_alpha: self.composite_alpha,
+                    render_finished: self.render_finished_semaphores[0],
+                },
+                suboptimal: false,
+            });
+        }
         crate::breadcrumb::GpuPhaseBreadcrumb::record(
             crate::breadcrumb::GpuPhaseBreadcrumb::SwapchainAcquireBegin,
         );
@@ -1439,6 +1657,12 @@ impl Swapchain {
         render_finished: vk::Semaphore,
         damage: Option<crate::damage::DamageRect>,
     ) -> Result<PresentOutcome, GpuError> {
+        #[cfg(windows)]
+        if let Some(dcomp) = self.win32_dcomp.as_mut() {
+            let outcome = dcomp.present(gpu, render_finished)?;
+            self.acquired = None;
+            return Ok(outcome);
+        }
         let swapchains = [self.swapchain];
         // 呈现信息接收的是图像索引，而非图像句柄本身。
         let indices = [index];
@@ -1594,6 +1818,14 @@ impl Swapchain {
         if self.used_on_queue {
             gpu.wait_graphics_queue_idle();
         }
+        #[cfg(windows)]
+        let has_dcomp = self.win32_dcomp.is_some();
+        #[cfg(not(windows))]
+        let has_dcomp = false;
+        #[cfg(windows)]
+        if let Some(dcomp) = self.win32_dcomp {
+            dcomp.destroy(gpu);
+        }
         // SAFETY: 图形/呈现队列已空闲，视图、信号量与交换链均不再被任何队列批次引用。
         unsafe {
             for semaphore in &self.acquire_semaphores {
@@ -1602,10 +1834,12 @@ impl Swapchain {
             for semaphore in &self.render_finished_semaphores {
                 gpu.device.destroy_semaphore(*semaphore, None);
             }
-            for view in &self.views {
-                gpu.device.destroy_image_view(*view, None);
+            if !has_dcomp {
+                for view in &self.views {
+                    gpu.device.destroy_image_view(*view, None);
+                }
+                self.khr_swapchain.destroy_swapchain(self.swapchain, None);
             }
-            self.khr_swapchain.destroy_swapchain(self.swapchain, None);
         }
     }
 }
@@ -1626,14 +1860,31 @@ const fn vk_present_gravity(axis: PresentGravityAxis) -> vk::PresentGravityFlags
     }
 }
 
+/// 校验并解析单个轴向的呈现重力标志：优先命中请求值，不支持时安全降级为 `MIN`，两者皆不支持则返回 `None`。
+fn resolve_gravity_axis(
+    requested: vk::PresentGravityFlagsEXT,
+    supported: vk::PresentGravityFlagsEXT,
+) -> Option<vk::PresentGravityFlagsEXT> {
+    if supported.contains(requested) {
+        Some(requested)
+    } else if supported.contains(vk::PresentGravityFlagsEXT::MIN) {
+        Some(vk::PresentGravityFlagsEXT::MIN)
+    } else {
+        None
+    }
+}
+
 /// 根据设备维护扩展能力、合成模式与呈现配置构建缩放扩展参数。
 ///
-/// 当缺少 `VK_EXT_swapchain_maintenance1` 或合成模式禁止缩放（例如 `PreMultiplied`）时返回 `None`，
+/// 当缺少 `VK_EXT_swapchain_maintenance1`、合成模式禁止缩放（例如 `PreMultiplied`——
+/// 注意：`PreMultiplied` 下 `PresentGravity` 不生效），或表面不支持请求的重力轴向组合时返回 `None`，
 /// 调用方直接跳过挂载 `SwapchainPresentScalingCreateInfoEXT`，实现零报错优雅降级。
 fn resolve_present_scaling_info(
     has_maintenance1: bool,
     composite_alpha: CompositeAlphaMode,
     supported_present_scaling: vk::PresentScalingFlagsEXT,
+    supported_present_gravity_x: vk::PresentGravityFlagsEXT,
+    supported_present_gravity_y: vk::PresentGravityFlagsEXT,
     resize: ResizeBehaviour,
     present_gravity: PresentGravity,
 ) -> Option<vk::SwapchainPresentScalingCreateInfoEXT<'static>> {
@@ -1652,12 +1903,20 @@ fn resolve_present_scaling_info(
         ResizeBehaviour::OneToOne
             if supported_present_scaling.contains(vk::PresentScalingFlagsEXT::ONE_TO_ONE) =>
         {
-            // 绝不拉伸旧图像：按当前呈现重力锚定在对应边角，由新帧填充窗口其余区域。
+            let gravity_x = resolve_gravity_axis(
+                vk_present_gravity(present_gravity.x),
+                supported_present_gravity_x,
+            )?;
+            let gravity_y = resolve_gravity_axis(
+                vk_present_gravity(present_gravity.y),
+                supported_present_gravity_y,
+            )?;
+            // 绝不拉伸旧图像：按当前已校验呈现重力锚定在对应边角，由新帧填充窗口其余区域。
             Some(
                 vk::SwapchainPresentScalingCreateInfoEXT::default()
                     .scaling_behavior(vk::PresentScalingFlagsEXT::ONE_TO_ONE)
-                    .present_gravity_x(vk_present_gravity(present_gravity.x))
-                    .present_gravity_y(vk_present_gravity(present_gravity.y)),
+                    .present_gravity_x(gravity_x)
+                    .present_gravity_y(gravity_y),
             )
         }
         _ => None,
@@ -2251,11 +2510,14 @@ mod tests {
                 vk::PresentGravityFlagsEXT::MAX,
             ),
         ];
+        let all_gravity = vk::PresentGravityFlagsEXT::MIN | vk::PresentGravityFlagsEXT::MAX;
         for (gravity, expected_x, expected_y) in cases {
             let info = resolve_present_scaling_info(
                 true,
                 CompositeAlphaMode::Opaque,
                 vk::PresentScalingFlagsEXT::ONE_TO_ONE,
+                all_gravity,
+                all_gravity,
                 ResizeBehaviour::OneToOne,
                 gravity,
             )
@@ -2272,6 +2534,8 @@ mod tests {
             true,
             CompositeAlphaMode::Opaque,
             vk::PresentScalingFlagsEXT::STRETCH,
+            all_gravity,
+            all_gravity,
             ResizeBehaviour::Stretch,
             PresentGravity::BOTTOM_RIGHT,
         )
@@ -2287,23 +2551,28 @@ mod tests {
     fn present_scaling_degrades_cleanly_for_premultiplied_or_missing_maintenance1() {
         let supported =
             vk::PresentScalingFlagsEXT::ONE_TO_ONE | vk::PresentScalingFlagsEXT::STRETCH;
+        let all_gravity = vk::PresentGravityFlagsEXT::MIN | vk::PresentGravityFlagsEXT::MAX;
         // 缺少 VK_EXT_swapchain_maintenance1（例如被 RTSS 启动期剥离）
         assert!(
             resolve_present_scaling_info(
                 false,
                 CompositeAlphaMode::Opaque,
                 supported,
+                all_gravity,
+                all_gravity,
                 ResizeBehaviour::OneToOne,
                 PresentGravity::BOTTOM_RIGHT,
             )
             .is_none()
         );
-        // PreMultiplied 合成与呈现缩放互斥
+        // PreMultiplied 合成与呈现缩放互斥（PreMultiplied 下 PresentGravity 不生效）
         assert!(
             resolve_present_scaling_info(
                 true,
                 CompositeAlphaMode::PreMultiplied,
                 supported,
+                all_gravity,
+                all_gravity,
                 ResizeBehaviour::OneToOne,
                 PresentGravity::BOTTOM_RIGHT,
             )
@@ -2314,6 +2583,8 @@ mod tests {
                 true,
                 CompositeAlphaMode::PreMultiplied,
                 supported,
+                all_gravity,
+                all_gravity,
                 ResizeBehaviour::Stretch,
                 PresentGravity::TOP_LEFT,
             )
@@ -2325,6 +2596,71 @@ mod tests {
                 true,
                 CompositeAlphaMode::Opaque,
                 vk::PresentScalingFlagsEXT::empty(),
+                all_gravity,
+                all_gravity,
+                ResizeBehaviour::OneToOne,
+                PresentGravity::BOTTOM_RIGHT,
+            )
+            .is_none()
+        );
+    }
+
+    /// `resolve_present_scaling_info` 必须校验 `supported_present_gravity_x/y` 能力。
+    #[test]
+    fn present_scaling_validates_supported_gravity_axes() {
+        let one_to_one = vk::PresentScalingFlagsEXT::ONE_TO_ONE;
+        let min = vk::PresentGravityFlagsEXT::MIN;
+        let max = vk::PresentGravityFlagsEXT::MAX;
+        let both = min | max;
+
+        // 仅支持 MIN 时，请求 MAX 安全降级到 MIN。
+        let fallback = resolve_present_scaling_info(
+            true,
+            CompositeAlphaMode::Opaque,
+            one_to_one,
+            min,
+            min,
+            ResizeBehaviour::OneToOne,
+            PresentGravity::BOTTOM_RIGHT,
+        )
+        .expect("MIN fallback must still emit scaling info");
+        assert_eq!(fallback.present_gravity_x, min);
+        assert_eq!(fallback.present_gravity_y, min);
+
+        // X 支持 MAX 而 Y 仅支持 MIN：X 保留 MAX，Y 降级为 MIN。
+        let asym = resolve_present_scaling_info(
+            true,
+            CompositeAlphaMode::Opaque,
+            one_to_one,
+            both,
+            min,
+            ResizeBehaviour::OneToOne,
+            PresentGravity::BOTTOM_RIGHT,
+        )
+        .expect("asymmetric gravity support must resolve per axis");
+        assert_eq!(asym.present_gravity_x, max);
+        assert_eq!(asym.present_gravity_y, min);
+
+        // 任一轴向重力能力为空时返回 None，避免提交非法创建参数。
+        assert!(
+            resolve_present_scaling_info(
+                true,
+                CompositeAlphaMode::Opaque,
+                one_to_one,
+                vk::PresentGravityFlagsEXT::empty(),
+                both,
+                ResizeBehaviour::OneToOne,
+                PresentGravity::BOTTOM_RIGHT,
+            )
+            .is_none()
+        );
+        assert!(
+            resolve_present_scaling_info(
+                true,
+                CompositeAlphaMode::Opaque,
+                one_to_one,
+                both,
+                vk::PresentGravityFlagsEXT::empty(),
                 ResizeBehaviour::OneToOne,
                 PresentGravity::BOTTOM_RIGHT,
             )

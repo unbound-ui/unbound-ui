@@ -61,6 +61,7 @@ pub mod timing;
 pub mod tlsf;
 pub mod video;
 pub mod vram_inventory;
+pub mod win32_dcomp;
 
 pub use ash::vk;
 pub use atlas::AtlasPageInfo;
@@ -253,4 +254,11 @@ pub use video::{
     VideoConvertPush, VideoDeferredDestroyQueue, VideoFormatMask, VideoFrameUploadResult,
     VideoUploadCapabilities, VideoUploadTier, convert_video_frame_cpu, convert_yuv_pixel_cpu,
     convert_yuv_pixel_cpu_with_peak, resolve_upload_tier,
+};
+pub use win32_dcomp::{
+    DXGI_ALPHA_MODE_IGNORE_VALUE, DXGI_ALPHA_MODE_PREMULTIPLIED_VALUE,
+    KEYED_MUTEX_D3D11_ACQUIRE_KEY, KEYED_MUTEX_D3D11_RELEASE_KEY, KEYED_MUTEX_VULKAN_ACQUIRE_KEY,
+    KEYED_MUTEX_VULKAN_RELEASE_KEY, SwapchainBackend, SwapchainBackendInputs,
+    Win32DCompVisualController, compute_dcomp_anchor_offset, dxgi_alpha_mode_value,
+    select_swapchain_backend, supports_win32_dcomp,
 };
