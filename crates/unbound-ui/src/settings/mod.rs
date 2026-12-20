@@ -179,7 +179,7 @@ pub use unbound_widgets::{
     ThemeModeToggleDesc, emit_corner_preview, emit_settings_preview_card, emit_theme_mode_toggle,
 };
 
-use crate::app::{AppContext, BackdropPreference, WakeHandle};
+use crate::app::{AppContext, WakeHandle};
 
 /// 将 [`SettingsStore`] 中的主题、表面材质、圆角、有效窗口后景材质、后景效果强度、界面缩放与日期时间格式
 /// 统一同步至门面 [`AppContext`] 与全局格式器（非 `FollowDesktop` 或高对比度下自动挂起窗口后景，不篡改持久化值）。
@@ -276,7 +276,7 @@ mod tests {
         SettingsPersistenceBackend, SettingsStore, SettingsViewState,
         apply_settings_to_facade_context,
     };
-    use crate::app::{AppConfig, AppContext, BackdropPreference, FacadeAppAdapter, UnboundApp};
+    use crate::app::{AppConfig, AppContext, FacadeAppAdapter, UnboundApp};
     use crate::canvas::UiCanvas;
 
     #[test]

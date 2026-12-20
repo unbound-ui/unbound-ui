@@ -21,8 +21,10 @@ use unbound_app::control_plane::{
 };
 use unbound_app::icon::AppIcon;
 use unbound_app::scale_osd::{
-    MANAGED_SCALE_OSD_KEY, ManagedScaleOsd, ScaleOsdButton, ScaleOsdConfig, ScaleOsdFrame,
+    MANAGED_SCALE_OSD_KEY, ManagedScaleOsd, ScaleOsdConfig, ScaleOsdFrame,
 };
+#[cfg(test)]
+use unbound_app::scale_osd::ScaleOsdButton;
 pub use unbound_app::splash::WakeHandle;
 use unbound_app::splash::{SplashConfig, SplashController, SplashFrame, StartupHandle};
 use unbound_app::{
@@ -1437,17 +1439,6 @@ impl AppContext {
             .begin_fade_out(unbound_app::MotionPolicy::new(self.reduced_motion, 1.0));
         if self.scale_osd.take_dirty() {
             self.dirty = true;
-        }
-    }
-
-    #[cfg(test)]
-    fn on_scale_osd_window_focus_changed(&mut self, focused: bool) -> bool {
-        let changed = self.scale_osd.on_window_focus_changed(focused);
-        if changed || self.scale_osd.take_dirty() {
-            self.dirty = true;
-            true
-        } else {
-            false
         }
     }
 

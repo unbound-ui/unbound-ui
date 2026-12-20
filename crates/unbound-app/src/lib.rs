@@ -40829,11 +40829,12 @@ impl<A: Application> AppRuntime<A> {
                     let reduce_outcome =
                         widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);
                     drop(store);
+                    let consumed = reduce_outcome.is_consumed();
                     if let Some(intent) = reduce_outcome.intent {
                         pending_widget_intent =
                             Some((route.host_key, route.active_sub_key, intent));
                     }
-                    if reduce_outcome.is_consumed() {
+                    if consumed {
                         if pending_widget_intent.is_none() && self.sync_form_binding(route.host_key)
                         {
                             widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
@@ -40856,11 +40857,12 @@ impl<A: Application> AppRuntime<A> {
                     let reduce_outcome =
                         widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);
                     drop(store);
+                    let consumed = reduce_outcome.is_consumed();
                     if let Some(intent) = reduce_outcome.intent {
                         pending_widget_intent =
                             Some((route.host_key, route.active_sub_key, intent));
                     }
-                    if reduce_outcome.is_consumed() {
+                    if consumed {
                         if self.path_picker_inputs.contains_key(&route.host_key) {
                             self.on_path_picker_text_changed(route.host_key);
                             widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
@@ -40958,11 +40960,12 @@ impl<A: Application> AppRuntime<A> {
                         let reduce_outcome =
                             widget.reduce_erased(target_key, rect, &w_evt, &reduce_ctx, &mut store);
                         drop(store);
+                        let consumed = reduce_outcome.is_consumed();
                         if let Some(intent) = reduce_outcome.intent {
                             pending_widget_intent =
                                 Some((target_key, route.active_sub_key, intent));
                         }
-                        if reduce_outcome.is_consumed() {
+                        if consumed {
                             if pending_widget_intent.is_none() && self.sync_form_binding(target_key)
                             {
                                 widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
@@ -41035,11 +41038,12 @@ impl<A: Application> AppRuntime<A> {
                                 if let Some(copy_text) = pending_copy {
                                     self.ctx.clipboard_set(&copy_text);
                                 }
+                                let consumed = reduce_outcome.is_consumed();
                                 if let Some(intent) = reduce_outcome.intent {
                                     pending_widget_intent =
                                         Some((target_key, route.active_sub_key, intent));
                                 }
-                                if reduce_outcome.is_consumed() {
+                                if consumed {
                                     widget_dirty = widget_dirty
                                         .merge(self.drain_panel_stack_header_action(target_key));
                                     if pending_widget_intent.is_none()
@@ -41151,11 +41155,12 @@ impl<A: Application> AppRuntime<A> {
                             &mut store,
                         );
                         drop(store);
+                        let consumed = reduce_outcome.is_consumed();
                         if let Some(intent) = reduce_outcome.intent {
                             pending_widget_intent =
                                 Some((route.host_key, route.active_sub_key, intent));
                         }
-                        if reduce_outcome.is_consumed() {
+                        if consumed {
                             if pending_widget_intent.is_none()
                                 && self.sync_form_binding(route.host_key)
                             {

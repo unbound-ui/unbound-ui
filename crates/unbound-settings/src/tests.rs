@@ -1343,8 +1343,10 @@ fn store_sync_network_section_writes_unified_enums() {
     };
 
     let mut store = SettingsStore::default();
-    let mut draft = NetworkSettingsState::default();
-    draft.profile_mode = NetworkProfileMode::Independent;
+    let mut draft = NetworkSettingsState {
+        profile_mode: NetworkProfileMode::Independent,
+        ..NetworkSettingsState::default()
+    };
     draft.proxy.mode = ProxyMode::Manual;
     draft.proxy.protocol = ProxyProtocol::Socks5;
     store_sync_network_section(&mut store, &draft);
@@ -11423,9 +11425,11 @@ fn declarative_value_changed_clears_soft_restart_applied_summary() {
     );
     store.capture_soft_restart_baseline();
 
-    let mut view_state = SettingsViewState::default();
-    view_state.soft_restart_applied = true;
-    view_state.soft_restart_applied_summary = Some("Stale applied summary".to_owned());
+    let mut view_state = SettingsViewState {
+        soft_restart_applied: true,
+        soft_restart_applied_summary: Some("Stale applied summary".to_owned()),
+        ..SettingsViewState::default()
+    };
 
     apply_event(
         &mut store,
