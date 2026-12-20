@@ -727,3 +727,101 @@ fn declarative_focus_visual_tiers_and_text_input_suppression_contract() {
             .is_none()
     );
 }
+
+#[test]
+fn self_focusable_scope_adorner_fallback_draws_only_on_eligible_keyboard_focus() {
+    let scope_id = ScopeId::from_raw(9001);
+    let child_id = FocusId::new(9002);
+    let scope = FocusScope::new(scope_id).with_self_focusable(true);
+    let scope_rect = Rect::new(20.0, 30.0, 200.0, 120.0);
+
+    // 1. 键盘聚焦自聚焦容器且无显式 focus_visual：兜底补画 2 槽双层焦点指示器。
+    let mut collector = SceneCollector::new(1);
+    collector.begin_focus_scope(scope);
+    collector.record_self_focusable_scope_rect(scope, scope_rect);
+    collector.push_focus_node(FocusNode::new(child_id));
+    collector.end_focus_scope();
+
+    let drawn =
+        collector.apply_self_focusable_scope_adorner_fallback(scope_id.as_focus_id(), true, 4.0);
+    assert!(
+        drawn,
+        "eligible self-focusable scope should draw fallback adorner"
+    );
+    let span = collector
+        .focus_adorner_span(scope_id.as_focus_id().raw())
+        .expect("fallback adorner span should be recorded");
+    assert_eq!(span.len(), 2, "fallback adorner must emit [inner, outer]");
+
+    // 2. 再次调用（已存在显式 focus_adorner_spans）：禁止双画。
+    assert!(!collector.apply_self_focusable_scope_adorner_fallback(
+        scope_id.as_focus_id(),
+        true,
+        4.0,
+    ));
+
+    // 3. 指针点击态 / 失活窗口（show_focus_ring == false）：禁止补画。
+    let mut ptr_collector = SceneCollector::new(1);
+    ptr_collector.begin_focus_scope(scope);
+    ptr_collector.record_self_focusable_scope_rect(scope, scope_rect);
+    ptr_collector.end_focus_scope();
+    assert!(!ptr_collector.apply_self_focusable_scope_adorner_fallback(
+        scope_id.as_focus_id(),
+        false,
+        4.0,
+    ));
+    assert!(
+        ptr_collector
+            .focus_adorner_span(scope_id.as_focus_id().raw())
+            .is_none()
+    );
+
+    // 4. FocusVisualPolicy::Never：禁止补画。
+    ptr_collector.set_focus_visual_policy(unbound_input::FocusVisualPolicy::Never);
+    assert!(!ptr_collector.apply_self_focusable_scope_adorner_fallback(
+        scope_id.as_focus_id(),
+        true,
+        4.0,
+    ));
+
+    // 5. 普通子节点聚焦：不误画容器指示器。
+    let mut child_collector = SceneCollector::new(1);
+    child_collector.begin_focus_scope(scope);
+    child_collector.record_self_focusable_scope_rect(scope, scope_rect);
+    child_collector.push_focus_node(FocusNode::new(child_id));
+    child_collector.end_focus_scope();
+    assert!(!child_collector.apply_self_focusable_scope_adorner_fallback(child_id, true, 4.0));
+    assert!(
+        child_collector
+            .focus_adorner_span(scope_id.as_focus_id().raw())
+            .is_none()
+    );
+
+    // 6. 零尺寸矩形：禁止补画。
+    let mut zero_collector = SceneCollector::new(1);
+    zero_collector.begin_focus_scope(scope);
+    zero_collector.record_self_focusable_scope_rect(scope, Rect::new(0.0, 0.0, 0.0, 40.0));
+    zero_collector.end_focus_scope();
+    assert!(!zero_collector.apply_self_focusable_scope_adorner_fallback(
+        scope_id.as_focus_id(),
+        true,
+        4.0,
+    ));
+
+    // 7. 文本输入家族节点：绝对不触碰。
+    let text_scope_id = ScopeId::from_raw(9003);
+    let text_scope = FocusScope::new(text_scope_id).with_self_focusable(true);
+    let mut text_collector = SceneCollector::new(1);
+    text_collector.begin_focus_scope(text_scope);
+    text_collector.record_self_focusable_scope_rect(text_scope, scope_rect);
+    text_collector.push_focus_node(
+        FocusNode::new(text_scope_id.as_focus_id())
+            .with_text_input(unbound_input::TextInputMode::active(true)),
+    );
+    text_collector.end_focus_scope();
+    assert!(!text_collector.apply_self_focusable_scope_adorner_fallback(
+        text_scope_id.as_focus_id(),
+        true,
+        4.0,
+    ));
+}

@@ -666,6 +666,9 @@ pub struct FocusScope {
     pub navigation: TabNavigationMode,
     /// 是否作为 `F6` / `Shift+F6` 的地标区域（Landmark）。
     pub is_landmark: bool,
+    /// 地标在 `F6` / `Shift+F6` 环切中的显式稳定排序权重（默认 `0` 保持声明顺序）。
+    #[serde(default)]
+    pub landmark_order: i32,
     /// 作用域自身是否可直接获得焦点（适用于复合控件外层容器）。
     pub self_focusable: bool,
     /// 可选方向键漫游策略。
@@ -681,13 +684,14 @@ pub struct FocusScope {
 }
 
 impl FocusScope {
-    /// 以默认配置创建作用域（`Local`、非地标、不可自聚焦、无漫游、无按键捕获、已启用）。
+    /// 以默认配置创建作用域（`Local`、非地标、排序权重 `0`、不可自聚焦、无漫游、无按键捕获、已启用）。
     #[must_use]
     pub const fn new(id: ScopeId) -> Self {
         Self {
             id,
             navigation: TabNavigationMode::Local,
             is_landmark: false,
+            landmark_order: 0,
             self_focusable: false,
             roving: None,
             key_capture: KeyCapturePolicy::EMPTY,
@@ -707,6 +711,13 @@ impl FocusScope {
     #[must_use]
     pub const fn with_landmark(mut self, is_landmark: bool) -> Self {
         self.is_landmark = is_landmark;
+        self
+    }
+
+    /// 设置地标在 `F6` / `Shift+F6` 环切中的显式排序权重（升序稳定排序，`0` 保持原声明顺序）。
+    #[must_use]
+    pub const fn with_landmark_order(mut self, order: i32) -> Self {
+        self.landmark_order = order;
         self
     }
 

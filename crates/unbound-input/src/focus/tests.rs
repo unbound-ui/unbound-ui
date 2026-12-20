@@ -1362,3 +1362,155 @@ fn active_descendant_clears_on_trap_pop_and_overlay_close() {
     );
     assert_eq!(manager.active_descendant(), None);
 }
+
+#[test]
+fn landmarks_fold_nested_parents_and_degrade_empty_children() {
+    let mut tree = FocusTree::new();
+
+    // 1. 父地标含直属可聚焦节点 + 有效子地标（含经由非地标中间层嵌套）：父地标折叠，仅保留有效子地标。
+    tree.begin_scope(FocusScope::new(sid(100)).with_landmark(true));
+    tree.push_node(FocusNode::new(fid(101)));
+    tree.begin_scope(FocusScope::new(sid(110)).with_landmark(true));
+    tree.push_node(FocusNode::new(fid(111)));
+    tree.end_scope();
+    tree.begin_scope(FocusScope::new(sid(115))); // 非地标中间容器
+    tree.begin_scope(FocusScope::new(sid(120)).with_landmark(true));
+    tree.push_node(FocusNode::new(fid(121)));
+    tree.end_scope();
+    tree.end_scope();
+    // 空或禁用的子地标不影响父地标折叠结果。
+    tree.begin_scope(FocusScope::new(sid(130)).with_landmark(true));
+    tree.end_scope();
+    tree.end_scope();
+
+    // 2. 父地标仅含空/禁用子地标，但自身含直属可聚焦节点：退化为有效叶子地标。
+    tree.begin_scope(FocusScope::new(sid(200)).with_landmark(true));
+    tree.push_node(FocusNode::new(fid(201)));
+    tree.begin_scope(FocusScope::new(sid(210)).with_landmark(true));
+    tree.end_scope();
+    tree.begin_scope(
+        FocusScope::new(sid(220))
+            .with_landmark(true)
+            .with_enabled(false),
+    );
+    tree.push_node(FocusNode::new(fid(221)));
+    tree.end_scope();
+    tree.end_scope();
+
+    // 3. 父地标完全无有效可聚焦目标：不输出。
+    tree.begin_scope(FocusScope::new(sid(300)).with_landmark(true));
+    tree.begin_scope(FocusScope::new(sid(310)).with_landmark(true));
+    tree.end_scope();
+    tree.end_scope();
+
+    // 4. 自聚焦空地标：保留为有效叶子地标。
+    tree.begin_scope(
+        FocusScope::new(sid(400))
+            .with_landmark(true)
+            .with_self_focusable(true),
+    );
+    tree.end_scope();
+
+    assert_eq!(
+        tree.landmarks(None).as_slice(),
+        &[sid(110), sid(120), sid(200), sid(400)]
+    );
+}
+
+#[test]
+fn landmarks_modal_trap_root_folds_and_sorts_identically() {
+    let mut tree = FocusTree::new();
+
+    // 背景地标不应出现在模态 trap_root 查询中。
+    tree.begin_scope(
+        FocusScope::new(sid(10))
+            .with_landmark(true)
+            .with_landmark_order(-10),
+    );
+    tree.push_node(FocusNode::new(fid(11)));
+    tree.end_scope();
+
+    // 模态子树：父地标折叠，叶子按 landmark_order 升序稳定排序。
+    tree.begin_scope(FocusScope::new(sid(500)));
+    tree.begin_scope(FocusScope::new(sid(510)).with_landmark(true));
+    tree.push_node(FocusNode::new(fid(511)));
+    tree.begin_scope(
+        FocusScope::new(sid(520))
+            .with_landmark(true)
+            .with_landmark_order(20),
+    );
+    tree.push_node(FocusNode::new(fid(521)));
+    tree.end_scope();
+    tree.begin_scope(
+        FocusScope::new(sid(530))
+            .with_landmark(true)
+            .with_landmark_order(5),
+    );
+    tree.push_node(FocusNode::new(fid(531)));
+    tree.end_scope();
+    tree.begin_scope(
+        FocusScope::new(sid(540))
+            .with_landmark(true)
+            .with_landmark_order(5),
+    );
+    tree.push_node(FocusNode::new(fid(541)));
+    tree.end_scope();
+    tree.end_scope();
+    tree.end_scope();
+
+    assert_eq!(
+        tree.landmarks(Some(sid(500))).as_slice(),
+        &[sid(530), sid(540), sid(520)]
+    );
+}
+
+#[test]
+fn landmarks_sort_stably_by_landmark_order_and_default_zero() {
+    let mut tree = FocusTree::new();
+
+    tree.begin_scope(
+        FocusScope::new(sid(1))
+            .with_landmark(true)
+            .with_landmark_order(10),
+    );
+    tree.push_node(FocusNode::new(fid(11)));
+    tree.end_scope();
+
+    tree.begin_scope(FocusScope::new(sid(2)).with_landmark(true));
+    tree.push_node(FocusNode::new(fid(21)));
+    tree.end_scope();
+
+    tree.begin_scope(
+        FocusScope::new(sid(3))
+            .with_landmark(true)
+            .with_landmark_order(-5),
+    );
+    tree.push_node(FocusNode::new(fid(31)));
+    tree.end_scope();
+
+    tree.begin_scope(FocusScope::new(sid(4)).with_landmark(true));
+    tree.push_node(FocusNode::new(fid(41)));
+    tree.end_scope();
+
+    tree.begin_scope(
+        FocusScope::new(sid(5))
+            .with_landmark(true)
+            .with_landmark_order(10),
+    );
+    tree.push_node(FocusNode::new(fid(51)));
+    tree.end_scope();
+
+    assert_eq!(
+        tree.landmarks(None).as_slice(),
+        &[sid(3), sid(2), sid(4), sid(1), sid(5)]
+    );
+    assert_eq!(FocusScope::new(sid(99)).landmark_order, 0);
+
+    // 验证 postcard 序列化与反序列化往返保持 landmark_order。
+    let scope = FocusScope::new(sid(99))
+        .with_landmark(true)
+        .with_landmark_order(42);
+    let bytes = postcard::to_allocvec(&scope).expect("serialize FocusScope");
+    let decoded: FocusScope = postcard::from_bytes(&bytes).expect("deserialize FocusScope");
+    assert_eq!(decoded.landmark_order, 42);
+}

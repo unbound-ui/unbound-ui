@@ -1443,6 +1443,9 @@ impl<A: Application> AppRuntime<A> {
                     flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                 }
                 self.sync_focus_context();
+                if let Some(fc) = changed {
+                    flags = flags.merge(self.emit_focus_changed(fc));
+                }
                 if self.update_managed_tooltip_focus() {
                     flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                 }
@@ -1475,6 +1478,7 @@ impl<A: Application> AppRuntime<A> {
                         }
                         flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                         self.sync_focus_context();
+                        flags = flags.merge(self.emit_focus_changed(fc));
                         if self.update_managed_tooltip_focus() {
                             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                         }
@@ -1520,13 +1524,16 @@ impl<A: Application> AppRuntime<A> {
                             };
                             if let Some(target) = next_target {
                                 self.record_perf_monitor_return_focus(prev_focus, Some(target));
-                                let _ = self.focus.request_focus_in_tree(
+                                let changed = self.focus.request_focus_in_tree(
                                     self.collector.focus_tree(),
                                     target,
                                     unbound_input::FocusCause::Keyboard,
                                 );
                                 self.force_rebuild = true;
                                 self.sync_focus_context();
+                                if let Some(fc) = changed {
+                                    flags = flags.merge(self.emit_focus_changed(fc));
+                                }
                                 flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                                 self.mark(flags);
                                 return (flags, true);
@@ -1553,13 +1560,16 @@ impl<A: Application> AppRuntime<A> {
                                 Some(hud_first)
                             };
                             if let Some(target) = next_target {
-                                let _ = self.focus.request_focus_in_tree(
+                                let changed = self.focus.request_focus_in_tree(
                                     self.collector.focus_tree(),
                                     target,
                                     unbound_input::FocusCause::Keyboard,
                                 );
                                 self.force_rebuild = true;
                                 self.sync_focus_context();
+                                if let Some(fc) = changed {
+                                    flags = flags.merge(self.emit_focus_changed(fc));
+                                }
                                 flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                                 self.mark(flags);
                                 return (flags, true);
@@ -1623,6 +1633,7 @@ impl<A: Application> AppRuntime<A> {
                     }
                     flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                     self.sync_focus_context();
+                    flags = flags.merge(self.emit_focus_changed(changed));
                     if let Some(follow) = follow_decision {
                         let follow_dirty = if let Some(route) =
                             self.resolve_mounted_widget_route(follow.target_key)
@@ -2572,5 +2583,128 @@ mod tests {
         assert_eq!(rt.context().pressed, Some(MANUAL_B));
         let _ = rt.frame(0.016);
         assert_eq!(rt.context().pressed, Some(MANUAL_B));
+    }
+
+    #[test]
+    fn emit_focus_changed_dedupes_same_focus_and_does_not_force_layout() {
+        use unbound_input::{FocusCause, FocusChanged};
+
+        #[derive(Default)]
+        struct FocusLogApp {
+            events: Vec<FocusChanged>,
+        }
+
+        impl Application for FocusLogApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.focus_scope(
+                    FocusScope::new(ScopeId::from_raw(10)).with_landmark(true),
+                    |ui| {
+                        let _ = ui.button(
+                            101,
+                            crate::ButtonDesc::new(Rect::new(0.0, 0.0, 80.0, 28.0), "A"),
+                        );
+                    },
+                );
+                ui.focus_scope(
+                    FocusScope::new(ScopeId::from_raw(20)).with_landmark(true),
+                    |ui| {
+                        let _ = ui.button(
+                            201,
+                            crate::ButtonDesc::new(Rect::new(0.0, 0.0, 80.0, 28.0), "B"),
+                        );
+                    },
+                );
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::FocusChanged(fc) = event {
+                    self.events.push(fc);
+                    return EventOutcome::new(DirtyFlags::PAINT);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+        }
+
+        let mut rt = AppRuntime::new(FocusLogApp::default(), Vec2::new(400.0, 200.0));
+        let _ = rt.frame(0.016);
+
+        // 1. from == to 不发射且不返回任何脏标记。
+        let same = FocusChanged {
+            from: Some(FocusId::new(101)),
+            to: Some(FocusId::new(101)),
+            cause: FocusCause::Programmatic,
+            left_scopes: Default::default(),
+            entered_scopes: Default::default(),
+        };
+        assert_eq!(rt.emit_focus_changed(same), DirtyFlags::NONE);
+        assert!(rt.app.events.is_empty());
+
+        // 2. from != to 发射且仅透传宿主返回的 PAINT（不强制附加 LAYOUT）。
+        let diff = FocusChanged {
+            from: Some(FocusId::new(101)),
+            to: Some(FocusId::new(201)),
+            cause: FocusCause::Keyboard,
+            left_scopes: Default::default(),
+            entered_scopes: Default::default(),
+        };
+        let dirty = rt.emit_focus_changed(diff);
+        assert_eq!(dirty, DirtyFlags::PAINT);
+        assert!(!dirty.contains(DirtyFlags::LAYOUT));
+        assert_eq!(rt.app.events.len(), 1);
+        rt.app.events.clear();
+
+        // 3. 公开程序化聚焦入口 focus_node 触发 FocusChanged，重复聚焦同一节点不重复发射。
+        rt.focus_node(Some(101));
+        assert_eq!(rt.app.events.len(), 1);
+        assert_eq!(rt.app.events[0].from, None);
+        assert_eq!(rt.app.events[0].to, Some(FocusId::new(101)));
+        assert_eq!(rt.app.events[0].cause, FocusCause::Programmatic);
+        assert_eq!(
+            rt.app.events[0].entered_scopes.as_slice(),
+            &[ScopeId::ROOT, ScopeId::from_raw(10)]
+        );
+        rt.focus_node(Some(101));
+        assert_eq!(rt.app.events.len(), 1);
+
+        // 4. 真实 F6 按键切换地标触发 FocusChanged（含 left_scopes / entered_scopes）。
+        let bare = crate::Modifiers::default();
+        let (_, f6_consumed) = rt.key_with_repeat_consumed(AppKey::F(6), true, bare, false);
+        assert!(f6_consumed);
+        assert_eq!(rt.app.events.len(), 2);
+        assert_eq!(rt.app.events[1].from, Some(FocusId::new(101)));
+        assert_eq!(rt.app.events[1].to, Some(FocusId::new(201)));
+        assert_eq!(rt.app.events[1].cause, FocusCause::Keyboard);
+        assert_eq!(
+            rt.app.events[1].left_scopes.as_slice(),
+            &[ScopeId::from_raw(10)]
+        );
+        assert_eq!(
+            rt.app.events[1].entered_scopes.as_slice(),
+            &[ScopeId::from_raw(20)]
+        );
+
+        // 5. 真实 PointerDown { target: None } 空白点击失焦触发 FocusChanged。
+        let _ = rt.dispatch(AppEvent::PointerDown {
+            pos: Vec2::new(390.0, 190.0),
+            target: None,
+            button: PointerButton::Left,
+            click_count: 1,
+        });
+        assert_eq!(rt.app.events.len(), 3);
+        assert_eq!(rt.app.events[2].from, Some(FocusId::new(201)));
+        assert_eq!(rt.app.events[2].to, None);
+        assert_eq!(
+            rt.app.events[2].left_scopes.as_slice(),
+            &[ScopeId::from_raw(20), ScopeId::ROOT]
+        );
     }
 }

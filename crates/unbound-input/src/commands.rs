@@ -1201,6 +1201,15 @@ pub fn detect_conflicts(
         return conflicts;
     }
 
+    if let Err(err) = check_reserved_focus_key(candidate_seq, None) {
+        conflicts.push(ShortcutConflict {
+            other_command_id: CommandId::new("focus.reserved_key"),
+            other_title: "Focus Navigation".to_owned(),
+            severity: ConflictSeverity::Hard,
+            reason: err.reason().to_owned(),
+        });
+    }
+
     for other in existing {
         if &other.command_id == candidate_id {
             continue;
@@ -1252,6 +1261,91 @@ pub fn detect_conflicts(
 
 fn is_strict_prefix(prefix: &InputSequence, full: &InputSequence) -> bool {
     prefix.len() < full.len() && full.steps()[..prefix.len()] == prefix.steps()[..]
+}
+
+/// 裸 `Tab` / `Shift+Tab` 快捷键绑定的显式豁免条件。
+///
+/// 仅当舞台显式捕获 `Tab`（如 `KeyCapturePolicy::CAPTURE_TAB`）且存在可逃出的 `F6` 地标时允许放行。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FocusKeyExemption {
+    /// 当前上下文是否显式捕获 `Tab`。
+    pub captures_tab: bool,
+    /// 是否存在可逃出的 `F6` 地标。
+    pub has_escapable_f6_landmark: bool,
+}
+
+impl FocusKeyExemption {
+    /// 判断是否同时满足豁免裸 `Tab` / `Shift+Tab` 护栏的全部条件。
+    #[must_use]
+    pub const fn allows_tab(self) -> bool {
+        self.captures_tab && self.has_escapable_f6_landmark
+    }
+}
+
+/// 违反焦点保留键护栏的硬拦截错误。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ReservedFocusKeyError {
+    /// 裸 `F6` / `Shift+F6` 一律禁止注册为普通快捷键（无豁免）。
+    BareF6Forbidden,
+    /// 裸 `Tab` / `Shift+Tab` 默认禁止注册，除非显式提供完整 [`FocusKeyExemption`]。
+    BareTabForbidden,
+}
+
+impl ReservedFocusKeyError {
+    /// 返回英文诊断原因说明。
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::BareF6Forbidden => {
+                "Bare F6/Shift+F6 is reserved for landmark focus navigation and cannot be bound"
+            }
+            Self::BareTabForbidden => {
+                "Bare Tab/Shift+Tab is reserved for focus traversal unless exempted with captures_tab and has_escapable_f6_landmark"
+            }
+        }
+    }
+}
+
+/// 安全护栏：校验输入序列是否违反焦点保留键契约（无 `Ctrl`/`Alt`/`Meta` 修饰的裸单键
+/// `Tab`/`Shift+Tab`/`F6`/`Shift+F6`）。
+///
+/// - 裸 `F6` / `Shift+F6`：一律返回 `Err(ReservedFocusKeyError::BareF6Forbidden)`（无豁免）。
+/// - 裸 `Tab` / `Shift+Tab`：默认返回 `Err(ReservedFocusKeyError::BareTabForbidden)`；
+///   仅在 `exemption` 为 `Some(FocusKeyExemption { captures_tab: true, has_escapable_f6_landmark: true })` 时放行。
+/// - 含 `Ctrl`/`Alt`/`Meta` 修饰键或长度不为 `1` 的多步序列：一律放行。
+pub fn check_reserved_focus_key(
+    sequence: &InputSequence,
+    exemption: Option<FocusKeyExemption>,
+) -> Result<(), ReservedFocusKeyError> {
+    if sequence.len() != 1 {
+        return Ok(());
+    }
+    let Some(first) = sequence.first() else {
+        return Ok(());
+    };
+    if !first.is_plain_or_shift_only() {
+        return Ok(());
+    }
+    match first.key {
+        InputKey::Function(6) => Err(ReservedFocusKeyError::BareF6Forbidden),
+        InputKey::Named("Tab") => {
+            if exemption.is_some_and(FocusKeyExemption::allows_tab) {
+                Ok(())
+            } else {
+                Err(ReservedFocusKeyError::BareTabForbidden)
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+/// 安全护栏：判断是否禁止将指定序列注册为普通快捷键。
+#[must_use]
+pub fn is_forbidden_reserved_focus_key(
+    sequence: &InputSequence,
+    exemption: Option<FocusKeyExemption>,
+) -> bool {
+    check_reserved_focus_key(sequence, exemption).is_err()
 }
 
 /// 安全护栏：禁止在全局上下文绑定无修饰键的鼠标左键按下/单击/连发，防止锁死界面。
@@ -1720,5 +1814,101 @@ mod tests {
                 hard
             );
         }
+    }
+
+    #[test]
+    fn reserved_focus_key_guardrail_and_conflict_detection() {
+        let bare_f6 = InputSequence::single(InputChord::function(6));
+        let shift_f6 = InputSequence::single(InputChord::function(6).with_shift());
+        let bare_tab = InputSequence::single(InputChord::named("Tab"));
+        let shift_tab = InputSequence::single(InputChord::named("Tab").with_shift());
+
+        let full_exemption = FocusKeyExemption {
+            captures_tab: true,
+            has_escapable_f6_landmark: true,
+        };
+        let only_capture = FocusKeyExemption {
+            captures_tab: true,
+            has_escapable_f6_landmark: false,
+        };
+        let only_landmark = FocusKeyExemption {
+            captures_tab: false,
+            has_escapable_f6_landmark: true,
+        };
+
+        // 裸 F6 / Shift+F6 一律硬阻断（无豁免）。
+        for seq in [&bare_f6, &shift_f6] {
+            assert_eq!(
+                check_reserved_focus_key(seq, None),
+                Err(ReservedFocusKeyError::BareF6Forbidden)
+            );
+            assert_eq!(
+                check_reserved_focus_key(seq, Some(full_exemption)),
+                Err(ReservedFocusKeyError::BareF6Forbidden)
+            );
+            assert!(is_forbidden_reserved_focus_key(seq, Some(full_exemption)));
+        }
+
+        // 裸 Tab / Shift+Tab 默认硬阻断，仅在完整豁免条件满足时放行。
+        for seq in [&bare_tab, &shift_tab] {
+            assert_eq!(
+                check_reserved_focus_key(seq, None),
+                Err(ReservedFocusKeyError::BareTabForbidden)
+            );
+            assert_eq!(
+                check_reserved_focus_key(seq, Some(only_capture)),
+                Err(ReservedFocusKeyError::BareTabForbidden)
+            );
+            assert_eq!(
+                check_reserved_focus_key(seq, Some(only_landmark)),
+                Err(ReservedFocusKeyError::BareTabForbidden)
+            );
+            assert_eq!(check_reserved_focus_key(seq, Some(full_exemption)), Ok(()));
+            assert!(!is_forbidden_reserved_focus_key(seq, Some(full_exemption)));
+        }
+
+        // 带 Ctrl/Alt/Meta 修饰的组合键及多步序列不受保留键护栏限制。
+        let allowed_sequences = [
+            InputSequence::single(InputChord::named("Tab").with_ctrl()),
+            InputSequence::single(InputChord::named("Tab").with_ctrl().with_shift()),
+            InputSequence::single(InputChord::named("Tab").with_alt()),
+            InputSequence::single(InputChord::function(6).with_ctrl()),
+            InputSequence::single(InputChord::function(6).with_meta()),
+            InputSequence::from([
+                InputChord::character('k').with_ctrl(),
+                InputChord::named("Tab"),
+            ]),
+            InputSequence::from([
+                InputChord::character('k').with_ctrl(),
+                InputChord::function(6),
+            ]),
+            InputSequence::from([InputChord::named("Tab"), InputChord::function(6)]),
+        ];
+        for seq in &allowed_sequences {
+            assert_eq!(check_reserved_focus_key(seq, None), Ok(()));
+            assert!(!is_forbidden_reserved_focus_key(seq, None));
+        }
+
+        // detect_conflicts 将裸 F6/Shift+F6/Tab/Shift+Tab 报告为 Hard 冲突。
+        let candidate_id = CommandId::new("custom.reserved_test");
+        for seq in [&bare_f6, &shift_f6, &bare_tab, &shift_tab] {
+            let conflicts = detect_conflicts(&candidate_id, seq, TriggerPhase::Press, None, &[]);
+            assert!(
+                conflicts
+                    .iter()
+                    .any(|c| c.severity == ConflictSeverity::Hard),
+                "expected Hard conflict for reserved key sequence {seq:?}"
+            );
+        }
+        assert!(
+            detect_conflicts(
+                &candidate_id,
+                &allowed_sequences[0],
+                TriggerPhase::Press,
+                None,
+                &[],
+            )
+            .is_empty()
+        );
     }
 }

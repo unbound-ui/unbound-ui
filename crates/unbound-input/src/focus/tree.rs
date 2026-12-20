@@ -505,9 +505,11 @@ impl FocusTree {
         TextInputMode::None
     }
 
-    /// 按声明前序收集有效（已启用且含可聚焦目标）的地标作用域（Landmark）。
+    /// 收集有效叶子地标作用域（Landmark），并按 `landmark_order` 升序稳定排序。
     ///
-    /// 当 `trap_root` 为 `Some(scope)` 时，仅收集该模态子树内的地标。
+    /// 若某个地标作用域的子树内已存在有效子地标，则父地标会被折叠，仅保留有效子地标；
+    /// 若无有效子地标且父作用域有效并包含可聚焦目标，则父地标自动退化为有效叶子地标。
+    /// 当 `trap_root` 为 `Some(scope)` 时，仅收集并折叠该模态子树内的地标。
     #[must_use]
     pub fn landmarks(&self, trap_root: Option<ScopeId>) -> SmallVec<[ScopeId; 8]> {
         let mut out = SmallVec::new();
@@ -519,6 +521,22 @@ impl FocusTree {
             None => 0,
         };
         self.collect_landmarks_recursive(root_idx, &mut out);
+        if out.len() > 1 {
+            let has_nonzero_order = out.iter().any(|id| {
+                self.scope_map
+                    .get(id)
+                    .and_then(|&idx| self.scopes.get(idx as usize))
+                    .is_some_and(|entry| entry.config.landmark_order != 0)
+            });
+            if has_nonzero_order {
+                out.sort_by_key(|id| {
+                    self.scope_map
+                        .get(id)
+                        .and_then(|&idx| self.scopes.get(idx as usize))
+                        .map_or(0, |entry| entry.config.landmark_order)
+                });
+            }
+        }
         out
     }
 
@@ -853,7 +871,7 @@ impl FocusTree {
         None
     }
 
-    /// 递归按前序收集有效 Landmark。
+    /// 递归按后序收集有效叶子 Landmark（子地标有效时折叠父地标）。
     fn collect_landmarks_recursive(&self, scope_idx: u32, out: &mut SmallVec<[ScopeId; 8]>) {
         let Some(entry) = self.scopes.get(scope_idx as usize) else {
             return;
@@ -861,10 +879,7 @@ impl FocusTree {
         if !entry.effective_enabled {
             return;
         }
-        if entry.config.is_landmark && self.first_focusable_in_scope_idx(scope_idx, true).is_some()
-        {
-            out.push(entry.config.id);
-        }
+        let start_len = out.len();
         let mut link = entry.first_child;
         while let Some(link_idx) = link {
             if let Some(child_link) = self.child_links.get(link_idx as usize) {
@@ -875,6 +890,12 @@ impl FocusTree {
             } else {
                 break;
             }
+        }
+        if out.len() == start_len
+            && entry.config.is_landmark
+            && self.first_focusable_in_scope_idx(scope_idx, true).is_some()
+        {
+            out.push(entry.config.id);
         }
     }
 
