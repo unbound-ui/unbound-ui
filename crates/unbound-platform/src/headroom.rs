@@ -276,11 +276,16 @@ impl FrameHeadroomMonitor {
 
     /// Records a frame sample and returns the updated headroom snapshot.
     ///
-    /// When `sample.throttled_exempt` is `true`, no sequence numbers, stutter window entries, or
-    /// hysteresis counters are modified.
+    /// When `sample.throttled_exempt` is `true`, no active frame sequence numbers, stutter window
+    /// entries, pressure levels, or hysteresis counters are modified. If hardware GPU timestamps
+    /// are supported and `gpu_sample_seq` is newer, the sequence high-water mark is advanced so
+    /// samples retired while throttled cannot leak into the first post-resume active frame.
     pub fn record_active_frame(&mut self, sample: FrameHeadroomSample) -> FrameHeadroomSnapshot {
         let budget_ms = sample.effective_budget_ms();
         if sample.throttled_exempt {
+            if sample.gpu_timestamp_supported && sample.gpu_sample_seq > self.last_gpu_sample_seq {
+                self.last_gpu_sample_seq = sample.gpu_sample_seq;
+            }
             return self.snapshot_at(sample.now_ms, budget_ms, true);
         }
 
@@ -423,10 +428,26 @@ impl FrameHeadroomMonitor {
             }
         }
 
-        let cpu_hot =
-            self.cpu_pressure == FramePressureLevel::Overloaded || recent_cpu_stutter_count > 0;
-        let gpu_hot =
-            self.gpu_pressure == FramePressureLevel::Overloaded || recent_gpu_stutter_count > 0;
+        let cpu_hot = recent_cpu_stutter_count > 0;
+        let gpu_hot = recent_gpu_stutter_count > 0;
+        let cpu_pressure = if self.cpu_pressure == FramePressureLevel::Overloaded
+            && recent_cpu_stutter_count == 0
+        {
+            FramePressureLevel::Healthy
+        } else {
+            self.cpu_pressure
+        };
+        let gpu_pressure = if self.gpu_pressure == FramePressureLevel::Overloaded
+            && recent_gpu_stutter_count == 0
+        {
+            if self.current_tier < BlurQualityTier::High {
+                FramePressureLevel::Tight
+            } else {
+                FramePressureLevel::Healthy
+            }
+        } else {
+            self.gpu_pressure
+        };
         let bottleneck = match (cpu_hot, gpu_hot) {
             (true, true) => FrameBottleneck::Both,
             (true, false) => FrameBottleneck::CpuBound,
@@ -438,8 +459,8 @@ impl FrameHeadroomMonitor {
             budget_ms,
             active_frame_seq: self.active_frame_seq,
             gpu_sample_seq: self.last_gpu_sample_seq,
-            cpu_pressure: self.cpu_pressure,
-            gpu_pressure: self.gpu_pressure,
+            cpu_pressure,
+            gpu_pressure,
             bottleneck,
             recent_cpu_stutter_count,
             recent_gpu_stutter_count,
@@ -490,19 +511,20 @@ mod tests {
 
     #[test]
     fn default_snapshot_is_safe_and_const_compatible() {
-        const DEFAULT_SNAP: FrameHeadroomSnapshot = FrameHeadroomSnapshot::default_const();
-        assert!((DEFAULT_SNAP.budget_ms - (1000.0 / 60.0)).abs() < 1e-4);
-        assert_eq!(DEFAULT_SNAP.active_frame_seq, 0);
-        assert_eq!(DEFAULT_SNAP.gpu_sample_seq, 0);
-        assert_eq!(DEFAULT_SNAP.cpu_pressure, FramePressureLevel::Healthy);
-        assert_eq!(DEFAULT_SNAP.gpu_pressure, FramePressureLevel::Unavailable);
-        assert_eq!(DEFAULT_SNAP.bottleneck, FrameBottleneck::None);
-        assert_eq!(DEFAULT_SNAP.recent_cpu_stutter_count, 0);
-        assert_eq!(DEFAULT_SNAP.recent_gpu_stutter_count, 0);
-        assert_eq!(DEFAULT_SNAP.recent_budget_stutter_count, 0);
-        assert_eq!(DEFAULT_SNAP.recommended_gpu_quality_tier, BlurQualityTier::High);
-        assert!(!DEFAULT_SNAP.throttled_exempt);
-        assert_eq!(FrameHeadroomSnapshot::default(), DEFAULT_SNAP);
+        const _: FrameHeadroomSnapshot = FrameHeadroomSnapshot::default_const();
+        let snap = FrameHeadroomSnapshot::default_const();
+        assert!((snap.budget_ms - (1000.0 / 60.0)).abs() < 1e-4);
+        assert_eq!(snap.active_frame_seq, 0);
+        assert_eq!(snap.gpu_sample_seq, 0);
+        assert_eq!(snap.cpu_pressure, FramePressureLevel::Healthy);
+        assert_eq!(snap.gpu_pressure, FramePressureLevel::Unavailable);
+        assert_eq!(snap.bottleneck, FrameBottleneck::None);
+        assert_eq!(snap.recent_cpu_stutter_count, 0);
+        assert_eq!(snap.recent_gpu_stutter_count, 0);
+        assert_eq!(snap.recent_budget_stutter_count, 0);
+        assert_eq!(snap.recommended_gpu_quality_tier, BlurQualityTier::High);
+        assert!(!snap.throttled_exempt);
+        assert_eq!(FrameHeadroomSnapshot::default(), snap);
     }
 
     #[test]
@@ -539,21 +561,37 @@ mod tests {
     }
 
     #[test]
-    fn throttled_exempt_frames_do_not_advance_counters_or_downgrade() {
+    fn throttled_exempt_frames_do_not_advance_counters_or_leak_gpu_spikes() {
         let mut monitor = FrameHeadroomMonitor::new();
         let first = monitor.record_active_frame(sample(100, 4.0, Some(5.0), None, 1));
         assert_eq!(first.active_frame_seq, 1);
         assert_eq!(first.gpu_sample_seq, 1);
 
+        // A heavy GPU sample retired while throttled advances only the sequence high-water mark.
         let mut exempt = sample(200, 50.0, Some(50.0), Some(20.0), 2);
         exempt.throttled_exempt = true;
         let snap = monitor.record_active_frame(exempt);
         assert!(snap.throttled_exempt);
         assert_eq!(snap.active_frame_seq, 1);
-        assert_eq!(snap.gpu_sample_seq, 1);
+        assert_eq!(snap.gpu_sample_seq, 2);
         assert_eq!(snap.recent_cpu_stutter_count, 0);
         assert_eq!(snap.recent_gpu_stutter_count, 0);
         assert_eq!(snap.recommended_gpu_quality_tier, BlurQualityTier::High);
+
+        // First post-resume active frame carrying the already-retired sample seq=2 must NOT leak.
+        let resumed = monitor.record_active_frame(sample(300, 2.0, Some(50.0), Some(20.0), 2));
+        assert_eq!(resumed.active_frame_seq, 2);
+        assert_eq!(resumed.gpu_sample_seq, 2);
+        assert_eq!(resumed.recent_gpu_stutter_count, 0);
+        assert_eq!(resumed.bottleneck, FrameBottleneck::None);
+        assert_eq!(resumed.recommended_gpu_quality_tier, BlurQualityTier::High);
+
+        // Unsupported GPU timestamps during throttle must not advance high-water mark.
+        let mut exempt_unsupported = sample(400, 2.0, Some(50.0), Some(20.0), 9);
+        exempt_unsupported.throttled_exempt = true;
+        exempt_unsupported.gpu_timestamp_supported = false;
+        let snap_unsup = monitor.record_active_frame(exempt_unsupported);
+        assert_eq!(snap_unsup.gpu_sample_seq, 2);
     }
 
     #[test]
@@ -686,5 +724,167 @@ mod tests {
         assert_eq!(snap.recent_gpu_stutter_count, 0);
         assert_eq!(snap.recent_budget_stutter_count, 0);
         assert_eq!(snap.recommended_gpu_quality_tier, BlurQualityTier::High);
+    }
+
+    #[test]
+    fn retained_mode_idle_decays_overloaded_pressure_and_bottleneck() {
+        let mut monitor = FrameHeadroomMonitor::new();
+        // Record 3 GPU-dominated + CPU-overloaded frames -> Both Overloaded, tier Medium.
+        for i in 1..=3 {
+            monitor.record_active_frame(sample(i * 100, 25.0, Some(20.0), None, i));
+        }
+        let hot = monitor.snapshot_at(300, 1000.0 / 60.0, false);
+        assert_eq!(hot.cpu_pressure, FramePressureLevel::Overloaded);
+        assert_eq!(hot.gpu_pressure, FramePressureLevel::Overloaded);
+        assert_eq!(hot.bottleneck, FrameBottleneck::Both);
+        assert_eq!(hot.recommended_gpu_quality_tier, BlurQualityTier::Medium);
+
+        // No new active frames arrive (retained-mode idle past stutter_window_ms = 5000 ms).
+        let idle = monitor.snapshot_at(5_400, 1000.0 / 60.0, false);
+        assert_eq!(idle.recent_cpu_stutter_count, 0);
+        assert_eq!(idle.recent_gpu_stutter_count, 0);
+        assert_eq!(idle.recent_budget_stutter_count, 0);
+        assert_eq!(idle.cpu_pressure, FramePressureLevel::Healthy);
+        // GPU tier is still reduced (< High), so decayed pressure settles at Tight (not Overloaded).
+        assert_eq!(idle.gpu_pressure, FramePressureLevel::Tight);
+        assert_eq!(idle.bottleneck, FrameBottleneck::None);
+        assert_eq!(idle.recommended_gpu_quality_tier, BlurQualityTier::Medium);
+
+        // When GPU is still at High tier (single stutter before downgrade), Overloaded decays to Healthy.
+        let mut single = FrameHeadroomMonitor::new();
+        let first = single.record_active_frame(sample(100, 2.0, Some(16.0), None, 1));
+        assert_eq!(first.recommended_gpu_quality_tier, BlurQualityTier::High);
+        let decayed = single.snapshot_at(5_200, 1000.0 / 60.0, false);
+        assert_eq!(decayed.gpu_pressure, FramePressureLevel::Healthy);
+        assert_eq!(decayed.bottleneck, FrameBottleneck::None);
+    }
+
+    #[test]
+    fn ring_buffer_wraparound_and_max_frames_clamping() {
+        let mut config = FrameHeadroomConfig::default_const();
+        config.stutter_window_max_frames = 100; // Exceeds MAX_WINDOW_CAPACITY (30).
+        let mut monitor = FrameHeadroomMonitor::with_config(config);
+
+        // Push 10 CPU stutter frames followed by 30 healthy frames (40 total > 30 capacity).
+        for i in 1..=10 {
+            monitor.record_active_frame(sample(i * 10, 25.0, Some(4.0), None, i));
+        }
+        let mid = monitor.snapshot_at(100, 1000.0 / 60.0, false);
+        assert_eq!(mid.recent_cpu_stutter_count, 10);
+
+        for i in 11..=40 {
+            monitor.record_active_frame(sample(i * 10, 2.0, Some(4.0), None, i));
+        }
+        // All 10 old stutter entries must have been overwritten by wraparound within the 5000 ms window.
+        let after = monitor.snapshot_at(400, 1000.0 / 60.0, false);
+        assert_eq!(after.active_frame_seq, 40);
+        assert_eq!(after.recent_cpu_stutter_count, 0);
+        assert_eq!(after.recent_gpu_stutter_count, 0);
+        assert_eq!(after.recent_budget_stutter_count, 0);
+        assert_eq!(after.cpu_pressure, FramePressureLevel::Healthy);
+        assert_eq!(after.bottleneck, FrameBottleneck::None);
+    }
+
+    #[test]
+    fn non_monotonic_and_equal_timestamps_are_safe() {
+        let mut monitor = FrameHeadroomMonitor::new();
+        let s1 = monitor.record_active_frame(sample(1_000, 25.0, Some(4.0), None, 1));
+        assert_eq!(s1.recent_cpu_stutter_count, 1);
+
+        // Equal timestamp is included safely.
+        let s2 = monitor.record_active_frame(sample(1_000, 25.0, Some(4.0), None, 2));
+        assert_eq!(s2.recent_cpu_stutter_count, 2);
+
+        // Earlier timestamp must not panic or underflow; future entry (t=1000) is excluded at now=500.
+        let s3 = monitor.record_active_frame(sample(500, 2.0, Some(4.0), None, 3));
+        assert_eq!(s3.active_frame_seq, 3);
+        assert_eq!(s3.recent_cpu_stutter_count, 0);
+        assert_eq!(s3.bottleneck, FrameBottleneck::None);
+    }
+
+    #[test]
+    fn full_four_tier_hysteresis_down_and_up() {
+        let mut monitor = FrameHeadroomMonitor::new();
+        let mut seq = 1u64;
+
+        // High -> Medium at t=300.
+        for t in [100, 200, 300] {
+            monitor.record_active_frame(sample(t, 2.0, Some(16.0), None, seq));
+            seq += 1;
+        }
+        assert_eq!(
+            monitor
+                .snapshot_at(300, 1000.0 / 60.0, false)
+                .recommended_gpu_quality_tier,
+            BlurQualityTier::Medium
+        );
+
+        // Medium -> Low at t=1500 (after 1000 ms dwell).
+        for t in [1_300, 1_400, 1_500] {
+            monitor.record_active_frame(sample(t, 2.0, Some(16.0), None, seq));
+            seq += 1;
+        }
+        assert_eq!(
+            monitor
+                .snapshot_at(1_500, 1000.0 / 60.0, false)
+                .recommended_gpu_quality_tier,
+            BlurQualityTier::Low
+        );
+
+        // Low -> UltraLow at t=2700 (after 1000 ms dwell).
+        for t in [2_500, 2_600, 2_700] {
+            monitor.record_active_frame(sample(t, 2.0, Some(16.0), None, seq));
+            seq += 1;
+        }
+        assert_eq!(
+            monitor
+                .snapshot_at(2_700, 1000.0 / 60.0, false)
+                .recommended_gpu_quality_tier,
+            BlurQualityTier::UltraLow
+        );
+
+        // Additional bad samples while already at UltraLow must NOT extend last_downgrade_ms past 2700.
+        for t in [4_000, 4_100, 4_200] {
+            let snap = monitor.record_active_frame(sample(t, 2.0, Some(16.0), None, seq));
+            seq += 1;
+            assert_eq!(snap.recommended_gpu_quality_tier, BlurQualityTier::UltraLow);
+        }
+
+        // 10 stable frames ending at t=6800 (2700 + 4000 cooldown = 6700 ms elapsed) step up UltraLow -> Low.
+        for i in 0..10 {
+            let t = 5_900 + i * 100;
+            monitor.record_active_frame(sample(t, 2.0, Some(4.0), None, seq));
+            seq += 1;
+        }
+        assert_eq!(
+            monitor
+                .snapshot_at(6_800, 1000.0 / 60.0, false)
+                .recommended_gpu_quality_tier,
+            BlurQualityTier::Low
+        );
+
+        // 10 stable frames ending at t=7800 (1000 ms dwell satisfied) step up Low -> Medium.
+        for i in 0..10 {
+            let t = 6_900 + i * 100;
+            monitor.record_active_frame(sample(t, 2.0, Some(4.0), None, seq));
+            seq += 1;
+        }
+        assert_eq!(
+            monitor
+                .snapshot_at(7_800, 1000.0 / 60.0, false)
+                .recommended_gpu_quality_tier,
+            BlurQualityTier::Medium
+        );
+
+        // 10 stable frames ending at t=8800 (1000 ms dwell satisfied) step up Medium -> High.
+        for i in 0..10 {
+            let t = 7_900 + i * 100;
+            monitor.record_active_frame(sample(t, 2.0, Some(4.0), None, seq));
+            seq += 1;
+        }
+        let final_snap = monitor.snapshot_at(8_800, 1000.0 / 60.0, false);
+        assert_eq!(final_snap.recommended_gpu_quality_tier, BlurQualityTier::High);
+        assert_eq!(final_snap.gpu_pressure, FramePressureLevel::Healthy);
+        assert_eq!(final_snap.bottleneck, FrameBottleneck::None);
     }
 }
