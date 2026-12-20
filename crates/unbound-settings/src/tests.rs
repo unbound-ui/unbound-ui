@@ -7710,7 +7710,9 @@ fn builtin_expander_all_roundtrip_and_decode_toggle() {
         }
     }
 
-    assert!(is_builtin_expander_key(settings_mirror_rule_expander_key(0)));
+    assert!(is_builtin_expander_key(settings_mirror_rule_expander_key(
+        0
+    )));
     assert!(is_builtin_expander_key(
         settings_mirror_rule_expander_key_for_id("ghproxy")
     ));

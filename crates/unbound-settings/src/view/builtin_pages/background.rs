@@ -107,8 +107,7 @@ pub(super) fn render_background_module(
                         };
                         let mut desc = SelectDesc::new(Rect::ZERO, options);
                         desc.initial_selection = Some(selected);
-                        let effective_theme =
-                            store_effective_theme_kind(store, config.system_dark);
+                        let effective_theme = store_effective_theme_kind(store, config.system_dark);
                         let backdrop_disabled_reason = if !config.supports_window_backdrop {
                             Some(strings.backdrop_disabled_unsupported_platform)
                         } else if effective_theme == ThemeKind::HighContrast {
@@ -199,9 +198,10 @@ pub(super) fn render_background_module(
                                         .iter()
                                         .enumerate()
                                     {
-                                        let selected =
-                                            store_background_settings(store).picture_path.as_deref()
-                                                == Some(path.as_str());
+                                        let selected = store_background_settings(store)
+                                            .picture_path
+                                            .as_deref()
+                                            == Some(path.as_str());
                                         let k =
                                             encode_action_key(KIND_BG_RECENT_PICTURE, idx as u32);
                                         let short_name = path
@@ -270,7 +270,10 @@ pub(super) fn render_background_module(
                                     next_bg.mode = BackgroundMode::SolidColor;
                                     next_bg.solid_color = rgb;
                                     wrap.unscoped(|ui| {
-                                        ui.bind_action(k, SettingsEvent::BackgroundChanged(next_bg));
+                                        ui.bind_action(
+                                            k,
+                                            SettingsEvent::BackgroundChanged(next_bg),
+                                        );
                                         ui.add(
                                             k,
                                             HexColorSwatchWidget::new(
@@ -319,14 +322,13 @@ pub(super) fn render_background_module(
                 );
             }
             BackgroundMode::Slideshow => {
-                let effective_folder =
-                    if !view_state.background_slideshow_folder_input.is_empty() {
-                        view_state.background_slideshow_folder_input.clone()
-                    } else {
-                        store_background_settings(store)
-                            .slideshow_folder
-                            .unwrap_or_default()
-                    };
+                let effective_folder = if !view_state.background_slideshow_folder_input.is_empty() {
+                    view_state.background_slideshow_folder_input.clone()
+                } else {
+                    store_background_settings(store)
+                        .slideshow_folder
+                        .unwrap_or_default()
+                };
                 let picker_desc = PathPickerDesc::directory(effective_folder)
                     .with_placeholder(strings.background_no_album_folder_selected)
                     .with_browse_tooltip(strings.background_browse_folder)
