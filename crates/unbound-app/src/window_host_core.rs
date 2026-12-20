@@ -25,11 +25,15 @@ use unbound_gpu::surface::{Surface, Swapchain};
 use unbound_gpu::swapchain::CompositeAlphaMode;
 use unbound_gpu::{ManagedExternalTextureDesc, Renderer};
 use unbound_input::PointerButton;
+use unbound_platform::backend::Flow;
 use unbound_platform::win32_frame::WindowBackdropMaterial;
 use unbound_platform::window::{
-    Modifiers, MouseButton, PlatformKey, PlatformState, SurfaceAlpha, SystemSessionEvent,
+    Modifiers, MouseButton, PlatformEvent, PlatformKey, PlatformState, SurfaceAlpha,
+    SystemSessionEvent, WindowConfig,
 };
-use unbound_platform::{FramePacer, NativeWindow};
+use unbound_platform::{
+    FloatingLiveSync, FramePacer, NativeWindow, PendingShieldLiveSync, PopupWindowConfig, WindowId,
+};
 use unbound_widgets::ContextKey;
 
 use crate::appearance::{AppearanceCaps, AppearanceDiff, AppearanceIntent, WindowAppearance};
@@ -2865,6 +2869,293 @@ pub(crate) fn dispatch_window_commands<H: WindowCommandHost>(
     outcome
 }
 
+// ============================================================================
+// 第 4 层：统一宿主调度骨架（WindowHostDriver）
+// ============================================================================
+
+/// 计算原生窗口的 DPI 缩放因子与逻辑像素尺寸（供无障碍出口物理坐标换算与根节点回填）。
+#[must_use]
+pub(crate) fn window_a11y_metrics(window: &NativeWindow) -> (f32, (f32, f32)) {
+    let raw_scale = window.scale_factor() as f32;
+    let scale = if raw_scale.is_finite() && raw_scale > 0.0 {
+        raw_scale
+    } else {
+        1.0
+    };
+    let phys = window.inner_size();
+    (
+        scale,
+        (phys.width as f32 / scale, phys.height as f32 / scale),
+    )
+}
+
+/// 单窗口运行器（[`crate::window_runner::WindowedRunner`]）与多窗口协调器
+/// （[`crate::multi_window::MultiWindowCoordinator`]）共享的统一宿主调度接口。
+///
+/// 外部 [`unbound_platform::PlatformApp`] 接缝保持不变；两套宿主仅作为薄内部适配器实现本 trait，
+/// 分别提供固定单槽位解析 vs 多窗共享 `VkDevice` 路由表与 GPU 恢复熔断策略，
+/// 而无障碍路由、唤醒聚合、辅助窗口创建优先级、队列消费与事件/帧前置调度统一收拢于 `drive_*` 函数。
+pub(crate) trait WindowHostDriver {
+    /// 宿主驱动的应用类型。
+    type App: Application;
+
+    /// 判断原生窗口是否为轻量弹出窗（无障碍建树与帧调度统一跳过）。
+    fn is_popup_window(&self, window: &NativeWindow) -> bool;
+
+    /// 判断窗口 ID 是否属于预热中的托盘自定义菜单窗口。
+    fn is_prewarmed_tray_window(&self, window_id: WindowId) -> bool;
+
+    /// 若 `window_id` 是独立 DevTools 窗口，返回其宿主运行时与宿主窗口标题。
+    fn resolve_devtools_host_runtime_mut(
+        &mut self,
+        window_id: WindowId,
+    ) -> Option<(&mut AppRuntime<Self::App>, &str)>;
+
+    /// 解析普通应用窗口对应的运行时与窗口标题。
+    fn resolve_host_runtime_mut(
+        &mut self,
+        window_id: WindowId,
+    ) -> Option<(&mut AppRuntime<Self::App>, &str)>;
+
+    /// 在挂载平台唤醒闭包前执行的宿主专属动作（如启动控制网关或缓存 waker）。
+    fn on_attach_waker(&mut self, waker: &Arc<dyn Fn() + Send + Sync>);
+
+    /// 遍历当前宿主管理的全部运行时实例（单窗 1 个，多窗遍历注册表槽位）。
+    fn for_each_runtime_mut(&mut self, f: impl FnMut(&mut AppRuntime<Self::App>));
+
+    /// 判断任一受管窗口是否存在高优先级唤醒需求（延迟复显、延迟隐藏或 ADR-0146 内容护盾重绘）。
+    fn has_urgent_wake(&self) -> bool;
+
+    /// 计算运行期离散定时器的最早唤醒时间点。
+    fn next_runtime_wake_at(&self, now: Instant) -> Option<Instant>;
+
+    /// 返回宿主附加的后台唤醒时间点（如多窗空闲资源回收节拍）。
+    fn extra_next_wake(&self, _now: Instant) -> Option<Instant> {
+        None
+    }
+
+    /// 消费待同步的轻量弹出窗配置请求。
+    fn take_pending_popup_syncs_slot(&mut self) -> Vec<(u64, PopupWindowConfig)>;
+
+    /// 消费待关闭的轻量弹出窗请求。
+    fn take_pending_popup_closes_slot(&mut self) -> Vec<u64>;
+
+    /// 消费应用显式申请的新窗口请求（默认无；多窗适配器覆写）。
+    fn take_pending_app_window_request(&mut self) -> Option<WindowConfig> {
+        None
+    }
+
+    /// 当前宿主是否已具备可挂载辅助窗口（独立 DevTools / 托盘菜单）的 GPU 表面或共享设备。
+    fn has_gpu_surface_for_aux_windows(&self) -> bool;
+
+    /// 若存在待创建的独立 DevTools 窗口，返回其创建配置并更新宿主挂起状态。
+    fn take_pending_devtools_window_request(&mut self) -> Option<WindowConfig>;
+
+    /// 若满足预热条件，返回托盘自定义菜单窗口创建配置并标记预热已发起。
+    fn take_pending_tray_prewarm_request(&mut self) -> Option<WindowConfig>;
+
+    /// 消费待关闭窗口 ID 列表。
+    fn take_pending_window_closes_slot(&mut self) -> Vec<WindowId>;
+
+    /// 消费待同步的浮动窗口 live 状态更新。
+    fn take_pending_floating_syncs_slot(&mut self) -> Vec<(WindowId, FloatingLiveSync)>;
+
+    /// 消费待同步的窗口内容护盾 live 状态更新（默认无；多窗适配器覆写）。
+    fn take_pending_shield_syncs_slot(&mut self) -> Vec<(WindowId, PendingShieldLiveSync)> {
+        Vec::new()
+    }
+
+    /// 消费待前置激活的窗口 ID 列表（默认无；多窗适配器覆写）。
+    fn take_pending_window_activations_slot(&mut self) -> Vec<WindowId> {
+        Vec::new()
+    }
+
+    /// 每次事件或帧调度入口统一执行的前置钩子（如多窗空闲资源回收节拍）。
+    fn before_event_or_frame(&mut self, _now: Instant) {}
+
+    /// 执行宿主专属的事件路由与状态推进。
+    fn handle_host_event(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        event: PlatformEvent,
+    ) -> Flow;
+
+    /// 执行宿主专属的帧渲染、呈现与恢复熔断推进。
+    fn handle_host_frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow;
+}
+
+/// 统一生成指定原生窗口的 AccessKit 语义树更新。
+///
+/// 自动跳过轻量原生弹出窗与预热托盘菜单窗（避免重复建树）；
+/// 独立 DevTools 窗口与普通应用窗口分别路由至对应的运行时入口。
+pub(crate) fn drive_accessibility_update_for_window<D: WindowHostDriver>(
+    driver: &mut D,
+    window: &NativeWindow,
+) -> Option<accesskit::TreeUpdate> {
+    // 轻量原生弹出窗的语义已由宿主树 `overlay.a11y` 统一表达，避免重复建树。
+    if driver.is_popup_window(window) {
+        return None;
+    }
+    let window_id = WindowId(window.id().0 as u64);
+    if driver.is_prewarmed_tray_window(window_id) {
+        return None;
+    }
+    let (scale, logical_size) = window_a11y_metrics(window);
+    if let Some((host_runtime, host_title)) = driver.resolve_devtools_host_runtime_mut(window_id) {
+        let dt_title = crate::devtools_window::devtools_window_config(host_title).title;
+        return host_runtime.take_devtools_accessibility_update(scale, &dt_title, logical_size);
+    }
+    let (runtime, title) = driver.resolve_host_runtime_mut(window_id)?;
+    runtime.take_accessibility_update_for_window(scale, title, logical_size)
+}
+
+/// 统一分发指定原生窗口的 AccessKit 动作请求并按脏标记驱动重绘节拍。
+pub(crate) fn drive_accessibility_action<D: WindowHostDriver>(
+    driver: &mut D,
+    state: &mut PlatformState,
+    window: &NativeWindow,
+    request: unbound_platform::A11yRequest,
+) -> Flow {
+    if driver.is_popup_window(window) {
+        return Flow::Continue;
+    }
+    let window_id = WindowId(window.id().0 as u64);
+    if driver.is_prewarmed_tray_window(window_id) {
+        return Flow::Continue;
+    }
+    if let Some((host_runtime, _)) = driver.resolve_devtools_host_runtime_mut(window_id) {
+        if host_runtime.handle_undocked_devtools_a11y_action(
+            request.node,
+            request.action,
+            request.value,
+        ) {
+            state.pacer.note_activity(Instant::now());
+            window.request_redraw();
+        }
+        return Flow::Continue;
+    }
+    let Some((runtime, _)) = driver.resolve_host_runtime_mut(window_id) else {
+        return Flow::Continue;
+    };
+    let dirty = runtime.a11y(request.node, request.action, request.value);
+    if dirty != DirtyFlags::NONE {
+        state.pacer.note_activity(Instant::now());
+        window.request_redraw();
+    }
+    Flow::Continue
+}
+
+/// 统一挂载平台唤醒闭包到控制台日志存储与宿主全部运行时实例。
+pub(crate) fn drive_attach_waker<D: WindowHostDriver>(
+    driver: &mut D,
+    waker: Arc<dyn Fn() + Send + Sync>,
+) {
+    driver.on_attach_waker(&waker);
+    crate::console_capture::ConsoleLogStore::global().register_waker(Arc::downgrade(&waker));
+    driver.for_each_runtime_mut(|runtime| {
+        runtime.set_waker(Arc::new(SignalWaker(Arc::clone(&waker))));
+    });
+}
+
+/// 统一计算宿主下一次唤醒时间点。
+///
+/// 若任一窗口存在待执行的延迟复显、延迟隐藏或内容护盾高优先级重绘（ADR-0146），
+/// 立即返回 `Some(now)`；否则取运行期离散定时器与宿主附加唤醒的较早者。
+pub(crate) fn drive_next_wake<D: WindowHostDriver>(driver: &D) -> Option<Instant> {
+    let now = Instant::now();
+    if driver.has_urgent_wake() {
+        return Some(now);
+    }
+    let runtime_wake = driver.next_runtime_wake_at(now);
+    let extra_wake = driver.extra_next_wake(now);
+    match (runtime_wake, extra_wake) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// 统一消费待同步的轻量弹出窗配置请求。
+pub(crate) fn drive_take_popup_sync_requests<D: WindowHostDriver>(
+    driver: &mut D,
+) -> Vec<(u64, PopupWindowConfig)> {
+    driver.take_pending_popup_syncs_slot()
+}
+
+/// 统一消费待关闭的轻量弹出窗请求。
+pub(crate) fn drive_take_popup_close_requests<D: WindowHostDriver>(driver: &mut D) -> Vec<u64> {
+    driver.take_pending_popup_closes_slot()
+}
+
+/// 统一按优先级消费待创建窗口请求（应用子窗口 → 独立 DevTools 窗口 → 预热托盘菜单窗口）。
+pub(crate) fn drive_take_window_request<D: WindowHostDriver>(
+    driver: &mut D,
+) -> Option<WindowConfig> {
+    if let Some(app_window) = driver.take_pending_app_window_request() {
+        return Some(app_window);
+    }
+    if !driver.has_gpu_surface_for_aux_windows() {
+        return None;
+    }
+    if let Some(devtools_window) = driver.take_pending_devtools_window_request() {
+        return Some(devtools_window);
+    }
+    driver.take_pending_tray_prewarm_request()
+}
+
+/// 统一消费待关闭窗口 ID 列表。
+pub(crate) fn drive_take_window_close_requests<D: WindowHostDriver>(
+    driver: &mut D,
+) -> Vec<WindowId> {
+    driver.take_pending_window_closes_slot()
+}
+
+/// 统一消费待同步的浮动窗口 live 状态更新。
+pub(crate) fn drive_take_pending_floating_syncs<D: WindowHostDriver>(
+    driver: &mut D,
+) -> Vec<(WindowId, FloatingLiveSync)> {
+    driver.take_pending_floating_syncs_slot()
+}
+
+/// 统一消费待同步的窗口内容护盾 live 状态更新。
+pub(crate) fn drive_take_pending_shield_syncs<D: WindowHostDriver>(
+    driver: &mut D,
+) -> Vec<(WindowId, PendingShieldLiveSync)> {
+    driver.take_pending_shield_syncs_slot()
+}
+
+/// 统一消费待前置激活的窗口 ID 列表。
+pub(crate) fn drive_take_pending_window_activations<D: WindowHostDriver>(
+    driver: &mut D,
+) -> Vec<WindowId> {
+    driver.take_pending_window_activations_slot()
+}
+
+/// 统一执行平台事件调度前置钩子并路由至具体宿主适配器。
+pub(crate) fn drive_event<D: WindowHostDriver>(
+    driver: &mut D,
+    state: &mut PlatformState,
+    window: &NativeWindow,
+    event: PlatformEvent,
+) -> Flow {
+    driver.before_event_or_frame(Instant::now());
+    driver.handle_host_event(state, window, event)
+}
+
+/// 统一执行帧调度前置钩子与弹出窗短路，再路由至具体宿主适配器。
+pub(crate) fn drive_frame<D: WindowHostDriver>(
+    driver: &mut D,
+    state: &mut PlatformState,
+    window: &NativeWindow,
+) -> Flow {
+    driver.before_event_or_frame(Instant::now());
+    if driver.is_popup_window(window) {
+        state.pacer.set_animating(false);
+        return Flow::Continue;
+    }
+    driver.handle_host_frame(state, window)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -4496,5 +4787,255 @@ mod tests {
         assert_eq!(abort_host.fallback_calls, 0);
         assert!(!abort_outcome.should_exit);
         assert!(abort_host.dispatched.is_empty());
+    }
+
+    struct FakeWindowHostDriver {
+        runtimes: Vec<(AppRuntime<DummyApp>, String)>,
+        attach_waker_calls: usize,
+        urgent_wake: bool,
+        runtime_wake_offset: Option<Duration>,
+        extra_wake_offset: Option<Duration>,
+        app_window_req: Option<unbound_platform::window::WindowConfig>,
+        has_gpu_surface: bool,
+        devtools_window_req: Option<unbound_platform::window::WindowConfig>,
+        tray_prewarm_req: Option<unbound_platform::window::WindowConfig>,
+        popup_syncs: Vec<(u64, unbound_platform::PopupWindowConfig)>,
+        popup_closes: Vec<u64>,
+        window_closes: Vec<unbound_platform::WindowId>,
+        floating_syncs: Vec<(unbound_platform::WindowId, unbound_platform::FloatingLiveSync)>,
+        shield_syncs: Vec<(
+            unbound_platform::WindowId,
+            unbound_platform::PendingShieldLiveSync,
+        )>,
+        window_activations: Vec<unbound_platform::WindowId>,
+    }
+
+    impl FakeWindowHostDriver {
+        fn new(runtime_count: usize) -> Self {
+            let mut runtimes = Vec::with_capacity(runtime_count);
+            for i in 0..runtime_count {
+                runtimes.push((AppRuntime::new(DummyApp), format!("win-{i}")));
+            }
+            Self {
+                runtimes,
+                attach_waker_calls: 0,
+                urgent_wake: false,
+                runtime_wake_offset: None,
+                extra_wake_offset: None,
+                app_window_req: None,
+                has_gpu_surface: false,
+                devtools_window_req: None,
+                tray_prewarm_req: None,
+                popup_syncs: Vec::new(),
+                popup_closes: Vec::new(),
+                window_closes: Vec::new(),
+                floating_syncs: Vec::new(),
+                shield_syncs: Vec::new(),
+                window_activations: Vec::new(),
+            }
+        }
+    }
+
+    impl super::WindowHostDriver for FakeWindowHostDriver {
+        type App = DummyApp;
+
+        fn is_popup_window(&self, _window: &unbound_platform::NativeWindow) -> bool {
+            false
+        }
+
+        fn is_prewarmed_tray_window(&self, _window_id: unbound_platform::WindowId) -> bool {
+            false
+        }
+
+        fn resolve_devtools_host_runtime_mut(
+            &mut self,
+            _window_id: unbound_platform::WindowId,
+        ) -> Option<(&mut AppRuntime<Self::App>, &str)> {
+            None
+        }
+
+        fn resolve_host_runtime_mut(
+            &mut self,
+            _window_id: unbound_platform::WindowId,
+        ) -> Option<(&mut AppRuntime<Self::App>, &str)> {
+            let (rt, title) = self.runtimes.first_mut()?;
+            Some((rt, title.as_str()))
+        }
+
+        fn on_attach_waker(&mut self, _waker: &Arc<dyn Fn() + Send + Sync>) {
+            self.attach_waker_calls += 1;
+        }
+
+        fn for_each_runtime_mut(&mut self, mut f: impl FnMut(&mut AppRuntime<Self::App>)) {
+            for (rt, _) in &mut self.runtimes {
+                f(rt);
+            }
+        }
+
+        fn has_urgent_wake(&self) -> bool {
+            self.urgent_wake
+        }
+
+        fn next_runtime_wake_at(&self, now: std::time::Instant) -> Option<std::time::Instant> {
+            self.runtime_wake_offset.map(|d| now + d)
+        }
+
+        fn extra_next_wake(&self, now: std::time::Instant) -> Option<std::time::Instant> {
+            self.extra_wake_offset.map(|d| now + d)
+        }
+
+        fn take_pending_popup_syncs_slot(
+            &mut self,
+        ) -> Vec<(u64, unbound_platform::PopupWindowConfig)> {
+            core::mem::take(&mut self.popup_syncs)
+        }
+
+        fn take_pending_popup_closes_slot(&mut self) -> Vec<u64> {
+            core::mem::take(&mut self.popup_closes)
+        }
+
+        fn take_pending_app_window_request(
+            &mut self,
+        ) -> Option<unbound_platform::window::WindowConfig> {
+            self.app_window_req.take()
+        }
+
+        fn has_gpu_surface_for_aux_windows(&self) -> bool {
+            self.has_gpu_surface
+        }
+
+        fn take_pending_devtools_window_request(
+            &mut self,
+        ) -> Option<unbound_platform::window::WindowConfig> {
+            self.devtools_window_req.take()
+        }
+
+        fn take_pending_tray_prewarm_request(
+            &mut self,
+        ) -> Option<unbound_platform::window::WindowConfig> {
+            self.tray_prewarm_req.take()
+        }
+
+        fn take_pending_window_closes_slot(&mut self) -> Vec<unbound_platform::WindowId> {
+            core::mem::take(&mut self.window_closes)
+        }
+
+        fn take_pending_floating_syncs_slot(
+            &mut self,
+        ) -> Vec<(unbound_platform::WindowId, unbound_platform::FloatingLiveSync)> {
+            core::mem::take(&mut self.floating_syncs)
+        }
+
+        fn take_pending_shield_syncs_slot(
+            &mut self,
+        ) -> Vec<(
+            unbound_platform::WindowId,
+            unbound_platform::PendingShieldLiveSync,
+        )> {
+            core::mem::take(&mut self.shield_syncs)
+        }
+
+        fn take_pending_window_activations_slot(&mut self) -> Vec<unbound_platform::WindowId> {
+            core::mem::take(&mut self.window_activations)
+        }
+
+        fn handle_host_event(
+            &mut self,
+            _state: &mut unbound_platform::window::PlatformState,
+            _window: &unbound_platform::NativeWindow,
+            _event: unbound_platform::window::PlatformEvent,
+        ) -> unbound_platform::backend::Flow {
+            unbound_platform::backend::Flow::Continue
+        }
+
+        fn handle_host_frame(
+            &mut self,
+            _state: &mut unbound_platform::window::PlatformState,
+            _window: &unbound_platform::NativeWindow,
+        ) -> unbound_platform::backend::Flow {
+            unbound_platform::backend::Flow::Continue
+        }
+    }
+
+    #[test]
+    fn window_host_driver_next_wake_honors_urgency_and_min_deadline() {
+        let mut driver = FakeWindowHostDriver::new(1);
+        assert!(super::drive_next_wake(&driver).is_none());
+
+        // 仅运行期唤醒存在时返回对应偏移量。
+        driver.runtime_wake_offset = Some(Duration::from_millis(80));
+        let before = std::time::Instant::now();
+        let wake_rt = super::drive_next_wake(&driver);
+        assert!(wake_rt.is_some_and(|t| t >= before + Duration::from_millis(70)));
+
+        // 附加唤醒（如多窗空闲回收）更早时应取较早者。
+        driver.extra_wake_offset = Some(Duration::from_millis(15));
+        let before_min = std::time::Instant::now();
+        let wake_min = super::drive_next_wake(&driver);
+        assert!(wake_min.is_some_and(|t| t <= before_min + Duration::from_millis(50)));
+
+        // ADR-0146 高优先级内容护盾或延迟复显/隐藏时应立即唤醒。
+        driver.urgent_wake = true;
+        let before_urgent = std::time::Instant::now();
+        let wake_urgent = super::drive_next_wake(&driver);
+        assert!(wake_urgent.is_some_and(|t| t >= before_urgent && t <= before_urgent + Duration::from_millis(10)));
+    }
+
+    #[test]
+    fn window_host_driver_take_window_request_enforces_priority_and_gpu_gate() {
+        let mut driver = FakeWindowHostDriver::new(1);
+        driver.app_window_req = Some(unbound_platform::window::WindowConfig::default().with_title("app"));
+        driver.devtools_window_req =
+            Some(unbound_platform::window::WindowConfig::default().with_title("devtools"));
+        driver.tray_prewarm_req =
+            Some(unbound_platform::window::WindowConfig::default().with_title("tray"));
+
+        // 无 GPU 表面时仍允许消费显式应用子窗口请求，但阻止辅助窗口（DevTools/托盘）。
+        assert_eq!(
+            super::drive_take_window_request(&mut driver).map(|c| c.title),
+            Some("app".to_string())
+        );
+        assert!(super::drive_take_window_request(&mut driver).is_none());
+
+        // 就绪 GPU 表面后按 DevTools -> 托盘预热顺序消费。
+        driver.has_gpu_surface = true;
+        assert_eq!(
+            super::drive_take_window_request(&mut driver).map(|c| c.title),
+            Some("devtools".to_string())
+        );
+        assert_eq!(
+            super::drive_take_window_request(&mut driver).map(|c| c.title),
+            Some("tray".to_string())
+        );
+        assert!(super::drive_take_window_request(&mut driver).is_none());
+    }
+
+    #[test]
+    fn window_host_driver_attach_waker_and_queue_drains() {
+        let mut driver = FakeWindowHostDriver::new(2);
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let waker: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            hits_clone.fetch_add(1, Ordering::Relaxed);
+        });
+        super::drive_attach_waker(&mut driver, waker);
+        assert_eq!(driver.attach_waker_calls, 1);
+
+        driver.popup_closes = vec![1, 2];
+        driver.window_closes = vec![unbound_platform::WindowId(10)];
+        driver.window_activations = vec![unbound_platform::WindowId(20)];
+        assert_eq!(super::drive_take_popup_close_requests(&mut driver), vec![1, 2]);
+        assert!(super::drive_take_popup_close_requests(&mut driver).is_empty());
+        assert_eq!(
+            super::drive_take_window_close_requests(&mut driver),
+            vec![unbound_platform::WindowId(10)]
+        );
+        assert_eq!(
+            super::drive_take_pending_window_activations(&mut driver),
+            vec![unbound_platform::WindowId(20)]
+        );
+        assert!(super::drive_take_popup_sync_requests(&mut driver).is_empty());
+        assert!(super::drive_take_pending_floating_syncs(&mut driver).is_empty());
+        assert!(super::drive_take_pending_shield_syncs(&mut driver).is_empty());
     }
 }

@@ -51,7 +51,12 @@ use crate::theme_driver::{ThemeSnapshotKey, ThemeTransitionDriver, make_theme_sn
 use crate::tray_menu_host::{TrayCustomMenuHost, TrayCustomMenuPresentResult};
 use crate::window_host_core::{
     ExternalGpuSlotMap, SignalWaker, VulkanWaitStrategy, WindowAppearanceHost, WindowGpuOpsContext,
-    WindowThrottleLifecycle, dispatch_platform_key_input, register_all_viewport_passes,
+    WindowHostDriver, WindowThrottleLifecycle, dispatch_platform_key_input,
+    drive_accessibility_action, drive_accessibility_update_for_window, drive_attach_waker,
+    drive_event, drive_frame, drive_next_wake, drive_take_pending_floating_syncs,
+    drive_take_pending_shield_syncs, drive_take_pending_window_activations,
+    drive_take_popup_close_requests, drive_take_popup_sync_requests,
+    drive_take_window_close_requests, drive_take_window_request, register_all_viewport_passes,
     register_viewport_pass_factory, resolve_composite_alpha, resolve_frame_anim_dt,
     resolve_initial_backdrop_extension, sync_os_scale, translate_app_key, translate_modifiers,
     translate_pointer_button, translate_tray_context_key, window_instance_extensions,
@@ -8345,19 +8350,152 @@ fn sync_window_context_frame_pacing<A: Application>(
         .sync_frame_headroom(state.pacer.frame_headroom(now));
 }
 
-/// 计算多窗原生窗口的 DPI 缩放因子与逻辑像素尺寸（供无障碍出口物理坐标换算与根节点回填）。
-fn multi_window_a11y_metrics(window: &NativeWindow) -> (f32, (f32, f32)) {
-    let raw_scale = window.scale_factor() as f32;
-    let scale = if raw_scale.is_finite() && raw_scale > 0.0 {
-        raw_scale
-    } else {
-        1.0
-    };
-    let phys = window.inner_size();
-    (
-        scale,
-        (phys.width as f32 / scale, phys.height as f32 / scale),
-    )
+impl<A: Application> WindowHostDriver for MultiWindowCoordinator<A> {
+    type App = A;
+
+    fn is_popup_window(&self, window: &NativeWindow) -> bool {
+        window.is_popup() || self.resolve_popup_window(window).is_some()
+    }
+
+    fn is_prewarmed_tray_window(&self, window_id: WindowId) -> bool {
+        self.tray_menu_host.is_prewarmed_window(window_id)
+    }
+
+    fn resolve_devtools_host_runtime_mut(
+        &mut self,
+        window_id: WindowId,
+    ) -> Option<(&mut AppRuntime<Self::App>, &str)> {
+        let &host_id = self.devtools_window_to_target.get(&window_id)?;
+        let host_ctx = self.registry.get_mut(host_id)?;
+        Some((&mut host_ctx.runtime, host_ctx.config.title.as_str()))
+    }
+
+    fn resolve_host_runtime_mut(
+        &mut self,
+        window_id: WindowId,
+    ) -> Option<(&mut AppRuntime<Self::App>, &str)> {
+        let ctx = self.registry.get_mut(window_id)?;
+        Some((&mut ctx.runtime, ctx.config.title.as_str()))
+    }
+
+    fn on_attach_waker(&mut self, waker: &Arc<dyn Fn() + Send + Sync>) {
+        self.waker = Some(Arc::clone(waker));
+    }
+
+    fn for_each_runtime_mut(&mut self, mut f: impl FnMut(&mut AppRuntime<Self::App>)) {
+        for slot in self.registry.iter_mut() {
+            f(&mut slot.context.runtime);
+        }
+    }
+
+    fn has_urgent_wake(&self) -> bool {
+        self.registry.iter().any(|slot| {
+            slot.context.deferred_reveal.is_pending()
+                || slot.context.deferred_hide.is_pending()
+                || slot.context.content_shield.requires_high_priority_redraw()
+        })
+    }
+
+    fn next_runtime_wake_at(&self, now: Instant) -> Option<Instant> {
+        // 仅汇总各未挂起窗口的离散应用定时器；帧节拍唤醒由平台层 `compute_global_next_wake(&state.pacer)`
+        // 作为单一真相源统一计算，避免 `ctx.pacer` 与 `state.pacer` 双实例相位漂移。
+        self.registry
+            .iter()
+            .filter(|slot| !slot.context.is_suspended())
+            .filter_map(|slot| slot.context.runtime.next_wake_in().map(|d| now + d))
+            .min()
+    }
+
+    fn extra_next_wake(&self, _now: Instant) -> Option<Instant> {
+        crate::resource::ResourceRegistry::global()
+            .has_idle_reclaim_owners()
+            .then_some(self.last_resource_reclaim_tick + Self::RESOURCE_IDLE_RECLAIM_INTERVAL)
+    }
+
+    fn take_pending_popup_syncs_slot(&mut self) -> Vec<(u64, PopupWindowConfig)> {
+        core::mem::take(&mut self.pending_popup_syncs)
+    }
+
+    fn take_pending_popup_closes_slot(&mut self) -> Vec<u64> {
+        core::mem::take(&mut self.pending_popup_closes)
+    }
+
+    fn take_pending_app_window_request(&mut self) -> Option<WindowConfig> {
+        if let Some(req) = self.pending_windows.pop_front() {
+            let config = req.config.clone();
+            self.pending_created_configs.push_back(req);
+            return Some(config);
+        }
+        None
+    }
+
+    fn has_gpu_surface_for_aux_windows(&self) -> bool {
+        self.shared_gpu.is_some()
+    }
+
+    fn take_pending_devtools_window_request(&mut self) -> Option<WindowConfig> {
+        let next_devtools_host = self.registry.iter().find_map(|slot| {
+            let host_id = slot.id;
+            let wants = slot.context.runtime.devtools_wants_undocked_window();
+            let already = self.devtools_windows.contains_key(&host_id)
+                || self.pending_devtools_creations.contains(&host_id);
+            (wants && !already).then(|| (host_id, slot.context.config.title.clone()))
+        });
+        if let Some((host_id, title)) = next_devtools_host {
+            let token = WindowLaunchToken::next();
+            self.pending_devtools_creations.push_back(host_id);
+            return Some(
+                crate::devtools_window::devtools_window_config(&title).with_launch_token(token),
+            );
+        }
+        None
+    }
+
+    fn take_pending_tray_prewarm_request(&mut self) -> Option<WindowConfig> {
+        if self
+            .tray_menu_host
+            .should_prewarm(self.has_live_tray(), self.has_custom_menu_capable_tray())
+        {
+            let token = WindowLaunchToken::next();
+            self.tray_menu_host.mark_prewarm_requested(token);
+            return Some(TrayCustomMenuHost::prewarm_window_config().with_launch_token(token));
+        }
+        None
+    }
+
+    fn take_pending_window_closes_slot(&mut self) -> Vec<WindowId> {
+        let _ = self.drain_deferred_window_closes();
+        core::mem::take(&mut self.pending_window_close_requests)
+    }
+
+    fn take_pending_floating_syncs_slot(&mut self) -> Vec<(WindowId, FloatingLiveSync)> {
+        MultiWindowCoordinator::take_pending_floating_syncs(self)
+    }
+
+    fn take_pending_shield_syncs_slot(&mut self) -> Vec<(WindowId, PendingShieldLiveSync)> {
+        MultiWindowCoordinator::take_pending_shield_syncs(self)
+    }
+
+    fn take_pending_window_activations_slot(&mut self) -> Vec<WindowId> {
+        MultiWindowCoordinator::take_pending_window_activations(self)
+    }
+
+    fn before_event_or_frame(&mut self, now: Instant) {
+        self.maybe_tick_resource_idle_reclaim(now);
+    }
+
+    fn handle_host_event(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        event: PlatformEvent,
+    ) -> Flow {
+        self.handle_window_event(state, window, event)
+    }
+
+    fn handle_host_frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
+        self.handle_window_frame(state, window)
+    }
 }
 
 impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
@@ -8365,28 +8503,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         &mut self,
         window: &NativeWindow,
     ) -> Option<accesskit::TreeUpdate> {
-        // 轻量原生弹出窗的语义已由宿主树 `overlay.a11y` 统一表达，避免重复建树。
-        if window.is_popup() || self.resolve_popup_window(window).is_some() {
-            return None;
-        }
-        let id = platform_window_id(window);
-        if self.tray_menu_host.is_prewarmed_window(id) {
-            return None;
-        }
-        let (scale, logical_size) = multi_window_a11y_metrics(window);
-        if let Some(&host_id) = self.devtools_window_to_target.get(&id) {
-            let host_ctx = self.registry.get_mut(host_id)?;
-            let dt_title =
-                crate::devtools_window::devtools_window_config(&host_ctx.config.title).title;
-            return host_ctx.runtime.take_devtools_accessibility_update(
-                scale,
-                &dt_title,
-                logical_size,
-            );
-        }
-        let ctx = self.registry.get_mut(id)?;
-        ctx.runtime
-            .take_accessibility_update_for_window(scale, &ctx.config.title, logical_size)
+        drive_accessibility_update_for_window(self, window)
     }
 
     fn accessibility_action(
@@ -8395,47 +8512,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         window: &NativeWindow,
         request: unbound_platform::A11yRequest,
     ) -> Flow {
-        if window.is_popup() || self.resolve_popup_window(window).is_some() {
-            return Flow::Continue;
-        }
-        let id = platform_window_id(window);
-        if self.tray_menu_host.is_prewarmed_window(id) {
-            return Flow::Continue;
-        }
-        if let Some(&host_id) = self.devtools_window_to_target.get(&id) {
-            if let Some(host_ctx) = self.registry.get_mut(host_id)
-                && host_ctx.runtime.handle_undocked_devtools_a11y_action(
-                    request.node,
-                    request.action,
-                    request.value,
-                )
-            {
-                state.pacer.note_activity(Instant::now());
-                window.request_redraw();
-            }
-            return Flow::Continue;
-        }
-        let Some(ctx) = self.registry.get_mut(id) else {
-            return Flow::Continue;
-        };
-        let dirty = ctx
-            .runtime
-            .a11y(request.node, request.action, request.value);
-        if dirty != DirtyFlags::NONE {
-            state.pacer.note_activity(Instant::now());
-            window.request_redraw();
-        }
-        Flow::Continue
+        drive_accessibility_action(self, state, window, request)
     }
 
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
-        self.waker = Some(Arc::clone(&waker));
-        crate::console_capture::ConsoleLogStore::global().register_waker(Arc::downgrade(&waker));
-        for slot in self.registry.iter_mut() {
-            slot.context
-                .runtime
-                .set_waker(Arc::new(SignalWaker(Arc::clone(&waker))));
-        }
+        drive_attach_waker(self, waker);
     }
 
     fn is_internal_drag_active(&self) -> bool {
@@ -8509,29 +8590,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
     }
 
     fn next_wake(&self) -> Option<Instant> {
-        let now = Instant::now();
-        if self.registry.iter().any(|slot| {
-            slot.context.deferred_reveal.is_pending()
-                || slot.context.deferred_hide.is_pending()
-                || slot.context.content_shield.requires_high_priority_redraw()
-        }) {
-            return Some(now);
-        }
-        // 仅汇总各未挂起窗口的离散应用定时器；帧节拍唤醒由平台层 `compute_global_next_wake(&state.pacer)`
-        // 作为单一真相源统一计算，避免 `ctx.pacer` 与 `state.pacer` 双实例相位漂移。
-        let window_wake = self
-            .registry
-            .iter()
-            .filter(|slot| !slot.context.is_suspended())
-            .filter_map(|slot| slot.context.runtime.next_wake_in().map(|d| now + d))
-            .min();
-        let reclaim_wake = crate::resource::ResourceRegistry::global()
-            .has_idle_reclaim_owners()
-            .then_some(self.last_resource_reclaim_tick + Self::RESOURCE_IDLE_RECLAIM_INTERVAL);
-        match (window_wake, reclaim_wake) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        drive_next_wake(self)
     }
 
     fn resumed(&mut self, state: &mut PlatformState, window: &NativeWindow) {
@@ -8692,62 +8751,31 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
     }
 
     fn take_window_request(&mut self) -> Option<WindowConfig> {
-        if let Some(req) = self.pending_windows.pop_front() {
-            let config = req.config.clone();
-            self.pending_created_configs.push_back(req);
-            return Some(config);
-        }
-        if self.shared_gpu.is_some() {
-            let next_devtools_host = self.registry.iter().find_map(|slot| {
-                let host_id = slot.id;
-                let wants = slot.context.runtime.devtools_wants_undocked_window();
-                let already = self.devtools_windows.contains_key(&host_id)
-                    || self.pending_devtools_creations.contains(&host_id);
-                (wants && !already).then(|| (host_id, slot.context.config.title.clone()))
-            });
-            if let Some((host_id, title)) = next_devtools_host {
-                let token = WindowLaunchToken::next();
-                self.pending_devtools_creations.push_back(host_id);
-                return Some(
-                    crate::devtools_window::devtools_window_config(&title).with_launch_token(token),
-                );
-            }
-        }
-        if self.shared_gpu.is_some()
-            && self
-                .tray_menu_host
-                .should_prewarm(self.has_live_tray(), self.has_custom_menu_capable_tray())
-        {
-            let token = WindowLaunchToken::next();
-            self.tray_menu_host.mark_prewarm_requested(token);
-            return Some(TrayCustomMenuHost::prewarm_window_config().with_launch_token(token));
-        }
-        None
+        drive_take_window_request(self)
     }
 
     fn take_window_close_requests(&mut self) -> Vec<WindowId> {
-        let _ = self.drain_deferred_window_closes();
-        core::mem::take(&mut self.pending_window_close_requests)
+        drive_take_window_close_requests(self)
     }
 
     fn take_pending_floating_syncs(&mut self) -> Vec<(WindowId, FloatingLiveSync)> {
-        MultiWindowCoordinator::take_pending_floating_syncs(self)
+        drive_take_pending_floating_syncs(self)
     }
 
     fn take_pending_shield_syncs(&mut self) -> Vec<(WindowId, PendingShieldLiveSync)> {
-        MultiWindowCoordinator::take_pending_shield_syncs(self)
+        drive_take_pending_shield_syncs(self)
     }
 
     fn take_pending_window_activations(&mut self) -> Vec<WindowId> {
-        MultiWindowCoordinator::take_pending_window_activations(self)
+        drive_take_pending_window_activations(self)
     }
 
     fn take_popup_sync_requests(&mut self) -> Vec<(u64, PopupWindowConfig)> {
-        core::mem::take(&mut self.pending_popup_syncs)
+        drive_take_popup_sync_requests(self)
     }
 
     fn take_popup_close_requests(&mut self) -> Vec<u64> {
-        core::mem::take(&mut self.pending_popup_closes)
+        drive_take_popup_close_requests(self)
     }
 
     fn event(
@@ -8756,7 +8784,21 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         window: &NativeWindow,
         event: PlatformEvent,
     ) -> Flow {
-        self.maybe_tick_resource_idle_reclaim(Instant::now());
+        drive_event(self, state, window, event)
+    }
+
+    fn frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
+        drive_frame(self, state, window)
+    }
+}
+
+impl<A: Application> MultiWindowCoordinator<A> {
+    fn handle_window_event(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        event: PlatformEvent,
+    ) -> Flow {
         let id = platform_window_id(window);
         if let Some(&host_id) = self.devtools_window_to_target.get(&id) {
             let mut needs_redraw = false;
@@ -9546,12 +9588,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         Flow::Continue
     }
 
-    fn frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
-        self.maybe_tick_resource_idle_reclaim(Instant::now());
-        if window.is_popup() || self.resolve_popup_window(window).is_some() {
-            state.pacer.set_animating(false);
-            return Flow::Continue;
-        }
+    fn handle_window_frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
         let id = platform_window_id(window);
         if let Some(&host_id) = self.devtools_window_to_target.get(&id) {
             state.pacer.set_animating(false);

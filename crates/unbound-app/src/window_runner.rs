@@ -36,8 +36,12 @@ use crate::control_plane::{
 use crate::theme_driver::{ThemeTransitionDriver, make_theme_snapshot_key};
 use crate::tray_menu_host::{TrayCustomMenuHost, TrayCustomMenuPresentResult, TrayMenuRenderFrame};
 use crate::window_host_core::{
-    ExternalGpuSlotMap, SignalWaker, VulkanWaitStrategy, WindowAppearanceHost, WindowGpuOpsContext,
-    WindowThrottleLifecycle, dispatch_platform_key_input, register_all_viewport_passes,
+    ExternalGpuSlotMap, VulkanWaitStrategy, WindowAppearanceHost, WindowGpuOpsContext,
+    WindowHostDriver, WindowThrottleLifecycle, dispatch_platform_key_input,
+    drive_accessibility_action, drive_accessibility_update_for_window, drive_attach_waker,
+    drive_event, drive_frame, drive_next_wake, drive_take_pending_floating_syncs,
+    drive_take_popup_close_requests, drive_take_popup_sync_requests,
+    drive_take_window_close_requests, drive_take_window_request, register_all_viewport_passes,
     register_viewport_pass_factory, resolve_composite_alpha, resolve_frame_anim_dt,
     resolve_initial_backdrop_extension, sync_os_scale, translate_modifiers,
     translate_pointer_button, translate_tray_context_key, window_instance_extensions,
@@ -3055,19 +3059,128 @@ const fn is_internal_drag_kind(kind: unbound_workspace::ActiveDragKind) -> bool 
     )
 }
 
-/// 计算原生窗口的 DPI 缩放因子与逻辑像素尺寸（供无障碍出口物理坐标换算与根节点回填）。
-fn window_a11y_metrics(window: &NativeWindow) -> (f32, (f32, f32)) {
-    let raw_scale = window.scale_factor() as f32;
-    let scale = if raw_scale.is_finite() && raw_scale > 0.0 {
-        raw_scale
-    } else {
-        1.0
-    };
-    let phys = window.inner_size();
-    (
-        scale,
-        (phys.width as f32 / scale, phys.height as f32 / scale),
-    )
+impl<A: Application> WindowHostDriver for WindowedRunner<A> {
+    type App = A;
+
+    fn is_popup_window(&self, window: &NativeWindow) -> bool {
+        self.resolve_popup_id(window).is_some()
+    }
+
+    fn is_prewarmed_tray_window(&self, window_id: WindowId) -> bool {
+        self.tray_menu_host.is_prewarmed_window(window_id)
+    }
+
+    fn resolve_devtools_host_runtime_mut(
+        &mut self,
+        window_id: WindowId,
+    ) -> Option<(&mut AppRuntime<Self::App>, &str)> {
+        if self
+            .devtools_window
+            .as_ref()
+            .is_some_and(|surf| surf.window_id() == window_id)
+        {
+            Some((&mut self.runtime, self.control_title.as_str()))
+        } else {
+            None
+        }
+    }
+
+    fn resolve_host_runtime_mut(
+        &mut self,
+        _window_id: WindowId,
+    ) -> Option<(&mut AppRuntime<Self::App>, &str)> {
+        Some((&mut self.runtime, self.control_title.as_str()))
+    }
+
+    fn on_attach_waker(&mut self, waker: &Arc<dyn Fn() + Send + Sync>) {
+        #[cfg(feature = "control-plane")]
+        self.ensure_control_gateway_started(Some(Arc::clone(waker)));
+        #[cfg(not(feature = "control-plane"))]
+        let _ = waker;
+    }
+
+    fn for_each_runtime_mut(&mut self, mut f: impl FnMut(&mut AppRuntime<Self::App>)) {
+        f(&mut self.runtime);
+    }
+
+    fn has_urgent_wake(&self) -> bool {
+        self.deferred_reveal.is_pending()
+            || self.deferred_hide.is_pending()
+            || self.content_shield.requires_high_priority_redraw()
+    }
+
+    fn next_runtime_wake_at(&self, _now: Instant) -> Option<Instant> {
+        self.runtime
+            .next_wake_in()
+            .map(|delay| self.last_frame + delay)
+    }
+
+    fn take_pending_popup_syncs_slot(&mut self) -> Vec<(u64, PopupWindowConfig)> {
+        core::mem::take(&mut self.pending_popup_syncs)
+    }
+
+    fn take_pending_popup_closes_slot(&mut self) -> Vec<u64> {
+        core::mem::take(&mut self.pending_popup_closes)
+    }
+
+    fn has_gpu_surface_for_aux_windows(&self) -> bool {
+        self.surface.is_some()
+    }
+
+    fn take_pending_devtools_window_request(&mut self) -> Option<WindowConfig> {
+        if self.runtime.devtools_wants_undocked_window()
+            && self.devtools_window.is_none()
+            && !self.devtools_window_pending
+        {
+            let token = WindowLaunchToken::next();
+            self.devtools_window_pending = true;
+            return Some(
+                crate::devtools_window::devtools_window_config(&self.control_title)
+                    .with_launch_token(token),
+            );
+        }
+        None
+    }
+
+    fn take_pending_tray_prewarm_request(&mut self) -> Option<WindowConfig> {
+        if self.tray_menu_host.should_prewarm(
+            self.runtime.has_live_tray(),
+            self.runtime.supports_custom_menu(),
+        ) {
+            let token = WindowLaunchToken::next();
+            self.tray_menu_host.mark_prewarm_requested(token);
+            return Some(TrayCustomMenuHost::prewarm_window_config().with_launch_token(token));
+        }
+        None
+    }
+
+    fn take_pending_window_closes_slot(&mut self) -> Vec<WindowId> {
+        let mut closes = Vec::new();
+        if let Some(wid) = self.pending_tray_menu_close.take() {
+            closes.push(wid);
+        }
+        if let Some(wid) = self.pending_devtools_close.take() {
+            closes.push(wid);
+        }
+        closes
+    }
+
+    fn take_pending_floating_syncs_slot(&mut self) -> Vec<(WindowId, FloatingLiveSync)> {
+        self.pending_tray_menu_sync.take().into_iter().collect()
+    }
+
+    fn handle_host_event(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        event: PlatformEvent,
+    ) -> Flow {
+        self.handle_window_event(state, window, event)
+    }
+
+    fn handle_host_frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
+        self.handle_window_frame(state, window)
+    }
 }
 
 impl<A: Application> PlatformApp for WindowedRunner<A> {
@@ -3079,28 +3192,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         &mut self,
         window: &NativeWindow,
     ) -> Option<accesskit::TreeUpdate> {
-        // 轻量原生弹出窗的语义已由宿主树 `overlay.a11y` 统一表达，避免重复建树。
-        if self.resolve_popup_id(window).is_some() {
-            return None;
-        }
-        let win_id = WindowId(window.id().0 as u64);
-        if self.tray_menu_host.is_prewarmed_window(win_id) {
-            return None;
-        }
-        let (scale, logical_size) = window_a11y_metrics(window);
-        if self
-            .devtools_window
-            .as_ref()
-            .is_some_and(|surf| surf.window_id() == win_id)
-        {
-            let dt_title =
-                crate::devtools_window::devtools_window_config(&self.control_title).title;
-            return self
-                .runtime
-                .take_devtools_accessibility_update(scale, &dt_title, logical_size);
-        }
-        self.runtime
-            .take_accessibility_update_for_window(scale, &self.control_title, logical_size)
+        drive_accessibility_update_for_window(self, window)
     }
 
     fn accessibility_action(
@@ -3109,42 +3201,11 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         window: &NativeWindow,
         request: unbound_platform::A11yRequest,
     ) -> Flow {
-        let win_id = WindowId(window.id().0 as u64);
-        if self
-            .devtools_window
-            .as_ref()
-            .is_some_and(|surf| surf.window_id() == win_id)
-        {
-            if self.runtime.handle_undocked_devtools_a11y_action(
-                request.node,
-                request.action,
-                request.value,
-            ) {
-                state.pacer.note_activity(Instant::now());
-                window.request_redraw();
-            }
-            return Flow::Continue;
-        }
-        if self.resolve_popup_id(window).is_some()
-            || self.tray_menu_host.is_prewarmed_window(win_id)
-        {
-            return Flow::Continue;
-        }
-        let dirty = self
-            .runtime
-            .a11y(request.node, request.action, request.value);
-        if dirty != DirtyFlags::NONE {
-            state.pacer.note_activity(Instant::now());
-            window.request_redraw();
-        }
-        Flow::Continue
+        drive_accessibility_action(self, state, window, request)
     }
 
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
-        #[cfg(feature = "control-plane")]
-        self.ensure_control_gateway_started(Some(Arc::clone(&waker)));
-        crate::console_capture::ConsoleLogStore::global().register_waker(Arc::downgrade(&waker));
-        self.runtime.set_waker(Arc::new(SignalWaker(waker)));
+        drive_attach_waker(self, waker);
     }
 
     fn is_internal_drag_active(&self) -> bool {
@@ -3179,64 +3240,27 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
     }
 
     fn next_wake(&self) -> Option<Instant> {
-        if self.deferred_reveal.is_pending()
-            || self.deferred_hide.is_pending()
-            || self.content_shield.requires_high_priority_redraw()
-        {
-            return Some(Instant::now());
-        }
-        self.runtime
-            .next_wake_in()
-            .map(|delay| self.last_frame + delay)
+        drive_next_wake(self)
     }
 
     fn take_popup_sync_requests(&mut self) -> Vec<(u64, PopupWindowConfig)> {
-        core::mem::take(&mut self.pending_popup_syncs)
+        drive_take_popup_sync_requests(self)
     }
 
     fn take_window_request(&mut self) -> Option<WindowConfig> {
-        if self.surface.is_some()
-            && self.runtime.devtools_wants_undocked_window()
-            && self.devtools_window.is_none()
-            && !self.devtools_window_pending
-        {
-            let token = WindowLaunchToken::next();
-            self.devtools_window_pending = true;
-            return Some(
-                crate::devtools_window::devtools_window_config(&self.control_title)
-                    .with_launch_token(token),
-            );
-        }
-        if self.surface.is_some()
-            && self.tray_menu_host.should_prewarm(
-                self.runtime.has_live_tray(),
-                self.runtime.supports_custom_menu(),
-            )
-        {
-            let token = WindowLaunchToken::next();
-            self.tray_menu_host.mark_prewarm_requested(token);
-            return Some(TrayCustomMenuHost::prewarm_window_config().with_launch_token(token));
-        }
-        None
+        drive_take_window_request(self)
     }
 
     fn take_window_close_requests(&mut self) -> Vec<WindowId> {
-        let mut closes = Vec::new();
-        if let Some(wid) = self.pending_tray_menu_close.take() {
-            closes.push(wid);
-        }
-        if let Some(wid) = self.pending_devtools_close.take() {
-            closes.push(wid);
-        }
-        closes
+        drive_take_window_close_requests(self)
     }
 
     fn take_pending_floating_syncs(&mut self) -> Vec<(WindowId, FloatingLiveSync)> {
-        self.pending_tray_menu_sync.take().into_iter().collect()
+        drive_take_pending_floating_syncs(self)
     }
 
     fn take_popup_close_requests(&mut self) -> Vec<u64> {
-        core::mem::take(&mut self.pending_popup_closes)
+        drive_take_popup_close_requests(self)
     }
 
     fn window_created(&mut self, state: &mut PlatformState, window: &NativeWindow) {
@@ -3546,7 +3570,68 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         self.last_frame = Instant::now();
     }
 
+    fn window_closing(&mut self, window: &NativeWindow) {
+        let win_id = WindowId(window.id().0 as u64);
+        if self
+            .devtools_window
+            .as_ref()
+            .is_some_and(|surf| surf.window_id() == win_id)
+        {
+            if let Some(mut surf) = self.devtools_window.take() {
+                surf.wait_all_in_flight_and_unbind_preview();
+                #[cfg(feature = "control-plane")]
+                if let Some(gw) = self.control_gateway.as_ref() {
+                    gw.unbind_undocked_devtools_host(win_id.0);
+                }
+                surf.destroy();
+            }
+            self.devtools_window_pending = false;
+            self.runtime.reset_undocked_devtools_accessibility();
+            if self.runtime.devtools_wants_undocked_window() {
+                self.runtime.inspector_mut().close();
+            }
+            return;
+        }
+        if self.tray_menu_host.unbind_prewarmed_window(win_id) {
+            if let Some(tray_surface) = self.tray_menu_surface.take() {
+                tray_surface.destroy();
+            }
+            self.pending_tray_menu_sync = None;
+            self.tray_menu_shown = false;
+            self.tray_menu_last_rect = None;
+            self.tray_menu_dirty = false;
+            return;
+        }
+        if let Some(popup_id) = self
+            .native_popup_windows
+            .remove(&win_id)
+            .or_else(|| self.resolve_popup_id(window))
+        {
+            let _ = self.popup_host.close_popup(popup_id);
+            return;
+        }
+        if self.primary_window_id.is_some_and(|pid| pid != win_id) {
+            return;
+        }
+        self.destroy_vulkan();
+    }
+
     fn event(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        event: PlatformEvent,
+    ) -> Flow {
+        drive_event(self, state, window, event)
+    }
+
+    fn frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
+        drive_frame(self, state, window)
+    }
+}
+
+impl<A: Application> WindowedRunner<A> {
+    fn handle_window_event(
         &mut self,
         state: &mut PlatformState,
         window: &NativeWindow,
@@ -4169,11 +4254,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         Flow::Continue
     }
 
-    fn frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
-        if self.resolve_popup_id(window).is_some() {
-            state.pacer.set_animating(false);
-            return Flow::Continue;
-        }
+    fn handle_window_frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
         let win_id = WindowId(window.id().0 as u64);
         if self
             .devtools_window
@@ -4999,52 +5080,6 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             return Flow::Exit;
         }
         Flow::Continue
-    }
-
-    fn window_closing(&mut self, window: &NativeWindow) {
-        let win_id = WindowId(window.id().0 as u64);
-        if self
-            .devtools_window
-            .as_ref()
-            .is_some_and(|surf| surf.window_id() == win_id)
-        {
-            if let Some(mut surf) = self.devtools_window.take() {
-                surf.wait_all_in_flight_and_unbind_preview();
-                #[cfg(feature = "control-plane")]
-                if let Some(gw) = self.control_gateway.as_ref() {
-                    gw.unbind_undocked_devtools_host(win_id.0);
-                }
-                surf.destroy();
-            }
-            self.devtools_window_pending = false;
-            self.runtime.reset_undocked_devtools_accessibility();
-            if self.runtime.devtools_wants_undocked_window() {
-                self.runtime.inspector_mut().close();
-            }
-            return;
-        }
-        if self.tray_menu_host.unbind_prewarmed_window(win_id) {
-            if let Some(tray_surface) = self.tray_menu_surface.take() {
-                tray_surface.destroy();
-            }
-            self.pending_tray_menu_sync = None;
-            self.tray_menu_shown = false;
-            self.tray_menu_last_rect = None;
-            self.tray_menu_dirty = false;
-            return;
-        }
-        if let Some(popup_id) = self
-            .native_popup_windows
-            .remove(&win_id)
-            .or_else(|| self.resolve_popup_id(window))
-        {
-            let _ = self.popup_host.close_popup(popup_id);
-            return;
-        }
-        if self.primary_window_id.is_some_and(|pid| pid != win_id) {
-            return;
-        }
-        self.destroy_vulkan();
     }
 }
 
