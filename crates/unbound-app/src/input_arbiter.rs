@@ -12,7 +12,10 @@
 //! 6. [`KeyArbitrationDecision::UnfocusedFallbackBroadcast`]（无焦点兜底广播，受模态/浮层阻断约束）
 
 use crate::Modifiers;
-use unbound_input::{FocusKey, PointerButton, RovingKey};
+use unbound_input::{
+    FocusKey, InputRoutingDecision, InputRoutingPipeline, InputRoutingSnapshot, PointerButton,
+    RoutedKeyKind, RovingKey,
+};
 
 use crate::AppKey;
 
@@ -420,6 +423,39 @@ impl InputArbiter {
             return PointerArbitrationDecision::ShortcutMatch;
         }
         PointerArbitrationDecision::NormalDispatch
+    }
+
+    /// 将运行时 [`AppKey`] 与 [`Modifiers`] 分类为四级统一输入路由管线的 [`RoutedKeyKind`]。
+    #[must_use]
+    pub const fn classify_routed_key(key: AppKey, modifiers: Modifiers) -> RoutedKeyKind {
+        let has_command_mod = modifiers.ctrl || modifiers.alt || modifiers.meta;
+        if Self::framework_tab_key(key, modifiers).is_some() {
+            return RoutedKeyKind::Tab;
+        }
+        if !has_command_mod && matches!(key, AppKey::Escape) {
+            return RoutedKeyKind::Escape;
+        }
+        if has_command_mod {
+            return RoutedKeyKind::ShortcutChord;
+        }
+        if Self::is_text_edit_protected_key(key, modifiers) {
+            return RoutedKeyKind::TextCharacter;
+        }
+        if matches!(key, AppKey::F(_)) {
+            return RoutedKeyKind::ShortcutChord;
+        }
+        RoutedKeyKind::Other
+    }
+
+    /// 按统一四级单向有序管线（`ModalTrap → OverlayLayer → TextInputCapture → ShortcutScope`）
+    /// 仲裁本次键盘输入。
+    #[must_use]
+    pub const fn arbitrate_routing_pipeline(
+        snapshot: &InputRoutingSnapshot,
+        key: AppKey,
+        modifiers: Modifiers,
+    ) -> InputRoutingDecision {
+        InputRoutingPipeline::arbitrate(snapshot, Self::classify_routed_key(key, modifiers))
     }
 }
 

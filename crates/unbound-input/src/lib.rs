@@ -21,6 +21,7 @@ pub mod hit;
 pub mod keymap;
 pub mod pointer;
 pub mod router;
+pub mod routing_pipeline;
 pub mod shortcut;
 pub mod shortcut_display;
 
@@ -61,6 +62,10 @@ pub use hit::{
 pub use keymap::{KeyBinding, KeyChord, KeyName, Keymap};
 pub use pointer::{Buttons, PointerButton, PointerConfig, PointerEvent, PointerState};
 pub use router::Router;
+pub use routing_pipeline::{
+    InputRoutingDecision, InputRoutingPipeline, InputRoutingSnapshot, InputRoutingStage,
+    RoutedKeyKind,
+};
 pub use shortcut::{
     DragDirection, InputChord, InputKey, InputSequence, ModifierKey, MouseButton, ShortcutBinding,
     ShortcutEngine, ShortcutInputEvent, ShortcutMatch, TriggerConfig, TriggerPhase, WheelDirection,

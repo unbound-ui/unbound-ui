@@ -23,6 +23,7 @@ mod external_texture_tiling_clamp;
 mod floating_surface_contract;
 mod focus_architecture_e2e;
 mod guest_adapter;
+mod input_routing_pipeline;
 mod media_transport_controls;
 mod multi_window_dock_drop_eligibility;
 mod multi_window_ghost_purpose;

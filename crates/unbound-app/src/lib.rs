@@ -41254,6 +41254,7 @@ impl<A: Application> AppRuntime<A> {
                     ..
                 }
             );
+        let text_absorbed = widget_consumed && matches!(event, AppEvent::Text { .. });
         let mut outcome = if ime_absorbed {
             // 遵循 ADR-0011：已被控件消费的 `AppEvent::Ime` 不再转发给应用层，
             // 但未绑定 `form_bindings` 的 IME 提交需以 `AppEvent::Text`（且 `is_widget_consumed() == true`）
@@ -41266,11 +41267,13 @@ impl<A: Application> AppRuntime<A> {
             }
         } else if widget_gesture_absorbed
             || escape_absorbed
+            || text_absorbed
             || nav_context_menu_absorbed
             || select_disabled_absorbed
         {
-            // 已被自闭环控件强吸收的指针手势、内部控件消费的 `Escape`、`NavigationView`
-            // 排序右键菜单或被拦截的下拉禁用选项点击立即吸收，跳过 `Application::reduce` 并阻断冒泡。
+            // 已被自闭环控件强吸收的指针手势、内部控件消费的 `Escape` / `AppEvent::Text`、
+            // `NavigationView` 排序右键菜单或被拦截的下拉禁用选项点击立即吸收，
+            // 跳过 `Application::reduce` 兜底并阻断冒泡。
             EventOutcome::stopping(widget_dirty)
         } else {
             self.app.reduce(&mut self.state, event, &mut self.ctx)
