@@ -577,6 +577,7 @@ define_widget_catalog! {
         kbd,
         virtual_grid,
         viewport_2d,
+        viewport_stage,
         settings_card,
         settings_expander,
         settings_preview_card,
@@ -1941,6 +1942,14 @@ pub use viewport_2d::{
     VIEWPORT_2D_DEFAULT_Z, VIEWPORT_2D_PIXEL_GRID_MIN_ZOOM, VIEWPORT_2D_TRANSITION_SECS,
     Viewport2DController, Viewport2DDesc, Viewport2DSnapshot, compute_viewport_2d_min_zoom,
     emit_viewport_2d, emit_viewport_2d_with_shaper,
+};
+pub use viewport_stage::{
+    CanvasViewportSpec, CanvasWorldKind, DividerTarget, InteractionPolicy, MAX_STAGE_PANES,
+    STAGE_MAX_WEIGHT, STAGE_MIN_PANE_HEIGHT_DP, STAGE_MIN_PANE_WIDTH_DP, STAGE_MIN_WEIGHT,
+    STAGE_NARROW_FOCUS_THRESHOLD_DP, STAGE_SIBLING_OVERLAP_TOLERANCE_PX, SolvedDivider,
+    SolvedPaneRect, SolvedStageLayout, StageAxis, StageBand, StageLayout, StagePaneId, StagePreset,
+    ViewportBackdropEffect, ViewportEffect, ViewportFilterMode, ViewportStage, ViewportTilingMode,
+    compute_overview_red_box,
 };
 
 // ---------------------------------------------------------------------------

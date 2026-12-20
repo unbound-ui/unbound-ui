@@ -74,6 +74,7 @@ pub mod assets;
 mod auto_scroll_cursor;
 pub mod backdrop;
 pub mod bc7_assets;
+pub mod camera_sync;
 pub mod canvas_camera;
 mod caret_blink;
 use caret_blink::{CaretBlinkController, CaretBlinkSnapshot};
@@ -329,6 +330,12 @@ pub use backdrop::{
     is_mica_ready_event, material_name_zh, plan_summary_zh,
 };
 pub use bc7_assets::{Bc7GpuOp, CompressedAssetState, DEFAULT_BC7_VRAM_BUDGET_BYTES};
+pub use camera_sync::{
+    CameraSyncGroup, CameraSyncMode, DEFAULT_MAX_SYNC_ZOOM, DEFAULT_MIN_SYNC_ZOOM,
+    OrthoDualSourceProjection, StageCameraInput, SyncScaleSpace, SyncedPaneCamera, clamp_sync_zoom,
+    compute_ortho_dual_source_uv, is_reserved_global_alt_shortcut, resolve_keyboard_targets,
+    resolve_wheel_target,
+};
 pub use canvas_camera::{
     ABSOLUTE_MIN_ZOOM, CanvasCamera2D, DEFAULT_MIN_ZOOM, MIDDLE_DOUBLE_CLICK_MAX_DIST_PX,
     MIDDLE_DOUBLE_CLICK_MS, MIDDLE_ROTATE_SHIFT_STEP_DEG, MIDDLE_ROTATE_SNAP_STEP_DEG,
