@@ -570,7 +570,8 @@ pub use unbound_widgets::{
 };
 pub use unbound_workspace::{
     ActiveDragKind, DragConflict, DragEntryKind, DragGatePhase, DragGuardCancelReason,
-    DragGuardConfig, DragGuardPhase, DragGuardProfile, DragGuardSession, DragGuardVisualState,
+    DragGuardConfig, DragGuardPhase, DragGuardPreset, DragGuardProfile, DragGuardSession,
+    DragGuardVisualState,
     DragImageData, DragModifiers, DragMoveOutcome, DragPathEntry, DragPayload, DragPayloadSummary,
     DragReleaseOutcome, DragSessionArbitrator, DragSourceGate, DragStartSurface, DragTypeId,
     DropAcceptance, DropCommitGrant, DropCommitVerdict, DropContext, DropEffect, DropResponse,
@@ -54412,7 +54413,17 @@ mod tests {
 
     #[test]
     fn runtime_syncs_drag_guard_config_from_context() {
-        let mut rt = AppRuntime::new(Vec2::new(800.0, 600.0));
+        struct EmptyApp;
+        impl Application for EmptyApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), _: &mut ViewBuilder<'_>) {}
+        }
+
+        let mut rt = AppRuntime::new(EmptyApp, Vec2::new(800.0, 600.0));
         let custom = unbound_workspace::DragGuardConfig::from_preset(
             unbound_workspace::DragGuardPreset::Strict,
         )
