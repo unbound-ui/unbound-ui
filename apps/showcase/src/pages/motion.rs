@@ -109,7 +109,7 @@ tree.step_chevron_animations(dt, motion_policy);"#,
     )
     .with_height(200.0),
     ExampleDef::new(
-        "Presence, overlay exit & dynamic splits (ADR-0161)",
+        "Presence, overlay exit & dynamic splits",
         "Demonstrates bidirectional PopupSlide exit with mid-flight reversal, modal-nested dropdown atomic Z envelope, horizontal/vertical split cross-fade, dynamic_split_panes add/remove/reorder, external texture GhostPolicy comparison, and five-category MotionPolicy / suppression toggles.",
         &["unbound-anim", "unbound-widgets", "unbound-app"],
         r#"// PopupSlideMotion bidirectional exit & reversal
