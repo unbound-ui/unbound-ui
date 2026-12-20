@@ -647,7 +647,7 @@ fn network_settings_events_save_hot_reload_discard_probe_connectivity_and_restor
 
     // 切至应用独立覆盖档案，避免污染系统默认共享路径
     bridge.handle_event(
-        &SettingsEvent::NetworkProfileModeChanged(SettingsNetworkProfileMode::AppOverride),
+        &SettingsEvent::NetworkProfileModeChanged(SettingsNetworkProfileMode::Independent),
         &mut store,
         &mut view_state,
     );
@@ -1051,7 +1051,7 @@ fn mirror_probe_routes_manifest_url_only_when_valid_and_matching_rule() {
     bridge.sync(&mut view_state);
 
     bridge.handle_event(
-        &SettingsEvent::NetworkProfileModeChanged(SettingsNetworkProfileMode::AppOverride),
+        &SettingsEvent::NetworkProfileModeChanged(SettingsNetworkProfileMode::Independent),
         &mut store,
         &mut view_state,
     );
@@ -1154,7 +1154,7 @@ fn mirror_probe_routes_manifest_url_only_when_valid_and_matching_rule() {
     let mut bad_store = SettingsStore::new();
     let mut bad_view = SettingsViewState::default();
     bad_bridge.handle_event(
-        &SettingsEvent::NetworkProfileModeChanged(SettingsNetworkProfileMode::AppOverride),
+        &SettingsEvent::NetworkProfileModeChanged(SettingsNetworkProfileMode::Independent),
         &mut bad_store,
         &mut bad_view,
     );
@@ -1257,7 +1257,7 @@ fn bridge_mirror_presets_path_template_edit_validation_preview_and_undo_delete()
 
     // 切到应用覆盖档案避免影响默认共享路径
     bridge.handle_event(
-        &SettingsEvent::NetworkProfileModeChanged(SettingsNetworkProfileMode::AppOverride),
+        &SettingsEvent::NetworkProfileModeChanged(SettingsNetworkProfileMode::Independent),
         &mut store,
         &mut view_state,
     );

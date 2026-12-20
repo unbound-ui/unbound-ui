@@ -4016,7 +4016,10 @@ mod tests {
                     && (p.size[1] - badge.rect.height()).abs() < 0.01
             })
             .expect("multi-select count badge primitive");
-        assert_eq!(crate::f16::unpack_radii(badge_prim.corner_radii), [4.0; 4]);
+        assert_eq!(
+            unbound_math::f16::unpack_radii(badge_prim.corner_radii),
+            [4.0; 4]
+        );
     }
 
     #[test]

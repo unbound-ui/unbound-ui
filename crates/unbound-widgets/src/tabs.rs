@@ -34,6 +34,8 @@ use crate::tab_strip_actions::{
     TabStripActionButtonSpec, emit_tab_strip_action_button, emit_tab_strip_divider,
 };
 use crate::{ControlState, PointerPhase, WidgetOutput};
+use unbound_input::KeyName;
+use crate::ergonomics::{TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome};
 
 /// 单个标签页的默认宽度（逻辑像素）。
 ///
@@ -2389,6 +2391,138 @@ pub fn emit_tabs_with_control_states(
         add_control,
         dropdown_control,
     )
+}
+
+impl TabsDesc {
+    /// 创建无 Rect 的标签页栏描述符。
+    #[must_use]
+    pub fn titles(titles: &[&str]) -> Self {
+        Self::new(Rect::ZERO, titles)
+    }
+}
+
+impl UiWidget for TabsDesc {
+    type State = crate::tabs::TabsState;
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let tab_w = self.effective_tab_width();
+        let w = (self.shell_left_inset() + self.count() as f32 * tab_w + self.add_cluster_width())
+            .max(self.rect.width())
+            .max(200.0);
+        Vec2::new(w, self.rect.height().max(crate::tabs::TAB_STRIP_HEIGHT))
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        match event {
+            WidgetInputEvent::PointerDown { pos, .. } => {
+                if desc.hit_test_close(state.scroll_x, *pos).is_some()
+                    || desc.hit_test_add(state.scroll_x, *pos)
+                    || desc.hit_test_add_dropdown(state.scroll_x, *pos)
+                {
+                    return WidgetReduceOutcome::consumed();
+                }
+                let left_origin = rect.origin.x + desc.shell_left_inset();
+                let rel_x = pos.x - left_origin + state.scroll_x;
+                let tab_w = desc.effective_tab_width().max(1.0);
+                if rel_x >= 0.0 && pos.x <= left_origin + desc.strip_width() {
+                    let idx = (rel_x / tab_w).floor() as usize;
+                    if idx < desc.count() {
+                        state.activate(&desc, idx);
+                        state.snap(&desc);
+                        return WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx));
+                    }
+                }
+                WidgetReduceOutcome::ignored()
+            }
+            WidgetInputEvent::Command { id, .. } => {
+                use unbound_input::commands::builtin_commands as bc;
+                let count = desc.count();
+                if count == 0 {
+                    return WidgetReduceOutcome::ignored();
+                }
+                let next = match id.as_str() {
+                    bc::NAV_LEFT | bc::TAB_PREV => Some((state.active + count - 1) % count),
+                    bc::NAV_RIGHT | bc::TAB_NEXT => Some((state.active + 1) % count),
+                    bc::NAV_HOME => Some(0),
+                    bc::NAV_END => Some(count - 1),
+                    bc::NAV_CONFIRM => ctx
+                        .active_sub_key
+                        .and_then(|sub| {
+                            (0..count)
+                                .find(|&idx| crate::tabs::tab_item_node(ctx.host_key, idx) == sub)
+                        })
+                        .or(Some(state.active.min(count - 1))),
+                    _ => None,
+                };
+                if let Some(idx) = next {
+                    state.activate(&desc, idx);
+                    state.snap(&desc);
+                    WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
+                } else {
+                    WidgetReduceOutcome::ignored()
+                }
+            }
+            // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
+            WidgetInputEvent::KeyDown(chord) => {
+                let count = desc.count();
+                if count == 0 || chord.ctrl || chord.alt || chord.meta {
+                    return WidgetReduceOutcome::ignored();
+                }
+                // shortcut-gate: allow: WAI-ARIA Space 激活无对应内置 CommandId
+                let next = match chord.key {
+                    KeyName::Named("Space") | KeyName::Char(' ') => ctx
+                        .active_sub_key
+                        .and_then(|sub| {
+                            (0..count)
+                                .find(|&idx| crate::tabs::tab_item_node(ctx.host_key, idx) == sub)
+                        })
+                        .or(Some(state.active.min(count - 1))),
+                    _ => None,
+                };
+                if let Some(idx) = next {
+                    state.activate(&desc, idx);
+                    state.snap(&desc);
+                    WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
+                } else {
+                    WidgetReduceOutcome::ignored()
+                }
+            }
+            _ => WidgetReduceOutcome::ignored(),
+        }
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let idle_sub = ControlState {
+            disabled: control.disabled,
+            ..ControlState::default()
+        };
+        crate::tabs::emit_tabs_with_control_states(
+            node,
+            &desc,
+            state,
+            text_ctx,
+            |_idx| control,
+            |_idx| idle_sub,
+            idle_sub,
+        )
+    }
 }
 
 #[cfg(test)]

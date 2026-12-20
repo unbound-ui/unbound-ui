@@ -1127,6 +1127,137 @@ fn update_channel_deserializes_legacy_aliases_to_preview() {
     }
 }
 
+#[test]
+fn unified_network_and_update_enums_serde_aliases_custom_and_hash() {
+    use std::collections::HashSet;
+
+    use crate::model::{NetworkProfileMode, ProxyMode, ProxyProtocol, UpdateChannel};
+
+    // 1. NetworkProfileMode：snake_case 主格式 + PascalCase/旧变体 alias + Hash。
+    assert_eq!(
+        serde_json::to_value(NetworkProfileMode::Shared).unwrap(),
+        json!("shared")
+    );
+    assert_eq!(
+        serde_json::to_value(NetworkProfileMode::Independent).unwrap(),
+        json!("independent")
+    );
+    for raw in ["shared", "Shared"] {
+        let parsed: NetworkProfileMode = serde_json::from_value(json!(raw)).unwrap();
+        assert_eq!(parsed, NetworkProfileMode::Shared);
+    }
+    for raw in ["independent", "Independent", "app_override", "AppOverride"] {
+        let parsed: NetworkProfileMode = serde_json::from_value(json!(raw)).unwrap();
+        assert_eq!(parsed, NetworkProfileMode::Independent);
+    }
+    let mut profile_set = HashSet::new();
+    profile_set.insert(NetworkProfileMode::Shared);
+    profile_set.insert(NetworkProfileMode::Independent);
+    assert_eq!(profile_set.len(), 2);
+
+    // 2. ProxyMode：snake_case 主格式 + PascalCase/Auto alias + Hash。
+    assert_eq!(
+        serde_json::to_value(ProxyMode::System).unwrap(),
+        json!("system")
+    );
+    assert_eq!(
+        serde_json::to_value(ProxyMode::Direct).unwrap(),
+        json!("direct")
+    );
+    assert_eq!(
+        serde_json::to_value(ProxyMode::Manual).unwrap(),
+        json!("manual")
+    );
+    for raw in ["system", "System", "auto", "Auto"] {
+        let parsed: ProxyMode = serde_json::from_value(json!(raw)).unwrap();
+        assert_eq!(parsed, ProxyMode::System);
+    }
+    for raw in ["direct", "Direct"] {
+        let parsed: ProxyMode = serde_json::from_value(json!(raw)).unwrap();
+        assert_eq!(parsed, ProxyMode::Direct);
+    }
+    for raw in ["manual", "Manual"] {
+        let parsed: ProxyMode = serde_json::from_value(json!(raw)).unwrap();
+        assert_eq!(parsed, ProxyMode::Manual);
+    }
+    let mut proxy_mode_set = HashSet::new();
+    proxy_mode_set.insert(ProxyMode::System);
+    proxy_mode_set.insert(ProxyMode::Direct);
+    proxy_mode_set.insert(ProxyMode::Manual);
+    assert_eq!(proxy_mode_set.len(), 3);
+
+    // 3. ProxyProtocol：snake_case 主格式 + PascalCase alias + Hash。
+    assert_eq!(
+        serde_json::to_value(ProxyProtocol::Http).unwrap(),
+        json!("http")
+    );
+    assert_eq!(
+        serde_json::to_value(ProxyProtocol::Https).unwrap(),
+        json!("https")
+    );
+    assert_eq!(
+        serde_json::to_value(ProxyProtocol::Socks5).unwrap(),
+        json!("socks5")
+    );
+    for raw in ["http", "Http"] {
+        let parsed: ProxyProtocol = serde_json::from_value(json!(raw)).unwrap();
+        assert_eq!(parsed, ProxyProtocol::Http);
+    }
+    for raw in ["https", "Https"] {
+        let parsed: ProxyProtocol = serde_json::from_value(json!(raw)).unwrap();
+        assert_eq!(parsed, ProxyProtocol::Https);
+    }
+    for raw in ["socks5", "Socks5"] {
+        let parsed: ProxyProtocol = serde_json::from_value(json!(raw)).unwrap();
+        assert_eq!(parsed, ProxyProtocol::Socks5);
+    }
+    let mut proto_set = HashSet::new();
+    proto_set.insert(ProxyProtocol::Http);
+    proto_set.insert(ProxyProtocol::Https);
+    proto_set.insert(ProxyProtocol::Socks5);
+    assert_eq!(proto_set.len(), 3);
+
+    // 4. UpdateChannel：snake_case + PascalCase alias + Custom(String) 往返 + Hash。
+    assert_eq!(
+        serde_json::to_value(UpdateChannel::Stable).unwrap(),
+        json!("stable")
+    );
+    assert_eq!(
+        serde_json::to_value(UpdateChannel::Preview).unwrap(),
+        json!("preview")
+    );
+    for raw in ["stable", "Stable"] {
+        let parsed: UpdateChannel = serde_json::from_value(json!(raw)).unwrap();
+        assert_eq!(parsed, UpdateChannel::Stable);
+    }
+    for raw in [
+        "preview",
+        "Preview",
+        "beta",
+        "Beta",
+        "nightly",
+        "Nightly",
+        "prerelease",
+    ] {
+        let parsed: UpdateChannel = serde_json::from_value(json!(raw)).unwrap();
+        assert_eq!(parsed, UpdateChannel::Preview);
+    }
+    let custom = UpdateChannel::Custom("canary".to_owned());
+    assert_eq!(custom.as_str(), "canary");
+    let serialized_custom = serde_json::to_value(&custom).unwrap();
+    assert_eq!(serialized_custom, json!({ "custom": "canary" }));
+    let roundtrip_custom: UpdateChannel = serde_json::from_value(serialized_custom).unwrap();
+    assert_eq!(roundtrip_custom, custom);
+    let legacy_custom: UpdateChannel =
+        serde_json::from_value(json!({ "Custom": "canary" })).unwrap();
+    assert_eq!(legacy_custom, custom);
+    let mut channel_set = HashSet::new();
+    channel_set.insert(UpdateChannel::Stable);
+    channel_set.insert(UpdateChannel::Preview);
+    channel_set.insert(custom);
+    assert_eq!(channel_set.len(), 3);
+}
+
 // ============================================================================
 // 场景：防误拖拽设置模型、默认值单调性、钳制、单向迁移、重置与检索（#2448）
 // ============================================================================

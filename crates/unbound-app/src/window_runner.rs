@@ -1,7 +1,7 @@
 //! 窗口化应用宿主与运行器，将 [`AppRuntime`] 适配至 [`PlatformApp`]。
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rustc_hash::FxHashMap;
 use unbound_asset::{AssetId, AtlasPageId};
@@ -12,7 +12,7 @@ use unbound_gpu::device::{Gpu, GpuConfig, detect_rtss_vulkan_layer_loaded};
 use unbound_gpu::surface::{AcquireOutcome, Surface, Swapchain};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
 use unbound_gpu::{Camera, Renderer, SceneUpload};
-use unbound_math::Vec2;
+use unbound_math::{Rect, Vec2};
 use unbound_platform::backend::{Flow, PlatformApp, PlatformWindow};
 use unbound_platform::win32_frame::{FrameHitMetrics, WindowBackdropMaterial};
 use unbound_platform::window::{
@@ -36,8 +36,12 @@ use crate::control_plane::{
 use crate::theme_driver::{ThemeTransitionDriver, make_theme_snapshot_key};
 use crate::tray_menu_host::{TrayCustomMenuHost, TrayCustomMenuPresentResult, TrayMenuRenderFrame};
 use crate::window_host_core::{
-    ExternalGpuSlotMap, SignalWaker, VulkanWaitStrategy, WindowAppearanceHost, WindowGpuOpsContext,
-    WindowThrottleLifecycle, dispatch_platform_key_input, register_all_viewport_passes,
+    ExternalGpuSlotMap, VulkanWaitStrategy, WindowAppearanceHost, WindowGpuOpsContext,
+    WindowHostDriver, WindowThrottleLifecycle, dispatch_platform_key_input,
+    drive_accessibility_action, drive_accessibility_update_for_window, drive_attach_waker,
+    drive_event, drive_frame, drive_next_wake, drive_take_pending_floating_syncs,
+    drive_take_popup_close_requests, drive_take_popup_sync_requests,
+    drive_take_window_close_requests, drive_take_window_request, register_all_viewport_passes,
     register_viewport_pass_factory, resolve_composite_alpha, resolve_frame_anim_dt,
     resolve_initial_backdrop_extension, sync_os_scale, translate_modifiers,
     translate_pointer_button, translate_tray_context_key, window_instance_extensions,
@@ -571,6 +575,200 @@ impl TrayMenuWindowSurface {
     }
 }
 
+/// 贴边窗口控制按钮标准逻辑宽度（对齐 Win11 Fluent 规范）。
+const TITLE_BAR_CAPTION_WIDTH: f32 = 46.0;
+/// 标题栏在极窄窗口下尽量保留的最小拖拽宽度。
+const TITLE_BAR_MIN_DRAG_WIDTH: f32 = 48.0;
+/// 标题栏左侧图标内边距。
+const TITLE_BAR_LEFT_PADDING: f32 = 12.0;
+/// 标题栏左侧应用图标逻辑尺寸。
+const TITLE_BAR_ICON_SIZE: f32 = 16.0;
+
+/// 宿主级自绘标题栏精简配置（用于 [`WindowedRunner`] 热区命中与双击最大化接缝）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TitleBarConfig {
+    /// 是否启用自绘标题栏命中与窗口控制。
+    pub enabled: bool,
+    /// 标题栏逻辑像素高度（运行时钳制至 `>= 24.0`）。
+    pub height: f32,
+    /// 是否在标题栏左侧预留 16×16 应用图标区域。
+    pub show_icon: bool,
+    /// 是否显示最小化按钮。
+    pub show_minimize: bool,
+    /// 是否显示最大化/还原按钮并启用双击最大化与 Win11 Snap Layout（`HTMAXBUTTON`）。
+    pub show_maximize: bool,
+    /// 是否显示关闭按钮。
+    pub show_close: bool,
+}
+
+impl Default for TitleBarConfig {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TitleBarConfig {
+    /// 创建默认标题栏配置（32px 高、三键全开、展示左侧图标）。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            enabled: true,
+            height: 32.0,
+            show_icon: true,
+            show_minimize: true,
+            show_maximize: true,
+            show_close: true,
+        }
+    }
+}
+
+/// 自绘标题栏几何计算结果（严格对齐 Win11 `46×32` 贴边三键与最小 `48px` 拖拽区）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TitleBarRegions {
+    /// 整条标题栏包围盒。
+    pub bar: Rect,
+    /// 可拖拽空白区域（宽度足够时保留至少 `48px`）。
+    pub drag: Rect,
+    /// 左侧 16×16 应用图标矩形（启用且空间充足时有效）。
+    pub icon: Option<Rect>,
+    /// 最小化按钮矩形。
+    pub min_btn: Rect,
+    /// 最大化 / 还原按钮矩形。
+    pub max_btn: Rect,
+    /// 关闭按钮矩形（右缘贴边）。
+    pub close_btn: Rect,
+}
+
+impl TitleBarRegions {
+    /// 按 [`TitleBarConfig`] 与启动画面状态计算标题栏各区域几何。
+    #[must_use]
+    pub fn compute_for_config(width: f32, config: &TitleBarConfig, splash_showing: bool) -> Self {
+        Self::compute_with_buttons(
+            width,
+            config.height,
+            config.show_icon && !splash_showing,
+            config.show_minimize,
+            config.show_maximize,
+            config.show_close,
+        )
+    }
+
+    /// 按自定义按钮显隐与高度计算标题栏各区域几何（隐藏按钮宽度归零，其余按钮贴齐右缘）。
+    #[must_use]
+    pub fn compute_with_buttons(
+        width: f32,
+        height: f32,
+        show_icon: bool,
+        show_minimize: bool,
+        show_maximize: bool,
+        show_close: bool,
+    ) -> Self {
+        let w = width.max(0.0);
+        let h = height.max(24.0);
+        let bar = Rect::new(0.0, 0.0, w, h);
+
+        let btn_w = TITLE_BAR_CAPTION_WIDTH;
+        let mut cursor_x = w;
+        let close_btn = if show_close {
+            let bx = (cursor_x - btn_w).max(0.0);
+            let bw = (cursor_x - bx).max(0.0);
+            cursor_x = bx;
+            Rect::new(bx, 0.0, bw, h)
+        } else {
+            Rect::new(cursor_x, 0.0, 0.0, h)
+        };
+        let max_btn = if show_maximize {
+            let bx = (cursor_x - btn_w).max(0.0);
+            let bw = (cursor_x - bx).max(0.0);
+            cursor_x = bx;
+            Rect::new(bx, 0.0, bw, h)
+        } else {
+            Rect::new(cursor_x, 0.0, 0.0, h)
+        };
+        let min_btn = if show_minimize {
+            let bx = (cursor_x - btn_w).max(0.0);
+            let bw = (cursor_x - bx).max(0.0);
+            cursor_x = bx;
+            Rect::new(bx, 0.0, bw, h)
+        } else {
+            Rect::new(cursor_x, 0.0, 0.0, h)
+        };
+
+        let caption_total = (w - cursor_x).max(0.0);
+        let drag_w = (w - caption_total)
+            .max(TITLE_BAR_MIN_DRAG_WIDTH.min(w))
+            .min(w);
+        let drag = Rect::new(0.0, 0.0, drag_w, h);
+
+        let icon = if show_icon && drag_w >= TITLE_BAR_LEFT_PADDING + TITLE_BAR_ICON_SIZE + 8.0 {
+            Some(Rect::new(
+                TITLE_BAR_LEFT_PADDING,
+                ((h - TITLE_BAR_ICON_SIZE) * 0.5).max(0.0),
+                TITLE_BAR_ICON_SIZE,
+                TITLE_BAR_ICON_SIZE,
+            ))
+        } else {
+            None
+        };
+
+        Self {
+            bar,
+            drag,
+            icon,
+            min_btn,
+            max_btn,
+            close_btn,
+        }
+    }
+}
+
+/// 标题栏命中动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleBarHit {
+    /// 最小化窗口。
+    Minimize,
+    /// 切换最大化 / 还原。
+    ToggleMaximize,
+    /// 关闭窗口。
+    Close,
+    /// 空白拖拽区（支持拖动、双击最大化与右键系统菜单）。
+    Drag,
+}
+
+impl TitleBarHit {
+    /// 是否属于右上角窗口控制按钮之一。
+    #[must_use]
+    pub const fn is_caption_button(self) -> bool {
+        matches!(self, Self::Minimize | Self::ToggleMaximize | Self::Close)
+    }
+}
+
+fn rect_contains(r: Rect, x: f32, y: f32) -> bool {
+    r.size.x > 0.0
+        && r.size.y > 0.0
+        && x >= r.origin.x
+        && x < r.origin.x + r.size.x
+        && y >= r.origin.y
+        && y < r.origin.y + r.size.y
+}
+
+/// 判定逻辑坐标 `(x, y)` 命中的标题栏区域。
+#[must_use]
+pub fn hit_test_title_bar(regions: TitleBarRegions, x: f32, y: f32) -> Option<TitleBarHit> {
+    if !rect_contains(regions.bar, x, y) {
+        return None;
+    }
+    if rect_contains(regions.close_btn, x, y) {
+        Some(TitleBarHit::Close)
+    } else if rect_contains(regions.max_btn, x, y) {
+        Some(TitleBarHit::ToggleMaximize)
+    } else if rect_contains(regions.min_btn, x, y) {
+        Some(TitleBarHit::Minimize)
+    } else {
+        Some(TitleBarHit::Drag)
+    }
+}
+
 /// 驱动 [`AppRuntime`] 的通用窗口化宿主适配器。
 pub struct WindowedRunner<A: Application> {
     runtime: AppRuntime<A>,
@@ -715,6 +913,22 @@ pub struct WindowedRunner<A: Application> {
     preloaded_font_db: Option<std::thread::JoinHandle<()>>,
     /// 首帧呈现后一次性后台能力（Tier 1 管线预热与全量系统字体扫描）是否已触发。
     post_present_warmup_triggered: bool,
+    /// 可选的单窗口同宿启动画面状态机（ADR-0070）。
+    splash_controller: Option<crate::splash::SplashController>,
+    /// 与启动画面配对的线程安全就绪句柄。
+    startup_handle: Option<crate::splash::StartupHandle>,
+    /// 供启动画面定时器唤醒事件循环的平台 waker 副本。
+    splash_waker: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// 启动画面唤醒定时器是否已派发。
+    splash_timer_spawned: bool,
+    /// 可选的宿主级自定义标题栏命中与窗口控制配置。
+    title_bar_config: Option<TitleBarConfig>,
+    /// 当前悬停的自绘标题栏控制按钮。
+    hovered_caption: Option<TitleBarHit>,
+    /// 当前按下的自绘标题栏控制按钮。
+    pressed_caption: Option<TitleBarHit>,
+    /// 最近一次在标题栏空白拖拽区按下的时间戳与逻辑坐标（用于双击最大化判定）。
+    last_title_press: Option<(Instant, Vec2)>,
 }
 
 impl<A: Application> WindowedRunner<A> {
@@ -850,7 +1064,169 @@ impl<A: Application> WindowedRunner<A> {
             preloaded_gpu_ready: None,
             preloaded_font_db: None,
             post_present_warmup_triggered: false,
+            splash_controller: None,
+            startup_handle: None,
+            splash_waker: None,
+            splash_timer_spawned: false,
+            title_bar_config: None,
+            hovered_caption: None,
+            pressed_caption: None,
+            last_title_press: None,
         }
+    }
+
+    /// 注入单窗口同宿启动画面状态机与配对就绪句柄（ADR-0070）。
+    #[must_use]
+    pub fn with_splash_controller(
+        mut self,
+        controller: crate::splash::SplashController,
+        startup_handle: crate::splash::StartupHandle,
+    ) -> Self {
+        self.splash_controller = Some(controller);
+        self.startup_handle = Some(startup_handle);
+        self
+    }
+
+    /// 只读访问已注入的启动画面状态机。
+    #[must_use]
+    pub const fn splash_controller(&self) -> Option<&crate::splash::SplashController> {
+        self.splash_controller.as_ref()
+    }
+
+    /// 可变访问已注入的启动画面状态机。
+    pub fn splash_controller_mut(&mut self) -> Option<&mut crate::splash::SplashController> {
+        self.splash_controller.as_mut()
+    }
+
+    /// 查询当前启动画面是否处于展示阶段。
+    #[must_use]
+    pub fn splash_is_showing(&self) -> bool {
+        self.splash_controller
+            .as_ref()
+            .is_some_and(crate::splash::SplashController::is_showing)
+    }
+
+    /// 注入宿主级自定义标题栏配置（开启标题栏热区命中、双击最大化与按钮控制）。
+    #[must_use]
+    pub fn with_title_bar_config(mut self, config: TitleBarConfig) -> Self {
+        self.title_bar_config = Some(config);
+        self
+    }
+
+    /// 只读访问宿主级自定义标题栏配置。
+    #[must_use]
+    pub const fn title_bar_config(&self) -> Option<&TitleBarConfig> {
+        self.title_bar_config.as_ref()
+    }
+
+    /// 按当前标题栏配置与启动画面状态计算指定逻辑宽度下的标题栏区域几何。
+    #[must_use]
+    pub fn title_bar_regions(&self, width: f32) -> Option<TitleBarRegions> {
+        let cfg = self.title_bar_config.as_ref()?;
+        if !cfg.enabled {
+            return None;
+        }
+        Some(TitleBarRegions::compute_for_config(
+            width,
+            cfg,
+            self.splash_is_showing(),
+        ))
+    }
+
+    /// 按当前标题栏配置对逻辑坐标 `(x, y)` 执行命中测试。
+    #[must_use]
+    pub fn hit_test_title_bar_at(&self, x: f32, y: f32, width: f32) -> Option<TitleBarHit> {
+        let regions = self.title_bar_regions(width)?;
+        hit_test_title_bar(regions, x, y)
+    }
+
+    /// 返回当前悬停的标题栏控制按钮。
+    #[must_use]
+    pub const fn hovered_caption(&self) -> Option<TitleBarHit> {
+        self.hovered_caption
+    }
+
+    /// 返回当前按下的标题栏控制按钮。
+    #[must_use]
+    pub const fn pressed_caption(&self) -> Option<TitleBarHit> {
+        self.pressed_caption
+    }
+
+    /// 覆盖窗口应用图标（用于门面层传入自定义 [`crate::icon::AppIcon`]）。
+    #[must_use]
+    pub fn with_app_icon(mut self, icon: crate::icon::AppIcon) -> Self {
+        self.app_icon = icon;
+        self
+    }
+
+    /// 复用已创建的启动期里程碑追踪器（ADR-0096）。
+    #[must_use]
+    pub fn with_startup_trace(mut self, trace: crate::startup_trace::StartupTrace) -> Self {
+        self.startup_trace = trace;
+        self
+    }
+
+    /// 配置是否启用首帧呈现后延迟显窗（ADR-0070 零白屏保护）。
+    #[must_use]
+    pub const fn with_deferred_show_on_first_frame(mut self, enabled: bool) -> Self {
+        self.deferred_show_on_first_frame = enabled;
+        self
+    }
+
+    /// 注入与原生建窗并发重叠的后台 `Gpu::new` 预热线程句柄（ADR-0096）。
+    #[must_use]
+    pub fn with_preloaded_gpu(
+        mut self,
+        handle: std::thread::JoinHandle<Result<Gpu, unbound_gpu::GpuError>>,
+    ) -> Self {
+        self.preloaded_gpu = Some(handle);
+        self
+    }
+
+    /// 注入在建窗前已完成收敛的预热 `Gpu` 结果（避免重复创建设备，ADR-0096）。
+    #[must_use]
+    pub fn with_preloaded_gpu_ready(mut self, ready: Result<Gpu, unbound_gpu::GpuError>) -> Self {
+        self.preloaded_gpu_ready = Some(ready);
+        self
+    }
+
+    /// 注入与原生建窗并发重叠的后台 `SharedFontDb` 预热线程句柄（ADR-0096）。
+    #[must_use]
+    pub fn with_preloaded_font_db(mut self, handle: std::thread::JoinHandle<()>) -> Self {
+        self.preloaded_font_db = Some(handle);
+        self
+    }
+
+    fn spawn_splash_wake_timer(&mut self) {
+        if self.splash_timer_spawned {
+            return;
+        }
+        let Some(splash) = self.splash_controller.as_ref() else {
+            return;
+        };
+        if !splash.is_active() {
+            return;
+        }
+        let Some(waker) = self.splash_waker.clone() else {
+            return;
+        };
+        self.splash_timer_spawned = true;
+        let min_duration = splash.config().min_duration;
+        let max_timeout = splash.config().max_timeout;
+        let handle = self.startup_handle.clone();
+        let _ = std::thread::Builder::new()
+            .name(String::from("unbound-splash-timer"))
+            .spawn(move || {
+                if !min_duration.is_zero() {
+                    std::thread::sleep(min_duration);
+                }
+                waker();
+                let not_ready = handle.as_ref().is_none_or(|h| !h.is_ready());
+                if !max_timeout.is_zero() && max_timeout > min_duration && not_ready {
+                    std::thread::sleep(max_timeout.saturating_sub(min_duration));
+                    waker();
+                }
+            });
     }
 
     /// 注册原生窗口句柄（Win32 `HWND`）就绪时的回调函数。
@@ -3055,19 +3431,128 @@ const fn is_internal_drag_kind(kind: unbound_workspace::ActiveDragKind) -> bool 
     )
 }
 
-/// 计算原生窗口的 DPI 缩放因子与逻辑像素尺寸（供无障碍出口物理坐标换算与根节点回填）。
-fn window_a11y_metrics(window: &NativeWindow) -> (f32, (f32, f32)) {
-    let raw_scale = window.scale_factor() as f32;
-    let scale = if raw_scale.is_finite() && raw_scale > 0.0 {
-        raw_scale
-    } else {
-        1.0
-    };
-    let phys = window.inner_size();
-    (
-        scale,
-        (phys.width as f32 / scale, phys.height as f32 / scale),
-    )
+impl<A: Application> WindowHostDriver for WindowedRunner<A> {
+    type App = A;
+
+    fn is_popup_window(&self, window: &NativeWindow) -> bool {
+        self.resolve_popup_id(window).is_some()
+    }
+
+    fn is_prewarmed_tray_window(&self, window_id: WindowId) -> bool {
+        self.tray_menu_host.is_prewarmed_window(window_id)
+    }
+
+    fn resolve_devtools_host_runtime_mut(
+        &mut self,
+        window_id: WindowId,
+    ) -> Option<(&mut AppRuntime<Self::App>, &str)> {
+        if self
+            .devtools_window
+            .as_ref()
+            .is_some_and(|surf| surf.window_id() == window_id)
+        {
+            Some((&mut self.runtime, self.control_title.as_str()))
+        } else {
+            None
+        }
+    }
+
+    fn resolve_host_runtime_mut(
+        &mut self,
+        _window_id: WindowId,
+    ) -> Option<(&mut AppRuntime<Self::App>, &str)> {
+        Some((&mut self.runtime, self.control_title.as_str()))
+    }
+
+    fn on_attach_waker(&mut self, waker: &Arc<dyn Fn() + Send + Sync>) {
+        #[cfg(feature = "control-plane")]
+        self.ensure_control_gateway_started(Some(Arc::clone(waker)));
+        #[cfg(not(feature = "control-plane"))]
+        let _ = waker;
+    }
+
+    fn for_each_runtime_mut(&mut self, mut f: impl FnMut(&mut AppRuntime<Self::App>)) {
+        f(&mut self.runtime);
+    }
+
+    fn has_urgent_wake(&self) -> bool {
+        self.deferred_reveal.is_pending()
+            || self.deferred_hide.is_pending()
+            || self.content_shield.requires_high_priority_redraw()
+    }
+
+    fn next_runtime_wake_at(&self, _now: Instant) -> Option<Instant> {
+        self.runtime
+            .next_wake_in()
+            .map(|delay| self.last_frame + delay)
+    }
+
+    fn take_pending_popup_syncs_slot(&mut self) -> Vec<(u64, PopupWindowConfig)> {
+        core::mem::take(&mut self.pending_popup_syncs)
+    }
+
+    fn take_pending_popup_closes_slot(&mut self) -> Vec<u64> {
+        core::mem::take(&mut self.pending_popup_closes)
+    }
+
+    fn has_gpu_surface_for_aux_windows(&self) -> bool {
+        self.surface.is_some()
+    }
+
+    fn take_pending_devtools_window_request(&mut self) -> Option<WindowConfig> {
+        if self.runtime.devtools_wants_undocked_window()
+            && self.devtools_window.is_none()
+            && !self.devtools_window_pending
+        {
+            let token = WindowLaunchToken::next();
+            self.devtools_window_pending = true;
+            return Some(
+                crate::devtools_window::devtools_window_config(&self.control_title)
+                    .with_launch_token(token),
+            );
+        }
+        None
+    }
+
+    fn take_pending_tray_prewarm_request(&mut self) -> Option<WindowConfig> {
+        if self.tray_menu_host.should_prewarm(
+            self.runtime.has_live_tray(),
+            self.runtime.supports_custom_menu(),
+        ) {
+            let token = WindowLaunchToken::next();
+            self.tray_menu_host.mark_prewarm_requested(token);
+            return Some(TrayCustomMenuHost::prewarm_window_config().with_launch_token(token));
+        }
+        None
+    }
+
+    fn take_pending_window_closes_slot(&mut self) -> Vec<WindowId> {
+        let mut closes = Vec::new();
+        if let Some(wid) = self.pending_tray_menu_close.take() {
+            closes.push(wid);
+        }
+        if let Some(wid) = self.pending_devtools_close.take() {
+            closes.push(wid);
+        }
+        closes
+    }
+
+    fn take_pending_floating_syncs_slot(&mut self) -> Vec<(WindowId, FloatingLiveSync)> {
+        self.pending_tray_menu_sync.take().into_iter().collect()
+    }
+
+    fn handle_host_event(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        event: PlatformEvent,
+    ) -> Flow {
+        self.handle_window_event(state, window, event)
+    }
+
+    fn handle_host_frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
+        self.handle_window_frame(state, window)
+    }
 }
 
 impl<A: Application> PlatformApp for WindowedRunner<A> {
@@ -3079,28 +3564,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         &mut self,
         window: &NativeWindow,
     ) -> Option<accesskit::TreeUpdate> {
-        // 轻量原生弹出窗的语义已由宿主树 `overlay.a11y` 统一表达，避免重复建树。
-        if self.resolve_popup_id(window).is_some() {
-            return None;
-        }
-        let win_id = WindowId(window.id().0 as u64);
-        if self.tray_menu_host.is_prewarmed_window(win_id) {
-            return None;
-        }
-        let (scale, logical_size) = window_a11y_metrics(window);
-        if self
-            .devtools_window
-            .as_ref()
-            .is_some_and(|surf| surf.window_id() == win_id)
-        {
-            let dt_title =
-                crate::devtools_window::devtools_window_config(&self.control_title).title;
-            return self
-                .runtime
-                .take_devtools_accessibility_update(scale, &dt_title, logical_size);
-        }
-        self.runtime
-            .take_accessibility_update_for_window(scale, &self.control_title, logical_size)
+        drive_accessibility_update_for_window(self, window)
     }
 
     fn accessibility_action(
@@ -3109,42 +3573,15 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         window: &NativeWindow,
         request: unbound_platform::A11yRequest,
     ) -> Flow {
-        let win_id = WindowId(window.id().0 as u64);
-        if self
-            .devtools_window
-            .as_ref()
-            .is_some_and(|surf| surf.window_id() == win_id)
-        {
-            if self.runtime.handle_undocked_devtools_a11y_action(
-                request.node,
-                request.action,
-                request.value,
-            ) {
-                state.pacer.note_activity(Instant::now());
-                window.request_redraw();
-            }
-            return Flow::Continue;
-        }
-        if self.resolve_popup_id(window).is_some()
-            || self.tray_menu_host.is_prewarmed_window(win_id)
-        {
-            return Flow::Continue;
-        }
-        let dirty = self
-            .runtime
-            .a11y(request.node, request.action, request.value);
-        if dirty != DirtyFlags::NONE {
-            state.pacer.note_activity(Instant::now());
-            window.request_redraw();
-        }
-        Flow::Continue
+        drive_accessibility_action(self, state, window, request)
     }
 
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
-        #[cfg(feature = "control-plane")]
-        self.ensure_control_gateway_started(Some(Arc::clone(&waker)));
-        crate::console_capture::ConsoleLogStore::global().register_waker(Arc::downgrade(&waker));
-        self.runtime.set_waker(Arc::new(SignalWaker(waker)));
+        if let Some(handle) = &self.startup_handle {
+            handle.bind_waker(Arc::clone(&waker));
+        }
+        self.splash_waker = Some(Arc::clone(&waker));
+        drive_attach_waker(self, waker);
     }
 
     fn is_internal_drag_active(&self) -> bool {
@@ -3179,64 +3616,27 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
     }
 
     fn next_wake(&self) -> Option<Instant> {
-        if self.deferred_reveal.is_pending()
-            || self.deferred_hide.is_pending()
-            || self.content_shield.requires_high_priority_redraw()
-        {
-            return Some(Instant::now());
-        }
-        self.runtime
-            .next_wake_in()
-            .map(|delay| self.last_frame + delay)
+        drive_next_wake(self)
     }
 
     fn take_popup_sync_requests(&mut self) -> Vec<(u64, PopupWindowConfig)> {
-        core::mem::take(&mut self.pending_popup_syncs)
+        drive_take_popup_sync_requests(self)
     }
 
     fn take_window_request(&mut self) -> Option<WindowConfig> {
-        if self.surface.is_some()
-            && self.runtime.devtools_wants_undocked_window()
-            && self.devtools_window.is_none()
-            && !self.devtools_window_pending
-        {
-            let token = WindowLaunchToken::next();
-            self.devtools_window_pending = true;
-            return Some(
-                crate::devtools_window::devtools_window_config(&self.control_title)
-                    .with_launch_token(token),
-            );
-        }
-        if self.surface.is_some()
-            && self.tray_menu_host.should_prewarm(
-                self.runtime.has_live_tray(),
-                self.runtime.supports_custom_menu(),
-            )
-        {
-            let token = WindowLaunchToken::next();
-            self.tray_menu_host.mark_prewarm_requested(token);
-            return Some(TrayCustomMenuHost::prewarm_window_config().with_launch_token(token));
-        }
-        None
+        drive_take_window_request(self)
     }
 
     fn take_window_close_requests(&mut self) -> Vec<WindowId> {
-        let mut closes = Vec::new();
-        if let Some(wid) = self.pending_tray_menu_close.take() {
-            closes.push(wid);
-        }
-        if let Some(wid) = self.pending_devtools_close.take() {
-            closes.push(wid);
-        }
-        closes
+        drive_take_window_close_requests(self)
     }
 
     fn take_pending_floating_syncs(&mut self) -> Vec<(WindowId, FloatingLiveSync)> {
-        self.pending_tray_menu_sync.take().into_iter().collect()
+        drive_take_pending_floating_syncs(self)
     }
 
     fn take_popup_close_requests(&mut self) -> Vec<u64> {
-        core::mem::take(&mut self.pending_popup_closes)
+        drive_take_popup_close_requests(self)
     }
 
     fn window_created(&mut self, state: &mut PlatformState, window: &NativeWindow) {
@@ -3546,7 +3946,68 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         self.last_frame = Instant::now();
     }
 
+    fn window_closing(&mut self, window: &NativeWindow) {
+        let win_id = WindowId(window.id().0 as u64);
+        if self
+            .devtools_window
+            .as_ref()
+            .is_some_and(|surf| surf.window_id() == win_id)
+        {
+            if let Some(mut surf) = self.devtools_window.take() {
+                surf.wait_all_in_flight_and_unbind_preview();
+                #[cfg(feature = "control-plane")]
+                if let Some(gw) = self.control_gateway.as_ref() {
+                    gw.unbind_undocked_devtools_host(win_id.0);
+                }
+                surf.destroy();
+            }
+            self.devtools_window_pending = false;
+            self.runtime.reset_undocked_devtools_accessibility();
+            if self.runtime.devtools_wants_undocked_window() {
+                self.runtime.inspector_mut().close();
+            }
+            return;
+        }
+        if self.tray_menu_host.unbind_prewarmed_window(win_id) {
+            if let Some(tray_surface) = self.tray_menu_surface.take() {
+                tray_surface.destroy();
+            }
+            self.pending_tray_menu_sync = None;
+            self.tray_menu_shown = false;
+            self.tray_menu_last_rect = None;
+            self.tray_menu_dirty = false;
+            return;
+        }
+        if let Some(popup_id) = self
+            .native_popup_windows
+            .remove(&win_id)
+            .or_else(|| self.resolve_popup_id(window))
+        {
+            let _ = self.popup_host.close_popup(popup_id);
+            return;
+        }
+        if self.primary_window_id.is_some_and(|pid| pid != win_id) {
+            return;
+        }
+        self.destroy_vulkan();
+    }
+
     fn event(
+        &mut self,
+        state: &mut PlatformState,
+        window: &NativeWindow,
+        event: PlatformEvent,
+    ) -> Flow {
+        drive_event(self, state, window, event)
+    }
+
+    fn frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
+        drive_frame(self, state, window)
+    }
+}
+
+impl<A: Application> WindowedRunner<A> {
+    fn handle_window_event(
         &mut self,
         state: &mut PlatformState,
         window: &NativeWindow,
@@ -3796,15 +4257,99 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             PlatformEvent::CursorMoved { x, y } => {
                 let effective_scale = self.runtime.context().effective_scale();
                 self.pointer = Vec2::new(x as f32 / effective_scale, y as f32 / effective_scale);
-                let dirty = self.runtime.pointer_move(self.pointer);
-                let _ =
-                    crate::apply_pointer_move_frame_pacing(&mut state.pacer, dirty, Instant::now());
+                let mut caption_changed = false;
+                let viewport_w = self.runtime.context().viewport.x;
+                if let Some(regions) = self.title_bar_regions(viewport_w) {
+                    let new_hover = hit_test_title_bar(regions, self.pointer.x, self.pointer.y)
+                        .filter(|hit| hit.is_caption_button());
+                    if new_hover != self.hovered_caption {
+                        self.hovered_caption = new_hover;
+                        caption_changed = true;
+                    }
+                }
+                if !self.splash_is_showing() {
+                    let dirty = self.runtime.pointer_move(self.pointer);
+                    let _ = crate::apply_pointer_move_frame_pacing(
+                        &mut state.pacer,
+                        dirty,
+                        Instant::now(),
+                    );
+                }
+                if caption_changed {
+                    state.pacer.note_dirty();
+                }
             }
             PlatformEvent::MouseInput {
                 state: input_state,
                 button,
             } => {
-                if let Some(btn) = translate_pointer_button(button) {
+                let viewport_w = self.runtime.context().viewport.x;
+                if input_state == ButtonState::Pressed
+                    && button == MouseButton::Right
+                    && let Some(regions) = self.title_bar_regions(viewport_w)
+                    && hit_test_title_bar(regions, self.pointer.x, self.pointer.y)
+                        == Some(TitleBarHit::Drag)
+                {
+                    let scale = os_scale.max(1.0);
+                    window.show_system_menu(Some((self.pointer.x / scale, self.pointer.y / scale)));
+                    return Flow::Continue;
+                }
+                if input_state == ButtonState::Pressed
+                    && button == MouseButton::Left
+                    && let Some(cfg) = self.title_bar_config
+                    && let Some(regions) = self.title_bar_regions(viewport_w)
+                    && let Some(hit) = hit_test_title_bar(regions, self.pointer.x, self.pointer.y)
+                {
+                    match hit {
+                        TitleBarHit::Close
+                        | TitleBarHit::Minimize
+                        | TitleBarHit::ToggleMaximize => {
+                            self.pressed_caption = Some(hit);
+                            state.pacer.note_dirty();
+                            return Flow::Continue;
+                        }
+                        TitleBarHit::Drag => {
+                            let now = Instant::now();
+                            let is_double = cfg.show_maximize
+                                && self.last_title_press.is_some_and(|(prev_t, prev_p)| {
+                                    now.duration_since(prev_t) <= Duration::from_millis(400)
+                                        && (self.pointer - prev_p).length() <= 6.0
+                                });
+                            if is_double {
+                                self.last_title_press = None;
+                                window.set_maximized(!window.is_maximized());
+                                state.pacer.request_frame(now);
+                            } else {
+                                self.last_title_press = Some((now, self.pointer));
+                                let _ = window.drag_window();
+                            }
+                            return Flow::Continue;
+                        }
+                    }
+                }
+                if input_state == ButtonState::Released
+                    && button == MouseButton::Left
+                    && let Some(pressed) = self.pressed_caption.take()
+                {
+                    let released_hit = self.title_bar_regions(viewport_w).and_then(|regions| {
+                        hit_test_title_bar(regions, self.pointer.x, self.pointer.y)
+                    });
+                    if released_hit == Some(pressed) {
+                        match pressed {
+                            TitleBarHit::Close => return Flow::Exit,
+                            TitleBarHit::Minimize => window.set_minimized(true),
+                            TitleBarHit::ToggleMaximize => {
+                                window.set_maximized(!window.is_maximized());
+                            }
+                            TitleBarHit::Drag => {}
+                        }
+                    }
+                    state.pacer.note_dirty();
+                    return Flow::Continue;
+                }
+                if !self.splash_is_showing()
+                    && let Some(btn) = translate_pointer_button(button)
+                {
                     if input_state == ButtonState::Pressed {
                         self.runtime.pointer_down(self.pointer, btn);
                     } else {
@@ -4169,11 +4714,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         Flow::Continue
     }
 
-    fn frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
-        if self.resolve_popup_id(window).is_some() {
-            state.pacer.set_animating(false);
-            return Flow::Continue;
-        }
+    fn handle_window_frame(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
         let win_id = WindowId(window.id().0 as u64);
         if self
             .devtools_window
@@ -4600,7 +5141,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     || !report.atlas_uploads.is_empty(),
                 has_pending_window_transition_or_splash: self.deferred_reveal.is_pending()
                     || self.deferred_hide.is_pending()
-                    || self.content_shield.requires_high_priority_redraw(),
+                    || self.content_shield.requires_high_priority_redraw()
+                    || self.splash_is_showing(),
                 has_pending_render_capture: self.runtime.render_captures().is_armed()
                     || self.runtime.has_pending_post_frame_roi_capture_work(),
             });
@@ -4867,6 +5409,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                             frame_presented = true;
                             if !self.first_frame_presented {
                                 self.first_frame_presented = true;
+                                self.spawn_splash_wake_timer();
                                 if self.deferred_show_on_first_frame {
                                     self.deferred_show_on_first_frame = false;
                                     window.set_visible(true);
@@ -4972,7 +5515,22 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         }
 
         if let Some(metrics) = &self.frame_metrics {
-            sync_caption_hit_contract(&self.runtime, metrics, os_scale);
+            if let Some(cfg) = self.title_bar_config {
+                let eff = self.runtime.context().effective_scale();
+                let max_rect = if cfg.enabled && cfg.show_maximize {
+                    let regions = TitleBarRegions::compute_for_config(
+                        self.runtime.context().viewport.x,
+                        &cfg,
+                        self.splash_is_showing(),
+                    );
+                    (regions.max_btn.size.x > 0.0).then_some(regions.max_btn)
+                } else {
+                    None
+                };
+                metrics.apply_caption_hit_contract(max_rect, eff, os_scale);
+            } else {
+                sync_caption_hit_contract(&self.runtime, metrics, os_scale);
+            }
         }
 
         self.sync_devtools_window_lifecycle();
@@ -5012,52 +5570,6 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             return Flow::Exit;
         }
         Flow::Continue
-    }
-
-    fn window_closing(&mut self, window: &NativeWindow) {
-        let win_id = WindowId(window.id().0 as u64);
-        if self
-            .devtools_window
-            .as_ref()
-            .is_some_and(|surf| surf.window_id() == win_id)
-        {
-            if let Some(mut surf) = self.devtools_window.take() {
-                surf.wait_all_in_flight_and_unbind_preview();
-                #[cfg(feature = "control-plane")]
-                if let Some(gw) = self.control_gateway.as_ref() {
-                    gw.unbind_undocked_devtools_host(win_id.0);
-                }
-                surf.destroy();
-            }
-            self.devtools_window_pending = false;
-            self.runtime.reset_undocked_devtools_accessibility();
-            if self.runtime.devtools_wants_undocked_window() {
-                self.runtime.inspector_mut().close();
-            }
-            return;
-        }
-        if self.tray_menu_host.unbind_prewarmed_window(win_id) {
-            if let Some(tray_surface) = self.tray_menu_surface.take() {
-                tray_surface.destroy();
-            }
-            self.pending_tray_menu_sync = None;
-            self.tray_menu_shown = false;
-            self.tray_menu_last_rect = None;
-            self.tray_menu_dirty = false;
-            return;
-        }
-        if let Some(popup_id) = self
-            .native_popup_windows
-            .remove(&win_id)
-            .or_else(|| self.resolve_popup_id(window))
-        {
-            let _ = self.popup_host.close_popup(popup_id);
-            return;
-        }
-        if self.primary_window_id.is_some_and(|pid| pid != win_id) {
-            return;
-        }
-        self.destroy_vulkan();
     }
 }
 
@@ -6233,5 +6745,89 @@ mod tests {
         assert!(runner.deferred_reveal.is_cloak_before_reveal());
         assert!(runner.deferred_reveal.is_shield_protected());
         assert!(runner.next_wake().is_some());
+    }
+
+    #[test]
+    fn title_bar_config_and_hit_test_seam_respect_splash_and_buttons() {
+        let cfg = WindowConfig::default();
+        let mut runner =
+            WindowedRunner::new(DummyApp, &cfg).with_title_bar_config(TitleBarConfig {
+                enabled: true,
+                height: 40.0,
+                show_icon: true,
+                show_minimize: false,
+                show_maximize: true,
+                show_close: true,
+            });
+
+        let regions_opt = runner.title_bar_regions(1000.0);
+        assert!(regions_opt.is_some());
+        if let Some(regions) = regions_opt {
+            assert!(regions.icon.is_some());
+            assert_eq!(regions.min_btn.size.x, 0.0);
+            assert_eq!(regions.max_btn.size.x, 46.0);
+            assert_eq!(regions.close_btn.size.x, 46.0);
+        }
+        assert_eq!(
+            runner.hit_test_title_bar_at(980.0, 20.0, 1000.0),
+            Some(TitleBarHit::Close)
+        );
+        assert_eq!(
+            runner.hit_test_title_bar_at(930.0, 20.0, 1000.0),
+            Some(TitleBarHit::ToggleMaximize)
+        );
+        assert_eq!(
+            runner.hit_test_title_bar_at(200.0, 20.0, 1000.0),
+            Some(TitleBarHit::Drag)
+        );
+        assert_eq!(runner.hit_test_title_bar_at(200.0, 60.0, 1000.0), None);
+
+        // 注入活跃启动画面后，左侧应用图标自动隐藏但右上角按钮仍保持可达。
+        let now = Instant::now();
+        let splash = crate::splash::SplashController::new(
+            crate::splash::SplashConfig::enabled(),
+            now,
+            crate::MotionPolicy::normal(),
+        );
+        let handle = crate::splash::StartupHandle::default();
+        runner = runner.with_splash_controller(splash, handle);
+        assert!(runner.splash_is_showing());
+        let splash_regions_opt = runner.title_bar_regions(1000.0);
+        assert!(splash_regions_opt.is_some());
+        if let Some(splash_regions) = splash_regions_opt {
+            assert!(splash_regions.icon.is_none());
+        }
+        assert_eq!(
+            runner.hit_test_title_bar_at(980.0, 20.0, 1000.0),
+            Some(TitleBarHit::Close)
+        );
+
+        // 禁用标题栏后不再产生热区。
+        runner = runner.with_title_bar_config(TitleBarConfig {
+            enabled: false,
+            ..TitleBarConfig::default()
+        });
+        assert!(runner.title_bar_regions(1000.0).is_none());
+        assert_eq!(runner.hit_test_title_bar_at(980.0, 20.0, 1000.0), None);
+    }
+
+    #[test]
+    fn splash_controller_hook_toggles_showing_and_preserves_startup_flags() {
+        let now = Instant::now();
+        let splash = crate::splash::SplashController::new(
+            crate::splash::SplashConfig::disabled(),
+            now,
+            crate::MotionPolicy::normal(),
+        );
+        let handle = crate::splash::StartupHandle::default();
+        let runner = WindowedRunner::new(DummyApp, &WindowConfig::default())
+            .with_splash_controller(splash, handle)
+            .with_deferred_show_on_first_frame(true);
+
+        assert!(runner.splash_controller().is_some());
+        assert!(!runner.splash_is_showing());
+        assert!(runner.deferred_show_on_first_frame);
+        assert!(runner.preloaded_gpu.is_none());
+        assert!(runner.preloaded_font_db.is_none());
     }
 }

@@ -35,6 +35,8 @@ use crate::{
 };
 
 use accesskit::{Live, Role};
+use unbound_math::Vec2;
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome, attach_notice_selection_highlights};
 
 /// Toast 在屏幕上停留的默认时长（毫秒）。
 pub const TOAST_DURATION_MS: f32 = 4000.0;
@@ -2070,6 +2072,193 @@ pub fn render_toast_with_button_glyphs(
         details: if dismissing { None } else { details_hit },
         expand: if dismissing { None } else { expand_hit },
         copy: if dismissing { None } else { copy_hit },
+    }
+}
+
+impl UiWidget for ToastEntry {
+    type State = crate::copy_button::NoticeCopyState;
+
+    fn initial_state(&self) -> Self::State {
+        crate::copy_button::NoticeCopyState::new()
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let title = self.display_title();
+        let t = text_ctx.measure_line(&title, 13.5, 600);
+        let m = text_ctx.measure_line(&self.message, 12.0, 400);
+        let copy_pad = if self.copyable { 32.0 } else { 0.0 };
+        let action_pad = if self.action_label.is_some() {
+            84.0
+        } else {
+            0.0
+        };
+        let width = (t.x.max(m.x) + 100.0 + copy_pad + action_pad).max(260.0);
+        let height = self
+            .measure_height_with(width, |text, font_size, max_w| {
+                let weight = if font_size >= 13.0 { 600 } else { 400 };
+                let measured = text_ctx.measure_line(text, font_size, weight);
+                let line_h = measured.y.max(if font_size >= 13.0 { 18.0 } else { 16.0 });
+                let lines = (measured.x / max_w.max(1.0)).ceil().max(1.0);
+                lines * line_h
+            })
+            // 声明式挂载同样服从折叠 / 展开高度上限（视口相关上限由宿主布局阶段再夹紧）。
+            .min(self.max_height(f32::MAX))
+            .max(crate::toast::TOAST_COMPACT_HEIGHT);
+        Vec2::new(width, height)
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let offset_y = self.y_spring.value + self.layout_y_spring.value;
+        let shifted = Rect::new(
+            rect.origin.x,
+            rect.origin.y + offset_y,
+            rect.width(),
+            rect.height(),
+        );
+        if let WidgetInputEvent::PointerDown { pos, .. } = event
+            && self
+                .copy_rect(shifted)
+                .is_some_and(|r| r.contains_point(*pos))
+        {
+            let _ = state.queue_copy(self.copy_text());
+            return WidgetReduceOutcome::absorbed();
+        }
+        let max_scroll = self.max_body_scroll(shifted);
+        // 展开态正文可内滚时必须吞掉滚轮：既驱动内部偏移，也阻止穿透到宿主滚动区。
+        if let WidgetInputEvent::Wheel { delta } = event
+            && self.expanded
+            && max_scroll > 0.5
+            && delta.y.abs() > f32::EPSILON
+        {
+            let step = -delta.y * crate::toast::TOAST_WHEEL_STEP;
+            let _ = state.scroll_notice_body_by(step, self.body_scroll_y, max_scroll);
+            return WidgetReduceOutcome::consumed();
+        }
+        let scroll = self.effective_body_scroll(state.notice_body_scroll_y(), shifted);
+        let (full_text, mut lines) = self.wrapped_selectable_lines(shifted, scroll);
+        if scroll > 0.0 {
+            // 命中测试使用滚动后的行盒，与 [`crate::toast::emit_toast`] 的绘制位移保持一致。
+            let body_top = self.body_rect(shifted).origin.y;
+            for line in &mut lines {
+                if line.rect.origin.y >= body_top - 0.5 {
+                    line.rect.origin.y -= scroll;
+                }
+            }
+        }
+        let content_r = self.content_rect(shifted);
+        WidgetReduceOutcome::from_consumed(crate::selectable_text::reduce_notice_selection(
+            state, &full_text, &lines, content_r, event,
+        ))
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut entry = self.clone();
+        entry.copied = self.copied || state.is_copied();
+        // 状态侧滚轮偏移优先于描述符自带偏移，并夹紧到当前可滚上限。
+        let scroll = entry.effective_body_scroll(state.notice_body_scroll_y(), rect);
+        entry.body_scroll_y = scroll;
+        let (full_text, lines) = entry.wrapped_selectable_lines(rect, scroll);
+        let mut glyphs = Vec::new();
+        for line in &lines {
+            glyphs.extend(text_ctx.shape_line(
+                full_text.get(line.text_range.clone()).unwrap_or(""),
+                line.rect,
+                line.font_size,
+                line.weight,
+                AlignX::Left,
+                AlignY::Middle,
+            ));
+        }
+        let mut button_glyphs = Vec::new();
+        if let (Some(action_r), Some(label)) =
+            (entry.action_rect(rect), entry.action_label.as_deref())
+            && !label.is_empty()
+        {
+            button_glyphs.extend(text_ctx.shape_line(
+                label,
+                action_r,
+                12.0,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+            ));
+        }
+        if let (Some(details_r), Some(label)) =
+            (entry.details_rect(rect), entry.details_label.as_deref())
+        {
+            let text = if label.is_empty() {
+                "View details"
+            } else {
+                label
+            };
+            button_glyphs.extend(text_ctx.shape_line(
+                text,
+                details_r,
+                12.0,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+            ));
+        }
+        if let Some(expand_r) = entry.expand_rect(rect) {
+            button_glyphs.extend(text_ctx.shape_line(
+                entry.expand_label(),
+                expand_r,
+                12.0,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+            ));
+        }
+        let body_top = entry.body_rect(rect).origin.y;
+        let offset_y = entry.y_spring.value + entry.layout_y_spring.value;
+        let controls = entry
+            .control_states
+            .unwrap_or_else(|| crate::toast::ToastControlStates::card_only(control));
+        let mut out = crate::toast::render_toast_with_button_glyphs(
+            node,
+            &entry,
+            rect,
+            &glyphs,
+            &button_glyphs,
+            controls,
+        )
+        .output;
+        out.focusable = !control.disabled;
+        let shifted_lines: Vec<crate::selectable_text::SelectableTextLine> = lines
+            .into_iter()
+            .map(|mut l| {
+                l.rect.origin.y += if l.rect.origin.y >= body_top - 0.5 {
+                    offset_y - scroll
+                } else {
+                    offset_y
+                };
+                l
+            })
+            .collect();
+        attach_notice_selection_highlights(
+            node,
+            &mut out,
+            &full_text,
+            &shifted_lines,
+            state.selection(),
+            entry.opacity(),
+            text_ctx,
+        );
+        out
     }
 }
 

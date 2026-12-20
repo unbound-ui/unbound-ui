@@ -29,6 +29,7 @@ use crate::text_input::{
     TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, reduce_text_input,
 };
 use crate::{ControlState, WidgetOutput};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome};
 
 /// 单个选项。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1269,6 +1270,196 @@ pub fn emit_combobox_popup_with_placement(
     out
 }
 
+impl ComboboxDesc {
+    /// 创建无 Rect 的可搜索组合框描述符。
+    #[must_use]
+    pub fn options(items: Vec<crate::combobox::ComboItem>) -> Self {
+        Self::new(Rect::ZERO, items)
+    }
+
+    /// 设置占位文本。
+    #[must_use]
+    pub fn with_placeholder(mut self, placeholder: impl Into<String>) -> Self {
+        self.placeholder = placeholder.into();
+        self
+    }
+}
+
+impl UiWidget for ComboboxDesc {
+    type State = crate::combobox::ComboboxState;
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let viewport = desc
+            .viewport
+            .filter(|v| v.width() > 0.0 && v.height() > 0.0)
+            .unwrap_or_else(|| {
+                Rect::new(0.0, 0.0, rect.max().x.max(1280.0), rect.max().y.max(800.0))
+            });
+        Some(desc.layout_transition_snapshot(state, viewport))
+    }
+
+    fn initial_state(&self) -> Self::State {
+        crate::combobox::ComboboxState::new(self)
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let width = if self.rect.width() > 0.0 {
+            self.rect.width()
+        } else {
+            let max_text_w = self.measure_longest_display_width(text_ctx);
+            (max_text_w + crate::combobox::COMBO_TRIGGER_CHROME_X).clamp(
+                crate::combobox::COMBO_MIN_WIDTH,
+                crate::combobox::COMBO_MAX_WIDTH,
+            )
+        };
+        Vec2::new(
+            width,
+            self.rect
+                .height()
+                .max(unbound_theme::typography::geometry::INPUT_HEIGHT),
+        )
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        match event {
+            WidgetInputEvent::PointerDown { .. } => {
+                if state.is_open() {
+                    state.close();
+                } else {
+                    state.open(self);
+                }
+                WidgetReduceOutcome::consumed()
+            }
+            WidgetInputEvent::Command { id, .. } => {
+                use unbound_input::commands::builtin_commands as bc;
+                match id.as_str() {
+                    bc::DROPDOWN_OPEN if !state.is_open() => {
+                        state.open(self);
+                        WidgetReduceOutcome::consumed()
+                    }
+                    bc::DROPDOWN_CLOSE if state.is_open() => {
+                        state.close();
+                        WidgetReduceOutcome::consumed()
+                    }
+                    _ => {
+                        let key = match id.as_str() {
+                            bc::NAV_DOWN => crate::combobox::ComboboxKey::Down,
+                            bc::NAV_UP => crate::combobox::ComboboxKey::Up,
+                            bc::NAV_HOME => crate::combobox::ComboboxKey::Home,
+                            bc::NAV_END => crate::combobox::ComboboxKey::End,
+                            bc::NAV_CONFIRM => crate::combobox::ComboboxKey::Enter,
+                            bc::NAV_CANCEL => crate::combobox::ComboboxKey::Escape,
+                            _ => return WidgetReduceOutcome::ignored(),
+                        };
+                        let outcome = state.key(self, key);
+                        if let Some(idx) = outcome.committed {
+                            WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
+                        } else {
+                            WidgetReduceOutcome::from_consumed(outcome.handled)
+                        }
+                    }
+                }
+            }
+            _ => WidgetReduceOutcome::ignored(),
+        }
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let display = {
+            let txt = state.display_text(&desc);
+            if txt.is_empty() {
+                desc.placeholder.clone()
+            } else {
+                txt
+            }
+        };
+        let text_r = desc.text_rect();
+        let mut glyphs = text_ctx.shape_line_ellipsized(
+            &display,
+            text_r,
+            13.0,
+            400,
+            AlignX::Left,
+            AlignY::Middle,
+        );
+        let mut out =
+            crate::combobox::emit_combobox_trigger(node, &desc, state, control, &mut glyphs);
+        if !control.disabled {
+            let viewport = desc
+                .viewport
+                .filter(|v| v.width() > 0.0 && v.height() > 0.0)
+                .unwrap_or_else(|| {
+                    Rect::new(0.0, 0.0, rect.max().x.max(1280.0), rect.max().y.max(800.0))
+                });
+            if let Some(popup_layout) =
+                desc.compute_popup_layout_with_text_ctx(state, viewport, text_ctx)
+            {
+                let popup = popup_layout.popup_rect;
+                let list_x = popup_layout.list_viewport.origin.x + 8.0;
+                let list_w = (popup_layout.list_viewport.width() - 16.0).max(16.0);
+                let row_h = crate::combobox::COMBO_ROW;
+                let mut popup_glyphs = Vec::new();
+                for pos in popup_layout.first_visible..popup_layout.last_visible {
+                    let item_idx = state.filtered()[pos];
+                    let row_rect = Rect::new(
+                        list_x,
+                        popup_layout.list_viewport.origin.y + pos as f32 * row_h
+                            - popup_layout.scroll_y,
+                        list_w,
+                        row_h,
+                    );
+                    if let Some(item) = desc.items.get(item_idx) {
+                        popup_glyphs.extend(text_ctx.shape_line_ellipsized(
+                            &item.label,
+                            row_rect,
+                            13.0,
+                            400,
+                            AlignX::Left,
+                            AlignY::Middle,
+                        ));
+                    }
+                }
+                let mut popup_out = crate::combobox::emit_combobox_popup_with_placement(
+                    &desc,
+                    state,
+                    popup,
+                    popup_layout.chosen_placement,
+                    None,
+                    &mut popup_glyphs,
+                );
+                let per_node_overlay_key = crate::combobox::combobox_overlay_key(node);
+                for overlay in &mut popup_out.overlays {
+                    overlay.key = per_node_overlay_key;
+                }
+                out.overlays.extend(popup_out.overlays);
+                out.scroll_areas.extend(popup_out.scroll_areas);
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1650,7 +1841,7 @@ mod tests {
             .iter()
             .find(|p| (p.size[1] - COMBO_ROW).abs() < 0.01)
             .expect("combobox item row primitive");
-        assert_eq!(crate::f16::unpack_radii(item_prim.corner_radii), [4.0; 4]);
+        assert_eq!(unbound_math::f16::unpack_radii(item_prim.corner_radii), [4.0; 4]);
     }
 
     #[test]

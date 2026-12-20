@@ -735,10 +735,10 @@ pub fn profile_to_network_settings(
 ) -> NetworkSettingsState {
     let profile_mode = match mode {
         NetworkProfileMode::InheritShared => SettingsNetworkProfileMode::Shared,
-        NetworkProfileMode::AppOverride => SettingsNetworkProfileMode::AppOverride,
+        NetworkProfileMode::AppOverride => SettingsNetworkProfileMode::Independent,
     };
     let proxy_mode = match profile.proxy.mode {
-        ProxyMode::Auto => SettingsProxyMode::Auto,
+        ProxyMode::Auto => SettingsProxyMode::System,
         ProxyMode::Manual => SettingsProxyMode::Manual,
         ProxyMode::Direct => SettingsProxyMode::Direct,
     };
@@ -825,7 +825,7 @@ pub fn network_settings_to_profile(
     }
     .normalize();
     profile.proxy.mode = match view.proxy.mode {
-        SettingsProxyMode::Auto => ProxyMode::Auto,
+        SettingsProxyMode::System => ProxyMode::Auto,
         SettingsProxyMode::Manual => ProxyMode::Manual,
         SettingsProxyMode::Direct => ProxyMode::Direct,
     };
@@ -2122,7 +2122,7 @@ impl AppUpdaterRuntime {
 
         let mode = match draft.profile_mode {
             SettingsNetworkProfileMode::Shared => NetworkProfileMode::InheritShared,
-            SettingsNetworkProfileMode::AppOverride => NetworkProfileMode::AppOverride,
+            SettingsNetworkProfileMode::Independent => NetworkProfileMode::AppOverride,
         };
         {
             let mut store = self
@@ -2213,7 +2213,7 @@ impl AppUpdaterRuntime {
     ) -> NetworkSettingsState {
         let target_mode = match mode {
             SettingsNetworkProfileMode::Shared => NetworkProfileMode::InheritShared,
-            SettingsNetworkProfileMode::AppOverride => NetworkProfileMode::AppOverride,
+            SettingsNetworkProfileMode::Independent => NetworkProfileMode::AppOverride,
         };
         let profile = {
             let mut store = self
@@ -3295,7 +3295,7 @@ impl UpdateSettingsBridge {
                 apply_event(store, view_state, event);
                 let updates = &store.builtin().updates;
                 self.runtime.update_preferences(
-                    unbound_settings::state::core_update_channel_to_ui(updates.channel),
+                    updates.channel.clone(),
                     updates.auto_check,
                     updates.auto_download,
                     updates.apply_on_exit,

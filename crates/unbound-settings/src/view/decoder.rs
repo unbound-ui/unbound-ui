@@ -664,278 +664,337 @@ impl SettingsActionDecoder {
         view_state: &mut SettingsViewState,
         registry: &SettingsRegistry,
     ) -> Option<SettingsEvent> {
+        if let Some((select, idx)) = BuiltinSelect::decode_option_key(action_key) {
+            return match select {
+                BuiltinSelect::Theme => {
+                    let pref = match idx {
+                        0 => ThemePreference::System,
+                        1 => ThemePreference::Light,
+                        2 => ThemePreference::Dark,
+                        3 => ThemePreference::HighContrast,
+                        _ => return None,
+                    };
+                    Some(SettingsEvent::ThemeChanged(pref))
+                }
+                BuiltinSelect::SurfaceStyle => {
+                    let style = match idx {
+                        0 => SurfaceStyle::Acrylic,
+                        1 => SurfaceStyle::Solid,
+                        2 => SurfaceStyle::Translucent,
+                        3 => SurfaceStyle::Flat,
+                        _ => return None,
+                    };
+                    Some(SettingsEvent::SurfaceStyleChanged(style))
+                }
+                BuiltinSelect::CornerPreset => {
+                    let preset = match idx {
+                        0 => CornerPreset::Sharp,
+                        1 => CornerPreset::CssRound,
+                        2 => CornerPreset::XiaomiAlive,
+                        3 => CornerPreset::IosSquircle,
+                        4 => CornerPreset::Custom,
+                        _ => return None,
+                    };
+                    Some(SettingsEvent::CornerPresetChanged(preset))
+                }
+                BuiltinSelect::CornerScale => {
+                    let scale = match idx {
+                        0 => CornerRadiusScale::None,
+                        1 => CornerRadiusScale::Compact,
+                        2 => CornerRadiusScale::Standard,
+                        3 => CornerRadiusScale::Generous,
+                        _ => return None,
+                    };
+                    Some(SettingsEvent::CornerRadiusScaleChanged(scale))
+                }
+                BuiltinSelect::FocusPolicy => {
+                    let policy = match idx {
+                        0 => FocusVisualPolicy::Auto,
+                        1 => FocusVisualPolicy::Always,
+                        _ => return None,
+                    };
+                    Some(SettingsEvent::FocusVisualPolicyChanged(policy))
+                }
+                BuiltinSelect::OutlineWidth => {
+                    if let Some(&width) = OUTLINE_PRIMARY_WIDTH_PRESETS.get(idx) {
+                        view_state.outline_primary_width_custom_active = false;
+                        view_state.outline_primary_width_input = width;
+                        Some(SettingsEvent::OutlinePrimaryWidthChanged(width))
+                    } else {
+                        view_state.outline_primary_width_custom_active = true;
+                        None
+                    }
+                }
+                BuiltinSelect::OutlineGap => {
+                    if let Some(&gap) = OUTLINE_OUTSET_GAP_PRESETS.get(idx) {
+                        view_state.outline_outset_gap_custom_active = false;
+                        view_state.outline_outset_gap_input = gap;
+                        Some(SettingsEvent::OutlineOutsetGapChanged(gap))
+                    } else {
+                        view_state.outline_outset_gap_custom_active = true;
+                        None
+                    }
+                }
+                BuiltinSelect::TabWidthMode => {
+                    let mode = match idx {
+                        0 => TabWidthModePreference::Adaptive,
+                        1 => TabWidthModePreference::Fixed,
+                        _ => return None,
+                    };
+                    Some(SettingsEvent::TabWidthModeChanged(mode))
+                }
+                BuiltinSelect::Backdrop => {
+                    let kind = match idx {
+                        0 => BackdropPreferenceKind::Mica,
+                        1 => BackdropPreferenceKind::Tabbed,
+                        2 => BackdropPreferenceKind::Acrylic,
+                        3 => BackdropPreferenceKind::None,
+                        _ => return None,
+                    };
+                    Some(SettingsEvent::BackdropChanged(kind))
+                }
+                BuiltinSelect::AccentMode => {
+                    if idx == 0 {
+                        Some(SettingsEvent::AccentModeChanged(AccentMode::System))
+                    } else {
+                        let fallback_rgb = match store_accent_mode(store) {
+                            AccentMode::Custom(rgb) => rgb,
+                            _ => store
+                                .builtin()
+                                .appearance
+                                .recent_accent_colors
+                                .first()
+                                .copied()
+                                .unwrap_or(crate::state::DEFAULT_FALLBACK_ACCENT_RGB),
+                        };
+                        Some(SettingsEvent::AccentModeChanged(AccentMode::Custom(
+                            fallback_rgb,
+                        )))
+                    }
+                }
+                BuiltinSelect::BgMode => {
+                    let mode = match idx {
+                        0 => BackgroundMode::FollowDesktop,
+                        1 => BackgroundMode::Picture,
+                        2 => BackgroundMode::SolidColor,
+                        3 => BackgroundMode::Slideshow,
+                        4 => BackgroundMode::Video,
+                        _ => return None,
+                    };
+                    let mut bg = store_background_settings(store);
+                    bg.mode = mode;
+                    Some(SettingsEvent::BackgroundChanged(bg))
+                }
+                BuiltinSelect::BgFit => {
+                    let fit = match idx {
+                        0 => BackgroundFit::Fill,
+                        1 => BackgroundFit::Fit,
+                        2 => BackgroundFit::Stretch,
+                        3 => BackgroundFit::Tile,
+                        4 => BackgroundFit::Center,
+                        5 => BackgroundFit::Span,
+                        _ => return None,
+                    };
+                    let mut bg = store_background_settings(store);
+                    bg.fit = fit;
+                    Some(SettingsEvent::BackgroundChanged(bg))
+                }
+                BuiltinSelect::BgOpacity => {
+                    let mut bg = store_background_settings(store);
+                    bg.opacity = *BG_OPACITY_PRESETS.get(idx)?;
+                    Some(SettingsEvent::BackgroundChanged(bg))
+                }
+                BuiltinSelect::BgBlur => {
+                    let mut bg = store_background_settings(store);
+                    bg.blur_strength = *BG_BLUR_PRESETS.get(idx)?;
+                    Some(SettingsEvent::BackgroundChanged(bg))
+                }
+                BuiltinSelect::BgScrim => {
+                    let mut bg = store_background_settings(store);
+                    bg.scrim_strength = *BG_SCRIM_PRESETS.get(idx)?;
+                    Some(SettingsEvent::BackgroundChanged(bg))
+                }
+                BuiltinSelect::SlideshowInterval => {
+                    let mut bg = store_background_settings(store);
+                    bg.slideshow_interval_secs = SLIDESHOW_INTERVAL_PRESETS.get(idx)?.0;
+                    Some(SettingsEvent::BackgroundChanged(bg))
+                }
+                BuiltinSelect::UiScale => Some(SettingsEvent::UiScaleChanged(
+                    *UI_SCALE_DROPDOWN_PRESETS.get(idx)?,
+                )),
+                BuiltinSelect::UiFont => {
+                    let mut font = store_font_settings(store);
+                    font.ui_font_family = UI_FONT_PRESETS.get(idx)?.map(str::to_owned);
+                    Some(SettingsEvent::FontChanged(font))
+                }
+                BuiltinSelect::MonoFont => {
+                    let mut font = store_font_settings(store);
+                    font.mono_font_family = MONO_FONT_PRESETS.get(idx)?.map(str::to_owned);
+                    Some(SettingsEvent::FontChanged(font))
+                }
+                BuiltinSelect::FontScale => {
+                    let mut font = store_font_settings(store);
+                    font.font_scale = *FONT_SCALE_PRESETS.get(idx)?;
+                    Some(SettingsEvent::FontChanged(font))
+                }
+                BuiltinSelect::BaseFrameCap => {
+                    let mut pacing = store_frame_pacing_config(store);
+                    pacing.base_cap = *BASE_FRAME_RATE_CAP_PRESETS.get(idx)?;
+                    Some(SettingsEvent::FramePacingChanged(pacing))
+                }
+                BuiltinSelect::InteractiveFrameCap => {
+                    let mut pacing = store_frame_pacing_config(store);
+                    pacing.interactive_cap = *INTERACTIVE_FRAME_RATE_CAP_PRESETS.get(idx)?;
+                    Some(SettingsEvent::FramePacingChanged(pacing))
+                }
+                BuiltinSelect::PresentSyncMode => {
+                    let mut pacing = store_frame_pacing_config(store);
+                    pacing.present_sync_mode = *PRESENT_SYNC_MODE_PRESETS.get(idx)?;
+                    Some(SettingsEvent::FramePacingChanged(pacing))
+                }
+                BuiltinSelect::UnfocusedIdleFps => {
+                    let mut pacing = store_frame_pacing_config(store);
+                    pacing.unfocused_idle_fps = *UNFOCUSED_IDLE_FPS_PRESETS.get(idx)?;
+                    Some(SettingsEvent::FramePacingChanged(pacing))
+                }
+                BuiltinSelect::DateTimeRegion => {
+                    let mut dt = store_date_time_format_settings(store);
+                    dt.region_policy = DateTimeRegionPolicy::from_index(idx);
+                    Some(SettingsEvent::DateTimeFormatChanged(dt))
+                }
+                BuiltinSelect::DateFormat => {
+                    let mut dt = store_date_time_format_settings(store);
+                    dt.date_format = DateFormatPreference::from_index(idx);
+                    Some(SettingsEvent::DateTimeFormatChanged(dt))
+                }
+                BuiltinSelect::ClockFormat => {
+                    let mut dt = store_date_time_format_settings(store);
+                    dt.clock_format = TimeClockPreference::from_index(idx);
+                    Some(SettingsEvent::DateTimeFormatChanged(dt))
+                }
+                BuiltinSelect::SecondsDisplay => {
+                    let mut dt = store_date_time_format_settings(store);
+                    dt.seconds_display = TimeSecondsPreference::from_index(idx);
+                    Some(SettingsEvent::DateTimeFormatChanged(dt))
+                }
+                BuiltinSelect::AnimSpeed => {
+                    let mut motion = store_motion_settings(store);
+                    motion.animation_speed = *ANIMATION_SPEED_PRESETS.get(idx)?;
+                    Some(SettingsEvent::MotionChanged(motion))
+                }
+                BuiltinSelect::ReducedMotion => {
+                    let mode = match idx {
+                        0 => ReducedMotionMode::FollowSystem,
+                        1 => ReducedMotionMode::AlwaysOn,
+                        2 => ReducedMotionMode::AlwaysOff,
+                        _ => return None,
+                    };
+                    let mut motion = store_motion_settings(store);
+                    motion.reduced_motion = mode;
+                    Some(SettingsEvent::MotionChanged(motion))
+                }
+                BuiltinSelect::NetworkProfile => {
+                    let mode = match idx {
+                        0 => NetworkProfileMode::Shared,
+                        1 => NetworkProfileMode::Independent,
+                        _ => return None,
+                    };
+                    Some(SettingsEvent::NetworkProfileModeChanged(mode))
+                }
+                BuiltinSelect::ProxyMode => {
+                    let mode = match idx {
+                        0 => ProxyMode::System,
+                        1 => ProxyMode::Manual,
+                        2 => ProxyMode::Direct,
+                        _ => return None,
+                    };
+                    let mut draft = view_state.network_draft.clone();
+                    draft.proxy.mode = mode;
+                    draft.is_dirty = true;
+                    Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+                }
+                BuiltinSelect::MirrorRouting => {
+                    let mode = match idx {
+                        0 => MirrorRoutingMode::Auto,
+                        1 => MirrorRoutingMode::DirectOnly,
+                        2 => MirrorRoutingMode::MirrorFirst,
+                        _ => return None,
+                    };
+                    let mut draft = view_state.network_draft.clone();
+                    draft.mirror_routing_mode = mode;
+                    draft.is_dirty = true;
+                    Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+                }
+                BuiltinSelect::DownloadMode => {
+                    let mode = match idx {
+                        0 => DownloadConcurrencyMode::Manual,
+                        1 => DownloadConcurrencyMode::Adaptive,
+                        _ => return None,
+                    };
+                    let mut draft = view_state.network_draft.clone();
+                    draft.download_concurrency_mode = mode;
+                    draft.is_dirty = true;
+                    Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+                }
+                BuiltinSelect::ProxyProtocol => {
+                    let protocol = match idx {
+                        0 => ProxyProtocol::Http,
+                        1 => ProxyProtocol::Https,
+                        2 => ProxyProtocol::Socks5,
+                        _ => return None,
+                    };
+                    let mut draft = view_state.network_draft.clone();
+                    draft.proxy.protocol = protocol;
+                    draft.is_dirty = true;
+                    Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+                }
+                BuiltinSelect::NetworkTimeout => {
+                    let secs = *NETWORK_TIMEOUT_PRESETS.get(idx)?;
+                    let mut draft = view_state.network_draft.clone();
+                    draft.proxy.timeout_secs = secs;
+                    draft.is_dirty = true;
+                    Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+                }
+                BuiltinSelect::UpdateChannel => {
+                    let channel = match idx {
+                        0 => UpdateChannel::Stable,
+                        1 => UpdateChannel::Preview,
+                        _ => return None,
+                    };
+                    Some(SettingsEvent::UpdateSettingsChanged {
+                        channel,
+                        auto_check: view_state.updates_runtime.auto_check,
+                        auto_download: view_state.updates_runtime.auto_download,
+                        apply_on_exit: view_state.updates_runtime.apply_on_exit,
+                    })
+                }
+                BuiltinSelect::WindowClose => {
+                    let action = match idx {
+                        0 => None,
+                        1 => Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY.to_owned()),
+                        2 => Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT.to_owned()),
+                        _ => return None,
+                    };
+                    Some(SettingsEvent::WindowCloseBehaviorChanged(action))
+                }
+                BuiltinSelect::DevToolsPolicy => {
+                    let policy = match idx {
+                        0 => DevToolsPolicy::Enabled,
+                        1 => DevToolsPolicy::HotkeyOnly,
+                        2 => DevToolsPolicy::Disabled,
+                        _ => return None,
+                    };
+                    Some(SettingsEvent::DevToolsPolicyChanged(policy))
+                }
+            };
+        }
+        // 以下为动态长度内置下拉（locale、download_threads、mirror_preset）与参数化列表控件。
         let match_idx = |select_key: u64, len: usize| -> Option<usize> {
             (0..len).find(|&idx| select_option_key(select_key, idx) == action_key)
         };
-        if let Some(idx) = match_idx(SETTINGS_SELECT_THEME_KEY, 4) {
-            let pref = match idx {
-                0 => ThemePreference::System,
-                1 => ThemePreference::Light,
-                2 => ThemePreference::Dark,
-                3 => ThemePreference::HighContrast,
-                _ => return None,
-            };
-            return Some(SettingsEvent::ThemeChanged(pref));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_SURFACE_STYLE_KEY, 4) {
-            let style = match idx {
-                0 => SurfaceStyle::Acrylic,
-                1 => SurfaceStyle::Solid,
-                2 => SurfaceStyle::Translucent,
-                3 => SurfaceStyle::Flat,
-                _ => return None,
-            };
-            return Some(SettingsEvent::SurfaceStyleChanged(style));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_CORNER_PRESET_KEY, 5) {
-            let preset = match idx {
-                0 => CornerPreset::Sharp,
-                1 => CornerPreset::CssRound,
-                2 => CornerPreset::XiaomiAlive,
-                3 => CornerPreset::IosSquircle,
-                4 => CornerPreset::Custom,
-                _ => return None,
-            };
-            return Some(SettingsEvent::CornerPresetChanged(preset));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_CORNER_SCALE_KEY, 4) {
-            let scale = match idx {
-                0 => CornerRadiusScale::None,
-                1 => CornerRadiusScale::Compact,
-                2 => CornerRadiusScale::Standard,
-                3 => CornerRadiusScale::Generous,
-                _ => return None,
-            };
-            return Some(SettingsEvent::CornerRadiusScaleChanged(scale));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_FOCUS_POLICY_KEY, 2) {
-            let policy = match idx {
-                0 => FocusVisualPolicy::Auto,
-                1 => FocusVisualPolicy::Always,
-                _ => return None,
-            };
-            return Some(SettingsEvent::FocusVisualPolicyChanged(policy));
-        }
-        if let Some(idx) = match_idx(
-            SETTINGS_SELECT_OUTLINE_WIDTH_KEY,
-            OUTLINE_PRIMARY_WIDTH_PRESETS.len() + 1,
-        ) {
-            if let Some(&width) = OUTLINE_PRIMARY_WIDTH_PRESETS.get(idx) {
-                view_state.outline_primary_width_custom_active = false;
-                view_state.outline_primary_width_input = width;
-                return Some(SettingsEvent::OutlinePrimaryWidthChanged(width));
-            }
-            view_state.outline_primary_width_custom_active = true;
-            return None;
-        }
-        if let Some(idx) = match_idx(
-            SETTINGS_SELECT_OUTLINE_GAP_KEY,
-            OUTLINE_OUTSET_GAP_PRESETS.len() + 1,
-        ) {
-            if let Some(&gap) = OUTLINE_OUTSET_GAP_PRESETS.get(idx) {
-                view_state.outline_outset_gap_custom_active = false;
-                view_state.outline_outset_gap_input = gap;
-                return Some(SettingsEvent::OutlineOutsetGapChanged(gap));
-            }
-            view_state.outline_outset_gap_custom_active = true;
-            return None;
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_TAB_WIDTH_MODE_KEY, 2) {
-            let mode = match idx {
-                0 => TabWidthModePreference::Adaptive,
-                1 => TabWidthModePreference::Fixed,
-                _ => return None,
-            };
-            return Some(SettingsEvent::TabWidthModeChanged(mode));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_BACKDROP_KEY, 4) {
-            let kind = match idx {
-                0 => BackdropPreferenceKind::Mica,
-                1 => BackdropPreferenceKind::Tabbed,
-                2 => BackdropPreferenceKind::Acrylic,
-                3 => BackdropPreferenceKind::None,
-                _ => return None,
-            };
-            return Some(SettingsEvent::BackdropChanged(kind));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_ACCENT_MODE_KEY, 2) {
-            return if idx == 0 {
-                Some(SettingsEvent::AccentModeChanged(AccentMode::System))
-            } else {
-                let fallback_rgb = match store_accent_mode(store) {
-                    AccentMode::Custom(rgb) => rgb,
-                    _ => store
-                        .builtin()
-                        .appearance
-                        .recent_accent_colors
-                        .first()
-                        .copied()
-                        .unwrap_or(crate::state::DEFAULT_FALLBACK_ACCENT_RGB),
-                };
-                Some(SettingsEvent::AccentModeChanged(AccentMode::Custom(
-                    fallback_rgb,
-                )))
-            };
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_MODE_KEY, 5) {
-            let mode = match idx {
-                0 => BackgroundMode::FollowDesktop,
-                1 => BackgroundMode::Picture,
-                2 => BackgroundMode::SolidColor,
-                3 => BackgroundMode::Slideshow,
-                4 => BackgroundMode::Video,
-                _ => return None,
-            };
-            let mut bg = store_background_settings(store);
-            bg.mode = mode;
-            return Some(SettingsEvent::BackgroundChanged(bg));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_FIT_KEY, 6) {
-            let fit = match idx {
-                0 => BackgroundFit::Fill,
-                1 => BackgroundFit::Fit,
-                2 => BackgroundFit::Stretch,
-                3 => BackgroundFit::Tile,
-                4 => BackgroundFit::Center,
-                5 => BackgroundFit::Span,
-                _ => return None,
-            };
-            let mut bg = store_background_settings(store);
-            bg.fit = fit;
-            return Some(SettingsEvent::BackgroundChanged(bg));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_OPACITY_KEY, BG_OPACITY_PRESETS.len()) {
-            let mut bg = store_background_settings(store);
-            bg.opacity = BG_OPACITY_PRESETS[idx];
-            return Some(SettingsEvent::BackgroundChanged(bg));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_BLUR_KEY, BG_BLUR_PRESETS.len()) {
-            let mut bg = store_background_settings(store);
-            bg.blur_strength = BG_BLUR_PRESETS[idx];
-            return Some(SettingsEvent::BackgroundChanged(bg));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_SCRIM_KEY, BG_SCRIM_PRESETS.len()) {
-            let mut bg = store_background_settings(store);
-            bg.scrim_strength = BG_SCRIM_PRESETS[idx];
-            return Some(SettingsEvent::BackgroundChanged(bg));
-        }
-        if let Some(idx) = match_idx(
-            SETTINGS_SELECT_SLIDESHOW_INTERVAL_KEY,
-            SLIDESHOW_INTERVAL_PRESETS.len(),
-        ) {
-            let mut bg = store_background_settings(store);
-            bg.slideshow_interval_secs = SLIDESHOW_INTERVAL_PRESETS[idx].0;
-            return Some(SettingsEvent::BackgroundChanged(bg));
-        }
-        if let Some(idx) = match_idx(
-            SETTINGS_SELECT_UI_SCALE_KEY,
-            UI_SCALE_DROPDOWN_PRESETS.len(),
-        ) {
-            return Some(SettingsEvent::UiScaleChanged(
-                UI_SCALE_DROPDOWN_PRESETS[idx],
-            ));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_UI_FONT_KEY, UI_FONT_PRESETS.len()) {
-            let mut font = store_font_settings(store);
-            font.ui_font_family = UI_FONT_PRESETS[idx].map(str::to_owned);
-            return Some(SettingsEvent::FontChanged(font));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_MONO_FONT_KEY, MONO_FONT_PRESETS.len()) {
-            let mut font = store_font_settings(store);
-            font.mono_font_family = MONO_FONT_PRESETS[idx].map(str::to_owned);
-            return Some(SettingsEvent::FontChanged(font));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_FONT_SCALE_KEY, FONT_SCALE_PRESETS.len()) {
-            let mut font = store_font_settings(store);
-            font.font_scale = FONT_SCALE_PRESETS[idx];
-            return Some(SettingsEvent::FontChanged(font));
-        }
-        if let Some(idx) = match_idx(
-            SETTINGS_SELECT_BASE_FRAME_CAP_KEY,
-            BASE_FRAME_RATE_CAP_PRESETS.len(),
-        ) {
-            let mut pacing = store_frame_pacing_config(store);
-            pacing.base_cap = BASE_FRAME_RATE_CAP_PRESETS[idx];
-            return Some(SettingsEvent::FramePacingChanged(pacing));
-        }
-        if let Some(idx) = match_idx(
-            SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY,
-            INTERACTIVE_FRAME_RATE_CAP_PRESETS.len(),
-        ) {
-            let mut pacing = store_frame_pacing_config(store);
-            pacing.interactive_cap = INTERACTIVE_FRAME_RATE_CAP_PRESETS[idx];
-            return Some(SettingsEvent::FramePacingChanged(pacing));
-        }
-        if let Some(idx) = match_idx(
-            SETTINGS_SELECT_PRESENT_SYNC_MODE_KEY,
-            PRESENT_SYNC_MODE_PRESETS.len(),
-        ) {
-            let mut pacing = store_frame_pacing_config(store);
-            pacing.present_sync_mode = PRESENT_SYNC_MODE_PRESETS[idx];
-            return Some(SettingsEvent::FramePacingChanged(pacing));
-        }
-        if let Some(idx) = match_idx(
-            SETTINGS_SELECT_UNFOCUSED_IDLE_FPS_KEY,
-            UNFOCUSED_IDLE_FPS_PRESETS.len(),
-        ) {
-            let mut pacing = store_frame_pacing_config(store);
-            pacing.unfocused_idle_fps = UNFOCUSED_IDLE_FPS_PRESETS[idx];
-            return Some(SettingsEvent::FramePacingChanged(pacing));
-        }
         if let Some(idx) = match_idx(SETTINGS_SELECT_LOCALE_KEY, registry.locales().len()) {
             let option = registry.locales().get(idx)?;
             return Some(SettingsEvent::LocaleChanged(option.tag.clone()));
-        }
-        if let Some(idx) = match_idx(
-            SETTINGS_SELECT_DATE_TIME_REGION_KEY,
-            DateTimeRegionPolicy::ALL.len(),
-        ) {
-            let mut dt = store_date_time_format_settings(store);
-            dt.region_policy = DateTimeRegionPolicy::from_index(idx);
-            return Some(SettingsEvent::DateTimeFormatChanged(dt));
-        }
-        if let Some(idx) = match_idx(
-            SETTINGS_SELECT_DATE_FORMAT_KEY,
-            DateFormatPreference::ALL.len(),
-        ) {
-            let mut dt = store_date_time_format_settings(store);
-            dt.date_format = DateFormatPreference::from_index(idx);
-            return Some(SettingsEvent::DateTimeFormatChanged(dt));
-        }
-        if let Some(idx) = match_idx(
-            SETTINGS_SELECT_CLOCK_FORMAT_KEY,
-            TimeClockPreference::ALL.len(),
-        ) {
-            let mut dt = store_date_time_format_settings(store);
-            dt.clock_format = TimeClockPreference::from_index(idx);
-            return Some(SettingsEvent::DateTimeFormatChanged(dt));
-        }
-        if let Some(idx) = match_idx(
-            SETTINGS_SELECT_SECONDS_DISPLAY_KEY,
-            TimeSecondsPreference::ALL.len(),
-        ) {
-            let mut dt = store_date_time_format_settings(store);
-            dt.seconds_display = TimeSecondsPreference::from_index(idx);
-            return Some(SettingsEvent::DateTimeFormatChanged(dt));
-        }
-        if let Some(idx) = match_idx(
-            SETTINGS_SELECT_ANIM_SPEED_KEY,
-            ANIMATION_SPEED_PRESETS.len(),
-        ) {
-            let mut motion = store_motion_settings(store);
-            motion.animation_speed = ANIMATION_SPEED_PRESETS[idx];
-            return Some(SettingsEvent::MotionChanged(motion));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_REDUCED_MOTION_KEY, 3) {
-            let mode = match idx {
-                0 => ReducedMotionMode::FollowSystem,
-                1 => ReducedMotionMode::AlwaysOn,
-                2 => ReducedMotionMode::AlwaysOff,
-                _ => return None,
-            };
-            let mut motion = store_motion_settings(store);
-            motion.reduced_motion = mode;
-            return Some(SettingsEvent::MotionChanged(motion));
         }
         for category in unbound_anim::MotionCategory::ALL {
             if let Some(idx) = match_idx(
@@ -946,53 +1005,10 @@ impl SettingsActionDecoder {
                 motion.categories.get_mut(category).speed_scale = if idx == 0 {
                     None
                 } else {
-                    Some(ANIMATION_SPEED_PRESETS[idx - 1])
+                    Some(*ANIMATION_SPEED_PRESETS.get(idx - 1)?)
                 };
                 return Some(SettingsEvent::MotionChanged(motion));
             }
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_NETWORK_PROFILE_KEY, 2) {
-            let mode = match idx {
-                0 => NetworkProfileMode::Shared,
-                1 => NetworkProfileMode::AppOverride,
-                _ => return None,
-            };
-            return Some(SettingsEvent::NetworkProfileModeChanged(mode));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_PROXY_MODE_KEY, 3) {
-            let mode = match idx {
-                0 => ProxyMode::Auto,
-                1 => ProxyMode::Manual,
-                2 => ProxyMode::Direct,
-                _ => return None,
-            };
-            let mut draft = view_state.network_draft.clone();
-            draft.proxy.mode = mode;
-            draft.is_dirty = true;
-            return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_MIRROR_ROUTING_KEY, 3) {
-            let mode = match idx {
-                0 => MirrorRoutingMode::Auto,
-                1 => MirrorRoutingMode::DirectOnly,
-                2 => MirrorRoutingMode::MirrorFirst,
-                _ => return None,
-            };
-            let mut draft = view_state.network_draft.clone();
-            draft.mirror_routing_mode = mode;
-            draft.is_dirty = true;
-            return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_DOWNLOAD_MODE_KEY, 2) {
-            let mode = match idx {
-                0 => DownloadConcurrencyMode::Manual,
-                1 => DownloadConcurrencyMode::Adaptive,
-                _ => return None,
-            };
-            let mut draft = view_state.network_draft.clone();
-            draft.download_concurrency_mode = mode;
-            draft.is_dirty = true;
-            return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
         }
         let thread_option_count = match view_state.network_draft.download_concurrency_mode {
             DownloadConcurrencyMode::Manual => crate::state::DOWNLOAD_MANUAL_THREAD_PRESETS.len(),
@@ -1022,7 +1038,7 @@ impl SettingsActionDecoder {
         }
         let presets = MirrorRuleView::multi_source_presets();
         if let Some(idx) = match_idx(SETTINGS_SELECT_MIRROR_PRESET_KEY, presets.len()) {
-            let preset = &presets[idx];
+            let preset = presets.get(idx)?;
             let mut draft = view_state.network_draft.clone();
             let inserted_idx = draft.add_mirror_rule_from_preset(preset);
             draft.is_dirty = true;
@@ -1056,59 +1072,6 @@ impl SettingsActionDecoder {
                 view_state.network_save_error = None;
                 return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
             }
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_PROXY_PROTOCOL_KEY, 3) {
-            let protocol = match idx {
-                0 => ProxyProtocol::Http,
-                1 => ProxyProtocol::Https,
-                2 => ProxyProtocol::Socks5,
-                _ => return None,
-            };
-            let mut draft = view_state.network_draft.clone();
-            draft.proxy.protocol = protocol;
-            draft.is_dirty = true;
-            return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
-        }
-        if let Some(idx) = match_idx(
-            SETTINGS_SELECT_NETWORK_TIMEOUT_KEY,
-            NETWORK_TIMEOUT_PRESETS.len(),
-        ) {
-            let secs = *NETWORK_TIMEOUT_PRESETS.get(idx)?;
-            let mut draft = view_state.network_draft.clone();
-            draft.proxy.timeout_secs = secs;
-            draft.is_dirty = true;
-            return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_UPDATE_CHANNEL_KEY, 2) {
-            let channel = match idx {
-                0 => UpdateChannel::Stable,
-                1 => UpdateChannel::Preview,
-                _ => return None,
-            };
-            return Some(SettingsEvent::UpdateSettingsChanged {
-                channel,
-                auto_check: view_state.updates_runtime.auto_check,
-                auto_download: view_state.updates_runtime.auto_download,
-                apply_on_exit: view_state.updates_runtime.apply_on_exit,
-            });
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_WINDOW_CLOSE_KEY, 3) {
-            let action = match idx {
-                0 => None,
-                1 => Some(PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY.to_owned()),
-                2 => Some(PROMPT_ACTION_WINDOW_CLOSE_EXIT.to_owned()),
-                _ => return None,
-            };
-            return Some(SettingsEvent::WindowCloseBehaviorChanged(action));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_DEVTOOLS_POLICY_KEY, 3) {
-            let policy = match idx {
-                0 => DevToolsPolicy::Enabled,
-                1 => DevToolsPolicy::HotkeyOnly,
-                2 => DevToolsPolicy::Disabled,
-                _ => return None,
-            };
-            return Some(SettingsEvent::DevToolsPolicyChanged(policy));
         }
         let prompt_reg = registry.prompt_decisions();
         let merged_decisions =

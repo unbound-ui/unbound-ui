@@ -19,6 +19,8 @@ use crate::primitive::{glyphs, outlined, surface};
 use crate::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
+use unbound_math::Vec2;
+use crate::ergonomics::{AlignX, AlignY, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 
 /// 控件圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 const HOTKEY_RADIUS: f32 = 4.0;
@@ -561,6 +563,185 @@ pub fn emit_hotkey_input_with_text_ctx(
     }
 
     out
+}
+
+impl HotkeyInputDesc {
+    /// 创建无 Rect 的快捷键录制器描述符。
+    #[must_use]
+    pub fn shortcut(shortcut_text: impl Into<String>) -> Self {
+        Self::new(Rect::ZERO, shortcut_text)
+    }
+
+    /// 配置强类型多步/多设备输入序列。
+    #[must_use]
+    pub fn sequence(mut self, sequence: Option<unbound_input::InputSequence>) -> Self {
+        self.sequence = sequence;
+        self
+    }
+
+    /// 配置触发时机。
+    #[must_use]
+    pub const fn phase(mut self, phase: unbound_input::TriggerPhase) -> Self {
+        self.phase = phase;
+        self
+    }
+
+    /// 配置键帽显示方言。
+    #[must_use]
+    pub const fn dialect(mut self, dialect: unbound_input::KeyDisplayDialect) -> Self {
+        self.dialect = dialect;
+        self
+    }
+
+    /// 设置录制状态。
+    #[must_use]
+    pub fn recording(mut self, recording: bool) -> Self {
+        self.recording = recording;
+        self
+    }
+
+    /// 设置冲突告警状态。
+    #[must_use]
+    pub fn conflict(mut self, conflict: bool) -> Self {
+        self.conflict = conflict;
+        self
+    }
+
+    /// 设置无障碍标签。
+    #[must_use]
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
+        self
+    }
+}
+
+impl UiWidget for HotkeyInputDesc {
+    type State = crate::hotkey_input::HotkeyInputState;
+
+    fn initial_state(&self) -> Self::State {
+        crate::hotkey_input::HotkeyInputState {
+            sequence: self.sequence.clone(),
+            phase: self.phase,
+            recording: self.recording,
+            conflict: self.conflict,
+            ..Default::default()
+        }
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let hint_w = if let Some(spec) = self.resolve_display_spec() {
+            crate::shortcut_hint::ShortcutHintDesc::from_spec(Rect::ZERO, spec)
+                .with_variant(crate::kbd::KbdVariant::Plain)
+                .with_size(crate::kbd::KbdSize::Sm)
+                .with_dialect(self.dialect)
+                .compute_layout(Some(text_ctx))
+                .bounds
+                .width()
+        } else {
+            text_ctx.measure_line(&self.shortcut_text, 12.5, 500).x
+        };
+        Vec2::new(
+            (hint_w + 48.0).max(self.rect.width()).max(148.0),
+            self.rect.height().max(32.0),
+        )
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    let clear_r = Rect::new(
+                        rect.max().x - 20.0,
+                        rect.origin.y + (rect.height() - 16.0) * 0.5,
+                        16.0,
+                        16.0,
+                    );
+                    if clear_r.contains_point(*pos)
+                        && (state.chord.is_some() || state.sequence.is_some())
+                    {
+                        state.clear();
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    state.recording = !state.recording;
+                    true
+                }
+                // shortcut-gate: allow: HotkeyInput 快捷键录制器需捕获原始物理按键
+                WidgetInputEvent::KeyDown(chord) if state.recording => {
+                    let _ = state.handle_key(*chord, &[]);
+                    true
+                }
+                _ => false,
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        desc.sequence = state.sequence.clone().or_else(|| self.sequence.clone());
+        desc.phase = state.phase;
+        if let Some(seq_text) = state.formatted_sequence() {
+            desc.shortcut_text = seq_text;
+        } else if state.sequence.is_none() && state.chord.is_none() {
+            desc.shortcut_text.clear();
+        }
+        desc.recording = state.recording;
+        desc.conflict = desc.conflict || state.conflict;
+        let placeholder_glyphs = if desc.recording {
+            let text_r = Rect::new(
+                rect.origin.x + 12.0,
+                rect.origin.y + 4.0,
+                (rect.width() - 36.0).max(16.0),
+                (rect.height() - 8.0).max(12.0),
+            );
+            text_ctx.shape_line(
+                "Press a shortcut...",
+                text_r,
+                12.0,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+            )
+        } else if desc.resolve_display_spec().is_none() {
+            let text_r = Rect::new(
+                rect.origin.x + 12.0,
+                rect.origin.y + 4.0,
+                (rect.width() - 36.0).max(16.0),
+                (rect.height() - 8.0).max(12.0),
+            );
+            text_ctx.shape_line(
+                "Not bound",
+                text_r,
+                12.0,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+            )
+        } else {
+            Vec::new()
+        };
+        crate::hotkey_input::emit_hotkey_input_with_text_ctx(
+            node,
+            &desc,
+            control,
+            &placeholder_glyphs,
+            Some(text_ctx),
+        )
+    }
 }
 
 #[cfg(test)]

@@ -14,6 +14,8 @@ use unbound_theme::Token;
 use crate::primitive::{outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
+use unbound_math::Vec2;
+use crate::ergonomics::{TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 
 /// 默认色块边长（逻辑像素）。
 ///
@@ -143,6 +145,48 @@ pub fn emit_color_swatch(node: u64, desc: &ColorSwatchDesc, control: ControlStat
         focusable: !control.disabled,
         focus_visual,
         ..Default::default()
+    }
+}
+
+impl ColorSwatchDesc {
+    /// 创建无 Rect 的颜色色块描述符。
+    #[must_use]
+    pub fn swatch(fill: unbound_theme::Token, label: impl Into<String>) -> Self {
+        Self::new(Rect::ZERO, fill, label)
+    }
+}
+
+impl UiWidget for ColorSwatchDesc {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(
+            self.rect.width().max(crate::color_swatch::SWATCH_SIZE),
+            self.rect.height().max(crate::color_swatch::SWATCH_SIZE),
+        )
+    }
+
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        WidgetReduceOutcome::from_consumed(matches!(event, WidgetInputEvent::PointerDown { .. }))
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        _text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        crate::color_swatch::emit_color_swatch(node, &desc, control)
     }
 }
 

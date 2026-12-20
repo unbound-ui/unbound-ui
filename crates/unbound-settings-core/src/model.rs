@@ -510,39 +510,47 @@ impl Default for LanguageSection {
 }
 
 /// 网络档案模式。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NetworkProfileMode {
     /// 共享系统/全局网络档案。
     #[default]
+    #[serde(alias = "Shared")]
     Shared,
-    /// 应用独立网络档案。
+    /// 应用独立网络档案（兼容存量 `Independent` / `AppOverride` / `app_override`）。
+    #[serde(alias = "Independent", alias = "AppOverride", alias = "app_override")]
     Independent,
 }
 
 /// 代理模式。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProxyMode {
-    /// 跟随系统代理。
+    /// 跟随系统代理（兼容存量 `System` / `Auto` / `auto`）。
     #[default]
+    #[serde(alias = "System", alias = "Auto", alias = "auto")]
     System,
     /// 禁用代理（直连）。
+    #[serde(alias = "Direct")]
     Direct,
     /// 手动指定代理服务器。
+    #[serde(alias = "Manual")]
     Manual,
 }
 
 /// 代理协议。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProxyProtocol {
     /// HTTP 代理。
     #[default]
+    #[serde(alias = "Http")]
     Http,
     /// HTTPS 代理。
+    #[serde(alias = "Https")]
     Https,
     /// SOCKS5 代理。
+    #[serde(alias = "Socks5")]
     Socks5,
 }
 
@@ -708,15 +716,38 @@ impl Default for InstallationSection {
 }
 
 /// 应用更新通道。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateChannel {
     /// 稳定版通道。
     #[default]
+    #[serde(alias = "Stable")]
     Stable,
-    /// 预览版通道（兼容存量 `beta` / `nightly` / `prerelease` 配置无缝迁移）。
-    #[serde(alias = "beta", alias = "nightly", alias = "prerelease")]
+    /// 预览版通道（兼容存量 `Preview` / `Beta` / `Nightly` / `beta` / `nightly` / `prerelease` 配置无缝迁移）。
+    #[serde(
+        alias = "Preview",
+        alias = "Beta",
+        alias = "Nightly",
+        alias = "beta",
+        alias = "nightly",
+        alias = "prerelease"
+    )]
     Preview,
+    /// 宿主自定义发布通道。
+    #[serde(alias = "Custom")]
+    Custom(String),
+}
+
+impl UpdateChannel {
+    /// 返回稳定通道标识字符串。
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Stable => "stable",
+            Self::Preview => "preview",
+            Self::Custom(name) => name.as_str(),
+        }
+    }
 }
 
 /// 应用更新设置段（既有模块 8）。

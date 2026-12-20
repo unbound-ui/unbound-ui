@@ -23,6 +23,9 @@ use crate::text_input::{
     TextEditState, TextInputDesc, TextInputEvent, focus_underline, reduce_text_input,
 };
 use crate::{ControlState, FocusEmit, WidgetOutput};
+use unbound_input::KeyName;
+use unbound_math::Vec2;
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome};
 
 /// 微调按钮的宽度。对齐 WinUI `NumberBoxSpinButtonStyle` 的 `MinWidth = 32`。
 pub const SPIN_WIDTH: f32 = 32.0;
@@ -653,6 +656,259 @@ pub fn emit_number_input(
             .collect(),
         text_input_mode,
         ..Default::default()
+    }
+}
+
+impl NumberInputDesc {
+    /// 创建无 Rect 的数字输入框描述符。
+    #[must_use]
+    pub fn number(min: f64, max: f64) -> Self {
+        Self::new(Rect::ZERO, min, max)
+    }
+
+    /// 设置微调步长。
+    #[must_use]
+    pub fn with_step(mut self, step: f64) -> Self {
+        self.step = step;
+        self
+    }
+
+    /// 设置小数精度。
+    #[must_use]
+    pub fn with_precision(mut self, precision: u8) -> Self {
+        self.precision = precision;
+        self
+    }
+
+    /// 设置单位后缀。
+    #[must_use]
+    pub fn with_unit(mut self, unit: impl Into<String>) -> Self {
+        self.unit = unit.into();
+        self
+    }
+}
+
+impl UiWidget for NumberInputDesc {
+    type State = crate::number_input::NumberInputState;
+
+    fn claims_pointer_drag(&self) -> bool {
+        true
+    }
+
+    fn initial_state(&self) -> Self::State {
+        crate::number_input::NumberInputState::new(self.min.max(0.0).min(self.max))
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let width = if self.rect.width() > 0.0 {
+            self.rect.width()
+        } else {
+            crate::number_input::NUMBER_INPUT_DEFAULT_WIDTH
+        };
+        Vec2::new(
+            width,
+            self.rect
+                .height()
+                .max(unbound_theme::typography::geometry::INPUT_HEIGHT),
+        )
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        if self.disabled {
+            return WidgetReduceOutcome::ignored();
+        }
+        let mut desc = self.clone();
+        desc.rect = rect;
+        match event {
+            WidgetInputEvent::PointerDown { pos, .. } => {
+                if crate::number_input::spin_up_rect(rect).contains_point(*pos) {
+                    return if state.step_by(1, &desc) {
+                        WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
+                            state.value() as f32
+                        ))
+                    } else {
+                        WidgetReduceOutcome::consumed()
+                    };
+                }
+                if crate::number_input::spin_down_rect(rect).contains_point(*pos) {
+                    return if state.step_by(-1, &desc) {
+                        WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
+                            state.value() as f32
+                        ))
+                    } else {
+                        WidgetReduceOutcome::consumed()
+                    };
+                }
+                state.begin_drag(pos.x);
+                WidgetReduceOutcome::consumed()
+            }
+            WidgetInputEvent::PointerDrag { pos } => {
+                if state.drag_to(pos.x, false, false, &desc) {
+                    WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
+                        state.value() as f32
+                    ))
+                } else {
+                    WidgetReduceOutcome::ignored()
+                }
+            }
+            WidgetInputEvent::PointerUp { .. } | WidgetInputEvent::PointerCancel => {
+                if state.is_dragging() {
+                    state.end_drag();
+                    WidgetReduceOutcome::consumed()
+                } else {
+                    WidgetReduceOutcome::ignored()
+                }
+            }
+            WidgetInputEvent::TextInput(text)
+            | WidgetInputEvent::ImeCommit(text)
+            | WidgetInputEvent::Paste(text)
+                if state.is_editing() =>
+            {
+                let _ = state.edit_event(
+                    &desc,
+                    &crate::text_input::TextInputEvent::Insert(text.clone()),
+                );
+                WidgetReduceOutcome::consumed()
+            }
+            WidgetInputEvent::Command { id, .. } if !state.is_editing() => {
+                use unbound_input::commands::builtin_commands as bc;
+                match id.as_str() {
+                    bc::NAV_UP => {
+                        let _ = state.step_by(1, &desc);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
+                            state.value() as f32
+                        ))
+                    }
+                    bc::NAV_DOWN => {
+                        let _ = state.step_by(-1, &desc);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
+                            state.value() as f32
+                        ))
+                    }
+                    bc::NAV_PAGE_UP => {
+                        let _ = state.step_by(10, &desc);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
+                            state.value() as f32
+                        ))
+                    }
+                    bc::NAV_PAGE_DOWN => {
+                        let _ = state.step_by(-10, &desc);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
+                            state.value() as f32
+                        ))
+                    }
+                    bc::NAV_HOME => {
+                        let _ = state.set_value(desc.min, &desc);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
+                            state.value() as f32
+                        ))
+                    }
+                    bc::NAV_END => {
+                        let _ = state.set_value(desc.max, &desc);
+                        WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
+                            state.value() as f32
+                        ))
+                    }
+                    bc::NAV_CONFIRM => {
+                        state.begin_edit(&desc);
+                        WidgetReduceOutcome::consumed()
+                    }
+                    _ => WidgetReduceOutcome::ignored(),
+                }
+            }
+            // shortcut-gate: allow: L0 数字输入框文本编辑态按键
+            WidgetInputEvent::KeyDown(chord) if state.is_editing() => {
+                if chord.ctrl || chord.alt || chord.meta {
+                    return WidgetReduceOutcome::ignored();
+                }
+                // shortcut-gate: allow: L0 数值文本编辑态本地字符光标与提交逃生
+                match chord.key {
+                    KeyName::Named("Enter") => {
+                        if let Some(committed) = state.commit_edit(&desc) {
+                            WidgetReduceOutcome::with_intent(WidgetIntent::ValueChanged(
+                                committed as f32,
+                            ))
+                        } else {
+                            WidgetReduceOutcome::consumed()
+                        }
+                    }
+                    KeyName::Named("Escape") => {
+                        state.cancel_edit();
+                        WidgetReduceOutcome::consumed()
+                    }
+                    KeyName::Named("Backspace") => {
+                        let _ =
+                            state.edit_event(&desc, &crate::text_input::TextInputEvent::Backspace);
+                        WidgetReduceOutcome::consumed()
+                    }
+                    KeyName::Named("Delete") => {
+                        let _ = state.edit_event(&desc, &crate::text_input::TextInputEvent::Delete);
+                        WidgetReduceOutcome::consumed()
+                    }
+                    KeyName::Named("ArrowLeft") => {
+                        let _ = state.edit_event(
+                            &desc,
+                            &crate::text_input::TextInputEvent::MoveLeft {
+                                extend: chord.shift,
+                            },
+                        );
+                        WidgetReduceOutcome::consumed()
+                    }
+                    KeyName::Named("ArrowRight") => {
+                        let _ = state.edit_event(
+                            &desc,
+                            &crate::text_input::TextInputEvent::MoveRight {
+                                extend: chord.shift,
+                            },
+                        );
+                        WidgetReduceOutcome::consumed()
+                    }
+                    KeyName::Named("Home") => {
+                        let _ = state.edit_event(
+                            &desc,
+                            &crate::text_input::TextInputEvent::Home {
+                                extend: chord.shift,
+                            },
+                        );
+                        WidgetReduceOutcome::consumed()
+                    }
+                    KeyName::Named("End") => {
+                        let _ = state.edit_event(
+                            &desc,
+                            &crate::text_input::TextInputEvent::End {
+                                extend: chord.shift,
+                            },
+                        );
+                        WidgetReduceOutcome::consumed()
+                    }
+                    _ => WidgetReduceOutcome::ignored(),
+                }
+            }
+            _ => WidgetReduceOutcome::ignored(),
+        }
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let text_r = crate::number_input::number_text_rect(rect);
+        let display = state.display_text(&desc);
+        let mut glyphs =
+            text_ctx.shape_line(&display, text_r, 13.0, 500, AlignX::Left, AlignY::Middle);
+        crate::number_input::emit_number_input(node, &desc, state, control, &mut glyphs)
     }
 }
 

@@ -14,6 +14,7 @@ use unbound_theme::Token;
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget};
 
 /// 表格外框圆角半径（对齐 WinUI `OverlayCornerRadius = 8.0`）。
 const PANEL_RADIUS: f32 = 8.0;
@@ -512,6 +513,51 @@ pub fn filter_rows_by_column_query(
             matcher.match_text(cell, query).map(|_| row_idx)
         })
         .collect()
+}
+
+impl UiWidget for ExcelColumnFilterTableDesc {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(280.0), self.rect.height().max(120.0))
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        _state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        Some(desc.layout_transition_snapshot())
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        crate::excel_column_filter_table::emit_excel_column_filter_table_with_shaper(
+            node,
+            &desc,
+            control,
+            |text, pos, size| {
+                text_ctx.shape_line(
+                    text,
+                    Rect::new(pos.x, pos.y, rect.width().max(120.0), size + 4.0),
+                    size,
+                    400,
+                    AlignX::Left,
+                    AlignY::Top,
+                )
+            },
+        )
+    }
 }
 
 #[cfg(test)]

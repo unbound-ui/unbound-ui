@@ -34,6 +34,7 @@ use crate::shortcut_hint::{
 };
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, FocusEmit, PointerPhase, WidgetOutput};
+use crate::ergonomics::{AlignX, AlignY, UiWidget, WidgetInputEvent, WidgetReduceCtx};
 
 /// 标准行高。
 pub const LIST_BOX_ROW_HEIGHT: f32 = 32.0;
@@ -1510,6 +1511,153 @@ pub fn filter_list_box_items(
         .collect();
     matched.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.index.cmp(&b.index)));
     matched
+}
+
+impl UiWidget for ListBoxDesc {
+    type State = crate::list_box::ListBoxState;
+
+    fn initial_state(&self) -> Self::State {
+        let mut st = crate::list_box::ListBoxState::new();
+        st.selected = self.selected;
+        st.scroll_y = self.scroll_y;
+        st
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let row_h = if self.row_height > 0.0 {
+            self.row_height
+        } else {
+            crate::list_box::LIST_BOX_ROW_HEIGHT
+        };
+        let natural_h = (self.items.len() as f32 * row_h).max(row_h);
+        Vec2::new(
+            self.rect.width().max(220.0),
+            self.rect.height().max(natural_h),
+        )
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let consumed = match event {
+            WidgetInputEvent::PointerDown {
+                pos,
+                button,
+                click_count,
+                ..
+            } => state.handle_pointer_event(
+                &desc,
+                unbound_input::PointerEvent::Down {
+                    target: None,
+                    position: *pos,
+                    button: *button,
+                    click_count: *click_count,
+                },
+                ctx.now_ms,
+            ),
+            WidgetInputEvent::PointerMove { pos } => state.handle_pointer_event(
+                &desc,
+                unbound_input::PointerEvent::Move {
+                    target: None,
+                    position: *pos,
+                    delta: Vec2::ZERO,
+                },
+                ctx.now_ms,
+            ),
+            WidgetInputEvent::PointerUp { pos, button } => state.handle_pointer_event(
+                &desc,
+                unbound_input::PointerEvent::Up {
+                    target: None,
+                    position: *pos,
+                    button: *button,
+                },
+                ctx.now_ms,
+            ),
+            // shortcut-gate: allow: 转发至 ListBoxState 内部列表项键盘导航与选中状态机
+            WidgetInputEvent::KeyDown(chord) => state.handle_key_event(&desc, chord),
+            _ => false,
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        Some(desc.layout_transition_snapshot(Some(state)))
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        desc.scroll_y = state.scroll_y;
+        let order = state.projected_item_indices(&desc);
+        let projected_items: Vec<String> = order
+            .iter()
+            .filter_map(|&idx| desc.items.get(idx).cloned())
+            .collect();
+        if !desc.item_ids.is_empty() {
+            desc.item_ids = order
+                .iter()
+                .map(|&idx| desc.item_ids.get(idx).cloned().flatten())
+                .collect();
+        }
+        if !desc.item_shortcuts.is_empty() {
+            desc.item_shortcuts = order
+                .iter()
+                .map(|&idx| desc.item_shortcuts.get(idx).cloned().flatten())
+                .collect();
+        }
+        desc.selected = state
+            .selected
+            .and_then(|src_idx| order.iter().position(|&idx| idx == src_idx));
+        desc.items = projected_items;
+        let row_h = if desc.row_height > 0.0 {
+            desc.row_height
+        } else {
+            crate::list_box::LIST_BOX_ROW_HEIGHT
+        };
+        let mut glyphs = Vec::new();
+        for (i, item) in desc.items.iter().enumerate() {
+            let row_rect = Rect::new(
+                rect.origin.x + 12.0,
+                rect.origin.y + i as f32 * row_h - desc.scroll_y,
+                (rect.width() - 24.0).max(0.0),
+                row_h,
+            );
+            glyphs.extend(text_ctx.shape_line(
+                item.as_str(),
+                row_rect,
+                14.0,
+                400,
+                AlignX::Left,
+                AlignY::Middle,
+            ));
+        }
+        crate::list_box::emit_list_box_with_text_ctx(
+            node,
+            &desc,
+            control,
+            &mut glyphs,
+            Some(text_ctx),
+        )
+    }
 }
 
 #[cfg(test)]

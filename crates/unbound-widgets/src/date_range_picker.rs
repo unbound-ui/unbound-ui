@@ -269,7 +269,7 @@ mod tests {
         assert!(
             out.primitives
                 .iter()
-                .all(|p| crate::f16::unpack_radii(p.corner_radii) == [4.0; 4])
+                .all(|p| unbound_math::f16::unpack_radii(p.corner_radii) == [4.0; 4])
         );
 
         let acrylic = chrome.resolve(crate::SurfaceContext::default().with_supports_backdrop(true));

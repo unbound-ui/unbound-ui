@@ -28,6 +28,10 @@ use crate::shell::WidgetIcon;
 use crate::toast::ToastAnchor;
 
 pub use crate::ergonomics::attach_notice_selection_highlights;
+use crate::ergonomics::{
+    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome,
+};
+use crate::{ControlState, WidgetOutput};
 pub use history::{
     DEFAULT_HISTORY_CAPACITY, NotificationHistoryEntry, NotificationHistoryFilter,
     NotificationHistoryStore,
@@ -60,6 +64,7 @@ pub use render::{
     notice_action_node, notice_close_node, notice_copy_node, notice_custom_slot_node,
     notice_details_node, notice_expand_label, notice_expand_node,
 };
+use unbound_math::{Rect, Vec2};
 
 /// Viewport anchor for floating notices, reusing the 9-grid [`RectAnchor`] primitive.
 ///
@@ -785,5 +790,291 @@ impl NoticeEntry {
             self.duration = duration;
             self.remaining = duration;
         }
+    }
+}
+
+/// 在通知卡片展开/收起滚动偏移下驱动正文划词归约。
+fn reduce_notice_entry_selection(
+    entry: &crate::notice::NoticeEntry,
+    state: &mut crate::notice::NoticeWidgetState,
+    layout: &crate::notice::NoticeCardLayout,
+    event: &WidgetInputEvent,
+) -> bool {
+    let max_scroll = crate::notice::notice_max_body_scroll(entry, layout, state.expanded);
+    let scroll = if state.expanded {
+        state
+            .copy_state
+            .notice_body_scroll_y()
+            .unwrap_or(0.0)
+            .clamp(0.0, max_scroll)
+    } else {
+        0.0
+    };
+    let (full_text, mut lines) =
+        crate::notice::notice_entry_selectable_lines(entry, layout, state.expanded, scroll);
+    if scroll > 0.0 {
+        let has_title = !entry.display_title().is_empty();
+        for (line_idx, line) in lines.iter_mut().enumerate() {
+            if !(has_title && line_idx == 0) {
+                line.rect.origin.y -= scroll;
+            }
+        }
+    }
+    crate::selectable_text::reduce_notice_selection(
+        &mut state.copy_state,
+        &full_text,
+        &lines,
+        layout.content_rect,
+        event,
+    )
+}
+
+impl UiWidget for NoticeEntry {
+    type State = crate::notice::NoticeWidgetState;
+
+    fn initial_state(&self) -> Self::State {
+        crate::notice::NoticeWidgetState::new()
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let probe_viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        crate::notice::measure_notice_size_with(self, probe_viewport, false, |text, font_size| {
+            let weight = if font_size >= 13.0 { 600 } else { 400 };
+            text_ctx.measure_line(text, font_size, weight).x
+        })
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        // 退场动画期间放行底层指针与交互事件，不再作为指针屏障。
+        if self.is_dismissing() {
+            return WidgetReduceOutcome::ignored();
+        }
+        let layout = crate::notice::layout_notice_card(self, rect, state.expanded);
+        match event {
+            WidgetInputEvent::PointerMove { pos } => {
+                state.hovered_target =
+                    crate::notice::NoticeWidgetState::hit_test_target(&layout, *pos);
+                return WidgetReduceOutcome::ignored();
+            }
+            WidgetInputEvent::PointerDown { pos, .. } => {
+                if !rect.contains_point(*pos) {
+                    state.hovered_target = None;
+                    state.pressed_target = None;
+                    return WidgetReduceOutcome::ignored();
+                }
+                let target = crate::notice::NoticeWidgetState::hit_test_target(&layout, *pos);
+                state.hovered_target = target;
+                state.pressed_target = target;
+                if let Some(hit) = target {
+                    match hit {
+                        crate::notice::NoticeHitTarget::Copy => {
+                            let _ = state
+                                .copy_state
+                                .queue_copy(crate::notice::notice_copy_text(self));
+                        }
+                        crate::notice::NoticeHitTarget::Expand => {
+                            state.expanded = !state.expanded;
+                            if !state.expanded {
+                                let _ = state.copy_state.scroll_notice_body_by(0.0, 0.0, 0.0);
+                            }
+                        }
+                        crate::notice::NoticeHitTarget::Close => {
+                            state.dismiss_requested = true;
+                        }
+                        crate::notice::NoticeHitTarget::Details => {
+                            state.details_requested = true;
+                        }
+                        crate::notice::NoticeHitTarget::Action(index) => {
+                            if let Some(action) = self.actions.get(index) {
+                                state.pending_action_id = Some(action.id.clone());
+                            }
+                        }
+                    }
+                    return WidgetReduceOutcome::absorbed();
+                }
+                // 非退场态整卡指针屏障：即使未命中 5 类子按钮，只要落在卡片矩形内
+                // （含正文划词区、卡片留白/边框及 CompactPill，无论 copyable 真假），
+                // 仍按需驱动正文划词归约并一律返回强吸收，阻止穿透至底层控件。
+                if self.copyable {
+                    let _ = reduce_notice_entry_selection(self, state, &layout, event);
+                }
+                return WidgetReduceOutcome::absorbed();
+            }
+            WidgetInputEvent::PointerUp { pos, .. } => {
+                let was_pressed = state.pressed_target.take();
+                state.hovered_target =
+                    crate::notice::NoticeWidgetState::hit_test_target(&layout, *pos);
+                if was_pressed.is_some() {
+                    return WidgetReduceOutcome::absorbed();
+                }
+                if self.copyable && reduce_notice_entry_selection(self, state, &layout, event) {
+                    return WidgetReduceOutcome::absorbed();
+                }
+                return WidgetReduceOutcome::ignored();
+            }
+            WidgetInputEvent::Wheel { delta } => {
+                let max_scroll =
+                    crate::notice::notice_max_body_scroll(self, &layout, state.expanded);
+                if state.expanded && max_scroll > 0.5 && delta.y.abs() > f32::EPSILON {
+                    let step = -delta.y * crate::toast::TOAST_WHEEL_STEP;
+                    let _ = state
+                        .copy_state
+                        .scroll_notice_body_by(step, 0.0, max_scroll);
+                    return WidgetReduceOutcome::consumed();
+                }
+            }
+            _ => {}
+        }
+
+        if !self.copyable {
+            return WidgetReduceOutcome::ignored();
+        }
+        WidgetReduceOutcome::from_consumed(reduce_notice_entry_selection(
+            self, state, &layout, event,
+        ))
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let layout = crate::notice::layout_notice_card_with(
+            self,
+            rect,
+            state.expanded,
+            |text, font_size| {
+                let weight = if font_size >= 13.0 { 600 } else { 400 };
+                text_ctx.measure_line(text, font_size, weight).x
+            },
+        );
+        let max_scroll = crate::notice::notice_max_body_scroll(self, &layout, state.expanded);
+        let scroll = if state.expanded {
+            state
+                .copy_state
+                .notice_body_scroll_y()
+                .unwrap_or(0.0)
+                .clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
+        let (full_text, lines) =
+            crate::notice::notice_entry_selectable_lines(self, &layout, state.expanded, scroll);
+        let has_title = !self.display_title().is_empty();
+        let mut glyph_set = crate::notice::NoticeGlyphSet::default();
+        for (line_idx, line) in lines.iter().enumerate() {
+            let shaped = text_ctx.shape_line(
+                full_text.get(line.text_range.clone()).unwrap_or(""),
+                line.rect,
+                line.font_size,
+                line.weight,
+                AlignX::Left,
+                AlignY::Middle,
+            );
+            if has_title && line_idx == 0 {
+                glyph_set.title_glyphs.extend(shaped);
+            } else {
+                glyph_set.body_glyphs.extend(shaped);
+            }
+        }
+
+        // Shape all button labels outside the scrollable body clip region.
+        for action_layout in &layout.actions {
+            if let Some(action) = self.actions.get(action_layout.index)
+                && !action.label.is_empty()
+            {
+                let text_rect = if action.icon.is_some() {
+                    let inset = crate::notice::NOTICE_ICON_SIZE + 12.0;
+                    Rect::new(
+                        action_layout.rect.origin.x + inset,
+                        action_layout.rect.origin.y,
+                        (action_layout.rect.width() - inset - 8.0).max(1.0),
+                        action_layout.rect.height(),
+                    )
+                } else {
+                    action_layout.rect
+                };
+                let shaped = text_ctx.shape_line(
+                    &action.label,
+                    text_rect,
+                    crate::notice::NOTICE_BUTTON_FONT_SIZE,
+                    500,
+                    AlignX::Center,
+                    AlignY::Middle,
+                );
+                if action_layout.emphasis == crate::notice::NoticeActionEmphasis::Primary {
+                    glyph_set.primary_button_glyphs.extend(shaped);
+                } else {
+                    glyph_set.button_glyphs.extend(shaped);
+                }
+            }
+        }
+        if let Some(details_r) = layout.details_rect {
+            glyph_set.button_glyphs.extend(text_ctx.shape_line(
+                crate::notice::NOTICE_DETAILS_DEFAULT_LABEL,
+                details_r,
+                crate::notice::NOTICE_BUTTON_FONT_SIZE,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+            ));
+        }
+        if let Some(expand_r) = layout.expand_rect {
+            glyph_set.button_glyphs.extend(text_ctx.shape_line(
+                crate::notice::notice_expand_label(state.expanded),
+                expand_r,
+                crate::notice::NOTICE_BUTTON_FONT_SIZE,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+            ));
+        }
+
+        let controls = state.control_states(control, self.actions.len());
+        let options = crate::notice::NoticeRenderOptions {
+            opacity: 1.0,
+            offset_y: 0.0,
+            expanded: state.expanded,
+            body_scroll_y: scroll,
+            copied: state.copy_state.is_copied(),
+            show_accent_bar: !matches!(self.variant, crate::notice::NoticeVariant::CompactPill),
+            surface_override: None,
+        };
+        let mut out = crate::notice::emit_notice_with_layout(
+            node, self, layout, &glyph_set, controls, options,
+        )
+        .output;
+        out.focusable = !control.disabled;
+        if self.copyable {
+            let shifted_lines: Vec<crate::selectable_text::SelectableTextLine> = lines
+                .into_iter()
+                .enumerate()
+                .map(|(line_idx, mut l)| {
+                    if !(has_title && line_idx == 0) {
+                        l.rect.origin.y -= scroll;
+                    }
+                    l
+                })
+                .collect();
+            attach_notice_selection_highlights(
+                node,
+                &mut out,
+                &full_text,
+                &shifted_lines,
+                state.copy_state.selection(),
+                1.0,
+                text_ctx,
+            );
+        }
+        out
     }
 }

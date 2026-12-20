@@ -122,7 +122,7 @@ pub(super) fn render_network_module(
                     strings.network_proxy_direct.to_owned(),
                 ];
                 let selected = match net.proxy.mode {
-                    ProxyMode::Auto => 0,
+                    ProxyMode::System => 0,
                     ProxyMode::Manual => 1,
                     ProxyMode::Direct => 2,
                 };
@@ -135,7 +135,7 @@ pub(super) fn render_network_module(
                         draft.proxy.mode = match idx {
                             1 => ProxyMode::Manual,
                             2 => ProxyMode::Direct,
-                            _ => ProxyMode::Auto,
+                            _ => ProxyMode::System,
                         };
                         draft.is_dirty = true;
                         SettingsEvent::NetworkSettingsDraftChanged(draft)
@@ -145,7 +145,7 @@ pub(super) fn render_network_module(
         );
 
         match net.proxy.mode {
-            ProxyMode::Auto => {
+            ProxyMode::System => {
                 let detected = net
                     .proxy
                     .detected_system_proxy
@@ -1249,7 +1249,7 @@ pub(super) fn render_network_module(
                                 ];
                                 let selected = match net.profile_mode {
                                     NetworkProfileMode::Shared => 0,
-                                    NetworkProfileMode::AppOverride => 1,
+                                    NetworkProfileMode::Independent => 1,
                                 };
                                 let mut desc = SelectDesc::new(Rect::ZERO, options);
                                 desc.initial_selection = Some(selected);
@@ -1259,7 +1259,7 @@ pub(super) fn render_network_module(
                                         desc,
                                         |idx| {
                                             let mode = match idx {
-                                                1 => NetworkProfileMode::AppOverride,
+                                                1 => NetworkProfileMode::Independent,
                                                 _ => NetworkProfileMode::Shared,
                                             };
                                             SettingsEvent::NetworkProfileModeChanged(mode)

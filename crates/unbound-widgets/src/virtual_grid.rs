@@ -19,6 +19,8 @@ use crate::primitive::{glyphs as emit_glyphs, outlined};
 use crate::scroll::{ScrollBarDesc, ScrollPointerEvent, emit_scrollbar};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, SceneCollector, WidgetOutput};
+use unbound_math::Vec2;
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome};
 
 /// 虚拟网格单个可见单元格的确定性子节点 ID。
 #[must_use]
@@ -831,6 +833,118 @@ pub fn emit_virtual_grid_scoped(
     collector.push_clip(clip, desc.rect);
     collector.push(node, emit_virtual_grid(node, desc, state, control, glyphs));
     collector.pop_clip();
+}
+
+impl UiWidget for VirtualGridDesc {
+    type State = crate::virtual_grid::VirtualGridState;
+
+    fn initial_state(&self) -> Self::State {
+        crate::virtual_grid::VirtualGridState::new()
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(self.rect.width().max(320.0), self.rect.height().max(200.0))
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        match event {
+            WidgetInputEvent::Command { id, .. } => {
+                if state.handle_command(id, &desc) {
+                    if let Some(idx) = state.selected_index {
+                        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))
+                    } else {
+                        WidgetReduceOutcome::consumed()
+                    }
+                } else {
+                    WidgetReduceOutcome::ignored()
+                }
+            }
+            WidgetInputEvent::Wheel { delta } => {
+                let prev = state.scroll_y;
+                state.scroll_by(-delta.y, &desc);
+                if (state.scroll_y - prev).abs() > f32::EPSILON {
+                    WidgetReduceOutcome::consumed()
+                } else {
+                    WidgetReduceOutcome::ignored()
+                }
+            }
+            WidgetInputEvent::PointerDown { pos, .. } => {
+                let win = desc.window(state.scroll_y);
+                for idx in win.item_range {
+                    if let Some(cell) = desc.cell_rect(idx, state.scroll_y) {
+                        if cell.contains_point(*pos) {
+                            state.select(idx, &desc);
+                            return WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(
+                                idx,
+                            ));
+                        }
+                    }
+                }
+                WidgetReduceOutcome::ignored()
+            }
+            _ => WidgetReduceOutcome::ignored(),
+        }
+    }
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        Some(desc.layout_transition_snapshot(state))
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let mut glyphs = Vec::new();
+        if !desc.item_labels.is_empty() {
+            let win = desc.window(state.scroll_y);
+            for idx in win.item_range {
+                let (Some(label), Some(cell_r)) = (
+                    desc.item_labels.get(idx),
+                    desc.cell_rect(idx, state.scroll_y),
+                ) else {
+                    continue;
+                };
+                if !cell_r.intersects(&rect) {
+                    continue;
+                }
+                let text_r = Rect::new(
+                    cell_r.origin.x + 8.0,
+                    cell_r.origin.y + 8.0,
+                    (cell_r.width() - 16.0).max(16.0),
+                    (cell_r.height() - 16.0).max(16.0),
+                );
+                glyphs.extend(text_ctx.shape_line(
+                    label,
+                    text_r,
+                    12.0,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
+        }
+        crate::virtual_grid::emit_virtual_grid(node, &desc, state, control, &glyphs)
+    }
 }
 
 #[cfg(test)]

@@ -18,17 +18,18 @@ use unbound_input::FocusVisualPolicy;
 use unbound_math::color::Color;
 use unbound_math::corner::{CORNER_N_MAX, CORNER_N_MIN, CORNER_N_ROUND};
 use unbound_platform::{FramePacingConfig, FrameRateCap, InteractiveFrameRateCap, MIN_FPS_LIMIT};
-pub use unbound_settings_core::DownloadConcurrencyMode;
 use unbound_settings_core::{
     AccentSource, BackdropPreference, BackgroundFit as CoreBackgroundFit,
     BackgroundMode as CoreBackgroundMode, BuiltinModuleId, ClockFormat as CoreClockFormat,
     CornerPreset as CoreCornerPreset, DEFAULT_DOWNLOAD_MANUAL_THREADS,
     DateTimeRegionPolicy as CoreDateTimeRegionPolicy, DevToolsAccessPolicy, DragGuardPresetSetting,
     DragGuardSettings, FocusRingPolicy, MAX_DOWNLOAD_THREADS, MIN_DOWNLOAD_ADAPTIVE_MAX_THREADS,
-    MIN_DOWNLOAD_MANUAL_THREADS, MirrorRule, NetworkProfileMode as CoreNetworkProfileMode,
-    ProxyMode as CoreProxyMode, ProxyProtocol as CoreProxyProtocol, ReducedMotionPolicy,
+    MIN_DOWNLOAD_MANUAL_THREADS, MirrorRule, ReducedMotionPolicy,
     SecondsDisplay as CoreSecondsDisplay, SettingsStore, SurfaceStyle as CoreSurfaceStyle,
-    ThemeMode, UpdateChannel as CoreUpdateChannel, WindowClosePolicy,
+    ThemeMode, WindowClosePolicy,
+};
+pub use unbound_settings_core::{
+    DownloadConcurrencyMode, NetworkProfileMode, ProxyMode, ProxyProtocol, UpdateChannel,
 };
 use unbound_theme::{
     AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, CornerPreset,
@@ -533,40 +534,7 @@ pub fn store_set_frame_pacing_config(store: &mut SettingsStore, config: FramePac
 }
 
 // ── 网络设置纯内存状态（Layer 1 零 I/O） ──
-
-/// 网络档案来源模式。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum NetworkProfileMode {
-    /// 继承跨应用共享网络档案（默认）。
-    #[default]
-    Shared,
-    /// 仅针对当前应用启用独立覆盖配置。
-    AppOverride,
-}
-
-/// 出站代理模式。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ProxyMode {
-    /// 自动探测系统代理设置（默认）。
-    #[default]
-    Auto,
-    /// 手动指定代理服务器协议、地址与端口。
-    Manual,
-    /// 直连网络，不使用代理。
-    Direct,
-}
-
-/// 手动代理协议类型。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ProxyProtocol {
-    /// HTTP 代理（默认）。
-    #[default]
-    Http,
-    /// HTTPS 代理。
-    Https,
-    /// SOCKS5 代理（远端 DNS 解析）。
-    Socks5,
-}
+// `NetworkProfileMode` / `ProxyMode` / `ProxyProtocol` 已统一收口并重导出自 `unbound_settings_core`。
 
 /// `PathTemplate` 模式支持的全部标准 URL 占位符名称（不含花括号）。
 pub const SUPPORTED_PATH_TEMPLATE_PLACEHOLDERS: &[&str] = &[
@@ -1556,7 +1524,7 @@ pub struct ProxySettingsView {
 impl Default for ProxySettingsView {
     fn default() -> Self {
         Self {
-            mode: ProxyMode::Auto,
+            mode: ProxyMode::System,
             protocol: ProxyProtocol::Http,
             host: String::new(),
             port: 7890,
@@ -1783,37 +1751,7 @@ impl NetworkSettingsState {
 }
 
 // ── 更新设置纯内存状态（Layer 1 零 I/O） ──
-
-/// 应用更新发布通道。
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum UpdateChannel {
-    /// 稳定版通道（默认）。
-    #[default]
-    Stable,
-    /// 预览版通道（兼容存量 `Beta` / `Nightly` / `beta` / `nightly` / `prerelease`）。
-    #[serde(
-        alias = "Beta",
-        alias = "Nightly",
-        alias = "beta",
-        alias = "nightly",
-        alias = "prerelease"
-    )]
-    Preview,
-    /// 宿主自定义发布通道。
-    Custom(String),
-}
-
-impl UpdateChannel {
-    /// 返回稳定通道标识字符串。
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Stable => "stable",
-            Self::Preview => "preview",
-            Self::Custom(name) => name.as_str(),
-        }
-    }
-}
+// `UpdateChannel` 已统一收口并重导出自 `unbound_settings_core`。
 
 /// 当前安装目录的更新权限形态。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -3136,24 +3074,6 @@ pub fn store_set_loading_feedback(store: &mut SettingsStore, lf: LoadingFeedback
     let _ = store.set_namespace(UI_PROMPTS_EXT_NAMESPACE, &extras);
 }
 
-/// 将 [`CoreUpdateChannel`] 转换为 UI 层 [`UpdateChannel`]。
-#[must_use]
-pub fn core_update_channel_to_ui(ch: CoreUpdateChannel) -> UpdateChannel {
-    match ch {
-        CoreUpdateChannel::Stable => UpdateChannel::Stable,
-        CoreUpdateChannel::Preview => UpdateChannel::Preview,
-    }
-}
-
-/// 将 UI 层 [`UpdateChannel`] 转换为 [`CoreUpdateChannel`]。
-#[must_use]
-pub fn ui_update_channel_to_core(ch: &UpdateChannel) -> CoreUpdateChannel {
-    match ch {
-        UpdateChannel::Stable => CoreUpdateChannel::Stable,
-        UpdateChannel::Preview | UpdateChannel::Custom(_) => CoreUpdateChannel::Preview,
-    }
-}
-
 /// 将应用更新频道与自动检查/自动下载/退出安装策略写入 [`SettingsStore`]。
 pub fn store_set_update_settings(
     store: &mut SettingsStore,
@@ -3162,9 +3082,8 @@ pub fn store_set_update_settings(
     auto_download: bool,
     apply_on_exit: bool,
 ) {
-    let core_channel = ui_update_channel_to_core(channel);
     let _ = store.update_builtin(BuiltinModuleId::Updates, |b| {
-        b.updates.channel = core_channel;
+        b.updates.channel = channel.clone();
         b.updates.auto_check = auto_check;
         b.updates.auto_download = auto_download;
         b.updates.apply_on_exit = apply_on_exit;
@@ -3210,20 +3129,6 @@ pub fn store_prompt_decision_store(
 
 /// 将 [`NetworkSettingsState`] 中的持久化网络配置同步写回 [`SettingsStore::builtin().network`]。
 pub fn store_sync_network_section(store: &mut SettingsStore, draft: &NetworkSettingsState) {
-    let profile_mode = match draft.profile_mode {
-        NetworkProfileMode::Shared => CoreNetworkProfileMode::Shared,
-        NetworkProfileMode::AppOverride => CoreNetworkProfileMode::Independent,
-    };
-    let proxy_mode = match draft.proxy.mode {
-        ProxyMode::Direct => CoreProxyMode::Direct,
-        ProxyMode::Auto => CoreProxyMode::System,
-        ProxyMode::Manual => CoreProxyMode::Manual,
-    };
-    let proxy_protocol = match draft.proxy.protocol {
-        ProxyProtocol::Http => CoreProxyProtocol::Http,
-        ProxyProtocol::Https => CoreProxyProtocol::Https,
-        ProxyProtocol::Socks5 => CoreProxyProtocol::Socks5,
-    };
     let mirrors: Vec<MirrorRule> = draft
         .mirror_rules
         .iter()
@@ -3240,9 +3145,9 @@ pub fn store_sync_network_section(store: &mut SettingsStore, draft: &NetworkSett
     let download_manual_threads = draft.normalized_download_manual_threads();
     let download_adaptive_max_threads = draft.normalized_download_adaptive_max_threads();
     let _ = store.update_builtin(BuiltinModuleId::Network, |b| {
-        b.network.profile_mode = profile_mode;
-        b.network.proxy_mode = proxy_mode;
-        b.network.proxy_protocol = proxy_protocol;
+        b.network.profile_mode = draft.profile_mode;
+        b.network.proxy_mode = draft.proxy.mode;
+        b.network.proxy_protocol = draft.proxy.protocol;
         b.network.proxy_host = draft.proxy.host.clone();
         b.network.proxy_port = draft.proxy.port;
         b.network.proxy_username = draft.proxy.username.clone();

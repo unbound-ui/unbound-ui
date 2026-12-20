@@ -15,6 +15,9 @@ use crate::switch::CONTROL_LAYER;
 use crate::{
     ControlState, OverlayElevationTier, OverlaySurface, PointerPhase, SurfaceChrome, WidgetOutput,
 };
+use unbound_input::KeyName;
+use unbound_math::Vec2;
+use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 
 /// 单条自动补全匹配结果（含综合得分与 UTF-8 字符高亮区间）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -576,6 +579,220 @@ pub fn emit_autocomplete_with_suggestions(
     out
 }
 
+impl AutoCompleteDesc {
+    /// 创建无 Rect 的自动补全输入框描述符。
+    #[must_use]
+    pub fn input(value: impl Into<String>, suggestions: Vec<String>) -> Self {
+        let count = suggestions.len();
+        Self::new(Rect::ZERO, value, count).with_suggestions(suggestions, false)
+    }
+}
+
+impl UiWidget for AutoCompleteDesc {
+    type State = crate::autocomplete::AutoCompleteState;
+
+    fn layout_transition_snapshot(
+        &self,
+        rect: Rect,
+        state: &Self::State,
+    ) -> Option<crate::layout_transition::WidgetLayoutTransitionSnapshot> {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        desc.open = desc.open || state.open;
+        desc.suggestions = state
+            .filter(&self.suggestions)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        desc.suggestion_count = desc.suggestions.len();
+        Some(desc.layout_transition_snapshot_for_viewport(&[], desc.viewport))
+    }
+
+    fn initial_state(&self) -> Self::State {
+        crate::autocomplete::AutoCompleteState {
+            query: self.value.clone(),
+            highlighted: 0,
+            open: self.open,
+        }
+    }
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        // AutoSuggestBox 与 NumberBox / TextBox 共用 32px 标准行高。
+        Vec2::new(
+            self.rect.width().max(180.0),
+            self.rect
+                .height()
+                .max(unbound_theme::typography::geometry::INPUT_HEIGHT),
+        )
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        let consumed = {
+            let filtered: Vec<String> = state
+                .filter(&self.suggestions)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            let visible_count = filtered.len().min(6);
+            match event {
+                WidgetInputEvent::PointerDown { pos, .. } => {
+                    if state.open && visible_count > 0 {
+                        let mut hit_desc = self.clone();
+                        hit_desc.rect = rect;
+                        hit_desc.open = true;
+                        hit_desc.suggestions = filtered.clone();
+                        hit_desc.suggestion_count = filtered.len();
+                        if let Some(popup_layout) = hit_desc.compute_popup_layout(hit_desc.viewport)
+                        {
+                            if let Some(&(idx, _)) = popup_layout
+                                .visible_rows
+                                .iter()
+                                .find(|(_, row_r)| row_r.contains_point(*pos))
+                            {
+                                if let Some(chosen) = filtered.get(idx) {
+                                    state.query = chosen.clone();
+                                    state.highlighted = idx;
+                                    state.open = false;
+                                    return WidgetReduceOutcome::consumed();
+                                }
+                            }
+                        }
+                    }
+                    state.open = !state.open;
+                    true
+                }
+                WidgetInputEvent::TextInput(txt) => {
+                    state.query.push_str(txt);
+                    state.highlighted = 0;
+                    state.open = true;
+                    true
+                }
+                WidgetInputEvent::Command { id, .. } => match id.as_str() {
+                    unbound_input::commands::builtin_commands::DROPDOWN_OPEN if !state.open => {
+                        state.open = true;
+                        true
+                    }
+                    unbound_input::commands::builtin_commands::DROPDOWN_CLOSE if state.open => {
+                        state.open = false;
+                        true
+                    }
+                    _ => false,
+                },
+                // shortcut-gate: allow: L0 文本编辑态自动补全退格与候选导航
+                WidgetInputEvent::KeyDown(chord) => match chord.key {
+                    KeyName::Named("Backspace") => {
+                        state.query.pop();
+                        state.highlighted = 0;
+                        state.open = true;
+                        true
+                    }
+                    KeyName::Named("ArrowDown") => {
+                        if !state.open {
+                            state.open = true;
+                        } else if visible_count > 0 {
+                            state.highlighted = (state.highlighted + 1) % visible_count;
+                        }
+                        true
+                    }
+                    KeyName::Named("ArrowUp") => {
+                        if !state.open {
+                            state.open = true;
+                        } else if visible_count > 0 {
+                            state.highlighted =
+                                (state.highlighted + visible_count - 1) % visible_count;
+                        }
+                        true
+                    }
+                    KeyName::Named("Enter") => {
+                        if state.open {
+                            if let Some(chosen) = filtered.get(state.highlighted) {
+                                state.query = chosen.clone();
+                            }
+                            state.open = false;
+                            return WidgetReduceOutcome::consumed();
+                        }
+                        false
+                    }
+                    KeyName::Named("Escape") => {
+                        state.open = false;
+                        true
+                    }
+                    _ => false,
+                },
+                _ => false,
+            }
+        };
+        WidgetReduceOutcome::from_consumed(consumed)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        desc.value = state.query.clone();
+        let filtered: Vec<String> = state
+            .filter(&self.suggestions)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        desc.suggestion_count = filtered.len();
+        desc.suggestions = filtered;
+        desc.open = desc.open || state.open;
+        let text_r = Rect::new(
+            rect.origin.x + 10.0,
+            rect.origin.y + 2.0,
+            (rect.width() - 32.0).max(16.0),
+            (rect.height() - 4.0).max(16.0),
+        );
+        let glyphs =
+            text_ctx.shape_line(&desc.value, text_r, 13.0, 400, AlignX::Left, AlignY::Middle);
+        let mut suggestion_glyphs = Vec::new();
+        if !control.disabled
+            && let Some(popup_layout) = desc.compute_popup_layout(desc.viewport)
+        {
+            for &(idx, row_r) in &popup_layout.visible_rows {
+                let Some(item) = desc.suggestions.get(idx) else {
+                    continue;
+                };
+                let item_r = Rect::new(
+                    row_r.origin.x + 6.0,
+                    row_r.origin.y,
+                    (row_r.width() - 12.0).max(16.0),
+                    row_r.height(),
+                );
+                suggestion_glyphs.extend(text_ctx.shape_line(
+                    item,
+                    item_r,
+                    12.5,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
+        }
+        crate::autocomplete::emit_autocomplete_with_suggestions(
+            node,
+            &desc,
+            control,
+            Some(state.highlighted),
+            &glyphs,
+            &suggestion_glyphs,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -643,7 +860,7 @@ mod tests {
         // 每行固定 1 个底板 + 1 个恒定槽位左侧选中指示条（2 行 × 2 = 4）。
         assert_eq!(ov.primitives.len(), 4);
         assert_eq!(
-            crate::f16::unpack_radii(ov.primitives[0].corner_radii),
+            unbound_math::f16::unpack_radii(ov.primitives[0].corner_radii),
             [4.0; 4]
         );
         assert_eq!(

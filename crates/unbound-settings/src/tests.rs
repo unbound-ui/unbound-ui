@@ -981,11 +981,11 @@ fn network_and_updates_modules_state_reduction_search_and_trimming() {
     apply_event(
         &mut state,
         &mut view_state,
-        &SettingsEvent::NetworkProfileModeChanged(NetworkProfileMode::AppOverride),
+        &SettingsEvent::NetworkProfileModeChanged(NetworkProfileMode::Independent),
     );
     assert_eq!(
         view_state.network_draft.profile_mode,
-        NetworkProfileMode::AppOverride
+        NetworkProfileMode::Independent
     );
     assert!(view_state.network_draft.is_dirty);
 
@@ -1294,7 +1294,7 @@ fn settings_action_decoder_decodes_network_and_updates_controls() {
     assert_eq!(
         ev_prof,
         Some(SettingsEvent::NetworkProfileModeChanged(
-            NetworkProfileMode::AppOverride
+            NetworkProfileMode::Independent
         ))
     );
 
@@ -1333,6 +1333,43 @@ fn settings_action_decoder_decodes_network_and_updates_controls() {
         ev_notes,
         Some(SettingsEvent::UpdateReleaseNotesToggled(true))
     );
+}
+
+#[test]
+fn store_sync_network_section_writes_unified_enums() {
+    use super::{
+        NetworkProfileMode, NetworkSettingsState, ProxyMode, ProxyProtocol,
+        store_sync_network_section,
+    };
+
+    let mut store = SettingsStore::default();
+    let mut draft = NetworkSettingsState::default();
+    draft.profile_mode = NetworkProfileMode::Independent;
+    draft.proxy.mode = ProxyMode::Manual;
+    draft.proxy.protocol = ProxyProtocol::Socks5;
+    store_sync_network_section(&mut store, &draft);
+
+    assert_eq!(
+        store.builtin().network.profile_mode,
+        NetworkProfileMode::Independent
+    );
+    assert_eq!(store.builtin().network.proxy_mode, ProxyMode::Manual);
+    assert_eq!(
+        store.builtin().network.proxy_protocol,
+        ProxyProtocol::Socks5
+    );
+
+    draft.profile_mode = NetworkProfileMode::Shared;
+    draft.proxy.mode = ProxyMode::System;
+    draft.proxy.protocol = ProxyProtocol::Https;
+    store_sync_network_section(&mut store, &draft);
+
+    assert_eq!(
+        store.builtin().network.profile_mode,
+        NetworkProfileMode::Shared
+    );
+    assert_eq!(store.builtin().network.proxy_mode, ProxyMode::System);
+    assert_eq!(store.builtin().network.proxy_protocol, ProxyProtocol::Https);
 }
 
 #[test]
@@ -7722,6 +7759,120 @@ fn builtin_expander_all_roundtrip_and_decode_toggle() {
         "custom.section"
     )));
     assert!(!is_builtin_expander_key(0));
+}
+
+#[test]
+fn builtin_select_all_roundtrip_and_bounds_check() {
+    use std::collections::BTreeSet;
+    use unbound_app::settings::select_option_key;
+
+    use super::view::keys::BuiltinSelect;
+    use super::view::{
+        SETTINGS_SELECT_DOWNLOAD_THREADS_KEY, SETTINGS_SELECT_LOCALE_KEY,
+        SETTINGS_SELECT_MIRROR_PRESET_KEY, SettingsActionDecoder,
+    };
+
+    let store = SettingsStore::default();
+    let registry = SettingsRegistry::with_default_modules();
+    let mut seen_keys = BTreeSet::new();
+
+    for &select in BuiltinSelect::ALL {
+        let key = select.action_key();
+        assert!(
+            seen_keys.insert(key),
+            "duplicate action_key detected for {select:?}"
+        );
+        assert_eq!(
+            BuiltinSelect::from_action_key(key),
+            Some(select),
+            "from_action_key must roundtrip {select:?}"
+        );
+        assert_eq!(
+            BuiltinSelect::from_action_key(key | 1),
+            None,
+            "from_action_key must reject non-zero low payload bits for {select:?}"
+        );
+
+        let count = select.option_count();
+        assert!(count > 0, "option_count must be positive for {select:?}");
+
+        for idx in 0..count {
+            let opt_key = select_option_key(key, idx);
+            assert_eq!(
+                select.decode_option_index(opt_key),
+                Some(idx),
+                "decode_option_index must roundtrip {select:?}[{idx}]"
+            );
+            assert_eq!(
+                BuiltinSelect::decode_option_key(opt_key),
+                Some((select, idx)),
+                "decode_option_key must roundtrip {select:?}[{idx}]"
+            );
+
+            let mut view_state = SettingsViewState::default();
+            let decoded = SettingsActionDecoder::decode_with_locale(
+                opt_key,
+                &store,
+                &mut view_state,
+                &registry,
+                Locale::EnUs,
+            );
+            match (select, idx) {
+                (BuiltinSelect::OutlineWidth, i) if i + 1 == count => {
+                    assert!(decoded.is_none());
+                    assert!(view_state.outline_primary_width_custom_active);
+                }
+                (BuiltinSelect::OutlineGap, i) if i + 1 == count => {
+                    assert!(decoded.is_none());
+                    assert!(view_state.outline_outset_gap_custom_active);
+                }
+                _ => {
+                    assert!(
+                        decoded.is_some(),
+                        "decode_with_locale must emit event for {select:?}[{idx}]"
+                    );
+                }
+            }
+        }
+
+        let oob_key = select_option_key(key, count);
+        assert_eq!(
+            select.decode_option_index(oob_key),
+            None,
+            "decode_option_index must reject out-of-bounds index for {select:?}"
+        );
+        assert_eq!(
+            BuiltinSelect::decode_option_key(oob_key),
+            None,
+            "decode_option_key must reject out-of-bounds index for {select:?}"
+        );
+        let mut view_state = SettingsViewState::default();
+        assert!(
+            SettingsActionDecoder::decode_with_locale(
+                oob_key,
+                &store,
+                &mut view_state,
+                &registry,
+                Locale::EnUs,
+            )
+            .is_none(),
+            "decode_with_locale must reject out-of-bounds option for {select:?}"
+        );
+    }
+
+    assert_eq!(BuiltinSelect::from_action_key(0), None);
+    assert_eq!(
+        BuiltinSelect::from_action_key(SETTINGS_SELECT_LOCALE_KEY),
+        None
+    );
+    assert_eq!(
+        BuiltinSelect::from_action_key(SETTINGS_SELECT_MIRROR_PRESET_KEY),
+        None
+    );
+    assert_eq!(
+        BuiltinSelect::from_action_key(SETTINGS_SELECT_DOWNLOAD_THREADS_KEY),
+        None
+    );
 }
 
 #[test]

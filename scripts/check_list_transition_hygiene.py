@@ -849,11 +849,16 @@ def main(argv: list[str]) -> int:
         return run_self_tests()
 
     widget_sources = load_rs_dir(WIDGETS_SRC_DIR)
-    ergonomics_text = (
+    # #2517 迁回 25 个跨模块 impl UiWidget 后，需同时扫描 ergonomics.rs 与各控件子模块。
+    ergonomics_parts = [
         ERGONOMICS_PATH.read_text(encoding="utf-8", errors="ignore")
         if ERGONOMICS_PATH.exists()
         else ""
-    )
+    ]
+    for _path, _src in sorted(widget_sources.items()):
+        if not str(_path).endswith("ergonomics.rs"):
+            ergonomics_parts.append(_src)
+    ergonomics_text = "\n\n".join(ergonomics_parts)
     layout_pending_sources = load_rs_dir(LAYOUT_PENDING_DIR)
 
     violations: list[str] = []

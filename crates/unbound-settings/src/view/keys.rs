@@ -1,10 +1,14 @@
 //! 设置视图确定性动作键、预设档位与颜色十六进制解析工具。
 
+use unbound_app::settings::select_option_key;
 use unbound_app::{const_fnv1a_hash, mix_key};
 use unbound_gpu::PresentSyncMode;
 use unbound_math::Color;
 use unbound_platform::{FrameRateCap, InteractiveFrameRateCap};
-use unbound_theme::AccentBrand;
+use unbound_theme::{
+    AccentBrand, DateFormatPreference, DateTimeRegionPolicy, TimeClockPreference,
+    TimeSecondsPreference,
+};
 use unbound_widgets::{ButtonDesc, ButtonSize, ButtonVariant};
 
 use crate::module::BuiltinSettingsModule;
@@ -168,8 +172,304 @@ pub const SETTINGS_PAGE_TRANSITION_KEY: u64 = encode_action_key(KIND_NAV_BACK, 2
 pub(crate) const KIND_SELECT_DROPDOWN: u16 = 0x0071;
 pub(crate) const KIND_EXPANDER_TOGGLE: u16 = 0x0072;
 
+/// 内置设置静态长度下拉选择框（`Select`）的单一编译期穷举枚举。
+///
+/// 新增静态/已知长度内置下拉框时必须在此处追加变体，并在 [`Self::ALL`]、[`Self::action_key`]、
+/// [`Self::option_count`] 与 [`Self::from_action_key`] 中补齐映射，否则编译器直接拒绝编译。
+/// [`crate::view::SettingsActionDecoder::decode_select_option`] 应统一通过本枚举完成穷举分发，
+/// 动态长度下拉（`locale`、`mirror_preset`、`download_threads`）保留显式参数化分支，不强行塞入本枚举。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum BuiltinSelect {
+    /// 应用主题下拉选择框（保留历史兼容解码）。
+    Theme,
+    /// 窗口后景材质下拉选择框。
+    Backdrop,
+    /// 强调色模式（跟随系统/手动）下拉选择框。
+    AccentMode,
+    /// 背景模式下拉选择框。
+    BgMode,
+    /// 背景图片契合方式下拉选择框。
+    BgFit,
+    /// 背景不透明度下拉选择框。
+    BgOpacity,
+    /// 前景可读性薄纱下拉选择框。
+    BgScrim,
+    /// 幻灯片切换频率下拉选择框。
+    SlideshowInterval,
+    /// 界面缩放下拉选择框。
+    UiScale,
+    /// 界面字体族下拉选择框。
+    UiFont,
+    /// 等宽字体族下拉选择框。
+    MonoFont,
+    /// 文字缩放下拉选择框。
+    FontScale,
+    /// 动画速度下拉选择框。
+    AnimSpeed,
+    /// 减弱动态效果下拉选择框。
+    ReducedMotion,
+    /// 网络档案来源下拉选择框。
+    NetworkProfile,
+    /// 代理模式下拉选择框。
+    ProxyMode,
+    /// 手动代理协议下拉选择框。
+    ProxyProtocol,
+    /// 网络请求超时下拉选择框。
+    NetworkTimeout,
+    /// 应用更新发布通道下拉选择框。
+    UpdateChannel,
+    /// 表面材质风格下拉选择框。
+    SurfaceStyle,
+    /// 自定义媒体背景模糊强度下拉选择框。
+    BgBlur,
+    /// 关闭主窗口行为下拉选择框（直连 `PROMPT_ID_WINDOW_CLOSE` 单一真相源）。
+    WindowClose,
+    /// UI 调试工具（DevTools）策略下拉选择框。
+    DevToolsPolicy,
+    /// 圆角系统曲率预设下拉选择框。
+    CornerPreset,
+    /// 圆角系统尺度下拉选择框。
+    CornerScale,
+    /// 镜像路由策略下拉选择框。
+    MirrorRouting,
+    /// 焦点环显示策略下拉选择框（`Auto` 仅键盘触发 / `Always` 始终显示）。
+    FocusPolicy,
+    /// 日期与时间区域格式策略下拉选择框。
+    DateTimeRegion,
+    /// 日期显示格式预设下拉选择框。
+    DateFormat,
+    /// 时间 12/24 小时制下拉选择框。
+    ClockFormat,
+    /// 时间秒数显示偏好下拉选择框。
+    SecondsDisplay,
+    /// 标签宽度模式（自适应 / 固定宽度）下拉选择框。
+    TabWidthMode,
+    /// 常规与动画帧率上限下拉选择框（ADR-0136）。
+    BaseFrameCap,
+    /// 主动交互频率上限下拉选择框（ADR-0136）。
+    InteractiveFrameCap,
+    /// 呈现同步模式下拉选择框（ADR-0136）。
+    PresentSyncMode,
+    /// 后台失焦降帧策略下拉选择框（ADR-0030 / ADR-0136）。
+    UnfocusedIdleFps,
+    /// 外框主宽度预设/自定义下拉选择框（ADR-0124）。
+    OutlineWidth,
+    /// 外扩贴合间距预设/自定义下拉选择框（ADR-0124）。
+    OutlineGap,
+    /// 下载线程模式下拉选择框。
+    DownloadMode,
+}
+
+impl BuiltinSelect {
+    /// 全部静态/已知长度内置下拉框变体清单（供穷举测试与统一遍历）。
+    pub const ALL: &'static [Self] = &[
+        Self::Theme,
+        Self::Backdrop,
+        Self::AccentMode,
+        Self::BgMode,
+        Self::BgFit,
+        Self::BgOpacity,
+        Self::BgScrim,
+        Self::SlideshowInterval,
+        Self::UiScale,
+        Self::UiFont,
+        Self::MonoFont,
+        Self::FontScale,
+        Self::AnimSpeed,
+        Self::ReducedMotion,
+        Self::NetworkProfile,
+        Self::ProxyMode,
+        Self::ProxyProtocol,
+        Self::NetworkTimeout,
+        Self::UpdateChannel,
+        Self::SurfaceStyle,
+        Self::BgBlur,
+        Self::WindowClose,
+        Self::DevToolsPolicy,
+        Self::CornerPreset,
+        Self::CornerScale,
+        Self::MirrorRouting,
+        Self::FocusPolicy,
+        Self::DateTimeRegion,
+        Self::DateFormat,
+        Self::ClockFormat,
+        Self::SecondsDisplay,
+        Self::TabWidthMode,
+        Self::BaseFrameCap,
+        Self::InteractiveFrameCap,
+        Self::PresentSyncMode,
+        Self::UnfocusedIdleFps,
+        Self::OutlineWidth,
+        Self::OutlineGap,
+        Self::DownloadMode,
+    ];
+
+    /// 返回该内置下拉框对应的确定性动作键。
+    #[must_use]
+    pub const fn action_key(self) -> u64 {
+        let slot: u32 = match self {
+            Self::Theme => 1,
+            Self::Backdrop => 2,
+            Self::AccentMode => 3,
+            Self::BgMode => 4,
+            Self::BgFit => 5,
+            Self::BgOpacity => 6,
+            Self::BgScrim => 7,
+            Self::SlideshowInterval => 8,
+            Self::UiScale => 9,
+            Self::UiFont => 10,
+            Self::MonoFont => 11,
+            Self::FontScale => 12,
+            Self::AnimSpeed => 14,
+            Self::ReducedMotion => 15,
+            Self::NetworkProfile => 16,
+            Self::ProxyMode => 17,
+            Self::ProxyProtocol => 18,
+            Self::NetworkTimeout => 19,
+            Self::UpdateChannel => 20,
+            Self::SurfaceStyle => 22,
+            Self::BgBlur => 23,
+            Self::WindowClose => 24,
+            Self::DevToolsPolicy => 25,
+            Self::CornerPreset => 26,
+            Self::CornerScale => 27,
+            Self::MirrorRouting => 28,
+            Self::FocusPolicy => 35,
+            Self::DateTimeRegion => 36,
+            Self::DateFormat => 37,
+            Self::ClockFormat => 38,
+            Self::SecondsDisplay => 39,
+            Self::TabWidthMode => 40,
+            Self::BaseFrameCap => 41,
+            Self::InteractiveFrameCap => 42,
+            Self::PresentSyncMode => 43,
+            Self::UnfocusedIdleFps => 44,
+            Self::OutlineWidth => 45,
+            Self::OutlineGap => 46,
+            Self::DownloadMode => 47,
+        };
+        encode_action_key(KIND_SELECT_DROPDOWN, slot << 16)
+    }
+
+    /// 返回该内置下拉框的静态选项数量（作为解码越界保护唯一真相源）。
+    #[must_use]
+    pub const fn option_count(self) -> usize {
+        match self {
+            Self::Theme => 4,
+            Self::Backdrop => 4,
+            Self::AccentMode => 2,
+            Self::BgMode => 5,
+            Self::BgFit => 6,
+            Self::BgOpacity => BG_OPACITY_PRESETS.len(),
+            Self::BgScrim => BG_SCRIM_PRESETS.len(),
+            Self::SlideshowInterval => SLIDESHOW_INTERVAL_PRESETS.len(),
+            Self::UiScale => UI_SCALE_DROPDOWN_PRESETS.len(),
+            Self::UiFont => UI_FONT_PRESETS.len(),
+            Self::MonoFont => MONO_FONT_PRESETS.len(),
+            Self::FontScale => FONT_SCALE_PRESETS.len(),
+            Self::AnimSpeed => ANIMATION_SPEED_PRESETS.len(),
+            Self::ReducedMotion => 3,
+            Self::NetworkProfile => 2,
+            Self::ProxyMode => 3,
+            Self::ProxyProtocol => 3,
+            Self::NetworkTimeout => NETWORK_TIMEOUT_PRESETS.len(),
+            Self::UpdateChannel => 2,
+            Self::SurfaceStyle => 4,
+            Self::BgBlur => BG_BLUR_PRESETS.len(),
+            Self::WindowClose => 3,
+            Self::DevToolsPolicy => 3,
+            Self::CornerPreset => 5,
+            Self::CornerScale => 4,
+            Self::MirrorRouting => 3,
+            Self::FocusPolicy => 2,
+            Self::DateTimeRegion => DateTimeRegionPolicy::ALL.len(),
+            Self::DateFormat => DateFormatPreference::ALL.len(),
+            Self::ClockFormat => TimeClockPreference::ALL.len(),
+            Self::SecondsDisplay => TimeSecondsPreference::ALL.len(),
+            Self::TabWidthMode => 2,
+            Self::BaseFrameCap => BASE_FRAME_RATE_CAP_PRESETS.len(),
+            Self::InteractiveFrameCap => INTERACTIVE_FRAME_RATE_CAP_PRESETS.len(),
+            Self::PresentSyncMode => PRESENT_SYNC_MODE_PRESETS.len(),
+            Self::UnfocusedIdleFps => UNFOCUSED_IDLE_FPS_PRESETS.len(),
+            Self::OutlineWidth => OUTLINE_PRIMARY_WIDTH_PRESETS.len() + 1,
+            Self::OutlineGap => OUTLINE_OUTSET_GAP_PRESETS.len() + 1,
+            Self::DownloadMode => 2,
+        }
+    }
+
+    /// 根据确定性动作键反查对应的 [`BuiltinSelect`]；非静态内置下拉键返回 `None`。
+    #[must_use]
+    pub const fn from_action_key(key: u64) -> Option<Self> {
+        let Some((kind, payload)) = decode_action_key(key) else {
+            return None;
+        };
+        if kind != KIND_SELECT_DROPDOWN || (payload & 0xFFFF) != 0 {
+            return None;
+        }
+        match payload >> 16 {
+            1 => Some(Self::Theme),
+            2 => Some(Self::Backdrop),
+            3 => Some(Self::AccentMode),
+            4 => Some(Self::BgMode),
+            5 => Some(Self::BgFit),
+            6 => Some(Self::BgOpacity),
+            7 => Some(Self::BgScrim),
+            8 => Some(Self::SlideshowInterval),
+            9 => Some(Self::UiScale),
+            10 => Some(Self::UiFont),
+            11 => Some(Self::MonoFont),
+            12 => Some(Self::FontScale),
+            14 => Some(Self::AnimSpeed),
+            15 => Some(Self::ReducedMotion),
+            16 => Some(Self::NetworkProfile),
+            17 => Some(Self::ProxyMode),
+            18 => Some(Self::ProxyProtocol),
+            19 => Some(Self::NetworkTimeout),
+            20 => Some(Self::UpdateChannel),
+            22 => Some(Self::SurfaceStyle),
+            23 => Some(Self::BgBlur),
+            24 => Some(Self::WindowClose),
+            25 => Some(Self::DevToolsPolicy),
+            26 => Some(Self::CornerPreset),
+            27 => Some(Self::CornerScale),
+            28 => Some(Self::MirrorRouting),
+            35 => Some(Self::FocusPolicy),
+            36 => Some(Self::DateTimeRegion),
+            37 => Some(Self::DateFormat),
+            38 => Some(Self::ClockFormat),
+            39 => Some(Self::SecondsDisplay),
+            40 => Some(Self::TabWidthMode),
+            41 => Some(Self::BaseFrameCap),
+            42 => Some(Self::InteractiveFrameCap),
+            43 => Some(Self::PresentSyncMode),
+            44 => Some(Self::UnfocusedIdleFps),
+            45 => Some(Self::OutlineWidth),
+            46 => Some(Self::OutlineGap),
+            47 => Some(Self::DownloadMode),
+            _ => None,
+        }
+    }
+
+    /// 在 [`Self::option_count`] 边界内解码下拉选项键对应的选项索引，越界返回 `None`。
+    #[must_use]
+    pub fn decode_option_index(self, option_key: u64) -> Option<usize> {
+        let select_key = self.action_key();
+        (0..self.option_count()).find(|&idx| select_option_key(select_key, idx) == option_key)
+    }
+
+    /// 扫描全部 [`Self::ALL`] 静态内置下拉框，将选项动作键解码为 `(BuiltinSelect, option_idx)`。
+    #[must_use]
+    pub fn decode_option_key(option_key: u64) -> Option<(Self, usize)> {
+        Self::ALL.iter().copied().find_map(|select| {
+            select
+                .decode_option_index(option_key)
+                .map(|idx| (select, idx))
+        })
+    }
+}
+
 /// 应用主题下拉选择框确定性键（保留历史兼容解码）。
-pub const SETTINGS_SELECT_THEME_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 1 << 16);
+pub const SETTINGS_SELECT_THEME_KEY: u64 = BuiltinSelect::Theme.action_key();
 /// 外观模块 4 卡片主题选择器：深色主题预览卡确定性键。
 pub const SETTINGS_THEME_CARD_DARK_KEY: u64 = encode_action_key(KIND_THEME_PREF, 2);
 /// 外观模块 4 卡片主题选择器：浅色主题预览卡确定性键。
@@ -179,106 +479,90 @@ pub const SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY: u64 = encode_action_key(KIND_TH
 /// 外观模块 4 卡片主题选择器：跟随系统（三拼）主题预览卡确定性键。
 pub const SETTINGS_THEME_CARD_SYSTEM_KEY: u64 = encode_action_key(KIND_THEME_PREF, 0);
 /// 窗口后景材质下拉选择框确定性键。
-pub const SETTINGS_SELECT_BACKDROP_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 2 << 16);
+pub const SETTINGS_SELECT_BACKDROP_KEY: u64 = BuiltinSelect::Backdrop.action_key();
 /// 强调色模式（跟随系统/手动）下拉选择框确定性键。
-pub const SETTINGS_SELECT_ACCENT_MODE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 3 << 16);
+pub const SETTINGS_SELECT_ACCENT_MODE_KEY: u64 = BuiltinSelect::AccentMode.action_key();
 /// 背景模式下拉选择框确定性键。
-pub const SETTINGS_SELECT_BG_MODE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 4 << 16);
+pub const SETTINGS_SELECT_BG_MODE_KEY: u64 = BuiltinSelect::BgMode.action_key();
 /// 背景图片契合方式下拉选择框确定性键。
-pub const SETTINGS_SELECT_BG_FIT_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 5 << 16);
+pub const SETTINGS_SELECT_BG_FIT_KEY: u64 = BuiltinSelect::BgFit.action_key();
 /// 背景不透明度下拉选择框确定性键。
-pub const SETTINGS_SELECT_BG_OPACITY_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 6 << 16);
+pub const SETTINGS_SELECT_BG_OPACITY_KEY: u64 = BuiltinSelect::BgOpacity.action_key();
 /// 前景可读性薄纱下拉选择框确定性键。
-pub const SETTINGS_SELECT_BG_SCRIM_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 7 << 16);
+pub const SETTINGS_SELECT_BG_SCRIM_KEY: u64 = BuiltinSelect::BgScrim.action_key();
 /// 幻灯片切换频率下拉选择框确定性键。
 pub const SETTINGS_SELECT_SLIDESHOW_INTERVAL_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 8 << 16);
+    BuiltinSelect::SlideshowInterval.action_key();
 /// 界面缩放下拉选择框确定性键。
-pub const SETTINGS_SELECT_UI_SCALE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 9 << 16);
+pub const SETTINGS_SELECT_UI_SCALE_KEY: u64 = BuiltinSelect::UiScale.action_key();
 /// 界面字体族下拉选择框确定性键。
-pub const SETTINGS_SELECT_UI_FONT_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 10 << 16);
+pub const SETTINGS_SELECT_UI_FONT_KEY: u64 = BuiltinSelect::UiFont.action_key();
 /// 等宽字体族下拉选择框确定性键。
-pub const SETTINGS_SELECT_MONO_FONT_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 11 << 16);
+pub const SETTINGS_SELECT_MONO_FONT_KEY: u64 = BuiltinSelect::MonoFont.action_key();
 /// 文字缩放下拉选择框确定性键。
-pub const SETTINGS_SELECT_FONT_SCALE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 12 << 16);
-/// 显示语言下拉选择框确定性键。
+pub const SETTINGS_SELECT_FONT_SCALE_KEY: u64 = BuiltinSelect::FontScale.action_key();
+/// 显示语言下拉选择框确定性键（动态长度下拉，选项数由 `registry.locales()` 决定）。
 pub const SETTINGS_SELECT_LOCALE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 13 << 16);
 /// 动画速度下拉选择框确定性键。
-pub const SETTINGS_SELECT_ANIM_SPEED_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 14 << 16);
+pub const SETTINGS_SELECT_ANIM_SPEED_KEY: u64 = BuiltinSelect::AnimSpeed.action_key();
 /// 减弱动态效果下拉选择框确定性键。
-pub const SETTINGS_SELECT_REDUCED_MOTION_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 15 << 16);
+pub const SETTINGS_SELECT_REDUCED_MOTION_KEY: u64 = BuiltinSelect::ReducedMotion.action_key();
 /// 网络档案来源下拉选择框确定性键。
-pub const SETTINGS_SELECT_NETWORK_PROFILE_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 16 << 16);
+pub const SETTINGS_SELECT_NETWORK_PROFILE_KEY: u64 = BuiltinSelect::NetworkProfile.action_key();
 /// 代理模式下拉选择框确定性键。
-pub const SETTINGS_SELECT_PROXY_MODE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 17 << 16);
+pub const SETTINGS_SELECT_PROXY_MODE_KEY: u64 = BuiltinSelect::ProxyMode.action_key();
 /// 手动代理协议下拉选择框确定性键。
-pub const SETTINGS_SELECT_PROXY_PROTOCOL_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 18 << 16);
+pub const SETTINGS_SELECT_PROXY_PROTOCOL_KEY: u64 = BuiltinSelect::ProxyProtocol.action_key();
 /// 网络请求超时下拉选择框确定性键。
-pub const SETTINGS_SELECT_NETWORK_TIMEOUT_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 19 << 16);
+pub const SETTINGS_SELECT_NETWORK_TIMEOUT_KEY: u64 = BuiltinSelect::NetworkTimeout.action_key();
 /// 应用更新发布通道下拉选择框确定性键。
-pub const SETTINGS_SELECT_UPDATE_CHANNEL_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 20 << 16);
+pub const SETTINGS_SELECT_UPDATE_CHANNEL_KEY: u64 = BuiltinSelect::UpdateChannel.action_key();
 /// 表面材质风格下拉选择框确定性键。
-pub const SETTINGS_SELECT_SURFACE_STYLE_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 22 << 16);
+pub const SETTINGS_SELECT_SURFACE_STYLE_KEY: u64 = BuiltinSelect::SurfaceStyle.action_key();
 /// 自定义媒体背景模糊强度下拉选择框确定性键。
-pub const SETTINGS_SELECT_BG_BLUR_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 23 << 16);
+pub const SETTINGS_SELECT_BG_BLUR_KEY: u64 = BuiltinSelect::BgBlur.action_key();
 /// 关闭主窗口行为下拉选择框确定性键（直连 `PROMPT_ID_WINDOW_CLOSE` 单一真相源）。
-pub const SETTINGS_SELECT_WINDOW_CLOSE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 24 << 16);
+pub const SETTINGS_SELECT_WINDOW_CLOSE_KEY: u64 = BuiltinSelect::WindowClose.action_key();
 /// UI 调试工具（DevTools）策略下拉选择框确定性键。
-pub const SETTINGS_SELECT_DEVTOOLS_POLICY_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 25 << 16);
+pub const SETTINGS_SELECT_DEVTOOLS_POLICY_KEY: u64 = BuiltinSelect::DevToolsPolicy.action_key();
 /// 圆角系统曲率预设下拉选择框确定性键。
-pub const SETTINGS_SELECT_CORNER_PRESET_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 26 << 16);
+pub const SETTINGS_SELECT_CORNER_PRESET_KEY: u64 = BuiltinSelect::CornerPreset.action_key();
 /// 圆角系统尺度下拉选择框确定性键。
-pub const SETTINGS_SELECT_CORNER_SCALE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 27 << 16);
+pub const SETTINGS_SELECT_CORNER_SCALE_KEY: u64 = BuiltinSelect::CornerScale.action_key();
 /// 镜像路由策略下拉选择框确定性键。
-pub const SETTINGS_SELECT_MIRROR_ROUTING_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 28 << 16);
-/// 多源/多版本镜像预设下拉选择框确定性键。
+pub const SETTINGS_SELECT_MIRROR_ROUTING_KEY: u64 = BuiltinSelect::MirrorRouting.action_key();
+/// 多源/多版本镜像预设下拉选择框确定性键（动态长度下拉，选项数由 `MirrorRuleView::multi_source_presets()` 决定）。
 pub const SETTINGS_SELECT_MIRROR_PRESET_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 29 << 16);
 /// 焦点环显示策略下拉选择框确定性键（`Auto` 仅键盘触发 / `Always` 始终显示）。
-pub const SETTINGS_SELECT_FOCUS_POLICY_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 35 << 16);
+pub const SETTINGS_SELECT_FOCUS_POLICY_KEY: u64 = BuiltinSelect::FocusPolicy.action_key();
 /// 日期与时间区域格式策略下拉选择框确定性键。
-pub const SETTINGS_SELECT_DATE_TIME_REGION_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 36 << 16);
+pub const SETTINGS_SELECT_DATE_TIME_REGION_KEY: u64 = BuiltinSelect::DateTimeRegion.action_key();
 /// 日期显示格式预设下拉选择框确定性键。
-pub const SETTINGS_SELECT_DATE_FORMAT_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 37 << 16);
+pub const SETTINGS_SELECT_DATE_FORMAT_KEY: u64 = BuiltinSelect::DateFormat.action_key();
 /// 时间 12/24 小时制下拉选择框确定性键。
-pub const SETTINGS_SELECT_CLOCK_FORMAT_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 38 << 16);
+pub const SETTINGS_SELECT_CLOCK_FORMAT_KEY: u64 = BuiltinSelect::ClockFormat.action_key();
 /// 时间秒数显示偏好下拉选择框确定性键。
-pub const SETTINGS_SELECT_SECONDS_DISPLAY_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 39 << 16);
+pub const SETTINGS_SELECT_SECONDS_DISPLAY_KEY: u64 = BuiltinSelect::SecondsDisplay.action_key();
 /// 标签宽度模式（自适应 / 固定宽度）下拉选择框确定性键。
-pub const SETTINGS_SELECT_TAB_WIDTH_MODE_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 40 << 16);
+pub const SETTINGS_SELECT_TAB_WIDTH_MODE_KEY: u64 = BuiltinSelect::TabWidthMode.action_key();
 /// 常规与动画帧率上限下拉选择框确定性键（ADR-0136）。
-pub const SETTINGS_SELECT_BASE_FRAME_CAP_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 41 << 16);
+pub const SETTINGS_SELECT_BASE_FRAME_CAP_KEY: u64 = BuiltinSelect::BaseFrameCap.action_key();
 /// 主动交互频率上限下拉选择框确定性键（ADR-0136）。
 pub const SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 42 << 16);
+    BuiltinSelect::InteractiveFrameCap.action_key();
 /// 呈现同步模式下拉选择框确定性键（ADR-0136）。
-pub const SETTINGS_SELECT_PRESENT_SYNC_MODE_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 43 << 16);
+pub const SETTINGS_SELECT_PRESENT_SYNC_MODE_KEY: u64 = BuiltinSelect::PresentSyncMode.action_key();
 /// 后台失焦降帧策略下拉选择框确定性键（ADR-0030 / ADR-0136）。
 pub const SETTINGS_SELECT_UNFOCUSED_IDLE_FPS_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 44 << 16);
+    BuiltinSelect::UnfocusedIdleFps.action_key();
 /// 外框主宽度预设/自定义下拉选择框确定性键（ADR-0124）。
-pub const SETTINGS_SELECT_OUTLINE_WIDTH_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 45 << 16);
+pub const SETTINGS_SELECT_OUTLINE_WIDTH_KEY: u64 = BuiltinSelect::OutlineWidth.action_key();
 /// 外扩贴合间距预设/自定义下拉选择框确定性键（ADR-0124）。
-pub const SETTINGS_SELECT_OUTLINE_GAP_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 46 << 16);
+pub const SETTINGS_SELECT_OUTLINE_GAP_KEY: u64 = BuiltinSelect::OutlineGap.action_key();
 /// 下载线程模式下拉选择框确定性键。
-pub const SETTINGS_SELECT_DOWNLOAD_MODE_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 47 << 16);
-/// 下载线程数 / 自适应最大线程上限下拉选择框确定性键。
+pub const SETTINGS_SELECT_DOWNLOAD_MODE_KEY: u64 = BuiltinSelect::DownloadMode.action_key();
+/// 下载线程数 / 自适应最大线程上限下拉选择框确定性键（动态长度下拉，随并发模式切换预设集合）。
 pub const SETTINGS_SELECT_DOWNLOAD_THREADS_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 48 << 16);
 /// URL 镜像重写规则正交可重排容器确定性节点键。
