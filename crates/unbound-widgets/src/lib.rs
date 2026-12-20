@@ -2496,15 +2496,15 @@ mod tests {
         let rect = Rect::new(20.0, 20.0, 120.0, 32.0);
         let std_spec = FocusVisualSpec::standard(rect, 4.0);
         assert_eq!(std_spec.margin.outset(), (3.0, 3.0));
-        assert_eq!(std_spec.concentric_radii(), (5.0, 7.0));
+        assert_eq!(std_spec.concentric_radii(), (4.5, 5.5));
 
         let comp_spec = FocusVisualSpec::composite(rect, 4.0);
         assert_eq!(comp_spec.margin.outset(), (7.0, 3.0));
-        assert_eq!(comp_spec.concentric_radii(), (5.0, 7.0));
+        assert_eq!(comp_spec.concentric_radii(), (4.5, 5.5));
 
         let slider_spec = FocusVisualSpec::slider(rect, 4.0);
         assert_eq!(slider_spec.margin.outset(), (7.0, 0.0));
-        assert_eq!(slider_spec.concentric_radii(), (2.0, 4.0));
+        assert_eq!(slider_spec.concentric_radii(), (3.0, 4.0));
 
         let sharp_spec = FocusVisualSpec::standard(rect, 0.0);
         assert_eq!(sharp_spec.concentric_radii(), (0.0, 0.0));
