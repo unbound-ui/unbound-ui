@@ -3553,7 +3553,11 @@ impl WorkspaceWindowShell {
                             if let Some(v_group) = root_tree.find_group(v_focused_group_id) {
                                 let group_key = self.group_node_key(v_group.id);
                                 let strip_key = self.tab_strip_node_key(v_group.id);
-                                let items = self.build_tab_items(v_group, delegate);
+                                let items = self.build_tab_items_with_assets(
+                                    v_group,
+                                    delegate,
+                                    Some(row_ui.assets()),
+                                );
                                 let scroll_y = self.tab_scroll_offset(v_group.id);
                                 let v_rect =
                                     Rect::new(0.0, 0.0, v_strip_w, viewport.height().max(1.0));
@@ -3800,7 +3804,11 @@ impl WorkspaceWindowShell {
                             if let Some(v_group) = root_tree.find_group(v_focused_group_id) {
                                 let group_key = self.group_node_key(v_group.id);
                                 let strip_key = self.tab_strip_node_key(v_group.id);
-                                let items = self.build_tab_items(v_group, delegate);
+                                let items = self.build_tab_items_with_assets(
+                                    v_group,
+                                    delegate,
+                                    Some(row_ui.assets()),
+                                );
                                 let scroll_y = self.tab_scroll_offset(v_group.id);
                                 let v_rect = Rect::new(0.0, effective_bar_h, v_strip_w, content_h);
                                 self.strip_rects.insert(v_group.id, v_rect);
@@ -3953,7 +3961,11 @@ impl WorkspaceWindowShell {
                     if let LayoutNode::TabGroup(root_group) = &root_tree {
                         let group_key = self.group_node_key(root_group.id);
                         let strip_key = self.tab_strip_node_key(root_group.id);
-                        let items = self.build_tab_items(root_group, delegate);
+                        let items = self.build_tab_items_with_assets(
+                            root_group,
+                            delegate,
+                            Some(root_ui.assets()),
+                        );
                         let mut scroll_x = self.tab_scroll_offset(root_group.id);
                         let bar_rect =
                             Rect::new(0.0, 0.0, viewport.width().max(1.0), effective_bar_h);
@@ -4260,7 +4272,8 @@ impl WorkspaceWindowShell {
                     let group_key = self.group_node_key(ov_group_id);
                     let popup_key = self.overflow_popup_node_key(ov_group_id);
                     let anchor_key = workspace_tab_overflow_node(group_key);
-                    let items = self.build_tab_items(group, delegate);
+                    let items =
+                        self.build_tab_items_with_assets(group, delegate, Some(root_ui.assets()));
                     let row_h = 28.0;
                     let row_gap = 2.0;
                     let pad = 6.0;
@@ -4812,7 +4825,11 @@ impl WorkspaceWindowShell {
 
                 // 非融合态：发射窗格内嵌标签栏（支持 100..=240dp 钳制、横向滚动与右侧溢出清单）。
                 if !omit_horizontal_strip {
-                    let items = self.build_tab_items(group, delegate);
+                    let items = self.build_tab_items_with_assets(
+                        group,
+                        delegate,
+                        Some(pane_ui.assets()),
+                    );
                     let mut scroll_x = self.tab_scroll_offset(group.id);
                     let strip_rect = Rect::new(
                         bounds.origin.x,
@@ -5125,6 +5142,15 @@ impl WorkspaceWindowShell {
         group: &TabGroupNode,
         delegate: &D,
     ) -> Vec<WorkspaceTabVisualItem> {
+        self.build_tab_items_with_assets(group, delegate, None)
+    }
+
+    fn build_tab_items_with_assets<D: WorkspaceDelegate>(
+        &self,
+        group: &TabGroupNode,
+        delegate: &D,
+        assets: Option<&crate::assets::AssetHub>,
+    ) -> Vec<WorkspaceTabVisualItem> {
         group
             .slots
             .iter()
@@ -5142,7 +5168,11 @@ impl WorkspaceWindowShell {
                 match &slot.kind {
                     TabSlotKind::Page(cid) => {
                         let meta = delegate.tab_meta(*cid);
-                        let icon = meta.resolved_widget_icon();
+                        let raw_icon = meta.resolved_widget_icon();
+                        let icon = match assets {
+                            Some(hub) => crate::resolve_widget_icon(hub, raw_icon),
+                            None => raw_icon,
+                        };
                         WorkspaceTabVisualItem {
                             slot_id: slot.id.raw(),
                             title: slot.custom_title.clone().unwrap_or(meta.title),
@@ -8568,6 +8598,69 @@ mod tests {
             unbound_widgets::WidgetIcon::fluent(unbound_icons::FluentIcon::Settings)
         );
         assert_eq!(items[3].icon, unbound_widgets::WidgetIcon::None);
+    }
+
+    #[test]
+    fn build_tab_items_with_assets_resolves_external_texture_handle_to_gpu_slot() {
+        let mut hub = crate::assets::AssetHub::new();
+        let ready_handle = hub.upload_external_rgba8(16, 16, true, vec![255; 16 * 16 * 4]);
+        let pending_handle = hub.upload_external_rgba8(16, 16, true, vec![128; 16 * 16 * 4]);
+        hub.commit_external_texture_slot(ready_handle, Ok(77));
+
+        struct ExternalIconDelegate {
+            ready_raw: u64,
+            pending_raw: u64,
+        }
+        impl WorkspaceDelegate for ExternalIconDelegate {
+            fn tab_meta(&self, content_id: ContentId) -> WorkspaceTabMeta {
+                match content_id.raw() {
+                    101 => WorkspaceTabMeta::new("ReadySystemFolder").with_widget_icon(
+                        unbound_widgets::WidgetIcon::external_texture(self.ready_raw),
+                    ),
+                    102 => WorkspaceTabMeta::new("PendingSystemFolder").with_widget_icon(
+                        unbound_widgets::WidgetIcon::external_texture(self.pending_raw),
+                    ),
+                    103 => WorkspaceTabMeta::new("FluentColorFallback").with_widget_icon(
+                        unbound_widgets::WidgetIcon::fluent_color(
+                            unbound_icons::FluentColorIcon::Folder,
+                        ),
+                    ),
+                    _ => WorkspaceTabMeta::new("Plain"),
+                }
+            }
+
+            fn render_content(
+                &mut self,
+                _content_id: ContentId,
+                _ctx: &WorkspaceContentRenderContext,
+                _ui: &mut ViewBuilder<'_>,
+            ) {
+            }
+        }
+
+        let delegate = ExternalIconDelegate {
+            ready_raw: ready_handle.0,
+            pending_raw: pending_handle.0,
+        };
+        let (shell, gid, _) = make_shell_with_tabs(3);
+        let group = shell.workspace().root().find_group(gid).expect("group");
+        let items = shell.build_tab_items_with_assets(group, &delegate, Some(&hub));
+        assert_eq!(items.len(), 3);
+        assert_eq!(
+            items[0].icon,
+            unbound_widgets::WidgetIcon::external_texture(77),
+            "Ready external texture handle must resolve to its GPU Bindless slot"
+        );
+        assert_eq!(
+            items[1].icon,
+            unbound_widgets::WidgetIcon::None,
+            "Pending external texture handle must degrade to WidgetIcon::None"
+        );
+        assert_eq!(
+            items[2].icon,
+            unbound_widgets::WidgetIcon::fluent_color(unbound_icons::FluentColorIcon::Folder),
+            "Non-external icons must pass through unchanged"
+        );
     }
 
     #[test]

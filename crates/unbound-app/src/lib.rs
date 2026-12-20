@@ -41680,7 +41680,7 @@ fn push_resolved_widget_output_with_owner(
 /// [`crate::assets::AssetHub`] 已上传的 GPU Bindless 纹理槽位；
 /// 若句柄尚未驻留或已释放，则安全降级为 [`unbound_widgets::WidgetIcon::None`]，避免绑定无效纹理槽。
 #[must_use]
-fn resolve_widget_icon(
+pub fn resolve_widget_icon(
     asset_hub: &crate::assets::AssetHub,
     icon: unbound_widgets::WidgetIcon,
 ) -> unbound_widgets::WidgetIcon {
