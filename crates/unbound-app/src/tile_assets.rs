@@ -1306,6 +1306,21 @@ impl TileAtlasPool {
         reclaimed
     }
 
+    /// 忽略冷页保留帧数阈值，立即回收全部零占用空页并入队 [`TileAtlasOp::DestroyPage`]。
+    ///
+    /// 供显存收缩、退出看图或后台闲置清理路径调用，确保空 `VkImage` 页能通过延迟销毁归还驱动。
+    pub fn reclaim_all_empty_pages(&mut self) -> Vec<u32> {
+        let reclaimed = self.allocator.reclaim_all_empty_pages();
+        for &page_id in &reclaimed {
+            self.page_slots.remove(&page_id);
+            self.page_allocation_bytes.remove(&page_id);
+            self.page_storage_enabled.remove(&page_id);
+            self.pending_ops.push(TileAtlasOp::DestroyPage { page_id });
+            self.dirty = true;
+        }
+        reclaimed
+    }
+
     /// 取出并清空当前累积的 GPU 操作列表。
     pub fn take_ops(&mut self) -> Vec<TileAtlasOp> {
         core::mem::take(&mut self.pending_ops)

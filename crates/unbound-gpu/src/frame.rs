@@ -7033,6 +7033,13 @@ impl Renderer {
         reclaimed
     }
 
+    /// 显式将指定的零占用空瓦片图集页推入延迟销毁队列，待围栏退役后归还 `VkImage` 显存给驱动。
+    pub fn reclaim_empty_tile_atlas_pages(&mut self, empty_page_ids: &[u32]) -> usize {
+        let frames_in_flight = self.frames.len() as u32;
+        self.tile_atlas
+            .reclaim_empty_pages(empty_page_ids, self.frame_index, frames_in_flight)
+    }
+
     /// 解析离屏采样 Blit 读回源纹理的底层 `vk::ImageView`（零改动运行时纹理 `ImageUsageFlags`）。
     fn resolve_readback_source_view(
         &self,

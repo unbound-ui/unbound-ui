@@ -956,6 +956,22 @@ where
         reclaimed
     }
 
+    /// 忽略 `cold_page_retain_frames` 阈值，立即回收全部零占用空页并返回升序页号列表。
+    ///
+    /// 适用于显存压力收缩、退出重型查看器或后台闲置清理路径，将空 `VkImage` 页尽快交还驱动。
+    pub fn reclaim_all_empty_pages(&mut self) -> Vec<u32> {
+        let mut reclaimed: Vec<u32> = self
+            .pages
+            .iter()
+            .filter_map(|(&page_id, page)| page.is_empty().then_some(page_id))
+            .collect();
+        reclaimed.sort_unstable();
+        for &page_id in &reclaimed {
+            self.pages.remove(&page_id);
+        }
+        reclaimed
+    }
+
     /// 当前活跃图集页总数（含尚未达到回收阈值的空冷页）。
     #[inline]
     #[must_use]
@@ -2004,6 +2020,37 @@ impl TileAtlasManager {
         self.deferred_images
             .defer(current_frame, frames_in_flight, page);
         Ok(())
+    }
+
+    /// 返回当前活跃表中的全部页号（升序排列）。
+    #[must_use]
+    pub fn active_page_ids(&self) -> Vec<u32> {
+        let mut ids: Vec<u32> = self.pages.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// 显式将传入的零占用空页列表逐一移入延迟销毁队列（忽略不存在的页号），
+    /// 返回本次成功计划销毁的页数。
+    ///
+    /// 调用方须在后续帧围栏退役后经 [`Self::reclaim_deferred`] 真正销毁 `VkImage` 并归还显存给驱动。
+    pub fn reclaim_empty_pages(
+        &mut self,
+        empty_page_ids: &[u32],
+        current_frame: u64,
+        frames_in_flight: u32,
+    ) -> usize {
+        let mut reclaimed = 0usize;
+        for &page_id in empty_page_ids {
+            if self.pages.contains_key(&page_id)
+                && self
+                    .destroy_page(page_id, current_frame, frames_in_flight)
+                    .is_ok()
+            {
+                reclaimed = reclaimed.saturating_add(1);
+            }
+        }
+        reclaimed
     }
 
     /// 将当前排队的所有瓦片上传与清页任务录制到命令缓冲区。
@@ -3129,5 +3176,30 @@ mod tests {
                 .validate_sampling_filter(true, ExternalTextureFilter::Lanczos3)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn reclaim_all_empty_pages_destroys_zero_occupancy_pages_immediately() {
+        let layout = TileAtlasLayout::from_preset(TileAtlasPagePreset::Standard2080);
+        // 设置极高保留帧数，验证 reclaim_all_empty_pages 会忽略该阈值立即回收空页。
+        let mut alloc = TileAtlasAllocator::new(layout, 4, 1_000);
+        alloc.advance_frame();
+        let cap = layout.cells_per_page();
+        // 填满第 1 页并触发创建第 2 页。
+        for k in 0u64..u64::from(cap) {
+            let _ = alloc.allocate_or_evict(k).expect("fill page 0");
+        }
+        let extra = alloc.allocate_or_evict(u64::from(cap)).expect("allocate on page 1");
+        let page1_id = extra.location.page_id;
+        assert_eq!(alloc.page_count(), 2);
+        // 释放第 2 页上的唯一瓦片，使其成为零占用空页。
+        assert!(alloc.release(&u64::from(cap)).is_some());
+        assert_eq!(alloc.page_count(), 2);
+        // cold_page_retain_frames 未满时 reclaim_cold_pages 不应回收。
+        assert!(alloc.reclaim_cold_pages().is_empty());
+        let reclaimed = alloc.reclaim_all_empty_pages();
+        assert_eq!(reclaimed, vec![page1_id]);
+        assert_eq!(alloc.page_count(), 1);
+        assert!(alloc.reclaim_all_empty_pages().is_empty());
     }
 }

@@ -1659,6 +1659,33 @@ impl<A: Application> AppRuntime<A> {
                     self.mark(flags);
                     return (flags, true);
                 }
+
+                // 4e.5 opt-in XYFocus 方向键 2D 空间导航（严格位于 Step 3、Step 3.5 CAPTURE_ARROWS 与 Step 4e RovingPolicy 之后）。
+                let xy_enabled = self.focus.focused().is_some_and(|fid| {
+                    self.collector
+                        .focus_tree()
+                        .nearest_directional_scope(fid, self.focus.active_modal_scope())
+                        .is_some()
+                });
+                if xy_enabled {
+                    let node_rects = self.collector.focusable_node_rects();
+                    if let Some(changed) =
+                        self.focus
+                            .handle_xy_focus(self.collector.focus_tree(), rk, &node_rects)
+                    {
+                        if let Some(next_fid) = changed.to {
+                            self.request_bring_into_view(next_fid.raw());
+                        }
+                        flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                        self.sync_focus_context();
+                        flags = flags.merge(self.emit_focus_changed(changed));
+                        if self.update_managed_tooltip_focus() {
+                            flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                        }
+                        self.mark(flags);
+                        return (flags, true);
+                    }
+                }
             }
         }
 
