@@ -46,7 +46,12 @@ fn emit_template_write_body(out: &mut String, tpl: &ParsedTemplate, indent: &str
     for part in &tpl.parts {
         match part {
             TemplatePart::Literal(lit) => {
-                let _ = writeln!(out, "{indent}__out.push_str({});", rust_str_lit(lit));
+                let mut chars = lit.chars();
+                if let (Some(ch), None) = (chars.next(), chars.next()) {
+                    let _ = writeln!(out, "{indent}__out.push({ch:?});");
+                } else {
+                    let _ = writeln!(out, "{indent}__out.push_str({});", rust_str_lit(lit));
+                }
             }
             TemplatePart::Placeholder(name) => {
                 let _ = writeln!(
@@ -406,23 +411,33 @@ fn emit_static_mode(
                 idx.to_string()
             };
             if let Some(CatalogEntry::Plural(forms)) = loc.entries.get(*key) {
-                let _ = writeln!(out, "            {arm} => match count {{");
-                if let Some(zero) = forms.get("zero") {
-                    let _ = writeln!(out, "                0 => {{");
-                    emit_template_write_body(out, zero, "                    ");
-                    let _ = writeln!(out, "                }}");
+                let has_zero = forms.contains_key("zero");
+                let has_one = forms.contains_key("one");
+                if !has_zero && !has_one {
+                    if let Some(other) = forms.get("other") {
+                        let _ = writeln!(out, "            {arm} => {{");
+                        emit_template_write_body(out, other, "                ");
+                        let _ = writeln!(out, "            }}");
+                    }
+                } else {
+                    let _ = writeln!(out, "            {arm} => match count {{");
+                    if let Some(zero) = forms.get("zero") {
+                        let _ = writeln!(out, "                0 => {{");
+                        emit_template_write_body(out, zero, "                    ");
+                        let _ = writeln!(out, "                }}");
+                    }
+                    if let Some(one) = forms.get("one") {
+                        let _ = writeln!(out, "                1 => {{");
+                        emit_template_write_body(out, one, "                    ");
+                        let _ = writeln!(out, "                }}");
+                    }
+                    if let Some(other) = forms.get("other") {
+                        let _ = writeln!(out, "                _ => {{");
+                        emit_template_write_body(out, other, "                    ");
+                        let _ = writeln!(out, "                }}");
+                    }
+                    let _ = writeln!(out, "            }},");
                 }
-                if let Some(one) = forms.get("one") {
-                    let _ = writeln!(out, "                1 => {{");
-                    emit_template_write_body(out, one, "                    ");
-                    let _ = writeln!(out, "                }}");
-                }
-                if let Some(other) = forms.get("other") {
-                    let _ = writeln!(out, "                _ => {{");
-                    emit_template_write_body(out, other, "                    ");
-                    let _ = writeln!(out, "                }}");
-                }
-                let _ = writeln!(out, "            }},");
             }
         }
         let _ = writeln!(out, "        }}");
