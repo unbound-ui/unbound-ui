@@ -2963,6 +2963,8 @@ impl AppUpdaterRuntime {
                 let _ = self.coordinator.cancel_active();
                 let _ = self.wait_for_idle(Duration::from_secs(2));
             }
+            // 渠道切换后清空已验签清单内存缓存，避免往返切换命中旧渠道缓存。
+            self.coordinator.invalidate_manifest_cache();
             let updates_dir = self.config.resolved_updates_dir();
             if let Ok(lock) = UpdaterProcessLock::try_acquire(&updates_dir) {
                 let _ = cleanup_invalid_staged_update(&updates_dir, None, false);

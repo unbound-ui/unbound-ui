@@ -64,6 +64,7 @@ struct MemoryFetcher {
     pause_gate: Option<Arc<AtomicBool>>,
     entered_download: Option<Arc<AtomicBool>>,
     forced_network_error: Option<String>,
+    manifest_fetch_count: Arc<AtomicUsize>,
 }
 
 impl ArtifactFetcher for MemoryFetcher {
@@ -73,6 +74,9 @@ impl ArtifactFetcher for MemoryFetcher {
         cancel_flag: Option<Arc<AtomicBool>>,
         mut on_chunk: Option<DownloadChunkCallback<'_>>,
     ) -> UpdaterResult<HttpDownloadResponse> {
+        if url.ends_with(".json") {
+            self.manifest_fetch_count.fetch_add(1, Ordering::SeqCst);
+        }
         if cancel_flag
             .as_deref()
             .is_some_and(|f| f.load(Ordering::Relaxed))
@@ -136,6 +140,7 @@ struct FakeBackend {
     probe_latencies: BTreeMap<String, Result<u32, String>>,
     rules_doc: Option<String>,
     forced_network_error: Option<String>,
+    manifest_fetch_count: Arc<AtomicUsize>,
 }
 
 impl FakeBackend {
@@ -148,6 +153,7 @@ impl FakeBackend {
             probe_latencies: BTreeMap::new(),
             rules_doc: None,
             forced_network_error: None,
+            manifest_fetch_count: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -173,6 +179,7 @@ impl UpdaterBackend for FakeBackend {
             pause_gate: self.pause_gate.clone(),
             entered_download: self.entered_download.clone(),
             forced_network_error: self.forced_network_error.clone(),
+            manifest_fetch_count: Arc::clone(&self.manifest_fetch_count),
         }))
     }
 
@@ -1897,6 +1904,7 @@ impl UpdaterBackend for ResilientCheckBackend {
             pause_gate: None,
             entered_download: None,
             forced_network_error: None,
+            manifest_fetch_count: Arc::new(AtomicUsize::new(0)),
         }))
     }
 
@@ -2206,4 +2214,94 @@ fn structured_error_messages_map_rate_limit_hijack_404_and_offline_cleanly() {
             );
         }
     }
+}
+
+#[test]
+fn resume_download_hits_manifest_cache_and_channel_switch_invalidates_it() {
+    let tmp = TempDir::new("manifest-cache-fast-resume");
+    let (app_dir, updates_dir, relaunch_exe, manifest_url, urls) =
+        build_v1_to_v2_fixture(tmp.path());
+
+    let pause_gate = Arc::new(AtomicBool::new(true));
+    let entered = Arc::new(AtomicBool::new(false));
+    let mut backend = FakeBackend::new(urls);
+    backend.pause_gate = Some(Arc::clone(&pause_gate));
+    backend.entered_download = Some(Arc::clone(&entered));
+    let manifest_fetches = Arc::clone(&backend.manifest_fetch_count);
+    let backend = Arc::new(backend);
+
+    let mut config =
+        AppUpdaterConfig::new("unbound-ui/unbound-ui", "demo-app", "1.0.0", "demo-updater")
+            .with_paths(app_dir, updates_dir, relaunch_exe)
+            .with_install_capability(InstallCapability::WritableUserOrPortable);
+    config.target_platform = Some(String::from("linux-x64"));
+    config.manifest_url_override = Some(manifest_url);
+    config.app_network_profile_path = Some(tmp.path().join("app-net.toml"));
+
+    let runtime = Arc::new(AppUpdaterRuntime::with_backend(config, backend).unwrap());
+    let bridge = UpdateSettingsBridge::new(Arc::clone(&runtime));
+    let mut view_state = SettingsViewState::default();
+
+    // 1. 首次检查拉取并验签清单，写入内存缓存。
+    assert!(runtime.check_for_updates());
+    assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+    bridge.sync(&mut view_state);
+    assert!(matches!(
+        view_state.updates_runtime.phase,
+        UpdatePhaseState::Available { .. }
+    ));
+    assert_eq!(manifest_fetches.load(Ordering::SeqCst), 1);
+
+    // 2. 启动下载后暂停：命中缓存不应重复拉取清单。
+    assert!(runtime.download_update());
+    let mut waited = 0;
+    while !entered.load(Ordering::Acquire) && waited < 400 {
+        thread::sleep(Duration::from_millis(5));
+        waited += 1;
+    }
+    assert!(
+        entered.load(Ordering::Acquire),
+        "worker should enter download"
+    );
+    assert!(runtime.pause_download());
+    pause_gate.store(false, Ordering::Release);
+    assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+    bridge.sync(&mut view_state);
+    assert!(matches!(
+        view_state.updates_runtime.phase,
+        UpdatePhaseState::Paused { .. }
+    ));
+    assert_eq!(manifest_fetches.load(Ordering::SeqCst), 1);
+
+    // 3. 调用 resume_download() 续传：命中已验签清单缓存直接完成暂存，不重复拉取清单。
+    assert!(runtime.resume_download());
+    assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+    bridge.sync(&mut view_state);
+    assert!(matches!(
+        view_state.updates_runtime.phase,
+        UpdatePhaseState::ReadyToRestart { .. }
+    ));
+    assert_eq!(
+        manifest_fetches.load(Ordering::SeqCst),
+        1,
+        "resume_download must reuse verified manifest cache without re-fetching"
+    );
+
+    // 4. 切换渠道应显式清空缓存；再切回原渠道检查时必须重新拉取清单（防 A -> B -> A 误命中）。
+    runtime.update_preferences(UpdateChannel::Preview, true, false, true);
+    assert!(runtime.check_for_updates());
+    assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+    let after_preview = manifest_fetches.load(Ordering::SeqCst);
+    assert!(
+        after_preview >= 2,
+        "channel switch to Preview must invalidate cache and re-fetch manifest (got {after_preview})"
+    );
+
+    runtime.update_preferences(UpdateChannel::Stable, true, false, true);
+    assert!(runtime.check_for_updates());
+    assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+    assert!(
+        manifest_fetches.load(Ordering::SeqCst) > after_preview,
+        "round-trip switch back to Stable must not hit stale manifest cache"
+    );
 }
