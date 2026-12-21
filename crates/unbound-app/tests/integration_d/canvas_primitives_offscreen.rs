@@ -59,14 +59,14 @@ fn canvas_camera_2d_world_screen_roundtrip_with_pan_zoom_rotation_and_flip() {
 
 #[cfg(feature = "offscreen-test")]
 mod offscreen_pixel_gates {
+    use unbound_app::prelude::ImageChannelMask;
     use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
     use unbound_app::{
         AppContext, AppEvent, Application, CanvasCamera2D, CanvasTileDraw, DirtyFlags,
-        Draw2dCommand, EventOutcome, ExternalTextureFilter, ExternalTextureHandle,
-        ViewBuilder,
+        Draw2dCommand, EventOutcome, ExternalTextureFilter, ExternalTextureHandle, ViewBuilder,
     };
     use unbound_canvas::{DEFAULT_TILE_HALO_PX, TilePyramidSpec};
-    use unbound_gpu::{ImageChannelMask, PassLayer};
+    use unbound_gpu::PassLayer;
     use unbound_math::{Rect, Vec2};
 
     const BG_KEY: u64 = 0x5740_0001;

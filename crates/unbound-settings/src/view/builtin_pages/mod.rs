@@ -76,6 +76,11 @@ pub(super) fn build_preview_card_with_mode(
         .with_backdrop_kind(store_backdrop_preference(store))
         .with_backdrop_strength(crate::state::store_effective_backdrop_strength(store))
         .with_live_motion(bg.live_motion.clone())
+        .with_live_motion_reduced_motion(
+            crate::state::store_motion_settings(store)
+                .resolve_policy(false)
+                .reduced_motion,
+        )
         .with_background_fit(bg.fit)
         .with_background_opacity(bg.clamped_opacity())
         .with_show_accent_on_title_bar(store.builtin().appearance.title_bar_accent)

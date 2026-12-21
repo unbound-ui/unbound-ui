@@ -2418,11 +2418,26 @@ impl GalleryApp {
             )
         };
         let resolved_nav_layout = nav_output.layout.clone();
-        draw_background(&mut canvas, &layout, mica_visible);
+        let bg_settings =
+            unbound_settings::store_background_settings(state.settings_controller.store());
+        let page_bg_mode =
+            unbound_settings::store_page_background_mode(state.settings_controller.store());
+        let page_transparent = unbound_settings::resolve_page_transparent_background(
+            page_bg_mode,
+            bg_settings.mode,
+            state.theme,
+            mica_visible,
+        );
+        draw_background(&mut canvas, &layout, mica_visible, &bg_settings);
         // NavigationView 前 2 个图元为窗格透明底与圆角内容区容器，紧随根背景之后、早于顶栏与页面内容发射，
         // 确保 `Token::NAV_CONTENT_BG` 严格处于最底层内容底板，避免遮挡低深度 `BoxSurface`；
         // 其余窗格行、Overlay 浮层与子菜单 Flyout 在页面内容之上发射，确保紧凑/极简浮层覆盖页面。
-        draw_navigation_view_shell_backdrop(&mut canvas, &nav_output.output, &layout);
+        draw_navigation_view_shell_backdrop(
+            &mut canvas,
+            &nav_output.output,
+            &layout,
+            page_transparent,
+        );
         let mut search_output = WidgetOutput::default();
         canvas.landmark_scope(
             unbound_input::ScopeId::from_raw(SHOWCASE_TOP_BAR_LANDMARK_SCOPE),
@@ -6785,16 +6800,68 @@ fn node_rect_from_regions(app: &GalleryApp, node: u64) -> Option<Rect> {
 // 绘制
 // ---------------------------------------------------------------------------
 
-fn draw_background(canvas: &mut Canvas<'_>, layout: &ShellLayout, mica_visible: bool) {
+fn draw_background(
+    canvas: &mut Canvas<'_>,
+    layout: &ShellLayout,
+    mica_visible: bool,
+    bg: &unbound_theme::BackgroundSettings,
+) {
     let palette = *canvas.palette;
-    // `Token::NONE` 是引擎保留的透明槽位：云母可见时让根背景完全透明，
-    // 壁纸纹理才能从最底层透出。
+    // `Token::NONE` 是引擎保留的透明槽位：云母或实时动效可见时让根背景完全透明，
+    // 底层材质或 GPU LiveMotion Pass 才能从最底层透出。
     let fill = if mica_visible {
         unbound_theme::Token::NONE.raw()
     } else {
         palette.background
     };
     canvas.rect(layout.viewport, 0.0, fill, 0, 0.0, 0.0);
+
+    // 纯色背景模式：在底层材质之上按独立不透明度叠加自定义纯色。
+    if bg.mode == unbound_theme::BackgroundMode::SolidColor {
+        let opacity = bg.clamped_opacity();
+        if opacity > 0.001 {
+            let rgb = bg.solid_color & 0x00FF_FFFF;
+            let rgba = [
+                ((rgb >> 16) & 0xFF) as u8,
+                ((rgb >> 8) & 0xFF) as u8,
+                (rgb & 0xFF) as u8,
+                255,
+            ];
+            let prim = unbound_gpu::GpuPrimitiveInstance {
+                local_pos: [layout.viewport.origin.x, layout.viewport.origin.y],
+                size: [layout.viewport.size.x, layout.viewport.size.y],
+                fill_token_or_uv: u32::from(unbound_theme::Token::NONE.raw()),
+                border_token_or_tex: u32::from(unbound_theme::Token::NONE.raw()),
+                prim_type_and_flags: unbound_gpu::GpuPrimitiveInstance::pack_type(
+                    unbound_gpu::PrimType::RoundedRect,
+                    unbound_gpu::BlendMode::Normal,
+                    unbound_gpu::PrimFlags::with_sub(
+                        unbound_gpu::SubElement::Background,
+                        unbound_gpu::PrimFlags::GRADIENT_LINEAR,
+                    )
+                    .bits(),
+                ),
+                extra_payload_idx: 0,
+                z_and_opacity: unbound_gpu::GpuPrimitiveInstance::pack_z_opacity(
+                    canvas.z(),
+                    opacity,
+                ),
+                ..Default::default()
+            };
+            let slice = WidgetOutput {
+                primitives: vec![prim],
+                payloads: vec![unbound_gpu::GpuPayload::gradient_linear_rgba(
+                    [0.0, 0.0],
+                    [1.0, 1.0],
+                    rgba,
+                    rgba,
+                    1.0,
+                )],
+                ..Default::default()
+            };
+            canvas.control_output(0, &slice);
+        }
+    }
 }
 
 fn dropdown_panel_rect(anchor: Rect, width: f32, count: usize, viewport: Rect) -> Rect {
@@ -7876,16 +7943,22 @@ fn draw_navigation_view_shell_backdrop(
     canvas: &mut Canvas<'_>,
     nav_output: &WidgetOutput,
     layout: &ShellLayout,
+    page_transparent: bool,
 ) {
     let backdrop_count = nav_output.primitives.len().min(2);
     if backdrop_count == 0 {
         return;
     }
+    let palette = *canvas.palette;
     let mut primitives = nav_output.primitives[..backdrop_count].to_vec();
-    // 侧边栏顶部为独立视图切换器预留槽位时，右侧内容区圆角卡片仍须贴齐标题栏下沿。
+    // 侧边栏顶部为独立视图切换器预留槽位时，右侧内容区圆角卡片仍须贴齐标题栏下沿；
+    // 页面背景模式为 Solid 或高对比度时将内容区底板切换为实底 Token::SURFACE。
     if let Some(content_card) = primitives.get_mut(1) {
         content_card.local_pos[1] = layout.content.origin.y;
         content_card.size[1] = layout.content.size.y;
+        if !page_transparent {
+            content_card.fill_token_or_uv = u32::from(palette.background);
+        }
     }
     let slice = WidgetOutput {
         primitives,

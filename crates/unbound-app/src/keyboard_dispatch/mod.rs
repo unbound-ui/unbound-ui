@@ -829,7 +829,7 @@ impl<A: Application> AppRuntime<A> {
             self.focus.active_modal_scope().is_some(),
             self.overlays.top_modal_node().is_some(),
             self.ctx.ime_preedit_active,
-            !self.overlays.stack().entries().is_empty(),
+            self.overlays.has_blocking_overlay(),
             self.overlays.top_escape_dismissible_layer().is_some(),
             text_input_active,
             self.ctx.focused_raw().is_some(),
