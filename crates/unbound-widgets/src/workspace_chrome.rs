@@ -3792,7 +3792,7 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
                 primitives.push(outlined(
                     swatch_r,
                     swatch_r.size.x * 0.5,
-                    Token::OVERLAY_BG,
+                    Token::OVERLAY_BG, // overlay-hygiene-ok: 双环色块隔环底色，非浮层背景
                     Token::TEXT_PRIMARY,
                     1.5,
                     0.0,
