@@ -22,8 +22,7 @@ use crate::button::BUTTON_LAYER;
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{OverlayMotionKind, ResolvedOverlayMotion};
 use crate::primitive::{
-    glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, outset_outline,
-    surface,
+    glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, outset_outline, surface,
 };
 use crate::shell::{WidgetIcon, icon_badge_rect, push_widget_icon_command_with_opacity};
 use crate::shell_chrome_tabs::{
