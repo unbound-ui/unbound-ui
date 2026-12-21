@@ -7957,7 +7957,7 @@ fn draw_navigation_view_shell_backdrop(
         content_card.local_pos[1] = layout.content.origin.y;
         content_card.size[1] = layout.content.size.y;
         if !page_transparent {
-            content_card.fill_token_or_uv = u32::from(palette.background);
+            content_card.fill_token_or_uv = u32::from(palette.surface);
         }
     }
     let slice = WidgetOutput {

@@ -687,7 +687,7 @@ mod l3_offscreen {
 
             // 1. 融合标签栏（TabView ShellChrome）
             let tabs_state = TabsState::new(0);
-            let tabs_tokens = TabsTokens::standard();
+            let tabs_tokens = TabsTokens::shell_chrome();
             view.push(1000, emit_tabs_strip(&tabs_desc, &tabs_state, tabs_tokens));
             for idx in 0..tabs_desc.count() {
                 view.push(

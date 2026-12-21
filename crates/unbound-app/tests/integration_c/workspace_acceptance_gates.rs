@@ -723,7 +723,8 @@ fn l2_real_pointer_n_way_split_fused_hotzones_overflow_nested_inset_and_live_pre
     );
 
     let base_key = rt_narrow.app().shell.borrow().config().base_key;
-    let last_item_key = tab_actions_flyout_item_node(base_key, 5);
+    // 第 0 行为 OpenTabs 分组标题行，因此第 6 个标签（slots[5]）对应行下标 6。
+    let last_item_key = tab_actions_flyout_item_node(base_key, 6);
     rt_narrow.dispatch(unbound_app::AppEvent::Click {
         node: last_item_key,
         pos: Vec2::new(80.0, 200.0),

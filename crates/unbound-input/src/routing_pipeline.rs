@@ -364,13 +364,19 @@ impl InputRoutingPipeline {
         }
 
         // 第 2 级：模态焦点陷阱自动捕获 Tab / Esc，防穿透至底层页面。
+        // 当模态内存在聚焦控件且按键为 Escape 时，允许 FocusedControl 冒泡链先消费 Escape（支持 Propagation::Stop），
+        // 未消费时仍由模态浮层统一收口，严禁穿透至底层应用兜底。
         if snapshot.modal_trap_active
             && (matches!(key, RoutedKeyKind::Tab)
                 || (matches!(key, RoutedKeyKind::Escape) && snapshot.modal_absorbs_escape))
         {
+            let mut fallback = SmallVec::new();
+            if matches!(key, RoutedKeyKind::Escape) && snapshot.focused_control_active {
+                fallback.push(InputRoutingStage::FocusedControl);
+            }
             return RoutingPlan {
                 primary: InputRoutingStage::ModalTrap,
-                fallback_chain: SmallVec::new(),
+                fallback_chain: fallback,
                 blocks_app_fallback: true,
                 blocks_text_fallback: true,
             };
@@ -427,16 +433,19 @@ impl InputRoutingPipeline {
         let nav_key = Self::is_nav_or_roving_key(key);
         let shortcut_key = Self::is_shortcut_scope_key(snapshot, key);
 
-        // 第 5 级：控件级命令派发。
-        if snapshot.widget_command_active
-            && !text_blocks_shortcut
+        // 第 5 级：控件级命令派发（非文本输入聚焦态下允许方向键、翻页键与重绑单键字符进入控件命令路由）。
+        let widget_command_key = matches!(
+            key,
+            RoutedKeyKind::ShortcutChord | RoutedKeyKind::ContextMenu | RoutedKeyKind::Activation
+        ) || (!snapshot.text_input_focused
             && matches!(
                 key,
-                RoutedKeyKind::ShortcutChord
-                    | RoutedKeyKind::ContextMenu
-                    | RoutedKeyKind::Activation
-            )
-        {
+                RoutedKeyKind::Arrow
+                    | RoutedKeyKind::HomeEnd
+                    | RoutedKeyKind::PageKey
+                    | RoutedKeyKind::TextCharacter
+            ));
+        if snapshot.widget_command_active && !text_blocks_shortcut && widget_command_key {
             let mut fallback = SmallVec::new();
             if snapshot.focused_control_active || snapshot.text_input_focused {
                 fallback.push(InputRoutingStage::FocusedControl);
