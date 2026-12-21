@@ -1429,6 +1429,10 @@ pub enum LogicalScrollSource {
     TrackClick,
     /// ADR-0062 持久化延迟恢复票据在内容就绪后落位派发的比例。
     PersistenceRestore,
+    /// Step 4 键盘翻页（`PageUp`/`PageDown`/`Home`/`End`）产生的新比例。
+    KeyboardPage,
+    /// 自动 `BringIntoView` 滚入可见视口产生的新比例。
+    BringIntoView,
 }
 
 /// 声明式滚动视图配置对象（统一取代 `scroll_view*` 与 `adaptive_scroll_view*` 系列重载）。

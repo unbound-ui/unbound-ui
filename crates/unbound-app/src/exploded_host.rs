@@ -895,10 +895,8 @@ impl<A: Application> AppRuntime<A> {
             let resolver = self.exploded_view.build_raycast_resolver(host_vp);
             let hits_scrollable = resolver
                 .for_each_visible_layer_hit(pos, |plane| {
-                    let hit_scroll = self.scroll_areas.iter().any(|a| {
-                        a.layer != DEBUG_LAYER && a.viewport.contains_point(plane.window_pos)
-                    }) || self.logical_viewports.iter().any(|v| {
-                        v.layer != DEBUG_LAYER && v.viewport.contains_point(plane.window_pos)
+                    let hit_scroll = self.scroll_targets_top_to_bottom().iter().any(|t| {
+                        t.layer() != DEBUG_LAYER && t.viewport().contains_point(plane.window_pos)
                     });
                     hit_scroll.then_some(())
                 })
