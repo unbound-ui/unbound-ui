@@ -593,11 +593,41 @@ impl<A: Application> AppRuntime<A> {
                     .focus
                     .pending_focus()
                     .is_some_and(|(id, _)| unbound_devtools::is_exploded_hud_focus_id(id)));
+        let prev_focused = self.focus.focused();
+        let auto_blur_reason = if defer_docked_devtools_reconcile
+            || defer_perf_monitor_reconcile
+            || defer_exploded_hud_reconcile
+        {
+            None
+        } else {
+            prev_focused.and_then(|fid| {
+                let tree = self.collector.focus_tree();
+                let is_focusable = tree.is_focusable(fid);
+                let allowed_by_trap = self.focus.is_allowed_by_trap(tree, fid);
+                let became_read_only = self.did_focused_text_input_become_read_only(fid);
+                classify_auto_blur(is_focusable, allowed_by_trap, became_read_only)
+            })
+        };
+        if let Some(reason) = auto_blur_reason
+            && let Some(fid) = prev_focused
+        {
+            // 强制失焦前先优雅取消/收口当前控件的 IME 预编辑组合状态，严禁组合串泄漏至新焦点控件。
+            let settled_ime = self.settle_ime_preedit_for_node(fid.raw());
+            if settled_ime {
+                self.force_rebuild = true;
+                self.mark(DirtyFlags::PAINT);
+            }
+            let _ = reason;
+        }
         let changed = if defer_docked_devtools_reconcile
             || defer_perf_monitor_reconcile
             || defer_exploded_hud_reconcile
         {
             None
+        } else if auto_blur_reason == Some(AutoBlurReason::ReadOnly) {
+            // 文本输入控件切换为只读态时仍可能保持可聚焦以支持选区复制，但编辑态必须自动失焦；
+            // 失焦操作不清理 FocusScope 的 last_focused 记忆（对齐 ADR-0158）。
+            self.focus.blur()
         } else {
             self.focus.reconcile(self.collector.focus_tree())
         };
@@ -616,6 +646,54 @@ impl<A: Application> AppRuntime<A> {
         } else {
             false
         }
+    }
+
+    /// 判定当前聚焦的文本输入控件是否在本帧从可编辑态切换为只读态。
+    fn did_focused_text_input_become_read_only(&self, fid: FocusId) -> bool {
+        if self.ctx.focused_id != Some(fid) {
+            return false;
+        }
+        if !matches!(
+            self.ctx.focused_text_input_mode,
+            unbound_input::TextInputMode::Active { .. }
+        ) {
+            return false;
+        }
+        let tree = self.collector.focus_tree();
+        if !tree.is_focusable(fid)
+            || !matches!(tree.text_input_mode(fid), unbound_input::TextInputMode::None)
+        {
+            return false;
+        }
+        self.collector
+            .semantics
+            .get(fid.raw())
+            .is_some_and(|node| node.read_only)
+    }
+
+    /// 在节点失焦前优雅取消其持有的 IME 预编辑组合状态并清除全局预编辑标志。
+    ///
+    /// 返回 `true` 表示确实清理了活跃组合状态或预编辑标志。
+    pub(crate) fn settle_ime_preedit_for_node(&mut self, node_key: u64) -> bool {
+        let mut cleared = false;
+        {
+            let mut store = self.widget_state.borrow_mut();
+            if let Some(edit) = store.get_mut::<unbound_widgets::TextEditState>(node_key)
+                && edit.cancel_composition()
+            {
+                cleared = true;
+            }
+            if let Some(editor) = store.get_mut::<unbound_widgets::CodeEditorState>(node_key)
+                && editor.cancel_ime()
+            {
+                cleared = true;
+            }
+        }
+        if self.ctx.ime_preedit_active {
+            self.ctx.ime_preedit_active = false;
+            cleared = true;
+        }
+        cleared
     }
 
     /// 统一的焦点生命周期通知出口。
@@ -673,6 +751,12 @@ impl<A: Application> AppRuntime<A> {
             && prev_focused != focused
         {
             let prev_key = prev_fid.raw();
+            // 任意失焦路径（包括只读切换、隐藏、卸载、点击外部与快捷键切焦）均须收口 IME 组合串，
+            // 避免旧控件的预编辑状态泄漏至新焦点控件。
+            if self.settle_ime_preedit_for_node(prev_key) {
+                self.force_rebuild = true;
+                self.mark(DirtyFlags::PAINT);
+            }
             if self.path_picker_inputs.contains_key(&prev_key) {
                 self.on_path_picker_focus_lost(prev_key);
                 self.force_rebuild = true;
@@ -709,5 +793,126 @@ impl<A: Application> AppRuntime<A> {
                 self.text_input_last_committed.insert(focused_key, baseline);
             }
         }
+    }
+}
+
+/// 运行时帧调和阶段触发自动失焦的原因分类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AutoBlurReason {
+    /// 持焦文本输入控件从可编辑态切换为只读态。
+    ReadOnly,
+    /// 持焦控件被隐藏、禁用或从树真卸载（不再可聚焦）。
+    UnfocusableOrUnmounted,
+    /// 持焦控件越出当前活跃模态焦点陷阱边界。
+    TrappedOutsideModal,
+}
+
+/// 判定当前聚焦节点在帧调和阶段是否应触发自动安全失焦。
+#[inline]
+pub(crate) const fn classify_auto_blur(
+    is_focusable: bool,
+    allowed_by_trap: bool,
+    became_read_only: bool,
+) -> Option<AutoBlurReason> {
+    if !is_focusable {
+        Some(AutoBlurReason::UnfocusableOrUnmounted)
+    } else if !allowed_by_trap {
+        Some(AutoBlurReason::TrappedOutsideModal)
+    } else if became_read_only {
+        Some(AutoBlurReason::ReadOnly)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AutoBlurReason, classify_auto_blur};
+    use unbound_input::{FocusCause, FocusId, FocusManager, FocusNode, FocusScope, FocusTree, ScopeId, TextInputMode};
+    use unbound_math::Rect;
+    use unbound_widgets::{TextEditState, TextInputDesc, TextInputEvent, reduce_text_input};
+
+    #[test]
+    fn classify_auto_blur_detects_read_only_hidden_unmounted_and_trapped() {
+        assert_eq!(
+            classify_auto_blur(false, true, false),
+            Some(AutoBlurReason::UnfocusableOrUnmounted)
+        );
+        assert_eq!(
+            classify_auto_blur(true, false, false),
+            Some(AutoBlurReason::TrappedOutsideModal)
+        );
+        assert_eq!(
+            classify_auto_blur(true, true, true),
+            Some(AutoBlurReason::ReadOnly)
+        );
+        assert_eq!(classify_auto_blur(true, true, false), None);
+    }
+
+    #[test]
+    fn reconcile_unmounted_and_disabled_auto_blurs_and_preserves_scope_memory() {
+        let scope = ScopeId::new(10);
+        let input_a = FocusId::new(101);
+        let input_b = FocusId::new(102);
+
+        let mut tree = FocusTree::default();
+        tree.push_scope(FocusScope::new(scope));
+        tree.push_node(
+            FocusNode::new(input_a).with_text_input(TextInputMode::active(true)),
+        );
+        tree.push_node(
+            FocusNode::new(input_b).with_text_input(TextInputMode::active(true)),
+        );
+        tree.pop_scope();
+
+        let mut manager = FocusManager::default();
+        let fc = manager
+            .request_focus_in_tree(&tree, input_a, FocusCause::Programmatic)
+            .expect("focus should move to input_a");
+        assert_eq!(fc.to, Some(input_a));
+        assert_eq!(manager.last_focused_for(scope), Some(input_a));
+
+        // 模拟虚拟列表临时回收或跨标签隐藏：input_a 从新焦点树消失，仅 input_b 存活。
+        let mut next_tree = FocusTree::default();
+        next_tree.push_scope(FocusScope::new(scope));
+        next_tree.push_node(
+            FocusNode::new(input_b).with_text_input(TextInputMode::active(true)),
+        );
+        next_tree.pop_scope();
+
+        let fallback = manager
+            .reconcile(&next_tree)
+            .expect("unmounted focused input must auto-blur and fall back");
+        assert_eq!(fallback.from, Some(input_a));
+        assert_eq!(fallback.to, Some(input_b));
+
+        // 模拟只读态主动失焦：不硬清 FocusScope 的 last_focused 记忆（对齐 ADR-0158）。
+        let blurred = manager.blur().expect("blur should clear active focus");
+        assert_eq!(blurred.to, None);
+        assert_eq!(manager.last_focused_for(scope), Some(input_b));
+    }
+
+    #[test]
+    fn ime_preedit_is_cancelled_before_blur_without_leaking_to_next_input() {
+        let desc = TextInputDesc::new(Rect::new(0.0, 0.0, 160.0, 32.0));
+        let mut source = TextEditState::with_text("hello ");
+        let mut target = TextEditState::with_text("world");
+
+        let _ = reduce_text_input(
+            &desc,
+            &mut source,
+            &TextInputEvent::ImePreedit {
+                text: "ni".to_owned(),
+                cursor: Some(2),
+            },
+        );
+        assert!(source.preedit().is_some());
+
+        // 失焦前收口组合态：源控件回滚预编辑，目标控件完全不受污染。
+        assert!(source.cancel_composition());
+        assert!(source.preedit().is_none());
+        assert_eq!(source.text(), "hello ");
+        assert!(target.preedit().is_none());
+        assert_eq!(target.text(), "world");
     }
 }
