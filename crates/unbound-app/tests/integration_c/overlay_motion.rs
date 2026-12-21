@@ -1556,3 +1556,199 @@ fn flyout_rapid_open_close_reopen_reverses_and_respects_backdrop_budget() {
     assert!(!harness.runtime().has_active_overlay_motions());
     assert_eq!(harness.runtime_mut().tick(0.016), DirtyFlags::NONE);
 }
+
+#[test]
+fn submenu_close_exit_ghost_preserves_glyph_payload_uvs() {
+    let mut harness = HeadlessTestHarness::new(
+        ContextMenuMotionApp::nested_three_level(OverlayMotionKind::None),
+        800,
+        600,
+    );
+    let _ = open_context_menu_harness(&mut harness);
+    let _ = harness.step_frame(0.0);
+
+    // 悬停一级菜单第 0 行（Branch A）展开二级子菜单并推进至静息终态。
+    let row0_center = context_menu_row_center(harness.runtime(), MENU_KEY, 0, 0);
+    let row2_center = context_menu_row_center(harness.runtime(), MENU_KEY, 0, 2);
+    let _ = harness.runtime_mut().pointer_move(row0_center);
+    let _ = harness.step_frame(0.0);
+    let _ = harness.advance_ms(170);
+    assert!(!harness.runtime().has_active_overlay_motions());
+
+    let level_rects = harness.runtime().context_menu_level_rects(MENU_KEY);
+    assert_eq!(level_rects.len(), 2, "level-2 submenu must be open");
+    let sub_rect = level_rects[1];
+
+    // 记录二级子菜单在关闭前每个字形图元的精确位置与图集 UV 载荷。
+    let mut expected_glyphs = Vec::new();
+    {
+        let scene = harness.runtime().scene();
+        for prim in &scene.primitives {
+            if matches!(
+                prim.prim_type(),
+                unbound_gpu::data::PrimType::Glyph | unbound_gpu::data::PrimType::GlyphColor
+            ) && prim.local_pos[0] >= sub_rect.origin.x - 1.0
+                && prim.local_pos[0] <= sub_rect.max().x + 1.0
+                && prim.local_pos[1] >= sub_rect.origin.y - 1.0
+                && prim.local_pos[1] <= sub_rect.max().y + 1.0
+            {
+                let payload = scene.payloads[prim.extra_payload_idx as usize];
+                expected_glyphs.push((
+                    prim.local_pos,
+                    prim.size,
+                    prim.border_token_or_tex,
+                    payload,
+                ));
+            }
+        }
+    }
+    assert!(
+        !expected_glyphs.is_empty(),
+        "open level-2 submenu must emit glyph primitives"
+    );
+
+    // 移至一级菜单无子菜单的普通行（第 2 行）触发二级子菜单退场 Ghost 动画。
+    let _ = harness.runtime_mut().pointer_move(row2_center);
+    let _ = harness.step_frame(0.0);
+    let _ = harness.runtime_mut().tick(0.03);
+    let _ = harness.runtime_mut().frame(0.0);
+    assert!(
+        harness.runtime().has_active_overlay_motions(),
+        "closing submenu must activate exit ghost animation"
+    );
+
+    let scene = harness.runtime().scene();
+    let mut replayed_glyphs = Vec::new();
+    for prim in &scene.primitives {
+        if matches!(
+            prim.prim_type(),
+            unbound_gpu::data::PrimType::Glyph | unbound_gpu::data::PrimType::GlyphColor
+        ) && prim.local_pos[0] >= sub_rect.origin.x - 1.0
+            && prim.local_pos[0] <= sub_rect.max().x + 1.0
+            && prim.local_pos[1] >= sub_rect.origin.y - 1.0
+            && prim.local_pos[1] <= sub_rect.max().y + 1.0
+        {
+            let idx = prim.extra_payload_idx as usize;
+            assert!(
+                idx < scene.payloads.len(),
+                "replayed submenu glyph extra_payload_idx {idx} out of bounds (payloads len {})",
+                scene.payloads.len()
+            );
+            replayed_glyphs.push((
+                prim.local_pos,
+                prim.size,
+                prim.border_token_or_tex,
+                scene.payloads[idx],
+            ));
+        }
+    }
+    assert_eq!(
+        replayed_glyphs.len(),
+        expected_glyphs.len(),
+        "replayed exit ghost must preserve all submenu glyphs"
+    );
+    for (i, (got, want)) in replayed_glyphs
+        .iter()
+        .zip(expected_glyphs.iter())
+        .enumerate()
+    {
+        assert_eq!(
+            (got.0, got.1, got.2, got.3.p0, got.3.p1),
+            (want.0, want.1, want.2, want.3.p0, want.3.p1),
+            "replayed submenu glyph #{i} UV payload corrupted during exit ghost"
+        );
+    }
+}
+
+#[test]
+fn flyout_dropdown_close_exit_ghost_preserves_glyph_payload_uvs() {
+    let mut harness = HeadlessTestHarness::new(
+        FlyoutMotionApp {
+            open: true,
+            motion: OverlayMotionKind::PopupSlide,
+            anchor_y: 20.0,
+        },
+        800,
+        320,
+    );
+    let _ = harness.step_frame(0.0);
+    let _ = harness.advance_ms(170);
+    assert!(!harness.runtime().has_active_overlay_motions());
+
+    let flyout_rect = harness
+        .runtime()
+        .widget_rect(FLYOUT_KEY)
+        .expect("open flyout must have laid-out rect");
+    let mut expected_glyphs = Vec::new();
+    {
+        let scene = harness.runtime().scene();
+        for prim in &scene.primitives {
+            if matches!(
+                prim.prim_type(),
+                unbound_gpu::data::PrimType::Glyph | unbound_gpu::data::PrimType::GlyphColor
+            ) && prim.local_pos[0] >= flyout_rect.origin.x - 1.0
+                && prim.local_pos[0] <= flyout_rect.max().x + 1.0
+                && prim.local_pos[1] >= flyout_rect.origin.y - 1.0
+                && prim.local_pos[1] <= flyout_rect.max().y + 1.0
+            {
+                let payload = scene.payloads[prim.extra_payload_idx as usize];
+                expected_glyphs.push((
+                    prim.local_pos,
+                    prim.size,
+                    prim.border_token_or_tex,
+                    payload,
+                ));
+            }
+        }
+    }
+    assert!(
+        !expected_glyphs.is_empty(),
+        "open flyout dropdown must emit glyph primitives"
+    );
+
+    // 关闭 Flyout 触发退场 Ghost 动画。
+    *harness.runtime_mut().state_mut() = false;
+    harness.runtime_mut().invalidate();
+    let _ = harness.step_frame(0.0);
+    let _ = harness.runtime_mut().tick(0.03);
+    let _ = harness.runtime_mut().frame(0.0);
+    assert!(harness.runtime().has_active_overlay_motions());
+
+    let scene = harness.runtime().scene();
+    let mut replayed_glyphs = Vec::new();
+    for prim in &scene.primitives {
+        if matches!(
+            prim.prim_type(),
+            unbound_gpu::data::PrimType::Glyph | unbound_gpu::data::PrimType::GlyphColor
+        ) && prim.local_pos[0] >= flyout_rect.origin.x - 1.0
+            && prim.local_pos[0] <= flyout_rect.max().x + 1.0
+            && prim.local_pos[1] >= flyout_rect.origin.y - 1.0
+            && prim.local_pos[1] <= flyout_rect.max().y + 1.0
+        {
+            let idx = prim.extra_payload_idx as usize;
+            assert!(
+                idx < scene.payloads.len(),
+                "replayed flyout glyph extra_payload_idx {idx} out of bounds (payloads len {})",
+                scene.payloads.len()
+            );
+            replayed_glyphs.push((
+                prim.local_pos,
+                prim.size,
+                prim.border_token_or_tex,
+                scene.payloads[idx],
+            ));
+        }
+    }
+    assert_eq!(replayed_glyphs.len(), expected_glyphs.len());
+    for (i, (got, want)) in replayed_glyphs
+        .iter()
+        .zip(expected_glyphs.iter())
+        .enumerate()
+    {
+        assert_eq!(
+            (got.0, got.1, got.2, got.3.p0, got.3.p1),
+            (want.0, want.1, want.2, want.3.p0, want.3.p1),
+            "replayed flyout glyph #{i} UV payload corrupted during exit ghost"
+        );
+    }
+}

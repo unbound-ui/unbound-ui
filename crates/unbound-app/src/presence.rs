@@ -22,7 +22,7 @@ use unbound_anim::{
     PresenceMotion, PresenceMotionOptions, PresencePhase, PresenceSample,
     PresenceSuppressionReason,
 };
-use unbound_gpu::data::GpuPrimitiveInstance;
+use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance};
 use unbound_math::Rect;
 use unbound_workspace::SplitOrientation;
 
@@ -100,8 +100,10 @@ pub enum GhostSnapshotPayload {
     Snapshot {
         /// 关闭前外层面板矩形。
         bounds: Rect,
-        /// 只读图元切片快照。
+        /// 只读图元切片快照（使用载荷图元的 `extra_payload_idx` 已重映射至局部 `payloads`）。
         primitives: Vec<GpuPrimitiveInstance>,
+        /// 快照图元引用的只读辅助载荷（字形图集 UV、图像、圆弧、曲线、渐变等）。
+        payloads: Vec<GpuPayload>,
     },
 }
 
@@ -123,7 +125,37 @@ impl GhostSnapshotPayload {
             GhostPolicy::Snapshot => Self::Snapshot {
                 bounds,
                 primitives: primitives.to_vec(),
+                payloads: Vec::new(),
             },
+        }
+    }
+
+    /// 根据 [`GhostPolicy`] 安全构建含辅助载荷的退场快照，重映射使用载荷图元的 `extra_payload_idx`。
+    #[must_use]
+    pub fn capture_for_policy_with_payloads(
+        policy: GhostPolicy,
+        bounds: Rect,
+        primitives: &[GpuPrimitiveInstance],
+        collector_payloads: &[GpuPayload],
+    ) -> Self {
+        match policy {
+            GhostPolicy::Suppress => Self::Suppressed,
+            GhostPolicy::ShellPlaceholder => Self::ShellPlaceholder { bounds },
+            GhostPolicy::Snapshot => {
+                let mut out_primitives = Vec::with_capacity(primitives.len());
+                let mut out_payloads = Vec::new();
+                collect_primitives_with_payloads(
+                    primitives,
+                    collector_payloads,
+                    &mut out_primitives,
+                    &mut out_payloads,
+                );
+                Self::Snapshot {
+                    bounds,
+                    primitives: out_primitives,
+                    payloads: out_payloads,
+                }
+            }
         }
     }
 
@@ -145,6 +177,30 @@ impl GhostSnapshotPayload {
     #[inline]
     pub fn clear(&mut self) {
         *self = Self::Suppressed;
+    }
+}
+
+/// 采集图元切片及其引用的辅助载荷，将每个使用载荷图元的 `extra_payload_idx` 重映射为快照局部索引。
+pub(crate) fn collect_primitives_with_payloads(
+    src_primitives: &[GpuPrimitiveInstance],
+    src_payloads: &[GpuPayload],
+    out_primitives: &mut Vec<GpuPrimitiveInstance>,
+    out_payloads: &mut Vec<GpuPayload>,
+) {
+    out_primitives.clear();
+    out_payloads.clear();
+    out_primitives.reserve(src_primitives.len());
+    for &raw in src_primitives {
+        let mut p = raw;
+        if unbound_widgets::WidgetOutput::primitive_uses_payload(&p) {
+            let Some(&payload) = src_payloads.get(p.extra_payload_idx as usize) else {
+                continue;
+            };
+            let local_idx = u32::try_from(out_payloads.len()).unwrap_or(u32::MAX);
+            out_payloads.push(payload);
+            p.extra_payload_idx = local_idx;
+        }
+        out_primitives.push(p);
     }
 }
 
@@ -193,18 +249,31 @@ pub(crate) fn replay_ghost_payload_into_collector(
         GhostSnapshotPayload::Snapshot {
             bounds: _,
             primitives,
+            payloads,
         } => {
             let clip_idx = collector.active_clip_index();
             let tx_idx = collector.active_transform_index();
+            let payload_base = u32::try_from(collector.payloads.len()).unwrap_or(u32::MAX);
+            if !payloads.is_empty() {
+                collector.payloads.extend_from_slice(payloads);
+            }
+            let mut replayed = 0usize;
             for &raw in primitives {
                 let mut p = raw;
+                if unbound_widgets::WidgetOutput::primitive_uses_payload(&p) {
+                    if (p.extra_payload_idx as usize) >= payloads.len() {
+                        continue;
+                    }
+                    p.extra_payload_idx = p.extra_payload_idx.saturating_add(payload_base);
+                }
                 p.clip_idx = clip_idx;
                 p.transform_idx = tx_idx;
                 let scaled = (p.opacity() * op).clamp(0.0, 1.0);
                 p.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(p.depth_u16(), scaled);
                 collector.primitives.push(p);
+                replayed += 1;
             }
-            primitives.len()
+            replayed
         }
     }
 }
@@ -582,6 +651,29 @@ impl OrientationCrossFadeState {
         bounds: Rect,
         primitives: &[GpuPrimitiveInstance],
     ) -> bool {
+        self.sync_orientation_with_payloads(
+            orientation,
+            ghost_policy,
+            policy,
+            suppression,
+            bounds,
+            primitives,
+            &[],
+        )
+    }
+
+    /// 同步声明式方向并携带图元引用的局部载荷切片；若方向变化返回 `true`。
+    #[expect(clippy::too_many_arguments)]
+    pub fn sync_orientation_with_payloads(
+        &mut self,
+        orientation: SplitOrientation,
+        ghost_policy: GhostPolicy,
+        policy: MotionPolicy,
+        suppression: PresenceSuppressionReason,
+        bounds: Rect,
+        primitives: &[GpuPrimitiveInstance],
+        payloads: &[GpuPayload],
+    ) -> bool {
         match self.last_orientation {
             None => {
                 self.last_orientation = Some(orientation);
@@ -606,8 +698,16 @@ impl OrientationCrossFadeState {
                     self.snap();
                     return true;
                 }
-                self.outgoing_ghost =
-                    GhostSnapshotPayload::capture_for_policy(ghost_policy, bounds, primitives);
+                self.outgoing_ghost = if payloads.is_empty() {
+                    GhostSnapshotPayload::capture_for_policy(ghost_policy, bounds, primitives)
+                } else {
+                    GhostSnapshotPayload::capture_for_policy_with_payloads(
+                        ghost_policy,
+                        bounds,
+                        primitives,
+                        payloads,
+                    )
+                };
                 self.active = true;
                 self.elapsed = 0.0;
                 self.duration = DEFAULT_ORIENTATION_CROSS_FADE_SECS;
@@ -893,7 +993,8 @@ pub struct DynamicSplitPanesRuntimeState {
     needs_layout_align: bool,
     last_container_bounds: Rect,
     last_container_primitives: Vec<GpuPrimitiveInstance>,
-    last_pane_snapshots: FxHashMap<u64, (Rect, Vec<GpuPrimitiveInstance>)>,
+    last_container_payloads: Vec<GpuPayload>,
+    last_pane_snapshots: FxHashMap<u64, (Rect, Vec<GpuPrimitiveInstance>, Vec<GpuPayload>)>,
 }
 
 impl DynamicSplitPanesRuntimeState {
@@ -911,11 +1012,34 @@ impl DynamicSplitPanesRuntimeState {
         policy: GhostPolicy,
     ) {
         self.last_container_bounds = bounds;
+        self.last_container_payloads.clear();
         if policy.captures_primitives() {
             self.last_container_primitives.clear();
             self.last_container_primitives.extend_from_slice(primitives);
         } else {
             self.last_container_primitives.clear();
+        }
+    }
+
+    /// 记录上一帧容器整体只读图元及辅助载荷快照（用于方向切换交叉淡出）。
+    pub fn record_container_snapshot_with_payloads(
+        &mut self,
+        bounds: Rect,
+        primitives: &[GpuPrimitiveInstance],
+        collector_payloads: &[GpuPayload],
+        policy: GhostPolicy,
+    ) {
+        self.last_container_bounds = bounds;
+        if policy.captures_primitives() {
+            collect_primitives_with_payloads(
+                primitives,
+                collector_payloads,
+                &mut self.last_container_primitives,
+                &mut self.last_container_payloads,
+            );
+        } else {
+            self.last_container_primitives.clear();
+            self.last_container_payloads.clear();
         }
     }
 
@@ -930,13 +1054,41 @@ impl DynamicSplitPanesRuntimeState {
         let entry = self
             .last_pane_snapshots
             .entry(pane_key)
-            .or_insert_with(|| (Rect::ZERO, Vec::new()));
+            .or_insert_with(|| (Rect::ZERO, Vec::new(), Vec::new()));
         entry.0 = bounds;
+        entry.2.clear();
         if policy.captures_primitives() {
             entry.1.clear();
             entry.1.extend_from_slice(primitives);
         } else {
             entry.1.clear();
+        }
+    }
+
+    /// 记录上一帧单个分栏槽位的只读图元及辅助载荷快照（用于分栏移除 Ghost 退场）。
+    pub fn record_pane_snapshot_with_payloads(
+        &mut self,
+        pane_key: u64,
+        bounds: Rect,
+        primitives: &[GpuPrimitiveInstance],
+        collector_payloads: &[GpuPayload],
+        policy: GhostPolicy,
+    ) {
+        let entry = self
+            .last_pane_snapshots
+            .entry(pane_key)
+            .or_insert_with(|| (Rect::ZERO, Vec::new(), Vec::new()));
+        entry.0 = bounds;
+        if policy.captures_primitives() {
+            collect_primitives_with_payloads(
+                primitives,
+                collector_payloads,
+                &mut entry.1,
+                &mut entry.2,
+            );
+        } else {
+            entry.1.clear();
+            entry.2.clear();
         }
     }
 
@@ -967,13 +1119,14 @@ impl DynamicSplitPanesRuntimeState {
         }
         self.last_dataset_epoch = Some(config.dataset_epoch);
 
-        let orientation_preempted = self.orientation_fade.sync_orientation(
+        let orientation_preempted = self.orientation_fade.sync_orientation_with_payloads(
             config.orientation,
             config.ghost_policy,
             policy,
             suppression,
             self.last_container_bounds,
             &self.last_container_primitives,
+            &self.last_container_payloads,
         );
 
         let current_order: Vec<u64> = panes.iter().map(|(k, _)| *k).collect();
@@ -1048,11 +1201,21 @@ impl DynamicSplitPanesRuntimeState {
                 suppression,
             );
             if outcome.keep_animating {
-                let (pane_bounds, pane_prims) = prev_snapshot
+                let (pane_bounds, pane_prims, pane_payloads) = prev_snapshot
                     .as_ref()
-                    .map_or((Rect::ZERO, &[][..]), |(b, p)| (*b, p.as_slice()));
-                let ghost =
-                    GhostSnapshotPayload::capture_for_policy(pane_policy, pane_bounds, pane_prims);
+                    .map_or((Rect::ZERO, &[][..], &[][..]), |(b, p, pl)| {
+                        (*b, p.as_slice(), pl.as_slice())
+                    });
+                let ghost = if pane_payloads.is_empty() {
+                    GhostSnapshotPayload::capture_for_policy(pane_policy, pane_bounds, pane_prims)
+                } else {
+                    GhostSnapshotPayload::capture_for_policy_with_payloads(
+                        pane_policy,
+                        pane_bounds,
+                        pane_prims,
+                        pane_payloads,
+                    )
+                };
                 if ghost.is_active() {
                     self.exiting_panes.retain(|e| e.key != removed_key);
                     self.exiting_panes.push(DynamicExitingPane {
@@ -1273,5 +1436,46 @@ impl DynamicSplitPanesRuntimeState {
             .opacity
         });
         (enter_op * self.orientation_fade.incoming_opacity()).clamp(0.0, 1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ghost_snapshot_payload_preserves_and_relocates_glyph_payloads() {
+        let mut src_payloads = vec![GpuPayload::default(); 8];
+        let uv_payload = GpuPayload {
+            p0: [0.25, 0.5],
+            p1: [0.375, 0.625],
+            ..Default::default()
+        };
+        src_payloads.push(uv_payload);
+        let glyph = GpuPrimitiveInstance {
+            prim_type_and_flags: u32::from(unbound_gpu::data::PrimType::Glyph as u8),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(10, 1.0),
+            extra_payload_idx: 8,
+            ..Default::default()
+        };
+        let ghost = GhostSnapshotPayload::capture_for_policy_with_payloads(
+            GhostPolicy::Snapshot,
+            Rect::new(0.0, 0.0, 120.0, 80.0),
+            &[glyph],
+            &src_payloads,
+        );
+        let mut collector = unbound_widgets::SceneCollector::new(0);
+        collector.payloads.push(GpuPayload {
+            p0: [7.0, 7.0],
+            p1: [8.0, 8.0],
+            ..Default::default()
+        });
+        let replayed = replay_ghost_payload_into_collector(&mut collector, &ghost, 10, 0.5);
+        assert_eq!(replayed, 1);
+        assert_eq!(collector.primitives.len(), 1);
+        let idx = collector.primitives[0].extra_payload_idx as usize;
+        assert_eq!(idx, 1);
+        let got = collector.payloads[idx];
+        assert_eq!((got.p0, got.p1), (uv_payload.p0, uv_payload.p1));
     }
 }

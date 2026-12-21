@@ -608,6 +608,7 @@ pub struct CollapsiblePaneRuntimeState {
     just_settled: bool,
     last_slot_bounds: Rect,
     last_slot_primitives: Vec<unbound_gpu::data::GpuPrimitiveInstance>,
+    last_slot_payloads: Vec<unbound_gpu::data::GpuPayload>,
 }
 
 impl Default for CollapsiblePaneRuntimeState {
@@ -631,6 +632,7 @@ impl Default for CollapsiblePaneRuntimeState {
             just_settled: false,
             last_slot_bounds: Rect::ZERO,
             last_slot_primitives: Vec::new(),
+            last_slot_payloads: Vec::new(),
         }
     }
 }
@@ -681,11 +683,33 @@ impl CollapsiblePaneRuntimeState {
         primitives: &[unbound_gpu::data::GpuPrimitiveInstance],
     ) {
         self.last_slot_bounds = bounds;
+        self.last_slot_payloads.clear();
         if self.effective_ghost_policy.captures_primitives() {
             self.last_slot_primitives.clear();
             self.last_slot_primitives.extend_from_slice(primitives);
         } else {
             self.last_slot_primitives.clear();
+        }
+    }
+
+    /// 记录上一帧槽位的只读图元及辅助载荷快照（供关闭退场与方向切换交叉淡出复用）。
+    pub fn record_slot_snapshot_with_payloads(
+        &mut self,
+        bounds: Rect,
+        primitives: &[unbound_gpu::data::GpuPrimitiveInstance],
+        collector_payloads: &[unbound_gpu::data::GpuPayload],
+    ) {
+        self.last_slot_bounds = bounds;
+        if self.effective_ghost_policy.captures_primitives() {
+            crate::presence::collect_primitives_with_payloads(
+                primitives,
+                collector_payloads,
+                &mut self.last_slot_primitives,
+                &mut self.last_slot_payloads,
+            );
+        } else {
+            self.last_slot_primitives.clear();
+            self.last_slot_payloads.clear();
         }
     }
 
@@ -712,13 +736,14 @@ impl CollapsiblePaneRuntimeState {
             self.last_slot_bounds
         };
         let orientation_changed = orientation.is_some_and(|ori| {
-            self.orientation_fade.sync_orientation(
+            self.orientation_fade.sync_orientation_with_payloads(
                 ori,
                 ghost_policy,
                 policy,
                 suppression,
                 effective_bounds,
                 &self.last_slot_primitives,
+                &self.last_slot_payloads,
             )
         });
 
@@ -830,11 +855,20 @@ impl CollapsiblePaneRuntimeState {
                         suppression,
                     );
                     if outcome.keep_animating {
-                        self.ghost_payload = GhostSnapshotPayload::capture_for_policy(
-                            ghost_policy,
-                            effective_bounds,
-                            &self.last_slot_primitives,
-                        );
+                        self.ghost_payload = if self.last_slot_payloads.is_empty() {
+                            GhostSnapshotPayload::capture_for_policy(
+                                ghost_policy,
+                                effective_bounds,
+                                &self.last_slot_primitives,
+                            )
+                        } else {
+                            GhostSnapshotPayload::capture_for_policy_with_payloads(
+                                ghost_policy,
+                                effective_bounds,
+                                &self.last_slot_primitives,
+                                &self.last_slot_payloads,
+                            )
+                        };
                         None
                     } else {
                         self.ghost_payload.clear();
