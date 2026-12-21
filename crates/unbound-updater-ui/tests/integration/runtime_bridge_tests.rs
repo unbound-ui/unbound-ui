@@ -1953,7 +1953,10 @@ impl UpdaterBackend for ResilientCheckBackend {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(url.to_string());
         if self.fail_mirror_refresh {
-            return Err(UpdaterError::network("mirror catalog unavailable", Some(503)));
+            return Err(UpdaterError::network(
+                "mirror catalog unavailable",
+                Some(503),
+            ));
         }
         Ok((profile.clone(), 0))
     }
@@ -2028,9 +2031,7 @@ fn startup_auto_check_retries_with_backoff_and_recovers_silently() {
     config.install_capability_override = Some(InstallCapability::WritableUserOrPortable);
     assert_eq!(
         config.channel_index_urls,
-        vec![String::from(
-            "https://example.invalid/update-channels.json"
-        )]
+        vec![String::from("https://example.invalid/update-channels.json")]
     );
 
     let backend = Arc::new(ResilientCheckBackend {

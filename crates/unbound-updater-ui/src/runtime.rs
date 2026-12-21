@@ -171,7 +171,10 @@ impl std::fmt::Debug for AppUpdaterConfig {
             .field("channel", &self.channel)
             .field("external_updater_name", &self.external_updater_name)
             .field("has_signature_verifier", &self.signature_verifier.is_some())
-            .field("has_signature_key_error", &self.signature_key_error.is_some())
+            .field(
+                "has_signature_key_error",
+                &self.signature_key_error.is_some(),
+            )
             .field("channel_index_urls", &self.channel_index_urls)
             .field("target_platform", &self.target_platform)
             .field("app_dir", &self.app_dir)
@@ -4628,7 +4631,9 @@ pub fn format_friendly_error_summary_for_locale(
         }
         UpdaterError::SuspectedHijack { .. } => {
             if zh {
-                String::from("收到异常网页响应，而非预期的更新数据。请检查网络登录认证、代理设置或尝试切换镜像源。") // lang-ok: localized zh error summary
+                String::from(
+                    "收到异常网页响应，而非预期的更新数据。请检查网络登录认证、代理设置或尝试切换镜像源。",
+                ) // lang-ok: localized zh error summary
             } else {
                 String::from(
                     "Received an unexpected web page instead of update data. Check for network login portals, proxy settings, or try switching mirror sources.",
