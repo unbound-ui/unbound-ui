@@ -575,7 +575,7 @@ pub use window_content_overlay::{
 };
 pub use window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometryDebouncer};
 
-pub use unbound_widgets::LayerTierOverflowRecord;
+pub use unbound_widgets::{LayerTierOverflowRecord, RedactionConfig, RedactionMode};
 
 // --- C1 核心应用模块物理拆分装配 ---
 mod context;

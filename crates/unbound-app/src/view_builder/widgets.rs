@@ -6507,6 +6507,115 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
+    /// 构造红框投影作用域使用的 [`unbound_widgets::RedactionMode`]（自动复用全局 `shimmer_phase` 与 `MotionPolicy` 降级）。
+    #[must_use]
+    pub(crate) fn build_redaction_mode_for_scope(
+        policy: unbound_anim::MotionPolicy,
+        shimmer_phase: f32,
+    ) -> unbound_widgets::RedactionMode {
+        let animated =
+            !policy.should_snap_for(unbound_anim::MotionCategory::Decorative, false);
+        unbound_widgets::RedactionMode::from_motion_policy(
+            policy,
+            animated.then_some(shimmer_phase),
+        )
+    }
+
+    /// 构造红框投影外层容器的唯一无障碍播报意图（`Role::Status` + `Live::Polite` + 可选 `busy`）。
+    #[must_use]
+    pub(crate) fn build_redaction_status_intent(
+        label: impl Into<String>,
+        busy: bool,
+    ) -> SemanticIntent {
+        let mut intent = SemanticIntent::new(Role::Status, label).with_live(Live::Polite);
+        if busy {
+            intent = intent.with_value("busy").with_tag("busy");
+        }
+        intent
+    }
+
+    /// 声明轨道 2 红框投影骨架作用域：
+    ///
+    /// - 接入 `LoadingGateState` / `LoadingTierPolicy` 与窗口级全局 `shimmer_phase` / `motion_policy`；
+    /// - 未进入占位态（且数据就绪）时正常渲染 `content`；
+    /// - 进入占位态时在外层容器发射唯一 `Role::Status` + `Live::Polite` + `busy` 无障碍节点，
+    ///   并在 panic 安全的 `SceneCollector` 红框作用域内收集模板子树（不变量 I1 & I2）。
+    #[track_caller]
+    pub fn redacted_skeleton_scope(
+        &mut self,
+        key: impl KeyDiscriminator,
+        loading: bool,
+        policy: unbound_widgets::LoadingTierPolicy,
+        status_label: impl Into<String>,
+        content: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let scope_key = self.scoped_key(raw_key);
+        let motion = self.ctx.motion_policy;
+
+        let (gate, needs_continuous, next_wake_ms) = {
+            let mut store = self.widget_state.borrow_mut();
+            let scope_state =
+                store.use_state_or_init::<LoadingScopeState>(scope_key, LoadingScopeState::new);
+            let gate = scope_state.sync(loading, &policy, motion);
+            (
+                gate,
+                scope_state.needs_continuous_animation(motion),
+                scope_state.next_discrete_wake_ms(),
+            )
+        };
+
+        if needs_continuous || next_wake_ms.is_some() {
+            let mut anims = self.active_content_animations.borrow_mut();
+            anims.loading_scopes.push(scope_key);
+            if needs_continuous {
+                anims.has_continuous = true;
+            }
+            if let Some(ms) = next_wake_ms {
+                anims.record_discrete_wake_ms(ms);
+            }
+        }
+
+        let mut outer_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0));
+        outer_desc.min_width = Dim::px(0.0);
+        outer_desc.min_height = Dim::px(0.0);
+        outer_desc.flex_grow = 1.0;
+
+        let show_placeholder = gate.show_placeholder();
+        let content_ready = gate.content_ready();
+        let shimmer_phase = self.ctx.shimmer_phase;
+
+        if !show_placeholder {
+            return self.container(raw_key, outer_desc, |scope_ui| {
+                if content_ready {
+                    content(scope_ui);
+                }
+            });
+        }
+
+        let status_intent = Self::build_redaction_status_intent(status_label, gate.is_busy());
+        let mode = Self::build_redaction_mode_for_scope(motion, shimmer_phase);
+
+        self.container_semantic(raw_key, outer_desc, status_intent, |scope_ui| {
+            struct RedactionGuard<'v, 'a> {
+                view: &'v mut ViewBuilder<'a>,
+            }
+
+            impl Drop for RedactionGuard<'_, '_> {
+                fn drop(&mut self) {
+                    self.view.collector.pop_redaction();
+                }
+            }
+
+            scope_ui.collector.push_redaction(mode);
+            let guard = RedactionGuard { view: scope_ui };
+            content(guard.view);
+        })
+    }
+
     /// 声明通用结构化骨架屏预设快捷方式（自动接入窗口级统一扫光相位与 Tier 2 原地覆写）。
     #[track_caller]
     pub fn skeleton_preset(
@@ -8694,5 +8803,52 @@ impl<'a> ViewBuilder<'a> {
                 disabled_reasons: desc.disabled_reasons.clone(),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod redaction_scope_tests {
+    use super::ViewBuilder;
+    use unbound_a11y::{Live, Role};
+    use unbound_anim::{CategoryMotionPolicy, MotionCategory, MotionPolicy};
+    use unbound_widgets::RedactionMode;
+
+    #[test]
+    fn redaction_mode_follows_motion_policy_and_decorative_category() {
+        let normal = ViewBuilder::build_redaction_mode_for_scope(MotionPolicy::normal(), 0.42);
+        assert!(normal.should_animate_shimmer());
+        assert_eq!(
+            normal,
+            RedactionMode::Placeholder {
+                animated: true,
+                shimmer_phase: Some(0.42),
+                wave_origin_x: None,
+                wave_span_px: None,
+                reduced_motion: false,
+            }
+        );
+
+        let reduced = ViewBuilder::build_redaction_mode_for_scope(MotionPolicy::reduced(), 0.42);
+        assert!(!reduced.should_animate_shimmer());
+
+        let deco_off = MotionPolicy::normal()
+            .with_category(MotionCategory::Decorative, CategoryMotionPolicy::new(false, 1.0));
+        let mode_deco_off = ViewBuilder::build_redaction_mode_for_scope(deco_off, 0.42);
+        assert!(!mode_deco_off.should_animate_shimmer());
+    }
+
+    #[test]
+    fn redaction_status_intent_sets_status_polite_and_busy() {
+        let busy = ViewBuilder::build_redaction_status_intent("Loading items", true);
+        assert_eq!(busy.role, Some(Role::Status));
+        assert_eq!(busy.live, Some(Live::Polite));
+        assert_eq!(busy.value.as_deref(), Some("busy"));
+        assert!(busy.tags.iter().any(|tag| tag == "busy"));
+
+        let idle = ViewBuilder::build_redaction_status_intent("Loading items", false);
+        assert_eq!(idle.role, Some(Role::Status));
+        assert_eq!(idle.live, Some(Live::Polite));
+        assert!(idle.value.is_none());
+        assert!(!idle.tags.iter().any(|tag| tag == "busy"));
     }
 }

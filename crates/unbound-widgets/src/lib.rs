@@ -945,8 +945,8 @@ use unbound_text::GlyphQuad;
 
 pub use scene_collector::{
     ContainerCornerGuard, ContainerCornerScope, LayerTierOverflowRecord, OverlaySurface,
-    OverlaySurfaceAuditRecord, SceneCollector, WidgetHarness, WidgetOutput,
-    build_focus_adorner_primitives, build_focus_adorner_primitives_from_theme,
+    OverlaySurfaceAuditRecord, RedactionConfig, RedactionMode, SceneCollector, WidgetHarness,
+    WidgetOutput, build_focus_adorner_primitives, build_focus_adorner_primitives_from_theme,
     build_focus_adorner_primitives_with_metrics, intersect_clip_nodes, transform_clip_node,
 };
 
