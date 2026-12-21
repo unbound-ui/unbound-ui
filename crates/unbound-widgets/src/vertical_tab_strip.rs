@@ -530,6 +530,7 @@ impl VerticalTabStripLayout {
                 });
 
                 // 计算紧凑药丸宽度与右侧 `+` / `✎` 图标按钮矩形。
+                let mut pill_raw_bottom_y = header_raw.max().y;
                 let (pill_rect, add_btn, edit_btn) = if header_clipped.size.y > 4.0 {
                     if collapsed_mode {
                         let dot_r = Rect::new(
@@ -566,6 +567,7 @@ impl VerticalTabStripLayout {
                             clamp_safe((display_len as f32) * 7.2 + 30.0, 40.0, max_pill_w);
                         let pill_h = 22.0_f32.min(header_raw.size.y);
                         let pill_y = header_raw.origin.y + (header_raw.size.y - pill_h) * 0.5;
+                        pill_raw_bottom_y = pill_y + pill_h;
                         let pill_r = clip_rect_vertical(
                             Rect::new(header_raw.origin.x, pill_y, pill_w, pill_h),
                             scroll_viewport_rect,
@@ -610,8 +612,8 @@ impl VerticalTabStripLayout {
                         flow_y += VERTICAL_TAB_ROW_HEIGHT + VERTICAL_TAB_ROW_GAP;
                     }
                     let bar_end_y = (flow_y - VERTICAL_TAB_ROW_GAP).max(bar_start_y);
-                    // 竖条顶端向上衔接 2px，使 3px 连续色条与上方组头药丸过渡自然无明显断口。
-                    let bar_top_y = (bar_start_y - 2.0).max(bounds.origin.y);
+                    // 竖条顶端上延至组头药丸底边内 3px（绘制于药丸 z+2 下层），彻底消除白底断开间隙。
+                    let bar_top_y = (pill_raw_bottom_y - 3.0).max(bounds.origin.y);
                     let bar_raw = Rect::new(
                         bounds.origin.x + pad_x,
                         bar_top_y,

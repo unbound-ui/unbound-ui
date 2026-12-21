@@ -38,14 +38,16 @@ use unbound_widgets::{
     ContextMenuDismissReason, ContextMenuState, ControlState, CrossSpaceJumpRequest,
     DragFeedbackHudSpec, EditTrigger, ExternalSpaceTabEntry, FluentIcon, FusedTitleBarLayout,
     IconDrawCommand, IconRenderOptions, IconSource, InlineEditableTextState, MenuDesc,
-    NestedFrameMetrics, OpenTabFlyoutEntry, SPLIT_HANDLE, ScrollAxis, ScrollPersistence,
-    SplitGripStyle, SplitPane, SplitterBar, SplitterLineAlign, TAB_ACTIONS_SEARCH_HEIGHT,
-    TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TabActionsFlyoutState,
-    TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutRow, TabFlyoutRowKind, TextCtx,
-    TitleBarDesc, TitleBarInlineSlotSpec, UiWidget, VERTICAL_STRIP_COLLAPSED_WIDTH,
-    VERTICAL_STRIP_DEFAULT_WIDTH, VERTICAL_STRIP_MAX_WIDTH, VERTICAL_STRIP_MIN_WIDTH,
-    VerticalTabStripHoverState, VerticalTabStripLayout, VerticalTabStripWidget,
-    WORKSPACE_PINNED_TAB_WIDTH, WidgetOutput, WindowCaptionButtons, WorkspaceContentOverlayScrim,
+    NestedFrameMetrics, OpenTabFlyoutEntry, SHELL_CHROME_LEFT_INSET, SPLIT_HANDLE, ScrollAxis,
+    ScrollPersistence, SplitGripStyle, SplitPane, SplitterBar, SplitterLineAlign,
+    TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT,
+    TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutRow,
+    TabFlyoutRowKind, TextCtx, TitleBarDesc, TitleBarInlineSlotSpec, UiWidget,
+    VERTICAL_STRIP_COLLAPSED_WIDTH, VERTICAL_STRIP_DEFAULT_WIDTH, VERTICAL_STRIP_MAX_WIDTH,
+    VERTICAL_STRIP_MIN_WIDTH, VerticalTabStripHoverState, VerticalTabStripLayout,
+    VerticalTabStripWidget, WORKSPACE_PINNED_TAB_WIDTH, WORKSPACE_STRIP_BUTTON_GAP,
+    WORKSPACE_TAB_LIST_BUTTON_WIDTH, WidgetOutput, WindowCaptionButtons,
+    WorkspaceContentOverlayScrim,
     WorkspaceDockingPreviewMotionState, WorkspaceDockingPreviewSpec, WorkspaceDockingPreviewWidget,
     WorkspaceGroupMergePreview, WorkspacePaneFrameWidget, WorkspaceSpaceEditMode,
     WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget,
@@ -550,6 +552,8 @@ pub struct WorkspaceWindowShell {
     context_menu: ShellContextMenuSession,
     /// 当前打开的色彩组「重命名与配色」气泡编辑状态。
     color_group_editor: Option<ColorGroupEditorState>,
+    /// 上一帧渲染的色彩组编辑气泡边界矩形（用于点击弹窗外部自动关闭并阻断焦点穿透）。
+    last_color_group_editor_rect: Option<Rect>,
     /// 垂直标签栏折叠态 `120ms` 展开 / `200ms` 收起防抖与弹窗锁定状态机。
     vertical_hover_state: VerticalTabStripHoverState,
     /// 垂直标签栏当前指针悬停的标签槽位 ID。
@@ -655,6 +659,7 @@ impl WorkspaceWindowShell {
             pending_split_commits: Arc::new(Mutex::new(Vec::new())),
             context_menu: ShellContextMenuSession::new(),
             color_group_editor: None,
+            last_color_group_editor_rect: None,
             vertical_hover_state: VerticalTabStripHoverState::new(),
             hovered_vertical_slot_id: None,
             hovered_vertical_add_button: false,
@@ -836,6 +841,15 @@ impl WorkspaceWindowShell {
     #[must_use]
     pub const fn color_group_editor_delete_group_key(&self) -> u64 {
         workspace_color_group_editor_delete_group_node(self.config.base_key)
+    }
+
+    /// 判定给定节点键是否属于当前色彩组编辑气泡浮层（含外壳、输入框、色板与全部动作项）。
+    #[must_use]
+    pub fn is_color_group_editor_node(&self, node: u64) -> bool {
+        node == self.color_group_editor_popover_key()
+            || node == self.color_group_editor_input_key()
+            || (0..9).any(|idx| node == self.color_group_editor_swatch_key(idx))
+            || ColorGroupEditorAction::from_node_key(self.config.base_key, node).is_some()
     }
 
     /// 链式绑定外部共享的 [`WorkspaceDragCoordinator`]（用于多窗口协同拖拽）。
@@ -1611,6 +1625,19 @@ impl WorkspaceWindowShell {
         } else {
             self.config.split_title_bar_height
         };
+        let tab_list_reserve = WORKSPACE_TAB_LIST_BUTTON_WIDTH + WORKSPACE_STRIP_BUTTON_GAP;
+        let left_controls_reserve_dp = if self.workspace.policy().vertical_tabs {
+            0.0
+        } else if fused {
+            let pill_reserve = if self.config.show_workspace_switcher_pill {
+                WORKSPACE_SWITCHER_PILL_WIDTH + 12.0
+            } else {
+                0.0
+            };
+            pill_reserve.max(SHELL_CHROME_LEFT_INSET) + tab_list_reserve
+        } else {
+            tab_list_reserve
+        };
         let right_controls_reserve_dp = if fused {
             self.config.caption_buttons.total_width()
         } else {
@@ -1631,6 +1658,7 @@ impl WorkspaceWindowShell {
             nested_inset_dp: 0.0,
             top_chrome_offset_dp,
             nested_tab_bar_height_dp: self.config.embedded_tab_bar_height,
+            left_controls_reserve_dp,
             right_controls_reserve_dp,
             tab_width_mode,
             tab_fixed_width_dp: tab_sizing.clamped_fixed_width(),
@@ -2143,6 +2171,28 @@ impl WorkspaceWindowShell {
                 ..
             } => {
                 self.last_pointer_pos = Some(*pos);
+                // 组编辑弹窗打开时，左键点击弹窗外部任意位置立即提交并关闭弹窗，消费事件阻止焦点穿透至编辑器。
+                if self.color_group_editor.is_some() {
+                    let in_popover = self
+                        .last_color_group_editor_rect
+                        .is_some_and(|r| r.contains(*pos))
+                        || target.is_some_and(|n| self.is_color_group_editor_node(n));
+                    if !in_popover {
+                        if let Some(mut editor) = self.color_group_editor.take() {
+                            let _ = editor.title_edit.commit();
+                            let new_title = editor.title_edit.value().to_owned();
+                            let _ = self.workspace.rename_color_group(
+                                editor.group_id,
+                                editor.color_group_id,
+                                new_title,
+                            );
+                        }
+                        self.last_color_group_editor_rect = None;
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                }
                 let Some(hit_node) = *target else {
                     return outcome;
                 };
@@ -4403,6 +4453,7 @@ impl WorkspaceWindowShell {
                     selected_idx,
                     self.dark_mode,
                 );
+                self.last_color_group_editor_rect = Some(popover_widget.compute_geometry().bounds);
                 let pop_desc = RawNodeDesc::container().absolute().bounds(
                     0.0,
                     0.0,
@@ -4414,6 +4465,8 @@ impl WorkspaceWindowShell {
                     pop_desc,
                     popover_widget,
                 );
+            } else {
+                self.last_color_group_editor_rect = None;
             }
 
             // ----------------------------------------------------------------

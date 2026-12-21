@@ -3643,6 +3643,30 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
         let mut a11y = Vec::new();
         let mut focus_order = Vec::new();
 
+        // 0. 弹窗外壳背景命中区与浅色可见 1px 边框 + 柔和底部阴影分层，避免纯白弹窗融进白底编辑器。
+        hits.push(HitRegion::new(
+            overlay_key,
+            unbound_input::PORTAL_LAYER,
+            0,
+            geom.bounds,
+        ));
+        let shadow_rect = Rect::new(
+            geom.bounds.origin.x,
+            geom.bounds.origin.y + 3.0,
+            geom.bounds.size.x,
+            geom.bounds.size.y,
+        );
+        primitives.push(rgba_surface(shadow_rect, 8.0, [0, 0, 0, 22], 0, 1.0));
+        primitives.push(outlined(
+            geom.bounds,
+            8.0,
+            Token::NONE,
+            Token::DIVIDER,
+            1.0,
+            0.0,
+            1,
+        ));
+
         // 1. 名称输入区（聚焦态 1.5px 强调边框，保持编辑态清晰）。
         let input_key = workspace_color_group_editor_input_node(self.base_key);
         primitives.push(outlined(
