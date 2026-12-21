@@ -163,11 +163,12 @@ pub use unbound_settings::{
     window_close_prompt_descriptor,
 };
 pub use unbound_theme::{
-    AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, CalendarDate, CornerContext,
-    CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
+    AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, BackgroundSource, CalendarDate,
+    CornerContext, CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
     DEFAULT_BACKGROUND_BLUR_STRENGTH, DEFAULT_TAB_FIXED_WIDTH, DEFAULT_TAB_MAX_WIDTH,
     DEFAULT_TAB_MIN_WIDTH, DateComponentOrder, DateFormatPreference, DateTimeFormatSettings,
-    DateTimeFormatter, DateTimeParts, DateTimeRegionPolicy, FontSettings,
+    DateTimeFormatter, DateTimeParts, DateTimeRegionPolicy, FontSettings, LIVE_MOTION_PRESET_IDS,
+    LiveMotionColorTone, LiveMotionDensity, LiveMotionDimension, LiveMotionSettings,
     MAX_BACKGROUND_BLUR_RADIUS, MAX_TAB_FIXED_WIDTH, MIN_TAB_FIXED_WIDTH, MotionCategorySettings,
     MotionCategorySettingsMap, MotionSettings, OutlineMetrics, OutlineSettings, ParsedRfc3339,
     ReducedMotionMode, ResolvedCorner, ResolvedDateTimeFormat, SecondsOverride, SurfaceOverride,
@@ -175,7 +176,7 @@ pub use unbound_theme::{
     TabWidthModePreference, ThemePreference, TimeClockPreference, TimeSecondsPreference,
     WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, WallTime, Weekday, WindowCornerTier,
     background_blur_radius, compute_readability_scrim, compute_readability_scrim_for_surface,
-    resolve_effective_backdrop_preference,
+    resolve_effective_backdrop_preference, resolve_effective_backdrop_preference_layered,
 };
 pub use unbound_widgets::{
     CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH, CornerPreviewDesc, SettingsPreviewCardDesc,

@@ -1359,7 +1359,17 @@ pub fn apply_event(
             store_set_tab_sizing(store, *sizing);
         }
         SettingsEvent::BackgroundChanged(background) => {
+            let prev = crate::state::store_background_settings(store);
             store_set_background_settings(store, background);
+            if prev.picture_path != background.picture_path {
+                view_state.background_picture_path_input.clear();
+            }
+            if prev.slideshow_folder != background.slideshow_folder {
+                view_state.background_slideshow_folder_input.clear();
+            }
+            if prev.video_path != background.video_path {
+                view_state.background_video_path_input.clear();
+            }
         }
         SettingsEvent::BrowsePictureRequested
         | SettingsEvent::BrowseSlideshowFolderRequested

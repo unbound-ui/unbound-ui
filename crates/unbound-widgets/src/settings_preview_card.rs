@@ -98,7 +98,7 @@ pub struct SettingsPreviewCardDesc {
     pub theme_mode: PreviewThemeMode,
     /// 品牌强调色（用于微型窗口高亮按钮、强调指示条与背景柔光）。
     pub accent_color: Color,
-    /// 背景呈现模式（跟随桌面 / 图片 / 纯色 / 幻灯片 / 视频）。
+    /// 背景呈现模式（无 / 图片 / 纯色 / 幻灯片 / 实时动效 / 视频）。
     pub background_mode: BackgroundMode,
     /// 纯色背景模式下的填充色或回退底色。
     pub solid_color: Color,
@@ -110,8 +110,12 @@ pub struct SettingsPreviewCardDesc {
     pub backdrop_kind: BackdropPreference,
     /// 窗口后景材质强度（`0.0..=1.0`，默认 `1.0`）。
     pub backdrop_strength: f32,
-    /// 实时动效（LiveMotion）预留配置。
+    /// 实时动效（LiveMotion）背景配置。
     pub live_motion: LiveMotionSettings,
+    /// 实时动效预览相位时间（秒，默认 `0.0`；由宿主时钟驱动连续推进）。
+    pub live_motion_time_secs: f32,
+    /// 实时动效预览是否处于减弱动态效果状态（默认 `false`）。
+    pub live_motion_reduced_motion: bool,
     /// 背景图或视频的契合方式（默认 [`BackgroundFit::Fill`]）。
     pub background_fit: BackgroundFit,
     /// 背景图层不透明度（`0.0..=1.0`，默认 `1.0`）。
@@ -149,6 +153,8 @@ impl Default for SettingsPreviewCardDesc {
             backdrop_kind: BackdropPreference::Mica,
             backdrop_strength: 1.0,
             live_motion: LiveMotionSettings::default(),
+            live_motion_time_secs: 0.0,
+            live_motion_reduced_motion: false,
             background_fit: BackgroundFit::Fill,
             background_opacity: 1.0,
             show_accent_on_title_bar: false,
@@ -232,10 +238,28 @@ impl SettingsPreviewCardDesc {
         self
     }
 
-    /// 设置实时动效（LiveMotion）预留配置。
+    /// 设置实时动效（LiveMotion）背景配置。
     #[must_use]
     pub fn with_live_motion(mut self, settings: LiveMotionSettings) -> Self {
         self.live_motion = settings;
+        self
+    }
+
+    /// 设置实时动效预览相位时间（秒，非有限值安全回退为 `0.0`）。
+    #[must_use]
+    pub fn with_live_motion_time(mut self, time_secs: f32) -> Self {
+        self.live_motion_time_secs = if time_secs.is_finite() {
+            time_secs.max(0.0)
+        } else {
+            0.0
+        };
+        self
+    }
+
+    /// 设置实时动效预览的减弱动态效果状态。
+    #[must_use]
+    pub const fn with_live_motion_reduced_motion(mut self, reduced: bool) -> Self {
+        self.live_motion_reduced_motion = reduced;
         self
     }
 
@@ -1211,8 +1235,18 @@ pub fn render_settings_preview_card_with_assets(
         PreviewThemeMode::Single(kind) => kind,
         PreviewThemeMode::TriSplit => desc.theme_kind,
     };
-    let (bg_start, bg_end, bloom_rgba, ridge_rgba, raw_deco_opacity) =
+    let (bg_start, bg_end, bloom_rgba, ridge_rgba, base_deco_opacity) =
         resolve_backdrop_palette(bg_theme_kind, desc, accent_rgba);
+    // 将后景材质强度映射至底板柔光层不透明度（保留最低底噪以维持层次感）。
+    let strength_scale = if matches!(
+        desc.backdrop_kind,
+        BackdropPreference::None | BackdropPreference::Transparent
+    ) {
+        1.0
+    } else {
+        0.25 + 0.75 * desc.backdrop_strength.clamp(0.0, 1.0)
+    };
+    let raw_deco_opacity = (base_deco_opacity * strength_scale).clamp(0.0, 1.0);
 
     let resolved_outer_image = if matches!(
         desc.background_mode,
@@ -1313,10 +1347,10 @@ pub fn render_settings_preview_card_with_assets(
             theme_kind: bg_theme_kind,
             accent_rgba,
             settings: &desc.live_motion,
-            time_secs: 0.0,
+            time_secs: desc.live_motion_time_secs,
             opacity: desc.background_opacity.clamp(0.0, 1.0),
             z_base: z + 2,
-            reduced_motion: true,
+            reduced_motion: desc.live_motion_reduced_motion,
             is_preview: true,
         };
         renderer.emit_scene(&lm_ctx, &mut primitives, &mut payloads);
