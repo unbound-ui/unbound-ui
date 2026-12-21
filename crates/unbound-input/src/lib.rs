@@ -66,8 +66,9 @@ pub use keymap::{KeyBinding, KeyChord, KeyName, Keymap};
 pub use pointer::{Buttons, PointerButton, PointerConfig, PointerEvent, PointerState};
 pub use router::Router;
 pub use routing_pipeline::{
-    InputRoutingDecision, InputRoutingPipeline, InputRoutingSnapshot, InputRoutingStage,
-    RoutedKeyKind, RoutingPlan, is_text_edit_protected_key_kind,
+    InputRoutingPipeline, InputRoutingSnapshot, InputRoutingStage, RoutedKeyKind, RoutingPlan,
+    WheelBoundaryPolicy, WheelRoutingPlan, WheelRoutingSnapshot, WheelRoutingStage,
+    is_text_edit_protected_key_kind,
 };
 pub use shortcut::{
     DragDirection, InputChord, InputKey, InputSequence, ModifierKey, MouseButton, ShortcutBinding,

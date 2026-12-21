@@ -16,81 +16,67 @@
 
 use crate::Modifiers;
 use unbound_input::{
-    FocusKey, InputRoutingDecision, InputRoutingPipeline, InputRoutingSnapshot, PointerButton,
-    RoutedKeyKind, RoutingPlan, RovingKey, is_text_edit_protected_key_kind,
+    FocusKey, InputRoutingPipeline, InputRoutingSnapshot, PointerButton, RoutedKeyKind,
+    RoutingPlan, RovingKey, is_text_edit_protected_key_kind,
 };
 
 use crate::AppKey;
 
-/// 键盘仲裁器在当前帧采样的交互状态快照。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct InputArbiterSnapshot {
-    /// 第 1 级：是否命中引擎调试热键（DevTools / PerformanceMonitor）。
-    pub engine_debug_hotkey: bool,
-    /// 第 1 级：是否存在进行中的瞬态交互（拖拽 / 框选 / AutoScroll）。
-    pub transient_interaction_active: bool,
-    /// 第 1 级：是否存在处于按键捕获态的快捷键录制控件。
-    pub hotkey_recording: bool,
-    /// 第 2 级：输入法（IME）是否处于组合预编辑态（`preedit` 非空）。
-    pub ime_preedit_active: bool,
-    /// 第 3 级：当前焦点是否处于 `TextInputMode::Active` 文本编辑保护态。
-    pub text_input_active: bool,
-    /// 第 3 级：当前是否存在可冒泡的逻辑聚焦节点。
-    pub has_focused_node: bool,
-    /// 第 3.5 级：当前焦点（或活跃窗口）祖先 `FocusScope` 链是否命中 `KeyCapturePolicy` 让渡。
-    pub scope_key_capture_active: bool,
-    /// 第 4 级：是否存在活跃模态陷阱。
-    pub modal_active: bool,
-    /// 第 4 级：是否存在可按 `Esc` 关闭的临时浮层（或 OSD）。
-    pub escape_dismissible_overlay: bool,
-    /// 第 5 级：快捷键引擎是否注册了至少一条绑定。
-    pub shortcuts_active: bool,
-    /// 第 6 级：无焦点兜底广播是否被模态或全幅覆盖层阻断。
-    pub block_unfocused_broadcast: bool,
-}
-
-impl InputArbiterSnapshot {
-    /// 将宿主交互快照翻译为 `unbound-input` 单一全序管线的 [`InputRoutingSnapshot`]。
-    #[must_use]
-    pub const fn to_routing_snapshot(
-        &self,
-        key: AppKey,
-        modifiers: Modifiers,
-    ) -> InputRoutingSnapshot {
-        let engine_transient_active = self.engine_debug_hotkey
-            || self.hotkey_recording
-            || (self.transient_interaction_active && matches!(key, AppKey::Escape));
-        let shortcut_exempt_in_text_input = !InputArbiter::should_block_shortcut_in_text_input(
-            self.text_input_active,
+/// 构造统一十级全序键盘仲裁的单一真相源快照（[`InputRoutingSnapshot`]）。
+///
+/// 由 `InputArbiter` 与 `keyboard_dispatch` 共享，彻底消除重复快照构造逻辑。
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub const fn build_key_routing_snapshot(
+    engine_transient_active: bool,
+    modal_trap_active: bool,
+    modal_absorbs_escape: bool,
+    ime_preedit_active: bool,
+    overlay_layer_active: bool,
+    overlay_escape_dismissible: bool,
+    text_input_focused: bool,
+    focused_control_active: bool,
+    scope_capture_active: bool,
+    shortcut_scope_active: bool,
+    key: AppKey,
+    modifiers: Modifiers,
+) -> InputRoutingSnapshot {
+    let shortcut_exempt_in_text_input = !InputArbiter::should_block_shortcut_in_text_input(
+        text_input_focused,
+        key,
+        modifiers,
+        false,
+    );
+    let widget_command_active = focused_control_active
+        && shortcut_scope_active
+        && !InputArbiter::is_l0_widget_command_blocked(
+            text_input_focused,
+            ime_preedit_active,
             key,
             modifiers,
-            false,
         );
-        InputRoutingSnapshot {
-            engine_transient_active,
-            modal_trap_active: self.modal_active,
-            modal_absorbs_escape: self.modal_active,
-            ime_preedit_active: self.ime_preedit_active,
-            overlay_layer_active: self.escape_dismissible_overlay,
-            overlay_escape_dismissible: self.escape_dismissible_overlay,
-            widget_command_active: self.has_focused_node
-                && self.shortcuts_active
-                && !InputArbiter::is_l0_widget_command_blocked(
-                    self.text_input_active,
-                    self.ime_preedit_active,
-                    key,
-                    modifiers,
-                ),
-            text_input_focused: self.text_input_active,
-            focused_control_active: self.has_focused_node,
-            scope_capture_active: self.scope_key_capture_active,
-            nav_or_roving_active: InputArbiter::framework_tab_key(key, modifiers).is_some()
-                || InputArbiter::framework_f6_backwards(key, modifiers).is_some()
-                || InputArbiter::framework_roving_key(key, modifiers).is_some()
-                || InputArbiter::is_context_menu_key(key, modifiers),
-            shortcut_scope_active: self.shortcuts_active,
-            shortcut_exempt_in_text_input,
-        }
+    let nav_or_roving_active = InputArbiter::framework_tab_key(key, modifiers).is_some()
+        || InputArbiter::framework_f6_backwards(key, modifiers).is_some()
+        || InputArbiter::framework_roving_key(key, modifiers).is_some()
+        || InputArbiter::is_context_menu_key(key, modifiers)
+        || matches!(
+            InputArbiter::classify_routed_key(key, modifiers),
+            RoutedKeyKind::PageKey | RoutedKeyKind::HomeEnd | RoutedKeyKind::Activation
+        );
+    InputRoutingSnapshot {
+        engine_transient_active,
+        modal_trap_active,
+        modal_absorbs_escape,
+        ime_preedit_active,
+        overlay_layer_active,
+        overlay_escape_dismissible,
+        widget_command_active,
+        text_input_focused,
+        focused_control_active,
+        scope_capture_active,
+        nav_or_roving_active,
+        shortcut_scope_active,
+        shortcut_exempt_in_text_input,
     }
 }
 
@@ -286,12 +272,6 @@ impl InputArbiter {
         matches!(key, AppKey::Character(ch) if !matches!(ch, '\u{0000}'..='\u{001f}' | '\u{007f}'..='\u{009f}'))
     }
 
-    /// 判断当前是否处于文本输入保护态（IME 预编辑激活或 `TextInputMode::Active`）。
-    #[must_use]
-    pub const fn is_text_input_protected(snapshot: &InputArbiterSnapshot) -> bool {
-        snapshot.ime_preedit_active || snapshot.text_input_active
-    }
-
     /// 校验外部无障碍动作是否被活动模态门禁允许（ADR-0109）：
     /// - 无活动模态时放行全部目标；
     /// - 存在活动模态时仅放行属于该模态子树内的目标节点，彻底拒绝背景子树击穿。
@@ -389,16 +369,6 @@ impl InputArbiter {
     ) -> RoutingPlan {
         InputRoutingPipeline::plan(snapshot, Self::classify_routed_key(key, modifiers))
     }
-
-    /// 按统一单向有序管线仲裁本次键盘输入（简化投影视图）。
-    #[must_use]
-    pub fn arbitrate_routing_pipeline(
-        snapshot: &InputRoutingSnapshot,
-        key: AppKey,
-        modifiers: Modifiers,
-    ) -> InputRoutingDecision {
-        InputRoutingPipeline::arbitrate(snapshot, Self::classify_routed_key(key, modifiers))
-    }
 }
 
 /// 指针与滚轮输入仲裁器在当前帧采样的交互状态快照。
@@ -430,102 +400,144 @@ mod tests {
     use unbound_input::{FocusKey, InputRoutingStage, PointerButton, RovingKey};
 
     use crate::input_arbiter::{
-        InputArbiter, InputArbiterSnapshot, PointerArbiterSnapshot, PointerArbitrationDecision,
+        InputArbiter, PointerArbiterSnapshot, PointerArbitrationDecision,
+        build_key_routing_snapshot,
     };
     use crate::{AppKey, Modifiers};
 
     #[test]
     fn enforces_ten_stage_routing_plan_order() {
-        let mut snap = InputArbiterSnapshot {
-            engine_debug_hotkey: true,
-            transient_interaction_active: true,
-            hotkey_recording: true,
-            ime_preedit_active: true,
-            text_input_active: true,
-            has_focused_node: true,
-            scope_key_capture_active: true,
-            modal_active: true,
-            escape_dismissible_overlay: true,
-            shortcuts_active: true,
-            block_unfocused_broadcast: false,
-        };
         let mods = Modifiers::default();
 
         // 第 1 级：引擎调试与瞬态交互层。
-        let p1 = InputArbiter::plan_key(
-            &snap.to_routing_snapshot(AppKey::Escape, mods),
+        let s1 = build_key_routing_snapshot(
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
             AppKey::Escape,
             mods,
         );
+        let p1 = InputArbiter::plan_key(&s1, AppKey::Escape, mods);
         assert_eq!(p1.primary, InputRoutingStage::EngineTransient);
         assert!(p1.blocks_app_fallback);
         assert!(p1.blocks_text_fallback);
 
-        snap.engine_debug_hotkey = false;
-        snap.hotkey_recording = false;
-        let p1b = InputArbiter::plan_key(
-            &snap.to_routing_snapshot(AppKey::Escape, mods),
-            AppKey::Escape,
-            mods,
-        );
-        assert_eq!(p1b.primary, InputRoutingStage::EngineTransient);
-
         // 第 2 级：模态焦点陷阱捕获 Tab / Esc。
-        snap.transient_interaction_active = false;
-        let p2 = InputArbiter::plan_key(
-            &snap.to_routing_snapshot(AppKey::Escape, mods),
+        let s2 = build_key_routing_snapshot(
+            false,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
             AppKey::Escape,
             mods,
         );
+        let p2 = InputArbiter::plan_key(&s2, AppKey::Escape, mods);
         assert_eq!(p2.primary, InputRoutingStage::ModalTrap);
         assert!(p2.blocks_app_fallback);
 
         // 第 3 级：无模态时 IME 组合态独占。
-        snap.modal_active = false;
-        let p3 = InputArbiter::plan_key(
-            &snap.to_routing_snapshot(AppKey::Escape, mods),
+        let s3 = build_key_routing_snapshot(
+            false,
+            false,
+            false,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
             AppKey::Escape,
             mods,
         );
+        let p3 = InputArbiter::plan_key(&s3, AppKey::Escape, mods);
         assert_eq!(p3.primary, InputRoutingStage::ImeCapture);
         assert!(p3.blocks_text_fallback);
 
         // 第 4 级：无 IME 时非模态浮层会话拦截可轻退 Esc。
-        snap.ime_preedit_active = false;
-        let p4 = InputArbiter::plan_key(
-            &snap.to_routing_snapshot(AppKey::Escape, mods),
+        let s4 = build_key_routing_snapshot(
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
             AppKey::Escape,
             mods,
         );
+        let p4 = InputArbiter::plan_key(&s4, AppKey::Escape, mods);
         assert_eq!(p4.primary, InputRoutingStage::OverlaySession);
 
         // 第 6 级：文本编辑保护与聚焦节点冒泡。
-        snap.escape_dismissible_overlay = false;
-        let p6 = InputArbiter::plan_key(
-            &snap.to_routing_snapshot(AppKey::Character('a'), mods),
+        let s6 = build_key_routing_snapshot(
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+            true,
+            true,
             AppKey::Character('a'),
             mods,
         );
+        let p6 = InputArbiter::plan_key(&s6, AppKey::Character('a'), mods);
         assert_eq!(p6.primary, InputRoutingStage::FocusedControl);
         assert!(p6.blocks_text_fallback);
 
         // 第 7 级：作用域按键让渡先于第 8 级框架导航。
-        snap.has_focused_node = false;
-        snap.text_input_active = false;
-        let p7 = InputArbiter::plan_key(
-            &snap.to_routing_snapshot(AppKey::Tab, mods),
+        let s7 = build_key_routing_snapshot(
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
             AppKey::Tab,
             mods,
         );
+        let p7 = InputArbiter::plan_key(&s7, AppKey::Tab, mods);
         assert_eq!(p7.primary, InputRoutingStage::ScopeCapture);
 
         // 第 8 级：无聚焦节点且未命中让渡时，L1 框架导航接管 Tab / F6。
-        snap.scope_key_capture_active = false;
-        let p8 = InputArbiter::plan_key(
-            &snap.to_routing_snapshot(AppKey::Tab, mods),
+        let s8 = build_key_routing_snapshot(
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
             AppKey::Tab,
             mods,
         );
+        let p8 = InputArbiter::plan_key(&s8, AppKey::Tab, mods);
         assert_eq!(p8.primary, InputRoutingStage::NavOrRoving);
 
         // 第 9 级：作用域局部快捷键 → 全局快捷键。
@@ -533,20 +545,39 @@ mod tests {
             ctrl: true,
             ..Modifiers::default()
         };
-        let p9 = InputArbiter::plan_key(
-            &snap.to_routing_snapshot(AppKey::Character('k'), ctrl),
+        let s9 = build_key_routing_snapshot(
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
             AppKey::Character('k'),
             ctrl,
         );
+        let p9 = InputArbiter::plan_key(&s9, AppKey::Character('k'), ctrl);
         assert_eq!(p9.primary, InputRoutingStage::ShortcutScope);
 
         // 第 10 级：无焦点兜底广播。
-        snap.shortcuts_active = false;
-        let p10 = InputArbiter::plan_key(
-            &snap.to_routing_snapshot(AppKey::Character('k'), mods),
+        let s10 = build_key_routing_snapshot(
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
             AppKey::Character('k'),
             mods,
         );
+        let p10 = InputArbiter::plan_key(&s10, AppKey::Character('k'), mods);
         assert_eq!(p10.primary, InputRoutingStage::AppFallback);
         assert!(!p10.blocks_app_fallback);
     }
@@ -764,28 +795,40 @@ mod tests {
         ));
 
         // 5. plan_key 在通过 L0 护栏时返回 WidgetCommand，且优先级严格位于 IME 与 FocusedControl 之间。
-        let snap = InputArbiterSnapshot {
-            has_focused_node: true,
-            text_input_active: true,
-            shortcuts_active: true,
-            ..InputArbiterSnapshot::default()
-        };
+        let snap_ctrl_c = build_key_routing_snapshot(
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+            false,
+            true,
+            AppKey::Character('c'),
+            ctrl,
+        );
+        let snap_bare_a = build_key_routing_snapshot(
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+            false,
+            true,
+            AppKey::Character('a'),
+            bare,
+        );
         assert_eq!(
-            InputArbiter::plan_key(
-                &snap.to_routing_snapshot(AppKey::Character('c'), ctrl),
-                AppKey::Character('c'),
-                ctrl
-            )
-            .primary,
+            InputArbiter::plan_key(&snap_ctrl_c, AppKey::Character('c'), ctrl).primary,
             InputRoutingStage::WidgetCommand
         );
         assert_eq!(
-            InputArbiter::plan_key(
-                &snap.to_routing_snapshot(AppKey::Character('a'), bare),
-                AppKey::Character('a'),
-                bare
-            )
-            .primary,
+            InputArbiter::plan_key(&snap_bare_a, AppKey::Character('a'), bare).primary,
             InputRoutingStage::FocusedControl
         );
         assert!(

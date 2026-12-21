@@ -24,7 +24,7 @@
    - 将 `unbound_input::routing_pipeline::InputRoutingStage` 扩展为十级 `#[non_exhaustive]` 全序枚举：
      `EngineTransient` → `ModalTrap` → `ImeCapture` → `OverlaySession` → `WidgetCommand` → `FocusedControl` → `ScopeCapture` → `NavOrRoving` → `ShortcutScope` → `AppFallback`。
    - `InputRoutingPipeline::plan` 产出强类型 `RoutingPlan`（`primary`、`fallback_chain`、`blocks_app_fallback`、`blocks_text_fallback`）。
-   - 物理移除 `unbound-app::input_arbiter::KeyArbitrationDecision` 双轨定义；`InputArbiter` 退化为薄 adapter（新增 `plan_key` 桥接至 `InputRoutingPipeline::plan`），`keyboard_dispatch/mod.rs` 按 `RoutingPlan` 执行派发。
+   - 物理移除 `unbound-app::input_arbiter::KeyArbitrationDecision` 双轨定义；`InputArbiter` 退化为薄 adapter（新增 `plan_key` 桥接至 `InputRoutingPipeline::plan`），`keyboard_dispatch/mod.rs` 按 `RoutingPlan` 执行派发。**（2026-12-21 修订：见 [ADR-0166](0166-event-routing-scroll-and-layer-unification.md) / `#2613`，进一步物理移除 `InputRoutingDecision` 与 `InputArbiterSnapshot`，由单一 `build_key_routing_snapshot` 与 `RoutingPlan::allows_stage` 真实驱动键盘 1..=10 级，并新增 `InputRoutingPipeline::plan_wheel` 与 `WheelBoundaryPolicy` 收敛滚轮路由。）**
 
 3. **编译期 `UiWidget::FOCUS_CONTRACT` 契约与复合控件收敛（`#2560`，延伸 ADR-0158）**：
    - 在 `unbound_widgets::ergonomics::UiWidget` 新增**无默认值**的关联常量 `const FOCUS_CONTRACT: FocusContract`（`Decorative` / `LeafAction` / `TextInput` / `RovingGroup` / `VirtualCollection` / `TreeView` / `OverlayHost` / `ExclusiveView` / `CompositeCustom`），全仓 `impl UiWidget` 均须显式声明。
