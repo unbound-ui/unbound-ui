@@ -110,7 +110,9 @@ fn redacted_skeleton_scope_redacts_deferred_layout_pending_widgets() {
     let rounded_rect_count = scene
         .primitives
         .iter()
-        .filter(|prim| GpuPrimitiveInstance::unpack_type(prim.prim_type_and_flags).0 == PrimType::RoundedRect)
+        .filter(|prim| {
+            GpuPrimitiveInstance::unpack_type(prim.prim_type_and_flags).0 == PrimType::RoundedRect
+        })
         .count();
     assert!(
         rounded_rect_count > 0,

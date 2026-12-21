@@ -507,7 +507,11 @@ fn twelve_collection_and_header_descs_derive_skeleton_contract() {
         }
         other => panic!("expected Table preset for ColumnHeaderBarDesc, got {other:?}"),
     }
-    match header.derive_skeleton(normal_vp.with_show_header(true).with_row_height_override(44.0)) {
+    match header.derive_skeleton(
+        normal_vp
+            .with_show_header(true)
+            .with_row_height_override(44.0),
+    ) {
         SkeletonPreset::Table {
             show_header,
             row_height,

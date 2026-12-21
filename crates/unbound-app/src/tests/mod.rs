@@ -12447,40 +12447,34 @@ fn scroll_host_overlay_synthetic_key_inherits_context_and_isolates_wheel_and_mid
                     unbound_input::ScopeId(unbound_input::FocusId(OVERLAY_KEY)),
                 );
                 view.overlay_layer(OVERLAY_KEY, entry, |ui| {
-                    ui.focus_scope(
-                        FocusScope::new(ScopeId::from_raw(OVERLAY_KEY)),
-                        |scope| {
-                            scope.container(
-                                OVERLAY_PANEL_KEY,
-                                RawNodeDesc::container()
-                                    .width(Dim::px(400.0))
-                                    .height(Dim::px(300.0))
-                                    .column(),
-                                |panel| {
-                                    // 命令式注册合成 key 滚区：不手工设置 layer / z / host_node。
-                                    panel.register_scroll_area(
-                                        unbound_widgets::ScrollableArea::vertical(
-                                            SYNTH_SCROLL_ID,
-                                            Rect::new(100.0, 80.0, 400.0, 300.0),
-                                            1500.0,
-                                            unbound_widgets::ScrollPersistence::Ephemeral,
-                                        ),
-                                    );
-                                    panel.container(
-                                        OVERLAY_CHILD_KEY + 1,
-                                        RawNodeDesc::container()
-                                            .width(Dim::px(200.0))
-                                            .height(Dim::px(800.0)),
-                                        |_| {},
-                                    );
-                                    panel.button(
-                                        OVERLAY_CHILD_KEY,
-                                        ButtonDesc::label("Overlay Child"),
-                                    );
-                                },
-                            );
-                        },
-                    );
+                    ui.focus_scope(FocusScope::new(ScopeId::from_raw(OVERLAY_KEY)), |scope| {
+                        scope.container(
+                            OVERLAY_PANEL_KEY,
+                            RawNodeDesc::container()
+                                .width(Dim::px(400.0))
+                                .height(Dim::px(300.0))
+                                .column(),
+                            |panel| {
+                                // 命令式注册合成 key 滚区：不手工设置 layer / z / host_node。
+                                panel.register_scroll_area(
+                                    unbound_widgets::ScrollableArea::vertical(
+                                        SYNTH_SCROLL_ID,
+                                        Rect::new(100.0, 80.0, 400.0, 300.0),
+                                        1500.0,
+                                        unbound_widgets::ScrollPersistence::Ephemeral,
+                                    ),
+                                );
+                                panel.container(
+                                    OVERLAY_CHILD_KEY + 1,
+                                    RawNodeDesc::container()
+                                        .width(Dim::px(200.0))
+                                        .height(Dim::px(800.0)),
+                                    |_| {},
+                                );
+                                panel.button(OVERLAY_CHILD_KEY, ButtonDesc::label("Overlay Child"));
+                            },
+                        );
+                    });
                 });
             }
 
@@ -12601,4 +12595,3 @@ fn scroll_host_overlay_synthetic_key_inherits_context_and_isolates_wheel_and_mid
         "middle-click over STOP_WHEEL_BUBBLE blocker must not penetrate to background scroll area"
     );
 }
-

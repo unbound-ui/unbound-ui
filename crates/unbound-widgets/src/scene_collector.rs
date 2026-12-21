@@ -3148,11 +3148,7 @@ impl SceneCollector {
     /// 在 `f` 执行期间提交的 `WidgetOutput` 会自动剥离交互热区、无障碍语义、焦点树发射、
     /// 焦点饰框与滚动区域（不变量 I1），并对同行字形做 Span Coalescing、将图像与延迟图标
     /// 投影为圆角骨架块，退出作用域（含提前返回或 panic 展开）时自动恢复外层栈。
-    pub fn with_redaction<R>(
-        &mut self,
-        mode: RedactionMode,
-        f: impl FnOnce(&mut Self) -> R,
-    ) -> R {
+    pub fn with_redaction<R>(&mut self, mode: RedactionMode, f: impl FnOnce(&mut Self) -> R) -> R {
         let prev_len = self.redaction_stack.len();
         self.redaction_stack.push(mode);
         let guard = RedactionScopeGuard {
@@ -6789,7 +6785,14 @@ mod tests {
         assert_eq!(registered[0].z, portal_base);
     }
 
-    fn make_glyph_prim(x: f32, y: f32, w: f32, h: f32, z: u16, kind: PrimType) -> GpuPrimitiveInstance {
+    fn make_glyph_prim(
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        z: u16,
+        kind: PrimType,
+    ) -> GpuPrimitiveInstance {
         GpuPrimitiveInstance {
             local_pos: [x, y],
             size: [w, h],
@@ -6812,14 +6815,19 @@ mod tests {
             .push(primitive::surface(rect, 4.0, Token::SURFACE, 5));
         out.hit = Some(HitRegion::ui(0x501, 5, rect));
         out.sub_hits.push(HitRegion::ui(0x502, 6, rect));
-        out.a11y = Some(A11yNode::new(accesskit::Role::Button, "Submit".to_string(), rect));
+        out.a11y = Some(A11yNode::new(
+            accesskit::Role::Button,
+            "Submit".to_string(),
+            rect,
+        ));
         out.sub_a11y.push((
             0x503,
             A11yNode::new(accesskit::Role::Group, "Inner".to_string(), rect),
         ));
         out.focusable = true;
         out.focus_visual = Some(FocusVisualSpec::standard(rect, 4.0));
-        out.focus_emits.push(FocusEmit::Node(FocusNode::new(FocusId::new(0x501))));
+        out.focus_emits
+            .push(FocusEmit::Node(FocusNode::new(FocusId::new(0x501))));
         out.scroll_areas.push(ScrollableArea::vertical(
             0x504,
             rect,
@@ -6856,16 +6864,42 @@ mod tests {
         let mut collector = SceneCollector::new(1);
         let mut out = WidgetOutput::default();
         // Line 1: 3 adjacent glyphs (including GlyphColor)
-        out.primitives.push(make_glyph_prim(10.0, 20.0, 8.0, 14.0, 10, PrimType::Glyph));
-        out.primitives.push(make_glyph_prim(19.0, 20.0, 9.0, 14.0, 10, PrimType::Glyph));
-        out.primitives.push(make_glyph_prim(32.0, 21.0, 12.0, 12.0, 11, PrimType::GlyphColor));
+        out.primitives
+            .push(make_glyph_prim(10.0, 20.0, 8.0, 14.0, 10, PrimType::Glyph));
+        out.primitives
+            .push(make_glyph_prim(19.0, 20.0, 9.0, 14.0, 10, PrimType::Glyph));
+        out.primitives.push(make_glyph_prim(
+            32.0,
+            21.0,
+            12.0,
+            12.0,
+            11,
+            PrimType::GlyphColor,
+        ));
         // Line 2: distinct Y range
-        out.primitives.push(make_glyph_prim(10.0, 48.0, 8.0, 14.0, 10, PrimType::Glyph));
-        out.primitives.push(make_glyph_prim(19.0, 48.0, 10.0, 14.0, 10, PrimType::Glyph));
+        out.primitives
+            .push(make_glyph_prim(10.0, 48.0, 8.0, 14.0, 10, PrimType::Glyph));
+        out.primitives
+            .push(make_glyph_prim(19.0, 48.0, 10.0, 14.0, 10, PrimType::Glyph));
         // Decorative Stroke / Shadow / Line should be silently dropped
-        out.primitives.push(make_glyph_prim(10.0, 68.0, 100.0, 1.0, 12, PrimType::Line));
-        out.primitives.push(make_glyph_prim(10.0, 70.0, 100.0, 2.0, 12, PrimType::Stroke));
-        out.primitives.push(make_glyph_prim(10.0, 74.0, 100.0, 8.0, 12, PrimType::Shadow));
+        out.primitives
+            .push(make_glyph_prim(10.0, 68.0, 100.0, 1.0, 12, PrimType::Line));
+        out.primitives.push(make_glyph_prim(
+            10.0,
+            70.0,
+            100.0,
+            2.0,
+            12,
+            PrimType::Stroke,
+        ));
+        out.primitives.push(make_glyph_prim(
+            10.0,
+            74.0,
+            100.0,
+            8.0,
+            12,
+            PrimType::Shadow,
+        ));
 
         collector.with_redaction(RedactionMode::static_placeholder(), |c| {
             c.push(0x601, out);

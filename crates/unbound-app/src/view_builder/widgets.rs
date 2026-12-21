@@ -6515,8 +6515,7 @@ impl<'a> ViewBuilder<'a> {
         policy: unbound_anim::MotionPolicy,
         shimmer_phase: f32,
     ) -> unbound_widgets::RedactionMode {
-        let animated =
-            !policy.should_snap_for(unbound_anim::MotionCategory::Decorative, false);
+        let animated = !policy.should_snap_for(unbound_anim::MotionCategory::Decorative, false);
         unbound_widgets::RedactionMode::from_motion_policy(
             policy,
             animated.then_some(shimmer_phase),
@@ -8858,8 +8857,10 @@ mod redaction_scope_tests {
         let reduced = ViewBuilder::build_redaction_mode_for_scope(MotionPolicy::reduced(), 0.42);
         assert!(!reduced.should_animate_shimmer());
 
-        let deco_off = MotionPolicy::normal()
-            .with_category(MotionCategory::Decorative, CategoryMotionPolicy::new(false, 1.0));
+        let deco_off = MotionPolicy::normal().with_category(
+            MotionCategory::Decorative,
+            CategoryMotionPolicy::new(false, 1.0),
+        );
         let mode_deco_off = ViewBuilder::build_redaction_mode_for_scope(deco_off, 0.42);
         assert!(!mode_deco_off.should_animate_shimmer());
     }
