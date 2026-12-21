@@ -2,7 +2,7 @@
 //! lang-allow: bilingual showcase labels and widget API snippets
 
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_input::{CommandRegistry, HitRegion, KeyDisplayDialect, KeymapOverrides};
+use unbound_input::{CommandRegistry, HitLayer, HitRegion, KeyDisplayDialect, KeymapOverrides};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::app_bar::{
@@ -945,13 +945,21 @@ fn render_command_bar_flyout(
                     desc.z + 1,
                 ));
             }
-            out.sub_hits
-                .push(HitRegion::new(ctx.part(10 + index as u16), 0, 0, item_r));
+            out.sub_hits.push(HitRegion::new(
+                ctx.part(10 + index as u16),
+                HitLayer::Flow,
+                0,
+                item_r,
+            ));
         }
     }
     if show_more {
-        out.sub_hits
-            .push(HitRegion::new(ctx.part(20), 0, 0, desc.more_rect()));
+        out.sub_hits.push(HitRegion::new(
+            ctx.part(20),
+            HitLayer::Flow,
+            0,
+            desc.more_rect(),
+        ));
     }
     let action_names = ["Bold", "Italic", "Underline", "Strike", "Code"];
     let status_text = if clicks > 0 || expanded {
@@ -1249,7 +1257,7 @@ fn render_command_palette(
     let tokens = CommandPaletteTokens::standard();
     let mut out = emit_command_palette(&desc, &palette, tokens);
     if out.hit.is_none() {
-        out.hit = Some(HitRegion::new(node, 0, 0, desc.rect));
+        out.hit = Some(HitRegion::new(node, HitLayer::Flow, 0, desc.rect));
     }
 
     let input_r = desc.input_rect();
@@ -1593,10 +1601,18 @@ fn render_split_menu_flyout_item(
         emit_split_menu_flyout_item_with_shaper(node, &desc, control, |text, origin, size| {
             ctx.canvas.shape(text, origin, size)
         });
-    out.sub_hits
-        .push(HitRegion::new(ctx.part(10), 0, 0, desc.main_rect()));
-    out.sub_hits
-        .push(HitRegion::new(ctx.part(11), 0, 0, desc.trigger_rect()));
+    out.sub_hits.push(HitRegion::new(
+        ctx.part(10),
+        HitLayer::Flow,
+        0,
+        desc.main_rect(),
+    ));
+    out.sub_hits.push(HitRegion::new(
+        ctx.part(11),
+        HitLayer::Flow,
+        0,
+        desc.trigger_rect(),
+    ));
     let feedback = if submenu_open {
         format!("Submenu Open: PNG · SVG · PDF  (Primary ×{clicks})")
     } else if clicks > 0 {
@@ -1703,8 +1719,12 @@ fn render_tabbed_command_bar(
             tab_w,
             32.0_f32.min(tcb_r.size.y),
         );
-        out.sub_hits
-            .push(HitRegion::new(ctx.part(10 + tab_idx as u16), 0, 0, tab_r));
+        out.sub_hits.push(HitRegion::new(
+            ctx.part(10 + tab_idx as u16),
+            HitLayer::Flow,
+            0,
+            tab_r,
+        ));
     }
     ctx.canvas.widget_output(id, node, &out);
 }

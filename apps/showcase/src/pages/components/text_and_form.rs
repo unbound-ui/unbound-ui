@@ -1,7 +1,7 @@
 //! `text_and_form` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
-use unbound_input::HitRegion;
+use unbound_input::{HitLayer, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_text::selection::merge_line_rects;
 use unbound_text::{TextSpan, TextStyle};
@@ -1710,8 +1710,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                         &mut out.primitives,
                         &mut out.payloads,
                     );
-                    out.sub_hits
-                        .push(HitRegion::new(ctx.part(10 + idx as u16), 0, 0, row_r));
+                    out.sub_hits.push(HitRegion::new(
+                        ctx.part(10 + idx as u16),
+                        HitLayer::Flow,
+                        0,
+                        row_r,
+                    ));
                 }
             }
             out
