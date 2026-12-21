@@ -794,7 +794,7 @@ pub fn emit_command_palette(
                 crate::scroll::ScrollPersistence::Ephemeral,
             )
             .with_scrollbar_host_rect(desc.rect)
-            .with_layer(unbound_input::PORTAL_LAYER)
+            .with_layer(unbound_input::HitLayer::TransientPopup)
             .with_z(desc.z.saturating_add(1)),
         );
     }

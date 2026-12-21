@@ -324,6 +324,9 @@ pub fn emit_custom_viewport(
                 corner_n: 2.0,
             })
             .with_cursor(desc.cursor)
+            .with_pre_dispatch_wheel(true)
+            .with_consume_wheel(desc.consume_wheel)
+            .with_suppress_middle_auto_scroll(desc.suppress_middle_auto_scroll)
     });
 
     let mut a11y = A11yNode::new(Role::Image, desc.alt.to_owned(), rect).disabled(state.disabled);
@@ -368,6 +371,38 @@ mod tests {
         assert!((desc.render_scale - 0.5).abs() < 1e-6);
         assert_eq!(desc.alt, "Custom GPU viewport");
         assert_eq!(PUBLIC_CONTROL_LAYER, CONTROL_LAYER);
+    }
+
+    #[test]
+    fn emit_custom_viewport_writes_hit_policy_flags() {
+        let rect = Rect::new(0.0, 0.0, 320.0, 200.0);
+        let default_desc = CustomViewportDesc::new(ViewportId::new(10));
+        let default_hit = emit_custom_viewport(1, rect, &default_desc, ControlState::default())
+            .hit
+            .expect("interactive viewport must emit hit region");
+        assert!(default_hit.pre_dispatches_wheel());
+        assert!(!default_hit.consumes_wheel());
+        assert!(!default_hit.suppresses_middle_auto_scroll());
+
+        let policy_desc = CustomViewportDesc::new(ViewportId::new(11))
+            .with_consume_wheel(true)
+            .with_suppress_middle_auto_scroll(true);
+        let policy_hit = emit_custom_viewport(2, rect, &policy_desc, ControlState::default())
+            .hit
+            .expect("interactive viewport with policy flags must emit hit region");
+        assert!(policy_hit.pre_dispatches_wheel());
+        assert!(policy_hit.consumes_wheel());
+        assert!(policy_hit.suppresses_middle_auto_scroll());
+
+        let non_interactive = CustomViewportDesc::new(ViewportId::new(12))
+            .with_interactive(false)
+            .with_consume_wheel(true)
+            .with_suppress_middle_auto_scroll(true);
+        assert!(
+            emit_custom_viewport(3, rect, &non_interactive, ControlState::default())
+                .hit
+                .is_none()
+        );
     }
 
     #[test]

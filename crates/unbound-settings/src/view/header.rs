@@ -389,9 +389,7 @@ pub(super) fn render_content_pane(
                                                                         group.drill_in_card(
                                                                             card_key,
                                                                             SettingsIconSlot::fluent(
-                                                                                builtin_drill_in_icon(
-                                                                                    secondary,
-                                                                                ),
+                                                                                secondary.icon(),
                                                                             ),
                                                                             sec_desc
                                                                                 .title_for(
@@ -734,7 +732,7 @@ fn render_full_page_search_results(
     );
 }
 
-pub(super) fn builtin_module_section_title(
+pub(super) fn builtin_module_display_title(
     builtin: BuiltinSettingsModule,
     strings: &SettingsStrings,
     locale: Locale,
@@ -872,7 +870,15 @@ fn render_minimal_sticky_header(
                 typography::weight::SEMIBOLD,
             );
         } else {
-            hdr.row_start(mix_key(header_key, 0x3), 10.0, |row| {
+            let mut sub_row_desc = RawNodeDesc::container()
+                .row()
+                .width(Dim::percent(100.0))
+                .align(Align::Center)
+                .gap(10.0);
+            sub_row_desc.min_width = Dim::px(0.0);
+            sub_row_desc.flex_grow = 1.0;
+            sub_row_desc.flex_shrink = 1.0;
+            hdr.container(mix_key(header_key, 0x3), sub_row_desc, |row| {
                 let back_key = encode_action_key(KIND_NAV_BACK, 0);
                 let prev_subpage = if view_state.subpage_stack.len() >= 2 {
                     Some(view_state.subpage_stack[view_state.subpage_stack.len() - 2].clone())
@@ -883,15 +889,19 @@ fn render_minimal_sticky_header(
                     module_id: view_state.active_module.clone(),
                     subpage_id: prev_subpage,
                 };
-                row.unscoped(|ui| {
-                    ui.button_action(
-                        back_key,
-                        ButtonDesc::label(strings.back)
-                            .variant(ButtonVariant::Subtle)
-                            .size(ButtonSize::Sm)
-                            .shell_icon(FluentIcon::Back),
-                        back_ev,
-                    );
+                let mut back_wrap = RawNodeDesc::container().row().align(Align::Center);
+                back_wrap.flex_shrink = 0.0;
+                row.container(mix_key(header_key, 0x4), back_wrap, |back_slot| {
+                    back_slot.unscoped(|ui| {
+                        ui.button_action(
+                            back_key,
+                            ButtonDesc::label(strings.back)
+                                .variant(ButtonVariant::Subtle)
+                                .size(ButtonSize::Sm)
+                                .shell_icon(FluentIcon::Back),
+                            back_ev,
+                        );
+                    });
                 });
                 let mut resolved_segments: Vec<String> =
                     Vec::with_capacity(view_state.subpage_stack.len() + 1);
@@ -1344,25 +1354,4 @@ fn render_settings_search_bar_with_strings(
             }
         });
     });
-}
-
-/// 为复合模块次级内置页的钻入卡返回 L3 单色 Fluent 线框图标。
-pub(super) const fn builtin_drill_in_icon(builtin: BuiltinSettingsModule) -> FluentIcon {
-    match builtin {
-        BuiltinSettingsModule::Appearance => FluentIcon::Palette,
-        BuiltinSettingsModule::Background => FluentIcon::Image,
-        BuiltinSettingsModule::Display => FluentIcon::Desktop,
-        BuiltinSettingsModule::Language => FluentIcon::Globe,
-        BuiltinSettingsModule::Workspace => FluentIcon::Window,
-        BuiltinSettingsModule::InputAndSearch => FluentIcon::Search,
-        BuiltinSettingsModule::Shortcuts => FluentIcon::Keyboard,
-        BuiltinSettingsModule::Network => FluentIcon::Cloud,
-        BuiltinSettingsModule::PromptsAndBehavior => FluentIcon::Info,
-        BuiltinSettingsModule::Storage => FluentIcon::Folder,
-        BuiltinSettingsModule::Diagnostics => FluentIcon::Pulse,
-        BuiltinSettingsModule::Mcp => FluentIcon::Terminal,
-        BuiltinSettingsModule::SystemAndPermissions => FluentIcon::Shield,
-        BuiltinSettingsModule::Installation => FluentIcon::Package,
-        BuiltinSettingsModule::Updates => FluentIcon::Sync,
-    }
 }

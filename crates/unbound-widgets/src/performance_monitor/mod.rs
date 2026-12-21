@@ -63,7 +63,7 @@ pub const STANDARD_HUD_SIZE: Vec2 = Vec2::new(316.0, 304.0);
 /// Expanded 嵌入式面板默认最小尺寸。
 pub const EXPANDED_PANEL_MIN_SIZE: Vec2 = Vec2::new(520.0, 320.0);
 
-const LAYER: u8 = 1;
+const LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
 const TOGGLE_KEY_SALT: u64 = 0x5045_5246_0000_0001;
 const METRIC_KEY_SALT: u64 = 0x5045_5246_0000_0002;
 const PAUSE_KEY_SALT: u64 = 0x5045_5246_0000_0003;

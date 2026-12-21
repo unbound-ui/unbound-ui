@@ -21,7 +21,7 @@ use unbound_app::{
 };
 use unbound_gpu::ViewportId;
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER, PointerButton, Shape};
+use unbound_input::{CursorKind, HitLayer, HitRegion, PointerButton, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::overlay::OverlayKind;
@@ -57,7 +57,7 @@ fn node_prim_z_range<A: Application>(rt: &AppRuntime<A>, key: u64) -> (u16, u16,
 }
 
 /// 在命中路由器中查找指定节点键的 `(layer, z, bounds)` 快照（避免持有对 `AppRuntime` 的借用）。
-fn hit_info<A: Application>(rt: &AppRuntime<A>, key: u64) -> (u8, u32, Rect) {
+fn hit_info<A: Application>(rt: &AppRuntime<A>, key: u64) -> (HitLayer, u32, Rect) {
     let region = rt
         .router()
         .regions()
@@ -242,10 +242,15 @@ fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_wi
                                     16.0,
                                     IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(1),
                                 )],
-                                hit: Some(HitRegion::new(HUD_RAW_KEY, PORTAL_LAYER, 1, raw_rect)),
+                                hit: Some(HitRegion::new(
+                                    HUD_RAW_KEY,
+                                    HitLayer::PageChrome,
+                                    1,
+                                    raw_rect,
+                                )),
                                 sub_hits: vec![HitRegion::new(
                                     HUD_RAW_SUB_HIT_KEY,
-                                    PORTAL_LAYER,
+                                    HitLayer::PageChrome,
                                     2,
                                     raw_sub_rect,
                                 )]
@@ -302,8 +307,9 @@ fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_wi
             "HUD hit {key:#x} z={z} must be strictly above viewport hit z={vp_hit_z} and <= {band_max}"
         );
         assert_eq!(
-            layer, PORTAL_LAYER,
-            "WindowOverlay HUD hit {key:#x} must live in PORTAL_LAYER"
+            layer,
+            HitLayer::PageChrome,
+            "WindowOverlay HUD hit {key:#x} must project to HitLayer::PageChrome"
         );
     }
 
@@ -1029,7 +1035,7 @@ fn custom_viewport_overlay_clamps_near_band_ceiling_and_preserves_nested_higher_
                                     primitives: vec![surface(raw_rect, 4.0, Token::ACCENT, 1)],
                                     hit: Some(HitRegion::new(
                                         CEILING_HUD_RAW,
-                                        PORTAL_LAYER,
+                                        HitLayer::TransientPopup,
                                         1,
                                         raw_rect,
                                     )),

@@ -797,7 +797,7 @@ fn devtools_fallback_projected_tree_populates_non_world_views() {
             let collector = view.collector();
             collector.regions.push(unbound_input::HitRegion::new(
                 0xABCD_0001,
-                0,
+                unbound_input::HitLayer::Canvas,
                 10,
                 Rect::new(40.0, 60.0, 120.0, 36.0),
             ));

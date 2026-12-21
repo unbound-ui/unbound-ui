@@ -764,7 +764,7 @@ impl<A: Application> AppRuntime<A> {
                         self.collector.regions.push(
                             unbound_input::HitRegion::new(
                                 handle_key,
-                                unbound_input::PORTAL_LAYER,
+                                unbound_input::HitLayer::from_z(final_batched_z),
                                 handle_z,
                                 handle_rect,
                             )

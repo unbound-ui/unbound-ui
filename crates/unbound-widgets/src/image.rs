@@ -19,7 +19,7 @@ use crate::tiling::TilingMode;
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
 
 /// 可点击图像的命中测试层级。
-pub const IMAGE_LAYER: u8 = 1;
+pub const IMAGE_LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
 
 /// 图像默认圆角半径。
 ///

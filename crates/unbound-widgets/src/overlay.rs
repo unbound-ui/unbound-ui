@@ -995,7 +995,7 @@ impl FixedRowVirtualWindow {
                 crate::scroll::ScrollPersistence::Ephemeral,
             )
             .with_scrollbar_host_rect(popup_rect)
-            .with_layer(unbound_input::PORTAL_LAYER)
+            .with_layer(unbound_input::HitLayer::TransientPopup)
             .with_z(overlay_z.saturating_add(100)),
         );
     }

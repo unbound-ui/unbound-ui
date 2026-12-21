@@ -477,8 +477,13 @@ impl UiWidget for WindowChromeEntryWidget {
         ));
         if !self.interaction_blocked {
             out.hit = Some(
-                HitRegion::new(node, 0, u32::from(z.saturating_add(2)), rect)
-                    .with_cursor(CursorKind::Pointer),
+                HitRegion::new(
+                    node,
+                    unbound_input::HitLayer::Canvas,
+                    u32::from(z.saturating_add(2)),
+                    rect,
+                )
+                .with_cursor(CursorKind::Pointer),
             );
             out.focusable = true;
         }
@@ -4923,7 +4928,7 @@ impl WorkspaceWindowShell {
                         .with_align(SplitterLineAlign::Center)
                         .with_grip_style(SplitGripStyle::Dots)
                         .with_idle_visible(true)
-                        .with_hit_layer(0)
+                        .with_hit_layer(unbound_input::HitLayer::Canvas)
                         .with_z(base_z.saturating_add(2))
                         .with_hit_z(u32::from(base_z.saturating_add(3)))
                         .with_disabled(interaction_blocked)

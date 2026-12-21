@@ -16,7 +16,7 @@ use unbound_a11y::A11yNode;
 use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
+use unbound_input::{CursorKind, HitLayer, HitRegion};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -2018,23 +2018,23 @@ pub fn render_toast_with_button_glyphs(
         .with_value(entry.severity.label())
         .with_live(live);
 
-    let body_hit = HitRegion::new(node, PORTAL_LAYER, 1, rect).with_cursor(CursorKind::Default);
-    let close_hit = HitRegion::new(toast_close_node(node), PORTAL_LAYER, 2, close)
+    let body_hit = HitRegion::new(node, HitLayer::GlobalNotice, 1, rect).with_cursor(CursorKind::Default);
+    let close_hit = HitRegion::new(toast_close_node(node), HitLayer::GlobalNotice, 2, close)
         .with_cursor(CursorKind::Pointer);
     let action_hit = action.map(|action_r| {
-        HitRegion::new(toast_action_node(node), PORTAL_LAYER, 2, action_r)
+        HitRegion::new(toast_action_node(node), HitLayer::GlobalNotice, 2, action_r)
             .with_cursor(CursorKind::Pointer)
     });
     let details_hit = details.map(|details_r| {
-        HitRegion::new(toast_details_node(node), PORTAL_LAYER, 2, details_r)
+        HitRegion::new(toast_details_node(node), HitLayer::GlobalNotice, 2, details_r)
             .with_cursor(CursorKind::Pointer)
     });
     let expand_hit = expand.map(|expand_r| {
-        HitRegion::new(toast_expand_node(node), PORTAL_LAYER, 2, expand_r)
+        HitRegion::new(toast_expand_node(node), HitLayer::GlobalNotice, 2, expand_r)
             .with_cursor(CursorKind::Pointer)
     });
     let copy_hit = copy.map(|copy_r| {
-        HitRegion::new(toast_copy_node(node), PORTAL_LAYER, 2, copy_r)
+        HitRegion::new(toast_copy_node(node), HitLayer::GlobalNotice, 2, copy_r)
             .with_cursor(CursorKind::Pointer)
     });
 

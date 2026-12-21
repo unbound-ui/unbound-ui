@@ -377,20 +377,118 @@ impl Default for AppearanceSection {
     }
 }
 
-/// 背景模式。
+/// 上层背景内容来源。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundSource {
+    /// 跟随桌面（壁纸、纯色或系统幻灯片文件夹）。
+    #[serde(alias = "FollowDesktop")]
+    FollowDesktop,
+    /// 自定义资源或颜色（默认，兼容存量配置）。
+    #[default]
+    #[serde(alias = "Custom")]
+    Custom,
+}
+
+/// 实时动效画面密度档位。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveMotionDensity {
+    /// 简洁。
+    Simple,
+    /// 适中。
+    Medium,
+    /// 精密（默认）。
+    #[default]
+    Dense,
+    /// 极密。
+    UltraDense,
+}
+
+/// 实时动效色调模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveMotionColorTone {
+    /// 克制强调（默认）。
+    #[default]
+    MutedAccent,
+    /// 钛金冷暖。
+    EditorialDual,
+    /// 瑞士银灰。
+    SwissMono,
+}
+
+/// 实时动效渲染维度。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LiveMotionDimension {
+    /// 2D 模式。
+    #[serde(rename = "2d", alias = "dim_2d", alias = "Dim2D")]
+    Dim2D,
+    /// 3D 模式（默认）。
+    #[default]
+    #[serde(rename = "3d", alias = "dim_3d", alias = "Dim3D")]
+    Dim3D,
+}
+
+/// 实时动效（LiveMotion）配置。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LiveMotionSection {
+    /// 实时动效预设 ID（默认 `"vector_field"`）。
+    pub preset_id: String,
+    /// 是否同步当前主题强调色。
+    pub sync_accent_color: bool,
+    /// 动效播放速率倍率（`0.1..=3.0`，默认 `1.0`）。
+    pub speed: f32,
+    /// 画面密度档位（默认 `Dense`）。
+    pub density: LiveMotionDensity,
+    /// 色调模式（默认 `MutedAccent`）。
+    pub color_tone: LiveMotionColorTone,
+    /// 渲染维度（`Dim2D` / `Dim3D`，默认 `Dim3D`）。
+    pub dimension: LiveMotionDimension,
+    /// 3D 旋转开关（仅 3D 模式下生效，默认 `true`）。
+    pub rotate_3d: bool,
+    /// 失焦时保持流畅帧率并平滑放慢播放速度（默认 `true`）。
+    #[serde(default = "default_slow_when_unfocused")]
+    pub slow_when_unfocused: bool,
+}
+
+const fn default_slow_when_unfocused() -> bool {
+    true
+}
+
+impl Default for LiveMotionSection {
+    fn default() -> Self {
+        Self {
+            preset_id: "vector_field".to_owned(),
+            sync_accent_color: true,
+            speed: 1.0,
+            density: LiveMotionDensity::Dense,
+            color_tone: LiveMotionColorTone::MutedAccent,
+            dimension: LiveMotionDimension::Dim3D,
+            rotate_3d: true,
+            slow_when_unfocused: true,
+        }
+    }
+}
+
+/// 上层背景内容模式（旧 `follow_desktop` / `FollowDesktop` 自动迁移为 `none`）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackgroundMode {
-    /// 跟随桌面壁纸/后景材质。
+    /// 无上层背景内容（展示底层窗口后景材质或主题中性底板）。
     #[default]
-    FollowDesktop,
+    #[serde(alias = "FollowDesktop", alias = "follow_desktop")]
+    None,
     /// 单张图片。
     Picture,
     /// 纯色背景。
     SolidColor,
     /// 幻灯片轮播。
     Slideshow,
-    /// 视频背景。
+    /// 实时动效背景（LiveMotion）。
+    LiveMotion,
+    /// 视频背景（仅自定义）。
     Video,
 }
 
@@ -415,14 +513,26 @@ pub enum BackgroundFit {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BackgroundSection {
-    /// 背景模式。
+    /// 上层背景内容模式。
     pub mode: BackgroundMode,
+    /// 图片来源（跟随桌面或自定义）。
+    #[serde(default)]
+    pub picture_source: BackgroundSource,
     /// 单张图片路径。
     pub picture_path: String,
+    /// 幻灯片来源（跟随桌面或自定义）。
+    #[serde(default)]
+    pub slideshow_source: BackgroundSource,
     /// 幻灯片目录路径。
     pub slideshow_dir: String,
-    /// 视频文件路径。
+    /// 实时动效预留配置。
+    #[serde(default)]
+    pub live_motion: LiveMotionSection,
+    /// 视频文件路径（仅自定义）。
     pub video_path: String,
+    /// 纯色来源（跟随桌面或自定义）。
+    #[serde(default)]
+    pub solid_color_source: BackgroundSource,
     /// 纯色 RGB（`0xRRGGBB`）。
     pub solid_color_rgb: u32,
     /// 适应模式。
@@ -440,10 +550,14 @@ pub struct BackgroundSection {
 impl Default for BackgroundSection {
     fn default() -> Self {
         Self {
-            mode: BackgroundMode::FollowDesktop,
+            mode: BackgroundMode::None,
+            picture_source: BackgroundSource::Custom,
             picture_path: String::new(),
+            slideshow_source: BackgroundSource::Custom,
             slideshow_dir: String::new(),
+            live_motion: LiveMotionSection::default(),
             video_path: String::new(),
+            solid_color_source: BackgroundSource::Custom,
             solid_color_rgb: 0x0020_2020,
             fit: BackgroundFit::Fill,
             blur: 0.0,

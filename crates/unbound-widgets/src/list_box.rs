@@ -545,7 +545,11 @@ pub fn reduce_list_box_command(
         WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
             sub_key: Some(active as u64),
         })
-    } else if let Some(next) = outcome.selected_index.or(outcome.focused_index) {
+    } else if let Some(next) = outcome
+        .moved
+        .then(|| outcome.selected_index.or(outcome.focused_index))
+        .flatten()
+    {
         WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
     } else {
         WidgetReduceOutcome::ignored()

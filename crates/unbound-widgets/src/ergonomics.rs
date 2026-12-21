@@ -3055,7 +3055,7 @@ pub fn attach_notice_selection_highlights(
                         .first()
                         .map(|p| p.depth_u16().saturating_add(1))
                 })
-                .unwrap_or(u16::from(crate::switch::CONTROL_LAYER));
+                .unwrap_or(u16::from(crate::switch::CONTROL_LAYER.as_u8()));
             let highlights = crate::selectable_text::build_selection_highlights(
                 &rects,
                 crate::selectable_text::SELECTABLE_TEXT_HIGHLIGHT_RADIUS,

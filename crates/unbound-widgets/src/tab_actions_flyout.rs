@@ -17,8 +17,8 @@ use unbound_gpu::data::{
 };
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
-    CommandId, CommandRegistry, CursorKind, HitRegion, InputChord, KeyDisplayDialect,
-    KeymapOverrides, PORTAL_LAYER, ShortcutDisplaySpec, builtin_commands,
+    CommandId, CommandRegistry, CursorKind, HitLayer, HitRegion, InputChord, KeyDisplayDialect,
+    KeymapOverrides, ShortcutDisplaySpec, builtin_commands,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::search::{
@@ -1253,7 +1253,8 @@ impl UiWidget for TabActionsFlyoutWidget {
             }
 
             overlay.hits.push(
-                HitRegion::new(act_key, PORTAL_LAYER, 3, *row_r).with_cursor(CursorKind::Pointer),
+                HitRegion::new(act_key, HitLayer::TransientPopup, 3, *row_r)
+                    .with_cursor(CursorKind::Pointer),
             );
             overlay.push_focus_node(unbound_input::FocusNode::new(unbound_input::FocusId::new(
                 act_key,
@@ -1466,7 +1467,7 @@ impl UiWidget for TabActionsFlyoutWidget {
                             IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(2),
                         ));
                         overlay.hits.push(
-                            HitRegion::new(section_key, PORTAL_LAYER, 3, row_rect)
+                            HitRegion::new(section_key, HitLayer::TransientPopup, 3, row_rect)
                                 .with_cursor(CursorKind::Pointer),
                         );
                         overlay.push_focus_node(unbound_input::FocusNode::new(
@@ -1693,7 +1694,8 @@ fn emit_result_row(
             IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(3),
         ));
         overlay.hits.push(
-            HitRegion::new(close_key, PORTAL_LAYER, 4, close_rect).with_cursor(CursorKind::Pointer),
+            HitRegion::new(close_key, HitLayer::TransientPopup, 4, close_rect)
+                .with_cursor(CursorKind::Pointer),
         );
         overlay.a11y.push((
             close_key,
@@ -1701,9 +1703,10 @@ fn emit_result_row(
         ));
     }
 
-    overlay
-        .hits
-        .push(HitRegion::new(row_key, PORTAL_LAYER, 3, row_rect).with_cursor(CursorKind::Pointer));
+    overlay.hits.push(
+        HitRegion::new(row_key, HitLayer::TransientPopup, 3, row_rect)
+            .with_cursor(CursorKind::Pointer),
+    );
     overlay.push_focus_node(unbound_input::FocusNode::new(unbound_input::FocusId::new(
         row_key,
     )));

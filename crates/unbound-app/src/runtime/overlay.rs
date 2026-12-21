@@ -1772,7 +1772,10 @@ impl<A: Application> AppRuntime<A> {
             let host_offset = self.devtools_content_viewport().origin;
             let has_offset = host_offset.x.abs() > 0.01 || host_offset.y.abs() > 0.01;
             for region in self.router.regions() {
-                if region.layer == unbound_input::PORTAL_LAYER && nodes.contains(&region.node) {
+                if region.layer.is_above_flow()
+                    && !region.layer.is_debug()
+                    && nodes.contains(&region.node)
+                {
                     let bounds = if has_offset {
                         region
                             .bounds

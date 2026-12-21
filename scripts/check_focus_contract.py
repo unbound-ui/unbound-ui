@@ -61,12 +61,66 @@ VIRTUAL_TREE_PROJECTION_EXEMPTIONS: dict[str, str] = {
 
 
 def strip_cfg_test(source: str) -> str:
-    """截断文件尾部的 `#[cfg(test)]` 测试段，避免测试样例触发生产规则误报。"""
+    """仅剥离受 `#[cfg(test)]` 修饰的单个条目或代码块（保留换行以维持行号），避免跳过文件后续生产代码。"""
     marker = "#[cfg(test)]"
-    idx = source.find(marker)
-    if idx != -1:
-        return source[:idx]
-    return source
+    out: list[str] = []
+    n = len(source)
+    pos = 0
+    while pos < n:
+        idx = source.find(marker, pos)
+        if idx == -1:
+            out.append(source[pos:])
+            break
+        out.append(source[pos:idx])
+        i = idx + len(marker)
+        # 跳过属性后的空白、注释和其它伴随属性
+        while i < n:
+            if source[i] in " \t\r\n":
+                i += 1
+            elif source.startswith("//", i):
+                nl = source.find("\n", i)
+                i = n if nl == -1 else nl + 1
+            elif source.startswith("#[", i):
+                end_attr = source.find("]", i)
+                i = n if end_attr == -1 else end_attr + 1
+            else:
+                break
+        # 寻找该条目的结束位置（配对 `{ ... }` 或语句末尾 `;`）
+        depth = 0
+        seen_brace = False
+        in_str = False
+        escape = False
+        while i < n:
+            ch = source[i]
+            if in_str:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_str = False
+                i += 1
+                continue
+            if ch == '"':
+                in_str = True
+                i += 1
+                continue
+            if ch == "{":
+                depth += 1
+                seen_brace = True
+            elif ch == "}":
+                depth -= 1
+                if seen_brace and depth == 0:
+                    i += 1
+                    break
+            elif ch == ";" and not seen_brace:
+                i += 1
+                break
+            i += 1
+        removed_newlines = source[idx:i].count("\n")
+        out.append("\n" * removed_newlines)
+        pos = i
+    return "".join(out)
 
 
 def strip_line_comments(source: str) -> str:
@@ -236,12 +290,25 @@ def run_self_test() -> int:
     if len(errs) != 2:
         failures.append(f"R3 negative case failed: {errs}")
 
+    # Case 8: mid-file #[cfg(test)] must NOT hide subsequent production impl UiWidget
+    mid_test_src = (
+        "#[cfg(test)]\n"
+        "fn helper_only_for_tests() { let _ = 1; }\n"
+        "impl UiWidget for ProdAfterTest {\n"
+        "    type State = ();\n"
+        "}\n"
+    )
+    stripped_mid = strip_cfg_test(mid_test_src)
+    _, errs = check_impl_focus_contract("mid_test.rs", stripped_mid)
+    if not errs:
+        failures.append("Case 8 failed: mid-file #[cfg(test)] hid subsequent production impl UiWidget")
+
     if failures:
         for msg in failures:
             print(f"SELF-TEST FAIL: {msg}")
         return 1
 
-    print("check_focus_contract --self-test: OK (7/7 cases passed).")
+    print("check_focus_contract --self-test: OK (8/8 cases passed).")
     return 0
 
 

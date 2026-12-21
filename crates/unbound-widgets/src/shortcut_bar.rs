@@ -13,7 +13,7 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{
     CommandId, CommandRegistry, CursorKind, EffectiveBinding, HitRegion, KeyDisplayDialect,
-    KeymapOverrides, PORTAL_LAYER, ShortcutDisplaySpec,
+    KeymapOverrides, HitLayer, ShortcutDisplaySpec,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -37,7 +37,7 @@ use crate::{
 };
 use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
-const LAYER: u8 = CONTROL_LAYER;
+const LAYER: HitLayer = CONTROL_LAYER;
 
 /// 提示栏圆角。对齐 WinUI `ControlCornerRadius = 4`。
 const BAR_RADIUS: f32 = 4.0;
@@ -1554,7 +1554,7 @@ fn build_overflow_drawer_overlay(
         .with_elevation(OverlayElevationTier::Menu);
     let mut overlay = OverlaySurface::menu(overlay_key, dl.popup_rect).with_surface_chrome(chrome);
     overlay.hits.push(
-        HitRegion::new(overlay_key, PORTAL_LAYER, 0, dl.popup_rect)
+        HitRegion::new(overlay_key, HitLayer::TransientPopup, 0, dl.popup_rect)
             .with_cursor(CursorKind::Default),
     );
 
@@ -1578,7 +1578,7 @@ fn build_overflow_drawer_overlay(
         crate::scroll::ScrollPersistence::Ephemeral,
     )
     .with_scrollbar_host_rect(dl.popup_rect)
-    .with_layer(PORTAL_LAYER)
+    .with_layer(HitLayer::TransientPopup)
     .with_z(unbound_abi::LayerTier::TRANSIENT_POPUP_BASE.saturating_add(100));
 
     let clip_idx = vwin.push_viewport_clip(&mut overlay);
@@ -1647,7 +1647,7 @@ fn build_overflow_drawer_overlay(
         let row_id = overlay_key ^ ((row.entry_index as u64).wrapping_add(1) << 8);
         overlay.with_sub_control(
             row_id,
-            HitRegion::new(row_id, PORTAL_LAYER, 1, row_rect).with_cursor(CursorKind::Pointer),
+            HitRegion::new(row_id, HitLayer::TransientPopup, 1, row_rect).with_cursor(CursorKind::Pointer),
             A11yNode::new(Role::MenuItem, entry.label.clone(), row_rect)
                 .clickable()
                 .disabled(row.disabled),

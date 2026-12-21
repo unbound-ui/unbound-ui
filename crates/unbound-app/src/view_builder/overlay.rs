@@ -20,7 +20,6 @@ use unbound_abi::Dim;
 use unbound_abi::FillColor;
 use unbound_abi::LayerTier;
 use unbound_abi::NodeFlags;
-use unbound_abi::PORTAL_Z_BASE;
 use unbound_abi::RawNodeDesc;
 use unbound_input::{FocusScope, ScopeId, TabNavigationMode};
 use unbound_math::Rect;
@@ -265,7 +264,9 @@ impl<'a> ViewBuilder<'a> {
                 | WidgetSpec::BoxOutline { local_z_offset, .. } => {
                     let current_abs = z_base.saturating_add(*local_z_offset);
                     if current_abs < surface_floor {
-                        let rel = if z_base >= PORTAL_Z_BASE as u16 {
+                        let rel = if unbound_abi::LayerTier::classify(z_base)
+                            > unbound_abi::LayerTier::Flow
+                        {
                             (local_z_offset.saturating_sub(4) / 2).min(6)
                         } else {
                             (local_z_offset.saturating_sub(80) / 6).min(6)
@@ -413,6 +414,7 @@ impl<'a> ViewBuilder<'a> {
         reason = "浮层宿主上下文接缝需同时传入键值、容器描述、深度与延迟布局标志"
     )]
     #[track_caller]
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn with_overlay_host_context(
         &mut self,
         key: u64,
@@ -448,8 +450,12 @@ impl<'a> ViewBuilder<'a> {
         self.parent = parent_saved;
 
         if push_pending_range {
-            self.overlay_pending_ranges
-                .push((effective_key, overlay_node, pending_start, pending_end));
+            self.overlay_pending_ranges.push((
+                effective_key,
+                overlay_node,
+                pending_start,
+                pending_end,
+            ));
         }
         overlay_node
     }

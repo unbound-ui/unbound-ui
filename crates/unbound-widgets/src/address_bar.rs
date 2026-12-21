@@ -46,7 +46,7 @@ use crate::text_input::{
 use crate::{ControlState, PointerPhase, WidgetOutput};
 use unbound_anim::{EnterDelayToken, IconMotionOverride};
 
-const LAYER: u8 = 1;
+const LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
 
 /// 地址栏标准高度（对齐 Win11 Fluent 胶囊尺度 `36px`，落在原生 `34–36px` 区间）。
 pub const ADDRESS_BAR_HEIGHT: f32 = 36.0;

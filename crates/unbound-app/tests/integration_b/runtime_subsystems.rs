@@ -115,7 +115,7 @@ impl Application for SubsystemApp {
         let outer = WidgetOutput {
             hit: Some(HitRegion::new(
                 OUTER,
-                1,
+                unbound_input::HitLayer::Flow,
                 0,
                 Rect::new(0.0, 0.0, 400.0, 300.0),
             )),
@@ -126,7 +126,7 @@ impl Application for SubsystemApp {
         let inner = WidgetOutput {
             hit: Some(HitRegion::new(
                 INNER,
-                1,
+                unbound_input::HitLayer::Flow,
                 10,
                 Rect::new(20.0, 20.0, 100.0, 100.0),
             )),

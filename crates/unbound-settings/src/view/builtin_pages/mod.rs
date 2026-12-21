@@ -66,22 +66,23 @@ pub(super) fn build_preview_card_with_mode(
 ) -> SettingsPreviewCardDesc {
     let resolved_theme = store_effective_theme_kind(store, config.system_dark);
     let accent_color = store_resolve_accent_color(store, config.system_accent);
+    let bg = store_background_settings(store);
     SettingsPreviewCardDesc::new(resolved_theme, accent_color)
         .with_theme_mode(theme_mode)
-        .with_background_mode(store_background_settings(store).mode)
-        .with_solid_color(Color::from_hex(
-            store_background_settings(store).solid_color,
-        ))
+        .with_background_mode(bg.mode)
+        .with_solid_color(Color::from_hex(bg.solid_color))
         .with_transparency(config.system_transparency_enabled)
         .with_surface_style(store_surface_style(store))
         .with_backdrop_kind(store_backdrop_preference(store))
-        .with_background_fit(store_background_settings(store).fit)
-        .with_background_opacity(store_background_settings(store).clamped_opacity())
+        .with_backdrop_strength(crate::state::store_effective_backdrop_strength(store))
+        .with_live_motion(bg.live_motion.clone())
+        .with_background_fit(bg.fit)
+        .with_background_opacity(bg.clamped_opacity())
         .with_show_accent_on_title_bar(store.builtin().appearance.title_bar_accent)
         .with_backdrop_visual(config.preview_backdrop_visual)
         .with_blurred_backdrop_asset(config.preview_blurred_backdrop_asset)
-        .with_blur_strength(store_background_settings(store).clamped_blur_strength())
-        .with_scrim_strength(store_background_settings(store).clamped_scrim_strength())
+        .with_blur_strength(bg.clamped_blur_strength())
+        .with_scrim_strength(bg.clamped_scrim_strength())
 }
 
 /// 构造实时同步当前设置状态的 Win11 桌面与窗口预览卡描述符。

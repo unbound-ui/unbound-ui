@@ -128,28 +128,248 @@ impl ThemePreference {
     }
 }
 
-/// 窗口背景个性化模式。
+/// 实时动效默认预设标识（精密向量场）。
+pub const DEFAULT_LIVE_MOTION_PRESET_ID: &str = "vector_field";
+
+/// 实时动效速率允许的最小值。
+pub const MIN_LIVE_MOTION_SPEED: f32 = 0.1;
+
+/// 实时动效速率允许的最大值。
+pub const MAX_LIVE_MOTION_SPEED: f32 = 3.0;
+
+/// 上层背景内容的数据来源。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundSource {
+    /// 跟随操作系统桌面（壁纸、纯色或系统幻灯片文件夹）。
+    #[serde(alias = "FollowDesktop")]
+    FollowDesktop,
+    /// 使用用户自定义的本地资源或颜色（默认，兼容存量配置）。
+    #[default]
+    #[serde(alias = "Custom")]
+    Custom,
+}
+
+/// 实时动效画面密度档位。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveMotionDensity {
+    /// 简洁（最低图元密度）。
+    Simple,
+    /// 适中。
+    Medium,
+    /// 精密（默认）。
+    #[default]
+    Dense,
+    /// 极密（最高细节密度）。
+    UltraDense,
+}
+
+impl LiveMotionDensity {
+    /// 返回全部四档密度顺序（用于下拉框与测试枚举）。
+    pub const ALL: [Self; 4] = [Self::Simple, Self::Medium, Self::Dense, Self::UltraDense];
+
+    /// 返回相对默认 `Dense` 档的密度缩放因子。
+    #[must_use]
+    pub const fn scale(self) -> f32 {
+        match self {
+            Self::Simple => 0.55,
+            Self::Medium => 0.78,
+            Self::Dense => 1.0,
+            Self::UltraDense => 1.32,
+        }
+    }
+}
+
+/// 实时动效色调模式。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveMotionColorTone {
+    /// 克制强调（默认，深石墨/冷纸基底 + 低饱和强调色微染）。
+    #[default]
+    MutedAccent,
+    /// 钛金冷暖（冷灰强调色 + 极细暖香槟波峰点缀）。
+    EditorialDual,
+    /// 瑞士银灰（纯单色黑白灰）。
+    SwissMono,
+}
+
+impl LiveMotionColorTone {
+    /// 返回全部三档色调顺序。
+    pub const ALL: [Self; 3] = [Self::MutedAccent, Self::EditorialDual, Self::SwissMono];
+}
+
+/// 实时动效渲染维度。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum LiveMotionDimension {
+    /// 平面 2D 模式。
+    #[serde(rename = "2d", alias = "dim_2d", alias = "Dim2D")]
+    Dim2D,
+    /// 立体透视 3D 模式（仅支持 3D 的预设有效，默认）。
+    #[default]
+    #[serde(rename = "3d", alias = "dim_3d", alias = "Dim3D")]
+    Dim3D,
+}
+
+/// 内置 10 款实时动效预设 ID 清单（按设置页下拉顺序排列）。
+pub const LIVE_MOTION_PRESET_IDS: [&str; 10] = [
+    "vector_field",
+    "neural_topology",
+    "latent_manifold",
+    "attention_matrix",
+    "dot_matrix",
+    "topo_contours",
+    "fluid_mesh",
+    "silk_ribbons",
+    "prism_facets",
+    "ambient_drift",
+];
+
+/// 判断指定实时动效预设是否支持 3D 模式。
+#[must_use]
+pub fn live_motion_preset_supports_3d(preset_id: &str) -> bool {
+    !matches!(preset_id, "fluid_mesh" | "silk_ribbons" | "prism_facets")
+}
+
+/// 将旧版或未知 `preset_id`（含 `"placeholder"`）归一化为内置有效预设 ID。
+#[must_use]
+pub fn normalize_live_motion_preset_id(preset_id: &str) -> &'static str {
+    for &id in &LIVE_MOTION_PRESET_IDS {
+        if id == preset_id {
+            return id;
+        }
+    }
+    DEFAULT_LIVE_MOTION_PRESET_ID
+}
+
+/// 实时动效（LiveMotion）配置模型。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LiveMotionSettings {
+    /// 实时动效预设 ID（默认 `"vector_field"`）。
+    pub preset_id: String,
+    /// 是否将实时动效主色调与当前主题强调色同步（默认 `true`）。
+    pub sync_accent_color: bool,
+    /// 实时动效播放速率倍率（有效范围 `0.1..=3.0`，默认 `1.0`）。
+    pub speed: f32,
+    /// 画面密度档位（默认 `Dense`）。
+    pub density: LiveMotionDensity,
+    /// 色调模式（默认 `MutedAccent`）。
+    pub color_tone: LiveMotionColorTone,
+    /// 渲染维度（`Dim2D` / `Dim3D`，默认 `Dim3D`；纯 2D 预设下强制为 `Dim2D`）。
+    pub dimension: LiveMotionDimension,
+    /// 3D 缓慢旋转开关（仅在生效维度为 `Dim3D` 时允许开启并生效，默认 `true`）。
+    pub rotate_3d: bool,
+    /// 失焦时保持流畅帧率并平滑放慢播放速度（约 `0.28x`），聚焦时平滑恢复（默认 `true`）。
+    #[serde(default = "default_slow_when_unfocused")]
+    pub slow_when_unfocused: bool,
+}
+
+const fn default_slow_when_unfocused() -> bool {
+    true
+}
+
+impl Default for LiveMotionSettings {
+    fn default() -> Self {
+        Self {
+            preset_id: DEFAULT_LIVE_MOTION_PRESET_ID.to_owned(),
+            sync_accent_color: true,
+            speed: 1.0,
+            density: LiveMotionDensity::Dense,
+            color_tone: LiveMotionColorTone::MutedAccent,
+            dimension: LiveMotionDimension::Dim3D,
+            rotate_3d: true,
+            slow_when_unfocused: true,
+        }
+    }
+}
+
+impl LiveMotionSettings {
+    /// 返回钳制在 `[MIN_LIVE_MOTION_SPEED, MAX_LIVE_MOTION_SPEED]` 区间内的动效速率
+    /// （非有限值回退为 `1.0`）。
+    #[must_use]
+    pub fn clamped_speed(&self) -> f32 {
+        if self.speed.is_finite() {
+            self.speed
+                .clamp(MIN_LIVE_MOTION_SPEED, MAX_LIVE_MOTION_SPEED)
+        } else {
+            1.0
+        }
+    }
+
+    /// 返回归一化后的有效预设 ID（未知或旧 `"placeholder"` 回退为 `"vector_field"`）。
+    #[must_use]
+    pub fn normalized_preset_id(&self) -> &'static str {
+        normalize_live_motion_preset_id(&self.preset_id)
+    }
+
+    /// 当前预设是否支持 3D 维度切换。
+    #[must_use]
+    pub fn supports_3d(&self) -> bool {
+        live_motion_preset_supports_3d(self.normalized_preset_id())
+    }
+
+    /// 返回实际生效的渲染维度（纯 2D 预设下强制返回 [`LiveMotionDimension::Dim2D`]）。
+    #[must_use]
+    pub fn effective_dimension(&self) -> LiveMotionDimension {
+        if self.supports_3d() {
+            self.dimension
+        } else {
+            LiveMotionDimension::Dim2D
+        }
+    }
+
+    /// 返回实际生效的 3D 旋转开关（严格约束：2D 模式下强制返回 `false`）。
+    #[must_use]
+    pub fn effective_rotate_3d(&self) -> bool {
+        self.rotate_3d && self.effective_dimension() == LiveMotionDimension::Dim3D
+    }
+}
+
+/// 窗口上层背景内容类型（与底层窗口后景材质正交独立叠加）。
+///
+/// 旧版 JSON 中的 `"FollowDesktop"` / `"follow_desktop"` 反序列化时自动迁移为 [`Self::None`]，
+/// 以保留底层已配置的窗口后景材质与强度不变。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum BackgroundMode {
-    /// 跟随操作系统桌面与后景材质（默认）。
+    /// 无上层背景内容，完全展示底层窗口后景材质或主题中性底板（默认）。
     #[default]
-    FollowDesktop,
-    /// 使用单张自定义图片作为背景。
+    #[serde(alias = "FollowDesktop", alias = "follow_desktop", alias = "none")]
+    None,
+    /// 使用单张图片作为上层背景（支持跟随桌面壁纸或自定义图片）。
     Picture,
-    /// 使用纯色背景。
+    /// 使用纯色作为上层背景（支持跟随桌面纯色或自定义纯色）。
     SolidColor,
-    /// 从指定目录定时轮播幻灯片图片。
+    /// 从文件夹定时轮播幻灯片图片（支持跟随系统幻灯片文件夹或自定义相册）。
     Slideshow,
-    /// 使用本地视频文件作为实时循环背景。
+    /// 使用可扩展实时动效（LiveMotion）作为上层背景。
+    #[serde(rename = "live_motion", alias = "LiveMotion")]
+    LiveMotion,
+    /// 使用本地视频文件作为实时循环背景（仅支持自定义）。
     #[serde(rename = "video", alias = "Video")]
     Video,
 }
+
+/// [`BackgroundMode`] 的语义别名，表示上层背景内容类型。
+pub type BackgroundContentKind = BackgroundMode;
 
 impl BackgroundMode {
     /// 判断当前模式是否为自定义媒体背景（仅 `Picture` / `Slideshow` / `Video` 返回 `true`）。
     #[must_use]
     pub const fn is_custom_media(self) -> bool {
         matches!(self, Self::Picture | Self::Slideshow | Self::Video)
+    }
+
+    /// 判断当前背景内容类型是否支持「跟随桌面」来源。
+    #[must_use]
+    pub const fn supports_follow_desktop(self) -> bool {
+        matches!(self, Self::Picture | Self::SolidColor | Self::Slideshow)
+    }
+
+    /// 判断当前模式是否为实时动效。
+    #[must_use]
+    pub const fn is_live_motion(self) -> bool {
+        matches!(self, Self::LiveMotion)
     }
 }
 
@@ -171,30 +391,42 @@ pub enum BackgroundFit {
     Span,
 }
 
-/// 窗口背景个性化配置。
+/// 窗口上层背景个性化配置（与底层窗口后景材质自由叠合）。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BackgroundSettings {
-    /// 背景呈现模式。
+    /// 上层背景内容类型。
     pub mode: BackgroundMode,
-    /// 单图模式下的图片路径。
+    /// 图片模式来源（跟随桌面壁纸或自定义图片）。
+    #[serde(default)]
+    pub picture_source: BackgroundSource,
+    /// 单图模式下的自定义图片路径。
     pub picture_path: Option<String>,
     /// 最近使用过的图片路径列表（最新在前，最多保留 6 条）。
     pub recent_pictures: Vec<String>,
+    /// 纯色模式来源（跟随桌面纯色或自定义纯色）。
+    #[serde(default)]
+    pub solid_color_source: BackgroundSource,
     /// 纯色模式下的 RGB 十六进制色值（`0xRRGGBB`，默认 `0x202020`）。
     pub solid_color: u32,
-    /// 幻灯片模式下的图片目录路径。
+    /// 幻灯片模式来源（跟随系统幻灯片文件夹或自定义相册）。
+    #[serde(default)]
+    pub slideshow_source: BackgroundSource,
+    /// 幻灯片模式下的自定义图片目录路径。
     pub slideshow_folder: Option<String>,
     /// 幻灯片切换间隔（秒，默认 `1800` 即 30 分钟）。
     pub slideshow_interval_secs: u64,
     /// 幻灯片是否随机乱序播放（默认 `false`）。
     pub slideshow_shuffle: bool,
-    /// 动态视频模式下的本地视频文件路径。
+    /// 实时动效（LiveMotion）预留配置。
+    #[serde(default)]
+    pub live_motion: LiveMotionSettings,
+    /// 动态视频模式下的本地视频文件路径（仅自定义）。
     #[serde(default)]
     pub video_path: Option<String>,
     /// 背景图片铺放适应方式。
     pub fit: BackgroundFit,
-    /// 背景层不透明度（`0.0..=1.0`，默认 `1.0`）。
+    /// 上层背景内容不透明度（`0.0..=1.0`，默认 `1.0`）。
     pub opacity: f32,
     /// 叠加在自定义媒体背景上的可读性保护薄纱强度（`0.0..=1.0`，默认 `0.55`）。
     pub scrim_strength: f32,
@@ -206,13 +438,17 @@ pub struct BackgroundSettings {
 impl Default for BackgroundSettings {
     fn default() -> Self {
         Self {
-            mode: BackgroundMode::FollowDesktop,
+            mode: BackgroundMode::None,
+            picture_source: BackgroundSource::Custom,
             picture_path: None,
             recent_pictures: Vec::new(),
+            solid_color_source: BackgroundSource::Custom,
             solid_color: DEFAULT_SOLID_BACKGROUND_COLOR,
+            slideshow_source: BackgroundSource::Custom,
             slideshow_folder: None,
             slideshow_interval_secs: DEFAULT_SLIDESHOW_INTERVAL_SECS,
             slideshow_shuffle: false,
+            live_motion: LiveMotionSettings::default(),
             video_path: None,
             fit: BackgroundFit::Fill,
             opacity: 1.0,
@@ -223,6 +459,17 @@ impl Default for BackgroundSettings {
 }
 
 impl BackgroundSettings {
+    /// 返回当前背景内容类型实际生效的来源（仅支持来源切换的 `Picture` / `SolidColor` / `Slideshow` 返回 `Some`）。
+    #[must_use]
+    pub const fn effective_source(&self) -> Option<BackgroundSource> {
+        match self.mode {
+            BackgroundMode::Picture => Some(self.picture_source),
+            BackgroundMode::SolidColor => Some(self.solid_color_source),
+            BackgroundMode::Slideshow => Some(self.slideshow_source),
+            BackgroundMode::None | BackgroundMode::LiveMotion | BackgroundMode::Video => None,
+        }
+    }
+
     /// 将新图片路径前置加入最近列表，自动去重并裁剪至最多 [`MAX_RECENT_PICTURES`]（6）条；
     /// 空白路径将被静默忽略。
     pub fn push_recent_picture(&mut self, path: String) {
@@ -360,22 +607,53 @@ pub fn compute_readability_scrim_for_surface(
 /// 统一复用 `unbound-settings-core` 六态窗口后景材质偏好（零兼容层）。
 pub use unbound_settings_core::BackdropPreference;
 
-/// 解析运行期实际生效的窗口后景材质偏好（ADR-0091 严格二选一契约）。
+/// 解析运行期实际生效的窗口后景材质偏好（双层叠加模型）。
 ///
-/// 仅当处于 [`BackgroundMode::FollowDesktop`]、非 [`ThemeKind::HighContrast`] 且系统透明策略开启时，
-/// 保留用户配置的 `preference`；切入任意自定义背景模式（`Picture` / `SolidColor` / `Slideshow` / `Video`）、
-/// 高对比度或关闭系统透明时统一挂起为 [`BackdropPreference::None`]，不篡改持久化偏好。
+/// 解除旧版 ADR-0091 对自定义背景模式的强制互斥挂起：仅在 [`ThemeKind::HighContrast`]
+/// 或系统透明策略关闭时挂起为 [`BackdropPreference::None`]，不篡改持久化偏好。
+/// 如需在上层背景完全不透明（`content_opacity >= 1.0`）时执行 DWM 挂起优化，
+/// 请使用 [`resolve_effective_backdrop_preference_layered`]。
 #[must_use]
 pub const fn resolve_effective_backdrop_preference(
-    mode: BackgroundMode,
+    _mode: BackgroundMode,
     preference: BackdropPreference,
     theme: ThemeKind,
     system_transparency_enabled: bool,
 ) -> BackdropPreference {
-    if !matches!(mode, BackgroundMode::FollowDesktop)
-        || matches!(theme, ThemeKind::HighContrast)
+    if matches!(theme, ThemeKind::HighContrast) || !system_transparency_enabled {
+        BackdropPreference::None
+    } else {
+        preference
+    }
+}
+
+/// 结合上层背景内容不透明度解析运行期实际生效的窗口后景材质偏好。
+///
+/// 仅在以下情况下挂起底层 DWM 后景材质（绝不篡改持久化偏好）：
+/// - 处于 [`ThemeKind::HighContrast`] 或系统透明策略关闭；
+/// - 底层材质本身为 [`BackdropPreference::None`]；
+/// - 上层存在背景内容（`mode != BackgroundMode::None`）且完全不透明（`content_opacity >= 1.0`），
+///   可安全优化省去被完全遮挡的 DWM 合成开销。
+#[must_use]
+pub fn resolve_effective_backdrop_preference_layered(
+    mode: BackgroundMode,
+    content_opacity: f32,
+    preference: BackdropPreference,
+    theme: ThemeKind,
+    system_transparency_enabled: bool,
+) -> BackdropPreference {
+    if matches!(theme, ThemeKind::HighContrast)
         || !system_transparency_enabled
+        || matches!(preference, BackdropPreference::None)
     {
+        return BackdropPreference::None;
+    }
+    let clamped_opacity = if content_opacity.is_finite() {
+        content_opacity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if !matches!(mode, BackgroundMode::None) && clamped_opacity >= 1.0 - f32::EPSILON {
         BackdropPreference::None
     } else {
         preference
@@ -428,7 +706,7 @@ pub const fn resolve_page_transparent_background(
 ) -> bool {
     matches!(page_mode, PageBackgroundMode::FollowWindow)
         && !matches!(theme, ThemeKind::HighContrast)
-        && (backdrop_active || !matches!(background_mode, BackgroundMode::FollowDesktop))
+        && (backdrop_active || !matches!(background_mode, BackgroundMode::None))
 }
 
 /// 字体与排版偏好配置。
@@ -936,6 +1214,7 @@ mod tests {
         MotionSettings, ReducedMotionMode, ThemePreference, WIN11_ACCENT_PALETTE,
         WIN11_SOLID_BACKGROUND_PALETTE, background_blur_radius, compute_readability_scrim,
         compute_readability_scrim_for_surface, resolve_effective_backdrop_preference,
+        resolve_effective_backdrop_preference_layered,
     };
     use crate::{SurfaceStyle, ThemeKind};
 
@@ -997,7 +1276,7 @@ mod tests {
     #[test]
     fn recent_pictures_dedup_prepend_and_truncate() {
         let mut bg = BackgroundSettings::default();
-        assert_eq!(bg.mode, BackgroundMode::FollowDesktop);
+        assert_eq!(bg.mode, BackgroundMode::None);
         assert_eq!(bg.fit, BackgroundFit::Fill);
         assert_eq!(bg.solid_color, DEFAULT_SOLID_BACKGROUND_COLOR);
         assert_eq!(bg.slideshow_interval_secs, DEFAULT_SLIDESHOW_INTERVAL_SECS);
@@ -1174,6 +1453,7 @@ mod tests {
             scrim_strength: 0.4,
             blur_strength: 0.35,
             recent_pictures: Vec::new(),
+            ..BackgroundSettings::default()
         };
         bg.push_recent_picture("C:/Wallpapers/hero.png".to_string());
         let bg_json = match serde_json::to_string(&bg) {
@@ -1269,6 +1549,7 @@ mod tests {
     #[test]
     fn blur_strength_defaults_clamps_handles_non_finite_and_deserializes_legacy_json() {
         let def = BackgroundSettings::default();
+        assert_eq!(def.mode, BackgroundMode::None);
         assert_eq!(def.blur_strength, DEFAULT_BACKGROUND_BLUR_STRENGTH);
         assert_eq!(def.blur_strength, 0.0);
         assert_eq!(def.clamped_blur_strength(), 0.0);
@@ -1301,6 +1582,15 @@ mod tests {
         assert_eq!(parsed.mode, BackgroundMode::Picture);
         assert_eq!(parsed.blur_strength, 0.0);
         assert!((parsed.scrim_strength - 0.4).abs() < 1e-6);
+
+        // 旧配置 FollowDesktop 应自动迁移为 None。
+        for legacy_mode in ["\"FollowDesktop\"", "\"follow_desktop\""] {
+            let json = format!(r#"{{"mode":{legacy_mode},"opacity":0.5}}"#);
+            let migrated: BackgroundSettings =
+                serde_json::from_str(&json).expect("migrate legacy FollowDesktop");
+            assert_eq!(migrated.mode, BackgroundMode::None);
+            assert!((migrated.opacity - 0.5).abs() < 1e-6);
+        }
     }
 
     #[test]
@@ -1323,13 +1613,25 @@ mod tests {
 
     #[test]
     fn custom_media_and_effective_scrim_strength_enforce_mode_boundaries() {
-        assert!(!BackgroundMode::FollowDesktop.is_custom_media());
+        assert!(!BackgroundMode::None.is_custom_media());
         assert!(!BackgroundMode::SolidColor.is_custom_media());
+        assert!(!BackgroundMode::LiveMotion.is_custom_media());
         assert!(BackgroundMode::Picture.is_custom_media());
         assert!(BackgroundMode::Slideshow.is_custom_media());
         assert!(BackgroundMode::Video.is_custom_media());
 
-        for non_media in [BackgroundMode::FollowDesktop, BackgroundMode::SolidColor] {
+        assert!(BackgroundMode::Picture.supports_follow_desktop());
+        assert!(BackgroundMode::SolidColor.supports_follow_desktop());
+        assert!(BackgroundMode::Slideshow.supports_follow_desktop());
+        assert!(!BackgroundMode::None.supports_follow_desktop());
+        assert!(!BackgroundMode::LiveMotion.supports_follow_desktop());
+        assert!(!BackgroundMode::Video.supports_follow_desktop());
+
+        for non_media in [
+            BackgroundMode::None,
+            BackgroundMode::SolidColor,
+            BackgroundMode::LiveMotion,
+        ] {
             let bg = BackgroundSettings {
                 mode: non_media,
                 scrim_strength: 0.75,
@@ -1363,7 +1665,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_effective_backdrop_preference_enforces_strict_mutual_exclusion() {
+    fn resolve_effective_backdrop_preference_supports_dual_layer_and_opaque_optimization() {
         let all_prefs = [
             BackdropPreference::Mica,
             BackdropPreference::Tabbed,
@@ -1372,59 +1674,80 @@ mod tests {
             BackdropPreference::Transparent,
             BackdropPreference::None,
         ];
-        // FollowDesktop + 非高对比 + 系统透明开启：完整保留偏好。
-        for theme in [ThemeKind::Light, ThemeKind::Dark] {
+        // 非高对比 + 系统透明开启：所有背景内容类型均不再无条件强制挂起后景。
+        for mode in [
+            BackgroundMode::None,
+            BackgroundMode::Picture,
+            BackgroundMode::SolidColor,
+            BackgroundMode::Slideshow,
+            BackgroundMode::LiveMotion,
+            BackgroundMode::Video,
+        ] {
+            for theme in [ThemeKind::Light, ThemeKind::Dark] {
+                for pref in all_prefs {
+                    assert_eq!(
+                        resolve_effective_backdrop_preference(mode, pref, theme, true),
+                        pref
+                    );
+                }
+            }
+            // 高对比或系统透明关闭时统一挂起为 None。
             for pref in all_prefs {
                 assert_eq!(
                     resolve_effective_backdrop_preference(
-                        BackgroundMode::FollowDesktop,
+                        mode,
                         pref,
-                        theme,
+                        ThemeKind::HighContrast,
                         true
                     ),
-                    pref
+                    BackdropPreference::None
+                );
+                assert_eq!(
+                    resolve_effective_backdrop_preference(mode, pref, ThemeKind::Dark, false),
+                    BackdropPreference::None
                 );
             }
         }
-        // 高对比或系统透明关闭时，即便 FollowDesktop 也挂起为 None。
-        for pref in all_prefs {
-            assert_eq!(
-                resolve_effective_backdrop_preference(
-                    BackgroundMode::FollowDesktop,
-                    pref,
-                    ThemeKind::HighContrast,
-                    true
-                ),
-                BackdropPreference::None
-            );
-            assert_eq!(
-                resolve_effective_backdrop_preference(
-                    BackgroundMode::FollowDesktop,
-                    pref,
-                    ThemeKind::Dark,
-                    false
-                ),
-                BackdropPreference::None
-            );
-        }
-        // 全部 4 种自定义背景模式无论偏好、主题与透明开关均严格挂起为 None。
+
+        // 分层优化：上层半透明（0.5）保留底层材质；完全不透明（1.0）且非 None 时安全挂起 DWM。
         for mode in [
             BackgroundMode::Picture,
             BackgroundMode::SolidColor,
             BackgroundMode::Slideshow,
+            BackgroundMode::LiveMotion,
             BackgroundMode::Video,
         ] {
-            for theme in [ThemeKind::Light, ThemeKind::Dark, ThemeKind::HighContrast] {
-                for transparency in [false, true] {
-                    for pref in all_prefs {
-                        assert_eq!(
-                            resolve_effective_backdrop_preference(mode, pref, theme, transparency),
-                            BackdropPreference::None
-                        );
-                    }
-                }
-            }
+            assert_eq!(
+                resolve_effective_backdrop_preference_layered(
+                    mode,
+                    0.5,
+                    BackdropPreference::Mica,
+                    ThemeKind::Dark,
+                    true,
+                ),
+                BackdropPreference::Mica
+            );
+            assert_eq!(
+                resolve_effective_backdrop_preference_layered(
+                    mode,
+                    1.0,
+                    BackdropPreference::Mica,
+                    ThemeKind::Dark,
+                    true,
+                ),
+                BackdropPreference::None
+            );
         }
+        assert_eq!(
+            resolve_effective_backdrop_preference_layered(
+                BackgroundMode::None,
+                1.0,
+                BackdropPreference::Acrylic,
+                ThemeKind::Light,
+                true,
+            ),
+            BackdropPreference::Acrylic
+        );
     }
 
     #[test]
@@ -1726,14 +2049,14 @@ mod tests {
         // FollowWindow + FollowDesktop + backdrop_active = true -> 透明
         assert!(resolve_page_transparent_background(
             PageBackgroundMode::FollowWindow,
-            BackgroundMode::FollowDesktop,
+            BackgroundMode::None,
             ThemeKind::Dark,
             true,
         ));
         // FollowWindow + FollowDesktop + backdrop_active = false -> 回退实底
         assert!(!resolve_page_transparent_background(
             PageBackgroundMode::FollowWindow,
-            BackgroundMode::FollowDesktop,
+            BackgroundMode::None,
             ThemeKind::Light,
             false,
         ));
@@ -1754,7 +2077,7 @@ mod tests {
         // Solid 一律实底
         assert!(!resolve_page_transparent_background(
             PageBackgroundMode::Solid,
-            BackgroundMode::FollowDesktop,
+            BackgroundMode::None,
             ThemeKind::Dark,
             true,
         ));

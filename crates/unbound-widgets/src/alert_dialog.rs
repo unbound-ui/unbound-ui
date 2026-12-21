@@ -10,12 +10,12 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER, ScopeId};
+use unbound_input::{CursorKind, HitLayer, HitRegion, ScopeId};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::modal::{MODAL_ACTION_GAP, MODAL_ACTION_WIDTH, MODAL_LAYER};
+use crate::modal::{MODAL_ACTION_GAP, MODAL_ACTION_WIDTH};
 use crate::overlay::{BackdropRequest, OverlayEntry};
 use crate::primitive::{instance, surface};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride, SurfaceStyle};
@@ -454,21 +454,21 @@ pub fn emit_alert_dialog(
         .with_modal(true)
         .disabled(control.disabled);
 
-    let card_hit = HitRegion::new(node, MODAL_LAYER, u32::from(desc.z), desc.rect);
-    let scrim = HitRegion::new(node ^ (1 << 63), PORTAL_LAYER, 0, viewport);
+    let card_hit = HitRegion::new(node, HitLayer::ModalStack, u32::from(desc.z), desc.rect);
+    let scrim = HitRegion::new(node ^ (1 << 63), HitLayer::ModalStack, 0, viewport);
     let cancel_key = alert_cancel_node(node);
     let confirm_key = alert_confirm_node(node);
     let actions = [
         HitRegion::new(
             cancel_key,
-            MODAL_LAYER,
+            HitLayer::ModalStack,
             u32::from(desc.z) + 1,
             layout.cancel,
         )
         .with_cursor(CursorKind::Pointer),
         HitRegion::new(
             confirm_key,
-            MODAL_LAYER,
+            HitLayer::ModalStack,
             u32::from(desc.z) + 1,
             layout.confirm,
         )
@@ -615,10 +615,10 @@ mod tests {
             &[],
             ControlState::default(),
         );
-        assert_eq!(output.scrim.layer, PORTAL_LAYER);
+        assert_eq!(output.scrim.layer, HitLayer::ModalStack);
         assert_eq!(output.output.overlays.len(), 1);
         let ov = &output.output.overlays[0];
-        assert_eq!(ov.hits[0].layer, MODAL_LAYER);
+        assert_eq!(ov.hits[0].layer, HitLayer::ModalStack);
         assert_eq!(output.actions.len(), 2);
         let a11y = &ov.a11y[0].1;
         assert_eq!(a11y.role, Role::AlertDialog);

@@ -11,7 +11,7 @@ use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance, PrimType, 
 use unbound_icons::{AnimatedIconPreset, FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
     CommandId, CommandRegistry, CursorKind, HitRegion, KeyDisplayDialect, KeymapOverrides,
-    PORTAL_LAYER, ShortcutDisplaySpec, parse_shortcut_str,
+    HitLayer, ShortcutDisplaySpec, parse_shortcut_str,
 };
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
@@ -36,8 +36,6 @@ use crate::shortcut_hint_popover::emit_shortcut_hint_popover_into_output_with_te
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
 
-/// 菜单的命中测试层级。
-pub const MENU_LAYER: u8 = PORTAL_LAYER;
 /// 默认行高。
 ///
 /// WinUI `MenuFlyoutItemThemePadding = 11,8,11,9` 叠加 20px 行高即 37px，
@@ -2227,7 +2225,7 @@ impl MenuState {
         let mut bar =
             ScrollBarDesc::vertical(list_vp, desc.list_content_height(), self.scroll_offset().y);
         bar.z = desc.z.saturating_add(2);
-        bar.layer = MENU_LAYER;
+        bar.layer = HitLayer::TransientPopup;
         bar.hovered = self.scrollbar_hovered;
         bar.dragging = self.scrollbar_drag.is_some();
         bar
@@ -2488,7 +2486,7 @@ pub fn emit_menu_with_rows_and_quick_actions(
                 let qa_key = menu_quick_action_node(node, qa_idx);
                 let qa_hit = HitRegion::new(
                     qa_key,
-                    MENU_LAYER,
+                    HitLayer::TransientPopup,
                     u32::from(desc.z).saturating_add(1),
                     pill,
                 )
@@ -2926,7 +2924,7 @@ pub fn emit_menu_with_rows_and_quick_actions(
             let item_key = menu_item_node(node, index);
             let item_hit = HitRegion::new(
                 item_key,
-                MENU_LAYER,
+                HitLayer::TransientPopup,
                 u32::from(desc.z).saturating_add(1),
                 pill,
             )
@@ -3030,7 +3028,7 @@ pub fn emit_menu_with_rows_and_quick_actions(
 
     out.primitives = primitives;
     out.payloads = payloads;
-    out.hit = Some(HitRegion::new(node, MENU_LAYER, u32::from(desc.z), rect));
+    out.hit = Some(HitRegion::new(node, HitLayer::TransientPopup, u32::from(desc.z), rect));
     let selectable_count = desc
         .items
         .iter()
@@ -3383,7 +3381,7 @@ pub fn emit_menu_with_quick_actions_and_footer_text_ctx(
                     popover_key,
                     &popover_desc,
                     popover_state,
-                    MENU_LAYER,
+                    HitLayer::TransientPopup,
                     row_z,
                     &mut out,
                     Some(text_ctx),
@@ -3395,7 +3393,7 @@ pub fn emit_menu_with_quick_actions_and_footer_text_ctx(
                     popover_key,
                     &popover_desc,
                     &mut idle_state,
-                    MENU_LAYER,
+                    HitLayer::TransientPopup,
                     row_z,
                     &mut out,
                     Some(text_ctx),
@@ -3737,7 +3735,7 @@ mod tests {
                 menu_item_node(menu_key, 4),
             ]
         );
-        assert!(idle_out.sub_hits.iter().all(|h| h.layer == MENU_LAYER));
+        assert!(idle_out.sub_hits.iter().all(|h| h.layer == HitLayer::TransientPopup));
 
         // 悬停与按压胶囊填充令牌正确切换。
         assert!(
@@ -3888,8 +3886,8 @@ mod tests {
             .iter()
             .find(|h| h.node == thumb_node)
             .expect("overflowing menu thumb hit");
-        assert_eq!(track_hit.layer, MENU_LAYER);
-        assert_eq!(thumb_hit.layer, MENU_LAYER);
+        assert_eq!(track_hit.layer, HitLayer::TransientPopup);
+        assert_eq!(thumb_hit.layer, HitLayer::TransientPopup);
         assert!(tall_desc.rect.contains_rect(&track_hit.bounds));
         assert!(tall_desc.rect.contains_rect(&thumb_hit.bounds));
         assert_eq!(idle_out.primitives[60].opacity(), 0.0);

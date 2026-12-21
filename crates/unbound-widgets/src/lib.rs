@@ -377,11 +377,11 @@ pub use workspace_chrome::{
     WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH, WORKSPACE_Z_DOCKING_OVERLAY,
     WORKSPACE_Z_FUSED_TAB_STRIP, WORKSPACE_Z_MODAL_POPUP, WORKSPACE_Z_PANE,
     WORKSPACE_Z_TITLE_BAR_CONTROLS, WORKSPACE_Z_WINDOW_CONTENT_OVERLAY,
-    WORKSPACE_Z_WINDOW_CONTENT_OVERLAY_OFFSET,
-    WorkspaceContentOverlayScrim, WorkspaceDockingPreviewMotionState, WorkspaceDockingPreviewSpec,
-    WorkspaceDockingPreviewWidget, WorkspaceGroupMergePreview, WorkspacePaneFrameWidget,
-    WorkspaceTabColorGroupTag, WorkspaceTabStripHit, WorkspaceTabStripLayout,
-    WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
+    WORKSPACE_Z_WINDOW_CONTENT_OVERLAY_OFFSET, WorkspaceContentOverlayScrim,
+    WorkspaceDockingPreviewMotionState, WorkspaceDockingPreviewSpec, WorkspaceDockingPreviewWidget,
+    WorkspaceGroupMergePreview, WorkspacePaneFrameWidget, WorkspaceTabColorGroupTag,
+    WorkspaceTabStripHit, WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem,
+    WorkspaceZLayer,
     compute_fused_title_bar_layout, compute_fused_title_bar_layout_with_inline_slot,
     format_unnamed_nested_title, workspace_color_group_add_node, workspace_color_group_contrast_fg,
     workspace_color_group_edit_node, workspace_color_group_editor_close_group_node,
@@ -589,6 +589,7 @@ define_widget_catalog! {
         viewport_stage,
         settings_card,
         settings_expander,
+        live_motion,
         settings_preview_card,
         corner_preview,
         theme_mode_toggle,
@@ -2042,6 +2043,11 @@ pub use corner_preview::{
     CORNER_PREVIEW_REFERENCE_MIN_RADIUS, CORNER_PREVIEW_REFERENCE_N_EPSILON, CORNER_PREVIEW_WIDTH,
     CornerPreviewDesc, emit_corner_preview,
 };
+pub use live_motion::{
+    ALL_LIVE_MOTION_RENDERERS, LiveMotionClock, LiveMotionFallbackPalette, LiveMotionFrameSchedule,
+    LiveMotionLayerCache, LiveMotionRenderContext, LiveMotionRenderer,
+    resolve_live_motion_renderer,
+};
 pub use settings_card::{
     SETTINGS_CARD_CHEVRON_BUTTON_SIZE, SETTINGS_CARD_CHEVRON_SIZE, SETTINGS_CARD_COMPACT_HEIGHT,
     SETTINGS_CARD_DEFAULT_WIDTH, SETTINGS_CARD_DESCRIPTION_FONT_SIZE,
@@ -2430,7 +2436,7 @@ mod tests {
         let mut router = Router::new(PointerConfig::default());
         router.set_regions(vec![HitRegion::new(
             node,
-            1,
+            unbound_input::HitLayer::Flow,
             0,
             Rect::new(0.0, 0.0, 100.0, 100.0),
         )]);

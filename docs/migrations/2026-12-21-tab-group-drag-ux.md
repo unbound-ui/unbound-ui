@@ -1,3 +1,21 @@
+---
+id: 2026-12-21-tab-group-drag-ux
+kind: breaking
+crates:
+  - unbound-workspace
+  - unbound-widgets
+  - unbound-app
+adrs:
+  - "0072"
+summary: 标签组慢拖成组预览升级为同时高亮被拖与目标双标签，拖入已有组与拖出组免除 400ms dwell，收敛 LiveTabDragSession 为唯一提交权威，补齐 Edge 组菜单 5 项动作与双环 9 色选色器、外点关闭、整组移窗与矢量折叠箭头。
+verification:
+  - cargo clippy --no-deps -p unbound-workspace -p unbound-widgets -p unbound-app --all-targets -- -D warnings
+  - cargo check -p showcase --bin showcase
+  - cargo nextest run -p unbound-workspace --no-fail-fast
+  - cargo nextest run -p unbound-widgets --no-fail-fast
+  - cargo nextest run -p unbound-app --lib --tests --no-fail-fast
+---
+
 # 标签组慢拖双 Tab 预览与 Edge 组菜单契约更新
 
 - Date: 2026-12-21

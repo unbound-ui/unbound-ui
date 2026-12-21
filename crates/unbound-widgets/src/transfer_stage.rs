@@ -1004,7 +1004,7 @@ where
     let mut primitives = Vec::with_capacity(96);
     let mut payloads = Vec::with_capacity(24);
     let mut icon_commands = Vec::with_capacity(2);
-    let z_base = u16::from(CONTROL_LAYER);
+    let z_base = u16::from(CONTROL_LAYER.as_u8());
 
     // 1. 外框隐形容器（保持语义矩形清晰与可选焦点环）
     if control.focused && control.focus_visible {

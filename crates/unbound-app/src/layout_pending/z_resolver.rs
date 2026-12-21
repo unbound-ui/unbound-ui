@@ -281,11 +281,12 @@ impl ZResolver {
     #[inline]
     pub(crate) fn ensure_portal_hit_layer(out: &mut WidgetOutput, z_base: u16) {
         if Self::is_portal(z_base) {
+            let layer = unbound_input::HitLayer::from_z(z_base);
             if let Some(hit) = out.hit.as_mut() {
-                hit.layer = unbound_input::PORTAL_LAYER;
+                hit.layer = layer;
             }
             for sub_hit in &mut out.sub_hits {
-                sub_hit.layer = unbound_input::PORTAL_LAYER;
+                sub_hit.layer = layer;
             }
         }
     }
@@ -381,8 +382,9 @@ impl ZResolver {
                     surface.z = target_base.saturating_add(rel).min(max_widget_z);
                 }
             }
+            let hit_layer = unbound_input::HitLayer::from_z(z_base);
             if let Some(hit) = out.hit.as_mut() {
-                hit.layer = unbound_input::PORTAL_LAYER;
+                hit.layer = hit_layer;
                 if hit.z < u32::from(portal_base) {
                     let rel = u16::try_from(hit.z.saturating_sub(hit_baseline))
                         .unwrap_or(Self::WIDGET_MAX_OFFSET);
@@ -390,7 +392,7 @@ impl ZResolver {
                 }
             }
             for sub_hit in &mut out.sub_hits {
-                sub_hit.layer = unbound_input::PORTAL_LAYER;
+                sub_hit.layer = hit_layer;
                 if sub_hit.z < u32::from(portal_base) {
                     let rel = u16::try_from(sub_hit.z.saturating_sub(hit_baseline))
                         .unwrap_or(Self::WIDGET_MAX_OFFSET);
@@ -539,7 +541,12 @@ mod tests {
             ..GpuPrimitiveInstance::default()
         };
         // 命中区位于图元上方 +40（超过旧 <= 32 启发式阈值，但仍在包络净空 50 内）。
-        let hit = HitRegion::new(1, 0, 50, Rect::new(0.0, 0.0, 10.0, 10.0));
+        let hit = HitRegion::new(
+            1,
+            unbound_input::HitLayer::Canvas,
+            50,
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+        );
         let mut out = WidgetOutput {
             hit: Some(hit),
             ..WidgetOutput::default()
@@ -553,7 +560,41 @@ mod tests {
         );
         assert_eq!(
             resolved.hit.as_ref().expect("hit").layer,
-            unbound_input::PORTAL_LAYER
+            unbound_input::HitLayer::from_z(base)
+        );
+    }
+
+    #[test]
+    fn modal_layer_matches_between_widget_and_z_resolver() {
+        let base = unbound_abi::LayerTier::MODAL_STACK_BASE;
+        let card = unbound_input::HitRegion::new(
+            10,
+            unbound_input::HitLayer::ModalStack,
+            u32::from(base + 64),
+            unbound_math::Rect::new(100.0, 100.0, 200.0, 120.0),
+        );
+        let scrim = unbound_input::HitRegion::new(
+            11,
+            unbound_input::HitLayer::ModalStack,
+            0,
+            unbound_math::Rect::new(0.0, 0.0, 800.0, 600.0),
+        );
+        assert_eq!(card.layer, scrim.layer);
+        assert!(card.z > scrim.z);
+
+        let out = unbound_widgets::WidgetOutput {
+            hit: Some(card),
+            sub_hits: vec![scrim].into(),
+            ..unbound_widgets::WidgetOutput::default()
+        };
+        let resolved = ZResolver::apply_widget_output(out, base, 0);
+        assert_eq!(
+            resolved.hit.as_ref().expect("card").layer,
+            unbound_input::HitLayer::ModalStack
+        );
+        assert_eq!(
+            resolved.sub_hits[0].layer,
+            unbound_input::HitLayer::ModalStack
         );
     }
 }

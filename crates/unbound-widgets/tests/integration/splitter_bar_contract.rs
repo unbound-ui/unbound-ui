@@ -312,7 +312,7 @@ fn splitter_bar_widget_direct_manipulation_double_click_and_keyboard() {
     let nudge_c = Arc::clone(&last_nudge);
 
     let bar = SplitterBar::horizontal()
-        .with_hit_layer(0)
+        .with_hit_layer(unbound_input::HitLayer::Canvas)
         .with_z(120)
         .with_keyboard_step(12.0)
         .on_drag_start(move |_| {
@@ -462,7 +462,7 @@ fn splitter_bar_widget_direct_manipulation_double_click_and_keyboard() {
         &mut text_ctx,
     );
     assert!((out.primitives[0].size[0] - 3.0).abs() < 1e-4);
-    assert_eq!(out.hit.expect("hit").layer, 0);
+    assert_eq!(out.hit.expect("hit").layer, unbound_input::HitLayer::Canvas);
 }
 
 #[test]

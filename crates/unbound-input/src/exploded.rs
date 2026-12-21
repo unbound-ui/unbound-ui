@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 use unbound_math::{Rect, Vec2};
 
-use crate::hit::{DEBUG_LAYER, HitRegion};
+use crate::hit::{DEBUG_LAYER, HitLayer, HitRegion};
 
 /// 透视模式垂直视场角（单位：度），抑制文字与 1px 描边透视拉伸畸变。
 pub const EXPLODED_FOV_Y_DEG: f32 = 35.0;
@@ -1111,7 +1111,7 @@ fn pick_best_region_on_layer<'a>(
     index: Option<&ExplodedLayerIndex>,
     plane: ExplodedPlaneHit,
 ) -> Option<ExplodedRegionHit<'a>> {
-    type RegionRank = (u8, u32, u32, usize);
+    type RegionRank = (HitLayer, u32, u32, usize);
     let mut best: Option<(RegionRank, usize, &'a HitRegion)> = None;
     if let Some(idx) = index {
         for &region_idx in idx.layer_region_indices(plane.layer) {

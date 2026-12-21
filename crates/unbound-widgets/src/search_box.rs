@@ -2368,7 +2368,7 @@ fn emit_dropdown_overlay<F>(
         ScrollPersistence::Ephemeral,
     )
     .with_scrollbar_host_rect(popup_rect)
-    .with_layer(unbound_input::PORTAL_LAYER)
+    .with_layer(unbound_input::HitLayer::TransientPopup)
     .with_z(unbound_abi::LayerTier::TRANSIENT_POPUP_BASE + 100);
     out.scroll_areas.push(scroll_area);
 

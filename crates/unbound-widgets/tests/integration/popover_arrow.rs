@@ -5,9 +5,10 @@
 //!
 
 use unbound_gpu::data::{CLIP_NONE, PrimType};
+use unbound_input::HitLayer;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::overlay::Placement;
-use unbound_widgets::popover::{POPOVER_LAYER, PopoverDesc, emit_popover, emit_popover_scope};
+use unbound_widgets::popover::{PopoverDesc, emit_popover, emit_popover_scope};
 use unbound_widgets::{ButtonDesc, ButtonWidget, ControlState, SceneCollector, WidgetDesc};
 
 fn viewport() -> Rect {
@@ -127,9 +128,9 @@ fn the_scope_clips_children_and_lifts_them_onto_the_portal_layer() {
         .iter()
         .find(|region| region.node == child.key())
         .expect("child hit region");
-    assert_eq!(region.layer, POPOVER_LAYER);
+    assert_eq!(region.layer, HitLayer::TransientPopup);
     assert_eq!(
         output.output.hit.as_ref().map(|hit| hit.layer),
-        Some(POPOVER_LAYER)
+        Some(HitLayer::TransientPopup)
     );
 }

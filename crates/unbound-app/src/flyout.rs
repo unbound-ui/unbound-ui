@@ -1489,7 +1489,7 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
         .with_scrollbar_style(scrollbar_style)
         .with_scrollbar_host_rect(prev_rect)
         .with_z(scroll_z)
-        .with_layer(unbound_input::PORTAL_LAYER);
+        .with_layer(unbound_input::HitLayer::TransientPopup);
         self.ui.collector.scroll_areas.push(area);
 
         let mut body_desc = RawNodeDesc::container()

@@ -350,12 +350,7 @@ impl<A: Application> AppRuntime<A> {
         }
         // `emit_menu` 已基于含 `entry.z_base` 的 `desc.z` 写入 `hit.z` 与 `sub_hit.z`，
         // 此处仅抬升至 `PORTAL_LAYER`，严禁二次累加 `entry.z_base`。
-        if let Some(hit) = out.hit.as_mut() {
-            hit.layer = unbound_input::PORTAL_LAYER;
-        }
-        for sub_hit in &mut out.sub_hits {
-            sub_hit.layer = unbound_input::PORTAL_LAYER;
-        }
+        ZResolver::ensure_portal_hit_layer(&mut out, desc.z.max(entry.z_base));
         let high_contrast = self.ctx.theme == unbound_theme::ThemeKind::HighContrast;
         if desc.motion == unbound_widgets::OverlayMotionKind::PopupSlide {
             crate::overlay_motion::with_popup_slide_scope_with_z(
@@ -529,12 +524,7 @@ impl<A: Application> AppRuntime<A> {
                 unbound_theme::typography::font_size::BODY,
                 &mut text_ctx,
             );
-            if let Some(hit) = sub_out.hit.as_mut() {
-                hit.layer = unbound_input::PORTAL_LAYER;
-            }
-            for sub_hit in &mut sub_out.sub_hits {
-                sub_hit.layer = unbound_input::PORTAL_LAYER;
-            }
+            ZResolver::ensure_portal_hit_layer(&mut sub_out, sub_desc.z.max(entry.z_base));
             // 二级及更深层级联子菜单默认统一启用 `PopupSlide` + `SlideEdge::FromTop` 滑出动效，
             // 并将面板与子项热区归属至根菜单节点，确保轻关闭不会误判子菜单为外部点击。
             let sub_high_contrast = self.ctx.theme == unbound_theme::ThemeKind::HighContrast;
@@ -737,12 +727,7 @@ impl<A: Application> AppRuntime<A> {
             out.a11y = Some(A11yNode::new(Role::Dialog, "CommandPalette", desc.rect));
         }
         // `emit_command_palette` 已基于含 `entry.z_base` 的 `desc.z` 写入 `hit.z`，仅抬升至 `PORTAL_LAYER`。
-        if let Some(hit) = out.hit.as_mut() {
-            hit.layer = unbound_input::PORTAL_LAYER;
-        }
-        for sub_hit in &mut out.sub_hits {
-            sub_hit.layer = unbound_input::PORTAL_LAYER;
-        }
+        ZResolver::ensure_portal_hit_layer(&mut out, desc.z.max(entry.z_base));
         push_resolved_widget_output(
             &mut self.collector,
             entry.key,

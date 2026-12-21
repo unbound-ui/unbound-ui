@@ -14,7 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::{MAX_TREE_DEPTH, Semantics};
 use unbound_abi::{
-    Dim, DimUnit, Display, LayerTier, NodeFlags, NodeTag, PORTAL_Z_BASE, RawNodeDesc, unpack_rgba8,
+    Dim, DimUnit, Display, LayerTier, NodeFlags, NodeTag, RawNodeDesc, unpack_rgba8,
 };
 use unbound_devtools::{
     A11yGapKind, A11yNodeInfo, BoxModelMetrics, DevToolsAction, DevToolsNodeItem, DevToolsPanel,
@@ -124,8 +124,7 @@ impl NodeScreenGeometry {
             } else {
                 entries.get(&data.parent).is_some_and(|p| p.is_portal)
             };
-            let is_portal =
-                parent_is_portal || is_portal_root || data.desc.z_index >= PORTAL_Z_BASE;
+            let is_portal = parent_is_portal || is_portal_root;
 
             let (accum_scroll, visible_clip, ancestor_clipped_out) = if is_root || is_portal_root {
                 (Vec2::ZERO, None, false)
@@ -1296,7 +1295,6 @@ impl Inspector {
                             parent_is_portal
                                 || matches!(data.tag(), NodeTag::Portal)
                                 || data.desc.has(NodeFlags::PORTAL_ROOT)
-                                || data.desc.z_index >= PORTAL_Z_BASE
                         },
                         |g| g.is_portal,
                     );
@@ -1904,7 +1902,11 @@ fn build_projected_fallback_nodes(
             continue;
         }
         if seen.insert(region.node) {
-            orphan_regions.push((region.node, region.bounds, region.layer > 0));
+            orphan_regions.push((
+                region.node,
+                region.bounds,
+                region.layer > unbound_input::HitLayer::Canvas,
+            ));
         }
     }
 
@@ -2813,8 +2815,7 @@ fn deepest_at_in_subtree(
         let is_portal = entry.is_some_and(|e| e.is_portal)
             || matches!(data.tag(), NodeTag::Portal)
             || data.desc.has(NodeFlags::PORTAL_ROOT)
-            || data.state.contains(unbound_world::NodeState::PORTAL)
-            || data.desc.z_index >= PORTAL_Z_BASE;
+            || data.state.contains(unbound_world::NodeState::PORTAL);
         let rank = (is_portal, data.desc.z_index, data.depth, order);
         if best.is_none_or(|(best_rank, _)| rank > best_rank) {
             best = Some((rank, id));
@@ -3018,7 +3019,12 @@ mod tests {
         let (world, _, button) = world_with_button();
         let mut inspector = Inspector::new();
         inspector.set_enabled(true);
-        let region = HitRegion::new(42, 1, 1, Rect::new(100.0, 100.0, 120.0, 32.0));
+        let region = HitRegion::new(
+            42,
+            unbound_input::HitLayer::Flow,
+            1,
+            Rect::new(100.0, 100.0, 120.0, 32.0),
+        );
         inspector.update(
             &world,
             &[region],
@@ -3046,7 +3052,12 @@ mod tests {
         let (world, _, _) = world_with_button();
         let mut inspector = Inspector::new();
         inspector.set_enabled(true);
-        let region = HitRegion::new(42, 1, 1, Rect::new(100.0, 100.0, 120.0, 32.0));
+        let region = HitRegion::new(
+            42,
+            unbound_input::HitLayer::Flow,
+            1,
+            Rect::new(100.0, 100.0, 120.0, 32.0),
+        );
         inspector.update(
             &world,
             &[region],
@@ -3231,7 +3242,12 @@ mod tests {
 
         // 在应用按钮上方叠加 DevTools DEBUG_LAYER 面板热区，拾取必须忽略它并命中底层按钮。
         let regions = vec![
-            HitRegion::new(42, 1, 1, Rect::new(100.0, 100.0, 120.0, 32.0)),
+            HitRegion::new(
+                42,
+                unbound_input::HitLayer::Flow,
+                1,
+                Rect::new(100.0, 100.0, 120.0, 32.0),
+            ),
             HitRegion::new(
                 unbound_devtools::devtools_panel_key(),
                 DEBUG_LAYER,
@@ -3240,7 +3256,7 @@ mod tests {
             ),
             HitRegion::new(
                 unbound_devtools::devtools_pick_button_key(),
-                1,
+                unbound_input::HitLayer::Flow,
                 99_999,
                 Rect::new(100.0, 100.0, 120.0, 32.0),
             ),
@@ -3837,8 +3853,18 @@ mod tests {
 
         // ScrollView 视口热区 (z=80) + 内部按钮热区（已滚至 y=170，z=700）
         let regions = vec![
-            HitRegion::new(10, 0, 80, Rect::new(20.0, 100.0, 400.0, 300.0)),
-            HitRegion::new(12, 0, 700, Rect::new(50.0, 170.0, 80.0, 30.0)),
+            HitRegion::new(
+                10,
+                unbound_input::HitLayer::Canvas,
+                80,
+                Rect::new(20.0, 100.0, 400.0, 300.0),
+            ),
+            HitRegion::new(
+                12,
+                unbound_input::HitLayer::Canvas,
+                700,
+                Rect::new(50.0, 170.0, 80.0, 30.0),
+            ),
         ];
 
         let mut inspector = Inspector::new();
@@ -3897,7 +3923,7 @@ mod tests {
         // regions 处于全窗口坐标系（已加 +host_offset）
         let regions = vec![HitRegion::new(
             51,
-            0,
+            unbound_input::HitLayer::Canvas,
             10,
             Rect::new(220.0 + host_offset.x, 100.0, 100.0, 40.0),
         )];
@@ -3951,11 +3977,16 @@ mod tests {
         let regions = vec![
             HitRegion::new(
                 70,
-                unbound_input::PORTAL_LAYER,
+                unbound_input::HitLayer::TransientPopup,
                 50,
                 Rect::new(100.0, 100.0, 120.0, 40.0),
             ),
-            HitRegion::new(71, 0, 10, Rect::new(100.0, 100.0, 120.0, 40.0)),
+            HitRegion::new(
+                71,
+                unbound_input::HitLayer::Canvas,
+                10,
+                Rect::new(100.0, 100.0, 120.0, 40.0),
+            ),
         ];
         let geo = NodeScreenGeometry::compute(&world, &FxHashMap::default());
         let inspector = Inspector::new();
