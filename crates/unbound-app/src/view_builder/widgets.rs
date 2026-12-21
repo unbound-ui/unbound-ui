@@ -6842,7 +6842,7 @@ impl<'a> ViewBuilder<'a> {
                     ui.container(last_slot_key, last_desc, |slot| {
                         let mut style = TextStyle::sized(title_size);
                         style.weight = semibold;
-                        slot.text_inline(
+                        slot.text_elided(
                             mix_key(raw_key, 0xb2ea_1a57 ^ (idx as u64)),
                             display_segment,
                             style,
