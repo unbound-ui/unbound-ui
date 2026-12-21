@@ -1310,10 +1310,7 @@ impl VerticalTabStripWidget {
                                 .with_z(z + 3),
                         )
                         .with_direct_color(Color::from_srgb8(
-                            fg_rgba[0],
-                            fg_rgba[1],
-                            fg_rgba[2],
-                            fg_rgba[3],
+                            fg_rgba[0], fg_rgba[1], fg_rgba[2], fg_rgba[3],
                         )),
                     );
 

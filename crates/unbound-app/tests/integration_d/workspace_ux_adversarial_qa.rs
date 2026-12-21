@@ -21,8 +21,8 @@ use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{WindowConfig, WindowId as PlatformWindowId};
 use unbound_widgets::{
-    TITLE_BAR_MAXIMIZE_ID, WORKSPACE_TAB_MIN_WIDTH,
-    format_unnamed_nested_title, workspace_tab_card_node, workspace_tab_close_node,
+    TITLE_BAR_MAXIMIZE_ID, WORKSPACE_TAB_MIN_WIDTH, format_unnamed_nested_title,
+    workspace_tab_card_node, workspace_tab_close_node,
 };
 use unbound_workspace::{
     ActiveDragKind, BeforeCloseContext, CloseDecision, ContentId, EscCancelStep, LastTabPolicy,

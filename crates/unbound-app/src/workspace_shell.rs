@@ -1931,7 +1931,8 @@ impl WorkspaceWindowShell {
                         f64::from(session.current_pos.x),
                         f64::from(session.current_pos.y),
                     );
-                    if self.drag_bridge_mode == WorkspaceShellDragBridgeMode::MultiWindowHostBridge {
+                    if self.drag_bridge_mode == WorkspaceShellDragBridgeMode::MultiWindowHostBridge
+                    {
                         self.pending_drag_commands
                             .push(WorkspaceShellDragCommand::Update {
                                 source_window: self.workspace.window_id(),
@@ -2384,9 +2385,10 @@ impl WorkspaceWindowShell {
                                     }
                                 }
                                 ColorGroupEditorAction::Ungroup => {
-                                    let _ = self
-                                        .workspace
-                                        .ungroup_color_group(editor.group_id, editor.color_group_id);
+                                    let _ = self.workspace.ungroup_color_group(
+                                        editor.group_id,
+                                        editor.color_group_id,
+                                    );
                                 }
                                 ColorGroupEditorAction::CloseGroupTabs
                                 | ColorGroupEditorAction::DeleteGroup => {
@@ -8264,7 +8266,11 @@ mod tests {
         );
         // 刚进入中心区未满 400ms：尚无成组色环预览，但应已上报剩余等待毫秒数。
         assert!(shell.group_merge_preview().is_none());
-        assert!(shell.slow_drag_remaining_dwell_ms().is_some_and(|ms| ms > 0));
+        assert!(
+            shell
+                .slow_drag_remaining_dwell_ms()
+                .is_some_and(|ms| ms > 0)
+        );
 
         // 推进 450ms：进入双标签成组预览态（色环与预设组色 1:1 对齐）。
         ctx.time = 1.45;

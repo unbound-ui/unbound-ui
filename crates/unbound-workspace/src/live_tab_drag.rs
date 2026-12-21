@@ -3171,11 +3171,8 @@ impl LiveTabDragSession {
                 ) = slow_drag_outcome
                     && let Some(win) = self.windows.iter_mut().find(|w| w.window_id == window_id)
                 {
-                    let (default_title, default_color) = win
-                        .workspace
-                        .root()
-                        .find_group(*group_id)
-                        .map_or_else(
+                    let (default_title, default_color) =
+                        win.workspace.root().find_group(*group_id).map_or_else(
                             || next_default_color_group_style(0),
                             |g| next_default_color_group_style(g.color_groups.len()),
                         );
