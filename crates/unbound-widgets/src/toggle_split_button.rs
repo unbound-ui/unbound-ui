@@ -779,6 +779,9 @@ pub fn render_toggle_split_button_with_part_states(
 impl UiWidget for ToggleSplitButtonDesc {
     type State = ToggleSplitButtonState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::OverlayHost;
+
     fn initial_state(&self) -> Self::State {
         ToggleSplitButtonState {
             checked: self.checked.unwrap_or(false),

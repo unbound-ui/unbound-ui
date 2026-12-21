@@ -591,6 +591,9 @@ impl AutoCompleteDesc {
 impl UiWidget for AutoCompleteDesc {
     type State = crate::autocomplete::AutoCompleteState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::TextInput { ime_allowed: true };
+
     fn layout_transition_snapshot(
         &self,
         rect: Rect,

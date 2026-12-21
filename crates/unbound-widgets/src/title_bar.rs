@@ -336,6 +336,9 @@ impl TitleBarChrome {
 impl UiWidget for TitleBarChrome {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         // 真实尺寸由 `ViewBuilder` 以绝对定位的显式宽高给出，此处仅占位。
         Vec2::new(1.0, 1.0)
@@ -451,6 +454,9 @@ impl WindowCaptionButton {
 
 impl UiWidget for WindowCaptionButton {
     type State = ();
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(TITLE_BAR_CAPTION_WIDTH, self.height)

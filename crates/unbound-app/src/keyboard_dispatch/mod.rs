@@ -2042,6 +2042,9 @@ mod tests {
     impl UiWidget for PolicyFixtureWidget {
         type State = ();
 
+        const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+            unbound_widgets::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+
         fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
             Vec2::new(120.0, 32.0)
         }
@@ -2323,6 +2326,9 @@ mod tests {
 
         impl UiWidget for CompositeRecorderWidget {
             type State = ();
+
+            const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+                unbound_widgets::ergonomics::FocusContract::CompositeCustom { reason: "custom composite recorder test fixture" };
 
             fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
                 Vec2::new(240.0, 40.0)

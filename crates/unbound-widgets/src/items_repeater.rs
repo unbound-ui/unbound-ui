@@ -238,6 +238,9 @@ pub fn emit_items_repeater_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQua
 impl UiWidget for ItemsRepeaterDesc {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(220.0), self.rect.height().max(120.0))
     }

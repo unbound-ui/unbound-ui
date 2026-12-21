@@ -219,12 +219,14 @@ pub use unbound_input::{
     CustomCursorId, DefaultBinding, DragDirection, EffectiveBinding, F6Result, FocusCause,
     FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel, FocusVisualPolicy,
     FocusVisualState, InputChord, InputKey, InputSequence, KeyChord, KeyName, KeymapOverrideEntry,
-    KeymapOverrideKind, KeymapOverrides, ModifierKey, MouseButton, PointerButton, PointerEvent,
-    PointerTargetContext, RovingKey, RovingPolicy, ScopeId, ShortcutBinding, ShortcutConflict,
-    ShortcutContextFrame, ShortcutContextStack, ShortcutEngine, ShortcutInputEvent, ShortcutMatch,
-    TabNavigationMode, TextInputMode, TriggerConfig, TriggerPhase, WheelDirection,
-    builtin_commands, detect_conflicts, is_forbidden_global_left_click, pointer_target_contexts,
-    should_isolate_for_text_input,
+    KeymapOverrideKind, KeymapOverrides, ModifierKey, MouseButton, NavAction, NavOutcome, NavState,
+    NavTopology, PointerButton, PointerEvent, PointerTargetContext, RovingKey, RovingPolicy,
+    ScopeId, ShortcutBinding, ShortcutConflict, ShortcutContextFrame, ShortcutContextStack,
+    ShortcutEngine, ShortcutInputEvent, ShortcutMatch, TabNavigationMode, TextInputMode,
+    TreeNavContext, TreeNavOp, TriggerConfig, TriggerPhase, VirtualCollectionKind, WheelDirection,
+    builtin_commands, derive_focus_id, derive_item_id, derive_scope_id, detect_conflicts,
+    is_forbidden_global_left_click, pointer_target_contexts, should_isolate_for_text_input,
+    step_nav, step_nav_with_custom,
 };
 pub use unbound_math::{Affine2, Color, Rect, RectAnchor, Vec2};
 pub use unbound_platform::{
@@ -269,8 +271,8 @@ pub use unbound_widgets::custom_viewport::{
     CUSTOM_VIEWPORT_DEFAULT_Z, CUSTOM_VIEWPORT_RADIUS, CustomViewportDesc, emit_custom_viewport,
 };
 pub use unbound_widgets::ergonomics::{
-    AlignX, AlignY, TextCtx, UiWidget, WidgetEventHandling, WidgetInputEvent, WidgetIntent,
-    WidgetReduceCtx, WidgetReduceOutcome,
+    AlignX, AlignY, FocusContract, TextCtx, UiWidget, WidgetEventHandling, WidgetInputEvent,
+    WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome,
 };
 pub use unbound_widgets::marquee::{
     DEFAULT_EDGE_AUTOSCROLL_INNER_MAX_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_MARGIN_DP,

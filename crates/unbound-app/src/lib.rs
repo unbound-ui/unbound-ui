@@ -675,8 +675,10 @@ pub use unbound_gpu::{
 pub use unbound_input::commands::builtin_contexts;
 pub use unbound_input::{
     F6Result, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel,
-    FocusVisualPolicy, FocusVisualState, RovingKey, RovingPolicy, ScopeId, TabNavigationMode,
-    TextInputMode, builtin_commands,
+    FocusVisualPolicy, FocusVisualState, NavAction, NavOutcome, NavState, NavTopology, RovingKey,
+    RovingPolicy, ScopeId, TabNavigationMode, TextInputMode, TreeNavContext, TreeNavOp,
+    VirtualCollectionKind, builtin_commands, derive_focus_id, derive_item_id, derive_scope_id,
+    step_nav, step_nav_with_custom,
 };
 pub use unbound_platform::{
     FrameBottleneck, FrameHeadroomConfig, FrameHeadroomMonitor, FrameHeadroomSample,
@@ -687,7 +689,8 @@ pub use unbound_platform::{
 };
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_widgets::ergonomics::{
-    UiWidget, WidgetEventHandling, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome,
+    FocusContract, UiWidget, WidgetEventHandling, WidgetIntent, WidgetReduceCtx,
+    WidgetReduceOutcome,
 };
 pub use unbound_widgets::slider::{Orientation, SliderOrientation};
 pub use unbound_widgets::{
@@ -1176,6 +1179,9 @@ pub(crate) struct ControlledAddressBarWidget {
 
 impl unbound_widgets::UiWidget for ControlledAddressBarWidget {
     type State = unbound_widgets::AddressBarState;
+
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::TextInput { ime_allowed: true };
 
     fn initial_state(&self) -> Self::State {
         (*self.external_state).clone()
@@ -8110,6 +8116,9 @@ struct DisabledSelectOptionWidget(ButtonDesc);
 
 impl unbound_widgets::UiWidget for DisabledSelectOptionWidget {
     type State = unbound_widgets::spinner::SpinnerState;
+
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
 
     fn reduce(
         &self,
@@ -42252,6 +42261,9 @@ struct NavSidebarIconWidget {
 
 impl unbound_widgets::UiWidget for NavSidebarIconWidget {
     type State = ();
+
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::Decorative;
 
     fn intrinsic_size(&self, _text_ctx: &mut unbound_widgets::TextCtx<'_>) -> Vec2 {
         Vec2::new(self.size.max(12.0), self.size.max(12.0))

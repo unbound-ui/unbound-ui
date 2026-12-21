@@ -38,9 +38,11 @@ pub mod input {
     pub use unbound_app::{
         CommandId, CommandRegistry, CustomCursorId, F6Result, FocusCause, FocusChanged, FocusId,
         FocusNode, FocusScope, FocusTrapLevel, FocusVisualPolicy, FocusVisualState, InputChord,
-        KeymapOverrides, RoutingPlan, RovingKey, RovingPolicy, ScopeId, ShortcutEngine,
-        ShortcutInputEvent, TabNavigationMode, TextInputMode, TriggerPhase, builtin_commands,
-        builtin_contexts,
+        KeymapOverrides, NavAction, NavOutcome, NavState, NavTopology, RoutingPlan, RovingKey,
+        RovingPolicy, ScopeId, ShortcutEngine, ShortcutInputEvent, TabNavigationMode,
+        TextInputMode, TreeNavContext, TreeNavOp, TriggerPhase, VirtualCollectionKind,
+        builtin_commands, builtin_contexts, derive_focus_id, derive_item_id, derive_scope_id,
+        step_nav, step_nav_with_custom,
     };
 }
 
@@ -226,7 +228,8 @@ pub use unbound_app::splash::{
 };
 pub use unbound_app::ui_state_scope::PanelStackStore;
 pub use unbound_widgets::ergonomics::{
-    UiWidget, WidgetEventHandling, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome,
+    FocusContract, UiWidget, WidgetEventHandling, WidgetIntent, WidgetReduceCtx,
+    WidgetReduceOutcome,
 };
 pub use unbound_widgets::panel_stack::{
     DragHandleVisibility, PANEL_STACK_BODY_SKIP_EPSILON, PANEL_STACK_CARD_GAP,

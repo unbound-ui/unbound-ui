@@ -2404,6 +2404,9 @@ impl TabsDesc {
 impl UiWidget for TabsDesc {
     type State = crate::tabs::TabsState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::RovingGroup { orientation: unbound_input::RovingOrientation::Horizontal, activation: unbound_input::RovingActivation::FollowFocus };
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let tab_w = self.effective_tab_width();
         let w = (self.shell_left_inset() + self.count() as f32 * tab_w + self.add_cluster_width())
@@ -2448,21 +2451,40 @@ impl UiWidget for TabsDesc {
                 if count == 0 {
                     return WidgetReduceOutcome::ignored();
                 }
-                let next = match id.as_str() {
-                    bc::NAV_LEFT | bc::TAB_PREV => Some((state.active + count - 1) % count),
-                    bc::NAV_RIGHT | bc::TAB_NEXT => Some((state.active + 1) % count),
-                    bc::NAV_HOME => Some(0),
-                    bc::NAV_END => Some(count - 1),
-                    bc::NAV_CONFIRM => ctx
-                        .active_sub_key
+                let action = match id.as_str() {
+                    bc::NAV_LEFT | bc::TAB_PREV => unbound_input::NavAction::Left,
+                    bc::NAV_RIGHT | bc::TAB_NEXT => unbound_input::NavAction::Right,
+                    bc::NAV_HOME => unbound_input::NavAction::Home,
+                    bc::NAV_END => unbound_input::NavAction::End,
+                    bc::NAV_CONFIRM => unbound_input::NavAction::Confirm,
+                    _ => return WidgetReduceOutcome::ignored(),
+                };
+                let focus_idx = if action == unbound_input::NavAction::Confirm {
+                    ctx.active_sub_key
                         .and_then(|sub| {
                             (0..count)
                                 .find(|&idx| crate::tabs::tab_item_node(ctx.host_key, idx) == sub)
                         })
-                        .or(Some(state.active.min(count - 1))),
-                    _ => None,
+                        .or(Some(state.active.min(count - 1)))
+                } else {
+                    Some(state.active.min(count - 1))
                 };
-                if let Some(idx) = next {
+                let outcome = unbound_input::step_nav(
+                    unbound_input::NavTopology::Linear {
+                        orientation: RovingOrientation::Horizontal,
+                        wrap: true,
+                    },
+                    unbound_input::NavState {
+                        focused_index: focus_idx,
+                        selected_index: Some(state.active.min(count - 1)),
+                        count,
+                        page_size: 1,
+                    },
+                    action,
+                    unbound_input::RovingActivation::FollowFocus,
+                    None,
+                );
+                if let Some(idx) = outcome.selected_index.or(outcome.focused_index) {
                     state.activate(&desc, idx);
                     state.snap(&desc);
                     WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx))

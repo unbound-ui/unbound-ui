@@ -992,6 +992,9 @@ impl SplitPane {
 impl UiWidget for SplitPane {
     type State = SplitPaneState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::None };
+
     fn claims_pointer_drag(&self) -> bool {
         true
     }
@@ -1144,6 +1147,9 @@ impl SplitPaneDesc {
 
 impl UiWidget for SplitPaneDesc {
     type State = crate::split_pane::SplitPaneState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::None };
 
     fn claims_pointer_drag(&self) -> bool {
         true

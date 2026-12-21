@@ -832,6 +832,9 @@ pub struct TabActionsFlyoutGeometry {
 impl UiWidget for TabActionsFlyoutWidget {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::OverlayHost;
+
     fn initial_state(&self) -> Self::State {}
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {

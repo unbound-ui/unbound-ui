@@ -591,6 +591,9 @@ impl ShellIconDesc {
 impl UiWidget for ShellIconDesc {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.size.max(12.0), self.size.max(12.0))
     }
@@ -775,6 +778,9 @@ pub fn emit_icon_button(node: u64, desc: &IconButtonDesc, control: ControlState)
 impl UiWidget for IconButtonDesc {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let s = self.size.max(self.rect.width()).max(26.0);
         Vec2::new(s, s)
@@ -881,6 +887,9 @@ pub fn emit_brand_badge(desc: &AppBrandBadgeDesc, symbol_glyphs: &[GlyphQuad]) -
 
 impl UiWidget for AppBrandBadgeDesc {
     type State = ();
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let s = self.size.max(20.0);
@@ -1174,6 +1183,9 @@ pub fn emit_feature_card(
 impl UiWidget for FeatureCardDesc {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(240.0), self.rect.height().max(84.0))
     }
@@ -1373,6 +1385,9 @@ pub fn emit_hero_backdrop(rect: Rect, desc: &HeroBackdropDesc) -> WidgetOutput {
 
 impl UiWidget for HeroBackdropDesc {
     type State = ();
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(1.0, 1.0)

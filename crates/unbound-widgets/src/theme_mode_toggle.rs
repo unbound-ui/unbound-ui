@@ -390,6 +390,9 @@ pub fn emit_theme_mode_toggle(
 impl UiWidget for ThemeModeToggleDesc {
     type State = ThemePreference;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+
     fn initial_state(&self) -> Self::State {
         self.preference
     }

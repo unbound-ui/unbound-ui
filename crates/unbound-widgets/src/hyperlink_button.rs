@@ -173,6 +173,9 @@ pub fn emit_hyperlink_button(
 impl UiWidget for HyperlinkButtonDesc {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Link };
+
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let measured = text_ctx.measure_line(&self.label, 14.0, 500);
         let w = (measured.x + 22.0).max(self.rect.width()).max(64.0);

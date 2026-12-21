@@ -303,6 +303,9 @@ pub fn emit_pivot_item(
 impl UiWidget for PivotDesc {
     type State = PivotState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::RovingGroup { orientation: unbound_input::RovingOrientation::Horizontal, activation: unbound_input::RovingActivation::FollowFocus };
+
     fn initial_state(&self) -> Self::State {
         PivotState::new(self.selected)
     }

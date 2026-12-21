@@ -1763,6 +1763,9 @@ impl CodeBlockDesc {
 impl UiWidget for CodeBlockDesc {
     type State = crate::code_block::CodeBlockState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::None };
+
     fn sync_state(&self, state: &mut Self::State) {
         state.highlight_cache.set_language(self.syntax_language());
     }

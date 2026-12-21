@@ -115,6 +115,9 @@ impl CompactToolbarButtonDesc {
 impl UiWidget for CompactToolbarButtonDesc {
     type State = ();
 
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let s = self.size.max(COMPACT_TOOLBAR_BUTTON_SIZE);
         Vec2::new(s, s)

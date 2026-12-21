@@ -578,6 +578,9 @@ pub fn apply_rich_suggestion(
 impl UiWidget for RichSuggestBoxDesc {
     type State = crate::search_box::SearchBoxState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::TextInput { ime_allowed: true };
+
     fn initial_state(&self) -> Self::State {
         crate::search_box::SearchBoxState::new()
     }

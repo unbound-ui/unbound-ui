@@ -252,7 +252,7 @@ pub fn emit_adaptive_grid_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
     let focus_visual = (state.focus_visible && !disabled)
         .then(|| crate::FocusVisualSpec::standard(desc.rect, CELL_RADIUS));
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit: (!disabled).then(|| {
@@ -267,14 +267,133 @@ pub fn emit_adaptive_grid_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
         focusable: !disabled,
         focus_visual,
         ..Default::default()
-    }
+    };
+    let grid_scope = unbound_input::derive_scope_id(unbound_input::FocusId::new(node), 0x4147_5601);
+    out.with_focus_scope(
+        unbound_input::FocusScope::new(grid_scope)
+            .with_enabled(!disabled)
+            .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+        |o| {
+            o.push_focus_node(
+                unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                    .with_enabled(!disabled)
+                    .with_activation(unbound_input::ActivationPolicy::Button)
+                    .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+            );
+        },
+    );
+    out
+}
+
+/// [`AdaptiveGridViewDesc`] 的持久化键盘焦点与选中状态。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AdaptiveGridViewState {
+    /// 当前焦点索引（逻辑 `ActiveDescendant`）。
+    pub focused_index: Option<usize>,
+    /// 当前选中索引。
+    pub selected_index: Option<usize>,
 }
 
 impl UiWidget for AdaptiveGridViewDesc {
-    type State = ();
+    type State = AdaptiveGridViewState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::RovingGroup {
+            orientation: unbound_input::RovingOrientation::Both,
+            activation: unbound_input::RovingActivation::ManualActivate,
+        };
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(240.0), self.rect.height().max(120.0))
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &crate::ergonomics::WidgetInputEvent,
+        _ctx: &crate::ergonomics::WidgetReduceCtx,
+    ) -> crate::ergonomics::WidgetReduceOutcome {
+        if self.disabled || self.items.is_empty() {
+            return crate::ergonomics::WidgetReduceOutcome::ignored();
+        }
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let rects = solve_adaptive_grid_cells(&desc);
+        let cols = rects
+            .first()
+            .map(|first| {
+                rects
+                    .iter()
+                    .filter(|r| (r.origin.y - first.origin.y).abs() < 0.5)
+                    .count()
+                    .max(1)
+            })
+            .unwrap_or(1);
+        match event {
+            crate::ergonomics::WidgetInputEvent::PointerDown { pos, .. } => {
+                for (idx, cell_r) in rects.iter().enumerate() {
+                    if cell_r.contains_point(*pos) {
+                        state.focused_index = Some(idx);
+                        state.selected_index = Some(idx);
+                        return crate::ergonomics::WidgetReduceOutcome::with_intent(
+                            crate::ergonomics::WidgetIntent::SelectIndex(idx),
+                        );
+                    }
+                }
+                crate::ergonomics::WidgetReduceOutcome::ignored()
+            }
+            crate::ergonomics::WidgetInputEvent::Command { id, .. } => {
+                let cmd = id.as_str();
+                let action = if cmd == unbound_input::commands::builtin_commands::NAV_LEFT {
+                    unbound_input::NavAction::Left
+                } else if cmd == unbound_input::commands::builtin_commands::NAV_RIGHT {
+                    unbound_input::NavAction::Right
+                } else if cmd == unbound_input::commands::builtin_commands::NAV_UP {
+                    unbound_input::NavAction::Up
+                } else if cmd == unbound_input::commands::builtin_commands::NAV_DOWN {
+                    unbound_input::NavAction::Down
+                } else if cmd == unbound_input::commands::builtin_commands::NAV_HOME {
+                    unbound_input::NavAction::Home
+                } else if cmd == unbound_input::commands::builtin_commands::NAV_END {
+                    unbound_input::NavAction::End
+                } else if cmd == unbound_input::commands::builtin_commands::NAV_CONFIRM {
+                    unbound_input::NavAction::Confirm
+                } else {
+                    return crate::ergonomics::WidgetReduceOutcome::ignored();
+                };
+                let outcome = unbound_input::step_nav(
+                    unbound_input::NavTopology::FixedGrid {
+                        columns: cols,
+                        wrap: false,
+                    },
+                    unbound_input::NavState {
+                        focused_index: state.focused_index.or(state.selected_index),
+                        selected_index: state.selected_index,
+                        count: self.items.len(),
+                        page_size: cols,
+                    },
+                    action,
+                    unbound_input::RovingActivation::ManualActivate,
+                    None,
+                );
+                state.focused_index = outcome.focused_index;
+                state.selected_index = outcome.selected_index;
+                if outcome.activated {
+                    let active = outcome.focused_index.unwrap_or(0);
+                    crate::ergonomics::WidgetReduceOutcome::with_intent(
+                        crate::ergonomics::WidgetIntent::Activate {
+                            sub_key: Some(active as u64),
+                        },
+                    )
+                } else if outcome.moved {
+                    crate::ergonomics::WidgetReduceOutcome::consumed()
+                } else {
+                    crate::ergonomics::WidgetReduceOutcome::ignored()
+                }
+            }
+            _ => crate::ergonomics::WidgetReduceOutcome::ignored(),
+        }
     }
 
     fn layout_transition_snapshot(
@@ -292,12 +411,12 @@ impl UiWidget for AdaptiveGridViewDesc {
         node: u64,
         rect: Rect,
         control: ControlState,
-        _state: &Self::State,
+        state: &Self::State,
         text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
-        crate::adaptive_grid_view::emit_adaptive_grid_view_with_shaper(
+        let mut out = crate::adaptive_grid_view::emit_adaptive_grid_view_with_shaper(
             node,
             &desc,
             control,
@@ -311,7 +430,19 @@ impl UiWidget for AdaptiveGridViewDesc {
                     AlignY::Top,
                 )
             },
-        )
+        );
+        if let Some(active_idx) = state.focused_index.or(state.selected_index) {
+            if let Some(a11y) = out.a11y.take() {
+                out.a11y = Some(a11y.with_active_descendant(
+                    unbound_input::derive_item_id(
+                        unbound_input::FocusId::new(node),
+                        active_idx as u64,
+                    )
+                    .raw(),
+                ));
+            }
+        }
+        out
     }
 }
 

@@ -9,6 +9,7 @@ use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
 use unbound_input::{
     CursorKind, FocusId, FocusNode, FocusScope, HitRegion, ScopeId, Shape, TextInputMode,
+    derive_focus_id, derive_item_id, derive_scope_id,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -1074,14 +1075,17 @@ pub fn emit_combobox_trigger(
     };
     if !effective_disabled && state.open {
         out.begin_focus_scope(
-            FocusScope::new(ScopeId::from_raw(node ^ 0x434F_4D4D_4F44))
+            FocusScope::new(derive_scope_id(FocusId::new(node), COMBOBOX_MODAL_SCOPE_SALT))
                 .with_shortcut_context(unbound_input::commands::builtin_contexts::MODAL),
         );
     }
     if !effective_disabled {
         out.begin_focus_scope(
-            FocusScope::new(ScopeId::from_raw(node ^ 0x434F_4D44_5250))
-                .with_shortcut_context(unbound_input::commands::builtin_contexts::DROPDOWN),
+            FocusScope::new(derive_scope_id(
+                FocusId::new(node),
+                COMBOBOX_DROPDOWN_SCOPE_SALT,
+            ))
+            .with_shortcut_context(unbound_input::commands::builtin_contexts::DROPDOWN),
         );
     }
     out.with_focus_scope(
@@ -1108,10 +1112,17 @@ pub fn emit_combobox_trigger(
     out
 }
 
+/// 组合框模态作用域派生盐值（替代手写 XOR 魔数）。
+const COMBOBOX_MODAL_SCOPE_SALT: u64 = 0x0001_0001;
+/// 组合框下拉作用域派生盐值（替代手写 XOR 魔数）。
+const COMBOBOX_DROPDOWN_SCOPE_SALT: u64 = 0x0001_0002;
+/// 组合框内部输入节点派生盐值（替代手写 XOR 魔数）。
+const COMBOBOX_INPUT_NODE_SALT: u64 = 0x0001_0003;
+
 /// 生成 [`ComboboxDesc`] 展开过滤/编辑态下内部输入节点的确定性焦点键。
 #[must_use]
 pub const fn combobox_input_node(node: u64) -> u64 {
-    node ^ 0x434F_4D42_494E
+    derive_focus_id(FocusId::new(node), COMBOBOX_INPUT_NODE_SALT).raw()
 }
 
 /// 发射弹出列表。浮层条目由调用方持有；超限时自动接入 [`ScrollableArea`]（[`ScrollPersistence::Ephemeral`]）。
@@ -1230,7 +1241,18 @@ pub fn emit_combobox_popup_with_placement(
         .expanded(state.open)
         .with_size_of_set(state.filtered.len());
     if let Some(hl) = state.highlighted {
-        a11y = a11y.with_active_descendant(overlay_key ^ 0x4F50_5400 ^ (hl as u64));
+        // 过滤态下仅当高亮索引仍位于 filtered 中（或作为位置索引可映射）时才发布 active_descendant，
+        // 避免与真实选项 item_key 错位。
+        let active_item_index = if state.filtered.contains(&hl) {
+            Some(hl)
+        } else {
+            state.filtered.get(hl).copied()
+        };
+        if let Some(active_idx) = active_item_index {
+            a11y = a11y.with_active_descendant(
+                derive_item_id(FocusId::new(overlay_key), active_idx as u64).raw(),
+            );
+        }
     }
     overlay.a11y.push((overlay_key, a11y));
     let total_filtered = state.filtered.len();
@@ -1239,7 +1261,7 @@ pub fn emit_combobox_popup_with_placement(
         let item = &desc.items[index];
         let y = list_viewport.origin.y + pos as f32 * COMBO_ROW - scroll_y;
         let item_rect = Rect::new(list_viewport.origin.x, y, list_viewport.size.x, COMBO_ROW);
-        let item_key = overlay_key ^ 0x4F50_5400 ^ (index as u64);
+        let item_key = derive_item_id(FocusId::new(overlay_key), index as u64).raw();
         let item_label = if item.label.is_empty() {
             format!("Option {}", pos + 1)
         } else {
@@ -1287,6 +1309,9 @@ impl ComboboxDesc {
 
 impl UiWidget for ComboboxDesc {
     type State = crate::combobox::ComboboxState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::TextInput { ime_allowed: true };
 
     fn layout_transition_snapshot(
         &self,

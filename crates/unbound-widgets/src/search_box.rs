@@ -2653,6 +2653,9 @@ fn search_box_pointer_byte_offset(
 impl UiWidget for SearchBoxDesc {
     type State = crate::search_box::SearchBoxState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::TextInput { ime_allowed: true };
+
     fn claims_pointer_drag(&self) -> bool {
         true
     }

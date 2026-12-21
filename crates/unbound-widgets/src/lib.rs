@@ -1360,8 +1360,8 @@ pub use drawer::{
     emit_drawer,
 };
 pub use ergonomics::{
-    AlignX, AlignY, PointerModifiers, TextCtx, UiWidget, WidgetEventHandling, WidgetInputEvent,
-    WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome, WidgetTickOutcome,
+    AlignX, AlignY, FocusContract, PointerModifiers, TextCtx, UiWidget, WidgetEventHandling,
+    WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome, WidgetTickOutcome,
 };
 pub use file_drop::{FileDropDesc, FileDropState, drop_point, emit_file_drop};
 pub use form::{

@@ -1990,6 +1990,9 @@ fn emit_path_picker_drop_zone_with_lines(
 impl UiWidget for PathPickerDropZoneDesc {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+
     fn reduce(
         &self,
         _state: &mut Self::State,
@@ -2208,6 +2211,9 @@ fn emit_path_picker_standby_outline_rect(
 
 impl UiWidget for PathPickerStandbyOutlineDesc {
     type State = ();
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
 
     fn reduce(
         &self,

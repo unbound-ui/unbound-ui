@@ -221,6 +221,9 @@ impl TransferStageState {
 impl UiWidget for TransferStageDesc {
     type State = TransferStageState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(
             self.rect.width().max(TRANSFER_STAGE_MIN_WIDTH),

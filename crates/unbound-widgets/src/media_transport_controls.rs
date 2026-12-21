@@ -2488,6 +2488,9 @@ fn emit_fullscreen_glyph(
 impl UiWidget for MediaProgressBarDesc {
     type State = crate::media_transport_controls::MediaProgressBarState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::None };
+
     fn claims_pointer_drag(&self) -> bool {
         true
     }
@@ -2598,6 +2601,9 @@ impl UiWidget for MediaProgressBarDesc {
 
 impl UiWidget for MediaTransportControlsDesc {
     type State = crate::media_transport_controls::MediaTransportControlsState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::RovingGroup { orientation: unbound_input::RovingOrientation::Horizontal, activation: unbound_input::RovingActivation::ManualActivate };
 
     fn claims_pointer_drag(&self) -> bool {
         true

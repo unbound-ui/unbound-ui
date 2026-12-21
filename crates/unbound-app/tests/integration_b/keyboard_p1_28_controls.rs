@@ -31,6 +31,9 @@ struct CopyButtonWidget(CopyButtonDesc);
 impl UiWidget for CopyButtonWidget {
     type State = ();
 
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         self.0.rect.size
     }
@@ -64,6 +67,9 @@ impl UiWidget for CopyButtonWidget {
 struct RadioButtonsWidget(RadioButtonsDesc);
 impl UiWidget for RadioButtonsWidget {
     type State = usize;
+
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::RovingGroup { orientation: unbound_input::RovingOrientation::Horizontal, activation: unbound_input::RovingActivation::FollowFocus };
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         self.0.rect.size
@@ -107,6 +113,9 @@ struct BreadcrumbWidget(BreadcrumbDesc);
 impl UiWidget for BreadcrumbWidget {
     type State = ();
 
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::RovingGroup { orientation: unbound_input::RovingOrientation::Horizontal, activation: unbound_input::RovingActivation::ManualActivate };
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         self.0.rect.size
     }
@@ -145,6 +154,9 @@ impl UiWidget for BreadcrumbWidget {
 struct ToolbarWidget(ToolbarDesc);
 impl UiWidget for ToolbarWidget {
     type State = ToolbarState;
+
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::RovingGroup { orientation: unbound_input::RovingOrientation::Horizontal, activation: unbound_input::RovingActivation::ManualActivate };
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         self.0.rect.size
@@ -188,6 +200,9 @@ struct CollapsibleWidget(CollapsibleDesc);
 impl UiWidget for CollapsibleWidget {
     type State = ();
 
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         self.0.rect.size
     }
@@ -221,6 +236,9 @@ impl UiWidget for CollapsibleWidget {
 struct AccordionWidget(AccordionDesc);
 impl UiWidget for AccordionWidget {
     type State = ();
+
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::RovingGroup { orientation: unbound_input::RovingOrientation::Vertical, activation: unbound_input::RovingActivation::ManualActivate };
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         self.0.rect.size
@@ -256,6 +274,9 @@ impl UiWidget for AccordionWidget {
 struct ListBoxWidget(ListBoxDesc);
 impl UiWidget for ListBoxWidget {
     type State = Option<usize>;
+
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::VirtualCollection { kind: unbound_input::VirtualCollectionKind::List };
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         self.0.rect.size
@@ -300,6 +321,9 @@ impl UiWidget for ListBoxWidget {
 struct GridViewWidget(GridViewDesc);
 impl UiWidget for GridViewWidget {
     type State = Option<usize>;
+
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::RovingGroup { orientation: unbound_input::RovingOrientation::Both, activation: unbound_input::RovingActivation::FollowFocus };
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         self.0.rect.size

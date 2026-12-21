@@ -149,6 +149,9 @@ impl AnimatedIconState {
 impl UiWidget for AnimatedIconDesc {
     type State = AnimatedIconState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(24.0), self.rect.height().max(24.0))
     }

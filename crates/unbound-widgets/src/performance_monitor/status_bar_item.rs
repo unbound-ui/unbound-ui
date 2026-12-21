@@ -1221,6 +1221,9 @@ where
 impl UiWidget for PerfStatusBarItemDesc {
     type State = PerfStatusBarItemState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let summary = self.resolved_summary();
         let measured = text_ctx.measure_line(&summary, self.style.font_size, 500);

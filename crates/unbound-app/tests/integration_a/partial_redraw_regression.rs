@@ -25,6 +25,9 @@ struct MovingBoxWidget {
 impl UiWidget for MovingBoxWidget {
     type State = ();
 
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::Decorative;
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(64.0, 48.0)
     }
@@ -234,6 +237,9 @@ struct ChangingPrimCountState {
 
 impl UiWidget for ChangingPrimCountWidget {
     type State = ChangingPrimCountState;
+
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::Decorative;
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(48.0, 48.0)

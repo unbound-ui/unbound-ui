@@ -239,46 +239,58 @@ pub fn reduce_grid_view_command(
     if desc.disabled || total == 0 {
         return WidgetReduceOutcome::ignored();
     }
-    let cols = desc.columns.max(1);
-    let page = cols.saturating_mul(desc.rows.clamp(1, 4));
     let cmd = id.as_str();
-    if cmd == unbound_input::commands::builtin_commands::NAV_LEFT {
-        let next = selected.map_or(0, |cur| cur.saturating_sub(1));
-        *selected = Some(next);
-        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+    let action = if cmd == unbound_input::commands::builtin_commands::NAV_LEFT {
+        unbound_input::NavAction::Left
     } else if cmd == unbound_input::commands::builtin_commands::NAV_RIGHT {
-        let next = selected.map_or(0, |cur| (cur + 1).min(total - 1));
-        *selected = Some(next);
-        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        unbound_input::NavAction::Right
     } else if cmd == unbound_input::commands::builtin_commands::NAV_UP {
-        let next = selected.map_or(0, |cur| cur.saturating_sub(cols));
-        *selected = Some(next);
-        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        unbound_input::NavAction::Up
     } else if cmd == unbound_input::commands::builtin_commands::NAV_DOWN {
-        let next = selected.map_or(0, |cur| (cur + cols).min(total - 1));
-        *selected = Some(next);
-        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        unbound_input::NavAction::Down
     } else if cmd == unbound_input::commands::builtin_commands::NAV_HOME {
-        *selected = Some(0);
-        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(0))
+        unbound_input::NavAction::Home
     } else if cmd == unbound_input::commands::builtin_commands::NAV_END {
-        let last = total - 1;
-        *selected = Some(last);
-        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(last))
+        unbound_input::NavAction::End
     } else if cmd == unbound_input::commands::builtin_commands::NAV_PAGE_UP {
-        let next = selected.map_or(0, |cur| cur.saturating_sub(page));
-        *selected = Some(next);
-        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        unbound_input::NavAction::PageUp
     } else if cmd == unbound_input::commands::builtin_commands::NAV_PAGE_DOWN {
-        let next = selected.map_or(0, |cur| (cur + page).min(total - 1));
-        *selected = Some(next);
-        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+        unbound_input::NavAction::PageDown
     } else if cmd == unbound_input::commands::builtin_commands::NAV_CONFIRM {
-        let active = selected.unwrap_or(0).min(total - 1);
-        *selected = Some(active);
+        unbound_input::NavAction::Confirm
+    } else {
+        return WidgetReduceOutcome::ignored();
+    };
+    let cols = desc.columns.max(1);
+    let page_size = cols.saturating_mul(desc.rows.clamp(1, 4));
+    let initial_focus = if action == unbound_input::NavAction::Confirm {
+        Some(selected.unwrap_or(0).min(total - 1))
+    } else {
+        *selected
+    };
+    let outcome = unbound_input::step_nav(
+        unbound_input::NavTopology::FixedGrid {
+            columns: cols,
+            wrap: false,
+        },
+        unbound_input::NavState {
+            focused_index: initial_focus,
+            selected_index: *selected,
+            count: total,
+            page_size,
+        },
+        action,
+        unbound_input::RovingActivation::FollowFocus,
+        None,
+    );
+    *selected = outcome.selected_index.or(outcome.focused_index);
+    if outcome.activated {
+        let active = outcome.focused_index.unwrap_or(0);
         WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
             sub_key: Some(active as u64),
         })
+    } else if let Some(next) = outcome.selected_index.or(outcome.focused_index) {
+        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
     } else {
         WidgetReduceOutcome::ignored()
     }
@@ -448,6 +460,9 @@ pub fn emit_grid_view(
 
 impl UiWidget for GridViewDesc {
     type State = Option<usize>;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::RovingGroup { orientation: unbound_input::RovingOrientation::Both, activation: unbound_input::RovingActivation::FollowFocus };
 
     fn initial_state(&self) -> Self::State {
         self.selected

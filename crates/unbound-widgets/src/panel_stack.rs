@@ -1889,6 +1889,9 @@ pub fn emit_panel_stack_header(
 impl UiWidget for PanelStackHeaderWidget {
     type State = PanelStackHeaderState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let pad_x = self.density.horizontal_padding();
         let font_size = self.density.title_font_size();

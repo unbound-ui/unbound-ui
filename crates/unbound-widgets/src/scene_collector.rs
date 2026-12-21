@@ -262,6 +262,7 @@ impl OverlaySurface {
             a11y,
             sub_a11y,
             focusable,
+            focus_contract,
             text_input_mode,
             focus_emits,
             focus_visual,
@@ -290,7 +291,9 @@ impl OverlaySurface {
             FocusEmit::Node(node) => node.id == FocusId::new(child_key),
             FocusEmit::EndScope => false,
         });
-        if focusable && !root_emitted {
+        // 显式声明了 focus_contract（含 Decorative）的控件不再静默补发无策略裸 FocusNode；
+        // 仅保留尚未迁移自由函数（focus_contract == None）的兼容安全回退。
+        if focusable && !root_emitted && focus_contract.is_none() {
             self.focus_emits.push(FocusEmit::Node(
                 FocusNode::new(FocusId::new(child_key)).with_text_input(text_input_mode),
             ));
@@ -349,7 +352,8 @@ impl OverlaySurface {
             FocusEmit::Node(node) => node.id == FocusId::new(key),
             FocusEmit::EndScope => false,
         });
-        if output.focusable && !root_emitted {
+        // 显式声明了 focus_contract（含 Decorative）的控件不再静默补发无策略裸 FocusNode。
+        if output.focusable && !root_emitted && output.focus_contract.is_none() {
             focus_emits.push(FocusEmit::Node(
                 FocusNode::new(FocusId::new(key)).with_text_input(output.text_input_mode),
             ));
@@ -460,6 +464,8 @@ pub struct WidgetOutput {
     pub sub_a11y: smallvec::SmallVec<[(u64, A11yNode); 4]>,
     /// 控件是否参与键盘 Tab 顺序。
     pub focusable: bool,
+    /// 控件显式声明的焦点角色契约（`None` 表示尚未迁移自由函数的兼容回退路径）。
+    pub focus_contract: Option<crate::ergonomics::FocusContract>,
     /// 控件根节点聚焦时的文本输入与 IME 模式（默认 [`TextInputMode::None`]）。
     pub text_input_mode: TextInputMode,
     /// 声明式焦点树发射指令（作用域与子节点，由 [`SceneCollector`] 收集并写入 [`FocusTree`]）。
@@ -496,6 +502,7 @@ impl Default for WidgetOutput {
             a11y: None,
             sub_a11y: smallvec::SmallVec::new(),
             focusable: false,
+            focus_contract: None,
             text_input_mode: TextInputMode::None,
             focus_emits: smallvec::SmallVec::new(),
             focus_visual: None,
@@ -595,6 +602,13 @@ impl WidgetOutput {
     /// 登记一条绑定到 `primitives[spec.prim_index]` 的外扩选框规格（ADR-0124）。
     pub fn record_outset_outline(&mut self, spec: OutsetOutlineSpec) -> &mut Self {
         self.outset_outlines.push(spec);
+        self
+    }
+
+    /// 显式标注本控件输出的焦点角色契约。
+    #[must_use]
+    pub fn with_focus_contract(mut self, contract: crate::ergonomics::FocusContract) -> Self {
+        self.focus_contract = Some(contract);
         self
     }
 
@@ -771,6 +785,9 @@ impl WidgetOutput {
             self.text_input_mode = other.text_input_mode;
         }
         self.focusable |= other.focusable;
+        if self.focus_contract.is_none() {
+            self.focus_contract = other.focus_contract;
+        }
         self.focus_emits.extend(other.focus_emits);
         if other.focus_visual.is_some() {
             self.focus_visual = other.focus_visual;
@@ -3532,7 +3549,9 @@ impl SceneCollector {
             FocusEmit::Node(node) => node.id == FocusId::new(span_key),
             FocusEmit::EndScope => false,
         });
-        if output.focusable && !root_emitted {
+        // 显式声明了 focus_contract（含 Decorative）的控件不再静默补发无策略裸 FocusNode；
+        // 仅保留尚未迁移自由函数（focus_contract == None）的兼容安全回退。
+        if output.focusable && !root_emitted && output.focus_contract.is_none() {
             if span_key != 0 {
                 self.hit_owners.push((span_key, owner_key));
             }

@@ -1977,6 +1977,9 @@ fn rgba_outlined(
 impl UiWidget for WorkspaceTabStripWidget {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::RovingGroup { orientation: unbound_input::RovingOrientation::Horizontal, activation: unbound_input::RovingActivation::ManualActivate };
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let h = if self.fused_style {
             TITLE_BAR_FUSED_HEIGHT
@@ -2769,6 +2772,9 @@ impl WorkspacePaneFrameWidget {
 impl UiWidget for WorkspacePaneFrameWidget {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(1.0, 1.0)
     }
@@ -3066,6 +3072,9 @@ impl WorkspaceDockingPreviewWidget {
 impl UiWidget for WorkspaceDockingPreviewWidget {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(1.0, 1.0)
     }
@@ -3184,6 +3193,9 @@ impl Default for WorkspaceContentOverlayScrim {
 
 impl UiWidget for WorkspaceContentOverlayScrim {
     type State = ();
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::OverlayHost;
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(1.0, 1.0)
@@ -3393,6 +3405,9 @@ impl ColorGroupEditorPopoverWidget {
 
 impl UiWidget for ColorGroupEditorPopoverWidget {
     type State = ();
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::OverlayHost;
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(

@@ -497,48 +497,56 @@ pub fn reduce_list_box_command(
     if desc.disabled || desc.items.is_empty() {
         return WidgetReduceOutcome::ignored();
     }
+    let cmd = id.as_str();
+    let action = if cmd == unbound_input::commands::builtin_commands::NAV_UP {
+        unbound_input::NavAction::Up
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_DOWN {
+        unbound_input::NavAction::Down
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_HOME {
+        unbound_input::NavAction::Home
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_END {
+        unbound_input::NavAction::End
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_PAGE_UP {
+        unbound_input::NavAction::PageUp
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_PAGE_DOWN {
+        unbound_input::NavAction::PageDown
+    } else if cmd == unbound_input::commands::builtin_commands::NAV_CONFIRM {
+        unbound_input::NavAction::Confirm
+    } else {
+        return WidgetReduceOutcome::ignored();
+    };
     let len = desc.items.len();
-    let page = (desc.rect.height() / desc.row_height.max(1.0))
+    let page_size = (desc.rect.height() / desc.row_height.max(1.0))
         .floor()
         .max(1.0) as usize;
-    let cmd = id.as_str();
-    if cmd == unbound_input::commands::builtin_commands::NAV_UP {
-        let next = match *selected {
-            Some(cur) => cur.saturating_sub(1),
-            None => len.saturating_sub(1),
-        };
-        *selected = Some(next);
-        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
-    } else if cmd == unbound_input::commands::builtin_commands::NAV_DOWN {
-        let next = match *selected {
-            Some(cur) => (cur + 1).min(len - 1),
-            None => 0,
-        };
-        *selected = Some(next);
-        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
-    } else if cmd == unbound_input::commands::builtin_commands::NAV_HOME {
-        *selected = Some(0);
-        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(0))
-    } else if cmd == unbound_input::commands::builtin_commands::NAV_END {
-        let last = len - 1;
-        *selected = Some(last);
-        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(last))
-    } else if cmd == unbound_input::commands::builtin_commands::NAV_PAGE_UP {
-        let cur = selected.unwrap_or(0);
-        let next = cur.saturating_sub(page);
-        *selected = Some(next);
-        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
-    } else if cmd == unbound_input::commands::builtin_commands::NAV_PAGE_DOWN {
-        let cur = selected.unwrap_or(0);
-        let next = (cur + page).min(len - 1);
-        *selected = Some(next);
-        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
-    } else if cmd == unbound_input::commands::builtin_commands::NAV_CONFIRM {
-        let active = selected.unwrap_or(0).min(len - 1);
-        *selected = Some(active);
+    let initial_focus = if action == unbound_input::NavAction::Confirm {
+        Some(selected.unwrap_or(0).min(len - 1))
+    } else {
+        *selected
+    };
+    let outcome = unbound_input::step_nav(
+        unbound_input::NavTopology::VirtualCollection {
+            kind: unbound_input::VirtualCollectionKind::List,
+            wrap: false,
+        },
+        unbound_input::NavState {
+            focused_index: initial_focus,
+            selected_index: *selected,
+            count: len,
+            page_size,
+        },
+        action,
+        unbound_input::RovingActivation::FollowFocus,
+        None,
+    );
+    *selected = outcome.selected_index.or(outcome.focused_index);
+    if outcome.activated {
+        let active = outcome.focused_index.unwrap_or(0);
         WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
             sub_key: Some(active as u64),
         })
+    } else if let Some(next) = outcome.selected_index.or(outcome.focused_index) {
+        WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
     } else {
         WidgetReduceOutcome::ignored()
     }
@@ -1515,6 +1523,9 @@ pub fn filter_list_box_items(
 
 impl UiWidget for ListBoxDesc {
     type State = crate::list_box::ListBoxState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::VirtualCollection { kind: unbound_input::VirtualCollectionKind::List };
 
     fn initial_state(&self) -> Self::State {
         let mut st = crate::list_box::ListBoxState::new();
