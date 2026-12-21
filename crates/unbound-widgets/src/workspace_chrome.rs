@@ -81,8 +81,11 @@ pub const WORKSPACE_TAB_MIN_WIDTH: f32 = TAB_MIN_WIDTH;
 /// 标签栏单标签最大宽度钳制值（240dp）。
 pub const WORKSPACE_TAB_MAX_WIDTH: f32 = TAB_MAX_WIDTH;
 
-/// 固定标签（Pinned Tab）的紧凑宽度（逻辑像素）。
+/// 固定标签（Pinned Tab）的最小/纯图标紧凑宽度（逻辑像素）。
 pub const WORKSPACE_PINNED_TAB_WIDTH: f32 = 56.0;
+
+/// 固定标签（Pinned Tab）带标题时的自适应最大宽度（逻辑像素）。
+const WORKSPACE_PINNED_TAB_MAX_WIDTH: f32 = 132.0;
 
 /// 固定标签区与普通标签区之间的垂直分隔线槽宽（含两侧留白，逻辑像素）。
 pub const WORKSPACE_PINNED_DIVIDER_GAP: f32 = 9.0;
@@ -90,8 +93,8 @@ pub const WORKSPACE_PINNED_DIVIDER_GAP: f32 = 9.0;
 /// 水平标签条内色彩组胶囊头最小宽度（无标题纯色圆点胶囊，逻辑像素）。
 pub const WORKSPACE_COLOR_GROUP_HEADER_MIN_WIDTH: f32 = 24.0;
 
-/// 水平标签条内色彩组胶囊头最大宽度（带标题胶囊，逻辑像素）。
-pub const WORKSPACE_COLOR_GROUP_HEADER_MAX_WIDTH: f32 = 112.0;
+/// 水平标签条内色彩组胶囊头最大宽度（带标题胶囊，逻辑像素，兼容 CJK 中文标题）。
+pub const WORKSPACE_COLOR_GROUP_HEADER_MAX_WIDTH: f32 = 168.0;
 
 /// 水平标签条内色彩组胶囊头右侧间距（逻辑像素）。
 pub const WORKSPACE_COLOR_GROUP_HEADER_GAP: f32 = 4.0;
@@ -832,7 +835,51 @@ pub enum WorkspaceTabStripHit {
     AddDropdownButton,
 }
 
-/// 估算水平标签条内单个色彩组胶囊头的紧凑宽度。
+/// 判断字符是否为 CJK / 全角宽字符（按 13.5px 估算宽度）。
+fn is_wide_cjk_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x1100..=0x115F
+            | 0x2E80..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x2FFFD
+            | 0x30000..=0x3FFFD
+    )
+}
+
+/// 按字符类型估算单行文本宽度（全角/CJK/宽字符按 13.5px，ASCII/窄字符按 7.2px）。
+fn estimate_cjk_aware_text_width(text: &str) -> f32 {
+    text.chars()
+        .map(|ch| if is_wide_cjk_char(ch) { 13.5 } else { 7.2 })
+        .sum()
+}
+
+/// 估算固定标签（Pinned Tab）的自适应宽度：
+/// - 空标题（纯图标）保持 [`WORKSPACE_PINNED_TAB_WIDTH`]（56.0）；
+/// - 有标题时按「左内边距 + 图标（若有）+ CJK 感知标题估算宽度 + 右内边距」计算，钳制于 `[56.0, 132.0]`。
+fn estimate_pinned_tab_width(item: &WorkspaceTabVisualItem) -> f32 {
+    let trimmed = item.title.trim();
+    if trimmed.is_empty() {
+        return WORKSPACE_PINNED_TAB_WIDTH;
+    }
+    let left_pad = SHELL_CHROME_ICON_LEFT_INSET;
+    let icon_w = if item.icon != WidgetIcon::None {
+        SHELL_CHROME_ICON_SIZE + SHELL_CHROME_ICON_LABEL_GAP
+    } else {
+        0.0
+    };
+    let title_w = estimate_cjk_aware_text_width(trimmed);
+    let right_pad = 12.0;
+    (left_pad + icon_w + title_w + right_pad)
+        .clamp(WORKSPACE_PINNED_TAB_WIDTH, WORKSPACE_PINNED_TAB_MAX_WIDTH)
+}
+
+/// 估算水平标签条内单个色彩组胶囊头的紧凑宽度（支持 CJK 中文标题）。
 fn estimate_color_group_header_width(title: &str, collapsed: bool, member_count: usize) -> f32 {
     let trimmed = title.trim();
     if trimmed.is_empty() {
@@ -842,7 +889,7 @@ fn estimate_color_group_header_width(title: &str, collapsed: bool, member_count:
             WORKSPACE_COLOR_GROUP_HEADER_MIN_WIDTH
         }
     } else {
-        let char_w = trimmed.chars().count() as f32 * 6.8;
+        let char_w = estimate_cjk_aware_text_width(trimmed);
         let extra = if collapsed { 36.0 } else { 24.0 };
         (char_w + extra).clamp(
             WORKSPACE_COLOR_GROUP_HEADER_MIN_WIDTH + 12.0,
@@ -891,7 +938,18 @@ impl WorkspaceTabStripLayout {
         let tab_list_reserve = WORKSPACE_TAB_LIST_BUTTON_WIDTH + WORKSPACE_STRIP_BUTTON_GAP;
         let avail_without_overflow = (bounds.size.x - tab_list_reserve - add_reserve).max(0.0);
         let count = items.len();
+        let pinned_widths: Vec<f32> = items
+            .iter()
+            .map(|item| {
+                if item.pinned {
+                    estimate_pinned_tab_width(item).min(min_w)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
         let pinned_count = items.iter().filter(|item| item.pinned).count();
+        let pinned_total_w: f32 = pinned_widths.iter().sum();
 
         // 扫描连续的色彩组区块，记录组首下标、成员数、是否包含激活标签与胶囊头宽度。
         let mut color_runs: Vec<ColorGroupRun<'_>> = Vec::new();
@@ -949,19 +1007,18 @@ impl WorkspaceTabStripLayout {
         let pinned_divider_after_index = items
             .windows(2)
             .rposition(|pair| pair[0].pinned && !pair[1].pinned);
-        let pinned_w = WORKSPACE_PINNED_TAB_WIDTH.min(min_w);
         let divider_w = if pinned_divider_after_index.is_some() {
             WORKSPACE_PINNED_DIVIDER_GAP
         } else {
             0.0
         };
 
-        // 先判断是否在目标宽度下限下发生溢出（固定标签采用更紧凑的 `pinned_w`）。
+        // 先判断是否在目标宽度下限下发生溢出（固定标签按标题自适应紧凑宽度计算）。
         let required_regular_min_w = match sizing.mode {
             TabWidthModePreference::Adaptive => min_w,
             TabWidthModePreference::Fixed => fixed_w,
         };
-        let min_total = pinned_count as f32 * pinned_w
+        let min_total = pinned_total_w
             + divider_w
             + headers_total_w
             + visible_regular_count as f32 * required_regular_min_w;
@@ -983,11 +1040,10 @@ impl WorkspaceTabStripLayout {
             - scroll_right_reserve
             - add_reserve)
             .max(0.0);
-        let regular_avail_w =
-            (viewport_w - pinned_count as f32 * pinned_w - divider_w - headers_total_w).max(0.0);
+        let regular_avail_w = (viewport_w - pinned_total_w - divider_w - headers_total_w).max(0.0);
         let effective_tab_width = if visible_regular_count == 0 {
             if pinned_count > 0 {
-                pinned_w
+                pinned_total_w / pinned_count as f32
             } else {
                 match sizing.mode {
                     TabWidthModePreference::Adaptive => max_w,
@@ -1002,7 +1058,7 @@ impl WorkspaceTabStripLayout {
                 TabWidthModePreference::Fixed => fixed_w.min(viewport_w),
             }
         };
-        let total_content_width = pinned_count as f32 * pinned_w
+        let total_content_width = pinned_total_w
             + divider_w
             + headers_total_w
             + visible_regular_count as f32 * effective_tab_width;
@@ -1067,7 +1123,7 @@ impl WorkspaceTabStripLayout {
                 close_rects.push(None);
             } else {
                 let item_w = if item.pinned {
-                    pinned_w
+                    pinned_widths[index]
                 } else {
                     effective_tab_width
                 };
@@ -1873,7 +1929,8 @@ fn emit_tab_close_glyph(
     );
 }
 
-/// 在固定标签左侧绘制紧凑图钉几何标识。
+/// 在固定标签左侧绘制紧凑图钉几何标识（仅保留供单测几何验证使用）。
+#[cfg(test)]
 fn emit_tab_pin_glyph(
     origin_x: f32,
     center_y: f32,
@@ -2277,34 +2334,12 @@ impl UiWidget for WorkspaceTabStripWidget {
                 out.primitives.push(nested_bar);
             }
 
-            // 左侧前置装饰槽：固定图钉标识 / 嵌套工作台图标 / 未保存修改圆点 / 16×16 WidgetIcon。
+            // 左侧前置装饰槽：嵌套工作台图标 / 未保存修改圆点 / 16×16 WidgetIcon。
+            // 固定标签通过左侧独立分区、垂直分隔线及无关闭按钮表达固定语义，不再绘制冗余小图钉。
             let card_cy = card_rect.origin.y + card_rect.size.y * 0.5;
-            let mut content_left = card_rect.origin.x
-                + if item.pinned {
-                    7.0
-                } else {
-                    SHELL_CHROME_ICON_LEFT_INSET
-                };
+            let mut content_left = card_rect.origin.x + SHELL_CHROME_ICON_LEFT_INSET;
             let mut content_right = strip_layout.close_rects[index]
                 .map_or(card_rect.max().x - 8.0, |c| c.origin.x - 4.0);
-
-            if item.pinned && card_rect.size.x >= 20.0 {
-                let pin_token = if item.active {
-                    Token::PRIMARY
-                } else {
-                    Token::TEXT_SECONDARY
-                };
-                emit_tab_pin_glyph(
-                    content_left,
-                    card_cy,
-                    pin_token,
-                    text_z,
-                    opacity,
-                    &mut out.primitives,
-                    &mut out.payloads,
-                );
-                content_left += 13.0;
-            }
 
             if item.is_nested && content_left + 13.0 <= content_right {
                 let icon_rect = Rect::new(content_left, card_cy - 5.5, 11.0, 11.0);
@@ -3885,8 +3920,8 @@ mod tests {
             false,
             false,
         );
-        assert!((layout.tab_rects[0].size.x - WORKSPACE_PINNED_TAB_WIDTH).abs() < 1e-4);
-        assert!((layout.tab_rects[1].size.x - WORKSPACE_PINNED_TAB_WIDTH).abs() < 1e-4);
+        assert!((layout.tab_rects[0].size.x - estimate_pinned_tab_width(&items[0])).abs() < 1e-4);
+        assert!((layout.tab_rects[1].size.x - estimate_pinned_tab_width(&items[1])).abs() < 1e-4);
         assert!(layout.tab_rects[2].size.x >= WORKSPACE_TAB_MIN_WIDTH);
         assert!(layout.close_rects[0].is_none());
         assert!(layout.close_rects[1].is_none());
@@ -3897,6 +3932,76 @@ mod tests {
             .expect("divider between last pinned and first regular tab");
         assert!(divider.origin.x >= layout.tab_rects[1].max().x);
         assert!(divider.max().x <= layout.tab_rects[2].origin.x);
+    }
+
+    #[test]
+    fn pinned_tab_and_color_group_header_support_cjk_widths_without_truncation() {
+        let icon_only = WorkspaceTabVisualItem {
+            slot_id: 1,
+            title: "   ".to_owned(),
+            active: false,
+            pinned: true,
+            closable: false,
+            is_nested: false,
+            dirty: false,
+            badge: None,
+            color_group: None,
+            opacity: 1.0,
+            icon: WidgetIcon::Fluent(unbound_icons::FluentIcon::Home),
+            icon_badge: None,
+            border_highlight: None,
+        };
+        let cjk_pinned = WorkspaceTabVisualItem {
+            slot_id: 2,
+            title: "启动台".to_owned(), // lang-ok: CJK width estimation test
+            active: true,
+            pinned: true,
+            closable: false,
+            is_nested: false,
+            dirty: false,
+            badge: None,
+            color_group: None,
+            opacity: 1.0,
+            icon: WidgetIcon::Fluent(unbound_icons::FluentIcon::Home),
+            icon_badge: None,
+            border_highlight: None,
+        };
+        let items = vec![
+            icon_only,
+            cjk_pinned,
+            WorkspaceTabVisualItem::new(3, "Main"),
+        ];
+        let layout = WorkspaceTabStripLayout::compute(
+            Rect::new(0.0, 0.0, 720.0, 36.0),
+            &items,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            false,
+        );
+        // 纯图标固定标签保持紧凑宽度 56.0。
+        assert!((layout.tab_rects[0].size.x - WORKSPACE_PINNED_TAB_WIDTH).abs() < 1e-4);
+        // 带图标的中文固定标签 "启动台" 必须获得足以完整容纳 [图标 启动台] 的宽度且不超过 132.0。
+        let cjk_w = layout.tab_rects[1].size.x;
+        let required_cjk_w = SHELL_CHROME_ICON_LEFT_INSET
+            + SHELL_CHROME_ICON_SIZE
+            + SHELL_CHROME_ICON_LABEL_GAP
+            + 3.0 * 13.5
+            + 8.0;
+        assert!(
+            cjk_w >= required_cjk_w && cjk_w <= WORKSPACE_PINNED_TAB_MAX_WIDTH,
+            "expected CJK pinned tab width in [{required_cjk_w}, {WORKSPACE_PINNED_TAB_MAX_WIDTH}], got {cjk_w}"
+        );
+
+        // 色彩组胶囊中文标题 "工作台"、"调试会话" 估算宽度必须足够容纳全文。
+        let work_expanded = estimate_color_group_header_width("工作台", false, 2); // lang-ok: CJK width estimation test
+        let debug_expanded = estimate_color_group_header_width("调试会话", false, 2); // lang-ok: CJK width estimation test
+        let debug_collapsed = estimate_color_group_header_width("调试会话", true, 2); // lang-ok: CJK width estimation test
+        assert!(work_expanded >= 3.0 * 13.5 + 24.0);
+        assert!(debug_expanded >= 4.0 * 13.5 + 24.0);
+        assert!(debug_collapsed >= 4.0 * 13.5 + 36.0);
+        assert!(debug_collapsed <= WORKSPACE_COLOR_GROUP_HEADER_MAX_WIDTH);
     }
 
     #[test]
@@ -4406,11 +4511,11 @@ mod tests {
         assert!(layout.scroll_left_button_rect.is_some());
         assert!(layout.scroll_right_button_rect.is_some());
         assert!((layout.effective_tab_width - 140.0).abs() < 1e-4);
-        assert!((layout.tab_rects[0].size.x - WORKSPACE_PINNED_TAB_WIDTH).abs() < 1e-4);
+        assert!((layout.tab_rects[0].size.x - estimate_pinned_tab_width(&items[0])).abs() < 1e-4);
         assert!((layout.tab_rects[1].size.x - 140.0).abs() < 1e-4);
         assert!(layout.max_scroll_x > 0.0);
 
-        // 超窄视口（viewport_w < fixed_width）：普通标签钳制为 viewport_w，Pinned 保持紧凑宽度。
+        // 超窄视口（viewport_w < fixed_width）：普通标签钳制为 viewport_w，Pinned 保持自适应紧凑宽度。
         let ultra_narrow = WorkspaceTabStripLayout::compute(
             Rect::new(0.0, 0.0, 200.0, 36.0),
             &items,
@@ -4424,7 +4529,9 @@ mod tests {
         assert!(
             (ultra_narrow.effective_tab_width - ultra_narrow.viewport_rect.size.x).abs() < 1e-4
         );
-        assert!((ultra_narrow.tab_rects[0].size.x - WORKSPACE_PINNED_TAB_WIDTH).abs() < 1e-4);
+        assert!(
+            (ultra_narrow.tab_rects[0].size.x - estimate_pinned_tab_width(&items[0])).abs() < 1e-4
+        );
     }
 
     #[test]
