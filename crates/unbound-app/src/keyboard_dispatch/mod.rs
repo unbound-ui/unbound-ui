@@ -2627,7 +2627,10 @@ mod tests {
                     |ui| {
                         let _ = ui.button(
                             101,
-                            unbound_widgets::button::ButtonDesc::new(Rect::new(0.0, 0.0, 80.0, 28.0), "A"),
+                            unbound_widgets::button::ButtonDesc::new(
+                                Rect::new(0.0, 0.0, 80.0, 28.0),
+                                "A",
+                            ),
                         );
                     },
                 );
@@ -2636,7 +2639,10 @@ mod tests {
                     |ui| {
                         let _ = ui.button(
                             201,
-                            unbound_widgets::button::ButtonDesc::new(Rect::new(0.0, 0.0, 80.0, 28.0), "B"),
+                            unbound_widgets::button::ButtonDesc::new(
+                                Rect::new(0.0, 0.0, 80.0, 28.0),
+                                "B",
+                            ),
                         );
                     },
                 );

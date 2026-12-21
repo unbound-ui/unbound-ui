@@ -4,7 +4,6 @@
 //! 将焦点、滚动、浮层、资产、表单/日期格式化与动效相关的读取与变更操作收拢至
 //! 独立句柄，集中维护各域不变量，避免巨型 `AppContext` 表面持续膨胀。
 
-
 use unbound_anim::MotionPolicy;
 use unbound_input::{FocusId, FocusVisualPolicy, FocusVisualState, ScopeId};
 use unbound_math::{Rect, Vec2};
@@ -248,7 +247,6 @@ impl<'a> ScrollHandleMut<'a> {
     pub fn clear_edge_autoscroll(&mut self) {
         self.ctx.clear_edge_autoscroll();
     }
-
 }
 
 /// 浮层域只读能力句柄。
@@ -427,5 +425,4 @@ impl<'a> MotionHandleMut<'a> {
     pub fn set_theme_transition_millis(&mut self, ms: u32) {
         self.ctx.set_theme_transition_millis(ms);
     }
-
 }

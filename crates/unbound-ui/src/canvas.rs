@@ -1792,8 +1792,8 @@ mod animation_keepalive_tests {
         AnimatedIconDesc, ControlState, ProgressDesc, SpinnerDesc, WidgetOutput,
     };
 
-    use crate::desktop::{AppContext, UnboundApp};
     use crate::canvas::UiCanvas;
+    use crate::desktop::{AppContext, UnboundApp};
     use crate::text::TextSystem;
 
     #[test]

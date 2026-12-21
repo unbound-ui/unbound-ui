@@ -275,8 +275,8 @@ mod tests {
         SettingsPersistenceBackend, SettingsStore, SettingsViewState,
         apply_settings_to_facade_context,
     };
-    use crate::desktop::{AppConfig, AppContext, FacadeAppAdapter, UnboundApp};
     use crate::canvas::UiCanvas;
+    use crate::desktop::{AppConfig, AppContext, FacadeAppAdapter, UnboundApp};
 
     #[test]
     fn file_settings_persistence_falls_back_on_missing_quarantines_corrupt_and_roundtrips() {

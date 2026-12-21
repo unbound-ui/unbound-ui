@@ -578,7 +578,9 @@ impl ViewBuilder<'_> {
             .justify(desc.justify)
             .opacity(opacity)
             .flags(NodeFlags::CLIP)
-            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(initial_z)))
+            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                initial_z,
+            )))
             .portal_root();
         container_desc.direction = desc.direction as u8;
         container_desc.flex_shrink = 0.0;

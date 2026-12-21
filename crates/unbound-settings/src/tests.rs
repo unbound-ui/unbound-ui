@@ -3772,7 +3772,10 @@ fn theme_selector_toggle_selection_and_highlight_has_zero_layout_topology_and_we
         assert!((card.desc.outline_width - expected_outline_w).abs() < 1e-4);
         if is_light {
             assert_eq!(card.desc.outline_color, u32::from(Token::PRIMARY.raw()));
-            assert_eq!(card.desc.resolved_outline_z_offset(), OUTLINE_Z_ELEVATED.as_u16_clamped());
+            assert_eq!(
+                card.desc.resolved_outline_z_offset(),
+                OUTLINE_Z_ELEVATED.as_u16_clamped()
+            );
         }
 
         let Some(inner_id) = rt.world().find_key(mix_key(card_key, 0x40)) else {

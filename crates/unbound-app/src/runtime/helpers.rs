@@ -9,7 +9,6 @@ use unbound_widgets::ControlState;
 use unbound_widgets::SceneCollector;
 use unbound_widgets::WidgetOutput;
 
-
 /// 将平台 `HMONITOR` 有符号句柄归一化为无符号显示器标识（`0` 视为无有效显示器）。
 #[inline]
 pub(crate) const fn normalize_monitor_id(monitor_id: isize) -> Option<u64> {
@@ -486,4 +485,3 @@ pub(crate) fn build_vram_readback_request_for_resource(
     req.linear_source = unbound_gpu::vram_format_needs_linear_source(&res.format);
     Ok((req, res.generation))
 }
-

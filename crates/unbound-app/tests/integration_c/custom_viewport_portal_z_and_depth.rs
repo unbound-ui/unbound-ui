@@ -768,7 +768,9 @@ fn window_overlay_outer_chrome_popup_and_modal_strict_z_band_ordering() {
                         RawNodeDesc::container()
                             .absolute()
                             .bounds(20.0, 20.0, 200.0, 40.0)
-                            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(OUTER_CHROME_Z_BASE)))
+                            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                                OUTER_CHROME_Z_BASE,
+                            )))
                             .portal_root()
                             .fill_token(u32::from(Token::SURFACE_RAISED.raw())),
                         |chrome| {
@@ -1202,7 +1204,9 @@ fn custom_viewport_overlay_lifts_hud_across_popup_modal_and_topmost_bands() {
                     .column()
                     .absolute()
                     .bounds(16.0, 16.0, 420.0, 280.0)
-                    .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(self.z_base)))
+                    .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                        self.z_base,
+                    )))
                     .portal_root()
                     .fill_token(u32::from(Token::SURFACE.raw()))
                     .flags(NodeFlags::INTERACTIVE),

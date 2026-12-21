@@ -58,9 +58,7 @@ use crate::dialogs::StandardModal;
 use crate::prompt_decisions::{
     PromptDecisionError, PromptDecisionRegistry, PromptDecisionStore, PromptSuppressionScope,
 };
-use crate::{
-    AnimationDemand, Edges, PendingWidget, ViewBuilder, WidgetSpec, mix_key,
-};
+use crate::{AnimationDemand, Edges, PendingWidget, ViewBuilder, WidgetSpec, mix_key};
 use unbound_text::TextStyle;
 use unbound_world::NodeId;
 

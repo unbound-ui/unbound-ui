@@ -6,8 +6,6 @@ use crate::AnimationDemandTracker;
 use crate::AppContext;
 use crate::AppEvent;
 use crate::AppRuntime;
-use crate::external_drag_probe;
-use crate::text_copy_fallback;
 use crate::Application;
 use crate::CpuRedrawTier;
 use crate::DirtyFlags;
@@ -28,6 +26,7 @@ use crate::assets::AssetHub;
 use crate::caret_blink::CaretBlinkController;
 use crate::clipboard_screenshot::ContextMenuScreenshotPolicy;
 use crate::default_runtime_command_registry;
+use crate::external_drag_probe;
 use crate::form::FormBindingStore;
 use crate::inspector::Inspector;
 use crate::local_hover::LocalHoverState;
@@ -48,6 +47,7 @@ use crate::scheduler::TimerQueue;
 use crate::snapshot_cache_pool::ActivePreviewCaptureScheduler;
 use crate::snapshot_cache_pool::DEFAULT_SNAPSHOT_POOL_MAX_BYTES;
 use crate::state_store::WidgetStateStore;
+use crate::text_copy_fallback;
 use crate::tray::ManagedTrayHost;
 use crate::window_content_overlay::WindowContentOverlayState;
 use rustc_hash::FxHashMap;
@@ -1055,7 +1055,10 @@ impl<A: Application> AppRuntime<A> {
     ///
     /// 纯展示插槽（如仅含徽章、图标或文本）不发射吸收热区，保留点击冒泡至标题栏拖拽的行为。
     #[inline(never)]
-    pub(crate) fn finalize_title_bar_slot_shields(&mut self, candidates: &[(u64, unbound_math::Rect)]) {
+    pub(crate) fn finalize_title_bar_slot_shields(
+        &mut self,
+        candidates: &[(u64, unbound_math::Rect)],
+    ) {
         if candidates.is_empty() {
             return;
         }

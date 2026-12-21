@@ -85,15 +85,9 @@ pub const fn cursor_icon_from_kind(kind: CursorKind) -> unbound_platform::Cursor
     }
 }
 
-pub use unbound_input::{
-    FocusChanged,
-};
-pub use unbound_platform::{
-    SystemSessionEvent,
-};
-pub use unbound_widgets::ergonomics::{
-    UiWidget,
-};
+pub use unbound_input::FocusChanged;
+pub use unbound_platform::SystemSessionEvent;
+pub use unbound_widgets::ergonomics::UiWidget;
 /// [`ui_key!`] 使用的编译期 64 位 FNV-1a 哈希。
 pub const fn const_fnv1a_hash(file: &str, line: u32, column: u32) -> u64 {
     const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
@@ -282,7 +276,11 @@ pub(crate) fn hash_text_style_for_measure(style: &TextStyle, hasher: &mut rustc_
 
 /// 计算纯文本或行内文本节点的确定性测量指纹（覆盖样式、折行开关与全局缩放倍率）。
 #[must_use]
-pub(crate) fn compute_text_measure_fingerprint(style: &TextStyle, word_wrap: bool, font_scale: f32) -> u64 {
+pub(crate) fn compute_text_measure_fingerprint(
+    style: &TextStyle,
+    word_wrap: bool,
+    font_scale: f32,
+) -> u64 {
     use core::hash::{Hash as _, Hasher as _};
     let mut hasher = rustc_hash::FxHasher::default();
     0x5458_5431_u32.hash(&mut hasher);
@@ -1992,4 +1990,3 @@ pub(crate) const fn default_frame_pacing_telemetry() -> unbound_platform::FrameP
         cpu_frame_ms: 0.0,
     }
 }
-

@@ -28,6 +28,7 @@ pub mod welcome;
 /// 按域导出的应用运行时与状态管理公开面（`unbound-app`）。
 pub mod app {
     pub use unbound_app::assets::AssetHub;
+    pub use unbound_app::console_capture as console;
     pub use unbound_app::control_plane::InspectDiagnostic;
     pub use unbound_app::form::{
         BoundSyncState, FormBindingStore, FormMutator, SyncOutcome, WidgetValue,
@@ -43,12 +44,6 @@ pub mod app {
         Propagation, ScrollViewConfig, ViewBuilder, ViewContext,
     };
     pub use unbound_app::{
-        avoidance_session, console_capture, crash, date_time, external_drag_probe,
-        floating_surface, flyout, form, idle_auto_hide, input_arbiter, key_scope, launch,
-        multi_window, panel_stack, path_completion, path_picker_dialog, path_picker_drop,
-        persistence, scale_osd, splash, ui_state_scope,
-    };
-    pub use unbound_app::{
         CompareColorMap, CompareDiffBinding, CompareDiffOp, CompareDiffParams, CompareMode,
         CompareSecondarySource, ContextMenuScreenshotPolicy, CustomLayoutEmitContext,
         CustomViewportFrameEntry, ExternalTextureAddressMode, ExternalTextureFilter,
@@ -56,11 +51,16 @@ pub mod app {
         HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode, HdrToneMapOp,
         IMAGE_FLAG_COMPARE_DIFF, LaunchMode, LaunchOptions, ManagedExternalTextureDesc,
         ModalAction, ModalSizePreset, MultiWindowCoordinator, StandardAlertDialog, StandardModal,
-        StandardModalSpec, StandardModalWithFooter, TextureAddressMode, ViewportId,
-        WindowCommand, WindowContentShieldState, WrappedTextDesc, evaluate_compare_texels,
+        StandardModalSpec, StandardModalWithFooter, TextureAddressMode, ViewportId, WindowCommand,
+        WindowContentShieldState, WrappedTextDesc, evaluate_compare_texels,
+    };
+    pub use unbound_app::{
+        avoidance_session, console_capture, crash, date_time, external_drag_probe,
+        floating_surface, flyout, form, idle_auto_hide, input_arbiter, key_scope, launch,
+        multi_window, panel_stack, path_completion, path_picker_dialog, path_picker_drop,
+        persistence, scale_osd, splash, ui_state_scope,
     };
     pub use unbound_app::{command_palette_input_key, tour_widget_key};
-    pub use unbound_app::console_capture as console;
 }
 
 /// 按域导出的组件库公开面（`unbound-widgets`）。
@@ -163,7 +163,10 @@ pub mod prelude {
 
 #[cfg(test)]
 mod facade_contract_tests {
-    use crate::{abi, app, asset, desktop, gpu, icons, input, math, platform, prelude, theme, widgets, workspace};
+    use crate::{
+        abi, app, asset, desktop, gpu, icons, input, math, platform, prelude, theme, widgets,
+        workspace,
+    };
 
     #[test]
     fn facade_domain_modules_expose_core_wave2_entrypoints() {

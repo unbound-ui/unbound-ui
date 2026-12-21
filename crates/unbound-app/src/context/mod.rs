@@ -38,6 +38,7 @@ use crate::date_time::ResolvedDateTimeFormat;
 use crate::date_time::SystemDateTimeFormat;
 use crate::i18n::I18nBundle;
 use crate::multi_window::WindowGeometry;
+use crate::scale_osd;
 use crate::scheduler::TimerRequest;
 use crate::scheduler::TimerToken;
 use crate::state_store::WidgetStateStore;
@@ -50,13 +51,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use unbound_input::CursorKind;
-use unbound_input::{FocusCause, FocusId, FocusVisualPolicy, ScopeId};
-use crate::scale_osd;
 use unbound_input::TextInputMode;
-use unbound_platform::ClipboardProvider;
-use unbound_platform::WindowBackdropMaterial;
+use unbound_input::{FocusCause, FocusId, FocusVisualPolicy, ScopeId};
 use unbound_math::Rect;
 use unbound_math::Vec2;
+use unbound_platform::ClipboardProvider;
+use unbound_platform::WindowBackdropMaterial;
 use unbound_theme::ThemeKind;
 use unbound_widgets::PerformanceMonitorCorner;
 use unbound_widgets::PerformanceSnapshot;
@@ -392,7 +392,6 @@ impl core::fmt::Debug for AppContext {
             .finish_non_exhaustive()
     }
 }
-
 
 impl AppContext {
     /// 获取焦点域只读能力句柄。

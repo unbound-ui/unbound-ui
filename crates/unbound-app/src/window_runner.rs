@@ -5330,8 +5330,10 @@ impl<A: Application> WindowedRunner<A> {
                                     present_damage = dmg;
                                     self.frame_dropped = false;
                                     let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
-                                    let incremental_upload =
-                                        !matches!(report.diff, unbound_widgets::diff::SceneDiff::Whole);
+                                    let incremental_upload = !matches!(
+                                        report.diff,
+                                        unbound_widgets::diff::SceneDiff::Whole
+                                    );
                                     self.runtime.finish_gpu_frame_telemetry(
                                         renderer,
                                         swapchain.estimated_vram_bytes(),
@@ -5538,8 +5540,8 @@ impl<A: Application> WindowedRunner<A> {
         if let Some(surf) = self.devtools_window.as_mut() {
             let is_perf_panel = self.runtime.inspector().devtools().active_panel
                 == unbound_devtools::DevToolsPanel::Performance;
-            let host_changed =
-                !matches!(report.diff, unbound_widgets::diff::SceneDiff::Identical) || report.aux_changed;
+            let host_changed = !matches!(report.diff, unbound_widgets::diff::SceneDiff::Identical)
+                || report.aux_changed;
             if is_perf_panel || host_changed {
                 surf.mark_dirty_throttled(Instant::now());
             }

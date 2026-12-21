@@ -24,8 +24,8 @@ use crate::TabSubHit;
 use crate::TooltipTriggerSource;
 use crate::ViewBuilder;
 use crate::WindowCommand;
-use crate::collapsible_split_pane::CollapsiblePaneRuntimeState;
 use crate::auto_scroll_cursor;
+use crate::collapsible_split_pane::CollapsiblePaneRuntimeState;
 use crate::cursor_kind_from_node_icon;
 use crate::live_sub_widget_rect;
 use crate::panel_stack::PANEL_STACK_EDGE_AUTOSCROLL_MARGIN_DP;
@@ -40,7 +40,6 @@ use crate::ui_state_scope::UiStateScope;
 use unbound_abi::NodeFlags;
 use unbound_abi::PORTAL_Z_BASE;
 use unbound_input::CommandId;
-use unbound_input::{FocusCause, FocusId};
 use unbound_input::InputChord;
 use unbound_input::PointerButton;
 use unbound_input::PointerEvent;
@@ -49,6 +48,7 @@ use unbound_input::ShortcutContextStack;
 use unbound_input::ShortcutInputEvent;
 use unbound_input::TriggerPhase;
 use unbound_input::WheelDirection;
+use unbound_input::{FocusCause, FocusId};
 use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_workspace::ActiveDragKind;
@@ -3826,7 +3826,10 @@ impl<A: Application> AppRuntime<A> {
         confirmed
     }
 
-    pub(crate) fn handle_select_option_click(&mut self, target_key: u64) -> SelectOptionClickOutcome {
+    pub(crate) fn handle_select_option_click(
+        &mut self,
+        target_key: u64,
+    ) -> SelectOptionClickOutcome {
         let mut hit = None;
         for popup in &self.active_select_popups {
             if let Some(pos) = popup.option_keys.iter().position(|k| *k == target_key) {
@@ -3909,10 +3912,7 @@ pub(crate) const fn should_enter_fallback_route(consumed: bool, ime_preedit_acti
 /// 仅当事件未被控件消费时调用兜底路由闭包；已消费事件返回 `None` 且不触发兜底逻辑。
 #[cfg(test)]
 #[inline]
-pub(crate) fn route_unconsumed_event<R>(
-    consumed: bool,
-    fallback: impl FnOnce() -> R,
-) -> Option<R> {
+pub(crate) fn route_unconsumed_event<R>(consumed: bool, fallback: impl FnOnce() -> R) -> Option<R> {
     if consumed { None } else { Some(fallback()) }
 }
 

@@ -19,7 +19,6 @@
 //! `runtime_headless.rs` 演练的是完全相同的代码路径。
 //!
 
-
 pub use accesskit::{Live, Role, Toggled};
 pub use unbound_a11y::{
     A11yAction, A11yActions, SemanticIntent, SemanticRegion, SemanticRegionSpace,
@@ -29,9 +28,7 @@ pub use unbound_backdrop::{
     MaterialKind, sanitize_backdrop_strength,
 };
 pub use unbound_devtools::{DevToolsLocale, DevToolsStrings};
-use unbound_gpu::data::{
-    GpuClipNode,
-};
+use unbound_gpu::data::GpuClipNode;
 pub use unbound_input::{
     CommandId, CommandRegistry, InputChord, KeymapOverrides, ShortcutEngine, ShortcutInputEvent,
     TriggerPhase,
@@ -578,34 +575,88 @@ pub use window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometry
 
 pub use unbound_widgets::LayerTierOverflowRecord;
 
-
 // --- C1 核心应用模块物理拆分装配 ---
 mod context;
 mod core_types;
 mod runtime;
 mod view_builder;
 
+pub(crate) use context::millis;
 pub use context::{
     AppContext, AssetsHandle, FocusHandle, FocusHandleMut, FormHandle, MotionHandle,
     MotionHandleMut, OverlayHandle, ScrollHandle, ScrollHandleMut,
 };
-pub(crate) use context::{millis};
-pub use view_builder::{
-    ViewFocusHandle, ViewFormHandle, ViewMotionHandle, ViewScrollHandle,
+pub use core_types::{
+    AnimationDemand, AppEvent, AppEventSender, AppKey, DirtyFlags, EdgeAutoScrollLease,
+    ErasedUiWidget, ImeUpdate, KeyDiscriminator, LogicalScrollSource, LogicalViewportArea,
+    Modifiers, PresentShortCircuitInput, ROOT, ScrollViewConfig, TabHitTarget,
+    VirtualViewportConfig, apply_pointer_move_frame_pacing, combine_widget_zoom, const_fnv1a_hash,
+    cursor_icon_from_kind, cursor_kind_from_node_icon, mix_key,
+    should_short_circuit_identical_present,
 };
-pub use core_types::{AnimationDemand, AppEvent, AppEventSender, AppKey, DirtyFlags, EdgeAutoScrollLease, ErasedUiWidget, ImeUpdate, KeyDiscriminator, LogicalScrollSource, LogicalViewportArea, Modifiers, PresentShortCircuitInput, ROOT, ScrollViewConfig, TabHitTarget, VirtualViewportConfig, apply_pointer_move_frame_pacing, combine_widget_zoom, const_fnv1a_hash, cursor_icon_from_kind, cursor_kind_from_node_icon, mix_key, should_short_circuit_identical_present};
-pub(crate) use core_types::{AnimationDemandTracker, CaptureRequest, ControlledAddressBarWidget, DataDragRequest, ItemReorderDragRequest, MarqueeDragRequest, ScrollCommand, SharedAppWaker, TabSubHit, apply_font_families_to_engine, apply_global_font_scale_to_widget, apply_settings_trailing_slot_width, compute_alert_measure_fingerprint, compute_rich_text_line_measure_fingerprint, compute_text_measure_fingerprint, compute_zoom_measure_fingerprint, default_frame_pacing_telemetry, scale_erased_ui_widget_for_font_scale, scale_text_style, sync_navigation_view_reorder_on_mount, z_band_for_base};
-pub use view_builder::{ActiveAddressBarOverlay, ActiveSearchBoxOverlay, ActiveSelectPopup, ColumnHeaderBarSpec, CommandPaletteSpec, CompareDiffBinding, CompareSecondarySource, ContextMenuSpec, CustomLayoutEmitContext, CustomLayoutEmitter, CustomViewportSpec, ExternalTextureDesc, PendingWidget, ScrollScopeBeginSpec, TextOverflow, TitleBarSlot, TitleBarSlots, TreeViewCollapsingRowSnapshot, TreeViewRowSnapshot, TreeViewSkeletonRowSnapshot, TreeViewSpec, ViewBuilder, ViewContext, WidgetSpec};
-pub(crate) use view_builder::{ActiveContentAnimations, CustomViewportNodePolicy, DisabledSelectOptionWidget, DynamicSplitSnapshotEntry, ImageEmitCtx, ManagedTooltipState, MemoImpureSnapshot, PendingSelectCommit, SelectOptionClickOutcome, TooltipTriggerSource, TreeViewScrollSync, build_custom_viewport_spec, container_depth_z_offset, emit_non_tiled_image_widget, extract_view_panic_summary, make_blur_darken_primitive, process_texture_blurs, raw_transform_to_affine, record_texture_blur_request, resolve_tiling_viewport};
-pub use runtime::{AppRuntime, Application, BeforeRenderContext, CloseAction, CpuRedrawTier, CustomViewportFrameEntry, DEFAULT_DEFERRED_HIDE_TIMEOUT_MS, DeferredHideState, DeferredHideTarget, DeferredRevealAction, DeferredRevealState, DevToolsUndockedFrame, DragProxyContent, EventOutcome, FrameReport, LayoutQuery, Propagation, WindowClosePolicy, WindowCommand, WindowResidencyState, decide_window_close, rasterize_drag_snapshot_composite, resolve_widget_icon, should_exit_windowless};
+pub(crate) use core_types::{
+    AnimationDemandTracker, CaptureRequest, ControlledAddressBarWidget, DataDragRequest,
+    ItemReorderDragRequest, MarqueeDragRequest, ScrollCommand, SharedAppWaker, TabSubHit,
+    apply_font_families_to_engine, apply_global_font_scale_to_widget,
+    apply_settings_trailing_slot_width, compute_alert_measure_fingerprint,
+    compute_rich_text_line_measure_fingerprint, compute_text_measure_fingerprint,
+    compute_zoom_measure_fingerprint, default_frame_pacing_telemetry,
+    scale_erased_ui_widget_for_font_scale, scale_text_style, sync_navigation_view_reorder_on_mount,
+    z_band_for_base,
+};
 #[cfg(windows)]
 pub(crate) use runtime::query_win32_monitor_id;
-pub(crate) use runtime::{ActiveContextMenu, ActiveContextMenuItemMeta, ActiveContextMenuLevel, ActiveContextMenuQuickActionMeta, ActiveContextMenuSliderDrag, ActiveContextMenuSliderMeta, ActiveFlyoutResizeDrag, AutoScrollMode, AutoScrollSession, BUILTIN_TEXT_CONTEXT_MENU_KEY, BlurPrimitiveTarget, BubbleTrace, BuiltinTextContextMenu, MAX_BUBBLE_DEPTH, NATIVE_POPUP_ANCHOR_SUPPRESS_WINDOW_SEC, NavSidebarIconWidget, PointerGestureAbsorption, RetainedAnimSlot, TitleBarBinding, ViewportPassOp, compute_title_bar_safe_insets, context_menu_quick_action_phases, context_menu_row_phases, default_runtime_command_registry, extract_platform_window_handles, live_sub_widget_rect, normalize_monitor_id, push_resolved_widget_output, push_resolved_widget_output_with_owner, resolve_menu_item_icons, resolve_quick_action_icons, resolve_widget_output_icons, scrollbar_is_hovered, scrollbar_thumb_rect_for, scrollbar_track_rect_for};
+pub(crate) use runtime::{
+    ActiveContextMenu, ActiveContextMenuItemMeta, ActiveContextMenuLevel,
+    ActiveContextMenuQuickActionMeta, ActiveContextMenuSliderDrag, ActiveContextMenuSliderMeta,
+    ActiveFlyoutResizeDrag, AutoScrollMode, AutoScrollSession, BUILTIN_TEXT_CONTEXT_MENU_KEY,
+    BlurPrimitiveTarget, BubbleTrace, BuiltinTextContextMenu, MAX_BUBBLE_DEPTH,
+    NATIVE_POPUP_ANCHOR_SUPPRESS_WINDOW_SEC, NavSidebarIconWidget, PointerGestureAbsorption,
+    RetainedAnimSlot, TitleBarBinding, ViewportPassOp, compute_title_bar_safe_insets,
+    context_menu_quick_action_phases, context_menu_row_phases, default_runtime_command_registry,
+    extract_platform_window_handles, live_sub_widget_rect, normalize_monitor_id,
+    push_resolved_widget_output, push_resolved_widget_output_with_owner, resolve_menu_item_icons,
+    resolve_quick_action_icons, resolve_widget_output_icons, scrollbar_is_hovered,
+    scrollbar_thumb_rect_for, scrollbar_track_rect_for,
+};
+pub use runtime::{
+    AppRuntime, Application, BeforeRenderContext, CloseAction, CpuRedrawTier,
+    CustomViewportFrameEntry, DEFAULT_DEFERRED_HIDE_TIMEOUT_MS, DeferredHideState,
+    DeferredHideTarget, DeferredRevealAction, DeferredRevealState, DevToolsUndockedFrame,
+    DragProxyContent, EventOutcome, FrameReport, LayoutQuery, Propagation, WindowClosePolicy,
+    WindowCommand, WindowResidencyState, decide_window_close, rasterize_drag_snapshot_composite,
+    resolve_widget_icon, should_exit_windowless,
+};
+pub use view_builder::{
+    ActiveAddressBarOverlay, ActiveSearchBoxOverlay, ActiveSelectPopup, ColumnHeaderBarSpec,
+    CommandPaletteSpec, CompareDiffBinding, CompareSecondarySource, ContextMenuSpec,
+    CustomLayoutEmitContext, CustomLayoutEmitter, CustomViewportSpec, ExternalTextureDesc,
+    PendingWidget, ScrollScopeBeginSpec, TextOverflow, TitleBarSlot, TitleBarSlots,
+    TreeViewCollapsingRowSnapshot, TreeViewRowSnapshot, TreeViewSkeletonRowSnapshot, TreeViewSpec,
+    ViewBuilder, ViewContext, WidgetSpec,
+};
+pub(crate) use view_builder::{
+    ActiveContentAnimations, CustomViewportNodePolicy, DisabledSelectOptionWidget,
+    DynamicSplitSnapshotEntry, ImageEmitCtx, ManagedTooltipState, MemoImpureSnapshot,
+    PendingSelectCommit, SelectOptionClickOutcome, TooltipTriggerSource, TreeViewScrollSync,
+    build_custom_viewport_spec, container_depth_z_offset, emit_non_tiled_image_widget,
+    extract_view_panic_summary, make_blur_darken_primitive, process_texture_blurs,
+    raw_transform_to_affine, record_texture_blur_request, resolve_tiling_viewport,
+};
+pub use view_builder::{ViewFocusHandle, ViewFormHandle, ViewMotionHandle, ViewScrollHandle};
 
 #[cfg(test)]
 use runtime::build_vram_readback_request_for_resource;
+pub use unbound_asset::{
+    AtlasPageId, CompressedPixelFormat, CompressedTextureError, CompressedTexturePayload,
+    UploadPacingBudget,
+};
+pub use unbound_gpu::PresentSyncMode;
 #[cfg(test)]
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType};
+pub use unbound_gpu::device::{
+    CompressedTextureBackend, CompressedTextureCapabilities, GpuVramTelemetry,
+};
 pub use unbound_gpu::{
     CompareColorMap, CompareDiffOp, CompareDiffParams, CompareMode, ExternalTextureAddressMode,
     ExternalTextureFilter, ExternalTextureFormat, GpuCompareDiffParams, HdrAlphaMode,
@@ -615,17 +666,9 @@ pub use unbound_gpu::{
 };
 pub use unbound_input::commands::builtin_contexts;
 pub use unbound_input::{
-    CursorKind, F6Result, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope,
-    FocusTrapLevel, FocusVisualPolicy, FocusVisualState, KeyChord, PointerButton, PointerEvent,
-    RovingKey, RovingPolicy, ScopeId, TabNavigationMode, TextInputMode, builtin_commands,
-};
-pub use unbound_asset::{
-    AtlasPageId, CompressedPixelFormat, CompressedTextureError, CompressedTexturePayload,
-    UploadPacingBudget,
-};
-pub use unbound_gpu::PresentSyncMode;
-pub use unbound_gpu::device::{
-    CompressedTextureBackend, CompressedTextureCapabilities, GpuVramTelemetry,
+    CursorKind, F6Result, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel,
+    FocusVisualPolicy, FocusVisualState, KeyChord, PointerButton, PointerEvent, RovingKey,
+    RovingPolicy, ScopeId, TabNavigationMode, TextInputMode, builtin_commands,
 };
 pub use unbound_platform::{
     FramePacingConfig, FrameRateCap, HostMemoryTelemetry, InteractiveFrameRateCap, MemoryClipboard,
@@ -649,6 +692,6 @@ pub use workspace_shell::{
     WorkspaceWindowShell, compute_maximized_drag_restore, resolve_title_bar_drag_mode,
 };
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod a11y_tests;
+#[cfg(test)]
+mod tests;

@@ -895,7 +895,9 @@ fn standard_modal_z_order_stays_in_modal_band_and_above_high_z_content_overlay()
                 .column()
                 .absolute()
                 .bounds(24.0, 24.0, 420.0, 320.0)
-                .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(1_800)))
+                .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                    1_800,
+                )))
                 .portal_root()
                 .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()));
             ui.container(CONTENT_OVERLAY_KEY, overlay_desc, |ov| {

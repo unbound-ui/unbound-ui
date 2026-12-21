@@ -16,13 +16,13 @@ use crate::window_content_overlay::ActiveWindowContentOverlay;
 use crate::window_content_overlay::WINDOW_CONTENT_OVERLAY_Z_BASE;
 use crate::window_content_overlay::WindowContentOverlayDesc;
 use crate::z_band_for_base;
-use unbound_input::{FocusScope, ScopeId, TabNavigationMode};
 use unbound_abi::Dim;
 use unbound_abi::FillColor;
 use unbound_abi::LayerTier;
 use unbound_abi::NodeFlags;
 use unbound_abi::PORTAL_Z_BASE;
 use unbound_abi::RawNodeDesc;
+use unbound_input::{FocusScope, ScopeId, TabNavigationMode};
 use unbound_math::Rect;
 use unbound_world::NodeDebugMeta;
 use unbound_world::NodeId;
@@ -475,7 +475,9 @@ impl<'a> ViewBuilder<'a> {
                 entry.bounds.width().max(1.0),
                 entry.bounds.height().max(1.0),
             )
-            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(overlay_z)))
+            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                overlay_z,
+            )))
             .portal_root();
         let is_passthrough_overlay = is_tooltip
             || (entry.kind == unbound_widgets::overlay::OverlayKind::WindowOverlay
@@ -577,7 +579,9 @@ impl<'a> ViewBuilder<'a> {
                 bounds.width().max(1.0),
                 bounds.height().max(1.0),
             )
-            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(overlay_z)))
+            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                overlay_z,
+            )))
             .portal_root();
         let (_, overlay_node) =
             self.reconcile_node(desc.key, container_desc, core::panic::Location::caller());
@@ -715,7 +719,9 @@ impl<'a> ViewBuilder<'a> {
         let scrim_desc = RawNodeDesc::container()
             .absolute()
             .size(vp.x, vp.y)
-            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(modal_z)))
+            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                modal_z,
+            )))
             .portal_root()
             .align(unbound_abi::Align::Center)
             .justify(unbound_abi::Justify::Center)

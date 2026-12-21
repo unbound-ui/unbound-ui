@@ -9,17 +9,16 @@ mod overlay;
 mod scroll;
 mod window;
 
-pub use helpers::{rasterize_drag_snapshot_composite, resolve_widget_icon};
 pub(crate) use helpers::{
     NavSidebarIconWidget, build_vram_readback_request_for_resource,
     context_menu_quick_action_phases, context_menu_row_phases, extract_platform_window_handles,
     normalize_monitor_id, primitive_screen_damage_rect, push_resolved_widget_output,
-    push_resolved_widget_output_with_owner, resolve_menu_item_icons,
-    resolve_quick_action_icons, resolve_widget_output_icons, scrollbar_is_hovered,
-    scrollbar_thumb_rect_for, scrollbar_track_rect_for,
+    push_resolved_widget_output_with_owner, resolve_menu_item_icons, resolve_quick_action_icons,
+    resolve_widget_output_icons, scrollbar_is_hovered, scrollbar_thumb_rect_for,
+    scrollbar_track_rect_for,
 };
+pub use helpers::{rasterize_drag_snapshot_composite, resolve_widget_icon};
 
-use accesskit::Role;
 use crate::ActiveAddressBarOverlay;
 use crate::ActiveContentAnimations;
 use crate::ActiveSearchBoxOverlay;
@@ -35,6 +34,7 @@ use crate::DataDragRequest;
 use crate::DirtyFlags;
 use crate::EdgeAutoScrollLease;
 use crate::ErasedUiWidget;
+use crate::InspectDiagnostic;
 use crate::ItemReorderDragRequest;
 use crate::LogicalViewportArea;
 use crate::ManagedTooltipState;
@@ -59,14 +59,6 @@ use crate::assets::ExternalTextureOp;
 use crate::assets::ManagedExternalTextureOp;
 use crate::assets::TextureBlurRequest;
 use crate::auto_scroll_cursor;
-#[cfg(windows)]
-pub(crate) use helpers::query_win32_monitor_id;
-use crate::devtools_input_host;
-use crate::dialogs;
-use crate::external_drag_probe;
-use crate::inspector;
-use crate::keyboard_dispatch;
-use crate::text_copy_fallback;
 use crate::bc7_assets::Bc7GpuOp;
 use crate::canvas_camera::CanvasCamera2D;
 use crate::caret_blink::CaretBlinkController;
@@ -78,7 +70,9 @@ use crate::collapsible_split_pane::CollapsiblePaneSettledCallback;
 use crate::content_shield::DEFAULT_DEFERRED_MINIMIZE_TIMEOUT_MS;
 use crate::content_transition::ContentTransitionHostState;
 use crate::content_transition::LoadingScopeState;
-use crate::InspectDiagnostic;
+use crate::devtools_input_host;
+use crate::dialogs;
+use crate::external_drag_probe;
 use crate::external_drag_probe::DeferredExternalDropValidation;
 use crate::external_drag_probe::DragHudCarrier;
 use crate::external_drag_probe::ExternalDragHudContext;
@@ -93,9 +87,11 @@ use crate::external_drag_probe::resolve_drag_hud_carrier;
 use crate::form::FormBindingStore;
 use crate::form::WidgetValue;
 use crate::i18n::LayoutDirection;
+use crate::inspector;
 use crate::inspector::EventTrace;
 use crate::inspector::Inspector;
 use crate::key_scope::KeyScope;
+use crate::keyboard_dispatch;
 use crate::layout_pending;
 use crate::local_hover::LocalHoverState;
 use crate::memo::MemoStats;
@@ -149,6 +145,7 @@ use crate::telemetry::FrameworkRamBreakdown;
 use crate::telemetry::RamLedger;
 use crate::telemetry::VramLedgerSnapshot;
 use crate::telemetry::collect_ram_ledger;
+use crate::text_copy_fallback;
 use crate::text_copy_fallback::BUILTIN_COPY_TEXT_MENU_ID;
 use crate::text_copy_fallback::BUILTIN_SELECT_ALL_MENU_ID;
 use crate::tile_assets::TileAtlasOp;
@@ -159,9 +156,11 @@ use crate::tray::TrayMenuPresentationPolicy;
 use crate::tray::TrayMenuRequestId;
 use crate::ui_state_scope::UiStateScope;
 use crate::video::VideoSurfaceOp;
-use unbound_gpu::VideoUploadTier;
 use crate::window_content_overlay::WindowContentOverlayState;
+use accesskit::Role;
 use crossbeam_channel::Receiver;
+#[cfg(windows)]
+pub(crate) use helpers::query_win32_monitor_id;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 use std::any::Any;
@@ -180,6 +179,7 @@ use unbound_abi::NodeFlags;
 use unbound_abi::PORTAL_Z_BASE;
 use unbound_abi::RawNodeDesc;
 use unbound_anim::MotionPolicy;
+use unbound_gpu::VideoUploadTier;
 use unbound_gpu::atlas::AtlasUpload;
 use unbound_gpu::data::GpuClipNode;
 use unbound_gpu::data::GpuPayload;
@@ -193,7 +193,6 @@ use unbound_input::CommandSource;
 use unbound_input::CursorKind;
 use unbound_input::EffectiveBinding;
 use unbound_input::FocusManager;
-use unbound_input::{F6Result, FocusCause, FocusId, ScopeId};
 use unbound_input::InputChord;
 use unbound_input::InputSequence;
 use unbound_input::KeymapOverrides;
@@ -208,12 +207,13 @@ use unbound_input::ShortcutInputEvent;
 use unbound_input::TriggerPhase;
 use unbound_input::detect_conflicts;
 use unbound_input::is_forbidden_global_left_click;
+use unbound_input::{F6Result, FocusCause, FocusId, ScopeId};
 use unbound_layout::LayoutEngine;
 use unbound_layout::LayoutStats;
 use unbound_math::Rect;
 use unbound_math::Vec2;
-use unbound_platform::WindowRegion;
 use unbound_platform::WindowBackdropMaterial;
+use unbound_platform::WindowRegion;
 use unbound_platform::{ClipboardProvider, SystemSessionEvent};
 use unbound_text::GlyphCache;
 use unbound_text::TextEngine;
@@ -246,7 +246,6 @@ use unbound_workspace::DropTargetId;
 use unbound_workspace::GlobalDragState;
 use unbound_world::NodeId;
 use unbound_world::UiWorld;
-
 
 /// 应用契约。
 ///
@@ -2097,7 +2096,6 @@ impl PointerGestureAbsorption {
     }
 }
 
-
 pub struct AppRuntime<A: Application> {
     pub(crate) app: A,
     pub(crate) state: Box<A::State>,
@@ -2293,7 +2291,8 @@ pub struct AppRuntime<A: Application> {
     /// 最近一次在宿主侧成功绑定的双预览槽位 Bindless 槽号（供 `DevToolsSnapshot::frame_preview_slots` 回显）。
     pub(crate) last_bound_frame_preview_slots: [Option<u32>; 2],
     /// 当前选中像素的确定性 Pixel History 缓存（按 `(capture_id, [px, py])` 键入）。
-    pub(crate) frame_pixel_history_cache: Option<(u64, [u32; 2], Vec<unbound_gpu::PixelHistoryEntry>)>,
+    pub(crate) frame_pixel_history_cache:
+        Option<(u64, [u32; 2], Vec<unbound_gpu::PixelHistoryEntry>)>,
     /// 待在下一 GPU 帧执行的 Pixel History 查询请求 `(capture_id, [px, py])`。
     pub(crate) pending_frame_pixel_history: Option<(u64, [u32; 2])>,
     /// 待在下一 GPU 帧执行的 Frame 面板当前纹理 PNG 私有目录导出请求。
@@ -2301,7 +2300,8 @@ pub struct AppRuntime<A: Application> {
     /// 待处理的两帧隔离异步区域截图槽位。
     pub(crate) pending_clipboard_screenshot: Option<PendingClipboardScreenshot>,
     /// 最近一次区域截图的结果状态（成功时为物理像素 `(width, height)`）。
-    pub(crate) last_clipboard_screenshot_feedback: Option<Result<(u32, u32), ClipboardScreenshotError>>,
+    pub(crate) last_clipboard_screenshot_feedback:
+        Option<Result<(u32, u32), ClipboardScreenshotError>>,
     /// `Frame` 面板画布最近一次左键点击时间戳（毫秒，用于双击重置 Fit）。
     pub(crate) frame_last_canvas_click_ms: Option<u64>,
     /// 待提交给 GPU 的 VRAM PNG 导出请求资源 ID。
@@ -2480,7 +2480,8 @@ pub struct AppRuntime<A: Application> {
     pub(crate) address_bar_hover_popovers: FxHashMap<u64, unbound_widgets::NestedHoverPopoverState>,
     pub(crate) search_box_hover_popovers: FxHashMap<u64, unbound_widgets::NestedHoverPopoverState>,
     /// 上下文菜单根面板页脚快捷键悬停弹窗状态（按 `owner_key` 索引）。
-    pub(crate) context_menu_hover_popovers: FxHashMap<u64, unbound_widgets::NestedHoverPopoverState>,
+    pub(crate) context_menu_hover_popovers:
+        FxHashMap<u64, unbound_widgets::NestedHoverPopoverState>,
     /// 上下文菜单根面板最近一次同步的会话令牌（用于同键替换会话时重置旧悬停弹窗）。
     pub(crate) context_menu_hover_sessions: FxHashMap<u64, unbound_widgets::SessionToken>,
     /// 本帧内已关闭但尚未触发下一帧重建的 `Select` 弹层容器键集合，防止浮层查询返回陈旧状态。
@@ -2535,7 +2536,8 @@ pub struct AppRuntime<A: Application> {
     /// 原生弹出窗关闭后针对原锚点的短期防重开抑制记录（窗口 ~250ms）。
     pub(crate) native_popup_dismiss_suppress: Option<NativePopupAnchorSuppress>,
     /// 单次手势轻关闭消费令牌：拦截同次 `PointerDown -> Click` 对刚关闭浮层及锚点节点的二次开合翻转。
-    pub(crate) dismissed_on_same_pointer_down: unbound_widgets::layer_contract::DismissedOnSamePointerDown,
+    pub(crate) dismissed_on_same_pointer_down:
+        unbound_widgets::layer_contract::DismissedOnSamePointerDown,
     /// 本帧待单帧自适应落位与非重叠合批的 Flyout 列表。
     pub(crate) pending_flyout_placements: Vec<crate::flyout::PendingFlyoutPlacement>,
     /// 本帧存活的声明式浮层根节点列表（供 `LayerAllocator` 统一分配并回填 `PackedZ`）。
@@ -2589,16 +2591,19 @@ pub struct AppRuntime<A: Application> {
     /// 最新一帧布局求解后收集到的可见、可编辑 `PathPicker` 外部拖放命中表。
     pub(crate) path_picker_drop_targets: Vec<crate::path_picker_drop::PathPickerDropTargetInfo>,
     /// 供宿主同步协议协商与模态隔离零阻塞查询的只读命中表句柄。
-    pub(crate) path_picker_drop_targets_handle: crate::path_picker_drop::PathPickerDropTargetsHandle,
+    pub(crate) path_picker_drop_targets_handle:
+        crate::path_picker_drop::PathPickerDropTargetsHandle,
     /// 极速 Drop 竞态下挂起等待后台异步探测完成的 `PathPicker` 延迟回填请求。
     pub(crate) pending_path_picker_drop: Option<crate::path_picker_drop::PendingPathPickerDrop>,
     /// 最近一次 `PathPicker` 外部 Drop 路由执行的接受/拒绝回执。
-    pub(crate) last_path_picker_drop_outcome: Option<crate::path_picker_drop::PathPickerDropOutcome>,
+    pub(crate) last_path_picker_drop_outcome:
+        Option<crate::path_picker_drop::PathPickerDropOutcome>,
     pub(crate) last_inbound_drag_consumed_by_widget: bool,
     /// 本帧声明的 `PathPicker` 输入框键到生效根键映射（用于粘贴去引号与 Enter/Blur 规范化提交）。
     pub(crate) path_picker_inputs: FxHashMap<u64, u64>,
     /// 本帧声明的托管异步对话框 `PathPicker` 浏览按钮键到编排绑定映射。
-    pub(crate) managed_path_pickers: FxHashMap<u64, crate::path_picker_dialog::ManagedPathPickerBinding>,
+    pub(crate) managed_path_pickers:
+        FxHashMap<u64, crate::path_picker_dialog::ManagedPathPickerBinding>,
     /// 正在打开原生文件/目录对话框的 `PathPicker` 生效根键防重入表（值为可选 `append_subdir`）。
     pub(crate) in_flight_path_pickers: FxHashMap<u64, Option<String>>,
     /// 懒初始化的后台异步路径补全器（仅在显式启用 `fs_completion` 时创建工作线程，零 I/O 应用零开销）。
@@ -2615,7 +2620,6 @@ pub struct AppRuntime<A: Application> {
     /// 最近一次通过 `FocusCause::Programmatic` 发起的聚焦请求键（用于抑制已有值 `PathPicker` 的自动全选）。
     pub(crate) last_programmatic_focus_key: Option<u64>,
 }
-
 
 impl<A: Application> AppRuntime<A> {
     /// 构建运行时并初始化应用状态。
@@ -11331,7 +11335,9 @@ impl<A: Application> AppRuntime<A> {
                 // 使用视口上限约束与控件真实 CJK 固有高度协同布局，消除静态 preferred_size.y 硬钳制，
                 // 在高度受限时由 DragFeedbackHudWidget 内逐级折叠次要行避免 CJK 底部裁切。
                 let mut hud_desc = RawNodeDesc::container()
-                    .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(DRAG_PROXY_Z_BASE)))
+                    .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                        DRAG_PROXY_Z_BASE,
+                    )))
                     .flags(NodeFlags::POINTER_THROUGH);
                 hud_desc.max_width = unbound_abi::Dim::px(vp_w);
                 hud_desc.max_height = unbound_abi::Dim::px(vp_h);
@@ -11406,7 +11412,9 @@ impl<A: Application> AppRuntime<A> {
             let desc = RawNodeDesc::container()
                 .absolute()
                 .bounds(0.0, 0.0, target_w, target_h)
-                .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(layout.preview_z)))
+                .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                    layout.preview_z,
+                )))
                 .flags(NodeFlags::POINTER_THROUGH);
             ui.add_with_layout(
                 DRAG_PROXY_WIDGET_KEY,
@@ -11687,7 +11695,11 @@ impl<A: Application> AppRuntime<A> {
     ///
     /// 独立为 `#[inline(never)]` 辅助函数，避免扩大 `layout_pending` 栈帧触发 clippy 栈帧阈值告警。
     #[inline(never)]
-    pub(crate) fn measure_pending_widgets(&mut self, raster_scale: f32, dirty_boundaries: &mut Vec<NodeId>) {
+    pub(crate) fn measure_pending_widgets(
+        &mut self,
+        raster_scale: f32,
+        dirty_boundaries: &mut Vec<NodeId>,
+    ) {
         {
             let mut text_ctx = unbound_widgets::TextCtx {
                 engine: &mut self.text_engine,

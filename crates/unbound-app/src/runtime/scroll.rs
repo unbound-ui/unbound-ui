@@ -92,7 +92,12 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 判断目标滚动区域或虚拟视口在 `pos` 处是否被阻断型覆盖层或 `PORTAL_LAYER` 浮层遮挡。
-    pub(crate) fn is_scroll_target_blocked_by_overlay(&self, area_id: u64, area_layer: u8, pos: Vec2) -> bool {
+    pub(crate) fn is_scroll_target_blocked_by_overlay(
+        &self,
+        area_id: u64,
+        area_layer: u8,
+        pos: Vec2,
+    ) -> bool {
         let top_hit_wheel_path = self
             .router
             .pick(pos)

@@ -482,8 +482,8 @@ mod tests {
             AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,
             Modifiers, ViewBuilder,
         };
-        use unbound_input::FocusCause;
         use unbound_abi::{Dim, RawNodeDesc};
+        use unbound_input::FocusCause;
         use unbound_math::Vec2;
         use unbound_widgets::PathPickerDesc;
 
@@ -720,8 +720,8 @@ mod tests {
             AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,
             Modifiers, ViewBuilder,
         };
-        use unbound_input::FocusCause;
         use unbound_abi::{Dim, RawNodeDesc};
+        use unbound_input::FocusCause;
         use unbound_math::{Rect, Vec2};
         use unbound_widgets::{ButtonDesc, PathPickerDesc, TextInputDesc};
 

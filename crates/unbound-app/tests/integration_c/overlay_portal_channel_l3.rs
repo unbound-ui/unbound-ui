@@ -260,7 +260,9 @@ fn window_overlay_high_z_base_with_text_and_external_texture_stays_below_popup_s
                 .column()
                 .absolute()
                 .bounds(24.0, 24.0, 260.0, 200.0)
-                .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(LayerTier::GLOBAL_ISLAND_BASE.saturating_add(2_000))))
+                .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                    LayerTier::GLOBAL_ISLAND_BASE.saturating_add(2_000),
+                )))
                 .portal_root()
                 .fill_token(u32::from(Token::SURFACE_RAISED.raw()));
             ui.container(OVERLAY_ROOT, overlay_desc, |ov| {
@@ -394,7 +396,9 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
                 .column()
                 .absolute()
                 .bounds(20.0, 20.0, 260.0, 200.0)
-                .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(z_base)))
+                .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                    z_base,
+                )))
                 .portal_root()
                 .fill_token(u32::from(Token::SURFACE_RAISED.raw()));
             ui.container(OVERFLOW_ROOT, root_desc, |ov| {
@@ -703,7 +707,9 @@ fn anchored_flyout_inside_high_z_host_auto_lifts_and_receives_click() {
                 .column()
                 .absolute()
                 .bounds(40.0, 40.0, 260.0, 180.0)
-                .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(2_980)))
+                .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                    2_980,
+                )))
                 .portal_root()
                 .flags(NodeFlags::INTERACTIVE)
                 .fill_token(u32::from(Token::SURFACE_RAISED.raw()));
@@ -803,7 +809,9 @@ fn overlay_stack_audit_passes_high_z_host_anchored_flyout_and_window_overlays() 
                 .column()
                 .absolute()
                 .bounds(40.0, 40.0, 260.0, 180.0)
-                .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(2_980)))
+                .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                    2_980,
+                )))
                 .portal_root()
                 .flags(NodeFlags::INTERACTIVE)
                 .fill_token(u32::from(Token::SURFACE_RAISED.raw()));

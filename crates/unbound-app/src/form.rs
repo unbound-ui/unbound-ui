@@ -415,12 +415,7 @@ impl FormBindingStore {
     }
 
     /// 仅在真实用户提交交互发生时反向发射 `on_commit` 突变器，并同步更新当前基线值。
-    pub fn apply_user_commit(
-        &mut self,
-        key: u64,
-        state: &mut dyn Any,
-        val: &WidgetValue,
-    ) -> bool {
+    pub fn apply_user_commit(&mut self, key: u64, state: &mut dyn Any, val: &WidgetValue) -> bool {
         if let Some(baseline) = self.sync_states.get_mut(&key) {
             baseline.value = val.clone();
         }
@@ -471,7 +466,10 @@ mod tests {
         assert!(mounted.should_apply_to_widget());
         assert_eq!(
             store.sync_state(key),
-            Some(&BoundSyncState::new(2, WidgetValue::Text("visible".to_owned())))
+            Some(&BoundSyncState::new(
+                2,
+                WidgetValue::Text("visible".to_owned())
+            ))
         );
 
         // 模拟帧尾 retain_mounted：节点卸载后基线被自动清除
@@ -487,7 +485,10 @@ mod tests {
         assert_eq!(remounted, SyncOutcome::Initialized);
         assert_eq!(
             store.sync_state(key),
-            Some(&BoundSyncState::new(3, WidgetValue::Text("reborn".to_owned())))
+            Some(&BoundSyncState::new(
+                3,
+                WidgetValue::Text("reborn".to_owned())
+            ))
         );
         assert_eq!(store.retain_mounted_keys(&mounted_keys), 0);
     }
@@ -588,12 +589,18 @@ mod tests {
         assert!(updated.should_apply_to_widget());
         assert_eq!(
             store.sync_state(key),
-            Some(&BoundSyncState::new(7, WidgetValue::Text("beta".to_owned())))
+            Some(&BoundSyncState::new(
+                7,
+                WidgetValue::Text("beta".to_owned())
+            ))
         );
 
         // 每帧 clear() 仅清突变器，必须保留 sync_states 基线
         store.clear();
-        assert_eq!(store.sync_bound_text(key, "beta", 7, true), SyncOutcome::Unchanged);
+        assert_eq!(
+            store.sync_bound_text(key, "beta", 7, true),
+            SyncOutcome::Unchanged
+        );
         assert_eq!(store.sync_state(key).map(|s| s.revision), Some(7));
     }
 

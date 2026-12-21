@@ -1,8 +1,6 @@
 //! lang-allow: 中文注释与文档
 //! `ViewBuilder` 的 `widgets` 域方法实现。
 
-use accesskit::Live;
-use accesskit::Role;
 use crate::ActiveSelectPopup;
 use crate::AppContext;
 use crate::AppEventSender;
@@ -64,10 +62,12 @@ use crate::i18n::I18nBundle;
 use crate::key_scope::KeyScope;
 use crate::layer_transition::CrossFadeLayer;
 use crate::layer_transition::LayerCrossFadeState;
+use crate::layout_pending;
 use crate::layout_transition::LayoutTransitionConfig;
 use crate::layout_transition::ListConfig;
 use crate::layout_transition::ListLayout;
 use crate::live_sub_widget_rect;
+use crate::memo;
 use crate::memo::MemoContextStamp;
 use crate::memo::MemoInteractionStamp;
 use crate::mix_key;
@@ -106,12 +106,12 @@ use crate::settings::select_option_key;
 use crate::settings::select_popup_key;
 use crate::state_store::WidgetStateStore;
 use crate::text_copy_fallback::TextHitSpan;
-use crate::layout_pending;
-use crate::memo;
-use crate::win11_breadcrumb_segment_key;
-use crate::video::VideoSurfaceDesc;
 use crate::ui_state_scope::UiStateScope;
+use crate::video::VideoSurfaceDesc;
+use crate::win11_breadcrumb_segment_key;
 use crate::z_band_for_base;
+use accesskit::Live;
+use accesskit::Role;
 use std::cell::RefCell;
 use std::cell::RefMut;
 use std::rc::Rc;
@@ -128,11 +128,10 @@ use unbound_abi::PORTAL_Z_BASE;
 use unbound_abi::RawNodeDesc;
 use unbound_anim::LayoutTransitionAxis;
 use unbound_gpu::atlas::AtlasUpload;
-use unbound_input::CursorKind;
-use unbound_input::{FocusCause, FocusId, FocusScope, ScopeId};
 use unbound_gpu::{ExternalTextureFilter, TextureAddressMode};
-use unbound_widgets::media_transport_controls::{MediaProgressBarDesc, MediaTransportControlsDesc};
+use unbound_input::CursorKind;
 use unbound_input::PointerTargetContext;
+use unbound_input::{FocusCause, FocusId, FocusScope, ScopeId};
 use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_text::TextStyle;
@@ -147,6 +146,7 @@ use unbound_widgets::SceneCollector;
 use unbound_widgets::WidgetOutput;
 use unbound_widgets::badge::BadgeDesc;
 use unbound_widgets::button::ButtonDesc;
+use unbound_widgets::media_transport_controls::{MediaProgressBarDesc, MediaTransportControlsDesc};
 use unbound_widgets::slider::SliderDesc;
 use unbound_widgets::switch::SwitchDesc;
 use unbound_workspace::GlobalDragState;
@@ -2069,11 +2069,10 @@ impl<'a> ViewBuilder<'a> {
         }
         let outline_local_z = if z_base >= PORTAL_Z_BASE as u16 {
             let base = container_depth_z_offset(z_base, self.depth);
-            let elevated =
-                u16::from(
-                    desc.resolved_outline_z_offset()
-                        >= unbound_abi::OUTLINE_Z_ELEVATED.as_u16_clamped(),
-                );
+            let elevated = u16::from(
+                desc.resolved_outline_z_offset()
+                    >= unbound_abi::OUTLINE_Z_ELEVATED.as_u16_clamped(),
+            );
             base.saturating_add(elevated)
         } else {
             desc.resolved_outline_z_offset()
@@ -8413,7 +8412,9 @@ impl<'a> ViewBuilder<'a> {
                     placed.width(),
                     placed.height(),
                 )
-                .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(popup_z as u16)))
+                .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                    popup_z as u16,
+                )))
                 .portal_root()
                 .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP)
                 .padding(unbound_abi::Edges::all(0.0))

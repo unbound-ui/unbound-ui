@@ -4314,7 +4314,10 @@ mod tests {
                         .inset(unbound_abi::Edges::all(0.0))
                         .width(Dim::percent(100.0))
                         .height(Dim::percent(100.0))
-                        .z_index(unbound_abi::LayerDepth::tier(unbound_abi::LayerTier::ModalStack, 0))
+                        .z_index(unbound_abi::LayerDepth::tier(
+                            unbound_abi::LayerTier::ModalStack,
+                            0,
+                        ))
                         .fill_token(u32::from(unbound_theme::Token::SCRIM.raw()))
                         .flags(NodeFlags::PORTAL_ROOT | NodeFlags::INTERACTIVE);
                     ui.container(MODAL_OVERLAY_KEY, modal_desc, |_| {});

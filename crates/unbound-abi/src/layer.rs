@@ -1004,7 +1004,10 @@ mod tests {
     #[test]
     #[should_panic(expected = "LayerDepth::tier slot out of range")]
     fn layer_depth_tier_panics_on_overflow_in_debug() {
-        let _ = LayerDepth::tier(LayerTier::PageChrome, LayerTier::PAGE_CHROME_MAX_GENERATIONS);
+        let _ = LayerDepth::tier(
+            LayerTier::PageChrome,
+            LayerTier::PAGE_CHROME_MAX_GENERATIONS,
+        );
     }
 
     #[test]
@@ -1012,6 +1015,9 @@ mod tests {
         let packed = pack_layer_z(LayerTier::TransientPopup, 4, LocalSlot::Body, 12)
             .expect("valid packed z");
         assert_eq!(LayerDepth::from(packed).as_i32(), i32::from(packed.raw()));
-        assert_eq!(LayerDepth::from_packed(packed).as_u16_clamped(), packed.raw());
+        assert_eq!(
+            LayerDepth::from_packed(packed).as_u16_clamped(),
+            packed.raw()
+        );
     }
 }

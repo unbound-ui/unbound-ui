@@ -505,7 +505,10 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 当键盘焦点（或顶层上下文菜单高亮行）位于可用嵌入式滑块行时，按 `direction`（`-1`/`+1`）步进并提交。
-    pub(crate) fn try_step_focused_context_menu_slider(&mut self, direction: i32) -> Option<DirtyFlags> {
+    pub(crate) fn try_step_focused_context_menu_slider(
+        &mut self,
+        direction: i32,
+    ) -> Option<DirtyFlags> {
         let resolved = self
             .ctx
             .focused_raw()
@@ -662,7 +665,10 @@ impl<A: Application> AppRuntime<A> {
         }
         let tree = self.collector.focus_tree();
         if !tree.is_focusable(fid)
-            || !matches!(tree.text_input_mode(fid), unbound_input::TextInputMode::None)
+            || !matches!(
+                tree.text_input_mode(fid),
+                unbound_input::TextInputMode::None
+            )
         {
             return false;
         }
@@ -829,7 +835,9 @@ pub(crate) const fn classify_auto_blur(
 #[cfg(test)]
 mod tests {
     use super::{AutoBlurReason, classify_auto_blur};
-    use unbound_input::{FocusCause, FocusId, FocusManager, FocusNode, FocusScope, FocusTree, ScopeId, TextInputMode};
+    use unbound_input::{
+        FocusCause, FocusId, FocusManager, FocusNode, FocusScope, FocusTree, ScopeId, TextInputMode,
+    };
     use unbound_math::Rect;
     use unbound_widgets::{TextEditState, TextInputDesc, TextInputEvent, reduce_text_input};
 
@@ -858,12 +866,8 @@ mod tests {
 
         let mut tree = FocusTree::default();
         tree.begin_scope(FocusScope::new(scope));
-        tree.push_node(
-            FocusNode::new(input_a).with_text_input(TextInputMode::active(true)),
-        );
-        tree.push_node(
-            FocusNode::new(input_b).with_text_input(TextInputMode::active(true)),
-        );
+        tree.push_node(FocusNode::new(input_a).with_text_input(TextInputMode::active(true)));
+        tree.push_node(FocusNode::new(input_b).with_text_input(TextInputMode::active(true)));
         tree.end_scope();
 
         let mut manager = FocusManager::default();
@@ -876,9 +880,7 @@ mod tests {
         // 模拟虚拟列表临时回收或跨标签隐藏：input_a 从新焦点树消失，仅 input_b 存活。
         let mut next_tree = FocusTree::default();
         next_tree.begin_scope(FocusScope::new(scope));
-        next_tree.push_node(
-            FocusNode::new(input_b).with_text_input(TextInputMode::active(true)),
-        );
+        next_tree.push_node(FocusNode::new(input_b).with_text_input(TextInputMode::active(true)));
         next_tree.end_scope();
 
         let fallback = manager

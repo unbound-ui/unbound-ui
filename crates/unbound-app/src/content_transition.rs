@@ -1504,8 +1504,7 @@ mod tests {
         use unbound_widgets::{LoadingOverlayDesc, SkeletonDesc, SpinnerDesc};
 
         use crate::{
-            AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome,
-            ViewBuilder,
+            AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
         };
         use unbound_text::TextStyle;
 

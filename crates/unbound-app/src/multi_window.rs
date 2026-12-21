@@ -3843,7 +3843,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
         input: crate::workspace_drag::WatchdogTickInput,
     ) -> crate::workspace_drag::WatchdogVerdict {
         let verdict = drag_coordinator.tick_watchdog(input);
-        if matches!(verdict, crate::workspace_drag::WatchdogVerdict::CancelAndRollback(_)) {
+        if matches!(
+            verdict,
+            crate::workspace_drag::WatchdogVerdict::CancelAndRollback(_)
+        ) {
             self.clear_drag_feedback_hud();
             let dimmed_ids: Vec<WindowId> = self.window_opacities.keys().copied().collect();
             for wid in dimmed_ids {
@@ -10917,8 +10920,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 ctx.runtime.inspector().devtools().active_panel
                     == unbound_devtools::DevToolsPanel::Performance
             });
-            let host_changed =
-                !matches!(report.diff, unbound_widgets::diff::SceneDiff::Identical) || report.aux_changed;
+            let host_changed = !matches!(report.diff, unbound_widgets::diff::SceneDiff::Identical)
+                || report.aux_changed;
             if is_perf_panel || host_changed {
                 surf.mark_dirty_throttled(Instant::now());
             }

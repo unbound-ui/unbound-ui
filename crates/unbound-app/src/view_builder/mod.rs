@@ -32,11 +32,13 @@ use crate::compute_alert_measure_fingerprint;
 use crate::compute_text_measure_fingerprint;
 use crate::compute_title_bar_safe_insets;
 use crate::compute_zoom_measure_fingerprint;
+use crate::dialogs;
 use crate::form::FormBindingStore;
 use crate::i18n::I18nBundle;
 use crate::i18n::LayoutDirection;
 use crate::i18n::Locale;
 use crate::key_scope::KeyScope;
+use crate::layout_pending;
 use crate::layout_transition::LayoutTransitionConfig;
 use crate::layout_transition::OverlayFlipOptions;
 use crate::memo::ViewMemoCache;
@@ -47,8 +49,6 @@ use crate::resizable_popup::PopupResizeSession;
 use crate::scheduler::TimerQueue;
 use crate::scheduler::TimerToken;
 use crate::state_store::WidgetStateStore;
-use crate::layout_pending;
-use crate::dialogs;
 use crate::text_copy_fallback;
 use crate::video::{VideoSurfaceDesc, VideoSurfaceHandle};
 use crate::window_content_overlay::WindowContentOverlayState;
@@ -73,8 +73,8 @@ use unbound_gpu::data::PrimType;
 use unbound_gpu::data::SubElement;
 use unbound_input::CursorKind;
 use unbound_input::FocusManager;
-use unbound_input::{FocusScope, ScopeId};
 use unbound_input::PointerTargetContext;
+use unbound_input::{FocusScope, ScopeId};
 use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_text::TextStyle;
@@ -98,7 +98,6 @@ use unbound_workspace::GlobalDragState;
 use unbound_world::NodeDebugMeta;
 use unbound_world::NodeId;
 use unbound_world::UiWorld;
-
 
 /// `view` 构建场景期间可用的不可变上下文。
 #[derive(Copy, Clone, Debug)]
@@ -2041,7 +2040,6 @@ impl ActiveContentAnimations {
     }
 }
 
-
 pub struct ViewBuilder<'a> {
     pub(crate) collector: &'a mut SceneCollector,
     pub(crate) compare_diff_params: &'a mut Vec<unbound_gpu::GpuCompareDiffParams>,
@@ -2098,7 +2096,8 @@ pub struct ViewBuilder<'a> {
     pub(crate) registered_selects: &'a mut Vec<(u64, unbound_widgets::SelectDesc)>,
     pub(crate) active_select_popups: &'a mut Vec<ActiveSelectPopup>,
     pub(crate) registered_path_pickers: &'a mut Vec<u64>,
-    pub(crate) registered_path_pickers_meta: &'a mut Vec<crate::path_picker_drop::RegisteredPathPickerMeta>,
+    pub(crate) registered_path_pickers_meta:
+        &'a mut Vec<crate::path_picker_drop::RegisteredPathPickerMeta>,
     pub(crate) path_picker_inputs: &'a mut FxHashMap<u64, u64>,
     pub(crate) managed_path_pickers:
         &'a mut FxHashMap<u64, crate::path_picker_dialog::ManagedPathPickerBinding>,
@@ -2154,7 +2153,6 @@ pub struct ViewBuilder<'a> {
     /// 当前帧唯一运行时 [`AppContext`] 的只读借用。
     pub(crate) app_ctx: &'a AppContext,
 }
-
 
 impl<'a> ViewBuilder<'a> {
     /// 获取当前激活的标准语言区域枚举。

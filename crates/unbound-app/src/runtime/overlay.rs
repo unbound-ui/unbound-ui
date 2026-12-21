@@ -26,9 +26,9 @@ use crate::settings::select_popup_key;
 use crate::text_copy_fallback;
 use crate::ui_state_scope::UiStateScope;
 use crate::window_content_overlay::WindowContentOverlayState;
-use unbound_input::FocusId;
 use rustc_hash::FxHashSet;
 use unbound_abi::NodeFlags;
+use unbound_input::FocusId;
 use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_widgets::ControlState;
@@ -648,7 +648,11 @@ impl<A: Application> AppRuntime<A> {
         ps.context_menu.patch_items(token, rebuilt)
     }
 
-    pub(crate) fn try_handle_panel_stack_context_menu_action(&mut self, menu: u64, path: &[usize]) -> bool {
+    pub(crate) fn try_handle_panel_stack_context_menu_action(
+        &mut self,
+        menu: u64,
+        path: &[usize],
+    ) -> bool {
         let active_keys: Vec<u64> = self.active_panel_stacks.borrow().clone();
         if active_keys.is_empty() {
             return false;
@@ -1540,7 +1544,10 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 在嵌入式滑块指针捕获拖拽期间，将当前指针位置映射为步进量化值并在变化时派发 `committed: false`。
-    pub(crate) fn try_drag_active_context_menu_slider(&mut self, position: Vec2) -> Option<DirtyFlags> {
+    pub(crate) fn try_drag_active_context_menu_slider(
+        &mut self,
+        position: Vec2,
+    ) -> Option<DirtyFlags> {
         let drag = self.active_context_menu_slider_drag.as_mut()?;
         let next_value = drag.spec.value_from_track_x(drag.track_rect, position.x);
         if (next_value - drag.last_value).abs() <= f32::EPSILON {

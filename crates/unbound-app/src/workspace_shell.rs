@@ -4212,7 +4212,9 @@ impl WorkspaceWindowShell {
                         overlay_bounds.width(),
                         overlay_bounds.height(),
                     )
-                    .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(WorkspaceZLayer::DockingOverlay.z_base())))
+                    .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                        WorkspaceZLayer::DockingOverlay.z_base(),
+                    )))
                     .flags(NodeFlags::CLIP);
                 root_ui.add_with_layout(
                     mix_key(shell_root_key, 0x444F_434B),
@@ -4242,7 +4244,9 @@ impl WorkspaceWindowShell {
                         overlay_rect.width(),
                         overlay_rect.height(),
                     )
-                    .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(WorkspaceZLayer::WindowContentOverlay.z_base())))
+                    .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                        WorkspaceZLayer::WindowContentOverlay.z_base(),
+                    )))
                     .flags(NodeFlags::CLIP);
 
                 root_ui.container(

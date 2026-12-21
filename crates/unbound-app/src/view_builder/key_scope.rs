@@ -81,11 +81,7 @@ const fn derive_seq_key(scope_hash: u64, seq: u64) -> u64 {
         scope_hash
     };
     let raw = mix_key(base, disc);
-    if raw == 0 {
-        NON_ZERO_KEY_FALLBACK
-    } else {
-        raw
-    }
+    if raw == 0 { NON_ZERO_KEY_FALLBACK } else { raw }
 }
 
 /// 在给定 `KeyScope` 下将任意 `Hash` 局部 ID 派生为非零、域分离的子键。
@@ -94,11 +90,7 @@ fn derive_child_key<T: Hash + ?Sized>(scope: KeyScope, local_id: &T) -> u64 {
     let local_hash = hash_key_component(local_id);
     let disc = mix_key(CHILD_KEY_DOMAIN_TAG, local_hash);
     let raw = scope.key(disc);
-    if raw == 0 {
-        NON_ZERO_KEY_FALLBACK
-    } else {
-        raw
-    }
+    if raw == 0 { NON_ZERO_KEY_FALLBACK } else { raw }
 }
 
 /// 压入新作用域帧并同步返回新 `KeyScope`。
@@ -158,13 +150,10 @@ impl<'a> ViewBuilder<'a> {
     ///
     /// 作用域哈希基于确定性固定种子计算；进入后同步更新 `self.key_scope`，
     /// 使既有 `scoped_key` 与控件构建原语同新增 `child_key` / `next_key` 共享同一隔离边界。
-    pub fn with_key_scope<R>(
-        &mut self,
-        scope_id: impl Hash,
-        f: impl FnOnce(&mut Self) -> R,
-    ) -> R {
+    pub fn with_key_scope<R>(&mut self, scope_id: impl Hash, f: impl FnOnce(&mut Self) -> R) -> R {
         let prev_scope = self.key_scope;
-        let _next_scope = push_scope_frame(&mut self.key_scope, &mut self.key_scope_stack, scope_id);
+        let _next_scope =
+            push_scope_frame(&mut self.key_scope, &mut self.key_scope_stack, scope_id);
         let result = f(self);
         pop_scope_frame(&mut self.key_scope, &mut self.key_scope_stack, prev_scope);
         result
