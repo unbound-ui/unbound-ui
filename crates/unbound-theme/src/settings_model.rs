@@ -382,6 +382,55 @@ pub const fn resolve_effective_backdrop_preference(
     }
 }
 
+/// 内容页面背景渲染模式（与 `unbound-settings-core::model::PageBackgroundMode` 对齐）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageBackgroundMode {
+    /// 跟随窗口背景（默认；透出窗口后景材质或自定义壁纸）。
+    #[default]
+    FollowWindow,
+    /// 纯色实体底板（始终使用主题中性纯色表面）。
+    Solid,
+}
+
+impl PageBackgroundMode {
+    /// 返回稳定的 `snake_case` 序列化键值字符串。
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::FollowWindow => "follow_window",
+            Self::Solid => "solid",
+        }
+    }
+
+    /// 解析原始字符串（忽略大小写与首尾空白），识别 `"solid"`，其余回退 [`Self::FollowWindow`]。
+    #[must_use]
+    pub fn parse_or_default(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("solid") {
+            Self::Solid
+        } else {
+            Self::FollowWindow
+        }
+    }
+}
+
+/// 解析内容页面是否应使用透明背景以透出窗口后景材质或自定义背景。
+///
+/// 仅当处于 [`PageBackgroundMode::FollowWindow`]、非 [`ThemeKind::HighContrast`]
+/// 且「后景材质已激活 或 当前使用非跟随桌面的自定义背景」时返回 `true`；
+/// 其余情况安全回退为实底，不改写持久化偏好。
+#[must_use]
+pub const fn resolve_page_transparent_background(
+    page_mode: PageBackgroundMode,
+    background_mode: BackgroundMode,
+    theme: ThemeKind,
+    backdrop_active: bool,
+) -> bool {
+    matches!(page_mode, PageBackgroundMode::FollowWindow)
+        && !matches!(theme, ThemeKind::HighContrast)
+        && (backdrop_active || !matches!(background_mode, BackgroundMode::FollowDesktop))
+}
+
 /// 字体与排版偏好配置。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1653,5 +1702,67 @@ mod tests {
         assert!((non_finite.fixed_width - DEFAULT_TAB_FIXED_WIDTH).abs() < 1e-6);
         assert!((non_finite.min_width - DEFAULT_TAB_MIN_WIDTH).abs() < 1e-6);
         assert!((non_finite.max_width - DEFAULT_TAB_MAX_WIDTH).abs() < 1e-6);
+    }
+
+    #[test]
+    fn resolve_page_transparent_background_matrix() {
+        use super::{PageBackgroundMode, resolve_page_transparent_background};
+
+        assert_eq!(
+            PageBackgroundMode::default(),
+            PageBackgroundMode::FollowWindow
+        );
+        assert_eq!(PageBackgroundMode::FollowWindow.as_str(), "follow_window");
+        assert_eq!(PageBackgroundMode::Solid.as_str(), "solid");
+        assert_eq!(
+            PageBackgroundMode::parse_or_default(" Solid "),
+            PageBackgroundMode::Solid
+        );
+        assert_eq!(
+            PageBackgroundMode::parse_or_default("anything_else"),
+            PageBackgroundMode::FollowWindow
+        );
+
+        // FollowWindow + FollowDesktop + backdrop_active = true -> 透明
+        assert!(resolve_page_transparent_background(
+            PageBackgroundMode::FollowWindow,
+            BackgroundMode::FollowDesktop,
+            ThemeKind::Dark,
+            true,
+        ));
+        // FollowWindow + FollowDesktop + backdrop_active = false -> 回退实底
+        assert!(!resolve_page_transparent_background(
+            PageBackgroundMode::FollowWindow,
+            BackgroundMode::FollowDesktop,
+            ThemeKind::Light,
+            false,
+        ));
+        // FollowWindow + 自定义壁纸（即使 backdrop 未激活）-> 透明透出壁纸
+        assert!(resolve_page_transparent_background(
+            PageBackgroundMode::FollowWindow,
+            BackgroundMode::Picture,
+            ThemeKind::Dark,
+            false,
+        ));
+        // HighContrast 一律强制实底
+        assert!(!resolve_page_transparent_background(
+            PageBackgroundMode::FollowWindow,
+            BackgroundMode::Picture,
+            ThemeKind::HighContrast,
+            true,
+        ));
+        // Solid 一律实底
+        assert!(!resolve_page_transparent_background(
+            PageBackgroundMode::Solid,
+            BackgroundMode::FollowDesktop,
+            ThemeKind::Dark,
+            true,
+        ));
+        assert!(!resolve_page_transparent_background(
+            PageBackgroundMode::Solid,
+            BackgroundMode::Video,
+            ThemeKind::Light,
+            true,
+        ));
     }
 }

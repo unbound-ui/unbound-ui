@@ -986,6 +986,11 @@ fn non_root_key_scope_path_picker_browse_clicks_decode_settings_actions() {
             store_set_background_settings(&mut settings, &bg_pic);
             let mut view_state = SettingsViewState::default();
             view_state.updates_runtime.local_package_expanded = true;
+            view_state.expanded_sections.insert(
+                super::keys::BuiltinExpander::BackgroundStyle
+                    .section_id()
+                    .to_owned(),
+            );
             ScopedSettingsStore {
                 settings,
                 view_state,
@@ -1140,6 +1145,11 @@ fn dual_viewport_settings_path_picker_layout_and_clip_invariants() {
             store_set_background_settings(&mut settings, &bg);
             let mut view_state = SettingsViewState::default();
             view_state.updates_runtime.local_package_expanded = true;
+            view_state.expanded_sections.insert(
+                super::keys::BuiltinExpander::BackgroundStyle
+                    .section_id()
+                    .to_owned(),
+            );
             view_state.updates_runtime.local_package_path = concat!(
                 "C:/Users/Administrator/Downloads/UnboundInstaller/Releases/",
                 "unbound-ui-2.4.0-x86_64-pc-windows-msvc-offline.tar.gz",

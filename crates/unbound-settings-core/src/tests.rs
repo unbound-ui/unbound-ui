@@ -933,8 +933,8 @@ fn builtin_schema_five_locales_completeness_gate() {
     let reg = crate::default_builtin_schema();
     assert_eq!(
         reg.len(),
-        38,
-        "default_builtin_schema() expected 38 SettingDefinitions"
+        39,
+        "default_builtin_schema() expected 39 SettingDefinitions"
     );
 
     let mut select_option_count = 0usize;
@@ -959,8 +959,8 @@ fn builtin_schema_five_locales_completeness_gate() {
     }
 
     assert_eq!(
-        select_option_count, 23,
-        "default_builtin_schema() expected 23 SelectOptions across all Select definitions"
+        select_option_count, 25,
+        "default_builtin_schema() expected 25 SelectOptions across all Select definitions"
     );
 
     // 显式抽检 MCP 四项在 zh-CN 下均返回本地化译文而非英文默认值。
@@ -1549,5 +1549,108 @@ fn backdrop_preference_serde_roundtrip_and_mica_alt_alias() {
     assert_eq!(
         serde_json::to_string(&legacy).expect("re-serialize legacy alias"),
         "\"tabbed\""
+    );
+}
+
+#[test]
+fn page_background_mode_store_schema_and_serde_roundtrip() {
+    use crate::{PageBackgroundMode, SettingEffectLevel};
+
+    assert_eq!(
+        PageBackgroundMode::default(),
+        PageBackgroundMode::FollowWindow
+    );
+    assert_eq!(PageBackgroundMode::FollowWindow.as_str(), "follow_window");
+    assert_eq!(PageBackgroundMode::Solid.as_str(), "solid");
+    assert_eq!(
+        PageBackgroundMode::parse_or_default("  SOLID  "),
+        PageBackgroundMode::Solid
+    );
+    assert_eq!(
+        PageBackgroundMode::parse_or_default("follow_window"),
+        PageBackgroundMode::FollowWindow
+    );
+    assert_eq!(
+        PageBackgroundMode::parse_or_default("unknown"),
+        PageBackgroundMode::FollowWindow
+    );
+
+    let mut store = SettingsStore::new();
+    assert_eq!(
+        store.builtin().appearance.page_background_mode,
+        PageBackgroundMode::FollowWindow
+    );
+    assert_eq!(
+        store.get_value("appearance.page_background_mode"),
+        Some(json!("follow_window"))
+    );
+
+    let def = store
+        .schema()
+        .get("appearance.page_background_mode")
+        .expect("appearance.page_background_mode schema");
+    assert_eq!(def.effect_level, SettingEffectLevel::HotApply);
+    assert_eq!(def.reset_scope, ResetScope::ItemAndDomainAndAll);
+    assert_eq!(def.default_value, json!("follow_window"));
+
+    store
+        .set_value("appearance.page_background_mode", json!("solid"))
+        .expect("set page_background_mode to solid");
+    assert_eq!(
+        store.builtin().appearance.page_background_mode,
+        PageBackgroundMode::Solid
+    );
+    assert_eq!(
+        store.get_value("appearance.page_background_mode"),
+        Some(json!("solid"))
+    );
+
+    assert!(
+        store
+            .set_value("appearance.page_background_mode", json!("glass"))
+            .is_err()
+    );
+
+    // 序列化与反序列化回环（含缺省字段向后兼容）
+    let exported = store.to_json_value().expect("export store");
+    let roundtrip = SettingsStore::from_json_value_with_migrations(
+        exported.clone(),
+        &MigrationPipeline::default(),
+    )
+    .expect("roundtrip store");
+    assert_eq!(
+        roundtrip.store.builtin().appearance.page_background_mode,
+        PageBackgroundMode::Solid
+    );
+    let mut legacy = exported;
+    let removed = legacy
+        .get_mut("appearance")
+        .and_then(Value::as_object_mut)
+        .and_then(|obj| obj.remove("page_background_mode"));
+    assert!(
+        removed.is_some(),
+        "appearance.page_background_mode must exist in exported json"
+    );
+    let migrated =
+        SettingsStore::from_json_value_with_migrations(legacy, &MigrationPipeline::default())
+            .expect("legacy store without field");
+    assert_eq!(
+        migrated.store.builtin().appearance.page_background_mode,
+        PageBackgroundMode::FollowWindow
+    );
+
+    // 单项重置回退默认值
+    let (item_outcome, _) = store
+        .reset(&ResetLevel::Item {
+            key: "appearance.page_background_mode".to_owned(),
+        })
+        .expect("reset page_background_mode");
+    assert_eq!(
+        item_outcome.reset_keys,
+        vec!["appearance.page_background_mode".to_owned()]
+    );
+    assert_eq!(
+        store.builtin().appearance.page_background_mode,
+        PageBackgroundMode::FollowWindow
     );
 }

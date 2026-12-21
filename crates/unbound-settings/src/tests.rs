@@ -4175,6 +4175,11 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
         fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
             let mut view_state = SettingsViewState::new();
             view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Background);
+            view_state.expanded_sections.insert(
+                super::view::BuiltinExpander::BackgroundStyle
+                    .section_id()
+                    .to_owned(),
+            );
             BackdropStrengthSliderState {
                 settings: clone_store_for_test(&self.initial),
                 view_state,
@@ -11428,4 +11433,224 @@ fn declarative_value_changed_clears_soft_restart_applied_summary() {
 
     assert!(!view_state.soft_restart_applied);
     assert!(view_state.soft_restart_applied_summary.is_none());
+}
+
+#[test]
+fn page_background_mode_search_decode_and_apply_roundtrip() {
+    use super::event::{SettingsEvent, SettingsViewState, apply_event};
+    use super::state::{PageBackgroundMode, store_page_background_mode};
+    use super::view::{SETTINGS_SELECT_PAGE_BG_MODE_KEY, SettingsActionDecoder};
+    use unbound_app::settings::select_option_key;
+
+    let registry = SettingsRegistry::with_default_modules();
+    let background = registry
+        .find_module(&SettingsModuleId::Builtin(
+            BuiltinSettingsModule::Background,
+        ))
+        .expect("background module must exist");
+    assert!(
+        background
+            .items
+            .iter()
+            .any(|item| item.item_id == "appearance.page_background_mode"),
+        "Background module must register appearance.page_background_mode"
+    );
+
+    for (query, locale) in [
+        ("page background", Locale::EnUs),
+        ("页面背景", Locale::ZhCn),
+        ("跟随窗口", Locale::ZhCn),
+        ("纯色", Locale::ZhCn),
+    ] {
+        let hits = SettingsSearchIndex::search(&registry, query, locale, 10);
+        assert!(
+            hits.iter().any(|h| {
+                h.item_id == "appearance.page_background_mode"
+                    && h.module_id == SettingsModuleId::Builtin(BuiltinSettingsModule::Background)
+            }),
+            "query {query} ({locale:?}) must hit appearance.page_background_mode under Background"
+        );
+    }
+
+    let mut store = SettingsStore::new();
+    let mut view_state = SettingsViewState::default();
+    assert_eq!(
+        store_page_background_mode(&store),
+        PageBackgroundMode::FollowWindow
+    );
+
+    let ev_solid = SettingsActionDecoder::decode_with_locale(
+        select_option_key(SETTINGS_SELECT_PAGE_BG_MODE_KEY, 1),
+        &store,
+        &mut view_state,
+        &registry,
+        Locale::ZhCn,
+    )
+    .expect("option 1 must decode to PageBackgroundModeChanged");
+    assert_eq!(
+        ev_solid,
+        SettingsEvent::PageBackgroundModeChanged(PageBackgroundMode::Solid)
+    );
+    apply_event(&mut store, &mut view_state, &ev_solid);
+    assert_eq!(
+        store_page_background_mode(&store),
+        PageBackgroundMode::Solid
+    );
+
+    let ev_follow = SettingsActionDecoder::decode_with_locale(
+        select_option_key(SETTINGS_SELECT_PAGE_BG_MODE_KEY, 0),
+        &store,
+        &mut view_state,
+        &registry,
+        Locale::EnUs,
+    )
+    .expect("option 0 must decode to PageBackgroundModeChanged");
+    assert_eq!(
+        ev_follow,
+        SettingsEvent::PageBackgroundModeChanged(PageBackgroundMode::FollowWindow)
+    );
+    apply_event(&mut store, &mut view_state, &ev_follow);
+    assert_eq!(
+        store_page_background_mode(&store),
+        PageBackgroundMode::FollowWindow
+    );
+}
+
+#[test]
+fn background_and_display_expanders_default_collapsed_and_auto_expand_on_highlight() {
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+    };
+    use unbound_math::Vec2;
+
+    use super::event::SettingsViewState;
+    use super::view::{
+        BuiltinExpander, SETTINGS_SELECT_BACKDROP_KEY, SETTINGS_SELECT_FONT_SCALE_KEY,
+        SETTINGS_SELECT_PAGE_BG_MODE_KEY, SettingsViewConfig, render_builtin_module_cards,
+    };
+
+    struct PageRenderState {
+        store: SettingsStore,
+        registry: SettingsRegistry,
+        view_state: SettingsViewState,
+    }
+
+    struct PageRenderApp {
+        module: BuiltinSettingsModule,
+        highlighted: Option<String>,
+    }
+
+    impl Application for PageRenderApp {
+        type State = PageRenderState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            let mut view_state = SettingsViewState::new();
+            view_state.active_module = SettingsModuleId::Builtin(self.module);
+            view_state.highlighted_item_id = self.highlighted.clone();
+            PageRenderState {
+                store: SettingsStore::default(),
+                registry: SettingsRegistry::with_default_modules(),
+                view_state,
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::default();
+            render_builtin_module_cards(
+                ui,
+                0x5E77_1000,
+                self.module,
+                &cfg,
+                &state.store,
+                &state.view_state,
+                &state.registry,
+            );
+        }
+    }
+
+    // 1. Background 默认折叠：仅展示背景复合卡头与页面背景模式卡，隐藏后景材质下拉框
+    let mut bg_rt = AppRuntime::new(
+        PageRenderApp {
+            module: BuiltinSettingsModule::Background,
+            highlighted: None,
+        },
+        Vec2::new(1280.0, 1200.0),
+    );
+    let _ = bg_rt.frame(0.016);
+    assert!(
+        !bg_rt
+            .state()
+            .view_state
+            .is_section_expanded(BuiltinExpander::BackgroundStyle.section_id())
+    );
+    assert!(
+        bg_rt
+            .widget_rect(SETTINGS_SELECT_PAGE_BG_MODE_KEY)
+            .is_some(),
+        "page background mode card must remain top-level visible"
+    );
+    assert!(
+        bg_rt.widget_rect(SETTINGS_SELECT_BACKDROP_KEY).is_none(),
+        "backdrop selector must be folded by default"
+    );
+
+    // 搜索高亮命中后景材质时自动展开
+    let mut bg_hl_rt = AppRuntime::new(
+        PageRenderApp {
+            module: BuiltinSettingsModule::Background,
+            highlighted: Some("appearance.backdrop".to_owned()),
+        },
+        Vec2::new(1280.0, 1200.0),
+    );
+    let _ = bg_hl_rt.frame(0.016);
+    assert!(
+        bg_hl_rt.widget_rect(SETTINGS_SELECT_BACKDROP_KEY).is_some(),
+        "backdrop selector must auto-expand when highlighted by search"
+    );
+
+    // 2. Display 字体与排版折叠卡默认收起，高亮命中字体缩放时自动展开
+    let mut disp_rt = AppRuntime::new(
+        PageRenderApp {
+            module: BuiltinSettingsModule::Display,
+            highlighted: None,
+        },
+        Vec2::new(1280.0, 1200.0),
+    );
+    let _ = disp_rt.frame(0.016);
+    assert!(
+        !disp_rt
+            .state()
+            .view_state
+            .is_section_expanded(BuiltinExpander::Typography.section_id())
+    );
+    assert!(
+        disp_rt
+            .widget_rect(SETTINGS_SELECT_FONT_SCALE_KEY)
+            .is_none(),
+        "font scale selector must be folded under Typography by default"
+    );
+
+    let mut disp_hl_rt = AppRuntime::new(
+        PageRenderApp {
+            module: BuiltinSettingsModule::Display,
+            highlighted: Some("display.font_scale".to_owned()),
+        },
+        Vec2::new(1280.0, 1200.0),
+    );
+    let _ = disp_hl_rt.frame(0.016);
+    assert!(
+        disp_hl_rt
+            .widget_rect(SETTINGS_SELECT_FONT_SCALE_KEY)
+            .is_some(),
+        "font scale selector must auto-expand when highlighted by search"
+    );
 }

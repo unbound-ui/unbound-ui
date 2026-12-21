@@ -181,101 +181,132 @@ pub(super) fn render_display_module(
                 });
             },
         );
-        group.card_highlighted(
-            mix_key(mod_key, 0x102),
-            SettingsIconSlot::fluent(FluentIcon::Info),
-            strings.ui_font_label,
-            store_font_settings(store)
-                .ui_font_family
-                .as_deref()
-                .unwrap_or(strings.system_default),
-            hl("display.ui_font"),
-            |right, _| {
-                let options: Vec<String> = UI_FONT_PRESETS
-                    .iter()
-                    .map(|&p| p.unwrap_or(strings.system_default).to_owned())
-                    .collect();
-                let selected = UI_FONT_PRESETS
-                    .iter()
-                    .position(|&p| p == store_font_settings(store).ui_font_family.as_deref())
-                    .unwrap_or(0);
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                let base_font = store_font_settings(store);
-                right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_UI_FONT_KEY, desc, move |idx| {
-                        let mut next_font = base_font.clone();
-                        next_font.ui_font_family = UI_FONT_PRESETS
-                            .get(idx)
-                            .copied()
-                            .flatten()
-                            .map(str::to_owned);
-                        SettingsEvent::FontChanged(next_font)
-                    });
-                });
-            },
-        );
-        group.card_highlighted(
-            mix_key(mod_key, 0x103),
-            SettingsIconSlot::fluent(FluentIcon::Code),
-            strings.mono_font_label,
-            store_font_settings(store)
-                .mono_font_family
-                .as_deref()
-                .unwrap_or(strings.system_default),
-            hl("display.mono_font"),
-            |right, _| {
-                let options: Vec<String> = MONO_FONT_PRESETS
-                    .iter()
-                    .map(|&p| p.unwrap_or(strings.system_default).to_owned())
-                    .collect();
-                let selected = MONO_FONT_PRESETS
-                    .iter()
-                    .position(|&p| p == store_font_settings(store).mono_font_family.as_deref())
-                    .unwrap_or(0);
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                let base_font = store_font_settings(store);
-                right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_MONO_FONT_KEY, desc, move |idx| {
-                        let mut next_font = base_font.clone();
-                        next_font.mono_font_family = MONO_FONT_PRESETS
-                            .get(idx)
-                            .copied()
-                            .flatten()
-                            .map(str::to_owned);
-                        SettingsEvent::FontChanged(next_font)
-                    });
-                });
-            },
-        );
-        let font_scale = store_font_settings(store).clamped_scale();
-        group.card_highlighted(
-            mix_key(mod_key, 0x104),
-            SettingsIconSlot::fluent(FluentIcon::Search),
-            strings.font_scale_label,
-            format!("{font_scale:.2}x"),
-            hl("display.font_scale"),
-            |right, _| {
-                let options: Vec<String> = FONT_SCALE_PRESETS
-                    .iter()
-                    .map(|&p| format!("{p:.2}x"))
-                    .collect();
-                let selected = nearest_preset_index(&FONT_SCALE_PRESETS, font_scale);
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                let base_font = store_font_settings(store);
-                right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_FONT_SCALE_KEY, desc, move |idx| {
-                        let scale = FONT_SCALE_PRESETS.get(idx).copied().unwrap_or(1.0);
-                        SettingsEvent::FontChanged(FontSettings {
-                            font_scale: scale,
-                            ..base_font.clone()
-                        })
-                    });
-                });
-            },
-        );
+    });
+
+    // 字体与排版折叠卡：默认收起，搜索命中任一字体子项时自动展开。
+    let font_settings = store_font_settings(store);
+    let ui_font_name = font_settings
+        .ui_font_family
+        .as_deref()
+        .unwrap_or(strings.system_default);
+    let font_scale = font_settings.clamped_scale();
+    let typography_subtitle = format!("{ui_font_name} · {font_scale:.2}x");
+    let typography_expanded = view_state
+        .is_section_expanded(BuiltinExpander::Typography.section_id())
+        || view_state.highlighted_item_id.as_deref().is_some_and(|id| {
+            matches!(
+                id,
+                "display.ui_font" | "display.mono_font" | "display.font_scale"
+            )
+        });
+
+    page.custom_block(mix_key(mod_key, 0x18), |col| {
+        col.unscoped(|ui| {
+            ui.settings_expander_with_icon_slot(
+                BuiltinExpander::Typography.action_key(),
+                SettingsIconSlot::fluent(FluentIcon::FileText),
+                strings.typography_label,
+                typography_subtitle,
+                typography_expanded,
+                |card| {
+                    card.row_highlighted(
+                        mix_key(mod_key, 0x102),
+                        strings.ui_font_label,
+                        store_font_settings(store)
+                            .ui_font_family
+                            .as_deref()
+                            .unwrap_or(strings.system_default),
+                        hl("display.ui_font"),
+                        |right, _| {
+                            let options: Vec<String> = UI_FONT_PRESETS
+                                .iter()
+                                .map(|&p| p.unwrap_or(strings.system_default).to_owned())
+                                .collect();
+                            let selected = UI_FONT_PRESETS
+                                .iter()
+                                .position(|&p| {
+                                    p == store_font_settings(store).ui_font_family.as_deref()
+                                })
+                                .unwrap_or(0);
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(selected);
+                            let base_font = store_font_settings(store);
+                            right.unscoped(|u| {
+                                u.select_action(SETTINGS_SELECT_UI_FONT_KEY, desc, move |idx| {
+                                    let mut next_font = base_font.clone();
+                                    next_font.ui_font_family = UI_FONT_PRESETS
+                                        .get(idx)
+                                        .copied()
+                                        .flatten()
+                                        .map(str::to_owned);
+                                    SettingsEvent::FontChanged(next_font)
+                                });
+                            });
+                        },
+                    );
+                    card.row_highlighted(
+                        mix_key(mod_key, 0x103),
+                        strings.mono_font_label,
+                        store_font_settings(store)
+                            .mono_font_family
+                            .as_deref()
+                            .unwrap_or(strings.system_default),
+                        hl("display.mono_font"),
+                        |right, _| {
+                            let options: Vec<String> = MONO_FONT_PRESETS
+                                .iter()
+                                .map(|&p| p.unwrap_or(strings.system_default).to_owned())
+                                .collect();
+                            let selected = MONO_FONT_PRESETS
+                                .iter()
+                                .position(|&p| {
+                                    p == store_font_settings(store).mono_font_family.as_deref()
+                                })
+                                .unwrap_or(0);
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(selected);
+                            let base_font = store_font_settings(store);
+                            right.unscoped(|u| {
+                                u.select_action(SETTINGS_SELECT_MONO_FONT_KEY, desc, move |idx| {
+                                    let mut next_font = base_font.clone();
+                                    next_font.mono_font_family = MONO_FONT_PRESETS
+                                        .get(idx)
+                                        .copied()
+                                        .flatten()
+                                        .map(str::to_owned);
+                                    SettingsEvent::FontChanged(next_font)
+                                });
+                            });
+                        },
+                    );
+                    card.row_highlighted(
+                        mix_key(mod_key, 0x104),
+                        strings.font_scale_label,
+                        format!("{font_scale:.2}x"),
+                        hl("display.font_scale"),
+                        |right, _| {
+                            let options: Vec<String> = FONT_SCALE_PRESETS
+                                .iter()
+                                .map(|&p| format!("{p:.2}x"))
+                                .collect();
+                            let selected = nearest_preset_index(&FONT_SCALE_PRESETS, font_scale);
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(selected);
+                            let base_font = store_font_settings(store);
+                            right.unscoped(|u| {
+                                u.select_action(SETTINGS_SELECT_FONT_SCALE_KEY, desc, move |idx| {
+                                    let scale = FONT_SCALE_PRESETS.get(idx).copied().unwrap_or(1.0);
+                                    SettingsEvent::FontChanged(FontSettings {
+                                        font_scale: scale,
+                                        ..base_font.clone()
+                                    })
+                                });
+                            });
+                        },
+                    );
+                },
+            );
+        });
     });
 
     // 帧率与呈现调度（ADR-0136）：使用标准 Win11 SettingsExpander 与显式单色图标槽位。
