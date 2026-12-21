@@ -791,3 +791,100 @@ fn flyout_and_floating_surface_lock_8dp_radius_and_derive_five_tier_elevation_sh
         assert_eq!(d.elevation_shadow(), 20.0);
     }
 }
+
+#[test]
+fn floating_surface_pill_preset_locks_half_height_radius_and_renders_overlay_chrome() {
+    struct PillApp;
+    impl Application for PillApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut unbound_app::AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut unbound_app::AppContext,
+        ) -> EventOutcome {
+            EventOutcome::default()
+        }
+        fn view(&mut self, _state: &Self::State, view: &mut unbound_app::ViewBuilder) {
+            let desc = FloatingSurfaceDesc::pill(Vec2::new(24.0, 24.0), 32.0);
+            assert_eq!(desc.radius(), 16.0);
+            let _ = view.floating_surface(0x9001, desc, |bar| {
+                bar.text_wrapped(0x9002, "Status", 12.0, 500);
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(PillApp, Vec2::new(640.0, 480.0));
+    rt.context_mut().set_surface_style(SurfaceStyle::Solid);
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+
+    let node = rt
+        .world()
+        .find_key(0x9001)
+        .expect("pill FloatingSurface must mount");
+    let desc = &rt.world().get(node).expect("node").desc;
+    assert_eq!(desc.radius, [16.0; 4]);
+    let expected_packed = unbound_math::f16::pack_radii([16.0; 4]);
+    let has_pill_primitive = rt
+        .scene()
+        .primitives
+        .iter()
+        .any(|p| p.corner_radii == expected_packed);
+    assert!(
+        has_pill_primitive,
+        "SurfaceChrome::overlay must render with pill radius 16.0"
+    );
+}
+
+#[test]
+fn flyout_window_overlay_applies_opacity_to_container_chrome_and_children() {
+    struct FadedFlyoutApp;
+    impl Application for FadedFlyoutApp {
+        type State = f32;
+        fn init(&mut self, _ctx: &mut unbound_app::AppContext) -> Self::State {
+            0.45
+        }
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut unbound_app::AppContext,
+        ) -> EventOutcome {
+            EventOutcome::default()
+        }
+        fn view(&mut self, state: &Self::State, view: &mut unbound_app::ViewBuilder) {
+            let desc = FlyoutDesc::floating(Vec2::new(40.0, 40.0), 220.0)
+                .with_kind(unbound_widgets::OverlayKind::WindowOverlay)
+                .with_opacity(*state);
+            view.flyout_simple(0x9101, desc, |body| {
+                body.text_wrapped(0x9102, "Overlay", 13.0, 500);
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(FadedFlyoutApp, Vec2::new(640.0, 480.0));
+    rt.context_mut().set_surface_style(SurfaceStyle::Solid);
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+
+    let node = rt
+        .world()
+        .find_key(0x9101)
+        .expect("faded WindowOverlay flyout must mount");
+    let node_opacity = rt.world().get(node).expect("node").desc.opacity;
+    assert!(
+        (node_opacity - 0.45).abs() < 0.02,
+        "flyout container opacity ({node_opacity}) must track desc.opacity (0.45)"
+    );
+    let has_faded_surface = rt
+        .scene()
+        .primitives
+        .iter()
+        .any(|p| (p.opacity() - 0.45).abs() < 0.05);
+    assert!(
+        has_faded_surface,
+        "SurfaceChrome::overlay and child primitives must reflect opacity 0.45"
+    );
+}

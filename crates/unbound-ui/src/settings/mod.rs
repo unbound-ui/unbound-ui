@@ -341,7 +341,7 @@ mod tests {
         let mut store = SettingsStore::new();
         let mut vs = SettingsViewState::new();
         let bg = BackgroundSettings {
-            mode: BackgroundMode::FollowDesktop,
+            mode: BackgroundMode::None,
             ..Default::default()
         };
         store_set_background_settings(&mut store, &bg);

@@ -11,7 +11,7 @@
 use accesskit::Role;
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{
-    FocusId, FocusManager, FocusTrapLevel, FocusTree, HitRegion, PORTAL_LAYER, ScopeId,
+    FocusId, FocusManager, FocusTrapLevel, FocusTree, HitLayer, HitRegion, ScopeId,
 };
 use unbound_math::Rect;
 use unbound_theme::Token;
@@ -21,8 +21,6 @@ use crate::primitive::{instance, surface};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride};
 use crate::{ControlState, WidgetDesc, WidgetOutput};
 
-/// 模态框的命中测试层级：高于普通浮层。
-pub const MODAL_LAYER: u8 = PORTAL_LAYER + 1;
 /// 模态对话框海拔阴影模糊半径。对齐 WinUI 3 `DialogElevation`（40px 解析阴影）。
 pub const MODAL_SHADOW: f32 = OverlayElevationTier::Modal.shadow_radius();
 /// 模态对话框默认圆角半径。对齐 WinUI 3 `OverlayCornerRadius = 8`（ContentDialog 标准圆角）。
@@ -402,8 +400,8 @@ pub fn emit_modal(
         }
     }
 
-    let card_hit = HitRegion::new(node, MODAL_LAYER, u32::from(desc.z), rect);
-    let scrim = HitRegion::new(node ^ (1 << 63), PORTAL_LAYER, 0, viewport);
+    let card_hit = HitRegion::new(node, HitLayer::ModalStack, u32::from(desc.z), rect);
+    let scrim = HitRegion::new(node ^ (1 << 63), HitLayer::ModalStack, 0, viewport);
     let modal_label = if desc.label.is_empty() {
         "Dialog".to_owned()
     } else {
@@ -555,8 +553,8 @@ mod tests {
             OverlayElevationTier::Modal.shadow_radius()
         );
         assert_eq!(output.scrim.bounds, viewport());
-        assert_eq!(output.scrim.layer, PORTAL_LAYER);
-        assert_eq!(output.output.hit.as_ref().unwrap().layer, MODAL_LAYER);
+        assert_eq!(output.scrim.layer, HitLayer::ModalStack);
+        assert_eq!(output.output.hit.as_ref().unwrap().layer, HitLayer::ModalStack);
         assert_eq!(output.entry.focus_scope, Some(ScopeId::from_raw(5)));
         assert_eq!(
             output.output.a11y.as_ref().map(|node| node.role),

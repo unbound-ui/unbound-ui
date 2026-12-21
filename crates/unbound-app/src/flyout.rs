@@ -509,6 +509,10 @@ pub struct FlyoutDesc {
     pub resizable: Option<ResizableSpec>,
     /// 入退场语义动效类型（默认随 `kind` 自动推导，供 `reduced_motion` 退化与动效管线挂接）。
     pub motion: OverlayMotionKind,
+    /// 浮层整体可见不透明度（`0.0..=1.0`，默认 `1.0`；非有限值在运行期回落为 `1.0`）。
+    ///
+    /// 供 [`OverlayKind::WindowOverlay`] 等常驻浮层由宿主按指针移入/移出平滑淡出。
+    pub opacity: f32,
     /// 记录是否因锚定模式误传 `WindowOverlay`/`FloatingChrome` 而被运行期强制钳制回 `Popover`（供调试告警）。
     pub(crate) anchored_window_overlay_clamped: bool,
 }
@@ -538,6 +542,7 @@ impl FlyoutDesc {
             auto_focus_on_open: true,
             resizable: None,
             motion: OverlayMotionKind::PopupSlide,
+            opacity: 1.0,
             anchored_window_overlay_clamped: false,
         }
     }
@@ -577,6 +582,7 @@ impl FlyoutDesc {
             auto_focus_on_open: true,
             resizable: None,
             motion: OverlayMotionKind::PopupSlide,
+            opacity: 1.0,
             anchored_window_overlay_clamped: false,
         }
     }
@@ -804,6 +810,27 @@ impl FlyoutDesc {
     pub fn with_resizable(mut self, spec: ResizableSpec) -> Self {
         self.resizable = Some(spec);
         self
+    }
+
+    /// 设置浮层整体不透明度（钳制至 `0.0..=1.0`，非有限值回落为 `1.0`）。
+    #[must_use]
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self
+    }
+
+    /// 返回钳制至 `0.0..=1.0` 的有效不透明度（非有限值回落为 `1.0`）。
+    #[must_use]
+    pub fn effective_opacity(&self) -> f32 {
+        if self.opacity.is_finite() {
+            self.opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
     }
 
     /// 解析最终生效的 `SurfaceOverride`（主窗内联绘制路径：仅对拖拽/缩放过渡帧或超 `MAX_FLYOUT_BACKDROP_TIERS` 降级，
@@ -1462,7 +1489,7 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
         .with_scrollbar_style(scrollbar_style)
         .with_scrollbar_host_rect(prev_rect)
         .with_z(scroll_z)
-        .with_layer(unbound_input::PORTAL_LAYER);
+        .with_layer(unbound_input::HitLayer::TransientPopup);
         self.ui.collector.scroll_areas.push(area);
 
         let mut body_desc = RawNodeDesc::container()
@@ -1656,10 +1683,12 @@ impl<'a> ViewBuilder<'a> {
             (self.ctx.viewport.x - margin * 2.0).max(1.0),
             (self.ctx.viewport.y - margin * 2.0).max(1.0),
         );
+        let opacity = desc.effective_opacity();
         let mut container_desc = RawNodeDesc::container()
             .column()
             .absolute()
             .radius(desc.radius)
+            .opacity(opacity)
             .flags(NodeFlags::CLIP)
             .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
                 initial_z,
@@ -1738,6 +1767,7 @@ impl<'a> ViewBuilder<'a> {
             .with_node(effective_key)
             .with_radius(desc.radius)
             .with_elevation(desc.elevation)
+            .with_opacity(opacity)
             .with_override_opt(initial_override);
         self.pending.push(PendingWidget {
             key: effective_key,
@@ -1748,6 +1778,16 @@ impl<'a> ViewBuilder<'a> {
         });
 
         self.parent = overlay_node;
+        let apply_child_opacity = opacity < 0.9999;
+        if apply_child_opacity {
+            self.pending.push(PendingWidget {
+                key: 0,
+                node: overlay_node,
+                spec: WidgetSpec::OpacityScopeBegin { opacity },
+                z_base: initial_z,
+                depth_z: crate::container_depth_z_offset(initial_z, self.depth.saturating_sub(1)),
+            });
+        }
         if let Some(scope_id) = overlay_scope_id {
             let mut scope = unbound_input::FocusScope::new(scope_id);
             if desc.kind == OverlayKind::Modal {
@@ -1791,6 +1831,15 @@ impl<'a> ViewBuilder<'a> {
                 key: mix_flyout_key(effective_key, 0x464C_594D),
                 node: overlay_node,
                 spec: WidgetSpec::FocusScopeEnd,
+                z_base: initial_z,
+                depth_z: crate::container_depth_z_offset(initial_z, self.depth.saturating_sub(1)),
+            });
+        }
+        if apply_child_opacity {
+            self.pending.push(PendingWidget {
+                key: 0,
+                node: overlay_node,
+                spec: WidgetSpec::OpacityScopeEnd,
                 z_base: initial_z,
                 depth_z: crate::container_depth_z_offset(initial_z, self.depth.saturating_sub(1)),
             });
@@ -2335,5 +2384,41 @@ mod tests {
             assigned_overlap[5].batched_z,
             LayerTier::GLOBAL_ISLAND_BASE + WINDOW_OVERLAY_LAYER_STRIDE
         );
+    }
+
+    #[test]
+    fn flyout_opacity_defaults_to_one_and_clamps_invalid_values() {
+        let anchored = FlyoutDesc::anchored(1, Placement::BottomStart);
+        assert_eq!(anchored.opacity, 1.0);
+        assert_eq!(anchored.effective_opacity(), 1.0);
+        assert_eq!(anchored.radius(), ACRYLIC_OVERLAY_RADIUS);
+
+        let floating = FlyoutDesc::floating_at(Vec2::new(10.0, 20.0));
+        assert_eq!(floating.opacity, 1.0);
+        assert_eq!(floating.effective_opacity(), 1.0);
+
+        assert_eq!(
+            floating.clone().with_opacity(0.35).effective_opacity(),
+            0.35
+        );
+        assert_eq!(floating.clone().with_opacity(-0.5).effective_opacity(), 0.0);
+        assert_eq!(floating.clone().with_opacity(1.8).effective_opacity(), 1.0);
+        assert_eq!(
+            floating.clone().with_opacity(f32::NAN).effective_opacity(),
+            1.0
+        );
+        assert_eq!(
+            floating
+                .clone()
+                .with_opacity(f32::INFINITY)
+                .effective_opacity(),
+            1.0
+        );
+
+        let mut mutated = floating;
+        mutated.opacity = -2.0;
+        assert_eq!(mutated.effective_opacity(), 0.0);
+        mutated.opacity = f32::NAN;
+        assert_eq!(mutated.effective_opacity(), 1.0);
     }
 }

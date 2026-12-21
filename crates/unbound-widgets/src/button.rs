@@ -97,7 +97,7 @@ impl ButtonSize {
 }
 
 /// 按钮命中区域所在的 UI 层级（`0` 画布、`1` UI、`2..` 浮层）。
-pub const BUTTON_LAYER: u8 = 1;
+pub const BUTTON_LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
 
 /// 默认按钮阴影模糊半径（Win11 Fluent 扁平按钮默认无阴影）。
 const BUTTON_SHADOW: f32 = 0.0;

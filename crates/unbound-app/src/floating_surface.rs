@@ -14,6 +14,8 @@
 //! 5. **36dp 单行紧凑浮岛预设（[`FloatingSurfaceDesc::compact_toolbar`]）**：统一收敛
 //!    `36dp` 高度、`OverlayPaddingPreset::Compact`、`28×28` 幽灵图标按钮（[`CompactToolbarButtonDesc`]）、
 //!    `1px×16dp` 竖分割线（[`ViewBuilder::compact_toolbar_divider`]）与柔底 + `2px` 底部 Accent 激活态。
+//! 6. **全圆角胶囊预设（[`FloatingSurfaceDesc::pill`]）**：构造时自动锁定 `radius = height * 0.5`，
+//!    继续经 [`SurfaceChrome::overlay`] 统一叠加材质，且保持 `radius` 私有。
 
 use unbound_a11y::A11yNode;
 use unbound_abi::{Align, Dim, Edges, FlexDirection, Justify, LayerTier, NodeFlags, RawNodeDesc};
@@ -238,7 +240,7 @@ pub struct FloatingSurfaceDesc {
     pub padding: OverlayPaddingPreset,
     /// 子控件间距（逻辑像素，默认 `6.0dp`）。
     pub gap: f32,
-    /// 锁定浮层圆角半径（`8.0dp`，私有字段禁止外部裸覆写）。
+    /// 锁定浮层圆角半径（常规预设固定 `8.0dp`，[`Self::pill`] 预设锁定 `height * 0.5`；私有字段禁止外部裸覆写）。
     radius: f32,
     /// 锁定浮层阴影档位（固定 [`OverlayElevationTier::Island`] = `20.0dp`，私有字段禁止外部裸覆写）。
     elevation: OverlayElevationTier,
@@ -330,6 +332,24 @@ impl FloatingSurfaceDesc {
         }
     }
 
+    /// 创建全圆角胶囊横向悬浮面预设。
+    ///
+    /// 构造时固定高度 `height`（非正数或非有限值回退为 [`COMPACT_TOOLBAR_HEIGHT`]），
+    /// 并自动将私有 `radius` 字段锁定为 `height * 0.5`，继续经 [`SurfaceChrome::overlay`]
+    /// 统一叠加材质与 [`OverlayElevationTier::Island`] 阴影，不暴露任意魔法圆角 setter。
+    #[must_use]
+    pub fn pill(origin: Vec2, height: f32) -> Self {
+        let h = if height.is_finite() && height > 0.0 {
+            height.max(1.0)
+        } else {
+            COMPACT_TOOLBAR_HEIGHT
+        };
+        let mut desc = Self::row(origin);
+        desc.sizing.height = FlyoutExtent::Fixed(h);
+        desc.radius = h * 0.5;
+        desc
+    }
+
     /// 创建纵向悬浮面板/浮岛描述符。
     #[must_use]
     pub fn column(origin: Vec2) -> Self {
@@ -339,7 +359,7 @@ impl FloatingSurfaceDesc {
         desc
     }
 
-    /// 只读返回锁定的浮层圆角半径（固定 `8.0dp`）。
+    /// 只读返回锁定的浮层圆角半径（常规预设固定 `8.0dp`，[`Self::pill`] 预设为 `height * 0.5`）。
     #[must_use]
     pub const fn radius(&self) -> f32 {
         self.radius
@@ -696,5 +716,33 @@ impl ViewBuilder<'_> {
         });
 
         Some(overlay_node)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pill_preset_locks_radius_to_half_height_and_sanitizes_invalid_heights() {
+        let pill_32 = FloatingSurfaceDesc::pill(Vec2::new(12.0, 24.0), 32.0);
+        assert_eq!(pill_32.direction, FlexDirection::Row);
+        assert_eq!(pill_32.sizing.height, FlyoutExtent::Fixed(32.0));
+        assert_eq!(pill_32.radius(), 16.0);
+        assert_eq!(pill_32.elevation(), OverlayElevationTier::Island);
+        assert_eq!(pill_32.z_band, LayerTier::GlobalIsland);
+
+        let pill_44 = FloatingSurfaceDesc::pill(Vec2::ZERO, 44.0);
+        assert_eq!(pill_44.sizing.height, FlyoutExtent::Fixed(44.0));
+        assert_eq!(pill_44.radius(), 22.0);
+
+        for invalid in [0.0, -8.0, f32::NAN, f32::INFINITY] {
+            let fallback = FloatingSurfaceDesc::pill(Vec2::ZERO, invalid);
+            assert_eq!(
+                fallback.sizing.height,
+                FlyoutExtent::Fixed(COMPACT_TOOLBAR_HEIGHT)
+            );
+            assert_eq!(fallback.radius(), COMPACT_TOOLBAR_HEIGHT * 0.5);
+        }
     }
 }

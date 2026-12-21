@@ -18,7 +18,7 @@ use smallvec::SmallVec;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
+use unbound_input::{CursorKind, HitLayer, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -519,7 +519,7 @@ pub fn emit_notice_with_layout(
                 .with_disabled(controls.close.disabled)
                 .with_z(2),
         ));
-        HitRegion::new(notice_close_node(node), PORTAL_LAYER, 2, shifted)
+        HitRegion::new(notice_close_node(node), HitLayer::GlobalNotice, 2, shifted)
             .with_cursor(CursorKind::Pointer)
     });
 
@@ -535,7 +535,7 @@ pub fn emit_notice_with_layout(
             &mut overlay.primitives,
             &mut overlay.icons,
         );
-        HitRegion::new(notice_copy_node(node), PORTAL_LAYER, 2, shifted)
+        HitRegion::new(notice_copy_node(node), HitLayer::GlobalNotice, 2, shifted)
             .with_cursor(CursorKind::Pointer)
     });
 
@@ -554,8 +554,13 @@ pub fn emit_notice_with_layout(
         overlay
             .primitives
             .push(surface(shifted, NOTICE_CONTROL_RADIUS, fill, 1));
-        HitRegion::new(notice_details_node(node), PORTAL_LAYER, 2, shifted)
-            .with_cursor(CursorKind::Pointer)
+        HitRegion::new(
+            notice_details_node(node),
+            HitLayer::GlobalNotice,
+            2,
+            shifted,
+        )
+        .with_cursor(CursorKind::Pointer)
     });
 
     // 5. Optional Expand / Collapse button (independent controls.expand).
@@ -573,7 +578,7 @@ pub fn emit_notice_with_layout(
         overlay
             .primitives
             .push(surface(shifted, NOTICE_CONTROL_RADIUS, fill, 1));
-        HitRegion::new(notice_expand_node(node), PORTAL_LAYER, 2, shifted)
+        HitRegion::new(notice_expand_node(node), HitLayer::GlobalNotice, 2, shifted)
             .with_cursor(CursorKind::Pointer)
     });
 
@@ -661,7 +666,7 @@ pub fn emit_notice_with_layout(
         action_hits.push(
             HitRegion::new(
                 notice_action_node(node, action_layout.index),
-                PORTAL_LAYER,
+                HitLayer::GlobalNotice,
                 2,
                 shifted,
             )
@@ -904,7 +909,8 @@ pub fn emit_notice_with_layout(
     let dismissing = entry.is_dismissing();
     if !dismissing {
         overlay.hits.push(
-            HitRegion::new(node, PORTAL_LAYER, 1, shifted_card).with_cursor(CursorKind::Default),
+            HitRegion::new(node, HitLayer::GlobalNotice, 1, shifted_card)
+                .with_cursor(CursorKind::Default),
         );
         if let Some(ref close_h) = close_hit {
             overlay.with_sub_control(

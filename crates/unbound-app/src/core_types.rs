@@ -707,11 +707,16 @@ impl<W: unbound_widgets::UiWidget> ErasedUiWidget for W {
         store: &WidgetStateStore,
         text_ctx: &mut unbound_widgets::TextCtx<'_>,
     ) -> WidgetOutput {
-        if let Some(state) = store.get::<W::State>(node) {
+        let out = if let Some(state) = store.get::<W::State>(node) {
             self.emit_laid_out(node, rect, control, state, text_ctx)
         } else {
             let default_state = self.initial_state();
             self.emit_laid_out(node, rect, control, &default_state, text_ctx)
+        };
+        if out.focus_contract.is_none() {
+            out.with_focus_contract(W::FOCUS_CONTRACT)
+        } else {
+            out
         }
     }
 }
@@ -1429,6 +1434,10 @@ pub enum LogicalScrollSource {
     TrackClick,
     /// ADR-0062 持久化延迟恢复票据在内容就绪后落位派发的比例。
     PersistenceRestore,
+    /// Step 4 键盘翻页（`PageUp`/`PageDown`/`Home`/`End`）产生的新比例。
+    KeyboardPage,
+    /// 自动 `BringIntoView` 滚入可见视口产生的新比例。
+    BringIntoView,
 }
 
 /// 声明式滚动视图配置对象（统一取代 `scroll_view*` 与 `adaptive_scroll_view*` 系列重载）。
@@ -1680,7 +1689,7 @@ pub struct LogicalViewportArea {
     /// 滚动条绘制顺序键。
     pub z: u16,
     /// 滚动条命中层。
-    pub layer: u8,
+    pub layer: unbound_input::HitLayer,
     /// 所属裁剪节点索引（可选）。
     pub clip_idx: Option<u32>,
     /// 是否由运行时自动合成叠加逻辑滚动条。

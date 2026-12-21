@@ -7,7 +7,7 @@ use unbound_input::{
     EXPLODED_PAN_LIMIT_FACTOR, EXPLODED_PITCH_MAX_DEG, EXPLODED_PITCH_MIN_DEG, EXPLODED_ZOOM_MAX,
     EXPLODED_ZOOM_MIN, EXPLODED_ZOOM_STEP, ExplodedCamera, ExplodedCameraPreset,
     ExplodedInspectorHit, ExplodedLayerIndex, ExplodedProjection, ExplodedRaycastResolver,
-    HitRegion, PORTAL_LAYER, PointerButton, PointerEvent, Router, mul_mat4_vec4,
+    HitLayer, HitRegion, PointerButton, PointerEvent, Router, mul_mat4_vec4,
 };
 use unbound_math::{Rect, Vec2};
 
@@ -175,7 +175,7 @@ fn front_and_back_360_views_hit_foreground_layer_and_respect_visible_range() {
         .with_exploded_layer(2),
         HitRegion::new(
             300,
-            PORTAL_LAYER,
+            HitLayer::TransientPopup,
             10_000,
             Rect::new(host_offset.x + 350.0, 200.0, 200.0, 200.0),
         )

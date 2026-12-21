@@ -417,7 +417,7 @@ fn z_band_upper_bound_guard_clamps_overflow_and_records_diagnostics() {
                     unbound_widgets::WidgetOutput {
                         hit: Some(unbound_input::HitRegion::new(
                             OVERFLOW_HIT,
-                            unbound_input::PORTAL_LAYER,
+                            unbound_input::HitLayer::TransientPopup,
                             u32::from(z_base) + 500,
                             Rect::new(20.0, 20.0, 120.0, 32.0),
                         )),
@@ -1850,7 +1850,7 @@ mod overlay_review_regressions {
             .router()
             .regions()
             .iter()
-            .filter(|h| h.layer == unbound_input::PORTAL_LAYER)
+            .filter(|h| h.layer.is_above_flow() && !h.layer.is_debug())
             .collect();
         assert!(
             !portal_hits.is_empty(),

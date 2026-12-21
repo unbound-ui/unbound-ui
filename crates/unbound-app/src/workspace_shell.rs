@@ -468,8 +468,13 @@ impl UiWidget for WindowChromeEntryWidget {
         ));
         if !self.interaction_blocked {
             out.hit = Some(
-                HitRegion::new(node, 0, u32::from(z.saturating_add(2)), rect)
-                    .with_cursor(CursorKind::Pointer),
+                HitRegion::new(
+                    node,
+                    unbound_input::HitLayer::Canvas,
+                    u32::from(z.saturating_add(2)),
+                    rect,
+                )
+                .with_cursor(CursorKind::Pointer),
             );
             out.focusable = true;
         }
@@ -966,9 +971,10 @@ impl WorkspaceWindowShell {
         self.tab_actions_flyout.open_and_focus();
     }
 
-    /// 关闭左上角「标签操作与跨空间搜索」浮层。
+    /// 关闭左上角「标签操作与跨空间搜索」浮层，并同步刷新垂直侧栏的浮层锁定态。
     pub fn close_tab_actions_flyout(&mut self) {
         self.tab_actions_flyout.close();
+        self.vertical_hover_state.locked_by_overlay = self.is_vertical_hover_locked();
     }
 
     /// 切换左上角「标签操作与跨空间搜索」浮层显隐。
@@ -1034,7 +1040,7 @@ impl WorkspaceWindowShell {
 
     /// 打开左上角「命名工作空间切换与管理」浮层（同时收起其他互斥浮层）。
     pub fn open_workspace_spaces_flyout(&mut self) {
-        self.tab_actions_flyout.close();
+        self.close_tab_actions_flyout();
         self.overflow_menu_group = None;
         let _ = self
             .context_menu
@@ -3094,6 +3100,8 @@ impl WorkspaceWindowShell {
                 if *pressed && matches!(key, AppKey::Escape) && self.tab_actions_flyout.open {
                     if let Some(stage) = self.tab_actions_flyout.handle_escape() {
                         if stage == SearchBoxEscapeStage::Blurred {
+                            self.vertical_hover_state.locked_by_overlay =
+                                self.is_vertical_hover_locked();
                             outcome.esc_step = Some(EscCancelStep::CloseTopPopup);
                         }
                         outcome.handled = true;
@@ -3144,9 +3152,21 @@ impl WorkspaceWindowShell {
                         }
                         AppKey::Space if !self.tab_actions_flyout.search.is_composing() => {
                             let rows = self.build_tab_flyout_rows(delegate);
-                            if let Some(TabFlyoutKeyActivation::ToggledSection(_)) = self
+                            // 仅在用户通过方向键显式高亮分组标题行时切换折叠；
+                            // 其余情况放行给搜索输入框正常输入空格。
+                            let explicit_section_header = self
                                 .tab_actions_flyout
-                                .handle_row_activation_key(&rows, true)
+                                .highlighted_row
+                                .and_then(|idx| rows.get(idx))
+                                .is_some_and(|row| {
+                                    matches!(row.kind, TabFlyoutRowKind::SectionHeader { .. })
+                                });
+                            if explicit_section_header
+                                && matches!(
+                                    self.tab_actions_flyout
+                                        .handle_row_activation_key(&rows, true),
+                                    Some(TabFlyoutKeyActivation::ToggledSection(_))
+                                )
                             {
                                 outcome.handled = true;
                                 outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -4829,7 +4849,7 @@ impl WorkspaceWindowShell {
                         .with_align(SplitterLineAlign::Center)
                         .with_grip_style(SplitGripStyle::Dots)
                         .with_idle_visible(true)
-                        .with_hit_layer(0)
+                        .with_hit_layer(unbound_input::HitLayer::Canvas)
                         .with_z(base_z.saturating_add(2))
                         .with_hit_z(u32::from(base_z.saturating_add(3)))
                         .with_disabled(interaction_blocked)
@@ -9419,5 +9439,62 @@ mod tests {
         let layout_mid = rt.app().shell.last_fused_layout().expect("fused layout");
         assert!(layout_mid.tab_strip.tab_rects[12].size.x >= 99.0);
         assert_active_tab_in_semantics(&rt, "Tab 13");
+    }
+
+    #[test]
+    fn tab_actions_flyout_space_without_arrow_does_not_collapse_or_swallow() {
+        use unbound_widgets::TabFlyoutSection;
+
+        let (mut shell, _gid, _slots) = make_shell_with_tabs(3);
+        let mut delegate = FlyoutTestDelegate::new(false);
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+
+        // 1. 打开浮层后不按方向键直接输入 Space：不得折叠 Open tabs，也不得吞掉按键事件。
+        shell.open_tab_actions_flyout();
+        assert!(shell.tab_actions_flyout_state().open);
+        assert_eq!(shell.tab_actions_flyout_state().highlighted_row, None);
+        let space_out = shell.handle_event(
+            &AppEvent::Key {
+                key: AppKey::Space,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(!space_out.handled);
+        assert!(
+            !shell
+                .tab_actions_flyout_state()
+                .is_section_collapsed(TabFlyoutSection::OpenTabs)
+        );
+
+        // 2. 显式按 Down 移到分组标题行（row 0）后按 Space：应切换折叠并消费按键。
+        let down_out = shell.handle_event(
+            &AppEvent::Key {
+                key: AppKey::Down,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(down_out.handled);
+        assert_eq!(shell.tab_actions_flyout_state().highlighted_row, Some(0));
+        let toggle_out = shell.handle_event(
+            &AppEvent::Key {
+                key: AppKey::Space,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(toggle_out.handled);
+        assert!(
+            shell
+                .tab_actions_flyout_state()
+                .is_section_collapsed(TabFlyoutSection::OpenTabs)
+        );
     }
 }

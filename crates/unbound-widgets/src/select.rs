@@ -25,7 +25,7 @@ use crate::text_input::TextEditState;
 use crate::{ControlState, WidgetDesc, WidgetOutput};
 
 /// 选择框的命中测试层。
-pub const SELECT_LAYER: u8 = 1;
+pub const SELECT_LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
 /// 单个选项行的高度。
 ///
 /// 实测 Win11「个性化 > 颜色 > 选择模式」下拉列表：三行文字基线间距 37px，

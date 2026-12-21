@@ -332,6 +332,17 @@ impl SettingsActionDecoder {
         Some(key)
     }
 
+    /// 消费二级钻入子页返回父页后挂起的来源钻入卡焦点键，并向 [`AppContext`] 发起聚焦与滚动可见请求。
+    pub fn apply_pending_subpage_return_focus(
+        ctx: &mut AppContext,
+        view_state: &mut SettingsViewState,
+    ) -> Option<u64> {
+        let key = view_state.pending_subpage_return_focus_key.take()?;
+        ctx.request_focus = Some((key, unbound_input::FocusCause::Programmatic));
+        ctx.request_bring_into_view(key);
+        Some(key)
+    }
+
     /// 执行声明式表单控件与 [`SettingsStore`] 的双向同步：
     /// 1. 仅当 `store.revision()` 变化时，将最新设置值投影至 `AppContext` 声明式控件；
     /// 2. 读取用户在声明式控件上的编辑值并写回 `SettingsStore`（自动递增 `revision`），返回变更事件列表。
@@ -507,12 +518,39 @@ impl SettingsActionDecoder {
             view_state.sidebar_reorder.close_context_menu();
             return SettingsKeyOutcome::Consumed;
         }
-        if !registry.search_enabled()
-            || ctx.focused_raw() != Some(SETTINGS_SEARCH_INPUT_KEY)
-            || modifiers.ctrl
-            || modifiers.alt
-            || modifiers.meta
+        // 二级钻入子页支持 Alt+Left 直接出栈返回上一级。
+        if key == AppKey::Left
+            && modifiers.alt
+            && !modifiers.ctrl
+            && !modifiers.meta
+            && !modifiers.shift
+            && view_state.active_modal.is_none()
+            && view_state.pop_subpage().is_some()
         {
+            return SettingsKeyOutcome::Event(SettingsEvent::ModuleNavigated {
+                module_id: view_state.active_module.clone(),
+                subpage_id: view_state.current_subpage().map(str::to_owned),
+            });
+        }
+
+        let search_focused =
+            registry.search_enabled() && ctx.focused_raw() == Some(SETTINGS_SEARCH_INPUT_KEY);
+        if !search_focused || modifiers.ctrl || modifiers.alt || modifiers.meta {
+            // 无活跃浮层/拖拽/搜索态时，处于二级子页按 Escape 出栈返回上一级。
+            if key == AppKey::Escape
+                && !modifiers.ctrl
+                && !modifiers.alt
+                && !modifiers.meta
+                && !modifiers.shift
+                && view_state.active_modal.is_none()
+                && !view_state.search_dropdown_open
+                && view_state.pop_subpage().is_some()
+            {
+                return SettingsKeyOutcome::Event(SettingsEvent::ModuleNavigated {
+                    module_id: view_state.active_module.clone(),
+                    subpage_id: view_state.current_subpage().map(str::to_owned),
+                });
+            }
             return SettingsKeyOutcome::Ignored;
         }
 
@@ -551,6 +589,12 @@ impl SettingsActionDecoder {
         match key {
             AppKey::Escape => {
                 if view_state.search_query.is_empty() && !view_state.search_dropdown_open {
+                    if view_state.active_modal.is_none() && view_state.pop_subpage().is_some() {
+                        return SettingsKeyOutcome::Event(SettingsEvent::ModuleNavigated {
+                            module_id: view_state.active_module.clone(),
+                            subpage_id: view_state.current_subpage().map(str::to_owned),
+                        });
+                    }
                     return SettingsKeyOutcome::Ignored;
                 }
                 view_state.clear_search();
@@ -783,11 +827,12 @@ impl SettingsActionDecoder {
                 }
                 BuiltinSelect::BgMode => {
                     let mode = match idx {
-                        0 => BackgroundMode::FollowDesktop,
+                        0 => BackgroundMode::None,
                         1 => BackgroundMode::Picture,
                         2 => BackgroundMode::SolidColor,
                         3 => BackgroundMode::Slideshow,
-                        4 => BackgroundMode::Video,
+                        4 => BackgroundMode::LiveMotion,
+                        5 => BackgroundMode::Video,
                         _ => return None,
                     };
                     let mut bg = store_background_settings(store);
@@ -1001,6 +1046,77 @@ impl SettingsActionDecoder {
         let match_idx = |select_key: u64, len: usize| -> Option<usize> {
             (0..len).find(|&idx| select_option_key(select_key, idx) == action_key)
         };
+        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_SOURCE_KEY, 2) {
+            let source = match idx {
+                0 => unbound_theme::BackgroundSource::FollowDesktop,
+                1 => unbound_theme::BackgroundSource::Custom,
+                _ => return None,
+            };
+            let mut bg = store_background_settings(store);
+            match bg.mode {
+                BackgroundMode::Picture => bg.picture_source = source,
+                BackgroundMode::SolidColor => bg.solid_color_source = source,
+                BackgroundMode::Slideshow => bg.slideshow_source = source,
+                BackgroundMode::None | BackgroundMode::LiveMotion | BackgroundMode::Video => {
+                    return None;
+                }
+            }
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY,
+            unbound_theme::LIVE_MOTION_PRESET_IDS.len(),
+        ) {
+            let mut bg = store_background_settings(store);
+            bg.live_motion.preset_id = unbound_theme::LIVE_MOTION_PRESET_IDS[idx].to_owned();
+            if !bg.live_motion.supports_3d() {
+                bg.live_motion.dimension = unbound_theme::LiveMotionDimension::Dim2D;
+                bg.live_motion.rotate_3d = false;
+            }
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_LIVE_MOTION_DENSITY_KEY, 4) {
+            let mut bg = store_background_settings(store);
+            bg.live_motion.density = match idx {
+                0 => unbound_theme::LiveMotionDensity::Simple,
+                1 => unbound_theme::LiveMotionDensity::Medium,
+                2 => unbound_theme::LiveMotionDensity::Dense,
+                3 => unbound_theme::LiveMotionDensity::UltraDense,
+                _ => return None,
+            };
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_LIVE_MOTION_COLOR_TONE_KEY, 3) {
+            let mut bg = store_background_settings(store);
+            bg.live_motion.color_tone = match idx {
+                0 => unbound_theme::LiveMotionColorTone::MutedAccent,
+                1 => unbound_theme::LiveMotionColorTone::EditorialDual,
+                2 => unbound_theme::LiveMotionColorTone::SwissMono,
+                _ => return None,
+            };
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY, 2) {
+            let mut bg = store_background_settings(store);
+            if !bg.live_motion.supports_3d() {
+                return None;
+            }
+            bg.live_motion.dimension = match idx {
+                0 => {
+                    bg.live_motion.rotate_3d = false;
+                    unbound_theme::LiveMotionDimension::Dim2D
+                }
+                1 => unbound_theme::LiveMotionDimension::Dim3D,
+                _ => return None,
+            };
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_LIVE_MOTION_SPEED_KEY, 6) {
+            const SPEEDS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+            let mut bg = store_background_settings(store);
+            bg.live_motion.speed = SPEEDS[idx];
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
         if let Some(idx) = match_idx(SETTINGS_SELECT_LOCALE_KEY, registry.locales().len()) {
             let option = registry.locales().get(idx)?;
             return Some(SettingsEvent::LocaleChanged(option.tag.clone()));
@@ -1385,7 +1501,7 @@ impl SettingsActionDecoder {
             KIND_COMPOSITE_BUILTIN_DRILL_IN => {
                 let builtin = BuiltinSettingsModule::ALL.get(payload as usize).copied()?;
                 let subpage_id = crate::module::composite_builtin_subpage_id(builtin);
-                view_state.push_subpage(subpage_id.clone());
+                view_state.push_subpage_with_focus(subpage_id.clone(), Some(action_key));
                 view_state.highlighted_item_id = None;
                 Some(SettingsEvent::ModuleNavigated {
                     module_id: view_state.active_module.clone(),
@@ -1451,15 +1567,35 @@ impl SettingsActionDecoder {
             )),
             KIND_BG_MODE => {
                 let mode = match payload {
-                    0 => BackgroundMode::FollowDesktop,
+                    0 => BackgroundMode::None,
                     1 => BackgroundMode::Picture,
                     2 => BackgroundMode::SolidColor,
                     3 => BackgroundMode::Slideshow,
-                    4 => BackgroundMode::Video,
+                    4 => BackgroundMode::LiveMotion,
+                    5 => BackgroundMode::Video,
                     _ => return None,
                 };
                 let mut bg = store_background_settings(store);
                 bg.mode = mode;
+                Some(SettingsEvent::BackgroundChanged(bg))
+            }
+            KIND_BG_LIVE_MOTION_SYNC_ACCENT => {
+                let mut bg = store_background_settings(store);
+                bg.live_motion.sync_accent_color = !bg.live_motion.sync_accent_color;
+                Some(SettingsEvent::BackgroundChanged(bg))
+            }
+            KIND_BG_LIVE_MOTION_ROTATE_3D => {
+                let mut bg = store_background_settings(store);
+                if bg.live_motion.effective_dimension() != unbound_theme::LiveMotionDimension::Dim3D
+                {
+                    return None;
+                }
+                bg.live_motion.rotate_3d = !bg.live_motion.rotate_3d;
+                Some(SettingsEvent::BackgroundChanged(bg))
+            }
+            KIND_BG_LIVE_MOTION_SLOW_UNFOCUSED => {
+                let mut bg = store_background_settings(store);
+                bg.live_motion.slow_when_unfocused = !bg.live_motion.slow_when_unfocused;
                 Some(SettingsEvent::BackgroundChanged(bg))
             }
             KIND_BG_BROWSE_PICTURE => Some(SettingsEvent::BrowsePictureRequested),

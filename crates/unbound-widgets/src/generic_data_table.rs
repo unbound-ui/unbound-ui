@@ -21,7 +21,7 @@ use crate::search_box::SearchBoxState;
 use crate::selection_indicator::{SelectionIndicatorState, push_selection_indicator};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-const LAYER: u8 = 1;
+const LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
 
 /// 列排序方向。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

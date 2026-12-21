@@ -635,12 +635,12 @@ pub use view_builder::{
     ViewBuilder, ViewContext, WidgetSpec,
 };
 pub(crate) use view_builder::{
-    ActiveContentAnimations, CustomViewportNodePolicy, DisabledSelectOptionWidget,
-    DynamicSplitSnapshotEntry, ImageEmitCtx, ManagedTooltipState, MemoImpureSnapshot,
-    PendingSelectCommit, SelectOptionClickOutcome, TooltipTriggerSource, TreeViewScrollSync,
-    build_custom_viewport_spec, container_depth_z_offset, emit_non_tiled_image_widget,
-    extract_view_panic_summary, make_blur_darken_primitive, process_texture_blurs,
-    raw_transform_to_affine, record_texture_blur_request, resolve_tiling_viewport,
+    ActiveContentAnimations, DisabledSelectOptionWidget, DynamicSplitSnapshotEntry, ImageEmitCtx,
+    ManagedTooltipState, MemoImpureSnapshot, PendingSelectCommit, SelectOptionClickOutcome,
+    TooltipTriggerSource, TreeViewScrollSync, build_custom_viewport_spec, container_depth_z_offset,
+    emit_non_tiled_image_widget, extract_view_panic_summary, make_blur_darken_primitive,
+    process_texture_blurs, raw_transform_to_affine, record_texture_blur_request,
+    resolve_tiling_viewport,
 };
 
 #[cfg(test)]

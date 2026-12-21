@@ -35,7 +35,7 @@ use crate::primitive::{instance, outlined, surface};
 use crate::{ControlState, WidgetDesc, WidgetOutput};
 
 /// 文本输入框命中区域所在的界面层。
-pub const TEXT_INPUT_LAYER: u8 = 1;
+pub const TEXT_INPUT_LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
 /// 默认字号。对齐 WinUI `ControlContentThemeFontSize = 14`。
 pub const TEXT_INPUT_FONT_SIZE: f32 = 14.0;
 /// 默认圆角半径。对齐 WinUI `ControlCornerRadius = 4`。

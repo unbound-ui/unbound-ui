@@ -15,7 +15,7 @@ use crate::primitive::{glyphs, outlined};
 use crate::{ControlState, WidgetOutput};
 
 /// 控件命中区域所在的界面层。
-pub const CONTROL_LAYER: u8 = 1;
+pub const CONTROL_LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
 
 /// 默认轨道尺寸。
 ///

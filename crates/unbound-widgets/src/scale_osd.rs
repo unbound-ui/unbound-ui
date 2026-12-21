@@ -9,7 +9,7 @@ use accesskit::{Live, Role};
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER, Shape};
+use unbound_input::{CursorKind, HitLayer, HitRegion, Shape};
 use unbound_math::{Rect, RectAnchor, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::{CANONICAL_SCALE_STEPS, Token};
@@ -931,7 +931,7 @@ pub fn emit_scale_osd(
     if is_shown && !state.disabled {
         // 胶囊本体热区拦截点击以支持内部调节与悬停保活，但不覆盖有效子按钮的高 Z 热区。
         overlay.hits.push(
-            HitRegion::new(node, PORTAL_LAYER, 0, rect)
+            HitRegion::new(node, HitLayer::TopMost, 0, rect)
                 .with_shape(Shape::Rounded {
                     radii: [pill_radius; 4],
                     corner_n: 2.0,
@@ -950,7 +950,7 @@ pub fn emit_scale_osd(
         } else {
             overlay.with_sub_control(
                 out_id,
-                HitRegion::new(out_id, PORTAL_LAYER, 1, out_r)
+                HitRegion::new(out_id, HitLayer::TopMost, 1, out_r)
                     .with_shape(Shape::Rounded {
                         radii: [btn_radius; 4],
                         corner_n: 2.0,
@@ -970,7 +970,7 @@ pub fn emit_scale_osd(
         if reset_enabled {
             overlay.with_sub_control(
                 reset_id,
-                HitRegion::new(reset_id, PORTAL_LAYER, 1, reset_r)
+                HitRegion::new(reset_id, HitLayer::TopMost, 1, reset_r)
                     .with_shape(Shape::Rounded {
                         radii: [reset_radius; 4],
                         corner_n: 2.0,
@@ -994,7 +994,7 @@ pub fn emit_scale_osd(
         } else {
             overlay.with_sub_control(
                 in_id,
-                HitRegion::new(in_id, PORTAL_LAYER, 1, in_r)
+                HitRegion::new(in_id, HitLayer::TopMost, 1, in_r)
                     .with_shape(Shape::Rounded {
                         radii: [btn_radius; 4],
                         corner_n: 2.0,
@@ -1204,7 +1204,7 @@ mod tests {
             .expect("visible ScaleOsd must declare SurfaceChrome");
         assert_eq!(chrome.corner_radii, [desc.pill_corner_radius(); 4]);
 
-        // 经 SceneCollector 收集后应落入 LayerTier::TopMost 与 PORTAL_LAYER，并按 SurfaceContext 产出亚克力底板与模糊请求。
+        // 经 SceneCollector 收集后应落入 LayerTier::TopMost 与 HitLayer::TopMost，并按 SurfaceContext 产出亚克力底板与模糊请求。
         let mut collector = SceneCollector::new(0);
         collector.push(42, out);
         assert!(!collector.primitives.is_empty());
@@ -1227,7 +1227,7 @@ mod tests {
         );
         assert!(collector.backdrops[0].z >= LayerTier::TOP_MOST_TOOLTIP_BASE);
         for hit in collector.regions {
-            assert_eq!(hit.layer, PORTAL_LAYER);
+            assert_eq!(hit.layer, HitLayer::TopMost);
             assert!(hit.z >= u32::from(LayerTier::TOP_MOST_TOOLTIP_BASE));
         }
 

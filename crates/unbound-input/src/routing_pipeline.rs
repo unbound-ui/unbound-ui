@@ -206,10 +206,49 @@ impl InputRoutingDecision {
         }
     }
 
-    /// 是否阻断低优先级应用兜底处理。
+    /// 是否硬阻断低优先级应用兜底处理（与 [`RoutingPlan::blocks_app_fallback`] 保持严格一致）。
     #[must_use]
     pub const fn blocks_app_fallback(self) -> bool {
-        !matches!(self, Self::Fallthrough)
+        matches!(
+            self,
+            Self::ModalTrap | Self::OverlayLayer | Self::TextInputCapture
+        )
+    }
+
+    /// 判定按键类别是否属于框架导航/漫游阶段（第 8 级）候选集合。
+    #[must_use]
+    const fn is_nav_or_roving_key(key: RoutedKeyKind) -> bool {
+        matches!(
+            key,
+            RoutedKeyKind::Tab
+                | RoutedKeyKind::Arrow
+                | RoutedKeyKind::HomeEnd
+                | RoutedKeyKind::PageKey
+                | RoutedKeyKind::Activation
+                | RoutedKeyKind::F6
+                | RoutedKeyKind::ContextMenu
+        )
+    }
+
+    /// 判定按键类别在当前快照下是否允许进入作用域快捷键阶段（第 9 级）。
+    #[must_use]
+    const fn is_shortcut_scope_key(snapshot: &InputRoutingSnapshot, key: RoutedKeyKind) -> bool {
+        if matches!(
+            key,
+            RoutedKeyKind::ShortcutChord | RoutedKeyKind::ContextMenu | RoutedKeyKind::F6
+        ) {
+            return true;
+        }
+        (!snapshot.text_input_focused || snapshot.shortcut_exempt_in_text_input)
+            && matches!(
+                key,
+                RoutedKeyKind::TextCharacter
+                    | RoutedKeyKind::Activation
+                    | RoutedKeyKind::Arrow
+                    | RoutedKeyKind::HomeEnd
+                    | RoutedKeyKind::PageKey
+                    | RoutedKeyKind::Other
+            )
     }
 }
 
@@ -292,6 +331,9 @@ impl InputRoutingPipeline {
             && matches!(key, RoutedKeyKind::ShortcutChord)
             && !snapshot.shortcut_exempt_in_text_input;
 
+        let nav_key = InputRoutingDecision::is_nav_or_roving_key(key);
+        let shortcut_key = InputRoutingDecision::is_shortcut_scope_key(snapshot, key);
+
         // 第 5 级：控件级命令派发。
         if snapshot.widget_command_active
             && !text_blocks_shortcut
@@ -306,7 +348,13 @@ impl InputRoutingPipeline {
             if snapshot.focused_control_active || snapshot.text_input_focused {
                 fallback.push(InputRoutingStage::FocusedControl);
             }
-            if snapshot.shortcut_scope_active {
+            if snapshot.scope_capture_active {
+                fallback.push(InputRoutingStage::ScopeCapture);
+            }
+            if snapshot.nav_or_roving_active && nav_key {
+                fallback.push(InputRoutingStage::NavOrRoving);
+            }
+            if snapshot.shortcut_scope_active && shortcut_key {
                 fallback.push(InputRoutingStage::ShortcutScope);
             }
             fallback.push(InputRoutingStage::AppFallback);
@@ -336,10 +384,10 @@ impl InputRoutingPipeline {
             if snapshot.scope_capture_active {
                 fallback.push(InputRoutingStage::ScopeCapture);
             }
-            if snapshot.nav_or_roving_active {
+            if snapshot.nav_or_roving_active && nav_key {
                 fallback.push(InputRoutingStage::NavOrRoving);
             }
-            if snapshot.shortcut_scope_active {
+            if snapshot.shortcut_scope_active && shortcut_key {
                 fallback.push(InputRoutingStage::ShortcutScope);
             }
             fallback.push(InputRoutingStage::AppFallback);
@@ -354,10 +402,10 @@ impl InputRoutingPipeline {
         // 第 7 级：作用域祖先链 KeyCapturePolicy 捕获让渡。
         if snapshot.scope_capture_active {
             let mut fallback = SmallVec::new();
-            if snapshot.nav_or_roving_active {
+            if snapshot.nav_or_roving_active && nav_key {
                 fallback.push(InputRoutingStage::NavOrRoving);
             }
-            if snapshot.shortcut_scope_active {
+            if snapshot.shortcut_scope_active && shortcut_key {
                 fallback.push(InputRoutingStage::ShortcutScope);
             }
             fallback.push(InputRoutingStage::AppFallback);
@@ -370,19 +418,9 @@ impl InputRoutingPipeline {
         }
 
         // 第 8 级：框架导航与容器漫游。
-        if snapshot.nav_or_roving_active
-            && matches!(
-                key,
-                RoutedKeyKind::Tab
-                    | RoutedKeyKind::Arrow
-                    | RoutedKeyKind::HomeEnd
-                    | RoutedKeyKind::PageKey
-                    | RoutedKeyKind::Activation
-                    | RoutedKeyKind::F6
-            )
-        {
+        if snapshot.nav_or_roving_active && nav_key {
             let mut fallback = SmallVec::new();
-            if snapshot.shortcut_scope_active {
+            if snapshot.shortcut_scope_active && shortcut_key {
                 fallback.push(InputRoutingStage::ShortcutScope);
             }
             fallback.push(InputRoutingStage::AppFallback);
@@ -394,13 +432,8 @@ impl InputRoutingPipeline {
             };
         }
 
-        // 第 9 级：作用域快捷键栈匹配。
-        if snapshot.shortcut_scope_active
-            && matches!(
-                key,
-                RoutedKeyKind::ShortcutChord | RoutedKeyKind::ContextMenu | RoutedKeyKind::F6
-            )
-        {
+        // 第 9 级：作用域快捷键栈匹配（无文本输入保护时允许单键、激活键与翻页全局快捷键）。
+        if snapshot.shortcut_scope_active && shortcut_key {
             let mut fallback = SmallVec::new();
             fallback.push(InputRoutingStage::AppFallback);
             return RoutingPlan {
@@ -738,5 +771,31 @@ mod tests {
         assert!(!InputRoutingPipeline::should_deliver_text_to_app_fallback(
             true
         ));
+    }
+    #[test]
+    fn unfocused_single_key_and_page_global_shortcuts_route_to_shortcut_scope() {
+        let snap = InputRoutingSnapshot {
+            shortcut_scope_active: true,
+            ..InputRoutingSnapshot::default()
+        };
+        for kind in [
+            RoutedKeyKind::TextCharacter,
+            RoutedKeyKind::Activation,
+            RoutedKeyKind::PageKey,
+            RoutedKeyKind::Arrow,
+            RoutedKeyKind::HomeEnd,
+        ] {
+            let plan = InputRoutingPipeline::plan(&snap, kind);
+            assert_eq!(
+                plan.primary,
+                InputRoutingStage::ShortcutScope,
+                "kind={kind:?}"
+            );
+            assert_eq!(
+                plan.fallback_chain.as_slice(),
+                &[InputRoutingStage::AppFallback]
+            );
+            assert!(!plan.blocks_app_fallback);
+        }
     }
 }

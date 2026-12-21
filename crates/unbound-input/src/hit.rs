@@ -21,17 +21,150 @@ use unbound_math::{
 };
 use unbound_vector::{QuadSegment, hit_quad};
 
+use unbound_abi::{DEVTOOLS_Z_BASE, LayerTier};
+
 use crate::cursor::CursorKind;
 
-/// UI 主层层级：`0` 画布、[`UI_LAYER`] UI、
-/// [`PORTAL_LAYER`]..=`254` Portal、[`DEBUG_LAYER`] 调试层。
-pub const UI_LAYER: u8 = 1;
+/// 与 [`LayerTier`] 8 档分层模型单向严格对齐的命中层编码（`#[repr(u8)]`）。
+///
+/// - `0`：[`HitLayer::Canvas`]（画布底板，低于常规流）
+/// - `1..=8`：[`LayerTier::Flow`]..=[`LayerTier::TopMost`]（`1 + tier as u8`）
+/// - `255`：[`HitLayer::Debug`]（DevTools 调试层，压制所有业务层）
+#[repr(u8)]
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub enum HitLayer {
+    /// 画布底板层（`0`，低于常规 UI 流）。
+    Canvas = 0,
+    /// 常规流内容层（`1`，对应 [`LayerTier::Flow`]）。
+    #[default]
+    Flow = 1,
+    /// 页面内悬浮工具与铬边层（`2`，对应 [`LayerTier::PageChrome`]；默认非阻塞）。
+    PageChrome = 2,
+    /// 沉浸预览舞台与附着控件层（`3`，对应 [`LayerTier::ImmersiveStage`]）。
+    ImmersiveStage = 3,
+    /// 全局常驻浮岛层（`4`，对应 [`LayerTier::GlobalIsland`]）。
+    GlobalIsland = 4,
+    /// 瞬态锚定弹出层（`5`，对应 [`LayerTier::TransientPopup`]）。
+    TransientPopup = 5,
+    /// 全局通知宿主层（`6`，对应 [`LayerTier::GlobalNotice`]）。
+    GlobalNotice = 6,
+    /// 嵌套模态栈层（`7`，对应 [`LayerTier::ModalStack`]）。
+    ModalStack = 7,
+    /// 全局顶层非阻断代理与无宿主全局提示层（`8`，对应 [`LayerTier::TopMost`]）。
+    TopMost = 8,
+    /// 最高调试层（`255`，用于 DevTools 面板与覆盖层热区，压制所有业务层）。
+    Debug = 255,
+}
 
-/// 首个浮层层级。处于该层级或之上的元素在光标优先级上胜过下方的 UI 层。
-pub const PORTAL_LAYER: u8 = 2;
+impl HitLayer {
+    /// 由 [`LayerTier`] 单向纯投影得到对应的 [`HitLayer`]。
+    #[inline]
+    #[must_use]
+    pub const fn from_tier(tier: LayerTier) -> Self {
+        match tier {
+            LayerTier::Flow => Self::Flow,
+            LayerTier::PageChrome => Self::PageChrome,
+            LayerTier::ImmersiveStage => Self::ImmersiveStage,
+            LayerTier::GlobalIsland => Self::GlobalIsland,
+            LayerTier::TransientPopup => Self::TransientPopup,
+            LayerTier::GlobalNotice => Self::GlobalNotice,
+            LayerTier::ModalStack => Self::ModalStack,
+            LayerTier::TopMost => Self::TopMost,
+        }
+    }
 
-/// 最高调试层层级。用于 DevTools 面板与覆盖层热区，始终压制所有画布、UI 与 Portal 浮层。
-pub const DEBUG_LAYER: u8 = 255;
+    /// 由绘制深度 `z16` 单向纯投影得到对应的 [`HitLayer`]。
+    ///
+    /// - `z >= DEVTOOLS_Z_BASE` -> [`HitLayer::Debug`]
+    /// - 其余 -> [`HitLayer::from_tier`]`(`[`LayerTier::classify`]`(z))`
+    #[inline]
+    #[must_use]
+    pub const fn from_z(z: u16) -> Self {
+        if z >= DEVTOOLS_Z_BASE {
+            Self::Debug
+        } else {
+            Self::from_tier(LayerTier::classify(z))
+        }
+    }
+
+    /// 反向映射回业务 [`LayerTier`]；[`HitLayer::Canvas`] 与 [`HitLayer::Debug`] 返回 `None`。
+    #[inline]
+    #[must_use]
+    pub const fn to_tier(self) -> Option<LayerTier> {
+        match self {
+            Self::Canvas | Self::Debug => None,
+            Self::Flow => Some(LayerTier::Flow),
+            Self::PageChrome => Some(LayerTier::PageChrome),
+            Self::ImmersiveStage => Some(LayerTier::ImmersiveStage),
+            Self::GlobalIsland => Some(LayerTier::GlobalIsland),
+            Self::TransientPopup => Some(LayerTier::TransientPopup),
+            Self::GlobalNotice => Some(LayerTier::GlobalNotice),
+            Self::ModalStack => Some(LayerTier::ModalStack),
+            Self::TopMost => Some(LayerTier::TopMost),
+        }
+    }
+
+    /// 返回底层 `u8` 编码值（`0 = Canvas`、`1..=8 = Flow..=TopMost`、`255 = Debug`）。
+    #[inline]
+    #[must_use]
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    /// 是否严格高于常规流（[`HitLayer::PageChrome`]..=[`HitLayer::TopMost`] 及 [`HitLayer::Debug`]）。
+    ///
+    /// 用于光标优先级压制画布工具光标与跨层命中判定。
+    #[inline]
+    #[must_use]
+    pub const fn is_above_flow(self) -> bool {
+        (self as u8) > (Self::Flow as u8)
+    }
+
+    /// 是否默认构成 Portal/浮层滚轮阻塞层。
+    ///
+    /// - [`HitLayer::PageChrome`] **默认非阻塞**（仅在节点显式携带 `NodeFlags::PORTAL_ROOT`
+    ///   或归属 `OverlayStack` 时升级为阻塞边界）。
+    /// - [`HitLayer::ImmersiveStage`]..=[`HitLayer::TopMost`] 默认阻塞下层滚动。
+    /// - [`HitLayer::Canvas`]、[`HitLayer::Flow`] 与 [`HitLayer::Debug`] 返回 `false`。
+    #[inline]
+    #[must_use]
+    pub const fn is_portal_blocking(self) -> bool {
+        matches!(
+            self,
+            Self::ImmersiveStage
+                | Self::GlobalIsland
+                | Self::TransientPopup
+                | Self::GlobalNotice
+                | Self::ModalStack
+                | Self::TopMost
+        )
+    }
+
+    /// 是否为 DevTools 调试层。
+    #[inline]
+    #[must_use]
+    pub const fn is_debug(self) -> bool {
+        matches!(self, Self::Debug)
+    }
+}
+
+/// UI 常规流主层层级（等价于 [`HitLayer::Flow`]）。
+pub const UI_LAYER: HitLayer = HitLayer::Flow;
+
+/// 最高调试层层级（等价于 [`HitLayer::Debug`]）。用于 DevTools 面板与覆盖层热区，始终压制所有画布、UI 与浮层。
+pub const DEBUG_LAYER: HitLayer = HitLayer::Debug;
 
 /// 圆角矩形裁剪框，`GpuClipNode` 的 CPU 侧镜像。
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -186,13 +319,56 @@ impl Shape {
     }
 }
 
+/// 命中区域的输入路由策略位，随 [`HitRegion`] 内聚存储以消除旁路策略哈希查表。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct HitPolicyFlags(u8);
+
+impl HitPolicyFlags {
+    /// 空策略（默认行为）。
+    pub const NONE: Self = Self(0);
+    /// 滚轮命中该区域时直接消费滚轮，阻止继续向父级滚动容器冒泡。
+    pub const CONSUME_WHEEL: Self = Self(1 << 0);
+    /// 中键按下命中该区域时抑制默认的中键自动滚动。
+    pub const SUPPRESS_MIDDLE_AUTO_SCROLL: Self = Self(1 << 1);
+    /// 滚轮命中该区域时优先向该节点派发 `Wheel` 事件，支持应用层编程式停止冒泡或消费滚轮。
+    pub const PRE_DISPATCH_WHEEL: Self = Self(1 << 2);
+
+    /// 返回底层位掩码。
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// 是否包含指定策略位组合。
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// 返回按 `enabled` 开启或清除指定策略位后的新值。
+    #[must_use]
+    pub const fn with(self, other: Self, enabled: bool) -> Self {
+        if enabled {
+            Self(self.0 | other.0)
+        } else {
+            Self(self.0 & !other.0)
+        }
+    }
+
+    /// 返回两个策略位集合的并集。
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
 /// 单个可拾取表面区域。
 #[derive(Clone, Debug, PartialEq)]
 pub struct HitRegion {
     /// 节点唯一标识。
     pub node: u64,
-    /// 覆盖层级：`0` 画布、`1` UI、`2..=254` Portal、`255` 调试层。
-    pub layer: u8,
+    /// 覆盖层级：[`HitLayer`]（`0` 画布、`1..=8` 业务 8 档、`255` 调试层）。
+    pub layer: HitLayer,
     /// 层内拓扑顺序；数值越大越靠上。
     pub z: u32,
     /// 同 `(layer, z)` 下的显式注册/绘制次序；数值越大越靠上（默认 `0`，相等时按切片注册先后决定，后者优先）。
@@ -217,12 +393,14 @@ pub struct HitRegion {
     pub block_ancestor_hover: bool,
     /// 爆炸视图中的压实逻辑层级编号（常规 2D 模式下保持默认 `0`）。
     pub exploded_layer: u16,
+    /// 滚轮消费与中键自动滚动抑制等输入路由策略位（默认 [`HitPolicyFlags::NONE`]）。
+    pub policy: HitPolicyFlags,
 }
 
 impl HitRegion {
     /// 接收事件的矩形区域。
     #[must_use]
-    pub fn new(node: u64, layer: u8, z: u32, bounds: Rect) -> Self {
+    pub fn new(node: u64, layer: HitLayer, z: u32, bounds: Rect) -> Self {
         Self {
             node,
             layer,
@@ -236,13 +414,14 @@ impl HitRegion {
             receive_ancestor_hover: false,
             block_ancestor_hover: false,
             exploded_layer: 0,
+            policy: HitPolicyFlags::NONE,
         }
     }
 
     /// 标准 UI 主层的可拾取矩形区域。
     ///
     /// `z` 取控件自身的绘制深度即可；当控件位于浮层内，运行时会按该节点的
-    /// `z_base` 统一改写 `layer` 与 `z`，控件无需感知 [`PORTAL_LAYER`] 或浮层基准值。
+    /// `z_base` 统一改写 `layer` 与 `z`，控件无需感知具体浮层编码或基准值。
     #[must_use]
     pub fn ui(node: u64, z: u32, bounds: Rect) -> Self {
         Self::new(node, UI_LAYER, z, bounds)
@@ -321,6 +500,57 @@ impl HitRegion {
         self
     }
 
+    /// 整体设置输入路由策略位。
+    #[must_use]
+    pub const fn with_policy(mut self, policy: HitPolicyFlags) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// 声明滚轮命中该区域时是否直接消费滚轮并阻止继续冒泡。
+    #[must_use]
+    pub const fn with_consume_wheel(mut self, enabled: bool) -> Self {
+        self.policy = self.policy.with(HitPolicyFlags::CONSUME_WHEEL, enabled);
+        self
+    }
+
+    /// 声明中键按下命中该区域时是否抑制默认中键自动滚动。
+    #[must_use]
+    pub const fn with_suppress_middle_auto_scroll(mut self, enabled: bool) -> Self {
+        self.policy = self
+            .policy
+            .with(HitPolicyFlags::SUPPRESS_MIDDLE_AUTO_SCROLL, enabled);
+        self
+    }
+
+    /// 声明滚轮命中该区域时是否优先向该节点派发 `Wheel` 事件。
+    #[must_use]
+    pub const fn with_pre_dispatch_wheel(mut self, enabled: bool) -> Self {
+        self.policy = self
+            .policy
+            .with(HitPolicyFlags::PRE_DISPATCH_WHEEL, enabled);
+        self
+    }
+
+    /// 滚轮命中该区域时是否直接消费滚轮。
+    #[must_use]
+    pub const fn consumes_wheel(&self) -> bool {
+        self.policy.contains(HitPolicyFlags::CONSUME_WHEEL)
+    }
+
+    /// 中键按下命中该区域时是否抑制默认中键自动滚动。
+    #[must_use]
+    pub const fn suppresses_middle_auto_scroll(&self) -> bool {
+        self.policy
+            .contains(HitPolicyFlags::SUPPRESS_MIDDLE_AUTO_SCROLL)
+    }
+
+    /// 滚轮命中该区域时是否优先向该节点派发 `Wheel` 事件。
+    #[must_use]
+    pub const fn pre_dispatches_wheel(&self) -> bool {
+        self.policy.contains(HitPolicyFlags::PRE_DISPATCH_WHEEL)
+    }
+
     /// 对单个点执行粗筛 + 精测。
     #[must_use]
     pub fn hit(&self, point: Vec2) -> bool {
@@ -344,7 +574,7 @@ impl HitRegion {
 
     /// 排序键：数值越大越优先。同 `(layer, z)` 下按显式 `order` 与切片注册次序 `index` 后发先至，
     /// 绝不比较 64 位哈希 `node` ID。
-    pub(crate) fn rank(&self, index: usize) -> (u8, u32, u32, usize) {
+    pub(crate) fn rank(&self, index: usize) -> (HitLayer, u32, u32, usize) {
         (self.layer, self.z, self.order, index)
     }
 }
@@ -572,7 +802,7 @@ mod tests {
 
     #[test]
     fn a_plain_rect_hits_inside_only() {
-        let region = HitRegion::new(1, 1, 0, rect(0.0, 0.0, 100.0, 50.0));
+        let region = HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 50.0));
         assert!(region.hit(Vec2::new(50.0, 25.0)));
         assert!(region.hit(Vec2::new(0.0, 0.0)));
         assert!(!region.hit(Vec2::new(-1.0, 25.0)));
@@ -582,7 +812,7 @@ mod tests {
     #[test]
     fn rounded_corners_reject_the_corner_pixel() {
         let bounds = rect(0.0, 0.0, 100.0, 100.0);
-        let region = HitRegion::new(1, 1, 0, bounds).with_shape(Shape::Rounded {
+        let region = HitRegion::new(1, HitLayer::Flow, 0, bounds).with_shape(Shape::Rounded {
             radii: [20.0; 4],
             corner_n: CORNER_N_ROUND,
         });
@@ -604,7 +834,7 @@ mod tests {
 
     #[test]
     fn a_clip_rejects_points_outside_it() {
-        let region = HitRegion::new(1, 1, 0, rect(0.0, 0.0, 100.0, 100.0))
+        let region = HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0))
             .with_clip(ClipRect::new(rect(0.0, 0.0, 50.0, 100.0)));
         assert!(region.hit(Vec2::new(25.0, 50.0)));
         assert!(!region.hit(Vec2::new(75.0, 50.0)));
@@ -621,8 +851,8 @@ mod tests {
     #[test]
     fn higher_layers_win_regardless_of_z() {
         let regions = vec![
-            HitRegion::new(1, 1, 999, rect(0.0, 0.0, 100.0, 100.0)),
-            HitRegion::new(2, 2, 0, rect(0.0, 0.0, 100.0, 100.0)),
+            HitRegion::new(1, HitLayer::Flow, 999, rect(0.0, 0.0, 100.0, 100.0)),
+            HitRegion::new(2, HitLayer::PageChrome, 0, rect(0.0, 0.0, 100.0, 100.0)),
         ];
         assert_eq!(pick(&regions, Vec2::new(50.0, 50.0)).unwrap().node, 2);
     }
@@ -630,16 +860,16 @@ mod tests {
     #[test]
     fn z_orders_within_a_layer() {
         let regions = vec![
-            HitRegion::new(1, 1, 1, rect(0.0, 0.0, 100.0, 100.0)),
-            HitRegion::new(2, 1, 2, rect(0.0, 0.0, 100.0, 100.0)),
+            HitRegion::new(1, HitLayer::Flow, 1, rect(0.0, 0.0, 100.0, 100.0)),
+            HitRegion::new(2, HitLayer::Flow, 2, rect(0.0, 0.0, 100.0, 100.0)),
         ];
         assert_eq!(pick(&regions, Vec2::new(50.0, 50.0)).unwrap().node, 2);
     }
 
     #[test]
     fn equal_layer_and_z_prefers_later_registration_over_node_hash() {
-        let high_hash = HitRegion::new(u64::MAX - 1, 1, 5, rect(0.0, 0.0, 10.0, 10.0));
-        let low_hash = HitRegion::new(1, 1, 5, rect(0.0, 0.0, 10.0, 10.0));
+        let high_hash = HitRegion::new(u64::MAX - 1, HitLayer::Flow, 5, rect(0.0, 0.0, 10.0, 10.0));
+        let low_hash = HitRegion::new(1, HitLayer::Flow, 5, rect(0.0, 0.0, 10.0, 10.0));
 
         let forward = vec![high_hash.clone(), low_hash.clone()];
         assert_eq!(pick(&forward, Vec2::new(1.0, 1.0)).unwrap().node, 1);
@@ -661,8 +891,10 @@ mod tests {
 
     #[test]
     fn explicit_order_overrides_registration_position_within_same_layer_and_z() {
-        let higher_order = HitRegion::new(1, 1, 5, rect(0.0, 0.0, 10.0, 10.0)).with_order(20);
-        let lower_order = HitRegion::new(u64::MAX, 1, 5, rect(0.0, 0.0, 10.0, 10.0)).with_order(10);
+        let higher_order =
+            HitRegion::new(1, HitLayer::Flow, 5, rect(0.0, 0.0, 10.0, 10.0)).with_order(20);
+        let lower_order =
+            HitRegion::new(u64::MAX, HitLayer::Flow, 5, rect(0.0, 0.0, 10.0, 10.0)).with_order(10);
 
         let forward = vec![higher_order.clone(), lower_order.clone()];
         let backward = vec![lower_order, higher_order];
@@ -673,8 +905,8 @@ mod tests {
     #[test]
     fn pass_through_regions_are_skipped() {
         let regions = vec![
-            HitRegion::new(1, 1, 9, rect(0.0, 0.0, 100.0, 100.0)).pass_through(),
-            HitRegion::new(2, 1, 1, rect(0.0, 0.0, 100.0, 100.0)),
+            HitRegion::new(1, HitLayer::Flow, 9, rect(0.0, 0.0, 100.0, 100.0)).pass_through(),
+            HitRegion::new(2, HitLayer::Flow, 1, rect(0.0, 0.0, 100.0, 100.0)),
         ];
         assert_eq!(pick(&regions, Vec2::new(50.0, 50.0)).unwrap().node, 2);
     }
@@ -727,7 +959,7 @@ mod tests {
             p2: Vec2::new(100.0, 0.0),
         };
         let bounds = rect(0.0, 0.0, 100.0, 100.0);
-        let region = HitRegion::new(1, 0, 0, bounds).with_shape(Shape::Bezier {
+        let region = HitRegion::new(1, HitLayer::Canvas, 0, bounds).with_shape(Shape::Bezier {
             quad,
             half_width: 4.0,
         });
@@ -739,9 +971,9 @@ mod tests {
     #[test]
     fn the_pick_stack_is_ordered_topmost_first() {
         let regions = vec![
-            HitRegion::new(1, 1, 1, rect(0.0, 0.0, 100.0, 100.0)),
-            HitRegion::new(2, 1, 2, rect(0.0, 0.0, 100.0, 100.0)),
-            HitRegion::new(3, 3, 0, rect(0.0, 0.0, 100.0, 100.0)),
+            HitRegion::new(1, HitLayer::Flow, 1, rect(0.0, 0.0, 100.0, 100.0)),
+            HitRegion::new(2, HitLayer::Flow, 2, rect(0.0, 0.0, 100.0, 100.0)),
+            HitRegion::new(3, HitLayer::ImmersiveStage, 0, rect(0.0, 0.0, 100.0, 100.0)),
         ];
         let stack = pick_stack(&regions, Vec2::new(50.0, 50.0));
         assert_eq!(
@@ -752,7 +984,7 @@ mod tests {
 
     #[test]
     fn a_degenerate_rect_is_never_hit() {
-        let region = HitRegion::new(1, 1, 0, rect(0.0, 0.0, f32::NAN, 10.0));
+        let region = HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, f32::NAN, 10.0));
         assert!(!region.hit(Vec2::new(0.0, 0.0)));
         assert_eq!(
             rounded_rect_sdf(rect(0.0, 0.0, f32::NAN, 1.0), [0.0; 4], Vec2::ZERO),
@@ -764,7 +996,7 @@ mod tests {
     fn rotated_obb_rejects_inflated_aabb_corners() {
         let local = rect(0.0, 0.0, 100.0, 100.0);
         let angle = core::f32::consts::FRAC_PI_4;
-        let region = HitRegion::new(1, 0, 0, local).with_rotated_rect(local, angle);
+        let region = HitRegion::new(1, HitLayer::Canvas, 0, local).with_rotated_rect(local, angle);
 
         // 旋转 45° 后外接 AABB 约为 [-20.71, 120.71]^2，其四角 (-15, -15) 位于 AABB 内但 OBB 外。
         let aabb_corner = Vec2::new(-15.0, -15.0);
@@ -788,7 +1020,7 @@ mod tests {
             core::f32::consts::FRAC_PI_2,
             Vec2::ZERO,
         );
-        let region = HitRegion::new(1, 0, 0, local).with_obb(local, mirrored);
+        let region = HitRegion::new(1, HitLayer::Canvas, 0, local).with_obb(local, mirrored);
         // 旋转 90° + 镜像后变为以 (50, 20) 为中心的 40x100 竖条：覆盖 x in [30, 70], y in [-30, 70]。
         assert!(region.hit(Vec2::new(50.0, -25.0)));
         assert!(!region.hit(Vec2::new(5.0, 20.0)));
@@ -805,10 +1037,15 @@ mod tests {
 
     #[test]
     fn debug_layer_always_wins_over_ui_and_portal_layers() {
-        assert_eq!(DEBUG_LAYER, 255);
+        assert_eq!(DEBUG_LAYER.as_u8(), 255);
         let regions = vec![
             HitRegion::new(1, UI_LAYER, u32::MAX, rect(0.0, 0.0, 100.0, 100.0)),
-            HitRegion::new(2, PORTAL_LAYER, u32::MAX, rect(0.0, 0.0, 100.0, 100.0)),
+            HitRegion::new(
+                2,
+                HitLayer::TransientPopup,
+                u32::MAX,
+                rect(0.0, 0.0, 100.0, 100.0),
+            ),
             HitRegion::new(3, DEBUG_LAYER, 0, rect(0.0, 0.0, 100.0, 100.0)),
         ];
         assert_eq!(pick(&regions, Vec2::new(50.0, 50.0)).unwrap().node, 3);
@@ -824,17 +1061,17 @@ mod tests {
         // 对角线 `(x, x)` 上左上角的理论边界位置为 `x = r * (1 - 2^(-1/n))`：
         // Sharp(r=0) -> 0.00, iOS(4.5) -> 5.71, Xiaomi(3.0) -> 8.25,
         // Round(2.0) -> 11.72, Bevel(1.0) -> 20.00。
-        let sharp = HitRegion::new(1, 1, 0, bounds).with_shape(Shape::Rounded {
+        let sharp = HitRegion::new(1, HitLayer::Flow, 0, bounds).with_shape(Shape::Rounded {
             radii: [0.0; 4],
             corner_n: CORNER_N_ROUND,
         });
-        let ios = HitRegion::new(2, 1, 0, bounds)
+        let ios = HitRegion::new(2, HitLayer::Flow, 0, bounds)
             .with_shape(Shape::superellipse([r; 4], CORNER_N_IOS_SQUIRCLE));
-        let xiaomi = HitRegion::new(3, 1, 0, bounds)
+        let xiaomi = HitRegion::new(3, HitLayer::Flow, 0, bounds)
             .with_shape(Shape::superellipse([r; 4], CORNER_N_XIAOMI));
-        let round = HitRegion::new(4, 1, 0, bounds).with_shape(Shape::rounded([r; 4]));
-        let bevel =
-            HitRegion::new(5, 1, 0, bounds).with_shape(Shape::superellipse([r; 4], CORNER_N_BEVEL));
+        let round = HitRegion::new(4, HitLayer::Flow, 0, bounds).with_shape(Shape::rounded([r; 4]));
+        let bevel = HitRegion::new(5, HitLayer::Flow, 0, bounds)
+            .with_shape(Shape::superellipse([r; 4], CORNER_N_BEVEL));
 
         // (2, 2)：仅 Sharp 命中。
         let p_sharp_only = Vec2::new(2.0, 2.0);
@@ -887,5 +1124,71 @@ mod tests {
         assert!(clip_xiaomi.contains(p_xiaomi));
         assert!(!clip_xiaomi.contains(p_ios));
         assert!(clip_ios.contains(p_ios));
+    }
+
+    #[test]
+    fn hit_layer_projects_layer_tier_and_splits_semantics() {
+        assert_eq!(HitLayer::Canvas.as_u8(), 0);
+        assert_eq!(HitLayer::Debug.as_u8(), 255);
+        assert_eq!(HitLayer::Canvas.to_tier(), None);
+        assert_eq!(HitLayer::Debug.to_tier(), None);
+        assert!(!HitLayer::Canvas.is_above_flow());
+        assert!(!HitLayer::Flow.is_above_flow());
+        assert!(!HitLayer::Canvas.is_portal_blocking());
+        assert!(!HitLayer::Flow.is_portal_blocking());
+        assert!(!HitLayer::Debug.is_portal_blocking());
+        assert!(HitLayer::Debug.is_above_flow());
+        assert!(HitLayer::Debug.is_debug());
+
+        // PageChrome 高于常规流但默认非阻塞，除非带 PORTAL_ROOT 或归属 OverlayStack。
+        assert!(HitLayer::PageChrome.is_above_flow());
+        assert!(!HitLayer::PageChrome.is_portal_blocking());
+
+        for tier in LayerTier::ALL {
+            let hit_layer = HitLayer::from_tier(tier);
+            assert_eq!(hit_layer.as_u8(), (tier as u8) + 1);
+            assert_eq!(hit_layer.to_tier(), Some(tier));
+            assert_eq!(HitLayer::from_z(tier.base()), hit_layer);
+            assert_eq!(HitLayer::from_z(tier.max()), hit_layer);
+            assert_eq!(hit_layer.is_above_flow(), tier > LayerTier::Flow);
+            assert_eq!(
+                hit_layer.is_portal_blocking(),
+                tier >= LayerTier::ImmersiveStage
+            );
+        }
+
+        assert_eq!(HitLayer::from_z(DEVTOOLS_Z_BASE), HitLayer::Debug);
+        assert_eq!(HitLayer::from_z(u16::MAX), HitLayer::Debug);
+    }
+
+    #[test]
+    fn hit_policy_flags_default_and_builders() {
+        let base = HitRegion::new(42, HitLayer::Flow, 1, rect(0.0, 0.0, 100.0, 100.0));
+        assert_eq!(base.policy, HitPolicyFlags::NONE);
+        assert!(!base.consumes_wheel());
+        assert!(!base.suppresses_middle_auto_scroll());
+        assert!(!base.pre_dispatches_wheel());
+
+        let configured = base
+            .with_consume_wheel(true)
+            .with_suppress_middle_auto_scroll(true)
+            .with_pre_dispatch_wheel(true);
+        assert!(configured.consumes_wheel());
+        assert!(configured.suppresses_middle_auto_scroll());
+        assert!(configured.pre_dispatches_wheel());
+        assert!(
+            configured.policy.contains(
+                HitPolicyFlags::CONSUME_WHEEL
+                    .union(HitPolicyFlags::SUPPRESS_MIDDLE_AUTO_SCROLL)
+                    .union(HitPolicyFlags::PRE_DISPATCH_WHEEL)
+            )
+        );
+
+        let cleared = configured
+            .with_consume_wheel(false)
+            .with_suppress_middle_auto_scroll(false);
+        assert!(!cleared.consumes_wheel());
+        assert!(!cleared.suppresses_middle_auto_scroll());
+        assert!(cleared.pre_dispatches_wheel());
     }
 }

@@ -309,6 +309,33 @@ impl<'a> UiCanvas<'a> {
         self.discrete_wake_in
     }
 
+    /// 零中间分配地追加预计算的主窗口背景层图元与载荷（如「实时动效」缓存层）。
+    ///
+    /// 自动重定位 `extra_payload_idx`，确保不与后续 UI 图元或载荷冲突。
+    pub fn push_raw_background_layer(
+        &mut self,
+        primitives: &[GpuPrimitiveInstance],
+        payloads: &[GpuPayload],
+    ) {
+        if primitives.is_empty() {
+            return;
+        }
+        let payload_offset = u32::try_from(self.payloads.len()).unwrap_or(u32::MAX);
+        self.payloads.extend_from_slice(payloads);
+        let clip = self.current_clip();
+        self.primitives.reserve(primitives.len());
+        for &raw in primitives {
+            let mut prim = raw;
+            if unbound_widgets::WidgetOutput::primitive_uses_payload(&prim)
+                && prim.extra_payload_idx != u32::MAX
+            {
+                prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_offset);
+            }
+            prim.clip_idx = clip;
+            self.primitives.push(prim);
+        }
+    }
+
     fn apply_corner_to_prim(&self, prim: &mut GpuPrimitiveInstance) {
         if prim.is_corner_exempt() {
             return;

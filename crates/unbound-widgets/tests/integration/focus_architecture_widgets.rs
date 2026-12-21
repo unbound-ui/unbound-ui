@@ -884,7 +884,12 @@ fn ordinary_focus_node_adorner_fallback_draws_when_visual_missing() {
     let rect = Rect::new(40.0, 50.0, 120.0, 32.0);
     let mut output = unbound_widgets::WidgetOutput {
         focusable: true,
-        hit: Some(unbound_input::HitRegion::new(node_id.raw(), 0, 0, rect)),
+        hit: Some(unbound_input::HitRegion::new(
+            node_id.raw(),
+            unbound_input::HitLayer::Canvas,
+            0,
+            rect,
+        )),
         ..Default::default()
     };
     output.push_focus_node(FocusNode::new(node_id));

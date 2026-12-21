@@ -456,7 +456,6 @@ impl<A: Application> AppRuntime<A> {
             && self.builtin_text_context_menu.is_none()
             && self.active_context_menus.is_empty()
         {
-            self.custom_viewport_nodes.clear();
             self.custom_viewport_last_entries.clear();
             self.last_texture_blurs.clear();
             self.last_blur_primitive_targets.clear();
@@ -551,7 +550,6 @@ impl<A: Application> AppRuntime<A> {
         self.scroll_areas.clear();
         self.logical_viewports.clear();
         self.active_context_menus.clear();
-        self.custom_viewport_nodes.clear();
         self.custom_viewport_last_entries.clear();
         self.last_texture_blurs.clear();
         self.last_blur_primitive_targets.clear();

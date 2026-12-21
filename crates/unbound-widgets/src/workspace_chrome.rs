@@ -18,9 +18,10 @@ use unbound_math::{Rect, Vec2, f16};
 use unbound_text::SpanColor;
 use unbound_theme::{CornerRole, TabSizingSettings, TabWidthModePreference, Token};
 
-use crate::button::BUTTON_LAYER;
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{OverlayMotionKind, ResolvedOverlayMotion};
+#[cfg(test)]
+use crate::primitive::curve_stroke;
 use crate::primitive::{
     glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, outset_outline, surface,
 };
@@ -205,10 +206,11 @@ impl WorkspaceZLayer {
     /// 使 `L3 WindowContentOverlay (660)` 自然压住 `L0/L1` 且低于 `L4 TitleBarControls (704)`；
     /// `L5 ModalPopup` 位于更高的 `layer = 2`，压住包括标题栏控制钮在内的全部下层。
     #[must_use]
-    pub const fn hit_layer(self) -> u8 {
+    pub const fn hit_layer(self) -> unbound_input::HitLayer {
         match self {
-            Self::ModalPopup => BUTTON_LAYER + 1,
-            _ => BUTTON_LAYER,
+            Self::ModalPopup => unbound_input::HitLayer::ModalStack,
+            Self::WindowContentOverlay => unbound_input::HitLayer::PageChrome,
+            _ => unbound_input::HitLayer::Flow,
         }
     }
 
@@ -2173,10 +2175,20 @@ impl UiWidget for WorkspaceTabStripWidget {
         if let Some(drag_rect) = drag_strip_opt {
             if drag_rect.size.x > 0.0 && drag_rect.size.y > 0.0 && !self.interaction_blocked {
                 let drag_id = self.drag_hit_id.unwrap_or(node);
-                out.hit = Some(HitRegion::new(drag_id, 0, 0, drag_rect));
+                out.hit = Some(HitRegion::new(
+                    drag_id,
+                    unbound_input::HitLayer::Canvas,
+                    0,
+                    drag_rect,
+                ));
             }
         } else if !self.interaction_blocked {
-            out.hit = Some(HitRegion::new(node, 0, 0, rect));
+            out.hit = Some(HitRegion::new(
+                node,
+                unbound_input::HitLayer::Canvas,
+                0,
+                rect,
+            ));
         }
 
         let card_z = base_z.saturating_add(20);
@@ -3565,8 +3577,13 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
         );
         glyphs(&shaped, title_token, 2, &mut primitives, &mut payloads);
         hits.push(
-            HitRegion::new(input_key, unbound_input::PORTAL_LAYER, 2, geom.input_rect)
-                .with_cursor(CursorKind::Text),
+            HitRegion::new(
+                input_key,
+                unbound_input::HitLayer::TransientPopup,
+                2,
+                geom.input_rect,
+            )
+            .with_cursor(CursorKind::Text),
         );
         focus_order.push(input_key);
         a11y.push((
@@ -3607,7 +3624,7 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
                 primitives.push(rgba_surface(dot_r, 3.0, fg, 3, 1.0));
             }
             hits.push(
-                HitRegion::new(sw_key, unbound_input::PORTAL_LAYER, 3, swatch_r)
+                HitRegion::new(sw_key, unbound_input::HitLayer::TransientPopup, 3, swatch_r)
                     .with_cursor(CursorKind::Pointer),
             );
             focus_order.push(sw_key);
@@ -3670,8 +3687,13 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
             );
             glyphs(&shaped_lbl, color, 2, &mut primitives, &mut payloads);
             hits.push(
-                HitRegion::new(action_key, unbound_input::PORTAL_LAYER, 2, action_rect)
-                    .with_cursor(CursorKind::Pointer),
+                HitRegion::new(
+                    action_key,
+                    unbound_input::HitLayer::TransientPopup,
+                    2,
+                    action_rect,
+                )
+                .with_cursor(CursorKind::Pointer),
             );
             focus_order.push(action_key);
             a11y.push((

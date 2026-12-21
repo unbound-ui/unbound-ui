@@ -1281,7 +1281,7 @@ pub fn emit_shortcut_hint_popover_into_output_with_text_ctx(
     popover_key: u64,
     desc: &ShortcutHintPopoverDesc,
     state: &mut ShortcutHintPopoverState,
-    hit_layer: u8,
+    hit_layer: unbound_input::HitLayer,
     base_z: u16,
     out: &mut WidgetOutput,
     mut text_ctx: Option<&mut TextCtx<'_>>,

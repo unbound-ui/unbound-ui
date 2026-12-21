@@ -29,7 +29,6 @@ use crate::AppContext;
 use crate::AppEvent;
 use crate::AppKey;
 use crate::CaptureRequest;
-use crate::CustomViewportNodePolicy;
 use crate::DataDragRequest;
 use crate::DirtyFlags;
 use crate::EdgeAutoScrollLease;
@@ -176,7 +175,6 @@ use unbound_a11y::SemanticRegionSpace;
 use unbound_abi::Edges;
 use unbound_abi::LayerTier;
 use unbound_abi::NodeFlags;
-use unbound_abi::PORTAL_Z_BASE;
 use unbound_abi::RawNodeDesc;
 use unbound_anim::MotionPolicy;
 use unbound_gpu::VideoUploadTier;
@@ -2560,8 +2558,6 @@ pub struct AppRuntime<A: Application> {
     pub(crate) custom_viewport_slots: FxHashMap<unbound_gpu::ViewportId, u32>,
     /// 上一次观测到的自定义 GPU 视口物理像素尺寸表（用于统计 resize 次数）。
     pub(crate) custom_viewport_last_physical: FxHashMap<unbound_gpu::ViewportId, (u32, u32)>,
-    /// 本帧活跃的通用外部 GPU 视口节点及其输入仲裁策略映射。
-    pub(crate) custom_viewport_nodes: FxHashMap<u64, CustomViewportNodePolicy>,
     /// 最近一帧活跃的自定义 GPU 视口同步条目快照。
     pub(crate) custom_viewport_last_entries: Vec<CustomViewportFrameEntry>,
     pub(crate) last_texture_blurs: Vec<TextureBlurRequest>,
@@ -8306,7 +8302,9 @@ impl<A: Application> AppRuntime<A> {
             .collector
             .primitives
             .iter()
-            .filter(|p| p.depth_u16() < PORTAL_Z_BASE as u16)
+            .filter(|p| {
+                unbound_abi::LayerTier::classify(p.depth_u16()) == unbound_abi::LayerTier::Flow
+            })
             .count();
         self.window_content_overlay
             .set_last_frame_workspace_primitives(workspace_primitives);
@@ -14406,69 +14404,150 @@ impl<A: Application> AppRuntime<A> {
         else {
             return false;
         };
-        let ancestor_areas = self.ancestor_scroll_areas_inner_to_outer(req.target);
-        if ancestor_areas.is_empty() {
+        let ancestor_targets = self.ancestor_scroll_targets_inner_to_outer(req.target);
+        if ancestor_targets.is_empty() {
             return false;
         }
-        let layers: Vec<keyboard_dispatch::NestedScrollLayer> = {
+        let layers: Vec<(keyboard_dispatch::NestedScrollLayer, Option<f64>)> = {
             let store = self.widget_state.borrow();
-            ancestor_areas
+            ancestor_targets
                 .iter()
-                .map(|area| {
-                    let current_offset = store
-                        .get::<unbound_widgets::ScrollState>(area.id)
-                        .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset);
-                    let max_x = if area.axis.horizontal() {
-                        (area.content_size.x - area.viewport.size.x).max(0.0)
-                    } else {
-                        0.0
-                    };
-                    let max_y = if area.axis.vertical() {
-                        (area.content_size.y - area.viewport.size.y).max(0.0)
-                    } else {
-                        0.0
-                    };
-                    keyboard_dispatch::NestedScrollLayer {
-                        viewport: area.viewport,
-                        sticky_insets: area.sticky_insets,
-                        current_offset,
-                        max_offset: Vec2::new(max_x, max_y),
+                .map(|target| match target {
+                    crate::runtime::scroll::ScrollTarget::Physical(area) => {
+                        let current_offset = store
+                            .get::<unbound_widgets::ScrollState>(area.id)
+                            .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset);
+                        let max_x = if area.axis.horizontal() {
+                            (area.content_size.x - area.viewport.size.x).max(0.0)
+                        } else {
+                            0.0
+                        };
+                        let max_y = if area.axis.vertical() {
+                            (area.content_size.y - area.viewport.size.y).max(0.0)
+                        } else {
+                            0.0
+                        };
+                        (
+                            keyboard_dispatch::NestedScrollLayer {
+                                viewport: area.viewport,
+                                sticky_insets: area.sticky_insets,
+                                current_offset,
+                                max_offset: Vec2::new(max_x, max_y),
+                            },
+                            None,
+                        )
+                    }
+                    crate::runtime::scroll::ScrollTarget::Logical(area) => {
+                        let max_scroll_px = target.logical_max_scroll_px().unwrap_or(0.0);
+                        if max_scroll_px <= 0.5 {
+                            return (
+                                keyboard_dispatch::NestedScrollLayer {
+                                    viewport: area.viewport,
+                                    sticky_insets: unbound_abi::Edges::ZERO,
+                                    current_offset: Vec2::ZERO,
+                                    max_offset: Vec2::ZERO,
+                                },
+                                None,
+                            );
+                        }
+                        // 以局部 headroom 窗口传入 f32 求解器，避免超大逻辑空间（viewport_fraction = 1e-9）下
+                        // `current_offset + delta` 发生 f32 精度吞没。
+                        let before = (area.scroll_ratio.clamp(0.0, 1.0) * max_scroll_px)
+                            .min(1_000_000.0) as f32;
+                        let after = ((1.0 - area.scroll_ratio.clamp(0.0, 1.0)) * max_scroll_px)
+                            .min(1_000_000.0) as f32;
+                        let (cur, max) = match area.axis {
+                            unbound_widgets::ScrollbarAxis::Horizontal => {
+                                (Vec2::new(before, 0.0), Vec2::new(before + after, 0.0))
+                            }
+                            unbound_widgets::ScrollbarAxis::Vertical => {
+                                (Vec2::new(0.0, before), Vec2::new(0.0, before + after))
+                            }
+                        };
+                        (
+                            keyboard_dispatch::NestedScrollLayer {
+                                viewport: area.viewport,
+                                sticky_insets: unbound_abi::Edges::ZERO,
+                                current_offset: cur,
+                                max_offset: max,
+                            },
+                            Some(max_scroll_px),
+                        )
                     }
                 })
                 .collect()
         };
+        let layer_geoms: Vec<keyboard_dispatch::NestedScrollLayer> =
+            layers.iter().map(|(l, _)| *l).collect();
         let deltas = keyboard_dispatch::compute_nested_bring_into_view_deltas(
             target_rect,
             req.margin,
-            &layers,
+            &layer_geoms,
         );
         let mut moved_any = false;
-        for ((area, layer), delta) in ancestor_areas.iter().zip(layers.iter()).zip(deltas) {
+        for ((target, (layer, logical_max_px)), delta) in
+            ancestor_targets.iter().zip(layers.iter()).zip(deltas)
+        {
             if delta.length() <= 0.01 {
                 continue;
             }
-            let area_id = area.id;
-            let next_offset = layer.current_offset + delta;
-            self.scroll_persistence.cancel_on_user_interrupt(area_id);
-            let desc = area.to_scroll_view_desc();
-            let after_offset = {
-                let mut store = self.widget_state.borrow_mut();
-                let state = store.use_state_or_init::<unbound_widgets::ScrollState>(
-                    area_id,
-                    unbound_widgets::ScrollState::new,
-                );
-                let before = state.offset();
-                state.jump_to(&desc, next_offset);
-                let after = state.offset();
-                ((after - before).length() > 0.01).then_some(after)
-            };
-            if let Some(after) = after_offset {
-                moved_any = true;
-                self.force_rebuild = true;
-                let _ = self.dispatch(AppEvent::ScrollChanged {
-                    target: area_id,
-                    offset: after,
-                });
+            match target {
+                crate::runtime::scroll::ScrollTarget::Physical(area) => {
+                    let area_id = area.id;
+                    let next_offset = layer.current_offset + delta;
+                    self.scroll_persistence.cancel_on_user_interrupt(area_id);
+                    let desc = area.to_scroll_view_desc();
+                    let after_offset = {
+                        let mut store = self.widget_state.borrow_mut();
+                        let state = store.use_state_or_init::<unbound_widgets::ScrollState>(
+                            area_id,
+                            unbound_widgets::ScrollState::new,
+                        );
+                        let before = state.offset();
+                        state.jump_to(&desc, next_offset);
+                        let after = state.offset();
+                        ((after - before).length() > 0.01).then_some(after)
+                    };
+                    if let Some(after) = after_offset {
+                        moved_any = true;
+                        self.force_rebuild = true;
+                        let _ = self.dispatch(AppEvent::ScrollChanged {
+                            target: area_id,
+                            offset: after,
+                        });
+                    }
+                }
+                crate::runtime::scroll::ScrollTarget::Logical(area) => {
+                    let Some(max_px) = *logical_max_px else {
+                        continue;
+                    };
+                    let axis_delta = match area.axis {
+                        unbound_widgets::ScrollbarAxis::Horizontal => f64::from(delta.x),
+                        unbound_widgets::ScrollbarAxis::Vertical => f64::from(delta.y),
+                    };
+                    let next_ratio = (area.scroll_ratio + axis_delta / max_px).clamp(0.0, 1.0);
+                    if (next_ratio - area.scroll_ratio).abs() <= 1e-12 {
+                        continue;
+                    }
+                    self.scroll_persistence.cancel_on_user_interrupt(area.id);
+                    self.scroll_persistence
+                        .record_live_logical_ratio(area.id, next_ratio);
+                    if let Some(st) = self
+                        .widget_state
+                        .borrow_mut()
+                        .get_mut::<unbound_widgets::LogicalScrollbar>(area.id)
+                    {
+                        st.set_scroll_ratio(next_ratio);
+                    }
+                    moved_any = true;
+                    self.force_rebuild = true;
+                    let _ = self.dispatch(AppEvent::LogicalScrollRatioChanged {
+                        target: area.id,
+                        axis: area.axis,
+                        ratio: next_ratio,
+                        source: crate::LogicalScrollSource::BringIntoView,
+                    });
+                }
             }
         }
         if moved_any {

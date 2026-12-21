@@ -12,7 +12,7 @@ use crate::elided_text::{ElideMode, elide_text_with_measure};
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-const LAYER: u8 = 1;
+const LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
 
 /// 单个字段输入框的高度。
 ///

@@ -585,6 +585,7 @@ define_widget_catalog! {
         viewport_stage,
         settings_card,
         settings_expander,
+        live_motion,
         settings_preview_card,
         corner_preview,
         theme_mode_toggle,
@@ -2040,6 +2041,11 @@ pub use corner_preview::{
     CORNER_PREVIEW_REFERENCE_MIN_RADIUS, CORNER_PREVIEW_REFERENCE_N_EPSILON, CORNER_PREVIEW_WIDTH,
     CornerPreviewDesc, emit_corner_preview,
 };
+pub use live_motion::{
+    ALL_LIVE_MOTION_RENDERERS, LiveMotionClock, LiveMotionFallbackPalette, LiveMotionFrameSchedule,
+    LiveMotionLayerCache, LiveMotionRenderContext, LiveMotionRenderer,
+    resolve_live_motion_renderer,
+};
 pub use settings_card::{
     SETTINGS_CARD_CHEVRON_BUTTON_SIZE, SETTINGS_CARD_CHEVRON_SIZE, SETTINGS_CARD_COMPACT_HEIGHT,
     SETTINGS_CARD_DEFAULT_WIDTH, SETTINGS_CARD_DESCRIPTION_FONT_SIZE,
@@ -2428,7 +2434,7 @@ mod tests {
         let mut router = Router::new(PointerConfig::default());
         router.set_regions(vec![HitRegion::new(
             node,
-            1,
+            unbound_input::HitLayer::Flow,
             0,
             Rect::new(0.0, 0.0, 100.0, 100.0),
         )]);

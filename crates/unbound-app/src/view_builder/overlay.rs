@@ -20,7 +20,6 @@ use unbound_abi::Dim;
 use unbound_abi::FillColor;
 use unbound_abi::LayerTier;
 use unbound_abi::NodeFlags;
-use unbound_abi::PORTAL_Z_BASE;
 use unbound_abi::RawNodeDesc;
 use unbound_input::{FocusScope, ScopeId, TabNavigationMode};
 use unbound_math::Rect;
@@ -265,7 +264,9 @@ impl<'a> ViewBuilder<'a> {
                 | WidgetSpec::BoxOutline { local_z_offset, .. } => {
                     let current_abs = z_base.saturating_add(*local_z_offset);
                     if current_abs < surface_floor {
-                        let rel = if z_base >= PORTAL_Z_BASE as u16 {
+                        let rel = if unbound_abi::LayerTier::classify(z_base)
+                            > unbound_abi::LayerTier::Flow
+                        {
                             (local_z_offset.saturating_sub(4) / 2).min(6)
                         } else {
                             (local_z_offset.saturating_sub(80) / 6).min(6)

@@ -399,7 +399,12 @@ impl UiWidget for TitleBarChrome {
         // 命中区自动扣除右侧窗口控制按钮列与自定义操作槽，并保证拖拽区宽度至少保留 48px。
         let drag = self.drag_rect(rect);
         let hit_node = self.drag_hit_id.unwrap_or(node);
-        output.hit = Some(HitRegion::new(hit_node, 0, 0, drag));
+        output.hit = Some(HitRegion::new(
+            hit_node,
+            unbound_input::HitLayer::Canvas,
+            0,
+            drag,
+        ));
         output.a11y = Some(A11yNode::new(Role::TitleBar, "Title bar", rect));
         output
     }
@@ -1475,7 +1480,7 @@ mod tests {
             .hit
             .as_ref()
             .expect("the title bar background must emit a hit region as the bubbling origin");
-        assert_eq!((hit.layer, hit.z), (0, 0));
+        assert_eq!((hit.layer, hit.z), (unbound_input::HitLayer::Canvas, 0));
         // 拖拽区止于三枚窗口控制按钮（46 × 3）的左沿，与按钮命中区互不重叠。
         assert_eq!(hit.bounds.origin, rect.origin);
         assert_eq!(hit.bounds.size.y, rect.size.y);
