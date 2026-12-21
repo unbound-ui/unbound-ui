@@ -2049,7 +2049,7 @@ impl<'a> ViewBuilder<'a> {
         let mut scrim_desc = RawNodeDesc::container()
             .absolute()
             .size(vp.x, vp.y)
-            .z_index(i32::from(modal_z))
+            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(modal_z)))
             .portal_root()
             .fill_token(u32::from(Token::SCRIM.raw()));
         if spec.center_children {
@@ -2832,7 +2832,7 @@ impl<'a> ViewBuilder<'a> {
                                 local_rect.width(),
                                 local_rect.height(),
                             )
-                            .z_index(handle_z)
+                            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(handle_z as u16)))
                             .flags(NodeFlags::INTERACTIVE)
                             .cursor_icon(handle.node_cursor());
                         let handle_node = card.container(raw_handle_key, handle_desc, |_| {});

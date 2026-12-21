@@ -1199,7 +1199,7 @@ impl Application for ManagedLivePreviewApp {
                         RawNodeDesc::container()
                             .absolute()
                             .bounds(16.0, 16.0, 200.0, 160.0)
-                            .z_index(i32::from(unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF) + 500)
+                            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF.saturating_add(500))))
                             .fill(u32::from(Token::ERROR.raw())),
                         |_| {},
                     );
@@ -1640,7 +1640,7 @@ fn tab_hover_preview_card_topmost_z_interactive_bridge_and_roi_cutoff_regression
                         RawNodeDesc::container()
                             .absolute()
                             .bounds(16.0, 48.0, 260.0, 320.0)
-                            .z_index(1_170),
+                            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(1_170))),
                         |_| {},
                     );
                     root.container(
@@ -1648,7 +1648,7 @@ fn tab_hover_preview_card_topmost_z_interactive_bridge_and_roi_cutoff_regression
                         RawNodeDesc::container()
                             .absolute()
                             .bounds(16.0, 48.0, 260.0, 320.0)
-                            .z_index(5_000),
+                            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(5_000))),
                         |_| {},
                     );
                 },
@@ -1924,7 +1924,7 @@ fn multi_target_split_live_preview_pre_overlay_z_isolation_and_paint_only_redraw
                             RawNodeDesc::container()
                                 .absolute()
                                 .bounds(16.0, 16.0, 180.0, 160.0)
-                                .z_index(i32::from(card_z))
+                                .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(card_z)))
                                 .fill(u32::from(Token::SURFACE_RAISED.raw())),
                             |_| {},
                         );

@@ -103,7 +103,7 @@ impl Application for DeepNestedBackdropsApp {
                     key ^ 0x55AA_0000,
                     unbound_abi::RawNodeDesc::container()
                         .absolute()
-                        .z_index(i32::from(unbound_abi::LayerTier::GLOBAL_ISLAND_BASE))
+                        .z_index(unbound_abi::LayerDepth::tier(unbound_abi::LayerTier::GlobalIsland, 0))
                         .portal_root(),
                     |ov| {
                         ov.push(key, WidgetOutput::default().with_surface(chrome));

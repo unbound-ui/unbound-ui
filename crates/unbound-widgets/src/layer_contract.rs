@@ -1,82 +1,12 @@
-//! 运行时分层契约：统一 [`LayerBand`] 五档分层枚举、轻关闭消费令牌与屏障式 `inert`。
+//! 运行时分层契约：统一 [`LayerTier`] 分层真值源、轻关闭消费令牌与屏障式 `inert`。
 //!
 //! 本模块承接 `unbound_abi::LayerTier × LocalSlot -> PackedZ(u16)` 的单一真值，
 //! 供 `OverlayStack`、`SceneCollector`、开发者工具分层视图、命中裁决、焦点仲裁与无头回归测试共享。
 
-use serde::{Deserialize, Serialize};
 pub use unbound_abi::{
-    DecodedLayerZ, DismissPolicy, EscapePolicy, LAYER_Z_BUSINESS_MAX, LayerOverflow, LayerSpec,
-    LayerTier, LocalSlot, PackedZ, decode_layer_z, pack_layer_z,
+    DecodedLayerZ, DismissPolicy, EscapePolicy, LAYER_Z_BUSINESS_MAX, LayerDepth, LayerOverflow,
+    LayerSpec, LayerTier, LocalSlot, PackedZ, decode_layer_z, pack_layer_z,
 };
-
-/// 公开五档语义分层枚举（与 [`LayerTier`] 基础 `z_index` 档位单源对齐）。
-///
-/// 供 `ViewBuilder`、`SceneCollector`、`OverlayEntry` 与 `unbound-devtools` 共享，
-/// 消除各层魔法整数层级与平行枚举定义。
-#[derive(
-    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-pub enum LayerBand {
-    /// 常规流内容层（对应 `LayerTier::Flow`）。
-    #[default]
-    Flow,
-    /// 页面内悬浮工具、铬边与窗口覆盖层（对应 `LayerTier::PageChrome`）。
-    Chrome,
-    /// 瞬态锚定弹出层、菜单与气泡层（对应 `LayerTier::TransientPopup`）。
-    Popup,
-    /// 模态对话框与阻断抽屉层（对应 `LayerTier::ModalStack`）。
-    Modal,
-    /// 全局顶层非阻断提示与拖拽反馈层（对应 `LayerTier::TopMost`）。
-    TopMost,
-}
-
-impl LayerBand {
-    /// 全部五档分层枚举（严格升序）。
-    pub const ALL: [Self; 5] = [
-        Self::Flow,
-        Self::Chrome,
-        Self::Popup,
-        Self::Modal,
-        Self::TopMost,
-    ];
-
-    /// 映射到权威 [`LayerTier`]。
-    #[inline]
-    #[must_use]
-    pub const fn layer_tier(self) -> LayerTier {
-        match self {
-            Self::Flow => LayerTier::Flow,
-            Self::Chrome => LayerTier::PageChrome,
-            Self::Popup => LayerTier::TransientPopup,
-            Self::Modal => LayerTier::ModalStack,
-            Self::TopMost => LayerTier::TopMost,
-        }
-    }
-
-    /// 返回该分层档位对应的确定性基础 `z_index`（`u16`）。
-    #[inline]
-    #[must_use]
-    pub const fn base_z(self) -> u16 {
-        self.layer_tier().base()
-    }
-
-    /// 按原始 `u16` 绘制深度归类至对应分层档位（对齐 [`LayerTier`] 区间边界）。
-    #[inline]
-    #[must_use]
-    pub const fn from_z(z: u16) -> Self {
-        if z <= LayerTier::FLOW_MAX {
-            Self::Flow
-        } else if z < LayerTier::GLOBAL_ISLAND_BASE {
-            Self::Chrome
-        } else if z < LayerTier::MODAL_STACK_BASE {
-            Self::Popup
-        } else if z < LayerTier::TOP_MOST_BASE {
-            Self::Modal
-        } else {
-            Self::TopMost
-        }
-    }
-}
 
 /// 单次手势消费令牌：拦截同次 `PointerDown -> Click` 对锚点/豁免节点的二次开合翻转。
 ///
@@ -126,16 +56,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn layer_band_base_z_is_strictly_monotonic_and_roundtrips() {
-        let bases: Vec<u16> = LayerBand::ALL.iter().map(|b| b.base_z()).collect();
+    fn layer_tier_base_is_strictly_monotonic_and_roundtrips() {
+        let bases: Vec<u16> = LayerTier::ALL.iter().map(|t| t.base()).collect();
         for pair in bases.windows(2) {
             assert!(
                 pair[0] < pair[1],
-                "LayerBand base_z must strictly increase: {bases:?}"
+                "LayerTier base must strictly increase: {bases:?}"
             );
         }
-        for band in LayerBand::ALL {
-            assert_eq!(LayerBand::from_z(band.base_z()), band);
+        for tier in LayerTier::ALL {
+            assert_eq!(LayerTier::classify(tier.base()), tier);
         }
     }
 

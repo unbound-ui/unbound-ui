@@ -10924,7 +10924,10 @@ impl<'a> ViewBuilder<'a> {
         let outline_local_z = if z_base >= PORTAL_Z_BASE as u16 {
             let base = container_depth_z_offset(z_base, self.depth);
             let elevated =
-                u16::from(desc.resolved_outline_z_offset() >= unbound_abi::OUTLINE_Z_ELEVATED);
+                u16::from(
+                    desc.resolved_outline_z_offset()
+                        >= unbound_abi::OUTLINE_Z_ELEVATED.as_u16_clamped(),
+                );
             base.saturating_add(elevated)
         } else {
             desc.resolved_outline_z_offset()
@@ -11119,7 +11122,7 @@ impl<'a> ViewBuilder<'a> {
                     unbound_abi::PackedZ(spec.tier.max())
                 });
         let effective_key = self.scoped_key(key);
-        let desc = RawNodeDesc::container().z_index(i32::from(packed.raw()));
+        let desc = RawNodeDesc::container().z_index(unbound_abi::LayerDepth::from_packed(packed));
         self.container(key, desc, |ui| ui.with_owner_scope(effective_key, build))
     }
 
@@ -13395,13 +13398,13 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 在指定公开 [`unbound_widgets::LayerBand`] 分层档位下声明子树，自动设置并恢复基础 `z_base`。
-    pub fn with_layer_band<R>(
+    /// 在指定权威 [`unbound_abi::LayerTier`] 分层档位下声明子树，自动设置并恢复基础 `z_base`。
+    pub fn with_layer_tier<R>(
         &mut self,
-        band: unbound_widgets::LayerBand,
+        tier: unbound_abi::LayerTier,
         build: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let prev_z = core::mem::replace(&mut self.z_base, band.base_z());
+        let prev_z = core::mem::replace(&mut self.z_base, tier.base());
         let out = build(self);
         self.z_base = prev_z;
         out
@@ -13477,7 +13480,7 @@ impl<'a> ViewBuilder<'a> {
                 entry.bounds.width().max(1.0),
                 entry.bounds.height().max(1.0),
             )
-            .z_index(i32::from(overlay_z))
+            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(overlay_z)))
             .portal_root();
         let is_passthrough_overlay = is_tooltip
             || (entry.kind == unbound_widgets::overlay::OverlayKind::WindowOverlay
@@ -13593,7 +13596,7 @@ impl<'a> ViewBuilder<'a> {
                 bounds.width().max(1.0),
                 bounds.height().max(1.0),
             )
-            .z_index(i32::from(overlay_z))
+            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(overlay_z)))
             .portal_root();
         let (_, overlay_node) =
             self.reconcile_node(desc.key, container_desc, core::panic::Location::caller());
@@ -14643,7 +14646,7 @@ impl<'a> ViewBuilder<'a> {
         let scrim_desc = RawNodeDesc::container()
             .absolute()
             .size(vp.x, vp.y)
-            .z_index(i32::from(modal_z))
+            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(modal_z)))
             .portal_root()
             .align(unbound_abi::Align::Center)
             .justify(unbound_abi::Justify::Center)
@@ -19105,7 +19108,7 @@ impl<'a> ViewBuilder<'a> {
                     placed.width(),
                     placed.height(),
                 )
-                .z_index(popup_z)
+                .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(popup_z as u16)))
                 .portal_root()
                 .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP)
                 .padding(unbound_abi::Edges::all(0.0))
@@ -35686,7 +35689,7 @@ impl<A: Application> AppRuntime<A> {
                 // 使用视口上限约束与控件真实 CJK 固有高度协同布局，消除静态 preferred_size.y 硬钳制，
                 // 在高度受限时由 DragFeedbackHudWidget 内逐级折叠次要行避免 CJK 底部裁切。
                 let mut hud_desc = RawNodeDesc::container()
-                    .z_index(i32::from(DRAG_PROXY_Z_BASE))
+                    .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(DRAG_PROXY_Z_BASE)))
                     .flags(NodeFlags::POINTER_THROUGH);
                 hud_desc.max_width = unbound_abi::Dim::px(vp_w);
                 hud_desc.max_height = unbound_abi::Dim::px(vp_h);
@@ -35761,7 +35764,7 @@ impl<A: Application> AppRuntime<A> {
             let desc = RawNodeDesc::container()
                 .absolute()
                 .bounds(0.0, 0.0, target_w, target_h)
-                .z_index(i32::from(layout.preview_z))
+                .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(layout.preview_z)))
                 .flags(NodeFlags::POINTER_THROUGH);
             ui.add_with_layout(
                 DRAG_PROXY_WIDGET_KEY,
@@ -52297,7 +52300,7 @@ mod tests {
                     .column()
                     .absolute()
                     .bounds(10.0, 10.0, 120.0, 80.0)
-                    .z_index(200)
+                    .z_index(unbound_abi::LayerDepth::tier(LayerTier::Flow, 200))
                     .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()));
                 ui.container(FLOATING_KEY, floating_desc, |panel| {
                     let child_list = Draw2dListDesc::new(vec![Draw2dCommand::rect(
@@ -52408,7 +52411,7 @@ mod tests {
                                     RawNodeDesc::container()
                                         .absolute()
                                         .bounds(0.0, 0.0, 160.0, 120.0)
-                                        .z_index(1)
+                                        .z_index(unbound_abi::LayerDepth::local(1))
                                         .flags(NodeFlags::INTERACTIVE)
                                         .cursor_icon(unbound_abi::NodeCursorIcon::Move),
                                     |_| {},
@@ -52418,7 +52421,7 @@ mod tests {
                                     RawNodeDesc::container()
                                         .absolute()
                                         .bounds(0.0, 0.0, 160.0, 120.0)
-                                        .z_index(2)
+                                        .z_index(unbound_abi::LayerDepth::local(2))
                                         .flags(NodeFlags::INTERACTIVE)
                                         .cursor_icon(unbound_abi::NodeCursorIcon::Grab),
                                     |_| {},
@@ -52428,7 +52431,7 @@ mod tests {
                                     RawNodeDesc::container()
                                         .absolute()
                                         .bounds(0.0, 0.0, 160.0, 120.0)
-                                        .z_index(40)
+                                        .z_index(unbound_abi::LayerDepth::local(40))
                                         .flags(NodeFlags::INTERACTIVE)
                                         .cursor_icon(unbound_abi::NodeCursorIcon::EwResize),
                                     |_| {},
@@ -52438,7 +52441,7 @@ mod tests {
                                     RawNodeDesc::container()
                                         .absolute()
                                         .bounds(0.0, 0.0, 160.0, 120.0)
-                                        .z_index(45)
+                                        .z_index(unbound_abi::LayerDepth::local(45))
                                         .flags(NodeFlags::INTERACTIVE)
                                         .cursor_icon(unbound_abi::NodeCursorIcon::NwseResize),
                                     |_| {},
@@ -52449,7 +52452,7 @@ mod tests {
                                     RawNodeDesc::container()
                                         .absolute()
                                         .bounds(200.0, 0.0, 40.0, 40.0)
-                                        .z_index(999)
+                                        .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(LayerTier::FLOW_MAX)))
                                         .flags(NodeFlags::INTERACTIVE),
                                     |_| {},
                                 );
@@ -52537,7 +52540,7 @@ mod tests {
                                         .column()
                                         .absolute()
                                         .bounds(20.0, 20.0, 220.0, 120.0)
-                                        .z_index(600)
+                                        .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(600)))
                                         .fill_token(u32::from(
                                             unbound_theme::Token::SURFACE_RAISED.raw(),
                                         )),
@@ -52930,7 +52933,7 @@ mod tests {
                             RawNodeDesc::container()
                                 .absolute()
                                 .bounds(10.0, 10.0, 100.0, 100.0)
-                                .z_index(40)
+                                .z_index(unbound_abi::LayerDepth::local(40))
                                 .flags(NodeFlags::INTERACTIVE)
                                 .cursor_icon(unbound_abi::NodeCursorIcon::Move),
                             |_| {},
@@ -52940,7 +52943,7 @@ mod tests {
                             RawNodeDesc::container()
                                 .absolute()
                                 .bounds(10.0, 10.0, 100.0, 100.0)
-                                .z_index(40)
+                                .z_index(unbound_abi::LayerDepth::local(40))
                                 .flags(NodeFlags::INTERACTIVE)
                                 .cursor_icon(unbound_abi::NodeCursorIcon::NwseResize),
                             |_| {},
@@ -54796,7 +54799,7 @@ mod tests {
                             RawNodeDesc::container()
                                 .absolute()
                                 .bounds(420.0, 40.0, 200.0, 160.0)
-                                .z_index(i32::from(unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF) + 50)
+                                .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF.saturating_add(50))))
                                 .fill(overlay_fill),
                             |_| {},
                         );

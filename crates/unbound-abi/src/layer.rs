@@ -304,6 +304,136 @@ impl PackedZ {
     }
 }
 
+/// 强类型节点叠层深度（封死裸 `i32` 魔法整数与跨档越界；**严禁**提供 `raw(i32)` 逃生口）。
+///
+/// 底层维持与 [`crate::desc::RawNodeDesc::z_index`] C-ABI 兼容的 `#[repr(transparent)] i32` 布局：
+/// - [`Self::ZERO`]：常规流默认基准深度（`0`）。
+/// - [`Self::local`]：卡片/画布/鸟瞰等局部相对叠序，允许负偏移垫底，严格夹紧在 `Flow` 档区间内，绝不溢出至更高档。
+/// - [`Self::tier`]：全局宏观层级确定性槽位，与 [`pack_layer_z`] 单源对齐；越界在 debug 下触发 `debug_assert!`，release 下按档上限饱和。
+/// - [`Self::OUTLINE_NORMAL`] / [`Self::OUTLINE_ELEVATED`] / [`Self::OUTLINE_MAX`]：`Flow` 内预留的外框提权槽（ADR-0084）。
+#[repr(transparent)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LayerDepth(i32);
+
+impl LayerDepth {
+    /// 常规流默认基准深度（`0`）。
+    pub const ZERO: Self = Self(LayerTier::FLOW_BASE as i32);
+
+    /// `Flow` 档内预留槽：普通/悬停无布局外框深度（ADR-0084，高于图片 `690`）。
+    pub const OUTLINE_NORMAL: Self = Self(692);
+    /// `Flow` 档内预留槽：抬升/选中/聚焦无布局外框深度（ADR-0084）。
+    pub const OUTLINE_ELEVATED: Self = Self(696);
+    /// `Flow` 档内预留槽：无布局外框子带上限（严格低于控件 `+700..=720` 与滚动条 `+740`）。
+    pub const OUTLINE_MAX: Self = Self(699);
+
+    /// 局部相对叠序：允许负偏移垫底，严格夹紧在 `LayerTier::Flow` 区间内（`<= FLOW_MAX`），绝不溢出至更高层级。
+    #[inline]
+    #[must_use]
+    pub const fn local(offset: i8) -> Self {
+        let v = offset as i32;
+        if v > LayerTier::FLOW_MAX as i32 {
+            Self(LayerTier::FLOW_MAX as i32)
+        } else {
+            Self(v)
+        }
+    }
+
+    /// 全局宏观层级确定性深度：与 [`pack_layer_z`] 单源对齐。
+    ///
+    /// 当 `slot` 超出该档位容量时，debug 构建通过 `debug_assert!` 捕获越界，release 构建按该档上限饱和。
+    #[inline]
+    #[must_use]
+    pub const fn tier(tier: LayerTier, slot: u8) -> Self {
+        let (packed_res, saturated_z) = match tier {
+            LayerTier::Flow => (
+                pack_layer_z(tier, 0, LocalSlot::Body, slot as u16),
+                LayerTier::FLOW_MAX,
+            ),
+            LayerTier::PageChrome => (
+                pack_layer_z(tier, slot, LocalSlot::Body, 0),
+                LayerTier::PAGE_CHROME_BASE
+                    + ((LayerTier::PAGE_CHROME_MAX_GENERATIONS - 1) as u16)
+                        * LayerTier::PAGE_CHROME_STRIDE,
+            ),
+            LayerTier::ImmersiveStage => (
+                pack_layer_z(tier, slot, LocalSlot::Body, 0),
+                LayerTier::IMMERSIVE_STAGE_BASE
+                    + ((LayerTier::IMMERSIVE_STAGE_MAX_GENERATIONS - 1) as u16)
+                        * LayerTier::IMMERSIVE_STAGE_STRIDE
+                    + LayerTier::STAGE_BODY_OFFSET,
+            ),
+            LayerTier::GlobalIsland => (
+                pack_layer_z(tier, slot, LocalSlot::Body, 0),
+                LayerTier::GLOBAL_ISLAND_BASE
+                    + ((LayerTier::GLOBAL_ISLAND_MAX_GENERATIONS - 1) as u16)
+                        * LayerTier::GLOBAL_ISLAND_STRIDE,
+            ),
+            LayerTier::TransientPopup => (
+                pack_layer_z(tier, slot, LocalSlot::Body, 0),
+                LayerTier::TRANSIENT_POPUP_BASE
+                    + ((LayerTier::TRANSIENT_POPUP_MAX_GENERATIONS - 1) as u16)
+                        * LayerTier::TRANSIENT_POPUP_STRIDE,
+            ),
+            LayerTier::GlobalNotice => (
+                pack_layer_z(tier, 0, LocalSlot::NoticeHost, slot as u16),
+                LayerTier::GLOBAL_NOTICE_MAX,
+            ),
+            LayerTier::ModalStack => (
+                pack_layer_z(tier, slot, LocalSlot::Body, 0),
+                LayerTier::MODAL_STACK_BASE
+                    + ((LayerTier::MODAL_STACK_MAX_GENERATIONS - 1) as u16)
+                        * LayerTier::MODAL_STACK_STRIDE
+                    + LayerTier::MODAL_BODY_OFFSET,
+            ),
+            LayerTier::TopMost => (
+                pack_layer_z(tier, 0, LocalSlot::DragProxy, slot as u16),
+                LayerTier::TOP_MOST_DRAG_PROXY_MAX,
+            ),
+        };
+        match packed_res {
+            Ok(packed) => Self(packed.0 as i32),
+            Err(_) => {
+                debug_assert!(false, "LayerDepth::tier slot out of range for tier");
+                Self(saturated_z as i32)
+            }
+        }
+    }
+
+    /// 从经 [`pack_layer_z`] 或 `LayerAllocator` 校验产出的 [`PackedZ`] 构造 [`LayerDepth`]。
+    #[inline]
+    #[must_use]
+    pub const fn from_packed(packed: PackedZ) -> Self {
+        Self(packed.0 as i32)
+    }
+
+    /// 读取底层 `i32` 表示（供 `RawNodeDesc::z_index` C-ABI 字段与排序比较内部使用）。
+    #[inline]
+    #[must_use]
+    pub const fn as_i32(self) -> i32 {
+        self.0
+    }
+
+    /// 将深度夹紧为非负 `u16` 表示（负数夹紧为 `0`，超上界夹紧为 `u16::MAX`）。
+    #[inline]
+    #[must_use]
+    pub const fn as_u16_clamped(self) -> u16 {
+        if self.0 <= 0 {
+            0
+        } else if self.0 > u16::MAX as i32 {
+            u16::MAX
+        } else {
+            self.0 as u16
+        }
+    }
+}
+
+impl From<PackedZ> for LayerDepth {
+    #[inline]
+    fn from(packed: PackedZ) -> Self {
+        Self::from_packed(packed)
+    }
+}
+
 /// [`PackedZ`] 的无损反解结果。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DecodedLayerZ {
@@ -783,5 +913,105 @@ mod tests {
             assert_eq!(pair[0].sentinel_upper(), pair[1].base());
         }
         assert_eq!(LayerTier::TopMost.sentinel_upper(), INSPECTOR_Z_BASE);
+    }
+
+    #[test]
+    fn layer_depth_local_stays_clamped_in_flow_and_allows_negative() {
+        assert_eq!(LayerDepth::ZERO.as_i32(), 0);
+        assert_eq!(LayerDepth::local(i8::MIN).as_i32(), i32::from(i8::MIN));
+        assert_eq!(LayerDepth::local(-1).as_i32(), -1);
+        assert_eq!(LayerDepth::local(0).as_i32(), 0);
+        assert_eq!(LayerDepth::local(2).as_i32(), 2);
+        assert_eq!(LayerDepth::local(i8::MAX).as_i32(), i32::from(i8::MAX));
+        assert!(LayerDepth::local(i8::MAX).as_i32() <= i32::from(LayerTier::FLOW_MAX));
+        assert!(LayerDepth::local(i8::MAX).as_i32() < i32::from(LayerTier::PAGE_CHROME_BASE));
+        assert_eq!(LayerDepth::local(-5).as_u16_clamped(), 0);
+    }
+
+    #[test]
+    fn layer_depth_tier_aligns_with_pack_layer_z() {
+        assert_eq!(
+            LayerDepth::tier(LayerTier::Flow, 10).as_i32(),
+            i32::from(
+                pack_layer_z(LayerTier::Flow, 0, LocalSlot::Body, 10)
+                    .expect("valid flow slot")
+                    .raw()
+            )
+        );
+        assert_eq!(
+            LayerDepth::tier(LayerTier::PageChrome, 2).as_i32(),
+            i32::from(
+                pack_layer_z(LayerTier::PageChrome, 2, LocalSlot::Body, 0)
+                    .expect("valid page chrome slot")
+                    .raw()
+            )
+        );
+        assert_eq!(
+            LayerDepth::tier(LayerTier::ImmersiveStage, 1).as_i32(),
+            i32::from(
+                pack_layer_z(LayerTier::ImmersiveStage, 1, LocalSlot::Body, 0)
+                    .expect("valid immersive stage slot")
+                    .raw()
+            )
+        );
+        assert_eq!(
+            LayerDepth::tier(LayerTier::GlobalIsland, 3).as_i32(),
+            i32::from(
+                pack_layer_z(LayerTier::GlobalIsland, 3, LocalSlot::Body, 0)
+                    .expect("valid global island slot")
+                    .raw()
+            )
+        );
+        assert_eq!(
+            LayerDepth::tier(LayerTier::TransientPopup, 5).as_i32(),
+            i32::from(
+                pack_layer_z(LayerTier::TransientPopup, 5, LocalSlot::Body, 0)
+                    .expect("valid transient popup slot")
+                    .raw()
+            )
+        );
+        assert_eq!(
+            LayerDepth::tier(LayerTier::GlobalNotice, 4).as_i32(),
+            i32::from(
+                pack_layer_z(LayerTier::GlobalNotice, 0, LocalSlot::NoticeHost, 4)
+                    .expect("valid global notice slot")
+                    .raw()
+            )
+        );
+        assert_eq!(
+            LayerDepth::tier(LayerTier::ModalStack, 1).as_i32(),
+            i32::from(
+                pack_layer_z(LayerTier::ModalStack, 1, LocalSlot::Body, 0)
+                    .expect("valid modal stack slot")
+                    .raw()
+            )
+        );
+        assert_eq!(
+            LayerDepth::tier(LayerTier::TopMost, 7).as_i32(),
+            i32::from(
+                pack_layer_z(LayerTier::TopMost, 0, LocalSlot::DragProxy, 7)
+                    .expect("valid topmost slot")
+                    .raw()
+            )
+        );
+        assert!(LayerDepth::OUTLINE_NORMAL.as_i32() > 690);
+        assert!(LayerDepth::OUTLINE_ELEVATED > LayerDepth::OUTLINE_NORMAL);
+        assert!(LayerDepth::OUTLINE_ELEVATED <= LayerDepth::OUTLINE_MAX);
+        assert!(LayerDepth::OUTLINE_MAX.as_i32() <= i32::from(LayerTier::FLOW_MAX));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "LayerDepth::tier slot out of range")]
+    fn layer_depth_tier_panics_on_overflow_in_debug() {
+        let _ = LayerDepth::tier(LayerTier::PageChrome, LayerTier::PAGE_CHROME_MAX_GENERATIONS);
+    }
+
+    #[test]
+    fn layer_depth_from_packed_round_trips() {
+        let packed = pack_layer_z(LayerTier::TransientPopup, 4, LocalSlot::Body, 12)
+            .expect("valid packed z");
+        assert_eq!(LayerDepth::from(packed).as_i32(), i32::from(packed.raw()));
+        assert_eq!(LayerDepth::from_packed(packed).as_u16_clamped(), packed.raw());
     }
 }

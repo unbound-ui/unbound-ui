@@ -14,7 +14,7 @@ use unbound_gpu::data::PassLayer;
 use unbound_input::{DefaultActionPolicy, EscapePolicy, ScopeId};
 use unbound_math::{Rect, Vec2};
 
-pub use crate::layer_contract::LayerBand;
+pub use crate::layer_contract::LayerTier;
 
 /// 锚点与弹窗之间的默认间距（逻辑像素）。
 ///
@@ -1604,17 +1604,16 @@ impl OverlayEntry {
         self
     }
 
-    /// 返回该浮层条目对应的公开 [`LayerBand`] 分层档位。
+    /// 返回该浮层条目对应的权威 [`LayerTier`] 分层档位。
     #[inline]
     #[must_use]
-    pub const fn layer_band(&self) -> LayerBand {
+    pub const fn layer_tier(&self) -> LayerTier {
         match self.kind {
-            OverlayKind::Modal => LayerBand::Modal,
-            OverlayKind::Popover | OverlayKind::Menu => LayerBand::Popup,
-            OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => LayerBand::Chrome,
-            OverlayKind::HoverPreview | OverlayKind::Tooltip | OverlayKind::Toast => {
-                LayerBand::TopMost
-            }
+            OverlayKind::Modal => LayerTier::ModalStack,
+            OverlayKind::Popover | OverlayKind::Menu => LayerTier::TransientPopup,
+            OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => LayerTier::GlobalIsland,
+            OverlayKind::HoverPreview | OverlayKind::Toast => LayerTier::GlobalNotice,
+            OverlayKind::Tooltip => LayerTier::TopMost,
         }
     }
 }
@@ -4390,13 +4389,13 @@ mod tests {
     }
 
     #[test]
-    fn overlay_anchor_and_layer_band_contract() {
+    fn overlay_anchor_and_layer_tier_contract() {
         let bounds = Rect::new(10.0, 20.0, 120.0, 80.0);
         let self_pop = OverlayEntry::popover(100, OverlayAnchor::SelfKey, bounds);
         assert_eq!(self_pop.geometry_anchor, None);
         assert_eq!(self_pop.lifecycle_anchor, None);
         assert!(self_pop.blur_on_dismiss);
-        assert_eq!(self_pop.layer_band(), LayerBand::Popup);
+        assert_eq!(self_pop.layer_tier(), LayerTier::TransientPopup);
 
         let mounted = MountedKey::from_raw(42);
         let anchored = OverlayEntry::popover(101, OverlayAnchor::Mounted(mounted), bounds)
@@ -4405,16 +4404,20 @@ mod tests {
         assert_eq!(anchored.lifecycle_anchor, Some(42));
         assert!(!anchored.blur_on_dismiss);
         assert_eq!(
-            OverlayEntry::modal(200, bounds, ScopeId::from_raw(200)).layer_band(),
-            LayerBand::Modal
+            OverlayEntry::modal(200, bounds, ScopeId::from_raw(200)).layer_tier(),
+            LayerTier::ModalStack
         );
         assert_eq!(
-            OverlayEntry::window_overlay(201, bounds).layer_band(),
-            LayerBand::Chrome
+            OverlayEntry::window_overlay(201, bounds).layer_tier(),
+            LayerTier::GlobalIsland
         );
         assert_eq!(
-            OverlayEntry::toast(202, bounds).layer_band(),
-            LayerBand::TopMost
+            OverlayEntry::toast(202, bounds).layer_tier(),
+            LayerTier::GlobalNotice
+        );
+        assert_eq!(
+            OverlayEntry::tooltip(203, bounds).layer_tier(),
+            LayerTier::TopMost
         );
     }
 }

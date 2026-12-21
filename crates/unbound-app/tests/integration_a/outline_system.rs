@@ -314,7 +314,7 @@ impl Application for ZOrderApp {
                 RawNodeDesc::container()
                     .absolute()
                     .bounds(200.0, 40.0, 160.0, 100.0)
-                    .z_index(PORTAL_Z_BASE)
+                    .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(PORTAL_Z_BASE as u16)))
                     .portal_root(),
                 |ui| {
                     ui.container(
@@ -355,8 +355,8 @@ fn outline_z_order_respects_flow_subband_and_portal_z_base() {
         .min()
         .expect("button control must emit primitives in 700..1000 Flow control band");
 
-    assert_eq!(hover_outline.depth_u16(), OUTLINE_Z_NORMAL);
-    assert_eq!(selected_outline.depth_u16(), OUTLINE_Z_ELEVATED);
+    assert_eq!(hover_outline.depth_u16(), OUTLINE_Z_NORMAL.as_u16_clamped());
+    assert_eq!(selected_outline.depth_u16(), OUTLINE_Z_ELEVATED.as_u16_clamped());
     assert!(
         hover_outline.depth_u16() > child_fill.depth_u16(),
         "normal outline Z ({}) must be above child Z ({})",
@@ -570,7 +570,7 @@ impl Application for LeafOutlineApp {
                 RawNodeDesc::container()
                     .absolute()
                     .bounds(320.0, 32.0, 160.0, 80.0)
-                    .z_index(PORTAL_Z_BASE)
+                    .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(PORTAL_Z_BASE as u16)))
                     .portal_root(),
                 |ui| {
                     ui.add_with_layout(
@@ -631,7 +631,7 @@ fn leaf_add_with_layout_and_widget_emit_outset_outline_and_z_order() {
     assert!(approx_eq(add_outline.size[0], 127.0, 0.01));
     assert!(approx_eq(add_outline.size[1], 43.0, 0.01));
     assert!(approx_eq(add_outline.border_width(), 2.0, 0.05));
-    assert_eq!(add_outline.depth_u16(), OUTLINE_Z_NORMAL);
+    assert_eq!(add_outline.depth_u16(), OUTLINE_Z_NORMAL.as_u16_clamped());
     let add_radii = add_outline.radii();
     assert!(approx_eq(add_radii[0], 11.5, 0.05));
     assert!(approx_eq(add_radii[1], 7.5, 0.05));
@@ -648,7 +648,7 @@ fn leaf_add_with_layout_and_widget_emit_outset_outline_and_z_order() {
     assert!(approx_eq(widget_outline.size[1], 32.0, 0.01));
     assert!(approx_eq(widget_outline.border_width(), 2.0, 0.05));
     assert_eq!(widget_outline.radii(), [0.0; 4]);
-    assert_eq!(widget_outline.depth_u16(), OUTLINE_Z_ELEVATED);
+    assert_eq!(widget_outline.depth_u16(), OUTLINE_Z_ELEVATED.as_u16_clamped());
 
     // 校验 Portal 内叶子控件继承 PORTAL_Z_BASE。
     let Some(portal_outline) = find_stroke_by_rgba(&scene.primitives, LEAF_PORTAL_RGBA) else {
@@ -941,7 +941,7 @@ fn settings_containers_highlight_toggle_uses_outline_with_zero_relayout() {
             "container {key} must express highlight via 1.5px outline"
         );
         assert_eq!(node.desc.outline_color, u32::from(Token::PRIMARY.raw()));
-        assert_eq!(node.desc.resolved_outline_z_offset(), OUTLINE_Z_ELEVATED);
+        assert_eq!(node.desc.resolved_outline_z_offset(), OUTLINE_Z_ELEVATED.as_u16_clamped());
     }
 
     let primary_raw = u32::from(Token::PRIMARY.raw());
@@ -955,7 +955,7 @@ fn settings_containers_highlight_toggle_uses_outline_with_zero_relayout() {
             ty == PrimType::Stroke
                 && (flags & PrimFlags::DIRECT_RGBA_BORDER.bits()) == 0
                 && p.border_token_or_tex == primary_raw
-                && p.depth_u16() == OUTLINE_Z_ELEVATED
+                && p.depth_u16() == OUTLINE_Z_ELEVATED.as_u16_clamped()
         })
         .count();
     assert_eq!(
@@ -1325,7 +1325,7 @@ mod offscreen_pixel_gates {
                         RawNodeDesc::container()
                             .absolute()
                             .bounds(110.0, 40.0, 60.0, 120.0)
-                            .z_index(PORTAL_Z_BASE)
+                            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(PORTAL_Z_BASE as u16)))
                             .portal_root()
                             .fill_rgba(PORTAL_GREEN),
                         |_| {},
@@ -1394,7 +1394,7 @@ mod offscreen_pixel_gates {
                     && p.size[1] >= 8.0
             })
             .expect("ScrollView with Always visibility must emit scrollbar thumb at z=741");
-        assert!(scrollbar_prim.depth_u16() > OUTLINE_Z_ELEVATED);
+        assert!(scrollbar_prim.depth_u16() > OUTLINE_Z_ELEVATED.as_u16_clamped());
         let sb_x = (scrollbar_prim.local_pos[0] + scrollbar_prim.size[0] * 0.5) as u32;
         let sb_y = (scrollbar_prim.local_pos[1] + scrollbar_prim.size[1] * 0.5) as u32;
         let sb_px = img.pixel(sb_x, sb_y);

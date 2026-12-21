@@ -1411,7 +1411,7 @@ pub use input_dropdown::{
     input_dropdown_keyboard_node, input_dropdown_overlay_key, input_dropdown_row_node,
     input_dropdown_scroll_node, input_dropdown_shortcut_popover_key,
 };
-pub use layer_contract::LayerBand;
+pub use layer_contract::{LayerDepth, LayerTier};
 pub use marquee::{
     DEFAULT_MARQUEE_THRESHOLD_DP, FLUENT_MARQUEE_BORDER_WIDTH_DP, FLUENT_MARQUEE_CORNER_RADIUS_DP,
     FLUENT_MARQUEE_FILL_ALPHA, MarqueeMode, MarqueePhase, MarqueeSession, emit_marquee_overlay,
