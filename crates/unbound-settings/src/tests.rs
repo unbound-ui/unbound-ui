@@ -91,7 +91,8 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
     let custom_desc = SettingsModuleDescriptor::new(
         custom_id.clone(),
         LocalizedText::new("Custom Keybindings").with_translation("zh-CN", "自定义键位"),
-        LocalizedText::new("Customize keyboard bindings").with_translation("zh-CN", "自定义键盘快捷键绑定"),
+        LocalizedText::new("Customize keyboard bindings")
+            .with_translation("zh-CN", "自定义键盘快捷键绑定"),
         FluentIcon::Keyboard,
     )
     .with_items(vec![SettingsItemMeta {
@@ -99,7 +100,8 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
         module_id: custom_id.clone(),
         subpage_id: None,
         title: LocalizedText::new("Keymap preset").with_translation("zh-CN", "键位预设"),
-        description: LocalizedText::new("Switch between standard and studio keymaps").with_translation("zh-CN", "在标准与专业键位方案间切换"),
+        description: LocalizedText::new("Switch between standard and studio keymaps")
+            .with_translation("zh-CN", "在标准与专业键位方案间切换"),
         keywords: vec![
             "hotkey".to_owned(),
             "keymap".to_owned(),
@@ -148,7 +150,8 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
             module_id: SettingsModuleId::Custom("ignored_and_normalized".to_owned()),
             subpage_id: Some("density".to_owned()),
             title: LocalizedText::new("Compact density").with_translation("zh-CN", "紧凑布局密度"),
-            description: LocalizedText::new("Tighten padding for data-heavy panels").with_translation("zh-CN", "收紧数据密集型面板的内边距"),
+            description: LocalizedText::new("Tighten padding for data-heavy panels")
+                .with_translation("zh-CN", "收紧数据密集型面板的内边距"),
             keywords: vec!["compact".to_owned(), "紧凑".to_owned()],
         }],
     );
@@ -4588,7 +4591,8 @@ fn composite_module_aggregates_builtins_in_order_and_module_contains_builtin_wor
             BuiltinSettingsModule::Language,
         ],
         LocalizedText::new("General & Appearance").with_translation("zh-CN", "常规与外观"),
-        LocalizedText::new("Theme, wallpaper, display scaling, and motion preferences").with_translation("zh-CN", "主题、背景、显示缩放与动效偏好"),
+        LocalizedText::new("Theme, wallpaper, display scaling, and motion preferences")
+            .with_translation("zh-CN", "主题、背景、显示缩放与动效偏好"),
         FluentIcon::Palette,
     );
     assert_eq!(
@@ -4608,7 +4612,8 @@ fn composite_module_aggregates_builtins_in_order_and_module_contains_builtin_wor
     registry.register_module(SettingsModuleDescriptor::new(
         custom_id.clone(),
         LocalizedText::new("About").with_translation("zh-CN", "关于"),
-        LocalizedText::new("Application version and licenses").with_translation("zh-CN", "应用版本与开源许可"),
+        LocalizedText::new("Application version and licenses")
+            .with_translation("zh-CN", "应用版本与开源许可"),
         FluentIcon::Info,
     ));
 
@@ -4694,7 +4699,8 @@ fn module_descriptor_supports_pinned_bottom_placement_and_flat_sidebar_budget() 
     let primary = SettingsModuleDescriptor::new(
         "workspace",
         LocalizedText::new("Workspace").with_translation("zh-CN", "工作区"),
-        LocalizedText::new("Workspace paths and defaults").with_translation("zh-CN", "工作区路径与默认项"),
+        LocalizedText::new("Workspace paths and defaults")
+            .with_translation("zh-CN", "工作区路径与默认项"),
         FluentIcon::Settings,
     );
     assert_eq!(primary.placement, SettingsModulePlacement::Primary);
@@ -4764,7 +4770,8 @@ fn search_index_matches_all_five_locales_and_attributes_composite_hits_to_compos
             BuiltinSettingsModule::Background,
             BuiltinSettingsModule::PromptsAndBehavior,
         ],
-        LocalizedText::new("General Bundle").with_translation("zh-CN", "常规聚合")
+        LocalizedText::new("General Bundle")
+            .with_translation("zh-CN", "常规聚合")
             .with_translation("ja-JP", "一般バンドル")
             .with_translation("ko-KR", "일반 번들"),
         LocalizedText::new("Aggregated core settings").with_translation("zh-CN", "聚合核心设置"),
@@ -4775,7 +4782,8 @@ fn search_index_matches_all_five_locales_and_attributes_composite_hits_to_compos
         vec![SettingsItemMeta::new(
             "appearance.custom_density",
             BuiltinSettingsModule::Appearance,
-            LocalizedText::new("Compact card density").with_translation("zh-CN", "紧凑卡片密度")
+            LocalizedText::new("Compact card density")
+                .with_translation("zh-CN", "紧凑卡片密度")
                 .with_translation("ja-JP", "コンパクトカード密度"),
             LocalizedText::new("Tighten card padding").with_translation("zh-CN", "收紧卡片内边距"),
         )],
@@ -10074,10 +10082,14 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::Bool,
                 json!(true),
-                LocalizedText::new("Enable background indexing").with_translation("zh-CN", "启用后台索引"), // lang-allow
+                LocalizedText::new("Enable background indexing")
+                    .with_translation("zh-CN", "启用后台索引"), // lang-allow
                 ControlSpec::Toggle,
             )
-            .with_description(LocalizedText::new("Continuously index workspace changes in background").with_translation("zh-CN", "在后台持续索引工作区变更")) // lang-allow
+            .with_description(
+                LocalizedText::new("Continuously index workspace changes in background")
+                    .with_translation("zh-CN", "在后台持续索引工作区变更"),
+            ) // lang-allow
             .with_surface(surface.clone())
             .with_effect_level(SettingEffectLevel::SoftRestart),
             SettingDefinition::new(
@@ -10085,16 +10097,19 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::String,
                 json!("balanced"),
-                LocalizedText::new("Rendering performance profile").with_translation("zh-CN", "渲染性能配置"), // lang-allow
+                LocalizedText::new("Rendering performance profile")
+                    .with_translation("zh-CN", "渲染性能配置"), // lang-allow
                 ControlSpec::Select {
                     options: vec![
                         SelectOption::new(
                             "balanced",
-                            LocalizedText::new("Balanced (Recommended)").with_translation("zh-CN", "均衡（推荐）"), // lang-allow
+                            LocalizedText::new("Balanced (Recommended)")
+                                .with_translation("zh-CN", "均衡（推荐）"), // lang-allow
                         ),
                         SelectOption::new(
                             "quality",
-                            LocalizedText::new("Maximum Visual Fidelity").with_translation("zh-CN", "最高视觉保真度"), // lang-allow
+                            LocalizedText::new("Maximum Visual Fidelity")
+                                .with_translation("zh-CN", "最高视觉保真度"), // lang-allow
                         ),
                     ],
                 },
@@ -10106,7 +10121,8 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::Float,
                 json!(75.0),
-                LocalizedText::new("Background blur opacity").with_translation("zh-CN", "背景模糊不透明度"), // lang-allow
+                LocalizedText::new("Background blur opacity")
+                    .with_translation("zh-CN", "背景模糊不透明度"), // lang-allow
                 ControlSpec::Slider {
                     min: 0.0,
                     max: 100.0,
@@ -10136,7 +10152,10 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 json!("127.0.0.1"),
                 LocalizedText::new("Bind host address").with_translation("zh-CN", "绑定主机地址"), // lang-allow
                 ControlSpec::TextInput {
-                    placeholder: Some(LocalizedText::new("Enter hostname or IP").with_translation("zh-CN", "输入主机名或 IP")), // lang-allow
+                    placeholder: Some(
+                        LocalizedText::new("Enter hostname or IP")
+                            .with_translation("zh-CN", "输入主机名或 IP"),
+                    ), // lang-allow
                 },
             )
             .with_surface(surface.clone()),
@@ -10147,7 +10166,10 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 json!(""),
                 LocalizedText::new("Bearer Access Token").with_translation("zh-CN", "访问令牌"), // lang-allow
                 ControlSpec::SecretInput {
-                    placeholder: Some(LocalizedText::new("Paste secret token").with_translation("zh-CN", "粘贴密钥令牌")), // lang-allow
+                    placeholder: Some(
+                        LocalizedText::new("Paste secret token")
+                            .with_translation("zh-CN", "粘贴密钥令牌"),
+                    ), // lang-allow
                 },
             )
             .with_surface(surface.clone()),
@@ -10174,7 +10196,8 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::String,
                 json!("Ctrl+Shift+P"),
-                LocalizedText::new("Quick command shortcut").with_translation("zh-CN", "快捷命令热键"), // lang-allow
+                LocalizedText::new("Quick command shortcut")
+                    .with_translation("zh-CN", "快捷命令热键"), // lang-allow
                 ControlSpec::KeybindingRecorder,
             )
             .with_surface(surface.clone()),
@@ -10183,7 +10206,8 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::String,
                 json!("default"),
-                LocalizedText::new("Host custom widget").with_translation("zh-CN", "宿主自定义控件"), // lang-allow
+                LocalizedText::new("Host custom widget")
+                    .with_translation("zh-CN", "宿主自定义控件"), // lang-allow
                 ControlSpec::Custom {
                     widget_id: "host.custom.demo".to_owned(),
                 },
@@ -10246,7 +10270,8 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
     registry.register_module(SettingsModuleDescriptor::new(
         SettingsModuleId::Custom(MODULE_ID.to_owned()),
         super::i18n::LocalizedText::new("Kitchen Sink").with_translation("zh-CN", "全控件展台"), // lang-allow
-        super::i18n::LocalizedText::new("All 10 ControlSpec variants").with_translation("zh-CN", "全 10 种控件组合"), // lang-allow
+        super::i18n::LocalizedText::new("All 10 ControlSpec variants")
+            .with_translation("zh-CN", "全 10 种控件组合"), // lang-allow
         unbound_icons::FluentIcon::Settings,
     ));
 

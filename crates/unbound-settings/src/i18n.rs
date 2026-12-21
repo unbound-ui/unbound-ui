@@ -224,13 +224,34 @@ mod tests {
 
     #[test]
     fn settings_strings_supports_all_seven_native_locales_and_plurals() {
-        assert_eq!(SettingsStrings::for_locale(Locale::EnUs).settings_title, "Settings");
-        assert_eq!(SettingsStrings::for_locale(Locale::ZhCn).settings_title, "设置");
-        assert_eq!(SettingsStrings::for_locale(Locale::ZhTw).settings_title, "設定");
-        assert_eq!(SettingsStrings::for_locale(Locale::JaJp).settings_title, "設定");
-        assert_eq!(SettingsStrings::for_locale(Locale::KoKr).settings_title, "설정");
-        assert_eq!(SettingsStrings::for_locale(Locale::DeDe).settings_title, "Einstellungen");
-        assert_eq!(SettingsStrings::for_locale(Locale::FrFr).settings_title, "Paramètres");
+        assert_eq!(
+            SettingsStrings::for_locale(Locale::EnUs).settings_title,
+            "Settings"
+        );
+        assert_eq!(
+            SettingsStrings::for_locale(Locale::ZhCn).settings_title,
+            "设置"
+        );
+        assert_eq!(
+            SettingsStrings::for_locale(Locale::ZhTw).settings_title,
+            "設定"
+        );
+        assert_eq!(
+            SettingsStrings::for_locale(Locale::JaJp).settings_title,
+            "設定"
+        );
+        assert_eq!(
+            SettingsStrings::for_locale(Locale::KoKr).settings_title,
+            "설정"
+        );
+        assert_eq!(
+            SettingsStrings::for_locale(Locale::DeDe).settings_title,
+            "Einstellungen"
+        );
+        assert_eq!(
+            SettingsStrings::for_locale(Locale::FrFr).settings_title,
+            "Paramètres"
+        );
 
         // 镜像模板提示字面量花括号反转义后保留单花括号，不生成参数。
         assert_eq!(
@@ -244,12 +265,30 @@ mod tests {
         );
 
         // 复数表单与强类型格式化方法校验。
-        assert_eq!(SettingsStrings::EN.format_declarative_settings_count(1), "1 setting");
-        assert_eq!(SettingsStrings::EN.format_declarative_settings_count(3), "3 settings");
-        assert_eq!(SettingsStrings::DE.format_declarative_settings_count(1), "1 Einstellung");
-        assert_eq!(SettingsStrings::DE.format_declarative_settings_count(3), "3 Einstellungen");
-        assert_eq!(SettingsStrings::FR.format_declarative_settings_count(1), "1 paramètre");
-        assert_eq!(SettingsStrings::FR.format_declarative_settings_count(3), "3 paramètres");
+        assert_eq!(
+            SettingsStrings::EN.format_declarative_settings_count(1),
+            "1 setting"
+        );
+        assert_eq!(
+            SettingsStrings::EN.format_declarative_settings_count(3),
+            "3 settings"
+        );
+        assert_eq!(
+            SettingsStrings::DE.format_declarative_settings_count(1),
+            "1 Einstellung"
+        );
+        assert_eq!(
+            SettingsStrings::DE.format_declarative_settings_count(3),
+            "3 Einstellungen"
+        );
+        assert_eq!(
+            SettingsStrings::FR.format_declarative_settings_count(1),
+            "1 paramètre"
+        );
+        assert_eq!(
+            SettingsStrings::FR.format_declarative_settings_count(3),
+            "3 paramètres"
+        );
 
         assert_eq!(
             SettingsStrings::EN.fmt_storage_reset_selected_count_suffix(1),

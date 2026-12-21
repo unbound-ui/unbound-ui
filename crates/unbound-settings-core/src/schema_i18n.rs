@@ -12,7 +12,10 @@ fn pair(title: LocalizedText, desc: LocalizedText) -> (LocalizedText, LocalizedT
 }
 
 pub(crate) fn appearance_theme() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::appearance_theme_title(), SchemaI18n::appearance_theme_desc())
+    pair(
+        SchemaI18n::appearance_theme_title(),
+        SchemaI18n::appearance_theme_desc(),
+    )
 }
 
 pub(crate) fn opt_theme_system() -> LocalizedText {
@@ -32,11 +35,17 @@ pub(crate) fn opt_theme_high_contrast() -> LocalizedText {
 }
 
 pub(crate) fn appearance_backdrop_strength() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::appearance_backdrop_strength_title(), SchemaI18n::appearance_backdrop_strength_desc())
+    pair(
+        SchemaI18n::appearance_backdrop_strength_title(),
+        SchemaI18n::appearance_backdrop_strength_desc(),
+    )
 }
 
 pub(crate) fn appearance_page_background_mode() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::appearance_page_background_mode_title(), SchemaI18n::appearance_page_background_mode_desc())
+    pair(
+        SchemaI18n::appearance_page_background_mode_title(),
+        SchemaI18n::appearance_page_background_mode_desc(),
+    )
 }
 
 pub(crate) fn opt_page_bg_follow_window() -> LocalizedText {
@@ -48,55 +57,94 @@ pub(crate) fn opt_page_bg_solid() -> LocalizedText {
 }
 
 pub(crate) fn appearance_animations_enabled() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::appearance_animations_enabled_title(), SchemaI18n::appearance_animations_enabled_desc())
+    pair(
+        SchemaI18n::appearance_animations_enabled_title(),
+        SchemaI18n::appearance_animations_enabled_desc(),
+    )
 }
 
 pub(crate) fn background_blur() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::background_blur_title(), SchemaI18n::background_blur_desc())
+    pair(
+        SchemaI18n::background_blur_title(),
+        SchemaI18n::background_blur_desc(),
+    )
 }
 
 pub(crate) fn background_opacity() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::background_opacity_title(), SchemaI18n::background_opacity_desc())
+    pair(
+        SchemaI18n::background_opacity_title(),
+        SchemaI18n::background_opacity_desc(),
+    )
 }
 
 pub(crate) fn display_ui_scale() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::display_ui_scale_title(), SchemaI18n::display_ui_scale_desc())
+    pair(
+        SchemaI18n::display_ui_scale_title(),
+        SchemaI18n::display_ui_scale_desc(),
+    )
 }
 
 pub(crate) fn display_font_scale() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::display_font_scale_title(), SchemaI18n::display_font_scale_desc())
+    pair(
+        SchemaI18n::display_font_scale_title(),
+        SchemaI18n::display_font_scale_desc(),
+    )
 }
 
 pub(crate) fn language_locale() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::language_locale_title(), SchemaI18n::language_locale_desc())
+    pair(
+        SchemaI18n::language_locale_title(),
+        SchemaI18n::language_locale_desc(),
+    )
 }
 
 pub(crate) fn workspace_restore_session() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::workspace_restore_session_title(), SchemaI18n::workspace_restore_session_desc())
+    pair(
+        SchemaI18n::workspace_restore_session_title(),
+        SchemaI18n::workspace_restore_session_desc(),
+    )
 }
 
 pub(crate) fn workspace_max_recent_tabs() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::workspace_max_recent_tabs_title(), SchemaI18n::workspace_max_recent_tabs_desc())
+    pair(
+        SchemaI18n::workspace_max_recent_tabs_title(),
+        SchemaI18n::workspace_max_recent_tabs_desc(),
+    )
 }
 
 pub(crate) fn workspace_vertical_tabs() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::workspace_vertical_tabs_title(), SchemaI18n::workspace_vertical_tabs_desc())
+    pair(
+        SchemaI18n::workspace_vertical_tabs_title(),
+        SchemaI18n::workspace_vertical_tabs_desc(),
+    )
 }
 
 pub(crate) fn input_wheel_scroll_multiplier() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::input_wheel_scroll_multiplier_title(), SchemaI18n::input_wheel_scroll_multiplier_desc())
+    pair(
+        SchemaI18n::input_wheel_scroll_multiplier_title(),
+        SchemaI18n::input_wheel_scroll_multiplier_desc(),
+    )
 }
 
 pub(crate) fn input_search_quanpin_enabled() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::input_search_quanpin_enabled_title(), SchemaI18n::input_search_quanpin_enabled_desc())
+    pair(
+        SchemaI18n::input_search_quanpin_enabled_title(),
+        SchemaI18n::input_search_quanpin_enabled_desc(),
+    )
 }
 
 pub(crate) fn input_search_shuangpin_enabled() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::input_search_shuangpin_enabled_title(), SchemaI18n::input_search_shuangpin_enabled_desc())
+    pair(
+        SchemaI18n::input_search_shuangpin_enabled_title(),
+        SchemaI18n::input_search_shuangpin_enabled_desc(),
+    )
 }
 
 pub(crate) fn input_search_shuangpin_scheme() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::input_search_shuangpin_scheme_title(), SchemaI18n::input_search_shuangpin_scheme_desc())
+    pair(
+        SchemaI18n::input_search_shuangpin_scheme_title(),
+        SchemaI18n::input_search_shuangpin_scheme_desc(),
+    )
 }
 
 pub(crate) fn opt_shuangpin_microsoft() -> LocalizedText {
@@ -124,11 +172,17 @@ pub(crate) fn opt_shuangpin_ziguang() -> LocalizedText {
 }
 
 pub(crate) fn input_drag_guard_enabled() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::input_drag_guard_enabled_title(), SchemaI18n::input_drag_guard_enabled_desc())
+    pair(
+        SchemaI18n::input_drag_guard_enabled_title(),
+        SchemaI18n::input_drag_guard_enabled_desc(),
+    )
 }
 
 pub(crate) fn input_drag_guard_preset() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::input_drag_guard_preset_title(), SchemaI18n::input_drag_guard_preset_desc())
+    pair(
+        SchemaI18n::input_drag_guard_preset_title(),
+        SchemaI18n::input_drag_guard_preset_desc(),
+    )
 }
 
 pub(crate) fn opt_drag_guard_relaxed() -> LocalizedText {
@@ -144,47 +198,80 @@ pub(crate) fn opt_drag_guard_strict() -> LocalizedText {
 }
 
 pub(crate) fn input_drag_guard_start_dp() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::input_drag_guard_start_dp_title(), SchemaI18n::input_drag_guard_start_dp_desc())
+    pair(
+        SchemaI18n::input_drag_guard_start_dp_title(),
+        SchemaI18n::input_drag_guard_start_dp_desc(),
+    )
 }
 
 pub(crate) fn input_drag_guard_min_intent_ms() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::input_drag_guard_min_intent_ms_title(), SchemaI18n::input_drag_guard_min_intent_ms_desc())
+    pair(
+        SchemaI18n::input_drag_guard_min_intent_ms_title(),
+        SchemaI18n::input_drag_guard_min_intent_ms_desc(),
+    )
 }
 
 pub(crate) fn input_drag_guard_mutating_dwell_ms() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::input_drag_guard_mutating_dwell_ms_title(), SchemaI18n::input_drag_guard_mutating_dwell_ms_desc())
+    pair(
+        SchemaI18n::input_drag_guard_mutating_dwell_ms_title(),
+        SchemaI18n::input_drag_guard_mutating_dwell_ms_desc(),
+    )
 }
 
 pub(crate) fn input_drag_guard_mutating_chain_dwell_ms() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::input_drag_guard_mutating_chain_dwell_ms_title(), SchemaI18n::input_drag_guard_mutating_chain_dwell_ms_desc())
+    pair(
+        SchemaI18n::input_drag_guard_mutating_chain_dwell_ms_title(),
+        SchemaI18n::input_drag_guard_mutating_chain_dwell_ms_desc(),
+    )
 }
 
 pub(crate) fn input_drag_guard_destructive_hold_ms() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::input_drag_guard_destructive_hold_ms_title(), SchemaI18n::input_drag_guard_destructive_hold_ms_desc())
+    pair(
+        SchemaI18n::input_drag_guard_destructive_hold_ms_title(),
+        SchemaI18n::input_drag_guard_destructive_hold_ms_desc(),
+    )
 }
 
 pub(crate) fn input_drag_guard_origin_cancel_radius_dp() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::input_drag_guard_origin_cancel_radius_dp_title(), SchemaI18n::input_drag_guard_origin_cancel_radius_dp_desc())
+    pair(
+        SchemaI18n::input_drag_guard_origin_cancel_radius_dp_title(),
+        SchemaI18n::input_drag_guard_origin_cancel_radius_dp_desc(),
+    )
 }
 
 pub(crate) fn network_timeout_secs() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::network_timeout_secs_title(), SchemaI18n::network_timeout_secs_desc())
+    pair(
+        SchemaI18n::network_timeout_secs_title(),
+        SchemaI18n::network_timeout_secs_desc(),
+    )
 }
 
 pub(crate) fn network_proxy_password() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::network_proxy_password_title(), SchemaI18n::network_proxy_password_desc())
+    pair(
+        SchemaI18n::network_proxy_password_title(),
+        SchemaI18n::network_proxy_password_desc(),
+    )
 }
 
 pub(crate) fn prompts_loading_delay_ms() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::prompts_loading_delay_ms_title(), SchemaI18n::prompts_loading_delay_ms_desc())
+    pair(
+        SchemaI18n::prompts_loading_delay_ms_title(),
+        SchemaI18n::prompts_loading_delay_ms_desc(),
+    )
 }
 
 pub(crate) fn storage_max_cache_mb() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::storage_max_cache_mb_title(), SchemaI18n::storage_max_cache_mb_desc())
+    pair(
+        SchemaI18n::storage_max_cache_mb_title(),
+        SchemaI18n::storage_max_cache_mb_desc(),
+    )
 }
 
 pub(crate) fn storage_data_root_mode() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::storage_data_root_mode_title(), SchemaI18n::storage_data_root_mode_desc())
+    pair(
+        SchemaI18n::storage_data_root_mode_title(),
+        SchemaI18n::storage_data_root_mode_desc(),
+    )
 }
 
 pub(crate) fn opt_data_root_standard() -> LocalizedText {
@@ -200,7 +287,10 @@ pub(crate) fn opt_data_root_custom() -> LocalizedText {
 }
 
 pub(crate) fn diagnostics_log_level() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::diagnostics_log_level_title(), SchemaI18n::diagnostics_log_level_desc())
+    pair(
+        SchemaI18n::diagnostics_log_level_title(),
+        SchemaI18n::diagnostics_log_level_desc(),
+    )
 }
 
 pub(crate) fn opt_log_level_error() -> LocalizedText {
@@ -224,7 +314,10 @@ pub(crate) fn opt_log_level_trace() -> LocalizedText {
 }
 
 pub(crate) fn mcp_enabled() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::mcp_enabled_title(), SchemaI18n::mcp_enabled_desc())
+    pair(
+        SchemaI18n::mcp_enabled_title(),
+        SchemaI18n::mcp_enabled_desc(),
+    )
 }
 
 pub(crate) fn mcp_port() -> (LocalizedText, LocalizedText) {
@@ -232,27 +325,45 @@ pub(crate) fn mcp_port() -> (LocalizedText, LocalizedText) {
 }
 
 pub(crate) fn mcp_bearer_token() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::mcp_bearer_token_title(), SchemaI18n::mcp_bearer_token_desc())
+    pair(
+        SchemaI18n::mcp_bearer_token_title(),
+        SchemaI18n::mcp_bearer_token_desc(),
+    )
 }
 
 pub(crate) fn mcp_ui_control_enabled() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::mcp_ui_control_enabled_title(), SchemaI18n::mcp_ui_control_enabled_desc())
+    pair(
+        SchemaI18n::mcp_ui_control_enabled_title(),
+        SchemaI18n::mcp_ui_control_enabled_desc(),
+    )
 }
 
 pub(crate) fn system_launch_at_login() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::system_launch_at_login_title(), SchemaI18n::system_launch_at_login_desc())
+    pair(
+        SchemaI18n::system_launch_at_login_title(),
+        SchemaI18n::system_launch_at_login_desc(),
+    )
 }
 
 pub(crate) fn shortcuts_active_preset() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::shortcuts_active_preset_title(), SchemaI18n::shortcuts_active_preset_desc())
+    pair(
+        SchemaI18n::shortcuts_active_preset_title(),
+        SchemaI18n::shortcuts_active_preset_desc(),
+    )
 }
 
 pub(crate) fn installation_auto_refresh() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::installation_auto_refresh_title(), SchemaI18n::installation_auto_refresh_desc())
+    pair(
+        SchemaI18n::installation_auto_refresh_title(),
+        SchemaI18n::installation_auto_refresh_desc(),
+    )
 }
 
 pub(crate) fn updates_channel() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::updates_channel_title(), SchemaI18n::updates_channel_desc())
+    pair(
+        SchemaI18n::updates_channel_title(),
+        SchemaI18n::updates_channel_desc(),
+    )
 }
 
 pub(crate) fn opt_channel_stable() -> LocalizedText {
@@ -264,5 +375,8 @@ pub(crate) fn opt_channel_preview() -> LocalizedText {
 }
 
 pub(crate) fn updates_auto_download() -> (LocalizedText, LocalizedText) {
-    pair(SchemaI18n::updates_auto_download_title(), SchemaI18n::updates_auto_download_desc())
+    pair(
+        SchemaI18n::updates_auto_download_title(),
+        SchemaI18n::updates_auto_download_desc(),
+    )
 }

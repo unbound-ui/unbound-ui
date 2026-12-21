@@ -760,7 +760,10 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             (locale.demo_pick("Active Tab", "当前标签"), active_title),
             (locale.demo_pick("Position", "位置"), &tab_num),
             (locale.demo_pick("Chrome Style", "外观样式"), style_str),
-            (locale.demo_pick("Transition", "转场模式"), &transition_summary),
+            (
+                locale.demo_pick("Transition", "转场模式"),
+                &transition_summary,
+            ),
             (
                 locale.demo_pick("MountPolicy", "保活策略"),
                 effective_policy_mode,
@@ -1318,7 +1321,10 @@ fn render_pips_pager(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             "点击上方页码或前后翻页按钮浏览分页数据。",
         ),
         &[
-            (locale.demo_pick("Visible Items", "当前条目范围"), &range_str),
+            (
+                locale.demo_pick("Visible Items", "当前条目范围"),
+                &range_str,
+            ),
             (locale.demo_pick("Display Style", "显示样式"), style_name),
         ],
         None,

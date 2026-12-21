@@ -310,7 +310,11 @@ fn easing_page(ctx: &mut DemoCtx<'_, '_>) {
     let node = ctx.part(1);
     let control = ctx.canvas.control_state(node, false, false);
     let mut desc = CurveEditorDesc::new(plot);
-    desc.label = ctx.state.locale.demo_pick("Easing curve", "缓动曲线").to_owned();
+    desc.label = ctx
+        .state
+        .locale
+        .demo_pick("Easing curve", "缓动曲线")
+        .to_owned();
     let output = emit_curve_editor(node, &desc, &ctx.state.demo.curve_editor, control);
     ctx.canvas
         .widget_output(WidgetCatalogId::CurveEditor, node, &output);

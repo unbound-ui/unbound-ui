@@ -2261,7 +2261,10 @@ fn draw_status_bar(
             locale.demo_pick("Effective phases", "实际亚像素相位"),
             phases_text,
         ),
-        (locale.demo_pick("Emoji path", "Emoji 路径"), &report.emoji_path),
+        (
+            locale.demo_pick("Emoji path", "Emoji 路径"),
+            &report.emoji_path,
+        ),
         (locale.demo_pick("Fallbacks", "回退统计"), &fallback_text),
     ];
 
@@ -2380,7 +2383,10 @@ fn draw_status_bar(
                 )
             }
             (None, Some(dev)) => {
-                format!("{}{dev}", locale.demo_pick("Known deviation: ", "已知差异："))
+                format!(
+                    "{}{dev}",
+                    locale.demo_pick("Known deviation: ", "已知差异：")
+                )
             }
             (None, None) => locale
                 .demo_pick(

@@ -306,8 +306,16 @@ fn palette_compare(ctx: &mut DemoCtx<'_, '_>) {
 
     let panel_w = (rect.size.x - 12.0) * 0.5;
     for (side, (label, mode_name, table)) in [
-        (locale.demo_pick("Light", "浅色主题"), "ThemeKind::Light", &light),
-        (locale.demo_pick("Dark", "深色主题"), "ThemeKind::Dark", &dark),
+        (
+            locale.demo_pick("Light", "浅色主题"),
+            "ThemeKind::Light",
+            &light,
+        ),
+        (
+            locale.demo_pick("Dark", "深色主题"),
+            "ThemeKind::Dark",
+            &dark,
+        ),
     ]
     .iter()
     .enumerate()
@@ -494,7 +502,11 @@ fn typography_scaling(ctx: &mut DemoCtx<'_, '_>) {
     );
     let locale = ctx.state.locale;
     ctx.canvas.text(
-        &format!("{:.0} % {}", scale * 100.0, locale.demo_pick("zoom", "缩放")),
+        &format!(
+            "{:.0} % {}",
+            scale * 100.0,
+            locale.demo_pick("zoom", "缩放")
+        ),
         Rect::new(rect.origin.x + 18.0, rect.max().y - 34.0, 96.0, 22.0),
         12.0,
         palette.text_muted,

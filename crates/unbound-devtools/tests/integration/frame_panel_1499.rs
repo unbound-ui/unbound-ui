@@ -1,12 +1,11 @@
 //! Issue #1499 集成测试：共享 `TextureInspector` + F12 顶层 `Frame` 面板与三档响应式布局。
 
-use unbound_i18n::Locale;
 use unbound_devtools::{
     DEVTOOLS_FRAME_SEARCH_FOCUS_ID, DevToolsAction, DevToolsContextAction, DevToolsDockSide,
-    DevToolsHitTarget, DevToolsNodeItem, DevToolsPanel, DevToolsPickMode,
-    DevToolsSnapshot, DevToolsState, DevToolsVramCategory, FrameHistorySummary, FrameInspectorTab,
-    FrameLayoutTier, FrameNarrowDrawerTab, PerformanceSubView, TextureInspectorCaps,
-    TextureInspectorState, VramSelection, decode_devtools_key, devtools_frame_capture_inspect_key,
+    DevToolsHitTarget, DevToolsNodeItem, DevToolsPanel, DevToolsPickMode, DevToolsSnapshot,
+    DevToolsState, DevToolsVramCategory, FrameHistorySummary, FrameInspectorTab, FrameLayoutTier,
+    FrameNarrowDrawerTab, PerformanceSubView, TextureInspectorCaps, TextureInspectorState,
+    VramSelection, decode_devtools_key, devtools_frame_capture_inspect_key,
     devtools_frame_capture_timing_key, devtools_frame_compare_handle_key,
     devtools_frame_compare_toggle_key, devtools_frame_depth_remap_key,
     devtools_frame_diag_mode_key, devtools_frame_event_row_key, devtools_frame_events_scroll_key,
@@ -21,6 +20,7 @@ use unbound_gpu::{
     StaleResourceWarning, TransientRingInventoryInfo, VramBudgetSummary, VramCategory,
     VramResourceKind, VramResourceSummary, VramStagingBreakdown,
 };
+use unbound_i18n::Locale;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::ScrollPersistence;
 

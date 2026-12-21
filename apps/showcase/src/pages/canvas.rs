@@ -403,7 +403,11 @@ pub fn marquee(ctx: &mut DemoCtx<'_, '_>, snapping: bool) {
             10 + index as u16,
             node,
             Role::ListItem,
-            &format!("{} {}", ctx.state.locale.demo_pick("Node", "节点"), index + 1),
+            &format!(
+                "{} {}",
+                ctx.state.locale.demo_pick("Node", "节点"),
+                index + 1
+            ),
             selected,
         );
     }

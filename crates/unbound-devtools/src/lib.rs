@@ -52,7 +52,6 @@ pub use frame_emit::{
     resolve_visible_frame_events,
 };
 pub use i18n::DevToolsStrings;
-use unbound_i18n::Locale;
 pub use texture_inspector::{
     TEXTURE_INSPECTOR_CHANNEL_FOLD_WIDTH, TEXTURE_INSPECTOR_CTRL_HEIGHT,
     TEXTURE_INSPECTOR_MAX_ZOOM, TEXTURE_INSPECTOR_MIN_ZOOM, TextureInspectorCaps,
@@ -62,6 +61,7 @@ pub use texture_inspector::{
 };
 pub use tree_bridge::*;
 pub use unbound_gpu::VramCategory as DevToolsVramCategory;
+use unbound_i18n::Locale;
 pub use vram_emit::{
     VRAM_CATEGORY_COLORS, VRAM_MAX_OVERLAY_BOUNDS, VRAM_PAGE_SOFT_CAP, VRAM_ROW_HEIGHT,
     VRAM_VIRTUAL_OVERSCAN, VramPreviewBinding, VramVisibleRowKind, compute_vram_list_columns,
@@ -8162,7 +8162,6 @@ pub fn format_diagnostic_summary(detail: &DevToolsSelectedDetail) -> String {
 
 #[cfg(test)]
 mod tests {
-    use unbound_i18n::Locale;
     use super::{
         BoxModelMetrics, DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_RIGHT_WIDTH,
         DEVTOOLS_KEY_BASE, DEVTOOLS_MIN_BOTTOM_HEIGHT, DEVTOOLS_MIN_RIGHT_WIDTH, DevToolsAction,
@@ -8190,6 +8189,7 @@ mod tests {
         encode_devtools_key, is_devtools_key,
     };
     use rustc_hash::FxHashSet;
+    use unbound_i18n::Locale;
     use unbound_math::{Rect, Vec2};
     use unbound_widgets::scroll::ScrollPersistence;
 
@@ -8961,8 +8961,7 @@ mod tests {
     #[test]
     fn tree_context_helpers_expand_collapse_select_parent_and_localize_menu() {
         use super::{
-            DevToolsContextAction, DevToolsSnapshot, DevToolsStrings,
-            DevToolsTextSelection,
+            DevToolsContextAction, DevToolsSnapshot, DevToolsStrings, DevToolsTextSelection,
         };
 
         let mut nodes = sample_tree();
@@ -9223,7 +9222,10 @@ mod tests {
             .find(|i| i.action == DevToolsContextAction::CopyNodeScreenshot)
             .expect("CopyNodeScreenshot item must exist for visible node");
         assert!(visible_item.enabled);
-        assert_eq!(visible_item.label, DevToolsStrings::for_locale(Locale::ZhCn).copy_screenshot);
+        assert_eq!(
+            visible_item.label,
+            DevToolsStrings::for_locale(Locale::ZhCn).copy_screenshot
+        );
 
         state.open_tree_context_menu_with_source(&snapshot, 1, Vec2::new(20.0, 20.0), false);
         let clipped_item = state

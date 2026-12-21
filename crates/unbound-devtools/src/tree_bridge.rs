@@ -1174,11 +1174,10 @@ impl DevToolsState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use unbound_i18n::Locale;
     use crate::{
-        DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX, DevToolsAction,
-        DevToolsNodeItem, DevToolsPanel, DevToolsSnapshot, DevToolsState, ExplodedZBand,
-        emit_devtools_panel, is_devtools_key,
+        DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX, DevToolsAction, DevToolsNodeItem,
+        DevToolsPanel, DevToolsSnapshot, DevToolsState, ExplodedZBand, emit_devtools_panel,
+        is_devtools_key,
     };
     use std::sync::Arc;
     use unbound_gpu::{
@@ -1187,6 +1186,7 @@ mod tests {
         TransientRingInventoryInfo, VramBudgetAvailability, VramBudgetSummary, VramCategory,
         VramResourceKind, VramResourceSummary, VramStagingBreakdown, VramSubItem, VramSubItemRect,
     };
+    use unbound_i18n::Locale;
     use unbound_input::DEBUG_LAYER;
     use unbound_widgets::scroll::ScrollPersistence;
 

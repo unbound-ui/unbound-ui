@@ -4558,12 +4558,11 @@ mod tests {
     };
 
     use super::*;
-    use unbound_i18n::Locale;
     use crate::{
-        DevToolsAction, DevToolsDockSide, DevToolsHitTarget, DevToolsPanel,
-        DevToolsSnapshot, DevToolsState, decode_devtools_key, emit_devtools_panel,
-        encode_devtools_key,
+        DevToolsAction, DevToolsDockSide, DevToolsHitTarget, DevToolsPanel, DevToolsSnapshot,
+        DevToolsState, decode_devtools_key, emit_devtools_panel, encode_devtools_key,
     };
+    use unbound_i18n::Locale;
     use unbound_widgets::scroll::ScrollPersistence;
 
     fn make_mock_snapshot(sub_item_count: usize) -> DevToolsSnapshot {

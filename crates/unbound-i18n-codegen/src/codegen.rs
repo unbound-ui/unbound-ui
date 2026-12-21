@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use crate::config::{CatalogConfig, LocaleType};
-use crate::parser::{CatalogEntry, LoadedLocale, ParsedTemplate, TemplatePart, normalize_tag, unescape_literal};
+use crate::parser::{
+    CatalogEntry, LoadedLocale, ParsedTemplate, TemplatePart, normalize_tag, unescape_literal,
+};
 
 /// 将 TOML key 规范化为合法 Rust 字段标识符。
 fn to_ident(key: &str) -> String {
@@ -83,7 +85,10 @@ fn emit_tag_index_resolver(out: &mut String, base_tag: &str, locales: &[LoadedLo
     let base_idx = locales.iter().position(|l| l.tag == base_tag).unwrap_or(0);
     let _ = writeln!(out, "    fn __resolve_tag_index(tag: &str) -> usize {{");
     let _ = writeln!(out, "        let trimmed = tag.trim();");
-    let _ = writeln!(out, "        let base = trimmed.split(['.', '@']).next().unwrap_or(trimmed).trim();");
+    let _ = writeln!(
+        out,
+        "        let base = trimmed.split(['.', '@']).next().unwrap_or(trimmed).trim();"
+    );
     let _ = writeln!(
         out,
         "        if base.is_empty() || base.eq_ignore_ascii_case(\"c\") || base.eq_ignore_ascii_case(\"posix\") {{"
@@ -138,7 +143,11 @@ fn emit_tag_index_resolver(out: &mut String, base_tag: &str, locales: &[LoadedLo
         let norm = normalize_tag(&loc.tag);
         let primary = norm.split('-').next().unwrap_or("");
         if !primary.is_empty() && primary != "zh" && emitted_primary.insert(primary.to_owned()) {
-            let _ = writeln!(out, "                    {} => return {idx},", rust_str_lit(primary));
+            let _ = writeln!(
+                out,
+                "                    {} => return {idx},",
+                rust_str_lit(primary)
+            );
         }
     }
     let _ = writeln!(out, "                    _ => {{}}");
@@ -184,7 +193,10 @@ fn emit_localized_text_mode(
     let name = &config.struct_name;
     let crate_path = &config.crate_path;
 
-    let _ = writeln!(out, "/// 编译期由多语种 TOML 词典生成的 [`{crate_path}::LocalizedText`] 构造集合。");
+    let _ = writeln!(
+        out,
+        "/// 编译期由多语种 TOML 词典生成的 [`{crate_path}::LocalizedText`] 构造集合。"
+    );
     let _ = writeln!(out, "pub struct {name};");
     let _ = writeln!(out);
     let _ = writeln!(out, "impl {name} {{");
@@ -283,7 +295,10 @@ fn emit_static_mode(
             let _ = writeln!(out, "        match locale {{");
             for (idx, loc) in locales.iter().enumerate() {
                 let variant = builtin_variant(&loc.tag).unwrap_or("EnUs");
-                let _ = writeln!(out, "            {crate_path}::Locale::{variant} => Self {{");
+                let _ = writeln!(
+                    out,
+                    "            {crate_path}::Locale::{variant} => Self {{"
+                );
                 for (key, _) in &plain_keys {
                     if let Some(CatalogEntry::Plain(tpl)) = loc.entries.get(*key) {
                         let _ = writeln!(

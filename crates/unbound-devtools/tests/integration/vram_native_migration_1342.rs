@@ -13,11 +13,10 @@
 //! 6. 「复制 MD」中英文全量本地化，中文模式下不含英文标题与英文表头。
 //! 7. 属性面板顶部 24px 标题栏与「复制属性」按钮不被裁剪，内容溢出时发射原生垂直滚动条。
 
-use unbound_i18n::Locale;
 use unbound_devtools::{
-    DevToolsDockSide, DevToolsPanel, DevToolsPanelOutput, DevToolsSnapshot,
-    DevToolsState, DevToolsStrings, VramChannelFilter, VramExportState, VramSelection, VramSortBy,
-    VramViewMode, compute_vram_list_columns, devtools_vram_category_dropdown_key,
+    DevToolsDockSide, DevToolsPanel, DevToolsPanelOutput, DevToolsSnapshot, DevToolsState,
+    DevToolsStrings, VramChannelFilter, VramExportState, VramSelection, VramSortBy, VramViewMode,
+    compute_vram_list_columns, devtools_vram_category_dropdown_key,
     devtools_vram_category_option_key, devtools_vram_channel_dropdown_key,
     devtools_vram_channel_key, devtools_vram_props_copy_key, devtools_vram_props_scroll_key,
     devtools_vram_sort_column_key, devtools_vram_sort_dropdown_key, emit_devtools_panel,
@@ -30,6 +29,7 @@ use unbound_gpu::{
     VramResourceKind, VramResourceSummary, VramStagingBreakdown, vram_format_is_single_channel_r8,
     vram_format_needs_linear_source,
 };
+use unbound_i18n::Locale;
 use unbound_input::DEBUG_LAYER;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;

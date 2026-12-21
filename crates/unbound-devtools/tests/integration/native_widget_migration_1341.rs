@@ -12,7 +12,6 @@
 //! 6. 工具栏下拉菜单与右键上下文菜单（Elements / Console）均经原生 `Menu` 发射且底板实体化为
 //!    按标准 `SurfaceChrome::overlay` 语义解析（无背板通道下 `Acrylic` 自动降级实色 `Token::ACRYLIC_FALLBACK` 且不透明，零未实体化 `surfaces`）。
 
-use unbound_i18n::Locale;
 use unbound_devtools::{
     DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_TOOLBAR_HEIGHT, DevToolsContextAction, DevToolsContextMenuItem,
     DevToolsContextMenuState, DevToolsDockSide, DevToolsPanel, DevToolsPanelOutput,
@@ -27,6 +26,7 @@ use unbound_gpu::{
     GpuMemoryLedger, GpuPrimitiveInstance, GpuVramInventorySnapshot, PrimFlags,
     TransientRingInventoryInfo, VramBudgetAvailability, VramBudgetSummary, VramStagingBreakdown,
 };
+use unbound_i18n::Locale;
 use unbound_input::DEBUG_LAYER;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;

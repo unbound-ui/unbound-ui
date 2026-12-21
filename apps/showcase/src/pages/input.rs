@@ -235,9 +235,10 @@ pub fn buttons(ctx: &mut DemoCtx<'_, '_>, icons: bool) {
             ButtonVariant::Subtle => ctx.state.locale.demo_pick("Subtle action", "轻量操作"),
             ButtonVariant::Icon => "+",
             ButtonVariant::OnHero => ctx.state.locale.demo_pick("On hero", "横幅主按钮"),
-            ButtonVariant::OnHeroSecondary => {
-                ctx.state.locale.demo_pick("On hero, secondary", "横幅次按钮")
-            }
+            ButtonVariant::OnHeroSecondary => ctx
+                .state
+                .locale
+                .demo_pick("On hero, secondary", "横幅次按钮"),
         },
         variant,
         !disabled,
@@ -277,7 +278,10 @@ pub fn buttons(ctx: &mut DemoCtx<'_, '_>, icons: bool) {
     let row_y = rect.origin.y + 92.0;
     for (index, (label, variant)) in [
         (locale.demo_pick("Primary", "主要"), ButtonVariant::Primary),
-        (locale.demo_pick("Secondary", "次要"), ButtonVariant::Secondary),
+        (
+            locale.demo_pick("Secondary", "次要"),
+            ButtonVariant::Secondary,
+        ),
         (locale.demo_pick("Subtle", "轻量"), ButtonVariant::Subtle),
     ]
     .iter()

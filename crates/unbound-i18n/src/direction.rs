@@ -41,16 +41,7 @@ mod tests {
             assert!(is_rtl_tag(rtl), "{rtl} should be RTL");
         }
         for ltr in [
-            "en-US",
-            "zh-CN",
-            "zh-TW",
-            "ja-JP",
-            "ko-KR",
-            "de-DE",
-            "fr-FR",
-            "C",
-            "POSIX",
-            "",
+            "en-US", "zh-CN", "zh-TW", "ja-JP", "ko-KR", "de-DE", "fr-FR", "C", "POSIX", "",
         ] {
             assert!(!is_rtl_tag(ltr), "{ltr} should be LTR");
         }

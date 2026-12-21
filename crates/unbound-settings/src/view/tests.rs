@@ -1656,7 +1656,8 @@ fn settings_system_builder_wires_store_hooks_extension_slots_and_subscriptions()
         .register_module(SettingsModuleDescriptor::new(
             SettingsModuleId::Custom("demo_plugin".to_owned()),
             crate::LocalizedText::new("Demo Plugin").with_translation("zh-CN", "示例插件"),
-            crate::LocalizedText::new("Demo plugin settings").with_translation("zh-CN", "示例插件设置"),
+            crate::LocalizedText::new("Demo plugin settings")
+                .with_translation("zh-CN", "示例插件设置"),
             unbound_icons::FluentIcon::Settings,
         ))
         .on_change(SubscriptionFilter::All, move |patch| {

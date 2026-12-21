@@ -1254,7 +1254,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
             let status = select_state
                 .selected
-                .map_or(ctx.state.locale.demo_pick("None", "未选择"), |i| options[i]);
+                .map_or(ctx.state.locale.demo_pick("None", "未选择"), |i| {
+                    options[i]
+                });
             format!("{} • {status}", id.module_name())
         }
 
@@ -1419,7 +1421,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             });
             ctx.canvas.widget_output(id, node, &out);
 
-            let status = sel.map_or(ctx.state.locale.demo_pick("None", "未选中"), |i| tokens[i]);
+            let status = sel.map_or(ctx.state.locale.demo_pick("None", "未选中"), |i| {
+                tokens[i]
+            });
             format!("{} • {status}", id.module_name())
         }
 

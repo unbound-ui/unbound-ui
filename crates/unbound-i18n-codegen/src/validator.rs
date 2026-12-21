@@ -13,13 +13,12 @@ fn format_set(set: &BTreeSet<String>) -> String {
 }
 
 /// 校验所有已加载语种相对于基准语种 `base_tag` 的完整性、非空性、占位符与复数契约。
-pub(crate) fn validate_locales(
-    base_tag: &str,
-    locales: &[LoadedLocale],
-    errors: &mut Vec<String>,
-) {
+pub(crate) fn validate_locales(base_tag: &str, locales: &[LoadedLocale], errors: &mut Vec<String>) {
     let Some(base) = locales.iter().find(|l| l.tag == base_tag) else {
-        if !errors.iter().any(|e| e.contains("[rule 1: missing_locale]")) {
+        if !errors
+            .iter()
+            .any(|e| e.contains("[rule 1: missing_locale]"))
+        {
             errors.push(format!(
                 "[rule 1: missing_locale] base locale '{base_tag}' is not loaded"
             ));

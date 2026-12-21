@@ -644,8 +644,10 @@ fn prompt_descriptor_to_item_meta(
         item_id: format!("prompts_and_behavior.decision.{}", desc.prompt_id),
         module_id,
         subpage_id: None,
-        title: LocalizedText::new(desc.title_en.clone()).with_translation("zh-CN", desc.title_zh.clone()),
-        description: LocalizedText::new(desc.description_en.clone()).with_translation("zh-CN", desc.description_zh.clone()),
+        title: LocalizedText::new(desc.title_en.clone())
+            .with_translation("zh-CN", desc.title_zh.clone()),
+        description: LocalizedText::new(desc.description_en.clone())
+            .with_translation("zh-CN", desc.description_zh.clone()),
         keywords,
     }
 }
@@ -992,7 +994,8 @@ mod tests {
                 module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
                 subpage_id: None,
                 title: LocalizedText::new("Security policy").with_translation("zh-CN", "安全策略"), // lang-ok: 中文拼音检索测试样本
-                description: LocalizedText::new("Configure security policy presets").with_translation("zh-CN", "配置安全策略预设"), // lang-ok: 中文拼音检索测试样本
+                description: LocalizedText::new("Configure security policy presets")
+                    .with_translation("zh-CN", "配置安全策略预设"), // lang-ok: 中文拼音检索测试样本
                 keywords: vec!["security".to_owned(), "策略".to_owned()], // lang-ok: 中文拼音检索测试样本
             }],
         );

@@ -4,12 +4,11 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rustc_hash::FxHashMap;
-use unbound_i18n::Locale;
 use unbound_devtools::{
-    BoxModelMetrics, ConsoleLevel, ConsoleSource, DevToolsConsoleEntry,
-    DevToolsNodeItem, DevToolsPanel, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState,
-    DevToolsTab, StyleProperty, StylePropertyGroup, VramVisibleRowKind,
-    compute_detail_content_height, resolve_vram_visible_rows,
+    BoxModelMetrics, ConsoleLevel, ConsoleSource, DevToolsConsoleEntry, DevToolsNodeItem,
+    DevToolsPanel, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState, DevToolsTab,
+    StyleProperty, StylePropertyGroup, VramVisibleRowKind, compute_detail_content_height,
+    resolve_vram_visible_rows,
 };
 use unbound_gpu::device::VramBudgetAvailability;
 use unbound_gpu::frame::GpuMemoryLedger;
@@ -17,6 +16,7 @@ use unbound_gpu::{
     GpuVramInventorySnapshot, TransientRingInventoryInfo, VramBudgetSummary, VramCategory,
     VramResourceKind, VramResourceSummary, VramStagingBreakdown, VramSubItem, VramSubItemRect,
 };
+use unbound_i18n::Locale;
 use unbound_math::{Rect, Vec2};
 use unbound_text::{
     PinyinConfig, ShuangpinScheme, global_pinyin_config, global_pinyin_epoch,

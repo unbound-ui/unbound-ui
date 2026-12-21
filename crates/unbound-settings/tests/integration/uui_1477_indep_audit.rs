@@ -49,7 +49,8 @@ fn registry_with_security_item() -> SettingsRegistry {
             module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
             subpage_id: None,
             title: LocalizedText::new("Security policy").with_translation("zh-CN", "安全策略"),
-            description: LocalizedText::new("Configure security policy presets").with_translation("zh-CN", "配置安全策略预设"),
+            description: LocalizedText::new("Configure security policy presets")
+                .with_translation("zh-CN", "配置安全策略预设"),
             keywords: vec!["security".to_owned(), "策略".to_owned()],
         }],
     );

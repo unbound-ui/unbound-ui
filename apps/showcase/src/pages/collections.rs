@@ -117,7 +117,11 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
     ctx.canvas.rect(header, 8.0, palette.stage_bg, 0, 0.0, 0.0);
     let locale = ctx.state.locale;
     ctx.canvas.text(
-        &format!("{} {}", format_count(total), locale.demo_pick("items", "项")),
+        &format!(
+            "{} {}",
+            format_count(total),
+            locale.demo_pick("items", "项")
+        ),
         Rect::new(
             header.origin.x + 14.0,
             header.origin.y,
@@ -316,7 +320,10 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
             AlignY::Top,
         );
         for (index, (label, value)) in [
-            (locale.demo_pick("visible", "可见行数"), format!("{visible}")),
+            (
+                locale.demo_pick("visible", "可见行数"),
+                format!("{visible}"),
+            ),
             (
                 locale.demo_pick("overscan", "预取行数"),
                 if overscan { "3".into() } else { "0".into() },

@@ -51,7 +51,10 @@ mod tests {
         assert_eq!(format_number("en-US", 1_234_567.89, 2), "1,234,567.89");
         assert_eq!(format_number("zh-CN", 1_234_567.89, 2), "1,234,567.89");
         assert_eq!(format_number("de-DE", 1_234_567.89, 2), "1.234.567,89");
-        assert_eq!(format_number("fr_FR.UTF-8", 1_234_567.89, 2), "1.234.567,89");
+        assert_eq!(
+            format_number("fr_FR.UTF-8", 1_234_567.89, 2),
+            "1.234.567,89"
+        );
         assert_eq!(format_number("en-US", -42_000.5, 1), "-42,000.5");
         assert_eq!(format_number("en-US", -0.0, 2), "0.00");
         assert_eq!(format_number("en-US", 999.0, 0), "999");

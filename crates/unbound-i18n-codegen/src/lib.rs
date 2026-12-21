@@ -332,7 +332,10 @@ many = "{count} 个文件"
         let dir = TempDir::new("modes");
         dir.write("en-US.toml", "title = \"Welcome {user}\"\nok = \"OK\"\n");
         dir.write("zh-CN.toml", "title = \"欢迎 {user}\"\nok = \"确定\"\n");
-        dir.write("es-ES.toml", "title = \"Bienvenido {user}\"\nok = \"Aceptar\"\n");
+        dir.write(
+            "es-ES.toml",
+            "title = \"Bienvenido {user}\"\nok = \"Aceptar\"\n",
+        );
 
         let (cow_code, _) = CatalogConfig::new("WelcomeStrings", &dir.0)
             .required_locales(["en-US", "zh-CN", "es-ES"])
@@ -342,7 +345,9 @@ many = "{count} 个文件"
             .expect("cow + tag mode");
         assert!(cow_code.contains("pub title: ::std::borrow::Cow<'static, str>,"));
         assert!(cow_code.contains("pub fn for_tag(tag: &str) -> Self"));
-        assert!(cow_code.contains("pub fn fmt_title(&self, user: impl ::std::fmt::Display) -> String"));
+        assert!(
+            cow_code.contains("pub fn fmt_title(&self, user: impl ::std::fmt::Display) -> String")
+        );
 
         let (lt_code, _) = CatalogConfig::new("SchemaText", &dir.0)
             .required_locales(["en-US", "zh-CN"])

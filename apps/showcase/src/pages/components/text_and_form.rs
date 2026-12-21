@@ -441,7 +441,9 @@ fn stage_header_text(ctx: &DemoCtx<'_, '_>, id: WidgetCatalogId) -> String {
             } else {
                 format!(
                     "{module} • {}",
-                    ctx.state.locale.demo_pick("Click to type", "点击即可直接键入")
+                    ctx.state
+                        .locale
+                        .demo_pick("Click to type", "点击即可直接键入")
                 )
             }
         }

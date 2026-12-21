@@ -71,10 +71,7 @@ impl BuiltinWidgetLabels {
 }
 
 /// 单遍占位符渲染辅助函数（仅在调用方显式覆写了自定义模板字符串时使用，避免二次替换）。
-pub(crate) fn render_custom_template(
-    tpl: &str,
-    args: &[(&str, &dyn std::fmt::Display)],
-) -> String {
+pub(crate) fn render_custom_template(tpl: &str, args: &[(&str, &dyn std::fmt::Display)]) -> String {
     let mut out = String::with_capacity(tpl.len());
     let mut chars = tpl.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -610,7 +607,11 @@ impl PanelStackLabels {
             fmt_a11y_moved_template,
             &self.a11y_moved_template,
             (position, title, total),
-            &[("title", &title), ("position", &position), ("total", &total)]
+            &[
+                ("title", &title),
+                ("position", &position),
+                ("total", &total)
+            ]
         )
     }
 

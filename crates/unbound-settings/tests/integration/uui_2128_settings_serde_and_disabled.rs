@@ -614,14 +614,25 @@ fn declarative_select_propagates_disabled_options_and_decoder_rejects_disabled()
         CoreLocalizedText::new("Render backend").with_translation("zh-CN", "渲染后端"),
         ControlSpec::Select {
             options: vec![
-                SelectOption::new("auto", CoreLocalizedText::new("Auto").with_translation("zh-CN", "自动")),
-                SelectOption::new("dx12", CoreLocalizedText::new("DirectX 12").with_translation("zh-CN", "DX12"))
-                    .with_disabled_reason(CoreLocalizedText::new("Requires Windows 11").with_translation("zh-CN", "需要 Windows 11")),
+                SelectOption::new(
+                    "auto",
+                    CoreLocalizedText::new("Auto").with_translation("zh-CN", "自动"),
+                ),
+                SelectOption::new(
+                    "dx12",
+                    CoreLocalizedText::new("DirectX 12").with_translation("zh-CN", "DX12"),
+                )
+                .with_disabled_reason(
+                    CoreLocalizedText::new("Requires Windows 11")
+                        .with_translation("zh-CN", "需要 Windows 11"),
+                ),
                 SelectOption::new("metal", CoreLocalizedText::new("Metal")).with_disabled(true),
             ],
         },
     )
-    .with_description(CoreLocalizedText::new("Choose backend").with_translation("zh-CN", "选择渲染后端"));
+    .with_description(
+        CoreLocalizedText::new("Choose backend").with_translation("zh-CN", "选择渲染后端"),
+    );
     store.register_schema_only(def.clone());
 
     // 1. SettingsActionDecoder 必须拒绝解码被禁用的声明式选项，放行可用项。

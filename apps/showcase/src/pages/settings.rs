@@ -23,12 +23,12 @@ use unbound_installer_bridge::{InstallArtifactsBridgeOutcome, InstallArtifactsSe
 use unbound_math::{Color, Rect};
 use unbound_platform::WindowBackdropMaterial;
 use unbound_settings::{
-    BackdropPreference, BuiltinSettingsModule, ControlSpec, ResetScope,
-    SettingDefinition, SettingEffectLevel, SettingSurface, SettingValueType, SettingsActionDecoder,
-    SettingsEvent, SettingsExtensionSlot, SettingsItemMeta, SettingsModuleDescriptor,
-    SettingsModuleId, SettingsNavigationIntent, SettingsRegistry, SettingsRenderHooks,
-    SettingsStore, SettingsStrings, SettingsSystemBuilder, SettingsViewBuilderExt,
-    SettingsViewConfig, SettingsViewState, StandardDesktopCapabilities, ValueConstraint,
+    BackdropPreference, BuiltinSettingsModule, ControlSpec, ResetScope, SettingDefinition,
+    SettingEffectLevel, SettingSurface, SettingValueType, SettingsActionDecoder, SettingsEvent,
+    SettingsExtensionSlot, SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId,
+    SettingsNavigationIntent, SettingsRegistry, SettingsRenderHooks, SettingsStore,
+    SettingsStrings, SettingsSystemBuilder, SettingsViewBuilderExt, SettingsViewConfig,
+    SettingsViewState, StandardDesktopCapabilities, ValueConstraint,
     render_settings_backup_and_reset_section_with_targets, store_backdrop_preference,
     store_background_settings, store_clamped_ui_scale, store_devtools_policy,
     store_effective_backdrop_strength, store_effective_theme_kind, store_resolve_accent_color,
@@ -264,7 +264,10 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
                 item_id: "appearance.showcase_hud_overlay".to_owned(),
                 module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
                 subpage_id: None,
-                title: crate::demo_i18n::demo_bilingual("Live FPS HUD overlay", "实时帧率 HUD 浮窗"),
+                title: crate::demo_i18n::demo_bilingual(
+                    "Live FPS HUD overlay",
+                    "实时帧率 HUD 浮窗",
+                ),
                 description: crate::demo_i18n::demo_bilingual(
                     "Show floating frame-rate and primitive count telemetry overlay.",
                     "在窗口右上角叠加显示实时帧率、图元数与帧耗时面板。",
