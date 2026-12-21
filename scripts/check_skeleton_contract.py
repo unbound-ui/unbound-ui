@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""统一骨架屏契约与结构化推导静态门禁（ADR-0166 / #2625）。
+"""统一骨架屏契约与结构化推导静态门禁（ADR-0167 / #2625）。
 
 检查规则：
 1. R1（零存量豁免）：全部 12 个核心集合/列头 Desc（ColumnHeaderBarDesc、TableDesc、

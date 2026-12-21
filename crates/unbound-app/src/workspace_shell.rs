@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crate::ScrollViewConfig;
 use accesskit::Role;
@@ -33,30 +34,34 @@ use unbound_widgets::search_box::{SearchBoxEscapeStage, SearchBoxEvent, search_b
 use unbound_widgets::text_input::TextInputEvent;
 use unbound_widgets::{
     ButtonDesc, ChromeCollapseConfig, ChromeCollapseInput, ChromeCollapsePhase,
-    ChromeCollapseState, ColorGroupEditorPopoverWidget, ContextMenuDismissReason, ContextMenuState,
-    ControlState, CrossSpaceJumpRequest, DragFeedbackHudSpec, EditTrigger, ExternalSpaceTabEntry,
-    FluentIcon, FusedTitleBarLayout, IconDrawCommand, IconRenderOptions, IconSource,
-    InlineEditableTextState, MenuDesc, NestedFrameMetrics, OpenTabFlyoutEntry, SPLIT_HANDLE,
-    ScrollAxis, ScrollPersistence, SplitGripStyle, SplitPane, SplitterBar, SplitterLineAlign,
+    ChromeCollapseState, ColorGroupEditorAction, ColorGroupEditorPopoverWidget,
+    ContextMenuDismissReason, ContextMenuState, ControlState, CrossSpaceJumpRequest,
+    DragFeedbackHudSpec, EditTrigger, ExternalSpaceTabEntry, FluentIcon, FusedTitleBarLayout,
+    IconDrawCommand, IconRenderOptions, IconSource, InlineEditableTextState, MenuDesc,
+    NestedFrameMetrics, OpenTabFlyoutEntry, SHELL_CHROME_LEFT_INSET, SPLIT_HANDLE, ScrollAxis,
+    ScrollPersistence, SplitGripStyle, SplitPane, SplitterBar, SplitterLineAlign,
     TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT,
     TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutKeyActivation,
     TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, TitleBarInlineSlotSpec, UiWidget,
     VERTICAL_STRIP_COLLAPSED_WIDTH, VERTICAL_STRIP_DEFAULT_WIDTH, VERTICAL_STRIP_MAX_WIDTH,
     VERTICAL_STRIP_MIN_WIDTH, VerticalTabStripHoverState, VerticalTabStripLayout,
-    VerticalTabStripWidget, WORKSPACE_PINNED_TAB_WIDTH, WidgetOutput, WindowCaptionButtons,
+    VerticalTabStripWidget, WORKSPACE_PINNED_TAB_WIDTH, WORKSPACE_STRIP_BUTTON_GAP,
+    WORKSPACE_TAB_LIST_BUTTON_WIDTH, WidgetOutput, WindowCaptionButtons,
     WorkspaceContentOverlayScrim, WorkspaceDockingPreviewMotionState, WorkspaceDockingPreviewSpec,
-    WorkspaceDockingPreviewWidget, WorkspacePaneFrameWidget, WorkspaceSpaceEditMode,
-    WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutState, WorkspaceSpacesFlyoutWidget,
-    WorkspaceTabColorGroupTag, WorkspaceTabStripLayout, WorkspaceTabStripWidget,
-    WorkspaceTabVisualItem, WorkspaceZLayer, collect_recently_closed_entries,
-    compute_fused_title_bar_layout, compute_fused_title_bar_layout_with_inline_slot,
-    format_unnamed_nested_title, resolve_tab_actions_flyout_item_close_index,
-    resolve_tab_actions_flyout_section_node, tab_actions_flyout_action_node,
-    tab_actions_flyout_item_node, tab_actions_flyout_overlay_node, tab_actions_flyout_scroll_node,
-    tab_actions_flyout_search_node, vertical_tab_list_node, vertical_tab_pin_toggle_node,
-    vertical_tab_resize_edge_node, vertical_tab_scroll_area_node, workspace_color_group_add_node,
-    workspace_color_group_edit_node, workspace_color_group_editor_close_group_node,
-    workspace_color_group_editor_input_node, workspace_color_group_editor_overlay_node,
+    WorkspaceDockingPreviewWidget, WorkspaceGroupMergePreview, WorkspacePaneFrameWidget,
+    WorkspaceSpaceEditMode, WorkspaceSpaceFlyoutEntry, WorkspaceSpacesFlyoutState,
+    WorkspaceSpacesFlyoutWidget, WorkspaceTabColorGroupTag, WorkspaceTabStripLayout,
+    WorkspaceTabStripWidget, WorkspaceTabVisualItem, WorkspaceZLayer,
+    collect_recently_closed_entries, compute_fused_title_bar_layout,
+    compute_fused_title_bar_layout_with_inline_slot, format_unnamed_nested_title,
+    resolve_tab_actions_flyout_item_close_index, resolve_tab_actions_flyout_section_node,
+    tab_actions_flyout_action_node, tab_actions_flyout_item_node, tab_actions_flyout_overlay_node,
+    tab_actions_flyout_scroll_node, tab_actions_flyout_search_node, vertical_tab_list_node,
+    vertical_tab_pin_toggle_node, vertical_tab_resize_edge_node, vertical_tab_scroll_area_node,
+    workspace_color_group_add_node, workspace_color_group_edit_node,
+    workspace_color_group_editor_close_group_node, workspace_color_group_editor_delete_group_node,
+    workspace_color_group_editor_input_node, workspace_color_group_editor_move_to_new_window_node,
+    workspace_color_group_editor_new_tab_node, workspace_color_group_editor_overlay_node,
     workspace_color_group_editor_swatch_node, workspace_color_group_editor_ungroup_node,
     workspace_color_group_header_node, workspace_overflow_item_node,
     workspace_spaces_flyout_cancel_node, workspace_spaces_flyout_color_node,
@@ -74,11 +79,10 @@ use unbound_workspace::{
     ClosedTabHistory, ClosedTabPayload, ColorGroupId, ContentId, EscCancelContext, EscCancelStep,
     LastTabPolicy, LayoutNode, LayoutRect, LiveTabDragAction, LiveTabDragStartParams,
     LiveTabDragStep, LiveWindowEntry, NodeId as WorkspaceNodeId, OpenSpaceInNewWindowOutcome,
-    Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId, SlowDragDropOutcome,
-    SlowDragGroupIntent, SlowDragGroupStateMachine, SlowDragHoverTarget, SnapshotLayoutMetrics,
+    Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId, SnapshotLayoutMetrics,
     SnapshotTabWidthMode, SplitDirection, SplitNode, SplitOrientation, SwitchSpaceInPlaceOutcome,
-    TabGroupColor, TabGroupNode, TabSlotKind, TabStripMainAxis, WindowId as WorkspaceWindowId,
-    WorkAreaRect, Workspace, WorkspaceCommand, WorkspaceHibernationState, WorkspaceLifecycleEvent,
+    TabGroupColor, TabGroupNode, TabSlotKind, WindowId as WorkspaceWindowId, WorkAreaRect,
+    Workspace, WorkspaceCommand, WorkspaceHibernationState, WorkspaceLifecycleEvent,
     WorkspaceLifecycleTransition, WorkspaceSpaceError, WorkspaceSpaceIcon, WorkspaceSpaceId,
     WorkspaceSpaceManager, resolve_restore_plan,
 };
@@ -97,7 +101,7 @@ use crate::workspace_drag::{
 };
 use crate::{
     AppContext, AppEvent, AppKey, ContentPageSpec, ContentTransitionHostDesc, DirtyFlags,
-    EventOutcome, MountPolicy, NavigationAxis, TransitionMode, ViewBuilder, mix_key,
+    EventOutcome, MountPolicy, NavigationAxis, TimerToken, TransitionMode, ViewBuilder, mix_key,
 };
 
 /// 工作区窗口外壳默认基础节点键（避开 `ROOT` 与标题栏保留键段）。
@@ -191,10 +195,14 @@ pub struct NewWindowMenuRequest {
     pub source_window: WorkspaceWindowId,
     /// 来源标签组标识。
     pub source_group: WorkspaceNodeId,
-    /// 待迁出的槽位标识。
+    /// 待迁出的主槽位标识（整组迁移时为组内首个槽位）。
     pub slot_id: SlotId,
-    /// 递归收集的叶子内容标识列表。
+    /// 递归收集的叶子内容标识列表（整组迁移时按原顺序汇聚全组内容）。
     pub content_ids: Vec<ContentId>,
+    /// 若为整组色彩组迁移，携带源色彩组标识；单标签迁移为 `None`。
+    pub color_group_id: Option<ColorGroupId>,
+    /// 若为整组色彩组迁移，按原顺序携带组内全部槽位标识；单标签迁移为空。
+    pub group_slot_ids: Vec<SlotId>,
 }
 
 /// 壳层实时标签拖拽调度模式：决定单窗直通还是上抛至多窗宿主统一调度。
@@ -553,6 +561,8 @@ pub struct WorkspaceWindowShell {
     context_menu: ShellContextMenuSession,
     /// 当前打开的色彩组「重命名与配色」气泡编辑状态。
     color_group_editor: Option<ColorGroupEditorState>,
+    /// 上一帧渲染的色彩组编辑气泡边界矩形（用于点击弹窗外部自动关闭并阻断焦点穿透）。
+    last_color_group_editor_rect: Option<Rect>,
     /// 垂直标签栏折叠态 `120ms` 展开 / `200ms` 收起防抖与弹窗锁定状态机。
     vertical_hover_state: VerticalTabStripHoverState,
     /// 垂直标签栏当前指针悬停的标签槽位 ID。
@@ -569,12 +579,10 @@ pub struct WorkspaceWindowShell {
     hovered_vertical_color_group_id: Option<u64>,
     /// 垂直标签栏当前指针是否悬停在右边缘调宽分割条上。
     hovered_vertical_resize_edge: bool,
-    /// 单标签慢拖 `400ms` 自动成组纯逻辑状态机。
-    slow_drag_group_sm: Option<SlowDragGroupStateMachine>,
-    /// 起拖瞬间冻结的标签卡片基线（防止 `0ms` 实时重排后槽位索引与旧渲染矩形错位）。
-    slow_drag_baseline_slots: Vec<(SlowDragHoverTarget, Rect)>,
-    /// 慢拖成组预览目标 `(target_slot_id, rgba)`，在水平与垂直标签栏绘制 `2px` 组色环。
-    group_merge_preview: Option<(u64, [u8; 4])>,
+    /// 慢拖静止悬停 `400ms` 定时唤醒句柄 `(timer_token, deadline_ms)`。
+    slow_drag_dwell_timer: Option<(TimerToken, u64)>,
+    /// 慢拖成组/入组双标签预览目标，在水平与垂直标签栏为拖拽与目标双标签绘制 `2px` 组色边框。
+    group_merge_preview: Option<WorkspaceGroupMergePreview>,
     /// 当前壳层是否使用深色主题色盘（确保标签色彩组与 9 色编辑气泡 1:1 对齐）。
     dark_mode: bool,
     /// 垂直标签栏右边缘调宽拖拽状态 `(start_x, start_width_dp)`。
@@ -660,6 +668,7 @@ impl WorkspaceWindowShell {
             pending_split_commits: Arc::new(Mutex::new(Vec::new())),
             context_menu: ShellContextMenuSession::new(),
             color_group_editor: None,
+            last_color_group_editor_rect: None,
             vertical_hover_state: VerticalTabStripHoverState::new(),
             hovered_vertical_slot_id: None,
             hovered_vertical_add_button: false,
@@ -668,8 +677,7 @@ impl WorkspaceWindowShell {
             hovered_vertical_pin_button: false,
             hovered_vertical_color_group_id: None,
             hovered_vertical_resize_edge: false,
-            slow_drag_group_sm: None,
-            slow_drag_baseline_slots: Vec::new(),
+            slow_drag_dwell_timer: None,
             group_merge_preview: None,
             dark_mode: false,
             vertical_resize_drag: None,
@@ -778,10 +786,22 @@ impl WorkspaceWindowShell {
         mix_key(self.config.base_key, 0x5753_5049)
     }
 
-    /// 返回当前慢拖 `400ms` 成组预览目标 `(target_slot_id, rgba)`。
+    /// 返回当前慢拖 `400ms` 成组/入组双标签预览目标。
     #[must_use]
-    pub const fn group_merge_preview(&self) -> Option<(u64, [u8; 4])> {
+    pub const fn group_merge_preview(&self) -> Option<WorkspaceGroupMergePreview> {
         self.group_merge_preview
+    }
+
+    /// 返回当前活跃拖拽会话距离慢拖 `400ms` 阈值武装还剩余的毫秒数（未计时返回 `None`，已武装返回 `Some(0)`）。
+    #[must_use]
+    pub fn slow_drag_remaining_dwell_ms(&self) -> Option<u64> {
+        if !self.tab_drag.is_some_and(|s| s.dragging) {
+            return None;
+        }
+        self.drag_coordinator
+            .lock()
+            .ok()
+            .and_then(|coord| coord.slow_drag_remaining_dwell_ms(self.clock_ms))
     }
 
     /// 返回色彩组「重命名与配色」气泡浮层使用的稳定组件键（对齐 `ColorGroupEditorPopoverWidget`）。
@@ -802,16 +822,43 @@ impl WorkspaceWindowShell {
         workspace_color_group_editor_swatch_node(self.config.base_key, index)
     }
 
+    /// 返回色彩组编辑气泡「New tab in group」按钮的稳定节点键。
+    #[must_use]
+    pub const fn color_group_editor_new_tab_key(&self) -> u64 {
+        workspace_color_group_editor_new_tab_node(self.config.base_key)
+    }
+
     /// 返回色彩组编辑气泡「Ungroup」按钮的稳定节点键。
     #[must_use]
     pub const fn color_group_editor_ungroup_key(&self) -> u64 {
         workspace_color_group_editor_ungroup_node(self.config.base_key)
     }
 
-    /// 返回色彩组编辑气泡「Close Group」按钮的稳定节点键。
+    /// 返回色彩组编辑气泡「Close group tabs」按钮的稳定节点键。
     #[must_use]
     pub const fn color_group_editor_close_group_key(&self) -> u64 {
         workspace_color_group_editor_close_group_node(self.config.base_key)
+    }
+
+    /// 返回色彩组编辑气泡「Move group to new window」按钮的稳定节点键。
+    #[must_use]
+    pub const fn color_group_editor_move_to_new_window_key(&self) -> u64 {
+        workspace_color_group_editor_move_to_new_window_node(self.config.base_key)
+    }
+
+    /// 返回色彩组编辑气泡「Delete group」按钮的稳定节点键。
+    #[must_use]
+    pub const fn color_group_editor_delete_group_key(&self) -> u64 {
+        workspace_color_group_editor_delete_group_node(self.config.base_key)
+    }
+
+    /// 判定给定节点键是否属于当前色彩组编辑气泡浮层（含外壳、输入框、色板与全部动作项）。
+    #[must_use]
+    pub fn is_color_group_editor_node(&self, node: u64) -> bool {
+        node == self.color_group_editor_popover_key()
+            || node == self.color_group_editor_input_key()
+            || (0..9).any(|idx| node == self.color_group_editor_swatch_key(idx))
+            || ColorGroupEditorAction::from_node_key(self.config.base_key, node).is_some()
     }
 
     /// 链式绑定外部共享的 [`WorkspaceDragCoordinator`]（用于多窗口协同拖拽）。
@@ -1136,8 +1183,7 @@ impl WorkspaceWindowShell {
                 self.closed_history = closed_history;
                 self.content_snapshots = content_snapshots;
                 self.tab_drag = None;
-                self.slow_drag_group_sm = None;
-                self.slow_drag_baseline_slots.clear();
+                self.slow_drag_dwell_timer = None;
                 self.group_merge_preview = None;
                 self.vertical_hover_state.force_close();
                 let _ = self.finish_vertical_resize_drag();
@@ -1589,6 +1635,19 @@ impl WorkspaceWindowShell {
         } else {
             self.config.split_title_bar_height
         };
+        let tab_list_reserve = WORKSPACE_TAB_LIST_BUTTON_WIDTH + WORKSPACE_STRIP_BUTTON_GAP;
+        let left_controls_reserve_dp = if self.workspace.policy().vertical_tabs {
+            0.0
+        } else if fused {
+            let pill_reserve = if self.config.show_workspace_switcher_pill {
+                WORKSPACE_SWITCHER_PILL_WIDTH + 12.0
+            } else {
+                0.0
+            };
+            pill_reserve.max(SHELL_CHROME_LEFT_INSET) + tab_list_reserve
+        } else {
+            tab_list_reserve
+        };
         let right_controls_reserve_dp = if fused {
             self.config.caption_buttons.total_width()
         } else {
@@ -1609,6 +1668,7 @@ impl WorkspaceWindowShell {
             nested_inset_dp: 0.0,
             top_chrome_offset_dp,
             nested_tab_bar_height_dp: self.config.embedded_tab_bar_height,
+            left_controls_reserve_dp,
             right_controls_reserve_dp,
             tab_width_mode,
             tab_fixed_width_dp: tab_sizing.clamped_fixed_width(),
@@ -1905,20 +1965,29 @@ impl WorkspaceWindowShell {
                 if let Some(session) = self.tab_drag
                     && session.dragging
                 {
-                    if self.step_slow_drag_group_preview(
-                        session.group_id,
-                        session.current_pos,
-                        session.is_vertical,
-                    ) {
-                        outcome.dirty |= DirtyFlags::PAINT;
-                    }
                     let cursor = Point2D::new(
                         f64::from(session.current_pos.x),
                         f64::from(session.current_pos.y),
                     );
-                    if self.advance_live_drag_step(cursor, delegate) {
+                    if self.drag_bridge_mode == WorkspaceShellDragBridgeMode::MultiWindowHostBridge
+                    {
+                        self.pending_drag_commands
+                            .push(WorkspaceShellDragCommand::Update {
+                                source_window: self.workspace.window_id(),
+                                cursor_local: cursor,
+                                modifiers: self.current_modifiers,
+                                now_ms: self.clock_ms,
+                                scale_factor: self.window_scale_factor,
+                            });
+                    } else if self.advance_live_drag_step(cursor, delegate) {
                         outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     }
+                    if self.sync_slow_drag_group_preview() {
+                        outcome.dirty |= DirtyFlags::PAINT;
+                    }
+                    self.schedule_slow_drag_dwell_wake(ctx);
+                } else {
+                    self.cancel_slow_drag_dwell_wake(ctx);
                 }
             }
             AppEvent::WindowFocused(false) | AppEvent::PointerCancel { .. } => {
@@ -1946,6 +2015,7 @@ impl WorkspaceWindowShell {
                     } else {
                         DragCancelReason::CaptureLost
                     };
+                    self.cancel_slow_drag_dwell_wake(ctx);
                     self.cancel_shell_drag(reason);
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
@@ -1962,10 +2032,12 @@ impl WorkspaceWindowShell {
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 } else if !self.is_underlying_interaction_blocked() {
                     if self.advance_shell_tab_drag(*pos, 0.0, delegate) {
+                        self.schedule_slow_drag_dwell_wake(ctx);
                         outcome.handled = true;
                         outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     }
                 } else if self.tab_drag.is_some() {
+                    self.cancel_slow_drag_dwell_wake(ctx);
                     self.cancel_shell_drag(DragCancelReason::CaptureLost);
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
@@ -1981,6 +2053,7 @@ impl WorkspaceWindowShell {
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
                 let resize_done = self.finish_vertical_resize_drag();
+                self.cancel_slow_drag_dwell_wake(ctx);
                 if resize_done
                     || self.finish_multi_split_gutter_drag()
                     || self.commit_shell_tab_drag(delegate)
@@ -2044,10 +2117,12 @@ impl WorkspaceWindowShell {
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 } else if !self.is_underlying_interaction_blocked() {
                     if self.advance_shell_tab_drag(*pos, 0.0, delegate) {
+                        self.schedule_slow_drag_dwell_wake(ctx);
                         outcome.handled = true;
                         outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     }
                 } else if self.tab_drag.is_some() {
+                    self.cancel_slow_drag_dwell_wake(ctx);
                     self.cancel_shell_drag(DragCancelReason::CaptureLost);
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
@@ -2066,6 +2141,7 @@ impl WorkspaceWindowShell {
                     || self.docking_overlay_active
                     || self.multi_split_gutter_drag.is_some()
                 {
+                    self.cancel_slow_drag_dwell_wake(ctx);
                     self.cancel_shell_drag(DragCancelReason::RightButtonCancel);
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -2105,6 +2181,28 @@ impl WorkspaceWindowShell {
                 ..
             } => {
                 self.last_pointer_pos = Some(*pos);
+                // 组编辑弹窗打开时，左键点击弹窗外部任意位置立即提交并关闭弹窗，消费事件阻止焦点穿透至编辑器。
+                if self.color_group_editor.is_some() {
+                    let in_popover = self
+                        .last_color_group_editor_rect
+                        .is_some_and(|r| r.contains_point(*pos))
+                        || target.is_some_and(|n| self.is_color_group_editor_node(n));
+                    if !in_popover {
+                        if let Some(mut editor) = self.color_group_editor.take() {
+                            let _ = editor.title_edit.commit();
+                            let new_title = editor.title_edit.value().to_owned();
+                            let _ = self.workspace.rename_color_group(
+                                editor.group_id,
+                                editor.color_group_id,
+                                new_title,
+                            );
+                        }
+                        self.last_color_group_editor_rect = None;
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                }
                 let Some(hit_node) = *target else {
                     return outcome;
                 };
@@ -2116,6 +2214,7 @@ impl WorkspaceWindowShell {
                     if cleared_pressed || cleared_hovered {
                         outcome.dirty |= DirtyFlags::PAINT;
                     }
+                    self.cancel_slow_drag_dwell_wake(ctx);
                     self.cancel_shell_drag(DragCancelReason::CaptureLost);
                     if hit_node == WORKSPACE_CONTENT_OVERLAY_NODE_KEY {
                         outcome.handled = true;
@@ -2274,6 +2373,7 @@ impl WorkspaceWindowShell {
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
                 let resize_done = self.finish_vertical_resize_drag();
+                self.cancel_slow_drag_dwell_wake(ctx);
                 if resize_done
                     || self.finish_multi_split_gutter_drag()
                     || self.commit_shell_tab_drag(delegate)
@@ -2327,70 +2427,44 @@ impl WorkspaceWindowShell {
                 // 优先处理 L5 色彩组「重命名与 9 色配色」内联气泡交互。
                 if self.color_group_editor.is_some() {
                     let input_key = self.color_group_editor_input_key();
-                    let ungroup_key = self.color_group_editor_ungroup_key();
-                    let close_group_key = self.color_group_editor_close_group_key();
-                    if *node == ungroup_key {
+                    if let Some(action) =
+                        ColorGroupEditorAction::from_node_key(self.config.base_key, *node)
+                    {
                         if let Some(editor) = self.color_group_editor.take() {
-                            let _ = self
-                                .workspace
-                                .ungroup_color_group(editor.group_id, editor.color_group_id);
-                        }
-                        outcome.handled = true;
-                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-                        return outcome;
-                    }
-                    if *node == close_group_key {
-                        if let Some(editor) = self.color_group_editor.take() {
-                            let will_replace = self
-                                .workspace
-                                .policy()
-                                .last_tab_policy(self.workspace.is_main_window())
-                                == LastTabPolicy::ReplaceWithDefault;
-                            let mut precreated_default = if will_replace {
-                                delegate.create_default_content()
-                            } else {
-                                None
-                            };
-                            let mut fallback_seed = self.fallback_content_seed;
-                            let close_result = {
-                                let mut hook = DelegateCloseHook::new(delegate);
-                                self.workspace.close_color_group(
-                                    editor.group_id,
-                                    editor.color_group_id,
-                                    &mut hook,
-                                    || {
-                                        if let Some(cid) = precreated_default.take() {
-                                            cid
-                                        } else {
-                                            fallback_seed = fallback_seed.saturating_add(1);
-                                            ContentId::new(fallback_seed)
-                                        }
-                                    },
-                                )
-                            };
-                            self.fallback_content_seed = fallback_seed;
-                            if let Ok(close_outcomes) = close_result {
-                                for close_outcome in close_outcomes {
-                                    match close_outcome {
-                                        CloseTabOutcome::Closed { events, .. }
-                                        | CloseTabOutcome::ReplacedWithDefault { events, .. } => {
-                                            self.record_closed_events_to_history(&events, delegate);
-                                            for ev in &events {
-                                                delegate.on_lifecycle_event(ev);
-                                            }
-                                        }
-                                        CloseTabOutcome::CloseWindowRequested {
-                                            events, ..
-                                        } => {
-                                            self.record_closed_events_to_history(&events, delegate);
-                                            for ev in &events {
-                                                delegate.on_lifecycle_event(ev);
-                                            }
-                                            outcome.close_window_requested = true;
-                                        }
-                                        CloseTabOutcome::Cancelled { .. }
-                                        | CloseTabOutcome::PreventedLastTab { .. } => {}
+                            match action {
+                                ColorGroupEditorAction::NewTabInGroup => {
+                                    if let Some(new_cid) = delegate.create_default_content()
+                                        && let Ok(new_slot_id) =
+                                            self.workspace.add_tab(editor.group_id, new_cid, false)
+                                    {
+                                        let _ = self.workspace.add_slot_to_color_group(
+                                            editor.group_id,
+                                            new_slot_id,
+                                            editor.color_group_id,
+                                        );
                                     }
+                                }
+                                ColorGroupEditorAction::Ungroup => {
+                                    let _ = self.workspace.ungroup_color_group(
+                                        editor.group_id,
+                                        editor.color_group_id,
+                                    );
+                                }
+                                ColorGroupEditorAction::CloseGroupTabs
+                                | ColorGroupEditorAction::DeleteGroup => {
+                                    // 当前无独立已保存组库，`DeleteGroup` 与 `CloseGroupTabs` 均安全关闭组内全部标签页并移除组定义。
+                                    self.close_color_group_for_editor(
+                                        editor.group_id,
+                                        editor.color_group_id,
+                                        delegate,
+                                        &mut outcome,
+                                    );
+                                }
+                                ColorGroupEditorAction::MoveGroupToNewWindow => {
+                                    self.enqueue_move_color_group_to_new_window(
+                                        editor.group_id,
+                                        editor.color_group_id,
+                                    );
                                 }
                             }
                         }
@@ -3243,6 +3317,7 @@ impl WorkspaceWindowShell {
                     if let Some(step) = EscCancelStep::resolve(&esc_ctx) {
                         match step {
                             EscCancelStep::CancelActiveDrag => {
+                                self.cancel_slow_drag_dwell_wake(ctx);
                                 self.cancel_shell_drag(DragCancelReason::EscapeKey);
                             }
                             EscCancelStep::CloseTopPopup => {
@@ -4488,6 +4563,7 @@ impl WorkspaceWindowShell {
                     selected_idx,
                     self.dark_mode,
                 );
+                self.last_color_group_editor_rect = Some(popover_widget.compute_geometry().bounds);
                 let pop_desc = RawNodeDesc::container().absolute().bounds(
                     0.0,
                     0.0,
@@ -4499,6 +4575,8 @@ impl WorkspaceWindowShell {
                     pop_desc,
                     popover_widget,
                 );
+            } else {
+                self.last_color_group_editor_rect = None;
             }
 
             // ----------------------------------------------------------------
@@ -5666,205 +5744,137 @@ impl WorkspaceWindowShell {
         true
     }
 
-    fn capture_slow_drag_baseline_slots(
-        &self,
-        group_id: WorkspaceNodeId,
-        is_vertical: bool,
-    ) -> Vec<(SlowDragHoverTarget, Rect)> {
-        let Some(group) = self.workspace.root().find_group(group_id) else {
-            return Vec::new();
+    /// 从单一权威源 `LiveTabDragSession` 镜像慢拖成组/入组双标签预览态，单窗与多窗桥接模式一致。
+    fn sync_slow_drag_group_preview(&mut self) -> bool {
+        let prev_preview = self.group_merge_preview;
+        let next_preview = self
+            .drag_coordinator
+            .lock()
+            .ok()
+            .and_then(|coord| coord.slow_drag_group_preview())
+            .map(|preview| WorkspaceGroupMergePreview {
+                dragged_slot_id: preview.dragged_slot_id.raw(),
+                target_slot_id: preview.target_slot_id.raw(),
+                rgba: preview.preview_color.rgba(self.dark_mode),
+            });
+        self.group_merge_preview = next_preview;
+        self.group_merge_preview != prev_preview
+    }
+
+    /// 依据 `LiveTabDragSession::slow_drag_remaining_dwell_ms` 向宿主调度静止悬停 `400ms` 唤醒定时器。
+    fn schedule_slow_drag_dwell_wake(&mut self, ctx: &mut AppContext) {
+        let Some(remaining_ms) = self.slow_drag_remaining_dwell_ms() else {
+            self.cancel_slow_drag_dwell_wake(ctx);
+            return;
         };
-        if is_vertical {
-            let Some(v_layout) = self.last_vertical_strip_layout.as_ref() else {
-                return Vec::new();
-            };
-            return group
-                .slots
-                .iter()
-                .zip(v_layout.tab_rects.iter())
-                .enumerate()
-                .filter(|(_, (_, rect))| rect.size.y > 0.5 && rect.size.x > 0.5)
-                .map(|(idx, (slot, rect))| {
-                    (
-                        SlowDragHoverTarget {
-                            slot_id: slot.id,
-                            pinned: slot.pinned,
-                            color_group_id: slot.color_group_id,
-                            main_axis_start: rect.origin.y,
-                            main_axis_extent: rect.size.y,
-                            slot_index: idx,
-                        },
-                        *rect,
-                    )
-                })
-                .collect();
+        if remaining_ms == 0 {
+            self.cancel_slow_drag_dwell_wake(ctx);
+            return;
         }
-        if let Some(fused) = self.last_fused_layout.as_ref()
-            && self.workspace.root().id() == group_id
-        {
-            return group
-                .slots
-                .iter()
-                .zip(fused.tab_strip.tab_rects.iter())
-                .enumerate()
-                .filter(|(_, (_, rect))| rect.size.x > 0.5 && rect.size.y > 0.5)
-                .map(|(idx, (slot, rect))| {
-                    (
-                        SlowDragHoverTarget {
-                            slot_id: slot.id,
-                            pinned: slot.pinned,
-                            color_group_id: slot.color_group_id,
-                            main_axis_start: rect.origin.x,
-                            main_axis_extent: rect.size.x,
-                            slot_index: idx,
-                        },
-                        *rect,
-                    )
-                })
-                .collect();
+        let target_deadline = self.clock_ms.saturating_add(remaining_ms);
+        if let Some((token, existing_deadline)) = self.slow_drag_dwell_timer {
+            if existing_deadline.abs_diff(target_deadline) <= 16 {
+                return;
+            }
+            ctx.cancel_timer(token);
+            self.slow_drag_dwell_timer = None;
         }
-        Vec::new()
+        let delay = Duration::from_millis(remaining_ms);
+        let dt_secs = (remaining_ms as f32) / 1000.0;
+        let token = ctx.set_timeout(delay, move |_| AppEvent::Tick { dt: dt_secs });
+        self.slow_drag_dwell_timer = Some((token, target_deadline));
     }
 
-    fn resolve_slow_drag_hover_target(
-        &self,
-        group_id: WorkspaceNodeId,
-        pos: Vec2,
-        is_vertical: bool,
-    ) -> Option<SlowDragHoverTarget> {
-        if !self.slow_drag_baseline_slots.is_empty() {
-            if is_vertical {
-                if let Some(v_layout) = self.last_vertical_strip_layout.as_ref() {
-                    let tear_margin = 36.0;
-                    if pos.x < v_layout.bounds.origin.x - tear_margin
-                        || pos.x > v_layout.bounds.max().x + tear_margin
-                    {
-                        return None;
-                    }
-                }
-                for (target, rect) in &self.slow_drag_baseline_slots {
-                    if pos.y >= rect.origin.y && pos.y <= rect.max().y {
-                        return Some(*target);
-                    }
-                }
-                return None;
-            }
-            for (target, rect) in &self.slow_drag_baseline_slots {
-                if pos.x >= rect.origin.x
-                    && pos.x <= rect.max().x
-                    && pos.y >= rect.origin.y - 12.0
-                    && pos.y <= rect.max().y + 12.0
-                {
-                    return Some(*target);
-                }
-            }
-            return None;
+    /// 取消尚未触发的慢拖静止悬停唤醒定时器。
+    fn cancel_slow_drag_dwell_wake(&mut self, ctx: &mut AppContext) {
+        if let Some((token, _)) = self.slow_drag_dwell_timer.take() {
+            ctx.cancel_timer(token);
         }
-        let group = self.workspace.root().find_group(group_id)?;
-        if is_vertical {
-            let v_layout = self.last_vertical_strip_layout.as_ref()?;
-            // 垂直栏主轴镜像：横向偏离超 36dp 视作离开垂直栏（交由坐标协调器执行实时拆窗）。
-            let tear_margin = 36.0;
-            if pos.x < v_layout.bounds.origin.x - tear_margin
-                || pos.x > v_layout.bounds.max().x + tear_margin
-            {
-                return None;
-            }
-            for (idx, (slot, rect)) in group
-                .slots
-                .iter()
-                .zip(v_layout.tab_rects.iter())
-                .enumerate()
-            {
-                if rect.size.y <= 0.5 || rect.size.x <= 0.5 {
-                    continue;
-                }
-                if pos.y >= rect.origin.y && pos.y <= rect.max().y {
-                    return Some(SlowDragHoverTarget {
-                        slot_id: slot.id,
-                        pinned: slot.pinned,
-                        color_group_id: slot.color_group_id,
-                        main_axis_start: rect.origin.y,
-                        main_axis_extent: rect.size.y,
-                        slot_index: idx,
-                    });
-                }
-            }
-            return None;
-        }
-
-        if let Some(fused) = self.last_fused_layout.as_ref()
-            && self.workspace.root().id() == group_id
-        {
-            for (idx, (slot, rect)) in group
-                .slots
-                .iter()
-                .zip(fused.tab_strip.tab_rects.iter())
-                .enumerate()
-            {
-                if rect.size.x <= 0.5 || rect.size.y <= 0.5 {
-                    continue;
-                }
-                if pos.x >= rect.origin.x
-                    && pos.x <= rect.max().x
-                    && pos.y >= rect.origin.y - 12.0
-                    && pos.y <= rect.max().y + 12.0
-                {
-                    return Some(SlowDragHoverTarget {
-                        slot_id: slot.id,
-                        pinned: slot.pinned,
-                        color_group_id: slot.color_group_id,
-                        main_axis_start: rect.origin.x,
-                        main_axis_extent: rect.size.x,
-                        slot_index: idx,
-                    });
-                }
-            }
-        }
-        None
     }
 
-    fn step_slow_drag_group_preview(
+    /// 复用既有策略安全关闭色彩组内全部标签页并移除组定义。
+    fn close_color_group_for_editor<D: WorkspaceDelegate>(
         &mut self,
         group_id: WorkspaceNodeId,
-        pos: Vec2,
-        is_vertical: bool,
-    ) -> bool {
-        let prev_preview = self.group_merge_preview;
-        let hovered_target = self.resolve_slow_drag_hover_target(group_id, pos, is_vertical);
-
-        let next_preview = if let Some(sm) = self.slow_drag_group_sm.as_mut() {
-            match sm.update(pos.x, pos.y, hovered_target, self.clock_ms) {
-                Some(SlowDragGroupIntent::GroupPreview {
-                    target_slot_id,
-                    existing_color_group,
-                }) => {
-                    let color = existing_color_group
-                        .and_then(|cg_id| {
-                            self.workspace
-                                .root()
-                                .find_group(group_id)
-                                .and_then(|g| g.find_color_group(cg_id))
-                                .map(|cg| cg.color)
-                        })
-                        .unwrap_or_else(|| {
-                            let count = self
-                                .workspace
-                                .root()
-                                .find_group(group_id)
-                                .map_or(0, |g| g.color_groups.len());
-                            let presets = TabGroupColor::presets();
-                            presets[count % presets.len()]
-                        });
-                    Some((target_slot_id.raw(), color.rgba(self.dark_mode)))
-                }
-                _ => None,
-            }
+        color_group_id: ColorGroupId,
+        delegate: &mut D,
+        outcome: &mut WorkspaceShellEventOutcome,
+    ) {
+        let will_replace = self
+            .workspace
+            .policy()
+            .last_tab_policy(self.workspace.is_main_window())
+            == LastTabPolicy::ReplaceWithDefault;
+        let mut precreated_default = if will_replace {
+            delegate.create_default_content()
         } else {
             None
         };
-        self.group_merge_preview = next_preview;
-        self.group_merge_preview != prev_preview
+        let mut fallback_seed = self.fallback_content_seed;
+        let close_result = {
+            let mut hook = DelegateCloseHook::new(delegate);
+            self.workspace
+                .close_color_group(group_id, color_group_id, &mut hook, || {
+                    if let Some(cid) = precreated_default.take() {
+                        cid
+                    } else {
+                        fallback_seed = fallback_seed.saturating_add(1);
+                        ContentId::new(fallback_seed)
+                    }
+                })
+        };
+        self.fallback_content_seed = fallback_seed;
+        if let Ok(close_outcomes) = close_result {
+            for close_outcome in close_outcomes {
+                match close_outcome {
+                    CloseTabOutcome::Closed { events, .. }
+                    | CloseTabOutcome::ReplacedWithDefault { events, .. } => {
+                        self.record_closed_events_to_history(&events, delegate);
+                        for ev in &events {
+                            delegate.on_lifecycle_event(ev);
+                        }
+                    }
+                    CloseTabOutcome::CloseWindowRequested { events, .. } => {
+                        self.record_closed_events_to_history(&events, delegate);
+                        for ev in &events {
+                            delegate.on_lifecycle_event(ev);
+                        }
+                        outcome.close_window_requested = true;
+                    }
+                    CloseTabOutcome::Cancelled { .. }
+                    | CloseTabOutcome::PreventedLastTab { .. } => {}
+                }
+            }
+        }
+    }
+
+    /// 将指定色彩组作为整组（单条请求）入队至 `pending_new_window_menu_requests` 以移动到新窗口。
+    fn enqueue_move_color_group_to_new_window(
+        &mut self,
+        group_id: WorkspaceNodeId,
+        color_group_id: ColorGroupId,
+    ) {
+        if let Some(group) = self.workspace.root().find_group(group_id) {
+            let group_slot_ids = group.color_group_slot_ids(color_group_id);
+            let Some(&first_slot_id) = group_slot_ids.first() else {
+                return;
+            };
+            let mut content_ids = Vec::new();
+            for &slot_id in &group_slot_ids {
+                if let Some(ids) = self.workspace.collect_slot_content_ids(slot_id) {
+                    content_ids.extend(ids);
+                }
+            }
+            self.pending_new_window_menu_requests
+                .push(NewWindowMenuRequest {
+                    source_window: self.workspace.window_id(),
+                    source_group: group_id,
+                    slot_id: first_slot_id,
+                    content_ids,
+                    color_group_id: Some(color_group_id),
+                    group_slot_ids,
+                });
+        }
     }
 
     fn resolve_add_button_node(&self, node: u64) -> Option<WorkspaceNodeId> {
@@ -6150,6 +6160,7 @@ impl WorkspaceWindowShell {
                         now_ms: self.clock_ms,
                         scale_factor: self.window_scale_factor,
                     });
+                let _ = self.sync_slow_drag_group_preview();
                 return true;
             }
 
@@ -6192,32 +6203,8 @@ impl WorkspaceWindowShell {
                 }
             }
 
-            if session.color_group_id.is_none() {
-                let (slot_pinned, slot_cg) = self
-                    .workspace
-                    .root()
-                    .find_group(session.group_id)
-                    .and_then(|g| g.find_slot(session.slot_id))
-                    .map_or((false, None), |s| (s.pinned, s.color_group_id));
-                let axis = if session.is_vertical {
-                    TabStripMainAxis::Vertical
-                } else {
-                    TabStripMainAxis::Horizontal
-                };
-                self.slow_drag_baseline_slots =
-                    self.capture_slow_drag_baseline_slots(session.group_id, session.is_vertical);
-                self.slow_drag_group_sm = Some(SlowDragGroupStateMachine::new(
-                    session.slot_id,
-                    slot_pinned,
-                    slot_cg,
-                    axis,
-                ));
-            } else {
-                self.slow_drag_group_sm = None;
-                self.slow_drag_baseline_slots.clear();
-            }
-            let _ = self.step_slow_drag_group_preview(session.group_id, pos, session.is_vertical);
             let _ = self.advance_live_drag_step(current_cursor, delegate);
+            let _ = self.sync_slow_drag_group_preview();
             return true;
         }
 
@@ -6232,10 +6219,11 @@ impl WorkspaceWindowShell {
                         now_ms: self.clock_ms,
                         scale_factor: self.window_scale_factor,
                     });
+                let _ = self.sync_slow_drag_group_preview();
                 return true;
             }
-            let _ = self.step_slow_drag_group_preview(session.group_id, pos, session.is_vertical);
             let _ = self.advance_live_drag_step(cursor, delegate);
+            let _ = self.sync_slow_drag_group_preview();
             return true;
         }
 
@@ -6246,11 +6234,7 @@ impl WorkspaceWindowShell {
         let Some(session) = self.tab_drag.take() else {
             return false;
         };
-        self.slow_drag_baseline_slots.clear();
-        let slow_drag_outcome = self
-            .slow_drag_group_sm
-            .take()
-            .and_then(|sm| sm.resolve_drop());
+        self.slow_drag_dwell_timer = None;
         self.group_merge_preview = None;
         self.set_docking_preview_target_with_policy(None, MotionPolicy::disabled());
         self.dock_forbid_cursor_active = false;
@@ -6280,14 +6264,15 @@ impl WorkspaceWindowShell {
             return true;
         }
 
-        let (step, final_windows) = {
+        let (step, final_windows, created_color_group_id) = {
             let mut coord = self
                 .drag_coordinator
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let step = coord.commit_live_tab_drag();
             let final_windows = coord.last_live_windows().map(<[LiveWindowEntry]>::to_vec);
-            (step, final_windows)
+            let created_cg_id = coord.last_created_color_group_id();
+            (step, final_windows, created_cg_id)
         };
         if let Some(windows) = final_windows {
             let self_wid = self.workspace.window_id();
@@ -6332,55 +6317,17 @@ impl WorkspaceWindowShell {
         }
         self.last_live_drag_step = step;
 
-        // 单标签慢拖 `400ms` 自动成组 / 入组 / 出组提交：
-        if session.color_group_id.is_none()
-            && let Some(drop_outcome) = slow_drag_outcome
-        {
-            self.apply_slow_drag_group_commit(session, drop_outcome);
+        // 单一事实源：直接消费 `LiveTabDragSession` 结算出的新建色彩组 ID，禁止二次改树覆盖。
+        if let Some(new_cg_id) = created_color_group_id {
+            let target_group_id = self
+                .workspace
+                .root()
+                .find_slot_group(session.slot_id)
+                .unwrap_or(session.group_id);
+            let _ =
+                self.open_color_group_editor_for(target_group_id, new_cg_id, session.current_pos);
         }
         true
-    }
-
-    fn apply_slow_drag_group_commit(
-        &mut self,
-        session: ShellTabDragSession,
-        drop_outcome: SlowDragDropOutcome,
-    ) {
-        match drop_outcome {
-            SlowDragDropOutcome::FormNewColorGroup { .. } => {
-                let (next_idx, title) = self.workspace.root().find_group(session.group_id).map_or(
-                    (0, "Group 1".to_owned()),
-                    |g| {
-                        let count = g.color_groups.len();
-                        (count, format!("Group {}", count + 1))
-                    },
-                );
-                let presets = TabGroupColor::presets();
-                let color = presets[next_idx % presets.len()];
-                if let Ok(Some(new_cg_id)) = self.workspace.apply_slow_drag_drop_outcome(
-                    session.group_id,
-                    drop_outcome,
-                    title,
-                    color,
-                ) {
-                    let _ = self.open_color_group_editor_for(
-                        session.group_id,
-                        new_cg_id,
-                        session.current_pos,
-                    );
-                }
-            }
-            SlowDragDropOutcome::JoinColorGroup { .. }
-            | SlowDragDropOutcome::LeaveColorGroup { .. } => {
-                let _ = self.workspace.apply_slow_drag_drop_outcome(
-                    session.group_id,
-                    drop_outcome,
-                    "",
-                    TabGroupColor::Blue,
-                );
-            }
-            SlowDragDropOutcome::Reorder { .. } => {}
-        }
     }
 
     fn cancel_shell_drag(&mut self, reason: DragCancelReason) {
@@ -6394,8 +6341,7 @@ impl WorkspaceWindowShell {
                     reason,
                 });
         }
-        self.slow_drag_group_sm = None;
-        self.slow_drag_baseline_slots.clear();
+        self.slow_drag_dwell_timer = None;
         self.group_merge_preview = None;
         self.set_docking_preview_target_with_policy(None, MotionPolicy::disabled());
         self.dock_forbid_cursor_active = false;
@@ -6780,6 +6726,8 @@ impl WorkspaceWindowShell {
                         source_group: group_id,
                         slot_id,
                         content_ids,
+                        color_group_id: None,
+                        group_slot_ids: Vec::new(),
                     });
             }
             ShellContextAction::MoveTabToGroup {
@@ -6946,22 +6894,7 @@ impl WorkspaceWindowShell {
                 group_id,
                 color_group_id,
             } => {
-                if let Some(group) = self.workspace.root().find_group(group_id) {
-                    let window_id = self.workspace.window_id();
-                    for slot_id in group.color_group_slot_ids(color_group_id) {
-                        let content_ids = self
-                            .workspace
-                            .collect_slot_content_ids(slot_id)
-                            .unwrap_or_default();
-                        self.pending_new_window_menu_requests
-                            .push(NewWindowMenuRequest {
-                                source_window: window_id,
-                                source_group: group_id,
-                                slot_id,
-                                content_ids,
-                            });
-                    }
-                }
+                self.enqueue_move_color_group_to_new_window(group_id, color_group_id);
             }
             ShellContextAction::CloseAllTabsInColorGroup {
                 group_id,
@@ -7776,6 +7709,7 @@ mod tests {
         can_organize: bool,
         organized_groups: Vec<WorkspaceNodeId>,
         titles: FxHashMap<ContentId, String>,
+        next_content_id: u64,
     }
 
     impl FlyoutTestDelegate {
@@ -7796,6 +7730,7 @@ mod tests {
                 can_organize,
                 organized_groups: Vec::new(),
                 titles,
+                next_content_id: 9000,
             }
         }
     }
@@ -7816,6 +7751,12 @@ mod tests {
             _ctx: &WorkspaceContentRenderContext,
             _ui: &mut ViewBuilder<'_>,
         ) {
+        }
+
+        fn create_default_content(&mut self) -> Option<ContentId> {
+            let id = ContentId::new(self.next_content_id);
+            self.next_content_id += 1;
+            Some(id)
         }
 
         fn can_organize_tabs(&self) -> bool {
@@ -8916,20 +8857,27 @@ mod tests {
             &mut ctx,
             &mut delegate,
         );
-        // 刚进入中心区未满 400ms：尚无成组色环预览（垂直标签栏已彻底移除 2px 插入线）。
+        // 刚进入中心区未满 400ms：尚无成组色环预览，但应已上报剩余等待毫秒数。
         assert!(shell.group_merge_preview().is_none());
+        assert!(
+            shell
+                .slow_drag_remaining_dwell_ms()
+                .is_some_and(|ms| ms > 0)
+        );
 
-        // 推进 450ms：进入成组预览态（色环与预设组色 1:1 对齐）。
+        // 推进 450ms：进入双标签成组预览态（色环与预设组色 1:1 对齐）。
         ctx.time = 1.45;
         let _ = shell.handle_event(&AppEvent::Tick { dt: 0.45 }, &mut ctx, &mut delegate);
         let preview = shell
             .group_merge_preview()
             .expect("must enter group_merge_preview after 400ms");
-        assert_eq!(preview.0, slots[1].raw());
+        assert_eq!(preview.dragged_slot_id, slots[0].raw());
+        assert_eq!(preview.target_slot_id, slots[1].raw());
         assert_eq!(
-            preview.1,
+            preview.rgba,
             TabGroupColor::presets()[0].rgba(shell.is_dark_mode())
         );
+        assert_eq!(shell.slow_drag_remaining_dwell_ms(), Some(0));
 
         // 松手自动建组并立即弹出内联命名与 9 色编辑气泡。
         let _ = shell.handle_event(
@@ -8974,6 +8922,287 @@ mod tests {
                 .color_groups
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn multi_window_bridge_mode_syncs_dual_tab_preview_without_short_circuit() {
+        let (mut shell, gid, slots) = make_shell_with_tabs(3);
+        let mut delegate = FlyoutTestDelegate::new(false);
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        let shared_coord = Arc::new(Mutex::new(WorkspaceDragCoordinator::new()));
+        shell = shell.with_shared_drag_coordinator(Arc::clone(&shared_coord));
+        shell.set_drag_bridge_mode(WorkspaceShellDragBridgeMode::MultiWindowHostBridge);
+        shell.set_vertical_tabs(true);
+        let strip_rect = Rect::new(0.0, 0.0, 220.0, 600.0);
+        shell.strip_rects.insert(gid, strip_rect);
+        let group = shell.workspace().root().find_group(gid).expect("group");
+        let items = shell.build_tab_items(group, &delegate);
+        let v_layout = VerticalTabStripLayout::compute(
+            strip_rect, &items, 0.0, true, false, false, true, true, false,
+        );
+        let s0_rect = v_layout.tab_rects[0];
+        let s1_rect = v_layout.tab_rects[1];
+        shell.last_vertical_strip_layout = Some(v_layout);
+        let bounds = LayoutRect::new(0.0, 0.0, 1280.0, 800.0);
+        let entry = shell.live_window_entry(bounds);
+
+        let card0 = workspace_tab_card_node(shell.group_node_key(gid), slots[0].raw());
+        let start_pos = Vec2::new(
+            s0_rect.origin.x + 40.0,
+            s0_rect.origin.y + s0_rect.size.y * 0.5,
+        );
+        let target_center = Vec2::new(
+            s1_rect.origin.x + 40.0,
+            s1_rect.origin.y + s1_rect.size.y * 0.5,
+        );
+
+        ctx.time = 1.0;
+        let _ = shell.handle_event(
+            &AppEvent::PointerDown {
+                pos: start_pos,
+                target: Some(card0),
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let _ = shell.handle_event(
+            &AppEvent::PointerMove {
+                pos: target_center,
+                hovered: None,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(
+            shell
+                .drain_drag_commands()
+                .iter()
+                .any(|c| matches!(c, WorkspaceShellDragCommand::Begin { .. }))
+        );
+
+        // 模拟多窗宿主接管 LiveTabDragSession 并推进至 450ms 武装双标签预览。
+        {
+            let mut coord = shared_coord.lock().expect("coord lock");
+            let params = LiveTabDragStartParams {
+                source_window: shell.workspace().window_id(),
+                slot_id: slots[0],
+                press_cursor: Point2D::new(f64::from(start_pos.x), f64::from(start_pos.y)),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: shell.workspace().window_id().raw().saturating_add(1),
+            };
+            let _ = coord.begin_live_tab_drag(
+                vec![entry],
+                params,
+                shell.workspace().policy().drag.clone(),
+                1000,
+                1.0,
+            );
+            let _ = coord.update_live_tab_drag_at(
+                Point2D::new(f64::from(target_center.x), f64::from(target_center.y)),
+                WorkspaceDragModifiers::default(),
+                1000,
+            );
+            let _ = coord.update_live_tab_drag_at(
+                Point2D::new(f64::from(target_center.x), f64::from(target_center.y)),
+                WorkspaceDragModifiers::default(),
+                1450,
+            );
+        }
+
+        // 在 MultiWindowHostBridge 模式下 PointerMove / Tick 必须镜像双标签预览，严禁短路跳过。
+        ctx.time = 1.45;
+        let _ = shell.handle_event(
+            &AppEvent::PointerMove {
+                pos: target_center,
+                hovered: None,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let preview = shell
+            .group_merge_preview()
+            .expect("MultiWindowHostBridge must mirror dual-tab group_merge_preview");
+        assert_eq!(preview.dragged_slot_id, slots[0].raw());
+        assert_eq!(preview.target_slot_id, slots[1].raw());
+        assert_eq!(
+            preview.rgba,
+            TabGroupColor::presets()[0].rgba(shell.is_dark_mode())
+        );
+    }
+
+    #[test]
+    fn slow_drag_stationary_dwell_schedules_timer_and_lights_up_preview() {
+        let (mut shell, gid, slots) = make_shell_with_tabs(3);
+        let mut delegate = FlyoutTestDelegate::new(false);
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        shell.set_vertical_tabs(true);
+        let strip_rect = Rect::new(0.0, 0.0, 220.0, 600.0);
+        shell.strip_rects.insert(gid, strip_rect);
+        let group = shell.workspace().root().find_group(gid).expect("group");
+        let items = shell.build_tab_items(group, &delegate);
+        let v_layout = VerticalTabStripLayout::compute(
+            strip_rect, &items, 0.0, true, false, false, true, true, false,
+        );
+        let s0_rect = v_layout.tab_rects[0];
+        let s1_rect = v_layout.tab_rects[1];
+        shell.last_vertical_strip_layout = Some(v_layout);
+
+        let card0 = workspace_tab_card_node(shell.group_node_key(gid), slots[0].raw());
+        let start_pos = Vec2::new(
+            s0_rect.origin.x + 40.0,
+            s0_rect.origin.y + s0_rect.size.y * 0.5,
+        );
+        let target_center = Vec2::new(
+            s1_rect.origin.x + 40.0,
+            s1_rect.origin.y + s1_rect.size.y * 0.5,
+        );
+
+        ctx.time = 2.0;
+        let _ = shell.handle_event(
+            &AppEvent::PointerDown {
+                pos: start_pos,
+                target: Some(card0),
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        let _ = shell.handle_event(
+            &AppEvent::PointerMove {
+                pos: target_center,
+                hovered: None,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(shell.group_merge_preview().is_none());
+        let rem = shell
+            .slow_drag_remaining_dwell_ms()
+            .expect("must report remaining dwell ms when hovering center zone");
+        assert!(rem > 0 && rem <= 400);
+        assert!(shell.slow_drag_dwell_timer.is_some());
+
+        // 模拟定时器到期唤醒（鼠标完全静止无新 PointerMove）。
+        ctx.time = 2.0 + (rem as f64) / 1000.0;
+        let tick_out = shell.handle_event(
+            &AppEvent::Tick {
+                dt: (rem as f32) / 1000.0,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(tick_out.dirty.contains(DirtyFlags::PAINT));
+        let preview = shell
+            .group_merge_preview()
+            .expect("stationary dwell wake must light up dual-tab preview");
+        assert_eq!(preview.dragged_slot_id, slots[0].raw());
+        assert_eq!(preview.target_slot_id, slots[1].raw());
+        assert!(shell.slow_drag_dwell_timer.is_none());
+    }
+
+    #[test]
+    fn color_group_editor_all_five_edge_menu_actions_dispatch_real_callbacks() {
+        let mut delegate = FlyoutTestDelegate::new(false);
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+
+        // 1. NewTabInGroup
+        let (mut shell, gid, slots) = make_shell_with_tabs(2);
+        let cg_id = shell
+            .workspace_mut()
+            .create_color_group(gid, &[slots[0]], "Work", TabGroupColor::Blue)
+            .expect("cg");
+        assert!(shell.open_color_group_editor_for(gid, cg_id, Vec2::new(60.0, 60.0)));
+        let _ = shell.handle_event(
+            &AppEvent::Click {
+                node: shell.color_group_editor_new_tab_key(),
+                pos: Vec2::new(80.0, 120.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(!shell.has_open_color_group_editor());
+        let g = shell.workspace().root().find_group(gid).expect("group");
+        assert_eq!(g.slots.len(), 3);
+        assert_eq!(g.color_group_slot_ids(cg_id).len(), 2);
+
+        // 2. MoveGroupToNewWindow
+        assert!(shell.open_color_group_editor_for(gid, cg_id, Vec2::new(60.0, 60.0)));
+        let _ = shell.handle_event(
+            &AppEvent::Click {
+                node: shell.color_group_editor_move_to_new_window_key(),
+                pos: Vec2::new(80.0, 120.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(!shell.has_open_color_group_editor());
+        let reqs = shell.drain_new_window_menu_requests();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].color_group_id, Some(cg_id));
+        assert_eq!(reqs[0].group_slot_ids.len(), 2);
+        assert_eq!(reqs[0].content_ids.len(), 2);
+
+        // 3. Ungroup
+        assert!(shell.open_color_group_editor_for(gid, cg_id, Vec2::new(60.0, 60.0)));
+        let _ = shell.handle_event(
+            &AppEvent::Click {
+                node: shell.color_group_editor_ungroup_key(),
+                pos: Vec2::new(80.0, 120.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(!shell.has_open_color_group_editor());
+        let g = shell.workspace().root().find_group(gid).expect("group");
+        assert!(g.color_groups.is_empty());
+        assert_eq!(g.slots.len(), 3);
+
+        // 4. CloseGroupTabs
+        let cg_close = shell
+            .workspace_mut()
+            .create_color_group(gid, &[slots[0]], "Temp", TabGroupColor::Green)
+            .expect("cg_close");
+        assert!(shell.open_color_group_editor_for(gid, cg_close, Vec2::new(60.0, 60.0)));
+        let _ = shell.handle_event(
+            &AppEvent::Click {
+                node: shell.color_group_editor_close_group_key(),
+                pos: Vec2::new(80.0, 120.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(!shell.has_open_color_group_editor());
+        let g = shell.workspace().root().find_group(gid).expect("group");
+        assert!(g.color_groups.is_empty());
+        assert_eq!(g.slots.len(), 2);
+
+        // 5. DeleteGroup
+        let cg_del = shell
+            .workspace_mut()
+            .create_color_group(gid, &[slots[1]], "Trash", TabGroupColor::Red)
+            .expect("cg_del");
+        assert!(shell.open_color_group_editor_for(gid, cg_del, Vec2::new(60.0, 60.0)));
+        let _ = shell.handle_event(
+            &AppEvent::Click {
+                node: shell.color_group_editor_delete_group_key(),
+                pos: Vec2::new(80.0, 120.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(!shell.has_open_color_group_editor());
+        let g = shell.workspace().root().find_group(gid).expect("group");
+        assert!(g.color_groups.is_empty());
+        assert_eq!(g.slots.len(), 1);
     }
 
     #[test]

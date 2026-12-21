@@ -12,16 +12,15 @@ use unbound_gpu::data::{
 };
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
-    CursorKind, FocusId, FocusNode, FocusScope, HitRegion, ScopeId, TextInputMode,
+    CursorKind, FocusId, FocusNode, FocusScope, HitLayer, HitRegion, ScopeId, TextInputMode,
 };
 use unbound_math::{Rect, Vec2, f16};
 use unbound_text::SpanColor;
 use unbound_theme::{CornerRole, TabSizingSettings, TabWidthModePreference, Token};
+use unbound_workspace::TabGroupColor;
 
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{OverlayMotionKind, ResolvedOverlayMotion};
-#[cfg(test)]
-use crate::primitive::curve_stroke;
 use crate::primitive::{
     glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, outset_outline, surface,
 };
@@ -714,28 +713,28 @@ pub const fn workspace_color_group_edit_node(group_key: u64, color_group_id: u64
 /// 色彩组内置 Fluent 2 语义色盘预设数量（9 色）。
 pub const WORKSPACE_COLOR_GROUP_PALETTE_LEN: usize = 9;
 
-/// 按 Edge / Fluent 2 双主题语义色盘返回第 `index` 个预设色（与 `TabGroupColor::presets()` 严格对齐）。
+/// 按 Edge / Fluent 2 双主题语义色盘返回第 `index` 个预设色（直接委托 `TabGroupColor::presets()` 单一事实源）。
 #[must_use]
 pub const fn workspace_color_group_preset_rgba(index: usize, dark_mode: bool) -> [u8; 4] {
-    match (index % WORKSPACE_COLOR_GROUP_PALETTE_LEN, dark_mode) {
-        (0, false) => [0x00, 0x67, 0xC0, 0xFF],
-        (0, true) => [0x60, 0xCD, 0xFF, 0xFF],
-        (1, false) => [0x03, 0x83, 0x87, 0xFF],
-        (1, true) => [0x4C, 0xC2, 0xC6, 0xFF],
-        (2, false) => [0x0F, 0x7B, 0x0F, 0xFF],
-        (2, true) => [0x6C, 0xCB, 0x5F, 0xFF],
-        (3, false) => [0x9D, 0x5D, 0x00, 0xFF],
-        (3, true) => [0xFC, 0xE1, 0x00, 0xFF],
-        (4, false) => [0xCA, 0x50, 0x10, 0xFF],
-        (4, true) => [0xF7, 0x8A, 0x4E, 0xFF],
-        (5, false) => [0xC4, 0x2B, 0x1C, 0xFF],
-        (5, true) => [0xFF, 0x99, 0xA4, 0xFF],
-        (6, false) => [0x87, 0x64, 0xB8, 0xFF],
-        (6, true) => [0xC2, 0x9F, 0xF0, 0xFF],
-        (7, false) => [0xC2, 0x39, 0xB3, 0xFF],
-        (7, true) => [0xF2, 0x86, 0xE2, 0xFF],
-        (_, false) => [0x5D, 0x5A, 0x58, 0xFF],
-        (_, true) => [0xA1, 0x9F, 0x9D, 0xFF],
+    TabGroupColor::presets()[index % WORKSPACE_COLOR_GROUP_PALETTE_LEN].rgba(dark_mode)
+}
+
+/// 慢拖成组预览契约：同时标注被拖标签与目标标签，并以同一语义色绘制 `2px` 高亮边框。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkspaceGroupMergePreview {
+    /// 正在拖拽的源标签槽位 ID。
+    pub dragged_slot_id: u64,
+    /// 被悬停的目标标签槽位 ID。
+    pub target_slot_id: u64,
+    /// 即将创建的新组色或目标已有组的 RGBA8 颜色。
+    pub rgba: [u8; 4],
+}
+
+impl WorkspaceGroupMergePreview {
+    /// 判断指定槽位是否属于当前双 Tab 合并预览对象。
+    #[must_use]
+    pub const fn matches_slot(self, slot_id: u64) -> bool {
+        self.dragged_slot_id == slot_id || self.target_slot_id == slot_id
     }
 }
 
@@ -1115,7 +1114,8 @@ impl WorkspaceTabStripLayout {
         for (index, item) in items.iter().enumerate() {
             if let Some(run) = color_runs.get(next_run_idx) {
                 if run.first_index == index {
-                    let raw_header = Rect::new(x_cursor, pill_y, run.header_width, pill_h);
+                    let header_y = if run.tag.collapsed { pill_y } else { card_y };
+                    let raw_header = Rect::new(x_cursor, header_y, run.header_width, pill_h);
                     let vis_header = raw_header.intersect(&viewport_rect);
                     color_group_headers.push(ColorGroupHeaderLayout {
                         color_group_id: run.tag.color_group_id,
@@ -1818,8 +1818,8 @@ pub struct WorkspaceTabStripWidget {
     pub opacity: f32,
     /// 当前是否被上层 `WindowContentOverlay` 或模态框屏蔽底层交互。
     pub interaction_blocked: bool,
-    /// 慢拖成组 400ms 预览态的目标槽位与预分配组色 `(slot_id, rgba)`。
-    pub group_merge_preview: Option<(u64, [u8; 4])>,
+    /// 慢拖成组 400ms 预览态的双标签与预分配组色契约（同时框住被拖与目标槽位）。
+    pub group_merge_preview: Option<WorkspaceGroupMergePreview>,
     /// 当前指针悬停的标签栏操作按钮节点键（供 `+` / `v` / 溢出按钮复用共享悬停态）。
     pub hovered_action_node: Option<u64>,
     /// 当前指针按下的标签栏操作按钮节点键（供 `+` / `v` / 溢出按钮复用共享按压态）。
@@ -2210,6 +2210,18 @@ impl UiWidget for WorkspaceTabStripWidget {
                 header_z,
                 opacity,
             ));
+            // 展开态药丸右侧顶角与顶部 2px 连续组色条无缝衔接，形成 Edge 式连贯组帽。
+            if !header.collapsed && h_rect.size.x > pill_radius {
+                let cap_w = pill_radius.min(h_rect.size.x);
+                let cap_h = (WORKSPACE_COLOR_GROUP_BAR_HEIGHT + 2.0).min(h_rect.size.y);
+                out.primitives.push(rgba_surface(
+                    Rect::new(h_rect.max().x - cap_w, h_rect.origin.y, cap_w, cap_h),
+                    0.5,
+                    header.rgba,
+                    header_z,
+                    opacity,
+                ));
+            }
 
             // 折叠态包含激活标签时在药丸外缘叠加高对比度轮廓与 2px 底缘强调条。
             if header.collapsed && header.contains_active {
@@ -2366,15 +2378,32 @@ impl UiWidget for WorkspaceTabStripWidget {
                 opacity,
             ));
 
-            // 慢拖成组 400ms 目标预览色环轮廓。
-            if let Some((preview_slot, preview_rgba)) = self.group_merge_preview
-                && preview_slot == item.slot_id
+            // 激活态且处于展开色彩组内时，在标签卡片外缘叠加极轻的组色融合轮廓与顶部衔接线，强化组归属与边界区分。
+            if item.active
+                && let Some(ref cg) = item.color_group
+                && !cg.collapsed
+            {
+                let soft_border = [cg.rgba[0], cg.rgba[1], cg.rgba[2], 140];
+                out.primitives.push(rgba_outlined(
+                    card_rect,
+                    TAB_SHELL_CORNER_RADIUS,
+                    [0, 0, 0, 0],
+                    soft_border,
+                    1.0,
+                    card_z.saturating_add(4),
+                    opacity,
+                ));
+            }
+
+            // 慢拖成组 400ms 双标签预览色环轮廓（同时框住被拖与目标槽位）。
+            if let Some(preview) = self.group_merge_preview
+                && preview.matches_slot(item.slot_id)
             {
                 out.primitives.push(rgba_outlined(
                     card_rect,
                     TAB_SHELL_CORNER_RADIUS,
-                    [preview_rgba[0], preview_rgba[1], preview_rgba[2], 32],
-                    preview_rgba,
+                    [preview.rgba[0], preview.rgba[1], preview.rgba[2], 32],
+                    preview.rgba,
                     2.0,
                     card_z.saturating_add(6),
                     opacity,
@@ -3349,8 +3378,93 @@ impl UiWidget for WorkspaceContentOverlayScrim {
 /// 标签色彩组编辑气泡宽度（dp）。
 pub const COLOR_GROUP_EDITOR_POPOVER_WIDTH: f32 = 248.0;
 
-/// 标签色彩组编辑气泡高度（dp）。
-pub const COLOR_GROUP_EDITOR_POPOVER_HEIGHT: f32 = 176.0;
+/// 标签色彩组编辑气泡高度（dp，覆盖输入框 + 9 色双环色板 + 5 项 Edge 菜单与双分割线）。
+pub const COLOR_GROUP_EDITOR_POPOVER_HEIGHT: f32 = 268.0;
+
+/// 色彩组编辑浮层（Edge 风格组菜单）的声明式动作枚举。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ColorGroupEditorAction {
+    /// 在当前组内新建标签页。
+    NewTabInGroup,
+    /// 取消组合（保留成员标签页，解散分组）。
+    Ungroup,
+    /// 关闭分组内全部标签页。
+    CloseGroupTabs,
+    /// 将整个分组移动到新窗口。
+    MoveGroupToNewWindow,
+    /// 删除分组（移除分组及成员）。
+    DeleteGroup,
+}
+
+impl ColorGroupEditorAction {
+    /// 返回全部 5 个菜单动作的 Edge 展示顺序。
+    #[must_use]
+    pub const fn all() -> [Self; 5] {
+        [
+            Self::NewTabInGroup,
+            Self::Ungroup,
+            Self::CloseGroupTabs,
+            Self::MoveGroupToNewWindow,
+            Self::DeleteGroup,
+        ]
+    }
+
+    /// 返回动作对应的确定性节点键。
+    #[must_use]
+    pub const fn node_key(self, base_key: u64) -> u64 {
+        match self {
+            Self::NewTabInGroup => workspace_color_group_editor_new_tab_node(base_key),
+            Self::Ungroup => workspace_color_group_editor_ungroup_node(base_key),
+            Self::CloseGroupTabs => workspace_color_group_editor_close_group_node(base_key),
+            Self::MoveGroupToNewWindow => {
+                workspace_color_group_editor_move_to_new_window_node(base_key)
+            }
+            Self::DeleteGroup => workspace_color_group_editor_delete_group_node(base_key),
+        }
+    }
+
+    /// 将命中的节点键反向解析为对应的菜单动作。
+    #[must_use]
+    pub const fn from_node_key(base_key: u64, node_key: u64) -> Option<Self> {
+        if node_key == workspace_color_group_editor_new_tab_node(base_key) {
+            Some(Self::NewTabInGroup)
+        } else if node_key == workspace_color_group_editor_ungroup_node(base_key) {
+            Some(Self::Ungroup)
+        } else if node_key == workspace_color_group_editor_close_group_node(base_key) {
+            Some(Self::CloseGroupTabs)
+        } else if node_key == workspace_color_group_editor_move_to_new_window_node(base_key) {
+            Some(Self::MoveGroupToNewWindow)
+        } else if node_key == workspace_color_group_editor_delete_group_node(base_key) {
+            Some(Self::DeleteGroup)
+        } else {
+            None
+        }
+    }
+
+    /// 返回菜单动作的英文展示与无障碍标签。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NewTabInGroup => "New tab in group",
+            Self::Ungroup => "Ungroup",
+            Self::CloseGroupTabs => "Close group tabs",
+            Self::MoveGroupToNewWindow => "Move group to new window",
+            Self::DeleteGroup => "Delete group",
+        }
+    }
+
+    /// 返回菜单动作对应的单色 `FluentIcon` 矢量图标（遵循 ADR-0078 图标色彩红线）。
+    #[must_use]
+    pub const fn icon(self) -> FluentIcon {
+        match self {
+            Self::NewTabInGroup => FluentIcon::Plus,
+            Self::Ungroup => FluentIcon::Ungroup,
+            Self::CloseGroupTabs => FluentIcon::Close,
+            Self::MoveGroupToNewWindow => FluentIcon::ExternalLink,
+            Self::DeleteGroup => FluentIcon::Delete,
+        }
+    }
+}
 
 /// 生成色彩组编辑气泡 `OverlaySurface` 的确定性节点键。
 #[must_use]
@@ -3376,10 +3490,28 @@ pub const fn workspace_color_group_editor_ungroup_node(base_key: u64) -> u64 {
     base_key ^ 0x4347_4555_0000_0003u64
 }
 
-/// 生成色彩组编辑气泡「关闭整组（Close Group）」动作行的确定性节点键。
+/// 生成色彩组编辑气泡「关闭整组（Close group tabs）」动作行的确定性节点键。
 #[must_use]
 pub const fn workspace_color_group_editor_close_group_node(base_key: u64) -> u64 {
     base_key ^ 0x4347_4543_0000_0004u64
+}
+
+/// 生成色彩组编辑气泡「在组中新建标签页（New tab in group）」动作行的确定性节点键。
+#[must_use]
+pub const fn workspace_color_group_editor_new_tab_node(base_key: u64) -> u64 {
+    base_key ^ 0x4347_454E_0000_0005u64
+}
+
+/// 生成色彩组编辑气泡「移动到新窗口（Move group to new window）」动作行的确定性节点键。
+#[must_use]
+pub const fn workspace_color_group_editor_move_to_new_window_node(base_key: u64) -> u64 {
+    base_key ^ 0x4347_454D_0000_0006u64
+}
+
+/// 生成色彩组编辑气泡「删除组（Delete group）」动作行的确定性节点键。
+#[must_use]
+pub const fn workspace_color_group_editor_delete_group_node(base_key: u64) -> u64 {
+    base_key ^ 0x4347_4544_0000_0007u64
 }
 
 /// 标签色彩组编辑气泡的精确布局几何。
@@ -3393,13 +3525,35 @@ pub struct ColorGroupEditorPopoverGeometry {
     pub swatch_rects: [Rect; WORKSPACE_COLOR_GROUP_PALETTE_LEN],
     /// 色板下方 1px 分割线矩形。
     pub divider_rect: Rect,
+    /// 「New tab in group」操作按钮矩形。
+    pub new_tab_rect: Rect,
     /// 「Ungroup」操作按钮矩形。
     pub ungroup_rect: Rect,
-    /// 「Close Group」操作按钮矩形。
+    /// 「Close group tabs」操作按钮矩形。
     pub close_group_rect: Rect,
+    /// 「Move group to new window」操作按钮矩形。
+    pub move_to_new_window_rect: Rect,
+    /// 「Delete group」上方 1px 分割线矩形。
+    pub delete_divider_rect: Rect,
+    /// 「Delete group」操作按钮矩形。
+    pub delete_group_rect: Rect,
 }
 
-/// Edge 风格标签色彩组内联编辑气泡控件（名称输入 + 9 色色板 + 取消分组/关闭整组）。
+impl ColorGroupEditorPopoverGeometry {
+    /// 返回指定菜单动作对应的按钮热区矩形。
+    #[must_use]
+    pub const fn action_rect(&self, action: ColorGroupEditorAction) -> Rect {
+        match action {
+            ColorGroupEditorAction::NewTabInGroup => self.new_tab_rect,
+            ColorGroupEditorAction::Ungroup => self.ungroup_rect,
+            ColorGroupEditorAction::CloseGroupTabs => self.close_group_rect,
+            ColorGroupEditorAction::MoveGroupToNewWindow => self.move_to_new_window_rect,
+            ColorGroupEditorAction::DeleteGroup => self.delete_group_rect,
+        }
+    }
+}
+
+/// Edge 风格标签色彩组内联编辑气泡控件（名称输入 + 9 色双环色板 + 5 项组管理动作）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColorGroupEditorPopoverWidget {
     /// 派生确定性子热区键的基准键。
@@ -3461,7 +3615,7 @@ impl ColorGroupEditorPopoverWidget {
         let input_rect = Rect::new(bounds.origin.x + pad, bounds.origin.y + pad, inner_w, 30.0);
 
         let swatch_y = input_rect.max().y + 12.0;
-        let swatch_size = 18.0;
+        let swatch_size = 20.0;
         let swatch_gap =
             ((inner_w - swatch_size * WORKSPACE_COLOR_GROUP_PALETTE_LEN as f32) / 8.0).max(4.0);
         let mut swatch_rects = [Rect::ZERO; WORKSPACE_COLOR_GROUP_PALETTE_LEN];
@@ -3476,26 +3630,33 @@ impl ColorGroupEditorPopoverWidget {
             inner_w,
             1.0,
         );
-        let ungroup_rect = Rect::new(
-            bounds.origin.x + 8.0,
-            divider_rect.max().y + 6.0,
-            w - 16.0,
-            30.0,
+        let row_x = bounds.origin.x + 8.0;
+        let row_w = w - 16.0;
+        let row_h = 30.0;
+        let new_tab_rect = Rect::new(row_x, divider_rect.max().y + 6.0, row_w, row_h);
+        let ungroup_rect = Rect::new(row_x, new_tab_rect.max().y + 2.0, row_w, row_h);
+        let close_group_rect = Rect::new(row_x, ungroup_rect.max().y + 2.0, row_w, row_h);
+        let move_to_new_window_rect =
+            Rect::new(row_x, close_group_rect.max().y + 2.0, row_w, row_h);
+        let delete_divider_rect = Rect::new(
+            bounds.origin.x + pad,
+            move_to_new_window_rect.max().y + 5.0,
+            inner_w,
+            1.0,
         );
-        let close_group_rect = Rect::new(
-            bounds.origin.x + 8.0,
-            ungroup_rect.max().y + 2.0,
-            w - 16.0,
-            30.0,
-        );
+        let delete_group_rect = Rect::new(row_x, delete_divider_rect.max().y + 5.0, row_w, row_h);
 
         ColorGroupEditorPopoverGeometry {
             bounds,
             input_rect,
             swatch_rects,
             divider_rect,
+            new_tab_rect,
             ungroup_rect,
             close_group_rect,
+            move_to_new_window_rect,
+            delete_divider_rect,
+            delete_group_rect,
         }
     }
 }
@@ -3540,14 +3701,38 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
         let mut a11y = Vec::new();
         let mut focus_order = Vec::new();
 
-        // 1. 名称输入区。
+        // 0. 弹窗外壳背景命中区与浅色可见 1px 边框 + 柔和底部阴影分层，避免纯白弹窗融进白底编辑器。
+        hits.push(HitRegion::new(
+            overlay_key,
+            HitLayer::TransientPopup,
+            0,
+            geom.bounds,
+        ));
+        let shadow_rect = Rect::new(
+            geom.bounds.origin.x,
+            geom.bounds.origin.y + 3.0,
+            geom.bounds.size.x,
+            geom.bounds.size.y,
+        );
+        primitives.push(rgba_surface(shadow_rect, 8.0, [0, 0, 0, 22], 0, 1.0));
+        primitives.push(outlined(
+            geom.bounds,
+            8.0,
+            Token::NONE,
+            Token::DIVIDER,
+            1.0,
+            0.0,
+            1,
+        ));
+
+        // 1. 名称输入区（聚焦态 1.5px 强调边框，保持编辑态清晰）。
         let input_key = workspace_color_group_editor_input_node(self.base_key);
         primitives.push(outlined(
             geom.input_rect,
             6.0,
             Token::SURFACE_SUNKEN,
             Token::ACCENT,
-            1.2,
+            1.5,
             0.0,
             1,
         ));
@@ -3599,29 +3784,31 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
                 ])),
         ));
 
-        // 2. 9 色 Fluent 语义色块行。
+        // 2. 9 色 Fluent 语义色块行（选中态采用 Edge 双环式：1.5px 外对比环 + 2px 底色隔环 + 内实心色圆）。
         for (idx, &swatch_r) in geom.swatch_rects.iter().enumerate() {
             let rgba = workspace_color_group_preset_rgba(idx, self.dark_mode);
             let sw_key = workspace_color_group_editor_swatch_node(self.base_key, idx);
-            primitives.push(rgba_surface(swatch_r, swatch_r.size.x * 0.5, rgba, 1, 1.0));
             if idx == self.selected_color_index {
                 primitives.push(outlined(
                     swatch_r,
                     swatch_r.size.x * 0.5,
-                    Token::NONE,
+                    Token::OVERLAY_BG, // overlay-hygiene-ok: 双环色块隔环底色，非浮层背景
                     Token::TEXT_PRIMARY,
                     1.5,
                     0.0,
                     2,
                 ));
-                let fg = workspace_color_group_contrast_fg(rgba);
-                let dot_r = Rect::new(
-                    swatch_r.origin.x + (swatch_r.size.x - 6.0) * 0.5,
-                    swatch_r.origin.y + (swatch_r.size.y - 6.0) * 0.5,
-                    6.0,
-                    6.0,
+                let ring_inset = 3.5;
+                let inner_size = (swatch_r.size.x - ring_inset * 2.0).max(4.0);
+                let inner_r = Rect::new(
+                    swatch_r.origin.x + ring_inset,
+                    swatch_r.origin.y + ring_inset,
+                    inner_size,
+                    inner_size,
                 );
-                primitives.push(rgba_surface(dot_r, 3.0, fg, 3, 1.0));
+                primitives.push(rgba_surface(inner_r, inner_size * 0.5, rgba, 3, 1.0));
+            } else {
+                primitives.push(rgba_surface(swatch_r, swatch_r.size.x * 0.5, rgba, 1, 1.0));
             }
             hits.push(
                 HitRegion::new(sw_key, unbound_input::HitLayer::TransientPopup, 3, swatch_r)
@@ -3641,24 +3828,17 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
             ));
         }
 
-        // 3. 分割线与底部动作项（Ungroup / Close Group）。
+        // 3. 分割线与 Edge 风格 5 项动作菜单（单色 FluentIcon，遵循 ADR-0078）。
         primitives.push(surface(geom.divider_rect, 0.0, Token::DIVIDER, 1));
-        for (action_key, action_rect, label, icon, color) in [
-            (
-                workspace_color_group_editor_ungroup_node(self.base_key),
-                geom.ungroup_rect,
-                "Ungroup",
-                FluentIcon::Unpin,
-                Token::TEXT_PRIMARY,
-            ),
-            (
-                workspace_color_group_editor_close_group_node(self.base_key),
-                geom.close_group_rect,
-                "Close Group",
-                FluentIcon::Close,
-                Token::ERROR,
-            ),
-        ] {
+        primitives.push(surface(geom.delete_divider_rect, 0.0, Token::DIVIDER, 1));
+        for action in ColorGroupEditorAction::all() {
+            let action_key = action.node_key(self.base_key);
+            let action_rect = geom.action_rect(action);
+            let color = if action == ColorGroupEditorAction::DeleteGroup {
+                Token::ERROR
+            } else {
+                Token::TEXT_PRIMARY
+            };
             let icon_r = Rect::new(
                 action_rect.origin.x + 8.0,
                 action_rect.origin.y + (action_rect.size.y - 14.0) * 0.5,
@@ -3666,7 +3846,7 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
                 14.0,
             );
             icons.push(IconDrawCommand::centered(
-                IconSource::fluent(icon),
+                IconSource::fluent(action.icon()),
                 icon_r,
                 14.0,
                 IconRenderOptions::new(color).with_z(2),
@@ -3678,7 +3858,7 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
                 action_rect.size.y,
             );
             let shaped_lbl = text_ctx.shape_line_ellipsized(
-                label,
+                action.label(),
                 lbl_r,
                 12.0,
                 400,
@@ -3698,7 +3878,7 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
             focus_order.push(action_key);
             a11y.push((
                 action_key,
-                A11yNode::new(Role::Button, label.to_owned(), action_rect).clickable(),
+                A11yNode::new(Role::Button, action.label().to_owned(), action_rect).clickable(),
             ));
         }
 
@@ -4370,9 +4550,13 @@ mod tests {
         assert!((bar_rect.origin.x - header_x).abs() < 0.5);
         assert!((bar_rect.max().x - last_member_right).abs() < 0.5);
 
-        // 慢拖成组 400ms 预览态应发射 2px 组色轮廓环。
+        // 慢拖成组 400ms 双标签预览态应同时为被拖与目标槽位发射 2px 组色轮廓环。
         let mut widget = WorkspaceTabStripWidget::embedded(77, items);
-        widget.group_merge_preview = Some((3, light_blue));
+        widget.group_merge_preview = Some(WorkspaceGroupMergePreview {
+            dragged_slot_id: 2,
+            target_slot_id: 3,
+            rgba: light_blue,
+        });
         let mut engine = unbound_text::TextEngine::new();
         let mut cache = unbound_text::GlyphCache::new();
         let mut ctx = TextCtx {
@@ -4384,11 +4568,43 @@ mod tests {
         };
         let out = widget.emit_laid_out(77, bounds, ControlState::default(), &(), &mut ctx);
         let packed_blue = pack_rgba8(light_blue);
-        assert!(
-            out.primitives
-                .iter()
-                .any(|p| p.border_token_or_tex == packed_blue)
+        let preview_prims: Vec<_> = out
+            .primitives
+            .iter()
+            .filter(|p| p.border_token_or_tex == packed_blue)
+            .collect();
+        assert_eq!(
+            preview_prims.len(),
+            2,
+            "dual-tab group_merge_preview must emit 2px outline for both dragged and target tabs"
         );
+        // 核对两个预览框分别精准贴合槽位 2 与槽位 3 的卡片边界。
+        let r2 = layout.tab_rects[1];
+        let r3 = layout.tab_rects[2];
+        assert!(
+            preview_prims
+                .iter()
+                .any(|p| (p.local_pos[0] - r2.origin.x).abs() < 0.5)
+        );
+        assert!(
+            preview_prims
+                .iter()
+                .any(|p| (p.local_pos[0] - r3.origin.x).abs() < 0.5)
+        );
+    }
+
+    #[test]
+    fn color_group_preset_rgba_delegates_to_tab_group_color_presets() {
+        for (idx, preset) in TabGroupColor::presets().iter().enumerate() {
+            assert_eq!(
+                workspace_color_group_preset_rgba(idx, false),
+                preset.rgba(false)
+            );
+            assert_eq!(
+                workspace_color_group_preset_rgba(idx, true),
+                preset.rgba(true)
+            );
+        }
     }
 
     #[test]
@@ -4403,8 +4619,13 @@ mod tests {
         );
         let geom = widget.compute_geometry();
         assert_eq!(geom.swatch_rects.len(), WORKSPACE_COLOR_GROUP_PALETTE_LEN);
-        assert!(geom.ungroup_rect.origin.y > geom.divider_rect.max().y);
+        assert!(geom.new_tab_rect.origin.y > geom.divider_rect.max().y);
+        assert!(geom.ungroup_rect.origin.y > geom.new_tab_rect.max().y);
         assert!(geom.close_group_rect.origin.y > geom.ungroup_rect.max().y);
+        assert!(geom.move_to_new_window_rect.origin.y > geom.close_group_rect.max().y);
+        assert!(geom.delete_divider_rect.origin.y > geom.move_to_new_window_rect.max().y);
+        assert!(geom.delete_group_rect.origin.y > geom.delete_divider_rect.max().y);
+        assert!(geom.delete_group_rect.max().y <= geom.bounds.max().y);
 
         let mut engine = unbound_text::TextEngine::new();
         let mut cache = unbound_text::GlyphCache::new();
@@ -4438,15 +4659,43 @@ mod tests {
                 .iter()
                 .any(|h| h.node == workspace_color_group_editor_swatch_node(55, 8))
         );
+        // 核对全部 5 个 Edge 菜单动作节点键、热区、A11y 与反向解析。
+        for action in ColorGroupEditorAction::all() {
+            let key = action.node_key(55);
+            assert_eq!(ColorGroupEditorAction::from_node_key(55, key), Some(action));
+            assert!(ov.hits.iter().any(|h| h.node == key));
+            assert!(
+                ov.a11y
+                    .iter()
+                    .any(|(nid, node)| *nid == key && node.label == action.label())
+            );
+        }
+        // 核对选中色块采用双环式（外环使用 Token::OVERLAY_BG 隔环 + 内缩实心色圆，无 6px 中心白点）。
+        let selected_r = geom.swatch_rects[2];
+        let outer_ring = ov.primitives.iter().find(|p| {
+            (p.local_pos[0] - selected_r.origin.x).abs() < 0.01
+                && (p.local_pos[1] - selected_r.origin.y).abs() < 0.01
+                && p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw())
+                && p.border_token_or_tex == u32::from(Token::TEXT_PRIMARY.raw())
+        });
         assert!(
-            ov.hits
-                .iter()
-                .any(|h| h.node == workspace_color_group_editor_ungroup_node(55))
+            outer_ring.is_some(),
+            "selected swatch must emit Edge double-ring outer contrast ring with OVERLAY_BG gap"
         );
+        let packed_selected_rgba = pack_rgba8(workspace_color_group_preset_rgba(2, true));
+        let inner_dot = ov.primitives.iter().find(|p| {
+            p.fill_token_or_uv == packed_selected_rgba
+                && p.size[0] < selected_r.size.x
+                && p.size[0] > 6.0
+        });
         assert!(
-            ov.hits
-                .iter()
-                .any(|h| h.node == workspace_color_group_editor_close_group_node(55))
+            inner_dot.is_some(),
+            "selected swatch must emit inset inner filled color circle"
+        );
+        assert_eq!(
+            ov.icons.len(),
+            5,
+            "all 5 Edge group menu actions must emit monochrome FluentIcon commands"
         );
     }
 

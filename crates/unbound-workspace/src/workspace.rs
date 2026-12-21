@@ -175,7 +175,11 @@ impl WindowLayout {
                 dragged_slot_id,
                 target_index,
             } => {
-                self.reorder_tab(group_id, dragged_slot_id, target_index)?;
+                // 慢拖状态机产出的插入缝隙索引范围为 0..=len，传入 reorder_tab 前需钳制到末位合法下标。
+                let clamped_index = self.root.find_group(group_id).map_or(target_index, |g| {
+                    target_index.min(g.slots.len().saturating_sub(1))
+                });
+                self.reorder_tab(group_id, dragged_slot_id, clamped_index)?;
                 Ok(None)
             }
             SlowDragDropOutcome::FormNewColorGroup {
@@ -204,7 +208,11 @@ impl WindowLayout {
                 ..
             } => {
                 self.remove_slot_from_color_group(group_id, dragged_slot_id)?;
-                self.reorder_tab(group_id, dragged_slot_id, target_index)?;
+                // 脱离色彩组后插入缝隙索引可能等于 len，钳制到末位合法下标避免 IndexOutOfBounds。
+                let clamped_index = self.root.find_group(group_id).map_or(target_index, |g| {
+                    target_index.min(g.slots.len().saturating_sub(1))
+                });
+                self.reorder_tab(group_id, dragged_slot_id, clamped_index)?;
                 Ok(None)
             }
         }

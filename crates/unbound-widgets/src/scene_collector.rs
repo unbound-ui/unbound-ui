@@ -1196,7 +1196,7 @@ impl Drop for OpaqueSurfaceScopeGuard<'_> {
     }
 }
 
-/// 红框投影配置（轨道 2 骨架屏，ADR-0166）。
+/// 红框投影配置（轨道 2 骨架屏，ADR-0167）。
 ///
 /// 由 [`SceneCollector::with_redaction`] 压入栈顶，在作用域内将普通控件子树自动投影为
 /// 非交互、无独立语义的圆角骨架块，并在离开作用域（含提前返回或 panic 展开）时自动恢复。
@@ -3174,7 +3174,7 @@ impl SceneCollector {
         self.redaction_stack.pop();
     }
 
-    /// 进入可嵌套且 panic 安全的红框投影作用域（轨道 2 骨架屏，ADR-0166）。
+    /// 进入可嵌套且 panic 安全的红框投影作用域（轨道 2 骨架屏，ADR-0167）。
     ///
     /// 在 `f` 执行期间提交的 `WidgetOutput` 会自动剥离交互热区、无障碍语义、焦点树发射、
     /// 焦点饰框与滚动区域（不变量 I1），并对同行字形做 Span Coalescing、将图像与延迟图标

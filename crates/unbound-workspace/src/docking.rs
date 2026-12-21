@@ -172,6 +172,9 @@ pub struct SnapshotLayoutMetrics {
     /// 嵌套工作台内部标签条高度（单位：dp，默认 `36.0`）。
     #[serde(default = "default_nested_tab_bar_height_dp")]
     pub nested_tab_bar_height_dp: f32,
+    /// 顶层标签条左侧保留宽度（如工作区切换药丸 + 标签列表按钮区，单位：dp，默认 `0.0`）。
+    #[serde(default)]
+    pub left_controls_reserve_dp: f32,
     /// 顶层标签条右侧窗口控制按钮/操作区预留宽度（单位：dp，默认 `0.0`）。
     #[serde(default)]
     pub right_controls_reserve_dp: f32,
@@ -211,6 +214,7 @@ impl Default for SnapshotLayoutMetrics {
             nested_inset_dp: 0.0,
             top_chrome_offset_dp: 0.0,
             nested_tab_bar_height_dp: default_nested_tab_bar_height_dp(),
+            left_controls_reserve_dp: 0.0,
             right_controls_reserve_dp: 0.0,
             tab_width_mode: SnapshotTabWidthMode::Adaptive,
             tab_fixed_width_dp: default_tab_fixed_width_dp(),
@@ -1591,6 +1595,12 @@ fn collect_active_group_snapshots(
                     f64::from(ctx.metrics.nested_tab_bar_height_dp)
                 };
                 let tab_bar_h = raw_tab_bar_h.clamp(0.0, bounds.height);
+                let left_reserve =
+                    if nesting_depth == 0 && (bounds.x - ctx.window_bounds.x).abs() < 1.0 {
+                        f64::from(ctx.metrics.left_controls_reserve_dp).clamp(0.0, bounds.width)
+                    } else {
+                        0.0
+                    };
                 let reserve = if nesting_depth == 0
                     && (bounds.right() - ctx.window_bounds.right()).abs() < 1.0
                 {
@@ -1598,8 +1608,13 @@ fn collect_active_group_snapshots(
                 } else {
                     0.0
                 };
-                let usable_tab_bar_w = (bounds.width - reserve).max(0.0);
-                let tab_bar_rect = LayoutRect::new(bounds.x, bounds.y, usable_tab_bar_w, tab_bar_h);
+                let usable_tab_bar_w = (bounds.width - left_reserve - reserve).max(0.0);
+                let tab_bar_rect = LayoutRect::new(
+                    bounds.x + left_reserve,
+                    bounds.y,
+                    usable_tab_bar_w,
+                    tab_bar_h,
+                );
                 let content_rect = LayoutRect::new(
                     bounds.x,
                     bounds.y + tab_bar_h,
