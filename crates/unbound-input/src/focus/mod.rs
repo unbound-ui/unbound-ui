@@ -8,6 +8,7 @@
 //! 全模块零控件与零渲染依赖，使 `unbound-input` 保持位于 `unbound-widgets` 之下。
 
 mod manager;
+mod nav;
 mod tree;
 mod types;
 
@@ -15,6 +16,10 @@ mod types;
 mod tests;
 
 pub use manager::FocusManager;
+pub use nav::{
+    NavAction, NavOutcome, NavState, NavTopology, TreeNavContext, TreeNavOp,
+    VirtualCollectionKind, step_nav, step_nav_with_custom,
+};
 pub use tree::FocusTree;
 pub use types::{
     ActivationPolicy, DEFAULT_LAST_FOCUSED_CAPACITY, DefaultActionPolicy,
@@ -22,4 +27,5 @@ pub use types::{
     FocusDirection, FocusId, FocusKey, FocusNode, FocusScope, FocusTrapEntry, FocusTrapLevel,
     FocusVisualPolicy, FocusVisualState, KeyCapturePolicy, ReturnFocusEntry, RovingActivation,
     RovingKey, RovingOrientation, RovingPolicy, ScopeId, TabNavigationMode, TextInputMode,
+    derive_focus_id, derive_item_id, derive_scope_id,
 };
