@@ -1059,6 +1059,9 @@ impl<A: Application> AppRuntime<A> {
                     }
                 });
                 if should_blur {
+                    if let Some(focused_id) = self.focus.focused() {
+                        let _ = self.settle_ime_preedit_for_node(focused_id.raw());
+                    }
                     let changed = self.focus.blur();
                     self.sync_focus_context();
                     if let Some(fc) = changed {
@@ -3896,5 +3899,53 @@ impl<A: Application> AppRuntime<A> {
             return SelectOptionClickOutcome::Committed;
         }
         SelectOptionClickOutcome::NotHandled
+    }
+}
+
+/// 判定事件在分发后是否允许进入应用层兜底路由分支。
+///
+/// 仅当事件未被焦点/内置控件消费且不处于 IME 预编辑组合态时返回 `true`。
+#[inline]
+pub(crate) const fn should_enter_fallback_route(consumed: bool, ime_preedit_active: bool) -> bool {
+    !consumed && !ime_preedit_active
+}
+
+/// 仅当事件未被控件消费时调用兜底路由闭包；已消费事件返回 `None` 且不触发兜底逻辑。
+#[inline]
+pub(crate) fn route_unconsumed_event<R>(
+    consumed: bool,
+    fallback: impl FnOnce() -> R,
+) -> Option<R> {
+    if consumed { None } else { Some(fallback()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{route_unconsumed_event, should_enter_fallback_route};
+
+    #[test]
+    fn consumed_event_does_not_enter_fallback_route() {
+        let mut fallback_called = false;
+        let res = route_unconsumed_event(true, || {
+            fallback_called = true;
+            42
+        });
+        assert_eq!(res, None);
+        assert!(!fallback_called);
+        assert!(!should_enter_fallback_route(true, false));
+        assert!(!should_enter_fallback_route(true, true));
+    }
+
+    #[test]
+    fn unconsumed_event_enters_fallback_route_only_outside_ime_preedit() {
+        let mut fallback_called = false;
+        let res = route_unconsumed_event(false, || {
+            fallback_called = true;
+            "handled"
+        });
+        assert_eq!(res, Some("handled"));
+        assert!(fallback_called);
+        assert!(should_enter_fallback_route(false, false));
+        assert!(!should_enter_fallback_route(false, true));
     }
 }

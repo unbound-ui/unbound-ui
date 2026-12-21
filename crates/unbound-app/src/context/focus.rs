@@ -81,4 +81,27 @@ impl AppContext {
             show_focus_ring,
         }
     }
+
+    /// 仅在当前事件未被内置控件消费时执行应用层兜底路由闭包，并返回其结果。
+    ///
+    /// 若事件已被控件消费（[`Self::is_widget_consumed`] 为 `true`），直接跳过兜底闭包并返回 `None`，
+    /// 消除业务层重复手写 `!ctx.is_widget_consumed()` 守卫。
+    #[inline]
+    pub fn route_if_unconsumed<R>(&self, fallback: impl FnOnce() -> R) -> Option<R> {
+        if self.is_widget_consumed() {
+            None
+        } else {
+            Some(fallback())
+        }
+    }
+
+    /// 仅在当前事件未被内置控件消费且未处于 IME 预编辑态时执行应用层兜底路由闭包。
+    #[inline]
+    pub fn route_if_unconsumed_non_ime<R>(&self, fallback: impl FnOnce() -> R) -> Option<R> {
+        if self.is_widget_consumed() || self.ime_preedit_active() {
+            None
+        } else {
+            Some(fallback())
+        }
+    }
 }
