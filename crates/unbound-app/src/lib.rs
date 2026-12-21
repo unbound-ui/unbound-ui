@@ -619,8 +619,27 @@ pub use unbound_input::{
     FocusTrapLevel, FocusVisualPolicy, FocusVisualState, KeyChord, PointerButton, PointerEvent,
     RovingKey, RovingPolicy, ScopeId, TabNavigationMode, TextInputMode, builtin_commands,
 };
-pub use unbound_platform::PlatformKey;
+pub use unbound_asset::{
+    AtlasPageId, CompressedPixelFormat, CompressedTexturePayload, UploadPacingBudget,
+};
+pub use unbound_gpu::device::{CompressedTextureCapabilities, GpuVramTelemetry};
+pub use unbound_platform::{HostMemoryTelemetry, MemoryClipboard, PlatformKey, WindowBackdropMaterial};
+pub use unbound_workspace::{
+    LiveDockIndicator, LiveTabDragAction, LiveTabDragPhase, LiveTabDragStartParams, LiveWindowEntry,
+};
 pub use window_runner::ViewportPassFactory;
+pub use workspace_delegate::{
+    DelegateCloneProvider, WorkspaceContentRenderContext, WorkspaceDelegate, WorkspaceTabMeta,
+};
+pub use workspace_drag::{
+    DEFAULT_WATCHDOG_INTERVAL_MS, DragCancelReason, DragDpiConverter, FocusSwitchTarget,
+    TitleBarDragAction, WatchdogTickInput, WatchdogVerdict, WorkspaceDragCoordinator,
+    WorkspaceDragModifiers, WorkspaceWindowDescriptor,
+};
+pub use workspace_shell::{
+    MultiWindowTitleBarDragMode, WORKSPACE_SHELL_BASE_KEY, WorkspaceShellConfig,
+    WorkspaceWindowShell, compute_maximized_drag_restore, resolve_title_bar_drag_mode,
+};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
