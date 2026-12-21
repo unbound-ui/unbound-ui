@@ -1040,6 +1040,11 @@ impl UiWidget for HexViewDesc {
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
         crate::ergonomics::FocusContract::VirtualCollection { kind: unbound_input::VirtualCollectionKind::List };
 
+    const SKELETON_CONTRACT: crate::skeleton::SkeletonContract =
+        crate::skeleton::SkeletonContract::Custom {
+            reason: "streaming hex byte view with block-cache placeholders",
+        };
+
     fn initial_state(&self) -> Self::State {
         let mut state = HexViewState::new();
         state.selected_byte = self.selected_byte;

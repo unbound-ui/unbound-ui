@@ -349,6 +349,11 @@ check-focus-contract:
     @python3 scripts/check_focus_contract.py --self-test
     @python3 scripts/check_focus_contract.py
 
+# 校验核心集合/列头 Desc SkeletonDerivable 全覆盖与显式非默认 SKELETON_CONTRACT（零编译门禁，ADR-0166）
+check-skeleton-contract:
+    @python3 scripts/check_skeleton_contract.py --self-test
+    @python3 scripts/check_skeleton_contract.py
+
 # ---------------------------------------------------------------------------
 # Diff-scoped 增量静态检查（仅覆盖相对 origin/main 变动文件与受影响 crate）
 # ---------------------------------------------------------------------------
@@ -412,6 +417,7 @@ gate-check:
     @just check-adr-refs
     @just check-list-transition-hygiene
     @just check-focus-contract
+    @just check-skeleton-contract
     @just check-bare-allow
     @just check-facade-reexports
     @just check-migration-snippets

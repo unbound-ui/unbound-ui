@@ -1009,6 +1009,10 @@ pub trait UiWidget: Clone + core::fmt::Debug + Send + Sync + 'static {
     /// 控件显式声明的焦点角色契约（严禁提供默认值，编译期强制全仓显式标注）。
     const FOCUS_CONTRACT: FocusContract;
 
+    /// 控件在骨架屏投影作用域中的契约声明（默认 `AutoRedact`，避免叶子原子控件机械补写）。
+    const SKELETON_CONTRACT: crate::skeleton::SkeletonContract =
+        crate::skeleton::SkeletonContract::AutoRedact;
+
     /// 首次挂载控件键时构造初始状态。
     fn initial_state(&self) -> Self::State {
         Self::State::default()
@@ -2627,6 +2631,9 @@ impl UiWidget for TableDesc {
             kind: unbound_input::VirtualCollectionKind::List,
         };
 
+    const SKELETON_CONTRACT: crate::skeleton::SkeletonContract =
+        crate::skeleton::SkeletonContract::Structured;
+
     fn initial_state(&self) -> Self::State {
         TableState::new()
     }
@@ -3386,6 +3393,9 @@ impl UiWidget for DataGridDesc {
         crate::ergonomics::FocusContract::VirtualCollection {
             kind: unbound_input::VirtualCollectionKind::Grid { columns: 1 },
         };
+
+    const SKELETON_CONTRACT: crate::skeleton::SkeletonContract =
+        crate::skeleton::SkeletonContract::Structured;
 
     fn layout_transition_snapshot(
         &self,
@@ -5525,6 +5535,9 @@ impl UiWidget for TreeTableDesc {
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
         crate::ergonomics::FocusContract::TreeView;
 
+    const SKELETON_CONTRACT: crate::skeleton::SkeletonContract =
+        crate::skeleton::SkeletonContract::Structured;
+
     fn layout_transition_snapshot(
         &self,
         rect: Rect,
@@ -5731,6 +5744,9 @@ impl UiWidget for VirtualMasonryDesc {
         crate::ergonomics::FocusContract::VirtualCollection {
             kind: unbound_input::VirtualCollectionKind::Grid { columns: 1 },
         };
+
+    const SKELETON_CONTRACT: crate::skeleton::SkeletonContract =
+        crate::skeleton::SkeletonContract::Structured;
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(400.0), self.rect.height().max(240.0))
@@ -7306,6 +7322,9 @@ impl UiWidget for GenericDataTableDesc {
         crate::ergonomics::FocusContract::VirtualCollection {
             kind: unbound_input::VirtualCollectionKind::List,
         };
+
+    const SKELETON_CONTRACT: crate::skeleton::SkeletonContract =
+        crate::skeleton::SkeletonContract::Structured;
 
     fn layout_transition_snapshot(
         &self,

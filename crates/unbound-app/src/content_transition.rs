@@ -23,6 +23,17 @@ use unbound_widgets::{
 
 use crate::state_store::{MountPolicy, MountPolicyController, MountSyncOutcome, WidgetStateStore};
 
+/// 下游扩展与宿主容器显式声明的骨架屏策略（严禁实现 `Default`，强制调用方显式决策）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SkeletonPolicy<S = ()> {
+    /// 由控件几何描述符通过 `SkeletonDerivable` 自动推导视口级结构化骨架。
+    AutoDerived,
+    /// 由宿主或扩展提供自定义骨架配置载荷。
+    Custom(S),
+    /// 纯内存同步数据源：无需展示异步加载骨架占位。
+    SyncInMemory,
+}
+
 /// 声明式内容切换宿主中单个页面的配置描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContentPageSpec {
@@ -1656,5 +1667,17 @@ mod tests {
         });
         let _ = rt.frame(0.0);
         assert_eq!(rt.tick(0.016), DirtyFlags::NONE);
+    }
+
+    #[test]
+    fn skeleton_policy_supports_explicit_variants() {
+        let auto_policy: super::SkeletonPolicy = super::SkeletonPolicy::AutoDerived;
+        let sync_policy: super::SkeletonPolicy = super::SkeletonPolicy::SyncInMemory;
+        let custom_policy: super::SkeletonPolicy<u32> = super::SkeletonPolicy::Custom(42);
+
+        assert_eq!(auto_policy, super::SkeletonPolicy::AutoDerived);
+        assert_eq!(sync_policy, super::SkeletonPolicy::SyncInMemory);
+        assert_eq!(custom_policy, super::SkeletonPolicy::Custom(42));
+        assert_ne!(auto_policy, sync_policy);
     }
 }

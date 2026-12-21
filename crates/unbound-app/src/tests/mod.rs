@@ -12595,7 +12595,6 @@ fn scroll_host_overlay_synthetic_key_inherits_context_and_isolates_wheel_and_mid
         "middle-click over STOP_WHEEL_BUBBLE blocker must not penetrate to background scroll area"
     );
 }
-
 #[test]
 fn page_chrome_non_blocking_and_high_z_container_not_barrier() {
     use unbound_input::{HitLayer, HitRegion};

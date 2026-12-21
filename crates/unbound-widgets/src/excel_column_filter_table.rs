@@ -521,6 +521,9 @@ impl UiWidget for ExcelColumnFilterTableDesc {
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
         crate::ergonomics::FocusContract::VirtualCollection { kind: unbound_input::VirtualCollectionKind::List };
 
+    const SKELETON_CONTRACT: crate::skeleton::SkeletonContract =
+        crate::skeleton::SkeletonContract::Structured;
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(280.0), self.rect.height().max(120.0))
     }
@@ -560,6 +563,42 @@ impl UiWidget for ExcelColumnFilterTableDesc {
                 )
             },
         )
+    }
+}
+
+impl crate::skeleton::SkeletonDerivable for ExcelColumnFilterTableDesc {
+    fn derive_skeleton(
+        &self,
+        viewport: crate::skeleton::SkeletonViewport,
+    ) -> crate::skeleton::SkeletonPreset {
+        let col_count = self.columns.len();
+        let col_width = if col_count > 0 && viewport.width.is_finite() && viewport.width > 0.0 {
+            (viewport.width / col_count as f32).max(1.0)
+        } else {
+            120.0
+        };
+        let columns = (0..col_count)
+            .map(|idx| {
+                let hint = if idx == 0 {
+                    crate::skeleton::ColumnSkeletonHint::IconAndLabel
+                } else {
+                    crate::skeleton::ColumnSkeletonHint::TextLeft
+                };
+                crate::skeleton::SkeletonColumnSpec::new(col_width, hint)
+            })
+            .collect();
+        let row_height = viewport
+            .row_height_override
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(26.0);
+        crate::skeleton::SkeletonPreset::Table {
+            columns,
+            header_height: HEADER_HEIGHT,
+            row_height,
+            leading_checkbox_width: 0.0,
+            show_header: viewport.show_header.unwrap_or(true),
+            gap: 0.0,
+        }
     }
 }
 
