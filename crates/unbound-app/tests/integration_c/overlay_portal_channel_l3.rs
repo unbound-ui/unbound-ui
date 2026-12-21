@@ -1308,7 +1308,7 @@ fn l2_window_content_overlay_media_clamped_below_floating_surface() {
     let rt = harness.runtime();
     let scene = rt.scene();
 
-    // 1. WindowContentOverlay 注册在 OverlayStack 中且基准 Z = 1020。
+    // 1. WindowContentOverlay 注册在 OverlayStack 中且基准 Z 对齐 WORKSPACE_Z_WINDOW_CONTENT_OVERLAY（1152）。
     assert!(
         rt.overlays()
             .stack()
@@ -1318,7 +1318,11 @@ fn l2_window_content_overlay_media_clamped_below_floating_surface() {
         "WindowContentOverlay must be registered in OverlayStack"
     );
     let wco_z = WINDOW_CONTENT_OVERLAY_Z_BASE;
-    assert_eq!(wco_z, 1020);
+    assert_eq!(wco_z, unbound_widgets::WORKSPACE_Z_WINDOW_CONTENT_OVERLAY);
+    assert_eq!(
+        unbound_abi::LayerTier::classify(wco_z),
+        unbound_abi::LayerTier::PageChrome
+    );
 
     // 2. WindowContentOverlay 内部所有媒体、表面与文本均严格钳制在 [1020, 1083]。
     let span_max_z = |key: u64| -> u16 {

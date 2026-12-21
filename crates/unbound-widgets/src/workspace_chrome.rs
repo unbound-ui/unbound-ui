@@ -62,12 +62,33 @@ pub const WORKSPACE_Z_FUSED_TAB_STRIP: u16 = 520;
 /// L2：停靠预览叠加层（`DockingOverlay`）的基准 Z 值。
 pub const WORKSPACE_Z_DOCKING_OVERLAY: u16 = 620;
 
+/// L4：窗口级全幅内容覆盖层（`WindowContentOverlay`）在 [`unbound_abi::LayerTier::PageChrome`] 内的命名偏移。
+///
+/// 偏移一个完整 `PAGE_CHROME_STRIDE`（`128`），严格高于常规 `PageChrome` 第 0 代槽位（`1024..=1151`），
+/// 同时为上层避让（`z + 128`）与 `ImmersiveStage` 留出充裕空间。
+pub const WORKSPACE_Z_WINDOW_CONTENT_OVERLAY_OFFSET: u16 =
+    unbound_abi::LayerTier::PAGE_CHROME_STRIDE;
+
 /// L4：窗口级全幅内容覆盖层（`WindowContentOverlay`）的基准 Z 值。
 ///
-/// 与 `WINDOW_CONTENT_OVERLAY_Z_BASE` 统一对齐至单一真相源（`PORTAL_Z_BASE + 20 = 1020`），
-/// 严格落入 `LayerTier::GlobalIsland` 浮层域并彻底消除 `660` 与 `1020` 双常量分裂。
+/// 派生自 [`unbound_abi::LayerTier::PAGE_CHROME_BASE`] + [`WORKSPACE_Z_WINDOW_CONTENT_OVERLAY_OFFSET`]
+/// （`1024 + 128 = 1152`），彻底迁出 `1000..=1023` 哨兵间隙。
 pub const WORKSPACE_Z_WINDOW_CONTENT_OVERLAY: u16 =
-    (unbound_abi::PORTAL_Z_BASE as u16).saturating_add(20);
+    unbound_abi::LayerTier::PAGE_CHROME_BASE + WORKSPACE_Z_WINDOW_CONTENT_OVERLAY_OFFSET;
+
+const _: () = {
+    assert!(WORKSPACE_Z_WINDOW_CONTENT_OVERLAY > unbound_abi::LayerTier::PAGE_CHROME_BASE);
+    assert!(
+        WORKSPACE_Z_WINDOW_CONTENT_OVERLAY
+            >= unbound_abi::LayerTier::PAGE_CHROME_BASE
+                + unbound_abi::LayerTier::PAGE_CHROME_STRIDE
+    );
+    assert!(WORKSPACE_Z_WINDOW_CONTENT_OVERLAY <= unbound_abi::LayerTier::PAGE_CHROME_MAX);
+    assert!(WORKSPACE_Z_WINDOW_CONTENT_OVERLAY < 1000 || WORKSPACE_Z_WINDOW_CONTENT_OVERLAY > 1023);
+    assert!(
+        WORKSPACE_Z_WINDOW_CONTENT_OVERLAY + 128 <= unbound_abi::LayerTier::IMMERSIVE_STAGE_MAX
+    );
+};
 
 /// L4：标题栏 L1 系统控制按钮（最小化 / 最大化 / 关闭）的基准 Z 值（与 `TITLE_BAR_CAPTION_Z` 对齐）。
 pub const WORKSPACE_Z_TITLE_BAR_CONTROLS: u16 = TITLE_BAR_CAPTION_Z;
@@ -149,7 +170,7 @@ pub enum WorkspaceZLayer {
     DockingOverlay = 2,
     /// L3：标题栏 L1 系统控制钮（最小化 / 最大化 / 关闭）。
     TitleBarControls = 3,
-    /// L4：窗口级内容覆盖层（`WindowContentOverlay`，对齐 `1020` Portal 浮层域）。
+    /// L4：窗口级内容覆盖层（`WindowContentOverlay`，位于 `LayerTier::PageChrome` 合法区间）。
     WindowContentOverlay = 4,
     /// L5：模态弹窗、上下文菜单、溢出清单与 Tooltip。
     ModalPopup = 5,
