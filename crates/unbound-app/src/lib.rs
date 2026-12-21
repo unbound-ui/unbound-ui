@@ -616,10 +616,10 @@ pub use unbound_gpu::{
 pub use unbound_input::commands::builtin_contexts;
 pub use unbound_input::{
     CursorKind, F6Result, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope,
-    FocusTrapLevel, FocusVisualPolicy, FocusVisualState, KeyChord, PlatformKey, PointerButton,
-    PointerEvent, RovingKey, RovingPolicy, ScopeId, TabNavigationMode, TextInputMode,
-    builtin_commands,
+    FocusTrapLevel, FocusVisualPolicy, FocusVisualState, KeyChord, PointerButton, PointerEvent,
+    RovingKey, RovingPolicy, ScopeId, TabNavigationMode, TextInputMode, builtin_commands,
 };
+pub use unbound_platform::PlatformKey;
 pub use window_runner::ViewportPassFactory;
 #[cfg(test)]
 mod tests;
