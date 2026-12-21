@@ -1979,7 +1979,7 @@ fn emit_tab_pin_glyph(
     collar.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
     primitives.push(collar);
 
-    curve_stroke(
+    crate::primitive::curve_stroke(
         [origin_x + 5.0, top_y + 5.5],
         [origin_x + 5.0, top_y + 10.5],
         1.3,
