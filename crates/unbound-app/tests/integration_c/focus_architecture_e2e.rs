@@ -16,7 +16,7 @@ use accesskit::Role;
 use unbound_a11y::{A11yNode, Semantics};
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, ImeUpdate,
-    InputArbiter, InputArbiterSnapshot, KeyArbitrationDecision, Modifiers, ScrollViewConfig,
+    InputArbiter, InputArbiterSnapshot, Modifiers, ScrollViewConfig,
     ViewBuilder,
 };
 use unbound_devtools::DevToolsDockSide;
@@ -497,7 +497,7 @@ fn text_input_password_box_and_composite_edit_mode_protection() {
     let _ = rt.key(AppKey::Character('k'), true, Modifiers::default());
     assert_eq!(rt.application().commands.len(), 1);
 
-    // 验证 InputArbiter 6 级优先级确定性全序（IME > 文本冒泡 > L1 导航 > 快捷键 > 兜底广播）。
+    // 验证 InputArbiter 十级统一路由管线确定性全序（EngineTransient > ModalTrap > ImeCapture > OverlaySession > WidgetCommand > FocusedControl > ScopeCapture > NavOrRoving > ShortcutScope > AppFallback）。
     let ime_snap = InputArbiterSnapshot {
         ime_preedit_active: true,
         text_input_active: true,
@@ -506,29 +506,46 @@ fn text_input_password_box_and_composite_edit_mode_protection() {
         shortcuts_active: true,
         ..InputArbiterSnapshot::default()
     };
+    let routing_snap = ime_snap.to_routing_snapshot(AppKey::Escape, Modifiers::default());
     assert_eq!(
-        InputArbiter::resolve_key(&ime_snap, AppKey::Escape, Modifiers::default()),
-        KeyArbitrationDecision::ImeComposition
+        InputArbiter::plan_key(&routing_snap, AppKey::Escape, Modifiers::default()).primary,
+        unbound_input::InputRoutingStage::ImeCapture
     );
     assert!(
-        KeyArbitrationDecision::EngineDebugAndTransient.priority_rank()
-            < KeyArbitrationDecision::ImeComposition.priority_rank()
+        unbound_input::InputRoutingStage::EngineTransient.priority_rank()
+            < unbound_input::InputRoutingStage::ModalTrap.priority_rank()
     );
     assert!(
-        KeyArbitrationDecision::ImeComposition.priority_rank()
-            < KeyArbitrationDecision::TextEditAndFocusedBubble.priority_rank()
+        unbound_input::InputRoutingStage::ModalTrap.priority_rank()
+            < unbound_input::InputRoutingStage::ImeCapture.priority_rank()
     );
     assert!(
-        KeyArbitrationDecision::TextEditAndFocusedBubble.priority_rank()
-            < KeyArbitrationDecision::FrameworkNavAndOverlayEscape.priority_rank()
+        unbound_input::InputRoutingStage::ImeCapture.priority_rank()
+            < unbound_input::InputRoutingStage::OverlaySession.priority_rank()
     );
     assert!(
-        KeyArbitrationDecision::FrameworkNavAndOverlayEscape.priority_rank()
-            < KeyArbitrationDecision::ScopedAndGlobalShortcuts.priority_rank()
+        unbound_input::InputRoutingStage::OverlaySession.priority_rank()
+            < unbound_input::InputRoutingStage::WidgetCommand.priority_rank()
     );
     assert!(
-        KeyArbitrationDecision::ScopedAndGlobalShortcuts.priority_rank()
-            < KeyArbitrationDecision::UnfocusedFallbackBroadcast.priority_rank()
+        unbound_input::InputRoutingStage::WidgetCommand.priority_rank()
+            < unbound_input::InputRoutingStage::FocusedControl.priority_rank()
+    );
+    assert!(
+        unbound_input::InputRoutingStage::FocusedControl.priority_rank()
+            < unbound_input::InputRoutingStage::ScopeCapture.priority_rank()
+    );
+    assert!(
+        unbound_input::InputRoutingStage::ScopeCapture.priority_rank()
+            < unbound_input::InputRoutingStage::NavOrRoving.priority_rank()
+    );
+    assert!(
+        unbound_input::InputRoutingStage::NavOrRoving.priority_rank()
+            < unbound_input::InputRoutingStage::ShortcutScope.priority_rank()
+    );
+    assert!(
+        unbound_input::InputRoutingStage::ShortcutScope.priority_rank()
+            < unbound_input::InputRoutingStage::AppFallback.priority_rank()
     );
 }
 

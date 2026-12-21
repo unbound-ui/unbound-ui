@@ -17,7 +17,10 @@ mod session_tests;
 
 use std::any::Any;
 
-use unbound_input::{ActivationPolicy, F6Result, FocusId, InputChord, ShortcutInputEvent};
+use unbound_input::{
+    ActivationPolicy, F6Result, FocusId, InputChord, InputRoutingSnapshot, InputRoutingStage,
+    ShortcutInputEvent,
+};
 use unbound_math::Vec2;
 use unbound_widgets::{ContextMenuKeyAction, ContextMenuState, WidgetIntent};
 
@@ -789,7 +792,71 @@ impl<A: Application> AppRuntime<A> {
         self.sync_performance_commands_from_ctx();
         let no_mods = !modifiers.ctrl && !modifiers.shift && !modifiers.alt && !modifiers.meta;
 
-        // ── 第 1 级：瞬态交互安全逃生与快捷键录制（DevTools/性能面板/爆炸视图热键已迁移至统一命令系统）──
+        // ── 统一十级全序路由管线计划（由 InputArbiter::plan_key 委托 InputRoutingPipeline::plan 生成）──
+        let text_input_active = self.ctx.is_text_input_active();
+        let hotkey_recording = self.ctx.focused_raw().is_some_and(|fk| {
+            self.widget_state
+                .borrow()
+                .get::<unbound_widgets::HotkeyInputState>(fk)
+                .is_some_and(|st| st.recording)
+        });
+        let engine_transient_active = hotkey_recording
+            || (pressed
+                && key == AppKey::Escape
+                && (self.external_drag_hover_active
+                    || self.managed_external_drag_hud.is_some()
+                    || self.pending_path_picker_drop.is_some()
+                    || self.auto_scroll.is_some()
+                    || self.drag_arbitrator.is_active()
+                    || self.drag_guard.is_dragging()));
+        let shortcuts_active = !self.shortcut_engine.bindings().is_empty();
+        let shortcut_exempt_in_text_input = !InputArbiter::should_block_shortcut_in_text_input(
+            text_input_active,
+            key,
+            modifiers,
+            false,
+        );
+        let routing_snapshot = InputRoutingSnapshot {
+            engine_transient_active,
+            modal_trap_active: self.focus.active_modal_scope().is_some(),
+            modal_absorbs_escape: self.overlays.top_modal_node().is_some(),
+            ime_preedit_active: self.ctx.ime_preedit_active,
+            overlay_layer_active: !self.overlays.stack().entries().is_empty(),
+            overlay_escape_dismissible: self
+                .overlays
+                .top_escape_dismissible_layer()
+                .is_some(),
+            widget_command_active: self.ctx.focused_raw().is_some()
+                && shortcuts_active
+                && !InputArbiter::is_l0_widget_command_blocked(
+                    text_input_active,
+                    self.ctx.ime_preedit_active,
+                    key,
+                    modifiers,
+                ),
+            text_input_focused: text_input_active,
+            focused_control_active: self.ctx.focused_raw().is_some(),
+            scope_capture_active: resolve_step35_key_capture(
+                self.collector.focus_tree(),
+                self.ctx.focused_id(),
+                self.focus.active_modal_scope(),
+                key,
+                modifiers,
+                text_input_active,
+                self.ctx.ime_preedit_active,
+            )
+            .is_some(),
+            nav_or_roving_active: InputArbiter::framework_tab_key(key, modifiers).is_some()
+                || InputArbiter::framework_f6_backwards(key, modifiers).is_some()
+                || InputArbiter::framework_roving_key(key, modifiers).is_some()
+                || InputArbiter::is_context_menu_key(key, modifiers),
+            shortcut_scope_active: shortcuts_active,
+            shortcut_exempt_in_text_input,
+        };
+        let routing_plan = InputArbiter::plan_key(&routing_snapshot, key, modifiers);
+        let _ = (routing_plan.primary, &routing_plan.fallback_chain);
+
+        // ── 第 1 级（EngineTransient）：瞬态交互安全逃生与快捷键录制 ──
         if let Some(exploded_flags) = self.handle_exploded_escape(key, pressed) {
             return (exploded_flags, true);
         }
@@ -1832,35 +1899,17 @@ impl<A: Application> AppRuntime<A> {
             } else {
                 let legacy_chord = key.chord(modifiers);
                 let input_chord = InputChord::from(legacy_chord);
-                let routing_snapshot = unbound_input::InputRoutingSnapshot {
-                    modal_trap_active: self.focus.active_modal_scope().is_some(),
-                    modal_absorbs_escape: self.overlays.top_modal_node().is_some(),
-                    overlay_layer_active: !self.overlays.stack().entries().is_empty(),
-                    overlay_escape_dismissible: self
-                        .overlays
-                        .top_escape_dismissible_layer()
-                        .is_some(),
-                    ime_preedit_active: self.ctx.ime_preedit_active,
-                    text_input_focused: text_input_active,
-                    shortcut_scope_active: !self.shortcut_engine.bindings().is_empty(),
-                    shortcut_exempt_in_text_input:
-                        !InputArbiter::should_block_shortcut_in_text_input(
-                            text_input_active,
-                            key,
-                            modifiers,
-                            false,
-                        ),
-                };
-                let routing_decision =
-                    InputArbiter::arbitrate_routing_pipeline(&routing_snapshot, key, modifiers);
-                if !self.shortcut_engine.bindings().is_empty()
+                let shortcut_blocked_by_plan = matches!(
+                    routing_plan.primary,
+                    InputRoutingStage::EngineTransient
+                        | InputRoutingStage::ModalTrap
+                        | InputRoutingStage::ImeCapture
+                        | InputRoutingStage::OverlaySession
+                ) || (routing_plan.primary == InputRoutingStage::FocusedControl
+                    && routing_plan.blocks_text_fallback);
+                if shortcuts_active
                     && !self.ctx.ime_preedit_active
-                    && !matches!(
-                        routing_decision,
-                        unbound_input::InputRoutingDecision::ModalTrap
-                            | unbound_input::InputRoutingDecision::OverlayLayer
-                            | unbound_input::InputRoutingDecision::TextInputCapture
-                    )
+                    && !shortcut_blocked_by_plan
                 {
                     let active_stack = self.collect_active_shortcut_context_stack();
                     let ctx_refs = active_stack.context_names();
@@ -1916,13 +1965,23 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // ── 第 6 级：无焦点兜底广播（仅在未被模态或窗口覆盖层阻断且前序未消费时执行）──
+        // ── 第 10 级（AppFallback）：无焦点兜底广播（仅在未被模态、覆盖层或硬阻断阶段拦截且前序未消费时执行）──
         // 当焦点位于停靠态 DevTools 内部时，未消费按键严禁泄漏至宿主应用。
         let blocked_by_modal = self.overlays.is_modal_active();
         let block_unfocused_key = self.window_content_overlay.blocks_unfocused_keys();
+        let hard_blocked_by_plan = routing_plan.blocks_text_fallback
+            || (routing_plan.blocks_app_fallback
+                && matches!(
+                    routing_plan.primary,
+                    InputRoutingStage::EngineTransient
+                        | InputRoutingStage::ModalTrap
+                        | InputRoutingStage::ImeCapture
+                        | InputRoutingStage::OverlaySession
+                ));
         if !dispatched_to_app
             && !blocked_by_modal
             && !focused_in_devtools
+            && !hard_blocked_by_plan
             && (!block_unfocused_key || focused_in_active_overlay)
         {
             let outcome = self.dispatch_outcome(AppEvent::Key {

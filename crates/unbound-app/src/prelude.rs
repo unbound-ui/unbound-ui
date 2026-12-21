@@ -45,9 +45,9 @@ pub use crate::idle_auto_hide::{
     IdleAutoHideSuppressors,
 };
 pub use crate::input_arbiter::{
-    InputArbiter, InputArbiterSnapshot, KeyArbitrationDecision, PointerArbiterSnapshot,
-    PointerArbitrationDecision,
+    InputArbiter, InputArbiterSnapshot, PointerArbiterSnapshot, PointerArbitrationDecision,
 };
+pub use unbound_input::RoutingPlan;
 pub use crate::launch::{
     LaunchMode, LaunchOptions, app_args, is_headless_requested, launch_options,
     strip_framework_args,

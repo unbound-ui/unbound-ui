@@ -38,8 +38,9 @@ pub mod input {
     pub use unbound_app::{
         CommandId, CommandRegistry, CustomCursorId, F6Result, FocusCause, FocusChanged, FocusId,
         FocusNode, FocusScope, FocusTrapLevel, FocusVisualPolicy, FocusVisualState, InputChord,
-        KeymapOverrides, RovingKey, RovingPolicy, ScopeId, ShortcutEngine, ShortcutInputEvent,
-        TabNavigationMode, TextInputMode, TriggerPhase, builtin_commands, builtin_contexts,
+        KeymapOverrides, RoutingPlan, RovingKey, RovingPolicy, ScopeId, ShortcutEngine,
+        ShortcutInputEvent, TabNavigationMode, TextInputMode, TriggerPhase, builtin_commands,
+        builtin_contexts,
     };
 }
 
