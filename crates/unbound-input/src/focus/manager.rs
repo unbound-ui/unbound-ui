@@ -56,28 +56,36 @@ pub fn find_xy_focus_candidate(
                     c_cx - o_cx,
                     (c_min_x - o_max_x).max(0.0),
                     (o_max_y.min(c_max_y) - o_min_y.max(c_min_y)).max(0.0),
-                    (c_min_y - o_max_y).max(0.0).max((o_min_y - c_max_y).max(0.0)),
+                    (c_min_y - o_max_y)
+                        .max(0.0)
+                        .max((o_min_y - c_max_y).max(0.0)),
                     (c_cy - o_cy).abs(),
                 ),
                 FocusDirection::Left => (
                     o_cx - c_cx,
                     (o_min_x - c_max_x).max(0.0),
                     (o_max_y.min(c_max_y) - o_min_y.max(c_min_y)).max(0.0),
-                    (c_min_y - o_max_y).max(0.0).max((o_min_y - c_max_y).max(0.0)),
+                    (c_min_y - o_max_y)
+                        .max(0.0)
+                        .max((o_min_y - c_max_y).max(0.0)),
                     (c_cy - o_cy).abs(),
                 ),
                 FocusDirection::Down => (
                     c_cy - o_cy,
                     (c_min_y - o_max_y).max(0.0),
                     (o_max_x.min(c_max_x) - o_min_x.max(c_min_x)).max(0.0),
-                    (c_min_x - o_max_x).max(0.0).max((o_min_x - c_max_x).max(0.0)),
+                    (c_min_x - o_max_x)
+                        .max(0.0)
+                        .max((o_min_x - c_max_x).max(0.0)),
                     (c_cx - o_cx).abs(),
                 ),
                 FocusDirection::Up => (
                     o_cy - c_cy,
                     (o_min_y - c_max_y).max(0.0),
                     (o_max_x.min(c_max_x) - o_min_x.max(c_min_x)).max(0.0),
-                    (c_min_x - o_max_x).max(0.0).max((o_min_x - c_max_x).max(0.0)),
+                    (c_min_x - o_max_x)
+                        .max(0.0)
+                        .max((o_min_x - c_max_x).max(0.0)),
                     (c_cx - o_cx).abs(),
                 ),
             };
@@ -85,10 +93,8 @@ pub fn find_xy_focus_candidate(
             continue;
         }
         let tier = u8::from(sec_overlap <= 0.0);
-        let score = primary_gap
-            + sec_gap * 2.5
-            + sec_center_dist * 0.25
-            + primary_center_delta * 0.1;
+        let score =
+            primary_gap + sec_gap * 2.5 + sec_center_dist * 0.25 + primary_center_delta * 0.1;
         let rank = (tier, score, cand_id.raw());
         let is_better = match best {
             None => true,
