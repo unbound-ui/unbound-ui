@@ -31175,6 +31175,7 @@ impl<A: Application> AppRuntime<A> {
                 RawNodeDesc::container().size(self.ctx.viewport.x, self.ctx.viewport.y),
             );
 
+            let had_title_bar_binding = !self.title_bar_bindings.is_empty();
             self.title_bar_bindings.clear();
             self.title_bar_binding_seq = 0;
             self.title_bar_slot_shields.clear();
@@ -31382,8 +31383,13 @@ impl<A: Application> AppRuntime<A> {
                     self.overlays.unregister_layer_overlay(prev_key);
                 }
             }
-            self.ctx.active_title_bar_height = self.active_title_bar_height();
-            self.ctx.active_caption_buttons_width = self.active_caption_buttons_width();
+            if let Some(binding) = self.primary_title_bar_binding() {
+                self.ctx.active_title_bar_height = binding.height;
+                self.ctx.active_caption_buttons_width = binding.caption_buttons_width;
+            } else if had_title_bar_binding {
+                self.ctx.active_title_bar_height = 0.0;
+                self.ctx.active_caption_buttons_width = 0.0;
+            }
             if let Some(cam_opt) = canvas_camera_override {
                 self.ctx.canvas_camera = cam_opt;
             }
