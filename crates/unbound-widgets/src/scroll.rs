@@ -343,6 +343,8 @@ pub struct ScrollableArea {
     pub scrollbar_host_rect: Option<Rect>,
     /// 固定吸顶、吸底或侧栏遮挡内边距（逻辑像素，默认 [`Edges::ZERO`]，供自动 `BringIntoView` 计算安全可见区）。
     pub sticky_insets: Edges,
+    /// 可选宿主世界节点（双键分离：保留 `id` 为稳定状态/持久化键，当 `id` 未挂载为独立世界树节点时经 `host_node` 沿父链追溯浮层归属、键盘翻页与 `BringIntoView`）。
+    pub host_node: Option<unbound_world::NodeId>,
 }
 
 impl ScrollableArea {
@@ -370,6 +372,7 @@ impl ScrollableArea {
             synthesize_scrollbar: true,
             scrollbar_host_rect: None,
             sticky_insets: Edges::ZERO,
+            host_node: None,
         }
     }
 
@@ -397,6 +400,7 @@ impl ScrollableArea {
             synthesize_scrollbar: true,
             scrollbar_host_rect: None,
             sticky_insets: Edges::ZERO,
+            host_node: None,
         }
     }
 
@@ -424,6 +428,7 @@ impl ScrollableArea {
             synthesize_scrollbar: true,
             scrollbar_host_rect: None,
             sticky_insets: Edges::ZERO,
+            host_node: None,
         }
     }
 
@@ -511,6 +516,13 @@ impl ScrollableArea {
         self
     }
 
+    /// 设置滚动区挂载的宿主世界节点（双键分离：保留 `id` 为稳定状态/持久化键，经 `host_node` 关联世界树父链）。
+    #[must_use]
+    pub const fn with_host_node(mut self, host_node: unbound_world::NodeId) -> Self {
+        self.host_node = Some(host_node);
+        self
+    }
+
     /// 从既有 [`ScrollBarDesc`] 推导可滚动区域描述（默认 `synthesize_scrollbar = false`，供离线自绘滚动条的复合控件注册运行时交互）。
     #[must_use]
     pub fn from_scrollbar_desc(
@@ -549,6 +561,7 @@ impl ScrollableArea {
             synthesize_scrollbar: false,
             scrollbar_host_rect: None,
             sticky_insets: Edges::ZERO,
+            host_node: None,
         }
     }
 
@@ -2406,6 +2419,7 @@ pub fn emit_scroll_view(
         synthesize_scrollbar: false,
         scrollbar_host_rect: desc.scrollbar_host_rect,
         sticky_insets: Edges::ZERO,
+        host_node: None,
     });
     ScrollViewOutput {
         output: WidgetOutput {

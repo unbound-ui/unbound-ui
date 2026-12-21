@@ -2746,8 +2746,18 @@ impl SceneCollector {
         self.push(key, output);
     }
 
-    /// 注册一个由框架底层基础设施托管的可滚动区域（自动应用当前变换与裁剪上下文）。
+    /// 注册一个由框架底层基础设施托管的可滚动区域（自动应用当前层级、变换与裁剪上下文）。
     pub fn register_scroll_area(&mut self, mut desc: ScrollableArea) {
+        if let Some((z_base, _band)) = self.active_z_guard {
+            if desc.layer == crate::scroll::SCROLL_LAYER
+                && z_base > unbound_abi::LayerTier::FLOW_MAX
+            {
+                desc.layer = unbound_input::PORTAL_LAYER;
+            }
+            if desc.z == 0 {
+                desc.z = z_base;
+            }
+        }
         if desc.layer != unbound_input::PORTAL_LAYER {
             if let Some(affine) = self
                 .transform_stack
@@ -6297,5 +6307,25 @@ mod tests {
 
         assert!(has_opaque_flag(&collector.primitives[0]));
         assert!(!has_opaque_flag(&collector.primitives[1]));
+    }
+
+    #[test]
+    fn register_scroll_area_inherits_active_z_guard_and_portal_layer() {
+        let mut collector = SceneCollector::new(1);
+        let portal_base = unbound_abi::LayerTier::MODAL_STACK_BASE;
+        collector.set_active_z_base(Some(portal_base));
+        let area = ScrollableArea::vertical(
+            0x9100_0001,
+            Rect::new(10.0, 20.0, 200.0, 150.0),
+            600.0,
+            crate::ScrollPersistence::Ephemeral,
+        );
+        collector.register_scroll_area(area);
+        collector.set_active_z_base(None);
+
+        let registered = collector.take_scroll_areas();
+        assert_eq!(registered.len(), 1);
+        assert_eq!(registered[0].layer, unbound_input::PORTAL_LAYER);
+        assert_eq!(registered[0].z, portal_base);
     }
 }

@@ -12406,3 +12406,199 @@ fn runtime_syncs_drag_guard_config_from_context() {
     assert!(!rt.drag_guard().config().enabled());
     assert_eq!(rt.context_mut().take_pending_drag_guard_config(), None);
 }
+
+#[test]
+fn scroll_host_overlay_synthetic_key_inherits_context_and_isolates_wheel_and_middle_autoscroll() {
+    const BG_SCROLL_ID: u64 = 0x2608_0001;
+    const OVERLAY_KEY: u64 = 0x2608_0010;
+    const OVERLAY_PANEL_KEY: u64 = 0x2608_0011;
+    const SYNTH_SCROLL_ID: u64 = 0x2608_9999; // 合成状态键：不挂载为世界树节点
+    const OVERLAY_CHILD_KEY: u64 = 0x2608_0012;
+    const BLOCKER_KEY: u64 = 0x2608_0020;
+
+    struct ScrollHostApp {
+        show_overlay: bool,
+        show_blocker: bool,
+        bg_offset: Vec2,
+        synth_offset: Vec2,
+    }
+    impl Application for ScrollHostApp {
+        type State = ();
+        fn init(&mut self, _: &mut AppContext) {}
+        fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _: &(), view: &mut ViewBuilder<'_>) {
+            self.bg_offset = view.scroll_offset(BG_SCROLL_ID);
+            self.synth_offset = view.scroll_offset(SYNTH_SCROLL_ID);
+
+            // 背景普通滚动区（全窗口）。
+            view.register_scroll_area(unbound_widgets::ScrollableArea::vertical(
+                BG_SCROLL_ID,
+                Rect::new(0.0, 0.0, 800.0, 600.0),
+                2000.0,
+                unbound_widgets::ScrollPersistence::Ephemeral,
+            ));
+
+            if self.show_overlay {
+                let entry = unbound_widgets::overlay::OverlayEntry::modal(
+                    OVERLAY_KEY,
+                    Rect::new(100.0, 80.0, 400.0, 300.0),
+                    unbound_input::ScopeId(unbound_input::FocusId(OVERLAY_KEY)),
+                );
+                view.overlay_layer(OVERLAY_KEY, entry, |ui| {
+                    ui.focus_scope(
+                        FocusScope::new(ScopeId::from_raw(OVERLAY_KEY)),
+                        |scope| {
+                            scope.container(
+                                OVERLAY_PANEL_KEY,
+                                RawNodeDesc::container()
+                                    .width(Dim::px(400.0))
+                                    .height(Dim::px(300.0))
+                                    .column(),
+                                |panel| {
+                                    // 命令式注册合成 key 滚区：不手工设置 layer / z / host_node。
+                                    panel.register_scroll_area(
+                                        unbound_widgets::ScrollableArea::vertical(
+                                            SYNTH_SCROLL_ID,
+                                            Rect::new(100.0, 80.0, 400.0, 300.0),
+                                            1500.0,
+                                            unbound_widgets::ScrollPersistence::Ephemeral,
+                                        ),
+                                    );
+                                    panel.container(
+                                        OVERLAY_CHILD_KEY + 1,
+                                        RawNodeDesc::container()
+                                            .width(Dim::px(200.0))
+                                            .height(Dim::px(800.0)),
+                                        |_| {},
+                                    );
+                                    panel.button(
+                                        OVERLAY_CHILD_KEY,
+                                        ButtonDesc::label("Overlay Child"),
+                                    );
+                                },
+                            );
+                        },
+                    );
+                });
+            }
+
+            if self.show_blocker {
+                let mut blocker_desc = RawNodeDesc::container()
+                    .inset(Edges {
+                        top: 100.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 550.0,
+                    })
+                    .width(Dim::px(200.0))
+                    .height(Dim::px(200.0))
+                    .flags(NodeFlags::INTERACTIVE | NodeFlags::STOP_WHEEL_BUBBLE);
+                blocker_desc.position = unbound_abi::Position::Absolute as u8;
+                view.container(BLOCKER_KEY, blocker_desc, |_| {});
+            }
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        ScrollHostApp {
+            show_overlay: true,
+            show_blocker: true,
+            bg_offset: Vec2::ZERO,
+            synth_offset: Vec2::ZERO,
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    let _ = rt.frame(0.0);
+
+    // 1. 上下文自动继承：PORTAL_LAYER、非零高位叠加滚动条 Z、以及 host_node。
+    let synth_area = rt
+        .scroll_areas()
+        .iter()
+        .find(|a| a.id == SYNTH_SCROLL_ID)
+        .expect("synthetic scroll area must be registered")
+        .clone();
+    assert_eq!(synth_area.layer, unbound_input::PORTAL_LAYER);
+    assert!(
+        synth_area.z > unbound_abi::LayerTier::FLOW_MAX,
+        "overlay scroll area z must stay in portal band, got {}",
+        synth_area.z
+    );
+    assert!(
+        synth_area.host_node.is_some(),
+        "register_scroll_area must inherit host_node from ViewBuilder::parent"
+    );
+
+    // 普通流层背景滚区也自动继承非零滚动条深度，不被钳制在 0。
+    let bg_area = rt
+        .scroll_areas()
+        .iter()
+        .find(|a| a.id == BG_SCROLL_ID)
+        .expect("bg scroll area must be registered");
+    assert!(
+        bg_area.z >= crate::layout_pending::ZResolver::SCROLLBAR_FLOW_OFFSET,
+        "flow scroll area z must not be clamped at 0, got {}",
+        bg_area.z
+    );
+
+    // 2. 覆盖层内合成 key 滚区滚轮可滚，且不漏滚背景。
+    let inside_overlay = Vec2::new(220.0, 200.0);
+    rt.wheel(inside_overlay, Vec2::new(0.0, -2.0));
+    let _ = rt.frame(0.016);
+    assert!(
+        rt.app().synth_offset.y > 0.0,
+        "wheel inside portal overlay must scroll synthetic ScrollableArea"
+    );
+    assert_eq!(
+        rt.app().bg_offset.y,
+        0.0,
+        "wheel inside portal overlay must not leak to background scroll area"
+    );
+
+    // 3. ancestor_scroll_areas_inner_to_outer 经 host_node 反向匹配合成 key 滚区。
+    let ancestors = rt.ancestor_scroll_areas_inner_to_outer(OVERLAY_CHILD_KEY);
+    assert!(
+        ancestors.iter().any(|a| a.id == SYNTH_SCROLL_ID),
+        "ancestor_scroll_areas_inner_to_outer must resolve synthetic scroll area via host_node"
+    );
+
+    // 4. 键盘翻页命中合成 key 滚区。
+    let y_before_page = rt.app().synth_offset.y;
+    rt.focus_node(Some(OVERLAY_CHILD_KEY));
+    assert_eq!(
+        rt.ctx.focused_raw(),
+        Some(OVERLAY_CHILD_KEY),
+        "OVERLAY_CHILD_KEY must hold focus before PageDown"
+    );
+    let dirty = rt.try_scroll_nearest_ancestor(keyboard_dispatch::ScrollPageAction::PageDown);
+    assert!(dirty.is_some(), "PageDown must scroll synthetic ancestor");
+    let _ = rt.frame(0.032);
+    assert!(
+        rt.app().synth_offset.y > y_before_page,
+        "PageDown must advance synthetic scroll area offset"
+    );
+    assert_eq!(rt.app().bg_offset.y, 0.0);
+
+    // 5. 自动 BringIntoView 经 host_node 命中合成 key 滚区。
+    rt.request_bring_into_view(OVERLAY_CHILD_KEY);
+    let _ = rt.frame(0.048);
+    assert!(
+        rt.app().synth_offset.y > y_before_page,
+        "BringIntoView must keep synthetic scroll area scrolled to target"
+    );
+
+    // 6. 中键自动滚动遵守统一 resolve_wheel_occlusion：覆盖层上不穿透至背景滚区。
+    assert!(
+        rt.find_auto_scroll_target(inside_overlay)
+            .is_some_and(|(area, _)| area.id == SYNTH_SCROLL_ID),
+        "middle-click inside overlay must target overlay scroll area, not background"
+    );
+    // STOP_WHEEL_BUBBLE 阻断节点上方不得穿透锁定背景滚区。
+    let on_blocker = Vec2::new(620.0, 180.0);
+    assert!(
+        rt.find_auto_scroll_target(on_blocker).is_none(),
+        "middle-click over STOP_WHEEL_BUBBLE blocker must not penetrate to background scroll area"
+    );
+}
+
