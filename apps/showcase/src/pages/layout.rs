@@ -614,7 +614,7 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
                         unbound_input::CursorKind::Pointer,
                         false,
                         false,
-                        2,
+                        unbound_input::HitLayer::ModalStack,
                     );
                 }
             });
@@ -1616,7 +1616,11 @@ fn draw_and_register_resize_handles(
             handle.cursor(),
             false,
             false,
-            2,
+            if is_modal {
+                unbound_input::HitLayer::ModalStack
+            } else {
+                unbound_input::HitLayer::TransientPopup
+            },
         );
     }
 }

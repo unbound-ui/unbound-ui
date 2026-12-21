@@ -3,7 +3,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{CursorKind, HitLayer, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -1634,13 +1634,13 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 desc.z + 5,
             );
             out.sub_hits
-                .push(HitRegion::new(ctx.part(10), 0, 0, skip_r));
+                .push(HitRegion::new(ctx.part(10), HitLayer::Flow, 0, skip_r));
             out.sub_hits
-                .push(HitRegion::new(ctx.part(11), 0, 0, prev_r));
+                .push(HitRegion::new(ctx.part(11), HitLayer::Flow, 0, prev_r));
             out.sub_hits
-                .push(HitRegion::new(ctx.part(12), 0, 0, next_r));
+                .push(HitRegion::new(ctx.part(12), HitLayer::Flow, 0, next_r));
             if out.hit.is_none() {
-                out.hit = Some(HitRegion::new(node, 0, 0, tr_r));
+                out.hit = Some(HitRegion::new(node, HitLayer::Flow, 0, tr_r));
             }
             ctx.canvas.widget_output(id, node, &out);
         }
