@@ -3908,41 +3908,42 @@ pub enum ExplodedZBand {
 }
 
 impl ExplodedZBand {
-    /// 从权威 [`unbound_abi::LayerTier`] 映射到开发者工具分层分区。
+    /// 从权威 [`unbound_widgets::LayerTier`] 映射到开发者工具分层分区。
     #[inline]
     #[must_use]
-    pub const fn from_layer_tier(tier: unbound_abi::LayerTier) -> Self {
+    pub const fn from_layer_tier(tier: unbound_widgets::LayerTier) -> Self {
         match tier {
-            unbound_abi::LayerTier::Flow => Self::Flow,
-            unbound_abi::LayerTier::PageChrome | unbound_abi::LayerTier::ImmersiveStage => {
+            unbound_widgets::LayerTier::Flow => Self::Flow,
+            unbound_widgets::LayerTier::PageChrome | unbound_widgets::LayerTier::ImmersiveStage => {
                 Self::WindowOverlay
             }
-            unbound_abi::LayerTier::GlobalIsland | unbound_abi::LayerTier::TransientPopup => {
-                Self::Popup
+            unbound_widgets::LayerTier::GlobalIsland
+            | unbound_widgets::LayerTier::TransientPopup => Self::Popup,
+            unbound_widgets::LayerTier::GlobalNotice | unbound_widgets::LayerTier::TopMost => {
+                Self::TopMost
             }
-            unbound_abi::LayerTier::GlobalNotice | unbound_abi::LayerTier::TopMost => Self::TopMost,
-            unbound_abi::LayerTier::ModalStack => Self::Modal,
+            unbound_widgets::LayerTier::ModalStack => Self::Modal,
         }
     }
 
-    /// 转换为权威 [`unbound_abi::LayerTier`]。
+    /// 转换为权威 [`unbound_widgets::LayerTier`]。
     #[inline]
     #[must_use]
-    pub const fn to_layer_tier(self) -> unbound_abi::LayerTier {
+    pub const fn to_layer_tier(self) -> unbound_widgets::LayerTier {
         match self {
-            Self::Flow => unbound_abi::LayerTier::Flow,
-            Self::WindowOverlay => unbound_abi::LayerTier::PageChrome,
-            Self::Popup => unbound_abi::LayerTier::TransientPopup,
-            Self::Modal => unbound_abi::LayerTier::ModalStack,
-            Self::TopMost => unbound_abi::LayerTier::TopMost,
+            Self::Flow => unbound_widgets::LayerTier::Flow,
+            Self::WindowOverlay => unbound_widgets::LayerTier::PageChrome,
+            Self::Popup => unbound_widgets::LayerTier::TransientPopup,
+            Self::Modal => unbound_widgets::LayerTier::ModalStack,
+            Self::TopMost => unbound_widgets::LayerTier::TopMost,
         }
     }
 
-    /// 按 [`unbound_abi::LayerTier`] 单一真值源将原始 `u16` 绘制深度归类为对应分区。
+    /// 按 [`unbound_widgets::LayerTier`] 单一真值源将原始 `u16` 绘制深度归类为对应分区。
     #[inline]
     #[must_use]
     pub const fn from_z(z: u16) -> Self {
-        Self::from_layer_tier(unbound_abi::LayerTier::classify(z))
+        Self::from_layer_tier(unbound_widgets::LayerTier::classify(z))
     }
 
     /// 返回用于 2D 投影标签展示的分区短名（英文）。
@@ -3959,14 +3960,14 @@ impl ExplodedZBand {
     }
 }
 
-impl From<unbound_abi::LayerTier> for ExplodedZBand {
+impl From<unbound_widgets::LayerTier> for ExplodedZBand {
     #[inline]
-    fn from(tier: unbound_abi::LayerTier) -> Self {
+    fn from(tier: unbound_widgets::LayerTier) -> Self {
         Self::from_layer_tier(tier)
     }
 }
 
-impl From<ExplodedZBand> for unbound_abi::LayerTier {
+impl From<ExplodedZBand> for unbound_widgets::LayerTier {
     #[inline]
     fn from(band: ExplodedZBand) -> Self {
         band.to_layer_tier()
@@ -9234,7 +9235,7 @@ mod tests {
 
     #[test]
     fn exploded_z_band_aligns_with_layer_tier() {
-        for tier in unbound_abi::LayerTier::ALL {
+        for tier in unbound_widgets::LayerTier::ALL {
             let exploded = crate::ExplodedZBand::from(tier);
             assert_eq!(crate::ExplodedZBand::from_z(tier.base()), exploded);
         }
@@ -9245,7 +9246,7 @@ mod tests {
             crate::ExplodedZBand::Modal,
             crate::ExplodedZBand::TopMost,
         ] {
-            let tier = unbound_abi::LayerTier::from(band);
+            let tier = unbound_widgets::LayerTier::from(band);
             assert_eq!(crate::ExplodedZBand::from(tier), band);
         }
     }

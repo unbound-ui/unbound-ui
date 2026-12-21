@@ -4416,7 +4416,7 @@ mod tests {
             LayerTier::GlobalNotice
         );
         assert_eq!(
-            OverlayEntry::tooltip(203, bounds).layer_tier(),
+            OverlayEntry::tooltip(203, 42, bounds).layer_tier(),
             LayerTier::TopMost
         );
     }
