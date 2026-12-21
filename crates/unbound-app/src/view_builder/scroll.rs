@@ -186,6 +186,17 @@ impl<'a> ViewBuilder<'a> {
         if !self.key_scope.is_root() && area.id != 0 {
             area.id = self.key_scope.key(area.id);
         }
+        if area.host_node.is_none() {
+            area.host_node = Some(self.parent);
+        }
+        if area.layer == unbound_widgets::scroll::SCROLL_LAYER
+            && crate::layout_pending::ZResolver::is_portal(self.z_base)
+        {
+            area.layer = unbound_input::PORTAL_LAYER;
+        }
+        if area.z == 0 {
+            area.z = crate::layout_pending::ZResolver::resolve_scrollbar(self.z_base);
+        }
         self.collector.register_scroll_area(area);
     }
 

@@ -22,6 +22,15 @@ use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_world::NodeId;
 
+/// 滚轮与中键自动滚动共用的遮挡判定结果。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WheelOcclusion {
+    /// 是否被顶层边界、不透明覆盖层或 `PORTAL_LAYER` 遮挡。
+    pub(crate) blocked: bool,
+    /// 目标滚动区是否位于 Portal / 活跃浮层子树内。
+    pub(crate) in_portal: bool,
+}
+
 impl<A: Application> AppRuntime<A> {
     /// 依据当前帧 `pending` 中的 `ScrollScopeBegin` 实时读取 `ScrollState::offset()`（ADR-0057），
     /// 供 DevTools 单一屏幕几何投影 [`inspector::NodeScreenGeometry`] 复用。
@@ -91,28 +100,79 @@ impl<A: Application> AppRuntime<A> {
         })
     }
 
-    /// 判断目标滚动区域或虚拟视口在 `pos` 处是否被阻断型覆盖层或 `PORTAL_LAYER` 浮层遮挡。
-    pub(crate) fn is_scroll_target_blocked_by_overlay(
+    /// 判断节点 `area_id`（或其 `host_node`）是否位于 Portal / 活跃浮层子树内。
+    pub(crate) fn is_scroll_area_in_portal(
         &self,
         area_id: u64,
+        host_node: Option<NodeId>,
+        area_layer: u8,
+    ) -> bool {
+        if area_layer == unbound_input::PORTAL_LAYER {
+            return true;
+        }
+        let start_node = host_node
+            .filter(|id| self.world.get(*id).is_some())
+            .or_else(|| self.node_keys.get(&area_id).copied())
+            .or_else(|| self.world.find_key(area_id));
+        let Some(mut cur) = start_node else {
+            return false;
+        };
+        for _ in 0..MAX_BUBBLE_DEPTH {
+            let Some(d) = self.world.get(cur) else {
+                break;
+            };
+            if d.desc.has(NodeFlags::PORTAL_ROOT)
+                || d.desc.z_index >= PORTAL_Z_BASE
+                || self.overlays.stack().contains(d.desc.key)
+            {
+                return true;
+            }
+            if d.parent == cur {
+                break;
+            }
+            cur = d.parent;
+        }
+        false
+    }
+
+    /// 唯一滚轮与中键自动滚动遮挡判定入口（同时支持 `area_id` 与 `host_node` 双键匹配）。
+    ///
+    /// 返回 `(blocked, in_portal)`：
+    /// - `blocked`: 是否被顶层 `STOP_WHEEL_BUBBLE` / 浮层边界、不透明窗口内容覆盖层或 `PORTAL_LAYER` 遮挡；
+    /// - `in_portal`: 目标滚动区是否位于 Portal / 活跃浮层子树内（用于边界处的模态滚轮隔离）。
+    pub(crate) fn resolve_wheel_occlusion(
+        &self,
+        area_id: u64,
+        host_node: Option<NodeId>,
         area_layer: u8,
         pos: Vec2,
-    ) -> bool {
-        let top_hit_wheel_path = self
-            .router
-            .pick(pos)
-            .map(|hit| hit.node)
-            .filter(|top| self.resolves_to_world_node(*top))
-            .map(|top| self.ancestors_for_wheel(top));
+        exploded_wheel_resolved: bool,
+    ) -> WheelOcclusion {
+        let top_hit_wheel_path = if exploded_wheel_resolved {
+            self.router.pick_resolved(pos)
+        } else {
+            self.router.pick(pos)
+        }
+        .map(|hit| hit.node)
+        .filter(|top| self.resolves_to_world_node(*top))
+        .map(|top| self.ancestors_for_wheel(top));
+        let host_key = host_node
+            .and_then(|nid| self.world.get(nid))
+            .map(|d| d.desc.key)
+            .filter(|&k| k != 0);
+        let in_portal = self.is_scroll_area_in_portal(area_id, host_node, area_layer);
         if top_hit_wheel_path
             .as_ref()
             .and_then(|path| path.last())
             .is_some_and(|boundary| self.is_key_wheel_bubble_boundary(*boundary))
-            && top_hit_wheel_path
-                .as_ref()
-                .is_some_and(|path| !path.contains(&area_id))
+            && top_hit_wheel_path.as_ref().is_some_and(|path| {
+                !path.contains(&area_id) && host_key.is_none_or(|hk| !path.contains(&hk))
+            })
         {
-            return true;
+            return WheelOcclusion {
+                blocked: true,
+                in_portal,
+            };
         }
         let overlay_blocks = self.window_content_overlay.blocks_workspace_wheel(pos);
         let has_portal_layer = overlay_blocks
@@ -121,30 +181,21 @@ impl<A: Application> AppRuntime<A> {
                     && r.bounds.contains_point(pos)
                     && !self.is_node_in_non_blocking_overlay(r.node)
             });
-        if !has_portal_layer {
-            return false;
+        WheelOcclusion {
+            blocked: has_portal_layer && !in_portal,
+            in_portal,
         }
-        let in_portal = area_layer == unbound_input::PORTAL_LAYER
-            || self.node_keys.get(&area_id).copied().is_some_and(|id| {
-                let mut cur = id;
-                for _ in 0..MAX_BUBBLE_DEPTH {
-                    let Some(d) = self.world.get(cur) else {
-                        break;
-                    };
-                    if d.desc.has(NodeFlags::PORTAL_ROOT)
-                        || d.desc.z_index >= PORTAL_Z_BASE
-                        || self.overlays.stack().contains(d.desc.key)
-                    {
-                        return true;
-                    }
-                    if d.parent == cur {
-                        break;
-                    }
-                    cur = d.parent;
-                }
-                false
-            });
-        !in_portal
+    }
+
+    /// 判断目标滚动区域或虚拟视口在 `pos` 处是否被阻断型覆盖层或 `PORTAL_LAYER` 浮层遮挡。
+    pub(crate) fn is_scroll_target_blocked_by_overlay(
+        &self,
+        area_id: u64,
+        area_layer: u8,
+        pos: Vec2,
+    ) -> bool {
+        self.resolve_wheel_occlusion(area_id, None, area_layer, pos, false)
+            .blocked
     }
 
     /// 判断目标 `ScrollableArea` 在 `pos` 处是否被覆盖层或 `PORTAL_LAYER` 浮层遮挡。
@@ -153,7 +204,8 @@ impl<A: Application> AppRuntime<A> {
         area: &unbound_widgets::ScrollableArea,
         pos: Vec2,
     ) -> bool {
-        self.is_scroll_target_blocked_by_overlay(area.id, area.layer, pos)
+        self.resolve_wheel_occlusion(area.id, area.host_node, area.layer, pos, false)
+            .blocked
     }
 
     /// 获取当前帧所有活跃滚动区域的 `(scroll_key, viewport_rect, content_size, vertical)` 清单。
@@ -489,6 +541,12 @@ impl<A: Application> AppRuntime<A> {
             if !area.viewport.contains_point(pos) {
                 continue;
             }
+            if self
+                .resolve_wheel_occlusion(area.id, area.host_node, area.layer, pos, false)
+                .blocked
+            {
+                continue;
+            }
             let desc = area.to_scroll_view_desc();
             let axes = unbound_widgets::AutoScrollAxes::from_desc(&desc);
             if axes.any() {
@@ -613,11 +671,12 @@ impl<A: Application> AppRuntime<A> {
         }
         let mut result = Vec::new();
         let mut seen = FxHashSet::default();
-        let mut push_if_scroll = |key: u64| {
-            if seen.insert(key)
-                && let Some(area) = self.scroll_areas.iter().rev().find(|a| a.id == key)
-            {
-                result.push(area.clone());
+        let mut push_if_scroll = |id: NodeId, key: u64| {
+            for area in self.scroll_areas.iter().rev() {
+                let matched = (key != 0 && area.id == key) || area.host_node == Some(id);
+                if matched && seen.insert(area.id) {
+                    result.push(area.clone());
+                }
             }
         };
         let owner_key = self.hit_owners.get(&target).copied();
@@ -635,11 +694,12 @@ impl<A: Application> AppRuntime<A> {
             let Some(data) = self.world.get(id) else {
                 break;
             };
-            if data.desc.key != 0 {
-                push_if_scroll(data.desc.key);
-                if let Some(hit_owner) = self.hit_owners.get(&data.desc.key).copied() {
-                    push_if_scroll(hit_owner);
-                }
+            let key = data.desc.key;
+            push_if_scroll(id, key);
+            if key != 0
+                && let Some(hit_owner) = self.hit_owners.get(&key).copied()
+            {
+                push_if_scroll(id, hit_owner);
             }
             if data.parent == id {
                 break;
