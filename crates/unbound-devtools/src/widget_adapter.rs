@@ -1952,7 +1952,7 @@ mod tests {
         child.hit = Some(HitRegion::ui(9001, 5, Rect::new(10.0, 10.0, 50.0, 50.0)));
         child.sub_hits.push(HitRegion::new(
             9002,
-            1,
+            unbound_input::HitLayer::Flow,
             10,
             Rect::new(60.0, 10.0, 12.0, 50.0),
         ));
