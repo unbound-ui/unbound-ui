@@ -1977,6 +1977,8 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::OpacityScopeEnd
             | WidgetSpec::OpaqueSurfaceScopeBegin
             | WidgetSpec::OpaqueSurfaceScopeEnd
+            | WidgetSpec::RedactionScopeBegin { .. }
+            | WidgetSpec::RedactionScopeEnd
             | WidgetSpec::PopupSlideScopeBegin { .. }
             | WidgetSpec::PopupSlideScopeEnd
             | WidgetSpec::LayoutTransitionScopeBegin { .. }
@@ -6602,16 +6604,41 @@ impl<'a> ViewBuilder<'a> {
         self.container_semantic(raw_key, outer_desc, status_intent, |scope_ui| {
             struct RedactionGuard<'v, 'a> {
                 view: &'v mut ViewBuilder<'a>,
+                anchor_node: NodeId,
+                z_base: u16,
+                depth_z: u16,
             }
 
             impl Drop for RedactionGuard<'_, '_> {
                 fn drop(&mut self) {
                     self.view.collector.pop_redaction();
+                    self.view.pending.push(PendingWidget {
+                        key: 0,
+                        node: self.anchor_node,
+                        spec: WidgetSpec::RedactionScopeEnd,
+                        z_base: self.z_base,
+                        depth_z: self.depth_z,
+                    });
                 }
             }
 
+            let z_base = scope_ui.z_base;
+            let depth_z = container_depth_z_offset(z_base, scope_ui.depth.saturating_sub(1));
+            let anchor_node = scope_ui.parent;
+            scope_ui.pending.push(PendingWidget {
+                key: 0,
+                node: anchor_node,
+                spec: WidgetSpec::RedactionScopeBegin { mode },
+                z_base,
+                depth_z,
+            });
             scope_ui.collector.push_redaction(mode);
-            let guard = RedactionGuard { view: scope_ui };
+            let guard = RedactionGuard {
+                view: scope_ui,
+                anchor_node,
+                z_base,
+                depth_z,
+            };
             content(guard.view);
         })
     }

@@ -1566,6 +1566,12 @@ pub enum WidgetSpec {
     OpaqueSurfaceScopeBegin,
     /// 结束最内层不透明表面作用域。
     OpaqueSurfaceScopeEnd,
+    /// 开启红框投影骨架作用域（覆盖延迟 `layout_pending` 发射阶段）。
+    RedactionScopeBegin {
+        mode: unbound_widgets::RedactionMode,
+    },
+    /// 结束最内层红框投影骨架作用域。
+    RedactionScopeEnd,
     /// 弹层滑出动效作用域起始（由 [`crate::overlay_motion::OverlayMotionRuntime`] 统一采样并注入裁剪/平移/淡入）。
     PopupSlideScopeBegin {
         panel_key: u64,

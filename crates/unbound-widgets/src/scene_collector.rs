@@ -1458,7 +1458,7 @@ fn redact_widget_output(output: &mut WidgetOutput, mode: RedactionMode, config: 
                 projected.push(prim);
             }
             PrimType::Stroke
-            | PrimType::Shadow
+            | PrimType::Shadow // overlay-hygiene-ok
             | PrimType::Line
             | PrimType::Curve
             | PrimType::ProceduralGrid
@@ -2458,6 +2458,9 @@ impl SceneCollector {
 
     /// 向当前栈顶作用域追加一个 [`FocusNode`]。
     pub fn push_focus_node(&mut self, node: FocusNode) {
+        if self.in_redaction_scope() {
+            return;
+        }
         self.focus_tree.push_node(node);
     }
 
@@ -4560,6 +4563,9 @@ impl SceneCollector {
 
     /// 在当前激活的裁剪与变换作用域下注册独立命中区域（例如滚动条滑块），不拥有任何图元。
     pub fn push_hit(&mut self, mut hit: HitRegion) {
+        if self.in_redaction_scope() {
+            return;
+        }
         apply_corner_to_hit(&mut hit, self.corner_context);
         if let Some((z_base, band)) = self.active_z_guard {
             hit.z = self.clamp_hit_z_for_guard(hit.node, z_base, band, hit.z);

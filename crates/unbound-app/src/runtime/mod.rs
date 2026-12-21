@@ -11872,6 +11872,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::OpacityScopeEnd
                     | WidgetSpec::OpaqueSurfaceScopeBegin
                     | WidgetSpec::OpaqueSurfaceScopeEnd
+                    | WidgetSpec::RedactionScopeBegin { .. }
+                    | WidgetSpec::RedactionScopeEnd
                     | WidgetSpec::PopupSlideScopeBegin { .. }
                     | WidgetSpec::PopupSlideScopeEnd
                     | WidgetSpec::LayoutTransitionScopeBegin { .. }

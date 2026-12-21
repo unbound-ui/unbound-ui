@@ -2631,6 +2631,9 @@ impl UiWidget for TableDesc {
             kind: unbound_input::VirtualCollectionKind::List,
         };
 
+    const SKELETON_CONTRACT: crate::skeleton::SkeletonContract =
+        crate::skeleton::SkeletonContract::Structured;
+
     fn initial_state(&self) -> Self::State {
         TableState::new()
     }
@@ -3390,6 +3393,9 @@ impl UiWidget for DataGridDesc {
         crate::ergonomics::FocusContract::VirtualCollection {
             kind: unbound_input::VirtualCollectionKind::Grid { columns: 1 },
         };
+
+    const SKELETON_CONTRACT: crate::skeleton::SkeletonContract =
+        crate::skeleton::SkeletonContract::Structured;
 
     fn layout_transition_snapshot(
         &self,
@@ -5529,6 +5535,9 @@ impl UiWidget for TreeTableDesc {
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
         crate::ergonomics::FocusContract::TreeView;
 
+    const SKELETON_CONTRACT: crate::skeleton::SkeletonContract =
+        crate::skeleton::SkeletonContract::Structured;
+
     fn layout_transition_snapshot(
         &self,
         rect: Rect,
@@ -5735,6 +5744,9 @@ impl UiWidget for VirtualMasonryDesc {
         crate::ergonomics::FocusContract::VirtualCollection {
             kind: unbound_input::VirtualCollectionKind::Grid { columns: 1 },
         };
+
+    const SKELETON_CONTRACT: crate::skeleton::SkeletonContract =
+        crate::skeleton::SkeletonContract::Structured;
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(400.0), self.rect.height().max(240.0))
@@ -7310,6 +7322,9 @@ impl UiWidget for GenericDataTableDesc {
         crate::ergonomics::FocusContract::VirtualCollection {
             kind: unbound_input::VirtualCollectionKind::List,
         };
+
+    const SKELETON_CONTRACT: crate::skeleton::SkeletonContract =
+        crate::skeleton::SkeletonContract::Structured;
 
     fn layout_transition_snapshot(
         &self,

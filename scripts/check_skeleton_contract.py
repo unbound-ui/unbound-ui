@@ -85,29 +85,8 @@ NON_DEFAULT_CONTRACT_RE = re.compile(
     r"\bSkeletonContract::(?:Structured|Custom)\b"
 )
 
-# R2 临时存量豁免（按 (相对路径, 类型名) 精确登记；不得新增条目，R1 零豁免）：
-# 下列 6 个 impl UiWidget 位于 #2623 未触及的 ergonomics.rs / hex_view.rs，
-# 后续由单点收口 PR 补写 `const SKELETON_CONTRACT = SkeletonContract::Structured;`（或 Custom）后清空。
-R2_MISSING_CONTRACT_EXEMPTIONS: dict[tuple[str, str], str] = {
-    ("crates/unbound-widgets/src/ergonomics.rs", "TableDesc"): (
-        "已实现 SkeletonDerivable，待在 ergonomics.rs impl UiWidget 中补写 Structured 契约"
-    ),
-    ("crates/unbound-widgets/src/ergonomics.rs", "DataGridDesc"): (
-        "已实现 SkeletonDerivable，待在 ergonomics.rs impl UiWidget 中补写 Structured 契约"
-    ),
-    ("crates/unbound-widgets/src/ergonomics.rs", "TreeTableDesc"): (
-        "已实现 SkeletonDerivable，待在 ergonomics.rs impl UiWidget 中补写 Structured 契约"
-    ),
-    ("crates/unbound-widgets/src/ergonomics.rs", "VirtualMasonryDesc"): (
-        "已实现 SkeletonDerivable，待在 ergonomics.rs impl UiWidget 中补写 Structured 契约"
-    ),
-    ("crates/unbound-widgets/src/ergonomics.rs", "GenericDataTableDesc"): (
-        "已实现 SkeletonDerivable，待在 ergonomics.rs impl UiWidget 中补写 Structured 契约"
-    ),
-    ("crates/unbound-widgets/src/hex_view.rs", "HexViewDesc"): (
-        "存量十六进制流式视图，待显式声明 SkeletonContract::Custom { reason }"
-    ),
-}
+# R2 存量豁免已全部清零（R1/R2 均严格零豁免）。
+R2_MISSING_CONTRACT_EXEMPTIONS: dict[tuple[str, str], str] = {}
 
 
 def strip_cfg_test(source: str) -> str:
