@@ -1435,7 +1435,17 @@ fn redact_widget_output(output: &mut WidgetOutput, mode: RedactionMode, config: 
 
     let mut projected = Vec::with_capacity(output.primitives.len().min(64) + output.icons.len());
     let mut glyph_items: Vec<CoalescedGlyphSpan> = Vec::new();
+    let mut redacted_control_rects: Vec<(Rect, u32, u32)> = Vec::new();
     let mut new_payloads: Vec<GpuPayload> = Vec::new();
+
+    let is_neutral_container_surface = |fill_token_raw: u32| -> bool {
+        fill_token_raw == u32::from(Token::NONE.raw())
+            || fill_token_raw == u32::from(Token::SURFACE.raw())
+            || fill_token_raw == u32::from(Token::SURFACE_RAISED.raw())
+            || fill_token_raw == u32::from(Token::SURFACE_SUNKEN.raw())
+            || fill_token_raw == u32::from(Token::CARD_BG.raw())
+            || fill_token_raw == u32::from(Token::CANVAS_BACKDROP.raw())
+    };
 
     for mut prim in output.primitives.drain(..) {
         match prim.prim_type() {
@@ -1475,18 +1485,56 @@ fn redact_widget_output(output: &mut WidgetOutput, mode: RedactionMode, config: 
                 }
             }
             PrimType::RoundedRect => {
-                // 清除已清空载荷池对应的渐变/棋盘格标志与索引，防止悬空读取。
-                let (_, blend, flags) = GpuPrimitiveInstance::unpack_type(prim.prim_type_and_flags);
-                let strip_mask = unbound_gpu::data::PrimFlags::GRADIENT_LINEAR.bits()
-                    | unbound_gpu::data::PrimFlags::GRADIENT_RADIAL.bits()
-                    | unbound_gpu::data::PrimFlags::CHECKERBOARD.bits();
-                let cleaned_flags = flags & !strip_mask;
-                if cleaned_flags != flags {
-                    prim.prim_type_and_flags =
-                        GpuPrimitiveInstance::pack_type(PrimType::RoundedRect, blend, cleaned_flags);
+                let w = prim.size[0];
+                let h = prim.size[1];
+                let opacity = prim.opacity();
+                let border_w = f16_to_f32(prim.border_width);
+                let neutral_bg = is_neutral_container_surface(prim.fill_token_or_uv);
+                let is_small_bordered_control =
+                    neutral_bg && border_w > 0.0 && w <= 40.0 && h <= 40.0;
+                let is_small_sunken_control =
+                    prim.fill_token_or_uv == u32::from(Token::SURFACE_SUNKEN.raw()) && h <= 36.0;
+                if (!neutral_bg || is_small_bordered_control || is_small_sunken_control)
+                    && w > 0.0
+                    && h > 0.0
+                    && opacity > 0.0
+                    && w.is_finite()
+                    && h.is_finite()
+                {
+                    // 原子控件（按钮、徽章、复选框、开关等）统一脱敏为中性骨架块，
+                    // 保留原始四角圆角轮廓并抑制其内部文字块叠画。
+                    let rect = Rect::new(prim.local_pos[0], prim.local_pos[1], w, h);
+                    let mut skel = build_redacted_skeleton_prim(
+                        rect,
+                        config.text_radius_px,
+                        prim.depth_u16(),
+                        opacity,
+                        prim.clip_idx,
+                        prim.transform_idx,
+                        mode,
+                        &mut new_payloads,
+                    );
+                    skel.corner_radii = prim.corner_radii;
+                    projected.push(skel);
+                    redacted_control_rects.push((rect, prim.clip_idx, prim.transform_idx));
+                } else {
+                    // 中性容器底板（卡片/面板背景）保留层级，仅清除渐变/棋盘格标志与悬空载荷索引。
+                    let (_, blend, flags) =
+                        GpuPrimitiveInstance::unpack_type(prim.prim_type_and_flags);
+                    let strip_mask = unbound_gpu::data::PrimFlags::GRADIENT_LINEAR.bits()
+                        | unbound_gpu::data::PrimFlags::GRADIENT_RADIAL.bits()
+                        | unbound_gpu::data::PrimFlags::CHECKERBOARD.bits();
+                    let cleaned_flags = flags & !strip_mask;
+                    if cleaned_flags != flags {
+                        prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+                            PrimType::RoundedRect,
+                            blend,
+                            cleaned_flags,
+                        );
+                    }
+                    prim.extra_payload_idx = 0;
+                    projected.push(prim);
                 }
-                prim.extra_payload_idx = 0;
-                projected.push(prim);
             }
             PrimType::Stroke
             | PrimType::Shadow // overlay-hygiene-ok
@@ -1501,41 +1549,96 @@ fn redact_widget_output(output: &mut WidgetOutput, mode: RedactionMode, config: 
         }
     }
 
-    // 同行 Glyph / GlyphColor Span Coalescing：按 (clip, transform, y, x) 排序后合并。
+    // 过滤落在已脱敏原子控件（按钮/徽章等）内部的字形，避免在骨架按钮上重复叠画文字条。
+    if !redacted_control_rects.is_empty() {
+        glyph_items.retain(|g| {
+            let cx = (g.min_x + g.max_x) * 0.5;
+            let cy = (g.min_y + g.max_y) * 0.5;
+            !redacted_control_rects
+                .iter()
+                .any(|(rect, clip_idx, transform_idx)| {
+                    *clip_idx == g.clip_idx
+                        && *transform_idx == g.transform_idx
+                        && cx >= rect.origin.x
+                        && cx <= rect.origin.x + rect.width()
+                        && cy >= rect.origin.y
+                        && cy <= rect.origin.y + rect.height()
+                })
+        });
+    }
+
+    // 同行 Glyph / GlyphColor Span Coalescing：
+    // 先按 (clip, transform, 垂直行) 分行聚类，再在每行内严格按 min_x 排序合并并统一行高，
+    // 消除因升降部字母（如 y/g/l/t）min_y 差异导致的锯齿阶梯状占位条。
     glyph_items.sort_by(|a, b| {
         a.clip_idx
             .cmp(&b.clip_idx)
             .then_with(|| a.transform_idx.cmp(&b.transform_idx))
-            .then_with(|| a.min_y.total_cmp(&b.min_y))
+            .then_with(|| ((a.min_y + a.max_y) * 0.5).total_cmp(&((b.min_y + b.max_y) * 0.5)))
             .then_with(|| a.min_x.total_cmp(&b.min_x))
     });
 
-    let mut coalesced: Vec<CoalescedGlyphSpan> = Vec::new();
+    struct GlyphLine {
+        clip_idx: u32,
+        transform_idx: u32,
+        min_y: f32,
+        max_y: f32,
+        items: Vec<CoalescedGlyphSpan>,
+    }
+
+    let mut lines: Vec<GlyphLine> = Vec::new();
     for g in glyph_items {
-        let mut merged = false;
-        for span in coalesced.iter_mut().rev() {
-            if span.clip_idx != g.clip_idx || span.transform_idx != g.transform_idx {
+        let mut placed = false;
+        for line in lines.iter_mut().rev() {
+            if line.clip_idx != g.clip_idx || line.transform_idx != g.transform_idx {
                 break;
             }
-            let overlap_y = g.max_y.min(span.max_y) - g.min_y.max(span.min_y);
-            let min_h = (g.max_y - g.min_y).min(span.max_y - span.min_y).max(1e-3);
+            let overlap_y = g.max_y.min(line.max_y) - g.min_y.max(line.min_y);
+            let min_h = (g.max_y - g.min_y).min(line.max_y - line.min_y).max(1e-3);
             if overlap_y >= min_h * config.glyph_y_overlap_ratio {
-                let gap_x = (g.min_x - span.max_x).max(span.min_x - g.max_x);
-                if gap_x <= config.glyph_max_gap_px {
-                    span.min_x = span.min_x.min(g.min_x);
-                    span.min_y = span.min_y.min(g.min_y);
-                    span.max_x = span.max_x.max(g.max_x);
-                    span.max_y = span.max_y.max(g.max_y);
-                    span.max_z = span.max_z.max(g.max_z);
-                    span.opacity = span.opacity.max(g.opacity);
-                    merged = true;
-                    break;
-                }
+                line.min_y = line.min_y.min(g.min_y);
+                line.max_y = line.max_y.max(g.max_y);
+                line.items.push(g);
+                placed = true;
+                break;
             }
         }
-        if !merged {
-            coalesced.push(g);
+        if !placed {
+            lines.push(GlyphLine {
+                clip_idx: g.clip_idx,
+                transform_idx: g.transform_idx,
+                min_y: g.min_y,
+                max_y: g.max_y,
+                items: vec![g],
+            });
         }
+    }
+
+    let mut coalesced: Vec<CoalescedGlyphSpan> = Vec::new();
+    for mut line in lines {
+        line.items.sort_by(|a, b| a.min_x.total_cmp(&b.min_x));
+        let mut line_spans: Vec<CoalescedGlyphSpan> = Vec::new();
+        for g in line.items {
+            if let Some(last) = line_spans.last_mut()
+                && g.min_x - last.max_x <= config.glyph_max_gap_px
+            {
+                last.max_x = last.max_x.max(g.max_x);
+                last.max_z = last.max_z.max(g.max_z);
+                last.opacity = last.opacity.max(g.opacity);
+                continue;
+            }
+            line_spans.push(CoalescedGlyphSpan {
+                min_x: g.min_x,
+                min_y: line.min_y,
+                max_x: g.max_x,
+                max_y: line.max_y,
+                max_z: g.max_z,
+                opacity: g.opacity,
+                clip_idx: line.clip_idx,
+                transform_idx: line.transform_idx,
+            });
+        }
+        coalesced.extend(line_spans);
     }
 
     for span in coalesced {
@@ -7030,6 +7133,72 @@ mod tests {
             flags0 & unbound_gpu::data::PrimFlags::GRADIENT_LINEAR.bits(),
             0
         );
+    }
+
+    #[test]
+    fn redaction_neutralizes_control_fills_borders_and_suppresses_inner_glyphs() {
+        let mut collector = SceneCollector::new(1);
+        let mut out = WidgetOutput::default();
+        // Bright accent button + inner text glyphs + small white-bordered checkbox
+        out.primitives.push(primitive::surface(
+            Rect::new(10.0, 10.0, 120.0, 32.0),
+            4.0,
+            Token::PRIMARY,
+            10,
+        ));
+        let mut btn_glyph = make_glyph_prim(30.0, 18.0, 10.0, 14.0, 11, PrimType::Glyph);
+        btn_glyph.clip_idx = unbound_gpu::data::CLIP_NONE;
+        out.primitives.push(btn_glyph);
+
+        let mut checkbox =
+            primitive::surface(Rect::new(10.0, 56.0, 20.0, 20.0), 4.0, Token::NONE, 10);
+        checkbox.border_width = f32_to_f16(1.5);
+        checkbox.border_token_or_tex = u32::from(Token::CARD_BORDER.raw());
+        out.primitives.push(checkbox);
+
+        collector.with_redaction(RedactionMode::static_placeholder(), |c| {
+            c.push(100, out);
+        });
+        assert_eq!(
+            collector.primitives.len(),
+            2,
+            "button + checkbox should emit exactly 2 skeleton blocks (no inner button glyph overlay)"
+        );
+        for p in &collector.primitives {
+            assert_eq!(p.fill_token_or_uv, u32::from(Token::SKELETON_BASE.raw()));
+            assert_eq!(f16_to_f32(p.border_width), 0.0);
+        }
+    }
+
+    #[test]
+    fn redaction_coalesces_mixed_height_same_line_glyphs_into_level_bar() {
+        let mut collector = SceneCollector::new(1);
+        let mut out = WidgetOutput::default();
+        // Mix tall ascenders ('L', 't'), short x-height ('a', 's'), and descenders ('y') on one line
+        let glyphs = [
+            (10.0_f32, 10.0_f32, 8.0_f32, 14.0_f32),
+            (20.0, 14.0, 7.0, 10.0),
+            (29.0, 14.0, 7.0, 10.0),
+            (38.0, 10.0, 6.0, 14.0),
+            (52.0, 14.0, 8.0, 13.0), // space < 12px, descender reaches y=27
+        ];
+        for (x, y, w, h) in glyphs {
+            out.primitives
+                .push(make_glyph_prim(x, y, w, h, 10, PrimType::Glyph));
+        }
+        collector.with_redaction(RedactionMode::static_placeholder(), |c| {
+            c.push(101, out);
+        });
+        assert_eq!(
+            collector.primitives.len(),
+            1,
+            "same-line mixed-height glyphs must coalesce into 1 level skeleton bar"
+        );
+        let p = &collector.primitives[0];
+        assert!((p.local_pos[0] - 10.0).abs() < 0.01);
+        assert!((p.size[0] - 50.0).abs() < 0.01);
+        assert!((p.local_pos[1] - 10.0).abs() < 0.01);
+        assert!((p.size[1] - 17.0).abs() < 0.01);
     }
 
     #[test]
