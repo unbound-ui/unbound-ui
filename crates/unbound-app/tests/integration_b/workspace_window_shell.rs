@@ -528,7 +528,8 @@ fn real_pointer_flow_verifies_narrow_overflow_menu_and_wheel_scroll() {
 
     let base_key = rt.app().shell.borrow().config().base_key;
     let last_slot = slots[5];
-    let last_item_key = tab_actions_flyout_item_node(base_key, 5);
+    // 第 0 行为可折叠分组标题 `Open tabs`，6 个打开标签依次位于行索引 1..=6。
+    let last_item_key = tab_actions_flyout_item_node(base_key, 6);
     rt.dispatch(unbound_app::AppEvent::Click {
         node: last_item_key,
         pos: Vec2::new(80.0, 200.0),

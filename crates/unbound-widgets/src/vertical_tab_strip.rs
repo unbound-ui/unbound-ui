@@ -2593,9 +2593,9 @@ mod tests {
             out.scroll_areas[0].persistence,
             ScrollPersistence::Persist(_)
         ));
-        // 旧左上角 `ChevronDown` 按钮已移除，默认未启用 `+ | v` 下拉时折叠窄条不得再渲染该图标。
+        // 默认启用 `show_tab_list_button = true` 时，折叠窄条顶部渲染居中 `28×28` 单色 `ChevronDown` 入口图标。
         assert!(
-            !out.icons
+            out.icons
                 .iter()
                 .any(|ic| ic.source == IconSource::fluent(FluentIcon::ChevronDown))
         );
@@ -2903,7 +2903,7 @@ mod tests {
                         let state = ();
                         let mut out = widget.emit_laid_out(300, rect, ctrl, &state, &mut text_ctx);
                         icon_counts.push(out.icons.len());
-                        assert_eq!(out.icons.len(), 5);
+                        assert_eq!(out.icons.len(), 6);
                         assert!(
                             out.icons
                                 .iter()
@@ -2932,7 +2932,7 @@ mod tests {
                 }
             }
         }
-        assert!(icon_counts.iter().all(|&c| c == 5));
+        assert!(icon_counts.iter().all(|&c| c == 6));
         assert!(prim_counts.iter().all(|&c| c == prim_counts[0]));
     }
 

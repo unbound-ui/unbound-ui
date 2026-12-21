@@ -2091,15 +2091,15 @@ mod tests {
                     && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
             })
             .collect();
-        // 3 result rows -> 3 constant indicator slots (only 1 visible: Highlighted; Active keeps subtle fill without a second pill)
-        assert_eq!(indicators.len(), 3);
+        // 4 interactive rows (1 collapsible section header + 3 result rows) -> 4 constant indicator slots (only 1 visible: Highlighted; Active keeps subtle fill without a second pill)
+        assert_eq!(indicators.len(), 4);
         let visible_count = indicators
             .iter()
             .filter(|p| (p.opacity() - 1.0).abs() < 0.01)
             .count();
         let hidden_count = indicators.iter().filter(|p| p.opacity() == 0.0).count();
         assert_eq!(visible_count, 1);
-        assert_eq!(hidden_count, 2);
+        assert_eq!(hidden_count, 3);
 
         // Moving highlight back to the Active row must keep primitive count constant (Stable Shape).
         widget.state.highlighted_row = Some(1);
