@@ -169,3 +169,59 @@ fn app_event_text_enters_app_fallback_only_when_not_consumed_by_focused_widget()
         Some("a")
     );
 }
+
+#[test]
+fn controlled_address_bar_delivers_app_event_text_to_host_reduce() {
+    const ROOT_KEY: u64 = 78_101;
+    const ADDR_KEY: u64 = 78_102;
+
+    #[derive(Default)]
+    struct AddrState {
+        bar: unbound_widgets::AddressBarState,
+        received_texts: Vec<String>,
+    }
+
+    struct AddrApp;
+
+    impl Application for AddrApp {
+        type State = AddrState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            let mut bar = unbound_widgets::AddressBarState::default();
+            bar.search_focused = true;
+            AddrState {
+                bar,
+                received_texts: Vec::new(),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Text { text } = event {
+                state.received_texts.push(text);
+                return EventOutcome::new(DirtyFlags::PAINT);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder) {
+            let desc = unbound_widgets::AddressBarDesc::new(
+                unbound_math::Rect::new(0.0, 0.0, 600.0, 36.0),
+                Vec::new(),
+            );
+            view.column(ROOT_KEY, |col| {
+                col.address_bar(ADDR_KEY, desc, &state.bar);
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(AddrApp, Vec2::new(640.0, 480.0));
+    let _ = rt.frame(0.0);
+    rt.focus_node(Some(ADDR_KEY));
+    let _ = rt.text("report");
+    assert_eq!(rt.state().received_texts, vec!["report".to_owned()]);
+}

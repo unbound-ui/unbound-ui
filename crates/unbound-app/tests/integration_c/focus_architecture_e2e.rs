@@ -2131,18 +2131,24 @@ fn focus_visual_text_input_no_outer_ring_and_composite_slider_bounds_e2e() {
             EventOutcome::new(DirtyFlags::NONE)
         }
         fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
-            view.column(10_970, |col| {
-                col.text_input(
-                    INPUT_KEY,
-                    TextInputDesc::new(Rect::ZERO).placeholder("Name"),
-                );
-                col.switch(SWITCH_KEY, SwitchDesc::new(Rect::ZERO, "Dark mode"));
-                col.checkbox(CHECKBOX_KEY, CheckboxDesc::new(Rect::ZERO, "Enable logs"));
-                col.slider(
-                    SLIDER_KEY,
-                    SliderDesc::new(Rect::ZERO, "Volume", 0.5, 0.0, 1.0),
-                );
-            });
+            view.container(
+                10_970,
+                unbound_abi::RawNodeDesc::container()
+                    .column()
+                    .padding(unbound_abi::Edges::all(16.0)),
+                |col| {
+                    col.text_input(
+                        INPUT_KEY,
+                        TextInputDesc::new(Rect::ZERO).placeholder("Name"),
+                    );
+                    col.switch(SWITCH_KEY, SwitchDesc::new(Rect::ZERO, "Dark mode"));
+                    col.checkbox(CHECKBOX_KEY, CheckboxDesc::new(Rect::ZERO, "Enable logs"));
+                    col.slider(
+                        SLIDER_KEY,
+                        SliderDesc::new(Rect::ZERO, "Volume", 0.5, 0.0, 1.0),
+                    );
+                },
+            );
         }
     }
 

@@ -1195,6 +1195,12 @@ impl unbound_widgets::UiWidget for ControlledAddressBarWidget {
         event: &unbound_widgets::WidgetInputEvent,
         ctx: &unbound_widgets::WidgetReduceCtx,
     ) -> unbound_widgets::WidgetReduceOutcome {
+        if matches!(event, unbound_widgets::WidgetInputEvent::TextInput(_)) {
+            // 受控地址栏的真值状态由宿主持有并在每帧通过 `sync_state` 覆写；
+            // 严禁在内部克隆态上消费 `TextInput`，否则 `AppRuntime` 会触发 `text_absorbed`
+            // 阻断 `AppEvent::Text` 到达宿主 `Application::reduce`。
+            return unbound_widgets::WidgetReduceOutcome::ignored();
+        }
         self.desc.reduce(state, rect, event, ctx)
     }
 
