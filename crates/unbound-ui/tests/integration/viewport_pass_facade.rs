@@ -4,12 +4,17 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use unbound_math::Rect;
-use unbound_ui::{
-    AppConfig, AppContext, CustomViewportDesc, CustomViewportPass, FacadeAppAdapter,
-    RenderTargetMode, UiCanvas, UnboundApp, ViewportColorSpace, ViewportDeviceContext, ViewportId,
-    ViewportPassContext, ViewportPassRegistrar, ViewportRenderPassDesc,
+use unbound_ui::app::ViewportId;
+use unbound_ui::canvas::UiCanvas;
+use unbound_ui::desktop::{
+    AppConfig, AppContext, FacadeAppAdapter, UnboundApp, ViewportPassRegistrar,
     collect_app_viewport_pass_factories,
 };
+use unbound_ui::gpu::{
+    CustomViewportPass, RenderTargetMode, ViewportColorSpace, ViewportDeviceContext,
+    ViewportPassContext, ViewportRenderPassDesc,
+};
+use unbound_ui::widgets::CustomViewportDesc;
 
 #[derive(Debug)]
 struct FacadeTestViewportPass {

@@ -8232,6 +8232,10 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
             }
+            // 卸载节点自动清除受控表单代际同步基线（不变量 1，ADR-0164）。
+            if self.form_bindings.sync_state_count() > 0 {
+                let _ = self.form_bindings.retain_mounted_keys(&self.seen_keys);
+            }
             let mut reordered_any = false;
             for (parent, desired) in self.declared_children.drain() {
                 if self.world.sync_children_order(parent, &desired) {

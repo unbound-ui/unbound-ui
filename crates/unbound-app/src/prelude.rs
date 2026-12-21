@@ -1,25 +1,9 @@
 //! lang-allow: 中文注释与文档
-//! 常用图元、应用契约、描述符与运行时类型重导出。
+//! `unbound-app` 内部过渡预导入集合。
+//!
+//! 对外唯一权威精简预导入模块为 `unbound_ui::prelude`（≤ 50 个核心符号，ADR-0164）；
+//! 本模块已清理零引用死重导出，仅保留仓内既有示例与集成测试仍消费的条目。
 
-pub use crate::BeforeRenderContext;
-pub use crate::DragProxyContent;
-pub use crate::appearance::{
-    AppearanceCaps, AppearanceDiff, AppearanceIntent, BackdropChannel, WindowAppearance,
-    apply_appearance_diff_to_platform, apply_appearance_diff_to_window, backdrop_channel_request,
-    dwm_material_to_platform,
-};
-pub use crate::assets::StaticSdrPreviewSlot;
-pub use crate::backdrop::{MICA_READY_EVENT_ID, MicaBackdrop, is_mica_ready_event};
-pub use crate::collapsible_split_pane::{
-    CollapsiblePaneMode, CollapsiblePaneOptions, CollapsiblePaneRuntimeState,
-    CollapsiblePaneSettledCallback, CollapsiblePaneStepOutcome, CollapsibleSidePaneGeometry,
-    CollapsibleSplitConfig, CollapsibleSplitGeometry, collapsible_side_pane_inner_key,
-    collapsible_side_pane_slot_key, collapsible_split_first_key, collapsible_split_inner_key,
-    collapsible_split_second_key, collapsible_split_spacer_key,
-    compute_collapsible_side_pane_geometry, compute_collapsible_split_geometry,
-    step_tree_view_animations_dirty,
-};
-pub use crate::control_plane::InspectDiagnostic;
 pub use crate::date_time::{
     CalendarDate, DateComponentOrder, DateFormatPreference, DateTimeFormatSettings,
     DateTimeFormatter, DateTimeParts, DateTimeRegionPolicy, ParsedRfc3339, PlatformDateOrder,
@@ -34,19 +18,11 @@ pub use crate::date_time::{
     platform_system_date_time_format, probe_system_date_time_format, set_global_date_time_format,
     system_date_time_format_from_platform, weekday_long_name, weekday_short_name,
 };
-pub use crate::floating_host::{
-    DEFAULT_DRAG_PROXY_CURSOR_OFFSET, DragProxyGhostState, compute_drag_proxy_rect,
-};
-pub use crate::form::{FormBindingStore, FormMutator, WidgetValue};
 pub use crate::icon::AppIcon;
 pub use crate::idle_auto_hide::{
     DEFAULT_IDLE_AUTO_HIDE_DELAY_MS, DEFAULT_IDLE_FADE_IN_MS, DEFAULT_IDLE_FADE_OUT_MS,
     DEFAULT_IDLE_MOVE_DEADZONE_DP, IdleAutoHideConfig, IdleAutoHideController, IdleAutoHidePhase,
     IdleAutoHideSuppressors,
-};
-pub use crate::input_arbiter::{
-    InputArbiter, InputArbiterSnapshot, KeyArbitrationDecision, PointerArbiterSnapshot,
-    PointerArbitrationDecision,
 };
 pub use crate::launch::{
     LaunchMode, LaunchOptions, app_args, is_headless_requested, launch_options,
@@ -69,7 +45,6 @@ pub use crate::panel_stack::{
     panel_stack_header_row_key, panel_stack_header_trailing_key, panel_stack_insertion_line_key,
     panel_stack_item_key, panel_stack_live_region_key, panel_stack_scroll_key,
 };
-pub use crate::persistence::{PersistedPanelStackState, sanitize_persisted_panel_stack_state};
 pub use crate::prompt_decisions::{
     PROMPT_ACTION_ASK, PROMPT_ACTION_WINDOW_CLOSE_EXIT,
     PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY, PROMPT_ID_WINDOW_CLOSE, PromptActionOption,
@@ -77,7 +52,6 @@ pub use crate::prompt_decisions::{
     PromptDescriptor, PromptDisplayPlacement, PromptSuppressionScope,
     window_close_prompt_descriptor,
 };
-pub use crate::router::{RouteEntry, RouterStack, TransitionDirection};
 pub use crate::scale_osd::{
     MANAGED_SCALE_OSD_KEY, SCALE_OSD_FADE_IN_MS, SCALE_OSD_FADE_OUT_MS, ScaleOsdButton,
     ScaleOsdConfig, ScaleOsdFrame, is_managed_scale_osd_key,
@@ -90,16 +64,6 @@ pub use crate::settings::{
     SettingsIconSlotWidget, SettingsListItemCard, SettingsListToolbar, SettingsPage,
     SettingsSection, SettingsUpdateHero, format_settings_metadata, overflow_menu_item_key,
     overflow_menu_popup_key, reduce_reorderable_list_event, select_option_key, select_popup_key,
-};
-pub use crate::snapshot_cache_pool::{
-    ActiveCaptureInput, ActivePreviewCaptureConfig, ActivePreviewCaptureScheduler,
-    ActivePreviewCaptureTarget, CaptureScheduleDecision, CaptureSkipReason,
-    DEFAULT_ACTIVE_HOVER_OR_PLAYBACK_MIN_INTERVAL_MS, DEFAULT_ACTIVE_STABLE_DELAY_MS,
-    DEFAULT_DIRTY_CAPTURE_MIN_INTERVAL_MS, MemoryPressureBudgetCallback, PostFrameRoiCaptureTicket,
-    PreviewCaptureGate, ResolvedPreviewTexture, ResolvedSnapshotHandle, SnapshotCacheHit,
-    SnapshotCacheKey, SnapshotCachePool, SnapshotCachePoolConfig, SnapshotCachePoolStats,
-    SnapshotEntryStatus, SnapshotEnvironment, SnapshotInsertOutcome, WindowSnapshotPoolBinding,
-    WindowSnapshotSyncReport, dpi_scale_to_bucket, resolve_tab_preview_media, viewport_to_bucket,
 };
 pub use crate::splash::{
     SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, SplashTickResult,
@@ -122,8 +86,6 @@ pub use crate::tray::{
     TrayMenuPresentationPolicy, TrayMenuRenderFrame, TrayMenuRequestId, build_tray_menu_tree,
     compute_tray_menu_popup_rect,
 };
-pub use crate::ui_state_scope::PanelStackStore;
-pub use crate::window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometryDebouncer};
 pub use crate::window_runner::{
     ViewportPassFactory, WindowedRunner, run_windowed, run_windowed_with_hwnd,
 };
@@ -187,14 +149,6 @@ pub use unbound_widgets::panel_stack::{
     PanelStackVariant, build_panel_stack_context_menu, emit_panel_stack_header,
     is_panel_stack_dragging, parse_panel_reorder_command,
 };
-pub use unbound_widgets::tab_hover_preview::{
-    HoverPreviewPhase, HoverPreviewSession, HoverPreviewSessionConfig, HoverPreviewStepInput,
-    HoverPreviewTarget, HoverPreviewTransition, TAB_HOVER_PREVIEW_BRIDGE_GRACE_MS,
-    TAB_HOVER_PREVIEW_DELAY_MS, TAB_HOVER_PREVIEW_WARMUP_MS, TAB_PREVIEW_CARD_PADDING,
-    TAB_PREVIEW_CARD_RADIUS, TAB_PREVIEW_CARD_SHADOW, TAB_PREVIEW_CARD_WIDTH,
-    TabHoverPreviewCardDesc, TabHoverPreviewCardLayout, TabPreviewHostMode, TabPreviewMedia,
-    TabPreviewTier, emit_tab_hover_preview_card,
-};
 
 pub use accesskit::{Live, Role, Toggled};
 pub use unbound_a11y::{
@@ -204,7 +158,6 @@ pub use unbound_abi::{
     Align, Dim, Display, FillColor, FlexDirection, Justify, LayerDepth, LayerTier, NodeFlags,
     OUTLINE_Z_ELEVATED, OUTLINE_Z_MAX, OUTLINE_Z_NORMAL, RawNodeDesc,
 };
-pub use unbound_canvas::{Handle, HandleDrag, SnapGuide};
 pub use unbound_gpu::{
     CustomViewportPass, ExternalTextureAddressMode, ExternalTextureFilter, ExternalTextureFormat,
     HdrAlphaMode, HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode,
@@ -264,7 +217,6 @@ pub use unbound_theme::{
     SurfaceRole, SurfaceStyle, TabSizingSettings, TabWidthModePreference, ThemeKind, ThemeState,
     ThemeTransition, ThemeTransitionConfig, Token, snap_ui_scale, step_ui_scale, typography,
 };
-pub use unbound_widgets::CONTROL_LAYER;
 pub use unbound_widgets::custom_viewport::{
     CUSTOM_VIEWPORT_DEFAULT_Z, CUSTOM_VIEWPORT_RADIUS, CustomViewportDesc, emit_custom_viewport,
 };
@@ -408,8 +360,6 @@ pub use unbound_world::{NodeId, TreeRow};
 
 pub use unbound_anim::{DurationToken, EasingToken, MotionPolicy, MotionToken, Tween};
 
-pub use unbound_widgets::{ColoredGlyphQuad, RichTextLineDesc, SpanDecoration};
-
 pub use unbound_text::{SpanColor, TextSpan};
 
 pub use crate::persistence::{
@@ -436,8 +386,6 @@ pub use unbound_widgets::{
 };
 pub use unbound_widgets::{PersistKey, ScrollPersistence};
 
-pub use unbound_gpu::data::PassLayer;
-
 pub use unbound_widgets::{
     MEDIA_DEFAULT_FPS, MEDIA_DEFAULT_PLAYBACK_RATES, MEDIA_DEFAULT_STEP_SECONDS, MEDIA_PREVIEW_GAP,
     MEDIA_PROGRESS_THUMB_DIAMETER, MEDIA_PROGRESS_TRACK_ACTIVE_HEIGHT, MEDIA_PROGRESS_TRACK_HEIGHT,
@@ -450,23 +398,6 @@ pub use unbound_widgets::{
     media_transport_part_node,
 };
 
-pub use crate::performance::{
-    DISPLAY_THROTTLE_MS, DroppedFrameSpike, FrameTelemetryInput, IDLE_WAKE_THRESHOLD_MS,
-    MANAGED_PERF_MONITOR_KEY, MAX_RECORDING_SAMPLES, MAX_RECORDING_SPIKES,
-    PerformanceBaselineSample, PerformanceCollector, PerformanceDiffReport, PerformanceMetricDelta,
-    PerformanceRecordingSummary, TelemetryConsumer, TelemetryConsumers, TelemetryMode,
-    compute_performance_diff,
-};
-pub use crate::render_capture_store::{
-    ActiveCapturePlan, CaptureArmOutcome, CaptureEntrySummary, CaptureStatePhase,
-    RenderCaptureError, RenderCaptureRequest, RenderCaptureStore, StoredRenderCapture,
-    WindowRenderability,
-};
-pub use crate::telemetry::{
-    AllocatorStatsProvider, AllocatorStatsSnapshot, DEFAULT_RAM_SAMPLE_INTERVAL,
-    DEFAULT_RAM_SAMPLE_INTERVAL_MS, FrameworkRamBreakdown, MetricAvailability, ProcessRamSampler,
-    RamLedger, VramLedgerSnapshot, collect_ram_ledger, sample_process_ram,
-};
 pub use unbound_widgets::{
     CpuStageTiming, CustomMetric, GpuStageTiming, PerfMetricSection, PerfSeverity,
     PerfStatusBarAction, PerfStatusBarItemDesc, PerfStatusBarItemState, PerfStatusBarStyle,
@@ -492,22 +423,6 @@ pub use crate::flyout::{
     FlyoutTierAssignment, FrameExclusionZoneDecl, MAX_FLYOUT_BACKDROP_TIERS,
     assign_non_overlapping_flyout_tiers,
 };
-pub use crate::rasterize_drag_snapshot_composite;
-pub use unbound_gpu::{
-    MAX_PREVIEW_SNAPSHOT_HEIGHT, MAX_PREVIEW_SNAPSHOT_WIDTH, PostFrameRoiCaptureRequest,
-    PostFrameRoiCaptureResult, SharedSnapshotTexture, SnapshotFeather, clamp_roi_physical,
-    compute_roi_blit_target_size, compute_snapshot_physical_size,
-    compute_two_step_intermediate_size, needs_two_step_roi_blit,
-};
-pub use unbound_widgets::{
-    DEFAULT_FEATHER_EXTENT_DP, DEFAULT_MAX_MULTI_SELECT_SAMPLES, DEFAULT_SNAPSHOT_ENVELOPE_SIZE,
-    DRAG_COMPOSITE_CURSOR_OFFSET, DRAG_COMPOSITE_HUD_GAP_DP, DRAG_COMPOSITE_SHADOW_PAD_DP,
-    DRAG_COUNT_BADGE_GAP_DP, DRAG_COUNT_BADGE_HEIGHT_DP, DRAG_COUNT_BADGE_MAX_DISPLAY,
-    DragCompositeLayout, DragCompositeLayoutConfig, DragCompositePreview, DragCompositeQuadrant,
-    DragCompositeWidget, DragCountBadgeLayout, DragFeedbackHudWidget, DragHudPlacement,
-    DragPreviewSource, DragSnapshotComposite, DragSnapshotCompositeConfig, DragSnapshotLayerStyle,
-    ElementPrimitiveSnapshot, compose_drag_snapshot, emit_drag_composite, format_drag_count_badge,
-};
 
 pub use crate::external_drag_probe::{
     DeferredExternalDropValidation, DragHudCarrier, EXTERNAL_DRAG_PROBE_BUDGET,
@@ -517,24 +432,12 @@ pub use crate::external_drag_probe::{
     resolve_drag_hud_carrier,
 };
 pub use crate::i18n::{drag_hud_labels, path_picker_labels};
-pub use crate::path_completion::{
-    AsyncPathCompleter, PATH_COMPLETION_DEBOUNCE, PATH_COMPLETION_MAX_ENTRIES,
-    PathCompletionRequest, PathCompletionResult,
-};
-pub use crate::path_picker_dialog::PathPickerDialogOptions;
 pub use crate::path_picker_drop::{
     PathPickerDropEvaluation, PathPickerDropOutcome, PathPickerDropTargetInfo,
     PathPickerDropTargetSnapshot, PathPickerDropTargetsHandle, PathPickerOverlayLayer,
     evaluate_path_picker_drop, evaluate_path_picker_drop_summary, hit_test_path_picker_targets,
 };
 pub use unbound_widgets::tour::{tour_next_node, tour_prev_node, tour_skip_node};
-pub use unbound_widgets::{
-    WORKSPACE_DOCK_PREVIEW_BORDER_WIDTH_DP, WORKSPACE_DOCK_PREVIEW_FILL_OPACITY_SCALE,
-    WORKSPACE_DOCK_PREVIEW_INSET_DP, WORKSPACE_DOCK_PREVIEW_MOTION_SECS,
-    WORKSPACE_DOCK_PREVIEW_NEST_INNER_INSET_DP, WorkspaceDockingPreviewMotionState,
-    WorkspaceDockingPreviewSpec, WorkspaceDockingPreviewWidget, normalize_path_input,
-    resolve_path_picker_compact,
-};
 pub use unbound_workspace::{
     DragEntryKind, DragPathEntry, DragPayloadSummary, DropAcceptance, GlobalDragState,
     PREVIEW_DRAGGED_WINDOW_ALPHA, SnapshotTabWidthMode,

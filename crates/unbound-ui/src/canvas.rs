@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use unbound_app::prelude::CursorKind;
+use unbound_app::CursorKind;
 use unbound_app::{
     LoadingGateState, LoadingPlaceholder, LoadingTierPolicy, MotionPolicy, SKELETON_PERIOD,
     SkeletonDesc, SkeletonState,
@@ -1792,7 +1792,7 @@ mod animation_keepalive_tests {
         AnimatedIconDesc, ControlState, ProgressDesc, SpinnerDesc, WidgetOutput,
     };
 
-    use crate::app::{AppContext, UnboundApp};
+    use crate::desktop::{AppContext, UnboundApp};
     use crate::canvas::UiCanvas;
     use crate::text::TextSystem;
 

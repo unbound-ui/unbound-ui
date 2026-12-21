@@ -11,7 +11,7 @@ use std::time::Instant;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::ControlState;
 
-pub use unbound_app::prelude::{CommandId, KeyChord};
+pub use unbound_app::{CommandId, KeyChord};
 pub use unbound_app::{
     CategoryMotionPolicy, ContentPageSpec, ContentTransitionHostDesc, ContentTransitionHostState,
     ContentTransitionSyncResult, DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS,

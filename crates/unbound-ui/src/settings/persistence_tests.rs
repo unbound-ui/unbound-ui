@@ -20,7 +20,7 @@ use super::persistence::{
     FileSettingsPersistence, InMemorySettingsPersistence, LoadStatus, PersistenceError,
     SettingsFormat, SettingsPersistenceBackend,
 };
-use crate::app::WakeHandle;
+use crate::desktop::WakeHandle;
 
 fn unique_temp_dir(tag: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(0);
