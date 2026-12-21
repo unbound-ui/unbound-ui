@@ -581,8 +581,8 @@ mod core_types;
 mod runtime;
 mod view_builder;
 
-pub(crate) use context::millis;
 pub use context::AppContext;
+pub(crate) use context::millis;
 pub use core_types::{
     AnimationDemand, AppEvent, AppEventSender, AppKey, DirtyFlags, EdgeAutoScrollLease,
     ErasedUiWidget, ImeUpdate, KeyDiscriminator, LogicalScrollSource, LogicalViewportArea,
