@@ -1597,7 +1597,8 @@ impl AppUpdaterRuntime {
             .clone()
             .unwrap_or_else(|| String::from(DEFAULT_MANAGED_READONLY_HINT));
         let wake = self.config.on_wake.clone();
-        let worker_guard = WorkerCounterGuard::enter(Arc::clone(&self.inflight_workers));
+        let inflight_workers = Arc::clone(&self.inflight_workers);
+        let worker_guard = WorkerCounterGuard::enter(Arc::clone(&inflight_workers));
 
         let (check_channel, should_refresh_mirrors) = {
             let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1616,7 +1617,7 @@ impl AppUpdaterRuntime {
         notify_wake(&wake);
 
         thread::spawn(move || {
-            let _guard = worker_guard;
+            let mut active_worker_guard = Some(worker_guard);
             let mut profile = initial_profile;
 
             // 若配置了签名远程镜像目录与验签器，在后台检查前静默尝试刷新一次（失败不影响主更新流程）。
@@ -1655,6 +1656,8 @@ impl AppUpdaterRuntime {
                     Err(err) => {
                         handle_check_failure(&shared, &coordinator, &err, is_background_check);
                         notify_wake(&wake);
+                        // 退避等待期间释放活跃工作线程计数，避免 wait_for_idle 与退出流程阻塞 30s+。
+                        drop(active_worker_guard.take());
                         if !wait_for_auto_check_retry(
                             &shared,
                             &auto_check_retry_cvar,
@@ -1664,6 +1667,8 @@ impl AppUpdaterRuntime {
                         ) {
                             return;
                         }
+                        active_worker_guard =
+                            Some(WorkerCounterGuard::enter(Arc::clone(&inflight_workers)));
                         attempt_channel = {
                             let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
                             if !guard.updates.auto_check || coordinator.is_busy() {
@@ -1830,6 +1835,8 @@ impl AppUpdaterRuntime {
                         Err(err) => {
                             handle_check_failure(&shared, &coordinator, &err, is_background_check);
                             notify_wake(&wake);
+                            // 退避等待期间释放活跃工作线程计数，避免 wait_for_idle 与退出流程阻塞 30s+。
+                            drop(active_worker_guard.take());
                             if wait_for_auto_check_retry(
                                 &shared,
                                 &auto_check_retry_cvar,
@@ -1837,6 +1844,8 @@ impl AppUpdaterRuntime {
                                 is_background_check,
                                 &check_retry_delays,
                             ) {
+                                active_worker_guard =
+                                    Some(WorkerCounterGuard::enter(Arc::clone(&inflight_workers)));
                                 attempt_channel = {
                                     let mut guard =
                                         shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -3110,6 +3119,19 @@ impl AppUpdaterRuntime {
             channel_index_urls: self.config.channel_index_urls.clone(),
             discovery_high_water_path,
         }
+    }
+}
+
+impl Drop for AppUpdaterRuntime {
+    fn drop(&mut self) {
+        {
+            let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.auto_check_retry_pending = false;
+            guard.auto_check_retry_gen = guard.auto_check_retry_gen.wrapping_add(1);
+            guard.backoff_generation = guard.backoff_generation.wrapping_add(1);
+        }
+        self.auto_check_retry_cvar.notify_all();
+        self.retry_cvar.notify_all();
     }
 }
 

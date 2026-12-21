@@ -1974,13 +1974,19 @@ impl ProcessLauncher for NoopLauncher {
     }
 }
 
-fn build_up_to_date_manifest_bytes(version: &str, signature_hex: Option<String>) -> Vec<u8> {
+fn build_up_to_date_manifest_bytes(
+    app_dir: &Path,
+    version: &str,
+    signature_hex: Option<String>,
+) -> Vec<u8> {
     let tmp = TempDir::new("up-to-date-manifest");
     let src_dir = tmp.path().join("src");
     let out_dir = tmp.path().join("out");
     fs::create_dir_all(&src_dir).expect("create manifest src dir");
     fs::create_dir_all(&out_dir).expect("create manifest out dir");
-    fs::write(src_dir.join("app"), b"app-binary").expect("write dummy app");
+    let payload = b"app-binary";
+    fs::write(src_dir.join("app"), payload).expect("write dummy app in src");
+    fs::write(app_dir.join("app"), payload).expect("write dummy app in app_dir");
     let mut report = pack_manifest(&PackManifestOptions {
         root_dir: src_dir,
         version: version.to_string(),
@@ -2036,7 +2042,7 @@ fn startup_auto_check_retries_with_backoff_and_recovers_silently() {
 
     let backend = Arc::new(ResilientCheckBackend {
         manifest_url,
-        manifest_bytes: build_up_to_date_manifest_bytes("1.0.0", None),
+        manifest_bytes: build_up_to_date_manifest_bytes(&app_dir, "1.0.0", None),
         failures_before_success: 2,
         build_fetcher_calls: Arc::clone(&calls),
         mirror_refresh_calls: Arc::clone(&mirror_calls),
@@ -2045,6 +2051,10 @@ fn startup_auto_check_retries_with_backoff_and_recovers_silently() {
     });
     let runtime = Arc::new(AppUpdaterRuntime::with_backend(config, backend).unwrap());
     assert!(runtime.maybe_trigger_startup_auto_check());
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while calls.load(Ordering::SeqCst) < 3 && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
     assert!(runtime.wait_for_idle(Duration::from_secs(5)));
     assert_eq!(calls.load(Ordering::SeqCst), 3);
 
@@ -2080,7 +2090,7 @@ fn notify_network_recovered_triggers_recheck_after_exhausted_backoff() {
 
     let backend = Arc::new(ResilientCheckBackend {
         manifest_url,
-        manifest_bytes: build_up_to_date_manifest_bytes("1.0.0", None),
+        manifest_bytes: build_up_to_date_manifest_bytes(&app_dir, "1.0.0", None),
         failures_before_success: 1,
         build_fetcher_calls: Arc::clone(&calls),
         mirror_refresh_calls: Arc::clone(&mirror_calls),
@@ -2122,7 +2132,7 @@ fn startup_auto_check_silently_refreshes_remote_mirrors_without_blocking_updates
 
     let backend = Arc::new(ResilientCheckBackend {
         manifest_url,
-        manifest_bytes: build_up_to_date_manifest_bytes("1.0.0", Some("00".repeat(64))),
+        manifest_bytes: build_up_to_date_manifest_bytes(&app_dir, "1.0.0", Some("00".repeat(64))),
         failures_before_success: 0,
         build_fetcher_calls: Arc::clone(&calls),
         mirror_refresh_calls: Arc::clone(&mirror_calls),
