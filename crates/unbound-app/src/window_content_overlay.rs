@@ -11,11 +11,19 @@
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{TITLE_BAR_HEIGHT, WORKSPACE_Z_WINDOW_CONTENT_OVERLAY};
 
-/// 窗口级内容覆盖层的默认基准 Z 值（与 [`WORKSPACE_Z_WINDOW_CONTENT_OVERLAY`] 保持单一真相源 `1020`）。
+/// 窗口级内容覆盖层的默认基准 Z 值（与 [`WORKSPACE_Z_WINDOW_CONTENT_OVERLAY`] 保持单一真相源）。
 ///
-/// 位于 `PORTAL_Z_BASE` 之上以压过普通工作区，同时低于上层避让后的 `FloatingSurface`
-/// （`z_index + 128`）与弹窗/菜单/模态层，使覆盖层内弹出的浮层或对话框始终保持在最顶层。
+/// 派生自 `LayerTier::PAGE_CHROME_BASE + WORKSPACE_Z_WINDOW_CONTENT_OVERLAY_OFFSET`（`1152`），
+/// 严格落在 `LayerTier::PageChrome` 合法区间并迁出 `1000..=1023` 哨兵间隙，同时低于上层避让后的
+/// `FloatingSurface`（`z_index + 128`）与弹窗/菜单/模态层。
 pub const WINDOW_CONTENT_OVERLAY_Z_BASE: u16 = WORKSPACE_Z_WINDOW_CONTENT_OVERLAY;
+
+const _: () = {
+    assert!(WINDOW_CONTENT_OVERLAY_Z_BASE >= unbound_abi::LayerTier::PAGE_CHROME_BASE);
+    assert!(WINDOW_CONTENT_OVERLAY_Z_BASE <= unbound_abi::LayerTier::PAGE_CHROME_MAX);
+    assert!(WINDOW_CONTENT_OVERLAY_Z_BASE < 1000 || WINDOW_CONTENT_OVERLAY_Z_BASE > 1023);
+    assert!(WINDOW_CONTENT_OVERLAY_Z_BASE + 128 <= crate::flyout::WINDOW_CONTENT_OVERLAY_Z_MAX);
+};
 
 /// 窗口级不透明覆盖层遮蔽底层工作区时使用的 [`crate::WidgetStateStore`] 作用域冻结 ID。
 ///
@@ -693,7 +701,19 @@ mod tests {
             super::WINDOW_CONTENT_OVERLAY_Z_BASE,
             unbound_widgets::WORKSPACE_Z_WINDOW_CONTENT_OVERLAY
         );
-        assert_eq!(super::WINDOW_CONTENT_OVERLAY_Z_BASE, 1020);
+        assert_eq!(
+            super::WINDOW_CONTENT_OVERLAY_Z_BASE,
+            unbound_abi::LayerTier::PAGE_CHROME_BASE
+                + unbound_widgets::WORKSPACE_Z_WINDOW_CONTENT_OVERLAY_OFFSET
+        );
+        assert_eq!(
+            unbound_abi::LayerTier::classify(super::WINDOW_CONTENT_OVERLAY_Z_BASE),
+            unbound_abi::LayerTier::PageChrome
+        );
+        assert!(
+            !(1000..=1023).contains(&super::WINDOW_CONTENT_OVERLAY_Z_BASE),
+            "WINDOW_CONTENT_OVERLAY_Z_BASE must not stay in sentinel gap 1000..=1023"
+        );
 
         let build_counter = Rc::new(Cell::new(0));
         let app = OverlayHarnessApp {
@@ -720,7 +740,123 @@ mod tests {
         assert_eq!(entry.kind, unbound_widgets::OverlayKind::WindowOverlay);
         assert_eq!(
             runtime.window_content_overlay().active().map(|a| a.z_index),
-            Some(1020)
+            Some(super::WINDOW_CONTENT_OVERLAY_Z_BASE)
         );
+    }
+
+    #[test]
+    fn overlay_host_context_propagates_owner_scope_and_tooltip_state() {
+        const CHILD_POPOVER_IN_WCO: u64 = 30_001;
+        const MODAL_SCRIM_KEY: u64 = 40_001;
+        const MODAL_DIALOG_KEY: u64 = 40_002;
+        const CHILD_POPOVER_IN_MODAL: u64 = 40_003;
+        const OUTER_TOOLTIP_KEY: u64 = 50_001;
+
+        struct NestedHostApp {
+            saw_tooltip_in_wco: Rc<Cell<bool>>,
+            saw_tooltip_restored_after_wco: Rc<Cell<bool>>,
+            saw_tooltip_in_modal: Rc<Cell<bool>>,
+            saw_tooltip_restored_after_modal: Rc<Cell<bool>>,
+            saw_owner_in_wco: Rc<Cell<Option<u64>>>,
+            saw_owner_in_modal: Rc<Cell<Option<u64>>>,
+        }
+
+        impl Application for NestedHostApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+                let saw_tooltip_in_wco = Rc::clone(&self.saw_tooltip_in_wco);
+                let saw_tooltip_restored_after_wco =
+                    Rc::clone(&self.saw_tooltip_restored_after_wco);
+                let saw_owner_in_wco = Rc::clone(&self.saw_owner_in_wco);
+                let saw_tooltip_in_modal = Rc::clone(&self.saw_tooltip_in_modal);
+                let saw_tooltip_restored_after_modal =
+                    Rc::clone(&self.saw_tooltip_restored_after_modal);
+                let saw_owner_in_modal = Rc::clone(&self.saw_owner_in_modal);
+
+                let tooltip_entry = unbound_widgets::overlay::OverlayEntry::tooltip(
+                    OUTER_TOOLTIP_KEY,
+                    0,
+                    Rect::new(0.0, 0.0, 200.0, 80.0),
+                );
+                let _ = view.overlay_layer(OUTER_TOOLTIP_KEY, tooltip_entry, |vb| {
+                    let wco_desc = WindowContentOverlayDesc::new(OVERLAY_KEY)
+                        .below_title_bar()
+                        .opaque_occludes_background(false);
+                    let _ = vb.window_content_overlay(wco_desc, |wco, _bounds| {
+                        saw_tooltip_in_wco.set(wco.in_tooltip_overlay);
+                        saw_owner_in_wco.set(wco.current_owner_scope());
+                        let child_entry = unbound_widgets::overlay::OverlayEntry::popover(
+                            CHILD_POPOVER_IN_WCO,
+                            unbound_widgets::overlay::OverlayAnchor::SelfKey,
+                            Rect::new(20.0, 60.0, 160.0, 80.0),
+                        );
+                        let _ = wco.overlay_layer(CHILD_POPOVER_IN_WCO, child_entry, |_| {});
+                    });
+                    saw_tooltip_restored_after_wco.set(vb.in_tooltip_overlay);
+
+                    let _ = vb.modal_scrim(MODAL_SCRIM_KEY, MODAL_DIALOG_KEY, 320.0, 200.0, |m| {
+                        saw_tooltip_in_modal.set(m.in_tooltip_overlay);
+                        saw_owner_in_modal.set(m.current_owner_scope());
+                        let child_entry = unbound_widgets::overlay::OverlayEntry::popover(
+                            CHILD_POPOVER_IN_MODAL,
+                            unbound_widgets::overlay::OverlayAnchor::SelfKey,
+                            Rect::new(40.0, 80.0, 160.0, 80.0),
+                        );
+                        let _ = m.overlay_layer(CHILD_POPOVER_IN_MODAL, child_entry, |_| {});
+                    });
+                    saw_tooltip_restored_after_modal.set(vb.in_tooltip_overlay);
+                });
+            }
+        }
+
+        let app = NestedHostApp {
+            saw_tooltip_in_wco: Rc::new(Cell::new(false)),
+            saw_tooltip_restored_after_wco: Rc::new(Cell::new(false)),
+            saw_tooltip_in_modal: Rc::new(Cell::new(false)),
+            saw_tooltip_restored_after_modal: Rc::new(Cell::new(false)),
+            saw_owner_in_wco: Rc::new(Cell::new(None)),
+            saw_owner_in_modal: Rc::new(Cell::new(None)),
+        };
+        let saw_tooltip_in_wco = Rc::clone(&app.saw_tooltip_in_wco);
+        let saw_tooltip_restored_after_wco = Rc::clone(&app.saw_tooltip_restored_after_wco);
+        let saw_tooltip_in_modal = Rc::clone(&app.saw_tooltip_in_modal);
+        let saw_tooltip_restored_after_modal = Rc::clone(&app.saw_tooltip_restored_after_modal);
+        let saw_owner_in_wco = Rc::clone(&app.saw_owner_in_wco);
+        let saw_owner_in_modal = Rc::clone(&app.saw_owner_in_modal);
+
+        let mut runtime = AppRuntime::new(app, Vec2::new(1000.0, 700.0));
+        let _ = runtime.frame(1.0 / 60.0);
+
+        assert!(saw_tooltip_in_wco.get());
+        assert!(saw_tooltip_restored_after_wco.get());
+        assert!(saw_tooltip_in_modal.get());
+        assert!(saw_tooltip_restored_after_modal.get());
+        assert_eq!(saw_owner_in_wco.get(), Some(OVERLAY_KEY));
+        assert_eq!(saw_owner_in_modal.get(), Some(MODAL_SCRIM_KEY));
+
+        let entries = runtime.overlays().stack().entries();
+        let wco_child = entries
+            .iter()
+            .find(|e| e.node == CHILD_POPOVER_IN_WCO)
+            .expect("popover inside window_content_overlay must be registered");
+        assert_eq!(wco_child.parent_overlay, Some(OVERLAY_KEY));
+
+        let modal_child = entries
+            .iter()
+            .find(|e| e.node == CHILD_POPOVER_IN_MODAL)
+            .expect("popover inside modal_scrim must be registered");
+        assert_eq!(modal_child.parent_overlay, Some(MODAL_SCRIM_KEY));
     }
 }

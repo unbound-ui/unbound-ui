@@ -372,6 +372,7 @@ pub use workspace_chrome::{
     WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH, WORKSPACE_Z_DOCKING_OVERLAY,
     WORKSPACE_Z_FUSED_TAB_STRIP, WORKSPACE_Z_MODAL_POPUP, WORKSPACE_Z_PANE,
     WORKSPACE_Z_TITLE_BAR_CONTROLS, WORKSPACE_Z_WINDOW_CONTENT_OVERLAY,
+    WORKSPACE_Z_WINDOW_CONTENT_OVERLAY_OFFSET,
     WorkspaceContentOverlayScrim, WorkspaceDockingPreviewMotionState, WorkspaceDockingPreviewSpec,
     WorkspaceDockingPreviewWidget, WorkspacePaneFrameWidget, WorkspaceTabColorGroupTag,
     WorkspaceTabStripHit, WorkspaceTabStripLayout, WorkspaceTabStripWidget, WorkspaceTabVisualItem,

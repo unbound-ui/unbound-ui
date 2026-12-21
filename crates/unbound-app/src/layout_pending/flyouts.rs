@@ -124,9 +124,11 @@ impl<A: Application> AppRuntime<A> {
         let mut declarative_surviving: Vec<(u64, NodeId, OverlayKind, Option<u64>, Rect)> =
             Vec::new();
         if !declarative_overlay_nodes.is_empty() {
+            let active_wco_key = self.window_content_overlay.active().map(|a| a.key);
             let mut seen_decl_keys: FxHashSet<u64> = FxHashSet::default();
             for (overlay_key, overlay_node) in declarative_overlay_nodes {
-                if surviving_flyout_keys.contains(&overlay_key)
+                if active_wco_key == Some(overlay_key)
+                    || surviving_flyout_keys.contains(&overlay_key)
                     || !seen_decl_keys.insert(overlay_key)
                     || self.world.get(overlay_node).is_none()
                 {

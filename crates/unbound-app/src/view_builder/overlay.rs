@@ -405,6 +405,51 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
+    /// 统一浮层宿主上下文接缝（`#2609`）：
+    /// 强制以 `world.root()` 为宿主挂载带 `PORTAL_ROOT` 与合法 `PackedZ` 深度的浮层根容器，
+    /// 集中保存与恢复父节点、基准深度、树深度、工具提示层标记、归属作用域与延迟重排区间。
+    #[track_caller]
+    pub(crate) fn with_overlay_host_context(
+        &mut self,
+        key: u64,
+        effective_key: u64,
+        mut container_desc: RawNodeDesc,
+        overlay_z: u16,
+        is_tooltip: bool,
+        push_pending_range: bool,
+        build: impl FnOnce(&mut Self, NodeId),
+    ) -> NodeId {
+        container_desc = container_desc
+            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                overlay_z,
+            )))
+            .portal_root();
+        let parent_saved = core::mem::replace(&mut self.parent, self.world.root());
+        let z_saved = core::mem::replace(&mut self.z_base, overlay_z);
+        let next_in_tooltip = self.in_tooltip_overlay || is_tooltip;
+        let in_tooltip_saved = core::mem::replace(&mut self.in_tooltip_overlay, next_in_tooltip);
+        let depth_saved = self.depth;
+        self.depth = self.depth.saturating_add(1);
+
+        let (_, overlay_node) =
+            self.reconcile_node(key, container_desc, core::panic::Location::caller());
+        let pending_start = self.pending.len();
+        self.parent = overlay_node;
+        self.with_owner_scope(effective_key, |ui| build(ui, overlay_node));
+        let pending_end = self.pending.len();
+
+        self.depth = depth_saved;
+        self.in_tooltip_overlay = in_tooltip_saved;
+        self.z_base = z_saved;
+        self.parent = parent_saved;
+
+        if push_pending_range {
+            self.overlay_pending_ranges
+                .push((effective_key, overlay_node, pending_start, pending_end));
+        }
+        overlay_node
+    }
+
     /// 声明式统一浮层容器：接入 [`OverlayManager`] Z 序、焦点陷阱、外部点击与 `Esc` 关闭以及锚点裁剪。
     #[track_caller]
     pub fn overlay_layer(
@@ -459,63 +504,44 @@ impl<'a> ViewBuilder<'a> {
         let overlay_z = Self::effective_overlay_z(entries, stack_idx);
 
         let is_tooltip = entry.kind == unbound_widgets::overlay::OverlayKind::Tooltip;
-        let parent_saved = core::mem::replace(&mut self.parent, self.world.root());
-        let z_saved = core::mem::replace(&mut self.z_base, overlay_z);
-        let next_in_tooltip = self.in_tooltip_overlay || is_tooltip;
-        let in_tooltip_saved = core::mem::replace(&mut self.in_tooltip_overlay, next_in_tooltip);
-        let depth_saved = self.depth;
-        self.depth = self.depth.saturating_add(1);
-
-        let mut container_desc = RawNodeDesc::container()
-            .column()
-            .absolute()
-            .bounds(
-                entry.bounds.origin.x,
-                entry.bounds.origin.y,
-                entry.bounds.width().max(1.0),
-                entry.bounds.height().max(1.0),
-            )
-            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
-                overlay_z,
-            )))
-            .portal_root();
+        let mut container_desc = RawNodeDesc::container().column().absolute().bounds(
+            entry.bounds.origin.x,
+            entry.bounds.origin.y,
+            entry.bounds.width().max(1.0),
+            entry.bounds.height().max(1.0),
+        );
         let is_passthrough_overlay = is_tooltip
             || (entry.kind == unbound_widgets::overlay::OverlayKind::WindowOverlay
                 && entry.pass_through_outside_pointer);
         if is_passthrough_overlay {
             container_desc = container_desc.flags(NodeFlags::POINTER_THROUGH);
         }
-        let (_, overlay_node) =
-            self.reconcile_node(key, container_desc, core::panic::Location::caller());
-        self.world.set_debug_meta_if_absent(
-            overlay_node,
-            NodeDebugMeta::new("OverlayLayer").with_role_name("OverlayLayer"),
-        );
-        let pending_start = self.pending.len();
-        self.parent = overlay_node;
-        self.with_owner_scope(effective_key, |ui| {
-            if let Some(scope_id) = overlay_scope_id {
-                let mut scope = FocusScope::new(scope_id);
-                if entry.kind == unbound_widgets::overlay::OverlayKind::Modal {
-                    scope = scope.with_navigation(TabNavigationMode::Cycle);
-                } else if entry.kind == unbound_widgets::overlay::OverlayKind::WindowOverlay {
-                    scope = scope.with_landmark(true);
+        let kind = entry.kind;
+        self.with_overlay_host_context(
+            key,
+            effective_key,
+            container_desc,
+            overlay_z,
+            is_tooltip,
+            true,
+            |ui, overlay_node| {
+                ui.world.set_debug_meta_if_absent(
+                    overlay_node,
+                    NodeDebugMeta::new("OverlayLayer").with_role_name("OverlayLayer"),
+                );
+                if let Some(scope_id) = overlay_scope_id {
+                    let mut scope = FocusScope::new(scope_id);
+                    if kind == unbound_widgets::overlay::OverlayKind::Modal {
+                        scope = scope.with_navigation(TabNavigationMode::Cycle);
+                    } else if kind == unbound_widgets::overlay::OverlayKind::WindowOverlay {
+                        scope = scope.with_landmark(true);
+                    }
+                    ui.focus_scope(scope, build);
+                } else {
+                    build(ui);
                 }
-                ui.focus_scope(scope, build);
-            } else {
-                build(ui);
-            }
-        });
-        let pending_end = self.pending.len();
-
-        self.depth = depth_saved;
-        self.in_tooltip_overlay = in_tooltip_saved;
-        self.z_base = z_saved;
-        self.parent = parent_saved;
-
-        self.overlay_pending_ranges
-            .push((effective_key, overlay_node, pending_start, pending_end));
-        overlay_node
+            },
+        )
     }
 
     /// 声明窗口级内容覆盖层（支持 `BelowTitleBar` 避让标题栏与 `FullWindow` 全窗沉浸模式）。
@@ -542,17 +568,6 @@ impl<'a> ViewBuilder<'a> {
             desc.escape_dismissible,
             self.focus,
         );
-        let layer_kind = if desc.escape_dismissible {
-            unbound_widgets::overlay::OverlayLayerKind::Transient
-        } else {
-            unbound_widgets::overlay::OverlayLayerKind::Persistent
-        };
-        let _ = self.overlays.register_layer_overlay_with_escape(
-            effective_key,
-            layer_kind,
-            0,
-            desc.escape_dismissible,
-        );
         self.window_content_overlay
             .activate(ActiveWindowContentOverlay {
                 key: effective_key,
@@ -565,56 +580,48 @@ impl<'a> ViewBuilder<'a> {
                 z_index: overlay_z,
             });
 
-        let parent_saved = core::mem::replace(&mut self.parent, self.world.root());
-        let z_saved = core::mem::replace(&mut self.z_base, overlay_z);
-        let depth_saved = self.depth;
-        self.depth = self.depth.saturating_add(1);
-
-        let container_desc = RawNodeDesc::container()
-            .column()
-            .absolute()
-            .bounds(
-                bounds.origin.x,
-                bounds.origin.y,
-                bounds.width().max(1.0),
-                bounds.height().max(1.0),
-            )
-            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
-                overlay_z,
-            )))
-            .portal_root();
-        let (_, overlay_node) =
-            self.reconcile_node(desc.key, container_desc, core::panic::Location::caller());
-        self.world.set_debug_meta_if_absent(
-            overlay_node,
-            NodeDebugMeta::new("WindowContentOverlay").with_role_name("WindowContentOverlay"),
+        let container_desc = RawNodeDesc::container().column().absolute().bounds(
+            bounds.origin.x,
+            bounds.origin.y,
+            bounds.width().max(1.0),
+            bounds.height().max(1.0),
         );
-        if desc.opaque_occludes_background {
-            self.pending.push(PendingWidget {
-                key: effective_key
-                    .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                    .wrapping_add(1),
-                node: overlay_node,
-                spec: WidgetSpec::BoxSurface {
-                    fill: FillColor::Token(0),
-                    border: FillColor::Token(0),
-                    border_width: 0.0,
-                    radii: [0.0; 4],
-                    shadow_blur: 0.0,
-                    opacity: 1.0,
-                    local_z_offset: 0,
-                    hit_scrim: true,
-                },
-                z_base: overlay_z,
-                depth_z: container_depth_z_offset(overlay_z, self.depth.saturating_sub(1)),
-            });
-        }
-        self.parent = overlay_node;
-        self.landmark_scope(ScopeId::from_raw(effective_key), |vb| build(vb, bounds));
-
-        self.depth = depth_saved;
-        self.z_base = z_saved;
-        self.parent = parent_saved;
+        let overlay_node = self.with_overlay_host_context(
+            desc.key,
+            effective_key,
+            container_desc,
+            overlay_z,
+            false,
+            true,
+            |ui, overlay_node| {
+                ui.world.set_debug_meta_if_absent(
+                    overlay_node,
+                    NodeDebugMeta::new("WindowContentOverlay")
+                        .with_role_name("WindowContentOverlay"),
+                );
+                if desc.opaque_occludes_background {
+                    ui.pending.push(PendingWidget {
+                        key: effective_key
+                            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                            .wrapping_add(1),
+                        node: overlay_node,
+                        spec: WidgetSpec::BoxSurface {
+                            fill: FillColor::Token(0),
+                            border: FillColor::Token(0),
+                            border_width: 0.0,
+                            radii: [0.0; 4],
+                            shadow_blur: 0.0,
+                            opacity: 1.0,
+                            local_z_offset: 0,
+                            hit_scrim: true,
+                        },
+                        z_base: overlay_z,
+                        depth_z: container_depth_z_offset(overlay_z, ui.depth.saturating_sub(1)),
+                    });
+                }
+                ui.landmark_scope(ScopeId::from_raw(effective_key), |vb| build(vb, bounds));
+            },
+        );
         Some(overlay_node)
     }
 
@@ -716,45 +723,68 @@ impl<'a> ViewBuilder<'a> {
             .overlays
             .open_declared_with_escape(entry, true, self.focus);
         let modal_z = self.resolve_modal_z_index(effective_scrim);
+        let scrim_token = u32::from(unbound_theme::Token::SCRIM.raw());
         let scrim_desc = RawNodeDesc::container()
             .absolute()
             .size(vp.x, vp.y)
-            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
-                modal_z,
-            )))
-            .portal_root()
             .align(unbound_abi::Align::Center)
             .justify(unbound_abi::Justify::Center)
-            .fill_token(u32::from(unbound_theme::Token::SCRIM.raw()));
-        self.container(scrim_key, scrim_desc, |overlay| {
-            let dlg_desc = RawNodeDesc::container()
-                .column()
-                .width(Dim::px(dlg_w))
-                .height(Dim::px(dlg_h))
-                .padding(unbound_abi::Edges::all(18.0))
-                .gap(12.0)
-                .radius(8.0)
-                .flags(NodeFlags::CLIP)
-                .stop_pointer_bubble();
-            overlay.focus_scope(
-                FocusScope::new(modal_scope_id).with_navigation(TabNavigationMode::Cycle),
-                |vb| {
-                    let surface_insert_idx = vb.pending.len();
-                    let effective_dlg_key = vb.scoped_key(dialog_key);
-                    let dlg_node = vb.container(dialog_key, dlg_desc, build);
-                    vb.insert_modal_card_surface_chrome(
-                        surface_insert_idx,
-                        dlg_node,
-                        effective_dlg_key,
-                        unbound_widgets::SurfaceRole::Dialog,
-                        8.0,
-                        unbound_theme::OverlayElevationTier::Modal,
-                        1.0,
-                        None,
-                    );
-                },
-            );
-        })
+            .fill_token(scrim_token);
+        self.with_overlay_host_context(
+            scrim_key,
+            effective_scrim,
+            scrim_desc,
+            modal_z,
+            false,
+            true,
+            |overlay, scrim_node| {
+                overlay.pending.push(PendingWidget {
+                    key: effective_scrim
+                        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                        .wrapping_add(1),
+                    node: scrim_node,
+                    spec: WidgetSpec::BoxSurface {
+                        fill: FillColor::Token(unbound_theme::Token::SCRIM.raw()),
+                        border: FillColor::Token(0),
+                        border_width: 0.0,
+                        radii: [0.0; 4],
+                        shadow_blur: 0.0,
+                        opacity: 1.0,
+                        local_z_offset: 1,
+                        hit_scrim: true,
+                    },
+                    z_base: modal_z,
+                    depth_z: container_depth_z_offset(modal_z, overlay.depth.saturating_sub(1)),
+                });
+                let dlg_desc = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(dlg_w))
+                    .height(Dim::px(dlg_h))
+                    .padding(unbound_abi::Edges::all(18.0))
+                    .gap(12.0)
+                    .radius(8.0)
+                    .flags(NodeFlags::CLIP)
+                    .stop_pointer_bubble();
+                overlay.focus_scope(
+                    FocusScope::new(modal_scope_id).with_navigation(TabNavigationMode::Cycle),
+                    |vb| {
+                        let surface_insert_idx = vb.pending.len();
+                        let effective_dlg_key = vb.scoped_key(dialog_key);
+                        let dlg_node = vb.container(dialog_key, dlg_desc, build);
+                        vb.insert_modal_card_surface_chrome(
+                            surface_insert_idx,
+                            dlg_node,
+                            effective_dlg_key,
+                            unbound_widgets::SurfaceRole::Dialog,
+                            8.0,
+                            unbound_theme::OverlayElevationTier::Modal,
+                            1.0,
+                            None,
+                        );
+                    },
+                );
+            },
+        )
     }
 
     /// 声明局部加载锁定遮罩快捷方式（`active == false` 时静止零开销，走 Tier 2 直写与全局同步相位）。

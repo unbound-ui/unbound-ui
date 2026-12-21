@@ -417,7 +417,11 @@ impl OverlayManager {
             return node;
         }
         entry.escape_policy = escape_policy;
-        let layer_kind = OverlayLayerKind::from(entry.kind);
+        let layer_kind = if entry.kind == OverlayKind::WindowOverlay && escape_dismissible {
+            OverlayLayerKind::Transient
+        } else {
+            OverlayLayerKind::from(entry.kind)
+        };
         let is_first_declared = self.declarative.insert(node);
         let already_open = self.stack.contains(node);
         if is_first_declared && !already_open {
