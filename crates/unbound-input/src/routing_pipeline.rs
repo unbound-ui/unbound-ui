@@ -306,13 +306,14 @@ impl InputRoutingPipeline {
             if snapshot.focused_control_active || snapshot.text_input_focused {
                 fallback.push(InputRoutingStage::FocusedControl);
             }
-            if snapshot.shortcut_scope_active && matches!(key, RoutedKeyKind::ShortcutChord) {
+            if snapshot.shortcut_scope_active {
                 fallback.push(InputRoutingStage::ShortcutScope);
             }
+            fallback.push(InputRoutingStage::AppFallback);
             return RoutingPlan {
                 primary: InputRoutingStage::WidgetCommand,
                 fallback_chain: fallback,
-                blocks_app_fallback: true,
+                blocks_app_fallback: false,
                 blocks_text_fallback: false,
             };
         }
@@ -321,10 +322,12 @@ impl InputRoutingPipeline {
         let text_protected_hit = snapshot.text_input_focused
             && (is_text_edit_protected_key_kind(key, false, false) || text_blocks_shortcut);
         if text_protected_hit {
+            let mut fallback = SmallVec::new();
+            fallback.push(InputRoutingStage::AppFallback);
             return RoutingPlan {
                 primary: InputRoutingStage::FocusedControl,
-                fallback_chain: SmallVec::new(),
-                blocks_app_fallback: true,
+                fallback_chain: fallback,
+                blocks_app_fallback: false,
                 blocks_text_fallback: true,
             };
         }
@@ -336,13 +339,14 @@ impl InputRoutingPipeline {
             if snapshot.nav_or_roving_active {
                 fallback.push(InputRoutingStage::NavOrRoving);
             }
-            if snapshot.shortcut_scope_active && matches!(key, RoutedKeyKind::ShortcutChord) {
+            if snapshot.shortcut_scope_active {
                 fallback.push(InputRoutingStage::ShortcutScope);
             }
+            fallback.push(InputRoutingStage::AppFallback);
             return RoutingPlan {
                 primary: InputRoutingStage::FocusedControl,
                 fallback_chain: fallback,
-                blocks_app_fallback: true,
+                blocks_app_fallback: false,
                 blocks_text_fallback: false,
             };
         }
@@ -353,13 +357,14 @@ impl InputRoutingPipeline {
             if snapshot.nav_or_roving_active {
                 fallback.push(InputRoutingStage::NavOrRoving);
             }
-            if snapshot.shortcut_scope_active && matches!(key, RoutedKeyKind::ShortcutChord) {
+            if snapshot.shortcut_scope_active {
                 fallback.push(InputRoutingStage::ShortcutScope);
             }
+            fallback.push(InputRoutingStage::AppFallback);
             return RoutingPlan {
                 primary: InputRoutingStage::ScopeCapture,
                 fallback_chain: fallback,
-                blocks_app_fallback: true,
+                blocks_app_fallback: false,
                 blocks_text_fallback: false,
             };
         }
@@ -377,13 +382,14 @@ impl InputRoutingPipeline {
             )
         {
             let mut fallback = SmallVec::new();
-            if snapshot.shortcut_scope_active && matches!(key, RoutedKeyKind::F6) {
+            if snapshot.shortcut_scope_active {
                 fallback.push(InputRoutingStage::ShortcutScope);
             }
+            fallback.push(InputRoutingStage::AppFallback);
             return RoutingPlan {
                 primary: InputRoutingStage::NavOrRoving,
                 fallback_chain: fallback,
-                blocks_app_fallback: true,
+                blocks_app_fallback: false,
                 blocks_text_fallback: false,
             };
         }
@@ -395,10 +401,12 @@ impl InputRoutingPipeline {
                 RoutedKeyKind::ShortcutChord | RoutedKeyKind::ContextMenu | RoutedKeyKind::F6
             )
         {
+            let mut fallback = SmallVec::new();
+            fallback.push(InputRoutingStage::AppFallback);
             return RoutingPlan {
                 primary: InputRoutingStage::ShortcutScope,
-                fallback_chain: SmallVec::new(),
-                blocks_app_fallback: true,
+                fallback_chain: fallback,
+                blocks_app_fallback: false,
                 blocks_text_fallback: false,
             };
         }
@@ -592,7 +600,8 @@ mod tests {
             cmd_plan.fallback_chain.as_slice(),
             &[
                 InputRoutingStage::FocusedControl,
-                InputRoutingStage::ShortcutScope
+                InputRoutingStage::ShortcutScope,
+                InputRoutingStage::AppFallback,
             ]
         );
 
@@ -606,7 +615,11 @@ mod tests {
         assert_eq!(scope_plan.primary, InputRoutingStage::ScopeCapture);
         assert_eq!(
             scope_plan.fallback_chain.as_slice(),
-            &[InputRoutingStage::NavOrRoving]
+            &[
+                InputRoutingStage::NavOrRoving,
+                InputRoutingStage::ShortcutScope,
+                InputRoutingStage::AppFallback,
+            ]
         );
 
         let nav_snap = InputRoutingSnapshot {
@@ -622,7 +635,10 @@ mod tests {
         assert_eq!(f6_plan.primary, InputRoutingStage::NavOrRoving);
         assert_eq!(
             f6_plan.fallback_chain.as_slice(),
-            &[InputRoutingStage::ShortcutScope]
+            &[
+                InputRoutingStage::ShortcutScope,
+                InputRoutingStage::AppFallback,
+            ]
         );
 
         let shortcut_snap = InputRoutingSnapshot {

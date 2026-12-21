@@ -1967,8 +1967,7 @@ impl<A: Application> AppRuntime<A> {
         // 当焦点位于停靠态 DevTools 内部时，未消费按键严禁泄漏至宿主应用。
         let blocked_by_modal = self.overlays.is_modal_active();
         let block_unfocused_key = self.window_content_overlay.blocks_unfocused_keys();
-        let hard_blocked_by_plan = routing_plan.blocks_text_fallback
-            || !plan_allows_stage(InputRoutingStage::AppFallback);
+        let hard_blocked_by_plan = !plan_allows_stage(InputRoutingStage::AppFallback);
         if !dispatched_to_app
             && !blocked_by_modal
             && !focused_in_devtools
