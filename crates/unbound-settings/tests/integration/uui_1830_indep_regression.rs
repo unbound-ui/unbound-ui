@@ -232,15 +232,16 @@ fn settings_hero_preview_composite_order_and_show_preview_false_matrix() {
         Vec2::new(1280.0, 900.0),
     );
     let _ = rt_rev.frame(0.0);
+    let drill_group_key = mix_key(ROOT_KEY, 0xc017_d211);
     let preview_rect = rt_rev
         .widget_rect(preview_card_key)
         .expect("unified preview card must render at lead for [Display, Background]");
-    let bg_sec_title = rt_rev
-        .widget_rect(mix_key(mix_key(ROOT_KEY, 0xc017_5ec0 ^ 1), 0x5ec7_0001))
-        .expect("Background section title must render in composite module");
+    let bg_drill_group = rt_rev
+        .widget_rect(drill_group_key)
+        .expect("Background drill-in group must render in composite module");
     assert!(
-        preview_rect.origin.y < bg_sec_title.origin.y,
-        "unified preview card must precede Background section"
+        preview_rect.origin.y < bg_drill_group.origin.y,
+        "unified preview card must precede Background drill-in group"
     );
     assert!(
         rt_rev.widget_rect(bg_inline_preview_key).is_none(),
@@ -248,7 +249,7 @@ fn settings_hero_preview_composite_order_and_show_preview_false_matrix() {
     );
 
     // 2. 显式 show_preview_card == false 的复合模块 [Appearance, Background]：
-    //    零预览卡，且两个子模块均补齐分节标题。
+    //    零预览卡，主子模块内联渲染，次级子模块收拢为钻入卡分组。
     let mut reg_no_prev = SettingsRegistry::empty();
     let no_prev_id = SettingsModuleId::Custom("no_preview_composite".to_owned());
     reg_no_prev.register_module(SettingsModuleDescriptor::composite(
@@ -274,16 +275,8 @@ fn settings_hero_preview_composite_order_and_show_preview_false_matrix() {
     assert!(rt_no_prev.widget_rect(preview_card_key).is_none());
     assert!(rt_no_prev.widget_rect(bg_inline_preview_key).is_none());
     assert!(
-        rt_no_prev
-            .widget_rect(mix_key(mix_key(ROOT_KEY, 0xc017_5ec0), 0x5ec7_0001))
-            .is_some(),
-        "Appearance section title must render when show_preview_card is false"
-    );
-    assert!(
-        rt_no_prev
-            .widget_rect(mix_key(mix_key(ROOT_KEY, 0xc017_5ec0 ^ 1), 0x5ec7_0001))
-            .is_some(),
-        "Background section title must render when show_preview_card is false"
+        rt_no_prev.widget_rect(drill_group_key).is_some(),
+        "secondary builtin drill-in group must render when show_preview_card is false"
     );
 
     // 3. 单子模块复合页 [Network] 不注入多余的分节标题。

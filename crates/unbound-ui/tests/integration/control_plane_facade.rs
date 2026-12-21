@@ -4,10 +4,11 @@
 //! 同样能够干净编译并验证公开契约；真实回环网关端到端测试通过 `#[cfg(feature = "control-plane")]` 门控。
 
 use serde_json::{Value, json};
-use unbound_ui::{
+use unbound_ui::canvas::UiCanvas;
+use unbound_ui::desktop::{
     AppConfig, AppContext, CONTROL_ACTION_COMMAND, CONTROL_INDICATOR_TTL, CONTROL_INSPECT_COMMAND,
     CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
-    UiCanvas, UnboundApp, collect_app_control_commands, dispatch_app_control_command,
+    UnboundApp, collect_app_control_commands, dispatch_app_control_command,
     is_control_indicator_visible,
 };
 
@@ -463,7 +464,7 @@ mod gateway_e2e {
 
     use serde_json::{Value, json};
     use unbound_app::control_plane::{ControlPlaneGateway, FacadeControlHost, WindowSummary};
-    use unbound_ui::{
+    use unbound_ui::desktop::{
         CONTROL_ACTION_COMMAND, CONTROL_INSPECT_COMMAND, ControlPlaneConfig, ControlPlanePolicy,
         collect_app_control_commands, dispatch_app_control_command,
     };

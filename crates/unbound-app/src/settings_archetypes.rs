@@ -24,7 +24,8 @@ use unbound_widgets::{
 };
 
 use crate::settings::{SettingsCardGroup, SettingsExpanderBody, SettingsPage, SettingsSection};
-use crate::{KeyDiscriminator, NodeId, ViewBuilder, mix_key};
+use crate::{KeyDiscriminator, ViewBuilder, mix_key};
+use unbound_world::NodeId;
 
 /// 使用 `" | "` 拼接非空元信息片段（对齐 Win11 列表项副标题格式，如 `1.2.0 | Publisher | 2026-12-10`）。
 #[must_use]

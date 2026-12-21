@@ -3189,7 +3189,9 @@ mod tests {
         for k in 0u64..u64::from(cap) {
             let _ = alloc.allocate_or_evict(k).expect("fill page 0");
         }
-        let extra = alloc.allocate_or_evict(u64::from(cap)).expect("allocate on page 1");
+        let extra = alloc
+            .allocate_or_evict(u64::from(cap))
+            .expect("allocate on page 1");
         let page1_id = extra.location.page_id;
         assert_eq!(alloc.page_count(), 2);
         // 释放第 2 页上的唯一瓦片，使其成为零占用空页。

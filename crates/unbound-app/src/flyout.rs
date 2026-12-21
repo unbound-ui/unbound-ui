@@ -1661,7 +1661,9 @@ impl<'a> ViewBuilder<'a> {
             .absolute()
             .radius(desc.radius)
             .flags(NodeFlags::CLIP)
-            .z_index(i32::from(initial_z))
+            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                initial_z,
+            )))
             .portal_root();
         container_desc.flex_shrink = 0.0;
 

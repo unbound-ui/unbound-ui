@@ -41,7 +41,8 @@ use unbound_widgets::{
 };
 pub use unbound_widgets::{SettingsCardIconPolicy, SettingsIconSlot, SettingsIconSlotWidget};
 
-use crate::{AppContext, AppEvent, AppKey, KeyDiscriminator, NodeId, ViewBuilder, mix_key};
+use crate::{AppContext, AppEvent, AppKey, KeyDiscriminator, ViewBuilder, mix_key};
+use unbound_world::NodeId;
 
 /// 行尾 `···` 溢出菜单触发按钮的标准尺寸（28×28px，与 `ButtonSize::Sm` 对齐）。
 const OVERFLOW_TRIGGER_SIZE: f32 = 28.0;
@@ -4316,7 +4317,10 @@ mod tests {
                         .inset(unbound_abi::Edges::all(0.0))
                         .width(Dim::percent(100.0))
                         .height(Dim::percent(100.0))
-                        .z_index(i32::from(unbound_abi::LayerTier::MODAL_STACK_BASE))
+                        .z_index(unbound_abi::LayerDepth::tier(
+                            unbound_abi::LayerTier::ModalStack,
+                            0,
+                        ))
                         .fill_token(u32::from(unbound_theme::Token::SCRIM.raw()))
                         .flags(NodeFlags::PORTAL_ROOT | NodeFlags::INTERACTIVE);
                     ui.container(MODAL_OVERLAY_KEY, modal_desc, |_| {});

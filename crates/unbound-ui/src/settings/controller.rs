@@ -31,7 +31,7 @@ use unbound_settings::{
     apply_settings_to_context,
 };
 
-use crate::app::WakeHandle;
+use crate::desktop::WakeHandle;
 use crate::settings::persistence::{
     FileSettingsPersistence, PersistenceError, PersistenceLoadResult, PersistenceWriteReport,
     SettingsPersistenceBackend, SettingsSnapshot,

@@ -33,7 +33,7 @@ pub use desc::{
 };
 pub use layer::{
     DEVTOOLS_Z_BASE, DecodedLayerZ, DismissPolicy, EscapePolicy, INSPECTOR_Z_BASE,
-    LAYER_Z_BUSINESS_MAX, LayerOverflow, LayerSpec, LayerTier, LocalSlot,
+    LAYER_Z_BUSINESS_MAX, LayerDepth, LayerOverflow, LayerSpec, LayerTier, LocalSlot,
     PERF_MONITOR_TOOLTIP_Z_BASE, PERF_MONITOR_Z_BASE, PackedZ, decode_layer_z, pack_layer_z,
 };
 pub use migration::{

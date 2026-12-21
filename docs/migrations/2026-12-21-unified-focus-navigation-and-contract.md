@@ -14,7 +14,7 @@ adrs:
   - ADR-0119
   - ADR-0158
   - ADR-0163
-  - ADR-0164
+  - ADR-0165
 summary: 统一焦点与容器级导航架构收口：UiWidget 新增无默认值 const FOCUS_CONTRACT；移除 KeyArbitrationDecision 并由 RoutingPlan / InputArbiter::plan_key 取代；InputRoutingStage 扩展为 10 级 #[non_exhaustive] 全序阶段；新增纯值 NavTopology / step_nav 与确定性 derive_scope_id / derive_focus_id / derive_item_id 键派生并接入 check_focus_contract.py 静态门禁。
 verification:
   - python3 scripts/check_focus_contract.py --self-test
@@ -26,14 +26,14 @@ verification:
 
 ## 变更摘要
 
-本次迁移账本汇总工单 `#2558`–`#2561`（ADR-0164）的全部破坏性变更与新增焦点导航/仲裁契约，零 Rust 兼容层：
+本次迁移账本汇总工单 `#2558`–`#2561`（ADR-0165）的全部破坏性变更与新增焦点导航/仲裁契约，零 Rust 兼容层：
 
 | 工单 | 领域 | 变更类型 | 核心变化 |
 | :--- | :--- | :--- | :--- |
 | `#2558` | 焦点导航内核与键派生 | `new-system` / `breaking` | 新增 `NavTopology`、`step_nav` / `step_nav_with_custom` 与确定性派生 `derive_scope_id` / `derive_focus_id` / `derive_item_id`；`InputRoutingStage` 扩展为 10 级 `#[non_exhaustive]`，新增 `InputRoutingPipeline::plan` 与 `RoutingPlan`。 |
 | `#2559` | 输入仲裁单一化 | `breaking` | 移除 `unbound_app::input_arbiter::KeyArbitrationDecision`；`InputArbiter` 改为薄 adapter，通过 `plan_key` 产出 `RoutingPlan` 驱动 `keyboard_dispatch`。 |
 | `#2560` | 编译期焦点契约与控件收敛 | `breaking` | `UiWidget` 新增无默认值 `const FOCUS_CONTRACT: FocusContract`；`scene_collector.rs` 停止静默补发无策略裸 `FocusNode`；复合/虚拟集合控件收敛至 `NavTopology` / `step_nav` 并修复 `combobox.rs` 过滤态 `active_descendant` 错位。 |
-| `#2561` | 静态门禁与文档收口 | `chore` | 新增 `scripts/check_focus_contract.py`（含 `--self-test`），接入 `just check-focus-contract`、`just gate-check` 与 `.github/workflows/gate.yml`；更新 `AGENTS.md`、`GLOSSARY.md` 与 `ADR-0164`。 |
+| `#2561` | 静态门禁与文档收口 | `chore` | 新增 `scripts/check_focus_contract.py`（含 `--self-test`），接入 `just check-focus-contract`、`just gate-check` 与 `.github/workflows/gate.yml`；更新 `AGENTS.md`、`GLOSSARY.md` 与 `ADR-0165`。 |
 
 ## Before-After 迁移步骤
 

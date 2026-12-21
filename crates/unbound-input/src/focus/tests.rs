@@ -1541,12 +1541,16 @@ fn xy_focus_disabled_by_default_and_navigates_in_four_directions() {
     let mut mgr = FocusManager::default();
     let _ = mgr.reconcile(&default_tree);
     mgr.request_focus(n_tl, FocusCause::Programmatic);
-    assert!(mgr.handle_xy_focus(&default_tree, RovingKey::Right, &rects).is_none());
+    assert!(
+        mgr.handle_xy_focus(&default_tree, RovingKey::Right, &rects)
+            .is_none()
+    );
 
     // 显式启用 XYFocus。
     let mut tree = FocusTree::new();
     tree.begin_scope(
-        FocusScope::new(grid_scope).with_directional_navigation(DirectionalNavigationMode::enabled()),
+        FocusScope::new(grid_scope)
+            .with_directional_navigation(DirectionalNavigationMode::enabled()),
     );
     for &(id, _) in &rects {
         tree.push_node(FocusNode::new(id));
@@ -1577,7 +1581,10 @@ fn xy_focus_disabled_by_default_and_navigates_in_four_directions() {
     assert_eq!(r4.to, Some(n_tl));
 
     // Home/End 不由 XYFocus 处理。
-    assert!(mgr.handle_xy_focus(&tree, RovingKey::Home, &rects).is_none());
+    assert!(
+        mgr.handle_xy_focus(&tree, RovingKey::Home, &rects)
+            .is_none()
+    );
     assert!(mgr.handle_xy_focus(&tree, RovingKey::End, &rects).is_none());
 }
 
@@ -1606,7 +1613,8 @@ fn xy_focus_skips_active_text_input_and_disabled_nodes() {
     let _ = mgr.reconcile(&tree);
     mgr.request_focus(n_text, FocusCause::Programmatic);
     assert!(
-        mgr.handle_xy_focus(&tree, RovingKey::Right, &rects).is_none(),
+        mgr.handle_xy_focus(&tree, RovingKey::Right, &rects)
+            .is_none(),
         "active text input must keep arrow keys"
     );
 

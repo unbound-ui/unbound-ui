@@ -4,10 +4,10 @@
 
 use unbound_app::AppRuntime;
 use unbound_math::Vec2;
-use unbound_ui::{
-    AppConfig, AppContext, FacadeAppAdapter, FramePacingConfig, FrameRateCap,
-    InteractiveFrameRateCap, PresentSyncMode, UiCanvas, UnboundApp,
-};
+use unbound_ui::canvas::UiCanvas;
+use unbound_ui::desktop::{AppConfig, AppContext, FacadeAppAdapter, UnboundApp};
+use unbound_ui::gpu::PresentSyncMode;
+use unbound_ui::platform::{FramePacingConfig, FrameRateCap, InteractiveFrameRateCap};
 
 struct FramePacingFacadeApp {
     updated_config: FramePacingConfig,

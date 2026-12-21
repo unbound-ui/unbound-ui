@@ -159,7 +159,9 @@ impl Application for BubbleApp {
                     let portal_desc = RawNodeDesc::container()
                         .absolute()
                         .size(600.0, 400.0)
-                        .z_index(1200);
+                        .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                            1_200,
+                        )));
                     let portal_desc = if state.portal_is_boundary {
                         portal_desc.portal_root()
                     } else {
@@ -498,7 +500,9 @@ impl Application for TitleBarBubbleApp {
                     .absolute()
                     .inset(unbound_abi::Edges::all(0.0))
                     .size(1000.0, 600.0)
-                    .z_index(1200)
+                    .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                        1_200,
+                    )))
                     .portal_root();
                 col.container(TB_MODAL_ROOT, modal_desc, |portal| {
                     portal.add_with_layout(

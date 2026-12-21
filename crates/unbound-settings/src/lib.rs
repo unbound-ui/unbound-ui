@@ -56,10 +56,12 @@ pub use install_artifacts::{
     InstallArtifactsStrings, InstallScope, resolve_builtin_artifact_i18n,
 };
 pub use module::{
-    BuiltinSettingsModule, LocaleOption, SETTINGS_PAGE_TITLE, SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS,
-    STANDARD_GENERAL_MODULE_ID, SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId,
-    SettingsModuleKind, SettingsModulePlacement, SettingsRegistry, SettingsSidebarZone,
-    SidebarEntry, SidebarFooterItem, SidebarProjection, StandardDesktopCapabilities,
+    BuiltinSettingsModule, COMPOSITE_BUILTIN_SUBPAGE_PREFIX, LocaleOption, SETTINGS_PAGE_TITLE,
+    SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS, SETTINGS_SIDEBAR_HARD_MAX_ITEMS,
+    SETTINGS_SIDEBAR_RECOMMENDED_MAX_ITEMS, STANDARD_GENERAL_MODULE_ID, SettingsItemMeta,
+    SettingsModuleDescriptor, SettingsModuleId, SettingsModuleKind, SettingsModulePlacement,
+    SettingsRegistry, SettingsSidebarZone, SidebarEntry, SidebarFooterItem, SidebarProjection,
+    StandardDesktopCapabilities, composite_builtin_subpage_id, parse_composite_builtin_subpage_id,
     settings_page_title, standard_general_module_description, standard_general_module_title,
 };
 pub use release_notes::{

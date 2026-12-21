@@ -48,8 +48,9 @@ use crate::window_host_core::{
 };
 use crate::{
     AppRuntime, Application, Bc7GpuOp, DirtyFlags, ExternalTextureOp, ImeUpdate,
-    ManagedExternalTextureOp, ThemeKind, TileAtlasOp, VideoSurfaceOp,
+    ManagedExternalTextureOp, TileAtlasOp, VideoSurfaceOp,
 };
+use unbound_theme::ThemeKind;
 
 /// 每帧开始时执行的宿主钩子；在 UI 线程上拿到运行时的可变引用。
 type FrameHook<A> = Box<dyn FnMut(&mut AppRuntime<A>) + Send>;
@@ -5127,9 +5128,12 @@ impl<A: Application> WindowedRunner<A> {
             self.runtime
                 .maintain_snapshot_cache_pool_before_present(renderer);
         }
+        if state.take_surface_exposed() {
+            self.frame_dropped = true;
+        }
         let short_circuit_present =
             crate::should_short_circuit_identical_present(crate::PresentShortCircuitInput {
-                diff_identical: matches!(report.diff, crate::SceneDiff::Identical),
+                diff_identical: matches!(report.diff, unbound_widgets::diff::SceneDiff::Identical),
                 first_frame_presented: self.first_frame_presented,
                 swapchain_recreated_or_dirty: swapchain_recreated_this_frame
                     || self.swapchain_dirty,
@@ -5329,8 +5333,10 @@ impl<A: Application> WindowedRunner<A> {
                                     present_damage = dmg;
                                     self.frame_dropped = false;
                                     let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
-                                    let incremental_upload =
-                                        !matches!(report.diff, crate::SceneDiff::Whole);
+                                    let incremental_upload = !matches!(
+                                        report.diff,
+                                        unbound_widgets::diff::SceneDiff::Whole
+                                    );
                                     self.runtime.finish_gpu_frame_telemetry(
                                         renderer,
                                         swapchain.estimated_vram_bytes(),
@@ -5416,6 +5422,18 @@ impl<A: Application> WindowedRunner<A> {
                                     state.visible = true;
                                     state.pacer.set_visible(true);
                                     self.residency.set_visible(true);
+                                    // 非 Windows 平台（如 X11 无合成器）或软光栅在未映射状态提交的首帧会被丢弃，
+                                    // 显窗后标记表面暴露并请求立即补绘，确保映射后至少提交一帧可见画面。
+                                    if cfg!(not(windows))
+                                        || self
+                                            .renderer
+                                            .as_ref()
+                                            .is_some_and(|r| r.gpu.is_software_rasterizer())
+                                    {
+                                        state.mark_surface_exposed();
+                                        state.pacer.request_immediate(Instant::now());
+                                        window.request_redraw();
+                                    }
                                 }
                                 self.startup_trace
                                     .mark(crate::startup_trace::StartupMilestone::FirstPresent);
@@ -5537,8 +5555,8 @@ impl<A: Application> WindowedRunner<A> {
         if let Some(surf) = self.devtools_window.as_mut() {
             let is_perf_panel = self.runtime.inspector().devtools().active_panel
                 == unbound_devtools::DevToolsPanel::Performance;
-            let host_changed =
-                !matches!(report.diff, crate::SceneDiff::Identical) || report.aux_changed;
+            let host_changed = !matches!(report.diff, unbound_widgets::diff::SceneDiff::Identical)
+                || report.aux_changed;
             if is_perf_panel || host_changed {
                 surf.mark_dirty_throttled(Instant::now());
             }

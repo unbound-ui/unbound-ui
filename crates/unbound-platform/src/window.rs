@@ -1196,6 +1196,8 @@ pub struct PlatformState {
     resize_anchor: crate::resize::ResizeAnchor,
     /// 是否处于 Win32 模态拖拽/缩放循环（`nc_mouse_down_or_sizemove`）期间。
     modal_resize_active: bool,
+    /// 底层窗口表面刚被映射或暴露（如 X11 `MapNotify`/`Expose`），要求下一帧绕过零变化短路强制重新呈帧。
+    surface_exposed: bool,
 }
 
 impl PlatformState {
@@ -1224,6 +1226,7 @@ impl PlatformState {
             pointer_captured: false,
             resize_anchor: crate::resize::ResizeAnchor::NONE,
             modal_resize_active: false,
+            surface_exposed: false,
         }
     }
 
@@ -1252,6 +1255,17 @@ impl PlatformState {
     /// 更新模态拖拽/缩放状态标志。
     pub fn set_modal_resize_active(&mut self, active: bool) {
         self.modal_resize_active = active;
+    }
+
+    /// 标记底层窗口表面刚被映射或暴露，要求下一帧绕过零变化短路并强制提交呈帧。
+    pub fn mark_surface_exposed(&mut self) {
+        self.surface_exposed = true;
+    }
+
+    /// 消费并返回底层窗口表面暴露强制呈帧标记。
+    #[must_use]
+    pub fn take_surface_exposed(&mut self) -> bool {
+        std::mem::take(&mut self.surface_exposed)
     }
 
     /// 当前是否存在任意鼠标按键处于按下状态。
@@ -2471,5 +2485,18 @@ mod tests {
         assert_eq!(apply(&mut state, &drop_ev, t_file_drop), vec![drop_ev]);
         assert!(state.pacer.is_interactive_boost_active(t_file_drop));
         assert!(state.pacer.pending_frame());
+    }
+
+    #[test]
+    fn platform_state_surface_exposed_is_one_shot() {
+        let mut state = PlatformState::new(
+            &WindowConfig::default(),
+            Extent::new(800, 600),
+            PresentWaitPolicy::default(),
+        );
+        assert!(!state.take_surface_exposed());
+        state.mark_surface_exposed();
+        assert!(state.take_surface_exposed());
+        assert!(!state.take_surface_exposed());
     }
 }

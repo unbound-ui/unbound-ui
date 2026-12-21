@@ -1725,6 +1725,9 @@ fn test_connectivity_async_separates_manifest_404_summary_and_technical_detail()
             fallback_error: None,
             active_mirror_name: Some(String::from("v4.gh-proxy.org")),
             final_url: Some(String::from("https://v4.gh-proxy.org/probe")),
+            api_probe: None,
+            mirror_probe: None,
+            custom_discovery_probe: None,
         },
     });
     let runtime = Arc::new(AppUpdaterRuntime::with_backend(config, backend).unwrap());
@@ -1853,4 +1856,354 @@ fn network_download_concurrency_profile_bridge_roundtrip_and_normalize() {
     let clamped_high = network_settings_to_profile(&out_of_range_high, &base_profile);
     assert_eq!(clamped_high.download.manual_threads, 16);
     assert_eq!(clamped_high.download.adaptive_max_threads, 16);
+}
+
+struct StubSignatureVerifier;
+
+impl unbound_updater_core::ManifestSignatureVerifier for StubSignatureVerifier {
+    fn verify(
+        &self,
+        _canonical_payload: &[u8],
+        _signature_hex: &str,
+    ) -> unbound_updater_core::UpdateResult<()> {
+        Ok(())
+    }
+}
+
+struct ResilientCheckBackend {
+    manifest_url: String,
+    manifest_bytes: Vec<u8>,
+    failures_before_success: usize,
+    build_fetcher_calls: Arc<AtomicUsize>,
+    mirror_refresh_calls: Arc<AtomicUsize>,
+    last_mirror_url: Arc<Mutex<Option<String>>>,
+    fail_mirror_refresh: bool,
+}
+
+impl UpdaterBackend for ResilientCheckBackend {
+    fn build_fetcher(
+        &self,
+        _profile: &SharedNetworkProfile,
+        _user_agent: &str,
+    ) -> UpdaterResult<Arc<dyn ArtifactFetcher>> {
+        let call_idx = self.build_fetcher_calls.fetch_add(1, Ordering::SeqCst);
+        if call_idx < self.failures_before_success {
+            return Err(UpdaterError::network("simulated transient offline", None));
+        }
+        let mut urls = BTreeMap::new();
+        urls.insert(self.manifest_url.clone(), self.manifest_bytes.clone());
+        Ok(Arc::new(MemoryFetcher {
+            urls,
+            pause_gate: None,
+            entered_download: None,
+            forced_network_error: None,
+        }))
+    }
+
+    fn probe_mirror(
+        &self,
+        _profile: &SharedNetworkProfile,
+        _user_agent: &str,
+        rule: &UrlMirrorRule,
+    ) -> MirrorProbeResult {
+        MirrorProbeResult {
+            rule_id: rule.id.clone(),
+            probed_url: rule.target.clone(),
+            reachable: true,
+            latency_ms: Some(10),
+            status_code: Some(200),
+            method_used: "HEAD",
+            band: MirrorLatencyBand::Fast,
+            error: None,
+        }
+    }
+
+    fn test_connectivity(
+        &self,
+        _profile: &SharedNetworkProfile,
+        _user_agent: &str,
+        _probe_url: &str,
+    ) -> Result<String, String> {
+        Ok(String::from("Reachable"))
+    }
+
+    fn detect_system_proxy(&self) -> DetectedSystemProxy {
+        DetectedSystemProxy::default()
+    }
+
+    fn fetch_rules_document(
+        &self,
+        _profile: &SharedNetworkProfile,
+        _user_agent: &str,
+        _url: &str,
+    ) -> UpdaterResult<String> {
+        Err(UpdaterError::network("not used", Some(404)))
+    }
+
+    fn fetch_and_apply_signed_mirrors(
+        &self,
+        profile: &SharedNetworkProfile,
+        _user_agent: &str,
+        url: &str,
+        _verifier: &dyn unbound_updater_core::ManifestSignatureVerifier,
+    ) -> UpdaterResult<(SharedNetworkProfile, usize)> {
+        self.mirror_refresh_calls.fetch_add(1, Ordering::SeqCst);
+        *self
+            .last_mirror_url
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(url.to_string());
+        if self.fail_mirror_refresh {
+            return Err(UpdaterError::network(
+                "mirror catalog unavailable",
+                Some(503),
+            ));
+        }
+        Ok((profile.clone(), 0))
+    }
+
+    fn process_launcher(&self) -> Arc<dyn ProcessLauncher> {
+        Arc::new(NoopLauncher)
+    }
+}
+
+struct NoopLauncher;
+
+impl ProcessLauncher for NoopLauncher {
+    fn launch(&self, _plan: &ExternalUpdaterLaunchPlan) -> UpdaterResult<Option<u32>> {
+        Ok(None)
+    }
+}
+
+fn build_up_to_date_manifest_bytes(
+    app_dir: &Path,
+    version: &str,
+    signature_hex: Option<String>,
+) -> Vec<u8> {
+    let tmp = TempDir::new("up-to-date-manifest");
+    let src_dir = tmp.path().join("src");
+    let out_dir = tmp.path().join("out");
+    fs::create_dir_all(&src_dir).expect("create manifest src dir");
+    fs::create_dir_all(&out_dir).expect("create manifest out dir");
+    let payload = b"app-binary";
+    fs::write(src_dir.join("app"), payload).expect("write dummy app in src");
+    fs::write(app_dir.join("app"), payload).expect("write dummy app in app_dir");
+    let mut report = pack_manifest(&PackManifestOptions {
+        root_dir: src_dir,
+        version: version.to_string(),
+        channel: String::from("stable"),
+        platform: String::from("linux-x64"),
+        asset_base_url: String::from("https://example.invalid/releases"),
+        published_at: Some(String::from("2026-12-21T00:00:00Z")),
+        immutable_components: Vec::new(),
+        delta_targets: Vec::new(),
+        prev_manifests: Vec::new(),
+        prev_dirs: Vec::new(),
+        patch_threshold: 0.70,
+        compression: String::from("none"),
+        out_dir: out_dir.clone(),
+        out_manifest: out_dir.join("update-manifest-linux-x64.json"),
+        full_package: None,
+    })
+    .expect("pack manifest");
+    if let Some(sig) = signature_hex {
+        report.manifest.signature_ed25519_hex = Some(sig);
+    }
+    report.manifest.to_json_pretty().into_bytes()
+}
+
+#[test]
+fn startup_auto_check_retries_with_backoff_and_recovers_silently() {
+    let tmp = TempDir::new("auto-check-backoff");
+    let app_dir = tmp.path().join("app");
+    let updates_dir = tmp.path().join("updates");
+    fs::create_dir_all(&app_dir).expect("create app dir");
+    fs::create_dir_all(&updates_dir).expect("create updates dir");
+    let manifest_url = String::from("https://example.invalid/update-manifest-linux-x64.json");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mirror_calls = Arc::new(AtomicUsize::new(0));
+    let last_mirror_url = Arc::new(Mutex::new(None));
+
+    let mut config = AppUpdaterConfig::new("owner/repo", "App", "1.0.0", "app-updater")
+        .with_paths(app_dir.clone(), updates_dir, app_dir.join("app"))
+        .with_channel_index_urls(vec![String::from(
+            "  https://example.invalid/update-channels.json  ",
+        )])
+        .with_auto_check_retry_delays(vec![Duration::from_millis(10), Duration::from_millis(15)])
+        .with_periodic_check_interval(Some(Duration::from_secs(3600)))
+        .without_signature_verifier();
+    config.target_platform = Some(String::from("linux-x64"));
+    config.manifest_url_override = Some(manifest_url.clone());
+    config.app_network_profile_path = Some(tmp.path().join("app-net.toml"));
+    config.install_capability_override = Some(InstallCapability::WritableUserOrPortable);
+    assert_eq!(
+        config.channel_index_urls,
+        vec![String::from("https://example.invalid/update-channels.json")]
+    );
+
+    let backend = Arc::new(ResilientCheckBackend {
+        manifest_url,
+        manifest_bytes: build_up_to_date_manifest_bytes(&app_dir, "1.0.0", None),
+        failures_before_success: 2,
+        build_fetcher_calls: Arc::clone(&calls),
+        mirror_refresh_calls: Arc::clone(&mirror_calls),
+        last_mirror_url,
+        fail_mirror_refresh: false,
+    });
+    let runtime = Arc::new(AppUpdaterRuntime::with_backend(config, backend).unwrap());
+    assert!(runtime.maybe_trigger_startup_auto_check());
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while calls.load(Ordering::SeqCst) < 3 && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+    let mut view = SettingsViewState::default();
+    UpdateSettingsBridge::new(Arc::clone(&runtime)).sync(&mut view);
+    assert_eq!(view.updates_runtime.phase, UpdatePhaseState::UpToDate);
+    assert!(matches!(
+        runtime.banner_snapshot(),
+        UpdateBannerSnapshot::Hidden
+    ));
+}
+
+#[test]
+fn notify_network_recovered_triggers_recheck_after_exhausted_backoff() {
+    let tmp = TempDir::new("net-recovered");
+    let app_dir = tmp.path().join("app");
+    let updates_dir = tmp.path().join("updates");
+    fs::create_dir_all(&app_dir).expect("create app dir");
+    fs::create_dir_all(&updates_dir).expect("create updates dir");
+    let manifest_url = String::from("https://example.invalid/update-manifest-linux-x64.json");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mirror_calls = Arc::new(AtomicUsize::new(0));
+    let last_mirror_url = Arc::new(Mutex::new(None));
+
+    let mut config = AppUpdaterConfig::new("owner/repo", "App", "1.0.0", "app-updater")
+        .with_paths(app_dir.clone(), updates_dir, app_dir.join("app"))
+        .with_auto_check_retry_delays(Vec::new())
+        .without_signature_verifier();
+    config.target_platform = Some(String::from("linux-x64"));
+    config.manifest_url_override = Some(manifest_url.clone());
+    config.app_network_profile_path = Some(tmp.path().join("app-net.toml"));
+    config.install_capability_override = Some(InstallCapability::WritableUserOrPortable);
+
+    let backend = Arc::new(ResilientCheckBackend {
+        manifest_url,
+        manifest_bytes: build_up_to_date_manifest_bytes(&app_dir, "1.0.0", None),
+        failures_before_success: 1,
+        build_fetcher_calls: Arc::clone(&calls),
+        mirror_refresh_calls: Arc::clone(&mirror_calls),
+        last_mirror_url,
+        fail_mirror_refresh: false,
+    });
+    let runtime = Arc::new(AppUpdaterRuntime::with_backend(config, backend).unwrap());
+    assert!(runtime.maybe_trigger_startup_auto_check());
+    assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    assert!(runtime.notify_network_recovered());
+    assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(!runtime.notify_network_recovered());
+}
+
+#[test]
+fn startup_auto_check_silently_refreshes_remote_mirrors_without_blocking_updates() {
+    let tmp = TempDir::new("silent-mirror-refresh");
+    let app_dir = tmp.path().join("app");
+    let updates_dir = tmp.path().join("updates");
+    fs::create_dir_all(&app_dir).expect("create app dir");
+    fs::create_dir_all(&updates_dir).expect("create updates dir");
+    let manifest_url = String::from("https://example.invalid/update-manifest-linux-x64.json");
+    let mirrors_url = String::from("https://example.invalid/mirrors.json");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mirror_calls = Arc::new(AtomicUsize::new(0));
+    let last_mirror_url = Arc::new(Mutex::new(None));
+
+    let mut config = AppUpdaterConfig::new("owner/repo", "App", "1.0.0", "app-updater")
+        .with_paths(app_dir.clone(), updates_dir, app_dir.join("app"))
+        .with_remote_mirrors_url(mirrors_url.clone())
+        .with_signature_verifier(Arc::new(StubSignatureVerifier));
+    config.target_platform = Some(String::from("linux-x64"));
+    config.manifest_url_override = Some(manifest_url.clone());
+    config.app_network_profile_path = Some(tmp.path().join("app-net.toml"));
+    config.install_capability_override = Some(InstallCapability::WritableUserOrPortable);
+
+    let backend = Arc::new(ResilientCheckBackend {
+        manifest_url,
+        manifest_bytes: build_up_to_date_manifest_bytes(&app_dir, "1.0.0", Some("00".repeat(64))),
+        failures_before_success: 0,
+        build_fetcher_calls: Arc::clone(&calls),
+        mirror_refresh_calls: Arc::clone(&mirror_calls),
+        last_mirror_url: Arc::clone(&last_mirror_url),
+        fail_mirror_refresh: true,
+    });
+    let runtime = Arc::new(AppUpdaterRuntime::with_backend(config, backend).unwrap());
+    assert!(runtime.maybe_trigger_startup_auto_check());
+    assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+
+    assert_eq!(mirror_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        last_mirror_url
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_deref(),
+        Some(mirrors_url.as_str())
+    );
+    let mut view = SettingsViewState::default();
+    UpdateSettingsBridge::new(Arc::clone(&runtime)).sync(&mut view);
+    assert_eq!(view.updates_runtime.phase, UpdatePhaseState::UpToDate);
+}
+
+#[test]
+fn structured_error_messages_map_rate_limit_hijack_404_and_offline_cleanly() {
+    use unbound_settings::Locale;
+    use unbound_updater_ui::{
+        format_friendly_error_summary, format_friendly_error_summary_for_locale,
+    };
+
+    let rate_limited = UpdaterError::rate_limited("API rate limit exceeded", 429);
+    let hijack = UpdaterError::suspected_hijack(
+        "expected JSON but got HTML",
+        Some(200),
+        Some(String::from("text/html")),
+    );
+    let not_found = UpdaterError::http_status("missing asset", 404);
+    let offline = UpdaterError::network("connection refused", None);
+
+    let en_rate = format_friendly_error_summary(&rate_limited);
+    let en_hijack = format_friendly_error_summary(&hijack);
+    let en_404 = format_friendly_error_summary(&not_found);
+    let en_offline = format_friendly_error_summary(&offline);
+
+    assert!(en_rate.to_ascii_lowercase().contains("rate-limit"));
+    assert!(en_hijack.to_ascii_lowercase().contains("web page"));
+    assert!(en_404.contains("404"));
+    assert!(en_offline.to_ascii_lowercase().contains("connection"));
+
+    for msg in [
+        &en_rate,
+        &en_hijack,
+        &en_404,
+        &en_offline,
+        &format_friendly_error_summary_for_locale(&rate_limited, Locale::ZhCn),
+        &format_friendly_error_summary_for_locale(&hijack, Locale::ZhCn),
+        &format_friendly_error_summary_for_locale(&not_found, Locale::ZhCn),
+        &format_friendly_error_summary_for_locale(&offline, Locale::ZhCn),
+    ] {
+        for forbidden in [
+            "ADR-",
+            "PR #",
+            "crates/",
+            ".rs",
+            "SuspectedHijack",
+            "RateLimited",
+        ] {
+            assert!(
+                !msg.contains(forbidden),
+                "user-facing message leaked internal term `{forbidden}`: {msg}"
+            );
+        }
+    }
 }

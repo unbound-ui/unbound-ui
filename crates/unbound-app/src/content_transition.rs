@@ -1519,9 +1519,9 @@ mod tests {
         use unbound_widgets::{LoadingOverlayDesc, SkeletonDesc, SpinnerDesc};
 
         use crate::{
-            AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, TextStyle,
-            ViewBuilder,
+            AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
         };
+        use unbound_text::TextStyle;
 
         struct HostTestState {
             active_page: u64,

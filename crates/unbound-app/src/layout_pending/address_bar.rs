@@ -28,7 +28,7 @@ impl<A: Application> AppRuntime<A> {
         let window_focused = self.ctx.window_focused;
         let edit_blink_visible = if bar_state.editing {
             self.caret_blink.report_active(
-                crate::CaretBlinkSnapshot {
+                crate::caret_blink::CaretBlinkSnapshot {
                     target: entry.key,
                     cursor: bar_state.edit_core.cursor(),
                     selection_is_some: bar_state.edit_core.selection().is_some(),
@@ -44,7 +44,7 @@ impl<A: Application> AppRuntime<A> {
         };
         let search_blink_visible = if !bar_state.editing && bar_state.search_focused {
             self.caret_blink.report_active(
-                crate::CaretBlinkSnapshot {
+                crate::caret_blink::CaretBlinkSnapshot {
                     target: entry.key ^ 0x4142_5352_4348,
                     cursor: bar_state.search_core.cursor(),
                     selection_is_some: bar_state.search_core.selection().is_some(),

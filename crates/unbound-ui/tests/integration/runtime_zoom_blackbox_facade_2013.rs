@@ -7,12 +7,16 @@
 //!    `export_breadcrumbs_for_host` 与 `DeviceLostReport` 等崩溃诊断原语。
 
 use unbound_app::AppRuntime;
-use unbound_ui::{
-    AppConfig, AppContext, DevToolsWindowState, DeviceLostReport, FacadeAppAdapter,
-    FlightFramePhase, FrameFlightRecorder, FrameFlightSnapshot, GpuPhaseBreadcrumb, TextSystem,
-    UiCanvas, UnboundApp, Vec2, capture_flight_snapshot, clamp_safe, crash_guard,
+use unbound_ui::app::crash::{
+    FlightFramePhase, FrameFlightRecorder, FrameFlightSnapshot, capture_flight_snapshot,
     export_breadcrumbs_for_host,
 };
+use unbound_ui::canvas::UiCanvas;
+use unbound_ui::desktop::{AppConfig, AppContext, FacadeAppAdapter, UnboundApp};
+use unbound_ui::gpu::{DevToolsWindowState, DeviceLostReport, GpuPhaseBreadcrumb};
+use unbound_ui::math::{Vec2, clamp_safe};
+use unbound_ui::platform::crash_guard;
+use unbound_ui::text::TextSystem;
 
 #[derive(Default)]
 struct ZoomFacadeProbeApp {
@@ -33,7 +37,7 @@ impl UnboundApp for ZoomFacadeProbeApp {
             Vec2::new(4.0, 4.0),
             "High DPI Zoom",
             14.0,
-            unbound_ui::Token::TEXT_PRIMARY,
+            unbound_ui::theme::Token::TEXT_PRIMARY,
         );
     }
 }

@@ -2059,7 +2059,7 @@ mod tests {
         // 仅变更 outline_z_offset：零 layout_dirty，标记 paint_dirty。
         w.clear_dirty();
         let mut z_updated = offset_updated;
-        z_updated.outline_z_offset = unbound_abi::OUTLINE_Z_ELEVATED;
+        z_updated.outline_z_offset = unbound_abi::OUTLINE_Z_ELEVATED.as_u16_clamped();
         w.set_desc(card, z_updated);
         let stats = w.stats();
         assert_eq!(

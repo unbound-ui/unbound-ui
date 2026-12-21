@@ -1,6 +1,6 @@
 //! `unbound-ui` 顶层软换行原语公开重导出与可见性集成测试（#1310）。
 
-use unbound_ui::{
+use unbound_ui::widgets::{
     SOFT_WRAP_SAFETY_MARGIN_COLS, SoftWrapLayout, SoftWrapMode, SoftWrapStrategy, VirtualImeWrap,
     VisualCursorPos, VisualSubLine, compute_code_editor_text_view_width,
     compute_code_editor_wrap_max_cols, compute_soft_wrap_max_cols, grapheme_display_cols,
