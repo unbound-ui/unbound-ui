@@ -198,6 +198,10 @@ pub struct WindowContext<A: Application> {
     /// 本窗口的主题过渡驱动器（多可见窗口共享协调器时间戳同步推进）。
     theme_driver: ThemeTransitionDriver,
     appearance: WindowAppearance,
+    /// 本窗口的实时动效背景单调时钟（用于计算平滑相位与失焦降速）。
+    live_motion_clock: unbound_widgets::LiveMotionClock,
+    /// 实时动效单调纪元基准时间。
+    live_motion_epoch: Instant,
     external_gpu_slots: ExternalGpuSlotMap,
     bound_snapshots:
         FxHashMap<crate::ExternalTextureHandle, Arc<unbound_gpu::SharedSnapshotTexture>>,
@@ -324,6 +328,8 @@ impl<A: Application> WindowContext<A> {
             frame_metrics: None,
             theme_driver,
             appearance: WindowAppearance::new(),
+            live_motion_clock: unbound_widgets::LiveMotionClock::default(),
+            live_motion_epoch: Instant::now(),
             external_gpu_slots: FxHashMap::default(),
             bound_snapshots: FxHashMap::default(),
             blur_tracker: unbound_gpu::TextureBlurSlotTracker::new(),
@@ -10406,6 +10412,59 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         } else {
                             ctx.runtime.prepare_post_frame_roi_capture(renderer)
                         };
+                        // 在借用 scene_data 前计算实时动效 48B Push Constants 并按需保活连续帧节拍。
+                        let lm_pc = if splash_overlay.is_some() {
+                            None
+                        } else {
+                            let (lm_w, lm_h) = swapchain.extent();
+                            let lm_visible = ctx.residency.is_visible() && !ctx.was_suspended;
+                            let lm_elapsed = ctx.live_motion_epoch.elapsed().as_secs_f64();
+                            let lm_policy = ctx.runtime.ctx.motion_policy();
+                            let lm_anim_decorative = lm_policy
+                                .effective_enabled(unbound_anim::MotionCategory::Decorative);
+                            let lm_accent = ctx
+                                .runtime
+                                .ctx
+                                .system_accent
+                                .or(ctx
+                                    .runtime
+                                    .ctx
+                                    .follow_system_accent
+                                    .then_some(ctx.runtime.ctx.os_system_accent)
+                                    .flatten())
+                                .unwrap_or_else(|| {
+                                    if ctx.runtime.ctx.theme == unbound_theme::ThemeKind::Light {
+                                        ctx.runtime.ctx.accent.light_ramp().0
+                                    } else {
+                                        ctx.runtime.ctx.accent.dark_ramp().0
+                                    }
+                                });
+                            let pc = crate::window_runner::compute_live_motion_push_constants(
+                                &mut ctx.live_motion_clock,
+                                ctx.runtime.ctx.background_settings(),
+                                ctx.runtime.ctx.theme,
+                                lm_accent,
+                                [lm_w as f32, lm_h as f32],
+                                lm_elapsed,
+                                lm_visible,
+                                ctx.runtime.window_active(),
+                                lm_policy.reduced_motion,
+                                lm_anim_decorative,
+                            );
+                            if pc.is_some()
+                                && unbound_widgets::LiveMotionFrameSchedule::next_step_delay(
+                                    lm_policy.reduced_motion,
+                                    lm_anim_decorative,
+                                    !lm_visible,
+                                )
+                                .is_some()
+                            {
+                                ctx.runtime.ctx.request_animation_frame();
+                                ctx.runtime
+                                    .request_animation_demand(crate::AnimationDemand::Continuous);
+                            }
+                            pc
+                        };
                         let (scene_data, render_captures) =
                             ctx.runtime.scene_and_render_captures_mut();
                         let capture_node_spans = if capture_armed {
@@ -10457,6 +10516,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                             }
                             let _ = renderer.set_timing_enabled(perf_active);
                             renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
+                            renderer.set_live_motion(None);
                             renderer.render_into_swapchain_ring(
                                 &splash_scene,
                                 swapchain,
@@ -10476,11 +10536,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
                             crate::sync_scene_inspector_params(renderer, scene_data);
                             let _ = renderer.set_timing_enabled(perf_active);
                             renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
-                            let frame_damage = if ctx.frame_dropped || blur_backfilled {
-                                None
-                            } else {
-                                report.damage_rect
-                            };
+                            renderer.set_live_motion(lm_pc);
+                            let frame_damage =
+                                if ctx.frame_dropped || blur_backfilled || lm_pc.is_some() {
+                                    None
+                                } else {
+                                    report.damage_rect
+                                };
                             crate::render_capture_store::render_frame_with_capture_isolation(
                                 render_captures,
                                 renderer,

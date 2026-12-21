@@ -184,8 +184,8 @@ pub use unbound_widgets::{
 
 use crate::desktop::{AppContext, WakeHandle};
 
-/// 将 [`SettingsStore`] 中的主题、表面材质、圆角、有效窗口后景材质、后景效果强度、界面缩放与日期时间格式
-/// 统一同步至门面 [`AppContext`] 与全局格式器（非 `FollowDesktop` 或高对比度下自动挂起窗口后景，不篡改持久化值）。
+/// 将 [`SettingsStore`] 中的主题、表面材质、圆角、有效窗口后景材质、后景效果强度、背景与实时动效设置、界面缩放与日期时间格式
+/// 统一同步至门面 [`AppContext`] 与全局格式器（高对比度或关闭系统透明效果时自动挂起窗口后景，不篡改持久化值）。
 pub fn apply_settings_to_facade_context(
     store: &SettingsStore,
     ctx: &mut AppContext,
@@ -203,6 +203,7 @@ pub fn apply_settings_to_facade_context(
     ctx.set_backdrop_strength(store_effective_backdrop_strength(store));
     let _ = ctx.set_ui_scale(store_clamped_ui_scale(store));
     ctx.apply_motion_settings(&store_motion_settings(store));
+    ctx.set_background_settings(store_background_settings(store));
     ctx.apply_loading_feedback_settings(&store_loading_feedback(store));
     ctx.set_single_click_cooldown_ms(store.builtin().input_and_search.single_click_cooldown_ms);
 

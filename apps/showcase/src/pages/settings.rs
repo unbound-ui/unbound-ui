@@ -719,6 +719,7 @@ pub fn sync_effective_backdrop_to_showcase(state: &mut GalleryState, ctx: &mut A
     state.set_backdrop_strength(strength);
     ctx.set_backdrop(Some(window_backdrop));
     ctx.set_backdrop_strength(strength);
+    ctx.set_background_settings(store_background_settings(state.settings_controller.store()));
     ctx.set_transparency_enabled(state.system_transparency_enabled);
 }
 

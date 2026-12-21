@@ -2115,6 +2115,7 @@ pub fn apply_settings_to_context(
     let _ = ctx.set_font_scale(font.clamped_scale());
     ctx.set_frame_pacing_config(store_frame_pacing_config(store));
     ctx.apply_motion_settings(&store_motion_settings(store));
+    ctx.set_background_settings(crate::state::store_background_settings(store));
     ctx.apply_loading_feedback_settings(&store_loading_feedback(store));
     ctx.set_single_click_cooldown_ms(
         store
@@ -2231,5 +2232,29 @@ mod guidance_pulse_tests {
             view.focus_pulse.last_dismiss_reason(),
             Some(FocusPulseDismissReason::RouteChanged)
         );
+    }
+}
+
+#[cfg(test)]
+mod background_context_sync_tests {
+    use super::*;
+
+    #[test]
+    fn apply_settings_to_context_syncs_live_motion_background_settings() {
+        let mut store = SettingsStore::new();
+        let mut bg = crate::state::store_background_settings(&store);
+        bg.mode = unbound_theme::BackgroundMode::LiveMotion;
+        bg.opacity = 0.75;
+        bg.live_motion.preset_id = "neural_topology".to_owned();
+        store_set_background_settings(&mut store, &bg);
+
+        let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+        apply_settings_to_context(&store, &mut ctx, true, None);
+
+        let synced = ctx.background_settings();
+        assert_eq!(synced.mode, unbound_theme::BackgroundMode::LiveMotion);
+        assert!((synced.opacity - 0.75).abs() < 1e-4);
+        assert_eq!(synced.live_motion.preset_id, "neural_topology");
+        assert!(ctx.is_animation_requested());
     }
 }

@@ -234,7 +234,6 @@ fn resolve_toned_palette(
 }
 
 /// 发射单个解析圆角矩形（`PrimType::RoundedRect`）图元。
-#[expect(clippy::too_many_arguments)]
 fn push_rect_rgba(
     rect: Rect,
     radius: f32,

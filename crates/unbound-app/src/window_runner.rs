@@ -5292,6 +5292,8 @@ impl<A: Application> WindowedRunner<A> {
                             .is_some()
                         {
                             self.runtime.ctx.request_animation_frame();
+                            self.runtime
+                                .request_animation_demand(crate::AnimationDemand::Continuous);
                         }
                         let (scene_data, render_captures) =
                             self.runtime.scene_and_render_captures_mut();
@@ -5323,11 +5325,12 @@ impl<A: Application> WindowedRunner<A> {
                         // 直接提交全屏程序化 Vulkan 片元着色器 Pass
                         //（零顶点缓冲、零描述符集、零每帧缓冲分配），彻底替代 CPU 图元拼装回退路径。
                         renderer.set_live_motion(lm_pc);
-                        let frame_damage = if self.frame_dropped || blur_backfilled {
-                            None
-                        } else {
-                            report.damage_rect
-                        };
+                        let frame_damage =
+                            if self.frame_dropped || blur_backfilled || lm_pc.is_some() {
+                                None
+                            } else {
+                                report.damage_rect
+                            };
                         let render_started = Instant::now();
                         let mut present_damage = None;
                         let render_ok =
@@ -5908,7 +5911,7 @@ pub(crate) fn sync_caption_hit_contract<A: crate::Application>(
 /// 非 `BackgroundMode::LiveMotion`、窗口不可见或 `opacity <= 0.001` 时返回 `None`
 /// 以跳过全屏 Pass。
 #[expect(clippy::too_many_arguments)]
-fn compute_live_motion_push_constants(
+pub(crate) fn compute_live_motion_push_constants(
     clock: &mut unbound_widgets::LiveMotionClock,
     bg: &unbound_theme::BackgroundSettings,
     theme_kind: unbound_theme::ThemeKind,

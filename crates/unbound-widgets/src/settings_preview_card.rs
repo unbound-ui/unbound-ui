@@ -508,7 +508,15 @@ fn resolve_backdrop_palette(
 ) -> ([u8; 4], [u8; 4], [u8; 4], [u8; 4], f32) {
     let solid_rgba = color_to_srgb8(desc.solid_color.with_alpha(1.0));
     match desc.background_mode {
-        BackgroundMode::SolidColor => (solid_rgba, solid_rgba, accent_rgba, solid_rgba, 0.0),
+        BackgroundMode::SolidColor => {
+            let neutral = match theme_kind {
+                ThemeKind::Light => [243, 243, 243, 255],
+                ThemeKind::Dark => [32, 32, 32, 255],
+                ThemeKind::HighContrast => [0, 0, 0, 255],
+            };
+            let blended = mix_rgba8(neutral, solid_rgba, desc.background_opacity.clamp(0.0, 1.0));
+            (blended, blended, accent_rgba, blended, 0.0)
+        }
         BackgroundMode::None if desc.backdrop_kind == BackdropPreference::None => {
             let neutral = match theme_kind {
                 ThemeKind::Light => [243, 243, 243, 255],
@@ -1302,7 +1310,7 @@ pub fn render_settings_preview_card_with_assets(
         let renderer = resolve_live_motion_renderer(&desc.live_motion.preset_id);
         let lm_ctx = crate::live_motion::LiveMotionRenderContext {
             rect,
-            theme_kind: desc.theme_kind,
+            theme_kind: bg_theme_kind,
             accent_rgba,
             settings: &desc.live_motion,
             time_secs: 0.0,
