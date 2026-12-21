@@ -255,7 +255,7 @@ pub use multi_window_workspace_host::MultiWindowWorkspaceHost;
 pub use content_transition::{
     ContentPageSpec, ContentTransitionHostDesc, ContentTransitionHostState,
     ContentTransitionSyncResult, LoadingOverlayWidget, LoadingScopeState, SkeletonBoxWidget,
-    SkeletonPresetWidget, SpinnerWidget,
+    SkeletonPolicy, SkeletonPresetWidget, SpinnerWidget,
 };
 pub use icon_motion::{IconMotionController, IconMotionTickOutcome};
 pub use state_store::{
@@ -270,14 +270,16 @@ pub use unbound_anim::{
 pub use unbound_platform::{WindowRegion, WindowRegionPoint, WindowRegionRect, WindowRegionShape};
 pub use unbound_theme::{LoadingFeedbackPolicy, LoadingFeedbackSettings};
 pub use unbound_widgets::{
-    DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS, LOADING_ENTRANCE_OFFSET_Y,
-    LoadingGateConfig, LoadingGatePhase, LoadingGateState, LoadingOverlayDesc, LoadingPlaceholder,
-    LoadingRevealMode, LoadingTier, LoadingTierPolicy, LoadingVisualStrategy, NavigationAxis,
-    NavigationTransitionInfo, PageTransitionFrame, PageTransitionState, PageTransitionTransform,
-    SKELETON_ACTIVE_DUTY, SKELETON_DEFAULT_WAVE_SPAN_PX, SKELETON_PERIOD, SKELETON_SHIMMER,
-    SKELETON_SHIMMER_BAND_PX, SKELETON_SHIMMER_EXPONENT, SPINNER_PERIOD, SkeletonBlockSpec,
-    SkeletonDesc, SkeletonPreset, SkeletonState, SpinnerDesc, SpinnerState, TransitionMode,
-    infer_horizontal_transition, infer_navigation_transition, infer_vertical_transition,
+    ColumnSkeletonHint, DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS,
+    LOADING_ENTRANCE_OFFSET_Y, LoadingGateConfig, LoadingGatePhase, LoadingGateState,
+    LoadingOverlayDesc, LoadingPlaceholder, LoadingRevealMode, LoadingTier, LoadingTierPolicy,
+    LoadingVisualStrategy, NavigationAxis, NavigationTransitionInfo, PageTransitionFrame,
+    PageTransitionState, PageTransitionTransform, SKELETON_ACTIVE_DUTY,
+    SKELETON_DEFAULT_WAVE_SPAN_PX, SKELETON_PERIOD, SKELETON_SHIMMER, SKELETON_SHIMMER_BAND_PX,
+    SKELETON_SHIMMER_EXPONENT, SPINNER_PERIOD, SkeletonBlockSpec, SkeletonColumnSpec,
+    SkeletonContract, SkeletonDerivable, SkeletonDesc, SkeletonPreset, SkeletonState,
+    SkeletonViewport, SpinnerDesc, SpinnerState, TransitionMode, infer_horizontal_transition,
+    infer_navigation_transition, infer_vertical_transition,
 };
 
 /// 派生 Win11 面包屑页头第 `index` 个父级段的确定性交互节点键。
@@ -364,7 +366,7 @@ pub use i18n::{
     AUTO_LOCALE_TAG, I18nBundle, LayoutDirection, Locale, LocalizedText, format_number,
     global_locale, is_rtl_tag, normalize_bcp47_tag, set_global_locale,
 };
-pub use input_arbiter::{InputArbiter, InputArbiterSnapshot, PointerArbitrationDecision};
+pub use input_arbiter::{InputArbiter, PointerArbitrationDecision, build_key_routing_snapshot};
 pub use inspector::{EventTrace, Inspector, InspectorNode, InspectorScene};
 pub use key_scope::KeyScope;
 pub use keyboard_dispatch::{
@@ -574,7 +576,7 @@ pub use window_content_overlay::{
 };
 pub use window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometryDebouncer};
 
-pub use unbound_widgets::LayerTierOverflowRecord;
+pub use unbound_widgets::{LayerTierOverflowRecord, RedactionConfig, RedactionMode};
 
 // --- C1 核心应用模块物理拆分装配 ---
 mod context;
@@ -634,12 +636,12 @@ pub use view_builder::{
     ViewBuilder, ViewContext, WidgetSpec,
 };
 pub(crate) use view_builder::{
-    ActiveContentAnimations, CustomViewportNodePolicy, DisabledSelectOptionWidget,
-    DynamicSplitSnapshotEntry, ImageEmitCtx, ManagedTooltipState, MemoImpureSnapshot,
-    PendingSelectCommit, SelectOptionClickOutcome, TooltipTriggerSource, TreeViewScrollSync,
-    build_custom_viewport_spec, container_depth_z_offset, emit_non_tiled_image_widget,
-    extract_view_panic_summary, make_blur_darken_primitive, process_texture_blurs,
-    raw_transform_to_affine, record_texture_blur_request, resolve_tiling_viewport,
+    ActiveContentAnimations, DisabledSelectOptionWidget, DynamicSplitSnapshotEntry, ImageEmitCtx,
+    ManagedTooltipState, MemoImpureSnapshot, PendingSelectCommit, SelectOptionClickOutcome,
+    TooltipTriggerSource, TreeViewScrollSync, build_custom_viewport_spec, container_depth_z_offset,
+    emit_non_tiled_image_widget, extract_view_panic_summary, make_blur_darken_primitive,
+    process_texture_blurs, raw_transform_to_affine, record_texture_blur_request,
+    resolve_tiling_viewport,
 };
 
 #[cfg(test)]

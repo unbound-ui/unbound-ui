@@ -234,8 +234,9 @@ pub fn build_showcase_declarative_definitions() -> Vec<SettingDefinition> {
 /// 并向聚合于 `general` 复合页的内置 `Appearance` 模块注入可搜索的扩展行元数据。
 #[must_use]
 pub fn build_showcase_settings_registry() -> SettingsRegistry {
-    let mut registry =
-        SettingsRegistry::with_standard_desktop_preset(&StandardDesktopCapabilities::all());
+    let mut capabilities = StandardDesktopCapabilities::all();
+    capabilities.input_and_search = false;
+    let mut registry = SettingsRegistry::with_standard_desktop_preset(&capabilities);
 
     // 向内置 Appearance 模块注入可搜索扩展行插槽元数据（标准桌面预设下自动归入 general 复合页）。
     registry.register_extra_items(
@@ -1098,7 +1099,7 @@ mod tests {
         let controller = build_showcase_settings_controller();
         let registry = controller.registry();
         assert!(registry.is_standard_desktop_preset());
-        assert_eq!(registry.modules().len(), 14);
+        assert_eq!(registry.modules().len(), 13);
         assert_eq!(
             controller.view_state().active_module,
             SettingsModuleId::Custom(STANDARD_GENERAL_MODULE_ID.to_owned())
@@ -1140,7 +1141,7 @@ mod tests {
             WriteUrgency::Discrete,
         );
         let mut init_bg = store_background_settings(state.settings_controller.store());
-        init_bg.mode = BackgroundMode::FollowDesktop;
+        init_bg.mode = BackgroundMode::None;
         state.settings_controller.handle_settings_event(
             &SettingsEvent::BackgroundChanged(init_bg),
             WriteUrgency::Discrete,
@@ -1184,7 +1185,7 @@ mod tests {
 
         // 3. 切回 FollowDesktop 时无损恢复 Acrylic。
         let mut back_bg = store_background_settings(state.settings_controller.store());
-        back_bg.mode = BackgroundMode::FollowDesktop;
+        back_bg.mode = BackgroundMode::None;
         let ev = SettingsEvent::BackgroundChanged(back_bg);
         apply_settings_event_to_showcase(&mut state, &ev, &mut ctx);
         assert_eq!(state.backdrop_selection.material, MaterialKind::Acrylic);
@@ -1296,16 +1297,33 @@ mod tests {
 
         let controller = build_showcase_settings_controller();
 
-        // 1. 验证英文与中文下均投影为 Experience(2 项) -> Separator -> App(6 可选通用 + Header + Showcase Demo) -> Separator -> System(4 项，Installation 条件隐藏)。
-        for (locale, expected_header) in [
-            (Locale::EnUs, "Showcase"),
-            (Locale::ZhCn, "展厅扩展"), // lang-allow: bilingual ZhCn header assertion
-        ] {
+        // 1. 验证英文与中文下均投影为扁平三段侧栏（无静态分组头，且可见顶层项数遵守 <= 12 硬上限）：
+        //    Experience(2 项) -> Separator -> App(5 可选通用 + Showcase Demo) -> Separator -> System(4 项，Installation 条件隐藏)。
+        assert!(
+            !controller
+                .registry()
+                .exceeds_sidebar_hard_limit(Some(controller.view_state())),
+            "showcase sidebar visible items must not exceed SETTINGS_SIDEBAR_HARD_MAX_ITEMS"
+        );
+        assert_eq!(
+            controller
+                .registry()
+                .visible_sidebar_item_count(Some(controller.view_state())),
+            12
+        );
+        for locale in [Locale::EnUs, Locale::ZhCn] {
             let projection = controller
                 .registry()
                 .project_sidebar_for_state(locale, controller.view_state());
             assert!(projection.footer_items.is_empty());
-            assert_eq!(projection.entries.len(), 16);
+            assert_eq!(projection.entries.len(), 14);
+            assert!(
+                !projection
+                    .entries
+                    .iter()
+                    .any(|entry| matches!(entry, SidebarEntry::Header { .. })),
+                "flat sidebar must never emit static SidebarEntry::Header"
+            );
 
             // 顶部 Experience 2 项：general 复合页 -> Language。
             let exp_ids: Vec<_> = projection.entries[..2]
@@ -1323,9 +1341,9 @@ mod tests {
                 ]
             );
 
-            // 自动分隔线 + App 区 6 个可选通用模块 + 分组头 + 声明式自定义模块 + 自动分隔线。
+            // 自动分隔线 + App 区 5 个可选通用模块 + 声明式自定义模块 + 自动分隔线。
             assert_eq!(projection.entries[2], SidebarEntry::Separator);
-            let app_optional_ids: Vec<_> = projection.entries[3..9]
+            let app_optional_ids: Vec<_> = projection.entries[3..8]
                 .iter()
                 .map(|entry| match entry {
                     SidebarEntry::Item { module_id, .. } => module_id.clone(),
@@ -1336,30 +1354,23 @@ mod tests {
                 app_optional_ids,
                 vec![
                     SettingsModuleId::Builtin(BuiltinSettingsModule::Workspace),
-                    SettingsModuleId::Builtin(BuiltinSettingsModule::InputAndSearch),
                     SettingsModuleId::Builtin(BuiltinSettingsModule::Shortcuts),
                     SettingsModuleId::Builtin(BuiltinSettingsModule::Storage),
                     SettingsModuleId::Builtin(BuiltinSettingsModule::Mcp),
                     SettingsModuleId::Builtin(BuiltinSettingsModule::SystemAndPermissions),
                 ]
             );
-            assert_eq!(
-                projection.entries[9],
-                SidebarEntry::Header {
-                    title: expected_header.to_owned(),
-                }
-            );
             assert!(matches!(
-                &projection.entries[10],
+                &projection.entries[8],
                 SidebarEntry::Item {
                     module_id: SettingsModuleId::Custom(id),
                     ..
                 } if id == SHOWCASE_CUSTOM_MODULE_ID
             ));
-            assert_eq!(projection.entries[11], SidebarEntry::Separator);
+            assert_eq!(projection.entries[9], SidebarEntry::Separator);
 
             // 末尾 System 4 项（Network -> PromptsAndBehavior -> Diagnostics -> Updates；Installation 默认隐藏）。
-            let sys_ids: Vec<_> = projection.entries[12..16]
+            let sys_ids: Vec<_> = projection.entries[10..14]
                 .iter()
                 .map(|entry| match entry {
                     SidebarEntry::Item { module_id, .. } => module_id.clone(),

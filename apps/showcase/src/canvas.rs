@@ -9,7 +9,7 @@ use accesskit::Role;
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::{A11yNode, Semantics};
 use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance};
-use unbound_input::{ClipRect, CursorKind, HitRegion};
+use unbound_input::{ClipRect, CursorKind, HitLayer, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphQuad, TextStyle};
 use unbound_widgets::{ControlState, PointerPhase, WidgetCatalogId, WidgetOutput};
@@ -1726,7 +1726,16 @@ impl<'a> Canvas<'a> {
         disabled: bool,
         selected: bool,
     ) {
-        self.control_on_layer(node, rect, role, label, cursor, disabled, selected, 1);
+        self.control_on_layer(
+            node,
+            rect,
+            role,
+            label,
+            cursor,
+            disabled,
+            selected,
+            HitLayer::Flow,
+        );
     }
 
     /// 在显式传送门（portal）层上注册可点击区域。
@@ -1740,7 +1749,7 @@ impl<'a> Canvas<'a> {
         cursor: CursorKind,
         disabled: bool,
         selected: bool,
-        layer: u8,
+        layer: HitLayer,
     ) {
         let mut region = HitRegion::new(node, layer, u32::from(self.z), rect).with_cursor(cursor);
         if let Some(clip) = self.clip_shape() {
@@ -1856,7 +1865,8 @@ impl<'a> Canvas<'a> {
         selected: bool,
         expanded: bool,
     ) {
-        let mut region = HitRegion::new(node, 1, u32::from(self.z), rect).with_cursor(cursor);
+        let mut region =
+            HitRegion::new(node, HitLayer::Flow, u32::from(self.z), rect).with_cursor(cursor);
         if let Some(clip) = self.clip_shape() {
             region = region.with_clip(clip);
         }

@@ -654,7 +654,7 @@ fn build_preview_card_passes_real_mode_backdrop_and_blur_without_solid_color_spo
         &mut state,
         &mut SettingsViewState::default(),
         &SettingsEvent::BackgroundChanged(unbound_theme::BackgroundSettings {
-            mode: BackgroundMode::FollowDesktop,
+            mode: BackgroundMode::None,
             solid_color: 0xFF_00AA,
             ..unbound_theme::BackgroundSettings::default()
         }),
@@ -668,7 +668,7 @@ fn build_preview_card_passes_real_mode_backdrop_and_blur_without_solid_color_spo
     let config = super::SettingsViewConfig::default();
 
     let desc = super::builtin_pages::build_preview_card(&config, &state);
-    assert_eq!(desc.background_mode, BackgroundMode::FollowDesktop);
+    assert_eq!(desc.background_mode, BackgroundMode::None);
     assert_eq!(desc.backdrop_kind, BackdropPreference::None);
     assert_eq!(desc.blur_strength, 0.0);
 

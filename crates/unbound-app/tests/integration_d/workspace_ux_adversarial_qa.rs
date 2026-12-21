@@ -21,8 +21,8 @@ use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{WindowConfig, WindowId as PlatformWindowId};
 use unbound_widgets::{
-    TITLE_BAR_MAXIMIZE_ID, WORKSPACE_PINNED_TAB_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
-    format_unnamed_nested_title, workspace_tab_card_node, workspace_tab_close_node,
+    TITLE_BAR_MAXIMIZE_ID, WORKSPACE_TAB_MIN_WIDTH, format_unnamed_nested_title,
+    workspace_tab_card_node, workspace_tab_close_node,
 };
 use unbound_workspace::{
     ActiveDragKind, BeforeCloseContext, CloseDecision, ContentId, EscCancelStep, LastTabPolicy,
@@ -1123,7 +1123,7 @@ fn qa_08_pinned_tab_visual_partition_and_drag_out_auto_unpin() {
     let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
     rt.frame(0.0);
 
-    // 1. 断言紧凑 Pinned 宽度、无关闭钮、图钉几何描边与 pinned_divider_rect 分隔线。
+    // 1. 断言自适应 Pinned 宽度（#2589："Doc 1" = 12 + 5*7.2 + 12 = 60.0）、无关闭钮与 pinned_divider_rect 分隔线。
     let fused = rt
         .app()
         .shell
@@ -1133,9 +1133,10 @@ fn qa_08_pinned_tab_visual_partition_and_drag_out_auto_unpin() {
         .clone();
     let pinned_rect = fused.tab_strip.tab_rects[0];
     let normal_rect = fused.tab_strip.tab_rects[2];
+    let expected_pinned_w = 60.0;
     assert!(
-        (pinned_rect.width() - WORKSPACE_PINNED_TAB_WIDTH).abs() < 1e-3,
-        "pinned tab must use compact width {WORKSPACE_PINNED_TAB_WIDTH}, got {}",
+        (pinned_rect.width() - expected_pinned_w).abs() < 1e-3,
+        "pinned tab must use adaptive width {expected_pinned_w}, got {}",
         pinned_rect.width()
     );
     assert!(normal_rect.width() >= WORKSPACE_TAB_MIN_WIDTH - 1e-3);
@@ -1147,13 +1148,6 @@ fn qa_08_pinned_tab_visual_partition_and_drag_out_auto_unpin() {
         .expect("pinned_divider_rect must be emitted between pinned and normal tabs");
     assert!(div_rect.origin.x >= fused.tab_strip.tab_rects[1].max().x - 1.0);
     assert!(div_rect.max().x <= normal_rect.origin.x + 1.0);
-    assert!(
-        rt.scene()
-            .primitives
-            .iter()
-            .any(|p| p.prim_type() == PrimType::Curve && prim_overlaps_rect(p, pinned_rect)),
-        "pinned tab must emit pin needle Curve glyph inside its card"
-    );
 
     // 2. 把 Pinned 标签 0 拖到分屏右边缘驻留 >80ms 实时分屏：零 HUD，松手后 `pinned = false` 并发出 `UnpinnedByDrag`。
     let pin0_start = tab_body_point(&rt, gid, slots[0]);

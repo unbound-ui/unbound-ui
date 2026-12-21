@@ -17,7 +17,7 @@ adrs:
   - ADR-0075
   - ADR-0114
   - ADR-0130
-  - ADR-0166
+  - ADR-0168
 summary: 统一编译期强约束多语言系统与零兼容层重构：新增叶子 crate unbound-i18n 与纯 build-dependencies 生成器 unbound-i18n-codegen；将 5 大内置 crate 词典迁入 7 语种 TOML 并启用 7 条编译期硬拦截规则；彻底删除 DevToolsLocale、重复 LocalizedText、REQUIRED_BUILTIN_LOCALES 与 Locale::pick 公共 API，并将 LayoutDirection / is_rtl_tag / format_number / normalize_bcp47_tag 收口至 unbound-i18n。
 verification:
   - python3 scripts/check_ui_copy_hygiene.py --self-test
@@ -29,14 +29,14 @@ verification:
 
 ## 变更摘要
 
-本迁移指南是 `unbound-ui` 统一编译期强约束多语言系统重构（Wayfinder `#2574`、Spec `#2595`、工单 `#2596`–`#2605`、ADR-0166）的**唯一破坏性迁移 ID**。
+本迁移指南是 `unbound-ui` 统一编译期强约束多语言系统重构（Wayfinder `#2574`、Spec `#2595`、工单 `#2596`–`#2605`、ADR-0168）的**唯一破坏性迁移 ID**。
 
 本次重构按自底向上 5 个波次（Wave A–E）零兼容层推进：
 - **基础层（Wave A）**：新增零 UI / 零平台依赖叶子 crate `unbound-i18n` 与纯 `build-dependencies` 代码生成器 `unbound-i18n-codegen`（内置 7 条编译期 error 级校验规则）。
 - **中层真相源（Wave B）**：`unbound-theme` 改为 re-export `unbound-i18n`；`unbound-settings-core` 切换至唯一 `unbound_i18n::LocalizedText` 并将 `schema_i18n` 迁入 7 语种 TOML（`emit_localized_text = true`）。
 - **内置词典外置（Wave C）**：`unbound-widgets`（`BuiltinWidgetLabels`）、`unbound-devtools`（删除 `DevToolsLocale`，迁移 `DevToolsStrings`）、`unbound-welcome`（`WelcomeStrings` `Cow` 覆写模式）、`unbound-settings`（删除第二份 `LocalizedText` 并迁移 `SettingsStrings`，修正 `unbound-installer-bridge` 导入，转义字面量 `{{...}}` 并拆分 `.one` / `.other` 复数表）全部迁入 7 语种 `locales/<bcp47>.toml`。
 - **运行时收口（Wave D）**：瘦身 `I18nBundle` 剥离重复定义源，将 `apps/showcase` 演示页隔离至 crate 私有辅助函数后，彻底移除 `unbound_i18n::Locale::pick`。
-- **静态门禁与文档（Wave E）**：`justfile` `gate-check` 补入 `check-ui-copy-hygiene`，更新 `check_ui_copy_hygiene.py`（扩展扫描 `crates/unbound-i18n/src/` 与 5 大内置 crate 的 `locales/**/*.toml`）和 `check_settings_i18n_and_layout_hygiene.py`，并同步 `ADR-0166` 与 `GLOSSARY.md`。
+- **静态门禁与文档（Wave E）**：`justfile` `gate-check` 补入 `check-ui-copy-hygiene`，更新 `check_ui_copy_hygiene.py`（扩展扫描 `crates/unbound-i18n/src/` 与 5 大内置 crate 的 `locales/**/*.toml`）和 `check_settings_i18n_and_layout_hygiene.py`，并同步 `ADR-0168` 与 `GLOSSARY.md`。
 
 ## 破坏性符号删除与替代映射表
 

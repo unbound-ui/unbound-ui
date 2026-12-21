@@ -672,7 +672,8 @@ fn navigation_view_and_vertical_tab_strip_high_contrast_and_disabled_contract() 
             &state,
             &mut text_ctx,
         );
-        assert_eq!(out.icons.len(), 5);
+        // 垂直标签组头折叠箭头已升级为矢量 Chevron 图标（#2593），图标总数由 5 增至 6。
+        assert_eq!(out.icons.len(), 6);
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
             .resolve_widget_output(

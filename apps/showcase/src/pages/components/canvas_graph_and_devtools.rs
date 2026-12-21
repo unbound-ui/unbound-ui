@@ -3,7 +3,7 @@
 
 use crate::demo_i18n::DemoLocaleExt as _;
 use std::sync::Arc;
-use unbound_input::HitRegion;
+use unbound_input::{HitLayer, HitRegion};
 use unbound_math::{Color, Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -575,7 +575,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 .collect();
             let mut out = emit_node_graph(node, &nodes, &wires, &ng_state, &node_glyphs).output;
             if out.hit.is_none() {
-                out.hit = Some(HitRegion::new(node, 0, 0, stage));
+                out.hit = Some(HitRegion::new(node, HitLayer::Flow, 0, stage));
             }
             ctx.canvas.widget_output(id, node, &out);
         }
@@ -633,7 +633,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 out.sub_hits.push(hit);
             }
             if out.hit.is_none() {
-                out.hit = Some(HitRegion::new(node, 0, 0, tb_out.rect));
+                out.hit = Some(HitRegion::new(node, HitLayer::Flow, 0, tb_out.rect));
             }
             ctx.canvas.widget_output(id, node, &out);
         }
@@ -752,7 +752,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 out.sub_hits.push(hit);
             }
             if out.hit.is_none() {
-                out.hit = Some(HitRegion::new(node, 0, 0, stage));
+                out.hit = Some(HitRegion::new(node, HitLayer::Flow, 0, stage));
             }
             ctx.canvas.widget_output(id, node, &out);
         }
@@ -825,7 +825,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 }
             }
             if out.hit.is_none() {
-                out.hit = Some(HitRegion::new(node, 0, 0, stage));
+                out.hit = Some(HitRegion::new(node, HitLayer::Flow, 0, stage));
             }
             ctx.canvas.widget_output(id, node, &out);
         }
@@ -1508,7 +1508,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 ctx.canvas.shape(txt, org, sz)
             });
             if out.hit.is_none() {
-                out.hit = Some(HitRegion::new(node, 0, 0, ink_rect));
+                out.hit = Some(HitRegion::new(node, HitLayer::Flow, 0, ink_rect));
             }
             ctx.canvas.widget_output(id, node, &out);
         }

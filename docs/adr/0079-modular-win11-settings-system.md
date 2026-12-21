@@ -125,7 +125,7 @@
 3. **单一纯函数投影器（`SidebarProjection`）与双路径像素等价**：
    - `SettingsRegistry::project_sidebar(...) -> SidebarProjection` 输出 `SidebarEntry::{Header, Separator, Item}` 与 `footer_items`；`Item` 携带指向 `registry.modules()` 的真实 `module_index`，保持 `KIND_NAV_MODULE` 解码兼容，并驱动 `ContentTransitionHostDesc` 视觉转场方向。
    - 投影器自动折叠空区并剔除首尾及连续孤儿 `Separator`；声明式设置视图与画布门面统一消费该投影，键盘 `FocusScope` 导航自动跳过 `Header` 与 `Separator`。
-   - `unbound-theme::typography::geometry` 新增单一真相源常量 `SETTINGS_SIDEBAR_SEPARATOR_HEIGHT = 9.0`（居中 `1px` `PrimType::Line` + `PrimFlags::NO_AA` + `Token::DIVIDER`，水平起止齐平 `SETTINGS_SIDEBAR_PADDING_X = 12.0`）与 `SETTINGS_SIDEBAR_GROUP_HEADER_HEIGHT = 24.0`（`11px` `Token::TEXT_SECONDARY` Regular，左对齐 `12.0`）。
+   - `unbound-theme::typography::geometry` 新增单一真相源常量 `SETTINGS_SIDEBAR_SEPARATOR_HEIGHT = 9.0`（居中 `1px` `PrimType::Line` + `PrimFlags::NO_AA` + `Token::DIVIDER`，水平起止齐平 `SETTINGS_SIDEBAR_PADDING_X = 12.0`）与 `SETTINGS_SIDEBAR_GROUP_HEADER_HEIGHT = 24.0`（`11px` `Token::TEXT_SECONDARY` Regular，左对齐 `12.0`；自 2026-12-20 扁平侧栏重构起仅用于用户自定义重排分组 `UserGroupKind::SectionHeader`，静态注册表不再产出分组头）。
 4. **权威双语命名三处同源（`i18n.rs`）**：
    - 将 `Language` 权威更新为 `Language & Region` / `语言与区域`，将 `Network` 权威更新为 `Network & Proxy` / `网络与代理`（与 `Updates` / `更新` 解耦，避免破坏性「重置」误触）；侧栏项、内容页主标题与搜索结果 `module_title` 三处同源生效，并在模块关键词中保留旧短词确保检索零退化。
 

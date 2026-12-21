@@ -563,6 +563,36 @@ impl DropTarget for MasonryDropTarget {
     }
 }
 
+impl crate::skeleton::SkeletonDerivable for VirtualMasonryDesc {
+    fn derive_skeleton(
+        &self,
+        viewport: crate::skeleton::SkeletonViewport,
+    ) -> crate::skeleton::SkeletonPreset {
+        let gap = if self.gap.is_finite() {
+            self.gap.max(0.0)
+        } else {
+            12.0
+        };
+        let requested_cols = self.columns.max(1);
+        let columns = if viewport.width.is_finite() && viewport.width > 0.0 {
+            let max_fit = (((viewport.width + gap) / (24.0 + gap)).floor() as usize).max(1);
+            requested_cols.min(max_fit)
+        } else {
+            requested_cols
+        };
+        let card_height = viewport
+            .row_height_override
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(168.0);
+        crate::skeleton::SkeletonPreset::CardGrid {
+            columns,
+            count: viewport.estimated_rows.unwrap_or(0),
+            card_height,
+            gap,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

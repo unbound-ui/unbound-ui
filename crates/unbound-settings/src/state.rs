@@ -20,11 +20,14 @@ use unbound_math::corner::{CORNER_N_MAX, CORNER_N_MIN, CORNER_N_ROUND};
 use unbound_platform::{FramePacingConfig, FrameRateCap, InteractiveFrameRateCap, MIN_FPS_LIMIT};
 use unbound_settings_core::{
     AccentSource, BackgroundFit as CoreBackgroundFit, BackgroundMode as CoreBackgroundMode,
-    BuiltinModuleId, ClockFormat as CoreClockFormat, CornerPreset as CoreCornerPreset,
-    DEFAULT_DOWNLOAD_MANUAL_THREADS, DateTimeRegionPolicy as CoreDateTimeRegionPolicy,
-    DevToolsAccessPolicy, DragGuardPresetSetting, DragGuardSettings, FocusRingPolicy,
-    MAX_DOWNLOAD_THREADS, MIN_DOWNLOAD_ADAPTIVE_MAX_THREADS, MIN_DOWNLOAD_MANUAL_THREADS,
-    MirrorRule, PageBackgroundMode as CorePageBackgroundMode, ReducedMotionPolicy,
+    BackgroundSource as CoreBackgroundSource, BuiltinModuleId, ClockFormat as CoreClockFormat,
+    CornerPreset as CoreCornerPreset, DEFAULT_DOWNLOAD_MANUAL_THREADS,
+    DateTimeRegionPolicy as CoreDateTimeRegionPolicy, DevToolsAccessPolicy, DragGuardPresetSetting,
+    DragGuardSettings, FocusRingPolicy, LiveMotionColorTone as CoreLiveMotionColorTone,
+    LiveMotionDensity as CoreLiveMotionDensity, LiveMotionDimension as CoreLiveMotionDimension,
+    LiveMotionSection as CoreLiveMotionSection, MAX_DOWNLOAD_THREADS,
+    MIN_DOWNLOAD_ADAPTIVE_MAX_THREADS, MIN_DOWNLOAD_MANUAL_THREADS, MirrorRule,
+    PageBackgroundMode as CorePageBackgroundMode, ReducedMotionPolicy,
     SecondsDisplay as CoreSecondsDisplay, SettingsStore, SurfaceStyle as CoreSurfaceStyle,
     ThemeMode, WindowClosePolicy,
 };
@@ -32,14 +35,15 @@ pub use unbound_settings_core::{
     DownloadConcurrencyMode, NetworkProfileMode, ProxyMode, ProxyProtocol, UpdateChannel,
 };
 use unbound_theme::{
-    AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, CornerPreset,
+    AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, BackgroundSource, CornerPreset,
     CornerRadiusScale, CornerSettings, DEFAULT_LOADING_FEEDBACK_DELAY_MS,
     DEFAULT_LOADING_FEEDBACK_MIN_VISIBLE_MS, DEFAULT_OUTLINE_OUTSET_GAP,
     DEFAULT_OUTLINE_PRIMARY_WIDTH, DateFormatPreference, DateTimeFormatSettings,
-    DateTimeRegionPolicy, FontSettings, LoadingFeedbackSettings, MAX_APP_ZOOM, MIN_APP_ZOOM,
+    DateTimeRegionPolicy, FontSettings, LiveMotionColorTone, LiveMotionDensity,
+    LiveMotionDimension, LiveMotionSettings, LoadingFeedbackSettings, MAX_APP_ZOOM, MIN_APP_ZOOM,
     MotionCategorySettingsMap, MotionSettings, OutlineMetrics, OutlineSettings, ReducedMotionMode,
     SurfaceStyle, TabSizingSettings, ThemeKind, ThemePreference, TimeClockPreference,
-    TimeSecondsPreference,
+    TimeSecondsPreference, normalize_live_motion_preset_id,
 };
 
 pub use super::install_artifacts::{
@@ -2516,17 +2520,22 @@ pub fn store_set_title_bar_accent(store: &mut SettingsStore, show: bool) {
     });
 }
 
-/// 结合当前背景模式、生效主题与只读系统透明策略，解析实际下发给窗口的后景材质（ADR-0092）。
+/// 结合当前背景模式、上层不透明度、生效主题与只读系统透明策略，解析实际下发给窗口的后景材质。
+///
+/// 解除自定义背景对 DWM 后景的强制挂起：仅当高对比度、系统透明关闭、底层材质为 `None`，
+/// 或上层存在背景内容且完全不透明（`opacity >= 1.0`）时挂起为 `None`。
 #[must_use]
 pub fn store_effective_window_backdrop(
     store: &SettingsStore,
     theme: ThemeKind,
     system_transparency_enabled: bool,
 ) -> unbound_platform::WindowBackdropMaterial {
-    let bg_mode = core_bg_mode_to_theme(store.builtin().background.mode);
+    let bg = &store.builtin().background;
+    let bg_mode = core_bg_mode_to_theme(bg.mode);
     let backdrop_pref = store_backdrop_preference(store);
-    let effective_pref = unbound_theme::resolve_effective_backdrop_preference(
+    let effective_pref = unbound_theme::resolve_effective_backdrop_preference_layered(
         bg_mode,
+        bg.opacity,
         backdrop_pref,
         theme,
         system_transparency_enabled,
@@ -2688,14 +2697,33 @@ pub fn store_set_outline_focus_settings(store: &mut SettingsStore, outline: Outl
     let _ = store.set_namespace(UI_APPEARANCE_EXT_NAMESPACE, &extras);
 }
 
+/// 将 [`CoreBackgroundSource`] 转换为 [`BackgroundSource`]。
+#[must_use]
+pub const fn core_bg_source_to_theme(source: CoreBackgroundSource) -> BackgroundSource {
+    match source {
+        CoreBackgroundSource::FollowDesktop => BackgroundSource::FollowDesktop,
+        CoreBackgroundSource::Custom => BackgroundSource::Custom,
+    }
+}
+
+/// 将 [`BackgroundSource`] 转换为 [`CoreBackgroundSource`]。
+#[must_use]
+pub const fn theme_bg_source_to_core(source: BackgroundSource) -> CoreBackgroundSource {
+    match source {
+        BackgroundSource::FollowDesktop => CoreBackgroundSource::FollowDesktop,
+        BackgroundSource::Custom => CoreBackgroundSource::Custom,
+    }
+}
+
 /// 将 [`CoreBackgroundMode`] 转换为 [`BackgroundMode`]。
 #[must_use]
 pub const fn core_bg_mode_to_theme(mode: CoreBackgroundMode) -> BackgroundMode {
     match mode {
-        CoreBackgroundMode::FollowDesktop => BackgroundMode::FollowDesktop,
+        CoreBackgroundMode::None => BackgroundMode::None,
         CoreBackgroundMode::Picture => BackgroundMode::Picture,
         CoreBackgroundMode::SolidColor => BackgroundMode::SolidColor,
         CoreBackgroundMode::Slideshow => BackgroundMode::Slideshow,
+        CoreBackgroundMode::LiveMotion => BackgroundMode::LiveMotion,
         CoreBackgroundMode::Video => BackgroundMode::Video,
     }
 }
@@ -2704,10 +2732,11 @@ pub const fn core_bg_mode_to_theme(mode: CoreBackgroundMode) -> BackgroundMode {
 #[must_use]
 pub const fn theme_bg_mode_to_core(mode: BackgroundMode) -> CoreBackgroundMode {
     match mode {
-        BackgroundMode::FollowDesktop => CoreBackgroundMode::FollowDesktop,
+        BackgroundMode::None => CoreBackgroundMode::None,
         BackgroundMode::Picture => CoreBackgroundMode::Picture,
         BackgroundMode::SolidColor => CoreBackgroundMode::SolidColor,
         BackgroundMode::Slideshow => CoreBackgroundMode::Slideshow,
+        BackgroundMode::LiveMotion => CoreBackgroundMode::LiveMotion,
         BackgroundMode::Video => CoreBackgroundMode::Video,
     }
 }
@@ -2731,13 +2760,16 @@ pub fn store_background_settings(store: &SettingsStore) -> BackgroundSettings {
     let default_bg = BackgroundSettings::default();
     BackgroundSettings {
         mode: core_bg_mode_to_theme(bg.mode),
+        picture_source: core_bg_source_to_theme(bg.picture_source),
         picture_path: if bg.picture_path.is_empty() {
             None
         } else {
             Some(bg.picture_path.clone())
         },
         recent_pictures: extras.recent_pictures,
+        solid_color_source: core_bg_source_to_theme(bg.solid_color_source),
         solid_color: bg.solid_color_rgb & RGB24_MASK,
+        slideshow_source: core_bg_source_to_theme(bg.slideshow_source),
         slideshow_folder: if bg.slideshow_dir.is_empty() {
             None
         } else {
@@ -2749,6 +2781,28 @@ pub fn store_background_settings(store: &SettingsStore) -> BackgroundSettings {
             default_bg.slideshow_interval_secs
         },
         slideshow_shuffle: extras.slideshow_shuffle,
+        live_motion: LiveMotionSettings {
+            preset_id: normalize_live_motion_preset_id(&bg.live_motion.preset_id).to_owned(),
+            sync_accent_color: bg.live_motion.sync_accent_color,
+            speed: bg.live_motion.speed,
+            density: match bg.live_motion.density {
+                CoreLiveMotionDensity::Simple => LiveMotionDensity::Simple,
+                CoreLiveMotionDensity::Medium => LiveMotionDensity::Medium,
+                CoreLiveMotionDensity::Dense => LiveMotionDensity::Dense,
+                CoreLiveMotionDensity::UltraDense => LiveMotionDensity::UltraDense,
+            },
+            color_tone: match bg.live_motion.color_tone {
+                CoreLiveMotionColorTone::MutedAccent => LiveMotionColorTone::MutedAccent,
+                CoreLiveMotionColorTone::EditorialDual => LiveMotionColorTone::EditorialDual,
+                CoreLiveMotionColorTone::SwissMono => LiveMotionColorTone::SwissMono,
+            },
+            dimension: match bg.live_motion.dimension {
+                CoreLiveMotionDimension::Dim2D => LiveMotionDimension::Dim2D,
+                CoreLiveMotionDimension::Dim3D => LiveMotionDimension::Dim3D,
+            },
+            rotate_3d: bg.live_motion.rotate_3d,
+            slow_when_unfocused: bg.live_motion.slow_when_unfocused,
+        },
         video_path: if bg.video_path.is_empty() {
             None
         } else {
@@ -2778,9 +2832,34 @@ pub fn store_set_background_settings(store: &mut SettingsStore, bg: &BackgroundS
     let interval_u32 = u32::try_from(bg.slideshow_interval_secs).unwrap_or(u32::MAX);
     let _ = store.update_builtin(BuiltinModuleId::Background, |b| {
         b.background.mode = theme_bg_mode_to_core(bg.mode);
+        b.background.picture_source = theme_bg_source_to_core(bg.picture_source);
         b.background.picture_path = bg.picture_path.clone().unwrap_or_default();
+        b.background.slideshow_source = theme_bg_source_to_core(bg.slideshow_source);
         b.background.slideshow_dir = bg.slideshow_folder.clone().unwrap_or_default();
+        b.background.live_motion = CoreLiveMotionSection {
+            preset_id: bg.live_motion.normalized_preset_id().to_owned(),
+            sync_accent_color: bg.live_motion.sync_accent_color,
+            speed: bg.live_motion.clamped_speed(),
+            density: match bg.live_motion.density {
+                LiveMotionDensity::Simple => CoreLiveMotionDensity::Simple,
+                LiveMotionDensity::Medium => CoreLiveMotionDensity::Medium,
+                LiveMotionDensity::Dense => CoreLiveMotionDensity::Dense,
+                LiveMotionDensity::UltraDense => CoreLiveMotionDensity::UltraDense,
+            },
+            color_tone: match bg.live_motion.color_tone {
+                LiveMotionColorTone::MutedAccent => CoreLiveMotionColorTone::MutedAccent,
+                LiveMotionColorTone::EditorialDual => CoreLiveMotionColorTone::EditorialDual,
+                LiveMotionColorTone::SwissMono => CoreLiveMotionColorTone::SwissMono,
+            },
+            dimension: match bg.live_motion.dimension {
+                LiveMotionDimension::Dim2D => CoreLiveMotionDimension::Dim2D,
+                LiveMotionDimension::Dim3D => CoreLiveMotionDimension::Dim3D,
+            },
+            rotate_3d: bg.live_motion.effective_rotate_3d(),
+            slow_when_unfocused: bg.live_motion.slow_when_unfocused,
+        };
         b.background.video_path = bg.video_path.clone().unwrap_or_default();
+        b.background.solid_color_source = theme_bg_source_to_core(bg.solid_color_source);
         b.background.solid_color_rgb = bg.solid_color & RGB24_MASK;
         b.background.fit = core_fit;
         b.background.blur = bg.clamped_blur_strength();

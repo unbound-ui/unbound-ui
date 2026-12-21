@@ -1482,7 +1482,7 @@ pub enum TabStripMainAxis {
 pub enum SlowDragTabZone {
     /// 前置 `25%` 边缘区：插在目标标签之前（仅重排）。
     ReorderBefore,
-    /// 中间 `50%` 成组热区：停留满 `400ms` 进入成组/入组预览态，未满则仅重排。
+    /// 中间 `50%` 成组热区：未分组互拖停留满 `400ms` 进入新建组预览态，未满则仅重排。
     GroupCenter,
     /// 后置 `25%` 边缘区：插在目标标签之后（仅重排）。
     ReorderAfter,
@@ -1508,19 +1508,19 @@ pub struct SlowDragHoverTarget {
 /// 慢拖自动成组状态机的实时悬停意图。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SlowDragGroupIntent {
-    /// 常规重排（快速掠过、两侧 25% 边缘区、未满 400ms 或固定标签免疫）。
+    /// 常规重排（快速掠过、两侧 25% 边缘区、未满 400ms、同组内拖拽或固定标签免疫）。
     Reorder {
         /// 建议插入的目标槽位索引。
         target_index: usize,
     },
-    /// 停留满 `400ms` 后的成组或入组预览态。
+    /// 成组或入组预览态（未分组互拖需满 `400ms`；拖入已有组免等待即时进入）。
     GroupPreview {
         /// 被悬停的目标标签槽位标识。
         target_slot_id: SlotId,
         /// 若目标标签已属于色彩组则为 `Some(id)`（松手入组），否则为 `None`（松手新建色彩组）。
         existing_color_group: Option<ColorGroupId>,
     },
-    /// 已分组标签被拖至原色彩组外部的重排区，松手时将移出原色彩组。
+    /// 已分组标签被拖至原色彩组外部（目标未分组），松手时将移出原色彩组。
     LeaveGroup {
         /// 被拖标签原先所属的色彩组标识。
         previous_color_group: ColorGroupId,
@@ -1569,10 +1569,12 @@ pub enum SlowDragDropOutcome {
 /// 标签慢拖自动成组纯逻辑状态机（零平台与零渲染依赖）。
 ///
 /// 规则：
-/// - 沿标签栏主轴（水平 X 或垂直 Y 镜像）将目标标签划分为 `25% / 50% / 25%` 三段；
-/// - 两侧 `25%` 边缘区始终仅触发重排（或移出原色彩组），绝不误触发成组；
-/// - 中间 `50%` 热区需连续停留满 `400ms`（可配置）才进入 [`SlowDragGroupIntent::GroupPreview`]；
-/// - 固定标签（无论被拖标签或目标标签为固定态）严格免疫成组，始终降级为重排。
+/// - 固定标签（无论被拖标签或目标标签为固定态）严格免疫成组，始终降级为重排；
+/// - 同组内拖拽仅重排，不重复触发成组；
+/// - 拖入已有组（未分组或他组标签拖到不同色彩组的目标）免除 `400ms` 等待，即时进入 [`SlowDragGroupIntent::GroupPreview`]；
+/// - 已分组标签拖向未分组目标时免除等待，立即产出 [`SlowDragGroupIntent::LeaveGroup`]；
+/// - 源与目标均为未分组且非固定时，沿标签栏主轴（水平 X 或垂直 Y 镜像）划分 `25% / 50% / 25%` 三段，
+///   两侧 `25%` 边缘区仅触发重排，中间 `50%` 热区需连续停留满 `400ms`（可配置）才进入新建组预览态。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SlowDragGroupStateMachine {
     dragged_slot_id: SlotId,
@@ -1608,6 +1610,12 @@ impl SlowDragGroupStateMachine {
             last_target_index: 0,
             current_intent: None,
         }
+    }
+
+    /// 返回当前状态机绑定的被拖拽槽位标识。
+    #[must_use]
+    pub const fn dragged_slot_id(&self) -> SlotId {
+        self.dragged_slot_id
     }
 
     /// 自定义慢拖成组停留防误触阈值（单位：毫秒）。
@@ -1745,22 +1753,38 @@ impl SlowDragGroupStateMachine {
             return self.current_intent;
         }
 
-        let fallback_reorder_or_leave = match self.dragged_color_group {
-            Some(prev_cg) if target.color_group_id != Some(prev_cg) => {
-                SlowDragGroupIntent::LeaveGroup {
-                    previous_color_group: prev_cg,
-                    target_index: reorder_index,
-                }
-            }
-            _ => SlowDragGroupIntent::Reorder {
-                target_index: reorder_index,
-            },
-        };
+        // 拖入已有色彩组（未分组或他组标签拖入不同组）：免除 400ms dwell，立即进入入组预览态。
+        if let Some(existing_cg) = target.color_group_id {
+            self.pending_target = None;
+            self.pending_since_ms = None;
+            let intent = SlowDragGroupIntent::GroupPreview {
+                target_slot_id: target.slot_id,
+                existing_color_group: Some(existing_cg),
+            };
+            self.current_intent = Some(intent);
+            return self.current_intent;
+        }
 
+        // 源已分组且目标未分组（color_group_id != Some(prev_cg)）：免除 dwell，立即产出脱离原组意图。
+        if let Some(prev_cg) = self.dragged_color_group {
+            self.pending_target = None;
+            self.pending_since_ms = None;
+            let intent = SlowDragGroupIntent::LeaveGroup {
+                previous_color_group: prev_cg,
+                target_index: reorder_index,
+            };
+            self.current_intent = Some(intent);
+            return self.current_intent;
+        }
+
+        // 源与目标均为未分组且非固定：维持主轴 25% / 50% / 25% 热区与 400ms dwell 防误触。
         if zone != SlowDragTabZone::GroupCenter {
             self.pending_target = None;
             self.pending_since_ms = None;
-            self.current_intent = Some(fallback_reorder_or_leave);
+            let intent = SlowDragGroupIntent::Reorder {
+                target_index: reorder_index,
+            };
+            self.current_intent = Some(intent);
             return self.current_intent;
         }
 
@@ -1773,10 +1797,12 @@ impl SlowDragGroupStateMachine {
         let intent = if elapsed >= self.dwell_ms {
             SlowDragGroupIntent::GroupPreview {
                 target_slot_id: target.slot_id,
-                existing_color_group: target.color_group_id,
+                existing_color_group: None,
             }
         } else {
-            fallback_reorder_or_leave
+            SlowDragGroupIntent::Reorder {
+                target_index: reorder_index,
+            }
         };
         self.current_intent = Some(intent);
         self.current_intent
@@ -3007,7 +3033,7 @@ mod tests {
 
     #[test]
     fn slow_drag_vertical_mirror_pinned_immunity_and_join_leave_group_transitions() {
-        // 1. 垂直标签栏沿 Y 轴镜像：目标标签 Y=[200, 240]（高 40），中段 210..=230。
+        // 1. 垂直标签栏沿 Y 轴镜像 + 拖入已有组：免除 400ms dwell，进入目标热区即刻进入入组预览态并结算为 JoinColorGroup。
         let mut vertical_sm = SlowDragGroupStateMachine::new(
             SlotId::new(10),
             false,
@@ -3022,23 +3048,55 @@ mod tests {
             main_axis_extent: 40.0,
             slot_index: 3,
         };
-        // X 任意变化，Y 落在中间 50% 满 400ms -> 进入入组预览态并结算为 JoinColorGroup。
-        let _ = vertical_sm.update(20.0, 220.0, Some(grouped_target), 500);
         assert_eq!(
-            vertical_sm.update(80.0, 220.0, Some(grouped_target), 900),
+            vertical_sm.update(20.0, 202.0, Some(grouped_target), 500),
             Some(SlowDragGroupIntent::GroupPreview {
                 target_slot_id: SlotId::new(11),
                 existing_color_group: Some(ColorGroupId::new(7)),
             })
         );
+        assert_eq!(vertical_sm.remaining_dwell_ms(500), None);
         assert_eq!(
             vertical_sm.resolve_drop(),
             Some(SlowDragDropOutcome::JoinColorGroup {
                 dragged_slot_id: SlotId::new(10),
                 color_group_id: ColorGroupId::new(7),
-                target_index: 4,
+                target_index: 3,
             })
         );
+
+        // 1b. 他组标签拖入已有组：同样免 dwell 即刻进入目标组预览。
+        let mut cross_group_sm = SlowDragGroupStateMachine::new(
+            SlotId::new(12),
+            false,
+            Some(ColorGroupId::new(3)),
+            TabStripMainAxis::Horizontal,
+        );
+        assert_eq!(
+            cross_group_sm.update(10.0, 220.0, Some(grouped_target), 500),
+            Some(SlowDragGroupIntent::GroupPreview {
+                target_slot_id: SlotId::new(11),
+                existing_color_group: Some(ColorGroupId::new(7)),
+            })
+        );
+        assert_eq!(cross_group_sm.remaining_dwell_ms(500), None);
+
+        // 1c. 同组内拖拽：仅重排，不触发 GroupPreview 或 LeaveGroup。
+        let mut same_group_sm = SlowDragGroupStateMachine::new(
+            SlotId::new(13),
+            false,
+            Some(ColorGroupId::new(7)),
+            TabStripMainAxis::Vertical,
+        );
+        assert_eq!(
+            same_group_sm.update(20.0, 220.0, Some(grouped_target), 500),
+            Some(SlowDragGroupIntent::Reorder { target_index: 4 })
+        );
+        assert_eq!(
+            same_group_sm.update(20.0, 220.0, Some(grouped_target), 2_000),
+            Some(SlowDragGroupIntent::Reorder { target_index: 4 })
+        );
+        assert!(!same_group_sm.is_group_preview_active());
 
         // 2. 固定标签严格免疫成组（无论是源固定还是目标固定）。
         let mut pinned_source_sm = SlowDragGroupStateMachine::new(
@@ -3083,7 +3141,7 @@ mod tests {
         );
         assert!(!regular_over_pinned.is_group_preview_active());
 
-        // 3. 已分组标签拖到组外边缘区 -> 结算为 LeaveColorGroup。
+        // 3. 已分组标签拖到组外（边缘区或中心停留超 400ms）：免 dwell 立即产出 LeaveGroup -> LeaveColorGroup。
         let mut leave_sm = SlowDragGroupStateMachine::new(
             SlotId::new(20),
             false,
@@ -3097,12 +3155,20 @@ mod tests {
                 target_index: 1,
             })
         );
+        assert_eq!(leave_sm.remaining_dwell_ms(100), None);
+        assert_eq!(
+            leave_sm.update(50.0, 10.0, Some(ungrouped_target), 1_000),
+            Some(SlowDragGroupIntent::LeaveGroup {
+                previous_color_group: ColorGroupId::new(5),
+                target_index: 2,
+            })
+        );
         assert_eq!(
             leave_sm.resolve_drop(),
             Some(SlowDragDropOutcome::LeaveColorGroup {
                 dragged_slot_id: SlotId::new(20),
                 previous_color_group: ColorGroupId::new(5),
-                target_index: 1,
+                target_index: 2,
             })
         );
     }

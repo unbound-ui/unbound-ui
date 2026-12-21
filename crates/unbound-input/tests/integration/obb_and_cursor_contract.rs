@@ -14,7 +14,8 @@ fn obb_45deg_center_hits_and_inflated_aabb_corners_miss() {
     // 200x40 的水平矩形，中心在 (200, 200)，绕中心顺时针旋转 45°
     let local_rect = Rect::new(100.0, 180.0, 200.0, 40.0);
     let center = local_rect.center();
-    let region = HitRegion::new(1, HitLayer::Canvas, 10, local_rect).with_rotated_rect(local_rect, FRAC_PI_4);
+    let region = HitRegion::new(1, HitLayer::Canvas, 10, local_rect)
+        .with_rotated_rect(local_rect, FRAC_PI_4);
 
     // 1. 旋转后中心必须命中
     assert!(region.hit(center), "rotated OBB center must hit");
@@ -74,7 +75,8 @@ fn shape_obb_and_hit_region_with_obb_support_mirror_and_non_uniform_scale() {
         Vec2::new(300.0, 200.0),
     );
     let shape = Shape::obb(local_rect, transform);
-    let region = HitRegion::new(42, HitLayer::Canvas, 5, Rect::ZERO).with_obb(local_rect, transform);
+    let region =
+        HitRegion::new(42, HitLayer::Canvas, 5, Rect::ZERO).with_obb(local_rect, transform);
 
     let world_center = transform.apply(pivot);
     assert!(region.hit(world_center));

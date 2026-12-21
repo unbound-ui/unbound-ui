@@ -2,7 +2,7 @@
 //! lang-allow: bilingual showcase labels and widget API snippets
 
 use unbound_icons::FluentIcon;
-use unbound_input::HitRegion;
+use unbound_input::{HitLayer, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::adaptive_grid_view::{
@@ -456,12 +456,15 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     VirtualRowTokens::standard(),
                     100 + idx as u16,
                 );
-                combined
-                    .sub_hits
-                    .push(HitRegion::new(row_node, 0, 120 + idx as u32, row_r));
+                combined.sub_hits.push(HitRegion::new(
+                    row_node,
+                    HitLayer::Flow,
+                    120 + idx as u32,
+                    row_r,
+                ));
                 combined.append_child_primitives(row_out);
             }
-            combined.hit = Some(HitRegion::new(node, 0, 0, list_rect));
+            combined.hit = Some(HitRegion::new(node, HitLayer::Flow, 0, list_rect));
             combined
         }
         WidgetCatalogId::GridView => {
@@ -504,7 +507,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     if !disabled {
                         sub_hits.push(HitRegion::new(
                             ctx.part(1000 + index as u16),
-                            0,
+                            HitLayer::Flow,
                             u32::from(desc.z) + 5,
                             cell,
                         ));
@@ -563,7 +566,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     if !disabled {
                         sub_hits.push(HitRegion::new(
                             ctx.part(1000 + index as u16),
-                            0,
+                            HitLayer::Flow,
                             u32::from(desc.z) + 5,
                             row,
                         ));
@@ -611,7 +614,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     glyphs.extend(q);
                     sub_hits.push(HitRegion::new(
                         ctx.part(1000 + index as u16),
-                        0,
+                        HitLayer::Flow,
                         u32::from(desc.z) + 5,
                         item,
                     ));
@@ -765,7 +768,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 };
                 tree_out.sub_hits.push(HitRegion::new(
                     row_node,
-                    0,
+                    HitLayer::Flow,
                     u32::from(desc.z) + 5,
                     row_rect,
                 ));
@@ -777,7 +780,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let tree_state = TreeViewState::new(rh);
             let sb = emit_tree_scrollbar(node, &desc, &tree_state, state).output;
             tree_out.append_child_primitives(sb);
-            tree_out.hit = Some(HitRegion::new(node, 0, 0, tv_r));
+            tree_out.hit = Some(HitRegion::new(node, HitLayer::Flow, 0, tv_r));
             tree_out
         }
         WidgetCatalogId::TreeTable => {
@@ -935,7 +938,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 }
                 sub_hits.push(HitRegion::new(
                     ctx.part(1000 + row_idx as u16),
-                    0,
+                    HitLayer::Flow,
                     708,
                     Rect::new(tt_r.origin.x, ry, tt_r.width(), row_h),
                 ));
@@ -1217,7 +1220,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 }
                 sub_hits.push(HitRegion::new(
                     ctx.part(1000 + r_idx as u16),
-                    0,
+                    HitLayer::Flow,
                     u32::from(desc.z) + 5,
                     Rect::new(
                         dt_r.origin.x + 2.0,
@@ -1529,7 +1532,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 if !disabled {
                     sub_hits.push(HitRegion::new(
                         ctx.part(1000 + i as u16),
-                        0,
+                        HitLayer::Flow,
                         u32::from(desc.z) + 5,
                         nr,
                     ));
@@ -1619,7 +1622,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     glyphs.extend(q3);
                     sub_hits.push(HitRegion::new(
                         ctx.part(1000 + idx as u16),
-                        0,
+                        HitLayer::Flow,
                         u32::from(desc.z) + 5,
                         sr,
                     ));
@@ -1969,7 +1972,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
     };
 
     if out.hit.is_none() {
-        out.hit = Some(HitRegion::new(node, 0, 0, stage));
+        out.hit = Some(HitRegion::new(node, HitLayer::Flow, 0, stage));
     }
     ctx.canvas.widget_output(id, node, &out);
     true

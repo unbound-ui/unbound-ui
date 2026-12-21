@@ -1286,6 +1286,15 @@ impl SettingsRegistry {
             .count()
     }
 
+    /// 判断当前可见的设置侧栏一级项是否超出硬上限 [`SETTINGS_SIDEBAR_HARD_MAX_ITEMS`]（`12`）。
+    ///
+    /// 用于宿主集成测试与规范门禁校验：若返回 `true`，应将低频或重型子模块通过父域钻入卡
+    /// 下沉为二级子页，而非恢复静态侧栏分组小标题。
+    #[must_use]
+    pub fn exceeds_sidebar_hard_limit(&self, state: Option<&SettingsViewState>) -> bool {
+        self.visible_sidebar_item_count(state) > SETTINGS_SIDEBAR_HARD_MAX_ITEMS
+    }
+
     /// 内部带条件状态过滤的侧栏投影核心实现。
     fn project_sidebar_filtered(
         &self,

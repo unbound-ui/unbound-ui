@@ -1305,11 +1305,10 @@ impl<A: Application> AppRuntime<A> {
                 self.mark(dirty);
                 return dirty;
             }
-            let custom_viewport_claimed = self.router.pick(pos).is_some_and(|hit| {
-                self.custom_viewport_nodes
-                    .get(&hit.node)
-                    .is_some_and(|policy| policy.interactive && policy.suppress_middle_auto_scroll)
-            });
+            let custom_viewport_claimed = self
+                .router
+                .pick(pos)
+                .is_some_and(unbound_input::HitRegion::suppresses_middle_auto_scroll);
             if !middle_shortcut_claimed && !custom_viewport_claimed {
                 if let Some((area, axes)) = self.find_auto_scroll_target(pos) {
                     let _ = self.router.cancel();
@@ -1738,84 +1737,97 @@ impl<A: Application> AppRuntime<A> {
             scroll_dirty = scroll_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
         let mut pre_dispatched_wheel_node: Option<u64> = None;
-        let wheel_top_hit_node = if exploded_wheel_resolved {
-            self.router.pick_resolved(pos).map(|hit| hit.node)
+        let wheel_top_hit = if exploded_wheel_resolved {
+            self.router
+                .pick_resolved(pos)
+                .map(|hit| (hit.node, hit.policy, hit.layer))
         } else {
-            self.router.pick(pos).map(|hit| hit.node)
+            self.router
+                .pick(pos)
+                .map(|hit| (hit.node, hit.policy, hit.layer))
         };
-        let overlay_blocks_wheel_early = self.window_content_overlay.blocks_workspace_wheel(pos);
-        let wheel_arbiter = crate::input_arbiter::PointerArbiterSnapshot {
-            hotkey_recording: self.is_hotkey_recording(),
-            ime_preedit_active: self.ctx.ime_preedit_active,
-            shortcuts_active: !self.shortcut_engine.bindings().is_empty(),
-            overlay_blocks_input: overlay_blocks_wheel_early,
-        };
-        match crate::input_arbiter::InputArbiter::resolve_wheel(&wheel_arbiter) {
-            crate::input_arbiter::PointerArbitrationDecision::HotkeyRecording => {
-                if let Some(chord) = self.build_wheel_chord(delta)
-                    && self.try_record_hotkey_input(chord)
-                {
-                    let dirty = scroll_dirty.merge(DirtyFlags::PAINT);
-                    self.mark(dirty);
-                    return (dirty, true);
-                }
-            }
-            crate::input_arbiter::PointerArbitrationDecision::ShortcutMatch => {
-                if let Some(chord) = self.build_wheel_chord(delta) {
-                    let pointer_target = wheel_top_hit_node
-                        .and_then(|node| self.resolve_pointer_target_context(node));
-                    let ctx_owned =
-                        self.collect_shortcut_contexts_with_pointer(pointer_target.as_ref());
-                    let ctx_refs: Vec<&str> = ctx_owned.iter().map(String::as_str).collect();
-                    let matches = self.shortcut_engine.process(
-                        ShortcutInputEvent::Wheel {
-                            chord,
-                            position: pos,
-                            now: self.time,
-                        },
-                        &ctx_refs,
-                    );
-                    if !matches.is_empty() {
-                        let dirty =
-                            scroll_dirty.merge(self.dispatch_shortcut_matches_with_pointer(
-                                matches,
-                                pointer_target.as_ref(),
-                            ));
-                        self.mark(dirty);
-                        return (dirty, true);
-                    }
-                }
-            }
-            crate::input_arbiter::PointerArbitrationDecision::NormalDispatch => {}
+        let wheel_top_hit_node = wheel_top_hit.map(|(node, _, _)| node);
+        let overlay_blocks_wheel = self.window_content_overlay.blocks_workspace_wheel(pos);
+        // Q3=A：`resolve_wheel_occlusion`（顶层命中 HitLayer / overlay_blocks_wheel）严格先于 HitRegion::CONSUME_WHEEL。
+        let top_hit_occluded = wheel_top_hit.is_some_and(|(node, _, layer)| {
+            self.resolve_wheel_occlusion(node, None, layer, pos, exploded_wheel_resolved)
+                .blocked
+        });
+        let top_hit_has_wheel_policy = wheel_top_hit.is_some_and(|(_, policy, _)| {
+            policy.contains(unbound_input::HitPolicyFlags::CONSUME_WHEEL)
+                || policy.contains(unbound_input::HitPolicyFlags::PRE_DISPATCH_WHEEL)
+        });
+        let wheel_plan =
+            unbound_input::InputRoutingPipeline::plan_wheel(&unbound_input::WheelRoutingSnapshot {
+                engine_intercept_active: false,
+                hotkey_recording: self.is_hotkey_recording(),
+                ime_preedit_active: self.ctx.ime_preedit_active,
+                shortcuts_active: !self.shortcut_engine.bindings().is_empty(),
+                overlay_blocks_wheel,
+                top_hit_has_wheel_policy,
+                top_hit_occluded,
+                ctrl_held: self.current_modifiers.ctrl,
+                ctrl_wheel_zoom_enabled: self.ctx.scale_osd_config().ctrl_wheel_zoom,
+                has_vertical_delta: delta.y.abs() > f32::EPSILON,
+            });
+        if wheel_plan.allows_stage(unbound_input::WheelRoutingStage::HotkeyRecording)
+            && let Some(chord) = self.build_wheel_chord(delta)
+            && self.try_record_hotkey_input(chord)
+        {
+            let dirty = scroll_dirty.merge(DirtyFlags::PAINT);
+            self.mark(dirty);
+            return (dirty, true);
         }
-        if let Some(hit_node) = wheel_top_hit_node {
-            if let Some(policy) = self.custom_viewport_nodes.get(&hit_node).copied() {
-                if policy.interactive {
-                    self.ctx.scroll_consumed = Vec2::ZERO;
-                    self.ctx.event_target = Some(hit_node);
-                    let outcome = self.dispatch_outcome(AppEvent::Wheel {
-                        pos,
-                        delta,
-                        target: Some(hit_node),
-                    });
-                    self.ctx.event_target = None;
-                    scroll_dirty = scroll_dirty.merge(outcome.dirty);
-                    let stopped_or_consumed = policy.consume_wheel
-                        || outcome.propagation == Propagation::Stop
-                        || self.ctx.scroll_consumed.length() > 0.01;
-                    if stopped_or_consumed {
-                        if scroll_dirty != DirtyFlags::NONE {
-                            self.mark(scroll_dirty);
-                        }
-                        return (scroll_dirty, true);
-                    }
-                    pre_dispatched_wheel_node = Some(hit_node);
-                }
+        if wheel_plan.allows_stage(unbound_input::WheelRoutingStage::ShortcutMatch)
+            && let Some(chord) = self.build_wheel_chord(delta)
+        {
+            let pointer_target =
+                wheel_top_hit_node.and_then(|node| self.resolve_pointer_target_context(node));
+            let ctx_owned = self.collect_shortcut_contexts_with_pointer(pointer_target.as_ref());
+            let ctx_refs: Vec<&str> = ctx_owned.iter().map(String::as_str).collect();
+            let matches = self.shortcut_engine.process(
+                ShortcutInputEvent::Wheel {
+                    chord,
+                    position: pos,
+                    now: self.time,
+                },
+                &ctx_refs,
+            );
+            if !matches.is_empty() {
+                let dirty = scroll_dirty.merge(
+                    self.dispatch_shortcut_matches_with_pointer(matches, pointer_target.as_ref()),
+                );
+                self.mark(dirty);
+                return (dirty, true);
             }
+        }
+        if wheel_plan.allow_top_hit_policy
+            && let Some((hit_node, hit_policy, _)) = wheel_top_hit
+        {
+            let consume_wheel = hit_policy.contains(unbound_input::HitPolicyFlags::CONSUME_WHEEL);
+            self.ctx.scroll_consumed = Vec2::ZERO;
+            self.ctx.event_target = Some(hit_node);
+            let outcome = self.dispatch_outcome(AppEvent::Wheel {
+                pos,
+                delta,
+                target: Some(hit_node),
+            });
+            self.ctx.event_target = None;
+            scroll_dirty = scroll_dirty.merge(outcome.dirty);
+            let stopped_or_consumed = consume_wheel
+                || outcome.propagation == Propagation::Stop
+                || self.ctx.scroll_consumed.length() > 0.01;
+            if stopped_or_consumed {
+                if scroll_dirty != DirtyFlags::NONE {
+                    self.mark(scroll_dirty);
+                }
+                return (scroll_dirty, true);
+            }
+            pre_dispatched_wheel_node = Some(hit_node);
         }
         let shift_horizontal =
             self.current_modifiers.shift && delta.x.abs() <= 1e-4 && delta.y.abs() > 1e-4;
-        if !self.current_modifiers.ctrl {
+        if wheel_plan.allows_stage(unbound_input::WheelRoutingStage::ScrollTarget) {
             for target in self.scroll_targets_top_to_bottom() {
                 let area_id = target.id();
                 if !target.viewport().contains_point(pos) {
@@ -1887,10 +1899,19 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }
                 }
-                // 对齐 CSS `overscroll-behavior: contain` 与 Portal 模态隔离：
+                // 对齐 CSS `overscroll-behavior: contain` 与模态 Portal 隔离（Q3=A）：
                 // 物理滚动区与虚拟逻辑视口在边界处共享同一硬停与链式冒泡契约。
-                if occlusion.in_portal
-                    || target.overscroll_behavior() == unbound_widgets::OverscrollBehavior::Contain
+                let is_modal_portal_boundary = occlusion.in_portal
+                    && self.is_scroll_target_modal_portal_boundary(
+                        area_id,
+                        target.host_node(),
+                        target.layer(),
+                    );
+                if unbound_input::WheelBoundaryPolicy::new(
+                    target.overscroll_behavior() == unbound_widgets::OverscrollBehavior::Contain,
+                    is_modal_portal_boundary,
+                )
+                .should_hard_stop()
                 {
                     return (scroll_dirty, true);
                 }
@@ -1930,7 +1951,6 @@ impl<A: Application> AppRuntime<A> {
             }
             _ => hit_nodes,
         };
-        let overlay_blocks_wheel = self.window_content_overlay.blocks_workspace_wheel(pos);
         let path: Vec<u64> = if overlay_blocks_wheel {
             let scrim_key = self
                 .window_content_overlay
@@ -2002,12 +2022,7 @@ impl<A: Application> AppRuntime<A> {
             trace.finish(&mut self.inspector);
             (remaining - delta).length() > 0.01 || stopped
         };
-        if !consumed
-            && !overlay_blocks_wheel
-            && self.current_modifiers.ctrl
-            && self.ctx.scale_osd_config().ctrl_wheel_zoom
-            && delta.y.abs() > f32::EPSILON
-        {
+        if !consumed && wheel_plan.allow_ui_scale_fallback {
             let step = if delta.y > 0.0 { 1 } else { -1 };
             let _ = self.ctx.step_ui_scale(step);
             self.force_rebuild = true;

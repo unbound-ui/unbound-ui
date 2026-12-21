@@ -44,6 +44,9 @@ pub(crate) const KIND_BG_SLIDESHOW_INTERVAL: u16 = 0x0029;
 pub(crate) const KIND_BG_SLIDESHOW_SHUFFLE: u16 = 0x002A;
 pub(crate) const KIND_BG_BROWSE_VIDEO: u16 = 0x002B;
 pub(crate) const KIND_BG_BLUR_PRESET: u16 = 0x002C;
+pub(crate) const KIND_BG_LIVE_MOTION_SYNC_ACCENT: u16 = 0x002D;
+pub(crate) const KIND_BG_LIVE_MOTION_ROTATE_3D: u16 = 0x002E;
+pub(crate) const KIND_BG_LIVE_MOTION_SLOW_UNFOCUSED: u16 = 0x002F;
 pub(crate) const KIND_UI_SCALE_STEP: u16 = 0x0030;
 pub(crate) const KIND_UI_SCALE_PRESET: u16 = 0x0031;
 pub(crate) const KIND_UI_FONT_PRESET: u16 = 0x0032;
@@ -363,7 +366,7 @@ impl BuiltinSelect {
             Self::Theme => 4,
             Self::Backdrop => 4,
             Self::AccentMode => 2,
-            Self::BgMode => 5,
+            Self::BgMode => 6,
             Self::BgFit => 6,
             Self::BgOpacity => BG_OPACITY_PRESETS.len(),
             Self::BgScrim => BG_SCRIM_PRESETS.len(),
@@ -574,6 +577,23 @@ pub const SETTINGS_SELECT_DOWNLOAD_MODE_KEY: u64 = BuiltinSelect::DownloadMode.a
 /// 下载线程数 / 自适应最大线程上限下拉选择框确定性键（动态长度下拉，随并发模式切换预设集合）。
 pub const SETTINGS_SELECT_DOWNLOAD_THREADS_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 48 << 16);
+/// 上层背景内容来源（跟随桌面 / 自定义）下拉选择框确定性键。
+pub const SETTINGS_SELECT_BG_SOURCE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 49 << 16);
+/// 实时动效预设下拉选择框确定性键。
+pub const SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 50 << 16);
+/// 实时动效速率下拉选择框确定性键。
+pub const SETTINGS_SELECT_BG_LIVE_MOTION_SPEED_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 51 << 16);
+/// 实时动效画面密度下拉选择框确定性键。
+pub const SETTINGS_SELECT_BG_LIVE_MOTION_DENSITY_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 52 << 16);
+/// 实时动效色调模式下拉选择框确定性键。
+pub const SETTINGS_SELECT_BG_LIVE_MOTION_COLOR_TONE_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 53 << 16);
+/// 实时动效渲染维度下拉选择框确定性键。
+pub const SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 54 << 16);
 /// URL 镜像重写规则正交可重排容器确定性节点键。
 pub const SETTINGS_MIRROR_RULES_LIST_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 100);
 /// 撤销删除最后一条镜像规则按钮确定性键。
@@ -631,7 +651,7 @@ pub enum BuiltinExpander {
     OutlineFocus,
     /// 外观：动画折叠卡。
     Animations,
-    /// 背景：个性化设置背景复合折叠卡。
+    /// 背景：个性化设置背景复合折叠卡（双层叠加）。
     BackgroundStyle,
     /// 显示：字体与排版折叠卡。
     Typography,

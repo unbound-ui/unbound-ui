@@ -403,6 +403,32 @@ enum DetachedDockPayload {
     SplitSubtree(LayoutNode),
 }
 
+/// 慢拖成组/入组双标签预览快照（供 UI 层同时高亮框住被拖标签与目标标签）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GroupMergePreview {
+    /// 当前窗口标识。
+    pub window_id: WindowId,
+    /// 当前标签组标识。
+    pub group_id: NodeId,
+    /// 被拖拽的标签槽位标识。
+    pub dragged_slot_id: SlotId,
+    /// 被悬停的目标标签槽位标识。
+    pub target_slot_id: SlotId,
+    /// 拖入已有组时为 `Some(已有组 ID)`；未分组互拖新建组时为 `None`。
+    pub existing_color_group: Option<ColorGroupId>,
+    /// 预览高亮使用的语义颜色（已有组取该组颜色，新建组取按现有组数循环的预设色）。
+    pub preview_color: TabGroupColor,
+}
+
+/// 按当前标签组内既有色彩组数量生成下一个默认标题与循环预设色。
+fn next_default_color_group_style(existing_count: usize) -> (String, TabGroupColor) {
+    let presets = TabGroupColor::presets();
+    (
+        format!("Group {}", existing_count.saturating_add(1)),
+        presets[existing_count % presets.len()],
+    )
+}
+
 /// 进入同组标签栏拖拽时冻结的卡片几何基准，用于慢拖成组无阻塞协同判定。
 #[derive(Clone, Debug)]
 struct SlowDragStripBaseline {
@@ -474,6 +500,10 @@ pub struct LiveTabDragSession {
     slow_drag_group: Option<SlowDragGroupStateMachine>,
     /// 当前所在标签组的冻结卡片几何基准（避免 `0ms` 重排后目标卡片位移重置慢拖计时）。
     slow_drag_strip_baseline: Option<SlowDragStripBaseline>,
+    /// 最近一次 `commit` 提交产生的慢拖状态机结算结果（供宿主消费而无需维护第二份状态机）。
+    last_slow_drag_outcome: Option<SlowDragDropOutcome>,
+    /// 最近一次 `commit` 通过 `FormNewColorGroup` 新建的色彩组标识（供宿主弹出编辑器）。
+    last_created_color_group_id: Option<ColorGroupId>,
     /// 最近一次更新时的指针全局逻辑坐标（用于提交时判定是否在目标窗内取消未生效的 `Alt` 嵌套）。
     last_cursor: Point2D,
 }
@@ -649,6 +679,8 @@ impl LiveTabDragSession {
             whole_window_drag: false,
             slow_drag_group,
             slow_drag_strip_baseline,
+            last_slow_drag_outcome: None,
+            last_created_color_group_id: None,
             last_cursor: params.press_cursor,
         })
     }
@@ -826,6 +858,8 @@ impl LiveTabDragSession {
             whole_window_drag: true,
             slow_drag_group: None,
             slow_drag_strip_baseline: None,
+            last_slow_drag_outcome: None,
+            last_created_color_group_id: None,
             last_cursor: press_cursor,
         })
     }
@@ -1007,6 +1041,73 @@ impl LiveTabDragSession {
         self.slow_drag_group
             .as_ref()
             .and_then(SlowDragGroupStateMachine::current_intent)
+    }
+
+    /// 返回当前慢拖成组/入组双标签预览快照（拖入已有组取该组色，未分组新建组取按现有组数循环的预设色）。
+    #[must_use]
+    pub fn slow_drag_group_preview(&self) -> Option<GroupMergePreview> {
+        let sm = self.slow_drag_group.as_ref()?;
+        let Some(SlowDragGroupIntent::GroupPreview {
+            target_slot_id,
+            existing_color_group,
+        }) = sm.current_intent()
+        else {
+            return None;
+        };
+        let Some(LiveTabDragPhase::AttachedInTabStrip {
+            window_id,
+            group_id,
+            ..
+        }) = self.phase.as_ref()
+        else {
+            return None;
+        };
+        let group = self
+            .windows
+            .iter()
+            .find(|w| w.window_id == *window_id)
+            .and_then(|w| w.workspace.root().find_group(*group_id));
+        let preview_color = match existing_color_group {
+            Some(cg_id) => group
+                .and_then(|g| g.find_color_group(cg_id))
+                .map(|cg| cg.color)
+                .unwrap_or_else(|| {
+                    let count = group.map_or(0, |g| g.color_groups.len());
+                    next_default_color_group_style(count).1
+                }),
+            None => {
+                let count = group.map_or(0, |g| g.color_groups.len());
+                next_default_color_group_style(count).1
+            }
+        };
+        Some(GroupMergePreview {
+            window_id: *window_id,
+            group_id: *group_id,
+            dragged_slot_id: sm.dragged_slot_id(),
+            target_slot_id,
+            existing_color_group,
+            preview_color,
+        })
+    }
+
+    /// 返回当前距离未分组慢拖成组 `400ms` 阈值武装还剩余的毫秒数（未计时返回 `None`，已武装返回 `Some(0)`）。
+    #[must_use]
+    pub fn slow_drag_remaining_dwell_ms(&self, now_ms: u64) -> Option<u64> {
+        self.slow_drag_group
+            .as_ref()
+            .and_then(|sm| sm.remaining_dwell_ms(now_ms))
+    }
+
+    /// 返回最近一次 [`Self::commit`] 提交时由慢拖状态机结算出的结果。
+    #[must_use]
+    pub const fn last_slow_drag_outcome(&self) -> Option<SlowDragDropOutcome> {
+        self.last_slow_drag_outcome
+    }
+
+    /// 返回最近一次 [`Self::commit`] 提交通过新建色彩组产生的组标识（供宿主弹出组编辑器）。
+    #[must_use]
+    pub const fn last_created_color_group_id(&self) -> Option<ColorGroupId> {
+        self.last_created_color_group_id
     }
 
     /// 返回拆出真窗口的光标锚定偏移（dp）。
@@ -3023,6 +3124,8 @@ impl LiveTabDragSession {
         self.unwrapped_nested_meta = None;
         let slow_drag_outcome = self.slow_drag_group.take().and_then(|sm| sm.resolve_drop());
         self.slow_drag_strip_baseline = None;
+        self.last_slow_drag_outcome = None;
+        self.last_created_color_group_id = None;
 
         let collect_destroyed = |active_window_id: WindowId| -> Vec<WindowId> {
             let mut destroyed = Vec::new();
@@ -3060,18 +3163,28 @@ impl LiveTabDragSession {
                 ..
             } => {
                 let (window_id, slot_id) = (*window_id, *slot_id);
+                self.last_slow_drag_outcome = slow_drag_outcome;
                 if let Some(
                     outcome @ (SlowDragDropOutcome::FormNewColorGroup { .. }
-                    | SlowDragDropOutcome::JoinColorGroup { .. }),
+                    | SlowDragDropOutcome::JoinColorGroup { .. }
+                    | SlowDragDropOutcome::LeaveColorGroup { .. }),
                 ) = slow_drag_outcome
                     && let Some(win) = self.windows.iter_mut().find(|w| w.window_id == window_id)
                 {
-                    let _ = win.workspace.apply_slow_drag_drop_outcome(
+                    let (default_title, default_color) =
+                        win.workspace.root().find_group(*group_id).map_or_else(
+                            || next_default_color_group_style(0),
+                            |g| next_default_color_group_style(g.color_groups.len()),
+                        );
+                    let committed_cg = win.workspace.apply_slow_drag_drop_outcome(
                         *group_id,
                         outcome,
-                        "Group",
-                        TabGroupColor::Blue,
+                        default_title,
+                        default_color,
                     )?;
+                    if matches!(outcome, SlowDragDropOutcome::FormNewColorGroup { .. }) {
+                        self.last_created_color_group_id = committed_cg;
+                    }
                 }
                 self.record_commit_topology_undo(window_id, TopologyChangeKind::DockWithinWindow);
                 let mut step = LiveTabDragStep::new(
@@ -3159,6 +3272,8 @@ impl LiveTabDragSession {
         self.unwrapped_nested_meta = None;
         self.slow_drag_group = None;
         self.slow_drag_strip_baseline = None;
+        self.last_slow_drag_outcome = None;
+        self.last_created_color_group_id = None;
 
         let baseline_ids: HashSet<WindowId> = self
             .baseline_windows
@@ -6610,10 +6725,12 @@ mod tests {
                 OsTopmostWindowHint::Unconstrained,
             )
             .expect("dwell 399ms");
+        assert_eq!(session.slow_drag_remaining_dwell_ms(499), Some(1));
         assert!(!matches!(
             session.slow_drag_group_intent(),
             Some(SlowDragGroupIntent::GroupPreview { .. })
         ));
+        assert_eq!(session.slow_drag_group_preview(), None);
 
         // 4. 在 slots[2] 中心停留至 t=500ms（满 400ms）：触发 GroupPreview。
         let _ = session
@@ -6632,6 +6749,18 @@ mod tests {
                 existing_color_group: None,
             })
         );
+        assert_eq!(session.slow_drag_remaining_dwell_ms(500), Some(0));
+        assert_eq!(
+            session.slow_drag_group_preview(),
+            Some(GroupMergePreview {
+                window_id: WindowId::new(1),
+                group_id: gid,
+                dragged_slot_id: slots[0],
+                target_slot_id: slots[2],
+                existing_color_group: None,
+                preview_color: TabGroupColor::presets()[0],
+            })
+        );
 
         // 5. 松手提交：自动形成色彩组包含 slots[0] 与 slots[2]，且撤销栈恰记 1 条原子撤销。
         let _ = session.commit().expect("commit slow drag group");
@@ -6639,6 +6768,16 @@ mod tests {
         let group = ws.root().find_group(gid).expect("group");
         assert_eq!(group.color_groups.len(), 1);
         let cg_id = group.color_groups[0].id;
+        assert_eq!(group.color_groups[0].title, "Group 1");
+        assert_eq!(group.color_groups[0].color, TabGroupColor::presets()[0]);
+        assert_eq!(session.last_created_color_group_id(), Some(cg_id));
+        assert_eq!(
+            session.last_slow_drag_outcome(),
+            Some(SlowDragDropOutcome::FormNewColorGroup {
+                dragged_slot_id: slots[0],
+                target_slot_id: slots[2],
+            })
+        );
         assert_eq!(
             group.find_slot(slots[0]).expect("s0").color_group_id,
             Some(cg_id)
@@ -6699,6 +6838,215 @@ mod tests {
             .workspace;
         assert_eq!(ws2.root(), &orig_root);
         assert_eq!(ws2.undo_stack().undo_len(), 0);
+        assert_eq!(cancel_session.last_slow_drag_outcome(), None);
+        assert_eq!(cancel_session.last_created_color_group_id(), None);
+    }
+
+    #[test]
+    fn slow_drag_join_and_leave_existing_color_group_bypass_dwell_and_cycle_new_group_style() {
+        // 1. 拖入已有 Green 组：0ms 免 dwell 即时产生该组色双 Tab 预览，松手入组且不误报新建组 ID。
+        let (mut win, slots) = make_window(
+            1,
+            true,
+            LayoutRect::new(0.0, 0.0, 600.0, 400.0),
+            &[10, 20, 30],
+        );
+        let gid = win.workspace.focused_group_id();
+        let existing_cg = win
+            .workspace
+            .create_color_group(gid, &[slots[1], slots[2]], "Work", TabGroupColor::Green)
+            .expect("create green color group");
+
+        let mut join_session = LiveTabDragSession::begin(
+            vec![win],
+            LiveTabDragStartParams {
+                source_window: WindowId::new(1),
+                slot_id: slots[0],
+                press_cursor: Point2D::new(50.0, 18.0),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 100,
+            },
+            DragPolicy::default(),
+        )
+        .expect("begin join drag");
+        let _ = join_session
+            .update_with_context(
+                Point2D::new(260.0, 18.0),
+                false,
+                false,
+                0,
+                OsTopmostWindowHint::Unconstrained,
+            )
+            .expect("hover grouped slot at 0ms");
+        assert_eq!(join_session.slow_drag_remaining_dwell_ms(0), None);
+        assert_eq!(
+            join_session.slow_drag_group_preview(),
+            Some(GroupMergePreview {
+                window_id: WindowId::new(1),
+                group_id: gid,
+                dragged_slot_id: slots[0],
+                target_slot_id: slots[1],
+                existing_color_group: Some(existing_cg),
+                preview_color: TabGroupColor::Green,
+            })
+        );
+        let _ = join_session.commit().expect("commit join group");
+        assert_eq!(join_session.last_created_color_group_id(), None);
+        assert!(matches!(
+            join_session.last_slow_drag_outcome(),
+            Some(SlowDragDropOutcome::JoinColorGroup {
+                dragged_slot_id,
+                color_group_id,
+                ..
+            }) if dragged_slot_id == slots[0] && color_group_id == existing_cg
+        ));
+        let joined_win = join_session.window(WindowId::new(1)).expect("win");
+        assert_eq!(
+            joined_win
+                .workspace
+                .root()
+                .find_group(gid)
+                .expect("group")
+                .find_slot(slots[0])
+                .expect("slot0")
+                .color_group_id,
+            Some(existing_cg)
+        );
+
+        // 2. 拖出已有组：0ms 免 dwell 立即产生 LeaveGroup，松手脱离原组。
+        let (mut win_leave, lslots) = make_window(
+            1,
+            true,
+            LayoutRect::new(0.0, 0.0, 600.0, 400.0),
+            &[10, 20, 30],
+        );
+        let lgid = win_leave.workspace.focused_group_id();
+        let leave_cg = win_leave
+            .workspace
+            .create_color_group(lgid, &[lslots[0], lslots[1]], "Docs", TabGroupColor::Purple)
+            .expect("create purple group");
+
+        let mut leave_session = LiveTabDragSession::begin(
+            vec![win_leave],
+            LiveTabDragStartParams {
+                source_window: WindowId::new(1),
+                slot_id: lslots[1],
+                press_cursor: Point2D::new(250.0, 18.0),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 100,
+            },
+            DragPolicy::default(),
+        )
+        .expect("begin leave drag");
+        let _ = leave_session
+            .update_with_context(
+                Point2D::new(500.0, 18.0),
+                false,
+                false,
+                0,
+                OsTopmostWindowHint::Unconstrained,
+            )
+            .expect("hover ungrouped slot at 0ms");
+        assert!(matches!(
+            leave_session.slow_drag_group_intent(),
+            Some(SlowDragGroupIntent::LeaveGroup {
+                previous_color_group,
+                ..
+            }) if previous_color_group == leave_cg
+        ));
+        assert_eq!(leave_session.slow_drag_group_preview(), None);
+        let _ = leave_session.commit().expect("commit leave group");
+        assert_eq!(leave_session.last_created_color_group_id(), None);
+        assert!(matches!(
+            leave_session.last_slow_drag_outcome(),
+            Some(SlowDragDropOutcome::LeaveColorGroup {
+                dragged_slot_id,
+                previous_color_group,
+                ..
+            }) if dragged_slot_id == lslots[1] && previous_color_group == leave_cg
+        ));
+        assert_eq!(
+            leave_session
+                .window(WindowId::new(1))
+                .expect("win")
+                .workspace
+                .root()
+                .find_group(lgid)
+                .expect("group")
+                .find_slot(lslots[1])
+                .expect("slot1")
+                .color_group_id,
+            None
+        );
+
+        // 3. 已有 1 个色彩组时，未分组互拖满 400ms 新建组应自动分配 presets()[1] 与 "Group 2"。
+        let (mut win_cycle, cslots) = make_window(
+            1,
+            true,
+            LayoutRect::new(0.0, 0.0, 800.0, 400.0),
+            &[10, 20, 30, 40],
+        );
+        let cgid = win_cycle.workspace.focused_group_id();
+        let _ = win_cycle
+            .workspace
+            .create_color_group(cgid, &[cslots[0]], "Existing", TabGroupColor::Blue)
+            .expect("create existing group");
+
+        let mut cycle_session = LiveTabDragSession::begin(
+            vec![win_cycle],
+            LiveTabDragStartParams {
+                source_window: WindowId::new(1),
+                slot_id: cslots[2],
+                press_cursor: Point2D::new(500.0, 18.0),
+                duplicate_requested: false,
+                is_singleton: false,
+                next_window_id: 100,
+            },
+            DragPolicy::default(),
+        )
+        .expect("begin cycle drag");
+        let _ = cycle_session
+            .update_with_context(
+                Point2D::new(700.0, 18.0),
+                false,
+                false,
+                100,
+                OsTopmostWindowHint::Unconstrained,
+            )
+            .expect("enter cslots[3] center");
+        let _ = cycle_session
+            .update_with_context(
+                Point2D::new(700.0, 18.0),
+                false,
+                false,
+                500,
+                OsTopmostWindowHint::Unconstrained,
+            )
+            .expect("dwell 400ms");
+        assert_eq!(
+            cycle_session
+                .slow_drag_group_preview()
+                .expect("preview")
+                .preview_color,
+            TabGroupColor::presets()[1]
+        );
+        let _ = cycle_session.commit().expect("commit second group");
+        let new_cg_id = cycle_session
+            .last_created_color_group_id()
+            .expect("created second group id");
+        let created_cg = cycle_session
+            .window(WindowId::new(1))
+            .expect("win")
+            .workspace
+            .root()
+            .find_group(cgid)
+            .expect("group")
+            .find_color_group(new_cg_id)
+            .expect("new color group");
+        assert_eq!(created_cg.title, "Group 2");
+        assert_eq!(created_cg.color, TabGroupColor::presets()[1]);
     }
 
     fn make_unique_top_level_nested_workspace_window() -> (LiveWindowEntry, SlotId, SlotId, SlotId)

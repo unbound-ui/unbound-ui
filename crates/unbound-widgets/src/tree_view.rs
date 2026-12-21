@@ -6567,6 +6567,24 @@ impl DropTarget for TreeViewDropTarget {
     }
 }
 
+impl crate::skeleton::SkeletonDerivable for TreeViewDesc {
+    fn derive_skeleton(
+        &self,
+        viewport: crate::skeleton::SkeletonViewport,
+    ) -> crate::skeleton::SkeletonPreset {
+        let row_height = viewport
+            .row_height_override
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(self.row_height);
+        crate::skeleton::SkeletonPreset::Tree {
+            rows: viewport.estimated_rows.unwrap_or(0),
+            row_height,
+            indent_px: self.indent,
+            gap: 4.0,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

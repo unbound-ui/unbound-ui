@@ -6,7 +6,7 @@
 
 use accesskit::Role;
 use unbound_input::CursorKind;
-use unbound_input::HitRegion;
+use unbound_input::{HitLayer, HitRegion};
 use unbound_math::Rect;
 use unbound_theme::Token;
 use unbound_widgets::breadcrumb::{
@@ -17,8 +17,7 @@ use unbound_widgets::button::{
 };
 use unbound_widgets::checkbox::{CheckboxDesc, CheckboxTokens, emit_checkbox};
 use unbound_widgets::menu::{
-    MENU_LAYER, MenuDesc, MenuItem, MenuItemRenderRow, MenuState, emit_menu_with_rows,
-    menu_item_node,
+    MenuDesc, MenuItem, MenuItemRenderRow, MenuState, emit_menu_with_rows, menu_item_node,
 };
 use unbound_widgets::radio::{RadioDesc, RadioTokens, emit_radio};
 use unbound_widgets::segmented::{
@@ -403,7 +402,7 @@ pub fn segmented_slots(
             // 为禁用槽位保留被动命中包围盒（指针不呈手型且语义标记 disabled），
             // 便于无头回归测试定位并验证点击禁用项不产生状态变化。
             output.hit = Some(
-                HitRegion::new(slot.node, 1, u32::from(desc.z), seg_rect)
+                HitRegion::new(slot.node, HitLayer::Flow, u32::from(desc.z), seg_rect)
                     .with_cursor(CursorKind::Default),
             );
         }
@@ -533,7 +532,7 @@ pub fn dropdown_menu(
     for hit in &mut output.sub_hits {
         if let Some(&(target_node, _)) = key_map.get(&hit.node) {
             hit.node = target_node;
-            hit.layer = MENU_LAYER;
+            hit.layer = HitLayer::TransientPopup;
         }
     }
     for (sub_key, a11y) in &mut output.sub_a11y {

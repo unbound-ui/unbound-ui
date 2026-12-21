@@ -29,7 +29,6 @@ use crate::AppContext;
 use crate::AppEvent;
 use crate::AppKey;
 use crate::CaptureRequest;
-use crate::CustomViewportNodePolicy;
 use crate::DataDragRequest;
 use crate::DirtyFlags;
 use crate::EdgeAutoScrollLease;
@@ -2559,8 +2558,6 @@ pub struct AppRuntime<A: Application> {
     pub(crate) custom_viewport_slots: FxHashMap<unbound_gpu::ViewportId, u32>,
     /// 上一次观测到的自定义 GPU 视口物理像素尺寸表（用于统计 resize 次数）。
     pub(crate) custom_viewport_last_physical: FxHashMap<unbound_gpu::ViewportId, (u32, u32)>,
-    /// 本帧活跃的通用外部 GPU 视口节点及其输入仲裁策略映射。
-    pub(crate) custom_viewport_nodes: FxHashMap<u64, CustomViewportNodePolicy>,
     /// 最近一帧活跃的自定义 GPU 视口同步条目快照。
     pub(crate) custom_viewport_last_entries: Vec<CustomViewportFrameEntry>,
     pub(crate) last_texture_blurs: Vec<TextureBlurRequest>,
@@ -8304,7 +8301,9 @@ impl<A: Application> AppRuntime<A> {
             .collector
             .primitives
             .iter()
-            .filter(|p| unbound_abi::LayerTier::classify(p.depth_u16()) == unbound_abi::LayerTier::Flow)
+            .filter(|p| {
+                unbound_abi::LayerTier::classify(p.depth_u16()) == unbound_abi::LayerTier::Flow
+            })
             .count();
         self.window_content_overlay
             .set_last_frame_workspace_primitives(workspace_primitives);
@@ -11869,6 +11868,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::OpacityScopeEnd
                     | WidgetSpec::OpaqueSurfaceScopeBegin
                     | WidgetSpec::OpaqueSurfaceScopeEnd
+                    | WidgetSpec::RedactionScopeBegin { .. }
+                    | WidgetSpec::RedactionScopeEnd
                     | WidgetSpec::PopupSlideScopeBegin { .. }
                     | WidgetSpec::PopupSlideScopeEnd
                     | WidgetSpec::LayoutTransitionScopeBegin { .. }

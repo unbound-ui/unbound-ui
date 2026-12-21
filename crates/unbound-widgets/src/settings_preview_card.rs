@@ -19,12 +19,14 @@ use unbound_math::color::linear_to_srgb;
 use unbound_math::{Color, Rect, Vec2, f16};
 use unbound_theme::{
     BackdropPreference, BackgroundFit, BackgroundMode, DEFAULT_BACKGROUND_BLUR_STRENGTH,
-    DEFAULT_BACKGROUND_SCRIM_STRENGTH, DEFAULT_SOLID_BACKGROUND_COLOR, SurfaceRecipe, SurfaceRole,
-    SurfaceStyle, ThemeKind, Token, background_blur_radius, compute_readability_scrim_for_surface,
+    DEFAULT_BACKGROUND_SCRIM_STRENGTH, DEFAULT_SOLID_BACKGROUND_COLOR, LiveMotionSettings,
+    SurfaceRecipe, SurfaceRole, SurfaceStyle, ThemeKind, Token, background_blur_radius,
+    compute_readability_scrim_for_surface,
 };
 
 use crate::ergonomics::{TextCtx, UiWidget};
 use crate::image::{ImageAssetResolver, ObjectFit, ResolvedImage, fit_image};
+use crate::live_motion::resolve_live_motion_renderer;
 use crate::primitive::{instance, outlined};
 use crate::{ControlState, WidgetOutput};
 
@@ -106,6 +108,10 @@ pub struct SettingsPreviewCardDesc {
     pub surface_style: SurfaceStyle,
     /// 窗口后景材质偏好（云母 / 云母替代 / 亚克力 / 无，默认 [`BackdropPreference::Mica`]）。
     pub backdrop_kind: BackdropPreference,
+    /// 窗口后景材质强度（`0.0..=1.0`，默认 `1.0`）。
+    pub backdrop_strength: f32,
+    /// 实时动效（LiveMotion）预留配置。
+    pub live_motion: LiveMotionSettings,
     /// 背景图或视频的契合方式（默认 [`BackgroundFit::Fill`]）。
     pub background_fit: BackgroundFit,
     /// 背景图层不透明度（`0.0..=1.0`，默认 `1.0`）。
@@ -136,11 +142,13 @@ impl Default for SettingsPreviewCardDesc {
             theme_kind: ThemeKind::Dark,
             theme_mode: PreviewThemeMode::Single(ThemeKind::Dark),
             accent_color: Color::from_hex(0x00_78D4),
-            background_mode: BackgroundMode::FollowDesktop,
+            background_mode: BackgroundMode::None,
             solid_color: Color::from_hex(DEFAULT_SOLID_BACKGROUND_COLOR),
             transparency_enabled: true,
             surface_style: SurfaceStyle::Acrylic,
             backdrop_kind: BackdropPreference::Mica,
+            backdrop_strength: 1.0,
+            live_motion: LiveMotionSettings::default(),
             background_fit: BackgroundFit::Fill,
             background_opacity: 1.0,
             show_accent_on_title_bar: false,
@@ -210,6 +218,24 @@ impl SettingsPreviewCardDesc {
     #[must_use]
     pub const fn with_backdrop_kind(mut self, kind: BackdropPreference) -> Self {
         self.backdrop_kind = kind;
+        self
+    }
+
+    /// 设置窗口后景材质强度（非有限值安全回退为 `1.0`）。
+    #[must_use]
+    pub fn with_backdrop_strength(mut self, strength: f32) -> Self {
+        self.backdrop_strength = if strength.is_finite() {
+            strength.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self
+    }
+
+    /// 设置实时动效（LiveMotion）预留配置。
+    #[must_use]
+    pub fn with_live_motion(mut self, settings: LiveMotionSettings) -> Self {
+        self.live_motion = settings;
         self
     }
 
@@ -483,9 +509,7 @@ fn resolve_backdrop_palette(
     let solid_rgba = color_to_srgb8(desc.solid_color.with_alpha(1.0));
     match desc.background_mode {
         BackgroundMode::SolidColor => (solid_rgba, solid_rgba, accent_rgba, solid_rgba, 0.0),
-        BackgroundMode::FollowDesktop
-            if desc.backdrop_kind == BackdropPreference::None =>
-        {
+        BackgroundMode::None if desc.backdrop_kind == BackdropPreference::None => {
             let neutral = match theme_kind {
                 ThemeKind::Light => [243, 243, 243, 255],
                 ThemeKind::Dark => [32, 32, 32, 255],
@@ -493,7 +517,7 @@ fn resolve_backdrop_palette(
             };
             (neutral, neutral, accent_rgba, neutral, 0.0)
         }
-        BackgroundMode::FollowDesktop => match theme_kind {
+        BackgroundMode::None => match theme_kind {
             ThemeKind::Light => (
                 mix_rgba8([180, 214, 248, 255], accent_rgba, 0.16),
                 mix_rgba8([228, 240, 252, 255], accent_rgba, 0.08),
@@ -516,6 +540,17 @@ fn resolve_backdrop_palette(
                 0.0,
             ),
         },
+        BackgroundMode::LiveMotion => {
+            let renderer = resolve_live_motion_renderer(&desc.live_motion.preset_id);
+            let palette = renderer.fallback_palette(theme_kind, accent_rgba, &desc.live_motion);
+            (
+                palette.start_rgba,
+                palette.end_rgba,
+                palette.glow_rgba,
+                palette.accent_rgba,
+                palette.deco_opacity,
+            )
+        }
         BackgroundMode::Picture => {
             let sky_top = match theme_kind {
                 ThemeKind::Light => mix_rgba8([120, 178, 232, 255], accent_rgba, 0.24),
@@ -803,7 +838,7 @@ fn emit_theme_foreground_layers(
     let win_body_alpha = if theme_kind == ThemeKind::HighContrast
         || card_recipe.fill_opacity >= 0.999
         || (desc.backdrop_kind == BackdropPreference::None
-            && desc.background_mode == BackgroundMode::FollowDesktop)
+            && desc.background_mode == BackgroundMode::None)
     {
         1.0
     } else if matches!(desc.surface_style, SurfaceStyle::Translucent) {
@@ -886,8 +921,7 @@ fn emit_theme_foreground_layers(
     let title_x = content_x + indicator_w + 5.0_f32.min(content_w * 0.1);
     let title_h = (win_rect.height() * 0.075).clamp(2.5, 6.0);
     let title_w = ((content_w - (title_x - content_x)) * 0.58).max(0.0);
-    let title_bar_rgba = if desc.show_accent_on_title_bar && theme_kind != ThemeKind::HighContrast
-    {
+    let title_bar_rgba = if desc.show_accent_on_title_bar && theme_kind != ThemeKind::HighContrast {
         accent_rgba
     } else {
         match theme_kind {
@@ -1011,7 +1045,12 @@ fn emit_theme_foreground_layers(
     };
     let win_shadow_y = (win_rect.origin.y + 2.0).min(rect.max().y - win_rect.height());
     push_rgba_solid(
-        Rect::new(win_rect.origin.x, win_shadow_y, win_rect.width(), win_rect.height()),
+        Rect::new(
+            win_rect.origin.x,
+            win_shadow_y,
+            win_rect.width(),
+            win_rect.height(),
+        ),
         [win_radius; 4],
         shadow_rgba,
         win_shadow_alpha,
@@ -1060,8 +1099,7 @@ fn emit_theme_foreground_layers(
     } else {
         (0.28 * overlay_recipe.shadow_scale).clamp(0.0, 1.0)
     };
-    let overlay_shadow_y =
-        (overlay_rect.origin.y + 2.0).min(rect.max().y - overlay_rect.height());
+    let overlay_shadow_y = (overlay_rect.origin.y + 2.0).min(rect.max().y - overlay_rect.height());
     push_rgba_solid(
         Rect::new(
             overlay_rect.origin.x,
@@ -1087,15 +1125,14 @@ fn emit_theme_foreground_layers(
     } else {
         scrim_rgba
     };
-    let overlay_body_alpha = if theme_kind == ThemeKind::HighContrast
-        || overlay_recipe.fill_opacity >= 0.999
-    {
-        1.0
-    } else if overlay_recipe.acrylic_preset.is_some() {
-        0.62
-    } else {
-        overlay_recipe.fill_opacity
-    };
+    let overlay_body_alpha =
+        if theme_kind == ThemeKind::HighContrast || overlay_recipe.fill_opacity >= 0.999 {
+            1.0
+        } else if overlay_recipe.acrylic_preset.is_some() {
+            0.62
+        } else {
+            overlay_recipe.fill_opacity
+        };
     push_rgba_solid(
         overlay_rect,
         [overlay_radius; 4],
@@ -1169,9 +1206,11 @@ pub fn render_settings_preview_card_with_assets(
     let (bg_start, bg_end, bloom_rgba, ridge_rgba, raw_deco_opacity) =
         resolve_backdrop_palette(bg_theme_kind, desc, accent_rgba);
 
-    let resolved_outer_image = if desc.background_mode == BackgroundMode::SolidColor
-        || (desc.background_mode == BackgroundMode::FollowDesktop
-            && desc.backdrop_kind == BackdropPreference::None)
+    let resolved_outer_image = if matches!(
+        desc.background_mode,
+        BackgroundMode::SolidColor | BackgroundMode::LiveMotion
+    ) || (desc.background_mode == BackgroundMode::None
+        && desc.backdrop_kind == BackdropPreference::None)
     {
         None
     } else {
@@ -1259,6 +1298,22 @@ pub fn render_settings_preview_card_with_assets(
         &mut payloads,
     );
 
+    if desc.background_mode == BackgroundMode::LiveMotion {
+        let renderer = resolve_live_motion_renderer(&desc.live_motion.preset_id);
+        let lm_ctx = crate::live_motion::LiveMotionRenderContext {
+            rect,
+            theme_kind: desc.theme_kind,
+            accent_rgba,
+            settings: &desc.live_motion,
+            time_secs: 0.0,
+            opacity: desc.background_opacity.clamp(0.0, 1.0),
+            z_base: z + 2,
+            reduced_motion: true,
+            is_preview: true,
+        };
+        renderer.emit_scene(&lm_ctx, &mut primitives, &mut payloads);
+    }
+
     // 4..=11. 微型任务栏、微型应用窗口与左下角微型浮层（Single 单主题 / TriSplit 左黑中白右高对比）
     match desc.theme_mode {
         PreviewThemeMode::Single(theme_kind) => {
@@ -1279,13 +1334,10 @@ pub fn render_settings_preview_card_with_assets(
         PreviewThemeMode::TriSplit => {
             let slice_clips = tri_split_clip_nodes(rect, card_radius);
             clips.extend_from_slice(&slice_clips);
-            for (slice_idx, theme_kind) in [
-                ThemeKind::Dark,
-                ThemeKind::Light,
-                ThemeKind::HighContrast,
-            ]
-            .into_iter()
-            .enumerate()
+            for (slice_idx, theme_kind) in
+                [ThemeKind::Dark, ThemeKind::Light, ThemeKind::HighContrast]
+                    .into_iter()
+                    .enumerate()
             {
                 emit_theme_foreground_layers(
                     desc,
@@ -1305,10 +1357,9 @@ pub fn render_settings_preview_card_with_assets(
             // 两条 1px 柔和垂直分割线，区分左黑 / 中白 / 右高对比三等分区域
             let divider_w = 1.0_f32.min(rect.width());
             let max_div_x = (rect.max().x - divider_w).max(rect.origin.x);
-            let div_x1 =
-                (rect.origin.x + rect.width() / 3.0 - 0.5).clamp(rect.origin.x, max_div_x);
-            let div_x2 = (rect.origin.x + rect.width() * (2.0 / 3.0) - 0.5)
-                .clamp(rect.origin.x, max_div_x);
+            let div_x1 = (rect.origin.x + rect.width() / 3.0 - 0.5).clamp(rect.origin.x, max_div_x);
+            let div_x2 =
+                (rect.origin.x + rect.width() * (2.0 / 3.0) - 0.5).clamp(rect.origin.x, max_div_x);
             for div_x in [div_x1, div_x2] {
                 push_rgba_solid(
                     Rect::new(div_x, rect.origin.y, divider_w, rect.height()),
@@ -1358,8 +1409,8 @@ pub fn render_settings_preview_card_with_assets(
             PreviewThemeMode::Single(ThemeKind::HighContrast)
         )
         && match desc.background_mode {
-            BackgroundMode::FollowDesktop => desc.backdrop_kind != BackdropPreference::None,
-            BackgroundMode::SolidColor => false,
+            BackgroundMode::None => desc.backdrop_kind != BackdropPreference::None,
+            BackgroundMode::SolidColor | BackgroundMode::LiveMotion => false,
             BackgroundMode::Picture | BackgroundMode::Slideshow | BackgroundMode::Video => {
                 background_blur_radius(desc.blur_strength) > 0.0
             }
@@ -1476,24 +1527,27 @@ mod tests {
     #[test]
     fn emits_valid_primitives_across_theme_kinds_background_modes_and_transparency() {
         let rect = preview_rect();
-        let mut expected_count = None;
+        let mut expected_base_count = None;
+        let mut expected_live_motion_count = None;
 
         for theme_kind in [ThemeKind::Light, ThemeKind::Dark, ThemeKind::HighContrast] {
             for mode in [
-                BackgroundMode::FollowDesktop,
+                BackgroundMode::None,
                 BackgroundMode::Picture,
                 BackgroundMode::SolidColor,
                 BackgroundMode::Slideshow,
+                BackgroundMode::LiveMotion,
                 BackgroundMode::Video,
             ] {
                 for transparency_enabled in [false, true] {
                     for surface_style in SurfaceStyle::ALL {
-                        let desc = SettingsPreviewCardDesc::new(theme_kind, Color::from_hex(0x00_78D4))
-                            .with_background_mode(mode)
-                            .with_solid_color(Color::from_hex(0x1F_3A5F))
-                            .with_transparency(transparency_enabled)
-                            .with_surface_style(surface_style)
-                            .with_backdrop_label("Windows desktop preview");
+                        let desc =
+                            SettingsPreviewCardDesc::new(theme_kind, Color::from_hex(0x00_78D4))
+                                .with_background_mode(mode)
+                                .with_solid_color(Color::from_hex(0x1F_3A5F))
+                                .with_transparency(transparency_enabled)
+                                .with_surface_style(surface_style)
+                                .with_backdrop_label("Windows desktop preview");
 
                         let out = emit_settings_preview_card(&desc, rect);
                         assert_bounds_inside(rect, &out);
@@ -1511,14 +1565,25 @@ mod tests {
                             }
                         }
 
-                        match expected_count {
-                            Some(count) => assert_eq!(out.primitives.len(), count),
-                            None => expected_count = Some(out.primitives.len()),
+                        if mode == BackgroundMode::LiveMotion {
+                            match expected_live_motion_count {
+                                Some(count) => assert_eq!(out.primitives.len(), count),
+                                None => expected_live_motion_count = Some(out.primitives.len()),
+                            }
+                        } else {
+                            match expected_base_count {
+                                Some(count) => assert_eq!(out.primitives.len(), count),
+                                None => expected_base_count = Some(out.primitives.len()),
+                            }
                         }
                     }
                 }
             }
         }
+        assert!(
+            expected_live_motion_count.unwrap() > expected_base_count.unwrap(),
+            "LiveMotion should emit analytic scene primitives above the base preview card"
+        );
     }
 
     #[test]
@@ -1596,7 +1661,7 @@ mod tests {
             rect,
         );
         let desktop = emit_settings_preview_card(
-            &SettingsPreviewCardDesc::default().with_background_mode(BackgroundMode::FollowDesktop),
+            &SettingsPreviewCardDesc::default().with_background_mode(BackgroundMode::None),
             rect,
         );
         // 索引 1 与 2 为装饰性柔光与几何波浪层。
@@ -1655,8 +1720,13 @@ mod tests {
             .with_backdrop_visual(PreviewBackdropVisual::StaticImage(AssetId(7)))
             .with_blurred_backdrop_asset(Some(AssetId(8)));
 
-        let static_out =
-            render_settings_preview_card_with_assets(&static_desc, rect, Some(&StubResolver), None, None);
+        let static_out = render_settings_preview_card_with_assets(
+            &static_desc,
+            rect,
+            Some(&StubResolver),
+            None,
+            None,
+        );
         assert_bounds_inside(rect, &static_out);
         let image_prims: Vec<_> = static_out
             .primitives
@@ -1710,9 +1780,10 @@ mod tests {
         use unbound_gpu::data::{PrimFlags, pack_rgba8, unpack_rgba8};
 
         let rect = preview_rect();
-        let desc = SettingsPreviewCardDesc::new(ThemeKind::HighContrast, Color::from_hex(0x00_78D4))
-            .with_transparency(true)
-            .with_surface_style(SurfaceStyle::Acrylic);
+        let desc =
+            SettingsPreviewCardDesc::new(ThemeKind::HighContrast, Color::from_hex(0x00_78D4))
+                .with_transparency(true)
+                .with_surface_style(SurfaceStyle::Acrylic);
         let out = emit_settings_preview_card(&desc, rect);
         assert_bounds_inside(rect, &out);
         assert!(out.clips.is_empty());
@@ -1767,13 +1838,8 @@ mod tests {
             .with_backdrop_visual(PreviewBackdropVisual::StaticImage(AssetId(11)))
             .with_blurred_backdrop_asset(Some(AssetId(12)));
 
-        let out = render_settings_preview_card_with_assets(
-            &desc,
-            rect,
-            Some(&StubResolver),
-            None,
-            None,
-        );
+        let out =
+            render_settings_preview_card_with_assets(&desc, rect, Some(&StubResolver), None, None);
         assert_bounds_inside(rect, &out);
 
         // 局部裁剪表严格包含 3 个水平三等分节点（左黑 / 中白 / 右高对比）。
@@ -1840,10 +1906,16 @@ mod tests {
         let dark_rgb = unpack_rgba8(out.payloads[dark_win.extra_payload_idx as usize].extra);
         let light_rgb = unpack_rgba8(out.payloads[light_win.extra_payload_idx as usize].extra);
         let hc_rgb = unpack_rgba8(out.payloads[hc_win.extra_payload_idx as usize].extra);
-        assert!(light_rgb[0] > dark_rgb[0], "Light slice should be brighter than Dark slice");
+        assert!(
+            light_rgb[0] > dark_rgb[0],
+            "Light slice should be brighter than Dark slice"
+        );
         assert_eq!(hc_rgb, [0, 0, 0, 255]);
         assert!((hc_win.opacity() - 1.0).abs() < 0.01);
-        assert_eq!(hc_border.border_token_or_tex, pack_rgba8([255, 255, 255, 255]));
+        assert_eq!(
+            hc_border.border_token_or_tex,
+            pack_rgba8([255, 255, 255, 255])
+        );
 
         // 校验两条 1px 垂直分割线存在且位于 1/3 与 2/3 边界附近。
         let dividers: Vec<_> = out
@@ -1875,12 +1947,14 @@ mod tests {
         use crate::settings_preview_card::PreviewThemeMode;
 
         let rect = preview_rect();
-        let mut expected = None;
+        let mut expected_base = None;
+        let mut expected_live_motion = None;
         for mode in [
-            BackgroundMode::FollowDesktop,
+            BackgroundMode::None,
             BackgroundMode::Picture,
             BackgroundMode::SolidColor,
             BackgroundMode::Slideshow,
+            BackgroundMode::LiveMotion,
             BackgroundMode::Video,
         ] {
             for transparency in [false, true] {
@@ -1893,13 +1967,24 @@ mod tests {
                     let out = emit_settings_preview_card(&desc, rect);
                     assert_bounds_inside(rect, &out);
                     assert_eq!(out.clips.len(), 3);
-                    match expected {
-                        Some(count) => assert_eq!(out.primitives.len(), count),
-                        None => expected = Some(out.primitives.len()),
+                    if mode == BackgroundMode::LiveMotion {
+                        match expected_live_motion {
+                            Some(count) => assert_eq!(out.primitives.len(), count),
+                            None => expected_live_motion = Some(out.primitives.len()),
+                        }
+                    } else {
+                        match expected_base {
+                            Some(count) => assert_eq!(out.primitives.len(), count),
+                            None => expected_base = Some(out.primitives.len()),
+                        }
                     }
                 }
             }
         }
+        assert!(
+            expected_live_motion.unwrap() > expected_base.unwrap(),
+            "LiveMotion tri-split should emit analytic scene primitives above the base preview card"
+        );
     }
 
     #[test]
@@ -1934,7 +2019,7 @@ mod tests {
         ];
         for (theme_kind, expected_rgba) in expected_neutrals {
             let desc = SettingsPreviewCardDesc::new(theme_kind, Color::from_hex(0x00_78D4))
-                .with_background_mode(BackgroundMode::FollowDesktop)
+                .with_background_mode(BackgroundMode::None)
                 .with_backdrop_kind(BackdropPreference::None)
                 .with_solid_color(Color::from_hex(0xFF_00AA))
                 .with_scrim_strength(0.9)
@@ -1955,7 +2040,9 @@ mod tests {
             assert_eq!(out.primitives[2].opacity(), 0.0);
             assert!((out.primitives[6].opacity() - 1.0).abs() < 0.01);
             assert!(
-                !out.primitives.iter().any(|p| p.prim_type() == PrimType::Image),
+                !out.primitives
+                    .iter()
+                    .any(|p| p.prim_type() == PrimType::Image),
                 "FollowDesktop + Backdrop=None must not emit desktop/blurred image primitives"
             );
         }
@@ -2017,7 +2104,12 @@ mod tests {
         );
         let bg_payload = base.payloads[base.primitives[0].extra_payload_idx as usize];
         assert_eq!(unpack_rgba8(bg_payload.extra), [0x1F, 0x3A, 0x5F, 255]);
-        assert!(!base.primitives.iter().any(|p| p.prim_type() == PrimType::Image));
+        assert!(
+            !base
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::Image)
+        );
         assert_eq!(base.primitives, varied.primitives);
         assert_eq!(base.payloads, varied.payloads);
     }

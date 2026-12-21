@@ -256,9 +256,7 @@ fn input_dropdown_footer_hides_caption_when_shortcuts_present_and_moves_it_to_po
 
 #[test]
 fn embedded_widget_output_text_ctx_emitter_preserves_constant_slot_and_nested_overlay() {
-    use unbound_widgets::{
-        WidgetOutput, emit_shortcut_hint_popover_into_output_with_text_ctx,
-    };
+    use unbound_widgets::{WidgetOutput, emit_shortcut_hint_popover_into_output_with_text_ctx};
 
     let trigger_rect = Rect::new(210.0, 220.0, 28.0, 28.0);
     let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);

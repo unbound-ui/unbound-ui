@@ -7,7 +7,7 @@ use unbound_app::{AlertDialogAction, AlertFocus, StandardAlertDialog, ViewBuilde
 use unbound_gpu::data::{
     BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
 };
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{CursorKind, HitLayer, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_settings_core::SettingsStore;
 use unbound_theme::Token;
@@ -19,7 +19,7 @@ use unbound_widgets::{
 };
 
 use super::SettingsViewConfig;
-use super::header::builtin_module_section_title;
+use super::header::builtin_module_display_title;
 use super::keys::{
     SETTINGS_MCP_REMOTE_CANCEL_KEY, SETTINGS_MCP_REMOTE_DIALOG_KEY, SETTINGS_MCP_REMOTE_OK_KEY,
     SETTINGS_MCP_UI_CONTROL_CANCEL_KEY, SETTINGS_MCP_UI_CONTROL_DIALOG_KEY,
@@ -152,7 +152,7 @@ impl UiWidget for HexColorSwatchWidget {
         primitives.push(selection);
 
         let hit = (!control.disabled).then(|| {
-            HitRegion::new(node, 1, u32::from(z), rect)
+            HitRegion::new(node, HitLayer::Flow, u32::from(z), rect)
                 .with_shape(Shape::Rounded {
                     radii: [radius; 4],
                     corner_n: 2.0,
@@ -351,7 +351,7 @@ impl<W: UiWidget> UiWidget for DisabledAwareWidget<W> {
                     .max()
                     .unwrap_or(0);
                 out.hit = Some(
-                    HitRegion::new(node, 1, z, rect)
+                    HitRegion::new(node, HitLayer::Flow, z, rect)
                         .with_shape(Shape::Rect)
                         .with_cursor(CursorKind::Default),
                 );
@@ -410,7 +410,7 @@ pub fn render_overlays(
     if let Some(domain) = view_state.reset_confirm_domain() {
         let domain_owned = domain.to_owned();
         let domain_display = BuiltinSettingsModule::from_id(domain)
-            .map(|builtin| builtin_module_section_title(builtin, &strings, config.locale))
+            .map(|builtin| builtin_module_display_title(builtin, &strings, config.locale))
             .unwrap_or(domain);
         let title = strings.format_dialog_reset_domain_title(domain_display);
         view.unscoped(|ui| {

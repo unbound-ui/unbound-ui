@@ -12,7 +12,7 @@ use crate::make_blur_darken_primitive;
 use crate::push_resolved_widget_output;
 use crate::record_texture_blur_request;
 use crate::resolve_tiling_viewport;
-use crate::{CustomLayoutEmitContext, CustomViewportFrameEntry, CustomViewportNodePolicy};
+use crate::{CustomLayoutEmitContext, CustomViewportFrameEntry};
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::GpuPayload;
@@ -944,15 +944,6 @@ impl<A: Application> AppRuntime<A> {
                 raster_scale,
                 self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
             );
-            self.custom_viewport_nodes.insert(
-                entry.key,
-                CustomViewportNodePolicy {
-                    viewport_id: *viewport_id,
-                    interactive: *interactive,
-                    suppress_middle_auto_scroll: *suppress_middle_auto_scroll,
-                    consume_wheel: *consume_wheel,
-                },
-            );
             self.custom_viewport_last_entries
                 .push(CustomViewportFrameEntry {
                     viewport_id: *viewport_id,
@@ -1080,7 +1071,11 @@ mod preview_video_blur_tests {
         assert!(resolve_preview_video_blur_radius(&blurred_video) > 0.0);
 
         // 非自定义媒体模式即使设置 blur_strength 也不触发模糊请求。
-        for non_media in [BackgroundMode::FollowDesktop, BackgroundMode::SolidColor] {
+        for non_media in [
+            BackgroundMode::None,
+            BackgroundMode::SolidColor,
+            BackgroundMode::LiveMotion,
+        ] {
             let desc = blurred_video.clone().with_background_mode(non_media);
             assert_eq!(resolve_preview_video_blur_radius(&desc), 0.0);
         }

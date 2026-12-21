@@ -355,7 +355,7 @@ fn render_updates_more_options_section(
 
             sec.toggle_card(
                 mix_key(mod_key, 0x43),
-                SettingsIconSlot::fluent(FluentIcon::Rocket),
+                SettingsIconSlot::fluent(FluentIcon::Package),
                 strings.updates_apply_on_exit_label,
                 apply_on_exit_desc,
                 |right, _| {
@@ -442,7 +442,7 @@ pub(super) fn render_updates_module(
             strings.updates_status_staging,
         ),
         UpdatePhaseState::ReadyToRestart { .. } => (
-            SettingsIconSlot::status_ok(WidgetIcon::fluent(FluentIcon::Rocket)),
+            SettingsIconSlot::status_ok(WidgetIcon::fluent(FluentIcon::Refresh)),
             strings.updates_status_ready_restart,
         ),
         UpdatePhaseState::Failed { .. } => (

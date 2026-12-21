@@ -1266,15 +1266,6 @@ impl core::fmt::Debug for CustomLayoutEmitter {
     }
 }
 
-/// 通用外部 GPU 视口节点在运行时的声明式输入仲裁策略。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CustomViewportNodePolicy {
-    pub viewport_id: unbound_gpu::ViewportId,
-    pub interactive: bool,
-    pub suppress_middle_auto_scroll: bool,
-    pub consume_wheel: bool,
-}
-
 /// 滚动裁剪与平移作用域的装箱规格载荷（压缩 `WidgetSpec` 枚举体积）。
 #[derive(Clone, Debug)]
 pub struct ScrollScopeBeginSpec {
@@ -1566,6 +1557,12 @@ pub enum WidgetSpec {
     OpaqueSurfaceScopeBegin,
     /// 结束最内层不透明表面作用域。
     OpaqueSurfaceScopeEnd,
+    /// 开启红框投影骨架作用域（覆盖延迟 `layout_pending` 发射阶段）。
+    RedactionScopeBegin {
+        mode: unbound_widgets::RedactionMode,
+    },
+    /// 结束最内层红框投影骨架作用域。
+    RedactionScopeEnd,
     /// 弹层滑出动效作用域起始（由 [`crate::overlay_motion::OverlayMotionRuntime`] 统一采样并注入裁剪/平移/淡入）。
     PopupSlideScopeBegin {
         panel_key: u64,

@@ -23,7 +23,7 @@
 
 2. **三段式权威侧栏骨架与 `Composite` 声明式渲染补洞（`#2507`）**：
    - **`Experience`（固定顺序）**：`Custom("general")`（复合 `Appearance + Background + Display`）→ `Language`。
-   - **`App`（白名单能力开关 + 宿主分组）**：按框架权威顺序开启可选通用模块（`workspace`、`input_and_search`、`shortcuts`、`storage`、`mcp`、`system_and_permissions`），宿主独有业务分组继续通过 `register_app_group` 挂载于此区。
+   - **`App`（白名单能力开关 + 宿主分组）**：按框架权威顺序开启可选通用模块（`workspace`、`input_and_search`、`shortcuts`、`storage`、`mcp`、`system_and_permissions`），宿主独有业务模块通过 `register_module_in_zone(SettingsSidebarZone::App, ...)` 扁平挂载于此区（`register_app_group` 静态分组头 API 已于 2026-12-20 扁平侧栏重构中移除）。
    - **`System`（固定收口顺序）**：`Network` → `PromptsAndBehavior` → 可选 `Diagnostics` → 可选 `Installation` → `Updates`（置底）。
    - 补齐 `crates/unbound-settings/src/view/header.rs` 中 `Composite` 分支对 `render_declarative_module_definitions` 的调用，并确保不与内置子模块重复渲染。
    - `register_extra_items(BuiltinSettingsModule::Appearance, ...)` 在平铺单模块不存在时自动路由至包含该内置模块的复合模块 `general`。

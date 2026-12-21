@@ -18,8 +18,7 @@ mod session_tests;
 use std::any::Any;
 
 use unbound_input::{
-    ActivationPolicy, F6Result, FocusId, InputChord, InputRoutingSnapshot, InputRoutingStage,
-    ShortcutInputEvent,
+    ActivationPolicy, F6Result, FocusId, InputChord, InputRoutingStage, ShortcutInputEvent,
 };
 use unbound_math::Vec2;
 use unbound_widgets::{ContextMenuKeyAction, ContextMenuState, WidgetIntent};
@@ -793,7 +792,7 @@ impl<A: Application> AppRuntime<A> {
         self.sync_performance_commands_from_ctx();
         let no_mods = !modifiers.ctrl && !modifiers.shift && !modifiers.alt && !modifiers.meta;
 
-        // ── 统一十级全序路由管线计划（由 InputArbiter::plan_key 委托 InputRoutingPipeline::plan 生成）──
+        // ── 统一十级全序路由管线计划（由单一快照函数与 InputRoutingPipeline::plan 生成）──
         let text_input_active = self.ctx.is_text_input_active();
         let hotkey_recording = self.ctx.focused_raw().is_some_and(|fk| {
             self.widget_state
@@ -804,37 +803,16 @@ impl<A: Application> AppRuntime<A> {
         let engine_transient_active = hotkey_recording
             || (pressed
                 && key == AppKey::Escape
-                && (self.external_drag_hover_active
+                && (self.exploded_view.is_active()
+                    || self.external_drag_hover_active
                     || self.managed_external_drag_hud.is_some()
                     || self.pending_path_picker_drop.is_some()
                     || self.auto_scroll.is_some()
                     || self.drag_arbitrator.is_active()
                     || self.drag_guard.is_dragging()));
         let shortcuts_active = !self.shortcut_engine.bindings().is_empty();
-        let shortcut_exempt_in_text_input = !InputArbiter::should_block_shortcut_in_text_input(
-            text_input_active,
-            key,
-            modifiers,
-            false,
-        );
-        let routing_snapshot = InputRoutingSnapshot {
-            engine_transient_active,
-            modal_trap_active: self.focus.active_modal_scope().is_some(),
-            modal_absorbs_escape: self.overlays.top_modal_node().is_some(),
-            ime_preedit_active: self.ctx.ime_preedit_active,
-            overlay_layer_active: !self.overlays.stack().entries().is_empty(),
-            overlay_escape_dismissible: self.overlays.top_escape_dismissible_layer().is_some(),
-            widget_command_active: self.ctx.focused_raw().is_some()
-                && shortcuts_active
-                && !InputArbiter::is_l0_widget_command_blocked(
-                    text_input_active,
-                    self.ctx.ime_preedit_active,
-                    key,
-                    modifiers,
-                ),
-            text_input_focused: text_input_active,
-            focused_control_active: self.ctx.focused_raw().is_some(),
-            scope_capture_active: resolve_step35_key_capture(
+        let scope_capture_hit = if pressed {
+            resolve_step35_key_capture(
                 self.collector.focus_tree(),
                 self.ctx.focused_id(),
                 self.focus.active_modal_scope(),
@@ -843,21 +821,29 @@ impl<A: Application> AppRuntime<A> {
                 text_input_active,
                 self.ctx.ime_preedit_active,
             )
-            .is_some(),
-            nav_or_roving_active: InputArbiter::framework_tab_key(key, modifiers).is_some()
-                || InputArbiter::framework_f6_backwards(key, modifiers).is_some()
-                || InputArbiter::framework_roving_key(key, modifiers).is_some()
-                || InputArbiter::is_context_menu_key(key, modifiers),
-            shortcut_scope_active: shortcuts_active,
-            shortcut_exempt_in_text_input,
+        } else {
+            None
         };
+        let routing_snapshot = crate::input_arbiter::build_key_routing_snapshot(
+            engine_transient_active,
+            self.focus.active_modal_scope().is_some(),
+            self.overlays.top_modal_node().is_some(),
+            self.ctx.ime_preedit_active,
+            !self.overlays.stack().entries().is_empty(),
+            self.overlays.top_escape_dismissible_layer().is_some(),
+            text_input_active,
+            self.ctx.focused_raw().is_some(),
+            scope_capture_hit.is_some(),
+            shortcuts_active,
+            key,
+            modifiers,
+        );
         let routing_plan = InputArbiter::plan_key(&routing_snapshot, key, modifiers);
-        let plan_allows_stage = |stage: InputRoutingStage| {
-            routing_plan.primary == stage || routing_plan.fallback_chain.contains(&stage)
-        };
 
         // ── 第 1 级（EngineTransient）：瞬态交互安全逃生与快捷键录制 ──
-        if let Some(exploded_flags) = self.handle_exploded_escape(key, pressed) {
+        if routing_plan.allows_stage(InputRoutingStage::EngineTransient)
+            && let Some(exploded_flags) = self.handle_exploded_escape(key, pressed)
+        {
             return (exploded_flags, true);
         }
         if pressed
@@ -887,13 +873,7 @@ impl<A: Application> AppRuntime<A> {
             self.mark(flags);
             return (flags, true);
         }
-        let hotkey_recording = self.ctx.focused_raw().is_some_and(|fk| {
-            self.widget_state
-                .borrow()
-                .get::<unbound_widgets::HotkeyInputState>(fk)
-                .is_some_and(|st| st.recording)
-        });
-        if hotkey_recording {
+        if routing_plan.allows_stage(InputRoutingStage::EngineTransient) && hotkey_recording {
             if let Some(focused_key) = self.ctx.focused_raw() {
                 self.ctx.event_target = Some(focused_key);
                 let outcome = self.dispatch_outcome(AppEvent::Key {
@@ -908,8 +888,11 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // ── 第 2 级：IME 组合态保护（preedit 非空时独占 Esc/Enter/方向键/字符键）──
-        if self.ctx.ime_preedit_active && InputArbiter::is_ime_exclusive_key(key, modifiers) {
+        // ── 第 3 级（ImeCapture）：IME 组合态保护（preedit 非空时独占 Esc/Enter/方向键/字符键）──
+        if routing_plan.allows_stage(InputRoutingStage::ImeCapture)
+            && self.ctx.ime_preedit_active
+            && InputArbiter::is_ime_exclusive_key(key, modifiers)
+        {
             if pressed && key == AppKey::Escape {
                 let ime_flags = self.ime(ImeUpdate {
                     cancelled: true,
@@ -944,9 +927,12 @@ impl<A: Application> AppRuntime<A> {
             return (flags, true);
         }
 
-        // ── 第 2.5 级：顶层浮层键盘会话（OverlayKeyboardSession：ContextMenu / Select / Combobox）──
+        // ── 第 4 级（OverlaySession / ModalTrap）：顶层浮层键盘会话（ContextMenu / Select / Combobox）──
+        let plan_allows_overlay_or_modal = routing_plan
+            .allows_stage(InputRoutingStage::OverlaySession)
+            || routing_plan.allows_stage(InputRoutingStage::ModalTrap);
         // 上下文菜单嵌入式滑块行优先处理左右方向键步进。
-        if pressed && matches!(key, AppKey::Left | AppKey::Right) {
+        if plan_allows_overlay_or_modal && pressed && matches!(key, AppKey::Left | AppKey::Right) {
             let direction = if key == AppKey::Right { 1 } else { -1 };
             if let Some(slider_dirty) = self.try_step_focused_context_menu_slider(direction) {
                 flags = flags.merge(slider_dirty);
@@ -1258,7 +1244,8 @@ impl<A: Application> AppRuntime<A> {
             unbound_input::ShortcutMatch<unbound_input::CommandId>,
         > = Vec::new();
 
-        if let Some(focused_key) = active_step3_focus
+        if routing_plan.allows_stage(InputRoutingStage::WidgetCommand)
+            && let Some(focused_key) = active_step3_focus
             && !self.shortcut_engine.bindings().is_empty()
             && !InputArbiter::is_l0_widget_command_blocked(
                 text_input_active,
@@ -1333,11 +1320,13 @@ impl<A: Application> AppRuntime<A> {
             step28_active_stack = Some(active_stack);
         }
 
-        // ── 第 3 级：文本编辑保护与聚焦节点冒泡（聚焦节点 → 祖先链，支持 Propagation::Stop）──
+        // ── 第 6 级（FocusedControl）：文本编辑保护与聚焦节点冒泡（聚焦节点 → 祖先链，支持 Propagation::Stop）──
         let mut stopped = false;
         let mut dispatched_to_app = false;
         let mut visited_in_step3: Vec<u64> = Vec::new();
-        if let Some(focused_key) = active_step3_focus {
+        if routing_plan.allows_stage(InputRoutingStage::FocusedControl)
+            && let Some(focused_key) = active_step3_focus
+        {
             dispatched_to_app = true;
             let path = self.ancestors_of(focused_key);
             let mut trace = BubbleTrace::new("Key", self.inspector.enabled());
@@ -1369,17 +1358,10 @@ impl<A: Application> AppRuntime<A> {
             return (flags, true);
         }
 
-        // ── 第 3.5 级：祖先 FocusScope 链由内向外检查 KeyCapturePolicy 作用域让渡契约 ──
+        // ── 第 7 级（ScopeCapture）：祖先 FocusScope 链由内向外检查 KeyCapturePolicy 作用域让渡契约 ──
         if pressed
-            && let Some(capture_target) = resolve_step35_key_capture(
-                self.collector.focus_tree(),
-                self.ctx.focused_id(),
-                self.focus.active_modal_scope(),
-                key,
-                modifiers,
-                text_input_active,
-                self.ctx.ime_preedit_active,
-            )
+            && routing_plan.allows_stage(InputRoutingStage::ScopeCapture)
+            && let Some(capture_target) = scope_capture_hit
         {
             let scope_key = capture_target.scope_id.raw();
             if !visited_in_step3.contains(&scope_key) {
@@ -1440,7 +1422,8 @@ impl<A: Application> AppRuntime<A> {
             return (flags, false);
         }
 
-        // ── 第 4 级：L1 框架托管导航、浮层 Esc 与声明式 ActivationPolicy 激活 ──
+        // ── 第 8 级（NavOrRoving）：L1 框架托管导航、浮层 Esc 与声明式 ActivationPolicy 激活 ──
+        let plan_allows_nav = routing_plan.allows_stage(InputRoutingStage::NavOrRoving);
         if pressed {
             // 4a. 严格三段降级 Esc：顶层强模态硬吞没 / 可关闭浮层退栈 → Scale OSD；无浮层时绝不擅自 blur()。
             if key == AppKey::Escape {
@@ -1483,7 +1466,9 @@ impl<A: Application> AppRuntime<A> {
             }
 
             // 4b. Tab / Shift+Tab（严格要求 !ctrl && !alt && !meta）强制消费短路。
-            if let Some(focus_key) = InputArbiter::framework_tab_key(key, modifiers) {
+            if (plan_allows_nav || plan_allows_overlay_or_modal)
+                && let Some(focus_key) = InputArbiter::framework_tab_key(key, modifiers)
+            {
                 let changed = self
                     .focus
                     .handle_key(self.collector.focus_tree(), focus_key);
@@ -1521,7 +1506,9 @@ impl<A: Application> AppRuntime<A> {
             }
 
             // 4c. F6 / Shift+F6 区域循环（模态强隔离 + 非模态 Landmark 自适应）。
-            if let Some(backwards) = InputArbiter::framework_f6_backwards(key, modifiers) {
+            if (plan_allows_nav || plan_allows_overlay_or_modal)
+                && let Some(backwards) = InputArbiter::framework_f6_backwards(key, modifiers)
+            {
                 match self.focus.handle_f6(self.collector.focus_tree(), backwards) {
                     F6Result::Moved(fc) => {
                         self.record_perf_monitor_return_focus(fc.from, fc.to);
@@ -1647,7 +1634,9 @@ impl<A: Application> AppRuntime<A> {
             }
 
             // 4d. Shift+F10 / ContextMenu 键盘触发上下文菜单事件（与鼠标右键共享回退 helper）。
-            if InputArbiter::is_context_menu_key(key, modifiers) {
+            if (plan_allows_nav || routing_plan.allows_stage(InputRoutingStage::ShortcutScope))
+                && InputArbiter::is_context_menu_key(key, modifiers)
+            {
                 if let Some(focused_key) = self.ctx.focused_raw() {
                     let pos = self.widget_rect(focused_key).map_or(self.ctx.pointer, |r| {
                         Vec2::new(r.origin.x + r.size.x * 0.5, r.origin.y + r.size.y * 0.5)
@@ -1673,7 +1662,9 @@ impl<A: Application> AppRuntime<A> {
             }
 
             // 4e. RovingPolicy 方向键 / Home / End 组内漫游（区分 FollowFocus 与 ManualActivate）。
-            if let Some(rk) = InputArbiter::framework_roving_key(key, modifiers) {
+            if (plan_allows_nav || plan_allows_overlay_or_modal)
+                && let Some(rk) = InputArbiter::framework_roving_key(key, modifiers)
+            {
                 if let Some(changed) = self.focus.handle_roving(self.collector.focus_tree(), rk) {
                     let follow_decision = evaluate_roving_follow_focus(
                         self.collector.focus_tree(),
@@ -1872,6 +1863,7 @@ impl<A: Application> AppRuntime<A> {
         // 4h. 最近可滚祖先 `ScrollableArea` 的键盘翻页（`PageUp`/`PageDown` = 0.85 * viewport、`Home`/`End`）。
         if pressed
             && !text_input_active
+            && (plan_allows_nav || plan_allows_overlay_or_modal)
             && let Some(page_action) = classify_scroll_page_key(key, modifiers)
             && let Some(scroll_dirty) = self.try_scroll_nearest_ancestor(page_action)
         {
@@ -1881,7 +1873,7 @@ impl<A: Application> AppRuntime<A> {
         }
 
         if pressed {
-            // ── 第 5 级：作用域局部快捷键（沿 FocusScope 祖先链由内向外）→ 全局快捷键 ──
+            // ── 第 9 级（ShortcutScope）：作用域局部快捷键（沿 FocusScope 祖先链由内向外）→ 全局快捷键 ──
             if step28_shortcut_evaluated {
                 if !step28_unconsumed_matches.is_empty() {
                     let active_stack = step28_active_stack
@@ -1899,7 +1891,8 @@ impl<A: Application> AppRuntime<A> {
             } else {
                 let legacy_chord = key.chord(modifiers);
                 let input_chord = InputChord::from(legacy_chord);
-                let shortcut_blocked_by_plan = !plan_allows_stage(InputRoutingStage::ShortcutScope)
+                let shortcut_blocked_by_plan = !routing_plan
+                    .allows_stage(InputRoutingStage::ShortcutScope)
                     || (routing_plan.primary == InputRoutingStage::FocusedControl
                         && routing_plan.blocks_text_fallback);
                 if shortcuts_active && !self.ctx.ime_preedit_active && !shortcut_blocked_by_plan {
@@ -1961,7 +1954,7 @@ impl<A: Application> AppRuntime<A> {
         // 当焦点位于停靠态 DevTools 内部时，未消费按键严禁泄漏至宿主应用。
         let blocked_by_modal = self.overlays.is_modal_active();
         let block_unfocused_key = self.window_content_overlay.blocks_unfocused_keys();
-        let hard_blocked_by_plan = !plan_allows_stage(InputRoutingStage::AppFallback);
+        let hard_blocked_by_plan = !routing_plan.allows_stage(InputRoutingStage::AppFallback);
         if !dispatched_to_app
             && !blocked_by_modal
             && !focused_in_devtools

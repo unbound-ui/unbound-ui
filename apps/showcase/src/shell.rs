@@ -7017,9 +7017,8 @@ fn draw_editor_menu(
     use unbound_input::KeyDisplayDialect;
     use unbound_widgets::kbd::{KbdSize, KbdVariant};
     use unbound_widgets::menu::{
-        MENU_LAYER, MENU_PANEL_PADDING, MenuItemRenderRow, MenuState,
-        arbitrate_row_shortcut_aligned, emit_menu_with_rows, measure_shortcut_column_width,
-        menu_item_node,
+        MENU_PANEL_PADDING, MenuItemRenderRow, MenuState, arbitrate_row_shortcut_aligned,
+        emit_menu_with_rows, measure_shortcut_column_width, menu_item_node,
     };
     use unbound_widgets::shortcut_hint::{ShortcutHintDesc, emit_shortcut_hint_with_shaper};
 
@@ -7161,7 +7160,7 @@ fn draw_editor_menu(
                 popover_key,
                 &popover_desc,
                 footer_popover,
-                MENU_LAYER,
+                unbound_input::HitLayer::TransientPopup,
                 row_z,
                 &mut output,
                 Some(&mut text_ctx),
@@ -7190,7 +7189,7 @@ fn draw_editor_menu(
     for hit in &mut output.sub_hits {
         if let Some(&(target_node, _)) = key_map.get(&hit.node) {
             hit.node = target_node;
-            hit.layer = MENU_LAYER;
+            hit.layer = unbound_input::HitLayer::TransientPopup;
         }
     }
     for (sub_key, a11y) in &mut output.sub_a11y {
@@ -7219,7 +7218,7 @@ fn draw_editor_menu(
             output.sub_hits.push(
                 unbound_input::HitRegion::new(
                     target_node,
-                    MENU_LAYER,
+                    unbound_input::HitLayer::TransientPopup,
                     u32::from(desc.z).saturating_add(1),
                     row,
                 )
@@ -9570,7 +9569,7 @@ fn emit_showcase_search_overlay(
                 SEARCH_CLEAR_HISTORY_NODE,
                 unbound_input::HitRegion::new(
                     SEARCH_CLEAR_HISTORY_NODE,
-                    unbound_input::PORTAL_LAYER,
+                    unbound_input::HitLayer::TransientPopup,
                     3,
                     clear_rect,
                 )
@@ -9608,7 +9607,7 @@ fn emit_showcase_search_overlay(
         .hits
         .into_iter()
         .map(|mut hit| {
-            hit.layer = unbound_input::PORTAL_LAYER;
+            hit.layer = unbound_input::HitLayer::TransientPopup;
             hit
         })
         .collect();

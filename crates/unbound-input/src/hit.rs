@@ -319,6 +319,49 @@ impl Shape {
     }
 }
 
+/// 命中区域的输入路由策略位，随 [`HitRegion`] 内聚存储以消除旁路策略哈希查表。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct HitPolicyFlags(u8);
+
+impl HitPolicyFlags {
+    /// 空策略（默认行为）。
+    pub const NONE: Self = Self(0);
+    /// 滚轮命中该区域时直接消费滚轮，阻止继续向父级滚动容器冒泡。
+    pub const CONSUME_WHEEL: Self = Self(1 << 0);
+    /// 中键按下命中该区域时抑制默认的中键自动滚动。
+    pub const SUPPRESS_MIDDLE_AUTO_SCROLL: Self = Self(1 << 1);
+    /// 滚轮命中该区域时优先向该节点派发 `Wheel` 事件，支持应用层编程式停止冒泡或消费滚轮。
+    pub const PRE_DISPATCH_WHEEL: Self = Self(1 << 2);
+
+    /// 返回底层位掩码。
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// 是否包含指定策略位组合。
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// 返回按 `enabled` 开启或清除指定策略位后的新值。
+    #[must_use]
+    pub const fn with(self, other: Self, enabled: bool) -> Self {
+        if enabled {
+            Self(self.0 | other.0)
+        } else {
+            Self(self.0 & !other.0)
+        }
+    }
+
+    /// 返回两个策略位集合的并集。
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
 /// 单个可拾取表面区域。
 #[derive(Clone, Debug, PartialEq)]
 pub struct HitRegion {
@@ -350,6 +393,8 @@ pub struct HitRegion {
     pub block_ancestor_hover: bool,
     /// 爆炸视图中的压实逻辑层级编号（常规 2D 模式下保持默认 `0`）。
     pub exploded_layer: u16,
+    /// 滚轮消费与中键自动滚动抑制等输入路由策略位（默认 [`HitPolicyFlags::NONE`]）。
+    pub policy: HitPolicyFlags,
 }
 
 impl HitRegion {
@@ -369,6 +414,7 @@ impl HitRegion {
             receive_ancestor_hover: false,
             block_ancestor_hover: false,
             exploded_layer: 0,
+            policy: HitPolicyFlags::NONE,
         }
     }
 
@@ -452,6 +498,57 @@ impl HitRegion {
     pub fn with_exploded_layer(mut self, layer: u16) -> Self {
         self.exploded_layer = layer;
         self
+    }
+
+    /// 整体设置输入路由策略位。
+    #[must_use]
+    pub const fn with_policy(mut self, policy: HitPolicyFlags) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// 声明滚轮命中该区域时是否直接消费滚轮并阻止继续冒泡。
+    #[must_use]
+    pub const fn with_consume_wheel(mut self, enabled: bool) -> Self {
+        self.policy = self.policy.with(HitPolicyFlags::CONSUME_WHEEL, enabled);
+        self
+    }
+
+    /// 声明中键按下命中该区域时是否抑制默认中键自动滚动。
+    #[must_use]
+    pub const fn with_suppress_middle_auto_scroll(mut self, enabled: bool) -> Self {
+        self.policy = self
+            .policy
+            .with(HitPolicyFlags::SUPPRESS_MIDDLE_AUTO_SCROLL, enabled);
+        self
+    }
+
+    /// 声明滚轮命中该区域时是否优先向该节点派发 `Wheel` 事件。
+    #[must_use]
+    pub const fn with_pre_dispatch_wheel(mut self, enabled: bool) -> Self {
+        self.policy = self
+            .policy
+            .with(HitPolicyFlags::PRE_DISPATCH_WHEEL, enabled);
+        self
+    }
+
+    /// 滚轮命中该区域时是否直接消费滚轮。
+    #[must_use]
+    pub const fn consumes_wheel(&self) -> bool {
+        self.policy.contains(HitPolicyFlags::CONSUME_WHEEL)
+    }
+
+    /// 中键按下命中该区域时是否抑制默认中键自动滚动。
+    #[must_use]
+    pub const fn suppresses_middle_auto_scroll(&self) -> bool {
+        self.policy
+            .contains(HitPolicyFlags::SUPPRESS_MIDDLE_AUTO_SCROLL)
+    }
+
+    /// 滚轮命中该区域时是否优先向该节点派发 `Wheel` 事件。
+    #[must_use]
+    pub const fn pre_dispatches_wheel(&self) -> bool {
+        self.policy.contains(HitPolicyFlags::PRE_DISPATCH_WHEEL)
     }
 
     /// 对单个点执行粗筛 + 精测。
@@ -794,8 +891,10 @@ mod tests {
 
     #[test]
     fn explicit_order_overrides_registration_position_within_same_layer_and_z() {
-        let higher_order = HitRegion::new(1, HitLayer::Flow, 5, rect(0.0, 0.0, 10.0, 10.0)).with_order(20);
-        let lower_order = HitRegion::new(u64::MAX, HitLayer::Flow, 5, rect(0.0, 0.0, 10.0, 10.0)).with_order(10);
+        let higher_order =
+            HitRegion::new(1, HitLayer::Flow, 5, rect(0.0, 0.0, 10.0, 10.0)).with_order(20);
+        let lower_order =
+            HitRegion::new(u64::MAX, HitLayer::Flow, 5, rect(0.0, 0.0, 10.0, 10.0)).with_order(10);
 
         let forward = vec![higher_order.clone(), lower_order.clone()];
         let backward = vec![lower_order, higher_order];
@@ -941,7 +1040,12 @@ mod tests {
         assert_eq!(DEBUG_LAYER.as_u8(), 255);
         let regions = vec![
             HitRegion::new(1, UI_LAYER, u32::MAX, rect(0.0, 0.0, 100.0, 100.0)),
-            HitRegion::new(2, HitLayer::TransientPopup, u32::MAX, rect(0.0, 0.0, 100.0, 100.0)),
+            HitRegion::new(
+                2,
+                HitLayer::TransientPopup,
+                u32::MAX,
+                rect(0.0, 0.0, 100.0, 100.0),
+            ),
             HitRegion::new(3, DEBUG_LAYER, 0, rect(0.0, 0.0, 100.0, 100.0)),
         ];
         assert_eq!(pick(&regions, Vec2::new(50.0, 50.0)).unwrap().node, 3);
@@ -966,8 +1070,8 @@ mod tests {
         let xiaomi = HitRegion::new(3, HitLayer::Flow, 0, bounds)
             .with_shape(Shape::superellipse([r; 4], CORNER_N_XIAOMI));
         let round = HitRegion::new(4, HitLayer::Flow, 0, bounds).with_shape(Shape::rounded([r; 4]));
-        let bevel =
-            HitRegion::new(5, HitLayer::Flow, 0, bounds).with_shape(Shape::superellipse([r; 4], CORNER_N_BEVEL));
+        let bevel = HitRegion::new(5, HitLayer::Flow, 0, bounds)
+            .with_shape(Shape::superellipse([r; 4], CORNER_N_BEVEL));
 
         // (2, 2)：仅 Sharp 命中。
         let p_sharp_only = Vec2::new(2.0, 2.0);
@@ -1055,5 +1159,36 @@ mod tests {
 
         assert_eq!(HitLayer::from_z(DEVTOOLS_Z_BASE), HitLayer::Debug);
         assert_eq!(HitLayer::from_z(u16::MAX), HitLayer::Debug);
+    }
+
+    #[test]
+    fn hit_policy_flags_default_and_builders() {
+        let base = HitRegion::new(42, HitLayer::Flow, 1, rect(0.0, 0.0, 100.0, 100.0));
+        assert_eq!(base.policy, HitPolicyFlags::NONE);
+        assert!(!base.consumes_wheel());
+        assert!(!base.suppresses_middle_auto_scroll());
+        assert!(!base.pre_dispatches_wheel());
+
+        let configured = base
+            .with_consume_wheel(true)
+            .with_suppress_middle_auto_scroll(true)
+            .with_pre_dispatch_wheel(true);
+        assert!(configured.consumes_wheel());
+        assert!(configured.suppresses_middle_auto_scroll());
+        assert!(configured.pre_dispatches_wheel());
+        assert!(
+            configured.policy.contains(
+                HitPolicyFlags::CONSUME_WHEEL
+                    .union(HitPolicyFlags::SUPPRESS_MIDDLE_AUTO_SCROLL)
+                    .union(HitPolicyFlags::PRE_DISPATCH_WHEEL)
+            )
+        );
+
+        let cleared = configured
+            .with_consume_wheel(false)
+            .with_suppress_middle_auto_scroll(false);
+        assert!(!cleared.consumes_wheel());
+        assert!(!cleared.suppresses_middle_auto_scroll());
+        assert!(cleared.pre_dispatches_wheel());
     }
 }

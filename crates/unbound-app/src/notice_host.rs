@@ -854,9 +854,9 @@ impl UiWidget for NoticeOverflowBarWidget {
             );
         }
 
-        overlay
-            .hits
-            .push(HitRegion::new(node, HitLayer::GlobalNotice, 1, rect).with_cursor(CursorKind::Pointer));
+        overlay.hits.push(
+            HitRegion::new(node, HitLayer::GlobalNotice, 1, rect).with_cursor(CursorKind::Pointer),
+        );
 
         let mut out = WidgetOutput {
             a11y: Some(A11yNode::new(Role::Button, self.label.clone(), rect).clickable()),
@@ -997,7 +997,8 @@ impl UiWidget for NoticeHostActionButtonWidget {
         }
         if !self.dismissing {
             overlay.hits.push(
-                HitRegion::new(node, HitLayer::GlobalNotice, 1, draw_rect).with_cursor(CursorKind::Pointer),
+                HitRegion::new(node, HitLayer::GlobalNotice, 1, draw_rect)
+                    .with_cursor(CursorKind::Pointer),
             );
         }
         let mut out = WidgetOutput {

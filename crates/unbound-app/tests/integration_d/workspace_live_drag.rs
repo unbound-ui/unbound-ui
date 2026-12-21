@@ -2954,12 +2954,12 @@ fn spec_1970_split_narrow_pane_tab_width_adaptive_fixed_pinned_and_hit_snapshot_
     );
     assert!(layout_adaptive.is_overflowing);
     assert!((layout_adaptive.effective_tab_width - 100.0).abs() < 1e-3);
-    assert!((layout_adaptive.tab_rects[0].size.x - 56.0).abs() < 1e-3);
+    assert!((layout_adaptive.tab_rects[0].size.x - 67.2).abs() < 1e-3);
     assert!((layout_adaptive.tab_rects[1].size.x - 100.0).abs() < 1e-3);
     assert!((left_snap.tab_cards[0].rect.width - 56.0).abs() < 1.0);
     assert!((left_snap.tab_cards[1].rect.width - 100.0).abs() < 1.0);
 
-    // 2. Fixed 模式：锁定 fixed_width = 160dp，Pinned 保持 56dp，快照与渲染布局 1:1 对齐；超窄视口安全钳制。
+    // 2. Fixed 模式：锁定 fixed_width = 160dp，Pinned 自适应宽度（#2589），快照仍按紧凑基准宽 56dp 对齐。
     let fixed = TabSizingSettings {
         mode: TabWidthModePreference::Fixed,
         fixed_width: 160.0,
@@ -2990,7 +2990,7 @@ fn spec_1970_split_narrow_pane_tab_width_adaptive_fixed_pinned_and_hit_snapshot_
         true,
     );
     assert!((layout_fixed.effective_tab_width - 160.0).abs() < 1e-3);
-    assert!((layout_fixed.tab_rects[0].size.x - 56.0).abs() < 1e-3);
+    assert!((layout_fixed.tab_rects[0].size.x - 67.2).abs() < 1e-3);
     assert!((layout_fixed.tab_rects[1].size.x - 160.0).abs() < 1e-3);
     assert!((left_snap_fixed.tab_cards[0].rect.width - 56.0).abs() < 1.0);
     assert!((left_snap_fixed.tab_cards[1].rect.width - 160.0).abs() < 1.0);

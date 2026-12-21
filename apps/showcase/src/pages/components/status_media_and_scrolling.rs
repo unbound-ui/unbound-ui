@@ -3,7 +3,7 @@
 
 use unbound_anim::MotionPolicy;
 use unbound_gpu::data::GpuPrimitiveInstance;
-use unbound_input::HitRegion;
+use unbound_input::{HitLayer, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::primitive::{glyphs as push_glyphs, outlined, surface};
@@ -1844,12 +1844,16 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                         &mut out.primitives,
                         &mut out.payloads,
                     );
-                    out.sub_hits
-                        .push(HitRegion::new(ctx.part(10 + i as u16), 0, 0, row_r));
+                    out.sub_hits.push(HitRegion::new(
+                        ctx.part(10 + i as u16),
+                        HitLayer::Flow,
+                        0,
+                        row_r,
+                    ));
                 }
             }
             if out.hit.is_none() {
-                out.hit = Some(HitRegion::new(node, 0, 0, as_r));
+                out.hit = Some(HitRegion::new(node, HitLayer::Flow, 0, as_r));
             }
             out
         }

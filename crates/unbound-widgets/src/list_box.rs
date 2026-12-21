@@ -545,7 +545,11 @@ pub fn reduce_list_box_command(
         WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
             sub_key: Some(active as u64),
         })
-    } else if let Some(next) = outcome.selected_index.or(outcome.focused_index) {
+    } else if let Some(next) = outcome
+        .moved
+        .then(|| outcome.selected_index.or(outcome.focused_index))
+        .flatten()
+    {
         WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
     } else {
         WidgetReduceOutcome::ignored()
@@ -1527,6 +1531,9 @@ impl UiWidget for ListBoxDesc {
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
         crate::ergonomics::FocusContract::VirtualCollection { kind: unbound_input::VirtualCollectionKind::List };
 
+    const SKELETON_CONTRACT: crate::skeleton::SkeletonContract =
+        crate::skeleton::SkeletonContract::Structured;
+
     fn initial_state(&self) -> Self::State {
         let mut st = crate::list_box::ListBoxState::new();
         st.selected = self.selected;
@@ -1668,6 +1675,24 @@ impl UiWidget for ListBoxDesc {
             &mut glyphs,
             Some(text_ctx),
         )
+    }
+}
+
+impl crate::skeleton::SkeletonDerivable for ListBoxDesc {
+    fn derive_skeleton(
+        &self,
+        viewport: crate::skeleton::SkeletonViewport,
+    ) -> crate::skeleton::SkeletonPreset {
+        let row_height = viewport
+            .row_height_override
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(self.row_height);
+        crate::skeleton::SkeletonPreset::List {
+            rows: viewport.estimated_rows.unwrap_or(0),
+            row_height,
+            gap: 0.0,
+            show_leading: false,
+        }
     }
 }
 

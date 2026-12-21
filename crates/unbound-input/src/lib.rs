@@ -58,16 +58,17 @@ pub use focus::{
     step_nav_with_custom,
 };
 pub use hit::{
-    ClipRect, DEBUG_LAYER, HitLayer, HitRegion, ResizeEdge, Shape, UI_LAYER, pick, pick_index,
-    pick_stack, point_in_obb, point_in_polygon, point_in_rotated_rect, resize_edge,
+    ClipRect, DEBUG_LAYER, HitLayer, HitPolicyFlags, HitRegion, ResizeEdge, Shape, UI_LAYER, pick,
+    pick_index, pick_stack, point_in_obb, point_in_polygon, point_in_rotated_rect, resize_edge,
     rounded_rect_sdf, superellipse_rect_sdf,
 };
 pub use keymap::{KeyBinding, KeyChord, KeyName, Keymap};
 pub use pointer::{Buttons, PointerButton, PointerConfig, PointerEvent, PointerState};
 pub use router::Router;
 pub use routing_pipeline::{
-    InputRoutingDecision, InputRoutingPipeline, InputRoutingSnapshot, InputRoutingStage,
-    RoutedKeyKind, RoutingPlan, is_text_edit_protected_key_kind,
+    InputRoutingPipeline, InputRoutingSnapshot, InputRoutingStage, RoutedKeyKind, RoutingPlan,
+    WheelBoundaryPolicy, WheelRoutingPlan, WheelRoutingSnapshot, WheelRoutingStage,
+    is_text_edit_protected_key_kind,
 };
 pub use shortcut::{
     DragDirection, InputChord, InputKey, InputSequence, ModifierKey, MouseButton, ShortcutBinding,

@@ -409,7 +409,12 @@ impl<'a> ViewBuilder<'a> {
     /// 统一浮层宿主上下文接缝（`#2609`）：
     /// 强制以 `world.root()` 为宿主挂载带 `PORTAL_ROOT` 与合法 `PackedZ` 深度的浮层根容器，
     /// 集中保存与恢复父节点、基准深度、树深度、工具提示层标记、归属作用域与延迟重排区间。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "浮层宿主上下文接缝需同时传入键值、容器描述、深度与延迟布局标志"
+    )]
     #[track_caller]
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn with_overlay_host_context(
         &mut self,
         key: u64,
@@ -445,8 +450,12 @@ impl<'a> ViewBuilder<'a> {
         self.parent = parent_saved;
 
         if push_pending_range {
-            self.overlay_pending_ranges
-                .push((effective_key, overlay_node, pending_start, pending_end));
+            self.overlay_pending_ranges.push((
+                effective_key,
+                overlay_node,
+                pending_start,
+                pending_end,
+            ));
         }
         overlay_node
     }

@@ -1223,11 +1223,11 @@ Layer 2（`unbound-ui::settings::controller`）提供的设置生命周期编排
 *避免使用*：硬编码中英双语字段、在设置 crate 内重复定义 `LocalizedText`、生产环境隐式单语转换
 
 **核心国际化叶子 crate（`unbound-i18n`）**：
-零 UI、零平台依赖的框架级国际化单一真相源 crate（ADR-0166），承载 `Locale`、`AUTO_LOCALE_TAG`、`global_locale`、`set_global_locale`、`normalize_bcp47_tag`、`LayoutDirection`、`is_rtl_tag`、`format_number` 与 `LocalizedText`，供 `unbound-theme`、`unbound-settings-core` 及所有上层 crate 无环复用。
+零 UI、零平台依赖的框架级国际化单一真相源 crate（ADR-0168），承载 `Locale`、`AUTO_LOCALE_TAG`、`global_locale`、`set_global_locale`、`normalize_bcp47_tag`、`LayoutDirection`、`is_rtl_tag`、`format_number` 与 `LocalizedText`，供 `unbound-theme`、`unbound-settings-core` 及所有上层 crate 无环复用。
 *避免使用*：在 `unbound-app` 或 `unbound-devtools` 另行定义 `Locale` / `LayoutDirection` 或暴露公共 `Locale::pick(en, zh)`
 
 **编译期词典生成器（`unbound-i18n-codegen`）与 `CatalogConfig`**：
-纯 `build-dependencies` 代码生成器（ADR-0166）。下游 crate 在 `build.rs` 通过 `CatalogConfig` 声明基准语种、必选语种（默认 `DEFAULT_BUILTIN_LOCALES` 7 语种）与输出路径，将 `locales/<bcp47>.toml`（支持单文件或分片目录）校验并生成至 `OUT_DIR` 供 `include!` 引入；编译期强制拦截 7 条 error 规则（缺语种、重复 key、缺 key、僵尸 key、空值、占位符集合不一致、`{{`/`}}` 字面量转义及复数表 `.zero`/`.one`/`.other` 契约）。
+纯 `build-dependencies` 代码生成器（ADR-0168）。下游 crate 在 `build.rs` 通过 `CatalogConfig` 声明基准语种、必选语种（默认 `DEFAULT_BUILTIN_LOCALES` 7 语种）与输出路径，将 `locales/<bcp47>.toml`（支持单文件或分片目录）校验并生成至 `OUT_DIR` 供 `include!` 引入；编译期强制拦截 7 条 error 规则（缺语种、重复 key、缺 key、僵尸 key、空值、占位符集合不一致、`{{`/`}}` 字面量转义及复数表 `.zero`/`.one`/`.other` 契约）。
 *避免使用*：在源码中手写数千行大括号静态文案表、运行期才发现缺译文或占位符不匹配
 
 **框架内置 7 语种标准（`Locale::ALL`）**：
@@ -1815,6 +1815,22 @@ GPU 侧按交换链图像索引追踪错帧脏区历史并集与 `rendered` 状�
 **对称钟形包络渐变（`GRADIENT_MIRRORED`）**：
 `GpuPayload::flags` 中的线性渐变修饰标志（对应常量 `GRADIENT_FLAG_MIRRORED = 1 << 1`），指示片元着色器对钳制后的线性参数 `t ∈ [0, 1]` 施加对称钟形包络 `smoothstep(0, 1, 1 - |2t - 1|)`，使单个圆角矩形图元即可呈现两端柔和羽化、中段平滑高光的骨架流光带（`0 → 高光 → 0`）；它不是双色单向渐变，也无需叠加第二个扫光矩形图元。
 *避免使用*：叠加硬边小矩形块模拟扫光、用多段图元拼装羽化流光带
+
+**骨架契约（`SkeletonContract`）**：
+`UiWidget::SKELETON_CONTRACT` 使用的控件级骨架角色枚举（默认 `AutoRedact`，涵盖 `AutoRedact` / `Skip` / `RedactBounds` / `RedactChildren` / `Structured` / `Custom { reason }`），与 `unbound-app` 无默认值的 `SkeletonPolicy<S>` 协同声明控件在加载态的行为；数据驱动的虚拟集合/树形控件必须由静态门禁校验显式声明为 `Structured` 或带理由的 `Custom`。
+*避免使用*：在集合容器上静默沿用默认 `AutoRedact` 或缺少契约声明
+
+**骨架推导契约（`SkeletonDerivable`）**：
+统一接收运行期视口上下文 `SkeletonViewport` 并返回结构化 `SkeletonPreset` 的推导 trait（`derive_skeleton(&self, viewport: SkeletonViewport) -> SkeletonPreset`）；核心集合与列头描述符均通过它以 $O(\text{Viewport})$ 常数上限生成与真实列宽对齐的轨道 1 骨架，避免无数据时强跑依赖数据的业务闭包。
+*避免使用*：不接收视口尺寸的固定行数占位或重复手写与列头脱节的骨架几何
+
+**红框投影模式（`RedactionMode`）**：
+`SceneCollector::with_redaction` 驱动的轨道 2 骨架投影配置枚举，在 RAII 作用域内自动将模板子树投影为非交互、无独立无障碍/焦点语义的圆角骨架块，并依据 `MotionCategory::Decorative` 策略决定是否写入统一波前 `GRADIENT_LINEAR` 扫光 payload；仅外层加载宿主保留唯一的 `Role::Status` + `Live::Polite` + `busy` 播报。
+*避免使用*：为异构面板手写双份镜像骨架布局或在投影态保留命中/焦点/无障碍节点
+
+**同行字形聚合（`Span Coalescing`）**：
+`RedactionMode` 拦截阶段对同一视觉行内 `Glyph` / `GlyphColor` 图元按 Y 轴重叠与 X 轴间距阈值合并为行级圆角骨架条的压缩策略；它防止逐字生成大量小矩形导致的图元爆炸，同时保留文本行的宏观排版节奏。
+*避免使用*：逐字符 1:1 绘制独立骨架方块
 
 ## 模块化设置侧栏分区与投影（ADR-0079）
 

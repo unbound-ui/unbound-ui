@@ -372,7 +372,11 @@ fn vertical_unpinned_rail_120ms_open_200ms_close_and_overlay_collapse_lock() {
 #[test]
 fn horizontal_slow_drag_400ms_auto_group_and_editor_popover_lifecycle() {
     let (ws, root_group, _slots) = make_workspace_with_tabs(3);
-    let (app, _) = EdgeShellApp::new(ws, WorkspaceShellConfig::default());
+    let config = WorkspaceShellConfig {
+        show_workspace_switcher_pill: true,
+        ..WorkspaceShellConfig::default()
+    };
+    let (app, _) = EdgeShellApp::new(ws, config);
     let mut rt = AppRuntime::new(app, Vec2::new(1200.0, 700.0));
     rt.frame(0.0);
 
@@ -450,7 +454,8 @@ fn horizontal_slow_drag_400ms_auto_group_and_editor_popover_lifecycle() {
         .borrow()
         .group_merge_preview()
         .expect("450ms dwell in horizontal center 50% zone must activate merge preview");
-    assert_eq!(preview.0, expected_target_slot.raw());
+    assert_eq!(preview.dragged_slot_id, expected_dragged_slot.raw());
+    assert_eq!(preview.target_slot_id, expected_target_slot.raw());
 
     rt.pointer_up(target_center, PointerButton::Left);
     rt.frame(1.0 / 60.0);
@@ -593,7 +598,8 @@ fn vertical_slow_drag_400ms_inline_group_actions_reorder_and_4edge_split_dock() 
         .borrow()
         .group_merge_preview()
         .expect("vertical 450ms dwell must trigger group merge preview");
-    assert_eq!(preview.0, slots[1].raw());
+    assert_eq!(preview.dragged_slot_id, slots[0].raw());
+    assert_eq!(preview.target_slot_id, slots[1].raw());
 
     rt.pointer_up(row1_center, PointerButton::Left);
     rt.frame(1.0 / 60.0);

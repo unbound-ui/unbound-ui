@@ -257,13 +257,17 @@ where
             return unchanged_outcome(state);
         }
         NavTopology::CustomGeometry => {
-            if let Some(candidate) = custom_resolver(state, action) {
+            let clamped_state = NavState {
+                focused_index: clamped_focus,
+                ..state
+            };
+            if let Some(candidate) = custom_resolver(clamped_state, action) {
                 next_focus = Some(candidate.min(state.count - 1));
             }
         }
     }
 
-    let moved = next_focus != state.focused_index;
+    let moved = next_focus != clamped_focus;
     let selected_index = if activation == RovingActivation::FollowFocus && moved {
         next_focus
     } else {
@@ -413,8 +417,8 @@ fn step_grid(
             }
         }
         NavAction::Down => {
-            if idx + cols < count {
-                Some(idx + cols)
+            if let Some(next) = idx.checked_add(cols).filter(|&n| n < count) {
+                Some(next)
             } else if wrap {
                 Some(idx % cols)
             } else {
@@ -455,7 +459,7 @@ fn step_tree(
             );
             (next, None)
         }
-        NavAction::Right | NavAction::Expand => {
+        NavAction::Right => {
             let Some(idx) = current else {
                 return (None, None);
             };
@@ -466,11 +470,22 @@ fn step_tree(
                 Some(ctx) if ctx.has_children && ctx.is_expanded && idx + 1 < count => {
                     (Some(idx + 1), Some(TreeNavOp::FocusFirstChild))
                 }
-                None if action == NavAction::Expand => (Some(idx), Some(TreeNavOp::Expand)),
                 _ => (Some(idx), None),
             }
         }
-        NavAction::Left | NavAction::Collapse => {
+        NavAction::Expand => {
+            let Some(idx) = current else {
+                return (None, None);
+            };
+            match tree_ctx {
+                Some(ctx) if ctx.has_children && !ctx.is_expanded => {
+                    (Some(idx), Some(TreeNavOp::Expand))
+                }
+                None => (Some(idx), Some(TreeNavOp::Expand)),
+                _ => (Some(idx), None),
+            }
+        }
+        NavAction::Left => {
             let Some(idx) = current else {
                 return (None, None);
             };
@@ -485,8 +500,19 @@ fn step_tree(
                         (Some(idx), None)
                     }
                 }
-                None if action == NavAction::Collapse => (Some(idx), Some(TreeNavOp::Collapse)),
                 None => (Some(idx), None),
+            }
+        }
+        NavAction::Collapse => {
+            let Some(idx) = current else {
+                return (None, None);
+            };
+            match tree_ctx {
+                Some(ctx) if ctx.has_children && ctx.is_expanded => {
+                    (Some(idx), Some(TreeNavOp::Collapse))
+                }
+                None => (Some(idx), Some(TreeNavOp::Collapse)),
+                _ => (Some(idx), None),
             }
         }
         NavAction::Confirm => (current, None),

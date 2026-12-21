@@ -511,6 +511,7 @@ fn all_builtin_typed_setters_round_trip_cleanly() {
         opacity: 0.85,
         scrim_strength: 0.35,
         blur_strength: 0.5,
+        ..BackgroundSettings::default()
     };
     store_set_background_settings(&mut store, &bg);
     let read_bg = store_background_settings(&store);

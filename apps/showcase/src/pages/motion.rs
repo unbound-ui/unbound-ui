@@ -5,7 +5,7 @@ use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
 use unbound_app::{CollapsibleSplitConfig, compute_collapsible_split_geometry};
 use unbound_icons::FluentIcon;
-use unbound_input::HitRegion;
+use unbound_input::{HitLayer, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::WidgetCatalogId;
@@ -1309,7 +1309,7 @@ pub fn collapsible_pane(ctx: &mut DemoCtx<'_, '_>) {
                 );
                 tree_out.sub_hits.push(HitRegion::new(
                     row_node,
-                    0,
+                    HitLayer::Flow,
                     u32::from(tree_desc.z) + 5,
                     clipped_hit,
                 ));

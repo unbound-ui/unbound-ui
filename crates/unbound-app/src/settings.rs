@@ -1374,13 +1374,17 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
             .radius(unbound_theme::CornerRole::Card.base_radius())
             .fill_token(u32::from(bg_token.raw()))
             .border(u32::from(border_token.raw()), 1.0)
-            .flags(NodeFlags::INTERACTIVE)
+            .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE)
             .receive_ancestor_hover();
         card_desc.min_width = Dim::px(0.0);
         card_desc.min_height = Dim::px(geo::SETTINGS_CARD_MIN_HEIGHT);
         card_desc.flex_shrink = 0.0;
 
-        let mut intent = SemanticIntent::new(Role::Button, title_str.clone());
+        let mut drill_actions = unbound_a11y::A11yActions::single(unbound_a11y::A11yAction::Click);
+        drill_actions.insert(unbound_a11y::A11yAction::Focus);
+        let mut intent = SemanticIntent::new(Role::Button, title_str.clone())
+            .with_focusable(true)
+            .with_actions(drill_actions);
         if !subtitle_str.is_empty() {
             intent = intent.with_description(subtitle_str.clone());
         }
