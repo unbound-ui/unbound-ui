@@ -1087,7 +1087,8 @@ impl WorkspaceTabStripLayout {
         for (index, item) in items.iter().enumerate() {
             if let Some(run) = color_runs.get(next_run_idx) {
                 if run.first_index == index {
-                    let raw_header = Rect::new(x_cursor, pill_y, run.header_width, pill_h);
+                    let header_y = if run.tag.collapsed { pill_y } else { card_y };
+                    let raw_header = Rect::new(x_cursor, header_y, run.header_width, pill_h);
                     let vis_header = raw_header.intersect(&viewport_rect);
                     color_group_headers.push(ColorGroupHeaderLayout {
                         color_group_id: run.tag.color_group_id,
@@ -1954,7 +1955,7 @@ fn emit_tab_pin_glyph(
     collar.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
     primitives.push(collar);
 
-    curve_stroke(
+    crate::primitive::curve_stroke(
         [origin_x + 5.0, top_y + 5.5],
         [origin_x + 5.0, top_y + 10.5],
         1.3,
@@ -2151,6 +2152,18 @@ impl UiWidget for WorkspaceTabStripWidget {
                 header_z,
                 opacity,
             ));
+            // 展开态药丸右侧顶角与顶部 2px 连续组色条无缝衔接，形成 Edge 式连贯组帽。
+            if !header.collapsed && h_rect.size.x > pill_radius {
+                let cap_w = pill_radius.min(h_rect.size.x);
+                let cap_h = (WORKSPACE_COLOR_GROUP_BAR_HEIGHT + 2.0).min(h_rect.size.y);
+                out.primitives.push(rgba_surface(
+                    Rect::new(h_rect.max().x - cap_w, h_rect.origin.y, cap_w, cap_h),
+                    0.5,
+                    header.rgba,
+                    header_z,
+                    opacity,
+                ));
+            }
 
             // 折叠态包含激活标签时在药丸外缘叠加高对比度轮廓与 2px 底缘强调条。
             if header.collapsed && header.contains_active {

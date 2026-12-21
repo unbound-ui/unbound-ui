@@ -192,10 +192,14 @@ pub struct NewWindowMenuRequest {
     pub source_window: WorkspaceWindowId,
     /// 来源标签组标识。
     pub source_group: WorkspaceNodeId,
-    /// 待迁出的槽位标识。
+    /// 待迁出的主槽位标识（整组迁移时为组内首个槽位）。
     pub slot_id: SlotId,
-    /// 递归收集的叶子内容标识列表。
+    /// 递归收集的叶子内容标识列表（整组迁移时按原顺序汇聚全组内容）。
     pub content_ids: Vec<ContentId>,
+    /// 若为整组色彩组迁移，携带源色彩组标识；单标签迁移为 `None`。
+    pub color_group_id: Option<ColorGroupId>,
+    /// 若为整组色彩组迁移，按原顺序携带组内全部槽位标识；单标签迁移为空。
+    pub group_slot_ids: Vec<SlotId>,
 }
 
 /// 壳层实时标签拖拽调度模式：决定单窗直通还是上抛至多窗宿主统一调度。
@@ -1923,15 +1927,21 @@ impl WorkspaceWindowShell {
                 if let Some(session) = self.tab_drag
                     && session.dragging
                 {
-                    if self.drag_bridge_mode != WorkspaceShellDragBridgeMode::MultiWindowHostBridge
-                    {
-                        let cursor = Point2D::new(
-                            f64::from(session.current_pos.x),
-                            f64::from(session.current_pos.y),
-                        );
-                        if self.advance_live_drag_step(cursor, delegate) {
-                            outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
-                        }
+                    let cursor = Point2D::new(
+                        f64::from(session.current_pos.x),
+                        f64::from(session.current_pos.y),
+                    );
+                    if self.drag_bridge_mode == WorkspaceShellDragBridgeMode::MultiWindowHostBridge {
+                        self.pending_drag_commands
+                            .push(WorkspaceShellDragCommand::Update {
+                                source_window: self.workspace.window_id(),
+                                cursor_local: cursor,
+                                modifiers: self.current_modifiers,
+                                now_ms: self.clock_ms,
+                                scale_factor: self.window_scale_factor,
+                            });
+                    } else if self.advance_live_drag_step(cursor, delegate) {
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     }
                     if self.sync_slow_drag_group_preview() {
                         outcome.dirty |= DirtyFlags::PAINT;
@@ -1966,6 +1976,7 @@ impl WorkspaceWindowShell {
                     } else {
                         DragCancelReason::CaptureLost
                     };
+                    self.cancel_slow_drag_dwell_wake(ctx);
                     self.cancel_shell_drag(reason);
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
@@ -1987,8 +1998,8 @@ impl WorkspaceWindowShell {
                         outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     }
                 } else if self.tab_drag.is_some() {
-                    self.cancel_shell_drag(DragCancelReason::CaptureLost);
                     self.cancel_slow_drag_dwell_wake(ctx);
+                    self.cancel_shell_drag(DragCancelReason::CaptureLost);
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
                 if self.step_chrome_collapse(0.0) {
@@ -2003,6 +2014,7 @@ impl WorkspaceWindowShell {
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
                 let resize_done = self.finish_vertical_resize_drag();
+                self.cancel_slow_drag_dwell_wake(ctx);
                 if resize_done
                     || self.finish_multi_split_gutter_drag()
                     || self.commit_shell_tab_drag(delegate)
@@ -2071,8 +2083,8 @@ impl WorkspaceWindowShell {
                         outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                     }
                 } else if self.tab_drag.is_some() {
-                    self.cancel_shell_drag(DragCancelReason::CaptureLost);
                     self.cancel_slow_drag_dwell_wake(ctx);
+                    self.cancel_shell_drag(DragCancelReason::CaptureLost);
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                 }
 
@@ -2090,6 +2102,7 @@ impl WorkspaceWindowShell {
                     || self.docking_overlay_active
                     || self.multi_split_gutter_drag.is_some()
                 {
+                    self.cancel_slow_drag_dwell_wake(ctx);
                     self.cancel_shell_drag(DragCancelReason::RightButtonCancel);
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -2140,6 +2153,7 @@ impl WorkspaceWindowShell {
                     if cleared_pressed || cleared_hovered {
                         outcome.dirty |= DirtyFlags::PAINT;
                     }
+                    self.cancel_slow_drag_dwell_wake(ctx);
                     self.cancel_shell_drag(DragCancelReason::CaptureLost);
                     if hit_node == WORKSPACE_CONTENT_OVERLAY_NODE_KEY {
                         outcome.handled = true;
@@ -2298,6 +2312,7 @@ impl WorkspaceWindowShell {
                     outcome.dirty |= DirtyFlags::PAINT;
                 }
                 let resize_done = self.finish_vertical_resize_drag();
+                self.cancel_slow_drag_dwell_wake(ctx);
                 if resize_done
                     || self.finish_multi_split_gutter_drag()
                     || self.commit_shell_tab_drag(delegate)
@@ -3166,6 +3181,7 @@ impl WorkspaceWindowShell {
                     if let Some(step) = EscCancelStep::resolve(&esc_ctx) {
                         match step {
                             EscCancelStep::CancelActiveDrag => {
+                                self.cancel_slow_drag_dwell_wake(ctx);
                                 self.cancel_shell_drag(DragCancelReason::EscapeKey);
                             }
                             EscCancelStep::CloseTopPopup => {
@@ -5592,27 +5608,32 @@ impl WorkspaceWindowShell {
         }
     }
 
-    /// 将指定色彩组内全部标签页入队至 `pending_new_window_menu_requests` 以移动到新窗口。
+    /// 将指定色彩组作为整组（单条请求）入队至 `pending_new_window_menu_requests` 以移动到新窗口。
     fn enqueue_move_color_group_to_new_window(
         &mut self,
         group_id: WorkspaceNodeId,
         color_group_id: ColorGroupId,
     ) {
         if let Some(group) = self.workspace.root().find_group(group_id) {
-            let window_id = self.workspace.window_id();
-            for slot_id in group.color_group_slot_ids(color_group_id) {
-                let content_ids = self
-                    .workspace
-                    .collect_slot_content_ids(slot_id)
-                    .unwrap_or_default();
-                self.pending_new_window_menu_requests
-                    .push(NewWindowMenuRequest {
-                        source_window: window_id,
-                        source_group: group_id,
-                        slot_id,
-                        content_ids,
-                    });
+            let group_slot_ids = group.color_group_slot_ids(color_group_id);
+            let Some(&first_slot_id) = group_slot_ids.first() else {
+                return;
+            };
+            let mut content_ids = Vec::new();
+            for &slot_id in &group_slot_ids {
+                if let Ok(ids) = self.workspace.collect_slot_content_ids(slot_id) {
+                    content_ids.extend(ids);
+                }
             }
+            self.pending_new_window_menu_requests
+                .push(NewWindowMenuRequest {
+                    source_window: self.workspace.window_id(),
+                    source_group: group_id,
+                    slot_id: first_slot_id,
+                    content_ids,
+                    color_group_id: Some(color_group_id),
+                    group_slot_ids,
+                });
         }
     }
 
@@ -6465,6 +6486,8 @@ impl WorkspaceWindowShell {
                         source_group: group_id,
                         slot_id,
                         content_ids,
+                        color_group_id: None,
+                        group_slot_ids: Vec::new(),
                     });
             }
             ShellContextAction::MoveTabToGroup {
@@ -6631,22 +6654,7 @@ impl WorkspaceWindowShell {
                 group_id,
                 color_group_id,
             } => {
-                if let Some(group) = self.workspace.root().find_group(group_id) {
-                    let window_id = self.workspace.window_id();
-                    for slot_id in group.color_group_slot_ids(color_group_id) {
-                        let content_ids = self
-                            .workspace
-                            .collect_slot_content_ids(slot_id)
-                            .unwrap_or_default();
-                        self.pending_new_window_menu_requests
-                            .push(NewWindowMenuRequest {
-                                source_window: window_id,
-                                source_group: group_id,
-                                slot_id,
-                                content_ids,
-                            });
-                    }
-                }
+                self.enqueue_move_color_group_to_new_window(group_id, color_group_id);
             }
             ShellContextAction::CloseAllTabsInColorGroup {
                 group_id,
@@ -8527,7 +8535,11 @@ mod tests {
             &mut delegate,
         );
         assert!(!shell.has_open_color_group_editor());
-        assert_eq!(shell.drain_new_window_menu_requests().len(), 2);
+        let reqs = shell.drain_new_window_menu_requests();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].color_group_id, Some(cg_id));
+        assert_eq!(reqs[0].group_slot_ids.len(), 2);
+        assert_eq!(reqs[0].content_ids.len(), 2);
 
         // 3. Ungroup
         assert!(shell.open_color_group_editor_for(gid, cg_id, Vec2::new(60.0, 60.0)));
