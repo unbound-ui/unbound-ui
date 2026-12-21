@@ -70,7 +70,7 @@ fn schema_validation_clamps_ranges_and_rejects_invalid_types() {
             "custom",
             SettingValueType::Int,
             json!(8080),
-            "Strict Port",
+            LocalizedText::new("Strict Port"),
             ControlSpec::NumberInput {
                 min: 1024.0,
                 max: 65535.0,
@@ -122,8 +122,9 @@ fn soft_restart_surface_and_localized_text_work_as_declared() {
     assert!(!store.requires_soft_restart());
 
     // ExternalPopup 表面与多语种文本解析
-    let popup_label = LocalizedText::bilingual("Quick Viewer", "快速查看器")
-        .with_tag("ja-JP", "クイックビューア");
+    let popup_label = LocalizedText::new("Quick Viewer")
+        .with_translation("zh-CN", "快速查看器")
+        .with_translation("ja-JP", "クイックビューア");
     assert_eq!(popup_label.resolve_tag("zh-CN"), "快速查看器");
     assert_eq!(popup_label.resolve_tag("zh_Hans_CN"), "快速查看器");
     assert_eq!(popup_label.resolve_tag("ja-jp"), "クイックビューア");
@@ -134,7 +135,7 @@ fn soft_restart_surface_and_localized_text_work_as_declared() {
         "viewer",
         SettingValueType::String,
         json!("contain"),
-        LocalizedText::bilingual("Fit Mode", "适应模式"),
+        LocalizedText::new("Fit Mode").with_translation("zh-CN", "适应模式"),
         ControlSpec::TextInput { placeholder: None },
     )
     .with_surface(SettingSurface::external_popup("viewer_popup", popup_label))
@@ -432,7 +433,7 @@ fn three_tier_reset_and_dead_key_guard() {
         "demo_plugin",
         SettingValueType::Bool,
         json!(false),
-        "Auto Sync",
+        LocalizedText::new("Auto Sync"),
         ControlSpec::Toggle,
     ));
     store.register_definition(
@@ -441,7 +442,7 @@ fn three_tier_reset_and_dead_key_guard() {
             "demo_plugin",
             SettingValueType::Bool,
             json!(false),
-            "Onboarding Done",
+            LocalizedText::new("Onboarding Done"),
             ControlSpec::Toggle,
         )
         .with_reset_scope(ResetScope::Excluded),
@@ -522,7 +523,7 @@ fn three_tier_reset_and_dead_key_guard() {
         "ghost",
         SettingValueType::Bool,
         json!(false),
-        "Ghost",
+        LocalizedText::new("Ghost"),
         ControlSpec::Toggle,
     ));
     store
@@ -554,7 +555,7 @@ fn sensitive_fields_are_redacted_on_export_and_preserved_on_import() {
             "demo_plugin",
             SettingValueType::String,
             json!(""),
-            "Plugin API Secret",
+            LocalizedText::new("Plugin API Secret"),
             ControlSpec::SecretInput { placeholder: None },
         )
         .with_sensitive(true),
@@ -815,7 +816,7 @@ fn soft_restart_baseline_capture_auto_dismiss_mark_clean_and_exact_revert() {
             "engine",
             SettingValueType::Bool,
             json!(false),
-            "Hardware Decode",
+            LocalizedText::new("Hardware Decode"),
             ControlSpec::Toggle,
         )
         .with_effect_level(SettingEffectLevel::SoftRestart),
@@ -911,12 +912,16 @@ fn soft_restart_baseline_capture_auto_dismiss_mark_clean_and_exact_revert() {
     assert_eq!(store.get_value("engine.hw_decode"), Some(json!(true)));
 }
 
-/// 断言单个 [`LocalizedText`] 完整覆盖 5 个内置必需语种（非空且非英文语种不照搬英文默认值）。
-fn assert_five_locales_complete(context: &str, text: &LocalizedText) {
+/// 断言单个 [`LocalizedText`] 完整覆盖 7 个内置必需语种（非空且非英文语种不照搬英文默认值）。
+fn assert_seven_locales_complete(context: &str, text: &LocalizedText) {
     let en = text
         .explicit_translation("en-US")
         .unwrap_or_else(|| panic!("{context}: missing non-empty en-US text"));
-    for tag in ["zh-CN", "zh-TW", "ja-JP", "ko-KR"] {
+    for locale in crate::Locale::ALL {
+        let tag = locale.tag();
+        if tag == "en-US" {
+            continue;
+        }
         let translated = text.explicit_translation(tag).unwrap_or_else(|| {
             panic!("{context}: missing explicit non-empty translation for {tag}")
         });
@@ -929,7 +934,7 @@ fn assert_five_locales_complete(context: &str, text: &LocalizedText) {
 }
 
 #[test]
-fn builtin_schema_five_locales_completeness_gate() {
+fn builtin_schema_seven_locales_completeness_gate() {
     let reg = crate::default_builtin_schema();
     assert_eq!(
         reg.len(),
@@ -939,8 +944,8 @@ fn builtin_schema_five_locales_completeness_gate() {
 
     let mut select_option_count = 0usize;
     for def in reg.iter() {
-        assert_five_locales_complete(&format!("{}.title", def.id), &def.title);
-        assert_five_locales_complete(&format!("{}.description", def.id), &def.description);
+        assert_seven_locales_complete(&format!("{}.title", def.id), &def.title);
+        assert_seven_locales_complete(&format!("{}.description", def.id), &def.description);
 
         if let ControlSpec::Select { options } = &def.control_spec {
             assert!(
@@ -950,7 +955,7 @@ fn builtin_schema_five_locales_completeness_gate() {
             );
             for opt in options {
                 select_option_count += 1;
-                assert_five_locales_complete(
+                assert_seven_locales_complete(
                     &format!("{}.option[{}].label", def.id, opt.value),
                     &opt.label,
                 );
@@ -975,22 +980,38 @@ fn builtin_schema_five_locales_completeness_gate() {
             .unwrap_or_else(|| panic!("missing builtin {id}"));
         assert_eq!(def.title.resolve_tag("zh-CN"), expected_zh);
     }
+
+    // 显式抽检德语与法语译文。
+    let theme = reg
+        .get("appearance.theme")
+        .expect("missing appearance.theme");
+    assert_eq!(theme.title.resolve(crate::Locale::DeDe), "Designmodus");
+    assert_eq!(theme.title.resolve(crate::Locale::FrFr), "Mode de thème");
 }
 
 #[test]
-fn localized_text_five_locales_helper_covers_all_required_tags() {
-    let text = LocalizedText::five_locales("Save", "保存", "儲存", "保存する", "저장");
-    for tag in crate::REQUIRED_BUILTIN_LOCALES {
+fn localized_text_seven_locales_covers_all_builtin_locales() {
+    let text = LocalizedText::new("Save")
+        .with_translation("zh-CN", "保存")
+        .with_translation("zh-TW", "儲存")
+        .with_translation("ja-JP", "保存する")
+        .with_translation("ko-KR", "저장")
+        .with_translation("de-DE", "Speichern")
+        .with_translation("fr-FR", "Enregistrer");
+    for locale in crate::Locale::ALL {
         assert!(
-            text.explicit_translation(tag).is_some(),
-            "missing required locale {tag}"
+            text.explicit_translation(locale.tag()).is_some(),
+            "missing required locale {}",
+            locale.tag()
         );
     }
-    assert_eq!(text.resolve_tag("en-US"), "Save");
-    assert_eq!(text.resolve_tag("zh-CN"), "保存");
-    assert_eq!(text.resolve_tag("zh-TW"), "儲存");
-    assert_eq!(text.resolve_tag("ja-JP"), "保存する");
-    assert_eq!(text.resolve_tag("ko-KR"), "저장");
+    assert_eq!(text.resolve(crate::Locale::EnUs), "Save");
+    assert_eq!(text.resolve(crate::Locale::ZhCn), "保存");
+    assert_eq!(text.resolve(crate::Locale::ZhTw), "儲存");
+    assert_eq!(text.resolve(crate::Locale::JaJp), "保存する");
+    assert_eq!(text.resolve(crate::Locale::KoKr), "저장");
+    assert_eq!(text.resolve(crate::Locale::DeDe), "Speichern");
+    assert_eq!(text.resolve(crate::Locale::FrFr), "Enregistrer");
 }
 
 #[test]
@@ -1014,13 +1035,13 @@ fn select_option_serde_is_backward_compatible_and_roundtrips_disabled_reason() {
     assert!(serialized_enabled.get("disabled_reason").is_none());
 
     // 带 disabled_reason 的选项完整往返序列化并保留多语种文案。
-    let reason = LocalizedText::five_locales(
-        "Requires hardware support",
-        "Requires hardware support (zh-CN)",
-        "Requires hardware support (zh-TW)",
-        "Requires hardware support (ja-JP)",
-        "Requires hardware support (ko-KR)",
-    );
+    let reason = LocalizedText::new("Requires hardware support")
+        .with_translation("zh-CN", "Requires hardware support (zh-CN)")
+        .with_translation("zh-TW", "Requires hardware support (zh-TW)")
+        .with_translation("ja-JP", "Requires hardware support (ja-JP)")
+        .with_translation("ko-KR", "Requires hardware support (ko-KR)")
+        .with_translation("de-DE", "Requires hardware support (de-DE)")
+        .with_translation("fr-FR", "Requires hardware support (fr-FR)");
     let disabled_opt = crate::SelectOption::new("immediate", LocalizedText::new("Immediate"))
         .with_disabled_reason(reason);
     let roundtrip_json =

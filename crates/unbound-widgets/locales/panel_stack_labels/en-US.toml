@@ -1,0 +1,16 @@
+# PanelStackLabels (en-US) — managed by unbound-i18n-codegen
+
+expand_all = "Expand All"
+collapse_all = "Collapse All"
+single_expand_mode = "Single-Expand Mode"
+reset_order = "Reset Panel Order"
+a11y_expanded = "Expanded"
+a11y_collapsed = "Collapsed"
+a11y_moved_template = "Moved {title} to position {position} of {total}"
+shortcut_popover_title = "Panel Stack Shortcuts"
+shortcut_popover_description = "Use keyboard or modifier clicks on panel headers for quick control."
+shortcut_solo_invert = "Solo / Invert"
+shortcut_toggle_expand = "Expand / Collapse"
+shortcut_drag_reorder = "Drag Header to Reorder"
+shortcut_reorder = "Move Panel Up / Down"
+shortcut_trigger_accessible_name = "Panel stack keyboard shortcuts"

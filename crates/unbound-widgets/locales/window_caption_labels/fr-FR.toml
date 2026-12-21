@@ -1,0 +1,6 @@
+# WindowCaptionLabels (fr-FR) — managed by unbound-i18n-codegen
+
+minimize = "Réduire la fenêtre"
+maximize = "Agrandir la fenêtre"
+restore = "Restaurer la fenêtre"
+close = "Fermer la fenêtre"

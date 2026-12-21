@@ -3385,7 +3385,7 @@ pub fn build_panel_tabs_desc(
     unread_error_count: u32,
     unread_warn_count: u32,
 ) -> (TabsDesc, Vec<DevToolsPanel>) {
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
     let panels = state.normalized_open_panels();
     let closable = panels.len() > 1;
     let ultra_narrow = toolbar_width < 280.0;
@@ -3481,7 +3481,7 @@ fn emit_toolbar(
     out.primitives
         .push(surface(*toolbar_rect, 0.0, Token::SURFACE_SUNKEN, z_bg));
 
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
     let ultra_narrow = toolbar_rect.size.x < 280.0;
     let pad_x = if ultra_narrow { 3.0 } else { 6.0 };
     let gap = if ultra_narrow { 2.0 } else { 3.0 };
@@ -4103,7 +4103,7 @@ pub(super) fn emit_panel_add_dropdown_menu(
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
     let open_panels = state.normalized_open_panels();
     let only_one_open = open_panels.len() <= 1;
     let items: Vec<(u64, String, bool, bool, Option<FluentIcon>)> = DevToolsPanel::ALL
@@ -4143,7 +4143,7 @@ pub(super) fn emit_dock_dropdown_menu(
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
     let items: Vec<(u64, String, bool, Option<FluentIcon>)> = DevToolsDockSide::ALL
         .iter()
         .copied()
@@ -4178,7 +4178,7 @@ pub(super) fn emit_target_window_dropdown_menu(
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
     let active_id = state.active_target_window().map(|w| w.id);
     let items: Vec<(u64, String, bool, Option<FluentIcon>)> = state
         .target_windows
@@ -4449,7 +4449,7 @@ fn emit_search_bar(
         z_text,
     );
 
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
     let has_query = !state.search_query().trim().is_empty();
     let mut right_edge = input_rect.max().x - 3.0;
     if has_query && input_rect.size.x > 110.0 {
@@ -4593,7 +4593,7 @@ fn emit_tree_pane(
     }
 
     if visible_indices.is_empty() {
-        let strings = DevToolsStrings::for_locale(state.locale);
+        let strings = &DevToolsStrings::for_locale(state.locale);
         let empty_msg = if state.search_query().trim().is_empty() {
             strings.tree_empty_no_nodes
         } else {
@@ -4613,7 +4613,7 @@ fn emit_tree_pane(
         return tree_rect.size.x;
     }
 
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
     let desc = elements_tree_desc(*tree_rect, z_row);
     let (forest, _) = build_elements_tree_forest(snapshot, state);
     let mut view_state = state.elements_tree.clone();
@@ -4953,7 +4953,7 @@ fn emit_tab_bar(
         z_bg + 1,
     ));
 
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
     let count = DevToolsTab::ALL.len() as f32;
     let tab_w = tab_bar_rect.size.x / count;
     let active_idx = DevToolsTab::ALL
@@ -5082,7 +5082,7 @@ fn emit_detail_pane(
             content_w,
             start_y,
             snapshot.selected.as_ref(),
-            DevToolsStrings::for_locale(state.locale),
+            &DevToolsStrings::for_locale(state.locale),
             clip,
             z_base,
             z_text,
@@ -5096,7 +5096,7 @@ fn emit_detail_pane(
             start_y,
             snapshot,
             state,
-            DevToolsStrings::for_locale(state.locale),
+            &DevToolsStrings::for_locale(state.locale),
             clip,
             z_base,
             z_text,
@@ -5121,7 +5121,7 @@ fn emit_styles_tab(
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_, '_>,
 ) {
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
     let Some(detail) = selected else {
         out.primitives.push(outlined(
             Rect::new(x, detail_rect.origin.y + DETAIL_PADDING, w, 28.0),
@@ -6609,7 +6609,7 @@ fn emit_breadcrumb_bar(
         .or_else(|| snapshot.selected.as_ref().map(|d| d.key));
     let chain = ancestor_chain_indices(&snapshot.nodes, selected_key);
     if chain.is_empty() {
-        let strings = DevToolsStrings::for_locale(state.locale);
+        let strings = &DevToolsStrings::for_locale(state.locale);
         emitter.push_plain(
             out,
             strings.breadcrumb_no_selection,
@@ -7275,7 +7275,7 @@ fn emit_shortcuts_overlay(
     if panel_rect.size.x < 120.0 || panel_rect.size.y < 100.0 {
         return;
     }
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
     let rows: [(&str, &str); 9] = [
         ("Ctrl+[ / Ctrl+]", "Switch DevTools panel"),
         ("F6 / Tab", "Cycle panel landmarks & controls"),
@@ -7890,7 +7890,7 @@ mod tests {
     };
     use crate::{
         A11yNodeInfo, BoxModelMetrics, DEVTOOLS_MIN_RIGHT_WIDTH, DevToolsDockSide,
-        DevToolsEventFilter, DevToolsHitTarget, DevToolsLocale, DevToolsNodeItem, DevToolsPanel,
+        DevToolsEventFilter, DevToolsHitTarget, DevToolsNodeItem, DevToolsPanel,
         DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState, DevToolsStrings, DevToolsTab,
         DevToolsTargetWindow, EventTraceEntry, PerfSummary, PerformanceSubView, PseudoStateKind,
         StyleProperty, StylePropertyGroup, ViolationEntry, decode_devtools_key,
@@ -7900,6 +7900,7 @@ mod tests {
         devtools_search_next_key, devtools_search_prev_key, devtools_toggle_box_model_key,
         devtools_toggle_violations_key, is_devtools_key,
     };
+    use unbound_i18n::Locale;
     use unbound_widgets::ergonomics::AlignX;
 
     fn make_node(
@@ -8861,8 +8862,8 @@ mod tests {
             "active exploded view button must emit Token::PRIMARY_SOFT highlight"
         );
 
-        for locale in [DevToolsLocale::EnUs, DevToolsLocale::ZhCn] {
-            let strings = DevToolsStrings::for_locale(locale);
+        for locale in [Locale::EnUs, Locale::ZhCn] {
+            let strings = &DevToolsStrings::for_locale(locale);
             assert!(
                 strings.tooltip_exploded_view.contains("Ctrl+Shift+E"),
                 "exploded view tooltip for {locale:?} must include Ctrl+Shift+E hint"
@@ -9032,8 +9033,8 @@ mod tests {
             (emitted.layout.panel_rect, texts)
         };
 
-        for locale in [DevToolsLocale::EnUs, DevToolsLocale::ZhCn] {
-            let strings = DevToolsStrings::for_locale(locale);
+        for locale in [Locale::EnUs, Locale::ZhCn] {
+            let strings = &DevToolsStrings::for_locale(locale);
             let hover_cases = [
                 (devtools_pick_button_key(), strings.tooltip_pick),
                 (
@@ -9072,7 +9073,7 @@ mod tests {
         dock_open_state.open = true;
         dock_open_state.dock_menu_open = true;
         dock_open_state.hovered_key = Some(devtools_pick_button_key());
-        let en = DevToolsStrings::for_locale(DevToolsLocale::EnUs);
+        let en = &DevToolsStrings::for_locale(Locale::EnUs);
         let (_, dock_texts) = emit_texts(&dock_open_state);
         assert!(
             !dock_texts.iter().any(|(t, _)| t == en.tooltip_pick),
@@ -9188,7 +9189,7 @@ mod tests {
             has_error_box,
             "missing-a11y interactive node must render Token::ERROR_SOFT warning box"
         );
-        let strings = DevToolsStrings::for_locale(DevToolsLocale::EnUs);
+        let strings = &DevToolsStrings::for_locale(Locale::EnUs);
         assert!(
             out.selectable_spans
                 .iter()

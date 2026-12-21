@@ -1,0 +1,15 @@
+# PerfStatusLabels (de-DE) — managed by unbound-i18n-codegen
+
+title = "Leistungsmonitor"
+footer_hint = "Klicken, um das Leistungspanel zu öffnen"
+idle_label = "Leerlauf"
+good_label = "Gut"
+info_label = "Info"
+caution_label = "Warnung"
+critical_label = "Kritisch"
+fps_label = "FPS"
+frame_time_label = "Framezeit"
+budget_label = "Budget"
+cpu_label = "CPU"
+gpu_label = "GPU"
+no_samples_label = "0.0ms"

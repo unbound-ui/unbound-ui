@@ -1,6 +1,7 @@
 //! `dialogs_and_overlays` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
+use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitLayer, HitRegion, Shape};
@@ -658,7 +659,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 );
                 let feedback = format!(
                     "{}: {last_result}",
-                    locale.pick("Last decision", "最近操作结果")
+                    locale.demo_pick("Last decision", "最近操作结果")
                 );
                 ctx.canvas.text(
                     &feedback,
@@ -685,7 +686,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     ctx.canvas,
                     trig_node,
                     trig_r,
-                    locale.pick("Show AlertDialog", "触发 AlertDialog"),
+                    locale.demo_pick("Show AlertDialog", "触发 AlertDialog"),
                     ButtonVariant::Primary,
                     !disabled,
                 );
@@ -1485,7 +1486,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 ctx.canvas,
                 show_node,
                 show_r,
-                locale.pick("Show Notice", "触发通知"),
+                locale.demo_pick("Show Notice", "触发通知"),
                 ButtonVariant::Primary,
                 !disabled,
             );
@@ -1494,7 +1495,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 ctx.canvas,
                 dismiss_node,
                 dismiss_r,
-                locale.pick("Dismiss", "关闭通知"),
+                locale.demo_pick("Dismiss", "关闭通知"),
                 ButtonVariant::Secondary,
                 !disabled && visible,
             );

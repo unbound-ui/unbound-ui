@@ -96,7 +96,7 @@ impl<A: Application> AppRuntime<A> {
         }
         let strings =
             unbound_devtools::DevToolsStrings::for_locale(self.inspector.devtools().locale);
-        let items = crate::text_copy_fallback::compose_builtin_text_menu_items(menu.mode, strings);
+        let items = crate::text_copy_fallback::compose_builtin_text_menu_items(menu.mode, &strings);
         if items.is_empty()
             && menu.mode != crate::text_copy_fallback::BuiltinTextContextMenuMode::SystemOnly
         {

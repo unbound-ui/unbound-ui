@@ -1,0 +1,13 @@
+# ReorderMenuLabels (ko-KR) — managed by unbound-i18n-codegen
+
+insert_separator_above = "위에 구분선 삽입"
+insert_separator_below = "아래에 구분선 삽입"
+move_into_new_group = "새 그룹으로 이동"
+remove_from_group = "그룹에서 제거"
+new_group = "새 그룹"
+add_separator = "구분선 추가"
+rename_group = "그룹 이름 바꾸기"
+ungroup = "그룹 해제"
+delete_separator = "구분선 삭제"
+reset_to_default = "기본 순서로 복원"
+default_group_title = "새 그룹"

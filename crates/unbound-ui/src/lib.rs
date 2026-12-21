@@ -17,6 +17,10 @@
 
 pub mod canvas;
 pub mod desktop;
+/// 按域导出的核心国际化基础类型公开面（`unbound-i18n`）。
+pub mod i18n {
+    pub use unbound_i18n::*;
+}
 pub mod json_ui_state_store;
 pub mod layout;
 pub mod navigation;

@@ -1,6 +1,7 @@
 //! 集合控件：虚拟化行与流式资源网格。
 //! lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
 
+use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
 use unbound_app::AssetResidency;
 use unbound_math::{Rect, Vec2};
@@ -116,7 +117,11 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
     ctx.canvas.rect(header, 8.0, palette.stage_bg, 0, 0.0, 0.0);
     let locale = ctx.state.locale;
     ctx.canvas.text(
-        &format!("{} {}", format_count(total), locale.pick("items", "项")),
+        &format!(
+            "{} {}",
+            format_count(total),
+            locale.demo_pick("items", "项")
+        ),
         Rect::new(
             header.origin.x + 14.0,
             header.origin.y,
@@ -130,9 +135,9 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
     );
     ctx.canvas.text(
         if overscan {
-            locale.pick("overscan 3", "预取 3 行")
+            locale.demo_pick("overscan 3", "预取 3 行")
         } else {
-            locale.pick("overscan 0", "预取 0 行")
+            locale.demo_pick("overscan 0", "预取 0 行")
         },
         Rect::new(
             header.max().x - 114.0,
@@ -243,7 +248,7 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
             AlignY::Center,
         );
         ctx.canvas.text(
-            locale.pick("recycled", "槽位复用"),
+            locale.demo_pick("recycled", "槽位复用"),
             Rect::new(row.max().x - 84.0, row.origin.y, 72.0, row.size.y),
             12.0,
             palette.text_muted,
@@ -253,7 +258,7 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
     }
     ctx.canvas.end_clip();
     let active = vlist.slot_count();
-    let recycled_str = format!("{} / {}", update.recycled, locale.pick("frame", "帧"));
+    let recycled_str = format!("{} / {}", update.recycled, locale.demo_pick("frame", "帧"));
     ctx.canvas.text(
         &if locale.is_zh() {
             format!("活跃节点 {active} · 滚动 {:.0} px", scroll)
@@ -302,7 +307,7 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
         ctx.canvas
             .rect(panel, 8.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
         ctx.canvas.text(
-            locale.pick("Virtualize", "虚拟化遥测"),
+            locale.demo_pick("Virtualize", "虚拟化遥测"),
             Rect::new(
                 panel.origin.x + 12.0,
                 panel.origin.y + 10.0,
@@ -315,14 +320,17 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
             AlignY::Top,
         );
         for (index, (label, value)) in [
-            (locale.pick("visible", "可见行数"), format!("{visible}")),
             (
-                locale.pick("overscan", "预取行数"),
+                locale.demo_pick("visible", "可见行数"),
+                format!("{visible}"),
+            ),
+            (
+                locale.demo_pick("overscan", "预取行数"),
                 if overscan { "3".into() } else { "0".into() },
             ),
-            (locale.pick("active", "活跃节点"), format!("{active}")),
-            (locale.pick("recycled", "每帧复用"), recycled_str),
-            (locale.pick("total", "数据总量"), format_count(total)),
+            (locale.demo_pick("active", "活跃节点"), format!("{active}")),
+            (locale.demo_pick("recycled", "每帧复用"), recycled_str),
+            (locale.demo_pick("total", "数据总量"), format_count(total)),
         ]
         .iter()
         .enumerate()
@@ -380,7 +388,7 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
             100 + visible_slot as u16,
             row,
             Role::ListItem,
-            &format!("{} {}", locale.pick("Row", "第"), index + 1),
+            &format!("{} {}", locale.demo_pick("Row", "第"), index + 1),
             ctx.state.demo.list_selected[ctx.card] == Some(index),
         );
         registered += 1;
@@ -390,7 +398,7 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
         200,
         Rect::new(track.origin.x - 4.0, track.origin.y, 14.0, track.size.y),
         Role::ScrollBar,
-        locale.pick("Scroll list", "列表滚动条"),
+        locale.demo_pick("Scroll list", "列表滚动条"),
         false,
     );
 }

@@ -52,15 +52,9 @@ let controlled = TextInputDesc::new(Rect::ZERO)
 let title: LocalizedText = "Enable Server".into();
 
 // After
-let title = LocalizedText::bilingual("Enable Server", "启用服务");
-// 或覆盖完整五语种：
-let title_5 = LocalizedText::five_locales(
-    "Enable Server",
-    "启用服务",
-    "啟用服務",
-    "サーバーを有効化",
-    "서버 활성화",
-);
+// 注：后续已由 `2026-12-21-unified-unbound-i18n-system.md` 统一收口至 `unbound_i18n::LocalizedText`
+let title = LocalizedText::new("Enable Server")
+    .with_translation("zh-CN", "启用服务");
 ```
 
 3. **水平容器内的左侧分组改用 `row_start_grow(...)`**：

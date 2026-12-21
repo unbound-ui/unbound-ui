@@ -422,7 +422,7 @@ pub(crate) fn build_vram_tree_forest(
             Vec::new(),
         );
     };
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
     let ctx = VramRowsContext {
         snapshot: inv,
         sub_items_map: &snapshot.vram_sub_items,
@@ -950,7 +950,7 @@ impl DevToolsState {
         self.frame.texture.channel_dropdown_open = false;
         self.frame.compare_slot_b_menu_open = false;
 
-        let strings = DevToolsStrings::for_locale(self.locale);
+        let strings = &DevToolsStrings::for_locale(self.locale);
         let (forest, id_to_idx) = build_frame_events_tree_forest(capture, &self.frame.search_query);
         if !id_to_idx.contains_key(&event_id) {
             self.close_context_menu();
@@ -1175,9 +1175,9 @@ impl DevToolsState {
 mod tests {
     use super::*;
     use crate::{
-        DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX, DevToolsAction, DevToolsLocale,
-        DevToolsNodeItem, DevToolsPanel, DevToolsSnapshot, DevToolsState, ExplodedZBand,
-        emit_devtools_panel, is_devtools_key,
+        DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_PANEL_Z_MAX, DevToolsAction, DevToolsNodeItem,
+        DevToolsPanel, DevToolsSnapshot, DevToolsState, ExplodedZBand, emit_devtools_panel,
+        is_devtools_key,
     };
     use std::sync::Arc;
     use unbound_gpu::{
@@ -1186,6 +1186,7 @@ mod tests {
         TransientRingInventoryInfo, VramBudgetAvailability, VramBudgetSummary, VramCategory,
         VramResourceKind, VramResourceSummary, VramStagingBreakdown, VramSubItem, VramSubItemRect,
     };
+    use unbound_i18n::Locale;
     use unbound_input::DEBUG_LAYER;
     use unbound_widgets::scroll::ScrollPersistence;
 
@@ -1309,7 +1310,7 @@ mod tests {
     #[test]
     fn elements_cascading_context_menu_bilingual_and_submenu_invariants() {
         let snap = make_deep_elements_snapshot(14);
-        for locale in [DevToolsLocale::EnUs, DevToolsLocale::ZhCn] {
+        for locale in [Locale::EnUs, Locale::ZhCn] {
             let mut state = DevToolsState {
                 open: true,
                 locale,

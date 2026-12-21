@@ -13,6 +13,7 @@ unbound-app.workspace = true
 unbound-widgets = { workspace = true, default-features = false }
 unbound-math.workspace = true
 unbound-text.workspace = true
+unbound-i18n = { workspace = true }
 unbound-theme.workspace = true
 unbound-icons.workspace = true
 unbound-input.workspace = true
@@ -23,6 +24,9 @@ accesskit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
+
+[build-dependencies]
+unbound-i18n-codegen = { workspace = true }
 
 [target.'cfg(not(windows))'.dev-dependencies]
 unbound-text = { workspace = true, features = ["backend-swash"] }

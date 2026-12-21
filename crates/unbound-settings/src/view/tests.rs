@@ -1291,12 +1291,10 @@ fn settings_view_config_strings_override_takes_effect_in_render() {
     };
     use unbound_math::Vec2;
 
-    const CUSTOM_STRINGS: SettingsStrings = SettingsStrings {
-        settings_title: "Preferences",
-        search_placeholder: "Search preferences",
-        theme_label: "Custom theme label",
-        ..SettingsStrings::EN
-    };
+    let mut custom_strings = SettingsStrings::EN;
+    custom_strings.settings_title = "Preferences";
+    custom_strings.search_placeholder = "Search preferences";
+    custom_strings.theme_label = "Custom theme label";
 
     let default_cfg = SettingsViewConfig::new(Locale::JaJp);
     assert_eq!(
@@ -1304,7 +1302,7 @@ fn settings_view_config_strings_override_takes_effect_in_render() {
         SettingsStrings::JA.settings_title
     );
 
-    let override_cfg = SettingsViewConfig::new(Locale::JaJp).with_strings_override(&CUSTOM_STRINGS);
+    let override_cfg = SettingsViewConfig::new(Locale::JaJp).with_strings_override(&custom_strings);
     assert_eq!(
         override_cfg.resolved_strings().settings_title,
         "Preferences"
@@ -1320,7 +1318,9 @@ fn settings_view_config_strings_override_takes_effect_in_render() {
         registry: SettingsRegistry,
     }
 
-    struct OverrideTestApp;
+    struct OverrideTestApp {
+        custom_strings: SettingsStrings,
+    }
 
     impl Application for OverrideTestApp {
         type State = OverrideTestState;
@@ -1343,7 +1343,8 @@ fn settings_view_config_strings_override_takes_effect_in_render() {
         }
 
         fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
-            let cfg = SettingsViewConfig::new(Locale::JaJp).with_strings_override(&CUSTOM_STRINGS);
+            let cfg =
+                SettingsViewConfig::new(Locale::JaJp).with_strings_override(&self.custom_strings);
             let mut view_state = state.view_state.clone();
             let mut hooks = NoopSettingsHooks;
             let _ = render_settings_view(
@@ -1358,7 +1359,7 @@ fn settings_view_config_strings_override_takes_effect_in_render() {
         }
     }
 
-    let mut rt = AppRuntime::new(OverrideTestApp, Vec2::new(1100.0, 800.0));
+    let mut rt = AppRuntime::new(OverrideTestApp { custom_strings }, Vec2::new(1100.0, 800.0));
     let _ = rt.frame(0.0);
     assert!(
         rt.semantics().contains_text("Preferences"),
@@ -1654,8 +1655,9 @@ fn settings_system_builder_wires_store_hooks_extension_slots_and_subscriptions()
         .register_namespace_default(&ns)
         .register_module(SettingsModuleDescriptor::new(
             SettingsModuleId::Custom("demo_plugin".to_owned()),
-            crate::LocalizedText::bilingual("Demo Plugin", "示例插件"),
-            crate::LocalizedText::bilingual("Demo plugin settings", "示例插件设置"),
+            crate::LocalizedText::new("Demo Plugin").with_translation("zh-CN", "示例插件"),
+            crate::LocalizedText::new("Demo plugin settings")
+                .with_translation("zh-CN", "示例插件设置"),
             unbound_icons::FluentIcon::Settings,
         ))
         .on_change(SubscriptionFilter::All, move |patch| {
@@ -2019,7 +2021,7 @@ fn unified_search_matches_chinese_quanpin_shuangpin_and_initials() {
         "updates",
         SettingValueType::Bool,
         Value::Bool(true),
-        CoreLocalizedText::bilingual("Update Channel Sync", "更新通道同步"), // lang-ok: pinyin test fixture
+        CoreLocalizedText::new("Update Channel Sync").with_translation("zh-CN", "更新通道同步"), // lang-ok: pinyin test fixture
         ControlSpec::Toggle,
     )
     .with_surface(SettingSurface::settings_page(

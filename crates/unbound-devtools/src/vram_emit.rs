@@ -180,7 +180,7 @@ pub fn resolve_vram_visible_rows(
     let Some(inv) = snapshot.vram_inventory.as_ref() else {
         return Vec::new();
     };
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
     let ctx = VramRowsContext {
         snapshot: inv,
         sub_items_map: &snapshot.vram_sub_items,
@@ -1228,7 +1228,7 @@ pub(super) fn emit_vram_panel(
     mut emitter: SpanTextEmitter<'_, '_>,
     toolbar_tooltips: &[(u64, Rect, &'static str)],
 ) -> DevToolsPanelOutput {
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
     let mut local_tooltips: Vec<(u64, Rect, &'static str)> = toolbar_tooltips.to_vec();
 
     // 兜底补齐 VRAM 面板停靠外边缘拖拽热区与视觉条（若调用方尚未提前发射）。
@@ -2369,7 +2369,7 @@ pub(crate) fn build_vram_list_layout_snapshot(
         rect.size.x,
         (rect.size.y - header_h).max(0.0),
     );
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
     let ctx = VramRowsContext {
         snapshot: inv,
         sub_items_map: &snapshot.vram_sub_items,
@@ -4559,10 +4559,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        DevToolsAction, DevToolsDockSide, DevToolsHitTarget, DevToolsLocale, DevToolsPanel,
-        DevToolsSnapshot, DevToolsState, decode_devtools_key, emit_devtools_panel,
-        encode_devtools_key,
+        DevToolsAction, DevToolsDockSide, DevToolsHitTarget, DevToolsPanel, DevToolsSnapshot,
+        DevToolsState, decode_devtools_key, emit_devtools_panel, encode_devtools_key,
     };
+    use unbound_i18n::Locale;
     use unbound_widgets::scroll::ScrollPersistence;
 
     fn make_mock_snapshot(sub_item_count: usize) -> DevToolsSnapshot {
@@ -4793,8 +4793,8 @@ mod tests {
         let snapshot = make_mock_snapshot(2);
         let inv = snapshot.vram_inventory.as_ref().expect("vram inventory");
 
-        for locale in [DevToolsLocale::EnUs, DevToolsLocale::ZhCn] {
-            let strings = DevToolsStrings::for_locale(locale);
+        for locale in [Locale::EnUs, Locale::ZhCn] {
+            let strings = &DevToolsStrings::for_locale(locale);
             assert!(!DevToolsPanel::Vram.localized_label(strings).is_empty());
 
             let named = format_vram_resource_display_name(&inv.resources[0], strings);
@@ -4816,17 +4816,21 @@ mod tests {
 
             let md = format_vram_summary_markdown(inv, &state.vram, strings);
             match locale {
-                DevToolsLocale::EnUs => {
+                Locale::EnUs => {
                     assert!(md.contains("# VRAM Inventory Summary"));
                     assert!(md.contains("Image Atlas"));
                 }
-                DevToolsLocale::ZhCn => {
+                Locale::ZhCn => {
                     assert!(!strings.vram_md_title.is_ascii());
                     assert!(md.contains(&format!("# {}", strings.vram_md_title)));
                     assert!(md.contains(vram_category_label(VramCategory::ImageAtlas, strings)));
                     assert!(!md.contains("# VRAM Inventory Summary"));
                     assert!(!md.contains("Tracked Total"));
                     assert!(!md.contains("| Image Atlas |"));
+                }
+                _ => {
+                    assert!(md.contains(&format!("# {}", strings.vram_md_title)));
+                    assert!(md.contains(vram_category_label(VramCategory::ImageAtlas, strings)));
                 }
             }
 
@@ -4849,7 +4853,7 @@ mod tests {
 
         let mut state = DevToolsState::new();
         state.open = true;
-        state.locale = DevToolsLocale::EnUs;
+        state.locale = Locale::EnUs;
         state.active_panel = DevToolsPanel::Vram;
         state.vram.search_edit.set_text("Main Image Atlas");
 
@@ -4885,9 +4889,9 @@ mod tests {
         );
 
         // 中文模式下分类下拉菜单展开项同样显示真实资源总数而非 12。
-        state.locale = DevToolsLocale::ZhCn;
+        state.locale = Locale::ZhCn;
         state.vram.category_dropdown_open = true;
-        let strings_zh = DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
+        let strings_zh = &DevToolsStrings::for_locale(Locale::ZhCn);
         let expected_zh = format!("{} ({total_resources})", strings_zh.vram_category_all);
         let mut zh_texts: Vec<String> = Vec::new();
         let _ = crate::emit::emit_devtools_panel_with_shaper(
@@ -4918,10 +4922,10 @@ mod tests {
         state.open = true;
         state.active_panel = crate::DevToolsPanel::Vram;
         state.dock = crate::DevToolsDockSide::Undocked;
-        state.locale = DevToolsLocale::ZhCn;
+        state.locale = Locale::ZhCn;
         state.vram.view_mode = VramViewMode::List;
 
-        let strings = DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
+        let strings = &DevToolsStrings::for_locale(Locale::ZhCn);
         let mut shaped_calls: Vec<(String, Rect)> = Vec::new();
         let emitted = crate::emit::emit_devtools_panel_with_shaper(
             &snapshot,

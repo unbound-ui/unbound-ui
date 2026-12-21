@@ -3,7 +3,9 @@
 
 Guards production Rust sources against three high-risk regression classes:
 1. Unlocalized natural-language string literals in `crates/unbound-settings/src/view/**/*.rs`
-   (excluding `i18n.rs`, `schema_i18n.rs`, `tests.rs`, `#[cfg(test)]` blocks, and comments)
+   (excluding `i18n.rs`, `schema_i18n.rs`, `tests.rs`, `#[cfg(test)]` blocks, and comments;
+   built-in localized strings live in `crates/unbound-settings/locales/**/*.toml` and
+   `crates/unbound-settings-core/locales/**/*.toml` via `unbound-i18n-codegen`)
    passed directly into UI text/card/button/badge/select/placeholder APIs.
 2. Nesting `row_start(` directly inside a horizontal flex container (`.row()`, `row_start(`,
    `row_end(`, `row_between(`, `row_center(`) across `crates/` and `apps/`, which causes the
@@ -443,7 +445,7 @@ def scan_settings_i18n_literals(rel_posix: str, lines: list[str], cfg_test_lines
             if is_natural_language_literal(lit):
                 violations.append(
                     f"{rel_posix}:{idx + 1}: [settings-i18n] unlocalized natural-language literal "
-                    f'"{lit}" inside settings view UI call (move to SettingsStrings / i18n.rs)'
+                    f'"{lit}" inside settings view UI call (move to locales/*.toml / SettingsStrings)'
                 )
 
         if exited_at_closure:

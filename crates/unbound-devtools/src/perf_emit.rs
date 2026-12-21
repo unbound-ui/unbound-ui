@@ -110,7 +110,7 @@ pub(super) fn emit_perf_sub_toolbar(
         z_bg + 1,
     ));
 
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
     let pad_x = 8.0;
     let gap = 4.0;
     let btn_h = (bar_rect.size.y - 8.0).clamp(18.0, 24.0);
@@ -338,7 +338,7 @@ pub(super) fn emit_perf_workspace(
         return 0.0;
     }
     let clip = ClipRect::new(*workspace_rect);
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
     let wide = panel_width >= PERF_WIDE_THRESHOLD && workspace_rect.size.x >= 560.0;
     let scroll_y = if state.perf_scroll_y.is_finite() {
         state.perf_scroll_y.max(0.0)

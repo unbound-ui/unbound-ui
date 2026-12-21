@@ -1,0 +1,15 @@
+# PerfStatusLabels (ko-KR) — managed by unbound-i18n-codegen
+
+title = "성능 모니터"
+footer_hint = "클릭하여 성능 패널 열기"
+idle_label = "유휴"
+good_label = "양호"
+info_label = "정보"
+caution_label = "경고"
+critical_label = "심각"
+fps_label = "FPS"
+frame_time_label = "프레임 시간"
+budget_label = "예산"
+cpu_label = "CPU"
+gpu_label = "GPU"
+no_samples_label = "0.0ms"

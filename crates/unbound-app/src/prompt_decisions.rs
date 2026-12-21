@@ -166,7 +166,11 @@ impl PromptActionOption {
     /// 按当前语言区域返回动作展示标签。
     #[must_use]
     pub fn label_for(&self, locale: Locale) -> &str {
-        locale.pick(&self.label_en, &self.label_zh)
+        if locale.is_zh() {
+            &self.label_zh
+        } else {
+            &self.label_en
+        }
     }
 }
 
@@ -267,13 +271,21 @@ impl PromptDescriptor {
     /// 按语言区域返回标题。
     #[must_use]
     pub fn title_for(&self, locale: Locale) -> &str {
-        locale.pick(&self.title_en, &self.title_zh)
+        if locale.is_zh() {
+            &self.title_zh
+        } else {
+            &self.title_en
+        }
     }
 
     /// 按语言区域返回说明文案。
     #[must_use]
     pub fn description_for(&self, locale: Locale) -> &str {
-        locale.pick(&self.description_en, &self.description_zh)
+        if locale.is_zh() {
+            &self.description_zh
+        } else {
+            &self.description_en
+        }
     }
 
     /// 按动作标识查找已注册的合法动作选项。

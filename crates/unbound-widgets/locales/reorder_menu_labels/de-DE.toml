@@ -1,0 +1,13 @@
+# ReorderMenuLabels (de-DE) — managed by unbound-i18n-codegen
+
+insert_separator_above = "Trennlinie oben einfügen"
+insert_separator_below = "Trennlinie unten einfügen"
+move_into_new_group = "In neue Gruppe verschieben"
+remove_from_group = "Aus Gruppe entfernen"
+new_group = "Neue Gruppe"
+add_separator = "Trennlinie hinzufügen"
+rename_group = "Gruppe umbenennen"
+ungroup = "Gruppierung aufheben"
+delete_separator = "Trennlinie löschen"
+reset_to_default = "Standardreihenfolge wiederherstellen"
+default_group_title = "Neue Gruppe"

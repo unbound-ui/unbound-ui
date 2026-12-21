@@ -1,6 +1,7 @@
 //! `layout_and_containers` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
+use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
 use unbound_icons::FluentIcon;
 use unbound_math::{Rect, Vec2};
@@ -2866,7 +2867,7 @@ fn emit_interactive_stage_controls(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogI
                 ctx.canvas,
                 split_node,
                 split_r,
-                locale.pick("Split", "分屏"),
+                locale.demo_pick("Split", "分屏"),
                 if split_right {
                     ButtonVariant::Secondary
                 } else {
@@ -2883,7 +2884,7 @@ fn emit_interactive_stage_controls(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogI
                 ctx.canvas,
                 launch_node,
                 launch_r,
-                locale.pick("Launch Docking Demo", "启动独立 Dock 窗口"),
+                locale.demo_pick("Launch Docking Demo", "启动独立 Dock 窗口"),
                 ButtonVariant::Primary,
                 true,
             );
@@ -2912,7 +2913,7 @@ fn emit_interactive_stage_controls(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogI
                 ctx.canvas,
                 theme_node,
                 theme_r,
-                locale.pick("Theme", "材质"),
+                locale.demo_pick("Theme", "材质"),
                 ButtonVariant::Secondary,
                 true,
             );
@@ -2933,7 +2934,7 @@ fn emit_interactive_stage_controls(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogI
                 ctx.canvas,
                 launch_node,
                 launch_r,
-                locale.pick("Launch Multi-Window Demo", "启动多窗口协作演示"),
+                locale.demo_pick("Launch Multi-Window Demo", "启动多窗口协作演示"),
                 ButtonVariant::Primary,
                 true,
             );

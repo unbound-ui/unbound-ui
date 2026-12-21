@@ -7,6 +7,7 @@
 //! 2. 右侧：三段对照预览区（中英混排、纯汉字、Emoji 符号）；
 //! 3. 底部：横跨整宽的实际生效状态栏，读取只读快照报告。
 
+use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
 use unbound_math::Rect;
 use unbound_text::{
@@ -1205,7 +1206,7 @@ fn draw_groups_panel(
         // 无障碍：全量注册折叠标题按钮与展开状态位
         let a11y_label = format!(
             "{}: {} — {}",
-            locale.pick("Group", "分组"),
+            locale.demo_pick("Group", "分组"),
             group_title,
             group_desc
         );
@@ -1311,7 +1312,7 @@ fn draw_preset_bar(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextRenderPage
     let label_rect = Rect::new(rect.origin.x + padding, rect.origin.y, label_w, rect.size.y);
     let locale = ctx.state.locale;
     ctx.canvas.text(
-        locale.pick("Preset:", "预设："),
+        locale.demo_pick("Preset:", "预设："),
         label_rect,
         12.0,
         palette.text_muted,
@@ -1323,22 +1324,22 @@ fn draw_preset_bar(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &TextRenderPage
     let presets_w = (rect.size.x - padding * 2.0 - label_w).max(20.0);
     let items = [
         (
-            locale.pick("WinUI", "WinUI 原生"),
+            locale.demo_pick("WinUI", "WinUI 原生"),
             PART_PRESET_WINUI,
             TextRenderPreset::WinuiNative,
         ),
         (
-            locale.pick("Consistent", "跨平台一致"),
+            locale.demo_pick("Consistent", "跨平台一致"),
             PART_PRESET_CROSS_PLATFORM,
             TextRenderPreset::CrossPlatform,
         ),
         (
-            locale.pick("Pixel", "像素风"),
+            locale.demo_pick("Pixel", "像素风"),
             PART_PRESET_PIXEL,
             TextRenderPreset::Pixel,
         ),
         (
-            locale.pick("Custom", "自定义"),
+            locale.demo_pick("Custom", "自定义"),
             PART_PRESET_CUSTOM,
             TextRenderPreset::Custom,
         ),
@@ -1391,7 +1392,7 @@ fn draw_font_controls(
     // 第 1 行：字体族（左）与字重（右）采用并排 ComboBox 下拉框，避免 4 槽分段在窄宽下挤叠。
     let row1_y = rect.origin.y + pad_y;
     ctx.canvas.text(
-        locale.pick("Family", "字体族"),
+        locale.demo_pick("Family", "字体族"),
         Rect::new(rect.origin.x + pad_x, row1_y, col_w, 10.0),
         12.0,
         palette.text_muted,
@@ -1399,7 +1400,7 @@ fn draw_font_controls(
         AlignY::Center,
     );
     ctx.canvas.text(
-        locale.pick("Weight", "字重"),
+        locale.demo_pick("Weight", "字重"),
         Rect::new(rect.origin.x + pad_x + col_w + col_gap, row1_y, col_w, 10.0),
         12.0,
         palette.text_muted,
@@ -1445,7 +1446,7 @@ fn draw_font_controls(
     // 第 2 行：字号（左）与斜体开关（右）
     let row2_y = row1_y + 42.0;
     ctx.canvas.text(
-        locale.pick("Size", "字号"),
+        locale.demo_pick("Size", "字号"),
         Rect::new(rect.origin.x + pad_x, row2_y, col_w, 10.0),
         12.0,
         palette.text_muted,
@@ -1483,7 +1484,7 @@ fn draw_font_controls(
         ctx.canvas,
         italic_node,
         italic_rect,
-        locale.pick("Italic Slant", "斜体倾角"),
+        locale.demo_pick("Italic Slant", "斜体倾角"),
         state.settings.italic,
         italic_res.disabled,
     );
@@ -1688,12 +1689,12 @@ fn draw_distance_field_controls(
     // 互斥说明或提示文案
     let locale = ctx.state.locale;
     let note = if is_sdf {
-        locale.pick(
+        locale.demo_pick(
             "Phase locked to 1 (Snapped)",
             "亚像素相位已锁定为 1（整数对齐）",
         )
     } else {
-        locale.pick(
+        locale.demo_pick(
             "Signed distance field generation",
             "有向距离场（SDF）字形生成",
         )
@@ -1728,7 +1729,7 @@ fn draw_composition_controls(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &Text
     // 第一行：混合空间 (Blend Space)
     let row1_y = rect.origin.y + 6.0;
     ctx.canvas.text(
-        locale.pick("Space:", "空间："),
+        locale.demo_pick("Space:", "空间："),
         Rect::new(rect.origin.x + 8.0, row1_y, label_w, row_h),
         12.0,
         palette.text_muted,
@@ -1739,7 +1740,7 @@ fn draw_composition_controls(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &Text
     srgb_slot.a11y_role = Some(Role::Button);
     let mut linear_slot = crate::widgets::SegmentedSlot::new(
         ctx.part(PART_COMP_LINEAR),
-        locale.pick("Linear", "线性"),
+        locale.demo_pick("Linear", "线性"),
     );
     linear_slot.a11y_role = Some(Role::Button);
     let space_selected = usize::from(state.settings.blend_space == BlendSpace::Linear);
@@ -1755,7 +1756,7 @@ fn draw_composition_controls(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &Text
     // 第二行：图层模式 (Layer Mode)
     let row2_y = row1_y + row_h + 6.0;
     ctx.canvas.text(
-        locale.pick("Layer:", "图层："),
+        locale.demo_pick("Layer:", "图层："),
         Rect::new(rect.origin.x + 8.0, row2_y, label_w, row_h),
         12.0,
         palette.text_muted,
@@ -1764,12 +1765,12 @@ fn draw_composition_controls(ctx: &mut DemoCtx<'_, '_>, rect: Rect, state: &Text
     );
     let mut direct_slot = crate::widgets::SegmentedSlot::new(
         ctx.part(PART_COMP_LAYER_DIRECT),
-        locale.pick("Direct", "直出"),
+        locale.demo_pick("Direct", "直出"),
     );
     direct_slot.a11y_role = Some(Role::Button);
     let mut isolated_slot = crate::widgets::SegmentedSlot::new(
         ctx.part(PART_COMP_LAYER_ISOLATED),
-        locale.pick("Isolated", "隔离层"),
+        locale.demo_pick("Isolated", "隔离层"),
     );
     isolated_slot.a11y_role = Some(Role::Button);
     let layer_selected = usize::from(state.settings.layer_mode == LayerMode::Isolated);
@@ -2077,7 +2078,7 @@ fn draw_preview_panel(ctx: &mut DemoCtx<'_, '_>, rect: Rect, settings: &TextRend
     let family_display = settings
         .family
         .as_deref()
-        .unwrap_or_else(|| locale.pick("Default", "默认"));
+        .unwrap_or_else(|| locale.demo_pick("Default", "默认"));
     let summary_text = if locale.is_zh() {
         format!(
             "字体：{}  字重：{}  字号：{:.1}px  斜体：{}",
@@ -2097,7 +2098,7 @@ fn draw_preview_panel(ctx: &mut DemoCtx<'_, '_>, rect: Rect, settings: &TextRend
     };
 
     ctx.canvas.text(
-        locale.pick("Live preview specimens", "实时渲染对照样本"),
+        locale.demo_pick("Live preview specimens", "实时渲染对照样本"),
         Rect::new(
             rect.origin.x + padding,
             rect.origin.y + padding,
@@ -2227,18 +2228,18 @@ fn draw_status_bar(
     let locale = ctx.state.locale;
     let backend_text = match report.backend {
         RasterBackend::DirectWrite => {
-            locale.pick("DirectWrite (Coverage)", "DirectWrite（覆盖率）")
+            locale.demo_pick("DirectWrite (Coverage)", "DirectWrite（覆盖率）")
         }
         RasterBackend::Cosmic => "Cosmic (Swash)",
     };
     let phases_text = match report.phases {
-        8 => locale.pick("8 Subpixel Phases", "8 档亚像素相位"),
-        4 => locale.pick("4 Subpixel Phases", "4 档亚像素相位"),
-        1 => locale.pick("1 Phase (Snapped)", "1 相位（整数对齐）"),
-        _ => locale.pick("Phases", "相位"),
+        8 => locale.demo_pick("8 Subpixel Phases", "8 档亚像素相位"),
+        4 => locale.demo_pick("4 Subpixel Phases", "4 档亚像素相位"),
+        1 => locale.demo_pick("1 Phase (Snapped)", "1 相位（整数对齐）"),
+        _ => locale.demo_pick("Phases", "相位"),
     };
     let fallback_text = if report.fallback_count == 0 {
-        locale.pick("0 fallbacks", "0 次回退").to_string()
+        locale.demo_pick("0 fallbacks", "0 次回退").to_string()
     } else if let Some(ref reason) = report.last_fallback_reason {
         if locale.is_zh() {
             format!("{} 次回退（最近：{}）", report.fallback_count, reason)
@@ -2253,15 +2254,18 @@ fn draw_status_bar(
 
     let items = [
         (
-            locale.pick("Effective backend", "实际光栅后端"),
+            locale.demo_pick("Effective backend", "实际光栅后端"),
             backend_text,
         ),
         (
-            locale.pick("Effective phases", "实际亚像素相位"),
+            locale.demo_pick("Effective phases", "实际亚像素相位"),
             phases_text,
         ),
-        (locale.pick("Emoji path", "Emoji 路径"), &report.emoji_path),
-        (locale.pick("Fallbacks", "回退统计"), &fallback_text),
+        (
+            locale.demo_pick("Emoji path", "Emoji 路径"),
+            &report.emoji_path,
+        ),
+        (locale.demo_pick("Fallbacks", "回退统计"), &fallback_text),
     ];
 
     let col_w = (rect.size.x - 16.0) / 4.0;
@@ -2375,14 +2379,17 @@ fn draw_status_bar(
             (Some(reason), None) => {
                 format!(
                     "{}{reason}",
-                    locale.pick("Recent Fallback Diagnostic: ", "最近回退诊断：")
+                    locale.demo_pick("Recent Fallback Diagnostic: ", "最近回退诊断：")
                 )
             }
             (None, Some(dev)) => {
-                format!("{}{dev}", locale.pick("Known deviation: ", "已知差异："))
+                format!(
+                    "{}{dev}",
+                    locale.demo_pick("Known deviation: ", "已知差异：")
+                )
             }
             (None, None) => locale
-                .pick(
+                .demo_pick(
                     "No fallback recorded in current session",
                     "当前会话暂无回退记录",
                 )

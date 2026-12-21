@@ -20,6 +20,7 @@ unbound-canvas.workspace = true
 unbound-input.workspace = true
 unbound-a11y.workspace = true
 unbound-theme.workspace = true
+unbound-i18n.workspace = true
 unbound-gpu.workspace = true
 unbound-anim.workspace = true
 unbound-widgets = { workspace = true, default-features = false }

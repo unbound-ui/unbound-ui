@@ -23,6 +23,7 @@ unbound-app = { workspace = true, default-features = false }
 unbound-dag-layout.workspace = true
 unbound-gpu.workspace = true
 unbound-headless.workspace = true
+unbound-i18n.workspace = true
 unbound-icons.workspace = true
 unbound-math.workspace = true
 unbound-platform.workspace = true

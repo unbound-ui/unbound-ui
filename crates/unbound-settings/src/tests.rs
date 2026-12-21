@@ -90,19 +90,18 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
     let custom_id = SettingsModuleId::from("custom_keybindings");
     let custom_desc = SettingsModuleDescriptor::new(
         custom_id.clone(),
-        LocalizedText::bilingual("Custom Keybindings", "自定义键位"),
-        LocalizedText::bilingual("Customize keyboard bindings", "自定义键盘快捷键绑定"),
+        LocalizedText::new("Custom Keybindings").with_translation("zh-CN", "自定义键位"),
+        LocalizedText::new("Customize keyboard bindings")
+            .with_translation("zh-CN", "自定义键盘快捷键绑定"),
         FluentIcon::Keyboard,
     )
     .with_items(vec![SettingsItemMeta {
         item_id: "custom_keybindings.keymap".to_owned(),
         module_id: custom_id.clone(),
         subpage_id: None,
-        title: LocalizedText::bilingual("Keymap preset", "键位预设"),
-        description: LocalizedText::bilingual(
-            "Switch between standard and studio keymaps",
-            "在标准与专业键位方案间切换",
-        ),
+        title: LocalizedText::new("Keymap preset").with_translation("zh-CN", "键位预设"),
+        description: LocalizedText::new("Switch between standard and studio keymaps")
+            .with_translation("zh-CN", "在标准与专业键位方案间切换"),
         keywords: vec![
             "hotkey".to_owned(),
             "keymap".to_owned(),
@@ -150,11 +149,9 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
             item_id: "appearance.compact_density".to_owned(),
             module_id: SettingsModuleId::Custom("ignored_and_normalized".to_owned()),
             subpage_id: Some("density".to_owned()),
-            title: LocalizedText::bilingual("Compact density", "紧凑布局密度"),
-            description: LocalizedText::bilingual(
-                "Tighten padding for data-heavy panels",
-                "收紧数据密集型面板的内边距",
-            ),
+            title: LocalizedText::new("Compact density").with_translation("zh-CN", "紧凑布局密度"),
+            description: LocalizedText::new("Tighten padding for data-heavy panels")
+                .with_translation("zh-CN", "收紧数据密集型面板的内边距"),
             keywords: vec!["compact".to_owned(), "紧凑".to_owned()],
         }],
     );
@@ -1496,8 +1493,8 @@ fn builtin_modules_default_to_l1_fluent_color_icons_and_support_widget_icon_ergo
     // 验证单槽构造器兼容 FluentIcon / FluentColorIcon / DuotonePreset。
     let fluent_mod = SettingsModuleDescriptor::new(
         "plugins",
-        LocalizedText::bilingual("Plugins", "插件"),
-        LocalizedText::bilingual("Manage extensions", "管理扩展插件"),
+        LocalizedText::new("Plugins").with_translation("zh-CN", "插件"),
+        LocalizedText::new("Manage extensions").with_translation("zh-CN", "管理扩展插件"),
         FluentIcon::Keyboard,
     );
     assert_eq!(fluent_mod.icon, WidgetIcon::fluent(FluentIcon::Keyboard));
@@ -4615,11 +4612,9 @@ fn composite_module_aggregates_builtins_in_order_and_module_contains_builtin_wor
             BuiltinSettingsModule::Appearance,
             BuiltinSettingsModule::Language,
         ],
-        LocalizedText::bilingual("General & Appearance", "常规与外观"),
-        LocalizedText::bilingual(
-            "Theme, wallpaper, display scaling, and motion preferences",
-            "主题、背景、显示缩放与动效偏好",
-        ),
+        LocalizedText::new("General & Appearance").with_translation("zh-CN", "常规与外观"),
+        LocalizedText::new("Theme, wallpaper, display scaling, and motion preferences")
+            .with_translation("zh-CN", "主题、背景、显示缩放与动效偏好"),
         FluentIcon::Palette,
     );
     assert_eq!(
@@ -4638,8 +4633,9 @@ fn composite_module_aggregates_builtins_in_order_and_module_contains_builtin_wor
     let custom_id = SettingsModuleId::Custom("about".to_owned());
     registry.register_module(SettingsModuleDescriptor::new(
         custom_id.clone(),
-        LocalizedText::bilingual("About", "关于"),
-        LocalizedText::bilingual("Application version and licenses", "应用版本与开源许可"),
+        LocalizedText::new("About").with_translation("zh-CN", "关于"),
+        LocalizedText::new("Application version and licenses")
+            .with_translation("zh-CN", "应用版本与开源许可"),
         FluentIcon::Info,
     ));
 
@@ -4724,16 +4720,17 @@ fn builtin_seven_modules_and_items_have_complete_five_locale_metadata() {
 fn module_descriptor_supports_pinned_bottom_placement_and_flat_sidebar_budget() {
     let primary = SettingsModuleDescriptor::new(
         "workspace",
-        LocalizedText::bilingual("Workspace", "工作区"),
-        LocalizedText::bilingual("Workspace paths and defaults", "工作区路径与默认项"),
+        LocalizedText::new("Workspace").with_translation("zh-CN", "工作区"),
+        LocalizedText::new("Workspace paths and defaults")
+            .with_translation("zh-CN", "工作区路径与默认项"),
         FluentIcon::Settings,
     );
     assert_eq!(primary.placement, SettingsModulePlacement::Primary);
 
     let pinned = SettingsModuleDescriptor::new(
         "about",
-        LocalizedText::bilingual("About", "关于"),
-        LocalizedText::bilingual("Version and diagnostics", "版本与诊断"),
+        LocalizedText::new("About").with_translation("zh-CN", "关于"),
+        LocalizedText::new("Version and diagnostics").with_translation("zh-CN", "版本与诊断"),
         FluentIcon::Info,
     )
     .with_placement(SettingsModulePlacement::PinnedBottom);
@@ -4795,10 +4792,11 @@ fn search_index_matches_all_five_locales_and_attributes_composite_hits_to_compos
             BuiltinSettingsModule::Background,
             BuiltinSettingsModule::PromptsAndBehavior,
         ],
-        LocalizedText::bilingual("General Bundle", "常规聚合")
-            .with(Locale::JaJp, "一般バンドル")
-            .with(Locale::KoKr, "일반 번들"),
-        LocalizedText::bilingual("Aggregated core settings", "聚合核心设置"),
+        LocalizedText::new("General Bundle")
+            .with_translation("zh-CN", "常规聚合")
+            .with_translation("ja-JP", "一般バンドル")
+            .with_translation("ko-KR", "일반 번들"),
+        LocalizedText::new("Aggregated core settings").with_translation("zh-CN", "聚合核心设置"),
         FluentIcon::Palette,
     ));
     registry.register_extra_items(
@@ -4806,9 +4804,10 @@ fn search_index_matches_all_five_locales_and_attributes_composite_hits_to_compos
         vec![SettingsItemMeta::new(
             "appearance.custom_density",
             BuiltinSettingsModule::Appearance,
-            LocalizedText::bilingual("Compact card density", "紧凑卡片密度")
-                .with(Locale::JaJp, "コンパクトカード密度"),
-            LocalizedText::bilingual("Tighten card padding", "收紧卡片内边距"),
+            LocalizedText::new("Compact card density")
+                .with_translation("zh-CN", "紧凑卡片密度")
+                .with_translation("ja-JP", "コンパクトカード密度"),
+            LocalizedText::new("Tighten card padding").with_translation("zh-CN", "收紧卡片内边距"),
         )],
     );
     registry.register_prompt_decision(PromptDescriptor::new(
@@ -4871,8 +4870,8 @@ fn sync_text_inputs_works_when_composite_module_is_active() {
             BuiltinSettingsModule::Network,
             BuiltinSettingsModule::Updates,
         ],
-        LocalizedText::bilingual("Unified", "统一聚合"),
-        LocalizedText::bilingual("All-in-one composite page", "一体化复合页"),
+        LocalizedText::new("Unified").with_translation("zh-CN", "统一聚合"),
+        LocalizedText::new("All-in-one composite page").with_translation("zh-CN", "一体化复合页"),
         FluentIcon::Settings,
     ));
 
@@ -6224,7 +6223,7 @@ fn settings_sidebar_zone_registry_protects_builtins_and_scopes_reorder_to_app() 
     let tampered = SettingsModuleDescriptor {
         id: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
         kind: SettingsModuleKind::Builtin(BuiltinSettingsModule::Appearance),
-        title: LocalizedText::bilingual("Hacked", "篡改"),
+        title: LocalizedText::new("Hacked").with_translation("zh-CN", "篡改"),
         description: LocalizedText::new("Hacked desc"),
         icon: WidgetIcon::from(FluentIcon::Warning),
         placement: SettingsModulePlacement::PinnedBottom,
@@ -6232,7 +6231,7 @@ fn settings_sidebar_zone_registry_protects_builtins_and_scopes_reorder_to_app() 
         items: vec![SettingsItemMeta::new(
             "appearance.extra_probe",
             BuiltinSettingsModule::Appearance,
-            LocalizedText::bilingual("Extra Probe", "额外探测"),
+            LocalizedText::new("Extra Probe").with_translation("zh-CN", "额外探测"),
             LocalizedText::new("Extra searchable item"),
         )],
     };
@@ -6266,13 +6265,13 @@ fn settings_sidebar_zone_registry_protects_builtins_and_scopes_reorder_to_app() 
     // 2. 自定义模块默认归入 App 区；register_module_in_zone 可追加 System 尾项。
     registry.register_module(SettingsModuleDescriptor::new(
         "custom_projects",
-        LocalizedText::bilingual("Projects", "项目"),
+        LocalizedText::new("Projects").with_translation("zh-CN", "项目"),
         LocalizedText::new("Project defaults"),
         FluentIcon::Folder,
     ));
     registry.register_module(SettingsModuleDescriptor::new(
         "extensions",
-        LocalizedText::bilingual("Extensions", "扩展"),
+        LocalizedText::new("Extensions").with_translation("zh-CN", "扩展"),
         LocalizedText::new("Extension host"),
         FluentIcon::Settings,
     ));
@@ -6280,7 +6279,7 @@ fn settings_sidebar_zone_registry_protects_builtins_and_scopes_reorder_to_app() 
         SettingsSidebarZone::System,
         SettingsModuleDescriptor::new(
             "custom_telemetry",
-            LocalizedText::bilingual("Telemetry", "遥测"),
+            LocalizedText::new("Telemetry").with_translation("zh-CN", "遥测"),
             LocalizedText::new("Runtime telemetry"),
             FluentIcon::Info,
         ),
@@ -6305,7 +6304,7 @@ fn settings_sidebar_zone_registry_protects_builtins_and_scopes_reorder_to_app() 
         1,
         SettingsModuleDescriptor::new(
             "keybindings",
-            LocalizedText::bilingual("Keybindings", "快捷键"),
+            LocalizedText::new("Keybindings").with_translation("zh-CN", "快捷键"),
             LocalizedText::new("Keybinding presets"),
             FluentIcon::Keyboard,
         ),
@@ -6377,7 +6376,7 @@ fn project_sidebar_folds_empty_zones_and_eliminates_orphan_separators() {
         SettingsSidebarZone::App,
         SettingsModuleDescriptor::new(
             "editor",
-            LocalizedText::bilingual("Editor", "编辑器"),
+            LocalizedText::new("Editor").with_translation("zh-CN", "编辑器"),
             LocalizedText::new("Editor options"),
             FluentIcon::Edit,
         ),
@@ -6386,7 +6385,7 @@ fn project_sidebar_folds_empty_zones_and_eliminates_orphan_separators() {
         SettingsSidebarZone::App,
         SettingsModuleDescriptor::new(
             "terminal",
-            LocalizedText::bilingual("Terminal", "终端"),
+            LocalizedText::new("Terminal").with_translation("zh-CN", "终端"),
             LocalizedText::new("Terminal options"),
             FluentIcon::Code,
         ),
@@ -6602,14 +6601,14 @@ fn declarative_sidebar_focus_skips_headers_and_separators_and_aligns_geometry() 
         crate::SettingsSidebarZone::App,
         SettingsModuleDescriptor::new(
             "custom_keybindings",
-            LocalizedText::bilingual("Custom Keybindings", "自定义键位"),
+            LocalizedText::new("Custom Keybindings").with_translation("zh-CN", "自定义键位"),
             LocalizedText::new("Keyboard shortcuts"),
             FluentIcon::Keyboard,
         ),
     );
     reg.register_footer_module(SettingsModuleDescriptor::new(
         "about",
-        LocalizedText::bilingual("About", "关于"),
+        LocalizedText::new("About").with_translation("zh-CN", "关于"),
         LocalizedText::new("Version info"),
         FluentIcon::Info,
     ));
@@ -10105,13 +10104,14 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::Bool,
                 json!(true),
-                LocalizedText::bilingual("Enable background indexing", "启用后台索引"), // lang-allow
+                LocalizedText::new("Enable background indexing")
+                    .with_translation("zh-CN", "启用后台索引"), // lang-allow
                 ControlSpec::Toggle,
             )
-            .with_description(LocalizedText::bilingual(
-                "Continuously index workspace changes in background",
-                "在后台持续索引工作区变更", // lang-allow
-            ))
+            .with_description(
+                LocalizedText::new("Continuously index workspace changes in background")
+                    .with_translation("zh-CN", "在后台持续索引工作区变更"),
+            ) // lang-allow
             .with_surface(surface.clone())
             .with_effect_level(SettingEffectLevel::SoftRestart),
             SettingDefinition::new(
@@ -10119,19 +10119,19 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::String,
                 json!("balanced"),
-                LocalizedText::bilingual("Rendering performance profile", "渲染性能配置"), // lang-allow
+                LocalizedText::new("Rendering performance profile")
+                    .with_translation("zh-CN", "渲染性能配置"), // lang-allow
                 ControlSpec::Select {
                     options: vec![
                         SelectOption::new(
                             "balanced",
-                            LocalizedText::bilingual("Balanced (Recommended)", "均衡（推荐）"), // lang-allow
+                            LocalizedText::new("Balanced (Recommended)")
+                                .with_translation("zh-CN", "均衡（推荐）"), // lang-allow
                         ),
                         SelectOption::new(
                             "quality",
-                            LocalizedText::bilingual(
-                                "Maximum Visual Fidelity",
-                                "最高视觉保真度", // lang-allow
-                            ),
+                            LocalizedText::new("Maximum Visual Fidelity")
+                                .with_translation("zh-CN", "最高视觉保真度"), // lang-allow
                         ),
                     ],
                 },
@@ -10143,7 +10143,8 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::Float,
                 json!(75.0),
-                LocalizedText::bilingual("Background blur opacity", "背景模糊不透明度"), // lang-allow
+                LocalizedText::new("Background blur opacity")
+                    .with_translation("zh-CN", "背景模糊不透明度"), // lang-allow
                 ControlSpec::Slider {
                     min: 0.0,
                     max: 100.0,
@@ -10157,7 +10158,7 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::Int,
                 json!(18420),
-                LocalizedText::bilingual("Listen Port", "监听端口"), // lang-allow
+                LocalizedText::new("Listen Port").with_translation("zh-CN", "监听端口"), // lang-allow
                 ControlSpec::NumberInput {
                     min: 1024.0,
                     max: 65535.0,
@@ -10171,12 +10172,12 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::String,
                 json!("127.0.0.1"),
-                LocalizedText::bilingual("Bind host address", "绑定主机地址"), // lang-allow
+                LocalizedText::new("Bind host address").with_translation("zh-CN", "绑定主机地址"), // lang-allow
                 ControlSpec::TextInput {
-                    placeholder: Some(LocalizedText::bilingual(
-                        "Enter hostname or IP",
-                        "输入主机名或 IP", // lang-allow
-                    )),
+                    placeholder: Some(
+                        LocalizedText::new("Enter hostname or IP")
+                            .with_translation("zh-CN", "输入主机名或 IP"),
+                    ), // lang-allow
                 },
             )
             .with_surface(surface.clone()),
@@ -10185,12 +10186,12 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::String,
                 json!(""),
-                LocalizedText::bilingual("Bearer Access Token", "访问令牌"), // lang-allow
+                LocalizedText::new("Bearer Access Token").with_translation("zh-CN", "访问令牌"), // lang-allow
                 ControlSpec::SecretInput {
-                    placeholder: Some(LocalizedText::bilingual(
-                        "Paste secret token",
-                        "粘贴密钥令牌", // lang-allow
-                    )),
+                    placeholder: Some(
+                        LocalizedText::new("Paste secret token")
+                            .with_translation("zh-CN", "粘贴密钥令牌"),
+                    ), // lang-allow
                 },
             )
             .with_surface(surface.clone()),
@@ -10199,7 +10200,7 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::String,
                 json!("#0067C0"),
-                LocalizedText::bilingual("Custom accent color", "自定义强调色"), // lang-allow
+                LocalizedText::new("Custom accent color").with_translation("zh-CN", "自定义强调色"), // lang-allow
                 ControlSpec::ColorPicker,
             )
             .with_surface(surface.clone()),
@@ -10208,7 +10209,7 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::String,
                 json!("/tmp/cache"),
-                LocalizedText::bilingual("Cache root directory", "缓存根目录"), // lang-allow
+                LocalizedText::new("Cache root directory").with_translation("zh-CN", "缓存根目录"), // lang-allow
                 ControlSpec::PathPicker { directory: true },
             )
             .with_surface(surface.clone()),
@@ -10217,7 +10218,8 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::String,
                 json!("Ctrl+Shift+P"),
-                LocalizedText::bilingual("Quick command shortcut", "快捷命令热键"), // lang-allow
+                LocalizedText::new("Quick command shortcut")
+                    .with_translation("zh-CN", "快捷命令热键"), // lang-allow
                 ControlSpec::KeybindingRecorder,
             )
             .with_surface(surface.clone()),
@@ -10226,7 +10228,8 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::String,
                 json!("default"),
-                LocalizedText::bilingual("Host custom widget", "宿主自定义控件"), // lang-allow
+                LocalizedText::new("Host custom widget")
+                    .with_translation("zh-CN", "宿主自定义控件"), // lang-allow
                 ControlSpec::Custom {
                     widget_id: "host.custom.demo".to_owned(),
                 },
@@ -10288,8 +10291,9 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
     let mut registry = SettingsRegistry::with_default_modules();
     registry.register_module(SettingsModuleDescriptor::new(
         SettingsModuleId::Custom(MODULE_ID.to_owned()),
-        super::i18n::LocalizedText::bilingual("Kitchen Sink", "全控件展台"), // lang-allow
-        super::i18n::LocalizedText::bilingual("All 10 ControlSpec variants", "全 10 种控件组合"), // lang-allow
+        super::i18n::LocalizedText::new("Kitchen Sink").with_translation("zh-CN", "全控件展台"), // lang-allow
+        super::i18n::LocalizedText::new("All 10 ControlSpec variants")
+            .with_translation("zh-CN", "全 10 种控件组合"), // lang-allow
         unbound_icons::FluentIcon::Settings,
     ));
 

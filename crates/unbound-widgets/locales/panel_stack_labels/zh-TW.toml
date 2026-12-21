@@ -1,0 +1,16 @@
+# PanelStackLabels (zh-TW) — managed by unbound-i18n-codegen
+
+expand_all = "全部展開"
+collapse_all = "全部摺疊"
+single_expand_mode = "同時僅展開一個"
+reset_order = "重設面板順序"
+a11y_expanded = "已展開"
+a11y_collapsed = "已摺疊"
+a11y_moved_template = "已將 {title} 移至第 {position}/{total} 位"
+shortcut_popover_title = "面板堆疊快捷鍵"
+shortcut_popover_description = "在面板標題列使用快捷鍵或修飾鍵點擊以快速操作。"
+shortcut_solo_invert = "獨奏 / 反轉"
+shortcut_toggle_expand = "展開 / 摺疊"
+shortcut_drag_reorder = "拖曳標題列排序"
+shortcut_reorder = "上移 / 下移排序"
+shortcut_trigger_accessible_name = "面板堆疊快捷鍵提示"

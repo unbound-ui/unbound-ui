@@ -1,0 +1,15 @@
+# PerfStatusLabels (ja-JP) — managed by unbound-i18n-codegen
+
+title = "パフォーマンスモニター"
+footer_hint = "クリックしてパフォーマンスパネルを開く"
+idle_label = "待機中"
+good_label = "正常"
+info_label = "情報"
+caution_label = "警告"
+critical_label = "重大"
+fps_label = "FPS"
+frame_time_label = "フレーム時間"
+budget_label = "予算"
+cpu_label = "CPU"
+gpu_label = "GPU"
+no_samples_label = "0.0ms"
