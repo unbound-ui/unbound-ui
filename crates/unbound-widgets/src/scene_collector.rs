@@ -4802,7 +4802,7 @@ mod tests {
         assert!((inner.opacity() - 1.0).abs() < 1e-3);
         assert!((outer.opacity() - 1.0).abs() < 1e-3);
 
-        // 校验外扩矩形（1px 基准外框：outer=1.0, inner=0.5, outset=1.5）与内层紧贴外层 1px 描边内侧。
+        // 校验外扩矩形与内层紧贴外层 1px 描边内侧（默认外扩 1.5px）。
         assert_eq!(outer.local_pos, [18.5, 12.5]);
         assert_eq!(outer.size, [91.0, 35.0]);
         assert_eq!(inner.local_pos, [19.5, 13.5]);

@@ -1805,13 +1805,33 @@ impl<A: Application> AppRuntime<A> {
             } else {
                 let legacy_chord = key.chord(modifiers);
                 let input_chord = InputChord::from(legacy_chord);
-                if !self.shortcut_engine.bindings().is_empty()
-                    && !self.ctx.ime_preedit_active
-                    && !InputArbiter::should_block_shortcut_in_text_input(
+                let routing_snapshot = unbound_input::InputRoutingSnapshot {
+                    modal_trap_active: self.focus.active_modal_scope().is_some(),
+                    modal_absorbs_escape: self.overlays.top_modal_node().is_some(),
+                    overlay_layer_active: !self.overlays.stack().entries().is_empty(),
+                    overlay_escape_dismissible: self
+                        .overlays
+                        .top_escape_dismissible_layer()
+                        .is_some(),
+                    ime_preedit_active: self.ctx.ime_preedit_active,
+                    text_input_focused: text_input_active,
+                    shortcut_scope_active: !self.shortcut_engine.bindings().is_empty(),
+                    shortcut_exempt_in_text_input: !InputArbiter::should_block_shortcut_in_text_input(
                         text_input_active,
                         key,
                         modifiers,
                         false,
+                    ),
+                };
+                let routing_decision =
+                    InputArbiter::arbitrate_routing_pipeline(&routing_snapshot, key, modifiers);
+                if !self.shortcut_engine.bindings().is_empty()
+                    && !self.ctx.ime_preedit_active
+                    && !matches!(
+                        routing_decision,
+                        unbound_input::InputRoutingDecision::ModalTrap
+                            | unbound_input::InputRoutingDecision::OverlayLayer
+                            | unbound_input::InputRoutingDecision::TextInputCapture
                     )
                 {
                     let active_stack = self.collect_active_shortcut_context_stack();

@@ -125,6 +125,10 @@ fn app_event_text_enters_app_fallback_only_when_not_consumed_by_focused_widget()
     impl Application for FallbackApp {
         type State = FallbackState;
 
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            FallbackState::default()
+        }
+
         fn reduce(
             &mut self,
             state: &mut Self::State,

@@ -19,7 +19,7 @@ description: >-
 | :--- | :--- | :--- |
 | `qa-accept` | 跑热机验收、L1–L4 巡检、原始截录、6 项采图即 QA 门禁与缺陷自动分流（归集唯一草稿 `spec`） | 不手拼画廊排版；采完并过视觉自检后委派 `visual-boards` 换图 |
 | `pr` | 在 PR 正文或评论放 1–3 个精选省流量 `user-attachments` 视觉证据以过 `gate.yml` | 不维护主干常驻画廊 |
-| `autopilot` | 端到端编排；涉及 UI 改动合入或父 `spec` 关单时发布四段式《视觉收口简报》并委派 `visual-boards` 更新画廊 | 不再手写 `<details>` 折叠块编辑 `[Visual Status]` |
+| `go` | 端到端编排；涉及 UI 改动合入或父 `spec` 关单时发布四段式《视觉收口简报》并委派 `visual-boards` 更新画廊 | 不再手写 `<details>` 折叠块编辑 `[Visual Status]` |
 | **`visual-boards`（本技能）** | 规定展示维度、单/双平台排版、**上墙前 6 项视觉 QA 门禁与缺陷分流**、5 条纯展示铁律、确定性原地换图 | 不写工程流水账、不刷画廊评论区、不把残次图充数上墙 |
 
 ## 2. 展示维度标准

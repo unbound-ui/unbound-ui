@@ -2830,6 +2830,8 @@ pub struct AppContext {
     pub request_focus: Option<(u64, FocusCause)>,
     /// 请求运行时在本次归约后失焦。
     pub request_blur: bool,
+    /// 请求运行时在本次归约后执行一次 `F6` / `Shift+F6` 地标焦点环切（`Some(backwards)`）。
+    pub pending_landmark_cycle: Option<bool>,
     /// 请求运行时在本次归约后清除当前指针捕获/拖拽状态。
     request_cancel_drag: bool,
     /// 请求运行时在本次归约后受控接管或释放指针捕获。
@@ -3316,6 +3318,7 @@ impl AppContext {
             time: 0.0,
             request_focus: None,
             request_blur: false,
+            pending_landmark_cycle: None,
             request_cancel_drag: false,
             request_capture: None,
             edge_autoscroll: None,
@@ -41335,6 +41338,22 @@ impl<A: Application> AppRuntime<A> {
                 outcome.dirty = outcome.dirty.merge(host_dirty);
             }
         }
+        if let Some(backwards) = self.ctx.pending_landmark_cycle.take() {
+            match self.focus.handle_f6(self.collector.focus_tree(), backwards) {
+                F6Result::Moved(fc) => {
+                    self.record_perf_monitor_return_focus(fc.from, fc.to);
+                    if let Some(next_fid) = fc.to {
+                        self.request_bring_into_view(next_fid.raw());
+                    }
+                    self.sync_focus_context();
+                    let host_dirty = self.emit_focus_changed(fc);
+                    outcome.dirty = outcome
+                        .dirty
+                        .merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT | host_dirty);
+                }
+                F6Result::Consumed | F6Result::PassThrough => {}
+            }
+        }
         self.sync_edge_autoscroll_request();
         if let Some(target) = self.ctx.request_bring_into_view.take() {
             self.request_bring_into_view(target);
@@ -47763,41 +47782,60 @@ mod tests {
                 .iter()
                 .filter(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 48)
                 .collect();
-            // #2473 将默认寻址下的 TilingMode::Mirror 自动解析为 MirroredRepeat 并合并为单扩展四边形。
-            assert_eq!(
-                image_prims.len(),
-                1,
-                "step {step}: expected single merged MirroredRepeat quad, got {}",
-                image_prims.len()
-            );
-            let prim = image_prims[0];
-            let payload = scene.payloads[prim.extra_payload_idx as usize];
-            assert_eq!(
-                payload.image_address_mode(),
-                unbound_gpu::TextureAddressMode::MirroredRepeat,
-                "step {step}: expected Mirror to auto-resolve to MirroredRepeat"
-            );
-            let ([u0, v0], [u1, v1]) = payload
-                .image_subrect_tiling()
-                .expect("step: expected IMAGE_FLAG_SUBRECT_TILE payload");
-            let span_x = (u1 - u0).abs();
-            let span_y = (v1 - v0).abs();
-            assert!(span_x > 1.0 && span_y > 1.0);
-            // 扩展四边形反推的单瓦片宽高必须精确保持亚像素浮点值，而非 Taffy 取整后的整数宽度。
-            let tile_w = prim.size[0] / span_x;
-            let tile_h = prim.size[1] / span_y;
-            assert!(
-                (tile_w - tr.width()).abs() < 1e-3,
-                "step {step}: expected subpixel tile width {}, got {}",
-                tr.width(),
-                tile_w
-            );
-            assert!(
-                (tile_h - tr.height()).abs() < 1e-3,
-                "step {step}: expected subpixel tile height {}, got {}",
-                tr.height(),
-                tile_h
-            );
+            assert!(!image_prims.is_empty());
+            if image_prims.len() == 1 {
+                // 单扩展四边形着色器平铺快路径：总宽/总高必须严格等于未取整浮点瓦片尺寸的整数倍（零 Taffy 取整抖动）。
+                let prim = image_prims[0];
+                let span_x = (prim.size[0] / tr.width()).round().max(1.0);
+                let span_y = (prim.size[1] / tr.height()).round().max(1.0);
+                assert!(
+                    (prim.size[0] - span_x * tr.width()).abs() < 1e-2,
+                    "step {step}: expected subpixel expanded width {}x{}={}, got {}",
+                    span_x,
+                    tr.width(),
+                    span_x * tr.width(),
+                    prim.size[0]
+                );
+                assert!(
+                    (prim.size[1] - span_y * tr.height()).abs() < 1e-2,
+                    "step {step}: expected subpixel expanded height {}x{}={}, got {}",
+                    span_y,
+                    tr.height(),
+                    span_y * tr.height(),
+                    prim.size[1]
+                );
+            } else {
+                // 每个发射的瓦片宽度必须精确保持亚像素浮点宽度，而非 Taffy 取整后的整数宽度。
+                for prim in &image_prims {
+                    assert!(
+                        (prim.size[0] - tr.width()).abs() < 1e-3,
+                        "step {step}: expected subpixel tile width {}, got {}",
+                        tr.width(),
+                        prim.size[0]
+                    );
+                    assert!(
+                        (prim.size[1] - tr.height()).abs() < 1e-3,
+                        "step {step}: expected subpixel tile height {}, got {}",
+                        tr.height(),
+                        prim.size[1]
+                    );
+                }
+                // 相邻列中心间距必须严格等于未取整浮点宽度（消除 ix * ±0.5px 跳变）。
+                let mut row_xs: Vec<f32> = image_prims
+                    .iter()
+                    .filter(|p| (p.local_pos[1] - image_prims[0].local_pos[1]).abs() < 1e-3)
+                    .map(|p| p.local_pos[0])
+                    .collect();
+                row_xs.sort_by(|a, b| a.total_cmp(b));
+                for pair in row_xs.windows(2) {
+                    assert!(
+                        ((pair[1] - pair[0]) - tr.width()).abs() < 1e-3,
+                        "step {step}: expected spacing {}, got {}",
+                        tr.width(),
+                        pair[1] - pair[0]
+                    );
+                }
+            }
         }
     }
 

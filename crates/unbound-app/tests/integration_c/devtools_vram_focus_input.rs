@@ -563,11 +563,14 @@ fn vram_landmarks_f6_toolbar_roving_and_outward_preview_focus_ring_both_modes() 
             outer.local_pos,
             outer.size
         );
+        let inner_w = unbound_theme::ThemeState::default().focus_ring_widths().1;
         assert!(
-            inner.local_pos[0] + 0.5 <= preview_canvas_rect.origin.x + 1e-3
-                && inner.local_pos[1] + 0.5 <= preview_canvas_rect.origin.y + 1e-3
-                && inner.local_pos[0] + inner.size[0] - 0.5 >= preview_canvas_rect.max().x - 1e-3
-                && inner.local_pos[1] + inner.size[1] - 0.5 >= preview_canvas_rect.max().y - 1e-3,
+            inner.local_pos[0] + inner_w <= preview_canvas_rect.origin.x + 1e-3
+                && inner.local_pos[1] + inner_w <= preview_canvas_rect.origin.y + 1e-3
+                && inner.local_pos[0] + inner.size[0] - inner_w
+                    >= preview_canvas_rect.max().x - 1e-3
+                && inner.local_pos[1] + inner.size[1] - inner_w
+                    >= preview_canvas_rect.max().y - 1e-3,
             "{mode:?}: inner focus ring stroke must stay outside preview_canvas_rect pixels: inner=({:?}, {:?}) canvas={preview_canvas_rect:?}",
             inner.local_pos,
             inner.size

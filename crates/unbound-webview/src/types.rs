@@ -638,11 +638,40 @@ pub enum WebViewEvent {
         /// 累计连续崩溃次数。
         consecutive_failures: u32,
     },
+    /// 跨进程网页内容区捕获到 `F6` / `Shift+F6` 焦点逃生按键，请求宿主按方向环切地标。
+    FocusEscapeRequested {
+        /// `true` 表示 `Shift+F6`（向后），`false` 表示 `F6`（向前）。
+        backwards: bool,
+    },
+}
+
+/// 判断按键事件是否为有效的 `F6` / `Shift+F6` 焦点逃生请求。
+///
+/// 仅在宿主处于 [`WebViewLifecycleState::Active`]、按键为按下态、虚拟键码为 `VK_F6`（`0x75`）
+/// 且未按住 `Ctrl`/`Alt` 时返回 `Some(shift)`（`true` 为向后，`false` 为向前）；
+/// 其余按键（包括普通 `Tab`、抬起事件、组合快捷键）与非活跃态一律返回 `None`。
+#[must_use]
+pub const fn classify_focus_escape_key(
+    virtual_key: u32,
+    key_down: bool,
+    shift: bool,
+    ctrl: bool,
+    alt: bool,
+    lifecycle_state: WebViewLifecycleState,
+) -> Option<bool> {
+    const VK_F6: u32 = 0x75;
+    if !matches!(lifecycle_state, WebViewLifecycleState::Active) {
+        return None;
+    }
+    if !key_down || virtual_key != VK_F6 || ctrl || alt {
+        return None;
+    }
+    Some(shift)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::WebViewViewport;
+    use super::{WebViewLifecycleState, WebViewViewport, classify_focus_escape_key};
 
     #[test]
     fn viewport_from_logical_scales_to_physical_pixels_and_clamps_minimum() {
@@ -659,5 +688,95 @@ mod tests {
 
         let invalid_scale = WebViewViewport::from_logical(400.0, 300.0, 0.0);
         assert!(!invalid_scale.is_valid());
+    }
+
+    #[test]
+    fn classify_focus_escape_key_matches_only_plain_f6_in_active_state() {
+        const VK_F6: u32 = 0x75;
+        const VK_TAB: u32 = 0x09;
+
+        assert_eq!(
+            classify_focus_escape_key(
+                VK_F6,
+                true,
+                false,
+                false,
+                false,
+                WebViewLifecycleState::Active
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            classify_focus_escape_key(
+                VK_F6,
+                true,
+                true,
+                false,
+                false,
+                WebViewLifecycleState::Active
+            ),
+            Some(true)
+        );
+        // 普通 Tab 与按键抬起、组合快捷键不受影响。
+        assert_eq!(
+            classify_focus_escape_key(
+                VK_TAB,
+                true,
+                false,
+                false,
+                false,
+                WebViewLifecycleState::Active
+            ),
+            None
+        );
+        assert_eq!(
+            classify_focus_escape_key(
+                VK_F6,
+                false,
+                false,
+                false,
+                false,
+                WebViewLifecycleState::Active
+            ),
+            None
+        );
+        assert_eq!(
+            classify_focus_escape_key(
+                VK_F6,
+                true,
+                false,
+                true,
+                false,
+                WebViewLifecycleState::Active
+            ),
+            None
+        );
+        assert_eq!(
+            classify_focus_escape_key(
+                VK_F6,
+                true,
+                false,
+                false,
+                true,
+                WebViewLifecycleState::Active
+            ),
+            None
+        );
+        // 非活跃生命周期状态下严禁触发焦点逃生。
+        for inactive in [
+            WebViewLifecycleState::Creating,
+            WebViewLifecycleState::Suspended,
+            WebViewLifecycleState::CircuitBroken,
+            WebViewLifecycleState::Closed,
+        ] {
+            assert_eq!(
+                classify_focus_escape_key(VK_F6, true, false, false, false, inactive),
+                None
+            );
+            assert_eq!(
+                classify_focus_escape_key(VK_F6, true, true, false, false, inactive),
+                None
+            );
+        }
     }
 }
