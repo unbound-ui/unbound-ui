@@ -327,3 +327,95 @@ fn controlled_address_bar_delivers_app_event_text_to_host_reduce() {
     let _ = rt.text("report");
     assert_eq!(rt.state().received_texts, vec!["report".to_owned()]);
 }
+
+#[test]
+fn non_blocking_window_content_overlay_delivers_space_arrow_enter_to_app() {
+    use unbound_app::WindowContentOverlayDesc;
+    use unbound_app::prelude::RawNodeDesc;
+    use unbound_math::Rect;
+
+    const WORKSPACE_ITEM_KEY: u64 = 78_202;
+    const OVERLAY_SLOT_KEY: u64 = 78_203;
+    const OVERLAY_BODY_KEY: u64 = 78_204;
+
+    #[derive(Default)]
+    struct OverlayKeyState {
+        overlay_open: bool,
+        received_keys: Vec<AppKey>,
+    }
+
+    struct OverlayKeyApp;
+
+    impl Application for OverlayKeyApp {
+        type State = OverlayKeyState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            OverlayKeyState {
+                overlay_open: true,
+                received_keys: Vec::new(),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Key {
+                key, pressed: true, ..
+            } = event
+            {
+                state.received_keys.push(key);
+                if key == AppKey::Space {
+                    state.overlay_open = false;
+                }
+                return EventOutcome::new(DirtyFlags::LAYOUT | DirtyFlags::PAINT).stop();
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder) {
+            if state.overlay_open {
+                let desc = WindowContentOverlayDesc::new(OVERLAY_SLOT_KEY)
+                    .full_window()
+                    .opaque_occludes_background(true)
+                    .escape_dismissible(false);
+                let _ = view.window_content_overlay(desc, |ov, bounds: Rect| {
+                    let body = RawNodeDesc::container().bounds(
+                        0.0,
+                        0.0,
+                        bounds.width().max(1.0),
+                        bounds.height().max(1.0),
+                    );
+                    ov.container(OVERLAY_BODY_KEY, body, |_| {});
+                });
+            }
+            view.workspace_content(|ws| {
+                let item = RawNodeDesc::container().bounds(16.0, 48.0, 120.0, 32.0);
+                ws.container(WORKSPACE_ITEM_KEY, item, |_| {});
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(OverlayKeyApp, Vec2::new(640.0, 480.0));
+    let _ = rt.frame(0.0);
+    // 焦点仍停留在被遮挡工作区项上时，非阻断 WindowOverlay 不应触发 OverlaySession 吞没方向键、Enter 与 Space。
+    rt.focus_node(Some(WORKSPACE_ITEM_KEY));
+    let _ = rt.frame(1.0 / 60.0);
+
+    let _ = rt.dispatch_desktop_key_input(AppKey::Right, true, Modifiers::default(), false);
+    let _ = rt.dispatch_desktop_key_input(AppKey::Enter, true, Modifiers::default(), false);
+    let _ = rt.dispatch_desktop_key_input(AppKey::Space, true, Modifiers::default(), false);
+    let _ = rt.frame(1.0 / 60.0);
+
+    assert_eq!(
+        rt.state().received_keys,
+        vec![AppKey::Right, AppKey::Enter, AppKey::Space],
+        "non-blocking WindowContentOverlay must allow Right/Enter/Space to reach Application::reduce"
+    );
+    assert!(
+        !rt.state().overlay_open,
+        "pressing Space while non-blocking WindowContentOverlay is active must close the overlay"
+    );
+}
