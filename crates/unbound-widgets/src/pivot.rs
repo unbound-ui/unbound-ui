@@ -33,6 +33,14 @@ pub const PIVOT_INDICATOR_HEIGHT: f32 = 3.0;
 const PIVOT_INDICATOR_INSET: f32 = 5.0;
 /// 选中指示器左右内缩量（与 `item.inflate(-2.0)` 焦点环内侧对齐，避免左右外凸）。
 const PIVOT_INDICATOR_INSET_X: f32 = 4.0;
+/// WinUI 3 `SelectorBar` 风格圆角悬停柔底半径（6px）。
+const PIVOT_ITEM_CORNER_RADIUS: f32 = 6.0;
+/// WinUI 3 `SelectorBar` 居中圆头短胶囊指示条最小宽度（16px）。
+const PIVOT_INDICATOR_MIN_WIDTH: f32 = 16.0;
+/// WinUI 3 `SelectorBar` 居中圆头短胶囊指示条最大宽度（24px）。
+const PIVOT_INDICATOR_MAX_WIDTH: f32 = 24.0;
+/// WinUI 3 `SelectorBar` 短胶囊指示条相对标签宽度的比例。
+const PIVOT_INDICATOR_WIDTH_RATIO: f32 = 0.34;
 
 /// Pivot 的单个标签。
 #[derive(Clone, Debug, PartialEq)]
@@ -173,15 +181,20 @@ impl PivotDesc {
         Rect::new(x, self.rect.origin.y, width, self.rect.height())
     }
 
-    /// 第 `index` 个标签的选中指示器矩形（内缩至焦点环内侧，避免盖住白框底边与左右外凸）。
+    /// 第 `index` 个标签的选中指示器矩形（WinUI 3 `SelectorBar` 居中圆头短胶囊，且严格落在焦点环内侧）。
     #[must_use]
     pub fn indicator_rect(&self, index: usize) -> Rect {
         let item = self.item_rect(index);
         let inset_x = PIVOT_INDICATOR_INSET_X.min(item.width() * 0.5);
+        let max_inner_w = (item.width() - inset_x * 2.0).max(0.0);
+        let pill_w = (item.width() * PIVOT_INDICATOR_WIDTH_RATIO)
+            .clamp(PIVOT_INDICATOR_MIN_WIDTH, PIVOT_INDICATOR_MAX_WIDTH)
+            .min(max_inner_w);
+        let pill_x = item.origin.x + (item.width() - pill_w) * 0.5;
         Rect::new(
-            item.origin.x + inset_x,
+            pill_x,
             item.max().y - PIVOT_INDICATOR_INSET - self.indicator_height,
-            (item.width() - inset_x * 2.0).max(0.0),
+            pill_w,
             self.indicator_height,
         )
     }
@@ -200,6 +213,12 @@ impl PivotState {
     pub fn new(selected: usize) -> Self {
         Self { selected }
     }
+}
+
+/// 计算短胶囊指示条的全圆头圆角半径。
+#[must_use]
+fn self_indicator_radius(height: f32) -> f32 {
+    (height * 0.5).max(1.0)
 }
 
 /// 输出 Pivot 的单个标签（命中区域与语义节点都属于该标签）。
@@ -227,10 +246,20 @@ pub fn emit_pivot_item(
     // 背景占位保持透明：整排 Pivot 在声明式层只有一个命中区域，
     // `ControlState` 无法区分「指针悬停在哪一个标签上」。需要逐标签悬停反馈时，
     // 调用方可直接使用 `emit_pivot_item` 的独立命中区域自行维护每项状态。
+    let item_fill = if !disabled
+        && matches!(
+            state.phase,
+            crate::PointerPhase::Hovered | crate::PointerPhase::Pressed
+        )
+    {
+        Token::NAV_HOVER
+    } else {
+        Token::NONE
+    };
     primitives.push(outlined(
         item,
-        unbound_theme::CornerRole::Control.base_radius(),
-        Token::NONE,
+        PIVOT_ITEM_CORNER_RADIUS,
+        item_fill,
         Token::NONE,
         0.0,
         0.0,
@@ -255,8 +284,8 @@ pub fn emit_pivot_item(
     let indicator = desc.indicator_rect(index);
     primitives.push(outlined(
         indicator,
-        // `SelectedPipe` 的圆角取控件自身 CornerRadius（`ControlCornerRadius = 4`）。
-        unbound_theme::CornerRole::Control.base_radius(),
+        // WinUI 3 `SelectorBar` 全圆头短胶囊（圆角取指示条高度的一半）。
+        self_indicator_radius(indicator.height()),
         if active { Token::PRIMARY } else { Token::NONE },
         Token::NONE,
         0.0,
@@ -472,9 +501,12 @@ mod tests {
         let item = desc.item_rect(1);
         let indicator = desc.indicator_rect(1);
         let ring = item.inflate(-2.0);
+        let expected_w = PIVOT_INDICATOR_MAX_WIDTH;
+        let expected_x = item.origin.x + (item.width() - expected_w) * 0.5;
         assert!((indicator.height() - PIVOT_INDICATOR_HEIGHT).abs() < 0.01);
         assert!((indicator.max().y - (desc.rect.max().y - PIVOT_INDICATOR_INSET)).abs() < 0.01);
-        assert!((indicator.width() - (item.width() - PIVOT_INDICATOR_INSET_X * 2.0)).abs() < 0.01);
+        assert!((indicator.width() - expected_w).abs() < 0.01);
+        assert!((indicator.origin.x - expected_x).abs() < 0.01);
         assert!(ring.contains_rect(&indicator));
     }
 
