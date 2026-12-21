@@ -280,20 +280,17 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
         ],
     );
 
-    // 在中部 App 分区注册分组头与声明式自定义模块，完整演练 Experience -> App -> System 三段式侧栏。
+    // 在中部 App 分区注册扁平声明式自定义模块，完整演练 Experience -> App -> System 三段式无分组头侧栏。
     let custom_module_id = SettingsModuleId::Custom(SHOWCASE_CUSTOM_MODULE_ID.to_owned());
-    registry.register_app_group(
-        LocalizedText::bilingual("Showcase", "展厅扩展"),
-        [SettingsModuleDescriptor::new(
-            custom_module_id,
-            LocalizedText::bilingual("Showcase Demo", "展厅自定义模块"),
-            LocalizedText::bilingual(
-                "Declarative custom module auto-rendered from SettingDefinition with zero manual glue.",
-                "基于 SettingDefinition 自动渲染与 revision 双向同步的声明式自定义模块（零手写胶水）。",
-            ),
-            FluentColorIcon::Apps,
-        )],
-    );
+    registry.register_module(SettingsModuleDescriptor::new(
+        custom_module_id,
+        LocalizedText::bilingual("Showcase Demo", "展厅自定义模块"),
+        LocalizedText::bilingual(
+            "Declarative custom module auto-rendered from SettingDefinition with zero manual glue.",
+            "基于 SettingDefinition 自动渲染与 revision 双向同步的声明式自定义模块（零手写胶水）。",
+        ),
+        FluentColorIcon::Apps,
+    ));
 
     registry
 }

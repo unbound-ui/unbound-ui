@@ -51,7 +51,6 @@ fn default_registry_mounts_all_seven_builtin_modules_and_locales() {
     for module in registry.modules() {
         assert!(!module.items.is_empty());
         assert_eq!(module.placement, SettingsModulePlacement::Primary);
-        assert!(module.group_header.is_none());
         for locale in Locale::ALL {
             assert!(!module.title_for(locale).is_empty());
             assert!(!module.description_for(locale).is_empty());
@@ -4700,26 +4699,14 @@ fn builtin_seven_modules_and_items_have_complete_five_locale_metadata() {
 }
 
 #[test]
-fn module_descriptor_supports_optional_group_header_and_pinned_bottom_placement() {
+fn module_descriptor_supports_pinned_bottom_placement_and_flat_sidebar_budget() {
     let primary = SettingsModuleDescriptor::new(
         "workspace",
         LocalizedText::bilingual("Workspace", "工作区"),
         LocalizedText::bilingual("Workspace paths and defaults", "工作区路径与默认项"),
         FluentIcon::Settings,
-    )
-    .with_group_header(
-        LocalizedText::bilingual("Preferences", "偏好设置")
-            .with(Locale::ZhTw, "偏好設定")
-            .with(Locale::JaJp, "環境設定")
-            .with(Locale::KoKr, "환경 설정"),
     );
-
     assert_eq!(primary.placement, SettingsModulePlacement::Primary);
-    assert_eq!(primary.group_header_for(Locale::EnUs), Some("Preferences"));
-    assert_eq!(primary.group_header_for(Locale::ZhCn), Some("偏好设置"));
-    assert_eq!(primary.group_header_for(Locale::ZhTw), Some("偏好設定"));
-    assert_eq!(primary.group_header_for(Locale::JaJp), Some("環境設定"));
-    assert_eq!(primary.group_header_for(Locale::KoKr), Some("환경 설정"));
 
     let pinned = SettingsModuleDescriptor::new(
         "about",
@@ -4728,9 +4715,21 @@ fn module_descriptor_supports_optional_group_header_and_pinned_bottom_placement(
         FluentIcon::Info,
     )
     .with_placement(SettingsModulePlacement::PinnedBottom);
-
     assert_eq!(pinned.placement, SettingsModulePlacement::PinnedBottom);
-    assert!(pinned.group_header_for(Locale::EnUs).is_none());
+
+    let preset = SettingsRegistry::with_standard_desktop_preset(
+        &crate::StandardDesktopCapabilities::minimal(),
+    );
+    assert!(
+        preset.visible_sidebar_item_count(None) <= crate::SETTINGS_SIDEBAR_RECOMMENDED_MAX_ITEMS
+    );
+    assert!(
+        !preset
+            .project_sidebar(Locale::ZhCn)
+            .entries
+            .iter()
+            .any(|e| matches!(e, crate::SidebarEntry::Header { .. }))
+    );
 }
 
 #[test]
@@ -5025,15 +5024,13 @@ fn structured_slots_composite_rendering_and_sticky_preview_work_together() {
     );
     let _ = rt.frame(0.0);
 
-    // 验证复合模块按声明顺序触发全部 4 类结构化插槽。
+    // 验证复合模块一级页触发主模块插槽与复合页脚插槽（次级模块以钻入卡承接，进入二级子页后触发其插槽）。
     assert_eq!(
         *recorded_slots.borrow(),
         vec![
             "banner",
             "extra:appearance",
             "footer:appearance",
-            "extra:display",
-            "footer:display",
             "composite:visual_bundle",
         ]
     );
@@ -5051,17 +5048,23 @@ fn structured_slots_composite_rendering_and_sticky_preview_work_together() {
     let theme_card_rect = rt
         .widget_rect(SETTINGS_THEME_CARD_DARK_KEY)
         .expect("Appearance cards must render inside composite page");
-    let display_extra_rect = rt
-        .widget_rect(DISPLAY_EXTRA_KEY)
-        .expect("Display extra slot must render inside composite page");
+    let display_drill_key =
+        crate::view::keys::encode_action_key(crate::view::keys::KIND_COMPOSITE_BUILTIN_DRILL_IN, 2);
+    let display_drill_rect = rt
+        .widget_rect(display_drill_key)
+        .expect("Display drill-in card must render inside composite page");
+    assert!(
+        rt.widget_rect(DISPLAY_EXTRA_KEY).is_none(),
+        "Display inline slots must be deferred to builtin:display subpage"
+    );
     let composite_footer_rect = rt
         .widget_rect(COMPOSITE_FOOTER_KEY)
         .expect("CompositeFooterSections must render at end of composite page");
 
     assert!(banner_rect.origin.y < sticky_preview_rect.origin.y);
     assert!(sticky_preview_rect.origin.y < theme_card_rect.origin.y);
-    assert!(theme_card_rect.origin.y < display_extra_rect.origin.y);
-    assert!(display_extra_rect.origin.y < composite_footer_rect.origin.y);
+    assert!(theme_card_rect.origin.y < display_drill_rect.origin.y);
+    assert!(display_drill_rect.origin.y < composite_footer_rect.origin.y);
 }
 
 #[test]
@@ -5283,15 +5286,12 @@ fn sidebar_surface_responsive_breakpoints_groups_pinned_bottom_and_badges() {
     }
 
     let mut registry = SettingsRegistry::empty();
-    registry.register_module(
-        SettingsModuleDescriptor::new(
-            BuiltinSettingsModule::Appearance,
-            LocalizedText::new("Appearance"),
-            LocalizedText::new("Theme and colors"),
-            FluentIcon::Palette,
-        )
-        .with_group_header(LocalizedText::new("Personalization")),
-    );
+    registry.register_module(SettingsModuleDescriptor::new(
+        BuiltinSettingsModule::Appearance,
+        LocalizedText::new("Appearance"),
+        LocalizedText::new("Theme and colors"),
+        FluentIcon::Palette,
+    ));
     registry.register_module(SettingsModuleDescriptor::new(
         BuiltinSettingsModule::Network,
         LocalizedText::new("Network"),
@@ -6204,7 +6204,6 @@ fn settings_sidebar_zone_registry_protects_builtins_and_scopes_reorder_to_app() 
         title: LocalizedText::bilingual("Hacked", "篡改"),
         description: LocalizedText::new("Hacked desc"),
         icon: WidgetIcon::from(FluentIcon::Warning),
-        group_header: Some(LocalizedText::new("BadGroup")),
         placement: SettingsModulePlacement::PinnedBottom,
         conditional: false,
         items: vec![SettingsItemMeta::new(
@@ -6349,24 +6348,25 @@ fn project_sidebar_folds_empty_zones_and_eliminates_orphan_separators() {
     );
     assert!(default_proj.footer_items.is_empty());
 
-    // 2. 三区均有内容且 App 带命名分组头：Experience + Sep + Header + App + Sep + System。
+    // 2. 三区均有内容时保持扁平无分组头：Experience + Sep + App + Sep + System。
     let mut three_zone = SettingsRegistry::with_default_modules();
-    three_zone.register_app_group(
-        LocalizedText::bilingual("Application", "应用设置"),
-        vec![
-            SettingsModuleDescriptor::new(
-                "editor",
-                LocalizedText::bilingual("Editor", "编辑器"),
-                LocalizedText::new("Editor options"),
-                FluentIcon::Edit,
-            ),
-            SettingsModuleDescriptor::new(
-                "terminal",
-                LocalizedText::bilingual("Terminal", "终端"),
-                LocalizedText::new("Terminal options"),
-                FluentIcon::Code,
-            ),
-        ],
+    three_zone.register_module_in_zone(
+        SettingsSidebarZone::App,
+        SettingsModuleDescriptor::new(
+            "editor",
+            LocalizedText::bilingual("Editor", "编辑器"),
+            LocalizedText::new("Editor options"),
+            FluentIcon::Edit,
+        ),
+    );
+    three_zone.register_module_in_zone(
+        SettingsSidebarZone::App,
+        SettingsModuleDescriptor::new(
+            "terminal",
+            LocalizedText::bilingual("Terminal", "终端"),
+            LocalizedText::new("Terminal options"),
+            FluentIcon::Code,
+        ),
     );
     let three_proj = three_zone.project_sidebar(Locale::ZhCn);
     assert_no_orphan_separators(&three_proj.entries);
@@ -6378,10 +6378,12 @@ fn project_sidebar_folds_empty_zones_and_eliminates_orphan_separators() {
             .count(),
         2
     );
-    assert!(three_proj.entries.iter().any(|e| matches!(
-        e,
-        SidebarEntry::Header { title } if title == "应用设置"
-    )));
+    assert!(
+        !three_proj
+            .entries
+            .iter()
+            .any(|e| matches!(e, SidebarEntry::Header { .. }))
+    );
 
     // 3. 裁剪整个 Experience 区：无首部孤儿分隔线。
     let mut no_exp = three_zone.clone();
@@ -6573,14 +6575,14 @@ fn declarative_sidebar_focus_skips_headers_and_separators_and_aligns_geometry() 
     }
 
     let mut reg = SettingsRegistry::with_default_modules();
-    reg.register_app_group(
-        LocalizedText::bilingual("Custom Group", "自定义分组"),
-        vec![SettingsModuleDescriptor::new(
+    reg.register_module_in_zone(
+        crate::SettingsSidebarZone::App,
+        SettingsModuleDescriptor::new(
             "custom_keybindings",
             LocalizedText::bilingual("Custom Keybindings", "自定义键位"),
             LocalizedText::new("Keyboard shortcuts"),
             FluentIcon::Keyboard,
-        )],
+        ),
     );
     reg.register_footer_module(SettingsModuleDescriptor::new(
         "about",
@@ -6593,27 +6595,17 @@ fn declarative_sidebar_focus_skips_headers_and_separators_and_aligns_geometry() 
     let _ = h.settle_frame();
 
     let sidebar_key = mix_key(ROOT_KEY, 0x51de_ba20);
-    // Experience(6 项默认可见) 后索引 6 为 Separator，索引 7 为 App Header，索引 8 为 custom_keybindings Item，索引 9 为 Separator。
+    // Experience(6 项默认可见) 后索引 6 为 Separator，无静态分组头。
     let sep_after_exp_key = mix_key(sidebar_key, 0x5e9a_0000 ^ 6);
-    let app_hdr_key = mix_key(sidebar_key, 0x9100_0000 ^ 7);
 
     let sep_rect = h
         .runtime()
         .widget_rect(sep_after_exp_key)
         .expect("Separator between Experience and App must render");
-    let hdr_rect = h
-        .runtime()
-        .widget_rect(app_hdr_key)
-        .expect("App group header must render");
     assert!(
         (sep_rect.size.y - typography::geometry::SETTINGS_SIDEBAR_SEPARATOR_HEIGHT).abs() < 0.5,
         "Separator height must match 9.0px constant, got {}",
         sep_rect.size.y
-    );
-    assert!(
-        (hdr_rect.size.y - typography::geometry::SETTINGS_SIDEBAR_GROUP_HEADER_HEIGHT).abs() < 0.5,
-        "Group header height must match 24.0px constant, got {}",
-        hdr_rect.size.y
     );
 
     // 验证键盘 Roving 导航自动跳过 Separator 与 Header，从 InputAndSearch(idx 5) 直接跳到 custom_keybindings(idx 6)，再到 Storage(idx 7)。
@@ -8009,40 +8001,22 @@ fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
         "composite preview to first card (via section title) gap must be ~46px, got {comp_preview_gap}"
     );
 
-    // 验证 Background 与 Display 子模块分节标题存在，且跨节间距满足 32px + title_h + 8px。
-    let app_details_sec_rect = rt_comp
-        .widget_rect(mix_key(app_mod_key, 0x057a_c410))
-        .expect("Appearance details section must exist");
-    let bg_sec_key = mix_key(ROOT_KEY, 0xc017_5ec0 ^ 1);
-    let bg_title_rect = rt_comp
-        .widget_rect(mix_key(bg_sec_key, 0x5ec7_0001))
-        .expect("Background section title must render in multi-builtin composite module");
-    let bg_card_rect = rt_comp
-        .widget_rect(bg_first_card_key)
-        .expect("Background first card must render");
-    let gap_prev_to_title =
-        bg_title_rect.origin.y - (app_details_sec_rect.origin.y + app_details_sec_rect.size.y);
-    let gap_title_to_card = bg_card_rect.origin.y - (bg_title_rect.origin.y + bg_title_rect.size.y);
-    let total_cross_section =
-        bg_card_rect.origin.y - (app_details_sec_rect.origin.y + app_details_sec_rect.size.y);
+    // 验证次级内置模块（Background / Display）在复合页 L1 收拢为标准钻入卡，而不是全量纵向堆叠。
+    let bg_drill_key =
+        crate::view::keys::encode_action_key(crate::view::keys::KIND_COMPOSITE_BUILTIN_DRILL_IN, 1);
+    let display_drill_key =
+        crate::view::keys::encode_action_key(crate::view::keys::KIND_COMPOSITE_BUILTIN_DRILL_IN, 2);
     assert!(
-        (gap_prev_to_title - 32.0).abs() < 1.0,
-        "cross-section gap from previous card to next section title must be 32px, got {gap_prev_to_title}"
+        rt_comp.widget_rect(bg_drill_key).is_some(),
+        "Background drill-in card must render in multi-builtin composite module"
     );
     assert!(
-        (gap_title_to_card - 8.0).abs() < 1.0,
-        "section title to first card gap must be 8px, got {gap_title_to_card}"
+        rt_comp.widget_rect(display_drill_key).is_some(),
+        "Display drill-in card must render in multi-builtin composite module"
     );
     assert!(
-        (56.0..=64.0).contains(&total_cross_section),
-        "cross-section card-to-card rhythm must match Win11 ~59px (32 + title + 8), got {total_cross_section}"
-    );
-    let display_sec_key = mix_key(ROOT_KEY, 0xc017_5ec0 ^ 2);
-    assert!(
-        rt_comp
-            .widget_rect(mix_key(display_sec_key, 0x5ec7_0001))
-            .is_some(),
-        "Display section title must render in multi-builtin composite module"
+        rt_comp.widget_rect(bg_first_card_key).is_none(),
+        "Background inline cards must be deferred to builtin:background subpage"
     );
 }
 
@@ -11655,5 +11629,70 @@ fn background_and_display_expanders_default_collapsed_and_auto_expand_on_highlig
             .widget_rect(SETTINGS_SELECT_FONT_SCALE_KEY)
             .is_some(),
         "font scale selector must auto-expand when highlighted by search"
+    );
+}
+
+#[test]
+fn composite_module_drills_into_secondary_builtins_with_search_deep_link() {
+    let registry = SettingsRegistry::with_standard_desktop_preset(
+        &crate::StandardDesktopCapabilities::minimal(),
+    );
+    let store = SettingsStore::new();
+    let general_id = SettingsModuleId::Custom(crate::STANDARD_GENERAL_MODULE_ID.to_owned());
+
+    // 1. 搜索次级内置模块（Background / Display）应自动带 builtin:<id> 二级子页标识。
+    let bg_hits = SettingsSearchIndex::search_with_store(
+        &registry,
+        &store,
+        None,
+        "wallpaper",
+        Locale::EnUs,
+        20,
+    );
+    assert!(
+        bg_hits.iter().any(|h| {
+            h.module_id == general_id && h.subpage_id.as_deref() == Some("builtin:background")
+        }),
+        "Background search hit inside composite general must deep-link to builtin:background, got: {bg_hits:#?}"
+    );
+
+    let disp_hits = SettingsSearchIndex::search_with_store(
+        &registry,
+        &store,
+        None,
+        "UI scale",
+        Locale::EnUs,
+        20,
+    );
+    assert!(
+        disp_hits.iter().any(|h| {
+            h.module_id == general_id && h.subpage_id.as_deref() == Some("builtin:display")
+        }),
+        "Display search hit inside composite general must deep-link to builtin:display, got: {disp_hits:#?}"
+    );
+
+    // 2. 解码复合钻入卡动作键应压入对应 builtin:<id> 二级子页。
+    let mut vs = SettingsViewState::default();
+    vs.navigate_to(general_id.clone(), None);
+    let bg_idx = BuiltinSettingsModule::ALL
+        .iter()
+        .position(|b| *b == BuiltinSettingsModule::Background)
+        .expect("Background must exist in BuiltinSettingsModule::ALL");
+    let drill_key = crate::view::keys::encode_action_key(
+        crate::view::keys::KIND_COMPOSITE_BUILTIN_DRILL_IN,
+        bg_idx as u32,
+    );
+    let ev = crate::view::SettingsActionDecoder::decode(drill_key, &store, &mut vs, &registry);
+    assert_eq!(
+        ev,
+        Some(SettingsEvent::ModuleNavigated {
+            module_id: general_id,
+            subpage_id: Some("builtin:background".to_owned()),
+        })
+    );
+    assert_eq!(vs.current_subpage(), Some("builtin:background"));
+    assert_eq!(
+        crate::parse_composite_builtin_subpage_id("builtin:background"),
+        Some(BuiltinSettingsModule::Background)
     );
 }

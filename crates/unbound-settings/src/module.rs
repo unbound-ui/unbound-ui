@@ -439,8 +439,6 @@ pub struct SettingsModuleDescriptor {
     pub description: LocalizedText,
     /// 模块侧边栏图标单槽（支持 `FluentColorIcon`、`DuotonePreset`、`FluentIcon` 等）。
     pub icon: WidgetIcon,
-    /// 可选侧栏轻量分组头（视觉分组标题，不强制手风琴折叠）。
-    pub group_header: Option<LocalizedText>,
     /// 侧边栏布局位置（默认 [`SettingsModulePlacement::Primary`]）。
     pub placement: SettingsModulePlacement,
     /// 是否为条件内置模块（默认隐藏，仅在对应运行期状态激活时展示与参与搜索）。
@@ -472,7 +470,6 @@ impl SettingsModuleDescriptor {
             title: title.into(),
             description: description.into(),
             icon: icon.into(),
-            group_header: None,
             placement: SettingsModulePlacement::Primary,
             conditional,
             items: Vec::new(),
@@ -504,7 +501,6 @@ impl SettingsModuleDescriptor {
             title: title.into(),
             description: description.into(),
             icon: icon.into(),
-            group_header: None,
             placement: SettingsModulePlacement::Primary,
             conditional,
             items: Vec::new(),
@@ -515,13 +511,6 @@ impl SettingsModuleDescriptor {
     #[must_use]
     pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
         self.icon = icon.into();
-        self
-    }
-
-    /// 链式附加可选侧栏轻量分组头。
-    #[must_use]
-    pub fn with_group_header(mut self, header: impl Into<LocalizedText>) -> Self {
-        self.group_header = Some(header.into());
         self
     }
 
@@ -557,16 +546,35 @@ impl SettingsModuleDescriptor {
     pub fn description_for(&self, locale: Locale) -> &str {
         self.description.resolve(locale)
     }
-
-    /// 按当前界面语言返回可选侧栏轻量分组头文本。
-    #[must_use]
-    pub fn group_header_for(&self, locale: Locale) -> Option<&str> {
-        self.group_header.as_ref().map(|h| h.resolve(locale))
-    }
 }
 
 /// 固定底栏槽位最大允许条目数（硬限）。
 pub const SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS: usize = 2;
+
+/// 设置侧栏扁平一级项舒适建议上限（对齐 Windows 11 扁平低噪侧栏规范）。
+pub const SETTINGS_SIDEBAR_RECOMMENDED_MAX_ITEMS: usize = 10;
+
+/// 设置侧栏扁平一级项硬上限（超出预算时应通过父域钻入卡下沉为二级子页，禁止恢复侧栏分组小标题）。
+pub const SETTINGS_SIDEBAR_HARD_MAX_ITEMS: usize = 12;
+
+/// 复合内置模块次级内置页的二级子页标识前缀（如 `builtin:background`、`builtin:display`）。
+pub const COMPOSITE_BUILTIN_SUBPAGE_PREFIX: &str = "builtin:";
+
+/// 构造复合内置模块次级内置页的规范二级子页 ID。
+#[must_use]
+pub fn composite_builtin_subpage_id(builtin: BuiltinSettingsModule) -> String {
+    format!("{COMPOSITE_BUILTIN_SUBPAGE_PREFIX}{}", builtin.id())
+}
+
+/// 解析复合内置模块次级内置页 ID 对应的 [`BuiltinSettingsModule`]。
+#[must_use]
+pub fn parse_composite_builtin_subpage_id(subpage_id: &str) -> Option<BuiltinSettingsModule> {
+    let raw = subpage_id.strip_prefix(COMPOSITE_BUILTIN_SUBPAGE_PREFIX)?;
+    BuiltinSettingsModule::ALL
+        .iter()
+        .copied()
+        .find(|builtin| builtin.id() == raw)
+}
 
 /// 设置侧栏三段式权威分区。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1090,24 +1098,6 @@ impl SettingsRegistry {
         self
     }
 
-    /// 向 [`SettingsSidebarZone::App`] 区批量注册同一命名分组下的模块。
-    pub fn register_app_group(
-        &mut self,
-        group_title: impl Into<LocalizedText>,
-        modules: impl IntoIterator<Item = SettingsModuleDescriptor>,
-    ) -> &mut Self {
-        let group_title = group_title.into();
-        for mut desc in modules {
-            if matches!(desc.id, SettingsModuleId::Builtin(_)) {
-                self.register_module(desc);
-            } else {
-                desc.group_header = Some(group_title.clone());
-                self.register_module_in_zone(SettingsSidebarZone::App, desc);
-            }
-        }
-        self
-    }
-
     /// 注册固定底栏模块（硬限至多 2 项；超出时触发 `debug_assert!` 并在 release 静默回落至 `System` 尾区）。
     pub fn register_footer_module(&mut self, mut desc: SettingsModuleDescriptor) -> &mut Self {
         if matches!(desc.id, SettingsModuleId::Builtin(_)) {
@@ -1287,6 +1277,15 @@ impl SettingsRegistry {
         self.project_sidebar_filtered(locale, Some(state))
     }
 
+    /// 统计当前可见的设置侧栏一级项总数（含固定底栏，不含分隔线）。
+    #[must_use]
+    pub fn visible_sidebar_item_count(&self, state: Option<&SettingsViewState>) -> usize {
+        self.modules
+            .iter()
+            .filter(|module| Self::is_module_visible(module, state))
+            .count()
+    }
+
     /// 内部带条件状态过滤的侧栏投影核心实现。
     fn project_sidebar_filtered(
         &self,
@@ -1327,17 +1326,8 @@ impl SettingsRegistry {
             if has_prev_zone {
                 entries.push(SidebarEntry::Separator);
             }
-            let mut last_group_header: Option<&str> = None;
+            let _ = locale;
             for (module_index, module) in zone_items {
-                if let Some(group_header) = module.group_header_for(locale) {
-                    let trimmed = group_header.trim();
-                    if !trimmed.is_empty() && last_group_header != Some(trimmed) {
-                        entries.push(SidebarEntry::Header {
-                            title: trimmed.to_owned(),
-                        });
-                        last_group_header = Some(trimmed);
-                    }
-                }
                 entries.push(SidebarEntry::Item {
                     module_index,
                     module_id: module.id.clone(),
@@ -1749,7 +1739,6 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
             title: localized_from_strings(|s| s.appearance_title),
             description: localized_from_strings(|s| s.appearance_description),
             icon: WidgetIcon::fluent_color(module.color_icon()),
-            group_header: None,
             placement: SettingsModulePlacement::Primary,
             conditional: false,
             items: vec![
@@ -2296,7 +2285,6 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
             title: localized_from_strings(|s| s.background_title),
             description: localized_from_strings(|s| s.background_description),
             icon: WidgetIcon::fluent_color(module.color_icon()),
-            group_header: None,
             placement: SettingsModulePlacement::Primary,
             conditional: false,
             items: vec![
@@ -2568,7 +2556,6 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
             title: localized_from_strings(|s| s.display_title),
             description: localized_from_strings(|s| s.display_description),
             icon: WidgetIcon::fluent_color(module.color_icon()),
-            group_header: None,
             placement: SettingsModulePlacement::Primary,
             conditional: false,
             items: vec![
@@ -2801,7 +2788,6 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
             title: localized_from_strings(|s| s.language_title),
             description: localized_from_strings(|s| s.language_description),
             icon: WidgetIcon::fluent_color(module.color_icon()),
-            group_header: None,
             placement: SettingsModulePlacement::Primary,
             conditional: false,
             items: vec![
@@ -2978,7 +2964,6 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
             title: localized_from_strings(|s| s.network_title),
             description: localized_from_strings(|s| s.network_description),
             icon: WidgetIcon::fluent_color(module.color_icon()),
-            group_header: None,
             placement: SettingsModulePlacement::Primary,
             conditional: false,
             items: vec![
@@ -3095,7 +3080,6 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
             title: localized_from_strings(|s| s.updates_title),
             description: localized_from_strings(|s| s.updates_description),
             icon: WidgetIcon::fluent_color(module.color_icon()),
-            group_header: None,
             placement: SettingsModulePlacement::Primary,
             conditional: false,
             items: vec![
@@ -3287,7 +3271,6 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
             title: localized_from_strings(|s| s.prompts_behavior_title),
             description: localized_from_strings(|s| s.prompts_behavior_description),
             icon: WidgetIcon::fluent_color(module.color_icon()),
-            group_header: None,
             placement: SettingsModulePlacement::Primary,
             conditional: false,
             items: vec![
@@ -3458,7 +3441,6 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
                 "세션 복원, 탭 크기, 세로 탭, 호버 미리 보기 및 시작 환영 페이지",
             ),
             icon: WidgetIcon::fluent_color(module.color_icon()),
-            group_header: None,
             placement: SettingsModulePlacement::Primary,
             conditional: false,
             items: vec![
@@ -3637,7 +3619,6 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
                 "스크롤 배율, 포인터 디바운스, 컨텍스트 메뉴 및 병음/쌍병 검색 설정",
             ),
             icon: WidgetIcon::fluent_color(module.color_icon()),
-            group_header: None,
             placement: SettingsModulePlacement::Primary,
             conditional: false,
             items: vec![
@@ -3739,7 +3720,6 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
                 "단축키 프리셋, 충돌 감지, 다중 키 녹화 및 JSON/Markdown 내보내기",
             ),
             icon: WidgetIcon::fluent_color(module.color_icon()),
-            group_header: None,
             placement: SettingsModulePlacement::Primary,
             conditional: true,
             items: vec![
@@ -3851,7 +3831,6 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
                 "캐시 디렉터리, 용량 한도, 누락 리소스 자동 정리 및 데이터 루트 모드",
             ),
             icon: WidgetIcon::fluent_color(module.color_icon()),
-            group_header: None,
             placement: SettingsModulePlacement::Primary,
             conditional: false,
             items: vec![
@@ -3933,7 +3912,6 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
                 "로그 수준, 파일 로깅, DevTools 콘솔, 익명 텔레메트리, 진단 번들 및 성능 상태",
             ),
             icon: WidgetIcon::fluent_color(module.color_icon()),
-            group_header: None,
             placement: SettingsModulePlacement::Primary,
             conditional: true,
             items: vec![
@@ -4040,7 +4018,6 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
                 "MCP 서버 활성화, Stdio/HTTP 전송, 토큰 인증, 허용 호스트 및 권한 티어",
             ),
             icon: WidgetIcon::fluent_color(module.color_icon()),
-            group_header: None,
             placement: SettingsModulePlacement::Primary,
             conditional: true,
             items: vec![
@@ -4155,7 +4132,6 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
                 "로그인 시 시작, 트레이 시작, 환영 페이지, 기능 권한 감사 및 개인정보 보호",
             ),
             icon: WidgetIcon::fluent_color(module.color_icon()),
-            group_header: None,
             placement: SettingsModulePlacement::Primary,
             conditional: true,
             items: vec![
@@ -4253,7 +4229,6 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
             title: installation_module_title(),
             description: installation_module_description(),
             icon: WidgetIcon::fluent_color(module.color_icon()),
-            group_header: None,
             placement: SettingsModulePlacement::Primary,
             conditional: true,
             items: vec![builtin_item(

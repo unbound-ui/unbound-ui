@@ -378,13 +378,18 @@ impl SettingsSearchIndex {
                     .iter()
                     .map(|item| item.item_id.as_str())
                     .collect();
-                for &builtin in builtins {
+                for (builtin_pos, &builtin) in builtins.iter().enumerate() {
                     if builtin.is_conditional()
                         && !state.is_some_and(|s| s.is_builtin_conditional_active(builtin))
                     {
                         continue;
                     }
                     let builtin_desc = builtin_module_descriptor(builtin);
+                    let default_subpage = if builtin_pos >= 1 {
+                        Some(crate::module::composite_builtin_subpage_id(builtin))
+                    } else {
+                        None
+                    };
                     for item in &builtin_desc.items {
                         if explicit_ids.contains(item.item_id.as_str()) {
                             continue;
@@ -394,16 +399,18 @@ impl SettingsSearchIndex {
                         if let Some(score) =
                             score_item(item, &module.title, Some(&builtin_desc.title), &ctx)
                         {
+                            let effective_subpage =
+                                item.subpage_id.clone().or_else(|| default_subpage.clone());
                             scored.push((module_idx, item_idx, {
                                 let (section_id, surface) = resolve_hit_surface(
                                     store,
                                     &item.item_id,
                                     &module.id,
-                                    item.subpage_id.as_deref(),
+                                    effective_subpage.as_deref(),
                                 );
                                 SettingsSearchHit {
                                     module_id: module.id.clone(),
-                                    subpage_id: item.subpage_id.clone(),
+                                    subpage_id: effective_subpage,
                                     section_id,
                                     surface,
                                     item_id: item.item_id.clone(),

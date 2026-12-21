@@ -21,6 +21,7 @@ pub(crate) const ACTION_TAG: u64 = 0x5E77_0000_0000_0000;
 pub(crate) const KIND_NAV_MODULE: u16 = 0x0001;
 pub(crate) const KIND_SEARCH_HIT: u16 = 0x0002;
 pub(crate) const KIND_NAV_BACK: u16 = 0x0003;
+pub(crate) const KIND_COMPOSITE_BUILTIN_DRILL_IN: u16 = 0x0004;
 pub(crate) const KIND_THEME_PREF: u16 = 0x0010;
 pub(crate) const KIND_BACKDROP: u16 = 0x0012;
 pub(crate) const KIND_SURFACE_STYLE: u16 = 0x0019;
