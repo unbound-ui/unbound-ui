@@ -281,6 +281,12 @@ jobs:
           python3 scripts/check_list_transition_hygiene.py --self-test
           python3 scripts/check_list_transition_hygiene.py
 
+      - name: 校验统一焦点契约与确定性键派生静态门禁
+        if: steps.changes.outputs.code_changed == 'true'
+        run: |
+          python3 scripts/check_focus_contract.py --self-test
+          python3 scripts/check_focus_contract.py
+
       - name: 校验无障碍覆盖率门禁
         if: steps.changes.outputs.code_changed == 'true'
         run: python3 scripts/check_a11y_coverage.py

@@ -176,7 +176,7 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 
 * **文本输入激活态（TextInputMode）**：焦点节点当前是否处于活跃文本编辑语义的唯一声明，同时独立表达是否允许系统输入法介入以及候选窗光标区域。它区分“需要保护文本编辑键位”与“允许启用输入法”，避免仅凭控件类型推断输入法开关。
 
-* **输入仲裁器（InputArbiter）**：在录制态、输入法预编辑、文本编辑保护、焦点控件、作用域与指针目标快捷键、框架焦点导航与全局快捷键之间建立严格全序优先级的决策机制，统一覆盖键盘、鼠标按键与滚轮输入（`KeyArbitrationDecision` 与 `PointerArbitrationDecision`）。它确保任意输入在给定焦点与命中快照下有且仅有唯一的归属路径，且快捷键一旦命中即停止传播。
+* **输入仲裁器（InputArbiter）**：将平台/应用按键分类桥接至 `unbound-input::routing_pipeline::InputRoutingPipeline` 单一全序仲裁管线的薄适配层，统一覆盖键盘、鼠标按键与滚轮输入（键盘路由已由 `RoutingPlan` 取代旧的 `KeyArbitrationDecision`，指针仍使用 `PointerArbitrationDecision`）。它确保任意输入在给定焦点与命中快照下有且仅有唯一的归属路径，且快捷键一旦命中即停止传播。
 
 * **Tab 停点（tab stop）**：使用 `Tab` / `Shift+Tab` 顺序遍历焦点时能够停留的合法目标。部分复合控件将整组子项折叠为单个 Tab 停点，内部切换改由焦点漫游完成。
 
@@ -2395,4 +2395,10 @@ Win32 `CreateWindowExW` 扩展窗口样式位，指示操作系统不为该窗�
 
 ## 统一输入路由仲裁管线（`InputRoutingPipeline`）
 
-`unbound-input::routing_pipeline` 定义并由 `unbound-app::input_arbiter::InputArbiter` 桥接的四级单向有序输入仲裁契约（详见 `ADR-0158`、`ADR-0163`），严格按 `ModalTrap`（捕获 `Tab`/`Esc`）→ `OverlayLayer`（浮层按键与轻退）→ `TextInputCapture`（IME 预编辑与文本输入聚焦态阻断非豁免快捷键）→ `ShortcutScope`（作用域快捷键栈）执行；普通 `AppEvent::Text` 仅在未被焦点控件消费时进入应用兜底。
+`unbound-input::routing_pipeline` 定义并由 `unbound-app::input_arbiter::InputArbiter` 桥接的十级 `#[non_exhaustive]` 单一全序输入仲裁契约（详见 `ADR-0158`、`ADR-0163`、`ADR-0164`），严格按 `EngineTransient` → `ModalTrap` → `ImeCapture` → `OverlaySession` → `WidgetCommand` → `FocusedControl` → `ScopeCapture` → `NavOrRoving` → `ShortcutScope` → `AppFallback` 执行，并通过 `InputRoutingPipeline::plan` 产出强类型 `RoutingPlan`；普通 `AppEvent::Text` 仅在未被焦点控件消费时进入应用兜底。
+
+* **焦点契约（`FocusContract`）**：`UiWidget` 编译期必填关联常量 `const FOCUS_CONTRACT: FocusContract` 的类型（严禁提供默认值，详见 `ADR-0164`）。以枚举显式声明控件在焦点系统中的角色（`Decorative`、`LeafAction`、`TextInput`、`RovingGroup`、`VirtualCollection`、`TreeView`、`OverlayHost`、`ExclusiveView`、`CompositeCustom`），消除 `scene_collector.rs` 对未声明控件静默补发无策略裸 `FocusNode` 的隐式行为。
+
+* **导航拓扑（`NavTopology`）**：`unbound-input::focus::nav` 中的纯值容器导航拓扑枚举（`Linear`、`FixedGrid`、`VirtualCollection`、`Tree`、`ExclusiveView`、`CustomGeometry`），配合无副作用转移函数 `step_nav` / `step_nav_with_custom` 统一驱动方向键、首尾与翻页导航，并严格解耦 `focused_index`（焦点/`ActiveDescendant`）与 `selected_index`（仅 `FollowFocus` 移焦或显式 `Confirm` 更新）。
+
+* **路由计划（`RoutingPlan`）**：`unbound-input::routing_pipeline::InputRoutingPipeline::plan`（及 `InputArbiter::plan_key`）产出的强类型键盘仲裁结果，包含首选阶段 `primary: InputRoutingStage`、回落链 `fallback_chain`、`blocks_app_fallback` 与 `blocks_text_fallback` 标记。自 `ADR-0164` 起取代已移除的旧 `unbound-app::input_arbiter::KeyArbitrationDecision`。
