@@ -14,7 +14,7 @@ adrs:
   - ADR-0158
   - ADR-0163
   - ADR-0164
-summary: Wave 2 面向使用侧的六大框架接缝深化收口：删除 LayerBand 并统一为 LayerTier + 强类型 LayerDepth（C4）、物理拆分 unbound-app 核心模块并收敛域能力句柄（C1）、新增 ViewBuilder::with_key_scope 栈式键作用域与 MountedKey 锚点路径（C3）、引入带显式 revision 代际的受控表单双向同步与帧尾卸载基线清理（C5）、实现控件自动安全失焦归还与未消费事件路由兜底（C7）、重构 unbound-ui 为唯一按域门面并收敛 46 符号精简 prelude（C2）。
+summary: Wave 2 面向使用侧的六大框架接缝深化收口：删除 LayerBand 并统一为 LayerTier + 强类型 LayerDepth（C4）、物理拆分 unbound-app 核心模块并清理纯转发句柄双轨（C1）、新增 ViewBuilder::with_key_scope 栈式键作用域与 MountedKey 锚点路径（C3）、引入带显式 revision 代际的受控表单双向同步与帧尾卸载基线清理（C5）、实现控件自动安全失焦归还与未消费事件路由兜底（C7）、重构 unbound-ui 为唯一按域门面并收敛 46 符号精简 prelude（C2）。
 verification:
   - cargo nextest run -p unbound-abi -p unbound-widgets -p unbound-devtools
   - cargo nextest run -p unbound-app --lib --tests
@@ -29,7 +29,7 @@ verification:
 | 编号 / 工单 | 领域 | 变更类型 | 核心变化 |
 | :--- | :--- | :--- | :--- |
 | **C4 / `#2540`** | 层级与深度 | `breaking` | 删除 `LayerBand`；全局唯一五档权威枚举回归 `unbound_abi::LayerTier`；`RawNodeDesc::z_index` 改为接收强类型 `LayerDepth`（无 `raw(i32)` 后门）；`OUTLINE_Z_*` 升级为 `LayerDepth` 常量。 |
-| **C1 / `#2541`** | 核心模块拆分 | `breaking` | 将 `crates/unbound-app/src/lib.rs` 物理拆分为 `context/`、`view_builder/`、`runtime/`、`core_types.rs` 与独立 `tests/`；在 `AppContext` 与 `ViewBuilder` 上收敛紧凑域能力句柄（`focus` / `scroll` / `assets` / `overlay` / `form` / `motion`）。 |
+| **C1 / `#2541`** | 核心模块拆分 | `breaking` | 将 `crates/unbound-app/src/lib.rs` 物理拆分为 `context/`、`view_builder/`、`runtime/`、`core_types.rs` 与独立 `tests/`；移除零调用、纯 1:1 转发的 `context/handles.rs` 与 `view_builder/handles.rs` 双轨包装层，保持 `AppContext`/`ViewBuilder` 为唯一权威入口。 |
 | **C3 / `#2542`** | 键作用域 | `new-system` | 在 `ViewBuilder` 新增栈式 `with_key_scope(scope_id, |vb| ...)` 与局部子键派生原语，并打通 `MountedKey` 锚点获取路径。 |
 | **C5 / `#2543`** | 受控表单同步 | `new-system` | 在 `FormBindingStore` 引入 `BoundSyncState`、`SyncOutcome` 与 `sync_bound_value` / `sync_bound_text` / `sync_bound_slider` / `sync_bound_switch`（显式 `revision: u64` 代际契约），并在 `runtime/mod.rs` 帧尾自动调用 `retain_mounted_keys` 清理卸载节点基线。 |
 | **C7 / `#2544`** | 焦点与路由 | `behavior` / `breaking` | 文本控件转只读、隐藏/禁用或真卸载时默认自动安全失焦并归还焦点（IME 预编辑先提交/取消，保留 `FocusScope` 记忆）；仅未消费事件进入应用兜底分支。 |
@@ -41,9 +41,9 @@ verification:
 - **Before**: 引用 `unbound_widgets::layer_contract::LayerBand`；调用 `.z_index(2)` 或传入 `OUTLINE_Z_NORMAL as i32`。
 - **After**: 改用 `unbound_abi::LayerTier`；局部叠序改用 `.z_index(LayerDepth::local(2))`（严格夹紧在 `Flow` 档区间内）；全局层级改用 `.z_index(LayerDepth::tier(LayerTier::TransientPopup, slot))`；轮廓层级直接传入 `OUTLINE_Z_NORMAL` / `OUTLINE_Z_ELEVATED` / `OUTLINE_Z_MAX`（已升级为 `LayerDepth`）。
 
-### 2. C1：`unbound-app` 域能力句柄（`#2541`）
-- **Before**: 在 `AppContext` / `ViewBuilder` 上直接访问已收口的低频域方法或依赖巨型 `lib.rs` 内部布局。
-- **After**: 按域访问 `ctx.focus()` / `ctx.scroll()` / `ctx.assets()` / `ctx.overlay()` / `ctx.form()` / `ctx.motion()` 及 `vb` 对应域句柄；高频构树原语仍直挂 `ViewBuilder`。
+### 2. C1：`unbound-app` 核心模块物理拆分（`#2541`）
+- **Before**: 单文件 `crates/unbound-app/src/lib.rs` 膨胀至 55,289 行。
+- **After**: 内部源码已按职责拆分为 `context/`、`view_builder/`、`runtime/`、`core_types.rs` 与独立 `tests/`，并已移除零调用的 1:1 纯转发句柄双轨包装（`context/handles.rs`、`view_builder/handles.rs`）；外部调用继续直接通过 `AppContext` 与 `ViewBuilder` 的公开方法访问，零破坏性变更。
 
 ### 3. C3：栈式键作用域与 `MountedKey`（`#2542`）
 - **Before**: 在重复循环或嵌套面板中手工拼装 `mix_key` / `ui_key!` 并申请重复键豁免。

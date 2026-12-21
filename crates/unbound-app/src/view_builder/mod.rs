@@ -4,15 +4,12 @@
 mod assets;
 mod focus;
 mod form;
-pub mod handles;
-mod key_scope;
+pub mod key_scope;
 mod motion;
 mod overlay;
 mod scroll;
 mod tooltip;
 mod widgets;
-
-pub use handles::{ViewFocusHandle, ViewFormHandle, ViewMotionHandle, ViewScrollHandle};
 
 use crate::AnimationDemandTracker;
 use crate::AppContext;
@@ -2390,29 +2387,5 @@ impl<'a> ViewBuilder<'a> {
             });
         }
         node
-    }
-
-    /// 获取视图构建期焦点域能力句柄。
-    #[inline]
-    pub fn focus(&mut self) -> ViewFocusHandle<'_, 'a> {
-        ViewFocusHandle::new(self)
-    }
-
-    /// 获取视图构建期滚动域能力句柄。
-    #[inline]
-    pub fn scroll(&mut self) -> ViewScrollHandle<'_, 'a> {
-        ViewScrollHandle::new(self)
-    }
-
-    /// 获取视图构建期表单域能力句柄。
-    #[inline]
-    pub fn form(&mut self) -> ViewFormHandle<'_, 'a> {
-        ViewFormHandle::new(self)
-    }
-
-    /// 获取视图构建期动效域能力句柄。
-    #[inline]
-    pub fn motion(&mut self) -> ViewMotionHandle<'_, 'a> {
-        ViewMotionHandle::new(self)
     }
 }

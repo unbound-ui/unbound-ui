@@ -582,10 +582,7 @@ mod runtime;
 mod view_builder;
 
 pub(crate) use context::millis;
-pub use context::{
-    AppContext, AssetsHandle, FocusHandle, FocusHandleMut, FormHandle, MotionHandle,
-    MotionHandleMut, OverlayHandle, ScrollHandle, ScrollHandleMut,
-};
+pub use context::AppContext;
 pub use core_types::{
     AnimationDemand, AppEvent, AppEventSender, AppKey, DirtyFlags, EdgeAutoScrollLease,
     ErasedUiWidget, ImeUpdate, KeyDiscriminator, LogicalScrollSource, LogicalViewportArea,
@@ -643,7 +640,6 @@ pub(crate) use view_builder::{
     extract_view_panic_summary, make_blur_darken_primitive, process_texture_blurs,
     raw_transform_to_affine, record_texture_blur_request, resolve_tiling_viewport,
 };
-pub use view_builder::{ViewFocusHandle, ViewFormHandle, ViewMotionHandle, ViewScrollHandle};
 
 #[cfg(test)]
 use runtime::build_vram_readback_request_for_resource;

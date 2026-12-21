@@ -25,9 +25,9 @@ Wave 1（ADR-0163 / `#2522`）收敛了六条核心框架接缝，但在面向�
    - `OUTLINE_Z_NORMAL` / `OUTLINE_Z_ELEVATED` / `OUTLINE_Z_MAX` 升级为 `LayerDepth` 语义常量；**严禁**提供 `LayerDepth::raw(i32)` 逃生口。
    - 同步修订 [ADR-0163](0163-core-seam-deepening.md) 中 `#2527` 关于 `LayerBand` 的声明。
 
-2. **物理拆分 `unbound-app` 核心模块并收敛域能力句柄（C1 / `#2541`）**：
-   - 将 `crates/unbound-app/src/lib.rs` 物理拆分为 `context/`、`view_builder/`、`runtime/`、`core_types.rs` 与独立 `tests/`（迁出 12,635 行内联单测）。
-   - 在 `AppContext` 与 `ViewBuilder` 上按真实变更接缝收口紧凑域能力句柄（`focus` / `scroll` / `assets` / `overlay` / `form` / `motion`），同时保留最高频构树原语直挂 `ViewBuilder` 以保持日常调用人体工学。
+2. **物理拆分 `unbound-app` 核心模块并拒绝浅薄纯转发层（C1 / `#2541`）**：
+   - 将 `crates/unbound-app/src/lib.rs` 物理拆分为 `context/`（`focus`/`form`/`motion`/`scroll`/`window`）、`view_builder/`（`assets`/`form`/`key_scope`/`motion`/`overlay`/`scroll`/`tooltip`/`widgets`）、`runtime/`（`devtools`/`focus`/`helpers`/`input`/`overlay`/`scroll`/`window`）、`core_types.rs` 与独立 `tests/`（迁出 12,635 行内联单测）。
+   - 遵循删除测试与“严禁纯搬家转发”红线：审查后已物理移除零调用、纯 1:1 透传的 `context/handles.rs` 与 `view_builder/handles.rs` 双轨包装句柄，保留各子模块直接挂载在 `AppContext`/`ViewBuilder` 上的唯一权威入口；后续仅当某域需收拢独立状态或不变量时才引入真正的深句柄。
 
 3. **`ViewBuilder` 栈式键作用域与 `MountedKey` 锚点获取（C3 / `#2542`）**：
    - 在 `crates/unbound-app/src/view_builder/key_scope.rs` 提供 `with_key_scope(scope_id, |vb| ...)`（支持嵌套栈式哈希派生）与局部子键派生原语，把键唯一性不变量下沉进框架单点接缝。

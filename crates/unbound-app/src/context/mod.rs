@@ -4,16 +4,11 @@
 mod assets;
 mod focus;
 mod form;
-pub mod handles;
-mod motion;
+pub mod motion;
 mod overlay;
 mod scroll;
 mod window;
 
-pub use handles::{
-    AssetsHandle, FocusHandle, FocusHandleMut, FormHandle, MotionHandle, MotionHandleMut,
-    OverlayHandle, ScrollHandle, ScrollHandleMut,
-};
 pub(crate) use window::millis;
 
 use crate::AppEvent;
@@ -390,67 +385,5 @@ impl core::fmt::Debug for AppContext {
             .field("time", &self.time)
             .field("widget_state", &self.widget_state)
             .finish_non_exhaustive()
-    }
-}
-
-impl AppContext {
-    /// 获取焦点域只读能力句柄。
-    #[inline]
-    #[must_use]
-    pub fn focus(&self) -> FocusHandle<'_> {
-        FocusHandle::new(self)
-    }
-
-    /// 获取焦点域可变能力句柄。
-    #[inline]
-    pub fn focus_mut(&mut self) -> FocusHandleMut<'_> {
-        FocusHandleMut::new(self)
-    }
-
-    /// 获取滚动域只读能力句柄。
-    #[inline]
-    #[must_use]
-    pub fn scroll(&self) -> ScrollHandle<'_> {
-        ScrollHandle::new(self)
-    }
-
-    /// 获取滚动域可变能力句柄。
-    #[inline]
-    pub fn scroll_mut(&mut self) -> ScrollHandleMut<'_> {
-        ScrollHandleMut::new(self)
-    }
-
-    /// 获取浮层域只读能力句柄。
-    #[inline]
-    #[must_use]
-    pub fn overlay(&self) -> OverlayHandle<'_> {
-        OverlayHandle::new(self)
-    }
-
-    /// 获取资产与媒体域能力句柄。
-    #[inline]
-    #[must_use]
-    pub fn assets(&self) -> AssetsHandle<'_> {
-        AssetsHandle::new(self)
-    }
-
-    /// 获取表单与日期时间格式化域能力句柄。
-    #[inline]
-    #[must_use]
-    pub fn form(&self) -> FormHandle<'_> {
-        FormHandle::new(self)
-    }
-
-    /// 获取动效域只读能力句柄。
-    #[inline]
-    #[must_use]
-    pub fn motion(&self) -> MotionHandle<'_> {
-        MotionHandle::new(self)
-    }
-
-    /// 获取动效域可变能力句柄。
-    #[inline]
-    pub fn motion_mut(&mut self) -> MotionHandleMut<'_> {
-        MotionHandleMut::new(self)
     }
 }
