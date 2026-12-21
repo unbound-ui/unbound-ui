@@ -12,7 +12,7 @@ use unbound_gpu::data::{
 };
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
-    CursorKind, FocusId, FocusNode, FocusScope, HitRegion, ScopeId, TextInputMode,
+    CursorKind, FocusId, FocusNode, FocusScope, HitLayer, HitRegion, ScopeId, TextInputMode,
 };
 use unbound_math::{Rect, Vec2, f16};
 use unbound_text::SpanColor;
@@ -21,7 +21,6 @@ use unbound_workspace::TabGroupColor;
 
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{OverlayMotionKind, ResolvedOverlayMotion};
-#[cfg(test)]
 use crate::primitive::{
     glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, outset_outline, surface,
 };
