@@ -1693,24 +1693,37 @@ impl crate::skeleton::SkeletonDerivable for ColumnHeaderBarDesc {
         &self,
         viewport: crate::skeleton::SkeletonViewport,
     ) -> crate::skeleton::SkeletonPreset {
-        let columns = self
-            .columns
-            .iter()
-            .enumerate()
-            .map(|(idx, col)| {
-                let hint = match col.align {
-                    ColumnHeaderAlign::Right => crate::skeleton::ColumnSkeletonHint::TextRight,
-                    ColumnHeaderAlign::Left | ColumnHeaderAlign::Center => {
-                        if idx == 0 {
-                            crate::skeleton::ColumnSkeletonHint::IconAndLabel
-                        } else {
-                            crate::skeleton::ColumnSkeletonHint::TextLeft
-                        }
+        let mut remaining_scroll = if self.scroll_x.is_finite() && self.scroll_x > 0.0 {
+            self.scroll_x
+        } else {
+            0.0
+        };
+        let mut columns = Vec::with_capacity(self.columns.len());
+        for (idx, col) in self.columns.iter().enumerate() {
+            let raw_w = if col.width.is_finite() && col.width > 0.0 {
+                col.width
+            } else {
+                0.0
+            };
+            if remaining_scroll >= raw_w {
+                remaining_scroll -= raw_w;
+                continue;
+            }
+            let scrolled_into = remaining_scroll;
+            let visible_w = raw_w - remaining_scroll;
+            remaining_scroll = 0.0;
+            let hint = match col.align {
+                ColumnHeaderAlign::Right => crate::skeleton::ColumnSkeletonHint::TextRight,
+                ColumnHeaderAlign::Left | ColumnHeaderAlign::Center => {
+                    if idx == 0 && scrolled_into < 20.0 {
+                        crate::skeleton::ColumnSkeletonHint::IconAndLabel
+                    } else {
+                        crate::skeleton::ColumnSkeletonHint::TextLeft
                     }
-                };
-                crate::skeleton::SkeletonColumnSpec::new(col.width, hint)
-            })
-            .collect();
+                }
+            };
+            columns.push(crate::skeleton::SkeletonColumnSpec::new(visible_w, hint));
+        }
         let header_height = if self.rect.height().is_finite() && self.rect.height() > 0.0 {
             self.rect.height()
         } else {
@@ -2486,5 +2499,38 @@ mod tests {
         // 4. 静息 / 悬停边界 / 拖拽边界三态图元数量严格恒定
         assert_eq!(idle_out.primitives.len(), hover_out.primitives.len());
         assert_eq!(idle_out.primitives.len(), drag_out.primitives.len());
+    }
+
+    #[test]
+    fn derive_skeleton_trims_leading_columns_by_scroll_x() {
+        use crate::skeleton::{SkeletonDerivable, SkeletonPreset, SkeletonViewport};
+        let mut desc = sample_desc();
+        // sample_desc columns have widths: col0=200, col1=150, col2=100
+        desc.scroll_x = 120.0;
+        let SkeletonPreset::Table { columns, .. } =
+            desc.derive_skeleton(SkeletonViewport::new(800.0, 400.0))
+        else {
+            panic!("expected Table skeleton preset");
+        };
+        assert_eq!(columns.len(), 3);
+        assert!(
+            (columns[0].width - 80.0).abs() < 0.01,
+            "first column should be trimmed from 200 to 80 when scroll_x=120"
+        );
+        assert!((columns[1].width - 150.0).abs() < 0.01);
+
+        // Scroll past first column completely (200 + 50 into second column)
+        desc.scroll_x = 250.0;
+        let SkeletonPreset::Table { columns: cols2, .. } =
+            desc.derive_skeleton(SkeletonViewport::new(800.0, 400.0))
+        else {
+            panic!("expected Table skeleton preset");
+        };
+        assert_eq!(cols2.len(), 2);
+        assert!(
+            (cols2[0].width - 100.0).abs() < 0.01,
+            "second column should be trimmed from 150 to 100 when scroll_x=250"
+        );
+        assert!((cols2[1].width - 100.0).abs() < 0.01);
     }
 }
