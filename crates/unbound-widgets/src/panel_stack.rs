@@ -237,6 +237,16 @@ pub enum DragHandleVisibility {
     Hidden,
 }
 
+/// 标题栏折叠箭头显隐策略（默认 [`ChevronVisibility::Always`]，遵循 ADR-0141）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ChevronVisibility {
+    /// 默认：只要 `collapsible` 为真即常驻显示。
+    #[default]
+    Always,
+    /// 展开态静息时透明度置 `0.0`，折叠态、悬停、按下或拖拽中显现（保持 24 态图元数恒定）。
+    OnHoverWhenExpanded,
+}
+
 /// 面板栈中单个面板的声明式元数据。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelStackItem {
@@ -1495,6 +1505,8 @@ pub struct PanelStackHeaderWidget {
     pub variant: PanelStackVariant,
     /// 抓手显隐策略（默认 `OnHover`）。
     pub drag_handle_visibility: DragHandleVisibility,
+    /// 折叠箭头显隐策略（默认 `Always`）。
+    pub chevron_visibility: ChevronVisibility,
     /// 是否在底部绘制 `1px Token::DIVIDER`（仅 `Sidebar` 变体生效，隐藏时透明以保持图元数恒定）。
     pub show_bottom_divider: bool,
     /// 是否由标题栏自身绘制 `Card` 变体底色与外描边（独立展示默认 `true`；托管容器内嵌时置 `false` 由外层卡片统一承载）。
@@ -1523,6 +1535,7 @@ impl PanelStackHeaderWidget {
             density: PanelStackDensity::Balanced,
             variant: PanelStackVariant::Sidebar,
             drag_handle_visibility: DragHandleVisibility::OnHover,
+            chevron_visibility: ChevronVisibility::Always,
             show_bottom_divider: true,
             show_card_chrome: true,
             show_surface_bg: true,
@@ -1593,6 +1606,13 @@ impl PanelStackHeaderWidget {
     #[must_use]
     pub const fn with_drag_handle_visibility(mut self, visibility: DragHandleVisibility) -> Self {
         self.drag_handle_visibility = visibility;
+        self
+    }
+
+    /// 设置折叠箭头显隐策略。
+    #[must_use]
+    pub const fn with_chevron_visibility(mut self, visibility: ChevronVisibility) -> Self {
+        self.chevron_visibility = visibility;
         self
     }
 
@@ -1764,7 +1784,20 @@ pub fn emit_panel_stack_header(
     } else {
         Token::TEXT_SECONDARY
     };
-    let chevron_opacity = if desc.collapsible { 1.0 } else { 0.0 };
+    let chevron_opacity = if !desc.collapsible {
+        0.0
+    } else {
+        match desc.chevron_visibility {
+            ChevronVisibility::Always => 1.0,
+            ChevronVisibility::OnHoverWhenExpanded => {
+                if !desc.expanded || hovered || pressed || desc.dragging {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+        }
+    };
     let chevron_override = if desc.collapsible {
         IconMotionOverride::Profile(IconMotionProfile::QuarterTurn {
             direction: RotationDirection::Clockwise,

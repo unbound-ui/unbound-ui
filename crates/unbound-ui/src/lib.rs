@@ -188,6 +188,7 @@ mod facade_contract_tests {
         let _ = _outcome.should_apply_to_widget();
         let _persist = widgets::PersistKey::new("facade.contract");
         let _drag = workspace::ActiveDragKind::None;
+        let _chevron = widgets::ChevronVisibility::Always;
         let _mat = platform::WindowBackdropMaterial::Mica;
 
         // 确认类型签名可在域模块之间一致对齐。

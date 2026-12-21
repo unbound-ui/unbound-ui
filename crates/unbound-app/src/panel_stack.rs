@@ -19,10 +19,11 @@ use rustc_hash::FxHashMap;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::reorder::DropPlacement;
 use unbound_widgets::{
-    ContextMenuService, DragHandleVisibility, MenuItem, PANEL_STACK_DEFAULT_FLEX_WEIGHT,
-    PanelSizing, PanelStackDensity, PanelStackItem, PanelStackLabels, PanelStackMenuContext,
-    PanelStackState, PanelStackVariant, REORDER_GHOST_BAR_HEIGHT, REORDER_INSERTION_LINE_HEIGHT,
-    ScrollPersistence, stable_reorder_item_id,
+    ChevronVisibility, ContextMenuService, DragHandleVisibility, MenuItem,
+    PANEL_STACK_DEFAULT_FLEX_WEIGHT, PanelSizing, PanelStackDensity, PanelStackItem,
+    PanelStackLabels, PanelStackMenuContext, PanelStackState, PanelStackVariant,
+    REORDER_GHOST_BAR_HEIGHT, REORDER_INSERTION_LINE_HEIGHT, ScrollPersistence,
+    stable_reorder_item_id,
 };
 
 use crate::persistence::PersistedPanelStackState;
@@ -225,6 +226,8 @@ pub struct PanelStackConfig {
     pub density: PanelStackDensity,
     /// 标题栏拖拽抓手显隐策略（默认 [`DragHandleVisibility::OnHover`]）。
     pub drag_handle_visibility: DragHandleVisibility,
+    /// 标题栏折叠箭头显隐策略（默认 [`ChevronVisibility::Always`]）。
+    pub chevron_visibility: ChevronVisibility,
     /// 是否允许拖拽与键盘排序（默认 `true`）。
     pub allow_reorder: bool,
     /// 是否允许在相邻且均展开的 `Flex` 面板之间垂直拖拽调高（默认 `false` 保持向后兼容）。
@@ -246,6 +249,7 @@ impl fmt::Debug for PanelStackConfig {
             .field("show_dividers", &self.show_dividers)
             .field("density", &self.density)
             .field("drag_handle_visibility", &self.drag_handle_visibility)
+            .field("chevron_visibility", &self.chevron_visibility)
             .field("allow_reorder", &self.allow_reorder)
             .field("resizable_panels", &self.resizable_panels)
             .field("labels", &self.labels)
@@ -272,6 +276,7 @@ impl PanelStackConfig {
             show_dividers: true,
             density: PanelStackDensity::Balanced,
             drag_handle_visibility: DragHandleVisibility::OnHover,
+            chevron_visibility: ChevronVisibility::Always,
             allow_reorder: true,
             resizable_panels: false,
             labels: None,
@@ -331,6 +336,16 @@ impl PanelStackConfig {
         drag_handle_visibility: DragHandleVisibility,
     ) -> Self {
         self.drag_handle_visibility = drag_handle_visibility;
+        self
+    }
+
+    /// 设置标题栏折叠箭头显隐策略。
+    #[must_use]
+    pub const fn with_chevron_visibility(
+        mut self,
+        chevron_visibility: ChevronVisibility,
+    ) -> Self {
+        self.chevron_visibility = chevron_visibility;
         self
     }
 
@@ -1080,6 +1095,20 @@ mod tests {
         assert_eq!(
             card_cfg.effective_panel_gap(),
             unbound_widgets::PANEL_STACK_CARD_GAP
+        );
+    }
+
+    #[test]
+    fn panel_stack_config_chevron_visibility_defaults_always() {
+        let default_cfg =
+            PanelStackConfig::new(UiStateScope::Ephemeral, ScrollPersistence::Ephemeral);
+        assert_eq!(default_cfg.chevron_visibility, ChevronVisibility::Always);
+
+        let on_hover_cfg =
+            default_cfg.with_chevron_visibility(ChevronVisibility::OnHoverWhenExpanded);
+        assert_eq!(
+            on_hover_cfg.chevron_visibility,
+            ChevronVisibility::OnHoverWhenExpanded
         );
     }
 
