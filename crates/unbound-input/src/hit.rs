@@ -794,8 +794,10 @@ mod tests {
 
     #[test]
     fn explicit_order_overrides_registration_position_within_same_layer_and_z() {
-        let higher_order = HitRegion::new(1, HitLayer::Flow, 5, rect(0.0, 0.0, 10.0, 10.0)).with_order(20);
-        let lower_order = HitRegion::new(u64::MAX, HitLayer::Flow, 5, rect(0.0, 0.0, 10.0, 10.0)).with_order(10);
+        let higher_order =
+            HitRegion::new(1, HitLayer::Flow, 5, rect(0.0, 0.0, 10.0, 10.0)).with_order(20);
+        let lower_order =
+            HitRegion::new(u64::MAX, HitLayer::Flow, 5, rect(0.0, 0.0, 10.0, 10.0)).with_order(10);
 
         let forward = vec![higher_order.clone(), lower_order.clone()];
         let backward = vec![lower_order, higher_order];
@@ -941,7 +943,12 @@ mod tests {
         assert_eq!(DEBUG_LAYER.as_u8(), 255);
         let regions = vec![
             HitRegion::new(1, UI_LAYER, u32::MAX, rect(0.0, 0.0, 100.0, 100.0)),
-            HitRegion::new(2, HitLayer::TransientPopup, u32::MAX, rect(0.0, 0.0, 100.0, 100.0)),
+            HitRegion::new(
+                2,
+                HitLayer::TransientPopup,
+                u32::MAX,
+                rect(0.0, 0.0, 100.0, 100.0),
+            ),
             HitRegion::new(3, DEBUG_LAYER, 0, rect(0.0, 0.0, 100.0, 100.0)),
         ];
         assert_eq!(pick(&regions, Vec2::new(50.0, 50.0)).unwrap().node, 3);
@@ -966,8 +973,8 @@ mod tests {
         let xiaomi = HitRegion::new(3, HitLayer::Flow, 0, bounds)
             .with_shape(Shape::superellipse([r; 4], CORNER_N_XIAOMI));
         let round = HitRegion::new(4, HitLayer::Flow, 0, bounds).with_shape(Shape::rounded([r; 4]));
-        let bevel =
-            HitRegion::new(5, HitLayer::Flow, 0, bounds).with_shape(Shape::superellipse([r; 4], CORNER_N_BEVEL));
+        let bevel = HitRegion::new(5, HitLayer::Flow, 0, bounds)
+            .with_shape(Shape::superellipse([r; 4], CORNER_N_BEVEL));
 
         // (2, 2)：仅 Sharp 命中。
         let p_sharp_only = Vec2::new(2.0, 2.0);

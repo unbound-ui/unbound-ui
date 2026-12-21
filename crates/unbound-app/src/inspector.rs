@@ -124,8 +124,7 @@ impl NodeScreenGeometry {
             } else {
                 entries.get(&data.parent).is_some_and(|p| p.is_portal)
             };
-            let is_portal =
-                parent_is_portal || is_portal_root;
+            let is_portal = parent_is_portal || is_portal_root;
 
             let (accum_scroll, visible_clip, ancestor_clipped_out) = if is_root || is_portal_root {
                 (Vec2::ZERO, None, false)

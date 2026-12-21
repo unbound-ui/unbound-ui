@@ -266,7 +266,8 @@ fn address_bar_dropdowns_emit_in_popup_band_and_flip_at_viewport_bottom() {
         collector
             .regions
             .iter()
-            .any(|h| h.layer == HitLayer::TransientPopup && h.z >= u32::from(LayerTier::TRANSIENT_POPUP_BASE)),
+            .any(|h| h.layer == HitLayer::TransientPopup
+                && h.z >= u32::from(LayerTier::TRANSIENT_POPUP_BASE)),
         "dropdown hits must be elevated to PORTAL_LAYER"
     );
 
