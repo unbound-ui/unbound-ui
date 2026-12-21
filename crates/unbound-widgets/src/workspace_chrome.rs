@@ -22,7 +22,6 @@ use unbound_workspace::TabGroupColor;
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{OverlayMotionKind, ResolvedOverlayMotion};
 #[cfg(test)]
-use crate::primitive::curve_stroke;
 use crate::primitive::{
     glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, outset_outline, surface,
 };
@@ -3706,7 +3705,7 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
         // 0. 弹窗外壳背景命中区与浅色可见 1px 边框 + 柔和底部阴影分层，避免纯白弹窗融进白底编辑器。
         hits.push(HitRegion::new(
             overlay_key,
-            unbound_input::PORTAL_LAYER,
+            HitLayer::TransientPopup,
             0,
             geom.bounds,
         ));
