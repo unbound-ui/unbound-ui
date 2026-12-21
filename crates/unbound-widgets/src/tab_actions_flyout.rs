@@ -331,10 +331,14 @@ impl TabFlyoutRow {
 
 /// 将关闭时间戳与当前时间戳格式化为简短英文相对时间。
 ///
-/// 规则：`< 1 min` → `"Just now"`；`< 1 h` → `"Xm ago"`；`< 24 h` → `"Xh ago"`；
+/// 规则：`0`（缺失或时钟异常）返回空字符串；`< 1 min` → `"Just now"`；
+/// `< 1 h` → `"Xm ago"`；`< 24 h` → `"Xh ago"`；
 /// `24 h..48 h` → `"Yesterday"`；`>= 48 h` → `"Xd ago"`。
 #[must_use]
 pub fn format_relative_closed_time(closed_at_epoch_ms: u64, now_epoch_ms: u64) -> String {
+    if closed_at_epoch_ms == 0 {
+        return String::new();
+    }
     let elapsed_ms = now_epoch_ms.saturating_sub(closed_at_epoch_ms);
     const MINUTE_MS: u64 = 60_000;
     const HOUR_MS: u64 = 60 * MINUTE_MS;
@@ -353,6 +357,7 @@ pub fn format_relative_closed_time(closed_at_epoch_ms: u64, now_epoch_ms: u64) -
 }
 
 /// 将最近关闭条目的既有 `subtitle` 与相对时间以 `" · "` 拼装。
+/// 当相对时间为空（如时间戳为 `0`）时省略该后缀。
 #[must_use]
 pub fn format_recently_closed_subtitle(
     subtitle: Option<&str>,
@@ -360,9 +365,12 @@ pub fn format_recently_closed_subtitle(
     now_epoch_ms: u64,
 ) -> String {
     let rel = format_relative_closed_time(closed_at_epoch_ms, now_epoch_ms);
-    match subtitle.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(sub) => format!("{sub} · {rel}"),
-        None => rel,
+    let base = subtitle.map(str::trim).filter(|s| !s.is_empty());
+    match (base, rel.is_empty()) {
+        (Some(sub), false) => format!("{sub} · {rel}"),
+        (Some(sub), true) => sub.to_owned(),
+        (None, false) => rel,
+        (None, true) => String::new(),
     }
 }
 
@@ -763,7 +771,7 @@ impl TabActionsFlyoutState {
     }
 
     /// 处理浮层列表上的 `Enter` / `Space` 键盘激活：
-    /// - 在 `SectionHeader` 上：`Enter` 与 `Space` 均切换对应分组的 `Ephemeral` 折叠态；
+    /// - 在 `SectionHeader` 上：`Enter` 切换对应分组折叠态；`Space` 仅在用户显式高亮该标题行时切换折叠态（避免未按方向键时误吞搜索空格）；
     /// - 在内容行上：仅 `Enter` 返回 `ActivateRow(idx)`（`Space` 保留给搜索输入框输入）。
     pub fn handle_row_activation_key(
         &mut self,
@@ -773,6 +781,9 @@ impl TabActionsFlyoutState {
         let idx = self.effective_highlighted_row(rows)?;
         match rows.get(idx).map(|r| &r.kind) {
             Some(TabFlyoutRowKind::SectionHeader { section, .. }) => {
+                if is_space && self.highlighted_row != Some(idx) {
+                    return None;
+                }
                 let section = *section;
                 self.toggle_section(section);
                 Some(TabFlyoutKeyActivation::ToggledSection(section))
@@ -782,7 +793,8 @@ impl TabActionsFlyoutState {
         }
     }
 
-    /// 确保当前高亮行在结果列表中有效；若无效则回退到首个交互行。
+    /// 确保当前高亮行在结果列表中有效；若未显式高亮则优先回退到首个内容行，
+    /// 仅在全部分组折叠只剩分组标题行时回退到首个交互行。
     #[must_use]
     pub fn effective_highlighted_row(&self, rows: &[TabFlyoutRow]) -> Option<usize> {
         if let Some(idx) = self.highlighted_row {
@@ -790,7 +802,12 @@ impl TabActionsFlyoutState {
                 return Some(idx);
             }
         }
-        rows.iter().position(TabFlyoutRow::is_interactive)
+        rows.iter()
+            .position(|row| {
+                row.is_interactive()
+                    && !matches!(row.kind, TabFlyoutRowKind::SectionHeader { .. })
+            })
+            .or_else(|| rows.iter().position(TabFlyoutRow::is_interactive))
     }
 }
 
@@ -853,16 +870,19 @@ fn match_recently_closed(
     if trimmed_query.is_empty() {
         return items
             .iter()
-            .map(|entry| TabFlyoutRow {
-                kind: TabFlyoutRowKind::RecentlyClosed(entry.clone()),
-                title: entry.title.clone(),
-                subtitle: Some(format_recently_closed_subtitle(
+            .map(|entry| {
+                let formatted_sub = format_recently_closed_subtitle(
                     entry.subtitle.as_deref(),
                     entry.closed_at_epoch_ms,
                     now_epoch_ms,
-                )),
-                title_char_ranges: Vec::new(),
-                score: 0,
+                );
+                TabFlyoutRow {
+                    kind: TabFlyoutRowKind::RecentlyClosed(entry.clone()),
+                    title: entry.title.clone(),
+                    subtitle: (!formatted_sub.is_empty()).then_some(formatted_sub),
+                    title_char_ranges: Vec::new(),
+                    score: 0,
+                }
             })
             .collect();
     }
@@ -875,16 +895,17 @@ fn match_recently_closed(
             SearchField::new(sub, 40),
         ];
         if let Some(outcome) = matcher.match_fields(&fields, trimmed_query) {
+            let formatted_sub = format_recently_closed_subtitle(
+                entry.subtitle.as_deref(),
+                entry.closed_at_epoch_ms,
+                now_epoch_ms,
+            );
             matched.push((
                 idx,
                 TabFlyoutRow {
                     kind: TabFlyoutRowKind::RecentlyClosed(entry.clone()),
                     title: entry.title.clone(),
-                    subtitle: Some(format_recently_closed_subtitle(
-                        entry.subtitle.as_deref(),
-                        entry.closed_at_epoch_ms,
-                        now_epoch_ms,
-                    )),
+                    subtitle: (!formatted_sub.is_empty()).then_some(formatted_sub),
                     title_char_ranges: title_ranges_from_outcome(&outcome),
                     score: outcome.score,
                 },
@@ -2362,6 +2383,7 @@ mod tests {
     #[test]
     fn formats_relative_closed_time_and_composes_subtitle_deterministically() {
         let now = 10 * 24 * 60 * 60 * 1_000_u64;
+        assert_eq!(format_relative_closed_time(0, now), "");
         assert_eq!(format_relative_closed_time(now, now), "Just now");
         assert_eq!(format_relative_closed_time(now - 30_000, now), "Just now");
         assert_eq!(format_relative_closed_time(now - 5 * 60_000, now), "5m ago");
@@ -2382,25 +2404,49 @@ mod tests {
             "Pinned · 12m ago"
         );
         assert_eq!(
+            format_recently_closed_subtitle(Some("Pinned"), 0, now),
+            "Pinned"
+        );
+        assert_eq!(format_recently_closed_subtitle(None, 0, now), "");
+        assert_eq!(
             format_recently_closed_subtitle(None, now - 2 * 60 * 60_000, now),
             "2h ago"
         );
 
         let mut state = TabActionsFlyoutState::new();
         state.open_and_focus();
-        let closed = vec![RecentlyClosedFlyoutEntry {
-            entry_id: 9,
-            batch_index: None,
-            title: "Docs".to_owned(),
-            subtitle: Some("Pinned".to_owned()),
-            closed_at_epoch_ms: now - 7 * 60_000,
-        }];
+        let closed = vec![
+            RecentlyClosedFlyoutEntry {
+                entry_id: 9,
+                batch_index: None,
+                title: "Docs".to_owned(),
+                subtitle: Some("Pinned".to_owned()),
+                closed_at_epoch_ms: now - 7 * 60_000,
+            },
+            RecentlyClosedFlyoutEntry {
+                entry_id: 10,
+                batch_index: None,
+                title: "Missing Ts".to_owned(),
+                subtitle: None,
+                closed_at_epoch_ms: 0,
+            },
+            RecentlyClosedFlyoutEntry {
+                entry_id: 11,
+                batch_index: None,
+                title: "Pinned Missing Ts".to_owned(),
+                subtitle: Some("Pinned".to_owned()),
+                closed_at_epoch_ms: 0,
+            },
+        ];
         let rows = state.resolve_rows_with_now(&[], &closed, &[], now);
-        let closed_row = rows
+        let closed_rows: Vec<&TabFlyoutRow> = rows
             .iter()
-            .find(|r| matches!(r.kind, TabFlyoutRowKind::RecentlyClosed(_)))
-            .expect("recently closed row should be present");
-        assert_eq!(closed_row.subtitle.as_deref(), Some("Pinned · 7m ago"));
+            .filter(|r| matches!(r.kind, TabFlyoutRowKind::RecentlyClosed(_)))
+            .collect();
+        assert_eq!(closed_rows.len(), 3);
+        assert_eq!(closed_rows[0].subtitle.as_deref(), Some("Pinned · 7m ago"));
+        assert_eq!(closed_rows[1].subtitle, None);
+        assert_eq!(closed_rows[2].subtitle.as_deref(), Some("Pinned"));
     }
 
     #[test]
@@ -2411,10 +2457,26 @@ mod tests {
         let rows = state.resolve_rows_with_now(&open, &[], &[], 10_000);
         // Row 0 is Open tabs SectionHeader, rows 1..=2 are OpenTab entries.
         assert_eq!(rows.len(), 3);
+        assert_eq!(state.highlighted_row, None);
+        // Default effective highlight skips SectionHeader and targets first content row.
+        assert_eq!(state.effective_highlighted_row(&rows), Some(1));
+
+        // Space without explicit highlight must not collapse OpenTabs.
+        assert_eq!(state.handle_row_activation_key(&rows, true), None);
+        assert!(!state.is_section_collapsed(TabFlyoutSection::OpenTabs));
+
+        // Default Enter activates first content row instead of collapsing OpenTabs.
+        assert_eq!(
+            state.handle_row_activation_key(&rows, false),
+            Some(TabFlyoutKeyActivation::ActivateRow(1))
+        );
+        assert!(!state.is_section_collapsed(TabFlyoutSection::OpenTabs));
+
+        // Explicit Down moves to SectionHeader (row 0); Space and Enter toggle collapse.
         state.move_highlight(&rows, 1);
         assert_eq!(state.highlighted_row, Some(0));
 
-        // Space on SectionHeader toggles collapse.
+        // Space on explicitly highlighted SectionHeader toggles collapse.
         assert_eq!(
             state.handle_row_activation_key(&rows, true),
             Some(TabFlyoutKeyActivation::ToggledSection(
@@ -2423,7 +2485,17 @@ mod tests {
         );
         assert!(state.is_section_collapsed(TabFlyoutSection::OpenTabs));
 
+        // With only SectionHeader visible and no explicit highlight, effective falls back to 0,
+        // but Space still refuses to toggle when highlighted_row is None.
+        let collapsed_rows = state.resolve_rows_with_now(&open, &[], &[], 10_000);
+        assert_eq!(collapsed_rows.len(), 1);
+        state.highlighted_row = None;
+        assert_eq!(state.effective_highlighted_row(&collapsed_rows), Some(0));
+        assert_eq!(state.handle_row_activation_key(&collapsed_rows, true), None);
+        assert!(state.is_section_collapsed(TabFlyoutSection::OpenTabs));
+
         // Enter on SectionHeader toggles expand back.
+        state.highlighted_row = Some(0);
         assert_eq!(
             state.handle_row_activation_key(&rows, false),
             Some(TabFlyoutKeyActivation::ToggledSection(
