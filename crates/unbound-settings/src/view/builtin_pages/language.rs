@@ -8,9 +8,8 @@ use unbound_math::Rect;
 use unbound_settings_core::SettingsStore;
 use unbound_text::TextStyle;
 use unbound_theme::{
-    CalendarDate, DateFormatPreference, DateTimeFormatSettings, DateTimeParts,
-    DateTimeRegionPolicy, ResolvedDateTimeFormat, SecondsOverride, TimeClockPreference,
-    TimeSecondsPreference, WallTime, typography,
+    DateFormatPreference, DateTimeFormatSettings, DateTimeRegionPolicy, ResolvedDateTimeFormat,
+    SecondsOverride, TimeClockPreference, TimeSecondsPreference, typography,
 };
 use unbound_widgets::SelectDesc;
 
@@ -75,20 +74,6 @@ fn format_date_time_preview_source(
         }
     }
 }
-
-/// 下拉选项示例使用的规范化下午参考时间点（`2026-12-16 14:30:05`，月/日互异且区分 12/24 小时制与秒数）。
-const DATE_TIME_OPTION_SAMPLE: DateTimeParts = DateTimeParts::new(
-    CalendarDate {
-        year: 2026,
-        month: 12,
-        day: 16,
-    },
-    WallTime {
-        hour: 14,
-        minute: 30,
-        second: 5,
-    },
-);
 
 /// 渲染「语言与区域（Language）」内置模块：顶节「显示语言」+「日期与时间格式」分节（实时预览 + 四维配置卡）。
 #[expect(clippy::too_many_arguments)]
@@ -240,7 +225,7 @@ pub(super) fn render_language_module(
                 },
             );
 
-            // 2. 日期格式（11 个预设，每个下拉项附当前生效区域下的直观示例）。
+            // 2. 日期格式（11 个预设，每个下拉项附当前生效区域下与顶部预览一致的示例）。
             let date_options: Vec<String> = DateFormatPreference::ALL
                 .into_iter()
                 .map(|pref| {
@@ -254,7 +239,7 @@ pub(super) fn render_language_module(
                         system_snapshot.clone(),
                     )
                     .formatter()
-                    .format_date(DATE_TIME_OPTION_SAMPLE.date);
+                    .format_date(preview_parts.date);
                     format!("{} ({sample})", date_format_label(pref, strings))
                 })
                 .collect();
@@ -278,7 +263,7 @@ pub(super) fn render_language_module(
                 },
             );
 
-            // 3. 时间制式（跟随系统 / 24 小时制 / 12 小时制，附直观示例）。
+            // 3. 时间制式（跟随系统 / 24 小时制 / 12 小时制，附与顶部预览一致的示例）。
             let clock_options: Vec<String> = TimeClockPreference::ALL
                 .into_iter()
                 .map(|pref| {
@@ -297,7 +282,7 @@ pub(super) fn render_language_module(
                         system_snapshot.clone(),
                     )
                     .formatter()
-                    .format_time(DATE_TIME_OPTION_SAMPLE.time, SecondsOverride::ForceHide);
+                    .format_time(preview_parts.time, SecondsOverride::ForceHide);
                     format!("{label} ({sample})")
                 })
                 .collect();
@@ -321,7 +306,7 @@ pub(super) fn render_language_module(
                 },
             );
 
-            // 4. 秒数显示（跟随系统 / 显示秒数 / 隐藏秒数，附直观示例）。
+            // 4. 秒数显示（跟随系统 / 显示秒数 / 隐藏秒数；「跟随系统」直接标注解析后的显隐状态，避免误显示无秒数时刻）。
             let seconds_options: Vec<String> = TimeSecondsPreference::ALL
                 .into_iter()
                 .map(|pref| {
@@ -334,17 +319,27 @@ pub(super) fn render_language_module(
                         seconds_display: pref,
                         ..dt_settings
                     };
-                    let sample = ResolvedDateTimeFormat::resolve(
+                    let resolved_candidate = ResolvedDateTimeFormat::resolve(
                         candidate,
                         app_locale,
                         system_snapshot.clone(),
-                    )
-                    .formatter()
-                    .format_time(
-                        DATE_TIME_OPTION_SAMPLE.time,
-                        SecondsOverride::FollowPreference,
                     );
-                    format!("{label} ({sample})")
+                    match pref {
+                        TimeSecondsPreference::System => {
+                            let state_label = if resolved_candidate.show_seconds() {
+                                strings.seconds_display_show
+                            } else {
+                                strings.seconds_display_hide
+                            };
+                            format!("{label} ({state_label})")
+                        }
+                        TimeSecondsPreference::Show | TimeSecondsPreference::Hide => {
+                            let sample = resolved_candidate
+                                .formatter()
+                                .format_time(preview_parts.time, SecondsOverride::FollowPreference);
+                            format!("{label} ({sample})")
+                        }
+                    }
                 })
                 .collect();
             let seconds_selected = dt_settings.seconds_display.index();

@@ -574,16 +574,6 @@ pub(super) fn render_network_module(
                     );
                 }
 
-                if net.mirror_rules.is_empty() {
-                    group.card(
-                        mix_key(mod_key, 0x33),
-                        SettingsIconSlot::fluent(FluentIcon::Info),
-                        strings.network_mirrors_empty,
-                        "",
-                        |_, _| {},
-                    );
-                }
-
                 fn mirror_draft_event(
                     net: &crate::state::NetworkSettingsState,
                     mutate: impl FnOnce(&mut Vec<crate::state::MirrorRuleView>) -> bool,

@@ -1435,8 +1435,10 @@ pub struct ToastLayout {
     pub width: f32,
     /// 两条 Toast 之间的垂直间距。
     pub gap: f32,
-    /// 距离视口角落的边距。
+    /// 距离视口左右边缘的水平外边距（未单独设置 `margin_y` 时同时作为垂直外边距）。
     pub margin: f32,
+    /// 可选的独立垂直外边距；为 `None` 时回退使用 `margin`。
+    pub margin_y: Option<f32>,
     /// 角落锚点方向。
     pub anchor: ToastAnchor,
 }
@@ -1450,6 +1452,7 @@ impl ToastLayout {
             width,
             gap: 8.0,
             margin: 16.0,
+            margin_y: None,
             anchor: ToastAnchor::BottomEnd,
         }
     }
@@ -1468,28 +1471,61 @@ impl ToastLayout {
         self
     }
 
-    /// 配置距离视口边缘的外边距。
+    /// 配置距离视口四边的统一外边距（同时清除独立的 `margin_y`）。
     #[must_use]
     pub const fn with_margin(mut self, margin: f32) -> Self {
         self.margin = margin;
+        self.margin_y = None;
         self
+    }
+
+    /// 仅配置距离视口顶/底边缘的垂直外边距，保留水平外边距 `margin` 不变。
+    #[must_use]
+    pub const fn with_vertical_margin(mut self, vertical: f32) -> Self {
+        self.margin_y = Some(vertical);
+        self
+    }
+
+    /// 分别配置水平（左右）与垂直（顶底）外边距。
+    #[must_use]
+    pub const fn with_margin_xy(mut self, horizontal: f32, vertical: f32) -> Self {
+        self.margin = horizontal;
+        self.margin_y = Some(vertical);
+        self
+    }
+
+    /// 返回当前生效的水平外边距。
+    #[must_use]
+    pub const fn horizontal_margin(&self) -> f32 {
+        self.margin
+    }
+
+    /// 返回当前生效的垂直外边距（未设置 `margin_y` 时回退到 `margin`）。
+    #[must_use]
+    pub const fn vertical_margin(&self) -> f32 {
+        match self.margin_y {
+            Some(y) => y,
+            None => self.margin,
+        }
     }
 
     /// 按每条卡片各自高度切片累计槽位矩形（索引 `0` 最靠近锚点角落）。
     #[must_use]
     pub fn slots_for_heights(&self, heights: &[f32]) -> Vec<Rect> {
+        let margin_x = self.horizontal_margin();
+        let margin_y = self.vertical_margin();
         let x = match self.anchor {
             ToastAnchor::TopStart | ToastAnchor::BottomStart => {
-                (self.viewport.origin.x + self.margin).min(self.viewport.max().x)
+                (self.viewport.origin.x + margin_x).min(self.viewport.max().x)
             }
             ToastAnchor::TopEnd | ToastAnchor::BottomEnd => {
-                (self.viewport.max().x - self.margin - self.width).max(self.viewport.origin.x)
+                (self.viewport.max().x - margin_x - self.width).max(self.viewport.origin.x)
             }
         };
         let mut rects = Vec::with_capacity(heights.len());
         match self.anchor {
             ToastAnchor::BottomStart | ToastAnchor::BottomEnd => {
-                let mut cursor_y = self.viewport.max().y - self.margin;
+                let mut cursor_y = self.viewport.max().y - margin_y;
                 for &raw_h in heights {
                     let h = raw_h.max(1.0);
                     let y = (cursor_y - h).max(self.viewport.origin.y);
@@ -1498,7 +1534,7 @@ impl ToastLayout {
                 }
             }
             ToastAnchor::TopStart | ToastAnchor::TopEnd => {
-                let mut cursor_y = self.viewport.origin.y + self.margin;
+                let mut cursor_y = self.viewport.origin.y + margin_y;
                 for &raw_h in heights {
                     let h = raw_h.max(1.0);
                     let max_y = (self.viewport.max().y - h).max(self.viewport.origin.y);
@@ -1534,12 +1570,14 @@ impl ToastLayout {
     /// 「还有 N 条」摘要条矩形（位于可见栈的外侧，宽度与卡片一致）。
     #[must_use]
     pub fn summary_rect(&self, visible_slots: &[Rect]) -> Rect {
+        let margin_x = self.horizontal_margin();
+        let margin_y = self.vertical_margin();
         let x = match self.anchor {
             ToastAnchor::TopStart | ToastAnchor::BottomStart => {
-                (self.viewport.origin.x + self.margin).min(self.viewport.max().x)
+                (self.viewport.origin.x + margin_x).min(self.viewport.max().x)
             }
             ToastAnchor::TopEnd | ToastAnchor::BottomEnd => {
-                (self.viewport.max().x - self.margin - self.width).max(self.viewport.origin.x)
+                (self.viewport.max().x - margin_x - self.width).max(self.viewport.origin.x)
             }
         };
         let y = match (self.anchor, visible_slots.last()) {
@@ -1547,14 +1585,14 @@ impl ToastLayout {
                 (last.origin.y - self.gap - TOAST_MORE_ROW_HEIGHT).max(self.viewport.origin.y)
             }
             (ToastAnchor::BottomStart | ToastAnchor::BottomEnd, None) => {
-                (self.viewport.max().y - self.margin - TOAST_MORE_ROW_HEIGHT)
+                (self.viewport.max().y - margin_y - TOAST_MORE_ROW_HEIGHT)
                     .max(self.viewport.origin.y)
             }
             (ToastAnchor::TopStart | ToastAnchor::TopEnd, Some(last)) => {
                 (last.max().y + self.gap).min(self.viewport.max().y)
             }
             (ToastAnchor::TopStart | ToastAnchor::TopEnd, None) => {
-                self.viewport.origin.y + self.margin
+                self.viewport.origin.y + margin_y
             }
         };
         Rect::new(x, y, self.width, TOAST_MORE_ROW_HEIGHT)
@@ -1565,16 +1603,18 @@ impl ToastLayout {
     pub fn stack_rect_for_heights(&self, heights: &[f32]) -> Rect {
         let slots = self.slots_for_heights(heights);
         let Some(first) = slots.first().copied() else {
+            let margin_x = self.horizontal_margin();
+            let margin_y = self.vertical_margin();
             let x = match self.anchor {
                 ToastAnchor::TopStart | ToastAnchor::BottomStart => {
-                    self.viewport.origin.x + self.margin
+                    self.viewport.origin.x + margin_x
                 }
-                ToastAnchor::TopEnd | ToastAnchor::BottomEnd => self.viewport.max().x - self.margin,
+                ToastAnchor::TopEnd | ToastAnchor::BottomEnd => self.viewport.max().x - margin_x,
             };
             let y = match self.anchor {
-                ToastAnchor::TopStart | ToastAnchor::TopEnd => self.viewport.origin.y + self.margin,
+                ToastAnchor::TopStart | ToastAnchor::TopEnd => self.viewport.origin.y + margin_y,
                 ToastAnchor::BottomStart | ToastAnchor::BottomEnd => {
-                    self.viewport.max().y - self.margin
+                    self.viewport.max().y - margin_y
                 }
             };
             return Rect::new(x, y, 0.0, 0.0);
@@ -3276,5 +3316,39 @@ mod tests {
             assert_ne!(prim.clip_idx, CLIP_NONE);
             assert!((prim.clip_idx as usize) < ov.clips.len());
         }
+    }
+
+    #[test]
+    fn bottom_end_independent_vertical_margin_keeps_right_edge_aligned() {
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let layout = ToastLayout::new(viewport, 360.0)
+            .with_anchor(ToastAnchor::BottomEnd)
+            .with_margin(16.0)
+            .with_vertical_margin(114.0);
+
+        assert_eq!(layout.horizontal_margin(), 16.0);
+        assert_eq!(layout.vertical_margin(), 114.0);
+
+        let slots = layout.slots_for_heights(&[48.0, 68.0]);
+        assert_eq!(slots.len(), 2);
+        // Right edge stays strictly aligned to viewport.max().x - 16.0 (no left shift).
+        assert!((slots[0].max().x - (viewport.max().x - 16.0)).abs() < 0.001);
+        assert!((slots[1].max().x - (viewport.max().x - 16.0)).abs() < 0.001);
+        // Bottom edge lifts by exactly 114.0 to clear bottom chrome.
+        assert!((slots[0].max().y - (viewport.max().y - 114.0)).abs() < 0.001);
+
+        let summary = layout.summary_rect(&[]);
+        assert!((summary.max().x - (viewport.max().x - 16.0)).abs() < 0.001);
+        assert!((summary.max().y - (viewport.max().y - 114.0)).abs() < 0.001);
+
+        let empty_stack = layout.stack_rect_for_heights(&[]);
+        assert!((empty_stack.origin.x - (viewport.max().x - 16.0)).abs() < 0.001);
+        assert!((empty_stack.origin.y - (viewport.max().y - 114.0)).abs() < 0.001);
+
+        let xy = ToastLayout::new(viewport, 360.0).with_margin_xy(16.0, 114.0);
+        assert_eq!(xy, layout);
+        let reset = xy.with_margin(24.0);
+        assert_eq!(reset.horizontal_margin(), 24.0);
+        assert_eq!(reset.vertical_margin(), 24.0);
     }
 }

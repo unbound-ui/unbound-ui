@@ -177,37 +177,8 @@ pub(super) fn render_diagnostics_module(
         );
     });
 
-    // 3. DevTools 控制台、匿名遥测与离线脱敏诊断包导出
+    // 3. 匿名遥测与离线脱敏诊断包导出（DevTools 策略与打开入口统一收敛于「提示与行为」页单一真源）。
     page.card_group(mix_key(mod_key, 0x30), |group| {
-        let base_devtools = diag.clone();
-        group.card_highlighted(
-            mix_key(mod_key, 0x104),
-            SettingsIconSlot::fluent(FluentIcon::Code),
-            strings.diag_devtools_title,
-            strings.diag_devtools_desc,
-            hl("diagnostics.tools_and_bundle"),
-            |right, _| {
-                let k = mix_key(mod_key, 0x205);
-                let mut next = base_devtools.clone();
-                next.devtools_console_enabled = !base_devtools.devtools_console_enabled;
-                right.unscoped(|ui| {
-                    ui.button_action(
-                        mix_key(mod_key, 0x206),
-                        ButtonDesc::label(strings.diag_btn_open_console)
-                            .variant(ButtonVariant::Subtle)
-                            .size(ButtonSize::Sm),
-                        SettingsEvent::DiagnosticsOpenDevToolsRequested,
-                    );
-                    ui.bind_action(k, SettingsEvent::DiagnosticsChanged(next));
-                    ui.switch(
-                        k,
-                        SwitchDesc::labeled("", base_devtools.devtools_console_enabled)
-                            .with_state_labels(strings.toggle_on, strings.toggle_off),
-                    );
-                });
-            },
-        );
-
         let base_telemetry = diag.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x105),
