@@ -255,7 +255,7 @@ pub use multi_window_workspace_host::MultiWindowWorkspaceHost;
 pub use content_transition::{
     ContentPageSpec, ContentTransitionHostDesc, ContentTransitionHostState,
     ContentTransitionSyncResult, LoadingOverlayWidget, LoadingScopeState, SkeletonBoxWidget,
-    SkeletonPresetWidget, SpinnerWidget,
+    SkeletonPolicy, SkeletonPresetWidget, SpinnerWidget,
 };
 pub use icon_motion::{IconMotionController, IconMotionTickOutcome};
 pub use state_store::{
@@ -270,14 +270,16 @@ pub use unbound_anim::{
 pub use unbound_platform::{WindowRegion, WindowRegionPoint, WindowRegionRect, WindowRegionShape};
 pub use unbound_theme::{LoadingFeedbackPolicy, LoadingFeedbackSettings};
 pub use unbound_widgets::{
-    DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS, LOADING_ENTRANCE_OFFSET_Y,
-    LoadingGateConfig, LoadingGatePhase, LoadingGateState, LoadingOverlayDesc, LoadingPlaceholder,
-    LoadingRevealMode, LoadingTier, LoadingTierPolicy, LoadingVisualStrategy, NavigationAxis,
-    NavigationTransitionInfo, PageTransitionFrame, PageTransitionState, PageTransitionTransform,
-    SKELETON_ACTIVE_DUTY, SKELETON_DEFAULT_WAVE_SPAN_PX, SKELETON_PERIOD, SKELETON_SHIMMER,
-    SKELETON_SHIMMER_BAND_PX, SKELETON_SHIMMER_EXPONENT, SPINNER_PERIOD, SkeletonBlockSpec,
-    SkeletonDesc, SkeletonPreset, SkeletonState, SpinnerDesc, SpinnerState, TransitionMode,
-    infer_horizontal_transition, infer_navigation_transition, infer_vertical_transition,
+    ColumnSkeletonHint, DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS,
+    LOADING_ENTRANCE_OFFSET_Y, LoadingGateConfig, LoadingGatePhase, LoadingGateState,
+    LoadingOverlayDesc, LoadingPlaceholder, LoadingRevealMode, LoadingTier, LoadingTierPolicy,
+    LoadingVisualStrategy, NavigationAxis, NavigationTransitionInfo, PageTransitionFrame,
+    PageTransitionState, PageTransitionTransform, SKELETON_ACTIVE_DUTY,
+    SKELETON_DEFAULT_WAVE_SPAN_PX, SKELETON_PERIOD, SKELETON_SHIMMER, SKELETON_SHIMMER_BAND_PX,
+    SKELETON_SHIMMER_EXPONENT, SPINNER_PERIOD, SkeletonBlockSpec, SkeletonColumnSpec,
+    SkeletonContract, SkeletonDerivable, SkeletonDesc, SkeletonPreset, SkeletonState,
+    SkeletonViewport, SpinnerDesc, SpinnerState, TransitionMode, infer_horizontal_transition,
+    infer_navigation_transition, infer_vertical_transition,
 };
 
 /// 派生 Win11 面包屑页头第 `index` 个父级段的确定性交互节点键。

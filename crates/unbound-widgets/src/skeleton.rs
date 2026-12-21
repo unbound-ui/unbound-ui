@@ -299,6 +299,145 @@ impl SkeletonBlockSpec {
     }
 }
 
+/// 控件在骨架屏投影作用域中的契约声明。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SkeletonContract {
+    /// 默认自动红框投影（适用于叶子原子控件与常规组件，零机械补写成本）。
+    AutoRedact,
+    /// 跳过骨架投影，保持原样渲染（如固定表头或静态装饰框）。
+    Skip,
+    /// 仅按控件自身包围盒生成单个骨架占位块。
+    RedactBounds,
+    /// 递归红框投影子元素。
+    RedactChildren,
+    /// 结构化数据容器（应同步实现 [`SkeletonDerivable`] 提供 O(Viewport) 几何骨架）。
+    Structured,
+    /// 自定义骨架行为（须显式附带理由说明）。
+    Custom {
+        /// 自定义骨架行为的原因说明。
+        reason: &'static str,
+    },
+}
+
+/// 几何骨架推导时传入的视口上下文。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkeletonViewport {
+    /// 视口宽度（逻辑像素）。
+    pub width: f32,
+    /// 视口高度（逻辑像素）。
+    pub height: f32,
+    /// 可选单行高度覆写（逻辑像素）。
+    pub row_height_override: Option<f32>,
+    /// 可选预估行数提示。
+    pub estimated_rows: Option<usize>,
+    /// 可选是否渲染表头占位覆写（保留真实表头栏时传 `Some(false)`）。
+    pub show_header: Option<bool>,
+}
+
+impl SkeletonViewport {
+    /// 使用给定视口宽高构造默认上下文。
+    #[must_use]
+    pub const fn new(width: f32, height: f32) -> Self {
+        Self {
+            width,
+            height,
+            row_height_override: None,
+            estimated_rows: None,
+            show_header: None,
+        }
+    }
+
+    /// 覆写行高（逻辑像素）。
+    #[must_use]
+    pub const fn with_row_height_override(mut self, row_height: f32) -> Self {
+        self.row_height_override = Some(row_height);
+        self
+    }
+
+    /// 设置预估行数提示。
+    #[must_use]
+    pub const fn with_estimated_rows(mut self, rows: usize) -> Self {
+        self.estimated_rows = Some(rows);
+        self
+    }
+
+    /// 覆写是否显示表头占位。
+    #[must_use]
+    pub const fn with_show_header(mut self, show_header: bool) -> Self {
+        self.show_header = Some(show_header);
+        self
+    }
+}
+
+/// 从控件几何描述符自动推导视口级结构化骨架预设的统一契约。
+pub trait SkeletonDerivable {
+    /// 根据当前视口上下文推导对应的 [`SkeletonPreset`]。
+    fn derive_skeleton(&self, viewport: SkeletonViewport) -> SkeletonPreset;
+}
+
+/// 表格单列在骨架屏行体中的占位形态提示。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ColumnSkeletonHint {
+    /// 图标占位加左对齐文本条（常用于名称/文件列）。
+    IconAndLabel,
+    /// 左对齐文本条（常用于类型、路径等常规列）。
+    #[default]
+    TextLeft,
+    /// 右对齐文本条（常用于数值、大小等右对齐列）。
+    TextRight,
+    /// 紧凑圆角徽章占位（常用于状态、标签列）。
+    Badge,
+    /// 隐藏列：不在骨架屏中渲染占位块且不占用列宽偏移。
+    Hidden,
+}
+
+/// 结构化表格骨架屏的单列宽度与占位形态规范。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkeletonColumnSpec {
+    /// 列宽（逻辑像素；非正或非有限值将被忽略）。
+    pub width: f32,
+    /// 该列在行体中的占位形态提示。
+    pub hint: ColumnSkeletonHint,
+}
+
+impl SkeletonColumnSpec {
+    /// 构造指定宽度与占位形态的列规范。
+    #[must_use]
+    pub const fn new(width: f32, hint: ColumnSkeletonHint) -> Self {
+        Self { width, hint }
+    }
+
+    /// 构造带图标与左侧文本的列规范。
+    #[must_use]
+    pub const fn icon_and_label(width: f32) -> Self {
+        Self::new(width, ColumnSkeletonHint::IconAndLabel)
+    }
+
+    /// 构造左对齐文本列规范。
+    #[must_use]
+    pub const fn text_left(width: f32) -> Self {
+        Self::new(width, ColumnSkeletonHint::TextLeft)
+    }
+
+    /// 构造右对齐文本列规范。
+    #[must_use]
+    pub const fn text_right(width: f32) -> Self {
+        Self::new(width, ColumnSkeletonHint::TextRight)
+    }
+
+    /// 构造徽章列规范。
+    #[must_use]
+    pub const fn badge(width: f32) -> Self {
+        Self::new(width, ColumnSkeletonHint::Badge)
+    }
+
+    /// 构造隐藏列规范。
+    #[must_use]
+    pub const fn hidden() -> Self {
+        Self::new(0.0, ColumnSkeletonHint::Hidden)
+    }
+}
+
 /// 100% 通用的结构化骨架屏布局预设（不含任何下游宿主业务概念）。
 #[derive(Clone, Debug, PartialEq)]
 pub enum SkeletonPreset {
@@ -364,6 +503,43 @@ pub enum SkeletonPreset {
         /// 单行高度（逻辑像素，默认 `14.0`）。
         line_height: f32,
         /// 行间距（逻辑像素，默认 `10.0`）。
+        gap: f32,
+    },
+    /// 结构化表格骨架：支持列宽对齐、可选前置复选框槽位与真实表头保留（`show_header: false`）。
+    Table {
+        /// 有序列规范列表（按顺序累加列宽并对齐渲染占位块）。
+        columns: Vec<SkeletonColumnSpec>,
+        /// 表头占位高度（逻辑像素，默认 `32.0`）。
+        header_height: f32,
+        /// 单行数据高度（逻辑像素，默认 `32.0`）。
+        row_height: f32,
+        /// 前置复选框列宽（逻辑像素；为 `0.0` 时不预留）。
+        leading_checkbox_width: f32,
+        /// 是否渲染表头占位行（保留真实 `ColumnHeaderBar` 时应设为 `false`）。
+        show_header: bool,
+        /// 行垂直间距（逻辑像素，默认 `0.0`）。
+        gap: f32,
+    },
+    /// 结构化树形视图骨架：按视口高度与层级缩进生成确定性树行占位。
+    Tree {
+        /// 树行数；为 `0` 时按容器高度自动估算（至少 1 行）。
+        rows: usize,
+        /// 单行高度（逻辑像素，默认 `28.0`）。
+        row_height: f32,
+        /// 每层缩进宽度（逻辑像素，默认 `16.0`）。
+        indent_px: f32,
+        /// 行垂直间距（逻辑像素，默认 `4.0`）。
+        gap: f32,
+    },
+    /// 结构化属性网格骨架：左侧固定标签列 + 右侧值列。
+    PropertyGrid {
+        /// 属性行数；为 `0` 时按容器高度自动估算（至少 1 行）。
+        rows: usize,
+        /// 左侧标签列宽度（逻辑像素）。
+        label_width: f32,
+        /// 单行高度（逻辑像素，默认 `28.0`）。
+        row_height: f32,
+        /// 行垂直间距（逻辑像素，默认 `6.0`）。
         gap: f32,
     },
     /// 自定义结构化骨架块集合。
@@ -433,6 +609,41 @@ impl SkeletonPreset {
             lines,
             line_height: 14.0,
             gap: 10.0,
+        }
+    }
+
+    /// 构造默认参数的结构化表格骨架预设（含表头占位，无前置复选框）。
+    #[must_use]
+    pub const fn table(columns: Vec<SkeletonColumnSpec>) -> Self {
+        Self::Table {
+            columns,
+            header_height: 32.0,
+            row_height: 32.0,
+            leading_checkbox_width: 0.0,
+            show_header: true,
+            gap: 0.0,
+        }
+    }
+
+    /// 构造默认参数的结构化树形视图骨架预设。
+    #[must_use]
+    pub const fn tree(rows: usize) -> Self {
+        Self::Tree {
+            rows,
+            row_height: 28.0,
+            indent_px: 16.0,
+            gap: 4.0,
+        }
+    }
+
+    /// 构造默认参数的结构化属性网格骨架预设。
+    #[must_use]
+    pub const fn property_grid(rows: usize, label_width: f32) -> Self {
+        Self::PropertyGrid {
+            rows,
+            label_width,
+            row_height: 28.0,
+            gap: 6.0,
         }
     }
 
@@ -539,6 +750,55 @@ impl SkeletonPreset {
                 line_height,
                 gap,
             } => layout_text_block(bounds, *lines, *line_height, *gap, animated, z, &mut blocks),
+            Self::Table {
+                columns,
+                header_height,
+                row_height,
+                leading_checkbox_width,
+                show_header,
+                gap,
+            } => layout_table(
+                bounds,
+                columns,
+                *header_height,
+                *row_height,
+                *leading_checkbox_width,
+                *show_header,
+                *gap,
+                animated,
+                z,
+                &mut blocks,
+            ),
+            Self::Tree {
+                rows,
+                row_height,
+                indent_px,
+                gap,
+            } => layout_tree(
+                bounds,
+                *rows,
+                *row_height,
+                *indent_px,
+                *gap,
+                animated,
+                z,
+                &mut blocks,
+            ),
+            Self::PropertyGrid {
+                rows,
+                label_width,
+                row_height,
+                gap,
+            } => layout_property_grid(
+                bounds,
+                *rows,
+                *label_width,
+                *row_height,
+                *gap,
+                animated,
+                z,
+                &mut blocks,
+            ),
             Self::Custom(specs) => {
                 for spec in specs {
                     let translated = Rect::new(
@@ -1040,6 +1300,337 @@ fn layout_text_block(
             z,
             out,
         );
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn layout_table(
+    bounds: Rect,
+    columns: &[SkeletonColumnSpec],
+    header_height: f32,
+    row_height: f32,
+    leading_checkbox_width: f32,
+    show_header: bool,
+    gap: f32,
+    animated: bool,
+    z: u16,
+    out: &mut Vec<SkeletonDesc>,
+) {
+    if columns.is_empty() {
+        return;
+    }
+    let hh = sanitize_positive(header_height, 32.0).max(16.0);
+    let rh = sanitize_positive(row_height, 32.0).max(16.0);
+    let g = sanitize_non_negative(gap, 0.0);
+    let cbw = sanitize_non_negative(leading_checkbox_width, 0.0).min(bounds.width());
+    let bounds_right = bounds.origin.x + bounds.width();
+    let bounds_bottom = bounds.origin.y + bounds.height();
+
+    let mut body_y = bounds.origin.y;
+    if show_header {
+        let avail_hh = (bounds_bottom - bounds.origin.y).min(hh);
+        if avail_hh >= 10.0 {
+            let bar_h = (avail_hh * 0.38).clamp(6.0, 12.0);
+            let bar_y = bounds.origin.y + (avail_hh - bar_h) * 0.5;
+            if cbw >= 14.0 {
+                let cb_sz = (avail_hh * 0.48).clamp(10.0, 16.0).min(cbw - 4.0);
+                let cb_x = bounds.origin.x + (cbw - cb_sz) * 0.5;
+                let cb_y = bounds.origin.y + (avail_hh - cb_sz) * 0.5;
+                push_clipped_block(
+                    bounds,
+                    Rect::new(cb_x, cb_y, cb_sz, cb_sz),
+                    4.0,
+                    animated,
+                    z,
+                    out,
+                );
+            }
+            let mut col_x = bounds.origin.x + cbw;
+            for col in columns {
+                if col_x >= bounds_right {
+                    break;
+                }
+                if col.hint == ColumnSkeletonHint::Hidden {
+                    continue;
+                }
+                let col_w = sanitize_non_negative(col.width, 0.0);
+                if col_w < 4.0 {
+                    continue;
+                }
+                let pad_x = 8.0_f32.min(col_w * 0.15);
+                let inner_w = (col_w - pad_x * 2.0).max(0.0);
+                if inner_w >= 8.0 {
+                    let bar_w = (inner_w * 0.52).max(8.0);
+                    let bar_x = if col.hint == ColumnSkeletonHint::TextRight {
+                        col_x + col_w - pad_x - bar_w
+                    } else {
+                        col_x + pad_x
+                    };
+                    push_clipped_block(
+                        bounds,
+                        Rect::new(bar_x, bar_y, bar_w, bar_h),
+                        4.0,
+                        animated,
+                        z,
+                        out,
+                    );
+                }
+                col_x += col_w;
+            }
+        }
+        body_y = bounds.origin.y + hh + g;
+    }
+
+    let stride = rh + g;
+    if body_y >= bounds_bottom || stride <= 0.0 {
+        return;
+    }
+    let body_h = bounds_bottom - body_y;
+    let visible_rows = ((body_h + g) / stride).ceil().max(0.0) as usize;
+    const TEXT_RATIOS: [f32; 3] = [0.72, 0.56, 0.64];
+    const RIGHT_RATIOS: [f32; 2] = [0.55, 0.42];
+
+    for row_idx in 0..visible_rows {
+        let y = body_y + (row_idx as f32) * stride;
+        if y >= bounds_bottom {
+            break;
+        }
+        let avail_h = (bounds_bottom - y).min(rh);
+        if avail_h < 10.0 {
+            break;
+        }
+        let bar_h = (avail_h * 0.44).clamp(6.0, 14.0);
+        let bar_y = y + (avail_h - bar_h) * 0.5;
+
+        if cbw >= 14.0 {
+            let cb_sz = (avail_h * 0.48).clamp(10.0, 16.0).min(cbw - 4.0);
+            let cb_x = bounds.origin.x + (cbw - cb_sz) * 0.5;
+            let cb_y = y + (avail_h - cb_sz) * 0.5;
+            push_clipped_block(
+                bounds,
+                Rect::new(cb_x, cb_y, cb_sz, cb_sz),
+                4.0,
+                animated,
+                z,
+                out,
+            );
+        }
+
+        let mut col_x = bounds.origin.x + cbw;
+        for col in columns {
+            if col_x >= bounds_right {
+                break;
+            }
+            if col.hint == ColumnSkeletonHint::Hidden {
+                continue;
+            }
+            let col_w = sanitize_non_negative(col.width, 0.0);
+            if col_w < 4.0 {
+                continue;
+            }
+            let pad_x = 8.0_f32.min(col_w * 0.15);
+            let inner_w = (col_w - pad_x * 2.0).max(0.0);
+            if inner_w >= 8.0 {
+                match col.hint {
+                    ColumnSkeletonHint::IconAndLabel => {
+                        let icon_sz = (avail_h * 0.52).clamp(12.0, 18.0).min(inner_w * 0.35);
+                        let icon_y = y + (avail_h - icon_sz) * 0.5;
+                        let icon_x = col_x + pad_x;
+                        push_clipped_block(
+                            bounds,
+                            Rect::new(icon_x, icon_y, icon_sz, icon_sz),
+                            4.0,
+                            animated,
+                            z,
+                            out,
+                        );
+                        let label_x = icon_x + icon_sz + 8.0;
+                        let label_avail = (col_x + col_w - pad_x - label_x).max(0.0);
+                        if label_avail >= 8.0 {
+                            let ratio = TEXT_RATIOS[row_idx % TEXT_RATIOS.len()];
+                            push_clipped_block(
+                                bounds,
+                                Rect::new(label_x, bar_y, label_avail * ratio, bar_h),
+                                4.0,
+                                animated,
+                                z,
+                                out,
+                            );
+                        }
+                    }
+                    ColumnSkeletonHint::TextLeft => {
+                        let ratio = TEXT_RATIOS[row_idx % TEXT_RATIOS.len()];
+                        push_clipped_block(
+                            bounds,
+                            Rect::new(col_x + pad_x, bar_y, inner_w * ratio, bar_h),
+                            4.0,
+                            animated,
+                            z,
+                            out,
+                        );
+                    }
+                    ColumnSkeletonHint::TextRight => {
+                        let ratio = RIGHT_RATIOS[row_idx % RIGHT_RATIOS.len()];
+                        let bar_w = inner_w * ratio;
+                        let bar_x = col_x + col_w - pad_x - bar_w;
+                        push_clipped_block(
+                            bounds,
+                            Rect::new(bar_x, bar_y, bar_w, bar_h),
+                            4.0,
+                            animated,
+                            z,
+                            out,
+                        );
+                    }
+                    ColumnSkeletonHint::Badge => {
+                        let badge_w = (inner_w * 0.58).clamp(24.0, 64.0).min(inner_w);
+                        push_clipped_block(
+                            bounds,
+                            Rect::new(col_x + pad_x, bar_y, badge_w, bar_h),
+                            bar_h * 0.5,
+                            animated,
+                            z,
+                            out,
+                        );
+                    }
+                    ColumnSkeletonHint::Hidden => {}
+                }
+            }
+            col_x += col_w;
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn layout_tree(
+    bounds: Rect,
+    rows: usize,
+    row_height: f32,
+    indent_px: f32,
+    gap: f32,
+    animated: bool,
+    z: u16,
+    out: &mut Vec<SkeletonDesc>,
+) {
+    const DEPTH_PATTERN: [usize; 8] = [0, 1, 2, 1, 2, 2, 0, 1];
+    const WIDTH_RATIOS: [f32; 4] = [0.58, 0.44, 0.66, 0.50];
+
+    let rh = sanitize_positive(row_height, 28.0).max(16.0);
+    let g = sanitize_non_negative(gap, 4.0);
+    let ind = sanitize_non_negative(indent_px, 16.0).clamp(0.0, bounds.width() * 0.25);
+    let stride = rh + g;
+    let auto_rows = ((bounds.height() + g) / stride).floor().max(1.0) as usize;
+    let row_count = if rows == 0 { auto_rows } else { rows };
+    let bounds_right = bounds.origin.x + bounds.width();
+    let bounds_bottom = bounds.origin.y + bounds.height();
+
+    for idx in 0..row_count {
+        let y = bounds.origin.y + (idx as f32) * stride;
+        if y >= bounds_bottom {
+            break;
+        }
+        let avail_h = (bounds_bottom - y).min(rh);
+        if avail_h < 10.0 {
+            break;
+        }
+        let depth = DEPTH_PATTERN[idx % DEPTH_PATTERN.len()];
+        let row_x = (bounds.origin.x + (depth as f32) * ind).min(bounds_right - 16.0);
+        let row_w = (bounds_right - row_x).max(0.0);
+        if row_w < 16.0 {
+            continue;
+        }
+
+        let icon_sz = (avail_h * 0.52).clamp(12.0, 16.0).min(row_w * 0.35);
+        let icon_y = y + (avail_h - icon_sz) * 0.5;
+        push_clipped_block(
+            bounds,
+            Rect::new(row_x, icon_y, icon_sz, icon_sz),
+            4.0,
+            animated,
+            z,
+            out,
+        );
+
+        let text_x = row_x + icon_sz + 8.0;
+        let text_avail = (bounds_right - text_x).max(0.0);
+        if text_avail >= 8.0 {
+            let bar_h = (avail_h * 0.44).clamp(6.0, 13.0);
+            let bar_y = y + (avail_h - bar_h) * 0.5;
+            let ratio = WIDTH_RATIOS[idx % WIDTH_RATIOS.len()];
+            push_clipped_block(
+                bounds,
+                Rect::new(text_x, bar_y, text_avail * ratio, bar_h),
+                4.0,
+                animated,
+                z,
+                out,
+            );
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn layout_property_grid(
+    bounds: Rect,
+    rows: usize,
+    label_width: f32,
+    row_height: f32,
+    gap: f32,
+    animated: bool,
+    z: u16,
+    out: &mut Vec<SkeletonDesc>,
+) {
+    const LABEL_RATIOS: [f32; 3] = [0.76, 0.62, 0.84];
+    const VALUE_RATIOS: [f32; 3] = [0.72, 0.54, 0.86];
+
+    let rh = sanitize_positive(row_height, 28.0).max(16.0);
+    let g = sanitize_non_negative(gap, 6.0);
+    let stride = rh + g;
+    let auto_rows = ((bounds.height() + g) / stride).floor().max(1.0) as usize;
+    let row_count = if rows == 0 { auto_rows } else { rows };
+    let bounds_bottom = bounds.origin.y + bounds.height();
+
+    let col_gap = 12.0_f32.min(bounds.width() * 0.1);
+    let lw = sanitize_positive(label_width, bounds.width() * 0.36)
+        .min((bounds.width() - col_gap).max(0.0) * 0.65)
+        .max(0.0);
+    let val_x = bounds.origin.x + lw + col_gap;
+    let val_w = (bounds.origin.x + bounds.width() - val_x).max(0.0);
+
+    for idx in 0..row_count {
+        let y = bounds.origin.y + (idx as f32) * stride;
+        if y >= bounds_bottom {
+            break;
+        }
+        let avail_h = (bounds_bottom - y).min(rh);
+        if avail_h < 10.0 {
+            break;
+        }
+        let bar_h = (avail_h * 0.44).clamp(6.0, 13.0);
+        let bar_y = y + (avail_h - bar_h) * 0.5;
+
+        if lw >= 8.0 {
+            let lr = LABEL_RATIOS[idx % LABEL_RATIOS.len()];
+            push_clipped_block(
+                bounds,
+                Rect::new(bounds.origin.x, bar_y, lw * lr, bar_h),
+                4.0,
+                animated,
+                z,
+                out,
+            );
+        }
+        if val_w >= 8.0 {
+            let vr = VALUE_RATIOS[idx % VALUE_RATIOS.len()];
+            push_clipped_block(
+                bounds,
+                Rect::new(val_x, bar_y, val_w * vr, bar_h),
+                4.0,
+                animated,
+                z,
+                out,
+            );
+        }
     }
 }
 
@@ -2600,5 +3191,156 @@ mod tests {
             out.primitives[0].fill_token_or_uv,
             u32::from(Token::SKELETON_BASE.raw())
         );
+    }
+
+    #[test]
+    fn table_preset_aligns_columns_checkbox_hidden_and_header_toggle() {
+        use super::{ColumnSkeletonHint, SkeletonColumnSpec};
+
+        let bounds = Rect::new(10.0, 20.0, 420.0, 140.0);
+        let cols = vec![
+            SkeletonColumnSpec::icon_and_label(180.0),
+            SkeletonColumnSpec::hidden(),
+            SkeletonColumnSpec::text_left(100.0),
+            SkeletonColumnSpec::badge(80.0),
+            SkeletonColumnSpec::text_right(60.0),
+        ];
+        let with_header = SkeletonPreset::Table {
+            columns: cols.clone(),
+            header_height: 32.0,
+            row_height: 32.0,
+            leading_checkbox_width: 32.0,
+            show_header: true,
+            gap: 0.0,
+        };
+        let without_header = SkeletonPreset::Table {
+            columns: cols,
+            header_height: 32.0,
+            row_height: 32.0,
+            leading_checkbox_width: 32.0,
+            show_header: false,
+            gap: 0.0,
+        };
+
+        let header_blocks = with_header.layout(bounds, true, 400);
+        let body_blocks = without_header.layout(bounds, true, 400);
+        assert!(!header_blocks.is_empty());
+        assert!(!body_blocks.is_empty());
+
+        for block in header_blocks.iter().chain(body_blocks.iter()) {
+            assert!(bounds.inflate(0.01).contains_rect(&block.rect));
+            assert_eq!(block.wave_origin_x, Some(bounds.origin.x));
+            assert_eq!(block.wave_span_px, Some(bounds.width()));
+        }
+
+        // First body row without header starts at bounds.origin.y (header row omitted).
+        let min_y_no_header = body_blocks
+            .iter()
+            .map(|b| b.rect.origin.y)
+            .fold(f32::INFINITY, f32::min);
+        assert!(min_y_no_header < bounds.origin.y + 32.0);
+
+        // First body row with leading checkbox sits inside [bounds.origin.x, bounds.origin.x + 32.0].
+        let has_cb = body_blocks
+            .iter()
+            .any(|b| b.rect.origin.x >= bounds.origin.x && b.rect.origin.x + b.rect.width() <= bounds.origin.x + 32.0);
+        assert!(has_cb);
+
+        // Hidden column produces zero gap: IconAndLabel starts right after checkbox width (42.0 + pad).
+        let has_first_col_after_cb = body_blocks
+            .iter()
+            .any(|b| (b.rect.origin.x - (bounds.origin.x + 32.0 + 8.0)).abs() < 0.5);
+        assert!(has_first_col_after_cb);
+
+        // NaN / zero / negative dimensions do not panic and stay empty or bounded.
+        let nan_preset = SkeletonPreset::Table {
+            columns: vec![SkeletonColumnSpec::new(f32::NAN, ColumnSkeletonHint::TextLeft)],
+            header_height: f32::INFINITY,
+            row_height: -5.0,
+            leading_checkbox_width: f32::NAN,
+            show_header: true,
+            gap: -1.0,
+        };
+        let nan_blocks = nan_preset.layout(bounds, false, 400);
+        assert!(nan_blocks.is_empty());
+        assert!(with_header.layout(Rect::new(0.0, 0.0, 0.0, 100.0), false, 400).is_empty());
+        assert!(with_header.layout(Rect::new(0.0, 0.0, f32::NAN, 100.0), false, 400).is_empty());
+    }
+
+    #[test]
+    fn tree_and_property_grid_presets_are_viewport_bounded_and_safe() {
+        let bounds = Rect::new(0.0, 0.0, 320.0, 120.0);
+
+        let tree_blocks = SkeletonPreset::tree(10_000).layout(bounds, true, 400);
+        assert!(!tree_blocks.is_empty());
+        // O(Viewport): 120px tall / (28 + 4) <= 4 rows, at most 2 blocks per row.
+        assert!(tree_blocks.len() <= 8);
+        for block in &tree_blocks {
+            assert!(bounds.inflate(0.01).contains_rect(&block.rect));
+        }
+
+        let prop_blocks = SkeletonPreset::property_grid(10_000, 110.0).layout(bounds, false, 400);
+        assert!(!prop_blocks.is_empty());
+        // O(Viewport): 120px tall / (28 + 6) <= 4 rows, 2 blocks per row.
+        assert!(prop_blocks.len() <= 8);
+        for block in &prop_blocks {
+            assert!(bounds.inflate(0.01).contains_rect(&block.rect));
+        }
+
+        let bad_tree = SkeletonPreset::Tree {
+            rows: 0,
+            row_height: f32::NAN,
+            indent_px: f32::INFINITY,
+            gap: -2.0,
+        };
+        assert!(!bad_tree.layout(bounds, false, 400).is_empty());
+
+        let bad_prop = SkeletonPreset::PropertyGrid {
+            rows: 0,
+            label_width: f32::NAN,
+            row_height: 0.0,
+            gap: f32::NEG_INFINITY,
+        };
+        assert!(!bad_prop.layout(bounds, false, 400).is_empty());
+    }
+
+    #[test]
+    fn skeleton_derivable_and_contract_defaults_behave_as_specified() {
+        use super::{SkeletonColumnSpec, SkeletonContract, SkeletonDerivable, SkeletonViewport};
+
+        struct DummyTable;
+        impl SkeletonDerivable for DummyTable {
+            fn derive_skeleton(&self, viewport: SkeletonViewport) -> SkeletonPreset {
+                let row_height = viewport.row_height_override.unwrap_or(32.0);
+                let show_header = viewport.show_header.unwrap_or(true);
+                SkeletonPreset::Table {
+                    columns: vec![SkeletonColumnSpec::icon_and_label(viewport.width * 0.5)],
+                    header_height: 32.0,
+                    row_height,
+                    leading_checkbox_width: 0.0,
+                    show_header,
+                    gap: 0.0,
+                }
+            }
+        }
+
+        let vp = SkeletonViewport::new(400.0, 200.0)
+            .with_row_height_override(24.0)
+            .with_show_header(false);
+        let derived = DummyTable.derive_skeleton(vp);
+        assert!(matches!(
+            derived,
+            SkeletonPreset::Table {
+                row_height,
+                show_header: false,
+                ..
+            } if (row_height - 24.0).abs() < 1e-3
+        ));
+
+        let custom = SkeletonContract::Custom {
+            reason: "streaming binary hex",
+        };
+        assert_ne!(custom, SkeletonContract::AutoRedact);
+        assert_eq!(SkeletonContract::Structured, SkeletonContract::Structured);
     }
 }

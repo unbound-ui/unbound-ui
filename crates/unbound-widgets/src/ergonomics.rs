@@ -1009,6 +1009,10 @@ pub trait UiWidget: Clone + core::fmt::Debug + Send + Sync + 'static {
     /// 控件显式声明的焦点角色契约（严禁提供默认值，编译期强制全仓显式标注）。
     const FOCUS_CONTRACT: FocusContract;
 
+    /// 控件在骨架屏投影作用域中的契约声明（默认 `AutoRedact`，避免叶子原子控件机械补写）。
+    const SKELETON_CONTRACT: crate::skeleton::SkeletonContract =
+        crate::skeleton::SkeletonContract::AutoRedact;
+
     /// 首次挂载控件键时构造初始状态。
     fn initial_state(&self) -> Self::State {
         Self::State::default()
