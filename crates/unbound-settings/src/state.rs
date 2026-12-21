@@ -25,8 +25,8 @@ use unbound_settings_core::{
     DevToolsAccessPolicy, DragGuardPresetSetting, DragGuardSettings, FocusRingPolicy,
     MAX_DOWNLOAD_THREADS, MIN_DOWNLOAD_ADAPTIVE_MAX_THREADS, MIN_DOWNLOAD_MANUAL_THREADS,
     MirrorRule, PageBackgroundMode as CorePageBackgroundMode, ReducedMotionPolicy,
-    SecondsDisplay as CoreSecondsDisplay, SettingsStore,
-    SurfaceStyle as CoreSurfaceStyle, ThemeMode, WindowClosePolicy,
+    SecondsDisplay as CoreSecondsDisplay, SettingsStore, SurfaceStyle as CoreSurfaceStyle,
+    ThemeMode, WindowClosePolicy,
 };
 pub use unbound_settings_core::{
     DownloadConcurrencyMode, NetworkProfileMode, ProxyMode, ProxyProtocol, UpdateChannel,

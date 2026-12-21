@@ -186,7 +186,8 @@ pub(super) fn render_background_module(
                                         BackdropPreference::Mica | BackdropPreference::System => 0,
                                         BackdropPreference::Tabbed => 1,
                                         BackdropPreference::Acrylic => 2,
-                                        BackdropPreference::None | BackdropPreference::Transparent => 3,
+                                        BackdropPreference::None
+                                        | BackdropPreference::Transparent => 3,
                                     };
                                     let mut desc = SelectDesc::new(Rect::ZERO, options);
                                     desc.initial_selection = Some(selected);
