@@ -2042,7 +2042,7 @@ pub use corner_preview::{
 pub use live_motion::{
     ALL_LIVE_MOTION_RENDERERS, LiveMotionClock, LiveMotionFallbackPalette, LiveMotionFrameSchedule,
     LiveMotionLayerCache, LiveMotionRenderContext, LiveMotionRenderer,
-    resolve_live_motion_renderer,
+    build_live_motion_push_constants, resolve_live_motion_renderer,
 };
 pub use settings_card::{
     SETTINGS_CARD_CHEVRON_BUTTON_SIZE, SETTINGS_CARD_CHEVRON_SIZE, SETTINGS_CARD_COMPACT_HEIGHT,

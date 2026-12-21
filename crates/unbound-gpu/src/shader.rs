@@ -94,6 +94,7 @@ embedded!(
     "srgb_premul_resolve.frag",
     "srgb_premul_resolve.frag"
 );
+embedded!(live_motion_frag, "live_motion.frag", "live_motion.frag");
 
 // 4 个独立懒编译诊断视图片元着色器（物理隔离，不并入常规 `all()` 19 项列表）。
 embedded!(
@@ -143,7 +144,7 @@ pub fn tile_atlas_blit() -> ShaderModule {
 
 /// 所有常规着色器模块列表，用于校验与诊断（诊断视图片元着色器由 [`diagnostic_all`] 独立管理）。
 #[must_use]
-pub fn all() -> [ShaderModule; 25] {
+pub fn all() -> [ShaderModule; 26] {
     [
         uber_vert(),
         uber_frag(),
@@ -170,6 +171,7 @@ pub fn all() -> [ShaderModule; 25] {
         cull_exploded(),
         indirect_single(),
         srgb_premul_resolve_frag(),
+        live_motion_frag(),
     ]
 }
 

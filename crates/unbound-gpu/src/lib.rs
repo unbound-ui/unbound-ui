@@ -41,6 +41,7 @@ mod exploded_plan;
 pub(crate) mod external_texture;
 pub mod frame;
 pub mod inspector;
+pub mod live_motion;
 mod memory_ledger;
 pub mod pipeline;
 pub mod pipeline_cache;
@@ -159,6 +160,11 @@ pub use frame::{
     ExternalTextureFormat, FrameStats, GpuMemoryLedger, GpuMemoryWatermark, MAX_BACKDROP_TIERS,
     ManagedExternalTextureDesc, Renderer, SceneUpload, TextureReadbackJob, TierBackdropPyramidPlan,
     plan_frame_backdrop_stats, plan_tier_backdrop_pyramids,
+};
+pub use live_motion::{
+    LIVE_MOTION_FLAG_3D, LIVE_MOTION_FLAG_DARK, LIVE_MOTION_FLAG_HIGH_CONTRAST,
+    LIVE_MOTION_FLAG_ROTATE_3D, LIVE_MOTION_FLAG_SYNC_ACCENT, LiveMotionPipeline,
+    LiveMotionPushConstants,
 };
 pub use pool::{PersistentPool, PoolHandle, PoolStats, ScatterPatch};
 pub use quarantine::{EpochQuarantine, QuarantinedBlock};
