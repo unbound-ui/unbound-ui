@@ -14,7 +14,7 @@ use unbound_input::{
     CursorKind, FocusId, FocusNode, FocusScope, HitRegion, RovingOrientation, RovingPolicy,
     ScopeId, TabNavigationMode,
 };
-use unbound_math::{Rect, Vec2, clamp_safe, f16};
+use unbound_math::{Color, Rect, Vec2, clamp_safe, f16};
 use unbound_text::SpanColor;
 use unbound_theme::Token;
 
@@ -39,7 +39,7 @@ use crate::tab_strip_actions::{
 };
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_SHELL_CORNER_RADIUS};
 use crate::workspace_chrome::{
-    ColorGroupHeaderLayout, WorkspaceTabVisualItem, WorkspaceZLayer,
+    ColorGroupHeaderLayout, WorkspaceGroupMergePreview, WorkspaceTabVisualItem, WorkspaceZLayer,
     workspace_color_group_add_node, workspace_color_group_contrast_fg,
     workspace_color_group_edit_node, workspace_color_group_header_node,
     workspace_tab_add_dropdown_node, workspace_tab_add_node, workspace_tab_card_node,
@@ -549,14 +549,14 @@ impl VerticalTabStripLayout {
                         );
                         let add_r = clip_rect_vertical(
                             Rect::new(
-                                header_raw.max().x - act_sz * 2.0 - 2.0,
+                                header_raw.max().x - act_sz * 2.0 - 4.0,
                                 act_y,
                                 act_sz,
                                 act_sz,
                             ),
                             scroll_viewport_rect,
                         );
-                        let max_pill_w = (inner_w - act_sz * 2.0 - 10.0).max(36.0);
+                        let max_pill_w = (inner_w - act_sz * 2.0 - 12.0).max(36.0);
                         let display_len = if tag.title.trim().is_empty() {
                             format!("{}", end - idx).chars().count()
                         } else {
@@ -610,11 +610,13 @@ impl VerticalTabStripLayout {
                         flow_y += VERTICAL_TAB_ROW_HEIGHT + VERTICAL_TAB_ROW_GAP;
                     }
                     let bar_end_y = (flow_y - VERTICAL_TAB_ROW_GAP).max(bar_start_y);
+                    // 竖条顶端向上衔接 2px，使 3px 连续色条与上方组头药丸过渡自然无明显断口。
+                    let bar_top_y = (bar_start_y - 2.0).max(bounds.origin.y);
                     let bar_raw = Rect::new(
                         bounds.origin.x + pad_x,
-                        bar_start_y,
+                        bar_top_y,
                         VERTICAL_COLOR_GROUP_BAR_WIDTH,
-                        bar_end_y - bar_start_y,
+                        bar_end_y - bar_top_y,
                     );
                     let bar_clipped = clip_rect_vertical(bar_raw, scroll_viewport_rect);
                     if bar_clipped.size.y > 0.0 {
@@ -825,8 +827,8 @@ pub struct VerticalTabStripWidget {
     pub focused_action_node: Option<u64>,
     /// 当前指针悬停的色彩组 ID。
     pub hovered_color_group_id: Option<u64>,
-    /// 慢拖成组 400ms 预览态目标 `(slot_id, rgba)`，在对应标签行外缘绘制 `2px` 组色轮廓环。
-    pub group_merge_preview: Option<(u64, [u8; 4])>,
+    /// 慢拖成组 400ms 双标签预览态契约，同时在被拖与目标标签行外缘绘制 `2px` 组色轮廓环。
+    pub group_merge_preview: Option<WorkspaceGroupMergePreview>,
     /// `+ New Tab` 右侧展示的快捷键提示（默认 `Some("Ctrl+T")`）。
     pub new_tab_shortcut_hint: Option<String>,
     /// 控件整体不透明度。
@@ -1259,7 +1261,7 @@ impl VerticalTabStripWidget {
                 let pill_radius = if layout.collapsed_mode {
                     pill_r.size.x * 0.5
                 } else {
-                    6.0_f32.min(pill_r.size.y * 0.5)
+                    7.0_f32.min(pill_r.size.y * 0.5)
                 };
                 primitives.push(rgba_surface(
                     pill_r,
@@ -1285,29 +1287,34 @@ impl VerticalTabStripWidget {
 
                 if !layout.collapsed_mode {
                     let fg_rgba = workspace_color_group_contrast_fg(header.rgba);
-                    let chevron_glyph = if header.collapsed { ">" } else { "v" };
+                    let chevron_icon = if header.collapsed {
+                        FluentIcon::ChevronRight
+                    } else {
+                        FluentIcon::ChevronDown
+                    };
                     let chev_r = Rect::new(
                         pill_r.origin.x + 5.0,
                         pill_r.origin.y + (pill_r.size.y - 12.0).max(0.0) * 0.5,
                         12.0,
                         12.0,
                     );
-                    // 折叠指示符与组标题统一使用精确 `fg_rgba`，确保亮色药丸（如黄色）在深浅色模式下均具备高对比度。
-                    let chev_shaped = ui_ctx.shape_line_ellipsized(
-                        chevron_glyph,
-                        chev_r,
-                        10.5,
-                        600,
-                        AlignX::Center,
-                        AlignY::Middle,
-                    );
-                    glyphs_colored(
-                        &chev_shaped,
-                        SpanColor::Rgba(fg_rgba),
-                        opacity,
-                        z + 3,
-                        primitives,
-                        payloads,
+                    // 折叠指示符改用矢量 Chevron 图标并直传精确 `fg_rgba`，确保亮色药丸（如黄色）在深浅色模式下均具备高对比度。
+                    icons.push(
+                        IconDrawCommand::centered(
+                            IconSource::fluent(chevron_icon),
+                            chev_r,
+                            11.0,
+                            IconRenderOptions::new(Token::TEXT_PRIMARY)
+                                .with_opacity(opacity)
+                                .with_disabled(self.interaction_blocked)
+                                .with_z(z + 3),
+                        )
+                        .with_direct_color(Color::from_srgb8(
+                            fg_rgba[0],
+                            fg_rgba[1],
+                            fg_rgba[2],
+                            fg_rgba[3],
+                        )),
                     );
 
                     let title_text = if header.title.trim().is_empty() {
@@ -1488,15 +1495,15 @@ impl VerticalTabStripWidget {
                 primitives.push(card);
             }
 
-            // 慢拖成组 400ms 目标预览轮廓色环。
-            if let Some((preview_slot, preview_rgba)) = self.group_merge_preview
-                && preview_slot == item.slot_id
+            // 慢拖成组 400ms 双标签预览轮廓色环（同时框住被拖与目标槽位）。
+            if let Some(preview) = self.group_merge_preview
+                && preview.matches_slot(item.slot_id)
             {
                 primitives.push(rgba_outlined(
                     rect,
                     TAB_SHELL_CORNER_RADIUS,
-                    [preview_rgba[0], preview_rgba[1], preview_rgba[2], 36],
-                    preview_rgba,
+                    [preview.rgba[0], preview.rgba[1], preview.rgba[2], 36],
+                    preview.rgba,
                     2.0,
                     z + 5,
                     opacity,
@@ -2648,7 +2655,11 @@ mod tests {
 
         let mut widget = VerticalTabStripWidget::new(320, vec![t1, t2, t3]);
         let preview_rgba = workspace_color_group_preset_rgba(6, false);
-        widget.group_merge_preview = Some((3, preview_rgba));
+        widget.group_merge_preview = Some(WorkspaceGroupMergePreview {
+            dragged_slot_id: 2,
+            target_slot_id: 3,
+            rgba: preview_rgba,
+        });
 
         let layout = VerticalTabStripLayout::compute(
             Rect::new(0.0, 0.0, 240.0, 600.0),
@@ -2684,12 +2695,38 @@ mod tests {
                 .iter()
                 .any(|h| h.node == workspace_color_group_edit_node(320, 9))
         );
-        let packed_preview = pack_rgba8(preview_rgba);
         assert!(
-            out.primitives
+            out.icons.iter().any(|cmd| matches!(
+                cmd.source,
+                IconSource::Fluent {
+                    icon: FluentIcon::ChevronDown,
+                    ..
+                }
+            ) && cmd.direct_color.is_some()),
+            "expanded vertical color group pill must emit vector FluentIcon::ChevronDown with direct contrast color"
+        );
+        let packed_preview = pack_rgba8(preview_rgba);
+        let preview_prims: Vec<_> = out
+            .primitives
+            .iter()
+            .filter(|p| p.border_token_or_tex == packed_preview)
+            .collect();
+        assert_eq!(
+            preview_prims.len(),
+            2,
+            "dual-tab group_merge_preview must emit 2px outline for both dragged and target rows"
+        );
+        let r2 = layout.tab_rects[1];
+        let r3 = layout.tab_rects[2];
+        assert!(
+            preview_prims
                 .iter()
-                .any(|p| p.border_token_or_tex == packed_preview),
-            "slow-drag group_merge_preview must emit 2px group color outline"
+                .any(|p| (p.local_pos[1] - r2.origin.y).abs() < 0.5)
+        );
+        assert!(
+            preview_prims
+                .iter()
+                .any(|p| (p.local_pos[1] - r3.origin.y).abs() < 0.5)
         );
     }
 
