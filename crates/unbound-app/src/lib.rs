@@ -31450,6 +31450,7 @@ impl<A: Application> AppRuntime<A> {
                 format!("nodes={}", self.world.len()),
             );
             let layout_started = Instant::now();
+            self.collector.set_viewport(self.ctx.viewport);
             self.layout_pending(pass_dirty.contains(DirtyFlags::LAYOUT) || reordered_any);
             // F9 独立性能浮层的 Tooltip 锚点位于宿主视图之外，需在对账前保留登记；`click_through` 或隐藏态立即清空。
             if self.performance.managed_overlay
@@ -31472,11 +31473,18 @@ impl<A: Application> AppRuntime<A> {
             let focus_reconciled = self.reconcile_focus_tree();
             if let Some(focused_id) = self.focus.focused() {
                 let show_focus_ring = self.focus.focus_visual(focused_id).show_focus_ring;
-                self.collector.apply_self_focusable_scope_adorner_fallback(
+                let drew_scope = self.collector.apply_self_focusable_scope_adorner_fallback(
                     focused_id,
                     show_focus_ring,
                     4.0,
                 );
+                if !drew_scope {
+                    self.collector.apply_focus_node_adorner_fallback(
+                        focused_id,
+                        show_focus_ring,
+                        4.0,
+                    );
+                }
             }
             let bring_into_view_moved = self.process_pending_bring_into_view();
             if convergence_pass == 0 {

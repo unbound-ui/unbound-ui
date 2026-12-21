@@ -837,3 +837,68 @@ fn self_focusable_scope_adorner_fallback_draws_only_on_eligible_keyboard_focus()
         4.0,
     ));
 }
+
+#[test]
+fn full_bleed_scope_adorner_clamps_to_viewport_when_no_scroll_clip() {
+    let scope_id = ScopeId::from_raw(9101);
+    let scope = FocusScope::new(scope_id).with_self_focusable(true);
+    let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+    let full_bleed = Rect::new(0.0, 32.0, 1280.0, 688.0);
+
+    let mut collector = SceneCollector::new(1);
+    collector.set_viewport(viewport);
+    collector.begin_focus_scope(scope);
+    collector.record_self_focusable_scope_rect(scope, full_bleed);
+    collector.end_focus_scope();
+
+    let drawn =
+        collector.apply_self_focusable_scope_adorner_fallback(scope_id.as_focus_id(), true, 4.0);
+    assert!(drawn, "full-bleed self-focusable scope should draw fallback adorner");
+
+    let span = collector
+        .focus_adorner_span(scope_id.as_focus_id().raw())
+        .expect("adorner span should exist");
+    assert_eq!(span.len(), 2);
+    let outer = &span[1];
+    assert!(
+        outer.local_pos[0] >= viewport.min().x && outer.local_pos[1] >= viewport.min().y,
+        "outer focus ring origin must be clamped inside viewport: pos={:?} size={:?}",
+        outer.local_pos,
+        outer.size
+    );
+    assert!(
+        outer.local_pos[0] + outer.size[0] <= viewport.max().x + 1e-3
+            && outer.local_pos[1] + outer.size[1] <= viewport.max().y + 1e-3,
+        "outer focus ring max edge must stay inside viewport: pos={:?} size={:?}",
+        outer.local_pos,
+        outer.size
+    );
+}
+
+#[test]
+fn ordinary_focus_node_adorner_fallback_draws_when_visual_missing() {
+    let node_id = FocusId::new(9201);
+    let rect = Rect::new(40.0, 50.0, 120.0, 32.0);
+    let mut output = unbound_widgets::WidgetOutput::default();
+    output.focusable = true;
+    output.hit = Some(unbound_input::HitRegion::new(node_id.raw(), 0, 0, rect));
+    output.push_focus_node(FocusNode::new(node_id));
+
+    let mut collector = SceneCollector::new(1);
+    collector.set_viewport(Rect::new(0.0, 0.0, 800.0, 600.0));
+    collector.push(node_id.raw(), output);
+
+    assert!(collector.focus_adorner_span(node_id.raw()).is_none());
+    assert!(collector.apply_focus_node_adorner_fallback(node_id, true, 4.0));
+    assert_eq!(
+        collector
+            .focus_adorner_span(node_id.raw())
+            .expect("fallback adorner should exist")
+            .len(),
+        2
+    );
+    // 禁止双画。
+    assert!(!collector.apply_focus_node_adorner_fallback(node_id, true, 4.0));
+    // 指针态禁止补画。
+    assert!(!collector.apply_focus_node_adorner_fallback(node_id, false, 4.0));
+}

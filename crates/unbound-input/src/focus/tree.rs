@@ -8,8 +8,8 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::types::{
-    ActivationPolicy, FocusId, FocusNode, FocusScope, RovingActivation, RovingOrientation,
-    RovingPolicy, ScopeId, TabNavigationMode, TextInputMode,
+    ActivationPolicy, DirectionalNavigationMode, FocusId, FocusNode, FocusScope, RovingActivation,
+    RovingOrientation, RovingPolicy, ScopeId, TabNavigationMode, TextInputMode,
 };
 
 /// FNV-1a 64-bit 偏移基值，用于增量拓扑指纹计算。
@@ -647,6 +647,29 @@ impl FocusTree {
                         return Some((anc, policy));
                     }
                 }
+            }
+        }
+        None
+    }
+
+    /// 查找包含 `id` 且距离最近的启用了 2D 空间导航（XYFocus）的祖先作用域（不越过 `modal_root`）。
+    #[must_use]
+    pub fn nearest_directional_scope(
+        &self,
+        id: FocusId,
+        modal_root: Option<ScopeId>,
+    ) -> Option<(ScopeId, DirectionalNavigationMode)> {
+        for anc in self.ancestors(id) {
+            if let Some(modal) = modal_root {
+                if !self.is_scope_within(anc, modal) {
+                    break;
+                }
+            }
+            if let Some(scope) = self.scope(anc)
+                && scope.directional_navigation.is_enabled()
+                && self.is_scope_enabled(anc)
+            {
+                return Some((anc, scope.directional_navigation));
             }
         }
         None

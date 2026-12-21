@@ -7,10 +7,104 @@ use smallvec::SmallVec;
 
 use super::tree::FocusTree;
 use super::types::{
-    F6Result, FocusCause, FocusChanged, FocusConfig, FocusId, FocusKey, FocusTrapEntry,
-    FocusTrapLevel, FocusVisualPolicy, FocusVisualState, ReturnFocusEntry, RovingKey,
-    RovingOrientation, RovingPolicy, ScopeId, TabNavigationMode, TextInputMode,
+    DirectionalNavigationMode, F6Result, FocusCause, FocusChanged, FocusConfig, FocusDirection,
+    FocusId, FocusKey, FocusTrapEntry, FocusTrapLevel, FocusVisualPolicy, FocusVisualState,
+    ReturnFocusEntry, RovingKey, RovingOrientation, RovingPolicy, ScopeId, TabNavigationMode,
+    TextInputMode,
 };
+
+/// 基于节点边界矩形 `[x, y, width, height]` 执行 XYFocus 2D 方向候选查找与加权评分。
+///
+/// 评分规则：
+/// - 仅接受主轴方向半平面内的节点（候选中心在请求方向上严格领先源中心）；
+/// - 侧轴投影存在重叠的候选（tier `0`）严格优于无重叠候选（tier `1`）；
+/// - 同 tier 内按 `primary_gap + sec_gap * 2.5 + sec_center_dist * 0.25 + primary_center_delta * 0.1`
+///   升序选择，并按 `FocusId::raw()` 升序保证确定性。
+#[must_use]
+pub fn find_xy_focus_candidate(
+    origin_id: FocusId,
+    origin_rect: [f32; 4],
+    direction: FocusDirection,
+    candidates: &[(FocusId, [f32; 4])],
+) -> Option<FocusId> {
+    let [ox, oy, ow, oh] = origin_rect;
+    if ow <= 0.0 || oh <= 0.0 {
+        return None;
+    }
+    let o_min_x = ox;
+    let o_min_y = oy;
+    let o_max_x = ox + ow;
+    let o_max_y = oy + oh;
+    let o_cx = ox + ow * 0.5;
+    let o_cy = oy + oh * 0.5;
+
+    let mut best: Option<((u8, f32, u64), FocusId)> = None;
+    for &(cand_id, [cx, cy, cw, ch]) in candidates {
+        if cand_id == origin_id || cw <= 0.0 || ch <= 0.0 {
+            continue;
+        }
+        let c_min_x = cx;
+        let c_min_y = cy;
+        let c_max_x = cx + cw;
+        let c_max_y = cy + ch;
+        let c_cx = cx + cw * 0.5;
+        let c_cy = cy + ch * 0.5;
+
+        let (primary_center_delta, primary_gap, sec_overlap, sec_gap, sec_center_dist) =
+            match direction {
+                FocusDirection::Right => (
+                    c_cx - o_cx,
+                    (c_min_x - o_max_x).max(0.0),
+                    (o_max_y.min(c_max_y) - o_min_y.max(c_min_y)).max(0.0),
+                    (c_min_y - o_max_y).max(0.0).max((o_min_y - c_max_y).max(0.0)),
+                    (c_cy - o_cy).abs(),
+                ),
+                FocusDirection::Left => (
+                    o_cx - c_cx,
+                    (o_min_x - c_max_x).max(0.0),
+                    (o_max_y.min(c_max_y) - o_min_y.max(c_min_y)).max(0.0),
+                    (c_min_y - o_max_y).max(0.0).max((o_min_y - c_max_y).max(0.0)),
+                    (c_cy - o_cy).abs(),
+                ),
+                FocusDirection::Down => (
+                    c_cy - o_cy,
+                    (c_min_y - o_max_y).max(0.0),
+                    (o_max_x.min(c_max_x) - o_min_x.max(c_min_x)).max(0.0),
+                    (c_min_x - o_max_x).max(0.0).max((o_min_x - c_max_x).max(0.0)),
+                    (c_cx - o_cx).abs(),
+                ),
+                FocusDirection::Up => (
+                    o_cy - c_cy,
+                    (o_min_y - c_max_y).max(0.0),
+                    (o_max_x.min(c_max_x) - o_min_x.max(c_min_x)).max(0.0),
+                    (c_min_x - o_max_x).max(0.0).max((o_min_x - c_max_x).max(0.0)),
+                    (c_cx - o_cx).abs(),
+                ),
+            };
+        if primary_center_delta <= 0.0 {
+            continue;
+        }
+        let tier = u8::from(sec_overlap <= 0.0);
+        let score = primary_gap
+            + sec_gap * 2.5
+            + sec_center_dist * 0.25
+            + primary_center_delta * 0.1;
+        let rank = (tier, score, cand_id.raw());
+        let is_better = match best {
+            None => true,
+            Some((best_rank, _)) => {
+                rank.0 < best_rank.0
+                    || (rank.0 == best_rank.0
+                        && (rank.1 < best_rank.1
+                            || (rank.1 == best_rank.1 && rank.2 < best_rank.2)))
+            }
+        };
+        if is_better {
+            best = Some((rank, cand_id));
+        }
+    }
+    best.map(|(_, id)| id)
+}
 
 /// 用于计算陷阱栈指纹的 FNV-1a 偏移基值。
 const TRAP_FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -655,6 +749,68 @@ impl FocusManager {
         if target == current || !self.is_allowed_by_trap(tree, target) {
             return None;
         }
+        self.pending_focus = None;
+        self.apply_focus(tree, Some(target), FocusCause::Keyboard)
+    }
+
+    /// 在启用了 [`DirectionalNavigationMode`] 的作用域内执行基于几何边界矩形的 2D 方向键焦点切换。
+    ///
+    /// 调用方须保证 Step 3（聚焦节点消费）、Step 3.5（`CAPTURE_ARROWS` 让渡）与
+    /// Step 4e（`RovingPolicy` 拓扑导航）均未消费该按键。
+    /// `node_rects` 中每项为 `(FocusId, [x, y, width, height])`。
+    pub fn handle_xy_focus(
+        &mut self,
+        tree: &FocusTree,
+        key: RovingKey,
+        node_rects: &[(FocusId, [f32; 4])],
+    ) -> Option<FocusChanged> {
+        let direction = FocusDirection::from_roving_key(key)?;
+        let current = self.focused()?;
+        if tree.text_input_mode(current).is_active() {
+            return None;
+        }
+        let modal_root = self.active_modal_scope();
+        let (nav_scope_id, mode) = tree.nearest_directional_scope(current, modal_root)?;
+        let DirectionalNavigationMode::Enabled {
+            cross_scope,
+            include_self_focusable,
+        } = mode
+        else {
+            return None;
+        };
+        let &(_, origin_rect) = node_rects.iter().find(|(id, _)| *id == current)?;
+        if origin_rect[2] <= 0.0 || origin_rect[3] <= 0.0 {
+            return None;
+        }
+
+        let current_parent_scope = tree.ancestors(current).into_iter().next();
+        let mut candidates: Vec<(FocusId, [f32; 4])> = Vec::with_capacity(node_rects.len());
+        for &(cand_id, rect) in node_rects {
+            if cand_id == current || rect[2] <= 0.0 || rect[3] <= 0.0 {
+                continue;
+            }
+            if !tree.is_focusable(cand_id) || !self.is_allowed_by_trap(tree, cand_id) {
+                continue;
+            }
+            // 若不允许包含 `self_focusable` 作用域容器，则跳过与其 `ScopeId` 同键的容器节点。
+            if !include_self_focusable
+                && tree
+                    .scope(ScopeId::new(cand_id))
+                    .is_some_and(|s| s.self_focusable)
+            {
+                continue;
+            }
+            let cand_ancestors = tree.ancestors(cand_id);
+            if !cand_ancestors.contains(&nav_scope_id) {
+                continue;
+            }
+            if !cross_scope && cand_ancestors.into_iter().next() != current_parent_scope {
+                continue;
+            }
+            candidates.push((cand_id, rect));
+        }
+
+        let target = find_xy_focus_candidate(current, origin_rect, direction, &candidates)?;
         self.pending_focus = None;
         self.apply_focus(tree, Some(target), FocusCause::Keyboard)
     }

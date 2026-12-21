@@ -3289,6 +3289,11 @@ impl AssetHub {
         core::mem::take(&mut self.staging_trim_requested)
     }
 
+    /// 忽略冷页保留帧数阈值，立即回收全部零占用空瓦片图集页并返回升序页号列表。
+    pub fn reclaim_all_empty_tile_atlas_pages(&mut self) -> Vec<u32> {
+        self.tile_atlas.reclaim_all_empty_pages()
+    }
+
     /// 当前已使用的共享 RGBA8 内部图集页数量（`0..=SHELF_ATLAS_MAX_LAYERS`）。
     #[must_use]
     pub const fn rgba_atlas_pages(&self) -> u32 {

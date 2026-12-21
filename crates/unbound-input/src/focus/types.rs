@@ -469,6 +469,65 @@ pub enum RovingKey {
     End,
 }
 
+/// 方向键 2D 空间导航（XYFocus）策略，默认关闭（opt-in）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DirectionalNavigationMode {
+    /// 禁用几何方向键空间导航（默认，保持既有应用零行为回归）。
+    #[default]
+    Disabled,
+    /// 启用基于焦点节点边界矩形的 2D 空间导航。
+    Enabled {
+        /// 是否允许跨子作用域切换焦点。
+        cross_scope: bool,
+        /// 是否允许将 `self_focusable` 作用域容器作为候选目标。
+        include_self_focusable: bool,
+    },
+}
+
+impl DirectionalNavigationMode {
+    /// 构造默认启用模式（允许跨子作用域，默认不含 `self_focusable` 作用域容器）。
+    #[must_use]
+    pub const fn enabled() -> Self {
+        Self::Enabled {
+            cross_scope: true,
+            include_self_focusable: false,
+        }
+    }
+
+    /// 返回是否启用了 2D 空间导航。
+    #[must_use]
+    pub const fn is_enabled(self) -> bool {
+        matches!(self, Self::Enabled { .. })
+    }
+}
+
+/// XYFocus 几何空间导航方向（仅含四向方向键）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FocusDirection {
+    /// 向上查找候选节点。
+    Up,
+    /// 向下查找候选节点。
+    Down,
+    /// 向左查找候选节点。
+    Left,
+    /// 向右查找候选节点。
+    Right,
+}
+
+impl FocusDirection {
+    /// 将 [`RovingKey`] 映射为四向空间导航方向（`Home` / `End` 返回 `None`）。
+    #[must_use]
+    pub const fn from_roving_key(key: RovingKey) -> Option<Self> {
+        match key {
+            RovingKey::Up => Some(Self::Up),
+            RovingKey::Down => Some(Self::Down),
+            RovingKey::Left => Some(Self::Left),
+            RovingKey::Right => Some(Self::Right),
+            RovingKey::Home | RovingKey::End => None,
+        }
+    }
+}
+
 /// 框架原生托管的 `Tab` 焦点导航键（已移除 `Escape => blur()` 误清焦）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FocusKey {
@@ -673,6 +732,9 @@ pub struct FocusScope {
     pub self_focusable: bool,
     /// 可选方向键漫游策略。
     pub roving: Option<RovingPolicy>,
+    /// 可选方向键 2D 空间导航（XYFocus）策略（默认禁用 opt-in）。
+    #[serde(default)]
+    pub directional_navigation: DirectionalNavigationMode,
     /// Step 3.5 作用域按键捕获让渡策略（默认空集）。
     pub key_capture: KeyCapturePolicy,
     /// 可选作用域级快捷键语义上下文（例如 `"TabView"`、`"ReorderableItem"`），
@@ -684,7 +746,7 @@ pub struct FocusScope {
 }
 
 impl FocusScope {
-    /// 以默认配置创建作用域（`Local`、非地标、排序权重 `0`、不可自聚焦、无漫游、无按键捕获、已启用）。
+    /// 以默认配置创建作用域（`Local`、非地标、排序权重 `0`、不可自聚焦、无漫游、禁用 XYFocus、无按键捕获、已启用）。
     #[must_use]
     pub const fn new(id: ScopeId) -> Self {
         Self {
@@ -694,6 +756,7 @@ impl FocusScope {
             landmark_order: 0,
             self_focusable: false,
             roving: None,
+            directional_navigation: DirectionalNavigationMode::Disabled,
             key_capture: KeyCapturePolicy::EMPTY,
             shortcut_context: None,
             enabled: true,
@@ -732,6 +795,13 @@ impl FocusScope {
     #[must_use]
     pub const fn with_roving(mut self, roving: RovingPolicy) -> Self {
         self.roving = Some(roving);
+        self
+    }
+
+    /// 设置方向键 2D 空间导航（XYFocus）策略。
+    #[must_use]
+    pub const fn with_directional_navigation(mut self, mode: DirectionalNavigationMode) -> Self {
+        self.directional_navigation = mode;
         self
     }
 
