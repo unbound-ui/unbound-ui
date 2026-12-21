@@ -36,8 +36,13 @@ PASCAL_IDENT_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)\b")
 ALIAS_RE = re.compile(r"\bas\s+([A-Za-z_][A-Za-z0-9_]*)")
 
 
+CFG_TEST_INLINE_MOD_RE = re.compile(r"^\s*#\[cfg\(test\)\]\s*(?:pub\s+)?mod\s+[a-zA-Z0-9_]+\s*\{", re.MULTILINE)
+CFG_TEST_DECL_RE = re.compile(r"^\s*#\[cfg\(test\)\]\s*(?:pub\s+)?mod\s+[a-zA-Z0-9_]+\s*;", re.MULTILINE)
+
+
 def strip_cfg_test(text: str) -> str:
-    m = CFG_TEST_RE.search(text)
+    text = CFG_TEST_DECL_RE.sub("", text)
+    m = CFG_TEST_INLINE_MOD_RE.search(text)
     return text[: m.start()] if m else text
 
 
@@ -45,27 +50,31 @@ def strip_line_comments(text: str) -> str:
     return re.sub(r"//.*", "", text)
 
 
-def collect_exported_symbols(src_dir: Path) -> set[str]:
+WILDCARD_CRATE_RE = re.compile(r"\b(unbound_[a-z0-9_]+)::\*")
+
+
+def collect_exported_symbols(src_dir: Path) -> tuple[set[str], set[str]]:
     lib_rs = src_dir / "lib.rs"
     if not lib_rs.is_file():
-        return set()
+        return set(), set()
 
-    lib_text = strip_cfg_test(lib_rs.read_text(encoding="utf-8"))
     exported: set[str] = set()
-
-    for m in PUB_USE_RE.finditer(lib_text):
-        body = strip_line_comments(m.group(1))
-        for alias in ALIAS_RE.findall(body):
-            exported.add(alias)
-        for ident in PASCAL_IDENT_RE.findall(body):
-            exported.add(ident)
+    wildcard_crates: set[str] = set()
 
     for path in sorted(src_dir.rglob("*.rs")):
         text = strip_cfg_test(path.read_text(encoding="utf-8"))
+        for m in PUB_USE_RE.finditer(text):
+            body = strip_line_comments(m.group(1))
+            for wc in WILDCARD_CRATE_RE.findall(body):
+                wildcard_crates.add(wc)
+            for alias in ALIAS_RE.findall(body):
+                exported.add(alias)
+            for ident in PASCAL_IDENT_RE.findall(body):
+                exported.add(ident)
         for m in LOCAL_PUB_TYPE_RE.finditer(text):
             exported.add(m.group(1))
 
-    return exported
+    return exported, wildcard_crates
 
 
 def scan_facade(root: Path) -> tuple[int, int, list[str]]:
@@ -73,7 +82,7 @@ def scan_facade(root: Path) -> tuple[int, int, list[str]]:
     if not src_dir.is_dir():
         return 0, 0, []
 
-    exported = collect_exported_symbols(src_dir)
+    exported, wildcard_crates = collect_exported_symbols(src_dir)
     scanned_files = 0
     scanned_fns = 0
     missing: dict[tuple[str, str], list[str]] = {}
@@ -98,10 +107,14 @@ def scan_facade(root: Path) -> tuple[int, int, list[str]]:
             sig = fn_m.group(2) + " " + (fn_m.group(3) or "")
             for cm in INLINE_PATH_RE.finditer(sig):
                 crate, ty = cm.group(1), cm.group(2)
-                if ty not in exported:
+                if crate not in wildcard_crates and ty not in exported:
                     missing.setdefault((crate, ty), []).append(f"{rel}:{fn_name}")
             for ident in PASCAL_IDENT_RE.findall(sig):
-                if ident in imported and ident not in exported:
+                if (
+                    ident in imported
+                    and imported[ident] not in wildcard_crates
+                    and ident not in exported
+                ):
                     missing.setdefault((imported[ident], ident), []).append(
                         f"{rel}:{fn_name}"
                     )
@@ -121,13 +134,15 @@ def run_self_test() -> int:
 
         (src / "lib.rs").write_text(
             "pub mod app;\n"
+            "pub mod widgets { pub use unbound_widgets::*; }\n"
             "pub use unbound_math::Color;\n",
             encoding="utf-8",
         )
         (src / "app.rs").write_text(
             "use unbound_math::Color;\n"
+            "use unbound_widgets::WidgetToken;\n"
             "use unbound_icons::MissingIconType;\n\n"
-            "pub fn ok_fn(_c: Color) {}\n"
+            "pub fn ok_fn(_c: Color, _w: WidgetToken) {}\n"
             "pub fn bad_imported(_i: MissingIconType) {}\n"
             "pub fn bad_inline(_x: unbound_layout::MissingLayoutType) {}\n\n"
             "#[cfg(test)]\n"

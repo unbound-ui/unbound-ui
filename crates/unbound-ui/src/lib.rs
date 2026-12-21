@@ -28,7 +28,7 @@ pub mod welcome;
 /// 按域导出的应用运行时与状态管理公开面（`unbound-app`）。
 pub mod app {
     pub use unbound_app::assets::AssetHub;
-    pub use unbound_app::console_capture as console;
+    pub use unbound_app::console_capture::{self as console, ConsoleCaptureConfig};
     pub use unbound_app::control_plane::InspectDiagnostic;
     pub use unbound_app::form::{
         BoundSyncState, FormBindingStore, FormMutator, SyncOutcome, WidgetValue,
@@ -41,7 +41,10 @@ pub mod app {
     };
     pub use unbound_app::{
         AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, LayoutQuery,
-        Propagation, ScrollViewConfig, ViewBuilder, ViewContext,
+        LoadingGateState, LoadingPlaceholder, LoadingTierPolicy, MotionPolicy, PageTransitionFrame,
+        PageTransitionState, PersistedUiStateSnapshot, PopupSizeStore, PromptDecisionRegistry,
+        PromptDecisionStore, Propagation, ReorderLayoutStore, ScrollViewConfig, SemanticRegion,
+        SkeletonDesc, TextHitSpan, TransitionMode, ViewBuilder, ViewContext,
     };
     pub use unbound_app::{
         CompareColorMap, CompareDiffBinding, CompareDiffOp, CompareDiffParams, CompareMode,

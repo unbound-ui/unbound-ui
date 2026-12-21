@@ -29,10 +29,10 @@ pub use persistence::{
 };
 pub use unbound_settings_core::{
     BuiltinModuleId, BuiltinSettingsData, CURRENT_SCHEMA_VERSION, DeadKeyGuard, DeadKeyReport,
-    ExportOptions, ExportRedactionMode, ExportResult, ImportReport, ImportSecretPolicy,
-    ImportStrategy, LoadOutcome, McpSection, McpTransportMode, Migration, MigrationError,
-    MigrationPipeline, MigrationReport, Namespace, PendingSoftRestartChange, ResetLevel,
-    ResetOutcome, ResetRegistry, SettingChange, SettingDefinition, SettingEffectLevel,
+    DiagnosticsSection, ExportOptions, ExportRedactionMode, ExportResult, ImportReport,
+    ImportSecretPolicy, ImportStrategy, LoadOutcome, McpSection, McpTransportMode, Migration,
+    MigrationError, MigrationPipeline, MigrationReport, Namespace, PendingSoftRestartChange,
+    ResetLevel, ResetOutcome, ResetRegistry, SettingChange, SettingDefinition, SettingEffectLevel,
     SettingSchemaRegistry, SettingSurface, SettingValueType, SettingsPatch, SettingsStore,
     StoreError, SubscriptionFilter, SubscriptionId, UnknownFieldEntry, UnknownFieldsReport,
 };
