@@ -240,12 +240,10 @@ impl PathPickerLabels {
         match error {
             PathValidationError::Empty => self.error_empty.clone(),
             PathValidationError::ControlCharacter => self.error_control_character.clone(),
-            PathValidationError::InvalidCharacter(ch) => self
-                .error_invalid_character
-                .replace("{ch}", &ch.to_string()),
+            PathValidationError::InvalidCharacter(ch) => self.fmt_error_invalid_character(*ch),
             PathValidationError::TrailingDotOrSpace => self.error_trailing_dot_or_space.clone(),
             PathValidationError::ReservedDeviceName(name) => {
-                self.error_reserved_device_name.replace("{name}", name)
+                self.fmt_error_reserved_device_name(name)
             }
             PathValidationError::IncompleteDrivePath => self.error_incomplete_drive_path.clone(),
             PathValidationError::IncompleteUncPath => self.error_incomplete_unc_path.clone(),
@@ -255,8 +253,7 @@ impl PathPickerLabels {
             }
             PathValidationError::UnsupportedExtension(exts) => {
                 let formatted = format_extension_list(exts);
-                self.error_unsupported_extension
-                    .replace("{extensions}", &formatted)
+                self.fmt_error_unsupported_extension(&formatted)
             }
         }
     }
@@ -301,8 +298,7 @@ impl PathPickerLabels {
             PathPickerDropRejection::RequiresFile => self.drop_reject_requires_file.clone(),
             PathPickerDropRejection::UnsupportedExtension(exts) => {
                 let formatted = format_extension_list(exts);
-                self.drop_reject_unsupported_extension
-                    .replace("{extensions}", &formatted)
+                self.fmt_drop_reject_unsupported_extension(&formatted)
             }
             PathPickerDropRejection::NonLocalPayload => self.drop_reject_non_local.clone(),
         }

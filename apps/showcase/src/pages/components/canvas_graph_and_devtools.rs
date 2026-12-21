@@ -1,6 +1,7 @@
 //! `canvas_graph_and_devtools` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
+use crate::demo_i18n::DemoLocaleExt as _;
 use std::sync::Arc;
 use unbound_input::HitRegion;
 use unbound_math::{Color, Rect, Vec2};
@@ -411,7 +412,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
         format!(
             "{} • {}",
             id.module_name(),
-            ctx.state.locale.pick("Editing", "编辑中")
+            ctx.state.locale.demo_pick("Editing", "编辑中")
         )
     } else {
         id.module_name().to_owned()

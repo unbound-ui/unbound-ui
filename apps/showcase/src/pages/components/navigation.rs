@@ -1,6 +1,7 @@
 //! `navigation` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
+use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
 use unbound_app::{ContentPageSpec, ContentTransitionHostDesc, MountPolicy};
 use unbound_icons::{FluentIcon, IconSource};
@@ -512,29 +513,29 @@ fn render_navigation_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         let locale = ctx.state.locale;
         let (title, subtitle): (&str, &str) = match page_idx {
             1 => (
-                locale.pick("Active Sessions", "活跃会话"),
-                locale.pick(
+                locale.demo_pick("Active Sessions", "活跃会话"),
+                locale.demo_pick(
                     "3 active GPU render sessions connected to this workspace.",
                     "当前工作区已连接 3 个活跃 GPU 渲染会话。",
                 ),
             ),
             2 => (
-                locale.pick("Analytics Overview", "分析概览"),
-                locale.pick(
+                locale.demo_pick("Analytics Overview", "分析概览"),
+                locale.demo_pick(
                     "Layout, text shaping, and draw call metrics from the last build.",
                     "来自最近一次构建的布局、文本塑形与绘制调用指标。",
                 ),
             ),
             3 => (
-                locale.pick("Account & Profile", "账户与偏好"),
-                locale.pick(
+                locale.demo_pick("Account & Profile", "账户与偏好"),
+                locale.demo_pick(
                     "Manage workspace sync, theme presets, and accessibility options.",
                     "管理工作区同步、主题预设与无障碍选项。",
                 ),
             ),
             _ => (
-                locale.pick("Workspace Home", "工作区主页"),
-                locale.pick(
+                locale.demo_pick("Workspace Home", "工作区主页"),
+                locale.demo_pick(
                     "Select items in the navigation pane or switch Top / Left pane modes.",
                     "点击导航栏切换页面，或切换 Top / Left 窗格模式观察方向自适应转场。",
                 ),
@@ -570,7 +571,7 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     let active_title = title_refs.get(active).copied().unwrap_or("Tab");
     let status = format!(
         "{active_title} · {count} {}",
-        ctx.state.locale.pick("tabs", "个标签")
+        ctx.state.locale.demo_pick("tabs", "个标签")
     );
     let (stage, node, state) = begin_stage(ctx, id, Some(&status));
 
@@ -699,35 +700,35 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     };
     let (card_title, card_sub) = match active_title {
         "One" => (
-            locale.pick("Tab One — Dashboard", "标签 One — 概览面板"),
-            locale.pick(
+            locale.demo_pick("Tab One — Dashboard", "标签 One — 概览面板"),
+            locale.demo_pick(
                 "Primary workspace summary with pinned metrics and quick actions.",
                 "主工作区概览，展示关键指标与常用快捷操作。",
             ),
         ),
         "Two" => (
-            locale.pick("Tab Two — Activity Log", "标签 Two — 活动日志"),
-            locale.pick(
+            locale.demo_pick("Tab Two — Activity Log", "标签 Two — 活动日志"),
+            locale.demo_pick(
                 "Chronological stream of build events, warnings, and shader reloads.",
                 "按时间顺序展示构建事件、告警与着色器热重载记录。",
             ),
         ),
         "Three" => (
-            locale.pick("Tab Three — Configuration", "标签 Three — 项目配置"),
-            locale.pick(
+            locale.demo_pick("Tab Three — Configuration", "标签 Three — 项目配置"),
+            locale.demo_pick(
                 "Workspace flags, feature toggles, and target backend overrides.",
                 "工作区开关、特性标记与目标后端覆盖项。",
             ),
         ),
         _ => (
-            locale.pick("Dynamic Tab Document", "动态新建标签页"),
-            locale.pick(
+            locale.demo_pick("Dynamic Tab Document", "动态新建标签页"),
+            locale.demo_pick(
                 "Newly added tab created interactively via the + button.",
                 "通过 + 按钮动态创建的交互标签页。",
             ),
         ),
     };
-    let tip = locale.pick(
+    let tip = locale.demo_pick(
         "Tip: Hover a tab (400ms) for live preview · Slide across tabs for 0ms switch · Click + / × to add or close",
         "提示：悬停标签 400ms 查看实时预览卡 · 同组滑动零延迟切换 · 点击 + / × 新增或关闭标签",
     );
@@ -756,12 +757,12 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         card_title,
         card_sub,
         &[
-            (locale.pick("Active Tab", "当前标签"), active_title),
-            (locale.pick("Position", "位置"), &tab_num),
-            (locale.pick("Chrome Style", "外观样式"), style_str),
-            (locale.pick("Transition", "转场模式"), &transition_summary),
+            (locale.demo_pick("Active Tab", "当前标签"), active_title),
+            (locale.demo_pick("Position", "位置"), &tab_num),
+            (locale.demo_pick("Chrome Style", "外观样式"), style_str),
+            (locale.demo_pick("Transition", "转场模式"), &transition_summary),
             (
-                locale.pick("MountPolicy", "保活策略"),
+                locale.demo_pick("MountPolicy", "保活策略"),
                 effective_policy_mode,
             ),
         ],
@@ -828,32 +829,32 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
                 let resolved_media = ctx.state.sandbox.tab_hover_preview_media.get();
                 let (live_title, live_summary, live_icon) = match preview_title {
                     "One" => (
-                        locale.pick("Tab One — Dashboard", "标签 One — 概览面板"),
-                        locale.pick(
+                        locale.demo_pick("Tab One — Dashboard", "标签 One — 概览面板"),
+                        locale.demo_pick(
                             "Primary workspace summary with pinned metrics and quick actions.",
                             "主工作区概览，展示关键指标与常用快捷操作。",
                         ),
                         FluentIcon::Grid,
                     ),
                     "Two" => (
-                        locale.pick("Tab Two — Activity Log", "标签 Two — 活动日志"),
-                        locale.pick(
+                        locale.demo_pick("Tab Two — Activity Log", "标签 Two — 活动日志"),
+                        locale.demo_pick(
                             "Chronological stream of build events, warnings, and shader reloads.",
                             "按时间顺序展示构建事件、告警与着色器热重载记录。",
                         ),
                         FluentIcon::Bolt,
                     ),
                     "Three" => (
-                        locale.pick("Tab Three — Configuration", "标签 Three — 项目配置"),
-                        locale.pick(
+                        locale.demo_pick("Tab Three — Configuration", "标签 Three — 项目配置"),
+                        locale.demo_pick(
                             "Workspace flags, feature toggles, and target backend overrides.",
                             "工作区开关、特性标记与目标后端覆盖项。",
                         ),
                         FluentIcon::Sliders,
                     ),
                     _ => (
-                        locale.pick("Dynamic Tab Document", "动态新建标签页"),
-                        locale.pick(
+                        locale.demo_pick("Dynamic Tab Document", "动态新建标签页"),
+                        locale.demo_pick(
                             "Live interactive tab created via the + button.",
                             "通过 + 按钮动态创建的真实交互标签页。",
                         ),
@@ -863,17 +864,17 @@ fn render_tab_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
                 let badge = match resolved_media {
                     TabPreviewMedia::WarmSnapshot { .. } => {
                         if preview_idx == active {
-                            locale.pick("Live", "实时预览")
+                            locale.demo_pick("Live", "实时预览")
                         } else {
-                            locale.pick("Cached", "热快照")
+                            locale.demo_pick("Cached", "热快照")
                         }
                     }
-                    TabPreviewMedia::StaticSdrTexture { .. } => locale.pick("SDR", "静态预览"),
+                    TabPreviewMedia::StaticSdrTexture { .. } => locale.demo_pick("SDR", "静态预览"),
                     TabPreviewMedia::MetadataFallback => {
                         if preview_idx == active {
-                            locale.pick("Active", "当前激活")
+                            locale.demo_pick("Active", "当前激活")
                         } else {
-                            locale.pick("Metadata", "元数据卡")
+                            locale.demo_pick("Metadata", "元数据卡")
                         }
                     }
                 };
@@ -978,8 +979,8 @@ fn render_pivot(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     let locale = ctx.state.locale;
     let (title, subtitle, rows): (&str, &str, &[(&str, &str)]) = match selected {
         1 => (
-            locale.pick("Recent Activity", "近期活动"),
-            locale.pick(
+            locale.demo_pick("Recent Activity", "近期活动"),
+            locale.demo_pick(
                 "Latest commits, shader rebuilds, and visual parity runs.",
                 "最新提交、着色器重编译与视觉一致性校验记录。",
             ),
@@ -989,8 +990,8 @@ fn render_pivot(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             ],
         ),
         2 => (
-            locale.pick("Pivot Preferences", "枢轴视图设置"),
-            locale.pick(
+            locale.demo_pick("Pivot Preferences", "枢轴视图设置"),
+            locale.demo_pick(
                 "Customize section spacing, indicator weight, and focus behavior.",
                 "调整分组间距、底部指示条粗细与键盘焦点行为。",
             ),
@@ -1000,8 +1001,8 @@ fn render_pivot(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             ],
         ),
         _ => (
-            locale.pick("Project Overview", "项目总览"),
-            locale.pick(
+            locale.demo_pick("Project Overview", "项目总览"),
+            locale.demo_pick(
                 "High-level summary for the currently selected Pivot section.",
                 "当前选中 Pivot 分组的概览摘要内容。",
             ),
@@ -1086,8 +1087,8 @@ fn render_breadcrumb_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     let locale = ctx.state.locale;
     let (title, subtitle, rows): (&str, &str, &[(&str, &str)]) = match selected {
         0 => (
-            locale.pick("Directory: Root", "目录：Root"),
-            locale.pick(
+            locale.demo_pick("Directory: Root", "目录：Root"),
+            locale.demo_pick(
                 "Repository root containing workspace manifest and source folders.",
                 "仓库根目录，包含工作区清单与源码目录。",
             ),
@@ -1097,16 +1098,16 @@ fn render_breadcrumb_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             ],
         ),
         1 => (
-            locale.pick("Directory: Root / src", "目录：Root / src"),
-            locale.pick(
+            locale.demo_pick("Directory: Root / src", "目录：Root / src"),
+            locale.demo_pick(
                 "Application crate source modules and entry points.",
                 "应用 crate 源码模块与入口文件。",
             ),
             &[("main.rs", "Entry point"), ("state.rs", "App state")],
         ),
         _ => (
-            locale.pick("File: main.rs", "文件：main.rs"),
-            locale.pick(
+            locale.demo_pick("File: main.rs", "文件：main.rs"),
+            locale.demo_pick(
                 "Executable entry module bootstrapping window and event loop.",
                 "引导窗口创建与事件循环的可执行入口模块。",
             ),
@@ -1119,7 +1120,7 @@ fn render_breadcrumb_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         title,
         subtitle,
         rows,
-        Some(locale.pick(
+        Some(locale.demo_pick(
             "Tip: Click any breadcrumb segment to inspect that hierarchy level.",
             "提示：点击任意面包屑节点即可切换并查看对应层级内容。",
         )),
@@ -1180,33 +1181,33 @@ fn render_selector_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     );
     let locale = ctx.state.locale;
     let last_state = if disable_last {
-        locale.pick("Disabled", "已禁用")
+        locale.demo_pick("Disabled", "已禁用")
     } else {
-        locale.pick("Enabled", "可用")
+        locale.demo_pick("Enabled", "可用")
     };
     let width_label = if compact {
-        locale.pick("Compact (220px)", "紧凑 (220px)")
+        locale.demo_pick("Compact (220px)", "紧凑 (220px)")
     } else {
-        locale.pick("Standard (320px)", "标准 (320px)")
+        locale.demo_pick("Standard (320px)", "标准 (320px)")
     };
     let (title, subtitle) = match selected {
         1 => (
-            locale.pick("Selection: Two", "当前选中：Two"),
-            locale.pick(
+            locale.demo_pick("Selection: Two", "当前选中：Two"),
+            locale.demo_pick(
                 "Showing filtered items matching segment Two.",
                 "展示与分段 Two 匹配的过滤内容。",
             ),
         ),
         2 => (
-            locale.pick("Selection: Three", "当前选中：Three"),
-            locale.pick(
+            locale.demo_pick("Selection: Three", "当前选中：Three"),
+            locale.demo_pick(
                 "Showing filtered items matching segment Three.",
                 "展示与分段 Three 匹配的过滤内容。",
             ),
         ),
         _ => (
-            locale.pick("Selection: One", "当前选中：One"),
-            locale.pick(
+            locale.demo_pick("Selection: One", "当前选中：One"),
+            locale.demo_pick(
                 "Showing filtered items matching segment One.",
                 "展示与分段 One 匹配的过滤内容。",
             ),
@@ -1218,8 +1219,8 @@ fn render_selector_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         title,
         subtitle,
         &[
-            (locale.pick("Layout Width", "条带宽度"), width_label),
-            (locale.pick("Third Item", "第三项状态"), last_state),
+            (locale.demo_pick("Layout Width", "条带宽度"), width_label),
+            (locale.demo_pick("Third Item", "第三项状态"), last_state),
         ],
         None,
     );
@@ -1306,19 +1307,19 @@ fn render_pips_pager(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     };
     let card_title = format!(
         "{} {current_page} / {total_pages}",
-        locale.pick("Page", "第")
+        locale.demo_pick("Page", "第")
     );
     draw_detail_card(
         ctx,
         content_r,
         &card_title,
-        locale.pick(
+        locale.demo_pick(
             "Use the pager buttons to step through paginated items.",
             "点击上方页码或前后翻页按钮浏览分页数据。",
         ),
         &[
-            (locale.pick("Visible Items", "当前条目范围"), &range_str),
-            (locale.pick("Display Style", "显示样式"), style_name),
+            (locale.demo_pick("Visible Items", "当前条目范围"), &range_str),
+            (locale.demo_pick("Display Style", "显示样式"), style_name),
         ],
         None,
     );
@@ -1343,9 +1344,9 @@ fn render_address_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
 
     let locale = ctx.state.locale;
     let mode_tag = if raw_editing {
-        locale.pick("Edit Mode", "编辑模式")
+        locale.demo_pick("Edit Mode", "编辑模式")
     } else {
-        locale.pick("Breadcrumb Mode", "面包屑模式")
+        locale.demo_pick("Breadcrumb Mode", "面包屑模式")
     };
     let header_status = format!("{mode_tag} · {}/{}", history_pos + 1, history_len);
     let (stage, node, state) = begin_stage(ctx, id, Some(&header_status));
@@ -1488,9 +1489,9 @@ fn render_address_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         );
 
         let path_line = if editing {
-            format!("{} {edit_text}", locale.pick("Editing:", "编辑中："))
+            format!("{} {edit_text}", locale.demo_pick("Editing:", "编辑中："))
         } else {
-            format!("{} {full_path}", locale.pick("Path:", "当前路径："))
+            format!("{} {full_path}", locale.demo_pick("Path:", "当前路径："))
         };
         ctx.canvas.text_elided(
             &path_line,
@@ -1507,21 +1508,21 @@ fn render_address_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             y += 6.0;
             let history_text = format!(
                 "{} {} / {}  ·  {} {}",
-                locale.pick("History", "历史位置"),
+                locale.demo_pick("History", "历史位置"),
                 history_pos + 1,
                 history_len,
-                locale.pick("Depth", "层级"),
+                locale.demo_pick("Depth", "层级"),
                 segments.len()
             );
             let refresh_text = format!(
                 "{}: {refresh_count}  ·  {}{}{}",
-                locale.pick("Refreshes", "刷新次数"),
+                locale.demo_pick("Refreshes", "刷新次数"),
                 if can_go_back { "← " } else { "" },
                 if can_go_forward { "→ " } else { "" },
                 if can_go_up {
                     "↑"
                 } else {
-                    locale.pick("Root", "根目录")
+                    locale.demo_pick("Root", "根目录")
                 }
             );
             let left_w = (inner_w * 0.52).max(80.0);
@@ -1551,7 +1552,7 @@ fn render_address_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
 
         let tip_y = status_r.max().y - 24.0;
         if tip_y >= y - 2.0 {
-            let tip = locale.pick(
+            let tip = locale.demo_pick(
                 "Click a crumb to jump · Click empty space to type path & Enter (Esc cancels) · Use ← → ↑ ↻",
                 "点击面包屑跳转层级 · 点击空白处输入路径并回车（Esc 取消）· 使用左侧 ← → ↑ ↻ 导航",
             );
@@ -1649,20 +1650,20 @@ fn render_title_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     let body_r = Rect::new(stage.origin.x, body_y, stage.size.x, body_h);
     let locale = ctx.state.locale;
     let win_state = if maximized {
-        locale.pick("Maximized", "已最大化")
+        locale.demo_pick("Maximized", "已最大化")
     } else {
-        locale.pick("Normal", "正常窗口")
+        locale.demo_pick("Normal", "正常窗口")
     };
     let body_desc = match knob_index(ctx, 2) {
-        1 => locale.pick(
+        1 => locale.demo_pick(
             "Click caption buttons above to inspect live state feedback, or launch the real Window Chrome demo.",
             "点击上方标题栏与三键查看实时状态反馈，或启动真实标题栏与材质独立窗口。",
         ),
-        2 => locale.pick(
+        2 => locale.demo_pick(
             "Settings window surface anchored directly beneath the custom TitleBar.",
             "紧贴自定义标题栏下方的设置窗口主体区域。",
         ),
-        _ => locale.pick(
+        _ => locale.demo_pick(
             "Click drag area or Minimize / Maximize / Close above, or open the real Window Chrome window.",
             "点击上方拖拽区或最小化/最大化/关闭三键查看实时反馈，或打开真实标题栏与材质窗口。",
         ),
@@ -1673,8 +1674,8 @@ fn render_title_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         title,
         body_desc,
         &[
-            (locale.pick("Last Action", "最近动作"), last_action),
-            (locale.pick("Window State", "窗口状态"), win_state),
+            (locale.demo_pick("Last Action", "最近动作"), last_action),
+            (locale.demo_pick("Window State", "窗口状态"), win_state),
         ],
         None,
     );
@@ -1687,7 +1688,7 @@ fn render_title_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         ctx.canvas,
         launch_node,
         launch_r,
-        locale.pick("Launch Window Chrome Demo", "启动标题栏与材质窗口"),
+        locale.demo_pick("Launch Window Chrome Demo", "启动标题栏与材质窗口"),
         ButtonVariant::Primary,
         true,
     );
@@ -1755,13 +1756,13 @@ fn render_step_bar_wizard(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         let pct = ((active_step + 1) * 100) / steps.len();
         let left_label = format!(
             "{} {} / {} — {step_name}",
-            locale.pick("Current Step", "当前步骤"),
+            locale.demo_pick("Current Step", "当前步骤"),
             active_step + 1,
             steps.len()
         );
         let right_label = format!(
             "{}: {completed}  ·  {pct}%",
-            locale.pick("Completed", "已完成")
+            locale.demo_pick("Completed", "已完成")
         );
 
         let text_y = summary_r.origin.y + 12.0;

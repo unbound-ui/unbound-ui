@@ -4,8 +4,9 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rustc_hash::FxHashMap;
+use unbound_i18n::Locale;
 use unbound_devtools::{
-    BoxModelMetrics, ConsoleLevel, ConsoleSource, DevToolsConsoleEntry, DevToolsLocale,
+    BoxModelMetrics, ConsoleLevel, ConsoleSource, DevToolsConsoleEntry,
     DevToolsNodeItem, DevToolsPanel, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState,
     DevToolsTab, StyleProperty, StylePropertyGroup, VramVisibleRowKind,
     compute_detail_content_height, resolve_vram_visible_rows,
@@ -267,7 +268,7 @@ fn devtools_four_panels_all_six_shuangpin_schemes_switch_immediately() {
         prev_epoch = cur_epoch;
 
         let mut state = DevToolsState::new();
-        state.locale = DevToolsLocale::EnUs;
+        state.locale = Locale::EnUs;
 
         // 1. DOM 树：新方案立即命中对应节点并拒绝旧方案。
         state.search_edit.set_text(surface_code.to_owned());

@@ -1,0 +1,13 @@
+# ReorderMenuLabels (ja-JP) — managed by unbound-i18n-codegen
+
+insert_separator_above = "上に区切り線を挿入"
+insert_separator_below = "下に区切り線を挿入"
+move_into_new_group = "新しいグループへ移動"
+remove_from_group = "グループから外す"
+new_group = "新しいグループ"
+add_separator = "区切り線を追加"
+rename_group = "グループ名を変更"
+ungroup = "グループ解除"
+delete_separator = "区切り線を削除"
+reset_to_default = "既定の順序に戻す"
+default_group_title = "新しいグループ"

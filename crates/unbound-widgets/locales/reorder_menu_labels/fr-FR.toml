@@ -1,0 +1,13 @@
+# ReorderMenuLabels (fr-FR) — managed by unbound-i18n-codegen
+
+insert_separator_above = "Insérer un séparateur au-dessus"
+insert_separator_below = "Insérer un séparateur en dessous"
+move_into_new_group = "Déplacer dans un nouveau groupe"
+remove_from_group = "Retirer du groupe"
+new_group = "Nouveau groupe"
+add_separator = "Ajouter un séparateur"
+rename_group = "Renommer le groupe"
+ungroup = "Dissocier le groupe"
+delete_separator = "Supprimer le séparateur"
+reset_to_default = "Rétablir l'ordre par défaut"
+default_group_title = "Nouveau groupe"

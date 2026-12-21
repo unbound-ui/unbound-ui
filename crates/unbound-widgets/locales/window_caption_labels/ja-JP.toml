@@ -1,0 +1,6 @@
+# WindowCaptionLabels (ja-JP) — managed by unbound-i18n-codegen
+
+minimize = "ウィンドウを最小化"
+maximize = "ウィンドウを最大化"
+restore = "ウィンドウを元に戻す"
+close = "ウィンドウを閉じる"

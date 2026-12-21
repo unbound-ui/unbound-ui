@@ -1,9 +1,10 @@
 //! `DevToolsPanel::Console` 纯 UI 发射器回归测试。
 
 use std::sync::Arc;
+use unbound_i18n::Locale;
 use unbound_devtools::{
     ConsoleLevel, ConsoleSource, ConsoleSourceFilter, DevToolsConsoleEntry, DevToolsConsoleStats,
-    DevToolsHitTarget, DevToolsLocale, DevToolsPanel, DevToolsSnapshot, DevToolsState,
+    DevToolsHitTarget, DevToolsPanel, DevToolsSnapshot, DevToolsState,
     DevToolsStrings, decode_devtools_key, devtools_console_clear_key,
     devtools_console_copy_all_key, devtools_console_follow_tail_key,
     devtools_console_level_chip_key, devtools_console_row_key, devtools_console_scroll_key,
@@ -114,8 +115,8 @@ fn devtools_panel_console_keys_roundtrip_and_bilingual_strings() {
     }
 
     // 2. 双语 `DevToolsStrings`（en-US / zh-CN）Console 相关文案全量非空且有本地化差异。
-    let en = DevToolsStrings::for_locale(DevToolsLocale::EnUs);
-    let zh = DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
+    let en = &DevToolsStrings::for_locale(Locale::EnUs);
+    let zh = &DevToolsStrings::for_locale(Locale::ZhCn);
     for s in [en, zh] {
         assert!(!s.panel_console.is_empty());
         assert!(!s.console_clear.is_empty());

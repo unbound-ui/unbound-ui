@@ -1,6 +1,7 @@
 //! 动效、无障碍、遥测与设置。
 //! lang-allow: pinyin/Shuangpin demo page; Chinese queries and IME labels are the subject
 
+use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
 use unbound_app::{CollapsibleSplitConfig, compute_collapsible_split_geometry};
 use unbound_icons::FluentIcon;
@@ -250,9 +251,9 @@ pub fn springs(ctx: &mut DemoCtx<'_, '_>, easing: bool) {
         ctx.part(1),
         toggle,
         if ctx.state.demo.spring_high {
-            locale.pick("Target A", "切换至目标 A")
+            locale.demo_pick("Target A", "切换至目标 A")
         } else {
-            locale.pick("Target B", "切换至目标 B")
+            locale.demo_pick("Target B", "切换至目标 B")
         },
         ButtonVariant::Secondary,
         true,
@@ -261,7 +262,7 @@ pub fn springs(ctx: &mut DemoCtx<'_, '_>, easing: bool) {
         ctx.canvas,
         ctx.part(2),
         replay,
-        locale.pick("Replay", "重播"),
+        locale.demo_pick("Replay", "重播"),
         ButtonVariant::Subtle,
         true,
     );
@@ -309,7 +310,7 @@ fn easing_page(ctx: &mut DemoCtx<'_, '_>) {
     let node = ctx.part(1);
     let control = ctx.canvas.control_state(node, false, false);
     let mut desc = CurveEditorDesc::new(plot);
-    desc.label = ctx.state.locale.pick("Easing curve", "缓动曲线").to_owned();
+    desc.label = ctx.state.locale.demo_pick("Easing curve", "缓动曲线").to_owned();
     let output = emit_curve_editor(node, &desc, &ctx.state.demo.curve_editor, control);
     ctx.canvas
         .widget_output(WidgetCatalogId::CurveEditor, node, &output);
@@ -342,9 +343,9 @@ pub fn a11y(ctx: &mut DemoCtx<'_, '_>, focus_rings: bool) {
     let focus_visible = ctx.knob_on(0);
     let locale = ctx.state.locale;
     let labels = [
-        locale.pick("Save", "保存"),
-        locale.pick("Cancel", "取消"),
-        locale.pick("Delete", "删除"),
+        locale.demo_pick("Save", "保存"),
+        locale.demo_pick("Cancel", "取消"),
+        locale.demo_pick("Delete", "删除"),
     ];
     let left = Rect::new(
         rect.origin.x + 16.0,
@@ -394,7 +395,7 @@ pub fn a11y(ctx: &mut DemoCtx<'_, '_>, focus_rings: bool) {
         ctx.control(10 + index as u16, button, Role::Button, label, selected);
     }
     ctx.canvas.text(
-        locale.pick(
+        locale.demo_pick(
             "Tab / Shift+Tab moves focus · Enter activates",
             "Tab / Shift+Tab 移动焦点 · Enter 触发激活",
         ),
@@ -414,7 +415,7 @@ pub fn a11y(ctx: &mut DemoCtx<'_, '_>, focus_rings: bool) {
     ctx.canvas
         .rect(tree, 8.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
     ctx.canvas.text(
-        locale.pick("Semantics tree", "无障碍语义树"),
+        locale.demo_pick("Semantics tree", "无障碍语义树"),
         Rect::new(
             tree.origin.x + 12.0,
             tree.origin.y + 8.0,
@@ -551,7 +552,7 @@ fn focus_ring_page(ctx: &mut DemoCtx<'_, '_>) {
         );
     }
     ctx.canvas.text(
-        ctx.state.locale.pick(
+        ctx.state.locale.demo_pick(
             "focus ring · 2 px offset · never shifts layout",
             "焦点环 · 2 px 外扩偏移 · 绝不引起布局抖动",
         ),
@@ -698,7 +699,7 @@ pub fn fps_limit_bar(ctx: &mut DemoCtx<'_, '_>) {
             chip,
             accesskit::Role::Button,
             if *label == "0" {
-                state.locale.pick("Unlimited frame rate", "无限制帧率")
+                state.locale.demo_pick("Unlimited frame rate", "无限制帧率")
             } else {
                 label
             },
@@ -731,12 +732,12 @@ pub fn fps_limit_bar(ctx: &mut DemoCtx<'_, '_>) {
         let text = if focused {
             buffer
         } else if state.fps_limit == 0 {
-            state.locale.pick("uncapped", "无限制")
+            state.locale.demo_pick("uncapped", "无限制")
         } else {
             ""
         };
         let display = if text.is_empty() {
-            state.locale.pick(
+            state.locale.demo_pick(
                 "Custom FPS (min 60, 0 = ∞)",
                 "自定义 FPS（最低 60，0 = 无限制）",
             )
@@ -819,7 +820,7 @@ pub fn fps_limit_bar(ctx: &mut DemoCtx<'_, '_>) {
             30,
             field,
             accesskit::Role::TextInput,
-            state.locale.pick(
+            state.locale.demo_pick(
                 "Custom FPS limit, minimum 60, 0 is unlimited",
                 "自定义帧率上限，最低 60，0 表示无限制",
             ),
@@ -892,9 +893,9 @@ fn frame_graph(ctx: &mut DemoCtx<'_, '_>) {
     let locale = ctx.state.locale;
     ctx.canvas.text(
         match metric {
-            1 => locale.pick("upload bytes / frame", "每帧上传字节数"),
-            2 => locale.pick("draw calls / frame", "每帧绘制调用数"),
-            _ => locale.pick("frame time · rolling window", "帧耗时 · 滚动窗口"),
+            1 => locale.demo_pick("upload bytes / frame", "每帧上传字节数"),
+            2 => locale.demo_pick("draw calls / frame", "每帧绘制调用数"),
+            _ => locale.demo_pick("frame time · rolling window", "帧耗时 · 滚动窗口"),
         },
         Rect::new(
             plot.origin.x + 12.0,
@@ -961,43 +962,43 @@ pub fn about(ctx: &mut DemoCtx<'_, '_>) {
     let locale = ctx.state.locale;
     let facts = [
         (
-            locale.pick("Renderer", "渲染器"),
-            locale.pick(
+            locale.demo_pick("Renderer", "渲染器"),
+            locale.demo_pick(
                 "Vulkan 1.3 · uber shader · 4 draw calls",
                 "Vulkan 1.3 · 统一超级着色器 · 4 次绘制调用",
             ),
         ),
         (
-            locale.pick("Text", "文本管线"),
-            locale.pick(
+            locale.demo_pick("Text", "文本管线"),
+            locale.demo_pick(
                 "MTSDF 512² atlas · CJK fallback",
                 "MTSDF 512² 字形图集 · 中日韩字体回退",
             ),
         ),
         (
-            locale.pick("Layout", "布局引擎"),
-            locale.pick(
+            locale.demo_pick("Layout", "布局引擎"),
+            locale.demo_pick(
                 "Taffy flex + grid · measure cache",
                 "Taffy 弹性 + 网格布局 · 测量缓存",
             ),
         ),
         (
-            locale.pick("World", "世界与虚拟化"),
-            locale.pick(
+            locale.demo_pick("World", "世界与虚拟化"),
+            locale.demo_pick(
                 "DOD archetypes · quadtree virtualization",
                 "DOD 数据原型 · 四叉树空间虚拟化",
             ),
         ),
         (
-            locale.pick("Platform", "平台层"),
-            locale.pick(
+            locale.demo_pick("Platform", "平台层"),
+            locale.demo_pick(
                 "Windows 11 · custom title bar · DPI aware",
                 "Windows 11 · 自定义标题栏 · DPI 感知",
             ),
         ),
         (
-            locale.pick("Verifier", "无头校验器"),
-            locale.pick(
+            locale.demo_pick("Verifier", "无头校验器"),
+            locale.demo_pick(
                 "unbound-headless · rules + golden screenshots",
                 "unbound-headless · 几何规则 + 基准截图",
             ),
@@ -1153,7 +1154,7 @@ pub fn pinyin_engine(ctx: &mut DemoCtx<'_, '_>) {
             AlignY::Center,
         );
         ctx.canvas.text(
-            &format!("{} {score}", locale.pick("Score", "得分")),
+            &format!("{} {score}", locale.demo_pick("Score", "得分")),
             Rect::new(row_r.max().x - 92.0, y + 9.0, 80.0, 20.0),
             12.0,
             palette.text_muted,
@@ -1176,25 +1177,25 @@ pub fn collapsible_pane(ctx: &mut DemoCtx<'_, '_>) {
     let buttons = [
         (
             1u16,
-            locale.pick("Toggle", "切换反相"),
+            locale.demo_pick("Toggle", "切换反相"),
             ButtonVariant::Primary,
             96.0,
         ),
         (
             2u16,
-            locale.pick("Appear", "入场"),
+            locale.demo_pick("Appear", "入场"),
             ButtonVariant::Secondary,
             88.0,
         ),
         (
             3u16,
-            locale.pick("Expand", "展开"),
+            locale.demo_pick("Expand", "展开"),
             ButtonVariant::Secondary,
             88.0,
         ),
         (
             4u16,
-            locale.pick("Collapse", "折叠"),
+            locale.demo_pick("Collapse", "折叠"),
             ButtonVariant::Secondary,
             92.0,
         ),
@@ -1420,7 +1421,7 @@ pub fn icon_motion_link(ctx: &mut DemoCtx<'_, '_>) {
     let text_x = icon_r.max().x + 16.0;
     let text_w = (rect.size.x - 280.0).max(120.0);
     ctx.canvas.text(
-        ctx.state.locale.pick(
+        ctx.state.locale.demo_pick(
             "Icon Motion Showcase (Restraint Levels · Animated Rigs · 50-Row List · Redraw Overlay)",
             "图标交互微动效专题区（动效层级对照 · 8 款专属动画图标 · 50 行列表演示 · 重绘提示）",
         ),
@@ -1431,7 +1432,7 @@ pub fn icon_motion_link(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
     ctx.canvas.text(
-        ctx.state.locale.pick(
+        ctx.state.locale.demo_pick(
             "Explore 1.0x/0.25x/0.05x slow-motion, PasswordBox & ColumnHeaderBar benchmarks, and reduced_motion switches on the Icons page.",
             "前往 Icons 页体验 1.0x/0.25x/0.05x 实时慢放、PasswordBox 与列头排序标杆、及无障碍策略即时切换。",
         ),
@@ -1453,7 +1454,7 @@ pub fn icon_motion_link(ctx: &mut DemoCtx<'_, '_>) {
         btn_r,
         ctx.state
             .locale
-            .pick("Open Icons -> Icon Motion", "前往 Icons 图标动效区"),
+            .demo_pick("Open Icons -> Icon Motion", "前往 Icons 图标动效区"),
         ButtonVariant::Primary,
         true,
     );
@@ -1476,9 +1477,9 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
         (
             1u16,
             if demo.popup_open {
-                locale.pick("Close Popup", "关闭浮层")
+                locale.demo_pick("Close Popup", "关闭浮层")
             } else {
-                locale.pick("Reopen Popup", "重开浮层")
+                locale.demo_pick("Reopen Popup", "重开浮层")
             },
             ButtonVariant::Primary,
             106.0,
@@ -1486,9 +1487,9 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
         (
             2u16,
             if demo.modal_dropdown_open {
-                locale.pick("Modal Menu: ON", "模态下拉: 开")
+                locale.demo_pick("Modal Menu: ON", "模态下拉: 开")
             } else {
-                locale.pick("Modal Menu: OFF", "模态下拉: 关")
+                locale.demo_pick("Modal Menu: OFF", "模态下拉: 关")
             },
             ButtonVariant::Secondary,
             116.0,
@@ -1496,28 +1497,28 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
         (
             3u16,
             if demo.split_vertical {
-                locale.pick("Axis: Vertical", "方向: 垂直")
+                locale.demo_pick("Axis: Vertical", "方向: 垂直")
             } else {
-                locale.pick("Axis: Horizontal", "方向: 水平")
+                locale.demo_pick("Axis: Horizontal", "方向: 水平")
             },
             ButtonVariant::Secondary,
             112.0,
         ),
         (
             4u16,
-            locale.pick("+ Pane", "+ 分栏"),
+            locale.demo_pick("+ Pane", "+ 分栏"),
             ButtonVariant::Secondary,
             74.0,
         ),
         (
             5u16,
-            locale.pick("- Pane", "- 分栏"),
+            locale.demo_pick("- Pane", "- 分栏"),
             ButtonVariant::Secondary,
             74.0,
         ),
         (
             6u16,
-            locale.pick("Reorder", "重排"),
+            locale.demo_pick("Reorder", "重排"),
             ButtonVariant::Secondary,
             78.0,
         ),
@@ -1538,18 +1539,18 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
     let row2_y = row1_y + btn_h + 6.0;
     let mut bx2 = rect.origin.x + 14.0;
     let ghost_label = match demo.ghost_policy {
-        GhostPolicy::Snapshot => locale.pick("Ghost: Snapshot", "Ghost: 快照"),
-        GhostPolicy::ShellPlaceholder => locale.pick("Ghost: ShellFade", "Ghost: 壳层占位"),
-        GhostPolicy::Suppress => locale.pick("Ghost: Suppress", "Ghost: 抑制瞬切"),
+        GhostPolicy::Snapshot => locale.demo_pick("Ghost: Snapshot", "Ghost: 快照"),
+        GhostPolicy::ShellPlaceholder => locale.demo_pick("Ghost: ShellFade", "Ghost: 壳层占位"),
+        GhostPolicy::Suppress => locale.demo_pick("Ghost: Suppress", "Ghost: 抑制瞬切"),
     };
     let row2_btns = [
         (7u16, ghost_label, 128.0, true),
         (
             8u16,
             if demo.disable_movement {
-                locale.pick("Move: OFF", "位移: 关")
+                locale.demo_pick("Move: OFF", "位移: 关")
             } else {
-                locale.pick("Move: ON", "位移: 开")
+                locale.demo_pick("Move: ON", "位移: 开")
             },
             86.0,
             !demo.disable_movement,
@@ -1557,9 +1558,9 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
         (
             9u16,
             if demo.disable_fade {
-                locale.pick("Fade: OFF", "淡变: 关")
+                locale.demo_pick("Fade: OFF", "淡变: 关")
             } else {
-                locale.pick("Fade: ON", "淡变: 开")
+                locale.demo_pick("Fade: ON", "淡变: 开")
             },
             84.0,
             !demo.disable_fade,
@@ -1567,9 +1568,9 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
         (
             10u16,
             if demo.reduced_motion {
-                locale.pick("Reduced: ON", "减弱: 开")
+                locale.demo_pick("Reduced: ON", "减弱: 开")
             } else {
-                locale.pick("Reduced: OFF", "减弱: 关")
+                locale.demo_pick("Reduced: OFF", "减弱: 关")
             },
             102.0,
             demo.reduced_motion,
@@ -1577,9 +1578,9 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
         (
             11u16,
             if demo.suppression.is_empty() {
-                locale.pick("Suppress: NONE", "抑制: 无")
+                locale.demo_pick("Suppress: NONE", "抑制: 无")
             } else {
-                locale.pick("Suppress: PARENT", "抑制: 父过渡")
+                locale.demo_pick("Suppress: PARENT", "抑制: 父过渡")
             },
             122.0,
             !demo.suppression.is_empty(),
@@ -1615,7 +1616,7 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas
         .rect(left_rect, 8.0, pal.stage_bg, pal.card_border, 1.0, 0.0);
     ctx.canvas.text(
-        locale.pick(
+        locale.demo_pick(
             "Overlay Exit & Modal Z-Envelope",
             "浮层双向退场与模态原子 Z 序",
         ),
@@ -1683,7 +1684,7 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas
             .rect(dd_rect, 6.0, pal.card_bg, pal.primary, 1.5, 0.0);
         ctx.canvas.text(
-            locale.pick(
+            locale.demo_pick(
                 "Dropdown inside Modal [z_base+1..+63]",
                 "模态内下拉 [z_base+1..+63]",
             ),
@@ -1701,7 +1702,7 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
         .rect(right_rect, 8.0, pal.stage_bg, pal.card_border, 1.0, 0.0);
     let split_hdr = format!(
         "{} ({} panes | crossfade {:.0}%)",
-        locale.pick("Dynamic Split Panes", "动态多栏"),
+        locale.demo_pick("Dynamic Split Panes", "动态多栏"),
         demo.dynamic_panes.len(),
         demo.split_crossfade * 100.0
     );

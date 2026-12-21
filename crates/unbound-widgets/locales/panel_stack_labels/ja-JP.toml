@@ -1,0 +1,16 @@
+# PanelStackLabels (ja-JP) — managed by unbound-i18n-codegen
+
+expand_all = "すべて展開"
+collapse_all = "すべて折りたたむ"
+single_expand_mode = "単一展開モード"
+reset_order = "パネル順序をリセット"
+a11y_expanded = "展開済み"
+a11y_collapsed = "折りたたみ済み"
+a11y_moved_template = "{title} を {position}/{total} 番目に移動しました"
+shortcut_popover_title = "パネルスタックのショートカット"
+shortcut_popover_description = "パネルヘッダーでキーボードや修飾クリックを使って素早く操作できます。"
+shortcut_solo_invert = "ソロ / 反転"
+shortcut_toggle_expand = "展開 / 折りたたみ"
+shortcut_drag_reorder = "ヘッダーをドラッグして並べ替え"
+shortcut_reorder = "パネルを上下に移動"
+shortcut_trigger_accessible_name = "パネルスタックのキーボードショートカット"

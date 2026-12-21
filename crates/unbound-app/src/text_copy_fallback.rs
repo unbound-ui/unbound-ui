@@ -494,7 +494,7 @@ pub(crate) fn resolve_a11y_copy_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use unbound_devtools::DevToolsLocale;
+    use unbound_i18n::Locale;
     use unbound_math::Rect;
 
     #[test]
@@ -512,11 +512,11 @@ mod tests {
 
     #[test]
     fn compose_builtin_text_menu_respects_mode_and_locale() {
-        let en = DevToolsStrings::for_locale(DevToolsLocale::EnUs);
-        let zh = DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
+        let en = DevToolsStrings::for_locale(Locale::EnUs);
+        let zh = DevToolsStrings::for_locale(Locale::ZhCn);
 
         let selectable =
-            compose_builtin_text_menu_items(BuiltinTextContextMenuMode::Selectable, en);
+            compose_builtin_text_menu_items(BuiltinTextContextMenuMode::Selectable, &en);
         assert_eq!(selectable.len(), 2);
         assert_eq!(
             selectable[0]
@@ -536,7 +536,7 @@ mod tests {
         assert_eq!(selectable[1].label, "Select All");
 
         let copy_only_zh =
-            compose_builtin_text_menu_items(BuiltinTextContextMenuMode::CopyOnly, zh);
+            compose_builtin_text_menu_items(BuiltinTextContextMenuMode::CopyOnly, &zh);
         assert_eq!(copy_only_zh.len(), 1);
         assert_eq!(
             copy_only_zh[0]
@@ -636,9 +636,9 @@ mod tests {
 
     #[test]
     fn compose_builtin_text_menu_system_only_is_empty() {
-        let en = DevToolsStrings::for_locale(DevToolsLocale::EnUs);
+        let en = DevToolsStrings::for_locale(Locale::EnUs);
         assert!(
-            compose_builtin_text_menu_items(BuiltinTextContextMenuMode::SystemOnly, en).is_empty()
+            compose_builtin_text_menu_items(BuiltinTextContextMenuMode::SystemOnly, &en).is_empty()
         );
     }
 

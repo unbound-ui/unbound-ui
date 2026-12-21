@@ -1,0 +1,13 @@
+# BuiltinWidgetLabels (de-DE) — managed by unbound-i18n-codegen
+
+ok = "OK"
+cancel = "Abbrechen"
+confirm = "Bestätigen"
+copy = "Kopieren"
+copied = "Kopiert"
+close = "Schließen"
+dismiss = "Schließen"
+clear = "Löschen"
+reset = "Zurücksetzen"
+retry = "Erneut versuchen"
+browse = "Durchsuchen..."

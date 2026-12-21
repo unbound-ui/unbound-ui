@@ -3543,14 +3543,14 @@ impl<A: Application> AppRuntime<A> {
                 let strings = DevToolsStrings::for_locale(self.inspector.devtools().locale);
                 let text = match row_kind {
                     Some(VramVisibleRowKind::Category(cat)) => {
-                        Some(vram_category_label(cat, strings).to_string())
+                        Some(vram_category_label(cat, &strings).to_string())
                     }
                     Some(VramVisibleRowKind::Resource(id)) => self
                         .inspector
                         .last_snapshot()
                         .and_then(|snap| snap.vram_inventory.as_ref())
                         .and_then(|inv| inv.resources.iter().find(|r| r.id == id))
-                        .map(|r| format_vram_resource_display_name(r, strings)),
+                        .map(|r| format_vram_resource_display_name(r, &strings)),
                     Some(VramVisibleRowKind::SubItem {
                         resource_id,
                         sub_item_index,
@@ -3565,7 +3565,7 @@ impl<A: Application> AppRuntime<A> {
                             .last_snapshot()
                             .and_then(|snap| snap.vram_inventory.as_ref())
                             .and_then(|inv| inv.resources.iter().find(|r| r.id == id))
-                            .map(|r| format_vram_resource_display_name(r, strings))
+                            .map(|r| format_vram_resource_display_name(r, &strings))
                     }),
                 };
                 if let Some(name) = text {

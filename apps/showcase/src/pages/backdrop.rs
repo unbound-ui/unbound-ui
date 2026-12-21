@@ -13,6 +13,7 @@
 //! 没有自绘变体的材质属于**非法组合**，仍然可以选中，选中的按钮带告警色顶条、
 //! 告警色边框与 «INVALID COMBO» 角标，避免用户把它误读成禁用。
 
+use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
 use unbound_backdrop::{
     BackdropCombination, BackdropSelection, BackdropSource, FallbackReason, MaterialKind,
@@ -124,7 +125,7 @@ pub fn backdrop(ctx: &mut DemoCtx<'_, '_>) {
 
     let material_top = rows_top;
     let locale = ctx.state.locale;
-    draw_row_header(ctx, material_top, locale.pick("Material", "材质类型"));
+    draw_row_header(ctx, material_top, locale.demo_pick("Material", "材质类型"));
     let material_row_rect = Rect::new(
         rect.origin.x,
         material_top + row_header_h + 4.0,
@@ -151,7 +152,7 @@ pub fn backdrop(ctx: &mut DemoCtx<'_, '_>) {
         };
         let mut accessible_name = format!(
             "{}: {} — {}",
-            locale.pick("Material", "材质"),
+            locale.demo_pick("Material", "材质"),
             kind.label(),
             kind.description()
         );
@@ -159,7 +160,7 @@ pub fn backdrop(ctx: &mut DemoCtx<'_, '_>) {
             let fallback = FallbackReason::NoSelfDrawnVariant { material: kind };
             accessible_name.push_str(&format!(
                 " — {}: {}",
-                locale.pick("Invalid combination", "非法组合"),
+                locale.demo_pick("Invalid combination", "非法组合"),
                 fallback.label()
             ));
         }
@@ -219,7 +220,7 @@ pub fn backdrop(ctx: &mut DemoCtx<'_, '_>) {
     }
 
     let source_top = material_top + row_header_h + 4.0 + button_h + row_gap;
-    draw_row_header(ctx, source_top, locale.pick("Source", "渲染来源"));
+    draw_row_header(ctx, source_top, locale.demo_pick("Source", "渲染来源"));
     let source_row_rect = Rect::new(
         rect.origin.x,
         source_top + row_header_h + 4.0,
@@ -241,7 +242,7 @@ pub fn backdrop(ctx: &mut DemoCtx<'_, '_>) {
         .map(|source| {
             format!(
                 "{}: {} — {}",
-                locale.pick("Source", "来源"),
+                locale.demo_pick("Source", "来源"),
                 source.label(),
                 source.description()
             )
@@ -352,15 +353,15 @@ fn draw_readout(ctx: &mut DemoCtx<'_, '_>, readout: BackdropReadout) {
     let locale = ctx.state.locale;
     let build_text = windows_build
         .map(|build| format!("Build {build}"))
-        .unwrap_or_else(|| locale.pick("Unknown", "未知").to_string());
+        .unwrap_or_else(|| locale.demo_pick("Unknown", "未知").to_string());
     let availability_text = if native_available {
-        locale.pick("Available", "可用").to_string()
+        locale.demo_pick("Available", "可用").to_string()
     } else {
-        locale.pick("Unavailable", "不可用").to_string()
+        locale.demo_pick("Unavailable", "不可用").to_string()
     };
     let fields = [
         (
-            locale.pick("User choice", "用户选择"),
+            locale.demo_pick("User choice", "用户选择"),
             format!(
                 "{} · {}",
                 selection.material.label(),
@@ -369,7 +370,7 @@ fn draw_readout(ctx: &mut DemoCtx<'_, '_>, readout: BackdropReadout) {
             true,
         ),
         (
-            locale.pick("Effective", "实际生效"),
+            locale.demo_pick("Effective", "实际生效"),
             format!(
                 "{} · {}",
                 combination.material.label(),
@@ -378,23 +379,23 @@ fn draw_readout(ctx: &mut DemoCtx<'_, '_>, readout: BackdropReadout) {
             false,
         ),
         (
-            locale.pick("Windows build", "Windows 构建号"),
+            locale.demo_pick("Windows build", "Windows 构建号"),
             build_text,
             false,
         ),
         (
-            locale.pick("Native available", "原生可用性"),
+            locale.demo_pick("Native available", "原生可用性"),
             availability_text,
             false,
         ),
         // 色调是我们自己的选择，十六进制展示即可（位序为 AABBGGRR）。
         (
-            locale.pick("Accent tint", "亚克力强调色调"),
+            locale.demo_pick("Accent tint", "亚克力强调色调"),
             format!("#{accent_tint:08X}"),
             false,
         ),
         (
-            locale.pick("Strength", "后景强度"),
+            locale.demo_pick("Strength", "后景强度"),
             format!(
                 "{}% · α={clear_alpha:.2} / op={self_drawn_opacity:.2}",
                 (strength * 100.0).round().clamp(0.0, 100.0) as u32
@@ -452,7 +453,7 @@ fn draw_readout(ctx: &mut DemoCtx<'_, '_>, readout: BackdropReadout) {
             info.size.x - 24.0,
             reason_h,
         ),
-        locale.pick("Fallback", "回退原因"),
+        locale.demo_pick("Fallback", "回退原因"),
         combination
             .fallback
             .as_ref()
@@ -466,7 +467,7 @@ fn draw_readout(ctx: &mut DemoCtx<'_, '_>, readout: BackdropReadout) {
             info.size.x - 24.0,
             reason_h,
         ),
-        locale.pick("Unavailable", "不可用原因"),
+        locale.demo_pick("Unavailable", "不可用原因"),
         combination
             .unavailable
             .as_ref()
@@ -520,7 +521,7 @@ fn draw_reason_row(
         }
         None => {
             ctx.canvas.text(
-                ctx.state.locale.pick("None", "无"),
+                ctx.state.locale.demo_pick("None", "无"),
                 name,
                 12.0,
                 palette.text_muted,
@@ -583,7 +584,7 @@ fn draw_segment_annotations(ctx: &mut DemoCtx<'_, '_>, cell: Rect, info: Segment
     // 实验档在右上角加一枚小标记，让它在材质行里与常规档显式区分。
     let locale = ctx.state.locale;
     if info.experimental && cell.size.x >= 150.0 {
-        let badge = locale.pick("Experimental", "实验特性");
+        let badge = locale.demo_pick("Experimental", "实验特性");
         let badge_glyph_width = ctx.canvas.labels.metrics(badge, 8.0).width;
         ctx.canvas.text(
             badge,
@@ -626,7 +627,7 @@ fn draw_segment_annotations(ctx: &mut DemoCtx<'_, '_>, cell: Rect, info: Segment
     }
     if info.selected && !info.disabled {
         ctx.canvas.text(
-            locale.pick("Selected", "已选中"),
+            locale.demo_pick("Selected", "已选中"),
             Rect::new(cell.origin.x + 8.0, cell.max().y - 16.0, inner, 12.0),
             12.0,
             palette.on_primary,
@@ -636,7 +637,7 @@ fn draw_segment_annotations(ctx: &mut DemoCtx<'_, '_>, cell: Rect, info: Segment
     }
     // 非法组合的角标：与「SELECTED」同一行、贴右边，宽度够时始终可见。
     if info.illegal && cell.size.x >= 160.0 {
-        let badge = locale.pick("Invalid combo", "非法组合");
+        let badge = locale.demo_pick("Invalid combo", "非法组合");
         let badge_width = ctx.canvas.labels.metrics(badge, 8.0).width;
         ctx.canvas.text(
             badge,
@@ -693,7 +694,7 @@ fn hint_text(combination: BackdropCombination, locale: unbound_app::Locale) -> S
     if let Some(unavailable) = &combination.unavailable {
         hint.push_str(&format!(
             "{}{}.",
-            locale.pick("Unavailable on this machine: ", "当前机器不支持："),
+            locale.demo_pick("Unavailable on this machine: ", "当前机器不支持："),
             unavailable.description()
         ));
     }
@@ -707,13 +708,13 @@ fn hint_text(combination: BackdropCombination, locale: unbound_app::Locale) -> S
     }
     match (combination.material, combination.source) {
         (MaterialKind::None, _) => locale
-            .pick(
+            .demo_pick(
                 "Backdrop disabled: the root surface uses the opaque theme colour.",
                 "后景已关闭：根表面使用不透明主题背景色。",
             )
             .to_string(),
         (MaterialKind::AcrylicTint, BackdropSource::Native) => locale
-            .pick(
+            .demo_pick(
                 "Accent policy path active: the system compositor draws the tinted acrylic behind a transparent swapchain; this bypasses the DWM system material channel.",
                 "Accent Policy 路径生效：系统合成器在透明交换链后方绘制自定义色调 Acrylic，绕过 DWM 系统材质通道。",
             )
@@ -732,13 +733,13 @@ fn hint_text(combination: BackdropCombination, locale: unbound_app::Locale) -> S
             }
         }
         (_, BackdropSource::SelfDrawn) => locale
-            .pick(
+            .demo_pick(
                 "Self-drawn path active: an approximation built from the primary wallpaper (cover fit, blurred, sampled at this window's screen rect); it cannot capture content behind the window.",
                 "自绘路径生效：基于主壁纸等比铺满模糊并按窗口屏幕区域采样近似（不采集窗口后方其他应用内容）。",
             )
             .to_string(),
         (_, BackdropSource::Auto) => locale
-            .pick(
+            .demo_pick(
                 "Automatic source: the platform capability decides between the native and self-drawn paths.",
                 "自动来源：根据平台能力自动在原生与自绘路径之间择优选择。",
             )

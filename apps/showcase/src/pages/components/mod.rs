@@ -10,6 +10,7 @@
 //! [`COMPONENT_EXAMPLES`] 由同一份 ID 列表生成，因此无法在不加入侧边栏与展厅入口函数的前提下
 //! 向 `WidgetCatalogId` 新增变体。下方的 `const` 断言在编译期将三者严格绑定到 `WidgetCatalogId::ALL`。
 
+use crate::demo_i18n::DemoLocaleExt as _;
 use unbound_math::Rect;
 use unbound_widgets::WidgetCatalogId;
 use unbound_widgets::catalog::{CatalogParams, emit_widget_with_shaper};
@@ -2214,7 +2215,7 @@ pub fn component(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             "{} • {} {}",
             id.module_name(),
             clicks,
-            ctx.state.locale.pick("clicks", "次点击")
+            ctx.state.locale.demo_pick("clicks", "次点击")
         )
     } else {
         id.module_name().to_string()

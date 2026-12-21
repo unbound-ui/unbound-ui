@@ -1,0 +1,13 @@
+# BuiltinWidgetLabels (zh-TW) — managed by unbound-i18n-codegen
+
+ok = "確定"
+cancel = "取消"
+confirm = "確認"
+copy = "複製"
+copied = "已複製"
+close = "關閉"
+dismiss = "關閉"
+clear = "清除"
+reset = "重設"
+retry = "重試"
+browse = "瀏覽..."

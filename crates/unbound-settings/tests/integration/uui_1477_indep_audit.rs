@@ -48,11 +48,8 @@ fn registry_with_security_item() -> SettingsRegistry {
             item_id: "appearance.security_policy".to_owned(),
             module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
             subpage_id: None,
-            title: LocalizedText::bilingual("Security policy", "安全策略"),
-            description: LocalizedText::bilingual(
-                "Configure security policy presets",
-                "配置安全策略预设",
-            ),
+            title: LocalizedText::new("Security policy").with_translation("zh-CN", "安全策略"),
+            description: LocalizedText::new("Configure security policy presets").with_translation("zh-CN", "配置安全策略预设"),
             keywords: vec!["security".to_owned(), "策略".to_owned()],
         }],
     );

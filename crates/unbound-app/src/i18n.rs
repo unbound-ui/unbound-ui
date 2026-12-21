@@ -8,17 +8,10 @@
 
 use rustc_hash::FxHashMap;
 
-pub use unbound_theme::{AUTO_LOCALE_TAG, Locale, global_locale, set_global_locale};
-
-/// 当前激活区域的布局阅读方向。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub enum LayoutDirection {
-    /// 从左到右（例如 `en-US`、`zh-CN`）。
-    #[default]
-    Ltr,
-    /// 从右到左（例如 `ar-SA`、`he-IL`）。
-    Rtl,
-}
+pub use unbound_i18n::{
+    AUTO_LOCALE_TAG, LayoutDirection, Locale, LocalizedText, format_number, global_locale,
+    is_rtl_tag, normalize_bcp47_tag, set_global_locale,
+};
 
 /// 轻量级消息资源包与区域感知格式化器。
 #[derive(Clone, Debug)]
@@ -141,9 +134,7 @@ impl I18nBundle {
         if let Some(forced) = self.rtl_override {
             return forced;
         }
-        let lower = self.active.to_ascii_lowercase();
-        let lang = lower.split(['-', '_']).next().unwrap_or("");
-        matches!(lang, "ar" | "he" | "fa" | "ur" | "iw")
+        is_rtl_tag(&self.active)
     }
 
     /// 当前激活的 [`LayoutDirection`]。
@@ -256,44 +247,7 @@ impl I18nBundle {
     /// 按区域习惯的千分位与小数点分隔符格式化数字。
     #[must_use]
     pub fn format_number(&self, value: f64, decimals: usize) -> String {
-        let neg = value.is_sign_negative() && value != 0.0;
-        let abs = value.abs();
-        let raw = format!("{abs:.decimals$}");
-        let (int_part, frac_part) = match raw.split_once('.') {
-            Some((i, f)) => (i, Some(f)),
-            None => (raw.as_str(), None),
-        };
-        let lower = self.active.to_ascii_lowercase();
-        let (thousands_sep, decimal_sep) = if lower.starts_with("de") || lower.starts_with("fr") {
-            ('.', ',')
-        } else {
-            (',', '.')
-        };
-        let mut grouped = String::with_capacity(int_part.len() + int_part.len() / 3 + 8);
-        if neg {
-            grouped.push('-');
-        }
-        for (idx, ch) in int_part.chars().rev().enumerate() {
-            if idx > 0 && idx % 3 == 0 {
-                grouped.push(thousands_sep);
-            }
-            grouped.push(ch);
-        }
-        let rev_start = usize::from(neg);
-        let digits_rev: String = grouped
-            .get(rev_start..)
-            .unwrap_or("")
-            .chars()
-            .rev()
-            .collect();
-        grouped.replace_range(rev_start.., &digits_rev);
-        if let Some(frac) = frac_part {
-            if !frac.is_empty() {
-                grouped.push(decimal_sep);
-                grouped.push_str(frac);
-            }
-        }
-        grouped
+        format_number(&self.active, value, decimals)
     }
 
     /// 按当前激活区域与统一日期时间格式器格式化日历日期。

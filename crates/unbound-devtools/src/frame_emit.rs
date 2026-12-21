@@ -454,7 +454,7 @@ pub(super) fn emit_frame_panel(
 
     let mut out = WidgetOutput::default();
     let mut tooltips: Vec<(u64, Rect, &'static str)> = Vec::new();
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
 
     let _ = z_base;
     let z_bg = DevToolsZLayer::PanelBg.z();

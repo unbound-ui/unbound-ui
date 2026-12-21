@@ -1,6 +1,7 @@
 //! `text_and_form` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
+use crate::demo_i18n::DemoLocaleExt as _;
 use unbound_input::HitRegion;
 use unbound_math::{Rect, Vec2};
 use unbound_text::selection::merge_line_rects;
@@ -407,7 +408,7 @@ fn stage_header_text(ctx: &DemoCtx<'_, '_>, id: WidgetCatalogId) -> String {
         WidgetCatalogId::TagInput => format!(
             "{module} • {} {}",
             ctx.state.sandbox.tag_input.tags().len(),
-            ctx.state.locale.pick("tags", "个标签")
+            ctx.state.locale.demo_pick("tags", "个标签")
         ),
         WidgetCatalogId::HotkeyInput => {
             if ctx.state.sandbox.is_text_focused(id) {
@@ -415,7 +416,7 @@ fn stage_header_text(ctx: &DemoCtx<'_, '_>, id: WidgetCatalogId) -> String {
                     "{module} • {}",
                     ctx.state
                         .locale
-                        .pick("Press shortcut (Esc to cancel)", "请按下快捷键（Esc 取消）")
+                        .demo_pick("Press shortcut (Esc to cancel)", "请按下快捷键（Esc 取消）")
                 )
             } else {
                 format!("{module} • {}", ctx.state.sandbox.hotkey_text)
@@ -435,12 +436,12 @@ fn stage_header_text(ctx: &DemoCtx<'_, '_>, id: WidgetCatalogId) -> String {
                     "{module} • {}",
                     ctx.state
                         .locale
-                        .pick("Focused (Esc to blur)", "已聚焦（Esc 退出编辑）")
+                        .demo_pick("Focused (Esc to blur)", "已聚焦（Esc 退出编辑）")
                 )
             } else {
                 format!(
                     "{module} • {}",
-                    ctx.state.locale.pick("Click to type", "点击即可直接键入")
+                    ctx.state.locale.demo_pick("Click to type", "点击即可直接键入")
                 )
             }
         }

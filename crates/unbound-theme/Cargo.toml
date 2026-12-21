@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 serde.workspace = true
 unbound-anim.workspace = true
+unbound-i18n = { workspace = true, features = ["serde"] }
 unbound-math.workspace = true
 unbound-settings-core.workspace = true
 unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }

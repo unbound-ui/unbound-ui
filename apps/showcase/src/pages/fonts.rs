@@ -6,6 +6,7 @@
 //! 天城文 matras、越南语双变音符号）以及从右到左（RTL）的文字。
 //!
 
+use crate::demo_i18n::DemoLocaleExt as _;
 use unbound_math::{Rect, Vec2};
 use unbound_text::TextStyle;
 
@@ -319,11 +320,11 @@ pub fn curve_inspector(ctx: &mut DemoCtx<'_, '_>) {
     y += 14.0;
     let locale = ctx.state.locale;
     let weights: [(u16, &str); 5] = [
-        (300, locale.pick("Light 300", "细体 300")),
-        (400, locale.pick("Regular 400", "常规 400")),
-        (500, locale.pick("Medium 500", "中等 500")),
-        (600, locale.pick("SemiBold 600", "半粗 600")),
-        (700, locale.pick("Bold 700", "粗体 700")),
+        (300, locale.demo_pick("Light 300", "细体 300")),
+        (400, locale.demo_pick("Regular 400", "常规 400")),
+        (500, locale.demo_pick("Medium 500", "中等 500")),
+        (600, locale.demo_pick("SemiBold 600", "半粗 600")),
+        (700, locale.demo_pick("Bold 700", "粗体 700")),
     ];
     let row_h = ((rect.max().y - y) / weights.len() as f32).min(30.0);
     for (weight, name) in weights {
@@ -362,7 +363,7 @@ pub fn bidi_sandbox(ctx: &mut DemoCtx<'_, '_>) {
         2 => "∑ ∫ √ ∞ ≈ ≠ ≤ ≥ → ∀ ∃ ∈ ∇ ∂ © ® ™",
         _ => {
             if ctx.state.demo.text.text().is_empty() {
-                ctx.state.locale.pick(
+                ctx.state.locale.demo_pick(
                     "Click below, then type with the IME…",
                     "点击下方输入框并使用输入法键入…",
                 )
@@ -408,7 +409,7 @@ pub fn bidi_sandbox(ctx: &mut DemoCtx<'_, '_>) {
     let resolved = if families.is_empty() {
         ctx.state
             .locale
-            .pick("no system font matched", "未命中系统字体")
+            .demo_pick("no system font matched", "未命中系统字体")
             .to_string()
     } else {
         families.join("  +  ")
@@ -518,7 +519,7 @@ pub fn bidi_sandbox(ctx: &mut DemoCtx<'_, '_>) {
         accesskit::Role::TextInput,
         ctx.state
             .locale
-            .pick("Font sandbox input", "字体沙盒输入框"),
+            .demo_pick("Font sandbox input", "字体沙盒输入框"),
         false,
     );
 }

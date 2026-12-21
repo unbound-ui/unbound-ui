@@ -1,6 +1,7 @@
 //! `basic_input` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
+use crate::demo_i18n::DemoLocaleExt as _;
 use unbound_icons::FluentIcon;
 use unbound_input::KeyDisplayDialect;
 use unbound_math::{Rect, Vec2};
@@ -478,7 +479,7 @@ fn click_title(
     if clicks > 0 {
         parts.push(format!(
             "{clicks} {}",
-            ctx.state.locale.pick("clicks", "次点击")
+            ctx.state.locale.demo_pick("clicks", "次点击")
         ));
     }
     if let Some(extra) = suffix {
@@ -571,7 +572,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 ctx,
                 id,
                 clicks,
-                loading.then_some(ctx.state.locale.pick("Loading", "加载中")),
+                loading.then_some(ctx.state.locale.demo_pick("Loading", "加载中")),
             )
         }
 
@@ -590,9 +591,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 "{} • {}",
                 id.module_name(),
                 if checked {
-                    ctx.state.locale.pick("Checked", "已选中")
+                    ctx.state.locale.demo_pick("Checked", "已选中")
                 } else {
-                    ctx.state.locale.pick("Unchecked", "未选中")
+                    ctx.state.locale.demo_pick("Unchecked", "未选中")
                 }
             )
         }
@@ -627,7 +628,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 ctx,
                 id,
                 clicks,
-                menu_open.then_some(ctx.state.locale.pick("Menu Open", "菜单已展开")),
+                menu_open.then_some(ctx.state.locale.demo_pick("Menu Open", "菜单已展开")),
             )
         }
 
@@ -643,16 +644,16 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             ctx.canvas.widget_output(id, node, &out);
 
             let state_label = if checked {
-                ctx.state.locale.pick("Checked", "已选中")
+                ctx.state.locale.demo_pick("Checked", "已选中")
             } else {
-                ctx.state.locale.pick("Unchecked", "未选中")
+                ctx.state.locale.demo_pick("Unchecked", "未选中")
             };
             if menu_open {
                 format!(
                     "{} • {} • {}",
                     id.module_name(),
                     state_label,
-                    ctx.state.locale.pick("Menu Open", "菜单已展开")
+                    ctx.state.locale.demo_pick("Menu Open", "菜单已展开")
                 )
             } else {
                 format!("{} • {}", id.module_name(), state_label)
@@ -680,7 +681,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 ctx,
                 id,
                 clicks,
-                open.then_some(ctx.state.locale.pick("Open", "已展开")),
+                open.then_some(ctx.state.locale.demo_pick("Open", "已展开")),
             )
         }
 
@@ -722,7 +723,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let suffix = if held {
                 format!(
                     "{interval_ms}ms • {}",
-                    ctx.state.locale.pick("Held", "长按中")
+                    ctx.state.locale.demo_pick("Held", "长按中")
                 )
             } else {
                 format!("{interval_ms}ms")
@@ -755,9 +756,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             ctx.canvas.widget_output(id, node, &out);
 
             let state_label = match check_state {
-                CheckState::Unchecked => ctx.state.locale.pick("Unchecked", "未勾选"),
-                CheckState::Checked => ctx.state.locale.pick("Checked", "已勾选"),
-                CheckState::Indeterminate => ctx.state.locale.pick("Indeterminate", "半选"),
+                CheckState::Unchecked => ctx.state.locale.demo_pick("Unchecked", "未勾选"),
+                CheckState::Checked => ctx.state.locale.demo_pick("Checked", "已勾选"),
+                CheckState::Indeterminate => ctx.state.locale.demo_pick("Indeterminate", "半选"),
             };
             format!("{} • {}", id.module_name(), state_label)
         }
@@ -782,9 +783,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 "{} • {}",
                 id.module_name(),
                 if checked {
-                    ctx.state.locale.pick("Checked", "已勾选")
+                    ctx.state.locale.demo_pick("Checked", "已勾选")
                 } else {
-                    ctx.state.locale.pick("Unchecked", "未勾选")
+                    ctx.state.locale.demo_pick("Unchecked", "未勾选")
                 }
             )
         }
@@ -885,9 +886,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 "{} • {}",
                 id.module_name(),
                 if is_on {
-                    ctx.state.locale.pick("On", "开启")
+                    ctx.state.locale.demo_pick("On", "开启")
                 } else {
-                    ctx.state.locale.pick("Off", "关闭")
+                    ctx.state.locale.demo_pick("Off", "关闭")
                 }
             )
         }
@@ -933,9 +934,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 "{} • {}",
                 id.module_name(),
                 if selected {
-                    ctx.state.locale.pick("Selected", "已选中")
+                    ctx.state.locale.demo_pick("Selected", "已选中")
                 } else {
-                    ctx.state.locale.pick("Unselected", "未选中")
+                    ctx.state.locale.demo_pick("Unselected", "未选中")
                 }
             )
         }
@@ -1150,7 +1151,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 format!(
                     "{} • Swatch #{idx} • {}",
                     id.module_name(),
-                    ctx.state.locale.pick("Selected", "已选中")
+                    ctx.state.locale.demo_pick("Selected", "已选中")
                 )
             } else {
                 format!("{} • Swatch #{idx}", id.module_name())
@@ -1253,7 +1254,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
             let status = select_state
                 .selected
-                .map_or(ctx.state.locale.pick("None", "未选择"), |i| options[i]);
+                .map_or(ctx.state.locale.demo_pick("None", "未选择"), |i| options[i]);
             format!("{} • {status}", id.module_name())
         }
 
@@ -1347,7 +1348,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 format!(
                     "{} • \"{text}\" • {}",
                     id.module_name(),
-                    ctx.state.locale.pick("Focused", "已聚焦")
+                    ctx.state.locale.demo_pick("Focused", "已聚焦")
                 )
             } else {
                 format!("{} • \"{text}\"", id.module_name())
@@ -1396,9 +1397,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             ctx.canvas.widget_output(id, node, &out);
 
             let side_label = match side {
-                SwipeSide::Closed => ctx.state.locale.pick("Closed", "收起"),
-                SwipeSide::Left => ctx.state.locale.pick("Left", "左滑"),
-                SwipeSide::Right => ctx.state.locale.pick("Right", "右滑"),
+                SwipeSide::Closed => ctx.state.locale.demo_pick("Closed", "收起"),
+                SwipeSide::Left => ctx.state.locale.demo_pick("Left", "左滑"),
+                SwipeSide::Right => ctx.state.locale.demo_pick("Right", "右滑"),
             };
             format!("{} • {side_label}", id.module_name())
         }
@@ -1418,7 +1419,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             });
             ctx.canvas.widget_output(id, node, &out);
 
-            let status = sel.map_or(ctx.state.locale.pick("None", "未选中"), |i| tokens[i]);
+            let status = sel.map_or(ctx.state.locale.demo_pick("None", "未选中"), |i| tokens[i]);
             format!("{} • {status}", id.module_name())
         }
 

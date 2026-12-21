@@ -1,6 +1,7 @@
 //! 基础输入：按钮、选择控件、滑块与文本输入框。
 //! lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
 
+use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::WidgetCatalogId;
@@ -229,13 +230,13 @@ pub fn buttons(ctx: &mut DemoCtx<'_, '_>, icons: bool) {
         ctx.part(1),
         main,
         match variant {
-            ButtonVariant::Primary => ctx.state.locale.pick("Primary action", "主操作按钮"),
-            ButtonVariant::Secondary => ctx.state.locale.pick("Secondary", "次要按钮"),
-            ButtonVariant::Subtle => ctx.state.locale.pick("Subtle action", "轻量操作"),
+            ButtonVariant::Primary => ctx.state.locale.demo_pick("Primary action", "主操作按钮"),
+            ButtonVariant::Secondary => ctx.state.locale.demo_pick("Secondary", "次要按钮"),
+            ButtonVariant::Subtle => ctx.state.locale.demo_pick("Subtle action", "轻量操作"),
             ButtonVariant::Icon => "+",
-            ButtonVariant::OnHero => ctx.state.locale.pick("On hero", "横幅主按钮"),
+            ButtonVariant::OnHero => ctx.state.locale.demo_pick("On hero", "横幅主按钮"),
             ButtonVariant::OnHeroSecondary => {
-                ctx.state.locale.pick("On hero, secondary", "横幅次按钮")
+                ctx.state.locale.demo_pick("On hero, secondary", "横幅次按钮")
             }
         },
         variant,
@@ -247,13 +248,13 @@ pub fn buttons(ctx: &mut DemoCtx<'_, '_>, icons: bool) {
     }
     let locale = ctx.state.locale;
     let label = match visual {
-        crate::canvas::Visual::Hover => locale.pick("hover", "悬停"),
-        crate::canvas::Visual::Pressed => locale.pick("pressed", "按压"),
-        crate::canvas::Visual::Disabled => locale.pick("disabled", "禁用"),
-        crate::canvas::Visual::Idle => locale.pick("normal", "常规"),
+        crate::canvas::Visual::Hover => locale.demo_pick("hover", "悬停"),
+        crate::canvas::Visual::Pressed => locale.demo_pick("pressed", "按压"),
+        crate::canvas::Visual::Disabled => locale.demo_pick("disabled", "禁用"),
+        crate::canvas::Visual::Idle => locale.demo_pick("normal", "常规"),
     };
     ctx.canvas.text(
-        &format!("{}: {label}", locale.pick("state", "状态")),
+        &format!("{}: {label}", locale.demo_pick("state", "状态")),
         Rect::new(main.origin.x, main.max().y + 8.0, main.size.x, 16.0),
         12.0,
         palette.text_muted,
@@ -275,9 +276,9 @@ pub fn buttons(ctx: &mut DemoCtx<'_, '_>, icons: bool) {
 
     let row_y = rect.origin.y + 92.0;
     for (index, (label, variant)) in [
-        (locale.pick("Primary", "主要"), ButtonVariant::Primary),
-        (locale.pick("Secondary", "次要"), ButtonVariant::Secondary),
-        (locale.pick("Subtle", "轻量"), ButtonVariant::Subtle),
+        (locale.demo_pick("Primary", "主要"), ButtonVariant::Primary),
+        (locale.demo_pick("Secondary", "次要"), ButtonVariant::Secondary),
+        (locale.demo_pick("Subtle", "轻量"), ButtonVariant::Subtle),
     ]
     .iter()
     .enumerate()
@@ -298,7 +299,7 @@ pub fn buttons(ctx: &mut DemoCtx<'_, '_>, icons: bool) {
         );
     }
     ctx.canvas.text(
-        locale.pick(
+        locale.demo_pick(
             "Click any button to exercise the router → reducer → rebuild loop.",
             "点击任意按钮以验证 路由器 → 归约器 → 场景重建 完整闭环。",
         ),
@@ -374,13 +375,13 @@ fn icon_buttons(ctx: &mut DemoCtx<'_, '_>) {
                 10 + index as u16,
                 cell,
                 Role::Button,
-                &format!("{} {index}", ctx.state.locale.pick("Icon", "图标")),
+                &format!("{} {index}", ctx.state.locale.demo_pick("Icon", "图标")),
                 selected,
             );
         }
     }
     ctx.canvas.text(
-        ctx.state.locale.pick(
+        ctx.state.locale.demo_pick(
             "Geometric icons · 2 px optical grid",
             "纯图元几何图标 · 2 px 光学网格",
         ),
@@ -430,14 +431,14 @@ pub fn selection(ctx: &mut DemoCtx<'_, '_>, segmented: bool) {
         ctx.canvas,
         ctx.part(2),
         check,
-        locale.pick("Notify on completion", "完成后发送通知"),
+        locale.demo_pick("Notify on completion", "完成后发送通知"),
         ctx.state.demo.toggle_b,
         disabled,
     );
     for (index, label) in [
-        locale.pick("Automatic", "自动"),
-        locale.pick("Ask me", "每次询问"),
-        locale.pick("Never", "从不"),
+        locale.demo_pick("Automatic", "自动"),
+        locale.demo_pick("Ask me", "每次询问"),
+        locale.demo_pick("Never", "从不"),
     ]
     .iter()
     .enumerate()
@@ -459,7 +460,7 @@ pub fn selection(ctx: &mut DemoCtx<'_, '_>, segmented: bool) {
     }
     if disabled {
         ctx.canvas.text(
-            locale.pick(
+            locale.demo_pick(
                 "disabled: pointer events suppressed",
                 "已禁用：指针事件已屏蔽",
             ),
@@ -480,7 +481,7 @@ pub fn selection(ctx: &mut DemoCtx<'_, '_>, segmented: bool) {
     ctx.canvas
         .rect(panel, 8.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
     ctx.canvas.text(
-        locale.pick("Selection group", "分段选择组"),
+        locale.demo_pick("Selection group", "分段选择组"),
         Rect::new(
             panel.origin.x + 14.0,
             panel.origin.y + 10.0,
@@ -493,9 +494,9 @@ pub fn selection(ctx: &mut DemoCtx<'_, '_>, segmented: bool) {
         AlignY::Top,
     );
     let pills = [
-        locale.pick("Day", "按日"),
-        locale.pick("Week", "按周"),
-        locale.pick("Month", "按月"),
+        locale.demo_pick("Day", "按日"),
+        locale.demo_pick("Week", "按周"),
+        locale.demo_pick("Month", "按月"),
     ];
     let pill_rect = Rect::new(
         panel.origin.x + 14.0,
@@ -517,7 +518,7 @@ pub fn selection(ctx: &mut DemoCtx<'_, '_>, segmented: bool) {
     ctx.canvas.text(
         &format!(
             "{}: {}",
-            locale.pick("selected", "当前选中"),
+            locale.demo_pick("selected", "当前选中"),
             pills[ctx.state.demo.pill_choice.min(2)]
         ),
         Rect::new(
@@ -544,11 +545,11 @@ fn segmented_page(ctx: &mut DemoCtx<'_, '_>) {
     let full_width = ctx.knob_on(1);
     let locale = ctx.state.locale;
     let all_options = [
-        locale.pick("Day", "日"),
-        locale.pick("Week", "周"),
-        locale.pick("Month", "月"),
-        locale.pick("Quarter", "季"),
-        locale.pick("Year", "年"),
+        locale.demo_pick("Day", "日"),
+        locale.demo_pick("Week", "周"),
+        locale.demo_pick("Month", "月"),
+        locale.demo_pick("Quarter", "季"),
+        locale.demo_pick("Year", "年"),
     ];
     let labels = &all_options[..count];
     let ids: Vec<u64> = (0..count as u16)
@@ -592,7 +593,7 @@ fn segmented_page(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas
         .rect(indicator, 2.0, palette.primary, 0, 0.0, 0.0);
     ctx.canvas.text(
-        locale.pick(
+        locale.demo_pick(
             "selection indicator animates with unbound-anim",
             "选中指示胶囊由 unbound-anim 物理弹簧驱动",
         ),
@@ -615,9 +616,9 @@ pub fn sliders(ctx: &mut DemoCtx<'_, '_>, progress: bool) {
     let ticks = ctx.knob_on(0);
     let locale = ctx.state.locale;
     let labels = [
-        locale.pick("Volume", "音量"),
-        locale.pick("Brightness", "亮度"),
-        locale.pick("Playback speed", "播放倍速"),
+        locale.demo_pick("Volume", "音量"),
+        locale.demo_pick("Brightness", "亮度"),
+        locale.demo_pick("Playback speed", "播放倍速"),
     ];
     for (index, label) in labels.iter().enumerate() {
         let row_y = rect.origin.y + 18.0 + index as f32 * 58.0;
@@ -663,7 +664,7 @@ pub fn sliders(ctx: &mut DemoCtx<'_, '_>, progress: bool) {
         }
     }
     ctx.canvas.text(
-        locale.pick(
+        locale.demo_pick(
             "Pointer capture keeps the thumb tracking after it leaves the row.",
             "指针捕获确保光标离开轨道行后滑块依然精准跟随。",
         ),
@@ -698,9 +699,9 @@ fn progress_bar(ctx: &mut DemoCtx<'_, '_>) {
     );
     ctx.canvas.text(
         if indeterminate {
-            ctx.state.locale.pick("Indeterminate", "不确定态")
+            ctx.state.locale.demo_pick("Indeterminate", "不确定态")
         } else {
-            ctx.state.locale.pick("Determinate", "确定态")
+            ctx.state.locale.demo_pick("Determinate", "确定态")
         },
         Rect::new(track.origin.x, rect.origin.y + 8.0, 120.0, 20.0),
         12.0,
@@ -743,9 +744,9 @@ fn progress_bar(ctx: &mut DemoCtx<'_, '_>) {
     let locale = ctx.state.locale;
     ctx.canvas.text(
         if paused {
-            locale.pick("paused · progress frozen", "已暂停 · 进度已冻结")
+            locale.demo_pick("paused · progress frozen", "已暂停 · 进度已冻结")
         } else {
-            locale.pick("paced by the animation clock", "由动画时钟实时驱动")
+            locale.demo_pick("paced by the animation clock", "由动画时钟实时驱动")
         },
         Rect::new(track.origin.x, track.max().y + 16.0, track.size.x, 16.0),
         12.0,
@@ -754,7 +755,7 @@ fn progress_bar(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Top,
     );
     ctx.canvas.text(
-        locale.pick(
+        locale.demo_pick(
             "bar + ring · analytic SDF arc",
             "进度条 + 进度环 · 共用同一圆角矩形着色器",
         ),
@@ -831,7 +832,7 @@ pub fn text_field(ctx: &mut DemoCtx<'_, '_>, selection: bool) {
     }
     let locale = ctx.state.locale;
     let display = if buffer.is_empty() {
-        locale.pick("Project name", "项目名称")
+        locale.demo_pick("Project name", "项目名称")
     } else {
         buffer
     };
@@ -880,7 +881,7 @@ pub fn text_field(ctx: &mut DemoCtx<'_, '_>, selection: bool) {
     }
     ctx.canvas.end_clip();
     ctx.canvas.text(
-        locale.pick(
+        locale.demo_pick(
             "Click, then type · Backspace deletes · Esc releases focus",
             "点击即可键入 · Backspace 删除 · Esc 释放焦点",
         ),
@@ -919,7 +920,7 @@ pub fn text_field(ctx: &mut DemoCtx<'_, '_>, selection: bool) {
             AlignY::Center,
         );
         ctx.canvas.text(
-            locale.pick(
+            locale.demo_pick(
                 "IME candidate strip · shaping happens before commit",
                 "IME 候选词条 · 提交前即实时塑形渲染",
             ),
@@ -932,7 +933,7 @@ pub fn text_field(ctx: &mut DemoCtx<'_, '_>, selection: bool) {
     }
     if read_only {
         ctx.canvas.text(
-            locale.pick("Read only", "只读"),
+            locale.demo_pick("Read only", "只读"),
             Rect::new(field.max().x - 78.0, field.origin.y + 12.0, 66.0, 20.0),
             12.0,
             palette.text_muted,
@@ -945,7 +946,7 @@ pub fn text_field(ctx: &mut DemoCtx<'_, '_>, selection: bool) {
             1,
             field,
             Role::TextInput,
-            locale.pick("Project name", "项目名称"),
+            locale.demo_pick("Project name", "项目名称"),
             false,
         );
     }

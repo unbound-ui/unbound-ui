@@ -1392,10 +1392,10 @@ impl<A: Application> AppRuntime<A> {
         let strings = unbound_devtools::DevToolsStrings::for_locale(dt.locale);
         let text = match format {
             unbound_devtools::VramExportFormat::Markdown => {
-                unbound_devtools::format_vram_summary_markdown(inv, &dt.vram, strings)
+                unbound_devtools::format_vram_summary_markdown(inv, &dt.vram, &strings)
             }
             unbound_devtools::VramExportFormat::Json => {
-                unbound_devtools::format_vram_summary_json(inv, &dt.vram, strings)
+                unbound_devtools::format_vram_summary_json(inv, &dt.vram, &strings)
             }
         };
         if !text.is_empty() {
@@ -1419,7 +1419,7 @@ impl<A: Application> AppRuntime<A> {
             _ => None,
         };
         let text =
-            unbound_devtools::format_vram_selected_props_summary(inv, sub_items, dt, strings);
+            unbound_devtools::format_vram_selected_props_summary(inv, sub_items, dt, &strings);
         if !text.is_empty() {
             self.ctx.clipboard_set(&text);
             self.inspector.devtools_mut().trigger_copy_feedback();
@@ -3503,7 +3503,7 @@ impl<A: Application> AppRuntime<A> {
                     let opts = unbound_devtools::build_compare_slot_b_options(
                         snap,
                         self.inspector.devtools(),
-                        strings,
+                        &strings,
                     );
                     opts.get(idx).map(|(t, _)| *t)
                 });

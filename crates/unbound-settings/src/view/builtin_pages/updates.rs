@@ -130,10 +130,7 @@ pub(crate) fn format_active_source_label(
         .filter(|m| !m.is_empty())
         .unwrap_or(strings.updates_mirror_direct);
     match active_source_count {
-        Some(count) if count > 1 => strings
-            .updates_multi_source_template
-            .replace("{count}", &count.to_string())
-            .replace("{name}", main_name),
+        Some(count) if count > 1 => strings.fmt_updates_multi_source_template(count, main_name),
         _ => main_name.to_owned(),
     }
 }

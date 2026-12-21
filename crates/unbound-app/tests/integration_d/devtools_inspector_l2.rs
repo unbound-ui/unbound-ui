@@ -935,7 +935,7 @@ fn devtools_resize_and_splitter_cursors_stay_stable_across_redraw_frames() {
 
 #[test]
 fn devtools_semantic_meta_bilingual_i18n_tree_path_and_track_caller_source_loc() {
-    use unbound_app::{DevToolsLocale, NodeDebugMeta};
+    use unbound_app::{Locale, NodeDebugMeta};
 
     const WIN_ROOT_KEY: u64 = 9001;
     const BROWSER_KEY: u64 = 9002;
@@ -1011,8 +1011,8 @@ fn devtools_semantic_meta_bilingual_i18n_tree_path_and_track_caller_source_loc()
     rt.devtools_state_mut().selected_key = Some(GRID_KEY);
     let _ = rt.frame(0.0);
 
-    // 1. 英文环境下校验 DevToolsLocale、本地化 display_name、tree_path 与 #[track_caller] 源码位置。
-    assert_eq!(rt.devtools_state().locale, DevToolsLocale::EnUs);
+    // 1. 英文环境下校验 Locale、本地化 display_name、tree_path 与 #[track_caller] 源码位置。
+    assert_eq!(rt.devtools_state().locale, Locale::EnUs);
     let snap_en = rt.inspector().last_snapshot().expect("en-US snapshot");
     let grid_en = snap_en
         .nodes
@@ -1048,7 +1048,7 @@ fn devtools_semantic_meta_bilingual_i18n_tree_path_and_track_caller_source_loc()
     // 2. 热切换至 zh-CN 后，DevToolsState::locale 与 Elements 树节点名立即中文化。
     let _ = rt.set_locale("zh-CN");
     let _ = rt.frame(1.0 / 60.0);
-    assert_eq!(rt.devtools_state().locale, DevToolsLocale::ZhCn);
+    assert_eq!(rt.devtools_state().locale, Locale::ZhCn);
     let snap_zh = rt.inspector().last_snapshot().expect("zh-CN snapshot");
     let browser_zh = snap_zh
         .nodes
@@ -1440,7 +1440,7 @@ fn devtools_detail_span_context_menu_copy_value_property_and_selection() {
 
 #[test]
 fn devtools_context_menu_tracks_zh_cn_locale_and_closes_on_escape_or_outside_click() {
-    use unbound_app::{DevToolsLocale, DevToolsStrings};
+    use unbound_app::{DevToolsStrings, Locale};
     use unbound_devtools::DevToolsContextAction;
 
     let mut rt = AppRuntime::new(DevToolsUxProbeApp, Vec2::new(1280.0, 800.0));
@@ -1451,7 +1451,7 @@ fn devtools_context_menu_tracks_zh_cn_locale_and_closes_on_escape_or_outside_cli
         rt.devtools_state_mut().expand_recursively(&snap, 0);
     }
     let _ = rt.frame(1.0 / 60.0);
-    assert_eq!(rt.devtools_state().locale, DevToolsLocale::ZhCn);
+    assert_eq!(rt.devtools_state().locale, Locale::ZhCn);
 
     let browser_idx = devtools_node_index(&rt, UX_BROWSER_KEY);
     let row_pos = devtools_hit_center(&rt, devtools_tree_row_key(browser_idx));
@@ -1461,7 +1461,7 @@ fn devtools_context_menu_tracks_zh_cn_locale_and_closes_on_escape_or_outside_cli
     assert!(rt.devtools_state().context_menu.open);
 
     // 校验右键菜单文案已同步中文化。
-    let zh = DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
+    let zh = DevToolsStrings::for_locale(Locale::ZhCn);
     let copy_item = rt
         .devtools_state()
         .context_menu

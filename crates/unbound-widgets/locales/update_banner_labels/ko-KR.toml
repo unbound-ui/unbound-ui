@@ -1,0 +1,12 @@
+# UpdateBannerLabels (ko-KR) — managed by unbound-i18n-codegen
+
+available_prefix = "업데이트 사용 가능"
+downloading_prefix = "업데이트 다운로드 중"
+ready_prefix = "업데이트 설치 준비 완료"
+failed_prefix = "업데이트 실패"
+action_update = "업데이트"
+action_cancel = "취소"
+action_restart = "지금 다시 시작"
+action_retry = "다시 시도"
+action_later = "나중에"
+action_dismiss = "닫기"

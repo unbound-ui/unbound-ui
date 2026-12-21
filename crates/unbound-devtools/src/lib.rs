@@ -51,7 +51,8 @@ pub use frame_emit::{
     compute_frame_shell_layout, frame_texture_inspector_keys, resolve_frame_texture_source,
     resolve_visible_frame_events,
 };
-pub use i18n::{DevToolsLocale, DevToolsStrings};
+pub use i18n::DevToolsStrings;
+use unbound_i18n::Locale;
 pub use texture_inspector::{
     TEXTURE_INSPECTOR_CHANNEL_FOLD_WIDTH, TEXTURE_INSPECTOR_CTRL_HEIGHT,
     TEXTURE_INSPECTOR_MAX_ZOOM, TEXTURE_INSPECTOR_MIN_ZOOM, TextureInspectorCaps,
@@ -5185,7 +5186,7 @@ pub struct DevToolsState {
     /// 面板是否打开。
     pub open: bool,
     /// 面板界面当前语言（由运行时从 `AppContext::locale()` 实时同步）。
-    pub locale: DevToolsLocale,
+    pub locale: Locale,
     /// 全局互斥画布拾取模式（`Off` / `Element` / `Pixel`）。
     pub pick_mode: DevToolsPickMode,
     /// 3D 爆炸视图是否处于激活态（由宿主每帧同步，驱动工具栏按钮高亮态）。
@@ -5363,7 +5364,7 @@ impl DevToolsState {
     pub fn new() -> Self {
         Self {
             open: false,
-            locale: DevToolsLocale::EnUs,
+            locale: Locale::EnUs,
             pick_mode: DevToolsPickMode::Off,
             exploded_view_active: false,
             dock: DevToolsDockSide::Right,
@@ -7480,7 +7481,7 @@ impl DevToolsState {
         };
         self.dock_menu_open = false;
         self.target_menu_open = false;
-        let strings = DevToolsStrings::for_locale(self.locale);
+        let strings = &DevToolsStrings::for_locale(self.locale);
         let has_display_name = node
             .display_name
             .as_deref()
@@ -7566,7 +7567,7 @@ impl DevToolsState {
         };
         self.dock_menu_open = false;
         self.target_menu_open = false;
-        let strings = DevToolsStrings::for_locale(self.locale);
+        let strings = &DevToolsStrings::for_locale(self.locale);
         let has_selection = self
             .text_selection
             .is_some_and(|sel| sel.span_id == span_id && !sel.is_empty());
@@ -7607,7 +7608,7 @@ impl DevToolsState {
         self.dock_menu_open = false;
         self.target_menu_open = false;
         self.shortcuts_overlay_open = false;
-        let strings = DevToolsStrings::for_locale(self.locale);
+        let strings = &DevToolsStrings::for_locale(self.locale);
         let record_label = if is_recording {
             strings.menu_perf_stop_recording
         } else {
@@ -7662,7 +7663,7 @@ impl DevToolsState {
         self.dock_menu_open = false;
         self.target_menu_open = false;
         self.shortcuts_overlay_open = false;
-        let strings = DevToolsStrings::for_locale(self.locale);
+        let strings = &DevToolsStrings::for_locale(self.locale);
         let make = |action: DevToolsContextAction, enabled: bool, separator_before: bool| {
             DevToolsContextMenuItem::leaf(
                 action,
@@ -7706,7 +7707,7 @@ impl DevToolsState {
         self.vram.category_dropdown_open = false;
         self.vram.sort_dropdown_open = false;
         self.vram.channel_dropdown_open = false;
-        let strings = DevToolsStrings::for_locale(self.locale);
+        let strings = &DevToolsStrings::for_locale(self.locale);
         let make = |action: DevToolsContextAction, enabled: bool, separator_before: bool| {
             DevToolsContextMenuItem::leaf(
                 action,
@@ -7796,7 +7797,7 @@ impl DevToolsState {
             has_expandable_siblings: forest.has_expandable_siblings(target_key),
             max_depth: forest.max_depth(),
         };
-        let strings = DevToolsStrings::for_locale(self.locale);
+        let strings = &DevToolsStrings::for_locale(self.locale);
         let tree_items = build_devtools_tree_menu_items(tree_ctx, strings, true);
         self.context_menu.items.extend(tree_items);
     }
@@ -7809,7 +7810,7 @@ impl DevToolsState {
         self.vram.category_dropdown_open = false;
         self.vram.sort_dropdown_open = false;
         self.vram.channel_dropdown_open = false;
-        let strings = DevToolsStrings::for_locale(self.locale);
+        let strings = &DevToolsStrings::for_locale(self.locale);
         let make = |action: DevToolsContextAction, enabled: bool, separator_before: bool| {
             DevToolsContextMenuItem::leaf(
                 action,
@@ -7851,7 +7852,7 @@ impl DevToolsState {
         self.vram.category_dropdown_open = false;
         self.vram.sort_dropdown_open = false;
         self.vram.channel_dropdown_open = false;
-        let strings = DevToolsStrings::for_locale(self.locale);
+        let strings = &DevToolsStrings::for_locale(self.locale);
         let make = |action: DevToolsContextAction, enabled: bool, separator_before: bool| {
             DevToolsContextMenuItem::leaf(
                 action,
@@ -7886,7 +7887,7 @@ impl DevToolsState {
         if !self.context_menu.open {
             return;
         }
-        let strings = DevToolsStrings::for_locale(self.locale);
+        let strings = &DevToolsStrings::for_locale(self.locale);
         for item in &mut self.context_menu.items {
             if item.has_submenu() {
                 item.label = strings.menu_tree_expand_to_depth.to_owned();
@@ -8161,11 +8162,12 @@ pub fn format_diagnostic_summary(detail: &DevToolsSelectedDetail) -> String {
 
 #[cfg(test)]
 mod tests {
+    use unbound_i18n::Locale;
     use super::{
         BoxModelMetrics, DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_RIGHT_WIDTH,
         DEVTOOLS_KEY_BASE, DEVTOOLS_MIN_BOTTOM_HEIGHT, DEVTOOLS_MIN_RIGHT_WIDTH, DevToolsAction,
         DevToolsContextAction, DevToolsDockSide, DevToolsEventFilter, DevToolsHitTarget,
-        DevToolsLayoutSnapshot, DevToolsLocale, DevToolsNodeItem, DevToolsPanel, DevToolsPerfStats,
+        DevToolsLayoutSnapshot, DevToolsNodeItem, DevToolsPanel, DevToolsPerfStats,
         DevToolsPickMode, DevToolsSnapshot, DevToolsState, DevToolsStrings, DevToolsTab,
         DevToolsTargetWindow, EventTraceEntry, PerformanceSubView, PseudoStateKind,
         decode_devtools_key, devtools_capture_pass_row_key, devtools_capture_primitive_jump_key,
@@ -8959,7 +8961,7 @@ mod tests {
     #[test]
     fn tree_context_helpers_expand_collapse_select_parent_and_localize_menu() {
         use super::{
-            DevToolsContextAction, DevToolsLocale, DevToolsSnapshot, DevToolsStrings,
+            DevToolsContextAction, DevToolsSnapshot, DevToolsStrings,
             DevToolsTextSelection,
         };
 
@@ -8989,7 +8991,7 @@ mod tests {
 
         state.open_tree_context_menu_with_source(&snapshot, 1, Vec2::new(400.0, 200.0), true);
         assert!(state.context_menu.open);
-        let en_strings = DevToolsStrings::for_locale(DevToolsLocale::EnUs);
+        let en_strings = &DevToolsStrings::for_locale(Locale::EnUs);
         assert_eq!(
             state.context_menu.items[0].action,
             DevToolsContextAction::CopyDisplayName
@@ -9007,9 +9009,9 @@ mod tests {
         assert!(exploded_item.enabled);
         assert_eq!(exploded_item.label, en_strings.menu_toggle_exploded_view);
         assert!(exploded_item.label.contains("Ctrl+Shift+E"));
-        state.locale = DevToolsLocale::ZhCn;
+        state.locale = Locale::ZhCn;
         state.refresh_context_menu_labels();
-        let zh_strings = DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
+        let zh_strings = &DevToolsStrings::for_locale(Locale::ZhCn);
         let exploded_item_zh = state
             .context_menu
             .items
@@ -9018,7 +9020,7 @@ mod tests {
             .expect("refreshed tree context menu must preserve ToggleExplodedView");
         assert_eq!(exploded_item_zh.label, zh_strings.menu_toggle_exploded_view);
         assert!(exploded_item_zh.label.contains("Ctrl+Shift+E"));
-        state.locale = DevToolsLocale::EnUs;
+        state.locale = Locale::EnUs;
         state.refresh_context_menu_labels();
         assert!(!state.exploded_view_active);
         state.apply_action(DevToolsAction::ToggleExplodedView, Vec2::new(1280.0, 720.0));
@@ -9033,9 +9035,9 @@ mod tests {
                 .any(|item| item.action == DevToolsContextAction::ToggleHideElement)
         );
 
-        state.locale = DevToolsLocale::ZhCn;
+        state.locale = Locale::ZhCn;
         state.refresh_context_menu_labels();
-        let zh_strings = DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
+        let zh_strings = &DevToolsStrings::for_locale(Locale::ZhCn);
         assert_eq!(
             state.context_menu.items[0].label,
             zh_strings.menu_copy_display_name
@@ -9211,7 +9213,7 @@ mod tests {
             ..DevToolsSnapshot::default()
         };
         let mut state = DevToolsState::new();
-        state.locale = DevToolsLocale::ZhCn;
+        state.locale = Locale::ZhCn;
 
         state.open_tree_context_menu_with_source(&snapshot, 0, Vec2::new(20.0, 20.0), false);
         let visible_item = state
@@ -9221,7 +9223,7 @@ mod tests {
             .find(|i| i.action == DevToolsContextAction::CopyNodeScreenshot)
             .expect("CopyNodeScreenshot item must exist for visible node");
         assert!(visible_item.enabled);
-        assert_eq!(visible_item.label, DevToolsStrings::ZH_CN.copy_screenshot);
+        assert_eq!(visible_item.label, DevToolsStrings::for_locale(Locale::ZhCn).copy_screenshot);
 
         state.open_tree_context_menu_with_source(&snapshot, 1, Vec2::new(20.0, 20.0), false);
         let clipped_item = state

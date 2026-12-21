@@ -405,6 +405,7 @@ gate-check:
     @just check-icon-motion-hygiene
     @just check-section-spacing-hygiene
     @just check-settings-i18n-and-layout-hygiene
+    @just check-ui-copy-hygiene
     @just check-showcase-visual-hygiene
     @just check-drag-guard-hygiene
     @just check-splitter-hygiene

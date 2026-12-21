@@ -911,7 +911,7 @@ pub fn builtin_artifact_localized_label(key: &str) -> Option<LocalizedText> {
         if locale != Locale::EnUs
             && let Some((label, _)) = resolve_builtin_artifact_i18n(key, locale)
         {
-            text = text.with(locale, label);
+            text = text.with_translation(locale.tag(), label);
         }
     }
     Some(text)
@@ -926,7 +926,7 @@ pub fn builtin_artifact_localized_description(key: &str) -> Option<LocalizedText
         if locale != Locale::EnUs
             && let Some((_, desc)) = resolve_builtin_artifact_i18n(key, locale)
         {
-            text = text.with(locale, desc);
+            text = text.with_translation(locale.tag(), desc);
         }
     }
     Some(text)
@@ -938,8 +938,8 @@ pub fn installation_module_title() -> LocalizedText {
     let mut text = LocalizedText::new(InstallArtifactsStrings::EN.module_title);
     for locale in Locale::ALL {
         if locale != Locale::EnUs {
-            text = text.with(
-                locale,
+            text = text.with_translation(
+                locale.tag(),
                 InstallArtifactsStrings::for_locale(locale).module_title,
             );
         }
@@ -953,8 +953,8 @@ pub fn installation_module_description() -> LocalizedText {
     let mut text = LocalizedText::new(InstallArtifactsStrings::EN.module_description);
     for locale in Locale::ALL {
         if locale != Locale::EnUs {
-            text = text.with(
-                locale,
+            text = text.with_translation(
+                locale.tag(),
                 InstallArtifactsStrings::for_locale(locale).module_description,
             );
         }
@@ -968,8 +968,8 @@ pub fn installation_overview_title() -> LocalizedText {
     let mut text = LocalizedText::new(InstallArtifactsStrings::EN.search_overview_title);
     for locale in Locale::ALL {
         if locale != Locale::EnUs {
-            text = text.with(
-                locale,
+            text = text.with_translation(
+                locale.tag(),
                 InstallArtifactsStrings::for_locale(locale).search_overview_title,
             );
         }
@@ -983,8 +983,8 @@ pub fn installation_overview_description() -> LocalizedText {
     let mut text = LocalizedText::new(InstallArtifactsStrings::EN.search_overview_description);
     for locale in Locale::ALL {
         if locale != Locale::EnUs {
-            text = text.with(
-                locale,
+            text = text.with_translation(
+                locale.tag(),
                 InstallArtifactsStrings::for_locale(locale).search_overview_description,
             );
         }

@@ -1128,7 +1128,7 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 
 ## DevTools 本地化词表（DevToolsStrings）
 
-位于 `unbound-widgets::devtools` 的零分配静态双语（`en-US` / `zh-CN`）文案表，配合 `DevToolsLocale` 与运行时对 `AppContext::locale()` 的同步机制，实现 DevTools 面板工具栏、页签、属性分组与右键菜单的实时语言切换，且不引入 `unbound-widgets` 对 `unbound-app` 的反向依赖。与上下文菜单及截图相关的标准双语词条包括：`Copy` / `复制`、`Select All` / `全选`、`Copy Screenshot` / `复制截图`、`Inspect Element` / `检查元素`。
+位于 `unbound-devtools`（由 `unbound-i18n-codegen` 从 7 语种 `locales/*.toml` 编译期生成，默认实现 `Copy` 与 `const fn for_locale`）的零分配静态文案表，统一消费 `unbound_i18n::Locale`（原 `DevToolsLocale` 已删除）与运行时对 `AppContext::locale()` 的同步机制，实现 DevTools 面板工具栏、页签、属性分组与右键菜单的实时语言切换，且不引入 `unbound-devtools` / `unbound-widgets` 对 `unbound-app` 的反向依赖。与上下文菜单及截图相关的标准词条包括：`Copy` / `复制`、`Select All` / `全选`、`Copy Screenshot` / `复制截图`、`Inspect Element` / `检查元素`。
 
 ## 上下文菜单文本复制回退与截图策略
 
@@ -1219,8 +1219,20 @@ Layer 2（`unbound-ui::settings::controller`）提供的设置生命周期编排
 *避免使用*：在宿主事件循环中手写多段状态同步、防抖定时器与 Bridge 轮询胶水
 
 **多语种本地化文本（`LocalizedText`）**：
-面向 5 语种内置 `Locale`（`EnUs` / `ZhCn` / `ZhTw` / `JaJp` / `KoKr`）及扩展语种的纯数据本地化值类型，必含英文回退与多语种映射表，统一承载设置模块、设置项与侧栏分组头文案，并直接供 `SettingsSearchIndex` 执行跨语种全局检索；配合 `SettingsViewConfig::strings_override` 支持宿主覆写自定义文案。
-*避免使用*：硬编码中英双语字段、在渲染钩子中覆写多语种标题导致搜索脱离索引
+位于零 UI / 零平台依赖叶子 crate `unbound-i18n` 的全仓唯一纯数据本地化值类型（`en: String` + 小写连字符 BCP-47 `BTreeMap<String, String>` 映射），面向 7 语种内置 `Locale::ALL` 及扩展语种；**生产环境禁止 `From<&str>` / `From<String>`**（仅 `#[cfg(test)]` 可选保留），统一承载设置模块、设置项与侧栏分组头文案，并直接供 `SettingsSearchIndex` 执行跨语种全局检索。
+*避免使用*：硬编码中英双语字段、在设置 crate 内重复定义 `LocalizedText`、生产环境隐式单语转换
+
+**核心国际化叶子 crate（`unbound-i18n`）**：
+零 UI、零平台依赖的框架级国际化单一真相源 crate（ADR-0166），承载 `Locale`、`AUTO_LOCALE_TAG`、`global_locale`、`set_global_locale`、`normalize_bcp47_tag`、`LayoutDirection`、`is_rtl_tag`、`format_number` 与 `LocalizedText`，供 `unbound-theme`、`unbound-settings-core` 及所有上层 crate 无环复用。
+*避免使用*：在 `unbound-app` 或 `unbound-devtools` 另行定义 `Locale` / `LayoutDirection` 或暴露公共 `Locale::pick(en, zh)`
+
+**编译期词典生成器（`unbound-i18n-codegen`）与 `CatalogConfig`**：
+纯 `build-dependencies` 代码生成器（ADR-0166）。下游 crate 在 `build.rs` 通过 `CatalogConfig` 声明基准语种、必选语种（默认 `DEFAULT_BUILTIN_LOCALES` 7 语种）与输出路径，将 `locales/<bcp47>.toml`（支持单文件或分片目录）校验并生成至 `OUT_DIR` 供 `include!` 引入；编译期强制拦截 7 条 error 规则（缺语种、重复 key、缺 key、僵尸 key、空值、占位符集合不一致、`{{`/`}}` 字面量转义及复数表 `.zero`/`.one`/`.other` 契约）。
+*避免使用*：在源码中手写数千行大括号静态文案表、运行期才发现缺译文或占位符不匹配
+
+**框架内置 7 语种标准（`Locale::ALL`）**：
+替代原 5 语种 `REQUIRED_BUILTIN_LOCALES` 的唯一框架内置必选语种集合：`en-US`、`zh-CN`、`zh-TW`、`ja-JP`、`ko-KR`、`de-DE`、`fr-FR`（枚举变体严格保持 `EnUs`、`ZhCn`、`ZhTw`、`JaJp`、`KoKr`、`DeDe`、`FrFr` 命名规则）。
+*避免使用*：5 语种 / 2 语种分裂标准、`EnUS`/`ZhCN` 全大写地区后缀变体名
 
 **复合设置模块（Composite Settings Module / `SettingsModuleKind::Composite`）**：
 将多个有序内置设置模块聚合至同一侧栏入口与同一滚动页的声明式模块形态，通过 `SettingsRegistry::module_contains_builtin` 自动延续滚动区首位实时预览卡、输入框同步与全语种搜索聚合，并按顺序触发各内置模块插槽及末尾 `CompositeFooterSections`。

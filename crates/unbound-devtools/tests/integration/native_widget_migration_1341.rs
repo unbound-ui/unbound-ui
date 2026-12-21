@@ -12,9 +12,10 @@
 //! 6. 工具栏下拉菜单与右键上下文菜单（Elements / Console）均经原生 `Menu` 发射且底板实体化为
 //!    按标准 `SurfaceChrome::overlay` 语义解析（无背板通道下 `Acrylic` 自动降级实色 `Token::ACRYLIC_FALLBACK` 且不透明，零未实体化 `surfaces`）。
 
+use unbound_i18n::Locale;
 use unbound_devtools::{
     DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_TOOLBAR_HEIGHT, DevToolsContextAction, DevToolsContextMenuItem,
-    DevToolsContextMenuState, DevToolsDockSide, DevToolsLocale, DevToolsPanel, DevToolsPanelOutput,
+    DevToolsContextMenuState, DevToolsDockSide, DevToolsPanel, DevToolsPanelOutput,
     DevToolsSnapshot, DevToolsState, DevToolsStrings, DevToolsWidgetAdapter, PerformanceSubView,
     devtools_console_clear_key, devtools_console_copy_all_key, devtools_console_search_box_key,
     devtools_context_menu_item_key, devtools_context_menu_key, devtools_dock_menu_key,
@@ -93,7 +94,7 @@ fn toolbar_height_is_constant_36px_across_all_four_panels_docked_and_undocked() 
         for panel in panels {
             let mut state = DevToolsState::new();
             state.open = true;
-            state.locale = DevToolsLocale::ZhCn;
+            state.locale = Locale::ZhCn;
             state.dock = dock;
             state.active_panel = panel;
 
@@ -162,14 +163,14 @@ fn console_tab_unread_badge_never_overlaps_cjk_label() {
     for dock in [DevToolsDockSide::Right, DevToolsDockSide::Undocked] {
         let mut state = DevToolsState::new();
         state.open = true;
-        state.locale = DevToolsLocale::ZhCn;
+        state.locale = Locale::ZhCn;
         state.dock = dock;
         state.panel_size = 640.0;
         state.active_panel = DevToolsPanel::Elements;
 
         let emitted = emit_devtools_panel(&snapshot, &state);
         let console_tab = find_hit_rect(&emitted, devtools_panel_tab_key(DevToolsPanel::Console));
-        let strings = DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
+        let strings = &DevToolsStrings::for_locale(Locale::ZhCn);
         let label_w = estimate_headless_text_width(strings.panel_console, 11.5);
         let badge_w = (estimate_headless_text_width("12", 9.5) + 10.0).max(16.0);
 
@@ -235,7 +236,7 @@ fn performance_sub_toolbar_buttons_have_gap_no_overlap_no_right_clip_and_vertica
     for (dock, panel_size) in cases {
         let mut state = DevToolsState::new();
         state.open = true;
-        state.locale = DevToolsLocale::ZhCn;
+        state.locale = Locale::ZhCn;
         state.dock = dock;
         state.panel_size = panel_size;
         state.active_panel = DevToolsPanel::Performance;
@@ -294,7 +295,7 @@ fn performance_sub_toolbar_buttons_have_gap_no_overlap_no_right_clip_and_vertica
 
 #[test]
 fn software_rasterizer_badge_has_no_cjk_overflow_in_perf_and_vram_panels() {
-    let strings = DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
+    let strings = &DevToolsStrings::for_locale(Locale::ZhCn);
 
     // 1. VRAM 面板「软件光栅化」徽标。
     let vram_snapshot = DevToolsSnapshot {
@@ -305,7 +306,7 @@ fn software_rasterizer_badge_has_no_cjk_overflow_in_perf_and_vram_panels() {
 
     let mut vram_state = DevToolsState::new();
     vram_state.open = true;
-    vram_state.locale = DevToolsLocale::ZhCn;
+    vram_state.locale = Locale::ZhCn;
     vram_state.dock = DevToolsDockSide::Undocked;
     vram_state.active_panel = DevToolsPanel::Vram;
 
@@ -340,7 +341,7 @@ fn software_rasterizer_badge_has_no_cjk_overflow_in_perf_and_vram_panels() {
 
     let mut perf_state = DevToolsState::new();
     perf_state.open = true;
-    perf_state.locale = DevToolsLocale::ZhCn;
+    perf_state.locale = Locale::ZhCn;
     perf_state.dock = DevToolsDockSide::Undocked;
     perf_state.active_panel = DevToolsPanel::Performance;
     perf_state.active_perf_view = PerformanceSubView::MemoryVram;
@@ -414,7 +415,7 @@ fn dropdown_and_context_menu_use_opaque_overlay_bg_without_unresolved_surfaces()
     // 1. 停靠下拉菜单（Elements 面板）。
     let mut state = DevToolsState::new();
     state.open = true;
-    state.locale = DevToolsLocale::ZhCn;
+    state.locale = Locale::ZhCn;
     state.dock = DevToolsDockSide::Right;
     state.dock_menu_open = true;
 
@@ -445,7 +446,7 @@ fn dropdown_and_context_menu_use_opaque_overlay_bg_without_unresolved_surfaces()
     for panel in [DevToolsPanel::Elements, DevToolsPanel::Console] {
         let mut ctx_state = DevToolsState::new();
         ctx_state.open = true;
-        ctx_state.locale = DevToolsLocale::ZhCn;
+        ctx_state.locale = Locale::ZhCn;
         ctx_state.dock = DevToolsDockSide::Right;
         ctx_state.active_panel = panel;
         ctx_state.context_menu = DevToolsContextMenuState {
@@ -512,7 +513,7 @@ fn console_panel_emits_native_controls_in_docked_and_undocked_modes() {
     for dock in [DevToolsDockSide::Bottom, DevToolsDockSide::Undocked] {
         let mut state = DevToolsState::new();
         state.open = true;
-        state.locale = DevToolsLocale::ZhCn;
+        state.locale = Locale::ZhCn;
         state.dock = dock;
         state.active_panel = DevToolsPanel::Console;
 

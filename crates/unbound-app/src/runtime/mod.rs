@@ -6526,8 +6526,7 @@ impl<A: Application> AppRuntime<A> {
     pub fn set_locale(&mut self, locale: impl Into<String>) -> DirtyFlags {
         let tag = locale.into();
         self.ctx.set_locale(tag.clone());
-        self.inspector.devtools_mut().locale =
-            unbound_devtools::DevToolsLocale::from_locale_tag(&tag);
+        self.inspector.devtools_mut().locale = unbound_i18n::Locale::from_tag(&tag);
         self.force_rebuild = true;
         let flags = self
             .dispatch(AppEvent::LocaleChanged { locale: tag })
@@ -8800,8 +8799,7 @@ impl<A: Application> AppRuntime<A> {
                 self.inspector.clear_diagnostics();
             }
             if self.inspector.enabled() {
-                let next_locale =
-                    unbound_devtools::DevToolsLocale::from_locale_tag(self.ctx.locale().tag());
+                let next_locale = self.ctx.locale();
                 let dt_state = self.inspector.devtools_mut();
                 if dt_state.locale != next_locale {
                     dt_state.locale = next_locale;

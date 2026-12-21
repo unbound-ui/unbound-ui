@@ -14,6 +14,8 @@ members = [
     "crates/unbound-canvas",
     "crates/unbound-input",
     "crates/unbound-a11y",
+    "crates/unbound-i18n",
+    "crates/unbound-i18n-codegen",
     "crates/unbound-theme",
     "crates/unbound-widgets",
     "crates/unbound-devtools",
@@ -73,6 +75,8 @@ unbound-graph = { path = "crates/unbound-graph" }
 unbound-host = { path = "crates/unbound-host" }
 unbound-agent = { path = "crates/unbound-agent" }
 unbound-kpi = { path = "crates/unbound-kpi" }
+unbound-i18n = { path = "crates/unbound-i18n" }
+unbound-i18n-codegen = { path = "crates/unbound-i18n-codegen" }
 unbound-theme = { path = "crates/unbound-theme" }
 unbound-widgets = { path = "crates/unbound-widgets" }
 unbound-devtools = { path = "crates/unbound-devtools" }

@@ -112,7 +112,7 @@ pub use crate::{
     CustomLayoutEmitContext, CustomViewportFrameEntry, DEFAULT_DEFERRED_HIDE_TIMEOUT_MS,
     DEFAULT_DEFERRED_MINIMIZE_TIMEOUT_MS, DEFAULT_FLOATING_SURFACE_GAP,
     DEFAULT_SHIELD_REVEAL_TIMEOUT_MS, DEFAULT_VIDEO_VRAM_BUDGET_BYTES, DeferredHideState,
-    DeferredHideTarget, DeferredRevealAction, DeferredRevealState, DevToolsLocale, DevToolsStrings,
+    DeferredHideTarget, DeferredRevealAction, DeferredRevealState, DevToolsStrings,
     DirtyFlags, EdgeAutoScrollLease, ErasedUiWidget, EventOutcome, ExternalTextureDesc,
     ExternalTextureHandle, ExternalTextureOp, ExternalTextureState, FloatingSurfaceDesc,
     FrameReport, I18nBundle, IconicPlaceholderEmblem, IconicPlaceholderSpec, KeyDiscriminator,

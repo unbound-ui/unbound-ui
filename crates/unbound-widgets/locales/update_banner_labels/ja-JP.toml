@@ -1,0 +1,12 @@
+# UpdateBannerLabels (ja-JP) — managed by unbound-i18n-codegen
+
+available_prefix = "アップデートがあります"
+downloading_prefix = "アップデートをダウンロード中"
+ready_prefix = "インストールの準備完了"
+failed_prefix = "アップデートに失敗しました"
+action_update = "更新"
+action_cancel = "キャンセル"
+action_restart = "今すぐ再起動"
+action_retry = "再試行"
+action_later = "後で"
+action_dismiss = "閉じる"

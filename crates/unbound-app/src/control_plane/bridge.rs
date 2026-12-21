@@ -1734,7 +1734,7 @@ fn execute_perf_vram_resources<'h, A: Application>(
             .iter()
             .map(|&cat| PerfVramCategorySummaryDto {
                 category: vram_category_key(cat).to_owned(),
-                display_name: vram_category_label(cat, strings).to_owned(),
+                display_name: vram_category_label(cat, &strings).to_owned(),
                 bytes: cats_bytes[cat.index()],
                 resource_count: 0,
             })
@@ -1775,7 +1775,7 @@ fn execute_perf_vram_resources<'h, A: Application>(
         .iter()
         .map(|&cat| PerfVramCategorySummaryDto {
             category: vram_category_key(cat).to_owned(),
-            display_name: vram_category_label(cat, strings).to_owned(),
+            display_name: vram_category_label(cat, &strings).to_owned(),
             bytes: snapshot.bytes_for(cat),
             resource_count: category_counts[cat.index()],
         })
@@ -1850,7 +1850,7 @@ fn execute_perf_vram_resources<'h, A: Application>(
                 kind: vram_resource_kind_key(res.kind).to_owned(),
                 category: vram_category_key(res.category).to_owned(),
                 debug_label: res.debug_label.clone(),
-                display_name: format_vram_resource_display_name(res, strings),
+                display_name: format_vram_resource_display_name(res, &strings),
                 format: res.format.clone(),
                 width: res.width,
                 height: res.height,

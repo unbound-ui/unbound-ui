@@ -11,7 +11,11 @@ authors.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+unbound-i18n = { workspace = true, features = ["serde"] }
 unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
+
+[build-dependencies]
+unbound-i18n-codegen = { workspace = true }
 
 [lints]
 workspace = true
