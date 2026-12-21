@@ -1571,10 +1571,9 @@ fn redact_widget_output(output: &mut WidgetOutput, mode: RedactionMode, config: 
         }
     }
 
-    let is_inside_redacted_control = |cx: f32, cy: f32, clip_idx: u32, transform_idx: u32| -> bool {
-        redacted_control_rects
-            .iter()
-            .any(|(rect, c_idx, t_idx)| {
+    let is_inside_redacted_control =
+        |cx: f32, cy: f32, clip_idx: u32, transform_idx: u32| -> bool {
+            redacted_control_rects.iter().any(|(rect, c_idx, t_idx)| {
                 *c_idx == clip_idx
                     && *t_idx == transform_idx
                     && cx >= rect.origin.x
@@ -1582,7 +1581,7 @@ fn redact_widget_output(output: &mut WidgetOutput, mode: RedactionMode, config: 
                     && cy >= rect.origin.y
                     && cy <= rect.origin.y + rect.height()
             })
-    };
+        };
 
     // 投影未被原子控件吞并的图片图元。
     for (rect, depth, opacity, clip_idx, transform_idx) in image_items {
@@ -7353,11 +7352,15 @@ mod tests {
         let mut collector = SceneCollector::new(1);
         let mut out = WidgetOutput::default();
         // Left column: large 24px title glyphs
-        out.primitives.push(make_glyph_prim(10.0, 10.0, 14.0, 24.0, 10, PrimType::Glyph));
-        out.primitives.push(make_glyph_prim(26.0, 12.0, 12.0, 22.0, 10, PrimType::Glyph));
+        out.primitives
+            .push(make_glyph_prim(10.0, 10.0, 14.0, 24.0, 10, PrimType::Glyph));
+        out.primitives
+            .push(make_glyph_prim(26.0, 12.0, 12.0, 22.0, 10, PrimType::Glyph));
         // Right column (200px away, vertically centered inside same band): small 12px caption
-        out.primitives.push(make_glyph_prim(240.0, 16.0, 8.0, 12.0, 10, PrimType::Glyph));
-        out.primitives.push(make_glyph_prim(250.0, 16.0, 8.0, 12.0, 10, PrimType::Glyph));
+        out.primitives
+            .push(make_glyph_prim(240.0, 16.0, 8.0, 12.0, 10, PrimType::Glyph));
+        out.primitives
+            .push(make_glyph_prim(250.0, 16.0, 8.0, 12.0, 10, PrimType::Glyph));
 
         collector.with_redaction(RedactionMode::static_placeholder(), |c| {
             c.push(104, out);
@@ -7365,7 +7368,10 @@ mod tests {
         assert_eq!(collector.primitives.len(), 2);
         let left = &collector.primitives[0];
         let right = &collector.primitives[1];
-        assert!((left.size[1] - 24.0).abs() < 0.01, "left title span should keep 24px height");
+        assert!(
+            (left.size[1] - 24.0).abs() < 0.01,
+            "left title span should keep 24px height"
+        );
         assert!(
             (right.size[1] - 12.0).abs() < 0.01,
             "right caption span must keep 12px height instead of stretching to 24px"
