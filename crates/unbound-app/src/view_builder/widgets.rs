@@ -6680,8 +6680,11 @@ impl<'a> ViewBuilder<'a> {
             .row()
             .width(Dim::percent(100.0))
             .align(unbound_abi::Align::Center)
-            .gap(8.0);
-        row_desc.flex_shrink = 0.0;
+            .gap(8.0)
+            .flags(NodeFlags::CLIP);
+        row_desc.min_width = Dim::px(0.0);
+        row_desc.flex_grow = 1.0;
+        row_desc.flex_shrink = 1.0;
 
         let title_size = unbound_theme::typography::font_size::PAGE_TITLE;
         let semibold = unbound_theme::typography::weight::SEMIBOLD;
@@ -6691,14 +6694,26 @@ impl<'a> ViewBuilder<'a> {
             for (idx, segment) in segments.iter().enumerate() {
                 let is_last = idx + 1 == count;
                 if is_last {
-                    let mut style = TextStyle::sized(title_size);
-                    style.weight = semibold;
-                    ui.text_inline(
-                        mix_key(raw_key, 0xb2ea_1a57 ^ (idx as u64)),
-                        *segment,
-                        style,
-                        unbound_theme::Token::TEXT_PRIMARY,
-                    );
+                    let last_slot_key = mix_key(raw_key, 0xb2ea_1a58 ^ (idx as u64));
+                    let display_segment =
+                        ui.elide_for_slot(last_slot_key, segment, title_size, semibold);
+                    let mut last_desc = RawNodeDesc::container()
+                        .row()
+                        .align(unbound_abi::Align::Center)
+                        .flags(NodeFlags::CLIP);
+                    last_desc.min_width = Dim::px(0.0);
+                    last_desc.flex_grow = 1.0;
+                    last_desc.flex_shrink = 1.0;
+                    ui.container(last_slot_key, last_desc, |slot| {
+                        let mut style = TextStyle::sized(title_size);
+                        style.weight = semibold;
+                        slot.text_inline(
+                            mix_key(raw_key, 0xb2ea_1a57 ^ (idx as u64)),
+                            display_segment,
+                            style,
+                            unbound_theme::Token::TEXT_PRIMARY,
+                        );
+                    });
                 } else {
                     let seg_key = win11_breadcrumb_segment_key(raw_key, idx);
                     let effective_seg_key = if !ui.key_scope.is_root() && seg_key != 0 {
@@ -6708,9 +6723,13 @@ impl<'a> ViewBuilder<'a> {
                     };
                     let is_hovered = ui.ctx.hovered == Some(effective_seg_key);
                     let is_pressed = ui.ctx.pressed == Some(effective_seg_key);
+                    let mut seg_actions = A11yActions::single(A11yAction::Click);
+                    seg_actions.insert(A11yAction::Focus);
                     ui.declare_semantics(
                         seg_key,
-                        SemanticIntent::new(Role::Button, (*segment).to_owned()),
+                        SemanticIntent::new(Role::Button, (*segment).to_owned())
+                            .with_focusable(true)
+                            .with_actions(seg_actions),
                     );
 
                     let mut seg_desc = RawNodeDesc::container()
@@ -6718,7 +6737,7 @@ impl<'a> ViewBuilder<'a> {
                         .align(unbound_abi::Align::Center)
                         .padding(unbound_abi::Edges::ltrb(4.0, 2.0, 4.0, 2.0))
                         .radius(unbound_theme::CornerRole::Control.base_radius())
-                        .flags(NodeFlags::INTERACTIVE);
+                        .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE);
                     seg_desc.flex_shrink = 0.0;
                     if is_pressed {
                         seg_desc =

@@ -554,8 +554,13 @@ pub fn emit_notice_with_layout(
         overlay
             .primitives
             .push(surface(shifted, NOTICE_CONTROL_RADIUS, fill, 1));
-        HitRegion::new(notice_details_node(node), HitLayer::GlobalNotice, 2, shifted)
-            .with_cursor(CursorKind::Pointer)
+        HitRegion::new(
+            notice_details_node(node),
+            HitLayer::GlobalNotice,
+            2,
+            shifted,
+        )
+        .with_cursor(CursorKind::Pointer)
     });
 
     // 5. Optional Expand / Collapse button (independent controls.expand).
@@ -904,7 +909,8 @@ pub fn emit_notice_with_layout(
     let dismissing = entry.is_dismissing();
     if !dismissing {
         overlay.hits.push(
-            HitRegion::new(node, HitLayer::GlobalNotice, 1, shifted_card).with_cursor(CursorKind::Default),
+            HitRegion::new(node, HitLayer::GlobalNotice, 1, shifted_card)
+                .with_cursor(CursorKind::Default),
         );
         if let Some(ref close_h) = close_hit {
             overlay.with_sub_control(

@@ -474,7 +474,7 @@ impl UiWidget for WindowChromeEntryWidget {
                     u32::from(z.saturating_add(2)),
                     rect,
                 )
-                    .with_cursor(CursorKind::Pointer),
+                .with_cursor(CursorKind::Pointer),
             );
             out.focusable = true;
         }

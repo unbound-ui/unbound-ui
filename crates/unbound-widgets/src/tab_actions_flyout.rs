@@ -17,8 +17,8 @@ use unbound_gpu::data::{
 };
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
-    CommandId, CommandRegistry, CursorKind, HitRegion, InputChord, KeyDisplayDialect,
-    KeymapOverrides, HitLayer, ShortcutDisplaySpec, builtin_commands,
+    CommandId, CommandRegistry, CursorKind, HitLayer, HitRegion, InputChord, KeyDisplayDialect,
+    KeymapOverrides, ShortcutDisplaySpec, builtin_commands,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::search::{
@@ -1253,7 +1253,8 @@ impl UiWidget for TabActionsFlyoutWidget {
             }
 
             overlay.hits.push(
-                HitRegion::new(act_key, HitLayer::TransientPopup, 3, *row_r).with_cursor(CursorKind::Pointer),
+                HitRegion::new(act_key, HitLayer::TransientPopup, 3, *row_r)
+                    .with_cursor(CursorKind::Pointer),
             );
             overlay.push_focus_node(unbound_input::FocusNode::new(unbound_input::FocusId::new(
                 act_key,
@@ -1701,9 +1702,10 @@ fn emit_result_row(
         ));
     }
 
-    overlay
-        .hits
-        .push(HitRegion::new(row_key, HitLayer::TransientPopup, 3, row_rect).with_cursor(CursorKind::Pointer));
+    overlay.hits.push(
+        HitRegion::new(row_key, HitLayer::TransientPopup, 3, row_rect)
+            .with_cursor(CursorKind::Pointer),
+    );
     overlay.push_focus_node(unbound_input::FocusNode::new(unbound_input::FocusId::new(
         row_key,
     )));

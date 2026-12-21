@@ -12,7 +12,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_input::{CursorKind, HitRegion, HitLayer};
+use unbound_input::{CursorKind, HitLayer, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_workspace::{TabGroupColor, WorkspaceSpaceIcon, WorkspaceSpaceId};
@@ -628,7 +628,8 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 )),
             );
             overlay.hits.push(
-                HitRegion::new(win_node, HitLayer::TransientPopup, 10, win_r).with_cursor(CursorKind::Pointer),
+                HitRegion::new(win_node, HitLayer::TransientPopup, 10, win_r)
+                    .with_cursor(CursorKind::Pointer),
             );
             overlay.a11y.push((
                 win_node,
@@ -991,8 +992,13 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             &mut overlay.payloads,
         );
         overlay.hits.push(
-            HitRegion::new(new_btn_node, HitLayer::TransientPopup, 8, geom.new_space_rect)
-                .with_cursor(CursorKind::Pointer),
+            HitRegion::new(
+                new_btn_node,
+                HitLayer::TransientPopup,
+                8,
+                geom.new_space_rect,
+            )
+            .with_cursor(CursorKind::Pointer),
         );
         overlay.a11y.push((
             new_btn_node,

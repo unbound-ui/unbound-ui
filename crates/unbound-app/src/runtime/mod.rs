@@ -8305,7 +8305,9 @@ impl<A: Application> AppRuntime<A> {
             .collector
             .primitives
             .iter()
-            .filter(|p| unbound_abi::LayerTier::classify(p.depth_u16()) == unbound_abi::LayerTier::Flow)
+            .filter(|p| {
+                unbound_abi::LayerTier::classify(p.depth_u16()) == unbound_abi::LayerTier::Flow
+            })
             .count();
         self.window_content_overlay
             .set_last_frame_workspace_primitives(workspace_primitives);

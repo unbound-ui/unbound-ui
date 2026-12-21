@@ -242,7 +242,12 @@ fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_wi
                                     16.0,
                                     IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(1),
                                 )],
-                                hit: Some(HitRegion::new(HUD_RAW_KEY, HitLayer::PageChrome, 1, raw_rect)),
+                                hit: Some(HitRegion::new(
+                                    HUD_RAW_KEY,
+                                    HitLayer::PageChrome,
+                                    1,
+                                    raw_rect,
+                                )),
                                 sub_hits: vec![HitRegion::new(
                                     HUD_RAW_SUB_HIT_KEY,
                                     HitLayer::PageChrome,
@@ -302,7 +307,8 @@ fn window_overlay_custom_viewport_overlay_lifts_hud_primitives_icons_and_hits_wi
             "HUD hit {key:#x} z={z} must be strictly above viewport hit z={vp_hit_z} and <= {band_max}"
         );
         assert_eq!(
-            layer, HitLayer::PageChrome,
+            layer,
+            HitLayer::PageChrome,
             "WindowOverlay HUD hit {key:#x} must project to HitLayer::PageChrome"
         );
     }

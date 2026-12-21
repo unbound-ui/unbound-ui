@@ -3575,8 +3575,13 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
         );
         glyphs(&shaped, title_token, 2, &mut primitives, &mut payloads);
         hits.push(
-            HitRegion::new(input_key, unbound_input::HitLayer::TransientPopup, 2, geom.input_rect)
-                .with_cursor(CursorKind::Text),
+            HitRegion::new(
+                input_key,
+                unbound_input::HitLayer::TransientPopup,
+                2,
+                geom.input_rect,
+            )
+            .with_cursor(CursorKind::Text),
         );
         focus_order.push(input_key);
         a11y.push((
@@ -3680,8 +3685,13 @@ impl UiWidget for ColorGroupEditorPopoverWidget {
             );
             glyphs(&shaped_lbl, color, 2, &mut primitives, &mut payloads);
             hits.push(
-                HitRegion::new(action_key, unbound_input::HitLayer::TransientPopup, 2, action_rect)
-                    .with_cursor(CursorKind::Pointer),
+                HitRegion::new(
+                    action_key,
+                    unbound_input::HitLayer::TransientPopup,
+                    2,
+                    action_rect,
+                )
+                .with_cursor(CursorKind::Pointer),
             );
             focus_order.push(action_key);
             a11y.push((

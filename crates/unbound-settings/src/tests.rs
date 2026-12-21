@@ -11712,3 +11712,81 @@ fn composite_module_drills_into_secondary_builtins_with_search_deep_link() {
         Some(BuiltinSettingsModule::Background)
     );
 }
+
+#[test]
+fn subpage_keyboard_back_and_return_focus_restoration() {
+    use unbound_app::{AppContext, AppKey, Modifiers};
+    use unbound_math::Vec2;
+
+    let registry = SettingsRegistry::with_standard_desktop_preset(
+        &crate::module::StandardDesktopCapabilities::default(),
+    );
+    let store = SettingsStore::default();
+    let general_id = SettingsModuleId::Custom(crate::STANDARD_GENERAL_MODULE_ID.to_owned());
+    let mut vs = SettingsViewState::default();
+    vs.navigate_to(general_id.clone(), None);
+    let mut ctx = AppContext::new(Vec2::new(1000.0, 720.0));
+
+    let bg_idx = BuiltinSettingsModule::ALL
+        .iter()
+        .position(|b| *b == BuiltinSettingsModule::Background)
+        .expect("Background must exist");
+    let drill_key = crate::view::keys::encode_action_key(
+        crate::view::keys::KIND_COMPOSITE_BUILTIN_DRILL_IN,
+        bg_idx as u32,
+    );
+
+    // 1. 钻入子页并验证 Alt+Left 返回父页且恢复来源钻入卡焦点。
+    let _ = crate::view::SettingsActionDecoder::decode(drill_key, &store, &mut vs, &registry);
+    assert_eq!(vs.current_subpage(), Some("builtin:background"));
+
+    let alt_left = crate::view::SettingsActionDecoder::handle_key_event(
+        AppKey::Left,
+        Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        },
+        &mut vs,
+        &registry,
+        &ctx,
+        Locale::EnUs,
+    );
+    assert_eq!(
+        alt_left,
+        crate::view::SettingsKeyOutcome::Event(SettingsEvent::ModuleNavigated {
+            module_id: general_id.clone(),
+            subpage_id: None,
+        })
+    );
+    assert_eq!(vs.current_subpage(), None);
+    assert_eq!(vs.pending_subpage_return_focus_key, Some(drill_key));
+    let restored =
+        crate::view::SettingsActionDecoder::apply_pending_subpage_return_focus(&mut ctx, &mut vs);
+    assert_eq!(restored, Some(drill_key));
+    assert_eq!(
+        ctx.request_focus,
+        Some((drill_key, unbound_input::FocusCause::Programmatic))
+    );
+    assert_eq!(vs.pending_subpage_return_focus_key, None);
+
+    // 2. 再次钻入子页并验证无浮层时 Escape 返回父页且恢复焦点。
+    let _ = crate::view::SettingsActionDecoder::decode(drill_key, &store, &mut vs, &registry);
+    assert_eq!(vs.current_subpage(), Some("builtin:background"));
+    let esc = crate::view::SettingsActionDecoder::handle_key_event(
+        AppKey::Escape,
+        Modifiers::default(),
+        &mut vs,
+        &registry,
+        &ctx,
+        Locale::EnUs,
+    );
+    assert_eq!(
+        esc,
+        crate::view::SettingsKeyOutcome::Event(SettingsEvent::ModuleNavigated {
+            module_id: general_id,
+            subpage_id: None,
+        })
+    );
+    assert_eq!(vs.current_subpage(), None);
+    assert_eq!(vs.pending_subpage_return_focus_key, Some(drill_key));
+}

@@ -1104,14 +1104,12 @@ impl<A: Application> AppRuntime<A> {
         }
         for &(key, rect) in candidates {
             if active_shields.contains(&key) && rect.width() > 0.0 && rect.height() > 0.0 {
-                self.collector
-                    .regions
-                    .push(unbound_input::HitRegion::new(
-                        key,
-                        unbound_input::HitLayer::Canvas,
-                        1,
-                        rect,
-                    ));
+                self.collector.regions.push(unbound_input::HitRegion::new(
+                    key,
+                    unbound_input::HitLayer::Canvas,
+                    1,
+                    rect,
+                ));
             } else {
                 self.title_bar_slot_shields.remove(&key);
             }

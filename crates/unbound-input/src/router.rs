@@ -1131,8 +1131,10 @@ mod tests {
     fn a_capture_keeps_the_grabbing_cursor_over_other_regions() {
         let mut r = router();
         r.set_regions(vec![
-            HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Grab),
-            HitRegion::new(2, HitLayer::Flow, 0, rect(200.0, 200.0, 100.0, 100.0)).with_cursor(CursorKind::Text),
+            HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0))
+                .with_cursor(CursorKind::Grab),
+            HitRegion::new(2, HitLayer::Flow, 0, rect(200.0, 200.0, 100.0, 100.0))
+                .with_cursor(CursorKind::Text),
         ]);
         r.pointer_down(Vec2::new(10.0, 10.0), 0.0);
         r.pointer_move(Vec2::new(30.0, 10.0));
@@ -1151,7 +1153,8 @@ mod tests {
     fn a_text_capture_keeps_the_text_cursor_while_selecting() {
         let mut r = router();
         r.set_regions(vec![
-            HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 200.0, 40.0)).with_cursor(CursorKind::Text),
+            HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 200.0, 40.0))
+                .with_cursor(CursorKind::Text),
             region(2, rect(0.0, 100.0, 100.0, 100.0)),
         ]);
         r.pointer_move(Vec2::new(20.0, 20.0));
@@ -1188,7 +1191,8 @@ mod tests {
         ] {
             let mut r = router();
             r.set_regions(vec![
-                HitRegion::new(1, HitLayer::Flow, 10, rect(0.0, 0.0, 12.0, 120.0)).with_cursor(expected),
+                HitRegion::new(1, HitLayer::Flow, 10, rect(0.0, 0.0, 12.0, 120.0))
+                    .with_cursor(expected),
                 HitRegion::new(2, HitLayer::Flow, 0, rect(100.0, 0.0, 200.0, 200.0))
                     .with_cursor(CursorKind::Default),
             ]);
@@ -1234,7 +1238,8 @@ mod tests {
     fn a_grab_capture_turns_grabbing_only_while_dragging() {
         let mut r = router();
         r.set_regions(vec![
-            HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Grab),
+            HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0))
+                .with_cursor(CursorKind::Grab),
         ]);
         r.pointer_move(Vec2::new(10.0, 10.0));
         assert_eq!(r.cursor(), CursorKind::Grab);
@@ -1256,7 +1261,8 @@ mod tests {
     fn a_default_capture_keeps_default_cursor_while_pressed_and_dragging() {
         let mut r = router();
         r.set_regions(vec![
-            HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Default),
+            HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0))
+                .with_cursor(CursorKind::Default),
             HitRegion::new(2, HitLayer::Flow, 0, rect(200.0, 0.0, 100.0, 100.0))
                 .with_cursor(CursorKind::Pointer),
         ]);
@@ -1282,7 +1288,12 @@ mod tests {
     #[test]
     fn an_undeclared_or_missing_capture_falls_back_to_default_cursor() {
         let mut r = router();
-        r.set_regions(vec![HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0))]);
+        r.set_regions(vec![HitRegion::new(
+            1,
+            HitLayer::Flow,
+            0,
+            rect(0.0, 0.0, 100.0, 100.0),
+        )]);
 
         r.pointer_down(Vec2::new(10.0, 10.0), 0.0);
         assert_eq!(r.cursor(), CursorKind::Default);
@@ -1293,7 +1304,8 @@ mod tests {
 
         // 捕获节点被替换移除后，缺失区域兜底仍保持 Default。
         r.set_regions(vec![
-            HitRegion::new(2, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Pointer),
+            HitRegion::new(2, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0))
+                .with_cursor(CursorKind::Pointer),
         ]);
         assert_eq!(r.pointer().capture(), Some(1));
         assert_eq!(r.cursor(), CursorKind::Default);
@@ -1305,7 +1317,8 @@ mod tests {
         let mut r = router();
         r.set_regions(vec![
             region(1, rect(0.0, 0.0, 100.0, 100.0)),
-            HitRegion::new(2, HitLayer::Flow, 0, rect(200.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Text),
+            HitRegion::new(2, HitLayer::Flow, 0, rect(200.0, 0.0, 100.0, 100.0))
+                .with_cursor(CursorKind::Text),
         ]);
 
         r.pointer_down(Vec2::new(10.0, 10.0), 0.0);
@@ -1334,7 +1347,8 @@ mod tests {
         ] {
             let mut r = router();
             r.set_regions(vec![
-                HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(expected),
+                HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0))
+                    .with_cursor(expected),
             ]);
             r.pointer_down(Vec2::new(10.0, 10.0), 0.0);
             assert_eq!(r.cursor(), expected);
@@ -1407,10 +1421,12 @@ mod tests {
     fn a_click_on_a_rounded_button_ignores_the_corner() {
         let mut r = router();
         r.set_regions(vec![
-            HitRegion::new(5, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0)).with_shape(Shape::Rounded {
-                radii: [30.0; 4],
-                corner_n: 2.0,
-            }),
+            HitRegion::new(5, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0)).with_shape(
+                Shape::Rounded {
+                    radii: [30.0; 4],
+                    corner_n: 2.0,
+                },
+            ),
         ]);
         let corner = r.pointer_down(Vec2::new(2.0, 2.0), 0.0).unwrap();
         assert_eq!(corner.target(), None);
@@ -1670,8 +1686,8 @@ mod tests {
     #[test]
     fn higher_layer_occludes_lower_layer_pointer_cursor_even_without_explicit_cursor() {
         let mut r = router();
-        let lower_button =
-            HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 200.0, 200.0)).with_cursor(CursorKind::Pointer);
+        let lower_button = HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 200.0, 200.0))
+            .with_cursor(CursorKind::Pointer);
         // 高层调试遮挡区（cursor: None）覆盖低层按钮，绝不能穿透出 Pointer。
         let debug_panel_no_cursor = HitRegion::new(
             10,

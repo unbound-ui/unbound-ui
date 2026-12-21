@@ -410,6 +410,7 @@ impl<'a> ViewBuilder<'a> {
     /// 强制以 `world.root()` 为宿主挂载带 `PORTAL_ROOT` 与合法 `PackedZ` 深度的浮层根容器，
     /// 集中保存与恢复父节点、基准深度、树深度、工具提示层标记、归属作用域与延迟重排区间。
     #[track_caller]
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn with_overlay_host_context(
         &mut self,
         key: u64,
