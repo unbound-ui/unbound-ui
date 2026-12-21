@@ -2181,7 +2181,7 @@ impl WorkspaceWindowShell {
                 if self.color_group_editor.is_some() {
                     let in_popover = self
                         .last_color_group_editor_rect
-                        .is_some_and(|r| r.contains(*pos))
+                        .is_some_and(|r| r.contains_point(*pos))
                         || target.is_some_and(|n| self.is_color_group_editor_node(n));
                     if !in_popover {
                         if let Some(mut editor) = self.color_group_editor.take() {
@@ -8934,7 +8934,7 @@ mod tests {
         let group = shell.workspace().root().find_group(gid).expect("group");
         let items = shell.build_tab_items(group, &delegate);
         let v_layout = VerticalTabStripLayout::compute(
-            strip_rect, &items, 0.0, true, false, false, true, true,
+            strip_rect, &items, 0.0, true, false, false, true, true, false,
         );
         let s0_rect = v_layout.tab_rects[0];
         let s1_rect = v_layout.tab_rects[1];
@@ -9040,7 +9040,7 @@ mod tests {
         let group = shell.workspace().root().find_group(gid).expect("group");
         let items = shell.build_tab_items(group, &delegate);
         let v_layout = VerticalTabStripLayout::compute(
-            strip_rect, &items, 0.0, true, false, false, true, true,
+            strip_rect, &items, 0.0, true, false, false, true, true, false,
         );
         let s0_rect = v_layout.tab_rects[0];
         let s1_rect = v_layout.tab_rects[1];
