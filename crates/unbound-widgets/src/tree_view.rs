@@ -13,7 +13,10 @@ use unbound_anim::{MotionCategory, MotionPolicy, MotionToken, Tween};
 use unbound_gpu::GpuPrimitiveInstance;
 use unbound_gpu::data::{GpuClipNode, PrimType, SubElement};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_input::{CursorKind, HitRegion, KeyDisplayDialect, Shape, ShortcutDisplaySpec};
+use unbound_input::{
+    CursorKind, HitRegion, KeyDisplayDialect, PointerButton, PointerEvent, Shape,
+    ShortcutDisplaySpec,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::{LoadingFeedbackPolicy, Token};
@@ -32,6 +35,12 @@ use crate::kbd::{KbdSize, KbdVariant};
 use crate::menu::MenuItem;
 use crate::primitive::{
     curve_stroke, glyphs_with_opacity, instance, outlined, outset_outline, surface,
+};
+use crate::reorder::{
+    DragFinish, DropPlacement, LinearDropPosition, LinearOrderOverlay, LinearReconciledNode,
+    PersistedReorderLayout, REORDER_INSERTION_LINE_THICKNESS_DP, ReorderAxis, ReorderDragSession,
+    ReorderDropTarget, ReorderMoveDirection, compute_drop_placement_in_rect, reconcile_linear,
+    sanitize_linear_overlay,
 };
 use crate::scroll::{
     ScrollAxis, ScrollBarDesc, ScrollBarOutput, ScrollPointerEvent, ScrollState, ScrollViewDesc,
@@ -678,6 +687,12 @@ pub enum TreeViewEvent {
         logical_id: u64,
         screen_pos: [i32; 2],
     },
+    /// 顶层根节点顺序发生变化（由直拖或 `REORDER_MOVE_*` 键盘命令提交）。
+    Reordered {
+        occurrence_key: u64,
+        from_index: usize,
+        to_index: usize,
+    },
 }
 
 /// 单个已实例化的行。
@@ -718,6 +733,8 @@ pub struct TreeViewDesc {
     pub horizontal_scroll: bool,
     /// 深层级缩进策略（默认 [`TreeIndentPolicy::Linear`]，保持 100% 向后兼容）。
     pub indent_policy: TreeIndentPolicy,
+    /// 是否启用顶层根节点无抓手直拖排序与 `REORDER_MOVE_*` 键盘重排（默认 `false`）。
+    pub allow_reorder: bool,
 }
 
 impl TreeViewDesc {
@@ -773,7 +790,15 @@ impl TreeViewDesc {
             drop_target: None,
             horizontal_scroll: false,
             indent_policy: TreeIndentPolicy::Linear,
+            allow_reorder: false,
         }
+    }
+
+    /// 启用或关闭顶层根节点无抓手直拖排序（默认 `false`，关闭时零行为变化）。
+    #[must_use]
+    pub const fn with_allow_reorder(mut self, allow: bool) -> Self {
+        self.allow_reorder = allow;
+        self
     }
 
     /// 设置或清除当前拖拽投放命中的单行目标节点（仅高亮该单行，不影响选中态与普通悬停态）。
@@ -1126,6 +1151,18 @@ pub struct TreeViewState {
     row_label_spans: FxHashMap<u64, Vec<TreeRowLabelSpan>>,
     /// 最近一次运行时标签塑形记录的发生截断（省略或视口裁剪）的可见行键集合。
     truncated_row_labels: FxHashSet<u64>,
+    /// 顶层根节点一维顺序覆盖层（`None` 表示遵循调用方声明顺序；严格不作用于非顶层子节点）。
+    reorder_overlay: Option<LinearOrderOverlay>,
+    /// 顶层根节点垂直直拖排序瞬态会话（无抓手、`ReorderAxis::Vertical`、`Esc` 取消）。
+    reorder_drag: ReorderDragSession,
+    /// 顶层根节点持久化排序脏标记（仅在发生重排 Commit 或 Reset 时置位，水合与 `Esc` 取消不置位）。
+    persisted_reorder_dirty: bool,
+    /// 顶层根节点持久化排序提交修订号。
+    persisted_reorder_revision: u64,
+    /// 顶层根节点手动重排提交修订号。
+    reorder_commit_revision: u64,
+    /// 最近一次 `rebuild` 时传入的声明态顶层根节点 `occurrence_key` 序列。
+    declared_root_ids: Vec<u64>,
 }
 
 impl TreeViewState {
@@ -1187,6 +1224,12 @@ impl TreeViewState {
             row_status_dots: FxHashMap::default(),
             row_label_spans: FxHashMap::default(),
             truncated_row_labels: FxHashSet::default(),
+            reorder_overlay: None,
+            reorder_drag: ReorderDragSession::new(ReorderAxis::Vertical),
+            persisted_reorder_dirty: false,
+            persisted_reorder_revision: 0,
+            reorder_commit_revision: 0,
+            declared_root_ids: Vec::new(),
         }
     }
 
@@ -1438,6 +1481,434 @@ impl TreeViewState {
     #[must_use]
     pub fn drag_guard_visual_state(&self, now_ms: u64) -> Option<DragGuardVisualState> {
         self.drag_guard.visual_state(now_ms)
+    }
+
+    // ------------------------------------------------------------------
+    // 顶层根节点无抓手直拖排序（opt-in `TreeViewDesc::allow_reorder`）
+    // 严格仅作用于顶层根节点集合，禁止非顶层节点排序与跨层投放。
+    // ------------------------------------------------------------------
+
+    /// 当前是否正处于顶层根节点拖拽排序 Preview 态（供外层 `PanelStack` 互斥查询）。
+    #[must_use]
+    pub const fn is_reordering(&self) -> bool {
+        self.reorder_drag.is_dragging()
+    }
+
+    /// 返回当前顶层根节点拖拽 Preview 投放目标。
+    #[must_use]
+    pub const fn reorder_drop_target(&self) -> Option<&ReorderDropTarget> {
+        self.reorder_drag.drop_target()
+    }
+
+    /// 查询是否存在尚未刷盘的顶层排序持久化变更。
+    #[must_use]
+    pub const fn is_persisted_reorder_dirty(&self) -> bool {
+        self.persisted_reorder_dirty
+    }
+
+    /// 取出并清零顶层排序持久化脏标记。
+    pub fn take_persisted_reorder_dirty(&mut self) -> bool {
+        std::mem::replace(&mut self.persisted_reorder_dirty, false)
+    }
+
+    /// 返回顶层排序持久化单调递增提交修订号。
+    #[must_use]
+    pub const fn persisted_reorder_revision(&self) -> u64 {
+        self.persisted_reorder_revision
+    }
+
+    /// 返回顶层排序手动重排提交的单调递增修订号。
+    #[must_use]
+    pub const fn reorder_commit_revision(&self) -> u64 {
+        self.reorder_commit_revision
+    }
+
+    /// 中止并回滚当前顶层根节点拖拽排序预览态（如按下 `Esc`），绝不置持久化脏标。
+    pub fn cancel_reorder_drag(&mut self) -> bool {
+        self.reorder_drag.cancel()
+    }
+
+    /// 判断 `occurrence_key` 是否为顶层根节点（`depth == 0` 且无父节点）。
+    #[must_use]
+    fn is_top_level_root(&self, occurrence_key: u64) -> bool {
+        !self.parent.contains_key(&occurrence_key)
+            && self
+                .order
+                .iter()
+                .any(|row| row.id == occurrence_key && row.depth == 0)
+    }
+
+    /// 返回经无损调和后的顶层根节点 `occurrence_key` 视觉顺序。
+    #[must_use]
+    pub fn projected_root_ids(&self, roots: &[TreeRow]) -> Vec<u64> {
+        let Some(overlay) = &self.reorder_overlay else {
+            return roots.iter().map(|r| r.id).collect();
+        };
+        let keys: Vec<String> = roots.iter().map(|r| r.id.to_string()).collect();
+        let reconciled = reconcile_linear(&keys, overlay, 0);
+        let mut out = Vec::with_capacity(roots.len());
+        for node in reconciled.projected {
+            if let LinearReconciledNode::Item(key) = node
+                && let Ok(id) = key.parse::<u64>()
+                && roots.iter().any(|r| r.id == id)
+            {
+                out.push(id);
+            }
+        }
+        out
+    }
+
+    /// 按当前顶层覆盖层投影 `roots` 切片（无覆盖层时保持原声明顺序）。
+    fn project_roots(&self, roots: &[TreeRow]) -> Vec<TreeRow> {
+        let Some(overlay) = &self.reorder_overlay else {
+            return roots.to_vec();
+        };
+        let keys: Vec<String> = roots.iter().map(|r| r.id.to_string()).collect();
+        let reconciled = reconcile_linear(&keys, overlay, 0);
+        let mut out = Vec::with_capacity(roots.len());
+        for node in reconciled.projected {
+            if let LinearReconciledNode::Item(key) = node
+                && let Ok(id) = key.parse::<u64>()
+                && let Some(row) = roots.iter().copied().find(|r| r.id == id)
+            {
+                out.push(row);
+            }
+        }
+        out
+    }
+
+    /// 从持久化布局快照水合顶层根节点顺序覆盖层（静默清洗，绝不置脏标、不递增 `revision`）。
+    pub fn hydrate_reorder_layout(&mut self, layout: &PersistedReorderLayout) -> bool {
+        let PersistedReorderLayout::Linear(overlay) = layout else {
+            return false;
+        };
+        self.reorder_overlay = Some(sanitize_linear_overlay(overlay, 0));
+        self.reorder_drag.cancel();
+        true
+    }
+
+    /// 导出当前顶层根节点顺序的无损持久化快照（无自定义覆盖层时返回 `None`）。
+    #[must_use]
+    pub fn export_reorder_layout(&self, roots: &[TreeRow]) -> Option<PersistedReorderLayout> {
+        let overlay = self.reorder_overlay.as_ref()?;
+        let keys: Vec<String> = roots.iter().map(|r| r.id.to_string()).collect();
+        let reconciled = reconcile_linear(&keys, overlay, 0);
+        Some(PersistedReorderLayout::Linear(reconciled.export_overlay))
+    }
+
+    /// 恢复开发者默认顶层根节点顺序；若此前存在自定义顺序则置脏并递增修订号。
+    pub fn reset_reorder_layout(&mut self) -> bool {
+        self.reorder_drag.cancel();
+        let changed = self.reorder_overlay.take().is_some();
+        if changed {
+            self.reorder_commit_revision = self.reorder_commit_revision.saturating_add(1);
+            self.mark_persisted_reorder_dirty();
+        }
+        changed
+    }
+
+    /// 计算顶层拖拽重排 Preview 态下 `2px` 强调色插入指示线的矩形。
+    #[must_use]
+    pub fn reorder_insertion_line_rect(&self, desc: &TreeViewDesc) -> Option<Rect> {
+        if !desc.allow_reorder || !self.is_reordering() {
+            return None;
+        }
+        let drop_target = self.reorder_drop_target()?;
+        let target_id = drop_target.target_id.parse::<u64>().ok()?;
+        let item_idx = self
+            .order
+            .iter()
+            .position(|row| row.id == target_id && row.depth == 0)?;
+        let row_y = desc.rect.origin.y
+            + self.item_y_with_row_height(item_idx, desc.row_height)
+            - self.scroll.offset().y;
+        let thickness = REORDER_INSERTION_LINE_THICKNESS_DP;
+        let raw_y = match drop_target.placement {
+            DropPlacement::Before => row_y,
+            DropPlacement::After | DropPlacement::IntoGroup => row_y + desc.row_height - thickness,
+        };
+        let max_y = (desc.rect.max().y - thickness).max(desc.rect.origin.y);
+        let line_y = raw_y.clamp(desc.rect.origin.y, max_y);
+        Some(Rect::new(
+            desc.rect.origin.x,
+            line_y,
+            desc.rect.width(),
+            thickness,
+        ))
+    }
+
+    /// 处理顶层根节点无抓手直拖排序指针事件（`allow_reorder == false` 或非顶层节点直接返回 `false`，
+    /// 保留既有节点拖入子目录与外部文件拖放路径）。
+    pub fn handle_reorder_pointer_event(
+        &mut self,
+        desc: &TreeViewDesc,
+        event: PointerEvent,
+        now_ms: u64,
+    ) -> bool {
+        if !desc.allow_reorder {
+            return false;
+        }
+        match event {
+            PointerEvent::Down {
+                position,
+                button: PointerButton::Left,
+                ..
+            } => {
+                if !desc.rect.contains_point(position) {
+                    self.reorder_drag.cancel();
+                    return false;
+                }
+                let hit = self
+                    .rows(desc)
+                    .into_iter()
+                    .find(|row| row.rect.contains_point(position));
+                let Some(row) = hit else {
+                    self.reorder_drag.cancel();
+                    return false;
+                };
+                if !self.is_top_level_root(row.row.id) {
+                    // 非顶层节点禁止触发排序拖拽，交给既有拖入子目录/选中路径。
+                    self.reorder_drag.cancel();
+                    return false;
+                }
+                self.reorder_drag
+                    .begin_press_at(row.row.id.to_string(), position, now_ms);
+                true
+            }
+            PointerEvent::Move { position, .. }
+            | PointerEvent::DragStart { position, .. }
+            | PointerEvent::Drag { position, .. } => {
+                if self.reorder_drag.is_pending() || self.reorder_drag.is_dragging() {
+                    let _ = self.reorder_drag.update_pointer_at(position, now_ms);
+                    if self.reorder_drag.is_dragging() {
+                        let target = self.compute_root_drop_target(desc, position);
+                        self.reorder_drag.set_drop_target(target);
+                    }
+                    return true;
+                }
+                false
+            }
+            PointerEvent::Up {
+                button: PointerButton::Left,
+                ..
+            } => match self.reorder_drag.finish_pointer_up_at(now_ms) {
+                DragFinish::Click { .. } | DragFinish::None => false,
+                DragFinish::Drop { source_id, target } => {
+                    if let Some(drop_target) = target {
+                        let linear_pos = match drop_target.placement {
+                            DropPlacement::Before => LinearDropPosition::Before,
+                            DropPlacement::After | DropPlacement::IntoGroup => {
+                                LinearDropPosition::After
+                            }
+                        };
+                        let _ = self.commit_root_reorder_move(
+                            &source_id,
+                            &drop_target.target_id,
+                            linear_pos,
+                        );
+                    }
+                    true
+                }
+            },
+            PointerEvent::CaptureLost { .. } => self.reorder_drag.cancel(),
+            _ => false,
+        }
+    }
+
+    /// 响应内置键盘重排命令（`REORDER_MOVE_{UP,DOWN,TOP,BOTTOM}`），仅作用于顶层根节点并保持焦点跟随。
+    pub fn handle_reorder_command<F>(
+        &mut self,
+        desc: &TreeViewDesc,
+        command_id: &str,
+        roots: &[TreeRow],
+        children_of: F,
+    ) -> bool
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        if !desc.allow_reorder || roots.len() < 2 || self.renaming.is_some() {
+            return false;
+        }
+        let direction = match command_id {
+            unbound_input::commands::builtin_commands::REORDER_MOVE_UP => ReorderMoveDirection::Up,
+            unbound_input::commands::builtin_commands::REORDER_MOVE_DOWN => {
+                ReorderMoveDirection::Down
+            }
+            unbound_input::commands::builtin_commands::REORDER_MOVE_TOP => {
+                ReorderMoveDirection::Top
+            }
+            unbound_input::commands::builtin_commands::REORDER_MOVE_BOTTOM => {
+                ReorderMoveDirection::Bottom
+            }
+            _ => return false,
+        };
+        let Some(focused_id) = self.focused else {
+            return false;
+        };
+        if !roots.iter().any(|r| r.id == focused_id) {
+            return false;
+        }
+        let keys: Vec<String> = roots.iter().map(|r| r.id.to_string()).collect();
+        let before_order = self.projected_root_ids(roots);
+        let Some(from_index) = before_order.iter().position(|&id| id == focused_id) else {
+            return false;
+        };
+        let mut overlay = self
+            .reorder_overlay
+            .as_ref()
+            .map(|ov| reconcile_linear(&keys, ov, 0).export_overlay)
+            .unwrap_or_else(|| LinearOrderOverlay::from_item_ids(keys.iter().cloned()));
+        let source_key = focused_id.to_string();
+        if !overlay.reorder_step(&source_key, direction) {
+            return false;
+        }
+        let after_reconciled = reconcile_linear(&keys, &overlay, 0);
+        let after_order: Vec<u64> = after_reconciled
+            .projected
+            .iter()
+            .filter_map(|node| match node {
+                LinearReconciledNode::Item(key) => key.parse::<u64>().ok(),
+                LinearReconciledNode::UserSeparator { .. } => None,
+            })
+            .collect();
+        if after_order == before_order {
+            return false;
+        }
+        let Some(to_index) = after_order.iter().position(|&id| id == focused_id) else {
+            return false;
+        };
+        self.reorder_overlay = Some(after_reconciled.export_overlay);
+        self.rebuild(roots, children_of);
+        self.focused = Some(focused_id);
+        self.reorder_commit_revision = self.reorder_commit_revision.saturating_add(1);
+        self.mark_persisted_reorder_dirty();
+        self.pending_events.push(TreeViewEvent::Reordered {
+            occurrence_key: focused_id,
+            from_index,
+            to_index,
+        });
+        true
+    }
+
+    fn mark_persisted_reorder_dirty(&mut self) {
+        self.persisted_reorder_dirty = true;
+        self.persisted_reorder_revision = self.persisted_reorder_revision.saturating_add(1);
+    }
+
+    /// 仅基于可见顶层根节点（`depth == 0`）计算垂直投放槽位；指针位于子节点行内返回 `None`（禁止跨层投放）。
+    fn compute_root_drop_target(
+        &mut self,
+        desc: &TreeViewDesc,
+        position: Vec2,
+    ) -> Option<ReorderDropTarget> {
+        let visible_rows = self.rows(desc);
+        let root_rows: Vec<TreeViewRow> = visible_rows
+            .iter()
+            .copied()
+            .filter(|r| r.row.depth == 0 && self.is_top_level_root(r.row.id))
+            .collect();
+        let first_root = *root_rows.first()?;
+        let last_root = *root_rows.last()?;
+
+        if position.y < first_root.rect.origin.y {
+            return Some(ReorderDropTarget::new(
+                first_root.row.id.to_string(),
+                DropPlacement::Before,
+            ));
+        }
+        if position.y >= last_root.rect.max().y {
+            return Some(ReorderDropTarget::new(
+                last_root.row.id.to_string(),
+                DropPlacement::After,
+            ));
+        }
+        for row in visible_rows {
+            if position.y >= row.rect.origin.y && position.y < row.rect.max().y {
+                if row.row.depth != 0 || !self.is_top_level_root(row.row.id) {
+                    // 禁止跨层投放到非顶层子节点上。
+                    return None;
+                }
+                let placement = compute_drop_placement_in_rect(
+                    position,
+                    row.rect,
+                    ReorderAxis::Vertical,
+                    false,
+                );
+                return Some(ReorderDropTarget::new(row.row.id.to_string(), placement));
+            }
+        }
+        None
+    }
+
+    fn commit_root_reorder_move(
+        &mut self,
+        source_key: &str,
+        target_key: &str,
+        position: LinearDropPosition,
+    ) -> bool {
+        let Ok(source_id) = source_key.parse::<u64>() else {
+            return false;
+        };
+        let Ok(target_id) = target_key.parse::<u64>() else {
+            return false;
+        };
+        if !self.declared_root_ids.contains(&source_id)
+            || !self.declared_root_ids.contains(&target_id)
+        {
+            return false;
+        }
+        let keys: Vec<String> = self
+            .declared_root_ids
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let before_order: Vec<u64> = match &self.reorder_overlay {
+            Some(ov) => reconcile_linear(&keys, ov, 0)
+                .projected
+                .into_iter()
+                .filter_map(|node| match node {
+                    LinearReconciledNode::Item(key) => key.parse::<u64>().ok(),
+                    LinearReconciledNode::UserSeparator { .. } => None,
+                })
+                .collect(),
+            None => self.declared_root_ids.clone(),
+        };
+        let Some(from_index) = before_order.iter().position(|&id| id == source_id) else {
+            return false;
+        };
+        let mut overlay = self
+            .reorder_overlay
+            .as_ref()
+            .map(|ov| reconcile_linear(&keys, ov, 0).export_overlay)
+            .unwrap_or_else(|| LinearOrderOverlay::from_item_ids(keys.iter().cloned()));
+        if !overlay.move_node(source_key, target_key, position) {
+            return false;
+        }
+        let after_reconciled = reconcile_linear(&keys, &overlay, 0);
+        let after_order: Vec<u64> = after_reconciled
+            .projected
+            .iter()
+            .filter_map(|node| match node {
+                LinearReconciledNode::Item(key) => key.parse::<u64>().ok(),
+                LinearReconciledNode::UserSeparator { .. } => None,
+            })
+            .collect();
+        if after_order == before_order {
+            return false;
+        }
+        let Some(to_index) = after_order.iter().position(|&id| id == source_id) else {
+            return false;
+        };
+        self.reorder_overlay = Some(after_reconciled.export_overlay);
+        self.focused = Some(source_id);
+        self.reorder_commit_revision = self.reorder_commit_revision.saturating_add(1);
+        self.mark_persisted_reorder_dirty();
+        self.pending_events.push(TreeViewEvent::Reordered {
+            occurrence_key: source_id,
+            from_index,
+            to_index,
+        });
+        true
     }
 
     /// Set or reset per-row content opacity (`0.0..=1.0`) for `occurrence_key`.
@@ -1887,6 +2358,8 @@ impl TreeViewState {
     where
         F: Fn(u64) -> Vec<TreeRow>,
     {
+        self.declared_root_ids = roots.iter().map(|r| r.id).collect();
+        let projected_roots = self.project_roots(roots);
         self.order.clear();
         self.parent.clear();
         self.divider_prefix_sums.clear();
@@ -1894,7 +2367,7 @@ impl TreeViewState {
         let mut divider_acc = 0u32;
         // 扁平化一次以记录 ArrowLeft 所需的父节点链接；虚拟树使用相同展开集合执行相同遍历。
         let mut stack: Vec<(TreeRow, Option<u64>)> =
-            roots.iter().rev().map(|row| (*row, None)).collect();
+            projected_roots.iter().rev().map(|row| (*row, None)).collect();
         while let Some((mut row, parent)) = stack.pop() {
             row.expanded = self.tree.is_expanded(row.id);
             if row.is_loaded {
@@ -1917,7 +2390,7 @@ impl TreeViewState {
             }
         }
         self.recompute_max_row_width();
-        self.tree.rebuild(roots, children_of);
+        self.tree.rebuild(&projected_roots, children_of);
         self.reconcile_transitions_and_loading_gates_after_rebuild();
     }
 
@@ -3789,6 +4262,9 @@ impl TreeViewState {
     {
         if self.renaming.is_some() || chord.ctrl || chord.alt || chord.meta {
             return false;
+        }
+        if chord.key == unbound_input::KeyName::Named("Escape") && !chord.shift {
+            return self.cancel_reorder_drag();
         }
         // shortcut-gate: allow: 兼容旧版直接按键调用，命令化入口为 handle_command
         match chord.key {
@@ -5719,6 +6195,18 @@ pub fn emit_tree_background_with_state(
                     .with_shortcut_context(unbound_input::commands::builtin_contexts::TREE_VIEW),
             );
         });
+    }
+    if !disabled
+        && desc.allow_reorder
+        && state.is_reordering()
+        && let Some(line_rect) = state.reorder_insertion_line_rect(desc)
+    {
+        out.primitives.push(surface(
+            line_rect,
+            0.0,
+            Token::PRIMARY,
+            desc.z.saturating_add(4),
+        ));
     }
     out.text_input_mode = text_input_mode;
     out
@@ -9390,5 +9878,277 @@ mod tests {
         assert!(state.is_row_label_truncated(3));
         state.clear_truncated_row_labels();
         assert!(!state.is_row_label_truncated(2));
+    }
+
+    #[test]
+    fn tree_view_allow_reorder_defaults_false_and_noops() {
+        let roots = [root(1), root(2), root(3)];
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 240.0, TREE_ROW * 4.0));
+        assert!(!desc.allow_reorder);
+
+        let mut st = TreeViewState::new(TREE_ROW);
+        st.rebuild(&roots, children);
+        st.focused = Some(1);
+        assert!(!st.is_reordering());
+        assert!(!st.is_persisted_reorder_dirty());
+        assert!(!st.handle_reorder_pointer_event(
+            &desc,
+            PointerEvent::Down {
+                target: Some(1),
+                position: Vec2::new(40.0, 12.0),
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+            1_000,
+        ));
+        assert!(!st.handle_reorder_command(
+            &desc,
+            unbound_input::commands::builtin_commands::REORDER_MOVE_DOWN,
+            &roots,
+            children,
+        ));
+        assert!(!st.is_reordering());
+        assert!(!st.is_persisted_reorder_dirty());
+        assert_eq!(st.projected_root_ids(&roots), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn tree_view_top_level_drag_reorder_threshold_insertion_line_and_esc_cancel() {
+        let roots = [root(1), root(2), root(3)];
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 240.0, TREE_ROW * 4.0))
+            .with_allow_reorder(true);
+        let mut st = TreeViewState::new(TREE_ROW);
+        st.rebuild(&roots, children);
+
+        // 1. 未超阈值移动不进入拖拽态
+        assert!(st.handle_reorder_pointer_event(
+            &desc,
+            PointerEvent::Down {
+                target: Some(1),
+                position: Vec2::new(40.0, 16.0),
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+            1_000,
+        ));
+        assert!(st.handle_reorder_pointer_event(
+            &desc,
+            PointerEvent::Move {
+                target: Some(1),
+                position: Vec2::new(40.0, 18.0),
+                delta: Vec2::new(0.0, 2.0),
+            },
+            1_060,
+        ));
+        assert!(!st.is_reordering());
+        assert!(!st.handle_reorder_pointer_event(
+            &desc,
+            PointerEvent::Up {
+                target: Some(1),
+                position: Vec2::new(40.0, 18.0),
+                button: PointerButton::Left,
+            },
+            1_120,
+        ));
+        assert_eq!(st.projected_root_ids(&roots), vec![1, 2, 3]);
+        assert!(!st.is_persisted_reorder_dirty());
+
+        // 2. 超过阈值拖拽显示 2px Token::PRIMARY 插入线，按 Esc 回滚且零脏标
+        assert!(st.handle_reorder_pointer_event(
+            &desc,
+            PointerEvent::Down {
+                target: Some(1),
+                position: Vec2::new(40.0, 16.0),
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+            2_000,
+        ));
+        assert!(st.handle_reorder_pointer_event(
+            &desc,
+            PointerEvent::Move {
+                target: Some(1),
+                position: Vec2::new(40.0, TREE_ROW * 2.5),
+                delta: Vec2::new(0.0, TREE_ROW * 2.5 - 16.0),
+            },
+            2_060,
+        ));
+        assert!(st.is_reordering());
+        assert!(!st.is_persisted_reorder_dirty());
+        let bg_out =
+            emit_tree_background_with_state(1, &desc, &st, TreeViewTokens::standard(), false);
+        assert!(bg_out.primitives.iter().any(|p| {
+            (p.size[1] - REORDER_INSERTION_LINE_THICKNESS_DP).abs() < 0.01
+                && (p.fill_token_or_uv as u16) == Token::PRIMARY.raw()
+        }));
+
+        let esc = unbound_input::KeyChord::new(unbound_input::KeyName::Named("Escape"));
+        assert!(st.handle_key(&esc, &roots, children));
+        assert!(!st.is_reordering());
+        assert!(!st.is_persisted_reorder_dirty());
+        assert_eq!(st.projected_root_ids(&roots), vec![1, 2, 3]);
+
+        // 3. 拖拽松手提交顶层排序并发射 TreeViewEvent::Reordered
+        assert!(st.handle_reorder_pointer_event(
+            &desc,
+            PointerEvent::Down {
+                target: Some(1),
+                position: Vec2::new(40.0, 16.0),
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+            3_000,
+        ));
+        assert!(st.handle_reorder_pointer_event(
+            &desc,
+            PointerEvent::Move {
+                target: Some(1),
+                position: Vec2::new(40.0, TREE_ROW * 2.8),
+                delta: Vec2::new(0.0, TREE_ROW * 2.8 - 16.0),
+            },
+            3_060,
+        ));
+        assert!(st.is_reordering());
+        assert!(st.handle_reorder_pointer_event(
+            &desc,
+            PointerEvent::Up {
+                target: Some(1),
+                position: Vec2::new(40.0, TREE_ROW * 2.8),
+                button: PointerButton::Left,
+            },
+            3_200,
+        ));
+        assert!(!st.is_reordering());
+        assert!(st.take_persisted_reorder_dirty());
+        assert_eq!(st.persisted_reorder_revision(), 1);
+        assert_eq!(st.projected_root_ids(&roots), vec![2, 3, 1]);
+        assert!(st.drain_events().iter().any(|ev| matches!(
+            ev,
+            TreeViewEvent::Reordered {
+                occurrence_key: 1,
+                from_index: 0,
+                to_index: 2,
+            }
+        )));
+    }
+
+    #[test]
+    fn tree_view_reorder_ignores_children_and_preserves_drop_into_folder() {
+        let roots = [root(1), root(2)];
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 240.0, TREE_ROW * 6.0))
+            .with_allow_reorder(true);
+        let mut st = TreeViewState::new(TREE_ROW);
+        st.tree.set_expanded(1, true);
+        st.rebuild(&roots, children);
+        // 扁平顺序: root(1), leaf(11), leaf(12), root(2)
+        assert_eq!(st.visible_order().iter().map(|r| r.id).collect::<Vec<_>>(), vec![1, 11, 12, 2]);
+
+        // 非顶层子节点 11 不触发排序拖拽
+        assert!(!st.handle_reorder_pointer_event(
+            &desc,
+            PointerEvent::Down {
+                target: Some(1),
+                position: Vec2::new(40.0, TREE_ROW + 12.0),
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+            1_000,
+        ));
+        assert!(!st.is_reordering());
+
+        // 焦点位于子节点时键盘重排命令无效
+        st.focused = Some(11);
+        assert!(!st.handle_reorder_command(
+            &desc,
+            unbound_input::commands::builtin_commands::REORDER_MOVE_DOWN,
+            &roots,
+            children,
+        ));
+
+        // 拖拽顶层节点 2 悬停在子节点 11 上时，reorder_drop_target 必须为 None（禁止跨层投放）
+        assert!(st.handle_reorder_pointer_event(
+            &desc,
+            PointerEvent::Down {
+                target: Some(1),
+                position: Vec2::new(40.0, TREE_ROW * 3.0 + 12.0),
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+            2_000,
+        ));
+        assert!(st.handle_reorder_pointer_event(
+            &desc,
+            PointerEvent::Move {
+                target: Some(1),
+                position: Vec2::new(40.0, TREE_ROW + 12.0),
+                delta: Vec2::new(0.0, -TREE_ROW * 2.0),
+            },
+            2_060,
+        ));
+        assert!(st.is_reordering());
+        assert_eq!(st.reorder_drop_target(), None);
+        assert!(st.cancel_reorder_drag());
+
+        // 既有拖入子目录与 drop_target_at 保持完好
+        assert_eq!(
+            st.drop_target_at(&desc, Vec2::new(40.0, TREE_ROW + 12.0)),
+            Some(11)
+        );
+        let phase = st.begin_node_drag_press(11, None, Vec2::new(40.0, TREE_ROW + 12.0), 3_000, 1);
+        assert_eq!(phase, DragGuardPhase::Pending);
+        let _ = st.cancel_node_drag(None);
+    }
+
+    #[test]
+    fn tree_view_keyboard_reorder_and_hydrate_export_reset_roundtrip() {
+        let roots = [root(10), root(20), root(30), root(40)];
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 240.0, TREE_ROW * 5.0))
+            .with_allow_reorder(true);
+        let mut st = TreeViewState::new(TREE_ROW);
+        st.rebuild(&roots, |_| Vec::new());
+        st.focused = Some(20);
+
+        // 上移并保持焦点跟随 20
+        assert!(st.handle_reorder_command(
+            &desc,
+            unbound_input::commands::builtin_commands::REORDER_MOVE_UP,
+            &roots,
+            |_| Vec::new(),
+        ));
+        assert_eq!(st.projected_root_ids(&roots), vec![20, 10, 30, 40]);
+        assert_eq!(st.focused, Some(20));
+        assert!(st.take_persisted_reorder_dirty());
+
+        // 置底并保持焦点跟随 20
+        assert!(st.handle_reorder_command(
+            &desc,
+            unbound_input::commands::builtin_commands::REORDER_MOVE_BOTTOM,
+            &roots,
+            |_| Vec::new(),
+        ));
+        assert_eq!(st.projected_root_ids(&roots), vec![10, 30, 40, 20]);
+        assert_eq!(st.focused, Some(20));
+        assert!(st.take_persisted_reorder_dirty());
+
+        // 导出与水合往返（零脏标、零修订递增）
+        let exported = st.export_reorder_layout(&roots).expect("exported overlay");
+        let mut restored = TreeViewState::new(TREE_ROW);
+        assert!(restored.hydrate_reorder_layout(&exported));
+        assert!(!restored.is_persisted_reorder_dirty());
+        assert_eq!(restored.persisted_reorder_revision(), 0);
+        restored.rebuild(&roots, |_| Vec::new());
+        assert_eq!(restored.projected_root_ids(&roots), vec![10, 30, 40, 20]);
+        assert_eq!(
+            restored.visible_order().iter().map(|r| r.id).collect::<Vec<_>>(),
+            vec![10, 30, 40, 20]
+        );
+
+        // 重置恢复默认顺序并置脏标
+        assert!(restored.reset_reorder_layout());
+        assert!(restored.take_persisted_reorder_dirty());
+        assert_eq!(restored.persisted_reorder_revision(), 1);
+        restored.rebuild(&roots, |_| Vec::new());
+        assert_eq!(restored.projected_root_ids(&roots), vec![10, 20, 30, 40]);
+        assert_eq!(restored.export_reorder_layout(&roots), None);
     }
 }
