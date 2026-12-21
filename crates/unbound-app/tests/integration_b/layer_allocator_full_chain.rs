@@ -383,7 +383,9 @@ fn light_dismiss_consumes_same_pointer_down_and_preserves_passthrough() {
     // 1. 默认消费型轻关闭浮层：按下锚点按钮关闭浮层，同手势抬起不得穿透触发锚点 Click。
     rt.open_overlay(OverlayEntry::popover(
         POPOVER_ABSORB,
-        ANCHOR_BTN,
+        unbound_widgets::overlay::OverlayAnchor::Mounted(
+            unbound_widgets::overlay::MountedKey::from_raw(ANCHOR_BTN),
+        ),
         overlay_rect,
     ));
     let _ = rt.pointer_down(anchor_center, PointerButton::Left);
@@ -396,8 +398,14 @@ fn light_dismiss_consumes_same_pointer_down_and_preserves_passthrough() {
     );
 
     // 2. 显式透传轻关闭浮层：关闭浮层的同时允许点击无关背景按钮。
-    let pass_entry = OverlayEntry::popover(POPOVER_PASS, ANCHOR_BTN, overlay_rect)
-        .with_pass_through_outside_pointer(true);
+    let pass_entry = OverlayEntry::popover(
+        POPOVER_PASS,
+        unbound_widgets::overlay::OverlayAnchor::Mounted(
+            unbound_widgets::overlay::MountedKey::from_raw(ANCHOR_BTN),
+        ),
+        overlay_rect,
+    )
+    .with_pass_through_outside_pointer(true);
     rt.open_overlay(pass_entry);
     let _ = rt.pointer_down(bg_center, PointerButton::Left);
     let _ = rt.pointer_up(bg_center, PointerButton::Left);

@@ -158,7 +158,9 @@ fn a_clipped_anchor_hides_the_overlay_without_closing_it() {
     let mut stack = OverlayStack::new();
     stack.push(OverlayEntry::popover(
         1,
-        10,
+        unbound_widgets::overlay::OverlayAnchor::Mounted(
+            unbound_widgets::overlay::MountedKey::from_raw(10),
+        ),
         Rect::new(0.0, 0.0, 100.0, 100.0),
     ));
     stack.push(OverlayEntry::menu(

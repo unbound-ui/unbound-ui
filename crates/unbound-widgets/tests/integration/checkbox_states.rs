@@ -245,7 +245,7 @@ fn disabled_checkbox_reduce_ignores_pointer_down() {
                 &event,
                 &unbound_widgets::WidgetReduceCtx::default(),
             )
-            .consumed;
+            .is_consumed();
         assert!(!changed, "disabled checkbox must not react to pointer down");
         assert_eq!(
             state, initial,

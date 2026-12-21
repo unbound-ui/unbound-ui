@@ -341,8 +341,11 @@ fn snapshot_schema_v1_backward_compat_and_dirty_data_sanitization() {
 #[test]
 fn preview_commit_isolation_cursor_lock_native_popup_suppression_and_double_click_reset() {
     let mut rt = make_runtime();
-    let mut entry =
-        OverlayEntry::popover(POPUP_OVERFLOW_KEY, 0, Rect::new(720.0, 480.0, 320.0, 240.0));
+    let mut entry = OverlayEntry::popover(
+        POPUP_OVERFLOW_KEY,
+        unbound_widgets::overlay::OverlayAnchor::SelfKey,
+        Rect::new(720.0, 480.0, 320.0, 240.0),
+    );
     entry.prefer_native_popup = true;
     rt.open_overlay(entry);
     let _ = rt.frame(1.0 / 60.0);

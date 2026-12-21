@@ -455,7 +455,7 @@ fn button_glyphs_are_isolated_outside_body_clip_and_sub_buttons_keep_independent
         },
         &reduce_ctx,
     );
-    assert!(outcome.consumed);
+    assert!(outcome.is_consumed());
     assert_eq!(widget_state.pending_action_id.as_deref(), Some("ignore"));
     let derived_pressed = widget_state.control_states(hovered_state(), entry.actions.len());
     assert_eq!(derived_pressed.action_state(1).phase, PointerPhase::Pressed);

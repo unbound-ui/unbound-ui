@@ -2300,7 +2300,7 @@ mod tests {
             phase: TriggerPhase::Press,
         };
         let out = header.reduce(&mut h_state, rect, &cmd, &ctx);
-        assert!(out.consumed);
+        assert!(out.is_consumed());
         assert_eq!(
             h_state.take_action(),
             Some(PanelStackHeaderAction::Reorder(ReorderMoveDirection::Down))
@@ -2315,7 +2315,7 @@ mod tests {
             meta: false,
         });
         let out = header.reduce(&mut h_state, rect, &alt_enter, &ctx);
-        assert!(out.consumed);
+        assert!(out.is_consumed());
         assert_eq!(h_state.take_action(), Some(PanelStackHeaderAction::SoloOrInvert));
 
         // 右键按下 -> OpenContextMenu
@@ -2326,7 +2326,7 @@ mod tests {
             shift: false,
         };
         let out = header.reduce(&mut h_state, rect, &right_down, &ctx);
-        assert!(out.consumed);
+        assert!(out.is_consumed());
         assert_eq!(
             h_state.take_action(),
             Some(PanelStackHeaderAction::OpenContextMenu(Vec2::new(20.0, 12.0)))

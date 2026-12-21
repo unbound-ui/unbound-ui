@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use crate::ScrollViewConfig;
 use accesskit::Role;
 use rustc_hash::FxHashMap;
 use unbound_a11y::{A11yAction, A11yNode};
@@ -4306,10 +4307,12 @@ impl WorkspaceWindowShell {
                                 .width(Dim::percent(100.0))
                                 .padding(Edges::all(pad))
                                 .gap(row_gap);
-                            menu_ui.adaptive_scroll_view_with(
+                            menu_ui.scroll_view(
                                 mix_key(popup_key, 1),
-                                list_desc,
-                                ScrollPersistence::Ephemeral,
+                                ScrollViewConfig::vertical()
+                                    .layout(list_desc)
+                                    .adaptive(true)
+                                    .persistence(ScrollPersistence::Ephemeral),
                                 |list| {
                                     for item in &items {
                                         let item_key =

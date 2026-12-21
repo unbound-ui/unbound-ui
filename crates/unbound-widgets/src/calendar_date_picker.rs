@@ -932,7 +932,7 @@ mod tests {
                 },
                 &crate::WidgetReduceCtx::default(),
             )
-            .consumed;
+            .is_consumed();
         assert!(opened);
         assert!(state.open);
         assert_eq!(
@@ -957,7 +957,7 @@ mod tests {
                 },
                 &crate::WidgetReduceCtx::default(),
             )
-            .consumed;
+            .is_consumed();
         assert!(paged);
         assert!(state.open);
         assert_eq!(
@@ -980,7 +980,7 @@ mod tests {
                 },
                 &crate::WidgetReduceCtx::default(),
             )
-            .consumed;
+            .is_consumed();
         assert!(paged_again);
         assert!(state.open);
         assert_eq!(
@@ -1004,7 +1004,7 @@ mod tests {
                 },
                 &crate::WidgetReduceCtx::default(),
             )
-            .consumed;
+            .is_consumed();
         assert!(drilled);
         assert!(state.open);
         assert_eq!(state.calendar.display_mode, CalendarDisplayMode::Year);

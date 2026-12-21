@@ -14,6 +14,8 @@ use unbound_gpu::data::PassLayer;
 use unbound_input::{DefaultActionPolicy, EscapePolicy, ScopeId};
 use unbound_math::{Rect, Vec2};
 
+pub use crate::layer_contract::LayerBand;
+
 /// 锚点与弹窗之间的默认间距（逻辑像素）。
 ///
 /// WinUI 的 `FlyoutPresenter` 自身没有外边距、浮层紧贴锚点；这里保留 4px，
@@ -1267,6 +1269,59 @@ impl OverlayGroupId {
     }
 }
 
+/// 已在当前帧视图树中挂载的节点键强类型包装（用于浮层锚点，防止误传未挂载种子键）。
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct MountedKey(u64);
+
+impl MountedKey {
+    /// 从已挂载节点原始键构造 `MountedKey`。
+    #[inline]
+    #[must_use]
+    pub const fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// 返回底层原始 `u64` 节点键。
+    #[inline]
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+/// 浮层强类型锚点契约：区分无外部触发器的自锚定浮层与绑定到已挂载节点的浮层。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OverlayAnchor {
+    /// 自锚定浮层（不绑定外部触发器生命周期裁剪）。
+    SelfKey,
+    /// 绑定到已挂载节点键（同时作为几何定位与卸载裁剪锚点）。
+    Mounted(MountedKey),
+}
+
+impl OverlayAnchor {
+    /// 返回底层原始锚点键（`SelfKey` 返回 `None`）。
+    #[inline]
+    #[must_use]
+    pub const fn key(self) -> Option<u64> {
+        match self {
+            Self::SelfKey => None,
+            Self::Mounted(mounted) => Some(mounted.raw()),
+        }
+    }
+
+    /// 返回 `MountedKey`（`SelfKey` 返回 `None`）。
+    #[inline]
+    #[must_use]
+    pub const fn mounted_key(self) -> Option<MountedKey> {
+        match self {
+            Self::SelfKey => None,
+            Self::Mounted(mounted) => Some(mounted),
+        }
+    }
+}
+
 /// 浮层栈中的单个条目。
 #[derive(Clone, Debug, PartialEq)]
 pub struct OverlayEntry {
@@ -1297,16 +1352,19 @@ pub struct OverlayEntry {
     pub default_action: DefaultActionPolicy,
     /// 浮层 `Escape` 键处理策略（`Dismiss` 允许退栈，`StrongModal` 强模态吞没且阻断向下穿透）。
     pub escape_policy: EscapePolicy,
+    /// 浮层关闭/退栈时是否自动释放浮层内子输入焦点并归还给声明的焦点回退目标（默认 `true`）。
+    pub blur_on_dismiss: bool,
 }
 
 impl OverlayEntry {
-    /// 创建锚定到触发器的气泡框条目（默认同时绑定几何锚点与生命周期锚点）。
+    /// 创建锚定到触发器的气泡框条目（使用强类型 [`OverlayAnchor`]）。
     #[must_use]
-    pub fn popover(node: u64, anchor: u64, bounds: Rect) -> Self {
+    pub fn popover(node: u64, anchor: OverlayAnchor, bounds: Rect) -> Self {
+        let anchor_key = anchor.key();
         Self {
             node,
-            geometry_anchor: Some(anchor),
-            lifecycle_anchor: Some(anchor),
+            geometry_anchor: anchor_key,
+            lifecycle_anchor: anchor_key,
             exclusive_group: None,
             kind: OverlayKind::Popover,
             bounds,
@@ -1317,6 +1375,7 @@ impl OverlayEntry {
             parent_overlay: None,
             default_action: DefaultActionPolicy::None,
             escape_policy: EscapePolicy::Dismiss,
+            blur_on_dismiss: true,
         }
     }
 
@@ -1337,6 +1396,7 @@ impl OverlayEntry {
             parent_overlay: None,
             default_action: DefaultActionPolicy::None,
             escape_policy: EscapePolicy::Dismiss,
+            blur_on_dismiss: true,
         }
     }
 
@@ -1358,6 +1418,7 @@ impl OverlayEntry {
             parent_overlay: None,
             default_action: DefaultActionPolicy::None,
             escape_policy: EscapePolicy::Dismiss,
+            blur_on_dismiss: true,
         }
     }
 
@@ -1378,6 +1439,7 @@ impl OverlayEntry {
             parent_overlay: None,
             default_action: DefaultActionPolicy::None,
             escape_policy: EscapePolicy::Dismiss,
+            blur_on_dismiss: true,
         }
     }
 
@@ -1398,6 +1460,7 @@ impl OverlayEntry {
             parent_overlay: None,
             default_action: DefaultActionPolicy::None,
             escape_policy: EscapePolicy::Dismiss,
+            blur_on_dismiss: true,
         }
     }
 
@@ -1418,6 +1481,7 @@ impl OverlayEntry {
             parent_overlay: None,
             default_action: DefaultActionPolicy::None,
             escape_policy: EscapePolicy::Dismiss,
+            blur_on_dismiss: true,
         }
     }
 
@@ -1438,6 +1502,7 @@ impl OverlayEntry {
             parent_overlay: None,
             default_action: DefaultActionPolicy::None,
             escape_policy: EscapePolicy::Dismiss,
+            blur_on_dismiss: true,
         }
     }
 
@@ -1458,6 +1523,7 @@ impl OverlayEntry {
             parent_overlay: None,
             default_action: DefaultActionPolicy::None,
             escape_policy: EscapePolicy::Dismiss,
+            blur_on_dismiss: true,
         }
     }
 
@@ -1529,6 +1595,27 @@ impl OverlayEntry {
     pub const fn with_escape_policy(mut self, policy: EscapePolicy) -> Self {
         self.escape_policy = policy;
         self
+    }
+
+    /// 设置浮层关闭/退栈时是否自动释放浮层内子输入焦点并归还给焦点回退目标（默认 `true`）。
+    #[must_use]
+    pub const fn with_blur_on_dismiss(mut self, blur: bool) -> Self {
+        self.blur_on_dismiss = blur;
+        self
+    }
+
+    /// 返回该浮层条目对应的公开 [`LayerBand`] 分层档位。
+    #[inline]
+    #[must_use]
+    pub const fn layer_band(&self) -> LayerBand {
+        match self.kind {
+            OverlayKind::Modal => LayerBand::Modal,
+            OverlayKind::Popover | OverlayKind::Menu => LayerBand::Popup,
+            OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => LayerBand::Chrome,
+            OverlayKind::HoverPreview | OverlayKind::Tooltip | OverlayKind::Toast => {
+                LayerBand::TopMost
+            }
+        }
     }
 }
 
@@ -1722,6 +1809,7 @@ impl OverlayStack {
             parent_overlay: None,
             default_action: DefaultActionPolicy::None,
             escape_policy,
+            blur_on_dismiss: true,
         };
         self.next_order = self.next_order.wrapping_add(1);
         let order = self.next_order;
@@ -2680,7 +2768,7 @@ mod tests {
         let mut stack = OverlayStack::new();
         stack.push(OverlayEntry::popover(
             1,
-            10,
+            OverlayAnchor::Mounted(MountedKey::from_raw(10)),
             Rect::new(0.0, 0.0, 10.0, 10.0),
         ));
         stack.push(OverlayEntry::menu(2, 10, Rect::new(0.0, 0.0, 10.0, 10.0)));
@@ -2692,7 +2780,7 @@ mod tests {
         let mut stack = OverlayStack::new();
         stack.push(OverlayEntry::popover(
             1,
-            10,
+            OverlayAnchor::Mounted(MountedKey::from_raw(10)),
             Rect::new(0.0, 0.0, 10.0, 10.0),
         ));
         stack.push(OverlayEntry::menu(2, 10, Rect::new(0.0, 0.0, 10.0, 10.0)));
@@ -2707,7 +2795,7 @@ mod tests {
         let mut stack = OverlayStack::new();
         stack.push(OverlayEntry::popover(
             1,
-            10,
+            OverlayAnchor::Mounted(MountedKey::from_raw(10)),
             Rect::new(0.0, 0.0, 100.0, 100.0),
         ));
         assert_eq!(stack.close_outside(Vec2::new(500.0, 500.0)), Some(1));
@@ -2727,7 +2815,7 @@ mod tests {
         let mut stack = OverlayStack::new();
         stack.push(OverlayEntry::popover(
             1,
-            10,
+            OverlayAnchor::Mounted(MountedKey::from_raw(10)),
             Rect::new(0.0, 0.0, 100.0, 100.0),
         ));
         assert_eq!(stack.close_outside(Vec2::new(50.0, 50.0)), None);
@@ -2739,7 +2827,7 @@ mod tests {
         let mut stack = OverlayStack::new();
         stack.push(OverlayEntry::popover(
             1,
-            10,
+            OverlayAnchor::Mounted(MountedKey::from_raw(10)),
             Rect::new(0.0, 0.0, 10.0, 10.0),
         ));
         stack.push(OverlayEntry::modal(
@@ -2760,7 +2848,7 @@ mod tests {
             Rect::new(0.0, 0.0, 10.0, 10.0),
             ScopeId::from_raw(700),
         ));
-        stack.push(OverlayEntry::popover(2, 7, Rect::new(0.0, 0.0, 10.0, 10.0)));
+        stack.push(OverlayEntry::popover(2, OverlayAnchor::Mounted(MountedKey::from_raw(7)), Rect::new(0.0, 0.0, 10.0, 10.0)));
         assert_eq!(stack.focus_scope(), Some(ScopeId::from_raw(700)));
         assert!(!stack.top_pass_through_outside_pointer());
     }
@@ -2889,7 +2977,7 @@ mod tests {
         let mut stack = OverlayStack::new();
         stack.push(OverlayEntry::popover(
             1,
-            10,
+            OverlayAnchor::Mounted(MountedKey::from_raw(10)),
             Rect::new(0.0, 0.0, 120.0, 80.0),
         ));
         stack.push(OverlayEntry::tooltip(
@@ -3270,7 +3358,7 @@ mod tests {
         let mut stack = OverlayStack::new();
         // 即便子浮层先于父浮层入栈，绑定 parent_overlay 后其排序键也必须严格大于父浮层。
         stack.push(
-            OverlayEntry::popover(20, 1, Rect::new(200.0, 100.0, 120.0, 80.0))
+            OverlayEntry::popover(20, OverlayAnchor::Mounted(MountedKey::from_raw(1)), Rect::new(200.0, 100.0, 120.0, 80.0))
                 .with_parent_overlay(10),
         );
         stack.push(OverlayEntry::menu(
@@ -3294,8 +3382,8 @@ mod tests {
         let layer2 = Rect::new(264.0, 120.0, 180.0, 100.0);
 
         let mut stack = OverlayStack::new();
-        stack.push(OverlayEntry::popover(1, 100, layer1));
-        stack.push(OverlayEntry::popover(2, 1, layer2).with_parent_overlay(1));
+        stack.push(OverlayEntry::popover(1, OverlayAnchor::Mounted(MountedKey::from_raw(100)), layer1));
+        stack.push(OverlayEntry::popover(2, OverlayAnchor::Mounted(MountedKey::from_raw(1)), layer2).with_parent_overlay(1));
 
         // 1. 点击 Layer 2 内部：两层均不关闭。
         assert!(
@@ -3312,7 +3400,7 @@ mod tests {
         assert!(!stack.contains(2));
 
         // 3. 重新推入 Layer 2 与顶层 Tooltip，点击完全外部：三层一次性级联关闭。
-        stack.push(OverlayEntry::popover(2, 1, layer2).with_parent_overlay(1));
+        stack.push(OverlayEntry::popover(2, OverlayAnchor::Mounted(MountedKey::from_raw(1)), layer2).with_parent_overlay(1));
         stack.push(OverlayEntry::tooltip(
             3,
             2,
@@ -3326,7 +3414,7 @@ mod tests {
 
         // 4. 存在 Modal 底座时，外部点击级联至 Modal 即止，不关闭 Modal。
         stack.push(OverlayEntry::modal(10, layer1, ScopeId::from_raw(10)));
-        stack.push(OverlayEntry::popover(11, 101, layer2).with_parent_overlay(10));
+        stack.push(OverlayEntry::popover(11, OverlayAnchor::Mounted(MountedKey::from_raw(101)), layer2).with_parent_overlay(10));
         assert_eq!(
             stack.close_outside_cascade(Vec2::new(800.0, 600.0)),
             vec![11]
@@ -3437,7 +3525,7 @@ mod tests {
         let mut popover_stack = OverlayStack::new();
         popover_stack.push(OverlayEntry::popover(
             20,
-            200,
+            OverlayAnchor::Mounted(MountedKey::from_raw(200)),
             Rect::new(300.0, 200.0, 180.0, 120.0),
         ));
         popover_stack.push(OverlayEntry::tooltip(
@@ -3456,7 +3544,7 @@ mod tests {
         // 4. 显式透传 Popover + Tooltip：外部点击关闭两者，但不消费点击。
         let mut passthrough_stack = OverlayStack::new();
         passthrough_stack.push(
-            OverlayEntry::popover(30, 300, Rect::new(300.0, 200.0, 180.0, 120.0))
+            OverlayEntry::popover(30, OverlayAnchor::Mounted(MountedKey::from_raw(300)), Rect::new(300.0, 200.0, 180.0, 120.0))
                 .with_pass_through_outside_pointer(true),
         );
         passthrough_stack.push(OverlayEntry::tooltip(
@@ -3941,7 +4029,7 @@ mod tests {
     fn overlay_entry_decoupled_anchors_and_exclusive_group_builders() {
         let bounds = Rect::new(40.0, 50.0, 220.0, 140.0);
         let group = OverlayGroupId::new(7);
-        let entry = OverlayEntry::popover(100, 10, bounds)
+        let entry = OverlayEntry::popover(100, OverlayAnchor::Mounted(MountedKey::from_raw(10)), bounds)
             .with_geometry_anchor(Some(20))
             .with_lifecycle_anchor(None)
             .with_exclusive_group(group);
@@ -3953,7 +4041,7 @@ mod tests {
         // 仅生命周期锚点参与 prune_anchors 裁剪：解耦后几何锚点消失也不会误裁浮层。
         let mut stack = OverlayStack::new();
         stack.push(entry);
-        stack.push(OverlayEntry::popover(101, 10, bounds));
+        stack.push(OverlayEntry::popover(101, OverlayAnchor::Mounted(MountedKey::from_raw(10)), bounds));
         let pruned = stack.prune_anchors(|id| id != 10 && id != 20);
         assert_eq!(pruned, 1);
         assert!(stack.contains(100));
@@ -4032,7 +4120,7 @@ mod tests {
         let popover_rect = Rect::new(20.0, 60.0, 180.0, 140.0);
         let preview_rect = Rect::new(300.0, 60.0, 240.0, 160.0);
 
-        stack.push(OverlayEntry::popover(101, 10, popover_rect));
+        stack.push(OverlayEntry::popover(101, OverlayAnchor::Mounted(MountedKey::from_raw(10)), popover_rect));
         stack.push(OverlayEntry::hover_preview(202, 20, preview_rect));
 
         // 点击两张浮层外部：HoverPreview 必须透明跳过（不置 hit_barrier、不写 closed_nodes），
@@ -4298,6 +4386,35 @@ mod tests {
         assert_eq!(
             drawer_out.output.surfaces[0].elevation_shadow,
             OverlayElevationTier::Modal.shadow_radius()
+        );
+    }
+
+    #[test]
+    fn overlay_anchor_and_layer_band_contract() {
+        let bounds = Rect::new(10.0, 20.0, 120.0, 80.0);
+        let self_pop = OverlayEntry::popover(100, OverlayAnchor::SelfKey, bounds);
+        assert_eq!(self_pop.geometry_anchor, None);
+        assert_eq!(self_pop.lifecycle_anchor, None);
+        assert!(self_pop.blur_on_dismiss);
+        assert_eq!(self_pop.layer_band(), LayerBand::Popup);
+
+        let mounted = MountedKey::from_raw(42);
+        let anchored = OverlayEntry::popover(101, OverlayAnchor::Mounted(mounted), bounds)
+            .with_blur_on_dismiss(false);
+        assert_eq!(anchored.geometry_anchor, Some(42));
+        assert_eq!(anchored.lifecycle_anchor, Some(42));
+        assert!(!anchored.blur_on_dismiss);
+        assert_eq!(
+            OverlayEntry::modal(200, bounds, ScopeId::from_raw(200)).layer_band(),
+            LayerBand::Modal
+        );
+        assert_eq!(
+            OverlayEntry::window_overlay(201, bounds).layer_band(),
+            LayerBand::Chrome
+        );
+        assert_eq!(
+            OverlayEntry::toast(202, bounds).layer_band(),
+            LayerBand::TopMost
         );
     }
 }

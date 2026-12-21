@@ -20,7 +20,7 @@ use unbound_platform::{
     RenderThrottleState,
 };
 use unbound_settings::{
-    AccentMode, BackdropPreferenceKind, BuiltinSettingsModule, ControlSpec, InstallArtifactAction,
+    AccentMode, BackdropPreference, BuiltinSettingsModule, ControlSpec, InstallArtifactAction,
     InstallArtifactCategory, InstallArtifactKind, InstallArtifactStatus, InstallScope,
     MirrorPresetCategory, MirrorRoutingMode, MirrorRuleValidationCode, MirrorRuleValidationField,
     NoopSettingsHooks, OutlineFocusSettings, PerformanceHealthStatus,
@@ -434,10 +434,10 @@ fn all_builtin_typed_setters_round_trip_cleanly() {
         AccentMode::Brand(AccentBrand::Emerald)
     );
 
-    store_set_backdrop_preference(&mut store, BackdropPreferenceKind::Acrylic);
+    store_set_backdrop_preference(&mut store, BackdropPreference::Acrylic);
     assert_eq!(
         store_backdrop_preference(&store),
-        BackdropPreferenceKind::Acrylic
+        BackdropPreference::Acrylic
     );
 
     store_set_backdrop_strength(&mut store, 0.72);

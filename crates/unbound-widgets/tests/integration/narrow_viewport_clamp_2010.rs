@@ -125,7 +125,7 @@ fn schema_form_number_field_survives_inverted_and_nan_bounds() {
             shift: false,
         };
         let outcome = desc.reduce(&mut state, rect, &event, &WidgetReduceCtx::default());
-        assert!(outcome.consumed);
+        assert!(outcome.is_consumed());
         let Some(SchemaValue::Number(next)) = state.get("zoom_ratio") else {
             panic!("expected numeric schema value after click");
         };

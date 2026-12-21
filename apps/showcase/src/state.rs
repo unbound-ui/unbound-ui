@@ -4298,7 +4298,7 @@ pub fn reduce_showcase_component(
                     &event,
                     &unbound_widgets::WidgetReduceCtx::default(),
                 )
-                .consumed
+                .is_consumed()
             } else {
                 false
             }

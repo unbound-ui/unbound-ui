@@ -359,12 +359,12 @@ impl<A: Application> AppRuntime<A> {
                 };
                 let candidate =
                     widget.reduce_erased(select_key, rect, &w_evt, &reduce_ctx, &mut store);
-                if candidate.consumed {
+                if candidate.is_consumed() {
                     outcome = candidate;
                     break;
                 }
             }
-            if !outcome.consumed {
+            if !outcome.is_consumed() {
                 let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
                 outcome = widget.reduce_erased(select_key, rect, &w_evt, &reduce_ctx, &mut store);
             }
@@ -376,7 +376,7 @@ impl<A: Application> AppRuntime<A> {
                 st.and_then(|s| s.highlighted),
             )
         };
-        if !outcome.consumed {
+        if !outcome.is_consumed() {
             return None;
         }
         let mut dirty = DirtyFlags::ALL;
@@ -476,12 +476,12 @@ impl<A: Application> AppRuntime<A> {
                 };
                 let candidate =
                     widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);
-                if candidate.consumed {
+                if candidate.is_consumed() {
                     outcome = candidate;
                     break;
                 }
             }
-            if !outcome.consumed {
+            if !outcome.is_consumed() {
                 let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
                 outcome =
                     widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);
@@ -493,7 +493,7 @@ impl<A: Application> AppRuntime<A> {
                 st.and_then(unbound_widgets::ComboboxState::highlighted),
             )
         };
-        if !outcome.consumed {
+        if !outcome.is_consumed() {
             return None;
         }
         let mut dirty = DirtyFlags::ALL;
@@ -742,7 +742,7 @@ impl<A: Application> AppRuntime<A> {
             let mut store = self.widget_state.borrow_mut();
             widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store)
         };
-        if !outcome.consumed {
+        if !outcome.is_consumed() {
             return None;
         }
         let mut dirty = DirtyFlags::ALL;
@@ -1046,7 +1046,7 @@ impl<A: Application> AppRuntime<A> {
                         .get::<unbound_widgets::AddressBarState>(route.host_key)
                         .map(|st| (st.dropdown_open, st.is_breadcrumb_dropdown_open()));
                     drop(store);
-                    if outcome.consumed {
+                    if outcome.is_consumed() {
                         // 若 `AddressBar` 自行消费 `Esc` 并关闭了自身下拉，立即同步退栈 `OverlayManager` 登记。
                         if let (Some((was_dd, was_bdd)), Some((now_dd, now_bdd))) =
                             (prev_bar_ov, next_bar_ov)
@@ -1805,13 +1805,34 @@ impl<A: Application> AppRuntime<A> {
             } else {
                 let legacy_chord = key.chord(modifiers);
                 let input_chord = InputChord::from(legacy_chord);
+                let routing_snapshot = unbound_input::InputRoutingSnapshot {
+                    modal_trap_active: self.focus.active_modal_scope().is_some(),
+                    modal_absorbs_escape: self.overlays.top_modal_node().is_some(),
+                    overlay_layer_active: !self.overlays.stack().entries().is_empty(),
+                    overlay_escape_dismissible: self
+                        .overlays
+                        .top_escape_dismissible_layer()
+                        .is_some(),
+                    ime_preedit_active: self.ctx.ime_preedit_active,
+                    text_input_focused: text_input_active,
+                    shortcut_scope_active: !self.shortcut_engine.bindings().is_empty(),
+                    shortcut_exempt_in_text_input:
+                        !InputArbiter::should_block_shortcut_in_text_input(
+                            text_input_active,
+                            key,
+                            modifiers,
+                            false,
+                        ),
+                };
+                let routing_decision =
+                    InputArbiter::arbitrate_routing_pipeline(&routing_snapshot, key, modifiers);
                 if !self.shortcut_engine.bindings().is_empty()
                     && !self.ctx.ime_preedit_active
-                    && !InputArbiter::should_block_shortcut_in_text_input(
-                        text_input_active,
-                        key,
-                        modifiers,
-                        false,
+                    && !matches!(
+                        routing_decision,
+                        unbound_input::InputRoutingDecision::ModalTrap
+                            | unbound_input::InputRoutingDecision::OverlayLayer
+                            | unbound_input::InputRoutingDecision::TextInputCapture
                     )
                 {
                     let active_stack = self.collect_active_shortcut_context_stack();

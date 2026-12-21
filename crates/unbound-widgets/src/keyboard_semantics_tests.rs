@@ -156,7 +156,7 @@ fn segmented_unifies_slot_and_item_keys_and_emits_select_intent() {
         &WidgetInputEvent::KeyDown(ctrl_named_chord("ArrowRight")),
         &ctx,
     );
-    assert!(!ignored.consumed);
+    assert!(!ignored.is_consumed());
 
     // Enter 结合 active_sub_key 激活目标槽位
     let enter = desc.reduce(
@@ -347,7 +347,7 @@ fn select_and_combobox_open_navigation_emit_select_index_on_commit() {
         &cmd_event(builtin_commands::NAV_END),
         &ctx,
     );
-    assert!(end.consumed);
+    assert!(end.is_consumed());
     assert_eq!(select_state.highlighted, Some(2));
     let commit = select_desc.reduce(
         &mut select_state,
@@ -375,7 +375,7 @@ fn select_and_combobox_open_navigation_emit_select_index_on_commit() {
         &cmd_event(builtin_commands::NAV_END),
         &ctx,
     );
-    assert!(combo_end.consumed);
+    assert!(combo_end.is_consumed());
     assert_eq!(combo_state.highlighted(), Some(2));
     let combo_commit = combo_desc.reduce(
         &mut combo_state,
@@ -405,7 +405,7 @@ fn select_keyboard_confirm_and_space_reject_disabled_highlight() {
         &cmd_event(builtin_commands::NAV_CONFIRM),
         &ctx,
     );
-    assert!(enter_res.consumed);
+    assert!(enter_res.is_consumed());
     assert_eq!(enter_res.intent, None);
     assert!(select_state.open);
     assert_eq!(select_state.selected, Some(0));
@@ -417,7 +417,7 @@ fn select_keyboard_confirm_and_space_reject_disabled_highlight() {
         &WidgetInputEvent::KeyDown(named_chord("Space")),
         &ctx,
     );
-    assert!(space_res.consumed);
+    assert!(space_res.is_consumed());
     assert_eq!(space_res.intent, None);
     assert!(select_state.open);
     assert_eq!(select_state.selected, Some(0));
@@ -437,7 +437,7 @@ fn settings_expander_filters_modifiers_and_repeat_and_emits_expanded_intent() {
         &WidgetInputEvent::KeyDown(ctrl_named_chord("Enter")),
         &ctx,
     );
-    assert!(!ignored_mod.consumed);
+    assert!(!ignored_mod.is_consumed());
     assert!(!state.expanded);
 
     // 键盘连发被忽略
@@ -451,7 +451,7 @@ fn settings_expander_filters_modifiers_and_repeat_and_emits_expanded_intent() {
         &WidgetInputEvent::KeyDown(named_chord("Space")),
         &repeat_ctx,
     );
-    assert!(!ignored_repeat.consumed);
+    assert!(!ignored_repeat.is_consumed());
 
     // 正常 Enter 命令切换并产出 Expanded(true)
     let toggle = desc.reduce(
@@ -490,7 +490,7 @@ fn number_input_isolates_text_input_mode_and_steps_with_value_changed() {
         &cmd_event(builtin_commands::NAV_CONFIRM),
         &ctx,
     );
-    assert!(enter_edit.consumed);
+    assert!(enter_edit.is_consumed());
     assert!(state.is_editing());
     let edit_out = emit_number_input(55, &desc, &state, ControlState::default(), &mut []);
     assert!(matches!(

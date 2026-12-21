@@ -45,7 +45,7 @@ use super::reorder::SettingsSidebarReorderState;
 use super::reset::{PendingResetConfirmation, ResetRuntimeState, format_reset_report_summary};
 use super::search::SettingsSearchHit;
 use super::state::{
-    AccentMode, BackdropPreferenceKind, DEFAULT_BACKDROP_STRENGTH,
+    AccentMode, BackdropPreference, DEFAULT_BACKDROP_STRENGTH,
     INSTALL_ARTIFACTS_REFRESH_DEBOUNCE_MS, InstallArtifactOperation, InstallArtifactsPhase,
     MirrorRuleView, NetworkProfileMode, NetworkSettingsState, PageBackgroundMode,
     UI_APPEARANCE_EXT_NAMESPACE, UI_BACKGROUND_EXT_NAMESPACE, UI_PROMPTS_EXT_NAMESPACE,
@@ -163,7 +163,7 @@ pub enum SettingsEvent {
     /// 切换强调色来源（系统 / 品牌预设 / 自定义十六进制色）。
     AccentModeChanged(AccentMode),
     /// 切换窗口后景材质偏好（Mica / Tabbed / Acrylic / None）。
-    BackdropChanged(BackdropPreferenceKind),
+    BackdropChanged(BackdropPreference),
     /// 拖动连续滑块调整窗口后景效果强度（自动规范化到 `0.0..=1.0`，非有限值回退 `1.0`）。
     BackdropStrengthChanged(f32),
     /// 切换内容页面背景渲染模式（跟随窗口 / 纯色）。

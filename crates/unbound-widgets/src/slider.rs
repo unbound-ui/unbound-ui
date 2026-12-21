@@ -988,7 +988,7 @@ mod tests {
                 },
                 &reduce_ctx,
             )
-            .consumed
+            .is_consumed()
         );
         assert_eq!(state, 0.0);
         assert!(
@@ -1001,7 +1001,7 @@ mod tests {
                 },
                 &reduce_ctx,
             )
-            .consumed
+            .is_consumed()
         );
         assert_eq!(state, 100.0);
         assert!(
@@ -1014,7 +1014,7 @@ mod tests {
                 },
                 &reduce_ctx,
             )
-            .consumed
+            .is_consumed()
         );
         assert_eq!(state, 50.0);
 
@@ -1032,7 +1032,7 @@ mod tests {
                 },
                 &reduce_ctx,
             )
-            .consumed
+            .is_consumed()
         };
         assert!(send_cmd(&mut kstate, unbound_input::commands::builtin_commands::NAV_UP));
         assert_eq!(kstate, 55.0);

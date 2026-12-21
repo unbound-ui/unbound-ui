@@ -75,14 +75,18 @@ fn pointer_modifiers_route_alt_left_click_through_reduce_ctx() {
         click_count: 1,
         shift: false,
     };
-    assert!(header.reduce(&mut state, rect, &down, &alt_ctx).consumed);
+    assert!(
+        header
+            .reduce(&mut state, rect, &down, &alt_ctx)
+            .is_consumed()
+    );
 
     let up = WidgetInputEvent::PointerUp {
         pos: Vec2::new(24.0, 16.0),
         button: PointerButton::Left,
     };
     let out = header.reduce(&mut state, rect, &up, &alt_ctx);
-    assert!(out.consumed);
+    assert!(out.is_consumed());
     assert_eq!(out.intent, Some(WidgetIntent::Expanded(false)));
     assert_eq!(
         state.take_action(),
@@ -286,7 +290,11 @@ fn header_widget_icon_motion_tiers_and_focus_context() {
         id: CommandId::new(builtin_commands::REORDER_MOVE_TOP),
         phase: TriggerPhase::Press,
     };
-    assert!(header.reduce(&mut h_state, rect, &top_cmd, &ctx).consumed);
+    assert!(
+        header
+            .reduce(&mut h_state, rect, &top_cmd, &ctx)
+            .is_consumed()
+    );
     assert_eq!(
         h_state.take_action(),
         Some(PanelStackHeaderAction::Reorder(ReorderMoveDirection::Top))
@@ -299,7 +307,7 @@ fn header_widget_icon_motion_tiers_and_focus_context() {
         alt: false,
         meta: false,
     });
-    assert!(header.reduce(&mut h_state, rect, &esc, &ctx).consumed);
+    assert!(header.reduce(&mut h_state, rect, &esc, &ctx).is_consumed());
     assert_eq!(
         h_state.take_action(),
         Some(PanelStackHeaderAction::CancelDrag)

@@ -3381,6 +3381,7 @@ dependencies = [
  "serde_json",
  "unbound-anim",
  "unbound-math",
+ "unbound-settings-core",
  "unbound-workspace-hack",
 ]
 

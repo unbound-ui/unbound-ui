@@ -1360,8 +1360,8 @@ pub use drawer::{
     emit_drawer,
 };
 pub use ergonomics::{
-    AlignX, AlignY, PointerModifiers, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent,
-    WidgetReduceCtx, WidgetReduceOutcome, WidgetTickOutcome,
+    AlignX, AlignY, PointerModifiers, TextCtx, UiWidget, WidgetEventHandling, WidgetInputEvent,
+    WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome, WidgetTickOutcome,
 };
 pub use file_drop::{FileDropDesc, FileDropState, drop_point, emit_file_drop};
 pub use form::{
@@ -1411,6 +1411,7 @@ pub use input_dropdown::{
     input_dropdown_keyboard_node, input_dropdown_overlay_key, input_dropdown_row_node,
     input_dropdown_scroll_node, input_dropdown_shortcut_popover_key,
 };
+pub use layer_contract::LayerBand;
 pub use marquee::{
     DEFAULT_MARQUEE_THRESHOLD_DP, FLUENT_MARQUEE_BORDER_WIDTH_DP, FLUENT_MARQUEE_CORNER_RADIUS_DP,
     FLUENT_MARQUEE_FILL_ALPHA, MarqueeMode, MarqueePhase, MarqueeSession, emit_marquee_overlay,
@@ -1517,11 +1518,12 @@ pub use overlay::{
     ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, ACRYLIC_SURFACE_GLAZE_OPACITY,
     ANCHORED_FLYOUT_DEFAULT_BLUR, ANCHORED_FLYOUT_DEFAULT_SURFACE_OPACITY, AcrylicPreset,
     AnchoredFlyoutFrame, AnchoredFlyoutStyle, BackdropRequest, DEFAULT_NESTED_HOVER_GRACE_MS,
-    FixedRowVirtualWindow, NESTED_HOVER_BRIDGE_TOLERANCE, NestedHoverPopoverState, OverlayEntry,
-    OverlayEscapeFilter, OverlayEscapeOutcome, OverlayGroupId, OverlayKind, OverlayLayerKind,
-    OverlayMotionKind, OverlayPaddingPreset, OverlayStack, POPUP_GAP, PlacedPopup, Placement,
-    PopupPlacement, ResolvedOverlayMotion, TOOLTIP_VIEWPORT_MARGIN, nested_hover_bridge_rect,
-    place_adaptive_popup, place_combo_popup, place_tooltip_in_window,
+    FixedRowVirtualWindow, MountedKey, NESTED_HOVER_BRIDGE_TOLERANCE, NestedHoverPopoverState,
+    OverlayAnchor, OverlayEntry, OverlayEscapeFilter, OverlayEscapeOutcome, OverlayGroupId,
+    OverlayKind, OverlayLayerKind, OverlayMotionKind, OverlayPaddingPreset, OverlayStack,
+    POPUP_GAP, PlacedPopup, Placement, PopupPlacement, ResolvedOverlayMotion,
+    TOOLTIP_VIEWPORT_MARGIN, nested_hover_bridge_rect, place_adaptive_popup, place_combo_popup,
+    place_tooltip_in_window,
 };
 pub use pagination::{
     PAGINATION_MAX_PAGE_SLOTS, PAGINATION_SLOT_GAP, PAGINATION_SLOT_PAD, PAGINATION_TOTAL_SLOTS,

@@ -85,7 +85,7 @@ pub use search::{
     pinyin_config_from_store,
 };
 pub use state::{
-    AccentMode, BackdropPreferenceKind, ConnectivityAlertLevel, DEFAULT_BACKDROP_STRENGTH,
+    AccentMode, BackdropPreference, ConnectivityAlertLevel, DEFAULT_BACKDROP_STRENGTH,
     DEFAULT_FALLBACK_ACCENT_RGB, DEFAULT_LOCALE_TAG, DEFAULT_NETWORK_TIMEOUT_SECS,
     DownloadConcurrencyMode, MAX_FRAME_PACING_FPS_CAP, MAX_IDLE_GRACE_MS, MAX_INTERACTIVE_TAIL_MS,
     MAX_NETWORK_TIMEOUT_SECS, MAX_RECENT_ACCENT_COLORS, MIN_NETWORK_TIMEOUT_SECS,

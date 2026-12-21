@@ -2131,7 +2131,7 @@ mod tests {
             },
             &WidgetReduceCtx::default(),
         );
-        assert!(!outcome.consumed);
+        assert!(!outcome.is_consumed());
         assert!(!click_state.clicked);
 
         let dismissing_out = dismissing.emit_laid_out(

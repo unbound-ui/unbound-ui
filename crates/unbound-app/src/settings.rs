@@ -7,6 +7,7 @@
 //!    彻底消除调用方手工计算键值或追加分隔线的样板代码；
 //! 3. 下拉选择框弹出浮层（ComboBox Popup Overlay）与行尾溢出菜单（Overflow Menu）的确定性键派生及组合基元。
 
+use crate::ScrollViewConfig;
 pub use crate::settings_archetypes::{
     SettingsExpandableListItem, SettingsHeroHeader, SettingsListItemCard, SettingsListToolbar,
     SettingsUpdateHero, format_settings_metadata,
@@ -3859,10 +3860,12 @@ impl<'a> ViewBuilder<'a> {
                     .flags(NodeFlags::CLIP)
                     .radius(MENU_RADIUS);
                 scope_ui.container(mix_key(popup_key, 0x434C_4950), clip_desc, |popup_root| {
-                    popup_root.adaptive_scroll_view_with(
+                    popup_root.scroll_view(
                         mix_key(popup_key, 0x5343_524C),
-                        scroll_desc,
-                        unbound_widgets::ScrollPersistence::Ephemeral,
+                        ScrollViewConfig::vertical()
+                            .layout(scroll_desc)
+                            .adaptive(true)
+                            .persistence(unbound_widgets::ScrollPersistence::Ephemeral),
                         |popup| {
                             for (idx, item) in items.iter().enumerate() {
                                 if item.separator {

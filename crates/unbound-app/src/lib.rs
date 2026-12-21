@@ -686,7 +686,7 @@ pub use unbound_platform::{
 };
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_widgets::ergonomics::{
-    UiWidget, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome,
+    UiWidget, WidgetEventHandling, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome,
 };
 pub use unbound_widgets::slider::{Orientation, SliderOrientation};
 pub use unbound_widgets::{
@@ -1296,7 +1296,7 @@ impl<W: unbound_widgets::UiWidget> ErasedUiWidget for W {
             let state = store.use_state_or_init::<W::State>(key, || self.initial_state());
             self.reduce(state, rect, event, ctx)
         };
-        if outcome.consumed
+        if outcome.is_consumed()
             && let Some(nav_desc) = self
                 .as_any()
                 .downcast_ref::<unbound_widgets::NavigationViewDesc>()
@@ -1849,8 +1849,6 @@ pub enum AppEvent {
     /// 原生窗口关闭请求（如 `Alt+F4` 或任务栏关窗）；应用可选择拦截或显式调用关窗命令。
     CloseRequested,
     /// 窗口遮挡状态变更（`true` 表示窗口完全不可见/被遮挡，可跳过高耗渲染与后台动画）。
-    Occluded(bool),
-    /// 窗口遮挡状态变更（与 [`Self::Occluded`] 同义，供新生命周期监听统一匹配）。
     WindowOccluded(bool),
     /// 窗口最小化状态变更（`true` 表示已最小化，后台动画/视频背景应自动暂停）。
     WindowMinimized(bool),
@@ -2067,6 +2065,98 @@ pub enum LogicalScrollSource {
     TrackClick,
     /// ADR-0062 持久化延迟恢复票据在内容就绪后落位派发的比例。
     PersistenceRestore,
+}
+
+/// 声明式滚动视图配置对象（统一取代 `scroll_view*` 与 `adaptive_scroll_view*` 系列重载）。
+#[derive(Clone, Debug)]
+pub struct ScrollViewConfig {
+    /// 可选自定义外层布局描述符（为 `None` 时按 `axes` 与 `adaptive` 生成默认布局）。
+    pub desc: Option<RawNodeDesc>,
+    /// 滚动轴向（默认纵向 [`unbound_widgets::ScrollAxis::Vertical`]）。
+    pub axes: unbound_widgets::ScrollAxis,
+    /// 滚动条显隐策略（默认 [`unbound_widgets::ScrollBarVisibility::Auto`]）。
+    pub visibility: unbound_widgets::ScrollBarVisibility,
+    /// 滚动条外观样式（默认 [`unbound_widgets::ScrollBarStyle::DEFAULT`]）。
+    pub style: unbound_widgets::ScrollBarStyle,
+    /// ADR-0062 滚动位置持久化策略（默认 [`unbound_widgets::ScrollPersistence::Ephemeral`]）。
+    pub persistence: unbound_widgets::ScrollPersistence,
+    /// 是否启用两趟自适应布局（默认 `false`；启用时语义与 `FlyoutScrollBody::Scrollable` 同构）。
+    pub adaptive: bool,
+}
+
+impl Default for ScrollViewConfig {
+    fn default() -> Self {
+        Self {
+            desc: None,
+            axes: unbound_widgets::ScrollAxis::Vertical,
+            visibility: unbound_widgets::ScrollBarVisibility::Auto,
+            style: unbound_widgets::ScrollBarStyle::DEFAULT,
+            persistence: unbound_widgets::ScrollPersistence::Ephemeral,
+            adaptive: false,
+        }
+    }
+}
+
+impl ScrollViewConfig {
+    /// 创建纵向滚动默认配置。
+    #[must_use]
+    pub fn vertical() -> Self {
+        Self::default().axes(unbound_widgets::ScrollAxis::Vertical)
+    }
+
+    /// 创建横向滚动配置。
+    #[must_use]
+    pub fn horizontal() -> Self {
+        Self::default().axes(unbound_widgets::ScrollAxis::Horizontal)
+    }
+
+    /// 创建双轴滚动配置。
+    #[must_use]
+    pub fn both() -> Self {
+        Self::default().axes(unbound_widgets::ScrollAxis::Both)
+    }
+
+    /// 设置自定义外层布局描述符。
+    #[must_use]
+    pub fn layout(mut self, desc: RawNodeDesc) -> Self {
+        self.desc = Some(desc);
+        self
+    }
+
+    /// 设置滚动轴向。
+    #[must_use]
+    pub const fn axes(mut self, axes: unbound_widgets::ScrollAxis) -> Self {
+        self.axes = axes;
+        self
+    }
+
+    /// 设置滚动条显隐策略。
+    #[must_use]
+    pub const fn visibility(mut self, visibility: unbound_widgets::ScrollBarVisibility) -> Self {
+        self.visibility = visibility;
+        self
+    }
+
+    /// 设置滚动条外观样式。
+    #[must_use]
+    pub const fn style(mut self, style: unbound_widgets::ScrollBarStyle) -> Self {
+        self.style = style;
+        self
+    }
+
+    /// 设置 ADR-0062 滚动位置持久化策略。
+    #[must_use]
+    pub fn persistence(mut self, persistence: unbound_widgets::ScrollPersistence) -> Self {
+        self.persistence = persistence;
+        self
+    }
+
+    /// 设置是否启用自适应高度两趟布局。
+    #[must_use]
+    pub const fn adaptive(mut self, adaptive: bool) -> Self {
+        self.adaptive = adaptive;
+        self
+    }
 }
 
 /// 声明式虚拟视口 / `f64` 逻辑滚动容器配置（ADR-0062）。
@@ -2851,6 +2941,10 @@ pub struct AppContext {
     pending_viewport_render_scales: Vec<(unbound_gpu::ViewportId, f32)>,
     /// 应用通过 [`AppContext`] 排队等待运行时执行的自定义视口 Pass 注册与注销队列。
     pending_viewport_pass_ops: Vec<ViewportPassOp>,
+    /// 应用通过 [`Self::invalidate`] 或 [`Self::set_theme`] 标记的待消费重绘请求标志。
+    pending_dirty: Cell<bool>,
+    /// 应用通过 [`Self::request_animation_frame`] 在只读绘制期间发起的动画保活请求标志。
+    animation_requested: Cell<bool>,
 }
 
 impl core::fmt::Debug for AppContext {
@@ -2984,6 +3078,135 @@ impl AppContext {
             self.active_caption_buttons_width,
             self.i18n.borrow().direction(),
         )
+    }
+
+    /// 返回当前窗口的逻辑像素视口矩形（与公开字段 [`Self::viewport`] 的宽高一致）。
+    #[must_use]
+    pub const fn viewport(&self) -> Rect {
+        Rect::new(0.0, 0.0, self.viewport.x, self.viewport.y)
+    }
+
+    /// 返回扣除自绘标题栏高度之后的内容区逻辑像素矩形。
+    #[must_use]
+    pub fn content_rect(&self) -> Rect {
+        Rect::new(
+            0.0,
+            self.active_title_bar_height,
+            self.viewport.x,
+            (self.viewport.y - self.active_title_bar_height).max(0.0),
+        )
+    }
+
+    /// 返回当前阅读布局方向（LTR / RTL）。
+    #[must_use]
+    pub fn layout_direction(&self) -> LayoutDirection {
+        self.i18n.borrow().direction()
+    }
+
+    /// 设置当前阅读布局方向覆写（供 RTL 场景下同步标题栏安全区避让方向）。
+    pub fn set_layout_direction(&mut self, direction: LayoutDirection) {
+        self.i18n
+            .borrow_mut()
+            .set_rtl_override(Some(direction == LayoutDirection::Rtl));
+    }
+
+    /// 返回当前操作系统 DPI 缩放因子（等价于 [`Self::os_scale`]）。
+    #[must_use]
+    pub const fn scale(&self) -> f32 {
+        self.os_scale
+    }
+
+    /// 返回当前全局 UI 逻辑缩放比例。
+    #[must_use]
+    pub const fn ui_scale(&self) -> f32 {
+        self.ui_scale
+    }
+
+    /// 返回当前激活主题类型（Dark / Light / HighContrast）。
+    #[must_use]
+    pub const fn theme(&self) -> ThemeKind {
+        self.theme
+    }
+
+    /// 切换目标主题并标记待重绘。
+    pub fn set_theme(&mut self, theme: ThemeKind) {
+        if self.theme != theme {
+            self.theme = theme;
+            self.pending_dirty.set(true);
+        }
+    }
+
+    /// 在暗色与浅色主题间切换并标记待重绘。
+    pub fn toggle_theme(&mut self) {
+        let next = match self.theme {
+            ThemeKind::Dark => ThemeKind::Light,
+            ThemeKind::Light | ThemeKind::HighContrast => ThemeKind::Dark,
+        };
+        self.set_theme(next);
+    }
+
+    /// 返回当前原生窗口是否实际启用了半透明后景材质（如 Mica / Acrylic）。
+    #[must_use]
+    pub const fn is_backdrop_active(&self) -> bool {
+        self.backdrop_active
+    }
+
+    /// 返回最近一次从操作系统收到的或显式覆盖的系统强调色。
+    #[must_use]
+    pub const fn system_accent(&self) -> Option<unbound_math::Color> {
+        self.system_accent
+    }
+
+    /// 返回当前顶层窗口是否处于激活聚焦态。
+    #[must_use]
+    pub const fn is_window_focused(&self) -> bool {
+        self.window_focused
+    }
+
+    /// 返回当前顶层窗口是否处于激活态（与键盘焦点解耦）。
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.window_active
+    }
+
+    /// 返回当前原生窗口是否处于最大化状态。
+    #[must_use]
+    pub const fn is_maximized(&self) -> bool {
+        self.window_maximized
+    }
+
+    /// 查询操作系统剪贴板当前变更序列号（无副作用轻量只读查询）。
+    #[must_use]
+    pub fn clipboard_sequence_number(&self) -> u64 {
+        unbound_platform::clipboard::SystemClipboard::sequence_number()
+    }
+
+    /// 标记当前界面需要重绘。
+    pub fn invalidate(&mut self) {
+        self.pending_dirty.set(true);
+    }
+
+    /// 取出并重置待消费的重绘请求标志（供适配器消费转为 `DirtyFlags::PAINT`）。
+    #[must_use]
+    pub fn take_pending_dirty(&self) -> bool {
+        self.pending_dirty.replace(false)
+    }
+
+    /// 请求持续推进一帧过渡动画；通过内部可变性支持在只读 `draw(&self, ...)` 中零破坏调用（ADR-0107）。
+    pub fn request_animation_frame(&self) {
+        self.animation_requested.set(true);
+    }
+
+    /// 返回当前帧是否已收到动画保活请求。
+    #[must_use]
+    pub fn is_animation_requested(&self) -> bool {
+        self.animation_requested.get()
+    }
+
+    /// 取出并重置动画保活请求标志。
+    #[must_use]
+    pub fn take_animation_requested(&self) -> bool {
+        self.animation_requested.replace(false)
     }
 
     /// 构造默认应用上下文（供测试与扩展设置系统 crate 复用）。
@@ -3156,6 +3379,8 @@ impl AppContext {
             custom_viewport_slots: FxHashMap::default(),
             pending_viewport_render_scales: Vec::new(),
             pending_viewport_pass_ops: Vec::new(),
+            pending_dirty: Cell::new(false),
+            animation_requested: Cell::new(false),
         }
     }
 
@@ -3251,8 +3476,35 @@ impl AppContext {
     }
 
     /// 只读查询运行时托管的 `ScrollableArea` 当前视觉滚动偏移（未注册过时返回 `Vec2::ZERO`）。
+    ///
+    /// 若待消费滚动命令队列中存在针对 `area_id` 的最新立即定位（`ScrollTo`）或重置（`Reset`），
+    /// 立即返回按当前滚动边界夹紧后的目标偏移，消除与帧尾 `flush_scroll_commands` 之间的 1 帧陈旧回读竞态。
     #[must_use]
     pub fn scroll_offset(&self, area_id: u64) -> Vec2 {
+        for cmd in self.scroll_commands.iter().rev() {
+            match cmd {
+                ScrollCommand::Reset { id } if *id == area_id => {
+                    return Vec2::ZERO;
+                }
+                ScrollCommand::ScrollTo {
+                    id,
+                    offset,
+                    immediate: true,
+                } if *id == area_id => {
+                    let areas = self.scroll_areas.borrow();
+                    if let Some(area) = areas.iter().rev().find(|a| a.id == area_id) {
+                        return area.to_scroll_view_desc().clamp_offset(*offset);
+                    }
+                    let mut fallback = unbound_widgets::ScrollViewDesc::new(
+                        Rect::new(0.0, 0.0, 1.0, 1.0),
+                        Vec2::new(offset.x.max(0.0) + 1.0, offset.y.max(0.0) + 1.0),
+                    );
+                    fallback.axis = unbound_widgets::ScrollAxis::Both;
+                    return fallback.clamp_offset(*offset);
+                }
+                _ => {}
+            }
+        }
         self.widget_state
             .borrow()
             .get::<unbound_widgets::ScrollState>(area_id)
@@ -8206,9 +8458,17 @@ pub struct ViewBuilder<'a> {
     pending_resizable_modals: &'a mut Vec<dialogs::PendingResizableModal>,
     /// 当前激活的不透明表面作用域嵌套深度（ADR-0128）。
     opaque_surface_depth: u32,
+    /// 当前帧唯一运行时 [`AppContext`] 的只读借用。
+    app_ctx: &'a AppContext,
 }
 
 impl<'a> ViewBuilder<'a> {
+    /// 零拷贝只读访问当前帧唯一运行时 [`AppContext`]。
+    #[must_use]
+    pub const fn app_context(&self) -> &AppContext {
+        self.app_ctx
+    }
+
     /// 零拷贝只读访问当前窗口单一事实源的全局拖拽状态快照。
     #[must_use]
     pub const fn global_drag_state(&self) -> &GlobalDragState {
@@ -11038,36 +11298,6 @@ impl<'a> ViewBuilder<'a> {
             .insert_text_commit::<S>(effective_key, on_commit);
     }
 
-    /// 注册滑块变更的双向状态绑定。
-    pub fn bind_slider<S: 'static>(
-        &mut self,
-        key: impl KeyDiscriminator,
-        setter: impl FnMut(&mut S, f32) + 'static,
-    ) {
-        let raw_key = key.into_u64();
-        let effective_key = if !self.key_scope.is_root() && raw_key != 0 {
-            self.key_scope.key(raw_key)
-        } else {
-            raw_key
-        };
-        self.form_bindings.insert_slider::<S>(effective_key, setter);
-    }
-
-    /// 注册开关变更的双向状态绑定。
-    pub fn bind_switch<S: 'static>(
-        &mut self,
-        key: impl KeyDiscriminator,
-        setter: impl FnMut(&mut S, bool) + 'static,
-    ) {
-        let raw_key = key.into_u64();
-        let effective_key = if !self.key_scope.is_root() && raw_key != 0 {
-            self.key_scope.key(raw_key)
-        } else {
-            raw_key
-        };
-        self.form_bindings.insert_switch::<S>(effective_key, setter);
-    }
-
     /// 声明式双向绑定文本输入框快捷方式。
     ///
     /// 渲染文本框的同时建立与应用状态的双向写回绑定。当文本框编辑内容发生变化时，
@@ -11374,7 +11604,11 @@ impl<'a> ViewBuilder<'a> {
                     let layer_key =
                         unbound_widgets::PathPickerDesc::dropdown_overlay_key(effective_root);
                     let entry = unbound_widgets::overlay::OverlayEntry::popover(
-                        layer_key, input_key, bounds,
+                        layer_key,
+                        unbound_widgets::overlay::OverlayAnchor::Mounted(
+                            unbound_widgets::overlay::MountedKey::from_raw(input_key),
+                        ),
+                        bounds,
                     );
                     let dd_widget_key = mix_key(dropdown_key, 0x5649_4557);
                     let dd_widget = crate::path_picker_dialog::PathPickerDropdownWidget::new(
@@ -13136,6 +13370,43 @@ impl<'a> ViewBuilder<'a> {
         }
     }
 
+    /// 查询节点键是否已在本帧或节点映射表中挂载，并返回强类型 [`unbound_widgets::overlay::MountedKey`]。
+    #[inline]
+    #[must_use]
+    pub fn mounted_key(&self, key: u64) -> Option<unbound_widgets::overlay::MountedKey> {
+        let effective_key = self.scoped_key(key);
+        if self.seen_keys.contains(&effective_key) || self.node_keys.contains_key(&effective_key) {
+            Some(unbound_widgets::overlay::MountedKey::from_raw(
+                effective_key,
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// 解析节点键对应的强类型 [`unbound_widgets::overlay::OverlayAnchor`]：
+    /// 已挂载时返回 `Mounted`，否则回退为 `SelfKey`。
+    #[inline]
+    #[must_use]
+    pub fn overlay_anchor(&self, key: u64) -> unbound_widgets::overlay::OverlayAnchor {
+        self.mounted_key(key).map_or(
+            unbound_widgets::overlay::OverlayAnchor::SelfKey,
+            unbound_widgets::overlay::OverlayAnchor::Mounted,
+        )
+    }
+
+    /// 在指定公开 [`unbound_widgets::LayerBand`] 分层档位下声明子树，自动设置并恢复基础 `z_base`。
+    pub fn with_layer_band<R>(
+        &mut self,
+        band: unbound_widgets::LayerBand,
+        build: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let prev_z = core::mem::replace(&mut self.z_base, band.base_z());
+        let out = build(self);
+        self.z_base = prev_z;
+        out
+    }
+
     /// 声明式统一浮层容器：接入 [`OverlayManager`] Z 序、焦点陷阱、外部点击与 `Esc` 关闭以及锚点裁剪。
     #[track_caller]
     pub fn overlay_layer(
@@ -13357,26 +13628,6 @@ impl<'a> ViewBuilder<'a> {
         self.z_base = z_saved;
         self.parent = parent_saved;
         Some(overlay_node)
-    }
-
-    /// 标准窗口级内容覆盖层插槽：在不透明覆盖层激活时跳过底层工作区子树构建、布局与绘制提交。
-    pub fn window_content_overlay_slot(
-        &mut self,
-        overlay: Option<WindowContentOverlayDesc>,
-        build_workspace: impl FnOnce(&mut Self),
-        build_overlay: impl FnOnce(&mut Self, Rect),
-    ) -> Option<NodeId> {
-        if let Some(desc) = overlay {
-            let effective_key = self.scoped_key(desc.key);
-            if !self.overlays.is_dismissed(effective_key) && desc.opaque_occludes_background {
-                self.window_content_overlay.record_workspace_skipped();
-                return self.window_content_overlay(desc, build_overlay);
-            }
-            self.workspace_content(build_workspace);
-            return self.window_content_overlay(desc, build_overlay);
-        }
-        self.workspace_content(build_workspace);
-        None
     }
 
     /// 声明式纯展示富内容工具提示浮层（ADR-0030）：
@@ -15049,11 +15300,11 @@ impl<'a> ViewBuilder<'a> {
         outer_desc.flex_shrink = 1.0;
         outer_desc.min_height = Dim::px(0.0);
 
-        let root_node = self.scroll_view_with_persistence(
+        let root_node = self.scroll_view(
             scroll_raw_key,
-            outer_desc,
-            true,
-            config.scroll_persistence,
+            ScrollViewConfig::vertical()
+                .layout(outer_desc)
+                .persistence(config.scroll_persistence),
             |sv| {
                 let mut stack_col_desc = RawNodeDesc::container()
                     .column()
@@ -17144,274 +17395,127 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
-    /// 声明式滚动视图容器快捷方式（支持真实裁剪、平移与滚轮滚动）。
+    /// 声明式滚动视图容器唯一入口（统一取代原 `scroll_view*` 与 `adaptive_scroll_view*` 系列重载）。
+    ///
+    /// - 当 `config.adaptive == false` 时：
+    ///   - `Vertical` / `Horizontal`：未提供 `config.desc` 时默认满宽满高且 `flex_shrink = 0.0`；外层描述符上的
+    ///     `padding` 自动下沉至内层 `content_node`（保留 `gap(12.0)`），确保 `content_size` 与 `max_offset`
+    ///     真实包含四周留白且滚动条紧贴容器边缘；
+    ///   - `Both`：双轴叠加滚动，未提供 `config.desc` 时默认满宽满高且 `flex_shrink = 0.0`。
+    /// - 当 `config.adaptive == true` 时：语义与 `FlyoutScrollBody::Scrollable` 两趟自适应布局严格同构，
+    ///   外层 `height: Dim::AUTO`、`flex_basis: Dim::AUTO`、`flex_grow: 1.0`、`flex_shrink: 1.0`、`min_* = 0.0`，
+    ///   描述符上的 `padding` 与 `gap` 自动下沉至内层 `content_node`。
     #[track_caller]
     pub fn scroll_view(
         &mut self,
         key: u64,
-        vertical: bool,
+        config: ScrollViewConfig,
         build: impl FnOnce(&mut Self),
     ) -> NodeId {
-        let mut desc = RawNodeDesc::container()
-            .width(Dim::percent(100.0))
-            .height(Dim::percent(100.0));
-        // 满高容器在纵向父容器里必须禁止收缩，避免被同层的其它满高兄弟压扁。
-        desc.flex_shrink = 0.0;
-        if vertical {
-            desc = desc.column().flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
-        } else {
-            desc = desc.row().flags(NodeFlags::CLIP | NodeFlags::SCROLL_X);
-        }
-        self.scroll_view_with(key, desc, vertical, build)
-    }
-
-    /// 使用自定义外部布局描述符声明滚动视图容器。
-    #[track_caller]
-    pub fn scroll_view_with(
-        &mut self,
-        key: u64,
-        desc: RawNodeDesc,
-        vertical: bool,
-        build: impl FnOnce(&mut Self),
-    ) -> NodeId {
-        self.scroll_view_with_visibility(
-            key,
+        let ScrollViewConfig {
             desc,
-            vertical,
-            unbound_widgets::ScrollBarVisibility::Auto,
-            unbound_widgets::ScrollBarStyle::DEFAULT,
-            build,
-        )
-    }
-
-    /// 使用自定义外部布局描述符并显式透传 ADR-0062 滚动持久化策略声明滚动视图容器。
-    #[track_caller]
-    pub fn scroll_view_with_persistence(
-        &mut self,
-        key: u64,
-        desc: RawNodeDesc,
-        vertical: bool,
-        persistence: unbound_widgets::ScrollPersistence,
-        build: impl FnOnce(&mut Self),
-    ) -> NodeId {
-        self.scroll_view_with_visibility_and_persistence(
-            key,
-            desc,
-            vertical,
-            unbound_widgets::ScrollBarVisibility::Auto,
-            unbound_widgets::ScrollBarStyle::DEFAULT,
+            axes,
+            visibility,
+            style,
             persistence,
-            build,
-        )
-    }
-
-    /// 使用自定义布局描述符、滚动条可见性策略与人机厚度样式声明滚动视图容器。
-    #[track_caller]
-    pub fn scroll_view_with_visibility(
-        &mut self,
-        key: u64,
-        desc: RawNodeDesc,
-        vertical: bool,
-        scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
-        scrollbar_style: unbound_widgets::ScrollBarStyle,
-        build: impl FnOnce(&mut Self),
-    ) -> NodeId {
-        self.scroll_view_with_visibility_and_persistence(
-            key,
-            desc,
-            vertical,
-            scrollbar_visibility,
-            scrollbar_style,
-            unbound_widgets::ScrollPersistence::Ephemeral,
-            build,
-        )
-    }
-
-    /// 使用完整布局描述符、滚动条样式与持久化策略声明滚动视图容器。
-    ///
-    /// 与 [`Self::adaptive_scroll_view_with_visibility`] 保持一致契约：外层描述符上的
-    /// `padding` 会自动下沉至内层 `content_node`（外层归零以维持贴边裁切与贴边滚动条，
-    /// 内层保留既有 `gap(12.0)`），确保 `content_size` 与 `max_offset` 真实包含四周留白。
-    #[allow(clippy::too_many_arguments)]
-    #[track_caller]
-    pub fn scroll_view_with_visibility_and_persistence(
-        &mut self,
-        key: u64,
-        mut desc: RawNodeDesc,
-        vertical: bool,
-        scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
-        scrollbar_style: unbound_widgets::ScrollBarStyle,
-        persistence: unbound_widgets::ScrollPersistence,
-        build: impl FnOnce(&mut Self),
-    ) -> NodeId {
-        let content_padding = core::mem::replace(&mut desc.padding, unbound_abi::Edges::ZERO);
-        if vertical {
-            desc = desc.column().flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
-        } else {
-            desc = desc.row().flags(NodeFlags::CLIP | NodeFlags::SCROLL_X);
-        }
-        let (effective_key, scroll_node) =
-            self.reconcile_node(key, desc, core::panic::Location::caller());
-        self.world.set_debug_meta_if_absent(
-            scroll_node,
-            NodeDebugMeta::new("ScrollView").with_role_name("ScrollView"),
-        );
-        let parent_saved = core::mem::replace(&mut self.parent, scroll_node);
-        let mut inner_desc = if vertical {
-            RawNodeDesc::container()
-                .column()
+            adaptive,
+        } = config;
+        let default_full_size = || {
+            let mut d = RawNodeDesc::container()
                 .width(Dim::percent(100.0))
-                .gap(12.0)
-                .padding(content_padding)
-        } else {
-            RawNodeDesc::container()
-                .row()
-                .height(Dim::percent(100.0))
-                .gap(12.0)
-                .padding(content_padding)
+                .height(Dim::percent(100.0));
+            // 满高容器在纵向父容器里必须禁止收缩，避免被同层的其它满高兄弟压扁。
+            d.flex_shrink = 0.0;
+            d
         };
-        inner_desc.flex_shrink = 0.0;
-        let content_key = effective_key
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            .wrapping_add(17);
-        let (_, content_node) =
-            self.reconcile_node(content_key, inner_desc, core::panic::Location::caller());
-        self.pending.push(PendingWidget {
-            key: effective_key,
-            node: scroll_node,
-            spec: WidgetSpec::ScrollScopeBegin(Box::new(ScrollScopeBeginSpec {
-                scroll_key: effective_key,
-                content_node,
-                axis: if vertical {
-                    unbound_widgets::ScrollAxis::Vertical
-                } else {
-                    unbound_widgets::ScrollAxis::Horizontal
-                },
-                scrollbar_visibility,
-                scrollbar_style,
-                persistence,
-                viewport_depth_z: container_depth_z_offset(self.z_base, self.depth),
-                scrollbar_host_rect: None,
-                scrollbar_host_node: None,
-            })),
-            z_base: self.z_base,
-            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
-        });
-        self.parent = content_node;
-        let prev_depth = self.depth;
-        self.depth = self.depth.saturating_add(1);
-        build(self);
-        self.depth = prev_depth;
-        self.pending.push(PendingWidget {
-            key: effective_key
-                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                .wrapping_add(18),
-            node: scroll_node,
-            spec: WidgetSpec::ScrollScopeEnd,
-            z_base: self.z_base,
-            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
-        });
-        self.parent = parent_saved;
-        scroll_node
-    }
-
-    /// 声明式自适应纵向滚动视图容器（与 `FlyoutScrollBody::Scrollable` 两趟自适应布局语义同构）。
-    ///
-    /// 外层视口默认配置 `height: Dim::AUTO`、`flex_basis: Dim::AUTO`、`flex_grow: 1.0`、
-    /// `flex_shrink: 1.0`、`min_height: Dim::px(0.0)`，内层内容容器配置 `flex_shrink: 0.0`、
-    /// `height: Dim::AUTO`：
-    /// - 空间充足时在首趟布局自然撑开至内容高度，不激活滚动条；
-    /// - 空间受限时随祖先弹性约束收缩至可用高度并自动激活纵向滚动条。
-    ///
-    /// 遵循 ADR-0062，调用方须显式声明 [`unbound_widgets::ScrollPersistence`]。
-    #[track_caller]
-    pub fn adaptive_scroll_view(
-        &mut self,
-        key: u64,
-        persistence: unbound_widgets::ScrollPersistence,
-        build: impl FnOnce(&mut Self),
-    ) -> NodeId {
-        let mut desc = RawNodeDesc::container()
-            .column()
-            .height(Dim::AUTO)
-            .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
-        desc.flex_basis = Dim::AUTO;
-        desc.flex_grow = 1.0;
-        desc.flex_shrink = 1.0;
-        desc.min_width = Dim::px(0.0);
-        desc.min_height = Dim::px(0.0);
-        self.adaptive_scroll_view_with(key, desc, persistence, build)
-    }
-
-    /// 使用自定义布局描述符与显式 ADR-0062 持久化策略声明自适应纵向滚动视图容器。
-    ///
-    /// 描述符上的 `padding` 与 `gap` 会自动下沉至内层内容容器，以保持外层滚动视口贴边裁切且
-    /// 滚动条紧贴容器边缘；外层与内层弹性约束始终保持与 `FlyoutScrollBody::Scrollable` 同构。
-    #[track_caller]
-    pub fn adaptive_scroll_view_with(
-        &mut self,
-        key: u64,
-        desc: RawNodeDesc,
-        persistence: unbound_widgets::ScrollPersistence,
-        build: impl FnOnce(&mut Self),
-    ) -> NodeId {
-        self.adaptive_scroll_view_with_visibility(
-            key,
-            desc,
-            unbound_widgets::ScrollBarVisibility::Auto,
-            unbound_widgets::ScrollBarStyle::DEFAULT,
-            persistence,
-            build,
-        )
-    }
-
-    /// 使用完整布局描述符、滚动条可见性策略、样式与显式持久化策略声明自适应纵向滚动视图容器。
-    #[allow(clippy::too_many_arguments)]
-    #[track_caller]
-    pub fn adaptive_scroll_view_with_visibility(
-        &mut self,
-        key: u64,
-        mut desc: RawNodeDesc,
-        scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
-        scrollbar_style: unbound_widgets::ScrollBarStyle,
-        persistence: unbound_widgets::ScrollPersistence,
-        build: impl FnOnce(&mut Self),
-    ) -> NodeId {
-        let content_padding = core::mem::replace(&mut desc.padding, unbound_abi::Edges::ZERO);
-        let content_gap_row = core::mem::replace(&mut desc.gap_row, 0.0);
-        let content_gap_column = core::mem::replace(&mut desc.gap_column, 0.0);
-
-        desc = desc
-            .column()
-            .height(Dim::AUTO)
-            .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
-        desc.flex_basis = Dim::AUTO;
-        desc.flex_grow = 1.0;
-        desc.flex_shrink = 1.0;
-        if desc.min_width == Dim::AUTO {
-            desc.min_width = Dim::px(0.0);
-        }
-        if desc.min_height == Dim::AUTO {
-            desc.min_height = Dim::px(0.0);
-        }
+        let (outer_desc, inner_desc, debug_name) = if adaptive {
+            let mut desc = desc.unwrap_or_else(RawNodeDesc::container);
+            let content_padding = core::mem::replace(&mut desc.padding, unbound_abi::Edges::ZERO);
+            let content_gap_row = core::mem::replace(&mut desc.gap_row, 0.0);
+            let content_gap_column = core::mem::replace(&mut desc.gap_column, 0.0);
+            desc = match axes {
+                unbound_widgets::ScrollAxis::Horizontal => desc
+                    .row()
+                    .width(Dim::AUTO)
+                    .flags(NodeFlags::CLIP | NodeFlags::SCROLL_X),
+                unbound_widgets::ScrollAxis::Both => desc
+                    .column()
+                    .height(Dim::AUTO)
+                    .flags(NodeFlags::CLIP | NodeFlags::SCROLL_X | NodeFlags::SCROLL_Y),
+                unbound_widgets::ScrollAxis::Vertical => desc
+                    .column()
+                    .height(Dim::AUTO)
+                    .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y),
+            };
+            desc.flex_basis = Dim::AUTO;
+            desc.flex_grow = 1.0;
+            desc.flex_shrink = 1.0;
+            if desc.min_width == Dim::AUTO {
+                desc.min_width = Dim::px(0.0);
+            }
+            if desc.min_height == Dim::AUTO {
+                desc.min_height = Dim::px(0.0);
+            }
+            let mut inner = match axes {
+                unbound_widgets::ScrollAxis::Horizontal => RawNodeDesc::container()
+                    .row()
+                    .height(Dim::percent(100.0))
+                    .width(Dim::AUTO)
+                    .padding(content_padding),
+                unbound_widgets::ScrollAxis::Both => {
+                    RawNodeDesc::container().column().padding(content_padding)
+                }
+                unbound_widgets::ScrollAxis::Vertical => RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::AUTO)
+                    .padding(content_padding),
+            };
+            inner.gap_row = content_gap_row;
+            inner.gap_column = content_gap_column;
+            inner.flex_shrink = 0.0;
+            (desc, inner, "AdaptiveScrollView")
+        } else if matches!(axes, unbound_widgets::ScrollAxis::Both) {
+            let desc = desc
+                .unwrap_or_else(default_full_size)
+                .column()
+                .flags(NodeFlags::CLIP | NodeFlags::SCROLL_X | NodeFlags::SCROLL_Y);
+            let mut inner = RawNodeDesc::container().column();
+            inner.flex_shrink = 0.0;
+            (desc, inner, "ScrollView")
+        } else {
+            let vertical = matches!(axes, unbound_widgets::ScrollAxis::Vertical);
+            let mut desc = desc.unwrap_or_else(default_full_size);
+            let content_padding = core::mem::replace(&mut desc.padding, unbound_abi::Edges::ZERO);
+            if vertical {
+                desc = desc.column().flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
+            } else {
+                desc = desc.row().flags(NodeFlags::CLIP | NodeFlags::SCROLL_X);
+            }
+            let mut inner = if vertical {
+                RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0))
+                    .gap(12.0)
+                    .padding(content_padding)
+            } else {
+                RawNodeDesc::container()
+                    .row()
+                    .height(Dim::percent(100.0))
+                    .gap(12.0)
+                    .padding(content_padding)
+            };
+            inner.flex_shrink = 0.0;
+            (desc, inner, "ScrollView")
+        };
 
         let (effective_key, scroll_node) =
-            self.reconcile_node(key, desc, core::panic::Location::caller());
+            self.reconcile_node(key, outer_desc, core::panic::Location::caller());
         self.world.set_debug_meta_if_absent(
             scroll_node,
-            NodeDebugMeta::new("AdaptiveScrollView").with_role_name("ScrollView"),
+            NodeDebugMeta::new(debug_name).with_role_name("ScrollView"),
         );
-
         let parent_saved = core::mem::replace(&mut self.parent, scroll_node);
-        let mut inner_desc = RawNodeDesc::container()
-            .column()
-            .width(Dim::percent(100.0))
-            .height(Dim::AUTO)
-            .padding(content_padding);
-        inner_desc.gap_row = content_gap_row;
-        inner_desc.gap_column = content_gap_column;
-        inner_desc.flex_shrink = 0.0;
-
         let content_key = effective_key
             .wrapping_mul(0x9E37_79B9_7F4A_7C15)
             .wrapping_add(17);
@@ -17423,93 +17527,9 @@ impl<'a> ViewBuilder<'a> {
             spec: WidgetSpec::ScrollScopeBegin(Box::new(ScrollScopeBeginSpec {
                 scroll_key: effective_key,
                 content_node,
-                axis: unbound_widgets::ScrollAxis::Vertical,
-                scrollbar_visibility,
-                scrollbar_style,
-                persistence,
-                viewport_depth_z: container_depth_z_offset(self.z_base, self.depth),
-                scrollbar_host_rect: None,
-                scrollbar_host_node: None,
-            })),
-            z_base: self.z_base,
-            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
-        });
-        self.parent = content_node;
-        let prev_depth = self.depth;
-        self.depth = self.depth.saturating_add(1);
-        build(self);
-        self.depth = prev_depth;
-        self.pending.push(PendingWidget {
-            key: effective_key
-                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                .wrapping_add(18),
-            node: scroll_node,
-            spec: WidgetSpec::ScrollScopeEnd,
-            z_base: self.z_base,
-            depth_z: container_depth_z_offset(self.z_base, self.depth.saturating_sub(1)),
-        });
-        self.parent = parent_saved;
-        scroll_node
-    }
-
-    /// 声明式双轴自动叠加滚动视图容器（当内容在纵向或横向任一方向溢出时自动显示对应悬浮滚动条）。
-    #[track_caller]
-    pub fn scroll_view_both_with_visibility(
-        &mut self,
-        key: u64,
-        desc: RawNodeDesc,
-        scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
-        scrollbar_style: unbound_widgets::ScrollBarStyle,
-        build: impl FnOnce(&mut Self),
-    ) -> NodeId {
-        self.scroll_view_both_with_visibility_and_persistence(
-            key,
-            desc,
-            scrollbar_visibility,
-            scrollbar_style,
-            unbound_widgets::ScrollPersistence::Ephemeral,
-            build,
-        )
-    }
-
-    /// 使用完整滚动条样式与持久化策略声明双轴自动叠加滚动视图容器。
-    #[allow(clippy::too_many_arguments)]
-    #[track_caller]
-    pub fn scroll_view_both_with_visibility_and_persistence(
-        &mut self,
-        key: u64,
-        mut desc: RawNodeDesc,
-        scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
-        scrollbar_style: unbound_widgets::ScrollBarStyle,
-        persistence: unbound_widgets::ScrollPersistence,
-        build: impl FnOnce(&mut Self),
-    ) -> NodeId {
-        desc = desc
-            .column()
-            .flags(NodeFlags::CLIP | NodeFlags::SCROLL_X | NodeFlags::SCROLL_Y);
-        let (effective_key, scroll_node) =
-            self.reconcile_node(key, desc, core::panic::Location::caller());
-        self.world.set_debug_meta_if_absent(
-            scroll_node,
-            NodeDebugMeta::new("ScrollView").with_role_name("ScrollView"),
-        );
-        let parent_saved = core::mem::replace(&mut self.parent, scroll_node);
-        let mut inner_desc = RawNodeDesc::container().column();
-        inner_desc.flex_shrink = 0.0;
-        let content_key = effective_key
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            .wrapping_add(17);
-        let (_, content_node) =
-            self.reconcile_node(content_key, inner_desc, core::panic::Location::caller());
-        self.pending.push(PendingWidget {
-            key: effective_key,
-            node: scroll_node,
-            spec: WidgetSpec::ScrollScopeBegin(Box::new(ScrollScopeBeginSpec {
-                scroll_key: effective_key,
-                content_node,
-                axis: unbound_widgets::ScrollAxis::Both,
-                scrollbar_visibility,
-                scrollbar_style,
+                axis: axes,
+                scrollbar_visibility: visibility,
+                scrollbar_style: style,
                 persistence,
                 viewport_depth_z: container_depth_z_offset(self.z_base, self.depth),
                 scrollbar_host_rect: None,
@@ -31160,6 +31180,7 @@ impl<A: Application> AppRuntime<A> {
                 RawNodeDesc::container().size(self.ctx.viewport.x, self.ctx.viewport.y),
             );
 
+            let had_title_bar_binding = !self.title_bar_bindings.is_empty();
             self.title_bar_bindings.clear();
             self.title_bar_binding_seq = 0;
             self.title_bar_slot_shields.clear();
@@ -31325,6 +31346,7 @@ impl<A: Application> AppRuntime<A> {
                 popup_resize_session: &self.popup_resize_session,
                 pending_resizable_modals: &mut self.pending_resizable_modals,
                 opaque_surface_depth: 0,
+                app_ctx: &self.ctx,
                 owner_scope_stack: Vec::new(),
                 transition_scope: TransitionScopeContext::new(),
             };
@@ -31366,8 +31388,13 @@ impl<A: Application> AppRuntime<A> {
                     self.overlays.unregister_layer_overlay(prev_key);
                 }
             }
-            self.ctx.active_title_bar_height = self.active_title_bar_height();
-            self.ctx.active_caption_buttons_width = self.active_caption_buttons_width();
+            if let Some(binding) = self.primary_title_bar_binding() {
+                self.ctx.active_title_bar_height = binding.height;
+                self.ctx.active_caption_buttons_width = binding.caption_buttons_width;
+            } else if had_title_bar_binding {
+                self.ctx.active_title_bar_height = 0.0;
+                self.ctx.active_caption_buttons_width = 0.0;
+            }
             if let Some(cam_opt) = canvas_camera_override {
                 self.ctx.canvas_camera = cam_opt;
             }
@@ -35894,15 +35921,13 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
-    /// 同步窗口遮挡状态并在状态变化时向应用派发 [`AppEvent::Occluded`] 与 [`AppEvent::WindowOccluded`]。
+    /// 同步窗口遮挡状态并在状态变化时向应用单发 [`AppEvent::WindowOccluded`]。
     pub fn set_window_occluded(&mut self, occluded: bool) -> DirtyFlags {
         if self.ctx.window_occluded == occluded {
             return DirtyFlags::NONE;
         }
         self.ctx.window_occluded = occluded;
-        let legacy = self.dispatch(AppEvent::Occluded(occluded));
-        let modern = self.dispatch(AppEvent::WindowOccluded(occluded));
-        legacy.merge(modern)
+        self.dispatch(AppEvent::WindowOccluded(occluded))
     }
 
     /// 同步窗口最小化状态并在状态变化时向应用派发 [`AppEvent::WindowMinimized`]。
@@ -37272,7 +37297,7 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.clipboard_set(&copy_text);
         }
         let mut dirty = DirtyFlags::NONE;
-        if reduce_outcome.consumed || reduce_outcome.absorb_gesture {
+        if reduce_outcome.is_consumed() {
             let is_split_pane = self.is_split_widget_key(owner_key);
             if rebuild_on_change || is_split_pane {
                 self.force_rebuild = true;
@@ -40310,7 +40335,7 @@ impl<A: Application> AppRuntime<A> {
                                         &reduce_ctx,
                                         &mut store,
                                     )
-                                    .consumed;
+                                    .is_consumed();
                                 drop(store);
                                 if changed {
                                     if self.sync_form_binding(prev_key) {
@@ -40334,7 +40359,7 @@ impl<A: Application> AppRuntime<A> {
                             .with_modifiers(self.current_pointer_modifiers());
                         let changed = widget
                             .reduce_erased(target_key, rect, &w_evt, &reduce_ctx, &mut store)
-                            .consumed;
+                            .is_consumed();
                         drop(store);
                         if changed {
                             if self.sync_form_binding(target_key) {
@@ -40608,8 +40633,7 @@ impl<A: Application> AppRuntime<A> {
                                     &reduce_ctx,
                                     &mut store,
                                 );
-                                let changed =
-                                    reduce_outcome.consumed || reduce_outcome.absorb_gesture;
+                                let changed = reduce_outcome.is_consumed();
                                 let pending_copy = Self::take_widget_pending_clipboard_copy(
                                     widget.as_ref(),
                                     owner_key,
@@ -40619,14 +40643,14 @@ impl<A: Application> AppRuntime<A> {
                                 if let Some(copy_text) = pending_copy {
                                     self.ctx.clipboard_set(&copy_text);
                                 }
-                                if reduce_outcome.absorb_gesture {
+                                if reduce_outcome.absorbs_gesture() {
                                     self.pointer_gesture_absorption
                                         .begin_widget(owner_key, *button);
                                     widget_gesture_absorbed = true;
                                 }
                                 if changed {
                                     let is_split_pane = self.is_split_widget_key(owner_key);
-                                    if reduce_outcome.absorb_gesture || is_split_pane {
+                                    if reduce_outcome.absorbs_gesture() || is_split_pane {
                                         self.force_rebuild = true;
                                         widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                                     } else if self.sync_form_binding(owner_key) {
@@ -40655,7 +40679,7 @@ impl<A: Application> AppRuntime<A> {
                             .with_modifiers(self.current_pointer_modifiers());
                         let changed = widget
                             .reduce_erased(resolved_node, rect, &w_evt, &reduce_ctx, &mut store)
-                            .consumed;
+                            .is_consumed();
                         drop(store);
                         if changed {
                             self.force_rebuild = true;
@@ -40674,7 +40698,7 @@ impl<A: Application> AppRuntime<A> {
                     let mut store = self.widget_state.borrow_mut();
                     let changed = widget
                         .reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store)
-                        .consumed;
+                        .is_consumed();
                     drop(store);
                     if changed {
                         if self.sync_form_binding(owner_key) {
@@ -40700,7 +40724,7 @@ impl<A: Application> AppRuntime<A> {
                         let mut store = self.widget_state.borrow_mut();
                         let changed = widget
                             .reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store)
-                            .consumed;
+                            .is_consumed();
                         drop(store);
                         if changed {
                             let is_split_pane = {
@@ -40750,7 +40774,7 @@ impl<A: Application> AppRuntime<A> {
                         let mut store = self.widget_state.borrow_mut();
                         let changed = widget
                             .reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store)
-                            .consumed;
+                            .is_consumed();
                         drop(store);
                         if changed {
                             self.force_rebuild = true;
@@ -40796,7 +40820,7 @@ impl<A: Application> AppRuntime<A> {
                         let mut store = self.widget_state.borrow_mut();
                         let reduce_outcome =
                             widget.reduce_erased(owner_key, rect, &w_evt, &reduce_ctx, &mut store);
-                        let changed = reduce_outcome.consumed;
+                        let changed = reduce_outcome.is_consumed();
                         drop(store);
                         if changed {
                             let is_split_pane = {
@@ -40836,11 +40860,12 @@ impl<A: Application> AppRuntime<A> {
                     let reduce_outcome =
                         widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);
                     drop(store);
+                    let consumed = reduce_outcome.is_consumed();
                     if let Some(intent) = reduce_outcome.intent {
                         pending_widget_intent =
                             Some((route.host_key, route.active_sub_key, intent));
                     }
-                    if reduce_outcome.consumed {
+                    if consumed {
                         if pending_widget_intent.is_none() && self.sync_form_binding(route.host_key)
                         {
                             widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
@@ -40863,11 +40888,12 @@ impl<A: Application> AppRuntime<A> {
                     let reduce_outcome =
                         widget.reduce_erased(route.host_key, rect, &w_evt, &reduce_ctx, &mut store);
                     drop(store);
+                    let consumed = reduce_outcome.is_consumed();
                     if let Some(intent) = reduce_outcome.intent {
                         pending_widget_intent =
                             Some((route.host_key, route.active_sub_key, intent));
                     }
-                    if reduce_outcome.consumed {
+                    if consumed {
                         if self.path_picker_inputs.contains_key(&route.host_key) {
                             self.on_path_picker_text_changed(route.host_key);
                             widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
@@ -40965,11 +40991,12 @@ impl<A: Application> AppRuntime<A> {
                         let reduce_outcome =
                             widget.reduce_erased(target_key, rect, &w_evt, &reduce_ctx, &mut store);
                         drop(store);
+                        let consumed = reduce_outcome.is_consumed();
                         if let Some(intent) = reduce_outcome.intent {
                             pending_widget_intent =
                                 Some((target_key, route.active_sub_key, intent));
                         }
-                        if reduce_outcome.consumed {
+                        if consumed {
                             if pending_widget_intent.is_none() && self.sync_form_binding(target_key)
                             {
                                 widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
@@ -41042,11 +41069,12 @@ impl<A: Application> AppRuntime<A> {
                                 if let Some(copy_text) = pending_copy {
                                     self.ctx.clipboard_set(&copy_text);
                                 }
+                                let consumed = reduce_outcome.is_consumed();
                                 if let Some(intent) = reduce_outcome.intent {
                                     pending_widget_intent =
                                         Some((target_key, route.active_sub_key, intent));
                                 }
-                                if reduce_outcome.consumed {
+                                if consumed {
                                     widget_dirty = widget_dirty
                                         .merge(self.drain_panel_stack_header_action(target_key));
                                     if pending_widget_intent.is_none()
@@ -41077,7 +41105,7 @@ impl<A: Application> AppRuntime<A> {
                                 &reduce_ctx,
                                 &mut store,
                             );
-                            let changed = reduce_outcome.consumed;
+                            let changed = reduce_outcome.is_consumed();
                             if let Some(intent) = reduce_outcome.intent {
                                 pending_widget_intent =
                                     Some((target_key, route.active_sub_key, intent));
@@ -41158,11 +41186,12 @@ impl<A: Application> AppRuntime<A> {
                             &mut store,
                         );
                         drop(store);
+                        let consumed = reduce_outcome.is_consumed();
                         if let Some(intent) = reduce_outcome.intent {
                             pending_widget_intent =
                                 Some((route.host_key, route.active_sub_key, intent));
                         }
-                        if reduce_outcome.consumed {
+                        if consumed {
                             if pending_widget_intent.is_none()
                                 && self.sync_form_binding(route.host_key)
                             {
@@ -41235,6 +41264,7 @@ impl<A: Application> AppRuntime<A> {
                     ..
                 }
             );
+        let text_absorbed = widget_consumed && matches!(event, AppEvent::Text { .. });
         let mut outcome = if ime_absorbed {
             // 遵循 ADR-0011：已被控件消费的 `AppEvent::Ime` 不再转发给应用层，
             // 但未绑定 `form_bindings` 的 IME 提交需以 `AppEvent::Text`（且 `is_widget_consumed() == true`）
@@ -41247,11 +41277,13 @@ impl<A: Application> AppRuntime<A> {
             }
         } else if widget_gesture_absorbed
             || escape_absorbed
+            || text_absorbed
             || nav_context_menu_absorbed
             || select_disabled_absorbed
         {
-            // 已被自闭环控件强吸收的指针手势、内部控件消费的 `Escape`、`NavigationView`
-            // 排序右键菜单或被拦截的下拉禁用选项点击立即吸收，跳过 `Application::reduce` 并阻断冒泡。
+            // 已被自闭环控件强吸收的指针手势、内部控件消费的 `Escape` / `AppEvent::Text`、
+            // `NavigationView` 排序右键菜单或被拦截的下拉禁用选项点击立即吸收，
+            // 跳过 `Application::reduce` 兜底并阻断冒泡。
             EventOutcome::stopping(widget_dirty)
         } else {
             self.app.reduce(&mut self.state, event, &mut self.ctx)
@@ -43300,12 +43332,25 @@ mod tests {
                 );
                 let draw_overlay = |ui: &mut ViewBuilder<'_>| {
                     let bounds = Rect::new(320.0, 120.0, 180.0, 80.0);
-                    ui.overlay_layer(60, OverlayEntry::popover(60, 10, bounds), |o| {
-                        o.button(
-                            61,
-                            ButtonDesc::new(Rect::new(324.0, 124.0, 160.0, 36.0), "Overlay Action"),
-                        );
-                    });
+                    ui.overlay_layer(
+                        60,
+                        OverlayEntry::popover(
+                            60,
+                            unbound_widgets::overlay::OverlayAnchor::Mounted(
+                                unbound_widgets::overlay::MountedKey::from_raw(10),
+                            ),
+                            bounds,
+                        ),
+                        |o| {
+                            o.button(
+                                61,
+                                ButtonDesc::new(
+                                    Rect::new(324.0, 124.0, 160.0, 36.0),
+                                    "Overlay Action",
+                                ),
+                            );
+                        },
+                    );
                 };
                 let draw_flyout = |ui: &mut ViewBuilder<'_>| {
                     ui.flyout_simple(
@@ -43457,7 +43502,13 @@ mod tests {
                 if self.show_second {
                     v.overlay_layer(
                         60,
-                        OverlayEntry::popover(60, 50, Rect::new(300.0, 100.0, 120.0, 60.0)),
+                        OverlayEntry::popover(
+                            60,
+                            unbound_widgets::overlay::OverlayAnchor::Mounted(
+                                unbound_widgets::overlay::MountedKey::from_raw(50),
+                            ),
+                            Rect::new(300.0, 100.0, 120.0, 60.0),
+                        ),
                         |o| {
                             o.spacer(61);
                         },
@@ -43561,9 +43612,19 @@ mod tests {
                     ButtonDesc::new(Rect::new(10.0, 10.0, 80.0, 30.0), "Anchor"),
                 );
                 if let Some(bounds) = self.bounds {
-                    v.overlay_layer(20, OverlayEntry::popover(20, 10, bounds), |o| {
-                        o.spacer(21);
-                    });
+                    v.overlay_layer(
+                        20,
+                        OverlayEntry::popover(
+                            20,
+                            unbound_widgets::overlay::OverlayAnchor::Mounted(
+                                unbound_widgets::overlay::MountedKey::from_raw(10),
+                            ),
+                            bounds,
+                        ),
+                        |o| {
+                            o.spacer(21);
+                        },
+                    );
                 }
             }
         }
@@ -43620,8 +43681,14 @@ mod tests {
                     10,
                     ButtonDesc::new(Rect::new(10.0, 10.0, 80.0, 30.0), "Anchor"),
                 );
-                let entry = OverlayEntry::popover(20, 10, Rect::new(100.0, 100.0, 150.0, 80.0))
-                    .with_prefer_native_popup(true);
+                let entry = OverlayEntry::popover(
+                    20,
+                    unbound_widgets::overlay::OverlayAnchor::Mounted(
+                        unbound_widgets::overlay::MountedKey::from_raw(10),
+                    ),
+                    Rect::new(100.0, 100.0, 150.0, 80.0),
+                )
+                .with_prefer_native_popup(true);
                 v.overlay_layer(20, entry, |o| {
                     o.spacer(21);
                 });
@@ -43689,7 +43756,13 @@ mod tests {
                 );
                 if state.open {
                     // 故意声明较矮的 bounds（高度 60），内部 5 个按钮自然排布会向下溢出该矩形。
-                    let entry = OverlayEntry::popover(20, 10, Rect::new(100.0, 50.0, 180.0, 60.0));
+                    let entry = OverlayEntry::popover(
+                        20,
+                        unbound_widgets::overlay::OverlayAnchor::Mounted(
+                            unbound_widgets::overlay::MountedKey::from_raw(10),
+                        ),
+                        Rect::new(100.0, 50.0, 180.0, 60.0),
+                    );
                     v.overlay_layer(20, entry, |o| {
                         o.col_stretch(21, 4.0, |col| {
                             for idx in 0..4_u64 {
@@ -45557,6 +45630,7 @@ mod tests {
     fn window_occluded_dispatches_only_on_state_transition() {
         struct OcclusionApp {
             transitions: Vec<bool>,
+            total_events: usize,
         }
 
         impl Application for OcclusionApp {
@@ -45570,7 +45644,8 @@ mod tests {
                 event: AppEvent,
                 _: &mut AppContext,
             ) -> EventOutcome {
-                if let AppEvent::Occluded(occluded) = event {
+                self.total_events += 1;
+                if let AppEvent::WindowOccluded(occluded) = event {
                     self.transitions.push(occluded);
                     return EventOutcome::new(DirtyFlags::PAINT);
                 }
@@ -45583,6 +45658,7 @@ mod tests {
         let mut rt = AppRuntime::new(
             OcclusionApp {
                 transitions: Vec::new(),
+                total_events: 0,
             },
             Vec2::new(640.0, 480.0),
         );
@@ -45594,6 +45670,7 @@ mod tests {
         assert_ne!(rt.set_window_occluded(false), DirtyFlags::NONE);
         assert!(!rt.context().is_window_occluded());
         assert_eq!(rt.app().transitions, vec![true, false]);
+        assert_eq!(rt.app().total_events, 2);
     }
 
     #[test]
@@ -46062,10 +46139,10 @@ mod tests {
                         ScopeId::from_raw(500),
                     ),
                     |ui| {
-                        ui.scroll_view_with(
+                        ui.scroll_view(
                             501,
-                            RawNodeDesc::container().size(280.0, 160.0),
-                            true,
+                            ScrollViewConfig::vertical()
+                                .layout(RawNodeDesc::container().size(280.0, 160.0)),
                             |ui| {
                                 ui.container(
                                     502,
@@ -46152,10 +46229,10 @@ mod tests {
                         ScopeId::from_raw(OVERLAY_KEY),
                     ),
                     |ui| {
-                        ui.scroll_view_with(
+                        ui.scroll_view(
                             SCROLL_KEY,
-                            RawNodeDesc::container().size(380.0, 320.0).gap(12.0),
-                            true,
+                            ScrollViewConfig::vertical()
+                                .layout(RawNodeDesc::container().size(380.0, 320.0).gap(12.0)),
                             |ui| {
                                 ui.button(
                                     BUTTON_KEY,
@@ -47334,7 +47411,7 @@ mod tests {
                 EventOutcome::new(DirtyFlags::NONE)
             }
             fn view(&mut self, _: &Self::State, view: &mut ViewBuilder<'_>) {
-                view.scroll_view(SCROLL_KEY, true, |sv| {
+                view.scroll_view(SCROLL_KEY, ScrollViewConfig::vertical(), |sv| {
                     sv.button(BTN_KEY, ButtonDesc::label("Item 1"));
                     sv.container(
                         0x5500_0003,
@@ -47442,13 +47519,14 @@ mod tests {
                 EventOutcome::new(DirtyFlags::NONE)
             }
             fn view(&mut self, _: &Self::State, view: &mut ViewBuilder<'_>) {
-                view.scroll_view(OUTER_SCROLL, true, |outer| {
-                    outer.scroll_view_with(
+                view.scroll_view(OUTER_SCROLL, ScrollViewConfig::vertical(), |outer| {
+                    outer.scroll_view(
                         INNER_SCROLL,
-                        RawNodeDesc::container()
-                            .width(Dim::px(200.0))
-                            .height(Dim::px(150.0)),
-                        true,
+                        ScrollViewConfig::vertical().layout(
+                            RawNodeDesc::container()
+                                .width(Dim::px(200.0))
+                                .height(Dim::px(150.0)),
+                        ),
                         |inner| {
                             inner.container(
                                 0x5501_0003,
@@ -47556,10 +47634,10 @@ mod tests {
                         ScopeId::from_raw(INNER_MODAL),
                     ),
                     |ui| {
-                        ui.scroll_view_with(
+                        ui.scroll_view(
                             SCROLL_KEY,
-                            RawNodeDesc::container().size(320.0, 200.0).gap(0.0),
-                            true,
+                            ScrollViewConfig::vertical()
+                                .layout(RawNodeDesc::container().size(320.0, 200.0).gap(0.0)),
                             |ui| {
                                 ui.container(
                                     0x5601_0010,
@@ -47740,8 +47818,8 @@ mod tests {
             rt.invalidate();
             let _ = rt.frame(0.0);
 
-            let image_prims: Vec<&GpuPrimitiveInstance> = rt
-                .scene()
+            let scene = rt.scene();
+            let image_prims: Vec<&GpuPrimitiveInstance> = scene
                 .primitives
                 .iter()
                 .filter(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 48)
@@ -48438,7 +48516,7 @@ mod tests {
                 }
                 view.workspace_content(|ws| {
                     let _ = ws.scroll_offset(SCROLL_KEY);
-                    ws.scroll_view(SCROLL_KEY, true, |sc| {
+                    ws.scroll_view(SCROLL_KEY, ScrollViewConfig::vertical(), |sc| {
                         let tall = RawNodeDesc::container()
                             .width(Dim::percent(100.0))
                             .height(Dim::px(2400.0));
@@ -48621,7 +48699,7 @@ mod tests {
             fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
 
             fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
-                view.scroll_view(SCROLL_KEY, true, |sc| {
+                view.scroll_view(SCROLL_KEY, ScrollViewConfig::vertical(), |sc| {
                     sc.container(
                         0x5C01_1B4B,
                         RawNodeDesc::container()
@@ -48729,7 +48807,7 @@ mod tests {
             fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
 
             fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
-                view.scroll_view(SCROLL_KEY, true, |sc| {
+                view.scroll_view(SCROLL_KEY, ScrollViewConfig::vertical(), |sc| {
                     sc.container(
                         0x5C01_1B51,
                         RawNodeDesc::container()
@@ -49858,15 +49936,19 @@ mod tests {
                                 .width(Dim::px(240.0))
                                 .height(Dim::px(180.0)),
                             |box_sc| {
-                                box_sc.scroll_view(SCROLL_KEY, true, |sc| {
-                                    sc.container(
-                                        71_003,
-                                        RawNodeDesc::container()
-                                            .width(Dim::px(220.0))
-                                            .height(Dim::px(900.0)),
-                                        |_| {},
-                                    );
-                                });
+                                box_sc.scroll_view(
+                                    SCROLL_KEY,
+                                    ScrollViewConfig::vertical(),
+                                    |sc| {
+                                        sc.container(
+                                            71_003,
+                                            RawNodeDesc::container()
+                                                .width(Dim::px(220.0))
+                                                .height(Dim::px(900.0)),
+                                            |_| {},
+                                        );
+                                    },
+                                );
                             },
                         );
 
@@ -50290,7 +50372,13 @@ mod tests {
                     let bounds = Rect::new(200.0, 120.0, 260.0, 140.0);
                     ui.overlay_layer(
                         OVERLAY_KEY,
-                        OverlayEntry::popover(OVERLAY_KEY, ANCHOR_BTN_KEY, bounds),
+                        OverlayEntry::popover(
+                            OVERLAY_KEY,
+                            unbound_widgets::overlay::OverlayAnchor::Mounted(
+                                unbound_widgets::overlay::MountedKey::from_raw(ANCHOR_BTN_KEY),
+                            ),
+                            bounds,
+                        ),
                         |ov| {
                             ov.slider(
                                 OVERLAY_SLIDER_KEY,
@@ -51614,11 +51702,11 @@ mod tests {
                     let desc = RawNodeDesc::container()
                         .width(Dim::px(400.0))
                         .height(Dim::px(240.0));
-                    view.scroll_view_with_persistence(
+                    view.scroll_view(
                         SCROLL_KEY,
-                        desc,
-                        true,
-                        unbound_widgets::ScrollPersistence::persist("decl.tab0.content"),
+                        ScrollViewConfig::vertical().layout(desc).persistence(
+                            unbound_widgets::ScrollPersistence::persist("decl.tab0.content"),
+                        ),
                         |sv| {
                             sv.container(
                                 mix_key(SCROLL_KEY, 1),
@@ -53332,7 +53420,7 @@ mod tests {
                     .width(Dim::px(240.0))
                     .height(Dim::px(120.0));
                 ui.container(99_100, root, |ui| {
-                    ui.scroll_view(SCROLL_KEY, true, |ui| {
+                    ui.scroll_view(SCROLL_KEY, ScrollViewConfig::vertical(), |ui| {
                         let tall = RawNodeDesc::container()
                             .width(Dim::px(220.0))
                             .height(Dim::px(420.0));
@@ -53464,22 +53552,26 @@ mod tests {
                     .height(Dim::px(100.0))
                     .column()
                     .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
-                view.scroll_view_with(9100, scroll_desc, true, |v| {
-                    let card_desc = RawNodeDesc::container()
-                        .width(Dim::px(180.0))
-                        .height(Dim::px(140.0))
-                        .column()
-                        .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
-                        .radius(12.0)
-                        .padding(unbound_abi::Edges::all(12.0));
-                    v.container(9101, card_desc, |cv| {
-                        cv.text(
-                            9102,
-                            "Snapshot Card Title",
-                            unbound_text::TextStyle::default(),
-                        );
-                    });
-                });
+                view.scroll_view(
+                    9100,
+                    ScrollViewConfig::vertical().layout(scroll_desc),
+                    |v| {
+                        let card_desc = RawNodeDesc::container()
+                            .width(Dim::px(180.0))
+                            .height(Dim::px(140.0))
+                            .column()
+                            .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
+                            .radius(12.0)
+                            .padding(unbound_abi::Edges::all(12.0));
+                        v.container(9101, card_desc, |cv| {
+                            cv.text(
+                                9102,
+                                "Snapshot Card Title",
+                                unbound_text::TextStyle::default(),
+                            );
+                        });
+                    },
+                );
             }
         }
 
@@ -54046,11 +54138,11 @@ mod tests {
                         .width(Dim::px(400.0))
                         .height(Dim::px(200.0))
                         .padding(unbound_abi::Edges::ltrb(24.0, 12.0, 24.0, 32.0));
-                    ui.scroll_view_with_persistence(
+                    ui.scroll_view(
                         SCROLL_KEY,
-                        desc,
-                        true,
-                        unbound_widgets::ScrollPersistence::Ephemeral,
+                        ScrollViewConfig::vertical()
+                            .layout(desc)
+                            .persistence(unbound_widgets::ScrollPersistence::Ephemeral),
                         |scroll| {
                             let mut item = RawNodeDesc::container()
                                 .width(Dim::percent(100.0))
@@ -54064,11 +54156,11 @@ mod tests {
                         .width(Dim::px(200.0))
                         .height(Dim::px(120.0))
                         .padding(unbound_abi::Edges::ltrb(16.0, 8.0, 28.0, 8.0));
-                    ui.scroll_view_with_persistence(
+                    ui.scroll_view(
                         H_SCROLL_KEY,
-                        desc,
-                        false,
-                        unbound_widgets::ScrollPersistence::Ephemeral,
+                        ScrollViewConfig::horizontal()
+                            .layout(desc)
+                            .persistence(unbound_widgets::ScrollPersistence::Ephemeral),
                         |scroll| {
                             let mut item = RawNodeDesc::container()
                                 .width(Dim::px(300.0))

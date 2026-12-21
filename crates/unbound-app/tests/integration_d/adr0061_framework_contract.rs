@@ -12,7 +12,7 @@
 use unbound_abi::RawNodeDesc;
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,
-    ExternalTextureHandle, Modifiers, ViewBuilder,
+    ExternalTextureHandle, Modifiers, ScrollViewConfig, ViewBuilder,
 };
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags, PrimType};
 use unbound_input::PointerButton;
@@ -222,12 +222,12 @@ impl Application for ScrollContractApp {
 
     fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
         let scroll_desc = RawNodeDesc::container().size(320.0, 220.0);
-        ui.scroll_view_with_visibility(
+        ui.scroll_view(
             SCROLL_KEY,
-            scroll_desc,
-            true,
-            state.visibility,
-            state.style,
+            ScrollViewConfig::vertical()
+                .layout(scroll_desc)
+                .visibility(state.visibility)
+                .style(state.style),
             |inner| {
                 // 填充远超视口高度的子内容，确保稳定溢出。
                 for idx in 0..24u64 {
@@ -807,7 +807,9 @@ impl Application for DeepNestedCanvasApp {
             DEEP_OVERLAY_KEY,
             unbound_widgets::overlay::OverlayEntry::popover(
                 DEEP_OVERLAY_KEY,
-                DEEP_ANCHOR_KEY,
+                unbound_widgets::overlay::OverlayAnchor::Mounted(
+                    unbound_widgets::overlay::MountedKey::from_raw(DEEP_ANCHOR_KEY),
+                ),
                 Rect::new(320.0, 120.0, 260.0, 180.0),
             ),
             |ov| {

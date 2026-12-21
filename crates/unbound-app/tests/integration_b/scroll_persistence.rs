@@ -289,3 +289,49 @@ fn combined_workspace_and_ui_state_snapshot_roundtrip() {
         serde_json::from_str(raw_payload).expect("decode ui payload");
     assert_eq!(restored_ui, ui_snapshot);
 }
+
+#[test]
+fn scroll_to_and_reset_scroll_are_immediately_visible_before_flush() {
+    let mut rt = make_runtime(2000.0);
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(rt.context().scroll_offset(LIST_AREA_ID), Vec2::ZERO);
+
+    // 写入 scroll_to 后未经过下一帧 flush，立即读取应立即可见（且按当前 max_offset=1800 夹紧）
+    rt.context_mut()
+        .scroll_to(LIST_AREA_ID, Vec2::new(0.0, 480.0));
+    assert_eq!(
+        rt.context().scroll_offset(LIST_AREA_ID),
+        Vec2::new(0.0, 480.0),
+        "scroll_to write must be immediately readable before frame-end flush"
+    );
+
+    // 超界写入应按已注册滚动区域边界夹紧（height=2000, viewport=200 -> max=1800）
+    rt.context_mut()
+        .scroll_to(LIST_AREA_ID, Vec2::new(50.0, 9999.0));
+    assert_eq!(
+        rt.context().scroll_offset(LIST_AREA_ID),
+        Vec2::new(0.0, 1800.0),
+        "immediate scroll_to read-back must be clamped to scroll bounds"
+    );
+
+    // 写入 reset_scroll 后未经过 flush，立即读取应立即归零
+    rt.context_mut().reset_scroll(LIST_AREA_ID);
+    assert_eq!(
+        rt.context().scroll_offset(LIST_AREA_ID),
+        Vec2::ZERO,
+        "reset_scroll write must immediately return zero before frame-end flush"
+    );
+
+    // 再写入 scroll_to 并执行真实帧 flush，状态仍保持一致
+    rt.context_mut()
+        .scroll_to(LIST_AREA_ID, Vec2::new(0.0, 320.0));
+    assert_eq!(
+        rt.context().scroll_offset(LIST_AREA_ID),
+        Vec2::new(0.0, 320.0)
+    );
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.context().scroll_offset(LIST_AREA_ID),
+        Vec2::new(0.0, 320.0)
+    );
+}

@@ -30,8 +30,7 @@ pub use crate::date_time::{
     format_rfc3339_local_with, format_system_time, format_system_time_with, format_unix_timestamp,
     format_unix_timestamp_with, global_date_time_format, global_date_time_format_fingerprint,
     local_date_time_from_unix_secs, month_long_name, month_short_name,
-    parse_datetime_format_override, parse_iso8601_date, parse_posix_date_time_format,
-    parse_posix_time_locale_env, parse_rfc3339, parse_win32_date_time_format,
+    parse_datetime_format_override, parse_iso8601_date, parse_rfc3339,
     platform_system_date_time_format, probe_system_date_time_format, set_global_date_time_format,
     system_date_time_format_from_platform, weekday_long_name, weekday_short_name,
 };
@@ -96,13 +95,11 @@ pub use crate::snapshot_cache_pool::{
     ActiveCaptureInput, ActivePreviewCaptureConfig, ActivePreviewCaptureScheduler,
     ActivePreviewCaptureTarget, CaptureScheduleDecision, CaptureSkipReason,
     DEFAULT_ACTIVE_HOVER_OR_PLAYBACK_MIN_INTERVAL_MS, DEFAULT_ACTIVE_STABLE_DELAY_MS,
-    DEFAULT_DIRTY_CAPTURE_MIN_INTERVAL_MS, DEFAULT_SNAPSHOT_POOL_MAX_BYTES,
-    MAX_SNAPSHOT_POOL_SLOTS, MemoryPressureBudgetCallback, PostFrameRoiCaptureTicket,
-    PreviewCaptureGate, ResolvedPreviewTexture, ResolvedSnapshotHandle, SNAPSHOT_BYTES_PER_PIXEL,
-    SnapshotCacheHit, SnapshotCacheKey, SnapshotCachePool, SnapshotCachePoolConfig,
-    SnapshotCachePoolStats, SnapshotEntryStatus, SnapshotEnvironment, SnapshotInsertOutcome,
-    WindowSnapshotPoolBinding, WindowSnapshotSyncReport, dpi_scale_to_bucket,
-    resolve_tab_preview_media, viewport_to_bucket,
+    DEFAULT_DIRTY_CAPTURE_MIN_INTERVAL_MS, MemoryPressureBudgetCallback, PostFrameRoiCaptureTicket,
+    PreviewCaptureGate, ResolvedPreviewTexture, ResolvedSnapshotHandle, SnapshotCacheHit,
+    SnapshotCacheKey, SnapshotCachePool, SnapshotCachePoolConfig, SnapshotCachePoolStats,
+    SnapshotEntryStatus, SnapshotEnvironment, SnapshotInsertOutcome, WindowSnapshotPoolBinding,
+    WindowSnapshotSyncReport, dpi_scale_to_bucket, resolve_tab_preview_media, viewport_to_bucket,
 };
 pub use crate::splash::{
     SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, SplashTickResult,
@@ -161,16 +158,16 @@ pub use crate::{
     LogicalScrollRestoreTicket, LogicalScrollSource, LogicalViewportArea, ManagedExternalTextureOp,
     ModalPlacement, Modifiers, NodeDebugMeta, OcclusionCullingStats, OverlayManager,
     OverlayMotionKind, OverlayPaddingPreset, PendingWidget, Propagation, ROOT,
-    ResolvedOverlayMotion, ShieldRevealFallbackOutcome, SwapchainFlushMode, TabHitTarget,
-    TextOverflow, TextureBlurRequest, ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver,
-    TitleBarSlots, VideoSurfaceDesc, VideoSurfaceHandle, VideoSurfaceMetrics, VideoSurfaceOp,
-    VideoSurfaceState, VideoUploadTier, ViewBuilder, ViewContext, VirtualViewportConfig,
-    WINDOW_CONTENT_OVERLAY_Z_BASE, WidgetSpec, WindowCloseDialogKeys, WindowClosePolicy,
-    WindowCommand, WindowContentOverlayDesc, WindowContentOverlayMode, WindowContentOverlayState,
-    WindowContentShieldPolicy, WindowContentShieldState, WindowResidencyState,
-    command_palette_input_key, const_fnv1a_hash, cursor_icon_from_kind, decide_window_close,
-    global_locale, handle_tour_click, mix_key, set_global_locale, should_exit_windowless,
-    tour_widget_key, ui_key,
+    ResolvedOverlayMotion, ScrollViewConfig, ShieldRevealFallbackOutcome, SwapchainFlushMode,
+    TabHitTarget, TextOverflow, TextureBlurRequest, ThemeSnapshotKey, ThemeSyncOutcome,
+    ThemeTransitionDriver, TitleBarSlots, VideoSurfaceDesc, VideoSurfaceHandle,
+    VideoSurfaceMetrics, VideoSurfaceOp, VideoSurfaceState, VideoUploadTier, ViewBuilder,
+    ViewContext, VirtualViewportConfig, WINDOW_CONTENT_OVERLAY_Z_BASE, WidgetSpec,
+    WindowCloseDialogKeys, WindowClosePolicy, WindowCommand, WindowContentOverlayDesc,
+    WindowContentOverlayMode, WindowContentOverlayState, WindowContentShieldPolicy,
+    WindowContentShieldState, WindowResidencyState, command_palette_input_key, const_fnv1a_hash,
+    cursor_icon_from_kind, decide_window_close, global_locale, handle_tour_click, mix_key,
+    set_global_locale, should_exit_windowless, tour_widget_key, ui_key,
 };
 pub use unbound_anim::{
     CollapsiblePaneAnimator, CollapsiblePaneTransition, ENTER_INITIAL_SCALE, EXIT_TARGET_SCALE,
@@ -272,8 +269,8 @@ pub use unbound_widgets::custom_viewport::{
     CUSTOM_VIEWPORT_DEFAULT_Z, CUSTOM_VIEWPORT_RADIUS, CustomViewportDesc, emit_custom_viewport,
 };
 pub use unbound_widgets::ergonomics::{
-    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetIntent, WidgetReduceCtx,
-    WidgetReduceOutcome,
+    AlignX, AlignY, TextCtx, UiWidget, WidgetEventHandling, WidgetInputEvent, WidgetIntent,
+    WidgetReduceCtx, WidgetReduceOutcome,
 };
 pub use unbound_widgets::marquee::{
     DEFAULT_EDGE_AUTOSCROLL_INNER_MAX_SPEED_DP_S, DEFAULT_EDGE_AUTOSCROLL_MARGIN_DP,

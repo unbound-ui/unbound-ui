@@ -180,11 +180,11 @@ pub(super) fn render_content_pane(
                         scroll_desc.min_width = Dim::px(0.0);
                         scroll_desc.min_height = Dim::px(0.0);
 
-                        body_ui.scroll_view_with_persistence(
+                        body_ui.scroll_view(
                             content_scroll_id,
-                            scroll_desc,
-                            true,
-                            content_scroll_persistence.clone(),
+                            unbound_app::ScrollViewConfig::vertical()
+                                .layout(scroll_desc)
+                                .persistence(content_scroll_persistence.clone()),
                             |scroll| {
                                 let mut center_desc = RawNodeDesc::container()
                                     .column()
@@ -568,11 +568,11 @@ fn render_full_page_search_results(
     scroll_desc.min_width = Dim::px(0.0);
     scroll_desc.min_height = Dim::px(0.0);
 
-    trans.scroll_view_with_persistence(
+    trans.scroll_view(
         search_scroll_id,
-        scroll_desc,
-        true,
-        search_scroll_persistence,
+        unbound_app::ScrollViewConfig::vertical()
+            .layout(scroll_desc)
+            .persistence(search_scroll_persistence),
         |scroll| {
             let mut center_desc = RawNodeDesc::container()
                 .column()

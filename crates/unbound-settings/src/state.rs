@@ -19,14 +19,14 @@ use unbound_math::color::Color;
 use unbound_math::corner::{CORNER_N_MAX, CORNER_N_MIN, CORNER_N_ROUND};
 use unbound_platform::{FramePacingConfig, FrameRateCap, InteractiveFrameRateCap, MIN_FPS_LIMIT};
 use unbound_settings_core::{
-    AccentSource, BackdropPreference, BackgroundFit as CoreBackgroundFit,
-    BackgroundMode as CoreBackgroundMode, BuiltinModuleId, ClockFormat as CoreClockFormat,
-    CornerPreset as CoreCornerPreset, DEFAULT_DOWNLOAD_MANUAL_THREADS,
-    DateTimeRegionPolicy as CoreDateTimeRegionPolicy, DevToolsAccessPolicy, DragGuardPresetSetting,
-    DragGuardSettings, FocusRingPolicy, MAX_DOWNLOAD_THREADS, MIN_DOWNLOAD_ADAPTIVE_MAX_THREADS,
-    MIN_DOWNLOAD_MANUAL_THREADS, MirrorRule, PageBackgroundMode as CorePageBackgroundMode,
-    ReducedMotionPolicy, SecondsDisplay as CoreSecondsDisplay, SettingsStore,
-    SurfaceStyle as CoreSurfaceStyle, ThemeMode, WindowClosePolicy,
+    AccentSource, BackgroundFit as CoreBackgroundFit, BackgroundMode as CoreBackgroundMode,
+    BuiltinModuleId, ClockFormat as CoreClockFormat, CornerPreset as CoreCornerPreset,
+    DEFAULT_DOWNLOAD_MANUAL_THREADS, DateTimeRegionPolicy as CoreDateTimeRegionPolicy,
+    DevToolsAccessPolicy, DragGuardPresetSetting, DragGuardSettings, FocusRingPolicy,
+    MAX_DOWNLOAD_THREADS, MIN_DOWNLOAD_ADAPTIVE_MAX_THREADS, MIN_DOWNLOAD_MANUAL_THREADS,
+    MirrorRule, PageBackgroundMode as CorePageBackgroundMode, ReducedMotionPolicy,
+    SecondsDisplay as CoreSecondsDisplay, SettingsStore, SurfaceStyle as CoreSurfaceStyle,
+    ThemeMode, WindowClosePolicy,
 };
 pub use unbound_settings_core::{
     DownloadConcurrencyMode, NetworkProfileMode, ProxyMode, ProxyProtocol, UpdateChannel,
@@ -52,9 +52,8 @@ pub use super::install_artifacts::{
     builtin_artifact_localized_label, resolve_builtin_artifact_i18n,
 };
 pub use unbound_app::{DEFAULT_BACKDROP_STRENGTH, sanitize_backdrop_strength};
-pub use unbound_theme::{
-    BackdropPreferenceKind, PageBackgroundMode, resolve_page_transparent_background,
-};
+pub use unbound_settings_core::BackdropPreference;
+pub use unbound_theme::{PageBackgroundMode, resolve_page_transparent_background};
 
 /// 最近自定义强调色列表的最大保留条数。
 pub const MAX_RECENT_ACCENT_COLORS: usize = 6;
@@ -201,20 +200,22 @@ pub enum AccentMode {
     Custom(u32),
 }
 
-/// 结合只读系统透明策略将 [`BackdropPreferenceKind`] 解析为平台窗口后景材质。
+/// 结合只读系统透明策略将 [`BackdropPreference`] 解析为平台窗口后景材质。
 #[must_use]
 pub const fn backdrop_preference_to_window_backdrop(
-    kind: BackdropPreferenceKind,
+    kind: BackdropPreference,
     system_transparency_enabled: bool,
 ) -> unbound_platform::WindowBackdropMaterial {
     if !system_transparency_enabled {
         return unbound_platform::WindowBackdropMaterial::None;
     }
     match kind {
-        BackdropPreferenceKind::Mica => unbound_platform::WindowBackdropMaterial::Mica,
-        BackdropPreferenceKind::Tabbed => unbound_platform::WindowBackdropMaterial::Tabbed,
-        BackdropPreferenceKind::Acrylic => unbound_platform::WindowBackdropMaterial::Acrylic,
-        BackdropPreferenceKind::None => unbound_platform::WindowBackdropMaterial::None,
+        BackdropPreference::Mica => unbound_platform::WindowBackdropMaterial::Mica,
+        BackdropPreference::Tabbed => unbound_platform::WindowBackdropMaterial::Tabbed,
+        BackdropPreference::Acrylic => unbound_platform::WindowBackdropMaterial::Acrylic,
+        BackdropPreference::System => unbound_platform::WindowBackdropMaterial::System,
+        BackdropPreference::Transparent => unbound_platform::WindowBackdropMaterial::Transparent,
+        BackdropPreference::None => unbound_platform::WindowBackdropMaterial::None,
     }
 }
 
@@ -2449,33 +2450,16 @@ pub fn store_resolve_accent_color(store: &SettingsStore, system_accent: Option<C
     }
 }
 
-/// 读取 [`SettingsStore`] 中的窗口后景材质偏好（[`BackdropPreferenceKind`]）。
+/// 读取 [`SettingsStore`] 中的窗口后景材质偏好（[`BackdropPreference`]）。
 #[must_use]
-pub const fn store_backdrop_preference(store: &SettingsStore) -> BackdropPreferenceKind {
-    match store.builtin().appearance.backdrop {
-        BackdropPreference::None => BackdropPreferenceKind::None,
-        BackdropPreference::Mica => BackdropPreferenceKind::Mica,
-        BackdropPreference::MicaAlt => BackdropPreferenceKind::Tabbed,
-        BackdropPreference::Acrylic => BackdropPreferenceKind::Acrylic,
-    }
+pub const fn store_backdrop_preference(store: &SettingsStore) -> BackdropPreference {
+    store.builtin().appearance.backdrop
 }
 
-/// 将 [`BackdropPreferenceKind`] 转换为 [`BackdropPreference`]。
-#[must_use]
-pub const fn backdrop_kind_to_core(kind: BackdropPreferenceKind) -> BackdropPreference {
-    match kind {
-        BackdropPreferenceKind::None => BackdropPreference::None,
-        BackdropPreferenceKind::Mica => BackdropPreference::Mica,
-        BackdropPreferenceKind::Tabbed => BackdropPreference::MicaAlt,
-        BackdropPreferenceKind::Acrylic => BackdropPreference::Acrylic,
-    }
-}
-
-/// 将窗口后景材质偏好（[`BackdropPreferenceKind`]）写入 [`SettingsStore`]。
-pub fn store_set_backdrop_preference(store: &mut SettingsStore, backdrop: BackdropPreferenceKind) {
-    let core_bd = backdrop_kind_to_core(backdrop);
+/// 将窗口后景材质偏好（[`BackdropPreference`]）写入 [`SettingsStore`]。
+pub fn store_set_backdrop_preference(store: &mut SettingsStore, backdrop: BackdropPreference) {
     let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
-        b.appearance.backdrop = core_bd;
+        b.appearance.backdrop = backdrop;
     });
 }
 

@@ -60,7 +60,7 @@ pub use unbound_settings::{
     ANIMATION_SPEED_PRESETS, AccentMode, AppCapabilityPermission, BG_BLUR_PRESETS,
     BG_OPACITY_PRESETS, BG_SCRIM_PRESETS, BUILTIN_ARTIFACT_KEY_DESKTOP_SHORTCUT,
     BUILTIN_ARTIFACT_KEY_FILE_ASSOCIATIONS, BUILTIN_ARTIFACT_KEY_PATH_ENTRY,
-    BUILTIN_ARTIFACT_KEY_START_MENU_SHORTCUT, BackdropPreferenceKind, BuiltinSettingsModule,
+    BUILTIN_ARTIFACT_KEY_START_MENU_SHORTCUT, BackdropPreference, BuiltinSettingsModule,
     CONTENT_SCROLL_PERSIST_KEY, DEFAULT_BACKDROP_STRENGTH, DEFAULT_EXPANDED_SECTIONS,
     DEFAULT_FALLBACK_ACCENT_RGB, DEFAULT_LINUX_READONLY_COMMAND_HINT, DEFAULT_LOCALE_TAG,
     DEFAULT_NETWORK_TIMEOUT_SECS, DEFAULT_SETTINGS_MAX_SEARCH_RESULTS,
@@ -182,7 +182,7 @@ pub use unbound_widgets::{
     ThemeModeToggleDesc, emit_corner_preview, emit_settings_preview_card, emit_theme_mode_toggle,
 };
 
-use crate::app::{AppContext, BackdropPreference, WakeHandle};
+use crate::app::{AppContext, WakeHandle};
 
 /// 将 [`SettingsStore`] 中的主题、表面材质、圆角、有效窗口后景材质、后景效果强度、界面缩放与日期时间格式
 /// 统一同步至门面 [`AppContext`] 与全局格式器（非 `FollowDesktop` 或高对比度下自动挂起窗口后景，不篡改持久化值）。
@@ -199,9 +199,7 @@ pub fn apply_settings_to_facade_context(
     ctx.set_frame_pacing_config(store_frame_pacing_config(store));
     let target_backdrop =
         store_effective_window_backdrop(store, effective_theme, ctx.transparency_enabled());
-    ctx.set_backdrop(BackdropPreference::from_window_backdrop(Some(
-        target_backdrop,
-    )));
+    ctx.set_backdrop(Some(target_backdrop));
     ctx.set_backdrop_strength(store_effective_backdrop_strength(store));
     let _ = ctx.set_ui_scale(store_clamped_ui_scale(store));
     ctx.apply_motion_settings(&store_motion_settings(store));
@@ -270,16 +268,14 @@ mod tests {
     use unbound_settings::{
         store_set_background_settings, store_set_loading_feedback, store_set_motion_settings,
     };
-    use unbound_theme::{
-        BackdropPreferenceKind, BackgroundMode, BackgroundSettings, ThemePreference,
-    };
+    use unbound_theme::{BackdropPreference, BackgroundMode, BackgroundSettings, ThemePreference};
 
     use super::{
         FileSettingsPersistence, LoadStatus, MigrationPipeline, SettingsEvent,
         SettingsPersistenceBackend, SettingsStore, SettingsViewState,
         apply_settings_to_facade_context,
     };
-    use crate::app::{AppConfig, AppContext, BackdropPreference, FacadeAppAdapter, UnboundApp};
+    use crate::app::{AppConfig, AppContext, FacadeAppAdapter, UnboundApp};
     use crate::canvas::UiCanvas;
 
     #[test]
@@ -357,7 +353,7 @@ mod tests {
         super::apply_event(
             &mut store,
             &mut vs,
-            &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Acrylic),
+            &SettingsEvent::BackdropChanged(BackdropPreference::Acrylic),
         );
         super::apply_event(
             &mut store,
@@ -397,10 +393,10 @@ mod tests {
         assert_eq!(rt.backdrop(), Some(WindowBackdropMaterial::Acrylic));
         assert!((rt.backdrop_strength() - 0.42).abs() < 1e-6);
         assert_eq!(
-            rt.app().ui_context().backdrop(),
-            BackdropPreference::Acrylic
+            rt.context().backdrop(),
+            Some(WindowBackdropMaterial::Acrylic)
         );
-        assert!((rt.app().ui_context().backdrop_strength() - 0.42).abs() < 1e-6);
+        assert!((rt.context().backdrop_strength() - 0.42).abs() < 1e-6);
     }
 
     #[test]
@@ -458,12 +454,9 @@ mod tests {
         assert!(!rt.motion_policy().enabled);
         assert!(rt.motion_policy().reduced_motion);
         assert_eq!(rt.loading_feedback_policy(), expected_loading);
-        assert!(!rt.app().ui_context().motion_policy().enabled);
-        assert!(rt.app().ui_context().motion_policy().reduced_motion);
-        assert_eq!(
-            rt.app().ui_context().loading_feedback_policy(),
-            expected_loading
-        );
+        assert!(!rt.context().motion_policy().enabled);
+        assert!(rt.context().motion_policy().reduced_motion);
+        assert_eq!(rt.context().loading_feedback_policy(), expected_loading);
     }
 
     #[test]
@@ -903,7 +896,7 @@ mod tests {
 
         assert_eq!(rt.single_click_cooldown_ms(), 90);
         assert_eq!(rt.context().single_click_cooldown_ms(), 90);
-        assert_eq!(rt.app().ui_context().single_click_cooldown_ms(), 90);
+        assert_eq!(rt.context().single_click_cooldown_ms(), 90);
     }
 
     #[test]
@@ -954,6 +947,6 @@ mod tests {
         });
 
         assert_eq!(rt.context().tab_sizing(), expected);
-        assert_eq!(rt.app().ui_context().tab_sizing(), expected);
+        assert_eq!(rt.context().tab_sizing(), expected);
     }
 }

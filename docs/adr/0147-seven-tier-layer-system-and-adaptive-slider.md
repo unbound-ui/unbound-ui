@@ -1,7 +1,7 @@
 # ADR-0147: 7 档非均匀 16 位分层叠层架构与自适应滑块变体
 
-- **状态**：已采纳（2026-12-19）
-- **关联工单**：`unbound-ui/unbound-ui#2234`、`#2238`、`#2239`、`#2245`、`#2246`、`#2247`、`#2248`
+- **状态**：已采纳（2026-12-19；2026-12-21 由 [ADR-0163](0163-core-seam-deepening.md) 深化收口）
+- **关联工单**：`unbound-ui/unbound-ui#2234`、`#2238`、`#2239`、`#2245`、`#2246`、`#2247`、`#2248`、`#2527`
 
 ## 背景
 
@@ -14,7 +14,7 @@
    - 物理删除旧 `unbound_abi::ZBand`（不留 `#[deprecated]` 兼容别名），全仓统一收口至 `LayerTier`。
    - 编译期 `const` 断言严防越界侵入 `INSPECTOR_Z_BASE (64_900..=64_999)` 与 `DevToolsZLayer (65_200..=65_535)`；`pack_layer_z` 对越界或 `NoticeHost` 落入 `TopMost` 返回显式 `Err(LayerOverflow)`。
 2. **统一 `SortKey` 位域**：`SortKey::new` 收口为与 `SortKey::from_cull` 一致的 16-bit `z16` 布局（`z16[35:20] | sub[19:17] | order[16:0]`）。
-3. **统一声明式覆盖层契约**：新增 `ViewBuilder::overlay(key, LayerSpec, build)` 与 `unbound_widgets::layer_contract`（**2026-12-19 `#2360` 收口**：实际已接入生产路径的原语为 `DismissedOnSamePointerDown` 单次手势消费令牌与按 `PackedZ` 的屏障式 `is_node_inert_for_barrier`；其余 `OwnerScope` / `OwnerScopeResolution` / `resolve_owner_scope`、`StageFocusScope` 与 `is_narrow_dismiss_exempt` 暂标注 `#[doc(hidden)]` 未接线草稿，禁止作为已接线契约依赖）。**2026-12-19 修订**：移除 `is_node_inert_for_barrier` 中对 `NoticeHost` 的无条件旁路——当模态激活时，位于模态屏障下方的 `GlobalNotice` 自然受阻断为 `inert`，仅位于屏障之上的 `TopMost`（如 `Tooltip` / `DragProxy`）保持交互豁免。
+3. **统一声明式覆盖层契约**：新增 `ViewBuilder::overlay(key, LayerSpec, build)` 与 `unbound_widgets::layer_contract`（**2026-12-19 `#2360` 收口**：实际已接入生产路径的原语为 `DismissedOnSamePointerDown` 单次手势消费令牌与按 `PackedZ` 的屏障式 `is_node_inert_for_barrier`；其余 5 个未接线草稿符号 `OwnerScope` / `OwnerScopeResolution` / `resolve_owner_scope`、`StageFocusScope` 与 `is_narrow_dismiss_exempt` **已由 [ADR-0163](0163-core-seam-deepening.md) 物理移除**）。**2026-12-19 修订**：移除 `is_node_inert_for_barrier` 中对 `NoticeHost` 的无条件旁路——当模态激活时，位于模态屏障下方的 `GlobalNotice` 自然受阻断为 `inert`，仅位于屏障之上的 `TopMost`（如 `Tooltip` / `DragProxy`）保持交互豁免。
 4. **自适应滑块变体**：保留 `SLIDER_DEFAULT_LENGTH = 160.0` 与既有 `ViewBuilder::slider` 不变，新增 `ViewBuilder::slider_fill` 与 `ViewBuilder::slider_sized`（强制 `min_width: 0.0`、`flex_shrink: 1.0`、`NodeFlags::CLIP`）。
 5. **单源深度分配、Backdrop 预算仲裁与术语对齐（2026-12-19 `#2360`/`#2361` 修订）**：
    - 将 `crates/unbound-app/src/layer_allocator.rs` 中的内部 `LayerSpec` 改名为 `pub(crate) struct AllocationInput`，使 `unbound_abi::LayerSpec` 成为全仓唯一名为 `LayerSpec` 的声明式规格。
@@ -28,4 +28,4 @@
 - Slice 2（`unbound-input` / `unbound-gpu` / `unbound-devtools` / `unbound-app` / `unbound-ui`）统一完成 `ZBand` 残留清理与 `LayerAllocator` 收口。
 - 下游宿主应用升级子模块后按 `#2249` / `#2250` 批次迁移覆盖层、轻关闭、8 处窄容器/弹性槽位滑块与双音频引擎仲裁。
 - **2026-12-19 收口（`#2367` / `#2368`）**：已完成 `layout_pending` 遗留 `PORTAL_Z_BASE` 基线硬编码清理（统一以 `LayerTier` 为唯一深度上下文），并完成 `OverlayHub` / `OverlayHubEntry`（含相关 `OverlayEscapeOutcome` 切换）的零兼容层物理移除（`unbound-widgets` 与 `unbound-app::prelude`），所有弹层统一收口至 `OverlayStack` / `OverlayManager`。
-- （后续）按需收尾 `window_content_overlay_slot` / `OverlayEntry::window_overlay` 剩余兼容入口。
+- **2026-12-21 收口（[ADR-0163](0163-core-seam-deepening.md) / `#2527`）**：`window_content_overlay_slot` 与上述 5 个未接线草稿符号已由 ADR-0163 物理移除；同时引入强类型 `MountedKey` / `OverlayAnchor`、公开唯一五档层级枚举 `LayerBand` 与浮层关闭失焦闭环 `blur_on_dismiss`。

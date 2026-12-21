@@ -669,7 +669,6 @@ impl Application for GalleryApp {
             | AppEvent::DragEnd { .. }
             | AppEvent::Moved { .. }
             | AppEvent::CloseRequested
-            | AppEvent::Occluded(_)
             | AppEvent::WindowOccluded(_)
             | AppEvent::WindowMinimized(_)
             | AppEvent::WindowVisibilityChanged(_)

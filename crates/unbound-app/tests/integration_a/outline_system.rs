@@ -431,10 +431,9 @@ impl Application for ClipBoundaryApp {
             );
 
             // Ancestor ScrollView clipping a child node that also has NodeFlags::CLIP.
-            ui.scroll_view_with(
+            ui.scroll_view(
                 SCROLL_KEY,
-                RawNodeDesc::container().size(200.0, 120.0),
-                true,
+                ScrollViewConfig::vertical().layout(RawNodeDesc::container().size(200.0, 120.0)),
                 |sc| {
                     sc.container(
                         403,
@@ -587,12 +586,13 @@ impl Application for LeafOutlineApp {
             );
 
             // 4. 祖先 ScrollView 内的叶子控件外框受祖先视口裁剪。
-            ui.scroll_view_with(
+            ui.scroll_view(
                 LEAF_SCROLL_KEY,
-                RawNodeDesc::container()
-                    .absolute()
-                    .bounds(24.0, 140.0, 220.0, 120.0),
-                true,
+                ScrollViewConfig::vertical().layout(
+                    RawNodeDesc::container()
+                        .absolute()
+                        .bounds(24.0, 140.0, 220.0, 120.0),
+                ),
                 |sc| {
                     sc.add_with_layout(
                         455,
@@ -1287,14 +1287,16 @@ mod offscreen_pixel_gates {
                     .size(360.0, 260.0)
                     .fill_rgba(BG_DARK),
                 |ui| {
-                    ui.scroll_view_with_visibility(
+                    ui.scroll_view(
                         OFFSCREEN_SCROLL_KEY,
-                        RawNodeDesc::container()
-                            .absolute()
-                            .bounds(40.0, 60.0, 200.0, 120.0),
-                        true,
-                        ScrollBarVisibility::AlwaysExpanded,
-                        ScrollBarStyle::DEFAULT,
+                        ScrollViewConfig::vertical()
+                            .layout(
+                                RawNodeDesc::container()
+                                    .absolute()
+                                    .bounds(40.0, 60.0, 200.0, 120.0),
+                            )
+                            .visibility(ScrollBarVisibility::AlwaysExpanded)
+                            .style(ScrollBarStyle::DEFAULT),
                         |sc| {
                             sc.container(
                                 532,

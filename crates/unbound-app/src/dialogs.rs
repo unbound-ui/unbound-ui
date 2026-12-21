@@ -12,6 +12,7 @@
 //!   基于 [`ModalDesc`] 与 [`ModalSizePreset`] 提供全屏遮罩、居中视口钳制（`vp - 32px`）、
 //!   可选标题栏与关闭按钮、内容区闭包以及 `Esc` / 遮罩点击控制。
 
+use crate::ScrollViewConfig;
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode, SemanticIntent};
 use unbound_abi::{
@@ -2342,10 +2343,12 @@ impl<'a> ViewBuilder<'a> {
                     // 正文：自动折行 + 按需垂直滚动（遵循 ADR-0062 显式声明瞬态滚动策略）。
                     let body_scroll_desc =
                         RawNodeDesc::container().column().width(Dim::percent(100.0));
-                    content.adaptive_scroll_view_with(
+                    content.scroll_view(
                         mix_key(dialog.key, 5),
-                        body_scroll_desc,
-                        unbound_widgets::ScrollPersistence::Ephemeral,
+                        ScrollViewConfig::vertical()
+                            .layout(body_scroll_desc)
+                            .adaptive(true)
+                            .persistence(unbound_widgets::ScrollPersistence::Ephemeral),
                         |body| {
                             body.text_wrapped_muted(
                                 mix_key(dialog.key, 6),
@@ -2685,10 +2688,12 @@ impl<'a> ViewBuilder<'a> {
                     .flags(NodeFlags::CLIP);
                 if adaptive_height {
                     // 自适应高度模态框正文接入按需纵向滚动容器（遵循 ADR-0062 显式声明瞬态策略）。
-                    card.adaptive_scroll_view_with(
+                    card.scroll_view(
                         mix_key(modal.key, 6),
-                        body_desc,
-                        unbound_widgets::ScrollPersistence::Ephemeral,
+                        ScrollViewConfig::vertical()
+                            .layout(body_desc)
+                            .adaptive(true)
+                            .persistence(unbound_widgets::ScrollPersistence::Ephemeral),
                         build,
                     );
                 } else {

@@ -251,11 +251,11 @@ fn state_theme_resolution_accent_recent_colors_and_event_reducer() {
     apply_event(
         &mut state,
         &mut SettingsViewState::default(),
-        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Acrylic),
+        &SettingsEvent::BackdropChanged(BackdropPreference::Acrylic),
     );
     assert_eq!(
         store_backdrop_preference(&state),
-        BackdropPreferenceKind::Acrylic
+        BackdropPreference::Acrylic
     );
 
     apply_event(
@@ -471,7 +471,7 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
     apply_event(
         &mut store,
         &mut vs,
-        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Tabbed),
+        &SettingsEvent::BackdropChanged(BackdropPreference::Tabbed),
     );
     apply_event(
         &mut store,
@@ -558,7 +558,7 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
     );
     assert_eq!(
         store_backdrop_preference(&decoded),
-        BackdropPreferenceKind::Tabbed
+        BackdropPreference::Tabbed
     );
     assert_eq!(decoded.builtin().language.locale, "ja-JP");
     assert_eq!(store_clamped_ui_scale(&decoded), 1.25);
@@ -672,9 +672,7 @@ fn select_dropdown_keys_decode_backdrop_scale_theme_and_motion() {
     );
     assert_eq!(
         ev_backdrop,
-        Some(SettingsEvent::BackdropChanged(
-            BackdropPreferenceKind::Tabbed
-        ))
+        Some(SettingsEvent::BackdropChanged(BackdropPreference::Tabbed))
     );
 
     let ev_scale = SettingsActionDecoder::decode(
@@ -711,7 +709,7 @@ fn apply_settings_to_context_syncs_surface_style_backdrop_scale_and_motion() {
     apply_event(
         &mut state,
         &mut SettingsViewState::default(),
-        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Tabbed),
+        &SettingsEvent::BackdropChanged(BackdropPreference::Tabbed),
     );
     apply_event(
         &mut state,
@@ -763,7 +761,7 @@ fn apply_settings_to_context_syncs_surface_style_backdrop_scale_and_motion() {
     assert_eq!(ctx.surface_style(), SurfaceStyle::Translucent);
     assert_eq!(
         store_backdrop_preference(&state),
-        BackdropPreferenceKind::Tabbed
+        BackdropPreference::Tabbed
     );
     assert_eq!(store_surface_style(&state), SurfaceStyle::Translucent);
 
@@ -779,10 +777,7 @@ fn apply_settings_to_context_syncs_surface_style_backdrop_scale_and_motion() {
 #[test]
 fn surface_style_and_backdrop_are_orthogonal_independent_controls() {
     let mut state = SettingsStore::default();
-    assert_eq!(
-        store_backdrop_preference(&state),
-        BackdropPreferenceKind::Mica
-    );
+    assert_eq!(store_backdrop_preference(&state), BackdropPreference::Mica);
     assert_eq!(store_surface_style(&state), SurfaceStyle::Acrylic);
 
     for style in SurfaceStyle::ALL {
@@ -792,17 +787,14 @@ fn surface_style_and_backdrop_are_orthogonal_independent_controls() {
             &SettingsEvent::SurfaceStyleChanged(style),
         );
         assert_eq!(store_surface_style(&state), style);
-        assert_eq!(
-            store_backdrop_preference(&state),
-            BackdropPreferenceKind::Mica
-        );
+        assert_eq!(store_backdrop_preference(&state), BackdropPreference::Mica);
     }
 
     for backdrop in [
-        BackdropPreferenceKind::Tabbed,
-        BackdropPreferenceKind::Acrylic,
-        BackdropPreferenceKind::None,
-        BackdropPreferenceKind::Mica,
+        BackdropPreference::Tabbed,
+        BackdropPreference::Acrylic,
+        BackdropPreference::None,
+        BackdropPreference::Mica,
     ] {
         apply_event(
             &mut state,
@@ -837,7 +829,7 @@ fn legacy_appearance_json_with_transparency_enabled_deserializes_losslessly() {
     assert_eq!(store_theme_preference(&decoded), ThemePreference::Dark);
     assert_eq!(
         store_backdrop_preference(&decoded),
-        BackdropPreferenceKind::Tabbed
+        BackdropPreference::Tabbed
     );
     assert_eq!(store_surface_style(&decoded), SurfaceStyle::Acrylic);
 }
@@ -1343,8 +1335,10 @@ fn store_sync_network_section_writes_unified_enums() {
     };
 
     let mut store = SettingsStore::default();
-    let mut draft = NetworkSettingsState::default();
-    draft.profile_mode = NetworkProfileMode::Independent;
+    let mut draft = NetworkSettingsState {
+        profile_mode: NetworkProfileMode::Independent,
+        ..NetworkSettingsState::default()
+    };
     draft.proxy.mode = ProxyMode::Manual;
     draft.proxy.protocol = ProxyProtocol::Socks5;
     store_sync_network_section(&mut store, &draft);
@@ -1435,7 +1429,7 @@ fn preview_card_config_propagates_real_handles_and_backdrop_metadata() {
     apply_event(
         &mut state,
         &mut SettingsViewState::default(),
-        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Acrylic),
+        &SettingsEvent::BackdropChanged(BackdropPreference::Acrylic),
     );
     apply_event(
         &mut state,
@@ -2271,7 +2265,7 @@ fn effective_window_backdrop_suspends_dwm_in_all_custom_modes_and_restores() {
     apply_event(
         &mut state,
         &mut SettingsViewState::default(),
-        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Tabbed),
+        &SettingsEvent::BackdropChanged(BackdropPreference::Tabbed),
     );
     {
         let mut bg = store_background_settings(&state);
@@ -2316,7 +2310,7 @@ fn effective_window_backdrop_suspends_dwm_in_all_custom_modes_and_restores() {
         );
         assert_eq!(
             store_backdrop_preference(&state),
-            BackdropPreferenceKind::Tabbed
+            BackdropPreference::Tabbed
         );
     }
 
@@ -2339,7 +2333,7 @@ fn effective_window_backdrop_suspends_dwm_in_all_custom_modes_and_restores() {
     );
     assert_eq!(
         store_backdrop_preference(&state),
-        BackdropPreferenceKind::Tabbed
+        BackdropPreference::Tabbed
     );
 }
 
@@ -2437,7 +2431,7 @@ fn effective_window_backdrop_respects_high_contrast_and_system_transparency_gate
     apply_event(
         &mut state,
         &mut SettingsViewState::default(),
-        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Mica),
+        &SettingsEvent::BackdropChanged(BackdropPreference::Mica),
     );
     {
         let mut bg = store_background_settings(&state);
@@ -2469,10 +2463,7 @@ fn effective_window_backdrop_respects_high_contrast_and_system_transparency_gate
         ctx.backdrop(),
         Some(unbound_platform::WindowBackdropMaterial::None)
     );
-    assert_eq!(
-        store_backdrop_preference(&state),
-        BackdropPreferenceKind::Mica
-    );
+    assert_eq!(store_backdrop_preference(&state), BackdropPreference::Mica);
 
     apply_event(
         &mut state,
@@ -2486,10 +2477,7 @@ fn effective_window_backdrop_respects_high_contrast_and_system_transparency_gate
         ctx.backdrop(),
         Some(unbound_platform::WindowBackdropMaterial::None)
     );
-    assert_eq!(
-        store_backdrop_preference(&state),
-        BackdropPreferenceKind::Mica
-    );
+    assert_eq!(store_backdrop_preference(&state), BackdropPreference::Mica);
 }
 
 #[test]
@@ -4253,7 +4241,7 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
     apply_event(
         &mut visible_settings,
         &mut tmp_vs,
-        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Mica),
+        &SettingsEvent::BackdropChanged(BackdropPreference::Mica),
     );
     apply_event(
         &mut visible_settings,
@@ -4318,12 +4306,12 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
         (rt.state().settings.builtin().appearance.backdrop_strength - final_strength).abs() < 1e-6
     );
 
-    // 2. BackdropPreferenceKind::None 时隐藏，且不篡改已持久化的 backdrop_strength。
+    // 2. BackdropPreference::None 时隐藏，且不篡改已持久化的 backdrop_strength。
     let mut none_backdrop = SettingsStore::default();
     apply_event(
         &mut none_backdrop,
         &mut tmp_vs,
-        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::None),
+        &SettingsEvent::BackdropChanged(BackdropPreference::None),
     );
     apply_event(
         &mut none_backdrop,
@@ -4360,7 +4348,7 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
     apply_event(
         &mut hc_settings,
         &mut tmp_vs,
-        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Mica),
+        &SettingsEvent::BackdropChanged(BackdropPreference::Mica),
     );
     apply_event(
         &mut hc_settings,
@@ -4405,7 +4393,7 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
     apply_event(
         &mut pic_settings,
         &mut tmp_vs,
-        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Tabbed),
+        &SettingsEvent::BackdropChanged(BackdropPreference::Tabbed),
     );
     apply_event(
         &mut pic_settings,
@@ -11428,9 +11416,11 @@ fn declarative_value_changed_clears_soft_restart_applied_summary() {
     );
     store.capture_soft_restart_baseline();
 
-    let mut view_state = SettingsViewState::default();
-    view_state.soft_restart_applied = true;
-    view_state.soft_restart_applied_summary = Some("Stale applied summary".to_owned());
+    let mut view_state = SettingsViewState {
+        soft_restart_applied: true,
+        soft_restart_applied_summary: Some("Stale applied summary".to_owned()),
+        ..SettingsViewState::default()
+    };
 
     apply_event(
         &mut store,

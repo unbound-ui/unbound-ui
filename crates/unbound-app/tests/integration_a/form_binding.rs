@@ -161,3 +161,114 @@ fn test_app_context_sync_helpers() {
     // 未发生变化时返回 false
     assert!(!runtime.context().sync_text(1001, &mut local_text));
 }
+
+#[test]
+fn test_bound_controls_do_not_emit_on_first_frame_mount() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use unbound_widgets::{PathPickerDesc, SelectDesc};
+
+    struct MountState {
+        text: String,
+        slider: f32,
+        switch_on: bool,
+        selected: usize,
+        path: String,
+        emissions: Rc<Cell<usize>>,
+    }
+
+    struct MountApp {
+        emissions: Rc<Cell<usize>>,
+    }
+
+    impl Application for MountApp {
+        type State = MountState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            MountState {
+                text: "initial".to_owned(),
+                slider: 42.0,
+                switch_on: true,
+                selected: 1,
+                path: "/tmp/demo".to_owned(),
+                emissions: Rc::clone(&self.emissions),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+            view.text_input_bound::<MountState>(
+                2001,
+                TextInputDesc::text(state.text.clone()),
+                |s, v| {
+                    s.emissions.set(s.emissions.get() + 1);
+                    s.text = v.to_owned();
+                },
+            );
+            view.slider_bound::<MountState>(
+                2002,
+                SliderDesc::range(0.0, 100.0, state.slider),
+                |s, v| {
+                    s.emissions.set(s.emissions.get() + 1);
+                    s.slider = v;
+                },
+            );
+            view.switch_bound::<MountState>(
+                2003,
+                SwitchDesc::labeled("Enable", state.switch_on),
+                |s, v| {
+                    s.emissions.set(s.emissions.get() + 1);
+                    s.switch_on = v;
+                },
+            );
+            view.select_bound::<MountState>(
+                2004,
+                SelectDesc::options(["Option A", "Option B"]).selected(state.selected),
+                |s, idx| {
+                    s.emissions.set(s.emissions.get() + 1);
+                    s.selected = idx;
+                },
+            );
+            view.path_picker_bound::<MountState>(
+                2005,
+                PathPickerDesc::file(state.path.clone()),
+                |s, v| {
+                    s.emissions.set(s.emissions.get() + 1);
+                    s.path = v.to_owned();
+                },
+            );
+        }
+    }
+
+    let emissions = Rc::new(Cell::new(0));
+    let mut runtime = AppRuntime::new(
+        MountApp {
+            emissions: Rc::clone(&emissions),
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+    assert_eq!(
+        emissions.get(),
+        0,
+        "首帧挂载绝不应反向发射 *_bound 变更回调"
+    );
+
+    // 再次空转重绘一帧，依然零反向发射
+    runtime.invalidate();
+    let _ = runtime.frame(0.016);
+    assert_eq!(
+        emissions.get(),
+        0,
+        "稳态空帧绝不应反向发射 *_bound 变更回调"
+    );
+}

@@ -403,7 +403,7 @@ fn autocomplete_shapes_suggestions_and_selects_items_and_generic_table_scrolls()
                 &WidgetInputEvent::KeyDown(KeyChord::named("ArrowDown")),
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     assert!(
         ac_desc
@@ -413,7 +413,7 @@ fn autocomplete_shapes_suggestions_and_selects_items_and_generic_table_scrolls()
                 &WidgetInputEvent::KeyDown(KeyChord::named("Enter")),
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     assert_eq!(ac_state.query, "vkCmdDispatch");
     assert!(!ac_state.open);
@@ -452,7 +452,7 @@ fn autocomplete_shapes_suggestions_and_selects_items_and_generic_table_scrolls()
                 },
                 &unbound_widgets::WidgetReduceCtx::default()
             )
-            .consumed
+            .is_consumed()
     );
     assert_eq!(table_state.first_row_index(table_desc.row_height, 10, 4), 2);
 }

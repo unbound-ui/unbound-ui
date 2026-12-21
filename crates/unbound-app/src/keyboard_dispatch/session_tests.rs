@@ -161,7 +161,9 @@ fn strong_modal_swallows_escape_without_penetrating_lower_overlay() {
                 if state.popover_open {
                     let pop = OverlayEntry::popover(
                         POPOVER_KEY,
-                        ROOT_COL,
+                        unbound_widgets::overlay::OverlayAnchor::Mounted(
+                            unbound_widgets::overlay::MountedKey::from_raw(ROOT_COL),
+                        ),
                         Rect::new(20.0, 20.0, 160.0, 100.0),
                     );
                     col.overlay_layer(POPOVER_KEY, pop, |ov| {

@@ -1428,11 +1428,11 @@ fn render_sidebar(
         nav_scroll_desc.flex_grow = 1.0;
         nav_scroll_desc.min_height = Dim::px(0.0);
 
-        sb.scroll_view_with_persistence(
+        sb.scroll_view(
             nav_scroll_id,
-            nav_scroll_desc,
-            true,
-            nav_scroll_persistence,
+            unbound_app::ScrollViewConfig::vertical()
+                .layout(nav_scroll_desc)
+                .persistence(nav_scroll_persistence),
             |nav| {
                 // scroll_view 内部内容容器默认 12px 间距，这里显式套一层 4px 间距列以严格锁定 36px+4px=40px 节距。
                 let mut nav_list_desc = RawNodeDesc::container()

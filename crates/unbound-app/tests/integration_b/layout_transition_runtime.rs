@@ -16,7 +16,8 @@ use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, CategoryMotionPolicy, DirtyFlags,
     ENTER_INITIAL_SCALE, EventOutcome, LayoutTransitionConfig, LayoutTransitionKind,
-    MAX_ANIMATED_ITEMS, MotionCategory, MotionPolicy, OFFSCREEN_SLIDE_DISTANCE_DP, ViewBuilder,
+    MAX_ANIMATED_ITEMS, MotionCategory, MotionPolicy, OFFSCREEN_SLIDE_DISTANCE_DP,
+    ScrollViewConfig, ViewBuilder,
 };
 use unbound_math::{Color, Rect, Vec2};
 
@@ -528,9 +529,13 @@ impl Application for AutoHeightScrollApp {
                 .column()
                 .width(Dim::px(380.0))
                 .height(Dim::px(220.0));
-            view.scroll_view_with(AUTO_SCROLL_KEY, vp_desc, true, |scroll_ui| {
-                build_list(scroll_ui);
-            });
+            view.scroll_view(
+                AUTO_SCROLL_KEY,
+                ScrollViewConfig::vertical().layout(vp_desc),
+                |scroll_ui| {
+                    build_list(scroll_ui);
+                },
+            );
         } else {
             build_list(view);
         }

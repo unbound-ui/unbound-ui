@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_app::{
-    AppEvent, AppRuntime, Application, EventOutcome, ViewBuilder, WidgetSpec, mix_key,
+    AppEvent, AppRuntime, Application, EventOutcome, ScrollViewConfig, ViewBuilder, WidgetSpec,
+    mix_key,
 };
 use unbound_icons::FluentIcon;
 use unbound_math::{Rect, Vec2};
@@ -62,11 +63,11 @@ impl Application for ClipQueryApp {
                 .width(Dim::px(300.0))
                 .height(Dim::px(100.0));
             scroll_desc.flex_shrink = 0.0;
-            root.scroll_view_with_persistence(
+            root.scroll_view(
                 SCROLL_KEY,
-                scroll_desc,
-                true,
-                ScrollPersistence::Ephemeral,
+                ScrollViewConfig::vertical()
+                    .layout(scroll_desc)
+                    .persistence(ScrollPersistence::Ephemeral),
                 |scroll| {
                     let mut stack = RawNodeDesc::container().column().width(Dim::px(300.0));
                     stack.flex_shrink = 0.0;

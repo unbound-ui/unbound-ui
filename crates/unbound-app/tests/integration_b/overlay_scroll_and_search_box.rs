@@ -3,7 +3,7 @@
 use unbound_abi::{Dim, Edges, NodeFlags, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, FlyoutDesc,
-    FlyoutPadding, ViewBuilder,
+    FlyoutPadding, ScrollViewConfig, ViewBuilder,
 };
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
@@ -64,7 +64,7 @@ impl Application for OverlayPanelApp {
                         .width(Dim::px(420.0))
                         .height(Dim::px(360.0)),
                     |wrap| {
-                        wrap.scroll_view(STAGE_SCROLL_KEY, true, |sc| {
+                        wrap.scroll_view(STAGE_SCROLL_KEY, ScrollViewConfig::vertical(), |sc| {
                             sc.container(
                                 0x9130_0004,
                                 RawNodeDesc::container()
@@ -104,17 +104,21 @@ impl Application for OverlayPanelApp {
                         .width(Dim::px(296.0))
                         .height(Dim::px(200.0)),
                     |list_wrap| {
-                        list_wrap.scroll_view(LIST_SCROLL_KEY, true, |sc| {
-                            for idx in 0..24u64 {
-                                // 纯文本列表项（无独立交互热区），用于复现父容器背景热区遮挡滚轮的场景。
-                                sc.text_primary(
-                                    ROW_KEY_BASE + idx,
-                                    format!("Plain text item #{idx}"),
-                                    13.0,
-                                    400,
-                                );
-                            }
-                        });
+                        list_wrap.scroll_view(
+                            LIST_SCROLL_KEY,
+                            ScrollViewConfig::vertical(),
+                            |sc| {
+                                for idx in 0..24u64 {
+                                    // 纯文本列表项（无独立交互热区），用于复现父容器背景热区遮挡滚轮的场景。
+                                    sc.text_primary(
+                                        ROW_KEY_BASE + idx,
+                                        format!("Plain text item #{idx}"),
+                                        13.0,
+                                        400,
+                                    );
+                                }
+                            },
+                        );
                     },
                 );
             },
@@ -297,21 +301,25 @@ fn scroll_view_items_with_stop_pointer_bubble_still_scroll_parent_while_stop_whe
                                 .width(Dim::percent(100.0))
                                 .height(Dim::px(200.0));
                             sc_desc.flex_shrink = 0.0;
-                            drawer.scroll_view_with(LIST_SCROLL_KEY_LOCAL, sc_desc, true, |sc| {
-                                for idx in 0..20u64 {
-                                    // 列表项自身声明 stop_pointer_bubble，验证不得阻断外层 ScrollView 滚轮。
-                                    sc.container(
-                                        ITEM_BASE + idx,
-                                        RawNodeDesc::container()
-                                            .width(Dim::px(200.0))
-                                            .height(Dim::px(40.0))
-                                            .fill_rgba([52, 52, 58, 255])
-                                            .flags(NodeFlags::INTERACTIVE)
-                                            .stop_pointer_bubble(),
-                                        |_| {},
-                                    );
-                                }
-                            });
+                            drawer.scroll_view(
+                                LIST_SCROLL_KEY_LOCAL,
+                                ScrollViewConfig::vertical().layout(sc_desc),
+                                |sc| {
+                                    for idx in 0..20u64 {
+                                        // 列表项自身声明 stop_pointer_bubble，验证不得阻断外层 ScrollView 滚轮。
+                                        sc.container(
+                                            ITEM_BASE + idx,
+                                            RawNodeDesc::container()
+                                                .width(Dim::px(200.0))
+                                                .height(Dim::px(40.0))
+                                                .fill_rgba([52, 52, 58, 255])
+                                                .flags(NodeFlags::INTERACTIVE)
+                                                .stop_pointer_bubble(),
+                                            |_| {},
+                                        );
+                                    }
+                                },
+                            );
                             // 抽屉底部显式声明 stop_wheel_bubble 的子区：滚轮不得路由到抽屉或底层舞台。
                             drawer.container(
                                 WHEEL_GUARD_KEY,

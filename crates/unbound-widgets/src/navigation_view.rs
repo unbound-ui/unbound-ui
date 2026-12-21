@@ -7565,7 +7565,7 @@ mod tests {
             &WidgetReduceCtx::default(),
         );
         assert!(
-            outcome.consumed,
+            outcome.is_consumed(),
             "wheel over open overflow menu must be consumed"
         );
         assert!(
@@ -7598,7 +7598,7 @@ mod tests {
             &WidgetReduceCtx::default(),
         );
         assert!(
-            fly_outcome.consumed,
+            fly_outcome.is_consumed(),
             "wheel over open flyout must be consumed"
         );
         assert!(

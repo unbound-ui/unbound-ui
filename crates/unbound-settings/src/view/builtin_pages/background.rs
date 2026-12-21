@@ -18,7 +18,7 @@ use crate::event::{SettingsEvent, SettingsViewState};
 use crate::i18n::SettingsStrings;
 use crate::module::BuiltinSettingsModule;
 use crate::state::{
-    BackdropPreferenceKind, store_backdrop_preference, store_background_settings,
+    BackdropPreference, store_backdrop_preference, store_background_settings,
     store_effective_backdrop_strength, store_effective_theme_kind, store_page_background_mode,
 };
 
@@ -32,13 +32,17 @@ fn format_background_style_summary(store: &SettingsStore, strings: &SettingsStri
     let bg = store_background_settings(store);
     match bg.mode {
         BackgroundMode::FollowDesktop => match store_backdrop_preference(store) {
-            BackdropPreferenceKind::None => strings.backdrop_none.to_owned(),
+            BackdropPreference::None | BackdropPreference::Transparent => {
+                strings.backdrop_none.to_owned()
+            }
             kind => {
                 let material_name = match kind {
-                    BackdropPreferenceKind::Mica => strings.backdrop_mica,
-                    BackdropPreferenceKind::Tabbed => strings.backdrop_tabbed,
-                    BackdropPreferenceKind::Acrylic => strings.backdrop_acrylic,
-                    BackdropPreferenceKind::None => strings.backdrop_none,
+                    BackdropPreference::Mica | BackdropPreference::System => strings.backdrop_mica,
+                    BackdropPreference::Tabbed => strings.backdrop_tabbed,
+                    BackdropPreference::Acrylic => strings.backdrop_acrylic,
+                    BackdropPreference::None | BackdropPreference::Transparent => {
+                        strings.backdrop_none
+                    }
                 };
                 let strength_pct = (store_effective_backdrop_strength(store) * 100.0)
                     .round()
@@ -179,10 +183,11 @@ pub(super) fn render_background_module(
                                         strings.backdrop_none.to_owned(),
                                     ];
                                     let selected = match store_backdrop_preference(store) {
-                                        BackdropPreferenceKind::Mica => 0,
-                                        BackdropPreferenceKind::Tabbed => 1,
-                                        BackdropPreferenceKind::Acrylic => 2,
-                                        BackdropPreferenceKind::None => 3,
+                                        BackdropPreference::Mica | BackdropPreference::System => 0,
+                                        BackdropPreference::Tabbed => 1,
+                                        BackdropPreference::Acrylic => 2,
+                                        BackdropPreference::None
+                                        | BackdropPreference::Transparent => 3,
                                     };
                                     let mut desc = SelectDesc::new(Rect::ZERO, options);
                                     desc.initial_selection = Some(selected);
@@ -210,10 +215,10 @@ pub(super) fn render_background_module(
                                             desc,
                                             |idx| {
                                                 let kind = match idx {
-                                                    1 => BackdropPreferenceKind::Tabbed,
-                                                    2 => BackdropPreferenceKind::Acrylic,
-                                                    3 => BackdropPreferenceKind::None,
-                                                    _ => BackdropPreferenceKind::Mica,
+                                                    1 => BackdropPreference::Tabbed,
+                                                    2 => BackdropPreference::Acrylic,
+                                                    3 => BackdropPreference::None,
+                                                    _ => BackdropPreference::Mica,
                                                 };
                                                 SettingsEvent::BackdropChanged(kind)
                                             },
@@ -224,7 +229,7 @@ pub(super) fn render_background_module(
 
                             let effective_theme =
                                 store_effective_theme_kind(store, config.system_dark);
-                            if store_backdrop_preference(store) != BackdropPreferenceKind::None
+                            if store_backdrop_preference(store) != BackdropPreference::None
                                 && effective_theme != ThemeKind::HighContrast
                             {
                                 let strength = store_effective_backdrop_strength(store);

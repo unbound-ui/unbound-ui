@@ -1537,7 +1537,7 @@ mod tests {
                     },
                     &crate::WidgetReduceCtx::default()
                 )
-                .consumed
+                .is_consumed()
         );
         // 释放不得吞掉，`Router` 合成的 `Click` 还要继续冒泡给应用层做拦截判定。
         assert!(
@@ -1551,7 +1551,7 @@ mod tests {
                     },
                     &crate::WidgetReduceCtx::default()
                 )
-                .consumed
+                .is_consumed()
         );
     }
 
@@ -2066,7 +2066,7 @@ mod tests {
                     },
                     &crate::WidgetReduceCtx::default()
                 )
-                .consumed
+                .is_consumed()
         );
         assert!(
             button
@@ -2076,7 +2076,7 @@ mod tests {
                     &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Space")),
                     &crate::WidgetReduceCtx::default()
                 )
-                .consumed
+                .is_consumed()
         );
         let mut alt_space = unbound_input::KeyChord::named("Space");
         alt_space.alt = true;
@@ -2088,7 +2088,7 @@ mod tests {
                     &WidgetInputEvent::KeyDown(alt_space),
                     &crate::WidgetReduceCtx::default()
                 )
-                .consumed
+                .is_consumed()
         );
 
         // 无键盘焦点时：focusable 为 true、不绘制焦点环、无障碍节点含 Click/Focus 与自定义标签。

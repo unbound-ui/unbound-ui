@@ -201,19 +201,24 @@ pub enum AccentSource {
     Custom,
 }
 
-/// 窗口后景材质偏好。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// 窗口后景材质偏好（全仓唯一六态权威定义）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackdropPreference {
-    /// 无后景材质。
+    /// 禁用窗口级透明后景，使用不透明主题表面底色。
     None,
-    /// Mica 材质。
+    /// Windows 11 标准 Mica 云母材质（默认值）。
     #[default]
     Mica,
-    /// Mica Alt 材质。
-    MicaAlt,
-    /// Acrylic 亚克力材质。
+    /// Windows 11 Tabbed（Mica Alt）高浓度云母材质。
+    #[serde(alias = "mica_alt")]
+    Tabbed,
+    /// 透明模糊 Acrylic 亚克力材质。
     Acrylic,
+    /// 跟随系统默认策略。
+    System,
+    /// 纯透明无系统材质（按像素 Alpha 合成透视桌面，关闭系统圆角）。
+    Transparent,
 }
 
 /// 内容页面背景渲染模式。

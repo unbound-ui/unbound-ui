@@ -22,7 +22,7 @@ use unbound_input::PointerButton;
 use unbound_math::Vec2;
 use unbound_platform::{FramePacingConfig, FramePacingTelemetry, RenderThrottleState};
 use unbound_settings::{
-    BackdropPreferenceKind, BuiltinSettingsModule, NoopSettingsHooks, PRESENT_SYNC_MODE_PRESETS,
+    BackdropPreference, BuiltinSettingsModule, NoopSettingsHooks, PRESENT_SYNC_MODE_PRESETS,
     ProxyMode, SETTINGS_SELECT_BACKDROP_KEY, SETTINGS_SELECT_INTERACTIVE_FRAME_CAP_KEY,
     SETTINGS_SELECT_PRESENT_SYNC_MODE_KEY, SettingsActionDecoder, SettingsEvent, SettingsModuleId,
     SettingsRegistry, SettingsStore, SettingsViewConfig, SettingsViewState,
@@ -499,7 +499,7 @@ fn builtin_settings_disabled_select_options_e2e_guard_and_tooltip_whitelist() {
                 ..BackgroundSettings::default()
             },
         );
-        store_set_backdrop_preference(&mut store, BackdropPreferenceKind::None);
+        store_set_backdrop_preference(&mut store, BackdropPreference::None);
 
         let mut view_state = SettingsViewState::default();
         view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Background);
@@ -549,7 +549,7 @@ fn builtin_settings_disabled_select_options_e2e_guard_and_tooltip_whitelist() {
                 .get(opt_none_key)
                 .expect("none backdrop option semantics")
                 .disabled,
-            "locale={locale:?}: BackdropPreferenceKind::None must remain enabled"
+            "locale={locale:?}: BackdropPreference::None must remain enabled"
         );
 
         // 点击禁用项 Mica(0)：不关窗、不改值、不派发事件。
@@ -565,7 +565,7 @@ fn builtin_settings_disabled_select_options_e2e_guard_and_tooltip_whitelist() {
         );
         assert_eq!(
             store_backdrop_preference(&rt.state().store),
-            BackdropPreferenceKind::None
+            BackdropPreference::None
         );
         assert!(
             rt.state().applied_events.is_empty(),
@@ -605,7 +605,7 @@ fn builtin_settings_disabled_select_options_e2e_guard_and_tooltip_whitelist() {
         );
         assert_eq!(
             store_backdrop_preference(&rt.state().store),
-            BackdropPreferenceKind::None
+            BackdropPreference::None
         );
 
         // A11y SetValue 拒绝禁用索引 "0"（Mica）。

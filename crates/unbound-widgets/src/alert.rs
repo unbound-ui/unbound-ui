@@ -1973,7 +1973,7 @@ mod tests {
             },
             &WidgetReduceCtx::new(99),
         );
-        assert!(outcome.consumed);
+        assert!(outcome.is_consumed());
         assert_eq!(
             outcome.intent,
             Some(WidgetIntent::Activate {
@@ -2076,7 +2076,7 @@ mod tests {
             },
             &WidgetReduceCtx::new(77),
         );
-        assert!(click_outcome.consumed);
+        assert!(click_outcome.is_consumed());
         assert_eq!(
             state.take_pending_clipboard_copy().as_deref(),
             Some("Network error\nConnection reset by peer")
@@ -2117,7 +2117,7 @@ mod tests {
             &WidgetReduceCtx::new(78),
         );
         assert!(
-            !sel_outcome.consumed,
+            !sel_outcome.is_consumed(),
             "copyable(false) AlertDesc must not start text selection on pointer down"
         );
         assert!(static_state.selection().selection_range().is_none());

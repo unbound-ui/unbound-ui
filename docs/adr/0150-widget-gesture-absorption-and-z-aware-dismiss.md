@@ -1,7 +1,8 @@
 # ADR-0150: 控件指针手势强吸收状态机、Z 序感知轻退与 Toast 不抢焦保护
 
-- **状态**：已采纳
+- **状态**：已采纳（2026-12-21 由 [ADR-0163](0163-core-seam-deepening.md) 将双布尔字段演进为三态 `WidgetEventHandling`）
 - **日期**：2026-12-19
+- **交叉引用**：[ADR-0163](0163-core-seam-deepening.md)
 
 ## 背景
 

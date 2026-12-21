@@ -754,7 +754,9 @@ fn p1_group_3_overlays_pickers_and_dialogs_zero_mouse() {
                 if state.popover_open {
                     let pop = OverlayEntry::popover(
                         POPOVER_KEY,
-                        ROOT,
+                        unbound_widgets::overlay::OverlayAnchor::Mounted(
+                            unbound_widgets::overlay::MountedKey::from_raw(ROOT),
+                        ),
                         Rect::new(40.0, 40.0, 180.0, 96.0),
                     );
                     col.overlay_layer(POPOVER_KEY, pop, |ov| {

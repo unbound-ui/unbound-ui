@@ -1481,7 +1481,7 @@ mod tests {
                 click_count: 1,
                 shift: false,
             }, &crate::WidgetReduceCtx::default()
-        ).consumed;
+        ).is_consumed();
         assert!(state.dragging);
         let changed = widget.reduce(
             &mut state,
@@ -1489,7 +1489,7 @@ mod tests {
             &WidgetInputEvent::PointerDrag {
                 pos: Vec2::new(980.0, 100.0),
             }, &crate::WidgetReduceCtx::default()
-        ).consumed;
+        ).is_consumed();
         assert!(changed);
         assert!((state.effective_ratio(&widget.desc) - 0.8).abs() < 1e-3);
         assert!(
@@ -1507,7 +1507,7 @@ mod tests {
                 button: unbound_input::PointerButton::Left,
                 pos: Vec2::new(980.0, 100.0),
             }, &crate::WidgetReduceCtx::default()
-        ).consumed;
+        ).is_consumed();
         assert!(!state.dragging);
         assert!((state.ratio - 0.8).abs() < 1e-3);
         assert_eq!(commit_calls.load(Ordering::Relaxed), 1);
@@ -1534,7 +1534,7 @@ mod tests {
                 click_count: 1,
                 shift: false,
             }, &crate::WidgetReduceCtx::default()
-        ).consumed;
+        ).is_consumed();
         assert!(!state.dragging);
 
         // 点击有效热区并拖至距离中线 8px 处（阈值 6*2=12px），应磁吸至 0.5。
@@ -1547,7 +1547,7 @@ mod tests {
                 click_count: 1,
                 shift: false,
             }, &crate::WidgetReduceCtx::default()
-        ).consumed;
+        ).is_consumed();
         assert!(state.dragging);
         let _ = widget.reduce(
             &mut state,
@@ -1555,7 +1555,7 @@ mod tests {
             &WidgetInputEvent::PointerDrag {
                 pos: Vec2::new(508.0, 200.0),
             }, &crate::WidgetReduceCtx::default()
-        ).consumed;
+        ).is_consumed();
         assert!(state.snapped);
         assert!((state.effective_ratio(&widget.desc) - 0.5).abs() < 1e-4);
 
@@ -1566,7 +1566,7 @@ mod tests {
             &WidgetInputEvent::PointerDrag {
                 pos: Vec2::new(700.0, 200.0),
             }, &crate::WidgetReduceCtx::default()
-        ).consumed;
+        ).is_consumed();
         assert!(!state.snapped);
         let _ = widget.reduce(
             &mut state,
@@ -1575,7 +1575,7 @@ mod tests {
                 button: unbound_input::PointerButton::Left,
                 pos: Vec2::new(700.0, 200.0),
             }, &crate::WidgetReduceCtx::default()
-        ).consumed;
+        ).is_consumed();
         assert!(state.ratio > 0.65);
 
         let new_gutter_x = state.layout(&widget.desc).gutter.center().x;
@@ -1588,7 +1588,7 @@ mod tests {
                 click_count: 2,
                 shift: false,
             }, &crate::WidgetReduceCtx::default()
-        ).consumed;
+        ).is_consumed();
         assert!(!state.dragging);
         assert!((state.ratio - 0.5).abs() < 1e-4);
     }
@@ -1640,7 +1640,7 @@ mod tests {
         let enabled = SplitPane::horizontal().with_ratio(0.5);
         assert!(enabled.keyboard_resize);
         let mut enabled_state = enabled.initial_state();
-        assert!(enabled.reduce(&mut enabled_state, rect, &cmd, &crate::WidgetReduceCtx::default()).consumed);
+        assert!(enabled.reduce(&mut enabled_state, rect, &cmd, &crate::WidgetReduceCtx::default()).is_consumed());
         assert!(enabled_state.ratio > 0.5);
 
         let disabled = SplitPane::horizontal()
@@ -1648,7 +1648,7 @@ mod tests {
             .with_keyboard_resize(false);
         assert!(!disabled.keyboard_resize);
         let mut disabled_state = disabled.initial_state();
-        assert!(!disabled.reduce(&mut disabled_state, rect, &cmd, &crate::WidgetReduceCtx::default()).consumed);
+        assert!(!disabled.reduce(&mut disabled_state, rect, &cmd, &crate::WidgetReduceCtx::default()).is_consumed());
         assert!((disabled_state.ratio - 0.5).abs() < 1e-6);
     }
 
@@ -1686,7 +1686,7 @@ mod tests {
             },
             &crate::WidgetReduceCtx::default(),
         );
-        assert!(default_outcome.consumed);
+        assert!(default_outcome.is_consumed());
         assert!((default_state.ratio - 0.5).abs() < 1e-4);
         assert_eq!(default_changes.load(Ordering::Relaxed), 1);
         assert_eq!(default_commits.load(Ordering::Relaxed), 1);
@@ -1727,7 +1727,7 @@ mod tests {
             },
             &crate::WidgetReduceCtx::default(),
         );
-        assert!(!dead_zone_outcome.consumed);
+        assert!(!dead_zone_outcome.is_consumed());
         assert_eq!(double_click_calls.load(Ordering::Relaxed), 0);
 
         // 有效热区双击触发自定义回调、消费事件，且不进入拖拽、不复位至 0.5、不误触发比例回调。
@@ -1742,7 +1742,7 @@ mod tests {
             },
             &crate::WidgetReduceCtx::default(),
         );
-        assert!(dbl_outcome.consumed);
+        assert!(dbl_outcome.is_consumed());
         assert!(!state.dragging);
         assert!((state.ratio - 0.35).abs() < 1e-4);
         assert_eq!(double_click_calls.load(Ordering::Relaxed), 1);
@@ -1761,7 +1761,7 @@ mod tests {
             },
             &crate::WidgetReduceCtx::default(),
         );
-        assert!(down_outcome.consumed);
+        assert!(down_outcome.is_consumed());
         assert!(state.dragging);
         let _ = widget.reduce(
             &mut state,
@@ -1794,7 +1794,7 @@ mod tests {
             phase: unbound_input::TriggerPhase::Press,
         };
         let key_outcome = widget.reduce(&mut state, rect, &cmd, &crate::WidgetReduceCtx::default());
-        assert!(key_outcome.consumed);
+        assert!(key_outcome.is_consumed());
         assert!(state.ratio > ratio_before_key);
         assert_eq!(double_click_calls.load(Ordering::Relaxed), 1);
         assert_eq!(commit_calls.load(Ordering::Relaxed), 2);

@@ -23,7 +23,7 @@ use unbound_installer_bridge::{InstallArtifactsBridgeOutcome, InstallArtifactsSe
 use unbound_math::{Color, Rect};
 use unbound_platform::WindowBackdropMaterial;
 use unbound_settings::{
-    BackdropPreferenceKind, BuiltinSettingsModule, ControlSpec, LocalizedText, ResetScope,
+    BackdropPreference, BuiltinSettingsModule, ControlSpec, LocalizedText, ResetScope,
     SettingDefinition, SettingEffectLevel, SettingSurface, SettingValueType, SettingsActionDecoder,
     SettingsEvent, SettingsExtensionSlot, SettingsItemMeta, SettingsModuleDescriptor,
     SettingsModuleId, SettingsNavigationIntent, SettingsRegistry, SettingsRenderHooks,
@@ -666,12 +666,13 @@ pub fn nearest_zoom_step(scale: f32) -> usize {
 
 /// 将设置系统后景偏好映射为 Showcase 的 `MaterialKind`。
 #[must_use]
-pub const fn map_backdrop_material(kind: BackdropPreferenceKind) -> MaterialKind {
+pub const fn map_backdrop_material(kind: BackdropPreference) -> MaterialKind {
     match kind {
-        BackdropPreferenceKind::None => MaterialKind::None,
-        BackdropPreferenceKind::Mica => MaterialKind::Mica,
-        BackdropPreferenceKind::Tabbed => MaterialKind::MicaAlt,
-        BackdropPreferenceKind::Acrylic => MaterialKind::Acrylic,
+        BackdropPreference::None | BackdropPreference::Transparent => MaterialKind::None,
+        BackdropPreference::Mica => MaterialKind::Mica,
+        BackdropPreference::Tabbed => MaterialKind::MicaAlt,
+        BackdropPreference::Acrylic => MaterialKind::Acrylic,
+        BackdropPreference::System => MaterialKind::FollowSystem,
     }
 }
 
@@ -694,10 +695,12 @@ pub fn resolve_showcase_effective_backdrop(
     (
         map_backdrop_material(effective),
         match effective {
-            BackdropPreferenceKind::None => WindowBackdropMaterial::None,
-            BackdropPreferenceKind::Mica => WindowBackdropMaterial::Mica,
-            BackdropPreferenceKind::Tabbed => WindowBackdropMaterial::Tabbed,
-            BackdropPreferenceKind::Acrylic => WindowBackdropMaterial::Acrylic,
+            BackdropPreference::None => WindowBackdropMaterial::None,
+            BackdropPreference::Mica => WindowBackdropMaterial::Mica,
+            BackdropPreference::Tabbed => WindowBackdropMaterial::Tabbed,
+            BackdropPreference::Acrylic => WindowBackdropMaterial::Acrylic,
+            BackdropPreference::System => WindowBackdropMaterial::System,
+            BackdropPreference::Transparent => WindowBackdropMaterial::Transparent,
         },
     )
 }
@@ -1134,7 +1137,7 @@ mod tests {
         let mut state = GalleryState::default();
         state.system_transparency_enabled = true;
         state.settings_controller.handle_settings_event(
-            &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Acrylic),
+            &SettingsEvent::BackdropChanged(BackdropPreference::Acrylic),
             WriteUrgency::Discrete,
         );
         let mut init_bg = store_background_settings(state.settings_controller.store());
@@ -1176,7 +1179,7 @@ mod tests {
             );
             assert_eq!(
                 store_backdrop_preference(state.settings_controller.store()),
-                BackdropPreferenceKind::Acrylic
+                BackdropPreference::Acrylic
             );
         }
 

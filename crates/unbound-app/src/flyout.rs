@@ -1618,7 +1618,13 @@ impl<'a> ViewBuilder<'a> {
                 unbound_input::ScopeId::from_raw(effective_key),
             ),
             OverlayKind::Popover => {
-                OverlayEntry::popover(effective_key, geometry_anchor.unwrap_or(0), initial_bounds)
+                let anchor =
+                    geometry_anchor.map_or(unbound_widgets::overlay::OverlayAnchor::SelfKey, |k| {
+                        unbound_widgets::overlay::OverlayAnchor::Mounted(
+                            unbound_widgets::overlay::MountedKey::from_raw(k),
+                        )
+                    });
+                OverlayEntry::popover(effective_key, anchor, initial_bounds)
             }
         }
         .with_geometry_anchor(geometry_anchor)

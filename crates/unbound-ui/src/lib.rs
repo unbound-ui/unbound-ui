@@ -22,6 +22,65 @@ pub mod settings;
 pub mod text;
 pub mod welcome;
 
+/// 按域分级导出的组件库公开面（`unbound-widgets`）。
+pub mod widgets {
+    pub use unbound_widgets::*;
+}
+
+/// 按域分级导出的主题与令牌公开面（`unbound-theme`）。
+pub mod theme {
+    pub use unbound_theme::*;
+}
+
+/// 按域分级导出的输入、快捷键与焦点路由公开面（经由 `unbound-app` 透出）。
+pub mod input {
+    pub use unbound_app::input_arbiter;
+    pub use unbound_app::{
+        CommandId, CommandRegistry, CustomCursorId, F6Result, FocusCause, FocusChanged, FocusId,
+        FocusNode, FocusScope, FocusTrapLevel, FocusVisualPolicy, FocusVisualState, InputChord,
+        KeymapOverrides, RovingKey, RovingPolicy, ScopeId, ShortcutEngine, ShortcutInputEvent,
+        TabNavigationMode, TextInputMode, TriggerPhase, builtin_commands, builtin_contexts,
+    };
+}
+
+/// 按域分级导出的几何与色彩数学类型公开面（`unbound-math`）。
+pub mod math {
+    pub use unbound_math::*;
+}
+
+/// 按域分级导出的节点与绘制 ABI 基础类型公开面（经由 `unbound-app` 透出）。
+pub mod abi {
+    pub use unbound_app::{Edges, FillColor, NodeCursorIcon};
+}
+
+/// 按域分级导出的跨平台窗口与系统能力公开面（`unbound-platform`）。
+pub mod platform {
+    pub use unbound_platform::*;
+}
+
+/// 高频桌面 UI 核心类型预导入模块（精简为 30–50 个常用类型，避免内部实现细节污染命名空间）。
+pub mod prelude {
+    pub use crate::app::{
+        AppConfig, AppContext, BackdropPreference, FacadeAppAdapter, ThemePreference,
+        TitleBarConfig, TitleBarHit, TitleBarRegions, UnboundApp, WakeHandle, run_app,
+    };
+    pub use crate::canvas::{TextHitSpan, UiCanvas};
+    pub use crate::layout::{HStack, ScrollState, VStack, WidgetRouter};
+    pub use crate::navigation::{
+        NavigationShell, NavigationViewDesc, NavigationViewEvent, NavigationViewItem,
+        NavigationViewState,
+    };
+    pub use crate::text::TextSystem;
+    pub use unbound_app::{
+        AppEvent, Application, DirtyFlags, Edges, EventOutcome, ViewBuilder, WidgetEventHandling,
+        WidgetReduceOutcome,
+    };
+    pub use unbound_icons::{FluentIcon, IconVariant};
+    pub use unbound_math::{Color, Rect, RectAnchor, Vec2};
+    pub use unbound_platform::WindowBackdropMaterial;
+    pub use unbound_theme::{Palette, ThemeKind, ThemeSet, Token};
+}
+
 pub use unbound_app::console_capture as console;
 pub use unbound_app::console_capture::ConsoleCaptureConfig;
 pub use unbound_app::crash;
@@ -66,14 +125,14 @@ pub use settings::{
     ArtifactOperationOutcome, ArtifactOperationResult, ArtifactsApplyPlan, ArtifactsApplyResult,
     ArtifactsApplyStatus, ArtifactsQueryResponse, BUILTIN_ARTIFACT_KEY_DESKTOP_SHORTCUT,
     BUILTIN_ARTIFACT_KEY_FILE_ASSOCIATIONS, BUILTIN_ARTIFACT_KEY_PATH_ENTRY,
-    BUILTIN_ARTIFACT_KEY_START_MENU_SHORTCUT, BackdropPreferenceKind, BackgroundFit,
-    BackgroundMode, BackgroundSettings, BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY,
-    CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH, CalendarDate, ContentSection, CornerPreviewDesc,
-    DEFAULT_BACKDROP_STRENGTH, DEFAULT_BACKGROUND_BLUR_STRENGTH,
-    DEFAULT_LINUX_READONLY_COMMAND_HINT, DEFAULT_SETTINGS_SIDEBAR_WIDTH, DEFAULT_TAB_FIXED_WIDTH,
-    DEFAULT_TAB_MAX_WIDTH, DEFAULT_TAB_MIN_WIDTH, DRAG_GUARD_ADVANCED_SECTION_ID,
-    DateComponentOrder, DateFormatPreference, DateTimeFormatSettings, DateTimeFormatter,
-    DateTimeParts, DateTimeRegionPolicy, DefaultInstallArtifactsBackend, DiagnosticsBridge,
+    BUILTIN_ARTIFACT_KEY_START_MENU_SHORTCUT, BackgroundFit, BackgroundMode, BackgroundSettings,
+    BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY, CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH,
+    CalendarDate, ContentSection, CornerPreviewDesc, DEFAULT_BACKDROP_STRENGTH,
+    DEFAULT_BACKGROUND_BLUR_STRENGTH, DEFAULT_LINUX_READONLY_COMMAND_HINT,
+    DEFAULT_SETTINGS_SIDEBAR_WIDTH, DEFAULT_TAB_FIXED_WIDTH, DEFAULT_TAB_MAX_WIDTH,
+    DEFAULT_TAB_MIN_WIDTH, DRAG_GUARD_ADVANCED_SECTION_ID, DateComponentOrder,
+    DateFormatPreference, DateTimeFormatSettings, DateTimeFormatter, DateTimeParts,
+    DateTimeRegionPolicy, DefaultInstallArtifactsBackend, DiagnosticsBridge,
     DiagnosticsRuntimeState, DiagnosticsSnapshot, DragGuardPresetSetting, DragGuardSettings,
     FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY, FontSettings, INSTALL_ARTIFACTS_REFRESH_DEBOUNCE_MS,
     INSTALLER_RECEIPT_FILE_NAME, InMemoryDiagnosticsBridge, InMemoryMcpSettingsBridge,
@@ -165,9 +224,8 @@ pub use unbound_app::splash::{
     StartupHandle,
 };
 pub use unbound_app::ui_state_scope::PanelStackStore;
-pub use unbound_widgets as widgets;
 pub use unbound_widgets::ergonomics::{
-    UiWidget, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome,
+    UiWidget, WidgetEventHandling, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome,
 };
 pub use unbound_widgets::panel_stack::{
     DragHandleVisibility, PANEL_STACK_BODY_SKIP_EPSILON, PANEL_STACK_CARD_GAP,
@@ -210,12 +268,12 @@ pub use unbound_app::{
     PathPickerDropOutcome, PathPickerDropTargetInfo, PathPickerDropTargetSnapshot,
     PathPickerDropTargetsHandle, PathPickerOverlayLayer, ResourceKey, ResourceLease,
     ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry, ResourceTelemetrySnapshot, Role,
-    RotationDirection, RotationExemption, RovingPolicy, ScopeId, SemanticIconMotion,
-    SemanticIntent, SemanticRegion, SemanticRegionSpace, StandardAlertDialog, StandardModal,
-    StandardModalSpec, StandardModalWithFooter, TabNavigationMode, TextInputMode, TextOverflow,
-    Toggled, WrappedTextDesc, app_args, build_external_drop_hint_from_payload, drag_hud_labels,
-    evaluate_path_picker_drop, hit_test_path_picker_targets, is_headless_requested, launch_options,
-    path_picker_labels, strip_framework_args,
+    RotationDirection, RotationExemption, RovingPolicy, ScopeId, ScrollViewConfig,
+    SemanticIconMotion, SemanticIntent, SemanticRegion, SemanticRegionSpace, StandardAlertDialog,
+    StandardModal, StandardModalSpec, StandardModalWithFooter, TabNavigationMode, TextInputMode,
+    TextOverflow, Toggled, WrappedTextDesc, app_args, build_external_drop_hint_from_payload,
+    drag_hud_labels, evaluate_path_picker_drop, hit_test_path_picker_targets,
+    is_headless_requested, launch_options, path_picker_labels, strip_framework_args,
 };
 pub use unbound_dag_layout;
 pub use unbound_dag_layout::{

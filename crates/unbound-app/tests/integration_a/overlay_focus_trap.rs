@@ -128,7 +128,9 @@ fn outside_click_dismisses_anchored_overlay_and_roving_arrows_navigate_group() {
     // 打开锚定弹出框并点击外部以轻关闭
     rt.open_overlay(OverlayEntry::popover(
         POPOVER_NODE,
-        TAB_A,
+        unbound_widgets::overlay::OverlayAnchor::Mounted(
+            unbound_widgets::overlay::MountedKey::from_raw(TAB_A),
+        ),
         Rect::new(120.0, 60.0, 180.0, 120.0),
     ));
     assert!(rt.overlays().stack().contains(POPOVER_NODE));
@@ -186,7 +188,9 @@ fn escape_and_outside_click_dispatch_overlay_dismissed_receipt() {
     // 2. 点击浮层外部轻关闭后同样应派发 OverlayDismissed 回执。
     rt.open_overlay(OverlayEntry::popover(
         POPOVER_NODE,
-        TRIGGER,
+        unbound_widgets::overlay::OverlayAnchor::Mounted(
+            unbound_widgets::overlay::MountedKey::from_raw(TRIGGER),
+        ),
         Rect::new(200.0, 200.0, 180.0, 120.0),
     ));
     rt.pointer_down(Vec2::new(10.0, 10.0), PointerButton::Left);

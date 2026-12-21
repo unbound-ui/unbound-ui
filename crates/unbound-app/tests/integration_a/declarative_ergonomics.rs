@@ -467,12 +467,13 @@ impl Application for LoopAndScrollApp {
         let _ = (state.observed_scale, state.observed_osd);
         view.column(ui_key!("loop_scroll_root"), |root| {
             root.progress(LOOP_PROG_KEY, ProgressDesc::bar(state.progress));
-            root.scroll_view_with(
+            root.scroll_view(
                 LOOP_SCROLL_KEY,
-                RawNodeDesc::container()
-                    .width(Dim::px(400.0))
-                    .height(Dim::px(180.0)),
-                true,
+                ScrollViewConfig::vertical().layout(
+                    RawNodeDesc::container()
+                        .width(Dim::px(400.0))
+                        .height(Dim::px(180.0)),
+                ),
                 |sv| {
                     for idx in 0..8 {
                         // 外层容器使用索引键，但内层容器与文本特意使用无参 `ui_key!()`，

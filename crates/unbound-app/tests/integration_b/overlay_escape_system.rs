@@ -1478,7 +1478,9 @@ fn hover_preview_topmost_non_blocking_cascade_and_open_overlay_contract() {
                     POPOVER_KEY,
                     OverlayEntry::popover(
                         POPOVER_KEY,
-                        BTN_KEY,
+                        unbound_widgets::overlay::OverlayAnchor::Mounted(
+                            unbound_widgets::overlay::MountedKey::from_raw(BTN_KEY),
+                        ),
                         Rect::new(20.0, 120.0, 180.0, 100.0),
                     ),
                     |ui| {

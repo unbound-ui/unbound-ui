@@ -186,7 +186,7 @@ impl Application for A11yDemoApp {
                         .width(Dim::px(300.0))
                         .height(Dim::px(100.0)),
                     |wrap| {
-                        wrap.scroll_view(KEY_SCROLL_VIEW, true, |sv| {
+                        wrap.scroll_view(KEY_SCROLL_VIEW, ScrollViewConfig::vertical(), |sv| {
                             sv.container(
                                 102001,
                                 RawNodeDesc::container()

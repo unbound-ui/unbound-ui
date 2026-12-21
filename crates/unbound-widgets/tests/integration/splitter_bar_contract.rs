@@ -347,8 +347,8 @@ fn splitter_bar_widget_direct_manipulation_double_click_and_keyboard() {
         },
         &ctx,
     );
-    assert!(down.consumed);
-    assert!(down.absorb_gesture);
+    assert!(down.is_consumed());
+    assert!(down.absorbs_gesture());
     assert!(state.dragging);
     assert_eq!(starts.load(Ordering::Relaxed), 1);
 
@@ -360,7 +360,7 @@ fn splitter_bar_widget_direct_manipulation_double_click_and_keyboard() {
         },
         &ctx,
     );
-    assert!(drag.consumed);
+    assert!(drag.is_consumed());
     assert_eq!(drags.load(Ordering::Relaxed), 1);
 
     let up = bar.reduce(
@@ -372,7 +372,7 @@ fn splitter_bar_widget_direct_manipulation_double_click_and_keyboard() {
         },
         &ctx,
     );
-    assert!(up.consumed);
+    assert!(up.is_consumed());
     assert!(!state.dragging);
     assert_eq!(ends.load(Ordering::Relaxed), 1);
 
@@ -388,10 +388,10 @@ fn splitter_bar_widget_direct_manipulation_double_click_and_keyboard() {
         },
         &ctx,
     );
-    assert!(down_cancel.consumed && down_cancel.absorb_gesture);
+    assert!(down_cancel.absorbs_gesture());
     state.snapped = true;
     let cancel = bar.reduce(&mut state, rect, &WidgetInputEvent::PointerCancel, &ctx);
-    assert!(cancel.consumed);
+    assert!(cancel.is_consumed());
     assert!(!state.dragging);
     assert!(!state.snapped);
     assert_eq!(state.drag_origin, None);
@@ -408,8 +408,8 @@ fn splitter_bar_widget_direct_manipulation_double_click_and_keyboard() {
         },
         &ctx,
     );
-    assert!(dbl.consumed);
-    assert!(!dbl.absorb_gesture);
+    assert!(dbl.is_consumed());
+    assert!(!dbl.absorbs_gesture());
     assert!(!state.dragging);
     assert_eq!(double_clicks.load(Ordering::Relaxed), 1);
 
@@ -427,8 +427,8 @@ fn splitter_bar_widget_direct_manipulation_double_click_and_keyboard() {
         },
         &ctx,
     );
-    assert!(ed_down.consumed);
-    assert!(!ed_down.absorb_gesture);
+    assert!(ed_down.is_consumed());
+    assert!(!ed_down.absorbs_gesture());
     assert!(ed_state.dragging);
 
     // 键盘微调。
@@ -441,7 +441,7 @@ fn splitter_bar_widget_direct_manipulation_double_click_and_keyboard() {
         },
         &ctx,
     );
-    assert!(key_right.consumed);
+    assert!(key_right.is_consumed());
     assert!((*last_nudge.lock().expect("lock") - 12.0).abs() < 1e-4);
 
     // 验证 emit_laid_out 尊重外部 snapped_override 与图层设置。

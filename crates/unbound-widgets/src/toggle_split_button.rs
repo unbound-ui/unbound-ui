@@ -1163,8 +1163,8 @@ mod tests {
             click_count: 1,
             shift: false,
         };
-        assert!(!disabled_desc.reduce(&mut state, rect, &main_click, &crate::WidgetReduceCtx::default()).consumed);
-        assert!(!disabled_desc.reduce(&mut state, rect, &drop_click, &crate::WidgetReduceCtx::default()).consumed);
+        assert!(!disabled_desc.reduce(&mut state, rect, &main_click, &crate::WidgetReduceCtx::default()).is_consumed());
+        assert!(!disabled_desc.reduce(&mut state, rect, &drop_click, &crate::WidgetReduceCtx::default()).is_consumed());
         assert!(!state.checked);
         assert!(!state.menu_open);
 

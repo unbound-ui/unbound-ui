@@ -481,7 +481,13 @@ impl Application for ImpureMemoApp {
             col.memo(500, 1, |ui| {
                 self.builds.fetch_add(1, Ordering::Relaxed);
                 ui.button(501, ButtonDesc::label("Trigger"));
-                let popover = OverlayEntry::popover(502, 501, Rect::new(40.0, 80.0, 200.0, 90.0));
+                let popover = OverlayEntry::popover(
+                    502,
+                    unbound_widgets::overlay::OverlayAnchor::Mounted(
+                        unbound_widgets::overlay::MountedKey::from_raw(501),
+                    ),
+                    Rect::new(40.0, 80.0, 200.0, 90.0),
+                );
                 ui.overlay_layer(502, popover, |host| {
                     host.button(503, ButtonDesc::label("Popover Action"));
                 });
