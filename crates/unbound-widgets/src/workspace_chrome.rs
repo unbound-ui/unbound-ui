@@ -5870,8 +5870,8 @@ mod tests {
             "horizontal tab list button must not render legacy FluentIcon::Search"
         );
 
-        let hidden_widget = WorkspaceTabStripWidget::embedded(group_key, items)
-            .with_show_tab_list_button(false);
+        let hidden_widget =
+            WorkspaceTabStripWidget::embedded(group_key, items).with_show_tab_list_button(false);
         let hidden_out =
             hidden_widget.emit_laid_out(1, bounds, ControlState::default(), &(), &mut text_ctx);
         assert!(!hidden_out.sub_hits.iter().any(|h| h.node == tl_key));

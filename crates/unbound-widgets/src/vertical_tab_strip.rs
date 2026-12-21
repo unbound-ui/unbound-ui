@@ -3180,9 +3180,8 @@ mod tests {
     fn vertical_add_dropdown_expanded_and_flyout_layout_and_hover_focus_fill() {
         let items = vec![WorkspaceTabVisualItem::new(1, "Alpha")];
         let rect = Rect::new(0.0, 0.0, 240.0, 500.0);
-        let layout = VerticalTabStripLayout::compute(
-            rect, &items, 0.0, true, true, false, true, true, true,
-        );
+        let layout =
+            VerticalTabStripLayout::compute(rect, &items, 0.0, true, true, false, true, true, true);
         let add_r = layout.add_button_rect.expect("add button rect");
         let drop_r = layout
             .add_dropdown_button_rect
@@ -3558,7 +3557,9 @@ mod tests {
         assert!(none_open.top_slot_rect.is_none());
         assert!(none_open.tab_list_button_rect.is_none());
         assert!(none_open.pin_toggle_button_rect.is_none());
-        assert!((none_open.pinned_grid_rect.origin.y - (expanded_rect.origin.y + 6.0)).abs() < 0.01);
+        assert!(
+            (none_open.pinned_grid_rect.origin.y - (expanded_rect.origin.y + 6.0)).abs() < 0.01
+        );
 
         // 3. 48dp 折叠态：开启时顶部居中 28x28 且位于固定标签列上方；关闭时彻底释放占位。
         let collapsed_rect = Rect::new(0.0, 0.0, VERTICAL_STRIP_COLLAPSED_WIDTH, 520.0);

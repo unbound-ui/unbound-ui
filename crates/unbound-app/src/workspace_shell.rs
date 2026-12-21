@@ -54,19 +54,20 @@ use unbound_widgets::{
     resolve_tab_actions_flyout_section_node, tab_actions_flyout_action_node,
     tab_actions_flyout_item_node, tab_actions_flyout_overlay_node, tab_actions_flyout_scroll_node,
     tab_actions_flyout_search_node, vertical_tab_list_node, vertical_tab_pin_toggle_node,
-    vertical_tab_resize_edge_node, vertical_tab_scroll_area_node, workspace_color_group_add_node, workspace_color_group_edit_node,
-    workspace_color_group_editor_close_group_node, workspace_color_group_editor_input_node,
-    workspace_color_group_editor_overlay_node, workspace_color_group_editor_swatch_node,
-    workspace_color_group_editor_ungroup_node, workspace_color_group_header_node,
-    workspace_overflow_item_node, workspace_spaces_flyout_cancel_node,
-    workspace_spaces_flyout_color_node, workspace_spaces_flyout_delete_node,
-    workspace_spaces_flyout_edit_node, workspace_spaces_flyout_icon_node,
-    workspace_spaces_flyout_item_node, workspace_spaces_flyout_name_input_node,
-    workspace_spaces_flyout_new_space_node, workspace_spaces_flyout_new_win_node,
-    workspace_spaces_flyout_overlay_node, workspace_spaces_flyout_save_node,
-    workspace_spaces_flyout_scroll_node, workspace_tab_add_dropdown_node, workspace_tab_add_node,
-    workspace_tab_card_node, workspace_tab_close_node, workspace_tab_list_node,
-    workspace_tab_overflow_node, workspace_tab_scroll_left_node, workspace_tab_scroll_right_node,
+    vertical_tab_resize_edge_node, vertical_tab_scroll_area_node, workspace_color_group_add_node,
+    workspace_color_group_edit_node, workspace_color_group_editor_close_group_node,
+    workspace_color_group_editor_input_node, workspace_color_group_editor_overlay_node,
+    workspace_color_group_editor_swatch_node, workspace_color_group_editor_ungroup_node,
+    workspace_color_group_header_node, workspace_overflow_item_node,
+    workspace_spaces_flyout_cancel_node, workspace_spaces_flyout_color_node,
+    workspace_spaces_flyout_delete_node, workspace_spaces_flyout_edit_node,
+    workspace_spaces_flyout_icon_node, workspace_spaces_flyout_item_node,
+    workspace_spaces_flyout_name_input_node, workspace_spaces_flyout_new_space_node,
+    workspace_spaces_flyout_new_win_node, workspace_spaces_flyout_overlay_node,
+    workspace_spaces_flyout_save_node, workspace_spaces_flyout_scroll_node,
+    workspace_tab_add_dropdown_node, workspace_tab_add_node, workspace_tab_card_node,
+    workspace_tab_close_node, workspace_tab_list_node, workspace_tab_overflow_node,
+    workspace_tab_scroll_left_node, workspace_tab_scroll_right_node,
 };
 use unbound_workspace::{
     BatchCloseScope, BatchRestoreItemPlan, CloseTabOutcome, ClosedEntry, ClosedTabCapturePolicy,
@@ -8305,7 +8306,8 @@ mod tests {
         shell.open_tab_actions_flyout();
 
         // 1. 点击分组标题切换折叠/展开。
-        let open_header_node = tab_actions_flyout_section_node(base_key, TabFlyoutSection::OpenTabs);
+        let open_header_node =
+            tab_actions_flyout_section_node(base_key, TabFlyoutSection::OpenTabs);
         let out = shell.handle_event(
             &AppEvent::Click {
                 node: open_header_node,

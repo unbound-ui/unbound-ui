@@ -2364,10 +2364,7 @@ mod tests {
         let now = 10 * 24 * 60 * 60 * 1_000_u64;
         assert_eq!(format_relative_closed_time(now, now), "Just now");
         assert_eq!(format_relative_closed_time(now - 30_000, now), "Just now");
-        assert_eq!(
-            format_relative_closed_time(now - 5 * 60_000, now),
-            "5m ago"
-        );
+        assert_eq!(format_relative_closed_time(now - 5 * 60_000, now), "5m ago");
         assert_eq!(
             format_relative_closed_time(now - 3 * 60 * 60_000, now),
             "3h ago"
