@@ -10191,6 +10191,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 .maintain_snapshot_cache_pool_before_present(renderer);
         }
         let mut committed_snapshot_key: Option<crate::SnapshotCacheKey> = None;
+        if state.take_surface_exposed() {
+            ctx.frame_dropped = true;
+        }
         let short_circuit_present =
             crate::should_short_circuit_identical_present(crate::PresentShortCircuitInput {
                 diff_identical: matches!(report.diff, unbound_widgets::diff::SceneDiff::Identical),
@@ -10656,12 +10659,14 @@ impl<A: Application> MultiWindowCoordinator<A> {
                                         }
                                         // 首帧是在窗口隐藏态提交给交换链的；软光栅（如 Lavapipe GDI WSI）在显窗前
                                         // 写入的重定向位图不会被 DWM 保留，显窗后立即补绘一帧可见帧并提交表面。
-                                        if ctx
-                                            .renderer
-                                            .as_ref()
-                                            .is_some_and(|r| r.gpu.is_software_rasterizer())
+                                        if cfg!(not(windows))
+                                            || ctx
+                                                .renderer
+                                                .as_ref()
+                                                .is_some_and(|r| r.gpu.is_software_rasterizer())
                                         {
                                             ctx.software_surface_committed = false;
+                                            state.mark_surface_exposed();
                                             let reveal_now = Instant::now();
                                             state.pacer.request_immediate(reveal_now);
                                             window.request_redraw();

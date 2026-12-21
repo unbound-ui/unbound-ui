@@ -5128,6 +5128,9 @@ impl<A: Application> WindowedRunner<A> {
             self.runtime
                 .maintain_snapshot_cache_pool_before_present(renderer);
         }
+        if state.take_surface_exposed() {
+            self.frame_dropped = true;
+        }
         let short_circuit_present =
             crate::should_short_circuit_identical_present(crate::PresentShortCircuitInput {
                 diff_identical: matches!(report.diff, unbound_widgets::diff::SceneDiff::Identical),
@@ -5419,6 +5422,18 @@ impl<A: Application> WindowedRunner<A> {
                                     state.visible = true;
                                     state.pacer.set_visible(true);
                                     self.residency.set_visible(true);
+                                    // 非 Windows 平台（如 X11 无合成器）或软光栅在未映射状态提交的首帧会被丢弃，
+                                    // 显窗后标记表面暴露并请求立即补绘，确保映射后至少提交一帧可见画面。
+                                    if cfg!(not(windows))
+                                        || self
+                                            .renderer
+                                            .as_ref()
+                                            .is_some_and(|r| r.gpu.is_software_rasterizer())
+                                    {
+                                        state.mark_surface_exposed();
+                                        state.pacer.request_immediate(Instant::now());
+                                        window.request_redraw();
+                                    }
                                 }
                                 self.startup_trace
                                     .mark(crate::startup_trace::StartupMilestone::FirstPresent);

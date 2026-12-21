@@ -2416,6 +2416,13 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                 X11Event::Expose(ev) => {
                     if let Some(entry) = windows.iter_mut().find(|w| w.xid == ev.window) {
                         entry.shared.redraw_requested.store(true, Ordering::Release);
+                        entry.state.mark_surface_exposed();
+                    }
+                }
+                X11Event::MapNotify(ev) => {
+                    if let Some(entry) = windows.iter_mut().find(|w| w.xid == ev.window) {
+                        entry.shared.redraw_requested.store(true, Ordering::Release);
+                        entry.state.mark_surface_exposed();
                     }
                 }
                 X11Event::FocusIn(ev) => {
@@ -3126,6 +3133,10 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                 X11Command::SetVisible { window, visible } => {
                     if visible {
                         let _ = conn.map_window(window);
+                        if let Some(entry) = windows.iter_mut().find(|w| w.xid == window) {
+                            entry.shared.redraw_requested.store(true, Ordering::Release);
+                            entry.state.mark_surface_exposed();
+                        }
                     } else {
                         if pointer_capture.on_window_closed_or_unmapped(window)
                             == X11PointerCaptureAction::Ungrab
@@ -3145,6 +3156,10 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                     }
                     if plan.map_window {
                         let _ = conn.map_window(window);
+                        if let Some(entry) = windows.iter_mut().find(|w| w.xid == window) {
+                            entry.shared.redraw_requested.store(true, Ordering::Release);
+                            entry.state.mark_surface_exposed();
+                        }
                     } else {
                         if pointer_capture.on_window_closed_or_unmapped(window)
                             == X11PointerCaptureAction::Ungrab
