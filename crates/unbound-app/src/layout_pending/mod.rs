@@ -817,6 +817,7 @@ impl<A: Application> AppRuntime<A> {
                             unbound_anim::GhostPolicy::Snapshot,
                             &self.collector.primitives[prims_start..],
                             &self.collector.canvas_primitives[canvas_start..],
+                            &self.collector.payloads,
                             pushed_opacity,
                             self.ctx.motion_policy,
                         );
@@ -1247,7 +1248,7 @@ impl<A: Application> AppRuntime<A> {
                 if e > s {
                     let slice = &self.collector.primitives[s..e];
                     let bounds = prim_union_rect(slice, fallback_bounds);
-                    st.record_slot_snapshot(bounds, slice);
+                    st.record_slot_snapshot_with_payloads(bounds, slice, &self.collector.payloads);
                 }
             }
         }
@@ -1300,7 +1301,12 @@ impl<A: Application> AppRuntime<A> {
                 if e > s {
                     let slice = &self.collector.primitives[s..e];
                     let bounds = prim_union_rect(slice, Rect::ZERO);
-                    st.record_container_snapshot(bounds, slice, container_policy);
+                    st.record_container_snapshot_with_payloads(
+                        bounds,
+                        slice,
+                        &self.collector.payloads,
+                        container_policy,
+                    );
                 }
             }
             for (pane_key, pane_policy) in pane_meta {
@@ -1310,7 +1316,13 @@ impl<A: Application> AppRuntime<A> {
                     if e > s {
                         let slice = &self.collector.primitives[s..e];
                         let bounds = prim_union_rect(slice, Rect::ZERO);
-                        st.record_pane_snapshot(pane_key, bounds, slice, pane_policy);
+                        st.record_pane_snapshot_with_payloads(
+                            pane_key,
+                            bounds,
+                            slice,
+                            &self.collector.payloads,
+                            pane_policy,
+                        );
                     }
                 }
             }
