@@ -16,7 +16,7 @@ use crate::a11y_platform::PlatformA11y;
 use crate::native_window::NativeWindow;
 use crate::window::{PlatformError, PlatformEvent, PlatformState, WindowConfig};
 
-#[cfg_attr(not(windows), allow(unused_imports))]
+#[cfg(test)]
 pub(crate) use crate::win32_backend::compute_window_style;
 pub use crate::win32_backend::{
     CancelModePlan, MK_LBUTTON_MASK, MK_MBUTTON_MASK, MK_RBUTTON_MASK, MK_TRACKED_BUTTONS_MASK,
