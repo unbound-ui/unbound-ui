@@ -67,8 +67,6 @@ use crate::external_drag_probe;
 use crate::inspector;
 use crate::keyboard_dispatch;
 use crate::text_copy_fallback;
-use crate::avoidance_session::AvoidanceSession;
-use crate::avoidance_session::DragBarrierSnapshot;
 use crate::bc7_assets::Bc7GpuOp;
 use crate::canvas_camera::CanvasCamera2D;
 use crate::caret_blink::CaretBlinkController;
@@ -78,21 +76,13 @@ use crate::clipboard_screenshot::PendingClipboardScreenshot;
 use crate::collapsible_split_pane::CollapsiblePaneRuntimeState;
 use crate::collapsible_split_pane::CollapsiblePaneSettledCallback;
 use crate::content_shield::DEFAULT_DEFERRED_MINIMIZE_TIMEOUT_MS;
-use crate::content_shield::IconicPlaceholderSpec;
-use crate::content_shield::WindowContentShieldPolicy;
 use crate::content_transition::ContentTransitionHostState;
 use crate::content_transition::LoadingScopeState;
 use crate::InspectDiagnostic;
-use crate::crash::FlightFramePhase;
-use crate::crash::GLOBAL_FLIGHT_RECORDER;
-use crate::crash::record_breadcrumb;
-use crate::devtools_input_host::DevToolsOverlaySession;
-use crate::dialogs::WrappedTextDesc;
 use crate::external_drag_probe::DeferredExternalDropValidation;
 use crate::external_drag_probe::DragHudCarrier;
 use crate::external_drag_probe::ExternalDragHudContext;
 use crate::external_drag_probe::ExternalDragHudOverride;
-use crate::external_drag_probe::ExternalDragProbeCoordinator;
 use crate::external_drag_probe::ExternalDragProbeHandle;
 use crate::external_drag_probe::ExternalDragProbeSnapshot;
 use crate::external_drag_probe::MANAGED_EXTERNAL_DRAG_HUD_KEY;
@@ -100,17 +90,12 @@ use crate::external_drag_probe::build_external_drop_hint_from_payload;
 use crate::external_drag_probe::extract_path_display_name;
 use crate::external_drag_probe::extract_url_summary;
 use crate::external_drag_probe::resolve_drag_hud_carrier;
-use crate::flyout::FrameExclusionZoneDecl;
 use crate::form::FormBindingStore;
 use crate::form::WidgetValue;
 use crate::i18n::LayoutDirection;
-use crate::i18n::drag_hud_labels;
-use crate::icon_motion::IconMotionController;
-use crate::input_arbiter::InputArbiter;
 use crate::inspector::EventTrace;
 use crate::inspector::Inspector;
 use crate::key_scope::KeyScope;
-use crate::keyboard_dispatch::PressedKeySession;
 use crate::layout_pending;
 use crate::local_hover::LocalHoverState;
 use crate::memo::MemoStats;
@@ -119,16 +104,12 @@ use crate::millis;
 use crate::mix_key;
 use crate::overlay_manager::OverlayManager;
 use crate::panel_stack::PanelStackRuntimeState;
-use crate::path_completion::AsyncPathCompleter;
 use crate::path_picker_drop::PathPickerDropEvaluation;
 use crate::path_picker_drop::PathPickerDropOutcome;
 use crate::path_picker_drop::PathPickerDropTargetInfo;
 use crate::path_picker_drop::PathPickerDropTargetSnapshot;
 use crate::path_picker_drop::PathPickerDropTargetsHandle;
 use crate::path_picker_drop::PathPickerOverlayLayer;
-use crate::path_picker_drop::evaluate_path_picker_drop;
-use crate::path_picker_drop::evaluate_path_picker_drop_summary;
-use crate::path_picker_drop::hit_test_path_picker_targets;
 use crate::performance::FrameTelemetryInput;
 use crate::performance::MANAGED_PERF_MONITOR_KEY;
 use crate::performance::PerformanceCollector;
@@ -148,7 +129,6 @@ use crate::resizable_popup::ResizableSpec;
 use crate::scale_osd::MANAGED_SCALE_OSD_KEY;
 use crate::scale_osd::ScaleOsdFrame;
 use crate::scale_text_style;
-use crate::scene_upload::sync_scene_compare_diff_params;
 use crate::scheduler::AppWaker;
 use crate::scheduler::TimerQueue;
 use crate::settings::select_popup_key;
@@ -169,11 +149,8 @@ use crate::telemetry::FrameworkRamBreakdown;
 use crate::telemetry::RamLedger;
 use crate::telemetry::VramLedgerSnapshot;
 use crate::telemetry::collect_ram_ledger;
-use crate::testing::OverlayStackAudit;
-use crate::testing::audit_overlay_stack;
 use crate::text_copy_fallback::BUILTIN_COPY_TEXT_MENU_ID;
 use crate::text_copy_fallback::BUILTIN_SELECT_ALL_MENU_ID;
-use crate::text_copy_fallback::FrameTextArena;
 use crate::tile_assets::TileAtlasOp;
 use crate::tray::ManagedTrayHost;
 use crate::tray::TrayCustomMenuRequest;
@@ -197,21 +174,12 @@ use unbound_a11y::A11yAction;
 use unbound_a11y::SemanticIntent;
 use unbound_a11y::SemanticRegion;
 use unbound_a11y::SemanticRegionSpace;
-use unbound_abi::Dim;
 use unbound_abi::Edges;
 use unbound_abi::LayerTier;
 use unbound_abi::NodeFlags;
 use unbound_abi::PORTAL_Z_BASE;
 use unbound_abi::RawNodeDesc;
-use unbound_anim::LayoutItemTransform;
-use unbound_anim::LayoutTransitionKind;
-use unbound_anim::MotionCategory;
 use unbound_anim::MotionPolicy;
-use unbound_backdrop::BackdropSelection;
-use unbound_backdrop::sanitize_backdrop_strength;
-use unbound_devtools::DevToolsLocale;
-use unbound_devtools::DevToolsPolicy;
-use unbound_gpu::ViewportId;
 use unbound_gpu::atlas::AtlasUpload;
 use unbound_gpu::data::GpuClipNode;
 use unbound_gpu::data::GpuPayload;
@@ -249,42 +217,23 @@ use unbound_platform::WindowBackdropMaterial;
 use unbound_platform::{ClipboardProvider, SystemSessionEvent};
 use unbound_text::GlyphCache;
 use unbound_text::TextEngine;
-use unbound_theme::LoadingFeedbackPolicy;
-use unbound_theme::LoadingFeedbackSettings;
 use unbound_theme::ThemeKind;
 use unbound_widgets::BackdropRequest;
 use unbound_widgets::ControlState;
 use unbound_widgets::CpuStageTiming;
-use unbound_widgets::DragCompositeLayout;
-use unbound_widgets::DragCompositeLayoutConfig;
-use unbound_widgets::DragCompositePreview;
-use unbound_widgets::DragCompositeWidget;
-use unbound_widgets::DragFeedbackHudSpec;
-use unbound_widgets::DragFeedbackHudWidget;
-use unbound_widgets::DragHudTokens;
-use unbound_widgets::ExternalDropHint;
 use unbound_widgets::LayerTierOverflowRecord;
 use unbound_widgets::PerformanceMonitorDesc;
 use unbound_widgets::PersistedReorderLayout;
 use unbound_widgets::SKELETON_PERIOD;
 use unbound_widgets::SanitizeConfig;
 use unbound_widgets::SceneCollector;
-use unbound_widgets::WidgetOutput;
-use unbound_widgets::alert::AlertDesc;
-use unbound_widgets::build_drag_hud_layout;
 use unbound_widgets::diff::SceneDiff;
 use unbound_widgets::diff::diff_primitives_with_damage;
-use unbound_widgets::emit_drag_feedback_hud_with_text;
-use unbound_widgets::position_drag_hud_rect;
-use unbound_widgets::slider::SliderDesc;
 use unbound_workspace::ActiveDragKind;
 use unbound_workspace::DragConflict;
 use unbound_workspace::DragEntryKind;
-use unbound_workspace::DragGuardCancelReason;
-use unbound_workspace::DragGuardConfig;
 use unbound_workspace::DragGuardPhase;
 use unbound_workspace::DragGuardProfile;
-use unbound_workspace::DragGuardSession;
 use unbound_workspace::DragPathEntry;
 use unbound_workspace::DragPayloadSummary;
 use unbound_workspace::DragSessionArbitrator;
@@ -1470,7 +1419,7 @@ pub(crate) struct BubbleTrace {
 }
 
 impl BubbleTrace {
-    fn new(kind: &'static str, record: bool) -> Self {
+    pub(crate) fn new(kind: &'static str, record: bool) -> Self {
         Self {
             kind,
             path: Vec::new(),
@@ -1479,17 +1428,17 @@ impl BubbleTrace {
         }
     }
 
-    fn visit(&mut self, node: u64) {
+    pub(crate) fn visit(&mut self, node: u64) {
         if self.record {
             self.path.push(node);
         }
     }
 
-    fn stop(&mut self, node: u64) {
+    pub(crate) fn stop(&mut self, node: u64) {
         self.stopped_at = Some(node);
     }
 
-    fn finish(self, inspector: &mut Inspector) {
+    pub(crate) fn finish(self, inspector: &mut Inspector) {
         if self.record {
             inspector.record_event(EventTrace {
                 kind: self.kind,
@@ -3789,7 +3738,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 将 [`AppContext`] 中排队的监测器控制命令同步回 [`PerformanceCollector`]。
-    fn sync_performance_commands_from_ctx(&mut self) {
+    pub(crate) fn sync_performance_commands_from_ctx(&mut self) {
         if self.ctx.pending_clear_custom_metrics {
             self.ctx.pending_clear_custom_metrics = false;
             self.performance.clear_custom_metrics();
@@ -4921,7 +4870,7 @@ impl<A: Application> AppRuntime<A> {
             .is_some_and(|sync| sync.truncated_row_labels.contains(&row_key))
     }
 
-    fn now_ms(&self) -> u64 {
+    pub(crate) fn now_ms(&self) -> u64 {
         millis(Duration::from_secs_f64(self.time.max(0.0)))
     }
 
@@ -11740,7 +11689,7 @@ impl<A: Application> AppRuntime<A> {
     ///
     /// 独立为 `#[inline(never)]` 辅助函数，避免扩大 `layout_pending` 栈帧触发 clippy 栈帧阈值告警。
     #[inline(never)]
-    fn measure_pending_widgets(&mut self, raster_scale: f32, dirty_boundaries: &mut Vec<NodeId>) {
+    pub(crate) fn measure_pending_widgets(&mut self, raster_scale: f32, dirty_boundaries: &mut Vec<NodeId>) {
         {
             let mut text_ctx = unbound_widgets::TextCtx {
                 engine: &mut self.text_engine,
@@ -12086,7 +12035,7 @@ impl<A: Application> AppRuntime<A> {
     ///
     /// 多部件控件的 `sub_hits` 使用 `node ^ (1 << 63)` 一类合成键，本身不在世界树中；
     /// 先借助命中归属表把它接到所属控件节点，否则这类子部件永远收不到冒泡。
-    fn ancestors_of(&self, start_key: u64) -> Vec<u64> {
+    pub(crate) fn ancestors_of(&self, start_key: u64) -> Vec<u64> {
         self.ancestors_with_boundary(start_key, false)
     }
 
@@ -12157,7 +12106,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 沿逻辑父链派发离散事件，同时返回触发 [`Propagation::Stop`] 的消费节点键。
-    fn dispatch_bubbling_inner(
+    pub(crate) fn dispatch_bubbling_inner(
         &mut self,
         kind: &'static str,
         target: u64,
@@ -12239,7 +12188,7 @@ impl<A: Application> AppRuntime<A> {
         (flags, stopped_at)
     }
 
-    fn sync_form_binding(&mut self, key: u64) -> bool {
+    pub(crate) fn sync_form_binding(&mut self, key: u64) -> bool {
         if !self.form_bindings.contains(key) {
             return false;
         }
@@ -12662,7 +12611,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 尝试由 `PathPickerCompletionState` 消费补全/历史键盘事件（返回 `true` 表示已消费）。
-    fn try_handle_path_picker_completion_key(
+    pub(crate) fn try_handle_path_picker_completion_key(
         &mut self,
         input_key: u64,
         key: AppKey,
@@ -13125,7 +13074,7 @@ impl<A: Application> AppRuntime<A> {
             .map(|route| route.host_key)
     }
 
-    fn dispatch_outcome(&mut self, event: AppEvent) -> EventOutcome {
+    pub(crate) fn dispatch_outcome(&mut self, event: AppEvent) -> EventOutcome {
         crate::crash::GLOBAL_FLIGHT_RECORDER.set_phase(crate::crash::FlightFramePhase::Event);
         self.ctx.modifiers = self.current_modifiers;
         self.ctx.pointer_propagation_stopped = false;
@@ -14293,7 +14242,7 @@ impl<A: Application> AppRuntime<A> {
         (out, len as u8)
     }
 
-    fn sync_router_context(&mut self) {
+    pub(crate) fn sync_router_context(&mut self) {
         self.sync_pointer_cooldown_from_context();
         self.sync_drag_guard_config_from_context();
         if let Some(session) = self.auto_scroll {

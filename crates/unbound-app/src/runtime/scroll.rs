@@ -18,7 +18,6 @@ use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 use unbound_abi::NodeFlags;
 use unbound_abi::PORTAL_Z_BASE;
-use unbound_anim::MotionCategory;
 use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_world::NodeId;
@@ -93,7 +92,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 判断目标滚动区域或虚拟视口在 `pos` 处是否被阻断型覆盖层或 `PORTAL_LAYER` 浮层遮挡。
-    fn is_scroll_target_blocked_by_overlay(&self, area_id: u64, area_layer: u8, pos: Vec2) -> bool {
+    pub(crate) fn is_scroll_target_blocked_by_overlay(&self, area_id: u64, area_layer: u8, pos: Vec2) -> bool {
         let top_hit_wheel_path = self
             .router
             .pick(pos)
@@ -144,7 +143,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 判断目标 `ScrollableArea` 在 `pos` 处是否被覆盖层或 `PORTAL_LAYER` 浮层遮挡。
-    fn is_scroll_area_blocked_by_overlay(
+    pub(crate) fn is_scroll_area_blocked_by_overlay(
         &self,
         area: &unbound_widgets::ScrollableArea,
         pos: Vec2,
@@ -230,7 +229,7 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    fn is_auto_scrolling_moving(&self) -> bool {
+    pub(crate) fn is_auto_scrolling_moving(&self) -> bool {
         let Some(session) = self.auto_scroll else {
             return false;
         };
@@ -259,14 +258,14 @@ impl<A: Application> AppRuntime<A> {
         self.edge_autoscroll
     }
 
-    fn sync_edge_autoscroll_request(&mut self) {
+    pub(crate) fn sync_edge_autoscroll_request(&mut self) {
         if let Some(req) = self.ctx.edge_autoscroll_request.take() {
             self.edge_autoscroll = req;
             self.ctx.edge_autoscroll = req;
         }
     }
 
-    fn is_edge_autoscroll_moving(&self) -> bool {
+    pub(crate) fn is_edge_autoscroll_moving(&self) -> bool {
         let Some(lease) = self.edge_autoscroll else {
             return false;
         };
@@ -313,7 +312,7 @@ impl<A: Application> AppRuntime<A> {
         can_move_x || can_move_y
     }
 
-    fn try_jump_scrollbar_track(&mut self, pos: Vec2) -> bool {
+    pub(crate) fn try_jump_scrollbar_track(&mut self, pos: Vec2) -> bool {
         for area in self.scroll_areas.iter().rev().cloned() {
             if area.scrollbar_visibility == unbound_widgets::ScrollBarVisibility::Hidden
                 || area.scrollbar_style.intercept_track_click
@@ -338,7 +337,7 @@ impl<A: Application> AppRuntime<A> {
         false
     }
 
-    fn flush_scroll_commands(&mut self) -> bool {
+    pub(crate) fn flush_scroll_commands(&mut self) -> bool {
         if self.ctx.scroll_commands.is_empty() {
             return false;
         }
@@ -471,7 +470,7 @@ impl<A: Application> AppRuntime<A> {
         changed
     }
 
-    fn find_auto_scroll_target(
+    pub(crate) fn find_auto_scroll_target(
         &self,
         pos: Vec2,
     ) -> Option<(
@@ -494,7 +493,7 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    fn exit_auto_scroll(&mut self) {
+    pub(crate) fn exit_auto_scroll(&mut self) {
         if self.auto_scroll.take().is_some() {
             let _ = self.router.pointer_move(self.ctx.pointer);
             self.sync_router_context();
@@ -503,7 +502,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 若任意物理滚动容器或虚拟视口正处于滑块拖拽态，立即推进拖拽并派发对应变更事件。
-    fn try_drag_active_scrollbar(&mut self, position: Vec2) -> Option<DirtyFlags> {
+    pub(crate) fn try_drag_active_scrollbar(&mut self, position: Vec2) -> Option<DirtyFlags> {
         for area in self.logical_viewports.iter().rev().cloned() {
             let desc = area.scrollbar_desc();
             let dragged_ratio = {
@@ -567,7 +566,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 判断目标节点键是否为活跃滚动条的滑块或轨道热区。
-    fn is_scrollbar_target(&self, target: u64) -> bool {
+    pub(crate) fn is_scrollbar_target(&self, target: u64) -> bool {
         let is_logical = self.logical_viewports.iter().any(|area| {
             target == unbound_widgets::scrollbar_thumb_node(area.id, area.axis)
                 || target == unbound_widgets::scrollbar_track_node(area.id, area.axis)
@@ -600,7 +599,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 收集节点 `target` 沿世界树祖先链自内向外经过的所有活跃 [`unbound_widgets::ScrollableArea`]。
-    fn ancestor_scroll_areas_inner_to_outer(
+    pub(crate) fn ancestor_scroll_areas_inner_to_outer(
         &self,
         target: u64,
     ) -> Vec<unbound_widgets::ScrollableArea> {

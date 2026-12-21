@@ -76,7 +76,7 @@ impl<A: Application> AppRuntime<A> {
     ///
     /// 此类会话由控件独占指针捕获；运行时在其激活期间必须抑制鼠标 `Hold` / `Drag`
     /// 快捷键抢占，避免拖住或按住不动时捕获被意外取消并导致值复原。
-    fn has_active_direct_manipulation_capture(&self) -> bool {
+    pub(crate) fn has_active_direct_manipulation_capture(&self) -> bool {
         if self.active_context_menu_slider_drag.is_some()
             || self.active_split_drag.is_some()
             || self.popup_resize_session.is_dragging()

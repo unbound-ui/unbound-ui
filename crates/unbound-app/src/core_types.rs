@@ -16,11 +16,8 @@ use std::time::Duration;
 use std::time::Instant;
 use unbound_a11y::A11yAction;
 use unbound_abi::Dim;
-use unbound_abi::DimUnit;
-use unbound_abi::LayerTier;
 use unbound_abi::NodeCursorIcon;
 use unbound_abi::RawNodeDesc;
-use unbound_anim::MotionPolicy;
 use unbound_input::CommandId;
 use unbound_input::CursorKind;
 use unbound_input::KeyChord;
@@ -33,11 +30,7 @@ use unbound_text::TextEngine;
 use unbound_text::TextStyle;
 use unbound_theme::ThemeKind;
 use unbound_widgets::ControlState;
-use unbound_widgets::PersistedReorderLayout;
 use unbound_widgets::WidgetOutput;
-use unbound_widgets::alert::AlertDesc;
-use unbound_widgets::button::ButtonDesc;
-use unbound_widgets::slider::SliderDesc;
 use unbound_workspace::DragPayloadSummary;
 use unbound_workspace::DropEffect;
 
@@ -92,87 +85,15 @@ pub const fn cursor_icon_from_kind(kind: CursorKind) -> unbound_platform::Cursor
     }
 }
 
-pub use unbound_asset::{
-    AtlasPageId, CompressedPixelFormat, CompressedTextureError, CompressedTexturePayload,
-    UploadPacingBudget,
-};
-pub use unbound_gpu::PresentSyncMode;
-pub use unbound_gpu::device::{
-    CompressedTextureBackend, CompressedTextureCapabilities, GpuVramTelemetry,
-    VramBudgetAvailability,
-};
-pub use unbound_gpu::{
-    CompareColorMap, CompareDiffOp, CompareDiffParams, CompareMode, ExternalTextureAddressMode,
-    ExternalTextureFilter, ExternalTextureFormat, GpuCompareDiffParams, HdrAlphaMode,
-    HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode, HdrToneMapOp,
-    IMAGE_FLAG_COMPARE_DIFF, ImageChannelMask, ManagedExternalTextureDesc, TextureAddressMode,
-    VideoUploadTier, evaluate_compare_texels,
-};
-pub use unbound_input::commands::builtin_contexts;
 pub use unbound_input::{
-    F6Result, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel,
-    FocusVisualPolicy, FocusVisualState, RovingKey, RovingPolicy, ScopeId, TabNavigationMode,
-    TextInputMode, builtin_commands,
+    FocusChanged,
 };
 pub use unbound_platform::{
-    FrameBottleneck, FrameHeadroomConfig, FrameHeadroomMonitor, FrameHeadroomSample,
-    FrameHeadroomSnapshot, FramePacingConfig, FramePacingTelemetry, FramePressureLevel,
-    FrameRateCap, HostMemoryTelemetry, InteractiveFrameRateCap, MainLoopGpuRecoveryGuard,
-    MainLoopHeartbeat, MainLoopHeartbeatSnapshot, MainLoopPhase, SystemSessionEvent,
-    WindowBackdropMaterial, WindowCornerPreference,
+    SystemSessionEvent,
 };
-pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_widgets::ergonomics::{
-    UiWidget, WidgetEventHandling, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome,
+    UiWidget,
 };
-pub use unbound_widgets::slider::{Orientation, SliderOrientation};
-pub use unbound_widgets::{
-    MEDIA_DEFAULT_FPS, MEDIA_DEFAULT_PLAYBACK_RATES, MEDIA_DEFAULT_STEP_SECONDS, MEDIA_PREVIEW_GAP,
-    MEDIA_PROGRESS_THUMB_DIAMETER, MEDIA_PROGRESS_TRACK_ACTIVE_HEIGHT, MEDIA_PROGRESS_TRACK_HEIGHT,
-    MEDIA_TRANSPORT_COMPACT_HEIGHT, MEDIA_TRANSPORT_FULL_HEIGHT, MediaProgressBarDesc,
-    MediaProgressBarState, MediaRepeatMode, MediaTransportControlsDesc,
-    MediaTransportControlsLayout, MediaTransportControlsState, MediaTransportLayout,
-    MediaTransportMode, MediaTransportPart, TimeDisplayFormat, TimeDisplayMode,
-    compute_contain_preview_size, compute_thumbnail_preview_rect, emit_media_progress_bar,
-    emit_media_transport_controls, format_media_time, media_ratio_from_x,
-    media_transport_part_node,
-};
-pub use unbound_widgets::{
-    PlacedPopup, Placement, PopupPlacement, ProceduralGridDesc, emit_procedural_grid,
-    place_adaptive_popup,
-};
-pub use unbound_workspace::{
-    DEFAULT_TAB_REATTACH_MARGIN_DP, LiveDockIndicator, LiveTabDragAction, LiveTabDragError,
-    LiveTabDragPhase, LiveTabDragSession, LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry,
-};
-pub use video::{
-    DEFAULT_VIDEO_VRAM_BUDGET_BYTES, VideoSurfaceDesc, VideoSurfaceHandle, VideoSurfaceMetrics,
-    VideoSurfaceOp, VideoSurfaceState,
-};
-pub use window_runner::{
-    SingleWindowBeforeRenderContextHook, ViewportPassFactory, WindowedRunner, run_windowed,
-    run_windowed_with_before_render_context, run_windowed_with_frame_callback,
-    run_windowed_with_hooks, run_windowed_with_hwnd,
-};
-pub use workspace_delegate::{
-    DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext,
-    STANDARD_TAB_CONTENT_INSET_X, STANDARD_TAB_CONTENT_INSET_Y, TabAddMenuContext, TabContentInset,
-    TabContextMenuContext, WorkspaceContentRenderContext, WorkspaceContentSnapshot,
-    WorkspaceDelegate, WorkspaceMenuAction, WorkspaceTabMeta,
-};
-pub use workspace_drag::{
-    DEFAULT_WATCHDOG_INTERVAL_MS, DragCancelReason, DragDpiConverter, DragWatchdog,
-    FocusSwitchTarget, GhostWindowDirective, MonitorDpiMapping, TearOutFrameSnapshot,
-    TitleBarDragAction, WatchdogTickInput, WatchdogVerdict, WorkspaceDragCoordinator,
-    WorkspaceDragModifiers, WorkspaceDragStartError, WorkspaceWindowDescriptor,
-};
-pub use workspace_shell::{
-    MAXIMIZED_DRAG_RESTORE_THRESHOLD_DP, MaximizedDragRestoreBounds, MultiWindowTitleBarDragMode,
-    NewWindowMenuRequest, ShellTabDragSession, WORKSPACE_CONTENT_OVERLAY_NODE_KEY,
-    WORKSPACE_SHELL_BASE_KEY, WorkspaceShellConfig, WorkspaceShellEventOutcome,
-    WorkspaceWindowShell, compute_maximized_drag_restore, resolve_title_bar_drag_mode,
-};
-
 /// [`ui_key!`] 使用的编译期 64 位 FNV-1a 哈希。
 pub const fn const_fnv1a_hash(file: &str, line: u32, column: u32) -> u64 {
     const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
@@ -1010,13 +931,13 @@ pub(crate) struct AnimationDemandTracker {
 }
 
 impl AnimationDemandTracker {
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.continuous = false;
         self.target_fps = None;
         self.discrete_after = None;
     }
 
-    fn request(&mut self, demand: AnimationDemand) {
+    pub(crate) fn request(&mut self, demand: AnimationDemand) {
         match demand {
             AnimationDemand::Continuous => {
                 self.continuous = true;
@@ -1032,11 +953,11 @@ impl AnimationDemandTracker {
         }
     }
 
-    const fn has_continuous(&self) -> bool {
+    pub(crate) const fn has_continuous(&self) -> bool {
         self.continuous || self.target_fps.is_some()
     }
 
-    const fn target_fps(&self) -> Option<u32> {
+    pub(crate) const fn target_fps(&self) -> Option<u32> {
         if self.continuous {
             None
         } else {
@@ -1044,15 +965,15 @@ impl AnimationDemandTracker {
         }
     }
 
-    const fn discrete_wake_in(&self) -> Option<Duration> {
+    pub(crate) const fn discrete_wake_in(&self) -> Option<Duration> {
         self.discrete_after
     }
 
-    const fn has_any(&self) -> bool {
+    pub(crate) const fn has_any(&self) -> bool {
         self.continuous || self.target_fps.is_some() || self.discrete_after.is_some()
     }
 
-    fn merge_from(&mut self, other: &Self) {
+    pub(crate) fn merge_from(&mut self, other: &Self) {
         if other.continuous {
             self.continuous = true;
         }
@@ -1793,18 +1714,18 @@ pub(crate) struct SharedAppWaker {
 
 impl SharedAppWaker {
     /// 创建尚未绑定唤醒器的共享槽位。
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// 写入或替换当前生效的底层唤醒器。
-    fn set(&self, waker: Arc<dyn AppWaker>) {
+    pub(crate) fn set(&self, waker: Arc<dyn AppWaker>) {
         let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         *guard = Some(waker);
     }
 
     /// 若已绑定唤醒器，则先释放读锁再触发唤醒，避免回调重入持锁。
-    fn wake(&self) {
+    pub(crate) fn wake(&self) {
         let waker = self
             .inner
             .read()
@@ -1849,7 +1770,7 @@ impl AppEventSender {
 }
 
 /// 复用 `unbound-platform` 统一的跨平台剪贴板接口与内存实现（消除重复定义）。
-pub use unbound_platform::{ClipboardError, ClipboardProvider, MemoryClipboard};
+pub use unbound_platform::{ClipboardProvider};
 
 /// 标签页命中目标（同时携带逻辑索引与稳定 `TabItem::id`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

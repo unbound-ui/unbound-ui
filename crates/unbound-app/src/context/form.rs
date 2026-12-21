@@ -12,13 +12,6 @@ use crate::date_time::ResolvedDateTimeFormat;
 use crate::date_time::SecondsOverride;
 use crate::date_time::SystemDateTimeFormat;
 use crate::date_time::WallTime;
-use crate::date_time::format_rfc3339_local;
-use crate::date_time::format_rfc3339_local_with;
-use crate::date_time::format_system_time;
-use crate::date_time::format_system_time_with;
-use crate::date_time::format_unix_timestamp;
-use crate::date_time::format_unix_timestamp_with;
-use crate::date_time::probe_system_date_time_format;
 use crate::date_time::set_global_date_time_format;
 use unbound_math::Rect;
 use unbound_math::Vec2;
@@ -32,7 +25,7 @@ impl AppContext {
     }
 
     /// 重新解析当前生效日期时间格式并同步至全局共享格式状态，返回指纹是否发生变化。
-    fn recompute_date_time_format(&mut self) -> bool {
+    pub(crate) fn recompute_date_time_format(&mut self) -> bool {
         let app_locale = self.locale();
         let next = ResolvedDateTimeFormat::resolve(
             self.date_time_format_settings,

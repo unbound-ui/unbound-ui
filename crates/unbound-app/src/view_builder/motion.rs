@@ -17,10 +17,8 @@ use crate::presence::PresenceMotionOutput;
 use crate::presence::PresenceRuntimeState;
 use rustc_hash::FxHashMap;
 use unbound_abi::Dim;
-use unbound_abi::Edges;
 use unbound_abi::NodeFlags;
 use unbound_abi::RawNodeDesc;
-use unbound_anim::LayoutEnterHint;
 use unbound_math::Rect;
 use unbound_widgets::PageTransitionTransform;
 use unbound_world::NodeId;
@@ -115,7 +113,7 @@ impl<'a> ViewBuilder<'a> {
 
     /// 内部共享辅助：以独立节点键 `node_key` 与 FLIP 业务键 `item_key` 包裹单个过渡条目。
     #[track_caller]
-    fn layout_transition_item_with_node_key(
+    pub(crate) fn layout_transition_item_with_node_key(
         &mut self,
         node_key: u64,
         item_key: u64,

@@ -25,20 +25,16 @@ use crate::WindowClosePolicy;
 use crate::WindowCommand;
 use crate::appearance::AppearanceIntent;
 use crate::assets::AssetHub;
-use crate::avoidance_session::AvoidanceSession;
 use crate::caret_blink::CaretBlinkController;
 use crate::clipboard_screenshot::ContextMenuScreenshotPolicy;
 use crate::default_runtime_command_registry;
-use crate::external_drag_probe::ExternalDragProbeCoordinator;
 use crate::form::FormBindingStore;
-use crate::icon_motion::IconMotionController;
 use crate::inspector::Inspector;
 use crate::local_hover::LocalHoverState;
 use crate::memo::ViewMemoCache;
 use crate::multi_window::WindowGeometry;
 use crate::normalize_monitor_id;
 use crate::overlay_manager::OverlayManager;
-use crate::path_picker_drop::PathPickerDropTargetsHandle;
 use crate::performance::PerformanceCollector;
 use crate::persistence::ScrollPersistenceManager;
 use crate::render_capture_store::RenderCaptureStore;
@@ -52,8 +48,6 @@ use crate::scheduler::TimerQueue;
 use crate::snapshot_cache_pool::ActivePreviewCaptureScheduler;
 use crate::snapshot_cache_pool::DEFAULT_SNAPSHOT_POOL_MAX_BYTES;
 use crate::state_store::WidgetStateStore;
-use crate::testing::OverlayStackAudit;
-use crate::text_copy_fallback::FrameTextArena;
 use crate::tray::ManagedTrayHost;
 use crate::window_content_overlay::WindowContentOverlayState;
 use rustc_hash::FxHashMap;
@@ -63,7 +57,6 @@ use std::cell::RefMut;
 use std::rc::Rc;
 use std::sync::Arc;
 use unbound_abi::Edges;
-use unbound_devtools::DevToolsPolicy;
 use unbound_input::CursorKind;
 use unbound_input::FocusManager;
 use unbound_input::KeymapOverrides;
@@ -78,10 +71,8 @@ use unbound_platform::WindowRegion;
 use unbound_text::GlyphCache;
 use unbound_text::TextEngine;
 use unbound_widgets::CpuStageTiming;
-use unbound_widgets::PerformanceMonitorAction;
 use unbound_widgets::SceneCollector;
 use unbound_widgets::diff::SceneDiff;
-use unbound_workspace::DragGuardSession;
 use unbound_workspace::DragSessionArbitrator;
 use unbound_workspace::GlobalDragState;
 use unbound_world::UiWorld;
@@ -542,7 +533,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 内部辅助：视口尺寸变化时激活缩放锁并刷新静默自动解锁截止时间。
-    fn begin_viewport_resize(&mut self) {
+    pub(crate) fn begin_viewport_resize(&mut self) {
         self.avoidance_session.set_resizing(true);
         self.resize_settle_deadline_ms = Some(self.now_ms().saturating_add(180));
     }
@@ -1028,7 +1019,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 按 `(z_order, seq)` 最大值确定性选取当前帧的主标题栏绑定。
     #[must_use]
-    fn primary_title_bar_binding(&self) -> Option<TitleBarBinding> {
+    pub(crate) fn primary_title_bar_binding(&self) -> Option<TitleBarBinding> {
         self.title_bar_bindings
             .values()
             .max_by_key(|b| (b.z_order, b.seq))
@@ -1064,7 +1055,7 @@ impl<A: Application> AppRuntime<A> {
     ///
     /// 纯展示插槽（如仅含徽章、图标或文本）不发射吸收热区，保留点击冒泡至标题栏拖拽的行为。
     #[inline(never)]
-    fn finalize_title_bar_slot_shields(&mut self, candidates: &[(u64, unbound_math::Rect)]) {
+    pub(crate) fn finalize_title_bar_slot_shields(&mut self, candidates: &[(u64, unbound_math::Rect)]) {
         if candidates.is_empty() {
             return;
         }
@@ -1147,7 +1138,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 反解鼠标中键点击命中的可关闭标签目标。
-    fn resolve_tab_middle_close_target(&self, node: u64) -> Option<(u64, TabHitTarget)> {
+    pub(crate) fn resolve_tab_middle_close_target(&self, node: u64) -> Option<(u64, TabHitTarget)> {
         match self.resolve_tab_sub_hit(node)? {
             (
                 tabs_key,

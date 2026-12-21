@@ -18,17 +18,12 @@ use crate::window_content_overlay::WindowContentOverlayDesc;
 use crate::z_band_for_base;
 use unbound_input::{FocusScope, ScopeId, TabNavigationMode};
 use unbound_abi::Dim;
-use unbound_abi::Edges;
 use unbound_abi::FillColor;
 use unbound_abi::LayerTier;
 use unbound_abi::NodeFlags;
 use unbound_abi::PORTAL_Z_BASE;
 use unbound_abi::RawNodeDesc;
-use unbound_anim::MotionCategory;
-use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_math::Rect;
-use unbound_theme::OverlayElevationTier;
-use unbound_widgets::LoadingOverlayDesc;
 use unbound_world::NodeDebugMeta;
 use unbound_world::NodeId;
 

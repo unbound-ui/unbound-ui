@@ -20,11 +20,8 @@ use crate::WindowCommand;
 use crate::canvas_camera::CanvasCamera2D;
 use crate::clipboard_screenshot::ContextMenuScreenshotPolicy;
 use crate::compute_title_bar_safe_insets;
-use crate::content_shield::IconicPlaceholderSpec;
-use crate::content_shield::WindowContentShieldPolicy;
 use crate::date_time::DateTimeFormatSettings;
 use crate::date_time::ResolvedDateTimeFormat;
-use crate::date_time::probe_system_date_time_format;
 use crate::default_frame_pacing_telemetry;
 use crate::i18n::I18nBundle;
 use crate::i18n::LayoutDirection;
@@ -51,12 +48,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 use unbound_abi::Edges;
-use unbound_anim::MotionPolicy;
-use unbound_backdrop::DEFAULT_BACKDROP_STRENGTH;
-use unbound_backdrop::sanitize_backdrop_strength;
-use unbound_devtools::DevToolsLayoutSnapshot;
-use unbound_devtools::DevToolsPolicy;
-use unbound_gpu::ViewportId;
 use unbound_input::CursorKind;
 use unbound_input::CustomCursorId;
 use unbound_input::FocusVisualPolicy;
@@ -67,16 +58,11 @@ use unbound_math::Vec2;
 use unbound_platform::WindowRegion;
 use unbound_platform::WindowBackdropMaterial;
 use unbound_platform::{ClipboardProvider, MemoryClipboard};
-use unbound_theme::LoadingFeedbackPolicy;
-use unbound_theme::LoadingFeedbackSettings;
 use unbound_theme::ThemeKind;
-use unbound_widgets::DragFeedbackHudSpec;
 use unbound_widgets::PerformanceMonitorCorner;
 use unbound_widgets::PerformanceSnapshot;
-use unbound_widgets::build_drag_hud_layout;
 use unbound_workspace::ActiveDragKind;
 use unbound_workspace::DragConflict;
-use unbound_workspace::DragGuardConfig;
 use unbound_workspace::DragGuardPhase;
 use unbound_workspace::DragPayloadSummary;
 use unbound_workspace::DropEffect;
@@ -1645,14 +1631,14 @@ impl AppContext {
         });
     }
 
-    fn allocate_timer(&self) -> TimerToken {
+    pub(crate) fn allocate_timer(&self) -> TimerToken {
         let id = self.timer_tokens.get().saturating_add(1);
         self.timer_tokens.set(id);
         TimerToken::new(id)
     }
 
     /// 为运行时排空定时器请求。
-    fn take_timer_requests(&mut self) -> (Vec<TimerRequest>, Vec<TimerToken>) {
+    pub(crate) fn take_timer_requests(&mut self) -> (Vec<TimerRequest>, Vec<TimerToken>) {
         (
             core::mem::take(&mut self.timer_requests),
             core::mem::take(&mut self.timer_cancels),
@@ -1660,17 +1646,17 @@ impl AppContext {
     }
 
     /// 共享运行时的定时器 token 计数器。
-    fn share_timer_tokens(&mut self, tokens: Rc<Cell<u64>>) {
+    pub(crate) fn share_timer_tokens(&mut self, tokens: Rc<Cell<u64>>) {
         self.timer_tokens = tokens;
     }
 
     /// 与视图共享运行时的局部状态池。
-    fn share_state(&mut self, state: Rc<RefCell<WidgetStateStore>>) {
+    pub(crate) fn share_state(&mut self, state: Rc<RefCell<WidgetStateStore>>) {
         self.widget_state = state;
     }
 
     /// 安装 [`Self::spawn`] 与 [`Self::event_sender`] 使用的通道与共享唤醒器槽位。
-    fn install_async(&mut self, sender: Sender<AppEvent>, waker: SharedAppWaker) {
+    pub(crate) fn install_async(&mut self, sender: Sender<AppEvent>, waker: SharedAppWaker) {
         self.async_sender = Some(sender);
         self.waker = waker;
     }
@@ -1980,7 +1966,7 @@ impl AppContext {
             });
     }
 
-    fn share_tray_host(&mut self, host: Rc<RefCell<ManagedTrayHost>>) {
+    pub(crate) fn share_tray_host(&mut self, host: Rc<RefCell<ManagedTrayHost>>) {
         self.tray_host = host;
     }
 

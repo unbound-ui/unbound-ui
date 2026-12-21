@@ -131,7 +131,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 在根作用域下为下拉框各可用选项绑定派生 Action，并对禁用项跳过绑定与清理残留旧 Action。
-    fn bind_select_option_actions<A: Clone + Send + Sync + 'static>(
+    pub(crate) fn bind_select_option_actions<A: Clone + Send + Sync + 'static>(
         &mut self,
         effective_key: u64,
         disabled_flags: Vec<bool>,

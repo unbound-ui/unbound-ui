@@ -11,7 +11,6 @@ use crate::scrollbar_is_hovered;
 use crate::scrollbar_thumb_rect_for;
 use crate::scrollbar_track_rect_for;
 use unbound_abi::Dim;
-use unbound_abi::Edges;
 use unbound_abi::NodeFlags;
 use unbound_abi::RawNodeDesc;
 use unbound_math::Rect;

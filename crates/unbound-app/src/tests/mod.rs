@@ -2,7 +2,6 @@
 //! 从 `lib.rs` 迁出的 `unbound-app` 核心单元测试模块。
 
 use crate::*;
-    use super::*;
     use unbound_gpu::CLIP_NONE;
     use unbound_math::Vec2;
 use crate::ui_key;
@@ -16,24 +15,29 @@ use crate::ui_key;
     use unbound_widgets::procedural_grid::ProceduralGridDesc;
     use unbound_input::{FocusCause, FocusId, FocusScope, ScopeId};
     use unbound_platform::WindowBackdropMaterial;
-    use std::cell::{Cell, RefCell};
-    use std::rc::Rc;
+    use std::cell::{
+    RefCell,
+};
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::{
+    Duration,
+};
     use rustc_hash::{FxHashMap, FxHashSet};
     use unbound_abi::{Dim, LayerTier, NodeFlags, PORTAL_Z_BASE, RawNodeDesc};
     use unbound_gpu::atlas::AtlasUpload;
     use unbound_layout::LayoutStats;
     use unbound_math::Rect;
-    use unbound_text::{GlyphCache, TextEngine, TextStyle};
+    use unbound_text::{
+    TextStyle,
+};
     use unbound_theme::ThemeKind;
     use unbound_widgets::alert::AlertDesc;
-    use unbound_widgets::badge::BadgeDesc;
     use unbound_widgets::button::ButtonDesc;
     use unbound_widgets::checkbox::CheckboxDesc;
     use unbound_widgets::slider::SliderDesc;
-    use unbound_widgets::switch::SwitchDesc;
-    use unbound_widgets::{ControlState, WidgetOutput};
+    use unbound_widgets::{
+    ControlState,
+};
     use unbound_world::NodeId;
 
     struct DummyApp;
@@ -10767,7 +10771,6 @@ use crate::ui_key;
     #[test]
     fn view_builder_scroll_max_offset_returns_scroll_bounds() {
         use std::cell::Cell;
-        use std::rc::Rc;
 
         const SCROLL_KEY: u64 = 99_101;
         const UNKNOWN_KEY: u64 = 99_102;

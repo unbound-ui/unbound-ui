@@ -27,7 +27,6 @@ use crate::WindowCommand;
 use crate::collapsible_split_pane::CollapsiblePaneRuntimeState;
 use crate::auto_scroll_cursor;
 use crate::cursor_kind_from_node_icon;
-use crate::input_arbiter::InputArbiter;
 use crate::live_sub_widget_rect;
 use crate::panel_stack::PANEL_STACK_EDGE_AUTOSCROLL_MARGIN_DP;
 use crate::panel_stack::PanelStackRuntimeState;
@@ -41,7 +40,7 @@ use crate::ui_state_scope::UiStateScope;
 use unbound_abi::NodeFlags;
 use unbound_abi::PORTAL_Z_BASE;
 use unbound_input::CommandId;
-use unbound_input::{FocusCause, FocusId, FocusScope};
+use unbound_input::{FocusCause, FocusId};
 use unbound_input::InputChord;
 use unbound_input::PointerButton;
 use unbound_input::PointerEvent;
@@ -52,13 +51,7 @@ use unbound_input::TriggerPhase;
 use unbound_input::WheelDirection;
 use unbound_math::Rect;
 use unbound_math::Vec2;
-use unbound_widgets::button::ButtonDesc;
-use unbound_widgets::checkbox::CheckboxDesc;
-use unbound_widgets::slider::SliderDesc;
-use unbound_widgets::switch::SwitchDesc;
 use unbound_workspace::ActiveDragKind;
-use unbound_workspace::DragGuardPhase;
-use unbound_workspace::DragGuardProfile;
 use unbound_world::NodeId;
 
 impl<A: Application> AppRuntime<A> {
@@ -108,7 +101,7 @@ impl<A: Application> AppRuntime<A> {
             .shortcut_label_for(&CommandId::new(id), &self.keymap_overrides)
     }
 
-    fn rebuild_shortcut_engine(&mut self) {
+    pub(crate) fn rebuild_shortcut_engine(&mut self) {
         self.shortcut_engine = self.command_registry.build_engine(&self.keymap_overrides);
     }
 
@@ -147,7 +140,7 @@ impl<A: Application> AppRuntime<A> {
         (dirty, handled)
     }
 
-    fn dispatch_shortcut_matches_with_pointer(
+    pub(crate) fn dispatch_shortcut_matches_with_pointer(
         &mut self,
         matches: Vec<unbound_input::ShortcutMatch<CommandId>>,
         pointer_target: Option<&PointerTargetContext>,
@@ -238,7 +231,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 收集当前快捷键上下文并附带最内层的指针命中目标上下文。
-    fn collect_shortcut_contexts_with_pointer(
+    pub(crate) fn collect_shortcut_contexts_with_pointer(
         &self,
         pointer_target: Option<&PointerTargetContext>,
     ) -> Vec<String> {
@@ -273,7 +266,7 @@ impl<A: Application> AppRuntime<A> {
         })
     }
 
-    fn is_key_in_overlay_subtree(&self, key: u64, overlay_node: u64) -> bool {
+    pub(crate) fn is_key_in_overlay_subtree(&self, key: u64, overlay_node: u64) -> bool {
         if self.overlay_hit_owners.get(&key).copied() == Some(overlay_node) {
             return true;
         }
@@ -305,7 +298,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 判断当前是否应抑制指针悬停驱动的托管 Tooltip（指针按下、捕获或直接操纵拖拽期间）。
-    fn is_pointer_tooltip_suppressed(&self) -> bool {
+    pub(crate) fn is_pointer_tooltip_suppressed(&self) -> bool {
         self.router.pointer().pressed().is_some()
             || self.router.pointer().capture().is_some()
             || self.active_context_menu_slider_drag.is_some()
@@ -396,7 +389,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 消费 [`AppContext`] 中排队的左键单击误触冷却更新并同步至 [`Router`]。
-    fn sync_pointer_cooldown_from_context(&mut self) {
+    pub(crate) fn sync_pointer_cooldown_from_context(&mut self) {
         if let Some(cooldown_ms) = self.ctx.take_pending_single_click_cooldown_ms() {
             self.router.set_single_click_cooldown_ms(cooldown_ms);
         }
@@ -2220,7 +2213,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 第一级无障碍 `Click` 自动派发：托管控件状态切换、`Select` 弹层、折叠卡与 `bind_action`。
-    fn handle_a11y_click(&mut self, target: u64) -> Option<DirtyFlags> {
+    pub(crate) fn handle_a11y_click(&mut self, target: u64) -> Option<DirtyFlags> {
         match self.handle_select_option_click(target) {
             SelectOptionClickOutcome::Committed => return Some(DirtyFlags::ALL),
             SelectOptionClickOutcome::BlockedDisabled => return Some(DirtyFlags::NONE),
@@ -2603,7 +2596,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     #[must_use]
-    fn has_active_pointer_interaction(&self) -> bool {
+    pub(crate) fn has_active_pointer_interaction(&self) -> bool {
         let ptr = self.router.pointer();
         let btns = ptr.buttons();
         ptr.pressed().is_some()
@@ -2690,7 +2683,7 @@ impl<A: Application> AppRuntime<A> {
         false
     }
 
-    fn reduce_pointer(&mut self, event: PointerEvent) -> DirtyFlags {
+    pub(crate) fn reduce_pointer(&mut self, event: PointerEvent) -> DirtyFlags {
         match event {
             PointerEvent::Down {
                 target,
@@ -3740,7 +3733,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 滚轮通道冒泡边界（阻断型浮层/Portal 根或 `STOP_WHEEL_BUBBLE`；
     /// 非阻断悬浮面 `FloatingChrome` / `WindowOverlay` 除非显式声明 `STOP_WHEEL_BUBBLE`，否则不截断兄弟滚动区滚轮）。
-    fn is_wheel_boundary(&self, key: u64, id: NodeId) -> bool {
+    pub(crate) fn is_wheel_boundary(&self, key: u64, id: NodeId) -> bool {
         let stop_wheel = self
             .world
             .get(id)
@@ -3755,7 +3748,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 按节点键查询其是否构成滚轮/浮层冒泡边界。
-    fn is_key_wheel_bubble_boundary(&self, key: u64) -> bool {
+    pub(crate) fn is_key_wheel_bubble_boundary(&self, key: u64) -> bool {
         if self.is_active_context_menu_boundary(key) || self.is_active_select_popup_boundary(key) {
             return true;
         }
@@ -3792,12 +3785,12 @@ impl<A: Application> AppRuntime<A> {
 
     /// 沿 `UiWorld` 逻辑父链由内向外收集滚轮路由祖先链，遇到 `PORTAL_ROOT` / 活跃浮层 / `STOP_WHEEL_BUBBLE` 即截断，
     /// 允许穿透仅标记 `STOP_POINTER_BUBBLE` 的列表项到达同层内的祖先 `ScrollView` / `VirtualList`。
-    fn ancestors_for_wheel(&self, start_key: u64) -> Vec<u64> {
+    pub(crate) fn ancestors_for_wheel(&self, start_key: u64) -> Vec<u64> {
         self.ancestors_with_boundary(start_key, true)
     }
 
     /// 处理点击 `PathPicker` `InputDropdown` 候选/历史行的确认动作。
-    fn handle_path_picker_dropdown_click(&mut self, node: u64) -> bool {
+    pub(crate) fn handle_path_picker_dropdown_click(&mut self, node: u64) -> bool {
         let matched = self.path_picker_descs.iter().find_map(|(&root_key, desc)| {
             let dropdown_key = unbound_widgets::PathPickerDesc::dropdown_key(root_key);
             let store = self.widget_state.borrow();
@@ -3833,7 +3826,7 @@ impl<A: Application> AppRuntime<A> {
         confirmed
     }
 
-    fn handle_select_option_click(&mut self, target_key: u64) -> SelectOptionClickOutcome {
+    pub(crate) fn handle_select_option_click(&mut self, target_key: u64) -> SelectOptionClickOutcome {
         let mut hit = None;
         for popup in &self.active_select_popups {
             if let Some(pos) = popup.option_keys.iter().position(|k| *k == target_key) {

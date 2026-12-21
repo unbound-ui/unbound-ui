@@ -1,7 +1,6 @@
 //! lang-allow: 中文注释与文档
 //! `AppRuntime` 的 `overlay` 域实现。
 
-use accesskit::Toggled;
 use crate::ActiveAddressBarOverlay;
 use crate::ActiveContextMenuSliderMeta;
 use crate::ActiveSearchBoxOverlay;
@@ -24,18 +23,15 @@ use crate::resizable_popup::ResizableSpec;
 use crate::resizable_popup::ResizeHandle;
 use crate::resizable_popup::ResolvedResizeBounds;
 use crate::settings::select_popup_key;
-use crate::testing::OverlayStackAudit;
 use crate::text_copy_fallback;
 use crate::ui_state_scope::UiStateScope;
 use crate::window_content_overlay::WindowContentOverlayState;
-use rustc_hash::FxHashMap;
 use unbound_input::FocusId;
 use rustc_hash::FxHashSet;
 use unbound_abi::NodeFlags;
 use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_widgets::ControlState;
-use unbound_widgets::WidgetOutput;
 use unbound_world::NodeId;
 
 impl<A: Application> AppRuntime<A> {
@@ -51,7 +47,7 @@ impl<A: Application> AppRuntime<A> {
         self.managed_tooltip.visible_anchor()
     }
 
-    fn resolve_tooltip_anchor(&self, raw_key: Option<u64>) -> Option<u64> {
+    pub(crate) fn resolve_tooltip_anchor(&self, raw_key: Option<u64>) -> Option<u64> {
         let key = raw_key?;
         if self.managed_tooltip.registered_anchors.contains_key(&key) {
             return Some(key);
@@ -64,7 +60,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 解析命中节点所属最顶层可见浮层的 `(overlay_node, kind, effective_z)`。
-    fn resolve_node_overlay_info(
+    pub(crate) fn resolve_node_overlay_info(
         &self,
         node: u64,
     ) -> Option<(u64, unbound_widgets::overlay::OverlayKind, u16)> {
@@ -87,13 +83,13 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 判断节点是否位于 `OverlayKind::Toast` 非阻断浮层子树内。
-    fn is_node_in_toast_overlay(&self, node: u64) -> bool {
+    pub(crate) fn is_node_in_toast_overlay(&self, node: u64) -> bool {
         self.resolve_node_overlay_info(node)
             .is_some_and(|(_, kind, _)| kind == unbound_widgets::overlay::OverlayKind::Toast)
     }
 
     /// 判断目标控件（及其自属浮层键）是否被更高 Z 序的非 Toast 浮层遮挡。
-    fn is_occluded_by_higher_non_toast_overlay(
+    pub(crate) fn is_occluded_by_higher_non_toast_overlay(
         &self,
         top_hit_overlay: Option<(u64, unbound_widgets::overlay::OverlayKind, u16)>,
         control_key: u64,
@@ -223,11 +219,11 @@ impl<A: Application> AppRuntime<A> {
             })
     }
 
-    fn has_tooltip_blocking_overlay(&self) -> bool {
+    pub(crate) fn has_tooltip_blocking_overlay(&self) -> bool {
         self.has_tooltip_blocking_overlay_for_anchor(self.managed_tooltip.active_anchor)
     }
 
-    fn dismiss_managed_tooltip(&mut self, suppress_focus: bool) -> bool {
+    pub(crate) fn dismiss_managed_tooltip(&mut self, suppress_focus: bool) -> bool {
         let now_ms = self.now_ms();
         if suppress_focus && self.managed_tooltip.source == Some(TooltipTriggerSource::Keyboard) {
             self.managed_tooltip.suppressed_focus_anchor = self.managed_tooltip.active_anchor;
@@ -240,7 +236,7 @@ impl<A: Application> AppRuntime<A> {
         changed
     }
 
-    fn reconcile_managed_tooltip_after_view(&mut self) {
+    pub(crate) fn reconcile_managed_tooltip_after_view(&mut self) {
         let now_ms = self.now_ms();
         if !self.ctx.window_focused || self.has_tooltip_blocking_overlay() {
             let _ = self.managed_tooltip.hide(&mut self.timers, now_ms);
@@ -258,7 +254,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 判断指定节点是否归属于非阻断浮层（`FloatingChrome` / `WindowOverlay` / `Tooltip` / `Toast`）子树。
-    fn is_node_in_non_blocking_overlay(&self, node: u64) -> bool {
+    pub(crate) fn is_node_in_non_blocking_overlay(&self, node: u64) -> bool {
         self.overlays.stack().entries().iter().any(|entry| {
             entry.kind.is_non_blocking()
                 && (entry.node == node || self.is_key_in_overlay_subtree(node, entry.node))
@@ -374,7 +370,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 判断节点 `node_key` 是否位于指定浮层 `overlay_key` 的子树（或显式焦点作用域）内。
-    fn is_node_descendant_of_overlay(&self, node_key: u64, overlay_key: u64) -> bool {
+    pub(crate) fn is_node_descendant_of_overlay(&self, node_key: u64, overlay_key: u64) -> bool {
         if node_key == overlay_key {
             return true;
         }
@@ -443,7 +439,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 查找命中节点是否属于某个已声明的可缩放标准模态框的边/角手柄。
-    fn find_resizable_modal_handle(&self, target: u64) -> Option<(usize, ResizeHandle)> {
+    pub(crate) fn find_resizable_modal_handle(&self, target: u64) -> Option<(usize, ResizeHandle)> {
         for (idx, modal) in self.registered_resizable_modals.iter().enumerate().rev() {
             for &(handle, handle_key) in &modal.handles {
                 if handle_key == target {
@@ -455,7 +451,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 在 `OverlayManager::handle_escape` 退栈指定浮层后，同步清理运行时托管状态并派发关闭回执。
-    fn finalize_escape_dismissed_overlay(
+    pub(crate) fn finalize_escape_dismissed_overlay(
         &mut self,
         node: u64,
         mut flags: DirtyFlags,
@@ -571,7 +567,7 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
-    fn try_open_panel_stack_context_menu(&mut self, node: u64, pos: Vec2) -> bool {
+    pub(crate) fn try_open_panel_stack_context_menu(&mut self, node: u64, pos: Vec2) -> bool {
         let active_keys: Vec<u64> = self.active_panel_stacks.borrow().clone();
         if active_keys.is_empty() {
             return false;
@@ -652,7 +648,7 @@ impl<A: Application> AppRuntime<A> {
         ps.context_menu.patch_items(token, rebuilt)
     }
 
-    fn try_handle_panel_stack_context_menu_action(&mut self, menu: u64, path: &[usize]) -> bool {
+    pub(crate) fn try_handle_panel_stack_context_menu_action(&mut self, menu: u64, path: &[usize]) -> bool {
         let active_keys: Vec<u64> = self.active_panel_stacks.borrow().clone();
         if active_keys.is_empty() {
             return false;
@@ -736,7 +732,7 @@ impl<A: Application> AppRuntime<A> {
         absorbed_builtin
     }
 
-    fn try_dismiss_panel_stack_context_menu(&mut self, node: u64) -> bool {
+    pub(crate) fn try_dismiss_panel_stack_context_menu(&mut self, node: u64) -> bool {
         let active_keys: Vec<u64> = self.active_panel_stacks.borrow().clone();
         if active_keys.is_empty() {
             return false;
@@ -771,7 +767,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 在视图构建完成后同步 [`OverlayManager`] 锚点裁剪、按浮层 Z 序重排延迟控件，
     /// 并对因锚点消失被裁剪的浮层统一派发 [`AppEvent::OverlayDismissed`]。
-    fn finalize_declared_overlays(
+    pub(crate) fn finalize_declared_overlays(
         &mut self,
         declared_overlays: &FxHashSet<u64>,
         overlay_pending_ranges: &[(u64, NodeId, usize, usize)],
@@ -933,7 +929,7 @@ impl<A: Application> AppRuntime<A> {
     /// 追踪活跃地址栏的一级下拉与二级快捷键悬停浮层几何，并返回需登记到 [`OverlayManager`] 的活跃浮层键，
     /// 保持 `layout_pending` 栈帧紧凑。
     #[inline(never)]
-    fn track_address_bar_overlay(
+    pub(crate) fn track_address_bar_overlay(
         address_bar_hover_popovers: &mut rustc_hash::FxHashMap<
             u64,
             unbound_widgets::NestedHoverPopoverState,
@@ -1082,7 +1078,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 独立栈帧发射地址栏外框与带真实文本塑形的下拉 Footer / 二级快捷键浮层，避免撑大 `layout_pending` 栈帧。
     #[inline(never)]
-    fn emit_address_bar_chrome_shaped(
+    pub(crate) fn emit_address_bar_chrome_shaped(
         bar_key: u64,
         desc: &unbound_widgets::AddressBarDesc,
         effective_state: &unbound_widgets::AddressBarState,
@@ -1219,7 +1215,7 @@ impl<A: Application> AppRuntime<A> {
         self.search_box_hover_popovers.get(&box_key).copied()
     }
 
-    fn resolve_resizable_flyout_handle(
+    pub(crate) fn resolve_resizable_flyout_handle(
         &self,
         node_key: u64,
     ) -> Option<(u64, ResizeHandle, ResizableSpec, Rect, ResolvedResizeBounds)> {
@@ -1239,7 +1235,7 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
-    fn try_drag_active_flyout_resize(&mut self, position: Vec2) -> Option<DirtyFlags> {
+    pub(crate) fn try_drag_active_flyout_resize(&mut self, position: Vec2) -> Option<DirtyFlags> {
         let drag = self.active_flyout_resize_drag.as_mut()?;
         if let Some(active) = self.popup_resize_session.active()
             && (position - active.start_pointer).length_squared() > 1e-4
@@ -1252,7 +1248,7 @@ impl<A: Application> AppRuntime<A> {
         Some(dirty)
     }
 
-    fn try_drag_active_modal_resize(&mut self, position: Vec2) -> Option<DirtyFlags> {
+    pub(crate) fn try_drag_active_modal_resize(&mut self, position: Vec2) -> Option<DirtyFlags> {
         if !self.active_modal_resize_drag || !self.popup_resize_session.is_dragging() {
             return None;
         }
@@ -1268,7 +1264,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 判断节点键是否属于当前活跃上下文菜单的归属根、级联面板、页脚触发键或快捷键悬停弹窗边界。
-    fn is_active_context_menu_boundary(&self, key: u64) -> bool {
+    pub(crate) fn is_active_context_menu_boundary(&self, key: u64) -> bool {
         self.active_context_menus.iter().any(|menu| {
             menu.owner_key == key
                 || menu.levels.iter().any(|level| level.panel_key == key)
@@ -1282,7 +1278,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 判断节点键是否属于当前活跃或刚关闭的 `Select` 弹层边界。
-    fn is_active_select_popup_boundary(&self, key: u64) -> bool {
+    pub(crate) fn is_active_select_popup_boundary(&self, key: u64) -> bool {
         self.dismissed_select_popups.contains(&key)
             || self
                 .active_select_popups
@@ -1291,14 +1287,14 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 判断目标节点键是否命中活跃上下文菜单项或菜单面板。
-    fn is_context_menu_target(&self, target: u64) -> bool {
+    pub(crate) fn is_context_menu_target(&self, target: u64) -> bool {
         self.resolve_context_menu_item_path(target).is_some()
             || self.resolve_context_menu_quick_action(target).is_some()
             || self.is_active_context_menu_boundary(target)
     }
 
     /// 判断目标节点键是否命中活跃或刚关闭的 `Select` 弹层或选项节点。
-    fn is_select_popup_target(&self, target: u64) -> bool {
+    pub(crate) fn is_select_popup_target(&self, target: u64) -> bool {
         self.is_active_select_popup_boundary(target)
             || self
                 .active_select_popups
@@ -1310,7 +1306,7 @@ impl<A: Application> AppRuntime<A> {
     ///
     /// 边界由 [`NodeFlags::PORTAL_ROOT`]、[`NodeFlags::STOP_POINTER_BUBBLE`]、浮层管理器、
     /// 活跃上下文菜单与 `Select` 弹层显式声明；`z_index` 只管绘制深度，不再参与判定。
-    fn is_overlay_or_portal_root(&self, key: u64, id: NodeId) -> bool {
+    pub(crate) fn is_overlay_or_portal_root(&self, key: u64, id: NodeId) -> bool {
         if self.overlays.stack().contains(key)
             || self.is_active_context_menu_boundary(key)
             || self.is_active_select_popup_boundary(key)
@@ -1363,7 +1359,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 将命中的顶部快捷操作按钮热区反解为所属上下文菜单的用户键与语义标识。
-    fn resolve_context_menu_quick_action(
+    pub(crate) fn resolve_context_menu_quick_action(
         &self,
         target: u64,
     ) -> Option<(u64, unbound_widgets::MenuItemId)> {
@@ -1381,7 +1377,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 将命中的子热区键反解为所属上下文菜单的用户键、会话令牌、完整项路径、子菜单标记、保活标记、懒加载标记及语义标识。
     #[expect(clippy::type_complexity)]
-    fn resolve_context_menu_item_path(
+    pub(crate) fn resolve_context_menu_item_path(
         &self,
         target: u64,
     ) -> Option<(
@@ -1419,7 +1415,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 悬停上下文菜单项时同步级联子菜单展开路径：
     /// 悬停带子菜单的项自动展开对应子菜单（懒加载项自动派发去重展开事件）；悬停同级无子菜单项或快捷栏自动收起旧子菜单。
-    fn update_context_menu_hover(&mut self, hovered: Option<u64>) -> DirtyFlags {
+    pub(crate) fn update_context_menu_hover(&mut self, hovered: Option<u64>) -> DirtyFlags {
         let Some(target) = hovered else {
             return DirtyFlags::NONE;
         };
@@ -1494,7 +1490,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 将命中的菜单项子热区反解为可用嵌入式滑块的归属菜单键、索引路径与轨道规格快照。
-    fn resolve_context_menu_slider(
+    pub(crate) fn resolve_context_menu_slider(
         &self,
         target: u64,
     ) -> Option<(u64, Vec<usize>, ActiveContextMenuSliderMeta)> {
@@ -1517,7 +1513,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 原地同步本帧菜单快照中的滑块当前值，确保同一帧连续按键步进不会读到陈旧数值。
-    fn update_active_context_menu_slider_value(
+    pub(crate) fn update_active_context_menu_slider_value(
         &mut self,
         menu_owner_key: u64,
         path: &[usize],
@@ -1544,7 +1540,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 在嵌入式滑块指针捕获拖拽期间，将当前指针位置映射为步进量化值并在变化时派发 `committed: false`。
-    fn try_drag_active_context_menu_slider(&mut self, position: Vec2) -> Option<DirtyFlags> {
+    pub(crate) fn try_drag_active_context_menu_slider(&mut self, position: Vec2) -> Option<DirtyFlags> {
         let drag = self.active_context_menu_slider_drag.as_mut()?;
         let next_value = drag.spec.value_from_track_x(drag.track_rect, position.x);
         if (next_value - drag.last_value).abs() <= f32::EPSILON {
@@ -1702,7 +1698,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 同步当前活跃浮层的节点集合与区域矩形快照至 `self.ctx`。
-    fn sync_overlay_context(&mut self) {
+    pub(crate) fn sync_overlay_context(&mut self) {
         let _ = self.sync_modal_stack_press_guard();
         let mut nodes = core::mem::take(&mut *self.ctx.overlay_nodes.borrow_mut());
         nodes.clear();

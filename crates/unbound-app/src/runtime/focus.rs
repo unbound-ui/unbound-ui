@@ -106,7 +106,7 @@ impl<A: Application> AppRuntime<A> {
         false
     }
 
-    fn update_managed_tooltip_focus(&mut self) -> bool {
+    pub(crate) fn update_managed_tooltip_focus(&mut self) -> bool {
         let raw_focus = self
             .ctx
             .focused_raw()
@@ -153,7 +153,7 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    fn collect_timer_requests(&mut self) {
+    pub(crate) fn collect_timer_requests(&mut self) {
         let (requests, cancels) = self.ctx.take_timer_requests();
         let now = self.now_ms();
         for request in requests {
@@ -405,7 +405,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 计算运行时活节点经全部祖先 `SCROLL` / `CLIP` 视口与窗口视口逐级裁剪后的可见矩形。
-    fn runtime_widget_clipped_rect(&self, effective_key: u64) -> Option<Rect> {
+    pub(crate) fn runtime_widget_clipped_rect(&self, effective_key: u64) -> Option<Rect> {
         let node_id = self.node_keys.get(&effective_key).copied()?;
         let node = self.world.get(node_id)?;
         let mut rect = node.world_rect;
@@ -505,7 +505,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 当键盘焦点（或顶层上下文菜单高亮行）位于可用嵌入式滑块行时，按 `direction`（`-1`/`+1`）步进并提交。
-    fn try_step_focused_context_menu_slider(&mut self, direction: i32) -> Option<DirtyFlags> {
+    pub(crate) fn try_step_focused_context_menu_slider(&mut self, direction: i32) -> Option<DirtyFlags> {
         let resolved = self
             .ctx
             .focused_raw()
@@ -541,7 +541,7 @@ impl<A: Application> AppRuntime<A> {
         Some(dirty)
     }
 
-    fn reconcile_focus_tree(&mut self) -> bool {
+    pub(crate) fn reconcile_focus_tree(&mut self) -> bool {
         let auto_focus_scopes = core::mem::take(&mut self.pending_flyout_auto_focus_scopes);
         if let Some((key, cause)) = self.pending_focus_request.take() {
             self.focus.request_focus(FocusId::new(key), cause);
@@ -714,7 +714,7 @@ impl<A: Application> AppRuntime<A> {
         outcome.dirty
     }
 
-    fn sync_focus_context(&mut self) {
+    pub(crate) fn sync_focus_context(&mut self) {
         if let Some(policy) = self.ctx.take_pending_focus_visual_policy() {
             self.focus.set_visual_policy(policy);
         }
@@ -852,19 +852,19 @@ mod tests {
 
     #[test]
     fn reconcile_unmounted_and_disabled_auto_blurs_and_preserves_scope_memory() {
-        let scope = ScopeId::new(10);
+        let scope = ScopeId::from_raw(10);
         let input_a = FocusId::new(101);
         let input_b = FocusId::new(102);
 
         let mut tree = FocusTree::default();
-        tree.push_scope(FocusScope::new(scope));
+        tree.begin_scope(FocusScope::new(scope));
         tree.push_node(
             FocusNode::new(input_a).with_text_input(TextInputMode::active(true)),
         );
         tree.push_node(
             FocusNode::new(input_b).with_text_input(TextInputMode::active(true)),
         );
-        tree.pop_scope();
+        tree.end_scope();
 
         let mut manager = FocusManager::default();
         let fc = manager
@@ -875,11 +875,11 @@ mod tests {
 
         // 模拟虚拟列表临时回收或跨标签隐藏：input_a 从新焦点树消失，仅 input_b 存活。
         let mut next_tree = FocusTree::default();
-        next_tree.push_scope(FocusScope::new(scope));
+        next_tree.begin_scope(FocusScope::new(scope));
         next_tree.push_node(
             FocusNode::new(input_b).with_text_input(TextInputMode::active(true)),
         );
-        next_tree.pop_scope();
+        next_tree.end_scope();
 
         let fallback = manager
             .reconcile(&next_tree)
@@ -897,7 +897,7 @@ mod tests {
     fn ime_preedit_is_cancelled_before_blur_without_leaking_to_next_input() {
         let desc = TextInputDesc::new(Rect::new(0.0, 0.0, 160.0, 32.0));
         let mut source = TextEditState::with_text("hello ");
-        let mut target = TextEditState::with_text("world");
+        let target = TextEditState::with_text("world");
 
         let _ = reduce_text_input(
             &desc,

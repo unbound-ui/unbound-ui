@@ -49,10 +49,6 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use unbound_anim::MotionPolicy;
-use unbound_devtools::DevToolsLayoutSnapshot;
-use unbound_devtools::DevToolsPolicy;
-use unbound_gpu::ViewportId;
 use unbound_input::CursorKind;
 use unbound_input::{FocusCause, FocusId, FocusVisualPolicy, ScopeId};
 use crate::scale_osd;
@@ -61,12 +57,10 @@ use unbound_platform::ClipboardProvider;
 use unbound_platform::WindowBackdropMaterial;
 use unbound_math::Rect;
 use unbound_math::Vec2;
-use unbound_theme::LoadingFeedbackPolicy;
 use unbound_theme::ThemeKind;
 use unbound_widgets::PerformanceMonitorCorner;
 use unbound_widgets::PerformanceSnapshot;
 use unbound_workspace::ActiveDragKind;
-use unbound_workspace::DragGuardConfig;
 use unbound_workspace::GlobalDragState;
 
 pub struct AppContext {

@@ -32,12 +32,10 @@ use crate::compute_alert_measure_fingerprint;
 use crate::compute_text_measure_fingerprint;
 use crate::compute_title_bar_safe_insets;
 use crate::compute_zoom_measure_fingerprint;
-use crate::flyout::FrameExclusionZoneDecl;
 use crate::form::FormBindingStore;
 use crate::i18n::I18nBundle;
 use crate::i18n::LayoutDirection;
 use crate::i18n::Locale;
-use crate::icon_motion::IconMotionController;
 use crate::key_scope::KeyScope;
 use crate::layout_transition::LayoutTransitionConfig;
 use crate::layout_transition::OverlayFlipOptions;
@@ -49,7 +47,6 @@ use crate::resizable_popup::PopupResizeSession;
 use crate::scheduler::TimerQueue;
 use crate::scheduler::TimerToken;
 use crate::state_store::WidgetStateStore;
-use crate::text_copy_fallback::FrameTextArena;
 use crate::layout_pending;
 use crate::dialogs;
 use crate::text_copy_fallback;
@@ -65,18 +62,12 @@ use std::time::Duration;
 use unbound_a11y::SemanticIntent;
 use unbound_a11y::SemanticRegion;
 use unbound_abi::Dim;
-use unbound_abi::DimUnit;
 use unbound_abi::Edges;
-use unbound_abi::FillColor;
 use unbound_abi::NodeFlags;
 use unbound_abi::RawNodeDesc;
-use unbound_anim::LayoutEnterHint;
-use unbound_anim::MotionPolicy;
-use unbound_gpu::ViewportId;
 use unbound_gpu::atlas::AtlasUpload;
 use unbound_gpu::data::BlendMode;
 use unbound_gpu::data::GpuPrimitiveInstance;
-use unbound_gpu::data::GpuTransform;
 use unbound_gpu::data::PrimFlags;
 use unbound_gpu::data::PrimType;
 use unbound_gpu::data::SubElement;
@@ -88,20 +79,12 @@ use unbound_input::KeymapOverrides;
 use unbound_input::PointerTargetContext;
 use unbound_math::Rect;
 use unbound_math::Vec2;
-use unbound_text::GlyphCache;
-use unbound_text::TextEngine;
 use unbound_text::TextStyle;
-use unbound_theme::LoadingFeedbackPolicy;
 use unbound_theme::ThemeKind;
 use unbound_widgets::CanvasTileDraw;
-use unbound_widgets::CheckerboardDesc;
 use unbound_widgets::ControlState;
 use unbound_widgets::Draw2dCommand;
-use unbound_widgets::GradientSurfaceDesc;
 use unbound_widgets::SceneCollector;
-use unbound_widgets::SkeletonState;
-use unbound_widgets::SpinnerState;
-use unbound_widgets::TilingMode;
 use unbound_widgets::WidgetOutput;
 use unbound_widgets::alert::AlertDesc;
 use unbound_widgets::badge::BadgeDesc;
@@ -1264,7 +1247,7 @@ pub(crate) type CustomLayoutEmitFn = dyn FnMut(
 pub struct CustomLayoutEmitter(Rc<RefCell<CustomLayoutEmitFn>>);
 
 impl CustomLayoutEmitter {
-    fn new(
+    pub(crate) fn new(
         emit: impl FnMut(
             &CustomLayoutEmitContext,
             &mut unbound_widgets::TextCtx<'_>,
@@ -1920,11 +1903,11 @@ pub(crate) struct ManagedTooltipState {
 impl ManagedTooltipState {
     const WARMUP_MS: u64 = unbound_widgets::TOOLTIP_WARMUP_MS as u64;
 
-    fn visible_anchor(&self) -> Option<u64> {
+    pub(crate) fn visible_anchor(&self) -> Option<u64> {
         self.visible.then_some(self.active_anchor).flatten()
     }
 
-    fn in_warmup(&self, now_ms: u64) -> bool {
+    pub(crate) fn in_warmup(&self, now_ms: u64) -> bool {
         if self.visible {
             return true;
         }
@@ -1932,13 +1915,13 @@ impl ManagedTooltipState {
             .is_some_and(|t| now_ms >= t && now_ms.saturating_sub(t) <= Self::WARMUP_MS)
     }
 
-    fn cancel_timer(&mut self, timers: &mut TimerQueue) {
+    pub(crate) fn cancel_timer(&mut self, timers: &mut TimerQueue) {
         if let Some(token) = self.pending_timer.take() {
             timers.cancel(token);
         }
     }
 
-    fn hide(&mut self, timers: &mut TimerQueue, now_ms: u64) -> bool {
+    pub(crate) fn hide(&mut self, timers: &mut TimerQueue, now_ms: u64) -> bool {
         self.cancel_timer(timers);
         let was_visible = self.visible;
         if was_visible {
@@ -1950,7 +1933,7 @@ impl ManagedTooltipState {
         was_visible
     }
 
-    fn on_timer(&mut self, token: TimerToken) -> bool {
+    pub(crate) fn on_timer(&mut self, token: TimerToken) -> bool {
         if self.pending_timer == Some(token) {
             self.pending_timer = None;
             if self.active_anchor.is_some() {

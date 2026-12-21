@@ -56,9 +56,6 @@ use crate::content_transition::LoadingScopeState;
 use crate::content_transition::SkeletonBoxWidget;
 use crate::content_transition::SkeletonPresetWidget;
 use crate::content_transition::SpinnerWidget;
-use crate::crash::RuntimeFaultKind;
-use crate::crash::record_breadcrumb;
-use crate::crash::report_runtime_fault;
 use crate::cursor_kind_from_node_icon;
 use crate::dialogs::StandardModal;
 use crate::dialogs::command_palette_input_key;
@@ -96,7 +93,6 @@ use crate::panel_stack::panel_stack_item_key;
 use crate::panel_stack::panel_stack_live_region_key;
 use crate::panel_stack::panel_stack_scroll_key;
 use crate::panel_stack::panel_stack_splitter_key;
-use crate::path_picker_dialog::PathPickerDialogOptions;
 use crate::persistence::PersistedPanelStackState;
 use crate::presence::DynamicSplitPaneEntry;
 use crate::presence::DynamicSplitPanesConfig;
@@ -126,16 +122,11 @@ use unbound_a11y::SemanticIntent;
 use unbound_a11y::SemanticRegion;
 use unbound_abi::Dim;
 use unbound_abi::DimUnit;
-use unbound_abi::Edges;
-use unbound_abi::FillColor;
 use unbound_abi::LayerTier;
 use unbound_abi::NodeFlags;
 use unbound_abi::PORTAL_Z_BASE;
 use unbound_abi::RawNodeDesc;
-use unbound_anim::LayoutEnterHint;
 use unbound_anim::LayoutTransitionAxis;
-use unbound_anim::MotionCategory;
-use unbound_anim::MotionPolicy;
 use unbound_gpu::atlas::AtlasUpload;
 use unbound_input::CursorKind;
 use unbound_input::{FocusCause, FocusId, FocusScope, ScopeId};
@@ -149,26 +140,13 @@ use unbound_theme::ThemeKind;
 use unbound_widgets::BackdropRequest;
 use unbound_widgets::CanvasTileDraw;
 use unbound_widgets::CanvasTileLayerDesc;
-use unbound_widgets::CheckerboardDesc;
 use unbound_widgets::ControlState;
 use unbound_widgets::Draw2dCommand;
 use unbound_widgets::Draw2dListDesc;
-use unbound_widgets::GradientSurfaceDesc;
-use unbound_widgets::LoadingGateState;
-use unbound_widgets::LoadingPlaceholder;
-use unbound_widgets::LoadingTierPolicy;
-use unbound_widgets::LoadingVisualStrategy;
-use unbound_widgets::PerfStatusBarItemDesc;
-use unbound_widgets::PerformanceMonitorDesc;
 use unbound_widgets::SceneCollector;
-use unbound_widgets::SkeletonDesc;
-use unbound_widgets::SkeletonPreset;
-use unbound_widgets::SpinnerDesc;
 use unbound_widgets::WidgetOutput;
 use unbound_widgets::badge::BadgeDesc;
 use unbound_widgets::button::ButtonDesc;
-use unbound_widgets::checkbox::CheckboxDesc;
-use unbound_widgets::divider::DividerDesc;
 use unbound_widgets::slider::SliderDesc;
 use unbound_widgets::switch::SwitchDesc;
 use unbound_workspace::GlobalDragState;
@@ -1010,7 +988,7 @@ impl<'a> ViewBuilder<'a> {
         }
     }
 
-    fn reconcile_node(
+    pub(crate) fn reconcile_node(
         &mut self,
         key: u64,
         mut desc: RawNodeDesc,
@@ -1182,7 +1160,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// `container` 的非泛型类型擦除内核，避免数千处容器闭包调用点触发单态化编译内存爆炸。
-    fn container_dyn(
+    pub(crate) fn container_dyn(
         &mut self,
         key: u64,
         desc: RawNodeDesc,
@@ -2064,7 +2042,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 计算节点在当前上下文中的有效绘制基准深度（兼容 Portal 提权）。
-    fn resolved_node_z_base(&self, desc: &RawNodeDesc) -> u16 {
+    pub(crate) fn resolved_node_z_base(&self, desc: &RawNodeDesc) -> u16 {
         if desc.z_index >= PORTAL_Z_BASE {
             u16::try_from(desc.z_index)
                 .unwrap_or(u16::MAX)
@@ -2078,7 +2056,7 @@ impl<'a> ViewBuilder<'a> {
     ///
     /// 供 `container_dyn`、`widget` 与 `add_with_layout` 共享调用，确保容器与全部声明式叶子控件
     /// 均遵守纯外扩同心圆角、逃逸自身 `ClipScopeEnd` 且继承祖先滚动视口裁剪的统一契约。
-    fn emit_node_outline_if_visible(
+    pub(crate) fn emit_node_outline_if_visible(
         &mut self,
         effective_key: u64,
         node: NodeId,
@@ -3622,7 +3600,7 @@ impl<'a> ViewBuilder<'a> {
     /// 相对 Z 保底下限，从框架层杜绝带填充色或 `NodeFlags::INTERACTIVE` 的祖先容器反杀
     /// 子 `CustomViewport`；同时将其绝对深度封顶于所属 `LayerTier` 上界之内（预留 1 档给
     /// 视口边框图元 `z + 1`），严禁跨带越界压过更高层级。
-    fn effective_custom_viewport_z(&self, requested_z: u16) -> u16 {
+    pub(crate) fn effective_custom_viewport_z(&self, requested_z: u16) -> u16 {
         let base_depth_z = container_depth_z_offset(self.z_base, self.depth);
         let min_rel_z = base_depth_z.saturating_add(1);
         let band_max = z_band_for_base(self.z_base).max();
@@ -6106,7 +6084,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 渲染单个内容页面（自动协同 `LoadingGateState` 防闪烁门控、`SkeletonPreset` 与 `Spinner` 回退）。
-    fn emit_content_page_with_loading(
+    pub(crate) fn emit_content_page_with_loading(
         &mut self,
         page_id: u64,
         desc: &ContentTransitionHostDesc,

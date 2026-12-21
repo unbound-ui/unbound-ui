@@ -274,7 +274,7 @@ mod tests {
 
     #[test]
     fn sequential_keys_are_deterministic_and_distinct_from_child_keys() {
-        let mut run = || {
+        let run = || {
             let mut scope = KeyScope::root();
             let mut stack = Vec::new();
             let mut root_seq = 0_u64;

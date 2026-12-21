@@ -4,7 +4,6 @@
 use crate::ViewBuilder;
 use crate::WidgetSpec;
 use crate::mix_key;
-use unbound_abi::Edges;
 use unbound_abi::RawNodeDesc;
 use unbound_world::NodeId;
 

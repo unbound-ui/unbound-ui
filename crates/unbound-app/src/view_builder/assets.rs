@@ -8,7 +8,6 @@ use crate::assets::AssetHub;
 use crate::assets::ExternalTextureHandle;
 use unbound_abi::Dim;
 use unbound_abi::RawNodeDesc;
-use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_widgets::ControlState;

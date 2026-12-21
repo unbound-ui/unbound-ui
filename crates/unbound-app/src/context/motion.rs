@@ -2,7 +2,6 @@
 //! `AppContext` 的 `motion` 域方法实现。
 
 use crate::AppContext;
-use unbound_anim::MotionPolicy;
 
 impl AppContext {
     /// 请求持续推进一帧过渡动画；通过内部可变性支持在只读 `draw(&self, ...)` 中零破坏调用（ADR-0107）。

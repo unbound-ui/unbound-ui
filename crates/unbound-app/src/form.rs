@@ -496,7 +496,7 @@ mod tests {
     #[test]
     fn initial_mount_emits_zero_reverse_events() {
         let mut store = FormBindingStore::new();
-        let mut model = TestModel::default();
+        let model = TestModel::default();
         let text_key = 10_u64;
         let slider_key = 11_u64;
         let switch_key = 12_u64;
