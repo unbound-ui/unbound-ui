@@ -520,6 +520,10 @@ pub struct SettingsViewState {
     pub active_module: SettingsModuleId,
     /// 当前模块下的面包屑钻入子页面栈（栈顶为当前子页面）。
     pub subpage_stack: Vec<String>,
+    /// 与 `subpage_stack` 同步维护的来源钻入卡焦点键栈（返回父页时自动恢复焦点）。
+    pub subpage_return_focus_stack: Vec<Option<u64>>,
+    /// 二级钻入子页返回父页后待恢复焦点的来源钻入卡节点键。
+    pub pending_subpage_return_focus_key: Option<u64>,
     /// 全局搜索框当前输入文本。
     pub search_query: String,
     /// 搜索联想结果浮层是否展开。
@@ -683,6 +687,8 @@ impl Default for SettingsViewState {
         Self {
             active_module: initial_module,
             subpage_stack: Vec::new(),
+            subpage_return_focus_stack: Vec::new(),
+            pending_subpage_return_focus_key: None,
             search_query: String::new(),
             search_dropdown_open: false,
             search_highlighted_index: None,
@@ -906,6 +912,15 @@ impl SettingsViewState {
     /// 向当前模块的面包屑栈压入子页面（忽略空白字符串，且不重复压入相同栈顶）；
     /// 页面转场由 `content_transition_host` 基于路由 `active_page_id` 自动托管。
     pub fn push_subpage(&mut self, subpage_id: impl Into<String>) {
+        self.push_subpage_with_focus(subpage_id, None);
+    }
+
+    /// 向当前模块的面包屑栈压入子页面，并记录来源钻入卡节点键以便返回父页时自动恢复键盘焦点。
+    pub fn push_subpage_with_focus(
+        &mut self,
+        subpage_id: impl Into<String>,
+        origin_focus_key: Option<u64>,
+    ) {
         let id = subpage_id.into();
         let trimmed = id.trim();
         if trimmed.is_empty() {
@@ -915,13 +930,20 @@ impl SettingsViewState {
             return;
         }
         self.subpage_stack.push(trimmed.to_owned());
+        self.subpage_return_focus_stack.push(origin_focus_key);
+        self.pending_subpage_return_focus_key = None;
         let new_route = self.current_route_id();
         self.dismiss_pulse_if_route_changed(new_route);
     }
 
     /// 弹出当前最深层子页面并返回其标识；若已处于模块顶层则返回 `None`。
+    /// 若该层记录了来源钻入卡节点键，自动写入 `pending_subpage_return_focus_key` 供父页恢复焦点。
     pub fn pop_subpage(&mut self) -> Option<String> {
         let popped = self.subpage_stack.pop()?;
+        let return_focus = self.subpage_return_focus_stack.pop().flatten();
+        if return_focus.is_some() {
+            self.pending_subpage_return_focus_key = return_focus;
+        }
         let new_route = self.current_route_id();
         self.dismiss_pulse_if_route_changed(new_route);
         Some(popped)
@@ -940,7 +962,16 @@ impl SettingsViewState {
         if segment_index >= self.subpage_stack.len() {
             return false;
         }
+        let return_focus = self
+            .subpage_return_focus_stack
+            .get(segment_index)
+            .copied()
+            .flatten();
         self.subpage_stack.truncate(segment_index);
+        self.subpage_return_focus_stack.truncate(segment_index);
+        if return_focus.is_some() {
+            self.pending_subpage_return_focus_key = return_focus;
+        }
         let new_route = self.current_route_id();
         self.dismiss_pulse_if_route_changed(new_route);
         true
@@ -960,9 +991,12 @@ impl SettingsViewState {
 
         self.active_module = target_module;
         self.subpage_stack.clear();
+        self.subpage_return_focus_stack.clear();
+        self.pending_subpage_return_focus_key = None;
         self.nav_drawer_open = false;
         if let Some(subpage) = target_subpage {
             self.subpage_stack.push(subpage);
+            self.subpage_return_focus_stack.push(None);
         }
         let new_route = self.current_route_id();
         if new_route != prev_route {
