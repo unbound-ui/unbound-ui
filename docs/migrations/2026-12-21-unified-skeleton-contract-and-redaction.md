@@ -8,7 +8,7 @@ adrs:
   - ADR-0110
   - ADR-0115
   - ADR-0165
-  - ADR-0166
+  - ADR-0167
 summary: 统一双轨骨架屏架构与契约收口：SkeletonPreset 新增 Table/Tree/PropertyGrid；UiWidget 新增带默认 AutoRedact 的 const SKELETON_CONTRACT；新增 SkeletonDerivable 与 12 个核心集合/列头 Desc 全量实现；unbound-app 新增无默认 SkeletonPolicy<S>；SceneCollector 新增 RedactionMode 与 Span Coalescing；ViewBuilder 暴露 redacted_skeleton_scope；接入 check_skeleton_contract.py 静态门禁。
 verification:
   - python3 scripts/check_skeleton_contract.py --self-test
@@ -19,14 +19,14 @@ verification:
 
 ## 变更摘要
 
-本次迁移账本汇总工单 `#2622`–`#2625`（ADR-0166）引入的双轨骨架屏架构与契约门禁：
+本次迁移账本汇总工单 `#2622`–`#2625`（ADR-0167）引入的双轨骨架屏架构与契约门禁：
 
 | 工单 | 领域 | 变更类型 | 核心变化 |
 | :--- | :--- | :--- | :--- |
 | `#2622` | 核心类型与预设 | `new-system` | `SkeletonPreset` 新增 `Table` / `Tree` / `PropertyGrid`；新增 `SkeletonContract`、`SkeletonDerivable`、`SkeletonViewport`、`SkeletonColumnSpec`、`ColumnSkeletonHint`；`UiWidget` 新增带默认值 `const SKELETON_CONTRACT = SkeletonContract::AutoRedact`；`unbound-app` 新增无默认值 `SkeletonPolicy<S>`。 |
 | `#2623` | 全量集合推导实现 | `feat` | 全部 12 个核心集合/列头 Desc（`ColumnHeaderBarDesc`、`TableDesc`、`DataGridDesc`、`TreeViewDesc`、`ListBoxDesc`、`VirtualGridDesc`、`VirtualMasonryDesc`、`DagTableDesc`、`PropertyGridDesc`、`TreeTableDesc`、`GenericDataTableDesc`、`ExcelColumnFilterTableDesc`）全量实现 `SkeletonDerivable`（零豁免）。 |
 | `#2624` | 红框投影轨道 | `new-system` | `SceneCollector` 新增 `RedactionMode` 与 `with_redaction`（剥离交互/语义/焦点、同行 `Glyph` Span Coalescing、动效降级与统一扫光波前）；`ViewBuilder` 暴露 `redacted_skeleton_scope`。 |
-| `#2625` | 静态门禁与文档 | `chore` | 新增 `scripts/check_skeleton_contract.py`（含 `--self-test`），接入 `just check-skeleton-contract`、`just gate-check` 与 `.github/workflows/gate.yml`；新增 `ADR-0166` 与本迁移账本并同步 `GLOSSARY.md`。 |
+| `#2625` | 静态门禁与文档 | `chore` | 新增 `scripts/check_skeleton_contract.py`（含 `--self-test`），接入 `just check-skeleton-contract`、`just gate-check` 与 `.github/workflows/gate.yml`；新增 `ADR-0167` 与本迁移账本并同步 `GLOSSARY.md`。 |
 
 ## 公开 API 重导出清单
 
