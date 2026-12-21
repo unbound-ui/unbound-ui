@@ -656,27 +656,21 @@ mod win32 {
     use crate::backend::{
         Flow, PlatformApp, apply_content_shield_live_sync, apply_floating_live_sync,
         is_outbound_drag_capture_isolated, pump_a11y, push_coalesced_event,
-        should_defer_post_present_integrations, should_emit_capture_lost_with_drag,
-        should_emit_nc_mouse_leave_sentinel, should_suppress_mouse_leave,
-        sync_modifiers_if_changed,
+        should_emit_capture_lost_with_drag, should_emit_nc_mouse_leave_sentinel,
+        should_suppress_mouse_leave,
     };
     use crate::native_window::NativeWindow;
     use crate::win32_window::Window;
     use crate::window::{PlatformError, PlatformEvent, PlatformState, WindowConfig};
 
     use super::{
-        BorderlessNcAction, BorderlessNcCalcSizeAction, DeferredWindowIntegrations,
-        MK_LBUTTON_MASK, MK_MBUTTON_MASK, MK_RBUTTON_MASK, Win32NcMinButtonAction,
-        Win32PaintAction, Win32SizeTransition, classify_power_broadcast,
-        classify_wts_session_change, compute_window_style, duration_to_win32_relative_due_time,
-        enqueue_win32_size_event, is_alt_space_sys_command, resolve_borderless_nc_action,
-        resolve_borderless_nccalcsize_action, resolve_cancel_mode_action,
-        resolve_deferred_maximized_bounds, resolve_mouse_move_heal,
-        resolve_win32_nc_min_button_action, resolve_win32_paint_action, should_accept_file_drops,
-        should_attach_win32_a11y_before_show, should_check_locale_format_for_message,
-        should_emit_wallpaper_changed_for_message, should_post_wake_on_size_change,
-        should_show_no_activate, should_suppress_mouse_activate, should_swallow_sys_command,
-        should_swallow_sys_key_up, style_bits, update_cached_date_time_format,
+        BorderlessNcAction, BorderlessNcCalcSizeAction, MK_LBUTTON_MASK, MK_MBUTTON_MASK,
+        MK_RBUTTON_MASK, Win32PaintAction, compute_window_style,
+        duration_to_win32_relative_due_time, is_alt_space_sys_command,
+        resolve_borderless_nc_action, resolve_borderless_nccalcsize_action,
+        resolve_cancel_mode_action, resolve_deferred_maximized_bounds, resolve_mouse_move_heal,
+        resolve_win32_paint_action, should_accept_file_drops, should_show_no_activate,
+        should_suppress_mouse_activate, should_swallow_sys_command, should_swallow_sys_key_up,
         win32_nchittest_passthrough,
     };
     use core::ffi::c_void;
@@ -754,8 +748,8 @@ mod win32 {
     use crate::resize::Extent;
     use crate::win32_window::{CursorIcon, WM_APP_WAKE};
     use crate::window::{
-        ButtonState, ImeEvent, Modifiers, MouseButton, PlatformEvent, PlatformKey, WindowPosition,
-        apply, resolve_window_placement,
+        ButtonState, ImeEvent, Modifiers, MouseButton, PlatformKey, WindowPosition, apply,
+        resolve_window_placement,
     };
 
     const INFINITE_TIMEOUT: u32 = u32::MAX;
@@ -976,7 +970,7 @@ mod win32 {
         }
     }
 
-    pub(super) fn enable_per_monitor_v2_dpi() {
+    pub(crate) fn enable_per_monitor_v2_dpi() {
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
@@ -3547,7 +3541,7 @@ mod win32 {
         }
     }
 
-    pub(super) fn run_event_loop<A: PlatformApp>(
+    pub(crate) fn run_event_loop<A: PlatformApp>(
         config: WindowConfig,
         mut app: A,
     ) -> Result<(), PlatformError> {

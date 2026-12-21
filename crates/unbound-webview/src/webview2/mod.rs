@@ -2720,7 +2720,7 @@ fn subscribe_webview_events(
     }));
 
     // ProcessFailed
-    let fail_state = callback_state;
+    let fail_state = Rc::clone(&callback_state);
     let fail_handler = ProcessFailedEventHandler::create(Box::new(move |_sender, args| {
         let mut raw_kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
         if let Some(args) = args {
