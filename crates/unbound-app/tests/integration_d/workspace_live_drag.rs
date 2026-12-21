@@ -1447,9 +1447,9 @@ fn workspace_shell_multi_window_host_bridge_emits_commands_and_syncs_workspace()
     // 壳层仅上抛 Begin / Update / Commit 指令，不直接自建幽灵窗或 HUD。
     rt_a.pointer_down(start, PointerButton::Left);
     rt_a.pointer_move(Vec2::new(start.x + 12.0, start.y + 4.0));
-    rt_a.pointer_move(Vec2::new(960.0, 22.0));
-    rt_a.pointer_move(Vec2::new(980.0, 22.0));
-    rt_a.pointer_up(Vec2::new(980.0, 22.0), PointerButton::Left);
+    rt_a.pointer_move(Vec2::new(1100.0, 22.0));
+    rt_a.pointer_move(Vec2::new(1120.0, 22.0));
+    rt_a.pointer_up(Vec2::new(1120.0, 22.0), PointerButton::Left);
     rt_a.frame(1.0 / 60.0);
 
     let cmds = rt_a.app().shell.borrow_mut().drain_drag_commands();
@@ -2030,10 +2030,10 @@ fn spec_1970_matrix_tab_drag_tab_bar_0ms_merge_and_content_deferred_split_same_a
     host.bind_platform_window(detached_1, PlatformWindowId(10), Some(0x1110));
     let _ = host.drain_window_commands();
 
-    // 1a. 回到 A 标签栏（y=18）：0ms 实时合入，无预览，透明度维持 1.0。
+    // 1a. 回到 A 标签栏（y=18，避开左侧工作空间切换胶囊与标签列表按钮预留区）：0ms 实时合入，无预览，透明度维持 1.0。
     let reattach_same = host
         .update_drag(
-            Point2D::new(120.0, 18.0),
+            Point2D::new(220.0, 18.0),
             WorkspaceDragModifiers::default(),
             16,
         )
@@ -2877,7 +2877,7 @@ fn spec_1970_split_narrow_pane_tab_width_adaptive_fixed_pinned_and_hit_snapshot_
         .split_group(left_gid, SplitDirection::Right, ContentId::new(5))
         .expect("split right");
 
-    let window_bounds = LayoutRect::new(0.0, 0.0, 720.0, 480.0);
+    let window_bounds = LayoutRect::new(0.0, 0.0, 840.0, 480.0);
     let mut host = MultiWindowWorkspaceHost::new(
         win_id,
         ws,

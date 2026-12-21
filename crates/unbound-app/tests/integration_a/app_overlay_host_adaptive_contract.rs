@@ -165,17 +165,17 @@ fn workspace_shell_overflow_dropdown_three_tier_viewport_contract() {
         let rows = state.resolve_rows(&widget.open_tabs, &[], &[]);
         assert_eq!(
             rows.len(),
-            tab_count,
-            "empty query in compact mode shows only open tabs"
+            tab_count + 1,
+            "empty query in compact mode shows OpenTabs section header plus open tabs"
         );
         widget.compute_geometry(rows.len())
     };
 
-    // 1. 短内容 + 高窗（1920x1080）：紧贴内容高度且无冗余顶区动作。
+    // 1. 短内容 + 高窗（1920x1080）：紧贴内容高度（含顶区快捷动作与 OpenTabs 分组头）。
     let short_geom = check_bounds(5, TALL_VP);
-    assert!(short_geom.action_rects.is_empty());
+    assert_eq!(short_geom.action_rects.len(), 2);
     assert!(
-        short_geom.popup_rect.height() < 320.0,
+        short_geom.popup_rect.height() < 380.0,
         "short tab list dropdown must hug content tightly, got height={}",
         short_geom.popup_rect.height()
     );

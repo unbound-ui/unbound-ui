@@ -900,9 +900,21 @@ impl<A: Application> AppRuntime<A> {
             };
             // `BoxSurface`、`BoxOutline` 与 `InteractiveHit` 仅存相对偏移 `local_z_offset`，
             // 在发射阶段由 `ZResolver` 结合此处更新后的最终 `entry.z_base` 统一解析，无需手工重基准补丁。
+            let prev_z_base = entry.z_base;
             entry.z_base = batched_z;
             if let WidgetSpec::SurfaceChrome(chrome) = &mut entry.spec {
-                chrome.z = batched_z;
+                let rel_offset = if chrome.role == unbound_widgets::SurfaceRole::Dialog
+                    && prev_z_base > batched_z
+                {
+                    prev_z_base
+                        .saturating_sub(batched_z)
+                        .min(ZResolver::CONTAINER_MAX_DEPTH_OFFSET)
+                } else {
+                    0
+                };
+                let resolved_z = batched_z.saturating_add(rel_offset);
+                entry.z_base = resolved_z;
+                chrome.z = resolved_z;
                 if let Some(resolved_override) = resolved_override_patch {
                     chrome.surface_override = resolved_override;
                 }

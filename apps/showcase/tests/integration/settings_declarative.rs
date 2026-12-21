@@ -65,9 +65,9 @@ fn showcase_exposes_all_seven_new_builtin_modules_and_four_sandbox_bridges() {
         })
         .collect();
 
+    // Showcase 预设主动收敛 InputAndSearch 以遵守扁平侧栏 <= 12 项硬上限（#2630）。
     for required in [
         BuiltinSettingsModule::Workspace,
-        BuiltinSettingsModule::InputAndSearch,
         BuiltinSettingsModule::Storage,
         BuiltinSettingsModule::Shortcuts,
         BuiltinSettingsModule::Diagnostics,
