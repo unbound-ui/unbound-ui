@@ -1684,7 +1684,7 @@ pub struct LogicalViewportArea {
     /// 滚动条绘制顺序键。
     pub z: u16,
     /// 滚动条命中层。
-    pub layer: u8,
+    pub layer: unbound_input::HitLayer,
     /// 所属裁剪节点索引（可选）。
     pub clip_idx: Option<u32>,
     /// 是否由运行时自动合成叠加逻辑滚动条。

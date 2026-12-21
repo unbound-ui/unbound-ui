@@ -3429,7 +3429,12 @@ mod tests {
         let tabs_key = 9001u64;
         let title_bar_rect = Rect::new(0.0, 0.0, 960.0, TAB_STRIP_HEIGHT);
         let collect_regions = |out: &WidgetOutput| -> Vec<HitRegion> {
-            let mut regions = vec![HitRegion::new(TITLE_BAR_DRAG_ID, 0, 0, title_bar_rect)];
+            let mut regions = vec![HitRegion::new(
+                TITLE_BAR_DRAG_ID,
+                unbound_input::HitLayer::Canvas,
+                0,
+                title_bar_rect,
+            )];
             if let Some(hit) = out.hit.clone() {
                 regions.push(hit);
             }
@@ -3599,7 +3604,12 @@ mod tests {
         let hit = out.hit.as_ref().expect("Standard mode fallback hit");
         assert_eq!(hit.bounds, desc.rect);
 
-        let mut regions = vec![HitRegion::new(TITLE_BAR_DRAG_ID, 0, 0, desc.rect)];
+        let mut regions = vec![HitRegion::new(
+            TITLE_BAR_DRAG_ID,
+            unbound_input::HitLayer::Canvas,
+            0,
+            desc.rect,
+        )];
         regions.push(hit.clone());
         regions.extend(out.sub_hits.iter().cloned());
         let right_empty = Vec2::new(680.0, TAB_STRIP_HEIGHT * 0.5);

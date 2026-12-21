@@ -31,7 +31,7 @@ use unbound_abi::{Dim, NodeFlags, RawNodeDesc};
 use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_icons::FluentIcon;
-use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
+use unbound_input::{CursorKind, HitLayer, HitRegion};
 use unbound_math::{Rect, RectAnchor, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::avoidance::ExclusionZone;
@@ -856,7 +856,7 @@ impl UiWidget for NoticeOverflowBarWidget {
 
         overlay
             .hits
-            .push(HitRegion::new(node, PORTAL_LAYER, 1, rect).with_cursor(CursorKind::Pointer));
+            .push(HitRegion::new(node, HitLayer::GlobalNotice, 1, rect).with_cursor(CursorKind::Pointer));
 
         let mut out = WidgetOutput {
             a11y: Some(A11yNode::new(Role::Button, self.label.clone(), rect).clickable()),
@@ -997,7 +997,7 @@ impl UiWidget for NoticeHostActionButtonWidget {
         }
         if !self.dismissing {
             overlay.hits.push(
-                HitRegion::new(node, PORTAL_LAYER, 1, draw_rect).with_cursor(CursorKind::Pointer),
+                HitRegion::new(node, HitLayer::GlobalNotice, 1, draw_rect).with_cursor(CursorKind::Pointer),
             );
         }
         let mut out = WidgetOutput {

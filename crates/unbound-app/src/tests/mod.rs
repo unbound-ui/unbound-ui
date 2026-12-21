@@ -12519,7 +12519,7 @@ fn scroll_host_overlay_synthetic_key_inherits_context_and_isolates_wheel_and_mid
         .find(|a| a.id == SYNTH_SCROLL_ID)
         .expect("synthetic scroll area must be registered")
         .clone();
-    assert_eq!(synth_area.layer, unbound_input::PORTAL_LAYER);
+    assert!(synth_area.layer.is_above_flow());
     assert!(
         synth_area.z > unbound_abi::LayerTier::FLOW_MAX,
         "overlay scroll area z must stay in portal band, got {}",
@@ -12601,4 +12601,123 @@ fn scroll_host_overlay_synthetic_key_inherits_context_and_isolates_wheel_and_mid
         "middle-click over STOP_WHEEL_BUBBLE blocker must not penetrate to background scroll area"
     );
 }
+
+#[test]
+fn page_chrome_non_blocking_and_high_z_container_not_barrier() {
+    use unbound_input::{HitLayer, HitRegion};
+
+    const ROOT_KEY: u64 = 0x2610_0001;
+    const HIGH_Z_KEY: u64 = 0x2610_0002;
+    const PAGE_CHROME_KEY: u64 = 0x2610_0003;
+    const PAGE_CHROME_PORTAL_KEY: u64 = 0x2610_0004;
+    const BG_SCROLL_KEY: u64 = 0x2610_0005;
+
+    struct BarrierApp {
+        chrome_portal_root: bool,
+    }
+
+    impl Application for BarrierApp {
+        type State = ();
+        fn init(&mut self, _: &mut AppContext) {}
+        fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _: &(), ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container()
+                    .width(Dim::px(800.0))
+                    .height(Dim::px(600.0)),
+                |ui| {
+                    // 普通高 z_index 容器（无 PORTAL_ROOT、不在浮层宿主内）：不得触发悬停或滚轮屏障。
+                    ui.container(
+                        HIGH_Z_KEY,
+                        RawNodeDesc::container()
+                            .width(Dim::px(200.0))
+                            .height(Dim::px(100.0))
+                            .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(2_000)))
+                            .flags(NodeFlags::INTERACTIVE),
+                        |_ui| {},
+                    );
+                    // PageChrome 节点（是否带 PORTAL_ROOT 由开关控制）。
+                    let mut chrome_desc = RawNodeDesc::container()
+                        .width(Dim::px(200.0))
+                        .height(Dim::px(100.0))
+                        .z_index(unbound_abi::LayerDepth::tier(LayerTier::PageChrome, 0))
+                        .flags(NodeFlags::INTERACTIVE);
+                    if self.chrome_portal_root {
+                        chrome_desc = chrome_desc.flags(NodeFlags::INTERACTIVE | NodeFlags::PORTAL_ROOT);
+                    }
+                    ui.container(PAGE_CHROME_KEY, chrome_desc, |_ui| {});
+                    ui.container(
+                        PAGE_CHROME_PORTAL_KEY,
+                        RawNodeDesc::container()
+                            .width(Dim::px(10.0))
+                            .height(Dim::px(10.0)),
+                        |_ui| {},
+                    );
+                    ui.register_scroll_area(unbound_widgets::ScrollableArea::vertical(
+                        BG_SCROLL_KEY,
+                        Rect::new(0.0, 0.0, 800.0, 600.0),
+                        1_600.0,
+                        unbound_widgets::ScrollPersistence::Ephemeral,
+                    ));
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        BarrierApp {
+            chrome_portal_root: false,
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    let _ = rt.frame(0.0);
+
+    // 1. 普通高 z_index 容器（无 PORTAL_ROOT、不在浮层宿主内）不构成 Portal 滚轮/悬停屏障。
+    assert!(
+        !rt.is_scroll_area_in_portal(HIGH_Z_KEY, None, HitLayer::Flow),
+        "high z_index container without PORTAL_ROOT must not be treated as portal"
+    );
+    assert!(
+        rt.router
+            .regions()
+            .iter()
+            .find(|r| r.node == HIGH_Z_KEY)
+            .is_some_and(|r| !r.block_ancestor_hover),
+        "high z_index container without PORTAL_ROOT must not set block_ancestor_hover"
+    );
+
+    // 2. PageChrome 默认非阻塞：其命中区覆盖背景滚区时不得阻塞滚轮。
+    let pos = Vec2::new(400.0, 300.0);
+    rt.router.set_regions(vec![HitRegion::new(
+        PAGE_CHROME_KEY,
+        HitLayer::PageChrome,
+        u32::from(LayerTier::PAGE_CHROME_BASE),
+        Rect::new(300.0, 200.0, 200.0, 200.0),
+    )]);
+    assert!(
+        !rt.resolve_wheel_occlusion(BG_SCROLL_KEY, None, HitLayer::Flow, pos, false)
+            .blocked,
+        "PageChrome without PORTAL_ROOT or OverlayStack must not block underlying wheel"
+    );
+
+    // 3. PageChrome 显式携带 PORTAL_ROOT 时升级为阻塞边界。
+    rt.app.chrome_portal_root = true;
+    rt.force_rebuild = true;
+    let _ = rt.frame(0.016);
+    rt.router.set_regions(vec![HitRegion::new(
+        PAGE_CHROME_KEY,
+        HitLayer::PageChrome,
+        u32::from(LayerTier::PAGE_CHROME_BASE),
+        Rect::new(300.0, 200.0, 200.0, 200.0),
+    )]);
+    assert!(
+        rt.resolve_wheel_occlusion(BG_SCROLL_KEY, None, HitLayer::Flow, pos, false)
+            .blocked,
+        "PageChrome with PORTAL_ROOT must block underlying wheel"
+    );
+}
+
 

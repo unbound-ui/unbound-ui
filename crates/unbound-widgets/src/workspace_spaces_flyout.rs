@@ -12,7 +12,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
+use unbound_input::{CursorKind, HitRegion, HitLayer};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_workspace::{TabGroupColor, WorkspaceSpaceIcon, WorkspaceSpaceId};
@@ -563,7 +563,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                     )),
                 );
                 overlay.hits.push(
-                    HitRegion::new(del_node, PORTAL_LAYER, 10, del_r)
+                    HitRegion::new(del_node, HitLayer::TransientPopup, 10, del_r)
                         .with_cursor(CursorKind::Pointer),
                 );
                 overlay.a11y.push((
@@ -596,7 +596,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 )),
             );
             overlay.hits.push(
-                HitRegion::new(edit_node, PORTAL_LAYER, 10, edit_r)
+                HitRegion::new(edit_node, HitLayer::TransientPopup, 10, edit_r)
                     .with_cursor(CursorKind::Pointer),
             );
             overlay.a11y.push((
@@ -628,7 +628,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 )),
             );
             overlay.hits.push(
-                HitRegion::new(win_node, PORTAL_LAYER, 10, win_r).with_cursor(CursorKind::Pointer),
+                HitRegion::new(win_node, HitLayer::TransientPopup, 10, win_r).with_cursor(CursorKind::Pointer),
             );
             overlay.a11y.push((
                 win_node,
@@ -714,7 +714,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             );
             let item_node = workspace_spaces_flyout_item_node(self.base_key, entry.id.raw());
             overlay.hits.push(
-                HitRegion::new(item_node, PORTAL_LAYER, 5, row_main_r)
+                HitRegion::new(item_node, HitLayer::TransientPopup, 5, row_main_r)
                     .with_cursor(CursorKind::Pointer),
             );
             overlay.a11y.push((
@@ -826,7 +826,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                     )),
                 );
                 overlay.hits.push(
-                    HitRegion::new(icon_node, PORTAL_LAYER, 8, icon_btn_r)
+                    HitRegion::new(icon_node, HitLayer::TransientPopup, 8, icon_btn_r)
                         .with_cursor(CursorKind::Pointer),
                 );
                 overlay.a11y.push((
@@ -886,7 +886,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             );
             let save_node = workspace_spaces_flyout_save_node(self.base_key);
             overlay.hits.push(
-                HitRegion::new(save_node, PORTAL_LAYER, 10, save_r)
+                HitRegion::new(save_node, HitLayer::TransientPopup, 10, save_r)
                     .with_cursor(CursorKind::Pointer),
             );
             overlay.a11y.push((
@@ -920,7 +920,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             );
             let cancel_node = workspace_spaces_flyout_cancel_node(self.base_key);
             overlay.hits.push(
-                HitRegion::new(cancel_node, PORTAL_LAYER, 10, cancel_r)
+                HitRegion::new(cancel_node, HitLayer::TransientPopup, 10, cancel_r)
                     .with_cursor(CursorKind::Pointer),
             );
             overlay.a11y.push((
@@ -991,7 +991,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             &mut overlay.payloads,
         );
         overlay.hits.push(
-            HitRegion::new(new_btn_node, PORTAL_LAYER, 8, geom.new_space_rect)
+            HitRegion::new(new_btn_node, HitLayer::TransientPopup, 8, geom.new_space_rect)
                 .with_cursor(CursorKind::Pointer),
         );
         overlay.a11y.push((

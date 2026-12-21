@@ -8,12 +8,11 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_gpu::data::GpuPrimitiveInstance;
-use unbound_input::{HitRegion, PORTAL_LAYER, ScopeId};
+use unbound_input::{HitLayer, HitRegion, ScopeId};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::modal::MODAL_LAYER;
 use crate::overlay::{BackdropRequest, OverlayEntry};
 use crate::primitive::surface;
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride};
@@ -296,13 +295,13 @@ pub fn emit_drawer(
         output: WidgetOutput {
             primitives,
             payloads: Vec::new(),
-            hit: Some(HitRegion::new(node, MODAL_LAYER, u32::from(desc.z), rect)),
+            hit: Some(HitRegion::new(node, HitLayer::ModalStack, u32::from(desc.z), rect)),
             a11y: Some(a11y),
             focusable: false,
             ..Default::default()
         }
         .with_surface(panel_chrome),
-        scrim: HitRegion::new(node ^ (1 << 63), PORTAL_LAYER, 0, desc.viewport),
+        scrim: HitRegion::new(node ^ (1 << 63), HitLayer::ModalStack, 0, desc.viewport),
         entry: OverlayEntry::modal(node, rect, focus_scope),
         backdrop: BackdropRequest::new(node, desc.viewport, desc.backdrop_blur),
         rect,
@@ -391,8 +390,8 @@ mod tests {
             &[],
             ControlState::default(),
         );
-        assert_eq!(output.scrim.layer, PORTAL_LAYER);
-        assert_eq!(output.output.hit.as_ref().unwrap().layer, MODAL_LAYER);
+        assert_eq!(output.scrim.layer, HitLayer::ModalStack);
+        assert_eq!(output.output.hit.as_ref().unwrap().layer, HitLayer::ModalStack);
         assert_eq!(output.entry.focus_scope, Some(ScopeId::from_raw(5)));
         assert_eq!(
             output.backdrop.map(|request| request.blur),

@@ -13,7 +13,7 @@ use unbound_theme::Token;
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-const LAYER: u8 = 1;
+const LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
 
 /// 流水线阶段执行状态。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]

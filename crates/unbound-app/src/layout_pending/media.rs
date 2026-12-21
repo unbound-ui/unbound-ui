@@ -932,14 +932,7 @@ impl<A: Application> AppRuntime<A> {
             };
             let mut out =
                 unbound_widgets::emit_custom_viewport(entry.key, rect, &resolved_desc, state);
-            if ZResolver::is_portal(entry.z_base) {
-                if let Some(hit) = out.hit.as_mut() {
-                    hit.layer = unbound_input::PORTAL_LAYER;
-                }
-                for sub_hit in &mut out.sub_hits {
-                    sub_hit.layer = unbound_input::PORTAL_LAYER;
-                }
-            }
+            ZResolver::ensure_portal_hit_layer(&mut out, entry.z_base);
             push_resolved_widget_output(
                 &mut self.collector,
                 entry.key,
@@ -1031,14 +1024,7 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
         }
-        if ZResolver::is_portal(entry.z_base) {
-            if let Some(hit) = out.hit.as_mut() {
-                hit.layer = unbound_input::PORTAL_LAYER;
-            }
-            for sub_hit in &mut out.sub_hits {
-                sub_hit.layer = unbound_input::PORTAL_LAYER;
-            }
-        }
+        ZResolver::ensure_portal_hit_layer(&mut out, entry.z_base);
         push_resolved_widget_output(
             &mut self.collector,
             entry.key,

@@ -250,7 +250,7 @@ impl<A: Application> AppRuntime<A> {
             let hit = if *hit_scrim {
                 Some(unbound_input::HitRegion::new(
                     entry.key,
-                    2,
+                    unbound_input::HitLayer::from_z(z),
                     u32::from(z),
                     rect,
                 ))
@@ -402,8 +402,13 @@ impl<A: Application> AppRuntime<A> {
             let z = ZResolver::resolve_container_element(entry.z_base, *local_z_offset);
             let hit = Some(
                 if ZResolver::is_portal(entry.z_base) {
-                    unbound_input::HitRegion::new(entry.key, 2, u32::from(z), rect)
-                        .with_cursor(*cursor)
+                    unbound_input::HitRegion::new(
+                        entry.key,
+                        unbound_input::HitLayer::from_z(entry.z_base),
+                        u32::from(z),
+                        rect,
+                    )
+                    .with_cursor(*cursor)
                 } else {
                     unbound_input::HitRegion::ui(entry.key, u32::from(z), rect).with_cursor(*cursor)
                 }
@@ -485,7 +490,7 @@ impl<A: Application> AppRuntime<A> {
             out.hit = Some(
                 unbound_input::HitRegion::new(
                     entry.key,
-                    unbound_input::PORTAL_LAYER,
+                    unbound_input::HitLayer::from_z(entry.z_base),
                     u32::from(ZResolver::resolve_container_element(entry.z_base, 1)),
                     rect,
                 )

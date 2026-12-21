@@ -5227,7 +5227,12 @@ where
         }
     };
     if out.hit.is_none() {
-        out.hit = Some(unbound_input::HitRegion::new(node, 0, 0, rect));
+        out.hit = Some(unbound_input::HitRegion::new(
+            node,
+            unbound_input::HitLayer::Canvas,
+            0,
+            rect,
+        ));
     }
     out.flatten_overlays_for_preview();
     out

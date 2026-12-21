@@ -2752,13 +2752,13 @@ impl SceneCollector {
             if desc.layer == crate::scroll::SCROLL_LAYER
                 && z_base > unbound_abi::LayerTier::FLOW_MAX
             {
-                desc.layer = unbound_input::PORTAL_LAYER;
+                desc.layer = unbound_input::HitLayer::from_z(z_base);
             }
             if desc.z == 0 {
                 desc.z = z_base;
             }
         }
-        if desc.layer != unbound_input::PORTAL_LAYER {
+        if !desc.layer.is_above_flow() {
             if let Some(affine) = self
                 .transform_stack
                 .last()
@@ -3577,7 +3577,7 @@ impl SceneCollector {
             last_overlay_z = Some(oz);
         }
         for mut area in output.scroll_areas {
-            if area.layer == unbound_input::PORTAL_LAYER {
+            if area.layer.is_above_flow() {
                 if let Some(oz) = last_overlay_z {
                     area.z = oz.saturating_add(100);
                 }
@@ -4001,9 +4001,7 @@ impl SceneCollector {
                     None => ClipRect::new(overlay.bounds),
                 });
             }
-            hit.layer = unbound_input::PORTAL_LAYER
-                .saturating_add(overlay.nested_level)
-                .min(unbound_input::DEBUG_LAYER.saturating_sub(1));
+            hit.layer = unbound_input::HitLayer::from_z(overlay_z);
             let raw_hit_z = u32::from(overlay_z).saturating_add(hit.z);
             hit.z = self.clamp_hit_z_for_base(hit.node, overlay_z, raw_hit_z);
             self.hit_owners.push((hit.node, owner_key));
@@ -6003,7 +6001,12 @@ mod tests {
         );
         let item_rect = Rect::new(80.0, 240.0, 200.0, 40.0);
         let out = WidgetOutput {
-            hit: Some(HitRegion::new(501, 2, 100, item_rect)),
+            hit: Some(HitRegion::new(
+                501,
+                unbound_input::HitLayer::PageChrome,
+                100,
+                item_rect,
+            )),
             ..Default::default()
         };
         collector.push(501, out);
@@ -6325,7 +6328,7 @@ mod tests {
 
         let registered = collector.take_scroll_areas();
         assert_eq!(registered.len(), 1);
-        assert_eq!(registered[0].layer, unbound_input::PORTAL_LAYER);
+        assert!(registered[0].layer.is_above_flow());
         assert_eq!(registered[0].z, portal_base);
     }
 }

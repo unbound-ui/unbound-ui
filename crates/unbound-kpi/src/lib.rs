@@ -27,7 +27,7 @@ use std::time::Instant;
 
 use unbound_canvas::{LooseQuadtree, SnapConfig, Snapper};
 use unbound_headless::{FrameBuilder, Harness, NodeKind};
-use unbound_input::{CursorKind, HitRegion, pick};
+use unbound_input::{CursorKind, HitLayer, HitRegion, pick};
 use unbound_math::{Rect, Vec2};
 use unbound_world::UiWorld;
 
@@ -240,10 +240,16 @@ pub fn hit_test() -> Measurement {
         let x = (i % 32) as f32 * 40.0;
         let y = (i / 32) as f32 * 40.0;
         regions.push(
-            HitRegion::new(i, 1, 0, Rect::new(x, y, 120.0, 120.0)).with_cursor(CursorKind::Pointer),
+            HitRegion::new(i, HitLayer::Flow, 0, Rect::new(x, y, 120.0, 120.0))
+                .with_cursor(CursorKind::Pointer),
         );
     }
-    regions.push(HitRegion::new(900, 2, 0, Rect::new(0.0, 0.0, 1280.0, 48.0)));
+    regions.push(HitRegion::new(
+        900,
+        HitLayer::PageChrome,
+        0,
+        Rect::new(0.0, 0.0, 1280.0, 48.0),
+    ));
     let point = Vec2::new(700.0, 300.0);
     let (observed, samples) = measure(200, |_| {
         let hit = pick(&regions, point);
