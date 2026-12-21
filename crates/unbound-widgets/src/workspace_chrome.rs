@@ -23,8 +23,7 @@ use crate::button::BUTTON_LAYER;
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{OverlayMotionKind, ResolvedOverlayMotion};
 use crate::primitive::{
-    curve_stroke, glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, outset_outline,
-    surface,
+    glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, outset_outline, surface,
 };
 use crate::shell::{WidgetIcon, icon_badge_rect, push_widget_icon_command_with_opacity};
 use crate::shell_chrome_tabs::{
@@ -4110,7 +4109,7 @@ mod tests {
             badge: None,
             color_group: None,
             opacity: 1.0,
-            icon: WidgetIcon::Fluent(unbound_icons::FluentIcon::Home),
+            icon: WidgetIcon::fluent(unbound_icons::FluentIcon::Home),
             icon_badge: None,
             border_highlight: None,
         };
@@ -4125,7 +4124,7 @@ mod tests {
             badge: None,
             color_group: None,
             opacity: 1.0,
-            icon: WidgetIcon::Fluent(unbound_icons::FluentIcon::Home),
+            icon: WidgetIcon::fluent(unbound_icons::FluentIcon::Home),
             icon_badge: None,
             border_highlight: None,
         };

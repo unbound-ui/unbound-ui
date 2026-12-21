@@ -8527,7 +8527,7 @@ mod tests {
             &mut delegate,
         );
         assert!(!shell.has_open_color_group_editor());
-        assert_eq!(shell.take_new_window_menu_requests().len(), 2);
+        assert_eq!(shell.drain_new_window_menu_requests().len(), 2);
 
         // 3. Ungroup
         assert!(shell.open_color_group_editor_for(gid, cg_id, Vec2::new(60.0, 60.0)));
