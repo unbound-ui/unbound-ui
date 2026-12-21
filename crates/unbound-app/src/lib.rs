@@ -620,16 +620,24 @@ pub use unbound_input::{
     RovingKey, RovingPolicy, ScopeId, TabNavigationMode, TextInputMode, builtin_commands,
 };
 pub use unbound_asset::{
-    AtlasPageId, CompressedPixelFormat, CompressedTexturePayload, UploadPacingBudget,
+    AtlasPageId, CompressedPixelFormat, CompressedTextureError, CompressedTexturePayload,
+    UploadPacingBudget,
 };
-pub use unbound_gpu::device::{CompressedTextureCapabilities, GpuVramTelemetry};
-pub use unbound_platform::{HostMemoryTelemetry, MemoryClipboard, PlatformKey, WindowBackdropMaterial};
+pub use unbound_gpu::PresentSyncMode;
+pub use unbound_gpu::device::{
+    CompressedTextureBackend, CompressedTextureCapabilities, GpuVramTelemetry,
+};
+pub use unbound_platform::{
+    FramePacingConfig, FrameRateCap, HostMemoryTelemetry, InteractiveFrameRateCap, MemoryClipboard,
+    PlatformKey, WindowBackdropMaterial,
+};
 pub use unbound_workspace::{
     LiveDockIndicator, LiveTabDragAction, LiveTabDragPhase, LiveTabDragStartParams, LiveWindowEntry,
 };
 pub use window_runner::ViewportPassFactory;
 pub use workspace_delegate::{
-    DelegateCloneProvider, WorkspaceContentRenderContext, WorkspaceDelegate, WorkspaceTabMeta,
+    DelegateCloneProvider, TabAddMenuContext, WorkspaceContentRenderContext, WorkspaceDelegate,
+    WorkspaceMenuAction, WorkspaceTabMeta,
 };
 pub use workspace_drag::{
     DEFAULT_WATCHDOG_INTERVAL_MS, DragCancelReason, DragDpiConverter, FocusSwitchTarget,
