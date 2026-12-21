@@ -744,6 +744,28 @@ pub fn default_builtin_schema() -> SettingSchemaRegistry {
             clamp: true,
         }),
     );
+    let (title, desc) = t::appearance_page_background_mode();
+    reg.register(
+        SettingDefinition::new(
+            "appearance.page_background_mode",
+            "appearance",
+            SettingValueType::String,
+            Value::String("follow_window".to_owned()),
+            title,
+            ControlSpec::Select {
+                options: vec![
+                    SelectOption::new("follow_window", t::opt_page_bg_follow_window()),
+                    SelectOption::new("solid", t::opt_page_bg_solid()),
+                ],
+            },
+        )
+        .with_description(desc)
+        .with_effect_level(SettingEffectLevel::HotApply)
+        .with_reset_scope(ResetScope::ItemAndDomainAndAll)
+        .with_constraint(ValueConstraint::EnumValues {
+            allowed: vec!["follow_window".to_owned(), "solid".to_owned()],
+        }),
+    );
     let (title, desc) = t::appearance_animations_enabled();
     reg.register(
         SettingDefinition::new(

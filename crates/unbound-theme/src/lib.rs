@@ -57,10 +57,10 @@ pub use settings_model::{
     LoadingFeedbackSettings, MAX_ANIMATION_SPEED, MAX_BACKGROUND_BLUR_RADIUS, MAX_FONT_SCALE,
     MAX_LOADING_FEEDBACK_MS, MAX_RECENT_PICTURES, MAX_TAB_FIXED_WIDTH, MIN_FONT_SCALE,
     MIN_TAB_FIXED_WIDTH, MotionCategorySettings, MotionCategorySettingsMap, MotionSettings,
-    ReducedMotionMode, TabSizingSettings, TabWidthModePreference, ThemePreference,
-    WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, background_blur_radius,
+    PageBackgroundMode, ReducedMotionMode, TabSizingSettings, TabWidthModePreference,
+    ThemePreference, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, background_blur_radius,
     compute_readability_scrim, compute_readability_scrim_for_surface,
-    resolve_effective_backdrop_preference,
+    resolve_effective_backdrop_preference, resolve_page_transparent_background,
 };
 pub use snapping::{edge_screen, edge_screen_snapped, jitter, snap_error, snap_screen};
 pub use surface::{

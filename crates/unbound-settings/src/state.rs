@@ -24,9 +24,9 @@ use unbound_settings_core::{
     CornerPreset as CoreCornerPreset, DEFAULT_DOWNLOAD_MANUAL_THREADS,
     DateTimeRegionPolicy as CoreDateTimeRegionPolicy, DevToolsAccessPolicy, DragGuardPresetSetting,
     DragGuardSettings, FocusRingPolicy, MAX_DOWNLOAD_THREADS, MIN_DOWNLOAD_ADAPTIVE_MAX_THREADS,
-    MIN_DOWNLOAD_MANUAL_THREADS, MirrorRule, ReducedMotionPolicy,
-    SecondsDisplay as CoreSecondsDisplay, SettingsStore, SurfaceStyle as CoreSurfaceStyle,
-    ThemeMode, WindowClosePolicy,
+    MIN_DOWNLOAD_MANUAL_THREADS, MirrorRule, PageBackgroundMode as CorePageBackgroundMode,
+    ReducedMotionPolicy, SecondsDisplay as CoreSecondsDisplay, SettingsStore,
+    SurfaceStyle as CoreSurfaceStyle, ThemeMode, WindowClosePolicy,
 };
 pub use unbound_settings_core::{
     DownloadConcurrencyMode, NetworkProfileMode, ProxyMode, ProxyProtocol, UpdateChannel,
@@ -52,7 +52,9 @@ pub use super::install_artifacts::{
     builtin_artifact_localized_label, resolve_builtin_artifact_i18n,
 };
 pub use unbound_app::{DEFAULT_BACKDROP_STRENGTH, sanitize_backdrop_strength};
-pub use unbound_theme::BackdropPreferenceKind;
+pub use unbound_theme::{
+    BackdropPreferenceKind, PageBackgroundMode, resolve_page_transparent_background,
+};
 
 /// 最近自定义强调色列表的最大保留条数。
 pub const MAX_RECENT_ACCENT_COLORS: usize = 6;
@@ -2488,6 +2490,32 @@ pub fn store_set_backdrop_strength(store: &mut SettingsStore, strength: f32) {
     let sanitized = sanitize_backdrop_strength(strength);
     let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
         b.appearance.backdrop_strength = sanitized;
+    });
+}
+
+/// 读取 [`SettingsStore`] 中的内容页面背景渲染模式（[`PageBackgroundMode`]）。
+#[must_use]
+pub const fn store_page_background_mode(store: &SettingsStore) -> PageBackgroundMode {
+    match store.builtin().appearance.page_background_mode {
+        CorePageBackgroundMode::FollowWindow => PageBackgroundMode::FollowWindow,
+        CorePageBackgroundMode::Solid => PageBackgroundMode::Solid,
+    }
+}
+
+/// 将 [`PageBackgroundMode`] 转换为 [`CorePageBackgroundMode`]。
+#[must_use]
+pub const fn page_background_mode_to_core(mode: PageBackgroundMode) -> CorePageBackgroundMode {
+    match mode {
+        PageBackgroundMode::FollowWindow => CorePageBackgroundMode::FollowWindow,
+        PageBackgroundMode::Solid => CorePageBackgroundMode::Solid,
+    }
+}
+
+/// 将内容页面背景渲染模式（[`PageBackgroundMode`]）写入 [`SettingsStore`]。
+pub fn store_set_page_background_mode(store: &mut SettingsStore, mode: PageBackgroundMode) {
+    let core_mode = page_background_mode_to_core(mode);
+    let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+        b.appearance.page_background_mode = core_mode;
     });
 }
 

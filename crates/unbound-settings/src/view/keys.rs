@@ -258,6 +258,8 @@ pub enum BuiltinSelect {
     OutlineGap,
     /// 下载线程模式下拉选择框。
     DownloadMode,
+    /// 内容页面背景渲染模式下拉选择框。
+    PageBgMode,
 }
 
 impl BuiltinSelect {
@@ -302,6 +304,7 @@ impl BuiltinSelect {
         Self::OutlineWidth,
         Self::OutlineGap,
         Self::DownloadMode,
+        Self::PageBgMode,
     ];
 
     /// 返回该内置下拉框对应的确定性动作键。
@@ -347,6 +350,7 @@ impl BuiltinSelect {
             Self::OutlineWidth => 45,
             Self::OutlineGap => 46,
             Self::DownloadMode => 47,
+            Self::PageBgMode => 49,
         };
         encode_action_key(KIND_SELECT_DROPDOWN, slot << 16)
     }
@@ -394,6 +398,7 @@ impl BuiltinSelect {
             Self::OutlineWidth => OUTLINE_PRIMARY_WIDTH_PRESETS.len() + 1,
             Self::OutlineGap => OUTLINE_OUTSET_GAP_PRESETS.len() + 1,
             Self::DownloadMode => 2,
+            Self::PageBgMode => 2,
         }
     }
 
@@ -446,6 +451,7 @@ impl BuiltinSelect {
             45 => Some(Self::OutlineWidth),
             46 => Some(Self::OutlineGap),
             47 => Some(Self::DownloadMode),
+            49 => Some(Self::PageBgMode),
             _ => None,
         }
     }
@@ -484,6 +490,8 @@ pub const SETTINGS_SELECT_BACKDROP_KEY: u64 = BuiltinSelect::Backdrop.action_key
 pub const SETTINGS_SELECT_ACCENT_MODE_KEY: u64 = BuiltinSelect::AccentMode.action_key();
 /// 背景模式下拉选择框确定性键。
 pub const SETTINGS_SELECT_BG_MODE_KEY: u64 = BuiltinSelect::BgMode.action_key();
+/// 内容页面背景渲染模式下拉选择框确定性键。
+pub const SETTINGS_SELECT_PAGE_BG_MODE_KEY: u64 = BuiltinSelect::PageBgMode.action_key();
 /// 背景图片契合方式下拉选择框确定性键。
 pub const SETTINGS_SELECT_BG_FIT_KEY: u64 = BuiltinSelect::BgFit.action_key();
 /// 背景不透明度下拉选择框确定性键。
@@ -622,6 +630,10 @@ pub enum BuiltinExpander {
     OutlineFocus,
     /// 外观：动画折叠卡。
     Animations,
+    /// 背景：个性化设置背景复合折叠卡。
+    BackgroundStyle,
+    /// 显示：字体与排版折叠卡。
+    Typography,
     /// 显示：帧率与呈现调度折叠卡（ADR-0136）。
     FramePacing,
     /// 网络：高级设置 / 档案管理折叠卡。
@@ -645,6 +657,8 @@ impl BuiltinExpander {
         Self::CornerSystem,
         Self::OutlineFocus,
         Self::Animations,
+        Self::BackgroundStyle,
+        Self::Typography,
         Self::FramePacing,
         Self::NetworkAdvanced,
         Self::NetworkMirrors,
@@ -669,6 +683,8 @@ impl BuiltinExpander {
             Self::NetworkAdvanced => encode_action_key(KIND_EXPANDER_TOGGLE, 9),
             Self::NetworkMirrors => encode_action_key(KIND_EXPANDER_TOGGLE, 10),
             Self::DragGuard => encode_action_key(KIND_EXPANDER_TOGGLE, 11),
+            Self::BackgroundStyle => encode_action_key(KIND_EXPANDER_TOGGLE, 12),
+            Self::Typography => encode_action_key(KIND_EXPANDER_TOGGLE, 13),
         }
     }
 
@@ -680,6 +696,8 @@ impl BuiltinExpander {
             Self::CornerSystem => "appearance.corner_system",
             Self::OutlineFocus => "appearance.outline_focus",
             Self::Animations => "appearance.animations",
+            Self::BackgroundStyle => "background.style",
+            Self::Typography => "display.typography",
             Self::FramePacing => "display.frame_pacing",
             Self::NetworkAdvanced => "network.advanced",
             Self::NetworkMirrors => "network.mirrors",
@@ -711,6 +729,8 @@ impl BuiltinExpander {
             9 => Some(Self::NetworkAdvanced),
             10 => Some(Self::NetworkMirrors),
             11 => Some(Self::DragGuard),
+            12 => Some(Self::BackgroundStyle),
+            13 => Some(Self::Typography),
             _ => None,
         }
     }
@@ -753,6 +773,11 @@ pub const SETTINGS_EXPANDER_CORNER_KEY: u64 = BuiltinExpander::CornerSystem.acti
 pub const SETTINGS_EXPANDER_ANIMATIONS_KEY: u64 = BuiltinExpander::Animations.action_key();
 /// 外观「外框与焦点」折叠卡片展开/收起触发键。
 pub const SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY: u64 = BuiltinExpander::OutlineFocus.action_key();
+/// 背景「个性化设置背景」复合折叠卡片展开/收起触发键。
+pub const SETTINGS_EXPANDER_BACKGROUND_STYLE_KEY: u64 =
+    BuiltinExpander::BackgroundStyle.action_key();
+/// 显示「字体与排版」折叠卡片展开/收起触发键。
+pub const SETTINGS_EXPANDER_TYPOGRAPHY_KEY: u64 = BuiltinExpander::Typography.action_key();
 /// 显示「帧率与呈现调度」折叠卡片展开/收起触发键（ADR-0136）。
 pub const SETTINGS_EXPANDER_FRAME_PACING_KEY: u64 = BuiltinExpander::FramePacing.action_key();
 /// 网络「高级设置 / 档案管理」折叠卡片展开/收起触发键。

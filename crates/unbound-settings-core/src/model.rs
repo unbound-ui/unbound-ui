@@ -216,6 +216,38 @@ pub enum BackdropPreference {
     Acrylic,
 }
 
+/// 内容页面背景渲染模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageBackgroundMode {
+    /// 跟随窗口背景（默认；透出窗口后景材质或自定义壁纸）。
+    #[default]
+    FollowWindow,
+    /// 纯色实体底板（始终使用主题中性纯色表面）。
+    Solid,
+}
+
+impl PageBackgroundMode {
+    /// 返回稳定的 `snake_case` 序列化键值字符串。
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::FollowWindow => "follow_window",
+            Self::Solid => "solid",
+        }
+    }
+
+    /// 解析原始字符串（忽略大小写与首尾空白），识别 `"solid"`，其余回退 [`Self::FollowWindow`]。
+    #[must_use]
+    pub fn parse_or_default(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("solid") {
+            Self::Solid
+        } else {
+            Self::FollowWindow
+        }
+    }
+}
+
 /// 圆角风格预设。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -277,6 +309,9 @@ pub struct AppearanceSection {
     pub backdrop: BackdropPreference,
     /// 连续后景强度（`0.0..=1.0`）。
     pub backdrop_strength: f32,
+    /// 内容页面背景渲染模式（默认跟随窗口背景）。
+    #[serde(default)]
+    pub page_background_mode: PageBackgroundMode,
     /// 圆角预设。
     pub corner_preset: CornerPreset,
     /// 圆角缩放倍率（`0.0..=2.0`）。
@@ -318,6 +353,7 @@ impl Default for AppearanceSection {
             title_bar_accent: false,
             backdrop: BackdropPreference::Mica,
             backdrop_strength: 1.0,
+            page_background_mode: PageBackgroundMode::FollowWindow,
             corner_preset: CornerPreset::Rounded,
             corner_scale: 1.0,
             corner_superellipse_n: 4.0,
