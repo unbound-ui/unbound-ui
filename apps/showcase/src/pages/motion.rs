@@ -1653,7 +1653,7 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
     );
     // 模态底板（示意 z_base）
     ctx.canvas
-        .rect(modal_rect, 6.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+        .rect(modal_rect, 8.0, pal.card_bg, pal.card_border, 1.0, 0.0);
     if opacity > 0.01 {
         let popup_rect = Rect::new(
             modal_rect.origin.x + 12.0 + offset.x,
@@ -1667,12 +1667,12 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
             pal.accent_soft
         };
         ctx.canvas
-            .rect(popup_rect, 6.0, fill, pal.primary, 1.5, 0.0);
+            .rect(popup_rect, 4.0, fill, pal.primary, 1.5, 0.0);
         let popup_status = format!("Popup {:.0}% | {:?}", opacity * 100.0, demo.ghost_policy);
         ctx.canvas.text(
             &popup_status,
             popup_rect,
-            11.0,
+            12.0,
             pal.text,
             AlignX::Center,
             AlignY::Center,
@@ -1686,14 +1686,14 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
             44.0,
         );
         ctx.canvas
-            .rect(dd_rect, 6.0, pal.card_bg, pal.primary, 1.5, 0.0);
+            .rect(dd_rect, 4.0, pal.card_bg, pal.primary, 1.5, 0.0);
         ctx.canvas.text(
             locale.demo_pick(
                 "Dropdown inside Modal [z_base+1..+63]",
                 "模态内下拉 [z_base+1..+63]",
             ),
             dd_rect,
-            11.0,
+            12.0,
             pal.text,
             AlignX::Center,
             AlignY::Center,
@@ -1751,12 +1751,12 @@ pub fn presence_and_dynamic_split(ctx: &mut DemoCtx<'_, '_>) {
             )
         };
         ctx.canvas
-            .rect(pane_rect, 6.0, pal.card_bg, pal.card_border, 1.0, 0.0);
+            .rect(pane_rect, 4.0, pal.card_bg, pal.card_border, 1.0, 0.0);
         let text = format!("pane_key={label}");
         ctx.canvas.text(
             &text,
             pane_rect,
-            11.0,
+            12.0,
             pal.text,
             AlignX::Center,
             AlignY::Center,
