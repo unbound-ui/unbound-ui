@@ -1539,7 +1539,7 @@ fn xy_focus_disabled_by_default_and_navigates_in_four_directions() {
     default_tree.end_scope();
     let mut mgr = FocusManager::default();
     let _ = mgr.reconcile(&default_tree);
-    let _ = mgr.request_focus(&default_tree, n_tl, FocusCause::Programmatic);
+    mgr.request_focus(n_tl, FocusCause::Programmatic);
     assert!(mgr.handle_xy_focus(&default_tree, RovingKey::Right, &rects).is_none());
 
     // 显式启用 XYFocus。
@@ -1552,7 +1552,7 @@ fn xy_focus_disabled_by_default_and_navigates_in_four_directions() {
     }
     tree.end_scope();
     let _ = mgr.reconcile(&tree);
-    let _ = mgr.request_focus(&tree, n_tl, FocusCause::Programmatic);
+    mgr.request_focus(n_tl, FocusCause::Programmatic);
 
     let r1 = mgr
         .handle_xy_focus(&tree, RovingKey::Right, &rects)
@@ -1603,7 +1603,7 @@ fn xy_focus_skips_active_text_input_and_disabled_nodes() {
 
     let mut mgr = FocusManager::default();
     let _ = mgr.reconcile(&tree);
-    let _ = mgr.request_focus(&tree, n_text, FocusCause::Programmatic);
+    mgr.request_focus(n_text, FocusCause::Programmatic);
     assert!(
         mgr.handle_xy_focus(&tree, RovingKey::Right, &rects).is_none(),
         "active text input must keep arrow keys"
@@ -1620,7 +1620,7 @@ fn xy_focus_skips_active_text_input_and_disabled_nodes() {
     tree2.end_scope();
 
     let _ = mgr.reconcile(&tree2);
-    let _ = mgr.request_focus(&tree2, n_text, FocusCause::Programmatic);
+    mgr.request_focus(n_text, FocusCause::Programmatic);
     let changed = mgr
         .handle_xy_focus(&tree2, RovingKey::Right, &rects)
         .expect("should jump over disabled node to n_target");

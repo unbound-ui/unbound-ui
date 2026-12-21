@@ -31450,7 +31450,7 @@ impl<A: Application> AppRuntime<A> {
                 format!("nodes={}", self.world.len()),
             );
             let layout_started = Instant::now();
-            self.collector.set_viewport(self.ctx.viewport);
+            self.collector.set_viewport(Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y));
             self.layout_pending(pass_dirty.contains(DirtyFlags::LAYOUT) || reordered_any);
             // F9 独立性能浮层的 Tooltip 锚点位于宿主视图之外，需在对账前保留登记；`click_through` 或隐藏态立即清空。
             if self.performance.managed_overlay
