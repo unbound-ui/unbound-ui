@@ -195,32 +195,62 @@ pub(super) fn render_appearance_module(
                                 });
                             }
 
-                            // 48 色 Win11 标准强调色板（响应式流式换行，窄屏自动折列、宽屏自然展开）。
+                            // 48 色 Win11 标准强调色板（按可用宽度选择 48 的整除列数 12/8/6，避免末行残留孤儿色块）。
                             card.custom_row(mix_key(mod_key, 0x25), |row| {
-                                row.col_stretch(mix_key(mod_key, 0x250), 8.0, |inner| {
-                                    inner.row_wrap(mix_key(mod_key, 0x251), 6.0, |wrap| {
-                                        for (idx, &rgb) in WIN11_ACCENT_PALETTE.iter().enumerate() {
-                                            let selected =
-                                                store_accent_mode(store) == AccentMode::Custom(rgb);
-                                            let k =
-                                                encode_action_key(KIND_ACCENT_PALETTE, idx as u32);
-                                            let ev = SettingsEvent::AccentModeChanged(
-                                                AccentMode::Custom(rgb),
-                                            );
-                                            wrap.unscoped(|ui| {
-                                                ui.bind_action(k, ev);
-                                                ui.add(
-                                                    k,
-                                                    HexColorSwatchWidget::new(
-                                                        rgb,
-                                                        32.0,
-                                                        selected,
-                                                        format_hex_rgb(rgb),
-                                                    ),
-                                                );
-                                            });
-                                        }
-                                    });
+                                let viewport_w = row.viewport_rect().size.x;
+                                let sidebar_w = if config.show_sidebar
+                                    && viewport_w
+                                        >= typography::geometry::SETTINGS_NAV_COLLAPSE_BREAKPOINT
+                                {
+                                    config.sidebar_width
+                                } else {
+                                    0.0
+                                };
+                                let available_w =
+                                    ((viewport_w - sidebar_w).min(config.max_content_width) - 96.0)
+                                        .max(0.0);
+                                let cols = if available_w >= 460.0 {
+                                    12
+                                } else if available_w >= 300.0 {
+                                    8
+                                } else {
+                                    6
+                                };
+                                row.col_stretch(mix_key(mod_key, 0x250), 6.0, |grid| {
+                                    for (row_idx, chunk) in
+                                        WIN11_ACCENT_PALETTE.chunks(cols).enumerate()
+                                    {
+                                        grid.row_start(
+                                            mix_key(mod_key, 0x251 + row_idx as u64),
+                                            6.0,
+                                            |swatch_row| {
+                                                for (col_idx, &rgb) in chunk.iter().enumerate() {
+                                                    let idx = row_idx * cols + col_idx;
+                                                    let selected = store_accent_mode(store)
+                                                        == AccentMode::Custom(rgb);
+                                                    let k = encode_action_key(
+                                                        KIND_ACCENT_PALETTE,
+                                                        idx as u32,
+                                                    );
+                                                    let ev = SettingsEvent::AccentModeChanged(
+                                                        AccentMode::Custom(rgb),
+                                                    );
+                                                    swatch_row.unscoped(|ui| {
+                                                        ui.bind_action(k, ev);
+                                                        ui.add(
+                                                            k,
+                                                            HexColorSwatchWidget::new(
+                                                                rgb,
+                                                                32.0,
+                                                                selected,
+                                                                format_hex_rgb(rgb),
+                                                            ),
+                                                        );
+                                                    });
+                                                }
+                                            },
+                                        );
+                                    }
                                 });
                             });
 
