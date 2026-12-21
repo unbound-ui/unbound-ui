@@ -5833,7 +5833,9 @@ mod tests {
         let mut text_ctx = TextCtx {
             engine: &mut engine,
             cache: &mut cache,
-            scale: 1.0,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let group_key = 505u64;
         let tl_key = workspace_tab_list_node(group_key);

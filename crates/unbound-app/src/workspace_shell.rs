@@ -2670,7 +2670,11 @@ impl WorkspaceWindowShell {
                         self.color_group_editor = None;
                         self.tab_actions_flyout
                             .open_tab_list_anchored(anchor, group_id.raw());
-                        self.vertical_hover_state.locked_by_overlay = true;
+                        if self.workspace.policy().vertical_tabs
+                            && !self.workspace.policy().vertical_strip_pinned
+                        {
+                            self.vertical_hover_state.locked_by_overlay = true;
+                        }
                     }
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
