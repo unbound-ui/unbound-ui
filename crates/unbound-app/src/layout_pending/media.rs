@@ -1080,7 +1080,11 @@ mod preview_video_blur_tests {
         assert!(resolve_preview_video_blur_radius(&blurred_video) > 0.0);
 
         // 非自定义媒体模式即使设置 blur_strength 也不触发模糊请求。
-        for non_media in [BackgroundMode::FollowDesktop, BackgroundMode::SolidColor] {
+        for non_media in [
+            BackgroundMode::None,
+            BackgroundMode::SolidColor,
+            BackgroundMode::LiveMotion,
+        ] {
             let desc = blurred_video.clone().with_background_mode(non_media);
             assert_eq!(resolve_preview_video_blur_radius(&desc), 0.0);
         }

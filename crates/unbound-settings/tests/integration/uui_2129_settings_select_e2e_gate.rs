@@ -342,17 +342,17 @@ fn builtin_settings_all_selects_e2e_zero_rebound_and_zero_deserialize_errors() {
         );
     }
 
-    // 2. 背景页（FollowDesktop 模式）：覆盖背景模式与窗口后景材质 Select。
+    // 2. 背景页（None 模式）：覆盖窗口后景材质与背景内容类型 Select。
     {
         total_option_clicks += exercise_page_selects(
-            "Background(FollowDesktop)",
+            "Background(None)",
             BuiltinSettingsModule::Background,
             || {
                 let mut store = SettingsStore::new();
                 store_set_background_settings(
                     &mut store,
                     &BackgroundSettings {
-                        mode: BackgroundMode::FollowDesktop,
+                        mode: BackgroundMode::None,
                         ..BackgroundSettings::default()
                     },
                 );
@@ -495,7 +495,7 @@ fn builtin_settings_disabled_select_options_e2e_guard_and_tooltip_whitelist() {
         store_set_background_settings(
             &mut store,
             &BackgroundSettings {
-                mode: BackgroundMode::FollowDesktop,
+                mode: BackgroundMode::None,
                 ..BackgroundSettings::default()
             },
         );
