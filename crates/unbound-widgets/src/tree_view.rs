@@ -4263,6 +4263,7 @@ impl TreeViewState {
         if self.renaming.is_some() || chord.ctrl || chord.alt || chord.meta {
             return false;
         }
+        // shortcut-gate: allow: 兼容旧版直接按键调用，拖拽取消瞬态交互
         if chord.key == unbound_input::KeyName::Named("Escape") && !chord.shift {
             return self.cancel_reorder_drag();
         }
