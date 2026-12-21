@@ -49,11 +49,9 @@ fn format_interactive_frame_cap_label(
 ) -> String {
     match cap {
         InteractiveFrameRateCap::MatchDisplay => strings.frame_pacing_cap_match_display.to_owned(),
-        InteractiveFrameRateCap::FollowInputWithCap(fps) => format!(
-            "{} {fps} Hz{}",
-            strings.frame_pacing_interactive_follow_prefix,
-            strings.frame_pacing_interactive_follow_suffix
-        ),
+        InteractiveFrameRateCap::FollowInputWithCap(fps) => {
+            strings.fmt_frame_pacing_interactive_follow_template(fps)
+        }
         InteractiveFrameRateCap::Unlimited => strings.frame_pacing_cap_unlimited.to_owned(),
     }
 }

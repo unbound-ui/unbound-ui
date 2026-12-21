@@ -4107,7 +4107,8 @@ impl Renderer {
                 0,
                 canvas_count,
             );
-            self.begin_rendering(cmd, frame_slot, true)?;
+            // 保留已由 LiveMotion 等底层 Pass 写入的颜色缓冲，避免二次清屏抹除实时动效。
+            self.begin_rendering(cmd, frame_slot, !color_cleared)?;
             self.record_graphics(
                 cmd,
                 scene,

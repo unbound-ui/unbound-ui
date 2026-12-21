@@ -2,10 +2,10 @@
 
 use unbound_devtools::{
     DEVTOOLS_FRAME_SEARCH_FOCUS_ID, DevToolsAction, DevToolsContextAction, DevToolsDockSide,
-    DevToolsHitTarget, DevToolsLocale, DevToolsNodeItem, DevToolsPanel, DevToolsPickMode,
-    DevToolsSnapshot, DevToolsState, DevToolsVramCategory, FrameHistorySummary, FrameInspectorTab,
-    FrameLayoutTier, FrameNarrowDrawerTab, PerformanceSubView, TextureInspectorCaps,
-    TextureInspectorState, VramSelection, decode_devtools_key, devtools_frame_capture_inspect_key,
+    DevToolsHitTarget, DevToolsNodeItem, DevToolsPanel, DevToolsPickMode, DevToolsSnapshot,
+    DevToolsState, DevToolsVramCategory, FrameHistorySummary, FrameInspectorTab, FrameLayoutTier,
+    FrameNarrowDrawerTab, PerformanceSubView, TextureInspectorCaps, TextureInspectorState,
+    VramSelection, decode_devtools_key, devtools_frame_capture_inspect_key,
     devtools_frame_capture_timing_key, devtools_frame_compare_handle_key,
     devtools_frame_compare_toggle_key, devtools_frame_depth_remap_key,
     devtools_frame_diag_mode_key, devtools_frame_event_row_key, devtools_frame_events_scroll_key,
@@ -20,6 +20,7 @@ use unbound_gpu::{
     StaleResourceWarning, TransientRingInventoryInfo, VramBudgetSummary, VramCategory,
     VramResourceKind, VramResourceSummary, VramStagingBreakdown,
 };
+use unbound_i18n::Locale;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::ScrollPersistence;
 
@@ -476,7 +477,7 @@ fn frame_hit_key_encode_decode_roundtrip_and_i18n_locales() {
     // 验证 en-US 与 zh-CN 双语发射均无 panic。
     let viewport = Vec2::new(1024.0, 720.0);
     let snap = make_frame_snapshot(viewport);
-    for locale in [DevToolsLocale::EnUs, DevToolsLocale::ZhCn] {
+    for locale in [Locale::EnUs, Locale::ZhCn] {
         let mut state = DevToolsState::new();
         state.open = true;
         state.locale = locale;
@@ -516,7 +517,7 @@ fn wipe_compare_resolution_mismatch_badge_same_vs_different_rt() {
         cap.rt_snapshots[1].height = 450;
     }
 
-    for locale in [DevToolsLocale::EnUs, DevToolsLocale::ZhCn] {
+    for locale in [Locale::EnUs, Locale::ZhCn] {
         state.locale = locale;
         let diff_out = emit_devtools_panel(&diff_snap, &state);
         let diff_layout = diff_out.frame_layout.expect("frame_layout expected");
@@ -588,9 +589,9 @@ fn frame_event_replay_routing_and_empty_state_hints_1861() {
     if let Some(cap) = empty_snap.active_frame_capture.as_mut() {
         cap.events.clear();
     }
-    for locale in [DevToolsLocale::EnUs, DevToolsLocale::ZhCn] {
+    for locale in [Locale::EnUs, Locale::ZhCn] {
         state.locale = locale;
-        let strings = unbound_devtools::DevToolsStrings::for_locale(locale);
+        let strings = &unbound_devtools::DevToolsStrings::for_locale(locale);
         let out = emit_devtools_panel(&empty_snap, &state);
         let texts: Vec<&str> = out
             .selectable_spans
@@ -617,7 +618,7 @@ fn frame_compare_slot_b_and_full_tex_rect_1861() {
     state.frame.selected_event_id = Some(3);
     state.frame.texture.compare_enabled = true;
 
-    let strings = unbound_devtools::DevToolsStrings::for_locale(DevToolsLocale::EnUs);
+    let strings = &unbound_devtools::DevToolsStrings::for_locale(Locale::EnUs);
     let options = unbound_devtools::build_compare_slot_b_options(&snap, &state, strings);
     assert!(options.len() >= 4);
 
@@ -686,8 +687,8 @@ fn frame_narrow_toolbar_overflow_and_param_strips_and_diag_label_1861() {
         .iter()
         .map(|s| s.text.as_str())
         .collect();
-    let en = unbound_devtools::DevToolsStrings::for_locale(DevToolsLocale::EnUs);
-    let zh = unbound_devtools::DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
+    let en = &unbound_devtools::DevToolsStrings::for_locale(Locale::EnUs);
+    let zh = &unbound_devtools::DevToolsStrings::for_locale(Locale::ZhCn);
 
     // 确认诊断表面开关文案已消除“冻结画面”歧义
     assert!(!en.tex_diag_surface_frozen.contains("Frozen"));

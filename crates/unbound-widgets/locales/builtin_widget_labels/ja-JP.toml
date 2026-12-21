@@ -1,0 +1,13 @@
+# BuiltinWidgetLabels (ja-JP) — managed by unbound-i18n-codegen
+
+ok = "OK"
+cancel = "キャンセル"
+confirm = "確認"
+copy = "コピー"
+copied = "コピーしました"
+close = "閉じる"
+dismiss = "閉じる"
+clear = "クリア"
+reset = "リセット"
+retry = "再試行"
+browse = "参照..."

@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 unbound-settings-core.workspace = true
+unbound-i18n = { workspace = true, features = ["serde"] }
 unbound-app.workspace = true
 unbound-asset.workspace = true
 unbound-widgets = { workspace = true, default-features = false }
@@ -29,6 +30,9 @@ serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
+
+[build-dependencies]
+unbound-i18n-codegen.workspace = true
 
 [target.'cfg(not(windows))'.dev-dependencies]
 unbound-text = { workspace = true, features = ["backend-swash"] }

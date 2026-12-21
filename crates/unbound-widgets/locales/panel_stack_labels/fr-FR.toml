@@ -1,0 +1,16 @@
+# PanelStackLabels (fr-FR) — managed by unbound-i18n-codegen
+
+expand_all = "Tout développer"
+collapse_all = "Tout réduire"
+single_expand_mode = "Mode développement unique"
+reset_order = "Réinitialiser l'ordre des panneaux"
+a11y_expanded = "Développé"
+a11y_collapsed = "Réduit"
+a11y_moved_template = "{title} déplacé en position {position} sur {total}"
+shortcut_popover_title = "Raccourcis de la pile de panneaux"
+shortcut_popover_description = "Utilisez le clavier ou les clics modifiés sur les en-têtes pour un contrôle rapide."
+shortcut_solo_invert = "Solo / Inverser"
+shortcut_toggle_expand = "Développer / Réduire"
+shortcut_drag_reorder = "Glisser l'en-tête pour réorganiser"
+shortcut_reorder = "Déplacer le panneau vers le haut / bas"
+shortcut_trigger_accessible_name = "Raccourcis clavier de la pile de panneaux"

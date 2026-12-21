@@ -322,20 +322,20 @@ impl DragHudLabels {
         if n == 1 {
             self.single_item.clone()
         } else {
-            self.multiple_items.replace("{count}", &n.to_string())
+            self.fmt_multiple_items(n)
         }
     }
 
     /// 格式化目标容器后缀（替换 `to_target` 中的 `{target}`）。
     #[must_use]
     pub fn format_to_target(&self, target: &str) -> String {
-        self.to_target.replace("{target}", target)
+        self.fmt_to_target(target)
     }
 
     /// 格式化外拖目标进程后缀（替换 `to_process` 中的 `{process}`）。
     #[must_use]
     pub fn format_to_process(&self, process: &str) -> String {
-        self.to_process.replace("{process}", process)
+        self.fmt_to_process(process)
     }
 }
 
@@ -686,33 +686,26 @@ fn format_classified_entries(
     let clean_name = clean_optional_text(primary_name);
     if unknown_count == 0 {
         if directory_count > 0 && file_count > 0 {
-            return labels
-                .import_mixed_entries
-                .replace("{folders}", &directory_count.to_string())
-                .replace("{files}", &file_count.to_string());
+            return labels.fmt_import_mixed_entries(directory_count, file_count);
         }
         if directory_count > 0 {
             return if directory_count == 1 {
                 match clean_name {
-                    Some(name) => labels.import_folder_named.replace("{name}", &name),
+                    Some(name) => labels.fmt_import_folder_named(&name),
                     None => labels.import_single_folder.clone(),
                 }
             } else {
-                labels
-                    .import_multiple_folders
-                    .replace("{count}", &directory_count.to_string())
+                labels.fmt_import_multiple_folders(directory_count)
             };
         }
         if file_count > 0 {
             return if file_count == 1 {
                 match clean_name {
-                    Some(name) => labels.import_file_named.replace("{name}", &name),
+                    Some(name) => labels.fmt_import_file_named(&name),
                     None => labels.import_single_file.clone(),
                 }
             } else {
-                labels
-                    .import_multiple_files
-                    .replace("{count}", &file_count.to_string())
+                labels.fmt_import_multiple_files(file_count)
             };
         }
     }
@@ -720,14 +713,9 @@ fn format_classified_entries(
         .max(directory_count + file_count + unknown_count)
         .max(1);
     match clean_name {
-        Some(name) if total > 1 => labels
-            .import_named_more
-            .replace("{name}", &name)
-            .replace("{rest}", &(total - 1).to_string()),
-        Some(name) => labels.import_named.replace("{name}", &name),
-        None => labels
-            .import_unknown_items
-            .replace("{count}", &total.to_string()),
+        Some(name) if total > 1 => labels.fmt_import_named_more(&name, total - 1),
+        Some(name) => labels.fmt_import_named(&name),
+        None => labels.fmt_import_unknown_items(total),
     }
 }
 
@@ -951,9 +939,7 @@ pub fn build_drag_hud_layout_with_labels(
                 let reason = clean_optional_text(reject_reason.as_deref());
                 if *blocked || reason.is_some() || *effect == DropEffect::None {
                     let primary = match proc_name {
-                        Some(proc_label) => {
-                            labels.blocked_by_process.replace("{process}", &proc_label)
-                        }
+                        Some(proc_label) => labels.fmt_blocked_by_process(&proc_label),
                         None => labels.external_drop_blocked.clone(),
                     };
                     (primary, reason, None, None, None, DragHudTone::Blocked)
@@ -999,13 +985,11 @@ pub fn build_drag_hud_layout_with_labels(
                         } => {
                             let primary = if *item_count <= 1 {
                                 match clean_optional_text(primary_name.as_deref()) {
-                                    Some(name) => labels.import_named.replace("{name}", &name),
+                                    Some(name) => labels.fmt_import_named(&name),
                                     None => labels.import_single_file.clone(),
                                 }
                             } else {
-                                labels
-                                    .import_multiple_files
-                                    .replace("{count}", &item_count.to_string())
+                                labels.fmt_import_multiple_files(*item_count)
                             };
                             let tone = if *effect == DropEffect::Copy {
                                 DragHudTone::Copy
@@ -1025,11 +1009,10 @@ pub fn build_drag_hud_layout_with_labels(
                             let primary = if *probing {
                                 let total = (*item_count).max(1);
                                 match clean_optional_text(primary_name.as_deref()) {
-                                    Some(name) if total > 1 => labels
-                                        .import_named_more
-                                        .replace("{name}", &name)
-                                        .replace("{rest}", &(total - 1).to_string()),
-                                    Some(name) => labels.import_named.replace("{name}", &name),
+                                    Some(name) if total > 1 => {
+                                        labels.fmt_import_named_more(&name, total - 1)
+                                    }
+                                    Some(name) => labels.fmt_import_named(&name),
                                     None => labels.format_item_count(total),
                                 }
                             } else {
@@ -1074,9 +1057,7 @@ pub fn build_drag_hud_layout_with_labels(
                             let primary =
                                 match truncate_first_line_utf8(preview, EXTERNAL_PREVIEW_MAX_BYTES)
                                 {
-                                    Some(snippet) => {
-                                        labels.import_text_preview.replace("{preview}", &snippet)
-                                    }
+                                    Some(snippet) => labels.fmt_import_text_preview(&snippet),
                                     None => labels.import_text_generic.clone(),
                                 };
                             let tone = if *effect == DropEffect::Copy {
@@ -1090,9 +1071,7 @@ pub fn build_drag_hud_layout_with_labels(
                             let primary =
                                 match truncate_first_line_utf8(summary, EXTERNAL_PREVIEW_MAX_BYTES)
                                 {
-                                    Some(url_part) => {
-                                        labels.import_url_preview.replace("{url}", &url_part)
-                                    }
+                                    Some(url_part) => labels.fmt_import_url_preview(&url_part),
                                     None => labels.import_url_generic.clone(),
                                 };
                             let tone = if *effect == DropEffect::Copy {
@@ -1108,10 +1087,9 @@ pub fn build_drag_hud_layout_with_labels(
                             label,
                         } => {
                             let primary = match (width, height) {
-                                (Some(w), Some(h)) if *w > 0 && *h > 0 => labels
-                                    .import_image_sized
-                                    .replace("{width}", &w.to_string())
-                                    .replace("{height}", &h.to_string()),
+                                (Some(w), Some(h)) if *w > 0 && *h > 0 => {
+                                    labels.fmt_import_image_sized(*w, *h)
+                                }
                                 _ => labels.import_image_generic.clone(),
                             };
                             let secondary =
@@ -1156,7 +1134,7 @@ pub fn build_drag_hud_layout_with_labels(
                 let reason = clean_optional_text(reject_reason.as_deref());
                 let is_blocked = *blocked || reason.is_some();
                 let primary = if is_blocked {
-                    labels.blocked_tab_intent.replace("{intent}", base_intent)
+                    labels.fmt_blocked_tab_intent(base_intent)
                 } else {
                     base_intent.to_owned()
                 };

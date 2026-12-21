@@ -1,0 +1,12 @@
+# UpdateBannerLabels (en-US) — managed by unbound-i18n-codegen
+
+available_prefix = "Update available"
+downloading_prefix = "Downloading update"
+ready_prefix = "Update ready to install"
+failed_prefix = "Update failed"
+action_update = "Update"
+action_cancel = "Cancel"
+action_restart = "Restart now"
+action_retry = "Retry"
+action_later = "Later"
+action_dismiss = "Dismiss"

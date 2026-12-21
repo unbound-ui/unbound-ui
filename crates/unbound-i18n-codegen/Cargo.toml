@@ -1,0 +1,14 @@
+[package]
+name = "unbound-i18n-codegen"
+description = "Pure build-dependencies TOML catalog validator and Rust code generator for unbound-i18n"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+toml = { workspace = true }
+
+[lints]
+workspace = true

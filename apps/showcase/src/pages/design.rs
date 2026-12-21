@@ -1,6 +1,7 @@
 //! 设计指南：色彩、排版、层级阴影与矢量图形。
 //! lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
 
+use crate::demo_i18n::DemoLocaleExt as _;
 use unbound_math::Rect;
 use unbound_math::f16::f16_to_f32;
 
@@ -253,7 +254,7 @@ fn palette_grid(ctx: &mut DemoCtx<'_, '_>) {
         let detail = if show_slots {
             format!(
                 "{} {token} · {}",
-                ctx.state.locale.pick("token", "令牌"),
+                ctx.state.locale.demo_pick("token", "令牌"),
                 hex(table.entries()[*token as usize])
             )
         } else {
@@ -283,30 +284,38 @@ fn palette_compare(ctx: &mut DemoCtx<'_, '_>) {
     let locale = ctx.state.locale;
     let roles: [(&str, u16); 4] = match ctx.knob(0) as usize {
         1 => [
-            (locale.pick("Text", "正文"), palette.text),
-            (locale.pick("Muted", "次要"), palette.text_muted),
-            (locale.pick("Primary", "主色"), palette.primary),
-            (locale.pick("Border", "边框"), palette.border),
+            (locale.demo_pick("Text", "正文"), palette.text),
+            (locale.demo_pick("Muted", "次要"), palette.text_muted),
+            (locale.demo_pick("Primary", "主色"), palette.primary),
+            (locale.demo_pick("Border", "边框"), palette.border),
         ],
         2 => [
-            (locale.pick("Primary", "主色"), palette.primary),
-            (locale.pick("Success", "成功"), palette.success),
-            (locale.pick("Warning", "警告"), palette.warning),
-            (locale.pick("Danger", "危险"), palette.danger),
+            (locale.demo_pick("Primary", "主色"), palette.primary),
+            (locale.demo_pick("Success", "成功"), palette.success),
+            (locale.demo_pick("Warning", "警告"), palette.warning),
+            (locale.demo_pick("Danger", "危险"), palette.danger),
         ],
         _ => [
-            (locale.pick("Background", "背景"), palette.background),
-            (locale.pick("Surface", "表面"), palette.surface),
-            (locale.pick("Card", "卡片"), palette.card_bg),
-            (locale.pick("Stage", "舞台"), palette.stage_bg),
+            (locale.demo_pick("Background", "背景"), palette.background),
+            (locale.demo_pick("Surface", "表面"), palette.surface),
+            (locale.demo_pick("Card", "卡片"), palette.card_bg),
+            (locale.demo_pick("Stage", "舞台"), palette.stage_bg),
         ],
     };
     let show_hex = ctx.knob_on(1);
 
     let panel_w = (rect.size.x - 12.0) * 0.5;
     for (side, (label, mode_name, table)) in [
-        (locale.pick("Light", "浅色主题"), "ThemeKind::Light", &light),
-        (locale.pick("Dark", "深色主题"), "ThemeKind::Dark", &dark),
+        (
+            locale.demo_pick("Light", "浅色主题"),
+            "ThemeKind::Light",
+            &light,
+        ),
+        (
+            locale.demo_pick("Dark", "深色主题"),
+            "ThemeKind::Dark",
+            &dark,
+        ),
     ]
     .iter()
     .enumerate()
@@ -390,29 +399,29 @@ pub fn typography(ctx: &mut DemoCtx<'_, '_>, scaling: bool) {
     let ligatures = ctx.knob_on(1);
     let locale = ctx.state.locale;
     let rows: [(&str, f32, &str); 5] = [
-        (locale.pick("Display", "展示"), 34.0, "Unbound"),
+        (locale.demo_pick("Display", "展示"), 34.0, "Unbound"),
         (
-            locale.pick("Title", "标题"),
+            locale.demo_pick("Title", "标题"),
             24.0,
-            locale.pick("Render everything", "全量图元自绘渲染"),
+            locale.demo_pick("Render everything", "全量图元自绘渲染"),
         ),
         (
-            locale.pick("Subtitle", "副标题"),
+            locale.demo_pick("Subtitle", "副标题"),
             18.0,
-            locale.pick("GPU primitives, no DOM", "纯 GPU 图元，无 DOM 负担"),
+            locale.demo_pick("GPU primitives, no DOM", "纯 GPU 图元，无 DOM 负担"),
         ),
         (
-            locale.pick("Body", "正文"),
+            locale.demo_pick("Body", "正文"),
             body,
-            locale.pick(
+            locale.demo_pick(
                 "The quick brown fox jumps over the lazy dog.",
                 "春江潮水连海平，海上明月共潮生 · Unbound UI 矢量排版",
             ),
         ),
         (
-            locale.pick("Caption", "注释"),
+            locale.demo_pick("Caption", "注释"),
             11.0,
-            locale.pick(
+            locale.demo_pick(
                 "MTSDF 512² atlas · 4× supersampled",
                 "MTSDF 512² 字形图集 · 4× 超采样",
             ),
@@ -493,7 +502,11 @@ fn typography_scaling(ctx: &mut DemoCtx<'_, '_>) {
     );
     let locale = ctx.state.locale;
     ctx.canvas.text(
-        &format!("{:.0} % {}", scale * 100.0, locale.pick("zoom", "缩放")),
+        &format!(
+            "{:.0} % {}",
+            scale * 100.0,
+            locale.demo_pick("zoom", "缩放")
+        ),
         Rect::new(rect.origin.x + 18.0, rect.max().y - 34.0, 96.0, 22.0),
         12.0,
         palette.text_muted,
@@ -501,7 +514,7 @@ fn typography_scaling(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
     ctx.canvas.text(
-        locale.pick(
+        locale.demo_pick(
             "screen-space derivatives / 1 px stem",
             "屏幕空间偏导数 / 1 px 锐利字干",
         ),
@@ -547,9 +560,9 @@ pub fn elevation(ctx: &mut DemoCtx<'_, '_>, clipping: bool) {
         let locale = ctx.state.locale;
         ctx.canvas.text(
             [
-                locale.pick("Low", "低海拔"),
-                locale.pick("Medium", "中海拔"),
-                locale.pick("High", "高海拔"),
+                locale.demo_pick("Low", "低海拔"),
+                locale.demo_pick("Medium", "中海拔"),
+                locale.demo_pick("High", "高海拔"),
             ][level],
             Rect::new(
                 card.origin.x + 14.0,
@@ -566,7 +579,7 @@ pub fn elevation(ctx: &mut DemoCtx<'_, '_>, clipping: bool) {
             &format!(
                 "{:.0} px {}",
                 blur * (level as f32 + 1.0) * 0.55,
-                locale.pick("blur", "模糊")
+                locale.demo_pick("blur", "模糊")
             ),
             Rect::new(
                 card.origin.x + 14.0,
@@ -633,7 +646,7 @@ fn elevation_clipping(ctx: &mut DemoCtx<'_, '_>) {
     );
     let locale = ctx.state.locale;
     ctx.canvas.text(
-        locale.pick("clipped by the surface SDF", "由表面 SDF 圆角精确裁剪"),
+        locale.demo_pick("clipped by the surface SDF", "由表面 SDF 圆角精确裁剪"),
         Rect::new(
             card.origin.x + 18.0,
             card.origin.y + 42.0,
@@ -648,12 +661,12 @@ fn elevation_clipping(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas.end_clip();
     ctx.canvas.text(
         if overflow {
-            locale.pick(
+            locale.demo_pick(
                 "overflow: children may paint outside the radius",
                 "溢出状态：子元素可绘制在圆角边界之外",
             )
         } else {
-            locale.pick("overflow: clip", "溢出状态：严格裁剪 (clip)")
+            locale.demo_pick("overflow: clip", "溢出状态：严格裁剪 (clip)")
         },
         Rect::new(
             card.origin.x + 16.0,
@@ -681,7 +694,7 @@ fn elevation_clipping(ctx: &mut DemoCtx<'_, '_>) {
         );
     }
     ctx.canvas.text(
-        locale.pick("SDF clip", "SDF 裁剪"),
+        locale.demo_pick("SDF clip", "SDF 裁剪"),
         Rect::new(card.max().x - 96.0, card.origin.y + 12.0, 84.0, 20.0),
         12.0,
         palette.text_muted,
@@ -780,9 +793,9 @@ fn vector_shapes(ctx: &mut DemoCtx<'_, '_>) {
     );
     let locale = ctx.state.locale;
     for (index, label) in [
-        locale.pick("ring", "圆环"),
-        locale.pick("rounded", "圆角矩形"),
-        locale.pick("ribbon", "贝塞尔丝带"),
+        locale.demo_pick("ring", "圆环"),
+        locale.demo_pick("rounded", "圆角矩形"),
+        locale.demo_pick("ribbon", "贝塞尔丝带"),
     ]
     .iter()
     .enumerate()

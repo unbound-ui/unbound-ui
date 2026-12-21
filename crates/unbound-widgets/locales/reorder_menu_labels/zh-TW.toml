@@ -1,0 +1,13 @@
+# ReorderMenuLabels (zh-TW) — managed by unbound-i18n-codegen
+
+insert_separator_above = "在上方插入分隔線"
+insert_separator_below = "在下方插入分隔線"
+move_into_new_group = "移入新建群組"
+remove_from_group = "移出群組"
+new_group = "新建群組"
+add_separator = "新增分隔線"
+rename_group = "重新命名群組"
+ungroup = "解散群組"
+delete_separator = "刪除分隔線"
+reset_to_default = "還原預設排序"
+default_group_title = "新建群組"

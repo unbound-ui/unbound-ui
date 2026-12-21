@@ -205,8 +205,8 @@ impl Application for DeclarativeSizingApp {
         let mut registry = SettingsRegistry::with_default_modules();
         registry.register_module(SettingsModuleDescriptor::new(
             SettingsModuleId::Custom(DECL_MODULE_ID.to_owned()),
-            "Declarative Sizing",
-            "ADR-0142 sizing contract",
+            CoreLocalizedText::new("Declarative Sizing"),
+            CoreLocalizedText::new("ADR-0142 sizing contract"),
             FluentIcon::Settings,
         ));
 

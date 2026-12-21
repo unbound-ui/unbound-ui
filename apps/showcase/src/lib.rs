@@ -14,6 +14,8 @@ pub mod canvas;
 pub mod cli;
 /// 展厅自带的领域无关轻量 Vulkan `CustomViewportPass` 演示实现。
 pub mod custom_viewport_pass;
+/// 展厅私有双语演示文案选择辅助（不对外导出）。
+pub(crate) mod demo_i18n;
 /// 单行文本编辑器共用的测量辅助。
 pub mod editor;
 /// 帧计划：呈现尺寸与上传计划。

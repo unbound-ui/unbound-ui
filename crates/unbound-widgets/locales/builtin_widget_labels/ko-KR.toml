@@ -1,0 +1,13 @@
+# BuiltinWidgetLabels (ko-KR) — managed by unbound-i18n-codegen
+
+ok = "확인"
+cancel = "취소"
+confirm = "확인"
+copy = "복사"
+copied = "복사됨"
+close = "닫기"
+dismiss = "닫기"
+clear = "지우기"
+reset = "재설정"
+retry = "다시 시도"
+browse = "찾아보기..."

@@ -1,6 +1,7 @@
 //! 无限画布：视口、四叉树、框选与历史记录。
 //! lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
 
+use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
 use unbound_canvas::{Axis, LooseQuadtree, SnapConfig, Snapper};
 use unbound_math::{Rect, Vec2};
@@ -323,7 +324,7 @@ pub fn viewport(ctx: &mut DemoCtx<'_, '_>, quadtree: bool) {
         1,
         rect,
         Role::Group,
-        locale.pick("Canvas viewport", "无限画布视口"),
+        locale.demo_pick("Canvas viewport", "无限画布视口"),
         false,
     );
     ctx.canvas.text(
@@ -402,7 +403,11 @@ pub fn marquee(ctx: &mut DemoCtx<'_, '_>, snapping: bool) {
             10 + index as u16,
             node,
             Role::ListItem,
-            &format!("{} {}", ctx.state.locale.pick("Node", "节点"), index + 1),
+            &format!(
+                "{} {}",
+                ctx.state.locale.demo_pick("Node", "节点"),
+                index + 1
+            ),
             selected,
         );
     }
@@ -494,7 +499,7 @@ pub fn marquee(ctx: &mut DemoCtx<'_, '_>, snapping: bool) {
         1,
         inner,
         Role::Group,
-        locale.pick("Selection surface", "框选操作表面"),
+        locale.demo_pick("Selection surface", "框选操作表面"),
         false,
     );
     ctx.canvas.scroll_zone(rect, 3);
@@ -526,7 +531,7 @@ pub fn undo(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas.rect(node, 8.0, palette.primary, 0, 0.0, 12.0);
     let locale = ctx.state.locale;
     ctx.canvas.text(
-        locale.pick("node", "节点"),
+        locale.demo_pick("node", "节点"),
         node,
         12.0,
         palette.on_primary,
@@ -577,7 +582,7 @@ pub fn undo(ctx: &mut DemoCtx<'_, '_>) {
         ctx.part(1),
         undo,
         Icon::Undo,
-        locale.pick("Undo", "撤销"),
+        locale.demo_pick("Undo", "撤销"),
         false,
     );
     widgets::icon_button(
@@ -585,7 +590,7 @@ pub fn undo(ctx: &mut DemoCtx<'_, '_>) {
         ctx.part(2),
         redo,
         Icon::Redo,
-        locale.pick("Redo", "重做"),
+        locale.demo_pick("Redo", "重做"),
         false,
     );
     ctx.canvas.text(
@@ -677,7 +682,7 @@ pub fn undo(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas,
         ctx.part(3),
         add,
-        locale.pick("Push “Move node”", "推入「移动节点」"),
+        locale.demo_pick("Push “Move node”", "推入「移动节点」"),
         ButtonVariant::Secondary,
         true,
     );

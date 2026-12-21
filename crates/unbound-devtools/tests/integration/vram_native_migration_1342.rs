@@ -14,9 +14,9 @@
 //! 7. 属性面板顶部 24px 标题栏与「复制属性」按钮不被裁剪，内容溢出时发射原生垂直滚动条。
 
 use unbound_devtools::{
-    DevToolsDockSide, DevToolsLocale, DevToolsPanel, DevToolsPanelOutput, DevToolsSnapshot,
-    DevToolsState, DevToolsStrings, VramChannelFilter, VramExportState, VramSelection, VramSortBy,
-    VramViewMode, compute_vram_list_columns, devtools_vram_category_dropdown_key,
+    DevToolsDockSide, DevToolsPanel, DevToolsPanelOutput, DevToolsSnapshot, DevToolsState,
+    DevToolsStrings, VramChannelFilter, VramExportState, VramSelection, VramSortBy, VramViewMode,
+    compute_vram_list_columns, devtools_vram_category_dropdown_key,
     devtools_vram_category_option_key, devtools_vram_channel_dropdown_key,
     devtools_vram_channel_key, devtools_vram_props_copy_key, devtools_vram_props_scroll_key,
     devtools_vram_sort_column_key, devtools_vram_sort_dropdown_key, emit_devtools_panel,
@@ -29,6 +29,7 @@ use unbound_gpu::{
     VramResourceKind, VramResourceSummary, VramStagingBreakdown, vram_format_is_single_channel_r8,
     vram_format_needs_linear_source,
 };
+use unbound_i18n::Locale;
 use unbound_input::DEBUG_LAYER;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
@@ -537,14 +538,14 @@ fn markdown_export_is_fully_localized_in_en_and_zh() {
     let inv = snapshot.vram_inventory.as_ref().expect("vram inventory");
     let state = DevToolsState::new();
 
-    let en_strings = DevToolsStrings::for_locale(DevToolsLocale::EnUs);
+    let en_strings = &DevToolsStrings::for_locale(Locale::EnUs);
     let md_en = format_vram_summary_markdown(inv, &state.vram, en_strings);
     assert!(md_en.contains("# VRAM Inventory Summary"));
     assert!(md_en.contains("| Category | VRAM Size | Share |"));
     assert!(md_en.contains("Image Atlas"));
     assert!(md_en.contains("Video Surface"));
 
-    let zh_strings = DevToolsStrings::for_locale(DevToolsLocale::ZhCn);
+    let zh_strings = &DevToolsStrings::for_locale(Locale::ZhCn);
     assert!(!zh_strings.vram_md_title.is_ascii());
     assert!(!zh_strings.vram_col_category.is_ascii());
     let md_zh = format_vram_summary_markdown(inv, &state.vram, zh_strings);

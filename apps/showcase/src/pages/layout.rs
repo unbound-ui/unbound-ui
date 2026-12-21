@@ -1,6 +1,7 @@
 //! 布局与传送门（Portals）：弹性布局沙盒、浮层与拖拽排序。
 //! lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
 
+use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
 use unbound_abi::{Align, Justify, RawNodeDesc};
 use unbound_app::{
@@ -316,7 +317,7 @@ pub fn flex(ctx: &mut DemoCtx<'_, '_>, box_model: bool) {
     };
     ctx.canvas.stroke(outline, 6.0, palette.grid_dot, 1.0);
     ctx.canvas.text(
-        ctx.state.locale.pick(
+        ctx.state.locale.demo_pick(
             "content box · solved by unbound-layout",
             "内容盒 · 由 unbound-layout 实时求解",
         ),
@@ -363,17 +364,17 @@ fn box_model_page(ctx: &mut DemoCtx<'_, '_>) {
     if labels {
         for (label, area, color) in [
             (
-                locale.pick("margin", "外边距 (margin)"),
+                locale.demo_pick("margin", "外边距 (margin)"),
                 outer,
                 palette.warning,
             ),
             (
-                locale.pick("border", "边框 (border)"),
+                locale.demo_pick("border", "边框 (border)"),
                 border,
                 palette.secondary,
             ),
             (
-                locale.pick("padding", "内边距 (padding)"),
+                locale.demo_pick("padding", "内边距 (padding)"),
                 inner,
                 palette.primary,
             ),
@@ -394,7 +395,7 @@ fn box_model_page(ctx: &mut DemoCtx<'_, '_>) {
         }
     }
     ctx.canvas.text(
-        locale.pick("content", "内容区"),
+        locale.demo_pick("content", "内容区"),
         inner,
         16.0,
         palette.text,
@@ -456,7 +457,7 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
         ctx.canvas,
         ctx.part(1),
         menu_button,
-        locale.pick("Open menu", "打开菜单"),
+        locale.demo_pick("Open menu", "打开菜单"),
         ButtonVariant::Secondary,
         true,
     );
@@ -464,12 +465,12 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
         ctx.canvas,
         ctx.part(2),
         dialog_button,
-        locale.pick("Show dialog", "打开对话框"),
+        locale.demo_pick("Show dialog", "打开对话框"),
         ButtonVariant::Subtle,
         true,
     );
     ctx.canvas.text(
-        locale.pick(
+        locale.demo_pick(
             "portal layer 2 · z-sorted above content",
             "Portal 第 2 层 · 位于页面内容之上按 Z 序绘制",
         ),
@@ -498,15 +499,15 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
         let card_idx = ctx.card as u8;
         let options = [
             (
-                locale.pick("Rename", "重命名"),
+                locale.demo_pick("Rename", "重命名"),
                 crate::target::Target::Demo(page_idx, card_idx, 10),
             ),
             (
-                locale.pick("Duplicate", "创建副本"),
+                locale.demo_pick("Duplicate", "创建副本"),
                 crate::target::Target::Demo(page_idx, card_idx, 11),
             ),
             (
-                locale.pick("Delete", "删除"),
+                locale.demo_pick("Delete", "删除"),
                 crate::target::Target::Demo(page_idx, card_idx, 12),
             ),
         ];
@@ -521,9 +522,9 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
             340.0,
             164.0,
         );
-        let title_label = locale.pick("Delete this item?", "确认删除该条目？");
-        let cancel_label = locale.pick("Cancel", "取消");
-        let delete_label = locale.pick("Delete", "删除");
+        let title_label = locale.demo_pick("Delete this item?", "确认删除该条目？");
+        let cancel_label = locale.demo_pick("Cancel", "取消");
+        let delete_label = locale.demo_pick("Delete", "删除");
         let modal_node = ctx.part(19);
         let cancel_node = ctx.part(20);
         let delete_node = ctx.part(21);
@@ -572,7 +573,7 @@ pub fn overlays(ctx: &mut DemoCtx<'_, '_>, tooltips: bool) {
                     AlignY::Top,
                 );
                 canvas.text_wrapped(
-                    locale.pick(
+                    locale.demo_pick(
                         "The action can be undone from the history timeline. The portal captures focus until dismissed.",
                         "此操作可在历史时间线中撤销。关闭前 Portal 会捕获键盘焦点。",
                     ),
@@ -970,10 +971,10 @@ pub fn drag_drop(ctx: &mut DemoCtx<'_, '_>) {
     let top = rect.origin.y + (rect.size.y - card_h) * 0.5;
     let locale = ctx.state.locale;
     let card_titles = [
-        locale.pick("Hero", "首屏横幅"),
-        locale.pick("Sidebar", "侧边栏"),
-        locale.pick("Grid", "内容网格"),
-        locale.pick("Footer", "页脚栏"),
+        locale.demo_pick("Hero", "首屏横幅"),
+        locale.demo_pick("Sidebar", "侧边栏"),
+        locale.demo_pick("Grid", "内容网格"),
+        locale.demo_pick("Footer", "页脚栏"),
     ];
     let order = ctx.state.demo.drag_order.clone();
     for (slot, index) in order.iter().copied().enumerate() {
@@ -990,7 +991,7 @@ pub fn drag_drop(ctx: &mut DemoCtx<'_, '_>) {
         if drag_index == Some(index) {
             ctx.canvas.rect(cell, 8.0, palette.stage_bg, 0, 0.0, 0.0);
             ctx.canvas.text(
-                locale.pick("drop here", "放置于此"),
+                locale.demo_pick("drop here", "放置于此"),
                 cell,
                 12.0,
                 palette.text_muted,
@@ -1001,7 +1002,7 @@ pub fn drag_drop(ctx: &mut DemoCtx<'_, '_>) {
                 1 + index as u16,
                 cell,
                 Role::ListItem,
-                &format!("{} {}", locale.pick("Card", "卡片"), index + 1),
+                &format!("{} {}", locale.demo_pick("Card", "卡片"), index + 1),
                 false,
             );
             continue;
@@ -1051,9 +1052,9 @@ pub fn drag_drop(ctx: &mut DemoCtx<'_, '_>) {
         );
         ctx.canvas.text(
             if compact {
-                locale.pick("card", "卡片")
+                locale.demo_pick("card", "卡片")
             } else {
-                locale.pick("drag to reorder", "拖拽以排序")
+                locale.demo_pick("drag to reorder", "拖拽以排序")
             },
             Rect::new(
                 card.origin.x + 10.0,
@@ -1070,7 +1071,7 @@ pub fn drag_drop(ctx: &mut DemoCtx<'_, '_>) {
             1 + index as u16,
             card,
             Role::ListItem,
-            &format!("{} {}", locale.pick("Card", "卡片"), index + 1),
+            &format!("{} {}", locale.demo_pick("Card", "卡片"), index + 1),
             false,
         );
     }
@@ -1193,9 +1194,9 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
         )
     };
     let orient_label = if vertical_tabs {
-        locale.pick("Vert", "垂直")
+        locale.demo_pick("Vert", "垂直")
     } else {
-        locale.pick("Horiz", "水平")
+        locale.demo_pick("Horiz", "水平")
     };
     let orient_node = ctx.part(WS_PART_TOGGLE_ORIENTATION);
     widgets::button(
@@ -1309,10 +1310,10 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
         .unwrap_or("Blue");
     let summary = format!(
         "{}: {} ({} tabs) · {}: {} [{}]",
-        locale.pick("Space", "工作空间"),
+        locale.demo_pick("Space", "工作空间"),
         active_space.name,
         tabs.len(),
-        locale.pick("Tab", "标签"),
+        locale.demo_pick("Tab", "标签"),
         active_tab_title,
         active_tab_color,
     );
@@ -1332,7 +1333,7 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
 
     let feedback = format!(
         "{}: {}",
-        locale.pick("Last action", "最近动作"),
+        locale.demo_pick("Last action", "最近动作"),
         ws_demo.last_action
     );
     ctx.canvas.text(
@@ -1363,7 +1364,7 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas,
         launch_node,
         launch_r,
-        locale.pick("Launch Workbench Window", "打开独立工作台窗口"),
+        locale.demo_pick("Launch Workbench Window", "打开独立工作台窗口"),
         ButtonVariant::Primary,
         true,
     );
@@ -1726,7 +1727,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas,
         ctx.part(RESIZABLE_RESET_FLYOUT_PART),
         reset_flyout_btn,
-        locale.pick("Reset Flyout", "复位浮层"),
+        locale.demo_pick("Reset Flyout", "复位浮层"),
         ButtonVariant::Subtle,
         true,
     );
@@ -1734,7 +1735,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas,
         ctx.part(RESIZABLE_RESET_MODAL_PART),
         reset_modal_btn,
-        locale.pick("Reset Modal", "复位模态"),
+        locale.demo_pick("Reset Modal", "复位模态"),
         ButtonVariant::Subtle,
         true,
     );
@@ -1742,7 +1743,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas,
         ctx.part(RESIZABLE_RELEASE_SCOPED_PART),
         release_btn,
-        locale.pick("Release Scoped", "释放作用域"),
+        locale.demo_pick("Release Scoped", "释放作用域"),
         ButtonVariant::Secondary,
         true,
     );
@@ -1804,7 +1805,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
             .rect(modal_stage, 8.0, palette.overlay_scrim, 0, 0.0, 0.0);
         // 舞台顶栏标题。
         ctx.canvas.text(
-            locale.pick(
+            locale.demo_pick(
                 "StandardModal · Centered 8-way Symmetric (2× delta)",
                 "StandardModal · 居中 8 向对称缩放（2× 位移保居中）",
             ),
@@ -1881,7 +1882,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
         );
 
         ctx.canvas.text(
-            locale.pick("Diagnostics Modal", "诊断配置模态弹窗"),
+            locale.demo_pick("Diagnostics Modal", "诊断配置模态弹窗"),
             Rect::new(
                 modal_rect.origin.x + 14.0,
                 modal_rect.origin.y + 12.0,
@@ -1894,9 +1895,9 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
             AlignY::Center,
         );
         let mode_tag = if modal_dragging {
-            locale.pick("Preview (Translucent)", "拖拽预览（材质降级）")
+            locale.demo_pick("Preview (Translucent)", "拖拽预览（材质降级）")
         } else {
-            locale.pick(
+            locale.demo_pick(
                 "Committed · Double-click edge to reset",
                 "已提交 · 双击热区复位",
             )
@@ -1936,7 +1937,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
             AlignY::Center,
         );
         ctx.canvas.text(
-            locale.pick(
+            locale.demo_pick(
                 "8 handles enabled · center locked",
                 "8 向热区全开 · 中心坐标锁定",
             ),
@@ -1974,7 +1975,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
             0.0,
         );
         ctx.canvas.text(
-            locale.pick(
+            locale.demo_pick(
                 "Anchored Flyout · TopEnd AutoFromPlacement (Left / Top / TopLeft)",
                 "锚定 Flyout · 右下角 TopEnd 自动仅开左/上/左上 3 向",
             ),
@@ -2006,7 +2007,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
             0.0,
         );
         ctx.canvas.text(
-            locale.pick("Shortcuts ?", "快捷键 ?"),
+            locale.demo_pick("Shortcuts ?", "快捷键 ?"),
             anchor_btn,
             12.0,
             palette.primary,
@@ -2055,7 +2056,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
         ctx.canvas.rect(pin_r, 3.0, palette.success, 0, 0.0, 0.0);
 
         ctx.canvas.text(
-            locale.pick("Shortcuts Cheat Sheet", "快捷键速查浮层"),
+            locale.demo_pick("Shortcuts Cheat Sheet", "快捷键速查浮层"),
             Rect::new(
                 flyout_rect.origin.x + 14.0,
                 flyout_rect.origin.y + 12.0,
@@ -2068,12 +2069,12 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
             AlignY::Center,
         );
         let f_mode = if flyout_dragging {
-            locale.pick(
+            locale.demo_pick(
                 "Preview (SyncNativePopup locked)",
                 "拖拽预览（原生窗切换锁定）",
             )
         } else {
-            locale.pick(
+            locale.demo_pick(
                 "Anchor locked · Light-Dismiss safe",
                 "锚点锁定 · 轻触保护子树",
             )
@@ -2113,7 +2114,7 @@ pub fn resizable_popups(ctx: &mut DemoCtx<'_, '_>) {
             AlignY::Center,
         );
         ctx.canvas.text(
-            locale.pick(
+            locale.demo_pick(
                 "3 free handles (L / T / TL) · double-click reset",
                 "3 向自由热区（左/上/左上）· 双击复位",
             ),
@@ -2184,7 +2185,7 @@ pub fn panel_stack(ctx: &mut DemoCtx<'_, '_>) {
     );
     ctx.canvas
         .rect(bar, 4.0, palette.stage_bg, palette.card_border, 1.0, 0.0);
-    let hint_text = locale.pick(
+    let hint_text = locale.demo_pick(
         "Alt+Click: Solo · Right-click: Menu · Drag: Reorder",
         "Alt+点击：独奏 · 右键：菜单 · 拖拽：排序",
     );

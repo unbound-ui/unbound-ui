@@ -9,9 +9,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize};
+use unbound_i18n::LocalizedText;
 use unbound_settings::{
     InstallArtifactCategory, InstallArtifactDescriptor, InstallArtifactKind,
-    InstallArtifactOperation, InstallArtifactStatus, InstallScope, LocalizedText,
+    InstallArtifactOperation, InstallArtifactStatus, InstallScope,
 };
 
 /// 当前支持的安装产物维护 JSON 协议主版本号。

@@ -1,6 +1,7 @@
 //! `menus_and_toolbars` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
+use crate::demo_i18n::DemoLocaleExt as _;
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CommandRegistry, HitLayer, HitRegion, KeyDisplayDialect, KeymapOverrides};
 use unbound_math::{Rect, Vec2};
@@ -317,7 +318,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     "{} • {} {}",
                     id.module_name(),
                     clicks,
-                    ctx.state.locale.pick("clicks", "次点击")
+                    ctx.state.locale.demo_pick("clicks", "次点击")
                 )
             } else {
                 id.module_name().to_owned()

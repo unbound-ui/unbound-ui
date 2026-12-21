@@ -23,7 +23,7 @@ use unbound_anim::{
     PresenceSuppressionReason, SlideEdge, satisfies_no_double_image, shadow_safe_clip_rect,
 };
 use unbound_gpu::GpuTransform;
-use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance};
+use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance};
 use unbound_math::{Affine2, Rect, Vec2};
 use unbound_widgets::{OverlayMotionKind, Placement, SceneCollector, WidgetOutput};
 
@@ -53,10 +53,12 @@ pub(crate) struct OverlayMotionTickResult {
 /// 确保退场期零毛玻璃 tier 增长、零点击拦截、零焦点劫持。
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OverlayGhostSnapshot {
-    /// 剥离瞬态变换与裁剪索引后的普通图元切片。
+    /// 剥离瞬态变换与裁剪索引并重映射载荷索引后的普通图元切片。
     pub primitives: Vec<GpuPrimitiveInstance>,
-    /// 剥离瞬态变换与裁剪索引后的画布图元切片。
+    /// 剥离瞬态变换与裁剪索引并重映射载荷索引后的画布图元切片。
     pub canvas_primitives: Vec<GpuPrimitiveInstance>,
+    /// 快照图元引用的只读辅助载荷（字形图集 UV、图像、圆弧、曲线、渐变等），索引与快照内 `extra_payload_idx` 对齐。
+    pub payloads: Vec<GpuPayload>,
     /// 关闭前终态面板矩形。
     pub panel_rect: Rect,
     /// 关闭前作用域外层父级裁剪矩形（与阴影保护裁剪框求交）。
@@ -474,11 +476,18 @@ impl OverlayMotionRuntime {
                     collector.primitives.push(p);
                 }
             } else {
+                let payload_base = u32::try_from(collector.payloads.len()).unwrap_or(u32::MAX);
+                if !ghost.payloads.is_empty() {
+                    collector.payloads.extend_from_slice(&ghost.payloads);
+                }
                 for &raw in &ghost.primitives {
                     let mut p =
                         clamp_ghost_primitive_z_and_opacity(raw, ghost.z_base, opacity_scale);
                     p.clip_idx = clip_idx;
                     p.transform_idx = tx_idx;
+                    if WidgetOutput::primitive_uses_payload(&p) {
+                        p.extra_payload_idx = p.extra_payload_idx.saturating_add(payload_base);
+                    }
                     collector.primitives.push(p);
                 }
                 for &raw in &ghost.canvas_primitives {
@@ -486,6 +495,9 @@ impl OverlayMotionRuntime {
                         clamp_ghost_primitive_z_and_opacity(raw, ghost.z_base, opacity_scale);
                     p.clip_idx = clip_idx;
                     p.transform_idx = tx_idx;
+                    if WidgetOutput::primitive_uses_payload(&p) {
+                        p.extra_payload_idx = p.extra_payload_idx.saturating_add(payload_base);
+                    }
                     collector.canvas_primitives.push(p);
                 }
             }
@@ -604,6 +616,7 @@ impl OverlayMotionRuntime {
         ghost_policy: GhostPolicy,
         primitives: &[GpuPrimitiveInstance],
         canvas_primitives: &[GpuPrimitiveInstance],
+        collector_payloads: &[GpuPayload],
         pushed_opacity: f32,
         policy: MotionPolicy,
     ) {
@@ -626,11 +639,22 @@ impl OverlayMotionRuntime {
         let restore_opacity = pushed_opacity.is_finite()
             && pushed_opacity > 0.01
             && (pushed_opacity - 1.0).abs() > 1e-4;
-        let normalize = |slice: &[GpuPrimitiveInstance], out: &mut Vec<GpuPrimitiveInstance>| {
+        let normalize = |slice: &[GpuPrimitiveInstance],
+                         out: &mut Vec<GpuPrimitiveInstance>,
+                         out_payloads: &mut Vec<GpuPayload>| {
             out.clear();
             out.reserve(slice.len());
             for &raw in slice {
                 let mut p = raw;
+                if WidgetOutput::primitive_uses_payload(&p) {
+                    let Some(&payload) = collector_payloads.get(p.extra_payload_idx as usize)
+                    else {
+                        continue;
+                    };
+                    let local_idx = u32::try_from(out_payloads.len()).unwrap_or(u32::MAX);
+                    out_payloads.push(payload);
+                    p.extra_payload_idx = local_idx;
+                }
                 p.transform_idx = 0;
                 p.clip_idx = CLIP_NONE;
                 if restore_opacity {
@@ -650,8 +674,12 @@ impl OverlayMotionRuntime {
             ..Default::default()
         };
         if !is_shell_placeholder {
-            normalize(primitives, &mut ghost.primitives);
-            normalize(canvas_primitives, &mut ghost.canvas_primitives);
+            normalize(primitives, &mut ghost.primitives, &mut ghost.payloads);
+            normalize(
+                canvas_primitives,
+                &mut ghost.canvas_primitives,
+                &mut ghost.payloads,
+            );
         }
 
         entry.panel_rect = panel_rect;
@@ -930,6 +958,7 @@ pub(crate) fn with_popup_slide_scope_with_z<R>(
         ghost_policy,
         &collector.primitives[prims_before..],
         &collector.canvas_primitives[canvas_before..],
+        &collector.payloads,
         pushed_opacity,
         policy,
     );
@@ -1523,5 +1552,94 @@ mod tests {
         let _ = rt.tick(0.25, policy);
         assert!(!rt.has_active_animations());
         assert_eq!(rt.active_ghost_count(), 0);
+    }
+
+    #[test]
+    fn exit_ghost_preserves_and_relocates_glyph_payloads_across_frames() {
+        let mut rt = OverlayMotionRuntime::new();
+        let policy = MotionPolicy::normal();
+        let key = 0x9001;
+        let rect = Rect::new(100.0, 120.0, 200.0, 140.0);
+
+        // 帧 1：弹层前存在若干无关载荷，弹层内发射携带高索引 UV 载荷的 Glyph 图元。
+        rt.begin_frame();
+        let mut col1 = SceneCollector::new(0);
+        for i in 0..10u32 {
+            col1.payloads.push(GpuPayload {
+                p0: [i as f32, i as f32],
+                p1: [i as f32 + 0.5, i as f32 + 0.5],
+                ..Default::default()
+            });
+        }
+        let expected_uv_a = GpuPayload {
+            p0: [0.125, 0.25],
+            p1: [0.1875, 0.3125],
+            ..Default::default()
+        };
+        let expected_uv_b = GpuPayload {
+            p0: [0.5, 0.625],
+            p1: [0.5625, 0.6875],
+            ..Default::default()
+        };
+        with_popup_slide_scope_with_z(
+            &mut rt,
+            &mut col1,
+            policy,
+            key,
+            rect,
+            SlideEdge::FromTop,
+            400,
+            GhostPolicy::Snapshot,
+            |c| {
+                let idx_a = c.payloads.len() as u32;
+                c.payloads.push(expected_uv_a);
+                let mut g_a = make_test_prim(405, 1.0);
+                g_a.prim_type_and_flags = u32::from(unbound_gpu::data::PrimType::Glyph as u8);
+                g_a.extra_payload_idx = idx_a;
+                c.primitives.push(g_a);
+
+                let idx_b = c.payloads.len() as u32;
+                c.payloads.push(expected_uv_b);
+                let mut g_b = make_test_prim(406, 1.0);
+                g_b.prim_type_and_flags = u32::from(unbound_gpu::data::PrimType::GlyphColor as u8);
+                g_b.extra_payload_idx = idx_b;
+                c.primitives.push(g_b);
+            },
+        );
+        rt.end_frame_and_replay(&mut col1, policy, PresenceSuppressionReason::NONE);
+        let _ = rt.tick(0.20, policy);
+
+        // 帧 2：弹层关闭，新帧仅含 2 个无关载荷（长度远小于原索引 10/11）。
+        rt.begin_frame();
+        let mut col2 = SceneCollector::new(0);
+        col2.payloads.push(GpuPayload {
+            p0: [99.0, 99.0],
+            p1: [100.0, 100.0],
+            ..Default::default()
+        });
+        col2.payloads.push(GpuPayload {
+            p0: [88.0, 88.0],
+            p1: [89.0, 89.0],
+            ..Default::default()
+        });
+        let replayed = rt.end_frame_and_replay(&mut col2, policy, PresenceSuppressionReason::NONE);
+        assert_eq!(replayed, 1);
+        assert_eq!(col2.primitives.len(), 2);
+        let got_a = col2.payloads[col2.primitives[0].extra_payload_idx as usize];
+        let got_b = col2.payloads[col2.primitives[1].extra_payload_idx as usize];
+        assert_eq!((got_a.p0, got_a.p1), (expected_uv_a.p0, expected_uv_a.p1));
+        assert_eq!((got_b.p0, got_b.p1), (expected_uv_b.p0, expected_uv_b.p1));
+
+        // 帧 3：连续退场帧在新载荷基址（0）下仍须准确重映射，不可污染快照内部局部索引。
+        let _ = rt.tick(0.03, policy);
+        rt.begin_frame();
+        let mut col3 = SceneCollector::new(0);
+        let replayed3 = rt.end_frame_and_replay(&mut col3, policy, PresenceSuppressionReason::NONE);
+        assert_eq!(replayed3, 1);
+        assert_eq!(col3.primitives.len(), 2);
+        let got_a3 = col3.payloads[col3.primitives[0].extra_payload_idx as usize];
+        let got_b3 = col3.payloads[col3.primitives[1].extra_payload_idx as usize];
+        assert_eq!((got_a3.p0, got_a3.p1), (expected_uv_a.p0, expected_uv_a.p1));
+        assert_eq!((got_b3.p0, got_b3.p1), (expected_uv_b.p0, expected_uv_b.p1));
     }
 }

@@ -1701,12 +1701,12 @@ impl SettingsRegistry {
     }
 }
 
-/// 从五语种 [`SettingsStrings`] 静态表构建完整五语种 [`LocalizedText`]。
+/// 从七语种 [`SettingsStrings`] 静态表构建完整七语种 [`LocalizedText`]。
 fn localized_from_strings(pick: fn(&SettingsStrings) -> &'static str) -> LocalizedText {
     let mut text = LocalizedText::new(pick(&SettingsStrings::EN));
     for locale in Locale::ALL {
         if locale != Locale::EnUs {
-            text = text.with(locale, pick(&SettingsStrings::for_locale(locale)));
+            text = text.with_translation(locale.tag(), pick(&SettingsStrings::for_locale(locale)));
         }
     }
     text
@@ -1715,10 +1715,10 @@ fn localized_from_strings(pick: fn(&SettingsStrings) -> &'static str) -> Localiz
 /// 构造包含全部五语种（`en-US` / `zh-CN` / `zh-TW` / `ja-JP` / `ko-KR`）的 [`LocalizedText`]。
 fn five_locale(en: &str, zh_cn: &str, zh_tw: &str, ja_jp: &str, ko_kr: &str) -> LocalizedText {
     LocalizedText::new(en)
-        .with(Locale::ZhCn, zh_cn)
-        .with(Locale::ZhTw, zh_tw)
-        .with(Locale::JaJp, ja_jp)
-        .with(Locale::KoKr, ko_kr)
+        .with_translation("zh-CN", zh_cn)
+        .with_translation("zh-TW", zh_tw)
+        .with_translation("ja-JP", ja_jp)
+        .with_translation("ko-KR", ko_kr)
 }
 
 /// 构造单个内置设置项元数据的内部辅助函数。

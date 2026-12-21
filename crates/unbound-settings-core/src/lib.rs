@@ -26,7 +26,6 @@ pub mod unknown;
 #[cfg(test)]
 mod tests;
 
-pub use i18n::{LocalizedText, REQUIRED_BUILTIN_LOCALES, normalize_bcp47_tag};
 pub use maintenance::{
     CURRENT_PENDING_RESET_PLAN_SCHEMA_VERSION, PendingResetPlan, PendingResetPlanError,
     RESET_TARGET_GPU_PIPELINE_CACHE, RESET_TARGET_GPU_REPLAY_CACHE, RESET_TARGET_POPUP_SIZES,
@@ -77,4 +76,5 @@ pub use store::{
     LoadOutcome, Namespace, PendingSoftRestartChange, SettingChange, SettingsPatch, SettingsStore,
     StoreError, SubscriptionFilter, SubscriptionId,
 };
+pub use unbound_i18n::{Locale, LocalizedText, normalize_bcp47_tag};
 pub use unknown::{UnknownFieldEntry, UnknownFieldsReport, scan_unknown_fields};

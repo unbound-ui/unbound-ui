@@ -23,18 +23,17 @@ use unbound_installer_bridge::{InstallArtifactsBridgeOutcome, InstallArtifactsSe
 use unbound_math::{Color, Rect};
 use unbound_platform::WindowBackdropMaterial;
 use unbound_settings::{
-    BackdropPreference, BuiltinSettingsModule, ControlSpec, LocalizedText, ResetScope,
-    SettingDefinition, SettingEffectLevel, SettingSurface, SettingValueType, SettingsActionDecoder,
-    SettingsEvent, SettingsExtensionSlot, SettingsItemMeta, SettingsModuleDescriptor,
-    SettingsModuleId, SettingsNavigationIntent, SettingsRegistry, SettingsRenderHooks,
-    SettingsStore, SettingsStrings, SettingsSystemBuilder, SettingsViewBuilderExt,
-    SettingsViewConfig, SettingsViewState, StandardDesktopCapabilities, ValueConstraint,
+    BackdropPreference, BuiltinSettingsModule, ControlSpec, ResetScope, SettingDefinition,
+    SettingEffectLevel, SettingSurface, SettingValueType, SettingsActionDecoder, SettingsEvent,
+    SettingsExtensionSlot, SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId,
+    SettingsNavigationIntent, SettingsRegistry, SettingsRenderHooks, SettingsStore,
+    SettingsStrings, SettingsSystemBuilder, SettingsViewBuilderExt, SettingsViewConfig,
+    SettingsViewState, StandardDesktopCapabilities, ValueConstraint,
     render_settings_backup_and_reset_section_with_targets, store_backdrop_preference,
     store_background_settings, store_clamped_ui_scale, store_devtools_policy,
     store_effective_backdrop_strength, store_effective_theme_kind, store_resolve_accent_color,
     store_theme_preference, sync_declarative_controls_from_store, sync_declarative_inputs_to_store,
 };
-use unbound_settings_core::LocalizedText as CoreLocalizedText;
 use unbound_settings_core::SelectOption;
 use unbound_theme::{
     CornerRole, ThemeKind, ThemePreference, Token, resolve_effective_backdrop_preference,
@@ -130,41 +129,41 @@ pub fn build_showcase_declarative_definitions() -> Vec<SettingDefinition> {
             SHOWCASE_CUSTOM_MODULE_ID,
             SettingValueType::Bool,
             json!(true),
-            CoreLocalizedText::bilingual("Diagnostics telemetry opt-in", "诊断遥测采集开关"),
+            crate::demo_i18n::demo_bilingual("Diagnostics telemetry opt-in", "诊断遥测采集开关"),
             ControlSpec::Toggle,
         )
-        .with_description(CoreLocalizedText::bilingual(
+        .with_description(crate::demo_i18n::demo_bilingual(
             "Collect local frame-time histograms for Showcase diagnostics.",
             "采集本地帧耗时直方图用于展厅性能诊断分析。",
         ))
         .with_search_aliases([
-            CoreLocalizedText::bilingual("telemetry", "遥测"),
-            CoreLocalizedText::bilingual("histogram", "直方图"),
+            crate::demo_i18n::demo_bilingual("telemetry", "遥测"),
+            crate::demo_i18n::demo_bilingual("histogram", "直方图"),
         ]),
         SettingDefinition::new(
             SHOWCASE_SETTING_CARD_DENSITY,
             SHOWCASE_CUSTOM_MODULE_ID,
             SettingValueType::String,
             json!("comfortable"),
-            CoreLocalizedText::bilingual("Card layout density", "卡片布局密度"),
+            crate::demo_i18n::demo_bilingual("Card layout density", "卡片布局密度"),
             ControlSpec::Select {
                 options: vec![
                     SelectOption::new(
                         "comfortable",
-                        CoreLocalizedText::bilingual("Comfortable", "标准舒适"),
+                        crate::demo_i18n::demo_bilingual("Comfortable", "标准舒适"),
                     ),
                     SelectOption::new(
                         "compact",
-                        CoreLocalizedText::bilingual("Compact", "紧凑密集"),
+                        crate::demo_i18n::demo_bilingual("Compact", "紧凑密集"),
                     ),
                     SelectOption::new(
                         "relaxed",
-                        CoreLocalizedText::bilingual("Relaxed", "宽松舒展"),
+                        crate::demo_i18n::demo_bilingual("Relaxed", "宽松舒展"),
                     ),
                 ],
             },
         )
-        .with_description(CoreLocalizedText::bilingual(
+        .with_description(crate::demo_i18n::demo_bilingual(
             "Select spacing density for Showcase gallery cards.",
             "为展厅示例卡片选择合适的排版与间距密度。",
         ))
@@ -176,15 +175,15 @@ pub fn build_showcase_declarative_definitions() -> Vec<SettingDefinition> {
             ],
         })
         .with_search_aliases([
-            CoreLocalizedText::bilingual("compact", "紧凑"),
-            CoreLocalizedText::bilingual("density", "密度"),
+            crate::demo_i18n::demo_bilingual("compact", "紧凑"),
+            crate::demo_i18n::demo_bilingual("density", "密度"),
         ]),
         SettingDefinition::new(
             SHOWCASE_SETTING_WORKER_THREADS,
             SHOWCASE_CUSTOM_MODULE_ID,
             SettingValueType::Int,
             json!(4),
-            CoreLocalizedText::bilingual("Background worker threads", "后台工作线程数"),
+            crate::demo_i18n::demo_bilingual("Background worker threads", "后台工作线程数"),
             ControlSpec::Slider {
                 min: 1.0,
                 max: 16.0,
@@ -192,7 +191,7 @@ pub fn build_showcase_declarative_definitions() -> Vec<SettingDefinition> {
                 unit: Some("threads".to_owned()),
             },
         )
-        .with_description(CoreLocalizedText::bilingual(
+        .with_description(crate::demo_i18n::demo_bilingual(
             "Adjust sandbox worker thread pool size (demonstrates SoftRestart commit bar).",
             "调整沙箱后台线程池规模（用于演示 SoftRestart 三态提交栏）。",
         ))
@@ -203,29 +202,29 @@ pub fn build_showcase_declarative_definitions() -> Vec<SettingDefinition> {
         })
         .with_effect_level(SettingEffectLevel::SoftRestart)
         .with_search_aliases([
-            CoreLocalizedText::bilingual("threads", "线程"),
-            CoreLocalizedText::bilingual("soft restart", "软重启"),
+            crate::demo_i18n::demo_bilingual("threads", "线程"),
+            crate::demo_i18n::demo_bilingual("soft restart", "软重启"),
         ]),
         SettingDefinition::new(
             SHOWCASE_SETTING_QUICK_INSPECTOR_OVERLAY,
             SHOWCASE_CUSTOM_MODULE_ID,
             SettingValueType::Bool,
             json!(false),
-            CoreLocalizedText::bilingual("Quick Inspector floating overlay", "快速检视浮动面板"),
+            crate::demo_i18n::demo_bilingual("Quick Inspector floating overlay", "快速检视浮动面板"),
             ControlSpec::Toggle,
         )
-        .with_description(CoreLocalizedText::bilingual(
+        .with_description(crate::demo_i18n::demo_bilingual(
             "Lives in an external popup surface; searching opens and highlights the Quick Inspector overlay.",
             "归属外部独立浮层表面；在全局设置搜索中命中后会发射 OpenExternalPopup 意图并高亮弹出该演示浮层。",
         ))
         .with_surface(SettingSurface::external_popup(
             SHOWCASE_EXTERNAL_POPUP_SURFACE_ID,
-            CoreLocalizedText::bilingual("Quick Inspector Popup", "快速检视浮层"),
+            crate::demo_i18n::demo_bilingual("Quick Inspector Popup", "快速检视浮层"),
         ))
         .with_reset_scope(ResetScope::ItemAndDomainAndAll)
         .with_search_aliases([
-            CoreLocalizedText::bilingual("quick inspector", "快速检视"),
-            CoreLocalizedText::bilingual("external popup", "外部弹窗"),
+            crate::demo_i18n::demo_bilingual("quick inspector", "快速检视"),
+            crate::demo_i18n::demo_bilingual("external popup", "外部弹窗"),
         ]),
     ]
 }
@@ -247,11 +246,11 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
                 item_id: "appearance.showcase_pixel_snap".to_owned(),
                 module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
                 subpage_id: None,
-                title: LocalizedText::bilingual(
+                title: crate::demo_i18n::demo_bilingual(
                     "Pixel Snap alignment",
                     "像素网格对齐（Pixel Snap）",
                 ),
-                description: LocalizedText::bilingual(
+                description: crate::demo_i18n::demo_bilingual(
                     "Snap layout geometry to physical device pixels for crisp edges.",
                     "将布局边界贴合物理像素网格，保持边缘锐利清晰。",
                 ),
@@ -266,8 +265,11 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
                 item_id: "appearance.showcase_hud_overlay".to_owned(),
                 module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
                 subpage_id: None,
-                title: LocalizedText::bilingual("Live FPS HUD overlay", "实时帧率 HUD 浮窗"),
-                description: LocalizedText::bilingual(
+                title: crate::demo_i18n::demo_bilingual(
+                    "Live FPS HUD overlay",
+                    "实时帧率 HUD 浮窗",
+                ),
+                description: crate::demo_i18n::demo_bilingual(
                     "Show floating frame-rate and primitive count telemetry overlay.",
                     "在窗口右上角叠加显示实时帧率、图元数与帧耗时面板。",
                 ),
@@ -285,8 +287,8 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
     let custom_module_id = SettingsModuleId::Custom(SHOWCASE_CUSTOM_MODULE_ID.to_owned());
     registry.register_module(SettingsModuleDescriptor::new(
         custom_module_id,
-        LocalizedText::bilingual("Showcase Demo", "展厅自定义模块"),
-        LocalizedText::bilingual(
+        crate::demo_i18n::demo_bilingual("Showcase Demo", "展厅自定义模块"),
+        crate::demo_i18n::demo_bilingual(
             "Declarative custom module auto-rendered from SettingDefinition with zero manual glue.",
             "基于 SettingDefinition 自动渲染与 revision 双向同步的声明式自定义模块（零手写胶水）。",
         ),
@@ -717,6 +719,7 @@ pub fn sync_effective_backdrop_to_showcase(state: &mut GalleryState, ctx: &mut A
     state.set_backdrop_strength(strength);
     ctx.set_backdrop(Some(window_backdrop));
     ctx.set_backdrop_strength(strength);
+    ctx.set_background_settings(store_background_settings(state.settings_controller.store()));
     ctx.set_transparency_enabled(state.system_transparency_enabled);
 }
 

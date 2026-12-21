@@ -376,10 +376,7 @@ impl PanelStackLabels {
     /// 按当前模板格式化键盘重排后的无障碍 `LiveRegion` 播报文案。
     #[must_use]
     pub fn format_moved_announcement(&self, title: &str, position: usize, total: usize) -> String {
-        self.a11y_moved_template
-            .replace("{title}", title)
-            .replace("{position}", &position.to_string())
-            .replace("{total}", &total.to_string())
+        self.fmt_a11y_moved_template(title, position, total)
     }
 }
 

@@ -287,26 +287,57 @@ fn reducer_mutates_in_memory_state_deterministically_and_leaves_intent_events_pu
 }
 
 #[test]
-fn bilingual_strings_are_complete_and_support_host_overrides() {
+fn seven_locale_strings_are_complete_and_support_cow_overrides() {
+    let all_locales = [
+        Locale::EnUs,
+        Locale::ZhCn,
+        Locale::ZhTw,
+        Locale::JaJp,
+        Locale::KoKr,
+        Locale::DeDe,
+        Locale::FrFr,
+    ];
+
+    for locale in all_locales {
+        let s = WelcomeStrings::for_locale(locale);
+        for field in [
+            &s.page_landmark_label,
+            &s.hero_landmark_label,
+            &s.sections_landmark_label,
+            &s.quick_actions_title,
+            &s.show_on_startup_label,
+            &s.primary_action_label,
+            &s.secondary_action_label,
+            &s.skip_label,
+            &s.back_label,
+            &s.next_label,
+            &s.finish_label,
+            &s.done_label,
+            &s.close_label,
+            &s.expand_section_label,
+            &s.collapse_section_label,
+            &s.toggle_on,
+            &s.toggle_off,
+        ] {
+            assert!(!field.trim().is_empty(), "empty field for {locale:?}");
+            assert!(
+                matches!(field, std::borrow::Cow::Borrowed(_)),
+                "built-in entry must be Cow::Borrowed for {locale:?}"
+            );
+        }
+    }
+
     let en = WelcomeStrings::for_locale(Locale::EnUs);
     let zh = WelcomeStrings::for_locale(Locale::ZhCn);
+    let zh_tw = WelcomeStrings::for_locale(Locale::ZhTw);
+    let ja = WelcomeStrings::for_locale(Locale::JaJp);
+    let ko = WelcomeStrings::for_locale(Locale::KoKr);
+    let de = WelcomeStrings::for_locale(Locale::DeDe);
+    let fr = WelcomeStrings::for_locale(Locale::FrFr);
 
-    for s in [&en, &zh] {
-        assert!(!s.page_landmark_label.is_empty());
-        assert!(!s.hero_landmark_label.is_empty());
-        assert!(!s.sections_landmark_label.is_empty());
-        assert!(!s.quick_actions_title.is_empty());
-        assert!(!s.show_on_startup_label.is_empty());
-        assert!(!s.primary_action_label.is_empty());
-        assert!(!s.secondary_action_label.is_empty());
-        assert!(!s.skip_label.is_empty());
-        assert!(!s.done_label.is_empty());
-        assert!(!s.close_label.is_empty());
-        assert!(!s.expand_section_label.is_empty());
-        assert!(!s.collapse_section_label.is_empty());
-        assert!(!s.toggle_on.is_empty());
-        assert!(!s.toggle_off.is_empty());
-    }
+    assert_eq!(WelcomeStrings::default(), en);
+    assert_eq!(WelcomeStrings::en_us(), en);
+    assert_eq!(WelcomeStrings::zh_cn(), zh);
 
     assert_eq!(en.primary_action_label, "Get started");
     assert_eq!(en.page_landmark_label, "Onboarding");
@@ -318,14 +349,38 @@ fn bilingual_strings_are_complete_and_support_host_overrides() {
     assert_eq!(zh.back_label, "上一步");
     assert_eq!(zh.next_label, "下一步");
     assert_eq!(zh.finish_label, "开始使用");
+    assert_eq!(zh_tw.page_landmark_label, "導覽頁");
+    assert_eq!(zh_tw.skip_label, "略過導覽");
+    assert_eq!(ja.page_landmark_label, "オンボーディング");
+    assert_eq!(ja.close_label, "閉じる");
+    assert_eq!(ko.page_landmark_label, "온보딩");
+    assert_eq!(ko.close_label, "닫기");
+    assert_eq!(de.page_landmark_label, "Einführung");
+    assert_eq!(de.close_label, "Schließen");
+    assert_eq!(fr.page_landmark_label, "Prise en main");
+    assert_eq!(fr.close_label, "Fermer");
 
-    let custom = en
+    // 7 语种主文案应互相独立，避免静默回退英文或简体中文。
+    assert_ne!(zh_tw.page_landmark_label, zh.page_landmark_label);
+    assert_ne!(ja.primary_action_label, en.primary_action_label);
+    assert_ne!(ko.primary_action_label, en.primary_action_label);
+    assert_ne!(de.primary_action_label, en.primary_action_label);
+    assert_ne!(fr.primary_action_label, en.primary_action_label);
+
+    let mut custom = en
         .with_primary_action_label("Launch workspace")
-        .with_show_on_startup_label("Open on every launch")
+        .with_show_on_startup_label(String::from("Open on every launch"))
         .with_quick_actions_title("Shortcuts");
+    custom.close_label = std::borrow::Cow::Owned(String::from("Dismiss"));
+
     assert_eq!(custom.primary_action_label, "Launch workspace");
     assert_eq!(custom.show_on_startup_label, "Open on every launch");
+    assert!(matches!(
+        custom.show_on_startup_label,
+        std::borrow::Cow::Owned(_)
+    ));
     assert_eq!(custom.quick_actions_title, "Shortcuts");
+    assert_eq!(custom.close_label, "Dismiss");
 }
 
 // ── 无头渲染、双布局几何、宽窄窗断点、指针命中、扩展钩子、键盘焦点与无障碍语义测试 ──

@@ -169,8 +169,10 @@ pub(super) fn render_background_module(
                         );
 
                         let effective_theme = store_effective_theme_kind(store, config.system_dark);
-                        if store_backdrop_preference(store) != BackdropPreference::None
-                            && effective_theme != ThemeKind::HighContrast
+                        if !matches!(
+                            store_backdrop_preference(store),
+                            BackdropPreference::None | BackdropPreference::Transparent
+                        ) && effective_theme != ThemeKind::HighContrast
                         {
                             let strength = store_effective_backdrop_strength(store);
                             let strength_pct = (strength * 100.0).round().clamp(0.0, 100.0) as u32;
@@ -205,7 +207,7 @@ pub(super) fn render_background_module(
                         });
 
                         card.row_highlighted(
-                            mix_key(mod_key, 0x11),
+                            mix_key(mod_key, 0x19),
                             strings.background_content_kind_label,
                             "",
                             hl("background.mode"),
@@ -468,7 +470,7 @@ pub(super) fn render_background_module(
                                         SETTINGS_BG_SLIDESHOW_PICKER_KEY,
                                         picker_desc,
                                         SettingsEvent::BrowseSlideshowFolderRequested,
-                                        false,
+                                        hl("background.slideshow"),
                                     );
                                 }
 
@@ -947,7 +949,7 @@ pub(super) fn render_background_module(
 
         // 紧随其后的标准设置卡：页面背景模式（跟随窗口 / 纯色）。
         group.card_highlighted(
-            mix_key(mod_key, 0x70),
+            mix_key(mod_key, 0x80),
             SettingsIconSlot::fluent(FluentIcon::Layers),
             strings.page_background_mode_label,
             strings.page_background_mode_description,

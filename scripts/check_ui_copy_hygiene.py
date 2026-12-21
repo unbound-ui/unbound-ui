@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Static UI copy hygiene gate preventing internal engineering leaks in user-facing strings.
 
-Scans showcase UI pages and built-in i18n/module descriptor files:
+Scans showcase UI pages, built-in i18n/module descriptor files, and TOML locale catalogs:
 - `apps/showcase/src/` (excluding reference parity/diff tooling and CLI entry `main.rs`)
+- `crates/unbound-i18n/src/`
 - `crates/unbound-settings/src/i18n.rs`
 - `crates/unbound-settings/src/module.rs`
 - `crates/unbound-settings-core/src/i18n.rs`
@@ -11,9 +12,10 @@ Scans showcase UI pages and built-in i18n/module descriptor files:
 - `crates/unbound-widgets/src/i18n.rs`
 - `crates/unbound-app/src/i18n.rs`
 - `crates/unbound-devtools/src/i18n.rs`
+- `crates/{unbound-settings,unbound-settings-core,unbound-welcome,unbound-widgets,unbound-devtools}/locales/**/*.toml`
 
 Structural exclusions:
-- Comments (`//`, `/* */`) and `#[cfg(test)]` blocks.
+- Comments (`//`, `/* */`, `#` in TOML) and `#[cfg(test)]` blocks.
 - Logging, assertion, and panic macro lines (`tracing::*`, `log::*`, `info!`, `warn!`,
   `error!`, `debug!`, `trace!`, `println!`, `eprintln!`, `assert*!`, `panic!`, etc.).
 - SVG path data strings.
@@ -29,7 +31,10 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-SCAN_DIRS: tuple[str, ...] = ("apps/showcase/src",)
+SCAN_DIRS: tuple[str, ...] = (
+    "apps/showcase/src",
+    "crates/unbound-i18n/src",
+)
 SCAN_FILES: tuple[str, ...] = (
     "crates/unbound-settings/src/i18n.rs",
     "crates/unbound-settings/src/module.rs",
@@ -39,6 +44,13 @@ SCAN_FILES: tuple[str, ...] = (
     "crates/unbound-widgets/src/i18n.rs",
     "crates/unbound-app/src/i18n.rs",
     "crates/unbound-devtools/src/i18n.rs",
+)
+LOCALE_DIRS: tuple[str, ...] = (
+    "crates/unbound-settings/locales",
+    "crates/unbound-settings-core/locales",
+    "crates/unbound-welcome/locales",
+    "crates/unbound-widgets/locales",
+    "crates/unbound-devtools/locales",
 )
 
 EXCLUDED_FILES: frozenset[str] = frozenset(
@@ -313,9 +325,50 @@ def scan_text(rel_posix: str, text: str) -> list[Violation]:
     return violations
 
 
+def scan_toml_text(rel_posix: str, text: str) -> list[Violation]:
+    """Scan string values in TOML locale catalogs, skipping `#` comments and exempt lines."""
+    if rel_posix in EXCLUDED_FILES:
+        return []
+
+    violations: list[Violation] = []
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#") or stripped.startswith("["):
+            continue
+        if EXEMPTION_MARKER in raw_line:
+            continue
+        # Only inspect the value side after the first `=`.
+        eq_idx = raw_line.find("=")
+        if eq_idx == -1:
+            continue
+        value_part = raw_line[eq_idx + 1 :]
+        # Strip trailing unquoted `# comment` conservatively by reading quoted literals.
+        for m in re.finditer(r'"((?:\\.|[^"\\])*)"|\'([^\']*)\'', value_part):
+            content = m.group(1) if m.group(1) is not None else (m.group(2) or "")
+            if not content.strip() or SVG_PATH_RE.match(content):
+                continue
+            for rule_id, pattern, reason in RULES:
+                hit = pattern.search(content)
+                if hit:
+                    violations.append(
+                        Violation(
+                            line_no=line_no,
+                            rule_id=rule_id,
+                            match_text=hit.group(0),
+                            reason=reason,
+                            snippet=stripped,
+                        )
+                    )
+
+    violations.sort(key=lambda v: (v.line_no, v.rule_id))
+    return violations
+
+
 def scan_file(path: pathlib.Path) -> list[Violation]:
     rel_posix = path.relative_to(ROOT).as_posix()
     text = path.read_text(encoding="utf-8", errors="ignore")
+    if path.suffix == ".toml":
+        return scan_toml_text(rel_posix, text)
     return scan_text(rel_posix, text)
 
 
@@ -335,6 +388,14 @@ def iter_target_files() -> list[pathlib.Path]:
         if p.is_file() and p not in seen:
             seen.add(p)
             files.append(p)
+    for d in LOCALE_DIRS:
+        base = ROOT / d
+        if not base.is_dir():
+            continue
+        for p in sorted(base.rglob("*.toml")):
+            if p not in seen:
+                seen.add(p)
+                files.append(p)
     return sorted(files)
 
 
@@ -383,6 +444,11 @@ mod tests {
 
     assert len(scan_text("apps/showcase/src/parity.rs", 'let s = "ADR-0134";')) == 0
 
+    toml_bad = 'title = "Check ADR-0134"\n# ADR-0134 comment ignored\nok = "Settings"\n'
+    toml_hits = scan_toml_text("crates/unbound-settings/locales/en-US.toml", toml_bad)
+    assert len(toml_hits) == 1 and toml_hits[0].rule_id == "internal-id", f"Unexpected TOML hits: {toml_hits}"
+    assert len(scan_toml_text("crates/unbound-settings/locales/en-US.toml", 'title = "ADR-0134" # ui-copy-ok: intentional')) == 0
+
     print("check_ui_copy_hygiene self-tests: OK (all rules and exclusions verified).")
     return 0
 
@@ -397,9 +463,9 @@ def main() -> int:
         return 1
 
     total_errors = 0
-    for rs_file in target_files:
-        rel = rs_file.relative_to(ROOT).as_posix()
-        for hit in scan_file(rs_file):
+    for src_file in target_files:
+        rel = src_file.relative_to(ROOT).as_posix()
+        for hit in scan_file(src_file):
             print(
                 f"ERROR: UI copy hygiene violation [{hit.rule_id}] "
                 f"at {rel}:{hit.line_no}: matched `{hit.match_text}` — {hit.reason}\n"
@@ -413,7 +479,7 @@ def main() -> int:
 
     print(
         f"check_ui_copy_hygiene: OK "
-        f"({len(target_files)} Rust source files checked, 0 violations)."
+        f"({len(target_files)} Rust/TOML files checked, 0 violations)."
     )
     return 0
 

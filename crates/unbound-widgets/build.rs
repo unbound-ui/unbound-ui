@@ -194,4 +194,80 @@ fn main() {
             }
         }
     }
+
+    // 编译期校验并生成 7 语种组件标签词典至 OUT_DIR（全部 7 条 Error 级硬拦截）。
+    generate_i18n_catalogs(Path::new(&manifest_dir));
+}
+
+fn generate_i18n_catalogs(manifest_dir: &Path) {
+    use unbound_i18n_codegen::{CatalogConfig, LocaleType};
+
+    let locales_root = manifest_dir.join("locales");
+
+    // 静态 Copy + const fn 模式（无占位符）。
+    for (struct_name, dir_name, out_file) in [
+        (
+            "BuiltinWidgetLabels",
+            "builtin_widget_labels",
+            "i18n_builtin_widget_labels.rs",
+        ),
+        (
+            "WindowCaptionCatalog",
+            "window_caption_labels",
+            "i18n_window_caption_labels.rs",
+        ),
+        (
+            "ReorderMenuCatalog",
+            "reorder_menu_labels",
+            "i18n_reorder_menu_labels.rs",
+        ),
+        (
+            "ShortcutManagerCatalog",
+            "shortcut_manager_labels",
+            "i18n_shortcut_manager_labels.rs",
+        ),
+        (
+            "UpdateBannerCatalog",
+            "update_banner_labels",
+            "i18n_update_banner_labels.rs",
+        ),
+        (
+            "SchemaInheritanceCatalog",
+            "schema_inheritance_labels",
+            "i18n_schema_inheritance_labels.rs",
+        ),
+        (
+            "PerfStatusCatalog",
+            "perf_status_labels",
+            "i18n_perf_status_labels.rs",
+        ),
+    ] {
+        CatalogConfig::new(struct_name, locales_root.join(dir_name))
+            .locale_type(LocaleType::Builtin)
+            .generate_to_out_dir(out_file);
+    }
+
+    // Cow 覆写模式（含占位符，生成原始模板字段与强类型 fmt_<field> 方法）。
+    for (struct_name, dir_name, out_file) in [
+        (
+            "PathPickerCatalog",
+            "path_picker_labels",
+            "i18n_path_picker_labels.rs",
+        ),
+        (
+            "DragHudCatalog",
+            "drag_hud_labels",
+            "i18n_drag_hud_labels.rs",
+        ),
+        (
+            "PanelStackCatalog",
+            "panel_stack_labels",
+            "i18n_panel_stack_labels.rs",
+        ),
+    ] {
+        CatalogConfig::new(struct_name, locales_root.join(dir_name))
+            .locale_type(LocaleType::Builtin)
+            .cow_override(true)
+            .generate_to_out_dir(out_file);
+    }
 }

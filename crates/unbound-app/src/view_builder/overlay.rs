@@ -414,7 +414,6 @@ impl<'a> ViewBuilder<'a> {
         reason = "浮层宿主上下文接缝需同时传入键值、容器描述、深度与延迟布局标志"
     )]
     #[track_caller]
-    #[expect(clippy::too_many_arguments)]
     pub(crate) fn with_overlay_host_context(
         &mut self,
         key: u64,

@@ -178,7 +178,7 @@ pub(super) fn emit_console_sub_toolbar(
         z_bg + 1,
     ));
 
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
     let two_rows = bar_rect.size.y >= CONSOLE_SUB_TOOLBAR_COMPACT_HEIGHT - 4.0;
     let row1_h = if two_rows {
         bar_rect.size.y * 0.5
@@ -653,7 +653,7 @@ pub(super) fn emit_console_workspace(
         return 0.0;
     }
 
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
 
     // 1. 过滤当前可见日志引用列表（搜索词在循环外仅小写化一次）。
     let query_lower = state.console_search_query_lower();
@@ -1382,7 +1382,7 @@ where
     // 标题条：Console 标签 + 关闭按钮。
     out.primitives
         .push(surface(header_rect, 0.0, Token::SURFACE_RAISED, z_chrome));
-    let strings = DevToolsStrings::for_locale(state.locale);
+    let strings = &DevToolsStrings::for_locale(state.locale);
     emitter.push_plain(
         &mut out,
         strings.panel_console,

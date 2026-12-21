@@ -1,0 +1,16 @@
+# PanelStackLabels (de-DE) — managed by unbound-i18n-codegen
+
+expand_all = "Alle erweitern"
+collapse_all = "Alle reduzieren"
+single_expand_mode = "Einzel-Erweiterungsmodus"
+reset_order = "Panel-Reihenfolge zurücksetzen"
+a11y_expanded = "Erweitert"
+a11y_collapsed = "Reduziert"
+a11y_moved_template = "{title} auf Position {position} von {total} verschoben"
+shortcut_popover_title = "Panel-Stapel-Tastenkürzel"
+shortcut_popover_description = "Nutzen Sie Tastenkürzel oder Modifikatorklicks auf Panel-Kopfzeilen zur Schnellsteuerung."
+shortcut_solo_invert = "Solo / Umkehren"
+shortcut_toggle_expand = "Erweitern / Reduzieren"
+shortcut_drag_reorder = "Kopfzeile zum Sortieren ziehen"
+shortcut_reorder = "Panel nach oben / unten verschieben"
+shortcut_trigger_accessible_name = "Tastenkürzel für Panel-Stapel"

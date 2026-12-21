@@ -1,6 +1,7 @@
 //! 设计指南：统一图标系统专题页（`PageId::Icons`），覆盖全部 8 大主流图标形态与平台/协议边界（ADR-0078）。
 //! lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
 
+use crate::demo_i18n::DemoLocaleExt as _;
 use std::sync::Arc;
 
 use crate::widgets::{self, ButtonVariant};
@@ -1561,7 +1562,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas
         .rect(p1, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
     ctx.canvas.text(
-        ctx.state.locale.pick(
+        ctx.state.locale.demo_pick(
             "1. Icon Motion Restraint Matrix (hover or click tiles — entity & disabled stay static)",
             "1. 图标动效克制等级对照（悬停或点击体验；实体图标与禁用态保持静态）",
         ),
@@ -1749,7 +1750,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas.text(
         &format!(
             "{}  [Speed: {speed_label}]",
-            ctx.state.locale.pick(
+            ctx.state.locale.demo_pick(
                 "2. Tier A Profiles, Expanded Tier B Rigs, Duotone Motion & CustomIconRig",
                 "2. Tier A 通用预设族、扩编 Tier B 多部件 Rig、一等双色动效与自定义 Rig 专题墙",
             )
@@ -2644,7 +2645,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas
         .rect(p3, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
     ctx.canvas.text(
-        ctx.state.locale.pick(
+        ctx.state.locale.demo_pick(
             "3. 50-Row Virtual Table Interaction Preview (Static Icons + Debounced Actions + Sortable Headers)",
             "3. 高密度 50 行虚拟表格交互演示（静态行图标 + 防抖操作按钮 + 可排序列头）",
         ),
@@ -2917,7 +2918,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas
         .rect(p4, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
     ctx.canvas.text(
-        ctx.state.locale.pick(
+        ctx.state.locale.demo_pick(
             "4. Accessibility & MotionPolicy Live Switches (synced with card knobs)",
             "4. 无障碍 reduced_motion 与 Decorative / Movement 分类开关即时切换条",
         ),
@@ -3037,7 +3038,7 @@ fn draw_section_icon_motion(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas
         .rect(p5, 8.0, pal.surface, pal.card_border, 1.0, 0.0);
     ctx.canvas.text(
-        ctx.state.locale.pick(
+        ctx.state.locale.demo_pick(
             "5. Redraw Region Overlay & Idle Power Saving",
             "5. 重绘区域可视化开关与空闲休眠状态",
         ),

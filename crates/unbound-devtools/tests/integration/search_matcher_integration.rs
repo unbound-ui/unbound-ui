@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use rustc_hash::FxHashMap;
 use unbound_devtools::{
-    BoxModelMetrics, ConsoleLevel, ConsoleSource, DevToolsConsoleEntry, DevToolsLocale,
-    DevToolsNodeItem, DevToolsPanel, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState,
-    DevToolsStrings, DevToolsTab, StyleProperty, StylePropertyGroup, VramVisibleRowKind,
+    BoxModelMetrics, ConsoleLevel, ConsoleSource, DevToolsConsoleEntry, DevToolsNodeItem,
+    DevToolsPanel, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState, DevToolsStrings,
+    DevToolsTab, StyleProperty, StylePropertyGroup, VramVisibleRowKind,
     compute_detail_content_height, format_vram_summary_markdown, resolve_vram_visible_rows,
 };
 use unbound_gpu::device::VramBudgetAvailability;
@@ -17,6 +17,7 @@ use unbound_gpu::{
     GpuVramInventorySnapshot, TransientRingInventoryInfo, VramBudgetSummary, VramCategory,
     VramResourceKind, VramResourceSummary, VramStagingBreakdown, VramSubItem, VramSubItemRect,
 };
+use unbound_i18n::Locale;
 use unbound_math::{Rect, Vec2};
 use unbound_text::{
     PinyinConfig, ShuangpinScheme, global_pinyin_config, set_global_pinyin_config,
@@ -392,11 +393,11 @@ fn vram_search_supports_english_pinyin_shuangpin_initials_subitems_and_empty_que
         .vram_inventory
         .as_ref()
         .expect("mock vram inventory");
-    let strings = DevToolsStrings::for_locale(DevToolsLocale::EnUs);
+    let strings = &DevToolsStrings::for_locale(Locale::EnUs);
 
     let mut state = DevToolsState::new();
     state.active_panel = DevToolsPanel::Vram;
-    state.locale = DevToolsLocale::EnUs;
+    state.locale = Locale::EnUs;
     state.vram.expanded_pages.insert(101);
 
     // 空查询展示全部两个资源。

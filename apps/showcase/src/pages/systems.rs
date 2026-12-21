@@ -4,6 +4,7 @@
 //! 将工作区内全部 21 个核心引擎库子系统（`unbound-math` 至 `unbound-kpi`）纳入 Showcase 专页，
 //! 并通过 [`SubsystemId`] 穷举枚举与编译期 `const` 断言确保每一个引擎子系统均被完整收录与展示。
 
+use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
 use unbound_math::Rect;
 use unbound_platform::TrayMenuPresentationPolicy;
@@ -446,9 +447,9 @@ fn draw_subsystems_matrix(ctx: &mut DemoCtx<'_, '_>) {
     );
     let locale = ctx.state.locale;
     let layer_badge_label = match selected_sub.layer_group() {
-        0 => locale.pick("Layer 0 · Foundation & GPU", "第 0 层 · 基础架构与 GPU"),
-        1 => locale.pick("Layer 1 · Scene & Layout", "第 1 层 · 场景与布局"),
-        _ => locale.pick("Layer 2 · Runtime & Platform", "第 2 层 · 运行时与平台"),
+        0 => locale.demo_pick("Layer 0 · Foundation & GPU", "第 0 层 · 基础架构与 GPU"),
+        1 => locale.demo_pick("Layer 1 · Scene & Layout", "第 1 层 · 场景与布局"),
+        _ => locale.demo_pick("Layer 2 · Runtime & Platform", "第 2 层 · 运行时与平台"),
     };
     let badge_w = (ctx.canvas.labels.measure(layer_badge_label, 12.0).x + 8.0).min(240.0);
     ctx.canvas.text(
@@ -600,22 +601,22 @@ fn draw_pipeline_stage(ctx: &mut DemoCtx<'_, '_>) {
     let locale = ctx.state.locale;
     let stages = [
         (
-            locale.pick("1. Win32 Platform", "1. Win32 平台层"),
+            locale.demo_pick("1. Win32 Platform", "1. Win32 平台层"),
             "windows 0.62.2 · WM_NCHITTEST",
             "unbound-platform",
         ),
         (
-            locale.pick("2. Input & A11y", "2. 输入路由与无障碍"),
+            locale.demo_pick("2. Input & A11y", "2. 输入路由与无障碍"),
             "HitRouter + Focus + AccessKit",
             "unbound-input",
         ),
         (
-            locale.pick("3. Layout & World", "3. 布局与世界"),
-            locale.pick("Taffy + Relayout Boundaries", "Taffy 布局 + 局部重排边界"),
+            locale.demo_pick("3. Layout & World", "3. 布局与世界"),
+            locale.demo_pick("Taffy + Relayout Boundaries", "Taffy 布局 + 局部重排边界"),
             "unbound-layout",
         ),
         (
-            locale.pick("4. Diff & Vulkan", "4. 场景差分与 Vulkan"),
+            locale.demo_pick("4. Diff & Vulkan", "4. 场景差分与 Vulkan"),
             if patch_mode {
                 "SceneDiff::Ranges (<1KB)"
             } else {
@@ -744,37 +745,37 @@ fn draw_abi_and_headless(ctx: &mut DemoCtx<'_, '_>) {
     let show_thresholds = ctx.knob_on(0);
 
     let locale = ctx.state.locale;
-    let pass = locale.pick("PASS", "通过");
+    let pass = locale.demo_pick("PASS", "通过");
     let rules = [
         (
-            locale.pick("Rule 1 · FiniteGeometry", "规则 1 · FiniteGeometry"),
-            locale.pick("Zero NaN / Inf coordinates", "零 NaN / Inf 非法坐标"),
+            locale.demo_pick("Rule 1 · FiniteGeometry", "规则 1 · FiniteGeometry"),
+            locale.demo_pick("Zero NaN / Inf coordinates", "零 NaN / Inf 非法坐标"),
             pass,
         ),
         (
-            locale.pick("Rule 2 · TextContainment", "规则 2 · TextContainment"),
-            locale.pick("Glyph ink inside clip & parent", "字形墨迹严守裁剪与父边界"),
+            locale.demo_pick("Rule 2 · TextContainment", "规则 2 · TextContainment"),
+            locale.demo_pick("Glyph ink inside clip & parent", "字形墨迹严守裁剪与父边界"),
             pass,
         ),
         (
-            locale.pick("Rule 3 · HitTargetSize", "规则 3 · HitTargetSize"),
-            locale.pick(
+            locale.demo_pick("Rule 3 · HitTargetSize", "规则 3 · HitTargetSize"),
+            locale.demo_pick(
                 "Interactive >= 24×24 logical px",
                 "交互命中区 >= 24×24 逻辑像素",
             ),
             pass,
         ),
         (
-            locale.pick("Rule 4 · SiblingDisjoint", "规则 4 · SiblingDisjoint"),
-            locale.pick("Zero sibling box overlap", "同级控件零重叠"),
+            locale.demo_pick("Rule 4 · SiblingDisjoint", "规则 4 · SiblingDisjoint"),
+            locale.demo_pick("Zero sibling box overlap", "同级控件零重叠"),
             pass,
         ),
         (
-            locale.pick(
+            locale.demo_pick(
                 "Rule 5 · ViewportContainment",
                 "规则 5 · ViewportContainment",
             ),
-            locale.pick(
+            locale.demo_pick(
                 "Portals & tooltips inside window",
                 "浮层与 Tooltip 严守窗口边界",
             ),

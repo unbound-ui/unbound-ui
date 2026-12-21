@@ -27,7 +27,7 @@ pub use unbound_backdrop::{
     BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, DEFAULT_BACKDROP_STRENGTH,
     MaterialKind, sanitize_backdrop_strength,
 };
-pub use unbound_devtools::{DevToolsLocale, DevToolsStrings};
+pub use unbound_devtools::DevToolsStrings;
 use unbound_gpu::data::GpuClipNode;
 pub use unbound_input::{
     CommandId, CommandRegistry, InputChord, KeymapOverrides, ShortcutEngine, ShortcutInputEvent,
@@ -363,7 +363,8 @@ pub use gesture_session::{
 };
 pub use guest_bridge::GuestAppAdapter;
 pub use i18n::{
-    AUTO_LOCALE_TAG, I18nBundle, LayoutDirection, Locale, global_locale, set_global_locale,
+    AUTO_LOCALE_TAG, I18nBundle, LayoutDirection, Locale, LocalizedText, format_number,
+    global_locale, is_rtl_tag, normalize_bcp47_tag, set_global_locale,
 };
 pub use input_arbiter::{InputArbiter, PointerArbitrationDecision, build_key_routing_snapshot};
 pub use inspector::{EventTrace, Inspector, InspectorNode, InspectorScene};

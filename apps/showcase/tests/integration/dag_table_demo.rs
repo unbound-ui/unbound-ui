@@ -11,7 +11,7 @@ use unbound_app::{AppRuntime, Locale};
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::ThemeKind;
-use unbound_widgets::{
+use unbound_ui::widgets::{
     DagSelectionMode, DagTableDensity, dag_lane_resize_node, dag_row_node,
     inline_badge_overflow_node,
 };

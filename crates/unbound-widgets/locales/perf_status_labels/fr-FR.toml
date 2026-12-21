@@ -1,0 +1,15 @@
+# PerfStatusLabels (fr-FR) — managed by unbound-i18n-codegen
+
+title = "Moniteur de performances"
+footer_hint = "Cliquer pour ouvrir le panneau des performances"
+idle_label = "Inactif"
+good_label = "Normal"
+info_label = "Info"
+caution_label = "Avertissement"
+critical_label = "Critique"
+fps_label = "IPS"
+frame_time_label = "Temps d'image"
+budget_label = "Budget"
+cpu_label = "CPU"
+gpu_label = "GPU"
+no_samples_label = "0.0ms"

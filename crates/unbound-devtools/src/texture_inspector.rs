@@ -1979,7 +1979,7 @@ fn emit_icon_toggle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::i18n::DevToolsLocale;
+    use unbound_i18n::Locale;
 
     fn test_keys() -> TextureInspectorKeys {
         TextureInspectorKeys {
@@ -2027,7 +2027,7 @@ mod tests {
     fn compare_resolution_mismatch_badge_hidden_when_same_resolution_or_disabled() {
         let bounds = Rect::new(0.0, 0.0, 640.0, 420.0);
         let keys = test_keys();
-        let strings = DevToolsStrings::for_locale(DevToolsLocale::EnUs);
+        let strings = &DevToolsStrings::for_locale(Locale::EnUs);
         let src_a = captured_rt(0, (1440, 900));
         let src_b_same = captured_rt(1, (1440, 900));
         let src_b_diff = captured_rt(1, (720, 450));
@@ -2097,15 +2097,15 @@ mod tests {
 
         for (locale, expected_prefix) in [
             (
-                DevToolsLocale::EnUs,
-                DevToolsStrings::EN_US.tex_compare_res_mismatch_prefix,
+                Locale::EnUs,
+                DevToolsStrings::for_locale(Locale::EnUs).tex_compare_res_mismatch_prefix,
             ),
             (
-                DevToolsLocale::ZhCn,
-                DevToolsStrings::ZH_CN.tex_compare_res_mismatch_prefix,
+                Locale::ZhCn,
+                DevToolsStrings::for_locale(Locale::ZhCn).tex_compare_res_mismatch_prefix,
             ),
         ] {
-            let strings = DevToolsStrings::for_locale(locale);
+            let strings = &DevToolsStrings::for_locale(locale);
             let mut out = WidgetOutput::default();
             let mut emitter = SpanTextEmitter::headless(None);
             let mut tooltips = Vec::new();
@@ -2154,7 +2154,7 @@ mod tests {
     fn compare_resolution_mismatch_badge_falls_back_to_compact_on_narrow_canvas() {
         let bounds = Rect::new(0.0, 0.0, 175.0, 220.0);
         let keys = test_keys();
-        let strings = DevToolsStrings::for_locale(DevToolsLocale::EnUs);
+        let strings = &DevToolsStrings::for_locale(Locale::EnUs);
         let src_a = captured_rt(0, (1440, 900));
         let src_b = captured_rt(1, (720, 450));
 

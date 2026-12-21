@@ -1,0 +1,15 @@
+# PerfStatusLabels (zh-CN) — managed by unbound-i18n-codegen
+
+title = "性能监视器"
+footer_hint = "点击打开性能面板"
+idle_label = "空闲"
+good_label = "流畅"
+info_label = "提示"
+caution_label = "警告"
+critical_label = "严重"
+fps_label = "FPS"
+frame_time_label = "帧耗时"
+budget_label = "预算"
+cpu_label = "CPU"
+gpu_label = "GPU"
+no_samples_label = "0.0ms"
