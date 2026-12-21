@@ -6844,8 +6844,8 @@ mod tests {
         assert!(collector.hit_owners.is_empty());
         assert_eq!(collector.focus_tree().node_count(), 0);
         assert!(collector.take_scroll_areas().is_empty());
-        assert!(collector.semantics().get(0x501).is_none());
-        assert!(collector.semantics().get(0x503).is_none());
+        assert!(collector.semantics.get(0x501).is_none());
+        assert!(collector.semantics.get(0x503).is_none());
         assert!(collector.focus_adorner_spans.is_empty());
         assert!(collector.focusable_node_adorners.is_empty());
         assert!(collector.payloads.is_empty());

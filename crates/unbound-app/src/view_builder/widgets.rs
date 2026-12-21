@@ -8836,7 +8836,7 @@ impl<'a> ViewBuilder<'a> {
 #[cfg(test)]
 mod redaction_scope_tests {
     use super::ViewBuilder;
-    use unbound_a11y::{Live, Role};
+    use crate::{Live, Role};
     use unbound_anim::{CategoryMotionPolicy, MotionCategory, MotionPolicy};
     use unbound_widgets::RedactionMode;
 
@@ -8870,12 +8870,21 @@ mod redaction_scope_tests {
         assert_eq!(busy.role, Some(Role::Status));
         assert_eq!(busy.live, Some(Live::Polite));
         assert_eq!(busy.value.as_deref(), Some("busy"));
-        assert!(busy.tags.iter().any(|tag| tag == "busy"));
+        assert!(
+            busy.tags
+                .as_deref()
+                .is_some_and(|tags| tags.iter().any(|tag| tag == "busy"))
+        );
 
         let idle = ViewBuilder::build_redaction_status_intent("Loading items", false);
         assert_eq!(idle.role, Some(Role::Status));
         assert_eq!(idle.live, Some(Live::Polite));
         assert!(idle.value.is_none());
-        assert!(!idle.tags.iter().any(|tag| tag == "busy"));
+        assert!(
+            !idle
+                .tags
+                .as_deref()
+                .is_some_and(|tags| tags.iter().any(|tag| tag == "busy"))
+        );
     }
 }

@@ -1,9 +1,10 @@
 //! `ViewBuilder::redacted_skeleton_scope` 延迟 `layout_pending` 回放无头集成测试（P0-2）。
 
-use unbound_a11y::{Live, Role};
 use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::prelude::{ButtonDesc, TextStyle};
-use unbound_app::{AppContext, AppEvent, AppRuntime, Application, EventOutcome, ViewBuilder};
+use unbound_app::{
+    AppContext, AppEvent, AppRuntime, Application, EventOutcome, Live, Role, ViewBuilder,
+};
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType};
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{LoadingTierPolicy, SkeletonPreset};
