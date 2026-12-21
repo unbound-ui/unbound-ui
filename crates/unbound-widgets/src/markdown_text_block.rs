@@ -1608,6 +1608,7 @@ pub fn emit_markdown_text_block_colored(
         .disabled(control.disabled);
 
     let mut output = WidgetOutput {
+        focus_contract: None,
         primitives,
         payloads,
         clips: Vec::new(),

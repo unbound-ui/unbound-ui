@@ -1038,6 +1038,7 @@ pub fn emit_media_progress_bar(
     a11y.actions.insert(A11yAction::SetValue);
 
     WidgetOutput {
+        focus_contract: None,
         primitives,
         payloads,
         clips: Vec::new(),
@@ -1878,6 +1879,7 @@ pub fn emit_media_transport_controls(
     );
 
     let mut output = WidgetOutput {
+        focus_contract: None,
         primitives,
         payloads,
         clips: Vec::new(),

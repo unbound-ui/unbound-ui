@@ -314,7 +314,7 @@ impl UiWidget for AdaptiveGridViewDesc {
         event: &crate::ergonomics::WidgetInputEvent,
         _ctx: &crate::ergonomics::WidgetReduceCtx,
     ) -> crate::ergonomics::WidgetReduceOutcome {
-        if self.disabled || self.items.is_empty() {
+        if self.items.is_empty() {
             return crate::ergonomics::WidgetReduceOutcome::ignored();
         }
         let mut desc = self.clone();

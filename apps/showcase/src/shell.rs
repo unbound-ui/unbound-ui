@@ -9623,6 +9623,7 @@ fn emit_showcase_search_overlay(
         sub_a11y: overlay.a11y.into_iter().collect(),
         focusable: false,
         focus_emits: overlay.focus_emits.into_iter().collect(),
+        focus_contract: None,
         text_input_mode: unbound_input::TextInputMode::None,
         overlays: Default::default(),
         transforms: Vec::new(),

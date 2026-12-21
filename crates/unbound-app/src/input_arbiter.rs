@@ -16,7 +16,7 @@
 
 use crate::Modifiers;
 use unbound_input::{
-    FocusKey, InputRoutingDecision, InputRoutingPipeline, InputRoutingSnapshot, InputRoutingStage,
+    FocusKey, InputRoutingDecision, InputRoutingPipeline, InputRoutingSnapshot,
     PointerButton, RoutedKeyKind, RoutingPlan, RovingKey, is_text_edit_protected_key_kind,
 };
 
@@ -395,7 +395,7 @@ impl InputArbiter {
 
     /// 按统一单向有序管线仲裁本次键盘输入（简化投影视图）。
     #[must_use]
-    pub const fn arbitrate_routing_pipeline(
+    pub fn arbitrate_routing_pipeline(
         snapshot: &InputRoutingSnapshot,
         key: AppKey,
         modifiers: Modifiers,
