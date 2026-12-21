@@ -8,7 +8,8 @@ pub mod staging_hygiene;
 
 pub use runtime::{
     AppUpdaterConfig, AppUpdaterRuntime, BridgeEventOutcome, BridgeHostAction,
-    ConnectivityDiagnostic, DEFAULT_AUTO_DOWNLOAD_RETRY_DELAYS, DEFAULT_MANAGED_READONLY_HINT,
+    ConnectivityDiagnostic, DEFAULT_AUTO_CHECK_RETRY_DELAYS, DEFAULT_AUTO_DOWNLOAD_RETRY_DELAYS,
+    DEFAULT_MANAGED_READONLY_HINT, DEFAULT_PERIODIC_CHECK_INTERVAL, DISCOVERY_HIGH_WATER_FILENAME,
     DefaultUpdaterBackend, StagedReadyRecord, UpdateBannerSnapshot, UpdateSettingsBridge,
     UpdateStatusBadgeSnapshot, UpdaterBackend, format_connectivity_diagnostic,
     format_friendly_error_summary, format_friendly_error_summary_for_locale,
