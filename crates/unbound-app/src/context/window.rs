@@ -319,6 +319,11 @@ impl AppContext {
             pending_devtools_layout_snapshot: None,
             preset: unbound_theme::ProductPreset::Win11,
             accent: unbound_theme::AccentBrand::Blue,
+            custom_palettes: None,
+            custom_palette_revision: 0,
+            stashed_preset: None,
+            stashed_accent: None,
+            widget_style_defaults: None,
             system_accent: None,
             os_system_accent: unbound_platform::read_system_accent_color(),
             os_dark_mode: unbound_platform::system_prefers_dark_mode().unwrap_or(true),
@@ -655,18 +660,132 @@ impl AppContext {
     }
 
     /// 设置产品主题风格与 10 套 OKLCH 品牌强调色。
+    ///
+    /// 当应用级自定义调色板处于激活态时，变更会被**暂存**而不会覆盖当前生效的自定义调色板；
+    /// 清除自定义调色板后自动恢复生效。
     pub fn set_theme_preset(
         &mut self,
         preset: unbound_theme::ProductPreset,
         accent: unbound_theme::AccentBrand,
     ) {
+        if self.custom_palettes.is_some() {
+            self.stashed_preset = Some(preset);
+            self.stashed_accent = Some(accent);
+            return;
+        }
         self.preset = preset;
         self.accent = accent;
     }
 
     /// 切换 OKLCH 品牌强调色。
+    ///
+    /// 当应用级自定义调色板处于激活态时，变更会被**暂存**而不会覆盖当前生效的自定义调色板；
+    /// 清除自定义调色板后自动恢复生效。
     pub fn set_accent_brand(&mut self, accent: unbound_theme::AccentBrand) {
+        if self.custom_palettes.is_some() {
+            self.stashed_accent = Some(accent);
+            return;
+        }
         self.accent = accent;
+    }
+
+    /// 热注入成对的应用级自定义调色板（`Light` / `Dark`，可选 `HighContrast`）。
+    ///
+    /// 每次设置或更新均严格递增 [`Self::custom_palette_revision`] 并请求重绘，
+    /// 优先级严格为 `HighContrast` > 自定义 `(Light, Dark)` > 框架预设（`ProductPreset` / `AccentBrand`）。
+    pub fn set_custom_palettes(&mut self, palettes: unbound_theme::CustomPaletteSet) {
+        self.custom_palettes = Some(palettes);
+        self.custom_palette_revision = self.custom_palette_revision.wrapping_add(1);
+        self.pending_dirty.set(true);
+    }
+
+    /// 清除应用级自定义调色板并恢复此前暂存的 `ProductPreset` / `AccentBrand` 变更（若有）。
+    ///
+    /// 若原本未设置自定义调色板则返回 `false`；清除成功时严格递增 [`Self::custom_palette_revision`]
+    /// 并请求重绘。
+    pub fn clear_custom_palettes(&mut self) -> bool {
+        if self.custom_palettes.take().is_none() {
+            return false;
+        }
+        self.custom_palette_revision = self.custom_palette_revision.wrapping_add(1);
+        if let Some(preset) = self.stashed_preset.take() {
+            self.preset = preset;
+        }
+        if let Some(accent) = self.stashed_accent.take() {
+            self.accent = accent;
+        }
+        self.pending_dirty.set(true);
+        true
+    }
+
+    /// 只读查询当前激活的应用级自定义调色板集合。
+    #[must_use]
+    pub fn custom_palettes(&self) -> Option<&unbound_theme::CustomPaletteSet> {
+        self.custom_palettes.as_ref()
+    }
+
+    /// 只读查询自定义调色板单调递增修订号。
+    #[must_use]
+    pub const fn custom_palette_revision(&self) -> u64 {
+        self.custom_palette_revision
+    }
+
+    /// 设置应用级扁平控件样式默认表（`Arc` 共享，稳态帧零分配）。
+    pub fn set_widget_style_defaults(
+        &mut self,
+        defaults: Arc<unbound_widgets::WidgetStyleDefaults>,
+    ) {
+        self.widget_style_defaults = Some(defaults);
+        self.pending_dirty.set(true);
+    }
+
+    /// 清除应用级控件样式默认表并完全回退 Fluent 2 内置常量。
+    ///
+    /// 若原本未设置则返回 `false`。
+    pub fn clear_widget_style_defaults(&mut self) -> bool {
+        if self.widget_style_defaults.take().is_none() {
+            return false;
+        }
+        self.pending_dirty.set(true);
+        true
+    }
+
+    /// 只读查询当前激活的应用级控件样式默认表。
+    #[must_use]
+    pub fn widget_style_defaults(&self) -> Option<&Arc<unbound_widgets::WidgetStyleDefaults>> {
+        self.widget_style_defaults.as_ref()
+    }
+
+    /// 解析当前生效的完整 [`unbound_theme::ThemeSet`]（遵循 `HighContrast` > 自定义 > 预设优先级）。
+    #[must_use]
+    pub fn resolve_theme_set(&self) -> unbound_theme::ThemeSet {
+        let base_set = unbound_theme::ThemeSet::for_product_with_system_accent(
+            self.preset,
+            self.accent,
+            self.resolved_system_accent(),
+        );
+        if let Some(custom) = &self.custom_palettes {
+            custom.resolve_theme_set(base_set.palette(ThemeKind::HighContrast))
+        } else {
+            base_set
+        }
+    }
+
+    /// 解析当前主题模式下的只读有效调色板（含 [`unbound_theme::Token::custom`] 槽位与高对比度回退）。
+    #[must_use]
+    pub fn active_palette(&self) -> unbound_theme::Palette {
+        let base_set = unbound_theme::ThemeSet::for_product_with_system_accent(
+            self.preset,
+            self.accent,
+            self.resolved_system_accent(),
+        );
+        if let Some(custom) = &self.custom_palettes {
+            custom
+                .resolve_palette(self.theme, base_set.palette(ThemeKind::HighContrast))
+                .clone()
+        } else {
+            base_set.palette(self.theme).clone()
+        }
     }
 
     /// 显式设置或清除覆盖用的系统主题强调色。

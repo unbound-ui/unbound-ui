@@ -9,6 +9,7 @@ mod console_capture_and_devtools;
 mod context_menu_system;
 #[cfg(feature = "control-plane")]
 mod ctl_cli;
+mod custom_theming;
 mod custom_viewport_portal_z_and_depth;
 mod custom_viewport_primitives;
 mod devtools_a11y_full_matrix_1608;

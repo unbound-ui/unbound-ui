@@ -289,6 +289,8 @@ pub struct ButtonDesc {
     pub accessible_name: Option<String>,
     /// 图标交互微动效覆写模式（默认 [`IconMotionOverride::Default`]）。
     pub icon_motion: IconMotionOverride,
+    /// 控件级稀疏样式覆写补丁（最高优先级，同字段冲突优先于 `tokens_override`）。
+    pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl ButtonDesc {
@@ -323,7 +325,15 @@ impl ButtonDesc {
             shortcut_command: None,
             accessible_name: None,
             icon_motion: IconMotionOverride::Default,
+            style_patch: crate::style_patch::StylePatch::EMPTY,
         }
+    }
+
+    /// 设置控件级稀疏样式覆写补丁（优先级高于 `tokens_override` 与应用级默认表）。
+    #[must_use]
+    pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
+        self.style_patch = patch;
+        self
     }
 
     /// 覆写按钮图标的交互微动效模式（默认 [`IconMotionOverride::Default`]）。
@@ -860,7 +870,107 @@ pub fn emit_button(
     state: ControlState,
     label: &mut [GlyphQuad],
 ) -> WidgetOutput {
-    emit_button_with_tokens(node, desc, state, desc.tokens(), label)
+    emit_button_with_defaults(node, desc, state, label, None)
+}
+
+/// 使用 4 级确定性样式优先级发射按钮：
+/// `desc.style_patch` > `desc.tokens_override` > `style_defaults.button()` > Fluent 内置常量。
+#[must_use]
+pub fn emit_button_with_defaults(
+    node: u64,
+    desc: &ButtonDesc,
+    state: ControlState,
+    label: &mut [GlyphQuad],
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
+) -> WidgetOutput {
+    let default_slot = style_defaults
+        .map(crate::style_patch::WidgetStyleDefaults::button)
+        .unwrap_or(crate::style_patch::StylePatch::EMPTY);
+    let base_tokens = {
+        let mut t = desc.variant.tokens();
+        if desc.active_selected {
+            match desc.variant {
+                ButtonVariant::Primary | ButtonVariant::Danger => {}
+                ButtonVariant::Subtle | ButtonVariant::Icon => {
+                    t.fill = Token::NAV_SELECTED;
+                    t.fill_hover = Token::HOVER;
+                    t.fill_pressed = Token::PRESSED;
+                    t.border = Token::NONE;
+                    t.label = Token::TEXT_PRIMARY;
+                }
+                ButtonVariant::Secondary | ButtonVariant::OnHero => {
+                    t.fill = Token::NAV_SELECTED;
+                    t.fill_hover = Token::CONTROL_HOVER;
+                    t.border = Token::PRIMARY;
+                    t.label = Token::TEXT_PRIMARY;
+                }
+            }
+        }
+        t
+    };
+    let legacy = desc.tokens_override;
+    let local = desc.style_patch;
+    let tokens = ButtonTokens {
+        fill: crate::style_patch::resolve_four_level_token(
+            local.bg,
+            legacy.map(|t| t.fill),
+            default_slot.bg,
+            base_tokens.fill,
+        ),
+        fill_hover: crate::style_patch::resolve_four_level_token(
+            local.bg_hover,
+            legacy.map(|t| t.fill_hover),
+            default_slot.bg_hover,
+            base_tokens.fill_hover,
+        ),
+        fill_pressed: crate::style_patch::resolve_four_level_token(
+            local.bg_pressed,
+            legacy.map(|t| t.fill_pressed),
+            default_slot.bg_pressed,
+            base_tokens.fill_pressed,
+        ),
+        fill_disabled: crate::style_patch::resolve_four_level_token(
+            local.bg_disabled,
+            legacy.map(|t| t.fill_disabled),
+            default_slot.bg_disabled,
+            base_tokens.fill_disabled,
+        ),
+        border: crate::style_patch::resolve_four_level_token(
+            local.border,
+            legacy.map(|t| t.border),
+            default_slot.border,
+            base_tokens.border,
+        ),
+        label: crate::style_patch::resolve_four_level_token(
+            local.fg,
+            legacy.map(|t| t.label),
+            default_slot.fg,
+            base_tokens.label,
+        ),
+        label_disabled: crate::style_patch::resolve_four_level_token(
+            local.fg_disabled,
+            legacy.map(|t| t.label_disabled),
+            default_slot.fg_disabled,
+            base_tokens.label_disabled,
+        ),
+        focus_ring: crate::style_patch::resolve_four_level_token(
+            local.focus_ring,
+            legacy.map(|t| t.focus_ring),
+            default_slot.focus_ring,
+            base_tokens.focus_ring,
+        ),
+    };
+    let effective_patch = local.merge(default_slot);
+    if effective_patch.radius.is_some() || effective_patch.border_width.is_some() {
+        let mut patched = desc.clone();
+        if let Some(r) = effective_patch.radius {
+            patched.radius = r;
+        }
+        patched.style_patch = effective_patch;
+        emit_button_with_tokens(node, &patched, state, tokens, label)
+    } else {
+        emit_button_with_tokens(node, desc, state, tokens, label)
+    }
 }
 
 /// 使用显式颜色槽位集合的纯发射器。
@@ -873,7 +983,8 @@ pub fn emit_button_with_tokens(
     label: &mut [GlyphQuad],
 ) -> WidgetOutput {
     let rect = desc.rect;
-    let radii = [desc.radius; 4];
+    let radii = [desc.style_patch.radius.unwrap_or(desc.radius); 4];
+    let border_width = desc.style_patch.border_width.unwrap_or(BUTTON_BORDER);
     let z = desc.z;
     let effective_icon = desc.effective_widget_icon();
     let has_widget_icon = effective_icon != WidgetIcon::None;
@@ -901,7 +1012,7 @@ pub fn emit_button_with_tokens(
         radii,
         bg_token,
         tokens.border,
-        BUTTON_BORDER,
+        border_width,
         desc.shadow,
         PrimType::RoundedRect,
         SubElement::Background,
@@ -1059,9 +1170,7 @@ pub fn emit_button_with_tokens(
     }
 
     // 标签：与按钮同 `z`，稍后通过 `SubElement::Content` 绘制。
-    if !hide_label_for_loading
-        && let Some(ink) = ink
-    {
+    if !hide_label_for_loading && let Some(ink) = ink {
         if desc.centre_label || desc.left_align {
             let offset = Vec2::new(
                 cursor - ink.min().x,
@@ -1734,7 +1843,10 @@ mod tests {
         );
 
         // 恒定图元数量：未选 / 悬停 / 选中 / 按下 / 禁用完全一致
-        assert_eq!(out_unselected.primitives.len(), out_selected.primitives.len());
+        assert_eq!(
+            out_unselected.primitives.len(),
+            out_selected.primitives.len()
+        );
         assert_eq!(out_hovered.primitives.len(), out_selected.primitives.len());
         assert_eq!(out_pressed.primitives.len(), out_selected.primitives.len());
         assert_eq!(out_disabled.primitives.len(), out_selected.primitives.len());
@@ -2304,7 +2416,10 @@ mod tests {
             .iter()
             .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
             .count();
-        assert_eq!(glyph_prims, 0, "label must be hidden when narrow icon-less button loads");
+        assert_eq!(
+            glyph_prims, 0,
+            "label must be hidden when narrow icon-less button loads"
+        );
         let arcs: Vec<_> = out
             .primitives
             .iter()

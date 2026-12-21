@@ -978,6 +978,7 @@ impl<A: Application> AppRuntime<A> {
             rect: ctx.rect,
             state: ctx.state,
             theme: self.ctx.theme,
+            palette: self.ctx.active_palette(),
             effective_scale: self.ctx.effective_scale(),
             z_base: effective_z_base,
         };

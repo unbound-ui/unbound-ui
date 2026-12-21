@@ -942,6 +942,20 @@ impl<A: Application> WindowedRunner<A> {
         Self::with_tray_backend(app, config, unbound_platform::default_tray_backend())
     }
 
+    /// 在运行器启动阶段注入成对的应用级自定义调色板。
+    ///
+    /// 若应用已在 `init()` 中显式调用 `ctx.set_custom_palettes(...)`，则保留应用自身选择；
+    /// 否则注入此处提供的自定义调色板并立即重建主题驱动器。
+    #[must_use]
+    pub fn with_custom_palettes(mut self, palettes: unbound_theme::CustomPaletteSet) -> Self {
+        if self.runtime.context().custom_palettes().is_none() {
+            self.runtime.context_mut().set_custom_palettes(palettes);
+            let ctx = self.runtime.context();
+            self.theme_driver = ThemeTransitionDriver::new(ctx.resolve_theme_set(), ctx.theme);
+        }
+        self
+    }
+
     /// 使用指定托管托盘后端为 `app` 创建窗口运行器（便于无头测试在 `init` 前注入 `MockTrayBackend`）。
     pub fn with_tray_backend(
         app: A,
@@ -1551,13 +1565,21 @@ impl<A: Application> WindowedRunner<A> {
     /// 纯白：图元确实绘制了，但颜色全透明。showcase 自行上传 LUT，通用运行器
     /// 必须为每个示例做同样的事，并在设备重建后重新上传。
     fn sync_theme(&mut self, window: &NativeWindow) -> bool {
-        let (key, sys_accent, transition_cfg) = {
+        let (key, sys_accent, transition_cfg, custom_sync) = {
             let ctx = self.runtime.context();
             let sys_accent = ctx.resolved_system_accent();
+            let custom_sync = ctx.custom_palettes().map(|_| {
+                let sync_id = crate::theme_driver::make_custom_palette_sync_id(
+                    ctx.custom_palette_revision(),
+                    ctx.theme,
+                );
+                (sync_id, ctx.active_palette())
+            });
             (
                 make_theme_snapshot_key(ctx.theme, ctx.preset, ctx.accent, sys_accent),
                 sys_accent,
                 ctx.theme_transition,
+                custom_sync,
             )
         };
         if self.renderer.is_none() {
@@ -1567,13 +1589,24 @@ impl<A: Application> WindowedRunner<A> {
         let _ = self
             .theme_driver
             .sync_outline_settings(self.runtime.context().outline_settings());
-        let outcome = self.theme_driver.sync_preset(
-            key,
-            sys_accent,
-            transition_cfg,
-            policy,
-            self.renderer.as_mut(),
-        );
+        let outcome = if let Some((sync_id, palette)) = custom_sync {
+            self.theme_driver.sync_palette(
+                sync_id,
+                &palette,
+                transition_cfg,
+                policy,
+                false,
+                self.renderer.as_mut(),
+            )
+        } else {
+            self.theme_driver.sync_preset(
+                key,
+                sys_accent,
+                transition_cfg,
+                policy,
+                self.renderer.as_mut(),
+            )
+        };
         self.runtime.context_mut().theme_transition_remaining_secs = outcome.remaining_secs;
         if outcome.lut_updated {
             // 切换主题或强调色只改变 4 KiB LUT：既不重排也不重传图元，
@@ -1631,16 +1664,33 @@ impl<A: Application> WindowedRunner<A> {
         let _ = self
             .theme_driver
             .sync_outline_settings(self.runtime.context().outline_settings());
-        let (key, sys_accent) = {
+        let (key, sys_accent, transition_cfg, custom_sync) = {
             let ctx = self.runtime.context();
             let sys_accent = ctx.resolved_system_accent();
+            let custom_sync = ctx.custom_palettes().map(|_| {
+                let sync_id = crate::theme_driver::make_custom_palette_sync_id(
+                    ctx.custom_palette_revision(),
+                    ctx.theme,
+                );
+                (sync_id, ctx.active_palette())
+            });
             (
                 make_theme_snapshot_key(ctx.theme, ctx.preset, ctx.accent, sys_accent),
                 sys_accent,
+                ctx.theme_transition,
+                custom_sync,
             )
         };
-        self.theme_driver
-            .sync_preset_without_renderer(key, sys_accent)
+        if let Some((sync_id, palette)) = custom_sync {
+            let policy = self.runtime.motion_policy();
+            let now = self.theme_driver.elapsed_secs();
+            self.theme_driver
+                .sync_palette_at(sync_id, &palette, transition_cfg, now, policy, true)
+                .lut_updated
+        } else {
+            self.theme_driver
+                .sync_preset_without_renderer(key, sys_accent)
+        }
     }
 
     /// 若自绘托盘菜单当前处于打开态且主程序主题或表面材质上下文发生变化，则同步主题并触发重绘。

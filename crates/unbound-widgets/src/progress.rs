@@ -11,13 +11,13 @@
 //!
 
 use accesskit::Role;
-use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_a11y::A11yNode;
+use unbound_anim::{MotionCategory, MotionPolicy};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
-use crate::primitive::{arc_stroke, surface};
 use crate::WidgetOutput;
+use crate::primitive::{arc_stroke, surface};
 
 /// 近似完整圆环所用的分段数。
 pub const RING_SEGMENTS: usize = 48;
@@ -55,6 +55,8 @@ pub struct ProgressDesc {
     pub label: String,
     /// 绘制顺序键。
     pub z: u16,
+    /// 控件级稀疏样式覆写补丁（最高优先级）。
+    pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl ProgressDesc {
@@ -68,7 +70,15 @@ impl ProgressDesc {
             value: Some(0.0),
             label: String::new(),
             z: 500,
+            style_patch: crate::style_patch::StylePatch::EMPTY,
         }
+    }
+
+    /// 设置控件级稀疏样式覆写补丁。
+    #[must_use]
+    pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
+        self.style_patch = patch;
+        self
     }
 
     /// 创建内切于正方形的圆形进度环。
@@ -129,6 +139,7 @@ impl ProgressDesc {
     ///
     /// WinUI 的进度条不对齐描述符矩形的上下边缘：它在预留高度中居中绘制，
     /// 剩余空间用于与相邻标签对齐。
+    #[allow(dead_code)]
     fn bar_rect(&self) -> Rect {
         let height = self.thickness.max(1.0);
         Rect::new(
@@ -294,13 +305,43 @@ impl ProgressTokens {
 /// 输出进度条或进度环。
 #[must_use]
 pub fn emit_progress(desc: &ProgressDesc, state: &ProgressState) -> WidgetOutput {
-    let tokens = ProgressTokens::standard();
+    emit_progress_with_defaults(desc, state, None)
+}
+
+/// 输出进度条或进度环并应用 4 级确定性样式优先级（局部 `StylePatch` > 应用级默认表 > Fluent 常量）。
+#[must_use]
+pub fn emit_progress_with_defaults(
+    desc: &ProgressDesc,
+    state: &ProgressState,
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
+) -> WidgetOutput {
+    let patch = crate::style_patch::resolve_patch_with_defaults(
+        desc.style_patch,
+        style_defaults,
+        crate::style_patch::WidgetStyleKind::Progress,
+    );
+    let base_tokens = ProgressTokens::standard();
+    let tokens = ProgressTokens {
+        track: patch.track.or(patch.bg).unwrap_or(base_tokens.track),
+        fill: patch
+            .accent
+            .or(patch.bg_checked)
+            .unwrap_or(base_tokens.fill),
+        sweep: patch.accent.unwrap_or(base_tokens.sweep),
+    };
+    let effective_thickness = patch.size.or(patch.height).unwrap_or(desc.thickness);
     let mut primitives = Vec::with_capacity(2);
     let mut payloads = Vec::with_capacity(2);
     match desc.kind {
         ProgressKind::Linear => {
-            let bar = desc.bar_rect();
-            let radius = bar.size.y * 0.5;
+            let height = effective_thickness.max(1.0);
+            let bar = Rect::new(
+                desc.rect.origin.x,
+                desc.rect.center().y - height * 0.5,
+                desc.rect.size.x,
+                height,
+            );
+            let radius = patch.radius.unwrap_or(bar.size.y * 0.5);
             primitives.push(surface(bar, radius, tokens.track, desc.z));
             match desc.value {
                 Some(_) => {
@@ -325,8 +366,9 @@ pub fn emit_progress(desc: &ProgressDesc, state: &ProgressState) -> WidgetOutput
         }
         ProgressKind::Circular => {
             let centre = desc.centre();
-            let radius = desc.radius();
-            let thickness = desc.thickness.max(1.0);
+            let radius =
+                (desc.rect.size.x.min(desc.rect.size.y) - effective_thickness).max(0.0) * 0.5;
+            let thickness = effective_thickness.max(1.0);
             // 完整 360° 空心轨道圆环（单图元解析圆弧 SDF）。
             arc_stroke(
                 [centre.x, centre.y],
@@ -473,10 +515,12 @@ mod tests {
         let output = emit_progress(&desc, &ProgressState::new());
         assert_eq!(output.primitives.len(), 2);
         assert_eq!(output.payloads.len(), 2);
-        assert!(output
-            .primitives
-            .iter()
-            .all(|p| p.prim_type() == unbound_gpu::data::PrimType::Arc));
+        assert!(
+            output
+                .primitives
+                .iter()
+                .all(|p| p.prim_type() == unbound_gpu::data::PrimType::Arc)
+        );
         assert_eq!(output.a11y.expect("progress").value, "In progress");
     }
 }

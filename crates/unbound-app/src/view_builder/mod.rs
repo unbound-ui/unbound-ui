@@ -1215,7 +1215,7 @@ pub enum TextOverflow {
 }
 
 /// 通用布局回调控件在 Taffy 求解出最终矩形后传递给外部闭包的只读上下文。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CustomLayoutEmitContext {
     /// 当前控件在场景树中的唯一节点键。
     pub key: u64,
@@ -1225,10 +1225,26 @@ pub struct CustomLayoutEmitContext {
     pub state: unbound_widgets::ControlState,
     /// 当前激活主题种类。
     pub theme: unbound_theme::ThemeKind,
+    /// 当前生效的完整调色板快照（已应用自定义调色板与高对比度回退语义）。
+    pub palette: unbound_theme::Palette,
     /// 当前生效的物理光栅化缩放因子（DPI × UI 缩放）。
     pub effective_scale: f32,
     /// 当前控件的基准绘制顺序键（已叠加容器或覆盖层 Z 抬升）。
     pub z_base: u16,
+}
+
+impl CustomLayoutEmitContext {
+    /// 只读访问当前生效的完整调色板。
+    #[must_use]
+    pub const fn palette(&self) -> &unbound_theme::Palette {
+        &self.palette
+    }
+
+    /// 解析指定语义令牌（含 [`unbound_theme::Token::custom`] 自定义槽位）在当前调色板下的线性 RGBA 颜色。
+    #[must_use]
+    pub fn resolve_token(&self, token: unbound_theme::Token) -> unbound_math::Color {
+        self.palette.color(token)
+    }
 }
 
 pub(crate) type CustomLayoutEmitFn = dyn FnMut(

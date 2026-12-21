@@ -2442,3 +2442,20 @@ Win32 `CreateWindowExW` 扩展窗口样式位，指示操作系统不为该窗�
 * **导航拓扑（`NavTopology`）**：`unbound-input::focus::nav` 中的纯值容器导航拓扑枚举（`Linear`、`FixedGrid`、`VirtualCollection`、`Tree`、`ExclusiveView`、`CustomGeometry`），配合无副作用转移函数 `step_nav` / `step_nav_with_custom` 统一驱动方向键、首尾与翻页导航，并严格解耦 `focused_index`（焦点/`ActiveDescendant`）与 `selected_index`（仅 `FollowFocus` 移焦或显式 `Confirm` 更新）。
 
 * **路由计划（`RoutingPlan`）**：`unbound-input::routing_pipeline::InputRoutingPipeline::plan`（及 `InputArbiter::plan_key`）产出的强类型键盘仲裁结果，包含首选阶段 `primary: InputRoutingStage`、回落链 `fallback_chain`、`blocks_app_fallback` 与 `blocks_text_fallback` 标记。自 `ADR-0165` 起取代已移除的旧 `unbound-app::input_arbiter::KeyArbitrationDecision`。
+
+## `ControlBehavior`（零渲染控件交互核）
+
+`crates/unbound-widgets/src/control_behavior.rs` 提供的纯函数、`Copy`、零闭包交互语义模块（详见 `ADR-0169`），统一封装指针状态机（命中、悬停、按压、释放激活、移出取消、禁用拦截）、`Space`/`Enter` 键盘激活归一化、`FocusVisualSpec` 生成与 AccessKit `Role`/`A11yActions` 声明；零 `Token` 依赖、零 `Draw2dCommand` 依赖、零额外布局节点。严禁将其复用命名为 `Headless`（后者专指无头测试运行器 `unbound-headless`）。
+
+## `StylePatch`（稀疏控件样式覆写补丁）
+
+`unbound-widgets::style_patch::StylePatch` 定义的纯数据、`Copy`、零堆分配稀疏覆写描述符（详见 `ADR-0169`），仅包含 `Option<Token>` 语义颜色槽位与 `Option<f32>` 几何度量覆写；未指定字段（`None`）在 4 级确定性合并中严格回退下一优先级。它不是全量替换式 `ControlTemplate` 或运行时 CSS/QSS 选择器。
+
+## `WidgetStyleDefaults`（应用级控件样式默认表）
+
+`unbound-widgets::style_patch::WidgetStyleDefaults` 定义的不可变扁平 8 槽位全局样式表（`Button`、`Checkbox`、`Switch`、`Radio`、`Segmented`、`Progress`、`Card`、`TextInput`，详见 `ADR-0169`），由 `Arc<WidgetStyleDefaults>` 共享持有并挂载于 `AppContext`，在稳态帧零堆分配地充当 4 级合并优先级中的第 3 级（高于 Fluent 内置常量，低于控件级 `StylePatch` 与存量 `tokens_override`）。
+
+## `Token::custom(offset: u8)`（应用级自定义语义令牌）
+
+`unbound-theme::Token::custom(offset: u8)` 构造的应用专属语义颜色令牌（详见 `ADR-0169`），静态映射至 512 项 4 KiB RGBA16F GPU LUT 的 `256..=511` 分区（`Token::custom(0) == 256`、`Token::custom(255) == 511`），与冻结的框架标准区（`0..=164`）及预留区（`165..=255`）严格隔离，可在 `Palette`、`StylePatch` 与 `CustomLayoutEmitContext::resolve_token` 中直接读写解析。
+
