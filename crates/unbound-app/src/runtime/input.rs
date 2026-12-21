@@ -1816,91 +1816,81 @@ impl<A: Application> AppRuntime<A> {
         let shift_horizontal =
             self.current_modifiers.shift && delta.x.abs() <= 1e-4 && delta.y.abs() > 1e-4;
         if !self.current_modifiers.ctrl {
-            for area in self.logical_viewports.iter().rev().cloned() {
-                if !area.viewport.contains_point(pos)
-                    || self
-                        .resolve_wheel_occlusion(
-                            area.id,
-                            None,
-                            area.layer,
-                            pos,
-                            exploded_wheel_resolved,
-                        )
-                        .blocked
-                {
-                    continue;
-                }
-                // User-Interrupt-Wins：用户在虚拟视口触发滚轮时立即作废该区域的待恢复票据。
-                self.scroll_persistence.cancel_on_user_interrupt(area.id);
-                let effective_delta = if shift_horizontal
-                    && area.axis == unbound_widgets::ScrollbarAxis::Horizontal
-                {
-                    Vec2::new(delta.y, 0.0)
-                } else {
-                    delta
-                };
-                // 严禁按逻辑总尺寸或压缩比缩放，直接向宿主回传原始像素增量。
-                let delta_px = Vec2::new(-effective_delta.x * 44.0, -effective_delta.y * 44.0);
-                let app_dirty = self.dispatch(AppEvent::LogicalScrollWheel {
-                    target: area.id,
-                    pos,
-                    delta_px,
-                });
-                scroll_dirty = scroll_dirty.merge(app_dirty);
-                if scroll_dirty != DirtyFlags::NONE {
-                    self.force_rebuild = true;
-                    self.mark(scroll_dirty);
-                }
-                return (scroll_dirty, true);
-            }
-            for area in self.scroll_areas.iter().rev().cloned() {
-                if !area.viewport.contains_point(pos) {
+            for target in self.scroll_targets_top_to_bottom() {
+                let area_id = target.id();
+                if !target.viewport().contains_point(pos) {
                     continue;
                 }
                 let occlusion = self.resolve_wheel_occlusion(
-                    area.id,
-                    area.host_node,
-                    area.layer,
+                    area_id,
+                    target.host_node(),
+                    target.layer(),
                     pos,
                     exploded_wheel_resolved,
                 );
                 if occlusion.blocked {
                     continue;
                 }
-                // User-Interrupt-Wins：用户对视口触发滚轮时立即作废该区域的待恢复票据。
-                self.scroll_persistence.cancel_on_user_interrupt(area.id);
-                let desc = area.to_scroll_view_desc();
-                let effective_delta = if shift_horizontal && desc.axis.horizontal() {
+                let effective_delta = if shift_horizontal && target.axis().horizontal() {
                     Vec2::new(delta.y, 0.0)
                 } else {
                     delta
                 };
-                let step_px = Vec2::new(-effective_delta.x * 44.0, -effective_delta.y * 44.0);
-                let moved_offset = {
-                    let mut store = self.widget_state.borrow_mut();
-                    let state = store.use_state_or_init::<unbound_widgets::ScrollState>(
-                        area.id,
-                        unbound_widgets::ScrollState::new,
-                    );
-                    let before = state.offset();
-                    state.jump_to(&desc, before + step_px);
-                    let after = state.offset();
-                    ((after - before).length() > 0.01).then_some(after)
-                };
-                if let Some(after) = moved_offset {
-                    scroll_dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
-                    self.force_rebuild = true;
-                    let app_dirty = self.dispatch(AppEvent::ScrollChanged {
-                        target: area.id,
-                        offset: after,
-                    });
-                    scroll_dirty = scroll_dirty.merge(app_dirty);
-                    self.mark(scroll_dirty);
-                    return (scroll_dirty, true);
+                match &target {
+                    crate::runtime::scroll::ScrollTarget::Logical(_) => {
+                        // User-Interrupt-Wins：用户在虚拟视口触发滚轮时立即作废该区域的待恢复票据。
+                        self.scroll_persistence.cancel_on_user_interrupt(area_id);
+                        // 严禁按逻辑总尺寸或压缩比缩放，直接向宿主回传原始像素增量。
+                        let delta_px =
+                            Vec2::new(-effective_delta.x * 44.0, -effective_delta.y * 44.0);
+                        if target.logical_can_scroll_delta(delta_px) {
+                            let app_dirty = self.dispatch(AppEvent::LogicalScrollWheel {
+                                target: area_id,
+                                pos,
+                                delta_px,
+                            });
+                            scroll_dirty = scroll_dirty.merge(app_dirty);
+                            if scroll_dirty != DirtyFlags::NONE {
+                                self.force_rebuild = true;
+                                self.mark(scroll_dirty);
+                            }
+                            return (scroll_dirty, true);
+                        }
+                    }
+                    crate::runtime::scroll::ScrollTarget::Physical(area) => {
+                        // User-Interrupt-Wins：用户对视口触发滚轮时立即作废该区域的待恢复票据。
+                        self.scroll_persistence.cancel_on_user_interrupt(area_id);
+                        let desc = area.to_scroll_view_desc();
+                        let step_px =
+                            Vec2::new(-effective_delta.x * 44.0, -effective_delta.y * 44.0);
+                        let moved_offset = {
+                            let mut store = self.widget_state.borrow_mut();
+                            let state = store.use_state_or_init::<unbound_widgets::ScrollState>(
+                                area_id,
+                                unbound_widgets::ScrollState::new,
+                            );
+                            let before = state.offset();
+                            state.jump_to(&desc, before + step_px);
+                            let after = state.offset();
+                            ((after - before).length() > 0.01).then_some(after)
+                        };
+                        if let Some(after) = moved_offset {
+                            scroll_dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                            self.force_rebuild = true;
+                            let app_dirty = self.dispatch(AppEvent::ScrollChanged {
+                                target: area_id,
+                                offset: after,
+                            });
+                            scroll_dirty = scroll_dirty.merge(app_dirty);
+                            self.mark(scroll_dirty);
+                            return (scroll_dirty, true);
+                        }
+                    }
                 }
-                // 对齐 CSS `overscroll-behavior: contain` 与 Portal 模态隔离：到达边界时阻断滚动链冒泡。
+                // 对齐 CSS `overscroll-behavior: contain` 与 Portal 模态隔离：
+                // 物理滚动区与虚拟逻辑视口在边界处共享同一硬停与链式冒泡契约。
                 if occlusion.in_portal
-                    || area.overscroll_behavior == unbound_widgets::OverscrollBehavior::Contain
+                    || target.overscroll_behavior() == unbound_widgets::OverscrollBehavior::Contain
                 {
                     return (scroll_dirty, true);
                 }
@@ -2784,132 +2774,136 @@ impl<A: Application> AppRuntime<A> {
                         self.mark(dirty);
                         return dirty;
                     }
-                    for area in self.logical_viewports.iter().rev().cloned() {
-                        if area.scrollbar_visibility == unbound_widgets::ScrollBarVisibility::Hidden
+                    for scroll_target in self.scroll_targets_top_to_bottom() {
+                        if scroll_target.scrollbar_visibility()
+                            == unbound_widgets::ScrollBarVisibility::Hidden
                             || self
-                                .is_scroll_target_blocked_by_overlay(area.id, area.layer, position)
+                                .resolve_wheel_occlusion(
+                                    scroll_target.id(),
+                                    scroll_target.host_node(),
+                                    scroll_target.layer(),
+                                    position,
+                                    false,
+                                )
+                                .blocked
                         {
                             continue;
                         }
-                        let desc = area.scrollbar_desc();
-                        if !desc.is_overflowing() {
-                            continue;
-                        }
-                        let thumb_node = unbound_widgets::scrollbar_thumb_node(area.id, area.axis);
-                        let track_node = unbound_widgets::scrollbar_track_node(area.id, area.axis);
-                        let hit_std_bar = target == Some(thumb_node) || target == Some(track_node);
-                        let in_track_rect = desc.track_rect().contains_point(position);
-                        if hit_std_bar || in_track_rect {
-                            let hit_thumb = desc.thumb_rect().contains_point(position);
-                            let begin_ratio = {
-                                let mut store = self.widget_state.borrow_mut();
-                                let st = store
-                                    .use_state_or_init::<unbound_widgets::LogicalScrollbar>(
-                                        area.id,
-                                        || unbound_widgets::LogicalScrollbar::from_desc(&desc),
-                                    );
-                                st.begin_drag_at(&desc, position)
-                            };
-                            if let Some(ratio) = begin_ratio {
-                                self.scroll_persistence.cancel_on_user_interrupt(area.id);
-                                self.scroll_persistence
-                                    .record_live_logical_ratio(area.id, ratio);
-                                self.scrollbar_press_consumed = true;
-                                self.pointer_gesture_absorption.suppress_scrollbar();
-                                self.last_pointer_down_target = None;
-                                self.active_split_drag = None;
-                                self.last_pointer_down_path.clear();
-                                self.force_rebuild = true;
-                                let mut dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
-                                if !hit_thumb {
-                                    dirty = dirty.merge(self.dispatch(
-                                        AppEvent::LogicalScrollRatioChanged {
-                                            target: area.id,
-                                            axis: area.axis,
-                                            ratio,
-                                            source: LogicalScrollSource::TrackClick,
-                                        },
-                                    ));
+                        match scroll_target {
+                            crate::runtime::scroll::ScrollTarget::Logical(area) => {
+                                let desc = area.scrollbar_desc();
+                                if !desc.is_overflowing() {
+                                    continue;
                                 }
-                                self.mark(dirty);
-                                return dirty;
+                                let thumb_node =
+                                    unbound_widgets::scrollbar_thumb_node(area.id, area.axis);
+                                let track_node =
+                                    unbound_widgets::scrollbar_track_node(area.id, area.axis);
+                                let hit_std_bar =
+                                    target == Some(thumb_node) || target == Some(track_node);
+                                let in_track_rect = desc.track_rect().contains_point(position);
+                                if hit_std_bar || in_track_rect {
+                                    let hit_thumb = desc.thumb_rect().contains_point(position);
+                                    let begin_ratio = {
+                                        let mut store = self.widget_state.borrow_mut();
+                                        let st = store
+                                            .use_state_or_init::<unbound_widgets::LogicalScrollbar>(
+                                                area.id,
+                                                || {
+                                                    unbound_widgets::LogicalScrollbar::from_desc(
+                                                        &desc,
+                                                    )
+                                                },
+                                            );
+                                        st.begin_drag_at(&desc, position)
+                                    };
+                                    if let Some(ratio) = begin_ratio {
+                                        self.scroll_persistence.cancel_on_user_interrupt(area.id);
+                                        self.scroll_persistence
+                                            .record_live_logical_ratio(area.id, ratio);
+                                        self.scrollbar_press_consumed = true;
+                                        self.pointer_gesture_absorption.suppress_scrollbar();
+                                        self.last_pointer_down_target = None;
+                                        self.active_split_drag = None;
+                                        self.last_pointer_down_path.clear();
+                                        self.force_rebuild = true;
+                                        let mut dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                                        if !hit_thumb {
+                                            dirty = dirty.merge(self.dispatch(
+                                                AppEvent::LogicalScrollRatioChanged {
+                                                    target: area.id,
+                                                    axis: area.axis,
+                                                    ratio,
+                                                    source: LogicalScrollSource::TrackClick,
+                                                },
+                                            ));
+                                        }
+                                        self.mark(dirty);
+                                        return dirty;
+                                    }
+                                }
                             }
-                        }
-                    }
-                    for area in self.scroll_areas.iter().rev().cloned() {
-                        if area.scrollbar_visibility == unbound_widgets::ScrollBarVisibility::Hidden
-                            || self.is_scroll_area_blocked_by_overlay(&area, position)
-                        {
-                            continue;
-                        }
-                        let desc = area.to_scroll_view_desc();
-                        let max = desc.max_offset();
-                        let v_thumb = unbound_widgets::scrollbar_thumb_node(
-                            area.id,
-                            unbound_widgets::ScrollbarAxis::Vertical,
-                        );
-                        let v_track = unbound_widgets::scrollbar_track_node(
-                            area.id,
-                            unbound_widgets::ScrollbarAxis::Vertical,
-                        );
-                        let h_thumb = unbound_widgets::scrollbar_thumb_node(
-                            area.id,
-                            unbound_widgets::ScrollbarAxis::Horizontal,
-                        );
-                        let h_track = unbound_widgets::scrollbar_track_node(
-                            area.id,
-                            unbound_widgets::ScrollbarAxis::Horizontal,
-                        );
-                        let hit_std_bar = target == Some(v_thumb)
-                            || target == Some(v_track)
-                            || target == Some(h_thumb)
-                            || target == Some(h_track);
-                        let in_track_rect = (desc.axis.vertical()
-                            && max.y > 0.0
-                            && desc.track_rect(false).contains_point(position))
-                            || (desc.axis.horizontal()
-                                && max.x > 0.0
-                                && desc.track_rect(true).contains_point(position));
-                        // 仅当命中标准滚动条节点，或该区域由运行时合成滚动条且命中轨道矩形时接管；
-                        // `synthesize_scrollbar == false` 且由应用自绘独立热区的滚动条不被错位几何抢占。
-                        let on_scrollbar =
-                            hit_std_bar || (area.synthesize_scrollbar && in_track_rect);
-                        if on_scrollbar {
-                            let (handled, changed_offset) = {
-                                let mut store = self.widget_state.borrow_mut();
-                                let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
-                                    area.id,
-                                    unbound_widgets::ScrollState::new,
-                                );
-                                let before = st.offset();
-                                let changed = st.reduce_pointer(
-                                    &desc,
-                                    unbound_widgets::ScrollPointerEvent::Press(position),
-                                );
-                                if changed && st.dragging().is_none() {
-                                    let tgt = st.target();
-                                    st.jump_to(&desc, tgt);
+                            crate::runtime::scroll::ScrollTarget::Physical(area) => {
+                                let desc = area.to_scroll_view_desc();
+                                let max = desc.max_offset();
+                                let hit_std_bar = target.is_some_and(|t| {
+                                    crate::runtime::scroll::ScrollTarget::Physical(area.clone())
+                                        .matches_scrollbar_node(t)
+                                });
+                                let in_track_rect = (desc.axis.vertical()
+                                    && max.y > 0.0
+                                    && desc.track_rect(false).contains_point(position))
+                                    || (desc.axis.horizontal()
+                                        && max.x > 0.0
+                                        && desc.track_rect(true).contains_point(position));
+                                // 仅当命中标准滚动条节点，或该区域由运行时合成滚动条且命中轨道矩形时接管；
+                                // `synthesize_scrollbar == false` 且由应用自绘独立热区的滚动条不被错位几何抢占。
+                                let on_scrollbar =
+                                    hit_std_bar || (area.synthesize_scrollbar && in_track_rect);
+                                if on_scrollbar {
+                                    let (handled, changed_offset) = {
+                                        let mut store = self.widget_state.borrow_mut();
+                                        let st = store
+                                            .use_state_or_init::<unbound_widgets::ScrollState>(
+                                                area.id,
+                                                unbound_widgets::ScrollState::new,
+                                            );
+                                        let before = st.offset();
+                                        let changed = st.reduce_pointer(
+                                            &desc,
+                                            unbound_widgets::ScrollPointerEvent::Press(position),
+                                        );
+                                        if changed && st.dragging().is_none() {
+                                            let tgt = st.target();
+                                            st.jump_to(&desc, tgt);
+                                        }
+                                        let after = st.offset();
+                                        (
+                                            changed,
+                                            ((after - before).length() > 0.01).then_some(after),
+                                        )
+                                    };
+                                    if handled {
+                                        self.scroll_persistence.cancel_on_user_interrupt(area.id);
+                                        self.scrollbar_press_consumed = true;
+                                        self.pointer_gesture_absorption.suppress_scrollbar();
+                                        self.last_pointer_down_target = None;
+                                        self.active_split_drag = None;
+                                        self.last_pointer_down_path.clear();
+                                        self.force_rebuild = true;
+                                        let mut dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                                        if let Some(after) = changed_offset {
+                                            dirty = dirty.merge(self.dispatch(
+                                                AppEvent::ScrollChanged {
+                                                    target: area.id,
+                                                    offset: after,
+                                                },
+                                            ));
+                                        }
+                                        self.mark(dirty);
+                                        return dirty;
+                                    }
                                 }
-                                let after = st.offset();
-                                (changed, ((after - before).length() > 0.01).then_some(after))
-                            };
-                            if handled {
-                                self.scroll_persistence.cancel_on_user_interrupt(area.id);
-                                self.scrollbar_press_consumed = true;
-                                self.pointer_gesture_absorption.suppress_scrollbar();
-                                self.last_pointer_down_target = None;
-                                self.active_split_drag = None;
-                                self.last_pointer_down_path.clear();
-                                self.force_rebuild = true;
-                                let mut dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
-                                if let Some(after) = changed_offset {
-                                    dirty = dirty.merge(self.dispatch(AppEvent::ScrollChanged {
-                                        target: area.id,
-                                        offset: after,
-                                    }));
-                                }
-                                self.mark(dirty);
-                                return dirty;
                             }
                         }
                     }
@@ -3178,25 +3172,30 @@ impl<A: Application> AppRuntime<A> {
                         return dirty;
                     }
                     let mut scroll_released = false;
-                    for area in self.logical_viewports.iter().rev().cloned() {
-                        let mut store = self.widget_state.borrow_mut();
-                        if let Some(st) =
-                            store.get_mut::<unbound_widgets::LogicalScrollbar>(area.id)
-                        {
-                            if st.is_dragging() {
-                                st.end_drag();
-                                scroll_released = true;
+                    for scroll_target in self.scroll_targets_top_to_bottom() {
+                        match scroll_target {
+                            crate::runtime::scroll::ScrollTarget::Logical(area) => {
+                                let mut store = self.widget_state.borrow_mut();
+                                if let Some(st) =
+                                    store.get_mut::<unbound_widgets::LogicalScrollbar>(area.id)
+                                    && st.is_dragging()
+                                {
+                                    st.end_drag();
+                                    scroll_released = true;
+                                }
                             }
-                        }
-                    }
-                    for area in self.scroll_areas.iter().rev().cloned() {
-                        let desc = area.to_scroll_view_desc();
-                        let mut store = self.widget_state.borrow_mut();
-                        if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(area.id) {
-                            if st
-                                .reduce_pointer(&desc, unbound_widgets::ScrollPointerEvent::Release)
-                            {
-                                scroll_released = true;
+                            crate::runtime::scroll::ScrollTarget::Physical(area) => {
+                                let desc = area.to_scroll_view_desc();
+                                let mut store = self.widget_state.borrow_mut();
+                                if let Some(st) =
+                                    store.get_mut::<unbound_widgets::ScrollState>(area.id)
+                                    && st.reduce_pointer(
+                                        &desc,
+                                        unbound_widgets::ScrollPointerEvent::Release,
+                                    )
+                                {
+                                    scroll_released = true;
+                                }
                             }
                         }
                     }

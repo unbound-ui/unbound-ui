@@ -315,3 +315,376 @@ fn virtual_viewport_persistence_export_deferred_hydrate_and_user_interrupt_wins(
         rt3.state().scroll_ratio
     );
 }
+
+#[test]
+fn nested_logical_inside_physical_scroll_chain_respects_overscroll_behavior() {
+    use unbound_app::prelude::ScrollViewConfig;
+    use unbound_widgets::OverscrollBehavior;
+
+    const OUTER_SCROLL_KEY: u64 = 0x1246_2001;
+    const INNER_VP_KEY: u64 = 0x1246_2002;
+
+    struct NestedState {
+        inner_ratio: f64,
+        inner_overscroll: OverscrollBehavior,
+        inner_wheel_count: usize,
+        outer_offsets: Vec<Vec2>,
+    }
+
+    struct NestedApp;
+
+    impl Application for NestedApp {
+        type State = NestedState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            NestedState {
+                inner_ratio: 1.0,
+                inner_overscroll: OverscrollBehavior::Auto,
+                inner_wheel_count: 0,
+                outer_offsets: Vec::new(),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::LogicalScrollWheel { target, .. } if target == INNER_VP_KEY => {
+                    state.inner_wheel_count += 1;
+                    EventOutcome::new(DirtyFlags::PAINT)
+                }
+                AppEvent::ScrollChanged { target, offset } if target == OUTER_SCROLL_KEY => {
+                    state.outer_offsets.push(offset);
+                    EventOutcome::new(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+            let outer_cfg = ScrollViewConfig::vertical().layout(
+                RawNodeDesc::container()
+                    .absolute()
+                    .bounds(0.0, 0.0, 400.0, 200.0)
+                    .column(),
+            );
+            view.scroll_view(OUTER_SCROLL_KEY, outer_cfg, |outer| {
+                let inner_layout = RawNodeDesc::container()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::px(120.0))
+                    .column();
+                let inner_cfg = VirtualViewportConfig::vertical(
+                    state.inner_ratio,
+                    0.5,
+                    ScrollPersistence::Ephemeral,
+                )
+                .with_overscroll_behavior(state.inner_overscroll);
+                outer.virtual_viewport(INNER_VP_KEY, inner_layout, inner_cfg, |_| {});
+
+                // 撑开外层物理滚动区内容高度至 600px。
+                outer.container(
+                    0x1246_2099,
+                    RawNodeDesc::container()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::px(480.0)),
+                    |_| {},
+                );
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(NestedApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 1. 内层逻辑视口处于底部（ratio=1.0）且 Auto：向下滚轮应冒泡给外层物理滚动区。
+    let _ = rt.wheel(Vec2::new(100.0, 60.0), Vec2::new(0.0, -1.0));
+    assert_eq!(
+        rt.state().inner_wheel_count,
+        0,
+        "at bottom boundary, logical viewport must not swallow wheel"
+    );
+    assert_eq!(rt.state().outer_offsets.len(), 1);
+    assert!((rt.state().outer_offsets[0].y - 44.0).abs() < 0.5);
+
+    // 2. 内层逻辑视口改为 Contain：边界处硬停，不再冒泡给外层物理滚动区。
+    rt.state_mut().inner_overscroll = OverscrollBehavior::Contain;
+    let _ = rt.resize(Vec2::new(800.0, 600.0));
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.wheel(Vec2::new(100.0, 60.0), Vec2::new(0.0, -1.0));
+    assert_eq!(rt.state().outer_offsets.len(), 1);
+
+    // 3. 内层逻辑视口处于中部（ratio=0.5）且 Auto：消费滚轮，不触碰外层。
+    rt.state_mut().inner_overscroll = OverscrollBehavior::Auto;
+    rt.state_mut().inner_ratio = 0.5;
+    let _ = rt.resize(Vec2::new(800.0, 600.0));
+    let _ = rt.frame(1.0 / 60.0);
+    let _ = rt.wheel(Vec2::new(100.0, 60.0), Vec2::new(0.0, -1.0));
+    assert_eq!(rt.state().inner_wheel_count, 1);
+    assert_eq!(rt.state().outer_offsets.len(), 1);
+}
+
+#[test]
+fn nested_physical_inside_logical_prefers_inner_physical_over_outer_logical() {
+    use unbound_app::prelude::ScrollViewConfig;
+
+    const OUTER_VP_KEY: u64 = 0x1246_3001;
+    const INNER_SCROLL_KEY: u64 = 0x1246_3002;
+
+    struct ReverseNestedState {
+        outer_wheel_count: usize,
+        inner_offsets: Vec<Vec2>,
+    }
+
+    struct ReverseNestedApp;
+
+    impl Application for ReverseNestedApp {
+        type State = ReverseNestedState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            ReverseNestedState {
+                outer_wheel_count: 0,
+                inner_offsets: Vec::new(),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::LogicalScrollWheel { target, .. } if target == OUTER_VP_KEY => {
+                    state.outer_wheel_count += 1;
+                    EventOutcome::new(DirtyFlags::PAINT)
+                }
+                AppEvent::ScrollChanged { target, offset } if target == INNER_SCROLL_KEY => {
+                    state.inner_offsets.push(offset);
+                    EventOutcome::new(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+            let outer_layout = RawNodeDesc::container()
+                .absolute()
+                .bounds(0.0, 0.0, 400.0, 300.0)
+                .column();
+            let outer_cfg = VirtualViewportConfig::vertical(0.0, 0.5, ScrollPersistence::Ephemeral);
+            view.virtual_viewport(OUTER_VP_KEY, outer_layout, outer_cfg, |vp| {
+                let inner_cfg = ScrollViewConfig::vertical().layout(
+                    RawNodeDesc::container()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::px(120.0))
+                        .column(),
+                );
+                vp.scroll_view(INNER_SCROLL_KEY, inner_cfg, |inner| {
+                    inner.container(
+                        0x1246_3099,
+                        RawNodeDesc::container()
+                            .width(Dim::percent(100.0))
+                            .height(Dim::px(360.0)),
+                        |_| {},
+                    );
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ReverseNestedApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 1. 滚轮命中内层物理滚动区：必须先由内层消费，不得被外层虚拟视口抢占。
+    let _ = rt.wheel(Vec2::new(100.0, 60.0), Vec2::new(0.0, -1.0));
+    assert_eq!(rt.state().inner_offsets.len(), 1);
+    assert_eq!(rt.state().outer_wheel_count, 0);
+
+    // 2. 先把内层滚到底部（max_y = 240），再向下滚一次应冒泡至外层逻辑视口。
+    for _ in 0..8 {
+        let _ = rt.wheel(Vec2::new(100.0, 60.0), Vec2::new(0.0, -1.0));
+    }
+    assert!(
+        rt.state().outer_wheel_count >= 1,
+        "once inner physical scroll reaches bottom, wheel must bubble to outer logical viewport"
+    );
+}
+
+#[test]
+fn virtual_viewport_keyboard_page_keys_and_bring_into_view() {
+    use unbound_app::prelude::{AppKey, Modifiers};
+    use unbound_widgets::ButtonDesc;
+
+    const PAGE_VP_KEY: u64 = 0x1246_4101;
+    const OTHER_VP_KEY: u64 = 0x1246_4102;
+    const FOCUS_BTN_KEY: u64 = 0x1246_4103;
+
+    struct PageApp;
+    struct PageState {
+        ratio: f64,
+        events: Vec<(u64, ScrollbarAxis, f64, LogicalScrollSource)>,
+    }
+    impl Application for PageApp {
+        type State = PageState;
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            PageState {
+                ratio: 0.0,
+                events: Vec::new(),
+            }
+        }
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::LogicalScrollRatioChanged {
+                target,
+                axis,
+                ratio,
+                source,
+            } = event
+            {
+                state.events.push((target, axis, ratio, source));
+                if target == PAGE_VP_KEY {
+                    state.ratio = ratio;
+                }
+                EventOutcome::new(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
+            } else {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+        }
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+            let main_layout = RawNodeDesc::container()
+                .absolute()
+                .bounds(0.0, 0.0, 400.0, 200.0)
+                .column();
+            let main_cfg =
+                VirtualViewportConfig::vertical(state.ratio, 0.5, ScrollPersistence::Ephemeral);
+            view.virtual_viewport(PAGE_VP_KEY, main_layout, main_cfg, |vp| {
+                vp.button(FOCUS_BTN_KEY, ButtonDesc::label("Focus Row"));
+            });
+
+            // 第二个视口确保必须依赖祖先链而非单视口回退。
+            let other_layout = RawNodeDesc::container()
+                .absolute()
+                .bounds(420.0, 0.0, 300.0, 200.0)
+                .column();
+            let other_cfg = VirtualViewportConfig::vertical(0.2, 0.5, ScrollPersistence::Ephemeral);
+            view.virtual_viewport(OTHER_VP_KEY, other_layout, other_cfg, |_| {});
+        }
+    }
+
+    let mut rt = AppRuntime::new(PageApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 聚焦主虚拟视口内部真实可聚焦按钮。
+    rt.focus_node(Some(FOCUS_BTN_KEY));
+    let _ = rt.frame(1.0 / 60.0);
+    let mods = Modifiers::default();
+
+    // 1. PageDown: viewport=200, fraction=0.5 => max_px=200, page_step=170 => ratio=0.85。
+    let _ = rt.key(AppKey::PageDown, true, mods);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        (rt.state().ratio - 0.85).abs() < 1e-6,
+        "PageDown should advance logical ratio to 0.85, got {}",
+        rt.state().ratio
+    );
+    assert!(rt.state().events.iter().any(|&(id, _, r, src)| {
+        id == PAGE_VP_KEY && src == LogicalScrollSource::KeyboardPage && (r - 0.85).abs() < 1e-6
+    }));
+
+    // 2. End => ratio = 1.0。
+    let _ = rt.key(AppKey::End, true, mods);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!((rt.state().ratio - 1.0).abs() < 1e-9);
+
+    // 3. PageUp => ratio = 0.15。
+    let _ = rt.key(AppKey::PageUp, true, mods);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(
+        (rt.state().ratio - 0.15).abs() < 1e-6,
+        "PageUp should move logical ratio to 0.15, got {}",
+        rt.state().ratio
+    );
+
+    // 4. Home => ratio = 0.0。
+    let _ = rt.key(AppKey::Home, true, mods);
+    let _ = rt.frame(1.0 / 60.0);
+    assert!(rt.state().ratio.abs() < 1e-9);
+
+    // 5. 超大逻辑空间 BringIntoView（viewport_fraction = 1e-8）仍保留亚像素精度。
+    const HUGE_VP_KEY: u64 = 0x1246_4001;
+    const HUGE_OFFSCREEN_CHILD_KEY: u64 = 0x1246_4002;
+
+    struct BringIntoViewApp {
+        ratio: f64,
+    }
+    impl Application for BringIntoViewApp {
+        type State = (f64, Vec<(u64, f64, LogicalScrollSource)>);
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            (self.ratio, Vec::new())
+        }
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::LogicalScrollRatioChanged {
+                target,
+                ratio,
+                source,
+                ..
+            } = event
+            {
+                state.0 = ratio;
+                state.1.push((target, ratio, source));
+                EventOutcome::new(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
+            } else {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+        }
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+            let vp_layout = RawNodeDesc::container()
+                .absolute()
+                .bounds(0.0, 0.0, 400.0, 200.0)
+                .column();
+            let cfg = VirtualViewportConfig::vertical(state.0, 1e-8, ScrollPersistence::Ephemeral);
+            view.virtual_viewport(HUGE_VP_KEY, vp_layout, cfg, |vp| {
+                vp.container(
+                    HUGE_OFFSCREEN_CHILD_KEY,
+                    RawNodeDesc::container()
+                        .absolute()
+                        .bounds(0.0, 220.0, 100.0, 30.0),
+                    |_| {},
+                );
+            });
+        }
+    }
+
+    let mut biv_rt = AppRuntime::new(BringIntoViewApp { ratio: 0.5 }, Vec2::new(800.0, 600.0));
+    let _ = biv_rt.frame(1.0 / 60.0);
+    biv_rt.request_bring_into_view(HUGE_OFFSCREEN_CHILD_KEY);
+    let _ = biv_rt.frame(1.0 / 60.0);
+
+    // 子元素底边 250 + margin 4 = 254，视口底边 200 => delta = +54px。
+    // max_px = 200 * (1 - 1e-8) / 1e-8 ≈ 2e10 => delta_ratio ≈ 2.7e-9。
+    let evt = biv_rt
+        .state()
+        .1
+        .iter()
+        .find(|(_, _, src)| *src == LogicalScrollSource::BringIntoView)
+        .copied()
+        .expect("BringIntoView must emit LogicalScrollRatioChanged");
+    assert_eq!(evt.0, HUGE_VP_KEY);
+    let delta_ratio = evt.1 - 0.5;
+    assert!(
+        delta_ratio > 2.0e-9 && delta_ratio < 3.5e-9,
+        "expected delta_ratio ~2.7e-9 in huge logical space, got {delta_ratio:e}"
+    );
+}

@@ -195,7 +195,7 @@ impl<A: Application> AppRuntime<A> {
         } else {
             unbound_widgets::scroll::SCROLL_LAYER
         };
-        let sb_z = ZResolver::resolve_scrollbar(entry.z_base);
+        let sb_z = ZResolver::resolve_scrollbar(entry.z_base).saturating_add(1);
         let area = LogicalViewportArea {
             id: *viewport_key,
             viewport: rect,
