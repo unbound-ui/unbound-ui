@@ -1318,7 +1318,9 @@ fn settings_view_config_strings_override_takes_effect_in_render() {
         registry: SettingsRegistry,
     }
 
-    struct OverrideTestApp;
+    struct OverrideTestApp {
+        custom_strings: SettingsStrings,
+    }
 
     impl Application for OverrideTestApp {
         type State = OverrideTestState;
@@ -1341,7 +1343,8 @@ fn settings_view_config_strings_override_takes_effect_in_render() {
         }
 
         fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
-            let cfg = SettingsViewConfig::new(Locale::JaJp).with_strings_override(&CUSTOM_STRINGS);
+            let cfg =
+                SettingsViewConfig::new(Locale::JaJp).with_strings_override(&self.custom_strings);
             let mut view_state = state.view_state.clone();
             let mut hooks = NoopSettingsHooks;
             let _ = render_settings_view(
@@ -1356,7 +1359,7 @@ fn settings_view_config_strings_override_takes_effect_in_render() {
         }
     }
 
-    let mut rt = AppRuntime::new(OverrideTestApp, Vec2::new(1100.0, 800.0));
+    let mut rt = AppRuntime::new(OverrideTestApp { custom_strings }, Vec2::new(1100.0, 800.0));
     let _ = rt.frame(0.0);
     assert!(
         rt.semantics().contains_text("Preferences"),

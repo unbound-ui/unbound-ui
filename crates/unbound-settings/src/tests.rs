@@ -10077,7 +10077,7 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 LocalizedText::new("Enable background indexing").with_translation("zh-CN", "启用后台索引"), // lang-allow
                 ControlSpec::Toggle,
             )
-            .with_description(LocalizedText::new("Continuously index workspace changes in background").with_translation("zh-CN", "在后台持续索引工作区变更", // lang-allow))
+            .with_description(LocalizedText::new("Continuously index workspace changes in background").with_translation("zh-CN", "在后台持续索引工作区变更")) // lang-allow
             .with_surface(surface.clone())
             .with_effect_level(SettingEffectLevel::SoftRestart),
             SettingDefinition::new(
@@ -10094,7 +10094,7 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                         ),
                         SelectOption::new(
                             "quality",
-                            LocalizedText::new("Maximum Visual Fidelity").with_translation("zh-CN", "最高视觉保真度", // lang-allow),
+                            LocalizedText::new("Maximum Visual Fidelity").with_translation("zh-CN", "最高视觉保真度"), // lang-allow
                         ),
                     ],
                 },
@@ -10136,7 +10136,7 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 json!("127.0.0.1"),
                 LocalizedText::new("Bind host address").with_translation("zh-CN", "绑定主机地址"), // lang-allow
                 ControlSpec::TextInput {
-                    placeholder: Some(LocalizedText::new("Enter hostname or IP").with_translation("zh-CN", "输入主机名或 IP", // lang-allow)),
+                    placeholder: Some(LocalizedText::new("Enter hostname or IP").with_translation("zh-CN", "输入主机名或 IP")), // lang-allow
                 },
             )
             .with_surface(surface.clone()),
@@ -10147,7 +10147,7 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 json!(""),
                 LocalizedText::new("Bearer Access Token").with_translation("zh-CN", "访问令牌"), // lang-allow
                 ControlSpec::SecretInput {
-                    placeholder: Some(LocalizedText::new("Paste secret token").with_translation("zh-CN", "粘贴密钥令牌", // lang-allow)),
+                    placeholder: Some(LocalizedText::new("Paste secret token").with_translation("zh-CN", "粘贴密钥令牌")), // lang-allow
                 },
             )
             .with_surface(surface.clone()),
