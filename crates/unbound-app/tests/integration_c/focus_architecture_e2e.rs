@@ -16,8 +16,7 @@ use accesskit::Role;
 use unbound_a11y::{A11yNode, Semantics};
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, ImeUpdate,
-    InputArbiter, InputArbiterSnapshot, Modifiers, ScrollViewConfig,
-    ViewBuilder,
+    InputArbiter, InputArbiterSnapshot, Modifiers, ScrollViewConfig, ViewBuilder,
 };
 use unbound_devtools::DevToolsDockSide;
 use unbound_input::{

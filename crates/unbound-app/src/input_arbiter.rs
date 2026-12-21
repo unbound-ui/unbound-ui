@@ -16,8 +16,8 @@
 
 use crate::Modifiers;
 use unbound_input::{
-    FocusKey, InputRoutingDecision, InputRoutingPipeline, InputRoutingSnapshot,
-    PointerButton, RoutedKeyKind, RoutingPlan, RovingKey, is_text_edit_protected_key_kind,
+    FocusKey, InputRoutingDecision, InputRoutingPipeline, InputRoutingSnapshot, PointerButton,
+    RoutedKeyKind, RoutingPlan, RovingKey, is_text_edit_protected_key_kind,
 };
 
 use crate::AppKey;
@@ -52,7 +52,11 @@ pub struct InputArbiterSnapshot {
 impl InputArbiterSnapshot {
     /// 将宿主交互快照翻译为 `unbound-input` 单一全序管线的 [`InputRoutingSnapshot`]。
     #[must_use]
-    pub const fn to_routing_snapshot(&self, key: AppKey, modifiers: Modifiers) -> InputRoutingSnapshot {
+    pub const fn to_routing_snapshot(
+        &self,
+        key: AppKey,
+        modifiers: Modifiers,
+    ) -> InputRoutingSnapshot {
         let engine_transient_active = self.engine_debug_hotkey
             || self.hotkey_recording
             || (self.transient_interaction_active && matches!(key, AppKey::Escape));
@@ -448,31 +452,51 @@ mod tests {
         let mods = Modifiers::default();
 
         // 第 1 级：引擎调试与瞬态交互层。
-        let p1 = InputArbiter::plan_key(&snap.to_routing_snapshot(AppKey::Escape, mods), AppKey::Escape, mods);
+        let p1 = InputArbiter::plan_key(
+            &snap.to_routing_snapshot(AppKey::Escape, mods),
+            AppKey::Escape,
+            mods,
+        );
         assert_eq!(p1.primary, InputRoutingStage::EngineTransient);
         assert!(p1.blocks_app_fallback);
         assert!(p1.blocks_text_fallback);
 
         snap.engine_debug_hotkey = false;
         snap.hotkey_recording = false;
-        let p1b = InputArbiter::plan_key(&snap.to_routing_snapshot(AppKey::Escape, mods), AppKey::Escape, mods);
+        let p1b = InputArbiter::plan_key(
+            &snap.to_routing_snapshot(AppKey::Escape, mods),
+            AppKey::Escape,
+            mods,
+        );
         assert_eq!(p1b.primary, InputRoutingStage::EngineTransient);
 
         // 第 2 级：模态焦点陷阱捕获 Tab / Esc。
         snap.transient_interaction_active = false;
-        let p2 = InputArbiter::plan_key(&snap.to_routing_snapshot(AppKey::Escape, mods), AppKey::Escape, mods);
+        let p2 = InputArbiter::plan_key(
+            &snap.to_routing_snapshot(AppKey::Escape, mods),
+            AppKey::Escape,
+            mods,
+        );
         assert_eq!(p2.primary, InputRoutingStage::ModalTrap);
         assert!(p2.blocks_app_fallback);
 
         // 第 3 级：无模态时 IME 组合态独占。
         snap.modal_active = false;
-        let p3 = InputArbiter::plan_key(&snap.to_routing_snapshot(AppKey::Escape, mods), AppKey::Escape, mods);
+        let p3 = InputArbiter::plan_key(
+            &snap.to_routing_snapshot(AppKey::Escape, mods),
+            AppKey::Escape,
+            mods,
+        );
         assert_eq!(p3.primary, InputRoutingStage::ImeCapture);
         assert!(p3.blocks_text_fallback);
 
         // 第 4 级：无 IME 时非模态浮层会话拦截可轻退 Esc。
         snap.ime_preedit_active = false;
-        let p4 = InputArbiter::plan_key(&snap.to_routing_snapshot(AppKey::Escape, mods), AppKey::Escape, mods);
+        let p4 = InputArbiter::plan_key(
+            &snap.to_routing_snapshot(AppKey::Escape, mods),
+            AppKey::Escape,
+            mods,
+        );
         assert_eq!(p4.primary, InputRoutingStage::OverlaySession);
 
         // 第 6 级：文本编辑保护与聚焦节点冒泡。
@@ -488,12 +512,20 @@ mod tests {
         // 第 7 级：作用域按键让渡先于第 8 级框架导航。
         snap.has_focused_node = false;
         snap.text_input_active = false;
-        let p7 = InputArbiter::plan_key(&snap.to_routing_snapshot(AppKey::Tab, mods), AppKey::Tab, mods);
+        let p7 = InputArbiter::plan_key(
+            &snap.to_routing_snapshot(AppKey::Tab, mods),
+            AppKey::Tab,
+            mods,
+        );
         assert_eq!(p7.primary, InputRoutingStage::ScopeCapture);
 
         // 第 8 级：无聚焦节点且未命中让渡时，L1 框架导航接管 Tab / F6。
         snap.scope_key_capture_active = false;
-        let p8 = InputArbiter::plan_key(&snap.to_routing_snapshot(AppKey::Tab, mods), AppKey::Tab, mods);
+        let p8 = InputArbiter::plan_key(
+            &snap.to_routing_snapshot(AppKey::Tab, mods),
+            AppKey::Tab,
+            mods,
+        );
         assert_eq!(p8.primary, InputRoutingStage::NavOrRoving);
 
         // 第 9 级：作用域局部快捷键 → 全局快捷键。

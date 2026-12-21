@@ -456,7 +456,9 @@ impl UiWidget for WindowCaptionButton {
     type State = ();
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+        crate::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(TITLE_BAR_CAPTION_WIDTH, self.height)

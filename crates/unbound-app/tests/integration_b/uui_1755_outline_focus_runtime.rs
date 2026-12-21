@@ -45,7 +45,9 @@ impl unbound_widgets::UiWidget for SelectedOutlineProbeWidget {
     type State = ();
 
     const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
-        unbound_widgets::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+        unbound_widgets::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
 
     fn intrinsic_size(&self, _text_ctx: &mut unbound_widgets::TextCtx<'_>) -> Vec2 {
         Vec2::new(120.0, 60.0)

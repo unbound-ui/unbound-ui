@@ -823,10 +823,7 @@ impl<A: Application> AppRuntime<A> {
             modal_absorbs_escape: self.overlays.top_modal_node().is_some(),
             ime_preedit_active: self.ctx.ime_preedit_active,
             overlay_layer_active: !self.overlays.stack().entries().is_empty(),
-            overlay_escape_dismissible: self
-                .overlays
-                .top_escape_dismissible_layer()
-                .is_some(),
+            overlay_escape_dismissible: self.overlays.top_escape_dismissible_layer().is_some(),
             widget_command_active: self.ctx.focused_raw().is_some()
                 && shortcuts_active
                 && !InputArbiter::is_l0_widget_command_blocked(
@@ -1905,10 +1902,7 @@ impl<A: Application> AppRuntime<A> {
                 let shortcut_blocked_by_plan = !plan_allows_stage(InputRoutingStage::ShortcutScope)
                     || (routing_plan.primary == InputRoutingStage::FocusedControl
                         && routing_plan.blocks_text_fallback);
-                if shortcuts_active
-                    && !self.ctx.ime_preedit_active
-                    && !shortcut_blocked_by_plan
-                {
+                if shortcuts_active && !self.ctx.ime_preedit_active && !shortcut_blocked_by_plan {
                     let active_stack = self.collect_active_shortcut_context_stack();
                     let ctx_refs = active_stack.context_names();
                     let shortcut_evt = if self.ctx.is_key_repeat() {
@@ -2033,7 +2027,9 @@ mod tests {
         type State = ();
 
         const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
-            unbound_widgets::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+            unbound_widgets::ergonomics::FocusContract::LeafAction {
+                activation: unbound_input::ActivationPolicy::Button,
+            };
 
         fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
             Vec2::new(120.0, 32.0)
@@ -2318,7 +2314,9 @@ mod tests {
             type State = ();
 
             const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
-                unbound_widgets::ergonomics::FocusContract::CompositeCustom { reason: "custom composite recorder test fixture" };
+                unbound_widgets::ergonomics::FocusContract::CompositeCustom {
+                    reason: "custom composite recorder test fixture",
+                };
 
             fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
                 Vec2::new(240.0, 40.0)

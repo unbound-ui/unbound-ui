@@ -40,7 +40,9 @@ impl UiWidget for SubHitWidget {
     type State = ();
 
     const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
-        unbound_widgets::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+        unbound_widgets::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(200.0, 60.0)

@@ -1978,7 +1978,10 @@ impl UiWidget for WorkspaceTabStripWidget {
     type State = ();
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::RovingGroup { orientation: unbound_input::RovingOrientation::Horizontal, activation: unbound_input::RovingActivation::ManualActivate };
+        crate::ergonomics::FocusContract::RovingGroup {
+            orientation: unbound_input::RovingOrientation::Horizontal,
+            activation: unbound_input::RovingActivation::ManualActivate,
+        };
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let h = if self.fused_style {

@@ -63,7 +63,9 @@ impl UiWidget for HexColorSwatchWidget {
     type State = ();
 
     const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
-        unbound_widgets::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+        unbound_widgets::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.size, self.size)
@@ -296,8 +298,7 @@ pub(super) struct DisabledAwareWidget<W> {
 impl<W: UiWidget> UiWidget for DisabledAwareWidget<W> {
     type State = W::State;
 
-    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
-        W::FOCUS_CONTRACT;
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract = W::FOCUS_CONTRACT;
 
     fn initial_state(&self) -> Self::State {
         self.inner.initial_state()

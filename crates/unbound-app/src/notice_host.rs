@@ -777,7 +777,9 @@ impl UiWidget for NoticeOverflowBarWidget {
     type State = NoticeHostClickState;
 
     const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
-        unbound_widgets::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+        unbound_widgets::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
 
     fn initial_state(&self) -> Self::State {
         NoticeHostClickState::default()
@@ -900,7 +902,9 @@ impl UiWidget for NoticeHostActionButtonWidget {
     type State = NoticeHostClickState;
 
     const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
-        unbound_widgets::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+        unbound_widgets::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
 
     fn initial_state(&self) -> Self::State {
         NoticeHostClickState::default()
@@ -1055,7 +1059,9 @@ impl UiWidget for NoticeHostDrawerCloseButtonWidget {
     type State = NoticeHostClickState;
 
     const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
-        unbound_widgets::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+        unbound_widgets::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
 
     fn initial_state(&self) -> Self::State {
         NoticeHostClickState::default()
@@ -1098,7 +1104,9 @@ impl UiWidget for NoticeHostDrawerButtonWidget {
     type State = NoticeHostClickState;
 
     const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
-        unbound_widgets::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+        unbound_widgets::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
 
     fn initial_state(&self) -> Self::State {
         NoticeHostClickState::default()

@@ -779,7 +779,9 @@ impl UiWidget for IconButtonDesc {
     type State = ();
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+        crate::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let s = self.size.max(self.rect.width()).max(26.0);
@@ -1184,7 +1186,9 @@ impl UiWidget for FeatureCardDesc {
     type State = ();
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+        crate::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(240.0), self.rect.height().max(84.0))

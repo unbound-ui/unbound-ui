@@ -1738,23 +1738,47 @@ fn step_nav_linear_wrap_clamp_and_paging() {
         page_size: 3,
     };
     assert_eq!(
-        step_nav(topo_wrap, start, NavAction::Up, RovingActivation::ManualActivate, None)
-            .focused_index,
+        step_nav(
+            topo_wrap,
+            start,
+            NavAction::Up,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
         Some(4)
     );
     assert_eq!(
-        step_nav(topo_clamp, start, NavAction::Up, RovingActivation::ManualActivate, None)
-            .focused_index,
+        step_nav(
+            topo_clamp,
+            start,
+            NavAction::Up,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
         Some(0)
     );
     assert_eq!(
-        step_nav(topo_clamp, start, NavAction::PageDown, RovingActivation::ManualActivate, None)
-            .focused_index,
+        step_nav(
+            topo_clamp,
+            start,
+            NavAction::PageDown,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
         Some(3)
     );
     assert_eq!(
-        step_nav(topo_clamp, start, NavAction::End, RovingActivation::ManualActivate, None)
-            .focused_index,
+        step_nav(
+            topo_clamp,
+            start,
+            NavAction::End,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
         Some(4)
     );
     assert_eq!(
@@ -1801,11 +1825,25 @@ fn step_nav_grid_and_virtual_collection() {
     };
     // 7 项 3 列：末行仅索引 6（列 0），列 1 向上回绕落在倒数第二行索引 4。
     assert_eq!(
-        step_nav(grid, s0, NavAction::Up, RovingActivation::ManualActivate, None).focused_index,
+        step_nav(
+            grid,
+            s0,
+            NavAction::Up,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
         Some(4)
     );
     assert_eq!(
-        step_nav(grid, s0, NavAction::Down, RovingActivation::ManualActivate, None).focused_index,
+        step_nav(
+            grid,
+            s0,
+            NavAction::Down,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
         Some(4)
     );
     // 虚拟网格复用相同二维算法。
@@ -1814,11 +1852,25 @@ fn step_nav_grid_and_virtual_collection() {
         wrap: false,
     };
     assert_eq!(
-        step_nav(vgrid, s0, NavAction::Up, RovingActivation::ManualActivate, None).focused_index,
+        step_nav(
+            vgrid,
+            s0,
+            NavAction::Up,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
         Some(1)
     );
     assert_eq!(
-        step_nav(vgrid, s0, NavAction::Down, RovingActivation::ManualActivate, None).focused_index,
+        step_nav(
+            vgrid,
+            s0,
+            NavAction::Down,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
         Some(4)
     );
     // 虚拟列表复用垂直线性算法。
@@ -1827,11 +1879,25 @@ fn step_nav_grid_and_virtual_collection() {
         wrap: false,
     };
     assert_eq!(
-        step_nav(vlist, s0, NavAction::Down, RovingActivation::ManualActivate, None).focused_index,
+        step_nav(
+            vlist,
+            s0,
+            NavAction::Down,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
         Some(2)
     );
     assert!(
-        !step_nav(vlist, s0, NavAction::Right, RovingActivation::ManualActivate, None).moved
+        !step_nav(
+            vlist,
+            s0,
+            NavAction::Right,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .moved
     );
 }
 
@@ -1970,4 +2036,3 @@ fn derive_ids_are_deterministic_nonzero_and_domain_separated() {
         assert!(seen.insert(derive_item_id(parent, idx).raw()));
     }
 }
-

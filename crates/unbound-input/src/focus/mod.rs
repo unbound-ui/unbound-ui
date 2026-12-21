@@ -17,8 +17,8 @@ mod tests;
 
 pub use manager::FocusManager;
 pub use nav::{
-    NavAction, NavOutcome, NavState, NavTopology, TreeNavContext, TreeNavOp,
-    VirtualCollectionKind, step_nav, step_nav_with_custom,
+    NavAction, NavOutcome, NavState, NavTopology, TreeNavContext, TreeNavOp, VirtualCollectionKind,
+    step_nav, step_nav_with_custom,
 };
 pub use tree::FocusTree;
 pub use types::{

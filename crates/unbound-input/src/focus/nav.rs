@@ -213,7 +213,14 @@ where
 
     match topology {
         NavTopology::Linear { orientation, wrap } => {
-            next_focus = step_linear(clamped_focus, state.count, page_step, orientation, wrap, action);
+            next_focus = step_linear(
+                clamped_focus,
+                state.count,
+                page_step,
+                orientation,
+                wrap,
+                action,
+            );
         }
         NavTopology::FixedGrid { columns, wrap } => {
             next_focus = step_grid(clamped_focus, state.count, page_step, columns, wrap, action);
@@ -235,7 +242,14 @@ where
             }
         },
         NavTopology::Tree { wrap } => {
-            let (target, op) = step_tree(clamped_focus, state.count, page_step, wrap, action, tree_ctx);
+            let (target, op) = step_tree(
+                clamped_focus,
+                state.count,
+                page_step,
+                wrap,
+                action,
+                tree_ctx,
+            );
             next_focus = target;
             tree_op = op;
         }
@@ -341,11 +355,7 @@ fn step_linear(
     match action {
         NavAction::Home => Some(0),
         NavAction::End => Some(count - 1),
-        NavAction::PageUp => Some(
-            current
-                .unwrap_or(count - 1)
-                .saturating_sub(page_step),
-        ),
+        NavAction::PageUp => Some(current.unwrap_or(count - 1).saturating_sub(page_step)),
         NavAction::PageDown => Some(
             current
                 .unwrap_or(0)
@@ -429,7 +439,12 @@ fn step_tree(
     tree_ctx: Option<TreeNavContext>,
 ) -> (Option<usize>, Option<TreeNavOp>) {
     match action {
-        NavAction::Up | NavAction::Down | NavAction::Home | NavAction::End | NavAction::PageUp | NavAction::PageDown => {
+        NavAction::Up
+        | NavAction::Down
+        | NavAction::Home
+        | NavAction::End
+        | NavAction::PageUp
+        | NavAction::PageDown => {
             let next = step_linear(
                 current,
                 count,
@@ -445,7 +460,9 @@ fn step_tree(
                 return (None, None);
             };
             match tree_ctx {
-                Some(ctx) if ctx.has_children && !ctx.is_expanded => (Some(idx), Some(TreeNavOp::Expand)),
+                Some(ctx) if ctx.has_children && !ctx.is_expanded => {
+                    (Some(idx), Some(TreeNavOp::Expand))
+                }
                 Some(ctx) if ctx.has_children && ctx.is_expanded && idx + 1 < count => {
                     (Some(idx + 1), Some(TreeNavOp::FocusFirstChild))
                 }

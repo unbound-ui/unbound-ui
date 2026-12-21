@@ -323,8 +323,7 @@ struct DisabledAwareWidget<W> {
 impl<W: UiWidget> UiWidget for DisabledAwareWidget<W> {
     type State = W::State;
 
-    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
-        W::FOCUS_CONTRACT;
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract = W::FOCUS_CONTRACT;
 
     fn initial_state(&self) -> Self::State {
         self.inner.initial_state()

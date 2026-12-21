@@ -1353,7 +1353,9 @@ impl UiWidget for ButtonDesc {
     type State = crate::spinner::SpinnerState;
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+        crate::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
 
     fn tick(
         &self,
@@ -1523,7 +1525,9 @@ impl UiWidget for CheckboxDesc {
     type State = CheckState;
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+        crate::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
 
     fn initial_state(&self) -> Self::State {
         self.state
@@ -1610,7 +1614,9 @@ impl UiWidget for SwitchDesc {
     type State = bool;
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+        crate::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
 
     fn initial_state(&self) -> Self::State {
         self.on
@@ -1813,7 +1819,9 @@ impl UiWidget for SliderDesc {
     type State = f32;
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::None };
+        crate::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::None,
+        };
 
     fn claims_pointer_drag(&self) -> bool {
         true
@@ -2615,7 +2623,9 @@ impl UiWidget for TableDesc {
     type State = TableState;
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::VirtualCollection { kind: unbound_input::VirtualCollectionKind::List };
+        crate::ergonomics::FocusContract::VirtualCollection {
+            kind: unbound_input::VirtualCollectionKind::List,
+        };
 
     fn initial_state(&self) -> Self::State {
         TableState::new()
@@ -3373,7 +3383,9 @@ impl UiWidget for DataGridDesc {
     type State = DataGridState;
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::VirtualCollection { kind: unbound_input::VirtualCollectionKind::Grid { columns: 1 } };
+        crate::ergonomics::FocusContract::VirtualCollection {
+            kind: unbound_input::VirtualCollectionKind::Grid { columns: 1 },
+        };
 
     fn layout_transition_snapshot(
         &self,
@@ -4006,7 +4018,9 @@ impl UiWidget for CodeEditorDesc {
     type State = CodeEditorState;
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::ExclusiveView { capture: unbound_input::KeyCapturePolicy::ALL };
+        crate::ergonomics::FocusContract::ExclusiveView {
+            capture: unbound_input::KeyCapturePolicy::ALL,
+        };
 
     fn claims_pointer_drag(&self) -> bool {
         true
@@ -5063,7 +5077,10 @@ impl UiWidget for PaginationDesc {
     type State = PaginationState;
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::RovingGroup { orientation: unbound_input::RovingOrientation::Horizontal, activation: unbound_input::RovingActivation::ManualActivate };
+        crate::ergonomics::FocusContract::RovingGroup {
+            orientation: unbound_input::RovingOrientation::Horizontal,
+            activation: unbound_input::RovingActivation::ManualActivate,
+        };
 
     fn initial_state(&self) -> Self::State {
         PaginationState::new(self.current_page)
@@ -5169,7 +5186,10 @@ impl UiWidget for TransferDesc {
     type State = TransferState;
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::RovingGroup { orientation: unbound_input::RovingOrientation::Both, activation: unbound_input::RovingActivation::ManualActivate };
+        crate::ergonomics::FocusContract::RovingGroup {
+            orientation: unbound_input::RovingOrientation::Both,
+            activation: unbound_input::RovingActivation::ManualActivate,
+        };
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(320.0), self.rect.height().max(180.0))
@@ -5441,7 +5461,9 @@ impl UiWidget for ToggleButtonDesc {
     type State = ToggleButtonState;
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+        crate::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
 
     fn initial_state(&self) -> Self::State {
         ToggleButtonState::new(self.checked)
@@ -5600,7 +5622,9 @@ impl UiWidget for MultiSplitDesc {
     type State = MultiSplitState;
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::None };
+        crate::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::None,
+        };
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(360.0), self.rect.height().max(180.0))
@@ -5704,7 +5728,9 @@ impl UiWidget for VirtualMasonryDesc {
     type State = VirtualMasonryState;
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::VirtualCollection { kind: unbound_input::VirtualCollectionKind::Grid { columns: 1 } };
+        crate::ergonomics::FocusContract::VirtualCollection {
+            kind: unbound_input::VirtualCollectionKind::Grid { columns: 1 },
+        };
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(400.0), self.rect.height().max(240.0))
@@ -5837,7 +5863,9 @@ impl UiWidget for TerminalViewDesc {
     type State = TerminalViewState;
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::ExclusiveView { capture: unbound_input::KeyCapturePolicy::ALL };
+        crate::ergonomics::FocusContract::ExclusiveView {
+            capture: unbound_input::KeyCapturePolicy::ALL,
+        };
 
     fn claims_pointer_drag(&self) -> bool {
         true
@@ -6707,7 +6735,9 @@ impl UiWidget for QueryBuilderDesc {
     type State = ();
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::CompositeCustom { reason: "composite query filter builder with mixed inputs" };
+        crate::ergonomics::FocusContract::CompositeCustom {
+            reason: "composite query filter builder with mixed inputs",
+        };
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let h = 48.0 + self.rules.len().max(1) as f32 * 34.0;
@@ -6757,7 +6787,10 @@ impl UiWidget for ShortcutBarDesc {
     type State = ShortcutBarState;
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::RovingGroup { orientation: unbound_input::RovingOrientation::Horizontal, activation: unbound_input::RovingActivation::ManualActivate };
+        crate::ergonomics::FocusContract::RovingGroup {
+            orientation: unbound_input::RovingOrientation::Horizontal,
+            activation: unbound_input::RovingActivation::ManualActivate,
+        };
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let full_w = self.measure_full_width(Some(text_ctx));
@@ -7073,7 +7106,9 @@ impl UiWidget for SchemaFormDesc {
     type State = SchemaFormState;
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::CompositeCustom { reason: "composite dynamic schema form container" };
+        crate::ergonomics::FocusContract::CompositeCustom {
+            reason: "composite dynamic schema form container",
+        };
 
     fn initial_state(&self) -> Self::State {
         SchemaFormState::from_schema(&self.fields)
@@ -7268,7 +7303,9 @@ impl UiWidget for GenericDataTableDesc {
     type State = GenericDataTableState;
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::VirtualCollection { kind: unbound_input::VirtualCollectionKind::List };
+        crate::ergonomics::FocusContract::VirtualCollection {
+            kind: unbound_input::VirtualCollectionKind::List,
+        };
 
     fn layout_transition_snapshot(
         &self,
@@ -7520,7 +7557,9 @@ impl UiWidget for WidgetCatalogId {
     type State = ();
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::CompositeCustom { reason: "catalog dispatch proxy wrapper" };
+        crate::ergonomics::FocusContract::CompositeCustom {
+            reason: "catalog dispatch proxy wrapper",
+        };
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let m = text_ctx.measure_line(self.module_name(), 13.0, 500);
@@ -7553,7 +7592,10 @@ impl UiWidget for SegmentedDesc {
     type State = SegmentedState;
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::RovingGroup { orientation: unbound_input::RovingOrientation::Horizontal, activation: unbound_input::RovingActivation::FollowFocus };
+        crate::ergonomics::FocusContract::RovingGroup {
+            orientation: unbound_input::RovingOrientation::Horizontal,
+            activation: unbound_input::RovingActivation::FollowFocus,
+        };
 
     fn initial_state(&self) -> Self::State {
         SegmentedState::new(self.selected.min(self.count().saturating_sub(1)))
