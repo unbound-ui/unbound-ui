@@ -223,7 +223,7 @@ pub enum PresentSync {
 }
 
 /// 由设备扩展列表推导出的呈现策略。
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub struct PresentWaitPolicy {
     /// `VK_KHR_present_wait` 可用。
     pub has_present_wait: bool,
