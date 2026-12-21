@@ -1609,8 +1609,12 @@ fn collect_active_group_snapshots(
                     0.0
                 };
                 let usable_tab_bar_w = (bounds.width - left_reserve - reserve).max(0.0);
-                let tab_bar_rect =
-                    LayoutRect::new(bounds.x + left_reserve, bounds.y, usable_tab_bar_w, tab_bar_h);
+                let tab_bar_rect = LayoutRect::new(
+                    bounds.x + left_reserve,
+                    bounds.y,
+                    usable_tab_bar_w,
+                    tab_bar_h,
+                );
                 let content_rect = LayoutRect::new(
                     bounds.x,
                     bounds.y + tab_bar_h,
