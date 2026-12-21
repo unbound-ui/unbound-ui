@@ -26,10 +26,11 @@ use unbound_platform::{
 use unbound_widgets::{DragFeedbackHudLayout, DragFeedbackHudSpec};
 use unbound_workspace::{
     ActiveDragKind, BaselineHitSnapshot, ColorGroupId, DockDragModifiers, DragConflict, DragPolicy,
-    DragSessionArbitrator, LayoutRect, LiveDockIndicator, LiveTabDragAction, LiveTabDragError,
-    LiveTabDragPhase, LiveTabDragSession, LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry,
-    NodeId as WorkspaceNodeId, OsTopmostWindowHint, Point2D, SlotId, SnapshotLayoutMetrics,
-    WindowId as WorkspaceWindowId, Workspace, WorkspaceError,
+    DragSessionArbitrator, GroupMergePreview, LayoutRect, LiveDockIndicator, LiveTabDragAction,
+    LiveTabDragError, LiveTabDragPhase, LiveTabDragSession, LiveTabDragStartParams,
+    LiveTabDragStep, LiveWindowEntry, NodeId as WorkspaceNodeId, OsTopmostWindowHint, Point2D,
+    SlotId, SlowDragDropOutcome, SnapshotLayoutMetrics, WindowId as WorkspaceWindowId, Workspace,
+    WorkspaceError,
 };
 
 use crate::{Application, MultiWindowCoordinator};
@@ -903,6 +904,10 @@ pub struct WorkspaceDragCoordinator {
     last_live_rollback: Option<LiveTabDragStep>,
     /// 最近一次实时停靠提交或取消回滚后的最终多窗工作区快照（含松手写入的 1 条原子撤销记录）。
     last_live_windows: Vec<LiveWindowEntry>,
+    /// 最近一次实时拖拽提交由慢拖状态机结算出的结果。
+    last_slow_drag_outcome: Option<SlowDragDropOutcome>,
+    /// 最近一次实时拖拽提交通过慢拖新建色彩组产生的组标识。
+    last_created_color_group_id: Option<ColorGroupId>,
     split_resize: Option<ActiveSplitResizeSession>,
     last_ghost_directive: Option<GhostWindowDirective>,
     last_cancel_reason: Option<DragCancelReason>,
@@ -973,6 +978,8 @@ impl WorkspaceDragCoordinator {
             live_tab_drag: None,
             last_live_rollback: None,
             last_live_windows: Vec::new(),
+            last_slow_drag_outcome: None,
+            last_created_color_group_id: None,
             split_resize: None,
             last_ghost_directive: None,
             last_cancel_reason: None,
@@ -1428,6 +1435,8 @@ impl WorkspaceDragCoordinator {
         self.last_cancel_reason = None;
         self.last_live_rollback = None;
         self.last_live_windows.clear();
+        self.last_slow_drag_outcome = None;
+        self.last_created_color_group_id = None;
         self.clear_bound_ephemeral_native_handles();
         self.capture_source_window = Some(source_window);
         self.stealth_platform_windows.clear();
@@ -1500,6 +1509,8 @@ impl WorkspaceDragCoordinator {
         self.last_cancel_reason = None;
         self.last_live_rollback = None;
         self.last_live_windows.clear();
+        self.last_slow_drag_outcome = None;
+        self.last_created_color_group_id = None;
         self.clear_bound_ephemeral_native_handles();
         self.capture_source_window = Some(source_window);
         self.stealth_platform_windows.clear();
@@ -1572,6 +1583,8 @@ impl WorkspaceDragCoordinator {
         self.last_cancel_reason = None;
         self.last_live_rollback = None;
         self.last_live_windows.clear();
+        self.last_slow_drag_outcome = None;
+        self.last_created_color_group_id = None;
         self.clear_bound_ephemeral_native_handles();
         self.capture_source_window = Some(source_window);
         self.stealth_platform_windows.clear();
@@ -1722,6 +1735,8 @@ impl WorkspaceDragCoordinator {
         self.clear_bound_ephemeral_native_handles();
         self.last_ghost_directive = None;
         let step = session.commit().ok()?;
+        self.last_slow_drag_outcome = session.last_slow_drag_outcome();
+        self.last_created_color_group_id = session.last_created_color_group_id();
         self.last_live_windows = session.windows().to_vec();
         Some(step)
     }
@@ -1755,6 +1770,34 @@ impl WorkspaceDragCoordinator {
     #[must_use]
     pub fn last_live_windows(&self) -> Option<&[LiveWindowEntry]> {
         (!self.last_live_windows.is_empty()).then_some(self.last_live_windows.as_slice())
+    }
+
+    /// 返回最近一次实时拖拽提交由慢拖状态机结算出的结果。
+    #[must_use]
+    pub const fn last_slow_drag_outcome(&self) -> Option<SlowDragDropOutcome> {
+        self.last_slow_drag_outcome
+    }
+
+    /// 返回最近一次实时拖拽提交通过慢拖新建色彩组产生的组标识。
+    #[must_use]
+    pub const fn last_created_color_group_id(&self) -> Option<ColorGroupId> {
+        self.last_created_color_group_id
+    }
+
+    /// 返回当前活跃实时拖拽会话的慢拖双标签合并预览快照。
+    #[must_use]
+    pub fn slow_drag_group_preview(&self) -> Option<GroupMergePreview> {
+        self.live_tab_drag
+            .as_ref()
+            .and_then(LiveTabDragSession::slow_drag_group_preview)
+    }
+
+    /// 返回当前活跃实时拖拽会话距离慢拖 `400ms` 阈值武装还剩余的毫秒数。
+    #[must_use]
+    pub fn slow_drag_remaining_dwell_ms(&self, now_ms: u64) -> Option<u64> {
+        self.live_tab_drag
+            .as_ref()
+            .and_then(|s| s.slow_drag_remaining_dwell_ms(now_ms))
     }
 
     /// 只读访问当前活跃的实时停靠拖拽会话。
