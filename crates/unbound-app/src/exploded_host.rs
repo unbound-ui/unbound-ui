@@ -22,7 +22,8 @@ use unbound_world::NodeId;
 use crate::exploded_view::{
     EXPLODED_DRAG_SLOP_PX, EXPLODED_ORBIT_DEG_PER_PX, ExplodedCameraGesture, ExplodedViewState,
 };
-use crate::{AppKey, AppRuntime, Application, DirtyFlags, Modifiers, ThemeKind};
+use crate::{AppKey, AppRuntime, Application, DirtyFlags, Modifiers};
+use unbound_theme::ThemeKind;
 
 /// 爆炸视图下宿主指针坐标的 3D 射线解析结果。
 #[derive(Copy, Clone, Debug)]

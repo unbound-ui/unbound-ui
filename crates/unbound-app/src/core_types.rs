@@ -2075,4 +2075,3 @@ pub(crate) const fn default_frame_pacing_telemetry() -> unbound_platform::FrameP
     }
 }
 
-#[derive(Clone)]

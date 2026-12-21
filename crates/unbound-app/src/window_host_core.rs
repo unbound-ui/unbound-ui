@@ -40,9 +40,10 @@ use crate::appearance::{AppearanceCaps, AppearanceDiff, AppearanceIntent, Window
 use crate::theme_driver::ThemeTransitionDriver;
 use crate::{
     AppKey, AppRuntime, Application, Bc7GpuOp, DirtyFlags, ExternalTextureHandle,
-    ExternalTextureOp, ManagedExternalTextureOp, Modifiers as AppModifiers, ThemeKind, TileAtlasOp,
+    ExternalTextureOp, ManagedExternalTextureOp, Modifiers as AppModifiers, TileAtlasOp,
     VideoSurfaceOp,
 };
+use unbound_theme::ThemeKind;
 
 // ============================================================================
 // 第 1 层：无状态平台辅助与输入转译

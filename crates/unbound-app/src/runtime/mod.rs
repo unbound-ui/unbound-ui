@@ -14,7 +14,7 @@ pub(crate) use helpers::{
     NavSidebarIconWidget, build_vram_readback_request_for_resource,
     context_menu_quick_action_phases, context_menu_row_phases, extract_platform_window_handles,
     normalize_monitor_id, primitive_screen_damage_rect, push_resolved_widget_output,
-    push_resolved_widget_output_with_owner, query_win32_monitor_id, resolve_menu_item_icons,
+    push_resolved_widget_output_with_owner, resolve_menu_item_icons,
     resolve_quick_action_icons, resolve_widget_output_icons, scrollbar_is_hovered,
     scrollbar_thumb_rect_for, scrollbar_track_rect_for, visible_scrollbar_desc_for,
 };
@@ -59,6 +59,14 @@ use crate::assets::ExternalTextureOp;
 use crate::assets::ManagedExternalTextureOp;
 use crate::assets::TextureBlurRequest;
 use crate::auto_scroll_cursor;
+#[cfg(windows)]
+pub(crate) use helpers::query_win32_monitor_id;
+use crate::devtools_input_host;
+use crate::dialogs;
+use crate::external_drag_probe;
+use crate::inspector;
+use crate::keyboard_dispatch;
+use crate::text_copy_fallback;
 use crate::avoidance_session::AvoidanceSession;
 use crate::avoidance_session::DragBarrierSnapshot;
 use crate::bc7_assets::Bc7GpuOp;
@@ -74,7 +82,7 @@ use crate::content_shield::IconicPlaceholderSpec;
 use crate::content_shield::WindowContentShieldPolicy;
 use crate::content_transition::ContentTransitionHostState;
 use crate::content_transition::LoadingScopeState;
-use crate::control_plane::InspectDiagnostic;
+use crate::InspectDiagnostic;
 use crate::crash::FlightFramePhase;
 use crate::crash::GLOBAL_FLIGHT_RECORDER;
 use crate::crash::record_breadcrumb;
@@ -174,6 +182,7 @@ use crate::tray::TrayMenuPresentationPolicy;
 use crate::tray::TrayMenuRequestId;
 use crate::ui_state_scope::UiStateScope;
 use crate::video::VideoSurfaceOp;
+use unbound_gpu::VideoUploadTier;
 use crate::window_content_overlay::WindowContentOverlayState;
 use crossbeam_channel::Receiver;
 use rustc_hash::FxHashMap;
@@ -216,7 +225,7 @@ use unbound_input::CommandSource;
 use unbound_input::CursorKind;
 use unbound_input::EffectiveBinding;
 use unbound_input::FocusManager;
-use unbound_input::{FocusCause, FocusId, ScopeId};
+use unbound_input::{F6Result, FocusCause, FocusId, ScopeId};
 use unbound_input::InputChord;
 use unbound_input::InputSequence;
 use unbound_input::KeymapOverrides;
@@ -237,6 +246,7 @@ use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_platform::WindowRegion;
 use unbound_platform::WindowBackdropMaterial;
+use unbound_platform::{ClipboardProvider, SystemSessionEvent};
 use unbound_text::GlyphCache;
 use unbound_text::TextEngine;
 use unbound_theme::LoadingFeedbackPolicy;
@@ -5143,14 +5153,14 @@ impl<A: Application> AppRuntime<A> {
 
     /// 按需扫描当前帧布局树与语义树，返回所有缺失 `A11yNode` 的可见交互/可聚焦节点诊断。
     #[must_use]
-    pub fn inspect_a11y_gaps(&self) -> Vec<control_plane::InspectDiagnostic> {
+    pub fn inspect_a11y_gaps(&self) -> Vec<InspectDiagnostic> {
         inspector::collect_a11y_gap_diagnostics(&self.world, self.semantics())
     }
 
     /// 按需执行当前帧完整体检（`unbound-headless` 7 条几何规则 + `a11y_missing_semantics` 无障碍语义缺口），
     /// 输出与控制面 `GET /inspect`、`ctl inspect --json` 及 DevTools 布局诊断同构。
     #[must_use]
-    pub fn inspect_all_diagnostics(&self) -> Vec<control_plane::InspectDiagnostic> {
+    pub fn inspect_all_diagnostics(&self) -> Vec<InspectDiagnostic> {
         let (_frame, report) = self.inspect_geometry();
         let mut diagnostics = Self::convert_geometry_diagnostics(&report);
         diagnostics.extend(self.inspect_a11y_gaps());
@@ -5158,15 +5168,15 @@ impl<A: Application> AppRuntime<A> {
         diagnostics
     }
 
-    /// 将 `unbound-headless` 几何诊断报告转换为统一 [`control_plane::InspectDiagnostic`] 列表。
+    /// 将 `unbound-headless` 几何诊断报告转换为统一 [`InspectDiagnostic`] 列表。
     #[must_use]
     pub(crate) fn convert_geometry_diagnostics(
         report: &unbound_headless::Report,
-    ) -> Vec<control_plane::InspectDiagnostic> {
+    ) -> Vec<InspectDiagnostic> {
         report
             .diagnostics
             .iter()
-            .map(|diag| control_plane::InspectDiagnostic {
+            .map(|diag| InspectDiagnostic {
                 rule: diag.rule.name().to_owned(),
                 node: diag.node,
                 source: format!("{}:{}", diag.loc.file, diag.loc.line),

@@ -16,7 +16,7 @@ use crate::window_content_overlay::ActiveWindowContentOverlay;
 use crate::window_content_overlay::WINDOW_CONTENT_OVERLAY_Z_BASE;
 use crate::window_content_overlay::WindowContentOverlayDesc;
 use crate::z_band_for_base;
-use unbound_input::{FocusScope, ScopeId};
+use unbound_input::{FocusScope, ScopeId, TabNavigationMode};
 use unbound_abi::Dim;
 use unbound_abi::Edges;
 use unbound_abi::FillColor;

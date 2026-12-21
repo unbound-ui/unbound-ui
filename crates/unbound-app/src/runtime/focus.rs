@@ -15,7 +15,7 @@ use crate::performance::is_perf_monitor_focus_id;
 use crate::scheduler::TimerToken;
 use unbound_abi::NodeFlags;
 use unbound_gpu::data::PrimType;
-use unbound_input::FocusManager;
+use unbound_input::{FocusCause, FocusChanged, FocusId, FocusManager};
 use unbound_math::Rect;
 
 impl<A: Application> AppRuntime<A> {

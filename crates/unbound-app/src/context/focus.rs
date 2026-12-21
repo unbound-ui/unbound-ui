@@ -2,7 +2,7 @@
 //! `AppContext` 的 `focus` 域方法实现。
 
 use crate::AppContext;
-use unbound_input::{FocusId, FocusVisualPolicy, ScopeId};
+use unbound_input::{FocusId, FocusVisualPolicy, FocusVisualState, ScopeId};
 
 impl AppContext {
     /// 返回当前顶层窗口是否处于激活聚焦态。

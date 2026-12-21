@@ -41,7 +41,8 @@ use unbound_widgets::{
 };
 pub use unbound_widgets::{SettingsCardIconPolicy, SettingsIconSlot, SettingsIconSlotWidget};
 
-use crate::{AppContext, AppEvent, AppKey, KeyDiscriminator, NodeId, ViewBuilder, mix_key};
+use crate::{AppContext, AppEvent, AppKey, KeyDiscriminator, ViewBuilder, mix_key};
+use unbound_world::NodeId;
 
 /// 行尾 `···` 溢出菜单触发按钮的标准尺寸（28×28px，与 `ButtonSize::Sm` 对齐）。
 const OVERFLOW_TRIGGER_SIZE: f32 = 28.0;

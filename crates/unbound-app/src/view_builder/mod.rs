@@ -51,6 +51,8 @@ use crate::scheduler::TimerToken;
 use crate::state_store::WidgetStateStore;
 use crate::text_copy_fallback::FrameTextArena;
 use crate::layout_pending;
+use crate::dialogs;
+use crate::text_copy_fallback;
 use crate::video::{VideoSurfaceDesc, VideoSurfaceHandle};
 use crate::window_content_overlay::WindowContentOverlayState;
 use rustc_hash::FxHashMap;

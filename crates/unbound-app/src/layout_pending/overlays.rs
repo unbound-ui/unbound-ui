@@ -127,7 +127,7 @@ impl<A: Application> AppRuntime<A> {
             .map_or(menu_tier.base(), unbound_abi::PackedZ::raw);
         let pending = PendingWidget {
             key: menu_key,
-            node: crate::NodeId::default(),
+            node: unbound_world::NodeId::default(),
             z_base: menu_z_base,
             depth_z: crate::container_depth_z_offset(menu_z_base, 0),
             spec: WidgetSpec::ContextMenu(Box::new(crate::ContextMenuSpec {

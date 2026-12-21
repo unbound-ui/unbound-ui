@@ -48,8 +48,9 @@ use crate::window_host_core::{
 };
 use crate::{
     AppRuntime, Application, Bc7GpuOp, DirtyFlags, ExternalTextureOp, ImeUpdate,
-    ManagedExternalTextureOp, ThemeKind, TileAtlasOp, VideoSurfaceOp,
+    ManagedExternalTextureOp, TileAtlasOp, VideoSurfaceOp,
 };
+use unbound_theme::ThemeKind;
 
 /// 每帧开始时执行的宿主钩子；在 UI 线程上拿到运行时的可变引用。
 type FrameHook<A> = Box<dyn FnMut(&mut AppRuntime<A>) + Send>;
@@ -5129,7 +5130,7 @@ impl<A: Application> WindowedRunner<A> {
         }
         let short_circuit_present =
             crate::should_short_circuit_identical_present(crate::PresentShortCircuitInput {
-                diff_identical: matches!(report.diff, crate::SceneDiff::Identical),
+                diff_identical: matches!(report.diff, unbound_widgets::diff::SceneDiff::Identical),
                 first_frame_presented: self.first_frame_presented,
                 swapchain_recreated_or_dirty: swapchain_recreated_this_frame
                     || self.swapchain_dirty,
@@ -5330,7 +5331,7 @@ impl<A: Application> WindowedRunner<A> {
                                     self.frame_dropped = false;
                                     let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
                                     let incremental_upload =
-                                        !matches!(report.diff, crate::SceneDiff::Whole);
+                                        !matches!(report.diff, unbound_widgets::diff::SceneDiff::Whole);
                                     self.runtime.finish_gpu_frame_telemetry(
                                         renderer,
                                         swapchain.estimated_vram_bytes(),
@@ -5538,7 +5539,7 @@ impl<A: Application> WindowedRunner<A> {
             let is_perf_panel = self.runtime.inspector().devtools().active_panel
                 == unbound_devtools::DevToolsPanel::Performance;
             let host_changed =
-                !matches!(report.diff, crate::SceneDiff::Identical) || report.aux_changed;
+                !matches!(report.diff, unbound_widgets::diff::SceneDiff::Identical) || report.aux_changed;
             if is_perf_panel || host_changed {
                 surf.mark_dirty_throttled(Instant::now());
             }

@@ -6,6 +6,8 @@ use crate::AnimationDemandTracker;
 use crate::AppContext;
 use crate::AppEvent;
 use crate::AppRuntime;
+use crate::external_drag_probe;
+use crate::text_copy_fallback;
 use crate::Application;
 use crate::CpuRedrawTier;
 use crate::DirtyFlags;
