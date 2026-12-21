@@ -498,6 +498,7 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
             opacity: 0.9,
             scrim_strength: 0.65,
             blur_strength: 0.25,
+            ..BackgroundSettings::default()
         }),
     );
     apply_event(&mut store, &mut vs, &SettingsEvent::UiScaleChanged(1.25));
@@ -1371,9 +1372,9 @@ fn video_background_mode_and_browse_video_action_decode_and_reduce() {
     let mut view_state = SettingsViewState::default();
     let registry = SettingsRegistry::with_default_modules();
 
-    // 选择背景模式下拉第 5 项（索引 4）应解码为 BackgroundMode::Video。
+    // 选择背景内容下拉第 6 项（索引 5）应解码为 BackgroundMode::Video。
     let ev_mode = super::view::SettingsActionDecoder::decode(
-        unbound_app::select_option_key(super::view::SETTINGS_SELECT_BG_MODE_KEY, 4),
+        unbound_app::select_option_key(super::view::SETTINGS_SELECT_BG_MODE_KEY, 5),
         &state,
         &mut view_state,
         &registry,
@@ -2268,7 +2269,7 @@ fn effective_window_backdrop_suspends_dwm_in_all_custom_modes_and_restores() {
     );
     {
         let mut bg = store_background_settings(&state);
-        bg.mode = BackgroundMode::FollowDesktop;
+        bg.mode = BackgroundMode::None;
         store_set_background_settings(&mut state, &bg);
     }
 
@@ -2284,19 +2285,40 @@ fn effective_window_backdrop_suspends_dwm_in_all_custom_modes_and_restores() {
         Some(unbound_platform::WindowBackdropMaterial::Tabbed)
     );
 
-    // 全部 4 种自定义背景模式均将运行期 DWM 后景挂起为 None，且绝不改写 store_backdrop_preference(&state)。
+    // 双层叠加语义：全部自定义背景模式在半透明（opacity < 1.0）时保留底层 DWM 后景；
+    // 仅在完全不透明（opacity == 1.0）时安全挂起运行期 DWM 后景，且绝不改写 store_backdrop_preference(&state)。
     for mode in [
         BackgroundMode::Picture,
         BackgroundMode::SolidColor,
         BackgroundMode::Slideshow,
+        BackgroundMode::LiveMotion,
         BackgroundMode::Video,
     ] {
-        let mut next_bg = store_background_settings(&state).clone();
-        next_bg.mode = mode;
+        let mut semi_bg = store_background_settings(&state).clone();
+        semi_bg.mode = mode;
+        semi_bg.opacity = 0.5;
         apply_event(
             &mut state,
             &mut SettingsViewState::default(),
-            &SettingsEvent::BackgroundChanged(next_bg),
+            &SettingsEvent::BackgroundChanged(semi_bg),
+        );
+        assert_eq!(
+            store_effective_window_backdrop(&state, unbound_theme::ThemeKind::Dark, true),
+            unbound_platform::WindowBackdropMaterial::Tabbed
+        );
+        super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+        assert_eq!(
+            ctx.backdrop(),
+            Some(unbound_platform::WindowBackdropMaterial::Tabbed)
+        );
+
+        let mut opaque_bg = store_background_settings(&state).clone();
+        opaque_bg.mode = mode;
+        opaque_bg.opacity = 1.0;
+        apply_event(
+            &mut state,
+            &mut SettingsViewState::default(),
+            &SettingsEvent::BackgroundChanged(opaque_bg),
         );
         assert_eq!(
             store_effective_window_backdrop(&state, unbound_theme::ThemeKind::Dark, true),
@@ -2313,9 +2335,9 @@ fn effective_window_backdrop_suspends_dwm_in_all_custom_modes_and_restores() {
         );
     }
 
-    // 切回 FollowDesktop 时无损恢复先前保存的 Tabbed 后景材质。
+    // 切回 None 时无损恢复先前保存的 Tabbed 后景材质。
     let mut back_bg = store_background_settings(&state).clone();
-    back_bg.mode = BackgroundMode::FollowDesktop;
+    back_bg.mode = BackgroundMode::None;
     apply_event(
         &mut state,
         &mut SettingsViewState::default(),
@@ -2434,11 +2456,11 @@ fn effective_window_backdrop_respects_high_contrast_and_system_transparency_gate
     );
     {
         let mut bg = store_background_settings(&state);
-        bg.mode = BackgroundMode::FollowDesktop;
+        bg.mode = BackgroundMode::None;
         store_set_background_settings(&mut state, &bg);
     }
 
-    // 高对比度主题下即使系统透明开启且处于 FollowDesktop，窗口后景也必须降级为 None。
+    // 高对比度主题下即使系统透明开启且处于 None（无上层内容），窗口后景也必须降级为 None。
     assert_eq!(
         store_effective_window_backdrop(&state, ThemeKind::HighContrast, true),
         unbound_platform::WindowBackdropMaterial::None
@@ -4387,7 +4409,7 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
             < 1e-6
     );
 
-    // 4. 非 FollowDesktop 模式（如 Picture）下隐藏，且不篡改已持久化的 backdrop_strength。
+    // 4. 双层叠加语义：在 Picture 模式下仍显示底层后景强度滑块，且保留已持久化的 backdrop_strength。
     let mut pic_settings = SettingsStore::default();
     let mut pic_bg = store_background_settings(&pic_settings);
     pic_bg.mode = BackgroundMode::Picture;
@@ -4412,8 +4434,8 @@ fn backdrop_strength_slider_conditional_visibility_and_drag_emits_event() {
     assert!(
         rt_pic
             .widget_rect(SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY)
-            .is_none(),
-        "backdrop strength slider must be hidden outside FollowDesktop mode"
+            .is_some(),
+        "backdrop strength slider must remain visible in Picture mode under dual-layer stacking"
     );
     assert!(
         (rt_pic

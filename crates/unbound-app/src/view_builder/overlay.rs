@@ -445,8 +445,12 @@ impl<'a> ViewBuilder<'a> {
         self.parent = parent_saved;
 
         if push_pending_range {
-            self.overlay_pending_ranges
-                .push((effective_key, overlay_node, pending_start, pending_end));
+            self.overlay_pending_ranges.push((
+                effective_key,
+                overlay_node,
+                pending_start,
+                pending_end,
+            ));
         }
         overlay_node
     }

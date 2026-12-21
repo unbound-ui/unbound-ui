@@ -127,11 +127,12 @@ pub enum SoftRestartBannerState {
 }
 
 /// 默认展开的核心设置折叠卡标识列表。
-pub const DEFAULT_EXPANDED_SECTIONS: [&str; 7] = [
+pub const DEFAULT_EXPANDED_SECTIONS: [&str; 8] = [
     "appearance.theme",
     "appearance.accent",
     "appearance.corner_system",
     "background.mode",
+    "background.personalize",
     "display.scale",
     "display.frame_pacing",
     "motion.effects",

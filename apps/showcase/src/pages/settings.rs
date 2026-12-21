@@ -1138,7 +1138,7 @@ mod tests {
             WriteUrgency::Discrete,
         );
         let mut init_bg = store_background_settings(state.settings_controller.store());
-        init_bg.mode = BackgroundMode::FollowDesktop;
+        init_bg.mode = BackgroundMode::None;
         state.settings_controller.handle_settings_event(
             &SettingsEvent::BackgroundChanged(init_bg),
             WriteUrgency::Discrete,
@@ -1182,7 +1182,7 @@ mod tests {
 
         // 3. 切回 FollowDesktop 时无损恢复 Acrylic。
         let mut back_bg = store_background_settings(state.settings_controller.store());
-        back_bg.mode = BackgroundMode::FollowDesktop;
+        back_bg.mode = BackgroundMode::None;
         let ev = SettingsEvent::BackgroundChanged(back_bg);
         apply_settings_event_to_showcase(&mut state, &ev, &mut ctx);
         assert_eq!(state.backdrop_selection.material, MaterialKind::Acrylic);
