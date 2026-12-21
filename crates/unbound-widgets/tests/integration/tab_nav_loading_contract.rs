@@ -438,3 +438,188 @@ fn loading_gate_anti_flicker_window_and_reduced_motion_contract() {
     assert!(!reduced_gate.is_animating(MotionPolicy::reduced()));
     assert_eq!(reduced_gate.content_offset_y(MotionPolicy::reduced()), 0.0);
 }
+
+#[test]
+fn twelve_collection_and_header_descs_derive_skeleton_contract() {
+    use unbound_widgets::ergonomics::UiWidget;
+    use unbound_widgets::skeleton::{
+        ColumnSkeletonHint, SkeletonContract, SkeletonDerivable, SkeletonViewport,
+    };
+    use unbound_widgets::{
+        ColumnHeaderBarDesc, ColumnHeaderSpec, ColumnSpec, DagTableDesc, DataColumnSpec,
+        DataGridDesc, ExcelColumnFilterTableDesc, ExcelFilterColumn, GenericDataTableDesc,
+        ListBoxDesc, PropertyGridDesc, ScrollPersistence, TableDesc, TreeTableDesc, TreeViewDesc,
+        VirtualGridDesc, VirtualMasonryDesc,
+    };
+
+    fn assert_blocks_clipped(blocks: &[SkeletonDesc], bounds: Rect, label: &str) {
+        for block in blocks {
+            assert!(
+                block.rect.origin.x >= bounds.origin.x - 1e-3
+                    && block.rect.origin.y >= bounds.origin.y - 1e-3
+                    && block.rect.max().x <= bounds.max().x + 1e-3
+                    && block.rect.max().y <= bounds.max().y + 1e-3,
+                "{label}: skeleton block {:?} escaped bounds {:?}",
+                block.rect,
+                bounds
+            );
+        }
+    }
+
+    // 显式声明 SKELETON_CONTRACT = Structured 的 UiWidget 集合容器。
+    assert_eq!(ListBoxDesc::SKELETON_CONTRACT, SkeletonContract::Structured);
+    assert_eq!(
+        VirtualGridDesc::SKELETON_CONTRACT,
+        SkeletonContract::Structured
+    );
+    assert_eq!(
+        ExcelColumnFilterTableDesc::SKELETON_CONTRACT,
+        SkeletonContract::Structured
+    );
+
+    let normal_bounds = Rect::new(16.0, 24.0, 640.0, 320.0);
+    let narrow_bounds = Rect::new(0.0, 0.0, 48.0, 120.0);
+    let zero_bounds = Rect::new(0.0, 0.0, 0.0, 0.0);
+
+    let normal_vp = SkeletonViewport::new(normal_bounds.width(), normal_bounds.height());
+    let narrow_vp = SkeletonViewport::new(narrow_bounds.width(), narrow_bounds.height());
+    let zero_vp = SkeletonViewport::new(0.0, 0.0);
+
+    let header = ColumnHeaderBarDesc::new(
+        Rect::new(0.0, 0.0, 640.0, 32.0),
+        vec![
+            ColumnHeaderSpec::new("Name", 220.0),
+            ColumnHeaderSpec::new("Type", 140.0),
+            ColumnHeaderSpec::new("Size", 100.0).right_aligned(),
+        ],
+    );
+    // ColumnHeaderBarDesc 默认 show_header = false，供下游保留真实列头复用。
+    match header.derive_skeleton(normal_vp) {
+        SkeletonPreset::Table {
+            columns,
+            show_header,
+            ..
+        } => {
+            assert!(!show_header);
+            assert_eq!(columns.len(), 3);
+            assert_eq!(columns[0].hint, ColumnSkeletonHint::IconAndLabel);
+            assert_eq!(columns[2].hint, ColumnSkeletonHint::TextRight);
+        }
+        other => panic!("expected Table preset for ColumnHeaderBarDesc, got {other:?}"),
+    }
+    match header.derive_skeleton(normal_vp.with_show_header(true).with_row_height_override(44.0)) {
+        SkeletonPreset::Table {
+            show_header,
+            row_height,
+            ..
+        } => {
+            assert!(show_header);
+            assert!((row_height - 44.0).abs() < 1e-3);
+        }
+        other => panic!("expected Table preset with overrides, got {other:?}"),
+    }
+
+    let table = TableDesc::new(
+        normal_bounds,
+        vec![
+            ColumnSpec::new("Name", 220.0),
+            ColumnSpec::new("Count", 120.0).right_aligned(),
+        ],
+    );
+    let data_grid = DataGridDesc::new(normal_bounds, (0, 0), false);
+    let tree_view = TreeViewDesc::new(normal_bounds);
+    let list_box = ListBoxDesc::new(normal_bounds, ["Alpha", "Beta"]);
+    match list_box.derive_skeleton(normal_vp.with_row_height_override(36.0)) {
+        SkeletonPreset::List {
+            show_leading,
+            row_height,
+            ..
+        } => {
+            assert!(!show_leading);
+            assert!((row_height - 36.0).abs() < 1e-3);
+        }
+        other => panic!("expected List preset for ListBoxDesc, got {other:?}"),
+    }
+
+    let virtual_grid = VirtualGridDesc::new(normal_bounds, 10_000);
+    let virtual_masonry = VirtualMasonryDesc::new(normal_bounds, 4);
+    match virtual_masonry.derive_skeleton(narrow_vp) {
+        SkeletonPreset::CardGrid { columns, .. } => {
+            assert_eq!(columns, 1);
+        }
+        other => panic!("expected CardGrid preset for VirtualMasonryDesc, got {other:?}"),
+    }
+
+    let dag_table = DagTableDesc::new(
+        normal_bounds,
+        vec![
+            ColumnSpec::new("Commit", 240.0),
+            ColumnSpec::new("Author", 120.0),
+        ],
+        ScrollPersistence::Ephemeral,
+    );
+    let property_grid = PropertyGridDesc::new(normal_bounds, Vec::new());
+    let tree_table = TreeTableDesc::new(
+        normal_bounds,
+        vec![
+            ColumnSpec::new("Node", 200.0),
+            ColumnSpec::new("Value", 120.0).right_aligned(),
+        ],
+    );
+    let generic_data_table = GenericDataTableDesc::new(
+        normal_bounds,
+        vec![
+            DataColumnSpec::new("name", "Name", 180.0),
+            DataColumnSpec::new("status", "Status", 120.0),
+        ],
+        10,
+    );
+    let excel_table = ExcelColumnFilterTableDesc::new(normal_bounds).with_columns(vec![
+        ExcelFilterColumn::new("Name"),
+        ExcelFilterColumn::new("Status"),
+    ]);
+
+    let items: [(&str, &dyn SkeletonDerivable); 12] = [
+        ("ColumnHeaderBarDesc", &header),
+        ("TableDesc", &table),
+        ("DataGridDesc", &data_grid),
+        ("TreeViewDesc", &tree_view),
+        ("ListBoxDesc", &list_box),
+        ("VirtualGridDesc", &virtual_grid),
+        ("VirtualMasonryDesc", &virtual_masonry),
+        ("DagTableDesc", &dag_table),
+        ("PropertyGridDesc", &property_grid),
+        ("TreeTableDesc", &tree_table),
+        ("GenericDataTableDesc", &generic_data_table),
+        ("ExcelColumnFilterTableDesc", &excel_table),
+    ];
+
+    for (name, desc) in items {
+        let normal_preset = desc.derive_skeleton(normal_vp);
+        let normal_blocks = normal_preset.layout(normal_bounds, true, 400);
+        assert!(
+            !normal_blocks.is_empty(),
+            "{name} must emit at least one skeleton block in normal viewport"
+        );
+        // O(Viewport) 图元数量上限保护。
+        assert!(
+            normal_blocks.len() <= 256,
+            "{name} emitted too many skeleton blocks: {}",
+            normal_blocks.len()
+        );
+        assert_blocks_clipped(&normal_blocks, normal_bounds, name);
+
+        let narrow_blocks = desc
+            .derive_skeleton(narrow_vp)
+            .layout(narrow_bounds, false, 400);
+        assert_blocks_clipped(&narrow_blocks, narrow_bounds, name);
+
+        let zero_blocks = desc
+            .derive_skeleton(zero_vp)
+            .layout(zero_bounds, false, 400);
+        assert!(
+            zero_blocks.is_empty(),
+            "{name} must emit no skeleton blocks in zero viewport"
+        );
+    }
+}

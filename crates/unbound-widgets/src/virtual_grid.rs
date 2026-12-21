@@ -854,6 +854,9 @@ impl UiWidget for VirtualGridDesc {
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
         crate::ergonomics::FocusContract::VirtualCollection { kind: unbound_input::VirtualCollectionKind::Grid { columns: 1 } };
 
+    const SKELETON_CONTRACT: crate::skeleton::SkeletonContract =
+        crate::skeleton::SkeletonContract::Structured;
+
     fn initial_state(&self) -> Self::State {
         crate::virtual_grid::VirtualGridState::new()
     }
@@ -960,6 +963,30 @@ impl UiWidget for VirtualGridDesc {
             }
         }
         crate::virtual_grid::emit_virtual_grid(node, &desc, state, control, &glyphs)
+    }
+}
+
+impl crate::skeleton::SkeletonDerivable for VirtualGridDesc {
+    fn derive_skeleton(
+        &self,
+        viewport: crate::skeleton::SkeletonViewport,
+    ) -> crate::skeleton::SkeletonPreset {
+        let mut probe = self.clone();
+        if viewport.width.is_finite() && viewport.width > 0.0 {
+            probe.rect.size.x = viewport.width;
+        }
+        let (columns, _) = probe.layout_columns();
+        let card_height = viewport
+            .row_height_override
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(self.row_height);
+        let gap = self.column_gap.max(self.row_gap).max(0.0);
+        crate::skeleton::SkeletonPreset::CardGrid {
+            columns: columns.max(1),
+            count: viewport.estimated_rows.unwrap_or(0),
+            card_height,
+            gap,
+        }
     }
 }
 

@@ -1004,6 +1004,49 @@ fn line(rect: Rect, color: Token, z: u16) -> GpuPrimitiveInstance {
     )
 }
 
+impl crate::skeleton::SkeletonDerivable for TableDesc {
+    fn derive_skeleton(
+        &self,
+        viewport: crate::skeleton::SkeletonViewport,
+    ) -> crate::skeleton::SkeletonPreset {
+        let columns = self
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(idx, col)| {
+                let hint = match col.align {
+                    AlignX::End => crate::skeleton::ColumnSkeletonHint::TextRight,
+                    AlignX::Start | AlignX::Center => {
+                        if idx == 0 {
+                            crate::skeleton::ColumnSkeletonHint::IconAndLabel
+                        } else {
+                            crate::skeleton::ColumnSkeletonHint::TextLeft
+                        }
+                    }
+                };
+                crate::skeleton::SkeletonColumnSpec::new(col.width, hint)
+            })
+            .collect();
+        let row_height = viewport
+            .row_height_override
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(self.row_height);
+        let leading_checkbox_width = if self.gutter_width.is_finite() && self.gutter_width > 0.0 {
+            self.gutter_width
+        } else {
+            0.0
+        };
+        crate::skeleton::SkeletonPreset::Table {
+            columns,
+            header_height: self.header_height,
+            row_height,
+            leading_checkbox_width,
+            show_header: viewport.show_header.unwrap_or(true),
+            gap: 0.0,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -766,6 +766,24 @@ fn line(rect: Rect, color: Token, z: u16) -> GpuPrimitiveInstance {
     )
 }
 
+impl crate::skeleton::SkeletonDerivable for PropertyGridDesc {
+    fn derive_skeleton(
+        &self,
+        viewport: crate::skeleton::SkeletonViewport,
+    ) -> crate::skeleton::SkeletonPreset {
+        let row_height = viewport
+            .row_height_override
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(self.row_height);
+        crate::skeleton::SkeletonPreset::PropertyGrid {
+            rows: viewport.estimated_rows.unwrap_or(0),
+            label_width: self.label_width,
+            row_height,
+            gap: 6.0,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

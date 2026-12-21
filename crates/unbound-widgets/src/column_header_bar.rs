@@ -1688,6 +1688,54 @@ fn rect_to_i32(r: Rect) -> [i32; 4] {
     ]
 }
 
+impl crate::skeleton::SkeletonDerivable for ColumnHeaderBarDesc {
+    fn derive_skeleton(
+        &self,
+        viewport: crate::skeleton::SkeletonViewport,
+    ) -> crate::skeleton::SkeletonPreset {
+        let columns = self
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(idx, col)| {
+                let hint = match col.align {
+                    ColumnHeaderAlign::Right => crate::skeleton::ColumnSkeletonHint::TextRight,
+                    ColumnHeaderAlign::Left | ColumnHeaderAlign::Center => {
+                        if idx == 0 {
+                            crate::skeleton::ColumnSkeletonHint::IconAndLabel
+                        } else {
+                            crate::skeleton::ColumnSkeletonHint::TextLeft
+                        }
+                    }
+                };
+                crate::skeleton::SkeletonColumnSpec::new(col.width, hint)
+            })
+            .collect();
+        let header_height = if self.rect.height().is_finite() && self.rect.height() > 0.0 {
+            self.rect.height()
+        } else {
+            COLUMN_HEADER_BAR_HEIGHT
+        };
+        let row_height = viewport
+            .row_height_override
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(32.0);
+        let leading_checkbox_width = if self.leading_inset.is_finite() && self.leading_inset > 0.0 {
+            self.leading_inset
+        } else {
+            0.0
+        };
+        crate::skeleton::SkeletonPreset::Table {
+            columns,
+            header_height,
+            row_height,
+            leading_checkbox_width,
+            show_header: viewport.show_header.unwrap_or(false),
+            gap: 0.0,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -695,6 +695,63 @@ pub fn emit_data_grid(
     out
 }
 
+impl crate::skeleton::SkeletonDerivable for DataGridDesc {
+    fn derive_skeleton(
+        &self,
+        viewport: crate::skeleton::SkeletonViewport,
+    ) -> crate::skeleton::SkeletonPreset {
+        let columns = if !self.columns.is_empty() {
+            self.columns
+                .iter()
+                .enumerate()
+                .map(|(idx, col)| {
+                    let hint = match col.align {
+                        crate::table::AlignX::End => crate::skeleton::ColumnSkeletonHint::TextRight,
+                        crate::table::AlignX::Start | crate::table::AlignX::Center => {
+                            if idx == 0 {
+                                crate::skeleton::ColumnSkeletonHint::IconAndLabel
+                            } else {
+                                crate::skeleton::ColumnSkeletonHint::TextLeft
+                            }
+                        }
+                    };
+                    crate::skeleton::SkeletonColumnSpec::new(col.width, hint)
+                })
+                .collect()
+        } else if viewport.width.is_finite() && viewport.width > 0.0 {
+            let gutter = if self.gutter_width.is_finite() && self.gutter_width > 0.0 {
+                self.gutter_width
+            } else {
+                0.0
+            };
+            let usable_w = (viewport.width - gutter).max(0.0);
+            let col_w = (usable_w / GRID_COLS as f32).max(1.0);
+            (0..GRID_COLS)
+                .map(|_| crate::skeleton::SkeletonColumnSpec::text_left(col_w))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let row_height = viewport
+            .row_height_override
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or_else(|| self.row_height.unwrap_or(41.0));
+        let leading_checkbox_width = if self.gutter_width.is_finite() && self.gutter_width > 0.0 {
+            self.gutter_width
+        } else {
+            0.0
+        };
+        crate::skeleton::SkeletonPreset::Table {
+            columns,
+            header_height: self.header_height.unwrap_or(32.0),
+            row_height,
+            leading_checkbox_width,
+            show_header: viewport.show_header.unwrap_or(true),
+            gap: 0.0,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use unbound_math::Rect;

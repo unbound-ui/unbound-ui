@@ -1747,3 +1747,39 @@ pub fn emit_dag_table(
 
     out
 }
+
+impl crate::skeleton::SkeletonDerivable for DagTableDesc {
+    fn derive_skeleton(
+        &self,
+        viewport: crate::skeleton::SkeletonViewport,
+    ) -> crate::skeleton::SkeletonPreset {
+        let lane_width = if viewport.width.is_finite() && viewport.width > 0.0 {
+            recommended_lane_column_width(2, self.density, viewport.width)
+        } else {
+            self.lane_column_min_width
+        };
+        let mut columns = Vec::with_capacity(self.data_columns.len() + 1);
+        columns.push(crate::skeleton::SkeletonColumnSpec::badge(lane_width));
+        for col in &self.data_columns {
+            let hint = match col.align {
+                crate::table::AlignX::End => crate::skeleton::ColumnSkeletonHint::TextRight,
+                crate::table::AlignX::Start | crate::table::AlignX::Center => {
+                    crate::skeleton::ColumnSkeletonHint::TextLeft
+                }
+            };
+            columns.push(crate::skeleton::SkeletonColumnSpec::new(col.width, hint));
+        }
+        let row_height = viewport
+            .row_height_override
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or_else(|| self.density.row_height());
+        crate::skeleton::SkeletonPreset::Table {
+            columns,
+            header_height: self.header_height,
+            row_height,
+            leading_checkbox_width: 0.0,
+            show_header: viewport.show_header.unwrap_or(true),
+            gap: 0.0,
+        }
+    }
+}
