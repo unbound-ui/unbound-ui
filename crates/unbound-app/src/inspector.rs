@@ -1391,10 +1391,8 @@ impl Inspector {
                     false
                 };
 
-                let selected_key = self
-                    .devtools
-                    .selected_key
-                    .or_else(|| self.pick.as_ref().map(|p| p.key));
+                // 选中详情仅由显式选中的节点键驱动，不得用页面悬停拾取缓存充当默认选中。
+                let selected_key = self.devtools.selected_key;
                 let selected = selected_key.and_then(|key| {
                     if let Some(id) = key_to_id.get(&key).copied().or_else(|| world.find_key(key)) {
                         if !used_fallback_tree || key_to_id.contains_key(&key) {
@@ -1445,7 +1443,7 @@ impl Inspector {
         let hovered_node_key = self.devtools.hovered_tree_key.or_else(|| {
             self.devtools
                 .pick_mode
-                .is_active()
+                .is_element()
                 .then(|| self.pick.as_ref().map(|p| p.key))
                 .flatten()
         });
@@ -3438,6 +3436,87 @@ mod tests {
             &i18n,
         );
         assert_eq!(snap_pick.hovered_node_key, Some(picked_key));
+    }
+
+    #[test]
+    fn build_snapshot_never_falls_back_selected_to_pick_and_gates_hover_on_element_pick_mode() {
+        let mut world = UiWorld::new();
+        let root = world.root();
+        let btn = world.insert(
+            root,
+            RawNodeDesc::container().size(160.0, 40.0).key(42),
+            loc(),
+        );
+        let mut rects = FxHashMap::default();
+        rects.insert(root, Rect::new(0.0, 0.0, 800.0, 600.0));
+        rects.insert(btn, Rect::new(40.0, 40.0, 160.0, 40.0));
+        world.apply_rects(&rects);
+
+        let mut collector = SceneCollector::new(1);
+        collector.reset(1);
+        let theme_set = ThemeSet::default_set();
+        let theme_lut = ThemeLut::from_palette(theme_set.palette(ThemeKind::Dark));
+        let perf = PerformanceSnapshot::default();
+        let layout_stats = LayoutStats::default();
+        let i18n = I18nBundle::new("en-US");
+
+        let mut inspector = Inspector::new();
+        inspector.set_enabled(true);
+        inspector.update(
+            &world,
+            &[],
+            Vec2::new(80.0, 60.0),
+            Vec2::ZERO,
+            &NodeScreenGeometry::default(),
+        );
+        assert_eq!(inspector.picked().map(|p| p.key), Some(42));
+
+        // 非拾取态下且未显式选中节点时，快照不得把 pick 回退为 selected 或 hovered_node_key。
+        let snap_off = inspector.build_snapshot(
+            &world,
+            &collector.semantics,
+            &collector,
+            &theme_lut,
+            &perf,
+            None,
+            &layout_stats,
+            Vec2::new(800.0, 600.0),
+            &i18n,
+        );
+        assert!(snap_off.selected.is_none());
+        assert_eq!(snap_off.hovered_node_key, None);
+
+        // 像素拾取模式下同样不得泄漏元素悬停键。
+        inspector.devtools_mut().pick_mode = unbound_devtools::DevToolsPickMode::Pixel;
+        let snap_pixel = inspector.build_snapshot(
+            &world,
+            &collector.semantics,
+            &collector,
+            &theme_lut,
+            &perf,
+            None,
+            &layout_stats,
+            Vec2::new(800.0, 600.0),
+            &i18n,
+        );
+        assert!(snap_pixel.selected.is_none());
+        assert_eq!(snap_pixel.hovered_node_key, None);
+
+        // 仅在元素拾取模式下暴露 hovered_node_key，且未点击前仍不擅自填充 selected。
+        inspector.devtools_mut().pick_mode = unbound_devtools::DevToolsPickMode::Element;
+        let snap_elem = inspector.build_snapshot(
+            &world,
+            &collector.semantics,
+            &collector,
+            &theme_lut,
+            &perf,
+            None,
+            &layout_stats,
+            Vec2::new(800.0, 600.0),
+            &i18n,
+        );
+        assert!(snap_elem.selected.is_none());
+        assert_eq!(snap_elem.hovered_node_key, Some(42));
     }
 
     #[test]

@@ -308,6 +308,15 @@ fn matrix_four_panels_both_modes_six_hard_gates_and_zero_host_world_mutation() {
         ];
         for (name, panel, focus_action, expected_fid) in search_cases {
             h.select_devtools_panel(panel);
+            // Styles 过滤框仅在已显式选中节点时渲染，测试 style_filter 前先选中首个节点。
+            if name == "style_filter" {
+                let first_key = h
+                    .runtime()
+                    .inspector()
+                    .last_snapshot()
+                    .and_then(|s| s.nodes.first().map(|n| n.key));
+                h.runtime_mut().devtools_state_mut().selected_key = first_key;
+            }
             let vp = h.runtime().context().viewport;
             h.runtime_mut().dispatch_devtools_action(focus_action, vp);
             let _ = h.render_devtools_primitives(mode, UNDOCKED_VP);

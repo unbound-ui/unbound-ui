@@ -771,6 +771,12 @@ impl<A: Application> AppRuntime<A> {
                 unbound_devtools::DevToolsPickMode::Element
             };
         }
+        if !self.inspector.devtools().pick_mode.is_element() {
+            let _ = self.inspector.clear_pick();
+        }
+        if !self.inspector.devtools().pick_mode.is_pixel() {
+            let _ = self.inspector.set_hovered_pick_pixel(None);
+        }
         self.ctx.devtools_open = self.inspector.enabled();
         if !was_open {
             self.sync_devtools_content_viewport();
@@ -820,6 +826,7 @@ impl<A: Application> AppRuntime<A> {
         } else {
             self.inspector.devtools_mut().pick_mode = unbound_devtools::DevToolsPickMode::Off;
         }
+        let _ = self.inspector.clear_pick();
         if !was_open {
             self.sync_devtools_content_viewport();
             self.dirty |= DirtyFlags::LAYOUT;
@@ -1512,6 +1519,18 @@ impl<A: Application> AppRuntime<A> {
                     }),
                     FocusCause::Programmatic,
                 );
+            }
+            unbound_devtools::DevToolsAction::TogglePick => {
+                self.inspector
+                    .devtools_mut()
+                    .apply_action(unbound_devtools::DevToolsAction::TogglePick, viewport);
+                let mode = self.inspector.devtools().pick_mode;
+                if !mode.is_element() {
+                    let _ = self.inspector.clear_pick();
+                }
+                if !mode.is_pixel() {
+                    let _ = self.inspector.set_hovered_pick_pixel(None);
+                }
             }
             unbound_devtools::DevToolsAction::SetPickMode(mode) => {
                 self.inspector.devtools_mut().apply_action(
@@ -3794,6 +3813,7 @@ impl<A: Application> AppRuntime<A> {
                     self.inspector.devtools_mut().pick_mode =
                         unbound_devtools::DevToolsPickMode::Off;
                 }
+                let _ = self.inspector.clear_pick();
                 self.inspector.set_pick_swallow_next_up(Some(button));
                 return Some(self.mark_devtools_paint());
             }
