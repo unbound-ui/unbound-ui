@@ -54,6 +54,8 @@ use unbound_devtools::DevToolsLayoutSnapshot;
 use unbound_devtools::DevToolsPolicy;
 use unbound_gpu::ViewportId;
 use unbound_input::CursorKind;
+use unbound_input::{FocusCause, FocusId, FocusVisualPolicy, ScopeId};
+use unbound_platform::WindowBackdropMaterial;
 use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_theme::LoadingFeedbackPolicy;

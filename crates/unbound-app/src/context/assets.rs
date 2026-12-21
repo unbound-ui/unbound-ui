@@ -3,6 +3,9 @@
 
 use crate::AppContext;
 use crate::WindowCommand;
+use unbound_widgets::media_transport_controls::{
+    MediaProgressBarState, MediaTransportControlsDesc, MediaTransportControlsState,
+};
 
 impl AppContext {
     /// 从当前激活的剪贴板提供者读取 RGBA8 图像（`width, height, rgba`），并返回底层错误。

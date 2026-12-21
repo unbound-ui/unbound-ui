@@ -10,7 +10,14 @@ mod scroll;
 mod window;
 
 pub use helpers::{rasterize_drag_snapshot_composite, resolve_widget_icon};
-pub(crate) use helpers::extract_platform_window_handles;
+pub(crate) use helpers::{
+    NavSidebarIconWidget, build_vram_readback_request_for_resource,
+    context_menu_quick_action_phases, context_menu_row_phases, extract_platform_window_handles,
+    normalize_monitor_id, primitive_screen_damage_rect, push_resolved_widget_output,
+    push_resolved_widget_output_with_owner, query_win32_monitor_id, resolve_menu_item_icons,
+    resolve_quick_action_icons, resolve_widget_output_icons, scrollbar_is_hovered,
+    scrollbar_thumb_rect_for, scrollbar_track_rect_for, visible_scrollbar_desc_for,
+};
 
 use accesskit::Role;
 use crate::ActiveAddressBarOverlay;
@@ -51,6 +58,7 @@ use crate::assets::ExternalTextureHandle;
 use crate::assets::ExternalTextureOp;
 use crate::assets::ManagedExternalTextureOp;
 use crate::assets::TextureBlurRequest;
+use crate::auto_scroll_cursor;
 use crate::avoidance_session::AvoidanceSession;
 use crate::avoidance_session::DragBarrierSnapshot;
 use crate::bc7_assets::Bc7GpuOp;
@@ -95,6 +103,7 @@ use crate::inspector::EventTrace;
 use crate::inspector::Inspector;
 use crate::key_scope::KeyScope;
 use crate::keyboard_dispatch::PressedKeySession;
+use crate::layout_pending;
 use crate::local_hover::LocalHoverState;
 use crate::memo::MemoStats;
 use crate::memo::ViewMemoCache;
@@ -164,6 +173,7 @@ use crate::tray::TrayMenuPresentationOutcome;
 use crate::tray::TrayMenuPresentationPolicy;
 use crate::tray::TrayMenuRequestId;
 use crate::ui_state_scope::UiStateScope;
+use crate::video::VideoSurfaceOp;
 use crate::window_content_overlay::WindowContentOverlayState;
 use crossbeam_channel::Receiver;
 use rustc_hash::FxHashMap;
@@ -206,6 +216,7 @@ use unbound_input::CommandSource;
 use unbound_input::CursorKind;
 use unbound_input::EffectiveBinding;
 use unbound_input::FocusManager;
+use unbound_input::{FocusCause, FocusId, ScopeId};
 use unbound_input::InputChord;
 use unbound_input::InputSequence;
 use unbound_input::KeymapOverrides;
@@ -225,6 +236,7 @@ use unbound_layout::LayoutStats;
 use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_platform::WindowRegion;
+use unbound_platform::WindowBackdropMaterial;
 use unbound_text::GlyphCache;
 use unbound_text::TextEngine;
 use unbound_theme::LoadingFeedbackPolicy;

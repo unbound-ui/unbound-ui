@@ -50,6 +50,8 @@ use crate::scheduler::TimerQueue;
 use crate::scheduler::TimerToken;
 use crate::state_store::WidgetStateStore;
 use crate::text_copy_fallback::FrameTextArena;
+use crate::layout_pending;
+use crate::video::{VideoSurfaceDesc, VideoSurfaceHandle};
 use crate::window_content_overlay::WindowContentOverlayState;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
@@ -79,6 +81,7 @@ use unbound_gpu::data::SubElement;
 use unbound_input::CommandRegistry;
 use unbound_input::CursorKind;
 use unbound_input::FocusManager;
+use unbound_input::{FocusScope, ScopeId};
 use unbound_input::KeymapOverrides;
 use unbound_input::PointerTargetContext;
 use unbound_math::Rect;
@@ -1805,7 +1808,7 @@ pub(crate) enum SelectOptionClickOutcome {
 /// 并向无障碍树输出 `disabled = true`），同时保留 `CursorKind::Default` 的悬停命中区，
 /// 以便指针悬停时驱动弹窗内托管 Tooltip 展示 `disabled_reason`。
 #[derive(Clone, Debug)]
-pub(crate) struct DisabledSelectOptionWidget(ButtonDesc);
+pub(crate) struct DisabledSelectOptionWidget(pub(crate) ButtonDesc);
 
 impl unbound_widgets::UiWidget for DisabledSelectOptionWidget {
     type State = unbound_widgets::spinner::SpinnerState;

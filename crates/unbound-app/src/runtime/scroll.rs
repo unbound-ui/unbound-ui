@@ -10,6 +10,7 @@ use crate::LogicalScrollSource;
 use crate::MAX_BUBBLE_DEPTH;
 use crate::ScrollCommand;
 use crate::WidgetSpec;
+use crate::keyboard_dispatch;
 use crate::scrollbar_is_hovered;
 use crate::scrollbar_thumb_rect_for;
 use crate::scrollbar_track_rect_for;

@@ -5,6 +5,7 @@ use crate::PendingWidget;
 use crate::ViewBuilder;
 use crate::WidgetSpec;
 use crate::container_depth_z_offset;
+use unbound_input::{FocusScope, ScopeId};
 
 impl<'a> ViewBuilder<'a> {
     /// 声明式包裹一个 [`FocusScope`] 焦点作用域，直接向 [`SceneCollector`] 发射作用域边界。
