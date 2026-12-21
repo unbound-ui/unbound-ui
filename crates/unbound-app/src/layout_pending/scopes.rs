@@ -98,6 +98,7 @@ impl<A: Application> AppRuntime<A> {
         .with_scrollbar_host_rect(effective_host_rect)
         .with_z(scroll_desc.z.saturating_add(1))
         .with_layer(sv_layer)
+        .with_host_node(entry.node)
         .with_synthesize_scrollbar(false);
         self.scroll_areas.push(sv_area);
         let mut sb_pressed = false;

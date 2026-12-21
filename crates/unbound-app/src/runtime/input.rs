@@ -38,7 +38,6 @@ use crate::scale_osd::ScaleOsdButton;
 use crate::settings::select_popup_key;
 use crate::ui_state_scope::UiStateScope;
 use unbound_abi::NodeFlags;
-use unbound_abi::PORTAL_Z_BASE;
 use unbound_input::CommandId;
 use unbound_input::InputChord;
 use unbound_input::PointerButton;
@@ -1814,34 +1813,20 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
         }
-        // 若当前存在不透明窗口内容覆盖层或 Portal 遮罩，背景层的滚动区不得越界抢夺滚轮。
-        let overlay_blocks_wheel = self.window_content_overlay.blocks_workspace_wheel(pos);
-        let has_portal_layer = overlay_blocks_wheel
-            || self.router.regions().iter().any(|r| {
-                r.layer == unbound_input::PORTAL_LAYER
-                    && r.bounds.contains_point(pos)
-                    && !self.is_node_in_non_blocking_overlay(r.node)
-            });
-        // 若指针命中的顶层子树已声明滚轮/浮层冒泡边界（`STOP_WHEEL_BUBBLE`/`PORTAL_ROOT`/活跃浮层/菜单/Select 弹层），
-        // 位于该边界之外的底层舞台滚动区不得抢夺滚轮；而仅声明 `STOP_POINTER_BUBBLE` 的列表项仍允许滚轮路由至父滚动区。
-        let top_hit_path = if exploded_wheel_resolved {
-            self.router.pick_resolved(pos)
-        } else {
-            self.router.pick(pos)
-        }
-        .map(|hit| hit.node)
-        .filter(|top| self.resolves_to_world_node(*top))
-        .map(|top| self.ancestors_for_wheel(top));
-        let top_hit_blocked_by_boundary = top_hit_path
-            .as_ref()
-            .and_then(|path| path.last())
-            .is_some_and(|boundary| self.is_key_wheel_bubble_boundary(*boundary));
         let shift_horizontal =
             self.current_modifiers.shift && delta.x.abs() <= 1e-4 && delta.y.abs() > 1e-4;
         if !self.current_modifiers.ctrl {
             for area in self.logical_viewports.iter().rev().cloned() {
                 if !area.viewport.contains_point(pos)
-                    || self.is_scroll_target_blocked_by_overlay(area.id, area.layer, pos)
+                    || self
+                        .resolve_wheel_occlusion(
+                            area.id,
+                            None,
+                            area.layer,
+                            pos,
+                            exploded_wheel_resolved,
+                        )
+                        .blocked
                 {
                     continue;
                 }
@@ -1869,37 +1854,17 @@ impl<A: Application> AppRuntime<A> {
                 return (scroll_dirty, true);
             }
             for area in self.scroll_areas.iter().rev().cloned() {
-                if top_hit_blocked_by_boundary
-                    && top_hit_path
-                        .as_ref()
-                        .is_some_and(|path| !path.contains(&area.id))
-                {
-                    continue;
-                }
-                let in_portal = area.layer == unbound_input::PORTAL_LAYER
-                    || self.node_keys.get(&area.id).copied().is_some_and(|id| {
-                        let mut cur = id;
-                        for _ in 0..MAX_BUBBLE_DEPTH {
-                            let Some(d) = self.world.get(cur) else {
-                                break;
-                            };
-                            if d.desc.has(NodeFlags::PORTAL_ROOT)
-                                || d.desc.z_index >= PORTAL_Z_BASE
-                                || self.overlays.stack().contains(d.desc.key)
-                            {
-                                return true;
-                            }
-                            if d.parent == cur {
-                                break;
-                            }
-                            cur = d.parent;
-                        }
-                        false
-                    });
-                if has_portal_layer && !in_portal {
-                    continue;
-                }
                 if !area.viewport.contains_point(pos) {
+                    continue;
+                }
+                let occlusion = self.resolve_wheel_occlusion(
+                    area.id,
+                    area.host_node,
+                    area.layer,
+                    pos,
+                    exploded_wheel_resolved,
+                );
+                if occlusion.blocked {
                     continue;
                 }
                 // User-Interrupt-Wins：用户对视口触发滚轮时立即作废该区域的待恢复票据。
@@ -1934,7 +1899,7 @@ impl<A: Application> AppRuntime<A> {
                     return (scroll_dirty, true);
                 }
                 // 对齐 CSS `overscroll-behavior: contain` 与 Portal 模态隔离：到达边界时阻断滚动链冒泡。
-                if in_portal
+                if occlusion.in_portal
                     || area.overscroll_behavior == unbound_widgets::OverscrollBehavior::Contain
                 {
                     return (scroll_dirty, true);
@@ -1975,6 +1940,7 @@ impl<A: Application> AppRuntime<A> {
             }
             _ => hit_nodes,
         };
+        let overlay_blocks_wheel = self.window_content_overlay.blocks_workspace_wheel(pos);
         let path: Vec<u64> = if overlay_blocks_wheel {
             let scrim_key = self
                 .window_content_overlay
