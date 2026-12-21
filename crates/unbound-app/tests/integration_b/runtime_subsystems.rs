@@ -196,7 +196,7 @@ fn a_background_task_is_reduced_without_polling_the_loop_by_hand() {
     let woke = Arc::new(AtomicUsize::new(0));
     let mut runtime = runtime();
     runtime.set_waker(Arc::new(CountingWaker(Arc::clone(&woke))));
-    let context = runtime.context().clone();
+    let context = runtime.context();
     context.spawn(|| AppEvent::Text {
         text: "ready".to_owned(),
     });

@@ -65,6 +65,7 @@ ALLOWED_RESIZE_CURSOR_FILES: dict[str, str] = {
     "crates/unbound-app/src/auto_scroll_cursor.rs": "middle-click auto-scroll directional cursor",
     "crates/unbound-app/src/control_plane/bridge.rs": "control-plane cursor serialization",
     "crates/unbound-app/src/lib.rs": "platform window cursor mapping",
+    "crates/unbound-app/src/core_types.rs": "platform window cursor mapping",
     "crates/unbound-input/src/cursor.rs": "CursorKind enum definition and Handle mapping",
     "crates/unbound-input/src/hit.rs": "Handle::cursor mapping",
     "crates/unbound-input/src/router.rs": "input router cursor priority resolution",

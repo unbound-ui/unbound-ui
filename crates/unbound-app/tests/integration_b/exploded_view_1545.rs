@@ -114,7 +114,9 @@ impl Application for ExplodedProbeApp {
                         .width(Dim::px(180.0))
                         .height(Dim::px(60.0))
                         .flags(NodeFlags::PORTAL_ROOT)
-                        .z_index(10_000)
+                        .z_index(unbound_abi::LayerDepth::from_packed(unbound_abi::PackedZ(
+                            10_000,
+                        )))
                         .fill_rgba([52, 58, 70, 255])
                         .border_rgba([160, 170, 190, 255], 1.0);
                     root.container(POPUP_WRAP_KEY, popup_desc, |popup| {

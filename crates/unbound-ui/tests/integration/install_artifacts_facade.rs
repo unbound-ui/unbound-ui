@@ -10,14 +10,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use unbound_ui::{
+use unbound_ui::desktop::{ThemePreference, WakeHandle};
+use unbound_ui::settings::{
     ARTIFACTS_PROTOCOL_VERSION, ArtifactOperationOutcome, ArtifactOperationResult,
     ArtifactsApplyPlan, ArtifactsApplyResult, ArtifactsApplyStatus, ArtifactsQueryResponse,
     BUILTIN_ARTIFACT_KEY_DESKTOP_SHORTCUT, BuiltinSettingsModule, InstallArtifactCategory,
     InstallArtifactKind, InstallArtifactStatus, InstallArtifactsBackend, InstallArtifactsError,
     InstallArtifactsPhase, InstallArtifactsRuntime, InstallArtifactsSettingsBridge, InstallScope,
-    ProtocolArtifactDescriptor, SettingsEvent, SettingsStore, SettingsViewState, ThemePreference,
-    WakeHandle, bind_install_artifacts_wake, create_default_install_artifacts_bridge,
+    ProtocolArtifactDescriptor, SettingsEvent, SettingsStore, SettingsViewState,
+    bind_install_artifacts_wake, create_default_install_artifacts_bridge,
     route_settings_event_with_install_artifacts,
 };
 
@@ -118,7 +119,7 @@ fn facade_reexports_installer_bridge_and_wires_wake_handle_without_updater_featu
     assert!(!handled_theme);
     assert_eq!(
         store.builtin().appearance.theme,
-        unbound_ui::unbound_settings_core::ThemeMode::Dark
+        unbound_settings_core::ThemeMode::Dark
     );
 
     // 安装产物事件由桥接器消费，返回 true 并在后台应用。

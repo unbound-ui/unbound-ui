@@ -10,11 +10,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use unbound_gpu::{GpuError, MemoryKind, vk};
-use unbound_ui::{
-    AppConfig, AppContext, CustomViewportDesc, CustomViewportPass, Rect, Token, UiCanvas,
-    UnboundApp, Vec2, ViewportDeviceContext, ViewportId, ViewportMsaa, ViewportPassContext,
-    ViewportPassRegistrar, ViewportRenderPassDesc, run_app,
+use unbound_ui::desktop::ViewportPassRegistrar;
+use unbound_ui::gpu::{
+    CustomViewportPass, ViewportDeviceContext, ViewportPassContext, ViewportRenderPassDesc,
 };
+use unbound_ui::prelude::*;
+use unbound_ui::widgets::CustomViewportDesc;
+use unbound_ui::{app::ViewportId, gpu::ViewportMsaa};
 
 /// 示例自定义视口的稳定标识。
 const DEMO_VIEWPORT_ID: ViewportId = ViewportId::new(0x4558_0001);

@@ -58,9 +58,9 @@ use crate::dialogs::StandardModal;
 use crate::prompt_decisions::{
     PromptDecisionError, PromptDecisionRegistry, PromptDecisionStore, PromptSuppressionScope,
 };
-use crate::{
-    AnimationDemand, Edges, NodeId, PendingWidget, TextStyle, ViewBuilder, WidgetSpec, mix_key,
-};
+use crate::{AnimationDemand, Edges, PendingWidget, ViewBuilder, WidgetSpec, mix_key};
+use unbound_text::TextStyle;
+use unbound_world::NodeId;
 
 /// Default width of the right-docked Notification History drawer in logical pixels.
 pub const NOTICE_HOST_DEFAULT_DRAWER_WIDTH: f32 = 380.0;

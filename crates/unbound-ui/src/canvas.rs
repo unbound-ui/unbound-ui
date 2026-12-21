@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use unbound_app::prelude::CursorKind;
+use unbound_app::CursorKind;
 use unbound_app::{
     LoadingGateState, LoadingPlaceholder, LoadingTierPolicy, MotionPolicy, SKELETON_PERIOD,
     SkeletonDesc, SkeletonState,
@@ -1433,7 +1433,7 @@ impl<'a> UiCanvas<'a> {
             state.jump_to(value);
         } else if !self
             .motion_policy
-            .should_snap_for(crate::MotionCategory::Decorative, false)
+            .should_snap_for(unbound_app::MotionCategory::Decorative, false)
         {
             self.animation_requested = true;
             let _ =
@@ -1792,8 +1792,8 @@ mod animation_keepalive_tests {
         AnimatedIconDesc, ControlState, ProgressDesc, SpinnerDesc, WidgetOutput,
     };
 
-    use crate::app::{AppContext, UnboundApp};
     use crate::canvas::UiCanvas;
+    use crate::desktop::{AppContext, UnboundApp};
     use crate::text::TextSystem;
 
     #[test]

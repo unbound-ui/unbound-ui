@@ -853,7 +853,10 @@ fn full_bleed_scope_adorner_clamps_to_viewport_when_no_scroll_clip() {
 
     let drawn =
         collector.apply_self_focusable_scope_adorner_fallback(scope_id.as_focus_id(), true, 4.0);
-    assert!(drawn, "full-bleed self-focusable scope should draw fallback adorner");
+    assert!(
+        drawn,
+        "full-bleed self-focusable scope should draw fallback adorner"
+    );
 
     let span = collector
         .focus_adorner_span(scope_id.as_focus_id().raw())

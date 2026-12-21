@@ -15,7 +15,7 @@ use unbound_app::Locale;
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::{ThemeKind, Token};
-use unbound_ui::{
+use unbound_ui::widgets::{
     DAG_LANE_COLUMN_AUTO_MAX_WIDTH, DagInputNode, DagLayoutEngine, DagNodeGlyph, DagNodeId,
     DagSelectionMode, DagTableDensity, DagTableDesc, DagTableEvent, DagTableRow, DagTableState,
     EdgeStyle, InlineBadgeItem, InlineBadgeStripDesc, LaneColorSlot, RowEmphasis,
@@ -102,7 +102,7 @@ pub struct DagDemoEntry {
     /// 稳定逻辑节点标识。
     pub id: DagNodeId,
     /// 来自 `unbound-dag-layout` 的预计算行级泳道布局。
-    pub layout: unbound_ui::DagRowLayout,
+    pub layout: unbound_ui::widgets::DagRowLayout,
     /// 主列摘要文案（严格通用领域词汇）。
     pub summary: String,
     /// 负责流水线/团队名称。

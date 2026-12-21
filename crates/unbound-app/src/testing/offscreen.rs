@@ -262,7 +262,7 @@ pub struct OffscreenTestHarness<A: Application> {
     atlases: Arc<AtlasSet>,
     theme_driver: ThemeTransitionDriver,
     on_before_render: Option<BeforeRenderHookFn<A>>,
-    on_before_render_context: Option<crate::SingleWindowBeforeRenderContextHook<A>>,
+    on_before_render_context: Option<crate::window_runner::SingleWindowBeforeRenderContextHook<A>>,
     viewport_pass_factories: Vec<crate::window_host_core::RegisteredViewportPassFactory>,
     external_gpu_slots: FxHashMap<
         ExternalTextureHandle,

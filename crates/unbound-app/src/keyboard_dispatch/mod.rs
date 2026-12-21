@@ -46,8 +46,9 @@ pub use routing::{
 use crate::input_arbiter::InputArbiter;
 use crate::{
     AppEvent, AppKey, AppRuntime, Application, BubbleTrace, DirtyFlags, ImeUpdate, Modifiers,
-    Propagation, ScopeId, WidgetValue,
+    Propagation, WidgetValue,
 };
+use unbound_input::ScopeId;
 
 impl<A: Application> AppRuntime<A> {
     /// 查询当前窗口活跃的键盘按压激活会话（逐窗隔离）。
@@ -2653,7 +2654,10 @@ mod tests {
                     |ui| {
                         let _ = ui.button(
                             101,
-                            crate::ButtonDesc::new(Rect::new(0.0, 0.0, 80.0, 28.0), "A"),
+                            unbound_widgets::button::ButtonDesc::new(
+                                Rect::new(0.0, 0.0, 80.0, 28.0),
+                                "A",
+                            ),
                         );
                     },
                 );
@@ -2662,7 +2666,10 @@ mod tests {
                     |ui| {
                         let _ = ui.button(
                             201,
-                            crate::ButtonDesc::new(Rect::new(0.0, 0.0, 80.0, 28.0), "B"),
+                            unbound_widgets::button::ButtonDesc::new(
+                                Rect::new(0.0, 0.0, 80.0, 28.0),
+                                "B",
+                            ),
                         );
                     },
                 );

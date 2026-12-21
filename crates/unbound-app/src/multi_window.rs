@@ -64,8 +64,9 @@ use crate::window_host_core::{
 use crate::window_runner::TrayMenuWindowSurface;
 use crate::{
     AppKey, AppRuntime, Application, Bc7GpuOp, DirtyFlags, ExternalTextureOp, ImeUpdate,
-    ManagedExternalTextureOp, ThemeKind, TileAtlasOp, VideoSurfaceOp, WindowCommand,
+    ManagedExternalTextureOp, TileAtlasOp, VideoSurfaceOp, WindowCommand,
 };
+use unbound_theme::ThemeKind;
 
 pub use unbound_platform::window::{GhostPurpose, WindowLaunchToken};
 
@@ -3838,11 +3839,14 @@ impl<A: Application> MultiWindowCoordinator<A> {
     /// 一旦裁决取消并回滚，立即清理幽灵窗、HUD、帧快照与副窗半透明状态。
     pub fn tick_drag_watchdog(
         &mut self,
-        drag_coordinator: &mut crate::WorkspaceDragCoordinator,
-        input: crate::WatchdogTickInput,
-    ) -> crate::WatchdogVerdict {
+        drag_coordinator: &mut crate::workspace_drag::WorkspaceDragCoordinator,
+        input: crate::workspace_drag::WatchdogTickInput,
+    ) -> crate::workspace_drag::WatchdogVerdict {
         let verdict = drag_coordinator.tick_watchdog(input);
-        if matches!(verdict, crate::WatchdogVerdict::CancelAndRollback(_)) {
+        if matches!(
+            verdict,
+            crate::workspace_drag::WatchdogVerdict::CancelAndRollback(_)
+        ) {
             self.clear_drag_feedback_hud();
             let dimmed_ids: Vec<WindowId> = self.window_opacities.keys().copied().collect();
             for wid in dimmed_ids {
@@ -10189,7 +10193,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let mut committed_snapshot_key: Option<crate::SnapshotCacheKey> = None;
         let short_circuit_present =
             crate::should_short_circuit_identical_present(crate::PresentShortCircuitInput {
-                diff_identical: matches!(report.diff, crate::SceneDiff::Identical),
+                diff_identical: matches!(report.diff, unbound_widgets::diff::SceneDiff::Identical),
                 first_frame_presented: ctx.first_frame_presented,
                 swapchain_recreated_or_dirty: swapchain_recreated_this_frame || ctx.swapchain_dirty,
                 frame_dropped: ctx.frame_dropped,
@@ -10544,7 +10548,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                                 ctx.frame_dropped = false;
                                 let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
                                 let incremental_upload =
-                                    !matches!(report.diff, crate::SceneDiff::Whole);
+                                    !matches!(report.diff, unbound_widgets::diff::SceneDiff::Whole);
                                 ctx.runtime.finish_gpu_frame_telemetry(
                                     renderer,
                                     swapchain.estimated_vram_bytes(),
@@ -10916,8 +10920,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 ctx.runtime.inspector().devtools().active_panel
                     == unbound_devtools::DevToolsPanel::Performance
             });
-            let host_changed =
-                !matches!(report.diff, crate::SceneDiff::Identical) || report.aux_changed;
+            let host_changed = !matches!(report.diff, unbound_widgets::diff::SceneDiff::Identical)
+                || report.aux_changed;
             if is_perf_panel || host_changed {
                 surf.mark_dirty_throttled(Instant::now());
             }

@@ -36,7 +36,7 @@
 
 5. **`OverlayHost` 强类型锚点、公开 `LayerBand` 与失焦闭环（`#2527`，延续 ADR-0147）**：
    - 引入强类型 `MountedKey(u64)` 与 `OverlayAnchor`（`SelfKey` / `Mounted(MountedKey)`），并将 `OverlayManager::popover` 签名收口为接收 `OverlayAnchor`；新增 `unmounted_anchor_prune_count()` 用于观测未挂载锚点裁剪。
-   - 公开唯一五档层级枚举 `LayerBand`（`Flow` / `Chrome` / `Popup` / `Modal` / `TopMost`），提供 `layer_tier()`、`base_z()` 与 `from_z()` 与场景收集器及开发者工具单源对齐。
+   - 公开唯一五档层级枚举 `LayerBand`（`Flow` / `Chrome` / `Popup` / `Modal` / `TopMost`），提供 `layer_tier()`、`base_z()` 与 `from_z()` 与场景收集器及开发者工具单源对齐。**（2026-12-21 修订：见 [ADR-0164](0164-wave2-framework-usage-deepening.md) / `#2540`，`LayerBand` 浅薄包装已物理删除，统一回归 `unbound_abi::LayerTier` 单源并引入强类型 `LayerDepth` 取代 `RawNodeDesc::z_index(i32)` 与裸 `OUTLINE_Z_*`。）**
    - 新增 `blur_on_dismiss` 与 `with_blur_on_dismiss(bool)` 补齐浮层关闭时的自动失焦与焦点归还闭环。
    - 物理删除 `layer_contract.rs` 中未接线的五个草稿符号（`OwnerScope`、`OwnerScopeResolution`、`resolve_owner_scope`、`StageFocusScope`、`is_narrow_dismiss_exempt`）以及遗留槽位入口。
 

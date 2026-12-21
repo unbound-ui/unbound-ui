@@ -2389,9 +2389,21 @@ Win32 `CreateWindowExW` 扩展窗口样式位，指示操作系统不为该窗�
 
 `unbound-widgets::overlay` 定义的强类型浮层锚点枚举（详见 `ADR-0163`），区分相对自身定位（`SelfKey`）与锚定已挂载节点（`Mounted(MountedKey)`），在锚点失联裁剪时配合 `unmounted_anchor_prune_count()` 提供可观测计数。
 
-## `LayerBand`（公开五档浮层层级枚举）
+## `LayerDepth`（强类型层级深度）
 
-`unbound-widgets::layer_contract` 公开的五档语义层级枚举（`Flow` / `Chrome` / `Popup` / `Modal` / `TopMost`，详见 `ADR-0147`、`ADR-0163`），与底层 `LayerTier`、场景收集器及开发者工具分层视图保持单源映射。
+`unbound-abi::layer` 定义的强类型层级深度值对象（详见 `ADR-0164`），取代裸 `i32` 传入 `RawNodeDesc::z_index(LayerDepth)` 与裸 `OUTLINE_Z_*` 常量，且严禁提供 `raw(i32)` 逃生口。`LayerDepth::local(i8)` 用于卡片/画布等局部相对叠序并严格夹紧在 `Flow` 档区间内；`LayerDepth::tier(LayerTier, u8)` 与全局五档权威枚举 `unbound_abi::LayerTier` 及 `pack_layer_z` 单源对齐。原 `ADR-0163` 中引入的 `LayerBand` 浅薄包装已在 Wave 2 物理删除。
+
+## 域能力句柄（Domain Capability Handles）
+
+`unbound-app` 在 `AppContext` 与 `ViewBuilder` 上按真实变更接缝收敛的紧凑域句柄（`focus` / `scroll` / `assets` / `overlay` / `form` / `motion`，详见 `ADR-0164`）。域句柄收拢各自的状态与不变量，而不是机械转发；最高频构树原语仍直挂 `ViewBuilder` 以保持日常调用简洁性。
+
+## 键作用域（Key Scope / `with_key_scope`）
+
+`ViewBuilder` 提供的栈式哈希作用域原语（详见 `ADR-0164`），支持嵌套 `with_key_scope(scope_id, |vb| ...)` 与局部子键派生，将节点键唯一性不变量下沉进框架单点接缝，并配合 `MountedKey` 为浮层锚点提供可靠获取路径。
+
+## 代际受控同步（Revision-Controlled Sync）
+
+`FormBindingStore` 提供的读方向（模型 → 已挂载控件）受控表单同步机制（`BoundSyncState` / `SyncOutcome` / `sync_bound_value`，详见 `ADR-0164`）。仅在节点挂载且 `revision` 严格递增并伴随值变化时回写控件状态，未挂载时不预写基线且帧尾自动经 `retain_mounted_keys` 清理已卸载基线，从而消除业务层 `last_synced_*` 影子缓存并保护编辑态草稿。
 
 ## 统一输入路由仲裁管线（`InputRoutingPipeline`）
 

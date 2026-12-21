@@ -5,10 +5,11 @@ use std::sync::{Arc, Mutex};
 
 use unbound_app::prelude::*;
 use unbound_app::{AppRuntime, MANAGED_SCALE_OSD_KEY};
-use unbound_ui::{
-    AppConfig, AppContext, FacadeAppAdapter, Rect, RectAnchor, ScaleOsdConfig, ScaleOsdFrame,
-    ThemeKind, Token, UiCanvas, UnboundApp, Vec2,
-};
+use unbound_ui::app::{ScaleOsdConfig, ScaleOsdFrame};
+use unbound_ui::canvas::UiCanvas;
+use unbound_ui::desktop::{AppConfig, AppContext, FacadeAppAdapter, UnboundApp};
+use unbound_ui::math::{Rect, RectAnchor, Vec2};
+use unbound_ui::theme::{ThemeKind, Token};
 
 #[derive(Default)]
 struct SharedHookState {

@@ -480,9 +480,10 @@ mod tests {
     fn paste_quote_stripping_enter_blur_commit_and_tab_order() {
         use crate::{
             AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,
-            FocusCause, Modifiers, ViewBuilder,
+            Modifiers, ViewBuilder,
         };
         use unbound_abi::{Dim, RawNodeDesc};
+        use unbound_input::FocusCause;
         use unbound_math::Vec2;
         use unbound_widgets::PathPickerDesc;
 
@@ -717,9 +718,10 @@ mod tests {
     fn plain_text_input_blur_baseline_and_disabled_managed_picker_guard() {
         use crate::{
             AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,
-            FocusCause, Modifiers, ViewBuilder,
+            Modifiers, ViewBuilder,
         };
         use unbound_abi::{Dim, RawNodeDesc};
+        use unbound_input::FocusCause;
         use unbound_math::{Rect, Vec2};
         use unbound_widgets::{ButtonDesc, PathPickerDesc, TextInputDesc};
 

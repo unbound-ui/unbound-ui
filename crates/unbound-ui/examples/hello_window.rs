@@ -1,7 +1,7 @@
 //! 最小可编译桌面应用示例：演示默认 Mica 云母、跟随系统主题、正式自绘标题栏、
 //! 启动画面与点击主题切换。
 
-use unbound_ui::{AppConfig, AppContext, Rect, Token, UiCanvas, UnboundApp, Vec2, run_app};
+use unbound_ui::prelude::*;
 
 struct HelloApp {
     clicks: u32,

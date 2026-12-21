@@ -3,13 +3,13 @@
 
 use std::sync::Mutex;
 
-use unbound_ui::{
+use unbound_ui::text::{
     FieldMatch, PinyinConfig, PinyinMatch, PinyinMatcher, QueryCache, SearchCache, SearchConfig,
     SearchField, SearchMatcher, SearchOutcome, ShuangpinScheme, SpanColor, TextSpan, TextStyle,
-    Token, build_highlight_spans, char_ranges_to_byte_ranges, global_pinyin_config,
-    global_pinyin_epoch, global_shuangpin_scheme, set_global_pinyin_config,
-    set_global_shuangpin_scheme,
+    build_highlight_spans, char_ranges_to_byte_ranges, global_pinyin_config, global_pinyin_epoch,
+    global_shuangpin_scheme, set_global_pinyin_config, set_global_shuangpin_scheme,
 };
+use unbound_ui::theme::Token;
 
 static GLOBAL_PINYIN_LOCK: Mutex<()> = Mutex::new(());
 

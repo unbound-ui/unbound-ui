@@ -17,8 +17,9 @@ use unbound_input::FocusId;
 
 use crate::{
     A11yAction, A11yActions, AppKey, AppRuntime, Application, DevToolsUndockedFrame, DirtyFlags,
-    FocusCause, Inspector, Modifiers, ROOT, Role,
+    Inspector, Modifiers, ROOT, Role,
 };
+use unbound_input::FocusCause;
 
 pub(crate) use unbound_devtools::{
     DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID, DEVTOOLS_PANEL_FOCUS_ID, DEVTOOLS_SEARCH_FOCUS_ID,

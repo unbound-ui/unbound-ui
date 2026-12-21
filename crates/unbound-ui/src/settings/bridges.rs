@@ -690,7 +690,7 @@ mod tests {
         InMemoryDiagnosticsBridge, InMemoryMcpSettingsBridge, InMemoryShortcutsBridge,
         InMemorySystemIntegrationBridge,
     };
-    use crate::app::WakeHandle;
+    use crate::desktop::WakeHandle;
     use crate::settings::{InMemorySettingsPersistence, SettingsController, WriteUrgency};
 
     #[test]

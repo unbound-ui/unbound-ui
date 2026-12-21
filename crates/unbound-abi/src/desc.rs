@@ -346,11 +346,11 @@ pub const PORTAL_Z_BASE: i32 = 1000;
 
 /// Flow-band foreground Z offset for normal/hover layout-independent outlines (ADR-0084).
 /// Strictly above `ImageDesc`/`ExternalTextureDesc` (`z = 690`) so adjacent thumbnails never occlude outset outlines.
-pub const OUTLINE_Z_NORMAL: u16 = 692;
+pub const OUTLINE_Z_NORMAL: crate::layer::LayerDepth = crate::layer::LayerDepth::OUTLINE_NORMAL;
 /// Flow-band foreground Z offset for elevated/selected/focused outlines (ADR-0084).
-pub const OUTLINE_Z_ELEVATED: u16 = 696;
+pub const OUTLINE_Z_ELEVATED: crate::layer::LayerDepth = crate::layer::LayerDepth::OUTLINE_ELEVATED;
 /// Upper bound of the Flow-band outline sub-band, strictly below controls (+700..=720) and scrollbars (+740).
-pub const OUTLINE_Z_MAX: u16 = 699;
+pub const OUTLINE_Z_MAX: crate::layer::LayerDepth = crate::layer::LayerDepth::OUTLINE_MAX;
 
 bitflags_like! {
     /// 节点标志位。保留为 `u32` 以维持 POD 特性并降低跨 C-ABI 边界传输开销。
@@ -931,7 +931,7 @@ impl RawNodeDesc {
     #[must_use]
     pub fn outline_elevated(mut self, elevated: bool) -> Self {
         self.outline_z_offset = if elevated {
-            OUTLINE_Z_ELEVATED - OUTLINE_Z_NORMAL
+            OUTLINE_Z_ELEVATED.as_u16_clamped() - OUTLINE_Z_NORMAL.as_u16_clamped()
         } else {
             0
         };
@@ -957,32 +957,31 @@ impl RawNodeDesc {
     #[inline]
     #[must_use]
     pub const fn resolved_outline_z_offset(&self) -> u16 {
+        let normal = OUTLINE_Z_NORMAL.as_u16_clamped();
+        let elevated = OUTLINE_Z_ELEVATED.as_u16_clamped();
+        let max = OUTLINE_Z_MAX.as_u16_clamped();
         let base = if self.outline_z_offset == 0 {
-            OUTLINE_Z_NORMAL
-        } else if self.outline_z_offset >= OUTLINE_Z_NORMAL {
+            normal
+        } else if self.outline_z_offset >= normal {
             self.outline_z_offset
         } else {
-            let min_elevated_delta = OUTLINE_Z_ELEVATED - OUTLINE_Z_NORMAL;
+            let min_elevated_delta = elevated - normal;
             let delta = if self.outline_z_offset < min_elevated_delta {
                 min_elevated_delta
             } else {
                 self.outline_z_offset
             };
-            OUTLINE_Z_NORMAL.saturating_add(delta)
+            normal.saturating_add(delta)
         };
-        if base > OUTLINE_Z_MAX {
-            OUTLINE_Z_MAX
-        } else {
-            base
-        }
+        if base > max { max } else { base }
     }
 
-    /// 设置绘制层级（>= [`PORTAL_Z_BASE`] 时按 Portal 层抬升表面与命中区域深度）。
+    /// 设置绘制层级（强类型 [`crate::layer::LayerDepth`]；>= [`PORTAL_Z_BASE`] 时按 Portal 层抬升表面与命中区域深度）。
     ///
     /// 仅影响绘制/拾取，**不**声明事件边界；浮层根另用 [`Self::portal_root`] 标记。
     #[must_use]
-    pub fn z_index(mut self, z: i32) -> Self {
-        self.z_index = z;
+    pub fn z_index(mut self, z: crate::layer::LayerDepth) -> Self {
+        self.z_index = z.as_i32();
         self
     }
 
@@ -1423,7 +1422,10 @@ mod tests {
         assert_eq!(default_node.outline_offset, 0.0);
         assert_eq!(default_node.outline_z_offset, 0);
         assert_eq!(default_node.resolved_outline_color(), FillColor::NONE);
-        assert_eq!(default_node.resolved_outline_z_offset(), OUTLINE_Z_NORMAL);
+        assert_eq!(
+            default_node.resolved_outline_z_offset(),
+            OUTLINE_Z_NORMAL.as_u16_clamped()
+        );
 
         let rgba_outline = RawNodeDesc::container()
             .outline_rgba([0, 120, 212, 255], 2.0)
@@ -1436,13 +1438,19 @@ mod tests {
         );
         assert_eq!(rgba_outline.outline_width, 2.0);
         assert_eq!(rgba_outline.outline_offset, 1.5);
-        assert_eq!(rgba_outline.resolved_outline_z_offset(), OUTLINE_Z_ELEVATED);
+        assert_eq!(
+            rgba_outline.resolved_outline_z_offset(),
+            OUTLINE_Z_ELEVATED.as_u16_clamped()
+        );
 
         let token_outline = rgba_outline.outline(19u32, 3.0).outline_elevated(false);
         assert!(!token_outline.has(NodeFlags::OUTLINE_RGBA));
         assert_eq!(token_outline.resolved_outline_color(), FillColor::Token(19));
         assert_eq!(token_outline.outline_width, 3.0);
-        assert_eq!(token_outline.resolved_outline_z_offset(), OUTLINE_Z_NORMAL);
+        assert_eq!(
+            token_outline.resolved_outline_z_offset(),
+            OUTLINE_Z_NORMAL.as_u16_clamped()
+        );
 
         let color_val = RawNodeDesc::container()
             .outline_color_value(FillColor::from_rgba(10, 20, 30, 255), 1.0);
@@ -1455,14 +1463,20 @@ mod tests {
             outline_z_offset: 999,
             ..RawNodeDesc::default()
         };
-        assert_eq!(clamped.resolved_outline_z_offset(), OUTLINE_Z_MAX);
+        assert_eq!(
+            clamped.resolved_outline_z_offset(),
+            OUTLINE_Z_MAX.as_u16_clamped()
+        );
         const {
             assert!(
-                OUTLINE_Z_NORMAL > 690,
+                OUTLINE_Z_NORMAL.as_u16_clamped() > 690,
                 "outlines must paint above ImageDesc/ExternalTextureDesc z=690"
             );
-            assert!(OUTLINE_Z_ELEVATED > OUTLINE_Z_NORMAL);
-            assert!(OUTLINE_Z_ELEVATED <= OUTLINE_Z_MAX && OUTLINE_Z_MAX < 700);
+            assert!(OUTLINE_Z_ELEVATED.as_u16_clamped() > OUTLINE_Z_NORMAL.as_u16_clamped());
+            assert!(
+                OUTLINE_Z_ELEVATED.as_u16_clamped() <= OUTLINE_Z_MAX.as_u16_clamped()
+                    && OUTLINE_Z_MAX.as_u16_clamped() < 700
+            );
         }
     }
 }

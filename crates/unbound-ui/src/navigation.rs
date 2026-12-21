@@ -11,7 +11,6 @@ use std::time::Instant;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::ControlState;
 
-pub use unbound_app::prelude::{CommandId, KeyChord};
 pub use unbound_app::{
     CategoryMotionPolicy, ContentPageSpec, ContentTransitionHostDesc, ContentTransitionHostState,
     ContentTransitionSyncResult, DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS,
@@ -26,6 +25,7 @@ pub use unbound_app::{
     SkeletonPresetWidget, SkeletonState, SpinnerDesc, SpinnerState, SpinnerWidget, TransitionMode,
     infer_horizontal_transition, infer_navigation_transition, infer_vertical_transition,
 };
+pub use unbound_app::{CommandId, KeyChord};
 pub use unbound_widgets::PersistKey;
 pub use unbound_widgets::navigation_view::{
     DEFAULT_NAVIGATION_VIEW_REORDER_PERSIST_KEY, NAVIGATION_VIEW_SETTINGS_ID,

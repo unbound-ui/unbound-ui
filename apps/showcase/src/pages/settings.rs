@@ -773,7 +773,7 @@ pub fn apply_settings_event_to_showcase(
         .handle_settings_event(event, WriteUrgency::Discrete);
     {
         let (store, view_state, _) = state.settings_controller.parts_mut();
-        let _ = unbound_ui::handle_settings_reset_event(
+        let _ = unbound_ui::reset::handle_settings_reset_event(
             &mut state.reset_bridge,
             event,
             store,
@@ -1008,7 +1008,7 @@ pub fn handle_settings_click(
     // 路由统一重置与清理事件至纯内存演示桥接器。
     {
         let (store, view_state, _) = state.settings_controller.parts_mut();
-        if unbound_ui::handle_settings_reset_event(
+        if unbound_ui::reset::handle_settings_reset_event(
             &mut state.reset_bridge,
             &event,
             store,
