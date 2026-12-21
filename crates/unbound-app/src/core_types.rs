@@ -1769,8 +1769,6 @@ impl AppEventSender {
     }
 }
 
-/// 复用 `unbound-platform` 统一的跨平台剪贴板接口与内存实现（消除重复定义）。
-
 /// 标签页命中目标（同时携带逻辑索引与稳定 `TabItem::id`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TabHitTarget {

@@ -5,8 +5,6 @@
 
 use unbound_gpu::atlas::{AtlasKind, AtlasUpload};
 use unbound_math::{Rect, Vec2};
-use unbound_text::{AtlasUpdate, GlyphCache, GlyphQuad, TextEngine, TextStyle};
-
 pub use unbound_text::*;
 
 /// 面向应用层的开箱即用文本塑形器与字形缓存。

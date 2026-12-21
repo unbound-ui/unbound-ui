@@ -1433,7 +1433,7 @@ impl<'a> UiCanvas<'a> {
             state.jump_to(value);
         } else if !self
             .motion_policy
-            .should_snap_for(crate::MotionCategory::Decorative, false)
+            .should_snap_for(unbound_app::MotionCategory::Decorative, false)
         {
             self.animation_requested = true;
             let _ =

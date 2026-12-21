@@ -606,8 +606,21 @@ pub(crate) use runtime::{ActiveContextMenu, ActiveContextMenuItemMeta, ActiveCon
 use runtime::build_vram_readback_request_for_resource;
 #[cfg(test)]
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType};
-#[cfg(test)]
-use unbound_input::{CursorKind, PointerButton};
+pub use unbound_gpu::{
+    CompareColorMap, CompareDiffOp, CompareDiffParams, CompareMode, ExternalTextureAddressMode,
+    ExternalTextureFilter, ExternalTextureFormat, GpuCompareDiffParams, HdrAlphaMode,
+    HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode, HdrToneMapOp,
+    IMAGE_FLAG_COMPARE_DIFF, ManagedExternalTextureDesc, TextureAddressMode,
+    evaluate_compare_texels,
+};
+pub use unbound_input::commands::builtin_contexts;
+pub use unbound_input::{
+    CursorKind, F6Result, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope,
+    FocusTrapLevel, FocusVisualPolicy, FocusVisualState, KeyChord, PlatformKey, PointerButton,
+    PointerEvent, RovingKey, RovingPolicy, ScopeId, TabNavigationMode, TextInputMode,
+    builtin_commands,
+};
+pub use window_runner::ViewportPassFactory;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
