@@ -949,8 +949,8 @@ use unbound_text::GlyphQuad;
 
 pub use scene_collector::{
     ContainerCornerGuard, ContainerCornerScope, LayerTierOverflowRecord, OverlaySurface,
-    OverlaySurfaceAuditRecord, SceneCollector, WidgetHarness, WidgetOutput,
-    build_focus_adorner_primitives, build_focus_adorner_primitives_from_theme,
+    OverlaySurfaceAuditRecord, RedactionConfig, RedactionMode, SceneCollector, WidgetHarness,
+    WidgetOutput, build_focus_adorner_primitives, build_focus_adorner_primitives_from_theme,
     build_focus_adorner_primitives_with_metrics, intersect_clip_nodes, transform_clip_node,
 };
 
@@ -1630,11 +1630,13 @@ pub use segmented::{
 };
 pub use select::{SelectDesc, SelectState, SelectWidget, emit_select};
 pub use skeleton::{
-    DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS, LOADING_ENTRANCE_OFFSET_Y,
-    LoadingGateConfig, LoadingGatePhase, LoadingGateState, LoadingPlaceholder, LoadingRevealMode,
-    LoadingTier, LoadingTierPolicy, LoadingVisualStrategy, SKELETON_ACTIVE_DUTY,
-    SKELETON_DEFAULT_WAVE_SPAN_PX, SKELETON_PERIOD, SKELETON_SHIMMER, SKELETON_SHIMMER_BAND_PX,
-    SKELETON_SHIMMER_EXPONENT, SkeletonBlockSpec, SkeletonDesc, SkeletonPreset, SkeletonState,
+    ColumnSkeletonHint, DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS,
+    LOADING_ENTRANCE_OFFSET_Y, LoadingGateConfig, LoadingGatePhase, LoadingGateState,
+    LoadingPlaceholder, LoadingRevealMode, LoadingTier, LoadingTierPolicy, LoadingVisualStrategy,
+    SKELETON_ACTIVE_DUTY, SKELETON_DEFAULT_WAVE_SPAN_PX, SKELETON_PERIOD, SKELETON_SHIMMER,
+    SKELETON_SHIMMER_BAND_PX, SKELETON_SHIMMER_EXPONENT, SkeletonBlockSpec, SkeletonColumnSpec,
+    SkeletonContract, SkeletonDerivable, SkeletonDesc, SkeletonPreset, SkeletonState,
+    SkeletonViewport,
 };
 pub use slider::{Orientation, SliderDesc, SliderOrientation, SliderTokens};
 pub use soft_wrap::{
@@ -2046,7 +2048,7 @@ pub use corner_preview::{
 pub use live_motion::{
     ALL_LIVE_MOTION_RENDERERS, LiveMotionClock, LiveMotionFallbackPalette, LiveMotionFrameSchedule,
     LiveMotionLayerCache, LiveMotionRenderContext, LiveMotionRenderer,
-    resolve_live_motion_renderer,
+    build_live_motion_push_constants, resolve_live_motion_renderer,
 };
 pub use settings_card::{
     SETTINGS_CARD_CHEVRON_BUTTON_SIZE, SETTINGS_CARD_CHEVRON_SIZE, SETTINGS_CARD_COMPACT_HEIGHT,

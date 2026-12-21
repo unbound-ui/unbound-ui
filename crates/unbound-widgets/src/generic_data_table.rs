@@ -1444,6 +1444,39 @@ impl DropTarget for DataTableDropTarget {
     }
 }
 
+impl crate::skeleton::SkeletonDerivable for GenericDataTableDesc {
+    fn derive_skeleton(
+        &self,
+        viewport: crate::skeleton::SkeletonViewport,
+    ) -> crate::skeleton::SkeletonPreset {
+        let columns = self
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(idx, col)| {
+                let hint = if idx == 0 {
+                    crate::skeleton::ColumnSkeletonHint::IconAndLabel
+                } else {
+                    crate::skeleton::ColumnSkeletonHint::TextLeft
+                };
+                crate::skeleton::SkeletonColumnSpec::new(col.width, hint)
+            })
+            .collect();
+        let row_height = viewport
+            .row_height_override
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(self.row_height);
+        crate::skeleton::SkeletonPreset::Table {
+            columns,
+            header_height: 32.0,
+            row_height,
+            leading_checkbox_width: 0.0,
+            show_header: viewport.show_header.unwrap_or(true),
+            gap: 0.0,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

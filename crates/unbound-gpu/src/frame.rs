@@ -702,6 +702,10 @@ pub struct Renderer {
     pub stats: FrameStats,
     /// 应用内亚克力背景模糊与零拷贝外部纹理模糊子管线。
     backdrop_blur: BackdropBlurPipeline,
+    /// 实时动效（LiveMotion）全屏程序化 Vulkan 渲染管线（懒编译、零描述符集）。
+    live_motion_pipeline: crate::live_motion::LiveMotionPipeline,
+    /// 当前帧启用的实时动效 Push Constants（`None` 时跳过全屏三角形 Pass）。
+    live_motion: Option<crate::live_motion::LiveMotionPushConstants>,
     /// 用于暂存场景字节的复用缓冲区（跨帧保留容量，仅清空内容以实现每帧零分配）。
     staging_bytes: Vec<u8>,
     /// 跨帧复用的暂存字节区间列表。
@@ -1365,6 +1369,8 @@ impl Renderer {
             frame_index: 0,
             stats: FrameStats::default(),
             backdrop_blur: BackdropBlurPipeline::new(),
+            live_motion_pipeline: crate::live_motion::LiveMotionPipeline::new(),
+            live_motion: None,
             staging_bytes: Vec::new(),
             staging_spans: Vec::new(),
             staging_patches: Vec::new(),
@@ -4034,6 +4040,45 @@ impl Renderer {
 
         let mut last_graphics_event_id: Option<u32> = None;
 
+        if let Some(mut lm_pc) = self.live_motion
+            && lm_pc.opacity > 0.001
+        {
+            let (lm_w, lm_h) = self
+                .external_color
+                .map_or_else(|| self.size(), |(_, _, w, h)| (w, h));
+            let lm_extent = vk::Extent2D {
+                width: lm_w,
+                height: lm_h,
+            };
+            if lm_extent.width > 0 && lm_extent.height > 0 {
+                if lm_pc.resolution[0] <= 0.0 || lm_pc.resolution[1] <= 0.0 {
+                    lm_pc.resolution = [lm_extent.width as f32, lm_extent.height as f32];
+                }
+                // SAFETY: 管线仅在格式/MRT 变更时重建，单线程渲染主循环无并发借用。
+                unsafe {
+                    self.live_motion_pipeline.ensure_pipeline(
+                        &self.gpu,
+                        self.gpu.pipeline_cache(),
+                        active_format,
+                        crate::pipeline::DEPTH_FORMAT,
+                        has_glyph_weight,
+                    )?;
+                }
+                let clear_first = !color_cleared;
+                self.begin_rendering(cmd, frame_slot, clear_first)?;
+                // SAFETY: 处于活跃动态渲染 Pass 内，且管线已按当前格式完成准备。
+                unsafe {
+                    self.live_motion_pipeline
+                        .record(&self.gpu, cmd, lm_extent, &lm_pc);
+                }
+                self.end_rendering(cmd);
+                color_cleared = true;
+                if canvas_count > 0 || ui_count > 0 || !scene.backdrops.is_empty() {
+                    self.record_pass_reuse_barrier(cmd);
+                }
+            }
+        }
+
         if canvas_count > 0 {
             let canvas_camera = scene.canvas_camera.unwrap_or(scene.camera);
             let canvas_prefix = (PassLayer::Canvas as u64) << 56;
@@ -5170,6 +5215,20 @@ impl Renderer {
     #[must_use]
     pub const fn last_frame_kawase_pyramid_count(&self) -> u32 {
         self.backdrop_blur.last_frame_kawase_pyramid_count()
+    }
+
+    /// 配置当前帧启用的实时动效（LiveMotion）全屏程序化 Vulkan 片元着色器参数。
+    ///
+    /// 传入 `None` 时跳过全屏三角形 Pass；非 `None` 且 `opacity > 0.001` 时在主通道
+    /// 清屏后、Canvas / UI 之前提交零顶点缓冲、零描述符集绘制。
+    pub fn set_live_motion(&mut self, pc: Option<crate::live_motion::LiveMotionPushConstants>) {
+        self.live_motion = pc;
+    }
+
+    /// 返回当前帧配置的实时动效 Push Constants。
+    #[must_use]
+    pub const fn live_motion(&self) -> Option<crate::live_motion::LiveMotionPushConstants> {
+        self.live_motion
     }
 
     /// 为每个请求执行背景虚化链：采样、模糊、两 Pass 精确预乘合成。
@@ -11352,6 +11411,7 @@ impl Renderer {
                 target.destroy(&this.gpu);
             }
             this.backdrop_blur.destroy_blur_targets(&this.gpu);
+            this.live_motion_pipeline.destroy(&this.gpu);
             if let Some(buf) = &this.opaque_lut_buffer {
                 this.gpu.destroy_buffer(buf);
             }

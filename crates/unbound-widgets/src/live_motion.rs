@@ -1316,6 +1316,72 @@ impl LiveMotionLayerCache {
     }
 }
 
+/// 将 [`LiveMotionSettings`]、时钟相位与主题参数编码为 48 字节 Vulkan [`unbound_gpu::LiveMotionPushConstants`]。
+///
+/// 供主窗口渲染管线直接提交全屏程序化片元着色器 Pass（零顶点缓冲、零描述符集、零每帧缓冲分配）。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn build_live_motion_push_constants(
+    resolution: [f32; 2],
+    phase_secs: f32,
+    opacity: f32,
+    scrim: f32,
+    theme_kind: ThemeKind,
+    accent_rgba: [u8; 4],
+    settings: &LiveMotionSettings,
+    reduced_motion: bool,
+) -> unbound_gpu::LiveMotionPushConstants {
+    let preset_id =
+        unbound_gpu::LiveMotionPushConstants::preset_index(settings.normalized_preset_id());
+    let density_level = match settings.density {
+        unbound_theme::LiveMotionDensity::Simple => 0,
+        unbound_theme::LiveMotionDensity::Medium => 1,
+        unbound_theme::LiveMotionDensity::Dense => 2,
+        unbound_theme::LiveMotionDensity::UltraDense => 3,
+    };
+    let color_tone = match settings.color_tone {
+        LiveMotionColorTone::MutedAccent => 0,
+        LiveMotionColorTone::EditorialDual => 1,
+        LiveMotionColorTone::SwissMono => 2,
+    };
+    let mut flags = 0u32;
+    if matches!(theme_kind, ThemeKind::Dark | ThemeKind::HighContrast) {
+        flags |= unbound_gpu::LIVE_MOTION_FLAG_DARK;
+    }
+    if theme_kind == ThemeKind::HighContrast {
+        flags |= unbound_gpu::LIVE_MOTION_FLAG_HIGH_CONTRAST;
+    }
+    if settings.effective_dimension() == LiveMotionDimension::Dim3D {
+        flags |= unbound_gpu::LIVE_MOTION_FLAG_3D;
+        if settings.effective_rotate_3d() {
+            flags |= unbound_gpu::LIVE_MOTION_FLAG_ROTATE_3D;
+        }
+    }
+    if settings.sync_accent_color {
+        flags |= unbound_gpu::LIVE_MOTION_FLAG_SYNC_ACCENT;
+    }
+    let phase = if reduced_motion || !phase_secs.is_finite() {
+        0.0
+    } else {
+        phase_secs
+    };
+    unbound_gpu::LiveMotionPushConstants {
+        resolution: [resolution[0].max(1.0), resolution[1].max(1.0)],
+        phase,
+        opacity: opacity.clamp(0.0, 1.0),
+        scrim: scrim.clamp(0.0, 1.0),
+        preset_id,
+        density_level,
+        color_tone,
+        accent_rgb: [
+            f32::from(accent_rgba[0]) / 255.0,
+            f32::from(accent_rgba[1]) / 255.0,
+            f32::from(accent_rgba[2]) / 255.0,
+        ],
+        flags,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

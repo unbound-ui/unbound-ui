@@ -7,7 +7,7 @@ use unbound_app::{AlertDialogAction, AlertFocus, StandardAlertDialog, ViewBuilde
 use unbound_gpu::data::{
     BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
 };
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{CursorKind, HitLayer, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_settings_core::SettingsStore;
 use unbound_theme::Token;
@@ -152,7 +152,7 @@ impl UiWidget for HexColorSwatchWidget {
         primitives.push(selection);
 
         let hit = (!control.disabled).then(|| {
-            HitRegion::new(node, 1, u32::from(z), rect)
+            HitRegion::new(node, HitLayer::Flow, u32::from(z), rect)
                 .with_shape(Shape::Rounded {
                     radii: [radius; 4],
                     corner_n: 2.0,
@@ -351,7 +351,7 @@ impl<W: UiWidget> UiWidget for DisabledAwareWidget<W> {
                     .max()
                     .unwrap_or(0);
                 out.hit = Some(
-                    HitRegion::new(node, 1, z, rect)
+                    HitRegion::new(node, HitLayer::Flow, z, rect)
                         .with_shape(Shape::Rect)
                         .with_cursor(CursorKind::Default),
                 );

@@ -16,7 +16,7 @@ use accesskit::Role;
 use unbound_a11y::{A11yNode, Semantics};
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, ImeUpdate,
-    InputArbiter, InputArbiterSnapshot, Modifiers, ScrollViewConfig, ViewBuilder,
+    InputArbiter, Modifiers, ScrollViewConfig, ViewBuilder, build_key_routing_snapshot,
 };
 use unbound_devtools::DevToolsDockSide;
 use unbound_input::{
@@ -497,15 +497,20 @@ fn text_input_password_box_and_composite_edit_mode_protection() {
     assert_eq!(rt.application().commands.len(), 1);
 
     // 验证 InputArbiter 十级统一路由管线确定性全序（EngineTransient > ModalTrap > ImeCapture > OverlaySession > WidgetCommand > FocusedControl > ScopeCapture > NavOrRoving > ShortcutScope > AppFallback）。
-    let ime_snap = InputArbiterSnapshot {
-        ime_preedit_active: true,
-        text_input_active: true,
-        has_focused_node: true,
-        escape_dismissible_overlay: true,
-        shortcuts_active: true,
-        ..InputArbiterSnapshot::default()
-    };
-    let routing_snap = ime_snap.to_routing_snapshot(AppKey::Escape, Modifiers::default());
+    let routing_snap = build_key_routing_snapshot(
+        false,
+        false,
+        false,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        true,
+        AppKey::Escape,
+        Modifiers::default(),
+    );
     assert_eq!(
         InputArbiter::plan_key(&routing_snap, AppKey::Escape, Modifiers::default()).primary,
         unbound_input::InputRoutingStage::ImeCapture

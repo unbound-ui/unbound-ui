@@ -24,6 +24,7 @@ mod overlay_escape_system;
 mod overlay_scroll_and_search_box;
 mod pointer_shortcut_and_tab_middle_close;
 mod presence_and_dynamic_split;
+mod redaction_scope_runtime;
 mod runtime_subsystems;
 mod scale_osd_runtime;
 mod scroll_persistence;

@@ -5,8 +5,8 @@ use unbound_app::{
     ViewBuilder,
 };
 use unbound_input::{
-    InputRoutingDecision, InputRoutingPipeline, InputRoutingSnapshot, InputRoutingStage,
-    RoutedKeyKind,
+    InputRoutingPipeline, InputRoutingSnapshot, InputRoutingStage, RoutedKeyKind,
+    WheelBoundaryPolicy, WheelRoutingSnapshot, WheelRoutingStage,
 };
 use unbound_math::Vec2;
 use unbound_widgets::TextInputDesc;
@@ -47,6 +47,8 @@ fn ten_stage_routing_pipeline_enforces_strict_precedence() {
     };
     let transient_plan = InputRoutingPipeline::plan(&all_active, RoutedKeyKind::Escape);
     assert_eq!(transient_plan.primary, InputRoutingStage::EngineTransient);
+    assert!(transient_plan.allows_stage(InputRoutingStage::EngineTransient));
+    assert!(!transient_plan.allows_stage(InputRoutingStage::ModalTrap));
     assert!(transient_plan.blocks_app_fallback);
     assert!(transient_plan.blocks_text_fallback);
 
@@ -55,14 +57,9 @@ fn ten_stage_routing_pipeline_enforces_strict_precedence() {
         engine_transient_active: false,
         ..all_active
     };
-    assert_eq!(
-        InputRoutingPipeline::plan(&modal_top, RoutedKeyKind::Tab).primary,
-        InputRoutingStage::ModalTrap
-    );
-    assert_eq!(
-        InputRoutingPipeline::arbitrate(&modal_top, RoutedKeyKind::Tab),
-        InputRoutingDecision::ModalTrap
-    );
+    let modal_tab = InputRoutingPipeline::plan(&modal_top, RoutedKeyKind::Tab);
+    assert_eq!(modal_tab.primary, InputRoutingStage::ModalTrap);
+    assert!(!modal_tab.allows_stage(InputRoutingStage::OverlaySession));
     assert_eq!(
         InputRoutingPipeline::plan(&modal_top, RoutedKeyKind::Escape).primary,
         InputRoutingStage::ModalTrap
@@ -91,10 +88,9 @@ fn ten_stage_routing_pipeline_enforces_strict_precedence() {
         InputRoutingPipeline::plan(&overlay_only, RoutedKeyKind::Tab).primary,
         InputRoutingStage::OverlaySession
     );
-    assert_eq!(
-        InputRoutingPipeline::arbitrate(&overlay_only, RoutedKeyKind::Escape),
-        InputRoutingDecision::OverlayLayer
-    );
+    let overlay_esc = InputRoutingPipeline::plan(&overlay_only, RoutedKeyKind::Escape);
+    assert_eq!(overlay_esc.primary, InputRoutingStage::OverlaySession);
+    assert!(!overlay_esc.allows_stage(InputRoutingStage::FocusedControl));
 
     // 第 5–10 级：WidgetCommand / FocusedControl / ScopeCapture / NavOrRoving / ShortcutScope / AppFallback 全序矩阵。
     let text_focus = InputRoutingSnapshot {
@@ -105,7 +101,7 @@ fn ten_stage_routing_pipeline_enforces_strict_precedence() {
     };
     let blocked_chord = InputRoutingPipeline::plan(&text_focus, RoutedKeyKind::ShortcutChord);
     assert_eq!(blocked_chord.primary, InputRoutingStage::FocusedControl);
-    assert!(!blocked_chord.blocks_app_fallback);
+    assert!(!blocked_chord.allows_stage(InputRoutingStage::ShortcutScope));
     assert!(blocked_chord.blocks_text_fallback);
 
     let exempt = InputRoutingSnapshot {
@@ -147,6 +143,33 @@ fn ten_stage_routing_pipeline_enforces_strict_precedence() {
     assert!(!InputRoutingPipeline::should_deliver_text_to_app_fallback(
         true
     ));
+
+    // plan_wheel 严格优先级（Q3=A）：遮挡先于 CONSUME_WHEEL，Ctrl+滚轮跳过 ScrollTarget，边界仅 Contain 或模态硬停。
+    let wheel_occluded = InputRoutingPipeline::plan_wheel(&WheelRoutingSnapshot {
+        top_hit_has_wheel_policy: true,
+        top_hit_occluded: true,
+        ctrl_held: true,
+        ctrl_wheel_zoom_enabled: true,
+        has_vertical_delta: true,
+        ..WheelRoutingSnapshot::default()
+    });
+    assert!(!wheel_occluded.allow_top_hit_policy);
+    assert!(!wheel_occluded.allows_stage(WheelRoutingStage::ScrollTarget));
+    assert!(wheel_occluded.allow_ui_scale_fallback);
+
+    let wheel_overlay_blocked = InputRoutingPipeline::plan_wheel(&WheelRoutingSnapshot {
+        overlay_blocks_wheel: true,
+        top_hit_has_wheel_policy: true,
+        ctrl_held: true,
+        ctrl_wheel_zoom_enabled: true,
+        has_vertical_delta: true,
+        ..WheelRoutingSnapshot::default()
+    });
+    assert!(!wheel_overlay_blocked.allow_top_hit_policy);
+    assert!(!wheel_overlay_blocked.allow_ui_scale_fallback);
+    assert!(!WheelBoundaryPolicy::new(false, false).should_hard_stop());
+    assert!(WheelBoundaryPolicy::new(true, false).should_hard_stop());
+    assert!(WheelBoundaryPolicy::new(false, true).should_hard_stop());
 
     // 与 AppKey/Modifiers 分类桥接一致。
     let bare = Modifiers::default();
