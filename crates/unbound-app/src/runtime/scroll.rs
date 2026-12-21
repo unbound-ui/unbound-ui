@@ -77,7 +77,7 @@ impl ScrollTarget {
 
     /// 命中层编码。
     #[inline]
-    pub(crate) fn layer(&self) -> u8 {
+    pub(crate) fn layer(&self) -> unbound_input::HitLayer {
         match self {
             Self::Physical(area) => area.layer,
             Self::Logical(area) => area.layer,

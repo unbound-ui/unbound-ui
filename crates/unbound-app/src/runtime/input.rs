@@ -1305,11 +1305,10 @@ impl<A: Application> AppRuntime<A> {
                 self.mark(dirty);
                 return dirty;
             }
-            let custom_viewport_claimed = self.router.pick(pos).is_some_and(|hit| {
-                self.custom_viewport_nodes
-                    .get(&hit.node)
-                    .is_some_and(|policy| policy.interactive && policy.suppress_middle_auto_scroll)
-            });
+            let custom_viewport_claimed = self
+                .router
+                .pick(pos)
+                .is_some_and(unbound_input::HitRegion::suppresses_middle_auto_scroll);
             if !middle_shortcut_claimed && !custom_viewport_claimed {
                 if let Some((area, axes)) = self.find_auto_scroll_target(pos) {
                     let _ = self.router.cancel();
@@ -1738,11 +1737,14 @@ impl<A: Application> AppRuntime<A> {
             scroll_dirty = scroll_dirty.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
         let mut pre_dispatched_wheel_node: Option<u64> = None;
-        let wheel_top_hit_node = if exploded_wheel_resolved {
-            self.router.pick_resolved(pos).map(|hit| hit.node)
+        let wheel_top_hit = if exploded_wheel_resolved {
+            self.router
+                .pick_resolved(pos)
+                .map(|hit| (hit.node, hit.policy))
         } else {
-            self.router.pick(pos).map(|hit| hit.node)
+            self.router.pick(pos).map(|hit| (hit.node, hit.policy))
         };
+        let wheel_top_hit_node = wheel_top_hit.map(|(node, _)| node);
         let overlay_blocks_wheel_early = self.window_content_overlay.blocks_workspace_wheel(pos);
         let wheel_arbiter = crate::input_arbiter::PointerArbiterSnapshot {
             hotkey_recording: self.is_hotkey_recording(),
@@ -1788,29 +1790,30 @@ impl<A: Application> AppRuntime<A> {
             }
             crate::input_arbiter::PointerArbitrationDecision::NormalDispatch => {}
         }
-        if let Some(hit_node) = wheel_top_hit_node {
-            if let Some(policy) = self.custom_viewport_nodes.get(&hit_node).copied() {
-                if policy.interactive {
-                    self.ctx.scroll_consumed = Vec2::ZERO;
-                    self.ctx.event_target = Some(hit_node);
-                    let outcome = self.dispatch_outcome(AppEvent::Wheel {
-                        pos,
-                        delta,
-                        target: Some(hit_node),
-                    });
-                    self.ctx.event_target = None;
-                    scroll_dirty = scroll_dirty.merge(outcome.dirty);
-                    let stopped_or_consumed = policy.consume_wheel
-                        || outcome.propagation == Propagation::Stop
-                        || self.ctx.scroll_consumed.length() > 0.01;
-                    if stopped_or_consumed {
-                        if scroll_dirty != DirtyFlags::NONE {
-                            self.mark(scroll_dirty);
-                        }
-                        return (scroll_dirty, true);
+        if let Some((hit_node, hit_policy)) = wheel_top_hit {
+            let consume_wheel = hit_policy.contains(unbound_input::HitPolicyFlags::CONSUME_WHEEL);
+            if consume_wheel
+                || hit_policy.contains(unbound_input::HitPolicyFlags::PRE_DISPATCH_WHEEL)
+            {
+                self.ctx.scroll_consumed = Vec2::ZERO;
+                self.ctx.event_target = Some(hit_node);
+                let outcome = self.dispatch_outcome(AppEvent::Wheel {
+                    pos,
+                    delta,
+                    target: Some(hit_node),
+                });
+                self.ctx.event_target = None;
+                scroll_dirty = scroll_dirty.merge(outcome.dirty);
+                let stopped_or_consumed = consume_wheel
+                    || outcome.propagation == Propagation::Stop
+                    || self.ctx.scroll_consumed.length() > 0.01;
+                if stopped_or_consumed {
+                    if scroll_dirty != DirtyFlags::NONE {
+                        self.mark(scroll_dirty);
                     }
-                    pre_dispatched_wheel_node = Some(hit_node);
+                    return (scroll_dirty, true);
                 }
+                pre_dispatched_wheel_node = Some(hit_node);
             }
         }
         let shift_horizontal =

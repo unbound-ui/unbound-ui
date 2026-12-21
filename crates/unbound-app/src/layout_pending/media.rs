@@ -12,7 +12,7 @@ use crate::make_blur_darken_primitive;
 use crate::push_resolved_widget_output;
 use crate::record_texture_blur_request;
 use crate::resolve_tiling_viewport;
-use crate::{CustomLayoutEmitContext, CustomViewportFrameEntry, CustomViewportNodePolicy};
+use crate::{CustomLayoutEmitContext, CustomViewportFrameEntry};
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::GpuPayload;
@@ -943,15 +943,6 @@ impl<A: Application> AppRuntime<A> {
                 self.ctx.motion_policy,
                 raster_scale,
                 self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
-            );
-            self.custom_viewport_nodes.insert(
-                entry.key,
-                CustomViewportNodePolicy {
-                    viewport_id: *viewport_id,
-                    interactive: *interactive,
-                    suppress_middle_auto_scroll: *suppress_middle_auto_scroll,
-                    consume_wheel: *consume_wheel,
-                },
             );
             self.custom_viewport_last_entries
                 .push(CustomViewportFrameEntry {
