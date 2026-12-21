@@ -8781,9 +8781,8 @@ impl<A: Application> AppRuntime<A> {
                 } else {
                     inspector::NodeScreenGeometry::default()
                 };
-            if !pointer_in_devtools_panel
-                && (needs_element_tree || self.inspector.devtools().pick_mode.is_active())
-            {
+            // 仅在元素拾取模式激活且指针位于页面区域时更新页面拾取缓存，避免非拾取态每帧持续拾取。
+            if !pointer_in_devtools_panel && self.inspector.devtools().pick_mode.is_element() {
                 self.inspector.update(
                     &self.world,
                     &regions,
@@ -8791,6 +8790,8 @@ impl<A: Application> AppRuntime<A> {
                     host_offset,
                     &screen_geometry,
                 );
+            } else {
+                let _ = self.inspector.clear_pick();
             }
             if self.debug_sanitizers {
                 let frame = inspector::capture_frame(&self.world, self.ctx.viewport);

@@ -1948,3 +1948,83 @@ fn devtools_events_tab_toggles_rendering_overlays() {
     harness.step_frames(1, 1.0 / 60.0);
     assert!(!harness.runtime().devtools_state().show_violations);
 }
+
+#[test]
+fn devtools_non_pick_mode_does_not_pick_or_highlight_on_page_hover() {
+    let mut harness = HeadlessTestHarness::new(DevToolsProbeApp::new(false), 1280, 800);
+    harness.step_frames(1, 1.0 / 60.0);
+
+    let btn_rect = harness
+        .runtime()
+        .widget_rect(TARGET_BTN_KEY)
+        .expect("target button rect must be laid out");
+    let btn_center = btn_rect.center();
+
+    // 1. 按 F12 打开 DevTools（默认处于 Elements 面板且未开启拾取模式）。
+    harness.key_tap(AppKey::F(12), Modifiers::default());
+    harness.step_frames(1, 1.0 / 60.0);
+    assert!(harness.runtime().inspector().enabled());
+    assert!(!harness.runtime().devtools_state().pick_mode.is_active());
+    assert_eq!(harness.runtime().devtools_state().selected_key, None);
+
+    // 2. 在页面按钮上悬停移动并推进多帧：不得触发页面拾取、不得填充 hovered_node_key 或 selected。
+    let _ = harness.runtime_mut().pointer_move(btn_center);
+    harness.step_frames(2, 1.0 / 60.0);
+    assert!(
+        harness.runtime().inspector().picked().is_none(),
+        "non-pick mode must not populate inspector.picked() on page hover"
+    );
+    let snap_off = harness
+        .runtime()
+        .inspector()
+        .last_snapshot()
+        .expect("devtools snapshot must exist");
+    assert_eq!(snap_off.hovered_node_key, None);
+    assert!(
+        snap_off.selected.is_none(),
+        "non-pick mode must not populate snapshot.selected on page hover"
+    );
+
+    // 3. 点击工具栏拾取按钮开启元素拾取模式：悬停按钮应命中预览，且点击前不篡改 selected。
+    let pick_btn_pos = devtools_hit_center(
+        harness.runtime(),
+        unbound_devtools::devtools_pick_button_key(),
+    );
+    harness.click(pick_btn_pos);
+    harness.step_frames(1, 1.0 / 60.0);
+    assert!(harness.runtime().devtools_state().pick_mode.is_element());
+
+    let _ = harness.runtime_mut().pointer_move(btn_center);
+    harness.step_frames(1, 1.0 / 60.0);
+    assert_eq!(
+        harness.runtime().inspector().picked().map(|p| p.key),
+        Some(TARGET_BTN_KEY)
+    );
+    let snap_on = harness
+        .runtime()
+        .inspector()
+        .last_snapshot()
+        .expect("devtools snapshot must exist");
+    assert_eq!(snap_on.hovered_node_key, Some(TARGET_BTN_KEY));
+    assert!(snap_on.selected.is_none());
+
+    // 4. 再次点击工具栏拾取按钮关闭拾取模式：拾取缓存必须立刻清空，后续移回页面仍不得拾取。
+    harness.click(pick_btn_pos);
+    harness.step_frames(1, 1.0 / 60.0);
+    assert!(!harness.runtime().devtools_state().pick_mode.is_active());
+    assert!(harness.runtime().inspector().picked().is_none());
+
+    let _ = harness.runtime_mut().pointer_move(btn_center);
+    harness.step_frames(2, 1.0 / 60.0);
+    assert!(
+        harness.runtime().inspector().picked().is_none(),
+        "turning off pick mode must stay off across subsequent frames"
+    );
+    let snap_after_off = harness
+        .runtime()
+        .inspector()
+        .last_snapshot()
+        .expect("devtools snapshot must exist");
+    assert_eq!(snap_after_off.hovered_node_key, None);
+    assert!(snap_after_off.selected.is_none());
+}

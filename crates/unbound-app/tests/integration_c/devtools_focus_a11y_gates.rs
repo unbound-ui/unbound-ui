@@ -677,6 +677,15 @@ fn gate_1603_four_search_boxes_text_edit_selection_undo_redo_and_ime_both_modes(
 
         for (label, panel, focus_action, expected_fid) in &cases {
             h.select_devtools_panel(*panel);
+            // Styles 过滤框仅在已显式选中节点时渲染，测试 style_filter 前先选中首个节点。
+            if *label == "style_filter" {
+                let first_key = h
+                    .runtime()
+                    .inspector()
+                    .last_snapshot()
+                    .and_then(|s| s.nodes.first().map(|n| n.key));
+                h.runtime_mut().devtools_state_mut().selected_key = first_key;
+            }
             let vp = h.runtime().context().viewport;
             h.runtime_mut()
                 .dispatch_devtools_action(focus_action.clone(), vp);
