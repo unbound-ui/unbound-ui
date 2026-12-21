@@ -58,6 +58,7 @@ use unbound_widgets::PerformanceSnapshot;
 use unbound_workspace::ActiveDragKind;
 use unbound_workspace::GlobalDragState;
 
+#[derive(Clone)]
 pub struct AppContext {
     /// 当前视口尺寸。
     pub viewport: Vec2,
