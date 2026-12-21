@@ -3900,12 +3900,14 @@ impl<A: Application> AppRuntime<A> {
 /// 判定事件在分发后是否允许进入应用层兜底路由分支。
 ///
 /// 仅当事件未被焦点/内置控件消费且不处于 IME 预编辑组合态时返回 `true`。
+#[cfg(test)]
 #[inline]
 pub(crate) const fn should_enter_fallback_route(consumed: bool, ime_preedit_active: bool) -> bool {
     !consumed && !ime_preedit_active
 }
 
 /// 仅当事件未被控件消费时调用兜底路由闭包；已消费事件返回 `None` 且不触发兜底逻辑。
+#[cfg(test)]
 #[inline]
 pub(crate) fn route_unconsumed_event<R>(
     consumed: bool,

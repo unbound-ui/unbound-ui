@@ -71,11 +71,9 @@ use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_gpu::data::PrimFlags;
 use unbound_gpu::data::PrimType;
 use unbound_gpu::data::SubElement;
-use unbound_input::CommandRegistry;
 use unbound_input::CursorKind;
 use unbound_input::FocusManager;
 use unbound_input::{FocusScope, ScopeId};
-use unbound_input::KeymapOverrides;
 use unbound_input::PointerTargetContext;
 use unbound_math::Rect;
 use unbound_math::Vec2;
@@ -2130,10 +2128,6 @@ pub struct ViewBuilder<'a> {
     pub(crate) managed_tooltip_anchors: &'a mut FxHashMap<u64, u64>,
     /// 本帧处于激活显示态的托管工具提示锚点键（未激活时 `tooltip_for_with` 闭包不求值）。
     pub(crate) active_managed_tooltip_anchor: Option<u64>,
-    /// 全局命令注册表（供工具提示运行时动态求值快捷键）。
-    pub(crate) command_registry: &'a CommandRegistry,
-    /// 用户改键覆盖表（与 `command_registry` 联合解析当前生效快捷键）。
-    pub(crate) keymap_overrides: &'a KeymapOverrides,
     /// 框架共享文本排版引擎（供 `drag_proxy` / `docking_overlay` 兜底塑形字形）。
     pub(crate) text_engine: &'a mut unbound_text::TextEngine,
     /// 框架共享字形光栅化缓存（遵循 ADR-0044 零私有图集不变式）。

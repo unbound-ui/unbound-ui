@@ -4,7 +4,6 @@
 //! 将焦点、滚动、浮层、资产、表单/日期格式化与动效相关的读取与变更操作收拢至
 //! 独立句柄，集中维护各域不变量，避免巨型 `AppContext` 表面持续膨胀。
 
-use std::time::Duration;
 
 use unbound_anim::MotionPolicy;
 use unbound_input::{FocusId, FocusVisualPolicy, FocusVisualState, ScopeId};
@@ -13,7 +12,7 @@ use unbound_theme::ThemeTransitionConfig;
 use unbound_widgets::{PersistKey, ScrollbarAxis};
 
 use crate::context::AppContext;
-use crate::core_types::{EdgeAutoScrollLease, ScrollCommand};
+use crate::core_types::EdgeAutoScrollLease;
 use crate::date_time::{
     CalendarDate, DateTimeFormatSettings, DateTimeFormatter, ResolvedDateTimeFormat,
     SystemDateTimeFormat,
@@ -250,11 +249,6 @@ impl<'a> ScrollHandleMut<'a> {
         self.ctx.clear_edge_autoscroll();
     }
 
-    /// 取出待执行的滚动命令队列。
-    #[inline]
-    pub(crate) fn drain_commands(&mut self) -> Vec<ScrollCommand> {
-        std::mem::take(&mut self.ctx.scroll_commands)
-    }
 }
 
 /// 浮层域只读能力句柄。
@@ -434,9 +428,4 @@ impl<'a> MotionHandleMut<'a> {
         self.ctx.set_theme_transition_millis(ms);
     }
 
-    /// 转换时长为饱和毫秒整数。
-    #[inline]
-    pub(crate) fn duration_ms(duration: Duration) -> u64 {
-        crate::context::millis(duration)
-    }
 }

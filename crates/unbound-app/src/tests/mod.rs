@@ -15,9 +15,8 @@ use crate::ui_key;
     use unbound_widgets::procedural_grid::ProceduralGridDesc;
     use unbound_input::{FocusCause, FocusId, FocusScope, ScopeId};
     use unbound_platform::WindowBackdropMaterial;
-    use std::cell::{
-    RefCell,
-};
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::sync::Arc;
     use std::time::{
     Duration,

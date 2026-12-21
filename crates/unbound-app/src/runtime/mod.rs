@@ -16,7 +16,7 @@ pub(crate) use helpers::{
     normalize_monitor_id, primitive_screen_damage_rect, push_resolved_widget_output,
     push_resolved_widget_output_with_owner, resolve_menu_item_icons,
     resolve_quick_action_icons, resolve_widget_output_icons, scrollbar_is_hovered,
-    scrollbar_thumb_rect_for, scrollbar_track_rect_for, visible_scrollbar_desc_for,
+    scrollbar_thumb_rect_for, scrollbar_track_rect_for,
 };
 
 use accesskit::Role;
@@ -8101,8 +8101,6 @@ impl<A: Application> AppRuntime<A> {
                 in_settings_trailing_slot: false,
                 managed_tooltip_anchors: &mut self.managed_tooltip.registered_anchors,
                 active_managed_tooltip_anchor,
-                command_registry: &self.command_registry,
-                keymap_overrides: &self.keymap_overrides,
                 text_engine: &mut self.text_engine,
                 glyph_cache: &mut self.glyph_cache,
                 icon_atlas: &mut self.icon_atlas,

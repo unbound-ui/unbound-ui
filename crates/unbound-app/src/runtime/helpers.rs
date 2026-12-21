@@ -65,10 +65,10 @@ pub(crate) fn extract_platform_window_handles(
 /// 侧边导航栏统一图标槽控件（支持 `FluentColorIcon` / `DuotonePreset` / `FluentIcon`）。
 #[derive(Clone, Debug)]
 pub(crate) struct NavSidebarIconWidget {
-    icon: unbound_widgets::WidgetIcon,
-    size: f32,
-    color: unbound_theme::Token,
-    z: u16,
+    pub(crate) icon: unbound_widgets::WidgetIcon,
+    pub(crate) size: f32,
+    pub(crate) color: unbound_theme::Token,
+    pub(crate) z: u16,
 }
 
 impl unbound_widgets::UiWidget for NavSidebarIconWidget {
