@@ -374,7 +374,6 @@ impl<A: Application> AppRuntime<A> {
             app_cursor_override: None,
             custom_viewport_slots: FxHashMap::default(),
             custom_viewport_last_physical: FxHashMap::default(),
-            custom_viewport_nodes: FxHashMap::default(),
             custom_viewport_last_entries: Vec::new(),
             last_texture_blurs: Vec::new(),
             last_blur_primitive_targets: Vec::new(),

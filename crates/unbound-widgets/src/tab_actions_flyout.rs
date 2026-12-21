@@ -1467,7 +1467,7 @@ impl UiWidget for TabActionsFlyoutWidget {
                             IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(2),
                         ));
                         overlay.hits.push(
-                            HitRegion::new(section_key, PORTAL_LAYER, 3, row_rect)
+                            HitRegion::new(section_key, HitLayer::TransientPopup, 3, row_rect)
                                 .with_cursor(CursorKind::Pointer),
                         );
                         overlay.push_focus_node(unbound_input::FocusNode::new(
@@ -1694,7 +1694,8 @@ fn emit_result_row(
             IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(3),
         ));
         overlay.hits.push(
-            HitRegion::new(close_key, PORTAL_LAYER, 4, close_rect).with_cursor(CursorKind::Pointer),
+            HitRegion::new(close_key, HitLayer::TransientPopup, 4, close_rect)
+                .with_cursor(CursorKind::Pointer),
         );
         overlay.a11y.push((
             close_key,
