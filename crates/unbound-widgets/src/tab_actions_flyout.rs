@@ -216,7 +216,7 @@ pub fn resolve_tab_search_shortcut_label(
 ) -> Option<String> {
     registry
         .display_spec_for(&CommandId::new(builtin_commands::TAB_SEARCH), overrides)
-        .map(|spec| spec.display_label(dialect))
+        .map(|spec| spec.plain_text(dialect))
         .filter(|label| !label.trim().is_empty())
 }
 
@@ -2282,7 +2282,7 @@ mod tests {
         let dialect = KeyDisplayDialect::host_default();
         let expected = registry
             .display_spec_for(&CommandId::new(builtin_commands::TAB_SEARCH), &overrides)
-            .map(|spec| spec.display_label(dialect));
+            .map(|spec| spec.plain_text(dialect));
         assert!(expected.is_some());
         assert_eq!(
             resolve_tab_search_shortcut_label(&registry, &overrides, dialect),
