@@ -21,15 +21,14 @@ use unbound_theme::Locale;
 use unbound_widgets::canonical::{ControlClass, OverflowStrategy, ParityCoverage};
 use unbound_widgets::{
     ChevronVisibility, ControlState, DragHandleVisibility, DragUpdate, FocusEmit,
-    LinearOrderOverlay, MenuItem,
-    PANEL_STACK_CHEVRON_SIZE, PANEL_STACK_CORNER_RADIUS, PANEL_STACK_HEADER_BALANCED,
-    PANEL_STACK_ICON_SIZE, PANEL_STACK_MENU_COLLAPSE_ALL, PANEL_STACK_MENU_EXCLUSIVE,
-    PANEL_STACK_MENU_EXPAND_ALL, PANEL_STACK_MENU_RESET_ORDER, PanelSizing, PanelStackDensity,
-    PanelStackHeaderAction, PanelStackHeaderState, PanelStackHeaderWidget, PanelStackItem,
-    PanelStackLabels, PanelStackMenuAction, PanelStackPointerOutcome, PanelStackState,
-    PanelStackVariant, PointerModifiers, PointerPhase, ReorderMoveDirection, UiWidget,
-    WidgetCatalogId, WidgetIcon, WidgetInputEvent, WidgetIntent, WidgetReduceCtx,
-    build_panel_stack_context_menu, emit_panel_stack_header,
+    LinearOrderOverlay, MenuItem, PANEL_STACK_CHEVRON_SIZE, PANEL_STACK_CORNER_RADIUS,
+    PANEL_STACK_HEADER_BALANCED, PANEL_STACK_ICON_SIZE, PANEL_STACK_MENU_COLLAPSE_ALL,
+    PANEL_STACK_MENU_EXCLUSIVE, PANEL_STACK_MENU_EXPAND_ALL, PANEL_STACK_MENU_RESET_ORDER,
+    PanelSizing, PanelStackDensity, PanelStackHeaderAction, PanelStackHeaderState,
+    PanelStackHeaderWidget, PanelStackItem, PanelStackLabels, PanelStackMenuAction,
+    PanelStackPointerOutcome, PanelStackState, PanelStackVariant, PointerModifiers, PointerPhase,
+    ReorderMoveDirection, UiWidget, WidgetCatalogId, WidgetIcon, WidgetInputEvent, WidgetIntent,
+    WidgetReduceCtx, build_panel_stack_context_menu, emit_panel_stack_header,
 };
 
 fn demo_items() -> Vec<PanelStackItem> {

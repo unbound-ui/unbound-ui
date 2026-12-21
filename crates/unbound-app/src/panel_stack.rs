@@ -341,10 +341,7 @@ impl PanelStackConfig {
 
     /// 设置标题栏折叠箭头显隐策略。
     #[must_use]
-    pub const fn with_chevron_visibility(
-        mut self,
-        chevron_visibility: ChevronVisibility,
-    ) -> Self {
+    pub const fn with_chevron_visibility(mut self, chevron_visibility: ChevronVisibility) -> Self {
         self.chevron_visibility = chevron_visibility;
         self
     }
