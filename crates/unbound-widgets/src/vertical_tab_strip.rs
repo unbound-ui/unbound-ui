@@ -114,6 +114,12 @@ pub const fn vertical_tab_pin_toggle_node(group_key: u64) -> u64 {
     group_key ^ 0x5654_5049_0000_0072u64
 }
 
+/// 垂直标签栏顶部综合 Tab 管理器下拉入口按钮的确定性节点键。
+#[must_use]
+pub const fn vertical_tab_list_node(group_key: u64) -> u64 {
+    group_key ^ 0x5654_544C_0000_0076u64
+}
+
 /// 垂直标签栏持久化可滚动区域（`ScrollableArea`）的确定性节点键。
 #[must_use]
 pub const fn vertical_tab_scroll_area_node(group_key: u64) -> u64 {
@@ -255,6 +261,8 @@ pub struct VerticalTabStripLayout {
     pub pinned_columns: usize,
     /// 顶部工具按钮行区域矩形。
     pub top_slot_rect: Option<Rect>,
+    /// 综合 Tab 管理器下拉入口按钮矩形（展开态位于顶槽左侧与图钉对称，48dp 折叠态位于顶部居中）。
+    pub tab_list_button_rect: Option<Rect>,
     /// 右上角固定/折叠切换矢量按钮矩形。
     pub pin_toggle_button_rect: Option<Rect>,
     /// 顶部固定标签图标网格矩形。
@@ -306,13 +314,24 @@ impl VerticalTabStripLayout {
         collapsed_mode: bool,
         show_top_slot: bool,
         show_pin_toggle: bool,
+        show_tab_list_button: bool,
     ) -> Self {
         let count = items.len();
         let pad_x = if collapsed_mode { 6.0 } else { 8.0 };
         let inner_w = (bounds.size.x - pad_x * 2.0).max(24.0);
         let mut cursor_y = bounds.origin.y + 6.0;
 
-        let (top_slot_rect, pin_toggle_button_rect) = if show_top_slot && !collapsed_mode {
+        let (top_slot_rect, tab_list_button_rect, pin_toggle_button_rect) = if collapsed_mode {
+            if show_tab_list_button {
+                let btn_size = 28.0_f32.min(inner_w);
+                let btn_x = bounds.origin.x + (bounds.size.x - btn_size) * 0.5;
+                let list_r = Rect::new(btn_x, cursor_y, btn_size, btn_size);
+                cursor_y += btn_size + 6.0;
+                (None, Some(list_r), None)
+            } else {
+                (None, None, None)
+            }
+        } else if show_top_slot || show_tab_list_button || show_pin_toggle {
             let slot_r = Rect::new(
                 bounds.origin.x + pad_x,
                 cursor_y,
@@ -321,6 +340,11 @@ impl VerticalTabStripLayout {
             );
             let btn_size = 28.0_f32.min(inner_w);
             let btn_y = slot_r.origin.y + (slot_r.size.y - btn_size) * 0.5;
+            let list_r = if show_tab_list_button {
+                Some(Rect::new(slot_r.origin.x, btn_y, btn_size, btn_size))
+            } else {
+                None
+            };
             let pin_r = if show_pin_toggle {
                 Some(Rect::new(
                     slot_r.max().x - btn_size,
@@ -332,19 +356,9 @@ impl VerticalTabStripLayout {
                 None
             };
             cursor_y = slot_r.max().y + 6.0;
-            (Some(slot_r), pin_r)
-        } else if show_pin_toggle && !collapsed_mode {
-            let btn_size = 26.0_f32;
-            let pin_r = Rect::new(
-                bounds.max().x - pad_x - btn_size,
-                cursor_y,
-                btn_size,
-                btn_size,
-            );
-            cursor_y += btn_size + 4.0;
-            (None, Some(pin_r))
+            (Some(slot_r), list_r, pin_r)
         } else {
-            (None, None)
+            (None, None, None)
         };
 
         let mut tab_rects = vec![Rect::ZERO; count];
@@ -723,6 +737,7 @@ impl VerticalTabStripLayout {
             collapsed_mode,
             pinned_columns,
             top_slot_rect,
+            tab_list_button_rect,
             pin_toggle_button_rect,
             pinned_grid_rect,
             pinned_divider_rect,
@@ -791,6 +806,8 @@ pub struct VerticalTabStripWidget {
     pub show_top_slot: bool,
     /// 是否显示右上角固定/折叠切换按钮。
     pub show_pin_toggle: bool,
+    /// 是否显示顶部综合 Tab 管理器下拉入口按钮（默认 `true`）。
+    pub show_tab_list_button: bool,
     /// 当前是否已固定展开（`true` 显示取消固定图钉图标，`false` 在悬停浮层显示固定图钉图标）。
     pub is_pinned: bool,
     /// 停靠态是否省略全宽 `Token::SURFACE_SUNKEN` 实底以透出底层云母或自绘后景（默认 `false` 保持实底回退）。
@@ -854,6 +871,7 @@ impl VerticalTabStripWidget {
             add_dropdown: false,
             show_top_slot: true,
             show_pin_toggle: true,
+            show_tab_list_button: true,
             is_pinned: true,
             transparent_background: false,
             hovered_slot_id: None,
@@ -878,6 +896,13 @@ impl VerticalTabStripWidget {
             z: WorkspaceZLayer::FusedTabStrip.z_base(),
             persistence_key: PersistKey::new("workspace.vertical_tab_strip"),
         }
+    }
+
+    /// 设置是否显示顶部综合 Tab 管理器下拉入口按钮（默认 `true`）。
+    #[must_use]
+    pub const fn with_show_tab_list_button(mut self, enabled: bool) -> Self {
+        self.show_tab_list_button = enabled;
+        self
     }
 
     /// 设置是否显示 `+ | v` 下拉菜单按钮。
@@ -972,6 +997,7 @@ impl VerticalTabStripWidget {
                 false,
                 self.show_top_slot,
                 self.show_pin_toggle,
+                self.show_tab_list_button,
             )
         } else {
             VerticalTabStripLayout::compute(
@@ -983,6 +1009,7 @@ impl VerticalTabStripWidget {
                 self.collapsed,
                 self.show_top_slot,
                 self.show_pin_toggle,
+                self.show_tab_list_button,
             )
         }
     }
@@ -1032,14 +1059,46 @@ impl VerticalTabStripWidget {
     ) {
         let opacity = self.opacity.clamp(0.0, 1.0);
 
-        // 1. 顶部共享 4px 全圆角矢量图标按钮：自定义 header_actions + 右上角图钉钮。
+        // 1. 顶部共享 4px 全圆角矢量图标按钮：左端/居中 Tab 管理器入口 + 自定义 header_actions + 右上角图钉钮。
+        if let Some(list_r) = layout.tab_list_button_rect {
+            let list_key = vertical_tab_list_node(self.group_key);
+            let list_icon = WidgetIcon::fluent(FluentIcon::ChevronDown);
+            let list_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+                node: list_key,
+                rect: list_r,
+                icon: &list_icon,
+                icon_size: 14.0,
+                accessible_name: "Search tabs",
+                control: self.custom_action_control_state(list_key, false),
+                toggled: false,
+                z: z + 2,
+                hit_layer: layer,
+                opacity,
+                motion_slot: 1,
+                trigger_node: Some(list_key),
+                icon_color: Some(Token::TEXT_PRIMARY),
+            });
+            primitives.extend(list_out.primitives);
+            icons.extend(list_out.icons);
+            if let Some(mut hit) = list_out.hit {
+                hit.z = u32::from(z + 3);
+                hits.push(hit);
+                focus_order.push(list_key);
+            }
+            if let Some(a11y) = list_out.a11y {
+                a11y_children.push((list_key, a11y));
+            }
+        }
+
         if !layout.collapsed_mode
             && !self.header_actions.is_empty()
             && let Some(slot_r) = layout.top_slot_rect
         {
             let btn_size = 28.0_f32.min(slot_r.size.y);
             let btn_y = slot_r.origin.y + (slot_r.size.y - btn_size) * 0.5;
-            let mut cursor_x = slot_r.origin.x;
+            let mut cursor_x = layout
+                .tab_list_button_rect
+                .map_or(slot_r.origin.x, |r| r.max().x + TAB_STRIP_ACTION_GAP);
             let max_x = layout
                 .pin_toggle_button_rect
                 .map_or(slot_r.max().x, |r| r.origin.x - TAB_STRIP_ACTION_GAP);
@@ -2106,6 +2165,7 @@ impl UiWidget for VerticalTabStripWidget {
             self.collapsed,
             self.show_top_slot,
             self.show_pin_toggle,
+            self.show_tab_list_button,
         );
 
         let mut primitives = Vec::new();
@@ -2199,6 +2259,7 @@ impl UiWidget for VerticalTabStripWidget {
                 false,
                 self.show_top_slot,
                 self.show_pin_toggle,
+                self.show_tab_list_button,
             );
             let flyout_key = vertical_tab_flyout_overlay_node(self.group_key);
 
@@ -2398,6 +2459,7 @@ mod tests {
             false,
             true,
             true,
+            true,
         );
         assert!(!layout.collapsed_mode);
         assert!((4..=5).contains(&layout.pinned_columns));
@@ -2427,6 +2489,7 @@ mod tests {
             false,
             true,
             true,
+            true,
         );
         assert!(!short_layout.add_button_sticky);
         let short_add = short_layout.add_button_rect.expect("short add button");
@@ -2448,6 +2511,7 @@ mod tests {
             true,
             false,
             false,
+            true,
             true,
             true,
         );
@@ -2511,6 +2575,7 @@ mod tests {
             0.0,
             true,
             false,
+            true,
             true,
             true,
             true,
@@ -2659,6 +2724,7 @@ mod tests {
             false,
             true,
             true,
+            true,
         );
         assert_eq!(layout.color_group_headers.len(), 1);
         assert_eq!(layout.color_group_bars.len(), 1);
@@ -2710,6 +2776,7 @@ mod tests {
             &[t1, t2],
             0.0,
             true,
+            false,
             false,
             false,
             false,
@@ -3113,8 +3180,9 @@ mod tests {
     fn vertical_add_dropdown_expanded_and_flyout_layout_and_hover_focus_fill() {
         let items = vec![WorkspaceTabVisualItem::new(1, "Alpha")];
         let rect = Rect::new(0.0, 0.0, 240.0, 500.0);
-        let layout =
-            VerticalTabStripLayout::compute(rect, &items, 0.0, true, true, false, true, true);
+        let layout = VerticalTabStripLayout::compute(
+            rect, &items, 0.0, true, true, false, true, true, true,
+        );
         let add_r = layout.add_button_rect.expect("add button rect");
         let drop_r = layout
             .add_dropdown_button_rect
@@ -3216,6 +3284,7 @@ mod tests {
             true,
             true,
             true,
+            true,
         );
         let add_r = layout.add_button_rect.expect("collapsed add button");
         let drop_r = layout
@@ -3238,6 +3307,7 @@ mod tests {
             collapsed_rect,
             &many_items,
             0.0,
+            true,
             true,
             true,
             true,
@@ -3408,5 +3478,145 @@ mod tests {
         hc.push(9010, wrap_overlay());
         assert!(hc.backdrops.is_empty());
         assert_eq!(hc.primitives[0].opacity(), 1.0);
+    }
+
+    #[test]
+    fn vertical_tab_list_button_expanded_symmetry_and_collapsed_release() {
+        let mut pinned = WorkspaceTabVisualItem::new(1, "Pinned");
+        pinned.pinned = true;
+        let regular = WorkspaceTabVisualItem::new(2, "Regular");
+        let items = vec![pinned, regular];
+        let expanded_rect = Rect::new(0.0, 0.0, 240.0, 520.0);
+
+        // 1. 展开态双开：左侧入口按钮与右侧图钉按钮均为 28x28，在 top_slot_rect 内左右对称。
+        let both = VerticalTabStripLayout::compute(
+            expanded_rect,
+            &items,
+            0.0,
+            true,
+            false,
+            false,
+            true,
+            true,
+            true,
+        );
+        let slot = both.top_slot_rect.expect("top slot must exist");
+        let list_r = both
+            .tab_list_button_rect
+            .expect("expanded tab list button must exist");
+        let pin_r = both
+            .pin_toggle_button_rect
+            .expect("expanded pin toggle button must exist");
+        assert!((list_r.size.x - 28.0).abs() < 0.01 && (list_r.size.y - 28.0).abs() < 0.01);
+        assert!((pin_r.size.x - 28.0).abs() < 0.01 && (pin_r.size.y - 28.0).abs() < 0.01);
+        assert!((list_r.origin.x - slot.origin.x).abs() < 0.01);
+        assert!((slot.max().x - pin_r.max().x).abs() < 0.01);
+        assert!((list_r.origin.y - pin_r.origin.y).abs() < 0.01);
+
+        // 2. 仅开启入口按钮或仅开启图钉按钮时，均分配 top_slot_rect；全关时彻底释放顶槽。
+        let only_list = VerticalTabStripLayout::compute(
+            expanded_rect,
+            &items,
+            0.0,
+            true,
+            false,
+            false,
+            false,
+            false,
+            true,
+        );
+        assert!(only_list.top_slot_rect.is_some());
+        assert!(only_list.tab_list_button_rect.is_some());
+        assert!(only_list.pin_toggle_button_rect.is_none());
+
+        let only_pin = VerticalTabStripLayout::compute(
+            expanded_rect,
+            &items,
+            0.0,
+            true,
+            false,
+            false,
+            false,
+            true,
+            false,
+        );
+        assert!(only_pin.top_slot_rect.is_some());
+        assert!(only_pin.tab_list_button_rect.is_none());
+        assert!(only_pin.pin_toggle_button_rect.is_some());
+
+        let none_open = VerticalTabStripLayout::compute(
+            expanded_rect,
+            &items,
+            0.0,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+        );
+        assert!(none_open.top_slot_rect.is_none());
+        assert!(none_open.tab_list_button_rect.is_none());
+        assert!(none_open.pin_toggle_button_rect.is_none());
+        assert!((none_open.pinned_grid_rect.origin.y - (expanded_rect.origin.y + 6.0)).abs() < 0.01);
+
+        // 3. 48dp 折叠态：开启时顶部居中 28x28 且位于固定标签列上方；关闭时彻底释放占位。
+        let collapsed_rect = Rect::new(0.0, 0.0, VERTICAL_STRIP_COLLAPSED_WIDTH, 520.0);
+        let collapsed_shown = VerticalTabStripLayout::compute(
+            collapsed_rect,
+            &items,
+            0.0,
+            true,
+            false,
+            true,
+            true,
+            true,
+            true,
+        );
+        assert!(collapsed_shown.top_slot_rect.is_none());
+        let c_list = collapsed_shown
+            .tab_list_button_rect
+            .expect("collapsed tab list button must exist");
+        assert!((c_list.size.x - 28.0).abs() < 0.01 && (c_list.size.y - 28.0).abs() < 0.01);
+        assert!((c_list.center().x - collapsed_rect.center().x).abs() < 0.01);
+        assert!(collapsed_shown.tab_rects[0].origin.y > c_list.max().y);
+
+        let collapsed_hidden = VerticalTabStripLayout::compute(
+            collapsed_rect,
+            &items,
+            0.0,
+            true,
+            false,
+            true,
+            true,
+            true,
+            false,
+        );
+        assert!(collapsed_hidden.tab_list_button_rect.is_none());
+        assert!(
+            (collapsed_hidden.tab_rects[0].origin.y - (collapsed_rect.origin.y + 6.0)).abs() < 0.01
+        );
+
+        // 4. 渲染断言：双态均绑定 vertical_tab_list_node 且发射单色 FluentIcon::ChevronDown。
+        let group_key = 606u64;
+        let list_key = vertical_tab_list_node(group_key);
+
+        let mut shown_widget = VerticalTabStripWidget::new(group_key, items.clone());
+        shown_widget.collapsed = true;
+        assert!(shown_widget.show_tab_list_button);
+        let shown_out = emit_for_test(&shown_widget, collapsed_rect);
+        assert!(shown_out.sub_hits.iter().any(|h| h.node == list_key));
+        assert!(
+            shown_out
+                .icons
+                .iter()
+                .any(|ic| ic.source == IconSource::fluent(FluentIcon::ChevronDown))
+        );
+
+        let mut hidden_widget =
+            VerticalTabStripWidget::new(group_key, items).with_show_tab_list_button(false);
+        hidden_widget.collapsed = true;
+        let hidden_out = emit_for_test(&hidden_widget, collapsed_rect);
+        assert!(!hidden_out.sub_hits.iter().any(|h| h.node == list_key));
     }
 }

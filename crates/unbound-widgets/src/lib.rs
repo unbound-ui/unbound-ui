@@ -352,8 +352,8 @@ pub use vertical_tab_strip::{
     VERTICAL_TAB_ROW_GAP, VERTICAL_TAB_ROW_HEIGHT, VerticalColorGroupHeaderControls,
     VerticalTabStripHoverState, VerticalTabStripLayout, VerticalTabStripWidget,
     vertical_tab_flyout_overlay_node, vertical_tab_footer_action_node,
-    vertical_tab_header_action_node, vertical_tab_pin_toggle_node, vertical_tab_resize_edge_node,
-    vertical_tab_scroll_area_node,
+    vertical_tab_header_action_node, vertical_tab_list_node, vertical_tab_pin_toggle_node,
+    vertical_tab_resize_edge_node, vertical_tab_scroll_area_node,
 };
 pub use workspace_chrome::{
     COLOR_GROUP_EDITOR_POPOVER_HEIGHT, COLOR_GROUP_EDITOR_POPOVER_WIDTH, ChromeCollapseConfig,
