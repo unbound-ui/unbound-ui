@@ -5360,6 +5360,7 @@ impl<'a> ViewBuilder<'a> {
         let variant = config.variant;
         let density = config.density;
         let drag_handle_visibility = config.drag_handle_visibility;
+        let chevron_visibility = config.chevron_visibility;
         let allow_reorder = config.allow_reorder;
 
         let mut outer_desc = RawNodeDesc::container()
@@ -5509,6 +5510,7 @@ impl<'a> ViewBuilder<'a> {
                                         .with_density(density)
                                         .with_variant(variant)
                                         .with_drag_handle_visibility(drag_handle_visibility)
+                                        .with_chevron_visibility(chevron_visibility)
                                         .with_card_chrome(false)
                                         .with_surface_bg(false)
                                         .with_bottom_divider(false)

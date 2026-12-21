@@ -20,15 +20,15 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Locale;
 use unbound_widgets::canonical::{ControlClass, OverflowStrategy, ParityCoverage};
 use unbound_widgets::{
-    ControlState, DragHandleVisibility, DragUpdate, FocusEmit, LinearOrderOverlay, MenuItem,
-    PANEL_STACK_CHEVRON_SIZE, PANEL_STACK_CORNER_RADIUS, PANEL_STACK_HEADER_BALANCED,
-    PANEL_STACK_ICON_SIZE, PANEL_STACK_MENU_COLLAPSE_ALL, PANEL_STACK_MENU_EXCLUSIVE,
-    PANEL_STACK_MENU_EXPAND_ALL, PANEL_STACK_MENU_RESET_ORDER, PanelSizing, PanelStackDensity,
-    PanelStackHeaderAction, PanelStackHeaderState, PanelStackHeaderWidget, PanelStackItem,
-    PanelStackLabels, PanelStackMenuAction, PanelStackPointerOutcome, PanelStackState,
-    PanelStackVariant, PointerModifiers, PointerPhase, ReorderMoveDirection, UiWidget,
-    WidgetCatalogId, WidgetIcon, WidgetInputEvent, WidgetIntent, WidgetReduceCtx,
-    build_panel_stack_context_menu, emit_panel_stack_header,
+    ChevronVisibility, ControlState, DragHandleVisibility, DragUpdate, FocusEmit,
+    LinearOrderOverlay, MenuItem, PANEL_STACK_CHEVRON_SIZE, PANEL_STACK_CORNER_RADIUS,
+    PANEL_STACK_HEADER_BALANCED, PANEL_STACK_ICON_SIZE, PANEL_STACK_MENU_COLLAPSE_ALL,
+    PANEL_STACK_MENU_EXCLUSIVE, PANEL_STACK_MENU_EXPAND_ALL, PANEL_STACK_MENU_RESET_ORDER,
+    PanelSizing, PanelStackDensity, PanelStackHeaderAction, PanelStackHeaderState,
+    PanelStackHeaderWidget, PanelStackItem, PanelStackLabels, PanelStackMenuAction,
+    PanelStackPointerOutcome, PanelStackState, PanelStackVariant, PointerModifiers, PointerPhase,
+    ReorderMoveDirection, UiWidget, WidgetCatalogId, WidgetIcon, WidgetInputEvent, WidgetIntent,
+    WidgetReduceCtx, build_panel_stack_context_menu, emit_panel_stack_header,
 };
 
 fn demo_items() -> Vec<PanelStackItem> {
@@ -406,4 +406,150 @@ fn header_widget_leading_icon_is_16px_centered_m0_and_preserves_balanced_chrome(
             .max_tier(),
         IconMotionTier::M0
     );
+}
+
+#[test]
+fn header_chevron_visibility_policies_preserve_stable_shape() {
+    let rect = Rect::new(0.0, 0.0, 260.0, PanelStackDensity::Balanced.header_height());
+
+    // 默认策略必须为 Always
+    let default_header = PanelStackHeaderWidget::new("outline", "Outline", true);
+    assert_eq!(default_header.chevron_visibility, ChevronVisibility::Always);
+    assert_eq!(ChevronVisibility::default(), ChevronVisibility::Always);
+
+    // !collapsible 时两种策略箭头透明度均为 0.0
+    for policy in [
+        ChevronVisibility::Always,
+        ChevronVisibility::OnHoverWhenExpanded,
+    ] {
+        let non_collapsible = PanelStackHeaderWidget::new("anchor", "Anchor", true)
+            .with_collapsible(false)
+            .with_chevron_visibility(policy);
+        let out = emit_panel_stack_header(90, &non_collapsible, rect, ControlState::default(), &[]);
+        assert_eq!(out.icons.len(), 1);
+        assert_eq!(out.icons[0].options.opacity, 0.0);
+    }
+
+    // Always 策略下可折叠面板在展开/折叠与各交互态下均为 1.0
+    for expanded in [false, true] {
+        for (phase, dragging) in [
+            (PointerPhase::Idle, false),
+            (PointerPhase::Hovered, false),
+            (PointerPhase::Pressed, false),
+            (PointerPhase::Idle, true),
+        ] {
+            let header = PanelStackHeaderWidget::new("outline", "Outline", expanded)
+                .with_chevron_visibility(ChevronVisibility::Always)
+                .with_dragging(dragging);
+            let out = emit_panel_stack_header(
+                91,
+                &header,
+                rect,
+                ControlState {
+                    phase,
+                    ..ControlState::default()
+                },
+                &[],
+            );
+            assert_eq!(out.icons[0].options.opacity, 1.0);
+        }
+    }
+
+    // OnHoverWhenExpanded：展开静息 0.0；展开悬停/按下/拖拽及折叠静息 1.0
+    let on_hover_expanded_idle = emit_panel_stack_header(
+        92,
+        &PanelStackHeaderWidget::new("outline", "Outline", true)
+            .with_chevron_visibility(ChevronVisibility::OnHoverWhenExpanded),
+        rect,
+        ControlState::default(),
+        &[],
+    );
+    assert_eq!(on_hover_expanded_idle.icons[0].options.opacity, 0.0);
+
+    let on_hover_expanded_hovered = emit_panel_stack_header(
+        92,
+        &PanelStackHeaderWidget::new("outline", "Outline", true)
+            .with_chevron_visibility(ChevronVisibility::OnHoverWhenExpanded),
+        rect,
+        ControlState {
+            phase: PointerPhase::Hovered,
+            ..ControlState::default()
+        },
+        &[],
+    );
+    assert_eq!(on_hover_expanded_hovered.icons[0].options.opacity, 1.0);
+
+    let on_hover_expanded_pressed = emit_panel_stack_header(
+        92,
+        &PanelStackHeaderWidget::new("outline", "Outline", true)
+            .with_chevron_visibility(ChevronVisibility::OnHoverWhenExpanded),
+        rect,
+        ControlState {
+            phase: PointerPhase::Pressed,
+            ..ControlState::default()
+        },
+        &[],
+    );
+    assert_eq!(on_hover_expanded_pressed.icons[0].options.opacity, 1.0);
+
+    let on_hover_expanded_dragging = emit_panel_stack_header(
+        92,
+        &PanelStackHeaderWidget::new("outline", "Outline", true)
+            .with_chevron_visibility(ChevronVisibility::OnHoverWhenExpanded)
+            .with_dragging(true),
+        rect,
+        ControlState::default(),
+        &[],
+    );
+    assert_eq!(on_hover_expanded_dragging.icons[0].options.opacity, 1.0);
+
+    let on_hover_collapsed_idle = emit_panel_stack_header(
+        92,
+        &PanelStackHeaderWidget::new("outline", "Outline", false)
+            .with_chevron_visibility(ChevronVisibility::OnHoverWhenExpanded),
+        rect,
+        ControlState::default(),
+        &[],
+    );
+    assert_eq!(on_hover_collapsed_idle.icons[0].options.opacity, 1.0);
+
+    // 24 态 Stable Shape 图元数恒定（expanded × phase × disabled × selected = 24，覆盖两种策略）
+    let expected_prims = on_hover_expanded_idle.primitives.len();
+    let expected_icons = on_hover_expanded_idle.icons.len();
+    let mut states_checked = 0usize;
+    for expanded in [false, true] {
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for disabled in [false, true] {
+                for selected in [false, true] {
+                    states_checked += 1;
+                    for policy in [
+                        ChevronVisibility::Always,
+                        ChevronVisibility::OnHoverWhenExpanded,
+                    ] {
+                        let header = PanelStackHeaderWidget::new("outline", "Outline", expanded)
+                            .with_chevron_visibility(policy);
+                        let out = emit_panel_stack_header(
+                            93,
+                            &header,
+                            rect,
+                            ControlState {
+                                phase,
+                                disabled,
+                                selected,
+                                ..ControlState::default()
+                            },
+                            &[],
+                        );
+                        assert_eq!(out.primitives.len(), expected_prims);
+                        assert_eq!(out.icons.len(), expected_icons);
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(states_checked, 24);
 }
