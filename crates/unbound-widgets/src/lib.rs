@@ -269,10 +269,14 @@ pub use tab_actions_flyout::{
     TAB_ACTIONS_FLYOUT_BLUR, TAB_ACTIONS_FLYOUT_PADDING, TAB_ACTIONS_FLYOUT_RADIUS,
     TAB_ACTIONS_FLYOUT_WIDTH, TAB_ACTIONS_RESULT_ROW_HEIGHT, TAB_ACTIONS_ROW_HEIGHT,
     TAB_ACTIONS_SEARCH_HEIGHT, TAB_ACTIONS_SECTION_HEADER_HEIGHT, TabActionsFlyoutGeometry,
-    TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutRow,
-    TabFlyoutRowKind, collect_recently_closed_entries, flyout_search_box_desc,
-    tab_actions_flyout_action_node, tab_actions_flyout_item_node, tab_actions_flyout_overlay_node,
-    tab_actions_flyout_scroll_node, tab_actions_flyout_search_node,
+    TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutKeyActivation,
+    TabFlyoutRow, TabFlyoutRowKind, TabFlyoutSection, collect_recently_closed_entries,
+    flyout_search_box_desc, format_recently_closed_subtitle, format_relative_closed_time,
+    resolve_tab_actions_flyout_item_close_index, resolve_tab_actions_flyout_section_node,
+    resolve_tab_search_shortcut_label, tab_actions_flyout_action_node,
+    tab_actions_flyout_item_close_node, tab_actions_flyout_item_node,
+    tab_actions_flyout_overlay_node, tab_actions_flyout_scroll_node,
+    tab_actions_flyout_search_node, tab_actions_flyout_section_node,
 };
 pub use tab_hover_preview::{
     HoverPreviewPhase, HoverPreviewSession, HoverPreviewSessionConfig, HoverPreviewStepInput,
@@ -352,8 +356,8 @@ pub use vertical_tab_strip::{
     VERTICAL_TAB_ROW_GAP, VERTICAL_TAB_ROW_HEIGHT, VerticalColorGroupHeaderControls,
     VerticalTabStripHoverState, VerticalTabStripLayout, VerticalTabStripWidget,
     vertical_tab_flyout_overlay_node, vertical_tab_footer_action_node,
-    vertical_tab_header_action_node, vertical_tab_pin_toggle_node, vertical_tab_resize_edge_node,
-    vertical_tab_scroll_area_node,
+    vertical_tab_header_action_node, vertical_tab_list_node, vertical_tab_pin_toggle_node,
+    vertical_tab_resize_edge_node, vertical_tab_scroll_area_node,
 };
 pub use workspace_chrome::{
     COLOR_GROUP_EDITOR_POPOVER_HEIGHT, COLOR_GROUP_EDITOR_POPOVER_WIDTH, ChromeCollapseConfig,

@@ -39,7 +39,8 @@ use crate::primitive::{glyphs, glyphs_colored, instance, surface, surface_colore
 use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc};
 use crate::search_box::{
     SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode,
-    SearchBoxOutcome, SearchBoxState, SearchBoxVisual, emit_search_box, reduce_search_box,
+    SearchBoxOutcome, SearchBoxState, SearchBoxVisual, emit_search_box_with_shaper,
+    reduce_search_box,
 };
 use crate::selection_indicator::{SelectionIndicatorState, push_selection_indicator};
 use crate::shortcut_hint::emit_shortcut_hint;
@@ -119,6 +120,106 @@ pub const fn tab_actions_flyout_item_node(base_key: u64, row_index: usize) -> u6
     base_key ^ (0x5441_464C_1000_0000u64 + row_index as u64)
 }
 
+/// 生成已打开标签行右侧行内关闭按钮（`×`）的确定性节点键。
+#[must_use]
+pub const fn tab_actions_flyout_item_close_node(base_key: u64, row_index: usize) -> u64 {
+    base_key ^ (0x5441_464C_2000_0000u64 + row_index as u64)
+}
+
+/// 若 `node` 命中某个已打开标签行的行内关闭按钮，则返回对应行下标。
+#[must_use]
+pub const fn resolve_tab_actions_flyout_item_close_index(
+    base_key: u64,
+    node: u64,
+    row_count: usize,
+) -> Option<usize> {
+    let raw = node ^ base_key;
+    if raw < 0x5441_464C_2000_0000u64 {
+        return None;
+    }
+    let idx = (raw - 0x5441_464C_2000_0000u64) as usize;
+    if idx < row_count { Some(idx) } else { None }
+}
+
+/// 浮层结果列表的可折叠分组标识（纯内存 `Ephemeral` 态，ADR-0062）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TabFlyoutSection {
+    /// 当前工作空间已打开标签页。
+    OpenTabs,
+    /// 最近关闭标签页。
+    RecentlyClosed,
+    /// 其他命名工作空间标签页。
+    OtherWorkspaces,
+}
+
+impl TabFlyoutSection {
+    /// 全部可折叠分组的固定显示顺序。
+    pub const ALL: [Self; 3] = [Self::OpenTabs, Self::RecentlyClosed, Self::OtherWorkspaces];
+
+    /// 返回分组的英文展示标题。
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::OpenTabs => "Open tabs",
+            Self::RecentlyClosed => "Recently closed",
+            Self::OtherWorkspaces => "Other workspaces",
+        }
+    }
+
+    const fn stable_offset(self) -> u64 {
+        match self {
+            Self::OpenTabs => 1,
+            Self::RecentlyClosed => 2,
+            Self::OtherWorkspaces => 3,
+        }
+    }
+}
+
+/// 生成浮层分组标题行（可点击切换折叠）的确定性节点键。
+#[must_use]
+pub const fn tab_actions_flyout_section_node(base_key: u64, section: TabFlyoutSection) -> u64 {
+    base_key ^ (0x5441_464C_0400_0000u64 + section.stable_offset())
+}
+
+/// 若 `node` 命中某个分组标题行，则返回对应分组标识。
+#[must_use]
+pub const fn resolve_tab_actions_flyout_section_node(
+    base_key: u64,
+    node: u64,
+) -> Option<TabFlyoutSection> {
+    if node == tab_actions_flyout_section_node(base_key, TabFlyoutSection::OpenTabs) {
+        Some(TabFlyoutSection::OpenTabs)
+    } else if node == tab_actions_flyout_section_node(base_key, TabFlyoutSection::RecentlyClosed) {
+        Some(TabFlyoutSection::RecentlyClosed)
+    } else if node == tab_actions_flyout_section_node(base_key, TabFlyoutSection::OtherWorkspaces) {
+        Some(TabFlyoutSection::OtherWorkspaces)
+    } else {
+        None
+    }
+}
+
+/// 浮层列表键盘激活（`Enter` / `Space`）语义结果。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TabFlyoutKeyActivation {
+    /// 当前高亮为分组标题，已切换该分组的 `Ephemeral` 折叠态。
+    ToggledSection(TabFlyoutSection),
+    /// 当前高亮为内容行，宿主应执行切换、恢复或跨空间跳转。
+    ActivateRow(usize),
+}
+
+/// 从 [`CommandRegistry`] 动态解析 `TAB_SEARCH` 命令的快捷键展示文本（ADR-0046，零硬编码）。
+#[must_use]
+pub fn resolve_tab_search_shortcut_label(
+    registry: &CommandRegistry,
+    overrides: &KeymapOverrides,
+    dialect: KeyDisplayDialect,
+) -> Option<String> {
+    registry
+        .display_spec_for(&CommandId::new(builtin_commands::TAB_SEARCH), overrides)
+        .map(|spec| spec.plain_text(dialect))
+        .filter(|label| !label.trim().is_empty())
+}
+
 /// 当前窗口/工作空间已打开标签的浮层展示条目。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenTabFlyoutEntry {
@@ -188,8 +289,15 @@ pub struct CrossSpaceJumpRequest {
 /// 浮层结果列表中的单行语义类型。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabFlyoutRowKind {
-    /// 分组标题行（不可点击，键盘导航自动跳过）。
-    SectionHeader(String),
+    /// 可折叠分组标题行（可点击切换折叠，键盘 `Up`/`Down` 覆盖，`Enter`/`Space` 切换）。
+    SectionHeader {
+        /// 分组稳定标识。
+        section: TabFlyoutSection,
+        /// 显示标题文本。
+        title: String,
+        /// 当前渲染态是否折叠（非空搜索词临时强制展开时为 `false`）。
+        collapsed: bool,
+    },
     /// 当前工作空间已打开标签。
     OpenTab(OpenTabFlyoutEntry),
     /// 最近关闭标签或复合关闭条目。
@@ -205,7 +313,7 @@ pub struct TabFlyoutRow {
     pub kind: TabFlyoutRowKind,
     /// 主标题文本。
     pub title: String,
-    /// 可选右侧辅助副标题（如工作空间名或分组名）。
+    /// 可选右侧辅助副标题（如工作空间名、分组名或相对时间）。
     pub subtitle: Option<String>,
     /// 命中的主标题字符区间（供 `build_highlight_spans` 渲染 `TextSpan` 高亮）。
     pub title_char_ranges: Vec<(usize, usize)>,
@@ -214,11 +322,54 @@ pub struct TabFlyoutRow {
 }
 
 impl TabFlyoutRow {
-    /// 判断该行是否可点击/键盘选中。
+    /// 判断该行是否可点击/键盘选中（含可折叠分组标题行）。
     #[must_use]
     pub const fn is_interactive(&self) -> bool {
-        !matches!(self.kind, TabFlyoutRowKind::SectionHeader(_))
+        true
     }
+}
+
+/// 将关闭时间戳与当前时间戳格式化为简短英文相对时间。
+///
+/// 规则：`< 1 min` → `"Just now"`；`< 1 h` → `"Xm ago"`；`< 24 h` → `"Xh ago"`；
+/// `24 h..48 h` → `"Yesterday"`；`>= 48 h` → `"Xd ago"`。
+#[must_use]
+pub fn format_relative_closed_time(closed_at_epoch_ms: u64, now_epoch_ms: u64) -> String {
+    let elapsed_ms = now_epoch_ms.saturating_sub(closed_at_epoch_ms);
+    const MINUTE_MS: u64 = 60_000;
+    const HOUR_MS: u64 = 60 * MINUTE_MS;
+    const DAY_MS: u64 = 24 * HOUR_MS;
+    if elapsed_ms < MINUTE_MS {
+        "Just now".to_owned()
+    } else if elapsed_ms < HOUR_MS {
+        format!("{}m ago", elapsed_ms / MINUTE_MS)
+    } else if elapsed_ms < DAY_MS {
+        format!("{}h ago", elapsed_ms / HOUR_MS)
+    } else if elapsed_ms < 2 * DAY_MS {
+        "Yesterday".to_owned()
+    } else {
+        format!("{}d ago", elapsed_ms / DAY_MS)
+    }
+}
+
+/// 将最近关闭条目的既有 `subtitle` 与相对时间以 `" · "` 拼装。
+#[must_use]
+pub fn format_recently_closed_subtitle(
+    subtitle: Option<&str>,
+    closed_at_epoch_ms: u64,
+    now_epoch_ms: u64,
+) -> String {
+    let rel = format_relative_closed_time(closed_at_epoch_ms, now_epoch_ms);
+    match subtitle.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sub) => format!("{sub} · {rel}"),
+        None => rel,
+    }
+}
+
+fn current_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// 从 [`ClosedTabHistory`] 提取可供浮层检索与恢复的「Recently closed」扁平列表。
@@ -344,16 +495,20 @@ pub struct TabActionsFlyoutState {
     pub open: bool,
     /// 复用的通用 `SearchBoxState`（承载 `TextEditState`、IME 组合态与查询缓存）。
     pub search: SearchBoxState,
-    /// 当前键盘/悬停高亮行索引（指向 `resolve_rows` 返回序列中的交互行）。
+    /// 当前键盘/悬停高亮行索引（指向 `resolve_rows` 返回序列中的交互行，含可折叠分组标题行）。
     pub highlighted_row: Option<usize>,
     /// 结果列表垂直滚动偏移量（逻辑像素）。
     pub scroll_y: f32,
-    /// 紧凑下拉列表模式：空查询时仅展示当前标签组已打开标签，输入查询词后自动展开全量检索。
-    pub tab_list_only_when_empty: bool,
-    /// 紧凑下拉列表模式绑定的目标标签组 ID（为空时展示全部组）。
+    /// 锚定打开时关联的目标标签组 ID（仅用于宿主识别重复点击收起）。
     pub tab_list_group_id: Option<u64>,
-    /// 可选锚定矩形覆写（用于紧贴左端「搜索/选择标签」按钮展开）。
+    /// 可选锚定矩形覆写（用于紧贴触发按钮展开完整综合面板）。
     pub anchor_override: Option<Rect>,
+    /// 「Open tabs」分组是否折叠（纯内存 `Ephemeral` 态，ADR-0062）。
+    pub open_tabs_collapsed: bool,
+    /// 「Recently closed」分组是否折叠（纯内存 `Ephemeral` 态，ADR-0062）。
+    pub recently_closed_collapsed: bool,
+    /// 「Other workspaces」分组是否折叠（纯内存 `Ephemeral` 态，ADR-0062）。
+    pub other_workspaces_collapsed: bool,
 }
 
 impl Default for TabActionsFlyoutState {
@@ -363,7 +518,7 @@ impl Default for TabActionsFlyoutState {
 }
 
 impl TabActionsFlyoutState {
-    /// 创建初始闭合状态的浮层状态机。
+    /// 创建初始闭合状态的浮层状态机（所有分组默认展开）。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -371,13 +526,15 @@ impl TabActionsFlyoutState {
             search: SearchBoxState::new(),
             highlighted_row: None,
             scroll_y: 0.0,
-            tab_list_only_when_empty: false,
             tab_list_group_id: None,
             anchor_override: None,
+            open_tabs_collapsed: false,
+            recently_closed_collapsed: false,
+            other_workspaces_collapsed: false,
         }
     }
 
-    /// 打开浮层并聚焦搜索输入框（完整 `Ctrl+Shift+A` 模式）。
+    /// 打开完整综合浮层并聚焦搜索输入框。
     pub fn open_and_focus(&mut self) {
         self.open = true;
         self.search.focused = true;
@@ -385,14 +542,11 @@ impl TabActionsFlyoutState {
         self.search.search_bar_expanded = true;
         self.scroll_y = 0.0;
         self.highlighted_row = None;
-        self.tab_list_only_when_empty = false;
         self.tab_list_group_id = None;
         self.anchor_override = None;
     }
 
-    /// 以紧凑标签列表下拉模式打开并锚定至指定按钮矩形。
-    ///
-    /// 空查询时仅展示 `group_id` 内已打开标签；开始输入后自动展开最近关闭与其他工作空间。
+    /// 打开完整综合浮层并锚定至指定触发按钮矩形。
     pub fn open_tab_list_anchored(&mut self, anchor_rect: Rect, group_id: u64) {
         self.open = true;
         self.search.focused = true;
@@ -400,12 +554,11 @@ impl TabActionsFlyoutState {
         self.search.search_bar_expanded = true;
         self.scroll_y = 0.0;
         self.highlighted_row = None;
-        self.tab_list_only_when_empty = true;
         self.tab_list_group_id = Some(group_id);
         self.anchor_override = Some(anchor_rect);
     }
 
-    /// 关闭浮层并重置临时检索状态。
+    /// 关闭浮层并重置临时检索状态（保留会话内纯内存分组折叠记忆）。
     pub fn close(&mut self) {
         self.open = false;
         self.search.focused = false;
@@ -414,9 +567,45 @@ impl TabActionsFlyoutState {
         self.search.cache.invalidate();
         self.highlighted_row = None;
         self.scroll_y = 0.0;
-        self.tab_list_only_when_empty = false;
         self.tab_list_group_id = None;
         self.anchor_override = None;
+    }
+
+    /// 查询指定分组的用户折叠记忆状态（不考虑非空搜索词的临时强制展开）。
+    #[must_use]
+    pub const fn is_section_collapsed(&self, section: TabFlyoutSection) -> bool {
+        match section {
+            TabFlyoutSection::OpenTabs => self.open_tabs_collapsed,
+            TabFlyoutSection::RecentlyClosed => self.recently_closed_collapsed,
+            TabFlyoutSection::OtherWorkspaces => self.other_workspaces_collapsed,
+        }
+    }
+
+    /// 切换指定分组的纯内存折叠状态（`Ephemeral`，ADR-0062）。
+    pub fn toggle_section(&mut self, section: TabFlyoutSection) {
+        match section {
+            TabFlyoutSection::OpenTabs => {
+                self.open_tabs_collapsed = !self.open_tabs_collapsed;
+            }
+            TabFlyoutSection::RecentlyClosed => {
+                self.recently_closed_collapsed = !self.recently_closed_collapsed;
+            }
+            TabFlyoutSection::OtherWorkspaces => {
+                self.other_workspaces_collapsed = !self.other_workspaces_collapsed;
+            }
+        }
+        self.scroll_y = 0.0;
+    }
+
+    /// 判断指定分组在当前查询下是否实际展开。
+    ///
+    /// 当搜索词非空时临时强制展开命中分组，避免隐藏匹配结果，且不破坏用户原有折叠记忆。
+    #[must_use]
+    pub fn is_section_effectively_expanded(&self, section: TabFlyoutSection) -> bool {
+        if !self.search.query().trim().is_empty() {
+            return true;
+        }
+        !self.is_section_collapsed(section)
     }
 
     /// 转发输入事件给底层 `SearchBox` 状态机（含完整 `TextEditState` / IME / 四段式 `Esc`）。
@@ -450,7 +639,7 @@ impl TabActionsFlyoutState {
         outcome.escape_stage
     }
 
-    /// 结合当前查询词，使用 `SearchMatcher` 对三组数据源执行过滤、排序与高亮切片计算。
+    /// 结合当前查询词与系统时间，使用 `SearchMatcher` 对三组数据源执行过滤、排序与高亮切片计算。
     #[must_use]
     pub fn resolve_rows(
         &self,
@@ -458,66 +647,92 @@ impl TabActionsFlyoutState {
         recently_closed: &[RecentlyClosedFlyoutEntry],
         external_space_tabs: &[ExternalSpaceTabEntry],
     ) -> Vec<TabFlyoutRow> {
+        self.resolve_rows_with_now(
+            open_tabs,
+            recently_closed,
+            external_space_tabs,
+            current_epoch_ms(),
+        )
+    }
+
+    /// 结合当前查询词与显式 `now_epoch_ms`，对三组数据源执行过滤、折叠、排序与高亮计算。
+    #[must_use]
+    pub fn resolve_rows_with_now(
+        &self,
+        open_tabs: &[OpenTabFlyoutEntry],
+        recently_closed: &[RecentlyClosedFlyoutEntry],
+        external_space_tabs: &[ExternalSpaceTabEntry],
+        now_epoch_ms: u64,
+    ) -> Vec<TabFlyoutRow> {
         let trimmed = self.search.query().trim();
         let matcher = SearchMatcher::with_config(SearchConfig::new());
         let mut rows = Vec::new();
 
-        // 紧凑下拉模式且查询为空：仅展示当前标签组全部已打开标签（无分组冗余标题）。
-        if self.tab_list_only_when_empty && trimmed.is_empty() {
-            let scoped: Vec<OpenTabFlyoutEntry> = open_tabs
-                .iter()
-                .filter(|entry| {
-                    self.tab_list_group_id
-                        .is_none_or(|gid| entry.group_id == gid)
-                })
-                .cloned()
-                .collect();
-            return match_open_tabs(&scoped, "", &matcher);
-        }
-
         // 1. 当前窗口/当前工作空间已打开标签（最高优先级）。
         let open_rows = match_open_tabs(open_tabs, trimmed, &matcher);
         if !open_rows.is_empty() {
+            let collapsed = !self.is_section_effectively_expanded(TabFlyoutSection::OpenTabs);
             rows.push(TabFlyoutRow {
-                kind: TabFlyoutRowKind::SectionHeader("Open tabs".to_owned()),
-                title: "Open tabs".to_owned(),
+                kind: TabFlyoutRowKind::SectionHeader {
+                    section: TabFlyoutSection::OpenTabs,
+                    title: TabFlyoutSection::OpenTabs.title().to_owned(),
+                    collapsed,
+                },
+                title: TabFlyoutSection::OpenTabs.title().to_owned(),
                 subtitle: None,
                 title_char_ranges: Vec::new(),
                 score: 0,
             });
-            rows.extend(open_rows);
+            if !collapsed {
+                rows.extend(open_rows);
+            }
         }
 
-        // 2. 最近关闭标签（直连 `ClosedTabHistory` 四态复合记录）。
-        let closed_rows = match_recently_closed(recently_closed, trimmed, &matcher);
+        // 2. 最近关闭标签（直连 `ClosedTabHistory` 四态复合记录并附加相对时间）。
+        let closed_rows = match_recently_closed(recently_closed, trimmed, &matcher, now_epoch_ms);
         if !closed_rows.is_empty() {
+            let collapsed = !self.is_section_effectively_expanded(TabFlyoutSection::RecentlyClosed);
             rows.push(TabFlyoutRow {
-                kind: TabFlyoutRowKind::SectionHeader("Recently closed".to_owned()),
-                title: "Recently closed".to_owned(),
+                kind: TabFlyoutRowKind::SectionHeader {
+                    section: TabFlyoutSection::RecentlyClosed,
+                    title: TabFlyoutSection::RecentlyClosed.title().to_owned(),
+                    collapsed,
+                },
+                title: TabFlyoutSection::RecentlyClosed.title().to_owned(),
                 subtitle: None,
                 title_char_ranges: Vec::new(),
                 score: 0,
             });
-            rows.extend(closed_rows);
+            if !collapsed {
+                rows.extend(closed_rows);
+            }
         }
 
         // 3. 其他命名工作空间匹配项（`external_space_tabs` 数据源）。
         let external_rows = match_external_space_tabs(external_space_tabs, trimmed, &matcher);
         if !external_rows.is_empty() {
+            let collapsed =
+                !self.is_section_effectively_expanded(TabFlyoutSection::OtherWorkspaces);
             rows.push(TabFlyoutRow {
-                kind: TabFlyoutRowKind::SectionHeader("Other workspaces".to_owned()),
-                title: "Other workspaces".to_owned(),
+                kind: TabFlyoutRowKind::SectionHeader {
+                    section: TabFlyoutSection::OtherWorkspaces,
+                    title: TabFlyoutSection::OtherWorkspaces.title().to_owned(),
+                    collapsed,
+                },
+                title: TabFlyoutSection::OtherWorkspaces.title().to_owned(),
                 subtitle: None,
                 title_char_ranges: Vec::new(),
                 score: 0,
             });
-            rows.extend(external_rows);
+            if !collapsed {
+                rows.extend(external_rows);
+            }
         }
 
         rows
     }
 
-    /// 将键盘高亮索引向上或向下移动一个交互行（自动跳过分组标题行）。
+    /// 将键盘高亮索引向上或向下移动一个交互行（覆盖可折叠分组标题行与内容行）。
     pub fn move_highlight(&mut self, rows: &[TabFlyoutRow], delta: isize) {
         let interactive_indices: Vec<usize> = rows
             .iter()
@@ -545,6 +760,26 @@ impl TabActionsFlyoutState {
             }
         };
         self.highlighted_row = Some(interactive_indices[next_pos]);
+    }
+
+    /// 处理浮层列表上的 `Enter` / `Space` 键盘激活：
+    /// - 在 `SectionHeader` 上：`Enter` 与 `Space` 均切换对应分组的 `Ephemeral` 折叠态；
+    /// - 在内容行上：仅 `Enter` 返回 `ActivateRow(idx)`（`Space` 保留给搜索输入框输入）。
+    pub fn handle_row_activation_key(
+        &mut self,
+        rows: &[TabFlyoutRow],
+        is_space: bool,
+    ) -> Option<TabFlyoutKeyActivation> {
+        let idx = self.effective_highlighted_row(rows)?;
+        match rows.get(idx).map(|r| &r.kind) {
+            Some(TabFlyoutRowKind::SectionHeader { section, .. }) => {
+                let section = *section;
+                self.toggle_section(section);
+                Some(TabFlyoutKeyActivation::ToggledSection(section))
+            }
+            Some(_) if !is_space => Some(TabFlyoutKeyActivation::ActivateRow(idx)),
+            _ => None,
+        }
     }
 
     /// 确保当前高亮行在结果列表中有效；若无效则回退到首个交互行。
@@ -613,6 +848,7 @@ fn match_recently_closed(
     items: &[RecentlyClosedFlyoutEntry],
     trimmed_query: &str,
     matcher: &SearchMatcher,
+    now_epoch_ms: u64,
 ) -> Vec<TabFlyoutRow> {
     if trimmed_query.is_empty() {
         return items
@@ -620,7 +856,11 @@ fn match_recently_closed(
             .map(|entry| TabFlyoutRow {
                 kind: TabFlyoutRowKind::RecentlyClosed(entry.clone()),
                 title: entry.title.clone(),
-                subtitle: entry.subtitle.clone(),
+                subtitle: Some(format_recently_closed_subtitle(
+                    entry.subtitle.as_deref(),
+                    entry.closed_at_epoch_ms,
+                    now_epoch_ms,
+                )),
                 title_char_ranges: Vec::new(),
                 score: 0,
             })
@@ -640,7 +880,11 @@ fn match_recently_closed(
                 TabFlyoutRow {
                     kind: TabFlyoutRowKind::RecentlyClosed(entry.clone()),
                     title: entry.title.clone(),
-                    subtitle: entry.subtitle.clone(),
+                    subtitle: Some(format_recently_closed_subtitle(
+                        entry.subtitle.as_deref(),
+                        entry.closed_at_epoch_ms,
+                        now_epoch_ms,
+                    )),
                     title_char_ranges: title_ranges_from_outcome(&outcome),
                     score: outcome.score,
                 },
@@ -800,9 +1044,6 @@ impl TabActionsFlyoutWidget {
     }
 
     fn top_actions(&self) -> Vec<TabActionsTopAction> {
-        if self.state.tab_list_only_when_empty && self.state.search.query().trim().is_empty() {
-            return Vec::new();
-        }
         let mut actions = vec![TabActionsTopAction::ToggleVerticalTabs];
         if self.can_organize_tabs {
             actions.push(TabActionsTopAction::OrganizeTabs);
@@ -1003,22 +1244,31 @@ impl UiWidget for TabActionsFlyoutWidget {
             ));
         }
 
-        // 3. 分割线（紧凑下拉模式无顶区动作时跳过绘制）。
+        // 3. 分割线（顶区有动作时绘制）。
         if geom.divider_rect.size.y > 0.0 {
             overlay
                 .primitives
                 .push(surface(geom.divider_rect, 0.0, Token::DIVIDER, 1));
         }
 
-        // 4. 搜索区：直接复用 SearchBox（InlineFilter）承载输入、IME 组合态与清空按钮。
+        // 4. 搜索区：直接复用 SearchBox（InlineFilter）承载输入、IME 组合态、清空按钮与动态 TAB_SEARCH 快捷键提示。
         let search_node = tab_actions_flyout_search_node(self.base_key);
-        let sb_desc = flyout_search_box_desc(geom.search_rect).with_z(2);
+        let search_shortcut_label =
+            resolve_tab_search_shortcut_label(&registry, &overrides, dialect);
+        let sb_desc = flyout_search_box_desc(geom.search_rect)
+            .with_z(2)
+            .with_shortcut_badge(search_shortcut_label.clone());
         let mut sb_state = self.state.search.clone();
         let ti_desc = sb_desc.text_input_desc();
+        let right_reserve = if sb_state.edit.text().is_empty() && search_shortcut_label.is_some() {
+            100.0
+        } else {
+            52.0
+        };
         let text_r = Rect::new(
             ti_desc.rect.origin.x + 28.0,
             ti_desc.rect.origin.y + 2.0,
-            (ti_desc.rect.width() - 52.0).max(16.0),
+            (ti_desc.rect.width() - right_reserve).max(16.0),
             (ti_desc.rect.height() - 4.0).max(12.0),
         );
         let display_str = if !sb_state.edit.text().is_empty() {
@@ -1075,13 +1325,23 @@ impl UiWidget for TabActionsFlyoutWidget {
             focused: sb_state.focused,
             ..ControlState::default()
         };
-        let sb_out = emit_search_box(
+        let sb_out = emit_search_box_with_shaper(
             search_node,
             &sb_desc,
             &mut sb_state,
             sb_control,
             geom.popup_rect,
             &sb_visual,
+            |text, pos, font_size| {
+                text_ctx.shape_line(
+                    text,
+                    Rect::new(pos.x, pos.y, 160.0, font_size + 4.0),
+                    font_size,
+                    400,
+                    AlignX::Left,
+                    AlignY::Top,
+                )
+            },
         );
         overlay.append_child_output(search_node, sb_out);
 
@@ -1128,11 +1388,35 @@ impl UiWidget for TabActionsFlyoutWidget {
 
                 let row_key = tab_actions_flyout_item_node(self.base_key, idx);
                 match &row.kind {
-                    TabFlyoutRowKind::SectionHeader(header_title) => {
+                    TabFlyoutRowKind::SectionHeader {
+                        section,
+                        title: header_title,
+                        collapsed,
+                    } => {
+                        let section_key = tab_actions_flyout_section_node(self.base_key, *section);
+                        let is_highlighted = highlighted == Some(idx);
+                        let fill = if is_highlighted {
+                            Token::NAV_SELECTED
+                        } else {
+                            Token::NONE
+                        };
+                        overlay.primitives.push(surface(row_rect, 4.0, fill, 1));
+                        push_selection_indicator(
+                            &mut overlay.primitives,
+                            row_rect,
+                            SelectionIndicatorState::new(is_highlighted, false, false, false),
+                            2,
+                        );
+                        let chevron_rect = Rect::new(
+                            (row_rect.max().x - 24.0).max(row_rect.origin.x + 8.0),
+                            row_rect.origin.y + (row_rect.height() - 12.0) * 0.5,
+                            12.0,
+                            12.0,
+                        );
                         let header_rect = Rect::new(
-                            row_rect.origin.x + 8.0,
+                            row_rect.origin.x + 10.0,
                             row_rect.origin.y,
-                            (row_rect.width() - 16.0).max(20.0),
+                            (chevron_rect.origin.x - row_rect.origin.x - 14.0).max(20.0),
                             row_rect.height(),
                         );
                         let shaped = text_ctx.shape_line_ellipsized(
@@ -1150,12 +1434,32 @@ impl UiWidget for TabActionsFlyoutWidget {
                             &mut overlay.primitives,
                             &mut overlay.payloads,
                         );
+                        let chevron_icon = if *collapsed {
+                            FluentIcon::ChevronDown
+                        } else {
+                            FluentIcon::ChevronUp
+                        };
+                        overlay.icons.push(IconDrawCommand::centered(
+                            IconSource::fluent(chevron_icon),
+                            chevron_rect,
+                            12.0,
+                            IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(2),
+                        ));
+                        overlay.hits.push(
+                            HitRegion::new(section_key, PORTAL_LAYER, 3, row_rect)
+                                .with_cursor(CursorKind::Pointer),
+                        );
+                        overlay.push_focus_node(unbound_input::FocusNode::new(
+                            unbound_input::FocusId::new(section_key),
+                        ));
                         overlay.a11y.push((
-                            row_key,
-                            A11yNode::static_text(header_title.clone(), row_rect),
+                            section_key,
+                            A11yNode::new(Role::Button, header_title.clone(), row_rect).clickable(),
                         ));
                     }
                     TabFlyoutRowKind::OpenTab(entry) => {
+                        let close_node = (!entry.pinned)
+                            .then(|| tab_actions_flyout_item_close_node(self.base_key, idx));
                         emit_result_row(
                             row_key,
                             row_rect,
@@ -1165,6 +1469,7 @@ impl UiWidget for TabActionsFlyoutWidget {
                             entry.color_group.as_ref().map(|cg| cg.rgba),
                             entry.active,
                             None,
+                            close_node,
                             text_ctx,
                             &mut overlay,
                         );
@@ -1179,6 +1484,7 @@ impl UiWidget for TabActionsFlyoutWidget {
                             None,
                             false,
                             Some(FluentIcon::Undo),
+                            None,
                             text_ctx,
                             &mut overlay,
                         );
@@ -1193,6 +1499,7 @@ impl UiWidget for TabActionsFlyoutWidget {
                             entry.accent_rgba,
                             false,
                             Some(FluentIcon::Layers),
+                            None,
                             text_ctx,
                             &mut overlay,
                         );
@@ -1231,6 +1538,7 @@ fn emit_result_row(
     dot_rgba: Option<[u8; 4]>,
     is_active: bool,
     leading_icon: Option<FluentIcon>,
+    close_node: Option<u64>,
     text_ctx: &mut TextCtx<'_>,
     overlay: &mut OverlaySurface,
 ) {
@@ -1280,7 +1588,17 @@ fn emit_result_row(
         text_left += 20.0;
     }
 
-    let sub_reserve = if row.subtitle.is_some() { 84.0 } else { 8.0 };
+    let close_reserve = if close_node.is_some() { 28.0 } else { 8.0 };
+    let sub_width = row
+        .subtitle
+        .as_deref()
+        .map(|sub| text_ctx.measure_line(sub, 11.0, 400).x.clamp(40.0, 140.0))
+        .unwrap_or(0.0);
+    let sub_reserve = if sub_width > 0.0 {
+        sub_width + 8.0 + close_reserve
+    } else {
+        close_reserve
+    };
     let title_rect = Rect::new(
         text_left,
         row_rect.origin.y,
@@ -1322,10 +1640,11 @@ fn emit_result_row(
     }
 
     if let Some(sub) = row.subtitle.as_deref() {
+        let sub_right = row_rect.max().x - close_reserve;
         let sub_rect = Rect::new(
-            (row_rect.max().x - 80.0).max(title_rect.max().x + 4.0),
+            (sub_right - sub_width).max(title_rect.max().x + 4.0),
             row_rect.origin.y,
-            74.0,
+            sub_width,
             row_rect.height(),
         );
         let shaped_sub =
@@ -1337,6 +1656,29 @@ fn emit_result_row(
             &mut overlay.primitives,
             &mut overlay.payloads,
         );
+    }
+
+    if let Some(close_key) = close_node {
+        let close_size = 20.0;
+        let close_rect = Rect::new(
+            (row_rect.max().x - close_size - 4.0).max(row_rect.origin.x),
+            row_rect.origin.y + (row_rect.height() - close_size) * 0.5,
+            close_size,
+            close_size,
+        );
+        overlay.icons.push(IconDrawCommand::centered(
+            IconSource::fluent(FluentIcon::Close),
+            close_rect,
+            12.0,
+            IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(3),
+        ));
+        overlay.hits.push(
+            HitRegion::new(close_key, PORTAL_LAYER, 4, close_rect).with_cursor(CursorKind::Pointer),
+        );
+        overlay.a11y.push((
+            close_key,
+            A11yNode::new(Role::Button, format!("Close {}", row.title), close_rect).clickable(),
+        ));
     }
 
     overlay
@@ -1472,7 +1814,7 @@ mod tests {
         let headers: Vec<&str> = all_rows
             .iter()
             .filter_map(|r| match &r.kind {
-                TabFlyoutRowKind::SectionHeader(h) => Some(h.as_str()),
+                TabFlyoutRowKind::SectionHeader { title, .. } => Some(title.as_str()),
                 _ => None,
             })
             .collect();
@@ -1749,15 +2091,15 @@ mod tests {
                     && p.fill_token_or_uv == u32::from(Token::PRIMARY.raw())
             })
             .collect();
-        // 3 result rows -> 3 constant indicator slots (only 1 visible: Highlighted; Active keeps subtle fill without a second pill)
-        assert_eq!(indicators.len(), 3);
+        // 4 interactive rows (1 collapsible section header + 3 result rows) -> 4 constant indicator slots (only 1 visible: Highlighted; Active keeps subtle fill without a second pill)
+        assert_eq!(indicators.len(), 4);
         let visible_count = indicators
             .iter()
             .filter(|p| (p.opacity() - 1.0).abs() < 0.01)
             .count();
         let hidden_count = indicators.iter().filter(|p| p.opacity() == 0.0).count();
         assert_eq!(visible_count, 1);
-        assert_eq!(hidden_count, 2);
+        assert_eq!(hidden_count, 3);
 
         // Moving highlight back to the Active row must keep primitive count constant (Stable Shape).
         widget.state.highlighted_row = Some(1);
@@ -1789,6 +2131,314 @@ mod tests {
             (leading_dot.local_pos[0] - (indicator_right_x + 5.0)).abs() < 0.01,
             "text_left (x={}) must sit 5px right of indicator right edge ({indicator_right_x})",
             leading_dot.local_pos[0]
+        );
+    }
+
+    #[test]
+    fn anchored_open_shows_full_panel_even_when_query_is_empty() {
+        let mut state = TabActionsFlyoutState::new();
+        let anchor = Rect::new(8.0, 10.0, 28.0, 28.0);
+        state.open_tab_list_anchored(anchor, 42);
+        assert!(state.open);
+        assert_eq!(state.anchor_override, Some(anchor));
+        assert_eq!(state.tab_list_group_id, Some(42));
+
+        let open = sample_open_tabs();
+        let hist = sample_closed_history();
+        let closed = collect_recently_closed_entries(&hist, 8);
+        let external = sample_external_tabs();
+
+        let rows = state.resolve_rows_with_now(&open, &closed, &external, 10_000);
+        let headers: Vec<&str> = rows
+            .iter()
+            .filter_map(|r| match &r.kind {
+                TabFlyoutRowKind::SectionHeader { title, .. } => Some(title.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            headers,
+            vec!["Open tabs", "Recently closed", "Other workspaces"]
+        );
+
+        let widget = TabActionsFlyoutWidget {
+            base_key: 0x3200,
+            anchor_rect: anchor,
+            viewport: Rect::new(0.0, 0.0, 1280.0, 800.0),
+            vertical_tabs: false,
+            can_organize_tabs: true,
+            state,
+            open_tabs: open,
+            recently_closed: closed,
+            external_space_tabs: external,
+        };
+        let geom = widget.compute_geometry(rows.len());
+        assert_eq!(geom.action_rects.len(), 3);
+        assert!(geom.divider_rect.size.y > 0.0);
+    }
+
+    #[test]
+    fn collapsible_sections_toggle_in_memory_and_temp_expand_on_query() {
+        let mut state = TabActionsFlyoutState::new();
+        state.open_and_focus();
+        assert!(!state.open_tabs_collapsed);
+        assert!(!state.recently_closed_collapsed);
+        assert!(!state.other_workspaces_collapsed);
+
+        let open = sample_open_tabs();
+        let hist = sample_closed_history();
+        let closed = collect_recently_closed_entries(&hist, 8);
+        let external = sample_external_tabs();
+
+        state.toggle_section(TabFlyoutSection::OpenTabs);
+        assert!(state.is_section_collapsed(TabFlyoutSection::OpenTabs));
+        let collapsed_rows = state.resolve_rows_with_now(&open, &closed, &external, 10_000);
+        assert!(
+            !collapsed_rows
+                .iter()
+                .any(|r| matches!(r.kind, TabFlyoutRowKind::OpenTab(_))),
+            "collapsed OpenTabs section must hide its child rows on empty query"
+        );
+        assert!(collapsed_rows.iter().any(|r| matches!(
+            r.kind,
+            TabFlyoutRowKind::SectionHeader {
+                section: TabFlyoutSection::OpenTabs,
+                collapsed: true,
+                ..
+            }
+        )));
+
+        // Closing and reopening keeps session-only Ephemeral fold memory.
+        state.close();
+        state.open_and_focus();
+        assert!(state.is_section_collapsed(TabFlyoutSection::OpenTabs));
+
+        // Non-empty query temporarily expands matching collapsed section without clearing fold memory.
+        state.search.edit.set_text("Settings");
+        assert!(state.is_section_effectively_expanded(TabFlyoutSection::OpenTabs));
+        let query_rows = state.resolve_rows_with_now(&open, &closed, &external, 10_000);
+        assert!(
+            query_rows
+                .iter()
+                .any(|r| matches!(r.kind, TabFlyoutRowKind::OpenTab(_)))
+        );
+        assert!(state.is_section_collapsed(TabFlyoutSection::OpenTabs));
+
+        // Verify emitted chevron icons flip between ChevronUp (expanded) and ChevronDown (collapsed).
+        state.search.edit.set_text("");
+        let widget = TabActionsFlyoutWidget {
+            base_key: 0x3300,
+            anchor_rect: Rect::new(8.0, 8.0, 28.0, 28.0),
+            viewport: Rect::new(0.0, 0.0, 1280.0, 800.0),
+            vertical_tabs: false,
+            can_organize_tabs: false,
+            state,
+            open_tabs: open,
+            recently_closed: closed,
+            external_space_tabs: external,
+        };
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut tctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let out = widget.emit_laid_out(
+            0x3300,
+            widget.viewport,
+            ControlState::default(),
+            &(),
+            &mut tctx,
+        );
+        let ov = &out.overlays[0];
+        let down_count = ov
+            .icons
+            .iter()
+            .filter(|cmd| cmd.source == IconSource::fluent(FluentIcon::ChevronDown))
+            .count();
+        let up_count = ov
+            .icons
+            .iter()
+            .filter(|cmd| cmd.source == IconSource::fluent(FluentIcon::ChevronUp))
+            .count();
+        assert_eq!(down_count, 1, "collapsed section must emit ChevronDown");
+        assert_eq!(up_count, 2, "two expanded sections must emit ChevronUp");
+        assert_eq!(
+            resolve_tab_actions_flyout_section_node(
+                0x3300,
+                tab_actions_flyout_section_node(0x3300, TabFlyoutSection::OpenTabs)
+            ),
+            Some(TabFlyoutSection::OpenTabs)
+        );
+    }
+
+    #[test]
+    fn resolves_tab_search_shortcut_dynamically_from_registry() {
+        let registry = CommandRegistry::with_builtin_defaults();
+        let overrides = KeymapOverrides::new();
+        let dialect = KeyDisplayDialect::host_default();
+        let expected = registry
+            .display_spec_for(&CommandId::new(builtin_commands::TAB_SEARCH), &overrides)
+            .map(|spec| spec.plain_text(dialect));
+        assert!(expected.is_some());
+        assert_eq!(
+            resolve_tab_search_shortcut_label(&registry, &overrides, dialect),
+            expected
+        );
+    }
+
+    #[test]
+    fn inline_close_button_emitted_only_for_unpinned_open_tabs() {
+        let mut state = TabActionsFlyoutState::new();
+        state.open_and_focus();
+        let open_tabs = vec![
+            OpenTabFlyoutEntry {
+                group_id: 1,
+                slot_id: 1,
+                content_id: 1,
+                title: "Pinned Home".to_owned(),
+                active: true,
+                pinned: true,
+                color_group: None,
+            },
+            OpenTabFlyoutEntry {
+                group_id: 1,
+                slot_id: 2,
+                content_id: 2,
+                title: "Regular Tab".to_owned(),
+                active: false,
+                pinned: false,
+                color_group: None,
+            },
+        ];
+        let base_key = 0x3400;
+        let widget = TabActionsFlyoutWidget {
+            base_key,
+            anchor_rect: Rect::new(8.0, 8.0, 28.0, 28.0),
+            viewport: Rect::new(0.0, 0.0, 1280.0, 800.0),
+            vertical_tabs: false,
+            can_organize_tabs: false,
+            state,
+            open_tabs,
+            recently_closed: Vec::new(),
+            external_space_tabs: Vec::new(),
+        };
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut tctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let out = widget.emit_laid_out(
+            base_key,
+            widget.viewport,
+            ControlState::default(),
+            &(),
+            &mut tctx,
+        );
+        let ov = &out.overlays[0];
+        let pinned_close_key = tab_actions_flyout_item_close_node(base_key, 1);
+        let regular_close_key = tab_actions_flyout_item_close_node(base_key, 2);
+        assert!(
+            !ov.hits.iter().any(|h| h.node == pinned_close_key),
+            "pinned tab row must not expose inline close hit region"
+        );
+        assert!(
+            ov.hits.iter().any(|h| h.node == regular_close_key),
+            "non-pinned open tab row must expose inline close hit region"
+        );
+        assert_eq!(
+            resolve_tab_actions_flyout_item_close_index(base_key, regular_close_key, 3),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn formats_relative_closed_time_and_composes_subtitle_deterministically() {
+        let now = 10 * 24 * 60 * 60 * 1_000_u64;
+        assert_eq!(format_relative_closed_time(now, now), "Just now");
+        assert_eq!(format_relative_closed_time(now - 30_000, now), "Just now");
+        assert_eq!(format_relative_closed_time(now - 5 * 60_000, now), "5m ago");
+        assert_eq!(
+            format_relative_closed_time(now - 3 * 60 * 60_000, now),
+            "3h ago"
+        );
+        assert_eq!(
+            format_relative_closed_time(now - 26 * 60 * 60_000, now),
+            "Yesterday"
+        );
+        assert_eq!(
+            format_relative_closed_time(now - 4 * 24 * 60 * 60_000, now),
+            "4d ago"
+        );
+        assert_eq!(
+            format_recently_closed_subtitle(Some("Pinned"), now - 12 * 60_000, now),
+            "Pinned · 12m ago"
+        );
+        assert_eq!(
+            format_recently_closed_subtitle(None, now - 2 * 60 * 60_000, now),
+            "2h ago"
+        );
+
+        let mut state = TabActionsFlyoutState::new();
+        state.open_and_focus();
+        let closed = vec![RecentlyClosedFlyoutEntry {
+            entry_id: 9,
+            batch_index: None,
+            title: "Docs".to_owned(),
+            subtitle: Some("Pinned".to_owned()),
+            closed_at_epoch_ms: now - 7 * 60_000,
+        }];
+        let rows = state.resolve_rows_with_now(&[], &closed, &[], now);
+        let closed_row = rows
+            .iter()
+            .find(|r| matches!(r.kind, TabFlyoutRowKind::RecentlyClosed(_)))
+            .expect("recently closed row should be present");
+        assert_eq!(closed_row.subtitle.as_deref(), Some("Pinned · 7m ago"));
+    }
+
+    #[test]
+    fn keyboard_navigation_covers_section_headers_and_activates_correctly() {
+        let mut state = TabActionsFlyoutState::new();
+        state.open_and_focus();
+        let open = sample_open_tabs();
+        let rows = state.resolve_rows_with_now(&open, &[], &[], 10_000);
+        // Row 0 is Open tabs SectionHeader, rows 1..=2 are OpenTab entries.
+        assert_eq!(rows.len(), 3);
+        state.move_highlight(&rows, 1);
+        assert_eq!(state.highlighted_row, Some(0));
+
+        // Space on SectionHeader toggles collapse.
+        assert_eq!(
+            state.handle_row_activation_key(&rows, true),
+            Some(TabFlyoutKeyActivation::ToggledSection(
+                TabFlyoutSection::OpenTabs
+            ))
+        );
+        assert!(state.is_section_collapsed(TabFlyoutSection::OpenTabs));
+
+        // Enter on SectionHeader toggles expand back.
+        assert_eq!(
+            state.handle_row_activation_key(&rows, false),
+            Some(TabFlyoutKeyActivation::ToggledSection(
+                TabFlyoutSection::OpenTabs
+            ))
+        );
+        assert!(!state.is_section_collapsed(TabFlyoutSection::OpenTabs));
+
+        // Down moves to content row 1; Space is ignored for content rows, Enter activates.
+        state.move_highlight(&rows, 1);
+        assert_eq!(state.highlighted_row, Some(1));
+        assert_eq!(state.handle_row_activation_key(&rows, true), None);
+        assert_eq!(
+            state.handle_row_activation_key(&rows, false),
+            Some(TabFlyoutKeyActivation::ActivateRow(1))
         );
     }
 }

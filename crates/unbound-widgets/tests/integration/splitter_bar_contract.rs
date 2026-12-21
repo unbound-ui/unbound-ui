@@ -559,7 +559,8 @@ fn vertical_tab_strip_resize_edge_uses_emit_splitter_bar_contract() {
     alpha.active = true;
     let items = vec![alpha, WorkspaceTabVisualItem::new(2, "Beta")];
     let rect = Rect::new(0.0, 0.0, VERTICAL_STRIP_DEFAULT_WIDTH, 600.0);
-    let layout = VerticalTabStripLayout::compute(rect, &items, 0.0, true, false, false, true, true);
+    let layout =
+        VerticalTabStripLayout::compute(rect, &items, 0.0, true, false, false, true, true, true);
     let edge_rect = layout
         .resize_edge_rect
         .expect("expanded vertical tab strip must have resize_edge_rect");

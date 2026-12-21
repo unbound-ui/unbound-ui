@@ -2950,6 +2950,7 @@ fn spec_1970_split_narrow_pane_tab_width_adaptive_fixed_pinned_and_hit_snapshot_
         true,
         false,
         false,
+        true,
     );
     assert!(layout_adaptive.is_overflowing);
     assert!((layout_adaptive.effective_tab_width - 100.0).abs() < 1e-3);
@@ -2978,8 +2979,16 @@ fn spec_1970_split_narrow_pane_tab_width_adaptive_fixed_pinned_and_hit_snapshot_
         .iter()
         .find(|g| g.group_id == left_gid)
         .expect("left group fixed snapshot");
-    let layout_fixed =
-        WorkspaceTabStripLayout::compute(strip_rect, &make_items(), 0.0, fixed, true, false, false);
+    let layout_fixed = WorkspaceTabStripLayout::compute(
+        strip_rect,
+        &make_items(),
+        0.0,
+        fixed,
+        true,
+        false,
+        false,
+        true,
+    );
     assert!((layout_fixed.effective_tab_width - 160.0).abs() < 1e-3);
     assert!((layout_fixed.tab_rects[0].size.x - 56.0).abs() < 1e-3);
     assert!((layout_fixed.tab_rects[1].size.x - 160.0).abs() < 1e-3);
@@ -3001,6 +3010,7 @@ fn spec_1970_split_narrow_pane_tab_width_adaptive_fixed_pinned_and_hit_snapshot_
         false,
         false,
         false,
+        true,
     );
     assert!(
         layout_clamped.tab_rects[0].size.x <= ultra_narrow.size.x + 0.5,

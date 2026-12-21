@@ -22,8 +22,7 @@ use crate::button::BUTTON_LAYER;
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{OverlayMotionKind, ResolvedOverlayMotion};
 use crate::primitive::{
-    curve_stroke, glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, outset_outline,
-    surface,
+    glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, outset_outline, surface,
 };
 use crate::shell::{WidgetIcon, icon_badge_rect, push_widget_icon_command_with_opacity};
 use crate::shell_chrome_tabs::{
@@ -931,6 +930,7 @@ struct ColorGroupRun<'a> {
 impl WorkspaceTabStripLayout {
     /// 计算给定标签条矩形、条目与滚动偏移下的精确布局。
     #[must_use]
+    #[expect(clippy::too_many_arguments)]
     pub fn compute(
         bounds: Rect,
         items: &[WorkspaceTabVisualItem],
@@ -939,6 +939,7 @@ impl WorkspaceTabStripLayout {
         allow_add: bool,
         add_dropdown: bool,
         fused_style: bool,
+        show_tab_list_button: bool,
     ) -> Self {
         let sizing = tab_sizing.sanitized();
         let min_w = sizing.min_width.max(48.0);
@@ -956,7 +957,11 @@ impl WorkspaceTabStripLayout {
         } else {
             0.0
         };
-        let tab_list_reserve = WORKSPACE_TAB_LIST_BUTTON_WIDTH + WORKSPACE_STRIP_BUTTON_GAP;
+        let tab_list_reserve = if show_tab_list_button {
+            WORKSPACE_TAB_LIST_BUTTON_WIDTH + WORKSPACE_STRIP_BUTTON_GAP
+        } else {
+            0.0
+        };
         let avail_without_overflow = (bounds.size.x - tab_list_reserve - add_reserve).max(0.0);
         let count = items.len();
         let pinned_widths: Vec<f32> = items
@@ -1203,12 +1208,16 @@ impl WorkspaceTabStripLayout {
         let btn_h = WORKSPACE_OVERFLOW_BUTTON_HEIGHT.min(card_h.max(1.0));
         let btn_y = card_y + (card_h - btn_h) * 0.5;
 
-        let tab_list_button_rect = Some(Rect::new(
-            bounds.origin.x,
-            btn_y,
-            WORKSPACE_TAB_LIST_BUTTON_WIDTH,
-            btn_h,
-        ));
+        let tab_list_button_rect = if show_tab_list_button {
+            Some(Rect::new(
+                bounds.origin.x,
+                btn_y,
+                WORKSPACE_TAB_LIST_BUTTON_WIDTH,
+                btn_h,
+            ))
+        } else {
+            None
+        };
 
         let scroll_left_button_rect = if is_overflowing {
             Some(Rect::new(
@@ -1556,6 +1565,7 @@ pub fn compute_fused_title_bar_layout(
     tab_sizing: TabSizingSettings,
     allow_add: bool,
     add_dropdown: bool,
+    show_tab_list_button: bool,
     left_reserved_width: f32,
     caption_buttons_width: f32,
 ) -> FusedTitleBarLayout {
@@ -1566,6 +1576,7 @@ pub fn compute_fused_title_bar_layout(
         tab_sizing,
         allow_add,
         add_dropdown,
+        show_tab_list_button,
         left_reserved_width,
         caption_buttons_width,
         None,
@@ -1587,6 +1598,7 @@ pub fn compute_fused_title_bar_layout_with_inline_slot(
     tab_sizing: TabSizingSettings,
     allow_add: bool,
     add_dropdown: bool,
+    show_tab_list_button: bool,
     left_reserved_width: f32,
     caption_buttons_width: f32,
     inline_slot_spec: Option<TitleBarInlineSlotSpec>,
@@ -1621,6 +1633,7 @@ pub fn compute_fused_title_bar_layout_with_inline_slot(
         allow_add,
         add_dropdown,
         true,
+        show_tab_list_button,
     );
 
     // 空白拖动带起始位置严格对齐标签条实际占用右沿。
@@ -1787,6 +1800,8 @@ pub struct WorkspaceTabStripWidget {
     pub allow_add: bool,
     /// 是否在 `+` 右侧显示 `| v` 下拉菜单按钮（默认 `false`）。
     pub add_dropdown: bool,
+    /// 是否显示左端常驻 Tab 管理器下拉入口按钮（默认 `true`）。
+    pub show_tab_list_button: bool,
     /// 是否处于单窗格壳层融合模式。
     pub fused_style: bool,
     /// 融合态左侧预留宽度。
@@ -1822,6 +1837,7 @@ impl WorkspaceTabStripWidget {
             tab_sizing: TabSizingSettings::default(),
             allow_add: true,
             add_dropdown: false,
+            show_tab_list_button: true,
             fused_style: false,
             left_reserved_width: 0.0,
             caption_reserved_width: 0.0,
@@ -1851,6 +1867,7 @@ impl WorkspaceTabStripWidget {
             tab_sizing: TabSizingSettings::default(),
             allow_add: true,
             add_dropdown: false,
+            show_tab_list_button: true,
             fused_style: true,
             left_reserved_width: 0.0,
             caption_reserved_width,
@@ -1863,6 +1880,13 @@ impl WorkspaceTabStripWidget {
             pressed_action_node: None,
             focused_action_node: None,
         }
+    }
+
+    /// 设置是否显示左端常驻 Tab 管理器下拉入口按钮（默认 `true`）。
+    #[must_use]
+    pub const fn with_show_tab_list_button(mut self, enabled: bool) -> Self {
+        self.show_tab_list_button = enabled;
+        self
     }
 
     /// 设置是否在 `+` 新建按钮右侧显示 `| v` 下拉菜单按钮。
@@ -1975,7 +1999,7 @@ fn emit_tab_pin_glyph(
     collar.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
     primitives.push(collar);
 
-    curve_stroke(
+    crate::primitive::curve_stroke(
         [origin_x + 5.0, top_y + 5.5],
         [origin_x + 5.0, top_y + 10.5],
         1.3,
@@ -2124,6 +2148,7 @@ impl UiWidget for WorkspaceTabStripWidget {
                 self.tab_sizing,
                 self.allow_add,
                 self.add_dropdown,
+                self.show_tab_list_button,
                 self.left_reserved_width,
                 self.caption_reserved_width,
             );
@@ -2138,6 +2163,7 @@ impl UiWidget for WorkspaceTabStripWidget {
                     self.allow_add,
                     self.add_dropdown,
                     false,
+                    self.show_tab_list_button,
                 ),
                 None,
             )
@@ -2597,11 +2623,11 @@ impl UiWidget for WorkspaceTabStripWidget {
             out.primitives.push(div_prim);
         }
 
-        // 左端常驻「搜索/选择标签页」下拉按钮（使用 Search 图标与右侧 `+ | v` 明确区分）。
+        // 左端常驻 Tab 管理器下拉入口按钮（统一使用单色 FluentIcon::ChevronDown，ADR-0148）。
         if let Some(tl_rect) = strip_layout.tab_list_button_rect {
             let tl_key = workspace_tab_list_node(self.group_key);
             let tl_z = base_z.saturating_add(35);
-            let tl_icon = WidgetIcon::fluent(FluentIcon::Search);
+            let tl_icon = WidgetIcon::fluent(FluentIcon::ChevronDown);
             let tl_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
                 node: tl_key,
                 rect: tl_rect,
@@ -3752,6 +3778,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             0.0,
             138.0,
         );
@@ -3872,6 +3899,7 @@ mod tests {
             true,
             false,
             false,
+            true,
         );
         assert!((layout.effective_tab_width - WORKSPACE_TAB_MIN_WIDTH).abs() < 1e-4);
         assert!(layout.is_overflowing);
@@ -3958,6 +3986,7 @@ mod tests {
             true,
             false,
             false,
+            true,
         );
         assert!((layout.tab_rects[0].size.x - estimate_pinned_tab_width(&items[0])).abs() < 1e-4);
         assert!((layout.tab_rects[1].size.x - estimate_pinned_tab_width(&items[1])).abs() < 1e-4);
@@ -3986,7 +4015,7 @@ mod tests {
             badge: None,
             color_group: None,
             opacity: 1.0,
-            icon: WidgetIcon::Fluent(unbound_icons::FluentIcon::Home),
+            icon: WidgetIcon::fluent(unbound_icons::FluentIcon::Home),
             icon_badge: None,
             border_highlight: None,
         };
@@ -4001,7 +4030,7 @@ mod tests {
             badge: None,
             color_group: None,
             opacity: 1.0,
-            icon: WidgetIcon::Fluent(unbound_icons::FluentIcon::Home),
+            icon: WidgetIcon::fluent(unbound_icons::FluentIcon::Home),
             icon_badge: None,
             border_highlight: None,
         };
@@ -4018,6 +4047,7 @@ mod tests {
             true,
             false,
             false,
+            true,
         );
         // 纯图标固定标签保持紧凑宽度 56.0。
         assert!((layout.tab_rects[0].size.x - WORKSPACE_PINNED_TAB_WIDTH).abs() < 1e-4);
@@ -4109,6 +4139,7 @@ mod tests {
             true,
             false,
             false,
+            true,
         );
         assert_eq!(expanded_layout.color_group_headers.len(), 1);
         let header = &expanded_layout.color_group_headers[0];
@@ -4160,6 +4191,7 @@ mod tests {
             true,
             false,
             false,
+            true,
         );
         assert_eq!(collapsed_layout.color_group_headers.len(), 1);
         let c_header = &collapsed_layout.color_group_headers[0];
@@ -4305,6 +4337,7 @@ mod tests {
             true,
             false,
             false,
+            true,
         );
         assert_eq!(layout.color_group_bars.len(), 1);
         let (bar_rect, bar_rgba) = layout.color_group_bars[0];
@@ -4544,6 +4577,7 @@ mod tests {
             true,
             false,
             false,
+            true,
         );
         assert!(layout.is_overflowing);
         assert!(layout.tab_list_button_rect.is_some());
@@ -4563,6 +4597,7 @@ mod tests {
             true,
             false,
             false,
+            true,
         );
         assert!(ultra_narrow.is_overflowing);
         assert!(
@@ -4900,6 +4935,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             0.0,
             138.0,
         );
@@ -4908,6 +4944,7 @@ mod tests {
             &items,
             0.0,
             TabSizingSettings::default(),
+            true,
             true,
             true,
             0.0,
@@ -5049,6 +5086,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             0.0,
             138.0,
         );
@@ -5077,6 +5115,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             120.0,
             138.0,
         );
@@ -5272,8 +5311,16 @@ mod tests {
 
         // 1. 激活标签位于右侧溢出区：active_reveal_scroll_x 将其完整拉入可视区。
         let items_right = make_items(12);
-        let initial =
-            WorkspaceTabStripLayout::compute(bounds, &items_right, 0.0, sizing, true, false, false);
+        let initial = WorkspaceTabStripLayout::compute(
+            bounds,
+            &items_right,
+            0.0,
+            sizing,
+            true,
+            false,
+            false,
+            true,
+        );
         assert!(initial.is_overflowing);
         assert_eq!(initial.tab_rects[12].size.x, 0.0);
         assert!(initial.active_reveal_scroll_x > 0.0);
@@ -5285,6 +5332,7 @@ mod tests {
             true,
             false,
             false,
+            true,
         );
         assert!(
             (revealed_right.tab_rects[12].size.x - revealed_right.effective_tab_width).abs() < 0.5
@@ -5300,6 +5348,7 @@ mod tests {
             true,
             false,
             false,
+            true,
         );
         assert_eq!(back_left.active_reveal_scroll_x, 0.0);
         let revealed_left = WorkspaceTabStripLayout::compute(
@@ -5310,6 +5359,7 @@ mod tests {
             true,
             false,
             false,
+            true,
         );
         assert!(
             (revealed_left.tab_rects[0].size.x - revealed_left.effective_tab_width).abs() < 0.5
@@ -5363,6 +5413,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             0.0,
             138.0,
         );
@@ -5373,6 +5424,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             0.0,
             138.0,
             Some(spec),
@@ -5417,6 +5469,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             0.0,
             138.0,
         );
@@ -5437,6 +5490,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             0.0,
             caption_w,
             Some(spec_base.with_was_docked(false)),
@@ -5450,6 +5504,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             0.0,
             caption_w,
             Some(spec_base.with_was_docked(true)),
@@ -5473,6 +5528,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             0.0,
             caption_w,
             Some(spec_base.with_was_docked(true)),
@@ -5514,6 +5570,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             0.0,
             138.0,
         );
@@ -5524,6 +5581,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             0.0,
             138.0,
             Some(spec),
@@ -5582,6 +5640,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             0.0,
             138.0,
         );
@@ -5611,6 +5670,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             0.0,
             caption_w,
             Some(spec_base.with_was_docked(false)),
@@ -5626,6 +5686,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             0.0,
             caption_w,
             Some(spec_base.with_was_docked(true)),
@@ -5645,6 +5706,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             0.0,
             caption_w,
             Some(spec_base.with_was_docked(false)),
@@ -5664,6 +5726,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             0.0,
             caption_w,
             Some(spec_base.with_was_docked(true)),
@@ -5698,6 +5761,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             0.0,
             caption_w,
         );
@@ -5717,6 +5781,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             0.0,
             caption_w,
             Some(spec_base.with_was_docked(true)),
@@ -5732,6 +5797,7 @@ mod tests {
             TabSizingSettings::default(),
             true,
             false,
+            true,
             0.0,
             caption_w,
             Some(spec_base.with_center_in_bar(false).with_was_docked(true)),
@@ -5740,5 +5806,95 @@ mod tests {
             right_aligned_asym.inline_slot_rect.is_some(),
             "default right-aligned mode remains backwards compatible on the same bar"
         );
+    }
+
+    #[test]
+    fn horizontal_tab_list_button_uses_chevron_down_and_releases_space_when_hidden() {
+        let items: Vec<WorkspaceTabVisualItem> = (1..=8)
+            .map(|i| WorkspaceTabVisualItem::new(i, format!("Tab {i}")))
+            .collect();
+        let bounds = Rect::new(0.0, 0.0, 320.0, 36.0);
+        let sizing = TabSizingSettings::default();
+
+        let shown =
+            WorkspaceTabStripLayout::compute(bounds, &items, 0.0, sizing, true, false, false, true);
+        let hidden = WorkspaceTabStripLayout::compute(
+            bounds, &items, 0.0, sizing, true, false, false, false,
+        );
+
+        let tl_rect = shown
+            .tab_list_button_rect
+            .expect("tab list button must exist when enabled");
+        assert_eq!(
+            shown.hit_test(&items, tl_rect.center()),
+            Some(WorkspaceTabStripHit::TabListButton)
+        );
+        assert!(hidden.tab_list_button_rect.is_none());
+
+        let expected_reserve = WORKSPACE_TAB_LIST_BUTTON_WIDTH + WORKSPACE_STRIP_BUTTON_GAP;
+        assert!(
+            (hidden.viewport_rect.size.x - (shown.viewport_rect.size.x + expected_reserve)).abs()
+                < 1e-4
+        );
+        assert!(
+            (shown.viewport_rect.origin.x - hidden.viewport_rect.origin.x - expected_reserve).abs()
+                < 1e-4
+        );
+
+        // 隐藏入口按钮后，溢出 `<` / `>` 滚动按钮与边界禁用占位语义保持不变。
+        assert!(hidden.is_overflowing);
+        assert!(hidden.scroll_left_button_rect.is_some());
+        assert!(hidden.scroll_right_button_rect.is_some());
+        assert!(!hidden.can_scroll_left());
+        assert!(hidden.can_scroll_right());
+
+        // 渲染断言：开启时左端入口绑定 workspace_tab_list_node 且使用单色 FluentIcon::ChevronDown。
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let group_key = 505u64;
+        let tl_key = workspace_tab_list_node(group_key);
+
+        let shown_widget = WorkspaceTabStripWidget::embedded(group_key, items.clone());
+        assert!(shown_widget.show_tab_list_button);
+        let shown_out =
+            shown_widget.emit_laid_out(1, bounds, ControlState::default(), &(), &mut text_ctx);
+        assert!(shown_out.sub_hits.iter().any(|h| h.node == tl_key));
+        assert!(
+            shown_out.icons.iter().any(|ic| {
+                matches!(
+                    ic.source,
+                    IconSource::Fluent {
+                        icon: FluentIcon::ChevronDown,
+                        ..
+                    }
+                )
+            }),
+            "horizontal tab list button must render monochrome FluentIcon::ChevronDown"
+        );
+        assert!(
+            !shown_out.icons.iter().any(|ic| {
+                matches!(
+                    ic.source,
+                    IconSource::Fluent {
+                        icon: FluentIcon::Search,
+                        ..
+                    }
+                )
+            }),
+            "horizontal tab list button must not render legacy FluentIcon::Search"
+        );
+
+        let hidden_widget =
+            WorkspaceTabStripWidget::embedded(group_key, items).with_show_tab_list_button(false);
+        let hidden_out =
+            hidden_widget.emit_laid_out(1, bounds, ControlState::default(), &(), &mut text_ctx);
+        assert!(!hidden_out.sub_hits.iter().any(|h| h.node == tl_key));
     }
 }
