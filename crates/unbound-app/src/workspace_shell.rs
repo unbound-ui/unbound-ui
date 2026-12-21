@@ -8237,7 +8237,9 @@ mod tests {
         assert!(!shell.is_tab_actions_flyout_open());
 
         // 3. 垂直 48dp 折叠态点击：锚定居中 28×28 按钮并置 locked_by_overlay = true，再点收起。
-        shell.set_vertical_strip_pinned(false);
+        if shell.workspace.policy().vertical_strip_pinned {
+            shell.toggle_vertical_strip_pinned();
+        }
         let v_collapsed_rect = Rect::new(0.0, 0.0, VERTICAL_STRIP_COLLAPSED_WIDTH, 500.0);
         shell.strip_rects.insert(gid, v_collapsed_rect);
         let v_collapsed_layout = VerticalTabStripLayout::compute(
@@ -8299,7 +8301,7 @@ mod tests {
         let base_key = shell.config.base_key;
 
         // 固定第一个标签，验证行内关闭保护。
-        let _ = shell.workspace.toggle_pin_tab(gid, slots[0]);
+        let _ = shell.workspace.set_tab_pinned(gid, slots[0], true);
         shell.open_tab_actions_flyout();
 
         // 1. 点击分组标题切换折叠/展开。
