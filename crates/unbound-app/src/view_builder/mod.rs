@@ -2099,6 +2099,10 @@ pub struct ViewBuilder<'a> {
     pub(crate) z_base: u16,
     /// 当前视图所在的分层键作用域（根级为 `KeyScope::root()`）。
     pub(crate) key_scope: KeyScope,
+    /// 栈式键作用域帧（支持嵌套 `with_key_scope` 与作用域内顺序计数）。
+    pub(crate) key_scope_stack: Vec<key_scope::KeyScopeFrame>,
+    /// 根级（无栈帧）顺序子键自增计数。
+    pub(crate) root_key_seq: u64,
     /// 隐式弹层归属栈：进入弹层闭包时自动 push/pop，子浮层自动捕获栈顶作为 `owner`。
     pub(crate) owner_scope_stack: Vec<u64>,
     /// 栈式祖先布局过渡抑制上下文：分栏/侧栏/动态多栏过渡期自动向后代子树广播 `ParentTransitionActive`。

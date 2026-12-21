@@ -8102,6 +8102,8 @@ impl<A: Application> AppRuntime<A> {
                 depth: 0,
                 z_base: 0,
                 key_scope: KeyScope::root(),
+                key_scope_stack: Vec::new(),
+                root_key_seq: 0,
                 form_bindings: &mut self.form_bindings,
                 bound_action_keys: &mut self.bound_action_keys,
                 registered_selects: &mut self.registered_selects,
