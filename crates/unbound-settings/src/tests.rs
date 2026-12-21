@@ -672,9 +672,7 @@ fn select_dropdown_keys_decode_backdrop_scale_theme_and_motion() {
     );
     assert_eq!(
         ev_backdrop,
-        Some(SettingsEvent::BackdropChanged(
-            BackdropPreference::Tabbed
-        ))
+        Some(SettingsEvent::BackdropChanged(BackdropPreference::Tabbed))
     );
 
     let ev_scale = SettingsActionDecoder::decode(
@@ -779,10 +777,7 @@ fn apply_settings_to_context_syncs_surface_style_backdrop_scale_and_motion() {
 #[test]
 fn surface_style_and_backdrop_are_orthogonal_independent_controls() {
     let mut state = SettingsStore::default();
-    assert_eq!(
-        store_backdrop_preference(&state),
-        BackdropPreference::Mica
-    );
+    assert_eq!(store_backdrop_preference(&state), BackdropPreference::Mica);
     assert_eq!(store_surface_style(&state), SurfaceStyle::Acrylic);
 
     for style in SurfaceStyle::ALL {
@@ -792,10 +787,7 @@ fn surface_style_and_backdrop_are_orthogonal_independent_controls() {
             &SettingsEvent::SurfaceStyleChanged(style),
         );
         assert_eq!(store_surface_style(&state), style);
-        assert_eq!(
-            store_backdrop_preference(&state),
-            BackdropPreference::Mica
-        );
+        assert_eq!(store_backdrop_preference(&state), BackdropPreference::Mica);
     }
 
     for backdrop in [
@@ -2471,10 +2463,7 @@ fn effective_window_backdrop_respects_high_contrast_and_system_transparency_gate
         ctx.backdrop(),
         Some(unbound_platform::WindowBackdropMaterial::None)
     );
-    assert_eq!(
-        store_backdrop_preference(&state),
-        BackdropPreference::Mica
-    );
+    assert_eq!(store_backdrop_preference(&state), BackdropPreference::Mica);
 
     apply_event(
         &mut state,
@@ -2488,10 +2477,7 @@ fn effective_window_backdrop_respects_high_contrast_and_system_transparency_gate
         ctx.backdrop(),
         Some(unbound_platform::WindowBackdropMaterial::None)
     );
-    assert_eq!(
-        store_backdrop_preference(&state),
-        BackdropPreference::Mica
-    );
+    assert_eq!(store_backdrop_preference(&state), BackdropPreference::Mica);
 }
 
 #[test]

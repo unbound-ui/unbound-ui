@@ -12,6 +12,7 @@
 //!   基于 [`ModalDesc`] 与 [`ModalSizePreset`] 提供全屏遮罩、居中视口钳制（`vp - 32px`）、
 //!   可选标题栏与关闭按钮、内容区闭包以及 `Esc` / 遮罩点击控制。
 
+use crate::ScrollViewConfig;
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode, SemanticIntent};
 use unbound_abi::{
@@ -22,7 +23,6 @@ use unbound_input::{DefaultActionPolicy, EscapePolicy, FocusCause};
 use unbound_math::{Rect, Vec2};
 use unbound_text::TextStyle;
 use unbound_theme::{OverlayElevationTier, Token};
-use crate::ScrollViewConfig;
 use unbound_widgets::SurfaceRole;
 use unbound_widgets::alert_dialog::{
     DIALOG_BORDER_WIDTH, DIALOG_ICON, DIALOG_PADDING, DIALOG_RADIUS, alert_cancel_node,

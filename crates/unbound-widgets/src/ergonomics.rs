@@ -8559,7 +8559,10 @@ mod tests {
                 WidgetEventHandling::Observed => (true, false),
                 WidgetEventHandling::Absorbed => (true, true),
             };
-            assert_eq!((handling.is_consumed(), handling.absorbs_gesture()), expected);
+            assert_eq!(
+                (handling.is_consumed(), handling.absorbs_gesture()),
+                expected
+            );
         }
     }
 

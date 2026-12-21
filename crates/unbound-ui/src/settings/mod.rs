@@ -265,9 +265,7 @@ mod tests {
     use unbound_settings::{
         store_set_background_settings, store_set_loading_feedback, store_set_motion_settings,
     };
-    use unbound_theme::{
-        BackdropPreference, BackgroundMode, BackgroundSettings, ThemePreference,
-    };
+    use unbound_theme::{BackdropPreference, BackgroundMode, BackgroundSettings, ThemePreference};
 
     use super::{
         FileSettingsPersistence, LoadStatus, MigrationPipeline, SettingsEvent,
@@ -455,10 +453,7 @@ mod tests {
         assert_eq!(rt.loading_feedback_policy(), expected_loading);
         assert!(!rt.context().motion_policy().enabled);
         assert!(rt.context().motion_policy().reduced_motion);
-        assert_eq!(
-            rt.context().loading_feedback_policy(),
-            expected_loading
-        );
+        assert_eq!(rt.context().loading_feedback_policy(), expected_loading);
     }
 
     #[test]

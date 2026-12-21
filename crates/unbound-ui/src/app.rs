@@ -12,6 +12,7 @@
 
 use std::time::{Duration, Instant};
 
+pub use unbound_app::AppContext;
 use unbound_app::console_capture::{ConsoleCaptureConfig, install_console_capture};
 #[cfg(feature = "control-plane")]
 pub use unbound_app::control_plane::ControlPlaneConfig;
@@ -23,7 +24,6 @@ use unbound_app::icon::AppIcon;
 use unbound_app::scale_osd::{MANAGED_SCALE_OSD_KEY, ScaleOsdConfig, ScaleOsdFrame};
 pub use unbound_app::splash::WakeHandle;
 use unbound_app::splash::{SplashConfig, SplashController, SplashFrame, StartupHandle};
-pub use unbound_app::AppContext;
 use unbound_app::{AppEvent, Application, DirtyFlags, EventOutcome, LayoutQuery, ViewBuilder};
 #[cfg(test)]
 use unbound_app::{BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, MaterialKind};
@@ -40,11 +40,11 @@ use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
 use unbound_gpu::{Gpu, GpuConfig};
 use unbound_icons::IconAtlas;
 use unbound_math::{Rect, Vec2};
+use unbound_platform::FramePacingConfig;
 use unbound_platform::backend::PlatformWindow;
 use unbound_platform::window::{
     Modifiers, PlatformKey, SurfaceAlpha, WindowConfig, WindowCornerPreference,
 };
-use unbound_platform::FramePacingConfig;
 use unbound_platform::{WindowBackdropMaterial, system_prefers_dark_mode};
 use unbound_theme::ThemeKind;
 use unbound_widgets::title_bar::{
@@ -1103,12 +1103,8 @@ fn run_app_headless<A: UnboundApp>(
 
             fn viewport_physical(&self) -> [u32; 2] {
                 [
-                    (self.ctx.viewport.x * self.ctx.os_scale)
-                        .round()
-                        .max(1.0) as u32,
-                    (self.ctx.viewport.y * self.ctx.os_scale)
-                        .round()
-                        .max(1.0) as u32,
+                    (self.ctx.viewport.x * self.ctx.os_scale).round().max(1.0) as u32,
+                    (self.ctx.viewport.y * self.ctx.os_scale).round().max(1.0) as u32,
                 ]
             }
 
@@ -2070,10 +2066,7 @@ mod tests {
         let expected_3btn = WindowCaptionButtons::new().total_width();
         let adapter_default = FacadeAppAdapter::new(AppConfig::default(), NoopApp);
         let rt_default = unbound_app::AppRuntime::new(adapter_default, Vec2::new(800.0, 600.0));
-        assert_eq!(
-            rt_default.context().caption_buttons_width(),
-            expected_3btn
-        );
+        assert_eq!(rt_default.context().caption_buttons_width(), expected_3btn);
         assert_eq!(
             rt_default.context().title_bar_safe_insets(),
             Edges::ltrb(0.0, DEFAULT_TITLE_BAR_HEIGHT, expected_3btn, 0.0)
@@ -2110,10 +2103,7 @@ mod tests {
         let adapter_disabled = FacadeAppAdapter::new(cfg_disabled, NoopApp);
         let rt_disabled = unbound_app::AppRuntime::new(adapter_disabled, Vec2::new(800.0, 600.0));
         assert_eq!(rt_disabled.context().caption_buttons_width(), 0.0);
-        assert_eq!(
-            rt_disabled.context().title_bar_safe_insets(),
-            Edges::ZERO
-        );
+        assert_eq!(rt_disabled.context().title_bar_safe_insets(), Edges::ZERO);
     }
 
     #[test]

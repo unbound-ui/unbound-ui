@@ -1411,6 +1411,7 @@ pub use input_dropdown::{
     input_dropdown_keyboard_node, input_dropdown_overlay_key, input_dropdown_row_node,
     input_dropdown_scroll_node, input_dropdown_shortcut_popover_key,
 };
+pub use layer_contract::LayerBand;
 pub use marquee::{
     DEFAULT_MARQUEE_THRESHOLD_DP, FLUENT_MARQUEE_BORDER_WIDTH_DP, FLUENT_MARQUEE_CORNER_RADIUS_DP,
     FLUENT_MARQUEE_FILL_ALPHA, MarqueeMode, MarqueePhase, MarqueeSession, emit_marquee_overlay,
@@ -1513,7 +1514,6 @@ pub use number_input::{
     emit_number_input, evaluate_expression, format_number, number_text_rect, round_to,
     spin_down_rect, spin_up_rect,
 };
-pub use layer_contract::LayerBand;
 pub use overlay::{
     ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, ACRYLIC_SURFACE_GLAZE_OPACITY,
     ANCHORED_FLYOUT_DEFAULT_BLUR, ANCHORED_FLYOUT_DEFAULT_SURFACE_OPACITY, AcrylicPreset,

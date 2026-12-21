@@ -1551,4 +1551,3 @@ fn backdrop_preference_serde_roundtrip_and_mica_alt_alias() {
         "\"tabbed\""
     );
 }
-

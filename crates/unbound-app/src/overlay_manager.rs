@@ -832,7 +832,8 @@ impl OverlayManager {
                 }
             }
             for &(node, blur_on_dismiss) in pruned.iter().rev() {
-                let _ = self.restore_and_sync_with_cause(node, focus, tree, !blur_on_dismiss, false);
+                let _ =
+                    self.restore_and_sync_with_cause(node, focus, tree, !blur_on_dismiss, false);
             }
         }
         pruned.into_iter().map(|(node, _)| node).collect()
@@ -908,7 +909,8 @@ impl OverlayManager {
             self.newly_declared.remove(&node);
             self.sessions.remove(&node);
             if self.stack.close(node) {
-                let _ = self.restore_and_sync_with_cause(node, focus, tree, !blur_on_dismiss, false);
+                let _ =
+                    self.restore_and_sync_with_cause(node, focus, tree, !blur_on_dismiss, false);
             }
         }
         let anchor_alive = |anchor: u64| {
@@ -1187,7 +1189,13 @@ mod tests {
         let hit_owners = FxHashMap::default();
 
         manager.open_declared(
-            OverlayEntry::popover(POPOVER, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(TRIGGER)), Rect::new(10.0, 10.0, 120.0, 80.0)),
+            OverlayEntry::popover(
+                POPOVER,
+                unbound_widgets::overlay::OverlayAnchor::Mounted(
+                    unbound_widgets::overlay::MountedKey::from_raw(TRIGGER),
+                ),
+                Rect::new(10.0, 10.0, 120.0, 80.0),
+            ),
             &mut focus,
         );
         let _ = focus.request_focus_in_tree(&tree, FocusId::new(POPOVER_BTN), FocusCause::Keyboard);
@@ -1292,7 +1300,13 @@ mod tests {
 
             // 首帧：新声明的 Popover 锚点未挂载，被裁剪、标记已关闭且仅输出一次告警。
             manager.open_declared(
-                OverlayEntry::popover(POPOVER_KEY, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(UNMOUNTED_ANCHOR)), bounds),
+                OverlayEntry::popover(
+                    POPOVER_KEY,
+                    unbound_widgets::overlay::OverlayAnchor::Mounted(
+                        unbound_widgets::overlay::MountedKey::from_raw(UNMOUNTED_ANCHOR),
+                    ),
+                    bounds,
+                ),
                 &mut focus,
             );
             let pruned = manager.sync_declared_overlays(
@@ -1309,7 +1323,13 @@ mod tests {
 
             // 后续帧：应用尚未停止声明时，open_declared 被 dismissed 拦截，既不复活也不刷屏告警。
             manager.open_declared(
-                OverlayEntry::popover(POPOVER_KEY, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(UNMOUNTED_ANCHOR)), bounds),
+                OverlayEntry::popover(
+                    POPOVER_KEY,
+                    unbound_widgets::overlay::OverlayAnchor::Mounted(
+                        unbound_widgets::overlay::MountedKey::from_raw(UNMOUNTED_ANCHOR),
+                    ),
+                    bounds,
+                ),
                 &mut focus,
             );
             let pruned_again = manager.sync_declared_overlays(
@@ -1353,7 +1373,13 @@ mod tests {
 
             // 首帧：锚点已挂载，Popover 保持打开且零告警。
             manager.open_declared(
-                OverlayEntry::popover(POPOVER_KEY, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(ANCHOR_KEY)), bounds),
+                OverlayEntry::popover(
+                    POPOVER_KEY,
+                    unbound_widgets::overlay::OverlayAnchor::Mounted(
+                        unbound_widgets::overlay::MountedKey::from_raw(ANCHOR_KEY),
+                    ),
+                    bounds,
+                ),
                 &mut focus,
             );
             let pruned = manager.sync_declared_overlays(
@@ -1370,7 +1396,13 @@ mod tests {
             // 次帧：锚点卸载，既有 Popover 被干净裁剪并标记已关闭，不触发首帧告警。
             seen_keys.remove(&ANCHOR_KEY);
             manager.open_declared(
-                OverlayEntry::popover(POPOVER_KEY, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(ANCHOR_KEY)), bounds),
+                OverlayEntry::popover(
+                    POPOVER_KEY,
+                    unbound_widgets::overlay::OverlayAnchor::Mounted(
+                        unbound_widgets::overlay::MountedKey::from_raw(ANCHOR_KEY),
+                    ),
+                    bounds,
+                ),
                 &mut focus,
             );
             let pruned = manager.sync_declared_overlays(
@@ -1405,7 +1437,13 @@ mod tests {
 
         // 1. 首帧：锚点存在，浮层正常打开。
         manager.open_declared(
-            OverlayEntry::popover(POPOVER_KEY, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(ANCHOR_KEY)), bounds),
+            OverlayEntry::popover(
+                POPOVER_KEY,
+                unbound_widgets::overlay::OverlayAnchor::Mounted(
+                    unbound_widgets::overlay::MountedKey::from_raw(ANCHOR_KEY),
+                ),
+                bounds,
+            ),
             &mut focus,
         );
         let pruned =
@@ -1417,7 +1455,13 @@ mod tests {
         // 2. 次帧：锚点消失，sync_declared_overlays 返回被裁键并置 dismissed。
         seen_keys.remove(&ANCHOR_KEY);
         manager.open_declared(
-            OverlayEntry::popover(POPOVER_KEY, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(ANCHOR_KEY)), bounds),
+            OverlayEntry::popover(
+                POPOVER_KEY,
+                unbound_widgets::overlay::OverlayAnchor::Mounted(
+                    unbound_widgets::overlay::MountedKey::from_raw(ANCHOR_KEY),
+                ),
+                bounds,
+            ),
             &mut focus,
         );
         let pruned =
@@ -1430,7 +1474,13 @@ mod tests {
         // 3. 第三帧：即使锚点短暂恢复，只要应用尚未停止声明，浮层不得静默复活。
         seen_keys.insert(ANCHOR_KEY);
         manager.open_declared(
-            OverlayEntry::popover(POPOVER_KEY, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(ANCHOR_KEY)), bounds),
+            OverlayEntry::popover(
+                POPOVER_KEY,
+                unbound_widgets::overlay::OverlayAnchor::Mounted(
+                    unbound_widgets::overlay::MountedKey::from_raw(ANCHOR_KEY),
+                ),
+                bounds,
+            ),
             &mut focus,
         );
         let pruned =
@@ -1449,7 +1499,13 @@ mod tests {
         // 5. 第五帧：应用重新声明且锚点存在，浮层可正常再次打开。
         declared.insert(POPOVER_KEY);
         manager.open_declared(
-            OverlayEntry::popover(POPOVER_KEY, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(ANCHOR_KEY)), bounds),
+            OverlayEntry::popover(
+                POPOVER_KEY,
+                unbound_widgets::overlay::OverlayAnchor::Mounted(
+                    unbound_widgets::overlay::MountedKey::from_raw(ANCHOR_KEY),
+                ),
+                bounds,
+            ),
             &mut focus,
         );
         let pruned =
@@ -1513,7 +1569,13 @@ mod tests {
         // 非模态轻关闭 Popover 位于栈顶时：仍可按 Esc 关闭，但不抢占底层编辑态输入框的三段降级。
         const POPOVER_KEY: u64 = 5006;
         manager.open(
-            OverlayEntry::popover(POPOVER_KEY, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(BG_INPUT)), Rect::new(40.0, 80.0, 220.0, 120.0)),
+            OverlayEntry::popover(
+                POPOVER_KEY,
+                unbound_widgets::overlay::OverlayAnchor::Mounted(
+                    unbound_widgets::overlay::MountedKey::from_raw(BG_INPUT),
+                ),
+                Rect::new(40.0, 80.0, 220.0, 120.0),
+            ),
             &mut focus,
         );
         assert_eq!(
@@ -1540,13 +1602,25 @@ mod tests {
 
         // 打开同组 A 与不同组 C。
         manager.open(
-            OverlayEntry::popover(OVERLAY_A, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(100)), Rect::new(10.0, 10.0, 200.0, 150.0))
-                .with_exclusive_group(GROUP_RIGHT),
+            OverlayEntry::popover(
+                OVERLAY_A,
+                unbound_widgets::overlay::OverlayAnchor::Mounted(
+                    unbound_widgets::overlay::MountedKey::from_raw(100),
+                ),
+                Rect::new(10.0, 10.0, 200.0, 150.0),
+            )
+            .with_exclusive_group(GROUP_RIGHT),
             &mut focus,
         );
         manager.open(
-            OverlayEntry::popover(OVERLAY_C, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(101)), Rect::new(300.0, 10.0, 200.0, 150.0))
-                .with_exclusive_group(GROUP_LEFT),
+            OverlayEntry::popover(
+                OVERLAY_C,
+                unbound_widgets::overlay::OverlayAnchor::Mounted(
+                    unbound_widgets::overlay::MountedKey::from_raw(101),
+                ),
+                Rect::new(300.0, 10.0, 200.0, 150.0),
+            )
+            .with_exclusive_group(GROUP_LEFT),
             &mut focus,
         );
         assert!(manager.stack().contains(OVERLAY_A));
@@ -1555,8 +1629,14 @@ mod tests {
 
         // 同组 B 入栈：应自动关闭 A 并记入待派发列表，但不影响不同组 C。
         manager.open(
-            OverlayEntry::popover(OVERLAY_B, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(102)), Rect::new(20.0, 20.0, 200.0, 150.0))
-                .with_exclusive_group(GROUP_RIGHT),
+            OverlayEntry::popover(
+                OVERLAY_B,
+                unbound_widgets::overlay::OverlayAnchor::Mounted(
+                    unbound_widgets::overlay::MountedKey::from_raw(102),
+                ),
+                Rect::new(20.0, 20.0, 200.0, 150.0),
+            )
+            .with_exclusive_group(GROUP_RIGHT),
             &mut focus,
         );
         assert!(!manager.stack().contains(OVERLAY_A));
@@ -1620,7 +1700,13 @@ mod tests {
 
         // 叠加 Popover 后：阻断态生效，抑制宿主按钮 Tooltip，但 Popover 子树内按钮仍允许 Tooltip。
         manager.open(
-            OverlayEntry::popover(POPOVER_KEY, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(HOST_BTN)), Rect::new(100.0, 100.0, 200.0, 160.0)),
+            OverlayEntry::popover(
+                POPOVER_KEY,
+                unbound_widgets::overlay::OverlayAnchor::Mounted(
+                    unbound_widgets::overlay::MountedKey::from_raw(HOST_BTN),
+                ),
+                Rect::new(100.0, 100.0, 200.0, 160.0),
+            ),
             &mut focus,
         );
         assert!(manager.has_blocking_overlay());
@@ -1651,7 +1737,13 @@ mod tests {
 
         // 1. 非模态下登记三组旁路弹层 + Toast（GlobalNotice）。
         manager.open(
-            OverlayEntry::popover(POPOVER_KEY, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(INPUT_KEY)), Rect::new(10.0, 40.0, 200.0, 100.0)),
+            OverlayEntry::popover(
+                POPOVER_KEY,
+                unbound_widgets::overlay::OverlayAnchor::Mounted(
+                    unbound_widgets::overlay::MountedKey::from_raw(INPUT_KEY),
+                ),
+                Rect::new(10.0, 40.0, 200.0, 100.0),
+            ),
             &mut focus,
         );
         manager.register_layer_overlay_with_escape(
@@ -1845,11 +1937,7 @@ mod tests {
             Rect::new(20.0, 20.0, 200.0, 120.0),
         );
         manager.open(entry, &mut focus);
-        let _ = focus.request_focus_in_tree(
-            &tree,
-            FocusId::new(CHILD_INPUT),
-            FocusCause::Pointer,
-        );
+        let _ = focus.request_focus_in_tree(&tree, FocusId::new(CHILD_INPUT), FocusCause::Pointer);
         assert_eq!(focus.focused(), Some(FocusId::new(CHILD_INPUT)));
 
         // 未挂载锚点裁剪时应递增诊断计数并自动释放浮层内子输入焦点。
@@ -1885,11 +1973,7 @@ mod tests {
         )
         .with_blur_on_dismiss(false);
         manager.open(entry, &mut focus);
-        let _ = focus.request_focus_in_tree(
-            &tree,
-            FocusId::new(CHILD_INPUT),
-            FocusCause::Pointer,
-        );
+        let _ = focus.request_focus_in_tree(&tree, FocusId::new(CHILD_INPUT), FocusCause::Pointer);
         assert_eq!(focus.focused(), Some(FocusId::new(CHILD_INPUT)));
 
         // 关闭 blur_on_dismiss == false 的浮层时不强行覆盖当前焦点。

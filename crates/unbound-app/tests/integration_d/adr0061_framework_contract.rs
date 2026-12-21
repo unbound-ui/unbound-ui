@@ -807,7 +807,9 @@ impl Application for DeepNestedCanvasApp {
             DEEP_OVERLAY_KEY,
             unbound_widgets::overlay::OverlayEntry::popover(
                 DEEP_OVERLAY_KEY,
-                unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(DEEP_ANCHOR_KEY)),
+                unbound_widgets::overlay::OverlayAnchor::Mounted(
+                    unbound_widgets::overlay::MountedKey::from_raw(DEEP_ANCHOR_KEY),
+                ),
                 Rect::new(320.0, 120.0, 260.0, 180.0),
             ),
             |ov| {

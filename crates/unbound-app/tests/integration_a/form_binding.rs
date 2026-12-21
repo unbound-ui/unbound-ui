@@ -257,11 +257,18 @@ fn test_bound_controls_do_not_emit_on_first_frame_mount() {
     );
     runtime.invalidate();
     let _ = runtime.frame(0.016);
-    assert_eq!(emissions.get(), 0, "首帧挂载绝不应反向发射 *_bound 变更回调");
+    assert_eq!(
+        emissions.get(),
+        0,
+        "首帧挂载绝不应反向发射 *_bound 变更回调"
+    );
 
     // 再次空转重绘一帧，依然零反向发射
     runtime.invalidate();
     let _ = runtime.frame(0.016);
-    assert_eq!(emissions.get(), 0, "稳态空帧绝不应反向发射 *_bound 变更回调");
+    assert_eq!(
+        emissions.get(),
+        0,
+        "稳态空帧绝不应反向发射 *_bound 变更回调"
+    );
 }
-

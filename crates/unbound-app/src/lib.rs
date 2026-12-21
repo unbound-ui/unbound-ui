@@ -13376,7 +13376,9 @@ impl<'a> ViewBuilder<'a> {
     pub fn mounted_key(&self, key: u64) -> Option<unbound_widgets::overlay::MountedKey> {
         let effective_key = self.scoped_key(key);
         if self.seen_keys.contains(&effective_key) || self.node_keys.contains_key(&effective_key) {
-            Some(unbound_widgets::overlay::MountedKey::from_raw(effective_key))
+            Some(unbound_widgets::overlay::MountedKey::from_raw(
+                effective_key,
+            ))
         } else {
             None
         }
@@ -17460,9 +17462,9 @@ impl<'a> ViewBuilder<'a> {
                     .height(Dim::percent(100.0))
                     .width(Dim::AUTO)
                     .padding(content_padding),
-                unbound_widgets::ScrollAxis::Both => RawNodeDesc::container()
-                    .column()
-                    .padding(content_padding),
+                unbound_widgets::ScrollAxis::Both => {
+                    RawNodeDesc::container().column().padding(content_padding)
+                }
                 unbound_widgets::ScrollAxis::Vertical => RawNodeDesc::container()
                     .column()
                     .width(Dim::percent(100.0))
@@ -40631,8 +40633,7 @@ impl<A: Application> AppRuntime<A> {
                                     &reduce_ctx,
                                     &mut store,
                                 );
-                                let changed =
-                                    reduce_outcome.is_consumed();
+                                let changed = reduce_outcome.is_consumed();
                                 let pending_copy = Self::take_widget_pending_clipboard_copy(
                                     widget.as_ref(),
                                     owner_key,
@@ -43331,12 +43332,25 @@ mod tests {
                 );
                 let draw_overlay = |ui: &mut ViewBuilder<'_>| {
                     let bounds = Rect::new(320.0, 120.0, 180.0, 80.0);
-                    ui.overlay_layer(60, OverlayEntry::popover(60, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(10)), bounds), |o| {
-                        o.button(
-                            61,
-                            ButtonDesc::new(Rect::new(324.0, 124.0, 160.0, 36.0), "Overlay Action"),
-                        );
-                    });
+                    ui.overlay_layer(
+                        60,
+                        OverlayEntry::popover(
+                            60,
+                            unbound_widgets::overlay::OverlayAnchor::Mounted(
+                                unbound_widgets::overlay::MountedKey::from_raw(10),
+                            ),
+                            bounds,
+                        ),
+                        |o| {
+                            o.button(
+                                61,
+                                ButtonDesc::new(
+                                    Rect::new(324.0, 124.0, 160.0, 36.0),
+                                    "Overlay Action",
+                                ),
+                            );
+                        },
+                    );
                 };
                 let draw_flyout = |ui: &mut ViewBuilder<'_>| {
                     ui.flyout_simple(
@@ -43488,7 +43502,13 @@ mod tests {
                 if self.show_second {
                     v.overlay_layer(
                         60,
-                        OverlayEntry::popover(60, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(50)), Rect::new(300.0, 100.0, 120.0, 60.0)),
+                        OverlayEntry::popover(
+                            60,
+                            unbound_widgets::overlay::OverlayAnchor::Mounted(
+                                unbound_widgets::overlay::MountedKey::from_raw(50),
+                            ),
+                            Rect::new(300.0, 100.0, 120.0, 60.0),
+                        ),
                         |o| {
                             o.spacer(61);
                         },
@@ -43592,9 +43612,19 @@ mod tests {
                     ButtonDesc::new(Rect::new(10.0, 10.0, 80.0, 30.0), "Anchor"),
                 );
                 if let Some(bounds) = self.bounds {
-                    v.overlay_layer(20, OverlayEntry::popover(20, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(10)), bounds), |o| {
-                        o.spacer(21);
-                    });
+                    v.overlay_layer(
+                        20,
+                        OverlayEntry::popover(
+                            20,
+                            unbound_widgets::overlay::OverlayAnchor::Mounted(
+                                unbound_widgets::overlay::MountedKey::from_raw(10),
+                            ),
+                            bounds,
+                        ),
+                        |o| {
+                            o.spacer(21);
+                        },
+                    );
                 }
             }
         }
@@ -43651,8 +43681,14 @@ mod tests {
                     10,
                     ButtonDesc::new(Rect::new(10.0, 10.0, 80.0, 30.0), "Anchor"),
                 );
-                let entry = OverlayEntry::popover(20, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(10)), Rect::new(100.0, 100.0, 150.0, 80.0))
-                    .with_prefer_native_popup(true);
+                let entry = OverlayEntry::popover(
+                    20,
+                    unbound_widgets::overlay::OverlayAnchor::Mounted(
+                        unbound_widgets::overlay::MountedKey::from_raw(10),
+                    ),
+                    Rect::new(100.0, 100.0, 150.0, 80.0),
+                )
+                .with_prefer_native_popup(true);
                 v.overlay_layer(20, entry, |o| {
                     o.spacer(21);
                 });
@@ -43720,7 +43756,13 @@ mod tests {
                 );
                 if state.open {
                     // 故意声明较矮的 bounds（高度 60），内部 5 个按钮自然排布会向下溢出该矩形。
-                    let entry = OverlayEntry::popover(20, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(10)), Rect::new(100.0, 50.0, 180.0, 60.0));
+                    let entry = OverlayEntry::popover(
+                        20,
+                        unbound_widgets::overlay::OverlayAnchor::Mounted(
+                            unbound_widgets::overlay::MountedKey::from_raw(10),
+                        ),
+                        Rect::new(100.0, 50.0, 180.0, 60.0),
+                    );
                     v.overlay_layer(20, entry, |o| {
                         o.col_stretch(21, 4.0, |col| {
                             for idx in 0..4_u64 {
@@ -49894,15 +49936,19 @@ mod tests {
                                 .width(Dim::px(240.0))
                                 .height(Dim::px(180.0)),
                             |box_sc| {
-                                box_sc.scroll_view(SCROLL_KEY, ScrollViewConfig::vertical(), |sc| {
-                                    sc.container(
-                                        71_003,
-                                        RawNodeDesc::container()
-                                            .width(Dim::px(220.0))
-                                            .height(Dim::px(900.0)),
-                                        |_| {},
-                                    );
-                                });
+                                box_sc.scroll_view(
+                                    SCROLL_KEY,
+                                    ScrollViewConfig::vertical(),
+                                    |sc| {
+                                        sc.container(
+                                            71_003,
+                                            RawNodeDesc::container()
+                                                .width(Dim::px(220.0))
+                                                .height(Dim::px(900.0)),
+                                            |_| {},
+                                        );
+                                    },
+                                );
                             },
                         );
 
@@ -50326,7 +50372,13 @@ mod tests {
                     let bounds = Rect::new(200.0, 120.0, 260.0, 140.0);
                     ui.overlay_layer(
                         OVERLAY_KEY,
-                        OverlayEntry::popover(OVERLAY_KEY, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(ANCHOR_BTN_KEY)), bounds),
+                        OverlayEntry::popover(
+                            OVERLAY_KEY,
+                            unbound_widgets::overlay::OverlayAnchor::Mounted(
+                                unbound_widgets::overlay::MountedKey::from_raw(ANCHOR_BTN_KEY),
+                            ),
+                            bounds,
+                        ),
                         |ov| {
                             ov.slider(
                                 OVERLAY_SLIDER_KEY,
@@ -51652,9 +51704,9 @@ mod tests {
                         .height(Dim::px(240.0));
                     view.scroll_view(
                         SCROLL_KEY,
-                        ScrollViewConfig::vertical()
-                            .layout(desc)
-                            .persistence(unbound_widgets::ScrollPersistence::persist("decl.tab0.content")),
+                        ScrollViewConfig::vertical().layout(desc).persistence(
+                            unbound_widgets::ScrollPersistence::persist("decl.tab0.content"),
+                        ),
                         |sv| {
                             sv.container(
                                 mix_key(SCROLL_KEY, 1),
@@ -53500,22 +53552,26 @@ mod tests {
                     .height(Dim::px(100.0))
                     .column()
                     .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
-                view.scroll_view(9100, ScrollViewConfig::vertical().layout(scroll_desc), |v| {
-                    let card_desc = RawNodeDesc::container()
-                        .width(Dim::px(180.0))
-                        .height(Dim::px(140.0))
-                        .column()
-                        .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
-                        .radius(12.0)
-                        .padding(unbound_abi::Edges::all(12.0));
-                    v.container(9101, card_desc, |cv| {
-                        cv.text(
-                            9102,
-                            "Snapshot Card Title",
-                            unbound_text::TextStyle::default(),
-                        );
-                    });
-                });
+                view.scroll_view(
+                    9100,
+                    ScrollViewConfig::vertical().layout(scroll_desc),
+                    |v| {
+                        let card_desc = RawNodeDesc::container()
+                            .width(Dim::px(180.0))
+                            .height(Dim::px(140.0))
+                            .column()
+                            .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
+                            .radius(12.0)
+                            .padding(unbound_abi::Edges::all(12.0));
+                        v.container(9101, card_desc, |cv| {
+                            cv.text(
+                                9102,
+                                "Snapshot Card Title",
+                                unbound_text::TextStyle::default(),
+                            );
+                        });
+                    },
+                );
             }
         }
 

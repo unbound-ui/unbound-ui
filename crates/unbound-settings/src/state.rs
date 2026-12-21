@@ -19,14 +19,13 @@ use unbound_math::color::Color;
 use unbound_math::corner::{CORNER_N_MAX, CORNER_N_MIN, CORNER_N_ROUND};
 use unbound_platform::{FramePacingConfig, FrameRateCap, InteractiveFrameRateCap, MIN_FPS_LIMIT};
 use unbound_settings_core::{
-    AccentSource, BackgroundFit as CoreBackgroundFit,
-    BackgroundMode as CoreBackgroundMode, BuiltinModuleId, ClockFormat as CoreClockFormat,
-    CornerPreset as CoreCornerPreset, DEFAULT_DOWNLOAD_MANUAL_THREADS,
-    DateTimeRegionPolicy as CoreDateTimeRegionPolicy, DevToolsAccessPolicy, DragGuardPresetSetting,
-    DragGuardSettings, FocusRingPolicy, MAX_DOWNLOAD_THREADS, MIN_DOWNLOAD_ADAPTIVE_MAX_THREADS,
-    MIN_DOWNLOAD_MANUAL_THREADS, MirrorRule, ReducedMotionPolicy,
-    SecondsDisplay as CoreSecondsDisplay, SettingsStore, SurfaceStyle as CoreSurfaceStyle,
-    ThemeMode, WindowClosePolicy,
+    AccentSource, BackgroundFit as CoreBackgroundFit, BackgroundMode as CoreBackgroundMode,
+    BuiltinModuleId, ClockFormat as CoreClockFormat, CornerPreset as CoreCornerPreset,
+    DEFAULT_DOWNLOAD_MANUAL_THREADS, DateTimeRegionPolicy as CoreDateTimeRegionPolicy,
+    DevToolsAccessPolicy, DragGuardPresetSetting, DragGuardSettings, FocusRingPolicy,
+    MAX_DOWNLOAD_THREADS, MIN_DOWNLOAD_ADAPTIVE_MAX_THREADS, MIN_DOWNLOAD_MANUAL_THREADS,
+    MirrorRule, ReducedMotionPolicy, SecondsDisplay as CoreSecondsDisplay, SettingsStore,
+    SurfaceStyle as CoreSurfaceStyle, ThemeMode, WindowClosePolicy,
 };
 pub use unbound_settings_core::{
     DownloadConcurrencyMode, NetworkProfileMode, ProxyMode, ProxyProtocol, UpdateChannel,

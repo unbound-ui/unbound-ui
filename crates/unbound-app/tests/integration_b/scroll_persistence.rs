@@ -335,4 +335,3 @@ fn scroll_to_and_reset_scroll_are_immediately_visible_before_flush() {
         Vec2::new(0.0, 320.0)
     );
 }
-

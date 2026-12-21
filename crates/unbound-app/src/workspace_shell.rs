@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use crate::ScrollViewConfig;
 use accesskit::Role;
 use rustc_hash::FxHashMap;
 use unbound_a11y::{A11yAction, A11yNode};
@@ -27,7 +28,6 @@ use unbound_theme::{TabSizingSettings, TabWidthModePreference, Token};
 use unbound_widgets::overlay::{
     OverlayEntry, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
 };
-use crate::ScrollViewConfig;
 use unbound_widgets::primitive::surface;
 use unbound_widgets::search_box::{SearchBoxEscapeStage, SearchBoxEvent, search_box_clear_node};
 use unbound_widgets::text_input::TextInputEvent;

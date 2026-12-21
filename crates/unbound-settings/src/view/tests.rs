@@ -73,9 +73,7 @@ fn decoder_maps_core_actions_into_typed_settings_events() {
     );
     assert_eq!(
         ev,
-        Some(SettingsEvent::BackdropChanged(
-            BackdropPreference::Acrylic
-        ))
+        Some(SettingsEvent::BackdropChanged(BackdropPreference::Acrylic))
     );
 
     // 强调色品牌预设、48 色色板与自定义 Hex。

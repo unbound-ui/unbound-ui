@@ -521,14 +521,26 @@ fn virtualized_tree_view_and_data_grid_keep_single_container_focus_node() {
 #[test]
 fn overlay_stack_uses_scope_id_and_pass_through_outside_pointer_policy() {
     let mut stack = OverlayStack::new();
-    let pop = OverlayEntry::popover(10, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(1)), Rect::new(0.0, 0.0, 120.0, 80.0));
+    let pop = OverlayEntry::popover(
+        10,
+        unbound_widgets::overlay::OverlayAnchor::Mounted(
+            unbound_widgets::overlay::MountedKey::from_raw(1),
+        ),
+        Rect::new(0.0, 0.0, 120.0, 80.0),
+    );
     assert_eq!(pop.focus_scope, Some(ScopeId::from_raw(10)));
     assert!(!pop.pass_through_outside_pointer);
     stack.push(pop);
     assert!(!stack.top_pass_through_outside_pointer());
 
-    let pass_pop = OverlayEntry::popover(11, unbound_widgets::overlay::OverlayAnchor::Mounted(unbound_widgets::overlay::MountedKey::from_raw(1)), Rect::new(0.0, 0.0, 120.0, 80.0))
-        .with_pass_through_outside_pointer(true);
+    let pass_pop = OverlayEntry::popover(
+        11,
+        unbound_widgets::overlay::OverlayAnchor::Mounted(
+            unbound_widgets::overlay::MountedKey::from_raw(1),
+        ),
+        Rect::new(0.0, 0.0, 120.0, 80.0),
+    )
+    .with_pass_through_outside_pointer(true);
     stack.push(pass_pop);
     assert!(stack.top_pass_through_outside_pointer());
 

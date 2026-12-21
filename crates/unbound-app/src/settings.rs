@@ -7,6 +7,7 @@
 //!    彻底消除调用方手工计算键值或追加分隔线的样板代码；
 //! 3. 下拉选择框弹出浮层（ComboBox Popup Overlay）与行尾溢出菜单（Overflow Menu）的确定性键派生及组合基元。
 
+use crate::ScrollViewConfig;
 pub use crate::settings_archetypes::{
     SettingsExpandableListItem, SettingsHeroHeader, SettingsListItemCard, SettingsListToolbar,
     SettingsUpdateHero, format_settings_metadata,
@@ -20,7 +21,6 @@ use unbound_input::{FocusCause, FocusScope, KeyDisplayDialect, PointerButton, Sc
 use unbound_math::{Rect, Vec2};
 use unbound_theme::OverlayElevationTier;
 pub use unbound_theme::SectionDensity;
-use crate::ScrollViewConfig;
 use unbound_widgets::divider::DividerDesc;
 use unbound_widgets::kbd::{KbdSize, KbdVariant};
 use unbound_widgets::menu::{

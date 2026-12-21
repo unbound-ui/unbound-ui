@@ -1816,12 +1816,13 @@ impl<A: Application> AppRuntime<A> {
                     ime_preedit_active: self.ctx.ime_preedit_active,
                     text_input_focused: text_input_active,
                     shortcut_scope_active: !self.shortcut_engine.bindings().is_empty(),
-                    shortcut_exempt_in_text_input: !InputArbiter::should_block_shortcut_in_text_input(
-                        text_input_active,
-                        key,
-                        modifiers,
-                        false,
-                    ),
+                    shortcut_exempt_in_text_input:
+                        !InputArbiter::should_block_shortcut_in_text_input(
+                            text_input_active,
+                            key,
+                            modifiers,
+                            false,
+                        ),
                 };
                 let routing_decision =
                     InputArbiter::arbitrate_routing_pipeline(&routing_snapshot, key, modifiers);

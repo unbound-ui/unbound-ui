@@ -27,8 +27,8 @@ use crate::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
 use crate::reorder::{SettingsSidebarReorderOps, SidebarReorderOutcome};
 use crate::search::SettingsSearchIndex;
 use crate::state::{
-    AccentMode, BackdropPreference, DownloadConcurrencyMode, MirrorRewriteMode,
-    MirrorRoutingMode, MirrorRuleView, NetworkProfileMode, ProxyMode, ProxyProtocol, UpdateChannel,
+    AccentMode, BackdropPreference, DownloadConcurrencyMode, MirrorRewriteMode, MirrorRoutingMode,
+    MirrorRuleView, NetworkProfileMode, ProxyMode, ProxyProtocol, UpdateChannel,
     UpdateInstallCapability, UpdatePhaseState, sanitize_backdrop_strength, store_accent_mode,
     store_background_settings, store_clamped_ui_scale, store_date_time_format_settings,
     store_devtools_policy, store_font_settings, store_frame_pacing_config, store_loading_feedback,
