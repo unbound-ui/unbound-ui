@@ -837,6 +837,9 @@ impl SkeletonBoxWidget {
 impl UiWidget for SkeletonBoxWidget {
     type State = SkeletonState;
 
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::Decorative;
+
     fn sync_state(&self, state: &mut Self::State) {
         if let Some(shared) = self.desc.shared_phase {
             state.set_phase(shared);
@@ -944,6 +947,9 @@ impl SkeletonPresetWidget {
 impl UiWidget for SkeletonPresetWidget {
     type State = SkeletonState;
 
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::Decorative;
+
     fn sync_state(&self, state: &mut Self::State) {
         if let Some(shared) = self.shared_phase {
             state.set_phase(shared);
@@ -1030,6 +1036,9 @@ impl SpinnerWidget {
 
 impl UiWidget for SpinnerWidget {
     type State = SpinnerState;
+
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::Decorative;
 
     fn sync_state(&self, state: &mut Self::State) {
         if let Some(shared) = self.shared_phase {
@@ -1122,6 +1131,9 @@ impl LoadingOverlayWidget {
 impl UiWidget for LoadingOverlayWidget {
     type State = SpinnerState;
 
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::Decorative;
+
     fn sync_state(&self, state: &mut Self::State) {
         if let Some(shared) = self.shared_phase {
             state.set_phase(shared);
@@ -1193,6 +1205,9 @@ pub(crate) struct HostLoadingPlaceholderWidget {
 
 impl UiWidget for HostLoadingPlaceholderWidget {
     type State = HostLoadingPlaceholderState;
+
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::Decorative;
 
     fn sync_state(&self, state: &mut Self::State) {
         state.skeleton = self.skeleton_state;

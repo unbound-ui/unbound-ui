@@ -196,6 +196,9 @@ impl PathPickerDropdownWidget {
 impl unbound_widgets::UiWidget for PathPickerDropdownWidget {
     type State = unbound_widgets::InputDropdownState;
 
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::OverlayHost;
+
     fn initial_state(&self) -> Self::State {
         let mut state = unbound_widgets::InputDropdownState::new();
         state.open = true;

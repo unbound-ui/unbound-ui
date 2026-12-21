@@ -244,6 +244,9 @@ impl WrappedTextDesc {
 impl UiWidget for WrappedTextDesc {
     type State = ();
 
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::Decorative;
+
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let line_h = effective_line_height(&self.style);
         if self.text.is_empty() {
@@ -320,6 +323,8 @@ struct DisabledAwareWidget<W> {
 impl<W: UiWidget> UiWidget for DisabledAwareWidget<W> {
     type State = W::State;
 
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract = W::FOCUS_CONTRACT;
+
     fn initial_state(&self) -> Self::State {
         self.inner.initial_state()
     }
@@ -372,6 +377,9 @@ struct AlertSeverityBadge {
 
 impl UiWidget for AlertSeverityBadge {
     type State = ();
+
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::Decorative;
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let s = self.size.max(16.0);

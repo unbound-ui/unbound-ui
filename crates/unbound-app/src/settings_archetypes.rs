@@ -386,6 +386,11 @@ impl HeroPrimaryButtonWidget {
 impl UiWidget for HeroPrimaryButtonWidget {
     type State = <ButtonDesc as UiWidget>::State;
 
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
+
     fn initial_state(&self) -> Self::State {
         self.inner.initial_state()
     }

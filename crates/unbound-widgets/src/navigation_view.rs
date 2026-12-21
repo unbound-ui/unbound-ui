@@ -2095,33 +2095,67 @@ impl NavigationViewState {
         let in_flyout = layout.flyout_rect.is_some() || layout.overflow_popup_rect.is_some();
         let is_top_bar = layout.is_top && !in_flyout;
 
-        let step: Option<isize> =
-            if !is_top_bar && cmd == unbound_input::commands::builtin_commands::NAV_UP {
-                Some(-1)
-            } else if !is_top_bar && cmd == unbound_input::commands::builtin_commands::NAV_DOWN {
-                Some(1)
-            } else if is_top_bar && cmd == unbound_input::commands::builtin_commands::NAV_LEFT {
-                Some(-1)
-            } else if is_top_bar && cmd == unbound_input::commands::builtin_commands::NAV_RIGHT {
-                Some(1)
-            } else {
-                None
-            };
+        let orientation = if is_top_bar {
+            unbound_input::RovingOrientation::Horizontal
+        } else {
+            unbound_input::RovingOrientation::Vertical
+        };
+        let nav_action = if cmd == unbound_input::commands::builtin_commands::NAV_UP {
+            Some(unbound_input::NavAction::Up)
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_DOWN {
+            Some(unbound_input::NavAction::Down)
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_LEFT {
+            Some(unbound_input::NavAction::Left)
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_RIGHT {
+            Some(unbound_input::NavAction::Right)
+        } else {
+            None
+        };
 
-        if let Some(delta) = step {
+        if let Some(action) = nav_action {
             let current_idx = self
                 .focused_item_id
                 .or(self.selected_item_id)
                 .and_then(|id| focusable_ids.iter().position(|&cand| cand == id));
-            let next_idx = match current_idx {
-                Some(idx) => {
-                    let len = focusable_ids.len() as isize;
-                    ((idx as isize + delta).rem_euclid(len)) as usize
+            let selected_idx = self
+                .selected_item_id
+                .and_then(|id| focusable_ids.iter().position(|&cand| cand == id));
+            let outcome = unbound_input::step_nav(
+                unbound_input::NavTopology::Linear {
+                    orientation,
+                    wrap: true,
+                },
+                unbound_input::NavState {
+                    focused_index: current_idx,
+                    selected_index: selected_idx,
+                    count: focusable_ids.len(),
+                    page_size: 1,
+                },
+                action,
+                unbound_input::RovingActivation::ManualActivate,
+                None,
+            );
+            let axis_matches = match orientation {
+                unbound_input::RovingOrientation::Horizontal => {
+                    matches!(
+                        action,
+                        unbound_input::NavAction::Left | unbound_input::NavAction::Right
+                    )
                 }
-                None => 0,
+                unbound_input::RovingOrientation::Vertical => {
+                    matches!(
+                        action,
+                        unbound_input::NavAction::Up | unbound_input::NavAction::Down
+                    )
+                }
+                unbound_input::RovingOrientation::Both => true,
             };
-            self.focused_item_id = Some(focusable_ids[next_idx]);
-            return true;
+            if axis_matches {
+                if let Some(next_idx) = outcome.focused_index {
+                    self.focused_item_id = Some(focusable_ids[next_idx]);
+                }
+                return true;
+            }
         }
 
         if cmd == unbound_input::commands::builtin_commands::NAV_CONFIRM {
@@ -6259,6 +6293,9 @@ fn emit_interactive_nav_item(
 
 impl UiWidget for NavigationViewDesc {
     type State = NavigationViewState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::RovingGroup { orientation: unbound_input::RovingOrientation::Vertical, activation: unbound_input::RovingActivation::ManualActivate };
 
     fn claims_pointer_drag(&self) -> bool {
         true

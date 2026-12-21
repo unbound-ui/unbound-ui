@@ -363,7 +363,7 @@ pub use guest_bridge::GuestAppAdapter;
 pub use i18n::{
     AUTO_LOCALE_TAG, I18nBundle, LayoutDirection, Locale, global_locale, set_global_locale,
 };
-pub use input_arbiter::{InputArbiter, InputArbiterSnapshot, KeyArbitrationDecision};
+pub use input_arbiter::{InputArbiter, InputArbiterSnapshot, PointerArbitrationDecision};
 pub use inspector::{EventTrace, Inspector, InspectorNode, InspectorScene};
 pub use key_scope::KeyScope;
 pub use keyboard_dispatch::{
@@ -663,8 +663,10 @@ pub use unbound_gpu::{
 pub use unbound_input::commands::builtin_contexts;
 pub use unbound_input::{
     CursorKind, F6Result, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel,
-    FocusVisualPolicy, FocusVisualState, KeyChord, PointerButton, PointerEvent, RovingKey,
-    RovingPolicy, ScopeId, TabNavigationMode, TextInputMode, builtin_commands,
+    FocusVisualPolicy, FocusVisualState, KeyChord, NavAction, NavOutcome, NavState, NavTopology,
+    PointerButton, PointerEvent, RoutingPlan, RovingKey, RovingPolicy, ScopeId, TabNavigationMode,
+    TextInputMode, TreeNavContext, TreeNavOp, VirtualCollectionKind, builtin_commands,
+    derive_focus_id, derive_item_id, derive_scope_id, step_nav, step_nav_with_custom,
 };
 pub use unbound_platform::{
     FramePacingConfig, FrameRateCap, HostMemoryTelemetry, InteractiveFrameRateCap, MemoryClipboard,

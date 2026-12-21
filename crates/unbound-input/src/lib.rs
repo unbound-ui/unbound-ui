@@ -51,9 +51,11 @@ pub use focus::{
     ActivationPolicy, DEFAULT_LAST_FOCUSED_CAPACITY, DefaultActionPolicy,
     DirectionalNavigationMode, EscapePolicy, F6Result, FocusCause, FocusChanged, FocusConfig,
     FocusDirection, FocusId, FocusKey, FocusManager, FocusNode, FocusScope, FocusTrapEntry,
-    FocusTrapLevel, FocusTree, FocusVisualPolicy, FocusVisualState, KeyCapturePolicy,
-    ReturnFocusEntry, RovingActivation, RovingKey, RovingOrientation, RovingPolicy, ScopeId,
-    TabNavigationMode, TextInputMode,
+    FocusTrapLevel, FocusTree, FocusVisualPolicy, FocusVisualState, KeyCapturePolicy, NavAction,
+    NavOutcome, NavState, NavTopology, ReturnFocusEntry, RovingActivation, RovingKey,
+    RovingOrientation, RovingPolicy, ScopeId, TabNavigationMode, TextInputMode, TreeNavContext,
+    TreeNavOp, VirtualCollectionKind, derive_focus_id, derive_item_id, derive_scope_id, step_nav,
+    step_nav_with_custom,
 };
 pub use hit::{
     ClipRect, DEBUG_LAYER, HitRegion, PORTAL_LAYER, ResizeEdge, Shape, UI_LAYER, pick, pick_index,
@@ -65,7 +67,7 @@ pub use pointer::{Buttons, PointerButton, PointerConfig, PointerEvent, PointerSt
 pub use router::Router;
 pub use routing_pipeline::{
     InputRoutingDecision, InputRoutingPipeline, InputRoutingSnapshot, InputRoutingStage,
-    RoutedKeyKind,
+    RoutedKeyKind, RoutingPlan, is_text_edit_protected_key_kind,
 };
 pub use shortcut::{
     DragDirection, InputChord, InputKey, InputSequence, ModifierKey, MouseButton, ShortcutBinding,

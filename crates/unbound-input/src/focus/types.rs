@@ -121,6 +121,64 @@ impl fmt::Display for ScopeId {
     }
 }
 
+/// FNV-1a 64-bit 偏移基准值。
+const FNV1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+/// FNV-1a 64-bit 素数乘子。
+const FNV1A_PRIME: u64 = 0x0000_0100_0000_01b3;
+/// 作用域派生域分离标签。
+const DOMAIN_SCOPE_ID: u64 = 0x5343_4f50_455f_4944;
+/// 焦点节点派生域分离标签。
+const DOMAIN_FOCUS_ID: u64 = 0x464f_4355_535f_4944;
+/// 容器条目派生域分离标签。
+const DOMAIN_ITEM_ID: u64 = 0x4954_454d_5f49_4400;
+
+/// 将 `u64` 按小端字节序混入 FNV-1a 状态。
+const fn fnv1a_mix_u64(mut hash: u64, value: u64) -> u64 {
+    let bytes = value.to_le_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        hash ^= bytes[i] as u64;
+        hash = hash.wrapping_mul(FNV1A_PRIME);
+        i += 1;
+    }
+    hash
+}
+
+/// SplitMix64 终混合函数，强化雪崩效应并避免结构化碰撞。
+const fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// 带域分离与非零保证的确定性 64-bit 子键派生内核。
+const fn derive_key_raw(domain: u64, parent: u64, salt: u64) -> u64 {
+    let h = fnv1a_mix_u64(FNV1A_OFFSET_BASIS, domain);
+    let h = fnv1a_mix_u64(h, parent);
+    let h = fnv1a_mix_u64(h, salt);
+    let mixed = splitmix64(h);
+    if mixed == 0 { 1 } else { mixed }
+}
+
+/// 从父级 [`FocusId`] 与盐值确定性派生非零子 [`ScopeId`]（避免与 [`ScopeId::ROOT`] 冲突）。
+#[must_use]
+pub const fn derive_scope_id(parent: FocusId, salt: u64) -> ScopeId {
+    ScopeId::from_raw(derive_key_raw(DOMAIN_SCOPE_ID, parent.raw(), salt))
+}
+
+/// 从父级 [`FocusId`] 与盐值确定性派生非零子 [`FocusId`]。
+#[must_use]
+pub const fn derive_focus_id(parent: FocusId, salt: u64) -> FocusId {
+    FocusId::new(derive_key_raw(DOMAIN_FOCUS_ID, parent.raw(), salt))
+}
+
+/// 从容器 [`FocusId`] 与条目键确定性派生非零条目 [`FocusId`]。
+#[must_use]
+pub const fn derive_item_id(container: FocusId, item_key: u64) -> FocusId {
+    FocusId::new(derive_key_raw(DOMAIN_ITEM_ID, container.raw(), item_key))
+}
+
 /// `FocusScope` 的 `Tab` / `Shift+Tab` 遍历模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TabNavigationMode {

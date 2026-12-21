@@ -2118,6 +2118,9 @@ pub fn render_toast_with_button_glyphs(
 impl UiWidget for ToastEntry {
     type State = crate::copy_button::NoticeCopyState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::OverlayHost;
+
     fn initial_state(&self) -> Self::State {
         crate::copy_button::NoticeCopyState::new()
     }

@@ -1504,6 +1504,9 @@ pub const fn calendar_cell_node(node: u64, index: usize) -> u64 {
 impl UiWidget for DatePickerDesc {
     type State = CalendarState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::OverlayHost;
+
     fn initial_state(&self) -> Self::State {
         CalendarState::default()
     }

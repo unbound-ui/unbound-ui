@@ -71,3 +71,10 @@ issue 与 spec 存放在本仓库的 GitHub Issues 中，使用 `gh` CLI 操作�
 
 - **默认单色、受控分层**：工具栏/菜单/HUD/普通设置卡等 Chrome 操作图标一律使用单色（`FluentIcon` / `SvgColorMode::Monochrome`）或仅消费主题令牌的双色预设（`DuotonePreset`）；严禁在普通操作控件中引入硬编码多色图标。
 - **彩色白名单**：`FluentColorIcon` 与 `SvgColorMode::Multicolor` 仅限用于文件/媒体/磁盘/标签等实体对象（`FilesAndWorkspace`）、设置中心顶层 `NavigationView` 分类轨（`Settings`）及 `72px+` Hero/品牌空状态；完整分层矩阵与下游应用约束按需查阅 `docs/icon-style-guide.md`。
+
+## 统一焦点契约与导航红线（ADR-0165）
+
+- **强制显式声明 `FOCUS_CONTRACT`**：新建任何 `UiWidget` 实现时必须在 `impl ... UiWidget for ...` 块内显式声明 `const FOCUS_CONTRACT: FocusContract`（严禁提供默认值或静默依赖裸 `FocusNode` 补发）；纯装饰控件须明确标注 `FocusContract::Decorative`，复合自定义控件须标注 `FocusContract::CompositeCustom { reason }` 并说明原因。
+- **复用 `NavTopology` / `step_nav` 并分离焦点与选中**：集合、网格、虚拟集合、树形与独占视图的方向键/翻页/首尾导航必须复用 `unbound_input::focus::nav::{NavTopology, step_nav}`（不规则几何走 `step_nav_with_custom`），严禁在控件内重复手写方向键算术；状态设计必须严格分离 `focused_index`（焦点/`ActiveDescendant`）与 `selected_index`（仅 `FollowFocus` 移焦或显式 `Confirm` 时更新）。
+- **子键派生禁用硬编码魔数**：禁止在控件代码中以 `^ 0x...` 硬编码 XOR 魔数直接构造 `ScopeId::from_raw` / `FocusId::new` / `with_active_descendant`，必须统一使用 `unbound_input::{derive_scope_id, derive_focus_id, derive_item_id}`；虚拟化集合与树控件须具备 `active_descendant` 与 `with_shortcut_context` 语义投影。
+- **提交前静态门禁**：涉及控件或焦点改动提交前须通过 `python3 scripts/check_focus_contract.py --self-test && python3 scripts/check_focus_contract.py`（已接入 `just check-focus-contract`、`just gate-check` 与 `.github/workflows/gate.yml`）。

@@ -418,6 +418,9 @@ struct WindowChromeEntryWidget {
 impl UiWidget for WindowChromeEntryWidget {
     type State = ();
 
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::Decorative;
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         if self.is_pill {
             Vec2::new(WORKSPACE_SWITCHER_PILL_WIDTH, 24.0)

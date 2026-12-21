@@ -518,6 +518,9 @@ pub fn filter_rows_by_column_query(
 impl UiWidget for ExcelColumnFilterTableDesc {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::VirtualCollection { kind: unbound_input::VirtualCollectionKind::List };
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(280.0), self.rect.height().max(120.0))
     }

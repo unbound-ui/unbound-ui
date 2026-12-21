@@ -803,6 +803,9 @@ pub fn emit_date_picker_wheel(
 impl UiWidget for DatePickerWheelDesc {
     type State = DatePickerWheelState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::RovingGroup { orientation: unbound_input::RovingOrientation::Both, activation: unbound_input::RovingActivation::ManualActivate };
+
     fn initial_state(&self) -> Self::State {
         DatePickerWheelState::new(2024, 4, 15)
     }

@@ -62,6 +62,11 @@ impl HexColorSwatchWidget {
 impl UiWidget for HexColorSwatchWidget {
     type State = ();
 
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.size, self.size)
     }
@@ -196,6 +201,9 @@ impl SettingsSearchDropdownWidget {
 impl UiWidget for SettingsSearchDropdownWidget {
     type State = InputDropdownState;
 
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::OverlayHost;
+
     fn initial_state(&self) -> Self::State {
         let mut state = InputDropdownState::new();
         state.open = true;
@@ -289,6 +297,8 @@ pub(super) struct DisabledAwareWidget<W> {
 
 impl<W: UiWidget> UiWidget for DisabledAwareWidget<W> {
     type State = W::State;
+
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract = W::FOCUS_CONTRACT;
 
     fn initial_state(&self) -> Self::State {
         self.inner.initial_state()

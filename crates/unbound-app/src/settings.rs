@@ -4067,6 +4067,9 @@ struct OverflowShortcutHintWidget(ShortcutHintDesc);
 impl UiWidget for OverflowShortcutHintWidget {
     type State = ();
 
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::Decorative;
+
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         self.0.compute_layout(Some(text_ctx)).bounds.size
     }

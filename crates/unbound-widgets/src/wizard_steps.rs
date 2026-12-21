@@ -959,6 +959,9 @@ where
 impl UiWidget for WizardStepsDesc {
     type State = WizardStepsState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::RovingGroup { orientation: unbound_input::RovingOrientation::Horizontal, activation: unbound_input::RovingActivation::ManualActivate };
+
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let count = match (self.steps.len(), self.overflow) {
             (0, _) => 1,

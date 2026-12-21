@@ -1097,6 +1097,9 @@ pub fn emit_settings_expander(
 impl UiWidget for SettingsExpanderDesc {
     type State = SettingsExpanderState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+
     fn intrinsic_size(&self, _text: &mut TextCtx<'_>) -> Vec2 {
         let w = if self.rect.width() > 0.0 {
             self.rect.width()

@@ -511,6 +511,28 @@ impl VirtualGridState {
         if desc.item_count == 0 {
             return false;
         }
+        let cmd = id.as_str();
+        let action = if cmd == unbound_input::commands::builtin_commands::NAV_LEFT {
+            unbound_input::NavAction::Left
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_RIGHT {
+            unbound_input::NavAction::Right
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_UP {
+            unbound_input::NavAction::Up
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_DOWN {
+            unbound_input::NavAction::Down
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_HOME {
+            unbound_input::NavAction::Home
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_END {
+            unbound_input::NavAction::End
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_PAGE_UP {
+            unbound_input::NavAction::PageUp
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_PAGE_DOWN {
+            unbound_input::NavAction::PageDown
+        } else if cmd == unbound_input::commands::builtin_commands::NAV_CONFIRM {
+            unbound_input::NavAction::Confirm
+        } else {
+            return false;
+        };
         let (cols, _) = desc.layout_columns();
         let last = desc.item_count - 1;
         let current = self
@@ -520,35 +542,26 @@ impl VirtualGridState {
             .min(last);
         let page_rows = ((desc.rect.height() / desc.row_stride()).floor() as usize).max(1);
         let page_items = page_rows.saturating_mul(cols);
-        let cmd = id.as_str();
-
-        let next = if cmd == unbound_input::commands::builtin_commands::NAV_LEFT {
-            current.saturating_sub(1)
-        } else if cmd == unbound_input::commands::builtin_commands::NAV_RIGHT {
-            (current + 1).min(last)
-        } else if cmd == unbound_input::commands::builtin_commands::NAV_UP {
-            current.saturating_sub(cols)
-        } else if cmd == unbound_input::commands::builtin_commands::NAV_DOWN {
-            (current + cols).min(last)
-        } else if cmd == unbound_input::commands::builtin_commands::NAV_HOME {
-            0
-        } else if cmd == unbound_input::commands::builtin_commands::NAV_END {
-            last
-        } else if cmd == unbound_input::commands::builtin_commands::NAV_PAGE_UP {
-            current.saturating_sub(page_items)
-        } else if cmd == unbound_input::commands::builtin_commands::NAV_PAGE_DOWN {
-            (current + page_items).min(last)
-        } else if cmd == unbound_input::commands::builtin_commands::NAV_CONFIRM {
-            self.selected_index = Some(current);
-            self.focused_index = Some(current);
-            return true;
-        } else {
-            return false;
-        };
-
-        self.focused_index = Some(next);
-        self.selected_index = Some(next);
-        self.ensure_visible(next, desc);
+        let outcome = unbound_input::step_nav(
+            unbound_input::NavTopology::VirtualCollection {
+                kind: unbound_input::VirtualCollectionKind::Grid { columns: cols },
+                wrap: false,
+            },
+            unbound_input::NavState {
+                focused_index: Some(current),
+                selected_index: self.selected_index,
+                count: desc.item_count,
+                page_size: page_items,
+            },
+            action,
+            unbound_input::RovingActivation::FollowFocus,
+            None,
+        );
+        self.focused_index = outcome.focused_index;
+        self.selected_index = outcome.selected_index;
+        if let Some(target) = outcome.scroll_to.or(outcome.focused_index) {
+            self.ensure_visible(target, desc);
+        }
         true
     }
 
@@ -837,6 +850,9 @@ pub fn emit_virtual_grid_scoped(
 
 impl UiWidget for VirtualGridDesc {
     type State = crate::virtual_grid::VirtualGridState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::VirtualCollection { kind: unbound_input::VirtualCollectionKind::Grid { columns: 1 } };
 
     fn initial_state(&self) -> Self::State {
         crate::virtual_grid::VirtualGridState::new()

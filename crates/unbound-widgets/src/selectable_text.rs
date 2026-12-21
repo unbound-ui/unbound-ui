@@ -936,6 +936,9 @@ pub fn render_selectable_text(
 impl UiWidget for SelectableTextDesc {
     type State = SelectableTextState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::TextInput { ime_allowed: false };
+
     fn claims_pointer_drag(&self) -> bool {
         true
     }

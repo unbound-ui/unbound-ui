@@ -691,6 +691,9 @@ impl NumberInputDesc {
 impl UiWidget for NumberInputDesc {
     type State = crate::number_input::NumberInputState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::TextInput { ime_allowed: false };
+
     fn claims_pointer_drag(&self) -> bool {
         true
     }

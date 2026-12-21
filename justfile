@@ -344,6 +344,11 @@ check-list-transition-hygiene:
     @python3 scripts/check_list_transition_hygiene.py --self-test
     @python3 scripts/check_list_transition_hygiene.py
 
+# 校验 UiWidget::FOCUS_CONTRACT 显式声明、禁用硬编码 XOR 魔数键与虚拟/树控件语义投影（零编译门禁，ADR-0164）
+check-focus-contract:
+    @python3 scripts/check_focus_contract.py --self-test
+    @python3 scripts/check_focus_contract.py
+
 # ---------------------------------------------------------------------------
 # Diff-scoped 增量静态检查（仅覆盖相对 origin/main 变动文件与受影响 crate）
 # ---------------------------------------------------------------------------
@@ -406,6 +411,7 @@ gate-check:
     @just check-single-primitive-stroke
     @just check-adr-refs
     @just check-list-transition-hygiene
+    @just check-focus-contract
     @just check-bare-allow
     @just check-facade-reexports
     @just check-migration-snippets

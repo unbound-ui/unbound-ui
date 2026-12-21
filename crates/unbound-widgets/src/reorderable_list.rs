@@ -829,6 +829,9 @@ impl ReorderHandleSlotWidget {
 impl UiWidget for ReorderHandleSlotWidget {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::None };
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(REORDER_HANDLE_SLOT_WIDTH, REORDER_HANDLE_SLOT_HEIGHT)
     }
@@ -979,6 +982,9 @@ impl Default for ReorderInsertionLineWidget {
 impl UiWidget for ReorderInsertionLineWidget {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(120.0, REORDER_INSERTION_LINE_HEIGHT)
     }
@@ -1032,6 +1038,9 @@ impl ReorderGhostBarWidget {
 
 impl UiWidget for ReorderGhostBarWidget {
     type State = ();
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(260.0, REORDER_GHOST_BAR_HEIGHT)

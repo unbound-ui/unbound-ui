@@ -288,26 +288,55 @@ pub fn emit_items_view(
                 })
                 .with_cursor(CursorKind::Pointer)
         }),
-        a11y: Some(
-            A11yNode::new(Role::Grid, "Items view", rect)
+        a11y: Some({
+            let mut a11y = A11yNode::new(Role::Grid, "Items view", rect)
                 .clickable()
-                .disabled(disabled),
-        ),
+                .disabled(disabled);
+            if let Some(active_idx) = desc.selected.filter(|&i| i < desc.items) {
+                a11y = a11y.with_active_descendant(
+                    unbound_input::derive_item_id(
+                        unbound_input::FocusId::new(node),
+                        active_idx as u64,
+                    )
+                    .raw(),
+                );
+            }
+            a11y
+        }),
         focusable: !disabled,
         focus_visual,
         ..Default::default()
     };
 
+    let items_scope = unbound_input::derive_scope_id(unbound_input::FocusId::new(node), 0x4954_5601);
+    out.with_focus_scope(
+        unbound_input::FocusScope::new(items_scope)
+            .with_enabled(!disabled)
+            .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+        |o| {
+            o.push_focus_node(
+                unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
+                    .with_enabled(!disabled)
+                    .with_activation(unbound_input::ActivationPolicy::Button)
+                    .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+            );
+        },
+    );
+
     if !disabled {
         for index in 0..desc.items {
             if let Some(item) = desc.item_rect(index) {
-                let key = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x900 + index as u64);
+                let key = unbound_input::derive_item_id(
+                    unbound_input::FocusId::new(node),
+                    index as u64,
+                )
+                .raw();
                 out.with_sub_control(
                     key,
                     HitRegion::new(key, CONTROL_LAYER, u32::from(z) + 1, item)
                         .with_cursor(CursorKind::Pointer),
                     A11yNode::new(Role::ListItem, format!("Item {}", index + 1), item).clickable(),
-                    true,
+                    false,
                 );
             }
         }
@@ -318,6 +347,12 @@ pub fn emit_items_view(
 
 impl UiWidget for ItemsViewDesc {
     type State = Option<usize>;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::RovingGroup {
+            orientation: unbound_input::RovingOrientation::Both,
+            activation: unbound_input::RovingActivation::FollowFocus,
+        };
 
     fn initial_state(&self) -> Self::State {
         self.selected
@@ -349,22 +384,80 @@ impl UiWidget for ItemsViewDesc {
         event: &WidgetInputEvent,
         _ctx: &WidgetReduceCtx,
     ) -> WidgetReduceOutcome {
-        if self.disabled {
+        if self.disabled || self.items == 0 {
             return WidgetReduceOutcome::ignored();
         }
         let mut desc = self.clone();
         desc.rect = rect;
-        if let WidgetInputEvent::PointerDown { pos, .. } = event {
-            for idx in 0..desc.items {
-                if let Some(item_r) = desc.item_rect(idx) {
-                    if item_r.contains_point(*pos) {
-                        *state = Some(idx);
-                        return WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(idx));
+        match event {
+            WidgetInputEvent::PointerDown { pos, .. } => {
+                for idx in 0..desc.items {
+                    if let Some(item_r) = desc.item_rect(idx) {
+                        if item_r.contains_point(*pos) {
+                            *state = Some(idx);
+                            return WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(
+                                idx,
+                            ));
+                        }
                     }
                 }
+                WidgetReduceOutcome::ignored()
             }
+            WidgetInputEvent::Command { id, .. } => {
+                let cmd = id.as_str();
+                let action = if cmd == unbound_input::commands::builtin_commands::NAV_LEFT {
+                    unbound_input::NavAction::Left
+                } else if cmd == unbound_input::commands::builtin_commands::NAV_RIGHT {
+                    unbound_input::NavAction::Right
+                } else if cmd == unbound_input::commands::builtin_commands::NAV_UP {
+                    unbound_input::NavAction::Up
+                } else if cmd == unbound_input::commands::builtin_commands::NAV_DOWN {
+                    unbound_input::NavAction::Down
+                } else if cmd == unbound_input::commands::builtin_commands::NAV_HOME {
+                    unbound_input::NavAction::Home
+                } else if cmd == unbound_input::commands::builtin_commands::NAV_END {
+                    unbound_input::NavAction::End
+                } else if cmd == unbound_input::commands::builtin_commands::NAV_CONFIRM {
+                    unbound_input::NavAction::Confirm
+                } else {
+                    return WidgetReduceOutcome::ignored();
+                };
+                let topology = match desc.layout {
+                    ItemsLayout::List => unbound_input::NavTopology::Linear {
+                        orientation: unbound_input::RovingOrientation::Vertical,
+                        wrap: false,
+                    },
+                    ItemsLayout::Grid => unbound_input::NavTopology::FixedGrid {
+                        columns: desc.columns.max(1),
+                        wrap: false,
+                    },
+                };
+                let outcome = unbound_input::step_nav(
+                    topology,
+                    unbound_input::NavState {
+                        focused_index: *state,
+                        selected_index: *state,
+                        count: desc.items,
+                        page_size: desc.columns.max(1),
+                    },
+                    action,
+                    unbound_input::RovingActivation::FollowFocus,
+                    None,
+                );
+                *state = outcome.selected_index.or(outcome.focused_index);
+                if outcome.activated {
+                    let active = outcome.focused_index.unwrap_or(0);
+                    WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
+                        sub_key: Some(active as u64),
+                    })
+                } else if let Some(next) = outcome.selected_index.or(outcome.focused_index) {
+                    WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
+                } else {
+                    WidgetReduceOutcome::ignored()
+                }
+            }
+            _ => WidgetReduceOutcome::ignored(),
         }
-        WidgetReduceOutcome::ignored()
     }
 
     fn layout_transition_snapshot(

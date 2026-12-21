@@ -1791,6 +1791,8 @@ pub(crate) struct DisabledSelectOptionWidget(pub(crate) ButtonDesc);
 
 impl unbound_widgets::UiWidget for DisabledSelectOptionWidget {
     type State = unbound_widgets::spinner::SpinnerState;
+    const FOCUS_CONTRACT: unbound_widgets::FocusContract =
+        unbound_widgets::FocusContract::Decorative;
 
     fn reduce(
         &self,

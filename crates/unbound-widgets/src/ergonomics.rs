@@ -958,10 +958,56 @@ impl WidgetReduceOutcome {
     }
 }
 
+/// 声明式控件焦点角色契约（编译期强制每个 [`UiWidget`] 显式声明）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusContract {
+    /// 纯装饰或只读展示控件，绝不静默补发裸 `FocusNode`。
+    Decorative,
+    /// 叶子级可激活控件（按钮、复选框、开关、超链接等）。
+    LeafAction {
+        /// 键盘激活策略。
+        activation: unbound_input::ActivationPolicy,
+    },
+    /// 文本输入控件。
+    TextInput {
+        /// 是否允许 IME 组合输入。
+        ime_allowed: bool,
+    },
+    /// 一维或二维漫游焦点组（选项卡、单选组、工具栏、分段控制器等）。
+    RovingGroup {
+        /// 方向键响应轴向。
+        orientation: unbound_input::RovingOrientation,
+        /// 移焦时是否自动激活/选中。
+        activation: unbound_input::RovingActivation,
+    },
+    /// 虚拟化集合控件（容器单 `FocusNode` + 逻辑 `ActiveDescendant`）。
+    VirtualCollection {
+        /// 虚拟集合拓扑形态（列表或网格）。
+        kind: unbound_input::VirtualCollectionKind,
+    },
+    /// 层级树控件。
+    TreeView,
+    /// 浮层宿主（弹窗、下拉菜单、气泡、命令面板等）。
+    OverlayHost,
+    /// 独占视图（代码编辑器、终端、画布、3D 视口等）。
+    ExclusiveView {
+        /// 宿主声明的按键捕获策略。
+        capture: unbound_input::KeyCapturePolicy,
+    },
+    /// 复合自定义控件（须显式说明原因，避免无策略兜底）。
+    CompositeCustom {
+        /// 自定义焦点行为原因说明。
+        reason: &'static str,
+    },
+}
+
 /// 统一的声明式控件契约，涵盖自动布局测量、文本排版、状态归约、时间步进与图元发射。
 pub trait UiWidget: Clone + core::fmt::Debug + Send + Sync + 'static {
     /// 存储在 `WidgetStateStore` 中的持久化控件状态。
     type State: Default + Send + Sync + 'static;
+
+    /// 控件显式声明的焦点角色契约（严禁提供默认值，编译期强制全仓显式标注）。
+    const FOCUS_CONTRACT: FocusContract;
 
     /// 首次挂载控件键时构造初始状态。
     fn initial_state(&self) -> Self::State {
@@ -1306,6 +1352,11 @@ impl DividerDesc {
 impl UiWidget for ButtonDesc {
     type State = crate::spinner::SpinnerState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
+
     fn tick(
         &self,
         state: &mut Self::State,
@@ -1473,6 +1524,11 @@ impl UiWidget for ButtonDesc {
 impl UiWidget for CheckboxDesc {
     type State = CheckState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
+
     fn initial_state(&self) -> Self::State {
         self.state
     }
@@ -1556,6 +1612,11 @@ impl UiWidget for CheckboxDesc {
 
 impl UiWidget for SwitchDesc {
     type State = bool;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
 
     fn initial_state(&self) -> Self::State {
         self.on
@@ -1757,6 +1818,11 @@ impl UiWidget for SwitchDesc {
 impl UiWidget for SliderDesc {
     type State = f32;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::None,
+        };
+
     fn claims_pointer_drag(&self) -> bool {
         true
     }
@@ -1928,6 +1994,9 @@ fn text_input_pointer_byte_offset(desc: &TextInputDesc, state: &TextEditState, p
 
 impl UiWidget for TextInputDesc {
     type State = TextEditState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::TextInput { ime_allowed: true };
 
     fn claims_pointer_drag(&self) -> bool {
         true
@@ -2296,6 +2365,9 @@ impl UiWidget for TextInputDesc {
 impl UiWidget for SelectDesc {
     type State = SelectState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::OverlayHost;
+
     fn initial_state(&self) -> Self::State {
         SelectState {
             open: false,
@@ -2550,6 +2622,11 @@ impl SelectDesc {
 impl UiWidget for TableDesc {
     type State = TableState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::VirtualCollection {
+            kind: unbound_input::VirtualCollectionKind::List,
+        };
+
     fn initial_state(&self) -> Self::State {
         TableState::new()
     }
@@ -2755,6 +2832,9 @@ impl UiWidget for TableDesc {
 impl UiWidget for BadgeDesc {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
+
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let measured = text_ctx.measure_line(&self.text, BADGE_FONT_SIZE, 500);
         let pad_x = BADGE_PADDING.0 + BADGE_PADDING.2;
@@ -2804,6 +2884,9 @@ impl UiWidget for BadgeDesc {
 
 impl UiWidget for DividerDesc {
     type State = ();
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         match self.orientation {
@@ -2987,6 +3070,9 @@ pub fn attach_notice_selection_highlights(
 
 impl UiWidget for AlertDesc {
     type State = crate::copy_button::NoticeCopyState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
 
     fn initial_state(&self) -> Self::State {
         crate::copy_button::NoticeCopyState::new()
@@ -3190,6 +3276,9 @@ impl UiWidget for AlertDesc {
 impl UiWidget for ProgressDesc {
     type State = ProgressState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
+
     fn initial_state(&self) -> Self::State {
         let mut st = ProgressState::new();
         if let Some(v) = self.value {
@@ -3269,6 +3358,9 @@ impl UiWidget for ProgressDesc {
 impl UiWidget for CardDesc {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(160.0), self.rect.height().max(96.0))
     }
@@ -3289,6 +3381,11 @@ impl UiWidget for CardDesc {
 
 impl UiWidget for DataGridDesc {
     type State = DataGridState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::VirtualCollection {
+            kind: unbound_input::VirtualCollectionKind::Grid { columns: 1 },
+        };
 
     fn layout_transition_snapshot(
         &self,
@@ -3919,6 +4016,11 @@ fn shape_highlighted_code_line(
 
 impl UiWidget for CodeEditorDesc {
     type State = CodeEditorState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::ExclusiveView {
+            capture: unbound_input::KeyCapturePolicy::ALL,
+        };
 
     fn claims_pointer_drag(&self) -> bool {
         true
@@ -4974,6 +5076,12 @@ impl UiWidget for CodeEditorDesc {
 impl UiWidget for PaginationDesc {
     type State = PaginationState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::RovingGroup {
+            orientation: unbound_input::RovingOrientation::Horizontal,
+            activation: unbound_input::RovingActivation::ManualActivate,
+        };
+
     fn initial_state(&self) -> Self::State {
         PaginationState::new(self.current_page)
     }
@@ -5077,6 +5185,12 @@ impl UiWidget for PaginationDesc {
 impl UiWidget for TransferDesc {
     type State = TransferState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::RovingGroup {
+            orientation: unbound_input::RovingOrientation::Both,
+            activation: unbound_input::RovingActivation::ManualActivate,
+        };
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(320.0), self.rect.height().max(180.0))
     }
@@ -5140,6 +5254,9 @@ impl UiWidget for TransferDesc {
 impl UiWidget for PopconfirmDesc {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::OverlayHost;
+
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let m = text_ctx.measure_line(&self.title, 13.0, 500);
         Vec2::new(
@@ -5200,6 +5317,9 @@ impl UiWidget for PopconfirmDesc {
 impl UiWidget for TourDesc {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::OverlayHost;
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(320.0), self.rect.height().max(180.0))
     }
@@ -5238,6 +5358,9 @@ impl UiWidget for TourDesc {
 
 impl UiWidget for TimelineTrackDesc {
     type State = TimelineTrackState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(300.0), self.rect.height().max(96.0))
@@ -5278,6 +5401,9 @@ impl UiWidget for TimelineTrackDesc {
 
 impl UiWidget for SplitButtonDesc {
     type State = SplitButtonState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::OverlayHost;
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let m = text_ctx.measure_line(&self.label, 14.0, 500);
@@ -5333,6 +5459,11 @@ impl UiWidget for SplitButtonDesc {
 
 impl UiWidget for ToggleButtonDesc {
     type State = ToggleButtonState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
 
     fn initial_state(&self) -> Self::State {
         ToggleButtonState::new(self.checked)
@@ -5390,6 +5521,9 @@ impl UiWidget for ToggleButtonDesc {
 
 impl UiWidget for TreeTableDesc {
     type State = TreeTableState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::TreeView;
 
     fn layout_transition_snapshot(
         &self,
@@ -5487,6 +5621,11 @@ impl UiWidget for TreeTableDesc {
 impl UiWidget for MultiSplitDesc {
     type State = MultiSplitState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::None,
+        };
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(360.0), self.rect.height().max(180.0))
     }
@@ -5507,6 +5646,9 @@ impl UiWidget for MultiSplitDesc {
 
 impl UiWidget for DescriptionsDesc {
     type State = DescriptionsState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let m = text_ctx.measure_line(&self.title, 16.0, 600);
@@ -5584,6 +5726,11 @@ impl UiWidget for DescriptionsDesc {
 
 impl UiWidget for VirtualMasonryDesc {
     type State = VirtualMasonryState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::VirtualCollection {
+            kind: unbound_input::VirtualCollectionKind::Grid { columns: 1 },
+        };
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(400.0), self.rect.height().max(240.0))
@@ -5714,6 +5861,11 @@ fn terminal_hit_row_col(
 
 impl UiWidget for TerminalViewDesc {
     type State = TerminalViewState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::ExclusiveView {
+            capture: unbound_input::KeyCapturePolicy::ALL,
+        };
 
     fn claims_pointer_drag(&self) -> bool {
         true
@@ -6140,6 +6292,9 @@ impl UiWidget for TerminalViewDesc {
 impl UiWidget for TooltipDesc {
     type State = TooltipState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::OverlayHost;
+
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         if self.label.is_empty() {
             return Vec2::new(self.size.x.max(64.0), self.size.y.max(28.0));
@@ -6234,6 +6389,9 @@ impl UiWidget for TooltipDesc {
 
 impl UiWidget for AddressBarDesc {
     type State = AddressBarState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::TextInput { ime_allowed: true };
 
     fn claims_pointer_drag(&self) -> bool {
         true
@@ -6576,6 +6734,11 @@ impl UiWidget for AddressBarDesc {
 impl UiWidget for QueryBuilderDesc {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::CompositeCustom {
+            reason: "composite query filter builder with mixed inputs",
+        };
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let h = 48.0 + self.rules.len().max(1) as f32 * 34.0;
         Vec2::new(self.rect.width().max(280.0), self.rect.height().max(h))
@@ -6623,6 +6786,12 @@ impl UiWidget for QueryBuilderDesc {
 impl UiWidget for ShortcutBarDesc {
     type State = ShortcutBarState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::RovingGroup {
+            orientation: unbound_input::RovingOrientation::Horizontal,
+            activation: unbound_input::RovingActivation::ManualActivate,
+        };
+
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let full_w = self.measure_full_width(Some(text_ctx));
         Vec2::new(
@@ -6657,6 +6826,9 @@ impl UiWidget for ShortcutBarDesc {
 
 impl UiWidget for PipelineViewDesc {
     type State = ();
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(280.0), self.rect.height().max(72.0))
@@ -6701,6 +6873,9 @@ impl UiWidget for PipelineViewDesc {
 impl UiWidget for PerformanceMonitorDesc {
     type State = PerformanceMonitorState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let base = match self.mode {
             PerformanceMonitorMode::Compact => COMPACT_HUD_SIZE,
@@ -6734,6 +6909,9 @@ impl UiWidget for PerformanceMonitorDesc {
 
 impl UiWidget for TaskHudDesc {
     type State = TaskHudWidgetState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::OverlayHost;
 
     fn reduce(
         &self,
@@ -6927,6 +7105,11 @@ impl UiWidget for TaskHudDesc {
 impl UiWidget for SchemaFormDesc {
     type State = SchemaFormState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::CompositeCustom {
+            reason: "composite dynamic schema form container",
+        };
+
     fn initial_state(&self) -> Self::State {
         SchemaFormState::from_schema(&self.fields)
     }
@@ -7118,6 +7301,11 @@ impl UiWidget for SchemaFormDesc {
 
 impl UiWidget for GenericDataTableDesc {
     type State = GenericDataTableState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::VirtualCollection {
+            kind: unbound_input::VirtualCollectionKind::List,
+        };
 
     fn layout_transition_snapshot(
         &self,
@@ -7368,6 +7556,11 @@ impl UiWidget for GenericDataTableDesc {
 impl UiWidget for WidgetCatalogId {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::CompositeCustom {
+            reason: "catalog dispatch proxy wrapper",
+        };
+
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let m = text_ctx.measure_line(self.module_name(), 13.0, 500);
         Vec2::new((m.x + 48.0).max(220.0), 64.0)
@@ -7397,6 +7590,12 @@ impl UiWidget for WidgetCatalogId {
 
 impl UiWidget for SegmentedDesc {
     type State = SegmentedState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::RovingGroup {
+            orientation: unbound_input::RovingOrientation::Horizontal,
+            activation: unbound_input::RovingActivation::FollowFocus,
+        };
 
     fn initial_state(&self) -> Self::State {
         SegmentedState::new(self.selected.min(self.count().saturating_sub(1)))
@@ -7556,6 +7755,9 @@ impl UiWidget for SegmentedDesc {
 
 impl UiWidget for BannerDesc {
     type State = crate::copy_button::NoticeCopyState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
 
     fn initial_state(&self) -> Self::State {
         crate::copy_button::NoticeCopyState::new()

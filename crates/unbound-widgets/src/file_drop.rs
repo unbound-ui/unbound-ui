@@ -467,6 +467,9 @@ pub fn drop_point(rect: Rect) -> Vec2 {
 impl UiWidget for FileDropDesc {
     type State = FileDropState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+
     fn reduce(
         &self,
         _state: &mut Self::State,

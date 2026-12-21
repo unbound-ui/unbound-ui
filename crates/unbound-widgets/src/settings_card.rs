@@ -395,6 +395,9 @@ impl SettingsIconSlotWidget {
 impl UiWidget for SettingsIconSlotWidget {
     type State = crate::AnimatedIconState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
+
     fn intrinsic_size(&self, _text: &mut TextCtx<'_>) -> Vec2 {
         self.slot_size.unwrap_or_else(|| {
             Vec2::new(
@@ -1079,6 +1082,9 @@ pub fn shape_and_emit_settings_card(
 
 impl UiWidget for SettingsCardDesc {
     type State = SettingsCardState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
 
     fn intrinsic_size(&self, _text: &mut TextCtx<'_>) -> Vec2 {
         let w = if self.rect.width() > 0.0 {

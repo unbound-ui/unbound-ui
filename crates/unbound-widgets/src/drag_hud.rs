@@ -2478,6 +2478,9 @@ impl DragFeedbackHudWidget {
 impl UiWidget for DragFeedbackHudWidget {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
+
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let layout = build_drag_hud_layout(&self.spec);
         let p_h = hud_measured_line_height(
@@ -2609,6 +2612,9 @@ impl DragCompositeWidget {
 
 impl UiWidget for DragCompositeWidget {
     type State = ();
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         self.layout.window_bounds.size

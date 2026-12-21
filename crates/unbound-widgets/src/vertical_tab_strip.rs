@@ -2063,6 +2063,12 @@ impl VerticalTabStripWidget {
 impl UiWidget for VerticalTabStripWidget {
     type State = ();
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::RovingGroup {
+            orientation: unbound_input::RovingOrientation::Vertical,
+            activation: unbound_input::RovingActivation::ManualActivate,
+        };
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let w = if self.collapsed {
             VERTICAL_STRIP_COLLAPSED_WIDTH

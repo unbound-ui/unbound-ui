@@ -72,6 +72,8 @@ pub(crate) struct NavSidebarIconWidget {
 
 impl unbound_widgets::UiWidget for NavSidebarIconWidget {
     type State = ();
+    const FOCUS_CONTRACT: unbound_widgets::FocusContract =
+        unbound_widgets::FocusContract::Decorative;
 
     fn intrinsic_size(&self, _text_ctx: &mut unbound_widgets::TextCtx<'_>) -> Vec2 {
         Vec2::new(self.size.max(12.0), self.size.max(12.0))

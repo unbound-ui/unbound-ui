@@ -1037,6 +1037,9 @@ fn push_hex_token_quads(
 impl UiWidget for HexViewDesc {
     type State = HexViewState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::VirtualCollection { kind: unbound_input::VirtualCollectionKind::List };
+
     fn initial_state(&self) -> Self::State {
         let mut state = HexViewState::new();
         state.selected_byte = self.selected_byte;

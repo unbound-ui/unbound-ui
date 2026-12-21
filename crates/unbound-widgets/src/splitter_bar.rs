@@ -770,6 +770,11 @@ impl SplitterBar {
 impl UiWidget for SplitterBar {
     type State = SplitterBarState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::None,
+        };
+
     fn claims_pointer_drag(&self) -> bool {
         true
     }

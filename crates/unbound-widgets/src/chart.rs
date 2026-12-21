@@ -520,6 +520,9 @@ impl ChartDesc {
 impl UiWidget for ChartDesc {
     type State = crate::chart::ChartState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
+
     fn claims_pointer_drag(&self) -> bool {
         true
     }

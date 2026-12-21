@@ -832,6 +832,9 @@ fn reduce_notice_entry_selection(
 impl UiWidget for NoticeEntry {
     type State = crate::notice::NoticeWidgetState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::OverlayHost;
+
     fn initial_state(&self) -> Self::State {
         crate::notice::NoticeWidgetState::new()
     }

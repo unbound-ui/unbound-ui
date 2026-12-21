@@ -728,6 +728,9 @@ pub fn emit_copy_button(
 impl UiWidget for CopyButtonDesc {
     type State = CopyButtonState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction { activation: unbound_input::ActivationPolicy::Button };
+
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let label_width = if self.show_label && !self.label.is_empty() {
             text_ctx.measure_line(&self.label, 12.0, 400).x
@@ -1269,6 +1272,9 @@ pub fn emit_read_only_input(
 
 impl UiWidget for ReadOnlyInputDesc {
     type State = crate::copy_button::ReadOnlyInputState;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::TextInput { ime_allowed: false };
 
     fn claims_pointer_drag(&self) -> bool {
         true

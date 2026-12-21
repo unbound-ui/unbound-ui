@@ -530,6 +530,9 @@ pub fn emit_cascader(
 impl UiWidget for CascaderDesc {
     type State = crate::cascader::CascaderState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::OverlayHost;
+
     fn initial_state(&self) -> Self::State {
         crate::cascader::CascaderState {
             path: self.path.clone(),

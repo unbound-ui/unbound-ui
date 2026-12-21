@@ -365,6 +365,9 @@ impl CalendarDatePickerState {
 impl UiWidget for CalendarDatePickerDesc {
     type State = CalendarDatePickerState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::OverlayHost;
+
     fn initial_state(&self) -> Self::State {
         CalendarDatePickerState::new()
     }

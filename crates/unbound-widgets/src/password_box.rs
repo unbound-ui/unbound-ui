@@ -243,6 +243,9 @@ impl PasswordBoxState {
 impl UiWidget for PasswordBoxDesc {
     type State = PasswordBoxState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::TextInput { ime_allowed: false };
+
     fn initial_state(&self) -> Self::State {
         if self.label.is_empty() {
             PasswordBoxState::new()

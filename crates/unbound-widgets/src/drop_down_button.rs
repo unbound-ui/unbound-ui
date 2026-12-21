@@ -376,6 +376,9 @@ pub fn emit_drop_down_button(
 impl UiWidget for DropDownButtonDesc {
     type State = DropDownButtonState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::OverlayHost;
+
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let measured = text_ctx.measure_line(&self.label, 14.0, 500);
         let icon_extra = if self.icon != WidgetIcon::None {

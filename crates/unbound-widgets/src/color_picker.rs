@@ -738,6 +738,9 @@ impl ColorPickerDesc {
 impl UiWidget for ColorPickerDesc {
     type State = crate::color_picker::ColorPickerState;
 
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::OverlayHost;
+
     fn claims_pointer_drag(&self) -> bool {
         true
     }

@@ -3,9 +3,10 @@
 use super::{
     ActivationPolicy, DefaultActionPolicy, DirectionalNavigationMode, EscapePolicy, F6Result,
     FocusCause, FocusConfig, FocusId, FocusKey, FocusManager, FocusNode, FocusScope,
-    FocusTrapLevel, FocusTree, FocusVisualPolicy, KeyCapturePolicy, ReturnFocusEntry,
-    RovingActivation, RovingKey, RovingOrientation, RovingPolicy, ScopeId, TabNavigationMode,
-    TextInputMode,
+    FocusTrapLevel, FocusTree, FocusVisualPolicy, KeyCapturePolicy, NavAction, NavState,
+    NavTopology, ReturnFocusEntry, RovingActivation, RovingKey, RovingOrientation, RovingPolicy,
+    ScopeId, TabNavigationMode, TextInputMode, TreeNavContext, TreeNavOp, VirtualCollectionKind,
+    derive_focus_id, derive_item_id, derive_scope_id, step_nav, step_nav_with_custom,
 };
 
 const fn fid(raw: u64) -> FocusId {
@@ -1633,4 +1634,405 @@ fn xy_focus_skips_active_text_input_and_disabled_nodes() {
         .handle_xy_focus(&tree2, RovingKey::Right, &rects)
         .expect("should jump over disabled node to n_target");
     assert_eq!(changed.to, Some(n_target));
+}
+
+#[test]
+fn step_nav_handles_empty_collection() {
+    let state = NavState {
+        focused_index: Some(2),
+        selected_index: None,
+        count: 0,
+        page_size: 4,
+    };
+    let out = step_nav(
+        NavTopology::Linear {
+            orientation: RovingOrientation::Vertical,
+            wrap: true,
+        },
+        state,
+        NavAction::Down,
+        RovingActivation::FollowFocus,
+        None,
+    );
+    assert_eq!(out.focused_index, None);
+    assert_eq!(out.selected_index, None);
+    assert!(!out.moved);
+    assert!(!out.activated);
+    assert_eq!(out.scroll_to, None);
+    assert_eq!(out.tree_op, None);
+}
+
+#[test]
+fn step_nav_decouples_focus_and_selection() {
+    let state = NavState {
+        focused_index: Some(1),
+        selected_index: Some(0),
+        count: 5,
+        page_size: 2,
+    };
+    let topo = NavTopology::Linear {
+        orientation: RovingOrientation::Horizontal,
+        wrap: false,
+    };
+
+    // ManualActivate 下方向键仅移动焦点，不更新 selected_index。
+    let moved = step_nav(
+        topo,
+        state,
+        NavAction::Right,
+        RovingActivation::ManualActivate,
+        None,
+    );
+    assert_eq!(moved.focused_index, Some(2));
+    assert_eq!(moved.selected_index, Some(0));
+    assert!(moved.moved);
+    assert!(!moved.activated);
+    assert_eq!(moved.scroll_to, Some(2));
+
+    // Confirm 显式提交 selected_index = focused_index 并置 activated。
+    let confirmed = step_nav(
+        topo,
+        NavState {
+            focused_index: moved.focused_index,
+            selected_index: moved.selected_index,
+            ..state
+        },
+        NavAction::Confirm,
+        RovingActivation::ManualActivate,
+        None,
+    );
+    assert_eq!(confirmed.focused_index, Some(2));
+    assert_eq!(confirmed.selected_index, Some(2));
+    assert!(!confirmed.moved);
+    assert!(confirmed.activated);
+    assert_eq!(confirmed.scroll_to, Some(2));
+
+    // FollowFocus 下移动同步更新 selected_index。
+    let followed = step_nav(
+        topo,
+        state,
+        NavAction::Right,
+        RovingActivation::FollowFocus,
+        None,
+    );
+    assert_eq!(followed.focused_index, Some(2));
+    assert_eq!(followed.selected_index, Some(2));
+    assert!(followed.moved);
+    assert!(!followed.activated);
+}
+
+#[test]
+fn step_nav_linear_wrap_clamp_and_paging() {
+    let topo_wrap = NavTopology::Linear {
+        orientation: RovingOrientation::Vertical,
+        wrap: true,
+    };
+    let topo_clamp = NavTopology::Linear {
+        orientation: RovingOrientation::Vertical,
+        wrap: false,
+    };
+    let start = NavState {
+        focused_index: Some(0),
+        selected_index: None,
+        count: 5,
+        page_size: 3,
+    };
+    assert_eq!(
+        step_nav(
+            topo_wrap,
+            start,
+            NavAction::Up,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
+        Some(4)
+    );
+    assert_eq!(
+        step_nav(
+            topo_clamp,
+            start,
+            NavAction::Up,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
+        Some(0)
+    );
+    assert_eq!(
+        step_nav(
+            topo_clamp,
+            start,
+            NavAction::PageDown,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
+        Some(3)
+    );
+    assert_eq!(
+        step_nav(
+            topo_clamp,
+            start,
+            NavAction::End,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
+        Some(4)
+    );
+    assert_eq!(
+        step_nav(
+            topo_clamp,
+            NavState {
+                focused_index: Some(4),
+                ..start
+            },
+            NavAction::PageUp,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
+        Some(1)
+    );
+    assert_eq!(
+        step_nav(
+            topo_clamp,
+            NavState {
+                focused_index: Some(4),
+                ..start
+            },
+            NavAction::Home,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
+        Some(0)
+    );
+}
+
+#[test]
+fn step_nav_grid_and_virtual_collection() {
+    let grid = NavTopology::FixedGrid {
+        columns: 3,
+        wrap: true,
+    };
+    let s0 = NavState {
+        focused_index: Some(1),
+        selected_index: None,
+        count: 7,
+        page_size: 3,
+    };
+    // 7 项 3 列：末行仅索引 6（列 0），列 1 向上回绕落在倒数第二行索引 4。
+    assert_eq!(
+        step_nav(
+            grid,
+            s0,
+            NavAction::Up,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
+        Some(4)
+    );
+    assert_eq!(
+        step_nav(
+            grid,
+            s0,
+            NavAction::Down,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
+        Some(4)
+    );
+    // 虚拟网格复用相同二维算法。
+    let vgrid = NavTopology::VirtualCollection {
+        kind: VirtualCollectionKind::Grid { columns: 3 },
+        wrap: false,
+    };
+    assert_eq!(
+        step_nav(
+            vgrid,
+            s0,
+            NavAction::Up,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
+        Some(1)
+    );
+    assert_eq!(
+        step_nav(
+            vgrid,
+            s0,
+            NavAction::Down,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
+        Some(4)
+    );
+    // 虚拟列表复用垂直线性算法。
+    let vlist = NavTopology::VirtualCollection {
+        kind: VirtualCollectionKind::List,
+        wrap: false,
+    };
+    assert_eq!(
+        step_nav(
+            vlist,
+            s0,
+            NavAction::Down,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .focused_index,
+        Some(2)
+    );
+    assert!(
+        !step_nav(
+            vlist,
+            s0,
+            NavAction::Right,
+            RovingActivation::ManualActivate,
+            None
+        )
+        .moved
+    );
+}
+
+#[test]
+fn step_nav_tree_expand_collapse_and_parent() {
+    let tree = NavTopology::Tree { wrap: false };
+    let state = NavState {
+        focused_index: Some(2),
+        selected_index: None,
+        count: 6,
+        page_size: 3,
+    };
+
+    // 折叠但有子节点：Right 请求 Expand。
+    let collapsed = TreeNavContext {
+        is_expanded: false,
+        has_children: true,
+        parent_index: Some(0),
+    };
+    let exp = step_nav(
+        tree,
+        state,
+        NavAction::Right,
+        RovingActivation::ManualActivate,
+        Some(collapsed),
+    );
+    assert_eq!(exp.focused_index, Some(2));
+    assert_eq!(exp.tree_op, Some(TreeNavOp::Expand));
+
+    // 已展开且有子节点：Right 移向首个子节点。
+    let expanded = TreeNavContext {
+        is_expanded: true,
+        has_children: true,
+        parent_index: Some(0),
+    };
+    let child = step_nav(
+        tree,
+        state,
+        NavAction::Right,
+        RovingActivation::ManualActivate,
+        Some(expanded),
+    );
+    assert_eq!(child.focused_index, Some(3));
+    assert_eq!(child.tree_op, Some(TreeNavOp::FocusFirstChild));
+
+    // 已展开且有子节点：Left 请求 Collapse。
+    let col = step_nav(
+        tree,
+        state,
+        NavAction::Left,
+        RovingActivation::ManualActivate,
+        Some(expanded),
+    );
+    assert_eq!(col.focused_index, Some(2));
+    assert_eq!(col.tree_op, Some(TreeNavOp::Collapse));
+
+    // 叶子节点：Left 跳回父节点。
+    let leaf = TreeNavContext {
+        is_expanded: false,
+        has_children: false,
+        parent_index: Some(0),
+    };
+    let parent = step_nav(
+        tree,
+        state,
+        NavAction::Left,
+        RovingActivation::ManualActivate,
+        Some(leaf),
+    );
+    assert_eq!(parent.focused_index, Some(0));
+    assert_eq!(parent.tree_op, Some(TreeNavOp::FocusParent(0)));
+}
+
+#[test]
+fn step_nav_exclusive_view_and_custom_geometry() {
+    let state = NavState {
+        focused_index: Some(1),
+        selected_index: Some(1),
+        count: 5,
+        page_size: 2,
+    };
+    let exclusive = step_nav(
+        NavTopology::ExclusiveView {
+            capture: KeyCapturePolicy::CAPTURE_ARROWS,
+        },
+        state,
+        NavAction::Right,
+        RovingActivation::FollowFocus,
+        None,
+    );
+    assert_eq!(exclusive.focused_index, Some(1));
+    assert!(!exclusive.moved);
+    assert!(!exclusive.activated);
+
+    let custom = step_nav_with_custom(
+        NavTopology::CustomGeometry,
+        state,
+        NavAction::Down,
+        RovingActivation::ManualActivate,
+        None,
+        |s, a| match (s.focused_index, a) {
+            (Some(1), NavAction::Down) => Some(4),
+            _ => None,
+        },
+    );
+    assert_eq!(custom.focused_index, Some(4));
+    assert_eq!(custom.selected_index, Some(1));
+    assert!(custom.moved);
+    assert_eq!(custom.scroll_to, Some(4));
+}
+
+#[test]
+fn derive_ids_are_deterministic_nonzero_and_domain_separated() {
+    let parent = fid(0x1234_5678_9abc_def0);
+    let s1 = derive_scope_id(parent, 1);
+    let s2 = derive_scope_id(parent, 1);
+    let s3 = derive_scope_id(parent, 2);
+    let f1 = derive_focus_id(parent, 1);
+    let i1 = derive_item_id(parent, 1);
+
+    assert_eq!(s1, s2);
+    assert_ne!(s1, s3);
+    assert_ne!(s1, ScopeId::ROOT);
+    assert_ne!(f1.raw(), 0);
+    assert_ne!(i1.raw(), 0);
+    // 相同 (parent, salt) 跨作用域/节点/条目域亦互不碰撞。
+    assert_ne!(s1.raw(), f1.raw());
+    assert_ne!(f1.raw(), i1.raw());
+    assert_ne!(s1.raw(), i1.raw());
+
+    // 批量检查零碰撞。
+    let mut seen = std::collections::HashSet::new();
+    for idx in 0_u64..128 {
+        assert!(seen.insert(derive_scope_id(parent, idx).raw()));
+        assert!(seen.insert(derive_focus_id(parent, idx).raw()));
+        assert!(seen.insert(derive_item_id(parent, idx).raw()));
+    }
 }

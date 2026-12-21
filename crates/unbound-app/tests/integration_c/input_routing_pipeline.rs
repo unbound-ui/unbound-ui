@@ -12,70 +12,132 @@ use unbound_math::Vec2;
 use unbound_widgets::TextInputDesc;
 
 #[test]
-fn four_stage_routing_pipeline_enforces_strict_precedence() {
+fn ten_stage_routing_pipeline_enforces_strict_precedence() {
     assert_eq!(
         InputRoutingStage::ALL,
         [
+            InputRoutingStage::EngineTransient,
             InputRoutingStage::ModalTrap,
-            InputRoutingStage::OverlayLayer,
-            InputRoutingStage::TextInputCapture,
+            InputRoutingStage::ImeCapture,
+            InputRoutingStage::OverlaySession,
+            InputRoutingStage::WidgetCommand,
+            InputRoutingStage::FocusedControl,
+            InputRoutingStage::ScopeCapture,
+            InputRoutingStage::NavOrRoving,
             InputRoutingStage::ShortcutScope,
+            InputRoutingStage::AppFallback,
         ]
     );
 
-    // ModalTrap 自动捕获 Tab / Esc，阻断穿透至浮层、文本输入或作用域快捷键。
+    // 第 1 级：EngineTransient 抢占其余所有阶段并阻断兜底。
     let all_active = InputRoutingSnapshot {
+        engine_transient_active: true,
         modal_trap_active: true,
         modal_absorbs_escape: true,
+        ime_preedit_active: true,
         overlay_layer_active: true,
         overlay_escape_dismissible: true,
-        ime_preedit_active: true,
+        widget_command_active: true,
         text_input_focused: true,
+        focused_control_active: true,
+        scope_capture_active: true,
+        nav_or_roving_active: true,
         shortcut_scope_active: true,
         shortcut_exempt_in_text_input: true,
     };
-    assert_eq!(
-        InputRoutingPipeline::arbitrate(&all_active, RoutedKeyKind::Tab),
-        InputRoutingDecision::ModalTrap
-    );
-    assert_eq!(
-        InputRoutingPipeline::arbitrate(&all_active, RoutedKeyKind::Escape),
-        InputRoutingDecision::ModalTrap
-    );
+    let transient_plan = InputRoutingPipeline::plan(&all_active, RoutedKeyKind::Escape);
+    assert_eq!(transient_plan.primary, InputRoutingStage::EngineTransient);
+    assert!(transient_plan.blocks_app_fallback);
+    assert!(transient_plan.blocks_text_fallback);
 
-    // 无模态时 OverlayLayer 优先拦截 Tab 与可轻退 Esc。
-    let overlay_only = InputRoutingSnapshot {
-        modal_trap_active: false,
+    // 第 2 级：ModalTrap 自动捕获 Tab / Esc，阻断穿透至 IME、浮层或作用域快捷键。
+    let modal_top = InputRoutingSnapshot {
+        engine_transient_active: false,
         ..all_active
     };
     assert_eq!(
-        InputRoutingPipeline::arbitrate(&overlay_only, RoutedKeyKind::Tab),
-        InputRoutingDecision::OverlayLayer
+        InputRoutingPipeline::plan(&modal_top, RoutedKeyKind::Tab).primary,
+        InputRoutingStage::ModalTrap
+    );
+    assert_eq!(
+        InputRoutingPipeline::arbitrate(&modal_top, RoutedKeyKind::Tab),
+        InputRoutingDecision::ModalTrap
+    );
+    assert_eq!(
+        InputRoutingPipeline::plan(&modal_top, RoutedKeyKind::Escape).primary,
+        InputRoutingStage::ModalTrap
+    );
+
+    // 第 3 级：无模态时 ImeCapture 抢占 OverlaySession。
+    let ime_top = InputRoutingSnapshot {
+        modal_trap_active: false,
+        ..modal_top
+    };
+    assert_eq!(
+        InputRoutingPipeline::plan(&ime_top, RoutedKeyKind::Escape).primary,
+        InputRoutingStage::ImeCapture
+    );
+    assert_eq!(
+        InputRoutingPipeline::plan(&ime_top, RoutedKeyKind::Tab).primary,
+        InputRoutingStage::ImeCapture
+    );
+
+    // 第 4 级：无 IME 时 OverlaySession 优先拦截 Tab 与可轻退 Esc。
+    let overlay_only = InputRoutingSnapshot {
+        ime_preedit_active: false,
+        ..ime_top
+    };
+    assert_eq!(
+        InputRoutingPipeline::plan(&overlay_only, RoutedKeyKind::Tab).primary,
+        InputRoutingStage::OverlaySession
     );
     assert_eq!(
         InputRoutingPipeline::arbitrate(&overlay_only, RoutedKeyKind::Escape),
         InputRoutingDecision::OverlayLayer
     );
 
-    // 文本输入聚焦态阻断非豁免快捷键，仅允许显式豁免快捷键进入 ShortcutScope。
+    // 第 5–10 级：WidgetCommand / FocusedControl / ScopeCapture / NavOrRoving / ShortcutScope / AppFallback 全序矩阵。
     let text_focus = InputRoutingSnapshot {
         text_input_focused: true,
         shortcut_scope_active: true,
         shortcut_exempt_in_text_input: false,
         ..InputRoutingSnapshot::default()
     };
-    assert_eq!(
-        InputRoutingPipeline::arbitrate(&text_focus, RoutedKeyKind::ShortcutChord),
-        InputRoutingDecision::TextInputCapture
-    );
+    let blocked_chord = InputRoutingPipeline::plan(&text_focus, RoutedKeyKind::ShortcutChord);
+    assert_eq!(blocked_chord.primary, InputRoutingStage::FocusedControl);
+    assert!(blocked_chord.blocks_app_fallback);
+    assert!(blocked_chord.blocks_text_fallback);
+
     let exempt = InputRoutingSnapshot {
         shortcut_exempt_in_text_input: true,
         ..text_focus
     };
     assert_eq!(
-        InputRoutingPipeline::arbitrate(&exempt, RoutedKeyKind::ShortcutChord),
-        InputRoutingDecision::ShortcutScope
+        InputRoutingPipeline::plan(&exempt, RoutedKeyKind::ShortcutChord).primary,
+        InputRoutingStage::ShortcutScope
     );
+
+    let widget_cmd = InputRoutingSnapshot {
+        widget_command_active: true,
+        focused_control_active: true,
+        shortcut_scope_active: true,
+        ..InputRoutingSnapshot::default()
+    };
+    let cmd_plan = InputRoutingPipeline::plan(&widget_cmd, RoutedKeyKind::ShortcutChord);
+    assert_eq!(cmd_plan.primary, InputRoutingStage::WidgetCommand);
+    assert_eq!(
+        cmd_plan.fallback_chain.as_slice(),
+        &[
+            InputRoutingStage::FocusedControl,
+            InputRoutingStage::ShortcutScope
+        ]
+    );
+
+    let empty = InputRoutingSnapshot::default();
+    let fallback_plan = InputRoutingPipeline::plan(&empty, RoutedKeyKind::Other);
+    assert_eq!(fallback_plan.primary, InputRoutingStage::AppFallback);
+    assert!(!fallback_plan.blocks_app_fallback);
+    assert!(!fallback_plan.blocks_text_fallback);
 
     // AppEvent::Text 兜底过滤纯函数契约。
     assert!(InputRoutingPipeline::should_deliver_text_to_app_fallback(
@@ -106,6 +168,22 @@ fn four_stage_routing_pipeline_enforces_strict_precedence() {
     assert_eq!(
         unbound_app::input_arbiter::InputArbiter::classify_routed_key(AppKey::Character('a'), bare),
         RoutedKeyKind::TextCharacter
+    );
+    assert_eq!(
+        unbound_app::input_arbiter::InputArbiter::classify_routed_key(AppKey::Right, bare),
+        RoutedKeyKind::Arrow
+    );
+    assert_eq!(
+        unbound_app::input_arbiter::InputArbiter::classify_routed_key(AppKey::PageDown, bare),
+        RoutedKeyKind::PageKey
+    );
+    assert_eq!(
+        unbound_app::input_arbiter::InputArbiter::classify_routed_key(AppKey::F(6), bare),
+        RoutedKeyKind::F6
+    );
+    assert_eq!(
+        unbound_app::input_arbiter::InputArbiter::classify_routed_key(AppKey::Enter, bare),
+        RoutedKeyKind::Activation
     );
 }
 

@@ -584,6 +584,9 @@ struct InputDropdownWidget {
 impl UiWidget for InputDropdownWidget {
     type State = ();
 
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::OverlayHost;
+
     fn intrinsic_size(&self, _text: &mut TextCtx<'_>) -> Vec2 {
         self.anchor.size
     }

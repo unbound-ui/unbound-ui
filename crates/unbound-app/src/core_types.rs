@@ -531,6 +531,8 @@ pub(crate) struct ControlledAddressBarWidget {
 
 impl unbound_widgets::UiWidget for ControlledAddressBarWidget {
     type State = unbound_widgets::AddressBarState;
+    const FOCUS_CONTRACT: unbound_widgets::FocusContract =
+        unbound_widgets::FocusContract::TextInput { ime_allowed: true };
 
     fn initial_state(&self) -> Self::State {
         (*self.external_state).clone()
