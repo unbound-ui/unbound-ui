@@ -1382,6 +1382,16 @@ impl SettingsActionDecoder {
                     subpage_id: view_state.current_subpage().map(str::to_owned),
                 })
             }
+            KIND_COMPOSITE_BUILTIN_DRILL_IN => {
+                let builtin = BuiltinSettingsModule::ALL.get(payload as usize).copied()?;
+                let subpage_id = crate::module::composite_builtin_subpage_id(builtin);
+                view_state.push_subpage(subpage_id.clone());
+                view_state.highlighted_item_id = None;
+                Some(SettingsEvent::ModuleNavigated {
+                    module_id: view_state.active_module.clone(),
+                    subpage_id: Some(subpage_id),
+                })
+            }
             KIND_THEME_PREF => {
                 let pref = match payload {
                     0 => ThemePreference::System,

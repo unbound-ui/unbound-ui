@@ -230,8 +230,8 @@ pub(super) fn render_content_pane(
                                                     });
                                                 }
 
-                                                // 优先允许宿主接管任意模块的子页面渲染；返回 `false` 时回退默认渲染。
-                                                let subpage_handled = view_state
+                                                // 优先允许宿主接管任意模块的子页面渲染；返回 `false` 时回退内置复合子页或默认渲染。
+                                                let mut subpage_handled = view_state
                                                     .current_subpage()
                                                     .is_some_and(|subpage_id| {
                                                         hooks.render_subpage(
@@ -242,28 +242,58 @@ pub(super) fn render_content_pane(
                                                         )
                                                     });
 
-                                                if !subpage_handled {
-                                                    let composite_builtins = registry
-                                                        .find_module(&view_state.active_module)
-                                                        .and_then(|desc| match &desc.kind {
-                                                            SettingsModuleKind::Composite {
-                                                                builtins,
-                                                            } => Some((
-                                                                desc.id.id_str(),
-                                                                builtins.as_slice(),
-                                                            )),
-                                                            _ => None,
-                                                        });
+                                                let composite_builtins = registry
+                                                    .find_module(&view_state.active_module)
+                                                    .and_then(|desc| match &desc.kind {
+                                                        SettingsModuleKind::Composite {
+                                                            builtins,
+                                                        } => Some((
+                                                            desc.id.id_str(),
+                                                            builtins.as_slice(),
+                                                        )),
+                                                        _ => None,
+                                                    });
 
+                                                if !subpage_handled
+                                                    && let Some(subpage_id) =
+                                                        view_state.current_subpage()
+                                                    && let Some(target_builtin) =
+                                                        crate::module::parse_composite_builtin_subpage_id(
+                                                            subpage_id,
+                                                        )
+                                                    && let Some((_, builtins)) = composite_builtins
+                                                    && builtins.contains(&target_builtin)
+                                                {
+                                                    render_builtin_module_cards_with_hooks(
+                                                        page,
+                                                        root_key,
+                                                        target_builtin,
+                                                        &inline_config,
+                                                        store,
+                                                        view_state,
+                                                        registry,
+                                                        hooks,
+                                                    );
+                                                    render_declarative_module_definitions(
+                                                        page,
+                                                        root_key,
+                                                        target_builtin.id(),
+                                                        None,
+                                                        true,
+                                                        &inline_config,
+                                                        store,
+                                                        view_state,
+                                                        hooks,
+                                                    );
+                                                    subpage_handled = true;
+                                                }
+
+                                                if !subpage_handled {
                                                     if let Some((composite_id, builtins)) =
                                                         composite_builtins
                                                     {
-                                                        let needs_section_titles =
-                                                            builtins.len() >= 2;
-                                                        for (idx, &builtin) in
-                                                            builtins.iter().enumerate()
-                                                        {
-                                                            if idx == 0 && show_module_preview {
+                                                        if let Some(&primary) = builtins.first() {
+                                                            if show_module_preview {
                                                                 page.custom_block(
                                                                     mix_key(root_key, 0xc017_a005),
                                                                     |lead_wrap| {
@@ -293,7 +323,7 @@ pub(super) fn render_content_pane(
                                                                                         render_builtin_module_cards_with_hooks(
                                                                                             sub_page,
                                                                                             root_key,
-                                                                                            builtin,
+                                                                                            primary,
                                                                                             &inline_config,
                                                                                             store,
                                                                                             view_state,
@@ -306,44 +336,11 @@ pub(super) fn render_content_pane(
                                                                         );
                                                                     },
                                                                 );
-                                                            } else if needs_section_titles
-                                                                && (idx > 0 || !show_module_preview)
-                                                            {
-                                                                // 复合模块包含 2 个及以上内置子模块时，通过 SettingsPage::composite_section 按 Win11 规范补齐标准分节标题。
-                                                                let sec_key = mix_key(
-                                                                    root_key,
-                                                                    0xc017_5ec0
-                                                                        ^ u64::from(
-                                                                            builtin_module_index(
-                                                                                builtin,
-                                                                            ),
-                                                                        ),
-                                                                );
-                                                                page.composite_section(
-                                                                    sec_key,
-                                                                    builtin_module_section_title(
-                                                                        builtin,
-                                                                        strings,
-                                                                        config.locale,
-                                                                    ),
-                                                                    |sub_page| {
-                                                                        render_builtin_module_cards_with_hooks(
-                                                                            sub_page,
-                                                                            root_key,
-                                                                            builtin,
-                                                                            &inline_config,
-                                                                            store,
-                                                                            view_state,
-                                                                            registry,
-                                                                            hooks,
-                                                                        );
-                                                                    },
-                                                                );
                                                             } else {
                                                                 render_builtin_module_cards_with_hooks(
                                                                     page,
                                                                     root_key,
-                                                                    builtin,
+                                                                    primary,
                                                                     &inline_config,
                                                                     store,
                                                                     view_state,
@@ -354,7 +351,7 @@ pub(super) fn render_content_pane(
                                                             render_declarative_module_definitions(
                                                                 page,
                                                                 root_key,
-                                                                builtin.id(),
+                                                                primary.id(),
                                                                 view_state.current_subpage(),
                                                                 true,
                                                                 &inline_config,
@@ -363,6 +360,66 @@ pub(super) fn render_content_pane(
                                                                 hooks,
                                                             );
                                                         }
+
+                                                        // 次级内置子模块按 Win11 渐进钻入规范收拢为标准钻入卡（`>`），点击进入 `builtin:<id>` 二级子页。
+                                                        if builtins.len() >= 2 {
+                                                            let drill_group_key =
+                                                                mix_key(root_key, 0xc017_d211);
+                                                            page.card_group(
+                                                                drill_group_key,
+                                                                |group| {
+                                                                    for &secondary in &builtins[1..] {
+                                                                        let sec_desc =
+                                                                            crate::module::builtin_module_descriptor(
+                                                                                secondary,
+                                                                            );
+                                                                        let card_key =
+                                                                            encode_action_key(
+                                                                                KIND_COMPOSITE_BUILTIN_DRILL_IN,
+                                                                                builtin_module_index(
+                                                                                    secondary,
+                                                                                ),
+                                                                            );
+                                                                        let subpage_id =
+                                                                            crate::module::composite_builtin_subpage_id(
+                                                                                secondary,
+                                                                            );
+                                                                        let target_module =
+                                                                            view_state
+                                                                                .active_module
+                                                                                .clone();
+                                                                        group.drill_in_card(
+                                                                            card_key,
+                                                                            SettingsIconSlot::fluent(
+                                                                                builtin_drill_in_icon(
+                                                                                    secondary,
+                                                                                ),
+                                                                            ),
+                                                                            sec_desc
+                                                                                .title_for(
+                                                                                    config.locale,
+                                                                                )
+                                                                                .to_owned(),
+                                                                            sec_desc
+                                                                                .description_for(
+                                                                                    config.locale,
+                                                                                )
+                                                                                .to_owned(),
+                                                                            move |ui, _| {
+                                                                                ui.bind_action(
+                                                                                    card_key,
+                                                                                    SettingsEvent::ModuleNavigated {
+                                                                                        module_id: target_module,
+                                                                                        subpage_id: Some(subpage_id),
+                                                                                    },
+                                                                                );
+                                                                            },
+                                                                        );
+                                                                    }
+                                                                },
+                                                            );
+                                                        }
+
                                                         if !builtins
                                                             .iter()
                                                             .any(|b| b.id() == composite_id)
@@ -845,6 +902,13 @@ fn render_minimal_sticky_header(
                     resolved_segments.push(
                         hooks
                             .subpage_title(&view_state.active_module, seg, config.locale)
+                            .or_else(|| {
+                                crate::module::parse_composite_builtin_subpage_id(seg).map(|b| {
+                                    crate::module::builtin_module_descriptor(b)
+                                        .title_for(config.locale)
+                                        .to_owned()
+                                })
+                            })
                             .unwrap_or_else(|| seg.clone()),
                     );
                 }
@@ -1282,4 +1346,25 @@ fn render_settings_search_bar_with_strings(
             }
         });
     });
+}
+
+/// 为复合模块次级内置页的钻入卡返回 L3 单色 Fluent 线框图标。
+pub(super) const fn builtin_drill_in_icon(builtin: BuiltinSettingsModule) -> FluentIcon {
+    match builtin {
+        BuiltinSettingsModule::Appearance => FluentIcon::Palette,
+        BuiltinSettingsModule::Background => FluentIcon::Image,
+        BuiltinSettingsModule::Display => FluentIcon::Desktop,
+        BuiltinSettingsModule::Language => FluentIcon::Globe,
+        BuiltinSettingsModule::Workspace => FluentIcon::Window,
+        BuiltinSettingsModule::InputAndSearch => FluentIcon::Search,
+        BuiltinSettingsModule::Shortcuts => FluentIcon::Keyboard,
+        BuiltinSettingsModule::Network => FluentIcon::Cloud,
+        BuiltinSettingsModule::PromptsAndBehavior => FluentIcon::Info,
+        BuiltinSettingsModule::Storage => FluentIcon::Folder,
+        BuiltinSettingsModule::Diagnostics => FluentIcon::Pulse,
+        BuiltinSettingsModule::Mcp => FluentIcon::Terminal,
+        BuiltinSettingsModule::SystemAndPermissions => FluentIcon::Shield,
+        BuiltinSettingsModule::Installation => FluentIcon::Package,
+        BuiltinSettingsModule::Updates => FluentIcon::Sync,
+    }
 }

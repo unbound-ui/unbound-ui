@@ -542,24 +542,25 @@ mod tests {
             "Footer container must not render when footer is empty"
         );
 
-        // 再验证三段式分区（Experience -> Separator -> App Header/Items -> Separator -> System）与固定底栏。
+        // 再验证扁平三段式分区（Experience -> Separator -> App Items -> Separator -> System，无静态分组头）与固定底栏。
         let mut reg = SettingsRegistry::with_default_modules();
-        reg.register_app_group(
-            LocalizedText::new("Extensions"),
-            vec![
-                SettingsModuleDescriptor::new(
-                    "custom_shortcuts",
-                    LocalizedText::new("Custom Shortcuts"),
-                    LocalizedText::new("Keyboard shortcuts"),
-                    FluentIcon::Keyboard,
-                ),
-                SettingsModuleDescriptor::new(
-                    "plugins",
-                    LocalizedText::new("Plugins"),
-                    LocalizedText::new("Extension modules"),
-                    FluentIcon::Settings,
-                ),
-            ],
+        reg.register_module_in_zone(
+            super::SettingsSidebarZone::App,
+            SettingsModuleDescriptor::new(
+                "custom_shortcuts",
+                LocalizedText::new("Custom Shortcuts"),
+                LocalizedText::new("Keyboard shortcuts"),
+                FluentIcon::Keyboard,
+            ),
+        );
+        reg.register_module_in_zone(
+            super::SettingsSidebarZone::App,
+            SettingsModuleDescriptor::new(
+                "plugins",
+                LocalizedText::new("Plugins"),
+                LocalizedText::new("Extension modules"),
+                FluentIcon::Settings,
+            ),
         );
         reg.register_footer_module(SettingsModuleDescriptor::new(
             "about",
@@ -574,11 +575,13 @@ mod tests {
             .iter()
             .position(|e| matches!(e, super::SidebarEntry::Separator))
             .expect("Separator index");
-        let hdr_idx = projection
-            .entries
-            .iter()
-            .position(|e| matches!(e, super::SidebarEntry::Header { .. }))
-            .expect("App group header index");
+        assert!(
+            !projection
+                .entries
+                .iter()
+                .any(|e| matches!(e, super::SidebarEntry::Header { .. })),
+            "Flat sidebar projection must not emit static group headers"
+        );
         let _ = SettingsSidebarZone::System;
         assert!(
             projection.entries.iter().any(|e| matches!(
@@ -606,10 +609,6 @@ mod tests {
             .runtime()
             .widget_rect(mix_key(sidebar_key, 0x5e9a_0000 ^ (sep_idx as u64)))
             .expect("Separator rect");
-        let hdr_rect = h
-            .runtime()
-            .widget_rect(mix_key(sidebar_key, 0x9100_0000 ^ (hdr_idx as u64)))
-            .expect("Header rect");
         let exp_first_rect = h
             .runtime()
             .widget_rect(encode_action_key(KIND_NAV_MODULE, 0))
@@ -622,14 +621,9 @@ mod tests {
         assert!(
             (sep_rect.size.y - typography::geometry::SETTINGS_SIDEBAR_SEPARATOR_HEIGHT).abs() < 0.5
         );
-        assert!(
-            (hdr_rect.size.y - typography::geometry::SETTINGS_SIDEBAR_GROUP_HEADER_HEIGHT).abs()
-                < 0.5
-        );
         assert!((exp_first_rect.size.y - 36.0).abs() < 0.5);
         assert!(((exp_second_rect.origin.y - exp_first_rect.origin.y) - 40.0).abs() < 0.5);
         assert!((sep_rect.origin.x - expected_left_x).abs() < 0.5);
-        assert!((hdr_rect.origin.x - expected_left_x).abs() < 0.5);
         assert!((exp_first_rect.origin.x - expected_left_x).abs() < 0.5);
 
         let footer_div_rect = h
@@ -759,14 +753,14 @@ mod tests {
         }
 
         let mut reg = SettingsRegistry::with_default_modules();
-        reg.register_app_group(
-            LocalizedText::new("Extensions"),
-            vec![SettingsModuleDescriptor::new(
+        reg.register_module_in_zone(
+            super::SettingsSidebarZone::App,
+            SettingsModuleDescriptor::new(
                 "custom_shortcuts",
                 LocalizedText::new("Custom Shortcuts"),
                 LocalizedText::new("Keyboard shortcuts"),
                 FluentIcon::Keyboard,
-            )],
+            ),
         );
         reg.register_footer_module(SettingsModuleDescriptor::new(
             "about",
