@@ -22,7 +22,7 @@ use crate::shell::{WidgetIcon, push_icon_badge_command, push_widget_icon_command
 use crate::shell_chrome_tabs::{
     SHELL_CHROME_ACTIVE_FONT_WEIGHT, SHELL_CHROME_CLOSE_GLYPH_SIZE, SHELL_CHROME_CLOSE_HIT_SIZE,
     SHELL_CHROME_CORNER_RADIUS, SHELL_CHROME_FONT_SIZE, SHELL_CHROME_INACTIVE_FONT_WEIGHT,
-    SHELL_CHROME_INACTIVE_RADIUS, SHELL_CHROME_ITEM_HEIGHT, SHELL_CHROME_LEFT_INSET,
+    SHELL_CHROME_ITEM_HEIGHT, SHELL_CHROME_LEFT_INSET,
     SHELL_CHROME_TOP_INSET, ShellChromeTabTokens, emit_shell_chrome_close_button_primitives,
     emit_shell_chrome_concave_flares, emit_shell_chrome_tab_card_surface,
     emit_shell_chrome_tab_divider, shell_chrome_attached_top_inset, shell_chrome_card_radii,
@@ -51,8 +51,26 @@ pub const TAB_MAX_WIDTH: f32 = 240.0;
 /// 标签页栏默认高度（对齐 Win11 融合标题栏 `48px`：`38px` 标签卡片 + `10px` 顶部留白）。
 pub const TAB_STRIP_HEIGHT: f32 = 48.0;
 
-/// 标签页标准圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
-const TAB_RADIUS: f32 = SHELL_CHROME_INACTIVE_RADIUS;
+/// 标准小组件标签（WinUI 3 `SelectorBar` 风格）悬停柔底圆角半径（6px）。
+pub const TAB_STANDARD_CORNER_RADIUS: f32 = 6.0;
+
+/// 标准小组件标签（WinUI 3 `SelectorBar` 风格）居中圆头短胶囊指示条高度（3px）。
+pub const TAB_STANDARD_INDICATOR_HEIGHT: f32 = 3.0;
+
+/// 标准小组件标签短胶囊指示条最小宽度（16px）。
+pub const TAB_STANDARD_INDICATOR_MIN_WIDTH: f32 = 16.0;
+
+/// 标准小组件标签短胶囊指示条最大宽度（24px）。
+pub const TAB_STANDARD_INDICATOR_MAX_WIDTH: f32 = 24.0;
+
+/// 标准小组件标签短胶囊指示条相对标签宽度的比例。
+const TAB_STANDARD_INDICATOR_WIDTH_RATIO: f32 = 0.34;
+
+/// 标准小组件标签短胶囊指示条圆角半径（全圆头：`3.0 / 2 = 1.5`）。
+pub const TAB_STANDARD_INDICATOR_RADIUS: f32 = TAB_STANDARD_INDICATOR_HEIGHT * 0.5;
+
+/// 标准小组件标签短胶囊指示条距控件底边的留白（1px）。
+const TAB_STANDARD_INDICATOR_BOTTOM_INSET: f32 = 1.0;
 
 /// 壳层融合态选中标签顶部圆角半径（对齐 WinUI `OverlayCornerRadius = 8`）。
 pub const TAB_SHELL_CORNER_RADIUS: f32 = SHELL_CHROME_CORNER_RADIUS;
@@ -1271,12 +1289,22 @@ impl TabsState {
         self.active.min(desc.count().saturating_sub(1))
     }
 
-    /// 激活标签页对应的静止指示器几何信息。
+    /// 激活标签页对应的静止指示器几何信息（WinUI 3 `SelectorBar` 居中短胶囊）。
     #[must_use]
     pub fn indicator_target(&self, desc: &TabsDesc) -> (f32, f32) {
         let index = self.active_index(desc);
         let rect = desc.tab_rect(index, self.scroll_x);
-        (rect.origin.x, rect.size.x)
+        if rect.size.x <= 0.0 {
+            return (rect.origin.x, 0.0);
+        }
+        let pill_w = (rect.size.x * TAB_STANDARD_INDICATOR_WIDTH_RATIO)
+            .clamp(
+                TAB_STANDARD_INDICATOR_MIN_WIDTH,
+                TAB_STANDARD_INDICATOR_MAX_WIDTH,
+            )
+            .min(rect.size.x);
+        let pill_x = rect.origin.x + (rect.size.x - pill_w) * 0.5;
+        (pill_x, pill_w)
     }
 
     /// 无动画直接将指示器放置到静止位置。
@@ -1350,14 +1378,16 @@ impl TabsState {
         !self.indicator_x.is_settled() || !self.indicator_w.is_settled()
     }
 
-    /// 动画中的指示器矩形。
+    /// 动画中的指示器矩形（WinUI 3 `SelectorBar` 居中圆头短胶囊，高 3px、距底 1px）。
     #[must_use]
     pub fn indicator_rect(&self, desc: &TabsDesc) -> Rect {
         Rect::new(
             self.indicator_x.value,
-            desc.rect.max().y - 2.0,
+            desc.rect.max().y
+                - TAB_STANDARD_INDICATOR_BOTTOM_INSET
+                - TAB_STANDARD_INDICATOR_HEIGHT,
             self.indicator_w.value.max(0.0),
-            2.0,
+            TAB_STANDARD_INDICATOR_HEIGHT,
         )
     }
 
@@ -1461,8 +1491,8 @@ impl TabsTokens {
             tab: Token::NONE,
             // `TabViewItemHeaderBackgroundPointerOver` = LayerOnMicaBaseAltFillColorSecondary。
             tab_hover: Token::NAV_HOVER,
-            // `TabViewItemHeaderBackgroundSelected` = SolidBackgroundFillColorTertiary。
-            tab_active: Token::SURFACE_RAISED,
+            // WinUI 3 `SelectorBar` 静息激活态不铺底块，依靠文本对比与居中短胶囊表达选中。
+            tab_active: Token::NONE,
             tab_text: Token::TEXT_SECONDARY,
             tab_text_active: Token::TEXT_PRIMARY,
             indicator: Token::PRIMARY,
@@ -1519,13 +1549,14 @@ pub fn emit_tabs_strip(desc: &TabsDesc, state: &TabsState, tokens: TabsTokens) -
     match desc.style {
         TabViewStyle::Standard => {
             primitives.push(surface(desc.rect, 0.0, tokens.strip, desc.z));
+            // WinUI 3 `SelectorBar` 风格不绘制通栏灰底线；保留透明占位图元以守住 3 图元 `stable_shape`。
             let line = Rect::new(
                 desc.rect.origin.x,
                 desc.rect.max().y - 1.0,
                 desc.rect.size.x,
                 1.0,
             );
-            primitives.push(instance(
+            let mut bottom_line = instance(
                 line,
                 [0.0; 4],
                 tokens.border,
@@ -1535,12 +1566,14 @@ pub fn emit_tabs_strip(desc: &TabsDesc, state: &TabsState, tokens: TabsTokens) -
                 PrimType::Line,
                 SubElement::Background,
                 desc.z,
-            ));
+            );
+            bottom_line.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(desc.z, 0.0);
+            primitives.push(bottom_line);
             if desc.count() > 0 {
-                // 抬升至 `desc.z + 1`，避免被同 Z 序 `emit_tab` 不透明激活底板覆盖（#2171）。
+                // 抬升至 `desc.z + 1`，避免被同 Z 序 `emit_tab` 悬停或自定义底板覆盖（#2171）。
                 primitives.push(surface(
                     state.indicator_rect(desc),
-                    1.0,
+                    TAB_STANDARD_INDICATOR_RADIUS,
                     tokens.indicator,
                     desc.z.saturating_add(1),
                 ));
@@ -1646,15 +1679,15 @@ pub fn emit_tab(
 
     let hit_radii = match desc.style {
         TabViewStyle::Standard => {
-            let fill = if active {
-                tokens.tab_active
-            } else if control.phase == PointerPhase::Hovered {
+            let fill = if matches!(control.phase, PointerPhase::Hovered | PointerPhase::Pressed) {
                 tokens.tab_hover
+            } else if active {
+                tokens.tab_active
             } else {
                 tokens.tab
             };
-            primitives.push(surface(rect, TAB_RADIUS, fill, desc.z));
-            [TAB_RADIUS; 4]
+            primitives.push(surface(rect, TAB_STANDARD_CORNER_RADIUS, fill, desc.z));
+            [TAB_STANDARD_CORNER_RADIUS; 4]
         }
         TabViewStyle::ShellChrome => {
             let detached = desc.shell_detached_chrome;
@@ -2661,8 +2694,11 @@ mod tests {
         let mut state = TabsState::new(0);
         state.snap(&desc);
         let rest = state.indicator_rect(&desc);
-        assert_eq!(rest.origin.x, 0.0);
-        assert_eq!(rest.size.x, TAB_WIDTH);
+        let expected_w = TAB_STANDARD_INDICATOR_MAX_WIDTH;
+        let expected_x0 = (TAB_WIDTH - expected_w) * 0.5;
+        assert!((rest.origin.x - expected_x0).abs() < 0.01);
+        assert!((rest.size.x - expected_w).abs() < 0.01);
+        assert!((rest.size.y - TAB_STANDARD_INDICATOR_HEIGHT).abs() < 0.01);
 
         state.activate(&desc, 1);
         state.sync(&desc);
@@ -2671,8 +2707,8 @@ mod tests {
             state.advance(1.0 / 60.0);
         }
         let moved = state.indicator_rect(&desc);
-        assert!((moved.origin.x - TAB_WIDTH).abs() < 1.0);
-        assert!((moved.size.x - TAB_WIDTH).abs() < 1.0);
+        assert!((moved.origin.x - (TAB_WIDTH + expected_x0)).abs() < 1.0);
+        assert!((moved.size.x - expected_w).abs() < 1.0);
     }
 
     #[test]
@@ -2681,8 +2717,54 @@ mod tests {
         let mut state = TabsState::new(2);
         state.snap(&desc);
         let indicator = state.indicator_rect(&desc);
-        assert_eq!(indicator.origin.x, 280.0);
-        assert_eq!(indicator.size.x, 20.0);
+        assert!((indicator.size.x - TAB_STANDARD_INDICATOR_MIN_WIDTH).abs() < 0.01);
+        assert!(
+            (indicator.origin.x - (280.0 + (20.0 - TAB_STANDARD_INDICATOR_MIN_WIDTH) * 0.5)).abs()
+                < 0.01
+        );
+    }
+
+    #[test]
+    fn standard_selector_bar_hides_bottom_rule_and_uses_rounded_pill_indicator() {
+        let desc = desc();
+        let mut state = TabsState::new(0);
+        state.snap(&desc);
+        let tokens = TabsTokens::standard();
+        assert_eq!(tokens.tab_active, Token::NONE);
+
+        let strip = emit_tabs_strip(&desc, &state, tokens);
+        assert_eq!(strip.primitives.len(), 3);
+        assert!(
+            strip.primitives[1].opacity() <= 1e-4,
+            "Standard SelectorBar strip must hide full-width bottom divider while preserving 3-primitive shape"
+        );
+        let indicator = strip.primitives[2];
+        assert!(
+            (indicator.radii()[0] - TAB_STANDARD_INDICATOR_RADIUS).abs() < 0.05,
+            "Standard SelectorBar pill radius must be 1.5px, got {}",
+            indicator.radii()[0]
+        );
+
+        let active_idle = emit_tab(&desc, &state, 0, ControlState::default(), &[], tokens);
+        assert_eq!(
+            active_idle.primitives[0].fill_token_or_uv,
+            u32::from(Token::NONE.raw())
+        );
+        let active_hover = emit_tab(
+            &desc,
+            &state,
+            0,
+            ControlState {
+                phase: PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            &[],
+            tokens,
+        );
+        assert_eq!(
+            active_hover.primitives[0].fill_token_or_uv,
+            u32::from(tokens.tab_hover.raw())
+        );
     }
 
     #[test]
@@ -3361,7 +3443,7 @@ mod tests {
         assert!((std_outline.size[1] - (std_rect.size.y + 3.0)).abs() < 1e-3);
         assert_eq!(
             std_outline.corner_radii,
-            unbound_math::f16::pack_radii([TAB_RADIUS + 1.5; 4])
+            unbound_math::f16::pack_radii([TAB_STANDARD_CORNER_RADIUS + 1.5; 4])
         );
         let std_plain_outline = std_plain
             .primitives
