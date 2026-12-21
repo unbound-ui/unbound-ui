@@ -63,10 +63,10 @@ mod offscreen_pixel_gates {
     use unbound_app::{
         AppContext, AppEvent, Application, CanvasCamera2D, CanvasTileDraw, DirtyFlags,
         Draw2dCommand, EventOutcome, ExternalTextureFilter, ExternalTextureHandle,
-        ImageChannelMask, ViewBuilder,
+        ViewBuilder,
     };
     use unbound_canvas::{DEFAULT_TILE_HALO_PX, TilePyramidSpec};
-    use unbound_gpu::PassLayer;
+    use unbound_gpu::{ImageChannelMask, PassLayer};
     use unbound_math::{Rect, Vec2};
 
     const BG_KEY: u64 = 0x5740_0001;
