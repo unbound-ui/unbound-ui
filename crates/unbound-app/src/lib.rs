@@ -363,7 +363,7 @@ pub use guest_bridge::GuestAppAdapter;
 pub use i18n::{
     AUTO_LOCALE_TAG, I18nBundle, LayoutDirection, Locale, global_locale, set_global_locale,
 };
-pub use input_arbiter::{InputArbiter, InputArbiterSnapshot, PointerArbitrationDecision};
+pub use input_arbiter::{InputArbiter, PointerArbitrationDecision, build_key_routing_snapshot};
 pub use inspector::{EventTrace, Inspector, InspectorNode, InspectorScene};
 pub use key_scope::KeyScope;
 pub use keyboard_dispatch::{

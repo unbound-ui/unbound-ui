@@ -441,15 +441,48 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 判断目标滚动区域或虚拟视口在 `pos` 处是否被阻断型覆盖层或阻塞型浮层遮挡。
-    pub(crate) fn is_scroll_target_blocked_by_overlay(
+    /// 判断目标滚动区域（或其 `host_node`）是否位于模态 Portal 边界内。
+    ///
+    /// 严格对齐 Q3=A：非模态浮层（Popover/Menu/Flyout）不因 `in_portal` 强制硬停，
+    /// 仅在 `ModalStack`、显式 `OverlayKind::Modal` 或 `NodeFlags::MODAL` 边界内硬停。
+    pub(crate) fn is_scroll_target_modal_portal_boundary(
         &self,
         area_id: u64,
+        host_node: Option<NodeId>,
         area_layer: unbound_input::HitLayer,
-        pos: Vec2,
     ) -> bool {
-        self.resolve_wheel_occlusion(area_id, None, area_layer, pos, false)
-            .blocked
+        if area_layer == unbound_input::HitLayer::ModalStack {
+            return true;
+        }
+        let is_modal_overlay_key =
+            |key: u64| {
+                self.overlays.stack().entries().iter().any(|entry| {
+                    entry.node == key && entry.kind == unbound_widgets::OverlayKind::Modal
+                })
+            };
+        if area_id != 0 && is_modal_overlay_key(area_id) {
+            return true;
+        }
+        let start_node = host_node
+            .filter(|id| self.world.get(*id).is_some())
+            .or_else(|| self.node_keys.get(&area_id).copied())
+            .or_else(|| self.world.find_key(area_id));
+        let Some(mut cur) = start_node else {
+            return false;
+        };
+        for _ in 0..MAX_BUBBLE_DEPTH {
+            let Some(d) = self.world.get(cur) else {
+                break;
+            };
+            if is_modal_overlay_key(d.desc.key) {
+                return true;
+            }
+            if d.parent == cur {
+                break;
+            }
+            cur = d.parent;
+        }
+        false
     }
 
     /// 判断目标 `ScrollableArea` 在 `pos` 处是否被覆盖层或阻塞型浮层遮挡。

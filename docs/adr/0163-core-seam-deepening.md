@@ -45,6 +45,7 @@
      `ModalTrap`（自动捕获 `Tab` / `Esc`，防裸键冒泡至底层页面）→ `OverlayLayer`（浮层按键与轻退）→ `TextInputCapture`（IME 预编辑与文本输入聚焦态自动阻断非豁免快捷键）→ `ShortcutScope`（作用域快捷键栈）。
    - 在 `unbound-app::input_arbiter::InputArbiter` 提供 `classify_routed_key` 与 `arbitrate_routing_pipeline` 桥接至该唯一管线。
    - 在运行时事件分发中拦截已被焦点控件消费的普通 `AppEvent::Text`，确保其仅在未消费时进入 `Application::reduce` 应用兜底（同时保留 `ime_commit_notify` 的 ADR-0011 同步契约与 `is_widget_consumed()` 观测语义）。
+   - **（2026-12-21 修订：见 [ADR-0166](0166-event-routing-scroll-and-layer-unification.md) / `#2610`–`#2613`，过渡枚举 `InputRoutingDecision` 与 `InputRoutingPipeline::arbitrate` 已物理移除，并彻底清除代码层 `z_index >= PORTAL_Z_BASE` 事件与遮挡边界判据。）**
 
 ## 已否决方案及原因
 

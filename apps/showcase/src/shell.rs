@@ -9570,7 +9570,7 @@ fn emit_showcase_search_overlay(
                 SEARCH_CLEAR_HISTORY_NODE,
                 unbound_input::HitRegion::new(
                     SEARCH_CLEAR_HISTORY_NODE,
-                    unbound_input::PORTAL_LAYER,
+                    unbound_input::HitLayer::TransientPopup,
                     3,
                     clear_rect,
                 )
@@ -9608,7 +9608,7 @@ fn emit_showcase_search_overlay(
         .hits
         .into_iter()
         .map(|mut hit| {
-            hit.layer = unbound_input::PORTAL_LAYER;
+            hit.layer = unbound_input::HitLayer::TransientPopup;
             hit
         })
         .collect();
