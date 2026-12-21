@@ -118,6 +118,7 @@ pub const fn is_text_edit_protected_key_kind(
     matches!(
         kind,
         RoutedKeyKind::TextCharacter
+            | RoutedKeyKind::Activation
             | RoutedKeyKind::Arrow
             | RoutedKeyKind::HomeEnd
             | RoutedKeyKind::PageKey

@@ -127,13 +127,6 @@ impl InputArbiter {
     /// `Escape` 与带 `Ctrl`/`Alt`/`Meta` 的非裸编辑命令不被视为裸保护键。
     #[must_use]
     pub const fn is_text_edit_protected_key(key: AppKey, modifiers: Modifiers) -> bool {
-        if !modifiers.ctrl
-            && !modifiers.alt
-            && !modifiers.meta
-            && matches!(key, AppKey::Space | AppKey::Enter)
-        {
-            return true;
-        }
         is_text_edit_protected_key_kind(
             Self::classify_routed_key(key, modifiers),
             modifiers.ctrl || modifiers.meta,

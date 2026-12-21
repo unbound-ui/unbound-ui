@@ -1240,19 +1240,12 @@ pub fn emit_combobox_popup_with_placement(
         .with_value(state.display_text(desc))
         .expanded(state.open)
         .with_size_of_set(state.filtered.len());
-    if let Some(hl) = state.highlighted {
-        // 过滤态下仅当高亮索引仍位于 filtered 中（或作为位置索引可映射）时才发布 active_descendant，
-        // 避免与真实选项 item_key 错位。
-        let active_item_index = if state.filtered.contains(&hl) {
-            Some(hl)
-        } else {
-            state.filtered.get(hl).copied()
-        };
-        if let Some(active_idx) = active_item_index {
-            a11y = a11y.with_active_descendant(
-                derive_item_id(FocusId::new(overlay_key), active_idx as u64).raw(),
-            );
-        }
+    if let Some(hl) = state.highlighted
+        && state.filtered.contains(&hl)
+    {
+        a11y = a11y.with_active_descendant(
+            derive_item_id(FocusId::new(overlay_key), hl as u64).raw(),
+        );
     }
     overlay.a11y.push((overlay_key, a11y));
     let total_filtered = state.filtered.len();

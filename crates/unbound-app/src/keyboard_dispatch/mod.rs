@@ -854,7 +854,9 @@ impl<A: Application> AppRuntime<A> {
             shortcut_exempt_in_text_input,
         };
         let routing_plan = InputArbiter::plan_key(&routing_snapshot, key, modifiers);
-        let _ = (routing_plan.primary, &routing_plan.fallback_chain);
+        let plan_allows_stage = |stage: InputRoutingStage| {
+            routing_plan.primary == stage || routing_plan.fallback_chain.contains(&stage)
+        };
 
         // ── 第 1 级（EngineTransient）：瞬态交互安全逃生与快捷键录制 ──
         if let Some(exploded_flags) = self.handle_exploded_escape(key, pressed) {
@@ -1899,14 +1901,9 @@ impl<A: Application> AppRuntime<A> {
             } else {
                 let legacy_chord = key.chord(modifiers);
                 let input_chord = InputChord::from(legacy_chord);
-                let shortcut_blocked_by_plan = matches!(
-                    routing_plan.primary,
-                    InputRoutingStage::EngineTransient
-                        | InputRoutingStage::ModalTrap
-                        | InputRoutingStage::ImeCapture
-                        | InputRoutingStage::OverlaySession
-                ) || (routing_plan.primary == InputRoutingStage::FocusedControl
-                    && routing_plan.blocks_text_fallback);
+                let shortcut_blocked_by_plan = !plan_allows_stage(InputRoutingStage::ShortcutScope)
+                    || (routing_plan.primary == InputRoutingStage::FocusedControl
+                        && routing_plan.blocks_text_fallback);
                 if shortcuts_active
                     && !self.ctx.ime_preedit_active
                     && !shortcut_blocked_by_plan
@@ -1970,14 +1967,7 @@ impl<A: Application> AppRuntime<A> {
         let blocked_by_modal = self.overlays.is_modal_active();
         let block_unfocused_key = self.window_content_overlay.blocks_unfocused_keys();
         let hard_blocked_by_plan = routing_plan.blocks_text_fallback
-            || (routing_plan.blocks_app_fallback
-                && matches!(
-                    routing_plan.primary,
-                    InputRoutingStage::EngineTransient
-                        | InputRoutingStage::ModalTrap
-                        | InputRoutingStage::ImeCapture
-                        | InputRoutingStage::OverlaySession
-                ));
+            || !plan_allows_stage(InputRoutingStage::AppFallback);
         if !dispatched_to_app
             && !blocked_by_modal
             && !focused_in_devtools

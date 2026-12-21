@@ -44,7 +44,7 @@ verification:
   impl UiWidget for MyWidget {
       type State = MyState;
       const FOCUS_CONTRACT: FocusContract = FocusContract::LeafAction {
-          activation: unbound_input::ActivationPolicy::EnterAndSpace,
+          activation: unbound_input::ActivationPolicy::Button,
       };
       // ...
   }
