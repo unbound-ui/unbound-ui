@@ -26,7 +26,7 @@ use crate::AppKey;
 ///
 /// 由 `InputArbiter` 与 `keyboard_dispatch` 共享，彻底消除重复快照构造逻辑。
 #[must_use]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "maps flat key-routing state flags directly into InputRoutingSnapshot")]
 pub const fn build_key_routing_snapshot(
     engine_transient_active: bool,
     modal_trap_active: bool,
