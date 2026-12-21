@@ -5621,7 +5621,7 @@ impl WorkspaceWindowShell {
             };
             let mut content_ids = Vec::new();
             for &slot_id in &group_slot_ids {
-                if let Ok(ids) = self.workspace.collect_slot_content_ids(slot_id) {
+                if let Some(ids) = self.workspace.collect_slot_content_ids(slot_id) {
                     content_ids.extend(ids);
                 }
             }
