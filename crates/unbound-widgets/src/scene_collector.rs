@@ -1136,6 +1136,8 @@ pub struct SceneCollector {
     layer_tier_overflows: Vec<LayerTierOverflowRecord>,
     /// 当前激活的不透明表面作用域嵌套深度（ADR-0128）。
     opaque_surface_depth: u32,
+    /// 当前激活的红框投影作用域栈（轨道 2 骨架屏，栈顶生效）。
+    redaction_stack: Vec<RedactionMode>,
 }
 
 /// 当 `opaque_surface == true` 时置位 `PrimFlags::OPAQUE_SURFACE`。
@@ -1161,6 +1163,407 @@ impl Drop for OpaqueSurfaceScopeGuard<'_> {
     fn drop(&mut self) {
         self.collector.opaque_surface_depth = self.prev_depth;
     }
+}
+
+/// 红框投影配置（轨道 2 骨架屏，ADR-0166）。
+///
+/// 由 [`SceneCollector::with_redaction`] 压入栈顶，在作用域内将普通控件子树自动投影为
+/// 非交互、无独立语义的圆角骨架块，并在离开作用域（含提前返回或 panic 展开）时自动恢复。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RedactionMode {
+    /// 占位骨架投影模式。
+    Placeholder {
+        /// 是否启用扫光动画（仍受 `reduced_motion` 约束，不变量 I2）。
+        animated: bool,
+        /// 可选共享窗口级扫光相位 `[0.0, 1.0)`（复用 `SKELETON_PERIOD = 1.8`）。
+        shimmer_phase: Option<f32>,
+        /// 可选物理像素统一波前起点 X 坐标。
+        wave_origin_x: Option<f32>,
+        /// 可选物理像素统一波前跨度（像素）。
+        wave_span_px: Option<f32>,
+        /// 是否启用减弱动效 / 关闭装饰动画（`true` 时严禁写入扫光渐变 payload，不变量 I2）。
+        reduced_motion: bool,
+    },
+}
+
+impl Default for RedactionMode {
+    fn default() -> Self {
+        Self::static_placeholder()
+    }
+}
+
+impl RedactionMode {
+    /// 创建静态无扫光占位投影（纯 `Token::SKELETON_BASE`，零额外 GPU payload）。
+    #[must_use]
+    pub const fn static_placeholder() -> Self {
+        Self::Placeholder {
+            animated: false,
+            shimmer_phase: None,
+            wave_origin_x: None,
+            wave_span_px: None,
+            reduced_motion: true,
+        }
+    }
+
+    /// 创建带共享扫光相位的占位投影。
+    #[must_use]
+    pub const fn animated_placeholder(shimmer_phase: f32) -> Self {
+        Self::Placeholder {
+            animated: true,
+            shimmer_phase: Some(shimmer_phase),
+            wave_origin_x: None,
+            wave_span_px: None,
+            reduced_motion: false,
+        }
+    }
+
+    /// 结合 [`unbound_anim::MotionPolicy`] 与共享扫光相位构造投影模式（自动应用 `MotionCategory::Decorative` 降级）。
+    #[must_use]
+    pub fn from_motion_policy(
+        policy: unbound_anim::MotionPolicy,
+        shimmer_phase: Option<f32>,
+    ) -> Self {
+        let reduced = policy.should_snap_for(unbound_anim::MotionCategory::Decorative, false);
+        Self::Placeholder {
+            animated: !reduced && shimmer_phase.is_some(),
+            shimmer_phase,
+            wave_origin_x: None,
+            wave_span_px: None,
+            reduced_motion: reduced,
+        }
+    }
+
+    /// 覆写统一波前起点与跨度（物理/逻辑像素）。
+    #[must_use]
+    pub const fn with_wave(mut self, origin_x: Option<f32>, span_px: Option<f32>) -> Self {
+        match &mut self {
+            Self::Placeholder {
+                wave_origin_x,
+                wave_span_px,
+                ..
+            } => {
+                *wave_origin_x = origin_x;
+                *wave_span_px = span_px;
+            }
+        }
+        self
+    }
+
+    /// 当前模式是否允许发射扫光 `GRADIENT_LINEAR` payload（不变量 I2）。
+    #[inline]
+    #[must_use]
+    pub const fn should_animate_shimmer(self) -> bool {
+        match self {
+            Self::Placeholder {
+                animated,
+                reduced_motion,
+                ..
+            } => animated && !reduced_motion,
+        }
+    }
+}
+
+/// 红框投影几何聚合参数配置。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RedactionConfig {
+    /// 同行字形 Y 轴最小重叠比例阈值（相对于较矮字形高度）。
+    pub glyph_y_overlap_ratio: f32,
+    /// 同行相邻字形 X 轴最大合并间距（逻辑像素）。
+    pub glyph_max_gap_px: f32,
+    /// 投影行级文本骨架条的圆角半径（逻辑像素）。
+    pub text_radius_px: f32,
+    /// 投影图像/图标骨架块的圆角半径（逻辑像素）。
+    pub media_radius_px: f32,
+}
+
+impl Default for RedactionConfig {
+    fn default() -> Self {
+        Self {
+            glyph_y_overlap_ratio: 0.35,
+            glyph_max_gap_px: 12.0,
+            text_radius_px: 4.0,
+            media_radius_px: 6.0,
+        }
+    }
+}
+
+/// RAII 作用域守卫，确保提前返回或 panic 展开时无损恢复 `redaction_stack`。
+struct RedactionScopeGuard<'c> {
+    collector: &'c mut SceneCollector,
+    prev_len: usize,
+}
+
+impl Drop for RedactionScopeGuard<'_> {
+    fn drop(&mut self) {
+        self.collector.redaction_stack.truncate(self.prev_len);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CoalescedGlyphSpan {
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    max_z: u16,
+    opacity: f32,
+    clip_idx: u32,
+    transform_idx: u32,
+}
+
+/// 构造单个红框骨架圆角矩形图元，并仅在允许扫光时追加统一波前 `gradient_linear_mirrored` payload（不变量 I2）。
+#[expect(clippy::too_many_arguments)]
+fn build_redacted_skeleton_prim(
+    rect: Rect,
+    radius_px: f32,
+    z: u16,
+    opacity: f32,
+    clip_idx: u32,
+    transform_idx: u32,
+    mode: RedactionMode,
+    payloads: &mut Vec<GpuPayload>,
+) -> GpuPrimitiveInstance {
+    let mut prim = primitive::surface(rect, radius_px, Token::SKELETON_BASE, z);
+    prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity.clamp(0.0, 1.0));
+    prim.clip_idx = clip_idx;
+    prim.transform_idx = transform_idx;
+
+    if let RedactionMode::Placeholder {
+        animated: true,
+        shimmer_phase,
+        wave_origin_x,
+        wave_span_px,
+        reduced_motion: false,
+    } = mode
+    {
+        let phase = shimmer_phase.unwrap_or(0.0);
+        let t = if phase.is_finite() {
+            phase.rem_euclid(1.0)
+        } else {
+            0.0
+        };
+        let band_px = crate::skeleton::SKELETON_SHIMMER_BAND_PX;
+        let span_px = wave_span_px
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(crate::skeleton::SKELETON_DEFAULT_WAVE_SPAN_PX)
+            .max(band_px);
+        let origin_x = if let Some(explicit_origin) = wave_origin_x.filter(|v| v.is_finite()) {
+            explicit_origin
+        } else if wave_span_px.is_none() && rect.origin.x.is_finite() && rect.origin.x >= span_px {
+            (rect.origin.x / span_px).floor() * span_px
+        } else {
+            0.0
+        };
+        let u = (t / crate::skeleton::SKELETON_ACTIVE_DUTY).min(1.0);
+        let wave_start_px = origin_x - band_px + u * (span_px + band_px);
+        let wave_end_px = wave_start_px + band_px;
+        let rect_w = rect.width().max(1e-3);
+        let start_x = (wave_start_px - rect.origin.x) / rect_w;
+        let end_x = (wave_end_px - rect.origin.x) / rect_w;
+
+        let payload_idx = u32::try_from(payloads.len()).unwrap_or(u32::MAX);
+        payloads.push(GpuPayload::gradient_linear_mirrored(
+            [start_x, 0.0],
+            [end_x, 0.0],
+            u32::from(Token::SKELETON_BASE.raw()),
+            u32::from(Token::SKELETON_SHIMMER.raw()),
+            crate::skeleton::SKELETON_SHIMMER_EXPONENT,
+        ));
+        prim.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+            PrimType::RoundedRect,
+            unbound_gpu::data::BlendMode::Normal,
+            unbound_gpu::data::PrimFlags::with_sub(
+                unbound_gpu::data::SubElement::Background,
+                unbound_gpu::data::PrimFlags::GRADIENT_LINEAR,
+            )
+            .bits(),
+        );
+        prim.extra_payload_idx = payload_idx;
+    }
+
+    prim
+}
+
+/// 将 `WidgetOutput` 投影为非交互、无独立语义的红框骨架输出（不变量 I1 & I2）。
+fn redact_widget_output(output: &mut WidgetOutput, mode: RedactionMode, config: RedactionConfig) {
+    // 不变量 I1：彻底剥离所有命中热区、无障碍语义、焦点发射、焦点饰框与滚动区域。
+    output.hit = None;
+    output.sub_hits.clear();
+    output.a11y = None;
+    output.sub_a11y.clear();
+    output.focusable = false;
+    output.focus_emits.clear();
+    output.focus_visual = None;
+    output.scroll_areas.clear();
+    output.overlays.clear();
+    output.surfaces.clear();
+    output.outset_outlines.clear();
+    output.inspector_params.clear();
+    output.payloads.clear();
+    output.concentric_prim_fallbacks.clear();
+
+    let mut projected = Vec::with_capacity(output.primitives.len().min(64) + output.icons.len());
+    let mut glyph_items: Vec<CoalescedGlyphSpan> = Vec::new();
+    let mut new_payloads: Vec<GpuPayload> = Vec::new();
+
+    for mut prim in output.primitives.drain(..) {
+        match prim.prim_type() {
+            PrimType::Glyph | PrimType::GlyphColor => {
+                let w = prim.size[0];
+                let h = prim.size[1];
+                let opacity = prim.opacity();
+                if w > 0.0 && h > 0.0 && opacity > 0.0 && w.is_finite() && h.is_finite() {
+                    glyph_items.push(CoalescedGlyphSpan {
+                        min_x: prim.local_pos[0],
+                        min_y: prim.local_pos[1],
+                        max_x: prim.local_pos[0] + w,
+                        max_y: prim.local_pos[1] + h,
+                        max_z: prim.depth_u16(),
+                        opacity,
+                        clip_idx: prim.clip_idx,
+                        transform_idx: prim.transform_idx,
+                    });
+                }
+            }
+            PrimType::Image => {
+                let w = prim.size[0];
+                let h = prim.size[1];
+                let opacity = prim.opacity();
+                if w > 0.0 && h > 0.0 && opacity > 0.0 && w.is_finite() && h.is_finite() {
+                    let rect = Rect::new(prim.local_pos[0], prim.local_pos[1], w, h);
+                    projected.push(build_redacted_skeleton_prim(
+                        rect,
+                        config.media_radius_px,
+                        prim.depth_u16(),
+                        opacity,
+                        prim.clip_idx,
+                        prim.transform_idx,
+                        mode,
+                        &mut new_payloads,
+                    ));
+                }
+            }
+            PrimType::RoundedRect => {
+                // 清除已清空载荷池对应的渐变/棋盘格标志与索引，防止悬空读取。
+                let (_, blend, flags) = GpuPrimitiveInstance::unpack_type(prim.prim_type_and_flags);
+                let strip_mask = unbound_gpu::data::PrimFlags::GRADIENT_LINEAR.bits()
+                    | unbound_gpu::data::PrimFlags::GRADIENT_RADIAL.bits()
+                    | unbound_gpu::data::PrimFlags::CHECKERBOARD.bits();
+                let cleaned_flags = flags & !strip_mask;
+                if cleaned_flags != flags {
+                    prim.prim_type_and_flags =
+                        GpuPrimitiveInstance::pack_type(PrimType::RoundedRect, blend, cleaned_flags);
+                }
+                prim.extra_payload_idx = 0;
+                projected.push(prim);
+            }
+            PrimType::Stroke
+            | PrimType::Shadow
+            | PrimType::Line
+            | PrimType::Curve
+            | PrimType::ProceduralGrid
+            | PrimType::Triangle
+            | PrimType::Arc
+            | PrimType::ConcaveCorner => {
+                // 装饰性描边/阴影/分割线及依赖已清空载荷的矢量图元静默丢弃。
+            }
+        }
+    }
+
+    // 同行 Glyph / GlyphColor Span Coalescing：按 (clip, transform, y, x) 排序后合并。
+    glyph_items.sort_by(|a, b| {
+        a.clip_idx
+            .cmp(&b.clip_idx)
+            .then_with(|| a.transform_idx.cmp(&b.transform_idx))
+            .then_with(|| a.min_y.total_cmp(&b.min_y))
+            .then_with(|| a.min_x.total_cmp(&b.min_x))
+    });
+
+    let mut coalesced: Vec<CoalescedGlyphSpan> = Vec::new();
+    for g in glyph_items {
+        let mut merged = false;
+        for span in coalesced.iter_mut().rev() {
+            if span.clip_idx != g.clip_idx || span.transform_idx != g.transform_idx {
+                break;
+            }
+            let overlap_y = g.max_y.min(span.max_y) - g.min_y.max(span.min_y);
+            let min_h = (g.max_y - g.min_y).min(span.max_y - span.min_y).max(1e-3);
+            if overlap_y >= min_h * config.glyph_y_overlap_ratio {
+                let gap_x = (g.min_x - span.max_x).max(span.min_x - g.max_x);
+                if gap_x <= config.glyph_max_gap_px {
+                    span.min_x = span.min_x.min(g.min_x);
+                    span.min_y = span.min_y.min(g.min_y);
+                    span.max_x = span.max_x.max(g.max_x);
+                    span.max_y = span.max_y.max(g.max_y);
+                    span.max_z = span.max_z.max(g.max_z);
+                    span.opacity = span.opacity.max(g.opacity);
+                    merged = true;
+                    break;
+                }
+            }
+        }
+        if !merged {
+            coalesced.push(g);
+        }
+    }
+
+    for span in coalesced {
+        let rect = Rect::new(
+            span.min_x,
+            span.min_y,
+            (span.max_x - span.min_x).max(1.0),
+            (span.max_y - span.min_y).max(1.0),
+        );
+        projected.push(build_redacted_skeleton_prim(
+            rect,
+            config.text_radius_px,
+            span.max_z,
+            span.opacity,
+            span.clip_idx,
+            span.transform_idx,
+            mode,
+            &mut new_payloads,
+        ));
+    }
+
+    // 拦截并投影延迟图标队列 `output.icons` 为圆角骨架块。
+    for cmd in output.icons.drain(..) {
+        let opacity = if cmd.options.opacity.is_finite() {
+            cmd.options.opacity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if opacity <= 0.0 {
+            continue;
+        }
+        let side = cmd
+            .options
+            .size
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or_else(|| cmd.rect.width().min(cmd.rect.height()));
+        if side <= 0.0 || !side.is_finite() {
+            continue;
+        }
+        let icon_rect = Rect::new(
+            cmd.rect.origin.x + (cmd.rect.width() - side) * 0.5,
+            cmd.rect.origin.y + (cmd.rect.height() - side) * 0.5,
+            side,
+            side,
+        );
+        projected.push(build_redacted_skeleton_prim(
+            icon_rect,
+            config.media_radius_px,
+            cmd.options.z,
+            opacity,
+            cmd.clip_idx,
+            cmd.transform_idx,
+            mode,
+            &mut new_payloads,
+        ));
+    }
+
+    output.primitives = projected;
+    output.payloads = new_payloads;
 }
 
 /// 记录由 `SurfaceChrome` 产出并与 `backdrops` 绑定的前景底板图元槽位，
@@ -2139,6 +2542,7 @@ impl SceneCollector {
         self.active_z_guard = None;
         self.layer_tier_overflows.clear();
         self.opaque_surface_depth = 0;
+        self.redaction_stack.clear();
         self.semantic_nodes.clear();
     }
 
@@ -2708,6 +3112,53 @@ impl SceneCollector {
         f(guard.collector)
     }
 
+    /// 返回当前是否处于红框投影作用域内（[`Self::with_redaction`]）。
+    #[inline]
+    #[must_use]
+    pub fn in_redaction_scope(&self) -> bool {
+        !self.redaction_stack.is_empty()
+    }
+
+    /// 返回当前最内层激活的红框投影模式（无作用域时为 `None`）。
+    #[inline]
+    #[must_use]
+    pub fn active_redaction(&self) -> Option<RedactionMode> {
+        self.redaction_stack.last().copied()
+    }
+
+    /// 压入一层可嵌套的红框投影作用域。
+    ///
+    /// 须与 [`Self::pop_redaction`] 成对调用；业务与控件代码优先使用 panic 安全的 [`Self::with_redaction`]。
+    #[inline]
+    pub fn push_redaction(&mut self, mode: RedactionMode) {
+        self.redaction_stack.push(mode);
+    }
+
+    /// 弹出最内层红框投影作用域（栈空时静默忽略）。
+    #[inline]
+    pub fn pop_redaction(&mut self) {
+        self.redaction_stack.pop();
+    }
+
+    /// 进入可嵌套且 panic 安全的红框投影作用域（轨道 2 骨架屏，ADR-0166）。
+    ///
+    /// 在 `f` 执行期间提交的 `WidgetOutput` 会自动剥离交互热区、无障碍语义、焦点树发射、
+    /// 焦点饰框与滚动区域（不变量 I1），并对同行字形做 Span Coalescing、将图像与延迟图标
+    /// 投影为圆角骨架块，退出作用域（含提前返回或 panic 展开）时自动恢复外层栈。
+    pub fn with_redaction<R>(
+        &mut self,
+        mode: RedactionMode,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let prev_len = self.redaction_stack.len();
+        self.redaction_stack.push(mode);
+        let guard = RedactionScopeGuard {
+            collector: self,
+            prev_len,
+        };
+        f(guard.collector)
+    }
+
     /// 返回当前最内层变换作用域累积的屏幕空间平移偏移量。
     #[must_use]
     pub fn active_offset(&self) -> Vec2 {
@@ -3202,6 +3653,9 @@ impl SceneCollector {
     /// 适用于 `TreeView` 行、`Dock` 标签、`CommandPalette` 候选项等在控件内部发射子图元的场景：
     /// 维持既有 `node_spans[&span_key]` 契约，并确保 `hit_owners` 指向已登记在 `seen_keys` 中的宿主控件键。
     pub fn push_with_owner(&mut self, span_key: u64, owner_key: u64, mut output: WidgetOutput) {
+        if let Some(mode) = self.active_redaction() {
+            redact_widget_output(&mut output, mode, RedactionConfig::default());
+        }
         let active_opacity = self.current_opacity();
         let scale_opacity = active_opacity < 0.9999;
         let active_transform = self
@@ -6327,5 +6781,192 @@ mod tests {
         assert_eq!(registered.len(), 1);
         assert_eq!(registered[0].layer, unbound_input::PORTAL_LAYER);
         assert_eq!(registered[0].z, portal_base);
+    }
+
+    fn make_glyph_prim(x: f32, y: f32, w: f32, h: f32, z: u16, kind: PrimType) -> GpuPrimitiveInstance {
+        GpuPrimitiveInstance {
+            local_pos: [x, y],
+            size: [w, h],
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                kind,
+                unbound_gpu::data::BlendMode::Normal,
+                0,
+            ),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(z, 1.0),
+            ..GpuPrimitiveInstance::default()
+        }
+    }
+
+    #[test]
+    fn redaction_strips_all_interaction_semantics_focus_and_scroll_i1() {
+        let mut collector = SceneCollector::new(1);
+        let rect = Rect::new(10.0, 10.0, 120.0, 32.0);
+        let mut out = WidgetOutput::default();
+        out.primitives
+            .push(primitive::surface(rect, 4.0, Token::SURFACE, 5));
+        out.hit = Some(HitRegion::ui(0x501, 5, rect));
+        out.sub_hits.push(HitRegion::ui(0x502, 6, rect));
+        out.a11y = Some(A11yNode::new(accesskit::Role::Button, "Submit".to_string(), rect));
+        out.sub_a11y.push((
+            0x503,
+            A11yNode::new(accesskit::Role::Group, "Inner".to_string(), rect),
+        ));
+        out.focusable = true;
+        out.focus_visual = Some(FocusVisualSpec::standard(rect, 4.0));
+        out.focus_emits.push(FocusEmit::Node(FocusNode::new(FocusId::new(0x501))));
+        out.scroll_areas.push(ScrollableArea::vertical(
+            0x504,
+            rect,
+            400.0,
+            crate::ScrollPersistence::Ephemeral,
+        ));
+        out.surfaces
+            .push(SurfaceChrome::new(SurfaceRole::Card, rect, 5));
+        out.overlays.push(OverlaySurface::new(
+            0x505,
+            crate::overlay::OverlayKind::Popover,
+            rect,
+        ));
+
+        collector.with_redaction(RedactionMode::static_placeholder(), |c| {
+            assert!(c.in_redaction_scope());
+            c.push(0x501, out);
+        });
+
+        assert!(!collector.in_redaction_scope());
+        assert!(collector.regions.is_empty());
+        assert!(collector.hit_owners.is_empty());
+        assert_eq!(collector.focus_tree().node_count(), 0);
+        assert!(collector.take_scroll_areas().is_empty());
+        assert!(collector.semantics().get(0x501).is_none());
+        assert!(collector.semantics().get(0x503).is_none());
+        assert!(collector.focus_adorner_spans.is_empty());
+        assert!(collector.focusable_node_adorners.is_empty());
+        assert!(collector.payloads.is_empty());
+    }
+
+    #[test]
+    fn redaction_coalesces_same_line_glyphs_and_keeps_separate_lines() {
+        let mut collector = SceneCollector::new(1);
+        let mut out = WidgetOutput::default();
+        // Line 1: 3 adjacent glyphs (including GlyphColor)
+        out.primitives.push(make_glyph_prim(10.0, 20.0, 8.0, 14.0, 10, PrimType::Glyph));
+        out.primitives.push(make_glyph_prim(19.0, 20.0, 9.0, 14.0, 10, PrimType::Glyph));
+        out.primitives.push(make_glyph_prim(32.0, 21.0, 12.0, 12.0, 11, PrimType::GlyphColor));
+        // Line 2: distinct Y range
+        out.primitives.push(make_glyph_prim(10.0, 48.0, 8.0, 14.0, 10, PrimType::Glyph));
+        out.primitives.push(make_glyph_prim(19.0, 48.0, 10.0, 14.0, 10, PrimType::Glyph));
+        // Decorative Stroke / Shadow / Line should be silently dropped
+        out.primitives.push(make_glyph_prim(10.0, 68.0, 100.0, 1.0, 12, PrimType::Line));
+        out.primitives.push(make_glyph_prim(10.0, 70.0, 100.0, 2.0, 12, PrimType::Stroke));
+        out.primitives.push(make_glyph_prim(10.0, 74.0, 100.0, 8.0, 12, PrimType::Shadow));
+
+        collector.with_redaction(RedactionMode::static_placeholder(), |c| {
+            c.push(0x601, out);
+        });
+
+        assert_eq!(collector.primitives.len(), 2);
+        assert_eq!(collector.primitives[0].prim_type(), PrimType::RoundedRect);
+        assert_eq!(collector.primitives[1].prim_type(), PrimType::RoundedRect);
+        assert_eq!(collector.primitives[0].local_pos, [10.0, 20.0]);
+        assert!((collector.primitives[0].size[0] - 34.0).abs() < 1e-3);
+        assert_eq!(collector.primitives[1].local_pos, [10.0, 48.0]);
+        assert!((collector.primitives[1].size[0] - 19.0).abs() < 1e-3);
+        assert!(collector.payloads.is_empty());
+    }
+
+    #[test]
+    fn redaction_projects_images_and_deferred_icons_to_skeleton_blocks() {
+        let mut collector = SceneCollector::new(1);
+        let mut out = WidgetOutput::default();
+        out.primitives.push(GpuPrimitiveInstance {
+            local_pos: [8.0, 8.0],
+            size: [64.0, 48.0],
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                PrimType::Image,
+                unbound_gpu::data::BlendMode::Normal,
+                0,
+            ),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(5, 1.0),
+            ..GpuPrimitiveInstance::default()
+        });
+        out.icons.push(IconDrawCommand::centered(
+            unbound_icons::IconSource::fluent(unbound_icons::FluentIcon::Settings),
+            Rect::new(80.0, 8.0, 24.0, 24.0),
+            16.0,
+            unbound_icons::IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(6),
+        ));
+
+        collector.with_redaction(RedactionMode::static_placeholder(), |c| {
+            c.push(0x701, out);
+        });
+
+        assert_eq!(collector.primitives.len(), 2);
+        for prim in &collector.primitives {
+            assert_eq!(prim.prim_type(), PrimType::RoundedRect);
+            assert_eq!(prim.fill_token_or_uv, u32::from(Token::SKELETON_BASE.raw()));
+        }
+        assert!(collector.payloads.is_empty());
+    }
+
+    #[test]
+    fn redaction_shimmer_payload_respects_motion_policy_and_relocates_indices_i2() {
+        let mut reduced_collector = SceneCollector::new(1);
+        let mut out_reduced = WidgetOutput::default();
+        out_reduced
+            .primitives
+            .push(make_glyph_prim(10.0, 10.0, 20.0, 12.0, 5, PrimType::Glyph));
+        let reduced_mode =
+            RedactionMode::from_motion_policy(unbound_anim::MotionPolicy::reduced(), Some(0.25));
+        assert!(!reduced_mode.should_animate_shimmer());
+        reduced_collector.with_redaction(reduced_mode, |c| {
+            c.push(0x801, out_reduced);
+        });
+        assert_eq!(reduced_collector.primitives.len(), 1);
+        assert!(reduced_collector.payloads.is_empty());
+        assert_eq!(
+            reduced_collector.primitives[0].fill_token_or_uv,
+            u32::from(Token::SKELETON_BASE.raw())
+        );
+
+        let mut anim_collector = SceneCollector::new(1);
+        let mut out1 = WidgetOutput::default();
+        out1.primitives
+            .push(make_glyph_prim(10.0, 10.0, 40.0, 12.0, 5, PrimType::Glyph));
+        let mut out2 = WidgetOutput::default();
+        out2.primitives
+            .push(make_glyph_prim(10.0, 40.0, 60.0, 12.0, 5, PrimType::Glyph));
+        let anim_mode =
+            RedactionMode::from_motion_policy(unbound_anim::MotionPolicy::normal(), Some(0.35))
+                .with_wave(Some(0.0), Some(400.0));
+        assert!(anim_mode.should_animate_shimmer());
+        anim_collector.with_redaction(anim_mode, |c| {
+            c.push(0x802, out1);
+            c.push(0x803, out2);
+        });
+        assert_eq!(anim_collector.primitives.len(), 2);
+        assert_eq!(anim_collector.payloads.len(), 2);
+        assert_eq!(anim_collector.primitives[0].extra_payload_idx, 0);
+        assert_eq!(anim_collector.primitives[1].extra_payload_idx, 1);
+        let (_, _, flags0) =
+            GpuPrimitiveInstance::unpack_type(anim_collector.primitives[0].prim_type_and_flags);
+        assert_ne!(
+            flags0 & unbound_gpu::data::PrimFlags::GRADIENT_LINEAR.bits(),
+            0
+        );
+    }
+
+    #[test]
+    fn redaction_scope_restores_stack_on_panic() {
+        let mut collector = SceneCollector::new(1);
+        assert!(!collector.in_redaction_scope());
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            collector.with_redaction(RedactionMode::static_placeholder(), |c| {
+                assert!(c.in_redaction_scope());
+                panic!("simulated unwind inside redaction scope");
+            });
+        }));
+        assert!(res.is_err());
+        assert!(!collector.in_redaction_scope());
     }
 }
