@@ -11549,7 +11549,7 @@ fn box_surface_shadow_uses_analytic_rounded_rect_without_handwritten_prim_shadow
     assert!(
         rt.host_primitives()
             .iter()
-            .all(|p| p.prim_type() != unbound_gpu::PrimType::Shadow),
+            .all(|p| p.prim_type() != unbound_gpu::PrimType::Shadow), // overlay-hygiene-ok
         "BoxSurface must not emit handwritten PrimType::Shadow primitives"
     );
     let analytic_shadow_count = rt
