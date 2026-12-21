@@ -28,11 +28,12 @@ use crate::reorder::{SettingsSidebarReorderOps, SidebarReorderOutcome};
 use crate::search::SettingsSearchIndex;
 use crate::state::{
     AccentMode, BackdropPreferenceKind, DownloadConcurrencyMode, MirrorRewriteMode,
-    MirrorRoutingMode, MirrorRuleView, NetworkProfileMode, ProxyMode, ProxyProtocol, UpdateChannel,
-    UpdateInstallCapability, UpdatePhaseState, sanitize_backdrop_strength, store_accent_mode,
-    store_background_settings, store_clamped_ui_scale, store_date_time_format_settings,
-    store_devtools_policy, store_font_settings, store_frame_pacing_config, store_loading_feedback,
-    store_motion_settings, store_prompt_decision_store,
+    MirrorRoutingMode, MirrorRuleView, NetworkProfileMode, PageBackgroundMode, ProxyMode,
+    ProxyProtocol, UpdateChannel, UpdateInstallCapability, UpdatePhaseState,
+    sanitize_backdrop_strength, store_accent_mode, store_background_settings,
+    store_clamped_ui_scale, store_date_time_format_settings, store_devtools_policy,
+    store_font_settings, store_frame_pacing_config, store_loading_feedback, store_motion_settings,
+    store_prompt_decision_store,
 };
 
 use super::builtin_pages::updates::{resolve_download_link_slot, resolve_local_package_inputs};
@@ -753,6 +754,14 @@ impl SettingsActionDecoder {
                     };
                     Some(SettingsEvent::BackdropChanged(kind))
                 }
+                BuiltinSelect::PageBgMode => {
+                    let mode = match idx {
+                        0 => PageBackgroundMode::FollowWindow,
+                        1 => PageBackgroundMode::Solid,
+                        _ => return None,
+                    };
+                    Some(SettingsEvent::PageBackgroundModeChanged(mode))
+                }
                 BuiltinSelect::AccentMode => {
                     if idx == 0 {
                         Some(SettingsEvent::AccentModeChanged(AccentMode::System))
@@ -1143,6 +1152,8 @@ impl SettingsActionDecoder {
                 | BuiltinExpander::CornerSystem
                 | BuiltinExpander::OutlineFocus
                 | BuiltinExpander::Animations
+                | BuiltinExpander::BackgroundStyle
+                | BuiltinExpander::Typography
                 | BuiltinExpander::FramePacing
                 | BuiltinExpander::NetworkAdvanced
                 | BuiltinExpander::NetworkMirrors

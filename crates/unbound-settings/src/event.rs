@@ -47,10 +47,10 @@ use super::search::SettingsSearchHit;
 use super::state::{
     AccentMode, BackdropPreferenceKind, DEFAULT_BACKDROP_STRENGTH,
     INSTALL_ARTIFACTS_REFRESH_DEBOUNCE_MS, InstallArtifactOperation, InstallArtifactsPhase,
-    MirrorRuleView, NetworkProfileMode, NetworkSettingsState, UI_APPEARANCE_EXT_NAMESPACE,
-    UI_BACKGROUND_EXT_NAMESPACE, UI_PROMPTS_EXT_NAMESPACE, UiAppearanceExtras, UiBackgroundExtras,
-    UiPromptsExtras, UpdateChannel, UpdateSettingsState, sanitize_frame_pacing_config,
-    store_accent_mode, store_clamped_ui_scale, store_corner_settings,
+    MirrorRuleView, NetworkProfileMode, NetworkSettingsState, PageBackgroundMode,
+    UI_APPEARANCE_EXT_NAMESPACE, UI_BACKGROUND_EXT_NAMESPACE, UI_PROMPTS_EXT_NAMESPACE,
+    UiAppearanceExtras, UiBackgroundExtras, UiPromptsExtras, UpdateChannel, UpdateSettingsState,
+    sanitize_frame_pacing_config, store_accent_mode, store_clamped_ui_scale, store_corner_settings,
     store_date_time_format_settings, store_devtools_policy, store_effective_backdrop_strength,
     store_effective_theme_kind, store_effective_window_backdrop, store_font_settings,
     store_frame_pacing_config, store_loading_feedback, store_motion_settings,
@@ -59,10 +59,10 @@ use super::state::{
     store_set_corner_preset, store_set_corner_radius_scale, store_set_date_time_format_settings,
     store_set_devtools_policy, store_set_font_settings, store_set_frame_pacing_config,
     store_set_loading_feedback, store_set_locale_tag, store_set_motion_settings,
-    store_set_outline_focus_settings, store_set_surface_style, store_set_tab_sizing,
-    store_set_theme_preference, store_set_title_bar_accent, store_set_ui_scale,
-    store_set_update_settings, store_set_window_close_policy, store_surface_style,
-    store_sync_network_section, store_tab_sizing, store_theme_preference,
+    store_set_outline_focus_settings, store_set_page_background_mode, store_set_surface_style,
+    store_set_tab_sizing, store_set_theme_preference, store_set_title_bar_accent,
+    store_set_ui_scale, store_set_update_settings, store_set_window_close_policy,
+    store_surface_style, store_sync_network_section, store_tab_sizing, store_theme_preference,
 };
 
 /// 侧边导航栏滚动区的稳定持久化语义键（ADR-0062）。
@@ -166,6 +166,8 @@ pub enum SettingsEvent {
     BackdropChanged(BackdropPreferenceKind),
     /// 拖动连续滑块调整窗口后景效果强度（自动规范化到 `0.0..=1.0`，非有限值回退 `1.0`）。
     BackdropStrengthChanged(f32),
+    /// 切换内容页面背景渲染模式（跟随窗口 / 纯色）。
+    PageBackgroundModeChanged(PageBackgroundMode),
     /// 切换是否在标题栏与窗口边框上显示强调色。
     ShowAccentOnTitleBarChanged(bool),
     /// 切换工作区标签宽度排布模式（自适应 `Adaptive` / 固定宽度 `Fixed`）。
@@ -1301,6 +1303,9 @@ pub fn apply_event(
         }
         SettingsEvent::BackdropStrengthChanged(strength) => {
             store_set_backdrop_strength(store, *strength);
+        }
+        SettingsEvent::PageBackgroundModeChanged(mode) => {
+            store_set_page_background_mode(store, *mode);
         }
         SettingsEvent::ShowAccentOnTitleBarChanged(show) => {
             store_set_title_bar_accent(store, *show);

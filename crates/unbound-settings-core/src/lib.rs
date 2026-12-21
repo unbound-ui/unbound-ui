@@ -52,10 +52,11 @@ pub use model::{
     MIN_DOWNLOAD_MANUAL_THREADS, MIN_DRAG_GUARD_DESTRUCTIVE_HOLD_MS, MIN_DRAG_GUARD_INTENT_MS,
     MIN_DRAG_GUARD_ORIGIN_CANCEL_RADIUS_DP, MIN_DRAG_GUARD_START_DP,
     MIN_DRAG_GUARD_TARGET_DWELL_MS, McpSection, McpTransportMode, MirrorRule, NetworkProfileMode,
-    NetworkSection, PagePersistencePolicy, PerformanceTargetTier, PromptsAndBehaviorSection,
-    ProxyMode, ProxyProtocol, ReducedMotionPolicy, SecondsDisplay, ShortcutsSection,
-    ShuangpinScheme, SidebarZone, StorageSection, SurfaceStyle, SystemAndPermissionsSection,
-    ThemeMode, UpdateChannel, UpdatesSection, WindowClosePolicy, WorkspaceSection,
+    NetworkSection, PageBackgroundMode, PagePersistencePolicy, PerformanceTargetTier,
+    PromptsAndBehaviorSection, ProxyMode, ProxyProtocol, ReducedMotionPolicy, SecondsDisplay,
+    ShortcutsSection, ShuangpinScheme, SidebarZone, StorageSection, SurfaceStyle,
+    SystemAndPermissionsSection, ThemeMode, UpdateChannel, UpdatesSection, WindowClosePolicy,
+    WorkspaceSection,
 };
 pub use pinyin::{MatchKind, MatchResult, PinyinMatcher, PinyinSearchConfig};
 pub use redaction::{

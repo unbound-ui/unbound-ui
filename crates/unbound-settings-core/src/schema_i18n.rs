@@ -91,6 +91,39 @@ pub(crate) fn appearance_backdrop_strength() -> (LocalizedText, LocalizedText) {
     )
 }
 
+pub(crate) fn appearance_page_background_mode() -> (LocalizedText, LocalizedText) {
+    pair(
+        (
+            "Page background mode",
+            "页面背景模式",
+            "頁面背景模式",
+            "ページ背景モード",
+            "페이지 배경 모드",
+        ),
+        (
+            "Choose whether content pages reveal the window background or use a solid surface; automatically falls back to solid in high contrast or when transparency is disabled",
+            "控制各内容页面是透出窗口背景还是使用纯色底板；在高对比度或关闭透明材质时自动回退纯色",
+            "控制各內容頁面是透出視窗背景還是使用純色底板；在高對比度或關閉透明材質時自動回退純色",
+            "各コンテンツページでウィンドウ背景を透かすか単色サーフェスを使うかを選択します。ハイコントラストまたは透明効果オフ時は自動で単色に戻ります",
+            "각 콘텐츠 페이지가 창 배경을 비출지 단색 표면을 사용할지 선택합니다. 고대비 또는 투명 효과 해제 시 자동으로 단색으로 전환됩니다",
+        ),
+    )
+}
+
+pub(crate) fn opt_page_bg_follow_window() -> LocalizedText {
+    opt(
+        "Follow window",
+        "跟随窗口",
+        "跟隨視窗",
+        "ウィンドウに従う",
+        "창 배경 따르기",
+    )
+}
+
+pub(crate) fn opt_page_bg_solid() -> LocalizedText {
+    opt("Solid", "纯色", "純色", "単色", "단색")
+}
+
 pub(crate) fn appearance_animations_enabled() -> (LocalizedText, LocalizedText) {
     pair(
         (
