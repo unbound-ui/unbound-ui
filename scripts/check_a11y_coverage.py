@@ -40,6 +40,7 @@ INFRASTRUCTURE_MODULES = frozenset(
         "reorder",
         "snapshot",
         "soft_wrap",
+        "style_patch",  # 纯数据稀疏样式覆写与应用级默认表基础设施模块（ADR-0169），不渲染控件节点
         "surface_chrome",
         "tree_search_filter",
         "viewport_stage",  # 统一画板视口与网格舞台纯逻辑求解器（ADR-0159），不渲染控件节点
