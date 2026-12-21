@@ -317,7 +317,6 @@ pub fn emit_items_view(
             o.push_focus_node(
                 unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
                     .with_enabled(!disabled)
-                    .with_activation(unbound_input::ActivationPolicy::Button)
                     .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
             );
         },
@@ -450,7 +449,11 @@ impl UiWidget for ItemsViewDesc {
                     WidgetReduceOutcome::with_intent(WidgetIntent::Activate {
                         sub_key: Some(active as u64),
                     })
-                } else if let Some(next) = outcome.selected_index.or(outcome.focused_index) {
+                } else if let Some(next) = outcome
+                    .moved
+                    .then(|| outcome.selected_index.or(outcome.focused_index))
+                    .flatten()
+                {
                     WidgetReduceOutcome::with_intent(WidgetIntent::SelectIndex(next))
                 } else {
                     WidgetReduceOutcome::ignored()

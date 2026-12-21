@@ -619,7 +619,9 @@ impl UiWidget for HotkeyInputDesc {
     type State = crate::hotkey_input::HotkeyInputState;
 
     const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
-        crate::ergonomics::FocusContract::TextInput { ime_allowed: false };
+        crate::ergonomics::FocusContract::CompositeCustom {
+            reason: "Hotkey recorder intercepts raw key chords while recording instead of standard text/IME input",
+        };
 
     fn initial_state(&self) -> Self::State {
         crate::hotkey_input::HotkeyInputState {

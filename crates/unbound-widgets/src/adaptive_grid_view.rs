@@ -229,9 +229,10 @@ pub fn emit_adaptive_grid_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
     let cell_rects = solve_adaptive_grid_cells(desc);
     let mut primitives = Vec::with_capacity(cell_rects.len() + 1);
     let mut payloads = Vec::new();
+    let mut sub_a11y = Vec::with_capacity(cell_rects.len());
     let text_z = base_z.saturating_add(1);
 
-    for (label, rect) in desc.items.iter().zip(cell_rects.iter()) {
+    for (index, (label, rect)) in desc.items.iter().zip(cell_rects.iter()).enumerate() {
         primitives.push(outlined(
             *rect,
             CELL_RADIUS,
@@ -247,6 +248,12 @@ pub fn emit_adaptive_grid_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
         );
         let quads = shape(label, origin, CELL_FONT_SIZE);
         emit_glyphs(&quads, text_color, text_z, &mut primitives, &mut payloads);
+        let item_key =
+            unbound_input::derive_item_id(unbound_input::FocusId::new(node), index as u64).raw();
+        sub_a11y.push((
+            item_key,
+            A11yNode::new(Role::ListItem, label.clone(), *rect).disabled(disabled),
+        ));
     }
 
     let focus_visual = (state.focus_visible && !disabled)
@@ -264,6 +271,7 @@ pub fn emit_adaptive_grid_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
             )
         }),
         a11y: Some(A11yNode::new(Role::Grid, desc.label.clone(), desc.rect).disabled(disabled)),
+        sub_a11y: sub_a11y.into(),
         focusable: !disabled,
         focus_visual,
         ..Default::default()
@@ -277,7 +285,6 @@ pub fn emit_adaptive_grid_view_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Glyp
             o.push_focus_node(
                 unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
                     .with_enabled(!disabled)
-                    .with_activation(unbound_input::ActivationPolicy::Button)
                     .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
             );
         },

@@ -20,6 +20,8 @@ use unbound_theme::{CornerRole, TabSizingSettings, TabWidthModePreference, Token
 
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{OverlayMotionKind, ResolvedOverlayMotion};
+#[cfg(test)]
+use crate::primitive::curve_stroke;
 use crate::primitive::{
     glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, outset_outline, surface,
 };
