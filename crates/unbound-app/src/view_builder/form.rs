@@ -3,10 +3,22 @@
 
 use crate::KeyDiscriminator;
 use crate::ViewBuilder;
+use crate::form::{SyncOutcome, WidgetValue};
 use crate::settings::select_option_key;
 use unbound_world::NodeId;
 
 impl<'a> ViewBuilder<'a> {
+    /// 计算受当前分层 `KeyScope` 约束后的有效表单键。
+    #[inline]
+    fn effective_form_key(&self, key: impl KeyDiscriminator) -> u64 {
+        let raw_key = key.into_u64();
+        if !self.key_scope.is_root() && raw_key != 0 {
+            self.key_scope.key(raw_key)
+        } else {
+            raw_key
+        }
+    }
+
     /// 为指定控件键绑定强类型 Action。
     ///
     /// Action 被存入运行时局部状态池，在事件归约（`reduce`）阶段可通过
@@ -17,12 +29,7 @@ impl<'a> ViewBuilder<'a> {
         key: impl KeyDiscriminator,
         action: A,
     ) {
-        let raw_key = key.into_u64();
-        let effective_key = if !self.key_scope.is_root() && raw_key != 0 {
-            self.key_scope.key(raw_key)
-        } else {
-            raw_key
-        };
+        let effective_key = self.effective_form_key(key);
         self.widget_state
             .borrow_mut()
             .insert_state(effective_key, action);
@@ -35,12 +42,7 @@ impl<'a> ViewBuilder<'a> {
         key: impl KeyDiscriminator,
         setter: impl FnMut(&mut S, &str) + 'static,
     ) {
-        let raw_key = key.into_u64();
-        let effective_key = if !self.key_scope.is_root() && raw_key != 0 {
-            self.key_scope.key(raw_key)
-        } else {
-            raw_key
-        };
+        let effective_key = self.effective_form_key(key);
         self.form_bindings.insert_text::<S>(effective_key, setter);
     }
 
@@ -50,14 +52,82 @@ impl<'a> ViewBuilder<'a> {
         key: impl KeyDiscriminator,
         on_commit: impl FnMut(&mut S, &str) + 'static,
     ) {
-        let raw_key = key.into_u64();
-        let effective_key = if !self.key_scope.is_root() && raw_key != 0 {
-            self.key_scope.key(raw_key)
-        } else {
-            raw_key
-        };
+        let effective_key = self.effective_form_key(key);
         self.form_bindings
             .insert_text_commit::<S>(effective_key, on_commit);
+    }
+
+    /// 执行带显式 `revision` 代际的读方向同步（模型 → 当前帧已挂载节点）。
+    ///
+    /// 仅当节点键已出现在本帧 `seen_keys` 挂载集中时才建立或更新同步基线；
+    /// 未挂载节点绝不预写基线，且本方法绝不发射反向 `FormMutator` 事件。
+    pub fn sync_bound_value(
+        &mut self,
+        key: impl KeyDiscriminator,
+        value: WidgetValue,
+        revision: u64,
+    ) -> SyncOutcome {
+        let effective_key = self.effective_form_key(key);
+        let is_mounted = self.seen_keys.contains(&effective_key);
+        self.form_bindings
+            .sync_bound_value(effective_key, value, revision, is_mounted)
+    }
+
+    /// 文本框读方向代际同步快捷入口。
+    pub fn sync_bound_text(
+        &mut self,
+        key: impl KeyDiscriminator,
+        value: &str,
+        revision: u64,
+    ) -> SyncOutcome {
+        let effective_key = self.effective_form_key(key);
+        let is_mounted = self.seen_keys.contains(&effective_key);
+        self.form_bindings
+            .sync_bound_text(effective_key, value, revision, is_mounted)
+    }
+
+    /// 滑块读方向代际同步快捷入口。
+    pub fn sync_bound_slider(
+        &mut self,
+        key: impl KeyDiscriminator,
+        value: f32,
+        revision: u64,
+    ) -> SyncOutcome {
+        let effective_key = self.effective_form_key(key);
+        let is_mounted = self.seen_keys.contains(&effective_key);
+        self.form_bindings
+            .sync_bound_slider(effective_key, value, revision, is_mounted)
+    }
+
+    /// 开关读方向代际同步快捷入口。
+    pub fn sync_bound_switch(
+        &mut self,
+        key: impl KeyDiscriminator,
+        value: bool,
+        revision: u64,
+    ) -> SyncOutcome {
+        let effective_key = self.effective_form_key(key);
+        let is_mounted = self.seen_keys.contains(&effective_key);
+        self.form_bindings
+            .sync_bound_switch(effective_key, value, revision, is_mounted)
+    }
+
+    /// 下拉选择框读方向代际同步快捷入口。
+    pub fn sync_bound_select(
+        &mut self,
+        key: impl KeyDiscriminator,
+        value: usize,
+        revision: u64,
+    ) -> SyncOutcome {
+        let effective_key = self.effective_form_key(key);
+        let is_mounted = self.seen_keys.contains(&effective_key);
+        self.form_bindings
+            .sync_bound_select(effective_key, value, revision, is_mounted)
+    }
+
+    /// 按本帧 `seen_keys` 挂载集清除已卸载节点的表单同步基线，返回清除数量。
+    pub fn retain_mounted_form_sync(&mut self) -> usize {
+        self.form_bindings.retain_mounted_keys(self.seen_keys)
     }
 
     /// 在根作用域下为下拉框各可用选项绑定派生 Action，并对禁用项跳过绑定与清理残留旧 Action。
