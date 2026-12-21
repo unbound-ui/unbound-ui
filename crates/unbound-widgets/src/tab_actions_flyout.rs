@@ -804,8 +804,7 @@ impl TabActionsFlyoutState {
         }
         rows.iter()
             .position(|row| {
-                row.is_interactive()
-                    && !matches!(row.kind, TabFlyoutRowKind::SectionHeader { .. })
+                row.is_interactive() && !matches!(row.kind, TabFlyoutRowKind::SectionHeader { .. })
             })
             .or_else(|| rows.iter().position(TabFlyoutRow::is_interactive))
     }
