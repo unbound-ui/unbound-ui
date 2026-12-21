@@ -22,7 +22,7 @@ use crate::button::BUTTON_LAYER;
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{OverlayMotionKind, ResolvedOverlayMotion};
 use crate::primitive::{
-    curve_stroke, glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, outset_outline,
+    glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, outset_outline,
     surface,
 };
 use crate::shell::{WidgetIcon, icon_badge_rect, push_widget_icon_command_with_opacity};
@@ -3995,7 +3995,7 @@ mod tests {
             badge: None,
             color_group: None,
             opacity: 1.0,
-            icon: WidgetIcon::Fluent(unbound_icons::FluentIcon::Home),
+            icon: WidgetIcon::fluent(unbound_icons::FluentIcon::Home),
             icon_badge: None,
             border_highlight: None,
         };
@@ -4010,7 +4010,7 @@ mod tests {
             badge: None,
             color_group: None,
             opacity: 1.0,
-            icon: WidgetIcon::Fluent(unbound_icons::FluentIcon::Home),
+            icon: WidgetIcon::fluent(unbound_icons::FluentIcon::Home),
             icon_badge: None,
             border_highlight: None,
         };
@@ -4027,6 +4027,7 @@ mod tests {
             true,
             false,
             false,
+            true,
         );
         // 纯图标固定标签保持紧凑宽度 56.0。
         assert!((layout.tab_rects[0].size.x - WORKSPACE_PINNED_TAB_WIDTH).abs() < 1e-4);
