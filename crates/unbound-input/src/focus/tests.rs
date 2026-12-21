@@ -2036,3 +2036,116 @@ fn derive_ids_are_deterministic_nonzero_and_domain_separated() {
         assert!(seen.insert(derive_item_id(parent, idx).raw()));
     }
 }
+
+#[test]
+fn step_nav_out_of_bounds_ignored_action_does_not_mark_moved_or_mutate_selection() {
+    let outcome = step_nav(
+        NavTopology::Linear {
+            orientation: RovingOrientation::Vertical,
+            wrap: false,
+        },
+        NavState {
+            focused_index: Some(99),
+            selected_index: Some(1),
+            count: 3,
+            page_size: 2,
+        },
+        NavAction::Left,
+        RovingActivation::FollowFocus,
+        None,
+    );
+    assert_eq!(outcome.focused_index, Some(2));
+    assert!(!outcome.moved);
+    assert_eq!(outcome.selected_index, Some(1));
+    assert_eq!(outcome.scroll_to, None);
+}
+
+#[test]
+fn step_grid_down_handles_usize_max_columns_without_overflow() {
+    let outcome = step_nav(
+        NavTopology::FixedGrid {
+            columns: usize::MAX,
+            wrap: false,
+        },
+        NavState {
+            focused_index: Some(1),
+            selected_index: Some(1),
+            count: 3,
+            page_size: 2,
+        },
+        NavAction::Down,
+        RovingActivation::FollowFocus,
+        None,
+    );
+    assert_eq!(outcome.focused_index, Some(1));
+    assert!(!outcome.moved);
+}
+
+#[test]
+fn step_tree_explicit_expand_collapse_does_not_jump_focus() {
+    let expanded_parent = TreeNavContext {
+        has_children: true,
+        is_expanded: true,
+        parent_index: None,
+    };
+    let expand_again = step_nav(
+        NavTopology::Tree { wrap: false },
+        NavState {
+            focused_index: Some(0),
+            selected_index: Some(0),
+            count: 3,
+            page_size: 2,
+        },
+        NavAction::Expand,
+        RovingActivation::ManualActivate,
+        Some(expanded_parent),
+    );
+    assert_eq!(expand_again.focused_index, Some(0));
+    assert_eq!(expand_again.tree_op, None);
+    assert!(!expand_again.moved);
+
+    let collapsed_child = TreeNavContext {
+        has_children: false,
+        is_expanded: false,
+        parent_index: Some(0),
+    };
+    let collapse_leaf = step_nav(
+        NavTopology::Tree { wrap: false },
+        NavState {
+            focused_index: Some(1),
+            selected_index: Some(1),
+            count: 3,
+            page_size: 2,
+        },
+        NavAction::Collapse,
+        RovingActivation::ManualActivate,
+        Some(collapsed_child),
+    );
+    assert_eq!(collapse_leaf.focused_index, Some(1));
+    assert_eq!(collapse_leaf.tree_op, None);
+    assert!(!collapse_leaf.moved);
+}
+
+#[test]
+fn step_nav_with_custom_passes_clamped_focus() {
+    let mut seen_focus = None;
+    let outcome = step_nav_with_custom(
+        NavTopology::CustomGeometry,
+        NavState {
+            focused_index: Some(50),
+            selected_index: Some(0),
+            count: 4,
+            page_size: 2,
+        },
+        NavAction::Down,
+        RovingActivation::FollowFocus,
+        None,
+        |state, _| {
+            seen_focus = state.focused_index;
+            state.focused_index
+        },
+    );
+    assert_eq!(seen_focus, Some(3));
+    assert_eq!(outcome.focused_index, Some(3));
+    assert!(!outcome.moved);
+}

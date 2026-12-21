@@ -707,11 +707,16 @@ impl<W: unbound_widgets::UiWidget> ErasedUiWidget for W {
         store: &WidgetStateStore,
         text_ctx: &mut unbound_widgets::TextCtx<'_>,
     ) -> WidgetOutput {
-        if let Some(state) = store.get::<W::State>(node) {
+        let out = if let Some(state) = store.get::<W::State>(node) {
             self.emit_laid_out(node, rect, control, state, text_ctx)
         } else {
             let default_state = self.initial_state();
             self.emit_laid_out(node, rect, control, &default_state, text_ctx)
+        };
+        if out.focus_contract.is_none() {
+            out.with_focus_contract(W::FOCUS_CONTRACT)
+        } else {
+            out
         }
     }
 }

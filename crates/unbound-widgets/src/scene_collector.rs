@@ -109,6 +109,32 @@ impl Default for OverlaySurface {
     }
 }
 
+/// 根据 `focusable`、`focus_contract` 与是否已显式发射根节点，决定是否合成回退 `FocusNode`（ADR-0165）。
+///
+/// - `FocusContract::Decorative`：强制禁止合成，即使上游误设 `focusable = true`；
+/// - `FocusContract::LeafAction { activation }`：自动合成带准确 `ActivationPolicy` 的焦点节点；
+/// - 其余非装饰性契约或尚未迁移的自由函数（`None`）：保留兼容安全回退。
+fn synthesize_fallback_focus_node(
+    key: u64,
+    focusable: bool,
+    root_emitted: bool,
+    text_input_mode: unbound_input::TextInputMode,
+    focus_contract: Option<crate::ergonomics::FocusContract>,
+) -> Option<FocusNode> {
+    if !focusable || root_emitted {
+        return None;
+    }
+    match focus_contract {
+        Some(crate::ergonomics::FocusContract::Decorative) => None,
+        Some(crate::ergonomics::FocusContract::LeafAction { activation }) => Some(
+            FocusNode::new(FocusId::new(key))
+                .with_activation(activation)
+                .with_text_input(text_input_mode),
+        ),
+        _ => Some(FocusNode::new(FocusId::new(key)).with_text_input(text_input_mode)),
+    }
+}
+
 impl OverlaySurface {
     /// 创建指定键、语义类别与边界矩形的浮层表面。
     #[must_use]
@@ -291,12 +317,14 @@ impl OverlaySurface {
             FocusEmit::Node(node) => node.id == FocusId::new(child_key),
             FocusEmit::EndScope => false,
         });
-        // 显式声明了 focus_contract（含 Decorative）的控件不再静默补发无策略裸 FocusNode；
-        // 仅保留尚未迁移自由函数（focus_contract == None）的兼容安全回退。
-        if focusable && !root_emitted && focus_contract.is_none() {
-            self.focus_emits.push(FocusEmit::Node(
-                FocusNode::new(FocusId::new(child_key)).with_text_input(text_input_mode),
-            ));
+        if let Some(fallback_node) = synthesize_fallback_focus_node(
+            child_key,
+            focusable,
+            root_emitted,
+            text_input_mode,
+            focus_contract,
+        ) {
+            self.focus_emits.push(FocusEmit::Node(fallback_node));
         }
         self.focus_emits.extend(focus_emits);
         if focus_visual.is_some() {
@@ -352,11 +380,14 @@ impl OverlaySurface {
             FocusEmit::Node(node) => node.id == FocusId::new(key),
             FocusEmit::EndScope => false,
         });
-        // 显式声明了 focus_contract（含 Decorative）的控件不再静默补发无策略裸 FocusNode。
-        if output.focusable && !root_emitted && output.focus_contract.is_none() {
-            focus_emits.push(FocusEmit::Node(
-                FocusNode::new(FocusId::new(key)).with_text_input(output.text_input_mode),
-            ));
+        if let Some(fallback_node) = synthesize_fallback_focus_node(
+            key,
+            output.focusable,
+            root_emitted,
+            output.text_input_mode,
+            output.focus_contract,
+        ) {
+            focus_emits.push(FocusEmit::Node(fallback_node));
         }
         focus_emits.extend(output.focus_emits);
         Self {
@@ -3559,15 +3590,17 @@ impl SceneCollector {
             FocusEmit::Node(node) => node.id == FocusId::new(span_key),
             FocusEmit::EndScope => false,
         });
-        // 显式声明了 focus_contract（含 Decorative）的控件不再静默补发无策略裸 FocusNode；
-        // 仅保留尚未迁移自由函数（focus_contract == None）的兼容安全回退。
-        if output.focusable && !root_emitted && output.focus_contract.is_none() {
+        if let Some(fallback_node) = synthesize_fallback_focus_node(
+            span_key,
+            output.focusable,
+            root_emitted,
+            output.text_input_mode,
+            output.focus_contract,
+        ) {
             if span_key != 0 {
                 self.hit_owners.push((span_key, owner_key));
             }
-            self.focus_tree.push_node(
-                FocusNode::new(FocusId::new(span_key)).with_text_input(output.text_input_mode),
-            );
+            self.focus_tree.push_node(fallback_node);
         }
         self.replay_focus_emits(Some(owner_key), output.focus_emits);
         let mut last_overlay_z = None;
@@ -6330,5 +6363,34 @@ mod tests {
         assert_eq!(registered.len(), 1);
         assert!(registered[0].layer.is_above_flow());
         assert_eq!(registered[0].z, portal_base);
+    }
+
+    #[test]
+    fn focus_contract_suppresses_decorative_and_synthesizes_leaf_activation() {
+        let mut collector = SceneCollector::new(1);
+        let mut deco = WidgetOutput {
+            focusable: true,
+            ..Default::default()
+        };
+        deco = deco.with_focus_contract(crate::ergonomics::FocusContract::Decorative);
+        collector.push(101, deco);
+        assert!(
+            collector.focus_tree.node(FocusId::new(101)).is_none(),
+            "Decorative contract must suppress fallback FocusNode even when focusable=true"
+        );
+
+        let mut leaf = WidgetOutput {
+            focusable: true,
+            ..Default::default()
+        };
+        leaf = leaf.with_focus_contract(crate::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Toggle,
+        });
+        collector.push(102, leaf);
+        let node = collector
+            .focus_tree
+            .node(FocusId::new(102))
+            .expect("LeafAction contract should synthesize FocusNode");
+        assert_eq!(node.activation, unbound_input::ActivationPolicy::Toggle);
     }
 }
