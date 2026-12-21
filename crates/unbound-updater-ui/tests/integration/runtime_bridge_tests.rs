@@ -1966,23 +1966,40 @@ impl UpdaterBackend for ResilientCheckBackend {
 struct NoopLauncher;
 
 impl ProcessLauncher for NoopLauncher {
-    fn launch_detached(&self, _plan: &ExternalUpdaterLaunchPlan) -> UpdaterResult<()> {
-        Ok(())
+    fn launch(&self, _plan: &ExternalUpdaterLaunchPlan) -> UpdaterResult<Option<u32>> {
+        Ok(None)
     }
 }
 
 fn build_up_to_date_manifest_bytes(version: &str, signature_hex: Option<String>) -> Vec<u8> {
-    let manifest = pack_manifest(PackManifestOptions {
+    let tmp = TempDir::new("up-to-date-manifest");
+    let src_dir = tmp.path().join("src");
+    let out_dir = tmp.path().join("out");
+    fs::create_dir_all(&src_dir).expect("create manifest src dir");
+    fs::create_dir_all(&out_dir).expect("create manifest out dir");
+    fs::write(src_dir.join("app"), b"app-binary").expect("write dummy app");
+    let mut report = pack_manifest(&PackManifestOptions {
+        root_dir: src_dir,
         version: version.to_string(),
-        published_at: String::from("2026-12-21T00:00:00Z"),
-        target_platform: String::from("linux-x64"),
-        files: Vec::new(),
-        delta_patches: Vec::new(),
+        channel: String::from("stable"),
+        platform: String::from("linux-x64"),
+        asset_base_url: String::from("https://example.invalid/releases"),
+        published_at: Some(String::from("2026-12-21T00:00:00Z")),
+        immutable_components: Vec::new(),
+        delta_targets: Vec::new(),
+        prev_manifests: Vec::new(),
+        prev_dirs: Vec::new(),
+        patch_threshold: 0.70,
+        compression: String::from("none"),
+        out_dir: out_dir.clone(),
+        out_manifest: out_dir.join("update-manifest-linux-x64.json"),
         full_package: None,
-        signature_ed25519_hex: signature_hex,
     })
     .expect("pack manifest");
-    manifest.to_json_pretty().into_bytes()
+    if let Some(sig) = signature_hex {
+        report.manifest.signature_ed25519_hex = Some(sig);
+    }
+    report.manifest.to_json_pretty().into_bytes()
 }
 
 #[test]

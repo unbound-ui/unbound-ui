@@ -1509,13 +1509,13 @@ impl AppUpdaterRuntime {
                 guard.auto_check_retry_attempt = 0;
                 true
             } else if guard.auto_check_succeeded {
-                match (
-                    self.config.periodic_check_interval,
-                    guard.last_check_success_at,
-                ) {
-                    (Some(interval), Some(last_ok)) if last_ok.elapsed() >= interval => true,
-                    _ => false,
-                }
+                matches!(
+                    (
+                        self.config.periodic_check_interval,
+                        guard.last_check_success_at,
+                    ),
+                    (Some(interval), Some(last_ok)) if last_ok.elapsed() >= interval
+                )
             } else {
                 false
             }
