@@ -6056,7 +6056,7 @@ impl<'a> ViewBuilder<'a> {
             text,
             avail_width,
             unbound_widgets::ElideMode::End,
-            |candidate| engine.shape(candidate, &style).width / scale,
+            |candidate| (engine.shape(candidate, &style).width / scale).ceil(),
         );
         elided.display
     }
