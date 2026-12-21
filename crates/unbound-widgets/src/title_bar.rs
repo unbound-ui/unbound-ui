@@ -671,7 +671,7 @@ impl UiWidget for WindowCaptionButton {
         output.focusable = true;
         output.push_focus_node(
             unbound_input::FocusNode::new(unbound_input::FocusId::new(node))
-                .with_shortcut_context(unbound_input::commands::builtin_contexts::LIST),
+                .with_activation(unbound_input::ActivationPolicy::Button),
         );
         output
     }

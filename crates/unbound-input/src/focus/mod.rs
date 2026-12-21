@@ -17,9 +17,9 @@ mod tests;
 pub use manager::FocusManager;
 pub use tree::FocusTree;
 pub use types::{
-    ActivationPolicy, DEFAULT_LAST_FOCUSED_CAPACITY, DefaultActionPolicy, EscapePolicy, F6Result,
-    FocusCause, FocusChanged, FocusConfig, FocusId, FocusKey, FocusNode, FocusScope,
-    FocusTrapEntry, FocusTrapLevel, FocusVisualPolicy, FocusVisualState, KeyCapturePolicy,
-    ReturnFocusEntry, RovingActivation, RovingKey, RovingOrientation, RovingPolicy, ScopeId,
-    TabNavigationMode, TextInputMode,
+    ActivationPolicy, DEFAULT_LAST_FOCUSED_CAPACITY, DefaultActionPolicy,
+    DirectionalNavigationMode, EscapePolicy, F6Result, FocusCause, FocusChanged, FocusConfig,
+    FocusDirection, FocusId, FocusKey, FocusNode, FocusScope, FocusTrapEntry, FocusTrapLevel,
+    FocusVisualPolicy, FocusVisualState, KeyCapturePolicy, ReturnFocusEntry, RovingActivation,
+    RovingKey, RovingOrientation, RovingPolicy, ScopeId, TabNavigationMode, TextInputMode,
 };

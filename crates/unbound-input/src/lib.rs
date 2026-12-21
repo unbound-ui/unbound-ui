@@ -48,11 +48,12 @@ pub use exploded::{
     Vec3, mul_mat4_vec4,
 };
 pub use focus::{
-    ActivationPolicy, DEFAULT_LAST_FOCUSED_CAPACITY, DefaultActionPolicy, EscapePolicy, F6Result,
-    FocusCause, FocusChanged, FocusConfig, FocusId, FocusKey, FocusManager, FocusNode, FocusScope,
-    FocusTrapEntry, FocusTrapLevel, FocusTree, FocusVisualPolicy, FocusVisualState,
-    KeyCapturePolicy, ReturnFocusEntry, RovingActivation, RovingKey, RovingOrientation,
-    RovingPolicy, ScopeId, TabNavigationMode, TextInputMode,
+    ActivationPolicy, DEFAULT_LAST_FOCUSED_CAPACITY, DefaultActionPolicy,
+    DirectionalNavigationMode, EscapePolicy, F6Result, FocusCause, FocusChanged, FocusConfig,
+    FocusDirection, FocusId, FocusKey, FocusManager, FocusNode, FocusScope, FocusTrapEntry,
+    FocusTrapLevel, FocusTree, FocusVisualPolicy, FocusVisualState, KeyCapturePolicy,
+    ReturnFocusEntry, RovingActivation, RovingKey, RovingOrientation, RovingPolicy, ScopeId,
+    TabNavigationMode, TextInputMode,
 };
 pub use hit::{
     ClipRect, DEBUG_LAYER, HitRegion, PORTAL_LAYER, ResizeEdge, Shape, UI_LAYER, pick, pick_index,

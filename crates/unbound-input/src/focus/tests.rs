@@ -1,10 +1,11 @@
 //! 焦点架构（`FocusTree`、`FocusScope`、`FocusManager`）无头单元测试矩阵。
 
 use super::{
-    ActivationPolicy, DefaultActionPolicy, EscapePolicy, F6Result, FocusCause, FocusConfig,
-    FocusId, FocusKey, FocusManager, FocusNode, FocusScope, FocusTrapLevel, FocusTree,
-    FocusVisualPolicy, KeyCapturePolicy, ReturnFocusEntry, RovingActivation, RovingKey,
-    RovingOrientation, RovingPolicy, ScopeId, TabNavigationMode, TextInputMode,
+    ActivationPolicy, DefaultActionPolicy, DirectionalNavigationMode, EscapePolicy, F6Result,
+    FocusCause, FocusConfig, FocusId, FocusKey, FocusManager, FocusNode, FocusScope,
+    FocusTrapLevel, FocusTree, FocusVisualPolicy, KeyCapturePolicy, ReturnFocusEntry,
+    RovingActivation, RovingKey, RovingOrientation, RovingPolicy, ScopeId, TabNavigationMode,
+    TextInputMode,
 };
 
 const fn fid(raw: u64) -> FocusId {
@@ -1513,4 +1514,115 @@ fn landmarks_sort_stably_by_landmark_order_and_default_zero() {
     let bytes = postcard::to_allocvec(&scope).expect("serialize FocusScope");
     let decoded: FocusScope = postcard::from_bytes(&bytes).expect("deserialize FocusScope");
     assert_eq!(decoded.landmark_order, 42);
+}
+
+#[test]
+fn xy_focus_disabled_by_default_and_navigates_in_four_directions() {
+    let grid_scope = ScopeId::from_raw(50);
+    let n_tl = fid(101);
+    let n_tr = fid(102);
+    let n_bl = fid(103);
+    let n_br = fid(104);
+    let rects = [
+        (n_tl, [10.0, 10.0, 80.0, 32.0]),
+        (n_tr, [110.0, 10.0, 80.0, 32.0]),
+        (n_bl, [10.0, 60.0, 80.0, 32.0]),
+        (n_br, [110.0, 60.0, 80.0, 32.0]),
+    ];
+
+    // 默认关闭（opt-in）。
+    let mut default_tree = FocusTree::new();
+    default_tree.begin_scope(FocusScope::new(grid_scope));
+    for &(id, _) in &rects {
+        default_tree.push_node(FocusNode::new(id));
+    }
+    default_tree.end_scope();
+    let mut mgr = FocusManager::default();
+    let _ = mgr.reconcile(&default_tree);
+    mgr.request_focus(n_tl, FocusCause::Programmatic);
+    assert!(mgr.handle_xy_focus(&default_tree, RovingKey::Right, &rects).is_none());
+
+    // 显式启用 XYFocus。
+    let mut tree = FocusTree::new();
+    tree.begin_scope(
+        FocusScope::new(grid_scope).with_directional_navigation(DirectionalNavigationMode::enabled()),
+    );
+    for &(id, _) in &rects {
+        tree.push_node(FocusNode::new(id));
+    }
+    tree.end_scope();
+    let _ = mgr.reconcile(&tree);
+    mgr.request_focus(n_tl, FocusCause::Programmatic);
+
+    let r1 = mgr
+        .handle_xy_focus(&tree, RovingKey::Right, &rects)
+        .expect("Right should move to top-right");
+    assert_eq!(r1.to, Some(n_tr));
+    assert_eq!(r1.cause, FocusCause::Keyboard);
+
+    let r2 = mgr
+        .handle_xy_focus(&tree, RovingKey::Down, &rects)
+        .expect("Down should move to bottom-right");
+    assert_eq!(r2.to, Some(n_br));
+
+    let r3 = mgr
+        .handle_xy_focus(&tree, RovingKey::Left, &rects)
+        .expect("Left should move to bottom-left");
+    assert_eq!(r3.to, Some(n_bl));
+
+    let r4 = mgr
+        .handle_xy_focus(&tree, RovingKey::Up, &rects)
+        .expect("Up should move back to top-left");
+    assert_eq!(r4.to, Some(n_tl));
+
+    // Home/End 不由 XYFocus 处理。
+    assert!(mgr.handle_xy_focus(&tree, RovingKey::Home, &rects).is_none());
+    assert!(mgr.handle_xy_focus(&tree, RovingKey::End, &rects).is_none());
+}
+
+#[test]
+fn xy_focus_skips_active_text_input_and_disabled_nodes() {
+    let scope = ScopeId::from_raw(60);
+    let n_text = fid(201);
+    let n_disabled = fid(202);
+    let n_target = fid(203);
+    let rects = [
+        (n_text, [10.0, 10.0, 80.0, 32.0]),
+        (n_disabled, [110.0, 10.0, 80.0, 32.0]),
+        (n_target, [210.0, 10.0, 80.0, 32.0]),
+    ];
+
+    let mut tree = FocusTree::new();
+    tree.begin_scope(
+        FocusScope::new(scope).with_directional_navigation(DirectionalNavigationMode::enabled()),
+    );
+    tree.push_node(FocusNode::new(n_text).with_text_input(TextInputMode::active(true)));
+    tree.push_node(FocusNode::new(n_disabled).with_enabled(false));
+    tree.push_node(FocusNode::new(n_target));
+    tree.end_scope();
+
+    let mut mgr = FocusManager::default();
+    let _ = mgr.reconcile(&tree);
+    mgr.request_focus(n_text, FocusCause::Programmatic);
+    assert!(
+        mgr.handle_xy_focus(&tree, RovingKey::Right, &rects).is_none(),
+        "active text input must keep arrow keys"
+    );
+
+    // 非文本输入且启用方向导航时，自动跳过 disabled 节点。
+    let mut tree2 = FocusTree::new();
+    tree2.begin_scope(
+        FocusScope::new(scope).with_directional_navigation(DirectionalNavigationMode::enabled()),
+    );
+    tree2.push_node(FocusNode::new(n_text));
+    tree2.push_node(FocusNode::new(n_disabled).with_enabled(false));
+    tree2.push_node(FocusNode::new(n_target));
+    tree2.end_scope();
+
+    let _ = mgr.reconcile(&tree2);
+    mgr.request_focus(n_text, FocusCause::Programmatic);
+    let changed = mgr
+        .handle_xy_focus(&tree2, RovingKey::Right, &rects)
+        .expect("should jump over disabled node to n_target");
+    assert_eq!(changed.to, Some(n_target));
 }

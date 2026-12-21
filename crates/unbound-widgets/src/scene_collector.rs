@@ -1089,6 +1089,8 @@ pub struct SceneCollector {
     focus_adorner_contexts: FxHashMap<u64, FocusAdornerContext>,
     /// 声明为 `self_focusable == true` 的焦点作用域容器几何与装饰上下文（仅在 `self_focusable` 为真时写入）。
     self_focusable_scope_adorners: FxHashMap<u64, (Rect, FocusAdornerContext)>,
+    /// 普通可聚焦控件（未显式发射 `output.focus_visual` 时兜底与 XYFocus 几何源）的边界与装饰上下文。
+    focusable_node_adorners: FxHashMap<u64, (Rect, FocusAdornerContext)>,
     /// 当前激活的变换作用域栈（分别维护视觉累积仿射与命中测试累积仿射，支持纯视觉动画不偏移命中热区）。
     transform_stack: Vec<TransformStackEntry>,
     /// 当前激活的不透明度作用域栈（按嵌套层累乘后的归一化值 `0.0..=1.0`）。
@@ -1344,12 +1346,13 @@ fn build_focus_adorner_primitives_for_outer_rect(
     [inner, outer]
 }
 
-/// 在场景收集上下文中结算变换、滚动视口贴边轻推并构造 Focus Adorner 图元对 `[inner, outer]`。
+/// 在场景收集上下文中结算变换、滚动视口/窗口视口贴边轻推并构造 Focus Adorner 图元对 `[inner, outer]`。
 fn build_focus_adorner_primitives_in_context(
     spec: FocusVisualSpec,
     ctx: FocusAdornerContext,
     metrics: OutlineMetrics,
     corner: CornerContext,
+    viewport: Option<Rect>,
 ) -> [GpuPrimitiveInstance; 2] {
     let world_rect = match ctx.active_transform {
         Some(affine) => affine.transform_rect_bounds(&spec.rect),
@@ -1363,10 +1366,10 @@ fn build_focus_adorner_primitives_in_context(
         world_rect.size.y + margin_y * 2.0,
     );
 
+    const EPS: f32 = 1e-3;
     let clip_idx = if let Some((scroll_clip_idx, scroll_rect)) = ctx.scroll_clip {
         // 当控件主体完全位于滚动视口内、仅外扩焦点框触边时向内轻推（Clamp / Nudge）防缺边；
         // 当控件主体已部分滚出视口时不做轻推，严格服从滚动视口裁剪。
-        const EPS: f32 = 1e-3;
         let body_fully_inside = world_rect.min().x >= scroll_rect.min().x - EPS
             && world_rect.min().y >= scroll_rect.min().y - EPS
             && world_rect.max().x <= scroll_rect.max().x + EPS
@@ -1385,6 +1388,26 @@ fn build_focus_adorner_primitives_in_context(
         }
         scroll_clip_idx
     } else {
+        // 无滚动祖先时，若焦点外框触及或超出窗口视口（例如全出血贴边 `self_focusable` 容器），
+        // 将外扩焦点环改为内缩/钳制在视口边界内，确保 GPU 内描边四边完整可见不被表面裁切。
+        if let Some(vp) = viewport
+            && vp.size.x > 0.0
+            && vp.size.y > 0.0
+        {
+            let body_overlaps_vp = world_rect.max().x > vp.min().x + EPS
+                && world_rect.max().y > vp.min().y + EPS
+                && world_rect.min().x < vp.max().x - EPS
+                && world_rect.min().y < vp.max().y - EPS;
+            if body_overlaps_vp {
+                let min_x = outer_rect.min().x.max(vp.min().x);
+                let min_y = outer_rect.min().y.max(vp.min().y);
+                let max_x = outer_rect.max().x.min(vp.max().x);
+                let max_y = outer_rect.max().y.min(vp.max().y);
+                if max_x > min_x && max_y > min_y {
+                    outer_rect = Rect::new(min_x, min_y, max_x - min_x, max_y - min_y);
+                }
+            }
+        }
         CLIP_NONE
     };
 
@@ -1899,6 +1922,7 @@ impl SceneCollector {
             focus_ctx,
             self.outline_metrics,
             self.corner_context,
+            self.viewport,
         );
         let opaque_surface = self.opaque_surface_depth > 0;
         for prim in &mut adorner_prims {
@@ -1910,6 +1934,101 @@ impl SceneCollector {
         self.focus_adorner_contexts.insert(key, focus_ctx);
         self.focus_adorner_spans.insert(key, (a_start, a_end));
         true
+    }
+
+    /// 在 Focus Adorner Pass 末尾为未显式发射 `output.focus_visual` 的普通 `FocusNode` 兜底补画双层焦点指示器。
+    ///
+    /// 守卫条件与 [`Self::apply_self_focusable_scope_adorner_fallback`] 保持一致：
+    /// 1. `show_focus_ring == true` 且 `focus_visual_policy != FocusVisualPolicy::Never`；
+    /// 2. `!self.focus_adorner_spans.contains_key(&focused_id.raw())`（避免与显式上报双画）；
+    /// 3. 目标不属于文本输入家族（`!self.focus_tree.text_input_mode(focused_id).is_active()`）；
+    /// 4. 该节点已登记非零边界矩形。
+    pub fn apply_focus_node_adorner_fallback(
+        &mut self,
+        focused_id: FocusId,
+        show_focus_ring: bool,
+        base_radius: f32,
+    ) -> bool {
+        if !show_focus_ring || self.focus_visual_policy == FocusVisualPolicy::Never {
+            return false;
+        }
+        let key = focused_id.raw();
+        if key == 0 || self.focus_adorner_spans.contains_key(&key) {
+            return false;
+        }
+        if self.focus_tree.text_input_mode(focused_id).is_active() {
+            return false;
+        }
+        let Some(&(rect, focus_ctx)) = self.focusable_node_adorners.get(&key) else {
+            return false;
+        };
+        if rect.size.x <= 0.0 || rect.size.y <= 0.0 {
+            return false;
+        }
+        let mut adorner_prims = build_focus_adorner_primitives_in_context(
+            FocusVisualSpec::new(rect, base_radius),
+            focus_ctx,
+            self.outline_metrics,
+            self.corner_context,
+            self.viewport,
+        );
+        let opaque_surface = self.opaque_surface_depth > 0;
+        for prim in &mut adorner_prims {
+            apply_opaque_surface_flag_to(prim, opaque_surface);
+        }
+        let a_start = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
+        self.primitives.extend(adorner_prims);
+        let a_end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
+        self.focus_adorner_contexts.insert(key, focus_ctx);
+        self.focus_adorner_spans.insert(key, (a_start, a_end));
+        true
+    }
+
+    /// 返回本帧已记录边界矩形的可聚焦节点（含普通控件与 `self_focusable` 作用域容器）列表，
+    /// 供 XYFocus 方向键 2D 空间导航计算几何候选。
+    #[must_use]
+    pub fn focusable_node_rects(&self) -> Vec<(FocusId, [f32; 4])> {
+        let mut out = Vec::with_capacity(
+            self.focusable_node_adorners.len() + self.self_focusable_scope_adorners.len(),
+        );
+        for (&key, &(rect, ctx)) in &self.focusable_node_adorners {
+            let world_rect = match ctx.active_transform {
+                Some(affine) => affine.transform_rect_bounds(&rect),
+                None => rect,
+            };
+            if world_rect.size.x > 0.0 && world_rect.size.y > 0.0 {
+                out.push((
+                    FocusId::new(key),
+                    [
+                        world_rect.origin.x,
+                        world_rect.origin.y,
+                        world_rect.size.x,
+                        world_rect.size.y,
+                    ],
+                ));
+            }
+        }
+        for (&key, &(rect, ctx)) in &self.self_focusable_scope_adorners {
+            if self.focusable_node_adorners.contains_key(&key) {
+                continue;
+            }
+            let world_rect = match ctx.active_transform {
+                Some(affine) => affine.transform_rect_bounds(&rect),
+                None => rect,
+            };
+            if world_rect.size.x > 0.0 && world_rect.size.y > 0.0 {
+                out.push((
+                    FocusId::new(key),
+                    [
+                        world_rect.origin.x,
+                        world_rect.origin.y,
+                        world_rect.size.x,
+                        world_rect.size.y,
+                    ],
+                ));
+            }
+        }
+        out
     }
 
     /// 在焦点拓扑树中关闭当前栈顶 [`FocusScope`]。
@@ -1988,6 +2107,7 @@ impl SceneCollector {
         self.focus_adorner_spans.clear();
         self.focus_adorner_contexts.clear();
         self.self_focusable_scope_adorners.clear();
+        self.focusable_node_adorners.clear();
         self.transform_stack.clear();
         self.opacity_stack.clear();
         self.viewport = None;
@@ -3329,6 +3449,20 @@ impl SceneCollector {
                 opacity: active_opacity,
             };
             self.focus_adorner_contexts.insert(span_key, focus_ctx);
+            if output.focusable && !is_canvas {
+                let fallback_rect = output
+                    .hit
+                    .as_ref()
+                    .map(|h| h.bounds)
+                    .or_else(|| output.a11y.as_ref().map(|a| a.bounds));
+                if let Some(rect) = fallback_rect
+                    && rect.size.x > 0.0
+                    && rect.size.y > 0.0
+                {
+                    self.focusable_node_adorners
+                        .insert(span_key, (rect, focus_ctx));
+                }
+            }
 
             if self.focus_visual_policy != FocusVisualPolicy::Never {
                 if let Some(focus_spec) = output.focus_visual.filter(|_| !is_canvas) {
@@ -3337,6 +3471,7 @@ impl SceneCollector {
                         focus_ctx,
                         self.outline_metrics,
                         self.corner_context,
+                        self.viewport,
                     );
                     let opaque_surface = self.opaque_surface_depth > 0;
                     for prim in &mut adorner_prims {
@@ -3791,6 +3926,7 @@ impl SceneCollector {
                     overlay_focus_ctx,
                     self.outline_metrics,
                     self.corner_context,
+                    self.viewport,
                 );
                 if opaque_surface {
                     for prim in &mut adorner_prims {
@@ -4066,6 +4202,7 @@ impl SceneCollector {
                     ctx,
                     self.outline_metrics,
                     self.corner_context,
+                    self.viewport,
                 );
                 if let Some(&(a_start, a_end)) = self.focus_adorner_spans.get(&key) {
                     if let (Ok(as_idx), Ok(ae_idx)) =
