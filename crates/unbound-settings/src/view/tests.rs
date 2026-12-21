@@ -3825,9 +3825,14 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
             .find_key(super::SETTINGS_PAGE_FOOTER_RESET_ALL_KEY)
             .is_none()
     );
-    let default_preview_y_before = rt_default.widget_rect(preview_card_key).unwrap().origin.y;
+    assert!(
+        rt_default.world().find_key(preview_card_key).is_none(),
+        "[default] Appearance must omit redundant standalone hero preview card"
+    );
+    let first_card_key = mix_key(mix_key(ROOT_KEY, 0xa99e_a200), 0x102);
+    let default_card_y_before = rt_default.widget_rect(first_card_key).unwrap().origin.y;
     let default_footer_y_before = rt_default.widget_rect(footer_wrap_key).unwrap().origin.y;
-    assert!(default_footer_y_before > default_preview_y_before);
+    assert!(default_footer_y_before > default_card_y_before);
     let test_cfg = super::SettingsViewConfig::new(Locale::EnUs);
     let default_scroll_key = test_cfg
         .resolve_content_scroll_target(rt_default.state().0.current_route_id())
@@ -3838,7 +3843,7 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
         default_scroll_key,
         false,
         &[
-            ("preview_card", preview_card_key),
+            ("first_card", first_card_key),
             ("page_footer_actions", footer_wrap_key),
         ],
         "default",

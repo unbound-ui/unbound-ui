@@ -2140,11 +2140,11 @@ fn appearance_module_renders_four_theme_preview_cards_in_order_wraps_and_highlig
         "Background module must suppress duplicate inline preview card"
     );
 
-    // 5. Appearance 模块在滚动列首位统一保留单张实时预览卡。
+    // 5. Appearance 模块不再在顶部渲染冗余的孤立预览卡（下方已有 4 张主题预览选择卡）。
     let preview_key = mix_key(ROOT_KEY, 0xc017_a003);
     assert!(
-        rt.widget_rect(mix_key(preview_key, 0x0)).is_some(),
-        "Appearance module must retain its single live preview card at scroll column lead"
+        rt.widget_rect(mix_key(preview_key, 0x0)).is_none(),
+        "Appearance module must omit redundant standalone hero preview card"
     );
 }
 
@@ -5035,16 +5035,18 @@ fn structured_slots_composite_rendering_and_sticky_preview_work_together() {
         ]
     );
 
-    // 验证内容顶栏、吸顶预览卡、内置模块控件与复合页脚均实际渲染并保持纵向顺序。
+    // 验证内容顶栏、内置模块控件与复合页脚均实际渲染并保持纵向顺序（纯 Appearance 复合模块不渲染孤立顶部预览卡）。
     let banner_rect = rt
         .widget_rect(TOP_BANNER_KEY)
         .expect("ContentTopBanner must render");
-    let sticky_preview_rect = rt
-        .widget_rect(unbound_app::mix_key(
+    assert!(
+        rt.widget_rect(unbound_app::mix_key(
             unbound_app::mix_key(ROOT_KEY, 0xc017_a003),
             0x1,
         ))
-        .expect("Composite module containing Appearance must render sticky preview card");
+        .is_none(),
+        "Composite module without Background must omit redundant standalone preview card"
+    );
     let theme_card_rect = rt
         .widget_rect(SETTINGS_THEME_CARD_DARK_KEY)
         .expect("Appearance cards must render inside composite page");
@@ -5061,8 +5063,7 @@ fn structured_slots_composite_rendering_and_sticky_preview_work_together() {
         .widget_rect(COMPOSITE_FOOTER_KEY)
         .expect("CompositeFooterSections must render at end of composite page");
 
-    assert!(banner_rect.origin.y < sticky_preview_rect.origin.y);
-    assert!(sticky_preview_rect.origin.y < theme_card_rect.origin.y);
+    assert!(banner_rect.origin.y < theme_card_rect.origin.y);
     assert!(theme_card_rect.origin.y < display_drill_rect.origin.y);
     assert!(display_drill_rect.origin.y < composite_footer_rect.origin.y);
 }
@@ -7911,7 +7912,7 @@ fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
     let bg_mod_key = mix_key(ROOT_KEY, 0xbac4_0000);
     let bg_first_card_key = mix_key(bg_mod_key, 0x11);
 
-    // 1. 默认滚动预览模式：Appearance 单页预览卡位于滚动区主列内，距首张设置卡 18px。
+    // 1. 默认滚动预览模式：Appearance 单页不再渲染冗余的孤立顶部预览卡（首张卡片直接位于 ScrollView 宿主顶部）。
     let mut rt_app = AppRuntime::new(
         HeroLayoutApp {
             registry: SettingsRegistry::with_default_modules(),
@@ -7921,20 +7922,16 @@ fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
     );
     let _ = rt_app.frame(0.0);
     let host_rect = rt_app.widget_rect(host_key).expect("host rect");
-    let preview_rect = rt_app
-        .widget_rect(preview_card_key)
-        .expect("scrolling preview card must render on Appearance");
+    assert!(
+        rt_app.widget_rect(preview_card_key).is_none(),
+        "Appearance must omit redundant standalone hero preview card"
+    );
     let first_card_rect = rt_app
         .widget_rect(app_first_card_key)
         .expect("first appearance card must render");
     assert!(
-        preview_rect.origin.y >= host_rect.origin.y - 0.5,
-        "non-sticky preview card must sit inside ScrollView host: preview={preview_rect:?}, host={host_rect:?}"
-    );
-    let app_gap = first_card_rect.origin.y - (preview_rect.origin.y + preview_rect.size.y);
-    assert!(
-        (app_gap - 46.0).abs() < 2.0,
-        "scrolling preview to first Appearance card (via section title) gap must be ~46px, got {app_gap}"
+        first_card_rect.origin.y >= host_rect.origin.y - 0.5,
+        "first appearance card must sit inside ScrollView host: card={first_card_rect:?}, host={host_rect:?}"
     );
 
     // 2. 默认非吸顶模式：Background 单页统一渲染一次预览卡，距首张设置卡 18px，无重复内联预览卡。

@@ -57,9 +57,7 @@ pub(super) fn render_content_pane(
         && registry.search_enabled()
         && !view_state.search_query.trim().is_empty();
     let module_has_preview_host = registry
-        .module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Appearance)
-        || registry
-            .module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Background);
+        .module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Background);
     let show_module_preview = !full_page_search_active
         && config.show_preview_card
         && module_has_preview_host
@@ -130,22 +128,22 @@ pub(super) fn render_content_pane(
             header_wrap.flex_shrink = 0.0;
             header_wrap.min_width = Dim::px(0.0);
             pane.container(mix_key(root_key, 0xc017_a001), header_wrap, |center| {
-                if registry.search_enabled() && config.show_search_bar {
-                    render_centered_search_bar(
-                        center,
-                        root_key,
-                        config,
-                        store,
-                        view_state,
-                        registry,
-                        strings,
-                    );
-                }
                 center.readable_column_with_max_width(
                     mix_key(root_key, 0xc017_a002),
                     config.max_content_width,
                     0.0,
                     |col| {
+                        if registry.search_enabled() && config.show_search_bar {
+                            render_centered_search_bar(
+                                col,
+                                root_key,
+                                config,
+                                store,
+                                view_state,
+                                registry,
+                                strings,
+                            );
+                        }
                         render_minimal_sticky_header(
                             col,
                             root_key,
@@ -1190,7 +1188,7 @@ fn render_centered_search_bar(
     let mut wrap_desc = RawNodeDesc::container()
         .row()
         .width(Dim::percent(100.0))
-        .justify(Justify::Center)
+        .justify(Justify::FlexStart)
         .align(Align::Center)
         .padding(Edges::ltrb(0.0, 0.0, 0.0, 12.0));
     wrap_desc.flex_shrink = 0.0;
