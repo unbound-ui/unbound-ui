@@ -816,6 +816,10 @@ pub struct WindowedRunner<A: Application> {
     on_before_render_context: Option<SingleWindowBeforeRenderContextHook<A>>,
     /// 窗口外观意图账本。
     appearance: WindowAppearance,
+    /// 主窗口实时动效（LiveMotion）全屏 Vulkan 着色器平滑相位时钟。
+    live_motion_clock: unbound_widgets::LiveMotionClock,
+    /// 主窗口实时动效单调计时起点。
+    live_motion_epoch: Instant,
     /// 已上传至当前渲染器的外部纹理句柄映射：`handle -> (slot, width, height, srgb)`。
     external_gpu_slots: ExternalGpuSlotMap,
     bound_snapshots:
@@ -1010,6 +1014,8 @@ impl<A: Application> WindowedRunner<A> {
             os_scale: 1.0,
             frame_metrics: None,
             appearance: WindowAppearance::new(),
+            live_motion_clock: unbound_widgets::LiveMotionClock::default(),
+            live_motion_epoch: Instant::now(),
             external_gpu_slots: FxHashMap::default(),
             bound_snapshots: FxHashMap::default(),
             blur_tracker: unbound_gpu::TextureBlurSlotTracker::new(),
@@ -5240,6 +5246,53 @@ impl<A: Application> WindowedRunner<A> {
                         self.runtime.sync_renderer_compare_diff_params(renderer);
                         let pending_roi_ticket =
                             self.runtime.prepare_post_frame_roi_capture(renderer);
+                        // 主窗口实时动效（LiveMotion）：在可变借用 scene_and_render_captures_mut 之前
+                        // 计算 48B Push Constants 与帧调度，避免与 runtime.ctx 发生借用冲突。
+                        let (lm_w, lm_h) = swapchain.extent();
+                        let lm_visible = self.residency.is_visible() && !self.was_suspended;
+                        let lm_elapsed = self.live_motion_epoch.elapsed().as_secs_f64();
+                        let lm_policy = self.runtime.ctx.motion_policy();
+                        let lm_anim_decorative =
+                            lm_policy.effective_enabled(unbound_anim::MotionCategory::Decorative);
+                        let lm_accent = self
+                            .runtime
+                            .ctx
+                            .system_accent
+                            .or(self
+                                .runtime
+                                .ctx
+                                .follow_system_accent
+                                .then_some(self.runtime.ctx.os_system_accent)
+                                .flatten())
+                            .unwrap_or_else(|| {
+                                if self.runtime.ctx.theme == unbound_theme::ThemeKind::Light {
+                                    self.runtime.ctx.accent.light_ramp().0
+                                } else {
+                                    self.runtime.ctx.accent.dark_ramp().0
+                                }
+                            });
+                        let lm_pc = compute_live_motion_push_constants(
+                            &mut self.live_motion_clock,
+                            self.runtime.ctx.background_settings(),
+                            self.runtime.ctx.theme,
+                            lm_accent,
+                            [lm_w as f32, lm_h as f32],
+                            lm_elapsed,
+                            lm_visible,
+                            self.runtime.window_active(),
+                            lm_policy.reduced_motion,
+                            lm_anim_decorative,
+                        );
+                        if lm_pc.is_some()
+                            && unbound_widgets::LiveMotionFrameSchedule::next_step_delay(
+                                lm_policy.reduced_motion,
+                                lm_anim_decorative,
+                                !lm_visible,
+                            )
+                            .is_some()
+                        {
+                            self.runtime.ctx.request_animation_frame();
+                        }
                         let (scene_data, render_captures) =
                             self.runtime.scene_and_render_captures_mut();
                         let capture_node_spans = if capture_armed {
@@ -5267,6 +5320,9 @@ impl<A: Application> WindowedRunner<A> {
                         crate::sync_scene_inspector_params(renderer, scene_data);
                         let clear_alpha = self.appearance.applied_clear_alpha();
                         renderer.set_clear_alpha(clear_alpha);
+                        // 直接提交全屏程序化 Vulkan 片元着色器 Pass
+                        //（零顶点缓冲、零描述符集、零每帧缓冲分配），彻底替代 CPU 图元拼装回退路径。
+                        renderer.set_live_motion(lm_pc);
                         let frame_damage = if self.frame_dropped || blur_backfilled {
                             None
                         } else {
@@ -5844,6 +5900,50 @@ pub(crate) fn sync_caption_hit_contract<A: crate::Application>(
         unbound_widgets::TITLE_BAR_CLOSE_ID,
     ));
     metrics.apply_caption_hit_contract(runtime.widget_rect(max_id), effective_scale, os_scale);
+}
+
+/// 根据当前窗口背景设置、主题强调色、可见性与动效策略，计算本帧 Vulkan
+/// `LiveMotion` 全屏三角形 Pass 的 48 字节 Push Constants。
+///
+/// 非 `BackgroundMode::LiveMotion`、窗口不可见或 `opacity <= 0.001` 时返回 `None`
+/// 以跳过全屏 Pass。
+#[expect(clippy::too_many_arguments)]
+fn compute_live_motion_push_constants(
+    clock: &mut unbound_widgets::LiveMotionClock,
+    bg: &unbound_theme::BackgroundSettings,
+    theme_kind: unbound_theme::ThemeKind,
+    accent: unbound_math::Color,
+    resolution: [f32; 2],
+    elapsed_secs: f64,
+    visible: bool,
+    window_active: bool,
+    reduced_motion: bool,
+    anim_decorative: bool,
+) -> Option<unbound_gpu::LiveMotionPushConstants> {
+    if bg.mode != unbound_theme::BackgroundMode::LiveMotion || !visible || bg.opacity <= 0.001 {
+        return None;
+    }
+    let phase = clock.advance(
+        elapsed_secs,
+        bg.live_motion.clamped_speed(),
+        bg.live_motion.slow_when_unfocused,
+        window_active,
+        reduced_motion,
+        anim_decorative,
+    ) as f32;
+    let to_u8 =
+        |v: f32| (unbound_math::color::linear_to_srgb(v).clamp(0.0, 1.0) * 255.0).round() as u8;
+    let accent_rgba = [to_u8(accent.r), to_u8(accent.g), to_u8(accent.b), 255];
+    Some(unbound_widgets::build_live_motion_push_constants(
+        resolution,
+        phase,
+        bg.opacity,
+        bg.scrim_strength,
+        theme_kind,
+        accent_rgba,
+        &bg.live_motion,
+        reduced_motion || !anim_decorative,
+    ))
 }
 
 #[cfg(test)]
@@ -6847,5 +6947,142 @@ mod tests {
         assert!(runner.deferred_show_on_first_frame);
         assert!(runner.preloaded_gpu.is_none());
         assert!(runner.preloaded_font_db.is_none());
+    }
+
+    #[test]
+    fn compute_live_motion_skips_when_inactive_hidden_or_transparent() {
+        let mut clock = unbound_widgets::LiveMotionClock::default();
+        let accent = unbound_math::Color::from_srgb8(64, 128, 255, 255);
+        let bg_none = unbound_theme::BackgroundSettings::default();
+        assert!(
+            compute_live_motion_push_constants(
+                &mut clock,
+                &bg_none,
+                unbound_theme::ThemeKind::Dark,
+                accent,
+                [1280.0, 720.0],
+                1.0,
+                true,
+                true,
+                false,
+                true,
+            )
+            .is_none()
+        );
+
+        let bg_live = unbound_theme::BackgroundSettings {
+            mode: unbound_theme::BackgroundMode::LiveMotion,
+            opacity: 0.85,
+            scrim_strength: 0.35,
+            ..Default::default()
+        };
+        assert!(
+            compute_live_motion_push_constants(
+                &mut clock,
+                &bg_live,
+                unbound_theme::ThemeKind::Dark,
+                accent,
+                [1280.0, 720.0],
+                1.0,
+                false,
+                true,
+                false,
+                true,
+            )
+            .is_none()
+        );
+
+        let bg_zero = unbound_theme::BackgroundSettings {
+            opacity: 0.0,
+            ..bg_live
+        };
+        assert!(
+            compute_live_motion_push_constants(
+                &mut clock,
+                &bg_zero,
+                unbound_theme::ThemeKind::Dark,
+                accent,
+                [1280.0, 720.0],
+                1.0,
+                true,
+                true,
+                false,
+                true,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn compute_live_motion_respects_reduced_motion_and_unfocused_slowdown() {
+        let accent = unbound_math::Color::from_srgb8(80, 160, 240, 255);
+        let mut bg = unbound_theme::BackgroundSettings {
+            mode: unbound_theme::BackgroundMode::LiveMotion,
+            opacity: 0.9,
+            scrim_strength: 0.25,
+            ..Default::default()
+        };
+        bg.live_motion.preset_id = "topo_contours".to_owned();
+        bg.live_motion.slow_when_unfocused = true;
+
+        let mut frozen_clock = unbound_widgets::LiveMotionClock::default();
+        let pc_frozen = compute_live_motion_push_constants(
+            &mut frozen_clock,
+            &bg,
+            unbound_theme::ThemeKind::Dark,
+            accent,
+            [1920.0, 1080.0],
+            2.5,
+            true,
+            true,
+            true,
+            true,
+        )
+        .expect("LiveMotion should emit push constants");
+        assert_eq!(pc_frozen.phase, 0.0);
+        assert_eq!(pc_frozen.preset_id, 5);
+        assert_eq!(pc_frozen.resolution, [1920.0, 1080.0]);
+        assert!((pc_frozen.opacity - 0.9).abs() < 1e-4);
+        assert!((pc_frozen.scrim - 0.25).abs() < 1e-4);
+
+        let mut active_clock = unbound_widgets::LiveMotionClock::default();
+        let mut unfocused_clock = unbound_widgets::LiveMotionClock::default();
+        let mut t = 0.0;
+        let mut active_phase = 0.0;
+        let mut unfocused_phase = 0.0;
+        for _ in 0..20 {
+            active_phase = compute_live_motion_push_constants(
+                &mut active_clock,
+                &bg,
+                unbound_theme::ThemeKind::Dark,
+                accent,
+                [1280.0, 720.0],
+                t,
+                true,
+                true,
+                false,
+                true,
+            )
+            .unwrap()
+            .phase;
+            unfocused_phase = compute_live_motion_push_constants(
+                &mut unfocused_clock,
+                &bg,
+                unbound_theme::ThemeKind::Dark,
+                accent,
+                [1280.0, 720.0],
+                t,
+                true,
+                false,
+                false,
+                true,
+            )
+            .unwrap()
+            .phase;
+            t += 0.05;
+        }
+        assert!(active_phase > 0.0);
+        assert!(unfocused_phase > 0.0);
+        assert!(unfocused_phase < active_phase);
     }
 }

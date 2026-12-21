@@ -169,6 +169,8 @@ pub struct AppContext {
     pub(crate) outline_settings: unbound_theme::OutlineSettings,
     /// 全局工作区标签页宽度策略设置（自适应范围或固定宽度）。
     pub tab_sizing: unbound_theme::TabSizingSettings,
+    /// 全局窗口背景设置（含 `BackgroundMode::LiveMotion` 全屏 Vulkan 着色器配置）。
+    pub background_settings: unbound_theme::BackgroundSettings,
     /// 应用通过 [`Self::set_corner_settings`] 或 [`Self::set_corner_preference`] 排队的原生窗口圆角偏好变更。
     pub(crate) pending_corner_preference: Option<unbound_platform::WindowCornerPreference>,
     /// 本帧主标题栏的实际逻辑高度（每帧根据主标题栏绑定自动刷新，未注册时为 `0.0`）。

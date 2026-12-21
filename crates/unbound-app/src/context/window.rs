@@ -348,6 +348,7 @@ impl AppContext {
             corner_settings: unbound_theme::CornerSettings::default(),
             outline_settings: unbound_theme::OutlineSettings::default(),
             tab_sizing: unbound_theme::TabSizingSettings::default(),
+            background_settings: unbound_theme::BackgroundSettings::default(),
             pending_corner_preference: None,
             active_title_bar_height: 0.0,
             active_caption_buttons_width: 0.0,

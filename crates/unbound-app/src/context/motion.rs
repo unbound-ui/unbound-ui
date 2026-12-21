@@ -59,6 +59,25 @@ impl AppContext {
         self.motion_policy.reduced_motion
     }
 
+    /// 返回当前全局窗口背景设置（含 `BackgroundMode::LiveMotion` 全屏 Vulkan 着色器配置）。
+    #[must_use]
+    pub const fn background_settings(&self) -> &unbound_theme::BackgroundSettings {
+        &self.background_settings
+    }
+
+    /// 更新全局窗口背景设置；启用实时动效时自动请求下一帧推进以唤醒渲染节拍器。
+    pub fn set_background_settings(&mut self, settings: unbound_theme::BackgroundSettings) {
+        let is_live_motion = settings.mode == unbound_theme::BackgroundMode::LiveMotion;
+        self.background_settings = settings;
+        if is_live_motion
+            && self
+                .motion_policy
+                .effective_enabled(unbound_anim::MotionCategory::Decorative)
+        {
+            self.request_animation_frame();
+        }
+    }
+
     /// 显式覆写减弱动画开关（供无头测试与宿主运行期同步）。
     pub fn set_reduced_motion(&mut self, reduced_motion: bool) {
         self.motion_policy.reduced_motion = reduced_motion;
