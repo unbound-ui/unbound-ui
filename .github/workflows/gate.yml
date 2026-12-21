@@ -287,6 +287,12 @@ jobs:
           python3 scripts/check_focus_contract.py --self-test
           python3 scripts/check_focus_contract.py
 
+      - name: 校验统一骨架契约与结构化推导静态门禁
+        if: steps.changes.outputs.code_changed == 'true'
+        run: |
+          python3 scripts/check_skeleton_contract.py --self-test
+          python3 scripts/check_skeleton_contract.py
+
       - name: 校验无障碍覆盖率门禁
         if: steps.changes.outputs.code_changed == 'true'
         run: python3 scripts/check_a11y_coverage.py
