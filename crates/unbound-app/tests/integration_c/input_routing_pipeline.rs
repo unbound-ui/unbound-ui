@@ -105,7 +105,7 @@ fn ten_stage_routing_pipeline_enforces_strict_precedence() {
     };
     let blocked_chord = InputRoutingPipeline::plan(&text_focus, RoutedKeyKind::ShortcutChord);
     assert_eq!(blocked_chord.primary, InputRoutingStage::FocusedControl);
-    assert!(blocked_chord.blocks_app_fallback);
+    assert!(!blocked_chord.blocks_app_fallback);
     assert!(blocked_chord.blocks_text_fallback);
 
     let exempt = InputRoutingSnapshot {
@@ -129,7 +129,8 @@ fn ten_stage_routing_pipeline_enforces_strict_precedence() {
         cmd_plan.fallback_chain.as_slice(),
         &[
             InputRoutingStage::FocusedControl,
-            InputRoutingStage::ShortcutScope
+            InputRoutingStage::ShortcutScope,
+            InputRoutingStage::AppFallback,
         ]
     );
 

@@ -372,7 +372,11 @@ fn vertical_unpinned_rail_120ms_open_200ms_close_and_overlay_collapse_lock() {
 #[test]
 fn horizontal_slow_drag_400ms_auto_group_and_editor_popover_lifecycle() {
     let (ws, root_group, _slots) = make_workspace_with_tabs(3);
-    let (app, _) = EdgeShellApp::new(ws, WorkspaceShellConfig::default());
+    let config = WorkspaceShellConfig {
+        show_workspace_switcher_pill: false,
+        ..WorkspaceShellConfig::default()
+    };
+    let (app, _) = EdgeShellApp::new(ws, config);
     let mut rt = AppRuntime::new(app, Vec2::new(1200.0, 700.0));
     rt.frame(0.0);
 

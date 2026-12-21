@@ -7469,6 +7469,7 @@ mod tests {
         can_organize: bool,
         organized_groups: Vec<WorkspaceNodeId>,
         titles: FxHashMap<ContentId, String>,
+        next_content_id: u64,
     }
 
     impl FlyoutTestDelegate {
@@ -7489,6 +7490,7 @@ mod tests {
                 can_organize,
                 organized_groups: Vec::new(),
                 titles,
+                next_content_id: 9000,
             }
         }
     }
@@ -7509,6 +7511,12 @@ mod tests {
             _ctx: &WorkspaceContentRenderContext,
             _ui: &mut ViewBuilder<'_>,
         ) {
+        }
+
+        fn create_default_content(&mut self) -> Option<ContentId> {
+            let id = ContentId::new(self.next_content_id);
+            self.next_content_id += 1;
+            Some(id)
         }
 
         fn can_organize_tabs(&self) -> bool {
