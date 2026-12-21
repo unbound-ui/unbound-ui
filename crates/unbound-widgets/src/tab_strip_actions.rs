@@ -185,7 +185,7 @@ pub struct TabStripActionButtonSpec<'a> {
     /// 图元基础 Z 序。
     pub z: u16,
     /// 命中热区图层（如 `CONTROL_LAYER` 或工作区热区层）。
-    pub hit_layer: u8,
+    pub hit_layer: unbound_input::HitLayer,
     /// 整体视觉不透明度（`0.0..=1.0`）。
     pub opacity: f32,
     /// 图标微动效槽位号。

@@ -27,7 +27,7 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::{ControlState, OverlaySurface, PointerPhase, WidgetOutput};
 
-const LAYER: u8 = 1;
+const LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
 /// 默认状态栏性能监视器绘制与命中深度（高于 `unbound-app` 常规容器表面遮挡层 `<= 480`）。
 pub const DEFAULT_PERF_STATUS_Z: u16 = 690;
 const FLYOUT_OVERLAY_SALT: u64 = 0x5053_464C_0001;

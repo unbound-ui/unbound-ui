@@ -144,7 +144,7 @@ pub struct SplitterBarDesc {
     /// 分隔细线静态视觉厚度（逻辑像素，默认 [`SPLIT_DIVIDER`] = `1.0`，钳制在 `1.0..=2.0`）。
     pub divider_size: f32,
     /// 命中热区图层编号（默认 [`CONTROL_LAYER`]）。
-    pub hit_layer: u8,
+    pub hit_layer: unbound_input::HitLayer,
     /// 图元绘制顺序键（默认 `400`）。
     pub z: u16,
     /// 可选独立命中顺序键（`None` 时默认等于 `u32::from(self.z)`）。
@@ -239,7 +239,7 @@ impl SplitterBarDesc {
 
     /// 设置命中热区图层编号。
     #[must_use]
-    pub const fn with_hit_layer(mut self, hit_layer: u8) -> Self {
+    pub const fn with_hit_layer(mut self, hit_layer: unbound_input::HitLayer) -> Self {
         self.hit_layer = hit_layer;
         self
     }
@@ -640,7 +640,7 @@ impl SplitterBar {
 
     /// 设置命中热区图层。
     #[must_use]
-    pub const fn with_hit_layer(mut self, hit_layer: u8) -> Self {
+    pub const fn with_hit_layer(mut self, hit_layer: unbound_input::HitLayer) -> Self {
         self.desc.hit_layer = hit_layer;
         self
     }

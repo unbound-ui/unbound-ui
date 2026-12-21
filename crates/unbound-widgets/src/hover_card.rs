@@ -6,7 +6,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
+use unbound_input::{CursorKind, HitLayer, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::{OverlayElevationTier, Token};
@@ -209,7 +209,7 @@ pub fn emit_hover_card(
         &mut overlay.payloads,
     );
     overlay.hits.push(
-        HitRegion::new(node, PORTAL_LAYER, 0, rect).with_cursor(CursorKind::Default),
+        HitRegion::new(node, HitLayer::TopMost, 0, rect).with_cursor(CursorKind::Default),
     );
     let a11y = A11yNode::new(Role::Group, "Hover card", rect).disabled(state.disabled);
     overlay.a11y.push((node, a11y));
@@ -413,7 +413,7 @@ pub fn emit_empty_state(
             ..Default::default()
         },
         action: action.map(|action| {
-            HitRegion::new(node, PORTAL_LAYER, u32::from(desc.z), action)
+            HitRegion::new(node, HitLayer::TopMost, u32::from(desc.z), action)
                 .with_cursor(CursorKind::Pointer)
         }),
     }

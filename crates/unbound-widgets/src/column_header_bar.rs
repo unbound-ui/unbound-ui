@@ -34,7 +34,7 @@ use crate::table::SortDir;
 use crate::{ControlState, WidgetOutput};
 use crate::{IconDrawCommand, IconMotionBinding};
 
-const LAYER: u8 = 1;
+const LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
 
 /// 表头控件默认高度（`32px`）。
 pub const COLUMN_HEADER_BAR_HEIGHT: f32 = 32.0;

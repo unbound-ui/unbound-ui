@@ -1450,7 +1450,12 @@ mod tests {
             SlideEdge::FromTop,
             |c| {
                 let out = WidgetOutput {
-                    hit: Some(unbound_input::HitRegion::new(0x3002, 1, 100, panel_rect)),
+                    hit: Some(unbound_input::HitRegion::new(
+                        0x3002,
+                        unbound_input::HitLayer::Flow,
+                        100,
+                        panel_rect,
+                    )),
                     ..Default::default()
                 };
                 c.push(0x3002, out);

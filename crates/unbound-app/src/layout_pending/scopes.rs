@@ -69,7 +69,7 @@ impl<A: Application> AppRuntime<A> {
             st.clone()
         };
         let sv_layer = if ZResolver::is_portal(entry.z_base) {
-            unbound_input::PORTAL_LAYER
+            unbound_input::HitLayer::from_z(entry.z_base)
         } else {
             unbound_widgets::scroll::SCROLL_LAYER
         };
@@ -156,15 +156,16 @@ impl<A: Application> AppRuntime<A> {
             entry.z_base,
             *viewport_depth_z,
         ));
+        let sv_hit_layer = unbound_input::HitLayer::from_z(entry.z_base);
         if let Some(hit) = sv_out.output.hit.as_mut() {
             hit.z = viewport_hit_z;
             if ZResolver::is_portal(entry.z_base) {
-                hit.layer = unbound_input::PORTAL_LAYER;
+                hit.layer = sv_hit_layer;
             }
         }
         if ZResolver::is_portal(entry.z_base) {
             for hit in &mut sv_out.hits {
-                hit.layer = unbound_input::PORTAL_LAYER;
+                hit.layer = sv_hit_layer;
             }
         }
         let clip = sv_out.clip;
@@ -191,7 +192,7 @@ impl<A: Application> AppRuntime<A> {
         };
         let rect = ctx.rect;
         let sv_layer = if ZResolver::is_portal(entry.z_base) {
-            unbound_input::PORTAL_LAYER
+            unbound_input::HitLayer::from_z(entry.z_base)
         } else {
             unbound_widgets::scroll::SCROLL_LAYER
         };

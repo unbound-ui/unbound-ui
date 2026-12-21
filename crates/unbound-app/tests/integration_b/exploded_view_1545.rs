@@ -557,9 +557,24 @@ impl Application for DirectSceneProbeApp {
             .primitives
             .push(make_direct_rect_prim(popup_rect, 10_200));
 
-        let r_bg = unbound_input::HitRegion::new(DIRECT_BG_KEY, 0, 10, bg_rect);
-        let r_card = unbound_input::HitRegion::new(DIRECT_CARD_KEY, 0, 50, card_rect);
-        let r_popup = unbound_input::HitRegion::new(DIRECT_POPUP_KEY, 0, 10_200, popup_rect);
+        let r_bg = unbound_input::HitRegion::new(
+            DIRECT_BG_KEY,
+            unbound_input::HitLayer::Canvas,
+            10,
+            bg_rect,
+        );
+        let r_card = unbound_input::HitRegion::new(
+            DIRECT_CARD_KEY,
+            unbound_input::HitLayer::Canvas,
+            50,
+            card_rect,
+        );
+        let r_popup = unbound_input::HitRegion::new(
+            DIRECT_POPUP_KEY,
+            unbound_input::HitLayer::Canvas,
+            10_200,
+            popup_rect,
+        );
 
         collector.regions.push(r_bg);
         collector.regions.push(r_card);

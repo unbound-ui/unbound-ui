@@ -66,7 +66,12 @@ impl Application for IconMotionTestApp {
         if state.show_a {
             let rect_a = Rect::new(40.0, 40.0, 40.0, 40.0);
             let mut out = WidgetOutput {
-                hit: Some(HitRegion::new(NODE_A, 0, 10, rect_a)),
+                hit: Some(HitRegion::new(
+                    NODE_A,
+                    unbound_input::HitLayer::Canvas,
+                    10,
+                    rect_a,
+                )),
                 ..WidgetOutput::default()
             };
             out.icons.push(
@@ -88,11 +93,20 @@ impl Application for IconMotionTestApp {
             let rect_b = Rect::new(200.0, 40.0, 120.0, 40.0);
             let sub_rect_b = Rect::new(280.0, 44.0, 32.0, 32.0);
             let mut out = WidgetOutput {
-                hit: Some(HitRegion::new(NODE_B, 0, 10, rect_b)),
+                hit: Some(HitRegion::new(
+                    NODE_B,
+                    unbound_input::HitLayer::Canvas,
+                    10,
+                    rect_b,
+                )),
                 ..WidgetOutput::default()
             };
-            out.sub_hits
-                .push(HitRegion::new(SUB_TRIGGER_B, 0, 11, sub_rect_b));
+            out.sub_hits.push(HitRegion::new(
+                SUB_TRIGGER_B,
+                unbound_input::HitLayer::Canvas,
+                11,
+                sub_rect_b,
+            ));
             out.icons.push(
                 IconDrawCommand::new(
                     IconSource::fluent(FluentIcon::Home),
@@ -518,7 +532,12 @@ fn all_nine_icon_motion_profiles_evaluate_differentiated_curves_hit_local_damage
         fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
             let rect = Rect::new(40.0, 40.0, 40.0, 40.0);
             let mut out = WidgetOutput {
-                hit: Some(HitRegion::new(NODE_A, 0, 10, rect)),
+                hit: Some(HitRegion::new(
+                    NODE_A,
+                    unbound_input::HitLayer::Canvas,
+                    10,
+                    rect,
+                )),
                 ..WidgetOutput::default()
             };
             let spec = self.profile.default_spec();

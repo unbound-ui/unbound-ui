@@ -8,7 +8,7 @@
 //!
 
 use unbound_gpu::data::{GpuClipNode, GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::{HitRegion, PORTAL_LAYER};
+use unbound_input::{HitLayer, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
@@ -17,8 +17,6 @@ use crate::primitive::instance;
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::{ControlState, SceneCollector, WidgetDesc, WidgetOutput};
 
-/// 气泡框的命中测试层：Portal 层级。
-pub const POPOVER_LAYER: u8 = PORTAL_LAYER;
 /// 气泡框阴影模糊半径。对齐 WinUI 3 `FlyoutElevation`（24px 解析阴影）。
 pub const POPOVER_SHADOW: f32 = OverlayElevationTier::Flyout.shadow_radius();
 /// 气泡框默认圆角半径。对齐 WinUI `OverlayCornerRadius = 8`（FlyoutPresenter 的 CornerRadius）。
@@ -173,7 +171,7 @@ pub fn emit_popover(
     }
 
     let hit = (!state.disabled).then(|| {
-        HitRegion::new(node, POPOVER_LAYER, u32::from(desc.z), rect).with_shape(
+        HitRegion::new(node, HitLayer::TransientPopup, u32::from(desc.z), rect).with_shape(
             unbound_input::Shape::Rounded {
                 radii,
                 corner_n: 2.0,
@@ -208,7 +206,7 @@ pub fn emit_popover(
 
 /// 在同一作用域内输出气泡框及其子元素。
 ///
-/// 先绘制容器，再在气泡框裁剪区域内收集子元素并提升至 [`POPOVER_LAYER`]，
+/// 先绘制容器，再在气泡框裁剪区域内收集子元素并提升至 [`HitLayer::TransientPopup`]，
 /// 使其在命中测试中优先于 Portal 下方的界面。
 pub fn emit_popover_scope<I>(
     collector: &mut SceneCollector,
@@ -232,7 +230,7 @@ where
     collector.push_clip(clip, rect);
     for (key, mut child) in children {
         if let Some(hit) = child.hit.as_mut() {
-            hit.layer = POPOVER_LAYER;
+            hit.layer = HitLayer::TransientPopup;
         }
         collector.push(key, child);
     }
@@ -335,7 +333,7 @@ mod tests {
         );
         let output = emit_popover(1, 2, &desc, ControlState::default());
         assert!(desc.viewport.contains_rect(&output.entry.bounds));
-        assert_eq!(output.output.hit.as_ref().unwrap().layer, POPOVER_LAYER);
+        assert_eq!(output.output.hit.as_ref().unwrap().layer, HitLayer::TransientPopup);
         assert_eq!(output.output.surfaces.len(), 1);
         assert!(output.backdrop.is_none());
 

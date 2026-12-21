@@ -2,7 +2,7 @@
 
 use unbound_abi::{LayerTier, PORTAL_Z_BASE};
 use unbound_gpu::data::{CLIP_NONE, GpuClipNode, GpuPrimitiveInstance, GpuTransform};
-use unbound_input::{HitRegion, PORTAL_LAYER};
+use unbound_input::{HitLayer, HitRegion};
 use unbound_math::{Affine2, Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::address_bar::{
@@ -96,7 +96,12 @@ fn overlay_surface_escapes_clip_elevates_z_portal_hit_opacity_transform_and_back
         fill_token_or_uv: u32::from(Token::OVERLAY_BG.raw()),
         ..Default::default()
     });
-    ov.hits.push(HitRegion::new(9001, 0, 1, popup_rect));
+    ov.hits.push(HitRegion::new(
+        9001,
+        unbound_input::HitLayer::Canvas,
+        1,
+        popup_rect,
+    ));
     ov.backdrop = unbound_widgets::SurfaceChrome::overlay(popup_rect, 0)
         .with_node(overlay_key)
         .resolve(unbound_widgets::SurfaceContext::default().with_supports_backdrop(true))
@@ -153,7 +158,7 @@ fn overlay_surface_escapes_clip_elevates_z_portal_hit_opacity_transform_and_back
     // 命中层强制抬升至 PORTAL_LAYER 且保留完整弹窗矩形
     assert_eq!(collector.regions.len(), 1);
     let hit = &collector.regions[0];
-    assert_eq!(hit.layer, PORTAL_LAYER);
+    assert_eq!(hit.layer, HitLayer::TransientPopup);
     assert!(hit.z >= u32::from(LayerTier::TRANSIENT_POPUP_BASE));
     assert!((hit.bounds.width() - 180.0).abs() < 1e-3);
     // 背板切分点同步
@@ -261,7 +266,7 @@ fn address_bar_dropdowns_emit_in_popup_band_and_flip_at_viewport_bottom() {
         collector
             .regions
             .iter()
-            .any(|h| h.layer == PORTAL_LAYER && h.z >= u32::from(LayerTier::TRANSIENT_POPUP_BASE)),
+            .any(|h| h.layer == HitLayer::TransientPopup && h.z >= u32::from(LayerTier::TRANSIENT_POPUP_BASE)),
         "dropdown hits must be elevated to PORTAL_LAYER"
     );
 

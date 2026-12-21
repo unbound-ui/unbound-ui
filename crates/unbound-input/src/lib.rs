@@ -58,7 +58,7 @@ pub use focus::{
     step_nav_with_custom,
 };
 pub use hit::{
-    ClipRect, DEBUG_LAYER, HitRegion, PORTAL_LAYER, ResizeEdge, Shape, UI_LAYER, pick, pick_index,
+    ClipRect, DEBUG_LAYER, HitLayer, HitRegion, ResizeEdge, Shape, UI_LAYER, pick, pick_index,
     pick_stack, point_in_obb, point_in_polygon, point_in_rotated_rect, resize_edge,
     rounded_rect_sdf, superellipse_rect_sdf,
 };

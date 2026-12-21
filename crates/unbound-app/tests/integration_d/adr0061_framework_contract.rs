@@ -1107,7 +1107,7 @@ impl Application for ScrollbarRegressionApp {
             // 模拟模态浮层覆盖整个滚动视口与滚动条区域。
             view.collector().push_hit(unbound_input::HitRegion::new(
                 REG_PORTAL_KEY,
-                unbound_input::PORTAL_LAYER,
+                unbound_input::HitLayer::TransientPopup,
                 900,
                 viewport,
             ));

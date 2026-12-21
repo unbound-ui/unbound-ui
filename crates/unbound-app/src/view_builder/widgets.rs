@@ -1229,7 +1229,7 @@ impl<'a> ViewBuilder<'a> {
         let hit_scrim = is_portal_scrim && !is_interactive;
         let receive_ancestor_hover = desc.has(NodeFlags::RECEIVE_ANCESTOR_HOVER);
         let is_portal_barrier =
-            desc.has(NodeFlags::PORTAL_ROOT) || i32::from(next_z_base) >= PORTAL_Z_BASE;
+            desc.has(NodeFlags::PORTAL_ROOT) || !self.owner_scope_stack.is_empty();
         let emits_interactive_hit =
             (is_interactive || is_focusable || declared_cursor.is_some()) && effective_key != 0;
         if emits_interactive_hit {

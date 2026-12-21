@@ -20,7 +20,7 @@ use unbound_math::Vec2;
 
 use crate::cursor::{CursorKind, CursorSource, CursorStack};
 use crate::exploded::{ExplodedLayerIndex, ExplodedRaycastResolver, ExplodedRegionHit};
-use crate::hit::{DEBUG_LAYER, HitRegion, PORTAL_LAYER, pick, pick_stack};
+use crate::hit::{DEBUG_LAYER, HitLayer, HitRegion, pick, pick_stack};
 use crate::pointer::{Buttons, PointerButton, PointerConfig, PointerEvent, PointerState};
 
 /// 将指针输入路由到各命中区域。
@@ -801,7 +801,7 @@ impl Router {
         }
         // 第一遍：找出覆盖 `position` 的所有命中区域中的最高 `layer`。
         // 高层区域（如浮层或调试层）覆盖指针时，严格阻断低层宿主控件的光标穿透。
-        let mut top_layer: Option<u8> = None;
+        let mut top_layer: Option<HitLayer> = None;
         for region in &self.regions {
             if !region.hit(position) {
                 continue;
@@ -825,13 +825,13 @@ impl Router {
                 }
             }
             if let Some((_, kind)) = best {
-                let source = if layer >= PORTAL_LAYER {
+                let source = if layer.is_above_flow() {
                     CursorSource::Overlay
                 } else {
                     kind.source()
                 };
                 self.cursors.push(source, kind);
-            } else if layer >= PORTAL_LAYER {
+            } else if layer.is_above_flow() {
                 // 浮层或调试层覆盖了指针但未显式声明光标时，压入 Default 阻止工具光标穿透。
                 self.cursors
                     .push(CursorSource::Overlay, CursorKind::Default);
@@ -840,7 +840,7 @@ impl Router {
 
         // 仅当工具确实请求了光标且未被浮层/调试层遮挡时才占领工具槽位：
         // 在此处推入 `Default` 会压过普通悬停控件的光标。
-        if self.tool_cursor != CursorKind::Default && top_layer.is_none_or(|l| l < PORTAL_LAYER) {
+        if self.tool_cursor != CursorKind::Default && top_layer.is_none_or(|l| !l.is_above_flow()) {
             self.cursors
                 .push(CursorSource::CanvasTool, self.tool_cursor);
         }
@@ -1018,17 +1018,17 @@ fn resolve_exploded_cursor_parts(
             .take_while(|h| h.plane.layer == win_exploded && h.region.layer == win_layer)
             .find_map(|h| h.region.cursor);
         if let Some(kind) = best_cursor {
-            let source = if win_layer >= PORTAL_LAYER {
+            let source = if win_layer.is_above_flow() {
                 CursorSource::Overlay
             } else {
                 kind.source()
             };
             out.push((source, kind));
-        } else if win_layer >= PORTAL_LAYER {
+        } else if win_layer.is_above_flow() {
             out.push((CursorSource::Overlay, CursorKind::Default));
         }
     }
-    if tool_cursor != CursorKind::Default && top_layer.is_none_or(|l| l < PORTAL_LAYER) {
+    if tool_cursor != CursorKind::Default && top_layer.is_none_or(|l| !l.is_above_flow()) {
         out.push((CursorSource::CanvasTool, tool_cursor));
     }
     out
@@ -1045,7 +1045,7 @@ mod tests {
     }
 
     fn region(node: u64, bounds: Rect) -> HitRegion {
-        HitRegion::new(node, 1, 0, bounds).with_cursor(CursorKind::Pointer)
+        HitRegion::new(node, HitLayer::Flow, 0, bounds).with_cursor(CursorKind::Pointer)
     }
 
     /// 滚轮事件必须送达指针下方的区域。
@@ -1108,7 +1108,7 @@ mod tests {
     #[test]
     fn a_hovered_resize_handle_sets_the_resize_cursor() {
         let mut r = router();
-        let handle = HitRegion::new(9, 1, 10, rect(90.0, 40.0, 20.0, 20.0))
+        let handle = HitRegion::new(9, HitLayer::Flow, 10, rect(90.0, 40.0, 20.0, 20.0))
             .with_cursor(CursorKind::ResizeEastWest);
         r.set_regions(vec![region(1, rect(0.0, 0.0, 200.0, 200.0)), handle]);
         r.pointer_move(Vec2::new(95.0, 45.0));
@@ -1120,7 +1120,7 @@ mod tests {
     #[test]
     fn a_portal_overlay_wins_the_cursor_over_the_ui() {
         let mut r = router();
-        let portal = HitRegion::new(2, PORTAL_LAYER, 0, rect(0.0, 0.0, 50.0, 50.0))
+        let portal = HitRegion::new(2, HitLayer::TransientPopup, 0, rect(0.0, 0.0, 50.0, 50.0))
             .with_cursor(CursorKind::Text);
         r.set_regions(vec![region(1, rect(0.0, 0.0, 200.0, 200.0)), portal]);
         r.pointer_move(Vec2::new(10.0, 10.0));
@@ -1131,8 +1131,8 @@ mod tests {
     fn a_capture_keeps_the_grabbing_cursor_over_other_regions() {
         let mut r = router();
         r.set_regions(vec![
-            HitRegion::new(1, 1, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Grab),
-            HitRegion::new(2, 1, 0, rect(200.0, 200.0, 100.0, 100.0)).with_cursor(CursorKind::Text),
+            HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Grab),
+            HitRegion::new(2, HitLayer::Flow, 0, rect(200.0, 200.0, 100.0, 100.0)).with_cursor(CursorKind::Text),
         ]);
         r.pointer_down(Vec2::new(10.0, 10.0), 0.0);
         r.pointer_move(Vec2::new(30.0, 10.0));
@@ -1151,7 +1151,7 @@ mod tests {
     fn a_text_capture_keeps_the_text_cursor_while_selecting() {
         let mut r = router();
         r.set_regions(vec![
-            HitRegion::new(1, 1, 0, rect(0.0, 0.0, 200.0, 40.0)).with_cursor(CursorKind::Text),
+            HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 200.0, 40.0)).with_cursor(CursorKind::Text),
             region(2, rect(0.0, 100.0, 100.0, 100.0)),
         ]);
         r.pointer_move(Vec2::new(20.0, 20.0));
@@ -1188,8 +1188,8 @@ mod tests {
         ] {
             let mut r = router();
             r.set_regions(vec![
-                HitRegion::new(1, 1, 10, rect(0.0, 0.0, 12.0, 120.0)).with_cursor(expected),
-                HitRegion::new(2, 1, 0, rect(100.0, 0.0, 200.0, 200.0))
+                HitRegion::new(1, HitLayer::Flow, 10, rect(0.0, 0.0, 12.0, 120.0)).with_cursor(expected),
+                HitRegion::new(2, HitLayer::Flow, 0, rect(100.0, 0.0, 200.0, 200.0))
                     .with_cursor(CursorKind::Default),
             ]);
 
@@ -1234,7 +1234,7 @@ mod tests {
     fn a_grab_capture_turns_grabbing_only_while_dragging() {
         let mut r = router();
         r.set_regions(vec![
-            HitRegion::new(1, 1, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Grab),
+            HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Grab),
         ]);
         r.pointer_move(Vec2::new(10.0, 10.0));
         assert_eq!(r.cursor(), CursorKind::Grab);
@@ -1256,8 +1256,8 @@ mod tests {
     fn a_default_capture_keeps_default_cursor_while_pressed_and_dragging() {
         let mut r = router();
         r.set_regions(vec![
-            HitRegion::new(1, 1, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Default),
-            HitRegion::new(2, 1, 0, rect(200.0, 0.0, 100.0, 100.0))
+            HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Default),
+            HitRegion::new(2, HitLayer::Flow, 0, rect(200.0, 0.0, 100.0, 100.0))
                 .with_cursor(CursorKind::Pointer),
         ]);
         r.pointer_move(Vec2::new(10.0, 10.0));
@@ -1282,7 +1282,7 @@ mod tests {
     #[test]
     fn an_undeclared_or_missing_capture_falls_back_to_default_cursor() {
         let mut r = router();
-        r.set_regions(vec![HitRegion::new(1, 1, 0, rect(0.0, 0.0, 100.0, 100.0))]);
+        r.set_regions(vec![HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0))]);
 
         r.pointer_down(Vec2::new(10.0, 10.0), 0.0);
         assert_eq!(r.cursor(), CursorKind::Default);
@@ -1293,7 +1293,7 @@ mod tests {
 
         // 捕获节点被替换移除后，缺失区域兜底仍保持 Default。
         r.set_regions(vec![
-            HitRegion::new(2, 1, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Pointer),
+            HitRegion::new(2, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Pointer),
         ]);
         assert_eq!(r.pointer().capture(), Some(1));
         assert_eq!(r.cursor(), CursorKind::Default);
@@ -1305,7 +1305,7 @@ mod tests {
         let mut r = router();
         r.set_regions(vec![
             region(1, rect(0.0, 0.0, 100.0, 100.0)),
-            HitRegion::new(2, 1, 0, rect(200.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Text),
+            HitRegion::new(2, HitLayer::Flow, 0, rect(200.0, 0.0, 100.0, 100.0)).with_cursor(CursorKind::Text),
         ]);
 
         r.pointer_down(Vec2::new(10.0, 10.0), 0.0);
@@ -1334,7 +1334,7 @@ mod tests {
         ] {
             let mut r = router();
             r.set_regions(vec![
-                HitRegion::new(1, 1, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(expected),
+                HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0)).with_cursor(expected),
             ]);
             r.pointer_down(Vec2::new(10.0, 10.0), 0.0);
             assert_eq!(r.cursor(), expected);
@@ -1407,7 +1407,7 @@ mod tests {
     fn a_click_on_a_rounded_button_ignores_the_corner() {
         let mut r = router();
         r.set_regions(vec![
-            HitRegion::new(5, 1, 0, rect(0.0, 0.0, 100.0, 100.0)).with_shape(Shape::Rounded {
+            HitRegion::new(5, HitLayer::Flow, 0, rect(0.0, 0.0, 100.0, 100.0)).with_shape(Shape::Rounded {
                 radii: [30.0; 4],
                 corner_n: 2.0,
             }),
@@ -1671,7 +1671,7 @@ mod tests {
     fn higher_layer_occludes_lower_layer_pointer_cursor_even_without_explicit_cursor() {
         let mut r = router();
         let lower_button =
-            HitRegion::new(1, 1, 0, rect(0.0, 0.0, 200.0, 200.0)).with_cursor(CursorKind::Pointer);
+            HitRegion::new(1, HitLayer::Flow, 0, rect(0.0, 0.0, 200.0, 200.0)).with_cursor(CursorKind::Pointer);
         // 高层调试遮挡区（cursor: None）覆盖低层按钮，绝不能穿透出 Pointer。
         let debug_panel_no_cursor = HitRegion::new(
             10,
@@ -1786,8 +1786,13 @@ mod tests {
         )
         .with_cursor(CursorKind::Pointer);
 
-        // 1. PORTAL_LAYER 浮层覆盖在卡片上方：跨 layer 严格阻断，绝不误亮底层卡片。
-        let portal_popup = HitRegion::new(300, PORTAL_LAYER, 2100, rect(200.0, 0.0, 200.0, 120.0));
+        // 1. 高层浮层（TransientPopup）覆盖在卡片上方：跨 layer 严格阻断，绝不误亮底层卡片。
+        let portal_popup = HitRegion::new(
+            300,
+            crate::hit::HitLayer::TransientPopup,
+            2100,
+            rect(200.0, 0.0, 200.0, 120.0),
+        );
         r.set_regions(vec![card.clone(), child.clone(), portal_popup]);
         r.pointer_move(Vec2::new(320.0, 30.0));
         assert_eq!(r.hover(), Some(300));

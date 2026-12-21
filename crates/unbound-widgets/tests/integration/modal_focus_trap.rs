@@ -108,7 +108,12 @@ fn clicking_the_scrim_never_reaches_the_background_button() {
     );
 
     let mut app = TestApp::new((1280.0, 720.0));
-    let button = HitRegion::new(BUTTON, 1, 0, Rect::new(20.0, 20.0, 200.0, 40.0));
+    let button = HitRegion::new(
+        BUTTON,
+        unbound_input::HitLayer::Flow,
+        0,
+        Rect::new(20.0, 20.0, 200.0, 40.0),
+    );
     let card = modal.output.hit.clone().expect("modal card is pickable");
     let scrim = modal.scrim.clone();
     app.install(vec![button, scrim, card], Semantics::new(1));
@@ -134,7 +139,12 @@ fn clicking_inside_the_card_targets_the_card_not_the_background() {
         ControlState::default(),
     );
     let mut app = TestApp::new((1280.0, 720.0));
-    let button = HitRegion::new(BUTTON, 1, 0, Rect::new(20.0, 20.0, 200.0, 40.0));
+    let button = HitRegion::new(
+        BUTTON,
+        unbound_input::HitLayer::Flow,
+        0,
+        Rect::new(20.0, 20.0, 200.0, 40.0),
+    );
     let card = modal.output.hit.clone().expect("modal card is pickable");
     let scrim = modal.scrim.clone();
     app.install(vec![button, scrim, card], Semantics::new(1));

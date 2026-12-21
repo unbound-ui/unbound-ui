@@ -18,7 +18,6 @@ use crate::scrollbar_track_rect_for;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 use unbound_abi::NodeFlags;
-use unbound_abi::PORTAL_Z_BASE;
 use unbound_math::Rect;
 use unbound_math::Vec2;
 use unbound_world::NodeId;
@@ -324,14 +323,45 @@ impl<A: Application> AppRuntime<A> {
             .any(|target| target.is_scrollbar_dragging(&store))
     }
 
+    /// 判断节点 `key`（或其祖先）是否显式声明 `NodeFlags::PORTAL_ROOT` 或归属活跃 `OverlayStack`。
+    pub(crate) fn is_node_explicit_portal_or_overlay(&self, key: u64) -> bool {
+        if key == 0 {
+            return false;
+        }
+        if self.overlays.stack().contains(key) {
+            return true;
+        }
+        let Some(mut cur) = self
+            .node_keys
+            .get(&key)
+            .copied()
+            .or_else(|| self.world.find_key(key))
+        else {
+            return false;
+        };
+        for _ in 0..MAX_BUBBLE_DEPTH {
+            let Some(d) = self.world.get(cur) else {
+                break;
+            };
+            if d.desc.has(NodeFlags::PORTAL_ROOT) || self.overlays.stack().contains(d.desc.key) {
+                return true;
+            }
+            if d.parent == cur {
+                break;
+            }
+            cur = d.parent;
+        }
+        false
+    }
+
     /// 判断节点 `area_id`（或其 `host_node`）是否位于 Portal / 活跃浮层子树内。
     pub(crate) fn is_scroll_area_in_portal(
         &self,
         area_id: u64,
         host_node: Option<NodeId>,
-        area_layer: u8,
+        area_layer: unbound_input::HitLayer,
     ) -> bool {
-        if area_layer == unbound_input::PORTAL_LAYER {
+        if area_layer.is_portal_blocking() {
             return true;
         }
         let start_node = host_node
@@ -345,10 +375,7 @@ impl<A: Application> AppRuntime<A> {
             let Some(d) = self.world.get(cur) else {
                 break;
             };
-            if d.desc.has(NodeFlags::PORTAL_ROOT)
-                || d.desc.z_index >= PORTAL_Z_BASE
-                || self.overlays.stack().contains(d.desc.key)
-            {
+            if d.desc.has(NodeFlags::PORTAL_ROOT) || self.overlays.stack().contains(d.desc.key) {
                 return true;
             }
             if d.parent == cur {
@@ -362,13 +389,13 @@ impl<A: Application> AppRuntime<A> {
     /// 唯一滚轮与中键自动滚动遮挡判定入口（同时支持 `area_id` 与 `host_node` 双键匹配）。
     ///
     /// 返回 `(blocked, in_portal)`：
-    /// - `blocked`: 是否被顶层 `STOP_WHEEL_BUBBLE` / 浮层边界、不透明窗口内容覆盖层或 `PORTAL_LAYER` 遮挡；
+    /// - `blocked`: 是否被顶层 `STOP_WHEEL_BUBBLE` / 浮层边界、不透明窗口内容覆盖层或阻塞型浮层遮挡；
     /// - `in_portal`: 目标滚动区是否位于 Portal / 活跃浮层子树内（用于边界处的模态滚轮隔离）。
     pub(crate) fn resolve_wheel_occlusion(
         &self,
         area_id: u64,
         host_node: Option<NodeId>,
-        area_layer: u8,
+        area_layer: unbound_input::HitLayer,
         pos: Vec2,
         exploded_wheel_resolved: bool,
     ) -> WheelOcclusion {
@@ -399,9 +426,12 @@ impl<A: Application> AppRuntime<A> {
             };
         }
         let overlay_blocks = self.window_content_overlay.blocks_workspace_wheel(pos);
+        // `PageChrome` 默认非阻塞，仅当节点显式带 `PORTAL_ROOT` 或归属 `OverlayStack` 时升级为阻塞。
         let has_portal_layer = overlay_blocks
             || self.router.regions().iter().any(|r| {
-                r.layer == unbound_input::PORTAL_LAYER
+                (r.layer.is_portal_blocking()
+                    || (r.layer == unbound_input::HitLayer::PageChrome
+                        && self.is_node_explicit_portal_or_overlay(r.node)))
                     && r.bounds.contains_point(pos)
                     && !self.is_node_in_non_blocking_overlay(r.node)
             });
@@ -411,7 +441,18 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 判断目标 `ScrollableArea` 在 `pos` 处是否被覆盖层或 `PORTAL_LAYER` 浮层遮挡。
+    /// 判断目标滚动区域或虚拟视口在 `pos` 处是否被阻断型覆盖层或阻塞型浮层遮挡。
+    pub(crate) fn is_scroll_target_blocked_by_overlay(
+        &self,
+        area_id: u64,
+        area_layer: unbound_input::HitLayer,
+        pos: Vec2,
+    ) -> bool {
+        self.resolve_wheel_occlusion(area_id, None, area_layer, pos, false)
+            .blocked
+    }
+
+    /// 判断目标 `ScrollableArea` 在 `pos` 处是否被覆盖层或阻塞型浮层遮挡。
     pub(crate) fn is_scroll_area_blocked_by_overlay(
         &self,
         area: &unbound_widgets::ScrollableArea,

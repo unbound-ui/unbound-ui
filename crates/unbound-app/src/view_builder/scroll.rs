@@ -192,7 +192,7 @@ impl<'a> ViewBuilder<'a> {
         if area.layer == unbound_widgets::scroll::SCROLL_LAYER
             && crate::layout_pending::ZResolver::is_portal(self.z_base)
         {
-            area.layer = unbound_input::PORTAL_LAYER;
+            area.layer = unbound_input::HitLayer::from_z(self.z_base);
         }
         if area.z == 0 {
             area.z = crate::layout_pending::ZResolver::resolve_scrollbar(self.z_base);

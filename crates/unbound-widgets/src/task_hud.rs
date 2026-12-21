@@ -28,7 +28,7 @@ use crate::primitive::{glyphs as emit_glyphs, surface};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::{ControlState, OverlaySurface, WidgetOutput};
 
-const LAYER: u8 = 1;
+const LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
 const TASK_HUD_CONTENT_CLIP_IDX: u32 = 0;
 const TASK_HUD_ACTION_ICON_SIZE: f32 = 12.0;
 

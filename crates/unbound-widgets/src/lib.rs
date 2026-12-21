@@ -2427,7 +2427,7 @@ mod tests {
         let mut router = Router::new(PointerConfig::default());
         router.set_regions(vec![HitRegion::new(
             node,
-            1,
+            unbound_input::HitLayer::Flow,
             0,
             Rect::new(0.0, 0.0, 100.0, 100.0),
         )]);

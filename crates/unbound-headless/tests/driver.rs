@@ -5,7 +5,7 @@ use accesskit::Role;
 use unbound_a11y::{A11yNode, Semantics};
 use unbound_headless::driver::{DEFAULT_ROOT, TestApp};
 use unbound_headless::{FrameBuilder, NodeKind};
-use unbound_input::{HitRegion, PointerEvent};
+use unbound_input::{HitLayer, HitRegion, PointerEvent};
 use unbound_math::{Rect, Vec2};
 
 fn target_rect() -> Rect {
@@ -13,7 +13,7 @@ fn target_rect() -> Rect {
 }
 
 fn target_region() -> HitRegion {
-    HitRegion::new(7, 1, 0, target_rect())
+    HitRegion::new(7, HitLayer::Flow, 0, target_rect())
 }
 
 /// 与 [`target_region`] 匹配的语义树。

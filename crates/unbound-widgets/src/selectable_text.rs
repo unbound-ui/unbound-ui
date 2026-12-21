@@ -670,7 +670,7 @@ impl SelectableTextDesc {
             line_height: 0.0,
             align_x: AlignX::Left,
             align_y: AlignY::Top,
-            z: u16::from(CONTROL_LAYER),
+            z: u16::from(CONTROL_LAYER.as_u8()),
             label: None,
         }
     }

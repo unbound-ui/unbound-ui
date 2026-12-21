@@ -23,7 +23,7 @@ use unbound_gpu::data::{
     ExternalTextureFilter, GpuPayload, ImageChannelMask, PrimType, SubElement,
 };
 use unbound_icons::{IconRenderOptions, IconSource};
-use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
+use unbound_input::{CursorKind, HitLayer, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
@@ -1199,7 +1199,7 @@ pub fn emit_tab_hover_preview_card(
     // 非阻断浮层命中热区：仅用于 Interactive Bridge 指针悬停保活，不抢焦点。
     overlay
         .hits
-        .push(HitRegion::new(node, PORTAL_LAYER, 0, rect).with_cursor(CursorKind::Default));
+        .push(HitRegion::new(node, HitLayer::TopMost, 0, rect).with_cursor(CursorKind::Default));
     let a11y_label = if desc.title.is_empty() {
         "Tab preview".to_string()
     } else {

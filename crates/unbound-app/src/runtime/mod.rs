@@ -176,7 +176,6 @@ use unbound_a11y::SemanticRegionSpace;
 use unbound_abi::Edges;
 use unbound_abi::LayerTier;
 use unbound_abi::NodeFlags;
-use unbound_abi::PORTAL_Z_BASE;
 use unbound_abi::RawNodeDesc;
 use unbound_anim::MotionPolicy;
 use unbound_gpu::VideoUploadTier;
@@ -8306,7 +8305,7 @@ impl<A: Application> AppRuntime<A> {
             .collector
             .primitives
             .iter()
-            .filter(|p| p.depth_u16() < PORTAL_Z_BASE as u16)
+            .filter(|p| unbound_abi::LayerTier::classify(p.depth_u16()) == unbound_abi::LayerTier::Flow)
             .count();
         self.window_content_overlay
             .set_last_frame_workspace_primitives(workspace_primitives);

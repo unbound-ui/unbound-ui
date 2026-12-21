@@ -26,7 +26,7 @@ use crate::primitive::surface;
 use crate::{ControlState, PointerPhase, SceneCollector, WidgetDesc, WidgetOutput};
 
 /// 滚动视图所在的界面层。
-pub const SCROLL_LAYER: u8 = 1;
+pub const SCROLL_LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
 /// 滚动条占据的带宽（逻辑像素）。
 ///
 /// WinUI 3 的 `ScrollBarSize` = 12：它既是滚动条的命中带宽度，
@@ -334,7 +334,7 @@ pub struct ScrollableArea {
     /// 叠加滚动条合成层级（绘制于视口内容之上）。
     pub z: u16,
     /// 叠加滚动条命中层（默认 `SCROLL_LAYER`）。
-    pub layer: u8,
+    pub layer: unbound_input::HitLayer,
     /// 可选外层裁剪节点索引（`CLIP_NONE` 表示不额外裁剪）。
     pub clip_idx: u32,
     /// 是否由运行时自动合成叠加滚动条图元与热区（离线路径已自行发射滚动条的控件设为 `false`）。
@@ -483,7 +483,7 @@ impl ScrollableArea {
 
     /// 设置命中层。
     #[must_use]
-    pub const fn with_layer(mut self, layer: u8) -> Self {
+    pub const fn with_layer(mut self, layer: unbound_input::HitLayer) -> Self {
         self.layer = layer;
         self
     }
@@ -597,7 +597,7 @@ pub struct ScrollBarDesc {
     /// 绘制顺序键（展开态轨道胶囊位于 `z`，滑块位于 `z + 1`）。
     pub z: u16,
     /// 命中层（默认 [`SCROLL_LAYER`]）。
-    pub layer: u8,
+    pub layer: unbound_input::HitLayer,
     /// 滚动条占据的命中带宽（逻辑像素，默认 [`SCROLLBAR_WIDTH`] = 12）。
     pub width: f32,
     /// 静止（收起）态滑块可见厚度（逻辑像素，默认 [`SCROLLBAR_THUMB_IDLE_WIDTH`] = 2）。
@@ -1036,7 +1036,7 @@ struct ScrollbarVisualParams {
     idle_thumb_thickness: f32,
     expanded_thumb_thickness: f32,
     z: u16,
-    layer: u8,
+    layer: unbound_input::HitLayer,
     opacity_override: Option<f32>,
 }
 
@@ -1371,7 +1371,7 @@ pub struct LogicalScrollBarDesc {
     /// 绘制顺序键（展开态轨道胶囊位于 `z`，滑块位于 `z + 1`）。
     pub z: u16,
     /// 命中层（默认 [`SCROLL_LAYER`]）。
-    pub layer: u8,
+    pub layer: unbound_input::HitLayer,
     /// 滚动条占据的命中带宽（逻辑像素，默认 [`SCROLLBAR_WIDTH`] = 12）。
     pub width: f32,
     /// 静止（收起）态滑块可见厚度（逻辑像素，默认 [`SCROLLBAR_THUMB_IDLE_WIDTH`] = 2）。
