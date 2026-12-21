@@ -119,6 +119,16 @@ pub struct AppContext {
     pub preset: unbound_theme::ProductPreset,
     /// 当前 OKLCH 品牌强调色预设（共 10 套）。
     pub accent: unbound_theme::AccentBrand,
+    /// 可选应用级成对自定义调色板（优先级高于 `preset` / `accent`，缺失高对比度时强制回退框架内置高对比度）。
+    pub(crate) custom_palettes: Option<unbound_theme::CustomPaletteSet>,
+    /// 自定义调色板变更的单调递增修订号（每次设置/更新/清除均递增，用于驱动 `ThemeTransitionDriver::sync_palette`）。
+    pub(crate) custom_palette_revision: u64,
+    /// 自定义调色板激活期间暂存的框架产品预设变更（清除自定义调色板后自动恢复生效）。
+    pub(crate) stashed_preset: Option<unbound_theme::ProductPreset>,
+    /// 自定义调色板激活期间暂存的框架品牌强调色变更（清除自定义调色板后自动恢复生效）。
+    pub(crate) stashed_accent: Option<unbound_theme::AccentBrand>,
+    /// 可选应用级扁平控件样式默认表（稳态帧零分配，默认 `None` 完全回退 Fluent 2 常量）。
+    pub(crate) widget_style_defaults: Option<Arc<unbound_widgets::WidgetStyleDefaults>>,
     /// 可选操作系统主题强调色覆盖（显式覆盖色，优先于系统跟随色）。
     pub system_accent: Option<unbound_math::Color>,
     /// 操作系统最新强调色内存快照（由 OS 事件实时刷新，热路径零注册表/IPC 轮询）。

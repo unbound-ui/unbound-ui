@@ -93,6 +93,8 @@ pub struct RadioDesc {
     pub gap: f32,
     /// 绘制顺序键。
     pub z: u16,
+    /// 控件级稀疏样式覆写补丁（最高优先级）。
+    pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl RadioDesc {
@@ -106,7 +108,15 @@ impl RadioDesc {
             size: RADIO_SIZE,
             gap: RADIO_GAP,
             z: 700,
+            style_patch: crate::style_patch::StylePatch::EMPTY,
         }
+    }
+
+    /// 设置控件级稀疏样式覆写补丁。
+    #[must_use]
+    pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
+        self.style_patch = patch;
+        self
     }
 
     /// 更改所在矩形。
@@ -255,32 +265,75 @@ pub fn emit_radio(
     label: &[GlyphQuad],
     tokens: RadioTokens,
 ) -> WidgetOutput {
+    emit_radio_with_defaults(node, desc, state, label, tokens, None)
+}
+
+/// 输出单选按钮并应用 4 级确定性样式优先级（局部 `StylePatch` > 应用级默认表 > Fluent 常量）。
+#[must_use]
+pub fn emit_radio_with_defaults(
+    node: u64,
+    desc: &RadioDesc,
+    state: ControlState,
+    label: &[GlyphQuad],
+    tokens: RadioTokens,
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
+) -> WidgetOutput {
+    let patch = crate::style_patch::resolve_patch_with_defaults(
+        desc.style_patch,
+        style_defaults,
+        crate::style_patch::WidgetStyleKind::Radio,
+    );
+    let tokens = RadioTokens {
+        circle: patch.bg.unwrap_or(tokens.circle),
+        border: patch.border.unwrap_or(tokens.border),
+        border_selected: patch
+            .border_selected
+            .or(patch.accent)
+            .unwrap_or(tokens.border_selected),
+        dot: patch.thumb.or(patch.accent).unwrap_or(tokens.dot),
+        circle_disabled: patch.bg_disabled.unwrap_or(tokens.circle_disabled),
+        border_disabled: patch.border_disabled.unwrap_or(tokens.border_disabled),
+        dot_disabled: patch.thumb_disabled.unwrap_or(tokens.dot_disabled),
+        label: patch.fg.unwrap_or(tokens.label),
+        label_hover: patch.fg_hover.unwrap_or(tokens.label_hover),
+        label_disabled: patch.fg_disabled.unwrap_or(tokens.label_disabled),
+        focus_ring: patch.focus_ring.unwrap_or(tokens.focus_ring),
+    };
+    let circle_size = patch.size.unwrap_or(desc.size);
+    let stroke_width = patch.border_width.unwrap_or(RADIO_STROKE);
     let mut primitives = Vec::with_capacity(4 + label.len());
     let mut payloads = Vec::with_capacity(label.len());
     let z = desc.z;
-    let circle = desc.circle_rect();
+    let circle = Rect::new(
+        desc.rect.origin.x,
+        desc.rect.origin.y + (desc.rect.size.y - circle_size) * 0.5,
+        circle_size,
+        circle_size,
+    );
 
-    primitives.push(outlined(
-        circle,
-        desc.size * 0.5,
-        if state.disabled {
-            tokens.circle_disabled
-        } else {
-            tokens.circle
-        },
-        if state.disabled {
-            tokens.border_disabled
-        } else if desc.selected {
-            tokens.border_selected
-        } else {
-            tokens.border
-        },
-        // RadioButtonBorderThemeThickness = 1（各状态一致）。
-        RADIO_STROKE,
-        0.0,
-        z,
-    )
-    .with_corner_exempt());
+    primitives.push(
+        outlined(
+            circle,
+            patch.radius.unwrap_or(circle_size * 0.5),
+            if state.disabled {
+                tokens.circle_disabled
+            } else {
+                tokens.circle
+            },
+            if state.disabled {
+                tokens.border_disabled
+            } else if desc.selected {
+                tokens.border_selected
+            } else {
+                tokens.border
+            },
+            // RadioButtonBorderThemeThickness = 1（各状态一致）。
+            stroke_width,
+            0.0,
+            z,
+        )
+        .with_corner_exempt(),
+    );
 
     // 中心圆点：居中的较小圆形。
     if desc.selected {
@@ -290,17 +343,19 @@ pub fn emit_radio(
             PointerPhase::Hovered => RADIO_DOT_HOVER,
             PointerPhase::Idle => RADIO_DOT,
         };
-        primitives.push(surface(
-            circle.inflate(-(circle.size.x - dot_size) * 0.5),
-            dot_size * 0.5,
-            if state.disabled {
-                tokens.dot_disabled
-            } else {
-                tokens.dot
-            },
-            z,
-        )
-        .with_corner_exempt());
+        primitives.push(
+            surface(
+                circle.inflate(-(circle.size.x - dot_size) * 0.5),
+                dot_size * 0.5,
+                if state.disabled {
+                    tokens.dot_disabled
+                } else {
+                    tokens.dot
+                },
+                z,
+            )
+            .with_corner_exempt(),
+        );
     }
 
     let label_color = if state.disabled {

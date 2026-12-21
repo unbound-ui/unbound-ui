@@ -15,7 +15,9 @@ use unbound_text::selection::merge_line_rects;
 use unbound_theme::Token;
 
 use crate::copy_button::NoticeCopyState;
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
+use crate::ergonomics::{
+    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome,
+};
 use crate::primitive::{glyphs as emit_glyphs, instance};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
@@ -102,8 +104,7 @@ impl ReadOnlyTextSelection {
     pub fn select_all(&mut self, text: &str) -> bool {
         let target_anchor = 0;
         let target_focus = text.len();
-        let changed =
-            self.anchor != target_anchor || self.focus != target_focus || self.dragging;
+        let changed = self.anchor != target_anchor || self.focus != target_focus || self.dragging;
         self.anchor = target_anchor;
         self.focus = target_focus;
         self.dragging = false;
@@ -116,8 +117,7 @@ impl ReadOnlyTextSelection {
             return self.clear();
         }
         let range = word_range_at(text, byte_idx);
-        let changed =
-            self.anchor != range.start || self.focus != range.end || self.dragging;
+        let changed = self.anchor != range.start || self.focus != range.end || self.dragging;
         self.anchor = range.start;
         self.focus = range.end;
         self.dragging = false;
@@ -132,8 +132,7 @@ impl ReadOnlyTextSelection {
         } else {
             idx
         };
-        let changed =
-            self.anchor != next_anchor || self.focus != idx || !self.dragging;
+        let changed = self.anchor != next_anchor || self.focus != idx || !self.dragging;
         self.anchor = next_anchor;
         self.focus = idx;
         self.dragging = true;
@@ -407,9 +406,7 @@ pub fn selection_line_rects(
         let start_dx = if prefix.is_empty() {
             0.0
         } else {
-            text_ctx
-                .measure_line(prefix, line.font_size, line.weight)
-                .x
+            text_ctx.measure_line(prefix, line.font_size, line.weight).x
         };
         let sel_w = text_ctx
             .measure_line(selected, line.font_size, line.weight)
@@ -472,9 +469,7 @@ pub fn inject_selection_highlights(
         .iter()
         .position(|p| p.prim_type() == PrimType::Glyph)
         .unwrap_or(output.primitives.len());
-    output
-        .primitives
-        .splice(glyph_pos..glyph_pos, highlights);
+    output.primitives.splice(glyph_pos..glyph_pos, highlights);
 }
 
 /// 为提示家族共享执行的划词交互规约器（拖选、双击选词、三击全选、`Ctrl+C`、`Ctrl+A`、`Escape`）。
@@ -639,7 +634,7 @@ pub struct SelectableTextDesc {
     pub weight: u16,
     /// 文本前景色令牌（默认 [`Token::TEXT_PRIMARY`]）。
     pub color: Token,
-    /// 选区高亮填充色令牌（默认 [`Token::ACCENT_SOFT`]）。
+    /// 选区高亮填充色令牌（默认 [`Token::SELECTION`]）。
     pub selection_color: Token,
     /// 选区高亮圆角半径（默认 [`SELECTABLE_TEXT_HIGHLIGHT_RADIUS`]）。
     pub selection_radius: f32,
@@ -665,7 +660,7 @@ impl SelectableTextDesc {
             font_size: 13.0,
             weight: 400,
             color: Token::TEXT_PRIMARY,
-            selection_color: Token::ACCENT_SOFT,
+            selection_color: Token::SELECTION,
             selection_radius: SELECTABLE_TEXT_HIGHLIGHT_RADIUS,
             line_height: 0.0,
             align_x: AlignX::Left,
@@ -1003,8 +998,8 @@ impl UiWidget for SelectableTextDesc {
                     state.selection_mut().update_drag(&self.text, idx)
                 }
                 WidgetInputEvent::PointerUp { .. } | WidgetInputEvent::PointerCancel => {
-            state.selection_mut().end_drag()
-        }
+                    state.selection_mut().end_drag()
+                }
                 WidgetInputEvent::Command { id, .. } => match id.as_str() {
                     unbound_input::commands::builtin_commands::TEXT_SELECT_ALL => {
                         state.select_all()
@@ -1071,29 +1066,37 @@ mod tests {
         // 双击第一行第二个词 `beta_two` 中部。
         let click_x = 8.0 * (desc.font_size * 0.56).max(6.0);
         let click_y = lines[0].rect.center().y;
-        assert!(desc.reduce(
-            &mut state,
-            rect,
-            &WidgetInputEvent::PointerDown {
-                button: unbound_input::PointerButton::Left,
-                pos: Vec2::new(click_x, click_y),
-                click_count: 2,
-                shift: false,
-            }, &crate::WidgetReduceCtx::default()
-        ).is_consumed());
+        assert!(
+            desc.reduce(
+                &mut state,
+                rect,
+                &WidgetInputEvent::PointerDown {
+                    button: unbound_input::PointerButton::Left,
+                    pos: Vec2::new(click_x, click_y),
+                    click_count: 2,
+                    shift: false,
+                },
+                &crate::WidgetReduceCtx::default()
+            )
+            .is_consumed()
+        );
         assert_eq!(state.selected_text(), Some("beta_two"));
 
         // 三击全选跨行完整文本。
-        assert!(desc.reduce(
-            &mut state,
-            rect,
-            &WidgetInputEvent::PointerDown {
-                button: unbound_input::PointerButton::Left,
-                pos: Vec2::new(click_x, click_y),
-                click_count: 3,
-                shift: false,
-            }, &crate::WidgetReduceCtx::default()
-        ).is_consumed());
+        assert!(
+            desc.reduce(
+                &mut state,
+                rect,
+                &WidgetInputEvent::PointerDown {
+                    button: unbound_input::PointerButton::Left,
+                    pos: Vec2::new(click_x, click_y),
+                    click_count: 3,
+                    shift: false,
+                },
+                &crate::WidgetReduceCtx::default()
+            )
+            .is_consumed()
+        );
         assert_eq!(state.selected_text(), Some("alpha beta_two\ngamma delta"));
     }
 
@@ -1104,17 +1107,35 @@ mod tests {
         let mut state = desc.initial_state();
 
         let cmd_select_all = WidgetInputEvent::Command {
-            id: unbound_input::CommandId::new(unbound_input::commands::builtin_commands::TEXT_SELECT_ALL),
+            id: unbound_input::CommandId::new(
+                unbound_input::commands::builtin_commands::TEXT_SELECT_ALL,
+            ),
             phase: unbound_input::TriggerPhase::Press,
         };
-        assert!(desc.reduce(&mut state, rect, &cmd_select_all, &crate::WidgetReduceCtx::default()).is_consumed());
+        assert!(
+            desc.reduce(
+                &mut state,
+                rect,
+                &cmd_select_all,
+                &crate::WidgetReduceCtx::default()
+            )
+            .is_consumed()
+        );
         assert_eq!(state.selected_text(), Some("Sync complete"));
 
         let cmd_copy = WidgetInputEvent::Command {
             id: unbound_input::CommandId::new(unbound_input::commands::builtin_commands::TEXT_COPY),
             phase: unbound_input::TriggerPhase::Press,
         };
-        assert!(desc.reduce(&mut state, rect, &cmd_copy, &crate::WidgetReduceCtx::default()).is_consumed());
+        assert!(
+            desc.reduce(
+                &mut state,
+                rect,
+                &cmd_copy,
+                &crate::WidgetReduceCtx::default()
+            )
+            .is_consumed()
+        );
         assert_eq!(
             state.take_pending_clipboard_copy().as_deref(),
             Some("Sync complete")
@@ -1127,7 +1148,7 @@ mod tests {
             Rect::new(16.0, 10.0, 180.0, 18.0),
             Rect::new(16.0, 28.0, 180.0, 18.0),
         ];
-        let merged = build_selection_highlights(&same_span, 3.0, Token::ACCENT_SOFT, 10, 1.0);
+        let merged = build_selection_highlights(&same_span, 3.0, Token::SELECTION, 10, 1.0);
         // 等宽相邻两行应由 merge_line_rects 合并为单个连续圆角高亮块。
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].prim_type(), PrimType::RoundedRect);
@@ -1137,7 +1158,15 @@ mod tests {
             Rect::new(16.0, 10.0, 180.0, 18.0),
             Rect::new(16.0, 28.0, 120.0, 18.0),
         ];
-        let split = build_selection_highlights(&ragged, 3.0, Token::ACCENT_SOFT, 10, 1.0);
+        let split = build_selection_highlights(&ragged, 3.0, Token::SELECTION, 10, 1.0);
         assert_eq!(split.len(), 2);
+    }
+
+    #[test]
+    fn default_selection_color_is_token_selection() {
+        let desc = SelectableTextDesc::new(Rect::new(0.0, 0.0, 120.0, 24.0), "Hello");
+        assert_eq!(desc.selection_color, Token::SELECTION);
+        let auto = SelectableTextDesc::text("Hello");
+        assert_eq!(auto.selection_color, Token::SELECTION);
     }
 }

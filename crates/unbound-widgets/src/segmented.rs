@@ -111,6 +111,8 @@ pub struct SegmentedDesc {
     pub disabled_mask: u64,
     /// 绘制顺序键。
     pub z: u16,
+    /// 控件级稀疏样式覆写补丁（最高优先级）。
+    pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl SegmentedDesc {
@@ -125,7 +127,15 @@ impl SegmentedDesc {
             item_widths: None,
             disabled_mask: 0,
             z: 700,
+            style_patch: crate::style_patch::StylePatch::EMPTY,
         }
+    }
+
+    /// 设置控件级稀疏样式覆写补丁。
+    #[must_use]
+    pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
+        self.style_patch = patch;
+        self
     }
 
     /// 与 WinUI 3 WCT `Segmented` 对齐的默认样例描述符（3 项 `["Day", "Week", "Month"]`，默认选中 `0`）。
@@ -522,7 +532,18 @@ pub fn emit_segmented_segment(
 /// 整体发射分段单选条图元（不含文本字形塑形），在 24 态下维持恒定图元数。
 #[must_use]
 pub fn emit_segmented(node: u64, desc: &SegmentedDesc, state: ControlState) -> WidgetOutput {
-    emit_segmented_with_shaper(node, desc, state, |_, _, _| Vec::new())
+    emit_segmented_with_defaults(node, desc, state, None)
+}
+
+/// 整体发射分段单选条图元并应用 4 级确定性样式优先级（局部 `StylePatch` > 应用级默认表 > Fluent 常量）。
+#[must_use]
+pub fn emit_segmented_with_defaults(
+    node: u64,
+    desc: &SegmentedDesc,
+    state: ControlState,
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
+) -> WidgetOutput {
+    emit_segmented_with_shaper_and_defaults(node, desc, state, |_, _, _| Vec::new(), style_defaults)
 }
 
 /// 整体发射分段单选条图元，并通过外部字形塑形回调绘制所有槽位标签。
@@ -531,28 +552,64 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
     desc: &SegmentedDesc,
     state: ControlState,
-    mut shape: F,
+    shape: F,
 ) -> WidgetOutput {
+    emit_segmented_with_shaper_and_defaults(node, desc, state, shape, None)
+}
+
+/// 整体发射分段单选条图元，支持外部字形塑形回调与 4 级确定性样式优先级。
+#[must_use]
+pub fn emit_segmented_with_shaper_and_defaults<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
+    node: u64,
+    desc: &SegmentedDesc,
+    state: ControlState,
+    mut shape: F,
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
+) -> WidgetOutput {
+    let patch = crate::style_patch::resolve_patch_with_defaults(
+        desc.style_patch,
+        style_defaults,
+        crate::style_patch::WidgetStyleKind::Segmented,
+    );
     let base_z = desc.z;
     let disabled = state.disabled;
     let hovered = !disabled && state.phase == PointerPhase::Hovered;
     let pressed = !disabled && state.phase == PointerPhase::Pressed;
-    let tokens = SegmentedTokens::standard();
+    let base_tokens = SegmentedTokens::standard();
+    let tokens = SegmentedTokens {
+        frame: patch.bg.unwrap_or(base_tokens.frame),
+        selected: patch
+            .bg_checked
+            .or(patch.accent)
+            .unwrap_or(base_tokens.selected),
+        selected_border: patch.border_selected.unwrap_or(base_tokens.selected_border),
+        hover: patch.bg_hover.unwrap_or(base_tokens.hover),
+        label_selected: patch.fg.unwrap_or(base_tokens.label_selected),
+        label: patch.fg.unwrap_or(base_tokens.label),
+        focus_ring: patch.focus_ring.unwrap_or(base_tokens.focus_ring),
+    };
 
     let frame_bg = if disabled {
-        Token::CONTROL_DISABLED_BG
+        patch.bg_disabled.unwrap_or(Token::CONTROL_DISABLED_BG)
     } else {
         tokens.frame
     };
     let frame_border = if disabled {
-        Token::CONTROL_DISABLED_BORDER
+        patch
+            .border_disabled
+            .unwrap_or(Token::CONTROL_DISABLED_BORDER)
     } else if state.selected {
-        Token::PRIMARY
+        patch
+            .border_selected
+            .or(patch.accent)
+            .unwrap_or(Token::PRIMARY)
     } else if hovered || pressed {
-        Token::INPUT_BORDER_HOVER
+        patch.border_hover.unwrap_or(Token::INPUT_BORDER_HOVER)
     } else {
-        Token::CONTROL_STROKE
+        patch.border.unwrap_or(Token::CONTROL_STROKE)
     };
+    let frame_radius = patch.radius.unwrap_or(SEGMENTED_FRAME_RADIUS);
+    let border_width = patch.border_width.unwrap_or(1.0);
 
     let count = desc.count();
     let active_index = desc.selected.min(count.saturating_sub(1));
@@ -563,10 +620,10 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
 
     primitives.push(outlined(
         desc.rect,
-        SEGMENTED_FRAME_RADIUS,
+        frame_radius,
         frame_bg,
         frame_border,
-        1.0,
+        border_width,
         0.0,
         base_z,
     ));
@@ -713,7 +770,8 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
             .disabled(slot_disabled)
             .selected(index == active_index)
             .with_position_in_set(index + 1, count);
-        out.sub_a11y.push((segmented_item_node(node, index), item_a11y));
+        out.sub_a11y
+            .push((segmented_item_node(node, index), item_a11y));
     }
     emit_segmented_focus_scope(&mut out, node, desc, disabled);
     out
@@ -938,7 +996,8 @@ pub fn shape_and_emit_segmented(
             .disabled(slot_disabled)
             .selected(index == active_index)
             .with_position_in_set(index + 1, count);
-        out.sub_a11y.push((segmented_item_node(node, index), item_a11y));
+        out.sub_a11y
+            .push((segmented_item_node(node, index), item_a11y));
     }
     emit_segmented_focus_scope(&mut out, node, desc, disabled);
     out
@@ -1471,7 +1530,10 @@ mod tests {
                 if is_large_fill {
                     assert_ne!(prim.fill_token_or_uv, u32::from(Token::PRIMARY.raw()));
                     assert_ne!(prim.fill_token_or_uv, u32::from(Token::PRIMARY_HOVER.raw()));
-                    assert_ne!(prim.fill_token_or_uv, u32::from(Token::PRIMARY_PRESSED.raw()));
+                    assert_ne!(
+                        prim.fill_token_or_uv,
+                        u32::from(Token::PRIMARY_PRESSED.raw())
+                    );
                 }
             }
             // 底部 2px 指示条保持 Token::PRIMARY。

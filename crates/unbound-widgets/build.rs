@@ -35,6 +35,7 @@ fn main() {
         "canonical",
         "catalog",
         "column_header_bar",
+        "control_behavior",
         "dag_table",
         "diff",
         "docking_overlay",
@@ -65,6 +66,7 @@ fn main() {
         "snapshot",
         "soft_wrap",
         "splitter_bar",
+        "style_patch",
         "surface_chrome",
         "surface_fill",
         "tab_actions_flyout",
@@ -186,7 +188,10 @@ fn main() {
                     .take_while(|c| c.is_alphanumeric() || *c == '_')
                     .collect();
                 let ident = format!("emit_{suffix}");
-                if !catalog_rs.contains(&ident) {
+                if !ident.ends_with("_with_defaults")
+                    && !ident.ends_with("_with_shaper_and_defaults")
+                    && !catalog_rs.contains(&ident)
+                {
                     panic!(
                         "Compile error: emitter function `{ident}` in `src/{file_name}` is never called in `catalog::emit_widget`!"
                     );

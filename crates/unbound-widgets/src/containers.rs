@@ -4,16 +4,16 @@
 //! Stack 是一组共享同一矩形且深度键递增的子节点列表。保持无状态意味着容器可
 //! 直接根据布局重新计算，无需经过事件循环往返。
 
-use unbound_abi::desc::NodeFlags;
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_abi::desc::NodeFlags;
 use unbound_gpu::data::{GpuPayload, PrimType, SubElement};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
+use crate::WidgetOutput;
 use crate::primitive::{instance, outlined, surface};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
-use crate::WidgetOutput;
 
 /// 卡片可使用的海拔层级。
 pub const CARD_ELEVATIONS: [f32; 5] = [0.0, 2.0, 6.0, 12.0, 20.0];
@@ -53,6 +53,8 @@ pub struct CardDesc {
     pub z: u16,
     /// 可选局部表面材质覆写逃生舱（ADR-0085）。
     pub surface_override: Option<SurfaceOverride>,
+    /// 控件级稀疏样式覆写补丁（最高优先级）。
+    pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl Default for CardDesc {
@@ -73,7 +75,15 @@ impl CardDesc {
             footer_height: None,
             z: 100,
             surface_override: None,
+            style_patch: crate::style_patch::StylePatch::EMPTY,
         }
+    }
+
+    /// 设置控件级稀疏样式覆写补丁。
+    #[must_use]
+    pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
+        self.style_patch = patch;
+        self
     }
 
     /// 设置卡片海拔阴影。
@@ -183,10 +193,34 @@ impl CardTokens {
 /// 发射卡片表面、边框、条带与分隔线。
 #[must_use]
 pub fn emit_card(desc: &CardDesc, tokens: CardTokens) -> WidgetOutput {
+    emit_card_with_defaults(desc, tokens, None)
+}
+
+/// 发射卡片并应用 4 级确定性样式优先级（局部 `StylePatch` > 应用级默认表 > Fluent 常量）。
+#[must_use]
+pub fn emit_card_with_defaults(
+    desc: &CardDesc,
+    tokens: CardTokens,
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
+) -> WidgetOutput {
+    let patch = crate::style_patch::resolve_patch_with_defaults(
+        desc.style_patch,
+        style_defaults,
+        crate::style_patch::WidgetStyleKind::Card,
+    );
+    let tokens = CardTokens {
+        surface: patch.bg.unwrap_or(tokens.surface),
+        border: patch.border.unwrap_or(tokens.border),
+        header: patch.bg_hover.unwrap_or(tokens.header),
+        footer: patch.bg_hover.unwrap_or(tokens.footer),
+        divider: patch.border_disabled.unwrap_or(tokens.divider),
+    };
+    let radius = patch.radius.unwrap_or(desc.radius);
+    let border_width = patch.border_width.unwrap_or(CARD_BORDER_WIDTH);
     let mut chrome = SurfaceChrome::card(desc.rect, desc.z)
-        .with_radius(desc.radius)
+        .with_radius(radius)
         .with_shadow(desc.shadow())
-        .with_border_width(CARD_BORDER_WIDTH)
+        .with_border_width(border_width)
         .with_override_opt(desc.surface_override);
     if tokens.surface != Token::CARD_BG {
         chrome = chrome.with_fill_token(tokens.surface);
@@ -198,7 +232,7 @@ pub fn emit_card(desc: &CardDesc, tokens: CardTokens) -> WidgetOutput {
     if let Some(header) = desc.header_rect() {
         primitives.push(outlined(
             header,
-            desc.radius,
+            radius,
             tokens.header,
             Token::NONE,
             0.0,
@@ -214,7 +248,7 @@ pub fn emit_card(desc: &CardDesc, tokens: CardTokens) -> WidgetOutput {
     if let Some(footer) = desc.footer_rect() {
         primitives.push(outlined(
             footer,
-            desc.radius,
+            radius,
             tokens.footer,
             Token::NONE,
             0.0,

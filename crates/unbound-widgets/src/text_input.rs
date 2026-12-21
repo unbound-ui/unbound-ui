@@ -260,6 +260,8 @@ pub struct TextInputDesc {
     pub borderless: bool,
     /// 是否在存在校验错误或警告时于输入框尾部内嵌单色状态图标（严守 ADR-0078，零布局偏移）。
     pub show_validation_icon: bool,
+    /// 控件级稀疏样式覆写补丁（最高优先级）。
+    pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl TextInputDesc {
@@ -286,7 +288,15 @@ impl TextInputDesc {
             text_align: AlignX::Left,
             borderless: false,
             show_validation_icon: false,
+            style_patch: crate::style_patch::StylePatch::EMPTY,
         }
+    }
+
+    /// 设置控件级稀疏样式覆写补丁。
+    #[must_use]
+    pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
+        self.style_patch = patch;
+        self
     }
 
     /// 设置文本水平对齐方式。
@@ -471,9 +481,7 @@ impl TextInputDesc {
     /// 结合当前文本非空态与禁用态计算尾部单色校验状态图标矩形。
     #[must_use]
     pub fn validation_icon_rect_for(&self, has_text: bool, disabled: bool) -> Option<Rect> {
-        if !self.show_validation_icon
-            || self.validation == ValidationState::None
-            || self.borderless
+        if !self.show_validation_icon || self.validation == ValidationState::None || self.borderless
         {
             return None;
         }
@@ -1386,8 +1394,29 @@ pub fn emit_text_input(
     visual: &TextInputVisual,
     glyphs: &mut [GlyphQuad],
 ) -> WidgetOutput {
+    emit_text_input_with_defaults(node, desc, state, edit, visual, glyphs, None)
+}
+
+/// 纯输出器，应用 4 级确定性样式优先级（局部 `StylePatch` > 应用级默认表 > Fluent 常量）。
+#[must_use]
+pub fn emit_text_input_with_defaults(
+    node: u64,
+    desc: &TextInputDesc,
+    state: ControlState,
+    edit: &TextEditState,
+    visual: &TextInputVisual,
+    glyphs: &mut [GlyphQuad],
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
+) -> WidgetOutput {
+    let patch = crate::style_patch::resolve_patch_with_defaults(
+        desc.style_patch,
+        style_defaults,
+        crate::style_patch::WidgetStyleKind::TextInput,
+    );
     let rect = desc.rect;
-    let radii = [desc.radius; 4];
+    let effective_radius = patch.radius.unwrap_or(desc.radius);
+    let radii = [effective_radius; 4];
+    let border_width = patch.border_width.unwrap_or(1.0);
     let z = desc.z;
     let mut primitives = Vec::with_capacity(5 + glyphs.len());
     let mut payloads = Vec::with_capacity(glyphs.len());
@@ -1397,11 +1426,11 @@ pub fn emit_text_input(
     let fill = if desc.borderless {
         Token::NONE
     } else if state.disabled {
-        Token::CONTROL_DISABLED_BG
+        patch.bg_disabled.unwrap_or(Token::CONTROL_DISABLED_BG)
     } else if state.phase == crate::PointerPhase::Hovered {
-        Token::CONTROL_HOVER
+        patch.bg_hover.unwrap_or(Token::CONTROL_HOVER)
     } else {
-        Token::CONTROL_FILL
+        patch.bg.unwrap_or(Token::CONTROL_FILL)
     };
     // 描边 `ControlStrokeColorDefault` 为 1px（`TextControlBorderThemeThickness = 1`）；
     // 校验错误/警告改用语义色整圈覆盖。填充与 1px 基描边合并为单个 `SubElement::Background`
@@ -1410,15 +1439,34 @@ pub fn emit_text_input(
     let border = if desc.borderless {
         Token::NONE
     } else if state.disabled {
-        Token::CONTROL_DISABLED_BORDER
+        patch
+            .border_disabled
+            .unwrap_or(Token::CONTROL_DISABLED_BORDER)
     } else {
         match desc.validation {
             ValidationState::Error => Token::INPUT_BORDER_ERROR,
             ValidationState::Warning => Token::INPUT_BORDER_WARNING,
-            ValidationState::None => Token::CONTROL_STROKE,
+            ValidationState::None => {
+                if state.phase == crate::PointerPhase::Hovered {
+                    patch
+                        .border_hover
+                        .or(patch.border)
+                        .unwrap_or(Token::CONTROL_STROKE)
+                } else {
+                    patch.border.unwrap_or(Token::CONTROL_STROKE)
+                }
+            }
         }
     };
-    primitives.push(outlined(rect, desc.radius, fill, border, 1.0, 0.0, z));
+    primitives.push(outlined(
+        rect,
+        effective_radius,
+        fill,
+        border,
+        border_width,
+        0.0,
+        z,
+    ));
 
     // 局部裁剪表（ADR-0042）：
     // - `clips[0]`（`corner_clip_idx`）：控件外轮廓圆角裁剪，供底边强调条与强描边底线共用；
@@ -1426,7 +1474,7 @@ pub fn emit_text_input(
     //   统一绑定至选区、光标、预编辑下划线与所有字形图元，杜绝长文本溢出右缘或遮挡按钮。
     let mut clips = Vec::with_capacity(2);
     let corner_clip_idx = clips.len() as u32;
-    clips.push(rounded_clip_node(rect, desc.radius));
+    clips.push(rounded_clip_node(rect, effective_radius));
     let text_clip_rect = desc.text_content_rect_for(!edit.text().is_empty(), state.disabled);
     let text_clip_idx = clips.len() as u32;
     debug_assert_eq!(text_clip_idx, TEXT_INPUT_CLIP_IDX);
@@ -1436,7 +1484,7 @@ pub fn emit_text_input(
     // 聚焦且处于 `ValidationState::Error` / `Warning` 时保留高对比语义色底条，不再隐藏；
     // 始终写入图元池，仅调整令牌与不透明度，避免聚焦时重建图元索引。
     let focus_bar_token = match desc.validation {
-        ValidationState::None => Token::PRIMARY,
+        ValidationState::None => patch.accent.unwrap_or(Token::PRIMARY),
         ValidationState::Error => Token::INPUT_BORDER_ERROR,
         ValidationState::Warning => Token::INPUT_BORDER_WARNING,
     };
@@ -2520,14 +2568,7 @@ mod tests {
             (ValidationState::Warning, Token::INPUT_BORDER_WARNING),
         ] {
             let d = desc().with_validation(validation);
-            let out = emit_text_input(
-                1,
-                &d,
-                focused,
-                &edit,
-                &TextInputVisual::default(),
-                &mut [],
-            );
+            let out = emit_text_input(1, &d, focused, &edit, &TextInputVisual::default(), &mut []);
             // 1=focus_underline，聚焦校验态保留 2px 语义强调底条且图元总数不变。
             assert_eq!(out.primitives.len(), 6);
             let bar = &out.primitives[1];

@@ -198,6 +198,8 @@ pub struct SwitchDesc {
     pub layout: SwitchLayout,
     /// 绘制顺序键。
     pub z: u16,
+    /// 控件级稀疏样式覆写补丁（最高优先级）。
+    pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl SwitchDesc {
@@ -217,7 +219,15 @@ impl SwitchDesc {
             knob_size: SWITCH_KNOB,
             layout: SwitchLayout::Row,
             z: 700,
+            style_patch: crate::style_patch::StylePatch::EMPTY,
         }
+    }
+
+    /// 设置控件级稀疏样式覆写补丁。
+    #[must_use]
+    pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
+        self.style_patch = patch;
+        self
     }
 
     /// 设置独立无障碍名称（空串退化为 `None`，此时回退到 `label`）。
@@ -347,7 +357,8 @@ impl SwitchDesc {
             crate::PointerPhase::Hovered | crate::PointerPhase::Pressed
         );
         let diameter = if expanded {
-            (self.knob_size + (SWITCH_KNOB_HOVER - SWITCH_KNOB)).min((track.size.y - 2.0).max(self.knob_size))
+            (self.knob_size + (SWITCH_KNOB_HOVER - SWITCH_KNOB))
+                .min((track.size.y - 2.0).max(self.knob_size))
         } else {
             self.knob_size
         };
@@ -400,6 +411,45 @@ pub fn emit_switch(
     label: &[GlyphQuad],
     tokens: SwitchTokens,
 ) -> WidgetOutput {
+    emit_switch_with_defaults(node, desc, state, label, tokens, None)
+}
+
+/// 输出开关并应用 4 级确定性样式优先级（局部 `StylePatch` > 应用级默认表 > Fluent 常量）。
+#[must_use]
+pub fn emit_switch_with_defaults(
+    node: u64,
+    desc: &SwitchDesc,
+    state: ControlState,
+    label: &[GlyphQuad],
+    tokens: SwitchTokens,
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
+) -> WidgetOutput {
+    let patch = crate::style_patch::resolve_patch_with_defaults(
+        desc.style_patch,
+        style_defaults,
+        crate::style_patch::WidgetStyleKind::Switch,
+    );
+    let tokens = SwitchTokens {
+        track: patch.track.or(patch.bg).unwrap_or(tokens.track),
+        track_hover: patch.bg_hover.unwrap_or(tokens.track_hover),
+        track_border: patch.border.unwrap_or(tokens.track_border),
+        track_on: patch.bg_checked.or(patch.accent).unwrap_or(tokens.track_on),
+        track_on_hover: tokens.track_on_hover,
+        track_on_pressed: patch.bg_pressed.unwrap_or(tokens.track_on_pressed),
+        track_disabled: patch.bg_disabled.unwrap_or(tokens.track_disabled),
+        track_border_disabled: patch
+            .border_disabled
+            .unwrap_or(tokens.track_border_disabled),
+        thumb: patch.thumb.unwrap_or(tokens.thumb),
+        thumb_on: patch.thumb_on.unwrap_or(tokens.thumb_on),
+        thumb_disabled: patch.thumb_disabled.unwrap_or(tokens.thumb_disabled),
+        label: patch.fg.unwrap_or(tokens.label),
+        label_hover: patch.fg_hover.unwrap_or(tokens.label_hover),
+        label_disabled: patch.fg_disabled.unwrap_or(tokens.label_disabled),
+        focus_ring: patch.focus_ring.unwrap_or(tokens.focus_ring),
+    };
+    let track_stroke_width = patch.border_width.unwrap_or(TRACK_STROKE);
+
     let mut primitives = Vec::with_capacity(4 + label.len());
     let mut payloads = Vec::with_capacity(label.len());
     let z = desc.z;
@@ -413,9 +463,13 @@ pub fn emit_switch(
     //   外加 `ToggleSwitchOuterBorderStrokeThickness = 1` 的 `ControlStrongStrokeColorDefault` 描边。
     // 半径取轨道高度的一半（10），与模板的 `RadiusX/RadiusY="10"` 一致。
     let track_rect = desc.track_rect();
-    let track_radius = desc.track_size.1 * 0.5;
+    let track_radius = patch.radius.unwrap_or(desc.track_size.1 * 0.5);
     let (track_fill, track_border, track_stroke) = if state.disabled {
-        (tokens.track_disabled, tokens.track_border_disabled, TRACK_STROKE)
+        (
+            tokens.track_disabled,
+            tokens.track_border_disabled,
+            track_stroke_width,
+        )
     } else if desc.on {
         let on_fill = match state.phase {
             crate::PointerPhase::Pressed => tokens.track_on_pressed,
@@ -424,20 +478,22 @@ pub fn emit_switch(
         };
         (on_fill, Token::NONE, 0.0)
     } else if state.phase != crate::PointerPhase::Idle {
-        (tokens.track_hover, tokens.track_border, TRACK_STROKE)
+        (tokens.track_hover, tokens.track_border, track_stroke_width)
     } else {
-        (tokens.track, tokens.track_border, TRACK_STROKE)
+        (tokens.track, tokens.track_border, track_stroke_width)
     };
-    primitives.push(outlined(
-        track_rect,
-        track_radius,
-        track_fill,
-        track_border,
-        track_stroke,
-        0.0,
-        z,
-    )
-    .with_corner_exempt());
+    primitives.push(
+        outlined(
+            track_rect,
+            track_radius,
+            track_fill,
+            track_border,
+            track_stroke,
+            0.0,
+            z,
+        )
+        .with_corner_exempt(),
+    );
 
     // 旋钮：Rest 12×12 -> Hover 14×14 -> Pressed 17×14（向内拉伸 +3px）。
     let knob_phase = if state.disabled {
@@ -453,16 +509,18 @@ pub fn emit_switch(
     } else {
         tokens.thumb
     };
-    primitives.push(outlined(
-        knob,
-        knob.height() * 0.5,
-        thumb_fill,
-        Token::NONE,
-        0.0,
-        2.0,
-        z,
-    )
-    .with_corner_exempt());
+    primitives.push(
+        outlined(
+            knob,
+            knob.height() * 0.5,
+            thumb_fill,
+            Token::NONE,
+            0.0,
+            2.0,
+            z,
+        )
+        .with_corner_exempt(),
+    );
 
     // 标签。
     let label_color = if state.disabled {
@@ -485,14 +543,18 @@ pub fn emit_switch(
             })
             .with_cursor(CursorKind::Pointer)
     });
-    let a11y = A11yNode::new(Role::Switch, desc.effective_accessible_name().to_owned(), desc.rect)
-        .clickable()
-        .disabled(state.disabled)
-        .with_toggled(if desc.on {
-            Toggled::True
-        } else {
-            Toggled::False
-        });
+    let a11y = A11yNode::new(
+        Role::Switch,
+        desc.effective_accessible_name().to_owned(),
+        desc.rect,
+    )
+    .clickable()
+    .disabled(state.disabled)
+    .with_toggled(if desc.on {
+        Toggled::True
+    } else {
+        Toggled::False
+    });
 
     let mut out = WidgetOutput {
         primitives,
@@ -730,7 +792,9 @@ mod tests {
         assert_eq!(hidden.effective_accessible_name(), "Notifications");
 
         let out_hidden = emit_switch(1, &hidden, ControlState::default(), &[], tokens);
-        let a11y_hidden = out_hidden.a11y.expect("hidden-label switch must emit a11y node");
+        let a11y_hidden = out_hidden
+            .a11y
+            .expect("hidden-label switch must emit a11y node");
         assert_eq!(a11y_hidden.role, Role::Switch);
         assert_eq!(a11y_hidden.label, "Notifications");
 
@@ -741,16 +805,21 @@ mod tests {
         assert_eq!(named.effective_accessible_name(), "Auto Sync");
 
         let out_named = emit_switch(2, &named, ControlState::default(), &[], tokens);
-        let a11y_named = out_named.a11y.expect("bare switch with accessible_name must emit a11y node");
+        let a11y_named = out_named
+            .a11y
+            .expect("bare switch with accessible_name must emit a11y node");
         assert_eq!(a11y_named.role, Role::Switch);
         assert_eq!(a11y_named.label, "Auto Sync");
 
         let overridden = SwitchDesc::new(Rect::new(0.0, 0.0, 120.0, 32.0), "Sync")
             .with_accessible_name("Auto Sync in background")
             .with_hidden_label();
-        assert_eq!(overridden.effective_accessible_name(), "Auto Sync in background");
-        let empty_override = SwitchDesc::new(Rect::new(0.0, 0.0, 120.0, 32.0), "Sync")
-            .with_accessible_name("");
+        assert_eq!(
+            overridden.effective_accessible_name(),
+            "Auto Sync in background"
+        );
+        let empty_override =
+            SwitchDesc::new(Rect::new(0.0, 0.0, 120.0, 32.0), "Sync").with_accessible_name("");
         assert_eq!(empty_override.effective_accessible_name(), "Sync");
     }
 }

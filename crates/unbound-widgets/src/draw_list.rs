@@ -22,12 +22,12 @@ use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::surface_fill::GradientDirection;
 use crate::{WidgetOutput, primitive};
 
-/// Color source for 2D draw list glyph and text commands.
+/// Color source for 2D draw list commands (geometry, glyphs, and text).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Draw2dColor {
     /// Theme palette token resolved dynamically on the GPU.
     Token(Token),
-    /// Direct sRGB RGBA8 color passed via `PrimFlags::DIRECT_RGBA_FILL`.
+    /// Direct sRGB RGBA8 color passed via `PrimFlags::DIRECT_RGBA_FILL` / `DIRECT_RGBA_BORDER`.
     Rgba([u8; 4]),
 }
 
@@ -60,8 +60,8 @@ pub enum Draw2dCommand {
     /// 直角矩形（支持填充、描边或纯描边）。
     Rect {
         rect: Rect,
-        fill: Token,
-        stroke: Token,
+        fill: Draw2dColor,
+        stroke: Draw2dColor,
         stroke_width: f32,
         opacity: f32,
     },
@@ -69,8 +69,8 @@ pub enum Draw2dCommand {
     RoundedRect {
         rect: Rect,
         radii: [f32; 4],
-        fill: Token,
-        stroke: Token,
+        fill: Draw2dColor,
+        stroke: Draw2dColor,
         stroke_width: f32,
         opacity: f32,
     },
@@ -78,14 +78,14 @@ pub enum Draw2dCommand {
     Line {
         start: Vec2,
         end: Vec2,
-        color: Token,
+        color: Draw2dColor,
         width: f32,
         opacity: f32,
     },
     /// 折线或多边形轮廓（支持可选闭合）。
     Polyline {
         points: Vec<Vec2>,
-        color: Token,
+        color: Draw2dColor,
         width: f32,
         closed: bool,
         opacity: f32,
@@ -94,8 +94,8 @@ pub enum Draw2dCommand {
     Circle {
         center: Vec2,
         radius: f32,
-        fill: Token,
-        stroke: Token,
+        fill: Draw2dColor,
+        stroke: Draw2dColor,
         stroke_width: f32,
         opacity: f32,
     },
@@ -205,11 +205,11 @@ pub enum Draw2dCommand {
 impl Draw2dCommand {
     /// 构造默认不透明度 `1.0`、无描边的填充直角矩形命令。
     #[must_use]
-    pub const fn rect(rect: Rect, fill: Token) -> Self {
+    pub fn rect(rect: Rect, fill: impl Into<Draw2dColor>) -> Self {
         Self::Rect {
             rect,
-            fill,
-            stroke: Token::NONE,
+            fill: fill.into(),
+            stroke: Draw2dColor::Token(Token::NONE),
             stroke_width: 0.0,
             opacity: 1.0,
         }
@@ -217,12 +217,12 @@ impl Draw2dCommand {
 
     /// 构造默认不透明度 `1.0`、无描边的填充圆角矩形命令。
     #[must_use]
-    pub const fn rounded_rect(rect: Rect, radii: [f32; 4], fill: Token) -> Self {
+    pub fn rounded_rect(rect: Rect, radii: [f32; 4], fill: impl Into<Draw2dColor>) -> Self {
         Self::RoundedRect {
             rect,
             radii,
-            fill,
-            stroke: Token::NONE,
+            fill: fill.into(),
+            stroke: Draw2dColor::Token(Token::NONE),
             stroke_width: 0.0,
             opacity: 1.0,
         }
@@ -230,11 +230,11 @@ impl Draw2dCommand {
 
     /// 构造默认不透明度 `1.0` 的直线命令。
     #[must_use]
-    pub const fn line(start: Vec2, end: Vec2, color: Token, width: f32) -> Self {
+    pub fn line(start: Vec2, end: Vec2, color: impl Into<Draw2dColor>, width: f32) -> Self {
         Self::Line {
             start,
             end,
-            color,
+            color: color.into(),
             width,
             opacity: 1.0,
         }
@@ -242,10 +242,15 @@ impl Draw2dCommand {
 
     /// 构造默认不透明度 `1.0` 的折线命令。
     #[must_use]
-    pub fn polyline(points: Vec<Vec2>, color: Token, width: f32, closed: bool) -> Self {
+    pub fn polyline(
+        points: Vec<Vec2>,
+        color: impl Into<Draw2dColor>,
+        width: f32,
+        closed: bool,
+    ) -> Self {
         Self::Polyline {
             points,
-            color,
+            color: color.into(),
             width,
             closed,
             opacity: 1.0,
@@ -254,12 +259,12 @@ impl Draw2dCommand {
 
     /// 构造默认不透明度 `1.0`、无描边的填充圆命令。
     #[must_use]
-    pub const fn circle(center: Vec2, radius: f32, fill: Token) -> Self {
+    pub fn circle(center: Vec2, radius: f32, fill: impl Into<Draw2dColor>) -> Self {
         Self::Circle {
             center,
             radius,
-            fill,
-            stroke: Token::NONE,
+            fill: fill.into(),
+            stroke: Draw2dColor::Token(Token::NONE),
             stroke_width: 0.0,
             opacity: 1.0,
         }
@@ -424,7 +429,8 @@ impl Draw2dCommand {
 
     /// 为矩形、圆角矩形或圆形附加描边颜色与线宽（其他命令保持不变）。
     #[must_use]
-    pub fn with_stroke(mut self, stroke: Token, stroke_width: f32) -> Self {
+    pub fn with_stroke(mut self, stroke: impl Into<Draw2dColor>, stroke_width: f32) -> Self {
+        let stroke = stroke.into();
         match &mut self {
             Self::Rect {
                 stroke: s,
@@ -1243,7 +1249,7 @@ fn emit_draw_list_inner(
                 closed,
                 opacity,
             } => {
-                if points.len() < 2 || *width <= 0.0 || *color == Token::NONE || *opacity <= 0.0 {
+                if points.len() < 2 || *width <= 0.0 || color.is_transparent() || *opacity <= 0.0 {
                     continue;
                 }
                 for pair in points.windows(2) {
@@ -1926,21 +1932,47 @@ fn resolve_local_affine_to_world(origin: Vec2, transform: Option<Affine2>) -> Op
     Some(GpuTransform::from_affine(world))
 }
 
+#[inline]
+fn apply_fill_color(prim: &mut GpuPrimitiveInstance, color: Draw2dColor) {
+    match color {
+        Draw2dColor::Token(token) => {
+            prim.fill_token_or_uv = u32::from(token.raw());
+        }
+        Draw2dColor::Rgba(rgba) => {
+            prim.fill_token_or_uv = pack_rgba8(rgba);
+            prim.prim_type_and_flags |= u32::from(PrimFlags::DIRECT_RGBA_FILL.bits()) << 16;
+        }
+    }
+}
+
+#[inline]
+fn apply_border_color(prim: &mut GpuPrimitiveInstance, color: Draw2dColor) {
+    match color {
+        Draw2dColor::Token(token) => {
+            prim.border_token_or_tex = u32::from(token.raw());
+        }
+        Draw2dColor::Rgba(rgba) => {
+            prim.border_token_or_tex = pack_rgba8(rgba);
+            prim.prim_type_and_flags |= u32::from(PrimFlags::DIRECT_RGBA_BORDER.bits()) << 16;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_box_primitive(
     output: &mut WidgetOutput,
     world_rect: Rect,
     radii: [f32; 4],
-    fill: Token,
-    stroke: Token,
+    fill: Draw2dColor,
+    stroke: Draw2dColor,
     stroke_width: f32,
     opacity: f32,
     z_base: u16,
     clip_idx: u32,
 ) {
     let clamped_opacity = opacity.clamp(0.0, 1.0);
-    if fill != Token::NONE {
-        let effective_stroke = if stroke == Token::NONE {
+    if !fill.is_transparent() {
+        let effective_stroke = if stroke.is_transparent() {
             0.0
         } else {
             stroke_width.max(0.0)
@@ -1948,29 +1980,36 @@ fn emit_box_primitive(
         let mut prim = primitive::instance(
             world_rect,
             radii,
-            fill,
-            stroke,
-            effective_stroke,
+            Token::NONE,
+            Token::NONE,
+            0.0,
             0.0,
             PrimType::RoundedRect,
             SubElement::Background,
             z_base,
         );
+        apply_fill_color(&mut prim, fill);
+        if effective_stroke > 0.0 {
+            apply_border_color(&mut prim, stroke);
+            // Set border_width directly because `primitive::instance` zeroes it when `border == Token::NONE`.
+            prim.border_width = unbound_math::f16::f32_to_f16(effective_stroke);
+        }
         prim.clip_idx = clip_idx;
         prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z_base, clamped_opacity);
         output.primitives.push(prim);
-    } else if stroke != Token::NONE && stroke_width > 0.0 {
+    } else if !stroke.is_transparent() && stroke_width > 0.0 {
         let mut prim = primitive::instance(
             world_rect,
             radii,
             Token::NONE,
-            stroke,
+            Token::NONE,
             stroke_width,
             0.0,
             PrimType::Stroke,
             SubElement::Border,
             z_base,
         );
+        apply_border_color(&mut prim, stroke);
         prim.clip_idx = clip_idx;
         prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z_base, clamped_opacity);
         output.primitives.push(prim);
@@ -1982,13 +2021,13 @@ fn emit_segment(
     output: &mut WidgetOutput,
     a: Vec2,
     b: Vec2,
-    color: Token,
+    color: Draw2dColor,
     width: f32,
     opacity: f32,
     z_base: u16,
     clip_idx: u32,
 ) {
-    if width <= 0.0 || color == Token::NONE || opacity <= 0.0 {
+    if width <= 0.0 || color.is_transparent() || opacity <= 0.0 {
         return;
     }
     let pad = width * 0.5 + 1.0;
@@ -2011,7 +2050,7 @@ fn emit_segment(
     let mut prim = primitive::instance(
         Rect::new(aabb_min.x, aabb_min.y, size.x, size.y),
         [0.0; 4],
-        color,
+        Token::NONE,
         Token::NONE,
         0.0,
         0.0,
@@ -2019,6 +2058,7 @@ fn emit_segment(
         SubElement::Content,
         z_base,
     );
+    apply_fill_color(&mut prim, color);
     prim.clip_idx = clip_idx;
     prim.extra_payload_idx = payload_idx;
     prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z_base, opacity.clamp(0.0, 1.0));
@@ -2839,5 +2879,134 @@ mod tests {
         assert_eq!(out.inspector_params[0], hdr.to_gpu_params());
         assert_eq!(out.payloads[0].image_extended_inspector_idx(), Some(0));
         assert!(out.payloads[0].image_linear_input());
+    }
+
+    #[test]
+    fn geometry_commands_accept_token_and_direct_rgba_colors() {
+        let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let fill_rgba = [20, 120, 240, 255];
+        let stroke_rgba = [255, 80, 40, 200];
+        let line_rgba = [10, 220, 90, 255];
+        let poly_rgba = [200, 50, 220, 180];
+        let circle_fill_rgba = [250, 200, 30, 255];
+        let circle_stroke_rgba = [40, 40, 60, 255];
+
+        let commands = vec![
+            // Token-based (From<Token> zero-break compatibility)
+            Draw2dCommand::rect(Rect::new(0.0, 0.0, 40.0, 20.0), Token::ACCENT)
+                .with_stroke(Token::CARD_BORDER, 2.0),
+            // Direct RGBA fill + stroke on Rect
+            Draw2dCommand::rect(Rect::new(50.0, 0.0, 40.0, 20.0), fill_rgba)
+                .with_stroke(stroke_rgba, 3.0),
+            // Stroke-only RoundedRect with RGBA stroke
+            Draw2dCommand::rounded_rect(
+                Rect::new(100.0, 0.0, 40.0, 20.0),
+                [6.0; 4],
+                Draw2dColor::Token(Token::NONE),
+            )
+            .with_stroke(Draw2dColor::Rgba(stroke_rgba), 1.5),
+            // Direct RGBA Line
+            Draw2dCommand::line(
+                Vec2::new(0.0, 40.0),
+                Vec2::new(60.0, 40.0),
+                Draw2dColor::Rgba(line_rgba),
+                2.0,
+            ),
+            // Direct RGBA Polyline (open, 3 points -> 2 segments)
+            Draw2dCommand::polyline(
+                vec![
+                    Vec2::new(0.0, 80.0),
+                    Vec2::new(20.0, 100.0),
+                    Vec2::new(40.0, 80.0),
+                ],
+                poly_rgba,
+                2.0,
+                false,
+            ),
+            // Direct RGBA Circle with fill + stroke
+            Draw2dCommand::circle(Vec2::new(100.0, 100.0), 16.0, circle_fill_rgba)
+                .with_stroke(circle_stroke_rgba, 2.5),
+            // Transparent RGBA (alpha == 0) must be skipped safely
+            Draw2dCommand::rect(Rect::new(200.0, 0.0, 20.0, 20.0), [255, 0, 0, 0]),
+            Draw2dCommand::line(
+                Vec2::new(200.0, 40.0),
+                Vec2::new(240.0, 40.0),
+                [0, 255, 0, 0],
+                2.0,
+            ),
+        ];
+
+        let out = emit_draw_list(bounds, &commands, 10, false);
+        // 1 token rect + 1 rgba rect + 1 stroke-only rounded rect + 1 line + 2 polyline segments + 1 circle = 7
+        assert_eq!(out.primitives.len(), 7);
+
+        // 0: Token Rect
+        let p_token = &out.primitives[0];
+        let (_, _, f_token) = GpuPrimitiveInstance::unpack_type(p_token.prim_type_and_flags);
+        assert_eq!(f_token & PrimFlags::DIRECT_RGBA_FILL.bits(), 0);
+        assert_eq!(f_token & PrimFlags::DIRECT_RGBA_BORDER.bits(), 0);
+        assert_eq!(p_token.fill_token_or_uv, u32::from(Token::ACCENT.raw()));
+        assert_eq!(
+            p_token.border_token_or_tex,
+            u32::from(Token::CARD_BORDER.raw())
+        );
+        assert_ne!(p_token.border_width, 0);
+
+        // 1: RGBA Rect fill + stroke
+        let p_rect = &out.primitives[1];
+        let (_, _, f_rect) = GpuPrimitiveInstance::unpack_type(p_rect.prim_type_and_flags);
+        assert_ne!(f_rect & PrimFlags::DIRECT_RGBA_FILL.bits(), 0);
+        assert_ne!(f_rect & PrimFlags::DIRECT_RGBA_BORDER.bits(), 0);
+        assert_eq!(p_rect.fill_token_or_uv, pack_rgba8(fill_rgba));
+        assert_eq!(p_rect.border_token_or_tex, pack_rgba8(stroke_rgba));
+        assert_ne!(p_rect.border_width, 0);
+
+        // 2: Stroke-only RoundedRect with RGBA stroke
+        let p_stroke = &out.primitives[2];
+        let (pt_stroke, _, f_stroke) =
+            GpuPrimitiveInstance::unpack_type(p_stroke.prim_type_and_flags);
+        assert_eq!(pt_stroke, PrimType::Stroke);
+        assert_eq!(f_stroke & PrimFlags::DIRECT_RGBA_FILL.bits(), 0);
+        assert_ne!(f_stroke & PrimFlags::DIRECT_RGBA_BORDER.bits(), 0);
+        assert_eq!(p_stroke.border_token_or_tex, pack_rgba8(stroke_rgba));
+
+        // 3: RGBA Line
+        let p_line = &out.primitives[3];
+        let (_, _, f_line) = GpuPrimitiveInstance::unpack_type(p_line.prim_type_and_flags);
+        assert_ne!(f_line & PrimFlags::DIRECT_RGBA_FILL.bits(), 0);
+        assert_eq!(p_line.fill_token_or_uv, pack_rgba8(line_rgba));
+
+        // 4, 5: RGBA Polyline (2 segments)
+        for seg in &out.primitives[4..6] {
+            let (_, _, f_seg) = GpuPrimitiveInstance::unpack_type(seg.prim_type_and_flags);
+            assert_ne!(f_seg & PrimFlags::DIRECT_RGBA_FILL.bits(), 0);
+            assert_eq!(seg.fill_token_or_uv, pack_rgba8(poly_rgba));
+        }
+
+        // 6: RGBA Circle fill + stroke
+        let p_circle = &out.primitives[6];
+        let (_, _, f_circle) = GpuPrimitiveInstance::unpack_type(p_circle.prim_type_and_flags);
+        assert_ne!(f_circle & PrimFlags::DIRECT_RGBA_FILL.bits(), 0);
+        assert_ne!(f_circle & PrimFlags::DIRECT_RGBA_BORDER.bits(), 0);
+        assert_eq!(p_circle.fill_token_or_uv, pack_rgba8(circle_fill_rgba));
+        assert_eq!(p_circle.border_token_or_tex, pack_rgba8(circle_stroke_rgba));
+        assert_ne!(p_circle.border_width, 0);
+    }
+
+    #[test]
+    fn draw2d_color_from_token_and_rgba_roundtrip() {
+        let from_tok: Draw2dColor = Token::ACCENT.into();
+        assert_eq!(from_tok, Draw2dColor::Token(Token::ACCENT));
+        assert!(!from_tok.is_transparent());
+
+        let none_tok: Draw2dColor = Token::NONE.into();
+        assert!(none_tok.is_transparent());
+
+        let rgba_opaque: Draw2dColor = [12, 34, 56, 255].into();
+        assert_eq!(rgba_opaque, Draw2dColor::Rgba([12, 34, 56, 255]));
+        assert!(!rgba_opaque.is_transparent());
+
+        let rgba_clear = Draw2dColor::Rgba([12, 34, 56, 0]);
+        assert!(rgba_clear.is_transparent());
     }
 }

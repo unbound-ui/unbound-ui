@@ -268,7 +268,12 @@ pub use unbound_anim::{
     RotationExemption, SemanticIconMotion,
 };
 pub use unbound_platform::{WindowRegion, WindowRegionPoint, WindowRegionRect, WindowRegionShape};
-pub use unbound_theme::{LoadingFeedbackPolicy, LoadingFeedbackSettings};
+pub use unbound_theme::{
+    CUSTOM_TOKEN_COUNT, CUSTOM_TOKEN_END, CUSTOM_TOKEN_START, CustomPaletteSet,
+    FRAMEWORK_RESERVED_COUNT, FRAMEWORK_RESERVED_END, FRAMEWORK_RESERVED_START,
+    FRAMEWORK_STANDARD_END, FRAMEWORK_STANDARD_START, LoadingFeedbackPolicy,
+    LoadingFeedbackSettings,
+};
 pub use unbound_widgets::{
     ColumnSkeletonHint, DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS,
     LOADING_ENTRANCE_OFFSET_Y, LoadingGateConfig, LoadingGatePhase, LoadingGateState,
@@ -278,8 +283,9 @@ pub use unbound_widgets::{
     SKELETON_DEFAULT_WAVE_SPAN_PX, SKELETON_PERIOD, SKELETON_SHIMMER, SKELETON_SHIMMER_BAND_PX,
     SKELETON_SHIMMER_EXPONENT, SPINNER_PERIOD, SkeletonBlockSpec, SkeletonColumnSpec,
     SkeletonContract, SkeletonDerivable, SkeletonDesc, SkeletonPreset, SkeletonState,
-    SkeletonViewport, SpinnerDesc, SpinnerState, TransitionMode, infer_horizontal_transition,
-    infer_navigation_transition, infer_vertical_transition,
+    SkeletonViewport, SpinnerDesc, SpinnerState, StylePatch, TransitionMode, WidgetStyleDefaults,
+    WidgetStyleKind, infer_horizontal_transition, infer_navigation_transition,
+    infer_vertical_transition,
 };
 
 /// 派生 Win11 面包屑页头第 `index` 个父级段的确定性交互节点键。
