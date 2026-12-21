@@ -119,6 +119,8 @@ OFFICIAL_PORTAL_ROOT_FILES: tuple[str, ...] = (
     "crates/unbound-app/src/floating_surface.rs",
     "crates/unbound-app/src/flyout.rs",
     "crates/unbound-app/src/lib.rs",
+    "crates/unbound-app/src/view_builder/overlay.rs",
+    "crates/unbound-app/src/view_builder/widgets.rs",
 )
 
 # 官方允许构造解析阴影原语的 `SurfaceChrome` 所在模块。

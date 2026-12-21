@@ -22,7 +22,7 @@ CFG_TEST_RE = re.compile(r"^\s*#\[cfg\(test\)\]")
 RATCHET_LIMITS: dict[str, int] = {
     "crates/unbound-app/src/control_plane/mod.rs": 1,
     "crates/unbound-app/src/devtools_host.rs": 1,
-    "crates/unbound-app/src/lib.rs": 5,
+    "crates/unbound-app/src/view_builder/mod.rs": 2,
     "crates/unbound-app/src/workspace_shell.rs": 3,
     "crates/unbound-asset/src/video.rs": 1,
     "crates/unbound-backdrop/src/wallpaper.rs": 1,
