@@ -1402,6 +1402,7 @@ fn tab_card_and_close_button_hover_press_states_are_independent_and_close_blocks
         true,
         false,
         false,
+        true,
     );
     let emb_inactive_rect = emb_layout.tab_rects[1];
     let emb_inactive_close_rect = emb_layout.close_rects[1].expect("embedded close rect");

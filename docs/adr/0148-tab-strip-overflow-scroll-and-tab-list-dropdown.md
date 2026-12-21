@@ -21,3 +21,13 @@
 ## 权衡
 
 - **牺牲少量横向空间换取常驻直达入口与稳定可读性**：标签条左侧常驻 `28px` 搜索按钮及更早触发溢出滚动，但在标签数量众多时可一键搜索/点选直达，且与 Windows Terminal 的 `<` / `>` 顺序浏览体验互补。
+
+## 修订记录（2026-12-21，#2570）
+
+1. **入口图标统一升级为 `FluentIcon::ChevronDown`**：水平标签栏左端与垂直标签栏顶部的综合 Tab 管理器入口按钮统一采用单色 `FluentIcon::ChevronDown`（取代原 `FluentIcon::Search`）。由于入口物理位于最左端且 `show_add_dropdown` 默认关闭，不再与右端 `+ | v` 发生视觉撞车，亦无需新增图集字形。
+2. **零兼容层移除紧凑模式**：删除 `TabActionsFlyoutState.tab_list_only_when_empty` 字段及对应空查询隐藏分支，点击水平/垂直入口按钮与触发 `Ctrl+Shift+A`（`builtin_commands::TAB_SEARCH`）统一锚定弹出完整综合 `TabActionsFlyout`（含顶区快捷操作、带动态快捷键提示的搜索框、可折叠分组、非固定标签行内 `×` 关闭钮与最近关闭相对时间）。
+3. **新增默认开启的可隐藏开关 `show_tab_list_button: bool`**：在 `WorkspaceShellConfig` 新增 `pub show_tab_list_button: bool`（`Default` 为 `true`），并下沉至 `WorkspaceTabStripLayout::compute`、`compute_fused_title_bar_layout*` 与 `VerticalTabStripLayout::compute`。设为 `false` 时彻底释放对应 UI 入口按钮槽位，但保留 `TAB_SEARCH`（`Ctrl+Shift+A`）快捷键呼出能力。
+4. **垂直标签栏双态入口布局**：
+   - **展开态**：`tab_list_button_rect`（`28×28`）置于顶槽左侧，与右侧 `pin_toggle_button_rect` 左右对称，不新增垂直行高；只要 `show_top_slot`、`show_tab_list_button` 或 `show_pin_toggle` 任一开启即渲染顶槽。
+   - **`48dp` 折叠态**：在顶部居中预留 `28×28` 紧凑入口按钮，点击锚定该按钮矩形打开完整综合浮层并锁定 `locked_by_overlay = true`，避免悬停展开态塌陷。
+

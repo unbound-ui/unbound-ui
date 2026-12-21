@@ -39,8 +39,8 @@ use unbound_widgets::{
     InlineEditableTextState, MenuDesc, NestedFrameMetrics, OpenTabFlyoutEntry, SPLIT_HANDLE,
     ScrollAxis, ScrollPersistence, SplitGripStyle, SplitPane, SplitterBar, SplitterLineAlign,
     TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT,
-    TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutRow,
-    TabFlyoutRowKind, TextCtx, TitleBarDesc, TitleBarInlineSlotSpec, UiWidget,
+    TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction, TabFlyoutKeyActivation,
+    TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, TitleBarInlineSlotSpec, UiWidget,
     VERTICAL_STRIP_COLLAPSED_WIDTH, VERTICAL_STRIP_DEFAULT_WIDTH, VERTICAL_STRIP_MAX_WIDTH,
     VERTICAL_STRIP_MIN_WIDTH, VerticalTabStripHoverState, VerticalTabStripLayout,
     VerticalTabStripWidget, WORKSPACE_PINNED_TAB_WIDTH, WidgetOutput, WindowCaptionButtons,
@@ -50,10 +50,11 @@ use unbound_widgets::{
     WorkspaceTabColorGroupTag, WorkspaceTabStripLayout, WorkspaceTabStripWidget,
     WorkspaceTabVisualItem, WorkspaceZLayer, collect_recently_closed_entries,
     compute_fused_title_bar_layout, compute_fused_title_bar_layout_with_inline_slot,
-    format_unnamed_nested_title, tab_actions_flyout_action_node, tab_actions_flyout_item_node,
-    tab_actions_flyout_overlay_node, tab_actions_flyout_scroll_node,
-    tab_actions_flyout_search_node, vertical_tab_pin_toggle_node, vertical_tab_resize_edge_node,
-    vertical_tab_scroll_area_node, workspace_color_group_add_node, workspace_color_group_edit_node,
+    format_unnamed_nested_title, resolve_tab_actions_flyout_item_close_index,
+    resolve_tab_actions_flyout_section_node, tab_actions_flyout_action_node,
+    tab_actions_flyout_item_node, tab_actions_flyout_overlay_node, tab_actions_flyout_scroll_node,
+    tab_actions_flyout_search_node, vertical_tab_list_node, vertical_tab_pin_toggle_node,
+    vertical_tab_resize_edge_node, vertical_tab_scroll_area_node, workspace_color_group_add_node, workspace_color_group_edit_node,
     workspace_color_group_editor_close_group_node, workspace_color_group_editor_input_node,
     workspace_color_group_editor_overlay_node, workspace_color_group_editor_swatch_node,
     workspace_color_group_editor_ungroup_node, workspace_color_group_header_node,
@@ -284,6 +285,8 @@ pub struct WorkspaceShellConfig {
     pub allow_add_tab: bool,
     /// 是否在标签栏 `+` 按钮右侧显示 `| v` 附属下拉按钮（默认 `false`；同时受 `allow_add_tab` 门控）。
     pub show_add_dropdown: bool,
+    /// 是否在水平与垂直标签栏显示综合 Tab 管理器下拉入口按钮（默认 `true`；隐藏后仍保留 `TAB_SEARCH` 快捷键呼出）。
+    pub show_tab_list_button: bool,
     /// 是否在顶栏左上角显示「命名工作区切换胶囊」（默认 `true`；为 `false` 时释放融合顶栏左侧保留宽度）。
     pub show_workspace_switcher_pill: bool,
     /// 壳层内部派生节点键的根前缀。
@@ -311,6 +314,7 @@ impl Default for WorkspaceShellConfig {
             tab_sizing: TabSizingSettings::default(),
             allow_add_tab: true,
             show_add_dropdown: false,
+            show_tab_list_button: true,
             show_workspace_switcher_pill: true,
             base_key: WORKSPACE_SHELL_BASE_KEY,
             tab_drag_threshold_dp: 5.0,
@@ -2470,11 +2474,51 @@ impl WorkspaceWindowShell {
                         return outcome;
                     }
                     let rows = self.build_tab_flyout_rows(delegate);
+                    if let Some(section) =
+                        resolve_tab_actions_flyout_section_node(flyout_base, *node)
+                    {
+                        self.tab_actions_flyout.toggle_section(section);
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    if let Some(close_idx) =
+                        resolve_tab_actions_flyout_item_close_index(flyout_base, *node, rows.len())
+                    {
+                        if let Some(TabFlyoutRow {
+                            kind: TabFlyoutRowKind::OpenTab(entry),
+                            ..
+                        }) = rows.get(close_idx)
+                        {
+                            if !entry.pinned {
+                                let gid = WorkspaceNodeId::new(entry.group_id);
+                                let sid = SlotId::new(entry.slot_id);
+                                self.close_tab_internal(gid, sid, delegate, &mut outcome);
+                                // 保持浮层打开并即时刷新列表，同时校正可能越界的高亮索引。
+                                let updated_rows = self.build_tab_flyout_rows(delegate);
+                                if let Some(h) = self.tab_actions_flyout.highlighted_row {
+                                    if updated_rows.is_empty() {
+                                        self.tab_actions_flyout.highlighted_row = None;
+                                    } else if h >= updated_rows.len() {
+                                        self.tab_actions_flyout.highlighted_row =
+                                            Some(updated_rows.len() - 1);
+                                    }
+                                }
+                                outcome.handled = true;
+                                outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                                return outcome;
+                            }
+                        }
+                    }
                     for (idx, row) in rows.iter().enumerate() {
                         if *node == tab_actions_flyout_item_node(flyout_base, idx)
                             && row.is_interactive()
                         {
-                            self.activate_tab_flyout_row(row, delegate, &mut outcome);
+                            if let TabFlyoutRowKind::SectionHeader { section, .. } = row.kind {
+                                self.tab_actions_flyout.toggle_section(section);
+                            } else {
+                                self.activate_tab_flyout_row(row, delegate, &mut outcome);
+                            }
                             outcome.handled = true;
                             outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                             return outcome;
@@ -2609,25 +2653,16 @@ impl WorkspaceWindowShell {
                     }
                 }
 
-                // 点击左端常驻「搜索/选择标签页」下拉按钮：展开/收起紧凑标签列表浮层。
+                // 点击水平或垂直标签栏常驻 Tab 管理器下拉入口按钮：锚定按钮矩形展开/收起完整综合浮层。
                 if let Some(group_id) = self.resolve_overflow_button_node(*node) {
                     let same_group = self.tab_actions_flyout.open
-                        && self.tab_actions_flyout.tab_list_only_when_empty
                         && self.tab_actions_flyout.tab_list_group_id == Some(group_id.raw());
                     if same_group {
                         self.tab_actions_flyout.close();
+                        self.vertical_hover_state.locked_by_overlay =
+                            self.is_vertical_hover_locked();
                     } else {
-                        let strip_r = self
-                            .strip_rects
-                            .get(&group_id)
-                            .copied()
-                            .unwrap_or_else(|| Rect::new(4.0, 4.0, 28.0, 28.0));
-                        let anchor = Rect::new(
-                            strip_r.origin.x,
-                            strip_r.origin.y,
-                            28.0,
-                            strip_r.size.y.max(28.0),
-                        );
+                        let anchor = self.resolve_tab_list_anchor_rect(group_id, *node, delegate);
                         self.overflow_menu_group = None;
                         let _ = self
                             .context_menu
@@ -2635,6 +2670,7 @@ impl WorkspaceWindowShell {
                         self.color_group_editor = None;
                         self.tab_actions_flyout
                             .open_tab_list_anchored(anchor, group_id.raw());
+                        self.vertical_hover_state.locked_by_overlay = true;
                     }
                     outcome.handled = true;
                     outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -2953,6 +2989,7 @@ impl WorkspaceWindowShell {
                                 !v_pinned && !self.vertical_hover_state.flyout_open,
                                 self.is_shell_fused(),
                                 true,
+                                self.config.show_tab_list_button,
                             );
                             let next_scroll = v_layout.apply_wheel_scroll(delta.y * 36.0);
                             if (next_scroll - current).abs() > 1e-4 {
@@ -2977,6 +3014,7 @@ impl WorkspaceWindowShell {
                                 tab_sizing,
                                 self.config.allow_add_tab,
                                 self.config.show_add_dropdown,
+                                self.config.show_tab_list_button,
                                 left_reserve,
                                 self.config.caption_buttons.total_width(),
                             )
@@ -2990,6 +3028,7 @@ impl WorkspaceWindowShell {
                                 self.config.allow_add_tab,
                                 self.config.show_add_dropdown,
                                 false,
+                                self.config.show_tab_list_button,
                             )
                         };
                         let next_scroll = layout.apply_wheel_scroll(*delta);
@@ -3077,16 +3116,37 @@ impl WorkspaceWindowShell {
                         }
                         AppKey::Enter if !self.tab_actions_flyout.search.is_composing() => {
                             let rows = self.build_tab_flyout_rows(delegate);
-                            if let Some(idx) =
-                                self.tab_actions_flyout.effective_highlighted_row(&rows)
+                            if let Some(activation) = self
+                                .tab_actions_flyout
+                                .handle_row_activation_key(&rows, false)
                             {
-                                if let Some(row) = rows.get(idx) {
-                                    self.activate_tab_flyout_row(row, delegate, &mut outcome);
+                                match activation {
+                                    TabFlyoutKeyActivation::ToggledSection(_) => {}
+                                    TabFlyoutKeyActivation::ActivateRow(idx) => {
+                                        if let Some(row) = rows.get(idx) {
+                                            self.activate_tab_flyout_row(
+                                                row,
+                                                delegate,
+                                                &mut outcome,
+                                            );
+                                        }
+                                    }
                                 }
                             }
                             outcome.handled = true;
                             outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
                             return outcome;
+                        }
+                        AppKey::Space if !self.tab_actions_flyout.search.is_composing() => {
+                            let rows = self.build_tab_flyout_rows(delegate);
+                            if let Some(TabFlyoutKeyActivation::ToggledSection(_)) = self
+                                .tab_actions_flyout
+                                .handle_row_activation_key(&rows, true)
+                            {
+                                outcome.handled = true;
+                                outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                                return outcome;
+                            }
                         }
                         AppKey::Backspace => {
                             self.tab_actions_flyout.reduce_search(
@@ -3575,9 +3635,11 @@ impl WorkspaceWindowShell {
                                     !v_pinned,
                                     true,
                                     true,
+                                    self.config.show_tab_list_button,
                                 );
                                 let v_add_rect = v_layout.add_button_rect;
                                 let v_add_dropdown_rect = v_layout.add_dropdown_button_rect;
+                                let v_tab_list_rect = v_layout.tab_list_button_rect;
                                 self.last_vertical_strip_layout = Some(v_layout);
                                 let flyout_open =
                                     !v_pinned && self.vertical_hover_state.flyout_open;
@@ -3599,7 +3661,11 @@ impl WorkspaceWindowShell {
                                         false,
                                         true,
                                         true,
+                                        self.config.show_tab_list_button,
                                     );
+                                    if let Some(anchor) = flyout_layout.tab_list_button_rect {
+                                        self.last_tab_actions_anchor_rect = Some(anchor);
+                                    }
                                     self.record_add_anchors(
                                         v_group.id,
                                         flyout_layout.add_button_rect,
@@ -3607,6 +3673,9 @@ impl WorkspaceWindowShell {
                                         Placement::BottomStart,
                                     );
                                 } else {
+                                    if let Some(anchor) = v_tab_list_rect {
+                                        self.last_tab_actions_anchor_rect = Some(anchor);
+                                    }
                                     let placement = if !v_pinned {
                                         Placement::RightStart
                                     } else {
@@ -3621,6 +3690,7 @@ impl WorkspaceWindowShell {
                                 }
                                 let mut v_widget = VerticalTabStripWidget::new(group_key, items)
                                     .with_add_dropdown(self.config.show_add_dropdown)
+                                    .with_show_tab_list_button(self.config.show_tab_list_button)
                                     .with_action_pointer_state(
                                         self.hovered_tab_strip_node
                                             .filter(|n| self.is_tab_strip_action_node(*n)),
@@ -3825,9 +3895,11 @@ impl WorkspaceWindowShell {
                                     !v_pinned,
                                     true,
                                     true,
+                                    self.config.show_tab_list_button,
                                 );
                                 let v_add_rect = v_layout.add_button_rect;
                                 let v_add_dropdown_rect = v_layout.add_dropdown_button_rect;
+                                let v_tab_list_rect = v_layout.tab_list_button_rect;
                                 self.last_vertical_strip_layout = Some(v_layout);
                                 let flyout_open =
                                     !v_pinned && self.vertical_hover_state.flyout_open;
@@ -3849,7 +3921,11 @@ impl WorkspaceWindowShell {
                                         false,
                                         true,
                                         true,
+                                        self.config.show_tab_list_button,
                                     );
+                                    if let Some(anchor) = flyout_layout.tab_list_button_rect {
+                                        self.last_tab_actions_anchor_rect = Some(anchor);
+                                    }
                                     self.record_add_anchors(
                                         v_group.id,
                                         flyout_layout.add_button_rect,
@@ -3857,6 +3933,9 @@ impl WorkspaceWindowShell {
                                         Placement::BottomStart,
                                     );
                                 } else {
+                                    if let Some(anchor) = v_tab_list_rect {
+                                        self.last_tab_actions_anchor_rect = Some(anchor);
+                                    }
                                     let placement = if !v_pinned {
                                         Placement::RightStart
                                     } else {
@@ -3871,6 +3950,7 @@ impl WorkspaceWindowShell {
                                 }
                                 let mut v_widget = VerticalTabStripWidget::new(group_key, items)
                                     .with_add_dropdown(self.config.show_add_dropdown)
+                                    .with_show_tab_list_button(self.config.show_tab_list_button)
                                     .with_action_pointer_state(
                                         self.hovered_tab_strip_node
                                             .filter(|n| self.is_tab_strip_action_node(*n)),
@@ -3989,6 +4069,7 @@ impl WorkspaceWindowShell {
                             tab_sizing,
                             self.config.allow_add_tab,
                             self.config.show_add_dropdown,
+                            self.config.show_tab_list_button,
                             left_reserve,
                             caption.total_width(),
                             inline_slot_spec,
@@ -4009,6 +4090,7 @@ impl WorkspaceWindowShell {
                                     tab_sizing,
                                     self.config.allow_add_tab,
                                     self.config.show_add_dropdown,
+                                    self.config.show_tab_list_button,
                                     left_reserve,
                                     caption.total_width(),
                                     inline_slot_spec,
@@ -4021,12 +4103,15 @@ impl WorkspaceWindowShell {
                             fused_layout.tab_strip.add_dropdown_button_rect,
                             Placement::BottomStart,
                         );
-                        self.last_tab_actions_anchor_rect = Some(Rect::new(
-                            bar_rect.origin.x + 4.0,
-                            bar_rect.origin.y + (bar_rect.size.y - 26.0) * 0.5,
-                            26.0,
-                            26.0,
-                        ));
+                        self.last_tab_actions_anchor_rect =
+                            fused_layout.tab_strip.tab_list_button_rect.or_else(|| {
+                                Some(Rect::new(
+                                    bar_rect.origin.x + 4.0,
+                                    bar_rect.origin.y + (bar_rect.size.y - 26.0) * 0.5,
+                                    26.0,
+                                    26.0,
+                                ))
+                            });
                         self.last_inline_slot_docked = fused_layout.inline_slot_rect.is_some();
                         self.last_fused_layout = Some(fused_layout);
                         self.strip_rects.insert(root_group.id, bar_rect);
@@ -4060,6 +4145,7 @@ impl WorkspaceWindowShell {
                                 TITLE_BAR_DRAG_ID,
                             )
                             .with_add_dropdown(self.config.show_add_dropdown)
+                            .with_show_tab_list_button(self.config.show_tab_list_button)
                             .with_pointer_state(
                                 self.hovered_tab_strip_node,
                                 self.pressed_tab_strip_node,
@@ -4856,6 +4942,7 @@ impl WorkspaceWindowShell {
                         self.config.allow_add_tab,
                         self.config.show_add_dropdown,
                         false,
+                        self.config.show_tab_list_button,
                     );
                     let active_changed =
                         self.last_active_slots.get(&group.id).copied() != Some(group.active_slot);
@@ -4873,6 +4960,7 @@ impl WorkspaceWindowShell {
                                 self.config.allow_add_tab,
                                 self.config.show_add_dropdown,
                                 false,
+                                self.config.show_tab_list_button,
                             );
                         }
                     }
@@ -4885,6 +4973,7 @@ impl WorkspaceWindowShell {
 
                     let mut strip_widget = WorkspaceTabStripWidget::embedded(group_key, items)
                         .with_add_dropdown(self.config.show_add_dropdown)
+                        .with_show_tab_list_button(self.config.show_tab_list_button)
                         .with_pointer_state(
                             self.hovered_tab_strip_node,
                             self.pressed_tab_strip_node,
@@ -5352,11 +5441,82 @@ impl WorkspaceWindowShell {
             let group_key = self.group_node_key(group_id);
             if workspace_tab_list_node(group_key) == node
                 || workspace_tab_overflow_node(group_key) == node
+                || vertical_tab_list_node(group_key) == node
             {
                 return Some(group_id);
             }
         }
         None
+    }
+
+    fn resolve_tab_list_anchor_rect<D: WorkspaceDelegate>(
+        &self,
+        group_id: WorkspaceNodeId,
+        node: u64,
+        delegate: &D,
+    ) -> Rect {
+        let group_key = self.group_node_key(group_id);
+        let strip_r = self
+            .strip_rects
+            .get(&group_id)
+            .copied()
+            .unwrap_or_else(|| Rect::new(4.0, 4.0, 28.0, 28.0));
+        if node == vertical_tab_list_node(group_key) && self.workspace.policy().vertical_tabs {
+            let v_pinned = self.workspace.policy().vertical_strip_pinned;
+            let flyout_open = !v_pinned && self.vertical_hover_state.flyout_open;
+            if let Some(group) = self.workspace.root().find_group(group_id) {
+                let items = self.build_tab_items(group, delegate);
+                let scroll_y = self.tab_scroll_offset(group_id);
+                let (target_rect, collapsed) = if flyout_open {
+                    let flyout_w = self.workspace.policy().clamped_vertical_strip_width_dp();
+                    (
+                        Rect::new(
+                            strip_r.origin.x,
+                            strip_r.origin.y,
+                            flyout_w,
+                            strip_r.size.y.max(28.0),
+                        ),
+                        false,
+                    )
+                } else {
+                    (strip_r, !v_pinned)
+                };
+                let v_layout = VerticalTabStripLayout::compute(
+                    target_rect,
+                    &items,
+                    scroll_y,
+                    self.config.allow_add_tab,
+                    self.config.show_add_dropdown,
+                    collapsed,
+                    true,
+                    true,
+                    self.config.show_tab_list_button,
+                );
+                if let Some(anchor) = v_layout.tab_list_button_rect {
+                    return anchor;
+                }
+            }
+            if let Some(anchor) = self
+                .last_vertical_strip_layout
+                .as_ref()
+                .and_then(|l| l.tab_list_button_rect)
+            {
+                return anchor;
+            }
+            return Rect::new(strip_r.origin.x + 6.0, strip_r.origin.y + 6.0, 28.0, 28.0);
+        }
+        if let Some(anchor) = self
+            .compute_strip_layout_for_group(group_id, delegate)
+            .and_then(|l| l.tab_list_button_rect)
+        {
+            return anchor;
+        }
+        Rect::new(
+            strip_r.origin.x,
+            strip_r.origin.y,
+            28.0,
+            strip_r.size.y.max(28.0),
+        )
     }
 
     fn resolve_scroll_left_button_node(&self, node: u64) -> Option<WorkspaceNodeId> {
@@ -5403,6 +5563,7 @@ impl WorkspaceWindowShell {
             self.config.allow_add_tab,
             self.config.show_add_dropdown,
             fused,
+            self.config.show_tab_list_button,
         ))
     }
 
@@ -6877,7 +7038,7 @@ impl WorkspaceWindowShell {
         outcome: &mut WorkspaceShellEventOutcome,
     ) -> bool {
         match &row.kind {
-            TabFlyoutRowKind::SectionHeader(_) => false,
+            TabFlyoutRowKind::SectionHeader { .. } => false,
             TabFlyoutRowKind::OpenTab(entry) => {
                 let gid = WorkspaceNodeId::new(entry.group_id);
                 let sid = SlotId::new(entry.slot_id);
@@ -7910,6 +8071,358 @@ mod tests {
     }
 
     #[test]
+    fn tab_manager_show_tab_list_button_toggle_preserves_ctrl_shift_a() {
+        assert!(WorkspaceShellConfig::default().show_tab_list_button);
+
+        let (mut shell, gid, _) = make_shell_with_tabs(2);
+        let mut delegate = FlyoutTestDelegate::new(false);
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        let strip_rect = Rect::new(0.0, 0.0, 800.0, 36.0);
+        shell.strip_rects.insert(gid, strip_rect);
+
+        // 1. 默认开启时水平与垂直布局均分配入口按钮槽位。
+        let h_on = shell
+            .compute_strip_layout_for_group(gid, &delegate)
+            .expect("horizontal layout");
+        assert!(h_on.tab_list_button_rect.is_some());
+
+        shell.set_vertical_tabs(true);
+        let v_group = shell.workspace().root().find_group(gid).expect("group");
+        let v_items = shell.build_tab_items(v_group, &delegate);
+        let v_rect = Rect::new(0.0, 0.0, 220.0, 500.0);
+        let v_on = VerticalTabStripLayout::compute(
+            v_rect,
+            &v_items,
+            0.0,
+            shell.config.allow_add_tab,
+            shell.config.show_add_dropdown,
+            false,
+            true,
+            true,
+            shell.config.show_tab_list_button,
+        );
+        assert!(v_on.tab_list_button_rect.is_some());
+
+        // 2. 关闭 show_tab_list_button 后双端均释放入口槽位，但快捷键仍可呼出完整面板。
+        shell.config_mut().show_tab_list_button = false;
+        let v_off = VerticalTabStripLayout::compute(
+            v_rect,
+            &v_items,
+            0.0,
+            shell.config.allow_add_tab,
+            shell.config.show_add_dropdown,
+            false,
+            true,
+            true,
+            shell.config.show_tab_list_button,
+        );
+        assert!(v_off.tab_list_button_rect.is_none());
+
+        shell.set_vertical_tabs(false);
+        let h_off = shell
+            .compute_strip_layout_for_group(gid, &delegate)
+            .expect("horizontal layout");
+        assert!(h_off.tab_list_button_rect.is_none());
+        assert!(h_off.tab_rects[0].origin.x < h_on.tab_rects[0].origin.x);
+
+        let shortcut = AppEvent::Command {
+            id: CommandId::new(builtin_commands::TAB_SEARCH),
+            target: None,
+            phase: unbound_input::TriggerPhase::Press,
+        };
+        let out = shell.handle_event(&shortcut, &mut ctx, &mut delegate);
+        assert!(out.handled);
+        assert!(shell.is_tab_actions_flyout_open());
+    }
+
+    #[test]
+    fn tab_manager_horizontal_and_vertical_entries_anchor_toggle_and_lock_hover() {
+        let (mut shell, gid, _) = make_shell_with_tabs(3);
+        let mut delegate = FlyoutTestDelegate::new(false);
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        let group_key = shell.group_node_key(gid);
+
+        // 1. 水平入口按钮点击：打开完整综合浮层并精确锚定，再次点击同锚点收起。
+        let h_rect = Rect::new(0.0, 0.0, 800.0, 36.0);
+        shell.strip_rects.insert(gid, h_rect);
+        let h_layout = shell
+            .compute_strip_layout_for_group(gid, &delegate)
+            .expect("h layout");
+        let h_expected_anchor = h_layout.tab_list_button_rect.expect("h tab list rect");
+        let h_btn = workspace_tab_list_node(group_key);
+
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: h_btn,
+                pos: h_expected_anchor.center(),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert!(shell.is_tab_actions_flyout_open());
+        assert_eq!(
+            shell.tab_actions_flyout_state().anchor_override,
+            Some(h_expected_anchor)
+        );
+        assert_eq!(
+            shell.tab_actions_flyout_state().tab_list_group_id,
+            Some(gid.raw())
+        );
+
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: h_btn,
+                pos: h_expected_anchor.center(),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert!(!shell.is_tab_actions_flyout_open());
+
+        // 2. 垂直展开态入口按钮点击锚定与再点收起。
+        shell.set_vertical_tabs(true);
+        let v_expanded_rect = Rect::new(0.0, 0.0, 220.0, 500.0);
+        shell.strip_rects.insert(gid, v_expanded_rect);
+        let v_group = shell.workspace().root().find_group(gid).expect("group");
+        let v_items = shell.build_tab_items(v_group, &delegate);
+        let v_expanded_layout = VerticalTabStripLayout::compute(
+            v_expanded_rect,
+            &v_items,
+            0.0,
+            shell.config.allow_add_tab,
+            shell.config.show_add_dropdown,
+            false,
+            true,
+            true,
+            true,
+        );
+        let v_exp_anchor = v_expanded_layout
+            .tab_list_button_rect
+            .expect("v expanded anchor");
+        let v_btn = vertical_tab_list_node(group_key);
+
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: v_btn,
+                pos: v_exp_anchor.center(),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert!(shell.is_tab_actions_flyout_open());
+        assert_eq!(
+            shell.tab_actions_flyout_state().anchor_override,
+            Some(v_exp_anchor)
+        );
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: v_btn,
+                pos: v_exp_anchor.center(),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert!(!shell.is_tab_actions_flyout_open());
+
+        // 3. 垂直 48dp 折叠态点击：锚定居中 28×28 按钮并置 locked_by_overlay = true，再点收起。
+        shell.set_vertical_strip_pinned(false);
+        let v_collapsed_rect = Rect::new(0.0, 0.0, VERTICAL_STRIP_COLLAPSED_WIDTH, 500.0);
+        shell.strip_rects.insert(gid, v_collapsed_rect);
+        let v_collapsed_layout = VerticalTabStripLayout::compute(
+            v_collapsed_rect,
+            &v_items,
+            0.0,
+            shell.config.allow_add_tab,
+            shell.config.show_add_dropdown,
+            true,
+            true,
+            true,
+            true,
+        );
+        let v_col_anchor = v_collapsed_layout
+            .tab_list_button_rect
+            .expect("v collapsed anchor");
+
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: v_btn,
+                pos: v_col_anchor.center(),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert!(shell.is_tab_actions_flyout_open());
+        assert!(shell.vertical_hover_state.locked_by_overlay);
+        assert!(shell.is_vertical_hover_locked());
+        assert_eq!(
+            shell.tab_actions_flyout_state().anchor_override,
+            Some(v_col_anchor)
+        );
+
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: v_btn,
+                pos: v_col_anchor.center(),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert!(!shell.is_tab_actions_flyout_open());
+        assert!(!shell.vertical_hover_state.locked_by_overlay);
+    }
+
+    #[test]
+    fn tab_manager_section_collapse_keyboard_and_inline_close_protection() {
+        use unbound_widgets::{
+            TabFlyoutSection, tab_actions_flyout_item_close_node, tab_actions_flyout_section_node,
+        };
+
+        let (mut shell, gid, slots) = make_shell_with_tabs(3);
+        let mut delegate = FlyoutTestDelegate::new(false);
+        let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));
+        let base_key = shell.config.base_key;
+
+        // 固定第一个标签，验证行内关闭保护。
+        let _ = shell.workspace.toggle_pin_tab(gid, slots[0]);
+        shell.open_tab_actions_flyout();
+
+        // 1. 点击分组标题切换折叠/展开。
+        let open_header_node = tab_actions_flyout_section_node(base_key, TabFlyoutSection::OpenTabs);
+        let out = shell.handle_event(
+            &AppEvent::Click {
+                node: open_header_node,
+                pos: Vec2::new(60.0, 120.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out.handled);
+        assert!(
+            shell
+                .tab_actions_flyout_state()
+                .is_section_collapsed(TabFlyoutSection::OpenTabs)
+        );
+        assert!(shell.is_tab_actions_flyout_open());
+
+        // 2. 键盘 Space 与 Enter 在 SectionHeader 上均可切换折叠。
+        let rows_collapsed = shell.build_tab_flyout_rows(&delegate);
+        assert_eq!(rows_collapsed.len(), 1);
+        shell.tab_actions_flyout_state_mut().highlighted_row = Some(0);
+        let out_space = shell.handle_event(
+            &AppEvent::Key {
+                key: AppKey::Space,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out_space.handled);
+        assert!(
+            !shell
+                .tab_actions_flyout_state()
+                .is_section_collapsed(TabFlyoutSection::OpenTabs)
+        );
+
+        let out_enter = shell.handle_event(
+            &AppEvent::Key {
+                key: AppKey::Enter,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out_enter.handled);
+        assert!(
+            shell
+                .tab_actions_flyout_state()
+                .is_section_collapsed(TabFlyoutSection::OpenTabs)
+        );
+        // 再次展开以便测试行内关闭。
+        shell
+            .tab_actions_flyout_state_mut()
+            .toggle_section(TabFlyoutSection::OpenTabs);
+
+        let rows = shell.build_tab_flyout_rows(&delegate);
+        let pinned_idx = rows
+            .iter()
+            .position(|r| matches!(&r.kind, TabFlyoutRowKind::OpenTab(e) if e.pinned))
+            .expect("pinned open tab row");
+        let non_pinned_idx = rows
+            .iter()
+            .position(|r| matches!(&r.kind, TabFlyoutRowKind::OpenTab(e) if !e.pinned))
+            .expect("non-pinned open tab row");
+
+        // 3. 固定标签不可通过行内 × 关闭。
+        let pinned_close_node = tab_actions_flyout_item_close_node(base_key, pinned_idx);
+        let _ = shell.handle_event(
+            &AppEvent::Click {
+                node: pinned_close_node,
+                pos: Vec2::new(260.0, 160.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert_eq!(
+            shell
+                .workspace()
+                .root()
+                .find_group(gid)
+                .expect("group")
+                .slots
+                .len(),
+            3
+        );
+
+        // 4. 非固定标签点击行内 × 后关闭该标签，且浮层保持打开并即时刷新列表。
+        let close_node = tab_actions_flyout_item_close_node(base_key, non_pinned_idx);
+        let out_close = shell.handle_event(
+            &AppEvent::Click {
+                node: close_node,
+                pos: Vec2::new(260.0, 190.0),
+                count: 1,
+            },
+            &mut ctx,
+            &mut delegate,
+        );
+        assert!(out_close.handled);
+        assert!(shell.is_tab_actions_flyout_open());
+        assert_eq!(
+            shell
+                .workspace()
+                .root()
+                .find_group(gid)
+                .expect("group")
+                .slots
+                .len(),
+            2
+        );
+        let refreshed = shell.build_tab_flyout_rows(&delegate);
+        assert!(
+            refreshed
+                .iter()
+                .filter(|r| matches!(r.kind, TabFlyoutRowKind::OpenTab(_)))
+                .count()
+                == 2
+        );
+    }
+
+    #[test]
     fn workspace_spaces_flyout_opens_from_manage_workspaces_and_creates_switches_and_isolates_history()
      {
         let (mut shell, gid, slots) = make_shell_with_tabs(2);
@@ -8298,7 +8811,7 @@ mod tests {
         let group = shell.workspace().root().find_group(gid).expect("group");
         let items = shell.build_tab_items(group, &delegate);
         let v_layout = VerticalTabStripLayout::compute(
-            strip_rect, &items, 0.0, true, false, false, true, true,
+            strip_rect, &items, 0.0, true, false, false, true, true, true,
         );
         assert!(v_layout.max_scroll_y > 0.0);
         shell.last_vertical_strip_layout = Some(v_layout);
@@ -8339,7 +8852,7 @@ mod tests {
         let group = shell.workspace().root().find_group(gid).expect("group");
         let items = shell.build_tab_items(group, &delegate);
         let v_layout = VerticalTabStripLayout::compute(
-            strip_rect, &items, 0.0, true, false, false, true, true,
+            strip_rect, &items, 0.0, true, false, false, true, true, true,
         );
         let s0_rect = v_layout.tab_rects[0];
         let s1_rect = v_layout.tab_rects[1];

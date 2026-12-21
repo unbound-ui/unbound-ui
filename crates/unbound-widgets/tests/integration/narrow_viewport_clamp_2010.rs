@@ -38,6 +38,7 @@ fn vertical_tab_strip_color_group_pill_survives_narrow_widths() {
             false,
             true,
             true,
+            true,
         );
         assert_eq!(layout.color_group_controls.len(), 1);
         let pill_w = layout.color_group_controls[0].pill_rect.size.x;
