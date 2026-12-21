@@ -2004,7 +2004,11 @@ impl GalleryApp {
     /// 组合「原生路径 || 纹理可见」，避免两处规则漂移。
     #[must_use]
     pub fn root_background_transparent(&self) -> bool {
-        self.state.backdrop_plan.root_background_transparent
+        let bg =
+            unbound_settings::store_background_settings(self.state.settings_controller.store());
+        let live_motion_active =
+            bg.mode == unbound_theme::BackgroundMode::LiveMotion && bg.opacity > 0.001;
+        self.state.backdrop_plan.root_background_transparent || live_motion_active
     }
 
     /// 是否需要针对此交互快照重建场景。

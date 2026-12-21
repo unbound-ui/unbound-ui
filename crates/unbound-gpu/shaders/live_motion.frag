@@ -270,7 +270,8 @@ vec3 render_neural_topology(vec2 p, float t, float d_scale, bool is_3d, bool rot
                 // 沿边行进的推理脉冲波。
                 float proj = clamp(dot(uv - center_node, npos - center_node) / max(dot(npos - center_node, npos - center_node), 1e-5), 0.0, 1.0);
                 float wave_pos = fract(t * 0.28 + hash21(nid) * 1.7);
-                float pulse = exp(-pow((proj - wave_pos) * 7.5, 2.0)) * edge;
+                float d_wave = (proj - wave_pos) * 7.5;
+                float pulse = exp(-(d_wave * d_wave)) * edge;
                 pulse_acc = max(pulse_acc, pulse);
             }
         }
@@ -322,7 +323,7 @@ vec3 render_latent_manifold(vec2 p, float t, float d_scale, bool is_3d, bool rot
                 sp.yz = rot2(pitch) * sp.yz;
             }
             float lat = asin(clamp(sp.y / r_layer, -1.0, 1.0)) / PI + 0.5;
-            float lon = atan(sp.z, sp.x) / TAU + 0.5;
+            float lon = (abs(sp.x) + abs(sp.z) > 1e-6) ? (atan(sp.z, sp.x) / TAU + 0.5) : 0.5;
             vec2 g = vec2(lon * n_lon, lat * n_lat);
             vec2 gid = floor(g);
             vec2 gf = fract(g) - 0.5;
@@ -367,7 +368,7 @@ vec3 render_attention_matrix(vec2 p, float t, float d_scale, bool is_3d, bool ro
     // 正交扫描注意力权重波。
     float scan_x = sin(id.x * 0.45 - t * 0.95) * 0.5 + 0.5;
     float scan_y = cos(id.y * 0.52 + t * 0.72) * 0.5 + 0.5;
-    float pulse = pow(scan_x * scan_y, 2.2);
+    float pulse = pow(max(scan_x * scan_y, 1e-5), 2.2);
     float rnd = hash21(id);
     float weight = clamp(pulse * 0.85 + 0.18 * sin(t * 0.8 + rnd * TAU) * 0.5 + 0.18, 0.0, 1.0);
 
@@ -525,7 +526,8 @@ vec3 render_prism_facets(vec2 p, float t, float d_scale, Palette pal) {
     float aa = max(fwidth(x), 0.008);
     float edge = 1.0 - smoothstep(0.015, 0.015 + aa * 1.8, min(cell, 1.0 - cell));
     float sheen = smoothstep(0.0, 0.35, cell) * smoothstep(1.0, 0.45, cell) * (0.28 + 0.72 * sweep);
-    float beam = exp(-pow((rp.x + rp.y * 0.35 - sin(t * 0.18) * 0.45) * 3.8, 2.0));
+    float d_beam = (rp.x + rp.y * 0.35 - sin(t * 0.18) * 0.45) * 3.8;
+    float beam = exp(-(d_beam * d_beam));
 
     vec3 col = mix(pal.secondary, pal.primary, rnd) * sheen * 0.30
              + pal.highlight * (edge * 0.42 + beam * 0.26);
@@ -614,10 +616,17 @@ void main() {
         fx_srgb = render_ambient_drift(p, t, d_scale, is_3d, rot_3d, pal);
     }
 
-    // 合成效果层与基底（浅色主题采用克制压暗混合，深色主题采用柔和叠加）。
+    // 合成效果层与基底（深色主题采用柔和叠加，浅色主题按覆盖度向墨色插值以保持清晰对比）。
+    float fx_luma = clamp(length(fx_srgb), 0.0, 1.0);
+    vec3 light_ink = fx_srgb / max(fx_luma, 1e-4);
+    vec3 light_mixed = mix(
+        base_srgb,
+        clamp(light_ink * 0.62, 0.0, 1.0),
+        clamp(fx_luma * 0.48, 0.0, 0.58)
+    );
     vec3 final_srgb = is_dark
         ? clamp(base_srgb + fx_srgb * 0.72, 0.0, 1.0)
-        : clamp(base_srgb * (1.0 - clamp(length(fx_srgb) * 0.24, 0.0, 0.35)) + fx_srgb * 0.35, 0.0, 1.0);
+        : clamp(light_mixed, 0.0, 1.0);
 
     // 边缘微暗角（深色压暗收敛视觉中心，浅色极轻柔微晕）。
     float r_norm = length((v_uv - 0.5) * vec2(1.18, 1.12));
