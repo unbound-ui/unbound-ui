@@ -480,6 +480,10 @@ pub use startup_trace::{
     parse_startup_trace_config_from, query_os_process_start_offset, strip_startup_trace_args,
     windows_filetime_elapsed_duration,
 };
+pub use startup_warmup::{
+    WINDOWED_DEVICE_EXTENSIONS, WindowedStartupWarmup, default_windowed_gpu_config,
+    prepare_startup_warmup, prepare_startup_warmup_with_trace,
+};
 pub use state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
 pub use telemetry::{
     AllocatorStatsProvider, AllocatorStatsSnapshot, DEFAULT_RAM_SAMPLE_INTERVAL,

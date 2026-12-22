@@ -649,8 +649,8 @@ pub struct TextEngine {
     synced_font_epoch: u64,
     /// 引擎本地字体库修订号（共享字体同步或内存字体注入后递增，供字形缓存感知失效）。
     font_revision: u64,
-    /// 当前字体库中已登记的所有字体族名称集合（按字体库代际同步维护，提供 `O(1)` 可用性查询）。
-    available_families: FxHashSet<String>,
+    /// 当前字体库中已登记的所有字体族名称集合（跨引擎共享不可变快照，写时复制，提供 `O(1)` 可用性查询）。
+    available_families: Arc<FxHashSet<String>>,
     /// 通过 [`Self::load_font_bytes`] 注入本引擎的自定义内存字体（全量合并时需重放）。
     custom_font_bytes: Vec<Arc<dyn AsRef<[u8]> + Send + Sync>>,
     /// 核心字体冷启阶段触发过缺字或字体族缺失回退的塑形缓存键（全量补全后精准标脏）。
@@ -918,20 +918,14 @@ impl TextEngine {
 
     /// 从字体库收集所有已登记的字体族名称，用于 `O(1)` 可用性查询。
     fn collect_available_families(db: &fontdb::Database) -> FxHashSet<String> {
-        let mut families = FxHashSet::default();
-        for face in db.faces() {
-            for (name, _) in &face.families {
-                families.insert(name.clone());
-            }
-        }
-        families
+        crate::shared_font_db::collect_available_families(db)
     }
 
     /// 基于指定的 [`SharedFontDb`] 构建文本塑形引擎（支持独立隔离测试与共享观测）。
     #[must_use]
     pub fn with_shared_font_db(shared_db: Arc<SharedFontDb>) -> Self {
-        let (font_system, synced_font_epoch) = shared_db.clone_font_system();
-        let available_families = Self::collect_available_families(font_system.db());
+        let (font_system, available_families, synced_font_epoch) =
+            shared_db.clone_font_system_with_families();
         Self {
             font_system,
             shared_db: Some(shared_db),
@@ -966,7 +960,7 @@ impl TextEngine {
             shared_db: None,
             synced_font_epoch: 0,
             font_revision: 0,
-            available_families: FxHashSet::default(),
+            available_families: Arc::new(FxHashSet::default()),
             custom_font_bytes: Vec::new(),
             fallback_shape_keys: FxHashSet::default(),
             fallback_wrap_keys: FxHashSet::default(),
@@ -1028,7 +1022,7 @@ impl TextEngine {
             }
         }
         configure_default_families(font_system.db_mut());
-        let available_families = Self::collect_available_families(font_system.db());
+        let available_families = Arc::new(Self::collect_available_families(font_system.db()));
         Self {
             font_system,
             shared_db: None,
@@ -1101,7 +1095,8 @@ impl TextEngine {
             return FontSyncOutcome::unchanged(latest_epoch);
         }
 
-        let (mut new_font_system, new_epoch) = shared_db.clone_font_system();
+        let (mut new_font_system, new_available_families, new_epoch) =
+            shared_db.clone_font_system_with_families();
         if !self.custom_font_bytes.is_empty() {
             for bytes in &self.custom_font_bytes {
                 let _ = new_font_system
@@ -1111,7 +1106,8 @@ impl TextEngine {
             self.font_system = new_font_system;
             self.synced_font_epoch = new_epoch;
             self.font_revision = self.font_revision.wrapping_add(1);
-            self.available_families = Self::collect_available_families(self.font_system.db());
+            self.available_families =
+                Arc::new(Self::collect_available_families(self.font_system.db()));
             let invalidated = self.fallback_shape_keys.len()
                 + self.fallback_wrap_keys.len()
                 + self.fallback_elide_keys.len();
@@ -1127,7 +1123,7 @@ impl TextEngine {
         self.font_system = new_font_system;
         self.synced_font_epoch = new_epoch;
         self.font_revision = self.font_revision.wrapping_add(1);
-        self.available_families = Self::collect_available_families(self.font_system.db());
+        self.available_families = new_available_families;
         self.buffer = None;
         self.buffer_metrics = None;
 
@@ -1319,10 +1315,11 @@ impl TextEngine {
             .load_font_source(fontdb::Source::Binary(Arc::clone(&shared)));
         if !faces.is_empty() {
             let db = self.font_system.db();
+            let available_families = Arc::make_mut(&mut self.available_families);
             for &id in &faces {
                 if let Some(info) = db.face(id) {
                     for (name, _) in &info.families {
-                        self.available_families.insert(name.clone());
+                        available_families.insert(name.clone());
                     }
                 }
             }
@@ -2961,6 +2958,42 @@ mod tests {
             handle.join().expect("worker thread must not panic");
         }
         assert!(shared.wait_for_full_load(Duration::from_secs(15)));
+    }
+
+    #[test]
+    fn shared_font_db_shares_available_families_arc_and_cow_isolates_custom_fonts() {
+        let shared = Arc::new(SharedFontDb::new_system());
+        let mut e1 = TextEngine::with_shared_font_db(Arc::clone(&shared));
+        let e2 = TextEngine::with_shared_font_db(Arc::clone(&shared));
+        assert!(
+            Arc::ptr_eq(&e1.available_families, &e2.available_families),
+            "engines backed by the same SharedFontDb snapshot must share available_families Arc"
+        );
+
+        let font_bytes = e1
+            .font_system
+            .db()
+            .faces()
+            .find_map(|face| match &face.source {
+                fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => {
+                    std::fs::read(path).ok()
+                }
+                fontdb::Source::Binary(bytes) => Some((**bytes).as_ref().to_vec()),
+            })
+            .expect("system shared font db must expose at least one readable font face");
+
+        let loaded = e1.load_font_bytes(font_bytes);
+        assert!(loaded > 0);
+        assert!(
+            !Arc::ptr_eq(&e1.available_families, &e2.available_families),
+            "load_font_bytes must detach available_families via copy-on-write"
+        );
+
+        let e3 = TextEngine::with_shared_font_db(Arc::clone(&shared));
+        assert!(
+            Arc::ptr_eq(&e2.available_families, &e3.available_families),
+            "shared snapshot must remain untouched after CoW mutation in another engine"
+        );
     }
 
     #[test]

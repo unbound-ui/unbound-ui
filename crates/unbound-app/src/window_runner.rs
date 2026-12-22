@@ -8,7 +8,7 @@ use unbound_asset::{AssetId, AtlasPageId};
 use unbound_gpu::atlas::AtlasSet;
 use unbound_gpu::data::PassLayer;
 use unbound_gpu::debug::{is_device_lost, recover_with};
-use unbound_gpu::device::{Gpu, GpuConfig, detect_rtss_vulkan_layer_loaded};
+use unbound_gpu::device::{Gpu, detect_rtss_vulkan_layer_loaded};
 use unbound_gpu::surface::{AcquireOutcome, Surface, Swapchain};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
 use unbound_gpu::{Camera, Renderer, SceneUpload};
@@ -1215,6 +1215,21 @@ impl<A: Application> WindowedRunner<A> {
     #[must_use]
     pub fn with_preloaded_font_db(mut self, handle: std::thread::JoinHandle<()>) -> Self {
         self.preloaded_font_db = Some(handle);
+        self
+    }
+
+    /// 一次性接管 [`crate::startup_warmup::WindowedStartupWarmup`] 中的全部预热句柄与策略结果。
+    #[must_use]
+    pub fn with_startup_warmup(
+        mut self,
+        warmup: crate::startup_warmup::WindowedStartupWarmup,
+    ) -> Self {
+        self.win32_dcomp_window_enabled = warmup.win32_dcomp_window_enabled;
+        self.startup_trace = warmup.startup_trace;
+        self.deferred_show_on_first_frame = warmup.deferred_show;
+        self.preloaded_gpu = warmup.preloaded_gpu;
+        self.preloaded_gpu_ready = warmup.preloaded_gpu_ready;
+        self.preloaded_font_db = warmup.preloaded_font_db;
         self
     }
 
@@ -3798,20 +3813,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     return;
                 }
             };
-            let config = GpuConfig {
-                app_name: "Unbound App".to_string(),
-                instance_extensions,
-                device_extensions: vec![
-                    "VK_KHR_swapchain".to_string(),
-                    "VK_EXT_swapchain_maintenance1".to_string(),
-                    "VK_KHR_present_mode_fifo_latest_ready".to_string(),
-                    "VK_EXT_present_mode_fifo_latest_ready".to_string(),
-                    "VK_KHR_present_wait".to_string(),
-                    "VK_KHR_dynamic_rendering".to_string(),
-                    "VK_KHR_synchronization2".to_string(),
-                ],
-                ..Default::default()
-            };
+            let mut config =
+                crate::startup_warmup::default_windowed_gpu_config("Unbound App", None);
+            config.instance_extensions = instance_extensions;
             match Gpu::new(config) {
                 Ok(gpu) => gpu,
                 Err(error) => {
@@ -5709,62 +5713,10 @@ impl<A: Application> Drop for WindowedRunner<A> {
 /// 单行窗口化应用入口函数（无头模式下自动分流至无头宿主，ADR-0082）。
 fn prepare_windowed_startup<A: Application>(
     mut config: WindowConfig,
-    mut runner: WindowedRunner<A>,
+    runner: WindowedRunner<A>,
 ) -> (WindowConfig, WindowedRunner<A>) {
-    let mut startup_trace = crate::startup_trace::StartupTrace::from_env_and_args();
-    startup_trace.mark(crate::startup_trace::StartupMilestone::MainEntry);
-    let preloaded_font_db = Some(std::thread::spawn(|| {
-        let _ = unbound_text::global_shared_font_db();
-    }));
-    #[cfg(windows)]
-    let preloaded_gpu = Some(std::thread::spawn(|| {
-        let gpu_config = GpuConfig {
-            app_name: "Unbound App".to_string(),
-            instance_extensions: vec![
-                "VK_KHR_surface".to_string(),
-                "VK_KHR_win32_surface".to_string(),
-            ],
-            device_extensions: vec![
-                "VK_KHR_swapchain".to_string(),
-                "VK_EXT_swapchain_maintenance1".to_string(),
-                "VK_KHR_present_mode_fifo_latest_ready".to_string(),
-                "VK_EXT_present_mode_fifo_latest_ready".to_string(),
-                "VK_KHR_present_wait".to_string(),
-                "VK_KHR_dynamic_rendering".to_string(),
-                "VK_KHR_synchronization2".to_string(),
-            ],
-            ..Default::default()
-        };
-        Gpu::new(gpu_config)
-    }));
-    #[cfg(not(windows))]
-    let preloaded_gpu = None;
-
-    let deferred_show = config.visible;
-    if deferred_show {
-        config.visible = false;
-    }
-    // 仅在确认硬件 Win32DComp 能力且为普通顶层窗时启用 WS_EX_NOREDIRECTIONBITMAP；
-    // 软光栅（Lavapipe）或非 Windows 路径一律禁用。
-    #[cfg(windows)]
-    let preloaded_gpu_ready = crate::win32_dcomp_bridge::resolve_preloaded_gpu_for_window_config(
-        preloaded_gpu,
-        &mut config,
-    );
-    #[cfg(windows)]
-    let preloaded_gpu = None;
-    #[cfg(not(windows))]
-    let preloaded_gpu_ready = {
-        crate::win32_dcomp_bridge::apply_win32_no_redirection_bitmap_policy(&mut config, false);
-        None
-    };
-    runner.win32_dcomp_window_enabled = config.win32_no_redirection_bitmap;
-    runner.startup_trace = startup_trace;
-    runner.deferred_show_on_first_frame = deferred_show;
-    runner.preloaded_gpu = preloaded_gpu;
-    runner.preloaded_gpu_ready = preloaded_gpu_ready;
-    runner.preloaded_font_db = preloaded_font_db;
-    (config, runner)
+    let warmup = crate::startup_warmup::prepare_startup_warmup(&mut config, "Unbound App", None);
+    (config, runner.with_startup_warmup(warmup))
 }
 
 pub fn run_windowed<A: Application + 'static>(

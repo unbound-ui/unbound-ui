@@ -11038,37 +11038,6 @@ where
         return run_multi_window_headless(config, factory, launch, startup_trace);
     }
 
-    // 启动期并发重叠：后台提前冷启核心 UI 字体库，Windows 下同步预热 Vulkan 设备与管线缓存。
-    let preloaded_font_db = Some(std::thread::spawn(|| {
-        let _ = unbound_text::global_shared_font_db();
-    }));
-    #[cfg(windows)]
-    let preloaded_cache_path = config.pipeline_cache_path.clone();
-    #[cfg(windows)]
-    let preloaded_gpu = Some(std::thread::spawn(move || {
-        let gpu_config = GpuConfig {
-            app_name: "Unbound Multi-Window App".to_string(),
-            instance_extensions: vec![
-                "VK_KHR_surface".to_string(),
-                "VK_KHR_win32_surface".to_string(),
-            ],
-            device_extensions: vec![
-                "VK_KHR_swapchain".to_string(),
-                "VK_EXT_swapchain_maintenance1".to_string(),
-                "VK_KHR_present_mode_fifo_latest_ready".to_string(),
-                "VK_EXT_present_mode_fifo_latest_ready".to_string(),
-                "VK_KHR_present_wait".to_string(),
-                "VK_KHR_dynamic_rendering".to_string(),
-                "VK_KHR_synchronization2".to_string(),
-            ],
-            pipeline_cache_path: preloaded_cache_path,
-            ..Default::default()
-        };
-        Gpu::new(gpu_config)
-    }));
-    #[cfg(not(windows))]
-    let preloaded_gpu = None;
-
     config.primary_config.decorations = false;
     let resolved_icon = config
         .app_icon
@@ -11076,28 +11045,13 @@ where
     let initial_dark = unbound_platform::system_prefers_dark_mode().unwrap_or(false);
     let mut primary_config =
         resolved_icon.apply_to_window_config_for_theme(config.primary_config.clone(), initial_dark);
-    // ADR-0070 演进：默认零白屏延迟显窗（创建隐藏态，首帧 Present 完成后再显窗）。
-    let deferred_show = primary_config.visible;
-    if deferred_show {
-        primary_config.visible = false;
-    }
-    // 仅在确认硬件 Win32DComp 能力且为普通顶层窗时启用 WS_EX_NOREDIRECTIONBITMAP；
-    // 软光栅（Lavapipe）或非 Windows 路径一律禁用。
-    #[cfg(windows)]
-    let preloaded_gpu_ready = crate::win32_dcomp_bridge::resolve_preloaded_gpu_for_window_config(
-        preloaded_gpu,
+    // 启动期并发重叠：统一收口字体库冷启、Windows GPU 预热、DComp 策略与零白屏延迟显窗。
+    let warmup = crate::startup_warmup::prepare_startup_warmup_with_trace(
+        startup_trace,
         &mut primary_config,
+        "Unbound Multi-Window App",
+        config.pipeline_cache_path.clone(),
     );
-    #[cfg(windows)]
-    let preloaded_gpu = None;
-    #[cfg(not(windows))]
-    let preloaded_gpu_ready = {
-        crate::win32_dcomp_bridge::apply_win32_no_redirection_bitmap_policy(
-            &mut primary_config,
-            false,
-        );
-        None
-    };
 
     let mut coordinator = MultiWindowCoordinator::new(primary_config.clone(), factory);
     coordinator.on_window_created = config.on_window_created;
@@ -11108,11 +11062,11 @@ where
     coordinator.primary_splash = config.splash;
     coordinator.primary_startup_handle = config.startup_handle;
     coordinator.pipeline_cache_path = config.pipeline_cache_path;
-    coordinator.primary_deferred_show = deferred_show;
-    coordinator.startup_trace = startup_trace;
-    coordinator.preloaded_gpu = preloaded_gpu;
-    coordinator.preloaded_gpu_ready = preloaded_gpu_ready;
-    coordinator.preloaded_font_db = preloaded_font_db;
+    coordinator.primary_deferred_show = warmup.deferred_show;
+    coordinator.startup_trace = warmup.startup_trace;
+    coordinator.preloaded_gpu = warmup.preloaded_gpu;
+    coordinator.preloaded_gpu_ready = warmup.preloaded_gpu_ready;
+    coordinator.preloaded_font_db = warmup.preloaded_font_db;
     #[cfg(feature = "control-plane")]
     {
         coordinator.control_config = config.control_plane_config;
