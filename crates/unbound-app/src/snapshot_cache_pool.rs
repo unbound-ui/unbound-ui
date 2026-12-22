@@ -1564,6 +1564,69 @@ impl KeyCaptureState {
     }
 }
 
+/// 单张预览快照的目标并发槽位除数：
+/// - 在默认 `16 MiB` 硬顶下，`16 MiB / 7 = 2.286 MiB > 768×768×4 (2.25 MiB)`，保持满额 `768×768` 零回退；
+/// - 在低常驻稳态 `4 MiB` 硬顶下，单张封顶 `~585 KiB`，保证同窗可稳定并发驻留 `7` 个标签页热快照且
+///   在压力收紧至 `1 MiB` 前台预警档时单张快照仍可存活，彻底消除 `RejectedOverBudget` 死循环与 L3 退化。
+const BUDGET_CONCURRENT_SLOT_DIVISOR: usize = 7;
+
+/// 预览快照纹理（`COLOR_FORMAT` RGBA8/BGRA8）单像素显存字节数。
+pub(crate) const SNAPSHOT_RGBA8_BYTES_PER_PIXEL: usize = 4;
+
+/// 按当前快照池有效字节预算与槽位上限，对单张主帧后 ROI Blit 捕获的目标最大物理尺寸做等比封顶。
+///
+/// 保证在任意 `effective_max_bytes >= 4` 预算下，GPU 实际产出的快照字节数严格不超过单槽预算份额与
+/// `effective_max_bytes` 总上限，从而在 `4 MiB` 低常驻稳态与 `2 MiB` / `1 MiB` 内存压力档位下
+/// 均能并发保留多标签热快照，且杜绝 `PostFrameRoiBlit -> RejectedOverBudget` 无限空转。
+#[must_use]
+fn compute_budget_clamped_target_size(
+    roi_physical: (u32, u32),
+    requested_max: (u32, u32),
+    effective_max_bytes: usize,
+    max_slots: usize,
+) -> (u32, u32) {
+    let cap_w = requested_max.0.clamp(1, MAX_PREVIEW_SNAPSHOT_WIDTH);
+    let cap_h = requested_max.1.clamp(1, MAX_PREVIEW_SNAPSHOT_HEIGHT);
+    let (dst_w, dst_h) = unbound_gpu::compute_roi_blit_target_size(roi_physical, (cap_w, cap_h));
+
+    let divisor = max_slots.clamp(1, BUDGET_CONCURRENT_SLOT_DIVISOR);
+    let per_slot_budget = (effective_max_bytes / divisor).clamp(
+        SNAPSHOT_RGBA8_BYTES_PER_PIXEL.min(effective_max_bytes),
+        effective_max_bytes,
+    );
+
+    let dst_bytes = u64::from(dst_w)
+        .saturating_mul(u64::from(dst_h))
+        .saturating_mul(SNAPSHOT_RGBA8_BYTES_PER_PIXEL as u64);
+    if dst_bytes <= per_slot_budget as u64 {
+        return (cap_w, cap_h);
+    }
+
+    let max_pixels = (per_slot_budget / SNAPSHOT_RGBA8_BYTES_PER_PIXEL).max(1) as f64;
+    let dst_pixels = (f64::from(dst_w) * f64::from(dst_h)).max(1.0);
+    let scale = (max_pixels / dst_pixels).sqrt();
+    let mut bw = (f64::from(dst_w) * scale)
+        .floor()
+        .clamp(1.0, f64::from(cap_w)) as u32;
+    let mut bh = (f64::from(dst_h) * scale)
+        .floor()
+        .clamp(1.0, f64::from(cap_h)) as u32;
+    while u64::from(bw)
+        .saturating_mul(u64::from(bh))
+        .saturating_mul(SNAPSHOT_RGBA8_BYTES_PER_PIXEL as u64)
+        > effective_max_bytes as u64
+    {
+        if bw >= bh && bw > 1 {
+            bw -= 1;
+        } else if bh > 1 {
+            bh -= 1;
+        } else {
+            break;
+        }
+    }
+    (bw, bh)
+}
+
 #[derive(Clone, Debug)]
 pub struct ActivePreviewCaptureScheduler {
     config: ActivePreviewCaptureConfig,
@@ -1679,7 +1742,7 @@ impl ActivePreviewCaptureScheduler {
             self.clear_pending_trailing_for_key(input.active_key);
             return CaptureScheduleDecision::Skip(CaptureSkipReason::GateDenied);
         }
-        if pool.effective_max_bytes() == 0 || pool.max_slots() == 0 {
+        if pool.effective_max_bytes() < SNAPSHOT_RGBA8_BYTES_PER_PIXEL || pool.max_slots() == 0 {
             self.clear_pending_trailing();
             return CaptureScheduleDecision::Skip(CaptureSkipReason::BudgetZero);
         }
@@ -1751,10 +1814,13 @@ impl ActivePreviewCaptureScheduler {
         let (cap_w, cap_h) = input
             .max_target_size
             .unwrap_or((MAX_PREVIEW_SNAPSHOT_WIDTH, MAX_PREVIEW_SNAPSHOT_HEIGHT));
-        request = request.with_max_target_size(
-            cap_w.min(MAX_PREVIEW_SNAPSHOT_WIDTH),
-            cap_h.min(MAX_PREVIEW_SNAPSHOT_HEIGHT),
+        let (clamped_w, clamped_h) = compute_budget_clamped_target_size(
+            (request.roi_physical[2], request.roi_physical[3]),
+            (cap_w, cap_h),
+            pool.effective_max_bytes(),
+            pool.max_slots(),
         );
+        request = request.with_max_target_size(clamped_w, clamped_h);
 
         let env = SnapshotEnvironment::from_window_metrics(
             input.theme_generation,
@@ -1804,7 +1870,7 @@ impl ActivePreviewCaptureScheduler {
             .retain(|key, _| deduped.iter().any(|input| input.active_key == *key));
 
         if pool.is_recovering_from_device_lost()
-            || pool.effective_max_bytes() == 0
+            || pool.effective_max_bytes() < SNAPSHOT_RGBA8_BYTES_PER_PIXEL
             || pool.max_slots() == 0
         {
             self.clear_pending_trailing();
@@ -2500,5 +2566,95 @@ mod tests {
         );
         assert_eq!(sched.next_deadline_ms(), None);
         assert_eq!(sched.next_wake_in(150.0), None);
+    }
+
+    #[test]
+    fn active_preview_scheduler_clamps_target_size_under_low_steady_and_pressure_budgets() {
+        const MIB: usize = 1024 * 1024;
+        let pool = SnapshotCachePool::with_defaults();
+        let mut sched = ActivePreviewCaptureScheduler::default();
+
+        let make_input = |key: u64| ActiveCaptureInput {
+            active_key: SnapshotCacheKey(key),
+            content_revision: 1,
+            roi_logical: [0.0, 0.0, 1280.0, 780.0],
+            viewport_logical: [1280.0, 800.0],
+            dpi_scale: 1.0,
+            theme_generation: 1,
+            hovering_active_tab: false,
+            active_playback: false,
+            now_ms: 100.0,
+            max_target_size: Some((768, 768)),
+            max_z_cutoff: Some(unbound_gpu::DEFAULT_PRE_OVERLAY_Z_CUTOFF),
+        };
+
+        // 1. 默认 16 MiB：保持满额 768×768 零回退
+        let CaptureScheduleDecision::Capture(t_16m) = sched.evaluate(&pool, make_input(1)) else {
+            panic!("expected capture under 16 MiB default budget");
+        };
+        assert_eq!(t_16m.request.max_target_size, (768, 768));
+
+        // 2. 低常驻稳态 4 MiB：自动按并发槽位份额等比降采样，7 个标签页可同时驻留且不触发 LRU 驱逐
+        let _ = pool.apply_memory_pressure_budget(4 * MIB);
+        let CaptureScheduleDecision::Capture(t_4m) = sched.evaluate(&pool, make_input(1)) else {
+            panic!("expected capture under 4 MiB steady budget");
+        };
+        let (w4, h4) = unbound_gpu::compute_roi_blit_target_size(
+            (t_4m.request.roi_physical[2], t_4m.request.roi_physical[3]),
+            t_4m.request.max_target_size,
+        );
+        let bytes_4m = (w4 as usize) * (h4 as usize) * 4;
+        assert!(
+            bytes_4m * 7 <= 4 * MIB,
+            "4 MiB steady budget must fit at least 7 concurrent tab snapshots, got {w4}x{h4} ({bytes_4m} B)"
+        );
+        for key in 1..=7u64 {
+            let out = pool.insert_virtual_for_test(SnapshotCacheKey(key), w4, h4, 1, t_4m.env);
+            assert!(
+                matches!(
+                    out,
+                    SnapshotInsertOutcome::Inserted {
+                        evicted_count: 0,
+                        ..
+                    }
+                ),
+                "inserting tab {key} under 4 MiB steady budget must not evict, got {out:?}"
+            );
+        }
+        assert_eq!(pool.used_slots(), 7);
+
+        // 3. 压力从 4 MiB 收紧至 2 MiB 再至 1 MiB（前台预警暂停）：单张稳态快照仍可存活，直到 0 B 熔断才被驱逐
+        let _ = pool.apply_memory_pressure_budget(2 * MIB);
+        assert!(pool.used_slots() >= 3);
+        let _ = pool.apply_memory_pressure_budget(MIB);
+        assert!(
+            pool.used_slots() >= 1,
+            "1 MiB foreground warning tier must retain at least 1 steady snapshot"
+        );
+        let evicted_at_zero = pool.apply_memory_pressure_budget(0);
+        assert!(evicted_at_zero >= 1);
+        assert_eq!(pool.used_slots(), 0);
+
+        // 4. 在 1 MiB 前台预警暂停档下新捕获的快照也必须严格落入预算内，杜绝 RejectedOverBudget 死循环
+        let _ = pool.apply_memory_pressure_budget(MIB);
+        let CaptureScheduleDecision::Capture(t_1m) = sched.evaluate(&pool, make_input(99)) else {
+            panic!("expected downscaled capture under 1 MiB budget");
+        };
+        let (w1, h1) = unbound_gpu::compute_roi_blit_target_size(
+            (t_1m.request.roi_physical[2], t_1m.request.roi_physical[3]),
+            t_1m.request.max_target_size,
+        );
+        let out_1m = pool.insert_virtual_for_test(SnapshotCacheKey(99), w1, h1, 1, t_1m.env);
+        assert!(
+            matches!(out_1m, SnapshotInsertOutcome::Inserted { .. }),
+            "downscaled capture under 1 MiB budget must fit in pool, got {out_1m:?}"
+        );
+
+        // 5. 亚像素预算（< 4 B）：安全短路为 BudgetZero，杜绝空转
+        let _ = pool.apply_memory_pressure_budget(3);
+        assert_eq!(
+            sched.evaluate(&pool, make_input(100)),
+            CaptureScheduleDecision::Skip(CaptureSkipReason::BudgetZero)
+        );
     }
 }
