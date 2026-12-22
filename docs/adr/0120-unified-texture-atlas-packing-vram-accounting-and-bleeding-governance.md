@@ -105,3 +105,8 @@
   - 跨五大图集的架构红线、未来 Mipmap 与 BC7 瓦片演进契约收敛至单一权威文档。
 - **工程约束**：
   - 所有图集测试与静态门禁必须持续守住本文档定义的采样零渗色、真实 `allocation_bytes` 记账与 POT/NPOT 红线。
+
+## 2026-12-22 修订注记（轻量块式子分配器与多窗口 `VramBudgetSummary` 聚合口径，#2727）
+
+1. **轻量块式显存子分配器（`SubAllocator`）**：针对图集外的小到中型托管外部纹理、缓冲及单实例共享 `DepthAttachment`，`unbound-gpu` 通过自研块式子分配器（`4 MiB` 初始块，倍增上限 `16 MiB`，全空闲块自动 `free_memory`）消除逐资源 `vkAllocateMemory` 带来的 WDDM 页对齐放大，避免在本期强耦合改造跨仓共享图集协议。
+2. **多窗口聚合与共享图集去重**：`VramBudgetSummary::uncategorized_delta_bytes` 改为扣除 `tracked_total_bytes + pipeline_internal_bytes`；同 `VkDevice` 多窗口 `Renderer` 聚合（`Renderer::vram_inventory_snapshot_aggregated`）对共享 `Arc<AtlasSet>` 按指针去重 `glyph_atlas_bytes`、`image_atlas_bytes` 与 `atlas_staging_bytes`，维持图集账本与驱动总占用口径严格一致。

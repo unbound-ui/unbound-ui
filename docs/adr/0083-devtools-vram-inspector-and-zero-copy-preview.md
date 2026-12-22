@@ -84,3 +84,8 @@ ADR-0080 为 `unbound-ui` 建立了 `GpuMemoryLedger` 12 类标量分类账、TL
    - 对于尚未达到上限 `2048` 的可变尺寸图集页（`512`/`1024`），创建时附带 `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`，以确保生产运行态触发 `512 → 1024 → 2048` 阶梯扩容时可通过 GPU-to-GPU 拷贝无损保留既有像素；
    - 一旦扩容至满尺上限 `2048`，默认运行态（非读回/非测试模式）不再附带 `TRANSFER_SRC`，继续恢复硬件隐式色彩压缩（DCC / CCS / AFBC）。
    - `AtlasSet::enqueue_upload_batch` 仅预分配未分配页，将既有页的扩容替换统一延迟至持有命令缓冲区的 `record_pending_uploads_inner` 阶段，确保每次扩容必录制 `record_copy_preserve`。
+4. **未分类差值口径修正、多窗口聚合、`DepthAttachment` 子分配与 `trim_staging()`（#2727）**：
+   - `VramBudgetSummary::uncategorized_delta_bytes` 统一由 `compute_uncategorized_delta_bytes(driver_usage, tracked_total, pipeline_internal)` 计算，避免管线内部缓冲落入未分类黑洞；
+   - 新增 `aggregate_vram_inventory_snapshots` 与 `Renderer::vram_inventory_snapshot_aggregated`，聚合同一 `VkDevice` 下多窗口 `Renderer`（含 DevTools 窗口）的显存账本并对共享 `Arc<AtlasSet>` 按指针去重；
+   - `DepthAttachment` 显存分配与销毁切换至 `Gpu::allocate_image_memory` / `Gpu::free_suballocation`（块式 `SubAllocator`）；
+   - 暴露 `Renderer::trim_staging()` 作为空闲态主动收缩钩子，将超出保底水位的暂存/瞬态缓冲裁剪至基线并走延迟销毁。

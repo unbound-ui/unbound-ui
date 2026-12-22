@@ -376,7 +376,7 @@ const fn depth_attachment_usage(supports_transfer_src: bool) -> vk::ImageUsageFl
 #[derive(Debug)]
 struct DepthAttachment {
     image: vk::Image,
-    memory: vk::DeviceMemory,
+    alloc_handle: crate::suballocator::SubAllocation<vk::DeviceMemory>,
     view: vk::ImageView,
     alloc: (u32, u32),
     allocation_bytes: u64,
@@ -392,25 +392,77 @@ impl DepthAttachment {
     ) -> Result<Self, GpuError> {
         let alloc_w = width.max(1);
         let alloc_h = height.max(1);
-        // SAFETY: 创建自有深度图像、显存与视图，所有权移交调用方。
-        let (image, memory, view, allocation_bytes) = unsafe {
-            RenderTarget::create_image_sized(
-                gpu,
-                alloc_w,
-                alloc_h,
-                DEPTH_FORMAT,
-                depth_attachment_usage(supports_transfer_src),
-                true,
-            )?
-        };
-        Ok(Self {
-            image,
-            memory,
-            view,
-            alloc: (alloc_w, alloc_h),
-            allocation_bytes,
-            supports_transfer_src,
-        })
+        let device = &gpu.device;
+        let usage = depth_attachment_usage(supports_transfer_src);
+        // SAFETY: 创建自有深度图像、经块式显存子分配器申请显存并创建视图，所有权移交调用方。
+        unsafe {
+            let image = device.create_image(
+                &vk::ImageCreateInfo::default()
+                    .image_type(vk::ImageType::TYPE_2D)
+                    .format(DEPTH_FORMAT)
+                    .extent(vk::Extent3D {
+                        width: alloc_w,
+                        height: alloc_h,
+                        depth: 1,
+                    })
+                    .mip_levels(1)
+                    .array_layers(1)
+                    .samples(vk::SampleCountFlags::TYPE_1)
+                    .tiling(vk::ImageTiling::OPTIMAL)
+                    .usage(usage)
+                    .initial_layout(vk::ImageLayout::UNDEFINED),
+                None,
+            )?;
+            let requirements = device.get_image_memory_requirements(image);
+            let Some(type_index) =
+                gpu.memory_type_index_for_bits(requirements.memory_type_bits, MemoryKind::DeviceLocal)
+            else {
+                device.destroy_image(image, None);
+                return Err(GpuError::Allocation("no device-local memory".into()));
+            };
+            let alloc_handle = match gpu.allocate_image_memory(requirements, type_index) {
+                Ok(a) => a,
+                Err(err) => {
+                    device.destroy_image(image, None);
+                    return Err(err);
+                }
+            };
+            if let Err(err) =
+                device.bind_image_memory(image, alloc_handle.memory, alloc_handle.offset)
+            {
+                device.destroy_image(image, None);
+                gpu.free_suballocation(alloc_handle);
+                return Err(GpuError::from(err));
+            }
+            let view = match device.create_image_view(
+                &vk::ImageViewCreateInfo::default()
+                    .image(image)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .format(DEPTH_FORMAT)
+                    .subresource_range(
+                        vk::ImageSubresourceRange::default()
+                            .aspect_mask(vk::ImageAspectFlags::DEPTH)
+                            .level_count(1)
+                            .layer_count(1),
+                    ),
+                None,
+            ) {
+                Ok(view) => view,
+                Err(err) => {
+                    device.destroy_image(image, None);
+                    gpu.free_suballocation(alloc_handle);
+                    return Err(GpuError::from(err));
+                }
+            };
+            Ok(Self {
+                image,
+                alloc_handle,
+                view,
+                alloc: (alloc_w, alloc_h),
+                allocation_bytes: requirements.size,
+                supports_transfer_src,
+            })
+        }
     }
 
     /// # Safety
@@ -419,7 +471,7 @@ impl DepthAttachment {
         let device = &gpu.device;
         device.destroy_image_view(self.view, None);
         device.destroy_image(self.image, None);
-        device.free_memory(self.memory, None);
+        gpu.free_suballocation(self.alloc_handle);
     }
 }
 
@@ -6511,12 +6563,21 @@ impl Renderer {
         let pipeline_internal_bytes = self.pipeline_internal_bytes();
         let staging_breakdown = self.staging_breakdown();
 
-        let telemetry = self.gpu.query_vram_telemetry(ledger.total_tracked_bytes());
+        let accounted_total = ledger
+            .total_tracked_bytes()
+            .saturating_add(pipeline_internal_bytes);
+        let telemetry = self.gpu.query_vram_telemetry(accounted_total);
         let (driver_usage_bytes, driver_budget_bytes, uncategorized_delta_bytes) =
             if telemetry.availability == crate::device::VramBudgetAvailability::Available {
                 let usage = telemetry.driver_usage_bytes();
                 let budget = telemetry.driver_budget_bytes();
-                let delta = usage.map(|u| u.saturating_sub(ledger.total_tracked_bytes()));
+                let delta = usage.map(|u| {
+                    crate::vram_inventory::compute_uncategorized_delta_bytes(
+                        u,
+                        ledger.total_tracked_bytes(),
+                        pipeline_internal_bytes,
+                    )
+                });
                 (usage, budget, delta)
             } else {
                 (None, None, None)
@@ -7082,6 +7143,82 @@ impl Renderer {
             transient_ring,
             resources,
         }
+    }
+
+    /// 聚合本窗口与同一 `VkDevice` 下其它窗口 `Renderer`（如 DevTools 独立窗口）的显存盘点快照。
+    ///
+    /// - 仅纳入与本渲染器共享同一 `Arc<Gpu>`（同一 `VkDevice`）的窗口；
+    /// - 若多个窗口共享同一份 `Arc<AtlasSet>`，自动按指针去重其 `glyph_atlas_bytes`、
+    ///   `image_atlas_bytes`、`atlas_staging_bytes`、`deferred_staging_bytes` 与图集页头信息，
+    ///   避免重复记账。
+    #[must_use]
+    pub fn vram_inventory_snapshot_aggregated(
+        &self,
+        swapchain: crate::vram_inventory::SwapchainVramMeta,
+        peers: &[(&Self, crate::vram_inventory::SwapchainVramMeta)],
+    ) -> crate::vram_inventory::GpuVramInventorySnapshot {
+        use crate::vram_inventory::{VramCategory, VramResourceKind, aggregate_vram_inventory_snapshots};
+
+        let primary = self.vram_inventory_snapshot(swapchain);
+        if peers.is_empty() {
+            return primary;
+        }
+
+        let mut seen_atlases: Vec<*const crate::atlas::AtlasSet> = Vec::new();
+        if let Some(atlases) = &self.atlases {
+            seen_atlases.push(Arc::as_ptr(atlases));
+        }
+
+        let mut snapshots = Vec::with_capacity(peers.len().saturating_add(1));
+        snapshots.push(primary);
+
+        for &(peer, peer_swapchain) in peers {
+            if !Arc::ptr_eq(&self.gpu, &peer.gpu) {
+                continue;
+            }
+            let mut snap = peer.vram_inventory_snapshot(peer_swapchain);
+            if let Some(peer_atlases) = &peer.atlases {
+                let ptr = Arc::as_ptr(peer_atlases);
+                if seen_atlases.contains(&ptr) {
+                    let atlas_r8 = snap.ledger.glyph_atlas_bytes;
+                    let atlas_rgba8 = snap.ledger.image_atlas_bytes;
+                    let atlas_staging = snap.staging_breakdown.atlas_staging_bytes;
+                    let atlas_deferred = peer_atlases.deferred_staging_bytes();
+
+                    snap.ledger.glyph_atlas_bytes = 0;
+                    snap.ledger.image_atlas_bytes = 0;
+                    snap.ledger.staging_bytes =
+                        snap.ledger.staging_bytes.saturating_sub(atlas_staging);
+                    snap.category_bytes[VramCategory::GlyphAtlas.index()] =
+                        snap.category_bytes[VramCategory::GlyphAtlas.index()].saturating_sub(atlas_r8);
+                    snap.category_bytes[VramCategory::ImageAtlas.index()] =
+                        snap.category_bytes[VramCategory::ImageAtlas.index()]
+                            .saturating_sub(atlas_rgba8);
+                    snap.category_bytes[VramCategory::Staging.index()] =
+                        snap.category_bytes[VramCategory::Staging.index()]
+                            .saturating_sub(atlas_staging);
+                    snap.staging_breakdown.atlas_staging_bytes = 0;
+                    snap.staging_breakdown.deferred_staging_bytes = snap
+                        .staging_breakdown
+                        .deferred_staging_bytes
+                        .saturating_sub(atlas_deferred);
+                    snap.budget.tracked_total_bytes = snap.ledger.total_tracked_bytes();
+                    snap.resources.retain(|r| {
+                        !matches!(
+                            r.kind,
+                            VramResourceKind::GlyphAtlasPage | VramResourceKind::ImageAtlasPage
+                        )
+                    });
+                } else {
+                    seen_atlases.push(ptr);
+                }
+            }
+            snapshots.push(snap);
+        }
+
+        let refs: Vec<&_> = snapshots.iter().collect();
+        aggregate_vram_inventory_snapshots(&refs)
+            .unwrap_or_else(|| self.vram_inventory_snapshot(swapchain))
     }
 
     /// 主动将所有超过保底水位的 Staging 缓冲区裁剪至保底容量（旧缓冲走延迟销毁），返回计划回收的总字节数。
@@ -14887,6 +15024,52 @@ mod tests {
             renderer.staging_breakdown().total_bytes(),
             renderer.memory_ledger(0).staging_bytes
         );
+
+        renderer.destroy();
+    }
+
+    #[test]
+    fn trim_staging_shrinks_grown_ring_buffer_to_min_resident() {
+        let Some(gpu) = crate::device::try_headless_gpu(4 << 20, 4 << 20) else {
+            return;
+        };
+        let Ok(mut renderer) = Renderer::new(gpu, 128, 128) else {
+            panic!("renderer creation should succeed");
+        };
+
+        let min_resident = renderer.ring_tracker.policy().min_resident_bytes;
+        let grown_bytes = min_resident.saturating_mul(4).max(4 << 20);
+        if renderer.ring_buffer.size <= min_resident {
+            let Ok(grown) = renderer.gpu.create_buffer(
+                grown_bytes,
+                vk::BufferUsageFlags::STORAGE_BUFFER
+                    | vk::BufferUsageFlags::TRANSFER_SRC
+                    | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+                MemoryKind::HostVisible,
+                "transient-ring-test-grown",
+            ) else {
+                panic!("create grown transient ring buffer");
+            };
+            let frames_in_flight = renderer.frames.len().max(1) as u32;
+            let old = core::mem::replace(&mut renderer.ring_buffer, grown);
+            renderer
+                .deferred_ring_destroys
+                .defer(renderer.frame_index, frames_in_flight, old);
+            if let Ok(grown_u32) = u32::try_from(grown_bytes) {
+                renderer.ring = TransientRing::new(grown_u32, frames_in_flight);
+            }
+        }
+
+        let before = renderer.ring_buffer.size;
+        assert!(before > min_resident);
+
+        let reclaimed = renderer.trim_staging();
+        assert!(reclaimed > 0);
+        assert_eq!(renderer.ring_buffer.size, min_resident);
+        assert_eq!(reclaimed, before.saturating_sub(min_resident));
+
+        // 已处于保底水位后再次调用 trim_staging 应为幂等零回收。
+        assert_eq!(renderer.trim_staging(), 0);
 
         renderer.destroy();
     }

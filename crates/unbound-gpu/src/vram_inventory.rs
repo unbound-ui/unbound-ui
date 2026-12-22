@@ -224,12 +224,184 @@ pub struct VramBudgetSummary {
     pub driver_usage_bytes: Option<u64>,
     /// `VK_EXT_memory_budget` 上报的驱动显存预算（若可用）。
     pub driver_budget_bytes: Option<u64>,
-    /// 驱动实际占用与已追踪总量的差值（`usage.saturating_sub(tracked_total)`）。
+    /// 驱动实际占用扣除已追踪总量与管线内部字节后的差值
+    /// （`usage.saturating_sub(tracked_total.saturating_add(pipeline_internal_bytes))`）。
     pub uncategorized_delta_bytes: Option<u64>,
     /// 当前是否运行在 CPU 软光栅化驱动（如 Lavapipe / SwiftShader）。
     pub is_software_rasterizer: bool,
     /// 硬件预算遥测可用性状态。
     pub availability: VramBudgetAvailability,
+}
+
+/// 计算驱动显存实际占用扣除 12 类已追踪总量与管线内部字节后的未分类差值。
+#[inline]
+#[must_use]
+pub const fn compute_uncategorized_delta_bytes(
+    driver_usage_bytes: u64,
+    tracked_total_bytes: u64,
+    pipeline_internal_bytes: u64,
+) -> u64 {
+    driver_usage_bytes.saturating_sub(tracked_total_bytes.saturating_add(pipeline_internal_bytes))
+}
+
+/// 聚合同一 `VkDevice` 下多个窗口 `Renderer` 的显存盘点快照。
+///
+/// - `ledger`、`category_bytes`、`pipeline_internal_bytes`、`staging_breakdown` 与
+///   `transient_ring` 的容量/占用/峰值/溢出次数按各窗口饱和求和；
+/// - `driver_usage_bytes` 与 `driver_budget_bytes` 来自同一物理设备，仅取首个可用值避免重复计入；
+/// - `uncategorized_delta_bytes` 基于聚合后的 `tracked_total_bytes` 与 `pipeline_internal_bytes`
+///   重新计算，防止第二套窗口的渲染器/交换链/图集落入未分类差值。
+///
+/// 若 `snapshots` 为空则返回 `None`。
+#[must_use]
+pub fn aggregate_vram_inventory_snapshots(
+    snapshots: &[&GpuVramInventorySnapshot],
+) -> Option<GpuVramInventorySnapshot> {
+    let first = *snapshots.first()?;
+    if snapshots.len() == 1 {
+        let mut single = first.clone();
+        if let Some(usage) = single.budget.driver_usage_bytes {
+            single.budget.uncategorized_delta_bytes = Some(compute_uncategorized_delta_bytes(
+                usage,
+                single.budget.tracked_total_bytes,
+                single.budget.pipeline_internal_bytes,
+            ));
+        }
+        return Some(single);
+    }
+
+    let mut ledger = GpuMemoryLedger::default();
+    let mut pipeline_internal_bytes = 0u64;
+    let mut staging_breakdown = VramStagingBreakdown::default();
+    let mut transient_ring = TransientRingInventoryInfo::default();
+    let mut driver_usage_bytes: Option<u64> = None;
+    let mut driver_budget_bytes: Option<u64> = None;
+    let mut is_software_rasterizer = false;
+    let mut availability = first.budget.availability;
+    let total_resources: usize = snapshots.iter().map(|s| s.resources.len()).sum();
+    let mut resources = Vec::with_capacity(total_resources);
+
+    for snap in snapshots {
+        ledger.persistent_pool_bytes = ledger
+            .persistent_pool_bytes
+            .saturating_add(snap.ledger.persistent_pool_bytes);
+        ledger.persistent_pool_used_bytes = ledger
+            .persistent_pool_used_bytes
+            .saturating_add(snap.ledger.persistent_pool_used_bytes);
+        ledger.quarantined_bytes = ledger
+            .quarantined_bytes
+            .saturating_add(snap.ledger.quarantined_bytes);
+        ledger.transient_ring_bytes = ledger
+            .transient_ring_bytes
+            .saturating_add(snap.ledger.transient_ring_bytes);
+        ledger.transient_ring_used_bytes = ledger
+            .transient_ring_used_bytes
+            .saturating_add(snap.ledger.transient_ring_used_bytes);
+        ledger.staging_bytes = ledger
+            .staging_bytes
+            .saturating_add(snap.ledger.staging_bytes);
+        ledger.glyph_atlas_bytes = ledger
+            .glyph_atlas_bytes
+            .saturating_add(snap.ledger.glyph_atlas_bytes);
+        ledger.image_atlas_bytes = ledger
+            .image_atlas_bytes
+            .saturating_add(snap.ledger.image_atlas_bytes);
+        ledger.tile_atlas_bytes = ledger
+            .tile_atlas_bytes
+            .saturating_add(snap.ledger.tile_atlas_bytes);
+        ledger.bc7_atlas_bytes = ledger
+            .bc7_atlas_bytes
+            .saturating_add(snap.ledger.bc7_atlas_bytes);
+        ledger.external_texture_bytes = ledger
+            .external_texture_bytes
+            .saturating_add(snap.ledger.external_texture_bytes);
+        ledger.custom_viewport_bytes = ledger
+            .custom_viewport_bytes
+            .saturating_add(snap.ledger.custom_viewport_bytes);
+        ledger.backdrop_blur_bytes = ledger
+            .backdrop_blur_bytes
+            .saturating_add(snap.ledger.backdrop_blur_bytes);
+        ledger.video_surface_bytes = ledger
+            .video_surface_bytes
+            .saturating_add(snap.ledger.video_surface_bytes);
+        ledger.swapchain_bytes = ledger
+            .swapchain_bytes
+            .saturating_add(snap.ledger.swapchain_bytes);
+
+        pipeline_internal_bytes =
+            pipeline_internal_bytes.saturating_add(snap.pipeline_internal_bytes);
+
+        staging_breakdown.core_staging_bytes = staging_breakdown
+            .core_staging_bytes
+            .saturating_add(snap.staging_breakdown.core_staging_bytes);
+        staging_breakdown.tile_atlas_staging_bytes = staging_breakdown
+            .tile_atlas_staging_bytes
+            .saturating_add(snap.staging_breakdown.tile_atlas_staging_bytes);
+        staging_breakdown.bc7_atlas_staging_bytes = staging_breakdown
+            .bc7_atlas_staging_bytes
+            .saturating_add(snap.staging_breakdown.bc7_atlas_staging_bytes);
+        staging_breakdown.video_staging_bytes = staging_breakdown
+            .video_staging_bytes
+            .saturating_add(snap.staging_breakdown.video_staging_bytes);
+        staging_breakdown.atlas_staging_bytes = staging_breakdown
+            .atlas_staging_bytes
+            .saturating_add(snap.staging_breakdown.atlas_staging_bytes);
+        staging_breakdown.deferred_staging_bytes = staging_breakdown
+            .deferred_staging_bytes
+            .saturating_add(snap.staging_breakdown.deferred_staging_bytes);
+
+        transient_ring.slot_capacity_bytes = transient_ring
+            .slot_capacity_bytes
+            .saturating_add(snap.transient_ring.slot_capacity_bytes);
+        transient_ring.frames_in_flight = transient_ring
+            .frames_in_flight
+            .max(snap.transient_ring.frames_in_flight);
+        transient_ring.frame_used_bytes = transient_ring
+            .frame_used_bytes
+            .saturating_add(snap.transient_ring.frame_used_bytes);
+        transient_ring.high_water_bytes = transient_ring
+            .high_water_bytes
+            .saturating_add(snap.transient_ring.high_water_bytes);
+        transient_ring.overflows = transient_ring
+            .overflows
+            .saturating_add(snap.transient_ring.overflows);
+
+        if snap.budget.availability == VramBudgetAvailability::Available {
+            availability = VramBudgetAvailability::Available;
+            if driver_usage_bytes.is_none() {
+                driver_usage_bytes = snap.budget.driver_usage_bytes;
+            }
+            if driver_budget_bytes.is_none() {
+                driver_budget_bytes = snap.budget.driver_budget_bytes;
+            }
+        }
+        is_software_rasterizer |= snap.budget.is_software_rasterizer;
+        resources.extend(snap.resources.iter().cloned());
+    }
+
+    let tracked_total_bytes = ledger.total_tracked_bytes();
+    let category_bytes = GpuVramInventorySnapshot::category_bytes_from_ledger(&ledger);
+    let uncategorized_delta_bytes = driver_usage_bytes.map(|usage| {
+        compute_uncategorized_delta_bytes(usage, tracked_total_bytes, pipeline_internal_bytes)
+    });
+
+    Some(GpuVramInventorySnapshot {
+        ledger,
+        category_bytes,
+        pipeline_internal_bytes,
+        staging_breakdown,
+        budget: VramBudgetSummary {
+            tracked_total_bytes,
+            pipeline_internal_bytes,
+            driver_usage_bytes,
+            driver_budget_bytes,
+            uncategorized_delta_bytes,
+            is_software_rasterizer,
+            availability,
+        },
+        transient_ring,
+        resources,
+    })
 }
 
 /// 外部交换链传入快照的几何与显存估算元数据。
@@ -665,5 +837,157 @@ mod tests {
         assert!(vram_format_needs_linear_source(zh_srgb_block));
         assert!(!vram_format_is_single_channel_r8(zh_fmt));
         assert!(!vram_format_needs_linear_source(emoji_fmt));
+    }
+
+    #[test]
+    fn uncategorized_delta_bytes_subtracts_pipeline_internal_bytes() {
+        // 常规场景：driver_usage = 100 MiB, tracked = 40 MiB, pipeline_internal = 7 MiB => 53 MiB。
+        assert_eq!(
+            compute_uncategorized_delta_bytes(100 << 20, 40 << 20, 7 << 20),
+            53 << 20
+        );
+        // 精确抵消：delta = 0。
+        assert_eq!(compute_uncategorized_delta_bytes(47, 40, 7), 0);
+        // 驱动上报低于账本总和：饱和截断为 0，不出现下溢回绕。
+        assert_eq!(compute_uncategorized_delta_bytes(30, 40, 7), 0);
+        // 溢出保护：tracked + pipeline_internal 超过 u64::MAX 时饱和处理。
+        assert_eq!(compute_uncategorized_delta_bytes(100, u64::MAX, 10), 0);
+    }
+
+    #[test]
+    fn aggregate_vram_inventory_snapshots_merges_multi_window_ledgers() {
+        assert_eq!(aggregate_vram_inventory_snapshots(&[]), None);
+
+        let main_ledger = GpuMemoryLedger {
+            persistent_pool_bytes: 2 << 20,
+            persistent_pool_used_bytes: 1 << 20,
+            quarantined_bytes: 0,
+            transient_ring_bytes: 512 << 10,
+            transient_ring_used_bytes: 64 << 10,
+            staging_bytes: 1 << 20,
+            glyph_atlas_bytes: 4 << 20,
+            image_atlas_bytes: 8 << 20,
+            tile_atlas_bytes: 0,
+            bc7_atlas_bytes: 0,
+            external_texture_bytes: 2 << 20,
+            custom_viewport_bytes: 0,
+            backdrop_blur_bytes: 2 << 20,
+            video_surface_bytes: 0,
+            swapchain_bytes: 16 << 20,
+        };
+        let main_internal = 7 << 20;
+        let driver_usage = 80 << 20;
+        let driver_budget = 4096 << 20;
+        let main_snap = GpuVramInventorySnapshot {
+            ledger: main_ledger,
+            category_bytes: GpuVramInventorySnapshot::category_bytes_from_ledger(&main_ledger),
+            pipeline_internal_bytes: main_internal,
+            staging_breakdown: VramStagingBreakdown {
+                core_staging_bytes: 512 << 10,
+                atlas_staging_bytes: 512 << 10,
+                ..VramStagingBreakdown::default()
+            },
+            budget: VramBudgetSummary {
+                tracked_total_bytes: main_ledger.total_tracked_bytes(),
+                pipeline_internal_bytes: main_internal,
+                driver_usage_bytes: Some(driver_usage),
+                driver_budget_bytes: Some(driver_budget),
+                // 刻意填入旧口径未扣除 pipeline_internal_bytes 的值，验证聚合时会重算。
+                uncategorized_delta_bytes: Some(
+                    driver_usage.saturating_sub(main_ledger.total_tracked_bytes()),
+                ),
+                is_software_rasterizer: false,
+                availability: VramBudgetAvailability::Available,
+            },
+            transient_ring: TransientRingInventoryInfo {
+                slot_capacity_bytes: 256 << 10,
+                frames_in_flight: 2,
+                frame_used_bytes: 64 << 10,
+                high_water_bytes: 128 << 10,
+                overflows: 1,
+            },
+            resources: Vec::new(),
+        };
+
+        // 单窗口聚合也应按新口径重算 uncategorized_delta_bytes（扣除 pipeline_internal_bytes）。
+        let Some(single) = aggregate_vram_inventory_snapshots(&[&main_snap]) else {
+            panic!("single snapshot aggregation should return Some");
+        };
+        assert_eq!(
+            single.budget.uncategorized_delta_bytes,
+            Some(driver_usage - main_ledger.total_tracked_bytes() - main_internal)
+        );
+
+        let devtools_ledger = GpuMemoryLedger {
+            persistent_pool_bytes: 2 << 20,
+            persistent_pool_used_bytes: 256 << 10,
+            quarantined_bytes: 0,
+            transient_ring_bytes: 512 << 10,
+            transient_ring_used_bytes: 32 << 10,
+            staging_bytes: 512 << 10,
+            glyph_atlas_bytes: 4 << 20,
+            image_atlas_bytes: 0,
+            tile_atlas_bytes: 0,
+            bc7_atlas_bytes: 0,
+            external_texture_bytes: 1 << 20,
+            custom_viewport_bytes: 0,
+            backdrop_blur_bytes: 0,
+            video_surface_bytes: 0,
+            swapchain_bytes: 8 << 20,
+        };
+        let devtools_internal = 5 << 20;
+        let devtools_snap = GpuVramInventorySnapshot {
+            ledger: devtools_ledger,
+            category_bytes: GpuVramInventorySnapshot::category_bytes_from_ledger(&devtools_ledger),
+            pipeline_internal_bytes: devtools_internal,
+            staging_breakdown: VramStagingBreakdown {
+                core_staging_bytes: 256 << 10,
+                atlas_staging_bytes: 256 << 10,
+                ..VramStagingBreakdown::default()
+            },
+            budget: VramBudgetSummary {
+                tracked_total_bytes: devtools_ledger.total_tracked_bytes(),
+                pipeline_internal_bytes: devtools_internal,
+                driver_usage_bytes: Some(driver_usage),
+                driver_budget_bytes: Some(driver_budget),
+                uncategorized_delta_bytes: Some(0),
+                is_software_rasterizer: false,
+                availability: VramBudgetAvailability::Available,
+            },
+            transient_ring: TransientRingInventoryInfo {
+                slot_capacity_bytes: 256 << 10,
+                frames_in_flight: 2,
+                frame_used_bytes: 32 << 10,
+                high_water_bytes: 64 << 10,
+                overflows: 0,
+            },
+            resources: Vec::new(),
+        };
+
+        let Some(merged) = aggregate_vram_inventory_snapshots(&[&main_snap, &devtools_snap]) else {
+            panic!("multi-window snapshot aggregation should return Some");
+        };
+
+        let expected_tracked =
+            main_ledger.total_tracked_bytes() + devtools_ledger.total_tracked_bytes();
+        let expected_internal = main_internal + devtools_internal;
+        assert_eq!(merged.ledger.total_tracked_bytes(), expected_tracked);
+        assert_eq!(merged.category_sum(), expected_tracked);
+        assert_eq!(merged.pipeline_internal_bytes, expected_internal);
+        assert_eq!(merged.budget.tracked_total_bytes, expected_tracked);
+        assert_eq!(merged.budget.pipeline_internal_bytes, expected_internal);
+        assert_eq!(merged.ledger.swapchain_bytes, 24 << 20);
+        assert_eq!(merged.staging_breakdown.total_bytes(), 1536 << 10);
+        assert_eq!(merged.transient_ring.slot_capacity_bytes, 512 << 10);
+        assert_eq!(merged.transient_ring.frames_in_flight, 2);
+        assert_eq!(merged.transient_ring.overflows, 1);
+        // driver_usage 与 driver_budget 来自同一物理设备，不得翻倍。
+        assert_eq!(merged.budget.driver_usage_bytes, Some(driver_usage));
+        assert_eq!(merged.budget.driver_budget_bytes, Some(driver_budget));
+        // 聚合后的未分类差值同时扣除两窗口的 tracked 与 pipeline_internal。
+        assert_eq!(
+            merged.budget.uncategorized_delta_bytes,
+            Some(driver_usage - expected_tracked - expected_internal)
+        );
     }
 }
