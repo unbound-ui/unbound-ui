@@ -985,8 +985,11 @@ impl<A: Application> AppRuntime<A> {
                                 )
                             })
                             .unwrap_or_default();
+                        let strip_key =
+                            crate::derive_focus_id(crate::FocusId::new(row_key), col_idx as u64)
+                                .raw();
                         let strip_out = unbound_widgets::emit_inline_badge_strip(
-                            row_key,
+                            strip_key,
                             &strip_desc,
                             &strip_layout,
                             &vis_refs,
@@ -996,7 +999,7 @@ impl<A: Application> AppRuntime<A> {
                             || !strip_out.sub_hits.is_empty()
                             || !strip_out.sub_a11y.is_empty()
                         {
-                            row_badge_outputs.push((row_key, strip_out));
+                            row_badge_outputs.push((strip_key, strip_out));
                         }
                         let consumed = (strip_layout.remaining_text_x - text_start_x).max(0.0);
                         text_start_x = strip_layout.remaining_text_x;
@@ -1109,10 +1112,10 @@ impl<A: Application> AppRuntime<A> {
         if !row_badge_outputs.is_empty() {
             let body_clip = GpuClipNode::from_aabb(body.to_min_max_array());
             self.collector.push_clip(body_clip, body);
-            for (row_key, strip_out) in row_badge_outputs {
+            for (strip_key, strip_out) in row_badge_outputs {
                 push_resolved_widget_output_with_owner(
                     &mut self.collector,
-                    row_key,
+                    strip_key,
                     entry.key,
                     strip_out,
                     &mut self.icon_atlas,
