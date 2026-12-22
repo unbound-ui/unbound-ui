@@ -2862,7 +2862,7 @@ mod tests {
         let mut w = UiWorld::new();
         let root = w.root();
         w.node_mut(root).desc.width = Dim::px(viewport.x);
-        w.node_mut(root).desc.height = Dim::px(viewport.y);
+        w.node_mut(root).desc.height = Dim::px(viewport.y * 2.0);
 
         let mut boundaries = Vec::new();
         let mut children = Vec::new();
