@@ -628,11 +628,14 @@ impl Atlas {
         used as f32 / total as f32
     }
 
-    /// 清空图集内已分配的页、架子与已分配槽位。
+    /// 清空图集内已分配的页、架子与已分配槽位，并释放底层堆容量。
     pub fn clear(&mut self) {
         self.pages.clear();
+        self.pages.shrink_to_fit();
         self.slots.clear();
+        self.slots.shrink_to_fit();
         self.free.clear();
+        self.free.shrink_to_fit();
         self.evictions = 0;
     }
 }
@@ -1292,5 +1295,25 @@ mod tests {
             s0.x + s0.w + 1,
             "adjacent slots must have exactly 1 px UV gap"
         );
+    }
+
+    #[test]
+    fn atlas_clear_releases_heap_capacity() {
+        let mut evicted = Vec::new();
+        let mut atlas = Atlas::new(AtlasConfig::default(), 1);
+        for id in 0..64u16 {
+            let _ = atlas.allocate(GlyphKey::new(id, 14.0, 0, false, 1), 16, 16, &mut evicted);
+        }
+        assert!(atlas.pages.capacity() > 0);
+        assert!(atlas.slots.capacity() > 0);
+
+        atlas.clear();
+
+        assert_eq!(atlas.pages.len(), 0);
+        assert_eq!(atlas.pages.capacity(), 0);
+        assert_eq!(atlas.slots.len(), 0);
+        assert_eq!(atlas.slots.capacity(), 0);
+        assert_eq!(atlas.free.len(), 0);
+        assert_eq!(atlas.free.capacity(), 0);
     }
 }

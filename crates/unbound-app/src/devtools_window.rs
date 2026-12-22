@@ -33,12 +33,10 @@ pub const DEVTOOLS_TEXT_CACHE_BUDGET_BYTES: usize = 512 * 1024;
 /// 独立 DevTools 窗口宿主帧同步最小节流间隔（约 30Hz，避免宿主每帧强迫同主线程双交换链渲染）。
 const DEVTOOLS_HOST_SYNC_THROTTLE: std::time::Duration = std::time::Duration::from_millis(33);
 
-/// 构造独立 DevTools 辅助窗口专用的 `TextEngine`（缓存预算收敛至 `512 KiB`）。
+/// 构造独立 DevTools 辅助窗口专用的 `TextEngine`（直接按 `512 KiB` 预算构造）。
 #[must_use]
 pub fn create_devtools_text_engine() -> TextEngine {
-    let mut engine = TextEngine::new();
-    engine.set_cache_budget_bytes(DEVTOOLS_TEXT_CACHE_BUDGET_BYTES);
-    engine
+    TextEngine::with_cache_budget(DEVTOOLS_TEXT_CACHE_BUDGET_BYTES)
 }
 
 /// 构造 Chrome 风格独立 DevTools 原生窗口的标准配置（启用系统原生标题栏装饰与自由缩放）。

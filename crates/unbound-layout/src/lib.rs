@@ -1383,9 +1383,9 @@ impl LayoutEngine {
     }
 }
 
-/// 根据逻辑核心数计算布局并行工作线程上限：`min(4, max(2, cores / 4))`。
+/// 根据逻辑核心数计算布局并行工作线程上限：`min(4, max(1, cores / 4))`。
 fn layout_worker_thread_count_for_cores(cores: usize) -> usize {
-    (cores / 4).clamp(2, 4)
+    (cores / 4).clamp(1, 4)
 }
 
 /// 探测当前机器逻辑核心数并返回钳制后的布局工作线程上限（探测失败按 4 核计）。
@@ -1398,12 +1398,15 @@ fn detected_layout_worker_thread_count() -> usize {
 
 /// 获取用于多边界布局并行求解的独立有界 Rayon 线程池。
 ///
-/// 避免触发无上限全局 Rayon 线程池初始化并拉起大量常驻线程；
-/// 若建池失败则返回 `None`，由调用方回退至串行求解。
+/// 当并发线程上限 `<= 1`（如低核环境）时直接返回 `None` 走串行路径，避免无谓建池；
+/// 若建池失败同样返回 `None`，由调用方回退至串行求解。
 fn layout_thread_pool() -> Option<&'static rayon::ThreadPool> {
+    let num_threads = detected_layout_worker_thread_count();
+    if num_threads <= 1 {
+        return None;
+    }
     static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
-        let num_threads = detected_layout_worker_thread_count();
         rayon::ThreadPoolBuilder::new()
             .num_threads(num_threads)
             .thread_name(|idx| format!("unbound-layout-{idx}"))
@@ -2809,15 +2812,15 @@ mod tests {
         );
     }
 
-    /// 线程数计算公式在不同逻辑核心数下必须严格钳制在 `2..=4`（`min(4, max(2, cores / 4))`）。
+    /// 线程数计算公式在不同逻辑核心数下必须严格钳制在 `1..=4`（`min(4, max(1, cores / 4))`）。
     #[test]
-    fn layout_worker_thread_count_is_clamped_to_2_through_4() {
+    fn layout_worker_thread_count_is_clamped_to_1_through_4() {
         let cases = [
-            (0usize, 2usize),
-            (1, 2),
-            (2, 2),
-            (4, 2),
-            (7, 2),
+            (0usize, 1usize),
+            (1, 1),
+            (2, 1),
+            (4, 1),
+            (7, 1),
             (8, 2),
             (11, 2),
             (12, 3),
@@ -2831,20 +2834,28 @@ mod tests {
             let got = layout_worker_thread_count_for_cores(cores);
             assert_eq!(got, expected, "unexpected thread count for {cores} cores");
             assert!(
-                (2..=4).contains(&got),
-                "thread count {got} for {cores} cores must stay in 2..=4"
+                (1..=4).contains(&got),
+                "thread count {got} for {cores} cores must stay in 1..=4"
             );
         }
         let detected = detected_layout_worker_thread_count();
         assert!(
-            (2..=4).contains(&detected),
-            "detected thread count {detected} must stay in 2..=4"
+            (1..=4).contains(&detected),
+            "detected thread count {detected} must stay in 1..=4"
         );
     }
 
-    /// 实际构建的独立有界 Rayon 线程池线程数必须在 `2..=4` 且不超过 4。
+    /// 实际构建的独立有界 Rayon 线程池线程数必须在 `2..=4` 且低核环境返回 `None`。
     #[test]
     fn layout_thread_pool_has_bounded_thread_count() {
+        let detected = detected_layout_worker_thread_count();
+        if detected <= 1 {
+            assert!(
+                layout_thread_pool().is_none(),
+                "low-core environment must skip layout thread pool initialization"
+            );
+            return;
+        }
         let Some(pool) = layout_thread_pool() else {
             panic!("bounded layout thread pool failed to initialize");
         };
@@ -2853,6 +2864,32 @@ mod tests {
             (2..=4).contains(&actual),
             "bounded layout pool thread count {actual} must stay in 2..=4"
         );
+    }
+
+    /// 单边界 `solve_boundaries` 必须走串行快速路径并正确更新目标子树矩形。
+    #[test]
+    fn solve_boundaries_single_boundary_solves_serially() {
+        let viewport = Vec2::new(640.0, 480.0);
+        let mut w = UiWorld::new();
+        let root = w.root();
+        w.node_mut(root).desc.width = Dim::px(viewport.x);
+        w.node_mut(root).desc.height = Dim::px(viewport.y);
+        let card = w.insert(
+            root,
+            RawNodeDesc::container()
+                .column()
+                .size(200.0, 120.0)
+                .padding(Edges::all(8.0))
+                .flags(NodeFlags::CLIP),
+            loc(),
+        );
+        let child = w.insert(card, RawNodeDesc::container().size(100.0, 24.0), loc());
+
+        let mut engine = LayoutEngine::new();
+        let stats = engine.solve_boundaries(&mut w, &[card], viewport);
+        assert_eq!(stats.boundaries_solved, 1);
+        assert!(w.node(child).rect.size.x > 0.0);
+        assert!(w.node(child).rect.size.y > 0.0);
     }
 
     /// 多边界通过独立有界线程池并行求解的结果必须与串行孤立求解及全量求解完全一致。

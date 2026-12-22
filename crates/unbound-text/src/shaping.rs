@@ -1298,6 +1298,21 @@ impl TextEngine {
     /// 基于指定的 [`SharedFontDb`] 构建文本塑形引擎（支持独立隔离测试与共享观测）。
     #[must_use]
     pub fn with_shared_font_db(shared_db: Arc<SharedFontDb>) -> Self {
+        Self::with_shared_font_db_and_budget(shared_db, DEFAULT_TEXT_CACHE_BUDGET_BYTES)
+    }
+
+    /// 使用进程级共享字体库与指定初始缓存字节预算构建文本塑形引擎。
+    #[must_use]
+    pub fn with_cache_budget(budget_bytes: usize) -> Self {
+        Self::with_shared_font_db_and_budget(SharedFontDb::global(), budget_bytes)
+    }
+
+    /// 基于指定的 [`SharedFontDb`] 与初始缓存字节预算构建文本塑形引擎。
+    ///
+    /// 适用于辅助窗口（如独立 DevTools 窗口）直接按目标预算创建，避免先按默认
+    /// `2 MiB` 构造后再缩容。
+    #[must_use]
+    pub fn with_shared_font_db_and_budget(shared_db: Arc<SharedFontDb>, budget_bytes: usize) -> Self {
         let (font_system, available_families, synced_font_epoch) =
             shared_db.clone_font_system_with_families();
         Self {
@@ -1312,9 +1327,9 @@ impl TextEngine {
             fallback_elide_keys: FxHashSet::default(),
             buffer: None,
             buffer_metrics: None,
-            cache: TextCache::with_default_budget(),
+            cache: TextCache::new(budget_bytes),
             stats: TextCacheStats {
-                budget_bytes: DEFAULT_TEXT_CACHE_BUDGET_BYTES,
+                budget_bytes,
                 ..TextCacheStats::default()
             },
             settings: TextRenderSettings::default(),
@@ -3555,5 +3570,19 @@ mod tests {
         assert_eq!(e.cache_resident_bytes(), 0);
         assert_eq!(e.stats().entries, 0);
         assert_eq!(e.stats().resident_bytes, 0);
+    }
+
+    #[test]
+    fn with_shared_font_db_and_budget_initializes_target_budget_directly() {
+        let target_budget = 512 * 1024;
+        let engine =
+            TextEngine::with_shared_font_db_and_budget(SharedFontDb::global(), target_budget);
+        assert_eq!(engine.cache_budget_bytes(), target_budget);
+        assert_eq!(engine.stats().budget_bytes, target_budget);
+        assert_eq!(engine.cache_resident_bytes(), 0);
+
+        let via_global = TextEngine::with_cache_budget(target_budget);
+        assert_eq!(via_global.cache_budget_bytes(), target_budget);
+        assert_eq!(via_global.stats().budget_bytes, target_budget);
     }
 }
