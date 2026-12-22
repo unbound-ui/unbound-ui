@@ -1645,7 +1645,10 @@ impl BuiltinSettingsData {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppearanceSection, DevToolsAccessPolicy, PromptsAndBehaviorSection};
+    use super::{
+        AppearanceSection, DEFAULT_LIVE_MOTION_DENSITY, DevToolsAccessPolicy, LiveMotionSection,
+        MAX_LIVE_MOTION_DENSITY, PromptsAndBehaviorSection,
+    };
 
     #[test]
     fn appearance_section_outline_defaults_match_theme_baseline() {
