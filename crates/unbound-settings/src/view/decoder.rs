@@ -64,6 +64,13 @@ impl SettingsActionDecoder {
                 | SETTINGS_SLIDER_LOADING_DELAY_KEY
                 | SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY
                 | SETTINGS_ACCENT_COLOR_PICKER_KEY
+                | SETTINGS_BG_SOLID_COLOR_PICKER_KEY
+                | SETTINGS_BG_LM_COLOR_PICKER_KEY
+                | SETTINGS_SLIDER_BG_LIVE_MOTION_DENSITY_KEY
+                | SETTINGS_SLIDER_BG_LIVE_MOTION_SPEED_KEY
+                | SETTINGS_SLIDER_BG_OPACITY_KEY
+                | SETTINGS_SLIDER_BG_BLUR_KEY
+                | SETTINGS_SLIDER_BG_SCRIM_KEY
         )
     }
 
@@ -147,11 +154,67 @@ impl SettingsActionDecoder {
             }
         }
         if has_background {
+            // 纯色背景 Hex 与拾色器双向同步（同外观强调色范式）。
+            let mut bg_hex_changed = false;
             if let Some(hex) = ctx.text_input_value(SETTINGS_BG_HEX_INPUT_KEY) {
                 if view_state.bg_hex_input != hex {
                     view_state.bg_hex_input = hex;
+                    bg_hex_changed = true;
                 }
             }
+            if bg_hex_changed {
+                if let Some(rgb) = parse_hex_rgb(&view_state.bg_hex_input) {
+                    let mut store = ctx.state_store_mut();
+                    let picker =
+                        store.entry::<ColorPickerState>(SETTINGS_BG_SOLID_COLOR_PICKER_KEY);
+                    if picker.active().is_none() {
+                        picker.set_color(Color::from_hex(rgb));
+                    }
+                }
+            } else {
+                let picker_rgb = ctx
+                    .state_store()
+                    .get::<ColorPickerState>(SETTINGS_BG_SOLID_COLOR_PICKER_KEY)
+                    .map(|picker| color_to_hex_rgb(picker.color()));
+                if let Some(rgb) = picker_rgb {
+                    let formatted = format_hex_rgb(rgb);
+                    if view_state.bg_hex_input != formatted {
+                        view_state.bg_hex_input = formatted.clone();
+                        ctx.set_text_input_value(SETTINGS_BG_HEX_INPUT_KEY, formatted);
+                    }
+                }
+            }
+
+            // 实时动效自定义主色 Hex 与拾色器双向同步。
+            let mut lm_hex_changed = false;
+            if let Some(hex) = ctx.text_input_value(SETTINGS_BG_LM_HEX_INPUT_KEY) {
+                if view_state.bg_lm_hex_input != hex {
+                    view_state.bg_lm_hex_input = hex;
+                    lm_hex_changed = true;
+                }
+            }
+            if lm_hex_changed {
+                if let Some(rgb) = parse_hex_rgb(&view_state.bg_lm_hex_input) {
+                    let mut store = ctx.state_store_mut();
+                    let picker = store.entry::<ColorPickerState>(SETTINGS_BG_LM_COLOR_PICKER_KEY);
+                    if picker.active().is_none() {
+                        picker.set_color(Color::from_hex(rgb));
+                    }
+                }
+            } else {
+                let picker_rgb = ctx
+                    .state_store()
+                    .get::<ColorPickerState>(SETTINGS_BG_LM_COLOR_PICKER_KEY)
+                    .map(|picker| color_to_hex_rgb(picker.color()));
+                if let Some(rgb) = picker_rgb {
+                    let formatted = format_hex_rgb(rgb);
+                    if view_state.bg_lm_hex_input != formatted {
+                        view_state.bg_lm_hex_input = formatted.clone();
+                        ctx.set_text_input_value(SETTINGS_BG_LM_HEX_INPUT_KEY, formatted);
+                    }
+                }
+            }
+
             if let Some(path) = ctx.path_picker_value(SETTINGS_BG_PICTURE_PICKER_KEY) {
                 if view_state.background_picture_path_input != path {
                     view_state.background_picture_path_input = path;
@@ -169,6 +232,50 @@ impl SettingsActionDecoder {
             }
             if let Some(strength) = ctx.slider_value(SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY) {
                 view_state.backdrop_strength_input = sanitize_backdrop_strength(strength);
+            }
+            if let Some(density) = ctx.slider_value(SETTINGS_SLIDER_BG_LIVE_MOTION_DENSITY_KEY) {
+                view_state.bg_lm_density_input = if density.is_finite() {
+                    density.clamp(
+                        unbound_theme::MIN_LIVE_MOTION_DENSITY,
+                        unbound_theme::MAX_LIVE_MOTION_DENSITY,
+                    )
+                } else {
+                    unbound_theme::DEFAULT_LIVE_MOTION_DENSITY
+                };
+            }
+            if let Some(speed) = ctx.slider_value(SETTINGS_SLIDER_BG_LIVE_MOTION_SPEED_KEY) {
+                view_state.bg_lm_speed_input = if speed.is_finite() {
+                    speed.clamp(0.25, 2.5)
+                } else {
+                    1.0
+                };
+            }
+            if let Some(opacity) = ctx.slider_value(SETTINGS_SLIDER_BG_OPACITY_KEY) {
+                view_state.bg_opacity_input = if opacity.is_finite() {
+                    opacity.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+            }
+            if let Some(blur) = ctx.slider_value(SETTINGS_SLIDER_BG_BLUR_KEY) {
+                view_state.bg_blur_input = if blur.is_finite() {
+                    blur.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+            }
+            if let Some(scrim) = ctx.slider_value(SETTINGS_SLIDER_BG_SCRIM_KEY) {
+                view_state.bg_scrim_input = if scrim.is_finite() {
+                    scrim.clamp(0.0, 1.0)
+                } else {
+                    0.55
+                };
+            }
+            // 进入背景页后在后台线程异步执行一次只读系统壁纸路径查询，避免 UI 线程同步拉起子进程。
+            if view_state.resolved_desktop_wallpaper_path.is_none() {
+                if let Some(resolved) = poll_desktop_wallpaper_probe() {
+                    view_state.resolved_desktop_wallpaper_path = Some(resolved);
+                }
             }
         }
         if has_network {
@@ -1075,27 +1182,6 @@ impl SettingsActionDecoder {
             }
             return Some(SettingsEvent::BackgroundChanged(bg));
         }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_LIVE_MOTION_DENSITY_KEY, 4) {
-            let mut bg = store_background_settings(store);
-            bg.live_motion.density = match idx {
-                0 => unbound_theme::LiveMotionDensity::Simple,
-                1 => unbound_theme::LiveMotionDensity::Medium,
-                2 => unbound_theme::LiveMotionDensity::Dense,
-                3 => unbound_theme::LiveMotionDensity::UltraDense,
-                _ => return None,
-            };
-            return Some(SettingsEvent::BackgroundChanged(bg));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_LIVE_MOTION_COLOR_TONE_KEY, 3) {
-            let mut bg = store_background_settings(store);
-            bg.live_motion.color_tone = match idx {
-                0 => unbound_theme::LiveMotionColorTone::MutedAccent,
-                1 => unbound_theme::LiveMotionColorTone::EditorialDual,
-                2 => unbound_theme::LiveMotionColorTone::SwissMono,
-                _ => return None,
-            };
-            return Some(SettingsEvent::BackgroundChanged(bg));
-        }
         if let Some(idx) = match_idx(SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY, 2) {
             let mut bg = store_background_settings(store);
             if !bg.live_motion.supports_3d() {
@@ -1109,12 +1195,6 @@ impl SettingsActionDecoder {
                 1 => unbound_theme::LiveMotionDimension::Dim3D,
                 _ => return None,
             };
-            return Some(SettingsEvent::BackgroundChanged(bg));
-        }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_LIVE_MOTION_SPEED_KEY, 6) {
-            const SPEEDS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
-            let mut bg = store_background_settings(store);
-            bg.live_motion.speed = SPEEDS[idx];
             return Some(SettingsEvent::BackgroundChanged(bg));
         }
         if let Some(idx) = match_idx(SETTINGS_SELECT_LOCALE_KEY, registry.locales().len()) {
@@ -1268,7 +1348,6 @@ impl SettingsActionDecoder {
                 | BuiltinExpander::CornerSystem
                 | BuiltinExpander::OutlineFocus
                 | BuiltinExpander::Animations
-                | BuiltinExpander::BackgroundStyle
                 | BuiltinExpander::Typography
                 | BuiltinExpander::FramePacing
                 | BuiltinExpander::NetworkAdvanced
@@ -1299,6 +1378,34 @@ impl SettingsActionDecoder {
                 sanitize_backdrop_strength(view_state.backdrop_strength_input),
             ));
         }
+        if action_key == SETTINGS_SLIDER_BG_LIVE_MOTION_DENSITY_KEY {
+            let mut bg = store_background_settings(store);
+            bg.live_motion.density = view_state.bg_lm_density_input.clamp(
+                unbound_theme::MIN_LIVE_MOTION_DENSITY,
+                unbound_theme::MAX_LIVE_MOTION_DENSITY,
+            );
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if action_key == SETTINGS_SLIDER_BG_LIVE_MOTION_SPEED_KEY {
+            let mut bg = store_background_settings(store);
+            bg.live_motion.speed = view_state.bg_lm_speed_input.clamp(0.25, 2.5);
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if action_key == SETTINGS_SLIDER_BG_OPACITY_KEY {
+            let mut bg = store_background_settings(store);
+            bg.opacity = view_state.bg_opacity_input.clamp(0.0, 1.0);
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if action_key == SETTINGS_SLIDER_BG_BLUR_KEY {
+            let mut bg = store_background_settings(store);
+            bg.blur_strength = view_state.bg_blur_input.clamp(0.0, 1.0);
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if action_key == SETTINGS_SLIDER_BG_SCRIM_KEY {
+            let mut bg = store_background_settings(store);
+            bg.scrim_strength = view_state.bg_scrim_input.clamp(0.0, 1.0);
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
         if action_key == SETTINGS_SLIDER_LOADING_DELAY_KEY {
             let mut next = store_loading_feedback(store);
             next.delay_ms = view_state
@@ -1315,6 +1422,23 @@ impl SettingsActionDecoder {
             let rgb = parse_hex_rgb(&view_state.hex_input)?;
             view_state.hex_input = format_hex_rgb(rgb);
             return Some(SettingsEvent::AccentModeChanged(AccentMode::Custom(rgb)));
+        }
+        if action_key == SETTINGS_BG_SOLID_COLOR_PICKER_KEY {
+            let rgb = parse_hex_rgb(&view_state.bg_hex_input)?;
+            view_state.bg_hex_input = format_hex_rgb(rgb);
+            let mut bg = store_background_settings(store);
+            bg.mode = BackgroundMode::SolidColor;
+            bg.solid_color_source = unbound_theme::BackgroundSource::Custom;
+            bg.solid_color = rgb;
+            return Some(SettingsEvent::BackgroundChanged(bg));
+        }
+        if action_key == SETTINGS_BG_LM_COLOR_PICKER_KEY {
+            let rgb = parse_hex_rgb(&view_state.bg_lm_hex_input)?;
+            view_state.bg_lm_hex_input = format_hex_rgb(rgb);
+            let mut bg = store_background_settings(store);
+            bg.live_motion.sync_accent_color = false;
+            bg.live_motion.custom_color_rgb = Some(rgb);
+            return Some(SettingsEvent::BackgroundChanged(bg));
         }
         if action_key == SETTINGS_NAV_DRAWER_TOGGLE_KEY {
             view_state.nav_drawer_open = !view_state.nav_drawer_open;
@@ -1653,6 +1777,24 @@ impl SettingsActionDecoder {
                 bg.mode = BackgroundMode::SolidColor;
                 bg.solid_color = rgb;
                 view_state.bg_hex_input = format_hex_rgb(rgb);
+                Some(SettingsEvent::BackgroundChanged(bg))
+            }
+            KIND_BG_SOLID_PICKER_TOGGLE => Some(SettingsEvent::BackgroundSolidPickerToggled),
+            KIND_BG_LM_PICKER_TOGGLE => Some(SettingsEvent::BackgroundLiveMotionPickerToggled),
+            KIND_BG_LM_PALETTE => {
+                let rgb = *WIN11_SOLID_BACKGROUND_PALETTE.get(payload as usize)?;
+                let mut bg = store_background_settings(store);
+                bg.live_motion.sync_accent_color = false;
+                bg.live_motion.custom_color_rgb = Some(rgb);
+                view_state.bg_lm_hex_input = format_hex_rgb(rgb);
+                Some(SettingsEvent::BackgroundChanged(bg))
+            }
+            KIND_BG_LM_HEX_APPLY => {
+                let rgb = parse_hex_rgb(&view_state.bg_lm_hex_input)?;
+                let mut bg = store_background_settings(store);
+                bg.live_motion.sync_accent_color = false;
+                bg.live_motion.custom_color_rgb = Some(rgb);
+                view_state.bg_lm_hex_input = format_hex_rgb(rgb);
                 Some(SettingsEvent::BackgroundChanged(bg))
             }
             KIND_BG_BROWSE_FOLDER => Some(SettingsEvent::BrowseSlideshowFolderRequested),
@@ -2222,5 +2364,47 @@ impl SettingsActionDecoder {
             }
             _ => None,
         }
+    }
+}
+
+/// 后台一次性非阻塞探测系统桌面壁纸路径（避免在 UI 线程同步拉起 `osascript`/`gsettings`）。
+///
+/// 返回 `None` 表示后台探测仍在进行中；返回 `Some(None)` 表示未检测到可用壁纸；
+/// 返回 `Some(Some(path))` 表示已成功解析到只读路径字符串。
+fn poll_desktop_wallpaper_probe() -> Option<Option<String>> {
+    use std::sync::{Mutex, OnceLock, mpsc};
+
+    enum ProbeState {
+        Pending(mpsc::Receiver<Option<String>>),
+        Done(Option<String>),
+    }
+
+    static PROBE: OnceLock<Mutex<ProbeState>> = OnceLock::new();
+    let mutex = PROBE.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("unbound-wallpaper-probe".to_owned())
+            .spawn(move || {
+                let resolved = unbound_platform::resolve_desktop_wallpaper_path()
+                    .map(|p| p.to_string_lossy().into_owned());
+                let _ = tx.send(resolved);
+            });
+        Mutex::new(ProbeState::Pending(rx))
+    });
+
+    let mut guard = mutex.lock().ok()?;
+    match &*guard {
+        ProbeState::Done(path) => Some(path.clone()),
+        ProbeState::Pending(rx) => match rx.try_recv() {
+            Ok(path) => {
+                *guard = ProbeState::Done(path.clone());
+                Some(path)
+            }
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                *guard = ProbeState::Done(None);
+                Some(None)
+            }
+        },
     }
 }

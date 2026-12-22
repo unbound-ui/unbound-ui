@@ -10200,6 +10200,14 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if state.take_surface_exposed() {
             ctx.frame_dropped = true;
         }
+        let lm_policy_pre = ctx.runtime.ctx.motion_policy();
+        let has_active_live_motion = crate::core_types::is_live_motion_actively_rendering(
+            ctx.runtime.ctx.background_settings().mode,
+            lm_policy_pre.reduced_motion,
+            lm_policy_pre.effective_enabled(unbound_anim::MotionCategory::Decorative),
+            state.minimized,
+            ctx.residency.is_visible() && !ctx.was_suspended,
+        );
         let short_circuit_present =
             crate::should_short_circuit_identical_present(crate::PresentShortCircuitInput {
                 diff_identical: matches!(report.diff, unbound_widgets::diff::SceneDiff::Identical),
@@ -10217,6 +10225,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     || ctx.splash.is_some(),
                 has_pending_render_capture: ctx.runtime.render_captures().is_armed()
                     || ctx.runtime.has_pending_post_frame_roi_capture_work(),
+                has_active_live_motion,
             });
         if !short_circuit_present
             && let Some(renderer) = device_lost_origin

@@ -34,10 +34,10 @@ pub struct LiveMotionPushConstants {
     pub scrim: f32,
     /// 预设编号 `0..=9`。
     pub preset_id: u32,
-    /// 画面密度档位：`0 = Simple`, `1 = Medium`, `2 = Dense`, `3 = UltraDense`。
-    pub density_level: u32,
-    /// 色调模式：`0 = MutedAccent`, `1 = EditorialDual`, `2 = SwissMono`。
-    pub color_tone: u32,
+    /// 连续画面密度倍率（`0.4..=3.0`）。
+    pub density: f32,
+    /// 保留字段（固定为 `0`，保持 48 字节对齐布局）。
+    pub reserved: u32,
     /// 主题强调色归一化 sRGB `[r, g, b]`。
     pub accent_rgb: [f32; 3],
     /// 状态位掩码（`LIVE_MOTION_FLAG_*`）。
@@ -370,14 +370,8 @@ mod tests {
             core::mem::offset_of!(LiveMotionPushConstants, preset_id),
             20
         );
-        assert_eq!(
-            core::mem::offset_of!(LiveMotionPushConstants, density_level),
-            24
-        );
-        assert_eq!(
-            core::mem::offset_of!(LiveMotionPushConstants, color_tone),
-            28
-        );
+        assert_eq!(core::mem::offset_of!(LiveMotionPushConstants, density), 24);
+        assert_eq!(core::mem::offset_of!(LiveMotionPushConstants, reserved), 28);
         assert_eq!(
             core::mem::offset_of!(LiveMotionPushConstants, accent_rgb),
             32

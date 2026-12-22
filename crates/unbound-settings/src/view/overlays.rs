@@ -13,10 +13,66 @@ use unbound_settings_core::SettingsStore;
 use unbound_theme::Token;
 use unbound_widgets::primitive::{instance, outlined};
 use unbound_widgets::{
-    AlignX, AlignY, ControlState, FocusVisualSpec, InputDropdownDesc, InputDropdownState,
-    PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput, WidgetReduceCtx,
-    WidgetReduceOutcome, compute_input_dropdown_layout, emit_input_dropdown_with_shaper,
+    AlignX, AlignY, ColorPickerButtonDesc, ControlState, FocusVisualSpec, InputDropdownDesc,
+    InputDropdownState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
+    WidgetReduceCtx, WidgetReduceOutcome, compute_input_dropdown_layout,
+    emit_color_picker_button_with_shaper, emit_input_dropdown_with_shaper,
 };
+
+/// 包装 `ColorPickerButtonDesc` 的轻量设置页拾色按钮组件，点击展开/收起拾色面板。
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ColorPickerButtonWidget {
+    hex: String,
+    label: String,
+    z: u16,
+}
+
+impl ColorPickerButtonWidget {
+    pub(super) fn new(hex: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            hex: hex.into(),
+            label: label.into(),
+            z: 702,
+        }
+    }
+}
+
+impl UiWidget for ColorPickerButtonWidget {
+    type State = ();
+
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Button,
+        };
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(112.0, 32.0)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = ColorPickerButtonDesc::new(rect, self.hex.clone())
+            .with_label(self.label.clone())
+            .with_z(self.z as f32);
+        desc.rect = rect;
+        emit_color_picker_button_with_shaper(node, &desc, control, |text, origin, size| {
+            text_ctx.shape_line(
+                text,
+                Rect::new(origin.x, origin.y, 1024.0, (size * 1.4).max(16.0)),
+                size,
+                400,
+                AlignX::Left,
+                AlignY::Top,
+            )
+        })
+    }
+}
 
 use super::SettingsViewConfig;
 use super::header::builtin_module_display_title;

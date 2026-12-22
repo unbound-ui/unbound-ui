@@ -390,32 +390,54 @@ pub enum BackgroundSource {
     Custom,
 }
 
-/// 实时动效画面密度档位。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LiveMotionDensity {
-    /// 简洁。
-    Simple,
-    /// 适中。
-    Medium,
-    /// 精密（默认）。
-    #[default]
-    Dense,
-    /// 极密。
-    UltraDense,
+/// 实时动效画面密度下限。
+pub const MIN_LIVE_MOTION_DENSITY: f32 = 0.4;
+/// 实时动效画面密度上限。
+pub const MAX_LIVE_MOTION_DENSITY: f32 = 3.0;
+/// 实时动效画面密度默认值。
+pub const DEFAULT_LIVE_MOTION_DENSITY: f32 = 1.2;
+
+/// 将实时动效密度钳制到有效区间 `[MIN_LIVE_MOTION_DENSITY, MAX_LIVE_MOTION_DENSITY]`
+///（非有限值回退为 [`DEFAULT_LIVE_MOTION_DENSITY`]）。
+#[must_use]
+pub fn clamp_live_motion_density(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(MIN_LIVE_MOTION_DENSITY, MAX_LIVE_MOTION_DENSITY)
+    } else {
+        DEFAULT_LIVE_MOTION_DENSITY
+    }
 }
 
-/// 实时动效色调模式。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LiveMotionColorTone {
-    /// 克制强调（默认）。
-    #[default]
-    MutedAccent,
-    /// 钛金冷暖。
-    EditorialDual,
-    /// 瑞士银灰。
-    SwissMono,
+const fn default_live_motion_density() -> f32 {
+    DEFAULT_LIVE_MOTION_DENSITY
+}
+
+/// 兼容旧字符串枚举（`simple`/`medium`/`dense`/`ultra_dense`）与连续浮点数的反序列化器。
+fn deserialize_live_motion_density<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum DensityCompat {
+        Float(f32),
+        Legacy(String),
+    }
+
+    match Option::<DensityCompat>::deserialize(deserializer)? {
+        Some(DensityCompat::Float(v)) => Ok(clamp_live_motion_density(v)),
+        Some(DensityCompat::Legacy(s)) => {
+            let v = match s.trim().to_ascii_lowercase().as_str() {
+                "simple" => 0.55,
+                "medium" => 0.78,
+                "dense" => 1.0,
+                "ultra_dense" => 1.38,
+                other => other.parse::<f32>().unwrap_or(DEFAULT_LIVE_MOTION_DENSITY),
+            };
+            Ok(clamp_live_motion_density(v))
+        }
+        None => Ok(DEFAULT_LIVE_MOTION_DENSITY),
+    }
 }
 
 /// 实时动效渲染维度。
@@ -438,12 +460,17 @@ pub struct LiveMotionSection {
     pub preset_id: String,
     /// 是否同步当前主题强调色。
     pub sync_accent_color: bool,
+    /// 关闭强调色同步时使用的自定义主色 RGB（`0x00RRGGBB`，默认 `None`）。
+    #[serde(default)]
+    pub custom_color_rgb: Option<u32>,
     /// 动效播放速率倍率（`0.1..=3.0`，默认 `1.0`）。
     pub speed: f32,
-    /// 画面密度档位（默认 `Dense`）。
-    pub density: LiveMotionDensity,
-    /// 色调模式（默认 `MutedAccent`）。
-    pub color_tone: LiveMotionColorTone,
+    /// 连续画面密度倍率（`0.4..=3.0`，默认 `1.2`）。
+    #[serde(
+        default = "default_live_motion_density",
+        deserialize_with = "deserialize_live_motion_density"
+    )]
+    pub density: f32,
     /// 渲染维度（`Dim2D` / `Dim3D`，默认 `Dim3D`）。
     pub dimension: LiveMotionDimension,
     /// 3D 旋转开关（仅 3D 模式下生效，默认 `true`）。
@@ -462,9 +489,9 @@ impl Default for LiveMotionSection {
         Self {
             preset_id: "vector_field".to_owned(),
             sync_accent_color: true,
+            custom_color_rgb: None,
             speed: 1.0,
-            density: LiveMotionDensity::Dense,
-            color_tone: LiveMotionColorTone::MutedAccent,
+            density: DEFAULT_LIVE_MOTION_DENSITY,
             dimension: LiveMotionDimension::Dim3D,
             rotate_3d: true,
             slow_when_unfocused: true,
@@ -1616,7 +1643,10 @@ impl BuiltinSettingsData {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppearanceSection, DevToolsAccessPolicy, PromptsAndBehaviorSection};
+    use super::{
+        AppearanceSection, DEFAULT_LIVE_MOTION_DENSITY, DevToolsAccessPolicy, LiveMotionSection,
+        MAX_LIVE_MOTION_DENSITY, PromptsAndBehaviorSection,
+    };
 
     #[test]
     fn appearance_section_outline_defaults_match_theme_baseline() {
@@ -1635,5 +1665,21 @@ mod tests {
             PromptsAndBehaviorSection::default().devtools_policy,
             DevToolsAccessPolicy::AlwaysEnabled
         );
+    }
+
+    #[test]
+    fn live_motion_section_serde_supports_legacy_density_and_ignores_color_tone() {
+        let legacy: LiveMotionSection =
+            serde_json::from_str(r#"{"density":"ultra_dense","color_tone":"swiss_mono"}"#)
+                .expect("deserialize legacy LiveMotionSection");
+        assert!((legacy.density - 1.38).abs() < 1e-6);
+        assert_eq!(legacy.custom_color_rgb, None);
+
+        let clamped: LiveMotionSection =
+            serde_json::from_str(r#"{"density":5.5,"custom_color_rgb":16711680}"#)
+                .expect("deserialize clamped LiveMotionSection");
+        assert!((clamped.density - MAX_LIVE_MOTION_DENSITY).abs() < 1e-6);
+        assert_eq!(clamped.custom_color_rgb, Some(0xFF_00_00));
+        assert!((LiveMotionSection::default().density - DEFAULT_LIVE_MOTION_DENSITY).abs() < 1e-6);
     }
 }

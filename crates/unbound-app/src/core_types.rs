@@ -1950,12 +1950,33 @@ pub struct PresentShortCircuitInput {
     pub has_pending_window_transition_or_splash: bool,
     /// 当前是否存在待执行的 GPU 渲染帧捕获或主帧后 ROI 捕获请求。
     pub has_pending_render_capture: bool,
+    /// 当前是否处于活跃实时动效渲染态（仅 `LiveMotion && !reduced_motion && anim_decorative && !window_minimized && window_visible` 时为 `true`）。
+    pub has_active_live_motion: bool,
+}
+
+/// 判断实时动效背景当前是否处于需要持续渲染的活跃态。
+///
+/// 仅当背景模式为 `LiveMotion`、未开启减弱动态效果、允许装饰动画、窗口未最小化且窗口可见时返回 `true`；
+/// 其余场景返回 `false`，以维持零额外 GPU 唤醒与省电短路。
+#[must_use]
+pub const fn is_live_motion_actively_rendering(
+    mode: unbound_theme::BackgroundMode,
+    reduced_motion: bool,
+    anim_decorative: bool,
+    window_minimized: bool,
+    window_visible: bool,
+) -> bool {
+    matches!(mode, unbound_theme::BackgroundMode::LiveMotion)
+        && !reduced_motion
+        && anim_decorative
+        && !window_minimized
+        && window_visible
 }
 
 /// 判定本帧是否可以安全短路跳过 `swapchain.acquire_outcome -> render -> present`。
 ///
 /// 仅当 `SceneDiff::Identical` 且无首帧待显、Swapchain 重建、丢帧补绘、辅助数据/主题变更、
-/// 纹理模糊回填、GPU 资源/图集上传、延迟显隐/启动画面或渲染帧捕获请求时返回 `true`。
+/// 纹理模糊回填、GPU 资源/图集上传、延迟显隐/启动画面、渲染帧捕获请求或活跃实时动效时返回 `true`。
 #[must_use]
 pub const fn should_short_circuit_identical_present(input: PresentShortCircuitInput) -> bool {
     input.diff_identical
@@ -1968,6 +1989,7 @@ pub const fn should_short_circuit_identical_present(input: PresentShortCircuitIn
         && !input.has_gpu_resource_or_atlas_ops
         && !input.has_pending_window_transition_or_splash
         && !input.has_pending_render_capture
+        && !input.has_active_live_motion
 }
 
 /// 根据单次 `pointer_move()` 产出的脏标决定是否自动升级至主动交互加速窗口。

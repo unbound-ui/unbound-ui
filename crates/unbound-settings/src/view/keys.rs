@@ -53,6 +53,10 @@ pub(crate) const KIND_UI_FONT_PRESET: u16 = 0x0032;
 pub(crate) const KIND_MONO_FONT_PRESET: u16 = 0x0033;
 pub(crate) const KIND_FONT_SCALE_PRESET: u16 = 0x0034;
 pub(crate) const KIND_LOW_LATENCY_INTERACTION: u16 = 0x0035;
+pub(crate) const KIND_BG_SOLID_PICKER_TOGGLE: u16 = 0x0036;
+pub(crate) const KIND_BG_LM_PICKER_TOGGLE: u16 = 0x0037;
+pub(crate) const KIND_BG_LM_PALETTE: u16 = 0x0038;
+pub(crate) const KIND_BG_LM_HEX_APPLY: u16 = 0x0039;
 pub(crate) const KIND_LOCALE_SELECT: u16 = 0x0040;
 pub(crate) const KIND_ANIM_SPEED_PRESET: u16 = 0x0050;
 pub(crate) const KIND_REDUCED_MOTION: u16 = 0x0051;
@@ -161,6 +165,22 @@ pub const SETTINGS_SLIDER_OUTLINE_GAP_KEY: u64 = encode_action_key(KIND_INPUT_FI
 pub const SETTINGS_SLIDER_LOADING_DELAY_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 20);
 /// 固定标签宽度滑块（`100.0..=280.0dp`，步进 `10dp`）确定性节点键。
 pub const SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 21);
+/// 纯色背景拾色器（SV 色谱 + 色相条）确定性节点键。
+pub const SETTINGS_BG_SOLID_COLOR_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 22);
+/// 实时动效自定义主色拾色器（SV 色谱 + 色相条）确定性节点键。
+pub const SETTINGS_BG_LM_COLOR_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 23);
+/// 实时动效自定义主色 Hex 输入框确定性节点键。
+pub const SETTINGS_BG_LM_HEX_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 24);
+/// 实时动效画面密度连续滑块（`0.4..=3.0`，步进 `0.1`）确定性节点键。
+pub const SETTINGS_SLIDER_BG_LIVE_MOTION_DENSITY_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 25);
+/// 实时动效动效速率连续滑块（`0.25..=2.5`，步进 `0.05`）确定性节点键。
+pub const SETTINGS_SLIDER_BG_LIVE_MOTION_SPEED_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 26);
+/// 背景内容不透明度连续滑块（`0.0..=1.0`，步进 `0.01`）确定性节点键。
+pub const SETTINGS_SLIDER_BG_OPACITY_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 27);
+/// 自定义媒体背景模糊强度连续滑块（`0.0..=1.0`，步进 `0.01`）确定性节点键。
+pub const SETTINGS_SLIDER_BG_BLUR_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 28);
+/// 前景可读性薄纱强度连续滑块（`0.0..=1.0`，步进 `0.01`）确定性节点键。
+pub const SETTINGS_SLIDER_BG_SCRIM_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 29);
 /// 固定标签宽度滑块 UI 步进（逻辑像素）。
 pub const TAB_FIXED_WIDTH_UI_STEP_DP: f32 = 10.0;
 /// 内置设置中心「加载占位延迟」控件 UI 上限（毫秒）。
@@ -577,20 +597,11 @@ pub const SETTINGS_SELECT_DOWNLOAD_MODE_KEY: u64 = BuiltinSelect::DownloadMode.a
 /// 下载线程数 / 自适应最大线程上限下拉选择框确定性键（动态长度下拉，随并发模式切换预设集合）。
 pub const SETTINGS_SELECT_DOWNLOAD_THREADS_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 48 << 16);
-/// 上层背景内容来源（跟随桌面 / 自定义）下拉选择框确定性键。
-pub const SETTINGS_SELECT_BG_SOURCE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 49 << 16);
+/// 上层背景内容来源（跟随桌面 / 自定义）下拉选择框确定性键（独立槽位 55，避开 `PageBgMode` 槽位 49）。
+pub const SETTINGS_SELECT_BG_SOURCE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 55 << 16);
 /// 实时动效预设下拉选择框确定性键。
 pub const SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 50 << 16);
-/// 实时动效速率下拉选择框确定性键。
-pub const SETTINGS_SELECT_BG_LIVE_MOTION_SPEED_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 51 << 16);
-/// 实时动效画面密度下拉选择框确定性键。
-pub const SETTINGS_SELECT_BG_LIVE_MOTION_DENSITY_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 52 << 16);
-/// 实时动效色调模式下拉选择框确定性键。
-pub const SETTINGS_SELECT_BG_LIVE_MOTION_COLOR_TONE_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 53 << 16);
 /// 实时动效渲染维度下拉选择框确定性键。
 pub const SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 54 << 16);
@@ -651,8 +662,6 @@ pub enum BuiltinExpander {
     OutlineFocus,
     /// 外观：动画折叠卡。
     Animations,
-    /// 背景：个性化设置背景复合折叠卡（双层叠加）。
-    BackgroundStyle,
     /// 显示：字体与排版折叠卡。
     Typography,
     /// 显示：帧率与呈现调度折叠卡（ADR-0136）。
@@ -678,7 +687,6 @@ impl BuiltinExpander {
         Self::CornerSystem,
         Self::OutlineFocus,
         Self::Animations,
-        Self::BackgroundStyle,
         Self::Typography,
         Self::FramePacing,
         Self::NetworkAdvanced,
@@ -704,7 +712,6 @@ impl BuiltinExpander {
             Self::NetworkAdvanced => encode_action_key(KIND_EXPANDER_TOGGLE, 9),
             Self::NetworkMirrors => encode_action_key(KIND_EXPANDER_TOGGLE, 10),
             Self::DragGuard => encode_action_key(KIND_EXPANDER_TOGGLE, 11),
-            Self::BackgroundStyle => encode_action_key(KIND_EXPANDER_TOGGLE, 12),
             Self::Typography => encode_action_key(KIND_EXPANDER_TOGGLE, 13),
         }
     }
@@ -717,7 +724,6 @@ impl BuiltinExpander {
             Self::CornerSystem => "appearance.corner_system",
             Self::OutlineFocus => "appearance.outline_focus",
             Self::Animations => "appearance.animations",
-            Self::BackgroundStyle => "background.style",
             Self::Typography => "display.typography",
             Self::FramePacing => "display.frame_pacing",
             Self::NetworkAdvanced => "network.advanced",
@@ -750,7 +756,6 @@ impl BuiltinExpander {
             9 => Some(Self::NetworkAdvanced),
             10 => Some(Self::NetworkMirrors),
             11 => Some(Self::DragGuard),
-            12 => Some(Self::BackgroundStyle),
             13 => Some(Self::Typography),
             _ => None,
         }
@@ -794,9 +799,6 @@ pub const SETTINGS_EXPANDER_CORNER_KEY: u64 = BuiltinExpander::CornerSystem.acti
 pub const SETTINGS_EXPANDER_ANIMATIONS_KEY: u64 = BuiltinExpander::Animations.action_key();
 /// 外观「外框与焦点」折叠卡片展开/收起触发键。
 pub const SETTINGS_EXPANDER_OUTLINE_FOCUS_KEY: u64 = BuiltinExpander::OutlineFocus.action_key();
-/// 背景「个性化设置背景」复合折叠卡片展开/收起触发键。
-pub const SETTINGS_EXPANDER_BACKGROUND_STYLE_KEY: u64 =
-    BuiltinExpander::BackgroundStyle.action_key();
 /// 显示「字体与排版」折叠卡片展开/收起触发键。
 pub const SETTINGS_EXPANDER_TYPOGRAPHY_KEY: u64 = BuiltinExpander::Typography.action_key();
 /// 显示「帧率与呈现调度」折叠卡片展开/收起触发键（ADR-0136）。

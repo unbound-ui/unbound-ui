@@ -385,6 +385,10 @@ pub enum SettingsEvent {
     SoftRestartApplied,
     /// 切换 `SoftRestart` 提示条多项变更详情列表的展开/收起状态（纯内存归约）。
     SoftRestartDetailsToggled,
+    /// 切换纯色背景自定义拾色面板的展开/收起状态（纯内存归约）。
+    BackgroundSolidPickerToggled,
+    /// 切换实时动效自定义主色拾色面板的展开/收起状态（纯内存归约）。
+    BackgroundLiveMotionPickerToggled,
     /// 用户已在首次未知字段告警弹窗中确认“保留并继续”（置位不再重复弹出）。
     UnknownFieldsAcknowledged,
     /// 用户取消或关闭当前设置确认弹窗。
@@ -561,6 +565,24 @@ pub struct SettingsViewState {
     pub hex_input: String,
     /// 自定义背景纯色十六进制输入框缓冲文本。
     pub bg_hex_input: String,
+    /// 实时动效自定义主色十六进制输入框缓冲文本。
+    pub bg_lm_hex_input: String,
+    /// 纯色背景拾色面板是否处于展开状态。
+    pub bg_solid_picker_open: bool,
+    /// 实时动效自定义主色拾色面板是否处于展开状态。
+    pub bg_lm_picker_open: bool,
+    /// 跟随桌面壁纸只读解析缓存（`None` 未查询、`Some(None)` 未检测到、`Some(Some(path))` 已解析路径）。
+    pub resolved_desktop_wallpaper_path: Option<Option<String>>,
+    /// 实时动效画面密度滑块的最新瞬态值缓冲（`0.4..=3.0`）。
+    pub bg_lm_density_input: f32,
+    /// 实时动效速率滑块的最新瞬态值缓冲（`0.25..=2.5`）。
+    pub bg_lm_speed_input: f32,
+    /// 上层背景内容不透明度滑块的最新瞬态值缓冲（`0.0..=1.0`）。
+    pub bg_opacity_input: f32,
+    /// 自定义媒体背景模糊强度滑块的最新瞬态值缓冲（`0.0..=1.0`）。
+    pub bg_blur_input: f32,
+    /// 前景可读性薄纱强度滑块的最新瞬态值缓冲（`0.0..=1.0`）。
+    pub bg_scrim_input: f32,
     /// 手动代理主机输入框缓冲文本。
     pub proxy_host_input: String,
     /// 手动代理端口输入框缓冲文本。
@@ -708,6 +730,15 @@ impl Default for SettingsViewState {
             expanded_sections,
             hex_input: String::new(),
             bg_hex_input: String::new(),
+            bg_lm_hex_input: String::new(),
+            bg_solid_picker_open: false,
+            bg_lm_picker_open: false,
+            resolved_desktop_wallpaper_path: None,
+            bg_lm_density_input: unbound_theme::DEFAULT_LIVE_MOTION_DENSITY,
+            bg_lm_speed_input: 1.0,
+            bg_opacity_input: 1.0,
+            bg_blur_input: 0.0,
+            bg_scrim_input: 0.55,
             proxy_host_input: String::new(),
             proxy_port_input: String::new(),
             proxy_bypass_input: String::new(),
@@ -1708,6 +1739,12 @@ pub fn apply_event(
         }
         SettingsEvent::SoftRestartDetailsToggled => {
             view_state.soft_restart_details_expanded = !view_state.soft_restart_details_expanded;
+        }
+        SettingsEvent::BackgroundSolidPickerToggled => {
+            view_state.bg_solid_picker_open = !view_state.bg_solid_picker_open;
+        }
+        SettingsEvent::BackgroundLiveMotionPickerToggled => {
+            view_state.bg_lm_picker_open = !view_state.bg_lm_picker_open;
         }
         SettingsEvent::UnknownFieldsAcknowledged => {
             store.unknown_fields_mut().acknowledge_warning();

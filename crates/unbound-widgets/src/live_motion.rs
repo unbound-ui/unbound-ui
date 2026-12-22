@@ -22,7 +22,7 @@ use unbound_gpu::data::{
 };
 use unbound_math::Rect;
 use unbound_theme::{
-    LiveMotionColorTone, LiveMotionDimension, LiveMotionSettings, ThemeKind, Token,
+    LiveMotionDimension, LiveMotionSettings, ThemeKind, Token,
     normalize_live_motion_preset_id,
 };
 
@@ -150,9 +150,23 @@ fn resolve_toned_palette(
     }
 
     let is_light = theme_kind == ThemeKind::Light;
-    let sync = if settings.sync_accent_color { 1.0 } else { 0.0 };
-    let champagne = [212, 182, 134, 210];
-    let warm_ink = [138, 110, 74, 210];
+    let custom_rgba = settings
+        .custom_color_rgb
+        .filter(|_| !settings.sync_accent_color)
+        .map(|rgb| {
+            [
+                ((rgb >> 16) & 0xFF) as u8,
+                ((rgb >> 8) & 0xFF) as u8,
+                (rgb & 0xFF) as u8,
+                255,
+            ]
+        });
+    let effective_accent = custom_rgba.unwrap_or(accent_rgba);
+    let sync = if settings.sync_accent_color || custom_rgba.is_some() {
+        1.0
+    } else {
+        0.0
+    };
 
     let (base_start, base_end) = if is_light {
         ([244, 246, 250, 255], [230, 235, 244, 255])
@@ -160,76 +174,32 @@ fn resolve_toned_palette(
         ([18, 20, 26, 255], [28, 32, 42, 255])
     };
 
-    match settings.color_tone {
-        LiveMotionColorTone::MutedAccent => {
-            let start = mix_rgba(
-                mix_rgba(base_start, start_tint, 0.22),
-                accent_rgba,
-                0.08 * sync,
-            );
-            let end = mix_rgba(mix_rgba(base_end, end_tint, 0.28), accent_rgba, 0.14 * sync);
-            let primary = if is_light {
-                mix_rgba([68, 86, 114, 220], accent_rgba, 0.45 * sync)
-            } else {
-                mix_rgba([136, 162, 204, 215], accent_rgba, 0.48 * sync)
-            };
-            let secondary = if is_light {
-                mix_rgba([112, 128, 152, 180], accent_rgba, 0.30 * sync)
-            } else {
-                mix_rgba([108, 126, 158, 185], accent_rgba, 0.32 * sync)
-            };
-            LiveMotionFallbackPalette {
-                start_rgba: start,
-                end_rgba: end,
-                glow_rgba: primary,
-                accent_rgba: secondary,
-                deco_opacity: if is_light { 0.62 } else { 0.78 },
-            }
-        }
-        LiveMotionColorTone::EditorialDual => {
-            let cool_gray = if is_light {
-                mix_rgba([92, 102, 118, 215], accent_rgba, 0.16 * sync)
-            } else {
-                mix_rgba([154, 164, 182, 215], accent_rgba, 0.18 * sync)
-            };
-            let peak = if is_light { warm_ink } else { champagne };
-            LiveMotionFallbackPalette {
-                start_rgba: mix_rgba(base_start, [120, 126, 138, 255], 0.06),
-                end_rgba: mix_rgba(base_end, [142, 128, 110, 255], 0.08),
-                glow_rgba: cool_gray,
-                accent_rgba: peak,
-                deco_opacity: if is_light { 0.58 } else { 0.76 },
-            }
-        }
-        LiveMotionColorTone::SwissMono => {
-            let mono_start = if is_light {
-                [248, 248, 248, 255]
-            } else {
-                [16, 16, 18, 255]
-            };
-            let mono_end = if is_light {
-                [228, 228, 232, 255]
-            } else {
-                [34, 34, 38, 255]
-            };
-            let primary = if is_light {
-                [56, 56, 62, 210]
-            } else {
-                [214, 214, 220, 210]
-            };
-            let secondary = if is_light {
-                [122, 122, 130, 175]
-            } else {
-                [138, 138, 148, 175]
-            };
-            LiveMotionFallbackPalette {
-                start_rgba: mono_start,
-                end_rgba: mono_end,
-                glow_rgba: primary,
-                accent_rgba: secondary,
-                deco_opacity: if is_light { 0.56 } else { 0.72 },
-            }
-        }
+    let start = mix_rgba(
+        mix_rgba(base_start, start_tint, 0.22),
+        effective_accent,
+        0.08 * sync,
+    );
+    let end = mix_rgba(
+        mix_rgba(base_end, end_tint, 0.28),
+        effective_accent,
+        0.14 * sync,
+    );
+    let primary = if is_light {
+        mix_rgba([68, 86, 114, 220], effective_accent, 0.45 * sync)
+    } else {
+        mix_rgba([136, 162, 204, 215], effective_accent, 0.48 * sync)
+    };
+    let secondary = if is_light {
+        mix_rgba([112, 128, 152, 180], effective_accent, 0.30 * sync)
+    } else {
+        mix_rgba([108, 126, 158, 185], effective_accent, 0.32 * sync)
+    };
+    LiveMotionFallbackPalette {
+        start_rgba: start,
+        end_rgba: end,
+        glow_rgba: primary,
+        accent_rgba: secondary,
+        deco_opacity: if is_light { 0.62 } else { 0.78 },
     }
 }
 
@@ -365,7 +335,7 @@ fn project_point(
 #[inline]
 fn density_count(base: usize, settings: &LiveMotionSettings, is_preview: bool) -> usize {
     let preview_factor = if is_preview { 0.72 } else { 1.0 };
-    ((base as f32) * settings.density.scale() * preview_factor)
+    ((base as f32) * settings.clamped_density() * preview_factor)
         .round()
         .max(3.0) as usize
 }
@@ -557,8 +527,8 @@ fn emit_neural_topology(
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<GpuPayload>,
 ) {
-    let layers = density_count(4, ctx.settings, ctx.is_preview).clamp(3, 5);
-    let nodes = density_count(4, ctx.settings, ctx.is_preview).clamp(3, 6);
+    let layers = density_count(4, ctx.settings, ctx.is_preview);
+    let nodes = density_count(4, ctx.settings, ctx.is_preview);
     for l in 0..layers.saturating_sub(1) {
         let x0 = (l as f32 / (layers - 1) as f32) * 1.7 - 0.85;
         let x1 = ((l + 1) as f32 / (layers - 1) as f32) * 1.7 - 0.85;
@@ -1031,8 +1001,9 @@ pub fn resolve_live_motion_renderer(preset_id: &str) -> &'static dyn LiveMotionR
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LiveMotionCacheKey {
     preset_id: &'static str,
-    density: unbound_theme::LiveMotionDensity,
-    color_tone: unbound_theme::LiveMotionColorTone,
+    density_q: u16,
+    sync_accent_color: bool,
+    custom_color_rgb: Option<u32>,
     dimension: LiveMotionDimension,
     rotate_3d: bool,
     theme_kind: ThemeKind,
@@ -1243,8 +1214,9 @@ impl LiveMotionLayerCache {
         };
         let key = LiveMotionCacheKey {
             preset_id: renderer.preset_id(),
-            density: settings.density,
-            color_tone: settings.color_tone,
+            density_q: (settings.clamped_density() * 100.0).round() as u16,
+            sync_accent_color: settings.sync_accent_color,
+            custom_color_rgb: settings.custom_color_rgb,
             dimension: eff_dim,
             rotate_3d: eff_rot,
             theme_kind,
@@ -1332,16 +1304,22 @@ pub fn build_live_motion_push_constants(
 ) -> unbound_gpu::LiveMotionPushConstants {
     let preset_id =
         unbound_gpu::LiveMotionPushConstants::preset_index(settings.normalized_preset_id());
-    let density_level = match settings.density {
-        unbound_theme::LiveMotionDensity::Simple => 0,
-        unbound_theme::LiveMotionDensity::Medium => 1,
-        unbound_theme::LiveMotionDensity::Dense => 2,
-        unbound_theme::LiveMotionDensity::UltraDense => 3,
-    };
-    let color_tone = match settings.color_tone {
-        LiveMotionColorTone::MutedAccent => 0,
-        LiveMotionColorTone::EditorialDual => 1,
-        LiveMotionColorTone::SwissMono => 2,
+    let density = settings.clamped_density();
+    let custom_rgb = settings
+        .custom_color_rgb
+        .filter(|_| !settings.sync_accent_color);
+    let effective_accent_rgb = if let Some(rgb) = custom_rgb {
+        [
+            f32::from(((rgb >> 16) & 0xFF) as u8) / 255.0,
+            f32::from(((rgb >> 8) & 0xFF) as u8) / 255.0,
+            f32::from((rgb & 0xFF) as u8) / 255.0,
+        ]
+    } else {
+        [
+            f32::from(accent_rgba[0]) / 255.0,
+            f32::from(accent_rgba[1]) / 255.0,
+            f32::from(accent_rgba[2]) / 255.0,
+        ]
     };
     let mut flags = 0u32;
     if matches!(theme_kind, ThemeKind::Dark | ThemeKind::HighContrast) {
@@ -1356,7 +1334,7 @@ pub fn build_live_motion_push_constants(
             flags |= unbound_gpu::LIVE_MOTION_FLAG_ROTATE_3D;
         }
     }
-    if settings.sync_accent_color {
+    if settings.sync_accent_color || custom_rgb.is_some() {
         flags |= unbound_gpu::LIVE_MOTION_FLAG_SYNC_ACCENT;
     }
     let phase = if reduced_motion || !phase_secs.is_finite() {
@@ -1370,13 +1348,9 @@ pub fn build_live_motion_push_constants(
         opacity: opacity.clamp(0.0, 1.0),
         scrim: scrim.clamp(0.0, 1.0),
         preset_id,
-        density_level,
-        color_tone,
-        accent_rgb: [
-            f32::from(accent_rgba[0]) / 255.0,
-            f32::from(accent_rgba[1]) / 255.0,
-            f32::from(accent_rgba[2]) / 255.0,
-        ],
+        density,
+        reserved: 0,
+        accent_rgb: effective_accent_rgb,
         flags,
     }
 }
@@ -1384,7 +1358,7 @@ pub fn build_live_motion_push_constants(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use unbound_theme::{LIVE_MOTION_PRESET_IDS, LiveMotionDensity};
+    use unbound_theme::LIVE_MOTION_PRESET_IDS;
 
     #[test]
     fn all_ten_presets_emit_bounded_analytic_primitives_and_respect_2d_rotation_gate() {
@@ -1398,7 +1372,7 @@ mod tests {
                 preset_id: id.to_owned(),
                 dimension: LiveMotionDimension::Dim2D,
                 rotate_3d: true,
-                density: LiveMotionDensity::Dense,
+                density: 1.0,
                 ..Default::default()
             };
             let s_2d_no_rot = LiveMotionSettings {
@@ -1449,7 +1423,7 @@ mod tests {
         for &id in &LIVE_MOTION_PRESET_IDS {
             let settings = LiveMotionSettings {
                 preset_id: id.to_owned(),
-                density: LiveMotionDensity::UltraDense,
+                density: 1.38,
                 ..Default::default()
             };
             let (p1, py1) = cache.update_and_get(
@@ -1497,6 +1471,86 @@ mod tests {
             assert_eq!(cache.rebuild_count(), rebuilds_after_first);
             assert_eq!(p2_len, p1_len);
         }
+    }
+
+    #[test]
+    fn neural_topology_cpu_fallback_scales_past_legacy_clamp() {
+        let rect = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let renderer = resolve_live_motion_renderer("neural_topology");
+        let emit_len = |density: f32| {
+            let settings = LiveMotionSettings {
+                preset_id: "neural_topology".to_owned(),
+                density,
+                ..Default::default()
+            };
+            let ctx = LiveMotionRenderContext {
+                rect,
+                theme_kind: ThemeKind::Dark,
+                accent_rgba: [0, 120, 212, 255],
+                settings: &settings,
+                time_secs: 1.0,
+                opacity: 0.8,
+                z_base: 0,
+                reduced_motion: false,
+                is_preview: false,
+            };
+            let (mut prims, mut payloads) = (Vec::new(), Vec::new());
+            renderer.emit_scene(&ctx, &mut prims, &mut payloads);
+            prims.len()
+        };
+        let d_legacy_max = emit_len(1.38);
+        let d_high = emit_len(2.5);
+        assert!(
+            d_high > d_legacy_max,
+            "expected density 2.5 ({d_high}) > 1.38 ({d_legacy_max}) after removing hard clamp"
+        );
+    }
+
+    #[test]
+    fn push_constants_uses_continuous_density_and_custom_color_override() {
+        let base_settings = LiveMotionSettings {
+            preset_id: "neural_topology".to_owned(),
+            density: 2.25,
+            sync_accent_color: false,
+            custom_color_rgb: Some(0x33_66_CC),
+            ..Default::default()
+        };
+        let pc = build_live_motion_push_constants(
+            [1920.0, 1080.0],
+            3.0,
+            0.8,
+            0.2,
+            ThemeKind::Dark,
+            [255, 0, 0, 255],
+            &base_settings,
+            false,
+        );
+        assert!((pc.density - 2.25).abs() < 1e-6);
+        assert_eq!(pc.reserved, 0);
+        assert_eq!(pc.preset_id, 1);
+        assert!((pc.accent_rgb[0] - (0x33 as f32 / 255.0)).abs() < 1e-5);
+        assert!((pc.accent_rgb[1] - (0x66 as f32 / 255.0)).abs() < 1e-5);
+        assert!((pc.accent_rgb[2] - (0xCC as f32 / 255.0)).abs() < 1e-5);
+        assert_ne!(pc.flags & unbound_gpu::LIVE_MOTION_FLAG_SYNC_ACCENT, 0);
+
+        // 同步主题强调色开启时必须忽略 custom_color_rgb。
+        let synced = LiveMotionSettings {
+            sync_accent_color: true,
+            ..base_settings
+        };
+        let pc_synced = build_live_motion_push_constants(
+            [1920.0, 1080.0],
+            3.0,
+            0.8,
+            0.2,
+            ThemeKind::Dark,
+            [255, 0, 0, 255],
+            &synced,
+            false,
+        );
+        assert!((pc_synced.accent_rgb[0] - 1.0).abs() < 1e-5);
+        assert!((pc_synced.accent_rgb[1] - 0.0).abs() < 1e-5);
+        assert!((pc_synced.accent_rgb[2] - 0.0).abs() < 1e-5);
     }
 
     #[test]
@@ -1577,7 +1631,7 @@ mod tests {
         for &id in &LIVE_MOTION_PRESET_IDS {
             let settings = LiveMotionSettings {
                 preset_id: id.to_owned(),
-                density: LiveMotionDensity::UltraDense,
+                density: 1.38,
                 ..Default::default()
             };
             // Warm up buffer capacity.
