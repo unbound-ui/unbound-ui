@@ -189,7 +189,7 @@ impl Application for HitPromoApp {
     ) -> EventOutcome {
         if let AppEvent::Click { node, .. } = event {
             self.clicked.push(node);
-            if let Some(action) = event.action::<HitPromoAction>(ctx).copied() {
+            if let Some(action) = event.action::<HitPromoAction>(ctx) {
                 self.actions.push(action);
             }
             return EventOutcome::new(DirtyFlags::PAINT);
@@ -419,7 +419,7 @@ impl DagTableBridgeTestApp {
             &ordered,
             0,
             unbound_widgets::SelectionModifiers::NONE,
-            unbound_widgets::SelectionMode::Single,
+            unbound_widgets::DagSelectionMode::Single,
         );
         Self {
             state,
