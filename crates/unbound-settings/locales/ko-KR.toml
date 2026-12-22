@@ -409,6 +409,9 @@ network_mirrors_probe_all = "지연 시간 측정"
 network_mirrors_restore_builtin = "기본 미러 프리셋 복원"
 network_mirrors_section = "가속 미러 소스"
 network_mirrors_sort_latency = "지연 시간순 정렬"
+network_mirrors_summary_best = "최저 {ms} ms"
+network_mirrors_summary_reachable = "{count} 사용 가능"
+network_mirrors_summary_unreachable = "{count} 연결 불가"
 network_profile_label = "구성 소스"
 network_profile_override = "앱 개별 재정의"
 network_profile_shared = "공유 프로필"
@@ -720,6 +723,9 @@ other = "인식되지 않은 설정 {count}개({preview})가 발견되었습니�
 
 [mcp_status_running_template]
 other = "실행 중 · {endpoint} (활성 세션 {count}개)"
+
+[network_mirrors_summary_total]
+other = "미러 {count}개"
 
 [storage_reset_selected_count_suffix]
 other = "{count}개 항목 선택됨."

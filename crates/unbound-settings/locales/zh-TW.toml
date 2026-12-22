@@ -409,6 +409,9 @@ network_mirrors_probe_all = "手動測速"
 network_mirrors_restore_builtin = "還原內建鏡像預設"
 network_mirrors_section = "加速鏡像來源"
 network_mirrors_sort_latency = "依延遲排序"
+network_mirrors_summary_best = "最低 {ms} ms"
+network_mirrors_summary_reachable = "{count} 可用"
+network_mirrors_summary_unreachable = "{count} 無法連線"
 network_profile_label = "設定來源"
 network_profile_override = "本應用程式獨立覆寫"
 network_profile_shared = "共用網路設定檔"
@@ -720,6 +723,9 @@ other = "偵測到 {count} 個未辨識的設定項目（{preview}）。儲存�
 
 [mcp_status_running_template]
 other = "執行中 · {endpoint}（{count} 個作用中工作階段）"
+
+[network_mirrors_summary_total]
+other = "{count} 個鏡像來源"
 
 [storage_reset_selected_count_suffix]
 other = "{count} 項已選待清理。"

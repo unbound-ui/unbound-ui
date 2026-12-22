@@ -409,6 +409,9 @@ network_mirrors_probe_all = "手动测速"
 network_mirrors_restore_builtin = "恢复内置镜像预设"
 network_mirrors_section = "加速镜像源"
 network_mirrors_sort_latency = "按延迟排序"
+network_mirrors_summary_best = "最低 {ms} ms"
+network_mirrors_summary_reachable = "{count} 可用"
+network_mirrors_summary_unreachable = "{count} 不可达"
 network_profile_label = "配置来源"
 network_profile_override = "本应用独立覆盖"
 network_profile_shared = "共享网络档案"
@@ -720,6 +723,9 @@ other = "检测到 {count} 个未识别的设置项（{preview}）。保存时�
 
 [mcp_status_running_template]
 other = "运行中 · {endpoint}（{count} 个活跃会话）"
+
+[network_mirrors_summary_total]
+other = "{count} 个镜像源"
 
 [storage_reset_selected_count_suffix]
 other = "{count} 项已选待清理。"

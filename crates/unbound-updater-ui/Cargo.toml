@@ -9,11 +9,15 @@ authors.workspace = true
 description = "Unbound UI settings-center runtime bridge (AppUpdaterRuntime & UpdateSettingsBridge) for unbound-updater"
 
 [dependencies]
+unbound-i18n = { workspace = true }
 unbound-updater.workspace = true
 unbound-updater-core.workspace = true
 unbound-settings.workspace = true
 url.workspace = true
 unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
+
+[build-dependencies]
+unbound-i18n-codegen = { workspace = true }
 
 [lints]
 workspace = true

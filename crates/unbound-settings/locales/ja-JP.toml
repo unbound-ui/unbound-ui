@@ -409,6 +409,9 @@ network_mirrors_probe_all = "レイテンシ計測"
 network_mirrors_restore_builtin = "組み込みプリセットを復元"
 network_mirrors_section = "高速化ミラーソース"
 network_mirrors_sort_latency = "レイテンシ順に並べ替え"
+network_mirrors_summary_best = "最速 {ms} ms"
+network_mirrors_summary_reachable = "{count} 利用可能"
+network_mirrors_summary_unreachable = "{count} 到達不可"
 network_profile_label = "構成ソース"
 network_profile_override = "アプリ個別上書き"
 network_profile_shared = "共有プロファイル"
@@ -720,6 +723,9 @@ other = "{count} 件の不明な設定項目（{preview}）が見つかりまし
 
 [mcp_status_running_template]
 other = "実行中 · {endpoint}（アクティブセッション {count} 件）"
+
+[network_mirrors_summary_total]
+other = "{count} 件のミラー"
 
 [storage_reset_selected_count_suffix]
 other = "{count}件選択中。"

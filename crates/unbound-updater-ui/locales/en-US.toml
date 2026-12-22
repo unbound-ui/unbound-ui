@@ -1,0 +1,22 @@
+# unbound-updater-ui 词典（en-US，基准语言）。
+# 键名与占位符集合在全部 7 语种间严格对齐（由 unbound-i18n-codegen 编译期校验）。
+
+error_already_in_progress = "Another update operation is already in progress."
+error_cancelled = "Update operation was cancelled."
+error_core_update_verify_failed = "Update package verification failed. Please retry the download."
+error_handoff_launch_failed = "Could not launch the external updater to finish installation. Try restarting and retrying."
+error_invalid_config = "Network or updater configuration is invalid. Review proxy and mirror settings."
+error_io_failed = "Failed to read or write update files. Check available disk space and permissions."
+error_managed_readonly_install = "This installation is managed externally and cannot be updated in place."
+error_network_dns = "DNS lookup failed. Check your network connection, DNS, or proxy settings."
+error_network_generic = "Network connection failed. Check your proxy settings or try another mirror source."
+error_network_http_status = "Update server returned an error (HTTP {code}). Please try again later."
+error_network_not_found = "Update manifest or package was not found (HTTP 404). Check the update channel or try again later."
+error_network_refused = "Connection was refused by the server or proxy. Check proxy settings and try again."
+error_network_timeout = "Connection timed out. Check your network connection or try switching mirror sources."
+error_network_tls = "TLS/certificate verification failed. Check system clock, proxy, or network security settings."
+error_paused = "Update download is paused."
+error_rate_limited = "Update service is temporarily rate-limited. Please try again later or configure a mirror source."
+error_redirect_loop = "Too many redirects while contacting the update server. Check proxy or mirror rules."
+error_suspected_hijack = "Received an unexpected web page instead of update data. Check for network login portals, proxy settings, or try switching mirror sources."
+managed_readonly_hint = "Installed in a read-only or package-managed directory. Download the latest package manually."
