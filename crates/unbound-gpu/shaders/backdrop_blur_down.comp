@@ -3,15 +3,15 @@
 // ---------------------------------------------------------------------------
 // 应用内亚克力（In-App Acrylic）高精度 Dual-Kawase 降采样（ADR-0069）。
 //
-// 采用标准 5-tap Dual-Kawase 降采样核并写入 `rgba16f` 线性浮点存储图像，
-// 避免深色背景在 8-bit 线性空间量化塌陷。`pc.radius` 为当前层级受控的
+// 采用标准 5-tap Dual-Kawase 降采样核并写入 `rgba8` writeonly 存储图像，
+// 保留 Alpha 通道并匹配 `R8G8B8A8_UNORM`（4 B/px）金字塔格式。`pc.radius` 为当前层级受控的
 // 无混叠纹素偏移倍率（典型范围 `0.5..=1.75`），不再直接乘入大物理半径。
 // ---------------------------------------------------------------------------
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(set = 0, binding = 0) uniform sampler2D u_source;
-layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D u_dest;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D u_dest;
 
 layout(push_constant) uniform BlurPush {
     // UV 空间中的源区域：(x, y, width, height)。
