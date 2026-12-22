@@ -360,8 +360,6 @@ impl<A: Application> AppRuntime<A> {
             has_active_avoidance_animations: false,
             resize_settle_deadline_ms: None,
             native_popup_dismiss_suppress: None,
-            dismissed_on_same_pointer_down:
-                unbound_widgets::layer_contract::DismissedOnSamePointerDown::default(),
             pending_flyout_placements: Vec::new(),
             pending_declarative_overlay_nodes: Vec::new(),
             active_resizable_flyouts: Vec::new(),

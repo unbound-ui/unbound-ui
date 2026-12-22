@@ -1042,9 +1042,10 @@ pub enum OverlayKind {
     Popover,
     /// 上下文或下拉菜单。
     Menu,
-    /// 顶层交互式非阻断悬停预览（如标签页悬停预览卡片；落入 `LayerTier::GlobalNotice`（`32_768..=36_863`），
-    /// 严格高于 `WindowOverlay` / `FloatingChrome` 且低于 `Tooltip` `62_000+`，保留命中热区以支撑
-    /// Interactive Bridge，不抢占焦点、不阻断滚轮、不消费 `Esc`、不抑制托管 Tooltip 且对外部点击级联透明）。
+    /// 非阻断交互式悬停预览（如标签页悬停预览卡片；落入 `LayerTier::GlobalIsland`（`12_288..=16_383`），
+    /// 严格高于 `ImmersiveStage` 且低于 `Menu` / `Popover`（`TransientPopup`）与 `Toast`（`GlobalNotice`），
+    /// 保留命中热区以支撑 Interactive Bridge，不抢占焦点、不阻断滚轮、不消费 `Esc`、不抑制托管 Tooltip 且对外部点击级联透明；
+    /// 窗口存在任意活跃 `Menu` / `Popover` / `Modal` 时自动抑制并立即收起）。
     HoverPreview,
     /// 非交互式工具提示（落入 `LayerTier::TopMost` Tooltip 子段（`62_464..=64_895`），纯鼠标穿透）。
     Tooltip,
@@ -1119,6 +1120,54 @@ impl OverlayKind {
     #[must_use]
     pub const fn blocks_sibling_wheel(self) -> bool {
         !self.is_non_blocking()
+    }
+
+    /// 返回该浮层类型默认归属的权威 [`LayerTier`] 分层档位（全仓单一语义真值源，ADR-0147）。
+    #[inline]
+    #[must_use]
+    pub const fn default_layer_tier(self) -> LayerTier {
+        match self {
+            Self::Modal => LayerTier::ModalStack,
+            Self::Popover | Self::Menu => LayerTier::TransientPopup,
+            Self::FloatingChrome | Self::WindowOverlay | Self::HoverPreview => {
+                LayerTier::GlobalIsland
+            }
+            Self::Toast => LayerTier::GlobalNotice,
+            Self::Tooltip => LayerTier::TopMost,
+        }
+    }
+
+    /// 返回该浮层类型默认映射的 [`OverlayLayerKind`] 角色。
+    #[inline]
+    #[must_use]
+    pub const fn default_layer_kind(self) -> OverlayLayerKind {
+        match self {
+            Self::Modal => OverlayLayerKind::Modal,
+            Self::Popover => OverlayLayerKind::Popup,
+            Self::Menu => OverlayLayerKind::ContextMenu,
+            Self::FloatingChrome
+            | Self::HoverPreview
+            | Self::Tooltip
+            | Self::WindowOverlay
+            | Self::Toast => OverlayLayerKind::Persistent,
+        }
+    }
+
+    /// 该浮层挂载时是否应创建独立的声明式焦点作用域。
+    #[inline]
+    #[must_use]
+    pub const fn has_focus_scope(self) -> bool {
+        matches!(
+            self,
+            Self::Modal | Self::Menu | Self::Popover | Self::WindowOverlay
+        )
+    }
+
+    /// 当指针命中该浮层时，是否应视为遮挡其下方的受管轻退目标（`Toast` / `Tooltip` / `HoverPreview` 对下层轻退透明）。
+    #[inline]
+    #[must_use]
+    pub const fn occludes_lower_dismiss_targets(self) -> bool {
+        !matches!(self, Self::Toast | Self::Tooltip | Self::HoverPreview)
     }
 }
 
@@ -1608,13 +1657,7 @@ impl OverlayEntry {
     #[inline]
     #[must_use]
     pub const fn layer_tier(&self) -> LayerTier {
-        match self.kind {
-            OverlayKind::Modal => LayerTier::ModalStack,
-            OverlayKind::Popover | OverlayKind::Menu => LayerTier::TransientPopup,
-            OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => LayerTier::GlobalIsland,
-            OverlayKind::HoverPreview | OverlayKind::Toast => LayerTier::GlobalNotice,
-            OverlayKind::Tooltip => LayerTier::TopMost,
-        }
+        self.kind.default_layer_tier()
     }
 }
 
@@ -1651,16 +1694,7 @@ struct OverlayStackMeta {
 impl OverlayStackMeta {
     #[must_use]
     const fn from_entry(entry: &OverlayEntry) -> Self {
-        let layer_kind = match entry.kind {
-            OverlayKind::Modal => OverlayLayerKind::Modal,
-            OverlayKind::Popover => OverlayLayerKind::Popup,
-            OverlayKind::Menu => OverlayLayerKind::ContextMenu,
-            OverlayKind::FloatingChrome
-            | OverlayKind::HoverPreview
-            | OverlayKind::Tooltip
-            | OverlayKind::WindowOverlay
-            | OverlayKind::Toast => OverlayLayerKind::Persistent,
-        };
+        let layer_kind = entry.kind.default_layer_kind();
         let escape_dismissible = layer_kind.consumes_escape()
             && !matches!(entry.escape_policy, EscapePolicy::StrongModal);
         Self {
@@ -2517,16 +2551,7 @@ impl OverlayLayerKind {
 
 impl From<OverlayKind> for OverlayLayerKind {
     fn from(kind: OverlayKind) -> Self {
-        match kind {
-            OverlayKind::Modal => Self::Modal,
-            OverlayKind::Popover => Self::Popup,
-            OverlayKind::Menu => Self::ContextMenu,
-            OverlayKind::FloatingChrome
-            | OverlayKind::HoverPreview
-            | OverlayKind::Tooltip
-            | OverlayKind::WindowOverlay
-            | OverlayKind::Toast => Self::Persistent,
-        }
+        kind.default_layer_kind()
     }
 }
 

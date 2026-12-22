@@ -469,24 +469,15 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let effective_key = self.scoped_key(key);
         entry.node = effective_key;
-        let overlay_scope_id = match entry.kind {
-            unbound_widgets::overlay::OverlayKind::Modal
-            | unbound_widgets::overlay::OverlayKind::Menu
-            | unbound_widgets::overlay::OverlayKind::Popover
-            | unbound_widgets::overlay::OverlayKind::WindowOverlay => {
-                let sid = entry
-                    .focus_scope
-                    .unwrap_or_else(|| ScopeId::from_raw(effective_key));
-                entry.focus_scope = Some(sid);
-                Some(sid)
-            }
-            unbound_widgets::overlay::OverlayKind::FloatingChrome
-            | unbound_widgets::overlay::OverlayKind::HoverPreview
-            | unbound_widgets::overlay::OverlayKind::Tooltip
-            | unbound_widgets::overlay::OverlayKind::Toast => {
-                entry.focus_scope = None;
-                None
-            }
+        let overlay_scope_id = if entry.kind.has_focus_scope() {
+            let sid = entry
+                .focus_scope
+                .unwrap_or_else(|| ScopeId::from_raw(effective_key));
+            entry.focus_scope = Some(sid);
+            Some(sid)
+        } else {
+            entry.focus_scope = None;
+            None
         };
         if entry.parent_overlay.is_none() {
             entry.parent_overlay = self.current_owner_scope();

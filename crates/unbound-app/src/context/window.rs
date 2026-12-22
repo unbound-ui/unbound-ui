@@ -447,6 +447,7 @@ impl AppContext {
             window_close_policy: WindowClosePolicy::default(),
             overlay_nodes: Rc::new(RefCell::new(FxHashSet::default())),
             overlay_rects: Rc::new(RefCell::new(Vec::new())),
+            hover_preview_suppressed: false,
             mounted_widget_keys: Rc::new(RefCell::new(FxHashSet::default())),
             layout_parent_keys: Rc::new(RefCell::new(FxHashMap::default())),
             layout_widget_rects: Rc::new(RefCell::new(FxHashMap::default())),

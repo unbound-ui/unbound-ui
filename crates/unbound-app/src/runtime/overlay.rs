@@ -88,7 +88,7 @@ impl<A: Application> AppRuntime<A> {
             .is_some_and(|(_, kind, _)| kind == unbound_widgets::overlay::OverlayKind::Toast)
     }
 
-    /// 判断目标控件（及其自属浮层键）是否被更高 Z 序的非 Toast 浮层遮挡。
+    /// 判断目标控件（及其自属浮层键）是否被更高 Z 序的可遮挡下层轻退目标的浮层遮挡。
     pub(crate) fn is_occluded_by_higher_non_toast_overlay(
         &self,
         top_hit_overlay: Option<(u64, unbound_widgets::overlay::OverlayKind, u16)>,
@@ -98,7 +98,7 @@ impl<A: Application> AppRuntime<A> {
         let Some((hit_overlay_node, hit_kind, hit_z)) = top_hit_overlay else {
             return false;
         };
-        if hit_kind == unbound_widgets::overlay::OverlayKind::Toast {
+        if !hit_kind.occludes_lower_dismiss_targets() {
             return false;
         }
         if own_overlay_keys.contains(&hit_overlay_node)
@@ -1790,5 +1790,10 @@ impl<A: Application> AppRuntime<A> {
 
         *self.ctx.overlay_nodes.borrow_mut() = nodes;
         *self.ctx.overlay_rects.borrow_mut() = rects;
+        self.ctx.hover_preview_suppressed = self.overlays.should_suppress_hover_preview()
+            || self
+                .active_context_menus
+                .iter()
+                .any(|menu| !self.overlays.is_dismissed(menu.owner_key));
     }
 }

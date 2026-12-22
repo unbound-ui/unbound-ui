@@ -1570,11 +1570,12 @@ impl WorkspaceWindowShell {
         self.window_content_overlay_active || self.modal_active
     }
 
-    /// 拖拽期间对外暴露的降噪状态：为 `true` 时自动暂停悬停预览与试听。
+    /// 拖拽或右键菜单打开期间对外暴露的降噪状态：为 `true` 时自动暂停悬停预览与试听（ADR-0147）。
     #[must_use]
     pub fn is_hover_preview_suppressed(&self) -> bool {
         self.hover_preview_suppressed_override
             || self.docking_overlay_active
+            || self.has_open_context_menu()
             || self.tab_drag.is_some_and(|session| session.dragging)
     }
 

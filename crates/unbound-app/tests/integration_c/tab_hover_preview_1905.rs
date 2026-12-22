@@ -1757,7 +1757,7 @@ fn tab_hover_preview_card_topmost_z_interactive_bridge_and_roi_cutoff_regression
         .z_index;
     assert_eq!(drawer_low_z, 1_170);
     assert_eq!(drawer_high_z, 5_000);
-    assert_eq!(preview_z, i32::from(LayerTier::GLOBAL_NOTICE_BASE));
+    assert_eq!(preview_z, i32::from(LayerTier::GLOBAL_ISLAND_BASE));
     assert!(
         preview_z > drawer_low_z && preview_z > drawer_high_z,
         "TabHoverPreviewCard(z={preview_z}) must strictly sit above high-priority WindowOverlay ({drawer_low_z} / {drawer_high_z})"

@@ -999,24 +999,21 @@ fn all_topmost_overlay_kinds_pushed_before_modal_remain_clickable_while_backgrou
                 assert_topmost_overlay_pushed_before_modal_remains_clickable(kind, "Toast");
                 tested_topmost += 1;
             }
-            OverlayKind::HoverPreview => {
-                assert_topmost_overlay_pushed_before_modal_remains_clickable(kind, "HoverPreview");
-                tested_topmost += 1;
-            }
             OverlayKind::Tooltip => {
                 assert_topmost_overlay_pushed_before_modal_remains_clickable(kind, "Tooltip");
                 tested_topmost += 1;
             }
             OverlayKind::FloatingChrome
             | OverlayKind::WindowOverlay
+            | OverlayKind::HoverPreview
             | OverlayKind::Popover
             | OverlayKind::Menu
             | OverlayKind::Modal => {}
         }
     }
     assert_eq!(
-        tested_topmost, 3,
-        "expected all 3 LayerTier::TopMost OverlayKind variants to be tested"
+        tested_topmost, 2,
+        "expected both Toast and Tooltip variants above Modal to be tested"
     );
 }
 

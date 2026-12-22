@@ -2419,7 +2419,7 @@ Win32 `CreateWindowExW` 扩展窗口样式位，指示操作系统不为该窗�
 
 ## `LayerDepth`（强类型层级深度）
 
-`unbound-abi::layer` 定义的强类型层级深度值对象（详见 `ADR-0164`），取代裸 `i32` 传入 `RawNodeDesc::z_index(LayerDepth)` 与裸 `OUTLINE_Z_*` 常量，且严禁提供 `raw(i32)` 逃生口。`LayerDepth::local(i8)` 用于卡片/画布等局部相对叠序并严格夹紧在 `Flow` 档区间内；`LayerDepth::tier(LayerTier, u8)` 与全局五档权威枚举 `unbound_abi::LayerTier` 及 `pack_layer_z` 单源对齐。原 `ADR-0163` 中引入的 `LayerBand` 浅薄包装已在 Wave 2 物理删除。
+`unbound-abi::layer` 定义的强类型层级深度值对象（详见 `ADR-0164`），取代裸 `i32` 传入 `RawNodeDesc::z_index(LayerDepth)` 与裸 `OUTLINE_Z_*` 常量，且严禁提供 `raw(i32)` 逃生口。`LayerDepth::local(i8)` 用于卡片/画布等局部相对叠序并严格夹紧在 `Flow` 档区间内；`LayerDepth::tier(LayerTier, u8)` 与全局八档权威枚举 `unbound_abi::LayerTier` 及 `pack_layer_z` 单源对齐。原 `ADR-0163` 中引入的 `LayerBand` 浅薄包装已在 Wave 2 物理删除。
 
 ## 域能力句柄（Domain Capability Handles）
 
@@ -2442,6 +2442,10 @@ Win32 `CreateWindowExW` 扩展窗口样式位，指示操作系统不为该窗�
 * **导航拓扑（`NavTopology`）**：`unbound-input::focus::nav` 中的纯值容器导航拓扑枚举（`Linear`、`FixedGrid`、`VirtualCollection`、`Tree`、`ExclusiveView`、`CustomGeometry`），配合无副作用转移函数 `step_nav` / `step_nav_with_custom` 统一驱动方向键、首尾与翻页导航，并严格解耦 `focused_index`（焦点/`ActiveDescendant`）与 `selected_index`（仅 `FollowFocus` 移焦或显式 `Confirm` 更新）。
 
 * **路由计划（`RoutingPlan`）**：`unbound-input::routing_pipeline::InputRoutingPipeline::plan`（及 `InputArbiter::plan_key`）产出的强类型键盘仲裁结果，包含首选阶段 `primary: InputRoutingStage`、回落链 `fallback_chain`、`blocks_app_fallback` 与 `blocks_text_fallback` 标记。自 `ADR-0165` 起取代已移除的旧 `unbound-app::input_arbiter::KeyArbitrationDecision`。
+
+* **悬停预览层（`OverlayKind::HoverPreview`）**：承载标签页缩略图预览等低优先级非阻断悬停浮卡的浮层类型，归属 `LayerTier::GlobalIsland`（严格低于 `TransientPopup` 中的 `Menu` / `Popover` 及 `GlobalNotice` / `ModalStack`）；窗口内存在任意活跃 `Menu`、`Popover` 或 `Modal` 时自动抑制并立即收起（模态内部悬停走 `ModalStack` 自有 `OwnedHover` 子槽）。
+
+* **融合标题栏空白区右键委托（Fused TitleBar Context-Menu Delegation）**：单窗格壳层融合态下，保持 `TitleBar` 作为整行布局与窗口拖拽宿主不变，仅将标题栏空白拖拽区的 `ContextMenu` 语义委托给融合根标签栏弹出纯“标签栏级”菜单（不回落系统窗口菜单，也不回退为当前激活标签菜单）；进入分屏或垂直标签栏的非融合降级态后，顶部独立标题栏空白区恢复系统窗口菜单语义。
 
 ## `ControlBehavior`（零渲染控件交互核）
 

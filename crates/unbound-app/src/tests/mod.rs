@@ -663,11 +663,11 @@ fn overlay_layer_z_places_tooltip_in_topmost_and_shares_popup_stack_order() {
         LayerTier::classify(popover_later),
         LayerTier::TransientPopup
     );
-    assert_eq!(LayerTier::classify(hover_preview), LayerTier::GlobalNotice);
+    assert_eq!(LayerTier::classify(hover_preview), LayerTier::GlobalIsland);
     assert_eq!(LayerTier::classify(toast_any), LayerTier::GlobalNotice);
     assert_eq!(LayerTier::classify(modal_any), LayerTier::ModalStack);
     assert_eq!(LayerTier::classify(tooltip_any), LayerTier::TopMost);
-    assert_eq!(hover_preview, LayerTier::GLOBAL_NOTICE_BASE);
+    assert_eq!(hover_preview, LayerTier::GLOBAL_ISLAND_BASE);
     assert_eq!(tooltip_any, LayerTier::TOP_MOST_TOOLTIP_BASE);
     assert!(
         popover_later > menu_first,
@@ -675,11 +675,12 @@ fn overlay_layer_z_places_tooltip_in_topmost_and_shares_popup_stack_order() {
     );
     assert!(
         tooltip_any > modal_any
-            && modal_any > hover_preview
-            && hover_preview > popover_later
-            && menu_first > win_overlay
+            && modal_any > toast_any
+            && toast_any > popover_later
+            && menu_first > hover_preview
+            && hover_preview >= win_overlay
             && win_overlay > LayerTier::FLOW_MAX,
-        "global overlay Z total order violated: tooltip={tooltip_any}, modal={modal_any}, hover_preview={hover_preview}, popover={popover_later}, menu={menu_first}, window_overlay={win_overlay}"
+        "global overlay Z total order violated: tooltip={tooltip_any}, modal={modal_any}, toast={toast_any}, popover={popover_later}, menu={menu_first}, hover_preview={hover_preview}, window_overlay={win_overlay}"
     );
 }
 

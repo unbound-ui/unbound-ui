@@ -255,26 +255,18 @@ impl LayerAllocator {
         if matches!(z_band_override, Some(LayerTier::TopMost)) {
             return (LayerTier::TopMost, LocalSlot::DragProxy);
         }
-        match kind {
-            unbound_widgets::overlay::OverlayKind::Modal => {
-                (LayerTier::ModalStack, LocalSlot::Backdrop)
-            }
-            unbound_widgets::overlay::OverlayKind::Toast
-            | unbound_widgets::overlay::OverlayKind::HoverPreview => {
-                (LayerTier::GlobalNotice, LocalSlot::NoticeHost)
-            }
-            unbound_widgets::overlay::OverlayKind::Tooltip => {
-                (LayerTier::TopMost, LocalSlot::Tooltip)
-            }
-            unbound_widgets::overlay::OverlayKind::FloatingChrome
-            | unbound_widgets::overlay::OverlayKind::WindowOverlay => {
-                (LayerTier::GlobalIsland, LocalSlot::Body)
-            }
-            unbound_widgets::overlay::OverlayKind::Popover
-            | unbound_widgets::overlay::OverlayKind::Menu => {
-                (LayerTier::TransientPopup, LocalSlot::Body)
-            }
-        }
+        let tier = kind.default_layer_tier();
+        let slot = match tier {
+            LayerTier::ModalStack => LocalSlot::Backdrop,
+            LayerTier::GlobalNotice => LocalSlot::NoticeHost,
+            LayerTier::TopMost => LocalSlot::Tooltip,
+            LayerTier::Flow
+            | LayerTier::PageChrome
+            | LayerTier::ImmersiveStage
+            | LayerTier::GlobalIsland
+            | LayerTier::TransientPopup => LocalSlot::Body,
+        };
+        (tier, slot)
     }
 
     /// 清空本帧全部登记条目（可跨帧复用内存）。
@@ -1442,8 +1434,8 @@ mod tests {
             (
                 OverlayKind::HoverPreview,
                 None,
-                LayerTier::GlobalNotice,
-                LocalSlot::NoticeHost,
+                LayerTier::GlobalIsland,
+                LocalSlot::Body,
             ),
             (
                 OverlayKind::Modal,

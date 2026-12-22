@@ -45,7 +45,7 @@ use crate::{
 pub struct OverlaySurface {
     /// 浮层稳定唯一键（同键跨步发射如外框与文本层会自动共享同一基准 Z）。
     pub key: u64,
-    /// 语义浮层类别，决定落入的 [`unbound_abi::LayerTier`]（`Menu`/`Popover` → `TransientPopup`，`Toast`/`HoverPreview` → `GlobalNotice`，`Modal` → `ModalStack`，`Tooltip` → `TopMost`）。
+    /// 语义浮层类别，决定落入的 [`unbound_abi::LayerTier`]（`FloatingChrome`/`WindowOverlay`/`HoverPreview` → `GlobalIsland`，`Menu`/`Popover` → `TransientPopup`，`Toast` → `GlobalNotice`，`Modal` → `ModalStack`，`Tooltip` → `TopMost`）。
     pub kind: crate::overlay::OverlayKind,
     /// 浮层在当前坐标系下的边界矩形。
     pub bounds: Rect,
@@ -4327,7 +4327,7 @@ impl SceneCollector {
                     .min(LayerTier::MODAL_STACK_MAX.saturating_sub(100))
                     .max(self.overlay_z_floor.saturating_add(100))
             }
-            crate::overlay::OverlayKind::HoverPreview => LayerTier::GLOBAL_NOTICE_BASE,
+            crate::overlay::OverlayKind::HoverPreview => LayerTier::GLOBAL_ISLAND_BASE,
             crate::overlay::OverlayKind::Tooltip => {
                 let slot = self.next_topmost_slot;
                 self.next_topmost_slot = self.next_topmost_slot.saturating_add(1);

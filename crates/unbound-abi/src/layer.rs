@@ -338,63 +338,69 @@ impl LayerDepth {
         }
     }
 
+    /// 计算各档位默认子槽在 `slot` 越界时的饱和上限 `z16`（与 [`pack_layer_z`] 单源对齐）。
+    #[inline]
+    const fn tier_default_saturated_z(tier: LayerTier) -> u16 {
+        match tier {
+            LayerTier::Flow => LayerTier::FLOW_MAX,
+            LayerTier::PageChrome => {
+                LayerTier::PAGE_CHROME_BASE
+                    + ((LayerTier::PAGE_CHROME_MAX_GENERATIONS - 1) as u16)
+                        * LayerTier::PAGE_CHROME_STRIDE
+            }
+            LayerTier::ImmersiveStage => {
+                LayerTier::IMMERSIVE_STAGE_BASE
+                    + ((LayerTier::IMMERSIVE_STAGE_MAX_GENERATIONS - 1) as u16)
+                        * LayerTier::IMMERSIVE_STAGE_STRIDE
+                    + LayerTier::STAGE_BODY_OFFSET
+            }
+            LayerTier::GlobalIsland => {
+                LayerTier::GLOBAL_ISLAND_BASE
+                    + ((LayerTier::GLOBAL_ISLAND_MAX_GENERATIONS - 1) as u16)
+                        * LayerTier::GLOBAL_ISLAND_STRIDE
+            }
+            LayerTier::TransientPopup => {
+                LayerTier::TRANSIENT_POPUP_BASE
+                    + ((LayerTier::TRANSIENT_POPUP_MAX_GENERATIONS - 1) as u16)
+                        * LayerTier::TRANSIENT_POPUP_STRIDE
+            }
+            LayerTier::GlobalNotice => LayerTier::GLOBAL_NOTICE_MAX,
+            LayerTier::ModalStack => {
+                LayerTier::MODAL_STACK_BASE
+                    + ((LayerTier::MODAL_STACK_MAX_GENERATIONS - 1) as u16)
+                        * LayerTier::MODAL_STACK_STRIDE
+                    + LayerTier::MODAL_BODY_OFFSET
+            }
+            LayerTier::TopMost => LayerTier::TOP_MOST_DRAG_PROXY_MAX,
+        }
+    }
+
     /// 全局宏观层级确定性深度：与 [`pack_layer_z`] 单源对齐。
     ///
+    /// 参数 `slot` 语义：
+    /// - 对单代档位（`Flow` / `GlobalNotice` / `TopMost`）表示槽内 `local_offset`（固定 `Body` / `NoticeHost` / `DragProxy`）；
+    /// - 对多代档位（`PageChrome` / `ImmersiveStage` / `GlobalIsland` / `TransientPopup` / `ModalStack`）表示 `generation`（固定 `LocalSlot::Body`）。
+    ///
+    /// 需要显式指定其他 [`LocalSlot`]（如 `Chrome`、`Backdrop`、`OwnedPopup`、`Tooltip`）时请使用 [`pack_layer_z`] 配合 [`Self::from_packed`]。
     /// 当 `slot` 超出该档位容量时，debug 构建通过 `debug_assert!` 捕获越界，release 构建按该档上限饱和。
     #[inline]
     #[must_use]
     pub const fn tier(tier: LayerTier, slot: u8) -> Self {
-        let (packed_res, saturated_z) = match tier {
-            LayerTier::Flow => (
-                pack_layer_z(tier, 0, LocalSlot::Body, slot as u16),
-                LayerTier::FLOW_MAX,
-            ),
-            LayerTier::PageChrome => (
-                pack_layer_z(tier, slot, LocalSlot::Body, 0),
-                LayerTier::PAGE_CHROME_BASE
-                    + ((LayerTier::PAGE_CHROME_MAX_GENERATIONS - 1) as u16)
-                        * LayerTier::PAGE_CHROME_STRIDE,
-            ),
-            LayerTier::ImmersiveStage => (
-                pack_layer_z(tier, slot, LocalSlot::Body, 0),
-                LayerTier::IMMERSIVE_STAGE_BASE
-                    + ((LayerTier::IMMERSIVE_STAGE_MAX_GENERATIONS - 1) as u16)
-                        * LayerTier::IMMERSIVE_STAGE_STRIDE
-                    + LayerTier::STAGE_BODY_OFFSET,
-            ),
-            LayerTier::GlobalIsland => (
-                pack_layer_z(tier, slot, LocalSlot::Body, 0),
-                LayerTier::GLOBAL_ISLAND_BASE
-                    + ((LayerTier::GLOBAL_ISLAND_MAX_GENERATIONS - 1) as u16)
-                        * LayerTier::GLOBAL_ISLAND_STRIDE,
-            ),
-            LayerTier::TransientPopup => (
-                pack_layer_z(tier, slot, LocalSlot::Body, 0),
-                LayerTier::TRANSIENT_POPUP_BASE
-                    + ((LayerTier::TRANSIENT_POPUP_MAX_GENERATIONS - 1) as u16)
-                        * LayerTier::TRANSIENT_POPUP_STRIDE,
-            ),
-            LayerTier::GlobalNotice => (
-                pack_layer_z(tier, 0, LocalSlot::NoticeHost, slot as u16),
-                LayerTier::GLOBAL_NOTICE_MAX,
-            ),
-            LayerTier::ModalStack => (
-                pack_layer_z(tier, slot, LocalSlot::Body, 0),
-                LayerTier::MODAL_STACK_BASE
-                    + ((LayerTier::MODAL_STACK_MAX_GENERATIONS - 1) as u16)
-                        * LayerTier::MODAL_STACK_STRIDE
-                    + LayerTier::MODAL_BODY_OFFSET,
-            ),
-            LayerTier::TopMost => (
-                pack_layer_z(tier, 0, LocalSlot::DragProxy, slot as u16),
-                LayerTier::TOP_MOST_DRAG_PROXY_MAX,
-            ),
+        let packed_res = match tier {
+            LayerTier::Flow => pack_layer_z(tier, 0, LocalSlot::Body, slot as u16),
+            LayerTier::GlobalNotice => pack_layer_z(tier, 0, LocalSlot::NoticeHost, slot as u16),
+            LayerTier::TopMost => pack_layer_z(tier, 0, LocalSlot::DragProxy, slot as u16),
+            LayerTier::PageChrome
+            | LayerTier::ImmersiveStage
+            | LayerTier::GlobalIsland
+            | LayerTier::TransientPopup
+            | LayerTier::ModalStack => pack_layer_z(tier, slot, LocalSlot::Body, 0),
         };
         match packed_res {
             Ok(packed) => Self(packed.0 as i32),
             Err(_) => {
                 debug_assert!(false, "LayerDepth::tier slot out of range for tier");
-                Self(saturated_z as i32)
+                Self(Self::tier_default_saturated_z(tier) as i32)
             }
         }
     }
