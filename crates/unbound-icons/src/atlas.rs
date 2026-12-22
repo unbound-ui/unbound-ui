@@ -11,8 +11,49 @@
 
 use rustc_hash::FxHashMap;
 
-/// 图集单页边长（与 `unbound-gpu::atlas::PAGE_SIZE` 一致）。
-pub const ICON_ATLAS_PAGE_SIZE: u32 = 2048;
+/// 图标图集页尺寸阶梯（与 `unbound-gpu::atlas::ATLAS_PAGE_SIZE_TIERS` 一致）。
+pub const ICON_ATLAS_PAGE_SIZE_TIERS: [u32; 3] = [512, 1024, 2048];
+/// 图标图集首页初始边长（与 `unbound-gpu::atlas::INITIAL_PAGE_SIZE` 一致）。
+pub const ICON_ATLAS_INITIAL_PAGE_SIZE: u32 = ICON_ATLAS_PAGE_SIZE_TIERS[0];
+/// 图标图集最大单页边长（与 `unbound-gpu::atlas::MAX_PAGE_SIZE` 一致）。
+pub const ICON_ATLAS_MAX_PAGE_SIZE: u32 = ICON_ATLAS_PAGE_SIZE_TIERS[2];
+/// 图标图集单页最大边长别名（兼容既有导出，实际运行页尺寸按阶梯动态查询）。
+pub const ICON_ATLAS_PAGE_SIZE: u32 = ICON_ATLAS_MAX_PAGE_SIZE;
+
+/// 返回大于 `current` 的下一个图标图集页尺寸阶梯；已达最大尺寸时返回 `None`。
+#[must_use]
+pub const fn next_icon_page_size_tier(current: u32) -> Option<u32> {
+    if current < ICON_ATLAS_PAGE_SIZE_TIERS[0] {
+        Some(ICON_ATLAS_PAGE_SIZE_TIERS[0])
+    } else if current < ICON_ATLAS_PAGE_SIZE_TIERS[1] {
+        Some(ICON_ATLAS_PAGE_SIZE_TIERS[1])
+    } else if current < ICON_ATLAS_PAGE_SIZE_TIERS[2] {
+        Some(ICON_ATLAS_PAGE_SIZE_TIERS[2])
+    } else {
+        None
+    }
+}
+
+/// 按指定页边长计算图标有效内容区的归一化 UV 区域 `[u0, v0, u1, v1]`。
+#[must_use]
+pub const fn icon_uv_rect_for_page_size(
+    content_x: u32,
+    content_y: u32,
+    phys_w: u16,
+    phys_h: u16,
+    page_size: u32,
+) -> [f32; 4] {
+    if page_size == 0 {
+        return [0.0; 4];
+    }
+    let inv = 1.0 / page_size as f32;
+    [
+        content_x as f32 * inv,
+        content_y as f32 * inv,
+        content_x.saturating_add(phys_w as u32) as f32 * inv,
+        content_y.saturating_add(phys_h as u32) as f32 * inv,
+    ]
+}
 
 /// R8 图标图集物理起始层号（占用 `56..64`，与 `GlyphCache` 隔离）。
 pub const ICON_R8_BASE_LAYER: u32 = 56;
@@ -333,6 +374,7 @@ struct FreeRect {
 #[derive(Clone, Debug)]
 struct AtlasPage {
     layer: u32,
+    page_size: u32,
     shelves: Vec<Shelf>,
     free_slots: Vec<FreeRect>,
     cursor_y: u32,
@@ -341,9 +383,10 @@ struct AtlasPage {
 }
 
 impl AtlasPage {
-    fn new(layer: u32, frame: u64) -> Self {
+    fn new(layer: u32, frame: u64, initial_page_size: u32) -> Self {
         Self {
             layer,
+            page_size: initial_page_size.clamp(1, ICON_ATLAS_MAX_PAGE_SIZE),
             shelves: Vec::new(),
             free_slots: Vec::new(),
             cursor_y: 0,
@@ -352,7 +395,8 @@ impl AtlasPage {
         }
     }
 
-    fn reset(&mut self, frame: u64) {
+    fn reset(&mut self, frame: u64, initial_page_size: u32) {
+        self.page_size = initial_page_size.clamp(1, ICON_ATLAS_MAX_PAGE_SIZE);
         self.shelves.clear();
         self.free_slots.clear();
         self.cursor_y = 0;
@@ -406,7 +450,7 @@ impl AtlasPage {
         let mut best_idx: Option<usize> = None;
         let mut best_waste = u32::MAX;
         for (i, shelf) in self.shelves.iter().enumerate() {
-            if h <= shelf.height && shelf.cursor_x + w <= ICON_ATLAS_PAGE_SIZE {
+            if h <= shelf.height && shelf.cursor_x + w <= self.page_size {
                 let waste = shelf.height - h;
                 if waste <= 16 && waste < best_waste {
                     best_waste = waste;
@@ -425,7 +469,7 @@ impl AtlasPage {
         }
 
         // 3. 开新 Shelf。
-        if self.cursor_y + h <= ICON_ATLAS_PAGE_SIZE && w <= ICON_ATLAS_PAGE_SIZE {
+        if self.cursor_y + h <= self.page_size && w <= self.page_size {
             let y = self.cursor_y;
             self.cursor_y += h;
             self.shelves.push(Shelf {
@@ -483,6 +527,7 @@ struct AtlasBank {
     format: IconAtlasFormat,
     base_layer: u32,
     max_pages: u32,
+    initial_page_size: u32,
     pages: Vec<AtlasPage>,
     /// 一级索引：请求键 -> 二级内容键。
     request_to_content: FxHashMap<IconCacheKey, IconContentKey>,
@@ -493,15 +538,65 @@ struct AtlasBank {
 
 impl AtlasBank {
     fn new(format: IconAtlasFormat, base_layer: u32, max_pages: u32) -> Self {
+        Self::with_initial_page_size(format, base_layer, max_pages, ICON_ATLAS_INITIAL_PAGE_SIZE)
+    }
+
+    fn with_initial_page_size(
+        format: IconAtlasFormat,
+        base_layer: u32,
+        max_pages: u32,
+        initial_page_size: u32,
+    ) -> Self {
         Self {
             format,
             base_layer,
             max_pages,
+            initial_page_size: initial_page_size.clamp(1, ICON_ATLAS_MAX_PAGE_SIZE),
             pages: Vec::new(),
             request_to_content: FxHashMap::default(),
             content_slots: FxHashMap::default(),
             page_resets: 0,
         }
+    }
+
+    fn recompute_uvs_for_page(&mut self, page_idx: usize, page_size: u32) {
+        for entry in self.content_slots.values_mut() {
+            if entry.page_idx == page_idx {
+                entry.slot.uv_rect = icon_uv_rect_for_page_size(
+                    entry.alloc_x + 1,
+                    entry.alloc_y + 1,
+                    entry.slot.phys_w,
+                    entry.slot.phys_h,
+                    page_size,
+                );
+            }
+        }
+    }
+
+    fn page_size_for_layer(&self, layer: u32) -> Option<u32> {
+        self.pages
+            .iter()
+            .find(|page| page.layer == layer)
+            .map(|page| page.page_size)
+    }
+
+    fn sync_page_size(&mut self, layer: u32, page_size: u32) -> bool {
+        let clamped = page_size.clamp(1, ICON_ATLAS_MAX_PAGE_SIZE);
+        let Some((page_idx, old_size)) = self
+            .pages
+            .iter()
+            .enumerate()
+            .find(|(_, page)| page.layer == layer)
+            .map(|(idx, page)| (idx, page.page_size))
+        else {
+            return false;
+        };
+        if clamped <= old_size {
+            return false;
+        }
+        self.pages[page_idx].page_size = clamped;
+        self.recompute_uvs_for_page(page_idx, clamped);
+        true
     }
 
     fn get(&mut self, key: IconCacheKey, frame: u64) -> Option<IconAtlasSlot> {
@@ -564,11 +659,44 @@ impl AtlasBank {
             }
         }
 
-        // 2. 仍有配额则懒分配新页。
+        // 2. 现有页写满时优先按阶梯翻倍扩容（512 -> 1024 -> 2048），并同步重算该页已有槽位 UV。
+        for page_idx in 0..self.pages.len() {
+            let mut next_tier = next_icon_page_size_tier(self.pages[page_idx].page_size);
+            while let Some(new_size) = next_tier {
+                self.pages[page_idx].page_size = new_size;
+                if let Some((x, y)) = self.pages[page_idx].alloc(alloc_w, alloc_h, frame) {
+                    self.recompute_uvs_for_page(page_idx, new_size);
+                    let slot = self.commit_slot(
+                        key,
+                        content_key,
+                        page_idx,
+                        x,
+                        y,
+                        alloc_w,
+                        alloc_h,
+                        padded_bytes,
+                        frame,
+                        uploads,
+                    );
+                    return Some(InsertOutcome::AllocatedNew(slot));
+                }
+                next_tier = next_icon_page_size_tier(new_size);
+            }
+        }
+
+        // 3. 仍有配额则按初始档位懒分配新页（若单个图标超出初始档位则按需升档）。
         if (self.pages.len() as u32) < self.max_pages {
             let layer = self.base_layer + self.pages.len() as u32;
-            let mut page = AtlasPage::new(layer, frame);
-            if let Some((x, y)) = page.alloc(alloc_w, alloc_h, frame) {
+            let mut page = AtlasPage::new(layer, frame, self.initial_page_size);
+            let mut placed = page.alloc(alloc_w, alloc_h, frame);
+            while placed.is_none() {
+                let Some(next_size) = next_icon_page_size_tier(page.page_size) else {
+                    break;
+                };
+                page.page_size = next_size;
+                placed = page.alloc(alloc_w, alloc_h, frame);
+            }
+            if let Some((x, y)) = placed {
                 let page_idx = self.pages.len();
                 self.pages.push(page);
                 let slot = self.commit_slot(
@@ -587,7 +715,7 @@ impl AtlasBank {
             }
         }
 
-        // 3. 页满则重置最冷页（帧代际 LRU），并同步清理一二级索引保持强一致。
+        // 4. 页满则重置最冷页（帧代际 LRU），并同步清理一二级索引保持强一致。
         let coldest_idx = self
             .pages
             .iter()
@@ -597,7 +725,7 @@ impl AtlasBank {
         self.content_slots.retain(|_, e| e.page_idx != coldest_idx);
         self.request_to_content
             .retain(|_, ck| self.content_slots.contains_key(ck));
-        self.pages[coldest_idx].reset(frame);
+        self.pages[coldest_idx].reset(frame, self.initial_page_size);
         self.page_resets += 1;
         let (x, y) = self.pages[coldest_idx].alloc(alloc_w, alloc_h, frame)?;
         let slot = self.commit_slot(
@@ -630,15 +758,12 @@ impl AtlasBank {
         uploads: &mut Vec<IconAtlasUpload>,
     ) -> IconAtlasSlot {
         let layer = self.pages[page_idx].layer;
-        let inv = 1.0 / ICON_ATLAS_PAGE_SIZE as f32;
-        let u0 = (x + 1) as f32 * inv;
-        let v0 = (y + 1) as f32 * inv;
-        let u1 = (x + 1 + u32::from(key.phys_w)) as f32 * inv;
-        let v1 = (y + 1 + u32::from(key.phys_h)) as f32 * inv;
+        let page_size = self.pages[page_idx].page_size;
+        let uv_rect = icon_uv_rect_for_page_size(x + 1, y + 1, key.phys_w, key.phys_h, page_size);
 
         let slot = IconAtlasSlot {
             layer,
-            uv_rect: [u0, v0, u1, v1],
+            uv_rect,
             phys_w: key.phys_w,
             phys_h: key.phys_h,
             format: self.format,
@@ -764,15 +889,27 @@ impl Default for IconAtlas {
 }
 
 impl IconAtlas {
-    /// 创建采用 ADR-0078 标准隔离层段的图标图集。
+    /// 创建采用 ADR-0078 标准隔离层段与初始 `512×512` 阶梯页的图标图集。
     #[must_use]
     pub fn new() -> Self {
+        Self::new_with_initial_page_size(ICON_ATLAS_INITIAL_PAGE_SIZE)
+    }
+
+    /// 创建指定初始页边长（由宿主从 `AtlasSet` 同步）的图标图集。
+    #[must_use]
+    pub fn new_with_initial_page_size(initial_page_size: u32) -> Self {
         Self {
-            r8: AtlasBank::new(IconAtlasFormat::R8, ICON_R8_BASE_LAYER, ICON_R8_MAX_PAGES),
-            rgba8: AtlasBank::new(
+            r8: AtlasBank::with_initial_page_size(
+                IconAtlasFormat::R8,
+                ICON_R8_BASE_LAYER,
+                ICON_R8_MAX_PAGES,
+                initial_page_size,
+            ),
+            rgba8: AtlasBank::with_initial_page_size(
                 IconAtlasFormat::Rgba8,
                 ICON_RGBA8_BASE_LAYER,
                 ICON_RGBA8_MAX_PAGES,
+                initial_page_size,
             ),
             pending_uploads: Vec::new(),
             current_frame: 0,
@@ -780,6 +917,26 @@ impl IconAtlas {
             dedup_hits: 0,
             rasterizations: 0,
             gpu_uploads: 0,
+        }
+    }
+
+    /// 查询 R8 图标图集指定物理层的当前页边长（纹素）。
+    #[must_use]
+    pub fn page_size_r8(&self, layer: u32) -> Option<u32> {
+        self.r8.page_size_for_layer(layer)
+    }
+
+    /// 查询 RGBA8 图标图集指定物理层的当前页边长（纹素）。
+    #[must_use]
+    pub fn page_size_rgba8(&self, layer: u32) -> Option<u32> {
+        self.rgba8.page_size_for_layer(layer)
+    }
+
+    /// 从宿主 `AtlasSet` 同步指定物理层的页边长并重算该层全部已有槽位的归一化 UV。
+    pub fn sync_page_size(&mut self, format: IconAtlasFormat, layer: u32, page_size: u32) -> bool {
+        match format {
+            IconAtlasFormat::R8 => self.r8.sync_page_size(layer, page_size),
+            IconAtlasFormat::Rgba8 => self.rgba8.sync_page_size(layer, page_size),
         }
     }
 
@@ -1180,5 +1337,100 @@ mod tests {
         assert!(atlas.release(k3));
         assert_eq!(atlas.stats().rgba8_physical_slots, 0);
         assert_eq!(atlas.stats().rgba8_entries, 0);
+    }
+
+    #[test]
+    fn icon_atlas_starts_at_512_grows_to_1024_and_2048_with_exact_uv_remap() {
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+
+        // 1. 首页从 512 起步；放一个 500x500（含 1px padding = 502x502）图标。
+        let k0 = IconCacheKey {
+            source_hash: 1,
+            phys_w: 500,
+            phys_h: 500,
+            mode: IconRasterMode::Monochrome,
+        };
+        let s0 = atlas
+            .get_or_insert_r8(k0, || Some(vec![0xAA; 502 * 502]))
+            .expect("first 500x500 icon fits on 512 page");
+        assert_eq!(s0.layer, ICON_R8_BASE_LAYER);
+        assert_eq!(atlas.page_size_r8(ICON_R8_BASE_LAYER), Some(512));
+        assert_eq!(
+            s0.uv_rect,
+            icon_uv_rect_for_page_size(1, 1, 500, 500, 512)
+        );
+
+        // 2. 插入第二个 500x500 图标：同页扩容 512 -> 1024，并同步重算 k0 的 UV。
+        let k1 = IconCacheKey {
+            source_hash: 2,
+            phys_w: 500,
+            phys_h: 500,
+            mode: IconRasterMode::Monochrome,
+        };
+        let s1 = atlas
+            .get_or_insert_r8(k1, || Some(vec![0xBB; 502 * 502]))
+            .expect("second 500x500 icon grows page to 1024");
+        assert_eq!(s1.layer, ICON_R8_BASE_LAYER);
+        assert_eq!(atlas.page_size_r8(ICON_R8_BASE_LAYER), Some(1024));
+        let s0_after_1024 = atlas
+            .get_or_insert_r8(k0, || panic!("must hit cache"))
+            .expect("k0 still cached");
+        assert_eq!(
+            s0_after_1024.uv_rect,
+            icon_uv_rect_for_page_size(1, 1, 500, 500, 1024)
+        );
+
+        // 3. 插入 4 个 500x500 图标中的第 5 个，触发 1024 -> 2048 扩容。
+        for idx in 3..=5u64 {
+            let k = IconCacheKey {
+                source_hash: idx,
+                phys_w: 500,
+                phys_h: 500,
+                mode: IconRasterMode::Monochrome,
+            };
+            let s = atlas
+                .get_or_insert_r8(k, || Some(vec![idx as u8; 502 * 502]))
+                .expect("icon fits after growth");
+            assert_eq!(s.layer, ICON_R8_BASE_LAYER);
+        }
+        assert_eq!(atlas.page_size_r8(ICON_R8_BASE_LAYER), Some(2048));
+        let s0_after_2048 = atlas
+            .get_or_insert_r8(k0, || panic!("must hit cache"))
+            .expect("k0 still cached at 2048");
+        assert_eq!(
+            s0_after_2048.uv_rect,
+            icon_uv_rect_for_page_size(1, 1, 500, 500, 2048)
+        );
+    }
+
+    #[test]
+    fn icon_atlas_sync_page_size_from_host_remaps_existing_uvs() {
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+        let k = IconCacheKey {
+            source_hash: 99,
+            phys_w: 16,
+            phys_h: 16,
+            mode: IconRasterMode::Multicolor,
+        };
+        let s = atlas
+            .get_or_insert_rgba8(k, || Some(make_solid_rgba_padded(16, 16, [1, 2, 3, 255])))
+            .expect("insert rgba icon");
+        assert_eq!(atlas.page_size_rgba8(s.layer), Some(512));
+        assert_eq!(
+            s.uv_rect,
+            icon_uv_rect_for_page_size(1, 1, 16, 16, 512)
+        );
+
+        assert!(atlas.sync_page_size(IconAtlasFormat::Rgba8, s.layer, 1024));
+        assert_eq!(atlas.page_size_rgba8(s.layer), Some(1024));
+        let remapped = atlas
+            .get_or_insert_rgba8(k, || panic!("must hit cache"))
+            .expect("cached icon");
+        assert_eq!(
+            remapped.uv_rect,
+            icon_uv_rect_for_page_size(1, 1, 16, 16, 1024)
+        );
     }
 }

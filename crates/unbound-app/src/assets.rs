@@ -18,7 +18,9 @@ use unbound_asset::{
     CompressedTexturePayload, PipelineConfig, UploadPacingBudget, VideoFrameError,
     VideoFramePayload, VideoPixelFormat,
 };
-use unbound_gpu::atlas::{AtlasKind, AtlasUpload, PAGE_SIZE};
+use unbound_gpu::atlas::{
+    AtlasKind, AtlasUpload, INITIAL_PAGE_SIZE, PAGE_SIZE, page_size_tier_for_extent,
+};
 use unbound_gpu::device::{CompressedTextureCapabilities, GpuError};
 use unbound_gpu::frame::{ExternalTextureFormat, ManagedExternalTextureDesc};
 #[cfg(test)]
@@ -560,8 +562,8 @@ struct Allocation {
 }
 
 impl Allocation {
-    fn uv(self) -> Rect {
-        let page = PAGE_SIZE as f32;
+    fn uv_for_page_size(self, page_size: u32) -> Rect {
+        let page = page_size.max(1) as f32;
         Rect::new(
             self.x as f32 / page,
             self.y as f32 / page,
@@ -574,14 +576,16 @@ impl Allocation {
 /// 基于 RGBA8 图集页的货架式打包器（shelf packer），支持空闲区间释放与原位复用。
 ///
 /// 图像优先复用已释放的空闲矩形（最佳适配并拆分剩余空间），未命中时按从左到右、
-/// 从上到下顺序排入货架；当前页满时开启下一数组层，严格限制在 `0..SHELF_ATLAS_MAX_LAYERS`
-///（`< 40`），绝不侵入 `IconAtlas` 的固定层段 `40..48`。
+/// 从上到下顺序排入货架；每页从 `INITIAL_PAGE_SIZE`（512）起步，写满时按
+/// `512 → 1024 → 2048` 翻倍扩容，仍无法容纳时再开启下一数组层，严格限制在
+/// `0..SHELF_ATLAS_MAX_LAYERS`（`< 40`），绝不侵入 `IconAtlas` 的固定层段 `40..48`。
 #[derive(Debug, Default)]
 struct ShelfAtlas {
     layer: u32,
     shelf_y: u32,
     shelf_height: u32,
     cursor_x: u32,
+    page_sizes: Vec<u32>,
     free_rects: Vec<Allocation>,
     live_count: usize,
     active_pages_count: u32,
@@ -591,7 +595,51 @@ impl ShelfAtlas {
     /// 1 纹素的内边距可防止双线性采样在相邻图像间发生渗色。
     const PADDING: u32 = 1;
 
+    /// 查询指定层的当前页边长（未分配过的层按初始阶梯 `INITIAL_PAGE_SIZE` 返回）。
+    fn page_size(&self, layer: u32) -> u32 {
+        self.page_sizes
+            .get(layer as usize)
+            .copied()
+            .unwrap_or(INITIAL_PAGE_SIZE)
+    }
+
+    /// 按指定层当前页边长计算已分配矩形的归一化 UV 区域。
+    fn uv_for_allocation(&self, allocation: Allocation) -> Rect {
+        allocation.uv_for_page_size(self.page_size(allocation.layer))
+    }
+
+    /// 确保 `layer` 的页尺寸阶梯至少达到 `min_size`；仅当既有层发生扩容时返回 `true`。
+    fn ensure_layer_size(&mut self, layer: u32, min_size: u32) -> bool {
+        let idx = layer as usize;
+        let target = page_size_tier_for_extent(min_size).unwrap_or(PAGE_SIZE);
+        let existed = idx < self.page_sizes.len();
+        if self.page_sizes.len() <= idx {
+            self.page_sizes.resize(idx + 1, INITIAL_PAGE_SIZE);
+        }
+        let current = self.page_sizes[idx];
+        if target > current {
+            self.page_sizes[idx] = target;
+            existed
+        } else {
+            false
+        }
+    }
+
+    /// 估算全部活跃 RGBA8 图集页的显存字节数（按各层实际页尺寸阶梯求和）。
+    fn total_estimated_vram_bytes(&self) -> u64 {
+        (0..self.active_pages_count).fold(0u64, |acc, layer| {
+            let size = u64::from(self.page_size(layer));
+            acc.saturating_add(size.saturating_mul(size).saturating_mul(4))
+        })
+    }
+
     fn allocate(&mut self, width: u32, height: u32) -> Option<Allocation> {
+        self.allocate_tracked(width, height)
+            .map(|(allocation, _)| allocation)
+    }
+
+    /// 分配一个矩形，并在导致既有层发生页尺寸阶梯扩容时返回 `Some(resized_layer)`。
+    fn allocate_tracked(&mut self, width: u32, height: u32) -> Option<(Allocation, Option<u32>)> {
         if width == 0 || height == 0 || width > PAGE_SIZE || height > PAGE_SIZE {
             return None;
         }
@@ -642,29 +690,67 @@ impl ShelfAtlas {
             self.active_pages_count = self
                 .active_pages_count
                 .max(allocation.layer.saturating_add(1));
-            return Some(allocation);
+            return Some((allocation, None));
         }
 
         let mut next_layer = self.layer;
         let mut next_shelf_y = self.shelf_y;
         let mut next_shelf_height = self.shelf_height;
         let mut next_cursor_x = self.cursor_x;
+        let mut resized_layer = None;
 
-        if next_cursor_x + width > PAGE_SIZE {
-            next_shelf_y = next_shelf_y.saturating_add(next_shelf_height);
+        let current_page_size = self.page_size(next_layer);
+        let fits_same_shelf = next_cursor_x.saturating_add(width) <= current_page_size
+            && next_shelf_y.saturating_add(height) <= current_page_size;
+        let wrapped_y = next_shelf_y.saturating_add(next_shelf_height);
+        let fits_next_shelf =
+            width <= current_page_size && wrapped_y.saturating_add(height) <= current_page_size;
+
+        if fits_same_shelf {
+            let _ = self.ensure_layer_size(next_layer, current_page_size);
+        } else if fits_next_shelf {
+            next_shelf_y = wrapped_y;
             next_shelf_height = 0;
             next_cursor_x = 0;
-        }
-        if next_shelf_y + height > PAGE_SIZE {
-            next_layer = next_layer.saturating_add(1);
-            next_shelf_y = 0;
-            next_shelf_height = 0;
-            next_cursor_x = 0;
-        }
-        // 严格限制在 `0..SHELF_ATLAS_MAX_LAYERS`（`< 40`），禁止侵入 `IconAtlas` 层段 `40..48`
-        // 与外部纹理槽段 `48..`。
-        if next_layer >= SHELF_ATLAS_MAX_LAYERS {
-            return None;
+            let _ = self.ensure_layer_size(next_layer, current_page_size);
+        } else {
+            // 先尝试按 512 → 1024 → 2048 扩容当前层，避免过早分配新的 2D 页。
+            let same_shelf_req = next_cursor_x
+                .saturating_add(width)
+                .max(next_shelf_y.saturating_add(height));
+            let wrap_req = width.max(wrapped_y.saturating_add(height));
+            let same_tier = page_size_tier_for_extent(same_shelf_req);
+            let wrap_tier = page_size_tier_for_extent(wrap_req);
+
+            let chosen = match (same_tier, wrap_tier) {
+                (Some(s), Some(w)) if s <= w => Some((false, s)),
+                (_, Some(w)) => Some((true, w)),
+                (Some(s), None) => Some((false, s)),
+                (None, None) => None,
+            };
+
+            if let Some((should_wrap, target_tier)) = chosen {
+                if should_wrap {
+                    next_shelf_y = wrapped_y;
+                    next_shelf_height = 0;
+                    next_cursor_x = 0;
+                }
+                if self.ensure_layer_size(next_layer, target_tier) {
+                    resized_layer = Some(next_layer);
+                }
+            } else {
+                // 当前层即使扩到 PAGE_SIZE 仍放不下，溢出到下一层（新层从可容纳的最小阶梯起步）。
+                next_layer = next_layer.saturating_add(1);
+                next_shelf_y = 0;
+                next_shelf_height = 0;
+                next_cursor_x = 0;
+                // 严格限制在 `0..SHELF_ATLAS_MAX_LAYERS`（`< 40`），禁止侵入 `IconAtlas` 层段 `40..48`
+                // 与外部纹理槽段 `48..`。
+                if next_layer >= SHELF_ATLAS_MAX_LAYERS {
+                    return None;
+                }
+                let _ = self.ensure_layer_size(next_layer, width.max(height));
+            }
         }
 
         let allocation = Allocation {
@@ -680,10 +766,10 @@ impl ShelfAtlas {
         self.shelf_height = next_shelf_height.max(height + Self::PADDING);
         self.live_count = self.live_count.saturating_add(1);
         self.active_pages_count = self.active_pages_count.max(next_layer.saturating_add(1));
-        Some(allocation)
+        Some((allocation, resized_layer))
     }
 
-    /// 释放一个已分配矩形并归还空闲池以供后续原位复用；全部释放时重置打包游标。
+    /// 释放一个已分配矩形并归还空闲池以供后续原位复用；全部释放时重置打包游标与页尺寸阶梯。
     fn free(&mut self, allocation: Allocation) {
         if self.live_count == 0 {
             return;
@@ -694,6 +780,7 @@ impl ShelfAtlas {
             self.shelf_y = 0;
             self.shelf_height = 0;
             self.cursor_x = 0;
+            self.page_sizes.clear();
             self.free_rects.clear();
             self.active_pages_count = 0;
             return;
@@ -909,7 +996,7 @@ impl AssetHub {
                     id,
                     AssetResidency::Ready {
                         layer: allocation.layer,
-                        uv: allocation.uv(),
+                        uv: self.atlas.uv_for_allocation(allocation),
                         size: Vec2::new(allocation.width as f32, allocation.height as f32),
                     },
                 );
@@ -1008,9 +1095,29 @@ impl AssetHub {
         }
     }
 
+    /// 当共享 RGBA8 图集页的某个现有层发生阶梯扩容时，按最新页边长重算该层全部已就绪资产的 UV。
+    fn sync_residency_uvs_for_layer(&mut self, layer: u32) {
+        let page_size = self.atlas.page_size(layer);
+        for (&id, &content_key) in &self.png_asset_keys {
+            let Some(entry) = self.png_content_cache.get(&content_key) else {
+                continue;
+            };
+            if entry.allocation.layer != layer {
+                continue;
+            }
+            if let Some(AssetResidency::Ready { uv, .. }) = self.residency.get_mut(&id) {
+                *uv = entry.allocation.uv_for_page_size(page_size);
+                self.png_dirty = true;
+            }
+        }
+    }
+
     fn allocate_png_with_lru_reclaim(&mut self, width: u32, height: u32) -> Option<Allocation> {
         loop {
-            if let Some(allocation) = self.atlas.allocate(width, height) {
+            if let Some((allocation, resized_layer)) = self.atlas.allocate_tracked(width, height) {
+                if let Some(layer) = resized_layer {
+                    self.sync_residency_uvs_for_layer(layer);
+                }
                 return Some(allocation);
             }
             if !self.evict_oldest_zero_ref_png() {
@@ -1169,7 +1276,7 @@ impl AssetHub {
                         completed.id,
                         AssetResidency::Ready {
                             layer: allocation.layer,
-                            uv: allocation.uv(),
+                            uv: self.atlas.uv_for_allocation(allocation),
                             size: Vec2::new(allocation.width as f32, allocation.height as f32),
                         },
                     );
@@ -1210,7 +1317,7 @@ impl AssetHub {
                     completed.id,
                     AssetResidency::Ready {
                         layer: allocation.layer,
-                        uv: allocation.uv(),
+                        uv: self.atlas.uv_for_allocation(allocation),
                         size: Vec2::new(allocation.width as f32, allocation.height as f32),
                     },
                 );
@@ -3315,13 +3422,16 @@ impl AssetHub {
             .count() as u32
     }
 
+    /// 查询共享 RGBA8 图集指定层的当前页边长（未分配过的层返回初始阶梯 `INITIAL_PAGE_SIZE`）。
+    #[must_use]
+    pub fn atlas_page_size(&self, layer: u32) -> u32 {
+        self.atlas.page_size(layer)
+    }
+
     /// 估算当前资产中心追踪的 GPU 纹理显存总字节数（RGBA8 图集页 + BC7 物理页/独立槽 + 瓦片图集 + 视频表面 + 已就绪外部纹理）。
     #[must_use]
     pub fn estimated_tracked_vram_bytes(&self) -> u64 {
-        let rgba_page_bytes = (PAGE_SIZE as u64)
-            .saturating_mul(PAGE_SIZE as u64)
-            .saturating_mul(4);
-        let rgba_atlas_bytes = (self.atlas.active_pages() as u64).saturating_mul(rgba_page_bytes);
+        let rgba_atlas_bytes = self.atlas.total_estimated_vram_bytes();
         let mut counted_physical = FxHashSet::default();
         let external_bytes = self
             .external_textures
@@ -3554,6 +3664,59 @@ mod tests {
     }
 
     #[test]
+    fn shelf_atlas_starts_at_512_grows_to_1024_and_2048_with_exact_uvs() {
+        let mut atlas = ShelfAtlas::default();
+        assert_eq!(atlas.page_size(0), 512);
+        assert_eq!(atlas.total_estimated_vram_bytes(), 0);
+
+        let (first, resized0) = atlas.allocate_tracked(300, 300).expect("first 300x300");
+        assert_eq!(resized0, None);
+        assert_eq!((first.layer, first.x, first.y), (0, 0, 0));
+        assert_eq!(atlas.page_size(0), 512);
+        assert_eq!(atlas.total_estimated_vram_bytes(), 512 * 512 * 4);
+        assert_eq!(
+            atlas.uv_for_allocation(first),
+            Rect::new(0.0, 0.0, 300.0 / 512.0, 300.0 / 512.0)
+        );
+
+        let (second, resized1) = atlas.allocate_tracked(300, 300).expect("second 300x300");
+        assert_eq!(resized1, Some(0));
+        assert_eq!((second.layer, second.x, second.y), (0, 301, 0));
+        assert_eq!(atlas.page_size(0), 1024);
+        assert_eq!(atlas.total_estimated_vram_bytes(), 1024 * 1024 * 4);
+        assert_eq!(
+            atlas.uv_for_allocation(first),
+            Rect::new(0.0, 0.0, 300.0 / 1024.0, 300.0 / 1024.0)
+        );
+        assert_eq!(
+            atlas.uv_for_allocation(second),
+            Rect::new(301.0 / 1024.0, 0.0, 300.0 / 1024.0, 300.0 / 1024.0)
+        );
+
+        let (third, resized2) = atlas.allocate_tracked(1200, 100).expect("third 1200x100");
+        assert_eq!(resized2, Some(0));
+        assert_eq!((third.layer, third.x, third.y), (0, 0, 301));
+        assert_eq!(atlas.page_size(0), 2048);
+        assert_eq!(atlas.total_estimated_vram_bytes(), 2048 * 2048 * 4);
+        assert_eq!(
+            atlas.uv_for_allocation(first),
+            Rect::new(0.0, 0.0, 300.0 / 2048.0, 300.0 / 2048.0)
+        );
+        assert_eq!(
+            atlas.uv_for_allocation(third),
+            Rect::new(0.0, 301.0 / 2048.0, 1200.0 / 2048.0, 100.0 / 2048.0)
+        );
+
+        // 全部释放后重置回 0 页、初始阶梯 512。
+        atlas.free(first);
+        atlas.free(second);
+        atlas.free(third);
+        assert_eq!(atlas.active_pages(), 0);
+        assert_eq!(atlas.page_size(0), 512);
+        assert_eq!(atlas.total_estimated_vram_bytes(), 0);
+    }
+
+    #[test]
     fn a_png_becomes_ready_with_an_atlas_rect_and_an_upload() {
         let mut hub = AssetHub::new();
         let mut text = TextEngine::new();
@@ -3573,7 +3736,15 @@ mod tests {
         };
         assert_eq!(layer, 0);
         assert_eq!(size, Vec2::new(4.0, 3.0));
-        assert_eq!(uv, Rect::new(0.0, 0.0, 4.0 / 2048.0, 3.0 / 2048.0));
+        assert_eq!(
+            uv,
+            Rect::new(
+                0.0,
+                0.0,
+                4.0 / INITIAL_PAGE_SIZE as f32,
+                3.0 / INITIAL_PAGE_SIZE as f32
+            )
+        );
         let uploads = hub.take_uploads();
         assert_eq!(uploads.len(), 1);
         assert_eq!(uploads[0].data.len(), 4 * 3 * 4);
@@ -3945,7 +4116,12 @@ mod tests {
             hub.residency(reloaded_id),
             Some(AssetResidency::Ready {
                 layer: 0,
-                uv: Rect::new(0.0, 0.0, 4.0 / PAGE_SIZE as f32, 3.0 / PAGE_SIZE as f32),
+                uv: Rect::new(
+                    0.0,
+                    0.0,
+                    4.0 / INITIAL_PAGE_SIZE as f32,
+                    3.0 / INITIAL_PAGE_SIZE as f32,
+                ),
                 size: Vec2::new(4.0, 3.0),
             })
         );
