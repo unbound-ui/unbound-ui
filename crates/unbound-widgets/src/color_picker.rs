@@ -3,24 +3,25 @@
 //! 颜色以 [`Hsva`] 存储，因为拾色器操作的是色相环、饱和度/明度面板与透明度滑轨。
 //! 在边界处转换为线性 [`Color`]，使引擎其余部分保持单一颜色类型。
 //!
-//! 发射器绘制面板、两条滑轨与预设色块。它**不**绘制面板内的连续色谱：
-//! 那需要渐变填充（P3.2）或预生成图集。在此之前，面板表现为内凹表面加选色圆环，
-//! 调用方可在其下方叠加纹理而无需改动状态机。
+//! 发射器使用紧贴无间隙矩形色块网格绘制当前色相下的 SV 色谱面板，
+//! 使用连续矩形色带绘制 0°–360° 彩虹色相条，并绘制透明度棋盘格、选色圆环与预设色块。
+//! 全程零额外 GPU 纹理上传，仅复用 `PrimFlags::DIRECT_RGBA_FILL` 直接色矩形原语。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::color::linear_to_srgb;
-use unbound_math::{Color, Rect, Srgba};
-use unbound_text::GlyphQuad;
+use unbound_math::{Color, Rect, Srgba, Vec2};
+use unbound_text::{GlyphQuad, SpanColor};
 use unbound_theme::Token;
 
-use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
+use crate::ergonomics::{
+    AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome,
+};
+use crate::primitive::{glyphs as emit_glyphs, outlined, surface, surface_colored};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::TextEditState;
 use crate::{ControlState, WidgetOutput};
-use unbound_math::Vec2;
-use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent, WidgetReduceCtx, WidgetReduceOutcome};
 
 /// 控件边框与内部内容之间的内边距。
 pub const PICKER_PADDING: f32 = 10.0;
@@ -39,6 +40,12 @@ pub const PICKER_RADIUS: f32 = 4.0;
 pub const SWATCH_SIZE: f32 = 32.0;
 /// 色块圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const SWATCH_RADIUS: f32 = 4.0;
+/// SV 色谱采样网格列数（饱和度方向）。
+pub const SV_GRID_COLS: usize = 16;
+/// SV 色谱采样网格行数（明度方向）。
+pub const SV_GRID_ROWS: usize = 12;
+/// 色相条采样段数（0°–360° 连续色相带）。
+pub const HUE_BAR_SEGMENTS: usize = 36;
 
 /// 色相、饱和度、明度与透明度。色相范围为角度 `0..360`，其余为 `0..=1`。
 /// `0..=1`.
@@ -534,7 +541,9 @@ pub fn emit_color_picker(
     let rect = desc.rect;
     let layout = desc.layout();
     let z = desc.z;
-    let mut primitives = Vec::with_capacity(24 + desc.swatches.len() + glyphs.len());
+    let mut primitives = Vec::with_capacity(
+        SV_GRID_COLS * SV_GRID_ROWS + HUE_BAR_SEGMENTS + 24 + desc.swatches.len() + glyphs.len(),
+    );
     let mut payloads = Vec::with_capacity(glyphs.len());
 
     let fill = if control.disabled {
@@ -558,33 +567,68 @@ pub fn emit_color_picker(
         z,
     ));
 
-    // 面板与滑轨：使用硬件线性渐变呈现饱和度-明度（SV）色板、色相条与透明度棋盘格。
-    crate::primitive::gradient_surface(
+    // SV 色谱面板：使用紧贴无间隙矩形色块网格（16×12）采样当前色相下的饱和度/明度。
+    if layout.sv.size.x > 0.0 && layout.sv.size.y > 0.0 {
+        for row in 0..SV_GRID_ROWS {
+            let y0 = layout.sv.origin.y + layout.sv.size.y * (row as f32 / SV_GRID_ROWS as f32);
+            let y1 =
+                layout.sv.origin.y + layout.sv.size.y * ((row + 1) as f32 / SV_GRID_ROWS as f32);
+            let v = 1.0 - (row as f32 + 0.5) / SV_GRID_ROWS as f32;
+            for col in 0..SV_GRID_COLS {
+                let x0 =
+                    layout.sv.origin.x + layout.sv.size.x * (col as f32 / SV_GRID_COLS as f32);
+                let x1 = layout.sv.origin.x
+                    + layout.sv.size.x * ((col + 1) as f32 / SV_GRID_COLS as f32);
+                let s = (col as f32 + 0.5) / SV_GRID_COLS as f32;
+                let rgba = Hsva::new(state.hsva.h, s, v, 1.0).to_srgb8();
+                primitives.push(surface_colored(
+                    Rect::new(x0, y0, x1 - x0, y1 - y0),
+                    0.0,
+                    SpanColor::Rgba([rgba.r, rgba.g, rgba.b, rgba.a]),
+                    z,
+                ));
+            }
+        }
+    }
+    primitives.push(outlined(
         layout.sv,
         PICKER_RADIUS,
-        [0.0, 0.0],
-        [1.0, 1.0],
-        Token::PRIMARY,
-        Token::SURFACE_SUNKEN,
+        Token::NONE,
         Token::CONTROL_STROKE,
         1.0,
+        0.0,
         z,
-        &mut primitives,
-        &mut payloads,
-    );
-    crate::primitive::gradient_surface(
+    ));
+
+    // 色相滑轨：使用紧贴无间隙矩形色带（36 段）绘制 0°–360° 连续彩虹色相。
+    if layout.hue.size.x > 0.0 && layout.hue.size.y > 0.0 {
+        let hue_inner_y = layout.hue.origin.y + 1.0;
+        let hue_inner_h = (layout.hue.size.y - 2.0).max(1.0);
+        for seg in 0..HUE_BAR_SEGMENTS {
+            let x0 = layout.hue.origin.x
+                + layout.hue.size.x * (seg as f32 / HUE_BAR_SEGMENTS as f32);
+            let x1 = layout.hue.origin.x
+                + layout.hue.size.x * ((seg + 1) as f32 / HUE_BAR_SEGMENTS as f32);
+            let h = ((seg as f32 + 0.5) / HUE_BAR_SEGMENTS as f32) * 360.0;
+            let rgba = Hsva::new(h, 1.0, 1.0, 1.0).to_srgb8();
+            primitives.push(surface_colored(
+                Rect::new(x0, hue_inner_y, x1 - x0, hue_inner_h),
+                0.0,
+                SpanColor::Rgba([rgba.r, rgba.g, rgba.b, rgba.a]),
+                z,
+            ));
+        }
+    }
+    primitives.push(outlined(
         layout.hue,
         PICKER_TRACK_RADIUS,
-        [0.0, 0.5],
-        [1.0, 0.5],
-        Token::PRIMARY,
-        Token::ACCENT,
+        Token::NONE,
         Token::CONTROL_STROKE,
         1.0,
+        0.0,
         z,
-        &mut primitives,
-        &mut payloads,
-    );
+    ));
+
     primitives.push(outlined(
         layout.alpha,
         PICKER_TRACK_RADIUS,
@@ -613,6 +657,7 @@ pub fn emit_color_picker(
         }
     }
 
+    let mark_z = z.saturating_add(1);
     let mark = |center_x: f32, center_y: f32| {
         outlined(
             Rect::new(center_x - 5.0, center_y - 5.0, 10.0, 10.0),
@@ -621,7 +666,7 @@ pub fn emit_color_picker(
             Token::ON_PRIMARY,
             2.0,
             0.0,
-            z,
+            mark_z,
         )
     };
     primitives.push(mark(
@@ -978,5 +1023,87 @@ mod tests {
         assert_eq!(srgb.g, 128);
         assert_eq!(srgb.b, 0);
         assert_eq!(srgb.a, 128);
+    }
+
+    #[test]
+    fn emit_draws_tight_sv_grid_and_hue_bar_with_direct_rgba() {
+        use unbound_gpu::data::{PrimFlags, pack_rgba8};
+
+        let desc = ColorPickerDesc::new(Rect::new(0.0, 0.0, 220.0, 200.0));
+        let layout = desc.layout();
+        let mut state = ColorPickerState::new(Color::from_srgb8(255, 0, 0, 255));
+        state.set_hsva(Hsva::new(0.0, 1.0, 1.0, 1.0));
+
+        let output = emit_color_picker(9, &desc, &state, ControlState::default(), &mut []);
+        let direct_flag = u32::from(PrimFlags::DIRECT_RGBA_FILL.bits()) << 16;
+
+        let direct_prims: Vec<_> = output
+            .primitives
+            .iter()
+            .filter(|p| (p.prim_type_and_flags & direct_flag) != 0)
+            .collect();
+        let expected_cells = SV_GRID_COLS * SV_GRID_ROWS + HUE_BAR_SEGMENTS;
+        assert_eq!(direct_prims.len(), expected_cells);
+
+        // 零额外 GPU 纹理/payload 上传（无字形时 payloads 应为空）。
+        assert!(output.payloads.is_empty());
+
+        // SV 网格首个单元格（左上：低饱和高明度）与末个单元格（右下：高饱和低明度）紧贴布局边界。
+        let sv_first = direct_prims[0];
+        let sv_last = direct_prims[SV_GRID_COLS * SV_GRID_ROWS - 1];
+        assert!((sv_first.local_pos[0] - layout.sv.origin.x).abs() < 1e-4);
+        assert!((sv_first.local_pos[1] - layout.sv.origin.y).abs() < 1e-4);
+        assert!(
+            (sv_last.local_pos[0] + sv_last.size[0] - (layout.sv.origin.x + layout.sv.size.x))
+                .abs()
+                < 1e-3
+        );
+        assert!(
+            (sv_last.local_pos[1] + sv_last.size[1] - (layout.sv.origin.y + layout.sv.size.y))
+                .abs()
+                < 1e-3
+        );
+
+        // 同行相邻 SV 单元格首尾紧贴无间隙，颜色随 s 变化。
+        let sv_row0_col1 = direct_prims[1];
+        assert!((sv_first.local_pos[0] + sv_first.size[0] - sv_row0_col1.local_pos[0]).abs() < 1e-4);
+        assert_ne!(sv_first.fill_token_or_uv, sv_row0_col1.fill_token_or_uv);
+
+        // 色相条 36 段首尾紧贴并覆盖红 -> 绿 -> 蓝完整色相环。
+        let hue_start = SV_GRID_COLS * SV_GRID_ROWS;
+        let hue_first = direct_prims[hue_start];
+        let hue_third = direct_prims[hue_start + HUE_BAR_SEGMENTS / 3];
+        let hue_two_thirds = direct_prims[hue_start + (HUE_BAR_SEGMENTS * 2) / 3];
+        let hue_last = direct_prims[hue_start + HUE_BAR_SEGMENTS - 1];
+        assert!((hue_first.local_pos[0] - layout.hue.origin.x).abs() < 1e-4);
+        assert!(
+            (hue_last.local_pos[0] + hue_last.size[0]
+                - (layout.hue.origin.x + layout.hue.size.x))
+                .abs()
+                < 1e-3
+        );
+        let red_sample = Hsva::new((0.5 / HUE_BAR_SEGMENTS as f32) * 360.0, 1.0, 1.0, 1.0).to_srgb8();
+        assert_eq!(
+            hue_first.fill_token_or_uv,
+            pack_rgba8([red_sample.r, red_sample.g, red_sample.b, red_sample.a])
+        );
+        assert_ne!(hue_first.fill_token_or_uv, hue_third.fill_token_or_uv);
+        assert_ne!(hue_third.fill_token_or_uv, hue_two_thirds.fill_token_or_uv);
+
+        // 切换色相后 SV 面板右上角（高饱和高明度）颜色应随之变化。
+        let mut green_state = state;
+        green_state.set_hsva(Hsva::new(120.0, 1.0, 1.0, 1.0));
+        let green_out =
+            emit_color_picker(9, &desc, &green_state, ControlState::default(), &mut []);
+        let green_direct: Vec<_> = green_out
+            .primitives
+            .iter()
+            .filter(|p| (p.prim_type_and_flags & direct_flag) != 0)
+            .collect();
+        let top_right_idx = SV_GRID_COLS - 1;
+        assert_ne!(
+            direct_prims[top_right_idx].fill_token_or_uv,
+            green_direct[top_right_idx].fill_token_or_uv
+        );
     }
 }
