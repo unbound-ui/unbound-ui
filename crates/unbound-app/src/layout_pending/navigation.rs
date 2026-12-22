@@ -884,7 +884,7 @@ impl<A: Application> AppRuntime<A> {
         let mut col_cursor_x = header.origin.x + lane_col_w;
         for col in &desc.data_columns {
             let text_w = (col.width - pad_x * 2.0).max(0.0);
-            if text_w > 0.0 && !col.label.is_empty() {
+            if text_w > 0.0 && !col.title.is_empty() {
                 let col_header_rect = Rect::new(
                     col_cursor_x + pad_x,
                     header.origin.y,
@@ -897,7 +897,7 @@ impl<A: Application> AppRuntime<A> {
                     unbound_widgets::table::AlignX::End => unbound_widgets::AlignX::Right,
                 };
                 header_glyphs.extend(text_ctx.shape_line_ellipsized(
-                    &col.label,
+                    &col.title,
                     col_header_rect,
                     scaled_font_size,
                     600,
@@ -1113,7 +1113,7 @@ impl<A: Application> AppRuntime<A> {
 
         if !row_badge_outputs.is_empty() {
             let body_clip = GpuClipNode::from_aabb(body.to_min_max_array());
-            self.collector.push_clip(body_clip);
+            self.collector.push_clip(body_clip, body);
             for (row_key, strip_out) in row_badge_outputs {
                 push_resolved_widget_output_with_owner(
                     &mut self.collector,

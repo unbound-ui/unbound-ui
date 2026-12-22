@@ -8470,7 +8470,7 @@ impl<A: Application> AppRuntime<A> {
         // 仅记录有序诊断列表并输出 `tracing::warn!`。
         self.unhit_bound_action_keys.clear();
         if !self.bound_action_keys.is_empty() {
-            let hit_keys: FxHashSet<u64> = regions.iter().map(|region| region.key).collect();
+            let hit_keys: FxHashSet<u64> = regions.iter().map(|region| region.node).collect();
             for &action_key in &self.bound_action_keys {
                 if !hit_keys.contains(&action_key) {
                     self.unhit_bound_action_keys.push(action_key);

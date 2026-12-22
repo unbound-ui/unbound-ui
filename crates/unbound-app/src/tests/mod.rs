@@ -8659,9 +8659,9 @@ fn text_elided_shrinks_and_ellipsizes_while_text_inline_stays_fixed() {
 #[test]
 fn text_inline_clip_culls_offscreen_glyphs_and_elided_preserves_a11y() {
     const LONG_LABEL: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz";
-    const CLIP_KEY: u64 = ui_key!("clip_cull_text");
-    const ELIDED_KEY: u64 = ui_key!("elided_api_text");
-    const COLORED_ELIDED_KEY: u64 = ui_key!("colored_elided_api_text");
+    const CLIP_KEY: u64 = 0x7E11;
+    const ELIDED_KEY: u64 = 0x7E12;
+    const COLORED_ELIDED_KEY: u64 = 0x7E13;
 
     struct ClipAndElideApp;
     impl Application for ClipAndElideApp {
