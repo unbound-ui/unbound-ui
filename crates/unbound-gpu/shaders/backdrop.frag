@@ -40,7 +40,7 @@ layout(push_constant) uniform BackdropCompositePush {
     vec4 tint_color;
     // 物理材质参数：x = luminosity_opacity，y = noise_opacity，z = saturation，w = corner_n（<= 0 回退 2.0）。
     vec4 params;
-    // 扩展调制参数：x = fade_opacity（[0.0, 1.0]），yz = 全分辨率目标尺寸（<=0 时回退 u_blurred 尺寸），w 保留为 0。
+    // 扩展调制参数：x = fade_opacity（[0.0, 1.0]），yz = 逻辑全分辨率目标尺寸（<=0 时回退 u_blurred 尺寸 * 2），w 保留为 0。
     vec4 extra;
 } pc;
 
@@ -131,10 +131,19 @@ void main() {
         return;
     }
 
-    vec2 size = (pc.extra.y > 0.0 && pc.extra.z > 0.0)
+    vec2 blurred_size = vec2(textureSize(u_blurred, 0));
+    vec2 texel_size = 1.0 / max(blurred_size, vec2(1.0));
+    // `pc.extra.yz` 传入逻辑全分辨率目标尺寸 `(width, height)`；未设置时回退 `blurred_size * 2.0`。
+    vec2 logical_size = (pc.extra.y > 0.0 && pc.extra.z > 0.0)
         ? pc.extra.yz
-        : vec2(textureSize(u_blurred, 0));
-    vec4 texel = texture(u_blurred, gl_FragCoord.xy / size);
+        : (blurred_size * 2.0);
+    // 半分辨率 `mip[0]` 仅写入 `max(width >> 1, 1) x max(height >> 1, 1)` 有效区域，
+    // 按半纹素内缩钳制 UV，防止底边/右边及奇数宽高向下取整时采样到 256px 桶对齐 padding。
+    vec2 valid_size = max(floor(logical_size * 0.5), vec2(1.0));
+    vec2 uv_min = 0.5 * texel_size;
+    vec2 uv_max = max(uv_min, (valid_size - 0.5) * texel_size);
+    vec2 sample_uv = clamp(gl_FragCoord.xy * 0.5 * texel_size, uv_min, uv_max);
+    vec4 texel = texture(u_blurred, sample_uv);
 
     float tint_op = clamp(pc.tint_color.a, 0.0, 1.0);
     float lum_op = clamp(pc.params.x, 0.0, 1.0);
@@ -150,7 +159,7 @@ void main() {
     // 颜色附件中透明窗口后景像素为预乘清屏 (0,0,0,0)；对覆盖度大于阈值的区域反预乘还原
     // 真实底层颜色，确保压在窗口内卡片/图片上保持完整应用内亚克力模糊。
     float bg_cov = clamp(texel.a, 0.0, 1.0);
-    // `rgba16f` Dual-Kawase 12 权重归一化在实底上可能产生 0.996..0.999 舍入误差，收敛至 1.0 保证实底 Alpha=255。
+    // `R8G8B8A8_UNORM` Dual-Kawase 12 权重归一化在实底上可能产生 254/255 (= 0.99608) 舍入误差，收敛至 1.0 保证实底 Alpha=255。
     if (bg_cov >= 0.995) {
         bg_cov = 1.0;
     }
