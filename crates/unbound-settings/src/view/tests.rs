@@ -4885,9 +4885,9 @@ fn all_select_slots_are_strictly_disjoint() {
     use std::collections::BTreeMap;
     use super::keys::{
         BuiltinSelect, SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY,
-        SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY, SETTINGS_SELECT_BG_LIVE_MOTION_SPEED_KEY,
-        SETTINGS_SELECT_BG_SOURCE_KEY, SETTINGS_SELECT_DOWNLOAD_THREADS_KEY,
-        SETTINGS_SELECT_MIRROR_PRESET_KEY, decode_action_key,
+        SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY, SETTINGS_SELECT_BG_SOURCE_KEY,
+        SETTINGS_SELECT_DOWNLOAD_THREADS_KEY, SETTINGS_SELECT_MIRROR_PRESET_KEY,
+        decode_action_key,
     };
 
     let mut seen: BTreeMap<u32, String> = BTreeMap::new();
@@ -4904,7 +4904,6 @@ fn all_select_slots_are_strictly_disjoint() {
         ("SETTINGS_SELECT_MIRROR_PRESET_KEY", SETTINGS_SELECT_MIRROR_PRESET_KEY),
         ("SETTINGS_SELECT_DOWNLOAD_THREADS_KEY", SETTINGS_SELECT_DOWNLOAD_THREADS_KEY),
         ("SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY", SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY),
-        ("SETTINGS_SELECT_BG_LIVE_MOTION_SPEED_KEY", SETTINGS_SELECT_BG_LIVE_MOTION_SPEED_KEY),
         ("SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY", SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY),
         ("SETTINGS_SELECT_BG_SOURCE_KEY", SETTINGS_SELECT_BG_SOURCE_KEY),
     ];
@@ -5019,5 +5018,47 @@ fn background_sliders_and_color_pickers_are_draggable_and_decode() {
         }
         other => panic!("expected custom color BackgroundChanged, got {other:?}"),
     }
+}
+
+#[test]
+fn color_picker_toggle_keys_decode_and_toggle_view_state() {
+    use super::keys::{KIND_BG_LM_PICKER_TOGGLE, KIND_BG_SOLID_PICKER_TOGGLE, encode_action_key};
+
+    let mut store = SettingsStore::default();
+    let mut view_state = SettingsViewState::default();
+    let registry = SettingsRegistry::with_default_modules();
+
+    assert!(!view_state.bg_solid_picker_open);
+    assert!(!view_state.bg_lm_picker_open);
+
+    let ev_solid = SettingsActionDecoder::decode(
+        encode_action_key(KIND_BG_SOLID_PICKER_TOGGLE, 0),
+        &store,
+        &mut view_state,
+        &registry,
+    );
+    assert_eq!(ev_solid, Some(SettingsEvent::BackgroundSolidPickerToggled));
+    apply_event(&mut store, &mut view_state, &ev_solid.unwrap());
+    assert!(view_state.bg_solid_picker_open);
+
+    let ev_solid_close = SettingsActionDecoder::decode(
+        encode_action_key(KIND_BG_SOLID_PICKER_TOGGLE, 0),
+        &store,
+        &mut view_state,
+        &registry,
+    );
+    assert_eq!(ev_solid_close, Some(SettingsEvent::BackgroundSolidPickerToggled));
+    apply_event(&mut store, &mut view_state, &ev_solid_close.unwrap());
+    assert!(!view_state.bg_solid_picker_open);
+
+    let ev_lm = SettingsActionDecoder::decode(
+        encode_action_key(KIND_BG_LM_PICKER_TOGGLE, 0),
+        &store,
+        &mut view_state,
+        &registry,
+    );
+    assert_eq!(ev_lm, Some(SettingsEvent::BackgroundLiveMotionPickerToggled));
+    apply_event(&mut store, &mut view_state, &ev_lm.unwrap());
+    assert!(view_state.bg_lm_picker_open);
 }
 

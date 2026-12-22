@@ -603,9 +603,6 @@ pub const SETTINGS_SELECT_BG_SOURCE_KEY: u64 = encode_action_key(KIND_SELECT_DRO
 /// 实时动效预设下拉选择框确定性键。
 pub const SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 50 << 16);
-/// 实时动效速率下拉选择框确定性键（保留历史兼容）。
-pub const SETTINGS_SELECT_BG_LIVE_MOTION_SPEED_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 51 << 16);
 /// 实时动效渲染维度下拉选择框确定性键。
 pub const SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 54 << 16);

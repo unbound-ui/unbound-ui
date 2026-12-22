@@ -6862,6 +6862,48 @@ fn draw_background(
             canvas.control_output(0, &slice);
         }
     }
+
+    // 图片背景模式：通过统一解析入口支持 `FollowDesktop` 与 `Custom`，
+    // 跟随桌面采用后台一次性非阻塞探测，无可用壁纸时平滑回退且不覆盖用户自定义路径。
+    if bg.mode == unbound_theme::BackgroundMode::Picture {
+        let _effective_path = unbound_app::resolve_background_picture_path(bg, || {
+            poll_showcase_desktop_wallpaper_path()
+        });
+    }
+}
+
+/// 后台一次性非阻塞探测系统桌面壁纸路径（避免在绘制回调中同步拉起子进程）。
+fn poll_showcase_desktop_wallpaper_path() -> Option<std::path::PathBuf> {
+    use std::sync::{Mutex, OnceLock, mpsc};
+    enum ProbeState {
+        Pending(mpsc::Receiver<Option<std::path::PathBuf>>),
+        Done(Option<std::path::PathBuf>),
+    }
+    static PROBE: OnceLock<Mutex<ProbeState>> = OnceLock::new();
+    let mutex = PROBE.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("showcase-wallpaper-probe".to_owned())
+            .spawn(move || {
+                let _ = tx.send(unbound_platform::resolve_desktop_wallpaper_path());
+            });
+        Mutex::new(ProbeState::Pending(rx))
+    });
+    let mut guard = mutex.lock().ok()?;
+    match &*guard {
+        ProbeState::Done(path) => path.clone(),
+        ProbeState::Pending(rx) => match rx.try_recv() {
+            Ok(path) => {
+                *guard = ProbeState::Done(path.clone());
+                path
+            }
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                *guard = ProbeState::Done(None);
+                None
+            }
+        },
+    }
 }
 
 fn dropdown_panel_rect(anchor: Rect, width: f32, count: usize, viewport: Rect) -> Rect {

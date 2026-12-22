@@ -271,11 +271,11 @@ impl SettingsActionDecoder {
                     0.55
                 };
             }
-            // 进入背景页后仅执行一次只读系统壁纸路径查询，避免渲染期每帧 I/O。
+            // 进入背景页后在后台线程异步执行一次只读系统壁纸路径查询，避免 UI 线程同步拉起子进程。
             if view_state.resolved_desktop_wallpaper_path.is_none() {
-                let resolved = unbound_platform::resolve_desktop_wallpaper_path()
-                    .map(|p| p.to_string_lossy().into_owned());
-                view_state.resolved_desktop_wallpaper_path = Some(resolved);
+                if let Some(resolved) = poll_desktop_wallpaper_probe() {
+                    view_state.resolved_desktop_wallpaper_path = Some(resolved);
+                }
             }
         }
         if has_network {
@@ -1197,12 +1197,6 @@ impl SettingsActionDecoder {
             };
             return Some(SettingsEvent::BackgroundChanged(bg));
         }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_LIVE_MOTION_SPEED_KEY, 6) {
-            const SPEEDS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
-            let mut bg = store_background_settings(store);
-            bg.live_motion.speed = SPEEDS[idx];
-            return Some(SettingsEvent::BackgroundChanged(bg));
-        }
         if let Some(idx) = match_idx(SETTINGS_SELECT_LOCALE_KEY, registry.locales().len()) {
             let option = registry.locales().get(idx)?;
             return Some(SettingsEvent::LocaleChanged(option.tag.clone()));
@@ -1785,14 +1779,8 @@ impl SettingsActionDecoder {
                 view_state.bg_hex_input = format_hex_rgb(rgb);
                 Some(SettingsEvent::BackgroundChanged(bg))
             }
-            KIND_BG_SOLID_PICKER_TOGGLE => {
-                view_state.bg_solid_picker_open = !view_state.bg_solid_picker_open;
-                None
-            }
-            KIND_BG_LM_PICKER_TOGGLE => {
-                view_state.bg_lm_picker_open = !view_state.bg_lm_picker_open;
-                None
-            }
+            KIND_BG_SOLID_PICKER_TOGGLE => Some(SettingsEvent::BackgroundSolidPickerToggled),
+            KIND_BG_LM_PICKER_TOGGLE => Some(SettingsEvent::BackgroundLiveMotionPickerToggled),
             KIND_BG_LM_PALETTE => {
                 let rgb = *WIN11_SOLID_BACKGROUND_PALETTE.get(payload as usize)?;
                 let mut bg = store_background_settings(store);
@@ -2374,5 +2362,47 @@ impl SettingsActionDecoder {
             }
             _ => None,
         }
+    }
+}
+
+/// 后台一次性非阻塞探测系统桌面壁纸路径（避免在 UI 线程同步拉起 `osascript`/`gsettings`）。
+///
+/// 返回 `None` 表示后台探测仍在进行中；返回 `Some(None)` 表示未检测到可用壁纸；
+/// 返回 `Some(Some(path))` 表示已成功解析到只读路径字符串。
+fn poll_desktop_wallpaper_probe() -> Option<Option<String>> {
+    use std::sync::{Mutex, OnceLock, mpsc};
+
+    enum ProbeState {
+        Pending(mpsc::Receiver<Option<String>>),
+        Done(Option<String>),
+    }
+
+    static PROBE: OnceLock<Mutex<ProbeState>> = OnceLock::new();
+    let mutex = PROBE.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("unbound-wallpaper-probe".to_owned())
+            .spawn(move || {
+                let resolved = unbound_platform::resolve_desktop_wallpaper_path()
+                    .map(|p| p.to_string_lossy().into_owned());
+                let _ = tx.send(resolved);
+            });
+        Mutex::new(ProbeState::Pending(rx))
+    });
+
+    let mut guard = mutex.lock().ok()?;
+    match &*guard {
+        ProbeState::Done(path) => Some(path.clone()),
+        ProbeState::Pending(rx) => match rx.try_recv() {
+            Ok(path) => {
+                *guard = ProbeState::Done(path.clone());
+                Some(path)
+            }
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                *guard = ProbeState::Done(None);
+                Some(None)
+            }
+        },
     }
 }

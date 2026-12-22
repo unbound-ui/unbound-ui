@@ -609,7 +609,7 @@ pub(super) fn render_background_module(
                         mix_key(mod_key, 0x72),
                         SettingsIconSlot::fluent(FluentIcon::Play),
                         strings.background_live_motion_speed_label,
-                        format!("{speed:.2}x"),
+                        "",
                         |right, _| {
                             right.text_muted(
                                 mix_key(mod_key, 0x72_0001),
@@ -748,26 +748,10 @@ fn render_solid_color_picker_cards(
         current_hex,
         |right, _| {
             let toggle_key = encode_action_key(KIND_BG_SOLID_PICKER_TOGGLE, 0);
+            right.bind_action(toggle_key, SettingsEvent::BackgroundSolidPickerToggled);
             right.add(
                 toggle_key,
                 ColorPickerButtonWidget::new(display_hex.clone(), display_hex),
-            );
-            right.text_input(
-                SETTINGS_BG_HEX_INPUT_KEY,
-                TextInputDesc::new(Rect::ZERO).placeholder("#202020"),
-            );
-            let apply_key = encode_action_key(KIND_BG_SOLID_HEX_APPLY, 0);
-            let apply_btn = ButtonDesc::label(strings.action_apply)
-                .variant(ButtonVariant::Primary)
-                .size(ButtonSize::Sm);
-            let mut next_bg = current_bg.clone();
-            next_bg.mode = BackgroundMode::SolidColor;
-            next_bg.solid_color_source = BackgroundSource::Custom;
-            next_bg.solid_color = display_rgb;
-            right.button_action(
-                apply_key,
-                apply_btn,
-                SettingsEvent::BackgroundChanged(next_bg),
             );
         },
     );
@@ -775,6 +759,26 @@ fn render_solid_color_picker_cards(
     if view_state.bg_solid_picker_open {
         sec.custom_row(mix_key(key_base, 0x02), |row| {
             row.col_stretch(mix_key(key_base, 0x020), 10.0, |inner| {
+                inner.row_wrap(mix_key(key_base, 0x022), 8.0, |hex_row| {
+                    hex_row.text_input(
+                        SETTINGS_BG_HEX_INPUT_KEY,
+                        TextInputDesc::new(Rect::ZERO).placeholder("#202020"),
+                    );
+                    let apply_key = encode_action_key(KIND_BG_SOLID_HEX_APPLY, 0);
+                    let apply_btn = ButtonDesc::label(strings.action_apply)
+                        .variant(ButtonVariant::Primary)
+                        .size(ButtonSize::Sm);
+                    let mut next_bg = current_bg.clone();
+                    next_bg.mode = BackgroundMode::SolidColor;
+                    next_bg.solid_color_source = BackgroundSource::Custom;
+                    next_bg.solid_color = display_rgb;
+                    hex_row.button_action(
+                        apply_key,
+                        apply_btn,
+                        SettingsEvent::BackgroundChanged(next_bg),
+                    );
+                });
+
                 inner.unscoped(|ui| {
                     let picker_rgb = {
                         let st = ui.use_state::<ColorPickerState>(SETTINGS_BG_SOLID_COLOR_PICKER_KEY);
@@ -835,25 +839,10 @@ fn render_live_motion_custom_color_cards(
         current_hex,
         |right, _| {
             let toggle_key = encode_action_key(KIND_BG_LM_PICKER_TOGGLE, 0);
+            right.bind_action(toggle_key, SettingsEvent::BackgroundLiveMotionPickerToggled);
             right.add(
                 toggle_key,
                 ColorPickerButtonWidget::new(display_hex.clone(), display_hex),
-            );
-            right.text_input(
-                SETTINGS_BG_LM_HEX_INPUT_KEY,
-                TextInputDesc::new(Rect::ZERO).placeholder("#0078D4"),
-            );
-            let apply_key = encode_action_key(KIND_BG_LM_HEX_APPLY, 0);
-            let apply_btn = ButtonDesc::label(strings.action_apply)
-                .variant(ButtonVariant::Primary)
-                .size(ButtonSize::Sm);
-            let mut next_bg = current_bg.clone();
-            next_bg.live_motion.sync_accent_color = false;
-            next_bg.live_motion.custom_color_rgb = Some(display_rgb);
-            right.button_action(
-                apply_key,
-                apply_btn,
-                SettingsEvent::BackgroundChanged(next_bg),
             );
         },
     );
@@ -861,6 +850,25 @@ fn render_live_motion_custom_color_cards(
     if view_state.bg_lm_picker_open {
         sec.custom_row(mix_key(key_base, 0x02), |row| {
             row.col_stretch(mix_key(key_base, 0x020), 10.0, |inner| {
+                inner.row_wrap(mix_key(key_base, 0x022), 8.0, |hex_row| {
+                    hex_row.text_input(
+                        SETTINGS_BG_LM_HEX_INPUT_KEY,
+                        TextInputDesc::new(Rect::ZERO).placeholder("#0078D4"),
+                    );
+                    let apply_key = encode_action_key(KIND_BG_LM_HEX_APPLY, 0);
+                    let apply_btn = ButtonDesc::label(strings.action_apply)
+                        .variant(ButtonVariant::Primary)
+                        .size(ButtonSize::Sm);
+                    let mut next_bg = current_bg.clone();
+                    next_bg.live_motion.sync_accent_color = false;
+                    next_bg.live_motion.custom_color_rgb = Some(display_rgb);
+                    hex_row.button_action(
+                        apply_key,
+                        apply_btn,
+                        SettingsEvent::BackgroundChanged(next_bg),
+                    );
+                });
+
                 inner.unscoped(|ui| {
                     let picker_rgb = {
                         let st = ui.use_state::<ColorPickerState>(SETTINGS_BG_LM_COLOR_PICKER_KEY);
@@ -1035,7 +1043,7 @@ fn render_blur_card(
         row_key,
         SettingsIconSlot::fluent(FluentIcon::Sliders),
         strings.background_blur_label,
-        format!("{current_pct}%"),
+        "",
         highlighted,
         |right, _| {
             right.text_muted(
@@ -1063,7 +1071,7 @@ fn render_opacity_card(
         row_key,
         SettingsIconSlot::fluent(FluentIcon::Eye),
         strings.background_opacity_label,
-        format!("{current_pct}%"),
+        "",
         highlighted,
         |right, _| {
             right.text_muted(
@@ -1091,7 +1099,7 @@ fn render_scrim_card(
         row_key,
         SettingsIconSlot::fluent(FluentIcon::Sun),
         strings.background_scrim_label,
-        format!("{current_pct}%"),
+        "",
         highlighted,
         |right, _| {
             right.text_muted(
