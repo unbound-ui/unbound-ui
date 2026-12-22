@@ -28,8 +28,18 @@ pub const DEVTOOLS_WINDOW_DEFAULT_HEIGHT: u32 = 640;
 pub const DEVTOOLS_WINDOW_MIN_WIDTH: u32 = 480;
 /// 独立 DevTools 窗口最小逻辑高度。
 pub const DEVTOOLS_WINDOW_MIN_HEIGHT: u32 = 360;
+/// 独立 DevTools 辅助窗口的 `TextEngine` 缓存字节预算上限（512 KiB）。
+pub const DEVTOOLS_TEXT_CACHE_BUDGET_BYTES: usize = 512 * 1024;
 /// 独立 DevTools 窗口宿主帧同步最小节流间隔（约 30Hz，避免宿主每帧强迫同主线程双交换链渲染）。
 const DEVTOOLS_HOST_SYNC_THROTTLE: std::time::Duration = std::time::Duration::from_millis(33);
+
+/// 构造独立 DevTools 辅助窗口专用的 `TextEngine`（缓存预算收敛至 `512 KiB`）。
+#[must_use]
+pub fn create_devtools_text_engine() -> TextEngine {
+    let mut engine = TextEngine::new();
+    engine.set_cache_budget_bytes(DEVTOOLS_TEXT_CACHE_BUDGET_BYTES);
+    engine
+}
 
 /// 构造 Chrome 风格独立 DevTools 原生窗口的标准配置（启用系统原生标题栏装饰与自由缩放）。
 #[must_use]
@@ -193,7 +203,7 @@ impl DevToolsWindowSurface {
             swapchain,
             renderer,
             atlases,
-            text_engine: TextEngine::new(),
+            text_engine: create_devtools_text_engine(),
             glyph_cache: GlyphCache::new(),
             icon_atlas: unbound_icons::IconAtlas::new(),
             viewport,
@@ -535,5 +545,22 @@ impl DevToolsWindowSurface {
         self.surface.destroy(&self.renderer.gpu);
         self.atlases.free();
         self.renderer.destroy();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn devtools_text_engine_budget_capped_at_512_kib() {
+        const MAX_BUDGET_BYTES: usize = 512 * 1024;
+        assert!(
+            DEVTOOLS_TEXT_CACHE_BUDGET_BYTES <= MAX_BUDGET_BYTES,
+            "DEVTOOLS_TEXT_CACHE_BUDGET_BYTES must be <= 512 KiB"
+        );
+        let engine = create_devtools_text_engine();
+        assert_eq!(engine.cache_budget_bytes(), DEVTOOLS_TEXT_CACHE_BUDGET_BYTES);
+        assert!(engine.cache_budget_bytes() <= MAX_BUDGET_BYTES);
     }
 }
