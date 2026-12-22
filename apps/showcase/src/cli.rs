@@ -465,6 +465,7 @@ mod tests {
                 section: None,
                 demo: None,
                 install_artifacts_preview: None,
+                theme: None,
             })
         );
 
