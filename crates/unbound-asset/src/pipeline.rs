@@ -13,17 +13,22 @@
 //!
 //!
 
-use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError, TrySendError};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::decode::{Decoder, KindDecoder};
 use crate::ring::{StagingRef, StagingRing};
 use crate::transfer::{AssetError, AssetId, AssetKind, DecodedAsset};
 
+/// 默认空闲回收超时。
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// 管线配置参数。
 #[derive(Clone, Debug)]
 pub struct PipelineConfig {
-    /// 解码工作线程数量。
+    /// 最大解码工作线程数量（按需拉起，空闲回收）。
     pub workers: usize,
     /// 单个暂存槽位的字节大小。
     pub slot_bytes: usize,
@@ -32,6 +37,14 @@ pub struct PipelineConfig {
     /// 在 [`AssetPipeline::request`] 开始拒绝新任务前，
     /// 允许排队的最大请求数。
     pub queue_capacity: usize,
+    /// 工作线程与暂存槽位的空闲回收超时。
+    pub idle_timeout: Duration,
+    /// 是否将解码结果写入暂存环。
+    ///
+    /// - `false`（默认）：解码字节仅存放在 [`Completed::asset`] 中，暂存环保持 0 字节分配。
+    /// - `true`：解码字节仅写入 [`StagingRing`] 并通过 [`Completed::location`] 返回，
+    ///   [`Completed::asset`] 置为 `None`，消除双份字节拷贝。
+    pub stage_in_ring: bool,
 }
 
 impl Default for PipelineConfig {
@@ -41,6 +54,8 @@ impl Default for PipelineConfig {
             slot_bytes: 4 << 20,
             frames: 3,
             queue_capacity: 256,
+            idle_timeout: DEFAULT_IDLE_TIMEOUT,
+            stage_in_ring: false,
         }
     }
 }
@@ -57,19 +72,19 @@ struct Job {
 pub struct Completed {
     /// 该任务所属的资产。
     pub id: AssetId,
-    /// 解码成功时的载荷。
+    /// 解码成功时的载荷（仅在未写入暂存环时持有，避免双份拷贝）。
     pub asset: Option<DecodedAsset>,
-    /// 载荷在暂存环中的落点位置。
+    /// 载荷在暂存环中的落点位置（仅在写入暂存环时持有）。
     pub location: Option<StagingRef>,
     /// 解码失败时的错误信息。
     pub error: Option<String>,
 }
 
 impl Completed {
-    /// 当资产已就绪可传输时返回 true。
+    /// 当资产已就绪可消费或传输时返回 true。
     #[must_use]
     pub const fn is_ready(&self) -> bool {
-        self.asset.is_some() && self.location.is_some()
+        self.error.is_none() && (self.asset.is_some() || self.location.is_some())
     }
 }
 
@@ -77,11 +92,32 @@ impl Completed {
 struct Shared {
     decoder: Box<dyn Decoder>,
     ring: StagingRing,
+    stage_in_ring: bool,
+    idle_timeout: Duration,
+    max_workers: usize,
+    active_workers: AtomicUsize,
+    epoch: Instant,
+    last_activity_nanos: AtomicU64,
+}
+
+impl Shared {
+    fn touch_activity(&self) {
+        let nanos = self.epoch.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        self.last_activity_nanos.store(nanos, Ordering::Release);
+    }
+
+    fn idle_elapsed(&self) -> Duration {
+        let now = self.epoch.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        let last = self.last_activity_nanos.load(Ordering::Acquire);
+        Duration::from_nanos(now.saturating_sub(last))
+    }
 }
 
 /// 资产流式加载管线。
 pub struct AssetPipeline {
     jobs: Sender<Job>,
+    job_rx: Receiver<Job>,
+    done_tx: Sender<Completed>,
     done: Receiver<Completed>,
     shared: Arc<Shared>,
     /// 已入队但尚未上报结果的任务数量。
@@ -91,13 +127,13 @@ pub struct AssetPipeline {
 }
 
 impl AssetPipeline {
-    /// 使用默认解码器启动管线。
+    /// 使用默认解码器构造懒初始化管线（零线程、零暂存字节分配）。
     #[must_use]
     pub fn new(config: PipelineConfig) -> Self {
         Self::with_decoder(config, Box::new(KindDecoder::new()))
     }
 
-    /// 使用自定义解码器启动管线。
+    /// 使用自定义解码器构造懒初始化管线（零线程、零暂存字节分配）。
     #[must_use]
     pub fn with_decoder(config: PipelineConfig, decoder: Box<dyn Decoder>) -> Self {
         let (jobs, job_rx) = crossbeam_channel::bounded(config.queue_capacity.max(1));
@@ -105,20 +141,17 @@ impl AssetPipeline {
         let shared = Arc::new(Shared {
             decoder,
             ring: StagingRing::new(config.slot_bytes, config.frames),
+            stage_in_ring: config.stage_in_ring,
+            idle_timeout: config.idle_timeout,
+            max_workers: config.workers.max(1),
+            active_workers: AtomicUsize::new(0),
+            epoch: Instant::now(),
+            last_activity_nanos: AtomicU64::new(0),
         });
-        let workers = config.workers.max(1);
-        for _ in 0..workers {
-            let job_rx = job_rx.clone();
-            let done_tx = done_tx.clone();
-            let shared = Arc::clone(&shared);
-            std::thread::spawn(move || worker_loop(job_rx, done_tx, shared));
-        }
-        // 丢弃原始接收端与发送端，以便在管线被丢弃时
-        // 工作线程能感知到通道关闭。
-        drop(job_rx);
-        drop(done_tx);
         Self {
             jobs,
+            job_rx,
+            done_tx,
             done,
             shared,
             inflight: 0,
@@ -129,7 +162,7 @@ impl AssetPipeline {
     /// 将资产加入解码队列。
     ///
     /// 该方法永不阻塞：队列满时会直接拒绝请求，
-    /// 调用方可在下一帧重试。
+    /// 调用方可在下一帧重试。首次提交或工作线程已回收时按需拉起工作线程。
     ///
     /// # Errors
     /// 当队列饱和时返回 [`AssetError::QueueFull`]。
@@ -142,6 +175,8 @@ impl AssetPipeline {
         match self.jobs.try_send(Job { id, kind, bytes }) {
             Ok(()) => {
                 self.inflight += 1;
+                self.shared.touch_activity();
+                self.ensure_workers();
                 Ok(())
             }
             Err(TrySendError::Full(_)) => Err(AssetError::QueueFull),
@@ -149,10 +184,44 @@ impl AssetPipeline {
         }
     }
 
+    /// 按需拉起工作线程：空闲态首次提交拉起 1 个线程，积压时扩容至 `max_workers`。
+    fn ensure_workers(&self) {
+        let desired = self.inflight.min(self.shared.max_workers).max(1);
+        loop {
+            let current = self.shared.active_workers.load(Ordering::Acquire);
+            if current >= desired {
+                return;
+            }
+            if self
+                .shared
+                .active_workers
+                .compare_exchange_weak(
+                    current,
+                    current + 1,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                let job_rx = self.job_rx.clone();
+                let done_tx = self.done_tx.clone();
+                let shared = Arc::clone(&self.shared);
+                if std::thread::Builder::new()
+                    .name("unbound-asset-worker".to_owned())
+                    .spawn(move || worker_loop(job_rx, done_tx, shared))
+                    .is_err()
+                {
+                    self.shared.active_workers.fetch_sub(1, Ordering::AcqRel);
+                    return;
+                }
+            }
+        }
+    }
+
     /// 排空已完成的任务结果。
     ///
     /// # Errors
-    /// 当所有工作线程均已退出时返回 [`AssetError::WorkerGone`]。
+    /// 当仍有未完成任务但所有工作线程均已退出时返回 [`AssetError::WorkerGone`]。
     pub fn poll(&mut self) -> Result<Vec<Completed>, AssetError> {
         let mut out = Vec::new();
         loop {
@@ -173,13 +242,17 @@ impl AssetPipeline {
                 }
             }
         }
+        if self.inflight == 0 {
+            let _ = self.reclaim_idle();
+        } else if self.worker_count() == 0 && !self.job_rx.is_empty() {
+            self.ensure_workers();
+        }
         Ok(out)
     }
 
     /// 阻塞直至所有未完成任务都已上报。
     ///
     /// 仅用于测试及“等待全部完成”的关闭路径：渲染循环绝不可调用此方法。
-    ///
     ///
     /// # Errors
     /// 当工作线程退出时返回 [`AssetError::WorkerGone`]。
@@ -206,6 +279,12 @@ impl AssetPipeline {
         &self.shared.ring
     }
 
+    /// 当前活跃的工作线程数量。
+    #[must_use]
+    pub fn worker_count(&self) -> usize {
+        self.shared.active_workers.load(Ordering::Acquire)
+    }
+
     /// 尚未上报结果的任务数量。
     #[must_use]
     pub const fn inflight(&self) -> usize {
@@ -218,36 +297,91 @@ impl AssetPipeline {
         &self.failures
     }
 
-    /// 将暂存环推进到下一帧。
+    /// 将暂存环推进到下一帧，并在空闲超阈值时尝试回收槽位内存。
     pub fn begin_frame(&self) {
         self.shared.ring.begin_frame();
+        let _ = self.reclaim_idle();
     }
+
+    /// 若当前无在飞任务、无活跃工作线程且空闲超过阈值，则回收暂存环槽位内存。
+    pub fn reclaim_idle(&self) -> usize {
+        if self.inflight > 0 || self.worker_count() > 0 {
+            return 0;
+        }
+        if self.shared.idle_elapsed() >= self.shared.idle_timeout {
+            self.shared.ring.reclaim()
+        } else {
+            0
+        }
+    }
+}
+
+/// 处理单个解码任务，保证解码字节仅单份持有。
+fn process_job(job: Job, done: &Sender<Completed>, shared: &Shared) -> bool {
+    let outcome = shared.decoder.decode(job.kind, &job.bytes);
+    let completed = match outcome {
+        Ok(asset) if shared.stage_in_ring => {
+            let location = shared.ring.write(&asset.bytes);
+            // 字节已写入暂存环，不再于 Completed 中保留第二份副本。
+            Completed {
+                id: job.id,
+                asset: None,
+                location: location.ok(),
+                error: location.err().map(|error| error.to_string()),
+            }
+        }
+        Ok(asset) => Completed {
+            id: job.id,
+            asset: Some(asset),
+            location: None,
+            error: None,
+        },
+        Err(error) => Completed {
+            id: job.id,
+            asset: None,
+            location: None,
+            error: Some(error.to_string()),
+        },
+    };
+    shared.touch_activity();
+    done.send(completed).is_ok()
 }
 
 /// 工作线程主循环。
 fn worker_loop(jobs: Receiver<Job>, done: Sender<Completed>, shared: Arc<Shared>) {
-    while let Ok(job) = jobs.recv() {
-        let outcome = shared.decoder.decode(job.kind, &job.bytes);
-        let completed = match outcome {
-            Ok(asset) => {
-                let location = shared.ring.write(&asset.bytes);
-                Completed {
-                    id: job.id,
-                    asset: Some(asset),
-                    location: location.ok(),
-                    error: location.err().map(|error| error.to_string()),
+    loop {
+        match jobs.recv_timeout(shared.idle_timeout) {
+            Ok(job) => {
+                if !process_job(job, &done, &shared) {
+                    shared.active_workers.fetch_sub(1, Ordering::AcqRel);
+                    return;
                 }
             }
-            Err(error) => Completed {
-                id: job.id,
-                asset: None,
-                location: None,
-                error: Some(error.to_string()),
-            },
-        };
-        if done.send(completed).is_err() {
-            // 管线已被丢弃，停止工作。
-            return;
+            Err(RecvTimeoutError::Timeout) => {
+                if let Ok(job) = jobs.try_recv() {
+                    if !process_job(job, &done, &shared) {
+                        shared.active_workers.fetch_sub(1, Ordering::AcqRel);
+                        return;
+                    }
+                    continue;
+                }
+                let prev = shared.active_workers.fetch_sub(1, Ordering::AcqRel);
+                if prev == 1 && !jobs.is_empty() {
+                    shared.active_workers.fetch_add(1, Ordering::AcqRel);
+                    continue;
+                }
+                if prev == 1
+                    && shared.active_workers.load(Ordering::Acquire) == 0
+                    && shared.idle_elapsed() >= shared.idle_timeout
+                {
+                    let _ = shared.ring.reclaim();
+                }
+                return;
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                shared.active_workers.fetch_sub(1, Ordering::AcqRel);
+                return;
+            }
         }
     }
 }
@@ -284,6 +418,8 @@ mod tests {
             slot_bytes: 64 * 1024,
             frames: 3,
             queue_capacity: 64,
+            idle_timeout: Duration::from_secs(30),
+            stage_in_ring: true,
         }
     }
 
@@ -296,6 +432,10 @@ mod tests {
         let done = pipeline.drain().unwrap();
         assert_eq!(done.len(), 1);
         assert!(done[0].is_ready());
+        assert!(
+            done[0].asset.is_none(),
+            "staged result must not duplicate bytes in Completed::asset"
+        );
         let location = done[0].location.unwrap();
         assert_eq!(
             pipeline.staging().with(location, |bytes| bytes.to_vec()),
@@ -356,6 +496,8 @@ mod tests {
                 slot_bytes: 1024,
                 frames: 2,
                 queue_capacity: 2,
+                idle_timeout: Duration::from_secs(30),
+                stage_in_ring: false,
             },
             Box::new(SlowDecoder {
                 delay: Duration::from_millis(50),
@@ -388,5 +530,76 @@ mod tests {
             .unwrap();
         let done = pipeline.drain().unwrap();
         assert_eq!(done[0].location.unwrap().slot, 1);
+    }
+
+    #[test]
+    fn zero_request_pipeline_allocates_zero_bytes_and_zero_workers() {
+        let pipeline = AssetPipeline::new(PipelineConfig::default());
+        assert_eq!(pipeline.staging().allocated_bytes(), 0);
+        assert_eq!(pipeline.worker_count(), 0);
+        pipeline.begin_frame();
+        assert_eq!(pipeline.staging().allocated_bytes(), 0);
+        assert_eq!(pipeline.worker_count(), 0);
+    }
+
+    #[test]
+    fn default_mode_holds_single_copy_in_completed_asset_only() {
+        let mut pipeline = AssetPipeline::new(PipelineConfig::default());
+        pipeline
+            .request(AssetId(42), AssetKind::Raw, b"single-copy".to_vec())
+            .unwrap();
+        let done = pipeline.drain().unwrap();
+        assert_eq!(done.len(), 1);
+        assert!(done[0].is_ready());
+        assert!(done[0].location.is_none());
+        assert_eq!(pipeline.staging().allocated_bytes(), 0);
+        let asset = done[0].asset.as_ref().unwrap();
+        assert_eq!(asset.bytes, b"single-copy");
+    }
+
+    #[test]
+    fn idle_pipeline_reclaims_workers_and_staging_slots() {
+        let mut pipeline = AssetPipeline::new(PipelineConfig {
+            workers: 2,
+            slot_bytes: 4096,
+            frames: 2,
+            queue_capacity: 16,
+            idle_timeout: Duration::from_millis(25),
+            stage_in_ring: true,
+        });
+        assert_eq!(pipeline.worker_count(), 0);
+        assert_eq!(pipeline.staging().allocated_bytes(), 0);
+
+        pipeline
+            .request(AssetId(9), AssetKind::Raw, b"ephemeral".to_vec())
+            .unwrap();
+        let done = pipeline.drain().unwrap();
+        assert!(done[0].is_ready());
+        assert!(done[0].asset.is_none());
+        assert!(done[0].location.is_some());
+        assert_eq!(pipeline.staging().allocated_bytes(), 4096);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if pipeline.worker_count() == 0 && pipeline.staging().allocated_bytes() == 0 {
+                break;
+            }
+            let _ = pipeline.reclaim_idle();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(pipeline.worker_count(), 0);
+        assert_eq!(pipeline.staging().allocated_bytes(), 0);
+
+        // 回收后再次提交请求可重新拉起工作线程并按需分配槽位。
+        pipeline
+            .request(AssetId(10), AssetKind::Raw, b"respawn".to_vec())
+            .unwrap();
+        let done = pipeline.drain().unwrap();
+        assert!(done[0].is_ready());
+        let location = done[0].location.unwrap();
+        assert_eq!(
+            pipeline.staging().with(location, |bytes| bytes.to_vec()),
+            Some(b"respawn".to_vec())
+        );
     }
 }

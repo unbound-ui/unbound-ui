@@ -80,13 +80,15 @@ pub struct StagingRing {
 }
 
 impl StagingRing {
-    /// 创建一个包含 `frames` 个槽位、每个槽位 `slot_bytes` 字节的暂存环。
+    /// 创建一个逻辑容量为 `frames` 个槽位、每个槽位 `slot_bytes` 字节的懒初始化暂存环。
+    ///
+    /// 构造时不预分配任何槽位内存，首次写入时才按需分配目标槽位。
     #[must_use]
     pub fn new(slot_bytes: usize, frames: usize) -> Self {
         let frames = frames.max(1);
         Self {
             inner: Mutex::new(Inner {
-                slots: vec![vec![0u8; slot_bytes]; frames],
+                slots: Vec::new(),
                 active: 0,
                 cursor: 0,
                 frame: 0,
@@ -106,6 +108,23 @@ impl StagingRing {
     #[must_use]
     pub const fn frame_count(&self) -> usize {
         self.frames
+    }
+
+    /// 当前物理已分配的槽位字节总数（按各槽位实际堆容量求和）。
+    #[must_use]
+    pub fn allocated_bytes(&self) -> usize {
+        let inner = self.lock();
+        inner.slots.iter().map(Vec::capacity).sum()
+    }
+
+    /// 释放全部槽位物理内存并重置写入游标，返回释放前的已分配字节数。
+    pub fn reclaim(&self) -> usize {
+        let mut inner = self.lock();
+        let freed = inner.slots.iter().map(Vec::capacity).sum();
+        inner.slots.clear();
+        inner.slots.shrink_to_fit();
+        inner.cursor = 0;
+        freed
     }
 
     /// 推进到下一帧并重置写入游标。
@@ -134,22 +153,31 @@ impl StagingRing {
 
     /// 向当前活跃槽位追加数据。
     ///
+    /// 首次写入时会按需初始化槽位表并仅为当前目标槽位分配物理内存。
+    ///
     /// # Errors
     /// 当槽位空间不足时返回 [`StagingError::SlotFull`]。
     /// 由调用方决定处理策略：丢弃资产优于阻塞渲染帧。
     ///
     pub fn write(&self, bytes: &[u8]) -> Result<StagingRef, StagingError> {
         let mut inner = self.lock();
-        if bytes.len() > self.slot_bytes.saturating_sub(inner.cursor) {
+        let available = self.slot_bytes.saturating_sub(inner.cursor);
+        if bytes.len() > available {
             return Err(StagingError::SlotFull {
                 requested: bytes.len(),
-                available: self.slot_bytes.saturating_sub(inner.cursor),
+                available,
             });
         }
         let slot = inner.active;
         let offset = inner.cursor;
+        if inner.slots.is_empty() {
+            inner.slots.resize_with(self.frames, Vec::new);
+        }
         {
             let buffer = &mut inner.slots[slot];
+            if buffer.len() < self.slot_bytes {
+                buffer.resize(self.slot_bytes, 0u8);
+            }
             buffer[offset..offset + bytes.len()].copy_from_slice(bytes);
         }
         inner.cursor += bytes.len();
@@ -168,7 +196,8 @@ impl StagingRing {
     pub fn with<R>(&self, reference: StagingRef, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
         let inner = self.lock();
         let buffer = inner.slots.get(reference.slot)?;
-        let slice = buffer.get(reference.offset..reference.offset + reference.size)?;
+        let end = reference.offset.checked_add(reference.size)?;
+        let slice = buffer.get(reference.offset..end)?;
         Some(f(slice))
     }
 
@@ -264,5 +293,33 @@ mod tests {
             handle.join().unwrap();
         }
         assert!(ring.available() <= 4096);
+    }
+
+    #[test]
+    fn lazy_init_allocates_zero_bytes_until_first_write() {
+        let ring = StagingRing::new(4096, 3);
+        assert_eq!(ring.allocated_bytes(), 0);
+        ring.begin_frame();
+        assert_eq!(ring.allocated_bytes(), 0);
+        ring.write(b"hi").unwrap();
+        // 仅当前活跃槽位按需分配，其余槽位保持 0 字节。
+        assert_eq!(ring.allocated_bytes(), 4096);
+    }
+
+    #[test]
+    fn reclaim_frees_allocated_slots_and_allows_reuse() {
+        let ring = StagingRing::new(1024, 3);
+        let first = ring.write(b"payload").unwrap();
+        assert_eq!(ring.allocated_bytes(), 1024);
+        let freed = ring.reclaim();
+        assert_eq!(freed, 1024);
+        assert_eq!(ring.allocated_bytes(), 0);
+        assert!(ring.with(first, |bytes| bytes.to_vec()).is_none());
+        let second = ring.write(b"again").unwrap();
+        assert_eq!(ring.allocated_bytes(), 1024);
+        assert_eq!(
+            ring.with(second, |bytes| bytes.to_vec()),
+            Some(b"again".to_vec())
+        );
     }
 }
