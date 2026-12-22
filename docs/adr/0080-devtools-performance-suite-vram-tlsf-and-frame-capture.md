@@ -72,3 +72,9 @@
 - **约束**：
   - 语义级单帧渲染解剖不提供逐片元着色器反汇编或 GPU 寄存器级调试；涉及底层驱动或自定义 3D 着色器微调时仍应配合外部 RenderDoc 使用。
   - `FrameCaptureSnapshot` 图元明细与 `RecordingSession` 帧样本均设有硬上限（默认 `2048` 图元与 `7200` 帧），超限时按截断策略保护内存不被诊断工具自身撑爆。
+
+## 2026-12-22 修订注记（轻量块式子分配器与多窗口 `VramBudgetSummary` 口径，#2727）
+
+1. **轻量块式显存子分配器（`SubAllocator`）**：`unbound-gpu` 对小到中型 `Buffer`、托管 `external_texture` 及单实例共享 `DepthAttachment` 引入按 `(memory_type_index, device_address, resource_class)` 分桶的块式子分配器（初始块 `4 MiB`，按需倍增至 `16 MiB`），全空闲块自动归还驱动 `free_memory`，消除逐资源 `vkAllocateMemory` 带来的 WDDM 页对齐放大。
+2. **`VramBudgetSummary::uncategorized_delta_bytes` 口径修正**：改为扣除 `tracked_total_bytes + pipeline_internal_bytes`（`compute_uncategorized_delta_bytes`），避免宿主自身深度、排序与补丁等管线内部缓冲被误计为驱动未分类差值。
+3. **同 `VkDevice` 多窗口账本聚合**：通过 `aggregate_vram_inventory_snapshots` 与 `Renderer::vram_inventory_snapshot_aggregated` 汇总同一 `Arc<Gpu>` 下多窗口（如宿主主窗 + DevTools 独立窗口）的显存账本与交换链估算，对共享 `Arc<AtlasSet>` 按指针去重且仅取单次设备级 `driver_usage_bytes` / `driver_budget_bytes`。
