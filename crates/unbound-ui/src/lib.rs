@@ -44,11 +44,12 @@ pub mod app {
         SplashTickResult, StartupHandle, WakeHandle,
     };
     pub use unbound_app::{
-        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, LayoutQuery,
-        LoadingGateState, LoadingPlaceholder, LoadingTierPolicy, MotionPolicy, PageTransitionFrame,
-        PageTransitionState, PersistedUiStateSnapshot, PopupSizeStore, PromptDecisionRegistry,
-        PromptDecisionStore, Propagation, ReorderLayoutStore, ScrollViewConfig, SemanticRegion,
-        SkeletonDesc, TextHitSpan, TransitionMode, ViewBuilder, ViewContext,
+        AppContext, AppEvent, AppRuntime, Application, DagTableRowInput, DagTableSpec, DirtyFlags,
+        EventOutcome, InlineBadgeStripSpec, LayoutQuery, LoadingGateState, LoadingPlaceholder,
+        LoadingTierPolicy, MotionPolicy, PageTransitionFrame, PageTransitionState,
+        PersistedUiStateSnapshot, PopupSizeStore, PromptDecisionRegistry, PromptDecisionStore,
+        Propagation, ReorderLayoutStore, ScrollViewConfig, SemanticRegion, SkeletonDesc,
+        TextHitSpan, TransitionMode, ViewBuilder, ViewContext,
     };
     pub use unbound_app::{
         CompareColorMap, CompareDiffBinding, CompareDiffOp, CompareDiffParams, CompareMode,

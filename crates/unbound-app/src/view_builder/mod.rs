@@ -344,6 +344,16 @@ pub(crate) struct TreeViewScrollSync {
     pub(crate) truncated_row_labels: FxHashSet<u64>,
 }
 
+/// 单滚动宿主虚拟化 DAG 泳道表格的滚轮同步水位。
+///
+/// 仅在滚轮/滚动条相对上次同步发生增量变化时才同步到 [`unbound_widgets::DagTableState`]，
+/// 防止每帧用旧滚轮值覆盖调用方通过 `scroll_by_f64` / `jump_to_offset_f64` 设置的程序化滚动。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DagTableScrollSync {
+    /// 上次同步完成时 `ScrollState.offset().y` 的快照值。
+    pub(crate) last_wheel_y: f32,
+}
+
 /// 声明式视图放置在布局树中的控件。
 ///
 /// 控件在第二遍发射，待布局引擎解析出其矩形后再绘制；
@@ -1332,6 +1342,101 @@ pub struct TreeViewSpec {
     pub subtree_transition_settle_revision: u64,
 }
 
+/// [`ViewBuilder::dag_table`] 单行渲染输入（携带预计算拓扑布局、强调级别、文本列与可选行内徽标条）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct DagTableRowInput {
+    /// 列表中的绝对行索引。
+    pub index: usize,
+    /// 来自 `unbound-dag-layout` 的预计算行级泳道布局。
+    pub layout: unbound_widgets::DagRowLayout,
+    /// 行级文本视觉强调级别。
+    pub emphasis: unbound_widgets::RowEmphasis,
+    /// 按 [`unbound_widgets::DagTableDesc::data_columns`] 顺序排列的单元格文本。
+    ///
+    /// 默认启用 [`TextOverflow::Ellipsis`] 省略裁剪，且 A11y 语义树保留完整原文。
+    pub cells: Vec<String>,
+    /// 可选行内多徽标条（默认挂载于 `badge_column` 数据列左侧；无溢出时纯装饰穿透不拦断父行交互）。
+    pub badges: Vec<unbound_widgets::InlineBadgeItem>,
+    /// 挂载 `badges` 的目标数据列索引（默认 `0`）。
+    pub badge_column: usize,
+    /// 文本列溢出裁剪模式（默认 [`TextOverflow::Ellipsis`]）。
+    pub text_overflow: TextOverflow,
+}
+
+impl DagTableRowInput {
+    /// 构造默认配置的行输入（`Normal` 强调、`Ellipsis` 默认省略、无行内徽标）。
+    #[must_use]
+    pub fn new(index: usize, layout: unbound_widgets::DagRowLayout, cells: Vec<String>) -> Self {
+        Self {
+            index,
+            layout,
+            emphasis: unbound_widgets::RowEmphasis::Normal,
+            cells,
+            badges: Vec::new(),
+            badge_column: 0,
+            text_overflow: TextOverflow::Ellipsis,
+        }
+    }
+
+    /// 设置行级文本强调级别。
+    #[must_use]
+    pub const fn with_emphasis(mut self, emphasis: unbound_widgets::RowEmphasis) -> Self {
+        self.emphasis = emphasis;
+        self
+    }
+
+    /// 设置挂载于主数据列左侧的行内多徽标条。
+    #[must_use]
+    pub fn with_badges(mut self, badges: Vec<unbound_widgets::InlineBadgeItem>) -> Self {
+        self.badges = badges;
+        self
+    }
+
+    /// 设置行内徽标条所在的数据列索引（默认为 `0`）。
+    #[must_use]
+    pub const fn with_badge_column(mut self, column: usize) -> Self {
+        self.badge_column = column;
+        self
+    }
+
+    /// 显式覆盖该行文本列溢出模式（默认为 [`TextOverflow::Ellipsis`]）。
+    #[must_use]
+    pub const fn with_text_overflow(mut self, overflow: TextOverflow) -> Self {
+        self.text_overflow = overflow;
+        self
+    }
+}
+
+/// 单滚动宿主虚拟化 DAG 泳道表格的装箱规格载荷（压缩 `WidgetSpec` 枚举体积）。
+#[derive(Clone, Debug)]
+pub struct DagTableSpec {
+    /// 泳道表格描述符（含显式 `ScrollPersistence`、固定表头、数据列与密度）。
+    pub desc: unbound_widgets::DagTableDesc,
+    /// 表格当前交互状态快照。
+    pub state: unbound_widgets::DagTableState,
+    /// 列表总行数。
+    pub total_rows: usize,
+    /// 活跃最大泳道数。
+    pub max_lanes: u16,
+    /// 当前帧可见行输入列表。
+    pub rows: Vec<DagTableRowInput>,
+    /// 数据列文本字号（逻辑像素，默认 `13.0`）。
+    pub font_size: f32,
+    /// 单元格水平内边距（逻辑像素，默认 `8.0`）。
+    pub cell_padding_x: f32,
+    /// 行内徽标条占目标数据列宽度的最大比例（默认与上限均为 `0.45`）。
+    pub badge_max_column_ratio: f32,
+}
+
+/// 行内多徽标溢出折叠条的装箱规格载荷（压缩 `WidgetSpec` 枚举体积）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineBadgeStripSpec {
+    /// 行内多徽标折叠条描述符。
+    pub desc: unbound_widgets::InlineBadgeStripDesc,
+    /// 徽标字号（逻辑像素，默认 `unbound_widgets::badge::BADGE_FONT_SIZE`）。
+    pub font_size: f32,
+}
+
 /// 可拖拽调宽与列尾过滤表头的装箱规格载荷（压缩 `WidgetSpec` 枚举体积）。
 #[derive(Clone, Debug)]
 pub struct ColumnHeaderBarSpec {
@@ -1624,6 +1729,10 @@ pub enum WidgetSpec {
     SettingsPreviewCard(unbound_widgets::SettingsPreviewCardDesc),
     /// 虚拟树形视图（装箱以压缩 `PendingWidget` 体积）。
     TreeView(Box<TreeViewSpec>),
+    /// 单滚动宿主虚拟化 DAG 泳道表格（装箱以压缩 `PendingWidget` 体积）。
+    DagTable(Box<DagTableSpec>),
+    /// 行内多徽标溢出折叠条（装箱以压缩 `PendingWidget` 体积）。
+    InlineBadgeStrip(Box<InlineBadgeStripSpec>),
     /// 通用可拖拽调宽与列尾过滤表头控件（装箱以压缩 `PendingWidget` 体积）。
     ColumnHeaderBar(Box<ColumnHeaderBarSpec>),
     /// 缩略导航小地图。
@@ -2186,6 +2295,10 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 使用显式描述符声明布局容器（若配置了背景填充、边框或阴影，将自动按树深度发射表面图元）。
+    ///
+    /// 若在调用本方法前已为同一有效键调用过 [`Self::bind_action`] 且未显式声明
+    /// `NodeFlags::POINTER_THROUGH`，容器会自动提升为可交互命中（显式光标优先，缺省
+    /// `CursorKind::Pointer`）。显式 `NodeFlags::POINTER_THROUGH` 优先级高于自动提升。
     #[track_caller]
     #[inline]
     pub fn container(
@@ -2311,10 +2424,12 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
-    /// 声明式徽章快捷方式。
+    /// 声明式徽章快捷方式（纯装饰性，显式携带 `NodeFlags::POINTER_THROUGH` 以免拦断父行 hover 与点击）。
     #[track_caller]
     pub fn badge(&mut self, key: u64, desc: BadgeDesc) -> NodeId {
-        self.add(key, desc)
+        let mut node_desc = RawNodeDesc::container().flags(NodeFlags::POINTER_THROUGH);
+        node_desc.flex_shrink = 0.0;
+        self.add_with_layout(key, node_desc, desc)
     }
 
     /// 声明式分割线快捷方式。

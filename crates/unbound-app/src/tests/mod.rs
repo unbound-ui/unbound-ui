@@ -8657,6 +8657,126 @@ fn text_elided_shrinks_and_ellipsizes_while_text_inline_stays_fixed() {
 }
 
 #[test]
+fn text_inline_clip_culls_offscreen_glyphs_and_elided_preserves_a11y() {
+    const LONG_LABEL: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz";
+    const CLIP_KEY: u64 = 0x7E11;
+    const ELIDED_KEY: u64 = 0x7E12;
+    const COLORED_ELIDED_KEY: u64 = 0x7E13;
+
+    struct ClipAndElideApp;
+    impl Application for ClipAndElideApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.column(ui_key!("clip_elide_root"), |col| {
+                let narrow_row = RawNodeDesc::container()
+                    .row()
+                    .width(Dim::px(80.0))
+                    .height(Dim::px(28.0))
+                    .flags(unbound_abi::NodeFlags::CLIP);
+                col.container(ui_key!("row_clip_cull"), narrow_row, |row| {
+                    row.text_inline(
+                        CLIP_KEY,
+                        LONG_LABEL,
+                        TextStyle::sized(13.0),
+                        unbound_theme::Token::TEXT_PRIMARY,
+                    );
+                });
+                col.container(ui_key!("row_elided_api"), narrow_row, |row| {
+                    row.text_elided(
+                        ELIDED_KEY,
+                        LONG_LABEL,
+                        TextStyle::sized(13.0),
+                        unbound_theme::Token::TEXT_PRIMARY,
+                    );
+                });
+                col.container(ui_key!("row_colored_elided_api"), narrow_row, |row| {
+                    row.text_colored_elided(
+                        COLORED_ELIDED_KEY,
+                        LONG_LABEL,
+                        TextStyle::sized(13.0),
+                        unbound_theme::Token::TEXT_SECONDARY,
+                    );
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ClipAndElideApp, Vec2::new(600.0, 240.0));
+    let _ = rt.frame(0.016);
+
+    let full_char_count = LONG_LABEL.chars().count();
+    let clip_span = rt
+        .collector
+        .node_spans
+        .get(&CLIP_KEY)
+        .copied()
+        .expect("clip text node span must exist");
+    let clip_glyph_count = (clip_span.0..clip_span.1)
+        .filter(|&i| {
+            matches!(
+                rt.collector.primitives[i as usize].prim_type(),
+                unbound_gpu::PrimType::Glyph | unbound_gpu::PrimType::GlyphColor
+            )
+        })
+        .count();
+    assert!(
+        clip_glyph_count > 0 && clip_glyph_count < full_char_count,
+        "Clip mode in narrow 80px container must cull offscreen glyphs: got {clip_glyph_count} / {full_char_count}"
+    );
+    let clip_a11y = rt
+        .collector
+        .semantics
+        .get(CLIP_KEY)
+        .expect("clip text a11y node must exist");
+    assert_eq!(clip_a11y.label, LONG_LABEL);
+
+    for (key, name) in [
+        (ELIDED_KEY, "text_elided"),
+        (COLORED_ELIDED_KEY, "text_colored_elided"),
+    ] {
+        let span = rt
+            .collector
+            .node_spans
+            .get(&key)
+            .copied()
+            .expect("elided text node span must exist");
+        let glyph_count = (span.0..span.1)
+            .filter(|&i| {
+                matches!(
+                    rt.collector.primitives[i as usize].prim_type(),
+                    unbound_gpu::PrimType::Glyph | unbound_gpu::PrimType::GlyphColor
+                )
+            })
+            .count();
+        assert!(
+            glyph_count > 0 && glyph_count < full_char_count,
+            "{name} in narrow 80px container must emit ellipsized glyphs fewer than {full_char_count}, got {glyph_count}"
+        );
+        let a11y = rt
+            .collector
+            .semantics
+            .get(key)
+            .expect("elided text a11y node must exist");
+        assert_eq!(
+            a11y.label, LONG_LABEL,
+            "{name} must preserve full original text in A11y tree"
+        );
+    }
+}
+
+#[test]
 fn title_bar_slot_gap_absorbs_drag_while_blank_area_and_buttons_work() {
     const BTN_A: u64 = 0x7A01;
     const BTN_B: u64 = 0x7A02;

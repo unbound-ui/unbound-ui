@@ -323,6 +323,7 @@ impl<A: Application> AppRuntime<A> {
             semantic_regions: Vec::new(),
             form_bindings: FormBindingStore::new(),
             bound_action_keys: FxHashSet::default(),
+            unhit_bound_action_keys: Vec::new(),
             registered_selects: Vec::new(),
             active_select_popups: Vec::new(),
             pending_select_commits: FxHashMap::default(),
