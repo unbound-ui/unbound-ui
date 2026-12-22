@@ -3209,8 +3209,7 @@ mod tests {
                 ..ShapedText::default()
             })
         };
-        let single_bytes =
-            TextCacheValue::Shaped(entry(16)).estimated_bytes();
+        let single_bytes = TextCacheValue::Shaped(entry(16)).estimated_bytes();
         let budget = single_bytes * 3;
         let mut cache = TextCache::new(budget);
 

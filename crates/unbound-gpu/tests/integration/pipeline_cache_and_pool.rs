@@ -320,10 +320,10 @@ fn dynamic_buffer_pool_starts_lightweight_and_grows_across_in_flight_frames_with
             ..SceneUpload::default()
         })
         .expect("render small frame");
-    assert_eq!(renderer.capacity_primitives(), 65_536);
+    assert_eq!(renderer.capacity_primitives(), 32_768);
     assert_eq!(renderer.pool_capacity_bytes(), 8 << 20);
 
-    // 第 2 帧：提交 70,000 个图元（超出 64K 初始排序缓冲容量，约 4.48 MiB 图元），
+    // 第 2 帧：提交 70,000 个图元（超出 32K 初始排序缓冲容量，约 4.48 MiB 图元），
     // 触发排序/索引缓冲组倍增扩容至 128K，同时将旧缓冲推入延迟销毁队列。
     let large_count = 70_000usize;
     let large_prims: Vec<GpuPrimitiveInstance> = (0..large_count)

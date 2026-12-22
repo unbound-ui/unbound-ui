@@ -781,7 +781,8 @@ fn merge_font_dirs_into_db(
                 stack.push(path);
                 continue;
             }
-            let is_regular_or_file_link = file_type.is_file() || (file_type.is_symlink() && path.is_file());
+            let is_regular_or_file_link =
+                file_type.is_file() || (file_type.is_symlink() && path.is_file());
             if !is_regular_or_file_link || !is_font_file(&path) {
                 continue;
             }
@@ -803,14 +804,17 @@ fn merge_font_dirs_into_db(
     (discovered_any_font_file, loaded_count)
 }
 
+type PendingFontBinaries = Vec<Arc<dyn AsRef<[u8]> + Sync + Send>>;
+type PendingFontSources = (Vec<PathBuf>, PendingFontBinaries);
+
 /// 从兜底扫描得到的临时 `fontdb::Database` 中按值提取待追加字体源，
 /// 在返回前立即释放临时数据库，确保合并加载阶段绝不同时常驻两份完整 `fontdb::Database`。
 fn extract_pending_font_sources(
     scanned: fontdb::Database,
     seen_paths: &mut FxHashSet<String>,
-) -> (Vec<PathBuf>, Vec<Arc<dyn AsRef<[u8]> + Sync + Send>>) {
+) -> PendingFontSources {
     let mut pending_files: Vec<PathBuf> = Vec::new();
-    let mut pending_binaries: Vec<Arc<dyn AsRef<[u8]> + Sync + Send>> = Vec::new();
+    let mut pending_binaries: PendingFontBinaries = Vec::new();
     let mut seen_binaries: FxHashSet<usize> = FxHashSet::default();
 
     for face in scanned.faces() {
@@ -1044,10 +1048,8 @@ mod tests {
             .faces()
             .map(|f| (f.id, f.post_script_name.clone()))
             .collect();
-        let mut seen_paths: FxHashSet<String> = core_paths
-            .iter()
-            .map(|p| normalize_path_key(p))
-            .collect();
+        let mut seen_paths: FxHashSet<String> =
+            core_paths.iter().map(|p| normalize_path_key(p)).collect();
         let initial_faces = base_db.faces().count();
 
         // 仅传入核心字体所在目录并再次合并：已加载路径应全部跳过，不重复追加。
@@ -1076,10 +1078,8 @@ mod tests {
     #[test]
     fn extract_pending_font_sources_deduplicates_paths_and_releases_temp_db() {
         let (core_db, core_paths) = load_core_ui_fonts();
-        let mut seen_paths: FxHashSet<String> = core_paths
-            .iter()
-            .map(|p| normalize_path_key(p))
-            .collect();
+        let mut seen_paths: FxHashSet<String> =
+            core_paths.iter().map(|p| normalize_path_key(p)).collect();
 
         // 按值传入临时数据库，函数返回前即完成释放，不会与合并写入阶段重叠常驻。
         let (pending_files, pending_binaries) =

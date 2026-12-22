@@ -91,11 +91,7 @@ pub const fn uv_rect_for_page_size(
 
 /// 当图集页保持左上角纹素坐标不变并从 `old_size` 扩容至 `new_size` 时，按比例重映射 UV 区域。
 #[must_use]
-pub const fn remap_uv_rect_for_page_resize(
-    uv: [f32; 4],
-    old_size: u32,
-    new_size: u32,
-) -> [f32; 4] {
+pub const fn remap_uv_rect_for_page_resize(uv: [f32; 4], old_size: u32, new_size: u32) -> [f32; 4] {
     if old_size == 0 || new_size == 0 || old_size == new_size {
         return uv;
     }
@@ -483,7 +479,12 @@ impl AtlasPage {
     }
 
     /// 创建一张指定边长（`size × size`）的独立 2D 图集页并通过单次命令完成清零初始化。
-    fn new(gpu: &Gpu, kind: AtlasKind, readback_enabled: bool, size: u32) -> Result<Self, GpuError> {
+    fn new(
+        gpu: &Gpu,
+        kind: AtlasKind,
+        readback_enabled: bool,
+        size: u32,
+    ) -> Result<Self, GpuError> {
         let mut page = Self::new_uninitialized(gpu, kind, readback_enabled, size)?;
         let cmd = match gpu.begin_single_time() {
             Ok(cmd) => cmd,
@@ -1973,12 +1974,7 @@ impl AtlasSet {
                     // SAFETY: 旧页含有 `TRANSFER_SRC` 且新页刚创建完成，均在围栏退役前保持存活。
                     unsafe {
                         AtlasPage::record_copy_preserve(
-                            gpu,
-                            cmd,
-                            old.image,
-                            old.layout,
-                            old.size,
-                            new_image,
+                            gpu, cmd, old.image, old.layout, old.size, new_image,
                         );
                     }
                 }
@@ -2436,9 +2432,11 @@ impl AtlasSet {
             let defer_frame = state.last_frame.saturating_add(1);
             let defer_in_flight = state.last_frames_in_flight.max(1);
             for old in retired_pages {
-                state
-                    .deferred_pages
-                    .defer_current_frame_submission(defer_frame, defer_in_flight, old);
+                state.deferred_pages.defer_current_frame_submission(
+                    defer_frame,
+                    defer_in_flight,
+                    old,
+                );
             }
         }
 
@@ -3057,7 +3055,9 @@ mod tests {
         assert!(atlas_page_usage(true).contains(vk::ImageUsageFlags::TRANSFER_SRC));
         assert!(atlas_page_usage_for_size(512, false).contains(vk::ImageUsageFlags::TRANSFER_SRC));
         assert!(atlas_page_usage_for_size(1024, false).contains(vk::ImageUsageFlags::TRANSFER_SRC));
-        assert!(!atlas_page_usage_for_size(2048, false).contains(vk::ImageUsageFlags::TRANSFER_SRC));
+        assert!(
+            !atlas_page_usage_for_size(2048, false).contains(vk::ImageUsageFlags::TRANSFER_SRC)
+        );
         assert!(atlas_page_usage_for_size(2048, true).contains(vk::ImageUsageFlags::TRANSFER_SRC));
 
         let _guard = crate::device::gpu_test_guard();
@@ -3158,19 +3158,16 @@ mod tests {
     #[test]
     fn uv_helpers_track_page_resize_and_stay_pixel_aligned() {
         let uv_512 = uv_rect_for_page_size(32, 64, 16, 16, 512);
-        assert_eq!(uv_512, [32.0 / 512.0, 64.0 / 512.0, 48.0 / 512.0, 80.0 / 512.0]);
+        assert_eq!(
+            uv_512,
+            [32.0 / 512.0, 64.0 / 512.0, 48.0 / 512.0, 80.0 / 512.0]
+        );
 
         let uv_1024 = remap_uv_rect_for_page_resize(uv_512, 512, 1024);
-        assert_eq!(
-            uv_1024,
-            uv_rect_for_page_size(32, 64, 16, 16, 1024)
-        );
+        assert_eq!(uv_1024, uv_rect_for_page_size(32, 64, 16, 16, 1024));
 
         let uv_2048 = remap_uv_rect_for_page_resize(uv_1024, 1024, 2048);
-        assert_eq!(
-            uv_2048,
-            uv_rect_for_page_size(32, 64, 16, 16, 2048)
-        );
+        assert_eq!(uv_2048, uv_rect_for_page_size(32, 64, 16, 16, 2048));
     }
 
     #[test]

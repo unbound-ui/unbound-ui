@@ -1352,10 +1352,7 @@ mod tests {
             .expect("first 500x500 icon fits on 512 page");
         assert_eq!(s0.layer, ICON_R8_BASE_LAYER);
         assert_eq!(atlas.page_size_r8(ICON_R8_BASE_LAYER), Some(512));
-        assert_eq!(
-            s0.uv_rect,
-            icon_uv_rect_for_page_size(1, 1, 500, 500, 512)
-        );
+        assert_eq!(s0.uv_rect, icon_uv_rect_for_page_size(1, 1, 500, 500, 512));
 
         // 2. 插入第二个 500x500 图标：同页扩容 512 -> 1024，并同步重算 k0 的 UV。
         let k1 = IconCacheKey {
@@ -1414,10 +1411,7 @@ mod tests {
             .get_or_insert_rgba8(k, || Some(make_solid_rgba_padded(16, 16, [1, 2, 3, 255])))
             .expect("insert rgba icon");
         assert_eq!(atlas.page_size_rgba8(s.layer), Some(512));
-        assert_eq!(
-            s.uv_rect,
-            icon_uv_rect_for_page_size(1, 1, 16, 16, 512)
-        );
+        assert_eq!(s.uv_rect, icon_uv_rect_for_page_size(1, 1, 16, 16, 512));
 
         assert!(atlas.sync_page_size(IconAtlasFormat::Rgba8, s.layer, 1024));
         assert_eq!(atlas.page_size_rgba8(s.layer), Some(1024));

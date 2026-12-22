@@ -361,8 +361,8 @@ impl FrameBufferSlices {
 /// 深度快照时追加 `TRANSFER_SRC`（ADR-0083 / ADR-0116 按需修订）。
 #[must_use]
 const fn depth_attachment_usage(supports_transfer_src: bool) -> vk::ImageUsageFlags {
-    let mut usage =
-        vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT.as_raw() | vk::ImageUsageFlags::TRANSFER_DST.as_raw();
+    let mut usage = vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT.as_raw()
+        | vk::ImageUsageFlags::TRANSFER_DST.as_raw();
     if supports_transfer_src {
         usage |= vk::ImageUsageFlags::TRANSFER_SRC.as_raw();
     }
@@ -2392,8 +2392,12 @@ impl Renderer {
             return Ok(());
         }
 
-        let new_depth =
-            DepthAttachment::new(&self.gpu, bucket_w, bucket_h, self.depth.supports_transfer_src)?;
+        let new_depth = DepthAttachment::new(
+            &self.gpu,
+            bucket_w,
+            bucket_h,
+            self.depth.supports_transfer_src,
+        )?;
         let frames_in_flight = self.frames.len().max(1) as u32;
         let old_depth = core::mem::replace(&mut self.depth, new_depth);
         self.deferred_depth_destroys
@@ -14820,7 +14824,10 @@ mod tests {
         assert_eq!(cfg.pool_capacity, 2 << 20);
         assert_eq!(cfg.ring_capacity, 1 << 20);
         assert_eq!(INITIAL_CAPACITY_PRIMITIVES, 32_768);
-        assert_eq!((cfg.pool_capacity / 64), u64::from(INITIAL_CAPACITY_PRIMITIVES));
+        assert_eq!(
+            (cfg.pool_capacity / 64),
+            u64::from(INITIAL_CAPACITY_PRIMITIVES)
+        );
 
         let default_usage = depth_attachment_usage(false);
         assert!(default_usage.contains(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT));

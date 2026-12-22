@@ -76,8 +76,8 @@ pub use settings::{
 };
 pub use shaping::{
     DEFAULT_TEXT_CACHE_BUDGET_BYTES, PositionedGlyph, ShapedText, SpanColor, SymbolFontPolicy,
-    TextCache, TextCacheStats, TextEngine, TextLine, TextSpan, TextStyle,
-    WINDOWS_SYMBOL_FALLBACKS, WrappedText, cjk_family_for_locale,
+    TextCache, TextCacheStats, TextEngine, TextLine, TextSpan, TextStyle, WINDOWS_SYMBOL_FALLBACKS,
+    WrappedText, cjk_family_for_locale,
 };
 pub use shared_font_db::{
     FontLoadState, FontSyncOutcome, SharedFontDb, SharedFontStats, global_shared_font_db,
