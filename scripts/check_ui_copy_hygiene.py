@@ -8,11 +8,14 @@ Scans showcase UI pages, built-in i18n/module descriptor files, and TOML locale 
 - `crates/unbound-settings/src/module.rs`
 - `crates/unbound-settings-core/src/i18n.rs`
 - `crates/unbound-settings-core/src/schema_i18n.rs`
+- `crates/unbound-settings-core/src/maintenance.rs`
 - `crates/unbound-welcome/src/i18n.rs`
 - `crates/unbound-widgets/src/i18n.rs`
 - `crates/unbound-app/src/i18n.rs`
 - `crates/unbound-devtools/src/i18n.rs`
-- `crates/{unbound-settings,unbound-settings-core,unbound-welcome,unbound-widgets,unbound-devtools}/locales/**/*.toml`
+- `crates/unbound-updater-ui/src/i18n.rs`
+- `crates/{unbound-settings,unbound-settings-core,unbound-welcome,unbound-widgets,unbound-devtools,unbound-updater-ui,unbound-app}/locales/**/*.toml`
+  (includes `crates/unbound-widgets/locales/title_bar_actions_labels/**/*.toml`)
 
 Structural exclusions:
 - Comments (`//`, `/* */`, `#` in TOML) and `#[cfg(test)]` blocks.
@@ -40,17 +43,22 @@ SCAN_FILES: tuple[str, ...] = (
     "crates/unbound-settings/src/module.rs",
     "crates/unbound-settings-core/src/i18n.rs",
     "crates/unbound-settings-core/src/schema_i18n.rs",
+    "crates/unbound-settings-core/src/maintenance.rs",
     "crates/unbound-welcome/src/i18n.rs",
     "crates/unbound-widgets/src/i18n.rs",
     "crates/unbound-app/src/i18n.rs",
     "crates/unbound-devtools/src/i18n.rs",
+    "crates/unbound-updater-ui/src/i18n.rs",
 )
 LOCALE_DIRS: tuple[str, ...] = (
     "crates/unbound-settings/locales",
     "crates/unbound-settings-core/locales",
     "crates/unbound-welcome/locales",
     "crates/unbound-widgets/locales",
+    "crates/unbound-widgets/locales/title_bar_actions_labels",
     "crates/unbound-devtools/locales",
+    "crates/unbound-updater-ui/locales",
+    "crates/unbound-app/locales",
 )
 
 EXCLUDED_FILES: frozenset[str] = frozenset(
