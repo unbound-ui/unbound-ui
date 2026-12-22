@@ -162,11 +162,11 @@ fn test_runtime_action_dispatch_and_extraction() {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HitPromoAction {
-    AutoRow,
-    CustomCursorRow,
-    PointerThroughRow,
-    BadgeParentRow,
-    WrongOrderRow,
+    Auto,
+    CustomCursor,
+    PointerThrough,
+    BadgeParent,
+    WrongOrder,
 }
 
 #[derive(Default)]
@@ -202,7 +202,7 @@ impl Application for HitPromoApp {
             0 => {
                 // 模式 0：无 fill 且无 INTERACTIVE 的容器在先 bind_action 后自动提升为交互命中，
                 // 缺省使用 CursorKind::Pointer，显式声明的光标必须原样保留。
-                ui.bind_action(10_001_u64, HitPromoAction::AutoRow);
+                ui.bind_action(10_001_u64, HitPromoAction::Auto);
                 ui.container(
                     10_001,
                     RawNodeDesc::container()
@@ -211,7 +211,7 @@ impl Application for HitPromoApp {
                     |_| {},
                 );
 
-                ui.bind_action(10_002_u64, HitPromoAction::CustomCursorRow);
+                ui.bind_action(10_002_u64, HitPromoAction::CustomCursor);
                 ui.container(
                     10_002,
                     RawNodeDesc::container()
@@ -230,7 +230,7 @@ impl Application for HitPromoApp {
                         .bounds(0.0, 0.0, 400.0, 200.0)
                         .flags(NodeFlags::INTERACTIVE),
                     |stage| {
-                        stage.bind_action(20_002_u64, HitPromoAction::PointerThroughRow);
+                        stage.bind_action(20_002_u64, HitPromoAction::PointerThrough);
                         stage.container(
                             20_002,
                             RawNodeDesc::container()
@@ -245,7 +245,7 @@ impl Application for HitPromoApp {
             }
             2 => {
                 // 模式 2：装饰性 badge 覆盖在交互行上时，指针事件必须穿透至父行。
-                ui.bind_action(30_001_u64, HitPromoAction::BadgeParentRow);
+                ui.bind_action(30_001_u64, HitPromoAction::BadgeParent);
                 ui.container(
                     30_001,
                     RawNodeDesc::container()
@@ -266,7 +266,7 @@ impl Application for HitPromoApp {
                         .bounds(20.0, 20.0, 160.0, 40.0),
                     |_| {},
                 );
-                ui.bind_action(40_001_u64, HitPromoAction::WrongOrderRow);
+                ui.bind_action(40_001_u64, HitPromoAction::WrongOrder);
             }
         }
     }
@@ -290,7 +290,7 @@ fn test_bind_action_auto_promotes_container_hit_and_preserves_cursor() {
     assert_eq!(hit_auto.cursor, Some(CursorKind::Pointer));
     let _ = rt.pointer_down(auto_pt, PointerButton::Left);
     let _ = rt.pointer_up(auto_pt, PointerButton::Left);
-    assert_eq!(rt.app().actions, vec![HitPromoAction::AutoRow]);
+    assert_eq!(rt.app().actions, vec![HitPromoAction::Auto]);
 
     // 2. 显式光标保留 CursorKind::Grab
     let grab_pt = Vec2::new(60.0, 100.0);
@@ -337,7 +337,7 @@ fn test_decorative_badge_passes_pointer_to_parent_row() {
     assert_eq!(rt.router().pick(badge_pt).map(|h| h.node), Some(30_001));
     let _ = rt.pointer_down(badge_pt, PointerButton::Left);
     let _ = rt.pointer_up(badge_pt, PointerButton::Left);
-    assert_eq!(rt.app().actions, vec![HitPromoAction::BadgeParentRow]);
+    assert_eq!(rt.app().actions, vec![HitPromoAction::BadgeParent]);
     assert!(rt.unhit_bound_action_keys().is_empty());
 
     // 同时核验无溢出时的 inline_badge_strip 不产生任何命中区（装饰性可见徽标直接穿透）。
