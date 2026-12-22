@@ -66,6 +66,12 @@
   - **`FrameTextArena` 同帧共存不变量**：`view.set_frame_text_arena(...)`（`view()` 阶段，如 `FacadeAppAdapter` 与 `apps/showcase` `GalleryApp`）与 `layout_pending/text.rs`（`emit` 阶段）写入同一帧 `last_frame_text_arena` 时必须走追加合并（`extend_from_bufs` / `push_span`），严禁互相清空或覆盖，并对追加区间的 `clip_idx` 做基址偏移重映射与越界保护（越界降级为 `TEXT_CLIP_NONE`）。
   - **非 `UiWorld` 回退投影树截图**：`trigger_devtools_node_screenshot` 保留 `self.world.find_key(key)` 为第一优先级；对回退投影树节点（ADR-0074 §3），允许从 `DevToolsSnapshot` / `Semantics` 提取 `border_rect` 与 `clip_rect` 后直接复用 `request_region_screenshot_with_clip_state(...)`。
 
+### 第六层：融合标题栏空白区右键委托与标签栏空白区菜单契约（2026-12-21 修订）
+
+- **组件归属与右键语义解耦**：单窗格壳层融合态下，`TitleBar` 继续作为整行布局宿主，统一管理窗口拖拽、双击最大化、居中内联槽、右侧动作组与窗口三键，`TabStrip` 保持于左侧插槽，无需将整行并入 `TabStrip` 组件树。
+- **融合态空白区右键委托**：融合态下 `TitleBar` 空白拖拽区（`TITLE_BAR_DRAG_ID` 及其空白拖拽带）将 `AppEvent::ContextMenu` 语义委托给融合的根 `TabStrip` 处理（消费该事件，不再回落 `WindowCommand::ShowSystemMenu`，系统原生窗口菜单退居 `Alt+Space`）；非融合降级态（分屏 `Split` 或垂直标签栏模式）的独立 `40px` 标题栏空白区回归标题栏语义，保留系统原生窗口菜单。
+- **全形态标签栏空白区统一为纯栏级菜单**：融合标题栏空白区、分屏窗格内嵌标签栏空白区与垂直标签栏下方空白区统一弹出纯“标签栏级”上下文菜单（仅含与具体单标签无关的栏级操作：新建标签页并精准路由至命中标签组、重新打开关闭的标签页、切换垂直标签栏、开关标签页悬停预览），严禁兜底回退为当前激活标签页的菜单以防误关标签。
+
 ## 权衡与兼容性
 
 - **严格向后兼容**：所有 `MenuItem` 新增字段均通过默认构造器填充，`ContextClose` 保持不变，新增独立 `ContextMenuDismissReason` 与 `From<ContextClose>` 转换，避免破坏任何现有调用方的穷举匹配。

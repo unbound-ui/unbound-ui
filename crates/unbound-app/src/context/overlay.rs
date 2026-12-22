@@ -26,4 +26,10 @@ impl AppContext {
         }
         rects.iter().any(|rect| rect.contains_point(pos))
     }
+
+    /// 判定当前窗口是否因存在活跃 `Menu` / `Popover` / `Modal` 而应抑制并收起悬停预览（ADR-0147）。
+    #[must_use]
+    pub const fn should_suppress_hover_preview(&self) -> bool {
+        self.hover_preview_suppressed
+    }
 }

@@ -2533,9 +2533,6 @@ pub struct AppRuntime<A: Application> {
     pub(crate) resize_settle_deadline_ms: Option<u64>,
     /// 原生弹出窗关闭后针对原锚点的短期防重开抑制记录（窗口 ~250ms）。
     pub(crate) native_popup_dismiss_suppress: Option<NativePopupAnchorSuppress>,
-    /// 单次手势轻关闭消费令牌：拦截同次 `PointerDown -> Click` 对刚关闭浮层及锚点节点的二次开合翻转。
-    pub(crate) dismissed_on_same_pointer_down:
-        unbound_widgets::layer_contract::DismissedOnSamePointerDown,
     /// 本帧待单帧自适应落位与非重叠合批的 Flyout 列表。
     pub(crate) pending_flyout_placements: Vec<crate::flyout::PendingFlyoutPlacement>,
     /// 本帧存活的声明式浮层根节点列表（供 `LayerAllocator` 统一分配并回填 `PackedZ`）。

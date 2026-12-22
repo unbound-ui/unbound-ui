@@ -345,6 +345,8 @@ pub struct AppContext {
     pub(crate) overlay_nodes: Rc<RefCell<FxHashSet<u64>>>,
     /// 当前帧活跃浮层的视口矩形快照（供 `is_point_in_overlay` 只读查询）。
     pub(crate) overlay_rects: Rc<RefCell<Vec<Rect>>>,
+    /// 当前帧是否因活跃 `Menu` / `Popover` / `Modal` 而应自动抑制悬停预览（ADR-0147）。
+    pub(crate) hover_preview_suppressed: bool,
     /// 当前帧已挂载的内置交互控件及其子热区归属键快照（供 `is_mounted_widget` 只读查询）。
     pub(crate) mounted_widget_keys: Rc<RefCell<FxHashSet<u64>>>,
     /// 上一帧布局树具名节点父键映射快照（含子热区归属，跨 `PORTAL` 截断，供 `is_hovered_in_subtree` O(depth) 回溯）。

@@ -116,6 +116,8 @@ pub struct OverlayManager {
     pending_group_dismissed: Vec<u64>,
     /// 累计因锚点未挂载而被裁剪的浮层次数（用于诊断与测试断言）。
     unmounted_anchor_prune_count: usize,
+    /// 同一指针按下手势内被轻关闭的浮层及锚点消费令牌（防同手势 `Click` 二次重开，ADR-0147）。
+    dismissed_on_same_pointer_down: unbound_widgets::layer_contract::DismissedOnSamePointerDown,
 }
 
 impl OverlayManager {
@@ -271,6 +273,48 @@ impl OverlayManager {
             .entries()
             .iter()
             .any(|entry| !entry.kind.is_non_blocking())
+    }
+
+    /// 当前窗口是否应自动抑制并立即收起 [`OverlayKind::HoverPreview`]（任意活跃 `Menu` / `Popover` / `Modal` 打开即抑制，ADR-0147）。
+    #[inline]
+    #[must_use]
+    pub fn should_suppress_hover_preview(&self) -> bool {
+        self.has_blocking_overlay()
+    }
+
+    /// 计算当前浮层栈中最高活跃模态的权威屏障深度（供输入分发与 `file_drop` 等控件共享单一真值）。
+    #[must_use]
+    pub fn top_modal_barrier_z(
+        &self,
+        effective_z: impl Fn(&[OverlayEntry], usize) -> u16,
+    ) -> Option<unbound_abi::PackedZ> {
+        let entries = self.stack.entries();
+        entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.kind == OverlayKind::Modal)
+            .map(|(idx, _)| effective_z(entries, idx))
+            .max()
+            .map(unbound_abi::PackedZ)
+    }
+
+    /// 记录同一 `PointerDown` 手势内被轻关闭的浮层或锚点键，拦截同手势后续 `Click` 二次重开。
+    #[inline]
+    pub fn record_dismissed_gesture(&mut self, node: u64) {
+        self.dismissed_on_same_pointer_down.record(node);
+    }
+
+    /// 判断目标节点是否因同一指针手势内刚被轻关闭而应拦截本次 `Click`。
+    #[inline]
+    #[must_use]
+    pub fn is_click_blocked_by_dismiss(&self, node: u64) -> bool {
+        self.dismissed_on_same_pointer_down.is_blocked(node)
+    }
+
+    /// 在新手势开始、指针取消或窗口失焦边界清空同手势防重开令牌。
+    #[inline]
+    pub fn clear_dismissed_gesture(&mut self) {
+        self.dismissed_on_same_pointer_down.clear();
     }
 
     /// 当前栈中是否存在非阻断常驻悬浮面（`FloatingChrome` 或 `WindowOverlay`）。
@@ -1983,5 +2027,65 @@ mod tests {
         // 关闭 blur_on_dismiss == false 的浮层时不强行覆盖当前焦点。
         assert!(manager.close(POPOVER, &mut focus, &tree));
         assert_eq!(focus.focused(), Some(FocusId::new(CHILD_INPUT)));
+    }
+
+    #[test]
+    fn hover_preview_suppression_modal_barrier_and_dismissed_gesture_contracts() {
+        let mut focus = FocusManager::new(FocusConfig::default());
+        let tree = FocusTree::new();
+        let mut manager = OverlayManager::new();
+
+        assert!(!manager.should_suppress_hover_preview());
+        assert_eq!(manager.top_modal_barrier_z(|_, _| 42_000), None);
+
+        // 非阻断浮层（HoverPreview / Toast / Tooltip）不触发悬停预览抑制。
+        let hp = unbound_widgets::overlay::OverlayEntry::hover_preview(
+            1001,
+            900,
+            Rect::new(0.0, 0.0, 120.0, 80.0),
+        );
+        manager.open(hp, &mut focus);
+        assert!(!manager.should_suppress_hover_preview());
+
+        // Menu / Popover / Modal 任一打开均立即抑制悬停预览。
+        let menu = unbound_widgets::overlay::OverlayEntry::menu(
+            1002,
+            901,
+            Rect::new(10.0, 10.0, 160.0, 120.0),
+        );
+        manager.open(menu, &mut focus);
+        assert!(manager.should_suppress_hover_preview());
+        assert!(manager.close(1002, &mut focus, &tree));
+        assert!(!manager.should_suppress_hover_preview());
+
+        // top_modal_barrier_z 按传入有效深度求解最高活跃模态。
+        let modal_a = unbound_widgets::overlay::OverlayEntry::modal(
+            2001,
+            Rect::new(50.0, 50.0, 300.0, 200.0),
+            ScopeId::new(FocusId::new(2001)),
+        );
+        let modal_b = unbound_widgets::overlay::OverlayEntry::modal(
+            2002,
+            Rect::new(60.0, 60.0, 300.0, 200.0),
+            ScopeId::new(FocusId::new(2002)),
+        );
+        manager.open(modal_a, &mut focus);
+        manager.open(modal_b, &mut focus);
+        assert!(manager.should_suppress_hover_preview());
+        let barrier = manager.top_modal_barrier_z(|entries, idx| {
+            if entries[idx].node == 2002 {
+                41_000
+            } else {
+                40_000
+            }
+        });
+        assert_eq!(barrier, Some(unbound_abi::PackedZ(41_000)));
+
+        // 同手势防重开令牌由 OverlayManager 托管记录、查询与清空。
+        assert!(!manager.is_click_blocked_by_dismiss(901));
+        manager.record_dismissed_gesture(901);
+        assert!(manager.is_click_blocked_by_dismiss(901));
+        manager.clear_dismissed_gesture();
+        assert!(!manager.is_click_blocked_by_dismiss(901));
     }
 }

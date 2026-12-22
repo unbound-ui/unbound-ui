@@ -1035,7 +1035,7 @@ pub struct TabHoverPreviewCardLayout {
 ///
 /// 关键不变量：
 /// - 底板严格通过 [`SurfaceChrome::overlay`] 发射，自动响应四档 `SurfaceStyle` 并通过浮层材质卫生门禁；
-/// - 浮层通道使用 [`OverlaySurface::hover_preview`]（`OverlayKind::HoverPreview`，落入 `LayerTier::GlobalNotice`
+/// - 浮层通道使用 [`OverlaySurface::hover_preview`]（`OverlayKind::HoverPreview`，落入 `LayerTier::GlobalIsland`
 ///   `60_000..=61_999`，严格高于窗口级覆盖层且低于 `Tooltip` `62_000+`，不抢焦点、不阻断滚轮、不消费 `Esc`），
 ///   并保留命中热区以支持指针移入预览卡保活（Interactive Bridge）；
 /// - L1/L2 有效纹理通过 `PrimType::Image` 绑定 Bindless 外部槽并按需置位 `IMAGE_FLAG_LINEAR_SOURCE`；

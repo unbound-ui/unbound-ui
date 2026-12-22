@@ -722,12 +722,12 @@ fn hover_preview_modal_and_tooltip_respect_layer_tier_total_order() {
     let z_tip = collector.allocated_overlay_z(1006).expect("Tooltip z");
 
     assert_eq!(z_win, LayerTier::GLOBAL_ISLAND_BASE);
-    assert_eq!(z_hp, LayerTier::GLOBAL_NOTICE_BASE);
+    assert_eq!(z_hp, LayerTier::GLOBAL_ISLAND_BASE);
     assert!((LayerTier::GLOBAL_NOTICE_BASE..=LayerTier::GLOBAL_NOTICE_MAX).contains(&z_toast));
     assert!((LayerTier::MODAL_STACK_BASE..=LayerTier::MODAL_STACK_MAX).contains(&z_mod));
     assert!((LayerTier::TOP_MOST_TOOLTIP_BASE..=LayerTier::TOP_MOST_MAX).contains(&z_tip));
-    assert!(z_tip > z_mod && z_mod > z_hp && z_mod > z_toast);
-    assert!(z_hp > z_pop && z_pop > z_win && z_win > LayerTier::FLOW_MAX);
+    assert!(z_tip > z_mod && z_mod > z_toast && z_toast > z_pop);
+    assert!(z_pop > z_hp && z_hp >= z_win && z_win > LayerTier::FLOW_MAX);
 }
 
 #[test]

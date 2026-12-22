@@ -2789,8 +2789,7 @@ impl<'a> ViewBuilder<'a> {
         let effective_key = self.scoped_key(key);
         let modal_barrier_z = self
             .overlays
-            .top_modal_node()
-            .map(|_| unbound_abi::PackedZ(LayerTier::MODAL_STACK_BASE));
+            .top_modal_barrier_z(Self::effective_overlay_z);
         let blocked_by_modal = unbound_widgets::layer_contract::is_node_inert_for_barrier(
             unbound_abi::PackedZ(self.z_base),
             modal_barrier_z,
@@ -3986,33 +3985,31 @@ impl<'a> ViewBuilder<'a> {
         stack_idx: usize,
     ) -> u16 {
         let idx = u16::try_from(stack_idx).unwrap_or(u16::MAX);
-        match kind {
-            unbound_widgets::overlay::OverlayKind::FloatingChrome
-            | unbound_widgets::overlay::OverlayKind::WindowOverlay => {
+        match kind.default_layer_tier() {
+            LayerTier::GlobalIsland => {
                 let generation = idx.min(u16::from(LayerTier::GLOBAL_ISLAND_MAX_GENERATIONS - 1));
                 LayerTier::GLOBAL_ISLAND_BASE
                     .saturating_add(generation.saturating_mul(LayerTier::GLOBAL_ISLAND_STRIDE))
             }
-            unbound_widgets::overlay::OverlayKind::Popover
-            | unbound_widgets::overlay::OverlayKind::Menu => {
+            LayerTier::TransientPopup => {
                 let generation = idx.min(u16::from(LayerTier::TRANSIENT_POPUP_MAX_GENERATIONS - 1));
                 LayerTier::TRANSIENT_POPUP_BASE
                     .saturating_add(generation.saturating_mul(LayerTier::TRANSIENT_POPUP_STRIDE))
             }
-            unbound_widgets::overlay::OverlayKind::Toast
-            | unbound_widgets::overlay::OverlayKind::HoverPreview => {
+            LayerTier::GlobalNotice => {
                 let generation = idx.min(u16::from(LayerTier::GLOBAL_NOTICE_MAX_GENERATIONS - 1));
                 LayerTier::GLOBAL_NOTICE_BASE
                     .saturating_add(generation.saturating_mul(LayerTier::GLOBAL_NOTICE_STRIDE))
             }
-            unbound_widgets::overlay::OverlayKind::Modal => {
+            LayerTier::ModalStack => {
                 let generation = idx.min(u16::from(LayerTier::MODAL_STACK_MAX_GENERATIONS - 1));
                 LayerTier::MODAL_STACK_BASE
                     .saturating_add(generation.saturating_mul(LayerTier::MODAL_STACK_STRIDE))
             }
-            unbound_widgets::overlay::OverlayKind::Tooltip => LayerTier::TOP_MOST_TOOLTIP_BASE
+            LayerTier::TopMost => LayerTier::TOP_MOST_TOOLTIP_BASE
                 .saturating_add(idx.saturating_mul(LayerTier::TOP_MOST_STRIDE))
                 .min(LayerTier::TOP_MOST_MAX),
+            other => other.base(),
         }
     }
 

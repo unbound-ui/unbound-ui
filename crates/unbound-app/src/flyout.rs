@@ -1032,14 +1032,13 @@ pub fn assign_non_overlapping_flyout_tiers_with_floor(
                     (p.batched_z, p.tier_rank)
                 });
             let next_rank = parent_rank.saturating_add(1);
-            let max_z = match item.kind {
-                OverlayKind::Tooltip => topmost_subband_max,
-                OverlayKind::Toast | OverlayKind::HoverPreview => LayerTier::GLOBAL_NOTICE_MAX,
-                OverlayKind::Modal => modal_subband_max,
-                OverlayKind::Popover | OverlayKind::Menu => popup_subband_max,
-                OverlayKind::FloatingChrome | OverlayKind::WindowOverlay => {
-                    WINDOW_OVERLAY_SUBBAND_MAX
-                }
+            let max_z = match item.kind.default_layer_tier() {
+                LayerTier::TopMost => topmost_subband_max,
+                LayerTier::GlobalNotice => LayerTier::GLOBAL_NOTICE_MAX,
+                LayerTier::ModalStack => modal_subband_max,
+                LayerTier::TransientPopup => popup_subband_max,
+                LayerTier::GlobalIsland => WINDOW_OVERLAY_SUBBAND_MAX,
+                other => other.max(),
             };
             let batched_z = parent_z
                 .saturating_add(popup_stride)
@@ -1609,16 +1608,10 @@ impl<'a> ViewBuilder<'a> {
         };
 
         let was_open = self.overlays.stack().contains(effective_key);
-        let overlay_scope_id = match desc.kind {
-            OverlayKind::Modal
-            | OverlayKind::Menu
-            | OverlayKind::Popover
-            | OverlayKind::WindowOverlay => Some(unbound_input::ScopeId::from_raw(effective_key)),
-            OverlayKind::FloatingChrome
-            | OverlayKind::HoverPreview
-            | OverlayKind::Tooltip
-            | OverlayKind::Toast => None,
-        };
+        let overlay_scope_id = desc
+            .kind
+            .has_focus_scope()
+            .then(|| unbound_input::ScopeId::from_raw(effective_key));
 
         let mut entry = match desc.kind {
             OverlayKind::Menu => {

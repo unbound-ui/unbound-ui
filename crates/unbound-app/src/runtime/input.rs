@@ -759,7 +759,7 @@ impl<A: Application> AppRuntime<A> {
             return flags.merge(DirtyFlags::PAINT);
         }
         let mut flags = self.reset_caret_blink_on_interaction();
-        self.dismissed_on_same_pointer_down.clear();
+        self.overlays.clear_dismissed_gesture();
         if let Some(suppress) = self.native_popup_dismiss_suppress {
             let elapsed = self.time - suppress.dismissed_at;
             if !(0.0..=NATIVE_POPUP_ANCHOR_SUPPRESS_WINDOW_SEC).contains(&elapsed) {
@@ -1092,16 +1092,16 @@ impl<A: Application> AppRuntime<A> {
             );
             if !closed_nodes.is_empty() {
                 for &node in &closed_nodes {
-                    self.dismissed_on_same_pointer_down.record(node);
+                    self.overlays.record_dismissed_gesture(node);
                     if cascade_preview.consumes_outside_pointer
                         && let Some((_, geo_anchor, life_anchor)) =
                             stack_anchors.iter().find(|(n, _, _)| *n == node)
                     {
                         if let Some(anchor) = geo_anchor {
-                            self.dismissed_on_same_pointer_down.record(*anchor);
+                            self.overlays.record_dismissed_gesture(*anchor);
                         }
                         if let Some(anchor) = life_anchor {
-                            self.dismissed_on_same_pointer_down.record(*anchor);
+                            self.overlays.record_dismissed_gesture(*anchor);
                         }
                     }
                     self.context_menu_submenu_paths.remove(&node);
@@ -1134,17 +1134,11 @@ impl<A: Application> AppRuntime<A> {
         if !select_popup_hit
             && self.active_context_menu_slider_drag.is_none()
             && !self.pointer_hits_top_light_dismiss_overlay_subtree(effective_pos)
-            && let Some(top_modal_z) = {
-                let entries = self.overlays.stack().entries();
-                entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, entry)| entry.kind == unbound_widgets::overlay::OverlayKind::Modal)
-                    .map(|(idx, _)| ViewBuilder::effective_overlay_z(entries, idx))
-                    .max()
-            }
+            && let Some(top_modal_z) = self
+                .overlays
+                .top_modal_barrier_z(ViewBuilder::effective_overlay_z)
         {
-            let barrier_z = Some(unbound_abi::PackedZ(top_modal_z));
+            let barrier_z = Some(top_modal_z);
             let picked_node = if exploded_resolved {
                 self.router.pick_resolved(effective_pos).map(|hit| hit.node)
             } else {
@@ -1432,12 +1426,12 @@ impl<A: Application> AppRuntime<A> {
             return osd_dirty;
         }
         if let Some(ps_flags) = self.try_panel_stack_pointer_up(pos, button) {
-            self.dismissed_on_same_pointer_down.clear();
+            self.overlays.clear_dismissed_gesture();
             return ps_flags;
         }
         if self.suppress_pointer_up_button == Some(button) {
             self.suppress_pointer_up_button = None;
-            self.dismissed_on_same_pointer_down.clear();
+            self.overlays.clear_dismissed_gesture();
             self.ctx.pointer = pos;
             return DirtyFlags::NONE;
         }
@@ -1556,7 +1550,7 @@ impl<A: Application> AppRuntime<A> {
                     ));
             }
             self.sync_router_context();
-            self.dismissed_on_same_pointer_down.clear();
+            self.overlays.clear_dismissed_gesture();
             self.mark(flags);
             return flags;
         }
@@ -1597,7 +1591,7 @@ impl<A: Application> AppRuntime<A> {
         }
         self.pointer_gesture_absorption
             .finish_pointer_up_cycle(button);
-        self.dismissed_on_same_pointer_down.clear();
+        self.overlays.clear_dismissed_gesture();
         if self.ctx.cursor != synced_cursor {
             self.app_cursor_override = Some(self.ctx.cursor);
         }
@@ -1617,7 +1611,7 @@ impl<A: Application> AppRuntime<A> {
     ///
     pub fn cancel_pointer(&mut self) -> DirtyFlags {
         self.suppress_pointer_up_button = None;
-        self.dismissed_on_same_pointer_down.clear();
+        self.overlays.clear_dismissed_gesture();
         self.locked_pointer_target = None;
         self.shortcut_consumed_pointer_button = None;
         self.active_pointer_down_button = None;
@@ -3322,7 +3316,7 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 count,
             } => {
-                if self.dismissed_on_same_pointer_down.is_blocked(target)
+                if self.overlays.is_click_blocked_by_dismiss(target)
                     || self.pointer_gesture_absorption.take_widget_click()
                     || self.pointer_gesture_absorption.take_popup_resize_click()
                     || self.resolve_resizable_flyout_handle(target).is_some()
