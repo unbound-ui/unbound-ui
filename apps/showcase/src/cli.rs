@@ -40,6 +40,8 @@ pub struct GalleryOptions {
     pub demo: Option<String>,
     /// 安装产物设置页隔离预览预设（`unavailable` / `per-user` / `win-per-machine` / `win-per-machine-uac-cancel` / `linux-per-machine` / `unknown-ext`）。
     pub install_artifacts_preview: Option<String>,
+    /// 启动主题覆盖（`light` / `dark` / `system` / `high-contrast`，供双主题实况采图使用）。
+    pub theme: Option<String>,
 }
 
 /// 差分参数：路径、缓存开关与用例筛选。
@@ -174,6 +176,9 @@ fn parse_gallery(args: &[String]) -> Result<GalleryOptions, String> {
             "--install-artifacts-preview" => {
                 options.install_artifacts_preview =
                     Some(take_value(args, &mut index, "--install-artifacts-preview")?.to_string());
+            }
+            "--theme" => {
+                options.theme = Some(take_value(args, &mut index, "--theme")?.to_string());
             }
             other => {
                 return Err(format!("unexpected argument `{other}`\n{USAGE}"));
