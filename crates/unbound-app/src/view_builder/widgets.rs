@@ -2827,6 +2827,102 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
+    /// 声明式 Action 绑定滑块快捷方式。
+    ///
+    /// 当滑块因指针按下、连续拖拽、键盘步进或无障碍调值改变数值时，运行时会在
+    /// `Application::reduce()` 之前自动以最新 `f32` 调用 `action_fn` 并刷新节点上的强类型 Action；
+    /// 外部受控值发生变化（例如重置默认值）时自动同步滑块拇指位置，且不会在拖拽或键盘步进期间回弹。
+    #[track_caller]
+    pub fn slider_action<A: Clone + Send + Sync + 'static>(
+        &mut self,
+        key: impl KeyDiscriminator,
+        desc: SliderDesc,
+        action_fn: impl Fn(f32) -> A + 'static,
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let clamped_controlled = Self::clamp_slider_controlled_value(&desc);
+        let node = self.slider(raw_key, desc);
+        let effective_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
+        self.bind_slider_action_inner(effective_key, clamped_controlled, action_fn);
+        node
+    }
+
+    /// 声明式 Action 绑定滑块快捷方式（指定固定宽度）。
+    #[track_caller]
+    pub fn slider_action_sized<A: Clone + Send + Sync + 'static>(
+        &mut self,
+        key: impl KeyDiscriminator,
+        desc: SliderDesc,
+        width_px: f32,
+        action_fn: impl Fn(f32) -> A + 'static,
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let clamped_controlled = Self::clamp_slider_controlled_value(&desc);
+        let node = self.slider_sized(raw_key, desc, width_px);
+        let effective_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
+        self.bind_slider_action_inner(effective_key, clamped_controlled, action_fn);
+        node
+    }
+
+    /// 声明式 Action 绑定滑块快捷方式（带自定义节点布局）。
+    #[track_caller]
+    pub fn slider_action_with_layout<A: Clone + Send + Sync + 'static>(
+        &mut self,
+        key: impl KeyDiscriminator,
+        layout: RawNodeDesc,
+        desc: SliderDesc,
+        action_fn: impl Fn(f32) -> A + 'static,
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let clamped_controlled = Self::clamp_slider_controlled_value(&desc);
+        let node = self.add_with_layout(raw_key, layout, desc);
+        let effective_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
+        self.bind_slider_action_inner(effective_key, clamped_controlled, action_fn);
+        node
+    }
+
+    fn clamp_slider_controlled_value(desc: &SliderDesc) -> f32 {
+        let lo = desc.min.min(desc.max);
+        let hi = desc.min.max(desc.max);
+        if desc.value.is_finite() {
+            desc.value.clamp(lo, hi)
+        } else {
+            lo
+        }
+    }
+
+    fn bind_slider_action_inner<A: Clone + Send + Sync + 'static>(
+        &mut self,
+        effective_key: u64,
+        clamped_controlled: f32,
+        action_fn: impl Fn(f32) -> A + 'static,
+    ) {
+        #[derive(Copy, Clone, Debug)]
+        struct ControlledSliderValue(f32);
+
+        {
+            let mut store = self.widget_state.borrow_mut();
+            let prev_controlled = store
+                .get::<ControlledSliderValue>(effective_key)
+                .map(|c| c.0);
+            if let Some(prev) = prev_controlled
+                && (clamped_controlled - prev).abs() > 1e-5
+            {
+                // 仅当外部模型值相对上一帧发生实质变更时回写滑块内部位置，
+                // 确保「恢复默认」等外部重置即时同步且不干扰拖拽与键盘步进。
+                store.insert_state(effective_key, clamped_controlled);
+            }
+            store.insert_state(effective_key, ControlledSliderValue(clamped_controlled));
+            let cur = store
+                .get::<f32>(effective_key)
+                .copied()
+                .unwrap_or(clamped_controlled);
+            store.insert_state(effective_key, action_fn(cur));
+        }
+        self.form_bindings
+            .insert_slider_action::<A>(effective_key, action_fn);
+    }
+
     /// 声明式双向绑定开关快捷方式。
     ///
     /// 渲染开关的同时建立与应用状态的双向写回绑定。当开关点击改变状态时，
