@@ -226,6 +226,7 @@ pub use text_copy_fallback::{
 pub mod snapshot_cache_pool;
 pub mod splash;
 pub mod startup_trace;
+pub mod startup_warmup;
 pub mod state_store;
 pub mod telemetry;
 pub mod testing;

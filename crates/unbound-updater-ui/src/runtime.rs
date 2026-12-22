@@ -1461,7 +1461,7 @@ impl AppUpdaterRuntime {
         }
         let install_capability = config
             .install_capability_override
-            .unwrap_or(InstallCapability::UserWritable);
+            .unwrap_or(InstallCapability::WritableUserOrPortable);
 
         let shared_profile_path = unbound_updater::network::resolve_shared_profile_path(
             config.network_namespace.as_deref(),
@@ -5752,7 +5752,6 @@ mod tests {
                 app_dir.clone(),
                 updates_dir.clone(),
                 app_dir.join("app-bin"),
-                app_dir.join("app-updater"),
             )
             .with_lifecycle_flags(false, false, true)
             .with_wake(Arc::new(move || {
@@ -5791,7 +5790,6 @@ mod tests {
                 app_dir.clone(),
                 updates_dir.clone(),
                 app_dir.join("app-bin"),
-                app_dir.join("app-updater"),
             )
             .with_install_capability(InstallCapability::ManagedReadOnly)
             .with_lifecycle_flags(false, false, true);
@@ -5831,7 +5829,6 @@ mod tests {
             app_dir.clone(),
             updates_dir,
             app_dir.join("app-bin"),
-            app_dir.join("app-updater"),
         );
 
         let runtime = AppUpdaterRuntime::with_backend(config, Arc::new(DefaultUpdaterBackend))

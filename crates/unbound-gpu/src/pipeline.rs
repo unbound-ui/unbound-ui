@@ -2569,6 +2569,10 @@ unsafe fn build_tier0_graphics_pipelines(
 }
 
 /// 针对指定颜色附件格式，按 `slot_mask` 单次批量构建缺失的 Tier 1 图形管线槽位。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tier 1 pipeline builder passes shader modules, layouts, format, and slot mask explicitly"
+)]
 unsafe fn build_tier1_graphics_pipelines(
     device: &ash::Device,
     cache: vk::PipelineCache,
