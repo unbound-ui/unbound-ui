@@ -409,6 +409,9 @@ network_mirrors_probe_all = "Probe latency"
 network_mirrors_restore_builtin = "Restore built-in presets"
 network_mirrors_section = "Accelerated mirror sources"
 network_mirrors_sort_latency = "Sort by latency"
+network_mirrors_summary_best = "best {ms} ms"
+network_mirrors_summary_reachable = "{count} reachable"
+network_mirrors_summary_unreachable = "{count} unreachable"
 network_profile_label = "Configuration source"
 network_profile_override = "App override"
 network_profile_shared = "Shared profile"
@@ -735,6 +738,10 @@ other = "Found {count} unrecognized settings ({preview}). They will be preserved
 [mcp_status_running_template]
 one = "Running · {endpoint} ({count} active session)"
 other = "Running · {endpoint} ({count} active sessions)"
+
+[network_mirrors_summary_total]
+one = "{count} mirror"
+other = "{count} mirrors"
 
 [storage_reset_selected_count_suffix]
 one = "{count} target selected for cleanup."

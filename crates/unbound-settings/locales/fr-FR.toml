@@ -409,6 +409,9 @@ network_mirrors_probe_all = "Mesurer la latence"
 network_mirrors_restore_builtin = "Restaurer les préréglages intégrés"
 network_mirrors_section = "Sources miroirs accélérées"
 network_mirrors_sort_latency = "Trier par latence"
+network_mirrors_summary_best = "meilleur {ms} ms"
+network_mirrors_summary_reachable = "{count} disponible"
+network_mirrors_summary_unreachable = "{count} inaccessible"
 network_profile_label = "Source de configuration"
 network_profile_override = "Surcharge applicative"
 network_profile_shared = "Profil partagé"
@@ -735,6 +738,10 @@ other = "{count} paramètres non reconnus détectés ({preview}). Ils seront con
 [mcp_status_running_template]
 one = "En cours · {endpoint} ({count} session active)"
 other = "En cours · {endpoint} ({count} sessions actives)"
+
+[network_mirrors_summary_total]
+one = "{count} miroir"
+other = "{count} miroirs"
 
 [storage_reset_selected_count_suffix]
 one = "{count} cible sélectionnée pour le nettoyage."

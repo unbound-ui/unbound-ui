@@ -409,6 +409,9 @@ network_mirrors_probe_all = "Latenz messen"
 network_mirrors_restore_builtin = "Integrierte Vorlagen wiederherstellen"
 network_mirrors_section = "Beschleunigte Mirror-Quellen"
 network_mirrors_sort_latency = "Nach Latenz sortieren"
+network_mirrors_summary_best = "beste {ms} ms"
+network_mirrors_summary_reachable = "{count} erreichbar"
+network_mirrors_summary_unreachable = "{count} nicht erreichbar"
 network_profile_label = "Konfigurationsquelle"
 network_profile_override = "App-Überschreibung"
 network_profile_shared = "Gemeinsames Profil"
@@ -735,6 +738,10 @@ other = "{count} unbekannte Einstellungen gefunden ({preview}). Sie bleiben beim
 [mcp_status_running_template]
 one = "Läuft · {endpoint} ({count} aktive Sitzung)"
 other = "Läuft · {endpoint} ({count} aktive Sitzungen)"
+
+[network_mirrors_summary_total]
+one = "{count} Mirror"
+other = "{count} Mirrors"
 
 [storage_reset_selected_count_suffix]
 one = "{count} Ziel zur Bereinigung ausgewählt."
