@@ -29,6 +29,7 @@ const BLUR_BUCKET_PX: u32 = 256;
 pub(crate) const DEFAULT_BLUR_IDLE_RECLAIM_FRAMES: u32 = 120;
 
 /// 背景模糊 Dual-Kawase 金字塔每像素目标字节数（4 B/px：`B10G11R11_UFLOAT_PACK32` 或 `R8G8B8A8_UNORM`）。
+#[cfg(test)]
 pub(crate) const BACKDROP_BLUR_BYTES_PER_PIXEL: u64 = 4;
 
 /// 选择背景模糊 Dual-Kawase 金字塔的 4 B/px 像素格式：
@@ -78,6 +79,7 @@ pub(crate) fn backdrop_blur_pyramid_level_dimensions(
 }
 
 /// 估算给定渲染目标尺寸、金字塔级数与每像素字节数下的半分辨率起跳金字塔总分配字节数。
+#[cfg(test)]
 #[must_use]
 pub(crate) fn backdrop_blur_pyramid_bytes(
     width: u32,
