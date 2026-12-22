@@ -983,11 +983,13 @@ fn render_path_picker_card(sec: &mut SettingsSection<'_, '_>, spec: PathPickerCa
         "",
         spec.highlighted,
         |right, _| {
-            right.bind_action(
-                PathPickerDesc::browse_key(spec.picker_key),
-                spec.browse_event,
-            );
-            right.path_picker(spec.picker_key, spec.picker_desc);
+            right.unscoped(|ui| {
+                ui.bind_action(
+                    PathPickerDesc::browse_key(spec.picker_key),
+                    spec.browse_event,
+                );
+                ui.path_picker(spec.picker_key, spec.picker_desc);
+            });
         },
     );
 }
