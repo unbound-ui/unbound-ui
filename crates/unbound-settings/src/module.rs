@@ -795,6 +795,23 @@ const fn standard_desktop_zone_for(builtin: BuiltinSettingsModule) -> SettingsSi
     }
 }
 
+/// 统一重置与清理（`ResetRuntimeState`）宿主承载模块策略。
+///
+/// 通过显式策略替代硬编码二选一回落，避免自绘「存储与缓存」页的宿主在 `Updates` 页出现双重置入口，
+/// 或在裁剪 `Storage` 与 `Updates` 后静默失控。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ResetCleanupHostPolicy {
+    /// 自动选择：优先挂载至 `Storage`；未启用 `Storage` 时回落至 `Updates`；两者皆无返回 `None`。
+    #[default]
+    Auto,
+    /// 显式挂载至指定内置模块（未注册时返回 `None`）。
+    Builtin(BuiltinSettingsModule),
+    /// 显式挂载至指定宿主自定义模块（未注册时返回 `None`）。
+    Custom(SettingsModuleId),
+    /// 显式禁用框架内置统一重置入口（由宿主自行承载或隐藏）。
+    Disabled,
+}
+
 /// 模块化设置系统核心注册表与统筹管理器。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsRegistry {
@@ -808,6 +825,8 @@ pub struct SettingsRegistry {
     prompt_decisions: PromptDecisionRegistry,
     /// 是否由 [`Self::with_standard_desktop_preset`] 构建（决定可选通用模块归属 `App` 区）。
     standard_desktop_preset: bool,
+    /// 统一重置与清理区块承载模块策略。
+    reset_cleanup_host_policy: ResetCleanupHostPolicy,
 }
 
 impl Default for SettingsRegistry {
@@ -828,6 +847,7 @@ impl SettingsRegistry {
             search_enabled: true,
             prompt_decisions: PromptDecisionRegistry::with_builtins(),
             standard_desktop_preset: false,
+            reset_cleanup_host_policy: ResetCleanupHostPolicy::Auto,
         }
     }
 
@@ -851,6 +871,7 @@ impl SettingsRegistry {
             search_enabled: true,
             prompt_decisions: PromptDecisionRegistry::with_builtins(),
             standard_desktop_preset: false,
+            reset_cleanup_host_policy: ResetCleanupHostPolicy::Auto,
         }
     }
 
@@ -869,6 +890,7 @@ impl SettingsRegistry {
             search_enabled: true,
             prompt_decisions: PromptDecisionRegistry::with_builtins(),
             standard_desktop_preset: true,
+            reset_cleanup_host_policy: ResetCleanupHostPolicy::Auto,
         };
 
         // 1. Experience 区：general 复合页 -> Language
@@ -940,16 +962,41 @@ impl SettingsRegistry {
             .any(|module| module.kind.contains_builtin(builtin))
     }
 
+    /// 显式设置「统一重置与清理」区块的承载模块策略。
+    #[must_use]
+    pub fn with_reset_cleanup_host(mut self, policy: ResetCleanupHostPolicy) -> Self {
+        self.reset_cleanup_host_policy = policy;
+        self
+    }
+
     /// 返回当前注册表下「统一重置与清理」（`ResetRuntimeState`）的唯一承载模块。
     ///
-    /// - 启用 `Storage` 时严格挂载至 `Storage` 页脚；
-    /// - 未启用 `Storage` 时自动回落至 `Updates` 页脚，避免双重置入口并存。
+    /// - [`ResetCleanupHostPolicy::Auto`]：启用 `Storage` 时挂载至 `Storage`；否则若启用 `Updates`
+    ///   则回落至 `Updates`；两者皆无则返回 `None`；
+    /// - [`ResetCleanupHostPolicy::Builtin`]：仅当指定内置模块已注册时返回 `Some(...)`；
+    /// - [`ResetCleanupHostPolicy::Custom`]：仅当指定模块 ID 已注册时返回 `Some(...)`；
+    /// - [`ResetCleanupHostPolicy::Disabled`]：始终返回 `None`。
     #[must_use]
-    pub fn reset_cleanup_host_module(&self) -> BuiltinSettingsModule {
-        if self.has_builtin_module(BuiltinSettingsModule::Storage) {
-            BuiltinSettingsModule::Storage
-        } else {
-            BuiltinSettingsModule::Updates
+    pub fn reset_cleanup_host_module(&self) -> Option<SettingsModuleId> {
+        match &self.reset_cleanup_host_policy {
+            ResetCleanupHostPolicy::Auto => {
+                if self.has_builtin_module(BuiltinSettingsModule::Storage) {
+                    Some(SettingsModuleId::Builtin(BuiltinSettingsModule::Storage))
+                } else if self.has_builtin_module(BuiltinSettingsModule::Updates) {
+                    Some(SettingsModuleId::Builtin(BuiltinSettingsModule::Updates))
+                } else {
+                    None
+                }
+            }
+            ResetCleanupHostPolicy::Builtin(builtin) => self
+                .has_builtin_module(*builtin)
+                .then_some(SettingsModuleId::Builtin(*builtin)),
+            ResetCleanupHostPolicy::Custom(id) => self
+                .modules
+                .iter()
+                .any(|module| &module.id == id)
+                .then(|| id.clone()),
+            ResetCleanupHostPolicy::Disabled => None,
         }
     }
 

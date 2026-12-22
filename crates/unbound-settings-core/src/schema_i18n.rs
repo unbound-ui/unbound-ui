@@ -380,3 +380,74 @@ pub(crate) fn updates_auto_download() -> (LocalizedText, LocalizedText) {
         SchemaI18n::updates_auto_download_desc(),
     )
 }
+
+pub(crate) fn reset_target_settings_all() -> (LocalizedText, LocalizedText) {
+    pair(
+        SchemaI18n::reset_target_settings_all_title(),
+        SchemaI18n::reset_target_settings_all_desc(),
+    )
+}
+
+pub(crate) fn reset_target_prompt_decisions_generic() -> (LocalizedText, LocalizedText) {
+    pair(
+        SchemaI18n::reset_target_prompt_decisions_generic_title(),
+        SchemaI18n::reset_target_prompt_decisions_generic_desc(),
+    )
+}
+
+pub(crate) fn reset_target_prompt_decisions_dedicated() -> (LocalizedText, LocalizedText) {
+    pair(
+        SchemaI18n::reset_target_prompt_decisions_dedicated_title(),
+        SchemaI18n::reset_target_prompt_decisions_dedicated_desc(),
+    )
+}
+
+pub(crate) fn reset_target_popup_sizes() -> (LocalizedText, LocalizedText) {
+    pair(
+        SchemaI18n::reset_target_popup_sizes_title(),
+        SchemaI18n::reset_target_popup_sizes_desc(),
+    )
+}
+
+pub(crate) fn reset_target_reorder_layout() -> (LocalizedText, LocalizedText) {
+    pair(
+        SchemaI18n::reset_target_reorder_layout_title(),
+        SchemaI18n::reset_target_reorder_layout_desc(),
+    )
+}
+
+pub(crate) fn reset_target_scroll_persistence() -> (LocalizedText, LocalizedText) {
+    pair(
+        SchemaI18n::reset_target_scroll_persistence_title(),
+        SchemaI18n::reset_target_scroll_persistence_desc(),
+    )
+}
+
+pub(crate) fn reset_target_snapshot_cache() -> (LocalizedText, LocalizedText) {
+    pair(
+        SchemaI18n::reset_target_snapshot_cache_title(),
+        SchemaI18n::reset_target_snapshot_cache_desc(),
+    )
+}
+
+pub(crate) fn reset_target_workspace_closed_history() -> (LocalizedText, LocalizedText) {
+    pair(
+        SchemaI18n::reset_target_workspace_closed_history_title(),
+        SchemaI18n::reset_target_workspace_closed_history_desc(),
+    )
+}
+
+pub(crate) fn reset_target_gpu_pipeline_cache() -> (LocalizedText, LocalizedText) {
+    pair(
+        SchemaI18n::reset_target_gpu_pipeline_cache_title(),
+        SchemaI18n::reset_target_gpu_pipeline_cache_desc(),
+    )
+}
+
+pub(crate) fn reset_target_gpu_replay_cache() -> (LocalizedText, LocalizedText) {
+    pair(
+        SchemaI18n::reset_target_gpu_replay_cache_title(),
+        SchemaI18n::reset_target_gpu_replay_cache_desc(),
+    )
+}
+

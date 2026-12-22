@@ -28,7 +28,7 @@ use unbound_settings_core::SettingsStore;
 
 pub use unbound_settings::reset::{
     InMemoryResetBridge, PendingResetConfirmation, ResetBridge, ResetRuntimeState,
-    format_reset_bytes, format_reset_report_summary,
+    format_reset_bytes,
 };
 pub use unbound_settings_core::maintenance::{
     CURRENT_PENDING_RESET_PLAN_SCHEMA_VERSION, PendingResetPlan, PendingResetPlanError,
@@ -673,8 +673,8 @@ mod tests {
         bridge.register_target(ResetTarget {
             id: "host.cache.thumbs".to_owned(),
             domain: "host".to_owned(),
-            title: "Thumbnail Cache".to_owned(),
-            description: "Clear host thumbnail cache.".to_owned(),
+            title: unbound_i18n::LocalizedText::new("Thumbnail Cache"),
+            description: unbound_i18n::LocalizedText::new("Clear host thumbnail cache."),
             risk_tier: ResetRiskTier::SafeCache,
             phase: ResetExecutionPhase::LiveHot,
             default_selected_in_hard_reset: true,
@@ -694,8 +694,8 @@ mod tests {
         bridge.register_target(ResetTarget {
             id: "host.db.main".to_owned(),
             domain: "host".to_owned(),
-            title: "Main Database".to_owned(),
-            description: "Reset host database on cold restart.".to_owned(),
+            title: unbound_i18n::LocalizedText::new("Main Database"),
+            description: unbound_i18n::LocalizedText::new("Reset host database on cold restart."),
             risk_tier: ResetRiskTier::DestructiveData,
             phase: ResetExecutionPhase::OnRestartCold,
             default_selected_in_hard_reset: true,
@@ -748,8 +748,8 @@ mod tests {
         bridge.register_target(ResetTarget {
             id: "host.db.main".to_owned(),
             domain: "host".to_owned(),
-            title: "Main Database".to_owned(),
-            description: "Destructive cold restart target.".to_owned(),
+            title: unbound_i18n::LocalizedText::new("Main Database"),
+            description: unbound_i18n::LocalizedText::new("Destructive cold restart target."),
             risk_tier: ResetRiskTier::DestructiveData,
             phase: ResetExecutionPhase::OnRestartCold,
             default_selected_in_hard_reset: true,

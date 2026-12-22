@@ -42,7 +42,7 @@ use super::bridges::{
 use super::install_artifacts::InstallArtifactsState;
 use super::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
 use super::reorder::SettingsSidebarReorderState;
-use super::reset::{PendingResetConfirmation, ResetRuntimeState, format_reset_report_summary};
+use super::reset::{PendingResetConfirmation, ResetRuntimeState};
 use super::search::SettingsSearchHit;
 use super::state::{
     AccentMode, BackdropPreference, DEFAULT_BACKDROP_STRENGTH,
@@ -2074,8 +2074,7 @@ pub fn apply_event(
             report,
             pending_plan,
         } => {
-            view_state.reset_runtime.last_status_message =
-                Some(format_reset_report_summary(report));
+            view_state.reset_runtime.last_status_message = None;
             view_state.reset_runtime.last_report = Some(report.clone());
             view_state.reset_runtime.last_pending_plan = pending_plan.clone();
             if view_state.is_reset_targets_confirm_open() {

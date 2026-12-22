@@ -417,22 +417,3 @@ pub fn format_reset_bytes(bytes: u64) -> String {
     }
 }
 
-/// 生成 [`ResetExecutionReport`] 的单行汇总文案。
-#[must_use]
-pub fn format_reset_report_summary(report: &ResetExecutionReport) -> String {
-    let succeeded = report.succeeded_count();
-    let skipped = report.skipped_count();
-    let deferred = report.deferred_count();
-    let failed = report.failed_count();
-    if failed > 0 {
-        format!(
-            "Reset finished with errors: {succeeded} succeeded, {skipped} skipped, {deferred} deferred to restart, {failed} failed."
-        )
-    } else if deferred > 0 {
-        format!(
-            "Reset partially applied: {succeeded} succeeded, {skipped} skipped, {deferred} deferred to restart."
-        )
-    } else {
-        format!("Reset completed: {succeeded} succeeded, {skipped} skipped.")
-    }
-}

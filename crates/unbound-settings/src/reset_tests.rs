@@ -14,6 +14,7 @@ use unbound_settings_core::maintenance::{
 };
 
 use crate::event::{MODAL_ID_CONFIRM_RESET_TARGETS, SettingsEvent, SettingsViewState, apply_event};
+use crate::i18n::{LocalizedText, SettingsStrings};
 use crate::module::SettingsRegistry;
 use crate::reset::{InMemoryResetBridge, ResetBridge, ResetRuntimeState, format_reset_bytes};
 use crate::view::keys::{
@@ -32,8 +33,8 @@ fn custom_host_target(
     ResetTarget {
         id: id.to_owned(),
         domain: "host_app".to_owned(),
-        title: id.to_owned(),
-        description: format!("Host app reset target {id}"),
+        title: LocalizedText::new(id),
+        description: LocalizedText::new(format!("Host app reset target {id}")),
         risk_tier,
         phase,
         default_selected_in_hard_reset,
@@ -245,7 +246,8 @@ fn destructive_confirmation_dialog_enforces_cancel_focus_and_irreversible_ack_ga
     assert!(!view_state.reset_runtime.can_confirm_pending());
 
     // 验证确认弹窗属性：默认焦点 Cancel、无彩色圆标、未勾选前确认按钮禁用、复选框存在未被清空。
-    let dialog_unacked = build_reset_targets_confirm_dialog(&view_state, "Cancel");
+    let dialog_unacked =
+        build_reset_targets_confirm_dialog(&view_state, &SettingsStrings::EN, Locale::EnUs);
     assert!(dialog_unacked.is_destructive());
     assert!(!dialog_unacked.show_severity_badge);
     assert_eq!(dialog_unacked.resolved_initial_focus(), AlertFocus::Cancel);
@@ -272,7 +274,7 @@ fn destructive_confirmation_dialog_enforces_cancel_focus_and_irreversible_ack_ga
     );
     assert!(view_state.is_reset_targets_confirm_open());
 
-    // 勾选「我已知晓此操作不可恢复」。
+    // 勾选「我已知晓此操作无法撤销」。
     let toggle_ev = SettingsActionDecoder::decode_with_locale(
         SETTINGS_RESET_TARGETS_ACK_CHECKBOX_KEY,
         &store,
@@ -291,7 +293,8 @@ fn destructive_confirmation_dialog_enforces_cancel_focus_and_irreversible_ack_ga
     );
     assert!(view_state.reset_runtime.can_confirm_pending());
 
-    let dialog_acked = build_reset_targets_confirm_dialog(&view_state, "Cancel");
+    let dialog_acked =
+        build_reset_targets_confirm_dialog(&view_state, &SettingsStrings::EN, Locale::EnUs);
     assert!(!dialog_acked.confirm.disabled);
     assert_eq!(dialog_acked.resolved_initial_focus(), AlertFocus::Cancel);
 
@@ -351,7 +354,8 @@ fn destructive_target_without_irreversible_ack_uses_never_suppress() {
     assert!(view_state.is_reset_targets_confirm_open());
     assert!(view_state.reset_runtime.can_confirm_pending());
 
-    let dialog = build_reset_targets_confirm_dialog(&view_state, "Cancel");
+    let dialog =
+        build_reset_targets_confirm_dialog(&view_state, &SettingsStrings::EN, Locale::EnUs);
     assert_eq!(
         dialog.suppression_scope,
         Some(PromptSuppressionScope::NeverSuppress)
@@ -380,17 +384,88 @@ fn reset_targets_executed_updates_status_summary_and_byte_formatter() {
         },
     );
 
-    assert_eq!(view_state.reset_runtime.last_report, Some(report));
+    assert_eq!(view_state.reset_runtime.last_report, Some(report.clone()));
+    assert!(view_state.reset_runtime.last_status_message.is_none());
     assert!(
-        view_state
-            .reset_runtime
-            .last_status_message
-            .as_deref()
-            .is_some_and(|s| s.contains("1 succeeded"))
+        SettingsStrings::EN
+            .format_reset_report(&report)
+            .contains("1 succeeded")
     );
     assert_eq!(format_reset_bytes(2 * 1024 * 1024), "2.0 MiB");
     assert_eq!(format_reset_bytes(512), "512 B");
     assert!(!ResetRuntimeState::plan_requires_confirmation(
         &view_state.reset_runtime.plan_preset(ResetPreset::Safe)
     ));
+}
+
+#[test]
+fn reset_confirm_dialog_and_report_localize_across_all_seven_locales_and_isolate_zh_tw() {
+    use unbound_settings_core::maintenance::{ResetExecutionReport, ResetTargetOutcome};
+
+    let mut store = SettingsStore::new();
+    let mut view_state = SettingsViewState::new();
+    apply_event(
+        &mut store,
+        &mut view_state,
+        &SettingsEvent::ResetTargetsRequested(vec![
+            RESET_TARGET_PROMPT_DECISIONS_DEDICATED.to_owned(),
+        ]),
+    );
+
+    let mut report = ResetExecutionReport::new();
+    report.push(ResetTargetOutcome {
+        target_id: RESET_TARGET_GPU_REPLAY_CACHE.to_owned(),
+        phase: ResetExecutionPhase::LiveHot,
+        status: ResetTargetStatus::Succeeded,
+    });
+    report.push(ResetTargetOutcome {
+        target_id: RESET_TARGET_GPU_PIPELINE_CACHE.to_owned(),
+        phase: ResetExecutionPhase::InvalidateAndSkipFlush,
+        status: ResetTargetStatus::Failed {
+            reason: "io error".to_owned(),
+        },
+    });
+
+    for locale in Locale::ALL {
+        let strings = SettingsStrings::for_locale(locale);
+        let dialog = build_reset_targets_confirm_dialog(&view_state, &strings, locale);
+        assert!(!dialog.title.trim().is_empty());
+        assert!(!dialog.message.trim().is_empty());
+        assert!(!dialog.confirm.label.trim().is_empty());
+        assert!(!dialog.cancel.label.trim().is_empty());
+        let checkbox = dialog
+            .effective_checkbox()
+            .expect("dedicated control target requires ack checkbox");
+        assert!(!checkbox.label.trim().is_empty());
+        assert!(dialog.message.contains(
+            view_state
+                .reset_runtime
+                .registry
+                .get(RESET_TARGET_PROMPT_DECISIONS_DEDICATED)
+                .expect("dedicated target")
+                .title
+                .resolve(locale)
+        ));
+        assert!(
+            dialog
+                .message
+                .contains(strings.reset_risk_tier_label(ResetRiskTier::DestructiveData))
+        );
+
+        let summary = strings.format_reset_report(&report);
+        assert!(!summary.trim().is_empty());
+        assert!(summary.contains('1'));
+    }
+
+    let zh_cn = SettingsStrings::for_locale(Locale::ZhCn);
+    let zh_tw = SettingsStrings::for_locale(Locale::ZhTw);
+    let dialog_cn = build_reset_targets_confirm_dialog(&view_state, &zh_cn, Locale::ZhCn);
+    let dialog_tw = build_reset_targets_confirm_dialog(&view_state, &zh_tw, Locale::ZhTw);
+    assert_ne!(dialog_cn.title, dialog_tw.title);
+    assert_ne!(dialog_cn.message, dialog_tw.message);
+    assert_ne!(dialog_cn.confirm.label, dialog_tw.confirm.label);
+    assert_ne!(
+        zh_cn.format_reset_report(&report),
+        zh_tw.format_reset_report(&report)
+    );
 }

@@ -11157,10 +11157,11 @@ fn standard_desktop_general_composite_renders_declarative_definitions_without_du
 #[test]
 fn reset_runtime_state_single_entry_routes_to_storage_or_falls_back_to_updates() {
     use super::module::{
-        BuiltinSettingsModule, SettingsModuleId, SettingsRegistry, StandardDesktopCapabilities,
+        BuiltinSettingsModule, ResetCleanupHostPolicy, SettingsModuleDescriptor, SettingsModuleId,
+        SettingsRegistry, StandardDesktopCapabilities,
     };
 
-    // 1. 启用 Storage：唯一承载模块为 Storage
+    // 1. Auto + 启用 Storage：唯一承载模块为 Some(Builtin(Storage))
     let with_storage =
         SettingsRegistry::with_standard_desktop_preset(&StandardDesktopCapabilities {
             storage: true,
@@ -11168,29 +11169,73 @@ fn reset_runtime_state_single_entry_routes_to_storage_or_falls_back_to_updates()
         });
     assert_eq!(
         with_storage.reset_cleanup_host_module(),
-        BuiltinSettingsModule::Storage
+        Some(SettingsModuleId::Builtin(BuiltinSettingsModule::Storage))
     );
 
-    // 2. 未启用 Storage：自动回落至 Updates，避免双入口并存
+    // 2. Auto + 未启用 Storage：自动回落至 Some(Builtin(Updates))，避免双入口并存
     let without_storage =
         SettingsRegistry::with_standard_desktop_preset(&StandardDesktopCapabilities::minimal());
     assert_eq!(
         without_storage.reset_cleanup_host_module(),
-        BuiltinSettingsModule::Updates
+        Some(SettingsModuleId::Builtin(BuiltinSettingsModule::Updates))
     );
 
-    // 3. 15 项原子默认注册表包含 Storage，故唯一承载模块为 Storage
+    // 3. Auto + 15 项原子默认注册表包含 Storage，故唯一承载模块为 Some(Builtin(Storage))
     let default_reg = SettingsRegistry::with_default_modules();
     assert_eq!(
         default_reg.reset_cleanup_host_module(),
-        BuiltinSettingsModule::Storage
+        Some(SettingsModuleId::Builtin(BuiltinSettingsModule::Storage))
     );
     let mut trimmed = default_reg.clone();
     trimmed.without_module(SettingsModuleId::Builtin(BuiltinSettingsModule::Storage));
     assert_eq!(
         trimmed.reset_cleanup_host_module(),
-        BuiltinSettingsModule::Updates
+        Some(SettingsModuleId::Builtin(BuiltinSettingsModule::Updates))
     );
+
+    // 4. Auto + 同时移除 Storage 与 Updates：返回 None（不静默指向不存在模块）
+    trimmed.without_module(SettingsModuleId::Builtin(BuiltinSettingsModule::Updates));
+    assert_eq!(trimmed.reset_cleanup_host_module(), None);
+
+    // 5. Builtin 策略：已注册时返回指定内置模块，未注册时返回 None
+    let explicit_updates = default_reg
+        .clone()
+        .with_reset_cleanup_host(ResetCleanupHostPolicy::Builtin(
+            BuiltinSettingsModule::Updates,
+        ));
+    assert_eq!(
+        explicit_updates.reset_cleanup_host_module(),
+        Some(SettingsModuleId::Builtin(BuiltinSettingsModule::Updates))
+    );
+    let missing_builtin = trimmed.clone().with_reset_cleanup_host(
+        ResetCleanupHostPolicy::Builtin(BuiltinSettingsModule::Storage),
+    );
+    assert_eq!(missing_builtin.reset_cleanup_host_module(), None);
+
+    // 6. Custom 策略：已注册时返回 Custom ID，未注册时返回 None
+    let custom_id = SettingsModuleId::Custom("storage".to_owned());
+    let mut with_custom = SettingsRegistry::with_standard_desktop_preset(
+        &StandardDesktopCapabilities::minimal(),
+    );
+    with_custom.register_module(SettingsModuleDescriptor::custom(
+        "storage",
+        super::i18n::LocalizedText::new("Storage"),
+        super::i18n::LocalizedText::new("Custom storage page"),
+        unbound_widgets::WidgetIcon::fluent_color(unbound_icons::FluentColorIcon::Folder),
+    ));
+    let with_custom =
+        with_custom.with_reset_cleanup_host(ResetCleanupHostPolicy::Custom(custom_id.clone()));
+    assert_eq!(with_custom.reset_cleanup_host_module(), Some(custom_id));
+    let missing_custom = default_reg
+        .clone()
+        .with_reset_cleanup_host(ResetCleanupHostPolicy::Custom(SettingsModuleId::Custom(
+            "nonexistent".to_owned(),
+        )));
+    assert_eq!(missing_custom.reset_cleanup_host_module(), None);
+
+    // 7. Disabled 策略：始终返回 None（彻底消除 Updates 页双重置入口回落）
+    let disabled = with_storage.with_reset_cleanup_host(ResetCleanupHostPolicy::Disabled);
+    assert_eq!(disabled.reset_cleanup_host_module(), None);
 }
 
 #[test]
