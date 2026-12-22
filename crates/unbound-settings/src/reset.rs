@@ -428,4 +428,3 @@ pub fn format_reset_bytes(bytes: u64) -> String {
         format!("{bytes} B")
     }
 }
-

@@ -56,14 +56,13 @@ pub use install_artifacts::{
     InstallArtifactsStrings, InstallScope, resolve_builtin_artifact_i18n,
 };
 pub use module::{
-    BuiltinSettingsModule, COMPOSITE_BUILTIN_SUBPAGE_PREFIX, LocaleOption,
-    ResetCleanupHostPolicy, SETTINGS_PAGE_TITLE, SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS,
-    SETTINGS_SIDEBAR_HARD_MAX_ITEMS, SETTINGS_SIDEBAR_RECOMMENDED_MAX_ITEMS,
-    STANDARD_GENERAL_MODULE_ID, SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId,
-    SettingsModuleKind, SettingsModulePlacement, SettingsRegistry, SettingsSidebarZone,
-    SidebarEntry, SidebarFooterItem, SidebarProjection, StandardDesktopCapabilities,
-    composite_builtin_subpage_id, parse_composite_builtin_subpage_id, settings_page_title,
-    standard_general_module_description, standard_general_module_title,
+    BuiltinSettingsModule, COMPOSITE_BUILTIN_SUBPAGE_PREFIX, LocaleOption, ResetCleanupHostPolicy,
+    SETTINGS_PAGE_TITLE, SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS, SETTINGS_SIDEBAR_HARD_MAX_ITEMS,
+    SETTINGS_SIDEBAR_RECOMMENDED_MAX_ITEMS, STANDARD_GENERAL_MODULE_ID, SettingsItemMeta,
+    SettingsModuleDescriptor, SettingsModuleId, SettingsModuleKind, SettingsModulePlacement,
+    SettingsRegistry, SettingsSidebarZone, SidebarEntry, SidebarFooterItem, SidebarProjection,
+    StandardDesktopCapabilities, composite_builtin_subpage_id, parse_composite_builtin_subpage_id,
+    settings_page_title, standard_general_module_description, standard_general_module_title,
 };
 pub use release_notes::{
     sanitize_release_notes_groups, sanitize_release_notes_line, sanitize_release_notes_markdown,
@@ -81,8 +80,7 @@ pub use reorder::{
 };
 pub use reset::{
     InMemoryResetBridge, PendingResetConfirmation, ResetBridge, ResetRuntimeState,
-    ResetStatusNotice,
-    format_reset_bytes,
+    ResetStatusNotice, format_reset_bytes,
 };
 pub use search::{
     SettingsSearchHit, SettingsSearchIndex, core_shuangpin_to_text, locale_to_bcp47,

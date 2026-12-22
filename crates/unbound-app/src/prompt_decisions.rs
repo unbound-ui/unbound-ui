@@ -779,15 +779,19 @@ mod tests {
     fn sample_registry() -> PromptDecisionRegistry {
         let mut reg = PromptDecisionRegistry::with_builtins();
         reg.register(
-            PromptDescriptor::new("app.confirm.export", "Confirm export", "Confirm export (zh)")
-                .description(
-                    "Ask before overwriting export files",
-                    "Ask before overwriting export files (zh)",
-                )
-                .action("overwrite", "Overwrite", "Overwrite (zh)")
-                .action("skip", "Skip", "Skip (zh)")
-                .scope(PromptSuppressionScope::Persistent)
-                .placement(PromptDisplayPlacement::GenericList),
+            PromptDescriptor::new(
+                "app.confirm.export",
+                "Confirm export",
+                "Confirm export (zh)",
+            )
+            .description(
+                "Ask before overwriting export files",
+                "Ask before overwriting export files (zh)",
+            )
+            .action("overwrite", "Overwrite", "Overwrite (zh)")
+            .action("skip", "Skip", "Skip (zh)")
+            .scope(PromptSuppressionScope::Persistent)
+            .placement(PromptDisplayPlacement::GenericList),
         );
         reg.register(
             PromptDescriptor::new(

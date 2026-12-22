@@ -11198,25 +11198,27 @@ fn reset_runtime_state_single_entry_routes_to_storage_or_falls_back_to_updates()
     assert_eq!(trimmed.reset_cleanup_host_module(), None);
 
     // 5. Builtin 策略：已注册时返回指定内置模块，未注册时返回 None
-    let explicit_updates = default_reg
-        .clone()
-        .with_reset_cleanup_host(ResetCleanupHostPolicy::Builtin(
-            BuiltinSettingsModule::Updates,
-        ));
+    let explicit_updates =
+        default_reg
+            .clone()
+            .with_reset_cleanup_host(ResetCleanupHostPolicy::Builtin(
+                BuiltinSettingsModule::Updates,
+            ));
     assert_eq!(
         explicit_updates.reset_cleanup_host_module(),
         Some(SettingsModuleId::Builtin(BuiltinSettingsModule::Updates))
     );
-    let missing_builtin = trimmed.clone().with_reset_cleanup_host(
-        ResetCleanupHostPolicy::Builtin(BuiltinSettingsModule::Storage),
-    );
+    let missing_builtin = trimmed
+        .clone()
+        .with_reset_cleanup_host(ResetCleanupHostPolicy::Builtin(
+            BuiltinSettingsModule::Storage,
+        ));
     assert_eq!(missing_builtin.reset_cleanup_host_module(), None);
 
     // 6. Custom 策略：已注册时返回 Custom ID，未注册时返回 None
     let custom_id = SettingsModuleId::Custom("storage".to_owned());
-    let mut with_custom = SettingsRegistry::with_standard_desktop_preset(
-        &StandardDesktopCapabilities::minimal(),
-    );
+    let mut with_custom =
+        SettingsRegistry::with_standard_desktop_preset(&StandardDesktopCapabilities::minimal());
     with_custom.register_module(SettingsModuleDescriptor::custom(
         "storage",
         super::i18n::LocalizedText::new("Storage"),
@@ -11226,11 +11228,12 @@ fn reset_runtime_state_single_entry_routes_to_storage_or_falls_back_to_updates()
     let with_custom =
         with_custom.with_reset_cleanup_host(ResetCleanupHostPolicy::Custom(custom_id.clone()));
     assert_eq!(with_custom.reset_cleanup_host_module(), Some(custom_id));
-    let missing_custom = default_reg
-        .clone()
-        .with_reset_cleanup_host(ResetCleanupHostPolicy::Custom(SettingsModuleId::Custom(
-            "nonexistent".to_owned(),
-        )));
+    let missing_custom =
+        default_reg
+            .clone()
+            .with_reset_cleanup_host(ResetCleanupHostPolicy::Custom(SettingsModuleId::Custom(
+                "nonexistent".to_owned(),
+            )));
     assert_eq!(missing_custom.reset_cleanup_host_module(), None);
 
     // 7. Disabled 策略：始终返回 None（彻底消除 Updates 页双重置入口回落）

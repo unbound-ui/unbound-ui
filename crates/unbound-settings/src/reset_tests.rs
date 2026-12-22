@@ -437,15 +437,17 @@ fn reset_confirm_dialog_and_report_localize_across_all_seven_locales_and_isolate
             .effective_checkbox()
             .expect("dedicated control target requires ack checkbox");
         assert!(!checkbox.label.trim().is_empty());
-        assert!(dialog.message.contains(
-            view_state
-                .reset_runtime
-                .registry
-                .get(RESET_TARGET_PROMPT_DECISIONS_DEDICATED)
-                .expect("dedicated target")
-                .title
-                .resolve(locale)
-        ));
+        assert!(
+            dialog.message.contains(
+                view_state
+                    .reset_runtime
+                    .registry
+                    .get(RESET_TARGET_PROMPT_DECISIONS_DEDICATED)
+                    .expect("dedicated target")
+                    .title
+                    .resolve(locale)
+            )
+        );
         assert!(
             dialog
                 .message

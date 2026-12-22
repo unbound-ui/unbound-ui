@@ -518,7 +518,8 @@ impl TitleBarActionsLabels {
     /// 按指定 [`Locale`] 返回标题栏动作栏本地化文案表（单一真相源位于 `locales/title_bar_actions_labels/*.toml`）。
     #[must_use]
     pub const fn for_locale(locale: Locale) -> Self {
-        let cat = crate::i18n::catalogs::title_bar_actions::TitleBarActionsCatalog::for_locale(locale);
+        let cat =
+            crate::i18n::catalogs::title_bar_actions::TitleBarActionsCatalog::for_locale(locale);
         Self {
             header_title: cat.header_title,
             more_tooltip: cat.more_tooltip,

@@ -1440,7 +1440,10 @@ mod tests {
 
         for locale in [Locale::JaJp, Locale::KoKr, Locale::DeDe, Locale::FrFr] {
             let s = SettingsStrings::for_locale(locale);
-            assert_ne!(format_mirrors_list_summary(&single_reachable, &s), en_single);
+            assert_ne!(
+                format_mirrors_list_summary(&single_reachable, &s),
+                en_single
+            );
             assert_ne!(format_mirrors_list_summary(&mixed, &s), en_mixed);
             assert_ne!(format_mirrors_list_summary(&failed_only, &s), en_failed);
         }

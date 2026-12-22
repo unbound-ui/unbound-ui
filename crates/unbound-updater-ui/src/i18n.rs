@@ -80,13 +80,25 @@ mod tests {
         assert_ne!(zh_tw_http, zh_cn_http);
         for locale in Locale::ALL {
             let formatted = UpdaterUiStrings::for_locale(locale).fmt_error_network_http_status(502);
-            assert!(formatted.contains("502"), "missing status code in {locale:?}");
-            if matches!(locale, Locale::JaJp | Locale::KoKr | Locale::DeDe | Locale::FrFr) {
-                assert_ne!(formatted, en_http, "{locale:?} HTTP status fell back to en-US");
+            assert!(
+                formatted.contains("502"),
+                "missing status code in {locale:?}"
+            );
+            if matches!(
+                locale,
+                Locale::JaJp | Locale::KoKr | Locale::DeDe | Locale::FrFr
+            ) {
+                assert_ne!(
+                    formatted, en_http,
+                    "{locale:?} HTTP status fell back to en-US"
+                );
             }
         }
 
-        assert_eq!(managed_readonly_hint_for_locale(Locale::ZhTw), zh_tw.managed_readonly_hint);
+        assert_eq!(
+            managed_readonly_hint_for_locale(Locale::ZhTw),
+            zh_tw.managed_readonly_hint
+        );
         assert_ne!(
             managed_readonly_hint_for_locale(Locale::ZhTw),
             managed_readonly_hint_for_locale(Locale::ZhCn)
@@ -134,7 +146,10 @@ mod tests {
             );
             for locale in [Locale::JaJp, Locale::KoKr, Locale::DeDe, Locale::FrFr] {
                 let localized = format_friendly_error_summary_for_locale(err, locale);
-                assert!(!localized.is_empty(), "empty summary for {locale:?} {err:?}");
+                assert!(
+                    !localized.is_empty(),
+                    "empty summary for {locale:?} {err:?}"
+                );
                 assert_ne!(
                     localized, en,
                     "{locale:?} must not fall back to en-US for {err:?}"

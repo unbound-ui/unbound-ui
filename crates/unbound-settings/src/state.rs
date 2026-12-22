@@ -1405,7 +1405,9 @@ impl MirrorRuleView {
                 preset_id: "preset-github-raw-template",
                 category: MirrorPresetCategory::GitHubRaw,
                 label: mirror_preset_text(|s| s.network_mirror_preset_github_raw_template_label),
-                description: mirror_preset_text(|s| s.network_mirror_preset_github_raw_template_desc),
+                description: mirror_preset_text(|s| {
+                    s.network_mirror_preset_github_raw_template_desc
+                }),
                 sample_origin_url: "https://raw.githubusercontent.com/github/gitignore/main/README.md",
                 is_skeleton: false,
                 rule: Self {
@@ -1426,7 +1428,9 @@ impl MirrorRuleView {
                 preset_id: "preset-huggingface-hf-mirror",
                 category: MirrorPresetCategory::HuggingFace,
                 label: mirror_preset_text(|s| s.network_mirror_preset_huggingface_hf_mirror_label),
-                description: mirror_preset_text(|s| s.network_mirror_preset_huggingface_hf_mirror_desc),
+                description: mirror_preset_text(|s| {
+                    s.network_mirror_preset_huggingface_hf_mirror_desc
+                }),
                 sample_origin_url: "https://huggingface.co/bert-base-uncased/resolve/main/config.json",
                 is_skeleton: false,
                 rule: Self {
@@ -1489,7 +1493,9 @@ impl MirrorRuleView {
                 preset_id: "preset-custom-prefix-skeleton",
                 category: MirrorPresetCategory::Custom,
                 label: mirror_preset_text(|s| s.network_mirror_preset_custom_prefix_skeleton_label),
-                description: mirror_preset_text(|s| s.network_mirror_preset_custom_prefix_skeleton_desc),
+                description: mirror_preset_text(|s| {
+                    s.network_mirror_preset_custom_prefix_skeleton_desc
+                }),
                 sample_origin_url: github_sample,
                 is_skeleton: true,
                 rule: Self {
@@ -1510,7 +1516,9 @@ impl MirrorRuleView {
                 preset_id: "preset-custom-host-skeleton",
                 category: MirrorPresetCategory::Custom,
                 label: mirror_preset_text(|s| s.network_mirror_preset_custom_host_skeleton_label),
-                description: mirror_preset_text(|s| s.network_mirror_preset_custom_host_skeleton_desc),
+                description: mirror_preset_text(|s| {
+                    s.network_mirror_preset_custom_host_skeleton_desc
+                }),
                 sample_origin_url: "https://assets.example.org/releases/v1.0.0/app.zip",
                 is_skeleton: true,
                 rule: Self {
@@ -1530,8 +1538,12 @@ impl MirrorRuleView {
             MirrorSourcePreset {
                 preset_id: "preset-custom-template-skeleton",
                 category: MirrorPresetCategory::Custom,
-                label: mirror_preset_text(|s| s.network_mirror_preset_custom_template_skeleton_label),
-                description: mirror_preset_text(|s| s.network_mirror_preset_custom_template_skeleton_desc),
+                label: mirror_preset_text(|s| {
+                    s.network_mirror_preset_custom_template_skeleton_label
+                }),
+                description: mirror_preset_text(|s| {
+                    s.network_mirror_preset_custom_template_skeleton_desc
+                }),
                 sample_origin_url: github_sample,
                 is_skeleton: true,
                 rule: Self {
