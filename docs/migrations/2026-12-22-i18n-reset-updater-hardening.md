@@ -32,7 +32,7 @@ verification:
   - `crates/unbound-updater-ui` 接入 `unbound-i18n-codegen`（7 语种 TOML，消除 18 处 `if zh` 与跨简繁合并），并移除 `crates/unbound-settings/src/view/builtin_pages/network.rs` 的 `.contains('镜')` / `.contains('鏡')` 译文字符嗅探。
 - **Wave 2（`#2681`、`#2682`）**：
   - 外置剩余手写 7 语种表至 TOML：`crates/unbound-app/locales/*.toml`、`crates/unbound-widgets/locales/title_bar_actions_labels/*.toml` 与 `crates/unbound-settings/src/install_artifacts.rs`；修正 `crates/unbound-settings/src/module.rs` 陈旧「五语种」注释；
-  - `MirrorSourcePreset` 文案迁入 `LocalizedText` / `SettingsStrings`，`MirrorRuleValidationError` 补齐稳定 `code: MirrorRuleValidationCode` 以支持本地化渲染；
+  - `MirrorSourcePreset` 文案迁入 `LocalizedText` / `SettingsStrings`，`MirrorRuleValidationError` 新增 `localized_message(&self, strings: &SettingsStrings) -> String` 以支持本地化渲染（保留既有 `code: MirrorRuleValidationCode` 与 `message: String` 诊断信息）；
   - 扩面 `scripts/check_settings_i18n_and_layout_hygiene.py` 与 `scripts/check_ui_copy_hygiene.py`，新增 `scripts/check_i18n_escape_ratchet.py`（基线 53 个文件、53 处非测试 `lang-allow`/`lang-ok`）并接入 `justfile` `gate-check`。
 
 ## 破坏性符号与替代映射表
@@ -44,7 +44,7 @@ verification:
 | `build_reset_targets_confirm_dialog(view_state, cancel_label)` | 签名变更 | `pub fn build_reset_targets_confirm_dialog(view_state: &SettingsViewState, strings: &SettingsStrings, locale: Locale) -> StandardAlertDialog` | 弹窗标题、正文、风险标签、`[on restart]` 提示与确认复选框全部走 `SettingsStrings` 与 `target.title.resolve(locale)`。 |
 | `format_reset_report_summary(report)` | 删除 | `SettingsStrings::format_reset_report(&self, report: &ResetExecutionReport) -> String` | 移除硬编码英文摘要拼装；`ResetTargetStatus::{Skipped, Failed}` 的 `reason: String` 仅保留作诊断详情/复制用途。 |
 | `MirrorSourcePreset::{label, description}: &'static str` | 字段类型变更 | `pub label: LocalizedText` / `pub description: LocalizedText` | 12 条内置镜像源预设迁入 `crates/unbound-settings/locales/*.toml`，消除硬编码英文预设标签。 |
-| `MirrorRuleValidationError`（仅英文 `message`） | 结构扩展 | 新增 `pub code: MirrorRuleValidationCode`（保留 `pub message: String` 诊断信息） | 供 UI 按 `MirrorRuleValidationCode` 映射至 `SettingsStrings` 本地化文案。 |
+| `MirrorRuleValidationError`（仅英文 `message`） | 方法新增 | `pub fn localized_message(&self, strings: &SettingsStrings) -> String`（保留既有 `code: MirrorRuleValidationCode` 与 `message: String`） | 按既有 `MirrorRuleValidationCode` 映射至 `SettingsStrings` 7 语种本地化文案。 |
 | `unbound-updater-ui` 双语硬编码分支 | 实现替换 | `UpdaterUiStrings::for_locale(locale)` 与 `managed_readonly_hint_for_locale(locale)` | 全量切换为 7 语种编译期词典；`format_friendly_error_summary_for_locale` 签名不变但完整覆盖 7 语种并严格隔离 `zh-CN` / `zh-TW`。 |
 
 ## 下游消费方适配步骤

@@ -39,6 +39,7 @@ pub(super) fn render_network_module(
     store: &SettingsStore,
     view_state: &SettingsViewState,
     strings: &SettingsStrings,
+    locale: unbound_i18n::Locale,
     hooks: &mut dyn SettingsRenderHooks,
 ) {
     let mod_key = mix_key(root_key, 0x0e70_0100);
@@ -445,7 +446,7 @@ pub(super) fn render_network_module(
                                 let presets = MirrorRuleView::multi_source_presets();
                                 let preset_labels: Vec<String> = presets
                                     .iter()
-                                    .map(|p| p.label.resolve(config.locale).to_owned())
+                                    .map(|p| p.label.resolve(locale).to_owned())
                                     .collect();
                                 let preset_desc = SelectDesc::new(Rect::ZERO, preset_labels)
                                     .with_placeholder(strings.network_mirrors_preset_placeholder);
@@ -1370,7 +1371,7 @@ mod tests {
     use super::format_mirrors_list_summary;
     use crate::i18n::SettingsStrings;
     use crate::state::{MirrorProbeStatus, MirrorRuleView};
-    use unbound_app::i18n::Locale;
+    use unbound_i18n::Locale;
 
     fn sample_rule(id: &str, probe_status: MirrorProbeStatus) -> MirrorRuleView {
         let mut rule = MirrorRuleView::default();
@@ -1390,6 +1391,10 @@ mod tests {
             );
         }
 
+        let all_idle = [
+            sample_rule("m1", MirrorProbeStatus::Idle),
+            sample_rule("m2", MirrorProbeStatus::Idle),
+        ];
         let single_reachable = [sample_rule(
             "m1",
             MirrorProbeStatus::Reachable { latency_ms: 42 },
@@ -1411,6 +1416,10 @@ mod tests {
         )];
 
         let en = SettingsStrings::for_locale(Locale::EnUs);
+        assert_eq!(
+            format_mirrors_list_summary(&all_idle, &en),
+            en.fmt_network_mirrors_summary_total(2)
+        );
         let en_single = format_mirrors_list_summary(&single_reachable, &en);
         let en_mixed = format_mirrors_list_summary(&mixed, &en);
         let en_failed = format_mirrors_list_summary(&failed_only, &en);

@@ -172,7 +172,15 @@ pub(crate) fn render_builtin_module_cards_with_hooks(
             );
         }
         BuiltinSettingsModule::Network => {
-            render_network_module(page, root_key, store, view_state, &strings, hooks);
+            render_network_module(
+                page,
+                root_key,
+                store,
+                view_state,
+                &strings,
+                config.locale,
+                hooks,
+            );
         }
         BuiltinSettingsModule::Updates => {
             render_updates_module(

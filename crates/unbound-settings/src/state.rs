@@ -14,6 +14,7 @@ use unbound_app::prompt_decisions::{
     PROMPT_ID_WINDOW_CLOSE, PromptDecisionStore, PromptSuppressionScope,
 };
 use unbound_app::{DevToolsPolicy, DragGuardConfig, DragGuardPreset};
+use unbound_i18n::{Locale, LocalizedText};
 use unbound_input::FocusVisualPolicy;
 use unbound_math::color::Color;
 use unbound_math::corner::{CORNER_N_MAX, CORNER_N_MIN, CORNER_N_ROUND};
