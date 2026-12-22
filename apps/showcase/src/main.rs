@@ -1740,7 +1740,9 @@ fn render_to_png(
     page: Option<&str>,
     install_artifacts_preview: Option<&str>,
 ) -> Result<(), String> {
-    let gpu = create_headless_gpu(64 << 20, 4 << 20).map_err(|e| e.diagnostic_report())?;
+    let gpu_cfg = GpuConfig::default();
+    let gpu = create_headless_gpu(gpu_cfg.pool_capacity, gpu_cfg.ring_capacity)
+        .map_err(|e| e.diagnostic_report())?;
     let mut renderer = Renderer::new(gpu, width, height).map_err(|e| e.diagnostic_report())?;
     let atlases = Arc::new(AtlasSet::new(&renderer.gpu, 64).map_err(|e| e.diagnostic_report())?);
     renderer

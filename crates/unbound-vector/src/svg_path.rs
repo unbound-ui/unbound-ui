@@ -123,32 +123,129 @@ impl<'a> Borrow<dyn SvgPathCacheKey + 'a> for OwnedSvgPathKey {
     }
 }
 
-/// 以 `(d_string, quantised_tolerance)` 为键的简易 [`SvgPath`] 解析缓存。
-#[derive(Debug, Default)]
+/// 以 `(d_string, quantised_tolerance)` 为键的有界 LRU [`SvgPath`] 解析缓存。
+#[derive(Debug)]
 pub struct SvgPathCache {
-    /// 键到 [`Self::paths`] 槽位索引的映射，支持 `&str` 借用单次查询且命中零分配。
+    /// 缓存最大条目数（至少为 1，确保 [`Self::get_or_parse`] 始终能返回借用）。
+    max_entries: usize,
+    /// 单调递增的访问时钟，用于淘汰最久未使用（LRU）槽位。
+    access_clock: u64,
+    /// 键到 [`Self::paths`] / [`Self::last_used`] 槽位索引的映射，支持 `&str` 借用单次查询且命中零分配。
     index: HashMap<OwnedSvgPathKey, usize>,
     /// 已解析路径的紧凑存储表。
     paths: Vec<SvgPath>,
+    /// 与 [`Self::paths`] 一一对应的最近访问时钟值。
+    last_used: Vec<u64>,
+}
+
+impl Default for SvgPathCache {
+    fn default() -> Self {
+        Self::with_capacity(Self::DEFAULT_CAPACITY)
+    }
 }
 
 impl SvgPathCache {
-    /// 解析 `d` 或返回此前缓存的 [`SvgPath`]。
+    /// 默认最大缓存条目数。
+    pub const DEFAULT_CAPACITY: usize = 512;
+
+    /// 创建指定条目上限的缓存；上限至少夹紧为 `1`。
+    #[must_use]
+    pub fn with_capacity(max_entries: usize) -> Self {
+        let cap = max_entries.max(1);
+        Self {
+            max_entries: cap,
+            access_clock: 0,
+            index: HashMap::new(),
+            paths: Vec::new(),
+            last_used: Vec::new(),
+        }
+    }
+
+    /// 返回缓存允许的最大条目数。
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.max_entries
+    }
+
+    /// 返回当前已缓存的条目数。
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    /// 返回缓存是否为空。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+
+    /// 查询指定 `(d, tolerance)` 是否命中缓存（不更新 LRU 访问顺序）。
+    #[must_use]
+    pub fn contains(&self, d: &str, tolerance: f32) -> bool {
+        let q_tol = quantise_tolerance(tolerance);
+        let lookup: &dyn SvgPathCacheKey = &(d, q_tol);
+        self.index.contains_key(lookup)
+    }
+
+    /// 清空所有缓存条目并归零访问时钟。
+    pub fn clear(&mut self) {
+        self.index.clear();
+        self.paths.clear();
+        self.last_used.clear();
+        self.access_clock = 0;
+    }
+
+    /// 解析 `d` 或返回此前缓存的 [`SvgPath`]；超上限时淘汰最久未使用的条目。
     pub fn get_or_parse(&mut self, d: &str, tolerance: f32) -> Result<&SvgPath, SvgPathError> {
-        let q_tol = (tolerance.max(1e-4) * 1000.0).round() as u32;
+        let q_tol = quantise_tolerance(tolerance);
         let lookup: &dyn SvgPathCacheKey = &(d, q_tol);
         let idx = if let Some(&existing) = self.index.get(lookup) {
+            self.access_clock = self.access_clock.wrapping_add(1);
+            self.last_used[existing] = self.access_clock;
             existing
         } else {
             let parsed = parse_svg_path(d, tolerance)?;
-            let new_idx = self.paths.len();
-            self.paths.push(parsed);
-            self.index
-                .insert(OwnedSvgPathKey(d.to_owned(), q_tol), new_idx);
-            new_idx
+            self.access_clock = self.access_clock.wrapping_add(1);
+            if self.paths.len() < self.max_entries {
+                let new_idx = self.paths.len();
+                self.paths.push(parsed);
+                self.last_used.push(self.access_clock);
+                self.index
+                    .insert(OwnedSvgPathKey(d.to_owned(), q_tol), new_idx);
+                new_idx
+            } else {
+                let victim = self
+                    .index
+                    .iter()
+                    .min_by_key(|(_, slot)| self.last_used[**slot])
+                    .map(|(k, slot)| (k.0.clone(), k.1, *slot));
+                let slot = match victim {
+                    Some((vk_d, vk_tol, slot)) => {
+                        self.index.remove(&OwnedSvgPathKey(vk_d, vk_tol));
+                        self.paths[slot] = parsed;
+                        self.last_used[slot] = self.access_clock;
+                        slot
+                    }
+                    None => {
+                        let new_idx = self.paths.len();
+                        self.paths.push(parsed);
+                        self.last_used.push(self.access_clock);
+                        new_idx
+                    }
+                };
+                self.index
+                    .insert(OwnedSvgPathKey(d.to_owned(), q_tol), slot);
+                slot
+            }
         };
         Ok(&self.paths[idx])
     }
+}
+
+/// 将浮点容差量化为整型缓存键分量。
+#[inline]
+fn quantise_tolerance(tolerance: f32) -> u32 {
+    (tolerance.max(1e-4) * 1000.0).round() as u32
 }
 
 struct Scanner<'a> {

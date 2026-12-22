@@ -2,8 +2,8 @@
 //!
 //! 渲染器在主描述符集中绑定两组 Bindless 2D 纹理槽位：用于覆盖率字形的 `R8` 图集，
 //! 以及用于彩色字形和图像的 `RGBA8` 图集。CPU 侧（`unbound-text` / `unbound-app`）负责货架装箱
-//! 并决定每个字形或小图落在哪一页；本模块按需懒分配每张 `2048×2048` 独立 2D GPU 纹理并负责
-//! 将像素搬运到对应位置。
+//! 并决定每个字形或小图落在哪一页；本模块按需懒分配独立 2D GPU 纹理（首页 `512×512` 起步，
+//! 按需按 `512 → 1024 → 2048` 翻倍扩容）并负责将像素搬运到对应位置。
 //!
 //! 冷启动时 R8 与 RGBA8 图集均不预分配第 0 页（0 页 = 0 MiB），全部层槽位在描述符中指向
 //! 1×1 占位纹理；当 [`AtlasSet::upload_batch`] 首次写入任意层（含第 0 页）时按需懒创建对应
@@ -28,8 +28,76 @@ const ATLAS_STAGING_MIN_RESIDENT_BYTES: u64 = 256 << 10;
 /// 必须与管线模块中的 `MAX_ATLAS_LAYERS` 一致：描述符数组大小在管线创建时固定。
 pub const ATLAS_LAYERS: u32 = crate::pipeline::MAX_ATLAS_LAYERS;
 
-/// 单张图集页的边长（纹素）。
+/// 单张图集页的最大边长（纹素）。
 pub const PAGE_SIZE: u32 = 2048;
+
+/// 可变图集页尺寸阶梯（纹素边长）：首页 512 起步，写满后按需倍增至 1024 与 2048。
+pub const ATLAS_PAGE_SIZE_TIERS: [u32; 3] = [512, 1024, 2048];
+
+/// 单张图集页的初始边长（纹素）。
+pub const INITIAL_PAGE_SIZE: u32 = ATLAS_PAGE_SIZE_TIERS[0];
+
+/// 单张图集页的最大边长（纹素），等于 [`PAGE_SIZE`]。
+pub const MAX_PAGE_SIZE: u32 = PAGE_SIZE;
+
+/// 返回大于 `current` 的下一个图集页尺寸阶梯；已达最大尺寸时返回 `None`。
+#[must_use]
+pub const fn next_page_size_tier(current: u32) -> Option<u32> {
+    if current < ATLAS_PAGE_SIZE_TIERS[0] {
+        Some(ATLAS_PAGE_SIZE_TIERS[0])
+    } else if current < ATLAS_PAGE_SIZE_TIERS[1] {
+        Some(ATLAS_PAGE_SIZE_TIERS[1])
+    } else if current < ATLAS_PAGE_SIZE_TIERS[2] {
+        Some(ATLAS_PAGE_SIZE_TIERS[2])
+    } else {
+        None
+    }
+}
+
+/// 返回能够容纳 `required_extent` 纹素边长的最小图集页尺寸阶梯；超出 [`MAX_PAGE_SIZE`] 时返回 `None`。
+#[must_use]
+pub const fn page_size_tier_for_extent(required_extent: u32) -> Option<u32> {
+    if required_extent <= ATLAS_PAGE_SIZE_TIERS[0] {
+        Some(ATLAS_PAGE_SIZE_TIERS[0])
+    } else if required_extent <= ATLAS_PAGE_SIZE_TIERS[1] {
+        Some(ATLAS_PAGE_SIZE_TIERS[1])
+    } else if required_extent <= ATLAS_PAGE_SIZE_TIERS[2] {
+        Some(ATLAS_PAGE_SIZE_TIERS[2])
+    } else {
+        None
+    }
+}
+
+/// 按给定页边长计算纹素矩形 `(x, y, width, height)` 对应的归一化 UV 区域 `[u0, v0, u1, v1]`。
+#[must_use]
+pub const fn uv_rect_for_page_size(
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    page_size: u32,
+) -> [f32; 4] {
+    if page_size == 0 {
+        return [0.0; 4];
+    }
+    let inv = 1.0 / page_size as f32;
+    [
+        x as f32 * inv,
+        y as f32 * inv,
+        x.saturating_add(width) as f32 * inv,
+        y.saturating_add(height) as f32 * inv,
+    ]
+}
+
+/// 当图集页保持左上角纹素坐标不变并从 `old_size` 扩容至 `new_size` 时，按比例重映射 UV 区域。
+#[must_use]
+pub const fn remap_uv_rect_for_page_resize(uv: [f32; 4], old_size: u32, new_size: u32) -> [f32; 4] {
+    if old_size == 0 || new_size == 0 || old_size == new_size {
+        return uv;
+    }
+    let scale = old_size as f32 / new_size as f32;
+    [uv[0] * scale, uv[1] * scale, uv[2] * scale, uv[3] * scale]
+}
 
 /// 指定更新操作针对哪一个图集。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -59,19 +127,44 @@ impl AtlasKind {
         }
     }
 
-    /// 单张图集页（`PAGE_SIZE × PAGE_SIZE`）占用的估算显存字节数。
+    /// 指定边长单张图集页（`page_size × page_size`）占用的估算显存字节数。
+    #[must_use]
+    pub const fn page_vram_bytes_for_size(self, page_size: u32) -> u64 {
+        (page_size as u64)
+            .saturating_mul(page_size as u64)
+            .saturating_mul(self.bpp() as u64)
+    }
+
+    /// 初始档位单张图集页（`INITIAL_PAGE_SIZE × INITIAL_PAGE_SIZE`）占用的估算显存字节数。
+    #[must_use]
+    pub const fn initial_page_vram_bytes(self) -> u64 {
+        self.page_vram_bytes_for_size(INITIAL_PAGE_SIZE)
+    }
+
+    /// 最大档位单张图集页（`PAGE_SIZE × PAGE_SIZE`）占用的估算显存字节数。
     #[must_use]
     pub const fn page_vram_bytes(self) -> u64 {
-        (PAGE_SIZE as u64) * (PAGE_SIZE as u64) * (self.bpp() as u64)
+        self.page_vram_bytes_for_size(PAGE_SIZE)
     }
 }
 
-/// 计算指定已分配页数对应的估算图集显存总字节数。
+/// 计算指定已分配页数（按最大档位 `PAGE_SIZE`）对应的估算图集显存总字节数。
 #[must_use]
 pub const fn atlas_vram_bytes(r8_pages: u32, rgba_pages: u32) -> u64 {
     (r8_pages as u64)
         .saturating_mul(AtlasKind::R8.page_vram_bytes())
         .saturating_add((rgba_pages as u64).saturating_mul(AtlasKind::Rgba8.page_vram_bytes()))
+}
+
+/// 按给定单页边长计算指定已分配页数对应的估算图集显存总字节数。
+#[must_use]
+pub const fn atlas_vram_bytes_for_page_size(r8_pages: u32, rgba_pages: u32, page_size: u32) -> u64 {
+    (r8_pages as u64)
+        .saturating_mul(AtlasKind::R8.page_vram_bytes_for_size(page_size))
+        .saturating_add(
+            (rgba_pages as u64)
+                .saturating_mul(AtlasKind::Rgba8.page_vram_bytes_for_size(page_size)),
+        )
 }
 
 /// 返回图集页默认运行时图像用途标志（移除 `TRANSFER_SRC`，以恢复硬件隐式色彩压缩 DCC/CCS/AFBC）。
@@ -82,7 +175,7 @@ pub const fn default_atlas_page_usage() -> vk::ImageUsageFlags {
     )
 }
 
-/// 按读回调试开关计算图集页创建时使用的 Vulkan 图像用途标志。
+/// 按读回调试开关计算满尺图集页创建时使用的 Vulkan 图像用途标志。
 #[must_use]
 pub const fn atlas_page_usage(readback_enabled: bool) -> vk::ImageUsageFlags {
     if readback_enabled {
@@ -92,6 +185,16 @@ pub const fn atlas_page_usage(readback_enabled: bool) -> vk::ImageUsageFlags {
     } else {
         default_atlas_page_usage()
     }
+}
+
+/// 按目标页边长与读回调试开关计算图集页 Vulkan 图像用途标志。
+///
+/// 尚未达到上限 [`MAX_PAGE_SIZE`]（2048）的阶梯页（512/1024）需附带 `TRANSFER_SRC`，
+/// 以便运行期 `512 → 1024 → 2048` 扩容时执行无损 GPU-to-GPU 像素迁移；
+/// 满尺 2048 页不再继续扩容，默认省略 `TRANSFER_SRC` 以保留硬件隐式压缩（DCC/CCS/AFBC）。
+#[must_use]
+pub const fn atlas_page_usage_for_size(size: u32, readback_enabled: bool) -> vk::ImageUsageFlags {
+    atlas_page_usage(readback_enabled || size < MAX_PAGE_SIZE)
 }
 
 /// 判断默认构造是否应开启图集读回用途（单元测试 `cfg(test)` 或环境变量 `UNBOUND_ATLAS_READBACK` 开启）。
@@ -106,12 +209,14 @@ fn default_readback_enabled() -> bool {
     }
 }
 
-/// 单张按需懒分配的 `2048×2048` 独立 2D 图集页。
+/// 单张按需懒分配的可变尺寸独立 2D 图集页（`512×512 → 1024×1024 → 2048×2048`）。
 #[derive(Debug)]
 struct AtlasPage {
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
+    /// 当前图集页的边长（纹素，宽等于高）。
+    size: u32,
     /// 该页创建时使用的 Vulkan 图像用途标志。
     usage: vk::ImageUsageFlags,
     /// 该页当前的 Vulkan 图像布局。
@@ -125,14 +230,16 @@ struct AtlasPage {
 }
 
 impl AtlasPage {
-    /// 创建一张独立的 `2048×2048` 2D 图集页及其设备本地显存与图像视图（初始布局为 `UNDEFINED`）。
+    /// 创建一张指定边长（`size × size`）的独立 2D 图集页及其设备本地显存与图像视图（初始布局为 `UNDEFINED`）。
     fn new_uninitialized(
         gpu: &Gpu,
         kind: AtlasKind,
         readback_enabled: bool,
+        size: u32,
     ) -> Result<Self, GpuError> {
         let device = &gpu.device;
-        let usage = atlas_page_usage(readback_enabled);
+        let page_dim = page_size_tier_for_extent(size).unwrap_or(MAX_PAGE_SIZE);
+        let usage = atlas_page_usage_for_size(page_dim, readback_enabled);
         // SAFETY: 在有效设备上创建 2D 图像、分配显存并创建视图；任一中途步骤失败均清理已创建句柄。
         unsafe {
             let image = device.create_image(
@@ -140,8 +247,8 @@ impl AtlasPage {
                     .image_type(vk::ImageType::TYPE_2D)
                     .format(kind.format())
                     .extent(vk::Extent3D {
-                        width: PAGE_SIZE,
-                        height: PAGE_SIZE,
+                        width: page_dim,
+                        height: page_dim,
                         depth: 1,
                     })
                     .mip_levels(1)
@@ -202,6 +309,7 @@ impl AtlasPage {
                 image,
                 memory,
                 view,
+                size: page_dim,
                 usage,
                 layout: vk::ImageLayout::UNDEFINED,
                 allocation_bytes: requirements.size,
@@ -264,9 +372,120 @@ impl AtlasPage {
         }
     }
 
-    /// 创建一张独立的 `2048×2048` 2D 图集页并通过单次命令完成清零初始化。
-    fn new(gpu: &Gpu, kind: AtlasKind, readback_enabled: bool) -> Result<Self, GpuError> {
-        let mut page = Self::new_uninitialized(gpu, kind, readback_enabled)?;
+    /// 扩容迁移时将旧页 `[0..src_size, 0..src_size]` 像素原地复制到新页左上角。
+    ///
+    /// # Safety
+    /// 调用方须保证 `cmd` 处于合法录制状态，`src_image` 创建时包含 `TRANSFER_SRC`，
+    /// 且 `dst_image` 创建时包含 `TRANSFER_DST`。
+    unsafe fn record_copy_preserve(
+        gpu: &Gpu,
+        cmd: vk::CommandBuffer,
+        src_image: vk::Image,
+        src_layout: vk::ImageLayout,
+        src_size: u32,
+        dst_image: vk::Image,
+    ) {
+        let subresource_range = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .base_mip_level(0)
+            .level_count(1)
+            .base_array_layer(0)
+            .layer_count(1);
+        let src_to_copy = vk::ImageMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+            .src_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+            .dst_stage_mask(vk::PipelineStageFlags2::COPY)
+            .dst_access_mask(vk::AccessFlags2::TRANSFER_READ)
+            .old_layout(src_layout)
+            .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(src_image)
+            .subresource_range(subresource_range);
+        let dst_to_copy = vk::ImageMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+            .src_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+            .dst_stage_mask(vk::PipelineStageFlags2::COPY)
+            .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .old_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(dst_image)
+            .subresource_range(subresource_range);
+        let barriers = [src_to_copy, dst_to_copy];
+        let copy_region = [vk::ImageCopy::default()
+            .src_subresource(
+                vk::ImageSubresourceLayers::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .mip_level(0)
+                    .base_array_layer(0)
+                    .layer_count(1),
+            )
+            .dst_subresource(
+                vk::ImageSubresourceLayers::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .mip_level(0)
+                    .base_array_layer(0)
+                    .layer_count(1),
+            )
+            .extent(vk::Extent3D {
+                width: src_size,
+                height: src_size,
+                depth: 1,
+            })];
+        let src_to_read = vk::ImageMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::COPY)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_READ)
+            .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+            .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+            .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+            .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(src_image)
+            .subresource_range(subresource_range);
+        let dst_to_read = vk::ImageMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::COPY)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+            .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(dst_image)
+            .subresource_range(subresource_range);
+        let after_barriers = [src_to_read, dst_to_read];
+        // SAFETY: 由调用方保证 `cmd` 处于录制状态且两张图像句柄合法。
+        unsafe {
+            gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&barriers),
+            );
+            gpu.device.cmd_copy_image(
+                cmd,
+                src_image,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                dst_image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &copy_region,
+            );
+            gpu.device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&after_barriers),
+            );
+        }
+    }
+
+    /// 创建一张指定边长（`size × size`）的独立 2D 图集页并通过单次命令完成清零初始化。
+    fn new(
+        gpu: &Gpu,
+        kind: AtlasKind,
+        readback_enabled: bool,
+        size: u32,
+    ) -> Result<Self, GpuError> {
+        let mut page = Self::new_uninitialized(gpu, kind, readback_enabled, size)?;
         let cmd = match gpu.begin_single_time() {
             Ok(cmd) => cmd,
             Err(err) => {
@@ -452,20 +671,45 @@ impl AtlasTexture {
             .and_then(|slot| slot.as_ref().map(|page| page.usage))
     }
 
-    /// 确保指定图层对应的 2D 图集页已分配。
+    /// 确保指定图层对应的 2D 图集页已分配（默认以初始档位 [`INITIAL_PAGE_SIZE`] `512×512` 起步）。
     ///
-    /// 若该层尚未分配，则懒创建一张独立 `2048×2048` 2D 纹理，更新已分配页数与绑定代次，
+    /// 若该层尚未分配，则懒创建一张独立 2D 纹理，更新已分配页数与绑定代次，
     /// 并返回 `Ok(true)`；若该层此前已存在则返回 `Ok(false)`。
     ///
     /// # Errors
     /// 当 `layer >= max_layers`、图集已释放或底层 Vulkan 显存分配失败时返回错误。
     pub fn ensure_page_allocated(&self, gpu: &Gpu, layer: u32) -> Result<bool, GpuError> {
+        let (changed, _old) = self.ensure_page_for_extent(gpu, layer, INITIAL_PAGE_SIZE, true)?;
+        Ok(changed)
+    }
+
+    /// 确保指定图层已分配且边长足以容纳 `required_extent`。
+    ///
+    /// 若该层尚未分配，按 [`page_size_tier_for_extent`] 选择最小可用阶梯创建；
+    /// 若已分配但尺寸小于所需阶梯，则按 `512 → 1024 → 2048` 翻倍重建。
+    /// 当 `sync_copy` 为 `true` 且旧页包含 `TRANSFER_SRC` 时，会在内部单次命令内将旧像素迁移至新页并销毁旧页；
+    /// 否则返回旧页 `Some(old_page)` 交由调用方挂入延迟销毁队列并按需录制 GPU 拷贝。
+    ///
+    /// # Errors
+    /// 当层号或所需尺寸越界、图集已释放或显存分配失败时返回错误。
+    fn ensure_page_for_extent(
+        &self,
+        gpu: &Gpu,
+        layer: u32,
+        required_extent: u32,
+        sync_copy: bool,
+    ) -> Result<(bool, Option<AtlasPage>), GpuError> {
         if layer >= self.max_layers {
             return Err(GpuError::Allocation(format!(
                 "atlas layer {layer} is out of range ({} layers)",
                 self.max_layers
             )));
         }
+        let target_size = page_size_tier_for_extent(required_extent).ok_or_else(|| {
+            GpuError::Allocation(format!(
+                "atlas required extent {required_extent} exceeds max page size {MAX_PAGE_SIZE}"
+            ))
+        })?;
         let mut pages = self
             .pages
             .lock()
@@ -474,30 +718,133 @@ impl AtlasTexture {
             return Err(GpuError::Allocation("atlas texture has been freed".into()));
         }
         let slot = &mut pages[layer as usize];
-        if slot.is_some() {
+        let readback_enabled = self.readback_enabled.load(Ordering::Acquire);
+        match slot.as_ref() {
+            None => {
+                let page = AtlasPage::new(gpu, self.kind, readback_enabled, target_size)?;
+                *slot = Some(page);
+                self.allocated_pages.fetch_add(1, Ordering::AcqRel);
+                self.binding_generation.fetch_add(1, Ordering::AcqRel);
+                Ok((true, None))
+            }
+            Some(existing) if existing.size >= target_size => Ok((false, None)),
+            Some(existing) => {
+                let old_size = existing.size;
+                let can_copy_gpu = existing.usage.contains(vk::ImageUsageFlags::TRANSFER_SRC);
+                let mut new_page = AtlasPage::new(gpu, self.kind, readback_enabled, target_size)?;
+                if sync_copy {
+                    if can_copy_gpu {
+                        let cmd = match gpu.begin_single_time() {
+                            Ok(cmd) => cmd,
+                            Err(err) => {
+                                // SAFETY: 新页尚未提交给任何命令缓冲区。
+                                unsafe { new_page.destroy(&gpu.device) };
+                                return Err(err);
+                            }
+                        };
+                        // SAFETY: 旧页含有 `TRANSFER_SRC` 且新页刚创建完成并处于 `SHADER_READ_ONLY_OPTIMAL`。
+                        unsafe {
+                            AtlasPage::record_copy_preserve(
+                                gpu,
+                                *cmd,
+                                existing.image,
+                                existing.layout,
+                                old_size,
+                                new_page.image,
+                            );
+                        }
+                        if let Err(err) = gpu.end_single_time(cmd) {
+                            // SAFETY: 提交失败，新页不再被 GPU 引用。
+                            unsafe { new_page.destroy(&gpu.device) };
+                            return Err(err);
+                        }
+                        new_page.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+                    }
+                    let old_page = slot.replace(new_page);
+                    self.binding_generation.fetch_add(1, Ordering::AcqRel);
+                    if let Some(old) = old_page
+                        && self.lifetime.is_alive()
+                    {
+                        // SAFETY: 同步路径上 `end_single_time` 已完成等待，且未有在飞引用。
+                        unsafe { old.destroy(self.lifetime.device()) };
+                    }
+                    Ok((true, None))
+                } else {
+                    let old_page = slot.replace(new_page);
+                    self.binding_generation.fetch_add(1, Ordering::AcqRel);
+                    Ok((true, old_page))
+                }
+            }
+        }
+    }
+
+    /// 显式将已分配图层扩容至不小于 `target_size` 的下一个阶梯（`512 → 1024 → 2048`）。
+    ///
+    /// 若该层尚未分配则返回 `Ok(false)`；若已达到或超过目标尺寸则返回 `Ok(false)`。
+    ///
+    /// # Errors
+    /// 当层号/尺寸越界或 Vulkan 分配/拷贝失败时返回错误。
+    pub fn grow_page(&self, gpu: &Gpu, layer: u32, target_size: u32) -> Result<bool, GpuError> {
+        if self.page_size(layer).is_none() {
             return Ok(false);
         }
-        let readback_enabled = self.readback_enabled.load(Ordering::Acquire);
-        let page = AtlasPage::new(gpu, self.kind, readback_enabled)?;
-        *slot = Some(page);
-        self.allocated_pages.fetch_add(1, Ordering::AcqRel);
-        self.binding_generation.fetch_add(1, Ordering::AcqRel);
-        Ok(true)
+        let (changed, _old) = self.ensure_page_for_extent(gpu, layer, target_size, true)?;
+        Ok(changed)
+    }
+
+    /// 查询指定图层当前已分配的图集页边长（纹素）；未分配或越界时返回 `None`。
+    #[must_use]
+    pub fn page_size(&self, layer: u32) -> Option<u32> {
+        let pages = self.pages.lock().ok()?;
+        pages
+            .get(layer as usize)
+            .and_then(|slot| slot.as_ref().map(|page| page.size))
+    }
+
+    /// 查询指定图层当前页边长；尚未分配时返回初始档位 [`INITIAL_PAGE_SIZE`]。
+    #[must_use]
+    pub fn page_size_or_initial(&self, layer: u32) -> u32 {
+        self.page_size(layer).unwrap_or(INITIAL_PAGE_SIZE)
+    }
+
+    /// 按指定图层当前页尺寸计算纹素矩形对应的归一化 UV 区域 `[u0, v0, u1, v1]`。
+    #[must_use]
+    pub fn page_uv_rect(&self, layer: u32, x: u32, y: u32, width: u32, height: u32) -> [f32; 4] {
+        uv_rect_for_page_size(x, y, width, height, self.page_size_or_initial(layer))
+    }
+
+    /// 返回指定图层当前已分配页的显存占用字节数（未分配时返回 `0`）。
+    #[must_use]
+    pub fn page_vram_bytes(&self, layer: u32) -> u64 {
+        let Ok(pages) = self.pages.lock() else {
+            return 0;
+        };
+        pages
+            .get(layer as usize)
+            .and_then(|slot| slot.as_ref().map(|page| page.allocation_bytes))
+            .unwrap_or(0)
     }
 
     /// 在已有启动合并命令批次 `batch` 内按需懒分配指定图层并录制清零初始化，避免嵌套 `begin_single_time` 死锁。
+    /// 若触发扩容替换了旧页，返回 `Ok(Some(old_page))` 交由调用方挂入延迟销毁队列。
     fn ensure_page_allocated_in_batch(
         &self,
         gpu: &Gpu,
         batch: &mut crate::device::StartupUploadBatch<'_>,
         layer: u32,
-    ) -> Result<bool, GpuError> {
+        required_extent: u32,
+    ) -> Result<Option<AtlasPage>, GpuError> {
         if layer >= self.max_layers {
             return Err(GpuError::Allocation(format!(
                 "atlas layer {layer} is out of range ({} layers)",
                 self.max_layers
             )));
         }
+        let target_size = page_size_tier_for_extent(required_extent).ok_or_else(|| {
+            GpuError::Allocation(format!(
+                "atlas required extent {required_extent} exceeds max page size {MAX_PAGE_SIZE}"
+            ))
+        })?;
         let mut pages = self
             .pages
             .lock()
@@ -506,18 +853,42 @@ impl AtlasTexture {
             return Err(GpuError::Allocation("atlas texture has been freed".into()));
         }
         let slot = &mut pages[layer as usize];
-        if slot.is_some() {
-            return Ok(false);
+        if let Some(existing) = slot.as_ref() {
+            if existing.size >= target_size {
+                return Ok(None);
+            }
+            let readback_enabled = self.readback_enabled.load(Ordering::Acquire);
+            let mut new_page =
+                AtlasPage::new_uninitialized(gpu, self.kind, readback_enabled, target_size)?;
+            // SAFETY: `batch.cmd()` 处于合法录制状态且 `new_page.image` 刚创建完成。
+            unsafe { AtlasPage::record_clear_to_read(gpu, batch.cmd(), new_page.image) };
+            new_page.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+            if existing.usage.contains(vk::ImageUsageFlags::TRANSFER_SRC) {
+                // SAFETY: 旧页含有 `TRANSFER_SRC` 且 `batch.cmd()` 合法录制。
+                unsafe {
+                    AtlasPage::record_copy_preserve(
+                        gpu,
+                        batch.cmd(),
+                        existing.image,
+                        existing.layout,
+                        existing.size,
+                        new_page.image,
+                    );
+                }
+            }
+            let old_page = slot.replace(new_page);
+            self.binding_generation.fetch_add(1, Ordering::AcqRel);
+            return Ok(old_page);
         }
         let readback_enabled = self.readback_enabled.load(Ordering::Acquire);
-        let mut page = AtlasPage::new_uninitialized(gpu, self.kind, readback_enabled)?;
+        let mut page = AtlasPage::new_uninitialized(gpu, self.kind, readback_enabled, target_size)?;
         // SAFETY: `batch.cmd()` 处于合法录制状态且 `page.image` 刚创建完成。
         unsafe { AtlasPage::record_clear_to_read(gpu, batch.cmd(), page.image) };
         page.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         *slot = Some(page);
         self.allocated_pages.fetch_add(1, Ordering::AcqRel);
         self.binding_generation.fetch_add(1, Ordering::AcqRel);
-        Ok(true)
+        Ok(None)
     }
 
     /// 释放指定图层对应的空置图集页并同步扣减已分配页数、显存统计与递增绑定代次。
@@ -581,7 +952,7 @@ impl AtlasTexture {
     pub fn vram_bytes(&self) -> u64 {
         let Ok(pages) = self.pages.lock() else {
             return u64::from(self.allocated_page_count())
-                .saturating_mul(self.kind.page_vram_bytes());
+                .saturating_mul(self.kind.initial_page_vram_bytes());
         };
         pages
             .iter()
@@ -596,18 +967,17 @@ impl AtlasTexture {
             return Vec::new();
         };
         let format = self.kind.format();
-        let estimated_bytes = self.kind.page_vram_bytes();
         pages
             .iter()
             .enumerate()
             .filter_map(|(layer, slot)| {
                 slot.as_ref().map(|page| AtlasPageInfo {
                     layer: layer as u32,
-                    width: PAGE_SIZE,
-                    height: PAGE_SIZE,
+                    width: page.size,
+                    height: page.size,
                     format,
                     allocation_bytes: page.allocation_bytes,
-                    estimated_bytes,
+                    estimated_bytes: self.kind.page_vram_bytes_for_size(page.size),
                 })
             })
             .collect()
@@ -687,6 +1057,8 @@ struct BatchPlan {
     total: u64,
     /// 本批次涉及的所有 `(kind, layer)` 二元组（已去重）。
     layers: Vec<(AtlasKind, u32)>,
+    /// 与 `layers` 一一对应的本批次最大目标边长 `max(x + width, y + height)`。
+    max_extents: Vec<u32>,
 }
 
 /// 将一批上传请求排布到单个暂存缓冲区中。
@@ -702,6 +1074,7 @@ fn plan_batch(
 ) -> Result<BatchPlan, GpuError> {
     let mut offsets: Vec<Option<u64>> = Vec::with_capacity(updates.len());
     let mut layers: Vec<(AtlasKind, u32)> = Vec::new();
+    let mut max_extents: Vec<u32> = Vec::new();
     let mut total = 0u64;
     for upload in updates {
         let expected = upload.expected_len();
@@ -722,22 +1095,35 @@ fn plan_batch(
                 upload.layer, available
             )));
         }
+        let req_extent = upload
+            .x
+            .saturating_add(upload.width)
+            .max(upload.y.saturating_add(upload.height));
+        if req_extent > MAX_PAGE_SIZE {
+            return Err(GpuError::Allocation(format!(
+                "atlas upload extent {req_extent} exceeds max page size {MAX_PAGE_SIZE}"
+            )));
+        }
         // 拷贝偏移必须是纹素块大小的整数倍；4 字节对齐可同时覆盖 1 字节和 4 字节图集。
         total = (total + 3) & !3;
         offsets.push(Some(total));
         total += expected as u64;
-        // 接收多个矩形的同一图层仅转换一次布局。
-        if !layers
+        // 接收多个矩形的同一图层仅转换一次布局，并聚合最大目标边长以驱动阶梯扩容。
+        if let Some(pos) = layers
             .iter()
-            .any(|(kind, layer)| *kind == upload.kind && *layer == upload.layer)
+            .position(|(kind, layer)| *kind == upload.kind && *layer == upload.layer)
         {
+            max_extents[pos] = max_extents[pos].max(req_extent);
+        } else {
             layers.push((upload.kind, upload.layer));
+            max_extents.push(req_extent);
         }
     }
     Ok(BatchPlan {
         offsets,
         total,
         layers,
+        max_extents,
     })
 }
 
@@ -786,6 +1172,11 @@ struct AtlasStagingState {
     pending_uploads: Vec<AtlasUpload>,
     /// 因扩容/缩容/一次性大上传退役的旧 Staging 缓冲延迟销毁队列。
     deferred_staging: DeferredDestroyQueue<StagingSlot>,
+    /// 因可变页阶梯扩容退役的旧图集页延迟销毁队列（保障在飞帧采样安全）。
+    deferred_pages: DeferredDestroyQueue<AtlasPage>,
+    /// 最近一次记录的帧编号与在飞帧数（用于异步入队路径扩容时的安全延迟销毁）。
+    last_frame: u64,
+    last_frames_in_flight: u32,
     /// 同步 `end_single_time` 上传次数统计。
     sync_upload_count: u64,
     /// 帧初异步命令缓冲录制上传次数统计。
@@ -802,6 +1193,9 @@ impl AtlasStagingState {
             async_slots: Vec::new(),
             pending_uploads: Vec::new(),
             deferred_staging: DeferredDestroyQueue::new(),
+            deferred_pages: DeferredDestroyQueue::new(),
+            last_frame: 0,
+            last_frames_in_flight: 1,
             sync_upload_count: 0,
             async_upload_count: 0,
         }
@@ -951,6 +1345,52 @@ impl AtlasSet {
         self.get(kind).free_page(layer)
     }
 
+    /// 查询指定图集与图层当前已分配的页边长（纹素）；未分配或越界时返回 `None`。
+    #[must_use]
+    pub fn page_size(&self, kind: AtlasKind, layer: u32) -> Option<u32> {
+        self.get(kind).page_size(layer)
+    }
+
+    /// 查询指定图集与图层当前页边长；尚未分配时返回初始档位 [`INITIAL_PAGE_SIZE`]。
+    #[must_use]
+    pub fn page_size_or_initial(&self, kind: AtlasKind, layer: u32) -> u32 {
+        self.get(kind).page_size_or_initial(layer)
+    }
+
+    /// 按指定图集与图层当前页尺寸计算纹素矩形对应的归一化 UV 区域 `[u0, v0, u1, v1]`。
+    #[must_use]
+    pub fn page_uv_rect(
+        &self,
+        kind: AtlasKind,
+        layer: u32,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> [f32; 4] {
+        self.get(kind).page_uv_rect(layer, x, y, width, height)
+    }
+
+    /// 查询指定图集与图层当前已分配页的显存占用字节数（未分配时返回 `0`）。
+    #[must_use]
+    pub fn page_vram_bytes(&self, kind: AtlasKind, layer: u32) -> u64 {
+        self.get(kind).page_vram_bytes(layer)
+    }
+
+    /// 显式将指定图集的已分配图层按阶梯（`512 → 1024 → 2048`）扩容至不小于 `target_size`。
+    ///
+    /// # Errors
+    /// 当层号/尺寸越界或 Vulkan 分配/拷贝失败时返回错误。
+    pub fn grow_page(
+        &self,
+        gpu: &Gpu,
+        kind: AtlasKind,
+        layer: u32,
+        target_size: u32,
+    ) -> Result<bool, GpuError> {
+        self.get(kind).grow_page(gpu, layer, target_size)
+    }
+
     /// 返回与 `kind` 匹配的图集引用。
     #[must_use]
     pub const fn get(&self, kind: AtlasKind) -> &AtlasTexture {
@@ -1008,6 +1448,12 @@ impl AtlasSet {
             state.deferred_staging.drain_all_with(|staging| {
                 // SAFETY: 调用方已等待设备空闲，可直接排空延迟销毁 Staging 缓冲。
                 unsafe { staging.destroy() };
+            });
+            state.deferred_pages.drain_all_with(|page| {
+                if self.r8.lifetime.is_alive() {
+                    // SAFETY: 调用方已等待设备空闲，可直接销毁退役的旧图集页。
+                    unsafe { page.destroy(self.r8.lifetime.device()) };
+                }
             });
             state.tracker.reset();
         }
@@ -1149,6 +1595,7 @@ impl AtlasSet {
             offsets,
             total,
             layers,
+            max_extents,
         } = plan;
         if total == 0 {
             return Ok(());
@@ -1157,13 +1604,14 @@ impl AtlasSet {
             crate::breadcrumb::GpuPhaseBreadcrumb::AtlasUploadBegin,
         );
 
-        // 2. 在录制拷贝命令前，确保本批次涉及的所有 `(kind, layer)` 图集页均已按需分配，
+        // 2. 在录制拷贝命令前，确保本批次涉及的所有 `(kind, layer)` 图集页均已按需分配或按阶梯扩容，
         //    并捕获每页的独立 `vk::Image` 句柄与当前布局。
         let mut page_targets: Vec<(AtlasKind, u32, vk::Image, vk::ImageLayout)> =
             Vec::with_capacity(layers.len());
-        for &(kind, layer) in &layers {
+        for (idx, &(kind, layer)) in layers.iter().enumerate() {
             let atlas = self.get(kind);
-            atlas.ensure_page_allocated(gpu, layer)?;
+            let required_extent = max_extents[idx];
+            atlas.ensure_page_for_extent(gpu, layer, required_extent, true)?;
             let Some((image, layout)) = atlas.page_image_and_layout(layer) else {
                 return Err(GpuError::Allocation(format!(
                     "atlas page ({kind:?}, {layer}) missing after allocation"
@@ -1422,8 +1870,15 @@ impl AtlasSet {
         if plan.total == 0 {
             return Ok(());
         }
-        for &(kind, layer) in &plan.layers {
-            self.get(kind).ensure_page_allocated(gpu, layer)?;
+        // 仅预分配尚未创建的图层以递增 `binding_generation()`；
+        // 既有图层的阶梯扩容延后到持有 `cmd` 的 `record_pending_uploads_inner` 中执行，
+        // 避免此处无命令缓冲区提前替换旧页导致丢弃旧像素拷贝。
+        for (idx, &(kind, layer)) in plan.layers.iter().enumerate() {
+            let atlas = self.get(kind);
+            if atlas.page_size(layer).is_none() {
+                let (_changed, _old_page) =
+                    atlas.ensure_page_for_extent(gpu, layer, plan.max_extents[idx], false)?;
+            }
         }
         let mut state = self
             .staging
@@ -1486,6 +1941,8 @@ impl AtlasSet {
             .staging
             .lock()
             .map_err(|_| GpuError::Allocation("atlas staging poisoned".into()))?;
+        state.last_frame = current_frame;
+        state.last_frames_in_flight = frames_in_flight.max(1);
         if state.pending_uploads.is_empty() {
             return Ok(());
         }
@@ -1494,6 +1951,7 @@ impl AtlasSet {
             offsets,
             total,
             layers,
+            max_extents,
         } = plan;
         if total == 0 {
             state.pending_uploads.clear();
@@ -1505,9 +1963,27 @@ impl AtlasSet {
 
         let mut page_targets: Vec<(AtlasKind, u32, vk::Image, vk::ImageLayout)> =
             Vec::with_capacity(layers.len());
-        for &(kind, layer) in &layers {
+        for (idx, &(kind, layer)) in layers.iter().enumerate() {
             let atlas = self.get(kind);
-            atlas.ensure_page_allocated(gpu, layer)?;
+            let (_changed, old_page) =
+                atlas.ensure_page_for_extent(gpu, layer, max_extents[idx], false)?;
+            if let Some(old) = old_page {
+                if old.usage.contains(vk::ImageUsageFlags::TRANSFER_SRC)
+                    && let Some((new_image, _)) = atlas.page_image_and_layout(layer)
+                {
+                    // SAFETY: 旧页含有 `TRANSFER_SRC` 且新页刚创建完成，均在围栏退役前保持存活。
+                    unsafe {
+                        AtlasPage::record_copy_preserve(
+                            gpu, cmd, old.image, old.layout, old.size, new_image,
+                        );
+                    }
+                }
+                state.deferred_pages.defer_current_frame_submission(
+                    current_frame,
+                    frames_in_flight,
+                    old,
+                );
+            }
             let Some((image, layout)) = atlas.page_image_and_layout(layer) else {
                 return Err(GpuError::Allocation(format!(
                     "atlas page ({kind:?}, {layer}) missing after allocation"
@@ -1758,11 +2234,21 @@ impl AtlasSet {
         let Ok(mut state) = self.staging.lock() else {
             return;
         };
+        state.last_frame = current_frame;
+        state.last_frames_in_flight = frames_in_flight.max(1);
         state
             .deferred_staging
             .drain_ready_with(completed_generation, |staging| {
                 // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用该 Staging 缓冲。
                 unsafe { staging.destroy() };
+            });
+        state
+            .deferred_pages
+            .drain_ready_with(completed_generation, |page| {
+                if self.r8.lifetime.is_alive() {
+                    // SAFETY: 对应在飞帧围栏已退役，GPU 不再采样或拷贝该旧图集页。
+                    unsafe { page.destroy(self.r8.lifetime.device()) };
+                }
             });
         if !state.async_slots.is_empty() {
             let slot_idx = retired_frame_slot % state.async_slots.len();
@@ -1914,6 +2400,7 @@ impl AtlasSet {
             offsets,
             total,
             layers,
+            max_extents,
         } = plan;
         if total == 0 {
             return Ok(());
@@ -1924,15 +2411,33 @@ impl AtlasSet {
 
         let mut page_targets: Vec<(AtlasKind, u32, vk::Image, vk::ImageLayout)> =
             Vec::with_capacity(layers.len());
-        for &(kind, layer) in &layers {
+        let mut retired_pages: Vec<AtlasPage> = Vec::new();
+        for (idx, &(kind, layer)) in layers.iter().enumerate() {
             let atlas = self.get(kind);
-            atlas.ensure_page_allocated_in_batch(gpu, batch, layer)?;
+            if let Some(old) =
+                atlas.ensure_page_allocated_in_batch(gpu, batch, layer, max_extents[idx])?
+            {
+                retired_pages.push(old);
+            }
             let Some((image, layout)) = atlas.page_image_and_layout(layer) else {
                 return Err(GpuError::Allocation(format!(
                     "atlas page ({kind:?}, {layer}) missing after allocation"
                 )));
             };
             page_targets.push((kind, layer, image, layout));
+        }
+        if !retired_pages.is_empty()
+            && let Ok(mut state) = self.staging.lock()
+        {
+            let defer_frame = state.last_frame.saturating_add(1);
+            let defer_in_flight = state.last_frames_in_flight.max(1);
+            for old in retired_pages {
+                state.deferred_pages.defer_current_frame_submission(
+                    defer_frame,
+                    defer_in_flight,
+                    old,
+                );
+            }
         }
 
         let staging = gpu.create_buffer(
@@ -2410,6 +2915,7 @@ mod tests {
 
     #[test]
     fn lazy_paging_defers_page_zero_expands_on_demand_and_frees_empty_pages() {
+        const KIB: u64 = 1024;
         const MIB: u64 = 1024 * 1024;
         let _guard = crate::device::gpu_test_guard();
         let Some(gpu) = crate::device::test_device() else {
@@ -2417,7 +2923,7 @@ mod tests {
         };
 
         let atlases = AtlasSet::new(&gpu, ATLAS_LAYERS).expect("atlas set");
-        // 冷启动不预分配第 0 页：R8 与 RGBA8 物理页数均为 0，消除空置 16 MiB RGBA8 页。
+        // 冷启动不预分配第 0 页：R8 与 RGBA8 物理页数均为 0。
         assert_eq!(atlases.allocated_page_counts(), (0, 0));
         assert_eq!(atlases.vram_bytes(), 0);
         assert!(atlases.r8.layer_view(0).is_none());
@@ -2426,7 +2932,7 @@ mod tests {
         assert!(atlases.rgba.layer_view(1).is_none());
         let gen0 = atlases.binding_generation();
 
-        // 首次上传到 R8 第 0 页应按需懒分配该页，同时 RGBA8 仍保持 0 页。
+        // 首次上传到 R8 第 0 页应以 512×512 懒分配该页（256 KiB），同时 RGBA8 仍保持 0 页。
         let r8_page0 = AtlasUpload {
             kind: AtlasKind::R8,
             layer: 0,
@@ -2438,13 +2944,14 @@ mod tests {
         };
         atlases.upload(&gpu, &r8_page0).expect("upload r8 page 0");
         assert_eq!(atlases.allocated_page_counts(), (1, 0));
-        assert_eq!(atlases.vram_bytes(), 4 * MIB);
+        assert_eq!(atlases.page_size(AtlasKind::R8, 0), Some(512));
+        assert_eq!(atlases.vram_bytes(), 256 * KIB);
         assert!(atlases.r8.layer_view(0).is_some());
         assert!(atlases.rgba.layer_view(0).is_none());
         let gen_after_r8_0 = atlases.binding_generation();
         assert!(gen_after_r8_0 > gen0);
 
-        // 上传到 R8 第 2 页应按需懒分配该页，同时保持第 1 页未分配。
+        // 上传到 R8 第 2 页应以 512×512 懒分配该页（累计 512 KiB），同时保持第 1 页未分配。
         let r8_upload = AtlasUpload {
             kind: AtlasKind::R8,
             layer: 2,
@@ -2456,7 +2963,8 @@ mod tests {
         };
         atlases.upload(&gpu, &r8_upload).expect("upload r8 page 2");
         assert_eq!(atlases.allocated_page_counts(), (2, 0));
-        assert_eq!(atlases.vram_bytes(), 8 * MIB);
+        assert_eq!(atlases.page_size(AtlasKind::R8, 2), Some(512));
+        assert_eq!(atlases.vram_bytes(), 512 * KIB);
         assert!(atlases.r8.layer_view(1).is_none());
         assert!(atlases.r8.layer_view(2).is_some());
         let gen1 = atlases.binding_generation();
@@ -2474,7 +2982,7 @@ mod tests {
         assert_eq!(atlases.allocated_page_counts(), (2, 0));
         assert_eq!(atlases.binding_generation(), gen1);
 
-        // 上传到 RGBA8 第 1 页应按需懒分配 RGBA8 页并递增代次。
+        // 上传到 RGBA8 第 1 页应以 512×512 懒分配 RGBA8 页（1 MiB）并递增代次。
         let rgba_upload = AtlasUpload {
             kind: AtlasKind::Rgba8,
             layer: 1,
@@ -2488,7 +2996,8 @@ mod tests {
             .upload(&gpu, &rgba_upload)
             .expect("upload rgba page 1");
         assert_eq!(atlases.allocated_page_counts(), (2, 1));
-        assert_eq!(atlases.vram_bytes(), 24 * MIB);
+        assert_eq!(atlases.page_size(AtlasKind::Rgba8, 1), Some(512));
+        assert_eq!(atlases.vram_bytes(), 512 * KIB + MIB);
         assert!(atlases.rgba.layer_view(0).is_none());
         assert!(atlases.rgba.layer_view(1).is_some());
         let gen2 = atlases.binding_generation();
@@ -2499,7 +3008,7 @@ mod tests {
         assert!(!atlases.free_page(AtlasKind::Rgba8, 1));
         assert!(!atlases.free_page(AtlasKind::R8, ATLAS_LAYERS));
         assert_eq!(atlases.allocated_page_counts(), (2, 0));
-        assert_eq!(atlases.vram_bytes(), 8 * MIB);
+        assert_eq!(atlases.vram_bytes(), 512 * KIB);
         assert!(atlases.rgba.layer_view(1).is_none());
         let gen3 = atlases.binding_generation();
         assert!(gen3 > gen2);
@@ -2518,7 +3027,7 @@ mod tests {
             .upload(&gpu, &rgba_reupload)
             .expect("re-upload rgba page 1 after free_page");
         assert_eq!(atlases.allocated_page_counts(), (2, 1));
-        assert_eq!(atlases.vram_bytes(), 24 * MIB);
+        assert_eq!(atlases.vram_bytes(), 512 * KIB + MIB);
         let rgba_readback = atlases
             .read_layer(&gpu, AtlasKind::Rgba8, 1, 4, 4, 2, 2)
             .expect("readback rgba page 1");
@@ -2544,13 +3053,19 @@ mod tests {
         );
         assert_eq!(atlas_page_usage(false), runtime_usage);
         assert!(atlas_page_usage(true).contains(vk::ImageUsageFlags::TRANSFER_SRC));
+        assert!(atlas_page_usage_for_size(512, false).contains(vk::ImageUsageFlags::TRANSFER_SRC));
+        assert!(atlas_page_usage_for_size(1024, false).contains(vk::ImageUsageFlags::TRANSFER_SRC));
+        assert!(
+            !atlas_page_usage_for_size(2048, false).contains(vk::ImageUsageFlags::TRANSFER_SRC)
+        );
+        assert!(atlas_page_usage_for_size(2048, true).contains(vk::ImageUsageFlags::TRANSFER_SRC));
 
         let _guard = crate::device::gpu_test_guard();
         let Some(gpu) = crate::device::test_device() else {
             return;
         };
 
-        // 关闭读回开关时，实际创建的图集页不包含 `TRANSFER_SRC`。
+        // 关闭读回开关时，512 阶梯页携带 `TRANSFER_SRC` 以便无损扩容拷贝，满尺 2048 页不包含 `TRANSFER_SRC`。
         let atlases = AtlasSet::new_with_readback(&gpu, 4, false).expect("runtime atlas set");
         assert!(!atlases.is_readback_enabled());
         let upload_page0 = AtlasUpload {
@@ -2564,16 +3079,24 @@ mod tests {
         };
         atlases
             .upload(&gpu, &upload_page0)
-            .expect("upload page 0 without transfer_src");
+            .expect("upload page 0 at initial tier 512");
         let page0_usage = atlases
             .rgba
             .page_usage(0)
             .expect("page 0 should be allocated");
-        assert!(!page0_usage.contains(vk::ImageUsageFlags::TRANSFER_SRC));
+        assert!(page0_usage.contains(vk::ImageUsageFlags::TRANSFER_SRC));
         assert!(page0_usage.contains(vk::ImageUsageFlags::SAMPLED));
         assert!(page0_usage.contains(vk::ImageUsageFlags::TRANSFER_DST));
+        atlases
+            .grow_page(&gpu, AtlasKind::Rgba8, 0, MAX_PAGE_SIZE)
+            .expect("grow page 0 to full size 2048");
+        let page0_full_usage = atlases
+            .rgba
+            .page_usage(0)
+            .expect("page 0 should remain allocated at 2048");
+        assert!(!page0_full_usage.contains(vk::ImageUsageFlags::TRANSFER_SRC));
 
-        // 打开运行期调试读回开关后，新分配的图集页按需附加 `TRANSFER_SRC` 且可完整读回。
+        // 打开运行期调试读回开关后，即使满尺 2048 页也按需附加 `TRANSFER_SRC` 且可完整读回。
         atlases.set_readback_enabled(true);
         assert!(atlases.is_readback_enabled());
         let upload_page1 = AtlasUpload {
@@ -2599,6 +3122,226 @@ mod tests {
         assert_eq!(readback, upload_page1.data);
 
         atlases.free();
+        gpu.destroy();
+    }
+
+    #[test]
+    fn tiered_page_size_constants_and_byte_math() {
+        const KIB: u64 = 1024;
+        const MIB: u64 = 1024 * 1024;
+
+        assert_eq!(ATLAS_PAGE_SIZE_TIERS, [512, 1024, 2048]);
+        assert_eq!(INITIAL_PAGE_SIZE, 512);
+        assert_eq!(MAX_PAGE_SIZE, 2048);
+
+        assert_eq!(next_page_size_tier(0), Some(512));
+        assert_eq!(next_page_size_tier(512), Some(1024));
+        assert_eq!(next_page_size_tier(1024), Some(2048));
+        assert_eq!(next_page_size_tier(2048), None);
+
+        assert_eq!(page_size_tier_for_extent(1), Some(512));
+        assert_eq!(page_size_tier_for_extent(512), Some(512));
+        assert_eq!(page_size_tier_for_extent(513), Some(1024));
+        assert_eq!(page_size_tier_for_extent(1024), Some(1024));
+        assert_eq!(page_size_tier_for_extent(1025), Some(2048));
+        assert_eq!(page_size_tier_for_extent(2048), Some(2048));
+        assert_eq!(page_size_tier_for_extent(2049), None);
+
+        // 首页 512×512：R8 = 256 KiB，RGBA8 = 1 MiB。
+        assert_eq!(AtlasKind::R8.initial_page_vram_bytes(), 256 * KIB);
+        assert_eq!(AtlasKind::Rgba8.initial_page_vram_bytes(), MIB);
+        assert_eq!(atlas_vram_bytes_for_page_size(1, 1, 512), 1280 * KIB);
+        assert_eq!(atlas_vram_bytes_for_page_size(1, 1, 1024), 5 * MIB);
+        assert_eq!(atlas_vram_bytes_for_page_size(1, 1, 2048), 20 * MIB);
+    }
+
+    #[test]
+    fn uv_helpers_track_page_resize_and_stay_pixel_aligned() {
+        let uv_512 = uv_rect_for_page_size(32, 64, 16, 16, 512);
+        assert_eq!(
+            uv_512,
+            [32.0 / 512.0, 64.0 / 512.0, 48.0 / 512.0, 80.0 / 512.0]
+        );
+
+        let uv_1024 = remap_uv_rect_for_page_resize(uv_512, 512, 1024);
+        assert_eq!(uv_1024, uv_rect_for_page_size(32, 64, 16, 16, 1024));
+
+        let uv_2048 = remap_uv_rect_for_page_resize(uv_1024, 1024, 2048);
+        assert_eq!(uv_2048, uv_rect_for_page_size(32, 64, 16, 16, 2048));
+    }
+
+    #[test]
+    fn batch_plan_tracks_max_extent_and_rejects_oversized_upload() {
+        let small = AtlasUpload {
+            kind: AtlasKind::R8,
+            layer: 0,
+            x: 16,
+            y: 16,
+            width: 8,
+            height: 8,
+            data: vec![1; 64],
+        };
+        let wide = AtlasUpload {
+            kind: AtlasKind::R8,
+            layer: 0,
+            x: 600,
+            y: 20,
+            width: 8,
+            height: 8,
+            data: vec![2; 64],
+        };
+        let plan = plan_batch(|_| 4, &[small, wide]).expect("valid tiered batch");
+        assert_eq!(plan.layers, vec![(AtlasKind::R8, 0)]);
+        assert_eq!(plan.max_extents, vec![608]);
+
+        let oversized = AtlasUpload {
+            kind: AtlasKind::R8,
+            layer: 0,
+            x: 2045,
+            y: 0,
+            width: 8,
+            height: 8,
+            data: vec![3; 64],
+        };
+        assert!(plan_batch(|_| 4, &[oversized]).is_err());
+    }
+
+    #[test]
+    fn tiered_pages_start_at_512_grow_512_1024_2048_and_preserve_pixels() {
+        const KIB: u64 = 1024;
+        const MIB: u64 = 1024 * 1024;
+        let _guard = crate::device::gpu_test_guard();
+        let Some(gpu) = crate::device::test_device() else {
+            return;
+        };
+
+        let atlases = AtlasSet::new(&gpu, ATLAS_LAYERS).expect("atlas set");
+
+        // 1. 首页 512×512 起步（R8 256 KiB）。
+        let initial_marker = AtlasUpload {
+            kind: AtlasKind::R8,
+            layer: 0,
+            x: 8,
+            y: 8,
+            width: 4,
+            height: 4,
+            data: vec![0x7E; 16],
+        };
+        atlases
+            .upload(&gpu, &initial_marker)
+            .expect("upload initial 512 page");
+        assert_eq!(atlases.page_size(AtlasKind::R8, 0), Some(512));
+        assert_eq!(atlases.vram_bytes(), 256 * KIB);
+        assert_eq!(
+            atlases.page_uv_rect(AtlasKind::R8, 0, 8, 8, 4, 4),
+            [8.0 / 512.0, 8.0 / 512.0, 12.0 / 512.0, 12.0 / 512.0]
+        );
+
+        // 2. 写入超出 512 边界的矩形，触发 512 -> 1024 自动扩容并保留旧像素。
+        let grow_1024 = AtlasUpload {
+            kind: AtlasKind::R8,
+            layer: 0,
+            x: 600,
+            y: 12,
+            width: 4,
+            height: 4,
+            data: vec![0x3C; 16],
+        };
+        atlases
+            .upload(&gpu, &grow_1024)
+            .expect("upload triggering 1024 growth");
+        assert_eq!(atlases.page_size(AtlasKind::R8, 0), Some(1024));
+        assert_eq!(atlases.vram_bytes(), MIB);
+        assert_eq!(
+            atlases.page_uv_rect(AtlasKind::R8, 0, 8, 8, 4, 4),
+            [8.0 / 1024.0, 8.0 / 1024.0, 12.0 / 1024.0, 12.0 / 1024.0]
+        );
+        let preserved_1024 = atlases
+            .read_layer(&gpu, AtlasKind::R8, 0, 8, 8, 4, 4)
+            .expect("read preserved pixels after 1024 growth");
+        assert!(preserved_1024.iter().all(|&b| b == 0x7E));
+
+        // 3. 写入超出 1024 边界的矩形，触发 1024 -> 2048 自动扩容并保留旧像素。
+        let grow_2048 = AtlasUpload {
+            kind: AtlasKind::R8,
+            layer: 0,
+            x: 1200,
+            y: 16,
+            width: 4,
+            height: 4,
+            data: vec![0x99; 16],
+        };
+        atlases
+            .upload(&gpu, &grow_2048)
+            .expect("upload triggering 2048 growth");
+        assert_eq!(atlases.page_size(AtlasKind::R8, 0), Some(2048));
+        assert_eq!(atlases.vram_bytes(), 4 * MIB);
+        assert_eq!(
+            atlases.page_uv_rect(AtlasKind::R8, 0, 8, 8, 4, 4),
+            [8.0 / 2048.0, 8.0 / 2048.0, 12.0 / 2048.0, 12.0 / 2048.0]
+        );
+        let preserved_2048 = atlases
+            .read_layer(&gpu, AtlasKind::R8, 0, 8, 8, 4, 4)
+            .expect("read preserved pixels after 2048 growth");
+        assert!(preserved_2048.iter().all(|&b| b == 0x7E));
+
+        atlases.free();
+        gpu.destroy();
+    }
+
+    #[test]
+    fn multi_window_atlas_sets_grow_independently() {
+        const KIB: u64 = 1024;
+        const MIB: u64 = 1024 * 1024;
+        let _guard = crate::device::gpu_test_guard();
+        let Some(gpu) = crate::device::test_device() else {
+            return;
+        };
+
+        let win_a = AtlasSet::new(&gpu, ATLAS_LAYERS).expect("window a atlas set");
+        let win_b = AtlasSet::new(&gpu, ATLAS_LAYERS).expect("window b atlas set");
+
+        let a_init = AtlasUpload {
+            kind: AtlasKind::R8,
+            layer: 0,
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 4,
+            data: vec![0xAA; 16],
+        };
+        let b_init = AtlasUpload {
+            kind: AtlasKind::R8,
+            layer: 0,
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 4,
+            data: vec![0x55; 16],
+        };
+        win_a.upload(&gpu, &a_init).expect("win_a init");
+        win_b.upload(&gpu, &b_init).expect("win_b init");
+
+        // 仅窗口 A 扩容至 1024，窗口 B 必须保持 512 且像素互不干扰（ADR-0049）。
+        win_a
+            .grow_page(&gpu, AtlasKind::R8, 0, 1024)
+            .expect("win_a grow 1024");
+        assert_eq!(win_a.page_size(AtlasKind::R8, 0), Some(1024));
+        assert_eq!(win_a.vram_bytes(), MIB);
+        assert_eq!(win_b.page_size(AtlasKind::R8, 0), Some(512));
+        assert_eq!(win_b.vram_bytes(), 256 * KIB);
+
+        let a_px = win_a
+            .read_layer(&gpu, AtlasKind::R8, 0, 0, 0, 4, 4)
+            .expect("win_a read");
+        let b_px = win_b
+            .read_layer(&gpu, AtlasKind::R8, 0, 0, 0, 4, 4)
+            .expect("win_b read");
+        assert!(a_px.iter().all(|&b| b == 0xAA));
+        assert!(b_px.iter().all(|&b| b == 0x55));
+
+        win_a.free();
+        win_b.free();
         gpu.destroy();
     }
 }

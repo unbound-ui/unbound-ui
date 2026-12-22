@@ -75,8 +75,9 @@ pub use settings::{
     InvalidationTier, LayerMode, LineBreakMode, PhaseMode, TextRenderSettings, TextShaper,
 };
 pub use shaping::{
-    PositionedGlyph, ShapedText, SpanColor, SymbolFontPolicy, TextCacheStats, TextEngine, TextLine,
-    TextSpan, TextStyle, WINDOWS_SYMBOL_FALLBACKS, WrappedText, cjk_family_for_locale,
+    DEFAULT_TEXT_CACHE_BUDGET_BYTES, PositionedGlyph, ShapedText, SpanColor, SymbolFontPolicy,
+    TextCache, TextCacheStats, TextEngine, TextLine, TextSpan, TextStyle, WINDOWS_SYMBOL_FALLBACKS,
+    WrappedText, cjk_family_for_locale,
 };
 pub use shared_font_db::{
     FontLoadState, FontSyncOutcome, SharedFontDb, SharedFontStats, global_shared_font_db,

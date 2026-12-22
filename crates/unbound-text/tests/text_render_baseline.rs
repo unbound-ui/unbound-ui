@@ -88,7 +88,10 @@ fn baseline_vram_peak_chinese_characters_phase_ladder() {
 
     // 1. 单相位（PhaseMode::One）：3500 个汉字全部对齐整像素相位 0，严格占用 1 页 R8 图集（4 MiB）
     {
-        let config = AtlasConfig::default();
+        let config = AtlasConfig {
+            page_size: 2048,
+            ..AtlasConfig::default()
+        };
         let mut atlas = GlyphAtlas::new(config);
         let mut evicted = Vec::new();
 
@@ -128,7 +131,10 @@ fn baseline_vram_peak_chinese_characters_phase_ladder() {
 
     // 2. 四相位（PhaseMode::Four）：3500 个汉字 × 4 亚像素相位 = 14,000 个字形槽位，严格占用 2 页 R8 图集（8 MiB）
     {
-        let config = AtlasConfig::default();
+        let config = AtlasConfig {
+            page_size: 2048,
+            ..AtlasConfig::default()
+        };
         let mut atlas = GlyphAtlas::new(config);
         let mut evicted = Vec::new();
 
@@ -170,7 +176,10 @@ fn baseline_vram_peak_chinese_characters_phase_ladder() {
 
     // 3. 八相位（PhaseMode::Eight）：3500 个汉字 × 8 亚像素相位 = 28,000 个字形槽位，严格占用 3 页 R8 图集（12 MiB）
     {
-        let config = AtlasConfig::default();
+        let config = AtlasConfig {
+            page_size: 2048,
+            ..AtlasConfig::default()
+        };
         let mut atlas = GlyphAtlas::new(config);
         let mut evicted = Vec::new();
 
@@ -495,7 +504,7 @@ fn regression_text_engine_settings_isolation() {
 #[test]
 fn baseline_default_slot_padding_improves_small_glyph_density() {
     let config = AtlasConfig::default();
-    assert_eq!(config.page_size, 2048);
+    assert_eq!(config.page_size, 512);
     assert_eq!(
         config.padding, 1,
         "AtlasConfig::default().padding must be 1 px per ADR-0120"
@@ -515,7 +524,10 @@ fn baseline_default_slot_padding_improves_small_glyph_density() {
 
     // 18x18 字形槽位在 padding=1 时步进 19 px，2048/19 = 107，单页可容纳 107*107 = 11,449 个
     // （相比 padding=2 时的 102*102 = 10,404 个提升约 10.0%）。
-    let mut atlas = GlyphAtlas::new(config);
+    let mut atlas = GlyphAtlas::new(AtlasConfig {
+        page_size: 2048,
+        ..config
+    });
     let mut evicted = Vec::new();
     const SINGLE_PAGE_TARGET: u16 = 11_449;
     for glyph_id in 1..=SINGLE_PAGE_TARGET {

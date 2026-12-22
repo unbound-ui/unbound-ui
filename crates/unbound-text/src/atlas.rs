@@ -159,7 +159,8 @@ pub struct AtlasConfig {
 impl Default for AtlasConfig {
     fn default() -> Self {
         Self {
-            page_size: 2048,
+            // 与 `unbound-gpu::atlas::INITIAL_PAGE_SIZE`（512）对齐，避免首页 UV 缩小 4 倍。
+            page_size: 512,
             max_layers: 8,
             // ADR-0120：字形级四周已带 2 px 透明边距，槽位级右/下收紧至 1 px，
             // 维持 5 px 墨迹总间距与 1 px UV 间隙，零渗色前提下提升小字号装箱密度。

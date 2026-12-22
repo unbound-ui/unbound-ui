@@ -700,21 +700,121 @@ fn normalize_path_key(path: &Path) -> String {
     }
 }
 
-/// 在后台线程中枚举全量系统字体，并将尚未加载的字体文件追加到 `base_db` 中。
+/// 判断路径扩展名是否为受支持的字体文件格式（ASCII 大小写不敏感）。
+fn is_font_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("ttf")
+                || ext.eq_ignore_ascii_case("ttc")
+                || ext.eq_ignore_ascii_case("otf")
+                || ext.eq_ignore_ascii_case("otc")
+        })
+}
+
+/// 返回当前平台的标准系统字体目录列表。
+fn system_font_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(windows)]
+    {
+        let win_fonts = std::env::var_os("WINDIR")
+            .map(|dir| PathBuf::from(dir).join("Fonts"))
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows\Fonts"));
+        dirs.push(win_fonts);
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(local_app_data).join(r"Microsoft\Windows\Fonts"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(PathBuf::from("/System/Library/Fonts"));
+        dirs.push(PathBuf::from("/Library/Fonts"));
+        if let Some(home) = std::env::var_os("HOME") {
+            dirs.push(PathBuf::from(home).join("Library/Fonts"));
+        }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        dirs.push(PathBuf::from("/usr/share/fonts"));
+        dirs.push(PathBuf::from("/usr/local/share/fonts"));
+        if let Some(home) = std::env::var_os("HOME") {
+            let home_path = PathBuf::from(home);
+            dirs.push(home_path.join(".local/share/fonts"));
+            dirs.push(home_path.join(".fonts"));
+        }
+        if let Some(xdg_data_dirs) = std::env::var_os("XDG_DATA_DIRS") {
+            for base in std::env::split_paths(&xdg_data_dirs) {
+                let candidate = base.join("fonts");
+                if !dirs.contains(&candidate) {
+                    dirs.push(candidate);
+                }
+            }
+        }
+    }
+    dirs
+}
+
+/// 遍历给定目录收集尚未出现在 `seen_paths` 中的字体文件并直接加载进 `base_db`。
 ///
-/// 通过仅追加未在 `core_loaded_paths` 中的新文件，保证所有既有核心字体的
-/// `fontdb::ID` 在合并前后保持 100% 一致。
-fn merge_system_fonts_into_db(base_db: &mut fontdb::Database, core_loaded_paths: &[PathBuf]) {
-    let mut seen_paths: FxHashSet<String> = core_loaded_paths
-        .iter()
-        .map(|p| normalize_path_key(p))
-        .collect();
-
-    let mut scanned = fontdb::Database::new();
-    scanned.load_system_fonts();
-
+/// 全程不构造第二份 `fontdb::Database`，从根源消除后台合并期的双份数据库内存峰值。
+/// 返回 `(discovered_any_font_file, loaded_file_count)`。
+fn merge_font_dirs_into_db(
+    base_db: &mut fontdb::Database,
+    dirs: &[PathBuf],
+    seen_paths: &mut FxHashSet<String>,
+) -> (bool, usize) {
+    let mut stack: Vec<PathBuf> = dirs.iter().filter(|d| d.is_dir()).cloned().collect();
     let mut pending_files: Vec<PathBuf> = Vec::new();
-    let mut pending_binaries: Vec<Arc<dyn AsRef<[u8]> + Sync + Send>> = Vec::new();
+    let mut discovered_any_font_file = false;
+
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            // 仅递归真实目录，避免符号链接目录环。
+            if file_type.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let is_regular_or_file_link =
+                file_type.is_file() || (file_type.is_symlink() && path.is_file());
+            if !is_regular_or_file_link || !is_font_file(&path) {
+                continue;
+            }
+            discovered_any_font_file = true;
+            let key = normalize_path_key(&path);
+            if seen_paths.insert(key) {
+                pending_files.push(path);
+            }
+        }
+    }
+
+    pending_files.sort();
+    let mut loaded_count = 0usize;
+    for path in pending_files {
+        if base_db.load_font_file(path).is_ok() {
+            loaded_count = loaded_count.saturating_add(1);
+        }
+    }
+    (discovered_any_font_file, loaded_count)
+}
+
+type PendingFontBinaries = Vec<Arc<dyn AsRef<[u8]> + Sync + Send>>;
+type PendingFontSources = (Vec<PathBuf>, PendingFontBinaries);
+
+/// 从兜底扫描得到的临时 `fontdb::Database` 中按值提取待追加字体源，
+/// 在返回前立即释放临时数据库，确保合并加载阶段绝不同时常驻两份完整 `fontdb::Database`。
+fn extract_pending_font_sources(
+    scanned: fontdb::Database,
+    seen_paths: &mut FxHashSet<String>,
+) -> PendingFontSources {
+    let mut pending_files: Vec<PathBuf> = Vec::new();
+    let mut pending_binaries: PendingFontBinaries = Vec::new();
     let mut seen_binaries: FxHashSet<usize> = FxHashSet::default();
 
     for face in scanned.faces() {
@@ -734,11 +834,38 @@ fn merge_system_fonts_into_db(base_db: &mut fontdb::Database, core_loaded_paths:
         }
     }
 
-    for path in pending_files {
-        let _ = base_db.load_font_file(path);
-    }
-    for bytes in pending_binaries {
-        let _ = base_db.load_font_source(fontdb::Source::Binary(bytes));
+    drop(scanned);
+    (pending_files, pending_binaries)
+}
+
+/// 在后台线程中枚举全量系统字体，并将尚未加载的字体文件追加到 `base_db` 中。
+///
+/// 通过仅追加未在 `core_loaded_paths` 中的新文件，保证所有既有核心字体的
+/// `fontdb::ID` 在合并前后保持 100% 一致；优先直扫平台字体目录，避免构造
+/// 第二份完整 `fontdb::Database` 产生合并期内存双峰。
+fn merge_system_fonts_into_db(base_db: &mut fontdb::Database, core_loaded_paths: &[PathBuf]) {
+    let mut seen_paths: FxHashSet<String> = core_loaded_paths
+        .iter()
+        .map(|p| normalize_path_key(p))
+        .collect();
+
+    let dirs = system_font_dirs();
+    let (discovered_any_font_file, _loaded) =
+        merge_font_dirs_into_db(base_db, &dirs, &mut seen_paths);
+
+    // 兜底：若标准系统字体目录未发现任何字体文件（非标准容器等），
+    // 回退到 fontdb 系统枚举，并在追加写入前显式释放临时数据库。
+    if !discovered_any_font_file {
+        let mut scanned = fontdb::Database::new();
+        scanned.load_system_fonts();
+        let (pending_files, pending_binaries) =
+            extract_pending_font_sources(scanned, &mut seen_paths);
+        for path in pending_files {
+            let _ = base_db.load_font_file(path);
+        }
+        for bytes in pending_binaries {
+            let _ = base_db.load_font_source(fontdb::Source::Binary(bytes));
+        }
     }
 
     // 非 Windows WSL2 兜底：若系统仍无 CJK 字体，按需补充宿主机微软雅黑。
@@ -902,5 +1029,65 @@ mod tests {
                 "core fontdb::ID must keep pointing to the same face"
             );
         }
+    }
+
+    #[test]
+    fn is_font_file_matches_supported_extensions_case_insensitively() {
+        assert!(is_font_file(Path::new("/fonts/NotoSans.ttf")));
+        assert!(is_font_file(Path::new("/fonts/MSYH.TTC")));
+        assert!(is_font_file(Path::new("/fonts/SourceHan.otf")));
+        assert!(is_font_file(Path::new("/fonts/Example.OTC")));
+        assert!(!is_font_file(Path::new("/fonts/readme.txt")));
+        assert!(!is_font_file(Path::new("/fonts/no_ext")));
+    }
+
+    #[test]
+    fn merge_font_dirs_skips_core_paths_and_preserves_face_ids() {
+        let (mut base_db, core_paths) = load_core_ui_fonts();
+        let core_ids: Vec<(fontdb::ID, String)> = base_db
+            .faces()
+            .map(|f| (f.id, f.post_script_name.clone()))
+            .collect();
+        let mut seen_paths: FxHashSet<String> =
+            core_paths.iter().map(|p| normalize_path_key(p)).collect();
+        let initial_faces = base_db.faces().count();
+
+        // 仅传入核心字体所在目录并再次合并：已加载路径应全部跳过，不重复追加。
+        let core_dirs: Vec<PathBuf> = core_paths
+            .iter()
+            .filter_map(|p| p.parent().map(Path::to_path_buf))
+            .collect();
+        let (_discovered, _loaded) =
+            merge_font_dirs_into_db(&mut base_db, &core_dirs, &mut seen_paths);
+
+        // 既有核心字体 ID 必须保持 100% 稳定且未被覆写。
+        assert!(base_db.faces().count() >= initial_faces);
+        for (id, ps_name) in &core_ids {
+            let face = base_db
+                .face(*id)
+                .expect("existing core fontdb::ID must remain valid after direct dir merge");
+            assert_eq!(&face.post_script_name, ps_name);
+        }
+
+        // 若再次用同一个 seen_paths 调用，所有路径已去重，loaded 必为 0。
+        let (_discovered_again, loaded_again) =
+            merge_font_dirs_into_db(&mut base_db, &core_dirs, &mut seen_paths);
+        assert_eq!(loaded_again, 0);
+    }
+
+    #[test]
+    fn extract_pending_font_sources_deduplicates_paths_and_releases_temp_db() {
+        let (core_db, core_paths) = load_core_ui_fonts();
+        let mut seen_paths: FxHashSet<String> =
+            core_paths.iter().map(|p| normalize_path_key(p)).collect();
+
+        // 按值传入临时数据库，函数返回前即完成释放，不会与合并写入阶段重叠常驻。
+        let (pending_files, pending_binaries) =
+            extract_pending_font_sources(core_db, &mut seen_paths);
+        assert!(
+            pending_files.is_empty(),
+            "already-loaded core font paths must be deduplicated out"
+        );
+        assert!(pending_binaries.is_empty());
     }
 }

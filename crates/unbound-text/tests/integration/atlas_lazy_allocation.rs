@@ -30,12 +30,12 @@ fn grayscale_text_never_allocates_rgba_atlas() {
     );
     assert!(cache.atlas.rgba().is_none());
 
-    // 显存严格为 4 MiB（1 页 R8 图集，2048 * 2048 * 1 B）
-    const R8_PAGE_BYTES: u64 = 4 * 1024 * 1024;
+    // 显存严格为 256 KiB（1 页 R8 图集，512 * 512 * 1 B）
+    const R8_PAGE_BYTES: u64 = 512 * 512;
     assert_eq!(
         cache.atlas.allocated_bytes(),
         R8_PAGE_BYTES,
-        "allocated memory must strictly be 4 MiB for R8 only"
+        "allocated memory must strictly be 256 KiB for R8 only"
     );
     assert_eq!(cache.atlas_memory_bytes(), R8_PAGE_BYTES);
 
@@ -91,12 +91,12 @@ fn mixed_color_emoji_triggers_rgba_atlas_transparently() {
     );
     assert!(cache.atlas.rgba().is_some());
 
-    // 显存为 4 MiB (R8) + 16 MiB (RGBA8) = 20 MiB
-    const TOTAL_BYTES: u64 = (4 + 16) * 1024 * 1024;
+    // 显存为 256 KiB (R8) + 1 MiB (RGBA8) = 1.25 MiB
+    const TOTAL_BYTES: u64 = 512 * 512 + 512 * 512 * 4;
     assert_eq!(
         cache.atlas.allocated_bytes(),
         TOTAL_BYTES,
-        "allocated memory must be 20 MiB after rgba allocation"
+        "allocated memory must be 1.25 MiB after rgba allocation"
     );
     assert_eq!(cache.atlas_memory_bytes(), TOTAL_BYTES);
 
@@ -145,7 +145,7 @@ fn mono_emoji_presentation_avoids_rgba_atlas() {
         !cache.atlas.has_rgba(),
         "mono emoji must stay in R8 atlas without allocating RGBA atlas"
     );
-    assert_eq!(cache.atlas.allocated_bytes(), 4 * 1024 * 1024);
+    assert_eq!(cache.atlas.allocated_bytes(), 512 * 512);
 }
 
 /// 验收标准 4：SDF 槽位分配透明触发 RGBA8 图集初始化。

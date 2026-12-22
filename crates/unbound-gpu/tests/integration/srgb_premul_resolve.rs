@@ -13,7 +13,7 @@
 
 use ash::vk;
 use std::sync::Arc;
-use unbound_gpu::atlas::{ATLAS_LAYERS, AtlasKind, AtlasSet, AtlasUpload, PAGE_SIZE};
+use unbound_gpu::atlas::{ATLAS_LAYERS, AtlasKind, AtlasSet, AtlasUpload};
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, GpuPayload, GpuPrimitiveInstance, GpuTransform, PassLayer, PrimFlags,
     PrimType, SubElement,
@@ -618,7 +618,7 @@ fn install_coverage_atlas(renderer: &mut Renderer, coverages: &[u8]) -> Vec<GpuP
         atlases
             .upload(&renderer.gpu, &upload)
             .expect("upload r8 coverage tile");
-        let inv = 1.0 / (PAGE_SIZE as f32);
+        let inv = 1.0 / (atlases.page_size_or_initial(AtlasKind::R8, 0) as f32);
         let u0 = (x0 as f32 + 4.0) * inv;
         let v0 = 4.0 * inv;
         let u1 = (x0 as f32 + (tile as f32) - 4.0) * inv;

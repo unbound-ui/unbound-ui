@@ -68,7 +68,7 @@ fn async_png_asset_transitions_from_placeholder_to_textured_quad() {
     assert_eq!(quad.size, [160.0, 80.0]);
     assert_eq!(textured.payloads.len(), 1);
     assert_eq!(textured.payloads[0].p0, [0.0, 0.0]);
-    assert_eq!(textured.payloads[0].p1, [8.0 / 2048.0, 8.0 / 2048.0]);
+    assert_eq!(textured.payloads[0].p1, [8.0 / 512.0, 8.0 / 512.0]);
 
     let uploads = hub.take_uploads();
     assert_eq!(uploads.len(), 1);

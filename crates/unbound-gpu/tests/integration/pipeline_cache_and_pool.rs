@@ -59,7 +59,8 @@ fn make_rect(x: f32, y: f32, w: f32, h: f32, color: [u8; 4], z: u16) -> GpuPrimi
 #[test]
 fn default_gpu_config_uses_lightweight_pool_and_neutral_cache_path() {
     let cfg = GpuConfig::default();
-    assert_eq!(cfg.pool_capacity, 8 << 20);
+    assert_eq!(cfg.pool_capacity, 2 << 20);
+    assert_eq!(cfg.ring_capacity, 1 << 20);
     assert!(cfg.pipeline_cache_path.is_none());
 
     let default_path = default_pipeline_cache_path().expect("default cache path");
@@ -304,8 +305,8 @@ fn dynamic_buffer_pool_starts_lightweight_and_grows_across_in_flight_frames_with
     let errors_before = VALIDATION.errors();
     let mut renderer = Renderer::new(gpu, 128, 128).expect("renderer");
 
-    // 校验启动期轻量规格（64K 图元与 8 MiB 池）。
-    assert_eq!(renderer.capacity_primitives(), 65_536);
+    // 校验启动期轻量规格（32K 图元与 8 MiB 池）。
+    assert_eq!(renderer.capacity_primitives(), 32_768);
     assert_eq!(renderer.pool_capacity_bytes(), 8 << 20);
     assert_eq!(renderer.pending_deferred_buffer_destroys(), 0);
 
@@ -319,10 +320,10 @@ fn dynamic_buffer_pool_starts_lightweight_and_grows_across_in_flight_frames_with
             ..SceneUpload::default()
         })
         .expect("render small frame");
-    assert_eq!(renderer.capacity_primitives(), 65_536);
+    assert_eq!(renderer.capacity_primitives(), 32_768);
     assert_eq!(renderer.pool_capacity_bytes(), 8 << 20);
 
-    // 第 2 帧：提交 70,000 个图元（超出 64K 初始排序缓冲容量，约 4.48 MiB 图元），
+    // 第 2 帧：提交 70,000 个图元（超出 32K 初始排序缓冲容量，约 4.48 MiB 图元），
     // 触发排序/索引缓冲组倍增扩容至 128K，同时将旧缓冲推入延迟销毁队列。
     let large_count = 70_000usize;
     let large_prims: Vec<GpuPrimitiveInstance> = (0..large_count)
@@ -686,10 +687,10 @@ fn dynamic_buffer_pool_exact_boundary_and_safe_destroy_with_in_flight_retirement
 
     let errors_before = VALIDATION.errors();
     let mut renderer = Renderer::new(gpu, 64, 64).expect("renderer");
-    assert_eq!(renderer.capacity_primitives(), 65_536);
+    assert_eq!(renderer.capacity_primitives(), 32_768);
 
-    // 恰好等于初始容量 65,536 个图元时不应提前扩容。
-    let exact_prims: Vec<GpuPrimitiveInstance> = (0..65_536usize)
+    // 恰好等于初始容量 32,768 个图元时不应提前扩容。
+    let exact_prims: Vec<GpuPrimitiveInstance> = (0..32_768usize)
         .map(|i| {
             make_rect(
                 (i % 64) as f32,
@@ -711,12 +712,12 @@ fn dynamic_buffer_pool_exact_boundary_and_safe_destroy_with_in_flight_retirement
         .expect("render exact initial capacity");
     assert_eq!(
         renderer.capacity_primitives(),
-        65_536,
-        "exact initial capacity (65536) must not trigger premature doubling"
+        32_768,
+        "exact initial capacity (32768) must not trigger premature doubling"
     );
     let deferred_at_exact = renderer.pending_deferred_buffer_destroys();
 
-    // 超出初始容量 1 个图元（65,537）即刻倍增扩容至 131,072，并将 5 个旧排序/索引缓冲推入延迟销毁队列。
+    // 超出初始容量 1 个图元（32,769）即刻倍增扩容至 65,536，并将 5 个旧排序/索引缓冲推入延迟销毁队列。
     let mut over_by_one = exact_prims;
     over_by_one.push(make_rect(0.0, 0.0, 1.0, 1.0, [255, 255, 255, 255], 1));
     renderer
@@ -727,7 +728,7 @@ fn dynamic_buffer_pool_exact_boundary_and_safe_destroy_with_in_flight_retirement
             ..SceneUpload::default()
         })
         .expect("render capacity + 1");
-    assert_eq!(renderer.capacity_primitives(), 131_072);
+    assert_eq!(renderer.capacity_primitives(), 65_536);
     assert!(
         renderer.pending_deferred_buffer_destroys() >= deferred_at_exact + 5,
         "retired sort/index buffers must remain queued while frames_in_flight are active"

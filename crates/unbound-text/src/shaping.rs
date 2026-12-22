@@ -502,6 +502,10 @@ pub struct TextCacheStats {
     pub wrap_hits: u64,
     pub wrap_misses: u64,
     pub entries: usize,
+    /// 当前缓存驻留估算字节数（含字形/行切片与条目索引开销）。
+    pub resident_bytes: usize,
+    /// 当前缓存总字节预算上限。
+    pub budget_bytes: usize,
 }
 
 impl TextCacheStats {
@@ -582,65 +586,440 @@ fn split_east_asian(text: &str) -> Vec<(&str, bool)> {
     result
 }
 
-/// 双代近似 LRU 缓存：维护 `current` 与 `previous` 两代哈希表，
-/// `current` 达到单代容量上限时与 `previous` 交换并清空旧代（复用底表内存、零分配抖动），
-/// 命中 `previous` 时将热项晋升回 `current`，彻底消除满容量整表清空雪崩。
-struct GenerationalCache<K, V> {
-    current: FxHashMap<K, V>,
-    previous: FxHashMap<K, V>,
+/// `TextCache` 默认总字节预算上限（2 MiB）。
+pub const DEFAULT_TEXT_CACHE_BUDGET_BYTES: usize = 2 * 1024 * 1024;
+
+/// 单个缓存条目的索引与链表节点固定开销估算（字节）。
+const TEXT_CACHE_ENTRY_OVERHEAD_BYTES: usize = 64;
+
+/// 统一文本缓存键，隔离塑形、布局校正、折行与省略截断四个逻辑命名空间。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+enum TextCacheKey {
+    Shape((u64, u64)),
+    Layout((u64, u64)),
+    Wrap((u64, u64, u32)),
+    Elide((u64, u64, u32)),
 }
 
-impl<K: Copy + Eq + core::hash::Hash, V: Clone> GenerationalCache<K, V> {
-    fn new() -> Self {
+/// 统一文本缓存值。
+#[derive(Clone, Debug)]
+enum TextCacheValue {
+    Shaped(Arc<ShapedText>),
+    Wrapped(Arc<WrappedText>),
+}
+
+impl TextCacheValue {
+    fn estimated_bytes(&self) -> usize {
+        let payload = match self {
+            Self::Shaped(shaped) => core::mem::size_of::<ShapedText>()
+                .saturating_add(
+                    shaped
+                        .faces
+                        .len()
+                        .saturating_mul(core::mem::size_of::<fontdb::ID>()),
+                )
+                .saturating_add(
+                    shaped
+                        .glyphs
+                        .len()
+                        .saturating_mul(core::mem::size_of::<PositionedGlyph>()),
+                ),
+            Self::Wrapped(wrapped) => core::mem::size_of::<WrappedText>().saturating_add(
+                wrapped
+                    .lines
+                    .len()
+                    .saturating_mul(core::mem::size_of::<TextLine>()),
+            ),
+        };
+        payload.saturating_add(TEXT_CACHE_ENTRY_OVERHEAD_BYTES)
+    }
+}
+
+struct LruNode {
+    key: TextCacheKey,
+    value: TextCacheValue,
+    bytes: usize,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
+/// 统一字节预算的文本缓存深度模块（`O(1)` 槽位链表 LRU）。
+///
+/// 将塑形、DirectWrite 布局校正、折行与省略截断四类缓存收口到同一字节预算池下：
+/// - 任意写入后严格满足 `resident_bytes() <= budget_bytes()`；
+/// - 单条数据体积超过总预算时直接跳过缓存，避免淘汰掉所有热项；
+/// - 支持 `shrink_idle()` / `shrink_to_bytes()` 在窗口空闲或低水位信号下回收冷尾条目并收缩底层容器。
+pub struct TextCache {
+    index: FxHashMap<TextCacheKey, usize>,
+    slots: Vec<Option<LruNode>>,
+    free_slots: Vec<usize>,
+    head: Option<usize>,
+    tail: Option<usize>,
+    budget_bytes: usize,
+    resident_bytes: usize,
+    shape_entries: usize,
+    layout_entries: usize,
+    wrap_entries: usize,
+    elide_entries: usize,
+}
+
+impl core::fmt::Debug for TextCache {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TextCache")
+            .field("entries", &self.index.len())
+            .field("resident_bytes", &self.resident_bytes)
+            .field("budget_bytes", &self.budget_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for TextCache {
+    fn default() -> Self {
+        Self::with_default_budget()
+    }
+}
+
+impl TextCache {
+    /// 使用指定总字节预算创建统一文本缓存。
+    #[must_use]
+    pub fn new(budget_bytes: usize) -> Self {
         Self {
-            current: FxHashMap::default(),
-            previous: FxHashMap::default(),
+            index: FxHashMap::default(),
+            slots: Vec::new(),
+            free_slots: Vec::new(),
+            head: None,
+            tail: None,
+            budget_bytes,
+            resident_bytes: 0,
+            shape_entries: 0,
+            layout_entries: 0,
+            wrap_entries: 0,
+            elide_entries: 0,
         }
     }
 
-    fn get(&mut self, key: &K) -> Option<V> {
-        if let Some(value) = self.current.get(key) {
-            return Some(value.clone());
+    /// 使用默认总字节预算（2 MiB）创建统一文本缓存。
+    #[must_use]
+    pub fn with_default_budget() -> Self {
+        Self::new(DEFAULT_TEXT_CACHE_BUDGET_BYTES)
+    }
+
+    /// 返回当前总字节预算上限。
+    #[inline]
+    #[must_use]
+    pub fn budget_bytes(&self) -> usize {
+        self.budget_bytes
+    }
+
+    /// 动态调整总字节预算上限，并立即从冷尾淘汰超出预算的条目。
+    pub fn set_budget_bytes(&mut self, budget_bytes: usize) {
+        self.budget_bytes = budget_bytes;
+        while self.resident_bytes > self.budget_bytes {
+            if !self.evict_tail() {
+                break;
+            }
         }
-        if let Some(value) = self.previous.remove(key) {
-            self.current.insert(*key, value.clone());
-            return Some(value);
+    }
+
+    /// 返回当前缓存驻留估算字节总数。
+    #[inline]
+    #[must_use]
+    pub fn resident_bytes(&self) -> usize {
+        self.resident_bytes
+    }
+
+    /// 返回当前缓存条目总数（跨四个命名空间）。
+    #[inline]
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    /// 缓存是否为空。
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+
+    /// 返回塑形命名空间条目数。
+    #[inline]
+    #[must_use]
+    pub fn shape_len(&self) -> usize {
+        self.shape_entries
+    }
+
+    /// 返回布局校正命名空间条目数。
+    #[inline]
+    #[must_use]
+    pub fn layout_len(&self) -> usize {
+        self.layout_entries
+    }
+
+    /// 返回折行命名空间条目数。
+    #[inline]
+    #[must_use]
+    pub fn wrap_len(&self) -> usize {
+        self.wrap_entries
+    }
+
+    /// 返回省略截断命名空间条目数。
+    #[inline]
+    #[must_use]
+    pub fn elide_len(&self) -> usize {
+        self.elide_entries
+    }
+
+    /// 清空全部条目并收缩底层容器内存。
+    pub fn clear(&mut self) {
+        self.index.clear();
+        self.index.shrink_to_fit();
+        self.slots.clear();
+        self.slots.shrink_to_fit();
+        self.free_slots.clear();
+        self.free_slots.shrink_to_fit();
+        self.head = None;
+        self.tail = None;
+        self.resident_bytes = 0;
+        self.shape_entries = 0;
+        self.layout_entries = 0;
+        self.wrap_entries = 0;
+        self.elide_entries = 0;
+    }
+
+    /// 将驻留字节收缩至不超过 `target_bytes`，并回收空洞槽位与冗余哈希容量。
+    ///
+    /// 返回本次释放的估算字节数。
+    pub fn shrink_to_bytes(&mut self, target_bytes: usize) -> usize {
+        let before = self.resident_bytes;
+        while self.resident_bytes > target_bytes {
+            if !self.evict_tail() {
+                break;
+            }
         }
-        None
-    }
-
-    fn insert(&mut self, key: K, value: V, max_entries: usize) {
-        let gen_limit = (max_entries / 2).max(1);
-        if self.current.len() >= gen_limit {
-            self.previous.clear();
-            core::mem::swap(&mut self.current, &mut self.previous);
+        if self.index.is_empty() {
+            self.slots.clear();
+            self.slots.shrink_to_fit();
+            self.free_slots.clear();
+            self.free_slots.shrink_to_fit();
+            self.index.shrink_to_fit();
+        } else {
+            if !self.free_slots.is_empty() {
+                self.compact_slots();
+            }
+            self.index.shrink_to_fit();
+            self.free_slots.shrink_to_fit();
         }
-        self.previous.remove(&key);
-        self.current.insert(key, value);
+        before.saturating_sub(self.resident_bytes)
     }
 
-    fn remove(&mut self, key: &K) -> bool {
-        let removed_current = self.current.remove(key).is_some();
-        let removed_previous = self.previous.remove(key).is_some();
-        removed_current || removed_previous
+    /// 空闲收缩：将冷尾条目收缩至 `min(budget / 4, resident / 2)` 并归还冗余容器容量。
+    ///
+    /// 返回本次释放的估算字节数。
+    pub fn shrink_idle(&mut self) -> usize {
+        let target = (self.budget_bytes / 4).min(self.resident_bytes / 2);
+        self.shrink_to_bytes(target)
     }
 
-    fn clear(&mut self) {
-        self.current.clear();
-        self.previous.clear();
+    fn get_shaped(&mut self, key: TextCacheKey) -> Option<Arc<ShapedText>> {
+        let idx = *self.index.get(&key)?;
+        self.move_to_head(idx);
+        match self.slots.get(idx).and_then(Option::as_ref) {
+            Some(node) => match &node.value {
+                TextCacheValue::Shaped(shaped) => Some(Arc::clone(shaped)),
+                TextCacheValue::Wrapped(_) => None,
+            },
+            None => None,
+        }
     }
 
-    fn len(&self) -> usize {
-        self.current.len() + self.previous.len()
+    fn get_wrapped(&mut self, key: TextCacheKey) -> Option<Arc<WrappedText>> {
+        let idx = *self.index.get(&key)?;
+        self.move_to_head(idx);
+        match self.slots.get(idx).and_then(Option::as_ref) {
+            Some(node) => match &node.value {
+                TextCacheValue::Wrapped(wrapped) => Some(Arc::clone(wrapped)),
+                TextCacheValue::Shaped(_) => None,
+            },
+            None => None,
+        }
     }
 
-    #[cfg(test)]
-    fn is_empty(&self) -> bool {
-        self.current.is_empty() && self.previous.is_empty()
+    fn insert_shaped(&mut self, key: TextCacheKey, value: Arc<ShapedText>) -> bool {
+        self.insert_entry(key, TextCacheValue::Shaped(value))
+    }
+
+    fn insert_wrapped(&mut self, key: TextCacheKey, value: Arc<WrappedText>) -> bool {
+        self.insert_entry(key, TextCacheValue::Wrapped(value))
+    }
+
+    fn insert_entry(&mut self, key: TextCacheKey, value: TextCacheValue) -> bool {
+        let _ = self.remove_key(&key);
+        let bytes = value.estimated_bytes();
+        if bytes > self.budget_bytes {
+            return false;
+        }
+        while self.resident_bytes.saturating_add(bytes) > self.budget_bytes {
+            if !self.evict_tail() {
+                break;
+            }
+        }
+        let node = LruNode {
+            key,
+            value,
+            bytes,
+            prev: None,
+            next: None,
+        };
+        let slot_idx = if let Some(reused) = self.free_slots.pop() {
+            if let Some(slot) = self.slots.get_mut(reused) {
+                *slot = Some(node);
+                reused
+            } else {
+                let idx = self.slots.len();
+                self.slots.push(Some(node));
+                idx
+            }
+        } else {
+            let idx = self.slots.len();
+            self.slots.push(Some(node));
+            idx
+        };
+        self.push_head(slot_idx);
+        self.index.insert(key, slot_idx);
+        self.resident_bytes = self.resident_bytes.saturating_add(bytes);
+        self.adjust_namespace_count(key, true);
+        true
+    }
+
+    fn remove_key(&mut self, key: &TextCacheKey) -> bool {
+        let Some(idx) = self.index.remove(key) else {
+            return false;
+        };
+        self.unlink(idx);
+        if let Some(node) = self.slots.get_mut(idx).and_then(Option::take) {
+            self.resident_bytes = self.resident_bytes.saturating_sub(node.bytes);
+            self.adjust_namespace_count(node.key, false);
+        }
+        self.free_slots.push(idx);
+        true
+    }
+
+    fn evict_tail(&mut self) -> bool {
+        let Some(idx) = self.tail else {
+            return false;
+        };
+        self.unlink(idx);
+        let Some(node) = self.slots.get_mut(idx).and_then(Option::take) else {
+            return false;
+        };
+        self.index.remove(&node.key);
+        self.free_slots.push(idx);
+        self.resident_bytes = self.resident_bytes.saturating_sub(node.bytes);
+        self.adjust_namespace_count(node.key, false);
+        true
+    }
+
+    fn unlink(&mut self, idx: usize) {
+        let (prev, next) = match self.slots.get(idx).and_then(Option::as_ref) {
+            Some(node) => (node.prev, node.next),
+            None => return,
+        };
+        if let Some(prev_idx) = prev {
+            if let Some(Some(prev_node)) = self.slots.get_mut(prev_idx) {
+                prev_node.next = next;
+            }
+        } else {
+            self.head = next;
+        }
+        if let Some(next_idx) = next {
+            if let Some(Some(next_node)) = self.slots.get_mut(next_idx) {
+                next_node.prev = prev;
+            }
+        } else {
+            self.tail = prev;
+        }
+        if let Some(Some(node)) = self.slots.get_mut(idx) {
+            node.prev = None;
+            node.next = None;
+        }
+    }
+
+    fn push_head(&mut self, idx: usize) {
+        let old_head = self.head;
+        if let Some(Some(node)) = self.slots.get_mut(idx) {
+            node.prev = None;
+            node.next = old_head;
+        } else {
+            return;
+        }
+        if let Some(head_idx) = old_head {
+            if let Some(Some(head_node)) = self.slots.get_mut(head_idx) {
+                head_node.prev = Some(idx);
+            }
+        } else {
+            self.tail = Some(idx);
+        }
+        self.head = Some(idx);
+    }
+
+    fn move_to_head(&mut self, idx: usize) {
+        if self.head == Some(idx) {
+            return;
+        }
+        self.unlink(idx);
+        self.push_head(idx);
+    }
+
+    fn adjust_namespace_count(&mut self, key: TextCacheKey, added: bool) {
+        let counter = match key {
+            TextCacheKey::Shape(_) => &mut self.shape_entries,
+            TextCacheKey::Layout(_) => &mut self.layout_entries,
+            TextCacheKey::Wrap(_) => &mut self.wrap_entries,
+            TextCacheKey::Elide(_) => &mut self.elide_entries,
+        };
+        if added {
+            *counter = counter.saturating_add(1);
+        } else {
+            *counter = counter.saturating_sub(1);
+        }
+    }
+
+    /// 按 MRU→LRU 顺序紧缩槽位数组，消除释放后的尾部空洞。
+    fn compact_slots(&mut self) {
+        let live_count = self.index.len();
+        let mut compacted: Vec<Option<LruNode>> = Vec::with_capacity(live_count);
+        let mut new_index = FxHashMap::with_capacity_and_hasher(live_count, Default::default());
+        let mut cursor = self.head;
+        while let Some(idx) = cursor {
+            let next = self
+                .slots
+                .get(idx)
+                .and_then(Option::as_ref)
+                .and_then(|node| node.next);
+            if let Some(mut node) = self.slots.get_mut(idx).and_then(Option::take) {
+                let new_idx = compacted.len();
+                node.prev = new_idx.checked_sub(1);
+                node.next = next.map(|_| new_idx + 1);
+                new_index.insert(node.key, new_idx);
+                compacted.push(Some(node));
+            }
+            cursor = next;
+        }
+        if let Some(last) = compacted.last_mut().and_then(Option::as_mut) {
+            last.next = None;
+        }
+        self.head = (!compacted.is_empty()).then_some(0);
+        self.tail = compacted.len().checked_sub(1);
+        self.slots = compacted;
+        self.slots.shrink_to_fit();
+        self.free_slots.clear();
+        self.free_slots.shrink_to_fit();
+        self.index = new_index;
     }
 }
 
-/// 塑形引擎：持有字体系统与两级缓存。
+/// 塑形引擎：持有字体系统与统一字节预算的文本缓存。
 pub struct TextEngine {
     font_system: FontSystem,
     /// 进程级共享字体库句柄（由 [`Self::new`] / [`Self::with_shared_font_db`] 绑定）。
@@ -662,14 +1041,9 @@ pub struct TextEngine {
     /// 跨调用复用，避免每个标签都分配一个 `Buffer`。
     buffer: Option<Buffer>,
     buffer_metrics: Option<(f32, f32)>,
-    shape_cache: GenerationalCache<(u64, u64), Arc<ShapedText>>,
-    /// 经 DirectWrite 布局校正后的塑形结果（键与 `shape_cache` 相同）。
-    layout_cache: GenerationalCache<(u64, u64), Arc<ShapedText>>,
-    wrap_cache: GenerationalCache<(u64, u64, u32), Arc<WrappedText>>,
-    /// 单行省略截断结果缓存，键为 `(text_hash, style_hash, width_key)`，避免稳态帧重复截断并防止污染 `shape_cache`。
-    elide_cache: GenerationalCache<(u64, u64, u32), Arc<ShapedText>>,
+    /// 统一字节预算的文本缓存（涵盖塑形、DirectWrite 布局校正、折行与省略截断）。
+    cache: TextCache,
     stats: TextCacheStats,
-    max_cache_entries: usize,
     /// 运行期文本渲染设置快照。
     settings: TextRenderSettings,
     /// 东亚文字显式绑定的系统字体族（`None` 表示按文本内容自动判定）。
@@ -938,12 +1312,11 @@ impl TextEngine {
             fallback_elide_keys: FxHashSet::default(),
             buffer: None,
             buffer_metrics: None,
-            shape_cache: GenerationalCache::new(),
-            layout_cache: GenerationalCache::new(),
-            wrap_cache: GenerationalCache::new(),
-            elide_cache: GenerationalCache::new(),
-            stats: TextCacheStats::default(),
-            max_cache_entries: 4096,
+            cache: TextCache::with_default_budget(),
+            stats: TextCacheStats {
+                budget_bytes: DEFAULT_TEXT_CACHE_BUDGET_BYTES,
+                ..TextCacheStats::default()
+            },
             settings: TextRenderSettings::default(),
             cjk_family_override: None,
             symbol_font_policy: SymbolFontPolicy::Auto,
@@ -967,12 +1340,11 @@ impl TextEngine {
             fallback_elide_keys: FxHashSet::default(),
             buffer: None,
             buffer_metrics: None,
-            shape_cache: GenerationalCache::new(),
-            layout_cache: GenerationalCache::new(),
-            wrap_cache: GenerationalCache::new(),
-            elide_cache: GenerationalCache::new(),
-            stats: TextCacheStats::default(),
-            max_cache_entries: 4096,
+            cache: TextCache::with_default_budget(),
+            stats: TextCacheStats {
+                budget_bytes: DEFAULT_TEXT_CACHE_BUDGET_BYTES,
+                ..TextCacheStats::default()
+            },
             settings: TextRenderSettings::default(),
             cjk_family_override: None,
             symbol_font_policy: SymbolFontPolicy::Auto,
@@ -1035,12 +1407,11 @@ impl TextEngine {
             fallback_elide_keys: FxHashSet::default(),
             buffer: None,
             buffer_metrics: None,
-            shape_cache: GenerationalCache::new(),
-            layout_cache: GenerationalCache::new(),
-            wrap_cache: GenerationalCache::new(),
-            elide_cache: GenerationalCache::new(),
-            stats: TextCacheStats::default(),
-            max_cache_entries: 4096,
+            cache: TextCache::with_default_budget(),
+            stats: TextCacheStats {
+                budget_bytes: DEFAULT_TEXT_CACHE_BUDGET_BYTES,
+                ..TextCacheStats::default()
+            },
             settings: TextRenderSettings::default(),
             cjk_family_override: None,
             symbol_font_policy: SymbolFontPolicy::Auto,
@@ -1130,24 +1501,23 @@ impl TextEngine {
         // 仅精准标脏并逐出曾触发缺字/缺族回退的段落，常规命中核心字体的缓存条目原样保留。
         let mut invalidated = 0usize;
         for key in self.fallback_shape_keys.drain() {
-            let removed_shape = self.shape_cache.remove(&key);
-            let removed_layout = self.layout_cache.remove(&key);
+            let removed_shape = self.cache.remove_key(&TextCacheKey::Shape(key));
+            let removed_layout = self.cache.remove_key(&TextCacheKey::Layout(key));
             if removed_shape || removed_layout {
                 invalidated += 1;
             }
         }
         for key in self.fallback_wrap_keys.drain() {
-            if self.wrap_cache.remove(&key) {
+            if self.cache.remove_key(&TextCacheKey::Wrap(key)) {
                 invalidated += 1;
             }
         }
         for key in self.fallback_elide_keys.drain() {
-            if self.elide_cache.remove(&key) {
+            if self.cache.remove_key(&TextCacheKey::Elide(key)) {
                 invalidated += 1;
             }
         }
-        self.stats.entries =
-            self.shape_cache.len() + self.wrap_cache.len() + self.elide_cache.len();
+        self.sync_cache_stats();
 
         FontSyncOutcome {
             synced: true,
@@ -1330,22 +1700,55 @@ impl TextEngine {
         faces.len()
     }
 
+    /// 将内部统一缓存的条目数与字节数同步到统计快照。
+    #[inline]
+    fn sync_cache_stats(&mut self) {
+        self.stats.entries = self.cache.len();
+        self.stats.resident_bytes = self.cache.resident_bytes();
+        self.stats.budget_bytes = self.cache.budget_bytes();
+    }
+
     #[must_use]
     pub fn stats(&self) -> TextCacheStats {
         self.stats
     }
 
+    /// 返回当前文本缓存驻留估算字节数。
+    #[inline]
+    #[must_use]
+    pub fn cache_resident_bytes(&self) -> usize {
+        self.cache.resident_bytes()
+    }
+
+    /// 返回当前文本缓存总字节预算上限。
+    #[inline]
+    #[must_use]
+    pub fn cache_budget_bytes(&self) -> usize {
+        self.cache.budget_bytes()
+    }
+
+    /// 动态调整文本缓存总字节预算上限并立即淘汰超限冷项。
+    pub fn set_cache_budget_bytes(&mut self, budget_bytes: usize) {
+        self.cache.set_budget_bytes(budget_bytes);
+        self.sync_cache_stats();
+    }
+
+    /// 触发空闲收缩（窗口空闲/退后台时调用），返回本次释放的估算字节数。
+    pub fn shrink_cache_idle(&mut self) -> usize {
+        let freed = self.cache.shrink_idle();
+        self.sync_cache_stats();
+        freed
+    }
+
     /// 清空全部文本缓存（主题/字体重载或收到内存压力信号时调用）。
     pub fn clear_caches(&mut self) {
-        self.shape_cache.clear();
-        self.layout_cache.clear();
-        self.wrap_cache.clear();
-        self.elide_cache.clear();
+        self.cache.clear();
         self.fallback_shape_keys.clear();
         self.fallback_wrap_keys.clear();
         self.fallback_elide_keys.clear();
         self.buffer = None;
         self.buffer_metrics = None;
+        self.sync_cache_stats();
     }
 
     /// 获取当前应用的文本渲染设置快照。
@@ -1502,7 +1905,7 @@ impl TextEngine {
         let mut style_hash = 0u64;
         style.hash_into(&mut style_hash);
         let key = (Self::hash_text(text), style_hash);
-        if let Some(cached) = self.shape_cache.get(&key) {
+        if let Some(cached) = self.cache.get_shaped(TextCacheKey::Shape(key)) {
             self.stats.shape_hits += 1;
             return cached;
         }
@@ -1515,10 +1918,10 @@ impl TextEngine {
         {
             self.fallback_shape_keys.insert(key);
         }
-        self.shape_cache
-            .insert(key, Arc::clone(&shaped), self.max_cache_entries);
-        self.stats.entries =
-            self.shape_cache.len() + self.wrap_cache.len() + self.elide_cache.len();
+        let _ = self
+            .cache
+            .insert_shaped(TextCacheKey::Shape(key), Arc::clone(&shaped));
+        self.sync_cache_stats();
         shaped
     }
 
@@ -1537,7 +1940,7 @@ impl TextEngine {
         let mut style_hash = 0u64;
         style.hash_into(&mut style_hash);
         let key = (Self::hash_text(text), style_hash);
-        if let Some(cached) = self.layout_cache.get(&key) {
+        if let Some(cached) = self.cache.get_shaped(TextCacheKey::Layout(key)) {
             return Some(cached);
         }
         let shaped = self.shape(text, style);
@@ -1597,8 +2000,10 @@ impl TextEngine {
         };
         #[cfg(not(all(windows, feature = "backend-directwrite")))]
         let corrected = shaped;
-        self.layout_cache
-            .insert(key, Arc::clone(&corrected), self.max_cache_entries);
+        let _ = self
+            .cache
+            .insert_shaped(TextCacheKey::Layout(key), Arc::clone(&corrected));
+        self.sync_cache_stats();
         Some(corrected)
     }
 
@@ -1740,7 +2145,7 @@ impl TextEngine {
         let width_key = (max_width.max(1.0) * 4.0).round() as u32;
         let wrapped_hash = style_hash ^ u64::from(width_key).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let key = (Self::hash_text(text), wrapped_hash);
-        if let Some(cached) = self.shape_cache.get(&key) {
+        if let Some(cached) = self.cache.get_shaped(TextCacheKey::Shape(key)) {
             self.stats.shape_hits += 1;
             return cached;
         }
@@ -1753,10 +2158,10 @@ impl TextEngine {
         {
             self.fallback_shape_keys.insert(key);
         }
-        self.shape_cache
-            .insert(key, Arc::clone(&shaped), self.max_cache_entries);
-        self.stats.entries =
-            self.shape_cache.len() + self.wrap_cache.len() + self.elide_cache.len();
+        let _ = self
+            .cache
+            .insert_shaped(TextCacheKey::Shape(key), Arc::clone(&shaped));
+        self.sync_cache_stats();
         shaped
     }
 
@@ -1796,7 +2201,7 @@ impl TextEngine {
         style.hash_into(&mut style_hash);
         let width_key = (max_width.max(0.0) * 4.0).round() as u32;
         let key = (Self::hash_text(text), style_hash, width_key);
-        if let Some(cached) = self.wrap_cache.get(&key) {
+        if let Some(cached) = self.cache.get_wrapped(TextCacheKey::Wrap(key)) {
             self.stats.wrap_hits += 1;
             return cached;
         }
@@ -1811,10 +2216,10 @@ impl TextEngine {
             self.fallback_wrap_keys.insert(key);
         }
         let wrapped = Arc::new(wrapped);
-        self.wrap_cache
-            .insert(key, Arc::clone(&wrapped), self.max_cache_entries);
-        self.stats.entries =
-            self.shape_cache.len() + self.wrap_cache.len() + self.elide_cache.len();
+        let _ = self
+            .cache
+            .insert_wrapped(TextCacheKey::Wrap(key), Arc::clone(&wrapped));
+        self.sync_cache_stats();
         wrapped
     }
 
@@ -1898,7 +2303,7 @@ impl TextEngine {
         style.hash_into(&mut style_hash);
         let width_key = (max_width.max(0.0) * 4.0).round() as u32;
         let elide_key = (Self::hash_text(text), style_hash, width_key);
-        if let Some(cached) = self.elide_cache.get(&elide_key) {
+        if let Some(cached) = self.cache.get_shaped(TextCacheKey::Elide(elide_key)) {
             self.stats.shape_hits += 1;
             return cached;
         }
@@ -1948,10 +2353,10 @@ impl TextEngine {
         {
             self.fallback_elide_keys.insert(elide_key);
         }
-        self.elide_cache
-            .insert(elide_key, Arc::clone(&result), self.max_cache_entries);
-        self.stats.entries =
-            self.shape_cache.len() + self.wrap_cache.len() + self.elide_cache.len();
+        let _ = self
+            .cache
+            .insert_shaped(TextCacheKey::Elide(elide_key), Arc::clone(&result));
+        self.sync_cache_stats();
         result
     }
 
@@ -1974,7 +2379,7 @@ impl TextEngine {
             style_hash ^ (max_lines as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let text_hash = Self::hash_text(text);
         let clamped_key = (text_hash, clamped_style_hash, width_key);
-        if let Some(cached) = self.wrap_cache.get(&clamped_key) {
+        if let Some(cached) = self.cache.get_wrapped(TextCacheKey::Wrap(clamped_key)) {
             self.stats.wrap_hits += 1;
             return cached;
         }
@@ -1988,10 +2393,10 @@ impl TextEngine {
             {
                 self.fallback_wrap_keys.insert(clamped_key);
             }
-            self.wrap_cache
-                .insert(clamped_key, Arc::clone(&wrapped), self.max_cache_entries);
-            self.stats.entries =
-                self.shape_cache.len() + self.wrap_cache.len() + self.elide_cache.len();
+            let _ = self
+                .cache
+                .insert_wrapped(TextCacheKey::Wrap(clamped_key), Arc::clone(&wrapped));
+            self.sync_cache_stats();
             return wrapped;
         }
         let mut out = (*wrapped).clone();
@@ -2015,10 +2420,10 @@ impl TextEngine {
         {
             self.fallback_wrap_keys.insert(clamped_key);
         }
-        self.wrap_cache
-            .insert(clamped_key, Arc::clone(&out), self.max_cache_entries);
-        self.stats.entries =
-            self.shape_cache.len() + self.wrap_cache.len() + self.elide_cache.len();
+        let _ = self
+            .cache
+            .insert_wrapped(TextCacheKey::Wrap(clamped_key), Arc::clone(&out));
+        self.sync_cache_stats();
         out
     }
 
@@ -2050,7 +2455,7 @@ impl TextEngine {
         let width_key = max_width.map_or(0, |width| (width.max(1.0) * 4.0).round() as u32);
         style_hash = style_hash.wrapping_mul(FNV_PRIME) ^ u64::from(width_key);
         let key = (Self::hash_text(text), style_hash);
-        if let Some(cached) = self.shape_cache.get(&key) {
+        if let Some(cached) = self.cache.get_shaped(TextCacheKey::Shape(key)) {
             self.stats.shape_hits += 1;
             return cached;
         }
@@ -2121,10 +2526,10 @@ impl TextEngine {
         {
             self.fallback_shape_keys.insert(key);
         }
-        self.shape_cache
-            .insert(key, Arc::clone(&shaped), self.max_cache_entries);
-        self.stats.entries =
-            self.shape_cache.len() + self.wrap_cache.len() + self.elide_cache.len();
+        let _ = self
+            .cache
+            .insert_shaped(TextCacheKey::Shape(key), Arc::clone(&shaped));
+        self.sync_cache_stats();
         shaped
     }
 
@@ -2770,11 +3175,11 @@ mod tests {
     fn symbol_font_policy_auto_respects_platform_and_clears_caches_on_change() {
         let mut e = engine();
         let _ = e.shape("abc", &TextStyle::sized(14.0));
-        assert!(!e.shape_cache.is_empty());
+        assert!(e.cache.shape_len() > 0);
 
         // 相同策略重复设置不应无谓清空缓存。
         e.set_symbol_font_policy(SymbolFontPolicy::Auto);
-        assert!(!e.shape_cache.is_empty());
+        assert!(e.cache.shape_len() > 0);
 
         #[cfg(not(windows))]
         {
@@ -2790,38 +3195,39 @@ mod tests {
 
         // 切换策略必须清空缓存，防止旧塑形结果残留。
         e.set_symbol_font_policy(SymbolFontPolicy::Disabled);
-        assert!(e.shape_cache.is_empty());
+        assert!(e.cache.is_empty());
+        assert_eq!(e.cache_resident_bytes(), 0);
         assert_eq!(e.symbol_font_family(), None);
     }
 
-    /// 双代缓存达到容量上限时应轮转代次并保留热项，避免整表清空雪崩。
+    /// 统一字节预算缓存应按 LRU 顺序保留热项并淘汰冷尾，严格守住字节预算上限。
     #[test]
-    fn generational_cache_promotes_hot_entries_across_rollover() {
-        let mut cache: GenerationalCache<u32, u32> = GenerationalCache::new();
-        let max_entries = 8; // 每代上限 4
+    fn text_cache_promotes_hot_entries_and_enforces_byte_budget() {
+        let entry = |glyph_count: usize| -> Arc<ShapedText> {
+            Arc::new(ShapedText {
+                glyphs: vec![PositionedGlyph::default(); glyph_count],
+                ..ShapedText::default()
+            })
+        };
+        let single_bytes = TextCacheValue::Shaped(entry(16)).estimated_bytes();
+        let budget = single_bytes * 3;
+        let mut cache = TextCache::new(budget);
 
-        // 写入第一代 4 项（0..4）
-        for k in 0..4 {
-            cache.insert(k, k * 10, max_entries);
-        }
-        assert_eq!(cache.len(), 4);
+        assert!(cache.insert_shaped(TextCacheKey::Shape((0, 1)), entry(16)));
+        assert!(cache.insert_shaped(TextCacheKey::Shape((1, 1)), entry(16)));
+        assert!(cache.insert_shaped(TextCacheKey::Shape((2, 1)), entry(16)));
+        assert_eq!(cache.len(), 3);
+        assert!(cache.resident_bytes() <= budget);
 
-        // 写入第 5 项触发首次轮转：0..4 降级到 previous，4 进入 current
-        cache.insert(4, 40, max_entries);
-        assert_eq!(cache.len(), 5);
+        // 访问最旧条目 0，应将其提升至 MRU 头部。
+        assert!(cache.get_shaped(TextCacheKey::Shape((0, 1))).is_some());
 
-        // 访问热项 0，应命中并晋升回 current
-        assert_eq!(cache.get(&0), Some(0));
-
-        // 继续写入 5, 6, 7 填满 current 并触发第二次轮转，淘汰未访问的冷项 1..4
-        cache.insert(5, 50, max_entries);
-        cache.insert(6, 60, max_entries);
-        cache.insert(7, 70, max_entries);
-
-        // 热项 0 应跨代存活，而冷项 1 已被自然淘汰
-        assert_eq!(cache.get(&0), Some(0));
-        assert_eq!(cache.get(&1), None);
-        assert!(cache.len() <= max_entries);
+        // 再写入第 4 项时，应淘汰冷尾条目 1，而非已提升的热项 0。
+        assert!(cache.insert_shaped(TextCacheKey::Shape((3, 1)), entry(16)));
+        assert!(cache.resident_bytes() <= budget);
+        assert_eq!(cache.len(), 3);
+        assert!(cache.get_shaped(TextCacheKey::Shape((0, 1))).is_some());
+        assert!(cache.get_shaped(TextCacheKey::Shape((1, 1))).is_none());
     }
 
     #[test]
@@ -3003,22 +3409,22 @@ mod tests {
         let text = "M M M M M M M M M M M M";
         let full = e.shape(text, &style);
         let limit = full.width * 0.5;
-        let shape_entries_before = e.shape_cache.len();
+        let shape_entries_before = e.cache.shape_len();
 
         let first = e.shape_elided(text, &style, limit);
         assert!(first.width <= limit + 0.5, "width = {}", first.width);
         // 仅允许最多新增省略号本身（"…"）一条主缓存，绝不写入任何试探或截断前缀。
         assert!(
-            e.shape_cache.len() <= shape_entries_before + 1,
-            "elision must not pollute shape_cache: before={shape_entries_before}, after={}",
-            e.shape_cache.len()
+            e.cache.shape_len() <= shape_entries_before + 1,
+            "elision must not pollute shape cache: before={shape_entries_before}, after={}",
+            e.cache.shape_len()
         );
 
         let hits_before = e.stats().shape_hits;
         let second = e.shape_elided(text, &style, limit);
         assert!(
             Arc::ptr_eq(&first, &second),
-            "steady-state shape_elided call must hit elide_cache"
+            "steady-state shape_elided call must hit elide cache"
         );
         assert_eq!(e.stats().shape_hits, hits_before + 1);
     }
@@ -3031,14 +3437,14 @@ mod tests {
         let first = e.wrap_clamped(text, &style, 60.0, 2);
         assert_eq!(first.lines.len(), 2);
         assert!(first.lines[1].width <= 60.5);
-        // 仅允许省略号本身写入 shape_cache，不写入末行可见前缀。
-        assert!(e.shape_cache.len() <= 1);
+        // 仅允许省略号本身写入 shape 命名空间，不写入末行可见前缀。
+        assert!(e.cache.shape_len() <= 1);
 
         let hits_before = e.stats().wrap_hits;
         let second = e.wrap_clamped(text, &style, 60.0, 2);
         assert!(
             Arc::ptr_eq(&first, &second),
-            "steady-state wrap_clamped call must hit wrap_cache"
+            "steady-state wrap_clamped call must hit wrap cache"
         );
         assert_eq!(e.stats().wrap_hits, hits_before + 1);
     }
@@ -3058,5 +3464,96 @@ mod tests {
             single.line_count, 1,
             "unwrapped shape must reset buffer width and remain single-line"
         );
+    }
+
+    #[test]
+    fn text_cache_skips_entry_larger_than_budget_without_evicting_hot_items() {
+        let small = Arc::new(ShapedText {
+            glyphs: vec![PositionedGlyph::default(); 4],
+            ..ShapedText::default()
+        });
+        let huge = Arc::new(ShapedText {
+            glyphs: vec![PositionedGlyph::default(); 4096],
+            ..ShapedText::default()
+        });
+        let small_bytes = TextCacheValue::Shaped(Arc::clone(&small)).estimated_bytes();
+        let mut cache = TextCache::new(small_bytes * 4);
+
+        assert!(cache.insert_shaped(TextCacheKey::Shape((1, 1)), Arc::clone(&small)));
+        let resident_before = cache.resident_bytes();
+        assert!(!cache.insert_shaped(TextCacheKey::Shape((2, 1)), huge));
+        assert_eq!(cache.resident_bytes(), resident_before);
+        assert!(cache.resident_bytes() <= cache.budget_bytes());
+        assert!(cache.get_shaped(TextCacheKey::Shape((1, 1))).is_some());
+    }
+
+    #[test]
+    fn text_cache_set_budget_bytes_evicts_cold_tail_immediately() {
+        let entry = |n: usize| {
+            Arc::new(ShapedText {
+                glyphs: vec![PositionedGlyph::default(); n],
+                ..ShapedText::default()
+            })
+        };
+        let single_bytes = TextCacheValue::Shaped(entry(16)).estimated_bytes();
+        let mut cache = TextCache::new(single_bytes * 6);
+        for id in 0..6u64 {
+            assert!(cache.insert_shaped(TextCacheKey::Shape((id, 0)), entry(16)));
+        }
+        assert_eq!(cache.len(), 6);
+
+        let new_budget = single_bytes * 2;
+        cache.set_budget_bytes(new_budget);
+        assert!(cache.resident_bytes() <= new_budget);
+        assert_eq!(cache.len(), 2);
+        // 仅最近写入的两条（4、5）保留。
+        assert!(cache.get_shaped(TextCacheKey::Shape((0, 0))).is_none());
+        assert!(cache.get_shaped(TextCacheKey::Shape((4, 0))).is_some());
+        assert!(cache.get_shaped(TextCacheKey::Shape((5, 0))).is_some());
+    }
+
+    #[test]
+    fn bulk_shaping_large_paragraphs_stays_within_2mib_budget() {
+        let mut e = engine();
+        assert_eq!(e.cache_budget_bytes(), 2 * 1024 * 1024);
+        assert_eq!(e.stats().budget_bytes, DEFAULT_TEXT_CACHE_BUDGET_BYTES);
+
+        let style = TextStyle::sized(14.0);
+        // 生成足够多的大段落，远超 2 MiB 总缓存预算。
+        let unit = "The quick brown fox jumps over the lazy dog 0123456789. ";
+        for idx in 0..160usize {
+            let paragraph = format!("Paragraph {idx}: {}", unit.repeat(12));
+            let _ = e.shape(&paragraph, &style);
+            let _ = e.wrap(&paragraph, &style, 320.0);
+            assert!(
+                e.cache_resident_bytes() <= DEFAULT_TEXT_CACHE_BUDGET_BYTES,
+                "resident_bytes ({}) exceeded 2 MiB budget at idx={idx}",
+                e.cache_resident_bytes()
+            );
+            assert_eq!(e.stats().resident_bytes, e.cache_resident_bytes());
+        }
+        assert!(e.cache_resident_bytes() > 0);
+        assert!(e.cache_resident_bytes() <= DEFAULT_TEXT_CACHE_BUDGET_BYTES);
+
+        // 触发空闲收缩后驻留字节必须显著回落（<= 原驻留字节的一半且 <= budget / 4）。
+        let before_shrink = e.cache_resident_bytes();
+        let freed = e.shrink_cache_idle();
+        let after_shrink = e.cache_resident_bytes();
+        assert!(freed > 0, "shrink_cache_idle must release cold entries");
+        assert_eq!(before_shrink - after_shrink, freed);
+        assert!(
+            after_shrink <= before_shrink / 2,
+            "expected resident bytes to drop by at least 50%: before={before_shrink}, after={after_shrink}"
+        );
+        assert!(
+            after_shrink <= DEFAULT_TEXT_CACHE_BUDGET_BYTES / 4,
+            "expected resident bytes <= budget/4 after idle shrink: after={after_shrink}"
+        );
+
+        // 清空缓存后驻留字节必须归零。
+        e.clear_caches();
+        assert_eq!(e.cache_resident_bytes(), 0);
+        assert_eq!(e.stats().entries, 0);
+        assert_eq!(e.stats().resident_bytes, 0);
     }
 }
