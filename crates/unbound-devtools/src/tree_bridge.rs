@@ -1403,6 +1403,7 @@ mod tests {
             budget: VramBudgetSummary {
                 tracked_total_bytes: 4096,
                 pipeline_internal_bytes: 0,
+                suballocator_slack_bytes: 0,
                 driver_usage_bytes: None,
                 driver_budget_bytes: None,
                 uncategorized_delta_bytes: None,

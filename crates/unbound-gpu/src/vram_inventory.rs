@@ -220,12 +220,13 @@ pub struct VramBudgetSummary {
     pub tracked_total_bytes: u64,
     /// 渲染管线内部辅助缓冲与每帧深度附件总字节数（未计入 12 类业务账本）。
     pub pipeline_internal_bytes: u64,
+    /// 块式子分配器活跃块总容量扣除已分配子区间字节后的内部冗余/空闲字节数。
+    pub suballocator_slack_bytes: u64,
     /// `VK_EXT_memory_budget` 上报的驱动实际设备本地显存占用（若可用）。
     pub driver_usage_bytes: Option<u64>,
     /// `VK_EXT_memory_budget` 上报的驱动显存预算（若可用）。
     pub driver_budget_bytes: Option<u64>,
-    /// 驱动实际占用扣除已追踪总量与管线内部字节后的差值
-    /// （`usage.saturating_sub(tracked_total.saturating_add(pipeline_internal_bytes))`）。
+    /// 驱动实际占用扣除已追踪总量、管线内部字节与子分配器冗余字节后的差值。
     pub uncategorized_delta_bytes: Option<u64>,
     /// 当前是否运行在 CPU 软光栅化驱动（如 Lavapipe / SwiftShader）。
     pub is_software_rasterizer: bool,
@@ -244,13 +245,30 @@ pub const fn compute_uncategorized_delta_bytes(
     driver_usage_bytes.saturating_sub(tracked_total_bytes.saturating_add(pipeline_internal_bytes))
 }
 
+/// 计算驱动显存实际占用扣除已追踪总量、管线内部字节及子分配器冗余字节后的未分类差值。
+#[inline]
+#[must_use]
+pub const fn compute_uncategorized_delta_with_slack(
+    driver_usage_bytes: u64,
+    tracked_total_bytes: u64,
+    pipeline_internal_bytes: u64,
+    suballocator_slack_bytes: u64,
+) -> u64 {
+    driver_usage_bytes.saturating_sub(
+        tracked_total_bytes
+            .saturating_add(pipeline_internal_bytes)
+            .saturating_add(suballocator_slack_bytes),
+    )
+}
+
 /// 聚合同一 `VkDevice` 下多个窗口 `Renderer` 的显存盘点快照。
 ///
 /// - `ledger`、`category_bytes`、`pipeline_internal_bytes`、`staging_breakdown` 与
 ///   `transient_ring` 的容量/占用/峰值/溢出次数按各窗口饱和求和；
-/// - `driver_usage_bytes` 与 `driver_budget_bytes` 来自同一物理设备，仅取首个可用值避免重复计入；
-/// - `uncategorized_delta_bytes` 基于聚合后的 `tracked_total_bytes` 与 `pipeline_internal_bytes`
-///   重新计算，防止第二套窗口的渲染器/交换链/图集落入未分类差值。
+/// - `suballocator_slack_bytes`、`driver_usage_bytes` 与 `driver_budget_bytes` 来自同一物理设备/子分配器，
+///   取最大值/首个可用值以避免跨窗口重复计入；
+/// - `uncategorized_delta_bytes` 基于聚合后的 `tracked_total_bytes`、`pipeline_internal_bytes`
+///   与去重后的 `suballocator_slack_bytes` 重新计算。
 ///
 /// 若 `snapshots` 为空则返回 `None`。
 #[must_use]
@@ -261,10 +279,11 @@ pub fn aggregate_vram_inventory_snapshots(
     if snapshots.len() == 1 {
         let mut single = first.clone();
         if let Some(usage) = single.budget.driver_usage_bytes {
-            single.budget.uncategorized_delta_bytes = Some(compute_uncategorized_delta_bytes(
+            single.budget.uncategorized_delta_bytes = Some(compute_uncategorized_delta_with_slack(
                 usage,
                 single.budget.tracked_total_bytes,
                 single.budget.pipeline_internal_bytes,
+                single.budget.suballocator_slack_bytes,
             ));
         }
         return Some(single);
@@ -272,6 +291,7 @@ pub fn aggregate_vram_inventory_snapshots(
 
     let mut ledger = GpuMemoryLedger::default();
     let mut pipeline_internal_bytes = 0u64;
+    let mut suballocator_slack_bytes = 0u64;
     let mut staging_breakdown = VramStagingBreakdown::default();
     let mut transient_ring = TransientRingInventoryInfo::default();
     let mut driver_usage_bytes: Option<u64> = None;
@@ -330,6 +350,8 @@ pub fn aggregate_vram_inventory_snapshots(
 
         pipeline_internal_bytes =
             pipeline_internal_bytes.saturating_add(snap.pipeline_internal_bytes);
+        // 同一 `VkDevice` 共享同一个 `SubAllocator`，取最大值避免跨窗口重复计数。
+        suballocator_slack_bytes = suballocator_slack_bytes.max(snap.budget.suballocator_slack_bytes);
 
         staging_breakdown.core_staging_bytes = staging_breakdown
             .core_staging_bytes
@@ -382,7 +404,12 @@ pub fn aggregate_vram_inventory_snapshots(
     let tracked_total_bytes = ledger.total_tracked_bytes();
     let category_bytes = GpuVramInventorySnapshot::category_bytes_from_ledger(&ledger);
     let uncategorized_delta_bytes = driver_usage_bytes.map(|usage| {
-        compute_uncategorized_delta_bytes(usage, tracked_total_bytes, pipeline_internal_bytes)
+        compute_uncategorized_delta_with_slack(
+            usage,
+            tracked_total_bytes,
+            pipeline_internal_bytes,
+            suballocator_slack_bytes,
+        )
     });
 
     Some(GpuVramInventorySnapshot {
@@ -393,6 +420,7 @@ pub fn aggregate_vram_inventory_snapshots(
         budget: VramBudgetSummary {
             tracked_total_bytes,
             pipeline_internal_bytes,
+            suballocator_slack_bytes,
             driver_usage_bytes,
             driver_budget_bytes,
             uncategorized_delta_bytes,
@@ -876,6 +904,7 @@ mod tests {
             swapchain_bytes: 16 << 20,
         };
         let main_internal = 7 << 20;
+        let shared_slack = 4 << 20;
         let driver_usage = 80 << 20;
         let driver_budget = 4096 << 20;
         let main_snap = GpuVramInventorySnapshot {
@@ -890,9 +919,10 @@ mod tests {
             budget: VramBudgetSummary {
                 tracked_total_bytes: main_ledger.total_tracked_bytes(),
                 pipeline_internal_bytes: main_internal,
+                suballocator_slack_bytes: shared_slack,
                 driver_usage_bytes: Some(driver_usage),
                 driver_budget_bytes: Some(driver_budget),
-                // 刻意填入旧口径未扣除 pipeline_internal_bytes 的值，验证聚合时会重算。
+                // 刻意填入旧口径未扣除 pipeline_internal_bytes 与 suballocator_slack_bytes 的值，验证聚合时会重算。
                 uncategorized_delta_bytes: Some(
                     driver_usage.saturating_sub(main_ledger.total_tracked_bytes()),
                 ),
@@ -909,13 +939,13 @@ mod tests {
             resources: Vec::new(),
         };
 
-        // 单窗口聚合也应按新口径重算 uncategorized_delta_bytes（扣除 pipeline_internal_bytes）。
+        // 单窗口聚合也应按新口径重算 uncategorized_delta_bytes（扣除 pipeline_internal_bytes 与 suballocator_slack_bytes）。
         let Some(single) = aggregate_vram_inventory_snapshots(&[&main_snap]) else {
             panic!("single snapshot aggregation should return Some");
         };
         assert_eq!(
             single.budget.uncategorized_delta_bytes,
-            Some(driver_usage - main_ledger.total_tracked_bytes() - main_internal)
+            Some(driver_usage - main_ledger.total_tracked_bytes() - main_internal - shared_slack)
         );
 
         let devtools_ledger = GpuMemoryLedger {
@@ -948,6 +978,7 @@ mod tests {
             budget: VramBudgetSummary {
                 tracked_total_bytes: devtools_ledger.total_tracked_bytes(),
                 pipeline_internal_bytes: devtools_internal,
+                suballocator_slack_bytes: shared_slack,
                 driver_usage_bytes: Some(driver_usage),
                 driver_budget_bytes: Some(driver_budget),
                 uncategorized_delta_bytes: Some(0),
@@ -976,6 +1007,8 @@ mod tests {
         assert_eq!(merged.pipeline_internal_bytes, expected_internal);
         assert_eq!(merged.budget.tracked_total_bytes, expected_tracked);
         assert_eq!(merged.budget.pipeline_internal_bytes, expected_internal);
+        // 共享 SubAllocator 的冗余字节不得跨窗口翻倍。
+        assert_eq!(merged.budget.suballocator_slack_bytes, shared_slack);
         assert_eq!(merged.ledger.swapchain_bytes, 24 << 20);
         assert_eq!(merged.staging_breakdown.total_bytes(), 1536 << 10);
         assert_eq!(merged.transient_ring.slot_capacity_bytes, 512 << 10);
@@ -984,10 +1017,10 @@ mod tests {
         // driver_usage 与 driver_budget 来自同一物理设备，不得翻倍。
         assert_eq!(merged.budget.driver_usage_bytes, Some(driver_usage));
         assert_eq!(merged.budget.driver_budget_bytes, Some(driver_budget));
-        // 聚合后的未分类差值同时扣除两窗口的 tracked 与 pipeline_internal。
+        // 聚合后的未分类差值同时扣除两窗口的 tracked、pipeline_internal 与去重后的 suballocator_slack。
         assert_eq!(
             merged.budget.uncategorized_delta_bytes,
-            Some(driver_usage - expected_tracked - expected_internal)
+            Some(driver_usage - expected_tracked - expected_internal - shared_slack)
         );
     }
 }

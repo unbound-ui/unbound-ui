@@ -82,6 +82,14 @@ pub struct SubAllocatorStats {
     pub total_vk_frees: u64,
 }
 
+impl SubAllocatorStats {
+    /// 返回所有活跃底层块的内部冗余字节数（`total_capacity_bytes - used_bytes`）。
+    #[must_use]
+    pub const fn slack_bytes(&self) -> u64 {
+        self.total_capacity_bytes.saturating_sub(self.used_bytes)
+    }
+}
+
 /// 子分配器错误类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum SubAllocError<E> {
@@ -228,20 +236,94 @@ impl<H: Copy> SlabBlock<H> {
         None
     }
 
-    /// 归还 `[offset, offset + size)` 区间并与相邻空闲区间合并；返回归还后块是否已完全清空。
-    fn free_range(&mut self, offset: u64, size: u64) -> bool {
+    /// 归还 `[offset, offset + size)` 区间并与相邻空闲区间合并。
+    ///
+    /// 对越界、零大小、`live_allocations == 0`、与既有空闲区间重叠或独立块参数不匹配的
+    /// 非法释放仅记录告警并安全忽略，避免提前归零导致活跃块被误释放。
+    fn free_range(&mut self, offset: u64, size: u64) -> FreeRangeOutcome {
+        if size == 0 {
+            eprintln!(
+                "[unbound-gpu:warn] suballocator ignored zero-sized free on block {} (offset={offset})",
+                self.id
+            );
+            return FreeRangeOutcome::IgnoredInvalid;
+        }
+        if self.live_allocations == 0 {
+            eprintln!(
+                "[unbound-gpu:warn] suballocator ignored free on empty block {} (offset={offset}, size={size})",
+                self.id
+            );
+            return FreeRangeOutcome::IgnoredInvalid;
+        }
+        let Some(end) = offset.checked_add(size) else {
+            eprintln!(
+                "[unbound-gpu:warn] suballocator ignored overflowing free on block {} (offset={offset}, size={size})",
+                self.id
+            );
+            return FreeRangeOutcome::IgnoredInvalid;
+        };
+        if end > self.capacity {
+            eprintln!(
+                "[unbound-gpu:warn] suballocator ignored out-of-bounds free on block {} (offset={offset}, size={size}, capacity={})",
+                self.id, self.capacity
+            );
+            return FreeRangeOutcome::IgnoredInvalid;
+        }
         if self.dedicated {
+            if offset != 0 || size != self.capacity || self.live_allocations != 1 {
+                eprintln!(
+                    "[unbound-gpu:warn] suballocator ignored mismatched dedicated free on block {} (offset={offset}, size={size}, capacity={}, live={})",
+                    self.id, self.capacity, self.live_allocations
+                );
+                return FreeRangeOutcome::IgnoredInvalid;
+            }
             self.used_bytes = 0;
             self.live_allocations = 0;
-            return true;
+            return FreeRangeOutcome::Freed { block_empty: true };
         }
-        self.used_bytes = self.used_bytes.saturating_sub(size);
-        self.live_allocations = self.live_allocations.saturating_sub(1);
+        if self.used_bytes < size {
+            eprintln!(
+                "[unbound-gpu:warn] suballocator ignored over-sized free on block {} (offset={offset}, size={size}, used={})",
+                self.id, self.used_bytes
+            );
+            return FreeRangeOutcome::IgnoredInvalid;
+        }
 
-        let mut new_range = FreeRange { offset, size };
         let insert_pos = self
             .free_ranges
             .partition_point(|range| range.offset < offset);
+
+        // 校验不与前驱空闲区间重叠（拦截重复释放或非法区间）。
+        if insert_pos > 0 {
+            let prev = self.free_ranges[insert_pos - 1];
+            let prev_end = prev.offset.saturating_add(prev.size);
+            if prev_end > offset {
+                eprintln!(
+                    "[unbound-gpu:warn] suballocator ignored overlapping/duplicate free on block {} (offset={offset}, size={size}, prev=[{}, {prev_end}))",
+                    self.id, prev.offset
+                );
+                return FreeRangeOutcome::IgnoredInvalid;
+            }
+        }
+
+        // 校验不与后继空闲区间重叠（拦截重复释放或非法区间）。
+        if insert_pos < self.free_ranges.len() {
+            let next = self.free_ranges[insert_pos];
+            if end > next.offset {
+                eprintln!(
+                    "[unbound-gpu:warn] suballocator ignored overlapping/duplicate free on block {} (offset={offset}, size={size}, next=[{}, {}))",
+                    self.id,
+                    next.offset,
+                    next.offset.saturating_add(next.size)
+                );
+                return FreeRangeOutcome::IgnoredInvalid;
+            }
+        }
+
+        self.used_bytes -= size;
+        self.live_allocations -= 1;
+
+        let mut new_range = FreeRange { offset, size };
 
         // 与前驱相邻空闲区间合并。
         if insert_pos > 0 {
@@ -256,11 +338,15 @@ impl<H: Copy> SlabBlock<H> {
                     if new_range.offset.saturating_add(new_range.size) == next.offset {
                         new_range.size = new_range.size.saturating_add(next.size);
                         self.free_ranges[adjusted_pos] = new_range;
-                        return self.live_allocations == 0;
+                        return FreeRangeOutcome::Freed {
+                            block_empty: self.live_allocations == 0,
+                        };
                     }
                 }
                 self.free_ranges.insert(adjusted_pos, new_range);
-                return self.live_allocations == 0;
+                return FreeRangeOutcome::Freed {
+                    block_empty: self.live_allocations == 0,
+                };
             }
         }
 
@@ -270,13 +356,23 @@ impl<H: Copy> SlabBlock<H> {
             if new_range.offset.saturating_add(new_range.size) == next.offset {
                 new_range.size = new_range.size.saturating_add(next.size);
                 self.free_ranges[insert_pos] = new_range;
-                return self.live_allocations == 0;
+                return FreeRangeOutcome::Freed {
+                    block_empty: self.live_allocations == 0,
+                };
             }
         }
 
         self.free_ranges.insert(insert_pos, new_range);
-        self.live_allocations == 0
+        FreeRangeOutcome::Freed {
+            block_empty: self.live_allocations == 0,
+        }
     }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum FreeRangeOutcome {
+    Freed { block_empty: bool },
+    IgnoredInvalid,
 }
 
 #[derive(Debug)]
@@ -494,32 +590,79 @@ impl<H: Copy> SubAllocator<H> {
     }
 
     /// 归还一次子分配；当所属块全部子分配均已归还时自动调用后端 `free` 归还驱动。
+    ///
+    /// 返回 `true` 表示释放已生效；若检测到重复释放、越界或句柄/元数据不匹配则记录告警、
+    /// 安全忽略并返回 `false`。
     pub fn free<B: MemoryBackend<Handle = H>>(
         &mut self,
         backend: &mut B,
         alloc: SubAllocation<H>,
-    ) {
+    ) -> bool {
+        let mut accepted = false;
         let remove_bucket = if let Some(bucket) = self.buckets.get_mut(&alloc.bucket_key) {
             if let Some(pos) = bucket
                 .blocks
                 .iter()
                 .position(|block| block.id == alloc.block_id)
             {
-                let should_free = bucket.blocks[pos].free_range(alloc.offset, alloc.size);
-                if should_free {
-                    let block = bucket.blocks.swap_remove(pos);
-                    backend.free(block.memory, block.capacity, block.host_visible);
-                    self.total_vk_frees = self.total_vk_frees.saturating_add(1);
+                let metadata_ok = bucket.blocks[pos].capacity == alloc.block_size
+                    && bucket.blocks[pos].dedicated == alloc.dedicated
+                    && bucket.blocks[pos].host_visible == alloc.host_visible;
+                if !metadata_ok {
+                    eprintln!(
+                        "[unbound-gpu:warn] suballocator ignored mismatched metadata free on block {} (expected cap={}, dedicated={}, host_visible={}; got cap={}, dedicated={}, host_visible={})",
+                        alloc.block_id,
+                        bucket.blocks[pos].capacity,
+                        bucket.blocks[pos].dedicated,
+                        bucket.blocks[pos].host_visible,
+                        alloc.block_size,
+                        alloc.dedicated,
+                        alloc.host_visible
+                    );
+                } else {
+                    match bucket.blocks[pos].free_range(alloc.offset, alloc.size) {
+                        FreeRangeOutcome::IgnoredInvalid => {}
+                        FreeRangeOutcome::Freed { block_empty } => {
+                            accepted = true;
+                            if block_empty {
+                                let block = bucket.blocks.swap_remove(pos);
+                                let removed_dedicated = block.dedicated;
+                                backend.free(block.memory, block.capacity, block.host_visible);
+                                self.total_vk_frees = self.total_vk_frees.saturating_add(1);
+                                // 块压力回落时衰减扩容步长，避免单个长寿命小资源将步长永久锁死在上限。
+                                if !removed_dedicated {
+                                    let remaining_slabs =
+                                        bucket.blocks.iter().filter(|b| !b.dedicated).count();
+                                    if remaining_slabs <= 1 {
+                                        bucket.next_block_bytes = self.initial_block_bytes;
+                                    } else if bucket.next_block_bytes > self.initial_block_bytes {
+                                        bucket.next_block_bytes = (bucket.next_block_bytes / 2)
+                                            .max(self.initial_block_bytes);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
+            } else {
+                eprintln!(
+                    "[unbound-gpu:warn] suballocator ignored free for unknown or already-freed block {} (offset={}, size={})",
+                    alloc.block_id, alloc.offset, alloc.size
+                );
             }
             bucket.blocks.is_empty()
         } else {
+            eprintln!(
+                "[unbound-gpu:warn] suballocator ignored free for unknown bucket {:?} (block={}, offset={}, size={})",
+                alloc.bucket_key, alloc.block_id, alloc.offset, alloc.size
+            );
             false
         };
 
         if remove_bucket {
             self.buckets.remove(&alloc.bucket_key);
         }
+        accepted
     }
 
     /// 记录 `VkBuffer` 原始句柄对应的子分配元数据（避免修改外部公开 `Buffer` 结构体字段）。
@@ -538,6 +681,31 @@ impl<H: Copy> SubAllocator<H> {
         self.buffer_allocs
             .get(&raw_buffer)
             .map(|alloc| (alloc.offset, alloc.block_size))
+    }
+
+    /// 返回当前所有活跃底层块的内部冗余字节数与活跃块总容量 `(suballocator_slack_bytes, total_capacity_bytes)`。
+    #[must_use]
+    pub fn slack_and_capacity_bytes(&self) -> (u64, u64) {
+        let stats = self.stats();
+        (stats.slack_bytes(), stats.total_capacity_bytes)
+    }
+
+    /// 兜底释放仍残留于子分配器中的所有底层块，返回 `(leaked_blocks, leaked_bytes)`。
+    ///
+    /// 仅用于 `Gpu::destroy` / `Drop` 等收尾路径，防止异常泄漏导致整块设备内存未归还驱动。
+    pub fn drain_leaked<B: MemoryBackend<Handle = H>>(&mut self, backend: &mut B) -> (usize, u64) {
+        self.buffer_allocs.clear();
+        let mut leaked_blocks = 0usize;
+        let mut leaked_bytes = 0u64;
+        for (_, bucket) in self.buckets.drain() {
+            for block in bucket.blocks {
+                leaked_blocks = leaked_blocks.saturating_add(1);
+                leaked_bytes = leaked_bytes.saturating_add(block.capacity);
+                backend.free(block.memory, block.capacity, block.host_visible);
+                self.total_vk_frees = self.total_vk_frees.saturating_add(1);
+            }
+        }
+        (leaked_blocks, leaked_bytes)
     }
 
     /// 返回当前子分配器的可观测统计快照。
@@ -814,5 +982,151 @@ mod tests {
         assert_eq!(stats.total_capacity_bytes, 0);
         assert_eq!(stats.total_vk_allocations, 0);
         assert_eq!(stats.total_vk_frees, 0);
+    }
+
+    #[test]
+    fn double_free_is_ignored_and_does_not_free_active_block() {
+        let mut allocator = SubAllocator::<u64>::new(16 * 1024, 64 * 1024);
+        let mut backend = MockBackend::default();
+        let key = SubAllocBucketKey {
+            memory_type_index: 0,
+            device_address: false,
+            resource_class: SubAllocResourceClass::Buffer,
+        };
+
+        let a = allocator.allocate(&mut backend, key, 4096, 256, false).ok();
+        let b = allocator.allocate(&mut backend, key, 4096, 256, false).ok();
+        assert!(a.is_some() && b.is_some());
+        if let (Some(a), Some(b)) = (a, b) {
+            assert!(allocator.free(&mut backend, a));
+            // 重复释放同一子分配必须被拦截，不得使活跃块提前触发 vkFreeMemory。
+            assert!(!allocator.free(&mut backend, a));
+            let stats = allocator.stats();
+            assert_eq!(stats.active_blocks, 1);
+            assert_eq!(stats.used_bytes, 4096);
+            assert_eq!(stats.total_vk_frees, 0);
+            assert!(backend.freed_handles.is_empty());
+
+            // 仍存活的另一子分配正常归还后，底层块才应真正释放。
+            assert!(allocator.free(&mut backend, b));
+            assert_eq!(allocator.stats().active_blocks, 0);
+            assert_eq!(allocator.stats().total_vk_frees, 1);
+            assert_eq!(backend.freed_handles.len(), 1);
+        }
+    }
+
+    #[test]
+    fn out_of_bounds_and_invalid_free_are_ignored() {
+        let mut allocator = SubAllocator::<u64>::new(16 * 1024, 64 * 1024);
+        let mut backend = MockBackend::default();
+        let key = SubAllocBucketKey {
+            memory_type_index: 0,
+            device_address: false,
+            resource_class: SubAllocResourceClass::Buffer,
+        };
+
+        let alloc = allocator.allocate(&mut backend, key, 4096, 256, false).ok();
+        assert!(alloc.is_some());
+        if let Some(a) = alloc {
+            let mut oob = a;
+            oob.offset = 16 * 1024;
+            assert!(!allocator.free(&mut backend, oob));
+
+            let mut zero = a;
+            zero.size = 0;
+            assert!(!allocator.free(&mut backend, zero));
+
+            let mut mismatched_cap = a;
+            mismatched_cap.block_size = 32 * 1024;
+            assert!(!allocator.free(&mut backend, mismatched_cap));
+
+            let mut overflow = a;
+            overflow.offset = u64::MAX - 16;
+            overflow.size = 64;
+            assert!(!allocator.free(&mut backend, overflow));
+
+            assert_eq!(allocator.stats().active_blocks, 1);
+            assert_eq!(allocator.stats().used_bytes, 4096);
+            assert_eq!(allocator.stats().total_vk_frees, 0);
+
+            assert!(allocator.free(&mut backend, a));
+            assert_eq!(allocator.stats().active_blocks, 0);
+            assert_eq!(allocator.stats().total_vk_frees, 1);
+        }
+    }
+
+    #[test]
+    fn next_block_bytes_decays_after_peak_even_with_pinned_small_allocation() {
+        let mut allocator = SubAllocator::<u64>::default();
+        let mut backend = MockBackend::default();
+        let key = SubAllocBucketKey {
+            memory_type_index: 1,
+            device_address: false,
+            resource_class: SubAllocResourceClass::Buffer,
+        };
+
+        // 常驻小缓冲钉住首个 4 MiB 块。
+        let pinned = allocator.allocate(&mut backend, key, 4096, 256, true).ok();
+        // 突发峰值分配将步长依次推升至 8 MiB -> 16 MiB。
+        let peak_1 = allocator
+            .allocate(&mut backend, key, 4 * 1024 * 1024, 256, true)
+            .ok();
+        let peak_2 = allocator
+            .allocate(&mut backend, key, 8 * 1024 * 1024, 256, true)
+            .ok();
+        let peak_3 = allocator
+            .allocate(&mut backend, key, 16 * 1024 * 1024, 256, true)
+            .ok();
+        assert_eq!(
+            backend.allocated_sizes,
+            vec![
+                4 * 1024 * 1024,
+                8 * 1024 * 1024,
+                16 * 1024 * 1024,
+                16 * 1024 * 1024,
+            ]
+        );
+
+        // 释放全部峰值块，仅保留常驻小缓冲所在的首块。
+        for a in [peak_1, peak_2, peak_3].into_iter().flatten() {
+            assert!(allocator.free(&mut backend, a));
+        }
+        assert_eq!(allocator.stats().active_blocks, 1);
+
+        // 再次申请超过首块剩余空间的缓冲，步长应已回落至初始 4 MiB，而非锁定在 16 MiB。
+        let after_decay = allocator
+            .allocate(&mut backend, key, 4 * 1024 * 1024, 256, true)
+            .ok();
+        assert_eq!(backend.allocated_sizes.last().copied(), Some(4 * 1024 * 1024));
+
+        for a in [after_decay, pinned].into_iter().flatten() {
+            assert!(allocator.free(&mut backend, a));
+        }
+        assert_eq!(allocator.stats().active_blocks, 0);
+    }
+
+    #[test]
+    fn slack_bytes_matches_capacity_minus_used_and_drain_leaked_frees_all() {
+        let mut allocator = SubAllocator::<u64>::default();
+        let mut backend = MockBackend::default();
+        let key = SubAllocBucketKey {
+            memory_type_index: 0,
+            device_address: false,
+            resource_class: SubAllocResourceClass::Buffer,
+        };
+
+        let a = allocator.allocate(&mut backend, key, 1024, 256, false).ok();
+        assert!(a.is_some());
+        let (slack, capacity) = allocator.slack_and_capacity_bytes();
+        assert_eq!(capacity, DEFAULT_INITIAL_BLOCK_BYTES);
+        assert_eq!(slack, DEFAULT_INITIAL_BLOCK_BYTES - 1024);
+        assert_eq!(allocator.stats().slack_bytes(), slack);
+
+        let (drained_blocks, drained_bytes) = allocator.drain_leaked(&mut backend);
+        assert_eq!(drained_blocks, 1);
+        assert_eq!(drained_bytes, DEFAULT_INITIAL_BLOCK_BYTES);
+        assert_eq!(allocator.stats().active_blocks, 0);
+        assert_eq!(allocator.stats().total_vk_frees, 1);
+        assert_eq!(backend.freed_handles.len(), 1);
     }
 }
