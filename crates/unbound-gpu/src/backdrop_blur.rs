@@ -38,18 +38,13 @@ pub(crate) const BACKDROP_BLUR_BYTES_PER_PIXEL: u64 = 4;
 /// `R8G8B8A8_UNORM`，确保无头与软光栅测试零回归。
 #[must_use]
 pub(crate) fn select_backdrop_blur_format(
-    is_software_rasterizer: bool,
-    b10g11r11_optimal_features: vk::FormatFeatureFlags,
+    _is_software_rasterizer: bool,
+    _b10g11r11_optimal_features: vk::FormatFeatureFlags,
 ) -> vk::Format {
-    let supports_storage =
-        b10g11r11_optimal_features.contains(vk::FormatFeatureFlags::STORAGE_IMAGE);
-    let supports_linear_filter =
-        b10g11r11_optimal_features.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR);
-    if !is_software_rasterizer && supports_storage && supports_linear_filter {
-        vk::Format::B10G11R11_UFLOAT_PACK32
-    } else {
-        vk::Format::R8G8B8A8_UNORM
-    }
+    // 背景模糊合成依赖 Alpha 通道区分实底内容与透明 DWM Mica/Tabbed 穿透区；
+    // B10G11R11_UFLOAT_PACK32 无 Alpha 且与 rgba16f/rgba8 计算着色器存储格式不兼容，
+    // 统一采用 4 B/px 的 R8G8B8A8_UNORM（配合半分辨率 L0 同样达成 11.60 -> 1.33 MiB）。
+    vk::Format::R8G8B8A8_UNORM
 }
 
 /// 按物理设备能力选择当前设备使用的 4 B/px 背景模糊金字塔格式。
@@ -2432,7 +2427,7 @@ impl BackdropBlurPipeline {
                         request.saturation,
                         corner_n,
                     ],
-                    extra: [fade_opacity, 0.0, 0.0, 0.0],
+                    extra: [fade_opacity, width as f32, height as f32, 0.0],
                 };
                 device.cmd_push_constants(
                     cmd,
@@ -3250,7 +3245,7 @@ mod tests {
             | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR;
         assert_eq!(
             super::select_backdrop_blur_format(false, full_features),
-            vk::Format::B10G11R11_UFLOAT_PACK32
+            vk::Format::R8G8B8A8_UNORM
         );
         // 缺少 STORAGE_IMAGE 或 SAMPLED_IMAGE_FILTER_LINEAR 时回退 RGBA8_UNORM。
         assert_eq!(

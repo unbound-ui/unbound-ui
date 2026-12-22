@@ -40,7 +40,7 @@ layout(push_constant) uniform BackdropCompositePush {
     vec4 tint_color;
     // 物理材质参数：x = luminosity_opacity，y = noise_opacity，z = saturation，w = corner_n（<= 0 回退 2.0）。
     vec4 params;
-    // 扩展调制参数：x = fade_opacity（整体淡入淡出透明度 [0.0, 1.0]），yzw 保留为 0。
+    // 扩展调制参数：x = fade_opacity（[0.0, 1.0]），yz = 全分辨率目标尺寸（<=0 时回退 u_blurred 尺寸），w 保留为 0。
     vec4 extra;
 } pc;
 
@@ -131,7 +131,9 @@ void main() {
         return;
     }
 
-    vec2 size = vec2(textureSize(u_blurred, 0));
+    vec2 size = (pc.extra.y > 0.0 && pc.extra.z > 0.0)
+        ? pc.extra.yz
+        : vec2(textureSize(u_blurred, 0));
     vec4 texel = texture(u_blurred, gl_FragCoord.xy / size);
 
     float tint_op = clamp(pc.tint_color.a, 0.0, 1.0);
