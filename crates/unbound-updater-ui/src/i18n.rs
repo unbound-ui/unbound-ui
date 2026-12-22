@@ -16,8 +16,8 @@ mod tests {
     use super::{UpdaterUiStrings, managed_readonly_hint_for_locale};
     use crate::runtime::format_friendly_error_summary_for_locale;
     use unbound_i18n::Locale;
-    use unbound_updater::UpdateError;
     use unbound_updater::error::UpdaterError;
+    use unbound_updater_core::UpdateError;
 
     #[test]
     fn all_seven_locales_strings_are_populated_and_isolated() {

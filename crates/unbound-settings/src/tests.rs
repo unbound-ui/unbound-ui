@@ -11219,8 +11219,8 @@ fn reset_runtime_state_single_entry_routes_to_storage_or_falls_back_to_updates()
     let custom_id = SettingsModuleId::Custom("storage".to_owned());
     let mut with_custom =
         SettingsRegistry::with_standard_desktop_preset(&StandardDesktopCapabilities::minimal());
-    with_custom.register_module(SettingsModuleDescriptor::custom(
-        "storage",
+    with_custom.register_module(SettingsModuleDescriptor::new(
+        custom_id.clone(),
         super::i18n::LocalizedText::new("Storage"),
         super::i18n::LocalizedText::new("Custom storage page"),
         unbound_widgets::WidgetIcon::fluent_color(unbound_icons::FluentColorIcon::Folder),
