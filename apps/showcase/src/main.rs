@@ -2009,6 +2009,19 @@ fn run_gallery(options: GalleryOptions) {
         None
     };
 
+    let env_theme = std::env::var("UNBOUND_THEME").ok();
+    let initial_theme = options
+        .theme
+        .as_deref()
+        .or(env_theme.as_deref())
+        .and_then(|raw| match raw.trim().to_ascii_lowercase().as_str() {
+            "light" => Some(unbound_theme::ThemePreference::Light),
+            "dark" => Some(unbound_theme::ThemePreference::Dark),
+            "system" => Some(unbound_theme::ThemePreference::System),
+            "high-contrast" | "high_contrast" => Some(unbound_theme::ThemePreference::HighContrast),
+            _ => None,
+        });
+
     let primary_config = WindowConfig {
         title: TITLE.to_string(),
         width: 1440,
@@ -2052,6 +2065,36 @@ fn run_gallery(options: GalleryOptions) {
                     }
                     ShowcaseWindowApp::Standalone(_) => {
                         Err("app.navigate is only supported in gallery mode".to_owned())
+                    }
+                }
+            }
+            "app.set_theme" => {
+                let raw = params
+                    .get("theme")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| "missing `theme` parameter".to_owned())?;
+                let pref = match raw.trim().to_ascii_lowercase().as_str() {
+                    "light" => unbound_theme::ThemePreference::Light,
+                    "dark" => unbound_theme::ThemePreference::Dark,
+                    "system" => unbound_theme::ThemePreference::System,
+                    "high-contrast" | "high_contrast" => {
+                        unbound_theme::ThemePreference::HighContrast
+                    }
+                    other => return Err(format!("unknown theme `{other}`")),
+                };
+                match rt.application_mut() {
+                    ShowcaseWindowApp::Gallery(app) => {
+                        showcase::pages::settings::set_showcase_theme_preference(
+                            &mut app.state,
+                            pref,
+                        );
+                        rt.invalidate();
+                        Ok(serde_json::json!({
+                            "theme": raw.trim().to_ascii_lowercase(),
+                        }))
+                    }
+                    ShowcaseWindowApp::Standalone(_) => {
+                        Err("app.set_theme is only supported in gallery mode".to_owned())
                     }
                 }
             }
@@ -2103,6 +2146,9 @@ fn run_gallery(options: GalleryOptions) {
                 }
                 if let Some((preset, simulate_uac_cancel)) = install_artifacts_preview {
                     app.apply_install_artifacts_preview(preset, simulate_uac_cancel);
+                }
+                if let Some(pref) = initial_theme {
+                    showcase::pages::settings::set_showcase_theme_preference(&mut app.state, pref);
                 }
                 app.set_external_diff(true);
                 app.arm_tray_rescue_force_exit(true);
