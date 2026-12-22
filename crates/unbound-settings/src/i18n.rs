@@ -118,6 +118,39 @@ impl SettingsStrings {
         self.fmt_dialog_storage_migration_empty_message(target)
     }
 
+    /// 返回重置/清理风险分层的本地化展示名称。
+    #[must_use]
+    pub const fn reset_risk_tier_label(
+        &self,
+        tier: unbound_settings_core::maintenance::ResetRiskTier,
+    ) -> &'static str {
+        use unbound_settings_core::maintenance::ResetRiskTier;
+        match tier {
+            ResetRiskTier::SafeCache => self.storage_reset_tier_safe,
+            ResetRiskTier::PreferenceState => self.storage_reset_tier_preference,
+            ResetRiskTier::DestructiveData => self.storage_reset_tier_destructive,
+        }
+    }
+
+    /// 从 [`unbound_settings_core::maintenance::ResetExecutionReport`] 结构化字段生成本地化单行摘要。
+    #[must_use]
+    pub fn format_reset_report(
+        &self,
+        report: &unbound_settings_core::maintenance::ResetExecutionReport,
+    ) -> String {
+        let succeeded = report.succeeded_count();
+        let skipped = report.skipped_count();
+        let deferred = report.deferred_count();
+        let failed = report.failed_count();
+        if failed > 0 {
+            self.fmt_reset_report_errors(deferred, failed, skipped, succeeded)
+        } else if deferred > 0 {
+            self.fmt_reset_report_partial(deferred, skipped, succeeded)
+        } else {
+            self.fmt_reset_report_completed(skipped, succeeded)
+        }
+    }
+
     /// 格式化 MCP 服务运行态摘要。
     #[must_use]
     pub fn format_mcp_status_running(&self, endpoint: &str, sessions: u32) -> String {

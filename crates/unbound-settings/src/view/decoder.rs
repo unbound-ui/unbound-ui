@@ -1836,7 +1836,9 @@ impl SettingsActionDecoder {
                         .mirror_rules
                         .get(*idx)
                         .map_or("Rule", |r| r.name.as_str());
-                    view_state.network_save_error = Some(format!("{rule_name}: {}", err.message));
+                    let strings = crate::i18n::SettingsStrings::for_locale(locale);
+                    view_state.network_save_error =
+                        Some(format!("{rule_name}: {}", err.localized_message(&strings)));
                     if let Some(rule) = view_state.network_draft.mirror_rules.get(*idx) {
                         view_state
                             .expanded_sections

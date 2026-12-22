@@ -40,11 +40,25 @@ ESCAPE_MARKER = "settings-hygiene-ok"
 
 CFG_TEST_RE = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 
-# Rule 1: UI-facing calls in settings view layer that must receive localized strings.
+# Rule 1: UI-facing calls in settings view layer and allowlisted domain data files
+# that must receive localized strings. Never blindly scan generic widget descriptors
+# under `crates/unbound-widgets/src/`.
+RULE1_ALLOWLIST_FILES: frozenset[str] = frozenset(
+    {
+        "crates/unbound-settings-core/src/maintenance.rs",
+        "crates/unbound-settings/src/reset.rs",
+        "crates/unbound-settings/src/state.rs",
+        "crates/unbound-settings/src/install_artifacts.rs",
+    }
+)
+RULE1_ALLOWLIST_DIRS: tuple[str, ...] = (
+    "crates/unbound-updater-ui/src/",
+)
+
 UI_TEXT_CALL_RE = re.compile(
     r"(?:"
-    r"\.(?:card|card_with_reset|full_width_card|full_width_card_with_action|section|expander|sub_row|sub_card|with_placeholder|with_accessible_name|text_primary|text_secondary|text_muted|text_semibold|text_caption)\s*\("
-    r"|\b(?:ButtonDesc::label|BadgeDesc::new|SelectDesc::new)\s*\("
+    r"\.(?:card|card_with_reset|full_width_card|full_width_card_with_action|section|expander|sub_row|sub_card|with_placeholder|with_accessible_name|text_primary|text_secondary|text_muted|text_semibold|text_caption|checkbox|tooltip|info_bar|banner)\s*\("
+    r"|\b(?:ButtonDesc::label|BadgeDesc::new|SelectDesc::new|StandardAlertDialog::new|AlertDialogAction::new|SwitchDesc::labeled|InfoBarDesc::new|BannerDesc::new|AlertDesc::new|TooltipDesc::new)\s*\("
     r")"
 )
 
@@ -571,11 +585,19 @@ def scan_file(path: pathlib.Path, rel_posix: str) -> list[str]:
     cfg_test_lines = compute_cfg_test_lines(lines)
     violations: list[str] = []
 
-    # Rule 1: settings view files (excluding i18n.rs / schema_i18n.rs)
-    if (
-        rel_posix.startswith("crates/unbound-settings/src/view/")
-        and not rel_posix.endswith(("i18n.rs", "schema_i18n.rs"))
-    ):
+    # Rule 1: settings view files + allowlisted domain data files (excluding i18n.rs / schema_i18n.rs)
+    is_rule1_target = (
+        (
+            rel_posix.startswith("crates/unbound-settings/src/view/")
+            and not rel_posix.endswith(("i18n.rs", "schema_i18n.rs"))
+        )
+        or rel_posix in RULE1_ALLOWLIST_FILES
+        or any(
+            rel_posix.startswith(prefix) and not rel_posix.endswith(("i18n.rs", "schema_i18n.rs"))
+            for prefix in RULE1_ALLOWLIST_DIRS
+        )
+    )
+    if is_rule1_target:
         violations.extend(scan_settings_i18n_literals(rel_posix, lines, cfg_test_lines))
 
     # Rule 2: horizontal container nested row_start across crates/ and apps/
@@ -594,17 +616,28 @@ def run_self_test() -> int:
     r1_bad = [
         'page.card(1, icon, "Listen Port", strings.desc, |r, _| {});',
         'ui.button(2, ButtonDesc::label("Rotate token"));',
+        'StandardAlertDialog::new("Confirm Reset", "Cannot undo");',
+        'AlertDialogAction::new(10, "Confirm Reset");',
+        'dialog.checkbox(true, "I understand this action");',
+        'SwitchDesc::labeled("Enable telemetry", true);',
+        'InfoBarDesc::new("Restart required");',
+        'BannerDesc::new("Update ready");',
+        'TooltipDesc::new("Copy diagnostics");',
     ]
     v1_bad = scan_settings_i18n_literals(
         "crates/unbound-settings/src/view/builtin_pages/demo.rs", r1_bad, set()
     )
-    assert len(v1_bad) == 2, f"expected 2 Rule-1 violations, got {v1_bad}"
+    assert len(v1_bad) == 10, f"expected 10 Rule-1 violations, got {len(v1_bad)}: {v1_bad}"
 
     r1_ok = [
         "page.card(1, icon, strings.mcp_port_title, strings.mcp_port_desc, |r, _| {});",
         'ui.text_muted(2, format!("{} ms", val), 12.0, 400);',
         'ui.button(3, ButtonDesc::label("MCP"));',
         'ui.button(4, ButtonDesc::label("Debug only")); // settings-hygiene-ok',
+        "StandardAlertDialog::new(strings.reset_title, strings.reset_body);",
+        "AlertDialogAction::new(10, strings.confirm_label);",
+        "dialog.checkbox(acked, strings.ack_label);",
+        "SwitchDesc::labeled(strings.toggle_label, enabled);",
     ]
     v1_ok = scan_settings_i18n_literals(
         "crates/unbound-settings/src/view/builtin_pages/demo.rs", r1_ok, set()

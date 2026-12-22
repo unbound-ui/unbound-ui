@@ -172,7 +172,15 @@ pub(crate) fn render_builtin_module_cards_with_hooks(
             );
         }
         BuiltinSettingsModule::Network => {
-            render_network_module(page, root_key, store, view_state, &strings, hooks);
+            render_network_module(
+                page,
+                root_key,
+                store,
+                view_state,
+                &strings,
+                config.locale,
+                hooks,
+            );
         }
         BuiltinSettingsModule::Updates => {
             render_updates_module(
@@ -183,6 +191,7 @@ pub(crate) fn render_builtin_module_cards_with_hooks(
                 view_state,
                 registry,
                 &strings,
+                config.locale,
                 hooks,
             );
         }
@@ -201,7 +210,7 @@ pub(crate) fn render_builtin_module_cards_with_hooks(
             render_shortcuts_module(page, root_key, store, view_state, &strings, hooks);
         }
         BuiltinSettingsModule::Storage => {
-            render_storage_module(page, root_key, store, view_state, registry, &strings, hooks);
+            render_storage_module(page, root_key, config, store, view_state, registry, hooks);
         }
         BuiltinSettingsModule::Diagnostics => {
             render_diagnostics_module(page, root_key, store, view_state, &strings, hooks);

@@ -4904,135 +4904,46 @@ pub fn format_friendly_error_summary(err: &UpdaterError) -> String {
     format_friendly_error_summary_for_locale(err, unbound_settings::Locale::EnUs)
 }
 
-/// 将 [`UpdaterError`] 映射为指定语言（支持中英文）的分类友好摘要，底层原始错误应保存在诊断详情中供复制。
+/// 将 [`UpdaterError`] 映射为指定语种（7 语种编译期词典）的分类友好摘要，底层原始错误应保存在诊断详情中供复制。
 #[must_use]
 pub fn format_friendly_error_summary_for_locale(
     err: &UpdaterError,
     locale: unbound_settings::Locale,
 ) -> String {
-    let zh = matches!(
-        locale,
-        unbound_settings::Locale::ZhCn | unbound_settings::Locale::ZhTw
-    );
+    let strings = crate::i18n::UpdaterUiStrings::for_locale(locale);
     match err {
         UpdaterError::RateLimited { .. }
         | UpdaterError::Network {
             status_code: Some(429),
             ..
-        } => {
-            if zh {
-                String::from("更新服务当前请求过于频繁，已被临时限流。请稍后重试或配置镜像源。") // lang-ok: localized zh error summary
-            } else {
-                String::from(
-                    "Update service is temporarily rate-limited. Please try again later or configure a mirror source.",
-                )
-            }
-        }
-        UpdaterError::SuspectedHijack { .. } => {
-            if zh {
-                String::from(
-                    "收到异常网页响应，而非预期的更新数据。请检查网络登录认证、代理设置或尝试切换镜像源。",
-                ) // lang-ok: localized zh error summary
-            } else {
-                String::from(
-                    "Received an unexpected web page instead of update data. Check for network login portals, proxy settings, or try switching mirror sources.",
-                )
-            }
-        }
+        } => String::from(strings.error_rate_limited),
+        UpdaterError::SuspectedHijack { .. } => String::from(strings.error_suspected_hijack),
         UpdaterError::Network {
             status_code: Some(404),
             ..
-        } => {
-            if zh {
-                String::from("未找到更新清单或安装包（HTTP 404）。请检查更新通道或稍后重试。") // lang-ok: localized zh error summary
-            } else {
-                String::from(
-                    "Update manifest or package was not found (HTTP 404). Check the update channel or try again later.",
-                )
-            }
-        }
+        } => String::from(strings.error_network_not_found),
         UpdaterError::Network {
             message,
             status_code,
             ..
         } => classify_network_error_summary_for_locale(message, *status_code, locale),
-        UpdaterError::RedirectLoop(_) => {
-            if zh {
-                String::from("连接更新服务器时重定向次数过多。请检查代理或镜像规则。") // lang-ok: localized zh error summary
-            } else {
-                String::from(
-                    "Too many redirects while contacting the update server. Check proxy or mirror rules.",
-                )
-            }
-        }
+        UpdaterError::RedirectLoop(_) => String::from(strings.error_redirect_loop),
         UpdaterError::InvalidConfig(_) | UpdaterError::InvalidUrl(_) => {
-            if zh {
-                String::from("网络或更新器配置无效。请检查代理和镜像设置。") // lang-ok: localized zh error summary
-            } else {
-                String::from(
-                    "Network or updater configuration is invalid. Review proxy and mirror settings.",
-                )
-            }
+            String::from(strings.error_invalid_config)
         }
-        UpdaterError::AlreadyInProgress { .. } => {
-            if zh {
-                String::from("已有另一个更新操作正在进行。") // lang-ok: localized zh error summary
-            } else {
-                String::from("Another update operation is already in progress.")
-            }
-        }
-        UpdaterError::Paused => {
-            if zh {
-                String::from("更新下载已暂停。") // lang-ok: localized zh error summary
-            } else {
-                String::from("Update download is paused.")
-            }
-        }
-        UpdaterError::Cancelled => {
-            if zh {
-                String::from("更新操作已取消。") // lang-ok: localized zh error summary
-            } else {
-                String::from("Update operation was cancelled.")
-            }
-        }
+        UpdaterError::AlreadyInProgress { .. } => String::from(strings.error_already_in_progress),
+        UpdaterError::Paused => String::from(strings.error_paused),
+        UpdaterError::Cancelled => String::from(strings.error_cancelled),
         UpdaterError::ManagedReadOnlyInstall { .. } => {
-            if zh {
-                String::from("当前安装由外部包管理器托管，无法原地更新。") // lang-ok: localized zh error summary
-            } else {
-                String::from(
-                    "This installation is managed externally and cannot be updated in place.",
-                )
-            }
+            String::from(strings.error_managed_readonly_install)
         }
         UpdaterError::Handoff(msg) if msg.contains("Another instance") => msg.clone(),
-        UpdaterError::Handoff(_) => {
-            if zh {
-                String::from("无法启动外部更新程序完成安装，请重启后重试。") // lang-ok: localized zh error summary
-            } else {
-                String::from(
-                    "Could not launch the external updater to finish installation. Try restarting and retrying.",
-                )
-            }
-        }
+        UpdaterError::Handoff(_) => String::from(strings.error_handoff_launch_failed),
         UpdaterError::CoreUpdate(UpdateError::Transport(msg)) => {
             classify_network_error_summary_for_locale(msg, None, locale)
         }
-        UpdaterError::CoreUpdate(_) => {
-            if zh {
-                String::from("更新包校验失败，请重新下载。") // lang-ok: localized zh error summary
-            } else {
-                String::from("Update package verification failed. Please retry the download.")
-            }
-        }
-        UpdaterError::Io(_) => {
-            if zh {
-                String::from("读写更新文件失败，请检查磁盘空间与权限。") // lang-ok: localized zh error summary
-            } else {
-                String::from(
-                    "Failed to read or write update files. Check available disk space and permissions.",
-                )
-            }
-        }
+        UpdaterError::CoreUpdate(_) => String::from(strings.error_core_update_verify_failed),
+        UpdaterError::Io(_) => String::from(strings.error_io_failed),
     }
 }
 
@@ -5045,19 +4956,10 @@ fn classify_network_error_summary_for_locale(
     status_code: Option<u16>,
     locale: unbound_settings::Locale,
 ) -> String {
-    let zh = matches!(
-        locale,
-        unbound_settings::Locale::ZhCn | unbound_settings::Locale::ZhTw
-    );
+    let strings = crate::i18n::UpdaterUiStrings::for_locale(locale);
     let lower = raw.to_ascii_lowercase();
     if status_code == Some(404) {
-        return if zh {
-            String::from("未找到更新清单或安装包（HTTP 404）。请检查更新通道或稍后重试。") // lang-ok: localized zh error summary
-        } else {
-            String::from(
-                "Update manifest or package was not found (HTTP 404). Check the update channel or try again later.",
-            )
-        };
+        return String::from(strings.error_network_not_found);
     }
     if lower.contains("tls")
         || lower.contains("ssl")
@@ -5065,22 +4967,10 @@ fn classify_network_error_summary_for_locale(
         || lower.contains("cert ")
         || lower.contains("handshake")
     {
-        return if zh {
-            String::from("TLS/证书校验失败，请检查系统时间、代理或网络安全设置。") // lang-ok: localized zh error summary
-        } else {
-            String::from(
-                "TLS/certificate verification failed. Check system clock, proxy, or network security settings.",
-            )
-        };
+        return String::from(strings.error_network_tls);
     }
     if lower.contains("timed out") || lower.contains("timeout") {
-        return if zh {
-            String::from("连接超时，请检查网络连接或尝试切换镜像源。") // lang-ok: localized zh error summary
-        } else {
-            String::from(
-                "Connection timed out. Check your network connection or try switching mirror sources.",
-            )
-        };
+        return String::from(strings.error_network_timeout);
     }
     if lower.contains("dns")
         || lower.contains("lookup address")
@@ -5089,37 +4979,15 @@ fn classify_network_error_summary_for_locale(
         || lower.contains("no such host")
         || lower.contains("resolve")
     {
-        return if zh {
-            String::from("DNS 解析失败，请检查网络连接、DNS 或代理设置。") // lang-ok: localized zh error summary
-        } else {
-            String::from(
-                "DNS lookup failed. Check your network connection, DNS, or proxy settings.",
-            )
-        };
+        return String::from(strings.error_network_dns);
     }
     if let Some(code) = status_code {
-        return if zh {
-            format!("更新服务器返回错误（HTTP {code}），请稍后重试。") // lang-ok: localized zh error summary
-        } else {
-            format!("Update server returned an error (HTTP {code}). Please try again later.")
-        };
+        return strings.fmt_error_network_http_status(code);
     }
     if lower.contains("connection refused") || lower.contains("refused") {
-        return if zh {
-            String::from("连接被服务器或代理拒绝，请检查代理设置后重试。") // lang-ok: localized zh error summary
-        } else {
-            String::from(
-                "Connection was refused by the server or proxy. Check proxy settings and try again.",
-            )
-        };
+        return String::from(strings.error_network_refused);
     }
-    if zh {
-        String::from("网络连接失败，请检查代理设置或尝试切换其他镜像源。") // lang-ok: localized zh error summary
-    } else {
-        String::from(
-            "Network connection failed. Check your proxy settings or try another mirror source.",
-        )
-    }
+    String::from(strings.error_network_generic)
 }
 
 fn record_runtime_failure_with_context(

@@ -340,6 +340,10 @@ check-bare-allow:
     @python3 scripts/check_bare_allow.py --self-test
     @python3 scripts/check_bare_allow.py
 
+check-i18n-escape-ratchet:
+    @python3 scripts/check_i18n_escape_ratchet.py --self-test
+    @python3 scripts/check_i18n_escape_ratchet.py
+
 # 校验 unbound-ui 门面 crate 公开函数签名引用的子 crate 类型均已顶层重导出（零编译门禁）
 check-facade-reexports:
     @python3 scripts/check_facade_reexports.py --self-test
@@ -431,6 +435,7 @@ gate-check:
     @just check-focus-contract
     @just check-skeleton-contract
     @just check-bare-allow
+    @just check-i18n-escape-ratchet
     @just check-facade-reexports
     @just check-migration-snippets
     @just check-inventory

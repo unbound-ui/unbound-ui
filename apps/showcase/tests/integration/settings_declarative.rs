@@ -46,7 +46,7 @@ fn showcase_exposes_all_seven_new_builtin_modules_and_four_sandbox_bridges() {
     );
     assert_eq!(
         controller.registry().reset_cleanup_host_module(),
-        BuiltinSettingsModule::Storage
+        Some(SettingsModuleId::Builtin(BuiltinSettingsModule::Storage))
     );
 
     // 3. 全部 7 大可选内置模块均出现在侧栏投影中。

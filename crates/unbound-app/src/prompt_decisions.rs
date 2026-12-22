@@ -1,4 +1,3 @@
-//! lang-allow: 内置中英双语弹窗决策元数据与标准关窗弹窗文案
 //! 声明式弹窗决策核心模型、元数据注册表与纯内存零 I/O 存储（ADR-0092）。
 //!
 //! 本模块定义在 `unbound-app` 中，由 `unbound-settings` 与 `unbound-ui` 门面层统一重导出，
@@ -313,38 +312,40 @@ impl PromptDescriptor {
 /// 不在通用“已记忆弹窗决策”列表中重复展示，也不受“清空全部决策”影响。
 #[must_use]
 pub fn window_close_prompt_descriptor() -> PromptDescriptor {
+    let en = app_dialog_strings::AppDialogStrings::for_locale(Locale::EnUs);
+    let zh = app_dialog_strings::AppDialogStrings::for_locale(Locale::ZhCn);
     PromptDescriptor::new(
         PROMPT_ID_WINDOW_CLOSE,
-        "Window close behavior",
-        "关闭主窗口行为",
+        en.window_close_descriptor_title,
+        zh.window_close_descriptor_title,
     )
     .description(
-        "Choose what happens when closing the main window",
-        "选择关闭主窗口时的默认动作",
+        en.window_close_descriptor_description,
+        zh.window_close_descriptor_description,
     )
     .action(
         PROMPT_ACTION_WINDOW_CLOSE_MINIMIZE_TO_TRAY,
-        "Minimize to tray",
-        "最小化到托盘",
+        en.window_close_minimize_to_tray,
+        zh.window_close_minimize_to_tray,
     )
     .action(
         PROMPT_ACTION_WINDOW_CLOSE_EXIT,
-        "Exit application",
-        "退出应用",
+        en.window_close_descriptor_action_exit,
+        zh.window_close_descriptor_action_exit,
     )
     .scope(PromptSuppressionScope::Persistent)
     .placement(PromptDisplayPlacement::DedicatedControl)
     .keywords([
-        "close",
-        "window",
-        "tray",
-        "minimize",
-        "exit",
-        "关闭",
-        "主窗口",
-        "托盘",
-        "最小化",
-        "退出",
+        en.window_close_kw_close,
+        en.window_close_kw_window,
+        en.window_close_kw_tray,
+        en.window_close_kw_minimize,
+        en.window_close_kw_exit,
+        zh.window_close_kw_close,
+        zh.window_close_kw_window,
+        zh.window_close_kw_tray,
+        zh.window_close_kw_minimize,
+        zh.window_close_kw_exit,
     ])
 }
 
@@ -753,66 +754,21 @@ pub(crate) struct WindowCloseDialogCopy {
     pub remember_choice: &'static str,
 }
 
-/// 按语言区域返回标准关窗确认弹窗文案。
+mod app_dialog_strings {
+    include!(concat!(env!("OUT_DIR"), "/i18n_generated.rs"));
+}
+
+/// 按语言区域返回标准关窗确认弹窗文案（单一真相源位于 `locales/*.toml`）。
 #[must_use]
 pub(crate) const fn window_close_dialog_copy(locale: Locale) -> WindowCloseDialogCopy {
-    match locale {
-        Locale::EnUs => WindowCloseDialogCopy {
-            title: "Close main window?",
-            message: "Choose whether to minimize to the system tray or exit the application.",
-            cancel: "Cancel",
-            minimize_to_tray: "Minimize to tray",
-            exit: "Exit",
-            remember_choice: "Remember my choice",
-        },
-        Locale::ZhCn => WindowCloseDialogCopy {
-            title: "关闭主窗口？",
-            message: "请选择最小化到系统托盘，或直接退出应用。",
-            cancel: "取消",
-            minimize_to_tray: "最小化到托盘",
-            exit: "退出",
-            remember_choice: "记住我的选择",
-        },
-        Locale::ZhTw => WindowCloseDialogCopy {
-            title: "關閉主視窗？",
-            message: "請選擇最小化至系統匣，或直接結束應用程式。",
-            cancel: "取消",
-            minimize_to_tray: "最小化至系統匣",
-            exit: "結束",
-            remember_choice: "記住我的選擇",
-        },
-        Locale::JaJp => WindowCloseDialogCopy {
-            title: "メインウィンドウを閉じますか？",
-            message: "システムトレイに最小化するか、アプリを終了するかを選択してください。",
-            cancel: "キャンセル",
-            minimize_to_tray: "トレイに最小化",
-            exit: "終了",
-            remember_choice: "この選択を記憶する",
-        },
-        Locale::KoKr => WindowCloseDialogCopy {
-            title: "기본 창을 닫으시겠습니까?",
-            message: "시스템 트레이로 최소화할지 앱을 종료할지 선택하세요.",
-            cancel: "취소",
-            minimize_to_tray: "트레이로 최소화",
-            exit: "종료",
-            remember_choice: "내 선택 기억",
-        },
-        Locale::DeDe => WindowCloseDialogCopy {
-            title: "Hauptfenster schließen?",
-            message: "Wählen Sie, ob die Anwendung in den Infobereich minimiert oder beendet werden soll.",
-            cancel: "Abbrechen",
-            minimize_to_tray: "In den Infobereich minimieren",
-            exit: "Beenden",
-            remember_choice: "Meine Auswahl merken",
-        },
-        Locale::FrFr => WindowCloseDialogCopy {
-            title: "Fermer la fenêtre principale ?",
-            message: "Choisissez de réduire dans la zone de notification ou de quitter l'application.",
-            cancel: "Annuler",
-            minimize_to_tray: "Réduire dans la zone de notification",
-            exit: "Quitter",
-            remember_choice: "Mémoriser mon choix",
-        },
+    let strings = app_dialog_strings::AppDialogStrings::for_locale(locale);
+    WindowCloseDialogCopy {
+        title: strings.window_close_title,
+        message: strings.window_close_message,
+        cancel: strings.window_close_cancel,
+        minimize_to_tray: strings.window_close_minimize_to_tray,
+        exit: strings.window_close_exit,
+        remember_choice: strings.window_close_remember_choice,
     }
 }
 
@@ -823,20 +779,27 @@ mod tests {
     fn sample_registry() -> PromptDecisionRegistry {
         let mut reg = PromptDecisionRegistry::with_builtins();
         reg.register(
-            PromptDescriptor::new("app.confirm.export", "Confirm export", "确认导出")
-                .description("Ask before overwriting export files", "覆盖导出文件前询问")
-                .action("overwrite", "Overwrite", "覆盖")
-                .action("skip", "Skip", "跳过")
-                .scope(PromptSuppressionScope::Persistent)
-                .placement(PromptDisplayPlacement::GenericList),
+            PromptDescriptor::new(
+                "app.confirm.export",
+                "Confirm export",
+                "Confirm export (zh)",
+            )
+            .description(
+                "Ask before overwriting export files",
+                "Ask before overwriting export files (zh)",
+            )
+            .action("overwrite", "Overwrite", "Overwrite (zh)")
+            .action("skip", "Skip", "Skip (zh)")
+            .scope(PromptSuppressionScope::Persistent)
+            .placement(PromptDisplayPlacement::GenericList),
         );
         reg.register(
             PromptDescriptor::new(
                 "app.session.large_paste",
                 "Large paste confirmation",
-                "大文本粘贴确认",
+                "Large paste confirmation (zh)",
             )
-            .action("paste", "Paste", "粘贴")
+            .action("paste", "Paste", "Paste (zh)")
             .scope(PromptSuppressionScope::SessionOnly)
             .placement(PromptDisplayPlacement::GenericList),
         );
@@ -844,9 +807,9 @@ mod tests {
             PromptDescriptor::new(
                 "app.danger.delete_workspace",
                 "Delete workspace",
-                "删除工作区",
+                "Delete workspace (zh)",
             )
-            .action("delete", "Delete forever", "永久删除")
+            .action("delete", "Delete forever", "Delete forever (zh)")
             .scope(PromptSuppressionScope::NeverSuppress)
             .placement(PromptDisplayPlacement::GenericList),
         );

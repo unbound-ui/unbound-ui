@@ -1,0 +1,17 @@
+# AppDialogStrings 词典（fr-FR）
+# 由 unbound-i18n-codegen 在编译期校验全部 7 条强约束规则。
+
+window_close_cancel = "Annuler"
+window_close_exit = "Quitter"
+window_close_message = "Choisissez de réduire dans la zone de notification ou de quitter l'application."
+window_close_minimize_to_tray = "Réduire dans la zone de notification"
+window_close_remember_choice = "Mémoriser mon choix"
+window_close_title = "Fermer la fenêtre principale ?"
+window_close_descriptor_action_exit = "Quitter l'application"
+window_close_descriptor_description = "Choisissez l'action effectuée lors de la fermeture de la fenêtre principale"
+window_close_descriptor_title = "Comportement à la fermeture de la fenêtre"
+window_close_kw_close = "fermer"
+window_close_kw_exit = "quitter"
+window_close_kw_minimize = "réduire"
+window_close_kw_tray = "notification"
+window_close_kw_window = "fenêtre"

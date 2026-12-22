@@ -50,3 +50,4 @@
 
 - **收益**：形成全仓唯一、零 UI/平台依赖、编译期 7 规则强校验的多语言基础设施，彻底消除双份定义、隐式单语转换与双语硬编码后门。
 - **约束**：本次变更包含破坏性符号删除与归属迁移（零 Rust 兼容层），下游仓库须按 [2026-12-21-unified-unbound-i18n-system.md](../migrations/2026-12-21-unified-unbound-i18n-system.md) 单份迁移 ID 逐项适配并更新 `.pengj-templates/migrations.toml`。
+- **后续深化（Spec `#2678`）**：`ResetTarget`、`unbound-updater-ui`、剩余手写 7 语种表外置、`ResetCleanupHostPolicy`、`MirrorSourcePreset` 本地化及 `scripts/check_i18n_escape_ratchet.py` 低水位棘轮见 [2026-12-22-i18n-reset-updater-hardening.md](../migrations/2026-12-22-i18n-reset-updater-hardening.md)。

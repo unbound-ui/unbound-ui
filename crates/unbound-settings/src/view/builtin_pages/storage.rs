@@ -14,13 +14,13 @@ use unbound_widgets::{
 
 use crate::event::{SettingsEvent, SettingsViewState};
 use crate::i18n::SettingsStrings;
-use crate::module::BuiltinSettingsModule;
+use crate::module::{BuiltinSettingsModule, SettingsModuleId};
 use crate::reset::format_reset_bytes;
 
 use super::super::keys::{
     SETTINGS_STORAGE_CACHE_DIR_INPUT_KEY, SETTINGS_STORAGE_CUSTOM_ROOT_INPUT_KEY,
 };
-use super::super::{SettingsExtensionSlot, SettingsRenderHooks};
+use super::super::{SettingsExtensionSlot, SettingsRenderHooks, SettingsViewConfig};
 
 const CACHE_LIMIT_PRESETS_MB: [u32; 6] = [256, 512, 1024, 2048, 4096, 8192];
 const DATA_ROOT_MODE_VARIANTS: [DataRootMode; 3] = [
@@ -37,19 +37,12 @@ fn data_root_mode_label(mode: DataRootMode, strings: &SettingsStrings) -> &'stat
     }
 }
 
-fn risk_tier_section_title(tier: ResetRiskTier, strings: &SettingsStrings) -> &'static str {
-    match tier {
-        ResetRiskTier::SafeCache => strings.storage_reset_tier_safe,
-        ResetRiskTier::PreferenceState => strings.storage_reset_tier_preference,
-        ResetRiskTier::DestructiveData => strings.storage_reset_tier_destructive,
-    }
-}
-
 pub(super) fn render_reset_cleanup_section(
     page: &mut SettingsPage<'_, '_>,
     mod_key: u64,
     view_state: &SettingsViewState,
     strings: &SettingsStrings,
+    locale: unbound_i18n::Locale,
 ) {
     let reset_key = mix_key(mod_key, 0x30);
     let runtime = &view_state.reset_runtime;
@@ -111,7 +104,18 @@ pub(super) fn render_reset_cleanup_section(
         // 执行当前勾选目标与结果状态反馈
         let selected_ids: Vec<String> = runtime.selected_target_ids.iter().cloned().collect();
         let selected_count = selected_ids.len();
-        let run_desc = if let Some(status) = runtime.last_status_message.as_deref() {
+        let run_desc = if let Some(report) = runtime.last_report.as_ref() {
+            strings.format_reset_report(report)
+        } else if let Some(notice) = runtime.last_status_notice {
+            match notice {
+                crate::reset::ResetStatusNotice::NoPresetTargets => {
+                    strings.storage_reset_no_preset_targets.to_owned()
+                }
+                crate::reset::ResetStatusNotice::NoTargetsSelected => {
+                    strings.storage_reset_no_targets_selected.to_owned()
+                }
+            }
+        } else if let Some(status) = runtime.last_status_message.as_deref() {
             status.to_owned()
         } else if selected_count == 0 {
             strings.storage_reset_selected_empty_desc.to_owned()
@@ -128,10 +132,9 @@ pub(super) fn render_reset_cleanup_section(
                     if selected_count > 0 {
                         ui.button_action(
                             mix_key(reset_key, 0x204),
-                            ButtonDesc::label(format!(
-                                "{} ({selected_count})",
-                                strings.storage_reset_run_selected_btn
-                            ))
+                            ButtonDesc::label(
+                                strings.fmt_storage_reset_run_selected_btn_count(selected_count),
+                            )
                             .variant(ButtonVariant::Primary)
                             .size(ButtonSize::Sm),
                             SettingsEvent::ResetTargetsRequested(selected_ids),
@@ -159,12 +162,12 @@ pub(super) fn render_reset_cleanup_section(
             continue;
         }
         let tier_key = mix_key(reset_key, 0x40 + tier_idx as u64);
-        page.section(tier_key, risk_tier_section_title(tier, strings), |sec| {
+        page.section(tier_key, strings.reset_risk_tier_label(tier), |sec| {
             for (idx, target) in targets.iter().enumerate() {
                 let item_key = mix_key(tier_key, 0x1000 + idx as u64);
                 let toggle_key = mix_key(tier_key, 0x2000 + idx as u64);
                 let is_selected = runtime.selected_target_ids.contains(&target.id);
-                let mut desc_parts = vec![target.description.clone()];
+                let mut desc_parts = vec![target.description.resolve(locale).to_owned()];
                 if let Some(&bytes) = runtime.estimated_bytes.get(&target.id) {
                     desc_parts.push(format_reset_bytes(bytes));
                 }
@@ -183,7 +186,7 @@ pub(super) fn render_reset_cleanup_section(
                 sec.card(
                     item_key,
                     SettingsIconSlot::fluent(icon),
-                    target.title.clone(),
+                    target.title.resolve(locale),
                     desc_parts.join(" · "),
                     |right, _| {
                         right.unscoped(|ui| {
@@ -206,12 +209,14 @@ pub(super) fn render_reset_cleanup_section(
 pub(super) fn render_storage_module(
     page: &mut SettingsPage<'_, '_>,
     root_key: u64,
+    config: &SettingsViewConfig<'_>,
     store: &SettingsStore,
     view_state: &SettingsViewState,
     registry: &crate::module::SettingsRegistry,
-    strings: &SettingsStrings,
     hooks: &mut dyn SettingsRenderHooks,
 ) {
+    let strings = config.resolved_strings();
+    let strings = &strings;
     let mod_key = mix_key(root_key, 0x570a_0000);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
     let st = &store.builtin().storage;
@@ -388,8 +393,10 @@ pub(super) fn render_storage_module(
     });
 
     // 5. 统一重置与清理区块（按风险分层：SafeCache / PreferenceState / DestructiveData；严格单入口）
-    if registry.reset_cleanup_host_module() == BuiltinSettingsModule::Storage {
-        render_reset_cleanup_section(page, mod_key, view_state, strings);
+    if registry.reset_cleanup_host_module()
+        == Some(SettingsModuleId::Builtin(BuiltinSettingsModule::Storage))
+    {
+        render_reset_cleanup_section(page, mod_key, view_state, strings, config.locale);
     }
 
     hooks.render_slot(

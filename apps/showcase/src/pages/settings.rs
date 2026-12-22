@@ -1106,7 +1106,7 @@ mod tests {
         );
         assert_eq!(
             registry.reset_cleanup_host_module(),
-            BuiltinSettingsModule::Storage
+            Some(SettingsModuleId::Builtin(BuiltinSettingsModule::Storage))
         );
         assert!(
             registry

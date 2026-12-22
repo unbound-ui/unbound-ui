@@ -1,0 +1,17 @@
+# AppDialogStrings 词典（ja-JP）
+# 由 unbound-i18n-codegen 在编译期校验全部 7 条强约束规则。
+
+window_close_cancel = "キャンセル"
+window_close_exit = "終了"
+window_close_message = "システムトレイに最小化するか、アプリを終了するかを選択してください。"
+window_close_minimize_to_tray = "トレイに最小化"
+window_close_remember_choice = "この選択を記憶する"
+window_close_title = "メインウィンドウを閉じますか？"
+window_close_descriptor_action_exit = "アプリを終了"
+window_close_descriptor_description = "メインウィンドウを閉じたときの既定の動作を選択します"
+window_close_descriptor_title = "メインウィンドウを閉じる動作"
+window_close_kw_close = "閉じる"
+window_close_kw_exit = "終了"
+window_close_kw_minimize = "最小化"
+window_close_kw_tray = "トレイ"
+window_close_kw_window = "ウィンドウ"

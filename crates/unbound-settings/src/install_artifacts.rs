@@ -1,4 +1,3 @@
-//! lang-allow: 内置七语种安装产物设置文案与纯内存数据模型
 //! 安装产物设置模块（`BuiltinSettingsModule::Installation`）的纯内存数据模型与七语种本地化文案表。
 //!
 //! 严格遵循 ADR-0062 / ADR-0089 零磁盘 I/O 与零子进程调用红线：
@@ -536,254 +535,56 @@ pub struct InstallArtifactsStrings {
 
 impl InstallArtifactsStrings {
     /// 英语（`en-US`）。
-    pub const EN: Self = Self {
-        module_title: "Installation",
-        module_description: "Manage shortcuts, PATH entries, file associations, and installer artifacts",
-        search_overview_title: "Installation artifacts",
-        search_overview_description: "Manage desktop shortcuts, Start Menu entries, PATH, and file associations",
-        category_shortcuts: "Shortcuts",
-        category_system_integration: "System integration",
-        category_maintenance: "Maintenance",
-        scope_per_user: "Per-user installation",
-        scope_per_machine: "Per-machine installation",
-        scope_per_user_subtitle: "Changes apply immediately for your user account",
-        scope_per_machine_subtitle: "Stage changes below and apply them in a single administrator prompt",
-        scope_per_machine_readonly_subtitle: "Installed for all users — read-only in this session",
-        btn_recheck: "Re-check",
-        btn_repair: "Repair",
-        btn_apply_changes: "Apply changes",
-        btn_discard_changes: "Discard changes",
-        per_machine_elevation_banner: "This app is installed for all users. Changes require administrator permission and will be applied together in one prompt.",
-        pending_changes_summary_prefix: "Pending changes:",
-        elevation_cancelled_banner: "Administrator approval was cancelled. Your staged changes have been kept.",
-        linux_readonly_banner: "Per-machine installation cannot request graphical elevation on Linux. Run the maintenance command with sudo in a terminal to apply changes.",
-        linux_readonly_command_label: "Terminal command",
-        status_present: "Installed",
-        status_missing: "Not installed",
-        status_drifted: "Needs repair",
-        status_unavailable: "Unavailable",
-        badge_required: "Required",
-        badge_pending: "Pending",
-        badge_applying: "Applying...",
-        phase_refreshing: "Checking installation artifacts...",
-        phase_applying: "Applying installation changes...",
-    };
-
+    pub const EN: Self = Self::for_locale(Locale::EnUs);
     /// 简体中文（`zh-CN`）。
-    pub const ZH_CN: Self = Self {
-        module_title: "安装",
-        module_description: "管理快捷方式、PATH 环境变量、文件关联及其他安装产物",
-        search_overview_title: "安装产物",
-        search_overview_description: "管理桌面快捷方式、开始菜单项、环境变量 PATH 与文件关联",
-        category_shortcuts: "快捷方式",
-        category_system_integration: "系统集成",
-        category_maintenance: "维护",
-        scope_per_user: "当前用户安装",
-        scope_per_machine: "本机所有用户安装",
-        scope_per_user_subtitle: "更改将立即对当前用户生效，无需管理员提权",
-        scope_per_machine_subtitle: "可先暂存多项更改，再通过单次管理员提权统一应用",
-        scope_per_machine_readonly_subtitle: "面向本机所有用户安装，当前会话以只读模式展示",
-        btn_recheck: "重新检查",
-        btn_repair: "修复",
-        btn_apply_changes: "应用更改",
-        btn_discard_changes: "放弃更改",
-        per_machine_elevation_banner: "此应用已为所有用户安装。修改安装产物需要管理员权限，系统会将全部暂存更改合并为一次提权确认。",
-        pending_changes_summary_prefix: "待应用更改：",
-        elevation_cancelled_banner: "已取消管理员提权，您的暂存更改已保留。",
-        linux_readonly_banner: "Linux 下每机器安装不支持图形界面提权，当前以只读状态展示。请在终端中使用 sudo 执行维护命令以应用变更。",
-        linux_readonly_command_label: "终端维护命令",
-        status_present: "已安装",
-        status_missing: "未安装",
-        status_drifted: "需修复",
-        status_unavailable: "不可用",
-        badge_required: "必选",
-        badge_pending: "待应用",
-        badge_applying: "应用中...",
-        phase_refreshing: "正在检查安装产物...",
-        phase_applying: "正在应用安装更改...",
-    };
-
+    pub const ZH_CN: Self = Self::for_locale(Locale::ZhCn);
     /// 繁体中文（`zh-TW`）。
-    pub const ZH_TW: Self = Self {
-        module_title: "安裝",
-        module_description: "管理捷徑、PATH 環境變數、檔案關聯及其他安裝產物",
-        search_overview_title: "安裝產物",
-        search_overview_description: "管理桌面捷徑、開始功能表項目、環境變數 PATH 與檔案關聯",
-        category_shortcuts: "捷徑",
-        category_system_integration: "系統整合",
-        category_maintenance: "維護",
-        scope_per_user: "目前使用者安裝",
-        scope_per_machine: "本機所有使用者安裝",
-        scope_per_user_subtitle: "變更將立即套用於目前使用者，無需系統管理員權限",
-        scope_per_machine_subtitle: "可先暫存多項變更，再透過單次系統管理員提示統一套用",
-        scope_per_machine_readonly_subtitle: "為本機所有使用者安裝，目前工作階段以唯讀模式顯示",
-        btn_recheck: "重新檢查",
-        btn_repair: "修復",
-        btn_apply_changes: "套用變更",
-        btn_discard_changes: "捨棄變更",
-        per_machine_elevation_banner: "此應用程式已為所有使用者安裝。變更安裝產物需要系統管理員權限，系統會將所有暫存變更合併為一次確認。",
-        pending_changes_summary_prefix: "待套用變更：",
-        elevation_cancelled_banner: "已取消系統管理員授權，您暫存的變更已保留。",
-        linux_readonly_banner: "Linux 下的每部機器安裝不支援圖形介面提權，目前為唯讀狀態。請在終端機使用 sudo 執行維護命令。",
-        linux_readonly_command_label: "終端機維護命令",
-        status_present: "已安裝",
-        status_missing: "未安裝",
-        status_drifted: "需修復",
-        status_unavailable: "無法使用",
-        badge_required: "必要",
-        badge_pending: "待套用",
-        badge_applying: "套用中...",
-        phase_refreshing: "正在檢查安裝產物...",
-        phase_applying: "正在套用安裝變更...",
-    };
-
+    pub const ZH_TW: Self = Self::for_locale(Locale::ZhTw);
     /// 日语（`ja-JP`）。
-    pub const JA_JP: Self = Self {
-        module_title: "インストール",
-        module_description: "ショートカット、PATH、ファイル関連付けなどのインストール項目を管理します",
-        search_overview_title: "インストール項目",
-        search_overview_description: "デスクトップやスタートメニューのショートカット、PATH、ファイル関連付けを管理",
-        category_shortcuts: "ショートカット",
-        category_system_integration: "システム統合",
-        category_maintenance: "メンテナンス",
-        scope_per_user: "ユーザーごとのインストール",
-        scope_per_machine: "マシン全体のインストール",
-        scope_per_user_subtitle: "変更は現在のユーザーアカウントに即座に適用されます",
-        scope_per_machine_subtitle: "変更を下書きとしてまとめ、1 回の管理者確認で一括適用します",
-        scope_per_machine_readonly_subtitle: "全ユーザー向けにインストール済み（このセッションでは読み取り専用）",
-        btn_recheck: "再確認",
-        btn_repair: "修復",
-        btn_apply_changes: "変更を適用",
-        btn_discard_changes: "変更を破棄",
-        per_machine_elevation_banner: "このアプリは全ユーザー向けにインストールされています。変更には管理者権限が必要で、まとめて 1 回の確認で適用されます。",
-        pending_changes_summary_prefix: "保留中の変更：",
-        elevation_cancelled_banner: "管理者権限の確認がキャンセルされました。下書きの変更は保持されています。",
-        linux_readonly_banner: "Linux のマシン全体インストールでは GUI からの権限昇格に対応していません。端末で sudo を付けてメンテナンスコマンドを実行してください。",
-        linux_readonly_command_label: "端末コマンド",
-        status_present: "インストール済み",
-        status_missing: "未インストール",
-        status_drifted: "修復が必要",
-        status_unavailable: "利用不可",
-        badge_required: "必須",
-        badge_pending: "保留中",
-        badge_applying: "適用中...",
-        phase_refreshing: "インストール項目を確認中...",
-        phase_applying: "変更を適用中...",
-    };
-
+    pub const JA_JP: Self = Self::for_locale(Locale::JaJp);
     /// 韩语（`ko-KR`）。
-    pub const KO_KR: Self = Self {
-        module_title: "설치",
-        module_description: "바로 가기, PATH 항목, 파일 연결 및 설치 구성 요소를 관리합니다",
-        search_overview_title: "설치 구성 요소",
-        search_overview_description: "바탕 화면 바로 가기, 시작 메뉴 항목, PATH 및 파일 연결 관리",
-        category_shortcuts: "바로 가기",
-        category_system_integration: "시스템 통합",
-        category_maintenance: "유지 관리",
-        scope_per_user: "사용자별 설치",
-        scope_per_machine: "모든 사용자 설치",
-        scope_per_user_subtitle: "변경 사항이 현재 사용자 계정에 즉시 적용됩니다",
-        scope_per_machine_subtitle: "변경 사항을 임시 저장한 뒤 한 번의 관리자 권한 승인으로 일괄 적용합니다",
-        scope_per_machine_readonly_subtitle: "모든 사용자용으로 설치됨 — 현재 세션에서는 읽기 전용",
-        btn_recheck: "다시 확인",
-        btn_repair: "복구",
-        btn_apply_changes: "변경 사항 적용",
-        btn_discard_changes: "변경 사항 취소",
-        per_machine_elevation_banner: "이 앱은 모든 사용자용으로 설치되어 있습니다. 변경하려면 관리자 권한이 필요하며 한 번의 확인으로 함께 적용됩니다.",
-        pending_changes_summary_prefix: "대기 중인 변경 사항:",
-        elevation_cancelled_banner: "관리자 권한 승인이 취소되었습니다. 임시 저장된 변경 사항은 유지됩니다.",
-        linux_readonly_banner: "Linux의 모든 사용자 설치에서는 그래픽 권한 상승을 지원하지 않습니다. 터미널에서 sudo로 유지 관리 명령을 실행하세요.",
-        linux_readonly_command_label: "터미널 명령",
-        status_present: "설치됨",
-        status_missing: "설치되지 않음",
-        status_drifted: "복구 필요",
-        status_unavailable: "사용 불가",
-        badge_required: "필수",
-        badge_pending: "대기 중",
-        badge_applying: "적용 중...",
-        phase_refreshing: "설치 구성 요소 확인 중...",
-        phase_applying: "설치 변경 사항 적용 중...",
-    };
-
+    pub const KO_KR: Self = Self::for_locale(Locale::KoKr);
     /// 德语（`de-DE`）。
-    pub const DE_DE: Self = Self {
-        module_title: "Installation",
-        module_description: "Verknüpfungen, PATH-Einträge, Dateizuordnungen und Installationsartefakte verwalten",
-        search_overview_title: "Installationsartefakte",
-        search_overview_description: "Desktop-Verknüpfungen, Startmenüeinträge, PATH und Dateizuordnungen verwalten",
-        category_shortcuts: "Verknüpfungen",
-        category_system_integration: "Systemintegration",
-        category_maintenance: "Wartung",
-        scope_per_user: "Benutzerinstallation",
-        scope_per_machine: "Systemweite Installation",
-        scope_per_user_subtitle: "Änderungen werden sofort für Ihr Benutzerkonto übernommen",
-        scope_per_machine_subtitle: "Änderungen vormerken und in einer einzigen Administratorabfrage anwenden",
-        scope_per_machine_readonly_subtitle: "Für alle Benutzer installiert — in dieser Sitzung schreibgeschützt",
-        btn_recheck: "Erneut prüfen",
-        btn_repair: "Reparieren",
-        btn_apply_changes: "Änderungen anwenden",
-        btn_discard_changes: "Änderungen verwerfen",
-        per_machine_elevation_banner: "Diese App ist für alle Benutzer installiert. Änderungen erfordern Administratorrechte und werden gemeinsam in einer Abfrage angewendet.",
-        pending_changes_summary_prefix: "Ausstehende Änderungen:",
-        elevation_cancelled_banner: "Die Administratorfreigabe wurde abgebrochen. Ihre vorgemerkten Änderungen bleiben erhalten.",
-        linux_readonly_banner: "Unter Linux unterstützt eine systemweite Installation keine grafische Rechteerhöhung. Führen Sie den Wartungsbefehl mit sudo im Terminal aus.",
-        linux_readonly_command_label: "Terminalbefehl",
-        status_present: "Installiert",
-        status_missing: "Nicht installiert",
-        status_drifted: "Reparatur nötig",
-        status_unavailable: "Nicht verfügbar",
-        badge_required: "Erforderlich",
-        badge_pending: "Ausstehend",
-        badge_applying: "Wird angewendet...",
-        phase_refreshing: "Installationsartefakte werden geprüft...",
-        phase_applying: "Installationsänderungen werden angewendet...",
-    };
-
+    pub const DE_DE: Self = Self::for_locale(Locale::DeDe);
     /// 法语（`fr-FR`）。
-    pub const FR_FR: Self = Self {
-        module_title: "Installation",
-        module_description: "Gérer les raccourcis, les entrées PATH, les associations de fichiers et les artefacts d'installation",
-        search_overview_title: "Artefacts d'installation",
-        search_overview_description: "Gérer les raccourcis du bureau, du menu Démarrer, le PATH et les associations de fichiers",
-        category_shortcuts: "Raccourcis",
-        category_system_integration: "Intégration système",
-        category_maintenance: "Maintenance",
-        scope_per_user: "Installation par utilisateur",
-        scope_per_machine: "Installation pour tous les utilisateurs",
-        scope_per_user_subtitle: "Les modifications s'appliquent immédiatement à votre compte utilisateur",
-        scope_per_machine_subtitle: "Préparez vos modifications et appliquez-les en une seule demande administrateur",
-        scope_per_machine_readonly_subtitle: "Installée pour tous les utilisateurs — lecture seule dans cette session",
-        btn_recheck: "Vérifier à nouveau",
-        btn_repair: "Réparer",
-        btn_apply_changes: "Appliquer les modifications",
-        btn_discard_changes: "Annuler les modifications",
-        per_machine_elevation_banner: "Cette application est installée pour tous les utilisateurs. Les modifications nécessitent des droits administrateur et seront appliquées en une seule confirmation.",
-        pending_changes_summary_prefix: "Modifications en attente :",
-        elevation_cancelled_banner: "L'autorisation administrateur a été annulée. Vos modifications préparées ont été conservées.",
-        linux_readonly_banner: "Sous Linux, l'élévation graphique n'est pas prise en charge pour une installation système. Exécutez la commande de maintenance avec sudo dans un terminal.",
-        linux_readonly_command_label: "Commande terminal",
-        status_present: "Installé",
-        status_missing: "Non installé",
-        status_drifted: "Réparation requise",
-        status_unavailable: "Indisponible",
-        badge_required: "Obligatoire",
-        badge_pending: "En attente",
-        badge_applying: "Application...",
-        phase_refreshing: "Vérification des artefacts d'installation...",
-        phase_applying: "Application des modifications d'installation...",
-    };
+    pub const FR_FR: Self = Self::for_locale(Locale::FrFr);
 
-    /// 按当前 [`Locale`] 返回全部 7 语种原生静态文案表。
+    /// 按当前 [`Locale`] 返回全部 7 语种原生静态文案表（单一真相源位于 `locales/*.toml`）。
     #[must_use]
     pub const fn for_locale(locale: Locale) -> Self {
-        match locale {
-            Locale::EnUs => Self::EN,
-            Locale::ZhCn => Self::ZH_CN,
-            Locale::ZhTw => Self::ZH_TW,
-            Locale::JaJp => Self::JA_JP,
-            Locale::KoKr => Self::KO_KR,
-            Locale::DeDe => Self::DE_DE,
-            Locale::FrFr => Self::FR_FR,
+        let s = crate::i18n::SettingsStrings::for_locale(locale);
+        Self {
+            module_title: s.install_artifacts_module_title,
+            module_description: s.install_artifacts_module_description,
+            search_overview_title: s.install_artifacts_search_overview_title,
+            search_overview_description: s.install_artifacts_search_overview_description,
+            category_shortcuts: s.install_artifacts_category_shortcuts,
+            category_system_integration: s.install_artifacts_category_system_integration,
+            category_maintenance: s.install_artifacts_category_maintenance,
+            scope_per_user: s.install_artifacts_scope_per_user,
+            scope_per_machine: s.install_artifacts_scope_per_machine,
+            scope_per_user_subtitle: s.install_artifacts_scope_per_user_subtitle,
+            scope_per_machine_subtitle: s.install_artifacts_scope_per_machine_subtitle,
+            scope_per_machine_readonly_subtitle: s
+                .install_artifacts_scope_per_machine_readonly_subtitle,
+            btn_recheck: s.install_artifacts_btn_recheck,
+            btn_repair: s.install_artifacts_btn_repair,
+            btn_apply_changes: s.install_artifacts_btn_apply_changes,
+            btn_discard_changes: s.install_artifacts_btn_discard_changes,
+            per_machine_elevation_banner: s.install_artifacts_per_machine_elevation_banner,
+            pending_changes_summary_prefix: s.install_artifacts_pending_changes_summary_prefix,
+            elevation_cancelled_banner: s.install_artifacts_elevation_cancelled_banner,
+            linux_readonly_banner: s.install_artifacts_linux_readonly_banner,
+            linux_readonly_command_label: s.install_artifacts_linux_readonly_command_label,
+            status_present: s.install_artifacts_status_present,
+            status_missing: s.install_artifacts_status_missing,
+            status_drifted: s.install_artifacts_status_drifted,
+            status_unavailable: s.install_artifacts_status_unavailable,
+            badge_required: s.install_artifacts_badge_required,
+            badge_pending: s.install_artifacts_badge_pending,
+            badge_applying: s.install_artifacts_badge_applying,
+            phase_refreshing: s.install_artifacts_phase_refreshing,
+            phase_applying: s.install_artifacts_phase_applying,
         }
     }
 
@@ -806,98 +607,26 @@ pub fn resolve_builtin_artifact_i18n(
     key: &str,
     locale: Locale,
 ) -> Option<(&'static str, &'static str)> {
+    let s = crate::i18n::SettingsStrings::for_locale(locale);
     match key {
-        BUILTIN_ARTIFACT_KEY_DESKTOP_SHORTCUT => Some(match locale {
-            Locale::EnUs => ("Desktop shortcut", "Create a shortcut on the desktop"),
-            Locale::ZhCn => ("桌面快捷方式", "在桌面创建应用快捷方式"),
-            Locale::ZhTw => ("桌面捷徑", "在桌面建立應用程式捷徑"),
-            Locale::JaJp => (
-                "デスクトップショートカット",
-                "デスクトップにアプリのショートカットを作成します",
-            ),
-            Locale::KoKr => ("바탕 화면 바로 가기", "바탕 화면에 앱 바로 가기를 만듭니다"),
-            Locale::DeDe => (
-                "Desktop-Verknüpfung",
-                "Eine Verknüpfung auf dem Desktop erstellen",
-            ),
-            Locale::FrFr => ("Raccourci Bureau", "Créer un raccourci sur le bureau"),
-        }),
-        BUILTIN_ARTIFACT_KEY_START_MENU_SHORTCUT => Some(match locale {
-            Locale::EnUs => (
-                "Start Menu shortcut",
-                "Create an entry in the Start Menu or app launcher",
-            ),
-            Locale::ZhCn => ("开始菜单快捷方式", "在开始菜单或应用启动器中创建入口"),
-            Locale::ZhTw => ("開始功能表捷徑", "在開始功能表或應用程式啟動器中建立項目"),
-            Locale::JaJp => (
-                "スタートメニューショートカット",
-                "スタートメニューまたはアプリランチャーに項目を作成します",
-            ),
-            Locale::KoKr => (
-                "시작 메뉴 바로 가기",
-                "시작 메뉴 또는 앱 런처에 항목을 만듭니다",
-            ),
-            Locale::DeDe => (
-                "Startmenü-Verknüpfung",
-                "Einen Eintrag im Startmenü oder App-Starter erstellen",
-            ),
-            Locale::FrFr => (
-                "Raccourci du menu Démarrer",
-                "Créer une entrée dans le menu Démarrer ou le lanceur",
-            ),
-        }),
-        BUILTIN_ARTIFACT_KEY_PATH_ENTRY | "artifact.path_entry" | "artifact.path" => {
-            Some(match locale {
-                Locale::EnUs => (
-                    "Add to PATH",
-                    "Make command-line tools available from any terminal",
-                ),
-                Locale::ZhCn => ("添加到环境变量 PATH", "允许在任意终端中直接调用命令行工具"),
-                Locale::ZhTw => ("加入環境變數 PATH", "允許在任意終端機中直接呼叫命令列工具"),
-                Locale::JaJp => (
-                    "PATH に追加",
-                    "任意の端末からコマンドラインツールを利用できるようにします",
-                ),
-                Locale::KoKr => (
-                    "PATH에 추가",
-                    "어느 터미널에서나 명령줄 도구를 사용할 수 있도록 합니다",
-                ),
-                Locale::DeDe => (
-                    "Zu PATH hinzufügen",
-                    "Befehlszeilenwerkzeuge in jedem Terminal verfügbar machen",
-                ),
-                Locale::FrFr => (
-                    "Ajouter au PATH",
-                    "Rendre les outils en ligne de commande accessibles depuis tout terminal",
-                ),
-            })
-        }
+        BUILTIN_ARTIFACT_KEY_DESKTOP_SHORTCUT => Some((
+            s.install_artifacts_desktop_shortcut_label,
+            s.install_artifacts_desktop_shortcut_description,
+        )),
+        BUILTIN_ARTIFACT_KEY_START_MENU_SHORTCUT => Some((
+            s.install_artifacts_start_menu_shortcut_label,
+            s.install_artifacts_start_menu_shortcut_description,
+        )),
+        BUILTIN_ARTIFACT_KEY_PATH_ENTRY | "artifact.path_entry" | "artifact.path" => Some((
+            s.install_artifacts_path_entry_label,
+            s.install_artifacts_path_entry_description,
+        )),
         BUILTIN_ARTIFACT_KEY_FILE_ASSOCIATIONS
         | "artifact.file_associations"
-        | "artifact.file_association" => Some(match locale {
-            Locale::EnUs => (
-                "File associations",
-                "Register supported file types to open with this app",
-            ),
-            Locale::ZhCn => ("文件关联", "注册支持的文件类型以使用此应用打开"),
-            Locale::ZhTw => ("檔案關聯", "註冊支援的檔案類型以使用此應用程式開啟"),
-            Locale::JaJp => (
-                "ファイル関連付け",
-                "対応するファイル形式をこのアプリで開くよう登録します",
-            ),
-            Locale::KoKr => (
-                "파일 연결",
-                "지원되는 파일 형식을 이 앱으로 열도록 등록합니다",
-            ),
-            Locale::DeDe => (
-                "Dateizuordnungen",
-                "Unterstützte Dateitypen zum Öffnen mit dieser App registrieren",
-            ),
-            Locale::FrFr => (
-                "Associations de fichiers",
-                "Associer les types de fichiers pris en charge à cette application",
-            ),
-        }),
+        | "artifact.file_association" => Some((
+            s.install_artifacts_file_associations_label,
+            s.install_artifacts_file_associations_description,
+        )),
         _ => None,
     }
 }

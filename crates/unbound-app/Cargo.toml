@@ -54,6 +54,9 @@ unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
 [target.'cfg(not(windows))'.dependencies]
 unbound-text = { workspace = true, features = ["backend-swash"] }
 
+[build-dependencies]
+unbound-i18n-codegen = { workspace = true }
+
 [dev-dependencies]
 unbound-text.workspace = true
 unbound-icons.workspace = true

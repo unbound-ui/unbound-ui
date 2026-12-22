@@ -398,6 +398,7 @@ pub(super) fn render_updates_module(
     view_state: &SettingsViewState,
     registry: &crate::module::SettingsRegistry,
     strings: &SettingsStrings,
+    locale: unbound_i18n::Locale,
     hooks: &mut dyn SettingsRenderHooks,
 ) {
     let mod_key = mix_key(root_key, 0x09da_7e00);
@@ -1139,8 +1140,12 @@ pub(super) fn render_updates_module(
     });
 
     // 区块 4：未启用 Storage 时自动回落承载统一重置入口（严格单入口）。
-    if registry.reset_cleanup_host_module() == BuiltinSettingsModule::Updates {
-        super::storage::render_reset_cleanup_section(page, mod_key, view_state, strings);
+    if registry.reset_cleanup_host_module()
+        == Some(crate::module::SettingsModuleId::Builtin(
+            BuiltinSettingsModule::Updates,
+        ))
+    {
+        super::storage::render_reset_cleanup_section(page, mod_key, view_state, strings, locale);
     }
 
     // 区块 5：宿主底部扩展插槽。

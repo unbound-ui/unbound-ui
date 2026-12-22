@@ -56,8 +56,8 @@ pub use install_artifacts::{
     InstallArtifactsStrings, InstallScope, resolve_builtin_artifact_i18n,
 };
 pub use module::{
-    BuiltinSettingsModule, COMPOSITE_BUILTIN_SUBPAGE_PREFIX, LocaleOption, SETTINGS_PAGE_TITLE,
-    SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS, SETTINGS_SIDEBAR_HARD_MAX_ITEMS,
+    BuiltinSettingsModule, COMPOSITE_BUILTIN_SUBPAGE_PREFIX, LocaleOption, ResetCleanupHostPolicy,
+    SETTINGS_PAGE_TITLE, SETTINGS_SIDEBAR_FOOTER_MAX_ITEMS, SETTINGS_SIDEBAR_HARD_MAX_ITEMS,
     SETTINGS_SIDEBAR_RECOMMENDED_MAX_ITEMS, STANDARD_GENERAL_MODULE_ID, SettingsItemMeta,
     SettingsModuleDescriptor, SettingsModuleId, SettingsModuleKind, SettingsModulePlacement,
     SettingsRegistry, SettingsSidebarZone, SidebarEntry, SidebarFooterItem, SidebarProjection,
@@ -80,7 +80,7 @@ pub use reorder::{
 };
 pub use reset::{
     InMemoryResetBridge, PendingResetConfirmation, ResetBridge, ResetRuntimeState,
-    format_reset_bytes, format_reset_report_summary,
+    ResetStatusNotice, format_reset_bytes,
 };
 pub use search::{
     SettingsSearchHit, SettingsSearchIndex, core_shuangpin_to_text, locale_to_bcp47,

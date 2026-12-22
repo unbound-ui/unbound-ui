@@ -14,7 +14,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::LocalizedText;
 use crate::reset::ResetLevel;
+use crate::schema_i18n;
 use crate::store::SettingsStore;
 
 /// 内置目标 ID：重置全部已注册且允许重置的 `SettingsStore` 设置项。
@@ -130,10 +132,10 @@ pub struct ResetTarget {
     pub id: String,
     /// 逻辑分组域（如 `"settings"`、`"prompts"`、`"cache"`、`"gpu"`、`"data"`）。
     pub domain: String,
-    /// 面向 UI 展示的简短标题。
-    pub title: String,
-    /// 面向 UI 展示的说明文案。
-    pub description: String,
+    /// 面向 UI 展示的简短标题（强类型多语种文本，支持 7 语种编译期词典校验）。
+    pub title: LocalizedText,
+    /// 面向 UI 展示的说明文案（强类型多语种文本，支持 7 语种编译期词典校验）。
+    pub description: LocalizedText,
     /// 风险分层。
     pub risk_tier: ResetRiskTier,
     /// 执行生命周期阶段。
@@ -155,12 +157,27 @@ pub struct ResetTarget {
 /// `requires_irreversible_ack = true`。
 #[must_use]
 pub fn builtin_framework_reset_targets() -> Vec<ResetTarget> {
+    let (settings_all_title, settings_all_desc) = schema_i18n::reset_target_settings_all();
+    let (prompt_generic_title, prompt_generic_desc) =
+        schema_i18n::reset_target_prompt_decisions_generic();
+    let (prompt_dedicated_title, prompt_dedicated_desc) =
+        schema_i18n::reset_target_prompt_decisions_dedicated();
+    let (popup_sizes_title, popup_sizes_desc) = schema_i18n::reset_target_popup_sizes();
+    let (reorder_layout_title, reorder_layout_desc) = schema_i18n::reset_target_reorder_layout();
+    let (scroll_persistence_title, scroll_persistence_desc) =
+        schema_i18n::reset_target_scroll_persistence();
+    let (snapshot_cache_title, snapshot_cache_desc) = schema_i18n::reset_target_snapshot_cache();
+    let (workspace_history_title, workspace_history_desc) =
+        schema_i18n::reset_target_workspace_closed_history();
+    let (gpu_pipeline_title, gpu_pipeline_desc) = schema_i18n::reset_target_gpu_pipeline_cache();
+    let (gpu_replay_title, gpu_replay_desc) = schema_i18n::reset_target_gpu_replay_cache();
+
     vec![
         ResetTarget {
             id: RESET_TARGET_SETTINGS_ALL.to_owned(),
             domain: "settings".to_owned(),
-            title: "All Settings".to_owned(),
-            description: "Restore all registered settings keys allowed by ResetScope to default values.".to_owned(),
+            title: settings_all_title,
+            description: settings_all_desc,
             risk_tier: ResetRiskTier::PreferenceState,
             phase: ResetExecutionPhase::LiveHot,
             default_selected_in_hard_reset: true,
@@ -170,8 +187,8 @@ pub fn builtin_framework_reset_targets() -> Vec<ResetTarget> {
         ResetTarget {
             id: RESET_TARGET_PROMPT_DECISIONS_GENERIC.to_owned(),
             domain: "prompts".to_owned(),
-            title: "Remembered Prompt Decisions".to_owned(),
-            description: "Clear generic remembered prompt choices and legacy unregistered decision keys.".to_owned(),
+            title: prompt_generic_title,
+            description: prompt_generic_desc,
             risk_tier: ResetRiskTier::PreferenceState,
             phase: ResetExecutionPhase::LiveHot,
             default_selected_in_hard_reset: true,
@@ -181,8 +198,8 @@ pub fn builtin_framework_reset_targets() -> Vec<ResetTarget> {
         ResetTarget {
             id: RESET_TARGET_PROMPT_DECISIONS_DEDICATED.to_owned(),
             domain: "prompts".to_owned(),
-            title: "Dedicated Control Decisions".to_owned(),
-            description: "Clear protected dedicated control preferences (such as window close behavior). Excluded from presets by default.".to_owned(),
+            title: prompt_dedicated_title,
+            description: prompt_dedicated_desc,
             risk_tier: ResetRiskTier::DestructiveData,
             phase: ResetExecutionPhase::LiveHot,
             default_selected_in_hard_reset: false,
@@ -192,8 +209,8 @@ pub fn builtin_framework_reset_targets() -> Vec<ResetTarget> {
         ResetTarget {
             id: RESET_TARGET_POPUP_SIZES.to_owned(),
             domain: "ui_state".to_owned(),
-            title: "Persistent Popup Sizes".to_owned(),
-            description: "Reset remembered persistent popup dimensions to default sizes.".to_owned(),
+            title: popup_sizes_title,
+            description: popup_sizes_desc,
             risk_tier: ResetRiskTier::PreferenceState,
             phase: ResetExecutionPhase::LiveHot,
             default_selected_in_hard_reset: true,
@@ -203,8 +220,8 @@ pub fn builtin_framework_reset_targets() -> Vec<ResetTarget> {
         ResetTarget {
             id: RESET_TARGET_REORDER_LAYOUT.to_owned(),
             domain: "ui_state".to_owned(),
-            title: "Reorderable Layout".to_owned(),
-            description: "Reset persisted user reordering overlays to default item order.".to_owned(),
+            title: reorder_layout_title,
+            description: reorder_layout_desc,
             risk_tier: ResetRiskTier::PreferenceState,
             phase: ResetExecutionPhase::LiveHot,
             default_selected_in_hard_reset: true,
@@ -214,8 +231,8 @@ pub fn builtin_framework_reset_targets() -> Vec<ResetTarget> {
         ResetTarget {
             id: RESET_TARGET_SCROLL_PERSISTENCE.to_owned(),
             domain: "ui_state".to_owned(),
-            title: "Scroll Positions".to_owned(),
-            description: "Clear persisted scroll offsets and ratios.".to_owned(),
+            title: scroll_persistence_title,
+            description: scroll_persistence_desc,
             risk_tier: ResetRiskTier::SafeCache,
             phase: ResetExecutionPhase::LiveHot,
             default_selected_in_hard_reset: true,
@@ -225,8 +242,8 @@ pub fn builtin_framework_reset_targets() -> Vec<ResetTarget> {
         ResetTarget {
             id: RESET_TARGET_SNAPSHOT_CACHE.to_owned(),
             domain: "cache".to_owned(),
-            title: "Snapshot Cache".to_owned(),
-            description: "Purge the shared managed snapshot cache pool.".to_owned(),
+            title: snapshot_cache_title,
+            description: snapshot_cache_desc,
             risk_tier: ResetRiskTier::SafeCache,
             phase: ResetExecutionPhase::LiveHot,
             default_selected_in_hard_reset: true,
@@ -236,8 +253,8 @@ pub fn builtin_framework_reset_targets() -> Vec<ResetTarget> {
         ResetTarget {
             id: RESET_TARGET_WORKSPACE_CLOSED_HISTORY.to_owned(),
             domain: "workspace".to_owned(),
-            title: "Closed Workspace History".to_owned(),
-            description: "Clear persisted recently closed workspace history entries.".to_owned(),
+            title: workspace_history_title,
+            description: workspace_history_desc,
             risk_tier: ResetRiskTier::PreferenceState,
             phase: ResetExecutionPhase::LiveHot,
             default_selected_in_hard_reset: true,
@@ -247,8 +264,8 @@ pub fn builtin_framework_reset_targets() -> Vec<ResetTarget> {
         ResetTarget {
             id: RESET_TARGET_GPU_PIPELINE_CACHE.to_owned(),
             domain: "gpu".to_owned(),
-            title: "GPU Pipeline Cache".to_owned(),
-            description: "Invalidate the disk GPU pipeline cache and skip flushing on exit.".to_owned(),
+            title: gpu_pipeline_title,
+            description: gpu_pipeline_desc,
             risk_tier: ResetRiskTier::SafeCache,
             phase: ResetExecutionPhase::InvalidateAndSkipFlush,
             default_selected_in_hard_reset: true,
@@ -258,8 +275,8 @@ pub fn builtin_framework_reset_targets() -> Vec<ResetTarget> {
         ResetTarget {
             id: RESET_TARGET_GPU_REPLAY_CACHE.to_owned(),
             domain: "gpu".to_owned(),
-            title: "GPU Replay Cache".to_owned(),
-            description: "Clear the in-memory GPU replay cache.".to_owned(),
+            title: gpu_replay_title,
+            description: gpu_replay_desc,
             risk_tier: ResetRiskTier::SafeCache,
             phase: ResetExecutionPhase::LiveHot,
             default_selected_in_hard_reset: true,
@@ -754,8 +771,8 @@ mod tests {
         ResetTarget {
             id: id.to_owned(),
             domain: "host_app".to_owned(),
-            title: id.to_owned(),
-            description: format!("Host app target {id}"),
+            title: LocalizedText::new(id),
+            description: LocalizedText::new(format!("Host app target {id}")),
             risk_tier,
             phase,
             default_selected_in_hard_reset,
@@ -1065,5 +1082,45 @@ mod tests {
             PendingResetPlan::from_json_str(blank_target_id_json),
             Err(PendingResetPlanError::EmptyTargetId)
         );
+    }
+
+    #[test]
+    fn builtin_reset_targets_support_all_seven_locales_and_isolate_zh_tw() {
+        use unbound_i18n::Locale;
+
+        let targets = builtin_framework_reset_targets();
+        assert_eq!(targets.len(), 10);
+
+        for target in &targets {
+            for locale in Locale::ALL {
+                let title = target.title.resolve(locale);
+                let desc = target.description.resolve(locale);
+                assert!(
+                    !title.trim().is_empty(),
+                    "empty title for {} in {:?}",
+                    target.id,
+                    locale
+                );
+                assert!(
+                    !desc.trim().is_empty(),
+                    "empty description for {} in {:?}",
+                    target.id,
+                    locale
+                );
+            }
+
+            assert_ne!(
+                target.title.resolve(Locale::ZhCn),
+                target.title.resolve(Locale::ZhTw),
+                "zh-TW title must not silently reuse zh-CN for {}",
+                target.id
+            );
+            assert_ne!(
+                target.description.resolve(Locale::ZhCn),
+                target.description.resolve(Locale::ZhTw),
+                "zh-TW description must not silently reuse zh-CN for {}",
+                target.id
+            );
+        }
     }
 }

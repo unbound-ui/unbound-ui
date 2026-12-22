@@ -14,6 +14,7 @@ use unbound_app::prompt_decisions::{
     PROMPT_ID_WINDOW_CLOSE, PromptDecisionStore, PromptSuppressionScope,
 };
 use unbound_app::{DevToolsPolicy, DragGuardConfig, DragGuardPreset};
+use unbound_i18n::{Locale, LocalizedText};
 use unbound_input::FocusVisualPolicy;
 use unbound_math::color::Color;
 use unbound_math::corner::{CORNER_N_MAX, CORNER_N_MIN, CORNER_N_ROUND};
@@ -666,6 +667,46 @@ impl MirrorRuleValidationError {
             detail: Some(detail.into()),
         }
     }
+
+    /// 按当前 7 语种 [`crate::i18n::SettingsStrings`] 格式化面向用户的本地化错误文案。
+    #[must_use]
+    pub fn localized_message(&self, strings: &crate::i18n::SettingsStrings) -> String {
+        let base = match self.code {
+            MirrorRuleValidationCode::EmptyTarget => strings.network_mirror_err_empty_target,
+            MirrorRuleValidationCode::EmptyMatchPatterns => {
+                strings.network_mirror_err_empty_match_patterns
+            }
+            MirrorRuleValidationCode::InvalidTargetUrl => {
+                strings.network_mirror_err_invalid_target_url
+            }
+            MirrorRuleValidationCode::UnsupportedScheme => {
+                strings.network_mirror_err_unsupported_scheme
+            }
+            MirrorRuleValidationCode::MissingHost => strings.network_mirror_err_missing_host,
+            MirrorRuleValidationCode::UnbalancedTemplateBraces => {
+                strings.network_mirror_err_unbalanced_template_braces
+            }
+            MirrorRuleValidationCode::EmptyTemplatePlaceholder => {
+                strings.network_mirror_err_empty_template_placeholder
+            }
+            MirrorRuleValidationCode::UnknownTemplatePlaceholder => {
+                strings.network_mirror_err_unknown_template_placeholder
+            }
+            MirrorRuleValidationCode::MissingTemplatePlaceholder => {
+                strings.network_mirror_err_missing_template_placeholder
+            }
+            MirrorRuleValidationCode::InvalidExpandedTemplateUrl => {
+                strings.network_mirror_err_invalid_expanded_template_url
+            }
+            MirrorRuleValidationCode::InvalidSampleUrl => {
+                strings.network_mirror_err_invalid_sample_url
+            }
+        };
+        match self.detail.as_deref() {
+            Some(detail) if !detail.is_empty() => format!("{base} ({detail})"),
+            _ => base.to_owned(),
+        }
+    }
 }
 
 impl std::fmt::Display for MirrorRuleValidationError {
@@ -704,16 +745,27 @@ pub struct MirrorSourcePreset {
     pub preset_id: &'static str,
     /// 所属源分类。
     pub category: MirrorPresetCategory,
-    /// 面向 UI 菜单的预设名称。
-    pub label: &'static str,
-    /// 预设适用场景与模式说明。
-    pub description: &'static str,
+    /// 面向 UI 菜单的 7 语种预设名称。
+    pub label: LocalizedText,
+    /// 预设适用场景与模式说明（7 语种）。
+    pub description: LocalizedText,
     /// 推荐用于实时重写预览的示例原始 URL。
     pub sample_origin_url: &'static str,
     /// 是否为需要用户自填目标地址的空白骨架。
     pub is_skeleton: bool,
     /// 预设对应的规则模板。
     pub rule: MirrorRuleView,
+}
+
+fn mirror_preset_text(pick: fn(&crate::i18n::SettingsStrings) -> &'static str) -> LocalizedText {
+    let mut text = LocalizedText::new(pick(&crate::i18n::SettingsStrings::EN));
+    for locale in Locale::ALL {
+        if locale != Locale::EnUs {
+            let s = crate::i18n::SettingsStrings::for_locale(locale);
+            text = text.with_translation(locale.tag(), pick(&s));
+        }
+    }
+    text
 }
 
 impl MirrorSourcePreset {
@@ -1247,8 +1299,8 @@ impl MirrorRuleView {
             MirrorSourcePreset {
                 preset_id: "preset-github-hk",
                 category: MirrorPresetCategory::GitHubReleases,
-                label: "GitHub Releases · HK Direct (gh-proxy.org)",
-                description: "Hong Kong direct route for GitHub Releases and Raw via PrefixWrap.",
+                label: mirror_preset_text(|s| s.network_mirror_preset_github_hk_label),
+                description: mirror_preset_text(|s| s.network_mirror_preset_github_hk_desc),
                 sample_origin_url: github_sample,
                 is_skeleton: false,
                 rule: Self {
@@ -1268,8 +1320,8 @@ impl MirrorRuleView {
             MirrorSourcePreset {
                 preset_id: "preset-github-edgeone",
                 category: MirrorPresetCategory::GitHubReleases,
-                label: "GitHub Releases · EdgeOne (gh-proxy.org)",
-                description: "EdgeOne CDN route for GitHub Releases and Archives via PrefixWrap.",
+                label: mirror_preset_text(|s| s.network_mirror_preset_github_edgeone_label),
+                description: mirror_preset_text(|s| s.network_mirror_preset_github_edgeone_desc),
                 sample_origin_url: github_sample,
                 is_skeleton: false,
                 rule: Self {
@@ -1289,8 +1341,8 @@ impl MirrorRuleView {
             MirrorSourcePreset {
                 preset_id: "preset-github-cdn",
                 category: MirrorPresetCategory::GitHubReleases,
-                label: "GitHub Releases · Fastly CDN (gh-proxy.org)",
-                description: "Fastly global CDN route for GitHub Releases and Raw via PrefixWrap.",
+                label: mirror_preset_text(|s| s.network_mirror_preset_github_cdn_label),
+                description: mirror_preset_text(|s| s.network_mirror_preset_github_cdn_desc),
                 sample_origin_url: github_sample,
                 is_skeleton: false,
                 rule: Self {
@@ -1310,8 +1362,8 @@ impl MirrorRuleView {
             MirrorSourcePreset {
                 preset_id: "preset-github-ghfast",
                 category: MirrorPresetCategory::GitHubReleases,
-                label: "GitHub Releases · ghfast.top",
-                description: "Independent third-party GitHub mirror via PrefixWrap.",
+                label: mirror_preset_text(|s| s.network_mirror_preset_github_ghfast_label),
+                description: mirror_preset_text(|s| s.network_mirror_preset_github_ghfast_desc),
                 sample_origin_url: github_sample,
                 is_skeleton: false,
                 rule: Self {
@@ -1331,8 +1383,8 @@ impl MirrorRuleView {
             MirrorSourcePreset {
                 preset_id: "preset-github-cloudflare",
                 category: MirrorPresetCategory::GitHubReleases,
-                label: "GitHub Releases · Cloudflare (gh-proxy.org)",
-                description: "Cloudflare fallback route for GitHub Releases and Raw via PrefixWrap.",
+                label: mirror_preset_text(|s| s.network_mirror_preset_github_cloudflare_label),
+                description: mirror_preset_text(|s| s.network_mirror_preset_github_cloudflare_desc),
                 sample_origin_url: github_sample,
                 is_skeleton: false,
                 rule: Self {
@@ -1352,8 +1404,10 @@ impl MirrorRuleView {
             MirrorSourcePreset {
                 preset_id: "preset-github-raw-template",
                 category: MirrorPresetCategory::GitHubRaw,
-                label: "GitHub Raw · Path Template (gh-proxy.org)",
-                description: "PathTemplate mirror for raw.githubusercontent.com using {url} placeholder.",
+                label: mirror_preset_text(|s| s.network_mirror_preset_github_raw_template_label),
+                description: mirror_preset_text(|s| {
+                    s.network_mirror_preset_github_raw_template_desc
+                }),
                 sample_origin_url: "https://raw.githubusercontent.com/github/gitignore/main/README.md",
                 is_skeleton: false,
                 rule: Self {
@@ -1373,8 +1427,10 @@ impl MirrorRuleView {
             MirrorSourcePreset {
                 preset_id: "preset-huggingface-hf-mirror",
                 category: MirrorPresetCategory::HuggingFace,
-                label: "HuggingFace · hf-mirror.com",
-                description: "HostReplace mirror for HuggingFace Hub models and datasets.",
+                label: mirror_preset_text(|s| s.network_mirror_preset_huggingface_hf_mirror_label),
+                description: mirror_preset_text(|s| {
+                    s.network_mirror_preset_huggingface_hf_mirror_desc
+                }),
                 sample_origin_url: "https://huggingface.co/bert-base-uncased/resolve/main/config.json",
                 is_skeleton: false,
                 rule: Self {
@@ -1394,8 +1450,8 @@ impl MirrorRuleView {
             MirrorSourcePreset {
                 preset_id: "preset-pypi-tuna",
                 category: MirrorPresetCategory::PyPi,
-                label: "PyPI · Tsinghua TUNA",
-                description: "HostReplace mirror for PyPI package index via Tsinghua TUNA.",
+                label: mirror_preset_text(|s| s.network_mirror_preset_pypi_tuna_label),
+                description: mirror_preset_text(|s| s.network_mirror_preset_pypi_tuna_desc),
                 sample_origin_url: "https://pypi.org/simple/requests/",
                 is_skeleton: false,
                 rule: Self {
@@ -1415,8 +1471,8 @@ impl MirrorRuleView {
             MirrorSourcePreset {
                 preset_id: "preset-crates-rsproxy",
                 category: MirrorPresetCategory::CratesIo,
-                label: "Crates.io · rsproxy.cn",
-                description: "PathTemplate mirror for crates.io crate downloads via rsproxy.cn.",
+                label: mirror_preset_text(|s| s.network_mirror_preset_crates_rsproxy_label),
+                description: mirror_preset_text(|s| s.network_mirror_preset_crates_rsproxy_desc),
                 sample_origin_url: "https://crates.io/api/v1/crates/serde/1.0.210/download",
                 is_skeleton: false,
                 rule: Self {
@@ -1436,8 +1492,10 @@ impl MirrorRuleView {
             MirrorSourcePreset {
                 preset_id: "preset-custom-prefix-skeleton",
                 category: MirrorPresetCategory::Custom,
-                label: "Custom PrefixWrap Rule",
-                description: "Blank PrefixWrap skeleton; fill in your mirror prefix before enabling.",
+                label: mirror_preset_text(|s| s.network_mirror_preset_custom_prefix_skeleton_label),
+                description: mirror_preset_text(|s| {
+                    s.network_mirror_preset_custom_prefix_skeleton_desc
+                }),
                 sample_origin_url: github_sample,
                 is_skeleton: true,
                 rule: Self {
@@ -1457,8 +1515,10 @@ impl MirrorRuleView {
             MirrorSourcePreset {
                 preset_id: "preset-custom-host-skeleton",
                 category: MirrorPresetCategory::Custom,
-                label: "Custom HostReplace Rule",
-                description: "Blank HostReplace skeleton; fill in your mirror host before enabling.",
+                label: mirror_preset_text(|s| s.network_mirror_preset_custom_host_skeleton_label),
+                description: mirror_preset_text(|s| {
+                    s.network_mirror_preset_custom_host_skeleton_desc
+                }),
                 sample_origin_url: "https://assets.example.org/releases/v1.0.0/app.zip",
                 is_skeleton: true,
                 rule: Self {
@@ -1478,8 +1538,12 @@ impl MirrorRuleView {
             MirrorSourcePreset {
                 preset_id: "preset-custom-template-skeleton",
                 category: MirrorPresetCategory::Custom,
-                label: "Custom PathTemplate Rule",
-                description: "Blank PathTemplate skeleton supporting {url}, {scheme}, {host}, {path}, {query}, and {url_no_scheme}.",
+                label: mirror_preset_text(|s| {
+                    s.network_mirror_preset_custom_template_skeleton_label
+                }),
+                description: mirror_preset_text(|s| {
+                    s.network_mirror_preset_custom_template_skeleton_desc
+                }),
                 sample_origin_url: github_sample,
                 is_skeleton: true,
                 rule: Self {

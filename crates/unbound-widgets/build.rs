@@ -246,6 +246,11 @@ fn generate_i18n_catalogs(manifest_dir: &Path) {
             "perf_status_labels",
             "i18n_perf_status_labels.rs",
         ),
+        (
+            "TitleBarActionsCatalog",
+            "title_bar_actions_labels",
+            "i18n_title_bar_actions_labels.rs",
+        ),
     ] {
         CatalogConfig::new(struct_name, locales_root.join(dir_name))
             .locale_type(LocaleType::Builtin)

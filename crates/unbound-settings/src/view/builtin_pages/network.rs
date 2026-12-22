@@ -39,6 +39,7 @@ pub(super) fn render_network_module(
     store: &SettingsStore,
     view_state: &SettingsViewState,
     strings: &SettingsStrings,
+    locale: unbound_i18n::Locale,
     hooks: &mut dyn SettingsRenderHooks,
 ) {
     let mod_key = mix_key(root_key, 0x0e70_0100);
@@ -443,8 +444,10 @@ pub(super) fn render_network_module(
                         slot.row_wrap(mix_key(mod_key, 0x32), 6.0, |btns| {
                             btns.unscoped(|ui| {
                                 let presets = MirrorRuleView::multi_source_presets();
-                                let preset_labels: Vec<String> =
-                                    presets.iter().map(|p| p.label.to_owned()).collect();
+                                let preset_labels: Vec<String> = presets
+                                    .iter()
+                                    .map(|p| p.label.resolve(locale).to_owned())
+                                    .collect();
                                 let preset_desc = SelectDesc::new(Rect::ZERO, preset_labels)
                                     .with_placeholder(strings.network_mirrors_preset_placeholder);
                                 let base_net_preset = net.clone();
@@ -1350,32 +1353,100 @@ fn format_mirrors_list_summary(rules: &[MirrorRuleView], strings: &SettingsStrin
             MirrorProbeStatus::Probing | MirrorProbeStatus::Idle => {}
         }
     }
-    let is_zh = strings.network_mirrors_list_title.contains('镜') // lang-ok: localized zh mirror summary
-        || strings.network_mirrors_list_title.contains('鏡'); // lang-ok: localized zh mirror summary
     let mut parts = Vec::with_capacity(3);
-    if is_zh {
-        parts.push(format!("{total} 个镜像源")); // lang-ok: localized zh mirror summary
-        if reachable > 0 {
-            parts.push(format!("{reachable} 可用")); // lang-ok: localized zh mirror summary
-        }
-        if let Some(best) = best_ms {
-            parts.push(format!("最低 {best} ms")); // lang-ok: localized zh mirror summary
-        } else if failed > 0 {
-            parts.push(format!("{failed} 不可达")); // lang-ok: localized zh mirror summary
-        }
-    } else {
-        parts.push(format!(
-            "{total} {}",
-            if total == 1 { "mirror" } else { "mirrors" }
-        ));
-        if reachable > 0 {
-            parts.push(format!("{reachable} reachable"));
-        }
-        if let Some(best) = best_ms {
-            parts.push(format!("best {best} ms"));
-        } else if failed > 0 {
-            parts.push(format!("{failed} unreachable"));
-        }
+    parts.push(strings.fmt_network_mirrors_summary_total(total));
+    if reachable > 0 {
+        parts.push(strings.fmt_network_mirrors_summary_reachable(reachable));
+    }
+    if let Some(best) = best_ms {
+        parts.push(strings.fmt_network_mirrors_summary_best(best));
+    } else if failed > 0 {
+        parts.push(strings.fmt_network_mirrors_summary_unreachable(failed));
     }
     parts.join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_mirrors_list_summary;
+    use crate::i18n::SettingsStrings;
+    use crate::state::{MirrorProbeStatus, MirrorRuleView};
+    use unbound_i18n::Locale;
+
+    fn sample_rule(id: &str, probe_status: MirrorProbeStatus) -> MirrorRuleView {
+        MirrorRuleView {
+            id: id.to_owned(),
+            probe_status,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn mirrors_list_summary_uses_seven_locale_catalog_without_sniffing() {
+        let empty: [MirrorRuleView; 0] = [];
+        for locale in Locale::ALL {
+            let strings = SettingsStrings::for_locale(locale);
+            assert_eq!(
+                format_mirrors_list_summary(&empty, &strings),
+                strings.network_mirrors_empty
+            );
+        }
+
+        let all_idle = [
+            sample_rule("m1", MirrorProbeStatus::Idle),
+            sample_rule("m2", MirrorProbeStatus::Idle),
+        ];
+        let single_reachable = [sample_rule(
+            "m1",
+            MirrorProbeStatus::Reachable { latency_ms: 42 },
+        )];
+        let mixed = [
+            sample_rule("m1", MirrorProbeStatus::Reachable { latency_ms: 42 }),
+            sample_rule(
+                "m2",
+                MirrorProbeStatus::Failed {
+                    reason: String::from("timeout"),
+                },
+            ),
+        ];
+        let failed_only = [sample_rule(
+            "m1",
+            MirrorProbeStatus::Failed {
+                reason: String::from("timeout"),
+            },
+        )];
+
+        let en = SettingsStrings::for_locale(Locale::EnUs);
+        assert_eq!(
+            format_mirrors_list_summary(&all_idle, &en),
+            en.fmt_network_mirrors_summary_total(2)
+        );
+        let en_single = format_mirrors_list_summary(&single_reachable, &en);
+        let en_mixed = format_mirrors_list_summary(&mixed, &en);
+        let en_failed = format_mirrors_list_summary(&failed_only, &en);
+        assert_eq!(en_single, "1 mirror · 1 reachable · best 42 ms");
+        assert_eq!(en_mixed, "2 mirrors · 1 reachable · best 42 ms");
+        assert_eq!(en_failed, "1 mirror · 1 unreachable");
+
+        let zh_cn = SettingsStrings::for_locale(Locale::ZhCn);
+        let zh_tw = SettingsStrings::for_locale(Locale::ZhTw);
+        assert_ne!(
+            format_mirrors_list_summary(&mixed, &zh_tw),
+            format_mirrors_list_summary(&mixed, &zh_cn)
+        );
+        assert_ne!(
+            format_mirrors_list_summary(&failed_only, &zh_tw),
+            format_mirrors_list_summary(&failed_only, &zh_cn)
+        );
+
+        for locale in [Locale::JaJp, Locale::KoKr, Locale::DeDe, Locale::FrFr] {
+            let s = SettingsStrings::for_locale(locale);
+            assert_ne!(
+                format_mirrors_list_summary(&single_reachable, &s),
+                en_single
+            );
+            assert_ne!(format_mirrors_list_summary(&mixed, &s), en_mixed);
+            assert_ne!(format_mirrors_list_summary(&failed_only, &s), en_failed);
+        }
+    }
 }

@@ -1234,6 +1234,10 @@ Layer 2（`unbound-ui::settings::controller`）提供的设置生命周期编排
 替代原 5 语种 `REQUIRED_BUILTIN_LOCALES` 的唯一框架内置必选语种集合：`en-US`、`zh-CN`、`zh-TW`、`ja-JP`、`ko-KR`、`de-DE`、`fr-FR`（枚举变体严格保持 `EnUs`、`ZhCn`、`ZhTw`、`JaJp`、`KoKr`、`DeDe`、`FrFr` 命名规则）。
 *避免使用*：5 语种 / 2 语种分裂标准、`EnUS`/`ZhCN` 全大写地区后缀变体名
 
+**统一重置承载策略（`ResetCleanupHostPolicy`）**：
+`SettingsRegistry` 用于显式声明「统一重置与清理」（`ResetRuntimeState`）唯一挂载模块的策略枚举（`Auto` 默认优先 `Storage` 次选 `Updates`、`Builtin(...)`、`Custom(SettingsModuleId)`、`Disabled`），配套 `with_reset_cleanup_host(...)` 与返回 `Option<SettingsModuleId>` 的 `reset_cleanup_host_module(&self)`，消除宿主自绘存储页时的双重置入口回落。
+*避免使用*：布尔开关 `disable_updates_reset_fallback(bool)`、跨视图隐式重复判定承载模块
+
 **复合设置模块（Composite Settings Module / `SettingsModuleKind::Composite`）**：
 将多个有序内置设置模块聚合至同一侧栏入口与同一滚动页的声明式模块形态，通过 `SettingsRegistry::module_contains_builtin` 自动延续滚动区首位实时预览卡、输入框同步与全语种搜索聚合，并按顺序触发各内置模块插槽及末尾 `CompositeFooterSections`。
 *避免使用*：绕开 `render_settings_view` 散调内置卡片函数拼装自定义页面、仅靠侧栏折叠组拆散单页连续阅读体验
