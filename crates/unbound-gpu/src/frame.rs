@@ -64,8 +64,8 @@ pub use crate::external_texture::{ExternalTextureFormat, ManagedExternalTextureD
 const RADIX_PASSES: u32 = 8;
 /// 每个基数排序块的元素数；必须与排序着色器中的 `BLOCK` 一致。
 const RADIX_BLOCK: u32 = 256;
-/// 启动期排序/索引缓冲的轻量初始图元容量（64K 图元），超限时按 2 的幂次动态倍增扩容。
-const INITIAL_CAPACITY_PRIMITIVES: u32 = 65_536;
+/// 启动期排序/索引缓冲的轻量初始图元容量（32K 图元），超限时按 2 的幂次动态倍增扩容。
+const INITIAL_CAPACITY_PRIMITIVES: u32 = 32_768;
 /// 运行期排序/索引缓冲允许动态扩容的图元上限（1M 图元）。
 const MAX_CAPACITY_PRIMITIVES: u32 = 1 << 20;
 /// 运行期持久化显存池允许动态扩容的字节上限（128 MiB）。
@@ -355,7 +355,24 @@ impl FrameBufferSlices {
     }
 }
 
-/// 单帧槽位独占的深度附件图像与视图（避免双帧飞行时两帧并发读写同一深度图）。
+/// 计算共享深度附件的图像用途标志。
+///
+/// 默认仅包含 `DEPTH_STENCIL_ATTACHMENT | TRANSFER_DST`；仅在 DevTools `Inspect` 激活需要
+/// 深度快照时追加 `TRANSFER_SRC`（ADR-0083 / ADR-0116 按需修订）。
+#[must_use]
+const fn depth_attachment_usage(supports_transfer_src: bool) -> vk::ImageUsageFlags {
+    let mut usage =
+        vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT.as_raw() | vk::ImageUsageFlags::TRANSFER_DST.as_raw();
+    if supports_transfer_src {
+        usage |= vk::ImageUsageFlags::TRANSFER_SRC.as_raw();
+    }
+    vk::ImageUsageFlags::from_raw(usage)
+}
+
+/// 渲染器持有的单实例共享 `D32_SFLOAT` 深度附件图像与视图。
+///
+/// 普通 2D 帧通过帧初深度屏障同步跨帧访问，无需为每个在飞帧槽位重复分配；
+/// 默认不附带 `TRANSFER_SRC`，仅在 DevTools `Inspect` 激活需要深度快照时按需重建切换。
 #[derive(Debug)]
 struct DepthAttachment {
     image: vk::Image,
@@ -363,10 +380,16 @@ struct DepthAttachment {
     view: vk::ImageView,
     alloc: (u32, u32),
     allocation_bytes: u64,
+    supports_transfer_src: bool,
 }
 
 impl DepthAttachment {
-    fn new(gpu: &Gpu, width: u32, height: u32) -> Result<Self, GpuError> {
+    fn new(
+        gpu: &Gpu,
+        width: u32,
+        height: u32,
+        supports_transfer_src: bool,
+    ) -> Result<Self, GpuError> {
         let alloc_w = width.max(1);
         let alloc_h = height.max(1);
         // SAFETY: 创建自有深度图像、显存与视图，所有权移交调用方。
@@ -376,10 +399,7 @@ impl DepthAttachment {
                 alloc_w,
                 alloc_h,
                 DEPTH_FORMAT,
-                // ADR-0083 限定修订：内部瞬态 DepthAttachment 追加 TRANSFER_SRC，供 Inspect 帧末精确截存 D32_SFLOAT。
-                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
-                    | vk::ImageUsageFlags::TRANSFER_DST
-                    | vk::ImageUsageFlags::TRANSFER_SRC,
+                depth_attachment_usage(supports_transfer_src),
                 true,
             )?
         };
@@ -389,6 +409,7 @@ impl DepthAttachment {
             view,
             alloc: (alloc_w, alloc_h),
             allocation_bytes,
+            supports_transfer_src,
         })
     }
 
@@ -688,8 +709,8 @@ pub struct Renderer {
     idx_binding_generation: u64,
     /// 各在飞帧槽位已绑定的 `idx_a` 代次，避免修改在途帧正在使用的描述符集。
     idx_slot_generations: Vec<u64>,
-    /// 每个在飞帧槽位独占一份深度附件，防止双帧飞行并发读写踩踏。
-    frame_depths: Vec<DepthAttachment>,
+    /// 单实例共享 `D32_SFLOAT` 深度附件，通过帧初深度屏障同步跨帧访问；默认无 `TRANSFER_SRC`。
+    depth: DepthAttachment,
     /// 窗口扩缩容退役的旧深度附件延迟销毁队列（确保 `ensure_depth_size` 零 `wait_idle` 阻塞）。
     deferred_depth_destroys: DeferredDestroyQueue<DepthAttachment>,
     /// `ensure_depth_size` 触发同步 `wait_idle` 的次数（异步化后恒为 0，供回归单测断言）。
@@ -1171,7 +1192,7 @@ impl Renderer {
             "theme-lut",
         )?;
 
-        // 启动期按轻量初始规格（64K 图元）分配排序缓冲，运行期按帧峰值安全倍增扩容至 1M 上限。
+        // 启动期按轻量初始规格（32K 图元）分配排序缓冲，运行期按帧峰值安全倍增扩容至 1M 上限。
         let capacity_primitives =
             (pool_bytes / 64).clamp(4096, u64::from(INITIAL_CAPACITY_PRIMITIVES)) as u32;
         let max = capacity_primitives as u64;
@@ -1249,10 +1270,8 @@ impl Renderer {
             MemoryKind::HostVisible,
             "staging",
         )?;
-        let mut frame_depths = Vec::with_capacity(frames.len());
-        for _ in 0..frames.len() {
-            frame_depths.push(DepthAttachment::new(&gpu, width, height)?);
-        }
+        // 单实例共享 D32_SFLOAT 深度附件，默认不附带 TRANSFER_SRC；仅 Inspect 模式按需重建切换。
+        let depth = DepthAttachment::new(&gpu, width, height, false)?;
 
         // SAFETY: 缓冲区为持久化资源且当前尚无在飞任务；各帧槽位绑定各自的对齐切片。
         for slot in 0..frame_slices.frame_count {
@@ -1361,7 +1380,7 @@ impl Renderer {
             frame_slices,
             idx_binding_generation: 0,
             idx_slot_generations: vec![0; lut_slot_count],
-            frame_depths,
+            depth,
             deferred_depth_destroys: DeferredDestroyQueue::new(),
             depth_wait_idle_count: 0,
             capacity_primitives,
@@ -2273,10 +2292,22 @@ impl Renderer {
             .map_or(0, RenderTarget::allocation_bytes)
     }
 
-    /// 返回当前每帧深度附件的实际分配尺寸（宽高，像素）。
+    /// 返回当前共享深度附件的实际分配尺寸（宽高，像素）。
     #[must_use]
-    pub fn depth_attachment_extent(&self) -> (u32, u32) {
-        self.frame_depths.first().map_or((0, 0), |d| d.alloc)
+    pub const fn depth_attachment_extent(&self) -> (u32, u32) {
+        self.depth.alloc
+    }
+
+    /// 返回当前共享深度附件是否具备 `TRANSFER_SRC` 用途（仅 DevTools `Inspect` 激活时为 `true`）。
+    #[must_use]
+    pub const fn depth_attachment_supports_transfer_src(&self) -> bool {
+        self.depth.supports_transfer_src
+    }
+
+    /// 返回当前活跃深度附件实例数量（单实例共享，恒为 1）。
+    #[must_use]
+    pub const fn depth_attachment_count(&self) -> usize {
+        1
     }
 
     /// 返回当前排队等待在飞帧围栏退役的旧深度附件数量。
@@ -2335,7 +2366,7 @@ impl Renderer {
         Ok(())
     }
 
-    /// 确保深度附件足以覆盖 `width × height`，并在窗口大幅缩小后安全缩容。
+    /// 确保单实例共享深度附件足以覆盖 `width × height`，并在窗口大幅缩小后安全缩容。
     ///
     /// 全程禁止调用 `gpu.wait_idle()`：按 256 px 步长分桶，扩容与滞后缩容（当前面积 `>= 2×` 目标分桶面积）
     /// 均分配新 [`DepthAttachment`] 并将旧附件推入 `deferred_depth_destroys`，待在飞帧围栏退役后自动释放。
@@ -2348,67 +2379,43 @@ impl Renderer {
         }
         let bucket_w = width.div_ceil(256) * 256;
         let bucket_h = height.div_ceil(256) * 256;
-        let cur_min_w = self
-            .frame_depths
-            .iter()
-            .map(|d| d.alloc.0)
-            .min()
-            .unwrap_or(0);
-        let cur_min_h = self
-            .frame_depths
-            .iter()
-            .map(|d| d.alloc.1)
-            .min()
-            .unwrap_or(0);
-        let cur_max_w = self
-            .frame_depths
-            .iter()
-            .map(|d| d.alloc.0)
-            .max()
-            .unwrap_or(0);
-        let cur_max_h = self
-            .frame_depths
-            .iter()
-            .map(|d| d.alloc.1)
-            .max()
-            .unwrap_or(0);
+        let (cur_w, cur_h) = self.depth.alloc;
 
-        let needs_grow = width > cur_min_w || height > cur_min_h;
-        let cur_area = u64::from(cur_max_w).saturating_mul(u64::from(cur_max_h));
+        let needs_grow = width > cur_w || height > cur_h;
+        let cur_area = u64::from(cur_w).saturating_mul(u64::from(cur_h));
         let target_area = u64::from(bucket_w).saturating_mul(u64::from(bucket_h));
         let needs_shrink = !needs_grow
-            && (cur_max_w > bucket_w || cur_max_h > bucket_h)
+            && (cur_w > bucket_w || cur_h > bucket_h)
             && cur_area >= target_area.saturating_mul(2);
 
         if !needs_grow && !needs_shrink {
             return Ok(());
         }
 
-        let alloc_w = bucket_w;
-        let alloc_h = bucket_h;
-        let slot_count = self.frame_depths.len();
-        let mut new_depths = Vec::with_capacity(slot_count);
-        for _ in 0..slot_count {
-            match DepthAttachment::new(&self.gpu, alloc_w, alloc_h) {
-                Ok(depth) => new_depths.push(depth),
-                Err(err) => {
-                    // SAFETY: 这些新创建的深度附件尚未被任何命令缓冲区引用，可立即释放回滚。
-                    unsafe {
-                        for created in &new_depths {
-                            created.destroy(&self.gpu);
-                        }
-                    }
-                    return Err(err);
-                }
-            }
-        }
-
+        let new_depth =
+            DepthAttachment::new(&self.gpu, bucket_w, bucket_h, self.depth.supports_transfer_src)?;
         let frames_in_flight = self.frames.len().max(1) as u32;
-        let old_depths = core::mem::replace(&mut self.frame_depths, new_depths);
-        for old_depth in old_depths {
-            self.deferred_depth_destroys
-                .defer(self.frame_index, frames_in_flight, old_depth);
+        let old_depth = core::mem::replace(&mut self.depth, new_depth);
+        self.deferred_depth_destroys
+            .defer(self.frame_index, frames_in_flight, old_depth);
+        Ok(())
+    }
+
+    /// 确保单实例共享深度附件的 `TRANSFER_SRC` 用途与当前观测需求一致。
+    ///
+    /// 当 DevTools `Inspect` 激活需要深度快照时按需重建为带 `TRANSFER_SRC` 的附件；
+    /// 退出 `Inspect` 后自动恢复为默认无 `TRANSFER_SRC` 的轻量附件。
+    /// 旧附件推入 `deferred_depth_destroys`，待在飞帧围栏退役后自动释放（零 `wait_idle`）。
+    fn ensure_depth_transfer_src(&mut self, needs_transfer_src: bool) -> Result<(), GpuError> {
+        if self.depth.supports_transfer_src == needs_transfer_src {
+            return Ok(());
         }
+        let (alloc_w, alloc_h) = self.depth.alloc;
+        let new_depth = DepthAttachment::new(&self.gpu, alloc_w, alloc_h, needs_transfer_src)?;
+        let frames_in_flight = self.frames.len().max(1) as u32;
+        let old_depth = core::mem::replace(&mut self.depth, new_depth);
+        self.deferred_depth_destroys
+            .defer(self.frame_index, frames_in_flight, old_depth);
         Ok(())
     }
 
@@ -3008,6 +3015,7 @@ impl Renderer {
             .take()
             .unwrap_or(self.capture_mode);
         self.active_frame_capture_mode = active_mode;
+        self.ensure_depth_transfer_src(active_mode.captures_rt())?;
         if active_mode.records_timing() {
             self.ensure_capture_resources()?;
             if let Some(pool) = &mut self.timing {
@@ -6436,13 +6444,10 @@ impl Renderer {
         }
     }
 
-    /// 返回渲染管线内部辅助缓冲与每帧深度附件的总字节数（未计入 12 类业务账本）。
+    /// 返回渲染管线内部辅助缓冲与共享深度附件的总字节数（未计入 12 类业务账本）。
     #[must_use]
     pub fn pipeline_internal_bytes(&self) -> u64 {
-        let depths = self
-            .frame_depths
-            .iter()
-            .fold(0u64, |acc, d| acc.saturating_add(d.allocation_bytes));
+        let depths = self.depth.allocation_bytes;
         self.lut_buffer
             .size
             .saturating_add(self.keys_a.size)
@@ -8652,6 +8657,11 @@ impl Renderer {
         {
             pool.set_enabled(false);
         }
+        let needs_depth_transfer_src = mode.captures_rt()
+            || self
+                .one_shot_capture_mode
+                .is_some_and(crate::capture::CaptureMode::captures_rt);
+        self.ensure_depth_transfer_src(needs_depth_transfer_src)?;
         Ok(())
     }
 
@@ -8671,6 +8681,9 @@ impl Renderer {
     ) -> Result<(), GpuError> {
         if mode.records_timing() {
             self.ensure_capture_resources()?;
+        }
+        if mode.captures_rt() {
+            self.ensure_depth_transfer_src(true)?;
         }
         self.one_shot_capture_mode = Some(mode);
         Ok(())
@@ -8957,10 +8970,10 @@ impl Renderer {
         frame_slot: usize,
         event_id: Option<u32>,
     ) -> Result<(), GpuError> {
-        if !self.active_frame_capture_mode.captures_rt() {
+        if !self.active_frame_capture_mode.captures_rt() || !self.depth.supports_transfer_src {
             return Ok(());
         }
-        let depth_slot = &self.frame_depths[frame_slot % self.frame_depths.len()];
+        let depth_slot = &self.depth;
         let (vp_w, vp_h) = self
             .external_color
             .map_or(self.target_extent, |(_, _, w, h)| (w, h));
@@ -9562,8 +9575,8 @@ impl Renderer {
                 (target.color, target.color_view, target.layout, w, h)
             };
         let device = &self.gpu.device;
-        let depth_slot = &self.frame_depths[frame_slot % self.frame_depths.len()];
-        // SAFETY: 处于录制状态且目标颜色图像与本帧槽位深度图像均由本帧独占。
+        let depth_slot = &self.depth;
+        // SAFETY: 处于录制状态且目标颜色图像由本帧独占；共享深度附件通过下方屏障与前序帧序列化。
         unsafe {
             // 首 Pass 清除颜色附件；Overlay 叠加 Pass 紧随 `record_backdrop` 之后执行，
             // 颜色附件已处于 `COLOR_ATTACHMENT_OPTIMAL`，需以 `LOAD` 保留模糊背板并叠加浮层。
@@ -9612,12 +9625,30 @@ impl Renderer {
                     false,
                 )]
             };
+            // 单实例共享深度附件需等待前序帧同队列的深度读写（以及 Inspect 模式下的 TRANSFER_READ）。
+            let (depth_src_stage, depth_src_access) = if depth_slot.supports_transfer_src {
+                (
+                    vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+                        | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS
+                        | vk::PipelineStageFlags2::ALL_TRANSFER,
+                    vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
+                        | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE
+                        | vk::AccessFlags2::TRANSFER_READ,
+                )
+            } else {
+                (
+                    vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+                        | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+                    vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
+                        | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                )
+            };
             let depth_ready = [image_barrier(
                 depth_slot.image,
                 vk::ImageLayout::UNDEFINED,
                 vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
-                vk::PipelineStageFlags2::TOP_OF_PIPE,
-                vk::AccessFlags2::NONE,
+                depth_src_stage,
+                depth_src_access,
                 vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
                     | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
                 vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE
@@ -11391,9 +11422,7 @@ impl Renderer {
         }
         // SAFETY: 设备已空闲且 `self` 正在被消费。
         unsafe {
-            for slot_depth in &this.frame_depths {
-                slot_depth.destroy(&this.gpu);
-            }
+            this.depth.destroy(&this.gpu);
             this.deferred_depth_destroys.drain_all_with(|depth| {
                 depth.destroy(&this.gpu);
             });
@@ -14078,7 +14107,7 @@ mod tests {
             .ensure_depth_size(2560, 1440)
             .expect("grow depth attachment");
         assert_eq!(renderer.depth_attachment_extent(), (2560, 1536));
-        assert_eq!(renderer.pending_deferred_depth_destroys(), frames_in_flight);
+        assert_eq!(renderer.pending_deferred_depth_destroys(), 1);
         assert_eq!(renderer.depth_wait_idle_count(), 0);
 
         // 2. 窗口缩回 640×480：面积触发 2× 滞后缩容，同样零 `wait_idle` 且旧附件异步延迟销毁。
@@ -14086,10 +14115,7 @@ mod tests {
             .ensure_depth_size(640, 480)
             .expect("shrink depth attachment");
         assert_eq!(renderer.depth_attachment_extent(), (768, 512));
-        assert_eq!(
-            renderer.pending_deferred_depth_destroys(),
-            frames_in_flight * 2
-        );
+        assert_eq!(renderer.pending_deferred_depth_destroys(), 2);
         assert_eq!(renderer.depth_wait_idle_count(), 0);
 
         // 3. 连续推进 `frames_in_flight + 1` 帧渲染后，所有退役深度附件必须全部安全回收归零。
@@ -14786,5 +14812,75 @@ mod tests {
             vk::PipelineStageFlags2::COMPUTE_SHADER
         );
         assert_eq!(barrier.dst_access_mask, vk::AccessFlags2::SHADER_WRITE);
+    }
+
+    #[test]
+    fn lightweight_default_budget_and_depth_usage_flags() {
+        let cfg = crate::device::GpuConfig::default();
+        assert_eq!(cfg.pool_capacity, 2 << 20);
+        assert_eq!(cfg.ring_capacity, 1 << 20);
+        assert_eq!(INITIAL_CAPACITY_PRIMITIVES, 32_768);
+        assert_eq!((cfg.pool_capacity / 64), u64::from(INITIAL_CAPACITY_PRIMITIVES));
+
+        let default_usage = depth_attachment_usage(false);
+        assert!(default_usage.contains(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT));
+        assert!(default_usage.contains(vk::ImageUsageFlags::TRANSFER_DST));
+        assert!(!default_usage.contains(vk::ImageUsageFlags::TRANSFER_SRC));
+
+        let inspect_usage = depth_attachment_usage(true);
+        assert!(inspect_usage.contains(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT));
+        assert!(inspect_usage.contains(vk::ImageUsageFlags::TRANSFER_DST));
+        assert!(inspect_usage.contains(vk::ImageUsageFlags::TRANSFER_SRC));
+    }
+
+    #[test]
+    fn single_instance_depth_toggles_transfer_src_for_inspect_and_keeps_ledger_identity() {
+        let cfg = crate::device::GpuConfig::default();
+        let Some(gpu) = crate::device::try_headless_gpu(cfg.pool_capacity, cfg.ring_capacity)
+        else {
+            return;
+        };
+        let mut renderer = Renderer::new(gpu, 320, 240).expect("renderer");
+
+        assert_eq!(renderer.pool_capacity_bytes(), 2 << 20);
+        assert_eq!(renderer.capacity_primitives(), 32_768);
+        assert_eq!(renderer.depth_attachment_count(), 1);
+        assert!(!renderer.depth_attachment_supports_transfer_src());
+
+        let ledger = renderer.memory_ledger(0);
+        let breakdown = renderer.staging_breakdown();
+        assert_eq!(breakdown.total_bytes(), ledger.staging_bytes);
+
+        // 进入 Inspect 态：按需重建带 TRANSFER_SRC 的单实例深度附件。
+        renderer
+            .set_capture_mode(crate::capture::CaptureMode::Inspect)
+            .expect("enter inspect mode");
+        assert_eq!(renderer.depth_attachment_count(), 1);
+        assert!(renderer.depth_attachment_supports_transfer_src());
+        assert_eq!(renderer.pending_deferred_depth_destroys(), 1);
+
+        // 退出 Inspect 态：恢复默认无 TRANSFER_SRC 的轻量深度附件。
+        renderer
+            .set_capture_mode(crate::capture::CaptureMode::Off)
+            .expect("exit inspect mode");
+        assert_eq!(renderer.depth_attachment_count(), 1);
+        assert!(!renderer.depth_attachment_supports_transfer_src());
+        assert_eq!(renderer.pending_deferred_depth_destroys(), 2);
+
+        // 推进足够帧数后延迟销毁队列清零，账本恒等式持续成立。
+        let frames_in_flight = renderer.frames.len();
+        for i in 0..=(frames_in_flight + 1) {
+            let s = scene_at(&[], &[], (i as u64) + 1, (320.0, 240.0));
+            renderer
+                .render(&s)
+                .expect("advance frame for depth toggle reclaim");
+        }
+        assert_eq!(renderer.pending_deferred_depth_destroys(), 0);
+        assert_eq!(
+            renderer.staging_breakdown().total_bytes(),
+            renderer.memory_ledger(0).staging_bytes
+        );
+
+        renderer.destroy();
     }
 }
