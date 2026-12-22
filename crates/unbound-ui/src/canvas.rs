@@ -1939,7 +1939,7 @@ mod animation_keepalive_tests {
 
     use crate::canvas::UiCanvas;
     use crate::desktop::{AppContext, UnboundApp};
-    use crate::text::TextSystem;
+    use crate::text::{GlyphCache, TextEngine, TextSystem};
 
     #[test]
     fn canvas_auto_requests_animation_for_spinning_widgets_and_stops_on_reduced_motion() {
