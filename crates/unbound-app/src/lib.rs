@@ -226,6 +226,7 @@ pub use text_copy_fallback::{
 pub mod snapshot_cache_pool;
 pub mod splash;
 pub mod startup_trace;
+pub mod startup_warmup;
 pub mod state_store;
 pub mod telemetry;
 pub mod testing;
@@ -268,7 +269,12 @@ pub use unbound_anim::{
     RotationExemption, SemanticIconMotion,
 };
 pub use unbound_platform::{WindowRegion, WindowRegionPoint, WindowRegionRect, WindowRegionShape};
-pub use unbound_theme::{LoadingFeedbackPolicy, LoadingFeedbackSettings};
+pub use unbound_theme::{
+    CUSTOM_TOKEN_COUNT, CUSTOM_TOKEN_END, CUSTOM_TOKEN_START, CustomPaletteSet,
+    FRAMEWORK_RESERVED_COUNT, FRAMEWORK_RESERVED_END, FRAMEWORK_RESERVED_START,
+    FRAMEWORK_STANDARD_END, FRAMEWORK_STANDARD_START, LoadingFeedbackPolicy,
+    LoadingFeedbackSettings,
+};
 pub use unbound_widgets::{
     ColumnSkeletonHint, DEFAULT_LOADING_DELAY_MS, DEFAULT_LOADING_MIN_VISIBLE_MS,
     LOADING_ENTRANCE_OFFSET_Y, LoadingGateConfig, LoadingGatePhase, LoadingGateState,
@@ -278,8 +284,9 @@ pub use unbound_widgets::{
     SKELETON_DEFAULT_WAVE_SPAN_PX, SKELETON_PERIOD, SKELETON_SHIMMER, SKELETON_SHIMMER_BAND_PX,
     SKELETON_SHIMMER_EXPONENT, SPINNER_PERIOD, SkeletonBlockSpec, SkeletonColumnSpec,
     SkeletonContract, SkeletonDerivable, SkeletonDesc, SkeletonPreset, SkeletonState,
-    SkeletonViewport, SpinnerDesc, SpinnerState, TransitionMode, infer_horizontal_transition,
-    infer_navigation_transition, infer_vertical_transition,
+    SkeletonViewport, SpinnerDesc, SpinnerState, StylePatch, TransitionMode, WidgetStyleDefaults,
+    WidgetStyleKind, infer_horizontal_transition, infer_navigation_transition,
+    infer_vertical_transition,
 };
 
 /// 派生 Win11 面包屑页头第 `index` 个父级段的确定性交互节点键。
@@ -473,6 +480,10 @@ pub use startup_trace::{
     parse_linux_proc_stat_starttime_ticks, parse_linux_proc_uptime_secs,
     parse_startup_trace_config_from, query_os_process_start_offset, strip_startup_trace_args,
     windows_filetime_elapsed_duration,
+};
+pub use startup_warmup::{
+    WINDOWED_DEVICE_EXTENSIONS, WindowedStartupWarmup, default_windowed_gpu_config,
+    prepare_startup_warmup, prepare_startup_warmup_with_trace,
 };
 pub use state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
 pub use telemetry::{

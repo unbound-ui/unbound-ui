@@ -132,6 +132,8 @@ pub struct CheckboxDesc {
     pub z: u16,
     /// 是否处于禁用状态（置灰且不响应点击与聚焦）。
     pub disabled: bool,
+    /// 控件级稀疏样式覆写补丁（最高优先级）。
+    pub style_patch: crate::style_patch::StylePatch,
 }
 
 impl CheckboxDesc {
@@ -146,7 +148,15 @@ impl CheckboxDesc {
             gap: CHECKBOX_GAP,
             z: 700,
             disabled: false,
+            style_patch: crate::style_patch::StylePatch::EMPTY,
         }
+    }
+
+    /// 设置控件级稀疏样式覆写补丁。
+    #[must_use]
+    pub const fn with_style_patch(mut self, patch: crate::style_patch::StylePatch) -> Self {
+        self.style_patch = patch;
+        self
     }
 
     /// 设置二态选中状态。
@@ -208,14 +218,58 @@ pub fn emit_checkbox(
     node: u64,
     desc: &CheckboxDesc,
     state: ControlState,
-    _mark: &[GlyphQuad],
+    mark: &[GlyphQuad],
     label: &[GlyphQuad],
     tokens: CheckboxTokens,
 ) -> WidgetOutput {
+    emit_checkbox_with_defaults(node, desc, state, mark, label, tokens, None)
+}
+
+/// 发射复选框并应用 4 级确定性样式优先级（局部 `StylePatch` > 应用级默认表 > Fluent 常量）。
+#[must_use]
+pub fn emit_checkbox_with_defaults(
+    node: u64,
+    desc: &CheckboxDesc,
+    state: ControlState,
+    _mark: &[GlyphQuad],
+    label: &[GlyphQuad],
+    tokens: CheckboxTokens,
+    style_defaults: Option<&crate::style_patch::WidgetStyleDefaults>,
+) -> WidgetOutput {
+    let patch = crate::style_patch::resolve_patch_with_defaults(
+        desc.style_patch,
+        style_defaults,
+        crate::style_patch::WidgetStyleKind::Checkbox,
+    );
+    let tokens = CheckboxTokens {
+        box_empty: patch.bg.unwrap_or(tokens.box_empty),
+        box_hover: patch.bg_hover.unwrap_or(tokens.box_hover),
+        box_checked: patch
+            .bg_checked
+            .or(patch.accent)
+            .unwrap_or(tokens.box_checked),
+        box_disabled: patch.bg_disabled.unwrap_or(tokens.box_disabled),
+        border: patch.border.unwrap_or(tokens.border),
+        border_disabled: patch.border_disabled.unwrap_or(tokens.border_disabled),
+        mark: patch.thumb.unwrap_or(tokens.mark),
+        mark_disabled: patch.thumb_disabled.unwrap_or(tokens.mark_disabled),
+        label: patch.fg.unwrap_or(tokens.label),
+        label_disabled: patch.fg_disabled.unwrap_or(tokens.label_disabled),
+        focus_ring: patch.focus_ring.unwrap_or(tokens.focus_ring),
+    };
+    let box_radius = patch.radius.unwrap_or(4.0);
+    let border_width = patch.border_width.unwrap_or(1.0);
+    let box_size = patch.size.unwrap_or(desc.box_size);
+
     let mut primitives = Vec::with_capacity(4 + label.len());
     let mut payloads = Vec::with_capacity(label.len());
     let z = desc.z;
-    let box_rect = desc.box_rect();
+    let box_rect = Rect::new(
+        desc.rect.origin.x,
+        desc.rect.origin.y + (desc.rect.size.y - box_size) * 0.5,
+        box_size,
+        box_size,
+    );
     let disabled = state.disabled || desc.disabled;
 
     let fill = if disabled {
@@ -240,7 +294,15 @@ pub fn emit_checkbox(
     } else {
         Token::NONE
     };
-    primitives.push(outlined(box_rect, 4.0, fill, border, 1.0, 0.0, z));
+    primitives.push(outlined(
+        box_rect,
+        box_radius,
+        fill,
+        border,
+        border_width,
+        0.0,
+        z,
+    ));
 
     // 标记使用几何图元而非字形：即使字体不含 `✓` 也能正确绘制复选框，
     // 且描边粗细会随方框尺寸等比缩放。
@@ -266,7 +328,10 @@ pub fn emit_checkbox(
 
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), desc.rect)
-            .with_shape(Shape::Rounded { radii: [4.0; 4], corner_n: 2.0 })
+            .with_shape(Shape::Rounded {
+                radii: [4.0; 4],
+                corner_n: 2.0,
+            })
             .with_cursor(CursorKind::Pointer)
     });
     let a11y = A11yNode::new(Role::CheckBox, desc.label.clone(), desc.rect)

@@ -76,6 +76,16 @@ pub struct ThemeSyncOutcome {
     pub backdrop_theme: ThemeKind,
 }
 
+/// 生成自定义调色板同步身份键：由单调递增 `custom_palette_revision` 与解析后的 [`ThemeKind`] 组合而成。
+pub const fn make_custom_palette_sync_id(revision: u64, theme: ThemeKind) -> u64 {
+    let kind_bits = match theme {
+        ThemeKind::Light => 0u64,
+        ThemeKind::Dark => 1u64,
+        ThemeKind::HighContrast => 2u64,
+    };
+    (revision << 2) | kind_bits
+}
+
 /// 统一主题过渡驱动器。
 ///
 /// 持有内部 [`ThemeTransition`] 与单调时钟，支持两种使用模式：
@@ -457,6 +467,7 @@ impl ThemeTransitionDriver {
         self.uploaded_transparent_backdrop = Some(self.transparent_backdrop);
         self.state_preset = Some(key);
         self.state_transparent_backdrop = Some(self.transparent_backdrop);
+        self.uploaded_custom_id = None;
         ThemeSyncOutcome {
             lut_updated: was_active || still_active || transition_mutated,
             animating: still_active,
@@ -486,9 +497,10 @@ impl ThemeTransitionDriver {
         outcome
     }
 
-    /// 同步自定义调色板（供 `apps/showcase` 等持有自有 `ThemeSet` 的宿主使用）并推进过渡。
+    /// 同步自定义调色板（供 `apps/showcase` 及应用自定义双套调色板宿主使用）并推进过渡。
     ///
     /// 当 `force_instant` 为 `true`（如屏幕捕获对照或差分采集）或首帧同步时强制瞬切。
+    /// 若当前窗口启用了透明 DWM（Mica/Tabbed）后景，自动对 `Light`/`Dark` 应用 `mica_veil` 校准。
     pub fn sync_palette_at(
         &mut self,
         id: u64,
@@ -499,7 +511,10 @@ impl ThemeTransitionDriver {
         force_instant: bool,
     ) -> ThemeSyncOutcome {
         let id_changed = self.uploaded_custom_id != Some(id);
-        if !id_changed && !self.transition.is_active() {
+        let backdrop_changed =
+            self.uploaded_transparent_backdrop != Some(self.transparent_backdrop);
+        let needs_sync = id_changed || backdrop_changed;
+        if !needs_sync && !self.transition.is_active() {
             return ThemeSyncOutcome {
                 lut_updated: false,
                 animating: false,
@@ -508,21 +523,31 @@ impl ThemeTransitionDriver {
             };
         }
 
-        if id_changed {
+        let mut transition_mutated = false;
+        if needs_sync {
+            let calibrated = palette.with_transparent_mica_calibration(self.transparent_backdrop);
             self.opaque_theme = None;
             self.opaque_transition = None;
-            if self.uploaded_custom_id.is_none() || force_instant {
-                self.transition.snap_to(palette);
+            let is_first_sync = self.uploaded_custom_id.is_none() && self.uploaded_preset.is_none();
+            if is_first_sync || force_instant {
+                self.transition.snap_to(&calibrated);
+                transition_mutated = true;
+            } else if !id_changed && backdrop_changed && self.transition.is_active() {
+                transition_mutated = self.transition.retarget_without_reset(&calibrated);
             } else {
                 let duration = config.effective_duration_for_policy(policy);
-                let _ = self.transition.begin(palette, now_secs, duration);
+                transition_mutated = self.transition.begin(&calibrated, now_secs, duration);
             }
         }
 
+        let was_active = self.transition.is_active();
         let still_active = self.transition.advance_with_policy(now_secs, policy);
         self.uploaded_custom_id = Some(id);
+        self.uploaded_transparent_backdrop = Some(self.transparent_backdrop);
+        self.uploaded_preset = None;
+        self.state_preset = None;
         ThemeSyncOutcome {
-            lut_updated: still_active || id_changed,
+            lut_updated: was_active || still_active || transition_mutated,
             animating: still_active,
             remaining_secs: self.transition.remaining_secs(now_secs),
             backdrop_theme: self.transition.effective_backdrop_theme(),
@@ -1319,5 +1344,195 @@ mod tests {
         assert!(!end.animating);
         assert_eq!(driver.lut(), &expected_dark_cal);
         assert_eq!(driver.opaque_lut(), Some(&expected_dark_op));
+    }
+
+    #[test]
+    fn app_context_custom_palettes_stash_presets_and_increment_revision() {
+        let mut ctx = crate::AppContext::new(unbound_math::Vec2::new(800.0, 600.0));
+        assert_eq!(ctx.custom_palette_revision(), 0);
+        assert!(ctx.custom_palettes().is_none());
+
+        let base_hc = ThemeSet::for_product_with_system_accent(
+            ctx.preset,
+            ctx.accent,
+            ctx.resolved_system_accent(),
+        )
+        .palette(ThemeKind::HighContrast)
+        .clone();
+
+        let custom_accent_light = Color::from_srgb8(0x10, 0x80, 0x40, 0xFF);
+        let custom_accent_dark = Color::from_srgb8(0x40, 0xC0, 0x80, 0xFF);
+        let custom_slot_0 = Color::from_srgb8(0xEE, 0x55, 0x22, 0xFF);
+
+        let light = unbound_theme::win11::light()
+            .with_color(unbound_theme::Token::PRIMARY, custom_accent_light)
+            .with_custom_color(0, custom_slot_0);
+        let dark = unbound_theme::win11::dark()
+            .with_color(unbound_theme::Token::PRIMARY, custom_accent_dark)
+            .with_custom_color(0, custom_slot_0);
+        let custom_set = unbound_theme::CustomPaletteSet::new(light.clone(), dark.clone());
+
+        ctx.set_custom_palettes(custom_set);
+        assert_eq!(ctx.custom_palette_revision(), 1);
+        assert!(ctx.custom_palettes().is_some());
+
+        // 自定义激活期间，Preset/Accent 变更必须被暂存而不覆盖正在生效的自定义调色板。
+        let prev_preset = ctx.preset;
+        let prev_accent = ctx.accent;
+        ctx.set_theme_preset(ProductPreset::Standard, AccentBrand::Emerald);
+        ctx.set_accent_brand(AccentBrand::Rose);
+        assert_eq!(ctx.preset, prev_preset);
+        assert_eq!(ctx.accent, prev_accent);
+
+        // Dark / Light 使用自定义调色板。
+        ctx.theme = ThemeKind::Dark;
+        assert_eq!(
+            ctx.active_palette().color(unbound_theme::Token::PRIMARY),
+            custom_accent_dark
+        );
+        assert_eq!(
+            ctx.active_palette().color(unbound_theme::Token::custom(0)),
+            custom_slot_0
+        );
+        ctx.theme = ThemeKind::Light;
+        assert_eq!(
+            ctx.active_palette().color(unbound_theme::Token::PRIMARY),
+            custom_accent_light
+        );
+
+        // HighContrast 缺省时强制回退框架内置高对比度调色板。
+        ctx.theme = ThemeKind::HighContrast;
+        assert_eq!(ctx.active_palette(), base_hc);
+
+        // 更新自定义调色板并显式提供 HighContrast：修订号递增且显式 HC 生效。
+        let explicit_hc = base_hc.clone().with_color(
+            unbound_theme::Token::PRIMARY,
+            Color::from_srgb8(0xFF, 0xFF, 0x00, 0xFF),
+        );
+        ctx.set_custom_palettes(
+            unbound_theme::CustomPaletteSet::new(light, dark)
+                .with_high_contrast(explicit_hc.clone()),
+        );
+        assert_eq!(ctx.custom_palette_revision(), 2);
+        assert_eq!(ctx.active_palette(), explicit_hc);
+
+        // 清除自定义调色板：修订号递增且此前暂存的 Standard + Rose 自动恢复生效。
+        assert!(ctx.clear_custom_palettes());
+        assert_eq!(ctx.custom_palette_revision(), 3);
+        assert!(ctx.custom_palettes().is_none());
+        assert_eq!(ctx.preset, ProductPreset::Standard);
+        assert_eq!(ctx.accent, AccentBrand::Rose);
+        assert!(!ctx.clear_custom_palettes());
+        assert_eq!(ctx.custom_palette_revision(), 3);
+    }
+
+    #[test]
+    fn custom_palette_revision_drives_sync_palette_with_mica_calibration_and_preset_handoff() {
+        let cfg = ThemeTransitionConfig::default();
+        let base_set = ThemeSet::default_set();
+        let custom_dark = unbound_theme::win11::dark()
+            .with_custom_color(5, Color::from_srgb8(0x22, 0x99, 0xEE, 0xFF));
+        let custom_dark_v2 = unbound_theme::win11::dark()
+            .with_custom_color(5, Color::from_srgb8(0xEE, 0x44, 0x11, 0xFF));
+
+        let mut driver = ThemeTransitionDriver::new(base_set, ThemeKind::Dark);
+        driver.set_transparent_backdrop(true);
+
+        // 首帧自定义调色板同步：瞬切并应用透明云母校准。
+        let id_v1 = make_custom_palette_sync_id(1, ThemeKind::Dark);
+        let first =
+            driver.sync_palette_at(id_v1, &custom_dark, cfg, 0.0, MotionPolicy::normal(), false);
+        assert!(first.lut_updated);
+        assert!(!first.animating);
+        let expected_v1_cal =
+            ThemeLut::from_palette(&custom_dark.with_transparent_mica_calibration(true));
+        assert_eq!(driver.lut(), &expected_v1_cal);
+
+        // 修订号递增触发 240ms Oklab 过渡。
+        let id_v2 = make_custom_palette_sync_id(2, ThemeKind::Dark);
+        assert_ne!(id_v1, id_v2);
+        let start = driver.sync_palette_at(
+            id_v2,
+            &custom_dark_v2,
+            cfg,
+            1.0,
+            MotionPolicy::normal(),
+            false,
+        );
+        assert!(start.lut_updated);
+        assert!(start.animating);
+        assert_eq!(start.backdrop_theme, ThemeKind::Dark);
+
+        let end = driver.sync_palette_at(
+            id_v2,
+            &custom_dark_v2,
+            cfg,
+            1.25,
+            MotionPolicy::normal(),
+            false,
+        );
+        assert!(!end.animating);
+
+        // 切回预设路径：sync_preset_at 不被旧 custom_id 屏蔽。
+        let preset_key = make_theme_snapshot_key(
+            ThemeKind::Dark,
+            ProductPreset::Win11,
+            AccentBrand::Blue,
+            None,
+        );
+        let back_to_preset =
+            driver.sync_preset_at(preset_key, None, cfg, 2.0, 2.0, MotionPolicy::normal());
+        assert!(back_to_preset.lut_updated);
+    }
+
+    #[test]
+    fn custom_layout_emit_context_resolves_standard_and_custom_tokens() {
+        let custom_color = Color::from_srgb8(0x33, 0xCC, 0x99, 0xFF);
+        let palette = unbound_theme::win11::dark().with_custom_color(12, custom_color);
+        let emit_ctx = crate::CustomLayoutEmitContext {
+            key: 99,
+            rect: unbound_math::Rect::new(0.0, 0.0, 120.0, 40.0),
+            state: unbound_widgets::ControlState::default(),
+            theme: ThemeKind::Dark,
+            palette: palette.clone(),
+            effective_scale: 1.0,
+            z_base: 10,
+        };
+        assert_eq!(emit_ctx.palette(), &palette);
+        assert_eq!(
+            emit_ctx.resolve_token(unbound_theme::Token::PRIMARY),
+            palette.color(unbound_theme::Token::PRIMARY)
+        );
+        assert_eq!(
+            emit_ctx.resolve_token(unbound_theme::Token::custom(12)),
+            custom_color
+        );
+    }
+
+    #[test]
+    fn app_context_widget_style_defaults_set_and_clear() {
+        let mut ctx = crate::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+        assert!(ctx.widget_style_defaults().is_none());
+        assert!(!ctx.clear_widget_style_defaults());
+
+        let defaults = std::sync::Arc::new(
+            unbound_widgets::WidgetStyleDefaults::new().with_button(
+                unbound_widgets::StylePatch::new()
+                    .with_bg(unbound_theme::Token::custom(7))
+                    .with_radius(10.0),
+            ),
+        );
+        ctx.set_widget_style_defaults(std::sync::Arc::clone(&defaults));
+        let active = ctx
+            .widget_style_defaults()
+            .expect("widget_style_defaults must be set");
+        assert!(std::sync::Arc::ptr_eq(active, &defaults));
+        assert_eq!(active.button().bg, Some(unbound_theme::Token::custom(7)));
+        assert_eq!(active.button().radius, Some(10.0));
+        assert!(active.checkbox().is_empty());
+
+        assert!(ctx.clear_widget_style_defaults());
+        assert!(ctx.widget_style_defaults().is_none());
+        assert!(!ctx.clear_widget_style_defaults());
     }
 }

@@ -800,10 +800,20 @@ impl<A: Application> AppRuntime<A> {
                 .get::<unbound_widgets::HotkeyInputState>(fk)
                 .is_some_and(|st| st.recording)
         });
+        let exploded_escape_eligible = self.exploded_view.is_active()
+            && !self.ctx.ime_preedit_active
+            && self.pressed_key_session.is_none()
+            && self.overlays.stack().is_empty()
+            && self.builtin_text_context_menu.is_none()
+            && self.active_context_menus.is_empty()
+            && self.active_native_popups.is_empty()
+            && !(self.inspector.enabled()
+                && self.inspector.devtools().dock.is_docked()
+                && self.devtools_panel_has_focus());
         let engine_transient_active = hotkey_recording
             || (pressed
                 && key == AppKey::Escape
-                && (self.exploded_view.is_active()
+                && (exploded_escape_eligible
                     || self.external_drag_hover_active
                     || self.managed_external_drag_hud.is_some()
                     || self.pending_path_picker_drop.is_some()

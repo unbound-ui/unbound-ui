@@ -89,10 +89,40 @@ pub const MAX_TOKENS: usize = 512;
 /// 打包后颜色表的字节大小。
 pub const LUT_BYTES: usize = MAX_TOKENS * 8;
 
+/// 框架当前已冻结标准语义令牌的起始槽位（含）。
+pub const FRAMEWORK_STANDARD_START: usize = 0;
+
+/// 框架当前已冻结标准语义令牌的结束槽位（含）。
+pub const FRAMEWORK_STANDARD_END: usize = 164;
+
+/// 框架未来标准语义令牌预留区起始槽位（含）。
+pub const FRAMEWORK_RESERVED_START: usize = 165;
+
+/// 框架未来标准语义令牌预留区结束槽位（含）。
+pub const FRAMEWORK_RESERVED_END: usize = 255;
+
+/// 框架未来标准语义令牌预留区槽位数量（91 槽）。
+pub const FRAMEWORK_RESERVED_COUNT: usize = FRAMEWORK_RESERVED_END - FRAMEWORK_RESERVED_START + 1;
+
+/// 应用级自定义语义令牌区起始槽位（含）。
+pub const CUSTOM_TOKEN_START: usize = 256;
+
+/// 应用级自定义语义令牌区结束槽位（含）。
+pub const CUSTOM_TOKEN_END: usize = 511;
+
+/// 应用级自定义语义令牌区槽位数量（256 槽）。
+pub const CUSTOM_TOKEN_COUNT: usize = CUSTOM_TOKEN_END - CUSTOM_TOKEN_START + 1;
+
 /// 语义颜色令牌。
 ///
 /// 其数值属于 ABI 的一部分：会随 `GpuPrimitiveInstance::fill_token_or_uv` 传往 GPU，
 /// 因此绝不可重排。
+///
+/// ## 512 项 GPU LUT 静态分区（4 KiB，RGBA16F）
+///
+/// - `0..=164`：框架既有标准语义令牌（严格冻结，零重排、零扩容）
+/// - `165..=255`（91 槽）：框架未来标准语义令牌预留区（[`FRAMEWORK_RESERVED_START`]..=[`FRAMEWORK_RESERVED_END`]）
+/// - `256..=511`（256 槽）：应用级自定义语义令牌区（[`CUSTOM_TOKEN_START`]..=[`CUSTOM_TOKEN_END`]，通过 [`Token::custom`] 访问）
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Token(u16);
 
@@ -105,6 +135,30 @@ impl Token {
         } else {
             MAX_TOKENS as u16 - 1
         })
+    }
+
+    /// 构造应用级自定义语义令牌（映射到 GPU LUT `256..=511` 分区）。
+    ///
+    /// `Token::custom(0)` 精确等于槽位 `256`，`Token::custom(255)` 精确等于槽位 `511`。
+    #[must_use]
+    pub const fn custom(offset: u8) -> Self {
+        Self(CUSTOM_TOKEN_START as u16 + offset as u16)
+    }
+
+    /// 判断当前令牌是否位于应用级自定义分区（`256..=511`）。
+    #[must_use]
+    pub const fn is_custom(self) -> bool {
+        (self.0 as usize) >= CUSTOM_TOKEN_START && (self.0 as usize) <= CUSTOM_TOKEN_END
+    }
+
+    /// 若当前令牌位于应用级自定义分区（`256..=511`），返回相对偏移 `0..=255`；否则返回 `None`。
+    #[must_use]
+    pub const fn custom_offset(self) -> Option<u8> {
+        if self.is_custom() {
+            Some((self.0 as usize - CUSTOM_TOKEN_START) as u8)
+        } else {
+            None
+        }
     }
 
     /// 存储在图元实例中的原始 ID。
@@ -999,6 +1053,36 @@ impl Palette {
         self.entries[token.index()]
     }
 
+    /// 写入指定令牌（含 [`Token::custom`] 自定义槽位）的颜色。
+    pub fn set_color(&mut self, token: Token, color: Color) {
+        self.entries[token.index()] = color;
+    }
+
+    /// 写入应用级自定义槽位（`offset: 0..=255` → `Token::custom(offset)`）的颜色。
+    pub fn set_custom_color(&mut self, offset: u8, color: Color) {
+        self.entries[Token::custom(offset).index()] = color;
+    }
+
+    /// 读取应用级自定义槽位（`offset: 0..=255` → `Token::custom(offset)`）的颜色。
+    #[must_use]
+    pub fn custom_color(&self, offset: u8) -> Color {
+        self.entries[Token::custom(offset).index()]
+    }
+
+    /// 链式写入指定令牌颜色并返回自身（便于在预设调色板上叠加自定义槽位）。
+    #[must_use]
+    pub fn with_color(mut self, token: Token, color: Color) -> Self {
+        self.set_color(token, color);
+        self
+    }
+
+    /// 链式写入应用级自定义槽位颜色并返回自身。
+    #[must_use]
+    pub fn with_custom_color(mut self, offset: u8, color: Color) -> Self {
+        self.set_custom_color(offset, color);
+        self
+    }
+
     /// 按令牌顺序返回所有表项。
     #[must_use]
     pub fn entries(&self) -> &[Color] {
@@ -1040,6 +1124,71 @@ impl Palette {
             })
             .collect();
         Self::new(kind, &mapped)
+    }
+}
+
+/// 成对的应用级自定义调色板契约（Light / Dark 成对提供，可选 HighContrast）。
+///
+/// 优先级严格为：
+/// `HighContrast`（系统或显式高对比度） > 应用自定义 `(Light, Dark)` > 框架预设（`ProductPreset` / `AccentBrand`）。
+///
+/// 当 `high_contrast` 为 `None` 且处于高对比度模式时，必须强制回退框架内置高对比度调色板，
+/// 以确保无障碍对比度契约不被应用自定义色板破坏。
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomPaletteSet {
+    /// 浅色主题自定义调色板。
+    pub light: Palette,
+    /// 深色主题自定义调色板。
+    pub dark: Palette,
+    /// 可选的高对比度自定义调色板；为 `None` 时强制回退框架内置高对比度调色板。
+    pub high_contrast: Option<Palette>,
+}
+
+impl CustomPaletteSet {
+    /// 使用成对的浅色/深色自定义调色板构造（高对比度默认回退框架内置调色板）。
+    #[must_use]
+    pub fn new(light: Palette, dark: Palette) -> Self {
+        Self {
+            light,
+            dark,
+            high_contrast: None,
+        }
+    }
+
+    /// 显式提供高对比度自定义调色板。
+    #[must_use]
+    pub fn with_high_contrast(mut self, high_contrast: Palette) -> Self {
+        self.high_contrast = Some(high_contrast);
+        self
+    }
+
+    /// 与框架高对比度回退调色板合并生成完整 [`ThemeSet`]。
+    #[must_use]
+    pub fn resolve_theme_set(&self, fallback_high_contrast: &Palette) -> ThemeSet {
+        ThemeSet::from_palettes(
+            self.light.clone(),
+            self.dark.clone(),
+            self.high_contrast
+                .clone()
+                .unwrap_or_else(|| fallback_high_contrast.clone()),
+        )
+    }
+
+    /// 按目标 [`ThemeKind`] 解析生效的调色板。
+    #[must_use]
+    pub fn resolve_palette<'a>(
+        &'a self,
+        kind: ThemeKind,
+        fallback_high_contrast: &'a Palette,
+    ) -> &'a Palette {
+        match kind {
+            ThemeKind::Light => &self.light,
+            ThemeKind::Dark => &self.dark,
+            ThemeKind::HighContrast => self
+                .high_contrast
+                .as_ref()
+                .unwrap_or(fallback_high_contrast),
+        }
     }
 }
 
@@ -3061,5 +3210,124 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn lut_partition_is_frozen_and_custom_token_maps_to_256_511() {
+        assert_eq!(MAX_TOKENS, 512);
+        assert_eq!(LUT_BYTES, 4096);
+        assert_eq!(FRAMEWORK_STANDARD_START, 0);
+        assert_eq!(FRAMEWORK_STANDARD_END, 164);
+        assert_eq!(FRAMEWORK_RESERVED_START, 165);
+        assert_eq!(FRAMEWORK_RESERVED_END, 255);
+        assert_eq!(FRAMEWORK_RESERVED_COUNT, 91);
+        assert_eq!(CUSTOM_TOKEN_START, 256);
+        assert_eq!(CUSTOM_TOKEN_END, 511);
+        assert_eq!(CUSTOM_TOKEN_COUNT, 256);
+        assert_eq!(FRAMEWORK_STANDARD_END + 1, FRAMEWORK_RESERVED_START);
+        assert_eq!(FRAMEWORK_RESERVED_END + 1, CUSTOM_TOKEN_START);
+        assert_eq!(CUSTOM_TOKEN_START + CUSTOM_TOKEN_COUNT, MAX_TOKENS);
+
+        // 0..=164 既有标准令牌严格冻结。
+        assert_eq!(Token::NONE.raw(), 0);
+        assert_eq!(Token::SHADOW.raw(), 1);
+        assert_eq!(Token::SELECTION.raw(), 17);
+        assert_eq!(Token::ACCENT_SOFT.raw(), 57);
+        assert_eq!(Token::DAG_LANE_7.raw(), 164);
+        for tok in TOKENS {
+            assert!(
+                (tok.raw() as usize) <= FRAMEWORK_STANDARD_END,
+                "standard token {:?} escaped frozen 0..=164 partition",
+                tok
+            );
+            assert!(!tok.is_custom());
+            assert_eq!(tok.custom_offset(), None);
+        }
+
+        // 预留区 165..=255 不属于自定义分区。
+        for raw in FRAMEWORK_RESERVED_START..=FRAMEWORK_RESERVED_END {
+            let tok = Token::new(raw as u16);
+            assert!(!tok.is_custom());
+            assert_eq!(tok.custom_offset(), None);
+        }
+
+        // 自定义分区 256..=511 精确映射。
+        assert_eq!(Token::custom(0).raw(), 256);
+        assert_eq!(Token::custom(0).index(), 256);
+        assert_eq!(Token::custom(0).custom_offset(), Some(0));
+        assert!(Token::custom(0).is_custom());
+        assert_eq!(Token::custom(255).raw(), 511);
+        assert_eq!(Token::custom(255).index(), 511);
+        assert_eq!(Token::custom(255).custom_offset(), Some(255));
+        assert!(Token::custom(255).is_custom());
+
+        for offset in 0u8..=255 {
+            let tok = Token::custom(offset);
+            assert_eq!(tok.raw(), 256 + u16::from(offset));
+            assert!(tok.is_custom());
+            assert_eq!(tok.custom_offset(), Some(offset));
+        }
+    }
+
+    #[test]
+    fn palette_reads_and_writes_custom_slots_in_lut() {
+        let mut pal = win11::dark();
+        let brand_a = Color::from_srgb8(0x12, 0x34, 0x56, 0xFF);
+        let brand_b = Color::from_srgb8(0xAB, 0xCD, 0xEF, 0xFF);
+
+        pal.set_custom_color(0, brand_a);
+        pal.set_color(Token::custom(255), brand_b);
+        assert_eq!(pal.color(Token::custom(0)), brand_a);
+        assert_eq!(pal.custom_color(0), brand_a);
+        assert_eq!(pal.color(Token::custom(255)), brand_b);
+        assert_eq!(pal.custom_color(255), brand_b);
+
+        let chained = win11::light().with_custom_color(7, brand_a);
+        assert_eq!(chained.color(Token::custom(7)), brand_a);
+
+        let lut = ThemeLut::from_palette(&pal);
+        assert_eq!(lut.bytes().len(), LUT_BYTES);
+        let decoded_0 = lut.color(Token::custom(0));
+        let decoded_255 = lut.color(Token::custom(255));
+        assert!((decoded_0.r - brand_a.r).abs() < 1e-2);
+        assert!((decoded_255.b - brand_b.b).abs() < 1e-2);
+    }
+
+    #[test]
+    fn custom_palette_set_falls_back_to_builtin_high_contrast_when_absent() {
+        let base = ThemeSet::default_set();
+        let builtin_hc = base.palette(ThemeKind::HighContrast);
+        let custom_light =
+            win11::light().with_color(Token::PRIMARY, Color::from_srgb8(0x00, 0xAA, 0x55, 0xFF));
+        let custom_dark =
+            win11::dark().with_color(Token::PRIMARY, Color::from_srgb8(0x44, 0xDD, 0x88, 0xFF));
+
+        let pair = CustomPaletteSet::new(custom_light.clone(), custom_dark.clone());
+        assert_eq!(
+            pair.resolve_palette(ThemeKind::Light, builtin_hc)
+                .color(Token::PRIMARY),
+            custom_light.color(Token::PRIMARY)
+        );
+        assert_eq!(
+            pair.resolve_palette(ThemeKind::Dark, builtin_hc)
+                .color(Token::PRIMARY),
+            custom_dark.color(Token::PRIMARY)
+        );
+        // HighContrast 未提供时必须回退框架内置高对比度调色板。
+        assert_eq!(
+            pair.resolve_palette(ThemeKind::HighContrast, builtin_hc),
+            builtin_hc
+        );
+
+        let custom_hc = builtin_hc
+            .clone()
+            .with_color(Token::PRIMARY, Color::from_srgb8(0xFF, 0xFF, 0x00, 0xFF));
+        let with_hc = pair.with_high_contrast(custom_hc.clone());
+        assert_eq!(
+            with_hc.resolve_palette(ThemeKind::HighContrast, builtin_hc),
+            &custom_hc
+        );
+        let resolved_set = with_hc.resolve_theme_set(builtin_hc);
+        assert_eq!(resolved_set.palette(ThemeKind::HighContrast), &custom_hc);
     }
 }

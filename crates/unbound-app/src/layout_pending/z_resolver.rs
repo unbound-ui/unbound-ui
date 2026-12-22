@@ -178,7 +178,16 @@ impl ZResolver {
     ) -> u16 {
         if Self::is_portal(z_base) {
             match role {
-                SurfaceRole::Overlay | SurfaceRole::Dialog => z_base,
+                SurfaceRole::Overlay => z_base,
+                SurfaceRole::Dialog => {
+                    if template_z > z_base
+                        && template_z <= z_base.saturating_add(Self::CONTAINER_MAX_DEPTH_OFFSET)
+                    {
+                        template_z
+                    } else {
+                        z_base
+                    }
+                }
                 _ => {
                     let clamped_depth = if depth_z > Self::CONTAINER_MAX_DEPTH_OFFSET {
                         Self::CONTAINER_MAX_DEPTH_OFFSET

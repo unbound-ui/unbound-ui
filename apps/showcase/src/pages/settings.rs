@@ -35,10 +35,7 @@ use unbound_settings::{
     store_theme_preference, sync_declarative_controls_from_store, sync_declarative_inputs_to_store,
 };
 use unbound_settings_core::SelectOption;
-use unbound_theme::{
-    CornerRole, ThemeKind, ThemePreference, Token, resolve_effective_backdrop_preference,
-    typography,
-};
+use unbound_theme::{CornerRole, ThemeKind, ThemePreference, Token, typography};
 use unbound_ui::settings::{
     InMemoryDiagnosticsBridge, InMemoryMcpSettingsBridge, InMemorySettingsPersistence,
     InMemoryShortcutsBridge, InMemorySystemIntegrationBridge, SettingsController, WriteUrgency,
@@ -676,8 +673,9 @@ pub const fn map_backdrop_material(kind: BackdropPreference) -> MaterialKind {
     }
 }
 
-/// 按统一生效规则（ADR-0091 / ADR-0102）解析 Showcase 实际应激活的后景材质与窗口后景枚举：
-/// 当主题为高对比度、系统关闭透明效果或背景模式不为 `FollowDesktop` 时，运行时无损挂起为 `None`。
+/// 按分层背景叠加规则解析 Showcase 实际应激活的后景材质与窗口后景枚举：
+/// 高对比度、系统关闭透明，或上层内容不透明度达 `1.0` 完全遮挡底层时无损挂起为 `None`；
+/// 半透明上层内容（`opacity < 1.0`）保留底层窗口后景实现双层叠加。
 #[must_use]
 pub fn resolve_showcase_effective_backdrop(
     store: &SettingsStore,
@@ -685,9 +683,10 @@ pub fn resolve_showcase_effective_backdrop(
     system_transparency_enabled: bool,
 ) -> (MaterialKind, WindowBackdropMaterial) {
     let preferred = store_backdrop_preference(store);
-    let bg_mode = store_background_settings(store).mode;
-    let effective = resolve_effective_backdrop_preference(
-        bg_mode,
+    let bg = store_background_settings(store);
+    let effective = unbound_theme::resolve_effective_backdrop_preference_layered(
+        bg.mode,
+        bg.clamped_opacity(),
         preferred,
         resolved_theme,
         system_transparency_enabled,

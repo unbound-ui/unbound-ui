@@ -20,6 +20,7 @@ pub mod avoidance;
 pub mod canonical;
 pub mod catalog;
 pub mod column_header_bar;
+pub mod control_behavior;
 pub mod dag_table;
 pub mod diff;
 pub mod docking_overlay;
@@ -51,6 +52,7 @@ pub mod slot_fixture;
 pub mod snapshot;
 pub mod soft_wrap;
 pub mod splitter_bar;
+pub mod style_patch;
 pub mod surface_chrome;
 pub mod surface_fill;
 pub mod tab_actions_flyout;
@@ -65,6 +67,14 @@ pub mod update_status_badge;
 pub mod vertical_tab_strip;
 pub mod workspace_chrome;
 pub mod workspace_spaces_flyout;
+
+pub use control_behavior::{
+    ActivationKey, ControlBehavior, ControlBehaviorOutcome, ControlPointerInput, KeyTransition,
+};
+pub use style_patch::{
+    StylePatch, WidgetStyleDefaults, WidgetStyleKind, resolve_four_level_f32,
+    resolve_four_level_token, resolve_patch_with_defaults,
+};
 
 pub use layout_transition::{
     ReorderSuppressionSignal, ReorderSuppressionTracker, WidgetLayoutTransition,

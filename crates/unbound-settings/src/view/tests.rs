@@ -3581,7 +3581,11 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
                 let breadcrumb_id = world
                     .find_key(super::SETTINGS_BREADCRUMB_HEADER_KEY)
                     .unwrap_or_else(|| panic!("[{label}] Breadcrumb header must exist"));
-                assert_eq!(inner_children[0], back_id);
+                let back_slot_children: Vec<_> = world.children(inner_children[0]).collect();
+                assert!(
+                    inner_children[0] == back_id || back_slot_children == [back_id],
+                    "[{label}] first child of subpage header must be Back button or its wrapper"
+                );
                 assert_eq!(inner_children[1], breadcrumb_id);
             }
         }
@@ -3951,15 +3955,19 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
     );
     let sub_host_banner_rect = rt_sub.widget_rect(HOST_TOP_BANNER_KEY).unwrap();
     let subtitle_rect = rt_sub.widget_rect(subtitle_key).unwrap();
-    let sub_preview_rect = rt_sub
-        .widget_rect(preview_card_key)
-        .expect("[module_subtitle] preview card must render");
+    assert!(
+        rt_sub.world().find_key(preview_card_key).is_none(),
+        "[module_subtitle] Appearance must omit redundant standalone hero preview card"
+    );
+    let sub_first_card_rect = rt_sub
+        .widget_rect(first_card_key)
+        .expect("[module_subtitle] first Appearance card must render");
     assert!(
         sub_host_banner_rect.origin.y + sub_host_banner_rect.size.y <= subtitle_rect.origin.y + 0.5,
         "[module_subtitle] subtitle must follow host PageTopBanner"
     );
     assert!(
-        subtitle_rect.origin.y + subtitle_rect.size.y <= sub_preview_rect.origin.y + 0.5,
+        subtitle_rect.origin.y + subtitle_rect.size.y <= sub_first_card_rect.origin.y + 0.5,
         "[module_subtitle] subtitle must precede first content block"
     );
     let sub_scroll_key = test_cfg
@@ -3973,7 +3981,7 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
         &[
             ("host_top_banner", HOST_TOP_BANNER_KEY),
             ("module_subtitle", subtitle_key),
-            ("preview_card", preview_card_key),
+            ("first_card", first_card_key),
         ],
         "module_subtitle",
     );

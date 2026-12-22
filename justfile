@@ -55,6 +55,17 @@ showcase *ARGS:
     @cargo build -p showcase
     @"{{CARGO_TARGET_DIR}}/debug/showcase" {{ARGS}}
 
+# 运行组件展台 Release 构建（可视验收与冷启动测速：跳过调试断言与默认校验层）
+# 示例：just showcase-release 或 just showcase-release -- --shot shot.png
+[windows]
+showcase-release *ARGS:
+    @bque run --observer -- cargo build --release -p showcase
+    @& "{{CARGO_TARGET_DIR}}/release/showcase.exe" {{ARGS}}
+[unix]
+showcase-release *ARGS:
+    @cargo build --release -p showcase
+    @"{{CARGO_TARGET_DIR}}/release/showcase" {{ARGS}}
+
 # 运行全链路演示程序
 # 示例：just gallery 或 just gallery -- --kpi
 [windows]

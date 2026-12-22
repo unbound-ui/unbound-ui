@@ -2235,14 +2235,13 @@ fn settings_sidebar_aligns_win11_40px_pitch_and_12px_symmetric_inset() {
         title_rect.origin.x,
         nav0.origin.x
     );
-    // 搜索框已移至内容区顶部居中（#2311），验证其位于侧栏右侧并在内容区水平居中。
-    let content_center_x = sidebar_rect.max().x + (1280.0 - sidebar_rect.max().x) * 0.5;
+    // 搜索框位于内容列顶部左对齐（#2589），验证其位于侧栏右侧且完整落在内容区视口内。
     assert!(
-        search_rect.origin.x > sidebar_rect.max().x
-            && (search_rect.center().x - content_center_x).abs() < 4.0,
-        "centered search bar (x={}, center={}) should sit centered inside content pane (center={content_center_x})",
+        search_rect.origin.x > sidebar_rect.max().x && search_rect.max().x <= 1280.0,
+        "search bar (x={}, max_x={}) should sit inside content pane to the right of sidebar (max_x={})",
         search_rect.origin.x,
-        search_rect.center().x
+        search_rect.max().x,
+        sidebar_rect.max().x
     );
     assert!(
         ((nav1.origin.y - nav0.origin.y) - 40.0).abs() < 1.0,

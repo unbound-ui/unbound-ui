@@ -1865,4 +1865,74 @@ mod overlay_review_regressions {
             );
         }
     }
+
+    struct WcoFallbackKeyApp {
+        blocks_unfocused_keys: bool,
+    }
+
+    impl Application for WcoFallbackKeyApp {
+        type State = Vec<AppKey>;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            Vec::new()
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Key {
+                key, pressed: true, ..
+            } = event
+            {
+                state.push(key);
+                return EventOutcome::new(DirtyFlags::PAINT).stop();
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let desc = WindowContentOverlayDesc::new(0x7100_0030)
+                .full_window()
+                .escape_dismissible(false)
+                .blocks_unfocused_keys(self.blocks_unfocused_keys);
+            let _ = ui.window_content_overlay(desc, |ov, _| {
+                ov.text_primary(0x7100_0031, "WCO Key Routing", 13.0, 400);
+            });
+        }
+    }
+
+    #[test]
+    fn window_content_overlay_allows_unfocused_app_fallback_keys_unless_explicitly_blocked() {
+        let mut rt = AppRuntime::new(
+            WcoFallbackKeyApp {
+                blocks_unfocused_keys: false,
+            },
+            Vec2::new(800.0, 600.0),
+        );
+        rt.frame(1.0 / 60.0);
+        let _ = rt.key(AppKey::Right, true, Modifiers::default());
+        let _ = rt.key(AppKey::Enter, true, Modifiers::default());
+        assert_eq!(
+            rt.state().as_slice(),
+            &[AppKey::Right, AppKey::Enter],
+            "WindowContentOverlay with blocks_unfocused_keys=false must not swallow Right/Enter AppFallback"
+        );
+
+        let mut blocked_rt = AppRuntime::new(
+            WcoFallbackKeyApp {
+                blocks_unfocused_keys: true,
+            },
+            Vec2::new(800.0, 600.0),
+        );
+        blocked_rt.frame(1.0 / 60.0);
+        let _ = blocked_rt.key(AppKey::Right, true, Modifiers::default());
+        let _ = blocked_rt.key(AppKey::Enter, true, Modifiers::default());
+        assert!(
+            blocked_rt.state().is_empty(),
+            "WindowContentOverlay with blocks_unfocused_keys=true must still block unfocused AppFallback"
+        );
+    }
 }

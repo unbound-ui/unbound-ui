@@ -18,8 +18,8 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
 
 use ash::vk;
 
@@ -96,24 +96,15 @@ impl CacheLoadOutcome {
     }
 }
 
-/// 返回编译期全部内嵌 SPIR-V 模块的聚合 SHA-256 指纹（进程内缓存计算一次）。
+include!(concat!(env!("OUT_DIR"), "/spirv_fingerprint.rs"));
+
+/// 返回编译期全部内嵌 SPIR-V 模块的聚合 SHA-256 指纹。
 ///
-/// 按固定顺序哈希每个着色器的名称长度、名称、SPIR-V 字节长度与字节内容，
+/// 由 `build.rs` 在构建期按固定顺序哈希每个着色器的名称长度、名称、SPIR-V 字节长度与字节内容，
 /// 覆盖 `shader::all()` 中的全部内嵌着色器。
 #[must_use]
-pub fn spirv_fingerprint() -> [u8; 32] {
-    static FINGERPRINT: OnceLock<[u8; 32]> = OnceLock::new();
-    *FINGERPRINT.get_or_init(|| {
-        let mut hasher = Sha256::new();
-        for module in crate::shader::all() {
-            let name_bytes = module.name.as_bytes();
-            hasher.update(&(name_bytes.len() as u64).to_le_bytes());
-            hasher.update(name_bytes);
-            hasher.update(&(module.spirv.len() as u64).to_le_bytes());
-            hasher.update(module.spirv);
-        }
-        hasher.finalize()
-    })
+pub const fn spirv_fingerprint() -> [u8; 32] {
+    SPIRV_SHA256
 }
 
 /// 解析框架中立的默认磁盘 `VkPipelineCache` 路径（命名空间仅限 `unbound-ui`）。
@@ -615,6 +606,19 @@ mod tests {
         let fp2 = spirv_fingerprint();
         assert_eq!(fp1, fp2);
         assert_ne!(fp1, [0u8; 32]);
+    }
+
+    #[test]
+    fn compile_time_spirv_fingerprint_matches_runtime_hash() {
+        let mut hasher = Sha256::new();
+        for module in crate::shader::all() {
+            let name_bytes = module.name.as_bytes();
+            hasher.update(&(name_bytes.len() as u64).to_le_bytes());
+            hasher.update(name_bytes);
+            hasher.update(&(module.spirv.len() as u64).to_le_bytes());
+            hasher.update(module.spirv);
+        }
+        assert_eq!(spirv_fingerprint(), hasher.finalize());
     }
 
     #[test]

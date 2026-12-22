@@ -4944,8 +4944,11 @@ fn settings_page_visible_single_wide_sidebar_and_backdrop_z_order() {
         .scene
         .primitives
         .iter()
-        .position(|p| p.fill_token_or_uv == u32::from(Token::NAV_CONTENT_BG.raw()))
-        .expect("scene must emit Token::NAV_CONTENT_BG backdrop primitive");
+        .position(|p| {
+            p.fill_token_or_uv == u32::from(Token::NAV_CONTENT_BG.raw())
+                || p.fill_token_or_uv == u32::from(Token::SURFACE.raw())
+        })
+        .expect("scene must emit Token::NAV_CONTENT_BG or Token::SURFACE backdrop primitive");
     let theme_span_start = rt
         .app()
         .node_spans()

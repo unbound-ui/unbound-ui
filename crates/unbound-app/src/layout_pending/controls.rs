@@ -652,6 +652,16 @@ impl<A: Application> AppRuntime<A> {
             ) {
                 overlay_dropdown_flip = Some(ov_flip);
                 out
+            } else if let Some(defaults) = self.ctx.widget_style_defaults() {
+                emit_with_style_defaults(
+                    widget.as_ref(),
+                    entry.key,
+                    rect,
+                    state,
+                    &store,
+                    &mut text_ctx,
+                    defaults,
+                )
             } else {
                 widget.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
             }
@@ -854,6 +864,12 @@ impl<A: Application> AppRuntime<A> {
         };
         let mut desc = desc.clone();
         desc.rect = rect;
+        if let Some(defaults) = self.ctx.widget_style_defaults() {
+            let slot = defaults.progress();
+            if !slot.is_empty() {
+                desc.style_patch = desc.style_patch.merge(slot);
+            }
+        }
         let output = apply_z_base(
             desc.emit_laid_out(entry.key, rect, state, pstate, &mut text_ctx),
             entry.z_base,
@@ -940,4 +956,102 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
     }
+}
+
+/// 将应用级 [`unbound_widgets::WidgetStyleDefaults`] 合并至首批 8 个核心控件描述符并执行发射。
+///
+/// 对 `ButtonDesc` 严格保持 4 级优先级：
+/// `local style_patch` > `tokens_override` > `defaults.button()` > Fluent 内置常量。
+fn emit_with_style_defaults(
+    widget: &dyn ErasedUiWidget,
+    key: u64,
+    rect: unbound_math::Rect,
+    state: ControlState,
+    store: &WidgetStateStore,
+    text_ctx: &mut unbound_widgets::TextCtx<'_>,
+    defaults: &unbound_widgets::WidgetStyleDefaults,
+) -> unbound_widgets::WidgetOutput {
+    if let Some(desc) = widget
+        .as_any()
+        .downcast_ref::<unbound_widgets::ButtonDesc>()
+    {
+        let slot = defaults.button();
+        if !slot.is_empty() {
+            let mut patched = desc.clone();
+            let effective_default = if desc.tokens_override.is_some() {
+                // `tokens_override` 处于第 2 优先级，高于全局默认表颜色槽位；仅回退几何度量。
+                unbound_widgets::StylePatch {
+                    radius: slot.radius,
+                    border_width: slot.border_width,
+                    padding_x: slot.padding_x,
+                    padding_y: slot.padding_y,
+                    height: slot.height,
+                    size: slot.size,
+                    ..unbound_widgets::StylePatch::EMPTY
+                }
+            } else {
+                slot
+            };
+            patched.style_patch = patched.style_patch.merge(effective_default);
+            return patched.emit_laid_out_erased(key, rect, state, store, text_ctx);
+        }
+    } else if let Some(desc) = widget
+        .as_any()
+        .downcast_ref::<unbound_widgets::CheckboxDesc>()
+    {
+        let slot = defaults.checkbox();
+        if !slot.is_empty() {
+            let mut patched = desc.clone();
+            patched.style_patch = patched.style_patch.merge(slot);
+            return patched.emit_laid_out_erased(key, rect, state, store, text_ctx);
+        }
+    } else if let Some(desc) = widget
+        .as_any()
+        .downcast_ref::<unbound_widgets::SwitchDesc>()
+    {
+        let slot = defaults.switch();
+        if !slot.is_empty() {
+            let mut patched = desc.clone();
+            patched.style_patch = patched.style_patch.merge(slot);
+            return patched.emit_laid_out_erased(key, rect, state, store, text_ctx);
+        }
+    } else if let Some(desc) = widget
+        .as_any()
+        .downcast_ref::<unbound_widgets::SegmentedDesc>()
+    {
+        let slot = defaults.segmented();
+        if !slot.is_empty() {
+            let mut patched = desc.clone();
+            patched.style_patch = patched.style_patch.merge(slot);
+            return patched.emit_laid_out_erased(key, rect, state, store, text_ctx);
+        }
+    } else if let Some(desc) = widget
+        .as_any()
+        .downcast_ref::<unbound_widgets::ProgressDesc>()
+    {
+        let slot = defaults.progress();
+        if !slot.is_empty() {
+            let mut patched = desc.clone();
+            patched.style_patch = patched.style_patch.merge(slot);
+            return patched.emit_laid_out_erased(key, rect, state, store, text_ctx);
+        }
+    } else if let Some(desc) = widget.as_any().downcast_ref::<unbound_widgets::CardDesc>() {
+        let slot = defaults.card();
+        if !slot.is_empty() {
+            let mut patched = desc.clone();
+            patched.style_patch = patched.style_patch.merge(slot);
+            return patched.emit_laid_out_erased(key, rect, state, store, text_ctx);
+        }
+    } else if let Some(desc) = widget
+        .as_any()
+        .downcast_ref::<unbound_widgets::TextInputDesc>()
+    {
+        let slot = defaults.text_input();
+        if !slot.is_empty() {
+            let mut patched = desc.clone();
+            patched.style_patch = patched.style_patch.merge(slot);
+            return patched.emit_laid_out_erased(key, rect, state, store, text_ctx);
+        }
+    }
+    widget.emit_laid_out_erased(key, rect, state, store, text_ctx)
 }

@@ -8,7 +8,7 @@ use unbound_asset::{AssetId, AtlasPageId};
 use unbound_gpu::atlas::AtlasSet;
 use unbound_gpu::data::PassLayer;
 use unbound_gpu::debug::{is_device_lost, recover_with};
-use unbound_gpu::device::{Gpu, GpuConfig, detect_rtss_vulkan_layer_loaded};
+use unbound_gpu::device::{Gpu, detect_rtss_vulkan_layer_loaded};
 use unbound_gpu::surface::{AcquireOutcome, Surface, Swapchain};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
 use unbound_gpu::{Camera, Renderer, SceneUpload};
@@ -942,6 +942,20 @@ impl<A: Application> WindowedRunner<A> {
         Self::with_tray_backend(app, config, unbound_platform::default_tray_backend())
     }
 
+    /// 在运行器启动阶段注入成对的应用级自定义调色板。
+    ///
+    /// 若应用已在 `init()` 中显式调用 `ctx.set_custom_palettes(...)`，则保留应用自身选择；
+    /// 否则注入此处提供的自定义调色板并立即重建主题驱动器。
+    #[must_use]
+    pub fn with_custom_palettes(mut self, palettes: unbound_theme::CustomPaletteSet) -> Self {
+        if self.runtime.context().custom_palettes().is_none() {
+            self.runtime.context_mut().set_custom_palettes(palettes);
+            let ctx = self.runtime.context();
+            self.theme_driver = ThemeTransitionDriver::new(ctx.resolve_theme_set(), ctx.theme);
+        }
+        self
+    }
+
     /// 使用指定托管托盘后端为 `app` 创建窗口运行器（便于无头测试在 `init` 前注入 `MockTrayBackend`）。
     pub fn with_tray_backend(
         app: A,
@@ -1201,6 +1215,21 @@ impl<A: Application> WindowedRunner<A> {
     #[must_use]
     pub fn with_preloaded_font_db(mut self, handle: std::thread::JoinHandle<()>) -> Self {
         self.preloaded_font_db = Some(handle);
+        self
+    }
+
+    /// 一次性接管 [`crate::startup_warmup::WindowedStartupWarmup`] 中的全部预热句柄与策略结果。
+    #[must_use]
+    pub fn with_startup_warmup(
+        mut self,
+        warmup: crate::startup_warmup::WindowedStartupWarmup,
+    ) -> Self {
+        self.win32_dcomp_window_enabled = warmup.win32_dcomp_window_enabled;
+        self.startup_trace = warmup.startup_trace;
+        self.deferred_show_on_first_frame = warmup.deferred_show;
+        self.preloaded_gpu = warmup.preloaded_gpu;
+        self.preloaded_gpu_ready = warmup.preloaded_gpu_ready;
+        self.preloaded_font_db = warmup.preloaded_font_db;
         self
     }
 
@@ -1551,13 +1580,21 @@ impl<A: Application> WindowedRunner<A> {
     /// 纯白：图元确实绘制了，但颜色全透明。showcase 自行上传 LUT，通用运行器
     /// 必须为每个示例做同样的事，并在设备重建后重新上传。
     fn sync_theme(&mut self, window: &NativeWindow) -> bool {
-        let (key, sys_accent, transition_cfg) = {
+        let (key, sys_accent, transition_cfg, custom_sync) = {
             let ctx = self.runtime.context();
             let sys_accent = ctx.resolved_system_accent();
+            let custom_sync = ctx.custom_palettes().map(|_| {
+                let sync_id = crate::theme_driver::make_custom_palette_sync_id(
+                    ctx.custom_palette_revision(),
+                    ctx.theme,
+                );
+                (sync_id, ctx.active_palette())
+            });
             (
                 make_theme_snapshot_key(ctx.theme, ctx.preset, ctx.accent, sys_accent),
                 sys_accent,
                 ctx.theme_transition,
+                custom_sync,
             )
         };
         if self.renderer.is_none() {
@@ -1567,13 +1604,24 @@ impl<A: Application> WindowedRunner<A> {
         let _ = self
             .theme_driver
             .sync_outline_settings(self.runtime.context().outline_settings());
-        let outcome = self.theme_driver.sync_preset(
-            key,
-            sys_accent,
-            transition_cfg,
-            policy,
-            self.renderer.as_mut(),
-        );
+        let outcome = if let Some((sync_id, palette)) = custom_sync {
+            self.theme_driver.sync_palette(
+                sync_id,
+                &palette,
+                transition_cfg,
+                policy,
+                false,
+                self.renderer.as_mut(),
+            )
+        } else {
+            self.theme_driver.sync_preset(
+                key,
+                sys_accent,
+                transition_cfg,
+                policy,
+                self.renderer.as_mut(),
+            )
+        };
         self.runtime.context_mut().theme_transition_remaining_secs = outcome.remaining_secs;
         if outcome.lut_updated {
             // 切换主题或强调色只改变 4 KiB LUT：既不重排也不重传图元，
@@ -1631,16 +1679,33 @@ impl<A: Application> WindowedRunner<A> {
         let _ = self
             .theme_driver
             .sync_outline_settings(self.runtime.context().outline_settings());
-        let (key, sys_accent) = {
+        let (key, sys_accent, transition_cfg, custom_sync) = {
             let ctx = self.runtime.context();
             let sys_accent = ctx.resolved_system_accent();
+            let custom_sync = ctx.custom_palettes().map(|_| {
+                let sync_id = crate::theme_driver::make_custom_palette_sync_id(
+                    ctx.custom_palette_revision(),
+                    ctx.theme,
+                );
+                (sync_id, ctx.active_palette())
+            });
             (
                 make_theme_snapshot_key(ctx.theme, ctx.preset, ctx.accent, sys_accent),
                 sys_accent,
+                ctx.theme_transition,
+                custom_sync,
             )
         };
-        self.theme_driver
-            .sync_preset_without_renderer(key, sys_accent)
+        if let Some((sync_id, palette)) = custom_sync {
+            let policy = self.runtime.motion_policy();
+            let now = self.theme_driver.elapsed_secs();
+            self.theme_driver
+                .sync_palette_at(sync_id, &palette, transition_cfg, now, policy, true)
+                .lut_updated
+        } else {
+            self.theme_driver
+                .sync_preset_without_renderer(key, sys_accent)
+        }
     }
 
     /// 若自绘托盘菜单当前处于打开态且主程序主题或表面材质上下文发生变化，则同步主题并触发重绘。
@@ -3748,20 +3813,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     return;
                 }
             };
-            let config = GpuConfig {
-                app_name: "Unbound App".to_string(),
-                instance_extensions,
-                device_extensions: vec![
-                    "VK_KHR_swapchain".to_string(),
-                    "VK_EXT_swapchain_maintenance1".to_string(),
-                    "VK_KHR_present_mode_fifo_latest_ready".to_string(),
-                    "VK_EXT_present_mode_fifo_latest_ready".to_string(),
-                    "VK_KHR_present_wait".to_string(),
-                    "VK_KHR_dynamic_rendering".to_string(),
-                    "VK_KHR_synchronization2".to_string(),
-                ],
-                ..Default::default()
-            };
+            let mut config =
+                crate::startup_warmup::default_windowed_gpu_config("Unbound App", None);
+            config.instance_extensions = instance_extensions;
             match Gpu::new(config) {
                 Ok(gpu) => gpu,
                 Err(error) => {
@@ -5659,62 +5713,10 @@ impl<A: Application> Drop for WindowedRunner<A> {
 /// 单行窗口化应用入口函数（无头模式下自动分流至无头宿主，ADR-0082）。
 fn prepare_windowed_startup<A: Application>(
     mut config: WindowConfig,
-    mut runner: WindowedRunner<A>,
+    runner: WindowedRunner<A>,
 ) -> (WindowConfig, WindowedRunner<A>) {
-    let mut startup_trace = crate::startup_trace::StartupTrace::from_env_and_args();
-    startup_trace.mark(crate::startup_trace::StartupMilestone::MainEntry);
-    let preloaded_font_db = Some(std::thread::spawn(|| {
-        let _ = unbound_text::global_shared_font_db();
-    }));
-    #[cfg(windows)]
-    let preloaded_gpu = Some(std::thread::spawn(|| {
-        let gpu_config = GpuConfig {
-            app_name: "Unbound App".to_string(),
-            instance_extensions: vec![
-                "VK_KHR_surface".to_string(),
-                "VK_KHR_win32_surface".to_string(),
-            ],
-            device_extensions: vec![
-                "VK_KHR_swapchain".to_string(),
-                "VK_EXT_swapchain_maintenance1".to_string(),
-                "VK_KHR_present_mode_fifo_latest_ready".to_string(),
-                "VK_EXT_present_mode_fifo_latest_ready".to_string(),
-                "VK_KHR_present_wait".to_string(),
-                "VK_KHR_dynamic_rendering".to_string(),
-                "VK_KHR_synchronization2".to_string(),
-            ],
-            ..Default::default()
-        };
-        Gpu::new(gpu_config)
-    }));
-    #[cfg(not(windows))]
-    let preloaded_gpu = None;
-
-    let deferred_show = config.visible;
-    if deferred_show {
-        config.visible = false;
-    }
-    // 仅在确认硬件 Win32DComp 能力且为普通顶层窗时启用 WS_EX_NOREDIRECTIONBITMAP；
-    // 软光栅（Lavapipe）或非 Windows 路径一律禁用。
-    #[cfg(windows)]
-    let preloaded_gpu_ready = crate::win32_dcomp_bridge::resolve_preloaded_gpu_for_window_config(
-        preloaded_gpu,
-        &mut config,
-    );
-    #[cfg(windows)]
-    let preloaded_gpu = None;
-    #[cfg(not(windows))]
-    let preloaded_gpu_ready = {
-        crate::win32_dcomp_bridge::apply_win32_no_redirection_bitmap_policy(&mut config, false);
-        None
-    };
-    runner.win32_dcomp_window_enabled = config.win32_no_redirection_bitmap;
-    runner.startup_trace = startup_trace;
-    runner.deferred_show_on_first_frame = deferred_show;
-    runner.preloaded_gpu = preloaded_gpu;
-    runner.preloaded_gpu_ready = preloaded_gpu_ready;
-    runner.preloaded_font_db = preloaded_font_db;
-    (config, runner)
+    let warmup = crate::startup_warmup::prepare_startup_warmup(&mut config, "Unbound App", None);
+    (config, runner.with_startup_warmup(warmup))
 }
 
 pub fn run_windowed<A: Application + 'static>(
