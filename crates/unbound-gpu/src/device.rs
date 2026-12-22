@@ -908,11 +908,30 @@ pub struct GpuConfig {
     pub pipeline_cache_path: Option<std::path::PathBuf>,
 }
 
+/// 解析 `UNBOUND_VK_VALIDATION` 环境变量覆盖值。
+///
+/// 忽略首尾空白与 ASCII 大小写：`1`/`true`/`yes`/`on` 返回 `true`，
+/// `0`/`false`/`no`/`off` 返回 `false`，未设置或无法识别的值回退至 `default`。
+#[must_use]
+pub(crate) fn parse_vk_validation_override(val: Option<&str>, default: bool) -> bool {
+    let Some(raw) = val else {
+        return default;
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => true,
+        "0" | "false" | "no" | "off" => false,
+        _ => default,
+    }
+}
+
 impl Default for GpuConfig {
     fn default() -> Self {
         Self {
             app_name: "unbound-ui".into(),
-            validation: cfg!(debug_assertions),
+            validation: parse_vk_validation_override(
+                std::env::var("UNBOUND_VK_VALIDATION").ok().as_deref(),
+                cfg!(debug_assertions),
+            ),
             instance_extensions: Vec::new(),
             device_extensions: Vec::new(),
             frames_in_flight: 2,
@@ -4705,5 +4724,33 @@ mod tests {
         );
         assert!(!ran_abandoned);
         assert!(abandoned_steps.borrow().is_empty());
+    }
+
+    #[test]
+    fn parse_vk_validation_override_handles_all_branches() {
+        // 未设置、空白或无效值回退 default。
+        for raw in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("maybe"),
+            Some("2"),
+            Some("enabled"),
+        ] {
+            assert!(parse_vk_validation_override(raw, true));
+            assert!(!parse_vk_validation_override(raw, false));
+        }
+
+        // 显式关闭（忽略首尾空白与大小写）。
+        for raw in ["0", "false", "FALSE", "no", "No", "off", "OFF", "  0  "] {
+            assert!(!parse_vk_validation_override(Some(raw), true));
+            assert!(!parse_vk_validation_override(Some(raw), false));
+        }
+
+        // 显式开启（忽略首尾空白与大小写）。
+        for raw in ["1", "true", "TRUE", "yes", "Yes", "on", "ON", "  1  "] {
+            assert!(parse_vk_validation_override(Some(raw), false));
+            assert!(parse_vk_validation_override(Some(raw), true));
+        }
     }
 }

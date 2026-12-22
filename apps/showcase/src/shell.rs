@@ -404,6 +404,8 @@ pub struct GalleryApp {
     pub(crate) install_artifacts_clock: std::time::Instant,
     /// 是否由 CLI `--install-artifacts-preview` 锁定模拟预览态（防止启动探针覆写预置草稿）。
     pub(crate) install_artifacts_preview_locked: bool,
+    /// 是否已执行过一次 `TextRenderPageState::try_restore()` 惰性恢复。
+    text_render_restored: bool,
     /// 由点击、导航或无障碍动作引发的焦点请求。
     ///
     /// 运行时拥有焦点管理器，因此外壳仅记录请求并在归约后交出。
@@ -557,14 +559,15 @@ impl GalleryApp {
             &mut content_scope_store,
         );
         // 10 个控件分类默认折叠，首屏导航树保持简洁直观（ADR 0036）。
-        let nav_layout = init_nav_desc.compute_layout(&nav_view);
+        // 跳过构造期冗余 `compute_layout`，首帧 `rebuild_inner` 会按真实视口完整求解并回写。
+        let nav_layout = NavigationViewLayout::default();
         let tree = ShellTree::new();
         let layout = ShellLayout {
             viewport: Rect::ZERO,
             top_bar: Rect::ZERO,
             nav: Rect::ZERO,
             content: Rect::ZERO,
-            nav_width: nav_layout.pane_rect.width(),
+            nav_width: 0.0,
             nav_toggle: Rect::ZERO,
             search: Rect::ZERO,
             lang: Rect::ZERO,
@@ -654,6 +657,7 @@ impl GalleryApp {
             install_artifacts_revision,
             install_artifacts_clock: std::time::Instant::now(),
             install_artifacts_preview_locked: false,
+            text_render_restored: false,
             pending_focus: None,
             pending_blur: false,
             menu: unbound_widgets::context_menu::ContextMenuState::default(),
@@ -1824,7 +1828,23 @@ impl GalleryApp {
         }
     }
 
+    /// 惰性从磁盘恢复 `TextRender` 页持久化状态（仅在启动页或首次切入该页时执行一次读盘）。
+    pub fn ensure_text_render_restored(&mut self) {
+        if self.text_render_restored {
+            return;
+        }
+        self.text_render_restored = true;
+        if let Some(restored) = crate::pages::text_render::TextRenderPageState::try_restore() {
+            let report = self.state.text_render.report.clone();
+            self.state.text_render = restored;
+            self.state.text_render.report = report;
+        }
+    }
+
     fn navigate_internal(&mut self, page: PageId, nav_item_id: u64) {
+        if page == PageId::TextRender {
+            self.ensure_text_render_restored();
+        }
         self.state.navigate(page);
         self.nav_view.selected_item_id = Some(nav_item_id);
         self.sync_settings_nav_pane_collapse(self.layout.viewport);
@@ -2322,6 +2342,9 @@ impl GalleryApp {
         let page_transition_transform = self.content_host.transition().current_transform();
         let mut search_desc = self.search_box_desc();
         search_desc.rect = layout.search;
+        if self.state.active_page == PageId::TextRender {
+            self.ensure_text_render_restored();
+        }
         let GalleryApp {
             scene,
             surface_context,
@@ -2543,12 +2566,12 @@ impl GalleryApp {
         // 此处直接覆写会丢失帧动画 tick 之前做出的所有绘制变更。
         //
         //
-        let diff = diff_scenes(&previous, scene);
         if self.external_diff {
             // 宿主运行时自行对帧做 diff；丢弃外壳原本为自身上传器累积的切片。
             //
             self.dirty_ranges.clear();
         } else {
+            let diff = diff_scenes(&previous, scene);
             let bumps_generation = diff.bumps_generation();
             match diff {
                 // 无任何变化：本帧早期重建仍待处理的切片必须保留。

@@ -108,6 +108,7 @@ type CompletionHook = Box<dyn FnOnce() + Send + 'static>;
 
 struct SharedFontSnapshot {
     db: fontdb::Database,
+    available_families: Arc<FxHashSet<String>>,
     core_loaded_paths: Vec<PathBuf>,
     total_face_count: usize,
 }
@@ -162,6 +163,7 @@ impl SharedFontDb {
         let (db, core_loaded_paths) = load_core_ui_fonts();
         let core_duration_us = duration_to_u64_us(started.elapsed());
         let core_face_count = db.faces().count();
+        let available_families = Arc::new(collect_available_families(&db));
         Self {
             locale: detect_system_locale(),
             state: AtomicU8::new(STATE_CORE_ONLY),
@@ -173,6 +175,7 @@ impl SharedFontDb {
             core_face_count: AtomicUsize::new(core_face_count),
             snapshot: RwLock::new(SharedFontSnapshot {
                 db,
+                available_families,
                 core_loaded_paths,
                 total_face_count: core_face_count,
             }),
@@ -196,6 +199,7 @@ impl SharedFontDb {
     ) -> Self {
         configure_default_families(&mut core_db);
         let core_face_count = core_db.faces().count();
+        let available_families = Arc::new(collect_available_families(&core_db));
         Self {
             locale: locale.into(),
             state: AtomicU8::new(STATE_CORE_ONLY),
@@ -207,6 +211,7 @@ impl SharedFontDb {
             core_face_count: AtomicUsize::new(core_face_count),
             snapshot: RwLock::new(SharedFontSnapshot {
                 db: core_db,
+                available_families,
                 core_loaded_paths,
                 total_face_count: core_face_count,
             }),
@@ -273,6 +278,23 @@ impl SharedFontDb {
         let epoch = self.epoch.load(Ordering::Acquire);
         (
             FontSystem::new_with_locale_and_db(self.locale.clone(), db),
+            epoch,
+        )
+    }
+
+    /// 从当前共享快照快速克隆一份 `FontSystem`、不可变字体族集合快照与代际号。
+    ///
+    /// `available_families` 仅执行 `O(1)` 的 [`Arc::clone`]，避免各 `TextEngine` 重复遍历字体面。
+    #[must_use]
+    pub fn clone_font_system_with_families(&self) -> (FontSystem, Arc<FxHashSet<String>>, u64) {
+        let (db, available_families) = {
+            let guard = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
+            (guard.db.clone(), Arc::clone(&guard.available_families))
+        };
+        let epoch = self.epoch.load(Ordering::Acquire);
+        (
+            FontSystem::new_with_locale_and_db(self.locale.clone(), db),
+            available_families,
             epoch,
         )
     }
@@ -373,6 +395,7 @@ impl SharedFontDb {
         (self.full_loader)(&mut merged_db, &core_paths);
         configure_default_families(&mut merged_db);
         let total_faces = merged_db.faces().count();
+        let available_families = Arc::new(collect_available_families(&merged_db));
 
         // 3. 短暂持有写锁原子替换快照，立即释放锁。
         {
@@ -381,6 +404,7 @@ impl SharedFontDb {
                 .write()
                 .unwrap_or_else(PoisonError::into_inner);
             guard.db = merged_db;
+            guard.available_families = available_families;
             guard.total_face_count = total_faces;
         }
 
@@ -464,6 +488,17 @@ fn detect_system_locale() -> String {
         }
     }
     "en-US".to_owned()
+}
+
+/// 从字体库收集所有已登记的字体族名称集合，用于 `O(1)` 可用性查询与跨引擎共享。
+pub(crate) fn collect_available_families(db: &fontdb::Database) -> FxHashSet<String> {
+    let mut families = FxHashSet::default();
+    for face in db.faces() {
+        for (name, _) in &face.families {
+            families.insert(name.clone());
+        }
+    }
+    families
 }
 
 /// 按当前平台配置 `fontdb::Database` 的默认无衬线与等宽字体族。

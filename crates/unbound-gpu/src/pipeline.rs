@@ -414,6 +414,16 @@ struct Tier0GraphicsPipelines {
     opaque_core: vk::Pipeline,
 }
 
+/// Tier 1 图形管线独立懒编译槽位位掩码（加色混合 / 边缘擦除 / 后景成对合成 / sRGB 预乘解析）。
+pub(crate) const TIER1_SLOT_UBER_ADDITIVE: u8 = 1 << 0;
+pub(crate) const TIER1_SLOT_UBER_ALPHA_ERASE: u8 = 1 << 1;
+pub(crate) const TIER1_SLOT_BACKDROP_PAIR: u8 = 1 << 2;
+pub(crate) const TIER1_SLOT_SRGB_PREMUL_RESOLVE: u8 = 1 << 3;
+pub(crate) const TIER1_SLOT_ALL: u8 = TIER1_SLOT_UBER_ADDITIVE
+    | TIER1_SLOT_UBER_ALPHA_ERASE
+    | TIER1_SLOT_BACKDROP_PAIR
+    | TIER1_SLOT_SRGB_PREMUL_RESOLVE;
+
 /// 按需懒编译的 Tier 1 图形管线集合（非首帧混合模式与后景双 Pass 合成）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Tier1GraphicsPipelines {
@@ -422,6 +432,58 @@ struct Tier1GraphicsPipelines {
     backdrop_erase: vk::Pipeline,
     backdrop: vk::Pipeline,
     srgb_premul_resolve: vk::Pipeline,
+}
+
+impl Tier1GraphicsPipelines {
+    const fn empty() -> Self {
+        Self {
+            uber_additive: vk::Pipeline::null(),
+            uber_alpha_erase: vk::Pipeline::null(),
+            backdrop_erase: vk::Pipeline::null(),
+            backdrop: vk::Pipeline::null(),
+            srgb_premul_resolve: vk::Pipeline::null(),
+        }
+    }
+
+    /// 返回已完成编译且句柄非空的槽位位掩码。
+    fn compiled_mask(self) -> u8 {
+        let mut mask = 0u8;
+        if self.uber_additive != vk::Pipeline::null() {
+            mask |= TIER1_SLOT_UBER_ADDITIVE;
+        }
+        if self.uber_alpha_erase != vk::Pipeline::null() {
+            mask |= TIER1_SLOT_UBER_ALPHA_ERASE;
+        }
+        if self.backdrop_erase != vk::Pipeline::null() && self.backdrop != vk::Pipeline::null() {
+            mask |= TIER1_SLOT_BACKDROP_PAIR;
+        }
+        if self.srgb_premul_resolve != vk::Pipeline::null() {
+            mask |= TIER1_SLOT_SRGB_PREMUL_RESOLVE;
+        }
+        mask
+    }
+
+    /// 计算请求掩码中尚未编译的缺失槽位掩码。
+    fn missing_mask(self, requested: u8) -> u8 {
+        requested & !self.compiled_mask()
+    }
+
+    /// 将新构建的槽位句柄按掩码合并进当前记录。
+    fn merge_from(&mut self, built: Self, mask: u8) {
+        if mask & TIER1_SLOT_UBER_ADDITIVE != 0 {
+            self.uber_additive = built.uber_additive;
+        }
+        if mask & TIER1_SLOT_UBER_ALPHA_ERASE != 0 {
+            self.uber_alpha_erase = built.uber_alpha_erase;
+        }
+        if mask & TIER1_SLOT_BACKDROP_PAIR != 0 {
+            self.backdrop_erase = built.backdrop_erase;
+            self.backdrop = built.backdrop;
+        }
+        if mask & TIER1_SLOT_SRGB_PREMUL_RESOLVE != 0 {
+            self.srgb_premul_resolve = built.srgb_premul_resolve;
+        }
+    }
 }
 
 /// 供按格式懒构建图形管线变体复用的 6 个图形着色器模块。
@@ -648,25 +710,26 @@ impl Tier1PipelineRegistry {
         guard.by_format.get(&(format, has_glyph_weight)).copied()
     }
 
-    fn ensure_tier1_graphics(
+    fn ensure_tier1_graphics_slots(
         &self,
         gpu: &Gpu,
         format: vk::Format,
         has_glyph_weight: bool,
+        slot_mask: u8,
     ) -> Result<Tier1GraphicsPipelines, GpuError> {
         let mut guard = self.graphics.lock().unwrap_or_else(|e| e.into_inner());
         if guard.destroyed {
-            return Ok(Tier1GraphicsPipelines {
-                uber_additive: vk::Pipeline::null(),
-                uber_alpha_erase: vk::Pipeline::null(),
-                backdrop_erase: vk::Pipeline::null(),
-                backdrop: vk::Pipeline::null(),
-                srgb_premul_resolve: vk::Pipeline::null(),
-            });
+            return Ok(Tier1GraphicsPipelines::empty());
         }
         let key = (format, has_glyph_weight);
-        if let Some(&cached) = guard.by_format.get(&key) {
-            return Ok(cached);
+        let mut current = guard
+            .by_format
+            .get(&key)
+            .copied()
+            .unwrap_or_else(Tier1GraphicsPipelines::empty);
+        let missing = current.missing_mask(slot_mask);
+        if missing == 0 {
+            return Ok(current);
         }
         // SAFETY: 布局、着色器模块与管线缓存均存活，且持锁期间未销毁。
         let built = unsafe {
@@ -678,12 +741,23 @@ impl Tier1PipelineRegistry {
                 &self.graphics_shaders,
                 format,
                 has_glyph_weight,
+                missing,
             )?
         };
-        guard.by_format.insert(key, built);
+        current.merge_from(built, missing);
+        guard.by_format.insert(key, current);
         self.compile_count
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        Ok(built)
+        Ok(current)
+    }
+
+    fn ensure_tier1_graphics(
+        &self,
+        gpu: &Gpu,
+        format: vk::Format,
+        has_glyph_weight: bool,
+    ) -> Result<Tier1GraphicsPipelines, GpuError> {
+        self.ensure_tier1_graphics_slots(gpu, format, has_glyph_weight, TIER1_SLOT_ALL)
     }
 
     fn warmup_all(&self, gpu: &Gpu, color_format: vk::Format) -> Result<(), GpuError> {
@@ -1843,20 +1917,21 @@ impl Pipelines {
         self.ensure_tier1_graphics_for_target(gpu, format, false)
     }
 
-    /// 按颜色附件格式与 MRT 字形权重状态确保完整图形管线（Tier 0 + Tier 1）均已编译。
+    /// 按颜色附件格式、MRT 字形权重状态与槽位掩码懒编译指定的 Tier 1 图形管线。
     ///
     /// # Errors
     /// 透传 Vulkan 管线编译错误。
-    pub(crate) fn ensure_tier1_graphics_for_target(
+    pub(crate) fn ensure_tier1_graphics_slots_for_target(
         &mut self,
         gpu: &Gpu,
         format: vk::Format,
         has_glyph_weight: bool,
+        slot_mask: u8,
     ) -> Result<GraphicsPipelineSet, GpuError> {
         let mut set = self.graphics_tier0_for_target(gpu, format, has_glyph_weight)?;
-        let tier1 = self
-            .tier1
-            .ensure_tier1_graphics(gpu, format, has_glyph_weight)?;
+        let tier1 =
+            self.tier1
+                .ensure_tier1_graphics_slots(gpu, format, has_glyph_weight, slot_mask)?;
         set.uber_additive = tier1.uber_additive;
         set.uber_alpha_erase = tier1.uber_alpha_erase;
         set.backdrop_erase = tier1.backdrop_erase;
@@ -1870,6 +1945,41 @@ impl Pipelines {
             self.srgb_premul_resolve = tier1.srgb_premul_resolve;
         }
         Ok(set)
+    }
+
+    /// 仅确保指定目标的 `srgb_premul_resolve` Tier 1 图形管线已编译并返回其句柄。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 管线编译错误。
+    pub(crate) fn ensure_srgb_premul_resolve_for_target(
+        &mut self,
+        gpu: &Gpu,
+        format: vk::Format,
+        has_glyph_weight: bool,
+    ) -> Result<vk::Pipeline, GpuError> {
+        let tier1 = self.tier1.ensure_tier1_graphics_slots(
+            gpu,
+            format,
+            has_glyph_weight,
+            TIER1_SLOT_SRGB_PREMUL_RESOLVE,
+        )?;
+        if !has_glyph_weight && format == self.format_cache.default_format() {
+            self.srgb_premul_resolve = tier1.srgb_premul_resolve;
+        }
+        Ok(tier1.srgb_premul_resolve)
+    }
+
+    /// 按颜色附件格式与 MRT 字形权重状态确保完整图形管线（Tier 0 + Tier 1）均已编译。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 管线编译错误。
+    pub(crate) fn ensure_tier1_graphics_for_target(
+        &mut self,
+        gpu: &Gpu,
+        format: vk::Format,
+        has_glyph_weight: bool,
+    ) -> Result<GraphicsPipelineSet, GpuError> {
+        self.ensure_tier1_graphics_slots_for_target(gpu, format, has_glyph_weight, TIER1_SLOT_ALL)
     }
 
     /// 返回指定颜色附件格式对应的完整 6 条图形管线集合（Tier 0 + Tier 1）。
@@ -1949,10 +2059,12 @@ impl Pipelines {
             .is_some()
     }
 
-    /// 返回指定格式的 Tier 1 图形管线组是否已编译。
+    /// 返回指定格式的 Tier 1 图形管线组是否已全部编译。
     #[must_use]
     pub fn is_tier1_graphics_compiled(&self, format: vk::Format) -> bool {
-        self.tier1.get_tier1_graphics(format, false).is_some()
+        self.tier1
+            .get_tier1_graphics(format, false)
+            .is_some_and(|t| t.missing_mask(TIER1_SLOT_ALL) == 0)
     }
 
     /// 返回累计执行的 Tier 1 管线组实际编译次数（用于并发去重测试断言）。
@@ -2456,7 +2568,11 @@ unsafe fn build_tier0_graphics_pipelines(
     })
 }
 
-/// 针对指定颜色附件格式，单次批量构建 4 条 Tier 1 图形管线（加色混合、边缘擦除与两 Pass 后景合成）。
+/// 针对指定颜色附件格式，按 `slot_mask` 单次批量构建缺失的 Tier 1 图形管线槽位。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tier 1 pipeline builder passes shader modules, layouts, format, and slot mask explicitly"
+)]
 unsafe fn build_tier1_graphics_pipelines(
     device: &ash::Device,
     cache: vk::PipelineCache,
@@ -2465,7 +2581,11 @@ unsafe fn build_tier1_graphics_pipelines(
     shaders: &GraphicsShaderModules,
     color_format: vk::Format,
     has_glyph_weight: bool,
+    slot_mask: u8,
 ) -> Result<Tier1GraphicsPipelines, GpuError> {
+    if slot_mask & TIER1_SLOT_ALL == 0 {
+        return Ok(Tier1GraphicsPipelines::empty());
+    }
     let uber_stages = [
         vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::VERTEX)
@@ -2637,82 +2757,122 @@ unsafe fn build_tier1_graphics_pipelines(
             .name(c"main"),
     ];
 
+    let mut create_infos = Vec::with_capacity(5);
+    let idx_additive = if slot_mask & TIER1_SLOT_UBER_ADDITIVE != 0 {
+        let idx = create_infos.len();
+        create_infos.push(
+            vk::GraphicsPipelineCreateInfo::default()
+                .stages(&uber_stages)
+                .vertex_input_state(&vertex_input)
+                .input_assembly_state(&strip_assembly)
+                .viewport_state(&viewport_state)
+                .rasterization_state(&raster)
+                .multisample_state(&multisample)
+                .depth_stencil_state(&depth_test_no_write)
+                .color_blend_state(&color_blend_additive)
+                .dynamic_state(&dynamic)
+                .layout(graphics_layout)
+                .push_next(&mut additive_rendering),
+        );
+        Some(idx)
+    } else {
+        None
+    };
+    let idx_alpha_erase = if slot_mask & TIER1_SLOT_UBER_ALPHA_ERASE != 0 {
+        let idx = create_infos.len();
+        create_infos.push(
+            vk::GraphicsPipelineCreateInfo::default()
+                .stages(&uber_stages)
+                .vertex_input_state(&vertex_input)
+                .input_assembly_state(&strip_assembly)
+                .viewport_state(&viewport_state)
+                .rasterization_state(&raster)
+                .multisample_state(&multisample)
+                .depth_stencil_state(&depth_test_no_write)
+                .color_blend_state(&color_blend_alpha_erase)
+                .dynamic_state(&dynamic)
+                .layout(graphics_layout)
+                .push_next(&mut alpha_erase_rendering),
+        );
+        Some(idx)
+    } else {
+        None
+    };
+    let idx_backdrop_pair = if slot_mask & TIER1_SLOT_BACKDROP_PAIR != 0 {
+        let erase_idx = create_infos.len();
+        create_infos.push(
+            vk::GraphicsPipelineCreateInfo::default()
+                .stages(&backdrop_erase_stages)
+                .vertex_input_state(&vertex_input)
+                .input_assembly_state(&tri_assembly)
+                .viewport_state(&viewport_state)
+                .rasterization_state(&raster)
+                .multisample_state(&multisample)
+                .depth_stencil_state(&no_depth)
+                .color_blend_state(&color_blend_backdrop_erase)
+                .dynamic_state(&dynamic)
+                .layout(blur_layout)
+                .push_next(&mut backdrop_erase_rendering),
+        );
+        let composite_idx = create_infos.len();
+        create_infos.push(
+            vk::GraphicsPipelineCreateInfo::default()
+                .stages(&backdrop_composite_stages)
+                .vertex_input_state(&vertex_input)
+                .input_assembly_state(&tri_assembly)
+                .viewport_state(&viewport_state)
+                .rasterization_state(&raster)
+                .multisample_state(&multisample)
+                .depth_stencil_state(&no_depth)
+                .color_blend_state(&color_blend_backdrop_composite)
+                .dynamic_state(&dynamic)
+                .layout(blur_layout)
+                .push_next(&mut backdrop_composite_rendering),
+        );
+        Some((erase_idx, composite_idx))
+    } else {
+        None
+    };
+    let idx_srgb_premul_resolve = if slot_mask & TIER1_SLOT_SRGB_PREMUL_RESOLVE != 0 {
+        let idx = create_infos.len();
+        create_infos.push(
+            vk::GraphicsPipelineCreateInfo::default()
+                .stages(&srgb_premul_resolve_stages)
+                .vertex_input_state(&vertex_input)
+                .input_assembly_state(&tri_assembly)
+                .viewport_state(&viewport_state)
+                .rasterization_state(&raster)
+                .multisample_state(&multisample)
+                .depth_stencil_state(&no_depth)
+                .color_blend_state(&color_blend_resolve)
+                .dynamic_state(&dynamic)
+                .layout(blur_layout)
+                .push_next(&mut srgb_premul_resolve_rendering),
+        );
+        Some(idx)
+    } else {
+        None
+    };
+
     let pipelines = device
-        .create_graphics_pipelines(
-            cache,
-            &[
-                vk::GraphicsPipelineCreateInfo::default()
-                    .stages(&uber_stages)
-                    .vertex_input_state(&vertex_input)
-                    .input_assembly_state(&strip_assembly)
-                    .viewport_state(&viewport_state)
-                    .rasterization_state(&raster)
-                    .multisample_state(&multisample)
-                    .depth_stencil_state(&depth_test_no_write)
-                    .color_blend_state(&color_blend_additive)
-                    .dynamic_state(&dynamic)
-                    .layout(graphics_layout)
-                    .push_next(&mut additive_rendering),
-                vk::GraphicsPipelineCreateInfo::default()
-                    .stages(&uber_stages)
-                    .vertex_input_state(&vertex_input)
-                    .input_assembly_state(&strip_assembly)
-                    .viewport_state(&viewport_state)
-                    .rasterization_state(&raster)
-                    .multisample_state(&multisample)
-                    .depth_stencil_state(&depth_test_no_write)
-                    .color_blend_state(&color_blend_alpha_erase)
-                    .dynamic_state(&dynamic)
-                    .layout(graphics_layout)
-                    .push_next(&mut alpha_erase_rendering),
-                vk::GraphicsPipelineCreateInfo::default()
-                    .stages(&backdrop_erase_stages)
-                    .vertex_input_state(&vertex_input)
-                    .input_assembly_state(&tri_assembly)
-                    .viewport_state(&viewport_state)
-                    .rasterization_state(&raster)
-                    .multisample_state(&multisample)
-                    .depth_stencil_state(&no_depth)
-                    .color_blend_state(&color_blend_backdrop_erase)
-                    .dynamic_state(&dynamic)
-                    .layout(blur_layout)
-                    .push_next(&mut backdrop_erase_rendering),
-                vk::GraphicsPipelineCreateInfo::default()
-                    .stages(&backdrop_composite_stages)
-                    .vertex_input_state(&vertex_input)
-                    .input_assembly_state(&tri_assembly)
-                    .viewport_state(&viewport_state)
-                    .rasterization_state(&raster)
-                    .multisample_state(&multisample)
-                    .depth_stencil_state(&no_depth)
-                    .color_blend_state(&color_blend_backdrop_composite)
-                    .dynamic_state(&dynamic)
-                    .layout(blur_layout)
-                    .push_next(&mut backdrop_composite_rendering),
-                vk::GraphicsPipelineCreateInfo::default()
-                    .stages(&srgb_premul_resolve_stages)
-                    .vertex_input_state(&vertex_input)
-                    .input_assembly_state(&tri_assembly)
-                    .viewport_state(&viewport_state)
-                    .rasterization_state(&raster)
-                    .multisample_state(&multisample)
-                    .depth_stencil_state(&no_depth)
-                    .color_blend_state(&color_blend_resolve)
-                    .dynamic_state(&dynamic)
-                    .layout(blur_layout)
-                    .push_next(&mut srgb_premul_resolve_rendering),
-            ],
-            None,
-        )
+        .create_graphics_pipelines(cache, &create_infos, None)
         .map_err(|(_, e)| GpuError::from(e))?;
 
-    Ok(Tier1GraphicsPipelines {
-        uber_additive: pipelines[0],
-        uber_alpha_erase: pipelines[1],
-        backdrop_erase: pipelines[2],
-        backdrop: pipelines[3],
-        srgb_premul_resolve: pipelines[4],
-    })
+    let mut out = Tier1GraphicsPipelines::empty();
+    if let Some(idx) = idx_additive {
+        out.uber_additive = pipelines[idx];
+    }
+    if let Some(idx) = idx_alpha_erase {
+        out.uber_alpha_erase = pipelines[idx];
+    }
+    if let Some((erase_idx, composite_idx)) = idx_backdrop_pair {
+        out.backdrop_erase = pipelines[erase_idx];
+        out.backdrop = pipelines[composite_idx];
+    }
+    if let Some(idx) = idx_srgb_premul_resolve {
+        out.srgb_premul_resolve = pipelines[idx];
+    }
+    Ok(out)
 }
 
 unsafe fn allocate_dummy_image(gpu: &Gpu, format: vk::Format) -> Result<DummyTexture, GpuError> {
@@ -3009,5 +3169,73 @@ mod tests {
             TextureAddressMode::MirroredRepeat.vk_address_mode(),
             vk::SamplerAddressMode::MIRRORED_REPEAT
         );
+    }
+
+    #[test]
+    fn tier1_graphics_slot_mask_tracks_independent_slots_and_backdrop_pair() {
+        use vk::Handle as _;
+
+        let mut slots = Tier1GraphicsPipelines::empty();
+        assert_eq!(slots.compiled_mask(), 0);
+        assert_eq!(slots.missing_mask(TIER1_SLOT_ALL), TIER1_SLOT_ALL);
+
+        // 单独编译 srgb_premul_resolve，不应影响其余槽位。
+        let resolve_built = Tier1GraphicsPipelines {
+            srgb_premul_resolve: vk::Pipeline::from_raw(5),
+            ..Tier1GraphicsPipelines::empty()
+        };
+        slots.merge_from(resolve_built, TIER1_SLOT_SRGB_PREMUL_RESOLVE);
+        assert_eq!(slots.compiled_mask(), TIER1_SLOT_SRGB_PREMUL_RESOLVE);
+        assert_eq!(slots.missing_mask(TIER1_SLOT_SRGB_PREMUL_RESOLVE), 0);
+        assert_eq!(
+            slots.missing_mask(TIER1_SLOT_BACKDROP_PAIR | TIER1_SLOT_SRGB_PREMUL_RESOLVE),
+            TIER1_SLOT_BACKDROP_PAIR
+        );
+        assert_eq!(slots.uber_additive, vk::Pipeline::null());
+        assert_eq!(slots.uber_alpha_erase, vk::Pipeline::null());
+        assert_eq!(slots.backdrop_erase, vk::Pipeline::null());
+        assert_eq!(slots.backdrop, vk::Pipeline::null());
+        assert_eq!(slots.srgb_premul_resolve, vk::Pipeline::from_raw(5));
+
+        // 后景槽位要求成对句柄均为非空才算已编译。
+        let half_backdrop = Tier1GraphicsPipelines {
+            backdrop_erase: vk::Pipeline::from_raw(3),
+            ..Tier1GraphicsPipelines::empty()
+        };
+        assert_eq!(half_backdrop.compiled_mask(), 0);
+        assert_eq!(
+            half_backdrop.missing_mask(TIER1_SLOT_BACKDROP_PAIR),
+            TIER1_SLOT_BACKDROP_PAIR
+        );
+
+        let backdrop_built = Tier1GraphicsPipelines {
+            backdrop_erase: vk::Pipeline::from_raw(3),
+            backdrop: vk::Pipeline::from_raw(4),
+            ..Tier1GraphicsPipelines::empty()
+        };
+        slots.merge_from(backdrop_built, TIER1_SLOT_BACKDROP_PAIR);
+        assert_eq!(
+            slots.compiled_mask(),
+            TIER1_SLOT_SRGB_PREMUL_RESOLVE | TIER1_SLOT_BACKDROP_PAIR
+        );
+        assert_eq!(slots.srgb_premul_resolve, vk::Pipeline::from_raw(5));
+
+        // 合并剩余两个槽位后完整覆盖 TIER1_SLOT_ALL。
+        let rest_built = Tier1GraphicsPipelines {
+            uber_additive: vk::Pipeline::from_raw(1),
+            uber_alpha_erase: vk::Pipeline::from_raw(2),
+            ..Tier1GraphicsPipelines::empty()
+        };
+        slots.merge_from(
+            rest_built,
+            TIER1_SLOT_UBER_ADDITIVE | TIER1_SLOT_UBER_ALPHA_ERASE,
+        );
+        assert_eq!(slots.compiled_mask(), TIER1_SLOT_ALL);
+        assert_eq!(slots.missing_mask(TIER1_SLOT_ALL), 0);
+        assert_eq!(slots.uber_additive, vk::Pipeline::from_raw(1));
+        assert_eq!(slots.uber_alpha_erase, vk::Pipeline::from_raw(2));
+        assert_eq!(slots.backdrop_erase, vk::Pipeline::from_raw(3));
+        assert_eq!(slots.backdrop, vk::Pipeline::from_raw(4));
+        assert_eq!(slots.srgb_premul_resolve, vk::Pipeline::from_raw(5));
     }
 }

@@ -226,6 +226,7 @@ pub use text_copy_fallback::{
 pub mod snapshot_cache_pool;
 pub mod splash;
 pub mod startup_trace;
+pub mod startup_warmup;
 pub mod state_store;
 pub mod telemetry;
 pub mod testing;
@@ -479,6 +480,10 @@ pub use startup_trace::{
     parse_linux_proc_stat_starttime_ticks, parse_linux_proc_uptime_secs,
     parse_startup_trace_config_from, query_os_process_start_offset, strip_startup_trace_args,
     windows_filetime_elapsed_duration,
+};
+pub use startup_warmup::{
+    WINDOWED_DEVICE_EXTENSIONS, WindowedStartupWarmup, default_windowed_gpu_config,
+    prepare_startup_warmup, prepare_startup_warmup_with_trace,
 };
 pub use state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
 pub use telemetry::{

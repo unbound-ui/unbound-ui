@@ -36,8 +36,6 @@ use unbound_devtools::DevToolsPolicy;
 use unbound_gpu::CustomViewportPass;
 #[cfg(test)]
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
-#[cfg(windows)]
-use unbound_gpu::{Gpu, GpuConfig};
 use unbound_icons::IconAtlas;
 use unbound_math::{Rect, Vec2};
 use unbound_platform::FramePacingConfig;
@@ -1284,29 +1282,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, app: A) -> Result<(), Strin
         }
     };
 
-    let mut startup_trace = unbound_app::StartupTrace::from_env_and_args();
-    startup_trace.mark(unbound_app::StartupMilestone::MainEntry);
-    let preloaded_font_db = std::thread::spawn(|| {
-        let _ = unbound_text::global_shared_font_db();
-    });
-    #[cfg(windows)]
-    let preloaded_gpu = std::thread::spawn(|| {
-        let gpu_config = GpuConfig {
-            instance_extensions: vec![
-                String::from("VK_KHR_surface"),
-                String::from("VK_KHR_win32_surface"),
-            ],
-            device_extensions: vec![
-                String::from("VK_KHR_swapchain"),
-                String::from("VK_EXT_swapchain_maintenance1"),
-                String::from("VK_KHR_present_wait"),
-            ],
-            ..Default::default()
-        };
-        Gpu::new(gpu_config)
-    });
-
-    let win_cfg = resolved_icon.apply_to_window_config_for_theme(
+    let mut win_cfg = resolved_icon.apply_to_window_config_for_theme(
         WindowConfig {
             title: config.title.clone(),
             width: config.width,
@@ -1315,8 +1291,8 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, app: A) -> Result<(), Strin
             decorations: !title_bar.enabled,
             min_width: config.min_width,
             min_height: config.min_height,
-            // 零白屏首帧保护：初始隐藏窗口，待 DWM 属性设置与首帧呈现完成后自动显示。
-            visible: false,
+            // 零白屏首帧保护：交由 `prepare_startup_warmup` 统一置为隐藏态并启用首帧后显窗。
+            visible: true,
             surface_alpha: if wants_backdrop.is_some() {
                 SurfaceAlpha::PreMultiplied
             } else {
@@ -1330,6 +1306,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, app: A) -> Result<(), Strin
         },
         resolved_theme == ThemeKind::Dark,
     );
+    let warmup = unbound_app::prepare_startup_warmup(&mut win_cfg, &config.title, None);
 
     let window =
         PlatformWindow::new(&win_cfg).map_err(|err| format!("failed to open window: {err}"))?;
@@ -1354,16 +1331,9 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, app: A) -> Result<(), Strin
 
     let mut runner = unbound_app::window_runner::WindowedRunner::new(adapter, &win_cfg)
         .with_app_icon(resolved_icon)
-        .with_startup_trace(startup_trace)
-        .with_deferred_show_on_first_frame(true)
-        .with_preloaded_font_db(preloaded_font_db)
+        .with_startup_warmup(warmup)
         .with_splash_controller(splash, startup_handle)
         .with_title_bar_config(runner_title_bar);
-
-    #[cfg(windows)]
-    {
-        runner = runner.with_preloaded_gpu(preloaded_gpu);
-    }
 
     #[cfg(feature = "control-plane")]
     {

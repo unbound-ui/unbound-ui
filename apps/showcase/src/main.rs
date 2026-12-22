@@ -144,10 +144,8 @@ impl Showcase {
         Self {
             app: {
                 let mut app = GalleryRuntime::new();
-                if let Some(restored) =
-                    showcase::pages::text_render::TextRenderPageState::try_restore()
-                {
-                    app.state.text_render = restored;
+                if app.state.active_page == showcase::pages::PageId::TextRender {
+                    app.ensure_text_render_restored();
                 }
                 // 运行时负责对帧做 diff，因此外壳不得为同一结果再次扫描图元列表。
                 //
@@ -2088,11 +2086,6 @@ fn run_gallery(options: GalleryOptions) {
             if !primary_created {
                 primary_created = true;
                 let mut app = GalleryRuntime::new();
-                if let Some(restored) =
-                    showcase::pages::text_render::TextRenderPageState::try_restore()
-                {
-                    app.state.text_render = restored;
-                }
                 if icon_motion_qa_demo {
                     app.navigate_to_icon_motion_section();
                     app.state.demo.icon_motion.damage_overlay = true;
@@ -2104,6 +2097,9 @@ fn run_gallery(options: GalleryOptions) {
                     }
                 } else if focus_icon_motion {
                     app.navigate_to_icon_motion_section();
+                }
+                if app.state.active_page == showcase::pages::PageId::TextRender {
+                    app.ensure_text_render_restored();
                 }
                 if let Some((preset, simulate_uac_cancel)) = install_artifacts_preview {
                     app.apply_install_artifacts_preview(preset, simulate_uac_cancel);
