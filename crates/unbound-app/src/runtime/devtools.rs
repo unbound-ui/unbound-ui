@@ -295,7 +295,8 @@ impl<A: Application> AppRuntime<A> {
         };
         let pool = binding.pool();
         if pool.is_recovering_from_device_lost()
-            || pool.effective_max_bytes() == 0
+            || pool.effective_max_bytes()
+                < crate::snapshot_cache_pool::SNAPSHOT_RGBA8_BYTES_PER_PIXEL
             || pool.max_slots() == 0
         {
             return false;
