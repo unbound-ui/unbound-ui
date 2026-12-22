@@ -56,6 +56,7 @@ pub mod shader;
 pub mod snapshot;
 pub mod sort;
 pub mod staging_policy;
+pub mod suballocator;
 pub mod surface;
 pub mod surface_extensions;
 pub mod swapchain;
@@ -181,6 +182,10 @@ pub use sort::SortKey;
 pub use staging_policy::{
     AdaptiveStagingTracker, DEFAULT_MIN_RESIDENT_BYTES, DEFAULT_ONESHOT_THRESHOLD_BYTES,
     DEFAULT_SHRINK_AFTER_FRAMES, DEFAULT_SHRINK_DIVISOR, StagingDecision, StagingShrinkPolicy,
+};
+pub use suballocator::{
+    DEFAULT_INITIAL_BLOCK_BYTES, DEFAULT_MAX_BLOCK_BYTES, MemoryBackend, SubAllocBucketKey,
+    SubAllocError, SubAllocResourceClass, SubAllocation, SubAllocator, SubAllocatorStats,
 };
 pub use surface::{Surface, Swapchain};
 pub use swapchain::{

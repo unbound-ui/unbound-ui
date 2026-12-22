@@ -1243,6 +1243,8 @@ pub struct Gpu {
     /// 标记设备是否已进入 `VK_ERROR_DEVICE_LOST` 失活态；失活后跳过全部同步等待与管线缓存落盘。
     device_lost: std::sync::atomic::AtomicBool,
     pub config: GpuConfig,
+    /// 轻量块式显存子分配器（按内存类型索引、BDA 标志与资源类别分桶）。
+    suballocator: std::sync::Mutex<crate::suballocator::SubAllocator<vk::DeviceMemory>>,
     /// 设备的共享句柄，传递给生命周期可能长于 `Gpu` 的对象（如图集）。
     pub lifetime: DeviceLifetime,
 }
@@ -1650,6 +1652,65 @@ pub fn align_mapped_range(offset: u64, len: u64, atom: u64, allocation: u64) -> 
 }
 
 const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
+
+/// 对接 `ash::Device` 的块式显存子分配器后端适配器。
+///
+/// 宿主可见块在分配时一次性建立覆盖整块的持久映射，在整块归还时统一解除映射，
+/// 满足 `VUID-vkMapMemory-memory-00678`（同一 `VkDeviceMemory` 不得重复并发映射）。
+struct VkMemoryBackend<'a> {
+    device: &'a ash::Device,
+}
+
+impl crate::suballocator::MemoryBackend for VkMemoryBackend<'_> {
+    type Handle = vk::DeviceMemory;
+    type Error = vk::Result;
+
+    fn allocate(
+        &mut self,
+        size: u64,
+        memory_type_index: u32,
+        device_address: bool,
+        host_visible: bool,
+    ) -> Result<(Self::Handle, *mut u8), Self::Error> {
+        let mut flags_info =
+            vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
+        let mut alloc_info = vk::MemoryAllocateInfo::default()
+            .allocation_size(size)
+            .memory_type_index(memory_type_index);
+        if device_address {
+            alloc_info = alloc_info.push_next(&mut flags_info);
+        }
+        // SAFETY: `alloc_info` 字段均来自已校验的 `VkMemoryRequirements` 与块容量策略。
+        let memory = unsafe { self.device.allocate_memory(&alloc_info, None)? };
+        let mapped = if host_visible {
+            // SAFETY: 新分配的块尚未被映射，`size` 等于其完整容量。
+            match unsafe {
+                self.device
+                    .map_memory(memory, 0, size, vk::MemoryMapFlags::empty())
+            } {
+                Ok(ptr) => ptr as *mut u8,
+                Err(err) => {
+                    // SAFETY: 映射失败，内存尚未对外返回，立即释放避免泄漏。
+                    unsafe { self.device.free_memory(memory, None) };
+                    return Err(err);
+                }
+            }
+        } else {
+            core::ptr::null_mut()
+        };
+        Ok((memory, mapped))
+    }
+
+    fn free(&mut self, handle: Self::Handle, _size: u64, host_visible: bool) {
+        // SAFETY: 子分配器保证块内所有子分配已归还且无在飞命令缓冲区引用。
+        unsafe {
+            if host_visible {
+                self.device.unmap_memory(handle);
+            }
+            self.device.free_memory(handle, None);
+        }
+    }
+}
 
 impl Gpu {
     /// 创建 Vulkan 实例、挑选物理设备并启用渲染器所需的全部特性。
@@ -2526,6 +2587,7 @@ impl Gpu {
             destroyed: std::sync::atomic::AtomicBool::new(false),
             device_lost: std::sync::atomic::AtomicBool::new(false),
             config,
+            suballocator: std::sync::Mutex::new(crate::suballocator::SubAllocator::default()),
             lifetime,
         })
     }
@@ -2698,7 +2760,68 @@ impl Gpu {
         choose_external_memory_type(self.memory_types(), bits)
     }
 
-    /// 创建缓冲区并绑定其设备内存。
+    /// 返回块式显存子分配器的当前可观测统计快照。
+    #[must_use]
+    pub fn suballocator_stats(&self) -> crate::suballocator::SubAllocatorStats {
+        self.suballocator
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .stats()
+    }
+
+    /// 为托管图像/外部纹理从块式显存子分配器申请设备本地显存。
+    ///
+    /// # Errors
+    /// 当请求大小为 0 或底层驱动拒绝分配时返回 [`GpuError`]。
+    pub(crate) fn allocate_image_memory(
+        &self,
+        requirements: vk::MemoryRequirements,
+        type_index: u32,
+    ) -> Result<crate::suballocator::SubAllocation<vk::DeviceMemory>, GpuError> {
+        let mut backend = VkMemoryBackend {
+            device: &self.device,
+        };
+        let key = crate::suballocator::SubAllocBucketKey {
+            memory_type_index: type_index,
+            device_address: false,
+            resource_class: crate::suballocator::SubAllocResourceClass::Image,
+        };
+        let mut guard = self
+            .suballocator
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .allocate(
+                &mut backend,
+                key,
+                requirements.size,
+                requirements.alignment,
+                false,
+            )
+            .map_err(|err| match err {
+                crate::suballocator::SubAllocError::ZeroSize => {
+                    GpuError::Allocation("zero-sized image allocation".into())
+                }
+                crate::suballocator::SubAllocError::Backend(vk_err) => GpuError::from(vk_err),
+            })
+    }
+
+    /// 将子分配句柄归还给块式显存子分配器；当所属块清空时自动调用 `vkFreeMemory`。
+    pub(crate) fn free_suballocation(
+        &self,
+        alloc: crate::suballocator::SubAllocation<vk::DeviceMemory>,
+    ) {
+        let mut backend = VkMemoryBackend {
+            device: &self.device,
+        };
+        let mut guard = self
+            .suballocator
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.free(&mut backend, alloc);
+    }
+
+    /// 创建缓冲区并绑定其设备内存（经块式显存子分配器分桶复用）。
     ///
     /// # Errors
     /// 若无匹配内存类型或驱动拒绝分配则返回 [`GpuError::Allocation`]。
@@ -2709,6 +2832,8 @@ impl Gpu {
         kind: MemoryKind,
         name: &str,
     ) -> Result<Buffer, GpuError> {
+        use ash::vk::Handle as _;
+
         if size == 0 {
             return Err(GpuError::Allocation(format!("{name}: zero-sized buffer")));
         }
@@ -2726,50 +2851,69 @@ impl Gpu {
                 .map_err(GpuError::Vulkan)?;
 
             let requirements = self.device.get_buffer_memory_requirements(buffer);
-            let type_index = self
-                .memory_type_index_for_bits(requirements.memory_type_bits, kind)
-                .ok_or_else(|| {
-                    GpuError::Allocation(format!("{name}: no memory type for {kind:?}"))
-                })?;
-
-            let mut flags_info = vk::MemoryAllocateFlagsInfo::default()
-                .flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
-            let mut alloc_info = vk::MemoryAllocateInfo::default()
-                .allocation_size(requirements.size)
-                .memory_type_index(type_index);
-            if usage.contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS) {
-                alloc_info = alloc_info.push_next(&mut flags_info);
-            }
-
-            let memory = match self.device.allocate_memory(&alloc_info, None) {
-                Ok(m) => m,
-                Err(e) => {
-                    self.device.destroy_buffer(buffer, None);
-                    return Err(GpuError::from(e));
-                }
-            };
-            if let Err(e) = self.device.bind_buffer_memory(buffer, memory, 0) {
+            let Some(type_index) =
+                self.memory_type_index_for_bits(requirements.memory_type_bits, kind)
+            else {
                 self.device.destroy_buffer(buffer, None);
-                self.device.free_memory(memory, None);
-                return Err(GpuError::from(e));
-            }
+                return Err(GpuError::Allocation(format!(
+                    "{name}: no memory type for {kind:?}"
+                )));
+            };
 
             let mem_flags = self.memory_properties.memory_types[type_index as usize].property_flags;
             let host_visible = mem_flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE);
             let host_coherent = mem_flags.contains(vk::MemoryPropertyFlags::HOST_COHERENT);
-            let mapped = if host_visible {
-                self.device
-                    .map_memory(memory, 0, requirements.size, vk::MemoryMapFlags::empty())
-                    .map_err(|e| {
-                        self.device.destroy_buffer(buffer, None);
-                        self.device.free_memory(memory, None);
-                        GpuError::from(e)
-                    })? as *mut u8
+            let device_address = usage.contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS);
+            let key = crate::suballocator::SubAllocBucketKey {
+                memory_type_index: type_index,
+                device_address,
+                resource_class: crate::suballocator::SubAllocResourceClass::Buffer,
+            };
+
+            let alloc = {
+                let mut backend = VkMemoryBackend {
+                    device: &self.device,
+                };
+                let mut guard = self
+                    .suballocator
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.allocate(
+                    &mut backend,
+                    key,
+                    requirements.size,
+                    requirements.alignment,
+                    host_visible,
+                )
+            };
+            let alloc = match alloc {
+                Ok(a) => a,
+                Err(crate::suballocator::SubAllocError::ZeroSize) => {
+                    self.device.destroy_buffer(buffer, None);
+                    return Err(GpuError::Allocation(format!("{name}: zero-sized buffer")));
+                }
+                Err(crate::suballocator::SubAllocError::Backend(e)) => {
+                    self.device.destroy_buffer(buffer, None);
+                    return Err(GpuError::from(e));
+                }
+            };
+
+            if let Err(e) = self
+                .device
+                .bind_buffer_memory(buffer, alloc.memory, alloc.offset)
+            {
+                self.device.destroy_buffer(buffer, None);
+                self.free_suballocation(alloc);
+                return Err(GpuError::from(e));
+            }
+
+            let mapped = if host_visible && !alloc.mapped.is_null() {
+                alloc.mapped.add(alloc.offset as usize)
             } else {
                 core::ptr::null_mut()
             };
 
-            let address = if usage.contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS) {
+            let address = if device_address {
                 self.device.get_buffer_device_address(
                     &vk::BufferDeviceAddressInfo::default().buffer(buffer),
                 )
@@ -2777,9 +2921,14 @@ impl Gpu {
                 0
             };
 
+            self.suballocator
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .track_buffer(buffer.as_raw(), alloc);
+
             Ok(Buffer {
                 raw: buffer,
-                memory,
+                memory: alloc.memory,
                 size,
                 allocation_size: requirements.size,
                 address,
@@ -2790,16 +2939,27 @@ impl Gpu {
         }
     }
 
-    /// 销毁缓冲区及其绑定的内存。
+    /// 销毁缓冲区及其绑定的内存（经子分配器归还；非子分配缓冲回退至直接释放）。
     ///
     /// # Safety
     /// 调用方须确保已无任何命令缓冲区仍引用该缓冲区。
     pub unsafe fn destroy_buffer(&self, buffer: &Buffer) {
-        if !buffer.mapped.is_null() {
-            self.device.unmap_memory(buffer.memory);
-        }
+        use ash::vk::Handle as _;
+
+        let tracked = self
+            .suballocator
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take_buffer(buffer.raw.as_raw());
         self.device.destroy_buffer(buffer.raw, None);
-        self.device.free_memory(buffer.memory, None);
+        if let Some(alloc) = tracked {
+            self.free_suballocation(alloc);
+        } else {
+            if !buffer.mapped.is_null() {
+                self.device.unmap_memory(buffer.memory);
+            }
+            self.device.free_memory(buffer.memory, None);
+        }
     }
 
     /// 将 `data` 写入宿主可见缓冲区。
@@ -2828,17 +2988,26 @@ impl Gpu {
 
     /// 刷写已映射内存范围（一致性内存为空操作，否则必需）。
     ///
-    /// 遵循 `VUID-VkMappedMemoryRange-size-00685` 对 `nonCoherentAtomSize` 对齐的要求。
+    /// 遵循 `VUID-VkMappedMemoryRange-size-00685` 对 `nonCoherentAtomSize` 对齐的要求；
+    /// 对经块式子分配器创建的缓冲区自动叠加块内基偏移并使用块容量作为边界。
     ///
     /// # Safety
     /// `offset..offset+len` 必须位于已映射缓冲区范围内。
     pub unsafe fn flush(&self, buffer: &Buffer, offset: u64, len: u64) {
+        use ash::vk::Handle as _;
+
         if buffer.mapped.is_null() || buffer.host_coherent || len == 0 {
             return;
         }
+        let (base_offset, allocation_cap) = self
+            .suballocator
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .buffer_range(buffer.raw.as_raw())
+            .unwrap_or((0, buffer.allocation_size));
         let atom = self.properties.limits.non_coherent_atom_size.max(1);
         let Some((aligned_offset, size)) =
-            align_mapped_range(offset, len, atom, buffer.allocation_size)
+            align_mapped_range(base_offset.saturating_add(offset), len, atom, allocation_cap)
         else {
             return;
         };

@@ -390,7 +390,7 @@ const fn supports_linear_filter(gpu: &Gpu, format: ExternalTextureFormat) -> boo
 struct ManagedExternalTexture {
     desc: ManagedExternalTextureDesc,
     image: vk::Image,
-    memory: vk::DeviceMemory,
+    alloc: crate::suballocator::SubAllocation<vk::DeviceMemory>,
     view: vk::ImageView,
     storage_capable: bool,
     /// 当前底层图像布局（新建为 `UNDEFINED`，帧初异步拷贝完成后转为 `SHADER_READ_ONLY_OPTIMAL`）。
@@ -402,7 +402,7 @@ struct ManagedExternalTexture {
 }
 
 impl ManagedExternalTexture {
-    /// 释放纹理视图、图像与绑定的显存。
+    /// 释放纹理视图、图像与子分配显存。
     ///
     /// # Safety
     /// 调用方须确保已无在飞命令缓冲区引用该纹理。
@@ -411,8 +411,8 @@ impl ManagedExternalTexture {
         unsafe {
             gpu.device.destroy_image_view(self.view, None);
             gpu.device.destroy_image(self.image, None);
-            gpu.device.free_memory(self.memory, None);
         }
+        gpu.free_suballocation(self.alloc);
     }
 }
 
@@ -552,21 +552,16 @@ fn create_managed_external_image_with_usage(
                 ));
             }
         };
-        let memory = match device.allocate_memory(
-            &vk::MemoryAllocateInfo::default()
-                .allocation_size(requirements.size)
-                .memory_type_index(type_index),
-            None,
-        ) {
-            Ok(memory) => memory,
+        let alloc = match gpu.allocate_image_memory(requirements, type_index) {
+            Ok(alloc) => alloc,
             Err(err) => {
                 device.destroy_image(image, None);
-                return Err(GpuError::from(err));
+                return Err(err);
             }
         };
-        if let Err(err) = device.bind_image_memory(image, memory, 0) {
+        if let Err(err) = device.bind_image_memory(image, alloc.memory, alloc.offset) {
             device.destroy_image(image, None);
-            device.free_memory(memory, None);
+            gpu.free_suballocation(alloc);
             return Err(GpuError::from(err));
         }
         let view = match device.create_image_view(
@@ -585,14 +580,14 @@ fn create_managed_external_image_with_usage(
             Ok(view) => view,
             Err(err) => {
                 device.destroy_image(image, None);
-                device.free_memory(memory, None);
+                gpu.free_suballocation(alloc);
                 return Err(GpuError::from(err));
             }
         };
         Ok(ManagedExternalTexture {
             desc,
             image,
-            memory,
+            alloc,
             view,
             storage_capable,
             layout: vk::ImageLayout::UNDEFINED,

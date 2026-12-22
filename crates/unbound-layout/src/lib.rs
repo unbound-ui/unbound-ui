@@ -1004,28 +1004,29 @@ impl LayoutEngine {
         for &b in boundaries {
             self.sync(world, b);
         }
-        let nested: Vec<Vec<(NodeId, Rect)>> = {
-            use rayon::prelude::*;
-            boundaries
-                .par_iter()
-                .map(|b| {
-                    let prev_size = world.node(*b).rect.size;
-                    let (fixed_w, fixed_h) = definite_size(world, *b);
-                    let space = Vec2::new(
-                        fixed_w.unwrap_or(if prev_size.x > 0.0 {
-                            prev_size.x
-                        } else {
-                            viewport.x
-                        }),
-                        fixed_h.unwrap_or(if prev_size.y > 0.0 {
-                            prev_size.y
-                        } else {
-                            viewport.y
-                        }),
-                    );
-                    solve_isolated(world, *b, space)
-                })
-                .collect()
+        let solve_one = |b: &NodeId| {
+            let prev_size = world.node(*b).rect.size;
+            let (fixed_w, fixed_h) = definite_size(world, *b);
+            let space = Vec2::new(
+                fixed_w.unwrap_or(if prev_size.x > 0.0 {
+                    prev_size.x
+                } else {
+                    viewport.x
+                }),
+                fixed_h.unwrap_or(if prev_size.y > 0.0 {
+                    prev_size.y
+                } else {
+                    viewport.y
+                }),
+            );
+            solve_isolated(world, *b, space)
+        };
+        let nested: Vec<Vec<(NodeId, Rect)>> = match layout_thread_pool() {
+            Some(pool) => {
+                use rayon::prelude::*;
+                pool.install(|| boundaries.par_iter().map(solve_one).collect())
+            }
+            None => boundaries.iter().map(solve_one).collect(),
         };
         let taffy_us = start.elapsed().as_micros() as u64;
 
@@ -1380,6 +1381,36 @@ impl LayoutEngine {
     pub fn world_rect(&self, world: &UiWorld, id: NodeId) -> Option<Rect> {
         world.get(id).map(|node| node.world_rect)
     }
+}
+
+/// 根据逻辑核心数计算布局并行工作线程上限：`min(4, max(2, cores / 4))`。
+fn layout_worker_thread_count_for_cores(cores: usize) -> usize {
+    (cores / 4).clamp(2, 4)
+}
+
+/// 探测当前机器逻辑核心数并返回钳制后的布局工作线程上限（探测失败按 4 核计）。
+fn detected_layout_worker_thread_count() -> usize {
+    let cores = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4);
+    layout_worker_thread_count_for_cores(cores)
+}
+
+/// 获取用于多边界布局并行求解的独立有界 Rayon 线程池。
+///
+/// 避免触发无上限全局 Rayon 线程池初始化并拉起大量常驻线程；
+/// 若建池失败则返回 `None`，由调用方回退至串行求解。
+fn layout_thread_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let num_threads = detected_layout_worker_thread_count();
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(num_threads)
+            .thread_name(|idx| format!("unbound-layout-{idx}"))
+            .build()
+            .ok()
+    })
+    .as_ref()
 }
 
 /// 在私有 Taffy 树中求解 `root` 的子树。
@@ -2776,5 +2807,152 @@ mod tests {
             (capped_h - 500.0).abs() < 0.5,
             "unlocked height should cap at safe max_height 500dp, got {capped_h}"
         );
+    }
+
+    /// 线程数计算公式在不同逻辑核心数下必须严格钳制在 `2..=4`（`min(4, max(2, cores / 4))`）。
+    #[test]
+    fn layout_worker_thread_count_is_clamped_to_2_through_4() {
+        let cases = [
+            (0usize, 2usize),
+            (1, 2),
+            (2, 2),
+            (4, 2),
+            (7, 2),
+            (8, 2),
+            (11, 2),
+            (12, 3),
+            (15, 3),
+            (16, 4),
+            (24, 4),
+            (32, 4),
+            (128, 4),
+        ];
+        for (cores, expected) in cases {
+            let got = layout_worker_thread_count_for_cores(cores);
+            assert_eq!(got, expected, "unexpected thread count for {cores} cores");
+            assert!(
+                (2..=4).contains(&got),
+                "thread count {got} for {cores} cores must stay in 2..=4"
+            );
+        }
+        let detected = detected_layout_worker_thread_count();
+        assert!(
+            (2..=4).contains(&detected),
+            "detected thread count {detected} must stay in 2..=4"
+        );
+    }
+
+    /// 实际构建的独立有界 Rayon 线程池线程数必须在 `2..=4` 且不超过 4。
+    #[test]
+    fn layout_thread_pool_has_bounded_thread_count() {
+        let Some(pool) = layout_thread_pool() else {
+            panic!("bounded layout thread pool failed to initialize");
+        };
+        let actual = pool.current_num_threads();
+        assert!(
+            (2..=4).contains(&actual),
+            "bounded layout pool thread count {actual} must stay in 2..=4"
+        );
+    }
+
+    /// 多边界通过独立有界线程池并行求解的结果必须与串行孤立求解及全量求解完全一致。
+    #[test]
+    fn solve_boundaries_parallel_matches_serial_results() {
+        let viewport = Vec2::new(960.0, 720.0);
+        let mut w = UiWorld::new();
+        let root = w.root();
+        w.node_mut(root).desc.width = Dim::px(viewport.x);
+        w.node_mut(root).desc.height = Dim::px(viewport.y * 2.0);
+
+        let mut boundaries = Vec::new();
+        let mut children = Vec::new();
+        for i in 0..8 {
+            let card_w = 160.0 + (i as f32) * 10.0;
+            let card_h = 96.0 + (i as f32) * 6.0;
+            let card = w.insert(
+                root,
+                RawNodeDesc::container()
+                    .column()
+                    .size(card_w, card_h)
+                    .padding(Edges::all(8.0))
+                    .gap(4.0)
+                    .flags(NodeFlags::CLIP),
+                loc(),
+            );
+            let child_a = w.insert(
+                card,
+                RawNodeDesc::text().size(80.0, 16.0),
+                loc(),
+            );
+            w.node_mut(child_a).measure = Some(Vec2::new(80.0, 16.0));
+            let child_b = w.insert(
+                card,
+                RawNodeDesc::container().size(card_w - 24.0, 28.0),
+                loc(),
+            );
+            boundaries.push(card);
+            children.push((card, vec![child_a, child_b]));
+        }
+
+        let mut full = LayoutEngine::new();
+        full.solve(&mut w, root, viewport);
+
+        // 串行孤立求解基准。
+        let serial: Vec<(NodeId, Rect)> = boundaries
+            .iter()
+            .flat_map(|&b| {
+                let (fixed_w, fixed_h) = definite_size(&w, b);
+                let prev = w.node(b).rect.size;
+                let space = Vec2::new(
+                    fixed_w.unwrap_or(if prev.x > 0.0 { prev.x } else { viewport.x }),
+                    fixed_h.unwrap_or(if prev.y > 0.0 { prev.y } else { viewport.y }),
+                );
+                let placement = w.node(b).rect;
+                let mut chunk = solve_isolated(&w, b, space);
+                for (id, rect) in &mut chunk {
+                    if *id == b {
+                        rect.origin = placement.origin;
+                        if let Some(fw) = fixed_w {
+                            rect.size.x = fw;
+                        }
+                        if let Some(fh) = fixed_h {
+                            rect.size.y = fh;
+                        }
+                    }
+                }
+                chunk
+            })
+            .collect();
+
+        let mut parallel = LayoutEngine::new();
+        parallel.sync(&w, root);
+        let stats = parallel.solve_boundaries(&mut w, &boundaries, viewport);
+        assert_eq!(stats.boundaries_solved, boundaries.len() as u32);
+
+        for (id, expected_rect) in serial {
+            let Some(got_rect) = parallel.rect(id) else {
+                panic!("missing parallel rect for {id:?}");
+            };
+            assert_eq!(got_rect, expected_rect, "rect mismatch for {id:?}");
+        }
+
+        for (card, kids) in children {
+            let Some(want_card) = full.rect(card) else {
+                panic!("missing full rect for {card:?}");
+            };
+            let Some(got_card) = parallel.rect(card) else {
+                panic!("missing parallel rect for {card:?}");
+            };
+            assert_eq!(got_card.size, want_card.size, "card size mismatch for {card:?}");
+            for kid in kids {
+                let Some(want_kid) = full.rect(kid) else {
+                    panic!("missing full rect for {kid:?}");
+                };
+                let Some(got_kid) = parallel.rect(kid) else {
+                    panic!("missing parallel rect for {kid:?}");
+                };
+                assert_eq!(got_kid, want_kid, "child rect mismatch for {kid:?}");
+            }
+        }
     }
 }
