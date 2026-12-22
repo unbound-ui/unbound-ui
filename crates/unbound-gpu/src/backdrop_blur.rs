@@ -2427,7 +2427,7 @@ impl BackdropBlurPipeline {
                         request.saturation,
                         corner_n,
                     ],
-                    extra: [fade_opacity, width as f32, height as f32, 0.0],
+                    extra: [fade_opacity, blur_bucket_dim(width) as f32, blur_bucket_dim(height) as f32, 0.0],
                 };
                 device.cmd_push_constants(
                     cmd,
