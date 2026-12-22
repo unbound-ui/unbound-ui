@@ -1366,9 +1366,6 @@ pub struct FacadeAppAdapter<A: UnboundApp> {
     config: AppConfig,
     app: A,
     wake: WakeHandle,
-    text: TextSystem,
-    icon_atlas: IconAtlas,
-    icon_frame_counter: u64,
 }
 
 impl<A: UnboundApp> FacadeAppAdapter<A> {
@@ -1379,9 +1376,6 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
             config,
             app,
             wake: WakeHandle::new(),
-            text: TextSystem::new(),
-            icon_atlas: IconAtlas::new(),
-            icon_frame_counter: 0,
         }
     }
 
@@ -1467,19 +1461,18 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
     fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
         let (arena_buf, spans_buf) = view.take_text_arena_bufs();
         let scale = view.ctx.effective_scale;
-        let ctx = view.app_context();
-        self.icon_frame_counter = self.icon_frame_counter.saturating_add(1);
-        self.icon_atlas.begin_frame(self.icon_frame_counter);
-        self.text.begin_frame(self.icon_frame_counter);
-        let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale)
-            .with_high_contrast(ctx.theme == ThemeKind::HighContrast)
-            .with_surface_context(ctx.surface_context())
-            .with_text_arena_bufs(arena_buf, spans_buf);
+        let (ctx, text_engine, glyph_cache, icon_atlas, atlas_clock) =
+            view.context_and_shared_atlases_mut();
+        let mut canvas =
+            UiCanvas::with_shared_atlases(text_engine, glyph_cache, atlas_clock, icon_atlas, scale)
+                .with_high_contrast(ctx.theme == ThemeKind::HighContrast)
+                .with_surface_context(ctx.surface_context())
+                .with_text_arena_bufs(arena_buf, spans_buf);
         self.app.draw(ctx, &mut canvas);
         let (arena_buf, spans_buf) = canvas.take_text_arena_bufs();
         let clip_aabbs = canvas.clip_aabbs();
-        view.set_frame_text_arena(arena_buf, spans_buf, clip_aabbs);
         let (out, backdrops, custom_viewports, compare_diff_params) = canvas.into_widget_output();
+        view.set_frame_text_arena(arena_buf, spans_buf, clip_aabbs);
         view.push_with_compare_diff(FACADE_CONTENT_NODE_KEY, out, compare_diff_params);
         for req in backdrops {
             view.request_backdrop(req);
@@ -1523,11 +1516,13 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
         frame: &ScaleOsdFrame,
         view: &mut ViewBuilder<'_>,
     ) -> bool {
-        let ctx = view.app_context();
         let scale = view.ctx.effective_scale;
-        let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale)
-            .with_high_contrast(ctx.theme == ThemeKind::HighContrast)
-            .with_surface_context(ctx.surface_context().with_supports_backdrop(false));
+        let (ctx, text_engine, glyph_cache, icon_atlas, atlas_clock) =
+            view.context_and_shared_atlases_mut();
+        let mut canvas =
+            UiCanvas::with_shared_atlases(text_engine, glyph_cache, atlas_clock, icon_atlas, scale)
+                .with_high_contrast(ctx.theme == ThemeKind::HighContrast)
+                .with_surface_context(ctx.surface_context().with_supports_backdrop(false));
         let taken = self.app.draw_scale_osd(ctx, frame, &mut canvas);
         if taken {
             let out = canvas.into_topmost_overlay_output(MANAGED_SCALE_OSD_KEY, frame.pill_rect);
@@ -2334,6 +2329,57 @@ mod tests {
         assert_eq!(
             rt.last_frame_text_arena().hit_test(Vec2::new(30.0, 56.0)),
             Some("Complete unelided text from UiCanvas arena")
+        );
+    }
+
+    #[test]
+    fn facade_app_adapter_shares_runtime_text_and_icon_atlases() {
+        struct SharedAtlasTestApp;
+        impl UnboundApp for SharedAtlasTestApp {
+            fn title(&self) -> &str {
+                "SharedAtlasTest"
+            }
+
+            fn draw(&mut self, _ctx: &AppContext, canvas: &mut UiCanvas<'_>) {
+                canvas.text(
+                    Vec2::new(16.0, 48.0),
+                    "Hello Shared Atlas",
+                    14.0,
+                    unbound_theme::Token::TEXT_PRIMARY,
+                );
+                canvas.icon(
+                    Rect::new(16.0, 80.0, 20.0, 20.0),
+                    &unbound_icons::IconSource::fluent(unbound_icons::FluentIcon::Settings),
+                    unbound_theme::Token::TEXT_PRIMARY,
+                );
+            }
+        }
+
+        let adapter = FacadeAppAdapter::new(AppConfig::default(), SharedAtlasTestApp);
+        let mut rt = unbound_app::AppRuntime::new(adapter, Vec2::new(640.0, 480.0));
+        let report = rt.frame(0.016);
+
+        assert!(
+            !report.atlas_uploads.is_empty(),
+            "report.atlas_uploads must be non-empty when FacadeAppAdapter draws text and monochrome icons"
+        );
+        assert!(
+            report
+                .atlas_uploads
+                .iter()
+                .any(|u| u.kind == unbound_gpu::atlas::AtlasKind::R8),
+            "report.atlas_uploads must contain R8 uploads for glyphs and monochrome icons"
+        );
+        let stats = rt.icon_atlas_stats();
+        assert!(
+            stats.r8_entries > 0,
+            "monochrome icon should be written directly to shared AppRuntime IconAtlas, got r8_entries={}",
+            stats.r8_entries
+        );
+        assert!(
+            report.atlas_uploads.len() >= 2,
+            "drawing both text and a monochrome icon should produce multiple atlas uploads, got {}",
+            report.atlas_uploads.len()
         );
     }
 }

@@ -191,6 +191,50 @@ impl<'a> ViewBuilder<'a> {
         self.icon_atlas
     }
 
+    /// 可变访问当前窗口唯一共享的文本引擎、字形缓存、图标图集及帧淘汰时钟（遵循 ADR-0044 / ADR-0078）。
+    ///
+    /// 供自绘宿主或适配器在 `view()` 期间直接向运行时共享图集光栅化文字与图标，
+    /// 所有新增纹素上传由 `AppRuntime::frame` 自动汇聚至 `FrameReport::atlas_uploads`。
+    #[must_use]
+    pub fn text_and_icon_atlas_mut(
+        &mut self,
+    ) -> (
+        &mut unbound_text::TextEngine,
+        &mut unbound_text::GlyphCache,
+        &mut unbound_icons::IconAtlas,
+        u64,
+    ) {
+        (
+            self.text_engine,
+            self.glyph_cache,
+            self.icon_atlas,
+            self.atlas_clock,
+        )
+    }
+
+    /// 同时返回只读 [`AppContext`] 与运行时唯一共享的文本引擎、字形缓存、图标图集及帧淘汰时钟。
+    ///
+    /// 通过单次拆借同时提供只读上下文与可变图集引用，供 `FacadeAppAdapter` 在
+    /// `view()` 与 `draw_scale_osd()` 中零克隆借用共享图集。
+    #[must_use]
+    pub fn context_and_shared_atlases_mut(
+        &mut self,
+    ) -> (
+        &AppContext,
+        &mut unbound_text::TextEngine,
+        &mut unbound_text::GlyphCache,
+        &mut unbound_icons::IconAtlas,
+        u64,
+    ) {
+        (
+            self.app_ctx,
+            self.text_engine,
+            self.glyph_cache,
+            self.icon_atlas,
+            self.atlas_clock,
+        )
+    }
+
     /// 将应用自持图集缓存（字形、图标或演示纹理）产出的上传批次汇入本帧 `FrameReport::atlas_uploads`。
     pub fn push_atlas_uploads(&mut self, uploads: impl IntoIterator<Item = AtlasUpload>) {
         self.extra_atlas_uploads.extend(uploads);

@@ -930,6 +930,8 @@ impl<A: Application> OffscreenTestHarness<A> {
             } else {
                 renderer.render(&scene).map_err(|e| e.to_string())?;
             }
+            // 渲染提交已完成待上传批次录制与阶梯扩容，同步实际页尺寸回 IconAtlas。
+            self.runtime.sync_icon_atlas_page_sizes(&self.atlases);
             if let Some(ticket) = pending_roi_ticket
                 && let Some(roi_result) = renderer.take_post_frame_roi_capture()
             {
@@ -2083,6 +2085,8 @@ impl OffscreenSurface {
             runtime.sync_renderer_exploded_view(&mut renderer);
             renderer.set_clear_alpha(appearance.applied_clear_alpha());
             renderer.render(&scene).map_err(|e| e.to_string())?;
+            // 渲染提交已完成待上传批次录制与阶梯扩容，同步实际页尺寸回 IconAtlas。
+            runtime.sync_icon_atlas_page_sizes(&self.atlases);
             self.uploaded_scene_revision = Some(current_revision);
             let bgra = renderer.read_pixels().map_err(|e| e.to_string())?;
             Ok(RgbaImage::from_bgra8(actual_w, actual_h, bgra))

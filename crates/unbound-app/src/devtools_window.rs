@@ -507,6 +507,11 @@ impl DevToolsWindowSurface {
                         return Err(format!("devtools window render failed: {err:?}"));
                     }
                 };
+                // 渲染提交已完成待上传批次录制与阶梯扩容，同步实际页尺寸回独立 IconAtlas。
+                crate::runtime::sync_icon_atlas_page_sizes_from(
+                    &mut self.icon_atlas,
+                    &self.atlases,
+                );
                 match self.swapchain.present_outcome_with_damage(
                     &self.renderer.gpu,
                     image.index,

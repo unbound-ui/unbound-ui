@@ -1514,6 +1514,12 @@ impl Pipelines {
         true
     }
 
+    /// 返回主描述符集当前已同步的图集绑定代次（仅限单元测试断言）。
+    #[cfg(test)]
+    pub(crate) const fn synced_atlas_generation(&self) -> u64 {
+        self.synced_atlas_generation
+    }
+
     /// 将指定外部 Bindless 槽位指向调用方持有的纹理。
     ///
     /// `slot` 必须来自 [`ExternalTextureSlots::allocate`]。调用方保留句柄所有权，

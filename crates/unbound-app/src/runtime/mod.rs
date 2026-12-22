@@ -7678,18 +7678,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 将 GPU `AtlasSet` 当前各已分配页的实际尺寸同步给 `IconAtlas`，确保扩容后缓存 UV 对齐。
     pub(crate) fn sync_icon_atlas_page_sizes(&mut self, atlases: &unbound_gpu::atlas::AtlasSet) {
-        for layer in 0..atlases.r8.layers() {
-            if let Some(size) = atlases.r8.page_size(layer) {
-                self.icon_atlas
-                    .sync_page_size(unbound_icons::IconAtlasFormat::R8, layer, size);
-            }
-        }
-        for layer in 0..atlases.rgba.layers() {
-            if let Some(size) = atlases.rgba.page_size(layer) {
-                self.icon_atlas
-                    .sync_page_size(unbound_icons::IconAtlasFormat::Rgba8, layer, size);
-            }
-        }
+        sync_icon_atlas_page_sizes_from(&mut self.icon_atlas, atlases);
     }
 
     /// 重建场景、与上一帧做 diff，并更新路由器、焦点顺序与无障碍快照。
@@ -14754,6 +14743,26 @@ impl<A: Application> AppRuntime<A> {
             if sub_key != 0 && owner_key != 0 && sub_key != owner_key {
                 parents.entry(sub_key).or_insert(owner_key);
             }
+        }
+    }
+}
+
+/// 将 GPU `AtlasSet` 当前各已分配页的实际尺寸同步给任意 [`unbound_icons::IconAtlas`]。
+///
+/// 统一供主窗口、多窗口、离屏测试与独立 DevTools 窗口在渲染提交完成后调用，
+/// 确保读取到 `record_pending_uploads_inner` 实际完成阶梯扩容后的真实页尺寸。
+pub(crate) fn sync_icon_atlas_page_sizes_from(
+    icon_atlas: &mut unbound_icons::IconAtlas,
+    atlases: &unbound_gpu::atlas::AtlasSet,
+) {
+    for layer in 0..atlases.r8.layers() {
+        if let Some(size) = atlases.r8.page_size(layer) {
+            icon_atlas.sync_page_size(unbound_icons::IconAtlasFormat::R8, layer, size);
+        }
+    }
+    for layer in 0..atlases.rgba.layers() {
+        if let Some(size) = atlases.rgba.page_size(layer) {
+            icon_atlas.sync_page_size(unbound_icons::IconAtlasFormat::Rgba8, layer, size);
         }
     }
 }

@@ -3775,6 +3775,9 @@ impl Renderer {
                 self.frame_index,
                 frames_in_flight,
             )?;
+            // 录制待上传队列时既有可变页可能触发阶梯扩容并递增 `binding_generation`，
+            // 必须在后续绘制通道前同步描述符绑定以确保当帧采样新页（未变化时仅 O(1) 整数比较）。
+            self.pipelines.sync_atlas_bindings(&self.gpu);
         }
         self.bc7_atlas.record_pending_uploads(
             &self.gpu,
@@ -7730,13 +7733,33 @@ impl Renderer {
                 self.frame_index,
                 frames_in_flight,
             )?;
-            if let Some(atlases) = &self.atlases {
+            let atlas_bindings_changed = if let Some(atlases) = &self.atlases {
                 atlases.record_pending_uploads_oneshot(
                     &self.gpu,
                     cmd,
                     self.frame_index,
                     frames_in_flight,
                 )?;
+                // 录制待上传队列时既有可变页可能触发阶梯扩容并递增 `binding_generation`，
+                // 在绘制通道前同步主描述符绑定以消除后续及当前帧旧页采样（未变化时仅 O(1) 整数比较）。
+                self.pipelines.sync_atlas_bindings(&self.gpu)
+            } else {
+                false
+            };
+            if atlas_bindings_changed
+                && let Some(new_source_view) = self.resolve_readback_source_view(req.source)
+                && new_source_view != source_view
+            {
+                let updated_source = vk::DescriptorImageInfo::default()
+                    .sampler(chosen_sampler)
+                    .image_view(new_source_view)
+                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+                let write = vk::WriteDescriptorSet::default()
+                    .dst_set(descriptor_set)
+                    .dst_binding(1)
+                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .image_info(core::slice::from_ref(&updated_source));
+                device.update_descriptor_sets(&[write], &[]);
             }
 
             let init_barriers = [
@@ -12460,6 +12483,130 @@ mod tests {
             pixels[outside] < 120,
             "nothing may be drawn above the glyph: {:?}",
             &pixels[outside..outside + 4]
+        );
+        renderer.destroy();
+    }
+
+    /// 验证图集页在帧初 `record_pending_uploads` 触发阶梯扩容（512→1024）递增
+    /// `binding_generation` 后，当帧描述符绑定立即同步至新代次且采样新页像素而非旧页。
+    #[test]
+    fn atlas_tiered_expansion_syncs_descriptor_binding_same_frame() {
+        let _guard = crate::device::gpu_test_guard();
+        let Some(gpu) = crate::device::test_device() else {
+            return;
+        };
+        let mut renderer = Renderer::new(gpu, 128, 128).expect("renderer");
+
+        let atlases =
+            std::sync::Arc::new(crate::atlas::AtlasSet::new(&renderer.gpu, 1).expect("atlas set"));
+        // 仅在原点上传 32×32 白色块以懒分配 512×512 第 0 页，右半区保持全零。
+        let init_upload = crate::atlas::AtlasUpload {
+            kind: crate::atlas::AtlasKind::R8,
+            layer: 0,
+            x: 0,
+            y: 0,
+            width: 32,
+            height: 32,
+            data: vec![255u8; 32 * 32],
+        };
+        atlases
+            .upload(&renderer.gpu, &init_upload)
+            .expect("init upload");
+        assert_eq!(atlases.page_size(crate::atlas::AtlasKind::R8, 0), Some(512));
+        renderer
+            .install_atlases(std::sync::Arc::clone(&atlases))
+            .expect("install");
+
+        renderer
+            .write_theme(&{
+                let mut colors = vec![[0u16; 4]; 512];
+                colors[2] = unbound_math::Color::from_srgb8(18, 18, 20, 255).to_rgba16f();
+                colors[5] = unbound_math::Color::from_srgb8(255, 255, 255, 255).to_rgba16f();
+                colors
+            })
+            .expect("theme");
+
+        // 先渲染一帧使管线绑定代次与初始 512×512 页对齐。
+        let empty_transforms = vec![GpuTransform::IDENTITY];
+        let empty_scene = scene(&[], &empty_transforms, 0);
+        renderer.render(&empty_scene).expect("warmup render");
+        let gen_before = atlases.binding_generation();
+        assert_eq!(renderer.pipelines.synced_atlas_generation(), gen_before);
+
+        // 异步排入超出 512 边界的 32×32 白色块，强制扩容延后至本帧 `record_pending_uploads`。
+        let expand_upload = crate::atlas::AtlasUpload {
+            kind: crate::atlas::AtlasKind::R8,
+            layer: 0,
+            x: 512,
+            y: 0,
+            width: 32,
+            height: 32,
+            data: vec![255u8; 32 * 32],
+        };
+        atlases
+            .enqueue_upload_batch(&renderer.gpu, &[expand_upload])
+            .expect("enqueue expand upload");
+        assert_eq!(
+            atlases.page_size(crate::atlas::AtlasKind::R8, 0),
+            Some(512),
+            "expansion must stay deferred until record_pending_uploads"
+        );
+        assert_eq!(atlases.binding_generation(), gen_before);
+
+        // 构造采样新页 (512, 0)..(544, 32) 的字形；若误采样旧 512×512 页，该归一化 UV 区域全为 0。
+        let prim = crate::data::GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [32.0, 32.0],
+            size: [64.0, 64.0],
+            prim_type_and_flags: crate::data::GpuPrimitiveInstance::pack_type(
+                crate::data::PrimType::Glyph,
+                crate::data::BlendMode::Normal,
+                crate::data::SubElement::Content as u16,
+            ),
+            fill_token_or_uv: 5,
+            border_token_or_tex: 0,
+            extra_payload_idx: 0,
+            clip_idx: crate::data::CLIP_NONE,
+            z_and_opacity: crate::data::GpuPrimitiveInstance::pack_z_opacity(1000, 1.0),
+            ..Default::default()
+        };
+        let payload = crate::data::GpuPayload {
+            p0: [512.0 / 1024.0, 0.0],
+            p1: [544.0 / 1024.0, 32.0 / 1024.0],
+            ..Default::default()
+        };
+
+        let prims = vec![prim];
+        let payloads = vec![payload];
+        let transforms = vec![GpuTransform::IDENTITY];
+        let mut expand_scene = scene(&prims, &transforms, 1);
+        expand_scene.payloads = &payloads;
+
+        renderer
+            .render(&expand_scene)
+            .expect("render expanded frame");
+
+        assert_eq!(
+            atlases.page_size(crate::atlas::AtlasKind::R8, 0),
+            Some(1024)
+        );
+        let gen_after = atlases.binding_generation();
+        assert!(
+            gen_after > gen_before,
+            "binding_generation must advance on expansion"
+        );
+        assert_eq!(
+            renderer.pipelines.synced_atlas_generation(),
+            gen_after,
+            "pipeline descriptor bindings must sync in the same frame after upload expansion"
+        );
+
+        let pixels = renderer.read_pixels().expect("readback");
+        let centre = (64 * 128 + 64) * 4;
+        assert!(
+            pixels[centre] > 200,
+            "expanded glyph must sample from the new 1024x1024 page in the same frame: {:?}",
+            &pixels[centre..centre + 4]
         );
         renderer.destroy();
     }

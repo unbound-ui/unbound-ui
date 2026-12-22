@@ -26,7 +26,10 @@ use unbound_widgets::{
     ContainerCornerScope, ControlState, IconEmitContext, OverlaySurface, TextCtx, WidgetOutput,
 };
 
-use crate::text::TextSystem;
+use crate::text::{
+    GlyphCache, GlyphQuad, TextEngine, TextSystem, shape_elided_with, shape_line_with,
+    text_ctx_with,
+};
 
 /// 单帧通过 [`UiCanvas::custom_viewport`] 声明的外部 GPU 视口挂载条目。
 #[derive(Debug, Clone)]
@@ -77,6 +80,61 @@ impl Drop for OpaqueSurfaceScopeGuard<'_, '_> {
     }
 }
 
+/// 画布内部的文本塑形与字形缓存后端。
+enum CanvasText<'a> {
+    /// 持有独立的 [`TextSystem`] 可变借用（兼容既有调用方与单元测试）。
+    System(&'a mut TextSystem),
+    /// 直接借用运行时唯一共享的 [`TextEngine`]、[`GlyphCache`] 与帧淘汰时钟。
+    Shared {
+        engine: &'a mut TextEngine,
+        cache: &'a mut GlyphCache,
+        atlas_clock: u64,
+    },
+}
+
+impl CanvasText<'_> {
+    fn shape_line(
+        &mut self,
+        text: &str,
+        origin: Vec2,
+        font_size: f32,
+        scale: f32,
+    ) -> Vec<GlyphQuad> {
+        match self {
+            Self::System(sys) => sys.shape_line(text, origin, font_size, scale),
+            Self::Shared { engine, cache, .. } => {
+                shape_line_with(engine, cache, text, origin, font_size, scale)
+            }
+        }
+    }
+
+    fn shape_elided(
+        &mut self,
+        text: &str,
+        rect: Rect,
+        font_size: f32,
+        scale: f32,
+    ) -> Vec<GlyphQuad> {
+        match self {
+            Self::System(sys) => sys.shape_elided(text, rect, font_size, scale),
+            Self::Shared { engine, cache, .. } => {
+                shape_elided_with(engine, cache, text, rect, font_size, scale)
+            }
+        }
+    }
+
+    fn text_ctx(&mut self, scale: f32) -> TextCtx<'_> {
+        match self {
+            Self::System(sys) => sys.text_ctx(scale),
+            Self::Shared {
+                engine,
+                cache,
+                atlas_clock,
+            } => text_ctx_with(engine, cache, *atlas_clock, scale),
+        }
+    }
+}
+
 /// 单个应用帧的场景收集器。
 pub struct UiCanvas<'a> {
     pub(crate) primitives: Vec<GpuPrimitiveInstance>,
@@ -108,7 +166,7 @@ pub struct UiCanvas<'a> {
     spinner_phase: f32,
     motion_policy: MotionPolicy,
     reduced_motion: bool,
-    text: &'a mut TextSystem,
+    text: CanvasText<'a>,
     icon_atlas: &'a mut IconAtlas,
 }
 
@@ -150,6 +208,32 @@ impl core::ops::DerefMut for CanvasContainerCornerGuard<'_, '_> {
 impl<'a> UiCanvas<'a> {
     /// 创建绑定每窗持久化 [`IconAtlas`] 的绘图画布（编译期强制零私有图集不变式，ADR-0078）。
     pub fn new(text: &'a mut TextSystem, icon_atlas: &'a mut IconAtlas, scale: f32) -> Self {
+        Self::from_text_backend(CanvasText::System(text), icon_atlas, scale)
+    }
+
+    /// 创建直接借用运行时共享 [`TextEngine`]、[`GlyphCache`] 与 [`IconAtlas`] 的绘图画布。
+    ///
+    /// 所有经该画布发射的文本字形与图标都会直接写入 `AppRuntime` 的唯一共享图集缓存，
+    /// 并随 `FrameReport::atlas_uploads` 自动上传至 GPU `AtlasSet`。
+    pub fn with_shared_atlases(
+        text_engine: &'a mut TextEngine,
+        glyph_cache: &'a mut GlyphCache,
+        atlas_clock: u64,
+        icon_atlas: &'a mut IconAtlas,
+        scale: f32,
+    ) -> Self {
+        Self::from_text_backend(
+            CanvasText::Shared {
+                engine: text_engine,
+                cache: glyph_cache,
+                atlas_clock,
+            },
+            icon_atlas,
+            scale,
+        )
+    }
+
+    fn from_text_backend(text: CanvasText<'a>, icon_atlas: &'a mut IconAtlas, scale: f32) -> Self {
         Self {
             primitives: Vec::with_capacity(128),
             transforms: vec![GpuTransform::IDENTITY],
@@ -1520,9 +1604,43 @@ impl<'a> UiCanvas<'a> {
         self.text.text_ctx(self.scale)
     }
 
-    /// 访问底层文本塑形器，便于传给 `unbound_widgets::*_with_shaper` 回调。
+    /// 访问底层 [`TextSystem`]，便于传给 `unbound_widgets::*_with_shaper` 回调。
+    ///
+    /// 若画布通过 [`Self::with_shared_atlases`] 构造，请优先使用 [`Self::text_ctx`]、
+    /// [`Self::shape_line`] 或 [`Self::try_text_system_mut`]。
+    ///
+    /// # Panics
+    ///
+    /// 当画布绑定共享 `TextEngine` / `GlyphCache` 而非独立 `TextSystem` 时触发 panic。
     pub fn text_system_mut(&mut self) -> &mut TextSystem {
-        self.text
+        match &mut self.text {
+            CanvasText::System(sys) => sys,
+            CanvasText::Shared { .. } => {
+                panic!(
+                    "UiCanvas::text_system_mut requires UiCanvas::new(&mut TextSystem, ...); use shape_line/text_ctx with shared atlases"
+                )
+            }
+        }
+    }
+
+    /// 尝试访问底层 [`TextSystem`]；当画布绑定共享图集后端时返回 `None`。
+    #[must_use]
+    pub fn try_text_system_mut(&mut self) -> Option<&mut TextSystem> {
+        match &mut self.text {
+            CanvasText::System(sys) => Some(sys),
+            CanvasText::Shared { .. } => None,
+        }
+    }
+
+    /// 将单行文本塑形为逻辑像素空间中的字形四边形列表（兼容独立与共享图集后端）。
+    pub fn shape_line(
+        &mut self,
+        text: &str,
+        origin: Vec2,
+        font_size: f32,
+        scale: f32,
+    ) -> Vec<GlyphQuad> {
+        self.text.shape_line(text, origin, font_size, scale)
     }
 
     /// 当前 DPI 逻辑缩放因子。
@@ -1821,7 +1939,7 @@ mod animation_keepalive_tests {
 
     use crate::canvas::UiCanvas;
     use crate::desktop::{AppContext, UnboundApp};
-    use crate::text::TextSystem;
+    use crate::text::{GlyphCache, TextEngine, TextSystem};
 
     #[test]
     fn canvas_auto_requests_animation_for_spinning_widgets_and_stops_on_reduced_motion() {
@@ -2324,6 +2442,36 @@ mod animation_keepalive_tests {
             canvas.text_hit_test(Vec2::new(20.0, 160.0)),
             None,
             "clipped-out text must not match hit test"
+        );
+    }
+
+    #[test]
+    fn canvas_with_shared_atlases_writes_glyphs_and_icons_to_shared_caches() {
+        let mut engine = TextEngine::new();
+        let mut cache = GlyphCache::new();
+        let mut icon_atlas = IconAtlas::new();
+        cache.begin_frame(1);
+        icon_atlas.begin_frame(1);
+
+        {
+            let mut canvas =
+                UiCanvas::with_shared_atlases(&mut engine, &mut cache, 1, &mut icon_atlas, 1.0);
+            assert!(canvas.try_text_system_mut().is_none());
+            canvas.text(Vec2::new(12.0, 24.0), "Shared", 14.0, Token::TEXT_PRIMARY);
+            canvas.icon(
+                Rect::new(12.0, 48.0, 20.0, 20.0),
+                &IconSource::fluent(unbound_icons::FluentIcon::Settings),
+                Token::TEXT_PRIMARY,
+            );
+        }
+
+        assert!(
+            !cache.take_updates().is_empty(),
+            "shared GlyphCache must receive glyph upload updates"
+        );
+        assert!(
+            !icon_atlas.take_pending_uploads().is_empty(),
+            "shared IconAtlas must receive monochrome icon upload updates"
         );
     }
 }
