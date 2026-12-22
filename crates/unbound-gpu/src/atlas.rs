@@ -179,7 +179,7 @@ pub const fn default_atlas_page_usage() -> vk::ImageUsageFlags {
     )
 }
 
-/// 按读回调试开关计算图集页创建时使用的 Vulkan 图像用途标志。
+/// 按读回调试开关计算满尺图集页创建时使用的 Vulkan 图像用途标志。
 #[must_use]
 pub const fn atlas_page_usage(readback_enabled: bool) -> vk::ImageUsageFlags {
     if readback_enabled {
@@ -189,6 +189,16 @@ pub const fn atlas_page_usage(readback_enabled: bool) -> vk::ImageUsageFlags {
     } else {
         default_atlas_page_usage()
     }
+}
+
+/// 按目标页边长与读回调试开关计算图集页 Vulkan 图像用途标志。
+///
+/// 尚未达到上限 [`MAX_PAGE_SIZE`]（2048）的阶梯页（512/1024）需附带 `TRANSFER_SRC`，
+/// 以便运行期 `512 → 1024 → 2048` 扩容时执行无损 GPU-to-GPU 像素迁移；
+/// 满尺 2048 页不再继续扩容，默认省略 `TRANSFER_SRC` 以保留硬件隐式压缩（DCC/CCS/AFBC）。
+#[must_use]
+pub const fn atlas_page_usage_for_size(size: u32, readback_enabled: bool) -> vk::ImageUsageFlags {
+    atlas_page_usage(readback_enabled || size < MAX_PAGE_SIZE)
 }
 
 /// 判断默认构造是否应开启图集读回用途（单元测试 `cfg(test)` 或环境变量 `UNBOUND_ATLAS_READBACK` 开启）。
@@ -232,8 +242,8 @@ impl AtlasPage {
         size: u32,
     ) -> Result<Self, GpuError> {
         let device = &gpu.device;
-        let usage = atlas_page_usage(readback_enabled);
         let page_dim = page_size_tier_for_extent(size).unwrap_or(MAX_PAGE_SIZE);
+        let usage = atlas_page_usage_for_size(page_dim, readback_enabled);
         // SAFETY: 在有效设备上创建 2D 图像、分配显存并创建视图；任一中途步骤失败均清理已创建句柄。
         unsafe {
             let image = device.create_image(
@@ -1859,26 +1869,20 @@ impl AtlasSet {
         if plan.total == 0 {
             return Ok(());
         }
-        let mut retired_pages: Vec<AtlasPage> = Vec::new();
+        // 仅预分配尚未创建的图层以递增 `binding_generation()`；
+        // 既有图层的阶梯扩容延后到持有 `cmd` 的 `record_pending_uploads_inner` 中执行，
+        // 避免此处无命令缓冲区提前替换旧页导致丢弃旧像素拷贝。
         for (idx, &(kind, layer)) in plan.layers.iter().enumerate() {
-            let (_changed, old_page) =
-                self.get(kind)
-                    .ensure_page_for_extent(gpu, layer, plan.max_extents[idx], false)?;
-            if let Some(old) = old_page {
-                retired_pages.push(old);
+            let atlas = self.get(kind);
+            if atlas.page_size(layer).is_none() {
+                let (_changed, _old_page) =
+                    atlas.ensure_page_for_extent(gpu, layer, plan.max_extents[idx], false)?;
             }
         }
         let mut state = self
             .staging
             .lock()
             .map_err(|_| GpuError::Allocation("atlas staging poisoned".into()))?;
-        let defer_frame = state.last_frame.saturating_add(1);
-        let defer_in_flight = state.last_frames_in_flight.max(1);
-        for old in retired_pages {
-            state
-                .deferred_pages
-                .defer_current_frame_submission(defer_frame, defer_in_flight, old);
-        }
         for upload in updates {
             if upload.width == 0 || upload.height == 0 {
                 continue;
@@ -3051,13 +3055,17 @@ mod tests {
         );
         assert_eq!(atlas_page_usage(false), runtime_usage);
         assert!(atlas_page_usage(true).contains(vk::ImageUsageFlags::TRANSFER_SRC));
+        assert!(atlas_page_usage_for_size(512, false).contains(vk::ImageUsageFlags::TRANSFER_SRC));
+        assert!(atlas_page_usage_for_size(1024, false).contains(vk::ImageUsageFlags::TRANSFER_SRC));
+        assert!(!atlas_page_usage_for_size(2048, false).contains(vk::ImageUsageFlags::TRANSFER_SRC));
+        assert!(atlas_page_usage_for_size(2048, true).contains(vk::ImageUsageFlags::TRANSFER_SRC));
 
         let _guard = crate::device::gpu_test_guard();
         let Some(gpu) = crate::device::test_device() else {
             return;
         };
 
-        // 关闭读回开关时，实际创建的图集页不包含 `TRANSFER_SRC`。
+        // 关闭读回开关时，512 阶梯页携带 `TRANSFER_SRC` 以便无损扩容拷贝，满尺 2048 页不包含 `TRANSFER_SRC`。
         let atlases = AtlasSet::new_with_readback(&gpu, 4, false).expect("runtime atlas set");
         assert!(!atlases.is_readback_enabled());
         let upload_page0 = AtlasUpload {
@@ -3071,16 +3079,24 @@ mod tests {
         };
         atlases
             .upload(&gpu, &upload_page0)
-            .expect("upload page 0 without transfer_src");
+            .expect("upload page 0 at initial tier 512");
         let page0_usage = atlases
             .rgba
             .page_usage(0)
             .expect("page 0 should be allocated");
-        assert!(!page0_usage.contains(vk::ImageUsageFlags::TRANSFER_SRC));
+        assert!(page0_usage.contains(vk::ImageUsageFlags::TRANSFER_SRC));
         assert!(page0_usage.contains(vk::ImageUsageFlags::SAMPLED));
         assert!(page0_usage.contains(vk::ImageUsageFlags::TRANSFER_DST));
+        atlases
+            .grow_page(&gpu, AtlasKind::Rgba8, 0, MAX_PAGE_SIZE)
+            .expect("grow page 0 to full size 2048");
+        let page0_full_usage = atlases
+            .rgba
+            .page_usage(0)
+            .expect("page 0 should remain allocated at 2048");
+        assert!(!page0_full_usage.contains(vk::ImageUsageFlags::TRANSFER_SRC));
 
-        // 打开运行期调试读回开关后，新分配的图集页按需附加 `TRANSFER_SRC` 且可完整读回。
+        // 打开运行期调试读回开关后，即使满尺 2048 页也按需附加 `TRANSFER_SRC` 且可完整读回。
         atlases.set_readback_enabled(true);
         assert!(atlases.is_readback_enabled());
         let upload_page1 = AtlasUpload {

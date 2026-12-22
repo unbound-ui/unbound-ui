@@ -7667,6 +7667,22 @@ impl<A: Application> AppRuntime<A> {
         uploads
     }
 
+    /// 将 GPU `AtlasSet` 当前各已分配页的实际尺寸同步给 `IconAtlas`，确保扩容后缓存 UV 对齐。
+    pub(crate) fn sync_icon_atlas_page_sizes(&mut self, atlases: &unbound_gpu::atlas::AtlasSet) {
+        for layer in 0..atlases.r8.layers() {
+            if let Some(size) = atlases.r8.page_size(layer) {
+                self.icon_atlas
+                    .sync_page_size(unbound_icons::IconAtlasFormat::R8, layer, size);
+            }
+        }
+        for layer in 0..atlases.rgba.layers() {
+            if let Some(size) = atlases.rgba.page_size(layer) {
+                self.icon_atlas
+                    .sync_page_size(unbound_icons::IconAtlasFormat::Rgba8, layer, size);
+            }
+        }
+    }
+
     /// 重建场景、与上一帧做 diff，并更新路由器、焦点顺序与无障碍快照。
     ///
     ///

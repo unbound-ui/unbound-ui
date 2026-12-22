@@ -9550,7 +9550,7 @@ impl Renderer {
     fn begin_rendering(
         &mut self,
         cmd: vk::CommandBuffer,
-        frame_slot: usize,
+        _frame_slot: usize,
         clear_color: bool,
     ) -> Result<(), GpuError> {
         let scratch_info = self.backdrop_blur.active_scratch_info();

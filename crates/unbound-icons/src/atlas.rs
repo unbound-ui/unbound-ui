@@ -537,10 +537,6 @@ struct AtlasBank {
 }
 
 impl AtlasBank {
-    fn new(format: IconAtlasFormat, base_layer: u32, max_pages: u32) -> Self {
-        Self::with_initial_page_size(format, base_layer, max_pages, ICON_ATLAS_INITIAL_PAGE_SIZE)
-    }
-
     fn with_initial_page_size(
         format: IconAtlasFormat,
         base_layer: u32,

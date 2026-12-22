@@ -633,6 +633,7 @@ impl ShelfAtlas {
         })
     }
 
+    #[cfg(test)]
     fn allocate(&mut self, width: u32, height: u32) -> Option<Allocation> {
         self.allocate_tracked(width, height)
             .map(|(allocation, _)| allocation)
@@ -3695,7 +3696,8 @@ mod tests {
 
         let (third, resized2) = atlas.allocate_tracked(1200, 100).expect("third 1200x100");
         assert_eq!(resized2, Some(0));
-        assert_eq!((third.layer, third.x, third.y), (0, 0, 301));
+        // 扩容到 2048 后，首条 300px 高的货架在 x=602 后仍有 1446px 宽度，足够容纳 1200×100。
+        assert_eq!((third.layer, third.x, third.y), (0, 602, 0));
         assert_eq!(atlas.page_size(0), 2048);
         assert_eq!(atlas.total_estimated_vram_bytes(), 2048 * 2048 * 4);
         assert_eq!(
@@ -3704,7 +3706,7 @@ mod tests {
         );
         assert_eq!(
             atlas.uv_for_allocation(third),
-            Rect::new(0.0, 301.0 / 2048.0, 1200.0 / 2048.0, 100.0 / 2048.0)
+            Rect::new(602.0 / 2048.0, 0.0, 1200.0 / 2048.0, 100.0 / 2048.0)
         );
 
         // 全部释放后重置回 0 页、初始阶梯 512。

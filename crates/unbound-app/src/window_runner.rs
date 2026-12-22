@@ -5191,7 +5191,11 @@ impl<A: Application> WindowedRunner<A> {
                 _ => None,
             };
             match upload_result {
-                Some(Ok(())) => {}
+                Some(Ok(())) => {
+                    if let Some(atlases) = &self.atlases {
+                        self.runtime.sync_icon_atlas_page_sizes(atlases);
+                    }
+                }
                 Some(Err(error)) => {
                     eprintln!("[unbound-app] Could not upload atlas glyphs: {error:?}");
                     self.frame_dropped = true;

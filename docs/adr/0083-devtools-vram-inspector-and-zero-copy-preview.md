@@ -80,3 +80,7 @@ ADR-0080 为 `unbound-ui` 建立了 `GpuMemoryLedger` 12 类标量分类账、TL
 2. **Staging 低水位收口与账本恒等式**：
    - `DEFAULT_MIN_RESIDENT_BYTES` 由 `2 MiB` 收口至 `256 KiB`（并保留完全空闲后缩容至极小保底或 `0` 的能力）；
    - 严格守住 `staging_breakdown.total_bytes() == ledger.staging_bytes` 恒等式。
+3. **阶梯图集页（`512`/`1024`）扩容期 `TRANSFER_SRC` 校准**：
+   - 对于尚未达到上限 `2048` 的可变尺寸图集页（`512`/`1024`），创建时附带 `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`，以确保生产运行态触发 `512 → 1024 → 2048` 阶梯扩容时可通过 GPU-to-GPU 拷贝无损保留既有像素；
+   - 一旦扩容至满尺上限 `2048`，默认运行态（非读回/非测试模式）不再附带 `TRANSFER_SRC`，继续恢复硬件隐式色彩压缩（DCC / CCS / AFBC）。
+   - `AtlasSet::enqueue_upload_batch` 仅预分配未分配页，将既有页的扩容替换统一延迟至持有命令缓冲区的 `record_pending_uploads_inner` 阶段，确保每次扩容必录制 `record_copy_preserve`。
