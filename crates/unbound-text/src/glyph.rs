@@ -294,6 +294,10 @@ pub struct GlyphCache {
     fallback_count: u64,
     /// 最近一次回退的原因说明。
     last_fallback_reason: Option<String>,
+    /// 自上次产生字形图集上传以来连续无新增上传的帧数。
+    idle_frames_since_upload: u32,
+    /// 当前是否仍有未回收的 CPU 侧光栅化位图或缩放上下文缓存。
+    cpu_raster_dirty: bool,
 }
 
 impl core::fmt::Debug for GlyphCache {
@@ -402,6 +406,8 @@ impl GlyphCache {
             directwrite,
             fallback_count,
             last_fallback_reason,
+            idle_frames_since_upload: 0,
+            cpu_raster_dirty: false,
         }
     }
 
@@ -1769,6 +1775,37 @@ impl GlyphCache {
         }
     }
 
+    /// 默认触发 CPU 光栅缓存空闲回收的连续无字形上传帧数阈值。
+    pub const DEFAULT_CPU_RASTER_IDLE_TRIM_FRAMES: u32 = 30;
+
+    /// 按空闲帧数防抖回收 CPU 侧光栅缓存。
+    ///
+    /// - 若本帧刚产生了字形图集上传（`uploaded_glyphs == true`），重置空闲帧计数并标记为待回收；
+    /// - 否则在仍有未回收位图时累加计数，达到 `idle_frame_threshold` 后调用
+    ///   [`Self::trim_cpu_raster_cache`] 释放 `SwashCache` 与 `ScaleContext` CPU 内存。
+    ///
+    /// 返回本次调用是否实际执行了回收。
+    pub fn note_upload_and_maybe_trim_cpu_raster(
+        &mut self,
+        uploaded_glyphs: bool,
+        idle_frame_threshold: u32,
+    ) -> bool {
+        if uploaded_glyphs {
+            self.idle_frames_since_upload = 0;
+            self.cpu_raster_dirty = true;
+            return false;
+        }
+        if !self.cpu_raster_dirty {
+            return false;
+        }
+        self.idle_frames_since_upload = self.idle_frames_since_upload.saturating_add(1);
+        if self.idle_frames_since_upload >= idle_frame_threshold {
+            self.trim_cpu_raster_cache();
+            return true;
+        }
+        false
+    }
+
     /// 回收 CPU 侧光栅化位图与缩放上下文缓存（通常在 GPU 图集批量上传完成后调用）。
     ///
     /// 仅重建 `swash` 位图/轮廓缓存与 `mono_scale` 缩放上下文以释放 CPU 侧内存，
@@ -1779,6 +1816,8 @@ impl GlyphCache {
             self.swash = SwashCache::new();
             self.mono_scale = swash::scale::ScaleContext::new();
         }
+        self.idle_frames_since_upload = 0;
+        self.cpu_raster_dirty = false;
     }
 
     /// 返回当前 CPU 侧 `swash` 光栅缓存条目总数（位图缓存 + 轮廓指令缓存）。
@@ -1793,11 +1832,16 @@ impl GlyphCache {
 
     pub fn clear(&mut self) {
         self.resolved.clear();
+        self.resolved.shrink_to_fit();
         self.atlas.clear();
         self.updates.clear();
+        self.updates.shrink_to_fit();
         self.face_is_variable.clear();
+        self.face_is_variable.shrink_to_fit();
         self.face_is_color.clear();
+        self.face_is_color.shrink_to_fit();
         self.face_effective_weight.clear();
+        self.face_effective_weight.shrink_to_fit();
         self.cached_font_epoch = None;
         self.trim_cpu_raster_cache();
         // 字体索引保持有效：图集仅清除了纹素数据。
@@ -2834,5 +2878,47 @@ mod tests {
         assert_eq!(quads_after, quads_before);
         assert!(cache.pending_updates().is_empty());
         assert_eq!(cache.cpu_raster_cache_entries(), 0);
+    }
+
+    #[test]
+    fn glyph_cache_clear_releases_heap_capacity() {
+        let mut e = engine();
+        let mut cache = GlyphCache::with_backend(RasterBackend::Cosmic);
+        let shaped = e.shape("ABCDEFGHIJKLMN", &TextStyle::sized(16.0));
+        let _ = cache.quads_for(&mut e, &shaped, Vec2::ZERO, 400, false);
+        assert!(cache.resolved.capacity() > 0);
+        assert!(cache.updates.capacity() > 0);
+
+        cache.clear();
+
+        assert_eq!(cache.resolved.capacity(), 0);
+        assert_eq!(cache.updates.capacity(), 0);
+        assert_eq!(cache.face_is_variable.capacity(), 0);
+        assert_eq!(cache.face_is_color.capacity(), 0);
+        assert_eq!(cache.face_effective_weight.capacity(), 0);
+    }
+
+    #[cfg(feature = "backend-swash")]
+    #[test]
+    fn note_upload_and_maybe_trim_cpu_raster_debounces_until_idle_threshold() {
+        let mut e = engine();
+        let mut cache = GlyphCache::with_backend(RasterBackend::Cosmic);
+        let shaped = e.shape("Ag", &TextStyle::sized(16.0));
+        let _ = cache.quads_for(&mut e, &shaped, Vec2::ZERO, 400, false);
+        let updates = cache.take_updates();
+        assert!(!updates.is_empty());
+        assert!(cache.cpu_raster_cache_entries() > 0);
+
+        assert!(!cache.note_upload_and_maybe_trim_cpu_raster(true, 3));
+        assert!(!cache.note_upload_and_maybe_trim_cpu_raster(false, 3));
+        assert!(!cache.note_upload_and_maybe_trim_cpu_raster(false, 3));
+        assert!(cache.cpu_raster_cache_entries() > 0);
+
+        // 第 3 个连续空闲帧触发实际回收。
+        assert!(cache.note_upload_and_maybe_trim_cpu_raster(false, 3));
+        assert_eq!(cache.cpu_raster_cache_entries(), 0);
+
+        // 已回收后继续空闲不会重复重建缓存。
+        assert!(!cache.note_upload_and_maybe_trim_cpu_raster(false, 3));
     }
 }

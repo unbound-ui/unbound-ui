@@ -7643,7 +7643,9 @@ impl<A: Application> AppRuntime<A> {
     fn collect_atlas_uploads(&mut self) -> Vec<AtlasUpload> {
         let mut uploads = core::mem::take(&mut self.deferred_atlas_uploads);
         uploads.extend(self.asset_hub.take_uploads());
-        for update in self.glyph_cache.take_updates() {
+        let glyph_updates = self.glyph_cache.take_updates();
+        let uploaded_glyphs = !glyph_updates.is_empty();
+        for update in glyph_updates {
             let kind = match update.target {
                 unbound_text::AtlasTarget::Coverage => unbound_gpu::atlas::AtlasKind::R8,
                 unbound_text::AtlasTarget::Color => unbound_gpu::atlas::AtlasKind::Rgba8,
@@ -7657,6 +7659,12 @@ impl<A: Application> AppRuntime<A> {
                 height: update.height,
                 data: update.data,
             });
+        }
+        if self.glyph_cache.note_upload_and_maybe_trim_cpu_raster(
+            uploaded_glyphs,
+            unbound_text::GlyphCache::DEFAULT_CPU_RASTER_IDLE_TRIM_FRAMES,
+        ) {
+            let _ = self.text_engine.shrink_cache_idle();
         }
         for upload in self.icon_atlas.take_pending_uploads() {
             let kind = match upload.format {

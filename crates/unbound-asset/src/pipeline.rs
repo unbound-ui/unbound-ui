@@ -96,6 +96,8 @@ struct Shared {
     idle_timeout: Duration,
     max_workers: usize,
     active_workers: AtomicUsize,
+    /// 已写入暂存环并发送到 `done` 通道、但尚未被调用方 `poll`/`drain` 取出的引用计数。
+    staged_in_channel: AtomicUsize,
     epoch: Instant,
     last_activity_nanos: AtomicU64,
 }
@@ -145,6 +147,7 @@ impl AssetPipeline {
             idle_timeout: config.idle_timeout,
             max_workers: config.workers.max(1),
             active_workers: AtomicUsize::new(0),
+            staged_in_channel: AtomicUsize::new(0),
             epoch: Instant::now(),
             last_activity_nanos: AtomicU64::new(0),
         });
@@ -228,6 +231,11 @@ impl AssetPipeline {
             match self.done.try_recv() {
                 Ok(completed) => {
                     self.inflight = self.inflight.saturating_sub(1);
+                    if completed.location.is_some() {
+                        self.shared
+                            .staged_in_channel
+                            .fetch_sub(1, Ordering::AcqRel);
+                    }
                     if let Some(error) = &completed.error {
                         self.failures.push((completed.id, error.clone()));
                     }
@@ -242,9 +250,10 @@ impl AssetPipeline {
                 }
             }
         }
-        if self.inflight == 0 {
+        let returned_staged = out.iter().any(|completed| completed.location.is_some());
+        if self.inflight == 0 && !returned_staged {
             let _ = self.reclaim_idle();
-        } else if self.worker_count() == 0 && !self.job_rx.is_empty() {
+        } else if self.inflight > 0 && self.worker_count() == 0 && !self.job_rx.is_empty() {
             self.ensure_workers();
         }
         Ok(out)
@@ -262,6 +271,11 @@ impl AssetPipeline {
             match self.done.recv() {
                 Ok(completed) => {
                     self.inflight = self.inflight.saturating_sub(1);
+                    if completed.location.is_some() {
+                        self.shared
+                            .staged_in_channel
+                            .fetch_sub(1, Ordering::AcqRel);
+                    }
                     if let Some(error) = &completed.error {
                         self.failures.push((completed.id, error.clone()));
                     }
@@ -303,9 +317,12 @@ impl AssetPipeline {
         let _ = self.reclaim_idle();
     }
 
-    /// 若当前无在飞任务、无活跃工作线程且空闲超过阈值，则回收暂存环槽位内存。
+    /// 若当前无在飞任务、无未消费通道引用、无活跃工作线程且空闲超过阈值，则回收暂存环槽位内存。
     pub fn reclaim_idle(&self) -> usize {
-        if self.inflight > 0 || self.worker_count() > 0 {
+        if self.inflight > 0
+            || self.worker_count() > 0
+            || self.shared.staged_in_channel.load(Ordering::Acquire) > 0
+        {
             return 0;
         }
         if self.shared.idle_elapsed() >= self.shared.idle_timeout {
@@ -319,9 +336,11 @@ impl AssetPipeline {
 /// 处理单个解码任务，保证解码字节仅单份持有。
 fn process_job(job: Job, done: &Sender<Completed>, shared: &Shared) -> bool {
     let outcome = shared.decoder.decode(job.kind, &job.bytes);
+    let mut staged_location = false;
     let completed = match outcome {
         Ok(asset) if shared.stage_in_ring => {
             let location = shared.ring.write(&asset.bytes);
+            staged_location = location.is_ok();
             // 字节已写入暂存环，不再于 Completed 中保留第二份副本。
             Completed {
                 id: job.id,
@@ -343,8 +362,16 @@ fn process_job(job: Job, done: &Sender<Completed>, shared: &Shared) -> bool {
             error: Some(error.to_string()),
         },
     };
+    if staged_location {
+        // 先递增计数再发送到 done 通道，避免并发超时回收误清空尚未被调用方取出的 StagingRef。
+        shared.staged_in_channel.fetch_add(1, Ordering::AcqRel);
+    }
     shared.touch_activity();
-    done.send(completed).is_ok()
+    let sent = done.send(completed).is_ok();
+    if !sent && staged_location {
+        shared.staged_in_channel.fetch_sub(1, Ordering::AcqRel);
+    }
+    sent
 }
 
 /// 工作线程主循环。
@@ -372,6 +399,7 @@ fn worker_loop(jobs: Receiver<Job>, done: Sender<Completed>, shared: Arc<Shared>
                 }
                 if prev == 1
                     && shared.active_workers.load(Ordering::Acquire) == 0
+                    && shared.staged_in_channel.load(Ordering::Acquire) == 0
                     && shared.idle_elapsed() >= shared.idle_timeout
                 {
                     let _ = shared.ring.reclaim();
@@ -601,5 +629,40 @@ mod tests {
             pipeline.staging().with(location, |bytes| bytes.to_vec()),
             Some(b"respawn".to_vec())
         );
+    }
+
+    #[test]
+    fn idle_worker_exit_preserves_unpolled_staged_ref() {
+        let mut pipeline = AssetPipeline::new(PipelineConfig {
+            workers: 1,
+            slot_bytes: 4096,
+            frames: 2,
+            queue_capacity: 16,
+            idle_timeout: Duration::from_millis(25),
+            stage_in_ring: true,
+        });
+        pipeline
+            .request(AssetId(11), AssetKind::Raw, b"pending-ref".to_vec())
+            .unwrap();
+
+        // 不调用 poll/drain，等待工作线程因空闲超时退出。
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && pipeline.worker_count() > 0 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(pipeline.worker_count(), 0);
+        // 未消费的 StagingRef 仍留在通道中，暂存槽位绝不能被提前回收。
+        assert_eq!(pipeline.staging().allocated_bytes(), 4096);
+
+        let done = pipeline.poll().unwrap();
+        assert_eq!(done.len(), 1);
+        let location = done[0].location.unwrap();
+        assert_eq!(
+            pipeline.staging().with(location, |bytes| bytes.to_vec()),
+            Some(b"pending-ref".to_vec())
+        );
+        // poll() 取出引用后满足空闲条件，暂存槽位应已被回收或可立即回收。
+        let _ = pipeline.reclaim_idle();
+        assert_eq!(pipeline.staging().allocated_bytes(), 0);
     }
 }
