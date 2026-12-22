@@ -98,6 +98,8 @@ pub enum Target {
     ShellUpdateBanner,
     /// 主壳层侧边栏/顶栏真实自更新状态徽标。
     ShellUpdateBadge,
+    /// 左侧主导航中默认折叠的专题分组（`0` = 设计指南，`1` = 专题实验室）。
+    NavLabGroup(u8),
 }
 
 const TAG_NAV_TOGGLE: u64 = 1;
@@ -144,6 +146,7 @@ const TAG_HUD_OVERLAY: u64 = 42;
 const TAG_DEVTOOLS: u64 = 43;
 const TAG_SHELL_UPDATE_BANNER: u64 = 44;
 const TAG_SHELL_UPDATE_BADGE: u64 = 45;
+const TAG_NAV_LAB_GROUP: u64 = 46;
 
 /// 展厅的语义根节点。
 pub const ROOT: u64 = 1;
@@ -220,6 +223,7 @@ pub const fn id(target: Target) -> u64 {
         Target::ControlPlannedToggle(mode) => tag(TAG_CONTROL_PLANNED_TOGGLE) | mode as u64,
         Target::ShellUpdateBanner => tag(TAG_SHELL_UPDATE_BANNER),
         Target::ShellUpdateBadge => tag(TAG_SHELL_UPDATE_BADGE),
+        Target::NavLabGroup(group) => tag(TAG_NAV_LAB_GROUP) | group as u64,
     }
 }
 
@@ -290,6 +294,7 @@ pub const fn decode(value: u64) -> Option<Target> {
         TAG_CONTROL_PLANNED_TOGGLE if low <= 0xff => Target::ControlPlannedToggle(low as u8),
         TAG_SHELL_UPDATE_BANNER if low == 0 => Target::ShellUpdateBanner,
         TAG_SHELL_UPDATE_BADGE if low == 0 => Target::ShellUpdateBadge,
+        TAG_NAV_LAB_GROUP if low <= 0xff => Target::NavLabGroup(low as u8),
         _ => return None,
     })
 }
@@ -341,6 +346,7 @@ mod tests {
             Target::ControlPlannedToggle(1),
             Target::ShellUpdateBanner,
             Target::ShellUpdateBadge,
+            Target::NavLabGroup(1),
         ];
         for target in targets {
             assert_eq!(decode(id(target)), Some(target), "{target:?}");

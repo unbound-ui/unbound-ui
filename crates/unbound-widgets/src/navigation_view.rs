@@ -4632,8 +4632,26 @@ pub fn emit_navigation_view(
     }
 
     // 4. Overlay 浮层面板背景（统一经 SurfaceChrome::panel 解析，ADR-0085；保留 NavigationViewOutput.backdrop 兼容旧调用方）。
+    //    在 Overlay 展开态额外绘制：
+    //    - 外部遮罩层（`Token::SCRIM`）：覆盖抽屉右侧的剩余宿主区域，提示点击外部即可关闭；
+    //    - 不透明主题表面底板（`Token::SURFACE`）：垫于 `SurfaceChrome::panel` 正下方，防止 `Acrylic` 半透明色调或未接通背板模糊时下层文字穿透叠画。
     let mut backdrop = None;
     let active_z = if let Some(ov_r) = layout.overlay_rect {
+        let scrim_x = ov_r.max().x;
+        let scrim_w = (desc.rect.max().x - scrim_x).max(0.0);
+        if scrim_w > 0.0 && ov_r.height() > 0.0 {
+            let scrim_r = Rect::new(scrim_x, ov_r.origin.y, scrim_w, ov_r.height());
+            out.primitives
+                .push(surface(scrim_r, 0.0, Token::SCRIM, z + 18));
+        }
+        if ov_r.width() > 0.0 && ov_r.height() > 0.0 {
+            out.primitives.push(surface(
+                ov_r,
+                NAVIGATION_VIEW_CONTENT_CORNER_RADIUS,
+                Token::SURFACE,
+                z + 19,
+            ));
+        }
         let panel_chrome = SurfaceChrome::panel(ov_r, z + 20)
             .with_node(node)
             .with_radius(NAVIGATION_VIEW_CONTENT_CORNER_RADIUS)
@@ -7845,5 +7863,131 @@ mod tests {
             &compact_out.output.overlays[0],
             OverlayElevationTier::Flyout,
         );
+    }
+
+    #[test]
+    fn navigation_view_overlay_emits_opaque_backing_scrim_and_light_dismisses() {
+        let items = vec![
+            NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home")),
+            NavigationViewMenuItem::item(NavigationViewItem::new(2, "Library")),
+        ];
+        let mut engine = TextEngine::new();
+        let mut cache = GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        let host_rect = Rect::new(0.0, 0.0, 640.0, 480.0);
+
+        // 1. Compact 与 Minimal 展开态均需绘制不透明底板（Token::SURFACE）、右侧遮罩层（Token::SCRIM），
+        //    并支持点击外部区域轻闭窗格。
+        for (node_id, mode) in [
+            (601, NavigationViewPaneDisplayMode::LeftCompact),
+            (602, NavigationViewPaneDisplayMode::LeftMinimal),
+        ] {
+            let desc = NavigationViewDesc::new(host_rect, items.clone())
+                .pane_display_mode(mode)
+                .is_pane_open(true);
+            let mut state = NavigationViewState::from_desc(&desc);
+            state.set_animations_enabled(false, &desc);
+            let emitted = emit_navigation_view(
+                node_id,
+                &desc,
+                ControlState::default(),
+                &state,
+                &mut ctx,
+            );
+            assert!(emitted.layout.is_overlay);
+            let ov_r = emitted
+                .layout
+                .overlay_rect
+                .expect("overlay_rect must exist when expanded in compact/minimal mode");
+            assert_eq!(emitted.output.surfaces.len(), 1);
+            let panel_z = emitted.output.surfaces[0].z;
+
+            // 断言存在与抽屉等大的全不透明主题底板，且深度严格低于 SurfaceChrome::panel。
+            let backing = emitted
+                .output
+                .primitives
+                .iter()
+                .find(|p| {
+                    p.fill_token_or_uv == u32::from(Token::SURFACE.raw())
+                        && (p.local_pos[0] - ov_r.origin.x).abs() < 0.01
+                        && (p.local_pos[1] - ov_r.origin.y).abs() < 0.01
+                        && (p.size[0] - ov_r.width()).abs() < 0.01
+                        && (p.size[1] - ov_r.height()).abs() < 0.01
+                })
+                .expect("overlay must emit opaque Token::SURFACE backing matching overlay_rect");
+            assert_eq!(backing.opacity(), 1.0);
+            assert!(backing.depth_u16() < panel_z);
+
+            // 断言存在覆盖抽屉右侧剩余区域的遮罩层，且深度低于不透明底板。
+            let expected_scrim_x = ov_r.max().x;
+            let expected_scrim_w = host_rect.max().x - expected_scrim_x;
+            assert!(expected_scrim_w > 0.0);
+            let scrim = emitted
+                .output
+                .primitives
+                .iter()
+                .find(|p| p.fill_token_or_uv == u32::from(Token::SCRIM.raw()))
+                .expect("overlay must emit Token::SCRIM outside overlay_rect");
+            assert!((scrim.local_pos[0] - expected_scrim_x).abs() < 0.01);
+            assert!((scrim.local_pos[1] - ov_r.origin.y).abs() < 0.01);
+            assert!((scrim.size[0] - expected_scrim_w).abs() < 0.01);
+            assert!((scrim.size[1] - ov_r.height()).abs() < 0.01);
+            assert!(scrim.depth_u16() < backing.depth_u16());
+
+            // 点击抽屉内部空白处（避开底部默认显示的内置 Settings 页脚行）不应关闭 Overlay。
+            let inside_empty =
+                Vec2::new(ov_r.center().x, emitted.layout.menu_viewport_rect.center().y);
+            assert!(ov_r.contains_point(inside_empty));
+            assert!(
+                emitted
+                    .layout
+                    .rows
+                    .iter()
+                    .all(|row| !row.rect.contains_point(inside_empty))
+            );
+            let _ = state.handle_pointer_down(&desc, &emitted.layout, inside_empty, 1_000);
+            assert!(state.is_pane_open);
+
+            // 点击抽屉外部遮罩区域必须关闭 Overlay 并消费事件。
+            let outside_pos = Vec2::new(expected_scrim_x + expected_scrim_w * 0.5, ov_r.center().y);
+            assert!(state.handle_pointer_down(&desc, &emitted.layout, outside_pos, 1_050));
+            assert!(!state.is_pane_open);
+        }
+
+        // 2. 非 Overlay 态（Left 常驻及 LeftCompact 折叠态）不得发射遮罩或 Overlay 实底垫层。
+        for (node_id, mode, open) in [
+            (603, NavigationViewPaneDisplayMode::Left, true),
+            (604, NavigationViewPaneDisplayMode::LeftCompact, false),
+        ] {
+            let desc = NavigationViewDesc::new(host_rect, items.clone())
+                .pane_display_mode(mode)
+                .is_pane_open(open);
+            let mut state = NavigationViewState::from_desc(&desc);
+            state.set_animations_enabled(false, &desc);
+            let emitted = emit_navigation_view(
+                node_id,
+                &desc,
+                ControlState::default(),
+                &state,
+                &mut ctx,
+            );
+            assert!(!emitted.layout.is_overlay);
+            assert!(emitted.layout.overlay_rect.is_none());
+            assert!(
+                emitted
+                    .output
+                    .primitives
+                    .iter()
+                    .all(|p| p.fill_token_or_uv != u32::from(Token::SCRIM.raw())
+                        && p.fill_token_or_uv != u32::from(Token::SURFACE.raw()))
+            );
+        }
     }
 }

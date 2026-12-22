@@ -55,8 +55,9 @@ pub enum CategoryId {
 impl CategoryId {
     /// 导航树中渲染的全部非 Home 分类。
     ///
-    /// 包含 `Design`、`Basic`、`Layout`、`Collections`、`Canvas`、`Motion`、`System` 与 `Components`，
-    /// 由下方编译期 `const` 断言强制保证 `PageId::ALL` 中的每一个页面都出现在侧边栏分类树中。
+    /// 包含 `Design`、`Basic`、`Layout`、`Collections`、`Canvas`、`Motion`、`System` 与 `Components`；
+    /// `Settings` 与 `Telemetry` 已移至侧边栏固定页脚独占渲染，由下方编译期 `const` 断言强制保证
+    /// `PageId::ALL` 中的每一个页面都恰好出现在分类树或固定页脚之一中。
     pub const ALL: [CategoryId; 8] = [
         CategoryId::Design,
         CategoryId::Basic,
@@ -78,7 +79,7 @@ impl CategoryId {
             Self::Layout => "Layout & Portals",
             Self::Collections => "Collections",
             Self::Canvas => "Infinite Canvas",
-            Self::Motion => "Motion, A11y & Telemetry",
+            Self::Motion => "Motion & A11y",
             Self::Components => "Controls",
             Self::System => "Engine Systems",
         }
@@ -96,7 +97,7 @@ impl CategoryId {
                 Self::Layout => "布局与传送门",
                 Self::Collections => "集合与流式资产",
                 Self::Canvas => "无限画布",
-                Self::Motion => "动效、无障碍与遥测",
+                Self::Motion => "动效与无障碍",
                 Self::Components => "组件目录",
                 Self::System => "引擎系统与国际化",
             }
@@ -129,13 +130,12 @@ impl CategoryId {
             Self::Layout => &[PageId::Flex, PageId::Overlays, PageId::DragDrop],
             Self::Collections => &[PageId::ListView, PageId::Assets, PageId::DagTable],
             Self::Canvas => &[PageId::Viewport, PageId::Marquee, PageId::Undo],
-            Self::Motion => &[PageId::Springs, PageId::A11y, PageId::Telemetry],
+            Self::Motion => &[PageId::Springs, PageId::A11y],
             Self::Components => &[PageId::Components],
             Self::System => &[
                 PageId::Systems,
                 PageId::Parity,
                 PageId::I18n,
-                PageId::Settings,
                 PageId::TextRender,
                 PageId::Backdrop,
             ],
@@ -749,8 +749,8 @@ impl PageId {
     }
 }
 
-/// 编译期完备性门禁：验证 `PageId::ALL` 中的每个页面都精确出现在 `CategoryId::Home`
-/// 或 `CategoryId::ALL` 的侧边栏树中，任何页面或分类遗漏都会直接触发编译错误。
+/// 编译期完备性门禁：验证 `PageId::ALL` 中的每个页面都恰好出现一次于 `CategoryId::Home`、
+/// `CategoryId::ALL` 主分类或固定页脚（`Settings` / `Telemetry`）中，且交集为空。
 const _: () = {
     let mut i = 0;
     while i < PageId::ALL.len() {
@@ -759,27 +759,26 @@ const _: () = {
             page.index() == i,
             "PageId::ALL order must match PageId::index()",
         );
-        let in_sidebar = if matches!(page, PageId::Home) {
-            true
+        let mut count = if matches!(page, PageId::Home | PageId::Telemetry | PageId::Settings) {
+            1
         } else {
-            let mut c = 0;
-            let mut found = false;
-            while c < CategoryId::ALL.len() {
-                let pages = CategoryId::ALL[c].pages();
-                let mut p = 0;
-                while p < pages.len() {
-                    if pages[p] as usize == page as usize {
-                        found = true;
-                    }
-                    p += 1;
-                }
-                c += 1;
-            }
-            found
+            0
         };
+        let mut c = 0;
+        while c < CategoryId::ALL.len() {
+            let pages = CategoryId::ALL[c].pages();
+            let mut p = 0;
+            while p < pages.len() {
+                if pages[p] as usize == page as usize {
+                    count += 1;
+                }
+                p += 1;
+            }
+            c += 1;
+        }
         assert!(
-            in_sidebar,
-            "every PageId in PageId::ALL must be present in the sidebar CategoryId::ALL",
+            count == 1,
+            "every PageId in PageId::ALL must appear exactly once in Home, CategoryId::ALL, or footer",
         );
         i += 1;
     }

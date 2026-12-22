@@ -1357,8 +1357,11 @@ fn knobs_are_live_and_route_through_the_reducer() {
 #[test]
 fn pointer_hits_navigation_rows_without_a_window() {
     let mut app = app();
-    // Design 分区现已成为真实的树分类，因此 Colors 拥有独立行；
-    // 指针必须解析出其目标标识。
+    // Design Guidance 分组默认折叠；先展开分组后再验证子项 Colors 命中与导航切换。
+    app.nav_view
+        .expanded_item_ids
+        .push(target::id(Target::NavLabGroup(0)));
+    app.rebuild(VIEWPORT);
     let node = target::id(Target::NavPage(PageId::Colors.index() as u8));
     let point = rect_of(&app, node).center();
     app.pointer_down(point, 0.0);
@@ -1501,6 +1504,11 @@ fn a_press_alone_does_not_activate_a_discrete_control() {
 #[test]
 fn a_navigation_click_fires_exactly_once() {
     let mut app = app();
+    // Design Guidance 分组默认折叠；先展开分组后再验证点击子项 Colors 仅触发一次导航。
+    app.nav_view
+        .expanded_item_ids
+        .push(target::id(Target::NavLabGroup(0)));
+    app.rebuild(VIEWPORT);
     let node = target::id(Target::NavPage(PageId::Colors.index() as u8));
     let rect = rect_of(&app, node);
     let point = rect.center();
@@ -2455,11 +2463,31 @@ fn sidebar_covers_every_page_and_every_catalog_component() {
     use unbound_widgets::WidgetCatalogId;
 
     let targets = sidebar_all_targets();
+    let unique: std::collections::HashSet<Target> = targets.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        targets.len(),
+        "sidebar_all_targets must not contain duplicate targets"
+    );
+    assert!(targets.contains(&Target::NavLabGroup(0)));
+    assert!(targets.contains(&Target::NavLabGroup(1)));
+    assert!(targets.contains(&Target::Footer(0)));
+    assert!(targets.contains(&Target::Footer(1)));
     for page in PageId::ALL {
-        assert!(
-            targets.contains(&Target::NavPage(page.index() as u8)),
-            "sidebar missing PageId::{page:?}"
-        );
+        match page {
+            PageId::Telemetry | PageId::Settings => {
+                assert!(
+                    !targets.contains(&Target::NavPage(page.index() as u8)),
+                    "footer-exclusive PageId::{page:?} must not appear as NavPage in sidebar"
+                );
+            }
+            _ => {
+                assert!(
+                    targets.contains(&Target::NavPage(page.index() as u8)),
+                    "sidebar missing PageId::{page:?}"
+                );
+            }
+        }
     }
     assert_eq!(SIDEBAR_COMPONENT_IDS.len(), WidgetCatalogId::COUNT);
     for &id in WidgetCatalogId::ALL {
@@ -3184,9 +3212,16 @@ fn hud_toggle_and_engine_telemetry_footer_have_distinct_tooltip_semantics() {
 fn top_bar_dropdown_and_editor_context_menu_emit_real_menu_widget() {
     let mut app = app();
     assert!(
+        !app.emitted_widgets()
+            .contains(&unbound_widgets::WidgetCatalogId::BreadcrumbBar),
+        "Home page must hide redundant BreadcrumbBar in top bar"
+    );
+    app.navigate(PageId::ListView);
+    app.rebuild(VIEWPORT);
+    assert!(
         app.emitted_widgets()
             .contains(&unbound_widgets::WidgetCatalogId::BreadcrumbBar),
-        "wide top bar must emit real BreadcrumbBar widget"
+        "wide top bar must emit real BreadcrumbBar widget on non-Home pages"
     );
     assert!(
         !app.emitted_widgets()
@@ -3543,6 +3578,11 @@ fn nav_view_scrollbar_supports_hover_expand_track_page_thumb_drag_and_compact_au
 
     let mut app = app();
     app.nav_view.animations_enabled = false;
+    // 域二分组默认折叠，先展开两组以触发左侧导航垂直溢出后再验收滚动条交互。
+    app.nav_view.expanded_item_ids.extend([
+        target::id(Target::NavLabGroup(0)),
+        target::id(Target::NavLabGroup(1)),
+    ]);
     app.rebuild(VIEWPORT);
     assert!(
         app.nav_view.scroll_max > 0.0,
@@ -4458,7 +4498,7 @@ fn sidebar_grouping_switcher_decouples_mode_from_navigation_and_syncs_planned() 
     // 3. 点击分段切换条仅切换分组视图，不改变当前选中页面与导航高亮态（使用保留展开主侧栏的非设置页）。
     app.navigate(PageId::Telemetry);
     app.rebuild(VIEWPORT);
-    let expected_selected = Some(target::id(Target::NavPage(PageId::Telemetry.index() as u8)));
+    let expected_selected = Some(target::id(Target::Footer(0)));
     assert_eq!(app.nav_view.selected_item_id, expected_selected);
 
     click_node(&mut app, origin_toggle_id);
@@ -5422,4 +5462,118 @@ fn editor_menu_and_search_box_render_plain_shortcuts_with_left_aligned_column() 
             "editor menu row #{idx} shortcut column origin.x must align with row #0: {shortcut_xs:?}"
         );
     }
+}
+
+/// 验证设置页单宽侧栏锁定、`Target::NavToggle` 返回上一页并恢复侧栏展开状态及 Tooltip 文案（ADR-0114 §6）。
+#[test]
+fn settings_page_locks_compact_rail_and_nav_toggle_returns_to_previous_page() {
+    let mut app = app();
+    assert!(app.nav_view.is_pane_open);
+    app.navigate(PageId::ListView);
+    app.rebuild(VIEWPORT);
+
+    app.navigate(PageId::Settings);
+    app.rebuild(VIEWPORT);
+    assert_eq!(app.state.active_page, PageId::Settings);
+    assert!(
+        !app.nav_view.is_pane_open,
+        "Settings page must keep outer NavigationView collapsed to compact rail"
+    );
+    assert!(
+        app.semantics
+            .iter()
+            .all(|(_, node)| node.label != "SidebarGroupingSwitcher"),
+        "Settings page must hide SidebarGroupingSwitcher"
+    );
+
+    // 即使外部状态试图强制置为展开，重建时也必须重新锁定为紧凑轨。
+    app.nav_view.is_pane_open = true;
+    app.rebuild(VIEWPORT);
+    assert!(!app.nav_view.is_pane_open);
+
+    // 悬停 NavToggle：设置页态下 Tooltip 提示返回上一页。
+    let toggle_id = target::id(Target::NavToggle);
+    app.pointer_move(rect_of(&app, toggle_id).center());
+    app.rebuild(VIEWPORT);
+    let _ = app.tick(0.5);
+    app.rebuild(VIEWPORT);
+    let back_tip = app
+        .semantics
+        .iter()
+        .find(|(_, node)| node.role == accesskit::Role::Tooltip)
+        .map(|(_, node)| node.label.clone())
+        .expect("NavToggle hover on Settings page must show return tooltip");
+    assert_eq!(back_tip, app.state.t("tooltip.nav_toggle.back"));
+
+    // 点击 NavToggle 返回进入前的 ListView 并恢复展开态。
+    click_node(&mut app, toggle_id);
+    app.rebuild(VIEWPORT);
+    assert_eq!(app.state.active_page, PageId::ListView);
+    assert!(app.nav_view.is_pane_open);
+
+    // 模拟 CLI `--page Settings` 无快照直达：点击 NavToggle 兜底返回 Home。
+    let mut direct_app = self::app();
+    direct_app.state.active_page = PageId::Settings;
+    direct_app.rebuild(VIEWPORT);
+    assert!(!direct_app.nav_view.is_pane_open);
+    click_node(&mut direct_app, toggle_id);
+    direct_app.rebuild(VIEWPORT);
+    assert_eq!(direct_app.state.active_page, PageId::Home);
+}
+
+/// 验证域二专题实验室默认折叠且与域一零重名、`Settings` 与 `Telemetry` 页脚独占。
+#[test]
+fn collapsed_lab_groups_default_closed_and_footer_is_exclusive() {
+    use showcase::shell::sidebar_all_targets;
+
+    let app = app();
+    let targets = sidebar_all_targets();
+    assert!(targets.contains(&Target::NavLabGroup(0)));
+    assert!(targets.contains(&Target::NavLabGroup(1)));
+    assert!(
+        !app.nav_view
+            .expanded_item_ids
+            .contains(&target::id(Target::NavLabGroup(0))),
+        "Design Guidance group must default to collapsed"
+    );
+    assert!(
+        !app.nav_view
+            .expanded_item_ids
+            .contains(&target::id(Target::NavLabGroup(1))),
+        "Feature Labs group must default to collapsed"
+    );
+    assert!(!targets.contains(&Target::NavPage(PageId::Settings.index() as u8)));
+    assert!(!targets.contains(&Target::NavPage(PageId::Telemetry.index() as u8)));
+    assert!(targets.contains(&Target::Footer(0)));
+    assert!(targets.contains(&Target::Footer(1)));
+}
+
+/// 验证宽、中、窄三档视口下顶栏标题、分隔符与面包屑严格零重叠且支持渐进退让。
+#[test]
+fn top_bar_title_and_breadcrumb_never_overlap_across_viewports() {
+    use showcase::shell::compute_top_bar_breadcrumb_rects;
+
+    // 宽视口 + 非 Home 页面：标题 -> 分隔符 -> 面包屑严格递进且不超过 right_bound。
+    let (title, crumb) = compute_top_bar_breadcrumb_rects(150.0, 460.0, true, true);
+    let title_rect = title.expect("wide viewport must show app title");
+    let (sep_rect, crumb_rect) = crumb.expect("wide viewport must show breadcrumb when space fits");
+    assert!(title_rect.max().x < sep_rect.origin.x);
+    assert!(sep_rect.max().x < crumb_rect.origin.x);
+    assert!(crumb_rect.max().x <= 460.0);
+
+    // 宽视口 + Home 页面：隐藏冗余面包屑。
+    let (home_title, home_crumb) = compute_top_bar_breadcrumb_rects(150.0, 460.0, true, false);
+    assert!(home_title.is_some());
+    assert!(home_crumb.is_none());
+
+    // 中视口（layout.wide == false）：隐藏面包屑确保零重叠。
+    let (mid_title, mid_crumb) = compute_top_bar_breadcrumb_rects(150.0, 380.0, false, true);
+    assert!(mid_title.is_some());
+    assert!(mid_crumb.is_none());
+
+    // 窄视口（剩余空间不足）：隐藏面包屑，标题安全裁剪不超过 right_bound。
+    let (narrow_title, narrow_crumb) = compute_top_bar_breadcrumb_rects(190.0, 220.0, true, true);
+    let narrow_title_rect = narrow_title.expect("narrow viewport keeps clipped title");
+    assert!(narrow_title_rect.max().x <= 220.0);
+    assert!(narrow_crumb.is_none());
 }

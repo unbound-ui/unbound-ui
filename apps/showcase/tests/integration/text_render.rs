@@ -57,6 +57,22 @@ impl DerefMut for App {
 
 impl App {
     fn new() -> Self {
+        let default_path = std::env::temp_dir().join("unbound_showcase_text_render_state.txt");
+        if TextRenderPageState::persistence_path() == default_path {
+            let isolated = std::env::temp_dir().join(format!(
+                "unbound_showcase_text_render_test_{}_{:?}.txt",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            TextRenderPageState::set_thread_persistence_path(Some(isolated));
+            TextRenderPageState::clear_persisted();
+        } else if TextRenderPageState::persistence_path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("unbound_showcase_text_render_test_"))
+        {
+            TextRenderPageState::clear_persisted();
+        }
         Self {
             runtime: AppRuntime::new(GalleryApp::new(), Vec2::new(VIEWPORT.0, VIEWPORT.1)),
             viewport: VIEWPORT,
