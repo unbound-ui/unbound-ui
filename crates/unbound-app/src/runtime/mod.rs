@@ -12222,8 +12222,20 @@ impl<A: Application> AppRuntime<A> {
     }
 
     pub(crate) fn sync_form_binding(&mut self, key: u64) -> bool {
-        if !self.form_bindings.contains(key) {
+        let has_form = self.form_bindings.contains(key);
+        let has_slider_action = self.form_bindings.contains_slider_action(key);
+        if !has_form && !has_slider_action {
             return false;
+        }
+        let mut applied = false;
+        if has_slider_action {
+            let mut store = self.widget_state.borrow_mut();
+            if let Some(&val) = store.get::<f32>(key) {
+                applied |= self.form_bindings.apply_slider_action(key, val, &mut store);
+            }
+        }
+        if !has_form {
+            return applied;
         }
         let maybe_val = {
             let store = self.widget_state.borrow();
@@ -12248,10 +12260,12 @@ impl<A: Application> AppRuntime<A> {
             }
         };
         if let Some(val) = maybe_val {
-            self.form_bindings
-                .apply(key, &mut *self.state as &mut dyn Any, &val)
+            applied
+                || self
+                    .form_bindings
+                    .apply(key, &mut *self.state as &mut dyn Any, &val)
         } else {
-            false
+            applied
         }
     }
 

@@ -12716,3 +12716,117 @@ fn page_chrome_non_blocking_and_high_z_container_not_barrier() {
         "PageChrome with PORTAL_ROOT must block underlying wheel"
     );
 }
+
+#[test]
+fn slider_action_dispatches_on_pointer_drag_keyboard_and_syncs_external_reset() {
+    const SLIDER_KEY: u64 = 0x511D_0001;
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Action {
+        Opacity(f32),
+    }
+
+    struct SliderActionState {
+        value: f32,
+        events: Vec<f32>,
+    }
+
+    struct SliderActionApp;
+
+    impl Application for SliderActionApp {
+        type State = SliderActionState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            SliderActionState {
+                value: 1.0,
+                events: Vec::new(),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::PointerDown { .. }
+                | AppEvent::DragStart { .. }
+                | AppEvent::Drag { .. }
+                | AppEvent::Click { .. } => {
+                    if let Some(Action::Opacity(next)) = event.action::<Action>(ctx) {
+                        state.value = next;
+                        state.events.push(next);
+                        return EventOutcome::stopping(DirtyFlags::ALL);
+                    }
+                    EventOutcome::new(DirtyFlags::NONE)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.column(1, |col| {
+                col.slider_action(
+                    SLIDER_KEY,
+                    SliderDesc::new(Rect::new(0.0, 0.0, 200.0, 32.0), "", state.value, 0.0, 1.0)
+                        .with_step(0.01),
+                    Action::Opacity,
+                );
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(SliderActionApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.016);
+    let rect = rt.widget_rect(SLIDER_KEY).expect("slider rect must exist");
+    let mid_y = rect.origin.y + rect.height() * 0.5;
+    let start_x = rect.origin.x + rect.width() * 0.75;
+    let drag_x = rect.origin.x + rect.width() * 0.25;
+
+    // 1. 鼠标按下与连续拖拽均实时派发最新 f32 强类型 Action。
+    let _ = rt.pointer_move(Vec2::new(start_x, mid_y));
+    let _ = rt.pointer_down(Vec2::new(start_x, mid_y), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert!(
+        (rt.state().value - 0.75).abs() < 0.08,
+        "PointerDown must dispatch slider_action near 0.75, got {}",
+        rt.state().value
+    );
+
+    let _ = rt.pointer_move(Vec2::new(drag_x, mid_y));
+    let _ = rt.frame(0.016);
+    assert!(
+        (rt.state().value - 0.25).abs() < 0.08,
+        "Drag must dispatch slider_action near 0.25, got {}",
+        rt.state().value
+    );
+    let dragged_val = rt.state().value;
+    let _ = rt.pointer_up(Vec2::new(drag_x, mid_y), PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    // 2. 键盘方向键步进同样派生最新 Action 且多帧零回弹。
+    rt.focus_node(Some(SLIDER_KEY));
+    let _ = rt.key(AppKey::Right, true, Modifiers::default());
+    let _ = rt.frame(0.016);
+    assert!(
+        rt.state().value > dragged_val + 0.005,
+        "ArrowRight must advance slider_action value: before={dragged_val}, after={}",
+        rt.state().value
+    );
+    let after_key = rt.state().value;
+    let _ = rt.frame(0.016);
+    assert!(
+        (rt.context().slider_value(SLIDER_KEY).unwrap_or(-1.0) - after_key).abs() < 1e-4,
+        "slider_action must not rebound across frames"
+    );
+
+    // 3. 外部重置模型值（例如恢复默认）时，滑块内部拇指位置同步回新值。
+    rt.state_mut().value = 1.0;
+    rt.force_rebuild = true;
+    let _ = rt.frame(0.016);
+    assert!(
+        (rt.context().slider_value(SLIDER_KEY).unwrap_or(-1.0) - 1.0).abs() < 1e-4,
+        "External reset must sync slider_action thumb state back to 1.0"
+    );
+}

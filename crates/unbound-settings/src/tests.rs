@@ -11836,3 +11836,166 @@ fn subpage_keyboard_back_and_return_focus_restoration() {
     assert_eq!(vs.current_subpage(), None);
     assert_eq!(vs.pending_subpage_return_focus_key, Some(drill_key));
 }
+
+#[test]
+fn background_sliders_emit_settings_event_actions_on_drag_without_manual_decoder() {
+    use crate::view::{
+        NoopSettingsHooks, SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY,
+        SETTINGS_SLIDER_BG_LIVE_MOTION_DENSITY_KEY, SETTINGS_SLIDER_BG_LIVE_MOTION_SPEED_KEY,
+        SETTINGS_SLIDER_BG_OPACITY_KEY, SettingsActionDecoder, SettingsViewConfig,
+        render_settings_view,
+    };
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+    };
+    use unbound_input::PointerButton;
+    use unbound_math::Vec2;
+
+    struct BgSliderActionState {
+        store: SettingsStore,
+        view_state: SettingsViewState,
+        registry: SettingsRegistry,
+        received_bg_events: usize,
+        received_backdrop_events: usize,
+    }
+
+    struct BgSliderActionApp;
+
+    impl Application for BgSliderActionApp {
+        type State = BgSliderActionState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            let registry = SettingsRegistry::with_default_modules();
+            let mut store = SettingsStore::new();
+            let mut bg = store_background_settings(&store);
+            bg.mode = unbound_theme::BackgroundMode::LiveMotion;
+            bg.opacity = 1.0;
+            bg.live_motion.density = 1.2;
+            bg.live_motion.speed = 1.0;
+            crate::state::store_set_background_settings(&mut store, &bg);
+            crate::state::store_set_backdrop_preference(&mut store, BackdropPreference::Mica);
+            crate::state::store_set_backdrop_strength(&mut store, 1.0);
+            let mut view_state = SettingsViewState::new();
+            view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Background);
+            BgSliderActionState {
+                store,
+                view_state,
+                registry,
+                received_bg_events: 0,
+                received_backdrop_events: 0,
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            let is_slider_event = match &event {
+                AppEvent::Click { .. } => true,
+                AppEvent::PointerDown {
+                    target: Some(node),
+                    button: PointerButton::Left,
+                    ..
+                }
+                | AppEvent::DragStart {
+                    node,
+                    button: PointerButton::Left,
+                    ..
+                }
+                | AppEvent::Drag { node, .. } => {
+                    SettingsActionDecoder::is_draggable_control_key(*node)
+                }
+                _ => false,
+            };
+            if is_slider_event && let Some(ev) = event.action::<SettingsEvent>(ctx) {
+                match &ev {
+                    SettingsEvent::BackgroundChanged(_) => state.received_bg_events += 1,
+                    SettingsEvent::BackdropStrengthChanged(_) => {
+                        state.received_backdrop_events += 1;
+                    }
+                    _ => {}
+                }
+                crate::event::apply_event(&mut state.store, &mut state.view_state, &ev);
+                return EventOutcome::stopping(DirtyFlags::ALL);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let config = SettingsViewConfig::new(Locale::ZhCn)
+                .with_sidebar(false)
+                .with_system_transparency(true);
+            let mut hooks = NoopSettingsHooks;
+            let mut vs = state.view_state.clone();
+            render_settings_view(
+                ui,
+                0xBEEF_0001,
+                &config,
+                &state.store,
+                &mut vs,
+                &state.registry,
+                &mut hooks,
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(BgSliderActionApp, Vec2::new(1280.0, 1400.0));
+    let _ = rt.frame(0.016);
+
+    let drag_slider_to_ratio = |rt: &mut AppRuntime<BgSliderActionApp>, key: u64, ratio: f32| {
+        let rect = rt
+            .widget_rect(key)
+            .unwrap_or_else(|| panic!("slider rect missing for key {key:#x}"));
+        let y = rect.origin.y + rect.height() * 0.5;
+        let x0 = rect.origin.x + rect.width() * 0.5;
+        let x1 = rect.origin.x + rect.width() * ratio;
+        let _ = rt.pointer_move(Vec2::new(x0, y));
+        let _ = rt.pointer_down(Vec2::new(x0, y), PointerButton::Left);
+        let _ = rt.frame(0.016);
+        let _ = rt.pointer_move(Vec2::new(x1, y));
+        let _ = rt.frame(0.016);
+        let _ = rt.pointer_up(Vec2::new(x1, y), PointerButton::Left);
+        let _ = rt.frame(0.016);
+    };
+
+    // 1. 拖动背景不透明度滑块到 ~35%，必须直接通过 slider_action 更新 store。
+    drag_slider_to_ratio(&mut rt, SETTINGS_SLIDER_BG_OPACITY_KEY, 0.35);
+    let opacity = store_background_settings(&rt.state().store).clamped_opacity();
+    assert!(
+        (opacity - 0.35).abs() < 0.12,
+        "opacity slider drag must update BackgroundSettings.opacity near 0.35, got {opacity}"
+    );
+
+    // 2. 拖动画面密度滑块到 ~80%。
+    drag_slider_to_ratio(&mut rt, SETTINGS_SLIDER_BG_LIVE_MOTION_DENSITY_KEY, 0.80);
+    let density = store_background_settings(&rt.state().store)
+        .live_motion
+        .clamped_density();
+    assert!(
+        density > 2.0,
+        "density slider drag must increase live_motion.density above 2.0, got {density}"
+    );
+
+    // 3. 拖动动效速率滑块到 ~80%。
+    drag_slider_to_ratio(&mut rt, SETTINGS_SLIDER_BG_LIVE_MOTION_SPEED_KEY, 0.80);
+    let speed = store_background_settings(&rt.state().store)
+        .live_motion
+        .clamped_speed();
+    assert!(
+        speed > 1.7,
+        "speed slider drag must increase live_motion.speed above 1.7, got {speed}"
+    );
+
+    // 4. 拖动后景效果强度滑块到 ~40%。
+    drag_slider_to_ratio(&mut rt, SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, 0.40);
+    let strength = crate::state::store_effective_backdrop_strength(&rt.state().store);
+    assert!(
+        (strength - 0.40).abs() < 0.12,
+        "backdrop strength slider drag must update store near 0.40, got {strength}"
+    );
+
+    assert!(rt.state().received_bg_events >= 3);
+    assert!(rt.state().received_backdrop_events >= 1);
+}

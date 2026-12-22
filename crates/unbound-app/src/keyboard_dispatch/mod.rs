@@ -611,6 +611,12 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
             WidgetIntent::ValueChanged(val) => {
+                {
+                    let mut store = self.widget_state.borrow_mut();
+                    let _ = self
+                        .form_bindings
+                        .apply_slider_action(host_key, val, &mut store);
+                }
                 if self.form_bindings.apply(
                     host_key,
                     &mut self.state as &mut dyn Any,

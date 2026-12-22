@@ -90,11 +90,15 @@ impl SyncOutcome {
 /// 类型擦除的状态突变器闭包。
 pub type FormMutator = Box<dyn FnMut(&mut dyn Any, &WidgetValue)>;
 
+/// 类型擦除的滑块 Action 派生闭包：将最新滑块浮点值映射为强类型 Action 并写入状态池。
+pub type SliderActionBinder = Box<dyn Fn(f32, &mut crate::WidgetStateStore)>;
+
 /// 表单双向绑定存储：记录节点键（`u64`）到对应状态突变器与代际同步基线的映射。
 #[derive(Default)]
 pub struct FormBindingStore {
     bindings: FxHashMap<u64, FormMutator>,
     commit_bindings: FxHashMap<u64, FormMutator>,
+    slider_action_bindings: FxHashMap<u64, SliderActionBinder>,
     sync_states: FxHashMap<u64, BoundSyncState>,
     mutation_seq: u64,
 }
@@ -105,6 +109,7 @@ impl FormBindingStore {
         Self {
             bindings: FxHashMap::default(),
             commit_bindings: FxHashMap::default(),
+            slider_action_bindings: FxHashMap::default(),
             sync_states: FxHashMap::default(),
             mutation_seq: 0,
         }
@@ -124,6 +129,7 @@ impl FormBindingStore {
     pub fn clear(&mut self) {
         self.bindings.clear();
         self.commit_bindings.clear();
+        self.slider_action_bindings.clear();
     }
 
     /// 仅清空全部受控同步基线快照。
@@ -327,6 +333,42 @@ impl FormBindingStore {
         );
     }
 
+    /// 检查指定键是否注册了滑块 Action 派生绑定。
+    #[must_use]
+    pub fn contains_slider_action(&self, key: u64) -> bool {
+        self.slider_action_bindings.contains_key(&key)
+    }
+
+    /// 注册滑块 Action 派生绑定（每次滑块值变更时以最新 `f32` 更新节点上的强类型 Action）。
+    pub fn insert_slider_action<A: Clone + Send + Sync + 'static>(
+        &mut self,
+        key: u64,
+        action_fn: impl Fn(f32) -> A + 'static,
+    ) {
+        self.mutation_seq = self.mutation_seq.wrapping_add(1);
+        self.slider_action_bindings.insert(
+            key,
+            Box::new(move |val: f32, store: &mut crate::WidgetStateStore| {
+                store.insert_state(key, action_fn(val));
+            }),
+        );
+    }
+
+    /// 执行指定键的滑块 Action 派生绑定，将最新强类型 Action 写入控件状态池。
+    pub fn apply_slider_action(
+        &self,
+        key: u64,
+        val: f32,
+        store: &mut crate::WidgetStateStore,
+    ) -> bool {
+        if let Some(binder) = self.slider_action_bindings.get(&key) {
+            binder(val, store);
+            true
+        } else {
+            false
+        }
+    }
+
     /// 注册滑块浮点值绑定。
     pub fn insert_slider<S: 'static>(
         &mut self,
@@ -428,6 +470,7 @@ impl core::fmt::Debug for FormBindingStore {
         f.debug_struct("FormBindingStore")
             .field("count", &self.bindings.len())
             .field("commit_count", &self.commit_bindings.len())
+            .field("slider_action_count", &self.slider_action_bindings.len())
             .field("sync_count", &self.sync_states.len())
             .finish()
     }

@@ -582,9 +582,10 @@ pub(super) fn render_appearance_module(
                                                             10.0,
                                                         )
                                                         .with_step(0.1);
-                                                        u.slider(
+                                                        u.slider_action(
                                                             SETTINGS_SLIDER_CORNER_N_KEY,
                                                             slider,
+                                                            SettingsEvent::CornerCustomNChanged,
                                                         );
                                                     });
                                                 },
@@ -756,7 +757,11 @@ pub(super) fn render_appearance_module(
                                                     MAX_OUTLINE_PRIMARY_WIDTH,
                                                 )
                                                 .with_step(0.25);
-                                                u.slider(SETTINGS_SLIDER_OUTLINE_WIDTH_KEY, slider);
+                                                u.slider_action(
+                                                    SETTINGS_SLIDER_OUTLINE_WIDTH_KEY,
+                                                    slider,
+                                                    SettingsEvent::OutlinePrimaryWidthChanged,
+                                                );
                                             });
                                         });
                                     },
@@ -822,7 +827,11 @@ pub(super) fn render_appearance_module(
                                                     MAX_OUTLINE_OUTSET_GAP,
                                                 )
                                                 .with_step(0.25);
-                                                u.slider(SETTINGS_SLIDER_OUTLINE_GAP_KEY, slider);
+                                                u.slider_action(
+                                                    SETTINGS_SLIDER_OUTLINE_GAP_KEY,
+                                                    slider,
+                                                    SettingsEvent::OutlineOutsetGapChanged,
+                                                );
                                             });
                                         });
                                     },
@@ -925,7 +934,21 @@ pub(super) fn render_appearance_module(
                                             MAX_TAB_FIXED_WIDTH,
                                         )
                                         .with_step(TAB_FIXED_WIDTH_UI_STEP_DP);
-                                        u.slider(SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY, slider);
+                                        u.slider_action(
+                                            SETTINGS_SLIDER_TAB_FIXED_WIDTH_KEY,
+                                            slider,
+                                            |val| {
+                                                let clamped = if val.is_finite() {
+                                                    val.clamp(
+                                                        MIN_TAB_FIXED_WIDTH,
+                                                        MAX_TAB_FIXED_WIDTH,
+                                                    )
+                                                } else {
+                                                    unbound_theme::DEFAULT_TAB_FIXED_WIDTH
+                                                };
+                                                SettingsEvent::TabFixedWidthChanged(clamped)
+                                            },
+                                        );
                                     });
                                 });
                             },

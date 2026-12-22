@@ -276,7 +276,8 @@ pub(super) fn render_prompts_and_behavior_module(
             );
 
             // 2.3 全局加载占位延迟（单一控件 0..=1000ms，步进 50ms，默认 250ms；不受动画总开关锁死）。
-            let effective_delay_ms = store_loading_feedback(store).clamped_delay_ms();
+            let base_loading = store_loading_feedback(store);
+            let effective_delay_ms = base_loading.clamped_delay_ms();
             let slider_delay_ms = effective_delay_ms.min(MAX_LOADING_DELAY_UI_MS) as f32;
             section.card_highlighted(
                 mix_key(mod_key, 0x24),
@@ -300,7 +301,20 @@ pub(super) fn render_prompts_and_behavior_module(
                                 MAX_LOADING_DELAY_UI_MS as f32,
                             )
                             .with_step(LOADING_DELAY_UI_STEP_MS as f32);
-                            u.slider(SETTINGS_SLIDER_LOADING_DELAY_KEY, slider);
+                            u.slider_action(
+                                SETTINGS_SLIDER_LOADING_DELAY_KEY,
+                                slider,
+                                move |val| {
+                                    let mut next = base_loading.clone();
+                                    next.delay_ms = if val.is_finite() {
+                                        val.round().clamp(0.0, MAX_LOADING_DELAY_UI_MS as f32)
+                                            as u32
+                                    } else {
+                                        base_loading.delay_ms
+                                    };
+                                    SettingsEvent::LoadingFeedbackChanged(next.normalized())
+                                },
+                            );
                         });
                     });
                 },

@@ -19,8 +19,9 @@ use crate::event::{SettingsEvent, SettingsViewState};
 use crate::i18n::SettingsStrings;
 use crate::module::BuiltinSettingsModule;
 use crate::state::{
-    BackdropPreference, store_backdrop_preference, store_background_settings,
-    store_effective_backdrop_strength, store_effective_theme_kind, store_page_background_mode,
+    BackdropPreference, sanitize_backdrop_strength, store_backdrop_preference,
+    store_background_settings, store_effective_backdrop_strength, store_effective_theme_kind,
+    store_page_background_mode,
 };
 
 use super::super::keys::*;
@@ -155,7 +156,9 @@ pub(super) fn render_background_module(
                         );
                         let slider =
                             SliderDesc::new(Rect::ZERO, "", strength, 0.0, 1.0).with_step(0.01);
-                        right.slider(SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, slider);
+                        right.slider_action(SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, slider, |val| {
+                            SettingsEvent::BackdropStrengthChanged(sanitize_backdrop_strength(val))
+                        });
                     },
                 );
             }
@@ -525,7 +528,20 @@ pub(super) fn render_background_module(
                                 MAX_LIVE_MOTION_DENSITY,
                             )
                             .with_step(0.1);
-                            right.slider(SETTINGS_SLIDER_BG_LIVE_MOTION_DENSITY_KEY, slider);
+                            let base_bg = current_bg.clone();
+                            right.slider_action(
+                                SETTINGS_SLIDER_BG_LIVE_MOTION_DENSITY_KEY,
+                                slider,
+                                move |val| {
+                                    let mut next_bg = base_bg.clone();
+                                    next_bg.live_motion.density = if val.is_finite() {
+                                        val.clamp(MIN_LIVE_MOTION_DENSITY, MAX_LIVE_MOTION_DENSITY)
+                                    } else {
+                                        DEFAULT_LIVE_MOTION_DENSITY
+                                    };
+                                    SettingsEvent::BackgroundChanged(next_bg)
+                                },
+                            );
                         },
                     );
 
@@ -653,7 +669,20 @@ pub(super) fn render_background_module(
                             );
                             let slider =
                                 SliderDesc::new(Rect::ZERO, "", speed, 0.25, 2.5).with_step(0.05);
-                            right.slider(SETTINGS_SLIDER_BG_LIVE_MOTION_SPEED_KEY, slider);
+                            let base_bg = current_bg.clone();
+                            right.slider_action(
+                                SETTINGS_SLIDER_BG_LIVE_MOTION_SPEED_KEY,
+                                slider,
+                                move |val| {
+                                    let mut next_bg = base_bg.clone();
+                                    next_bg.live_motion.speed = if val.is_finite() {
+                                        val.clamp(0.25, 2.5)
+                                    } else {
+                                        1.0
+                                    };
+                                    SettingsEvent::BackgroundChanged(next_bg)
+                                },
+                            );
                         },
                     );
 
@@ -1100,7 +1129,16 @@ fn render_blur_card(
                 typography::font_size::BODY,
             );
             let slider = SliderDesc::new(Rect::ZERO, "", blur, 0.0, 1.0).with_step(0.01);
-            right.slider(SETTINGS_SLIDER_BG_BLUR_KEY, slider);
+            let base_bg = store_background_settings(store);
+            right.slider_action(SETTINGS_SLIDER_BG_BLUR_KEY, slider, move |val| {
+                let mut next_bg = base_bg.clone();
+                next_bg.blur_strength = if val.is_finite() {
+                    val.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                SettingsEvent::BackgroundChanged(next_bg)
+            });
         },
     );
 }
@@ -1128,7 +1166,16 @@ fn render_opacity_card(
                 typography::font_size::BODY,
             );
             let slider = SliderDesc::new(Rect::ZERO, "", opacity, 0.0, 1.0).with_step(0.01);
-            right.slider(SETTINGS_SLIDER_BG_OPACITY_KEY, slider);
+            let base_bg = store_background_settings(store);
+            right.slider_action(SETTINGS_SLIDER_BG_OPACITY_KEY, slider, move |val| {
+                let mut next_bg = base_bg.clone();
+                next_bg.opacity = if val.is_finite() {
+                    val.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                SettingsEvent::BackgroundChanged(next_bg)
+            });
         },
     );
 }
@@ -1156,7 +1203,16 @@ fn render_scrim_card(
                 typography::font_size::BODY,
             );
             let slider = SliderDesc::new(Rect::ZERO, "", scrim, 0.0, 1.0).with_step(0.01);
-            right.slider(SETTINGS_SLIDER_BG_SCRIM_KEY, slider);
+            let base_bg = store_background_settings(store);
+            right.slider_action(SETTINGS_SLIDER_BG_SCRIM_KEY, slider, move |val| {
+                let mut next_bg = base_bg.clone();
+                next_bg.scrim_strength = if val.is_finite() {
+                    val.clamp(0.0, 1.0)
+                } else {
+                    0.55
+                };
+                SettingsEvent::BackgroundChanged(next_bg)
+            });
         },
     );
 }
