@@ -63,7 +63,7 @@ impl<A: Application> AppRuntime<A> {
         };
         if !text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
             let scaled_size = (style.font_size * self.ctx.font_scale()).max(1.0);
-            let quads = match overflow {
+            let mut quads = match overflow {
                 TextOverflow::Clip => text_ctx.shape_line(
                     text,
                     rect,
@@ -81,6 +81,23 @@ impl<A: Application> AppRuntime<A> {
                     unbound_widgets::AlignY::Middle,
                 ),
             };
+            if matches!(overflow, TextOverflow::Clip) {
+                let clip_aabb = if self.collector.active_transform_index() == 0 {
+                    let active_clip = self.collector.active_clip_index();
+                    if active_clip != unbound_gpu::data::CLIP_NONE {
+                        self.collector
+                            .clips
+                            .get(active_clip as usize)
+                            .map(|clip| clip.aabb_clip)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let (vis_min_x, vis_max_x) = visible_clip_bounds_x(rect, clip_aabb);
+                retain_visible_x_quads(&mut quads, vis_min_x, vis_max_x);
+            }
             let mut primitives = Vec::with_capacity(quads.len());
             let mut payloads = Vec::with_capacity(quads.len());
             let z = resolve_text_z(entry.z_base, entry.depth_z);
@@ -229,6 +246,32 @@ impl<A: Application> AppRuntime<A> {
             self.record_emitted_text_span(rect, z, text);
         }
     }
+}
+
+/// 计算行内文本在 `TextOverflow::Clip` 模式下可安全用于字形剔除的水平边界 `[min_x, max_x]`。
+///
+/// 始终受节点自身布局矩形 `rect` 约束；当不存在活跃 2D 变换（`active_transform_index == 0`）
+/// 且存在父级裁剪节点时，进一步与 `clip.aabb_clip` 求交，避免 `flex_shrink = 0.0` 的超长文本
+/// 在窄 `NodeFlags::CLIP` 容器内仍为不可见字形生成图元与 payload。
+#[inline]
+fn visible_clip_bounds_x(rect: Rect, clip_aabb: Option<[f32; 4]>) -> (f32, f32) {
+    let mut min_x = rect.origin.x;
+    let mut max_x = rect.max().x;
+    if let Some(aabb) = clip_aabb {
+        min_x = min_x.max(aabb[0]);
+        max_x = max_x.min(aabb[2]);
+    }
+    (min_x, max_x)
+}
+
+/// 剔除水平方向完全落在 `[min_x, max_x]` 之外的字形四元组（保留部分相交字形以保持像素级裁剪一致）。
+#[inline]
+fn retain_visible_x_quads(quads: &mut Vec<unbound_text::GlyphQuad>, min_x: f32, max_x: f32) {
+    if min_x >= max_x {
+        quads.clear();
+        return;
+    }
+    quads.retain(|q| q.rect.origin.x < max_x && q.rect.max().x > min_x);
 }
 
 /// 使用 `TextEngine` 测量单行文本的逻辑像素宽度（取 `shape` 与 `shape_laid_out` 较大值）。
@@ -395,5 +438,44 @@ mod tests {
                 "line {line:?} width {w} exceeds limit {limit}"
             );
         }
+    }
+
+    #[test]
+    fn visible_clip_bounds_x_intersects_rect_and_optional_clip_aabb() {
+        let rect = unbound_math::Rect::new(10.0, 0.0, 300.0, 20.0);
+        assert_eq!(super::visible_clip_bounds_x(rect, None), (10.0, 310.0));
+        assert_eq!(
+            super::visible_clip_bounds_x(rect, Some([20.0, 0.0, 100.0, 40.0])),
+            (20.0, 100.0)
+        );
+        assert_eq!(
+            super::visible_clip_bounds_x(rect, Some([0.0, 0.0, 500.0, 40.0])),
+            (10.0, 310.0)
+        );
+    }
+
+    #[test]
+    fn retain_visible_x_quads_drops_fully_outside_and_keeps_partial_overlap() {
+        let make_quad = |x: f32, w: f32| unbound_text::GlyphQuad {
+            rect: unbound_math::Rect::new(x, 0.0, w, 12.0),
+            uv: [0.0; 4],
+            layer: 0,
+            color: false,
+            msdf: false,
+            phase: 0,
+        };
+        let mut quads = vec![
+            make_quad(0.0, 10.0),   // 完全在左侧之外（max_x == 10.0）
+            make_quad(8.0, 10.0),   // 左边界部分相交
+            make_quad(40.0, 10.0),  // 完全在可见区间内
+            make_quad(95.0, 10.0),  // 右边界部分相交
+            make_quad(100.0, 10.0), // 完全在右侧之外（origin.x == 100.0）
+        ];
+        super::retain_visible_x_quads(&mut quads, 10.0, 100.0);
+        let kept_xs: Vec<f32> = quads.iter().map(|q| q.rect.origin.x).collect();
+        assert_eq!(kept_xs, vec![8.0, 40.0, 95.0]);
+
+        super::retain_visible_x_quads(&mut quads, 50.0, 50.0);
+        assert!(quads.is_empty(), "empty clip range must clear all quads");
     }
 }
