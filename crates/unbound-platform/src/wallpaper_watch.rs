@@ -403,139 +403,6 @@ mod win32_impl {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn coalescer_deduplicates_burst_events_and_respects_timeout() {
-        let mut coalescer = DebounceCoalescer::default();
-        assert!(!coalescer.has_pending());
-        assert_eq!(coalescer.next_timeout_ms(DEFAULT_DEBOUNCE_MS), None);
-
-        coalescer.record(WallpaperWatchEvent::WallpaperChanged);
-        coalescer.record(WallpaperWatchEvent::WallpaperChanged);
-        coalescer.record(WallpaperWatchEvent::VirtualDesktopChanged);
-        assert!(coalescer.has_pending());
-        assert_eq!(
-            coalescer.next_timeout_ms(DEFAULT_DEBOUNCE_MS),
-            Some(DEFAULT_DEBOUNCE_MS)
-        );
-
-        let flushed = coalescer.flush();
-        assert_eq!(
-            flushed,
-            vec![
-                WallpaperWatchEvent::VirtualDesktopChanged,
-                WallpaperWatchEvent::WallpaperChanged,
-            ]
-        );
-        assert!(!coalescer.has_pending());
-        assert_eq!(coalescer.next_timeout_ms(DEFAULT_DEBOUNCE_MS), None);
-    }
-
-    #[test]
-    fn watcher_lifecycle_is_idempotent_on_non_windows() {
-        let mut watcher = WallpaperWatcher::new();
-        assert!(!watcher.is_active());
-        watcher.stop();
-        assert!(!watcher.is_active());
-        #[cfg(not(target_os = "windows"))]
-        {
-            assert!(!watcher.start(|_| {}));
-            assert!(!watcher.is_active());
-            watcher.stop();
-        }
-    }
-
-    #[test]
-    fn watched_registry_specs_cover_virtual_desktops_wallpaper_and_solid_colors() {
-        assert_eq!(WATCHED_REGISTRY_SPECS.len(), 3);
-        assert!(WATCHED_REGISTRY_SPECS.contains(&WatchedRegistrySpec {
-            subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops",
-            watch_subtree: true,
-            kind: WallpaperWatchEvent::VirtualDesktopChanged,
-        }));
-        assert!(WATCHED_REGISTRY_SPECS.contains(&WatchedRegistrySpec {
-            subkey: "Control Panel\\Desktop",
-            watch_subtree: false,
-            kind: WallpaperWatchEvent::WallpaperChanged,
-        }));
-        assert!(WATCHED_REGISTRY_SPECS.contains(&WatchedRegistrySpec {
-            subkey: "Control Panel\\Colors",
-            watch_subtree: false,
-            kind: WallpaperWatchEvent::WallpaperChanged,
-        }));
-    }
-
-    #[test]
-    fn parse_file_uri_strips_scheme_and_decodes_percent_sequences() {
-        assert_eq!(
-            parse_file_uri("file:///home/user/My%20Wallpaper.png"),
-            Some(std::path::PathBuf::from("/home/user/My Wallpaper.png"))
-        );
-        assert_eq!(
-            parse_file_uri("file://localhost/usr/share/backgrounds/bg.jpg"),
-            Some(std::path::PathBuf::from("/usr/share/backgrounds/bg.jpg"))
-        );
-        assert_eq!(
-            parse_file_uri("/var/wallpapers/plain.png"),
-            Some(std::path::PathBuf::from("/var/wallpapers/plain.png"))
-        );
-        assert_eq!(parse_file_uri("   "), None);
-        assert_eq!(parse_file_uri("''"), None);
-        assert_eq!(parse_file_uri("none"), None);
-    }
-
-    #[test]
-    fn parse_gsettings_output_handles_quoted_uris_and_empty_values() {
-        assert_eq!(
-            parse_gsettings_wallpaper_output("'file:///usr/share/backgrounds/warty%20final.png'\n"),
-            Some(std::path::PathBuf::from(
-                "/usr/share/backgrounds/warty final.png"
-            ))
-        );
-        assert_eq!(
-            parse_gsettings_wallpaper_output("\"file:///home/a/pic.jpg\""),
-            Some(std::path::PathBuf::from("/home/a/pic.jpg"))
-        );
-        assert_eq!(parse_gsettings_wallpaper_output("''"), None);
-        assert_eq!(parse_gsettings_wallpaper_output(""), None);
-    }
-
-    #[test]
-    fn parse_kde_appletsrc_extracts_wallpaper_image_path() {
-        let sample = r#"
-[Containments][1]
-plugin=org.kde.plasma.folder
-
-[Containments][1][Wallpaper][org.kde.image][General]
-Image=file:///home/kde/Pictures/wall%20paper.jpg
-SlidePaths=/usr/share/wallpapers/
-"#;
-        assert_eq!(
-            parse_kde_wallpaper_appletsrc(sample),
-            Some(std::path::PathBuf::from(
-                "/home/kde/Pictures/wall paper.jpg"
-            ))
-        );
-        let empty = "[Containments][1][Wallpaper][org.kde.image][General]\nImage=\n";
-        assert_eq!(parse_kde_wallpaper_appletsrc(empty), None);
-    }
-
-    #[test]
-    fn parse_osascript_output_handles_missing_value_and_path() {
-        assert_eq!(
-            parse_osascript_wallpaper_output("/System/Library/Desktop Pictures/Sonoma.heic\n"),
-            Some(std::path::PathBuf::from(
-                "/System/Library/Desktop Pictures/Sonoma.heic"
-            ))
-        );
-        assert_eq!(parse_osascript_wallpaper_output("missing value\n"), None);
-        assert_eq!(parse_osascript_wallpaper_output(""), None);
-    }
-}
-
 /// 解析 `file://` URI 或本地路径字符串（自动剥离外层引号、解码 `%XX` 字节序列）。
 #[cfg(any(not(target_os = "windows"), test))]
 pub(crate) fn parse_file_uri(raw: &str) -> Option<std::path::PathBuf> {
@@ -830,4 +697,137 @@ fn resolve_linux_wallpaper() -> Option<std::path::PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalescer_deduplicates_burst_events_and_respects_timeout() {
+        let mut coalescer = DebounceCoalescer::default();
+        assert!(!coalescer.has_pending());
+        assert_eq!(coalescer.next_timeout_ms(DEFAULT_DEBOUNCE_MS), None);
+
+        coalescer.record(WallpaperWatchEvent::WallpaperChanged);
+        coalescer.record(WallpaperWatchEvent::WallpaperChanged);
+        coalescer.record(WallpaperWatchEvent::VirtualDesktopChanged);
+        assert!(coalescer.has_pending());
+        assert_eq!(
+            coalescer.next_timeout_ms(DEFAULT_DEBOUNCE_MS),
+            Some(DEFAULT_DEBOUNCE_MS)
+        );
+
+        let flushed = coalescer.flush();
+        assert_eq!(
+            flushed,
+            vec![
+                WallpaperWatchEvent::VirtualDesktopChanged,
+                WallpaperWatchEvent::WallpaperChanged,
+            ]
+        );
+        assert!(!coalescer.has_pending());
+        assert_eq!(coalescer.next_timeout_ms(DEFAULT_DEBOUNCE_MS), None);
+    }
+
+    #[test]
+    fn watcher_lifecycle_is_idempotent_on_non_windows() {
+        let mut watcher = WallpaperWatcher::new();
+        assert!(!watcher.is_active());
+        watcher.stop();
+        assert!(!watcher.is_active());
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert!(!watcher.start(|_| {}));
+            assert!(!watcher.is_active());
+            watcher.stop();
+        }
+    }
+
+    #[test]
+    fn watched_registry_specs_cover_virtual_desktops_wallpaper_and_solid_colors() {
+        assert_eq!(WATCHED_REGISTRY_SPECS.len(), 3);
+        assert!(WATCHED_REGISTRY_SPECS.contains(&WatchedRegistrySpec {
+            subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops",
+            watch_subtree: true,
+            kind: WallpaperWatchEvent::VirtualDesktopChanged,
+        }));
+        assert!(WATCHED_REGISTRY_SPECS.contains(&WatchedRegistrySpec {
+            subkey: "Control Panel\\Desktop",
+            watch_subtree: false,
+            kind: WallpaperWatchEvent::WallpaperChanged,
+        }));
+        assert!(WATCHED_REGISTRY_SPECS.contains(&WatchedRegistrySpec {
+            subkey: "Control Panel\\Colors",
+            watch_subtree: false,
+            kind: WallpaperWatchEvent::WallpaperChanged,
+        }));
+    }
+
+    #[test]
+    fn parse_file_uri_strips_scheme_and_decodes_percent_sequences() {
+        assert_eq!(
+            parse_file_uri("file:///home/user/My%20Wallpaper.png"),
+            Some(std::path::PathBuf::from("/home/user/My Wallpaper.png"))
+        );
+        assert_eq!(
+            parse_file_uri("file://localhost/usr/share/backgrounds/bg.jpg"),
+            Some(std::path::PathBuf::from("/usr/share/backgrounds/bg.jpg"))
+        );
+        assert_eq!(
+            parse_file_uri("/var/wallpapers/plain.png"),
+            Some(std::path::PathBuf::from("/var/wallpapers/plain.png"))
+        );
+        assert_eq!(parse_file_uri("   "), None);
+        assert_eq!(parse_file_uri("''"), None);
+        assert_eq!(parse_file_uri("none"), None);
+    }
+
+    #[test]
+    fn parse_gsettings_output_handles_quoted_uris_and_empty_values() {
+        assert_eq!(
+            parse_gsettings_wallpaper_output("'file:///usr/share/backgrounds/warty%20final.png'\n"),
+            Some(std::path::PathBuf::from(
+                "/usr/share/backgrounds/warty final.png"
+            ))
+        );
+        assert_eq!(
+            parse_gsettings_wallpaper_output("\"file:///home/a/pic.jpg\""),
+            Some(std::path::PathBuf::from("/home/a/pic.jpg"))
+        );
+        assert_eq!(parse_gsettings_wallpaper_output("''"), None);
+        assert_eq!(parse_gsettings_wallpaper_output(""), None);
+    }
+
+    #[test]
+    fn parse_kde_appletsrc_extracts_wallpaper_image_path() {
+        let sample = r#"
+[Containments][1]
+plugin=org.kde.plasma.folder
+
+[Containments][1][Wallpaper][org.kde.image][General]
+Image=file:///home/kde/Pictures/wall%20paper.jpg
+SlidePaths=/usr/share/wallpapers/
+"#;
+        assert_eq!(
+            parse_kde_wallpaper_appletsrc(sample),
+            Some(std::path::PathBuf::from(
+                "/home/kde/Pictures/wall paper.jpg"
+            ))
+        );
+        let empty = "[Containments][1][Wallpaper][org.kde.image][General]\nImage=\n";
+        assert_eq!(parse_kde_wallpaper_appletsrc(empty), None);
+    }
+
+    #[test]
+    fn parse_osascript_output_handles_missing_value_and_path() {
+        assert_eq!(
+            parse_osascript_wallpaper_output("/System/Library/Desktop Pictures/Sonoma.heic\n"),
+            Some(std::path::PathBuf::from(
+                "/System/Library/Desktop Pictures/Sonoma.heic"
+            ))
+        );
+        assert_eq!(parse_osascript_wallpaper_output("missing value\n"), None);
+        assert_eq!(parse_osascript_wallpaper_output(""), None);
+    }
 }

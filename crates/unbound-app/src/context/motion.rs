@@ -146,8 +146,10 @@ mod tests {
 
     #[test]
     fn resolve_background_picture_path_handles_follow_desktop_and_custom() {
-        let mut bg = BackgroundSettings::default();
-        bg.mode = BackgroundMode::SolidColor;
+        let mut bg = BackgroundSettings {
+            mode: BackgroundMode::SolidColor,
+            ..Default::default()
+        };
         assert_eq!(
             resolve_background_picture_path(&bg, || Some(PathBuf::from("/sys/wp.jpg"))),
             None

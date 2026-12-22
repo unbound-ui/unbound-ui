@@ -199,13 +199,15 @@ pub(super) fn render_background_module(
                             .with_allow_empty(true);
                         render_path_picker_card(
                             sec,
-                            mix_key(mod_key, 0x30),
-                            FluentIcon::Image,
-                            strings.background_picture,
-                            SETTINGS_BG_PICTURE_PICKER_KEY,
-                            picker_desc,
-                            SettingsEvent::BrowsePictureRequested,
-                            hl("background.picture"),
+                            PathPickerCardSpec {
+                                row_key: mix_key(mod_key, 0x30),
+                                icon: FluentIcon::Image,
+                                title: strings.background_picture,
+                                picker_key: SETTINGS_BG_PICTURE_PICKER_KEY,
+                                picker_desc,
+                                browse_event: SettingsEvent::BrowsePictureRequested,
+                                highlighted: hl("background.picture"),
+                            },
                         );
 
                         if !current_bg.recent_pictures.is_empty() {
@@ -323,13 +325,15 @@ pub(super) fn render_background_module(
                             .with_allow_empty(true);
                         render_path_picker_card(
                             sec,
-                            mix_key(mod_key, 0x50),
-                            FluentIcon::Folder,
-                            strings.background_slideshow,
-                            SETTINGS_BG_SLIDESHOW_PICKER_KEY,
-                            picker_desc,
-                            SettingsEvent::BrowseSlideshowFolderRequested,
-                            hl("background.slideshow"),
+                            PathPickerCardSpec {
+                                row_key: mix_key(mod_key, 0x50),
+                                icon: FluentIcon::Folder,
+                                title: strings.background_slideshow,
+                                picker_key: SETTINGS_BG_SLIDESHOW_PICKER_KEY,
+                                picker_desc,
+                                browse_event: SettingsEvent::BrowseSlideshowFolderRequested,
+                                highlighted: hl("background.slideshow"),
+                            },
                         );
                     }
 
@@ -642,13 +646,15 @@ pub(super) fn render_background_module(
                         .with_allow_empty(true);
                     render_path_picker_card(
                         sec,
-                        mix_key(mod_key, 0x60),
-                        FluentIcon::Video,
-                        strings.background_video,
-                        SETTINGS_BG_VIDEO_PICKER_KEY,
-                        picker_desc,
-                        SettingsEvent::BrowseVideoRequested,
-                        hl("background.video"),
+                        PathPickerCardSpec {
+                            row_key: mix_key(mod_key, 0x60),
+                            icon: FluentIcon::Video,
+                            title: strings.background_video,
+                            picker_key: SETTINGS_BG_VIDEO_PICKER_KEY,
+                            picker_desc,
+                            browse_event: SettingsEvent::BrowseVideoRequested,
+                            highlighted: hl("background.video"),
+                        },
                     );
                     render_fit_card(
                         sec,
@@ -827,7 +833,7 @@ fn render_live_motion_custom_color_cards(
     view_state: &SettingsViewState,
     strings: &SettingsStrings,
 ) {
-    let base_rgb = current_bg.live_motion.custom_color_rgb.unwrap_or(0x0078_D4);
+    let base_rgb = current_bg.live_motion.custom_color_rgb.unwrap_or(0x0000_78D4);
     let display_rgb = parse_hex_rgb(&view_state.bg_lm_hex_input).unwrap_or(base_rgb);
     let current_hex = format_hex_rgb(base_rgb);
     let display_hex = format_hex_rgb(display_rgb);
@@ -955,26 +961,31 @@ fn render_source_card(
     );
 }
 
-/// 渲染自定义背景（图片 / 幻灯片文件夹 / 视频）路径选择器独立卡片。
-fn render_path_picker_card(
-    sec: &mut SettingsSection<'_, '_>,
+/// 路径选择器独立卡片渲染参数集合。
+struct PathPickerCardSpec<'a> {
     row_key: u64,
     icon: FluentIcon,
-    title: &str,
+    title: &'a str,
     picker_key: u64,
     picker_desc: PathPickerDesc,
     browse_event: SettingsEvent,
     highlighted: bool,
-) {
+}
+
+/// 渲染自定义背景（图片 / 幻灯片文件夹 / 视频）路径选择器独立卡片。
+fn render_path_picker_card(sec: &mut SettingsSection<'_, '_>, spec: PathPickerCardSpec<'_>) {
     sec.card_highlighted(
-        row_key,
-        SettingsIconSlot::fluent(icon),
-        title,
+        spec.row_key,
+        SettingsIconSlot::fluent(spec.icon),
+        spec.title,
         "",
-        highlighted,
+        spec.highlighted,
         |right, _| {
-            right.bind_action(PathPickerDesc::browse_key(picker_key), browse_event);
-            right.path_picker(picker_key, picker_desc);
+            right.bind_action(
+                PathPickerDesc::browse_key(spec.picker_key),
+                spec.browse_event,
+            );
+            right.path_picker(spec.picker_key, spec.picker_desc);
         },
     );
 }
