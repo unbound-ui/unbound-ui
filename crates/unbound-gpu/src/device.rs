@@ -4729,7 +4729,14 @@ mod tests {
     #[test]
     fn parse_vk_validation_override_handles_all_branches() {
         // 未设置、空白或无效值回退 default。
-        for raw in [None, Some(""), Some("   "), Some("maybe"), Some("2"), Some("enabled")] {
+        for raw in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("maybe"),
+            Some("2"),
+            Some("enabled"),
+        ] {
             assert!(parse_vk_validation_override(raw, true));
             assert!(!parse_vk_validation_override(raw, false));
         }

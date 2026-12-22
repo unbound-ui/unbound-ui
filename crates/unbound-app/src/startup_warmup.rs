@@ -162,7 +162,12 @@ mod tests {
         }
         #[cfg(windows)]
         {
-            assert!(config.instance_extensions.iter().any(|e| e == "VK_KHR_surface"));
+            assert!(
+                config
+                    .instance_extensions
+                    .iter()
+                    .any(|e| e == "VK_KHR_surface")
+            );
             assert!(
                 config
                     .instance_extensions

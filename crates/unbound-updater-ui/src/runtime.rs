@@ -1598,7 +1598,9 @@ impl AppUpdaterRuntime {
                     }
                 };
                 if let Some(ref profile) = reloaded_profile {
-                    let mut active = active_profile.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut active = active_profile
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
                     *active = profile.clone();
                 }
 
@@ -1629,8 +1631,7 @@ impl AppUpdaterRuntime {
                         | StagedValidationOutcome::Invalid { .. } => (None, None),
                     };
                     if let Some(lock) = maybe_lock {
-                        let _ =
-                            cleanup_orphan_version_dirs(&lock, &updates_dir, keep.as_deref());
+                        let _ = cleanup_orphan_version_dirs(&lock, &updates_dir, keep.as_deref());
                     }
                     record
                 };
@@ -5798,14 +5799,20 @@ mod tests {
             AppUpdaterRuntime::with_backend_deferred(config, Arc::new(DefaultUpdaterBackend))
                 .expect("deferred init");
         {
-            let mut guard = runtime.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut guard = runtime
+                .shared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             guard.updates.phase = UpdatePhaseState::Checking;
         }
         assert!(runtime.hydrate_in_background());
         assert!(runtime.wait_for_idle(Duration::from_secs(5)));
         assert!(runtime.is_hydrated());
         let phase = {
-            let guard = runtime.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            let guard = runtime
+                .shared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             guard.updates.phase.clone()
         };
         assert_eq!(phase, UpdatePhaseState::Checking);
