@@ -1769,6 +1769,28 @@ impl GlyphCache {
         }
     }
 
+    /// 回收 CPU 侧光栅化位图与缩放上下文缓存（通常在 GPU 图集批量上传完成后调用）。
+    ///
+    /// 仅重建 `swash` 位图/轮廓缓存与 `mono_scale` 缩放上下文以释放 CPU 侧内存，
+    /// 保留 `resolved` 字形索引映射、`atlas` 槽位状态及待上传队列 `updates`。
+    pub fn trim_cpu_raster_cache(&mut self) {
+        #[cfg(feature = "backend-swash")]
+        {
+            self.swash = SwashCache::new();
+            self.mono_scale = swash::scale::ScaleContext::new();
+        }
+    }
+
+    /// 返回当前 CPU 侧 `swash` 光栅缓存条目总数（位图缓存 + 轮廓指令缓存）。
+    #[cfg(feature = "backend-swash")]
+    #[must_use]
+    pub fn cpu_raster_cache_entries(&self) -> usize {
+        self.swash
+            .image_cache
+            .len()
+            .saturating_add(self.swash.outline_command_cache.len())
+    }
+
     pub fn clear(&mut self) {
         self.resolved.clear();
         self.atlas.clear();
@@ -1777,6 +1799,7 @@ impl GlyphCache {
         self.face_is_color.clear();
         self.face_effective_weight.clear();
         self.cached_font_epoch = None;
+        self.trim_cpu_raster_cache();
         // 字体索引保持有效：图集仅清除了纹素数据。
     }
 
@@ -2751,5 +2774,65 @@ mod tests {
 
         // 距离非透明像素 2 px 的最外层角点 (0,0) 在 1-pass 下保持全零。
         assert_eq!(px(0, 0), [0, 0, 0, 0]);
+    }
+
+    #[cfg(feature = "backend-swash")]
+    #[test]
+    fn clear_resets_cpu_raster_cache_entries_to_zero() {
+        let mut e = engine();
+        let mut cache = GlyphCache::with_backend(RasterBackend::Cosmic);
+        let shaped = e.shape("Ag", &TextStyle::sized(16.0));
+        let quads = cache.quads_for(&mut e, &shaped, Vec2::ZERO, 400, false);
+        assert_eq!(quads.len(), 2, "both glyphs must produce a quad");
+        assert!(
+            cache.cpu_raster_cache_entries() > 0,
+            "swash rasterization must populate CPU cache entries"
+        );
+        assert!(cache.resident_glyphs() > 0);
+
+        cache.clear();
+        assert_eq!(
+            cache.cpu_raster_cache_entries(),
+            0,
+            "GlyphCache::clear() must reset CPU raster cache entries to zero"
+        );
+        assert_eq!(cache.resident_glyphs(), 0);
+        assert!(cache.pending_updates().is_empty());
+    }
+
+    #[cfg(feature = "backend-swash")]
+    #[test]
+    fn trim_cpu_raster_cache_reclaims_bitmaps_while_preserving_resolved_mapping() {
+        let mut e = engine();
+        let mut cache = GlyphCache::with_backend(RasterBackend::Cosmic);
+        let shaped = e.shape("Ag", &TextStyle::sized(16.0));
+        let quads_before = cache.quads_for(&mut e, &shaped, Vec2::ZERO, 400, false);
+        assert_eq!(quads_before.len(), 2);
+        let resident_before = cache.resident_glyphs();
+        assert!(resident_before > 0);
+        assert!(
+            cache.cpu_raster_cache_entries() > 0,
+            "swash rasterization must populate CPU cache entries before trim"
+        );
+
+        let _uploaded = cache.take_updates();
+        cache.trim_cpu_raster_cache();
+
+        assert_eq!(
+            cache.cpu_raster_cache_entries(),
+            0,
+            "trim_cpu_raster_cache() must reclaim CPU raster cache entries"
+        );
+        assert_eq!(
+            cache.resident_glyphs(),
+            resident_before,
+            "trim_cpu_raster_cache() must preserve resolved glyph index mapping"
+        );
+
+        // 复用已驻留映射不应重新触发光栅化或排队上传。
+        let quads_after = cache.quads_for(&mut e, &shaped, Vec2::ZERO, 400, false);
+        assert_eq!(quads_after, quads_before);
+        assert!(cache.pending_updates().is_empty());
+        assert_eq!(cache.cpu_raster_cache_entries(), 0);
     }
 }
