@@ -1224,10 +1224,12 @@ mod tests {
     use crate::settings_model::{
         BackdropPreference, BackgroundFit, BackgroundMode, BackgroundSettings,
         DEFAULT_BACKGROUND_BLUR_STRENGTH, DEFAULT_BACKGROUND_SCRIM_STRENGTH,
-        DEFAULT_SLIDESHOW_INTERVAL_SECS, DEFAULT_SOLID_BACKGROUND_COLOR, FontSettings,
-        MAX_BACKGROUND_BLUR_RADIUS, MAX_FONT_SCALE, MAX_RECENT_PICTURES, MIN_FONT_SCALE,
-        MotionSettings, ReducedMotionMode, ThemePreference, WIN11_ACCENT_PALETTE,
-        WIN11_SOLID_BACKGROUND_PALETTE, background_blur_radius, compute_readability_scrim,
+        DEFAULT_LIVE_MOTION_DENSITY, DEFAULT_SLIDESHOW_INTERVAL_SECS,
+        DEFAULT_SOLID_BACKGROUND_COLOR, FontSettings, LiveMotionSettings,
+        MAX_BACKGROUND_BLUR_RADIUS, MAX_FONT_SCALE, MAX_LIVE_MOTION_DENSITY, MAX_RECENT_PICTURES,
+        MIN_FONT_SCALE, MIN_LIVE_MOTION_DENSITY, MotionSettings, ReducedMotionMode,
+        ThemePreference, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE,
+        background_blur_radius, clamp_live_motion_density, compute_readability_scrim,
         compute_readability_scrim_for_surface, resolve_effective_backdrop_preference,
         resolve_effective_backdrop_preference_layered,
     };
