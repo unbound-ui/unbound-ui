@@ -1,7 +1,29 @@
 //! 窗口化应用宿主与运行器，将 [`AppRuntime`] 适配至 [`PlatformApp`]。
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
+
+/// 宿主可选注入的堆空闲页回收钩子（例如已安装 `mimalloc` 且显式声明 `libmimalloc-sys` 的宿主可注册
+/// `|| unsafe { libmimalloc_sys::mi_collect(false) }`）。未注册时为安全 no-op，避免框架库强绑分配器。
+static IDLE_MEMORY_RECLAIM_HOOK: RwLock<Option<fn()>> = RwLock::new(None);
+
+/// 注册或清除窗口进入最小化/遮挡/隐藏等空闲态时触发的堆空闲页回收钩子。
+pub fn set_idle_memory_reclaim_hook(hook: Option<fn()>) {
+    let mut slot = IDLE_MEMORY_RECLAIM_HOOK
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *slot = hook;
+}
+
+/// 触发一次已注册的空闲页回收钩子；未注册时退化为安全 no-op。
+pub fn trigger_idle_memory_reclaim() {
+    let hook = *IDLE_MEMORY_RECLAIM_HOOK
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(reclaim) = hook {
+        reclaim();
+    }
+}
 
 use rustc_hash::FxHashMap;
 use unbound_asset::{AssetId, AtlasPageId};
@@ -1837,6 +1859,9 @@ impl<A: Application> WindowedRunner<A> {
         minimized: bool,
         window: Option<&NativeWindow>,
     ) -> bool {
+        if minimized {
+            trigger_idle_memory_reclaim();
+        }
         self.throttle_lifecycle()
             .apply_minimized_event(&mut state.pacer, minimized, window)
     }
@@ -2001,6 +2026,9 @@ impl<A: Application> WindowedRunner<A> {
         visible: bool,
         window: Option<&NativeWindow>,
     ) -> bool {
+        if !visible {
+            trigger_idle_memory_reclaim();
+        }
         self.throttle_lifecycle()
             .apply_visibility_changed_event(&mut state.pacer, visible, window)
     }
@@ -2022,6 +2050,9 @@ impl<A: Application> WindowedRunner<A> {
         occluded: bool,
         window: Option<&NativeWindow>,
     ) -> bool {
+        if occluded {
+            trigger_idle_memory_reclaim();
+        }
         self.throttle_lifecycle()
             .apply_occluded_event(&mut state.pacer, occluded, window)
     }
@@ -7098,5 +7129,28 @@ mod tests {
         assert!(active_phase > 0.0);
         assert!(unfocused_phase > 0.0);
         assert!(unfocused_phase < active_phase);
+    }
+
+    #[test]
+    fn idle_memory_reclaim_hook_invokes_when_registered_and_noops_when_cleared() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static CALL_COUNT: AtomicUsize = AtomicUsize::new(0);
+        fn count_reclaim() {
+            CALL_COUNT.fetch_add(1, Ordering::SeqCst);
+        }
+
+        set_idle_memory_reclaim_hook(None);
+        CALL_COUNT.store(0, Ordering::SeqCst);
+        trigger_idle_memory_reclaim();
+        assert_eq!(CALL_COUNT.load(Ordering::SeqCst), 0);
+
+        set_idle_memory_reclaim_hook(Some(count_reclaim));
+        trigger_idle_memory_reclaim();
+        assert_eq!(CALL_COUNT.load(Ordering::SeqCst), 1);
+
+        set_idle_memory_reclaim_hook(None);
+        trigger_idle_memory_reclaim();
+        assert_eq!(CALL_COUNT.load(Ordering::SeqCst), 1);
     }
 }

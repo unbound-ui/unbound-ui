@@ -71,3 +71,12 @@ ADR-0080 为 `unbound-ui` 建立了 `GpuMemoryLedger` 12 类标量分类账、TL
 2. **异步 Staging 环与离屏目标懒分配账本校准**：
    - `ExternalTextureManager` 与 `AtlasSet` 迁入帧初主命令缓冲区异步 Staging 环后，`VramStagingBreakdown::core_staging_bytes` 合并统计 `Renderer.staging` 与 `ExternalTextureManager` 异步 Staging 环，`atlas_staging_bytes` 统计 `AtlasSet` 异步 Staging 环，`deferred_staging_bytes` 同步汇总五路延迟销毁 Staging 缓冲，维持 `staging_breakdown.total_bytes() == ledger.staging_bytes` 严格恒等式；
    - 窗口模式 `Renderer.target` 改为 `Option<RenderTarget>` 懒分配，未分配时 `pipeline_internal_bytes` 中离屏主目标占用为 `0`；当调用方在上传外部纹理/图集后立即发起 `submit_texture_readback`（尚未执行主帧渲染）时，读回命令缓冲区会在采样 Blit 前以一次性延迟回收 Staging 刷入排队中的异步像素上传，确保零 `end_single_time` 且读回像素准确。
+
+## 2026-12-22 修订注记（单实例按需 `DepthAttachment` 与低水位 Staging）
+
+1. **`DepthAttachment` 单实例共享与按需 `TRANSFER_SRC`**：
+   - `Renderer` 的深度附件收口为单实例共享 `D32_SFLOAT`（保持完整深度精度，零 `z-order` / 3D 视口回归）；
+   - 默认运行态移除 `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`，仅在 DevTools `Inspect` 抓帧激活时按需重建/切换带 `TRANSFER_SRC` 的附件，退出 `Inspect` 后恢复默认并在延迟销毁队列中回收旧附件。
+2. **Staging 低水位收口与账本恒等式**：
+   - `DEFAULT_MIN_RESIDENT_BYTES` 由 `2 MiB` 收口至 `256 KiB`（并保留完全空闲后缩容至极小保底或 `0` 的能力）；
+   - 严格守住 `staging_breakdown.total_bytes() == ledger.staging_bytes` 恒等式。

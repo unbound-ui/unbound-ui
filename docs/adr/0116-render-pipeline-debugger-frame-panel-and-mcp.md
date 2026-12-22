@@ -115,3 +115,8 @@
 - **约束与后续范围**：
   - `CustomViewportOpaque` 仅记录外部视口整体耗时与 `resolve_image` 采样，不穿透外部 3D 渲染器内部 DrawCall；着色器反汇编与 GPU 寄存器级调试仍交由外部专用图形调试器处理。
   - P1 瞬态条件自动抓帧与 `.ubcap` 离线抓帧包移出本期，已在领域模型预留 `schema_version = 1` 与 `CaptureTrigger::Manual` 扩展位。
+
+## 2026-12-22 修订注记（`DepthAttachment` 按需 `TRANSFER_SRC`）
+
+- 修订决策 1 中「内部瞬态 RT `TRANSFER_SRC` 限定修订」条款：`DepthAttachment` 改为单实例共享 `D32_SFLOAT` 且**默认不挂** `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`，仅在 DevTools `Inspect` 抓帧激活时按需重建/切换带 `TRANSFER_SRC` 的附件，退出后恢复默认并异步延迟销毁旧附件；常态帧保持零 `TRANSFER_SRC` 开销。
+- 同步对齐 `DEFAULT_MIN_RESIDENT_BYTES = 256 KiB`，严格维持 `staging_breakdown.total_bytes() == ledger.staging_bytes` 恒等式。

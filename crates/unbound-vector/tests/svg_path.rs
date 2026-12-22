@@ -29,4 +29,52 @@ fn svg_path_cache_reuses_parsed_paths() {
         .clone();
     let p2 = cache.get_or_parse("M 4 12 L 10 18 L 20 6", 0.25).unwrap();
     assert_eq!(&p1, p2);
+    assert_eq!(cache.len(), 1);
+    assert_eq!(cache.capacity(), SvgPathCache::DEFAULT_CAPACITY);
+}
+
+#[test]
+fn svg_path_cache_evicts_least_recently_used_entry_at_capacity() {
+    let mut cache = SvgPathCache::with_capacity(2);
+    let path_a = "M 0 0 L 10 0";
+    let path_b = "M 0 0 L 0 10";
+    let path_c = "M 0 0 L 10 10";
+
+    cache.get_or_parse(path_a, 0.25).unwrap();
+    cache.get_or_parse(path_b, 0.25).unwrap();
+    assert_eq!(cache.len(), 2);
+
+    // 重新访问 path_a，使 path_b 成为最久未使用（LRU）条目。
+    cache.get_or_parse(path_a, 0.25).unwrap();
+
+    // 插入 path_c 应淘汰 path_b 并保留 path_a 与 path_c。
+    cache.get_or_parse(path_c, 0.25).unwrap();
+    assert_eq!(cache.len(), 2);
+    assert!(cache.contains(path_a, 0.25));
+    assert!(!cache.contains(path_b, 0.25));
+    assert!(cache.contains(path_c, 0.25));
+
+    cache.clear();
+    assert!(cache.is_empty());
+    assert_eq!(cache.len(), 0);
+}
+
+#[test]
+fn svg_path_cache_clamps_zero_capacity_and_stays_bounded() {
+    let mut zero_cache = SvgPathCache::with_capacity(0);
+    assert_eq!(zero_cache.capacity(), 1);
+    zero_cache.get_or_parse("M 0 0 L 1 1", 0.25).unwrap();
+    zero_cache.get_or_parse("M 0 0 L 2 2", 0.25).unwrap();
+    assert_eq!(zero_cache.len(), 1);
+    assert!(zero_cache.contains("M 0 0 L 2 2", 0.25));
+
+    let mut bounded = SvgPathCache::default();
+    let total = SvgPathCache::DEFAULT_CAPACITY + 32;
+    for i in 0..total {
+        let d = format!("M 0 0 L {i} 1");
+        bounded.get_or_parse(&d, 0.25).unwrap();
+    }
+    assert_eq!(bounded.len(), SvgPathCache::DEFAULT_CAPACITY);
+    assert!(!bounded.contains("M 0 0 L 0 1", 0.25));
+    assert!(bounded.contains(&format!("M 0 0 L {} 1", total - 1), 0.25));
 }
