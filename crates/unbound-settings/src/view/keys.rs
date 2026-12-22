@@ -172,8 +172,7 @@ pub const SETTINGS_BG_LM_COLOR_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FI
 /// 实时动效自定义主色 Hex 输入框确定性节点键。
 pub const SETTINGS_BG_LM_HEX_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 24);
 /// 实时动效画面密度连续滑块（`0.4..=3.0`，步进 `0.1`）确定性节点键。
-pub const SETTINGS_SLIDER_BG_LIVE_MOTION_DENSITY_KEY: u64 =
-    encode_action_key(KIND_INPUT_FIELD, 25);
+pub const SETTINGS_SLIDER_BG_LIVE_MOTION_DENSITY_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 25);
 /// 实时动效动效速率连续滑块（`0.25..=2.5`，步进 `0.05`）确定性节点键。
 pub const SETTINGS_SLIDER_BG_LIVE_MOTION_SPEED_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 26);
 /// 背景内容不透明度连续滑块（`0.0..=1.0`，步进 `0.01`）确定性节点键。

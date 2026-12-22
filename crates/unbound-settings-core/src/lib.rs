@@ -43,8 +43,8 @@ pub use migration::{
 pub use model::{
     AccentSource, AppearanceSection, BackdropPreference, BackgroundFit, BackgroundMode,
     BackgroundSection, BackgroundSource, BuiltinModuleId, BuiltinSettingsData, ClockFormat,
-    ContextMenuMode, CornerPreset, DEFAULT_DOWNLOAD_MANUAL_THREADS, DEFAULT_MAX_CACHE_MB,
-    DEFAULT_LIVE_MOTION_DENSITY, DEFAULT_MCP_PORT, DEFAULT_NETWORK_TIMEOUT_SECS, DataRootMode,
+    ContextMenuMode, CornerPreset, DEFAULT_DOWNLOAD_MANUAL_THREADS, DEFAULT_LIVE_MOTION_DENSITY,
+    DEFAULT_MAX_CACHE_MB, DEFAULT_MCP_PORT, DEFAULT_NETWORK_TIMEOUT_SECS, DataRootMode,
     DateTimeRegionPolicy, DevToolsAccessPolicy, DiagnosticsSection, DisplaySection,
     DownloadConcurrencyMode, DragGuardPresetSetting, DragGuardSettings, FocusRingPolicy,
     InputAndSearchSection, InstallationSection, LanguageSection, LiveMotionDimension,

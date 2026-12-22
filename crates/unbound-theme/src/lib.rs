@@ -62,9 +62,10 @@ pub use settings_model::{
     MotionCategorySettingsMap, MotionSettings, PageBackgroundMode, ReducedMotionMode,
     TabSizingSettings, TabWidthModePreference, ThemePreference, WIN11_ACCENT_PALETTE,
     WIN11_SOLID_BACKGROUND_PALETTE, background_blur_radius, clamp_live_motion_density,
-    compute_readability_scrim, compute_readability_scrim_for_surface, live_motion_preset_supports_3d,
-    normalize_live_motion_preset_id, resolve_effective_backdrop_preference,
-    resolve_effective_backdrop_preference_layered, resolve_page_transparent_background,
+    compute_readability_scrim, compute_readability_scrim_for_surface,
+    live_motion_preset_supports_3d, normalize_live_motion_preset_id,
+    resolve_effective_backdrop_preference, resolve_effective_backdrop_preference_layered,
+    resolve_page_transparent_background,
 };
 pub use snapping::{edge_screen, edge_screen_snapped, jitter, snap_error, snap_screen};
 pub use surface::{

@@ -406,11 +406,7 @@ mod win32_impl {
 /// 解析 `file://` URI 或本地路径字符串（自动剥离外层引号、解码 `%XX` 字节序列）。
 #[cfg(any(not(target_os = "windows"), test))]
 pub(crate) fn parse_file_uri(raw: &str) -> Option<std::path::PathBuf> {
-    let trimmed = raw
-        .trim()
-        .trim_matches('\'')
-        .trim_matches('"')
-        .trim();
+    let trimmed = raw.trim().trim_matches('\'').trim_matches('"').trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
         return None;
     }
@@ -462,19 +458,13 @@ const fn hex_nibble(b: u8) -> Option<u8> {
 }
 
 /// 解析 GNOME `gsettings get org.gnome.desktop.background picture-uri*` 输出。
-#[cfg(any(
-    all(unix, not(target_os = "macos"), not(target_os = "android")),
-    test
-))]
+#[cfg(any(all(unix, not(target_os = "macos"), not(target_os = "android")), test))]
 pub(crate) fn parse_gsettings_wallpaper_output(stdout: &str) -> Option<std::path::PathBuf> {
     parse_file_uri(stdout)
 }
 
 /// 解析 KDE Plasma `plasma-org.kde.plasma.desktop-appletsrc` 配置中的 `Image=` 项。
-#[cfg(any(
-    all(unix, not(target_os = "macos"), not(target_os = "android")),
-    test
-))]
+#[cfg(any(all(unix, not(target_os = "macos"), not(target_os = "android")), test))]
 pub(crate) fn parse_kde_wallpaper_appletsrc(content: &str) -> Option<std::path::PathBuf> {
     let mut in_wallpaper_section = false;
     for line in content.lines() {

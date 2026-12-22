@@ -192,9 +192,7 @@ where
                 "medium" => 0.78,
                 "dense" => 1.0,
                 "ultra_dense" => 1.38,
-                other => other
-                    .parse::<f32>()
-                    .unwrap_or(DEFAULT_LIVE_MOTION_DENSITY),
+                other => other.parse::<f32>().unwrap_or(DEFAULT_LIVE_MOTION_DENSITY),
             };
             Ok(clamp_live_motion_density(v))
         }

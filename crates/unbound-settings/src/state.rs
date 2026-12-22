@@ -38,11 +38,10 @@ use unbound_theme::{
     CornerRadiusScale, CornerSettings, DEFAULT_LOADING_FEEDBACK_DELAY_MS,
     DEFAULT_LOADING_FEEDBACK_MIN_VISIBLE_MS, DEFAULT_OUTLINE_OUTSET_GAP,
     DEFAULT_OUTLINE_PRIMARY_WIDTH, DateFormatPreference, DateTimeFormatSettings,
-    DateTimeRegionPolicy, FontSettings,
-    LiveMotionDimension, LiveMotionSettings, LoadingFeedbackSettings, MAX_APP_ZOOM, MIN_APP_ZOOM,
-    MotionCategorySettingsMap, MotionSettings, OutlineMetrics, OutlineSettings, ReducedMotionMode,
-    SurfaceStyle, TabSizingSettings, ThemeKind, ThemePreference, TimeClockPreference,
-    TimeSecondsPreference, normalize_live_motion_preset_id,
+    DateTimeRegionPolicy, FontSettings, LiveMotionDimension, LiveMotionSettings,
+    LoadingFeedbackSettings, MAX_APP_ZOOM, MIN_APP_ZOOM, MotionCategorySettingsMap, MotionSettings,
+    OutlineMetrics, OutlineSettings, ReducedMotionMode, SurfaceStyle, TabSizingSettings, ThemeKind,
+    ThemePreference, TimeClockPreference, TimeSecondsPreference, normalize_live_motion_preset_id,
 };
 
 pub use super::install_artifacts::{

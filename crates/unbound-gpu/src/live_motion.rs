@@ -370,14 +370,8 @@ mod tests {
             core::mem::offset_of!(LiveMotionPushConstants, preset_id),
             20
         );
-        assert_eq!(
-            core::mem::offset_of!(LiveMotionPushConstants, density),
-            24
-        );
-        assert_eq!(
-            core::mem::offset_of!(LiveMotionPushConstants, reserved),
-            28
-        );
+        assert_eq!(core::mem::offset_of!(LiveMotionPushConstants, density), 24);
+        assert_eq!(core::mem::offset_of!(LiveMotionPushConstants, reserved), 28);
         assert_eq!(
             core::mem::offset_of!(LiveMotionPushConstants, accent_rgb),
             32

@@ -432,9 +432,7 @@ where
                 "medium" => 0.78,
                 "dense" => 1.0,
                 "ultra_dense" => 1.38,
-                other => other
-                    .parse::<f32>()
-                    .unwrap_or(DEFAULT_LIVE_MOTION_DENSITY),
+                other => other.parse::<f32>().unwrap_or(DEFAULT_LIVE_MOTION_DENSITY),
             };
             Ok(clamp_live_motion_density(v))
         }
@@ -1671,10 +1669,9 @@ mod tests {
 
     #[test]
     fn live_motion_section_serde_supports_legacy_density_and_ignores_color_tone() {
-        let legacy: LiveMotionSection = serde_json::from_str(
-            r#"{"density":"ultra_dense","color_tone":"swiss_mono"}"#,
-        )
-        .expect("deserialize legacy LiveMotionSection");
+        let legacy: LiveMotionSection =
+            serde_json::from_str(r#"{"density":"ultra_dense","color_tone":"swiss_mono"}"#)
+                .expect("deserialize legacy LiveMotionSection");
         assert!((legacy.density - 1.38).abs() < 1e-6);
         assert_eq!(legacy.custom_color_rgb, None);
 

@@ -4883,13 +4883,12 @@ fn network_advanced_expander_auto_expands_on_search_highlight() {
 
 #[test]
 fn all_select_slots_are_strictly_disjoint() {
-    use std::collections::BTreeMap;
     use super::keys::{
         BuiltinSelect, SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY,
         SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY, SETTINGS_SELECT_BG_SOURCE_KEY,
-        SETTINGS_SELECT_DOWNLOAD_THREADS_KEY, SETTINGS_SELECT_MIRROR_PRESET_KEY,
-        decode_action_key,
+        SETTINGS_SELECT_DOWNLOAD_THREADS_KEY, SETTINGS_SELECT_MIRROR_PRESET_KEY, decode_action_key,
     };
+    use std::collections::BTreeMap;
 
     let mut seen: BTreeMap<u32, String> = BTreeMap::new();
     for sel in BuiltinSelect::ALL {
@@ -4902,11 +4901,26 @@ fn all_select_slots_are_strictly_disjoint() {
     }
 
     let standalone = [
-        ("SETTINGS_SELECT_MIRROR_PRESET_KEY", SETTINGS_SELECT_MIRROR_PRESET_KEY),
-        ("SETTINGS_SELECT_DOWNLOAD_THREADS_KEY", SETTINGS_SELECT_DOWNLOAD_THREADS_KEY),
-        ("SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY", SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY),
-        ("SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY", SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY),
-        ("SETTINGS_SELECT_BG_SOURCE_KEY", SETTINGS_SELECT_BG_SOURCE_KEY),
+        (
+            "SETTINGS_SELECT_MIRROR_PRESET_KEY",
+            SETTINGS_SELECT_MIRROR_PRESET_KEY,
+        ),
+        (
+            "SETTINGS_SELECT_DOWNLOAD_THREADS_KEY",
+            SETTINGS_SELECT_DOWNLOAD_THREADS_KEY,
+        ),
+        (
+            "SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY",
+            SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY,
+        ),
+        (
+            "SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY",
+            SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY,
+        ),
+        (
+            "SETTINGS_SELECT_BG_SOURCE_KEY",
+            SETTINGS_SELECT_BG_SOURCE_KEY,
+        ),
     ];
     for (name, key) in standalone {
         let (_, payload) = decode_action_key(key).expect("standalone select key");
@@ -5048,7 +5062,10 @@ fn color_picker_toggle_keys_decode_and_toggle_view_state() {
         &mut view_state,
         &registry,
     );
-    assert_eq!(ev_solid_close, Some(SettingsEvent::BackgroundSolidPickerToggled));
+    assert_eq!(
+        ev_solid_close,
+        Some(SettingsEvent::BackgroundSolidPickerToggled)
+    );
     apply_event(&mut store, &mut view_state, &ev_solid_close.unwrap());
     assert!(!view_state.bg_solid_picker_open);
 
@@ -5058,8 +5075,10 @@ fn color_picker_toggle_keys_decode_and_toggle_view_state() {
         &mut view_state,
         &registry,
     );
-    assert_eq!(ev_lm, Some(SettingsEvent::BackgroundLiveMotionPickerToggled));
+    assert_eq!(
+        ev_lm,
+        Some(SettingsEvent::BackgroundLiveMotionPickerToggled)
+    );
     apply_event(&mut store, &mut view_state, &ev_lm.unwrap());
     assert!(view_state.bg_lm_picker_open);
 }
-

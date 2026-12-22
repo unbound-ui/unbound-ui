@@ -120,8 +120,8 @@ pub(super) fn render_background_module(
                             format!("{strength_pct}%"),
                             typography::font_size::BODY,
                         );
-                        let slider = SliderDesc::new(Rect::ZERO, "", strength, 0.0, 1.0)
-                            .with_step(0.01);
+                        let slider =
+                            SliderDesc::new(Rect::ZERO, "", strength, 0.0, 1.0).with_step(0.01);
                         right.slider(SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, slider);
                     },
                 );
@@ -213,12 +213,10 @@ pub(super) fn render_background_module(
                         if !current_bg.recent_pictures.is_empty() {
                             sec.custom_row(mix_key(mod_key, 0x31), |row| {
                                 row.row_wrap(mix_key(mod_key, 0x310), 6.0, |wrap| {
-                                    for (idx, path) in
-                                        current_bg.recent_pictures.iter().enumerate()
+                                    for (idx, path) in current_bg.recent_pictures.iter().enumerate()
                                     {
-                                        let selected =
-                                            current_bg.picture_path.as_deref()
-                                                == Some(path.as_str());
+                                        let selected = current_bg.picture_path.as_deref()
+                                            == Some(path.as_str());
                                         let k =
                                             encode_action_key(KIND_BG_RECENT_PICTURE, idx as u32);
                                         let short_name = path
@@ -620,8 +618,8 @@ pub(super) fn render_background_module(
                                 format!("{speed:.2}x"),
                                 typography::font_size::BODY,
                             );
-                            let slider = SliderDesc::new(Rect::ZERO, "", speed, 0.25, 2.5)
-                                .with_step(0.05);
+                            let slider =
+                                SliderDesc::new(Rect::ZERO, "", speed, 0.25, 2.5).with_step(0.05);
                             right.slider(SETTINGS_SLIDER_BG_LIVE_MOTION_SPEED_KEY, slider);
                         },
                     );
@@ -787,7 +785,8 @@ fn render_solid_color_picker_cards(
 
                 inner.unscoped(|ui| {
                     let picker_rgb = {
-                        let st = ui.use_state::<ColorPickerState>(SETTINGS_BG_SOLID_COLOR_PICKER_KEY);
+                        let st =
+                            ui.use_state::<ColorPickerState>(SETTINGS_BG_SOLID_COLOR_PICKER_KEY);
                         color_to_hex_rgb(st.color())
                     };
                     let mut desc = ColorPickerDesc::picker().with_format(ColorFormat::Hex);
@@ -833,7 +832,10 @@ fn render_live_motion_custom_color_cards(
     view_state: &SettingsViewState,
     strings: &SettingsStrings,
 ) {
-    let base_rgb = current_bg.live_motion.custom_color_rgb.unwrap_or(0x0000_78D4);
+    let base_rgb = current_bg
+        .live_motion
+        .custom_color_rgb
+        .unwrap_or(0x0000_78D4);
     let display_rgb = parse_hex_rgb(&view_state.bg_lm_hex_input).unwrap_or(base_rgb);
     let current_hex = format_hex_rgb(base_rgb);
     let display_hex = format_hex_rgb(display_rgb);
