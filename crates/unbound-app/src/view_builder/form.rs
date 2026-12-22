@@ -24,6 +24,16 @@ impl<'a> ViewBuilder<'a> {
     /// Action 被存入运行时局部状态池，在事件归约（`reduce`）阶段可通过
     /// [`AppContext::action`] 或 [`AppEvent::action`] 直接提取强类型意图，
     /// 无需手动遍历匹配裸 `u64` 节点键。
+    ///
+    /// # 交互命中与调用顺序契约
+    ///
+    /// - 须在创建对应 [`Self::container`] **之前**调用本方法：容器入口检测到有效键位于
+    ///   `bound_action_keys` 且未显式声明 `NodeFlags::POINTER_THROUGH` 时，会自动提升为交互命中
+    ///   （沿用显式光标，缺省 `CursorKind::Pointer`）。
+    /// - 显式 `NodeFlags::POINTER_THROUGH` 优先级严格高于自动提升。
+    /// - 若本帧收尾时某个已绑定键未产出任何 `HitRegion`（例如“先创建容器、后 `bind_action`”错序
+    ///   或被条件跳过/显式穿透），运行时不会 panic，而是将其记入
+    ///   `AppRuntime::unhit_bound_action_keys` 并输出 `tracing::warn!`。
     pub fn bind_action<A: Clone + Send + Sync + 'static>(
         &mut self,
         key: impl KeyDiscriminator,

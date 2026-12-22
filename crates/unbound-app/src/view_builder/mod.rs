@@ -2186,6 +2186,10 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// 使用显式描述符声明布局容器（若配置了背景填充、边框或阴影，将自动按树深度发射表面图元）。
+    ///
+    /// 若在调用本方法前已为同一有效键调用过 [`Self::bind_action`] 且未显式声明
+    /// `NodeFlags::POINTER_THROUGH`，容器会自动提升为可交互命中（显式光标优先，缺省
+    /// `CursorKind::Pointer`）。显式 `NodeFlags::POINTER_THROUGH` 优先级高于自动提升。
     #[track_caller]
     #[inline]
     pub fn container(
@@ -2311,10 +2315,12 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
-    /// 声明式徽章快捷方式。
+    /// 声明式徽章快捷方式（纯装饰性，显式携带 `NodeFlags::POINTER_THROUGH` 以免拦断父行 hover 与点击）。
     #[track_caller]
     pub fn badge(&mut self, key: u64, desc: BadgeDesc) -> NodeId {
-        self.add(key, desc)
+        let mut node_desc = RawNodeDesc::container().flags(NodeFlags::POINTER_THROUGH);
+        node_desc.flex_shrink = 0.0;
+        self.add_with_layout(key, node_desc, desc)
     }
 
     /// 声明式分割线快捷方式。

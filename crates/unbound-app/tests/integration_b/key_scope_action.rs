@@ -159,3 +159,211 @@ fn test_runtime_action_dispatch_and_extraction() {
     assert_eq!(runtime.app().count, 0);
     assert_eq!(runtime.app().last_action, Some(CounterAction::Reset));
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HitPromoAction {
+    AutoRow,
+    CustomCursorRow,
+    PointerThroughRow,
+    BadgeParentRow,
+    WrongOrderRow,
+}
+
+#[derive(Default)]
+struct HitPromoApp {
+    clicked: Vec<u64>,
+    actions: Vec<HitPromoAction>,
+    mode: u8,
+}
+
+impl Application for HitPromoApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        event: AppEvent,
+        ctx: &mut AppContext,
+    ) -> EventOutcome {
+        if let AppEvent::Click { node, .. } = event {
+            self.clicked.push(node);
+            if let Some(action) = event.action::<HitPromoAction>(ctx).copied() {
+                self.actions.push(action);
+            }
+            return EventOutcome::new(DirtyFlags::PAINT);
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        match self.mode {
+            0 => {
+                // 模式 0：无 fill 且无 INTERACTIVE 的容器在先 bind_action 后自动提升为交互命中，
+                // 缺省使用 CursorKind::Pointer，显式声明的光标必须原样保留。
+                ui.bind_action(10_001_u64, HitPromoAction::AutoRow);
+                ui.container(
+                    10_001,
+                    RawNodeDesc::container()
+                        .absolute()
+                        .bounds(20.0, 20.0, 160.0, 40.0),
+                    |_| {},
+                );
+
+                ui.bind_action(10_002_u64, HitPromoAction::CustomCursorRow);
+                ui.container(
+                    10_002,
+                    RawNodeDesc::container()
+                        .absolute()
+                        .bounds(20.0, 80.0, 160.0, 40.0)
+                        .cursor_icon(unbound_abi::NodeCursorIcon::Grab),
+                    |_| {},
+                );
+            }
+            1 => {
+                // 模式 1：显式 POINTER_THROUGH 优先级严格高于 bind_action 自动提升。
+                ui.container(
+                    20_001,
+                    RawNodeDesc::container()
+                        .absolute()
+                        .bounds(0.0, 0.0, 400.0, 200.0)
+                        .flags(NodeFlags::INTERACTIVE),
+                    |stage| {
+                        stage.bind_action(20_002_u64, HitPromoAction::PointerThroughRow);
+                        stage.container(
+                            20_002,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(20.0, 20.0, 140.0, 60.0)
+                                .fill_rgba([32, 32, 36, 200])
+                                .pointer_through(),
+                            |_| {},
+                        );
+                    },
+                );
+            }
+            2 => {
+                // 模式 2：装饰性 badge 覆盖在交互行上时，指针事件必须穿透至父行。
+                ui.bind_action(30_001_u64, HitPromoAction::BadgeParentRow);
+                ui.container(
+                    30_001,
+                    RawNodeDesc::container()
+                        .row()
+                        .absolute()
+                        .bounds(20.0, 20.0, 240.0, 36.0),
+                    |row| {
+                        row.badge(30_002, BadgeDesc::tag("main"));
+                    },
+                );
+            }
+            _ => {
+                // 模式 3：“先创建容器、后 bind_action”错序，不触发 panic 且记录诊断键。
+                ui.container(
+                    40_001,
+                    RawNodeDesc::container()
+                        .absolute()
+                        .bounds(20.0, 20.0, 160.0, 40.0),
+                    |_| {},
+                );
+                ui.bind_action(40_001_u64, HitPromoAction::WrongOrderRow);
+            }
+        }
+    }
+}
+
+#[test]
+fn test_bind_action_auto_promotes_container_hit_and_preserves_cursor() {
+    let mut rt = AppRuntime::new(
+        HitPromoApp {
+            mode: 0,
+            ..Default::default()
+        },
+        Vec2::new(400.0, 200.0),
+    );
+    let _ = rt.frame(0.016);
+
+    // 1. 缺省光标自动提升为 CursorKind::Pointer
+    let auto_pt = Vec2::new(60.0, 40.0);
+    let hit_auto = rt.router().pick(auto_pt).expect("auto-promoted hit");
+    assert_eq!(hit_auto.node, 10_001);
+    assert_eq!(hit_auto.cursor, Some(CursorKind::Pointer));
+    let _ = rt.pointer_down(auto_pt, PointerButton::Left);
+    let _ = rt.pointer_up(auto_pt, PointerButton::Left);
+    assert_eq!(rt.app().actions, vec![HitPromoAction::AutoRow]);
+
+    // 2. 显式光标保留 CursorKind::Grab
+    let grab_pt = Vec2::new(60.0, 100.0);
+    let hit_grab = rt.router().pick(grab_pt).expect("custom-cursor hit");
+    assert_eq!(hit_grab.node, 10_002);
+    assert_eq!(hit_grab.cursor, Some(CursorKind::Grab));
+
+    // 3. 所有绑定键均有命中区，诊断列表为空
+    assert!(rt.unhit_bound_action_keys().is_empty());
+}
+
+#[test]
+fn test_pointer_through_overrides_bind_action_auto_promotion() {
+    let mut rt = AppRuntime::new(
+        HitPromoApp {
+            mode: 1,
+            ..Default::default()
+        },
+        Vec2::new(400.0, 200.0),
+    );
+    let _ = rt.frame(0.016);
+
+    let pt = Vec2::new(60.0, 50.0);
+    assert_eq!(rt.router().pick(pt).map(|h| h.node), Some(20_001));
+    let _ = rt.pointer_down(pt, PointerButton::Left);
+    let _ = rt.pointer_up(pt, PointerButton::Left);
+    assert_eq!(rt.app().clicked, vec![20_001]);
+    assert!(rt.app().actions.is_empty());
+    assert_eq!(rt.unhit_bound_action_keys(), &[20_002]);
+}
+
+#[test]
+fn test_decorative_badge_passes_pointer_to_parent_row() {
+    let mut rt = AppRuntime::new(
+        HitPromoApp {
+            mode: 2,
+            ..Default::default()
+        },
+        Vec2::new(400.0, 200.0),
+    );
+    let _ = rt.frame(0.016);
+
+    let badge_pt = Vec2::new(36.0, 32.0);
+    assert_eq!(rt.router().pick(badge_pt).map(|h| h.node), Some(30_001));
+    let _ = rt.pointer_down(badge_pt, PointerButton::Left);
+    let _ = rt.pointer_up(badge_pt, PointerButton::Left);
+    assert_eq!(rt.app().actions, vec![HitPromoAction::BadgeParentRow]);
+    assert!(rt.unhit_bound_action_keys().is_empty());
+
+    // 同时核验无溢出时的 inline_badge_strip 不产生任何命中区（装饰性可见徽标直接穿透）。
+    let items = vec![unbound_widgets::InlineBadgeItem::new("main")];
+    let desc = unbound_widgets::InlineBadgeStripDesc::new(
+        unbound_math::Rect::new(0.0, 0.0, 200.0, 20.0),
+        items,
+    );
+    let layout = unbound_widgets::measure_inline_badge_strip(&desc, |text, _size| {
+        Vec2::new(text.len() as f32 * 7.0, 14.0)
+    });
+    let out = unbound_widgets::emit_inline_badge_strip(30_003, &desc, &layout, &[&[]], &[]);
+    assert!(out.hit.is_none());
+    assert!(out.sub_hits.is_empty());
+}
+
+#[test]
+fn test_bind_action_after_container_records_unhit_diagnostic_without_panic() {
+    let mut rt = AppRuntime::new(
+        HitPromoApp {
+            mode: 3,
+            ..Default::default()
+        },
+        Vec2::new(400.0, 200.0),
+    );
+    let _ = rt.frame(0.016);
+
+    assert_eq!(rt.unhit_bound_action_keys(), &[40_001]);
+}

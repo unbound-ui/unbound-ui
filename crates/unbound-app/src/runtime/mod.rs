@@ -2459,6 +2459,8 @@ pub struct AppRuntime<A: Application> {
     pub(crate) form_bindings: FormBindingStore,
     /// 本帧通过 `bind_action` / `button_action` / `icon_button_action` 登记了强类型动作的节点键集合。
     pub(crate) bound_action_keys: FxHashSet<u64>,
+    /// 最近一帧登记在 `bound_action_keys` 中但未产出任何 `HitRegion` 的键（升序去重，供诊断与测试断言）。
+    pub(crate) unhit_bound_action_keys: Vec<u64>,
     pub(crate) registered_selects: Vec<(u64, unbound_widgets::SelectDesc)>,
     pub(crate) active_select_popups: Vec<ActiveSelectPopup>,
     /// 挂起待下帧校验的下拉选择提交（用于检测受控 `Select` 静默回弹）。
@@ -4214,6 +4216,15 @@ impl<A: Application> AppRuntime<A> {
     #[must_use]
     pub const fn select_controlled_rollback_count(&self) -> u64 {
         self.select_controlled_rollback_count
+    }
+
+    /// 返回最近一帧登记在 `bound_action_keys` 中但未产出任何 `HitRegion` 的动作键列表（升序排列）。
+    ///
+    /// 常见成因包括“先创建容器、后调用 `bind_action`”的错序，或目标容器被显式标记为
+    /// `NodeFlags::POINTER_THROUGH` / 在本帧条件跳过。
+    #[must_use]
+    pub fn unhit_bound_action_keys(&self) -> &[u64] {
+        &self.unhit_bound_action_keys
     }
 
     /// 按键访问单个局部状态值。
@@ -8454,6 +8465,27 @@ impl<A: Application> AppRuntime<A> {
         // 发布新的命中区域与焦点顺序。命中区域归属表与世界树同帧更新，
         // 使合成子命中键（sub_hits）能被映射回逻辑父链参与冒泡。
         let mut regions = core::mem::take(&mut self.collector.regions);
+        // 帧尾诊断：检查登记在 `bound_action_keys` 中但本帧零 `HitRegion` 的动作键。
+        // 严禁 panic（合法条件渲染、离屏裁剪或显式 `POINTER_THROUGH` 都会出现零命中），
+        // 仅记录有序诊断列表并输出 `tracing::warn!`。
+        self.unhit_bound_action_keys.clear();
+        if !self.bound_action_keys.is_empty() {
+            let hit_keys: FxHashSet<u64> = regions.iter().map(|region| region.key).collect();
+            for &action_key in &self.bound_action_keys {
+                if !hit_keys.contains(&action_key) {
+                    self.unhit_bound_action_keys.push(action_key);
+                }
+            }
+            if !self.unhit_bound_action_keys.is_empty() {
+                self.unhit_bound_action_keys.sort_unstable();
+                tracing::warn!(
+                    frame = self.frame_count,
+                    count = self.unhit_bound_action_keys.len(),
+                    keys = ?self.unhit_bound_action_keys,
+                    "bound action key emitted zero HitRegion in this frame; call bind_action before container or check POINTER_THROUGH"
+                );
+            }
+        }
         self.hit_owners.clear();
         for (hit_key, owner_key) in core::mem::take(&mut self.collector.hit_owners) {
             if hit_key != owner_key || !self.hit_owners.contains_key(&hit_key) {

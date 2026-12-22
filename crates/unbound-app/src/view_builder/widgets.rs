@@ -1160,6 +1160,11 @@ impl<'a> ViewBuilder<'a> {
     }
 
     /// `container` 的非泛型类型擦除内核，避免数千处容器闭包调用点触发单态化编译内存爆炸。
+    ///
+    /// 当有效键 `effective_key` 已出现在 `bound_action_keys`（例如先前已调用 `bind_action`）
+    /// 且未显式声明 `NodeFlags::POINTER_THROUGH` 时，自动提升 `emits_interactive_hit = true`
+    /// （优先沿用显式 `declared_cursor`，缺省使用 `CursorKind::Pointer`）。
+    /// 显式 `NodeFlags::POINTER_THROUGH` 优先级严格高于 `bound_action` 自动提升。
     pub(crate) fn container_dyn(
         &mut self,
         key: u64,
@@ -1230,8 +1235,15 @@ impl<'a> ViewBuilder<'a> {
         let receive_ancestor_hover = desc.has(NodeFlags::RECEIVE_ANCESTOR_HOVER);
         let is_portal_barrier =
             desc.has(NodeFlags::PORTAL_ROOT) || !self.owner_scope_stack.is_empty();
-        let emits_interactive_hit =
-            (is_interactive || is_focusable || declared_cursor.is_some()) && effective_key != 0;
+        // 已绑定强类型动作且未显式声明 `POINTER_THROUGH` 的容器自动提升为交互命中，
+        // 避免调用方在 `bind_action` + `container` 场景下漏标 `NodeFlags::INTERACTIVE`。
+        let has_bound_action =
+            effective_key != 0 && self.bound_action_keys.contains(&effective_key);
+        let emits_interactive_hit = (is_interactive
+            || is_focusable
+            || declared_cursor.is_some()
+            || (has_bound_action && !pointer_through))
+            && effective_key != 0;
         if emits_interactive_hit {
             let hit_local_z = if is_portal_scrim { 1 } else { depth_z };
             self.pending.push(PendingWidget {
