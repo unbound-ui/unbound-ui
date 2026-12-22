@@ -7613,7 +7613,7 @@ impl Renderer {
                 && let Some(new_source_view) = self.resolve_readback_source_view(req.source)
                 && new_source_view != source_view
             {
-                let updated_rgba = vk::DescriptorImageInfo::default()
+                let updated_source = vk::DescriptorImageInfo::default()
                     .sampler(chosen_sampler)
                     .image_view(new_source_view)
                     .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
@@ -7621,7 +7621,7 @@ impl Renderer {
                     .dst_set(descriptor_set)
                     .dst_binding(1)
                     .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                    .image_info(core::slice::from_ref(&updated_rgba));
+                    .image_info(core::slice::from_ref(&updated_source));
                 device.update_descriptor_sets(&[write], &[]);
             }
 
@@ -12372,9 +12372,13 @@ mod tests {
             height: 32,
             data: vec![255u8; 32 * 32],
         };
-        atlases.upload(&renderer.gpu, &init_upload).expect("init upload");
+        atlases
+            .upload(&renderer.gpu, &init_upload)
+            .expect("init upload");
         assert_eq!(atlases.page_size(crate::atlas::AtlasKind::R8, 0), Some(512));
-        renderer.install_atlases(std::sync::Arc::clone(&atlases)).expect("install");
+        renderer
+            .install_atlases(std::sync::Arc::clone(&atlases))
+            .expect("install");
 
         renderer
             .write_theme(&{
@@ -12436,14 +12440,22 @@ mod tests {
         let prims = vec![prim];
         let payloads = vec![payload];
         let transforms = vec![GpuTransform::IDENTITY];
-        let mut expand_scene = scene(&prims, &transforms, 0);
+        let mut expand_scene = scene(&prims, &transforms, 1);
         expand_scene.payloads = &payloads;
 
-        renderer.render(&expand_scene).expect("render expanded frame");
+        renderer
+            .render(&expand_scene)
+            .expect("render expanded frame");
 
-        assert_eq!(atlases.page_size(crate::atlas::AtlasKind::R8, 0), Some(1024));
+        assert_eq!(
+            atlases.page_size(crate::atlas::AtlasKind::R8, 0),
+            Some(1024)
+        );
         let gen_after = atlases.binding_generation();
-        assert!(gen_after > gen_before, "binding_generation must advance on expansion");
+        assert!(
+            gen_after > gen_before,
+            "binding_generation must advance on expansion"
+        );
         assert_eq!(
             renderer.pipelines.synced_atlas_generation(),
             gen_after,

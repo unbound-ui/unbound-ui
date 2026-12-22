@@ -1463,16 +1463,11 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
         let scale = view.ctx.effective_scale;
         let (ctx, text_engine, glyph_cache, icon_atlas, atlas_clock) =
             view.context_and_shared_atlases_mut();
-        let mut canvas = UiCanvas::with_shared_atlases(
-            text_engine,
-            glyph_cache,
-            atlas_clock,
-            icon_atlas,
-            scale,
-        )
-        .with_high_contrast(ctx.theme == ThemeKind::HighContrast)
-        .with_surface_context(ctx.surface_context())
-        .with_text_arena_bufs(arena_buf, spans_buf);
+        let mut canvas =
+            UiCanvas::with_shared_atlases(text_engine, glyph_cache, atlas_clock, icon_atlas, scale)
+                .with_high_contrast(ctx.theme == ThemeKind::HighContrast)
+                .with_surface_context(ctx.surface_context())
+                .with_text_arena_bufs(arena_buf, spans_buf);
         self.app.draw(ctx, &mut canvas);
         let (arena_buf, spans_buf) = canvas.take_text_arena_bufs();
         let clip_aabbs = canvas.clip_aabbs();
@@ -1524,15 +1519,10 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
         let scale = view.ctx.effective_scale;
         let (ctx, text_engine, glyph_cache, icon_atlas, atlas_clock) =
             view.context_and_shared_atlases_mut();
-        let mut canvas = UiCanvas::with_shared_atlases(
-            text_engine,
-            glyph_cache,
-            atlas_clock,
-            icon_atlas,
-            scale,
-        )
-        .with_high_contrast(ctx.theme == ThemeKind::HighContrast)
-        .with_surface_context(ctx.surface_context().with_supports_backdrop(false));
+        let mut canvas =
+            UiCanvas::with_shared_atlases(text_engine, glyph_cache, atlas_clock, icon_atlas, scale)
+                .with_high_contrast(ctx.theme == ThemeKind::HighContrast)
+                .with_surface_context(ctx.surface_context().with_supports_backdrop(false));
         let taken = self.app.draw_scale_osd(ctx, frame, &mut canvas);
         if taken {
             let out = canvas.into_topmost_overlay_output(MANAGED_SCALE_OSD_KEY, frame.pill_rect);

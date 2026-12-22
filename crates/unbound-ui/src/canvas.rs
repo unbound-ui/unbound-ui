@@ -233,11 +233,7 @@ impl<'a> UiCanvas<'a> {
         )
     }
 
-    fn from_text_backend(
-        text: CanvasText<'a>,
-        icon_atlas: &'a mut IconAtlas,
-        scale: f32,
-    ) -> Self {
+    fn from_text_backend(text: CanvasText<'a>, icon_atlas: &'a mut IconAtlas, scale: f32) -> Self {
         Self {
             primitives: Vec::with_capacity(128),
             transforms: vec![GpuTransform::IDENTITY],
@@ -2461,12 +2457,7 @@ mod animation_keepalive_tests {
             let mut canvas =
                 UiCanvas::with_shared_atlases(&mut engine, &mut cache, 1, &mut icon_atlas, 1.0);
             assert!(canvas.try_text_system_mut().is_none());
-            canvas.text(
-                Vec2::new(12.0, 24.0),
-                "Shared",
-                14.0,
-                Token::TEXT_PRIMARY,
-            );
+            canvas.text(Vec2::new(12.0, 24.0), "Shared", 14.0, Token::TEXT_PRIMARY);
             canvas.icon(
                 Rect::new(12.0, 48.0, 20.0, 20.0),
                 &IconSource::fluent(unbound_icons::FluentIcon::Settings),
