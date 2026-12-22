@@ -23,7 +23,8 @@ mod tests {
     fn all_seven_locales_strings_are_populated_and_isolated() {
         let non_en_locales = [Locale::JaJp, Locale::KoKr, Locale::DeDe, Locale::FrFr];
 
-        let catalog_fields: [(&str, fn(&UpdaterUiStrings) -> &str); 18] = [
+        type CatalogField = (&'static str, fn(&UpdaterUiStrings) -> &str);
+        let catalog_fields: [CatalogField; 18] = [
             ("error_already_in_progress", |s| s.error_already_in_progress),
             ("error_cancelled", |s| s.error_cancelled),
             ("error_core_update_verify_failed", |s| {

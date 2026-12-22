@@ -1374,10 +1374,11 @@ mod tests {
     use unbound_i18n::Locale;
 
     fn sample_rule(id: &str, probe_status: MirrorProbeStatus) -> MirrorRuleView {
-        let mut rule = MirrorRuleView::default();
-        rule.id = id.to_owned();
-        rule.probe_status = probe_status;
-        rule
+        MirrorRuleView {
+            id: id.to_owned(),
+            probe_status,
+            ..Default::default()
+        }
     }
 
     #[test]
