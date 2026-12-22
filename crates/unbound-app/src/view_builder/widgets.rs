@@ -9,16 +9,16 @@ use crate::CommandPaletteSpec;
 use crate::ControlledAddressBarWidget;
 use crate::CustomLayoutEmitContext;
 use crate::CustomLayoutEmitter;
+use crate::DagTableRowInput;
+use crate::DagTableScrollSync;
+use crate::DagTableSpec;
 use crate::DisabledSelectOptionWidget;
 use crate::DynamicSplitSnapshotEntry;
+use crate::InlineBadgeStripSpec;
 use crate::KeyDiscriminator;
 use crate::MAX_BUBBLE_DEPTH;
 use crate::MemoImpureSnapshot;
 use crate::NavSidebarIconWidget;
-use crate::DagTableRowInput;
-use crate::DagTableScrollSync;
-use crate::DagTableSpec;
-use crate::InlineBadgeStripSpec;
 use crate::PendingWidget;
 use crate::ROOT;
 use crate::ScrollScopeBeginSpec;
@@ -3927,10 +3927,8 @@ impl<'a> ViewBuilder<'a> {
                     let synced_y = state.scroll_y_f64() as f32;
                     let body = query_desc.body_rect();
                     let total_h = query_desc.virtual_list(total_rows).total_height();
-                    let s_desc = unbound_widgets::ScrollViewDesc::new(
-                        body,
-                        Vec2::new(body.size.x, total_h),
-                    );
+                    let s_desc =
+                        unbound_widgets::ScrollViewDesc::new(body, Vec2::new(body.size.x, total_h));
                     if let Some(scroll_state) =
                         store.get_mut::<unbound_widgets::ScrollState>(effective_key)
                     {

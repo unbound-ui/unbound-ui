@@ -841,7 +841,8 @@ impl<A: Application> AppRuntime<A> {
         // 对齐运行时 `ScrollState` 与滚轮同步水位，保证滚轮与程序化滚动衔接一致。
         let body = desc.body_rect();
         let total_h = desc.virtual_list(spec.total_rows).total_height();
-        let scroll_desc = unbound_widgets::ScrollViewDesc::new(body, Vec2::new(body.size.x, total_h));
+        let scroll_desc =
+            unbound_widgets::ScrollViewDesc::new(body, Vec2::new(body.size.x, total_h));
         let effective_scroll_y = table_state.scroll_y_f64() as f32;
         {
             let mut store = self.widget_state.borrow_mut();
@@ -885,12 +886,8 @@ impl<A: Application> AppRuntime<A> {
         for col in &desc.data_columns {
             let text_w = (col.width - pad_x * 2.0).max(0.0);
             if text_w > 0.0 && !col.title.is_empty() {
-                let col_header_rect = Rect::new(
-                    col_cursor_x + pad_x,
-                    header.origin.y,
-                    text_w,
-                    header.size.y,
-                );
+                let col_header_rect =
+                    Rect::new(col_cursor_x + pad_x, header.origin.y, text_w, header.size.y);
                 let align_x = match col.align {
                     unbound_widgets::table::AlignX::Start => unbound_widgets::AlignX::Left,
                     unbound_widgets::table::AlignX::Center => unbound_widgets::AlignX::Center,
@@ -936,20 +933,18 @@ impl<A: Application> AppRuntime<A> {
                     let mut text_max_w = inner_w;
 
                     if row.badge_column == col_idx && !row.badges.is_empty() && inner_w > 0.0 {
-                        let strip_rect = Rect::new(
-                            text_start_x,
-                            cell_rect.origin.y,
-                            inner_w,
-                            cell_rect.size.y,
-                        );
-                        let strip_desc =
-                            unbound_widgets::InlineBadgeStripDesc::new(strip_rect, row.badges.clone())
-                                .with_max_column_ratio(spec.badge_max_column_ratio)
-                                .with_z(desc.z + 6);
-                        let strip_layout = unbound_widgets::measure_inline_badge_strip(
-                            &strip_desc,
-                            |label| text_ctx.measure_line(label, badge_font_size, 500).x,
-                        );
+                        let strip_rect =
+                            Rect::new(text_start_x, cell_rect.origin.y, inner_w, cell_rect.size.y);
+                        let strip_desc = unbound_widgets::InlineBadgeStripDesc::new(
+                            strip_rect,
+                            row.badges.clone(),
+                        )
+                        .with_max_column_ratio(spec.badge_max_column_ratio)
+                        .with_z(desc.z + 6);
+                        let strip_layout =
+                            unbound_widgets::measure_inline_badge_strip(&strip_desc, |label| {
+                                text_ctx.measure_line(label, badge_font_size, 500).x
+                            });
                         let mut vis_glyphs: Vec<Vec<unbound_text::GlyphQuad>> =
                             Vec::with_capacity(strip_layout.visible.len());
                         for placed in &strip_layout.visible {
