@@ -983,6 +983,7 @@ fn non_root_key_scope_path_picker_browse_clicks_decode_settings_actions() {
             let mut settings = SettingsStore::default();
             let mut bg_pic = store_background_settings(&settings);
             bg_pic.mode = BackgroundMode::Picture;
+            bg_pic.picture_source = unbound_theme::BackgroundSource::Custom;
             store_set_background_settings(&mut settings, &bg_pic);
             let mut view_state = SettingsViewState::default();
             view_state.updates_runtime.local_package_expanded = true;

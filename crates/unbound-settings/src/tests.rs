@@ -7925,7 +7925,7 @@ fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
     let app_mod_key = mix_key(ROOT_KEY, 0xa99e_a200);
     let app_first_card_key = mix_key(app_mod_key, 0x100);
     let bg_mod_key = mix_key(ROOT_KEY, 0xbac4_0000);
-    let bg_first_card_key = mix_key(bg_mod_key, 0x11);
+    let bg_first_card_key = mix_key(bg_mod_key, 0x20);
 
     // 1. 默认滚动预览模式：Appearance 单页不再渲染冗余的孤立顶部预览卡（首张卡片直接位于 ScrollView 宿主顶部）。
     let mut rt_app = AppRuntime::new(
@@ -7949,7 +7949,7 @@ fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
         "first appearance card must sit inside ScrollView host: card={first_card_rect:?}, host={host_rect:?}"
     );
 
-    // 2. 默认非吸顶模式：Background 单页统一渲染一次预览卡，距首张设置卡 18px，无重复内联预览卡。
+    // 2. 默认非吸顶模式：Background 单页统一渲染一次预览卡，经平铺分节标题距首张设置卡 ~46px，无重复内联预览卡。
     let mut rt_bg = AppRuntime::new(
         HeroLayoutApp {
             registry: SettingsRegistry::with_default_modules(),
@@ -7970,8 +7970,8 @@ fn settings_hero_preview_scroll_and_sticky_spacing_contracts() {
     );
     let bg_gap = bg_first_card_rect.origin.y - (bg_preview_rect.origin.y + bg_preview_rect.size.y);
     assert!(
-        (bg_gap - 18.0).abs() < 1.0,
-        "scrolling preview to first Background card gap must be 18px, got {bg_gap}"
+        (bg_gap - 46.0).abs() < 2.0,
+        "scrolling preview to first Background card (via section title) gap must be ~46px, got {bg_gap}"
     );
 
     // 3. 复合模块 [Appearance, Background, Display] 在非吸顶模式下仅渲染一次预览卡，

@@ -591,6 +591,7 @@ mod runtime;
 mod view_builder;
 
 pub use context::AppContext;
+pub use context::resolve_background_picture_path;
 pub(crate) use context::millis;
 pub use core_types::{
     AnimationDemand, AppEvent, AppEventSender, AppKey, DirtyFlags, EdgeAutoScrollLease,
