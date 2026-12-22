@@ -8194,6 +8194,18 @@ impl<'a> ViewBuilder<'a> {
         self.text_inline(key, text, style, unbound_theme::Token::PRIMARY)
     }
 
+    /// `text_elided` 的语义别名，显式以 [`TextOverflow::Ellipsis`] 发射带颜色单行省略文本。
+    #[track_caller]
+    pub fn text_colored_elided(
+        &mut self,
+        key: u64,
+        text: impl Into<String>,
+        style: TextStyle,
+        color: unbound_theme::Token,
+    ) -> NodeId {
+        self.text_elided(key, text, style, color)
+    }
+
     /// Place a rich text widget rendering colored [`unbound_text::TextSpan`] runs.
     ///
     /// 当 `desc.word_wrap == true` 时自动设置 `width: 100%`、`min_width: 0px`、`flex_shrink: 1.0`
