@@ -616,8 +616,6 @@ pub(crate) use core_types::{
     scale_erased_ui_widget_for_font_scale, scale_text_style, sync_navigation_view_reorder_on_mount,
     z_band_for_base,
 };
-#[cfg(windows)]
-pub(crate) use runtime::query_win32_monitor_id;
 pub(crate) use runtime::{
     ActiveContextMenu, ActiveContextMenuItemMeta, ActiveContextMenuLevel,
     ActiveContextMenuQuickActionMeta, ActiveContextMenuSliderDrag, ActiveContextMenuSliderMeta,

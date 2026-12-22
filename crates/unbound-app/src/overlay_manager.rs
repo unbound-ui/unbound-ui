@@ -864,7 +864,7 @@ impl OverlayManager {
         let removed = self.stack.prune_anchors(valid);
         let mut pruned = Vec::with_capacity(removed);
         if removed > 0 {
-            for (node, anchor, blur_on_dismiss) in before_entries {
+            for (node, _anchor, blur_on_dismiss) in before_entries {
                 if !self.stack.contains(node) {
                     self.sessions.remove(&node);
                     self.newly_declared.remove(&node);
@@ -874,7 +874,7 @@ impl OverlayManager {
                         self.unmounted_anchor_prune_count.saturating_add(1);
                     #[cfg(debug_assertions)]
                     eprintln!(
-                        "unbound-app warning: overlay node={node} pruned due to unmounted anchor={anchor:?}"
+                        "unbound-app warning: overlay node={node} pruned due to unmounted anchor={_anchor:?}"
                     );
                     pruned.push((node, blur_on_dismiss));
                 }
