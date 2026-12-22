@@ -20,7 +20,7 @@ use crate::reset::format_reset_bytes;
 use super::super::keys::{
     SETTINGS_STORAGE_CACHE_DIR_INPUT_KEY, SETTINGS_STORAGE_CUSTOM_ROOT_INPUT_KEY,
 };
-use super::super::{SettingsExtensionSlot, SettingsRenderHooks};
+use super::super::{SettingsExtensionSlot, SettingsRenderHooks, SettingsViewConfig};
 
 const CACHE_LIMIT_PRESETS_MB: [u32; 6] = [256, 512, 1024, 2048, 4096, 8192];
 const DATA_ROOT_MODE_VARIANTS: [DataRootMode; 3] = [
@@ -209,13 +209,14 @@ pub(super) fn render_reset_cleanup_section(
 pub(super) fn render_storage_module(
     page: &mut SettingsPage<'_, '_>,
     root_key: u64,
+    config: &SettingsViewConfig<'_>,
     store: &SettingsStore,
     view_state: &SettingsViewState,
     registry: &crate::module::SettingsRegistry,
-    strings: &SettingsStrings,
-    locale: unbound_i18n::Locale,
     hooks: &mut dyn SettingsRenderHooks,
 ) {
+    let strings = config.resolved_strings();
+    let strings = &strings;
     let mod_key = mix_key(root_key, 0x570a_0000);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
     let st = &store.builtin().storage;
@@ -395,7 +396,7 @@ pub(super) fn render_storage_module(
     if registry.reset_cleanup_host_module()
         == Some(SettingsModuleId::Builtin(BuiltinSettingsModule::Storage))
     {
-        render_reset_cleanup_section(page, mod_key, view_state, strings, locale);
+        render_reset_cleanup_section(page, mod_key, view_state, strings, config.locale);
     }
 
     hooks.render_slot(

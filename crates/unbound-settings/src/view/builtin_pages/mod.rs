@@ -210,16 +210,7 @@ pub(crate) fn render_builtin_module_cards_with_hooks(
             render_shortcuts_module(page, root_key, store, view_state, &strings, hooks);
         }
         BuiltinSettingsModule::Storage => {
-            render_storage_module(
-                page,
-                root_key,
-                store,
-                view_state,
-                registry,
-                &strings,
-                config.locale,
-                hooks,
-            );
+            render_storage_module(page, root_key, config, store, view_state, registry, hooks);
         }
         BuiltinSettingsModule::Diagnostics => {
             render_diagnostics_module(page, root_key, store, view_state, &strings, hooks);
