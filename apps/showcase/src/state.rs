@@ -1552,6 +1552,16 @@ pub fn build_showcase_i18n(locale: Locale) -> I18nBundle {
             "展开或折叠侧边导航栏",
         ),
         (
+            "a11y.back_from_settings",
+            "Return to previous page",
+            "返回上一页",
+        ),
+        (
+            "tooltip.nav_toggle.back",
+            "Return to previous page",
+            "返回上一页",
+        ),
+        (
             "tooltip.update_available",
             "Update available — click to review",
             "有新版本可用 — 点击查看更新说明",
@@ -1710,6 +1720,8 @@ pub fn build_showcase_i18n(locale: Locale) -> I18nBundle {
         ("top.theme.light", "Light", "浅色"),
         ("top.theme.dark", "Dark", "深色"),
         ("nav.home", "Home", "首页"),
+        ("nav.group.design_guidance", "Design Guidance", "设计指南"),
+        ("nav.group.feature_labs", "Feature Labs", "专题实验室"),
         ("nav.footer.telemetry", "Engine Telemetry", "引擎性能遥测"),
         ("nav.footer.settings", "Settings", "设置"),
         ("page.options", "Options", "可调参数"),

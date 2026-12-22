@@ -26,9 +26,9 @@ use unbound_settings::{
     BackdropPreference, BuiltinSettingsModule, ControlSpec, ResetScope, SettingDefinition,
     SettingEffectLevel, SettingSurface, SettingValueType, SettingsActionDecoder, SettingsEvent,
     SettingsExtensionSlot, SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId,
-    SettingsNavigationIntent, SettingsRegistry, SettingsRenderHooks, SettingsStore,
-    SettingsStrings, SettingsSystemBuilder, SettingsViewBuilderExt, SettingsViewConfig,
-    SettingsViewState, StandardDesktopCapabilities, ValueConstraint,
+    SettingsNavigationIntent, SettingsRegistry, SettingsRenderHooks, SettingsSidebarSurface,
+    SettingsStore, SettingsStrings, SettingsSystemBuilder, SettingsViewBuilderExt,
+    SettingsViewConfig, SettingsViewState, StandardDesktopCapabilities, ValueConstraint,
     render_settings_backup_and_reset_section_with_targets, store_backdrop_preference,
     store_background_settings, store_clamped_ui_scale, store_devtools_policy,
     store_effective_backdrop_strength, store_effective_theme_kind, store_resolve_accent_color,
@@ -597,6 +597,7 @@ pub fn render_settings_page(
 ) {
     let config = SettingsViewConfig::new(state.locale)
         .with_sidebar(true)
+        .with_sidebar_surface(SettingsSidebarSurface::NavBg)
         .with_system_dark(state.system_dark)
         .with_system_accent(state.system_accent)
         .with_system_transparency(state.system_transparency_enabled);

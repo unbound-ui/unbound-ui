@@ -132,12 +132,16 @@ const LANG_MENU_WIDTH: f32 = 148.0;
 /// 标题栏窗口缩放下拉菜单的面板最小宽度（绘制与无障碍语义节点共用）。
 const ZOOM_MENU_WIDTH: f32 = 132.0;
 
-/// 编译期完备性门禁：验证侧边栏 100% 覆盖全部 `PageId::ALL`（30 页）、全部 `WidgetCatalogId::ALL`（232 组件）以及 `PageId::Systems` 覆盖全部 21 个引擎子系统。
+/// 编译期完备性门禁：验证侧边栏（主分类 + 固定页脚）100% 且零重复覆盖全部 `PageId::ALL`、
+/// 全部 `WidgetCatalogId::ALL` 以及 `PageId::Systems` 覆盖全部引擎子系统。
 const _: () = {
     let mut page_idx = 0;
     while page_idx < PageId::ALL.len() {
         let candidate = PageId::ALL[page_idx];
-        let mut count = if matches!(candidate, PageId::Home) {
+        let mut count = if matches!(
+            candidate,
+            PageId::Home | PageId::Telemetry | PageId::Settings
+        ) {
             1
         } else {
             0
@@ -156,7 +160,7 @@ const _: () = {
         }
         assert!(
             count == 1,
-            "PageId missing or duplicated in showcase sidebar"
+            "PageId missing or duplicated in showcase sidebar or footer"
         );
         page_idx += 1;
     }
@@ -170,11 +174,11 @@ const _: () = {
     );
 };
 
-/// 返回导航视图挂载的全部导航目标（含首页、全部控件、10 大功能分类、133 个目录控件、引擎实验室页与页脚快捷项）。
+/// 返回导航视图挂载的全部导航目标（含首页、全部控件、10 大功能分类、全部目录控件、2 个默认折叠专题分组、实验室页与页脚独占项）。
 #[must_use]
 pub fn sidebar_all_targets() -> Vec<Target> {
     let mut targets = Vec::with_capacity(
-        2 + ControlCategory::COUNT + PageId::ALL.len() + pages::SIDEBAR_COMPONENT_IDS.len() + 2,
+        2 + ControlCategory::COUNT + PageId::ALL.len() + pages::SIDEBAR_COMPONENT_IDS.len() + 4,
     );
     targets.push(Target::NavPage(PageId::Home.index() as u8));
     targets.push(Target::NavPage(PageId::Components.index() as u8));
@@ -184,8 +188,13 @@ pub fn sidebar_all_targets() -> Vec<Target> {
             targets.push(Target::NavComponent(comp_id as u8));
         }
     }
+    targets.push(Target::NavLabGroup(0));
+    for page in CategoryId::Design.pages() {
+        targets.push(Target::NavPage(page.index() as u8));
+    }
+    targets.push(Target::NavLabGroup(1));
     for category in CategoryId::ALL {
-        if category == CategoryId::Components {
+        if matches!(category, CategoryId::Components | CategoryId::Design) {
             continue;
         }
         for page in category.pages() {
@@ -314,6 +323,8 @@ pub struct GalleryApp {
     pub nav_layout: NavigationViewLayout,
     /// 进入 `PageId::Settings` 前外层 `NavigationView` 的展开状态快照（离页时恢复，ADR-0114 §6）。
     nav_pane_open_before_settings: Option<bool>,
+    /// 进入 `PageId::Settings` 前的页面快照（无快照时回退 `PageId::Home`，ADR-0114 §6）。
+    page_before_settings: Option<PageId>,
     /// 当前场景的上传代次。
     ///
     /// 每次重建且*仅*在重建时递增代次：当世代未推进时 GPU 跳过上传，
@@ -603,6 +614,7 @@ impl GalleryApp {
             nav_view,
             nav_layout,
             nav_pane_open_before_settings: None,
+            page_before_settings: None,
             generation: 0,
             atlas_clock: 0,
             last_revision: 0,
@@ -1580,6 +1592,9 @@ impl GalleryApp {
         }
         self.install_artifacts_preview_locked = true;
         self.set_install_artifacts_bridge(bridge);
+        if self.state.active_page != PageId::Settings {
+            self.page_before_settings = Some(self.state.active_page);
+        }
         self.state.active_page = PageId::Settings;
         self.state
             .settings_controller
@@ -1600,6 +1615,9 @@ impl GalleryApp {
 
     /// 导航至设置页的内置 `Updates` 模块。
     pub fn open_updates_settings(&mut self) {
+        if self.state.active_page != PageId::Settings {
+            self.page_before_settings = Some(self.state.active_page);
+        }
         self.state.active_page = PageId::Settings;
         self.state
             .settings_controller
@@ -1612,7 +1630,7 @@ impl GalleryApp {
         self.state.bump();
     }
 
-    /// 切入 `PageId::Settings` 时自动将外层 `NavigationView` 折叠为紧凑图标轨，
+    /// 切入 `PageId::Settings` 时强制锁定外层 `NavigationView` 为不可展开的 48px `LeftCompact` 紧凑轨，
     /// 离开设置页时恢复进入前的展开状态，确保全周期遵守 ADR-0114 §6 单宽侧栏契约。
     fn sync_settings_nav_pane_collapse(&mut self, viewport: Rect) {
         let viewport_rect = Rect::new(
@@ -1628,8 +1646,11 @@ impl GalleryApp {
             self.nav_view.is_pane_open,
         );
         if self.state.active_page == PageId::Settings {
-            if self.nav_pane_open_before_settings.is_none() {
+            let first_entry = self.nav_pane_open_before_settings.is_none();
+            if first_entry {
                 self.nav_pane_open_before_settings = Some(self.nav_view.is_pane_open);
+            }
+            if first_entry || self.nav_view.is_pane_open {
                 self.nav_view.sync_viewport(&nav_desc, viewport_rect.size.x);
                 if self.nav_view.is_pane_open {
                     self.nav_view.set_pane_open(false, &nav_desc);
@@ -1637,11 +1658,14 @@ impl GalleryApp {
                 self.nav_view.snap_animations(&nav_desc);
                 self.drain_navigation_view_events();
             }
-        } else if let Some(was_open) = self.nav_pane_open_before_settings.take() {
-            self.nav_view.sync_viewport(&nav_desc, viewport_rect.size.x);
-            self.nav_view.set_pane_open(was_open, &nav_desc);
-            self.nav_view.snap_animations(&nav_desc);
-            self.drain_navigation_view_events();
+        } else {
+            self.page_before_settings = None;
+            if let Some(was_open) = self.nav_pane_open_before_settings.take() {
+                self.nav_view.sync_viewport(&nav_desc, viewport_rect.size.x);
+                self.nav_view.set_pane_open(was_open, &nav_desc);
+                self.nav_view.snap_animations(&nav_desc);
+                self.drain_navigation_view_events();
+            }
         }
     }
 
@@ -1845,6 +1869,9 @@ impl GalleryApp {
         if page == PageId::TextRender {
             self.ensure_text_render_restored();
         }
+        if page == PageId::Settings && self.state.active_page != PageId::Settings {
+            self.page_before_settings = Some(self.state.active_page);
+        }
         self.state.navigate(page);
         self.nav_view.selected_item_id = Some(nav_item_id);
         self.sync_settings_nav_pane_collapse(self.layout.viewport);
@@ -1862,7 +1889,11 @@ impl GalleryApp {
 
     /// 导航并关闭瞬态表面。
     pub fn navigate(&mut self, page: PageId) {
-        let item_id = target::id(Target::NavPage(page.index() as u8));
+        let item_id = match page {
+            PageId::Telemetry => target::id(Target::Footer(0)),
+            PageId::Settings => target::id(Target::Footer(1)),
+            _ => target::id(Target::NavPage(page.index() as u8)),
+        };
         self.navigate_internal(page, item_id);
     }
 
@@ -2416,6 +2447,7 @@ impl GalleryApp {
                         | Target::NavComponent(_)
                         | Target::NavOrigin(_)
                         | Target::NavRoadmap(_)
+                        | Target::NavLabGroup(_)
                         | Target::Footer(_)
                 )
             )
@@ -3227,6 +3259,7 @@ impl GalleryApp {
                 self.layout.top_bar,
                 &self.nav_layout,
                 self.nav_view.is_pane_open,
+                self.state.active_page,
             )
             .is_some_and(|r| r.contains_point(position));
             let on_toggle = target == Some(target::id(Target::NavToggle));
@@ -4810,16 +4843,37 @@ impl GalleryApp {
                 self.state.home_quick_tab = tab.min(1);
                 self.state.bump();
             }
-            Target::NavToggle => {
+            Target::NavLabGroup(_) => {
                 let nav_desc = build_navigation_view_desc(
                     &self.state,
                     self.layout.viewport,
                     None,
                     self.nav_view.is_pane_open,
                 );
-                self.nav_view.toggle_pane(&nav_desc);
+                self.nav_view.invoke_item(&nav_desc, target::id(target));
                 self.drain_navigation_view_events();
                 self.state.bump();
+            }
+            Target::NavToggle => {
+                if self.state.active_page == PageId::Settings {
+                    let return_page = self
+                        .page_before_settings
+                        .take()
+                        .filter(|&page| page != PageId::Settings)
+                        .unwrap_or(PageId::Home);
+                    self.navigate(return_page);
+                    self.state.bump();
+                } else {
+                    let nav_desc = build_navigation_view_desc(
+                        &self.state,
+                        self.layout.viewport,
+                        None,
+                        self.nav_view.is_pane_open,
+                    );
+                    self.nav_view.toggle_pane(&nav_desc);
+                    self.drain_navigation_view_events();
+                    self.state.bump();
+                }
             }
             Target::Theme(_) => {
                 let next_pref =
@@ -6522,6 +6576,7 @@ impl GalleryApp {
             self.layout.top_bar,
             &self.nav_layout,
             self.nav_view.is_pane_open,
+            self.state.active_page,
         ) {
             builder.open(NodeKind::Container, switcher_bar, "SidebarGroupingSwitcher");
             builder.close();
@@ -6898,6 +6953,40 @@ fn dropdown_panel_rect(anchor: Rect, width: f32, count: usize, viewport: Rect) -
     Rect::new(x, y, menu_w, menu_h)
 }
 
+const TOP_BAR_TITLE_X: f32 = 88.0;
+const TOP_BAR_TITLE_CRUMB_GAP: f32 = 8.0;
+const TOP_BAR_CRUMB_SEP_WIDTH: f32 = 14.0;
+const TOP_BAR_CRUMB_RIGHT_MARGIN: f32 = 16.0;
+const TOP_BAR_MIN_CRUMB_WIDTH: f32 = 96.0;
+
+/// 计算顶栏应用标题与流式面包屑的非重叠矩形，窄/中视口下自动隐藏面包屑。
+#[must_use]
+pub fn compute_top_bar_breadcrumb_rects(
+    title_w: f32,
+    right_bound: f32,
+    wide: bool,
+    has_breadcrumb: bool,
+) -> (Option<Rect>, Option<(Rect, Rect)>) {
+    let available_title_w = (right_bound - TOP_BAR_TITLE_X - TOP_BAR_CRUMB_RIGHT_MARGIN).max(0.0);
+    if available_title_w <= 24.0 {
+        return (None, None);
+    }
+    let clamped_title_w = title_w.max(0.0).min(available_title_w);
+    let title_rect = Rect::new(TOP_BAR_TITLE_X, 12.0, clamped_title_w, 32.0);
+    if !wide || !has_breadcrumb {
+        return (Some(title_rect), None);
+    }
+    let sep_x = title_rect.max().x + TOP_BAR_TITLE_CRUMB_GAP;
+    let sep_rect = Rect::new(sep_x, 12.0, TOP_BAR_CRUMB_SEP_WIDTH, 32.0);
+    let crumb_x = sep_rect.max().x + TOP_BAR_TITLE_CRUMB_GAP;
+    let crumb_w = (right_bound - TOP_BAR_CRUMB_RIGHT_MARGIN - crumb_x).max(0.0);
+    if crumb_w < TOP_BAR_MIN_CRUMB_WIDTH {
+        return (Some(title_rect), None);
+    }
+    let crumb_rect = Rect::new(crumb_x, 12.0, crumb_w, 32.0);
+    (Some(title_rect), Some((sep_rect, crumb_rect)))
+}
+
 fn draw_top_bar(
     canvas: &mut Canvas<'_>,
     state: &mut GalleryState,
@@ -6911,31 +7000,52 @@ fn draw_top_bar(
     canvas.rect(layout.top_bar, 0.0, palette.header_bg, 0, 0.0, 0.0);
     canvas.divider(0.0, layout.top_bar.max().y - 1.0, layout.top_bar.size.x);
 
-    if nav_sync.is_pane_toggle_button_visible {
+    let on_settings = state.active_page == PageId::Settings;
+    if on_settings || nav_sync.is_pane_toggle_button_visible {
+        let (toggle_icon, toggle_label, toggle_active) = if on_settings {
+            (Icon::Back, state.t("a11y.back_from_settings"), false)
+        } else {
+            (
+                Icon::Menu,
+                state.t("a11y.toggle_nav"),
+                !nav_sync.is_pane_open,
+            )
+        };
         widgets::icon_button(
             canvas,
             target::id(Target::NavToggle),
             layout.nav_toggle,
-            Icon::Menu,
-            state.t("a11y.toggle_nav"),
-            !nav_sync.is_pane_open,
+            toggle_icon,
+            toggle_label,
+            toggle_active,
         );
     }
 
     let logo = Rect::new(52.0, 14.0, 28.0, 28.0);
     widgets::brand_badge(canvas, logo, "U");
-    // 右侧工具区最左边界：按 语言 -> 主题 -> 缩放 顺序回退，防止窄视口下标题或面包屑撞进控件。
-    let right_bound = if layout.lang.size.x > 0.0 {
+    // 右侧工具区最左边界：按 搜索框 -> 语言 -> 主题 -> 缩放 顺序回退，防止任何视口下撞车。
+    let right_bound = if layout.search.size.x > 0.0 {
+        layout.search.origin.x
+    } else if layout.lang.size.x > 0.0 {
         layout.lang.origin.x
     } else if layout.theme.size.x > 0.0 {
         layout.theme.origin.x
     } else {
         layout.zoom.origin.x
     };
-    if right_bound > 292.0 {
+    let app_title = state.t("app.title");
+    let measured_title_w = canvas.labels.measure(app_title, 13.5).x;
+    let has_breadcrumb = state.active_page != PageId::Home;
+    let (title_rect, crumb_pair) = compute_top_bar_breadcrumb_rects(
+        measured_title_w,
+        right_bound,
+        layout.wide,
+        has_breadcrumb,
+    );
+    if let Some(rect) = title_rect {
         canvas.text(
-            state.t("app.title"),
-            Rect::new(88.0, 12.0, 190.0, 32.0),
+            app_title,
+            rect,
             13.5,
             palette.text,
             AlignX::Start,
@@ -6943,14 +7053,25 @@ fn draw_top_bar(
         );
     }
 
-    if layout.wide {
+    if let Some((sep_rect, crumb_rect)) = crumb_pair {
+        canvas.text(
+            "/",
+            sep_rect,
+            12.0,
+            palette.text_muted,
+            AlignX::Center,
+            AlignY::Center,
+        );
         let info = state.active_page.localized_info(state.locale);
-        let category = state.active_page.category().localized_label(state.locale);
-        let crumb_rect = Rect::new(220.0, 12.0, (right_bound - 240.0).max(0.0), 32.0);
-        if category == info.short {
+        if matches!(state.active_page, PageId::Settings | PageId::Telemetry) {
             widgets::breadcrumb(canvas, crumb_rect, &[info.short]);
         } else {
-            widgets::breadcrumb(canvas, crumb_rect, &[category, info.short]);
+            let category = state.active_page.category().localized_label(state.locale);
+            if category == info.short {
+                widgets::breadcrumb(canvas, crumb_rect, &[info.short]);
+            } else {
+                widgets::breadcrumb(canvas, crumb_rect, &[category, info.short]);
+            }
         }
     }
 
@@ -7387,7 +7508,13 @@ fn tooltip_target_of(
         },
         Target::NavToggle => ShellTooltipTarget {
             anchor: layout.nav_toggle,
-            text: state.t("tooltip.nav_toggle").to_owned(),
+            text: state
+                .t(if state.active_page == PageId::Settings {
+                    "tooltip.nav_toggle.back"
+                } else {
+                    "tooltip.nav_toggle"
+                })
+                .to_owned(),
             shortcut: &[],
             placement: Placement::Bottom,
         },
@@ -7474,7 +7601,8 @@ fn tooltip_target_of(
         | Target::NavCategory(_)
         | Target::NavOrigin(_)
         | Target::NavComponent(_)
-        | Target::NavRoadmap(_) => {
+        | Target::NavRoadmap(_)
+        | Target::NavLabGroup(_) => {
             let row = nav_layout
                 .rows
                 .iter()
@@ -7658,6 +7786,7 @@ const fn is_nav_item_node(node: u64) -> bool {
                 | Target::NavOrigin(_)
                 | Target::NavComponent(_)
                 | Target::NavRoadmap(_)
+                | Target::NavLabGroup(_)
                 | Target::Footer(_)
         )
     )
@@ -7700,13 +7829,14 @@ fn nav_body_rect(viewport: Rect, pane_open: bool) -> Rect {
     )
 }
 
-/// 计算侧边栏顶部独立视图切换器的外框矩形；侧边栏收起或宽度不足时返回 `None` 自动隐藏。
+/// 计算侧边栏顶部独立视图切换器的外框矩形；设置页、侧边栏收起或宽度不足时返回 `None` 自动隐藏。
 fn sidebar_switcher_bar_rect(
     top_bar: Rect,
     nav_layout: &NavigationViewLayout,
     is_pane_open: bool,
+    active_page: PageId,
 ) -> Option<Rect> {
-    if !is_pane_open || nav_layout.is_top {
+    if active_page == PageId::Settings || !is_pane_open || nav_layout.is_top {
         return None;
     }
     let active_pane = nav_layout.overlay_rect.unwrap_or(nav_layout.pane_rect);
@@ -7886,17 +8016,38 @@ fn build_navigation_view_desc(
         }
     }
 
-    // 域二：引擎与设计实验室
+    // 域二：收敛为两个默认折叠的顶层分组（设计指南 & 专题实验室），彻底消除重名与平铺噪音；
+    // Settings 与 Telemetry 已移出主分类树，唯一归属下方固定页脚。
     menu_items.push(NavigationViewMenuItem::separator());
+    let design_children: Vec<NavigationViewMenuItem> = CategoryId::Design
+        .pages()
+        .iter()
+        .map(|page| {
+            NavigationViewMenuItem::item(
+                NavigationViewItem::new(
+                    target::id(Target::NavPage(page.index() as u8)),
+                    page.localized_info(state.locale).short,
+                )
+                .with_icon(nav_page_icon(*page)),
+            )
+        })
+        .collect();
+    menu_items.push(NavigationViewMenuItem::item(
+        NavigationViewItem::new(
+            target::id(Target::NavLabGroup(0)),
+            state.t("nav.group.design_guidance"),
+        )
+        .with_icon(FluentIcon::Layers)
+        .with_children(design_children),
+    ));
+
+    let mut lab_children: Vec<NavigationViewMenuItem> = Vec::new();
     for category in CategoryId::ALL {
-        if category == CategoryId::Components {
+        if matches!(category, CategoryId::Components | CategoryId::Design) {
             continue;
         }
-        menu_items.push(NavigationViewMenuItem::header(
-            category.localized_label(state.locale),
-        ));
         for page in category.pages() {
-            menu_items.push(NavigationViewMenuItem::item(
+            lab_children.push(NavigationViewMenuItem::item(
                 NavigationViewItem::new(
                     target::id(Target::NavPage(page.index() as u8)),
                     page.localized_info(state.locale).short,
@@ -7905,6 +8056,14 @@ fn build_navigation_view_desc(
             ));
         }
     }
+    menu_items.push(NavigationViewMenuItem::item(
+        NavigationViewItem::new(
+            target::id(Target::NavLabGroup(1)),
+            state.t("nav.group.feature_labs"),
+        )
+        .with_icon(FluentIcon::Chart)
+        .with_children(lab_children),
+    ));
 
     let footer_menu_items = vec![
         NavigationViewMenuItem::item(
@@ -7937,6 +8096,10 @@ fn build_navigation_view_desc(
                 Target::NavPage(PageId::Components.index() as u8),
             ))
         }
+    } else if state.active_page == PageId::Telemetry {
+        Some(target::id(Target::Footer(0)))
+    } else if state.active_page == PageId::Settings {
+        Some(target::id(Target::Footer(1)))
     } else {
         Some(target::id(Target::NavPage(state.active_page.index() as u8)))
     };
@@ -7998,9 +8161,12 @@ fn draw_sidebar_grouping_switcher(
     nav_layout: &NavigationViewLayout,
     nav_view: &NavigationViewState,
 ) {
-    let Some(bar_rect) =
-        sidebar_switcher_bar_rect(layout.top_bar, nav_layout, nav_view.is_pane_open)
-    else {
+    let Some(bar_rect) = sidebar_switcher_bar_rect(
+        layout.top_bar,
+        nav_layout,
+        nav_view.is_pane_open,
+        state.active_page,
+    ) else {
         return;
     };
     let palette = *canvas.palette;
