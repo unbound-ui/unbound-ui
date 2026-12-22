@@ -48,11 +48,11 @@ pub use plan::{
 };
 pub use rgba_image::RgbaImage;
 pub use selection::{
-    ACCENT_POLICY_ACRYLIC_MIN_BUILD, BackdropCapabilities, BackdropCombination, BackdropSelection,
-    BackdropSource, FallbackReason, IMMERSIVE_BACKDROP_MIN_BUILD, MaterialKind,
-    NATIVE_MICA_MIN_BUILD, SelfDrawnCoverage, UnavailableReason, has_self_drawn_variant,
-    is_illegal_combination, native_available, required_build, resolve_combination, selectable,
-    self_drawn_coverage, unavailable_reason,
+    ACCENT_POLICY_ACRYLIC_MIN_BUILD, BackdropCapabilities, BackdropCombination,
+    BackdropDegradationReason, BackdropSelection, BackdropSource, FallbackReason,
+    IMMERSIVE_BACKDROP_MIN_BUILD, MaterialKind, NATIVE_MICA_MIN_BUILD, SelfDrawnCoverage,
+    UnavailableReason, has_self_drawn_variant, is_illegal_combination, native_available,
+    required_build, resolve_combination, selectable, self_drawn_coverage, unavailable_reason,
 };
 pub use state::{BackdropGenerator, MICA_READY_EVENT_ID};
 pub use stats::{StatisticsRequest, TextureStatistics, texture_statistics};

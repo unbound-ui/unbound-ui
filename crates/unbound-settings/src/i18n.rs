@@ -5,6 +5,7 @@
 //! 词典源数据位于 `crates/unbound-settings/locales/<bcp47>.toml`，由 `build.rs` 调用
 //! `unbound-i18n-codegen` 在编译期执行 7 条 error 级硬拦截校验并生成至 `OUT_DIR`。
 
+use unbound_app::BackdropDegradationReason;
 use unbound_i18n::Locale;
 use unbound_widgets::reorder::ReorderMenuLabels;
 
@@ -28,6 +29,32 @@ impl SettingsStrings {
     pub const DE: Self = Self::for_locale(Locale::DeDe);
     /// 法语（`fr-FR`）静态文案表。
     pub const FR: Self = Self::for_locale(Locale::FrFr);
+
+    /// 按当前语种返回结构化窗口后景退化原因的内联说明文案（6 态穷举）。
+    #[must_use]
+    pub const fn backdrop_degradation_reason_text(
+        &self,
+        reason: BackdropDegradationReason,
+    ) -> &'static str {
+        match reason {
+            BackdropDegradationReason::HighContrast => self.backdrop_degraded_high_contrast,
+            BackdropDegradationReason::SystemTransparencyDisabled => {
+                self.backdrop_degraded_system_transparency_disabled
+            }
+            BackdropDegradationReason::OccludedByOpaqueContent => {
+                self.backdrop_degraded_occluded_by_opaque_content
+            }
+            BackdropDegradationReason::PremultipliedAlphaUnavailable => {
+                self.backdrop_degraded_premultiplied_alpha_unavailable
+            }
+            BackdropDegradationReason::NativeUnavailable => {
+                self.backdrop_degraded_native_unavailable
+            }
+            BackdropDegradationReason::NoSelfDrawnVariant => {
+                self.backdrop_degraded_no_self_drawn_variant
+            }
+        }
+    }
 
     /// 将当前语种的侧栏排序菜单与默认分组标题转换为 [`ReorderMenuLabels`]。
     #[must_use]

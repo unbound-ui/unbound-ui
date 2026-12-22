@@ -360,6 +360,35 @@ impl UnavailableReason {
     }
 }
 
+/// 窗口后景材质运行期退化原因（6 态结构化枚举，供设置页多语种内联展示，零弹窗打扰）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum BackdropDegradationReason {
+    /// 高对比度主题启用，后景透明自动挂起以保证前景可读性。
+    HighContrast,
+    /// 操作系统全局透明效果已关闭。
+    SystemTransparencyDisabled,
+    /// 上层背景内容（图片/纯色/幻灯片/实时动效/视频）不透明度为 100%，完全遮挡底层后景材质。
+    OccludedByOpaqueContent,
+    /// 当前图形表面不支持预乘 Alpha 合成（如软件光栅化或不支持透明合成的显示管线）。
+    PremultipliedAlphaUnavailable,
+    /// 当前系统原生后景通道不可用，已自动回退至自绘云母或实色底板。
+    NativeUnavailable,
+    /// 当前所选材质无自绘变体，已回退至可用材质或实色底板。
+    NoSelfDrawnVariant,
+}
+
+impl BackdropDegradationReason {
+    /// 全部 6 种退化原因清单（供测试与多语种穷举校验）。
+    pub const ALL: [Self; 6] = [
+        Self::HighContrast,
+        Self::SystemTransparencyDisabled,
+        Self::OccludedByOpaqueContent,
+        Self::PremultipliedAlphaUnavailable,
+        Self::NativeUnavailable,
+        Self::NoSelfDrawnVariant,
+    ];
+}
+
 /// 解析后的实际生效组合。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BackdropCombination {

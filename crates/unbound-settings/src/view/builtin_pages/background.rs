@@ -101,8 +101,41 @@ pub(super) fn render_background_module(
             );
 
             let effective_theme = store_effective_theme_kind(store, config.system_dark);
+            let current_pref = store_backdrop_preference(store);
+            let bg_for_status = store_background_settings(store);
+            let inline_degradation = config.backdrop_degradation_reason.or_else(|| {
+                if matches!(
+                    current_pref,
+                    BackdropPreference::None | BackdropPreference::Transparent
+                ) {
+                    return None;
+                }
+                if effective_theme == ThemeKind::HighContrast {
+                    Some(unbound_app::BackdropDegradationReason::HighContrast)
+                } else if !config.system_transparency_enabled {
+                    Some(unbound_app::BackdropDegradationReason::SystemTransparencyDisabled)
+                } else if !matches!(bg_for_status.mode, BackgroundMode::None)
+                    && bg_for_status.clamped_opacity() >= 1.0 - f32::EPSILON
+                {
+                    Some(unbound_app::BackdropDegradationReason::OccludedByOpaqueContent)
+                } else if !config.supports_window_backdrop {
+                    Some(unbound_app::BackdropDegradationReason::NativeUnavailable)
+                } else {
+                    None
+                }
+            });
+            if let Some(reason) = inline_degradation {
+                let notice = strings.backdrop_degradation_reason_text(reason);
+                sec.custom_row(mix_key(mod_key, 0x20_01), |col| {
+                    col.text_muted(
+                        mix_key(mod_key, 0x20_02),
+                        notice,
+                        typography::font_size::CAPTION,
+                    );
+                });
+            }
             if !matches!(
-                store_backdrop_preference(store),
+                current_pref,
                 BackdropPreference::None | BackdropPreference::Transparent
             ) && effective_theme != ThemeKind::HighContrast
             {

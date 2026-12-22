@@ -595,12 +595,29 @@ pub fn render_settings_page(
     content_rect: Rect,
     state: &mut GalleryState,
 ) {
+    let backdrop_pref =
+        unbound_settings::store_backdrop_preference(state.settings_controller.store());
+    let bg_settings =
+        unbound_settings::store_background_settings(state.settings_controller.store());
+    let effective_theme = unbound_settings::store_effective_theme_kind(
+        state.settings_controller.store(),
+        state.system_dark,
+    );
+    let degradation = unbound_app::derive_backdrop_degradation_reason(
+        backdrop_pref,
+        &bg_settings,
+        effective_theme,
+        state.system_transparency_enabled,
+        state.premultiplied_alpha_supported,
+        &state.backdrop_plan,
+    );
     let config = SettingsViewConfig::new(state.locale)
         .with_sidebar(true)
         .with_sidebar_surface(SettingsSidebarSurface::NavBg)
         .with_system_dark(state.system_dark)
         .with_system_accent(state.system_accent)
-        .with_system_transparency(state.system_transparency_enabled);
+        .with_system_transparency(state.system_transparency_enabled)
+        .with_backdrop_degradation_reason(degradation);
 
     let mut hooks = ShowcaseSettingsHooks {
         locale: state.locale,

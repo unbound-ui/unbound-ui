@@ -4900,6 +4900,19 @@ fn all_select_slots_are_strictly_disjoint() {
         }
     }
 
+    assert_eq!(
+        BuiltinSelect::from_action_key(SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY),
+        Some(BuiltinSelect::BgLiveMotionPreset)
+    );
+    assert_eq!(
+        BuiltinSelect::from_action_key(SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY),
+        Some(BuiltinSelect::BgLiveMotionDimension)
+    );
+    assert_eq!(
+        BuiltinSelect::from_action_key(SETTINGS_SELECT_BG_SOURCE_KEY),
+        Some(BuiltinSelect::BgSource)
+    );
+
     let standalone = [
         (
             "SETTINGS_SELECT_MIRROR_PRESET_KEY",
@@ -4908,18 +4921,6 @@ fn all_select_slots_are_strictly_disjoint() {
         (
             "SETTINGS_SELECT_DOWNLOAD_THREADS_KEY",
             SETTINGS_SELECT_DOWNLOAD_THREADS_KEY,
-        ),
-        (
-            "SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY",
-            SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY,
-        ),
-        (
-            "SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY",
-            SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY,
-        ),
-        (
-            "SETTINGS_SELECT_BG_SOURCE_KEY",
-            SETTINGS_SELECT_BG_SOURCE_KEY,
         ),
     ];
     for (name, key) in standalone {
@@ -5081,4 +5082,10 @@ fn color_picker_toggle_keys_decode_and_toggle_view_state() {
     );
     apply_event(&mut store, &mut view_state, &ev_lm.unwrap());
     assert!(view_state.bg_lm_picker_open);
+}
+
+#[test]
+fn contract_suite_builtin_selects_and_background_zero_rebound_pass() {
+    crate::contract::assert_builtin_selects_unique_and_decodable();
+    crate::contract::assert_builtin_background_selects_no_dead_click_and_zero_rebound();
 }

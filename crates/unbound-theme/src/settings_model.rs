@@ -14,6 +14,9 @@ use unbound_math::color::Color;
 
 use crate::{SurfaceStyle, ThemeKind};
 
+/// 托管背景配置节（[`BackgroundSettings`]）的持久化 schema 版本号。
+pub const BACKGROUND_SETTINGS_SCHEMA_VERSION: u32 = 1;
+
 /// 最近使用背景图列表的最大保留条数。
 pub const MAX_RECENT_PICTURES: usize = 6;
 
@@ -350,10 +353,13 @@ pub enum BackgroundMode {
     #[serde(alias = "FollowDesktop", alias = "follow_desktop", alias = "none")]
     None,
     /// 使用单张图片作为上层背景（支持跟随桌面壁纸或自定义图片）。
+    #[serde(alias = "picture")]
     Picture,
     /// 使用纯色作为上层背景（支持跟随桌面纯色或自定义纯色）。
+    #[serde(alias = "solid_color")]
     SolidColor,
     /// 从文件夹定时轮播幻灯片图片（支持跟随系统幻灯片文件夹或自定义相册）。
+    #[serde(alias = "slideshow")]
     Slideshow,
     /// 使用可扩展实时动效（LiveMotion）作为上层背景。
     #[serde(rename = "live_motion", alias = "LiveMotion")]
@@ -391,16 +397,22 @@ impl BackgroundMode {
 pub enum BackgroundFit {
     /// 等比缩放填满视口，超出部分裁剪（默认）。
     #[default]
+    #[serde(alias = "fill")]
     Fill,
     /// 等比缩放完整显示图片，留边补底色。
+    #[serde(alias = "fit")]
     Fit,
     /// 拉伸填满视口（不保持宽高比）。
+    #[serde(alias = "stretch")]
     Stretch,
     /// 按原始比例平铺重复。
+    #[serde(alias = "tile")]
     Tile,
     /// 居中按原始比例显示。
+    #[serde(alias = "center")]
     Center,
     /// 跨多显示器扩展铺展。
+    #[serde(alias = "span")]
     Span,
 }
 
@@ -532,6 +544,173 @@ impl BackgroundSettings {
         } else {
             0.0
         }
+    }
+
+    /// 就地归一化全部托管背景字段（钳制浮点范围、归一化动效预设与 2D/3D 约束、裁剪最近图片列表）。
+    ///
+    /// 供宿主在一次性反序列化或旧扁平键迁移后调用，无需手工逐字段投影。
+    pub fn normalize_in_place(&mut self) {
+        self.opacity = self.clamped_opacity();
+        self.scrim_strength = self.clamped_scrim_strength();
+        self.blur_strength = self.clamped_blur_strength();
+        self.solid_color &= 0x00FF_FFFF;
+        if self.slideshow_interval_secs == 0 {
+            self.slideshow_interval_secs = DEFAULT_SLIDESHOW_INTERVAL_SECS;
+        }
+        if self
+            .picture_path
+            .as_deref()
+            .is_some_and(|p| p.trim().is_empty())
+        {
+            self.picture_path = None;
+        }
+        if self
+            .slideshow_folder
+            .as_deref()
+            .is_some_and(|p| p.trim().is_empty())
+        {
+            self.slideshow_folder = None;
+        }
+        if self
+            .video_path
+            .as_deref()
+            .is_some_and(|p| p.trim().is_empty())
+        {
+            self.video_path = None;
+        }
+        let mut deduped = Vec::with_capacity(self.recent_pictures.len().min(MAX_RECENT_PICTURES));
+        for path in self.recent_pictures.drain(..) {
+            if !path.trim().is_empty() && !deduped.contains(&path) {
+                deduped.push(path);
+                if deduped.len() >= MAX_RECENT_PICTURES {
+                    break;
+                }
+            }
+        }
+        self.recent_pictures = deduped;
+        self.live_motion.preset_id = self.live_motion.normalized_preset_id().to_owned();
+        self.live_motion.speed = self.live_motion.clamped_speed();
+        self.live_motion.density = self.live_motion.clamped_density();
+        self.live_motion.dimension = self.live_motion.effective_dimension();
+        self.live_motion.rotate_3d = self.live_motion.effective_rotate_3d();
+        if let Some(rgb) = self.live_motion.custom_color_rgb {
+            self.live_motion.custom_color_rgb = Some(rgb & 0x00FF_FFFF);
+        }
+    }
+
+    /// 返回经 [`Self::normalize_in_place`] 归一化后的副本。
+    #[must_use]
+    pub fn normalized(mut self) -> Self {
+        self.normalize_in_place();
+        self
+    }
+}
+
+/// 历史扁平背景配置键的一次性反序列化迁移辅助结构。
+///
+/// 供旧版本在宿主配置顶层平铺 `background_*` 键的应用在迁移到直接嵌套
+/// `#[serde(default)] pub background: BackgroundSettings` 托管配置节时，
+/// 仅在反序列化读取旧文件时做一次性无损转换，彻底告别运行时手工逐字段投影。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LegacyFlatBackgroundSettings {
+    /// 历史 `background_mode` 键。
+    pub background_mode: Option<BackgroundMode>,
+    /// 历史 `background_picture_path` 键。
+    pub background_picture_path: Option<String>,
+    /// 历史 `background_recent_pictures` 键。
+    pub background_recent_pictures: Option<Vec<String>>,
+    /// 历史 `background_solid_color` 键。
+    pub background_solid_color: Option<u32>,
+    /// 历史 `background_slideshow_folder` 键。
+    pub background_slideshow_folder: Option<String>,
+    /// 历史 `background_slideshow_interval_secs` 键。
+    pub background_slideshow_interval_secs: Option<u64>,
+    /// 历史 `background_slideshow_shuffle` 键。
+    pub background_slideshow_shuffle: Option<bool>,
+    /// 历史 `background_video_path` 键。
+    pub background_video_path: Option<String>,
+    /// 历史 `background_fit` 键。
+    pub background_fit: Option<BackgroundFit>,
+    /// 历史 `background_opacity` 键。
+    pub background_opacity: Option<f32>,
+    /// 历史 `background_scrim_strength` 键。
+    pub background_scrim_strength: Option<f32>,
+    /// 历史 `background_blur_strength` 键。
+    pub background_blur_strength: Option<f32>,
+}
+
+impl LegacyFlatBackgroundSettings {
+    /// 判断是否包含任意非空历史扁平字段。
+    #[must_use]
+    pub fn has_any(&self) -> bool {
+        self.background_mode.is_some()
+            || self.background_picture_path.is_some()
+            || self.background_recent_pictures.is_some()
+            || self.background_solid_color.is_some()
+            || self.background_slideshow_folder.is_some()
+            || self.background_slideshow_interval_secs.is_some()
+            || self.background_slideshow_shuffle.is_some()
+            || self.background_video_path.is_some()
+            || self.background_fit.is_some()
+            || self.background_opacity.is_some()
+            || self.background_scrim_strength.is_some()
+            || self.background_blur_strength.is_some()
+    }
+
+    /// 将历史扁平字段一次性合并进托管 [`BackgroundSettings`] 并执行归一化。
+    #[must_use]
+    pub fn into_background_settings(self) -> BackgroundSettings {
+        let mut bg = BackgroundSettings::default();
+        if let Some(mode) = self.background_mode {
+            bg.mode = mode;
+        }
+        if let Some(path) = self.background_picture_path {
+            bg.picture_path = if path.trim().is_empty() {
+                None
+            } else {
+                Some(path)
+            };
+        }
+        if let Some(recent) = self.background_recent_pictures {
+            bg.recent_pictures = recent;
+        }
+        if let Some(color) = self.background_solid_color {
+            bg.solid_color = color;
+        }
+        if let Some(folder) = self.background_slideshow_folder {
+            bg.slideshow_folder = if folder.trim().is_empty() {
+                None
+            } else {
+                Some(folder)
+            };
+        }
+        if let Some(interval) = self.background_slideshow_interval_secs {
+            bg.slideshow_interval_secs = interval;
+        }
+        if let Some(shuffle) = self.background_slideshow_shuffle {
+            bg.slideshow_shuffle = shuffle;
+        }
+        if let Some(video) = self.background_video_path {
+            bg.video_path = if video.trim().is_empty() {
+                None
+            } else {
+                Some(video)
+            };
+        }
+        if let Some(fit) = self.background_fit {
+            bg.fit = fit;
+        }
+        if let Some(opacity) = self.background_opacity {
+            bg.opacity = opacity;
+        }
+        if let Some(scrim) = self.background_scrim_strength {
+            bg.scrim_strength = scrim;
+        }
+        if let Some(blur) = self.background_blur_strength {
+            bg.blur_strength = blur;
+        }
+        bg.normalized()
     }
 }
 
@@ -2140,5 +2319,62 @@ mod tests {
         assert!(
             (clamp_live_motion_density(f32::INFINITY) - DEFAULT_LIVE_MOTION_DENSITY).abs() < 1e-6
         );
+    }
+
+    #[test]
+    fn managed_background_settings_empty_json_and_roundtrip_preserve_all_fields() {
+        use super::{BackgroundSource, LiveMotionDimension, LiveMotionSettings};
+        let from_empty: BackgroundSettings = serde_json::from_str("{}").expect("empty json");
+        assert_eq!(from_empty, BackgroundSettings::default());
+        assert_eq!(from_empty.mode, BackgroundMode::None);
+
+        let custom = BackgroundSettings {
+            mode: BackgroundMode::LiveMotion,
+            picture_source: BackgroundSource::FollowDesktop,
+            solid_color_source: BackgroundSource::FollowDesktop,
+            slideshow_source: BackgroundSource::FollowDesktop,
+            opacity: 0.72,
+            live_motion: LiveMotionSettings {
+                preset_id: "neural_topology".to_owned(),
+                dimension: LiveMotionDimension::Dim2D,
+                rotate_3d: true,
+                speed: 1.75,
+                density: 2.1,
+                ..LiveMotionSettings::default()
+            },
+            ..BackgroundSettings::default()
+        };
+
+        let normalized = custom.clone().normalized();
+        assert_eq!(normalized.live_motion.dimension, LiveMotionDimension::Dim2D);
+        assert!(!normalized.live_motion.rotate_3d);
+
+        let raw = serde_json::to_string(&normalized).expect("serialize");
+        let back: BackgroundSettings = serde_json::from_str(&raw).expect("deserialize");
+        assert_eq!(back, normalized);
+    }
+
+    #[test]
+    fn legacy_flat_background_settings_migrates_losslessly() {
+        use super::LegacyFlatBackgroundSettings;
+        let legacy: LegacyFlatBackgroundSettings = serde_json::from_str(
+            r#"{
+                "background_mode": "picture",
+                "background_picture_path": "/tmp/wall.png",
+                "background_fit": "fit",
+                "background_opacity": 0.65,
+                "background_scrim_strength": 0.4,
+                "background_blur_strength": 0.25
+            }"#,
+        )
+        .expect("legacy flat json");
+        assert!(legacy.has_any());
+        let migrated = legacy.into_background_settings();
+        assert_eq!(migrated.mode, BackgroundMode::Picture);
+        assert_eq!(migrated.picture_path.as_deref(), Some("/tmp/wall.png"));
+        assert_eq!(migrated.fit, BackgroundFit::Fit);
+        assert!((migrated.opacity - 0.65).abs() < 1e-6);
+        assert!((migrated.scrim_strength - 0.4).abs() < 1e-6);
+        assert!((migrated.blur_strength - 0.25).abs() < 1e-6);
     }
 }

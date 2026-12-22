@@ -2467,3 +2467,19 @@ Win32 `CreateWindowExW` 扩展窗口样式位，指示操作系统不为该窗�
 
 `unbound-theme::Token::custom(offset: u8)` 构造的应用专属语义颜色令牌（详见 `ADR-0169`），静态映射至 512 项 4 KiB RGBA16F GPU LUT 的 `256..=511` 分区（`Token::custom(0) == 256`、`Token::custom(255) == 511`），与冻结的框架标准区（`0..=164`）及预留区（`165..=255`）严格隔离，可在 `Palette`、`StylePatch` 与 `CustomLayoutEmitContext::resolve_token` 中直接读写解析。
 
+
+## 托管配置节（Managed Config Section）
+
+由 `unbound-theme` / `unbound-settings-core` 冻结并声明 `#[serde(default)]` 的可整体嵌入设置结构体（如 `BackgroundSettings`，详见 `ADR-0170`）。宿主应用在持久化配置中直接嵌套该结构体而非手工逐字段投影或使用 `..Default::default()` 展开补齐，仅在读取历史扁平键时执行一次性反序列化迁移（`LegacyFlatBackgroundSettings`），避免框架新增设置字段时下游静默吞字段与选项回弹。
+
+## 分层背景合成宿主（`LayeredBackgroundHost`）
+
+`unbound-app::layered_background::LayeredBackgroundHost` 提供的统一背景与窗口后景合成宿主（详见 `ADR-0170`），集中封装底层系统 DWM / 自绘云母回退（`MicaBackdrop`）、上层纯色/图片/幻灯片/实时动效（`LiveMotion`）/视频按 `opacity` 混合与前景可读性保护薄纱，禁止在非纯色模式下绘制硬编码 `alpha = 1.0` 底板遮挡云母。
+
+## 后景退化原因（`BackdropDegradationReason`）
+
+`unbound-backdrop::BackdropDegradationReason` 定义的 6 态结构化枚举（`HighContrast`、`SystemTransparencyDisabled`、`OccludedByOpaqueContent`、`PremultipliedAlphaUnavailable`、`NativeUnavailable`、`NoSelfDrawnVariant`，详见 `ADR-0170`），配套 `unbound-settings` 7 语种编译期 TOML 译文，经 `SettingsViewConfig::backdrop_degradation_reason` 注入并在后景材质卡片内联展示（零弹窗打扰）。
+
+## 零回弹与防死点击契约（Zero-Rebound & Dead-Click Contract）
+
+`unbound-settings::contract` 导出的框架与下游共享契约测试套件（详见 `ADR-0170`）：**防死点击（Dead-Click）**验证全部静态 `BuiltinSelect` 选项键槽位严格互斥且点击必产出有效 `SettingsEvent`；**零回弹（Zero-Rebound）**验证事件经 `apply -> sync -> re-render` 往返后状态不静默弹回旧值或默认值。

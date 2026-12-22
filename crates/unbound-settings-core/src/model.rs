@@ -221,6 +221,35 @@ pub enum BackdropPreference {
     Transparent,
 }
 
+impl BackdropPreference {
+    /// 返回稳定的 `snake_case` 序列化键值字符串。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Mica => "mica",
+            Self::Tabbed => "tabbed",
+            Self::Acrylic => "acrylic",
+            Self::System => "system",
+            Self::Transparent => "transparent",
+        }
+    }
+
+    /// 解析原始字符串（忽略大小写与首尾空白），未知或空值统一回退至权威默认值 [`Self::default`]（[`Self::Mica`]）。
+    #[must_use]
+    pub fn parse_or_default(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "none" => Self::None,
+            "mica" => Self::Mica,
+            "tabbed" | "mica_alt" => Self::Tabbed,
+            "acrylic" => Self::Acrylic,
+            "system" => Self::System,
+            "transparent" => Self::Transparent,
+            _ => Self::default(),
+        }
+    }
+}
+
 /// 内容页面背景渲染模式。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1681,5 +1710,56 @@ mod tests {
         assert!((clamped.density - MAX_LIVE_MOTION_DENSITY).abs() < 1e-6);
         assert_eq!(clamped.custom_color_rgb, Some(0xFF_00_00));
         assert!((LiveMotionSection::default().density - DEFAULT_LIVE_MOTION_DENSITY).abs() < 1e-6);
+    }
+
+    #[test]
+    fn backdrop_preference_parse_or_default_uses_single_authoritative_default() {
+        use super::BackdropPreference;
+        assert_eq!(
+            BackdropPreference::parse_or_default("none"),
+            BackdropPreference::None
+        );
+        assert_eq!(
+            BackdropPreference::parse_or_default("MICA"),
+            BackdropPreference::Mica
+        );
+        assert_eq!(
+            BackdropPreference::parse_or_default("mica_alt"),
+            BackdropPreference::Tabbed
+        );
+        assert_eq!(
+            BackdropPreference::parse_or_default("Tabbed"),
+            BackdropPreference::Tabbed
+        );
+        assert_eq!(
+            BackdropPreference::parse_or_default("acrylic"),
+            BackdropPreference::Acrylic
+        );
+        assert_eq!(
+            BackdropPreference::parse_or_default("system"),
+            BackdropPreference::System
+        );
+        assert_eq!(
+            BackdropPreference::parse_or_default("transparent"),
+            BackdropPreference::Transparent
+        );
+        assert_eq!(
+            BackdropPreference::parse_or_default(""),
+            BackdropPreference::default()
+        );
+        assert_eq!(
+            BackdropPreference::parse_or_default("unknown_material"),
+            BackdropPreference::default()
+        );
+        for pref in [
+            BackdropPreference::None,
+            BackdropPreference::Mica,
+            BackdropPreference::Tabbed,
+            BackdropPreference::Acrylic,
+            BackdropPreference::System,
+            BackdropPreference::Transparent,
+        ] {
+            assert_eq!(BackdropPreference::parse_or_default(pref.as_str()), pref);
+        }
     }
 }
