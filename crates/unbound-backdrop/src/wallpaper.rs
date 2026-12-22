@@ -62,15 +62,35 @@ fn injected_primary_screen_metrics() -> Option<PrimaryScreenMetrics> {
     lock.lock().ok().and_then(|guard| *guard)
 }
 
-/// 已解码壁纸。按「文件修改时间 + 大小」失效，避免反复解码 4K JPEG。
+/// 已解码并降采样后的壁纸。按「文件修改时间 + 大小 + 目标最大边长」失效，
+/// 避免反复解码 4K JPEG，同时确保全局缓存仅常驻降采样结果而不滞留全分辨率原图。
 struct CachedWallpaper {
     modified: SystemTime,
     len: u64,
+    max_dim: u32,
     image: Arc<RgbaImage>,
 }
 
 static CACHE: OnceLock<Mutex<Option<CachedWallpaper>>> = OnceLock::new();
 static PROCEDURAL_FALLBACK: OnceLock<Arc<RgbaImage>> = OnceLock::new();
+
+/// 主动清空壁纸解码缓存，立即释放常驻壁纸像素内存。
+///
+/// 切换为纯色背景或无云母后景时调用，避免降采样壁纸继续滞留 RSS。
+pub fn clear_wallpaper_cache() {
+    if let Some(cache) = CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = None;
+        }
+    }
+}
+
+#[cfg(test)]
+fn cached_wallpaper_dimensions() -> Option<(u32, u32)> {
+    let cache = CACHE.get()?;
+    let guard = cache.lock().ok()?;
+    guard.as_ref().map(|entry| entry.image.dimensions())
+}
 
 /// Linux 壁纸三级回退的解析来源。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -597,20 +617,27 @@ pub fn wallpaper_stamp_for_query(query: WallpaperQuery) -> Option<WallpaperStamp
     }
 }
 
-/// 按窗口/显示器上下文读取并解码壁纸图像（纯色背景生成紧凑 64×64 纯色图像）。
+/// 按窗口/显示器上下文读取并解码壁纸图像，并按 `max_dim` 在加载接缝内完成降采样
+/// （纯色背景主动清空壁纸缓存并生成紧凑纯色图像）。
 ///
 /// # Errors
 /// Windows 下壁纸路径不可用、读盘失败或图像解码失败时返回可读错误文本。
 pub fn load_wallpaper_for_query(
     query: WallpaperQuery,
+    max_dim: u32,
 ) -> Result<(Arc<RgbaImage>, SystemTime, u64), String> {
+    let max_dim = max_dim.max(1);
     if query == WallpaperQuery::default() {
-        return load_wallpaper();
+        return load_wallpaper(max_dim);
     }
     let Some(resolved) = resolve_wallpaper(query) else {
         #[cfg(not(target_os = "windows"))]
         {
-            return Ok((procedural_fallback_wallpaper(), SystemTime::UNIX_EPOCH, 0));
+            return Ok((
+                procedural_fallback_for_max_dim(max_dim),
+                SystemTime::UNIX_EPOCH,
+                0,
+            ));
         }
         #[cfg(target_os = "windows")]
         {
@@ -618,13 +645,17 @@ pub fn load_wallpaper_for_query(
         }
     };
     match resolved.content {
-        WallpaperContent::ImagePath(path) => match load_wallpaper_from_path(&path) {
+        WallpaperContent::ImagePath(path) => match load_wallpaper_from_path(&path, max_dim) {
             Ok(result) => Ok(result),
             Err(err) => {
                 #[cfg(not(target_os = "windows"))]
                 {
                     let _ = err;
-                    Ok((procedural_fallback_wallpaper(), SystemTime::UNIX_EPOCH, 0))
+                    Ok((
+                        procedural_fallback_for_max_dim(max_dim),
+                        SystemTime::UNIX_EPOCH,
+                        0,
+                    ))
                 }
                 #[cfg(target_os = "windows")]
                 {
@@ -633,9 +664,11 @@ pub fn load_wallpaper_for_query(
             }
         },
         WallpaperContent::SolidColor(rgba) => {
-            let mut img = RgbaImage::new(64, 64);
-            for y in 0..64 {
-                for x in 0..64 {
+            clear_wallpaper_cache();
+            let side = 64u32.min(max_dim);
+            let mut img = RgbaImage::new(side, side);
+            for y in 0..side {
+                for x in 0..side {
                     img.put_pixel(x, y, rgba);
                 }
             }
@@ -688,19 +721,50 @@ pub fn wallpaper_stamp() -> Option<WallpaperStamp> {
     })
 }
 
-/// 读取并解码当前壁纸，命中缓存时零成本返回。
+/// 按最长边不超过 `max_dim` 的约束原地降采样图像；消费原图以确保全分辨率缓冲立即释放。
+fn downsample_to_max_dim(image: RgbaImage, max_dim: u32) -> RgbaImage {
+    let limit = max_dim.max(1);
+    let (width, height) = image.dimensions();
+    let longest = width.max(height);
+    if longest <= limit || width == 0 || height == 0 {
+        return image;
+    }
+    let ratio = f64::from(limit) / f64::from(longest);
+    let target_width = ((f64::from(width) * ratio).round() as u32).clamp(1, limit);
+    let target_height = ((f64::from(height) * ratio).round() as u32).clamp(1, limit);
+    image.resize_triangle(target_width, target_height)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn procedural_fallback_for_max_dim(max_dim: u32) -> Arc<RgbaImage> {
+    let fallback = procedural_fallback_wallpaper();
+    let limit = max_dim.max(1);
+    let (width, height) = fallback.dimensions();
+    if width.max(height) <= limit {
+        return fallback;
+    }
+    Arc::new(downsample_to_max_dim((*fallback).clone(), limit))
+}
+
+/// 读取并解码当前壁纸，在加载接缝内按 `max_dim` 降采样后缓存（命中缓存时零成本返回）。
 ///
-/// 解码在锁外进行：4K 壁纸在 debug 构建下可达数百毫秒，不能阻塞同时到达的
-/// 第二个请求（主题切换与窗口缩放可能并发触发重建）。
+/// 解码与降采样在锁外进行：4K 壁纸在 debug 构建下可达数百毫秒，不能阻塞同时到达的
+/// 第二个请求（主题切换与窗口缩放可能并发触发重建）；全分辨率原图在降采样返回后立即释放，
+/// 全局缓存仅常驻降采样结果。
 /// 在非 Windows 平台，若壁纸文件缺失或解码失败，自动回退至内置程序化柔和渐变底图。
 ///
 /// # Errors
 /// Windows 下路径不可用、读盘失败或图像解码失败时返回可读的错误文本。
-pub fn load_wallpaper() -> Result<(Arc<RgbaImage>, SystemTime, u64), String> {
+pub fn load_wallpaper(max_dim: u32) -> Result<(Arc<RgbaImage>, SystemTime, u64), String> {
+    let max_dim = max_dim.max(1);
     let Some(path) = wallpaper_path() else {
         #[cfg(not(target_os = "windows"))]
         {
-            return Ok((procedural_fallback_wallpaper(), SystemTime::UNIX_EPOCH, 0));
+            return Ok((
+                procedural_fallback_for_max_dim(max_dim),
+                SystemTime::UNIX_EPOCH,
+                0,
+            ));
         }
         #[cfg(target_os = "windows")]
         {
@@ -709,13 +773,17 @@ pub fn load_wallpaper() -> Result<(Arc<RgbaImage>, SystemTime, u64), String> {
     };
 
     #[allow(clippy::needless_match)]
-    match load_wallpaper_from_path(&path) {
+    match load_wallpaper_from_path(&path, max_dim) {
         Ok(result) => Ok(result),
         Err(err) => {
             #[cfg(not(target_os = "windows"))]
             {
                 let _ = err;
-                Ok((procedural_fallback_wallpaper(), SystemTime::UNIX_EPOCH, 0))
+                Ok((
+                    procedural_fallback_for_max_dim(max_dim),
+                    SystemTime::UNIX_EPOCH,
+                    0,
+                ))
             }
             #[cfg(target_os = "windows")]
             {
@@ -725,7 +793,11 @@ pub fn load_wallpaper() -> Result<(Arc<RgbaImage>, SystemTime, u64), String> {
     }
 }
 
-fn load_wallpaper_from_path(path: &Path) -> Result<(Arc<RgbaImage>, SystemTime, u64), String> {
+fn load_wallpaper_from_path(
+    path: &Path,
+    max_dim: u32,
+) -> Result<(Arc<RgbaImage>, SystemTime, u64), String> {
+    let max_dim = max_dim.max(1);
     let metadata =
         std::fs::metadata(path).map_err(|error| format!("wallpaper metadata failed: {error}"))?;
     let modified = metadata
@@ -739,17 +811,22 @@ fn load_wallpaper_from_path(path: &Path) -> Result<(Arc<RgbaImage>, SystemTime, 
             .lock()
             .map_err(|_| "wallpaper cache poisoned".to_string())?;
         if let Some(entry) = guard.as_ref() {
-            if entry.modified == modified && entry.len == len {
+            if entry.modified == modified && entry.len == len && entry.max_dim == max_dim {
                 return Ok((Arc::clone(&entry.image), modified, len));
             }
         }
     }
 
-    let bytes = std::fs::read(path)
-        .map_err(|error| format!("reading wallpaper [{}] failed: {error}", path.display()))?;
-    // `TranscodedWallpaper` 等文件没有扩展名，按内容嗅探格式。
-    let decoded = decode_image(&bytes)
-        .map_err(|error| format!("decoding wallpaper [{}] failed: {error}", path.display()))?;
+    let downsampled = {
+        let bytes = std::fs::read(path)
+            .map_err(|error| format!("reading wallpaper [{}] failed: {error}", path.display()))?;
+        // `TranscodedWallpaper` 等文件没有扩展名，按内容嗅探格式。
+        let decoded = decode_image(&bytes)
+            .map_err(|error| format!("decoding wallpaper [{}] failed: {error}", path.display()))?;
+        // 先释放原始编码字节，再消费全分辨率像素执行降采样，避免双份峰值滞留。
+        drop(bytes);
+        downsample_to_max_dim(decoded, max_dim)
+    };
 
     let mut guard = cache
         .lock()
@@ -757,7 +834,8 @@ fn load_wallpaper_from_path(path: &Path) -> Result<(Arc<RgbaImage>, SystemTime, 
     *guard = Some(CachedWallpaper {
         modified,
         len,
-        image: Arc::new(decoded),
+        max_dim,
+        image: Arc::new(downsampled),
     });
     let entry = guard.as_ref().ok_or("wallpaper cache write failed")?;
     Ok((Arc::clone(&entry.image), modified, len))
@@ -1376,5 +1454,88 @@ mod tests {
             resolve_windows_wallpaper_content(&input_com_failed, |p| p == transcoded),
             Some(WallpaperContent::ImagePath(transcoded))
         );
+    }
+
+    #[test]
+    fn downsample_to_max_dim_shrinks_2k_and_4k_inputs_within_limit() {
+        // 2560×1440 横屏 2K 壁纸降采样至 max_dim = 640
+        let img_2k = RgbaImage::from_pixel(2560, 1440, [48, 96, 160, 255]);
+        let small_2k = downsample_to_max_dim(img_2k, DEFAULT_MAX_WIDTH);
+        assert_eq!(small_2k.dimensions(), (640, 360));
+        assert!(small_2k.width() <= DEFAULT_MAX_WIDTH && small_2k.height() <= DEFAULT_MAX_WIDTH);
+
+        // 3840×2160 横屏 4K 壁纸降采样至 max_dim = 640
+        let img_4k = RgbaImage::from_pixel(3840, 2160, [120, 60, 180, 255]);
+        let small_4k = downsample_to_max_dim(img_4k, DEFAULT_MAX_WIDTH);
+        assert_eq!(small_4k.dimensions(), (640, 360));
+        assert!(small_4k.width() <= DEFAULT_MAX_WIDTH && small_4k.height() <= DEFAULT_MAX_WIDTH);
+
+        // 1440×2560 竖屏壁纸按最长边等比约束
+        let img_portrait = RgbaImage::from_pixel(1440, 2560, [32, 128, 96, 255]);
+        let small_portrait = downsample_to_max_dim(img_portrait, DEFAULT_MAX_WIDTH);
+        assert_eq!(small_portrait.dimensions(), (360, 640));
+        assert!(
+            small_portrait.width() <= DEFAULT_MAX_WIDTH
+                && small_portrait.height() <= DEFAULT_MAX_WIDTH
+        );
+
+        // 小于 max_dim 的图像保持原尺寸，不放大
+        let small_input = RgbaImage::from_pixel(320, 180, [10, 20, 30, 255]);
+        let kept = downsample_to_max_dim(small_input, DEFAULT_MAX_WIDTH);
+        assert_eq!(kept.dimensions(), (320, 180));
+
+        // max_dim = 0 安全钳位至 1，避免产生零尺寸纹理
+        let clamped_input = RgbaImage::from_pixel(16, 16, [255, 255, 255, 255]);
+        let clamped = downsample_to_max_dim(clamped_input, 0);
+        assert_eq!(clamped.dimensions(), (1, 1));
+    }
+
+    #[test]
+    fn load_wallpaper_from_path_caches_downsampled_result_and_clears_cache() -> Result<(), String> {
+        let large = RgbaImage::from_pixel(2560, 1440, [64, 128, 192, 255]);
+        let png_bytes = large
+            .encode_png()
+            .ok_or_else(|| "failed to encode synthetic 2K wallpaper png".to_string())?;
+        drop(large);
+
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_err(|error| format!("system clock before unix epoch: {error}"))?
+            .as_nanos();
+        let temp_path = std::env::temp_dir().join(format!(
+            "unbound-backdrop-2702-{}-{nanos}.png",
+            std::process::id()
+        ));
+        std::fs::write(&temp_path, &png_bytes)
+            .map_err(|error| format!("failed to write temp wallpaper: {error}"))?;
+        drop(png_bytes);
+
+        let result = (|| -> Result<(), String> {
+            clear_wallpaper_cache();
+            assert_eq!(cached_wallpaper_dimensions(), None);
+
+            // 首次按 max_dim = 640 加载：返回图与全局缓存均须严格 ≤ 640
+            let (first, ..) = load_wallpaper_from_path(&temp_path, DEFAULT_MAX_WIDTH)?;
+            assert_eq!(first.dimensions(), (640, 360));
+            assert!(first.width() <= DEFAULT_MAX_WIDTH && first.height() <= DEFAULT_MAX_WIDTH);
+            assert_eq!(cached_wallpaper_dimensions(), Some((640, 360)));
+
+            // 相同 max_dim 再次加载：命中同一 Arc 缓存实例
+            let (second, ..) = load_wallpaper_from_path(&temp_path, DEFAULT_MAX_WIDTH)?;
+            assert!(Arc::ptr_eq(&first, &second));
+
+            // 变更 max_dim：缓存按新尺寸刷新，不滞留旧条目
+            let (smaller, ..) = load_wallpaper_from_path(&temp_path, 320)?;
+            assert_eq!(smaller.dimensions(), (320, 180));
+            assert_eq!(cached_wallpaper_dimensions(), Some((320, 180)));
+
+            // 主动释放缓存：全局缓存归零
+            clear_wallpaper_cache();
+            assert_eq!(cached_wallpaper_dimensions(), None);
+            Ok(())
+        })();
+
+        let _ = std::fs::remove_file(&temp_path);
+        result
     }
 }

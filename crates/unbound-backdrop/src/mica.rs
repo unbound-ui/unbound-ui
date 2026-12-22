@@ -174,12 +174,17 @@ pub fn generate_from_rgba8(
 #[must_use]
 pub fn generate(request: &MicaRequest) -> Option<MicaImage> {
     let screen = (request.screen_width.max(1), request.screen_height.max(1));
-    let (wallpaper, ..) = load_wallpaper_for_query(request.query).ok()?;
+    let max_width = if request.max_width == 0 {
+        DEFAULT_MAX_WIDTH
+    } else {
+        request.max_width
+    };
+    let (wallpaper, ..) = load_wallpaper_for_query(request.query, max_width).ok()?;
     let rendered = render_texture(
         &wallpaper,
         screen,
         (0, 0, screen.0, screen.1),
-        request.max_width.max(1),
+        max_width,
         request.sigma.max(0.0),
     )?;
     encode(tint(

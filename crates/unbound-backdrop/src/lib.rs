@@ -59,9 +59,9 @@ pub use stats::{StatisticsRequest, TextureStatistics, texture_statistics};
 pub use wallpaper::{
     DesktopMonitorWallpaper, ResolvedWallpaper, WALLPAPER_ENV_VAR, WallpaperContent,
     WallpaperPosition, WallpaperQuery, WallpaperSourceKind, WallpaperStamp,
-    WindowsWallpaperResolutionInput, clear_primary_screen_metrics, colorref_to_rgba8,
-    format_guid_braced, load_wallpaper_for_query, primary_screen_logical_size, primary_screen_rect,
-    primary_screen_scale, procedural_fallback_wallpaper, resolve_wallpaper,
+    WindowsWallpaperResolutionInput, clear_primary_screen_metrics, clear_wallpaper_cache,
+    colorref_to_rgba8, format_guid_braced, load_wallpaper_for_query, primary_screen_logical_size,
+    primary_screen_rect, primary_screen_scale, procedural_fallback_wallpaper, resolve_wallpaper,
     resolve_windows_wallpaper_content, set_primary_screen_metrics, wallpaper_path,
     wallpaper_position_from_dwpos, wallpaper_stamp, wallpaper_stamp_for_query,
 };
