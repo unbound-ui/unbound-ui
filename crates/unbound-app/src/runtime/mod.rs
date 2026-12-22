@@ -11868,6 +11868,15 @@ impl<A: Application> AppRuntime<A> {
                     WidgetSpec::TreeView(spec) => (spec.desc.rect.width() > 0.0
                         && spec.desc.rect.height() > 0.0)
                         .then_some(Vec2::new(spec.desc.rect.width(), spec.desc.rect.height())),
+                    WidgetSpec::DagTable(spec) => (spec.desc.rect.width() > 0.0
+                        && spec.desc.rect.height() > 0.0)
+                        .then_some(Vec2::new(spec.desc.rect.width(), spec.desc.rect.height())),
+                    WidgetSpec::InlineBadgeStrip(spec) => (spec.desc.container_rect.width() > 0.0
+                        && spec.desc.container_rect.height() > 0.0)
+                        .then_some(Vec2::new(
+                            spec.desc.container_rect.width(),
+                            spec.desc.container_rect.height(),
+                        )),
                     WidgetSpec::ColumnHeaderBar(spec) => {
                         (spec.desc.rect.width() > 0.0).then_some(Vec2::new(
                             spec.desc.rect.width(),

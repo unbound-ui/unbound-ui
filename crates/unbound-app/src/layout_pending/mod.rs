@@ -950,6 +950,8 @@ impl<A: Application> AppRuntime<A> {
                 WidgetSpec::CustomViewport(..) => self.emit_custom_viewport(entry, ctx),
                 WidgetSpec::CustomLayoutWidget { .. } => self.emit_custom_layout_widget(entry, ctx),
                 WidgetSpec::TreeView(..) => self.emit_tree_view(entry, ctx),
+                WidgetSpec::DagTable(..) => self.emit_dag_table(entry, ctx),
+                WidgetSpec::InlineBadgeStrip(..) => self.emit_inline_badge_strip(entry, ctx),
                 WidgetSpec::ColumnHeaderBar(..) => self.emit_column_header_bar(entry, ctx),
                 WidgetSpec::Minimap { .. } => self.emit_minimap(entry, ctx),
                 WidgetSpec::TooltipShell { .. } => self.emit_tooltip_shell(entry, ctx),

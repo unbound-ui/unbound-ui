@@ -346,9 +346,7 @@ fn test_decorative_badge_passes_pointer_to_parent_row() {
         unbound_math::Rect::new(0.0, 0.0, 200.0, 20.0),
         items,
     );
-    let layout = unbound_widgets::measure_inline_badge_strip(&desc, |text, _size| {
-        Vec2::new(text.len() as f32 * 7.0, 14.0)
-    });
+    let layout = unbound_widgets::measure_inline_badge_strip(&desc, |text| text.len() as f32 * 7.0);
     let out = unbound_widgets::emit_inline_badge_strip(30_003, &desc, &layout, &[&[]], &[]);
     assert!(out.hit.is_none());
     assert!(out.sub_hits.is_empty());
@@ -366,4 +364,144 @@ fn test_bind_action_after_container_records_unhit_diagnostic_without_panic() {
     let _ = rt.frame(0.016);
 
     assert_eq!(rt.unhit_bound_action_keys(), &[40_001]);
+}
+
+struct DagTableBridgeTestApp {
+    state: unbound_widgets::DagTableState,
+    rows: Vec<unbound_app::DagTableRowInput>,
+    total_rows: usize,
+    max_lanes: u16,
+    long_summary: String,
+}
+
+impl DagTableBridgeTestApp {
+    fn new() -> Self {
+        let long_summary =
+            "Refactor streaming scheduler pipeline to eliminate redundant layout passes across deep graphs"
+                .to_owned();
+        let total_rows = 24usize;
+        let mut engine = unbound_widgets::DagLayoutEngine::new();
+        let inputs: Vec<unbound_widgets::DagInputNode<'static>> = (0..total_rows)
+            .map(|i| {
+                let id = unbound_widgets::DagNodeId((i + 1) as u64);
+                unbound_widgets::DagInputNode::new(id, &[])
+                    .with_glyph(unbound_widgets::DagNodeGlyph::SolidDot)
+            })
+            .collect();
+        engine.push_batch(&inputs);
+        let dag_result = engine.into_result();
+        let rows: Vec<unbound_app::DagTableRowInput> = dag_result
+            .rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, layout)| {
+                let summary = if i == 0 {
+                    long_summary.clone()
+                } else {
+                    format!("Item #{i}")
+                };
+                let mut input = unbound_app::DagTableRowInput::new(
+                    i,
+                    layout,
+                    vec![summary, "maintainer".to_owned()],
+                );
+                if i == 0 {
+                    // 无溢出装饰徽标：必须穿透不拦断父行 hover / 点击。
+                    input = input.with_badges(vec![unbound_widgets::InlineBadgeItem::new("main")]);
+                }
+                input
+            })
+            .collect();
+        let mut state = unbound_widgets::DagTableState::new();
+        // 默认仅选中第 0 行，以便验证未选中行（第 1 行）同样可 hover / 点击命中。
+        let ordered: Vec<_> = rows.iter().map(|r| r.layout.id).collect();
+        let _ = state.click_row(
+            &ordered,
+            0,
+            unbound_widgets::SelectionModifiers::NONE,
+            unbound_widgets::SelectionMode::Single,
+        );
+        Self {
+            state,
+            rows,
+            total_rows,
+            max_lanes: dag_result.max_lanes.max(1),
+            long_summary,
+        }
+    }
+}
+
+impl Application for DagTableBridgeTestApp {
+    fn view(&self, vb: &mut ViewBuilder<'_>) {
+        let cols = vec![
+            unbound_widgets::ColumnSpec::new("Summary", 240.0),
+            unbound_widgets::ColumnSpec::new("Author", 120.0),
+        ];
+        let desc = unbound_widgets::DagTableDesc::new(
+            unbound_math::Rect::new(0.0, 0.0, 640.0, 224.0),
+            cols,
+            unbound_widgets::ScrollPersistence::Ephemeral,
+        );
+        let mut state = self.state.clone();
+        vb.dag_table(
+            50_000,
+            desc,
+            &mut state,
+            self.total_rows,
+            self.max_lanes,
+            self.rows.clone(),
+        );
+    }
+}
+
+#[test]
+fn test_view_builder_dag_table_layout_hit_ellipsis_a11y_and_single_scroll_host() {
+    let mut rt = AppRuntime::new(DagTableBridgeTestApp::new(), Vec2::new(640.0, 224.0));
+    let _ = rt.frame(0.016);
+
+    // 1. 单滚动宿主：整张表格只注册 1 个 ScrollableArea。
+    assert_eq!(rt.scroll_areas().len(), 1);
+    assert_eq!(rt.scroll_areas()[0].id, 50_000);
+    assert_eq!(
+        rt.scroll_areas()[0].persistence,
+        unbound_widgets::ScrollPersistence::Ephemeral
+    );
+
+    // 2. 冻结泳道列宽 + 未选中行（第 1 行）与第 0 行装饰徽标区域命中。
+    let desc = unbound_widgets::DagTableDesc::new(
+        unbound_math::Rect::new(0.0, 0.0, 640.0, 224.0),
+        vec![
+            unbound_widgets::ColumnSpec::new("Summary", 240.0),
+            unbound_widgets::ColumnSpec::new("Author", 120.0),
+        ],
+        unbound_widgets::ScrollPersistence::Ephemeral,
+    );
+    let lane_w = rt.app().state.lane_column_width(&desc, rt.app().max_lanes);
+    assert!(lane_w > 0.0 && lane_w <= 240.0);
+
+    // 第 0 行徽标所在位置必须穿透命中父行节点（而非被徽标拦截）。
+    let row0_key = unbound_widgets::dag_row_node(50_000, 0);
+    let row0_badge_pt = Vec2::new(lane_w + 18.0, 32.0 + 16.0);
+    assert_eq!(
+        rt.router().pick(row0_badge_pt).map(|h| h.node),
+        Some(row0_key)
+    );
+
+    // 未选中行（第 1 行）同样必须可悬停与点击命中。
+    let row1_key = unbound_widgets::dag_row_node(50_000, 1);
+    let row1_pt = Vec2::new(lane_w + 60.0, 32.0 + 32.0 + 16.0);
+    assert_eq!(rt.router().pick(row1_pt).map(|h| h.node), Some(row1_key));
+
+    // 3. 长文本默认 Ellipsis 省略，但 A11y 语义树仍保留完整原文。
+    let row0_a11y = rt.semantics().get(row0_key).expect("row 0 a11y node");
+    assert!(
+        row0_a11y.label.contains(&rt.app().long_summary),
+        "A11y label should preserve full original text, got: {}",
+        row0_a11y.label
+    );
+
+    // 4. 单滚动宿主滚动后可见偏移推进。
+    let _ = rt.wheel(Vec2::new(200.0, 120.0), Vec2::new(0.0, -64.0));
+    let _ = rt.frame(0.016);
+    assert!(rt.scroll_offset(50_000).y > 0.0);
 }

@@ -15,6 +15,10 @@ use crate::KeyDiscriminator;
 use crate::MAX_BUBBLE_DEPTH;
 use crate::MemoImpureSnapshot;
 use crate::NavSidebarIconWidget;
+use crate::DagTableRowInput;
+use crate::DagTableScrollSync;
+use crate::DagTableSpec;
+use crate::InlineBadgeStripSpec;
 use crate::PendingWidget;
 use crate::ROOT;
 use crate::ScrollScopeBeginSpec;
@@ -1943,6 +1947,15 @@ impl<'a> ViewBuilder<'a> {
             WidgetSpec::TreeView(spec) => (spec.desc.rect.width() > 0.0
                 && spec.desc.rect.height() > 0.0)
                 .then_some(Vec2::new(spec.desc.rect.width(), spec.desc.rect.height())),
+            WidgetSpec::DagTable(spec) => (spec.desc.rect.width() > 0.0
+                && spec.desc.rect.height() > 0.0)
+                .then_some(Vec2::new(spec.desc.rect.width(), spec.desc.rect.height())),
+            WidgetSpec::InlineBadgeStrip(spec) => (spec.desc.container_rect.width() > 0.0
+                && spec.desc.container_rect.height() > 0.0)
+                .then_some(Vec2::new(
+                    spec.desc.container_rect.width(),
+                    spec.desc.container_rect.height(),
+                )),
             WidgetSpec::ColumnHeaderBar(spec) => {
                 let desc = &spec.desc;
                 (desc.rect.width() > 0.0).then_some(Vec2::new(
@@ -3869,6 +3882,115 @@ impl<'a> ViewBuilder<'a> {
                 skeleton_rows,
                 has_active_subtree_transitions,
                 subtree_transition_settle_revision,
+            })),
+        )
+    }
+
+    /// 声明式单滚动宿主虚拟化 DAG 泳道表格控件。
+    ///
+    /// - 第 0 列为冻结泳道列，与右侧数据列共享单一 `ScrollState`（显式声明 [`unbound_widgets::ScrollPersistence`]）。
+    /// - 文本列默认启用 [`TextOverflow::Ellipsis`] 省略裁剪，且 A11y 语义树保留完整原文。
+    /// - 行内徽标条（[`DagTableRowInput::badges`]）在无溢出时纯装饰穿透，不拦断父行 hover/点击。
+    #[track_caller]
+    pub fn dag_table(
+        &mut self,
+        key: u64,
+        desc: unbound_widgets::DagTableDesc,
+        state: &mut unbound_widgets::DagTableState,
+        total_rows: usize,
+        max_lanes: u16,
+        rows: Vec<DagTableRowInput>,
+    ) -> NodeId {
+        let effective_key = self.scoped_key(key);
+        let prev_rect = self.widget_rect(effective_key);
+        let has_explicit_size = desc.rect.width() > 0.0 && desc.rect.height() > 0.0;
+        let mut query_desc = desc.clone();
+        if !has_explicit_size {
+            query_desc.rect = prev_rect
+                .filter(|r| r.width() > 0.0 && r.height() > 0.0)
+                .unwrap_or_else(|| self.viewport_rect());
+        }
+        // 仅当运行时 `ScrollState.offset().y` 相对上次同步水位发生变化时才回写 `DagTableState`，
+        // 避免每帧用旧滚轮偏移覆盖调用方发起的程序化滚动。
+        {
+            let mut store = self.widget_state.borrow_mut();
+            let wheel_y = store
+                .get::<unbound_widgets::ScrollState>(effective_key)
+                .map(|s| s.offset().y);
+            let last_wheel_y = store
+                .use_state::<DagTableScrollSync>(effective_key)
+                .last_wheel_y;
+            if let Some(wy) = wheel_y {
+                let delta_y = wy - last_wheel_y;
+                if delta_y.abs() > 0.01 {
+                    let _ = state.scroll_by_f64(&query_desc, total_rows, f64::from(delta_y));
+                    let synced_y = state.scroll_y_f64() as f32;
+                    let body = query_desc.body_rect();
+                    let total_h = query_desc.virtual_list(total_rows).total_height();
+                    let s_desc = unbound_widgets::ScrollViewDesc::new(
+                        body,
+                        Vec2::new(body.size.x, total_h),
+                    );
+                    if let Some(scroll_state) =
+                        store.get_mut::<unbound_widgets::ScrollState>(effective_key)
+                    {
+                        scroll_state.jump_to(&s_desc, Vec2::new(0.0, synced_y));
+                    }
+                    store
+                        .use_state::<DagTableScrollSync>(effective_key)
+                        .last_wheel_y = synced_y;
+                }
+            }
+        }
+        let mut node_desc = RawNodeDesc::container();
+        if has_explicit_size {
+            node_desc = node_desc.size(desc.rect.width(), desc.rect.height());
+        } else {
+            node_desc = node_desc
+                .width(Dim::percent(100.0))
+                .height(Dim::percent(100.0))
+                .flex_grow(1.0);
+            node_desc.min_width = Dim::px(0.0);
+            node_desc.min_height = Dim::px(0.0);
+        }
+        self.widget(
+            key,
+            node_desc,
+            WidgetSpec::DagTable(Box::new(DagTableSpec {
+                desc,
+                state: state.clone(),
+                total_rows,
+                max_lanes,
+                rows,
+                font_size: 13.0,
+                cell_padding_x: 8.0,
+                badge_max_column_ratio: unbound_widgets::INLINE_BADGE_DEFAULT_MAX_COLUMN_RATIO,
+            })),
+        )
+    }
+
+    /// 声明式行内多徽标溢出折叠条控件。
+    ///
+    /// - 无溢出项时仅发射装饰图元（零命中区），严格遵循指针穿透契约，不拦断父行 hover/点击。
+    /// - 存在溢出折叠时仅 `+N` 计数胶囊发射独立子命中节点供挂载 `ToolTip` / `Flyout`。
+    #[track_caller]
+    pub fn inline_badge_strip(
+        &mut self,
+        key: u64,
+        desc: unbound_widgets::InlineBadgeStripDesc,
+    ) -> NodeId {
+        let has_explicit_size =
+            desc.container_rect.width() > 0.0 && desc.container_rect.height() > 0.0;
+        let mut node_desc = RawNodeDesc::container().flags(NodeFlags::POINTER_THROUGH);
+        if has_explicit_size {
+            node_desc = node_desc.size(desc.container_rect.width(), desc.container_rect.height());
+        }
+        self.widget(
+            key,
+            node_desc,
+            WidgetSpec::InlineBadgeStrip(Box::new(InlineBadgeStripSpec {
+                desc,
+                font_size: unbound_widgets::badge::BADGE_FONT_SIZE,
             })),
         )
     }
