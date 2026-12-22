@@ -3940,15 +3940,11 @@ impl Renderer {
 
             let resolve_pipe =
                 if self.backdrop_blur.is_using_scratch() && self.needs_srgb_premul_resolve() {
-                    Some(
-                        self.pipelines
-                            .ensure_tier1_graphics_for_target(
-                                &self.gpu,
-                                active_format,
-                                has_glyph_weight,
-                            )?
-                            .srgb_premul_resolve,
-                    )
+                    Some(self.pipelines.ensure_srgb_premul_resolve_for_target(
+                        &self.gpu,
+                        active_format,
+                        has_glyph_weight,
+                    )?)
                 } else {
                     None
                 };
@@ -3966,14 +3962,22 @@ impl Renderer {
             return Ok(());
         }
 
-        let active_graphics = if self.external_alpha_erase
-            || !scene.backdrops.is_empty()
-            || self.needs_srgb_premul_resolve()
-        {
-            self.pipelines.ensure_tier1_graphics_for_target(
+        let mut tier1_mask = 0u8;
+        if self.external_alpha_erase {
+            tier1_mask |= crate::pipeline::TIER1_SLOT_UBER_ALPHA_ERASE;
+        }
+        if !scene.backdrops.is_empty() {
+            tier1_mask |= crate::pipeline::TIER1_SLOT_BACKDROP_PAIR;
+        }
+        if self.needs_srgb_premul_resolve() {
+            tier1_mask |= crate::pipeline::TIER1_SLOT_SRGB_PREMUL_RESOLVE;
+        }
+        let active_graphics = if tier1_mask != 0 {
+            self.pipelines.ensure_tier1_graphics_slots_for_target(
                 &self.gpu,
                 active_format,
                 has_glyph_weight,
+                tier1_mask,
             )?
         } else {
             self.pipelines
@@ -4420,12 +4424,12 @@ impl Renderer {
         self.capture_final_color_if_inspect(cmd, frame_slot, root_event_id)?;
         self.record_post_frame_roi_capture_if_pending(cmd, frame_slot, root_event_id)?;
 
-        self.finish_frame_color_output(
-            cmd,
-            frame_slot,
-            root_event_id,
-            Some(active_graphics.srgb_premul_resolve),
-        )?;
+        let resolve_pipe = if self.needs_srgb_premul_resolve() {
+            Some(active_graphics.srgb_premul_resolve)
+        } else {
+            None
+        };
+        self.finish_frame_color_output(cmd, frame_slot, root_event_id, resolve_pipe)?;
 
         self.backdrop_blur.release_frame_pool_handles();
 
