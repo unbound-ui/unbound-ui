@@ -5,6 +5,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_gpu::data::{PrimFlags, pack_rgba8};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -74,6 +75,34 @@ impl ColorPickerButtonDesc {
 /// 将浮点深度安全钳制为 `u16`。
 fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
+}
+
+/// 精确解析十六进制颜色字符串为 sRGB RGBA8（支持 `#RGB`、`RGB`、`#RRGGBB`、`RRGGBB`、`#RRGGBBAA`、`RRGGBBAA`）。
+fn parse_hex_rgba8(text: &str) -> Option<[u8; 4]> {
+    let digits = text.trim().trim_start_matches('#');
+    let nibble = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    };
+    let bytes = digits.as_bytes();
+    let pair = |i: usize| -> Option<u8> {
+        let hi = nibble(*bytes.get(i)?)?;
+        let lo = nibble(*bytes.get(i + 1)?)?;
+        Some((hi << 4) | lo)
+    };
+    match bytes.len() {
+        3 => {
+            let r = nibble(bytes[0])?;
+            let g = nibble(bytes[1])?;
+            let b = nibble(bytes[2])?;
+            Some([r * 17, g * 17, b * 17, 255])
+        }
+        6 => Some([pair(0)?, pair(2)?, pair(4)?, 255]),
+        8 => Some([pair(0)?, pair(2)?, pair(4)?, pair(6)?]),
+        _ => None,
+    }
 }
 
 /// 发射颜色选择按钮图元（不含文本字形塑形）。
@@ -163,7 +192,7 @@ pub fn emit_color_picker_button_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Gly
     let layer_z = base_z.saturating_add(1);
     let glyph_z = base_z.saturating_add(2);
 
-    primitives.push(outlined(
+    let mut swatch_prim = outlined(
         swatch_rect,
         BUTTON_RADIUS,
         swatch_fill,
@@ -171,7 +200,15 @@ pub fn emit_color_picker_button_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Gly
         1.0,
         0.0,
         layer_z,
-    ));
+    );
+    // 非禁用态优先按 selected_color_hex 填充真实颜色；解析失败回退 Token::PRIMARY。
+    if !disabled {
+        if let Some(rgba) = parse_hex_rgba8(&desc.selected_color_hex) {
+            swatch_prim.fill_token_or_uv = pack_rgba8(rgba);
+            swatch_prim.prim_type_and_flags |= u32::from(PrimFlags::DIRECT_RGBA_FILL.bits()) << 16;
+        }
+    }
+    primitives.push(swatch_prim);
 
     if !desc.label.is_empty() {
         let label_origin = Vec2::new(
@@ -238,7 +275,9 @@ pub fn emit_color_picker_button_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<Gly
 
 #[cfg(test)]
 mod tests {
+    use unbound_gpu::data::{PrimFlags, pack_rgba8};
     use unbound_math::Rect;
+    use unbound_theme::Token;
 
     use crate::color_picker_button::{emit_color_picker_button, ColorPickerButtonDesc};
     use crate::{ControlState, PointerPhase};
@@ -250,6 +289,63 @@ mod tests {
         let output = emit_color_picker_button(1, &desc, ControlState::default());
         assert_eq!(output.primitives.len(), 4);
         assert_eq!(output.payloads.len(), 2);
+        let swatch = &output.primitives[1];
+        let direct_flag = u32::from(PrimFlags::DIRECT_RGBA_FILL.bits()) << 16;
+        assert_ne!(swatch.prim_type_and_flags & direct_flag, 0);
+        assert_eq!(swatch.fill_token_or_uv, pack_rgba8([0x00, 0x78, 0xD4, 0xFF]));
+    }
+
+    #[test]
+    fn valid_hex_formats_fill_swatch_with_direct_rgba() {
+        let rect = Rect::new(0.0, 0.0, 72.0, 32.0);
+        let direct_flag = u32::from(PrimFlags::DIRECT_RGBA_FILL.bits()) << 16;
+        for (hex, expected) in [
+            ("#ff3366", [0xFF, 0x33, 0x66, 0xFF]),
+            ("1880c8", [0x18, 0x80, 0xC8, 0xFF]),
+            ("#1880c880", [0x18, 0x80, 0xC8, 0x80]),
+            ("#f0a", [0xFF, 0x00, 0xAA, 0xFF]),
+            ("0aF", [0x00, 0xAA, 0xFF, 0xFF]),
+        ] {
+            let desc = ColorPickerButtonDesc::new(rect, hex);
+            let output = emit_color_picker_button(1, &desc, ControlState::default());
+            let swatch = &output.primitives[1];
+            assert_ne!(swatch.prim_type_and_flags & direct_flag, 0, "hex={hex}");
+            assert_eq!(swatch.fill_token_or_uv, pack_rgba8(expected), "hex={hex}");
+        }
+    }
+
+    #[test]
+    fn invalid_or_empty_hex_falls_back_to_primary_token() {
+        let rect = Rect::new(0.0, 0.0, 72.0, 32.0);
+        let direct_flag = u32::from(PrimFlags::DIRECT_RGBA_FILL.bits()) << 16;
+        for hex in ["", "#", "#12", "#gggggg", "not-a-color", "#12345"] {
+            let desc = ColorPickerButtonDesc::new(rect, hex);
+            let output = emit_color_picker_button(1, &desc, ControlState::default());
+            let swatch = &output.primitives[1];
+            assert_eq!(swatch.prim_type_and_flags & direct_flag, 0, "hex={hex}");
+            assert_eq!(
+                swatch.fill_token_or_uv,
+                u32::from(Token::PRIMARY.raw()),
+                "hex={hex}"
+            );
+        }
+    }
+
+    #[test]
+    fn disabled_state_keeps_disabled_thumb_token() {
+        let desc = ColorPickerButtonDesc::new(Rect::new(0.0, 0.0, 72.0, 32.0), "#FF0000");
+        let direct_flag = u32::from(PrimFlags::DIRECT_RGBA_FILL.bits()) << 16;
+        let state = ControlState {
+            disabled: true,
+            ..ControlState::default()
+        };
+        let output = emit_color_picker_button(1, &desc, state);
+        let swatch = &output.primitives[1];
+        assert_eq!(swatch.prim_type_and_flags & direct_flag, 0);
+        assert_eq!(
+            swatch.fill_token_or_uv,
+            u32::from(Token::CONTROL_DISABLED_THUMB.raw())
+        );
     }
 
     #[test]
