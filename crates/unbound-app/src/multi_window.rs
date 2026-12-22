@@ -10646,6 +10646,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                                 if ctx.runtime.has_active_vram_export() {
                                     window.request_redraw();
                                 }
+                                // 渲染提交已完成待上传批次录制与阶梯扩容，同步实际页尺寸回 IconAtlas。
+                                if let Some(atlases) = renderer.atlases() {
+                                    ctx.runtime.sync_icon_atlas_page_sizes(atlases);
+                                }
                                 true
                             }
                         };
