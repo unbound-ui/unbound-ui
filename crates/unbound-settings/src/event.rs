@@ -561,6 +561,14 @@ pub struct SettingsViewState {
     pub hex_input: String,
     /// 自定义背景纯色十六进制输入框缓冲文本。
     pub bg_hex_input: String,
+    /// 实时动效自定义主色十六进制输入框缓冲文本。
+    pub bg_lm_hex_input: String,
+    /// 纯色背景拾色面板是否处于展开状态。
+    pub bg_solid_picker_open: bool,
+    /// 实时动效自定义主色拾色面板是否处于展开状态。
+    pub bg_lm_picker_open: bool,
+    /// 跟随桌面壁纸只读解析缓存（`None` 未查询、`Some(None)` 未检测到、`Some(Some(path))` 已解析路径）。
+    pub resolved_desktop_wallpaper_path: Option<Option<String>>,
     /// 手动代理主机输入框缓冲文本。
     pub proxy_host_input: String,
     /// 手动代理端口输入框缓冲文本。
@@ -708,6 +716,15 @@ impl Default for SettingsViewState {
             expanded_sections,
             hex_input: String::new(),
             bg_hex_input: String::new(),
+            bg_lm_hex_input: String::new(),
+            bg_solid_picker_open: false,
+            bg_lm_picker_open: false,
+            resolved_desktop_wallpaper_path: None,
+            bg_lm_density_input: unbound_theme::DEFAULT_LIVE_MOTION_DENSITY,
+            bg_lm_speed_input: 1.0,
+            bg_opacity_input: 1.0,
+            bg_blur_input: 0.0,
+            bg_scrim_input: 0.55,
             proxy_host_input: String::new(),
             proxy_port_input: String::new(),
             proxy_bypass_input: String::new(),

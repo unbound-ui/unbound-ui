@@ -503,11 +503,6 @@ fn builtin_settings_disabled_select_options_e2e_guard_and_tooltip_whitelist() {
 
         let mut view_state = SettingsViewState::default();
         view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Background);
-        view_state.expanded_sections.insert(
-            unbound_settings::BuiltinExpander::BackgroundStyle
-                .section_id()
-                .to_owned(),
-        );
 
         let mut rt = AppRuntime::new(
             SettingsE2eApp::new(SettingsE2eState {

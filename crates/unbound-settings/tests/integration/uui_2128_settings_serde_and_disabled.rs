@@ -717,11 +717,6 @@ fn builtin_pages_conditional_disabled_reasons_cover_all_five_locales() {
         }
         let mut view_state = SettingsViewState::default();
         view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Background);
-        view_state.expanded_sections.insert(
-            unbound_settings::BuiltinExpander::BackgroundStyle
-                .section_id()
-                .to_owned(),
-        );
         let mut rt = AppRuntime::new(
             BuiltinPageTestApp {
                 locale: Locale::ZhCn,

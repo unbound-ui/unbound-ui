@@ -986,11 +986,6 @@ fn non_root_key_scope_path_picker_browse_clicks_decode_settings_actions() {
             store_set_background_settings(&mut settings, &bg_pic);
             let mut view_state = SettingsViewState::default();
             view_state.updates_runtime.local_package_expanded = true;
-            view_state.expanded_sections.insert(
-                super::keys::BuiltinExpander::BackgroundStyle
-                    .section_id()
-                    .to_owned(),
-            );
             ScopedSettingsStore {
                 settings,
                 view_state,
@@ -1145,11 +1140,6 @@ fn dual_viewport_settings_path_picker_layout_and_clip_invariants() {
             store_set_background_settings(&mut settings, &bg);
             let mut view_state = SettingsViewState::default();
             view_state.updates_runtime.local_package_expanded = true;
-            view_state.expanded_sections.insert(
-                super::keys::BuiltinExpander::BackgroundStyle
-                    .section_id()
-                    .to_owned(),
-            );
             view_state.updates_runtime.local_package_path = concat!(
                 "C:/Users/Administrator/Downloads/UnboundInstaller/Releases/",
                 "unbound-ui-2.4.0-x86_64-pc-windows-msvc-offline.tar.gz",
@@ -4889,3 +4879,145 @@ fn network_advanced_expander_auto_expands_on_search_highlight() {
         "network.profile_mode search highlight must auto-expand advanced section"
     );
 }
+
+#[test]
+fn all_select_slots_are_strictly_disjoint() {
+    use std::collections::BTreeMap;
+    use super::keys::{
+        BuiltinSelect, SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY,
+        SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY, SETTINGS_SELECT_BG_LIVE_MOTION_SPEED_KEY,
+        SETTINGS_SELECT_BG_SOURCE_KEY, SETTINGS_SELECT_DOWNLOAD_THREADS_KEY,
+        SETTINGS_SELECT_MIRROR_PRESET_KEY, decode_action_key,
+    };
+
+    let mut seen: BTreeMap<u32, String> = BTreeMap::new();
+    for sel in BuiltinSelect::ALL {
+        let (_, payload) = decode_action_key(sel.action_key()).expect("builtin select key");
+        let slot = payload >> 16;
+        let name = format!("BuiltinSelect::{sel:?}");
+        if let Some(prev) = seen.insert(slot, name.clone()) {
+            panic!("select slot collision at {slot}: {prev} vs {name}");
+        }
+    }
+
+    let standalone = [
+        ("SETTINGS_SELECT_MIRROR_PRESET_KEY", SETTINGS_SELECT_MIRROR_PRESET_KEY),
+        ("SETTINGS_SELECT_DOWNLOAD_THREADS_KEY", SETTINGS_SELECT_DOWNLOAD_THREADS_KEY),
+        ("SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY", SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY),
+        ("SETTINGS_SELECT_BG_LIVE_MOTION_SPEED_KEY", SETTINGS_SELECT_BG_LIVE_MOTION_SPEED_KEY),
+        ("SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY", SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY),
+        ("SETTINGS_SELECT_BG_SOURCE_KEY", SETTINGS_SELECT_BG_SOURCE_KEY),
+    ];
+    for (name, key) in standalone {
+        let (_, payload) = decode_action_key(key).expect("standalone select key");
+        let slot = payload >> 16;
+        assert!(
+            slot < 100,
+            "standalone select slot {slot} for {name} must stay below dynamic prompt range 100+"
+        );
+        if let Some(prev) = seen.insert(slot, name.to_owned()) {
+            panic!("select slot collision at {slot}: {prev} vs {name}");
+        }
+    }
+}
+
+#[test]
+fn follow_desktop_and_page_bg_mode_decode_without_interference() {
+    use super::keys::{SETTINGS_SELECT_BG_SOURCE_KEY, SETTINGS_SELECT_PAGE_BG_MODE_KEY};
+    use unbound_app::settings::select_option_key;
+    use unbound_theme::{BackgroundMode, BackgroundSource, PageBackgroundMode};
+
+    let mut store = SettingsStore::default();
+    let mut bg = store_background_settings(&store);
+    bg.mode = BackgroundMode::Picture;
+    bg.picture_source = BackgroundSource::Custom;
+    store_set_background_settings(&mut store, &bg);
+
+    let mut view_state = SettingsViewState::default();
+    let registry = SettingsRegistry::with_default_modules();
+
+    let ev_follow = SettingsActionDecoder::decode(
+        select_option_key(SETTINGS_SELECT_BG_SOURCE_KEY, 0),
+        &store,
+        &mut view_state,
+        &registry,
+    );
+    match ev_follow {
+        Some(SettingsEvent::BackgroundChanged(next)) => {
+            assert_eq!(next.picture_source, BackgroundSource::FollowDesktop);
+        }
+        other => panic!("expected BackgroundChanged(FollowDesktop), got {other:?}"),
+    }
+
+    let ev_page_solid = SettingsActionDecoder::decode(
+        select_option_key(SETTINGS_SELECT_PAGE_BG_MODE_KEY, 1),
+        &store,
+        &mut view_state,
+        &registry,
+    );
+    assert_eq!(
+        ev_page_solid,
+        Some(SettingsEvent::PageBackgroundModeChanged(
+            PageBackgroundMode::Solid
+        ))
+    );
+}
+
+#[test]
+fn background_sliders_and_color_pickers_are_draggable_and_decode() {
+    use super::keys::{
+        KIND_BG_LM_HEX_APPLY, SETTINGS_BG_LM_COLOR_PICKER_KEY, SETTINGS_BG_SOLID_COLOR_PICKER_KEY,
+        SETTINGS_SLIDER_BG_BLUR_KEY, SETTINGS_SLIDER_BG_LIVE_MOTION_DENSITY_KEY,
+        SETTINGS_SLIDER_BG_LIVE_MOTION_SPEED_KEY, SETTINGS_SLIDER_BG_OPACITY_KEY,
+        SETTINGS_SLIDER_BG_SCRIM_KEY, encode_action_key,
+    };
+
+    for key in [
+        SETTINGS_BG_SOLID_COLOR_PICKER_KEY,
+        SETTINGS_BG_LM_COLOR_PICKER_KEY,
+        SETTINGS_SLIDER_BG_LIVE_MOTION_DENSITY_KEY,
+        SETTINGS_SLIDER_BG_LIVE_MOTION_SPEED_KEY,
+        SETTINGS_SLIDER_BG_OPACITY_KEY,
+        SETTINGS_SLIDER_BG_BLUR_KEY,
+        SETTINGS_SLIDER_BG_SCRIM_KEY,
+    ] {
+        assert!(
+            SettingsActionDecoder::is_draggable_control_key(key),
+            "expected key {key:#x} to be registered as draggable"
+        );
+    }
+
+    let store = SettingsStore::default();
+    let mut view_state = SettingsViewState::default();
+    let registry = SettingsRegistry::with_default_modules();
+
+    view_state.bg_lm_density_input = 2.4;
+    let ev = SettingsActionDecoder::decode(
+        SETTINGS_SLIDER_BG_LIVE_MOTION_DENSITY_KEY,
+        &store,
+        &mut view_state,
+        &registry,
+    );
+    match ev {
+        Some(SettingsEvent::BackgroundChanged(next)) => {
+            assert!((next.live_motion.density - 2.4).abs() < 1e-4);
+        }
+        other => panic!("expected density BackgroundChanged, got {other:?}"),
+    }
+
+    view_state.bg_lm_hex_input = "#33AAFF".to_owned();
+    let ev_hex = SettingsActionDecoder::decode(
+        encode_action_key(KIND_BG_LM_HEX_APPLY, 0),
+        &store,
+        &mut view_state,
+        &registry,
+    );
+    match ev_hex {
+        Some(SettingsEvent::BackgroundChanged(next)) => {
+            assert!(!next.live_motion.sync_accent_color);
+            assert_eq!(next.live_motion.custom_color_rgb, Some(0x33AAFF));
+        }
+        other => panic!("expected custom color BackgroundChanged, got {other:?}"),
+    }
+}
+
