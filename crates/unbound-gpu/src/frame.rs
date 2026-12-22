@@ -12433,9 +12433,11 @@ mod tests {
             z_and_opacity: crate::data::GpuPrimitiveInstance::pack_z_opacity(1000, 1.0),
             ..Default::default()
         };
-        let mut payload = crate::data::GpuPayload::default();
-        payload.p0 = [512.0 / 1024.0, 0.0];
-        payload.p1 = [544.0 / 1024.0, 32.0 / 1024.0];
+        let payload = crate::data::GpuPayload {
+            p0: [512.0 / 1024.0, 0.0],
+            p1: [544.0 / 1024.0, 32.0 / 1024.0],
+            ..Default::default()
+        };
 
         let prims = vec![prim];
         let payloads = vec![payload];
