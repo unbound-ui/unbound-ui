@@ -5191,11 +5191,7 @@ impl<A: Application> WindowedRunner<A> {
                 _ => None,
             };
             match upload_result {
-                Some(Ok(())) => {
-                    if let Some(atlases) = &self.atlases {
-                        self.runtime.sync_icon_atlas_page_sizes(atlases);
-                    }
-                }
+                Some(Ok(())) => {}
                 Some(Err(error)) => {
                     eprintln!("[unbound-app] Could not upload atlas glyphs: {error:?}");
                     self.frame_dropped = true;
@@ -5516,6 +5512,10 @@ impl<A: Application> WindowedRunner<A> {
                                     }
                                     if self.runtime.has_active_vram_export() {
                                         window.request_redraw();
+                                    }
+                                    // 渲染提交已完成待上传批次录制与阶梯扩容，同步实际页尺寸回 IconAtlas。
+                                    if let Some(atlases) = &self.atlases {
+                                        self.runtime.sync_icon_atlas_page_sizes(atlases);
                                     }
                                     true
                                 }
