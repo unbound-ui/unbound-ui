@@ -273,6 +273,8 @@ pub struct SettingsViewConfig<'a> {
     pub system_transparency_enabled: bool,
     /// 当前平台是否支持系统窗口后景材质（默认 `true`；为 `false` 时禁用云母/标签云母/亚克力选项）。
     pub supports_window_backdrop: bool,
+    /// 可选结构化后景退化原因（由宿主或 `LayeredBackgroundHost` 注入；非 `None` 时在后景材质卡片内联展示，零弹窗打扰）。
+    pub backdrop_degradation_reason: Option<unbound_app::BackdropDegradationReason>,
     /// 右侧居中阅读列最大宽度（默认 `1000.0`）。
     pub max_content_width: f32,
     /// 宽屏左侧导航栏宽度（默认 `260.0`；视口 `< 760px` 自动收敛至不超过 `240.0`）。
@@ -325,6 +327,7 @@ impl Default for SettingsViewConfig<'_> {
             system_accent: None,
             system_transparency_enabled: true,
             supports_window_backdrop: true,
+            backdrop_degradation_reason: None,
             max_content_width: typography::geometry::READABLE_FORM_MAX_WIDTH,
             sidebar_width: DEFAULT_SETTINGS_SIDEBAR_WIDTH,
             max_search_results: DEFAULT_SETTINGS_MAX_SEARCH_RESULTS,
@@ -417,6 +420,16 @@ impl<'a> SettingsViewConfig<'a> {
     #[must_use]
     pub const fn with_system_transparency(mut self, enabled: bool) -> Self {
         self.system_transparency_enabled = enabled;
+        self
+    }
+
+    /// 注入结构化窗口后景退化原因（非 `None` 时在后景材质卡片内联展示，零弹窗打扰）。
+    #[must_use]
+    pub const fn with_backdrop_degradation_reason(
+        mut self,
+        reason: Option<unbound_app::BackdropDegradationReason>,
+    ) -> Self {
+        self.backdrop_degradation_reason = reason;
         self
     }
 

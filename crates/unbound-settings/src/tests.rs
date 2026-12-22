@@ -7813,10 +7813,16 @@ fn builtin_select_all_roundtrip_and_bounds_check() {
                 "decode_option_key must roundtrip {select:?}[{idx}]"
             );
 
+            let mut test_store = SettingsStore::default();
+            if matches!(select, BuiltinSelect::BgSource) {
+                let mut bg = store_background_settings(&test_store);
+                bg.mode = BackgroundMode::Picture;
+                store_set_background_settings(&mut test_store, &bg);
+            }
             let mut view_state = SettingsViewState::default();
             let decoded = SettingsActionDecoder::decode_with_locale(
                 opt_key,
-                &store,
+                &test_store,
                 &mut view_state,
                 &registry,
                 Locale::EnUs,

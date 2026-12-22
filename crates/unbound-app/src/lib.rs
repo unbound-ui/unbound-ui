@@ -24,8 +24,8 @@ pub use unbound_a11y::{
     A11yAction, A11yActions, SemanticIntent, SemanticRegion, SemanticRegionSpace,
 };
 pub use unbound_backdrop::{
-    BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, DEFAULT_BACKDROP_STRENGTH,
-    MaterialKind, sanitize_backdrop_strength,
+    BackdropDegradationReason, BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource,
+    DEFAULT_BACKDROP_STRENGTH, MaterialKind, sanitize_backdrop_strength,
 };
 pub use unbound_devtools::DevToolsStrings;
 use unbound_gpu::data::GpuClipNode;
@@ -135,6 +135,11 @@ pub mod keyboard_dispatch;
 pub mod launch;
 pub mod layer_allocator;
 pub mod layer_transition;
+pub mod layered_background;
+pub use layered_background::{
+    LayeredBackgroundFrame, LayeredBackgroundHost, LayeredBackgroundInputs,
+    backdrop_preference_to_selection, derive_backdrop_degradation_reason,
+};
 mod layout_pending;
 pub mod layout_transition;
 pub mod local_hover;

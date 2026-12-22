@@ -9,6 +9,7 @@
 
 pub mod bridges;
 pub mod builder;
+pub mod contract;
 pub mod event;
 pub mod i18n;
 pub mod install_artifacts;
@@ -120,6 +121,7 @@ pub use state::{
     store_sync_network_section, store_tab_sizing, store_theme_preference, store_title_bar_accent,
     store_window_close_policy, validate_mirror_target,
 };
+pub use unbound_app::BackdropDegradationReason;
 pub use unbound_app::DevToolsPolicy;
 pub use unbound_app::date_time::{
     ResolvedDateTimeFormat, SecondsOverride, SystemDateTimeFormat, format_rfc3339_local_with,

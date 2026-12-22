@@ -284,6 +284,12 @@ pub enum BuiltinSelect {
     DownloadMode,
     /// 内容页面背景渲染模式下拉选择框。
     PageBgMode,
+    /// 上层背景内容来源（跟随桌面 / 自定义）下拉选择框。
+    BgSource,
+    /// 实时动效预设下拉选择框。
+    BgLiveMotionPreset,
+    /// 实时动效渲染维度（2D / 3D）下拉选择框。
+    BgLiveMotionDimension,
 }
 
 impl BuiltinSelect {
@@ -329,6 +335,9 @@ impl BuiltinSelect {
         Self::OutlineGap,
         Self::DownloadMode,
         Self::PageBgMode,
+        Self::BgSource,
+        Self::BgLiveMotionPreset,
+        Self::BgLiveMotionDimension,
     ];
 
     /// 返回该内置下拉框对应的确定性动作键。
@@ -375,6 +384,9 @@ impl BuiltinSelect {
             Self::OutlineGap => 46,
             Self::DownloadMode => 47,
             Self::PageBgMode => 49,
+            Self::BgLiveMotionPreset => 50,
+            Self::BgLiveMotionDimension => 54,
+            Self::BgSource => 55,
         };
         encode_action_key(KIND_SELECT_DROPDOWN, slot << 16)
     }
@@ -423,6 +435,9 @@ impl BuiltinSelect {
             Self::OutlineGap => OUTLINE_OUTSET_GAP_PRESETS.len() + 1,
             Self::DownloadMode => 2,
             Self::PageBgMode => 2,
+            Self::BgSource => 2,
+            Self::BgLiveMotionPreset => unbound_theme::LIVE_MOTION_PRESET_IDS.len(),
+            Self::BgLiveMotionDimension => 2,
         }
     }
 
@@ -476,6 +491,9 @@ impl BuiltinSelect {
             46 => Some(Self::OutlineGap),
             47 => Some(Self::DownloadMode),
             49 => Some(Self::PageBgMode),
+            50 => Some(Self::BgLiveMotionPreset),
+            54 => Some(Self::BgLiveMotionDimension),
+            55 => Some(Self::BgSource),
             _ => None,
         }
     }
@@ -597,14 +615,14 @@ pub const SETTINGS_SELECT_DOWNLOAD_MODE_KEY: u64 = BuiltinSelect::DownloadMode.a
 /// 下载线程数 / 自适应最大线程上限下拉选择框确定性键（动态长度下拉，随并发模式切换预设集合）。
 pub const SETTINGS_SELECT_DOWNLOAD_THREADS_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 48 << 16);
-/// 上层背景内容来源（跟随桌面 / 自定义）下拉选择框确定性键（独立槽位 55，避开 `PageBgMode` 槽位 49）。
-pub const SETTINGS_SELECT_BG_SOURCE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 55 << 16);
+/// 上层背景内容来源（跟随桌面 / 自定义）下拉选择框确定性键。
+pub const SETTINGS_SELECT_BG_SOURCE_KEY: u64 = BuiltinSelect::BgSource.action_key();
 /// 实时动效预设下拉选择框确定性键。
 pub const SETTINGS_SELECT_BG_LIVE_MOTION_PRESET_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 50 << 16);
+    BuiltinSelect::BgLiveMotionPreset.action_key();
 /// 实时动效渲染维度下拉选择框确定性键。
 pub const SETTINGS_SELECT_BG_LIVE_MOTION_DIMENSION_KEY: u64 =
-    encode_action_key(KIND_SELECT_DROPDOWN, 54 << 16);
+    BuiltinSelect::BgLiveMotionDimension.action_key();
 /// URL 镜像重写规则正交可重排容器确定性节点键。
 pub const SETTINGS_MIRROR_RULES_LIST_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 100);
 /// 撤销删除最后一条镜像规则按钮确定性键。
