@@ -1,105 +1,14 @@
 ---
 name: visual-boards
 description: >-
-{% if options["repo_lang"] | default("zh") == "en" %}
-  Generic live visual gallery skill (single-board or hub-and-boards, adaptive N-platform layout) backed by `.github/visual-manifest.toml` v2. Defines media selection (WebP / high-compression H.264 MP4), adaptive layout rules (1 single image, 2-3 side-by-side table, 4+ and videos stacked), hidden-anchor idempotent self-discovery & auto-creation, live overwrite with in-place anomaly alerting, hub anomaly summary, regression tracker sync, and deterministic in-place sync via `scripts/sync-visual-board.mjs`.
-  Triggers: /visual-boards, visual-boards, visual gallery, refresh visual boards, update visual baseline.
-{% else %}
+
   通用实况视觉画廊技能（支持单板与总览目录+多模块画廊双模式、任意 N 平台自适应排版），以 `.github/visual-manifest.toml` v2 为配置真源。定义媒介选型（WebP / 高压缩 H.264 MP4）、自适应排版规范（1 平台单图、2–3 平台并排对比表、4+ 平台与短视频纵向堆叠）、隐藏锚点幂等自发现建单、主干实况如实覆盖与异常原地告警、总览异常计数汇总、视觉回归追踪同步，以及 `scripts/sync-visual-board.mjs` 确定性原地同步流程。
   Triggers: /visual-boards, visual-boards, 视觉画廊, 视觉状态刷新, 刷新画廊, 更新视觉基线.
-{% endif %}
+
 ---
 
 <!-- PENGJ_TEMPLATE_START -->
-{% if options["repo_lang"] | default("zh") == "en" %}
-# visual-boards -- Live Visual Gallery & Sync Standard (v2)
 
-This skill is the single source of truth for maintaining persistent GitHub Issue visual galleries backed by `.github/visual-manifest.toml` v2. Mainline CI captures real installed artifacts and overwrites boards honestly so regressions are immediately visible rather than hidden behind stale healthy images.
-
-## 1. Role Boundaries Across Visual Skills
-
-| Skill | Single Responsibility | Out of Scope |
-| :--- | :--- | :--- |
-| `qa-accept` | Run PR/feature-level interactive acceptance, L1-L4 checks, and defect triage when visual judgment is required | Does not block mainline live gallery refreshes |
-| `pr` | Attach 1-3 curated low-bandwidth `user-attachments` proofs in PR body/comments to satisfy `gate.yml` | Does not maintain main-branch persistent galleries |
-| `go` | End-to-end orchestration; delegates gallery refreshes and visual closure reporting | Never writes `<details>` blocks into `[Visual Status]` |
-| **`visual-boards` (this skill)** | Defines media limits, adaptive N-platform layout, anchor self-discovery, live overwrite, anomaly alerting, hub anomaly summary, regression tracker sync, and pure-display rules | Never logs engineering changelogs, never spams gallery comments, never hides broken live captures behind stale images |
-
-## 2. Display Dimensions & Adaptive N-Platform Layouts
-
-### 2.1 Media Selection & Low-Bandwidth Limits
-
-| Media Type | When to Use | Format & Hard Caps |
-| :--- | :--- | :--- |
-| **Static Image (WebP)** | Static layout, alignment, spacing, icon sharpness, typography, dialogs, empty/error states | **`.webp` (`q=82-85`)**, target `< 300 KB`, hard cap `1 MiB`; `--check-file` hard-blocks PNG |
-| **Short Video (H.264 MP4)** | Continuous motion that stills cannot prove: drag preview/drop, scroll/zoom/pan smoothness, transitions, playback | **`libx264` + `yuv420p` + `CRF 28` + `15-20fps` + `-movflags +faststart`** (`-an` if silent), `<= 20s`, target `< 1.5 MiB`, hard cap `4 MiB`; bare URL on its own line (never inside Markdown tables); `--check-file` hard-blocks WebM and GIF |
-
-### 2.2 Adaptive N-Platform Layouts
-
-Platforms are declared explicitly in `.github/visual-manifest.toml` (`platforms = [...]`, not hardcoded to dual-platform):
-
-1. **1 platform static image (WebP)**: Render a single image directly without an empty table column (`![Name (Platform)](url)`).
-2. **2-3 platforms static image (WebP)**: Render a side-by-side Markdown table (`| P1 | P2 |` or `| P1 | P2 | P3 |`).
-3. **4+ platforms static image (WebP)**: Stack images vertically with a clear platform label above each image.
-4. **Short videos (H.264 MP4)**: Never place inside Markdown tables. Always stack bare URLs vertically with platform-labeled captions.
-5. **Dual-theme (Light / Dark) pairing**: Any app supporting both Light and Dark themes (including system-theme auto-follow) MUST declare `themes = ["light", "dark"]` in `.github/visual-manifest.toml` and emit `<surface>_light.webp` and `<surface>_dark.webp` (or `<surface>_<state>_light.webp` / `<surface>_<state>_dark.webp`). On 1-platform boards, `sync-visual-board.mjs` automatically pairs matching Light & Dark stills into a 2-column `| Light | Dark |` comparison table; on 2+ platform boards, it emits the Light multi-platform table immediately followed by the Dark table so contrast and hairlines can be verified side-by-side.
-
-## 3. Live Mode, Anomaly Alerting & Regression Tracking
-
-- **Mainline Live Mode (default)**: `sync-visual-board.mjs` overwrites boards in place **without requiring `--qa-checked`**. Broken real captures are never hidden behind stale healthy images.
-- **PR-Level `--qa-checked` (optional / backward-compatible)**: Retained for explicit human/agent visual QA confirmation on PR acceptance flows.
-- **Inline Anomaly Alerting**: Pass `--status anomaly --anomaly-reason "<reason>"` to insert a visible warning badge and a deterministic `<!-- visual-anomaly: <item_key> | <reason> -->` marker. Replacing the item later with `--status ok` clears the anomaly marker automatically.
-- **Hub Directory Anomaly Summary (`--sync-hub`)**: Refreshes the media-free overview directory issue with full Issue URLs (`https://github.com/<owner>/<repo>/issues/<number>`) and per-module anomaly counts.
-- **Single Visual Regression Tracker (`--sync-regression-issue`)**: Idempotently discovers or creates the repository's single `[Visual Regression]` issue (`<!-- visual-regression-tracker -->`) and updates a consolidated table of active anomalies in place (zero comment spam).
-
-## 4. Pure-Display & In-Place Update Rules
-
-1. **Zero engineering noise**: Never include dates (`YYYY-MM-DD`), PR/Spec numbers, commit SHAs, software-rasterizer environment names (`Lavapipe`/`Xvfb`/`Win2025`), or top disclaimer banners in gallery text.
-2. **One human caption per asset**: Always use `**Item Name**: One concise sentence explaining what the screen shows.`
-3. **Fully expanded, zero `<details>`, zero comment spam**: Edit issue bodies in place; reserve comments for reviewer feedback.
-4. **Hub directory purity**: Never place images or videos in the hub overview issue.
-
-## 5. Manifest v2 & Anchor-Based Self-Discovery
-
-- **Three-tier contract**: `platforms` -> `[[visual_boards]]` (optional `watch_paths`, optional `issue_number`) -> `[[surfaces]]` -> `states` (WebP) / `flows` (H.264 MP4).
-- **Hidden-anchor self-discovery**: Omit `issue_number` in `[[visual_boards]]`. CI/scripts discover existing issues via `<!-- visual-board-id: <board_id> -->` + the `visual-board` label, or auto-create a new issue when missing without ever writing back to the repository.
-
-## 6. Deterministic In-Place Sync Script (`scripts/sync-visual-board.mjs`)
-
-The script source is **100% pure ASCII** for bilingual `i18n_audit` compliance.
-
-```bash
-# 1. Local preflight check (blocks PNG, WebM, GIF, empty, and oversized files)
-node .agents/skills/visual-boards/scripts/sync-visual-board.mjs \
-  --check-file out.webp --check-file out.mp4
-
-# 2. Live multi-platform upsert (adaptive 1 / 2-3 / 4+ layout; no --qa-checked required)
-node .agents/skills/visual-boards/scripts/sync-visual-board.mjs \
-  --board core-workspace \
-  --live \
-  --platforms "Windows,Linux,macOS" \
-  --scene main-overview \
-  --title "Main Overview" \
-  --image-multi "Startup View|Default startup workspace.|https://github.com/user-attachments/assets/<u1>|https://github.com/user-attachments/assets/<u2>|https://github.com/user-attachments/assets/<u3>"
-
-# 3. Mark an item as anomalous, refresh hub anomaly counts, and sync the single regression tracker
-node .agents/skills/visual-boards/scripts/sync-visual-board.mjs \
-  --board core-workspace \
-  --status anomaly \
-  --anomaly-reason "Image compare stuck on loading placeholder" \
-  --replace-image "Startup View||https://github.com/user-attachments/assets/<broken-uuid>" \
-  --sync-hub \
-  --sync-regression-issue
-
-# 4. Backward-compatible PR-level QA-checked replacement
-node .agents/skills/visual-boards/scripts/sync-visual-board.mjs \
-  --board core-workspace \
-  --qa-checked \
-  --replace-image-pair "Split Workspace||https://github.com/user-attachments/assets/<left-uuid>|https://github.com/user-attachments/assets/<right-uuid>"
-```
-
-- Pass `--dry-run` to preview changes locally without editing GitHub issues.
-{% else %}
 # visual-boards —— 通用实况视觉画廊与同步规范（v2）
 
 本技能是以 `.github/visual-manifest.toml` v2 为真源的**通用实况视觉画廊展示与同步规范**。主干 CI 采集真实构建产物后如实覆盖上墙，使渲染退化与卡加载异常第一时间可见，不再被旧健康图遮蔽。
@@ -187,7 +96,7 @@ node .agents/skills/visual-boards/scripts/sync-visual-board.mjs \
 ```
 
 - 可先追加 `--dry-run` 本地预览变更，不实际编辑 GitHub Issue。
-{% endif %}
+
 <!-- PENGJ_TEMPLATE_END -->
 
 {% if options["repo_lang"] | default("zh") == "en" -%}
