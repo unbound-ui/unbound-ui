@@ -82,7 +82,7 @@ impl ShowcaseUpdater {
     #[must_use]
     pub fn new_default() -> Self {
         let config = Self::default_config();
-        let bridge = UpdateSettingsBridge::from_config(config).unwrap_or_else(|_| {
+        let bridge = UpdateSettingsBridge::from_config_deferred(config).unwrap_or_else(|_| {
             // 默认配置仅使用本地路径推导与内存状态，理论上不会失败；兜底回退最小配置。
             let fallback = AppUpdaterConfig::new(
                 SHOWCASE_RELEASE_REPO,
@@ -92,7 +92,7 @@ impl ShowcaseUpdater {
             )
             .with_ed25519_public_key_hex(option_env!("UNBOUND_RELEASE_ED25519_PUBLIC_KEY_HEX"))
             .with_lifecycle_flags(false, false, true);
-            UpdateSettingsBridge::from_config(fallback)
+            UpdateSettingsBridge::from_config_deferred(fallback)
                 .expect("fallback AppUpdaterConfig should initialize")
         });
         Self {
@@ -137,8 +137,9 @@ impl ShowcaseUpdater {
         self.bridge.runtime()
     }
 
-    /// 在应用初始化阶段同步初始状态，并按开关幂等触发启动 `auto_check`。
+    /// 在应用初始化阶段启动后台磁盘水合、同步初始状态，并按开关幂等触发启动 `auto_check`。
     pub fn on_startup(&self, view_state: &mut SettingsViewState) -> bool {
+        let _ = self.bridge.hydrate_in_background();
         self.bridge.sync(view_state);
         if self.startup_auto_check_enabled {
             let started = self.bridge.maybe_trigger_startup_auto_check();

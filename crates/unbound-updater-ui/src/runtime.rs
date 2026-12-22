@@ -1253,6 +1253,12 @@ struct RuntimeSharedState {
     active_download_gen: u64,
     waiting_for_retry_backoff: bool,
     bg_cancel_restore_available: bool,
+    /// 当前安装目录的更新权限形态（延迟水合完成后由后台线程回填）。
+    install_capability: InstallCapability,
+    /// 是否已完成冷启动磁盘状态水合（同步构造路径为 `true`）。
+    hydrated: bool,
+    /// 是否已启动后台水合任务（确保幂等触发）。
+    hydration_started: bool,
 }
 
 /// 统一应用级更新与网络设置运行时。
@@ -1268,14 +1274,13 @@ pub struct AppUpdaterRuntime {
     retry_cvar: Arc<Condvar>,
     auto_check_retry_cvar: Arc<Condvar>,
     inflight_workers: Arc<AtomicUsize>,
-    install_capability: InstallCapability,
 }
 
 impl std::fmt::Debug for AppUpdaterRuntime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AppUpdaterRuntime")
             .field("config", &self.config)
-            .field("install_capability", &self.install_capability)
+            .field("install_capability", &self.install_capability())
             .field(
                 "inflight_workers",
                 &self.inflight_workers.load(Ordering::Relaxed),
@@ -1288,6 +1293,11 @@ impl AppUpdaterRuntime {
     /// 使用生产默认后端初始化应用更新运行时。
     pub fn new(config: AppUpdaterConfig) -> UpdaterResult<Self> {
         Self::with_backend(config, Arc::new(DefaultUpdaterBackend))
+    }
+
+    /// 使用生产默认后端以延迟水合模式初始化运行时（构造期零磁盘 I/O）。
+    pub fn new_deferred(config: AppUpdaterConfig) -> UpdaterResult<Self> {
+        Self::with_backend_deferred(config, Arc::new(DefaultUpdaterBackend))
     }
 
     /// 使用自定义 [`UpdaterBackend`] 接缝初始化运行时（供确定性离线测试使用）。
@@ -1408,6 +1418,9 @@ impl AppUpdaterRuntime {
             active_download_gen: 0,
             waiting_for_retry_backoff: false,
             bg_cancel_restore_available: false,
+            install_capability,
+            hydrated: true,
+            hydration_started: true,
         }));
 
         let shared_for_progress = Arc::clone(&shared);
@@ -1430,8 +1443,253 @@ impl AppUpdaterRuntime {
             retry_cvar: Arc::new(Condvar::new()),
             auto_check_retry_cvar: Arc::new(Condvar::new()),
             inflight_workers: Arc::new(AtomicUsize::new(0)),
-            install_capability,
         })
+    }
+
+    /// 使用自定义 [`UpdaterBackend`] 接缝以延迟水合模式初始化运行时（构造期零磁盘 I/O）。
+    ///
+    /// 调用方应在首帧渲染完成后调用 [`Self::hydrate_in_background`] 执行磁盘清理、权限探测、
+    /// 网络档案读取与已暂存包校验，并将结果无损回填至共享状态。
+    pub fn with_backend_deferred(
+        config: AppUpdaterConfig,
+        backend: Arc<dyn UpdaterBackend>,
+    ) -> UpdaterResult<Self> {
+        if let Some(ref err_msg) = config.signature_key_error {
+            return Err(UpdaterError::CoreUpdate(UpdateError::Signature(
+                err_msg.clone(),
+            )));
+        }
+        let install_capability = config
+            .install_capability_override
+            .unwrap_or(InstallCapability::UserWritable);
+
+        let shared_profile_path = unbound_updater::network::resolve_shared_profile_path(
+            config.network_namespace.as_deref(),
+        );
+        let store = NetworkProfileStore::new(
+            shared_profile_path,
+            config.app_network_profile_path.clone(),
+            NetworkProfileMode::InheritShared,
+        );
+        let initial_profile = SharedNetworkProfile::default();
+
+        let mut updates = UpdateSettingsState {
+            channel: config.channel.clone(),
+            auto_check: config.auto_check,
+            auto_download: config.auto_download,
+            apply_on_exit: config.apply_on_exit,
+            current_version: config.current_version.clone(),
+            install_capability: map_install_capability(install_capability),
+            allowed_release_repo: Some(config.repo.clone()),
+            ..UpdateSettingsState::default()
+        };
+        if install_capability == InstallCapability::ManagedReadOnly {
+            updates.phase = UpdatePhaseState::ExternallyManaged {
+                manager_hint: config
+                    .managed_readonly_hint
+                    .clone()
+                    .unwrap_or_else(|| String::from(DEFAULT_MANAGED_READONLY_HINT)),
+            };
+        } else {
+            updates.phase = UpdatePhaseState::Idle;
+        }
+
+        let network =
+            profile_to_network_settings(&initial_profile, NetworkProfileMode::InheritShared);
+
+        let shared = Arc::new(Mutex::new(RuntimeSharedState {
+            updates,
+            network,
+            probe_overrides: BTreeMap::new(),
+            last_deleted_mirror: None,
+            last_check: None,
+            last_connectivity_diagnostic: None,
+            auto_check_started: false,
+            auto_check_succeeded: false,
+            auto_check_retry_attempt: 0,
+            auto_check_retry_gen: 0,
+            auto_check_retry_pending: false,
+            last_check_success_at: None,
+            remote_mirrors_refreshed: false,
+            active_target_version: None,
+            active_mirror_name: None,
+            active_source_count: None,
+            suppress_failure_alert: false,
+            silent_failure_fallback_version: None,
+            staged_ready: None,
+            is_background_download: false,
+            dismissed_auto_download_version: None,
+            retry_exhausted_version: None,
+            backoff_generation: 0,
+            active_download_gen: 0,
+            waiting_for_retry_backoff: false,
+            bg_cancel_restore_available: false,
+            install_capability,
+            hydrated: false,
+            hydration_started: false,
+        }));
+
+        let shared_for_progress = Arc::clone(&shared);
+        let wake_for_progress = config.on_wake.clone();
+        let reporter = ThrottledProgressReporter::new(Arc::new(move |snap| {
+            apply_progress_snapshot(&shared_for_progress, &snap);
+            if let Some(ref wake) = wake_for_progress {
+                wake();
+            }
+        }));
+        let coordinator = Arc::new(UpdateCoordinator::new(reporter));
+
+        Ok(Self {
+            config,
+            coordinator,
+            backend,
+            profile_store: Arc::new(Mutex::new(store)),
+            active_profile: Arc::new(Mutex::new(initial_profile)),
+            shared,
+            retry_cvar: Arc::new(Condvar::new()),
+            auto_check_retry_cvar: Arc::new(Condvar::new()),
+            inflight_workers: Arc::new(AtomicUsize::new(0)),
+        })
+    }
+
+    /// 返回是否已完成冷启动磁盘状态水合。
+    #[must_use]
+    pub fn is_hydrated(&self) -> bool {
+        let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.hydrated
+    }
+
+    /// 在后台线程中幂等执行冷启动 4 项磁盘 I/O 水合并回填共享状态。
+    ///
+    /// 若已完成水合或已启动后台水合线程，则直接返回 `false`。
+    /// 写回阶段不会覆盖用户已发起的检查更新、下载或网络配置变更。
+    pub fn hydrate_in_background(&self) -> bool {
+        {
+            let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            if guard.hydrated || guard.hydration_started {
+                return false;
+            }
+            guard.hydration_started = true;
+        }
+
+        let config = self.config.clone();
+        let profile_store = Arc::clone(&self.profile_store);
+        let active_profile = Arc::clone(&self.active_profile);
+        let shared = Arc::clone(&self.shared);
+        let wake = self.config.on_wake.clone();
+        let worker_guard = WorkerCounterGuard::enter(Arc::clone(&self.inflight_workers));
+
+        let spawn_res = thread::Builder::new()
+            .name(String::from("unbound-updater-hydrate"))
+            .spawn(move || {
+                let _guard = worker_guard;
+                let app_dir = config.resolved_app_dir();
+                let updates_dir = config.resolved_updates_dir();
+                let _ = cleanup_legacy_updater_artifacts(&updates_dir, Some(&app_dir), None);
+                let install_capability = config
+                    .install_capability_override
+                    .unwrap_or_else(|| detect_install_capability(&app_dir));
+
+                let reloaded_profile = {
+                    let mut store = profile_store.lock().unwrap_or_else(PoisonError::into_inner);
+                    match store.reload_if_changed() {
+                        Ok((profile, _)) => Some(profile.clone()),
+                        Err(_) => None,
+                    }
+                };
+                if let Some(ref profile) = reloaded_profile {
+                    let mut active = active_profile.lock().unwrap_or_else(PoisonError::into_inner);
+                    *active = profile.clone();
+                }
+
+                let staged_record = if install_capability == InstallCapability::ManagedReadOnly {
+                    None
+                } else {
+                    let (outcome, maybe_lock) = validate_staged_with_optional_lock(
+                        &updates_dir,
+                        &config.current_version,
+                        &config.channel,
+                        current_unix_secs(),
+                    );
+                    let (record, keep) = match outcome {
+                        StagedValidationOutcome::Valid(validated) => {
+                            let requires_elevation = validated.handoff.requires_elevation
+                                || install_capability.requires_elevation();
+                            let target_version = validated.handoff.target_version;
+                            (
+                                Some(StagedReadyRecord {
+                                    target_version: target_version.clone(),
+                                    requires_elevation,
+                                    channel: config.channel.clone(),
+                                }),
+                                Some(target_version),
+                            )
+                        }
+                        StagedValidationOutcome::NonePending
+                        | StagedValidationOutcome::Invalid { .. } => (None, None),
+                    };
+                    if let Some(lock) = maybe_lock {
+                        let _ =
+                            cleanup_orphan_version_dirs(&lock, &updates_dir, keep.as_deref());
+                    }
+                    record
+                };
+
+                {
+                    let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.install_capability = install_capability;
+                    guard.updates.install_capability = map_install_capability(install_capability);
+
+                    if let Some(ref profile) = reloaded_profile {
+                        let default_network = profile_to_network_settings(
+                            &SharedNetworkProfile::default(),
+                            NetworkProfileMode::InheritShared,
+                        );
+                        if guard.network == default_network {
+                            guard.network = profile_to_network_settings(
+                                profile,
+                                NetworkProfileMode::InheritShared,
+                            );
+                        }
+                    }
+
+                    if install_capability == InstallCapability::ManagedReadOnly {
+                        if matches!(guard.updates.phase, UpdatePhaseState::Idle) {
+                            guard.updates.phase = UpdatePhaseState::ExternallyManaged {
+                                manager_hint: config
+                                    .managed_readonly_hint
+                                    .clone()
+                                    .unwrap_or_else(|| String::from(DEFAULT_MANAGED_READONLY_HINT)),
+                            };
+                        }
+                    } else if let Some(record) = staged_record {
+                        if guard.staged_ready.is_none() {
+                            guard.staged_ready = Some(record.clone());
+                        }
+                        // 仅当用户尚未发起检查更新/下载时才回填 ReadyToRestart，避免竞态覆盖活跃操作。
+                        if matches!(guard.updates.phase, UpdatePhaseState::Idle) {
+                            guard.active_target_version = Some(record.target_version.clone());
+                            guard.updates.staged_verification_level =
+                                UpdateVerificationLevel::Verified;
+                            guard.updates.phase = UpdatePhaseState::ReadyToRestart {
+                                target_version: record.target_version,
+                                requires_elevation: record.requires_elevation,
+                            };
+                        }
+                    }
+
+                    guard.hydrated = true;
+                }
+
+                notify_wake(&wake);
+            });
+
+        if spawn_res.is_err() {
+            let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.hydration_started = false;
+            return false;
+        }
+        true
     }
 
     /// 返回当前生效的运行时配置引用。
@@ -1448,8 +1706,9 @@ impl AppUpdaterRuntime {
 
     /// 返回当前安装目录的更新权限形态。
     #[must_use]
-    pub const fn install_capability(&self) -> InstallCapability {
-        self.install_capability
+    pub fn install_capability(&self) -> InstallCapability {
+        let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.install_capability
     }
 
     /// 返回当前是否正在执行后台静默自动下载（含退避等待期）。
@@ -1580,7 +1839,7 @@ impl AppUpdaterRuntime {
         let initial_profile = self.active_profile();
         let req = self.build_incremental_request();
         let user_agent = self.config.user_agent();
-        let capability = self.install_capability;
+        let capability = self.install_capability();
         let retry_delays = self.config.auto_download_retry_delays.clone();
         let check_retry_delays = self.config.auto_check_retry_delays.clone();
         let remote_mirrors_url = self
@@ -1905,7 +2164,8 @@ impl AppUpdaterRuntime {
     }
 
     fn spawn_download_with_mode(&self, is_background: bool) -> bool {
-        if self.install_capability == InstallCapability::ManagedReadOnly {
+        let capability = self.install_capability();
+        if capability == InstallCapability::ManagedReadOnly {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             guard.updates.phase = UpdatePhaseState::ExternallyManaged {
                 manager_hint: self
@@ -1969,7 +2229,6 @@ impl AppUpdaterRuntime {
         let profile = self.active_profile();
         let req = self.build_incremental_request();
         let user_agent = self.config.user_agent();
-        let capability = self.install_capability;
         let retry_delays = self.config.auto_download_retry_delays.clone();
         let wake = self.config.on_wake.clone();
         let worker_guard = WorkerCounterGuard::enter(Arc::clone(&self.inflight_workers));
@@ -2108,7 +2367,8 @@ impl AppUpdaterRuntime {
 
     /// 在后台线程中校验并暂存用户选择的本地离线安装包。
     pub fn stage_local_package(&self, path: PathBuf, expected_sha256: Option<String>) -> bool {
-        if self.install_capability == InstallCapability::ManagedReadOnly {
+        let capability = self.install_capability();
+        if capability == InstallCapability::ManagedReadOnly {
             let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
             guard.updates.phase = UpdatePhaseState::ExternallyManaged {
                 manager_hint: self
@@ -2137,7 +2397,6 @@ impl AppUpdaterRuntime {
         let coordinator = Arc::clone(&self.coordinator);
         let backend = Arc::clone(&self.backend);
         let shared = Arc::clone(&self.shared);
-        let capability = self.install_capability;
         let wake = self.config.on_wake.clone();
         let worker_guard = WorkerCounterGuard::enter(Arc::clone(&self.inflight_workers));
 
@@ -2281,7 +2540,8 @@ impl AppUpdaterRuntime {
     /// 若后台正在追新更高版本（如 `v1.2`），先取消在途后台下载再执行与冷启动同源的 5 步快速完整性复验，
     /// 复验通过后安全交接已就绪版本（如 `v1.1`）；若暂存现场已被破坏，自动清理并返回可恢复错误。
     pub fn commit_and_restart(&self) -> UpdaterResult<ExternalUpdaterLaunchPlan> {
-        if self.install_capability == InstallCapability::ManagedReadOnly {
+        let capability = self.install_capability();
+        if capability == InstallCapability::ManagedReadOnly {
             return Err(UpdaterError::ManagedReadOnlyInstall {
                 target_dir: self
                     .config
@@ -2343,7 +2603,7 @@ impl AppUpdaterRuntime {
             &validated.handoff,
             &updates_dir,
             launcher.as_ref(),
-            Some(self.install_capability),
+            Some(capability),
         )
     }
 
@@ -2352,11 +2612,16 @@ impl AppUpdaterRuntime {
     pub fn on_exit(&self) -> UpdaterResult<Option<ExternalUpdaterLaunchPlan>> {
         self.cancel_background_download_for_handoff();
 
-        let (apply_on_exit, channel) = {
+        let (apply_on_exit, channel, hydrated, capability) = {
             let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
-            (guard.updates.apply_on_exit, guard.updates.channel.clone())
+            (
+                guard.updates.apply_on_exit,
+                guard.updates.channel.clone(),
+                guard.hydrated,
+                guard.install_capability,
+            )
         };
-        if !apply_on_exit || self.install_capability == InstallCapability::ManagedReadOnly {
+        if !apply_on_exit || !hydrated || capability == InstallCapability::ManagedReadOnly {
             return Ok(None);
         }
 
@@ -2381,11 +2646,8 @@ impl AppUpdaterRuntime {
         }
 
         let launcher = self.backend.process_launcher();
-        self.coordinator.on_exit(
-            &updates_dir,
-            launcher.as_ref(),
-            Some(self.install_capability),
-        )
+        self.coordinator
+            .on_exit(&updates_dir, launcher.as_ref(), Some(capability))
     }
 
     /// 保存网络配置草稿至活跃档案并立即热重载生效。
@@ -2910,7 +3172,7 @@ impl AppUpdaterRuntime {
                 guard.active_target_version = None;
                 guard.staged_ready = None;
                 guard.updates.phase =
-                    if self.install_capability == InstallCapability::ManagedReadOnly {
+                    if guard.install_capability == InstallCapability::ManagedReadOnly {
                         UpdatePhaseState::ExternallyManaged {
                             manager_hint: self
                                 .config
@@ -2935,7 +3197,7 @@ impl AppUpdaterRuntime {
             } else if !prev_auto_download && auto_download {
                 guard.dismissed_auto_download_version = None;
                 guard.retry_exhausted_version = None;
-                if self.install_capability != InstallCapability::ManagedReadOnly
+                if guard.install_capability != InstallCapability::ManagedReadOnly
                     && !self.coordinator.is_busy()
                     && !guard.waiting_for_retry_backoff
                 {
@@ -2970,11 +3232,12 @@ impl AppUpdaterRuntime {
                 let _ = cleanup_invalid_staged_update(&updates_dir, None, false);
                 let _ = cleanup_orphan_version_dirs(&lock, &updates_dir, None);
             }
-            if self.install_capability != InstallCapability::ManagedReadOnly {
-                let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            if guard.install_capability != InstallCapability::ManagedReadOnly {
                 guard.staged_ready = None;
                 guard.updates.phase = UpdatePhaseState::Idle;
             }
+            drop(guard);
             notify_wake(&self.config.on_wake);
         } else if should_cancel_bg_for_toggle_off {
             self.retry_cvar.notify_all();
@@ -3194,10 +3457,21 @@ impl UpdateSettingsBridge {
         Ok(Self::new(runtime))
     }
 
+    /// 便捷构造：以延迟水合模式初始化运行时与桥接器（构造期零磁盘 I/O）。
+    pub fn from_config_deferred(config: AppUpdaterConfig) -> UpdaterResult<Self> {
+        let runtime = Arc::new(AppUpdaterRuntime::new_deferred(config)?);
+        Ok(Self::new(runtime))
+    }
+
     /// 返回底层 [`AppUpdaterRuntime`] 引用。
     #[must_use]
     pub fn runtime(&self) -> &Arc<AppUpdaterRuntime> {
         &self.runtime
+    }
+
+    /// 在后台线程中幂等执行冷启动磁盘状态水合。
+    pub fn hydrate_in_background(&self) -> bool {
+        self.runtime.hydrate_in_background()
     }
 
     /// 启动阶段按 `auto_check` 触发一次自动更新检查。
@@ -5453,5 +5727,118 @@ mod tests {
                 .technical_detail
                 .contains("TLS handshake failed")
         );
+    }
+
+    #[test]
+    fn deferred_runtime_skips_sync_io_and_hydrates_in_background() {
+        let tmp = std::env::temp_dir().join(format!(
+            "unbound_updater_deferred_hydrate_{}",
+            std::process::id()
+        ));
+        let app_dir = tmp.join("app");
+        let updates_dir = tmp.join("updates");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&app_dir).expect("create app_dir");
+        std::fs::create_dir_all(&updates_dir).expect("create updates_dir");
+
+        // 预先放入一个旧版遗留目录/文件，验证延迟构造期不会同步清理，后台水合后才执行。
+        let legacy_file = updates_dir.join("legacy-artifact.tmp");
+        std::fs::write(&legacy_file, b"legacy").expect("write legacy file");
+
+        let woken = Arc::new(AtomicUsize::new(0));
+        let woken_cb = Arc::clone(&woken);
+        let config = AppUpdaterConfig::new("owner/repo", "App", "0.1.0", "app-updater")
+            .with_paths(
+                app_dir.clone(),
+                updates_dir.clone(),
+                app_dir.join("app-bin"),
+                app_dir.join("app-updater"),
+            )
+            .with_lifecycle_flags(false, false, true)
+            .with_wake(Arc::new(move || {
+                woken_cb.fetch_add(1, Ordering::Relaxed);
+            }));
+
+        let runtime = AppUpdaterRuntime::new_deferred(config).expect("deferred init");
+        assert!(!runtime.is_hydrated());
+        assert_eq!(runtime.on_exit().expect("on_exit before hydration"), None);
+        assert_eq!(runtime.banner_snapshot(), UpdateBannerSnapshot::Hidden);
+
+        assert!(runtime.hydrate_in_background());
+        // 幂等性：重复调用不得拉起第二个后台水合线程。
+        assert!(!runtime.hydrate_in_background());
+        assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+        assert!(runtime.is_hydrated());
+        assert!(woken.load(Ordering::Relaxed) >= 1);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn deferred_runtime_hydration_does_not_clobber_active_phase() {
+        let tmp = std::env::temp_dir().join(format!(
+            "unbound_updater_deferred_race_{}",
+            std::process::id()
+        ));
+        let app_dir = tmp.join("app");
+        let updates_dir = tmp.join("updates");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&app_dir).expect("create app_dir");
+        std::fs::create_dir_all(&updates_dir).expect("create updates_dir");
+
+        let config = AppUpdaterConfig::new("owner/repo", "App", "0.1.0", "app-updater")
+            .with_paths(
+                app_dir.clone(),
+                updates_dir.clone(),
+                app_dir.join("app-bin"),
+                app_dir.join("app-updater"),
+            )
+            .with_install_capability(InstallCapability::ManagedReadOnly)
+            .with_lifecycle_flags(false, false, true);
+
+        let runtime =
+            AppUpdaterRuntime::with_backend_deferred(config, Arc::new(DefaultUpdaterBackend))
+                .expect("deferred init");
+        {
+            let mut guard = runtime.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.updates.phase = UpdatePhaseState::Checking;
+        }
+        assert!(runtime.hydrate_in_background());
+        assert!(runtime.wait_for_idle(Duration::from_secs(5)));
+        assert!(runtime.is_hydrated());
+        let phase = {
+            let guard = runtime.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.updates.phase.clone()
+        };
+        assert_eq!(phase, UpdatePhaseState::Checking);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn deferred_runtime_with_backend_keeps_sync_compatibility() {
+        let tmp = std::env::temp_dir().join(format!(
+            "unbound_updater_sync_compat_{}",
+            std::process::id()
+        ));
+        let app_dir = tmp.join("app");
+        let updates_dir = tmp.join("updates");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&app_dir).expect("create app_dir");
+        std::fs::create_dir_all(&updates_dir).expect("create updates_dir");
+
+        let config = AppUpdaterConfig::new("owner/repo", "App", "0.1.0", "app-updater").with_paths(
+            app_dir.clone(),
+            updates_dir,
+            app_dir.join("app-bin"),
+            app_dir.join("app-updater"),
+        );
+
+        let runtime = AppUpdaterRuntime::with_backend(config, Arc::new(DefaultUpdaterBackend))
+            .expect("sync init");
+        assert!(runtime.is_hydrated());
+        assert!(!runtime.hydrate_in_background());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
