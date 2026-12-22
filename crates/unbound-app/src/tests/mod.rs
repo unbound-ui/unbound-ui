@@ -8666,17 +8666,16 @@ fn text_inline_clip_culls_offscreen_glyphs_and_elided_preserves_a11y() {
     struct ClipAndElideApp;
     impl Application for ClipAndElideApp {
         type State = ();
-        type Action = ();
 
         fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
 
-        fn update(
+        fn reduce(
             &mut self,
             _state: &mut Self::State,
-            _action: Self::Action,
+            _event: AppEvent,
             _ctx: &mut AppContext,
         ) -> EventOutcome {
-            EventOutcome::default()
+            EventOutcome::new(DirtyFlags::NONE)
         }
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {

@@ -432,7 +432,20 @@ impl DagTableBridgeTestApp {
 }
 
 impl Application for DagTableBridgeTestApp {
-    fn view(&self, vb: &mut ViewBuilder<'_>) {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, _state: &Self::State, vb: &mut ViewBuilder<'_>) {
         let cols = vec![
             unbound_widgets::ColumnSpec::new("Summary", 240.0),
             unbound_widgets::ColumnSpec::new("Author", 120.0),
@@ -503,5 +516,5 @@ fn test_view_builder_dag_table_layout_hit_ellipsis_a11y_and_single_scroll_host()
     // 4. 单滚动宿主滚动后可见偏移推进。
     let _ = rt.wheel(Vec2::new(200.0, 120.0), Vec2::new(0.0, -64.0));
     let _ = rt.frame(0.016);
-    assert!(rt.scroll_offset(50_000).y > 0.0);
+    assert!(rt.context().scroll_offset(50_000).y > 0.0);
 }
