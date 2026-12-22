@@ -106,6 +106,15 @@ pub(super) fn render_reset_cleanup_section(
         let selected_count = selected_ids.len();
         let run_desc = if let Some(report) = runtime.last_report.as_ref() {
             strings.format_reset_report(report)
+        } else if let Some(notice) = runtime.last_status_notice {
+            match notice {
+                crate::reset::ResetStatusNotice::NoPresetTargets => {
+                    strings.storage_reset_no_preset_targets.to_owned()
+                }
+                crate::reset::ResetStatusNotice::NoTargetsSelected => {
+                    strings.storage_reset_no_targets_selected.to_owned()
+                }
+            }
         } else if let Some(status) = runtime.last_status_message.as_deref() {
             status.to_owned()
         } else if selected_count == 0 {

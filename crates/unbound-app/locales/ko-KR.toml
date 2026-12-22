@@ -1,0 +1,17 @@
+# AppDialogStrings 词典（ko-KR）
+# 由 unbound-i18n-codegen 在编译期校验全部 7 条强约束规则。
+
+window_close_cancel = "취소"
+window_close_exit = "종료"
+window_close_message = "시스템 트레이로 최소화할지 앱을 종료할지 선택하세요."
+window_close_minimize_to_tray = "트레이로 최소화"
+window_close_remember_choice = "내 선택 기억"
+window_close_title = "기본 창을 닫으시겠습니까?"
+window_close_descriptor_action_exit = "앱 종료"
+window_close_descriptor_description = "기본 창을 닫을 때 수행할 기본 동작을 선택합니다"
+window_close_descriptor_title = "기본 창 닫기 동작"
+window_close_kw_close = "닫기"
+window_close_kw_exit = "종료"
+window_close_kw_minimize = "최소화"
+window_close_kw_tray = "트레이"
+window_close_kw_window = "창"

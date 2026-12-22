@@ -1,0 +1,17 @@
+# AppDialogStrings 词典（de-DE）
+# 由 unbound-i18n-codegen 在编译期校验全部 7 条强约束规则。
+
+window_close_cancel = "Abbrechen"
+window_close_exit = "Beenden"
+window_close_message = "Wählen Sie, ob die Anwendung in den Infobereich minimiert oder beendet werden soll."
+window_close_minimize_to_tray = "In den Infobereich minimieren"
+window_close_remember_choice = "Meine Auswahl merken"
+window_close_title = "Hauptfenster schließen?"
+window_close_descriptor_action_exit = "Anwendung beenden"
+window_close_descriptor_description = "Wählen Sie, was beim Schließen des Hauptfensters geschieht"
+window_close_descriptor_title = "Verhalten beim Schließen des Fensters"
+window_close_kw_close = "schließen"
+window_close_kw_exit = "beenden"
+window_close_kw_minimize = "minimieren"
+window_close_kw_tray = "infobereich"
+window_close_kw_window = "fenster"

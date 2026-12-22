@@ -52,6 +52,12 @@ pub(crate) mod catalogs {
     pub(crate) mod panel_stack {
         include!(concat!(env!("OUT_DIR"), "/i18n_panel_stack_labels.rs"));
     }
+    pub(crate) mod title_bar_actions {
+        include!(concat!(
+            env!("OUT_DIR"),
+            "/i18n_title_bar_actions_labels.rs"
+        ));
+    }
 }
 
 pub use catalogs::builtin_widget::BuiltinWidgetLabels;

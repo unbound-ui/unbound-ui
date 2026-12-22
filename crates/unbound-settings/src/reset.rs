@@ -322,6 +322,15 @@ pub struct PendingResetConfirmation {
     pub label: Option<String>,
 }
 
+/// 重置运行态结构化空计划提示（渲染层按当前 7 语种 `SettingsStrings` 解析）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ResetStatusNotice {
+    /// 当前预设下没有已注册的可清理目标。
+    NoPresetTargets,
+    /// 用户未选择任何待重置目标。
+    NoTargetsSelected,
+}
+
 /// 设置视图中的统一重置与清理运行态（纯内存 UI 投影状态）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResetRuntimeState {
@@ -337,6 +346,8 @@ pub struct ResetRuntimeState {
     pub last_report: Option<ResetExecutionReport>,
     /// 最近一次执行产生的跨重启冷清理计划。
     pub last_pending_plan: Option<PendingResetPlan>,
+    /// 最近一次空计划等结构化状态提示。
+    pub last_status_notice: Option<ResetStatusNotice>,
     /// 最近一次操作状态反馈文案。
     pub last_status_message: Option<String>,
 }
@@ -350,6 +361,7 @@ impl Default for ResetRuntimeState {
             pending_confirmation: None,
             last_report: None,
             last_pending_plan: None,
+            last_status_notice: None,
             last_status_message: None,
         }
     }

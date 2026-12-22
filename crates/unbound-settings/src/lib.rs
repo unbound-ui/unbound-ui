@@ -81,6 +81,7 @@ pub use reorder::{
 };
 pub use reset::{
     InMemoryResetBridge, PendingResetConfirmation, ResetBridge, ResetRuntimeState,
+    ResetStatusNotice,
     format_reset_bytes,
 };
 pub use search::{

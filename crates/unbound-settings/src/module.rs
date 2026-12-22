@@ -1,8 +1,8 @@
-//! lang-allow: 内置五语种设置元数据与语种自称
+//! lang-allow: 内置七语种设置元数据与语种自称
 //! 模块化设置注册表与开放扩展契约。
 //!
 //! 提供七大内置设置模块（Appearance、Background、Display、Language、Network、
-//! Updates、PromptsAndBehavior）的五语种标准化描述符、原生复合模块（[`SettingsModuleKind::Composite`]）、
+//! Updates、PromptsAndBehavior）的七语种标准化描述符、原生复合模块（[`SettingsModuleKind::Composite`]）、
 //! 侧栏轻量分组头与置底定位（[`SettingsModulePlacement`]）、开放多语种列表 [`LocaleOption`]，
 //! 以及允许宿主应用一行裁剪内置模块、注册自定义或复合业务模块、重排导航顺序或向模块追加
 //! 可搜索行插槽的 [`SettingsRegistry`]。

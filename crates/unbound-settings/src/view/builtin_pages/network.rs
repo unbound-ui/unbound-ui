@@ -443,8 +443,10 @@ pub(super) fn render_network_module(
                         slot.row_wrap(mix_key(mod_key, 0x32), 6.0, |btns| {
                             btns.unscoped(|ui| {
                                 let presets = MirrorRuleView::multi_source_presets();
-                                let preset_labels: Vec<String> =
-                                    presets.iter().map(|p| p.label.to_owned()).collect();
+                                let preset_labels: Vec<String> = presets
+                                    .iter()
+                                    .map(|p| p.label.resolve(config.locale).to_owned())
+                                    .collect();
                                 let preset_desc = SelectDesc::new(Rect::ZERO, preset_labels)
                                     .with_placeholder(strings.network_mirrors_preset_placeholder);
                                 let base_net_preset = net.clone();

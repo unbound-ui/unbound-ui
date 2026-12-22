@@ -2030,8 +2030,9 @@ pub fn apply_event(
         SettingsEvent::ResetPresetRequested(preset) => {
             let plan = view_state.reset_runtime.plan_preset(*preset);
             if plan.is_empty() {
-                view_state.reset_runtime.last_status_message =
-                    Some("No cleanable targets registered for this preset.".to_owned());
+                view_state.reset_runtime.last_status_notice =
+                    Some(crate::reset::ResetStatusNotice::NoPresetTargets);
+                view_state.reset_runtime.last_status_message = None;
             } else if ResetRuntimeState::plan_requires_confirmation(&plan) {
                 let ids: Vec<String> = plan.targets.iter().map(|t| t.id.clone()).collect();
                 view_state.open_reset_targets_confirm(
@@ -2044,8 +2045,9 @@ pub fn apply_event(
         SettingsEvent::ResetTargetsRequested(target_ids) => {
             let plan = view_state.reset_runtime.registry.plan_targets(target_ids);
             if plan.is_empty() {
-                view_state.reset_runtime.last_status_message =
-                    Some("No reset targets selected.".to_owned());
+                view_state.reset_runtime.last_status_notice =
+                    Some(crate::reset::ResetStatusNotice::NoTargetsSelected);
+                view_state.reset_runtime.last_status_message = None;
             } else if ResetRuntimeState::plan_requires_confirmation(&plan) {
                 let ids: Vec<String> = plan.targets.iter().map(|t| t.id.clone()).collect();
                 view_state.open_reset_targets_confirm(
@@ -2074,6 +2076,7 @@ pub fn apply_event(
             report,
             pending_plan,
         } => {
+            view_state.reset_runtime.last_status_notice = None;
             view_state.reset_runtime.last_status_message = None;
             view_state.reset_runtime.last_report = Some(report.clone());
             view_state.reset_runtime.last_pending_plan = pending_plan.clone();

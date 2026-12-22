@@ -468,4 +468,37 @@ fn reset_confirm_dialog_and_report_localize_across_all_seven_locales_and_isolate
         zh_cn.format_reset_report(&report),
         zh_tw.format_reset_report(&report)
     );
+    assert_ne!(
+        SettingsStrings::ZH.storage_reset_no_preset_targets,
+        SettingsStrings::ZH_TW.storage_reset_no_preset_targets
+    );
+    assert_ne!(
+        SettingsStrings::ZH.storage_reset_no_targets_selected,
+        SettingsStrings::ZH_TW.storage_reset_no_targets_selected
+    );
+}
+
+#[test]
+fn empty_reset_plan_sets_localized_notice_without_english_fallback() {
+    use crate::reset::ResetStatusNotice;
+
+    let mut store = SettingsStore::new();
+    let mut view_state = SettingsViewState::default();
+
+    apply_event(
+        &mut store,
+        &mut view_state,
+        &SettingsEvent::ResetTargetsRequested(Vec::new()),
+    );
+    assert_eq!(
+        view_state.reset_runtime.last_status_notice,
+        Some(ResetStatusNotice::NoTargetsSelected)
+    );
+    assert!(view_state.reset_runtime.last_status_message.is_none());
+
+    for locale in Locale::ALL {
+        let strings = SettingsStrings::for_locale(locale);
+        assert!(!strings.storage_reset_no_preset_targets.is_empty());
+        assert!(!strings.storage_reset_no_targets_selected.is_empty());
+    }
 }

@@ -1,0 +1,17 @@
+# AppDialogStrings 词典（zh-CN）
+# 由 unbound-i18n-codegen 在编译期校验全部 7 条强约束规则。
+
+window_close_cancel = "取消"
+window_close_exit = "退出"
+window_close_message = "请选择最小化到系统托盘，或直接退出应用。"
+window_close_minimize_to_tray = "最小化到托盘"
+window_close_remember_choice = "记住我的选择"
+window_close_title = "关闭主窗口？"
+window_close_descriptor_action_exit = "退出应用"
+window_close_descriptor_description = "选择关闭主窗口时的默认动作"
+window_close_descriptor_title = "关闭主窗口行为"
+window_close_kw_close = "关闭"
+window_close_kw_exit = "退出"
+window_close_kw_minimize = "最小化"
+window_close_kw_tray = "托盘"
+window_close_kw_window = "主窗口"
