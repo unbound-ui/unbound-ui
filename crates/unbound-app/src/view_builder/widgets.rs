@@ -2787,9 +2787,7 @@ impl<'a> ViewBuilder<'a> {
     #[track_caller]
     pub fn file_drop(&mut self, key: u64, desc: unbound_widgets::FileDropDesc) -> NodeId {
         let effective_key = self.scoped_key(key);
-        let modal_barrier_z = self
-            .overlays
-            .top_modal_barrier_z(Self::effective_overlay_z);
+        let modal_barrier_z = self.overlays.top_modal_barrier_z(Self::effective_overlay_z);
         let blocked_by_modal = unbound_widgets::layer_contract::is_node_inert_for_barrier(
             unbound_abi::PackedZ(self.z_base),
             modal_barrier_z,
