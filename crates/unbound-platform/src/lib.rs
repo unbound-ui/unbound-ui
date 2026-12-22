@@ -304,7 +304,9 @@ pub use unbound_gpu::PresentSyncMode;
 pub use unbound_input::{
     CustomCursorId, RotatedCursorKind, quantize_cursor_angle_5deg, quantize_cursor_dpr,
 };
-pub use wallpaper_watch::{DEFAULT_DEBOUNCE_MS, WallpaperWatchEvent, WallpaperWatcher};
+pub use wallpaper_watch::{
+    DEFAULT_DEBOUNCE_MS, WallpaperWatchEvent, WallpaperWatcher, resolve_desktop_wallpaper_path,
+};
 pub use wayland_logic::{
     KeyRepeatState, PrimaryOutputMetrics, WaylandFrameThrottle, WaylandImeCursorRect,
     WaylandImeProtocolAction, WaylandImeState, WaylandPopupPlacement,

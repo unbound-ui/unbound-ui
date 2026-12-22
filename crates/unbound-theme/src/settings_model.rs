@@ -150,53 +150,56 @@ pub enum BackgroundSource {
     Custom,
 }
 
-/// 实时动效画面密度档位。
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LiveMotionDensity {
-    /// 简洁（最低图元密度）。
-    Simple,
-    /// 适中。
-    Medium,
-    /// 精密（默认）。
-    #[default]
-    Dense,
-    /// 极密（最高细节密度）。
-    UltraDense,
-}
+/// 实时动效画面密度下限。
+pub const MIN_LIVE_MOTION_DENSITY: f32 = 0.4;
+/// 实时动效画面密度上限。
+pub const MAX_LIVE_MOTION_DENSITY: f32 = 3.0;
+/// 实时动效画面密度默认值。
+pub const DEFAULT_LIVE_MOTION_DENSITY: f32 = 1.2;
 
-impl LiveMotionDensity {
-    /// 返回全部四档密度顺序（用于下拉框与测试枚举）。
-    pub const ALL: [Self; 4] = [Self::Simple, Self::Medium, Self::Dense, Self::UltraDense];
-
-    /// 返回相对默认 `Dense` 档的密度缩放因子。
-    #[must_use]
-    pub const fn scale(self) -> f32 {
-        match self {
-            Self::Simple => 0.55,
-            Self::Medium => 0.78,
-            Self::Dense => 1.0,
-            Self::UltraDense => 1.32,
-        }
+/// 将实时动效密度钳制到有效区间 `[MIN_LIVE_MOTION_DENSITY, MAX_LIVE_MOTION_DENSITY]`
+///（非有限值回退为 [`DEFAULT_LIVE_MOTION_DENSITY`]）。
+#[must_use]
+pub fn clamp_live_motion_density(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(MIN_LIVE_MOTION_DENSITY, MAX_LIVE_MOTION_DENSITY)
+    } else {
+        DEFAULT_LIVE_MOTION_DENSITY
     }
 }
 
-/// 实时动效色调模式。
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LiveMotionColorTone {
-    /// 克制强调（默认，深石墨/冷纸基底 + 低饱和强调色微染）。
-    #[default]
-    MutedAccent,
-    /// 钛金冷暖（冷灰强调色 + 极细暖香槟波峰点缀）。
-    EditorialDual,
-    /// 瑞士银灰（纯单色黑白灰）。
-    SwissMono,
+const fn default_live_motion_density() -> f32 {
+    DEFAULT_LIVE_MOTION_DENSITY
 }
 
-impl LiveMotionColorTone {
-    /// 返回全部三档色调顺序。
-    pub const ALL: [Self; 3] = [Self::MutedAccent, Self::EditorialDual, Self::SwissMono];
+/// 兼容旧字符串枚举（`simple`/`medium`/`dense`/`ultra_dense`）与连续浮点数的反序列化器。
+fn deserialize_live_motion_density<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum DensityCompat {
+        Float(f32),
+        Legacy(String),
+    }
+
+    match Option::<DensityCompat>::deserialize(deserializer)? {
+        Some(DensityCompat::Float(v)) => Ok(clamp_live_motion_density(v)),
+        Some(DensityCompat::Legacy(s)) => {
+            let v = match s.trim().to_ascii_lowercase().as_str() {
+                "simple" => 0.55,
+                "medium" => 0.78,
+                "dense" => 1.0,
+                "ultra_dense" => 1.38,
+                other => other
+                    .parse::<f32>()
+                    .unwrap_or(DEFAULT_LIVE_MOTION_DENSITY),
+            };
+            Ok(clamp_live_motion_density(v))
+        }
+        None => Ok(DEFAULT_LIVE_MOTION_DENSITY),
+    }
 }
 
 /// 实时动效渲染维度。
@@ -250,12 +253,17 @@ pub struct LiveMotionSettings {
     pub preset_id: String,
     /// 是否将实时动效主色调与当前主题强调色同步（默认 `true`）。
     pub sync_accent_color: bool,
+    /// 关闭强调色同步时使用的自定义主色 RGB（`0x00RRGGBB`，默认 `None`）。
+    #[serde(default)]
+    pub custom_color_rgb: Option<u32>,
     /// 实时动效播放速率倍率（有效范围 `0.1..=3.0`，默认 `1.0`）。
     pub speed: f32,
-    /// 画面密度档位（默认 `Dense`）。
-    pub density: LiveMotionDensity,
-    /// 色调模式（默认 `MutedAccent`）。
-    pub color_tone: LiveMotionColorTone,
+    /// 连续画面密度倍率（有效范围 `0.4..=3.0`，默认 `1.2`）。
+    #[serde(
+        default = "default_live_motion_density",
+        deserialize_with = "deserialize_live_motion_density"
+    )]
+    pub density: f32,
     /// 渲染维度（`Dim2D` / `Dim3D`，默认 `Dim3D`；纯 2D 预设下强制为 `Dim2D`）。
     pub dimension: LiveMotionDimension,
     /// 3D 缓慢旋转开关（仅在生效维度为 `Dim3D` 时允许开启并生效，默认 `true`）。
@@ -274,9 +282,9 @@ impl Default for LiveMotionSettings {
         Self {
             preset_id: DEFAULT_LIVE_MOTION_PRESET_ID.to_owned(),
             sync_accent_color: true,
+            custom_color_rgb: None,
             speed: 1.0,
-            density: LiveMotionDensity::Dense,
-            color_tone: LiveMotionColorTone::MutedAccent,
+            density: DEFAULT_LIVE_MOTION_DENSITY,
             dimension: LiveMotionDimension::Dim3D,
             rotate_3d: true,
             slow_when_unfocused: true,
@@ -295,6 +303,13 @@ impl LiveMotionSettings {
         } else {
             1.0
         }
+    }
+
+    /// 返回钳制在 `[MIN_LIVE_MOTION_DENSITY, MAX_LIVE_MOTION_DENSITY]` 区间内的画面密度
+    /// （非有限值回退为 [`DEFAULT_LIVE_MOTION_DENSITY`]）。
+    #[must_use]
+    pub fn clamped_density(&self) -> f32 {
+        clamp_live_motion_density(self.density)
     }
 
     /// 返回归一化后的有效预设 ID（未知或旧 `"placeholder"` 回退为 `"vector_field"`）。
@@ -2087,5 +2102,43 @@ mod tests {
             ThemeKind::Light,
             true,
         ));
+    }
+
+    #[test]
+    fn live_motion_density_serde_supports_legacy_strings_floats_clamping_and_ignores_color_tone() {
+        let cases = [
+            ("simple", 0.55_f32),
+            ("medium", 0.78_f32),
+            ("dense", 1.0_f32),
+            ("ultra_dense", 1.38_f32),
+        ];
+        for (legacy, expected) in cases {
+            let json = format!(r#"{{"density":"{legacy}","color_tone":"editorial_dual"}}"#);
+            let parsed: LiveMotionSettings =
+                serde_json::from_str(&json).expect("deserialize legacy LiveMotionSettings");
+            assert!(
+                (parsed.density - expected).abs() < 1e-6,
+                "legacy {legacy} expected {expected}, got {}",
+                parsed.density
+            );
+            assert_eq!(parsed.custom_color_rgb, None);
+        }
+
+        let hi: LiveMotionSettings =
+            serde_json::from_str(r#"{"density":99.0,"custom_color_rgb":112233}"#)
+                .expect("deserialize high float density");
+        assert!((hi.density - MAX_LIVE_MOTION_DENSITY).abs() < 1e-6);
+        assert_eq!(hi.custom_color_rgb, Some(112233));
+
+        let lo: LiveMotionSettings =
+            serde_json::from_str(r#"{"density":0.01}"#).expect("deserialize low float density");
+        assert!((lo.density - MIN_LIVE_MOTION_DENSITY).abs() < 1e-6);
+
+        let def = LiveMotionSettings::default();
+        assert!((def.density - DEFAULT_LIVE_MOTION_DENSITY).abs() < 1e-6);
+        assert!((clamp_live_motion_density(f32::NAN) - DEFAULT_LIVE_MOTION_DENSITY).abs() < 1e-6);
+        assert!(
+            (clamp_live_motion_density(f32::INFINITY) - DEFAULT_LIVE_MOTION_DENSITY).abs() < 1e-6
+        );
     }
 }

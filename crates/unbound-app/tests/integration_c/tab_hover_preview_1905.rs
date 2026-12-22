@@ -1440,6 +1440,7 @@ fn c1_c2_short_circuit_gate_trailing_capture_redraw_and_idle_purge() {
         has_gpu_resource_or_atlas_ops: false,
         has_pending_window_transition_or_splash: false,
         has_pending_render_capture: false,
+        has_active_live_motion: false,
     };
 
     // 1. 首帧建立基线后进入静态稳态：has_pending_post_frame_roi_capture_work 应为 false，允许短路。

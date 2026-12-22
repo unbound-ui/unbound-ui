@@ -226,6 +226,7 @@ fn scene_diff_identical_short_circuit_contract_and_runtime_verification() {
         has_gpu_resource_or_atlas_ops: false,
         has_pending_window_transition_or_splash: false,
         has_pending_render_capture: false,
+        has_active_live_motion: false,
     };
     assert!(should_short_circuit_identical_present(base));
     assert!(!should_short_circuit_identical_present(
@@ -285,6 +286,12 @@ fn scene_diff_identical_short_circuit_contract_and_runtime_verification() {
     assert!(!should_short_circuit_identical_present(
         PresentShortCircuitInput {
             has_pending_render_capture: true,
+            ..base
+        }
+    ));
+    assert!(!should_short_circuit_identical_present(
+        PresentShortCircuitInput {
+            has_active_live_motion: true,
             ..base
         }
     ));
@@ -427,6 +434,7 @@ fn animating_scene_diff_identical_short_circuit_avoids_busy_loop_and_preserves_m
         has_gpu_resource_or_atlas_ops: !report.atlas_uploads.is_empty(),
         has_pending_window_transition_or_splash: false,
         has_pending_render_capture: false,
+        has_active_live_motion: false,
     });
     assert!(short_circuit);
 

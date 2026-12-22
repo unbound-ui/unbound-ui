@@ -78,6 +78,21 @@ impl AppContext {
         }
     }
 
+    /// 只读解析当前生效的背景图片路径（支持 `BackgroundSource::FollowDesktop` 与 `Custom`）。
+    ///
+    /// - 当 `mode != BackgroundMode::Picture` 时返回 `None`；
+    /// - 当 `picture_source == BackgroundSource::FollowDesktop` 时调用
+    ///   [`unbound_platform::resolve_desktop_wallpaper_path`] 只读查询系统壁纸，失败平滑回退为 `None`，
+    ///   绝不修改或覆盖用户保存的 `picture_path`；
+    /// - 当 `picture_source == BackgroundSource::Custom` 时返回配置的 `picture_path`（仅非空时）。
+    #[must_use]
+    pub fn resolve_effective_background_picture_path(&self) -> Option<std::path::PathBuf> {
+        resolve_background_picture_path(
+            &self.background_settings,
+            unbound_platform::resolve_desktop_wallpaper_path,
+        )
+    }
+
     /// 显式覆写减弱动画开关（供无头测试与宿主运行期同步）。
     pub fn set_reduced_motion(&mut self, reduced_motion: bool) {
         self.motion_policy.reduced_motion = reduced_motion;
@@ -98,5 +113,116 @@ impl AppContext {
     #[must_use]
     pub fn is_scale_osd_animating(&self) -> bool {
         self.scale_osd.needs_animation()
+    }
+}
+
+/// 根据背景设置与只读壁纸解析器计算生效的背景图片路径（不修改任何字段）。
+pub fn resolve_background_picture_path<F>(
+    settings: &unbound_theme::BackgroundSettings,
+    desktop_resolver: F,
+) -> Option<std::path::PathBuf>
+where
+    F: FnOnce() -> Option<std::path::PathBuf>,
+{
+    if settings.mode != unbound_theme::BackgroundMode::Picture {
+        return None;
+    }
+    match settings.picture_source {
+        unbound_theme::BackgroundSource::FollowDesktop => desktop_resolver(),
+        unbound_theme::BackgroundSource::Custom => settings
+            .picture_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use unbound_theme::{BackgroundMode, BackgroundSettings, BackgroundSource};
+
+    #[test]
+    fn resolve_background_picture_path_handles_follow_desktop_and_custom() {
+        let mut bg = BackgroundSettings::default();
+        bg.mode = BackgroundMode::SolidColor;
+        assert_eq!(
+            resolve_background_picture_path(&bg, || Some(PathBuf::from("/sys/wp.jpg"))),
+            None
+        );
+
+        bg.mode = BackgroundMode::Picture;
+        bg.picture_source = BackgroundSource::Custom;
+        bg.picture_path = Some("/user/custom.png".to_owned());
+        assert_eq!(
+            resolve_background_picture_path(&bg, || Some(PathBuf::from("/sys/wp.jpg"))),
+            Some(PathBuf::from("/user/custom.png"))
+        );
+
+        // 切换到 FollowDesktop 后优先读取桌面壁纸，失败回退 None 且不覆盖用户 custom 路径。
+        bg.picture_source = BackgroundSource::FollowDesktop;
+        assert_eq!(
+            resolve_background_picture_path(&bg, || Some(PathBuf::from("/sys/wp.jpg"))),
+            Some(PathBuf::from("/sys/wp.jpg"))
+        );
+        assert_eq!(resolve_background_picture_path(&bg, || None), None);
+        assert_eq!(bg.picture_path.as_deref(), Some("/user/custom.png"));
+    }
+
+    #[test]
+    fn live_motion_active_gate_respects_all_power_saving_conditions() {
+        use crate::core_types::is_live_motion_actively_rendering;
+
+        assert!(is_live_motion_actively_rendering(
+            BackgroundMode::LiveMotion,
+            false,
+            true,
+            false,
+            true,
+        ));
+        assert!(!is_live_motion_actively_rendering(
+            BackgroundMode::SolidColor,
+            false,
+            true,
+            false,
+            true,
+        ));
+        assert!(!is_live_motion_actively_rendering(
+            BackgroundMode::Picture,
+            false,
+            true,
+            false,
+            true,
+        ));
+        assert!(!is_live_motion_actively_rendering(
+            BackgroundMode::LiveMotion,
+            true,
+            true,
+            false,
+            true,
+        ));
+        assert!(!is_live_motion_actively_rendering(
+            BackgroundMode::LiveMotion,
+            false,
+            false,
+            false,
+            true,
+        ));
+        assert!(!is_live_motion_actively_rendering(
+            BackgroundMode::LiveMotion,
+            false,
+            true,
+            true,
+            true,
+        ));
+        assert!(!is_live_motion_actively_rendering(
+            BackgroundMode::LiveMotion,
+            false,
+            true,
+            false,
+            false,
+        ));
     }
 }

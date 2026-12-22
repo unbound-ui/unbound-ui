@@ -5187,6 +5187,14 @@ impl<A: Application> WindowedRunner<A> {
         if state.take_surface_exposed() {
             self.frame_dropped = true;
         }
+        let lm_policy_pre = self.runtime.ctx.motion_policy();
+        let has_active_live_motion = crate::core_types::is_live_motion_actively_rendering(
+            self.runtime.ctx.background_settings().mode,
+            lm_policy_pre.reduced_motion,
+            lm_policy_pre.effective_enabled(unbound_anim::MotionCategory::Decorative),
+            state.minimized,
+            self.residency.is_visible() && !self.was_suspended,
+        );
         let short_circuit_present =
             crate::should_short_circuit_identical_present(crate::PresentShortCircuitInput {
                 diff_identical: matches!(report.diff, unbound_widgets::diff::SceneDiff::Identical),
@@ -5205,6 +5213,7 @@ impl<A: Application> WindowedRunner<A> {
                     || self.splash_is_showing(),
                 has_pending_render_capture: self.runtime.render_captures().is_armed()
                     || self.runtime.has_pending_post_frame_roi_capture_work(),
+                has_active_live_motion,
             });
         if !short_circuit_present && let Some(renderer) = &mut self.renderer {
             if let Some(swapchain) = &mut self.swapchain {

@@ -34,10 +34,10 @@ layout(push_constant) uniform LiveMotionPushConstants {
     float scrim;
     // 预设编号 (0..=9)。
     uint preset_id;
-    // 画面密度档位 (0=Simple, 1=Medium, 2=Dense, 3=UltraDense)。
-    uint density_level;
-    // 色调模式 (0=MutedAccent, 1=EditorialDual, 2=SwissMono)。
-    uint color_tone;
+    // 连续画面密度倍率 (0.4..=3.0)。
+    float density;
+    // 保留字段（固定为 0，保持 48 字节对齐）。
+    uint reserved;
     // 主题强调色（归一化 sRGB r, g, b）。
     float accent_r;
     float accent_g;
@@ -54,10 +54,6 @@ const uint FLAG_3D = 1u << 1u;
 const uint FLAG_ROTATE_3D = 1u << 2u;
 const uint FLAG_SYNC_ACCENT = 1u << 3u;
 const uint FLAG_HIGH_CONTRAST = 1u << 4u;
-
-const uint TONE_MUTED_ACCENT = 0u;
-const uint TONE_EDITORIAL_DUAL = 1u;
-const uint TONE_SWISS_MONO = 2u;
 
 vec3 srgb_to_linear(vec3 c) {
     vec3 lo = c / 12.92;
@@ -91,15 +87,12 @@ float sd_segment(vec2 p, vec2 a, vec2 b) {
     return length(pa - ba * h);
 }
 
-float density_factor(uint level) {
-    if (level == 0u) return 0.55;
-    if (level == 1u) return 0.78;
-    if (level == 3u) return 1.38;
-    return 1.0;
+float density_factor(float raw_density) {
+    return clamp(raw_density, 0.4, 3.0);
 }
 
 // ---------------------------------------------------------------------------
-// 调色板解析（低饱和高级感：MutedAccent / EditorialDual / SwissMono）
+// 调色板解析（固定克制低饱和强调色逻辑，支持主题强调色或自定义颜色覆盖）
 // ---------------------------------------------------------------------------
 struct Palette {
     vec3 base_start;
@@ -123,8 +116,6 @@ Palette resolve_palette(bool is_dark, bool is_hc, bool sync_accent, vec3 accent_
     }
 
     float sync = sync_accent ? 1.0 : 0.0;
-    vec3 champagne = vec3(0.831, 0.714, 0.525);
-    vec3 warm_ink = vec3(0.541, 0.431, 0.290);
 
     vec3 dark_a = vec3(0.071, 0.078, 0.102);
     vec3 dark_b = vec3(0.110, 0.125, 0.165);
@@ -134,37 +125,18 @@ Palette resolve_palette(bool is_dark, bool is_hc, bool sync_accent, vec3 accent_
     vec3 base_a = is_dark ? dark_a : light_a;
     vec3 base_b = is_dark ? dark_b : light_b;
 
-    if (pc.color_tone == TONE_EDITORIAL_DUAL) {
-        pal.base_start = mix(base_a, vec3(0.47, 0.49, 0.54), 0.06);
-        pal.base_end = mix(base_b, vec3(0.56, 0.50, 0.43), 0.08);
-        pal.primary = is_dark
-            ? mix(vec3(0.604, 0.643, 0.714), accent_srgb, 0.18 * sync)
-            : mix(vec3(0.361, 0.400, 0.463), accent_srgb, 0.16 * sync);
-        pal.secondary = is_dark ? champagne : warm_ink;
-        pal.highlight = is_dark ? mix(champagne, vec3(0.96), 0.25) : mix(warm_ink, vec3(0.15), 0.20);
-        pal.ink_strength = is_dark ? 0.80 : 0.62;
-    } else if (pc.color_tone == TONE_SWISS_MONO) {
-        pal.base_start = is_dark ? vec3(0.063, 0.063, 0.071) : vec3(0.973, 0.973, 0.973);
-        pal.base_end = is_dark ? vec3(0.133, 0.133, 0.149) : vec3(0.894, 0.894, 0.910);
-        pal.primary = is_dark ? vec3(0.839, 0.839, 0.863) : vec3(0.220, 0.220, 0.243);
-        pal.secondary = is_dark ? vec3(0.541, 0.541, 0.580) : vec3(0.478, 0.478, 0.510);
-        pal.highlight = is_dark ? vec3(0.94) : vec3(0.12);
-        pal.ink_strength = is_dark ? 0.76 : 0.60;
-    } else {
-        // MutedAccent（默认）。
-        pal.base_start = mix(base_a, accent_srgb, 0.08 * sync);
-        pal.base_end = mix(base_b, accent_srgb, 0.14 * sync);
-        pal.primary = is_dark
-            ? mix(vec3(0.533, 0.635, 0.800), accent_srgb, 0.48 * sync)
-            : mix(vec3(0.267, 0.337, 0.447), accent_srgb, 0.45 * sync);
-        pal.secondary = is_dark
-            ? mix(vec3(0.424, 0.494, 0.620), accent_srgb, 0.32 * sync)
-            : mix(vec3(0.439, 0.502, 0.596), accent_srgb, 0.30 * sync);
-        pal.highlight = is_dark
-            ? mix(pal.primary, vec3(0.92, 0.95, 1.0), 0.38)
-            : mix(pal.primary, vec3(0.12, 0.18, 0.28), 0.22);
-        pal.ink_strength = is_dark ? 0.82 : 0.65;
-    }
+    pal.base_start = mix(base_a, accent_srgb, 0.08 * sync);
+    pal.base_end = mix(base_b, accent_srgb, 0.14 * sync);
+    pal.primary = is_dark
+        ? mix(vec3(0.533, 0.635, 0.800), accent_srgb, 0.48 * sync)
+        : mix(vec3(0.267, 0.337, 0.447), accent_srgb, 0.45 * sync);
+    pal.secondary = is_dark
+        ? mix(vec3(0.424, 0.494, 0.620), accent_srgb, 0.32 * sync)
+        : mix(vec3(0.439, 0.502, 0.596), accent_srgb, 0.30 * sync);
+    pal.highlight = is_dark
+        ? mix(pal.primary, vec3(0.92, 0.95, 1.0), 0.38)
+        : mix(pal.primary, vec3(0.12, 0.18, 0.28), 0.22);
+    pal.ink_strength = is_dark ? 0.82 : 0.65;
     return pal;
 }
 
@@ -186,7 +158,7 @@ vec3 render_vector_field(vec2 p, float aspect, float t, float d_scale, bool is_3
         fade = smoothstep(0.35, 0.95, z_plane) * smoothstep(2.6, 1.15, z_plane);
     }
 
-    float grid_freq = 16.0 * d_scale;
+    float grid_freq = 18.0 * d_scale;
     vec2 uv = sp * grid_freq;
     vec2 cell_id = floor(uv);
     vec2 f = fract(uv) - 0.5;
@@ -206,15 +178,15 @@ vec3 render_vector_field(vec2 p, float aspect, float t, float d_scale, bool is_3
     float energy = clamp(e1 * 0.75 + e2 * 0.70 + 0.25 * (0.5 + 0.5 * sin(length(flow) * 2.0 - t * 0.8)), 0.0, 1.0);
 
     vec2 dir = vec2(cos(angle), sin(angle));
-    float needle_len = mix(0.20, 0.42, energy);
+    float needle_len = mix(0.18, 0.36, energy);
     float d_line = sd_segment(f, -dir * needle_len * 0.45, dir * needle_len * 0.55);
     float aa = max(fwidth(d_line), 0.012);
-    float line_w = mix(0.022, 0.036, energy);
+    float line_w = mix(0.018, 0.030, energy);
     float needle = 1.0 - smoothstep(line_w - aa, line_w + aa, d_line);
 
     // 针尖微亮点。
     float tip_d = length(f - dir * needle_len * 0.55);
-    float tip = 1.0 - smoothstep(0.045 - aa, 0.045 + aa, tip_d);
+    float tip = 1.0 - smoothstep(0.036 - aa, 0.036 + aa, tip_d);
 
     vec3 col = mix(pal.secondary, pal.primary, energy);
     float alpha = (needle * mix(0.28, 0.88, energy) + tip * energy * 0.45) * fade * pal.ink_strength;
@@ -241,10 +213,10 @@ vec3 render_neural_topology(vec2 p, float t, float d_scale, bool is_3d, bool rot
         fade = smoothstep(0.45, 0.95, z_tilt);
     }
 
-    float scale = 5.2 * d_scale;
+    float scale = 10.0 * d_scale;
     vec2 uv = sp * scale;
     vec2 id = floor(uv);
-    float aa = max(fwidth(uv.x), 0.015);
+    float aa = max(fwidth(uv.x), 0.014);
 
     vec2 center_node = neural_node(id, t);
     float min_node_d = 10.0;
@@ -264,7 +236,7 @@ vec3 render_neural_topology(vec2 p, float t, float d_scale, bool is_3d, bool rot
             if (dist_pair < 1.38) {
                 float d_seg = sd_segment(uv, center_node, npos);
                 float weight = smoothstep(1.38, 0.65, dist_pair);
-                float edge = (1.0 - smoothstep(0.014 - aa, 0.014 + aa, d_seg)) * weight;
+                float edge = (1.0 - smoothstep(0.009 - aa, 0.009 + aa, d_seg)) * weight;
                 edge_acc = max(edge_acc, edge * 0.55);
 
                 // 沿边行进的推理脉冲波。
@@ -277,8 +249,8 @@ vec3 render_neural_topology(vec2 p, float t, float d_scale, bool is_3d, bool rot
         }
     }
 
-    float node_core = 1.0 - smoothstep(0.048 - aa, 0.048 + aa, min_node_d);
-    float node_halo = exp(-min_node_d * 8.5) * 0.35;
+    float node_core = 1.0 - smoothstep(0.032 - aa, 0.032 + aa, min_node_d);
+    float node_halo = exp(-min_node_d * 11.5) * 0.28;
 
     vec3 col = pal.secondary * edge_acc
              + pal.primary * (node_core * 0.85 + node_halo)
@@ -330,7 +302,7 @@ vec3 render_latent_manifold(vec2 p, float t, float d_scale, bool is_3d, bool rot
             float rnd = hash21(gid + l * 13.7);
             vec2 jitter = (hash22(gid + 5.1) - 0.5) * 0.42;
             float pd = length(gf - jitter);
-            float dot_r = mix(0.08, 0.16, rnd);
+            float dot_r = mix(0.048, 0.105, rnd);
             float depth_w = mix(0.32, 0.95, 0.5 + 0.5 * (z / r_layer));
             float breathe = 0.72 + 0.28 * sin(t * 1.1 + rnd * TAU);
             float pt = (1.0 - smoothstep(dot_r - 0.06, dot_r + 0.06, pd)) * depth_w * breathe;
@@ -359,7 +331,7 @@ vec3 render_attention_matrix(vec2 p, float t, float d_scale, bool is_3d, bool ro
         fade = smoothstep(0.42, 0.92, z_tilt);
     }
 
-    float freq = 14.0 * d_scale;
+    float freq = 15.0 * d_scale;
     vec2 uv = sp * freq;
     vec2 id = floor(uv);
     vec2 f = fract(uv) - 0.5;
@@ -373,8 +345,8 @@ vec3 render_attention_matrix(vec2 p, float t, float d_scale, bool is_3d, bool ro
     float weight = clamp(pulse * 0.85 + 0.18 * sin(t * 0.8 + rnd * TAU) * 0.5 + 0.18, 0.0, 1.0);
 
     // 精密微十字准星。
-    float arm = mix(0.11, 0.24, weight);
-    float thick = mix(0.016, 0.028, weight);
+    float arm = mix(0.09, 0.21, weight);
+    float thick = mix(0.013, 0.024, weight);
     float hx = (1.0 - smoothstep(thick - aa, thick + aa, abs(f.y)))
              * (1.0 - smoothstep(arm - aa, arm + aa, abs(f.x)));
     float hy = (1.0 - smoothstep(thick - aa, thick + aa, abs(f.x)))
@@ -405,7 +377,7 @@ vec3 render_dot_matrix(vec2 p, float t, float d_scale, bool is_3d, bool rot_3d, 
         fade = smoothstep(0.32, 0.88, z_plane) * smoothstep(2.5, 1.15, z_plane);
     }
 
-    float freq = 22.0 * d_scale;
+    float freq = 24.0 * d_scale;
     vec2 uv = sp * freq;
     vec2 id = floor(uv);
     vec2 f = fract(uv) - 0.5;
@@ -419,7 +391,7 @@ vec3 render_dot_matrix(vec2 p, float t, float d_scale, bool is_3d, bool rot_3d, 
 
     float d = length(f);
     float aa = max(fwidth(d), 0.015);
-    float dot_r = mix(0.055, 0.155, wave);
+    float dot_r = mix(0.042, 0.125, wave);
     float dot_m = 1.0 - smoothstep(dot_r - aa, dot_r + aa, d);
 
     vec3 col = mix(pal.secondary, pal.primary, wave) * dot_m * mix(0.24, 0.90, wave);
@@ -449,7 +421,7 @@ vec3 render_topo_contours(vec2 p, float t, float d_scale, bool is_3d, bool rot_3
     }
 
     float h = topo_height(sp, t);
-    float bands = 9.0 * d_scale;
+    float bands = 10.0 * d_scale;
     float v = h * bands;
     float dist_to_line = abs(fract(v - 0.5) - 0.5);
     float fw = max(fwidth(v), 0.008);
@@ -471,16 +443,22 @@ vec3 render_topo_contours(vec2 p, float t, float d_scale, bool is_3d, bool rot_3
 // 7. fluid_mesh（流体色域：多节点低饱和有机色域融合，纯 2D）
 // ---------------------------------------------------------------------------
 vec3 render_fluid_mesh(vec2 p, float t, float d_scale, Palette pal) {
+    float freq = mix(0.82, 1.85, clamp((d_scale - 0.4) / 2.6, 0.0, 1.0));
+    vec2 fp = p * freq + vec2(
+        sin(p.y * (1.8 + 0.9 * d_scale) + t * 0.21),
+        cos(p.x * (1.6 + 0.8 * d_scale) - t * 0.17)
+    ) * (0.04 + 0.03 * d_scale);
+
     vec2 c1 = vec2(sin(t * 0.23) * 0.45, cos(t * 0.19) * 0.32);
     vec2 c2 = vec2(cos(t * 0.17) * 0.48, sin(t * 0.29) * 0.28);
     vec2 c3 = vec2(sin(t * 0.31 + 1.8) * 0.36, -cos(t * 0.21 + 0.7) * 0.34);
     vec2 c4 = vec2(-cos(t * 0.15 + 2.3) * 0.52, sin(t * 0.22 + 1.4) * 0.24);
 
-    float falloff = mix(1.8, 2.8, clamp(d_scale - 0.4, 0.0, 1.0));
-    float b1 = exp(-dot(p - c1, p - c1) * falloff);
-    float b2 = exp(-dot(p - c2, p - c2) * falloff * 1.12);
-    float b3 = exp(-dot(p - c3, p - c3) * falloff * 0.95);
-    float b4 = exp(-dot(p - c4, p - c4) * falloff * 1.25);
+    float falloff = mix(1.6, 3.8, clamp((d_scale - 0.4) / 2.6, 0.0, 1.0));
+    float b1 = exp(-dot(fp - c1, fp - c1) * falloff);
+    float b2 = exp(-dot(fp - c2, fp - c2) * falloff * 1.12);
+    float b3 = exp(-dot(fp - c3, fp - c3) * falloff * 0.95);
+    float b4 = exp(-dot(fp - c4, fp - c4) * falloff * 1.25);
 
     vec3 col = pal.primary * (b1 * 0.52 + b3 * 0.38)
              + pal.secondary * (b2 * 0.48 + b4 * 0.35)
@@ -493,20 +471,20 @@ vec3 render_fluid_mesh(vec2 p, float t, float d_scale, Palette pal) {
 // ---------------------------------------------------------------------------
 vec3 render_silk_ribbons(vec2 p, float t, float d_scale, Palette pal) {
     vec3 acc = vec3(0.0);
-    int layers = (pc.density_level == 0u) ? 4 : ((pc.density_level == 1u) ? 5 : ((pc.density_level == 3u) ? 9 : 7));
-    for (int i = 0; i < 9; ++i) {
+    int layers = clamp(int(round(6.0 * d_scale)), 3, 18);
+    for (int i = 0; i < 18; ++i) {
         if (i >= layers) break;
         float fi = float(i);
         float k = fi / max(float(layers - 1), 1.0);
-        float base_y = mix(-0.36, 0.36, k);
-        float wave = sin(p.x * (2.4 + 0.35 * fi) + t * (0.28 + 0.04 * fi) + fi * 1.1) * (0.11 + 0.025 * sin(fi))
-                   + cos(p.x * (1.3 - 0.1 * fi) - t * 0.19 + fi * 0.7) * 0.05;
+        float base_y = mix(-0.38, 0.38, k);
+        float wave = sin(p.x * (2.4 + 0.30 * fi) + t * (0.28 + 0.03 * fi) + fi * 1.1) * (0.10 + 0.022 * sin(fi))
+                   + cos(p.x * (1.3 - 0.06 * fi) - t * 0.19 + fi * 0.7) * 0.045;
         float dist = p.y - (base_y + wave);
-        float band = smoothstep(0.22, -0.02, abs(dist)) * 0.14;
+        float band = smoothstep(0.20, -0.02, abs(dist)) * (0.95 / max(float(layers), 4.0));
         float aa = max(fwidth(dist), 0.0025);
-        float edge = 1.0 - smoothstep(0.002, 0.002 + aa * 1.4, abs(dist));
+        float edge = 1.0 - smoothstep(0.0018, 0.0018 + aa * 1.35, abs(dist));
         vec3 c = mix(pal.secondary, pal.primary, k);
-        acc += c * band + mix(c, pal.highlight, 0.45) * edge * 0.55;
+        acc += c * band + mix(c, pal.highlight, 0.45) * edge * 0.48;
     }
     return acc * pal.ink_strength;
 }
@@ -516,7 +494,7 @@ vec3 render_silk_ribbons(vec2 p, float t, float d_scale, Palette pal) {
 // ---------------------------------------------------------------------------
 vec3 render_prism_facets(vec2 p, float t, float d_scale, Palette pal) {
     vec2 rp = rot2(0.46) * p;
-    float bands = 6.0 * d_scale;
+    float bands = 7.0 * d_scale;
     float x = rp.x * bands + sin(rp.y * 1.8 + t * 0.22) * 0.25;
     float cell = fract(x);
     float facet_id = floor(x);
@@ -543,7 +521,7 @@ vec3 render_ambient_drift(vec2 p, float t, float d_scale, bool is_3d, bool rot_3
     for (int l = 0; l < 4; ++l) {
         if (l >= layers) break;
         float fl = float(l);
-        float scale = (3.8 + fl * 2.6) * d_scale;
+        float scale = (5.2 + fl * 3.4) * d_scale;
         vec2 drift = vec2(t * (0.04 + fl * 0.025), -t * (0.025 + fl * 0.018));
         vec2 sp = p;
         if (is_3d && rot_3d) {
@@ -555,8 +533,8 @@ vec3 render_ambient_drift(vec2 p, float t, float d_scale, bool is_3d, bool rot_3
         vec2 r = hash22(id + fl * 19.1);
         vec2 pos = (r - 0.5) * 0.62 + 0.08 * sin(t * (0.5 + r.x) + r * TAU);
         float d = length(f - pos);
-        float rad = mix(0.045, 0.12, 1.0 - fl / 3.5);
-        float bokeh = smoothstep(rad + 0.08, rad * 0.35, d);
+        float rad = mix(0.032, 0.088, 1.0 - fl / 3.5);
+        float bokeh = smoothstep(rad + 0.065, rad * 0.32, d);
         float twinkle = 0.55 + 0.45 * sin(t * (0.9 + r.y * 1.4) + r.x * TAU);
         float layer_w = mix(0.32, 0.80, fl / 3.0);
         acc += mix(pal.secondary, pal.primary, r.x) * bokeh * twinkle * layer_w * 0.46;
@@ -589,7 +567,7 @@ void main() {
     float grad_t = clamp(v_uv.x * 0.42 + v_uv.y * 0.58, 0.0, 1.0);
     vec3 base_srgb = mix(pal.base_start, pal.base_end, grad_t);
 
-    float d_scale = density_factor(pc.density_level);
+    float d_scale = density_factor(pc.density);
     float t = pc.phase;
 
     // 调度全部 10 款预设。
