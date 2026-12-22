@@ -158,8 +158,6 @@ use crate::video::VideoSurfaceOp;
 use crate::window_content_overlay::WindowContentOverlayState;
 use accesskit::Role;
 use crossbeam_channel::Receiver;
-#[cfg(windows)]
-pub(crate) use helpers::query_win32_monitor_id;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 use std::any::Any;
