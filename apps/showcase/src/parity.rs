@@ -298,8 +298,9 @@ impl ParitySession {
     pub fn new(initial_width: u32, initial_height: u32) -> Result<Self, String> {
         let width = initial_width.max(64);
         let height = initial_height.max(64);
-        let gpu =
-            create_headless_gpu(64 << 20, 4 << 20).map_err(|error| error.diagnostic_report())?;
+        let default_cfg = unbound_gpu::GpuConfig::default();
+        let gpu = create_headless_gpu(default_cfg.pool_capacity, default_cfg.ring_capacity)
+            .map_err(|error| error.diagnostic_report())?;
         let mut renderer =
             Renderer::new(gpu, width, height).map_err(|error| error.diagnostic_report())?;
         let atlases =

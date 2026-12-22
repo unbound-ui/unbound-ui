@@ -59,7 +59,8 @@ fn make_rect(x: f32, y: f32, w: f32, h: f32, color: [u8; 4], z: u16) -> GpuPrimi
 #[test]
 fn default_gpu_config_uses_lightweight_pool_and_neutral_cache_path() {
     let cfg = GpuConfig::default();
-    assert_eq!(cfg.pool_capacity, 8 << 20);
+    assert_eq!(cfg.pool_capacity, 2 << 20);
+    assert_eq!(cfg.ring_capacity, 1 << 20);
     assert!(cfg.pipeline_cache_path.is_none());
 
     let default_path = default_pipeline_cache_path().expect("default cache path");

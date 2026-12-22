@@ -21,8 +21,8 @@ pub const DEFAULT_SHRINK_DIVISOR: u64 = 4;
 /// 默认触发弹性缩容所需的连续低水位或空闲帧数（120 帧）。
 pub const DEFAULT_SHRINK_AFTER_FRAMES: u64 = 120;
 
-/// 默认常驻 Staging 最小保底容量（2 MiB）。
-pub const DEFAULT_MIN_RESIDENT_BYTES: u64 = 2 << 20;
+/// 默认常驻 Staging 最小保底容量（256 KiB）。
+pub const DEFAULT_MIN_RESIDENT_BYTES: u64 = 256 << 10;
 
 /// 持久化 Staging 缓冲区弹性缩容与一次性大包直通策略配置。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -371,5 +371,27 @@ mod tests {
         // 主动裁剪同样返回 Some(0) 表示释放槽位。
         assert_eq!(tracker.force_trim_target(4 << 20), Some(0));
         assert_eq!(tracker.force_trim_target(0), None);
+    }
+
+    #[test]
+    fn default_min_resident_is_256_kib_and_shrinks_idle_capacity_to_floor() {
+        assert_eq!(DEFAULT_MIN_RESIDENT_BYTES, 256 << 10);
+        let default_policy = StagingShrinkPolicy::default();
+        assert_eq!(default_policy.min_resident_bytes, 256 << 10);
+
+        let mut tracker = AdaptiveStagingTracker::new(default_policy);
+        let mut cap = 2 << 20;
+        let expected_steps = [1 << 20, 512 << 10, 256 << 10];
+        for expected in expected_steps {
+            for _ in 0..(DEFAULT_SHRINK_AFTER_FRAMES - 1) {
+                assert_eq!(tracker.record_idle_frame(cap), None);
+            }
+            assert_eq!(tracker.record_idle_frame(cap), Some(expected));
+            cap = expected;
+        }
+        // 已降至默认 256 KiB 保底水位后不再继续缩容。
+        for _ in 0..DEFAULT_SHRINK_AFTER_FRAMES {
+            assert_eq!(tracker.record_idle_frame(cap), None);
+        }
     }
 }
