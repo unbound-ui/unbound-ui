@@ -79,3 +79,8 @@ $$C_{\text{out}} = (1 - s)\,C_{\text{surface}} + s\,C_{\text{backdrop}}$$
 
 - `crates/unbound-backdrop` 穷举测试与 `crates/unbound-app` 外观账本 / 控制器单测同步覆盖 `strength ∈ {0.0, 0.25, 0.5, 1.0, NaN, -0.5, 1.5}` 的双路径同构、通道保留与 Diff 去重断言；
 - 术语表 `GLOSSARY.md` 新增「后景强度（Backdrop Strength）」词条，明确区分于 ADR-0004 磨砂锚点、ADR-0085 `SurfaceStyle` 与 ADR-0091 `BackgroundSettings::blur_strength`。
+
+## 后续修订注记（#2726：应用内亚克力金字塔 4 B/px 与半分辨率起跳协同）
+
+- 本 ADR 约束的窗口级后景强度（`backdrop_strength`）通过硬件清屏 `clear_alpha` 与自绘不透明度实现，不依赖离屏模糊金字塔格式，因此 `unbound-gpu` 将 Dual-Kawase 应用内亚克力金字塔由 `RGBA16F`（8 B/px）降档为 4 B/px（优先 `B10G11R11_UFLOAT_PACK32`，不支持或软光栅环境回退 `R8G8B8A8_UNORM`）并从半分辨率 L0 起跳（`1024×1024` 5 级理论分配 `~1.33 MiB <= 3.5 MiB`，保留 `DEFAULT_BLUR_IDLE_RECLAIM_FRAMES = 120` 空闲回收）不会破坏双路径预乘同构公式。
+- **精度与色带取舍**：低频大半径背景模糊经双线性放大后无明显细节损失；`B10G11R11_UFLOAT_PACK32` 无 Alpha 通道且为无符号浮点，而 `R8G8B8A8_UNORM` 回退保留 Alpha 并借助 `backdrop.frag` 微噪点抑制深色渐变的 8-bit 色带。在透明 DWM `clear_alpha < 0.999` 路径下，须确保采样坐标（半分辨率）及无 Alpha 格式的覆盖度处理与 `backdrop.frag` 保持一致。

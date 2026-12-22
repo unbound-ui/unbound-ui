@@ -46,3 +46,12 @@
 
 - **`MAX_BACKDROP_TIERS = 4` 超限高层安全降级替代错位合批**：当同帧去重正值 `split_z` 数量超过 `MAX_BACKDROP_TIERS = 4` 时，`SceneCollector::enforce_backdrop_tier_budget` 与 `collect_backdrops_for_theme` / `plan_tier_backdrop_pyramids` / `backdrop_overlay_split_tiers` 严禁将第 5+ 层 `BackdropRequest` 合并进低层 `tiers[3]` 提前合成；改为剔除超限高层 `BackdropRequest` 并将对应 `SurfaceChrome` 主底板自动降级为不透明实底（`Token::ACRYLIC_FALLBACK`、`opacity = 1.0`），同步刷新 `OverlaySurfaceAuditRecord` 以保持零幽灵透明底板与零错位遮挡。
 - **审计与离屏像素守卫**：`OverlayStackAudit` 新增 `BackdropSplitAlignment` 不变量（校验去重正值 `split_z <= MAX_BACKDROP_TIERS` 且与所属主底板 `z` 严格一致），并在 `OffscreenTestHarness` 中以 5 层并发亚克力浮层复合场景做 L3 离屏 Vulkan 背景像素回归断言。
+
+## 后续修订注记（#2726：4 B/px 降档与半分辨率起跳）
+
+- **像素格式由 `RGBA16F`（8 B/px）降档为 4 B/px**：桌面 Mica / Acrylic 大半径低频模糊无 HDR 负值与超高光硬需求，改用 `B10G11R11_UFLOAT_PACK32` 作为首选 4 B/px 格式；在不支持 `STORAGE_IMAGE | SAMPLED_IMAGE_FILTER_LINEAR` 或软光栅化（如 Lavapipe）的设备上自动回退 `R8G8B8A8_UNORM`，保障无头与软光栅测试零回归。
+- **金字塔 L0 从半分辨率起跳并接入子分配器**：取消全分辨率 `full` 中间纹理，L0 直接为 `width/2 × height/2`（仍保留 256px 桶对齐与 `DEFAULT_BLUR_IDLE_RECLAIM_FRAMES = 120` 延迟回收），纹理内存经 `#2725` 轻量块式子分配器分配。以 `1024×1024`（5 级）为例，金字塔理论分配字节由 `~10.66 MiB` 压降至 **`1,396,736 B`（`~1.33 MiB`）**，远低于 `3.5 MiB` 预算门禁。
+- **精度与色带取舍**：
+  - `B10G11R11_UFLOAT_PACK32` 保留 10/11 位浮点动态范围（R/G 5 位尾数、B 4 位尾数，无符号无 Alpha 通道），可避免 `> 1.0` 亮度截断与明显暗部色带；若在透明后景场景下需要保留 Alpha 通道，则须通过着色器侧或 `R8G8B8A8_UNORM` 路径补齐。
+  - `R8G8B8A8_UNORM` 回退路径完整保留 8-bit Alpha，但在深色平滑渐变上存在轻微 8-bit 色带风险，继续依赖 `backdrop.frag` 的 Interleaved Gradient Noise 程序化微噪点（典型强度 `0.015..=0.025`）缓解。
+  - 半分辨率起跳配合双线性放大对大半径模糊视觉影响可忽略，后续需同步将 `backdrop.frag` 采样坐标与 `r11f_g11f_b10f` 计算着色器存储格式对齐。

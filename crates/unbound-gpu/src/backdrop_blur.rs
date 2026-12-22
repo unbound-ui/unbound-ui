@@ -8,10 +8,11 @@ use ash::vk;
 use crate::bc7_atlas::Bc7AtlasManager;
 use crate::data::{BackdropCompositePush, BlurPush, PassLayer, SrgbPremulResolvePush};
 use crate::deferred_destroy::DeferredDestroyQueue;
-use crate::device::{Gpu, GpuError};
+use crate::device::{Gpu, GpuError, MemoryKind};
 use crate::external_texture::ExternalTextureManager;
 use crate::frame::{FrameStats, RenderTarget, image_barrier};
 use crate::pipeline::Pipelines;
+use crate::suballocator::SubAllocation;
 use crate::texture_blur::{KawasePassKind, TextureBlurPlan, TextureBlurSourceKey};
 use crate::video::VideoSurfaceManager;
 
@@ -26,6 +27,75 @@ const BLUR_BUCKET_PX: u32 = 256;
 
 /// 模糊池与离屏中转颜色附件在连续空闲达到该帧数后自动触发延迟回收（约 2 秒 @ 60fps）。
 pub(crate) const DEFAULT_BLUR_IDLE_RECLAIM_FRAMES: u32 = 120;
+
+/// 背景模糊 Dual-Kawase 金字塔每像素目标字节数（4 B/px：`B10G11R11_UFLOAT_PACK32` 或 `R8G8B8A8_UNORM`）。
+pub(crate) const BACKDROP_BLUR_BYTES_PER_PIXEL: u64 = 4;
+
+/// 选择背景模糊 Dual-Kawase 金字塔的 4 B/px 像素格式：
+///
+/// 硬件设备且同时支持 `STORAGE_IMAGE` 与 `SAMPLED_IMAGE_FILTER_LINEAR` 时优先使用
+/// `B10G11R11_UFLOAT_PACK32`；在不支持上述特性或软光栅化（如 Lavapipe）设备上自动回退至
+/// `R8G8B8A8_UNORM`，确保无头与软光栅测试零回归。
+#[must_use]
+pub(crate) fn select_backdrop_blur_format(
+    is_software_rasterizer: bool,
+    b10g11r11_optimal_features: vk::FormatFeatureFlags,
+) -> vk::Format {
+    let supports_storage =
+        b10g11r11_optimal_features.contains(vk::FormatFeatureFlags::STORAGE_IMAGE);
+    let supports_linear_filter =
+        b10g11r11_optimal_features.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR);
+    if !is_software_rasterizer && supports_storage && supports_linear_filter {
+        vk::Format::B10G11R11_UFLOAT_PACK32
+    } else {
+        vk::Format::R8G8B8A8_UNORM
+    }
+}
+
+/// 按物理设备能力选择当前设备使用的 4 B/px 背景模糊金字塔格式。
+#[must_use]
+fn select_backdrop_blur_format_for_gpu(gpu: &Gpu) -> vk::Format {
+    // SAFETY: `gpu.physical` 为已初始化的物理设备句柄，只读查询格式特性。
+    let props = unsafe {
+        gpu.instance.get_physical_device_format_properties(
+            gpu.physical,
+            vk::Format::B10G11R11_UFLOAT_PACK32,
+        )
+    };
+    select_backdrop_blur_format(gpu.is_software_rasterizer(), props.optimal_tiling_features)
+}
+
+/// 计算从半分辨率 L0 起跳的 256px 桶对齐 Dual-Kawase 金字塔各级分配尺寸。
+#[must_use]
+pub(crate) fn backdrop_blur_pyramid_level_dimensions(
+    width: u32,
+    height: u32,
+    levels: usize,
+) -> Vec<(u32, u32)> {
+    let alloc_full_w = blur_bucket_dim(width);
+    let alloc_full_h = blur_bucket_dim(height);
+    let mut dims = Vec::with_capacity(levels);
+    for lvl in 0..levels {
+        let shift = (lvl + 1) as u32;
+        dims.push(((alloc_full_w >> shift).max(1), (alloc_full_h >> shift).max(1)));
+    }
+    dims
+}
+
+/// 估算给定渲染目标尺寸、金字塔级数与每像素字节数下的半分辨率起跳金字塔总分配字节数。
+#[must_use]
+pub(crate) fn backdrop_blur_pyramid_bytes(
+    width: u32,
+    height: u32,
+    levels: usize,
+    bytes_per_pixel: u64,
+) -> u64 {
+    backdrop_blur_pyramid_level_dimensions(width, height, levels)
+        .into_iter()
+        .fold(0u64, |acc, (w, h)| {
+            acc.saturating_add(u64::from(w).saturating_mul(u64::from(h)).saturating_mul(bytes_per_pixel))
+        })
+}
 
 /// 按目标物理高斯标准差 `radius` 与渲染目标尺寸，解析推导无混叠单轮 Dual-Kawase
 /// 金字塔级数与每级纹素偏移倍率（`0.5..=1.75`）。
@@ -398,13 +468,95 @@ fn blur_uv_rect(logical: (u32, u32), alloc: (u32, u32)) -> [f32; 4] {
     [0.0, 0.0, w, h]
 }
 
+/// 经轻量块式显存子分配器创建背景模糊池离屏图像及其视图。
+///
+/// # Errors
+/// 当无匹配设备本地内存类型、子分配失败或驱动拒绝创建图像/视图时返回 [`GpuError`]。
+fn create_suballocated_blur_image(
+    gpu: &Gpu,
+    width: u32,
+    height: u32,
+    vk_format: vk::Format,
+    usage: vk::ImageUsageFlags,
+) -> Result<(vk::Image, SubAllocation<vk::DeviceMemory>, vk::ImageView, u64), GpuError> {
+    let device = &gpu.device;
+    // SAFETY: 仅创建 2D OPTIMAL 离屏图像，所有权由调用方存入 `BlurTexture`。
+    let image = unsafe {
+        device.create_image(
+            &vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(vk_format)
+                .extent(vk::Extent3D {
+                    width: width.max(1),
+                    height: height.max(1),
+                    depth: 1,
+                })
+                .mip_levels(1)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .tiling(vk::ImageTiling::OPTIMAL)
+                .usage(usage)
+                .initial_layout(vk::ImageLayout::UNDEFINED),
+            None,
+        )?
+    };
+    // SAFETY: `image` 刚刚由同一设备创建且尚未销毁。
+    let requirements = unsafe { device.get_image_memory_requirements(image) };
+    let Some(type_index) =
+        gpu.memory_type_index_for_bits(requirements.memory_type_bits, MemoryKind::DeviceLocal)
+    else {
+        // SAFETY: 图像尚未绑定或提交，失败时立即销毁避免泄漏。
+        unsafe { device.destroy_image(image, None) };
+        return Err(GpuError::Allocation("no device-local memory".into()));
+    };
+    let alloc = match gpu.allocate_image_memory(requirements, type_index) {
+        Ok(alloc) => alloc,
+        Err(err) => {
+            // SAFETY: 图像尚未绑定或提交，失败时立即销毁避免泄漏。
+            unsafe { device.destroy_image(image, None) };
+            return Err(err);
+        }
+    };
+    // SAFETY: `alloc` 由满足 `requirements` 的设备本地块分配，偏移量已对齐。
+    if let Err(err) = unsafe { device.bind_image_memory(image, alloc.memory, alloc.offset) } {
+        // SAFETY: 绑定失败时清理刚创建的图像并归还子分配。
+        unsafe { device.destroy_image(image, None) };
+        gpu.free_suballocation(alloc);
+        return Err(GpuError::from(err));
+    }
+    let view_info = vk::ImageViewCreateInfo::default()
+        .image(image)
+        .view_type(vk::ImageViewType::TYPE_2D)
+        .format(vk_format)
+        .subresource_range(
+            vk::ImageSubresourceRange::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .base_mip_level(0)
+                .level_count(1)
+                .base_array_layer(0)
+                .layer_count(1),
+        );
+    // SAFETY: `image` 已成功绑定内存且格式与视图一致。
+    let view = match unsafe { device.create_image_view(&view_info, None) } {
+        Ok(view) => view,
+        Err(err) => {
+            // SAFETY: 视图创建失败时清理图像并归还子分配。
+            unsafe { device.destroy_image(image, None) };
+            gpu.free_suballocation(alloc);
+            return Err(GpuError::from(err));
+        }
+    };
+    Ok((image, alloc, view, requirements.size))
+}
+
 /// 离屏池单个槽位持有的驱动图像资源。
 struct BlurTexture {
     desc: unbound_graph::TextureDesc,
+    vk_format: vk::Format,
     image: vk::Image,
-    memory: vk::DeviceMemory,
+    alloc: SubAllocation<vk::DeviceMemory>,
     view: vk::ImageView,
-    /// 驱动实际分配的设备本地显存字节数（`requirements.size`）。
+    /// 驱动报告的图像内存需求字节数（`requirements.size`）。
     allocation_bytes: u64,
 }
 
@@ -621,8 +773,8 @@ impl BlurTargets {
                 unsafe {
                     gpu.device.destroy_image_view(old.view, None);
                     gpu.device.destroy_image(old.image, None);
-                    gpu.device.free_memory(old.memory, None);
                 }
+                gpu.free_suballocation(old.alloc);
             });
     }
 
@@ -659,7 +811,7 @@ impl BlurTargets {
         })
     }
 
-    /// 确保 `slot` 持有匹配 `desc` 的图像并返回其视图。
+    /// 确保 `slot` 持有匹配 `desc` 与默认映射格式的图像并返回其视图。
     ///
     /// 第二个返回值若为 `true`，表示图像刚被（重）创建，尚需执行 `UNDEFINED → GENERAL` 布局转换。
     fn ensure(
@@ -670,12 +822,33 @@ impl BlurTargets {
         current_frame: u64,
         frames_in_flight: u32,
     ) -> Result<(vk::ImageView, vk::Image, bool), GpuError> {
+        let vk_format = match desc.format {
+            unbound_graph::TextureFormat::Rgba8 => vk::Format::R8G8B8A8_UNORM,
+            unbound_graph::TextureFormat::Rgba16f => vk::Format::R16G16B16A16_SFLOAT,
+            unbound_graph::TextureFormat::R8 => vk::Format::R8_UNORM,
+        };
+        self.ensure_with_format(gpu, slot, desc, vk_format, current_frame, frames_in_flight)
+    }
+
+    /// 确保 `slot` 持有匹配 `desc` 与显式 `vk_format` 的子分配图像并返回其视图。
+    ///
+    /// 第二个返回值若为 `true`，表示图像刚被（重）创建，尚需执行 `UNDEFINED → GENERAL` 布局转换。
+    fn ensure_with_format(
+        &mut self,
+        gpu: &Gpu,
+        slot: u32,
+        desc: unbound_graph::TextureDesc,
+        vk_format: vk::Format,
+        current_frame: u64,
+        frames_in_flight: u32,
+    ) -> Result<(vk::ImageView, vk::Image, bool), GpuError> {
         let index = slot as usize;
         if self.textures.len() <= index {
             self.textures.resize_with(index + 1, || None);
         }
         if let Some(texture) = &self.textures[index]
             && texture.desc == desc
+            && texture.vk_format == vk_format
         {
             return Ok((texture.view, texture.image, false));
         }
@@ -684,29 +857,21 @@ impl BlurTargets {
             self.deferred_destroys
                 .defer(current_frame, frames_in_flight, old);
         }
-        let vk_format = match desc.format {
-            unbound_graph::TextureFormat::Rgba8 => vk::Format::R8G8B8A8_UNORM,
-            unbound_graph::TextureFormat::Rgba16f => vk::Format::R16G16B16A16_SFLOAT,
-            unbound_graph::TextureFormat::R8 => vk::Format::R8_UNORM,
-        };
-        // SAFETY: 仅创建资源；所有权存入对应槽位。
-        let (image, memory, view, allocation_bytes) = unsafe {
-            RenderTarget::create_image_sized(
-                gpu,
-                desc.width,
-                desc.height,
-                vk_format,
-                // ADR-0083 限定修订：引擎内部瞬态 BlurTargets 追加 TRANSFER_SRC，供 Inspect 按需截存。
-                vk::ImageUsageFlags::SAMPLED
-                    | vk::ImageUsageFlags::STORAGE
-                    | vk::ImageUsageFlags::TRANSFER_SRC,
-                false,
-            )?
-        };
+        let (image, alloc, view, allocation_bytes) = create_suballocated_blur_image(
+            gpu,
+            desc.width,
+            desc.height,
+            vk_format,
+            // ADR-0083 限定修订：引擎内部瞬态 BlurTargets 追加 TRANSFER_SRC，供 Inspect 按需截存。
+            vk::ImageUsageFlags::SAMPLED
+                | vk::ImageUsageFlags::STORAGE
+                | vk::ImageUsageFlags::TRANSFER_SRC,
+        )?;
         self.textures[index] = Some(BlurTexture {
             desc,
+            vk_format,
             image,
-            memory,
+            alloc,
             view,
             allocation_bytes,
         });
@@ -721,16 +886,16 @@ impl BlurTargets {
             unsafe {
                 gpu.device.destroy_image_view(texture.view, None);
                 gpu.device.destroy_image(texture.image, None);
-                gpu.device.free_memory(texture.memory, None);
             }
+            gpu.free_suballocation(texture.alloc);
         });
         for texture in self.textures.drain(..).flatten() {
             // SAFETY: 调用方保证设备已空闲。
             unsafe {
                 gpu.device.destroy_image_view(texture.view, None);
                 gpu.device.destroy_image(texture.image, None);
-                gpu.device.free_memory(texture.memory, None);
             }
+            gpu.free_suballocation(texture.alloc);
         }
     }
 }
@@ -887,11 +1052,7 @@ impl BackdropBlurPipeline {
                     slot,
                     width: tex.desc.width,
                     height: tex.desc.height,
-                    format: match tex.desc.format {
-                        unbound_graph::TextureFormat::Rgba8 => vk::Format::R8G8B8A8_UNORM,
-                        unbound_graph::TextureFormat::Rgba16f => vk::Format::R16G16B16A16_SFLOAT,
-                        unbound_graph::TextureFormat::R8 => vk::Format::R8_UNORM,
-                    },
+                    format: tex.vk_format,
                     allocation_bytes: tex.allocation_bytes,
                 })
             })
@@ -1871,7 +2032,7 @@ impl BackdropBlurPipeline {
     }
 
     /// 按给定的 `(levels, offset)` 参数执行 1 轮全屏 Dual-Kawase 降采样/升采样金字塔，
-    /// 并返回绑定该全分辨率模糊输出 `full_view` 的合成描述符集。
+    /// 并返回绑定半分辨率 L0 模糊输出 `mip_views[0]` 的合成描述符集。
     #[allow(clippy::too_many_arguments)]
     fn record_kawase_pyramid(
         &mut self,
@@ -1889,30 +2050,37 @@ impl BackdropBlurPipeline {
     ) -> Result<vk::DescriptorSet, GpuError> {
         use unbound_graph::TextureFormat;
 
-        let levels = key.levels;
+        let levels = key.levels.max(1);
         let offset = key.offset();
 
-        // 为单轮 Dual-Kawase 金字塔按 256px 桶对齐分配 `R16G16B16A16_SFLOAT` 中间纹理：
-        // 拖拽缩放窗口时，只要仍在同一 256px 桶内即可直接复用底层纹理，消除逐像素重建与延后销毁抖动；
-        // 各 Pass 通过 `uv_rect` 严格限定有效逻辑子区域，且 `backdrop.frag` 按 `textureSize` 归一化采样，
-        // 保证视觉输出与精确尺寸分配完全一致。
-        let alloc_full_w = blur_bucket_dim(width);
-        let alloc_full_h = blur_bucket_dim(height);
+        // 为单轮 Dual-Kawase 金字塔选择 4 B/px 像素格式：优先 `B10G11R11_UFLOAT_PACK32`，
+        // 不支持 storage/filter 或软光栅化（如 Lavapipe）设备自动回退至 `R8G8B8A8_UNORM`。
+        // 金字塔 L0 直接从半分辨率起跳，不再分配全分辨率 `full` 中间纹理，并维持 256px 桶对齐消除缩放抖动。
+        let blur_vk_format = select_backdrop_blur_format_for_gpu(gpu);
+        let (down_pipeline, up_pipeline) = if blur_vk_format == vk::Format::R8G8B8A8_UNORM {
+            (pipelines.blur_down, pipelines.blur_up)
+        } else {
+            (pipelines.backdrop_blur_down, pipelines.backdrop_blur_up)
+        };
+        let alloc_dims = backdrop_blur_pyramid_level_dimensions(width, height, levels);
         let mut mip_handles = Vec::with_capacity(levels);
         let mut mip_views = Vec::with_capacity(levels);
         let mut mip_sizes = Vec::with_capacity(levels);
         let mut mip_alloc_sizes = Vec::with_capacity(levels);
-        for lvl in 0..levels {
+        for (lvl, (alloc_mw, alloc_mh)) in alloc_dims.into_iter().enumerate() {
             let shift = (lvl + 1) as u32;
             let mw = (width >> shift).max(1);
             let mh = (height >> shift).max(1);
-            let alloc_mw = (alloc_full_w >> shift).max(1);
-            let alloc_mh = (alloc_full_h >> shift).max(1);
-            let desc = unbound_graph::TextureDesc::new(alloc_mw, alloc_mh, TextureFormat::Rgba16f);
+            let desc = unbound_graph::TextureDesc::new(alloc_mw, alloc_mh, TextureFormat::Rgba8);
             let handle = self.blur.pool.acquire(desc);
-            let (view, image, is_new) =
-                self.blur
-                    .ensure(gpu, handle.slot, desc, frame_index, frames_in_flight)?;
+            let (view, image, is_new) = self.blur.ensure_with_format(
+                gpu,
+                handle.slot,
+                desc,
+                blur_vk_format,
+                frame_index,
+                frames_in_flight,
+            )?;
             if is_new {
                 Self::transition_blur_image(gpu, cmd, image);
             }
@@ -1922,20 +2090,10 @@ impl BackdropBlurPipeline {
             mip_alloc_sizes.push((alloc_mw, alloc_mh));
         }
 
-        let full_desc =
-            unbound_graph::TextureDesc::new(alloc_full_w, alloc_full_h, TextureFormat::Rgba16f);
-        let full = self.blur.pool.acquire(full_desc);
-        let (full_view, full_image, full_new) =
-            self.blur
-                .ensure(gpu, full.slot, full_desc, frame_index, frames_in_flight)?;
-        if full_new {
-            Self::transition_blur_image(gpu, cmd, full_image);
-        }
-
         let scene_size = (width, height);
         let frame_count = frames_in_flight as usize;
 
-        // 单轮 Dual-Kawase 降采样：scene -> mip[0] -> ... -> mip[levels - 1]。
+        // 单轮 Dual-Kawase 降采样：scene -> mip[0]（半分辨率）-> ... -> mip[levels - 1]。
         let mut src_view = color_view;
         let mut src_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         let mut src_size = scene_size;
@@ -1951,7 +2109,7 @@ impl BackdropBlurPipeline {
                 frame_slot,
                 frame_count,
                 set_idx,
-                pipelines.backdrop_blur_down,
+                down_pipeline,
                 src_view,
                 src_layout,
                 mip_views[lvl],
@@ -1967,13 +2125,9 @@ impl BackdropBlurPipeline {
             src_uv_rect = blur_uv_rect(mip_sizes[lvl], mip_alloc_sizes[lvl]);
         }
 
-        // 单轮 Dual-Kawase 升采样：mip[levels - 1] -> ... -> mip[0] -> full。
-        for lvl in (0..levels).rev() {
-            let (dst_view, dst_size) = if lvl == 0 {
-                (full_view, scene_size)
-            } else {
-                (mip_views[lvl - 1], mip_sizes[lvl - 1])
-            };
+        // 单轮 Dual-Kawase 升采样：mip[levels - 1] -> ... -> mip[0]（半分辨率输出）。
+        for lvl in (1..levels).rev() {
+            let (dst_view, dst_size) = (mip_views[lvl - 1], mip_sizes[lvl - 1]);
             let set_idx = self.blur.set_cursor;
             self.blur.set_cursor += 1;
             self.blur_pass(
@@ -1984,7 +2138,7 @@ impl BackdropBlurPipeline {
                 frame_slot,
                 frame_count,
                 set_idx,
-                pipelines.backdrop_blur_up,
+                up_pipeline,
                 mip_views[lvl],
                 vk::ImageLayout::GENERAL,
                 dst_view,
@@ -1996,6 +2150,7 @@ impl BackdropBlurPipeline {
             )?;
         }
 
+        let output_view = mip_views[0];
         let comp_set = self.blur.set_cursor;
         self.blur.set_cursor += 1;
         let comp_ds = self.bind_blur_binding(
@@ -2004,15 +2159,14 @@ impl BackdropBlurPipeline {
             frame_slot,
             frame_count,
             comp_set,
-            full_view,
+            output_view,
             vk::ImageLayout::GENERAL,
-            full_view,
+            output_view,
         )?;
 
         for handle in mip_handles {
             self.blur.pending_releases.push(handle);
         }
-        self.blur.pending_releases.push(full);
         Ok(comp_ds)
     }
 
@@ -3086,5 +3240,65 @@ mod tests {
             resolve.dst_access_mask,
             vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
         );
+    }
+
+    #[test]
+    fn backdrop_blur_format_fallback_selects_rgba8_on_unsupported_or_software_device() {
+        use ash::vk;
+
+        let full_features = vk::FormatFeatureFlags::STORAGE_IMAGE
+            | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR;
+        assert_eq!(
+            super::select_backdrop_blur_format(false, full_features),
+            vk::Format::B10G11R11_UFLOAT_PACK32
+        );
+        // 缺少 STORAGE_IMAGE 或 SAMPLED_IMAGE_FILTER_LINEAR 时回退 RGBA8_UNORM。
+        assert_eq!(
+            super::select_backdrop_blur_format(false, vk::FormatFeatureFlags::STORAGE_IMAGE),
+            vk::Format::R8G8B8A8_UNORM
+        );
+        assert_eq!(
+            super::select_backdrop_blur_format(
+                false,
+                vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR
+            ),
+            vk::Format::R8G8B8A8_UNORM
+        );
+        assert_eq!(
+            super::select_backdrop_blur_format(false, vk::FormatFeatureFlags::empty()),
+            vk::Format::R8G8B8A8_UNORM
+        );
+        // 软光栅化设备（如 Lavapipe）即使报告支持特性也强制回退 RGBA8_UNORM。
+        assert_eq!(
+            super::select_backdrop_blur_format(true, full_features),
+            vk::Format::R8G8B8A8_UNORM
+        );
+    }
+
+    #[test]
+    fn backdrop_blur_1024x1024_pyramid_stays_within_3_5_mib_budget() {
+        const BUDGET_BYTES: u64 = 3 * 1024 * 1024 + 512 * 1024;
+        let dims = super::backdrop_blur_pyramid_level_dimensions(
+            1024,
+            1024,
+            super::MAX_BACKDROP_BLUR_LEVELS,
+        );
+        assert_eq!(
+            dims,
+            vec![(512, 512), (256, 256), (128, 128), (64, 64), (32, 32)]
+        );
+        let total_bytes = super::backdrop_blur_pyramid_bytes(
+            1024,
+            1024,
+            super::MAX_BACKDROP_BLUR_LEVELS,
+            super::BACKDROP_BLUR_BYTES_PER_PIXEL,
+        );
+        // 512^2 + 256^2 + 128^2 + 64^2 + 32^2 = 349_184 px, * 4 B/px = 1_396_736 B (~1.33 MiB)。
+        assert_eq!(total_bytes, 1_396_736);
+        assert!(
+            total_bytes <= BUDGET_BYTES,
+            "1024x1024 blur pyramid allocated {total_bytes} bytes, exceeding {BUDGET_BYTES}"
+        );
+        assert_eq!(super::DEFAULT_BLUR_IDLE_RECLAIM_FRAMES, 120);
     }
 }
