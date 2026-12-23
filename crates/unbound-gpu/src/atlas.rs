@@ -1250,9 +1250,7 @@ impl StagingSlot {
         if self.lifetime.is_alive() {
             // SAFETY: 设备仍存活且调用方保证无在飞 GPU 引用。
             unsafe {
-                let device = self.lifetime.device();
-                device.destroy_buffer(self.raw, None);
-                device.free_memory(self.memory, None);
+                self.lifetime.destroy_buffer(&self.as_buffer_view());
             }
         }
     }
@@ -1549,13 +1547,9 @@ impl AtlasSet {
             return 0;
         };
         let reclaimed = old.size;
-        if old.lifetime.is_alive() {
-            // SAFETY: 每批上传均以 `end_single_time` 同步等待完成，且当前持有 `self.staging` 互斥锁，无在飞拷贝引用。
-            unsafe {
-                let device = old.lifetime.device();
-                device.destroy_buffer(old.raw, None);
-                device.free_memory(old.memory, None);
-            }
+        // SAFETY: 每批上传均以 `end_single_time` 同步等待完成，且当前持有 `self.staging` 互斥锁，无在飞拷贝引用。
+        unsafe {
+            old.destroy();
         }
         reclaimed
     }
@@ -1631,14 +1625,10 @@ impl AtlasSet {
         match state.tracker.evaluate(old_cap, total) {
             StagingDecision::Reuse => {}
             StagingDecision::Grow { target_bytes } | StagingDecision::Shrink { target_bytes } => {
-                if let Some(old) = state.slot.take()
-                    && old.lifetime.is_alive()
-                {
+                if let Some(old) = state.slot.take() {
                     // SAFETY: 每批均以 `end_single_time` 结束并等待队列空闲，因此没有拷贝操作仍引用旧缓冲区。
                     unsafe {
-                        let device = old.lifetime.device();
-                        device.destroy_buffer(old.raw, None);
-                        device.free_memory(old.memory, None);
+                        old.destroy();
                     }
                 }
                 let buffer = gpu.create_buffer(
@@ -3342,6 +3332,67 @@ mod tests {
 
         win_a.free();
         win_b.free();
+        gpu.destroy();
+    }
+
+    #[test]
+    fn staging_slot_destroy_returns_shared_suballocation_without_double_free() {
+        let _guard = crate::device::gpu_test_guard();
+        let Some(gpu) = crate::device::test_device() else {
+            return;
+        };
+
+        let first = gpu
+            .create_buffer(
+                4096,
+                vk::BufferUsageFlags::TRANSFER_SRC,
+                MemoryKind::HostVisible,
+                "staging-slot-shared-a",
+            )
+            .expect("first staging buffer");
+        let second = gpu
+            .create_buffer(
+                4096,
+                vk::BufferUsageFlags::TRANSFER_SRC,
+                MemoryKind::HostVisible,
+                "staging-slot-shared-b",
+            )
+            .expect("second staging buffer");
+        assert_eq!(
+            first.memory, second.memory,
+            "small host-visible buffers should share a suballocator slab"
+        );
+        let stats_with_both = gpu.suballocator_stats();
+        let initial_frees = stats_with_both.total_vk_frees;
+        let used_with_both = stats_with_both.used_bytes;
+
+        let slot_a = StagingSlot::from_buffer(&gpu, first);
+        let slot_b = StagingSlot::from_buffer(&gpu, second);
+
+        // SAFETY: 测试未向 GPU 提交任何引用这两个缓冲区的命令。
+        unsafe {
+            slot_a.destroy();
+        }
+        let stats_after_first = gpu.suballocator_stats();
+        assert!(
+            stats_after_first.used_bytes < used_with_both,
+            "destroying slot_a must return its suballocation to the suballocator"
+        );
+        assert_eq!(
+            stats_after_first.total_vk_frees, initial_frees,
+            "shared slab must stay alive while slot_b is still active"
+        );
+
+        // SAFETY: 同上，且 slot_a 已先归还其子分配。
+        unsafe {
+            slot_b.destroy();
+        }
+        let stats_after_second = gpu.suballocator_stats();
+        assert!(
+            stats_after_second.total_vk_frees > initial_frees,
+            "shared slab should be freed once both slot_a and slot_b return their suballocations"
+        );
+
         gpu.destroy();
     }
 }
