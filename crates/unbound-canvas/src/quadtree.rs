@@ -122,6 +122,8 @@ pub struct LooseQuadtree {
     free_elements: Vec<u32>,
     /// 每个实体对应的元素句柄，用于 O(1) 移除。
     entity_of: FxHashMap<u32, u32>,
+    /// 复用的精确查询排序缓冲区，存储 `(layer, entity)` 以避免重复查表与临时分配。
+    scratch_hits: Vec<(u16, u32)>,
     stats: QueryStats,
     overflowed: u64,
 }
@@ -154,6 +156,7 @@ impl LooseQuadtree {
             elements: Vec::new(),
             free_elements: Vec::new(),
             entity_of: FxHashMap::default(),
+            scratch_hits: Vec::new(),
             stats: QueryStats::default(),
             overflowed: 0,
         };
@@ -311,8 +314,19 @@ impl LooseQuadtree {
     /// 插入已存在的实体会直接移动它，使更新逻辑无需编写“是否存在”分支。
     ///
     pub fn insert(&mut self, entity: u32, aabb: Rect, layer: u16) {
-        self.remove(entity);
+        self.upsert(entity, aabb, Some(layer));
+    }
+
+    /// 统一的插入与更新路径。
+    ///
+    /// 当已存在实体仍落在同一松散单元格时走原地更新快路径（零链表操作、零句柄周转）；
+    /// 跨单元格迁移时复用既有句柄，避免额外哈希表写入与空闲列表抖动。
+    fn upsert(&mut self, entity: u32, aabb: Rect, layer: Option<u16>) {
+        let existing = self.entity_of.get(&entity).copied();
         let Some(depth) = self.depth_for(&aabb) else {
+            if existing.is_some() {
+                self.remove(entity);
+            }
             self.overflowed += 1;
             return;
         };
@@ -320,23 +334,40 @@ impl LooseQuadtree {
         let node_bounds = self.node_bounds(index, depth);
         if !node_bounds.touches(&aabb) {
             // 超出根节点松散区域（或高层级覆盖范围）：任何查询都无法触及，因此上报溢出而非错误放置。
-            //
+            if existing.is_some() {
+                self.remove(entity);
+            }
             self.overflowed += 1;
             return;
         }
+        if let Some(handle) = existing {
+            let packed = Self::pack_node(depth, index);
+            let e = &mut self.elements[handle as usize];
+            e.aabb = aabb;
+            if let Some(new_layer) = layer {
+                e.layer = new_layer;
+            }
+            if e.node == packed {
+                return;
+            }
+            self.detach(handle);
+            self.attach(depth, index, handle, node_bounds);
+            return;
+        }
+        let resolved_layer = layer.unwrap_or(0);
         let handle = match self.free_elements.pop() {
             Some(h) => {
                 let e = &mut self.elements[h as usize];
                 e.entity = entity;
                 e.aabb = aabb;
-                e.layer = layer;
+                e.layer = resolved_layer;
                 h
             }
             None => {
                 self.elements.push(Element {
                     entity,
                     aabb,
-                    layer,
+                    layer: resolved_layer,
                     next: NO_ELEMENT,
                     prev: NO_ELEMENT,
                     node: 0,
@@ -344,14 +375,13 @@ impl LooseQuadtree {
                 (self.elements.len() - 1) as u32
             }
         };
-        self.attach(depth, index, handle);
+        self.attach(depth, index, handle, node_bounds);
         self.entity_of.insert(entity, handle);
     }
 
-    /// 将 `handle` 压入节点链表；若节点原为空则将其注册到非空列表。
-    fn attach(&mut self, depth: u8, index: u32, handle: u32) {
-        let head_slot = &mut self.level_heads[depth as usize][index as usize];
-        let head = *head_slot;
+    /// 将 `handle` 压入节点链表；若节点原为空则复用预计算的 `bounds` 注册到非空列表。
+    fn attach(&mut self, depth: u8, index: u32, handle: u32, bounds: Rect) {
+        let head = self.level_heads[depth as usize][index as usize];
         {
             let e = &mut self.elements[handle as usize];
             e.node = Self::pack_node(depth, index);
@@ -359,8 +389,6 @@ impl LooseQuadtree {
             e.prev = NO_ELEMENT;
         }
         if head == NO_ELEMENT {
-            // 在获取链表可变借用前先计算包围盒。
-            let bounds = self.node_bounds(index, depth);
             let slot = self.level_occupied[depth as usize].len() as u32;
             self.level_occupied[depth as usize].push(Occupied { index, bounds });
             self.level_slot[depth as usize][index as usize] = slot;
@@ -432,8 +460,7 @@ impl LooseQuadtree {
 
     /// 移动实体并保留其原有图层键。
     pub fn update(&mut self, entity: u32, aabb: Rect) {
-        let layer = self.layer_of(entity);
-        self.insert(entity, aabb, layer);
+        self.upsert(entity, aabb, None);
     }
 
     /// 获取 `entity` 记录的图层键；不存在时返回 `0`。
@@ -482,32 +509,90 @@ impl LooseQuadtree {
     /// 执行带精确 AABB 测试的查询，并按 `(layer, entity)` 排序。
     ///
     /// 排序保证了拾取的确定性：结果绝不依赖插入顺序或节点访问顺序。
-    ///
+    /// 直接遍历节点链表读取内联的 `aabb` 与 `layer`，避免临时缓冲分配与哈希查表。
     pub fn query_exact(&mut self, query: Rect, out: &mut Vec<u32>) {
-        let mut candidates = Vec::new();
-        self.query(query, &mut candidates);
-        out.clear();
-        for entity in candidates {
-            let Some(bounds) = self.bounds_of(entity) else {
-                continue;
-            };
-            // 精确测试采用闭区间（inclusive）：边缘恰好落在实体边缘上的框选框仍会选中该实体，
-            // 与 `Rect::contains_point` 将边界点视为内部的行为一致。
-            //
-            if bounds.touches(&query) {
-                out.push(entity);
+        self.stats = QueryStats::default();
+        self.scratch_hits.clear();
+        for depth in 0..self.level_heads.len() {
+            let heads = &self.level_heads[depth];
+            for node in &self.level_occupied[depth] {
+                if !node.bounds.intersects(&query) {
+                    continue;
+                }
+                self.stats.nodes_visited += 1;
+                let mut current = heads[node.index as usize];
+                while current != NO_ELEMENT {
+                    self.stats.elements_tested += 1;
+                    let el = &self.elements[current as usize];
+                    // 精确测试采用闭区间（inclusive）：边缘恰好落在实体边缘上的框选框仍会选中该实体，
+                    // 与 `Rect::contains_point` 将边界点视为内部的行为一致。
+                    if el.aabb.touches(&query) {
+                        self.scratch_hits.push((el.layer, el.entity));
+                    }
+                    current = el.next;
+                }
             }
         }
-        out.sort_unstable_by_key(|e| (self.layer_of(*e), *e));
-        out.dedup();
+        self.scratch_hits.sort_unstable();
+        self.scratch_hits.dedup();
+        out.clear();
+        out.extend(self.scratch_hits.iter().map(|&(_, entity)| entity));
         self.stats.elements_returned = out.len() as u32;
     }
 
+    /// 遍历所有与 `query` 严格相交的实体，零分配、无排序且直接传递内联包围盒。
+    ///
+    /// 适用于吸附候选收集等后续自带筛选排序逻辑的调用方，消除冗余图层排序与 `bounds_of` 哈希查找。
+    pub(crate) fn for_each_intersecting(&mut self, query: Rect, mut visit: impl FnMut(u32, Rect)) {
+        self.stats = QueryStats::default();
+        let mut returned = 0u32;
+        for depth in 0..self.level_heads.len() {
+            let heads = &self.level_heads[depth];
+            for node in &self.level_occupied[depth] {
+                if !node.bounds.intersects(&query) {
+                    continue;
+                }
+                self.stats.nodes_visited += 1;
+                let mut current = heads[node.index as usize];
+                while current != NO_ELEMENT {
+                    self.stats.elements_tested += 1;
+                    let el = &self.elements[current as usize];
+                    if el.aabb.intersects(&query) {
+                        returned += 1;
+                        visit(el.entity, el.aabb);
+                    }
+                    current = el.next;
+                }
+            }
+        }
+        self.stats.elements_returned = returned;
+    }
+
     /// 当除 `ignore` 外的任意实体与 `query` 相交时返回 true。
+    ///
+    /// 命中首个相交实体立即短路返回，零分配且不触发排序。
     pub fn any_intersecting(&mut self, query: Rect, ignore: Option<u32>) -> bool {
-        let mut hits = Vec::new();
-        self.query_exact(query, &mut hits);
-        hits.iter().any(|e| Some(*e) != ignore)
+        self.stats = QueryStats::default();
+        for depth in 0..self.level_heads.len() {
+            let heads = &self.level_heads[depth];
+            for node in &self.level_occupied[depth] {
+                if !node.bounds.intersects(&query) {
+                    continue;
+                }
+                self.stats.nodes_visited += 1;
+                let mut current = heads[node.index as usize];
+                while current != NO_ELEMENT {
+                    self.stats.elements_tested += 1;
+                    let el = &self.elements[current as usize];
+                    if Some(el.entity) != ignore && el.aabb.touches(&query) {
+                        self.stats.elements_returned = 1;
+                        return true;
+                    }
+                    current = el.next;
+                }
+            }
+        }
+        false
     }
 
     /// 清空四叉树但保留已分配的层级数组。
@@ -524,6 +609,7 @@ impl LooseQuadtree {
         self.elements.clear();
         self.free_elements.clear();
         self.entity_of.clear();
+        self.scratch_hits.clear();
         self.overflowed = 0;
         self.stats = QueryStats::default();
     }
@@ -806,5 +892,75 @@ mod tests {
         t.remove(1);
         assert_eq!(t.occupied_nodes(), 0, "the node must be gone");
         assert!(t.is_empty());
+    }
+
+    /// 同一单元格内小幅移动应走原地更新快路径，保留图层、句柄槽位与查询顺序。
+    #[test]
+    fn in_place_update_same_cell_preserves_handle_and_layer() {
+        let mut t = LooseQuadtree::new(8192.0);
+        t.insert(10, rect(100.0, 100.0, 12.0, 12.0), 4);
+        t.insert(20, rect(102.0, 100.0, 12.0, 12.0), 1);
+        let slots_before = t.elements.len();
+
+        t.update(10, rect(104.0, 102.0, 12.0, 12.0));
+        assert_eq!(
+            t.elements.len(),
+            slots_before,
+            "in-place update must not allocate"
+        );
+        assert_eq!(
+            t.free_elements.len(),
+            0,
+            "in-place update must not churn handles"
+        );
+        assert_eq!(t.bounds_of(10), Some(rect(104.0, 102.0, 12.0, 12.0)));
+
+        let mut out = Vec::new();
+        t.query_exact(rect(95.0, 95.0, 30.0, 30.0), &mut out);
+        assert_eq!(out, vec![20, 10], "layer order must remain intact");
+    }
+
+    /// `any_intersecting` 应忽略指定实体并在首个命中后立即短路返回。
+    #[test]
+    fn any_intersecting_short_circuits_and_respects_ignore() {
+        let mut t = LooseQuadtree::new(8192.0);
+        for i in 0..64u32 {
+            t.insert(i, rect(100.0 + (i % 4) as f32, 100.0, 20.0, 20.0), 0);
+        }
+        assert!(t.any_intersecting(rect(100.0, 100.0, 30.0, 30.0), None));
+        assert_eq!(t.stats().elements_returned, 1);
+        assert!(
+            t.stats().elements_tested < 64,
+            "expected short-circuit, tested {}",
+            t.stats().elements_tested
+        );
+
+        let mut single = LooseQuadtree::new(4096.0);
+        single.insert(7, rect(50.0, 50.0, 20.0, 20.0), 0);
+        assert!(!single.any_intersecting(rect(50.0, 50.0, 20.0, 20.0), Some(7)));
+        assert!(single.any_intersecting(rect(50.0, 50.0, 20.0, 20.0), Some(8)));
+    }
+
+    /// `for_each_intersecting` 仅访问严格相交实体且不产生重复。
+    #[test]
+    fn for_each_intersecting_matches_strict_intersection_without_duplicates() {
+        let mut t = LooseQuadtree::new(4096.0);
+        t.insert(1, rect(10.0, 10.0, 20.0, 20.0), 0);
+        // 仅边缘相切（x = 30.0）不应被严格相交命中。
+        t.insert(2, rect(30.0, 10.0, 20.0, 20.0), 0);
+        t.insert(3, rect(25.0, 15.0, 20.0, 20.0), 2);
+
+        let mut hits = Vec::new();
+        t.for_each_intersecting(rect(0.0, 0.0, 30.0, 30.0), |id, r| {
+            hits.push((id, r));
+        });
+        hits.sort_by_key(|(id, _)| *id);
+        assert_eq!(
+            hits,
+            vec![
+                (1, rect(10.0, 10.0, 20.0, 20.0)),
+                (3, rect(25.0, 15.0, 20.0, 20.0)),
+            ]
+        );
     }
 }
