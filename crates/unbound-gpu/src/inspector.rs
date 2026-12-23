@@ -297,7 +297,9 @@ impl ExternalImageDesc {
             return Err("external memory_offset must be less than allocation_size");
         }
         if self.vk_samples_raw != 0 && !self.vk_samples_raw.is_power_of_two() {
-            return Err("external image vk_samples_raw must be 0 or a single power-of-two sample flag");
+            return Err(
+                "external image vk_samples_raw must be 0 or a single power-of-two sample flag",
+            );
         }
         Ok(())
     }
@@ -2801,7 +2803,10 @@ mod tests {
             256 * 1024,
         );
         assert!(base.validate().is_ok());
-        assert_eq!(base.resolved_vk_image_flags(), vk::ImageCreateFlags::empty());
+        assert_eq!(
+            base.resolved_vk_image_flags(),
+            vk::ImageCreateFlags::empty()
+        );
         assert_eq!(base.resolved_vk_usage_flags(), vk::ImageUsageFlags::SAMPLED);
         assert_eq!(base.resolved_vk_tiling(), vk::ImageTiling::OPTIMAL);
         assert_eq!(base.resolved_vk_samples(), vk::SampleCountFlags::TYPE_1);

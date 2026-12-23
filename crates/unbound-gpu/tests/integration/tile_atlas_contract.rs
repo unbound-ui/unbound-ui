@@ -1149,7 +1149,8 @@ fn tile_atlas_nonsquare_compute_blit_preserves_subrect_halo_and_srgb() {
                 .subresource_range(range);
             device.cmd_pipeline_barrier2(
                 cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&to_read)),
+                &vk::DependencyInfo::default()
+                    .image_memory_barriers(std::slice::from_ref(&to_read)),
             );
 
             device.end_command_buffer(cmd).expect("end cmd");
@@ -1242,8 +1243,9 @@ fn tile_atlas_nonsquare_compute_blit_preserves_subrect_halo_and_srgb() {
                           generation: u64|
      -> Vec<u8> {
         let [u0, v0, u1, v1] = uv_bounds;
-        let payload = GpuPayload::image_with_channel([u0, v0], [u1, v1], ImageChannelMask::Rgba, true)
-            .with_image_linear_source(linear_source);
+        let payload =
+            GpuPayload::image_with_channel([u0, v0], [u1, v1], ImageChannelMask::Rgba, true)
+                .with_image_linear_source(linear_source);
         let prim = GpuPrimitiveInstance {
             chunk_id: [0, 0],
             local_pos: [0.0, 0.0],
@@ -1296,7 +1298,14 @@ fn tile_atlas_nonsquare_compute_blit_preserves_subrect_halo_and_srgb() {
     let subrect_uv = layout
         .cell_uv_bounds_subrect(0, CONTENT_W, CONTENT_H)
         .expect("subrect UV");
-    let quad_px = render_uv_quad(&mut renderer, unorm_slot, subrect_uv, [256.0, 78.0], false, 1);
+    let quad_px = render_uv_quad(
+        &mut renderer,
+        unorm_slot,
+        subrect_uv,
+        [256.0, 78.0],
+        false,
+        1,
+    );
     let tl = read_rgb(&quad_px, 64, 20);
     let tr = read_rgb(&quad_px, 192, 20);
     let bl = read_rgb(&quad_px, 64, 58);
@@ -1336,8 +1345,14 @@ fn tile_atlas_nonsquare_compute_blit_preserves_subrect_halo_and_srgb() {
     let unorm_srgb_uv = layout
         .cell_uv_bounds_subrect(1, CONTENT_W, CONTENT_H)
         .expect("UNORM cell 1 subrect UV");
-    let unorm_srgb_px =
-        render_uv_quad(&mut renderer, unorm_slot, unorm_srgb_uv, [128.0, 39.0], false, 3);
+    let unorm_srgb_px = render_uv_quad(
+        &mut renderer,
+        unorm_slot,
+        unorm_srgb_uv,
+        [128.0, 39.0],
+        false,
+        3,
+    );
     let unorm_gray = read_rgb(&unorm_srgb_px, 64, 20);
     assert!(
         (110..=146).contains(&unorm_gray[0])
@@ -1350,8 +1365,14 @@ fn tile_atlas_nonsquare_compute_blit_preserves_subrect_halo_and_srgb() {
     let srgb_page_uv = layout
         .cell_uv_bounds_subrect(0, CONTENT_W, CONTENT_H)
         .expect("SRGB cell 0 subrect UV");
-    let srgb_page_px =
-        render_uv_quad(&mut renderer, srgb_slot, srgb_page_uv, [128.0, 39.0], true, 4);
+    let srgb_page_px = render_uv_quad(
+        &mut renderer,
+        srgb_slot,
+        srgb_page_uv,
+        [128.0, 39.0],
+        true,
+        4,
+    );
     let srgb_gray = read_rgb(&srgb_page_px, 64, 20);
     assert!(
         (110..=146).contains(&srgb_gray[0])
