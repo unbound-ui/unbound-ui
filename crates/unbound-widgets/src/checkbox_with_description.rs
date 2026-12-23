@@ -1,11 +1,11 @@
 //! 带说明文本的复选框（`CheckBoxWithDescription`）。
 //!
 //! 对齐 DevWinUI `CheckBoxWithDescription`：左侧绘制标准复选框与勾选矢量钩，
-//! 右侧上下排列主标签与次级说明文本，并在 24 态下维持恒定图元数。
+//! 右侧上下排列主标签与次级说明文本，支持禁用态与危险语义强调，并在所有交互状态下维持恒定图元数。
 
 use accesskit::{Role, Toggled};
 use unbound_a11y::A11yNode;
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{CursorKind, FocusId, FocusNode, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -17,13 +17,25 @@ use crate::{ControlState, PointerPhase, WidgetOutput};
 /// 外框与复选框圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const BOX_RADIUS: f32 = 4.0;
 /// 复选框尺寸（对齐 WinUI `CheckBoxSize = 20.0`）。
-const CHECK_SIZE: f32 = 20.0;
-/// 卡片内边距（逻辑像素）。
-const PADDING_X: f32 = 10.0;
+pub(crate) const CHECK_SIZE: f32 = 20.0;
+/// 卡片水平内边距（逻辑像素）。
+pub(crate) const PADDING_X: f32 = 10.0;
+/// 复选框与文本列之间的间距（逻辑像素）。
+pub(crate) const TEXT_GAP: f32 = 10.0;
 /// 主标签字号（逻辑像素）。
-const TITLE_FONT_SIZE: f32 = 13.0;
+pub(crate) const TITLE_FONT_SIZE: f32 = 13.0;
 /// 副标题说明字号（逻辑像素）。
-const DESC_FONT_SIZE: f32 = 11.0;
+pub(crate) const DESC_FONT_SIZE: f32 = 11.0;
+
+/// 带说明文本复选框的语义强调色调。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CheckBoxWithDescriptionTone {
+    /// 标准中性卡片样式（默认）。
+    #[default]
+    Default,
+    /// 不可逆或高风险破坏性选项的柔和危险强调样式（柔和危险底色与危险描边）。
+    Danger,
+}
 
 /// 带说明文本的复选框描述符。
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +48,10 @@ pub struct CheckBoxWithDescriptionDesc {
     pub description: String,
     /// 是否处于勾选状态。
     pub checked: bool,
+    /// 是否处于禁用状态（柔和禁用视觉、阻断交互、无障碍禁用语义）。
+    pub disabled: bool,
+    /// 卡片语义强调色调（默认中性；不可逆危险选项可切换为 [`CheckBoxWithDescriptionTone::Danger`]）。
+    pub tone: CheckBoxWithDescriptionTone,
     /// 无障碍名称。
     pub label: String,
     /// 基础绘制顺序键。
@@ -51,6 +67,8 @@ impl CheckBoxWithDescriptionDesc {
             title: title.into(),
             description: description.into(),
             checked: true,
+            disabled: false,
+            tone: CheckBoxWithDescriptionTone::Default,
             label: "CheckBoxWithDescription".to_owned(),
             z: 710.0,
         }
@@ -60,6 +78,27 @@ impl CheckBoxWithDescriptionDesc {
     #[must_use]
     pub const fn with_checked(mut self, checked: bool) -> Self {
         self.checked = checked;
+        self
+    }
+
+    /// 设置禁用状态（柔和禁用视觉、阻断指针与焦点交互，并同步无障碍禁用语义）。
+    #[must_use]
+    pub const fn with_disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// 设置语义强调色调（例如不可逆破坏性选项使用 [`CheckBoxWithDescriptionTone::Danger`]）。
+    #[must_use]
+    pub const fn with_tone(mut self, tone: CheckBoxWithDescriptionTone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    /// 设置无障碍名称。
+    #[must_use]
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
         self
     }
 
@@ -101,13 +140,16 @@ pub fn emit_checkbox_with_description_with_shaper<F: FnMut(&str, Vec2, f32) -> V
     mut shape: F,
 ) -> WidgetOutput {
     let base_z = z_to_u16(desc.z);
-    let disabled = state.disabled;
+    let disabled = desc.disabled || state.disabled;
+    let danger = !disabled && desc.tone == CheckBoxWithDescriptionTone::Danger;
     let hovered = !disabled && state.phase == PointerPhase::Hovered;
     let pressed = !disabled && state.phase == PointerPhase::Pressed;
     let is_checked = desc.checked || state.selected;
 
     let card_bg = if disabled {
         Token::CONTROL_DISABLED_BG
+    } else if danger {
+        Token::ERROR_SOFT
     } else if pressed {
         Token::PRESSED
     } else if hovered {
@@ -117,6 +159,8 @@ pub fn emit_checkbox_with_description_with_shaper<F: FnMut(&str, Vec2, f32) -> V
     };
     let card_border = if disabled {
         Token::CONTROL_DISABLED_BORDER
+    } else if danger {
+        Token::INPUT_BORDER_ERROR
     } else if state.selected {
         Token::PRIMARY
     } else if hovered || pressed {
@@ -131,7 +175,9 @@ pub fn emit_checkbox_with_description_with_shaper<F: FnMut(&str, Vec2, f32) -> V
             Token::CONTROL_ALT_FILL_DISABLED
         }
     } else if is_checked {
-        if pressed {
+        if danger {
+            Token::ERROR
+        } else if pressed {
             Token::PRIMARY_PRESSED
         } else if hovered {
             Token::PRIMARY_HOVER
@@ -145,6 +191,8 @@ pub fn emit_checkbox_with_description_with_shaper<F: FnMut(&str, Vec2, f32) -> V
         Token::CONTROL_STRONG_STROKE_DISABLED
     } else if is_checked {
         box_fill
+    } else if danger {
+        Token::INPUT_BORDER_ERROR
     } else {
         Token::CONTROL_STROKE_STRONG
     };
@@ -152,6 +200,8 @@ pub fn emit_checkbox_with_description_with_shaper<F: FnMut(&str, Vec2, f32) -> V
         Token::NONE
     } else if disabled {
         Token::TEXT_DISABLED
+    } else if danger {
+        Token::ON_ERROR
     } else {
         Token::ON_PRIMARY
     };
@@ -162,6 +212,8 @@ pub fn emit_checkbox_with_description_with_shaper<F: FnMut(&str, Vec2, f32) -> V
     };
     let desc_color = if disabled {
         Token::TEXT_DISABLED
+    } else if danger {
+        Token::ERROR
     } else {
         Token::TEXT_SECONDARY
     };
@@ -220,7 +272,7 @@ pub fn emit_checkbox_with_description_with_shaper<F: FnMut(&str, Vec2, f32) -> V
         &mut payloads,
     );
 
-    let text_x = check_rect.origin.x + CHECK_SIZE + 10.0;
+    let text_x = check_rect.origin.x + CHECK_SIZE + TEXT_GAP;
     let title_quads = shape(
         &desc.title,
         Vec2::new(text_x, desc.rect.origin.y + 8.0),
@@ -247,7 +299,7 @@ pub fn emit_checkbox_with_description_with_shaper<F: FnMut(&str, Vec2, f32) -> V
         &mut payloads,
     );
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit: (!disabled).then(|| {
@@ -259,32 +311,49 @@ pub fn emit_checkbox_with_description_with_shaper<F: FnMut(&str, Vec2, f32) -> V
                 .with_cursor(CursorKind::Pointer)
         }),
         a11y: Some({
-            let mut node = A11yNode::new(Role::CheckBox, desc.title.clone(), desc.rect)
+            let a11y_name = if desc.title.is_empty() {
+                desc.label.clone()
+            } else {
+                desc.title.clone()
+            };
+            let mut a11y_node = A11yNode::new(Role::CheckBox, a11y_name, desc.rect)
                 .clickable()
                 .disabled(disabled)
-                .with_toggled(if desc.checked {
+                .with_toggled(if is_checked {
                     Toggled::True
                 } else {
                     Toggled::False
                 });
             if !desc.description.is_empty() {
-                node = node.with_description(desc.description.clone());
+                a11y_node = a11y_node.with_description(desc.description.clone());
             }
-            node
+            a11y_node
         }),
         focusable: !disabled,
         focus_visual: (state.focus_visible && !disabled)
             .then(|| crate::FocusVisualSpec::composite(desc.rect, 4.0)),
         ..Default::default()
+    };
+    if !disabled {
+        out.push_focus_node(
+            FocusNode::new(FocusId::new(node))
+                .with_activation(unbound_input::ActivationPolicy::Toggle),
+        );
     }
+    out
 }
 
 #[cfg(test)]
 mod tests {
+    use accesskit::{Role, Toggled};
     use unbound_math::Rect;
+    use unbound_theme::Token;
 
     use crate::checkbox_with_description::{
-        emit_checkbox_with_description, CheckBoxWithDescriptionDesc,
+        CheckBoxWithDescriptionDesc, CheckBoxWithDescriptionTone, emit_checkbox_with_description,
+    };
+    use crate::ergonomics::{
+        UiWidget, WidgetEventHandling, WidgetInputEvent, WidgetIntent, WidgetReduceCtx,
     };
     use crate::{ControlState, PointerPhase};
 
@@ -294,41 +363,178 @@ mod tests {
         assert_eq!(desc.title, "Auto Save");
         assert_eq!(desc.description, "Save changes automatically");
         assert!(desc.checked);
+        assert!(!desc.disabled);
+        assert_eq!(desc.tone, CheckBoxWithDescriptionTone::Default);
     }
 
     #[test]
-    fn primitive_count_is_constant_across_24_states() {
-        let desc = CheckBoxWithDescriptionDesc::default_parity(Rect::new(0.0, 0.0, 220.0, 48.0));
-        let mut counts = Vec::with_capacity(24);
-        for phase in [
-            PointerPhase::Idle,
-            PointerPhase::Hovered,
-            PointerPhase::Pressed,
+    fn primitive_count_is_constant_across_96_states() {
+        let base = CheckBoxWithDescriptionDesc::default_parity(Rect::new(0.0, 0.0, 220.0, 48.0));
+        let mut counts = Vec::with_capacity(96);
+        for tone in [
+            CheckBoxWithDescriptionTone::Default,
+            CheckBoxWithDescriptionTone::Danger,
         ] {
-            for focused in [false, true] {
-                for disabled in [false, true] {
-                    for selected in [false, true] {
-                        let state = ControlState {
-                            phase,
-                            focused,
-                            focus_visible: focused,
-                            disabled,
-                            selected,
-                        };
-                        counts.push(
-                            emit_checkbox_with_description(1, &desc, state)
-                                .primitives
-                                .len(),
-                        );
+            for desc_disabled in [false, true] {
+                for checked in [false, true] {
+                    let desc = base
+                        .clone()
+                        .with_tone(tone)
+                        .with_disabled(desc_disabled)
+                        .with_checked(checked);
+                    for phase in [
+                        PointerPhase::Idle,
+                        PointerPhase::Hovered,
+                        PointerPhase::Pressed,
+                    ] {
+                        for focused in [false, true] {
+                            for state_disabled in [false, true] {
+                                let state = ControlState {
+                                    phase,
+                                    focused,
+                                    focus_visible: focused,
+                                    disabled: state_disabled,
+                                    selected: checked,
+                                };
+                                counts.push(
+                                    emit_checkbox_with_description(1, &desc, state)
+                                        .primitives
+                                        .len(),
+                                );
+                            }
+                        }
                     }
                 }
             }
         }
-        assert_eq!(counts.len(), 24);
+        assert_eq!(counts.len(), 96);
         assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
+    }
 
-        let unchecked = desc.with_checked(false);
-        let out = emit_checkbox_with_description(1, &unchecked, ControlState::default());
-        assert_eq!(out.primitives.len(), counts[0]);
+    #[test]
+    fn disabled_desc_blocks_interaction_and_sets_a11y_disabled() {
+        let rect = Rect::new(0.0, 0.0, 280.0, 52.0);
+        let desc = CheckBoxWithDescriptionDesc::new(
+            rect,
+            "Application files (Required)",
+            "Core binaries are always removed.",
+        )
+        .with_checked(true)
+        .with_disabled(true);
+
+        let hovered_state = ControlState {
+            phase: PointerPhase::Hovered,
+            focused: true,
+            focus_visible: true,
+            disabled: false,
+            selected: false,
+        };
+        let out = emit_checkbox_with_description(7, &desc, hovered_state);
+
+        assert!(out.hit.is_none(), "disabled control must not emit hit region");
+        assert!(!out.focusable, "disabled control must not be focusable");
+        assert!(
+            out.focus_visual.is_none(),
+            "disabled control must not emit focus visual"
+        );
+        assert!(
+            out.focus_emits.is_empty(),
+            "disabled control must not register focus node"
+        );
+
+        let a11y = out.a11y.expect("a11y node present");
+        assert_eq!(a11y.role, Role::CheckBox);
+        assert!(a11y.disabled, "a11y node must expose disabled semantics");
+        assert_eq!(a11y.toggled, Some(Toggled::True));
+        assert_eq!(a11y.description, "Core binaries are always removed.");
+
+        // 卡片背景与边框进入柔和禁用态令牌。
+        assert_eq!(
+            out.primitives[0].fill_token_or_uv,
+            u32::from(Token::CONTROL_DISABLED_BG.raw())
+        );
+        assert_eq!(
+            out.primitives[0].border_token_or_tex,
+            u32::from(Token::CONTROL_DISABLED_BORDER.raw())
+        );
+    }
+
+    #[test]
+    fn danger_tone_applies_soft_danger_surface_and_border_tokens() {
+        let rect = Rect::new(0.0, 0.0, 280.0, 52.0);
+        let desc = CheckBoxWithDescriptionDesc::new(
+            rect,
+            "User data & settings",
+            "Preferences and local databases will be permanently deleted.",
+        )
+        .with_checked(true)
+        .with_tone(CheckBoxWithDescriptionTone::Danger);
+
+        let out = emit_checkbox_with_description(9, &desc, ControlState::default());
+        assert!(out.hit.is_some());
+        assert!(out.focusable);
+        assert_eq!(out.focus_emits.len(), 1);
+
+        // 卡片使用柔和危险底色与危险描边，勾选框使用危险主色与高对比度前景色。
+        assert_eq!(
+            out.primitives[0].fill_token_or_uv,
+            u32::from(Token::ERROR_SOFT.raw())
+        );
+        assert_eq!(
+            out.primitives[0].border_token_or_tex,
+            u32::from(Token::INPUT_BORDER_ERROR.raw())
+        );
+        assert_eq!(
+            out.primitives[1].fill_token_or_uv,
+            u32::from(Token::ERROR.raw())
+        );
+        assert_eq!(
+            out.primitives[2].fill_token_or_uv,
+            u32::from(Token::ON_ERROR.raw())
+        );
+        assert_eq!(
+            out.primitives[3].fill_token_or_uv,
+            u32::from(Token::ON_ERROR.raw())
+        );
+
+        // 当同时禁用与危险语义时，禁用态视觉优先且交互被阻断。
+        let disabled_danger = desc.with_disabled(true);
+        let disabled_out =
+            emit_checkbox_with_description(9, &disabled_danger, ControlState::default());
+        assert_eq!(
+            disabled_out.primitives[0].fill_token_or_uv,
+            u32::from(Token::CONTROL_DISABLED_BG.raw())
+        );
+        assert!(disabled_out.hit.is_none());
+    }
+
+    #[test]
+    fn ui_widget_reduce_respects_disabled_and_toggles_when_enabled() {
+        let rect = Rect::new(0.0, 0.0, 260.0, 52.0);
+        let ctx = WidgetReduceCtx::default();
+        let click = WidgetInputEvent::PointerDown {
+            pos: unbound_math::Vec2::new(20.0, 20.0),
+            button: unbound_input::PointerButton::Left,
+            click_count: 1,
+            shift: false,
+        };
+
+        let disabled_desc = CheckBoxWithDescriptionDesc::new(rect, "Locked", "Always selected")
+            .with_checked(true)
+            .with_disabled(true);
+        let mut state = disabled_desc.initial_state();
+        let outcome = disabled_desc.reduce(&mut state, rect, &click, &ctx);
+        assert_eq!(outcome.handling, WidgetEventHandling::Ignored);
+        assert!(outcome.intent.is_none());
+        assert!(state, "disabled checkbox must remain checked");
+
+        let enabled_desc = CheckBoxWithDescriptionDesc::new(rect, "User data", "Irreversible")
+            .with_checked(false)
+            .with_tone(CheckBoxWithDescriptionTone::Danger);
+        let mut enabled_state = enabled_desc.initial_state();
+        let outcome = enabled_desc.reduce(&mut enabled_state, rect, &click, &ctx);
+        assert_eq!(outcome.handling, WidgetEventHandling::Observed);
+        assert_eq!(outcome.intent, Some(WidgetIntent::Toggle(true)));
+        assert!(enabled_state);
     }
 }

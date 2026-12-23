@@ -1140,7 +1140,7 @@ pub use uniform_grid_layout::{
 
 pub use analog_clock::{AnalogClockDesc, emit_analog_clock, emit_analog_clock_with_shaper};
 pub use checkbox_with_description::{
-    CheckBoxWithDescriptionDesc, emit_checkbox_with_description,
+    CheckBoxWithDescriptionDesc, CheckBoxWithDescriptionTone, emit_checkbox_with_description,
     emit_checkbox_with_description_with_shaper,
 };
 pub use excel_column_filter_table::{
