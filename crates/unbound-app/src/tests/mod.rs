@@ -4875,7 +4875,10 @@ fn middle_mouse_auto_scroll_clamps_large_and_non_finite_dt() {
     assert_eq!(crate::runtime::clamp_auto_scroll_dt(f32::NEG_INFINITY), 0.0);
     assert_eq!(crate::runtime::clamp_auto_scroll_dt(-0.05), 0.0);
     assert_eq!(crate::runtime::clamp_auto_scroll_dt(0.05), 0.05);
-    assert_eq!(crate::runtime::clamp_auto_scroll_dt(0.50), crate::runtime::AUTO_SCROLL_MAX_DT);
+    assert_eq!(
+        crate::runtime::clamp_auto_scroll_dt(0.50),
+        crate::runtime::AUTO_SCROLL_MAX_DT
+    );
 }
 
 #[test]
