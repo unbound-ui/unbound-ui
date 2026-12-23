@@ -360,6 +360,85 @@ impl WelcomeQuickAction {
     }
 }
 
+/// 欢迎页一等最近项目实体模型（支持置顶分组、失效路径标记与删除清空生命周期）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WelcomeRecentItem {
+    /// 最近项目唯一语义标识。
+    pub id: String,
+    /// 项目主标题（如工程名或工作区名称）。
+    pub title: String,
+    /// 项目路径或位置描述文本。
+    pub path: String,
+    /// 可选补充元信息（如最近打开时间、分支或类型标签）。
+    #[serde(default)]
+    pub meta: Option<String>,
+    /// 可选前置矢量图标槽（运行期视觉槽，不参与文本序列化）。
+    #[serde(skip)]
+    pub icon: Option<FluentIcon>,
+    /// 是否已固定置顶（视图自动归入置顶分组）。
+    #[serde(default)]
+    pub pinned: bool,
+    /// 路径当前是否有效（`false` 时展示失效路径徽标与提示）。
+    #[serde(default = "default_true")]
+    pub path_valid: bool,
+    /// 可选自定义失效路径提示文本（`None` 时回退至 `WelcomeStrings::recent_invalid_path_hint`）。
+    #[serde(default)]
+    pub invalid_reason: Option<String>,
+}
+
+impl WelcomeRecentItem {
+    /// 创建一条默认有效且未置顶的最近项目实体。
+    #[must_use]
+    pub fn new(id: impl Into<String>, title: impl Into<String>, path: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            path: path.into(),
+            meta: None,
+            icon: None,
+            pinned: false,
+            path_valid: true,
+            invalid_reason: None,
+        }
+    }
+
+    /// 设置补充元信息文本。
+    #[must_use]
+    pub fn with_meta(mut self, meta: impl Into<String>) -> Self {
+        self.meta = Some(meta.into());
+        self
+    }
+
+    /// 设置前置矢量图标。
+    #[must_use]
+    pub const fn with_icon(mut self, icon: FluentIcon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// 设置是否固定置顶。
+    #[must_use]
+    pub const fn with_pinned(mut self, pinned: bool) -> Self {
+        self.pinned = pinned;
+        self
+    }
+
+    /// 设置路径当前是否有效。
+    #[must_use]
+    pub const fn with_path_valid(mut self, path_valid: bool) -> Self {
+        self.path_valid = path_valid;
+        self
+    }
+
+    /// 标记路径失效并附带自定义说明原因。
+    #[must_use]
+    pub fn with_invalid_reason(mut self, reason: impl Into<String>) -> Self {
+        self.path_valid = false;
+        self.invalid_reason = Some(reason.into());
+        self
+    }
+}
+
 /// 底部操作栏配置模型。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WelcomeFooterConfig {
@@ -588,6 +667,15 @@ impl WelcomeStep {
 pub struct WelcomePageModel {
     /// 顶部品牌 Hero 区块。
     pub hero: WelcomeHero,
+    /// 可选最近项目区标题（`None` 时回退至 `WelcomeStrings::recent_items_title`）。
+    #[serde(default)]
+    pub recent_items_title: Option<String>,
+    /// 一等最近项目实体列表（默认空，保持 100% 向下兼容）。
+    #[serde(default)]
+    pub recent_items: Vec<WelcomeRecentItem>,
+    /// 当 `recent_items` 为空时是否主动展示空态卡片（默认 `false`；清空后存在撤销缓冲时自动展示）。
+    #[serde(default)]
+    pub show_recent_empty_state: bool,
     /// 功能引导分组列表。
     #[serde(default)]
     pub sections: Vec<WelcomeSection>,
@@ -611,12 +699,54 @@ impl WelcomePageModel {
     pub fn new(hero: WelcomeHero) -> Self {
         Self {
             hero,
+            recent_items_title: None,
+            recent_items: Vec::new(),
+            show_recent_empty_state: false,
             sections: Vec::new(),
             quick_actions_title: None,
             quick_actions: Vec::new(),
             steps: Vec::new(),
             footer: WelcomeFooterConfig::default(),
         }
+    }
+
+    /// 设置最近项目区自定义标题。
+    #[must_use]
+    pub fn with_recent_items_title(mut self, title: impl Into<String>) -> Self {
+        self.recent_items_title = Some(title.into());
+        self
+    }
+
+    /// 追加一条最近项目实体。
+    #[must_use]
+    pub fn with_recent_item(mut self, item: WelcomeRecentItem) -> Self {
+        self.recent_items.push(item);
+        self
+    }
+
+    /// 批量设置最近项目实体列表。
+    #[must_use]
+    pub fn with_recent_items(mut self, items: Vec<WelcomeRecentItem>) -> Self {
+        self.recent_items = items;
+        self
+    }
+
+    /// 控制最近项目为空时是否展示空态卡片。
+    #[must_use]
+    pub const fn with_recent_empty_state(mut self, show: bool) -> Self {
+        self.show_recent_empty_state = show;
+        self
+    }
+
+    /// 按标识查找只读最近项目实体引用。
+    #[must_use]
+    pub fn find_recent_item(&self, item_id: &str) -> Option<&WelcomeRecentItem> {
+        self.recent_items.iter().find(|item| item.id == item_id)
+    }
+
+    /// 按标识查找可变最近项目实体引用。
+    pub fn find_recent_item_mut(&mut self, item_id: &str) -> Option<&mut WelcomeRecentItem> {
+        self.recent_items.iter_mut().find(|item| item.id == item_id)
     }
 
     /// 追加一个向导步骤（当 `steps` 非空时自动启用多步骤向导模式）。

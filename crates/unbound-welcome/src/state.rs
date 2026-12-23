@@ -6,10 +6,44 @@ use unbound_app::const_fnv1a_hash;
 use unbound_math::Rect;
 use unbound_widgets::{ScrollPersistence, ScrollableArea};
 
-use super::model::{WelcomeLayoutMode, WelcomePageModel};
+use super::model::{WelcomeLayoutMode, WelcomePageModel, WelcomeRecentItem};
 
 /// 开始页主滚动区确定性语义标识键（供显式 `ScrollPersistence` 构造与哈希使用，ADR-0062）。
 pub const WELCOME_SCROLL_PERSIST_KEY: &str = "welcome_system.content_scroll";
+
+/// 最近项目单条移除或全部清空后的纯内存撤销缓冲快照。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WelcomeRecentUndoBuffer {
+    /// 单条移除快照（保留原始索引位置以便撤销时精准还原顺序）。
+    Single {
+        /// 移除前的原始下标。
+        index: usize,
+        /// 被移除的最近项目完整快照。
+        item: WelcomeRecentItem,
+    },
+    /// 全部清空快照（保留清空前的完整顺序）。
+    ClearedAll(Vec<WelcomeRecentItem>),
+}
+
+impl WelcomeRecentUndoBuffer {
+    /// 返回本次可撤销恢复的最近项目条数。
+    #[must_use]
+    pub fn count(&self) -> usize {
+        match self {
+            Self::Single { .. } => 1,
+            Self::ClearedAll(items) => items.len(),
+        }
+    }
+
+    /// 若为单条移除快照，返回该项目标题；全部清空快照返回 `None`。
+    #[must_use]
+    pub fn single_title(&self) -> Option<&str> {
+        match self {
+            Self::Single { item, .. } => Some(item.title.as_str()),
+            Self::ClearedAll(_) => None,
+        }
+    }
+}
 
 /// 开始页纯内存瞬态视图状态。
 ///
@@ -28,10 +62,12 @@ pub struct WelcomeViewState {
     pub expanded_sections: BTreeSet<String>,
     /// 已同步过的可折叠分组标识集合（用于区分新增分组与用户主动折叠态，避免刷新覆盖用户选择）。
     known_sections: BTreeSet<String>,
-    /// 当前逻辑聚焦或最近激活的语义项标识（卡片/快捷操作/分组）。
+    /// 当前逻辑聚焦或最近激活的语义项标识（卡片/快捷操作/分组/最近项目）。
     pub focused_item_id: Option<String>,
     /// 当前指针悬停的语义项标识。
     pub hovered_item_id: Option<String>,
+    /// 最近项目单条移除或全部清空后的纯内存撤销缓冲快照。
+    pub recent_undo: Option<WelcomeRecentUndoBuffer>,
     /// 主内容滚动容器（显式声明 ADR-0062 `ScrollPersistence`）。
     pub content_scroll: ScrollableArea,
 }
@@ -66,6 +102,7 @@ impl WelcomeViewState {
             known_sections: BTreeSet::new(),
             focused_item_id: None,
             hovered_item_id: None,
+            recent_undo: None,
             content_scroll,
         }
     }
@@ -197,6 +234,17 @@ impl WelcomeViewState {
     /// 更新当前悬停项标识。
     pub fn set_hovered_item(&mut self, item_id: Option<String>) {
         self.hovered_item_id = item_id;
+    }
+
+    /// 当前是否存在待撤销的最近项目删除/清空快照。
+    #[must_use]
+    pub const fn has_recent_undo(&self) -> bool {
+        self.recent_undo.is_some()
+    }
+
+    /// 显式丢弃当前最近项目撤销缓冲快照；若原本存在快照返回 `true`。
+    pub fn clear_recent_undo(&mut self) -> bool {
+        self.recent_undo.take().is_some()
     }
 
     /// 返回主滚动容器当前声明的滚动持久化策略（ADR-0062）。
