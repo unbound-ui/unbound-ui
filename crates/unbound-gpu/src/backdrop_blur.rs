@@ -3341,7 +3341,7 @@ mod tests {
 
     #[test]
     fn backdrop_frag_clamps_half_res_uv_inside_valid_bounds() {
-        let frag = include_str!("../shaders/backdrop.frag");
+        let frag = include_str!("../shaders/backdrop.frag.slang");
         assert!(
             frag.contains("logical_size")
                 && frag.contains("valid_size")
