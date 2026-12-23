@@ -3459,7 +3459,7 @@ dependencies = [
 [[package]]
 name = "unbound-updater"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-updater.git?rev=5d4e3f7ccefb7f1b9bcbb88d5552126d0fa6c550#5d4e3f7ccefb7f1b9bcbb88d5552126d0fa6c550"
+source = "git+https://github.com/unbound-ui/unbound-updater.git?rev=a8299a016e82fef777816efa7f9bf79bce018c56#a8299a016e82fef777816efa7f9bf79bce018c56"
 dependencies = [
  "ed25519-dalek",
  "flate2",
@@ -3475,7 +3475,7 @@ dependencies = [
 [[package]]
 name = "unbound-updater-core"
 version = "0.1.0"
-source = "git+https://github.com/unbound-ui/unbound-updater.git?rev=5d4e3f7ccefb7f1b9bcbb88d5552126d0fa6c550#5d4e3f7ccefb7f1b9bcbb88d5552126d0fa6c550"
+source = "git+https://github.com/unbound-ui/unbound-updater.git?rev=a8299a016e82fef777816efa7f9bf79bce018c56#a8299a016e82fef777816efa7f9bf79bce018c56"
 
 [[package]]
 name = "unbound-updater-ui"
@@ -4525,5 +4525,4 @@ dependencies = [
  "quote",
  "serde",
  "syn 3.0.10",
- "winnow 1.0.5",
 ]
