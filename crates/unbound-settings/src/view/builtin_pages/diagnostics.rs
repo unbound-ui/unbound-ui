@@ -213,18 +213,31 @@ pub(super) fn render_diagnostics_module(
             bundle_sub,
             hl("diagnostics.tools_and_bundle"),
             |right, _| {
+                let k = mix_key(mod_key, 0x208);
+                let btn_desc = ButtonDesc::label(if rt.exporting_bundle {
+                    strings.diag_btn_exporting_bundle
+                } else {
+                    strings.diag_btn_export_bundle
+                })
+                .variant(ButtonVariant::Subtle)
+                .size(ButtonSize::Sm)
+                .with_loading(rt.exporting_bundle);
                 right.unscoped(|ui| {
-                    ui.button_action(
-                        mix_key(mod_key, 0x208),
-                        ButtonDesc::label(if rt.exporting_bundle {
-                            strings.diag_btn_exporting_bundle
-                        } else {
-                            strings.diag_btn_export_bundle
-                        })
-                        .variant(ButtonVariant::Subtle)
-                        .size(ButtonSize::Sm),
-                        SettingsEvent::DiagnosticsExportBundleRequested,
-                    );
+                    if rt.exporting_bundle {
+                        ui.add(
+                            k,
+                            super::super::overlays::DisabledAwareWidget {
+                                inner: btn_desc,
+                                disabled: true,
+                            },
+                        );
+                    } else {
+                        ui.button_action(
+                            k,
+                            btn_desc,
+                            SettingsEvent::DiagnosticsExportBundleRequested,
+                        );
+                    }
                 });
             },
         );

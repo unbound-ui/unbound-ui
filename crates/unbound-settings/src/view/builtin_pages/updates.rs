@@ -264,14 +264,26 @@ fn render_updates_more_options_section(
                 "",
                 hl("updates.channel"),
                 |right, _| {
-                    let options = vec![
+                    let mut options = vec![
                         strings.updates_channel_stable.to_owned(),
                         strings.updates_channel_preview.to_owned(),
                     ];
-                    let selected = match upd.channel {
+                    let custom_channel = match &upd.channel {
+                        UpdateChannel::Custom(url) => {
+                            let label = if url.trim().is_empty() {
+                                "Custom".to_owned()
+                            } else {
+                                url.clone()
+                            };
+                            options.push(label);
+                            Some(upd.channel.clone())
+                        }
+                        _ => None,
+                    };
+                    let selected = match &upd.channel {
                         UpdateChannel::Stable => 0,
                         UpdateChannel::Preview => 1,
-                        UpdateChannel::Custom(_) => 0,
+                        UpdateChannel::Custom(_) => 2,
                     };
                     let mut desc = SelectDesc::new(Rect::ZERO, options);
                     desc.initial_selection = Some(selected);
@@ -282,6 +294,7 @@ fn render_updates_more_options_section(
                         ui.select_action(SETTINGS_SELECT_UPDATE_CHANNEL_KEY, desc, move |idx| {
                             let channel = match idx {
                                 1 => UpdateChannel::Preview,
+                                2 => custom_channel.clone().unwrap_or(UpdateChannel::Stable),
                                 _ => UpdateChannel::Stable,
                             };
                             SettingsEvent::UpdateSettingsChanged {
@@ -594,13 +607,23 @@ pub(super) fn render_updates_module(
             hero_desc,
             |secondary| match &upd.phase {
                 UpdatePhaseState::Downloading { .. } | UpdatePhaseState::Paused { .. } => {
+                    let cancel_event = if matches!(
+                        &upd.phase,
+                        UpdatePhaseState::Downloading {
+                            downloaded_bytes, ..
+                        } if *downloaded_bytes > 0
+                    ) {
+                        SettingsEvent::UpdateCancelConfirmRequested
+                    } else {
+                        SettingsEvent::UpdateCancelRequested
+                    };
                     secondary.unscoped(|ui| {
                         ui.button_action(
                             encode_action_key(KIND_UPDATE_CANCEL, 0),
                             ButtonDesc::label(strings.updates_btn_cancel)
                                 .variant(ButtonVariant::Secondary)
                                 .size(ButtonSize::Md),
-                            SettingsEvent::UpdateCancelRequested,
+                            cancel_event,
                         );
                     });
                 }

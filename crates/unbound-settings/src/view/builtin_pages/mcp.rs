@@ -163,11 +163,7 @@ pub(super) fn render_mcp_module(
             },
         );
 
-        let bind_host_draft = if view_state.mcp_bind_host_input.trim().is_empty() {
-            mcp.bind_host.clone()
-        } else {
-            view_state.mcp_bind_host_input.clone()
-        };
+        let bind_host_draft = view_state.mcp_bind_host_input.trim().to_owned();
         let port_draft = view_state
             .mcp_port_input
             .trim()
@@ -241,16 +237,8 @@ pub(super) fn render_mcp_module(
             },
         );
 
-        let hosts_draft = if view_state.mcp_allowed_hosts_input.trim().is_empty() {
-            mcp.allowed_hosts.join(", ")
-        } else {
-            view_state.mcp_allowed_hosts_input.clone()
-        };
-        let origins_draft = if view_state.mcp_allowed_origins_input.trim().is_empty() {
-            mcp.allowed_origins.join(", ")
-        } else {
-            view_state.mcp_allowed_origins_input.clone()
-        };
+        let hosts_draft = view_state.mcp_allowed_hosts_input.clone();
+        let origins_draft = view_state.mcp_allowed_origins_input.clone();
         let base_allow = mcp.clone();
         group.card_highlighted(
             mix_key(mod_key, 0x106),
@@ -368,10 +356,15 @@ pub(super) fn render_mcp_module(
             hl("mcp.capabilities"),
             |right, _| {
                 let k = mix_key(mod_key, 0x20B);
-                let mut next = base_admin.clone();
-                next.admin_enabled = !base_admin.admin_enabled;
+                let ev = if base_admin.admin_enabled {
+                    let mut next = base_admin.clone();
+                    next.admin_enabled = false;
+                    SettingsEvent::McpChanged(next)
+                } else {
+                    SettingsEvent::McpEnableAdminRequested
+                };
                 right.unscoped(|ui| {
-                    ui.bind_action(k, SettingsEvent::McpChanged(next));
+                    ui.bind_action(k, ev);
                     ui.switch(
                         k,
                         SwitchDesc::labeled("", base_admin.admin_enabled)

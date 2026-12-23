@@ -231,6 +231,18 @@ impl ShowcaseUpdater {
         banner_snapshot_to_widget_state(&snapshot)
     }
 
+    /// 当用户已处于「更新」设置页时抑制全局横幅，保持单一反馈源（BG-14 降级方案）。
+    #[must_use]
+    pub fn active_banner_state_in_updates_page(
+        &self,
+        in_updates_page: bool,
+    ) -> Option<UpdateBannerState> {
+        if in_updates_page {
+            return None;
+        }
+        self.active_banner_state()
+    }
+
     /// 返回当前是否正在执行后台静默自动下载（含退避等待期）。
     #[must_use]
     pub fn is_background_download(&self) -> bool {
@@ -608,5 +620,20 @@ fn format_compact_bytes(bytes: u64) -> String {
         format!("{:.0} KB", bytes as f64 / KB)
     } else {
         format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ShowcaseUpdater;
+
+    #[test]
+    fn active_banner_state_in_updates_page_suppresses_when_viewing_updates() {
+        let updater = ShowcaseUpdater::new_default();
+        assert_eq!(updater.active_banner_state_in_updates_page(true), None);
+        assert_eq!(
+            updater.active_banner_state_in_updates_page(false),
+            updater.active_banner_state()
+        );
     }
 }
