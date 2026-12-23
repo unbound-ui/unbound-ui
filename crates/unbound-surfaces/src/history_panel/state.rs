@@ -4,6 +4,12 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use unbound_widgets::ScrollPersistence;
+pub use unbound_widgets::floating_panel_frame::{
+    DEFAULT_FLOATING_MARGIN, DEFAULT_FLOATING_PANEL_HEIGHT, DEFAULT_FLOATING_PANEL_WIDTH,
+    FloatingOffset, FloatingPanelContentLayout, FloatingPanelEvent, FloatingPanelFrameDesc,
+    FloatingPanelFrameState, FloatingPanelLayoutMode, FloatingPlacementConfig, SafeInsets,
+    ViewportSize, clamp_floating_offset,
+};
 
 use super::model::{HistoryNodeId, HistoryTreeSnapshot};
 
@@ -11,12 +17,6 @@ use super::model::{HistoryNodeId, HistoryTreeSnapshot};
 pub const DEFAULT_HISTORY_ROW_HEIGHT: f32 = 28.0;
 /// 默认虚拟滚动上下缓冲行数。
 pub const DEFAULT_HISTORY_OVERSCAN_ROWS: usize = 4;
-/// 默认悬浮面板宽度（逻辑像素）。
-pub const DEFAULT_FLOATING_PANEL_WIDTH: f32 = 320.0;
-/// 默认悬浮面板高度（逻辑像素）。
-pub const DEFAULT_FLOATING_PANEL_HEIGHT: f32 = 420.0;
-/// 默认悬浮视口外边距（逻辑像素）。
-pub const DEFAULT_FLOATING_MARGIN: f32 = 12.0;
 
 /// 历史面板载体形态。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -28,98 +28,6 @@ pub enum HistoryPanelMode {
     Floating,
 }
 
-/// 逻辑像素视口尺寸。
-#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ViewportSize {
-    /// 视口宽度。
-    pub width: f32,
-    /// 视口高度。
-    pub height: f32,
-}
-
-impl ViewportSize {
-    /// 构造视口尺寸。
-    #[must_use]
-    pub const fn new(width: f32, height: f32) -> Self {
-        Self { width, height }
-    }
-}
-
-/// 视口四边安全区留白（如标题栏、状态栏或系统避让区）。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct SafeInsets {
-    /// 顶部安全区。
-    pub top: f32,
-    /// 右侧安全区。
-    pub right: f32,
-    /// 底部安全区。
-    pub bottom: f32,
-    /// 左侧安全区。
-    pub left: f32,
-}
-
-impl SafeInsets {
-    /// 零安全区常量。
-    pub const ZERO: Self = Self {
-        top: 0.0,
-        right: 0.0,
-        bottom: 0.0,
-        left: 0.0,
-    };
-
-    /// 构造四边等宽安全区。
-    #[must_use]
-    pub const fn uniform(value: f32) -> Self {
-        Self {
-            top: value,
-            right: value,
-            bottom: value,
-            left: value,
-        }
-    }
-}
-
-/// 悬浮面板相对视口左上角的拖拽偏移。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct FloatingOffset {
-    /// 水平偏移（逻辑像素）。
-    pub x: f32,
-    /// 垂直偏移（逻辑像素）。
-    pub y: f32,
-}
-
-impl FloatingOffset {
-    /// 构造悬浮偏移。
-    #[must_use]
-    pub const fn new(x: f32, y: f32) -> Self {
-        Self { x, y }
-    }
-}
-
-/// 悬浮面板位置钳制参数。
-#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct FloatingPlacementConfig {
-    /// 悬浮面板期望宽度。
-    pub panel_width: f32,
-    /// 悬浮面板期望高度。
-    pub panel_height: f32,
-    /// 视口安全区留白。
-    pub safe_insets: SafeInsets,
-    /// 安全区内的额外视觉边距。
-    pub margin: f32,
-}
-
-impl Default for FloatingPlacementConfig {
-    fn default() -> Self {
-        Self {
-            panel_width: DEFAULT_FLOATING_PANEL_WIDTH,
-            panel_height: DEFAULT_FLOATING_PANEL_HEIGHT,
-            safe_insets: SafeInsets::ZERO,
-            margin: DEFAULT_FLOATING_MARGIN,
-        }
-    }
-}
-
 /// 将非有限或负值安全归一化为非负有限值。
 #[must_use]
 fn sanitize_non_negative(value: f32) -> f32 {
@@ -128,43 +36,6 @@ fn sanitize_non_negative(value: f32) -> f32 {
     } else {
         0.0
     }
-}
-
-/// 按视口尺寸、安全区与面板尺寸钳制悬浮面板拖拽偏移。
-///
-/// 当视口小于「面板尺寸 + 安全区 + 边距」时，安全回退到左/上安全起点而不产生 `clamp` panic。
-#[must_use]
-pub fn clamp_floating_offset(
-    offset: FloatingOffset,
-    viewport: ViewportSize,
-    config: &FloatingPlacementConfig,
-) -> FloatingOffset {
-    let vp_w = sanitize_non_negative(viewport.width);
-    let vp_h = sanitize_non_negative(viewport.height);
-    let panel_w = sanitize_non_negative(config.panel_width);
-    let panel_h = sanitize_non_negative(config.panel_height);
-    let margin = sanitize_non_negative(config.margin);
-
-    let min_x = sanitize_non_negative(config.safe_insets.left) + margin;
-    let min_y = sanitize_non_negative(config.safe_insets.top) + margin;
-    let right_limit = vp_w - sanitize_non_negative(config.safe_insets.right) - margin - panel_w;
-    let bottom_limit = vp_h - sanitize_non_negative(config.safe_insets.bottom) - margin - panel_h;
-
-    let max_x = right_limit.max(min_x);
-    let max_y = bottom_limit.max(min_y);
-
-    let raw_x = if offset.x.is_finite() {
-        offset.x
-    } else {
-        min_x
-    };
-    let raw_y = if offset.y.is_finite() {
-        offset.y
-    } else {
-        min_y
-    };
-
-    FloatingOffset::new(raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y))
 }
 
 /// 虚拟滚动窗口配置。
@@ -299,6 +170,8 @@ pub struct HistoryPanelViewState {
     pub virtual_config: VirtualScrollConfig,
     /// 悬浮形态钳制参数。
     pub floating_config: FloatingPlacementConfig,
+    /// 可复用拖拽悬浮面板框架状态（指针捕获拖拽、防选字、降级与焦点回退，`#2785`）。
+    pub floating_frame: FloatingPanelFrameState,
     /// 可选搜索过滤词（大小写不敏感匹配 label / detail / scope_tag，BG-HP-07）。
     pub search_query: String,
     /// 当前键盘高亮/选中节点标识（BG-HP-07）。
@@ -316,6 +189,7 @@ impl Default for HistoryPanelViewState {
             last_dataset_epoch: None,
             virtual_config: VirtualScrollConfig::default(),
             floating_config: FloatingPlacementConfig::default(),
+            floating_frame: FloatingPanelFrameState::new(),
             search_query: String::new(),
             selected_node_id: None,
         }
@@ -326,8 +200,13 @@ impl HistoryPanelViewState {
     /// 按指定形态创建默认历史面板视图状态。
     #[must_use]
     pub fn new(mode: HistoryPanelMode) -> Self {
+        let mut floating_frame = FloatingPanelFrameState::new();
+        if mode == HistoryPanelMode::Floating {
+            floating_frame.open(None);
+        }
         Self {
             mode,
+            floating_frame,
             ..Self::default()
         }
     }
@@ -409,12 +288,31 @@ impl HistoryPanelViewState {
         viewport: ViewportSize,
     ) -> bool {
         let clamped = clamp_floating_offset(offset, viewport, &self.floating_config);
+        self.floating_frame.offset = clamped;
         if self.floating_offset == clamped {
             false
         } else {
             self.floating_offset = clamped;
             true
         }
+    }
+
+    /// 打开悬浮历史面板并记录关闭时待归还的焦点目标（委托 [`FloatingPanelFrameState`]）。
+    pub fn open_floating(&mut self, previous_focus: Option<u64>) {
+        self.mode = HistoryPanelMode::Floating;
+        self.floating_frame.offset = self.floating_offset;
+        self.floating_frame.open(previous_focus);
+    }
+
+    /// 通过 `×` 或 `Esc` 关闭悬浮历史面板并返回待归还焦点目标。
+    pub fn close_floating(&mut self) -> Option<FloatingPanelEvent> {
+        self.floating_frame.close()
+    }
+
+    /// 根据当前可用宽度解析悬浮面板响应式布局模式（宽屏双栏 / 窄屏手风琴单栏）。
+    #[must_use]
+    pub fn floating_layout_mode(&self, available_width: f32) -> FloatingPanelLayoutMode {
+        FloatingPanelFrameDesc::new("").resolve_layout_mode(available_width)
     }
 
     /// 同步数据集代际号；若代际发生变化则归零滚动位置并返回 `true`（应抑制 Ghost 动画）。

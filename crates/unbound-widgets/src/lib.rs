@@ -27,6 +27,7 @@ pub mod docking_overlay;
 pub mod drag_hud;
 pub mod draw_list;
 pub mod ergonomics;
+pub mod floating_panel_frame;
 pub mod guidance;
 pub mod i18n;
 pub mod icon_renderer;
@@ -1389,6 +1390,15 @@ pub use ergonomics::{
     WidgetInputEvent, WidgetIntent, WidgetReduceCtx, WidgetReduceOutcome, WidgetTickOutcome,
 };
 pub use file_drop::{FileDropDesc, FileDropState, drop_point, emit_file_drop};
+pub use floating_panel_frame::{
+    DEFAULT_FLOATING_MARGIN, DEFAULT_FLOATING_PANEL_HEIGHT, DEFAULT_FLOATING_PANEL_WIDTH,
+    DEFAULT_FLOATING_TWO_COLUMN_BREAKPOINT, FLOATING_PANEL_CLOSE_BUTTON_SIZE,
+    FLOATING_PANEL_HEADER_HEIGHT, FLOATING_PANEL_RADIUS, FloatingOffset,
+    FloatingPanelContentLayout, FloatingPanelEvent, FloatingPanelFrameDesc,
+    FloatingPanelFrameState, FloatingPanelLayoutMode, FloatingPlacementConfig, SafeInsets,
+    ViewportSize, clamp_floating_offset, emit_floating_panel_frame,
+    floating_panel_close_button_node, floating_panel_drag_handle_node,
+};
 pub use form::{
     FORM_FIELD_GAP, FORM_INPUT_HEIGHT, FORM_LABEL_GAP, FORM_LINE, FORM_MESSAGE_GAP, FormDesc,
     FormField, FormFieldDesc, FormFieldLayout, FormLayout, FormState, emit_form_label,
