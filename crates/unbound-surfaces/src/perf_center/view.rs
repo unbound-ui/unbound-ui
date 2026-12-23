@@ -1,7 +1,10 @@
 //! 性能诊断中心载体无关声明式视图渲染器与宿主扩展钩子（零磁盘 I/O）。
 
-use unbound_app::prelude::TextStyle;
-use unbound_app::{ScrollViewConfig, ViewBuilder, mix_key};
+use unbound_app::prelude::{
+    ActivationPolicy, ControlState, FocusContract, Rect, StylePatch, TextCtx, TextStyle, Token,
+    UiWidget, Vec2, WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
+};
+use unbound_app::{Role, ScopeId, ScrollViewConfig, ViewBuilder, mix_key};
 use unbound_i18n::Locale;
 use unbound_widgets::performance_monitor::telemetry_types::{MetricAvailability, TelemetryMode};
 use unbound_widgets::{
@@ -12,7 +15,9 @@ use unbound_widgets::{
 use crate::i18n::SurfaceStrings;
 
 use super::event::{
-    PERF_CENTER_CLEAR_INCIDENTS_KEY, PERF_CENTER_RESET_FLAGS_KEY, PERF_CENTER_SECTION_SWITCHER_KEY,
+    PERF_CENTER_CLEAR_INCIDENTS_KEY, PERF_CENTER_INCIDENTS_FILTER_ALL_KEY,
+    PERF_CENTER_INCIDENTS_FILTER_SEVERE_KEY, PERF_CENTER_RESET_FLAGS_KEY,
+    PERF_CENTER_SECTION_SWITCHER_KEY, PERF_CENTER_TOGGLE_INCIDENTS_KEY,
     PERF_CENTER_TRIGGER_CHECKUP_KEY, PerformanceCenterActionDecoder,
 };
 use super::model::{
@@ -24,6 +29,76 @@ use super::state::PerformanceCenterViewState;
 /// 性能诊断中心稳定节点键命名空间种子。
 const PERF_CENTER_ROOT_KEY: u64 = 0x5043_524F_4F54_0001;
 const PERF_CENTER_SCROLL_KEY: u64 = 0x5043_5343_524F_0002;
+
+/// 性能诊断中心按钮包装器：透传真实 `ControlState::disabled` 态并拦截禁用交互（BG-PC-01）。
+#[derive(Clone, Debug)]
+struct DisabledAwareButton {
+    inner: ButtonDesc,
+    disabled: bool,
+}
+
+impl DisabledAwareButton {
+    const fn new(inner: ButtonDesc, disabled: bool) -> Self {
+        Self { inner, disabled }
+    }
+}
+
+impl UiWidget for DisabledAwareButton {
+    type State = <ButtonDesc as UiWidget>::State;
+
+    const FOCUS_CONTRACT: FocusContract = FocusContract::LeafAction {
+        activation: ActivationPolicy::Button,
+    };
+
+    fn initial_state(&self) -> Self::State {
+        self.inner.initial_state()
+    }
+
+    fn sync_state(&self, state: &mut Self::State) {
+        self.inner.sync_state(state);
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        self.inner.intrinsic_size(text_ctx)
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        if self.disabled {
+            return WidgetReduceOutcome::ignored();
+        }
+        self.inner.reduce(state, rect, event, ctx)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let effective = ControlState {
+            disabled: control.disabled || self.disabled,
+            ..control
+        };
+        self.inner
+            .emit_laid_out(node, rect, effective, state, text_ctx)
+    }
+}
+
+fn push_action_btn(ui: &mut ViewBuilder<'_>, key: u64, desc: ButtonDesc, disabled: bool) {
+    if disabled {
+        let _ = ui.add(key, DisabledAwareButton::new(desc, true));
+    } else {
+        let _ = ui.button(key, desc);
+    }
+}
 
 /// 性能诊断中心声明式视图渲染配置。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,27 +177,34 @@ pub fn render_performance_center_view<H: PerformanceCenterHooks>(
     let strings = SurfaceStrings::for_locale(config.locale);
     let summary = compute_overview_summary(snapshot);
 
-    ui.col_stretch(PERF_CENTER_ROOT_KEY, 12.0, |ui| {
-        render_header_bar(ui, snapshot, state, config, &strings, summary.severity);
+    ui.landmark_scope(ScopeId::from_raw(mix_key(PERF_CENTER_ROOT_KEY, 0x5043_0001)), |ui| {
+        ui.declare_semantic(
+            PERF_CENTER_ROOT_KEY,
+            Role::Region,
+            strings.perf_center_landmark_label,
+        );
+        ui.col_stretch(PERF_CENTER_ROOT_KEY, 12.0, |ui| {
+            render_header_bar(ui, snapshot, state, config, &strings, summary.severity);
 
-        let scroll_cfg =
-            ScrollViewConfig::vertical().persistence(state.content_scroll_persistence.clone());
-        ui.scroll_view(PERF_CENTER_SCROLL_KEY, scroll_cfg, |ui| {
-            ui.col_stretch(mix_key(PERF_CENTER_SCROLL_KEY, 1), 12.0, |ui| {
-                match state.selected_section {
-                    PerformanceCenterSection::Overview => {
-                        render_overview_section(ui, snapshot, &summary, &strings);
-                        hooks.render_overview_extra(ui, snapshot);
+            let scroll_cfg =
+                ScrollViewConfig::vertical().persistence(state.content_scroll_persistence.clone());
+            ui.scroll_view(PERF_CENTER_SCROLL_KEY, scroll_cfg, |ui| {
+                ui.col_stretch(mix_key(PERF_CENTER_SCROLL_KEY, 1), 12.0, |ui| {
+                    match state.selected_section {
+                        PerformanceCenterSection::Overview => {
+                            render_overview_section(ui, snapshot, &summary, &strings);
+                            hooks.render_overview_extra(ui, snapshot);
+                        }
+                        PerformanceCenterSection::Details => {
+                            render_details_section(ui, snapshot, state, config, &strings);
+                            hooks.render_details_extra(ui, snapshot);
+                        }
+                        PerformanceCenterSection::Experiments => {
+                            render_experiments_section(ui, state, &strings);
+                            hooks.render_experiments_extra(ui);
+                        }
                     }
-                    PerformanceCenterSection::Details => {
-                        render_details_section(ui, snapshot, config, &strings);
-                        hooks.render_details_extra(ui, snapshot);
-                    }
-                    PerformanceCenterSection::Experiments => {
-                        render_experiments_section(ui, state, &strings);
-                        hooks.render_experiments_extra(ui);
-                    }
-                }
+                });
             });
         });
     });
@@ -139,6 +221,12 @@ fn render_header_bar(
     let header_key = mix_key(PERF_CENTER_ROOT_KEY, 10);
     ui.row_between(header_key, |ui| {
         ui.row_center(mix_key(header_key, 1), 8.0, |ui| {
+            ui.text_primary(
+                mix_key(header_key, 11),
+                strings.perf_center_title,
+                15.0,
+                600,
+            );
             let mode_label = match snapshot.mode {
                 TelemetryMode::Off => strings.perf_center_mode_off,
                 TelemetryMode::Live => strings.perf_center_mode_live,
@@ -170,17 +258,42 @@ fn render_header_bar(
 
         if config.show_header_actions {
             ui.row_center(mix_key(header_key, 4), 8.0, |ui| {
-                ui.button(
+                if state.checkup_in_progress {
+                    ui.badge(
+                        mix_key(header_key, 12),
+                        BadgeDesc::new(Default::default(), strings.perf_center_checkup_running)
+                            .variant(BadgeVariant::Primary)
+                            .with_dot(),
+                    );
+                } else if state.checkup_request_count > 0 {
+                    ui.badge(
+                        mix_key(header_key, 13),
+                        BadgeDesc::new(
+                            Default::default(),
+                            format!(
+                                "{} ({})",
+                                strings.perf_center_checkup_completed,
+                                state.checkup_request_count
+                            ),
+                        )
+                        .variant(BadgeVariant::Success),
+                    );
+                }
+                push_action_btn(
+                    ui,
                     PERF_CENTER_TRIGGER_CHECKUP_KEY,
                     ButtonDesc::new(Default::default(), strings.perf_center_checkup_action)
                         .with_variant(ButtonVariant::Secondary)
                         .with_size(ButtonSize::Sm),
+                    state.checkup_in_progress,
                 );
-                ui.button(
+                push_action_btn(
+                    ui,
                     PERF_CENTER_CLEAR_INCIDENTS_KEY,
                     ButtonDesc::new(Default::default(), strings.perf_center_incidents_clear)
                         .with_variant(ButtonVariant::Subtle)
                         .with_size(ButtonSize::Sm),
+                    snapshot.incidents.is_empty(),
                 );
             });
         }
@@ -298,6 +411,7 @@ fn render_overview_section(
 fn render_details_section(
     ui: &mut ViewBuilder<'_>,
     snapshot: &PerfCenterSnapshot<'_>,
+    state: &PerformanceCenterViewState,
     config: &PerformanceCenterViewConfig,
     strings: &SurfaceStrings,
 ) {
@@ -415,6 +529,8 @@ fn render_details_section(
         ui,
         mix_key(base, 60),
         snapshot.incidents,
+        state,
+        perf.budget_ms.max(0.1),
         config.max_visible_incidents,
         strings,
     );
@@ -431,6 +547,7 @@ fn render_experiments_section(
     strings: &SurfaceStrings,
 ) {
     let base = mix_key(PERF_CENTER_ROOT_KEY, 300);
+    let has_modified = state.has_modified_experiment_flags();
 
     ui.panel_card(mix_key(base, 1), 14.0, 8.0, |ui| {
         ui.row_between(mix_key(base, 2), |ui| {
@@ -440,11 +557,13 @@ fn render_experiments_section(
                 14.0,
                 600,
             );
-            ui.button(
+            push_action_btn(
+                ui,
                 PERF_CENTER_RESET_FLAGS_KEY,
                 ButtonDesc::new(Default::default(), strings.perf_center_experiments_reset)
                     .with_variant(ButtonVariant::Secondary)
                     .with_size(ButtonSize::Sm),
+                !has_modified,
             );
         });
         ui.text_muted_wrap(
@@ -464,10 +583,22 @@ fn render_experiments_section(
             for (index, flag) in state.experiment_flags.iter().enumerate() {
                 let row_key = mix_key(base, 100 + index as u64);
                 ui.col_stretch(row_key, 4.0, |ui| {
-                    ui.switch(
-                        PerformanceCenterActionDecoder::experiment_flag_key(index),
-                        SwitchDesc::new(Default::default(), &flag.label).with_on(flag.enabled),
-                    );
+                    ui.row_between(mix_key(row_key, 2), |ui| {
+                        ui.switch(
+                            PerformanceCenterActionDecoder::experiment_flag_id_key(&flag.id),
+                            SwitchDesc::new(Default::default(), &flag.label).with_on(flag.enabled),
+                        );
+                        if flag.enabled != flag.default_enabled {
+                            ui.badge(
+                                mix_key(row_key, 3),
+                                BadgeDesc::new(
+                                    Default::default(),
+                                    strings.perf_center_experiments_modified,
+                                )
+                                .variant(BadgeVariant::Warning),
+                            );
+                        }
+                    });
                     if let Some(ref desc) = flag.description {
                         ui.text_muted_wrap(mix_key(row_key, 1), desc, TextStyle::sized(12.0));
                     }
@@ -503,18 +634,28 @@ fn render_kpi_card(
 }
 
 fn render_stage_row(ui: &mut ViewBuilder<'_>, key: u64, label: &str, ms: f32, budget_ms: f32) {
-    let ratio = (ms.max(0.0) / budget_ms.max(0.1)).clamp(0.0, 1.0);
+    let budget = budget_ms.max(0.1);
+    let ratio = (ms.max(0.0) / budget).clamp(0.0, 1.0);
+    let mut progress = ProgressDesc::new(Default::default())
+        .value(ratio)
+        .with_label(label);
+    if ms > budget {
+        let accent = if ms > budget * 1.5 {
+            Token::ERROR
+        } else {
+            Token::WARNING
+        };
+        progress = progress.with_style_patch(StylePatch {
+            accent: Some(accent),
+            ..StylePatch::EMPTY
+        });
+    }
     ui.col_stretch(key, 4.0, |ui| {
         ui.row_between(mix_key(key, 1), |ui| {
             ui.text_muted(mix_key(key, 2), label, 12.0);
             ui.text_primary(mix_key(key, 3), format!("{ms:.2} ms"), 12.0, 500);
         });
-        ui.progress(
-            mix_key(key, 4),
-            ProgressDesc::new(Default::default())
-                .value(ratio)
-                .with_label(label),
-        );
+        ui.progress(mix_key(key, 4), progress);
     });
 }
 
@@ -688,26 +829,85 @@ fn render_incidents_card(
     ui: &mut ViewBuilder<'_>,
     key: u64,
     incidents: &[unbound_widgets::performance_monitor::telemetry_types::DroppedFrameSpike],
+    state: &PerformanceCenterViewState,
+    budget_ms: f32,
     max_visible: usize,
     strings: &SurfaceStrings,
 ) {
+    let severe_threshold = budget_ms.max(0.1) * 1.5;
+    let filtered: Vec<_> = incidents
+        .iter()
+        .filter(|spike| !state.severe_incidents_only || spike.work_ms > severe_threshold)
+        .collect();
+    let total = filtered.len();
+    let limit = if state.incidents_expanded {
+        total
+    } else {
+        max_visible.min(total)
+    };
+    let hidden = total.saturating_sub(limit);
+
     ui.panel_card(key, 14.0, 6.0, |ui| {
-        ui.text_primary(
-            mix_key(key, 1),
-            strings.perf_center_incidents_title,
-            14.0,
-            600,
-        );
-        if incidents.is_empty() {
+        ui.row_between(mix_key(key, 100), |ui| {
+            let title = if hidden > 0 {
+                format!("{} ({limit} / {total}, +{hidden})", strings.perf_center_incidents_title)
+            } else if total > 0 {
+                format!("{} ({total})", strings.perf_center_incidents_title)
+            } else {
+                strings.perf_center_incidents_title.to_owned()
+            };
+            ui.text_primary(mix_key(key, 1), title, 14.0, 600);
+            if !incidents.is_empty() {
+                ui.row_center(mix_key(key, 101), 6.0, |ui| {
+                    ui.button(
+                        PERF_CENTER_INCIDENTS_FILTER_ALL_KEY,
+                        ButtonDesc::new(Default::default(), strings.perf_center_incidents_filter_all)
+                            .with_variant(if state.severe_incidents_only {
+                                ButtonVariant::Subtle
+                            } else {
+                                ButtonVariant::Secondary
+                            })
+                            .with_size(ButtonSize::Sm),
+                    );
+                    ui.button(
+                        PERF_CENTER_INCIDENTS_FILTER_SEVERE_KEY,
+                        ButtonDesc::new(
+                            Default::default(),
+                            strings.perf_center_incidents_filter_severe,
+                        )
+                        .with_variant(if state.severe_incidents_only {
+                            ButtonVariant::Secondary
+                        } else {
+                            ButtonVariant::Subtle
+                        })
+                        .with_size(ButtonSize::Sm),
+                    );
+                });
+            }
+        });
+        if filtered.is_empty() {
             ui.text_muted(mix_key(key, 2), strings.perf_center_incidents_empty, 12.0);
         } else {
-            for (index, spike) in incidents.iter().take(max_visible).enumerate() {
+            for (index, spike) in filtered.iter().take(limit).enumerate() {
                 let row_key = mix_key(key, 10 + index as u64);
                 let line = format!(
                     "#{}  {:.2} ms  (dc={}, prim={})",
                     spike.frame_index, spike.work_ms, spike.draw_calls, spike.primitives
                 );
                 ui.text_primary(row_key, line, 12.0, 400);
+            }
+            if total > max_visible {
+                let toggle_label = if state.incidents_expanded {
+                    strings.perf_center_incidents_show_less
+                } else {
+                    strings.perf_center_incidents_show_all
+                };
+                ui.button(
+                    PERF_CENTER_TOGGLE_INCIDENTS_KEY,
+                    ButtonDesc::new(Default::default(), toggle_label)
+                        .with_variant(ButtonVariant::Subtle)
+                        .with_size(ButtonSize::Sm),
+                );
             }
         }
     });
@@ -774,7 +974,18 @@ fn render_extension_cards_section(
                 for (row_idx, row) in card.rows.iter().enumerate() {
                     let row_key = mix_key(card_key, 10 + row_idx as u64);
                     ui.row_between(row_key, |ui| {
-                        ui.text_muted(mix_key(row_key, 1), &row.label, 12.0);
+                        ui.row_center(mix_key(row_key, 3), 6.0, |ui| {
+                            if let Some(sev) = row.severity {
+                                ui.badge(
+                                    mix_key(row_key, 4),
+                                    BadgeDesc::status_dot(
+                                        Default::default(),
+                                        severity_badge_variant(sev.into()),
+                                    ),
+                                );
+                            }
+                            ui.text_muted(mix_key(row_key, 1), &row.label, 12.0);
+                        });
                         ui.text_primary(mix_key(row_key, 2), &row.value, 12.0, 500);
                     });
                 }

@@ -313,6 +313,14 @@ fn history_panel_i18n_covers_all_seven_locales() {
             s.history_panel_kind_dock,
             s.history_panel_kind_resize,
             s.history_panel_landmark_label,
+            s.history_panel_action_expand_group,
+            s.history_panel_action_collapse_group,
+            s.history_panel_action_switch_embedded,
+            s.history_panel_action_switch_floating,
+            s.history_panel_action_locate_current,
+            s.history_panel_action_clear_search,
+            s.history_panel_search_placeholder,
+            s.history_panel_no_match,
         ] {
             assert!(
                 !text.trim().is_empty(),
@@ -320,4 +328,140 @@ fn history_panel_i18n_covers_all_seven_locales() {
             );
         }
     }
+}
+
+#[test]
+fn history_panel_group_expansion_helpers_and_mode_toggle_and_locate() {
+    let snapshot = sample_tree_snapshot();
+    let mut state = HistoryPanelViewState::embedded();
+    let viewport = ViewportSize::new(1280.0, 720.0);
+
+    assert!(state.are_all_groups_collapsed(&snapshot));
+    assert!(!state.are_all_groups_expanded(&snapshot));
+
+    assert!(apply_history_panel_event(
+        &mut state,
+        &snapshot,
+        &HistoryPanelEvent::ExpandAll,
+        viewport
+    ));
+    assert!(state.are_all_groups_expanded(&snapshot));
+    assert!(!state.are_all_groups_collapsed(&snapshot));
+
+    assert!(apply_history_panel_event(
+        &mut state,
+        &snapshot,
+        &HistoryPanelEvent::ToggleMode,
+        viewport
+    ));
+    assert_eq!(state.mode, HistoryPanelMode::Floating);
+    assert!(apply_history_panel_event(
+        &mut state,
+        &snapshot,
+        &HistoryPanelEvent::ToggleMode,
+        viewport
+    ));
+    assert_eq!(state.mode, HistoryPanelMode::Embedded);
+
+    assert!(apply_history_panel_event(
+        &mut state,
+        &snapshot,
+        &HistoryPanelEvent::LocateCurrent,
+        viewport
+    ));
+    assert_eq!(
+        state.selected_node_id.as_ref().map(HistoryNodeId::as_str),
+        Some("leaf-1")
+    );
+    assert!(!apply_history_panel_event(
+        &mut state,
+        &snapshot,
+        &HistoryPanelEvent::LocateCurrent,
+        viewport
+    ));
+}
+
+#[test]
+fn history_panel_stable_node_keys_and_escape_event() {
+    let snapshot = sample_tree_snapshot();
+    let mut state = HistoryPanelViewState::embedded();
+    state.expanded_ids.insert(HistoryNodeId::new("group-1"));
+    let rows = snapshot.flatten_visible(&state.expanded_ids);
+
+    let jump_key = HistoryPanelActionDecoder::jump_to_node_key(&HistoryNodeId::new("group-1/b"));
+    assert_eq!(
+        HistoryPanelActionDecoder::decode(jump_key, &rows),
+        Some(HistoryPanelEvent::JumpTo(HistoryNodeId::new("group-1/b")))
+    );
+    let toggle_key =
+        HistoryPanelActionDecoder::toggle_group_node_key(&HistoryNodeId::new("group-1"));
+    assert_eq!(
+        HistoryPanelActionDecoder::decode(toggle_key, &rows),
+        Some(HistoryPanelEvent::ToggleGroup(HistoryNodeId::new(
+            "group-1"
+        )))
+    );
+    assert_eq!(
+        HistoryPanelActionDecoder::decode(HISTORY_TOGGLE_MODE_KEY, &rows),
+        Some(HistoryPanelEvent::ToggleMode)
+    );
+    assert_eq!(
+        HistoryPanelActionDecoder::decode(HISTORY_LOCATE_CURRENT_KEY, &rows),
+        Some(HistoryPanelEvent::LocateCurrent)
+    );
+    assert_eq!(
+        HistoryPanelActionDecoder::decode(HISTORY_CLEAR_SEARCH_KEY, &rows),
+        Some(HistoryPanelEvent::SetSearchQuery(String::new()))
+    );
+
+    // Embedded 模式下 Escape 仅在有搜索过滤时清空搜索；Floating 模式下关闭面板。
+    assert_eq!(HistoryPanelActionDecoder::escape_event(&state), None);
+    state.search_query = "child".to_owned();
+    assert_eq!(
+        HistoryPanelActionDecoder::escape_event(&state),
+        Some(HistoryPanelEvent::SetSearchQuery(String::new()))
+    );
+    state.search_query.clear();
+    state.mode = HistoryPanelMode::Floating;
+    assert_eq!(
+        HistoryPanelActionDecoder::escape_event(&state),
+        Some(HistoryPanelEvent::Close)
+    );
+}
+
+#[test]
+fn history_panel_search_filter_and_keyboard_selection() {
+    let snapshot = sample_tree_snapshot();
+    let mut state = HistoryPanelViewState::embedded();
+    state.expanded_ids.insert(HistoryNodeId::new("group-1"));
+    let all_rows = snapshot.flatten_visible(&state.expanded_ids);
+    let viewport = ViewportSize::new(1280.0, 720.0);
+
+    assert!(apply_history_panel_event(
+        &mut state,
+        &snapshot,
+        &HistoryPanelEvent::SetSearchQuery("CHILD b".to_owned()),
+        viewport
+    ));
+    let filtered = state.filter_rows(&all_rows);
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].node_id.as_str(), "group-1/b");
+
+    assert_eq!(
+        move_history_selection(&all_rows, None, 1).as_ref().map(HistoryNodeId::as_str),
+        Some("group-1")
+    );
+    assert_eq!(
+        move_history_selection(&all_rows, Some(&HistoryNodeId::new("group-1")), 1)
+            .as_ref()
+            .map(HistoryNodeId::as_str),
+        Some("group-1/a")
+    );
+    assert_eq!(
+        move_history_selection(&all_rows, Some(&HistoryNodeId::new("group-1")), -1)
+            .as_ref()
+            .map(HistoryNodeId::as_str),
+        Some("group-1")
+    );
+    assert_eq!(move_history_selection(&[], None, 1), None);
 }

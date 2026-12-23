@@ -17,7 +17,7 @@ use unbound_widgets::{
 use crate::i18n::SurfaceStrings;
 
 use super::event::{TASK_FILTER_ORDER, TaskCenterActionDecoder};
-use super::state::TaskCenterViewState;
+use super::state::{TaskCenterTab, TaskCenterViewState};
 
 /// 任务中心默认根节点语义键。
 pub const TASK_CENTER_DEFAULT_KEY: u64 =
@@ -151,6 +151,9 @@ pub fn render_task_center_view_keyed(
     let strings = SurfaceStrings::for_locale(locale);
     let active_items = view_state.filtered_active_tasks(state);
     let history_items = view_state.filtered_history_tasks(state);
+    let counts = view_state.counts(state);
+    let has_active_filters = view_state.has_active_filters();
+    let has_terminal_active = view_state.has_terminal_active_tasks(state);
     let show_active = view_state.shows_active_section();
     let show_history = view_state.shows_history_section(config.show_history_section);
 
@@ -171,31 +174,83 @@ pub fn render_task_center_view_keyed(
                 header.text_muted(mix_key(key, 0x5443_0003), count_text, 12.0);
             });
 
-            // 搜索过滤框（使用稳定键 task_center_search_key，宿主通过 window.search_box_value/set_search_box_value 双向同步至 view_state.search_query）。
-            if config.show_search {
-                let mut search_desc = SearchBoxDesc::new(Default::default())
-                    .with_label(strings.task_center_title)
-                    .with_placeholder(if view_state.search_query.is_empty() {
-                        strings.task_center_search_placeholder
-                    } else {
-                        view_state.search_query.as_str()
+            // BG-TC-01：分区切换栏（Both / Active / History）+ 历史区折叠开关。
+            if config.show_history_section {
+                root.row_between(mix_key(key, 0x5443_0006), |bar| {
+                    bar.row_start(mix_key(key, 0x5443_0007), 6.0, |tabs| {
+                        for tab in TaskCenterTab::ALL {
+                            let is_selected = view_state.active_tab == tab;
+                            let mut tab_btn = ButtonDesc::new(
+                                Default::default(),
+                                tab_label(tab, strings),
+                            )
+                            .with_size(ButtonSize::Sm)
+                            .with_variant(if is_selected {
+                                ButtonVariant::Secondary
+                            } else {
+                                ButtonVariant::Subtle
+                            });
+                            tab_btn.active_selected = is_selected;
+                            tabs.button(TaskCenterActionDecoder::tab_key(tab), tab_btn);
+                        }
                     });
-                search_desc.mode = SearchBoxMode::InlineFilter;
-                root.search_box(task_center_search_key(key), search_desc);
+                    if view_state.active_tab == TaskCenterTab::Both {
+                        let toggle_label = if view_state.show_history {
+                            strings.task_center_action_toggle_history_hide
+                        } else {
+                            strings.task_center_action_toggle_history_show
+                        };
+                        let mut toggle_btn = ButtonDesc::new(Default::default(), toggle_label)
+                            .with_size(ButtonSize::Sm)
+                            .with_variant(ButtonVariant::Subtle);
+                        toggle_btn.shell_icon = Some(if view_state.show_history {
+                            FluentIcon::ChevronDown
+                        } else {
+                            FluentIcon::ChevronRight
+                        });
+                        bar.button(TaskCenterActionDecoder::toggle_history_key(), toggle_btn);
+                    }
+                });
             }
 
-            // 状态筛选栏。
+            // BG-TC-02：搜索过滤框（修复 search_query 误写入 placeholder，并提供一键清空按钮）。
+            if config.show_search {
+                root.row_start(mix_key(key, 0x5443_0008), 6.0, |search_row| {
+                    let mut search_desc = SearchBoxDesc::new(Default::default())
+                        .with_label(strings.task_center_title)
+                        .with_placeholder(strings.task_center_search_placeholder);
+                    search_desc.mode = SearchBoxMode::InlineFilter;
+                    search_row.search_box(task_center_search_key(key), search_desc);
+
+                    if !view_state.search_query.is_empty() {
+                        let mut clear_search_btn =
+                            ButtonDesc::icon_btn(strings.task_center_action_clear_search)
+                                .with_shell_icon(FluentIcon::Close)
+                                .with_variant(ButtonVariant::Subtle)
+                                .with_size(ButtonSize::Sm);
+                        clear_search_btn.accessible_name =
+                            Some(strings.task_center_action_clear_search.to_owned());
+                        search_row.button(
+                            TaskCenterActionDecoder::clear_search_key(),
+                            clear_search_btn,
+                        );
+                    }
+                });
+            }
+
+            // BG-TC-05：状态筛选栏（使用 active_selected 柔和底而非多枚 Primary，并附分类计数）。
             if config.show_filter_bar {
                 root.row_wrap(mix_key(key, 0x5443_0005), 6.0, |filters| {
                     for filter in TASK_FILTER_ORDER {
-                        let label = filter_label(filter, strings);
+                        let count = view_state.filter_count(state, filter);
+                        let label = format!("{} ({count})", filter_label(filter, strings));
                         let is_selected = view_state.filter == filter;
                         let mut btn = ButtonDesc::new(Default::default(), label)
                             .with_size(ButtonSize::Sm)
                             .with_variant(if is_selected {
-                                ButtonVariant::Primary
-                            } else {
                                 ButtonVariant::Secondary
+                            } else {
+                                ButtonVariant::Subtle
                             });
                         btn.active_selected = is_selected;
                         filters.button(TaskCenterActionDecoder::filter_key(filter), btn);
@@ -209,7 +264,17 @@ pub fn render_task_center_view_keyed(
             root.scroll_view(view_state.content_scroll.id, scroll_cfg, |scroll| {
                 scroll.column(mix_key(key, 0x5443_0010), |body| {
                     if show_active {
-                        render_active_section(body, key, &active_items, config, strings, locale);
+                        render_active_section(
+                            body,
+                            key,
+                            &active_items,
+                            counts.active_total,
+                            has_active_filters,
+                            has_terminal_active,
+                            config,
+                            strings,
+                            locale,
+                        );
                     }
 
                     if show_active && show_history {
@@ -224,6 +289,8 @@ pub fn render_task_center_view_keyed(
                             body,
                             key,
                             &history_items,
+                            counts.history_total,
+                            has_active_filters,
                             !state.history().is_empty(),
                             config,
                             strings,
@@ -236,35 +303,72 @@ pub fn render_task_center_view_keyed(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_active_section(
     vb: &mut ViewBuilder<'_>,
     key: u64,
     items: &[&TaskActivityItem],
+    total_count: usize,
+    has_active_filters: bool,
+    has_terminal_active: bool,
     config: &TaskCenterViewConfig,
     strings: SurfaceStrings,
     locale: Locale,
 ) {
     vb.column(mix_key(key, 0x5443_0100), |section| {
         section.row_between(mix_key(key, 0x5443_0101), |hdr| {
-            hdr.text_primary(
-                mix_key(key, 0x5443_0102),
-                strings.task_center_active_section,
-                14.0,
-                600,
-            );
-            hdr.text_muted(
-                mix_key(key, 0x5443_0103),
-                strings.fmt_task_center_count(items.len()),
-                12.0,
-            );
+            hdr.row_start_grow(mix_key(key, 0x5443_0105), 8.0, |left| {
+                left.text_primary(
+                    mix_key(key, 0x5443_0102),
+                    strings.task_center_active_section,
+                    14.0,
+                    600,
+                );
+                left.text_muted(
+                    mix_key(key, 0x5443_0103),
+                    strings.fmt_task_center_count(items.len()),
+                    12.0,
+                );
+            });
+            // BG-TC-03：存在终态活跃任务时暴露「清除已完成项」批量归档按钮。
+            if has_terminal_active {
+                let mut clear_completed_btn = ButtonDesc::new(
+                    Default::default(),
+                    strings.task_center_action_clear_completed,
+                )
+                .with_size(ButtonSize::Sm)
+                .with_variant(ButtonVariant::Subtle);
+                clear_completed_btn.shell_icon = Some(FluentIcon::Check);
+                hdr.button(
+                    TaskCenterActionDecoder::clear_completed_key(),
+                    clear_completed_btn,
+                );
+            }
         });
 
         if items.is_empty() {
-            section.text_muted_wrap(
-                mix_key(key, 0x5443_0104),
-                strings.task_center_empty,
-                TextStyle::sized(13.0),
-            );
+            if total_count > 0 && has_active_filters {
+                section.row_between(mix_key(key, 0x5443_0106), |empty_row| {
+                    empty_row.text_muted_wrap(
+                        mix_key(key, 0x5443_0104),
+                        strings.task_center_no_match,
+                        TextStyle::sized(13.0),
+                    );
+                    let reset_btn = ButtonDesc::new(
+                        Default::default(),
+                        strings.task_center_action_reset_filters,
+                    )
+                    .with_size(ButtonSize::Sm)
+                    .with_variant(ButtonVariant::Secondary);
+                    empty_row.button(TaskCenterActionDecoder::reset_filters_key(), reset_btn);
+                });
+            } else {
+                section.text_muted_wrap(
+                    mix_key(key, 0x5443_0104),
+                    strings.task_center_empty,
+                    TextStyle::sized(13.0),
+                );
+            }
         } else {
             for item in items {
                 render_task_row(section, item, false, config, strings, locale);
@@ -273,10 +377,13 @@ fn render_active_section(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_history_section(
     vb: &mut ViewBuilder<'_>,
     key: u64,
     items: &[&TaskActivityItem],
+    total_count: usize,
+    has_active_filters: bool,
     can_clear: bool,
     config: &TaskCenterViewConfig,
     strings: SurfaceStrings,
@@ -309,11 +416,28 @@ fn render_history_section(
         });
 
         if items.is_empty() {
-            section.text_muted_wrap(
-                mix_key(key, 0x5443_0205),
-                strings.task_center_history_empty,
-                TextStyle::sized(13.0),
-            );
+            if total_count > 0 && has_active_filters {
+                section.row_between(mix_key(key, 0x5443_0206), |empty_row| {
+                    empty_row.text_muted_wrap(
+                        mix_key(key, 0x5443_0205),
+                        strings.task_center_no_match,
+                        TextStyle::sized(13.0),
+                    );
+                    let reset_btn = ButtonDesc::new(
+                        Default::default(),
+                        strings.task_center_action_reset_filters,
+                    )
+                    .with_size(ButtonSize::Sm)
+                    .with_variant(ButtonVariant::Secondary);
+                    empty_row.button(TaskCenterActionDecoder::reset_filters_key(), reset_btn);
+                });
+            } else {
+                section.text_muted_wrap(
+                    mix_key(key, 0x5443_0205),
+                    strings.task_center_history_empty,
+                    TextStyle::sized(13.0),
+                );
+            }
         } else {
             for item in items {
                 render_task_row(section, item, true, config, strings, locale);
@@ -393,7 +517,8 @@ fn render_task_row(
             // 行级操作按钮区。
             let can_cancel = !is_history && item.cancellable && item.status.is_active();
             let can_retry = item.retryable && item.status.is_terminal();
-            let can_dismiss = !is_history;
+            // BG-TC-04：运行中且不可取消的任务禁止直接移除，防止误藏在途任务。
+            let can_dismiss = !is_history && (item.status.is_terminal() || item.cancellable);
             if can_cancel || can_retry || can_dismiss {
                 col.row_start(mix_key(row_key, 10), 6.0, |actions| {
                     if can_cancel {
@@ -424,6 +549,14 @@ fn render_task_row(
             }
         });
     });
+}
+
+const fn tab_label(tab: TaskCenterTab, strings: SurfaceStrings) -> &'static str {
+    match tab {
+        TaskCenterTab::Both => strings.task_center_tab_both,
+        TaskCenterTab::Active => strings.task_center_tab_active,
+        TaskCenterTab::History => strings.task_center_tab_history,
+    }
 }
 
 const fn filter_label(filter: TaskFilter, strings: SurfaceStrings) -> &'static str {

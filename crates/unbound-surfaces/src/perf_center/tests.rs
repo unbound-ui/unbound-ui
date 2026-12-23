@@ -270,5 +270,79 @@ fn perf_center_i18n_keys_are_populated_across_all_seven_locales() {
         assert!(!s.perf_center_experiments_note.trim().is_empty());
         assert!(!s.perf_center_checkup_action.trim().is_empty());
         assert!(!s.perf_center_incidents_clear.trim().is_empty());
+        assert!(!s.perf_center_title.trim().is_empty());
+        assert!(!s.perf_center_landmark_label.trim().is_empty());
+        assert!(!s.perf_center_checkup_running.trim().is_empty());
+        assert!(!s.perf_center_checkup_completed.trim().is_empty());
+        assert!(!s.perf_center_incidents_show_all.trim().is_empty());
+        assert!(!s.perf_center_incidents_show_less.trim().is_empty());
+        assert!(!s.perf_center_incidents_filter_all.trim().is_empty());
+        assert!(!s.perf_center_incidents_filter_severe.trim().is_empty());
+        assert!(!s.perf_center_experiments_modified.trim().is_empty());
     }
+}
+
+#[test]
+fn modified_flags_and_checkup_in_progress_and_incident_controls_work() {
+    let mut state = PerformanceCenterViewState::new().with_experiment_flags(vec![
+        PerfExperimentFlag::new("exp.alpha", "Alpha", false),
+        PerfExperimentFlag::new("exp.beta", "Beta", true),
+    ]);
+
+    assert!(!state.has_modified_experiment_flags());
+    assert_eq!(state.modified_experiment_flag_count(), 0);
+    assert!(!state.checkup_in_progress);
+
+    // 稳定 flag_id 哈希键与下标无关。
+    let key_beta = PerformanceCenterActionDecoder::experiment_flag_id_key("exp.beta");
+    let decoded_beta = PerformanceCenterActionDecoder::decode_key(key_beta, &state);
+    assert_eq!(
+        decoded_beta,
+        Some(PerformanceCenterEvent::ToggleExperimentFlag(
+            "exp.beta".to_owned()
+        ))
+    );
+    assert!(apply_performance_center_event(&mut state, &decoded_beta.unwrap()));
+    assert!(state.has_modified_experiment_flags());
+    assert_eq!(state.modified_experiment_flag_count(), 1);
+
+    // 体检请求置位 checkup_in_progress。
+    assert!(apply_performance_center_event(
+        &mut state,
+        &PerformanceCenterEvent::TriggerCheckup
+    ));
+    assert!(state.checkup_in_progress);
+    assert_eq!(state.checkup_request_count, 1);
+
+    // 卡顿列表展开/收起与严重度筛选键。
+    let toggle_ev =
+        PerformanceCenterActionDecoder::decode_key(PERF_CENTER_TOGGLE_INCIDENTS_KEY, &state);
+    assert_eq!(
+        toggle_ev,
+        Some(PerformanceCenterEvent::ToggleIncidentsExpanded)
+    );
+    assert!(apply_performance_center_event(&mut state, &toggle_ev.unwrap()));
+    assert!(state.incidents_expanded);
+
+    let severe_ev =
+        PerformanceCenterActionDecoder::decode_key(PERF_CENTER_INCIDENTS_FILTER_SEVERE_KEY, &state);
+    assert_eq!(
+        severe_ev,
+        Some(PerformanceCenterEvent::SetSevereIncidentsOnly(true))
+    );
+    assert!(apply_performance_center_event(&mut state, &severe_ev.unwrap()));
+    assert!(state.severe_incidents_only);
+    assert!(!apply_performance_center_event(
+        &mut state,
+        &PerformanceCenterEvent::SetSevereIncidentsOnly(true)
+    ));
+
+    let all_ev =
+        PerformanceCenterActionDecoder::decode_key(PERF_CENTER_INCIDENTS_FILTER_ALL_KEY, &state);
+    assert_eq!(
+        all_ev,
+        Some(PerformanceCenterEvent::SetSevereIncidentsOnly(false))
+    );
+    assert!(apply_performance_center_event(&mut state, &all_ev.unwrap()));
+    assert!(!state.severe_incidents_only);
 }

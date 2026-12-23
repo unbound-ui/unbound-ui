@@ -16,11 +16,20 @@ const KIND_CLEAR_HISTORY: u16 = 0x0004;
 const KIND_CANCEL_TASK: u16 = 0x0005;
 const KIND_RETRY_TASK: u16 = 0x0006;
 const KIND_DISMISS_TASK: u16 = 0x0007;
+const KIND_CLEAR_COMPLETED: u16 = 0x0008;
+const KIND_CLEAR_SEARCH: u16 = 0x0009;
+const KIND_RESET_FILTERS: u16 = 0x000A;
 
 /// 历史归档区折叠开关确定性动作键。
 pub const TASK_CENTER_TOGGLE_HISTORY_KEY: u64 = encode_action_key(KIND_TOGGLE_HISTORY, 0);
 /// 清空历史归档按钮确定性动作键。
 pub const TASK_CENTER_CLEAR_HISTORY_KEY: u64 = encode_action_key(KIND_CLEAR_HISTORY, 0);
+/// 清除已完成项按钮确定性动作键（BG-TC-03）。
+pub const TASK_CENTER_CLEAR_COMPLETED_KEY: u64 = encode_action_key(KIND_CLEAR_COMPLETED, 0);
+/// 一键清空搜索框按钮确定性动作键（BG-TC-02）。
+pub const TASK_CENTER_CLEAR_SEARCH_KEY: u64 = encode_action_key(KIND_CLEAR_SEARCH, 0);
+/// 一键清除状态筛选与搜索词按钮确定性动作键（BG-TC-02）。
+pub const TASK_CENTER_RESET_FILTERS_KEY: u64 = encode_action_key(KIND_RESET_FILTERS, 0);
 
 /// 将动作分类码与 32 位负载编码为确定性节点动作键。
 #[must_use]
@@ -96,12 +105,24 @@ pub enum TaskCenterEvent {
     SelectFilter(TaskFilter),
     /// 更新搜索关键字。
     SetSearchQuery(String),
+    /// 一键重置状态筛选与搜索关键字（BG-TC-02）。
+    ResetFilters,
     /// 切换分区展示标签页。
     SelectTab(TaskCenterTab),
     /// 切换历史归档区展开/折叠状态。
     ToggleHistory(bool),
     /// 转发统一任务控制命令（交由宿主应用至 [`TaskHudState`] 或执行重试策略）。
     TriggerAction(TaskAction),
+}
+
+/// 动作键解码告警/错误（BG-TC-06：显式暴露 64→32 位 `TaskId` 碰撞而非静默返回 `None`）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TaskActionDecodeError {
+    /// 多个任务的 64 位 [`TaskId`] 折叠至同一个 32 位负载。
+    TaskIdCollision {
+        /// 发生碰撞的 32 位负载。
+        payload: u32,
+    },
 }
 
 /// 任务中心确定性动作键编解码器。
@@ -138,9 +159,30 @@ impl TaskCenterActionDecoder {
     }
 
     /// 生成「清空历史」按钮的确定性动作键。
+    ///
+    /// **安全提示**：宿主收到 `TaskAction::ClearHistory` 后应先弹出 `StandardAlertDialog`
+    /// （`CancelSafe`）确认或提供撤销提示，避免一键不可逆清空归档历史（BG-TC-04）。
     #[must_use]
     pub const fn clear_history_key() -> u64 {
         TASK_CENTER_CLEAR_HISTORY_KEY
+    }
+
+    /// 生成「清除已完成项」按钮的确定性动作键（BG-TC-03）。
+    #[must_use]
+    pub const fn clear_completed_key() -> u64 {
+        TASK_CENTER_CLEAR_COMPLETED_KEY
+    }
+
+    /// 生成「清空搜索」按钮的确定性动作键（BG-TC-02）。
+    #[must_use]
+    pub const fn clear_search_key() -> u64 {
+        TASK_CENTER_CLEAR_SEARCH_KEY
+    }
+
+    /// 生成「清除筛选」按钮的确定性动作键（BG-TC-02）。
+    #[must_use]
+    pub const fn reset_filters_key() -> u64 {
+        TASK_CENTER_RESET_FILTERS_KEY
     }
 
     /// 生成指定任务「取消」按钮的确定性动作键。
@@ -164,43 +206,87 @@ impl TaskCenterActionDecoder {
     /// 将命中的控件节点键解码为强类型 [`TaskCenterEvent`]。
     ///
     /// - 对非任务中心动作键、未知筛选码、无效状态转换、哈希碰撞或不可执行动作安全返回 `None`；
-    /// - 纯只读无副作用，宿主可先检查事件后再调用 [`apply_task_center_event`]。
+    /// - 若需区分 64→32 位 [`TaskId`] 碰撞告警，请调用 [`Self::decode_checked`]。
     #[must_use]
     pub fn decode(
         key: u64,
         state: &TaskHudState,
         view_state: &TaskCenterViewState,
     ) -> Option<TaskCenterEvent> {
-        let (kind, payload) = decode_action_key(key)?;
+        Self::decode_checked(key, state, view_state).ok().flatten()
+    }
+
+    /// 带碰撞检测的动作键解码入口（BG-TC-06）。
+    ///
+    /// 若发生 64→32 位 [`TaskId`] 哈希碰撞，则返回 `Err(TaskActionDecodeError::TaskIdCollision { .. })`，
+    /// 供宿主记录告警或向用户提示，而不会静默丢弃事件。
+    pub fn decode_checked(
+        key: u64,
+        state: &TaskHudState,
+        view_state: &TaskCenterViewState,
+    ) -> Result<Option<TaskCenterEvent>, TaskActionDecodeError> {
+        let Some((kind, payload)) = decode_action_key(key) else {
+            return Ok(None);
+        };
         match kind {
-            KIND_FILTER => Some(TaskCenterEvent::SelectFilter(code_to_filter(payload)?)),
-            KIND_TAB => Some(TaskCenterEvent::SelectTab(code_to_tab(payload)?)),
-            KIND_TOGGLE_HISTORY => Some(TaskCenterEvent::ToggleHistory(!view_state.show_history)),
+            KIND_FILTER => Ok(code_to_filter(payload).map(TaskCenterEvent::SelectFilter)),
+            KIND_TAB => Ok(code_to_tab(payload).map(TaskCenterEvent::SelectTab)),
+            KIND_TOGGLE_HISTORY => Ok(Some(TaskCenterEvent::ToggleHistory(
+                !view_state.show_history,
+            ))),
+            KIND_CLEAR_SEARCH => Ok(Some(TaskCenterEvent::SetSearchQuery(String::new()))),
+            KIND_RESET_FILTERS => Ok(Some(TaskCenterEvent::ResetFilters)),
+            KIND_CLEAR_COMPLETED => {
+                if !view_state.has_terminal_active_tasks(state) {
+                    return Ok(None);
+                }
+                Ok(Some(TaskCenterEvent::TriggerAction(
+                    TaskAction::ClearCompleted,
+                )))
+            }
             KIND_CLEAR_HISTORY => {
                 if state.history().is_empty() {
-                    return None;
+                    return Ok(None);
                 }
-                Some(TaskCenterEvent::TriggerAction(TaskAction::ClearHistory))
+                Ok(Some(TaskCenterEvent::TriggerAction(
+                    TaskAction::ClearHistory,
+                )))
             }
             KIND_CANCEL_TASK => {
-                let item = find_active_by_payload(state, payload)?;
+                let Some(item) = find_active_by_payload(state, payload)? else {
+                    return Ok(None);
+                };
                 if !item.cancellable || !item.status.is_active() {
-                    return None;
+                    return Ok(None);
                 }
-                Some(TaskCenterEvent::TriggerAction(TaskAction::Cancel(item.id)))
+                Ok(Some(TaskCenterEvent::TriggerAction(TaskAction::Cancel(
+                    item.id,
+                ))))
             }
             KIND_RETRY_TASK => {
-                let item = find_any_by_payload(state, payload)?;
+                let Some(item) = find_any_by_payload(state, payload)? else {
+                    return Ok(None);
+                };
                 if !item.retryable || !item.status.is_terminal() {
-                    return None;
+                    return Ok(None);
                 }
-                Some(TaskCenterEvent::TriggerAction(TaskAction::Retry(item.id)))
+                Ok(Some(TaskCenterEvent::TriggerAction(TaskAction::Retry(
+                    item.id,
+                ))))
             }
             KIND_DISMISS_TASK => {
-                let item = find_active_by_payload(state, payload)?;
-                Some(TaskCenterEvent::TriggerAction(TaskAction::Dismiss(item.id)))
+                let Some(item) = find_active_by_payload(state, payload)? else {
+                    return Ok(None);
+                };
+                // BG-TC-04：禁止直接移除运行中且不可取消的任务，防止误藏在途任务。
+                if !item.status.is_terminal() && !item.cancellable {
+                    return Ok(None);
+                }
+                Ok(Some(TaskCenterEvent::TriggerAction(TaskAction::Dismiss(
+                    item.id,
+                ))))
             }
-            _ => None,
+            _ => Ok(None),
         }
     }
 }
@@ -208,28 +294,28 @@ impl TaskCenterActionDecoder {
 fn find_active_by_payload(
     state: &TaskHudState,
     payload: u32,
-) -> Option<&unbound_widgets::TaskActivityItem> {
+) -> Result<Option<&unbound_widgets::TaskActivityItem>, TaskActionDecodeError> {
     let mut matched = None;
     for item in state.filtered_tasks(TaskFilter::All) {
         if task_id_payload(item.id) == payload {
             if matched.is_some() {
-                return None;
+                return Err(TaskActionDecodeError::TaskIdCollision { payload });
             }
             matched = Some(item);
         }
     }
-    matched
+    Ok(matched)
 }
 
 fn find_any_by_payload(
     state: &TaskHudState,
     payload: u32,
-) -> Option<&unbound_widgets::TaskActivityItem> {
+) -> Result<Option<&unbound_widgets::TaskActivityItem>, TaskActionDecodeError> {
     let mut matched = None;
     for item in state.filtered_tasks(TaskFilter::All) {
         if task_id_payload(item.id) == payload {
             if matched.is_some() {
-                return None;
+                return Err(TaskActionDecodeError::TaskIdCollision { payload });
             }
             matched = Some(item);
         }
@@ -237,12 +323,12 @@ fn find_any_by_payload(
     for item in state.history().iter().rev() {
         if task_id_payload(item.id) == payload {
             if matched.is_some() {
-                return None;
+                return Err(TaskActionDecodeError::TaskIdCollision { payload });
             }
             matched = Some(item);
         }
     }
-    matched
+    Ok(matched)
 }
 
 /// 纯函数归约器：更新瞬态 [`TaskCenterViewState`]，并向宿主透传需要作用于
@@ -258,6 +344,11 @@ pub fn apply_task_center_event(
         }
         TaskCenterEvent::SetSearchQuery(query) => {
             view_state.search_query = query;
+            None
+        }
+        TaskCenterEvent::ResetFilters => {
+            view_state.filter = TaskFilter::All;
+            view_state.search_query.clear();
             None
         }
         TaskCenterEvent::SelectTab(tab) => {

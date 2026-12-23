@@ -15,6 +15,16 @@ task_center_history_empty = "アーカイブされたタスクはありません
 task_center_active_section = "実行中のタスク"
 task_center_history_section = "アーカイブ履歴"
 
+task_center_tab_both = "すべて"
+task_center_tab_active = "アクティブ"
+task_center_tab_history = "履歴"
+task_center_action_clear_completed = "完了項目をクリア"
+task_center_action_clear_search = "検索をクリア"
+task_center_action_reset_filters = "フィルターをリセット"
+task_center_action_toggle_history_show = "履歴を表示"
+task_center_action_toggle_history_hide = "履歴を隠す"
+task_center_no_match = "現在のフィルターに一致するタスクはありません。"
+task_center_dismiss_blocked_running = "キャンセル不可の実行中タスクは削除できません。"
 [task_center_count]
 zero = "タスクなし"
 other = "{count} 件のタスク"

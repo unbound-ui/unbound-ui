@@ -357,3 +357,131 @@ fn u64_task_ids_above_32_bits_do_not_collide_in_action_decoder() {
         TASK_CENTER_DEFAULT_KEY
     );
 }
+
+#[test]
+fn clear_completed_archives_only_terminal_tasks() {
+    let mut state = sample_state();
+    let view_state = TaskCenterViewState::new();
+    assert!(view_state.has_terminal_active_tasks(&state));
+
+    let event = TaskCenterActionDecoder::decode(
+        TaskCenterActionDecoder::clear_completed_key(),
+        &state,
+        &view_state,
+    )
+    .expect("clear_completed_key should decode when terminal tasks exist");
+    assert_eq!(
+        event,
+        TaskCenterEvent::TriggerAction(TaskAction::ClearCompleted)
+    );
+
+    let mut vs = view_state.clone();
+    let action = apply_task_center_event(&mut vs, event).unwrap();
+    assert_eq!(action, TaskAction::ClearCompleted);
+    let _ = state.apply_action(action);
+
+    // 仅活跃任务 (1, 2) 保留在活跃列表，终态任务 (3, 4, 6) 已归档进历史。
+    let remaining_ids: Vec<u64> = view_state
+        .filtered_active_tasks(&state)
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(remaining_ids, vec![1, 2]);
+    assert!(!view_state.has_terminal_active_tasks(&state));
+    assert_eq!(
+        TaskCenterActionDecoder::decode(
+            TaskCenterActionDecoder::clear_completed_key(),
+            &state,
+            &view_state,
+        ),
+        None
+    );
+}
+
+#[test]
+fn dismiss_blocks_running_non_cancellable_tasks() {
+    let mut state = TaskHudState::new();
+    state.upsert_task(TaskActivityItem::new(100, "Critical write", 0.5).with_cancellable(false));
+    state.upsert_task(TaskActivityItem::new(101, "Cancellable sync", 0.5).with_cancellable(true));
+    let view_state = TaskCenterViewState::new();
+
+    // BG-TC-04：运行中且不可取消的任务不可直接 Dismiss。
+    assert_eq!(
+        TaskCenterActionDecoder::decode(
+            TaskCenterActionDecoder::dismiss_key(100),
+            &state,
+            &view_state,
+        ),
+        None
+    );
+    // 可取消任务允许 Dismiss。
+    assert_eq!(
+        TaskCenterActionDecoder::decode(
+            TaskCenterActionDecoder::dismiss_key(101),
+            &state,
+            &view_state,
+        ),
+        Some(TaskCenterEvent::TriggerAction(TaskAction::Dismiss(101)))
+    );
+}
+
+#[test]
+fn unicode_search_and_filter_counts_and_reset_work() {
+    let mut state = TaskHudState::new();
+    state.upsert_task(TaskActivityItem::new(200, "Überprüfung läuft", 0.3));
+    let mut view_state = TaskCenterViewState::new()
+        .with_search_query("überprüfung")
+        .with_filter(TaskFilter::Active);
+
+    // BG-TC-05：Unicode 大小写折叠匹配。
+    assert_eq!(view_state.filtered_active_tasks(&state).len(), 1);
+    assert_eq!(view_state.filter_count(&state, TaskFilter::All), 1);
+    assert_eq!(view_state.filter_count(&state, TaskFilter::Active), 1);
+    assert_eq!(view_state.filter_count(&state, TaskFilter::Failed), 0);
+
+    // BG-TC-02：ClearSearch 与 ResetFilters。
+    let clear_search = TaskCenterActionDecoder::decode(
+        TaskCenterActionDecoder::clear_search_key(),
+        &state,
+        &view_state,
+    )
+    .unwrap();
+    assert_eq!(
+        clear_search,
+        TaskCenterEvent::SetSearchQuery(String::new())
+    );
+    assert_eq!(apply_task_center_event(&mut view_state, clear_search), None);
+    assert!(view_state.search_query.is_empty());
+
+    let reset = TaskCenterActionDecoder::decode(
+        TaskCenterActionDecoder::reset_filters_key(),
+        &state,
+        &view_state,
+    )
+    .unwrap();
+    assert_eq!(reset, TaskCenterEvent::ResetFilters);
+    assert_eq!(apply_task_center_event(&mut view_state, reset), None);
+    assert_eq!(view_state.filter, TaskFilter::All);
+    assert!(!view_state.has_active_filters());
+}
+
+#[test]
+fn task_center_new_i18n_keys_cover_all_seven_locales() {
+    for locale in Locale::ALL {
+        let s = SurfaceStrings::for_locale(locale);
+        for text in [
+            s.task_center_tab_both,
+            s.task_center_tab_active,
+            s.task_center_tab_history,
+            s.task_center_action_clear_completed,
+            s.task_center_action_clear_search,
+            s.task_center_action_reset_filters,
+            s.task_center_action_toggle_history_show,
+            s.task_center_action_toggle_history_hide,
+            s.task_center_no_match,
+            s.task_center_dismiss_blocked_running,
+        ] {
+            assert!(!text.trim().is_empty(), "empty key for {locale:?}");
+        }
+    }
+}
