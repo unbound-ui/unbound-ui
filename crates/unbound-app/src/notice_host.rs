@@ -2367,7 +2367,7 @@ impl ViewBuilder<'_> {
                                                         badge_desc,
                                                         NoticeMergeCountBadgeWidget::new(
                                                             entry.repeat_count,
-                                                            copy.fmt_notice_host_merge_count_a1y(
+                                                            copy.fmt_notice_host_merge_count_a11y(
                                                                 entry.repeat_count,
                                                             ),
                                                         ),
@@ -2770,7 +2770,7 @@ mod tests {
                 copy.fmt_notice_host_filter_error(2),
                 copy.fmt_notice_host_filter_warning(1),
                 copy.fmt_notice_host_filter_unread(4),
-                copy.fmt_notice_host_merge_count_a1y(7),
+                copy.fmt_notice_host_merge_count_a11y(7),
             ] {
                 assert!(!formatted.trim().is_empty());
             }

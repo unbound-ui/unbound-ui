@@ -3790,8 +3790,13 @@ impl<A: Application> AppRuntime<A> {
         self.ancestors_with_boundary(start_key, true)
     }
 
-    /// 处理点击 `PathPicker` `InputDropdown` 候选/历史行的确认动作。
+    /// 处理点击 `PathPicker` `InputDropdown` 候选/历史行、行内移除或底栏清空/撤销动作。
     pub(crate) fn handle_path_picker_dropdown_click(&mut self, node: u64) -> bool {
+        enum PathPickerDropdownAction {
+            Confirm(usize),
+            RemoveHistory(usize),
+            FooterAction,
+        }
         let matched = self.path_picker_descs.iter().find_map(|(&root_key, desc)| {
             let dropdown_key = unbound_widgets::PathPickerDesc::dropdown_key(root_key);
             let store = self.widget_state.borrow();
@@ -3799,32 +3804,69 @@ impl<A: Application> AppRuntime<A> {
             if !comp.dropdown_open {
                 return None;
             }
-            let item_count = match comp.active_dropdown_mode(desc)? {
+            let mode = comp.active_dropdown_mode(desc)?;
+            if mode == unbound_widgets::PathPickerDropdownMode::History
+                && node == unbound_widgets::input_dropdown_footer_action_node(dropdown_key)
+            {
+                return Some((
+                    root_key,
+                    desc.clone(),
+                    PathPickerDropdownAction::FooterAction,
+                ));
+            }
+            let item_count = match mode {
                 unbound_widgets::PathPickerDropdownMode::Completion => {
                     desc.completion_suggestions.len()
                 }
                 unbound_widgets::PathPickerDropdownMode::History => comp.search.history.len(),
             };
+            if mode == unbound_widgets::PathPickerDropdownMode::History
+                && let Some(idx) = (0..item_count).find(|&idx| {
+                    unbound_widgets::input_dropdown_row_remove_node(dropdown_key, idx) == node
+                })
+            {
+                return Some((
+                    root_key,
+                    desc.clone(),
+                    PathPickerDropdownAction::RemoveHistory(idx),
+                ));
+            }
             (0..item_count).find_map(|idx| {
                 let row_key = unbound_widgets::input_dropdown_row_node(dropdown_key, idx);
-                (row_key == node).then(|| (root_key, desc.clone(), idx))
+                (row_key == node).then(|| {
+                    (
+                        root_key,
+                        desc.clone(),
+                        PathPickerDropdownAction::Confirm(idx),
+                    )
+                })
             })
         });
-        let Some((root_key, desc, idx)) = matched else {
+        let Some((root_key, desc, action)) = matched else {
             return false;
         };
         let dropdown_key = unbound_widgets::PathPickerDesc::dropdown_key(root_key);
         let input_key = unbound_widgets::PathPickerDesc::input_key(root_key);
-        let confirmed = {
+        let handled = {
             let mut store = self.widget_state.borrow_mut();
             let comp = store.entry::<unbound_widgets::PathPickerCompletionState>(dropdown_key);
-            comp.confirm_item_at(&desc, idx)
+            match action {
+                PathPickerDropdownAction::Confirm(idx) => comp.confirm_item_at(&desc, idx),
+                PathPickerDropdownAction::RemoveHistory(idx) => comp.delete_history_at(&desc, idx),
+                PathPickerDropdownAction::FooterAction => {
+                    if comp.has_history_undo() {
+                        comp.undo_history_delete(&desc)
+                    } else {
+                        comp.clear_history(&desc)
+                    }
+                }
+            }
         };
-        if confirmed {
+        if handled {
             let _ = self.drain_path_picker_completion_events(root_key, input_key);
             self.force_rebuild = true;
         }
-        confirmed
+        handled
     }
 
     pub(crate) fn handle_select_option_click(

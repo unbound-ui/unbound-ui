@@ -89,6 +89,10 @@ pub struct InputDropdownFooter {
     pub shortcut_popover_description: Option<String>,
     /// 右侧快捷键图标触发按钮与弹窗的可选无障碍名称（为空时回退默认 `"Keyboard shortcuts"`）。
     pub shortcut_trigger_accessible_name: Option<String>,
+    /// Footer 右侧可选交互动作按钮文案（例如 `"Clear all"` 或 `"Undo"`）。
+    pub action_label: Option<String>,
+    /// Footer 右侧交互动作按钮的可选无障碍名称（为空时回退 `action_label`）。
+    pub action_accessible_name: Option<String>,
 }
 
 impl Default for InputDropdownFooter {
@@ -108,6 +112,8 @@ impl InputDropdownFooter {
             shortcut_popover_title: None,
             shortcut_popover_description: None,
             shortcut_trigger_accessible_name: None,
+            action_label: None,
+            action_accessible_name: None,
         }
     }
 
@@ -150,6 +156,20 @@ impl InputDropdownFooter {
     #[must_use]
     pub fn with_shortcut_trigger_accessible_name(mut self, name: impl Into<String>) -> Self {
         self.shortcut_trigger_accessible_name = Some(name.into());
+        self
+    }
+
+    /// 设置 Footer 右侧交互动作按钮文案（如清空全部或撤销）。
+    #[must_use]
+    pub fn with_action_label(mut self, label: impl Into<String>) -> Self {
+        self.action_label = Some(label.into());
+        self
+    }
+
+    /// 设置 Footer 右侧交互动作按钮的无障碍名称。
+    #[must_use]
+    pub fn with_action_accessible_name(mut self, name: impl Into<String>) -> Self {
+        self.action_accessible_name = Some(name.into());
         self
     }
 
@@ -216,6 +236,10 @@ pub struct InputDropdownItem {
     pub trailing_text: Option<String>,
     /// 是否允许交互。
     pub enabled: bool,
+    /// 是否在行尾展示单条移除按钮（`FluentIcon::Close`）。
+    pub removable: bool,
+    /// 行尾单条移除按钮的可选无障碍名称。
+    pub remove_accessible_name: Option<String>,
 }
 
 impl InputDropdownItem {
@@ -229,6 +253,8 @@ impl InputDropdownItem {
             leading_icon: WidgetIcon::None,
             trailing_text: None,
             enabled: true,
+            removable: false,
+            remove_accessible_name: None,
         }
     }
 
@@ -257,6 +283,20 @@ impl InputDropdownItem {
     #[must_use]
     pub const fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    /// 设置是否在行尾展示单条移除按钮。
+    #[must_use]
+    pub const fn with_removable(mut self, removable: bool) -> Self {
+        self.removable = removable;
+        self
+    }
+
+    /// 设置行尾单条移除按钮的无障碍名称。
+    #[must_use]
+    pub fn with_remove_accessible_name(mut self, name: impl Into<String>) -> Self {
+        self.remove_accessible_name = Some(name.into());
         self
     }
 }
@@ -830,6 +870,8 @@ pub struct InputDropdownLayout {
     pub footer_caption_rect: Option<Rect>,
     /// Footer 右侧键盘图标按钮矩形（快捷键列表为空时为 `None`）。
     pub footer_keyboard_rect: Option<Rect>,
+    /// Footer 右侧交互动作按钮矩形（未配置 `action_label` 时为 `None`）。
+    pub footer_action_rect: Option<Rect>,
     /// 二级快捷键浮层外框矩形（快捷键列表为空时为 `None`）。
     pub shortcut_popover_rect: Option<Rect>,
 }
@@ -863,12 +905,16 @@ pub fn compute_shortcut_popover_rect(
 pub fn compute_input_dropdown_layout(desc: &InputDropdownDesc) -> InputDropdownLayout {
     let pad = desc.style.padding.max(0.0);
     let row_h = desc.row_height.max(1.0);
-    let raw_rows = desc.items.len().max(1);
-    let row_count = match desc.max_visible_rows {
-        Some(limit) => raw_rows.min(limit.max(1)),
-        None => raw_rows,
-    };
     let footer_active = desc.footer.as_ref().filter(|f| f.is_active());
+    let row_count = if desc.items.is_empty() && footer_active.is_some() {
+        0
+    } else {
+        let raw_rows = desc.items.len().max(1);
+        match desc.max_visible_rows {
+            Some(limit) => raw_rows.min(limit.max(1)),
+            None => raw_rows,
+        }
+    };
     let footer_total_h = if footer_active.is_some() {
         INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT + desc.style.footer_height.max(24.0)
     } else {
@@ -935,11 +981,36 @@ pub fn compute_input_dropdown_layout(desc: &InputDropdownDesc) -> InputDropdownL
                 btn,
             ))
         };
+        let footer_action_rect = footer
+            .action_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|label| {
+                let est_w = (estimate_popover_text_width(label, desc.style.caption_font_size)
+                    + 16.0)
+                    .clamp(48.0, (footer_rect.width() * 0.48).max(48.0));
+                let right_edge = kb_rect.map_or(footer_rect.max().x - 8.0, |kb| kb.origin.x - 6.0);
+                let btn_h = 24.0_f32.min(footer_rect.height() - 4.0).max(16.0);
+                let action_x = (right_edge - est_w).max(footer_rect.origin.x + 8.0);
+                let action_w = (right_edge - action_x).max(0.0);
+                (action_w > 0.0).then(|| {
+                    Rect::new(
+                        action_x,
+                        footer_rect.origin.y + (footer_rect.height() - btn_h) * 0.5,
+                        action_w,
+                        btn_h,
+                    )
+                })
+            });
         let footer_caption_rect = if footer.shortcuts.is_empty() {
+            let cap_left = footer_rect.origin.x + 12.0;
+            let cap_right =
+                footer_action_rect.map_or(footer_rect.max().x - 12.0, |ar| ar.origin.x - 8.0);
             Some(Rect::new(
-                footer_rect.origin.x + 12.0,
+                cap_left,
                 footer_rect.origin.y,
-                (footer_rect.width() - 24.0).max(0.0),
+                (cap_right - cap_left).max(0.0),
                 footer_rect.height(),
             ))
         } else {
@@ -956,6 +1027,7 @@ pub fn compute_input_dropdown_layout(desc: &InputDropdownDesc) -> InputDropdownL
             footer_divider_rect: Some(footer_divider_rect),
             footer_caption_rect,
             footer_keyboard_rect: kb_rect,
+            footer_action_rect,
             shortcut_popover_rect,
         }
     } else {
@@ -967,6 +1039,7 @@ pub fn compute_input_dropdown_layout(desc: &InputDropdownDesc) -> InputDropdownL
             footer_divider_rect: None,
             footer_caption_rect: None,
             footer_keyboard_rect: None,
+            footer_action_rect: None,
             shortcut_popover_rect: None,
         }
     }
@@ -996,10 +1069,22 @@ pub const fn input_dropdown_shortcut_popover_key(node: u64) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x4944_0004
 }
 
+/// 生成 `InputDropdown` Footer 右侧交互动作按钮子控制节点键。
+#[must_use]
+pub const fn input_dropdown_footer_action_node(node: u64) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x4944_0005
+}
+
 /// 生成 `InputDropdown` 第 `index` 行子控制节点键。
 #[must_use]
 pub const fn input_dropdown_row_node(node: u64, index: usize) -> u64 {
     node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x4944_1000 + index as u64)
+}
+
+/// 生成 `InputDropdown` 第 `index` 行尾部单条移除按钮子控制节点键。
+#[must_use]
+pub const fn input_dropdown_row_remove_node(node: u64, index: usize) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x4944_2000 + index as u64)
 }
 
 /// 为共享下拉列表单行发射 Win11 Fluent 2 胶囊底板与恒定单槽位左侧 3px 选中指示条。
@@ -1150,6 +1235,74 @@ pub fn emit_input_dropdown_footer_and_popover_with_shaper<F>(
     };
     *out_keyboard_rect = kb_rect;
 
+    let action_rect = footer
+        .action_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|label| {
+            let est_w = (estimate_popover_text_width(label, INPUT_DROPDOWN_CAPTION_FONT_SIZE)
+                + 16.0)
+                .clamp(48.0, (footer_rect.width() * 0.48).max(48.0));
+            let right_edge = if kb_rect.is_empty() {
+                footer_rect.max().x - 8.0
+            } else {
+                kb_rect.origin.x - 6.0
+            };
+            let btn_h = 24.0_f32.min(footer_rect.height() - 4.0).max(16.0);
+            let action_x = (right_edge - est_w).max(footer_rect.origin.x + 8.0);
+            let action_w = (right_edge - action_x).max(0.0);
+            (action_w > 0.0).then(|| {
+                let rect = Rect::new(
+                    action_x,
+                    footer_rect.origin.y + (footer_rect.height() - btn_h) * 0.5,
+                    action_w,
+                    btn_h,
+                );
+                overlay.primitives.push(surface(
+                    rect,
+                    INPUT_DROPDOWN_ROW_RADIUS,
+                    Token::CONTROL_FILL,
+                    2,
+                ));
+                let mut label_glyphs = shape(label, Vec2::ZERO, INPUT_DROPDOWN_CAPTION_FONT_SIZE);
+                let text_w = glyphs_visual_bounds(&label_glyphs)
+                    .map(|b| b.width())
+                    .unwrap_or(0.0);
+                let text_x = rect.origin.x + ((rect.width() - text_w) * 0.5).max(4.0);
+                align_glyphs_left_middle(&mut label_glyphs, text_x, rect);
+                if !label_glyphs.is_empty() {
+                    emit_glyphs(
+                        &label_glyphs,
+                        Token::PRIMARY,
+                        3,
+                        &mut overlay.primitives,
+                        &mut overlay.payloads,
+                    );
+                }
+                let action_key = input_dropdown_footer_action_node(node);
+                let a11y_name = footer
+                    .action_accessible_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(label)
+                    .to_owned();
+                overlay.with_sub_control(
+                    action_key,
+                    HitRegion::new(action_key, CONTROL_LAYER, 2, rect)
+                        .with_shape(Shape::Rounded {
+                            radii: [INPUT_DROPDOWN_ROW_RADIUS; 4],
+                            corner_n: 2.0,
+                        })
+                        .with_cursor(CursorKind::Pointer),
+                    A11yNode::new(Role::Button, a11y_name, rect).clickable(),
+                    true,
+                );
+                rect
+            })
+        });
+
     // 当 shortcuts 非空时：页脚底栏仅渲染右侧键盘图标，不再绘制 caption，
     // 并委托 ShortcutHintPopover 将 `shortcut_popover_description.or(caption)` 收敛展示至悬停弹窗说明区。
     if !kb_rect.is_empty() {
@@ -1169,7 +1322,8 @@ pub fn emit_input_dropdown_footer_and_popover_with_shaper<F>(
         if let Some(caption) = footer.caption.as_deref()
             && !caption.is_empty()
         {
-            let max_w = (footer_rect.width() - 24.0).max(0.0);
+            let cap_right = action_rect.map_or(footer_rect.max().x - 12.0, |ar| ar.origin.x - 8.0);
+            let max_w = (cap_right - (footer_rect.origin.x + 12.0)).max(0.0);
             let fitted = {
                 let mut measure = |s: &str, fs: f32, _w: u16| -> f32 {
                     let q = shape(s, Vec2::ZERO, fs);
@@ -1352,7 +1506,19 @@ where
             text_left += 24.0;
         }
 
-        let inner_right = (row_rect.max().x - content_pad_x).max(text_left);
+        let remove_rect = (item.removable && item.enabled).then(|| {
+            let btn = 22.0_f32.min(row_rect.height() - 4.0).max(16.0);
+            Rect::new(
+                (row_rect.max().x - content_pad_x - btn).max(text_left),
+                row_rect.origin.y + (row_rect.height() - btn) * 0.5,
+                btn,
+                btn,
+            )
+        });
+        let inner_right = match remove_rect {
+            Some(rr) => (rr.origin.x - 4.0).max(text_left),
+            None => (row_rect.max().x - content_pad_x).max(text_left),
+        };
         let inner_avail_w = (inner_right - text_left).max(0.0);
         let trailing_gap = desc.style.trailing_gap.max(4.0);
 
@@ -1460,6 +1626,40 @@ where
             row_a11y,
             item.enabled,
         );
+        if let Some(rr) = remove_rect {
+            let icon_size = 12.0;
+            let icon_rect = Rect::new(
+                rr.origin.x + (rr.width() - icon_size) * 0.5,
+                rr.origin.y + (rr.height() - icon_size) * 0.5,
+                icon_size,
+                icon_size,
+            );
+            push_widget_icon_command(
+                &WidgetIcon::from(unbound_icons::FluentIcon::Close),
+                icon_rect,
+                icon_size,
+                Token::TEXT_SECONDARY,
+                false,
+                2,
+                &mut overlay.icons,
+            );
+            let remove_key = input_dropdown_row_remove_node(node, idx);
+            let remove_name = item
+                .remove_accessible_name
+                .clone()
+                .unwrap_or_else(|| "Remove".to_owned());
+            overlay.with_sub_control(
+                remove_key,
+                HitRegion::new(remove_key, CONTROL_LAYER, 2, rr)
+                    .with_shape(Shape::Rounded {
+                        radii: [desc.style.row_radius; 4],
+                        corner_n: 2.0,
+                    })
+                    .with_cursor(CursorKind::Pointer),
+                A11yNode::new(Role::Button, remove_name, rr).clickable(),
+                true,
+            );
+        }
     }
 
     vwin.apply_viewport_clip(&mut overlay, list_prim_start, list_clip_idx);
@@ -1985,6 +2185,52 @@ mod tests {
             *trailing_r <= state.popup_rect.max().x + 0.5,
             "trailing ({trailing_text:?} right={trailing_r}) exceeded popup right ({})",
             state.popup_rect.max().x
+        );
+    }
+
+    #[test]
+    fn removable_items_and_footer_action_emit_distinct_button_sub_controls() {
+        let anchor = Rect::new(20.0, 20.0, 320.0, 32.0);
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let desc = InputDropdownDesc::new(anchor, viewport)
+            .with_items(vec![
+                InputDropdownItem::new("h0", r"C:\Projects\Alpha")
+                    .with_removable(true)
+                    .with_remove_accessible_name("Remove from history"),
+            ])
+            .with_footer(
+                InputDropdownFooter::new()
+                    .with_caption("History cleared")
+                    .with_action_label("Clear all")
+                    .with_action_accessible_name("Clear all"),
+            );
+        let layout = compute_input_dropdown_layout(&desc);
+        assert!(layout.footer_action_rect.is_some());
+        assert!(layout.footer_caption_rect.is_some());
+
+        let mut state = InputDropdownState {
+            open: true,
+            ..InputDropdownState::new()
+        };
+        let out = emit_input_dropdown(88, &desc, &mut state);
+        let ov = &out.overlays[0];
+        let remove_key = input_dropdown_row_remove_node(88, 0);
+        let footer_action_key = input_dropdown_footer_action_node(88);
+        assert!(ov.hits.iter().any(|h| h.node == remove_key && h.z == 2));
+        assert!(
+            ov.hits
+                .iter()
+                .any(|h| h.node == footer_action_key && h.z == 2)
+        );
+        assert!(
+            ov.a11y
+                .iter()
+                .any(|(k, n)| *k == remove_key && n.role == Role::Button)
+        );
+        assert!(
+            ov.a11y
+                .iter()
+                .any(|(k, n)| *k == footer_action_key && n.role == Role::Button)
         );
     }
 }

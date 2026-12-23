@@ -1427,8 +1427,9 @@ pub use input_dropdown::{
     compute_shortcut_popover_rect, emit_input_dropdown,
     emit_input_dropdown_footer_and_popover_with_shaper, emit_input_dropdown_row_highlight,
     emit_input_dropdown_row_highlight_styled, emit_input_dropdown_with_shaper,
-    input_dropdown_keyboard_node, input_dropdown_overlay_key, input_dropdown_row_node,
-    input_dropdown_scroll_node, input_dropdown_shortcut_popover_key,
+    input_dropdown_footer_action_node, input_dropdown_keyboard_node, input_dropdown_overlay_key,
+    input_dropdown_row_node, input_dropdown_row_remove_node, input_dropdown_scroll_node,
+    input_dropdown_shortcut_popover_key,
 };
 pub use layer_contract::{LayerDepth, LayerTier};
 pub use marquee::{

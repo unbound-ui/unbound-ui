@@ -181,6 +181,11 @@ impl PathPickerLabels {
             drop_reject_requires_file: c.drop_reject_requires_file.into_owned(),
             drop_reject_unsupported_extension: c.drop_reject_unsupported_extension.into_owned(),
             drop_reject_non_local: c.drop_reject_non_local.into_owned(),
+            history_remove_item: c.history_remove_item.into_owned(),
+            history_clear_all: c.history_clear_all.into_owned(),
+            history_undo: c.history_undo.into_owned(),
+            history_removed_notice: c.history_removed_notice.into_owned(),
+            history_cleared_notice: c.history_cleared_notice.into_owned(),
         }
     }
 
@@ -658,6 +663,11 @@ mod tests {
             assert!(!pp.error_not_absolute.is_empty());
             assert!(!pp.error_trailing_separator_for_file.is_empty());
             assert!(pp.error_unsupported_extension.contains("{extensions}"));
+            assert!(!pp.history_remove_item.is_empty());
+            assert!(!pp.history_clear_all.is_empty());
+            assert!(!pp.history_undo.is_empty());
+            assert!(!pp.history_removed_notice.is_empty());
+            assert!(!pp.history_cleared_notice.is_empty());
 
             let cap = WindowCaptionLabels::for_locale(locale);
             assert!(!cap.minimize.is_empty());

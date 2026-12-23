@@ -2610,8 +2610,9 @@ impl<'a> ViewBuilder<'a> {
                             comp.sync_history_from_desc(&desc);
                             if comp.dropdown_open {
                                 let (mode, items) = comp.dropdown_items(&desc);
+                                let footer = comp.dropdown_footer(&desc);
                                 if let Some(active_mode) = mode
-                                    && !items.is_empty()
+                                    && (!items.is_empty() || footer.is_some())
                                 {
                                     let highlight_query = if active_mode
                                         == unbound_widgets::PathPickerDropdownMode::Completion
@@ -2623,6 +2624,7 @@ impl<'a> ViewBuilder<'a> {
                                     };
                                     Some((
                                         items,
+                                        footer,
                                         comp.search.highlighted_index,
                                         comp.hovered_index,
                                         highlight_query,
@@ -2641,14 +2643,14 @@ impl<'a> ViewBuilder<'a> {
                     };
                 let dropdown_open = dropdown_render_data.is_some();
 
-                if let Some((items, selected_index, hovered_index, highlight_query)) =
+                if let Some((items, footer, selected_index, hovered_index, highlight_query)) =
                     dropdown_render_data
                     && let Some(anchor_rect) = ui.widget_rect(input_key)
                     && anchor_rect.width() > 0.0
                     && anchor_rect.height() > 0.0
                 {
                     let viewport = ui.viewport_rect();
-                    let dd_desc = desc.dropdown_desc(
+                    let mut dd_desc = desc.dropdown_desc(
                         anchor_rect,
                         viewport,
                         items,
@@ -2657,6 +2659,9 @@ impl<'a> ViewBuilder<'a> {
                         highlight_query,
                         8,
                     );
+                    if let Some(footer) = footer {
+                        dd_desc = dd_desc.with_footer(footer);
+                    }
                     let dd_layout_metrics =
                         unbound_widgets::compute_input_dropdown_layout(&dd_desc);
                     let bounds = dd_layout_metrics.popup_rect;
