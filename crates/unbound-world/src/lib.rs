@@ -348,8 +348,6 @@ pub struct UiWorld {
     layout_dirty: FxHashSet<NodeId>,
     topology_dirty: bool,
     root: NodeId,
-    /// 用于收集重布局边界的临时缓冲区，每帧复用。
-    boundary_scratch: Vec<NodeId>,
     /// 上一次脏传播期间访问过的节点数（用于诊断）。
     visited: u32,
 }
@@ -392,7 +390,6 @@ impl UiWorld {
             layout_dirty: FxHashSet::default(),
             topology_dirty: true,
             root,
-            boundary_scratch: Vec::new(),
             visited: 0,
         }
     }
@@ -724,16 +721,12 @@ impl UiWorld {
             if !self.nodes.contains_key(id) {
                 return Some(id);
             }
-            let mut kids = Vec::new();
-            let mut child = self.nodes[id].first_child;
+            // 栈为后进先出，直接沿侵入式双向链表 `last_child -> prev_sibling` 逆序压栈，
+            // 保持从左到右弹出顺序的同时消除每节点临时 `Vec` 分配。
+            let mut child = self.nodes[id].last_child;
             while !child.is_null() {
-                kids.push(child);
-                child = self.nodes[child].next_sibling;
-            }
-            // 栈为后进先出，因此必须逆序压入子节点才能按从左到右的顺序弹出。
-            //
-            for kid in kids.into_iter().rev() {
-                stack.push(kid);
+                stack.push(child);
+                child = self.nodes[child].prev_sibling;
             }
             Some(id)
         })
@@ -900,20 +893,23 @@ impl UiWorld {
         let Some(node) = self.nodes.get(id) else {
             return;
         };
-        self.layout_dirty.insert(id);
+        self.visited = 0;
+        // 若节点已在 `layout_dirty` 中，其上溯至最近重布局边界的祖先链必然已标脏，直接 O(1) 截断。
+        if !self.layout_dirty.insert(id) {
+            return;
+        }
         // 边界自身即为其停止点。
         if node.is_relayout_boundary() {
             return;
         }
         let mut current = node.parent;
-        self.visited = 0;
         while !current.is_null() {
             self.visited += 1;
             let Some(parent) = self.nodes.get(current) else {
                 break;
             };
-            self.layout_dirty.insert(current);
-            if parent.is_relayout_boundary() {
+            // 一旦遇到已标脏祖先或重布局边界即可立即截断，避免同子树批量标脏时重复上溯。
+            if !self.layout_dirty.insert(current) || parent.is_relayout_boundary() {
                 break;
             }
             current = parent.parent;
@@ -959,10 +955,11 @@ impl UiWorld {
     ///
     #[must_use]
     pub fn dirty_boundaries(&mut self) -> Vec<NodeId> {
-        self.boundary_scratch.clear();
-        let dirty: Vec<NodeId> = self.layout_dirty.drain().collect();
+        if self.layout_dirty.is_empty() {
+            return Vec::new();
+        }
         let mut boundaries = Vec::new();
-        for id in dirty {
+        for &id in &self.layout_dirty {
             let Some(node) = self.nodes.get(id) else {
                 continue;
             };
@@ -970,8 +967,16 @@ impl UiWorld {
                 boundaries.push(id);
                 continue;
             }
-            // 查找最近的边界祖先；若不存在则交由根节点处理。
-            //
+            if node.parent.is_null() {
+                boundaries.push(self.root);
+                continue;
+            }
+            // 常规路径下 `mark_layout_dirty` 已将祖先链标脏至最近边界或根节点，
+            // 因此父节点必在 `layout_dirty` 中，跳过重复上溯与重复推入；
+            // 仅当期间发生过 `reparent` 打破祖先链连续性时回退上溯兜底。
+            if self.layout_dirty.contains(&node.parent) {
+                continue;
+            }
             let mut current = node.parent;
             let mut found = no_node();
             while !current.is_null() {
@@ -986,13 +991,11 @@ impl UiWorld {
             }
             boundaries.push(if found.is_null() { self.root } else { found });
         }
+        self.layout_dirty.clear();
         // 按深度排序使祖先先于后代求解，随后去重。`dedup` 仅移除*相邻*的重复元素，
         // 因此排序必须把相同边界聚在一起：仅按深度排序可能会让两个同深度边界之间
         // 夹杂第三个边界，导致重复项保留——进而让布局引擎对同一边界求解两次。
         // 加入 id 作为次级排序键使顺序全序化，从而保证重复边界必然相邻。
-        //
-        //
-        //
         boundaries.sort_by_key(|id| (self.nodes.get(*id).map_or(0, |n| n.depth), *id));
         boundaries.dedup();
         boundaries
@@ -1143,11 +1146,12 @@ impl UiWorld {
 
             // 内容尺寸为所有参与常规流的子节点范围并集（排除隐藏节点与 Portal）：
             // 它限制了滚动范围，并在尺寸收缩时自动钳制残留的 `scroll_offset`。
-            let mut child = node.first_child;
-            let mut kids = Vec::new();
+            // 直接沿侵入式链表 `last_child -> prev_sibling` 单趟汇总并逆序压栈，
+            // 保持从左到右弹出顺序的同时消除每节点临时 `Vec` 分配。
+            let mut child = node.last_child;
             let mut content = Vec2::ZERO;
             while !child.is_null() {
-                kids.push(child);
+                stack.push((child, clip, rounded));
                 if let Some(kid) = self.nodes.get(child) {
                     let participates = !kid.state.contains(NodeState::PORTAL)
                         && !kid.state.contains(NodeState::HIDDEN)
@@ -1155,8 +1159,10 @@ impl UiWorld {
                     if participates {
                         content = content.max(kid.rect.max().max(Vec2::ZERO));
                     }
+                    child = kid.prev_sibling;
+                } else {
+                    break;
                 }
-                child = self.nodes[child].next_sibling;
             }
 
             let node = self.nodes.get_mut(id).expect("checked above");
@@ -1167,11 +1173,6 @@ impl UiWorld {
             if node.state.contains(NodeState::SCROLLABLE) {
                 let max_scroll = (content - node.rect.size).max(Vec2::ZERO);
                 node.scroll_offset = node.scroll_offset.clamp(Vec2::ZERO, max_scroll);
-            }
-
-            // 逆序压栈，使弹出顺序保持从左到右。
-            for k in kids.into_iter().rev() {
-                stack.push((k, clip, rounded));
             }
         }
     }
@@ -2074,6 +2075,70 @@ mod tests {
             stats.paint_dirty, 1,
             "outline_z_offset change must mark paint_dirty"
         );
+    }
+
+    #[test]
+    fn mark_layout_dirty_short_circuits_at_already_dirty_ancestor() {
+        let (mut w, root) = world();
+        let card = w.insert(
+            root,
+            RawNodeDesc::container()
+                .size(320.0, 200.0)
+                .flags(NodeFlags::CLIP),
+            loc(),
+        );
+        let level1 = w.insert(card, RawNodeDesc::container(), loc());
+        let level2 = w.insert(level1, RawNodeDesc::container(), loc());
+        let level3 = w.insert(level2, RawNodeDesc::container(), loc());
+        let leaf_a = w.insert(level3, RawNodeDesc::text(), loc());
+        let leaf_b = w.insert(level3, RawNodeDesc::text(), loc());
+        w.clear_dirty();
+
+        // 首次标脏从 leaf_a 上溯经过 level3 -> level2 -> level1 -> card 共 4 个祖先。
+        w.mark_layout_dirty(leaf_a);
+        assert_eq!(w.stats().nodes_visited, 4);
+
+        // 同一节点重复标脏应立即 O(1) 返回，访问祖先数为 0。
+        w.mark_layout_dirty(leaf_a);
+        assert_eq!(w.stats().nodes_visited, 0);
+
+        // 兄弟节点 leaf_b 标脏时，首跳命中已标脏的 level3 即截断，不再重复上溯至 card。
+        w.mark_layout_dirty(leaf_b);
+        assert_eq!(w.stats().nodes_visited, 1);
+
+        let boundaries = w.dirty_boundaries();
+        assert_eq!(boundaries, vec![card]);
+        assert!(w.dirty_boundaries().is_empty());
+    }
+
+    #[test]
+    fn dirty_boundaries_handles_reparented_dirty_node_without_missing_new_boundary() {
+        let (mut w, root) = world();
+        let boundary_a = w.insert(
+            root,
+            RawNodeDesc::container()
+                .size(200.0, 200.0)
+                .flags(NodeFlags::CLIP),
+            loc(),
+        );
+        let boundary_b = w.insert(
+            root,
+            RawNodeDesc::container()
+                .size(200.0, 200.0)
+                .flags(NodeFlags::CLIP),
+            loc(),
+        );
+        let leaf = w.insert(boundary_a, RawNodeDesc::text(), loc());
+        w.clear_dirty();
+
+        // 先在 boundary_a 下标脏 leaf，再将其迁移至未标脏的 boundary_b。
+        w.mark_layout_dirty(leaf);
+        w.reparent(leaf, boundary_b);
+
+        let boundaries = w.dirty_boundaries();
+        assert!(boundaries.contains(&boundary_a));
+        assert!(boundaries.contains(&boundary_b));
+        assert_eq!(boundaries.len(), 2);
     }
 
     #[test]
