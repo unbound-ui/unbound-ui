@@ -231,8 +231,12 @@ pub fn apply_history_panel_event(
             true
         }
         HistoryPanelEvent::LocateCurrent => {
+            let prev_scroll = state.scroll_offset_y;
+            let prev_selected = state.selected_node_id.clone();
             let rows = snapshot.flatten_visible(&state.expanded_ids);
             state.locate_current(snapshot, &rows).is_some()
+                && ((state.scroll_offset_y - prev_scroll).abs() > f32::EPSILON
+                    || state.selected_node_id != prev_selected)
         }
         HistoryPanelEvent::SetSearchQuery(query) => {
             if state.search_query == *query {
@@ -269,17 +273,27 @@ pub fn move_history_selection(
         state.selected_node_id = None;
         return None;
     }
-    let current_idx = state
+    let next_idx = match state
         .selected_node_id
         .as_ref()
         .and_then(|id| rows.iter().position(|r| &r.node_id == id))
-        .unwrap_or(0);
-    let next_idx = if delta < 0 {
-        current_idx.saturating_sub(delta.unsigned_abs())
-    } else {
-        current_idx
-            .saturating_add(delta as usize)
-            .min(rows.len() - 1)
+    {
+        Some(current_idx) => {
+            if delta < 0 {
+                current_idx.saturating_sub(delta.unsigned_abs())
+            } else {
+                current_idx
+                    .saturating_add(delta as usize)
+                    .min(rows.len() - 1)
+            }
+        }
+        None => {
+            if delta < 0 {
+                rows.len() - 1
+            } else {
+                0
+            }
+        }
     };
     let next_id = rows[next_idx].node_id.clone();
     state.selected_node_id = Some(next_id.clone());

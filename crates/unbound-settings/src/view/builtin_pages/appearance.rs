@@ -625,9 +625,12 @@ pub(super) fn render_appearance_module(
                                                     let mut desc =
                                                         SelectDesc::new(Rect::ZERO, options);
                                                     desc.initial_selection = Some(selected);
-                                                    let is_sharp = corner_settings.is_sharp();
+                                                    let is_sharp_preset = matches!(
+                                                        corner_settings.preset,
+                                                        CornerPreset::Sharp
+                                                    );
                                                     scale_row.unscoped(|u| {
-                                                        if is_sharp {
+                                                        if is_sharp_preset {
                                                             for idx in 0..desc.options.len() {
                                                                 desc = desc
                                                                     .with_disabled_option_reason(

@@ -40,40 +40,42 @@ fn empty_snapshot_produces_idle_summary_without_fake_zeros() {
 
 #[test]
 fn snapshot_consumption_computes_compliance_and_ledgers() {
-    let mut perf = PerformanceSnapshot::default();
-    perf.is_idle = false;
-    perf.fps = 60.0;
-    perf.frame_ms = 12.0;
-    perf.budget_ms = 16.67;
-    perf.cpu = CpuStageTiming {
-        tick_ms: 1.0,
-        view_ms: 3.0,
-        layout_ms: 2.0,
-        upload_ms: 1.5,
-        render_ms: 4.5,
+    let perf = PerformanceSnapshot {
+        is_idle: false,
+        fps: 60.0,
+        frame_ms: 12.0,
+        budget_ms: 16.67,
+        cpu: CpuStageTiming {
+            tick_ms: 1.0,
+            view_ms: 3.0,
+            layout_ms: 2.0,
+            upload_ms: 1.5,
+            render_ms: 4.5,
+        },
+        history: vec![
+            PerformanceFrameSample {
+                work_ms: 10.0,
+                is_idle_wake: false,
+                ..Default::default()
+            },
+            PerformanceFrameSample {
+                work_ms: 12.0,
+                is_idle_wake: false,
+                ..Default::default()
+            },
+            PerformanceFrameSample {
+                work_ms: 20.0,
+                is_idle_wake: false,
+                ..Default::default()
+            },
+            PerformanceFrameSample {
+                work_ms: 300.0,
+                is_idle_wake: true,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
     };
-    perf.history = vec![
-        PerformanceFrameSample {
-            work_ms: 10.0,
-            is_idle_wake: false,
-            ..Default::default()
-        },
-        PerformanceFrameSample {
-            work_ms: 12.0,
-            is_idle_wake: false,
-            ..Default::default()
-        },
-        PerformanceFrameSample {
-            work_ms: 20.0,
-            is_idle_wake: false,
-            ..Default::default()
-        },
-        PerformanceFrameSample {
-            work_ms: 300.0,
-            is_idle_wake: true,
-            ..Default::default()
-        },
-    ];
 
     let ram = RamLedger {
         process_availability: MetricAvailability::Available,
@@ -113,16 +115,18 @@ fn snapshot_consumption_computes_compliance_and_ledgers() {
 
 #[test]
 fn high_load_snapshot_escalates_to_critical_and_tracks_incidents() {
-    let mut perf = PerformanceSnapshot::default();
-    perf.is_idle = false;
-    perf.fps = 24.0;
-    perf.frame_ms = 32.0;
-    perf.budget_ms = 16.0;
-    perf.history = vec![PerformanceFrameSample {
-        work_ms: 32.0,
-        is_idle_wake: false,
+    let perf = PerformanceSnapshot {
+        is_idle: false,
+        fps: 24.0,
+        frame_ms: 32.0,
+        budget_ms: 16.0,
+        history: vec![PerformanceFrameSample {
+            work_ms: 32.0,
+            is_idle_wake: false,
+            ..Default::default()
+        }],
         ..Default::default()
-    }];
+    };
 
     let spikes = vec![DroppedFrameSpike {
         frame_index: 42,
@@ -154,17 +158,13 @@ fn high_load_snapshot_escalates_to_critical_and_tracks_incidents() {
 
 #[test]
 fn extension_slots_hold_host_kpis_and_cards_without_business_coupling() {
-    let kpis = vec![
-        PerfExtensionKpi::new("custom.queue", "Queue Depth", "4")
-            .with_detail("active jobs")
-            .with_severity(PerfSeverityKey::Info),
-    ];
-    let cards = vec![
-        PerfExtensionCard::new("custom.cache", "Host Cache")
-            .with_summary("Read-only diagnostic summary")
-            .with_severity(PerfSeverityKey::Good)
-            .with_row(PerfExtensionMetricRow::new("Hit Rate", "98.2%")),
-    ];
+    let kpis = [PerfExtensionKpi::new("custom.queue", "Queue Depth", "4")
+        .with_detail("active jobs")
+        .with_severity(PerfSeverityKey::Info)];
+    let cards = [PerfExtensionCard::new("custom.cache", "Host Cache")
+        .with_summary("Read-only diagnostic summary")
+        .with_severity(PerfSeverityKey::Good)
+        .with_row(PerfExtensionMetricRow::new("Hit Rate", "98.2%"))];
 
     assert_eq!(kpis[0].id, "custom.queue");
     assert_eq!(kpis[0].detail.as_deref(), Some("active jobs"));
