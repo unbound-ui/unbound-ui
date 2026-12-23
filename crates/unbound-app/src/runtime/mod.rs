@@ -1817,6 +1817,9 @@ pub(crate) struct ActiveVramEncodeTask {
 /// 原生弹出窗关闭后对同一触发锚点防重开点击的抑制窗口（秒，250ms）。
 pub(crate) const NATIVE_POPUP_ANCHOR_SUPPRESS_WINDOW_SEC: f64 = 0.25;
 
+/// 中键自动滚动单帧时间步长安全上限（秒），对标 Firefox `maxTimeDelta = 100ms`。
+const AUTO_SCROLL_MAX_DT: f32 = 0.10;
+
 /// 原生弹出窗关闭后的锚点短期防重开抑制记录。
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct NativePopupAnchorSuppress {
@@ -7033,14 +7036,20 @@ impl<A: Application> AppRuntime<A> {
                         active.direction = dir;
                     }
                     self.ctx.cursor = auto_scroll_cursor::auto_scroll_cursor_kind(axes, dir);
-                    if vel.length_squared() > 0.0 && step > 0.0 {
+                    // 对标 Firefox maxTimeDelta，防止卡顿、失焦或断点恢复后单帧瞬移到底。
+                    let auto_scroll_dt = if !anim_dt.is_finite() {
+                        0.0
+                    } else {
+                        anim_dt.clamp(0.0, AUTO_SCROLL_MAX_DT)
+                    };
+                    if vel.length_squared() > 0.0 && auto_scroll_dt > 0.0 {
                         let moved_offset = {
                             let mut store = self.widget_state.borrow_mut();
                             let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
                                 area.id,
                                 unbound_widgets::ScrollState::new,
                             );
-                            st.scroll_by_immediate(&desc, vel * step)
+                            st.scroll_by_immediate(&desc, vel * auto_scroll_dt)
                                 .then(|| st.offset())
                         };
                         if let Some(after) = moved_offset {
