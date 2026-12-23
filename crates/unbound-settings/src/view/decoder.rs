@@ -51,6 +51,35 @@ use super::{SettingsKeyOutcome, SettingsViewConfig};
 #[derive(Copy, Clone, Debug, Default)]
 pub struct SettingsActionDecoder;
 
+/// 将按键与修饰键格式化为稳定的快捷键组合文本（如 `"Ctrl+Shift+P"`，G1 BG-01）。
+fn format_recorded_shortcut_chord(key: AppKey, modifiers: Modifiers) -> Option<String> {
+    let key_label = match key {
+        AppKey::F(n) => format!("F{n}"),
+        AppKey::Character(ch) => {
+            if ch.is_control() {
+                return None;
+            }
+            ch.to_ascii_uppercase().to_string()
+        }
+        other => other.chord_name()?.to_owned(),
+    };
+    let mut parts: Vec<String> = Vec::with_capacity(5);
+    if modifiers.ctrl {
+        parts.push("Ctrl".to_owned());
+    }
+    if modifiers.alt {
+        parts.push("Alt".to_owned());
+    }
+    if modifiers.shift {
+        parts.push("Shift".to_owned());
+    }
+    if modifiers.meta {
+        parts.push("Meta".to_owned());
+    }
+    parts.push(key_label);
+    Some(parts.join("+"))
+}
+
 impl SettingsActionDecoder {
     /// 判断指定 `action_key` 是否属于支持连续拖拽实时预览的设置页交互控件（如滑块、色盘）。
     #[must_use]
@@ -623,6 +652,27 @@ impl SettingsActionDecoder {
         }
         if key == AppKey::Escape && view_state.sidebar_reorder.context_menu.is_open() {
             view_state.sidebar_reorder.close_context_menu();
+            return SettingsKeyOutcome::Consumed;
+        }
+        // 快捷键录制态优先接管键盘输入：Escape 取消录制，其余有效按键提交绑定组合（G1 BG-01）。
+        if let Some(command_id) = view_state.shortcuts_runtime.recording_command_id.clone() {
+            if key == AppKey::Escape
+                && !modifiers.ctrl
+                && !modifiers.alt
+                && !modifiers.meta
+                && !modifiers.shift
+            {
+                view_state.shortcuts_runtime.recording_command_id = None;
+                view_state.shortcuts_runtime.recording_buffer.clear();
+                return SettingsKeyOutcome::Event(SettingsEvent::ShortcutsRecordCancelled);
+            }
+            if let Some(chord) = format_recorded_shortcut_chord(key, modifiers) {
+                view_state.shortcuts_runtime.recording_buffer = chord.clone();
+                return SettingsKeyOutcome::Event(SettingsEvent::ShortcutsBindingSubmitted {
+                    command_id,
+                    chord,
+                });
+            }
             return SettingsKeyOutcome::Consumed;
         }
         // 二级钻入子页支持 Alt+Left 直接出栈返回上一级。
@@ -1502,6 +1552,50 @@ impl SettingsActionDecoder {
         {
             return Some(SettingsEvent::UnknownFieldsAcknowledged);
         }
+        if action_key == SETTINGS_UNKNOWN_FIELDS_DISMISS_KEY {
+            return Some(SettingsEvent::UnknownFieldsDismissed);
+        }
+        if action_key == SETTINGS_RESET_ALL_CANCEL_KEY {
+            return Some(SettingsEvent::ModalClosed);
+        }
+        if action_key == SETTINGS_RESET_ALL_OK_KEY {
+            return Some(SettingsEvent::ResetAllConfirmed);
+        }
+        if action_key == SETTINGS_MCP_ADMIN_CANCEL_KEY {
+            return Some(SettingsEvent::ModalClosed);
+        }
+        if action_key == SETTINGS_MCP_ADMIN_OK_KEY {
+            return Some(SettingsEvent::McpEnableAdminConfirmed);
+        }
+        if action_key == SETTINGS_PROMPT_CLEAR_CONFIRM_CANCEL_KEY {
+            return Some(SettingsEvent::ModalClosed);
+        }
+        if action_key == SETTINGS_PROMPT_CLEAR_CONFIRM_OK_KEY {
+            return Some(SettingsEvent::PromptClearAllConfirmed);
+        }
+        if action_key == SETTINGS_LEAVE_GUARD_STAY_KEY {
+            return Some(SettingsEvent::NavigationGuardStay);
+        }
+        if action_key == SETTINGS_LEAVE_GUARD_DISCARD_KEY {
+            return Some(SettingsEvent::NavigationGuardDiscardAndLeave);
+        }
+        if action_key == SETTINGS_LEAVE_GUARD_SAVE_KEY {
+            return Some(SettingsEvent::NavigationGuardSaveAndLeave);
+        }
+        if action_key == SETTINGS_UPDATE_CANCEL_KEEP_KEY {
+            return Some(SettingsEvent::ModalClosed);
+        }
+        if action_key == SETTINGS_UPDATE_CANCEL_CONFIRM_KEY {
+            return Some(SettingsEvent::UpdateCancelConfirmed);
+        }
+        if action_key == SETTINGS_SHORTCUTS_IMPORT_CANCEL_KEY {
+            return Some(SettingsEvent::ModalClosed);
+        }
+        if action_key == SETTINGS_SHORTCUTS_IMPORT_CONFIRM_KEY {
+            return Some(SettingsEvent::ShortcutsImportJsonRequested(
+                view_state.shortcuts_import_json_input.clone(),
+            ));
+        }
         if action_key == SETTINGS_RESET_CONFIRM_CANCEL_KEY {
             return Some(SettingsEvent::ModalClosed);
         }
@@ -1679,6 +1773,19 @@ impl SettingsActionDecoder {
                 view_state.hex_input = format_hex_rgb(rgb);
                 Some(SettingsEvent::AccentModeChanged(AccentMode::Custom(rgb)))
             }
+            KIND_ACCENT_RECENT_REMOVE => Some(SettingsEvent::RecentAccentColorRemoved {
+                index: payload as usize,
+            }),
+            KIND_ACCENT_RECENT_CLEAR => Some(SettingsEvent::RecentAccentColorsCleared),
+            KIND_BG_RECENT_PICTURE_REMOVE => Some(SettingsEvent::RecentPictureRemoved {
+                index: payload as usize,
+            }),
+            KIND_BG_RECENT_PICTURE_CLEAR => Some(SettingsEvent::RecentPicturesCleared),
+            KIND_SEARCH_CLEAR => {
+                view_state.clear_search();
+                None
+            }
+            KIND_SHORTCUT_IMPORT_OPEN => Some(SettingsEvent::ShortcutsImportModalOpened),
             KIND_ACCENT_HEX_APPLY => {
                 let rgb = parse_hex_rgb(&view_state.hex_input)?;
                 view_state.hex_input = format_hex_rgb(rgb);
@@ -1994,7 +2101,7 @@ impl SettingsActionDecoder {
             }
             KIND_NETWORK_DISCARD => {
                 view_state.network_save_error = None;
-                view_state.last_deleted_mirror_rule = None;
+                view_state.clear_deleted_mirror_rules();
                 view_state.mirror_hosts_inputs.clear();
                 Some(SettingsEvent::NetworkDiscardDraftRequested)
             }
@@ -2124,12 +2231,12 @@ impl SettingsActionDecoder {
                 let removed = draft.mirror_rules.remove(idx);
                 draft.renumber_mirror_priorities();
                 draft.is_dirty = true;
-                view_state.last_deleted_mirror_rule = Some((idx, removed));
+                view_state.push_deleted_mirror_rule(idx, removed);
                 view_state.network_save_error = None;
                 Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
             }
             KIND_MIRROR_UNDO_REMOVE => {
-                let (idx, restored) = view_state.last_deleted_mirror_rule.take()?;
+                let (idx, restored) = view_state.pop_deleted_mirror_rule()?;
                 let mut draft = view_state.network_draft.clone();
                 let insert_at = idx.min(draft.mirror_rules.len());
                 let restored_id = restored.id.clone();

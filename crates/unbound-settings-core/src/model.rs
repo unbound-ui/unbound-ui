@@ -1432,6 +1432,8 @@ pub struct ShortcutsSection {
     pub active_preset: String,
     /// 用户自定义快捷键覆写（`action_id -> 多个键位组合字符串`）。
     pub custom_bindings: BTreeMap<String, Vec<String>>,
+    /// 因冲突覆盖或单条解绑而被持久屏蔽的默认键位（`action_id -> 键位组合字符串`，防重启复发，G1 BG-05）。
+    pub suppressed_default_bindings: BTreeMap<String, Vec<String>>,
     /// 录制冲突键位时弹出覆盖确认。
     pub confirm_conflict_override: bool,
 }
@@ -1441,6 +1443,7 @@ impl Default for ShortcutsSection {
         Self {
             active_preset: "default".to_owned(),
             custom_bindings: BTreeMap::new(),
+            suppressed_default_bindings: BTreeMap::new(),
             confirm_conflict_override: true,
         }
     }

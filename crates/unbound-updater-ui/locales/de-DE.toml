@@ -1,5 +1,9 @@
 # unbound-updater-ui Wörterbuch (de-DE).
 
+cancel_download_confirm_cancel = "Download abbrechen"
+cancel_download_confirm_keep = "Weiter herunterladen"
+cancel_download_confirm_message = "Bereits heruntergeladene Daten bleiben erhalten und können später fortgesetzt werden."
+cancel_download_confirm_title = "Update-Download abbrechen?"
 error_already_in_progress = "Ein anderer Update-Vorgang wird bereits ausgeführt."
 error_cancelled = "Der Update-Vorgang wurde abgebrochen."
 error_core_update_verify_failed = "Die Überprüfung des Update-Pakets ist fehlgeschlagen. Bitte versuchen Sie den Download erneut."

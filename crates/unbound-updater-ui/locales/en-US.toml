@@ -1,6 +1,10 @@
 # unbound-updater-ui 词典（en-US，基准语言）。
 # 键名与占位符集合在全部 7 语种间严格对齐（由 unbound-i18n-codegen 编译期校验）。
 
+cancel_download_confirm_cancel = "Cancel download"
+cancel_download_confirm_keep = "Keep downloading"
+cancel_download_confirm_message = "Your partial download will be kept so you can resume later."
+cancel_download_confirm_title = "Cancel update download?"
 error_already_in_progress = "Another update operation is already in progress."
 error_cancelled = "Update operation was cancelled."
 error_core_update_verify_failed = "Update package verification failed. Please retry the download."

@@ -24,7 +24,19 @@ mod tests {
         let non_en_locales = [Locale::JaJp, Locale::KoKr, Locale::DeDe, Locale::FrFr];
 
         type CatalogField = (&'static str, fn(&UpdaterUiStrings) -> &str);
-        let catalog_fields: [CatalogField; 18] = [
+        let catalog_fields: [CatalogField; 22] = [
+            ("cancel_download_confirm_cancel", |s| {
+                s.cancel_download_confirm_cancel
+            }),
+            ("cancel_download_confirm_keep", |s| {
+                s.cancel_download_confirm_keep
+            }),
+            ("cancel_download_confirm_message", |s| {
+                s.cancel_download_confirm_message
+            }),
+            ("cancel_download_confirm_title", |s| {
+                s.cancel_download_confirm_title
+            }),
             ("error_already_in_progress", |s| s.error_already_in_progress),
             ("error_cancelled", |s| s.error_cancelled),
             ("error_core_update_verify_failed", |s| {

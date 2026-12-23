@@ -1,5 +1,9 @@
 # unbound-updater-ui dictionnaire (fr-FR).
 
+cancel_download_confirm_cancel = "Annuler le téléchargement"
+cancel_download_confirm_keep = "Continuer le téléchargement"
+cancel_download_confirm_message = "Les données déjà téléchargées seront conservées afin de reprendre ultérieurement."
+cancel_download_confirm_title = "Annuler le téléchargement de la mise à jour ?"
 error_already_in_progress = "Une autre opération de mise à jour est déjà en cours."
 error_cancelled = "L'opération de mise à jour a été annulée."
 error_core_update_verify_failed = "La vérification du paquet de mise à jour a échoué. Veuillez réessayer le téléchargement."

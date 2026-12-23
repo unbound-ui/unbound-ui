@@ -1,5 +1,9 @@
 # unbound-updater-ui 辞書（ja-JP）。
 
+cancel_download_confirm_cancel = "ダウンロードをキャンセル"
+cancel_download_confirm_keep = "ダウンロードを続行"
+cancel_download_confirm_message = "ダウンロード済みのデータは保持されるため、あとから再開できます。"
+cancel_download_confirm_title = "更新のダウンロードをキャンセルしますか？"
 error_already_in_progress = "別の更新操作がすでに進行中です。"
 error_cancelled = "更新操作はキャンセルされました。"
 error_core_update_verify_failed = "更新パッケージの検証に失敗しました。ダウンロードを再試行してください。"
