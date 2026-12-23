@@ -44,6 +44,9 @@ Rendered as a table, most severe first:
 - Layout breaks or content is inaccessible at a supported viewport.
 - Content or diagnostic logs are hard-clipped vertically or horizontally by their container, making critical information unreadable.
 - UI guidance copy references a control or action that does not exist on the current screen (ghost button / phantom action).
+- Click-to-cycle buttons (`Field: Value`), fake binary toggles for mutually exclusive enums, or static read-only bars styled as editable inputs. `§2.1 §8.1`
+- Cancel/Save dialogs mutate live state without isolated draft rollback on Cancel, or creating an entity silently inserts an empty item that immediately errors while hiding required fields on a non-default tab. `§2.1 §8.4`
+- Inverted semantic color polarity (healthy state using warning/danger color, or conflict state falling back to neutral) or zero-conflict/empty dialogs retaining stale warning icons, copy, or primary labels (e.g., "Ignore & launch"). `§5.2.3 §2.1`
 
 **Report P0 findings even when the user asked about something else.** They are the one category that overrides scope.
 
@@ -65,6 +68,10 @@ Rendered as a table, most severe first:
 - User-facing primary copy is inconsistent in language or missing localization (hard-coded foreign-language strings).
 - High-count homogeneous sub-lists (e.g. rules, mirrors, records) default to fully expanded and crowd the initial viewport.
 - Adjacent rows in the same container mix presence and absence of leading icons, producing staggered left-alignment baselines.
+- Create vs. edit flows fail to distinguish dialog title and initial state, or protected/built-in items lack read-only or "Save as copy" guidance. `§2.1 §8.4`
+- Switching sibling tabs reverses the tab bar and page title order, or row tracks (checkbox / title / badge / action) collide or hard-clip without minimum title–subtitle spacing. `§3.6 §6.5`
+- Raw technical units shown in primary UI (unformatted bytes or long ms instead of KB/MB/GB and seconds), mismatched same-page preview examples, or orphan trailing rows in swatch/grid layouts. `§4.3 §3.6`
+- Low-frequency bulk-paste/raw-text import defaults to expanded, consecutive similar alert banners are unmerged, or ≥4 peer "add" buttons are not collapsed into a dropdown menu. `§2.4 §8.4`
 
 ### P2 — polish
 
