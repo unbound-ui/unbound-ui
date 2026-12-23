@@ -13,10 +13,9 @@ pub mod view;
 mod tests;
 
 pub use event::{
-    PERF_CENTER_CLEAR_INCIDENTS_KEY, PERF_CENTER_RESET_FLAGS_KEY,
-    PERF_CENTER_SECTION_SWITCHER_KEY, PERF_CENTER_TRIGGER_CHECKUP_KEY,
-    PerformanceCenterActionDecoder, PerformanceCenterEvent, apply_performance_center_event,
-    decode_action_key, encode_action_key,
+    PERF_CENTER_CLEAR_INCIDENTS_KEY, PERF_CENTER_RESET_FLAGS_KEY, PERF_CENTER_SECTION_SWITCHER_KEY,
+    PERF_CENTER_TRIGGER_CHECKUP_KEY, PerformanceCenterActionDecoder, PerformanceCenterEvent,
+    apply_performance_center_event, decode_action_key, encode_action_key,
 };
 pub use model::{
     PerfCenterSnapshot, PerfExperimentFlag, PerfExtensionCard, PerfExtensionKpi,

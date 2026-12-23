@@ -17,15 +17,7 @@ pub mod i18n {
 }
 
 /// 编译期生成的 7 语种 [`unbound_i18n::LocalizedText`] 构造集合。
-#[cfg_attr(
-    not(all(
-        feature = "task-center",
-        feature = "history-panel",
-        feature = "perf-center",
-        feature = "command-palette"
-    )),
-    allow(dead_code)
-)]
+#[allow(dead_code)]
 pub(crate) mod localized_text {
     include!(concat!(
         env!("OUT_DIR"),

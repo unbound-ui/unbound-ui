@@ -179,7 +179,10 @@ fn experiment_flags_toggle_and_reset_purely_in_memory() {
         PerfExperimentFlag::new("exp.b", "Flag B", true).with_description("desc"),
     ]);
 
-    assert_eq!(state.content_scroll_persistence, ScrollPersistence::Ephemeral);
+    assert_eq!(
+        state.content_scroll_persistence,
+        ScrollPersistence::Ephemeral
+    );
     assert_eq!(state.experiment_flag_enabled("exp.a"), Some(false));
     assert_eq!(state.experiment_flag_enabled("exp.b"), Some(true));
     assert_eq!(state.experiment_flag_enabled("exp.missing"), None);
@@ -188,7 +191,9 @@ fn experiment_flags_toggle_and_reset_purely_in_memory() {
     let ev = PerformanceCenterActionDecoder::decode_key(key_a, &state);
     assert_eq!(
         ev,
-        Some(PerformanceCenterEvent::ToggleExperimentFlag("exp.a".to_owned()))
+        Some(PerformanceCenterEvent::ToggleExperimentFlag(
+            "exp.a".to_owned()
+        ))
     );
     assert!(apply_performance_center_event(&mut state, &ev.unwrap()));
     assert_eq!(state.experiment_flag_enabled("exp.a"), Some(true));
@@ -202,7 +207,10 @@ fn experiment_flags_toggle_and_reset_purely_in_memory() {
     // 重置恢复默认值。
     let reset_ev = PerformanceCenterActionDecoder::decode_key(PERF_CENTER_RESET_FLAGS_KEY, &state);
     assert_eq!(reset_ev, Some(PerformanceCenterEvent::ResetExperimentFlags));
-    assert!(apply_performance_center_event(&mut state, &reset_ev.unwrap()));
+    assert!(apply_performance_center_event(
+        &mut state,
+        &reset_ev.unwrap()
+    ));
     assert_eq!(state.experiment_flag_enabled("exp.a"), Some(false));
     assert_eq!(state.experiment_flag_enabled("exp.b"), Some(true));
     assert!(!apply_performance_center_event(
@@ -218,7 +226,10 @@ fn action_decoder_round_trips_sections_and_commands_and_rejects_foreign_keys() {
     for section in PerformanceCenterSection::ALL {
         let key = PerformanceCenterActionDecoder::select_section_key(section);
         let decoded = PerformanceCenterActionDecoder::decode_key(key, &state);
-        assert_eq!(decoded, Some(PerformanceCenterEvent::SelectSection(section)));
+        assert_eq!(
+            decoded,
+            Some(PerformanceCenterEvent::SelectSection(section))
+        );
         let _ = apply_performance_center_event(&mut state, &decoded.unwrap());
         assert_eq!(state.selected_section, section);
     }
@@ -226,11 +237,13 @@ fn action_decoder_round_trips_sections_and_commands_and_rejects_foreign_keys() {
     let checkup =
         PerformanceCenterActionDecoder::decode_key(PERF_CENTER_TRIGGER_CHECKUP_KEY, &state);
     assert_eq!(checkup, Some(PerformanceCenterEvent::TriggerCheckup));
-    assert!(apply_performance_center_event(&mut state, &checkup.unwrap()));
+    assert!(apply_performance_center_event(
+        &mut state,
+        &checkup.unwrap()
+    ));
     assert_eq!(state.checkup_request_count, 1);
 
-    let clear =
-        PerformanceCenterActionDecoder::decode_key(PERF_CENTER_CLEAR_INCIDENTS_KEY, &state);
+    let clear = PerformanceCenterActionDecoder::decode_key(PERF_CENTER_CLEAR_INCIDENTS_KEY, &state);
     assert_eq!(clear, Some(PerformanceCenterEvent::ClearIncidents));
     assert!(apply_performance_center_event(&mut state, &clear.unwrap()));
     assert_eq!(state.clear_incidents_count, 1);

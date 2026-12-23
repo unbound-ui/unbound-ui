@@ -66,7 +66,10 @@ impl PerformanceCenterViewState {
 
     /// 切换指定 ID 的纯内存实验开关；若存在则返回切换后的值。
     pub fn toggle_experiment_flag(&mut self, id: &str) -> Option<bool> {
-        let flag = self.experiment_flags.iter_mut().find(|flag| flag.id == id)?;
+        let flag = self
+            .experiment_flags
+            .iter_mut()
+            .find(|flag| flag.id == id)?;
         flag.enabled = !flag.enabled;
         Some(flag.enabled)
     }

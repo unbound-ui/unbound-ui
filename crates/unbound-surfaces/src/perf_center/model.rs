@@ -67,11 +67,7 @@ pub struct PerfExtensionKpi {
 impl PerfExtensionKpi {
     /// 创建一条自定义 KPI 扩展项。
     #[must_use]
-    pub fn new(
-        id: impl Into<String>,
-        label: impl Into<String>,
-        value: impl Into<String>,
-    ) -> Self {
+    pub fn new(id: impl Into<String>, label: impl Into<String>, value: impl Into<String>) -> Self {
         Self {
             id: id.into(),
             label: label.into(),

@@ -16,13 +16,12 @@ use unbound_widgets::{
 
 use crate::i18n::SurfaceStrings;
 
-use super::event::{
-    TASK_FILTER_ORDER, TaskCenterActionDecoder,
-};
+use super::event::{TASK_FILTER_ORDER, TaskCenterActionDecoder};
 use super::state::TaskCenterViewState;
 
 /// 任务中心默认根节点语义键。
-pub const TASK_CENTER_DEFAULT_KEY: u64 = const_fnv1a_hash("unbound_surfaces.task_center.root", 0, 0);
+pub const TASK_CENTER_DEFAULT_KEY: u64 =
+    const_fnv1a_hash("unbound_surfaces.task_center.root", 0, 0);
 
 /// 生成指定根节点键下任务中心搜索框的确定性控件键（供宿主读取/同步 `search_query`）。
 #[must_use]
@@ -130,7 +129,14 @@ pub fn render_task_center_view(
     config: &TaskCenterViewConfig,
     locale: Locale,
 ) {
-    render_task_center_view_keyed(vb, TASK_CENTER_DEFAULT_KEY, state, view_state, config, locale);
+    render_task_center_view_keyed(
+        vb,
+        TASK_CENTER_DEFAULT_KEY,
+        state,
+        view_state,
+        config,
+        locale,
+    );
 }
 
 /// 使用显式宿主根节点键渲染任务中心面板视图（支持多实例共存）。
@@ -203,14 +209,7 @@ pub fn render_task_center_view_keyed(
             root.scroll_view(view_state.content_scroll.id, scroll_cfg, |scroll| {
                 scroll.column(mix_key(key, 0x5443_0010), |body| {
                     if show_active {
-                        render_active_section(
-                            body,
-                            key,
-                            &active_items,
-                            config,
-                            strings,
-                            locale,
-                        );
+                        render_active_section(body, key, &active_items, config, strings, locale);
                     }
 
                     if show_active && show_history {
@@ -350,8 +349,7 @@ fn render_task_row(
                     {
                         badges.badge(mix_key(row_key, 5), BadgeDesc::tag(custom_badge));
                     }
-                    let mut status_badge =
-                        BadgeDesc::tag(item.status.localized_label(locale));
+                    let mut status_badge = BadgeDesc::tag(item.status.localized_label(locale));
                     status_badge.variant = status_badge_variant(item.status);
                     status_badge.dot = item.status.is_active();
                     badges.badge(mix_key(row_key, 6), status_badge);
@@ -381,11 +379,7 @@ fn render_task_row(
             } else {
                 let subtitle = item.subtitle_text();
                 if !subtitle.trim().is_empty() {
-                    col.text_muted_wrap(
-                        mix_key(row_key, 8),
-                        subtitle,
-                        TextStyle::sized(11.5),
-                    );
+                    col.text_muted_wrap(mix_key(row_key, 8), subtitle, TextStyle::sized(11.5));
                 }
             }
 

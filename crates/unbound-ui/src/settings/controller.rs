@@ -351,8 +351,10 @@ impl SettingsController {
 
     /// 直接导航至内置快捷键管理页（复用 [`SettingsViewState::navigate_to`]）。
     pub fn open_shortcuts_page(&mut self) {
-        self.view_state
-            .navigate_to(SettingsModuleId::Builtin(BuiltinSettingsModule::Shortcuts), None);
+        self.view_state.navigate_to(
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Shortcuts),
+            None,
+        );
     }
 
     /// 拆分借用托管的 [`SettingsStore`]、[`SettingsViewState`] 与 [`SettingsRegistry`]，

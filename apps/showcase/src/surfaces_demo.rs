@@ -120,7 +120,13 @@ pub fn render_demo_task_center(
     locale: Locale,
 ) {
     let config = TaskCenterViewConfig::new();
-    render_task_center_view(ui, &state.task_hud, &state.task_center_view, &config, locale);
+    render_task_center_view(
+        ui,
+        &state.task_hud,
+        &state.task_center_view,
+        &config,
+        locale,
+    );
 }
 
 /// Render the `HistoryPanel` demo in its active mode (`Embedded` or `Floating`).
@@ -173,10 +179,7 @@ pub fn render_demo_performance_center(
 }
 
 /// Render the `CommandPaletteHost` overlay (emits zero nodes while closed).
-pub fn render_demo_command_palette_overlay(
-    ui: &mut ViewBuilder<'_>,
-    state: &SurfacesDemoState,
-) {
+pub fn render_demo_command_palette_overlay(ui: &mut ViewBuilder<'_>, state: &SurfacesDemoState) {
     let _ = render_command_palette_overlay(ui, &state.command_palette);
 }
 

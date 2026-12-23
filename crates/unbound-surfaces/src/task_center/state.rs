@@ -134,10 +134,7 @@ impl TaskCenterViewState {
 
     /// 直接从 [`TaskHudState`] 借用并筛选历史归档任务列表（按最新归档优先逆序返回，零状态复制）。
     #[must_use]
-    pub fn filtered_history_tasks<'a>(
-        &self,
-        state: &'a TaskHudState,
-    ) -> Vec<&'a TaskActivityItem> {
+    pub fn filtered_history_tasks<'a>(&self, state: &'a TaskHudState) -> Vec<&'a TaskActivityItem> {
         state
             .filtered_history(self.filter)
             .into_iter()

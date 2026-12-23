@@ -12,9 +12,8 @@ use unbound_widgets::{
 use crate::i18n::SurfaceStrings;
 
 use super::event::{
-    PERF_CENTER_CLEAR_INCIDENTS_KEY, PERF_CENTER_RESET_FLAGS_KEY,
-    PERF_CENTER_SECTION_SWITCHER_KEY, PERF_CENTER_TRIGGER_CHECKUP_KEY,
-    PerformanceCenterActionDecoder,
+    PERF_CENTER_CLEAR_INCIDENTS_KEY, PERF_CENTER_RESET_FLAGS_KEY, PERF_CENTER_SECTION_SWITCHER_KEY,
+    PERF_CENTER_TRIGGER_CHECKUP_KEY, PerformanceCenterActionDecoder,
 };
 use super::model::{
     PerfCenterSnapshot, PerfExtensionCard, PerfExtensionKpi, PerformanceCenterSection,
@@ -64,10 +63,20 @@ impl PerformanceCenterViewConfig {
 /// 无需将业务专属火焰树或贴图池预算耦合进 `unbound-surfaces`。
 pub trait PerformanceCenterHooks {
     /// 在概览区末尾追加自定义内容。
-    fn render_overview_extra(&mut self, _ui: &mut ViewBuilder<'_>, _snapshot: &PerfCenterSnapshot<'_>) {}
+    fn render_overview_extra(
+        &mut self,
+        _ui: &mut ViewBuilder<'_>,
+        _snapshot: &PerfCenterSnapshot<'_>,
+    ) {
+    }
 
     /// 在详情区末尾追加自定义诊断内容。
-    fn render_details_extra(&mut self, _ui: &mut ViewBuilder<'_>, _snapshot: &PerfCenterSnapshot<'_>) {}
+    fn render_details_extra(
+        &mut self,
+        _ui: &mut ViewBuilder<'_>,
+        _snapshot: &PerfCenterSnapshot<'_>,
+    ) {
+    }
 
     /// 在实验开关区末尾追加自定义说明或操作。
     fn render_experiments_extra(&mut self, _ui: &mut ViewBuilder<'_>) {}
@@ -96,7 +105,8 @@ pub fn render_performance_center_view<H: PerformanceCenterHooks>(
     ui.col_stretch(PERF_CENTER_ROOT_KEY, 12.0, |ui| {
         render_header_bar(ui, snapshot, state, config, &strings, summary.severity);
 
-        let scroll_cfg = ScrollViewConfig::vertical().persistence(state.content_scroll_persistence.clone());
+        let scroll_cfg =
+            ScrollViewConfig::vertical().persistence(state.content_scroll_persistence.clone());
         ui.scroll_view(PERF_CENTER_SCROLL_KEY, scroll_cfg, |ui| {
             ui.col_stretch(mix_key(PERF_CENTER_SCROLL_KEY, 1), 12.0, |ui| {
                 match state.selected_section {
@@ -188,7 +198,11 @@ fn render_overview_section(
     if summary.is_empty {
         ui.panel_card(mix_key(base, 1), 16.0, 6.0, |ui| {
             ui.text_primary(mix_key(base, 2), strings.perf_center_empty_title, 15.0, 600);
-            ui.text_muted_wrap(mix_key(base, 3), strings.perf_center_empty_body, TextStyle::sized(13.0));
+            ui.text_muted_wrap(
+                mix_key(base, 3),
+                strings.perf_center_empty_body,
+                TextStyle::sized(13.0),
+            );
         });
     } else if summary.is_over_budget {
         ui.panel_card(mix_key(base, 4), 14.0, 6.0, |ui| {
@@ -208,7 +222,11 @@ fn render_overview_section(
                     600,
                 );
             });
-            ui.text_muted_wrap(mix_key(base, 8), strings.perf_center_high_load_body, TextStyle::sized(12.0));
+            ui.text_muted_wrap(
+                mix_key(base, 8),
+                strings.perf_center_high_load_body,
+                TextStyle::sized(12.0),
+            );
         });
     }
 
@@ -223,7 +241,10 @@ fn render_overview_section(
         || strings.perf_center_kpi_na.to_owned(),
         |pct| format!("{pct:.1}%"),
     );
-    let stutter_value = format!("{} / {}", summary.dropped_in_history, summary.incident_count);
+    let stutter_value = format!(
+        "{} / {}",
+        summary.dropped_in_history, summary.incident_count
+    );
     let memory_value = format_memory_kpi_value(summary, strings);
 
     ui.row_wrap(kpi_row_key, 10.0, |ui| {
@@ -426,7 +447,11 @@ fn render_experiments_section(
                     .with_size(ButtonSize::Sm),
             );
         });
-        ui.text_muted_wrap(mix_key(base, 4), strings.perf_center_experiments_note, TextStyle::sized(12.0));
+        ui.text_muted_wrap(
+            mix_key(base, 4),
+            strings.perf_center_experiments_note,
+            TextStyle::sized(12.0),
+        );
         ui.divider(mix_key(base, 5), DividerDesc::settings_card_rule());
 
         if state.experiment_flags.is_empty() {
@@ -477,13 +502,7 @@ fn render_kpi_card(
     });
 }
 
-fn render_stage_row(
-    ui: &mut ViewBuilder<'_>,
-    key: u64,
-    label: &str,
-    ms: f32,
-    budget_ms: f32,
-) {
+fn render_stage_row(ui: &mut ViewBuilder<'_>, key: u64, label: &str, ms: f32, budget_ms: f32) {
     let ratio = (ms.max(0.0) / budget_ms.max(0.1)).clamp(0.0, 1.0);
     ui.col_stretch(key, 4.0, |ui| {
         ui.row_between(mix_key(key, 1), |ui| {
@@ -572,7 +591,11 @@ fn render_memory_ledgers(
                     strings.perf_center_memory_unavailable.to_owned()
                 };
                 ui.row_between(mix_key(key, 3), |ui| {
-                    ui.text_muted(mix_key(key, 4), strings.perf_center_memory_working_set, 12.0);
+                    ui.text_muted(
+                        mix_key(key, 4),
+                        strings.perf_center_memory_working_set,
+                        12.0,
+                    );
                     ui.text_primary(mix_key(key, 5), ws_text, 12.0, 500);
                 });
                 ui.row_between(mix_key(key, 6), |ui| {
@@ -676,11 +699,7 @@ fn render_incidents_card(
             600,
         );
         if incidents.is_empty() {
-            ui.text_muted(
-                mix_key(key, 2),
-                strings.perf_center_incidents_empty,
-                12.0,
-            );
+            ui.text_muted(mix_key(key, 2), strings.perf_center_incidents_empty, 12.0);
         } else {
             for (index, spike) in incidents.iter().take(max_visible).enumerate() {
                 let row_key = mix_key(key, 10 + index as u64);

@@ -199,7 +199,10 @@ mod tests {
         let redone = stack.redo(sample_root(30), NodeId::new(30));
         assert_eq!(redone.as_ref(), Some(&expected_redo_2));
         let expected_undo_after_redo = sample_snapshot(30, TopologyChangeKind::DockWithinWindow);
-        assert_eq!(stack.undo_entries(), &[s1.clone(), expected_undo_after_redo]);
+        assert_eq!(
+            stack.undo_entries(),
+            &[s1.clone(), expected_undo_after_redo]
+        );
         assert_eq!(stack.redo_entries(), &[expected_redo_1]);
 
         // 新 push 应清空残留重做分支

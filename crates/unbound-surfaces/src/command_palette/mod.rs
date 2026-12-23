@@ -13,9 +13,7 @@
 use unbound_app::prelude::{NodeId, Rect};
 use unbound_app::{CommandId, CommandRegistry, FocusId, KeymapOverrides, PlatformKey, ViewBuilder};
 use unbound_i18n::{Locale, global_locale};
-use unbound_widgets::{
-    Command, CommandPaletteDesc, CommandPaletteState, TextInputEvent,
-};
+use unbound_widgets::{Command, CommandPaletteDesc, CommandPaletteState, TextInputEvent};
 
 use crate::i18n::SurfaceStrings;
 
@@ -176,9 +174,7 @@ impl CommandPaletteHost {
     ///
     /// 若面板已打开且此前已保存焦点目标，则保留最初的焦点快照以避免误覆写。
     pub fn open(&mut self, previous_focus: Option<FocusId>) -> CommandPaletteHostEvent {
-        if !self.state.open {
-            self.previous_focus = previous_focus;
-        } else if self.previous_focus.is_none() {
+        if !self.state.open || self.previous_focus.is_none() {
             self.previous_focus = previous_focus;
         }
         self.state.open();
@@ -249,9 +245,11 @@ impl CommandPaletteHost {
     /// 归约来自底层输入框的文本编辑/IME 事件。
     pub fn reduce_text(&mut self, event: TextInputEvent) -> Option<CommandPaletteHostEvent> {
         let outcome = self.state.reduce_text(event);
-        outcome.changed.then(|| CommandPaletteHostEvent::QueryChanged {
-            query: self.state.query().to_owned(),
-        })
+        outcome
+            .changed
+            .then(|| CommandPaletteHostEvent::QueryChanged {
+                query: self.state.query().to_owned(),
+            })
     }
 
     /// 按增量移动当前高亮项（在结果列表首尾循环）。
@@ -412,7 +410,10 @@ mod tests {
         assert!(!host.is_open());
         assert_eq!(host.close(), None);
 
-        assert_eq!(host.open(Some(caller_focus)), CommandPaletteHostEvent::Opened);
+        assert_eq!(
+            host.open(Some(caller_focus)),
+            CommandPaletteHostEvent::Opened
+        );
         assert!(host.is_open());
         assert_eq!(host.previous_focus(), Some(caller_focus));
 
@@ -530,12 +531,11 @@ mod tests {
     #[test]
     fn localized_desc_covers_all_seven_locales() {
         for locale in Locale::ALL {
-            let host = CommandPaletteHost::new(sample_commands()).with_config(
-                CommandPaletteHostConfig {
+            let host =
+                CommandPaletteHost::new(sample_commands()).with_config(CommandPaletteHostConfig {
                     locale: Some(locale),
                     ..Default::default()
-                },
-            );
+                });
             let desc = host.build_desc();
             assert!(!desc.placeholder.trim().is_empty());
             assert!(desc.rect.width() >= 200.0);
@@ -550,7 +550,10 @@ mod tests {
                 strings.command_palette_title,
                 strings.history_panel_mode_embedded,
             ] {
-                assert!(!key_text.trim().is_empty(), "empty scalar key for {locale:?}");
+                assert!(
+                    !key_text.trim().is_empty(),
+                    "empty scalar key for {locale:?}"
+                );
             }
             for count in [0, 1, 5] {
                 assert!(
@@ -574,7 +577,10 @@ mod tests {
             cursor: Some(3),
         });
         assert!(host.state().is_composing());
-        assert_eq!(host.handle_key(&PlatformKey::Named("Enter".to_owned())), None);
+        assert_eq!(
+            host.handle_key(&PlatformKey::Named("Enter".to_owned())),
+            None
+        );
         assert_eq!(
             host.handle_key(&PlatformKey::Named("Escape".to_owned())),
             None

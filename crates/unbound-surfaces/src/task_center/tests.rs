@@ -39,8 +39,7 @@ fn sample_state() -> TaskHudState {
             .with_status(TaskStatus::Warning, Some("2 skipped".to_string())),
     );
     state.upsert_task(
-        TaskActivityItem::new(5, "Generate report", 1.0)
-            .with_status(TaskStatus::Completed, None),
+        TaskActivityItem::new(5, "Generate report", 1.0).with_status(TaskStatus::Completed, None),
     );
     state.upsert_task(
         TaskActivityItem::new(6, "Sync metadata", 0.2)
@@ -102,7 +101,10 @@ fn filter_variants_match_expected_active_and_history_items() {
             .into_iter()
             .map(|t| t.id)
             .collect();
-        assert_eq!(active_ids, expected_active, "active mismatch for {filter:?}");
+        assert_eq!(
+            active_ids, expected_active,
+            "active mismatch for {filter:?}"
+        );
         assert_eq!(
             history_ids, expected_history,
             "history mismatch for {filter:?}"
@@ -147,7 +149,10 @@ fn action_decoder_roundtrips_and_guards_invalid_transitions() {
     let mut view_state = TaskCenterViewState::new();
 
     // 外来动作键必须安全返回 None。
-    assert_eq!(TaskCenterActionDecoder::decode(0x1234, &state, &view_state), None);
+    assert_eq!(
+        TaskCenterActionDecoder::decode(0x1234, &state, &view_state),
+        None
+    );
 
     // 筛选键解码并归约。
     for filter in TASK_FILTER_ORDER {
@@ -166,7 +171,10 @@ fn action_decoder_roundtrips_and_guards_invalid_transitions() {
         &view_state,
     )
     .unwrap();
-    assert_eq!(tab_event, TaskCenterEvent::SelectTab(TaskCenterTab::History));
+    assert_eq!(
+        tab_event,
+        TaskCenterEvent::SelectTab(TaskCenterTab::History)
+    );
     assert_eq!(apply_task_center_event(&mut view_state, tab_event), None);
     assert_eq!(view_state.active_tab, TaskCenterTab::History);
 
@@ -200,21 +208,14 @@ fn action_decoder_roundtrips_and_guards_invalid_transitions() {
     );
 
     // Retry 仅对终态且 retryable 任务有效。
-    let retry_failed = TaskCenterActionDecoder::decode(
-        TaskCenterActionDecoder::retry_key(3),
-        &state,
-        &view_state,
-    );
+    let retry_failed =
+        TaskCenterActionDecoder::decode(TaskCenterActionDecoder::retry_key(3), &state, &view_state);
     assert_eq!(
         retry_failed,
         Some(TaskCenterEvent::TriggerAction(TaskAction::Retry(3)))
     );
     assert_eq!(
-        TaskCenterActionDecoder::decode(
-            TaskCenterActionDecoder::retry_key(1),
-            &state,
-            &view_state,
-        ),
+        TaskCenterActionDecoder::decode(TaskCenterActionDecoder::retry_key(1), &state, &view_state,),
         None
     );
 
@@ -269,8 +270,12 @@ fn scroll_persistence_is_explicit_and_configurable() {
 #[test]
 fn history_list_orders_newest_first_and_respects_section_visibility() {
     let mut state = TaskHudState::new();
-    state.upsert_task(TaskActivityItem::new(1, "First", 1.0).with_status(TaskStatus::Completed, None));
-    state.upsert_task(TaskActivityItem::new(2, "Second", 1.0).with_status(TaskStatus::Completed, None));
+    state.upsert_task(
+        TaskActivityItem::new(1, "First", 1.0).with_status(TaskStatus::Completed, None),
+    );
+    state.upsert_task(
+        TaskActivityItem::new(2, "Second", 1.0).with_status(TaskStatus::Completed, None),
+    );
     assert!(state.dismiss_task(1));
     assert!(state.dismiss_task(2));
 

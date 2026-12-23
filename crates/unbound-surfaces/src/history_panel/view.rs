@@ -232,11 +232,12 @@ pub fn render_history_panel_view(
     let has_groups = !snapshot.collect_group_ids().is_empty();
     let viewport_h = view.viewport_rect().size.y;
     let window = view_state.virtual_window(rows.len(), viewport_h, snapshot.dataset_epoch);
-    let slice_end = config
-        .max_visible_rows
-        .map_or(window.end_index, |limit| {
-            window.start_index.saturating_add(limit).min(window.end_index)
-        });
+    let slice_end = config.max_visible_rows.map_or(window.end_index, |limit| {
+        window
+            .start_index
+            .saturating_add(limit)
+            .min(window.end_index)
+    });
     let visible_rows = rows.get(window.start_index..slice_end).unwrap_or(&[]);
 
     view.landmark_scope(ScopeId::from_raw(mix_key(key, 0x4850_0001)), |view| {
@@ -248,12 +249,16 @@ pub fn render_history_panel_view(
             render_toolbar(col, key, &strings, has_groups);
 
             let scroll_key = mix_key(key, 0x30);
-            let scroll_config = ScrollViewConfig::vertical()
-                .persistence(view_state.scroll_persistence().clone());
+            let scroll_config =
+                ScrollViewConfig::vertical().persistence(view_state.scroll_persistence().clone());
 
             let _ = col.scroll_view(scroll_key, scroll_config, |scroll| {
-                if visible_rows.is_empty() && window.top_spacer_px == 0.0 && window.bottom_spacer_px == 0.0 {
-                    let _ = scroll.text_muted(mix_key(key, 0x40), strings.history_panel_empty, 12.0);
+                if visible_rows.is_empty()
+                    && window.top_spacer_px == 0.0
+                    && window.bottom_spacer_px == 0.0
+                {
+                    let _ =
+                        scroll.text_muted(mix_key(key, 0x40), strings.history_panel_empty, 12.0);
                     return;
                 }
                 render_virtual_spacer(scroll, mix_key(key, 0x48), window.top_spacer_px);

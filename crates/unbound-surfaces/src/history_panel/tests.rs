@@ -91,15 +91,14 @@ fn topology_undo_adapter_maps_undo_and_redo_slices_readonly() {
     let _ = stack.undo(current_root.clone(), WorkspaceNodeId::new(99));
     let _ = stack.undo(current_root, WorkspaceNodeId::new(88));
 
-    let snapshot = topology_undo_to_history_snapshot(
-        &stack,
-        Locale::ZhCn,
-        TOPOLOGY_HISTORY_DOMAIN_ID,
-        42,
-    );
+    let snapshot =
+        topology_undo_to_history_snapshot(&stack, Locale::ZhCn, TOPOLOGY_HISTORY_DOMAIN_ID, 42);
     let strings = SurfaceStrings::for_locale(Locale::ZhCn);
 
-    assert_eq!(snapshot.domain_id.as_deref(), Some(TOPOLOGY_HISTORY_DOMAIN_ID));
+    assert_eq!(
+        snapshot.domain_id.as_deref(),
+        Some(TOPOLOGY_HISTORY_DOMAIN_ID)
+    );
     assert_eq!(snapshot.undo_count, 1);
     assert_eq!(snapshot.redo_count, 2);
     assert_eq!(snapshot.dataset_epoch, 42);
@@ -175,10 +174,15 @@ fn clamp_floating_offset_respects_safe_insets_and_small_viewports() {
     let clamped_low = clamp_floating_offset(FloatingOffset::new(-50.0, -20.0), viewport, &config);
     assert_eq!(clamped_low, FloatingOffset::new(18.0, 42.0));
 
-    let clamped_high = clamp_floating_offset(FloatingOffset::new(2000.0, 2000.0), viewport, &config);
+    let clamped_high =
+        clamp_floating_offset(FloatingOffset::new(2000.0, 2000.0), viewport, &config);
     assert_eq!(clamped_high, FloatingOffset::new(954.0, 286.0));
 
-    let clamped_nan = clamp_floating_offset(FloatingOffset::new(f32::NAN, f32::INFINITY), viewport, &config);
+    let clamped_nan = clamp_floating_offset(
+        FloatingOffset::new(f32::NAN, f32::INFINITY),
+        viewport,
+        &config,
+    );
     assert_eq!(clamped_nan, FloatingOffset::new(18.0, 42.0));
 
     // 小视口不 panic，回退至左/上安全起点。
@@ -232,7 +236,9 @@ fn action_decoder_and_reducer_handle_all_history_events() {
     );
     assert_eq!(
         HistoryPanelActionDecoder::decode(HistoryPanelActionDecoder::toggle_group_key(0), &rows),
-        Some(HistoryPanelEvent::ToggleGroup(HistoryNodeId::new("group-1")))
+        Some(HistoryPanelEvent::ToggleGroup(HistoryNodeId::new(
+            "group-1"
+        )))
     );
     // 非分组行与越界索引必须安全返回 None。
     assert_eq!(
@@ -308,7 +314,10 @@ fn history_panel_i18n_covers_all_seven_locales() {
             s.history_panel_kind_resize,
             s.history_panel_landmark_label,
         ] {
-            assert!(!text.trim().is_empty(), "empty locale string for {locale:?}");
+            assert!(
+                !text.trim().is_empty(),
+                "empty locale string for {locale:?}"
+            );
         }
     }
 }

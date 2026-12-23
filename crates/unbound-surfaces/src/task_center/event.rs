@@ -205,10 +205,10 @@ impl TaskCenterActionDecoder {
     }
 }
 
-fn find_active_by_payload<'a>(
-    state: &'a TaskHudState,
+fn find_active_by_payload(
+    state: &TaskHudState,
     payload: u32,
-) -> Option<&'a unbound_widgets::TaskActivityItem> {
+) -> Option<&unbound_widgets::TaskActivityItem> {
     let mut matched = None;
     for item in state.filtered_tasks(TaskFilter::All) {
         if task_id_payload(item.id) == payload {
@@ -221,10 +221,10 @@ fn find_active_by_payload<'a>(
     matched
 }
 
-fn find_any_by_payload<'a>(
-    state: &'a TaskHudState,
+fn find_any_by_payload(
+    state: &TaskHudState,
     payload: u32,
-) -> Option<&'a unbound_widgets::TaskActivityItem> {
+) -> Option<&unbound_widgets::TaskActivityItem> {
     let mut matched = None;
     for item in state.filtered_tasks(TaskFilter::All) {
         if task_id_payload(item.id) == payload {
