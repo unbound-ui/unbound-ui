@@ -34,4 +34,9 @@ jobs:
         $env:UNBOUND_REDUCED_MOTION = "0"
         cargo build -p app-guest
         cargo nextest run --workspace --exclude gallery --profile ci
-    secrets: inherit
+    secrets:
+      SCCACHE_BUCKET: ${{ secrets.SCCACHE_BUCKET }}
+      SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_ENDPOINT }}
+      SCCACHE_REGION: ${{ secrets.SCCACHE_REGION }}
+      SCCACHE_RW_ACCESS_KEY_ID: ${{ secrets.SCCACHE_RW_ACCESS_KEY_ID }}
+      SCCACHE_RW_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_RW_SECRET_ACCESS_KEY }}
