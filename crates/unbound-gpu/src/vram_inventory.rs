@@ -351,7 +351,8 @@ pub fn aggregate_vram_inventory_snapshots(
         pipeline_internal_bytes =
             pipeline_internal_bytes.saturating_add(snap.pipeline_internal_bytes);
         // 同一 `VkDevice` 共享同一个 `SubAllocator`，取最大值避免跨窗口重复计数。
-        suballocator_slack_bytes = suballocator_slack_bytes.max(snap.budget.suballocator_slack_bytes);
+        suballocator_slack_bytes =
+            suballocator_slack_bytes.max(snap.budget.suballocator_slack_bytes);
 
         staging_breakdown.core_staging_bytes = staging_breakdown
             .core_staging_bytes

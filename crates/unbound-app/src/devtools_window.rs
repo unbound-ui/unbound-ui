@@ -565,7 +565,10 @@ mod tests {
             );
         };
         let engine = create_devtools_text_engine();
-        assert_eq!(engine.cache_budget_bytes(), DEVTOOLS_TEXT_CACHE_BUDGET_BYTES);
+        assert_eq!(
+            engine.cache_budget_bytes(),
+            DEVTOOLS_TEXT_CACHE_BUDGET_BYTES
+        );
         assert!(engine.cache_budget_bytes() <= MAX_BUDGET_BYTES);
     }
 }

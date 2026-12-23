@@ -1312,7 +1312,10 @@ impl TextEngine {
     /// 适用于辅助窗口（如独立 DevTools 窗口）直接按目标预算创建，避免先按默认
     /// `2 MiB` 构造后再缩容。
     #[must_use]
-    pub fn with_shared_font_db_and_budget(shared_db: Arc<SharedFontDb>, budget_bytes: usize) -> Self {
+    pub fn with_shared_font_db_and_budget(
+        shared_db: Arc<SharedFontDb>,
+        budget_bytes: usize,
+    ) -> Self {
         let (font_system, available_families, synced_font_epoch) =
             shared_db.clone_font_system_with_families();
         Self {

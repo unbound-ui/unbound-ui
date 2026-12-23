@@ -414,8 +414,8 @@ impl DepthAttachment {
                 None,
             )?;
             let requirements = device.get_image_memory_requirements(image);
-            let Some(type_index) =
-                gpu.memory_type_index_for_bits(requirements.memory_type_bits, MemoryKind::DeviceLocal)
+            let Some(type_index) = gpu
+                .memory_type_index_for_bits(requirements.memory_type_bits, MemoryKind::DeviceLocal)
             else {
                 device.destroy_image(image, None);
                 return Err(GpuError::Allocation("no device-local memory".into()));
@@ -7164,7 +7164,9 @@ impl Renderer {
         swapchain: crate::vram_inventory::SwapchainVramMeta,
         peers: &[(&Self, crate::vram_inventory::SwapchainVramMeta)],
     ) -> crate::vram_inventory::GpuVramInventorySnapshot {
-        use crate::vram_inventory::{VramCategory, VramResourceKind, aggregate_vram_inventory_snapshots};
+        use crate::vram_inventory::{
+            VramCategory, VramResourceKind, aggregate_vram_inventory_snapshots,
+        };
 
         let primary = self.vram_inventory_snapshot(swapchain);
         if peers.is_empty() {
@@ -7196,14 +7198,15 @@ impl Renderer {
                     snap.ledger.image_atlas_bytes = 0;
                     snap.ledger.staging_bytes =
                         snap.ledger.staging_bytes.saturating_sub(atlas_staging);
-                    snap.category_bytes[VramCategory::GlyphAtlas.index()] =
-                        snap.category_bytes[VramCategory::GlyphAtlas.index()].saturating_sub(atlas_r8);
-                    snap.category_bytes[VramCategory::ImageAtlas.index()] =
-                        snap.category_bytes[VramCategory::ImageAtlas.index()]
-                            .saturating_sub(atlas_rgba8);
-                    snap.category_bytes[VramCategory::Staging.index()] =
-                        snap.category_bytes[VramCategory::Staging.index()]
-                            .saturating_sub(atlas_staging);
+                    snap.category_bytes[VramCategory::GlyphAtlas.index()] = snap.category_bytes
+                        [VramCategory::GlyphAtlas.index()]
+                    .saturating_sub(atlas_r8);
+                    snap.category_bytes[VramCategory::ImageAtlas.index()] = snap.category_bytes
+                        [VramCategory::ImageAtlas.index()]
+                    .saturating_sub(atlas_rgba8);
+                    snap.category_bytes[VramCategory::Staging.index()] = snap.category_bytes
+                        [VramCategory::Staging.index()]
+                    .saturating_sub(atlas_staging);
                     snap.staging_breakdown.atlas_staging_bytes = 0;
                     snap.staging_breakdown.deferred_staging_bytes = snap
                         .staging_breakdown
@@ -14004,7 +14007,10 @@ mod tests {
         assert_eq!(snap.staging_breakdown.total_bytes(), ledger.staging_bytes);
         assert!(snap.pipeline_internal_bytes > 0);
         let sub_stats = renderer.gpu.suballocator_stats();
-        assert_eq!(snap.budget.suballocator_slack_bytes, sub_stats.slack_bytes());
+        assert_eq!(
+            snap.budget.suballocator_slack_bytes,
+            sub_stats.slack_bytes()
+        );
         assert!(snap.resources.iter().any(|r| r.bindless_slot == Some(slot)
             && r.category == crate::vram_inventory::VramCategory::ExternalTexture));
 

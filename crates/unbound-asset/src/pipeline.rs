@@ -198,12 +198,7 @@ impl AssetPipeline {
             if self
                 .shared
                 .active_workers
-                .compare_exchange_weak(
-                    current,
-                    current + 1,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
+                .compare_exchange_weak(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
                 let job_rx = self.job_rx.clone();
@@ -232,9 +227,7 @@ impl AssetPipeline {
                 Ok(completed) => {
                     self.inflight = self.inflight.saturating_sub(1);
                     if completed.location.is_some() {
-                        self.shared
-                            .staged_in_channel
-                            .fetch_sub(1, Ordering::AcqRel);
+                        self.shared.staged_in_channel.fetch_sub(1, Ordering::AcqRel);
                     }
                     if let Some(error) = &completed.error {
                         self.failures.push((completed.id, error.clone()));
@@ -272,9 +265,7 @@ impl AssetPipeline {
                 Ok(completed) => {
                     self.inflight = self.inflight.saturating_sub(1);
                     if completed.location.is_some() {
-                        self.shared
-                            .staged_in_channel
-                            .fetch_sub(1, Ordering::AcqRel);
+                        self.shared.staged_in_channel.fetch_sub(1, Ordering::AcqRel);
                     }
                     if let Some(error) = &completed.error {
                         self.failures.push((completed.id, error.clone()));

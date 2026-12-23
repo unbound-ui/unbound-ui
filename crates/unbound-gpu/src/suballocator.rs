@@ -483,7 +483,12 @@ impl<H: Copy> SubAllocator<H> {
         // 大资源直走独立分配，释放时直接归还驱动。
         if size > self.max_block_bytes {
             let (memory, mapped) = backend
-                .allocate(size, key.memory_type_index, key.device_address, host_visible)
+                .allocate(
+                    size,
+                    key.memory_type_index,
+                    key.device_address,
+                    host_visible,
+                )
                 .map_err(SubAllocError::Backend)?;
             self.total_vk_allocations = self.total_vk_allocations.saturating_add(1);
             let block_id = self.next_block_id;
@@ -851,10 +856,11 @@ mod tests {
         assert_eq!(allocator.stats().active_blocks, 0);
         assert_eq!(allocator.stats().total_vk_frees, 4);
 
-        let a5 = allocator
-            .allocate(&mut backend, key, 4096, 256, true)
-            .ok();
-        assert_eq!(backend.allocated_sizes.last().copied(), Some(4 * 1024 * 1024));
+        let a5 = allocator.allocate(&mut backend, key, 4096, 256, true).ok();
+        assert_eq!(
+            backend.allocated_sizes.last().copied(),
+            Some(4 * 1024 * 1024)
+        );
         if let Some(a) = a5 {
             allocator.free(&mut backend, a);
         }
@@ -871,9 +877,7 @@ mod tests {
             resource_class: SubAllocResourceClass::Buffer,
         };
         let huge = 20 * 1024 * 1024;
-        let alloc = allocator
-            .allocate(&mut backend, key, huge, 256, false)
-            .ok();
+        let alloc = allocator.allocate(&mut backend, key, huge, 256, false).ok();
         assert!(alloc.is_some());
         if let Some(a) = alloc {
             assert!(a.dedicated);
@@ -918,7 +922,9 @@ mod tests {
 
         let mut allocs = Vec::new();
         for key in keys {
-            if let Ok(a) = allocator.allocate(&mut backend, key, 1024, 256, key.memory_type_index == 1) {
+            if let Ok(a) =
+                allocator.allocate(&mut backend, key, 1024, 256, key.memory_type_index == 1)
+            {
                 allocs.push(a);
             }
         }
@@ -944,7 +950,9 @@ mod tests {
 
         let a = allocator.allocate(&mut backend, key, 1000, 256, false).ok();
         let b = allocator.allocate(&mut backend, key, 2000, 512, false).ok();
-        let c = allocator.allocate(&mut backend, key, 3000, 4096, false).ok();
+        let c = allocator
+            .allocate(&mut backend, key, 3000, 4096, false)
+            .ok();
         assert!(a.is_some() && b.is_some() && c.is_some());
         if let (Some(a), Some(b), Some(c)) = (a, b, c) {
             assert_eq!(a.offset, 0);
@@ -956,7 +964,9 @@ mod tests {
         }
         assert_eq!(allocator.stats().active_blocks, 0);
 
-        let full = allocator.allocate(&mut backend, key, 16 * 1024, 4096, false).ok();
+        let full = allocator
+            .allocate(&mut backend, key, 16 * 1024, 4096, false)
+            .ok();
         assert!(full.is_some());
         assert_eq!(allocator.stats().active_blocks, 1);
         if let Some(f) = full {
@@ -1098,7 +1108,10 @@ mod tests {
         let after_decay = allocator
             .allocate(&mut backend, key, 4 * 1024 * 1024, 256, true)
             .ok();
-        assert_eq!(backend.allocated_sizes.last().copied(), Some(4 * 1024 * 1024));
+        assert_eq!(
+            backend.allocated_sizes.last().copied(),
+            Some(4 * 1024 * 1024)
+        );
 
         for a in [after_decay, pinned].into_iter().flatten() {
             assert!(allocator.free(&mut backend, a));

@@ -59,7 +59,10 @@ pub(crate) fn backdrop_blur_pyramid_level_dimensions(
     let mut dims = Vec::with_capacity(levels);
     for lvl in 0..levels {
         let shift = (lvl + 1) as u32;
-        dims.push(((alloc_full_w >> shift).max(1), (alloc_full_h >> shift).max(1)));
+        dims.push((
+            (alloc_full_w >> shift).max(1),
+            (alloc_full_h >> shift).max(1),
+        ));
     }
     dims
 }
@@ -76,7 +79,11 @@ pub(crate) fn backdrop_blur_pyramid_bytes(
     backdrop_blur_pyramid_level_dimensions(width, height, levels)
         .into_iter()
         .fold(0u64, |acc, (w, h)| {
-            acc.saturating_add(u64::from(w).saturating_mul(u64::from(h)).saturating_mul(bytes_per_pixel))
+            acc.saturating_add(
+                u64::from(w)
+                    .saturating_mul(u64::from(h))
+                    .saturating_mul(bytes_per_pixel),
+            )
         })
 }
 
@@ -461,7 +468,15 @@ fn create_suballocated_blur_image(
     height: u32,
     vk_format: vk::Format,
     usage: vk::ImageUsageFlags,
-) -> Result<(vk::Image, SubAllocation<vk::DeviceMemory>, vk::ImageView, u64), GpuError> {
+) -> Result<
+    (
+        vk::Image,
+        SubAllocation<vk::DeviceMemory>,
+        vk::ImageView,
+        u64,
+    ),
+    GpuError,
+> {
     let device = &gpu.device;
     // SAFETY: 仅创建 2D OPTIMAL 离屏图像，所有权由调用方存入 `BlurTexture`。
     let image = unsafe {
@@ -1011,8 +1026,9 @@ impl BackdropBlurPipeline {
     ) -> bool {
         let frame_hit = self.idle_reclaim_frames > 0 && idle_frames >= self.idle_reclaim_frames;
         let wall_hit = !self.idle_reclaim_duration.is_zero()
-            && idle_since
-                .is_some_and(|since| now.saturating_duration_since(since) >= self.idle_reclaim_duration);
+            && idle_since.is_some_and(|since| {
+                now.saturating_duration_since(since) >= self.idle_reclaim_duration
+            });
         frame_hit || wall_hit
     }
 

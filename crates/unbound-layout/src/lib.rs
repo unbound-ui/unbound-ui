@@ -2916,11 +2916,7 @@ mod tests {
                     .flags(NodeFlags::CLIP),
                 loc(),
             );
-            let child_a = w.insert(
-                card,
-                RawNodeDesc::text().size(80.0, 16.0),
-                loc(),
-            );
+            let child_a = w.insert(card, RawNodeDesc::text().size(80.0, 16.0), loc());
             w.node_mut(child_a).measure = Some(Vec2::new(80.0, 16.0));
             let child_b = w.insert(
                 card,
@@ -2980,7 +2976,10 @@ mod tests {
             let Some(got_card) = parallel.rect(card) else {
                 panic!("missing parallel rect for {card:?}");
             };
-            assert_eq!(got_card.size, want_card.size, "card size mismatch for {card:?}");
+            assert_eq!(
+                got_card.size, want_card.size,
+                "card size mismatch for {card:?}"
+            );
             for kid in kids {
                 let Some(want_kid) = full.rect(kid) else {
                     panic!("missing full rect for {kid:?}");
