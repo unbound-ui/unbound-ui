@@ -5,12 +5,13 @@ use unbound_app::settings::{SettingsIconSlot, SettingsPage};
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
 use unbound_settings_core::{PagePersistencePolicy, SettingsStore};
-use unbound_widgets::{SelectDesc, SwitchDesc};
+use unbound_widgets::{SelectDesc, SwitchDesc, TooltipDesc};
 
 use crate::event::{SettingsEvent, SettingsViewState};
 use crate::i18n::SettingsStrings;
 use crate::module::BuiltinSettingsModule;
 
+use super::super::overlays::DisabledAwareWidget;
 use super::super::{SettingsExtensionSlot, SettingsRenderHooks};
 
 const RECENT_TAB_LIMIT_PRESETS: [u32; 5] = [10, 20, 30, 50, 100];
@@ -219,13 +220,29 @@ pub(super) fn render_workspace_module(
                 let k = mix_key(mod_key, 0x207);
                 let mut next = ws_vpin.clone();
                 next.vertical_tabs_pinned = !ws_vpin.vertical_tabs_pinned;
+                let switch_desc = SwitchDesc::labeled("", ws_vpin.vertical_tabs_pinned)
+                    .with_state_labels(strings.toggle_on, strings.toggle_off);
                 right.unscoped(|ui| {
-                    ui.bind_action(k, SettingsEvent::WorkspaceChanged(next));
-                    ui.switch(
-                        k,
-                        SwitchDesc::labeled("", ws_vpin.vertical_tabs_pinned)
-                            .with_state_labels(strings.toggle_on, strings.toggle_off),
-                    );
+                    if ws_vpin.vertical_tabs {
+                        ui.bind_action(k, SettingsEvent::WorkspaceChanged(next));
+                        ui.switch(k, switch_desc);
+                    } else {
+                        ui.add(
+                            k,
+                            DisabledAwareWidget {
+                                inner: switch_desc,
+                                disabled: true,
+                            },
+                        );
+                        ui.tooltip_for(
+                            k,
+                            TooltipDesc::labeled(
+                                Rect::ZERO,
+                                Rect::ZERO,
+                                strings.workspace_vertical_tabs_desc,
+                            ),
+                        );
+                    }
                 });
             },
         );
@@ -238,24 +255,60 @@ pub(super) fn render_workspace_module(
             format!("{} px", ws.vertical_tabs_width),
             hl("workspace.vertical_tabs"),
             |right, _| {
-                let options: Vec<String> = VERTICAL_TAB_WIDTH_PRESETS
+                let mut options: Vec<String> = VERTICAL_TAB_WIDTH_PRESETS
                     .iter()
                     .map(|v| format!("{v} px"))
                     .collect();
-                let selected = VERTICAL_TAB_WIDTH_PRESETS
+                let current_vw = ws_vw.vertical_tabs_width;
+                let selected = if let Some(pos) = VERTICAL_TAB_WIDTH_PRESETS
                     .iter()
-                    .position(|&v| v == ws_vw.vertical_tabs_width)
-                    .unwrap_or(2);
+                    .position(|&v| v == current_vw)
+                {
+                    pos
+                } else {
+                    options.push(format!(
+                        "{} ({} px)",
+                        strings.outline_preset_custom, current_vw
+                    ));
+                    options.len() - 1
+                };
                 let mut desc = SelectDesc::new(Rect::ZERO, options);
                 desc.initial_selection = Some(selected);
                 let base = ws_vw.clone();
+                let k = mix_key(mod_key, 0x208);
                 right.unscoped(|ui| {
-                    ui.select_action(mix_key(mod_key, 0x208), desc, move |idx| {
-                        let mut next = base.clone();
-                        next.vertical_tabs_width =
-                            VERTICAL_TAB_WIDTH_PRESETS.get(idx).copied().unwrap_or(240);
-                        SettingsEvent::WorkspaceChanged(next)
-                    });
+                    if ws_vw.vertical_tabs {
+                        ui.select_action(k, desc, move |idx| {
+                            let mut next = base.clone();
+                            next.vertical_tabs_width = VERTICAL_TAB_WIDTH_PRESETS
+                                .get(idx)
+                                .copied()
+                                .unwrap_or(current_vw);
+                            SettingsEvent::WorkspaceChanged(next)
+                        });
+                    } else {
+                        for idx in 0..desc.options.len() {
+                            desc = desc.with_disabled_option_reason(
+                                idx,
+                                strings.workspace_vertical_tabs_desc,
+                            );
+                        }
+                        ui.add(
+                            k,
+                            DisabledAwareWidget {
+                                inner: desc,
+                                disabled: true,
+                            },
+                        );
+                        ui.tooltip_for(
+                            k,
+                            TooltipDesc::labeled(
+                                Rect::ZERO,
+                                Rect::ZERO,
+                                strings.workspace_vertical_tabs_desc,
+                            ),
+                        );
+                    }
                 });
             },
         );
@@ -371,4 +424,14 @@ pub(super) fn render_workspace_module(
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Workspace),
         store,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vertical_tab_width_presets_contain_default() {
+        assert!(VERTICAL_TAB_WIDTH_PRESETS.contains(&240));
+    }
 }

@@ -11,7 +11,8 @@ use unbound_settings_core::{PinyinMatcher, SettingsStore};
 use unbound_theme::typography;
 use unbound_widgets::layout_transition::stable_layout_item_key;
 use unbound_widgets::{
-    BadgeDesc, ButtonDesc, ButtonSize, ButtonVariant, SelectDesc, SwitchDesc, TextInputDesc,
+    AlertDesc, BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, SelectDesc,
+    Severity, SwitchDesc, TextInputDesc,
 };
 
 use crate::bridges::ShortcutEntrySnapshot;
@@ -19,7 +20,10 @@ use crate::event::{SettingsEvent, SettingsViewState};
 use crate::i18n::SettingsStrings;
 use crate::module::BuiltinSettingsModule;
 
-use super::super::keys::SETTINGS_SHORTCUTS_SEARCH_INPUT_KEY;
+use super::super::keys::{
+    SETTINGS_SHORTCUTS_IMPORT_OPEN_KEY, SETTINGS_SHORTCUTS_SEARCH_INPUT_KEY,
+    settings_shortcut_reset_command_key, settings_shortcut_unbind_key,
+};
 use super::super::{SettingsExtensionSlot, SettingsRenderHooks};
 
 /// 判断单条快捷键条目是否命中当前页内筛选条件（作用域、冲突筛选与关键词/拼音匹配）。
@@ -191,11 +195,11 @@ fn render_shortcuts_manager_in_page(
             |right, _| {
                 right.unscoped(|ui| {
                     ui.button_action(
-                        mix_key(mod_key, 0x204),
+                        SETTINGS_SHORTCUTS_IMPORT_OPEN_KEY,
                         ButtonDesc::label(strings.shortcuts_btn_import_json)
                             .variant(ButtonVariant::Subtle)
                             .size(ButtonSize::Sm),
-                        SettingsEvent::ShortcutsImportJsonRequested("{}".to_owned()),
+                        SettingsEvent::ShortcutsImportModalOpened,
                     );
                     ui.button_action(
                         mix_key(mod_key, 0x205),
@@ -214,6 +218,29 @@ fn render_shortcuts_manager_in_page(
                 });
             },
         );
+
+        if let Some(import_err) = view_state
+            .shortcuts_import_error
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        {
+            group.card_highlighted(
+                mix_key(mod_key, 0x105),
+                SettingsIconSlot::fluent(FluentIcon::Warning),
+                strings.shortcuts_btn_import_json,
+                import_err,
+                false,
+                |right, _| {
+                    right.unscoped(|ui| {
+                        ui.add(
+                            mix_key(mod_key, 0x207),
+                            AlertDesc::new(Rect::ZERO, Severity::Error, import_err)
+                                .copyable(false),
+                        );
+                    });
+                },
+            );
+        }
     });
 
     // 2. 命令多键位列表与录制入口
@@ -293,6 +320,13 @@ fn render_shortcuts_manager_in_page(
                                     |right, _| {
                                         right.unscoped(|btn_ui| {
                                             if is_recording {
+                                                btn_ui.badge(
+                                                    mix_key(row_key, 0x3),
+                                                    BadgeDesc::tag(
+                                                        strings.declarative_record_shortcut,
+                                                    )
+                                                    .variant(BadgeVariant::Primary),
+                                                );
                                                 btn_ui.button_action(
                                                     mix_key(row_key, 0x1),
                                                     ButtonDesc::label(
@@ -303,6 +337,45 @@ fn render_shortcuts_manager_in_page(
                                                     SettingsEvent::ShortcutsRecordCancelled,
                                                 );
                                             } else {
+                                                for (binding_idx, chord) in
+                                                    entry.effective_bindings.iter().enumerate()
+                                                {
+                                                    btn_ui.button_action(
+                                                        settings_shortcut_unbind_key(
+                                                            &entry.command_id,
+                                                            binding_idx,
+                                                        ),
+                                                        ButtonDesc::label(format!("{chord} ×"))
+                                                            .with_accessible_name(format!(
+                                                                "{} {chord}",
+                                                                strings.network_mirror_remove
+                                                            ))
+                                                            .variant(ButtonVariant::Subtle)
+                                                            .size(ButtonSize::Sm),
+                                                        SettingsEvent::ShortcutsBindingRemoved {
+                                                            command_id: cmd_id.clone(),
+                                                            chord: chord.clone(),
+                                                        },
+                                                    );
+                                                }
+                                                if entry.overridden
+                                                    || entry.effective_bindings
+                                                        != entry.default_bindings
+                                                {
+                                                    btn_ui.button_action(
+                                                        settings_shortcut_reset_command_key(
+                                                            &entry.command_id,
+                                                        ),
+                                                        ButtonDesc::label(
+                                                            strings.drag_guard_reset_default_action,
+                                                        )
+                                                        .variant(ButtonVariant::Subtle)
+                                                        .size(ButtonSize::Sm),
+                                                        SettingsEvent::ShortcutsCommandResetDefault(
+                                                            cmd_id.clone(),
+                                                        ),
+                                                    );
+                                                }
                                                 btn_ui.button_action(
                                                     mix_key(row_key, 0x2),
                                                     ButtonDesc::label(
@@ -347,4 +420,48 @@ pub(super) fn render_shortcuts_module(
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Shortcuts),
         store,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_unbind_and_reset_keys_are_distinct() {
+        let k0 = settings_shortcut_unbind_key("workspace.new_tab", 0);
+        let k1 = settings_shortcut_unbind_key("workspace.new_tab", 1);
+        let kr = settings_shortcut_reset_command_key("workspace.new_tab");
+        assert_ne!(k0, k1);
+        assert_ne!(k0, kr);
+        assert_ne!(k1, kr);
+    }
+
+    #[test]
+    fn filter_matches_conflict_and_scope() {
+        let store = SettingsStore::default();
+        let entry = ShortcutEntrySnapshot {
+            command_id: "workspace.new_tab".to_owned(),
+            title: "New Tab".to_owned(),
+            category: "Workspace".to_owned(),
+            scope: "Global".to_owned(),
+            default_bindings: vec!["Ctrl+T".to_owned()],
+            effective_bindings: vec!["Ctrl+T".to_owned()],
+            overridden: false,
+            conflict_with: vec!["other.cmd".to_owned()],
+        };
+        assert!(shortcut_entry_matches_filters(
+            &entry,
+            Some("Global"),
+            true,
+            "ctrl+t",
+            &store
+        ));
+        assert!(!shortcut_entry_matches_filters(
+            &entry,
+            Some("Editor"),
+            true,
+            "",
+            &store
+        ));
+    }
 }

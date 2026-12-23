@@ -10,9 +10,11 @@ use unbound_theme::{
     LIVE_MOTION_PRESET_IDS, LiveMotionDimension, MAX_LIVE_MOTION_DENSITY, MIN_LIVE_MOTION_DENSITY,
     PageBackgroundMode, ThemeKind, WIN11_SOLID_BACKGROUND_PALETTE, typography,
 };
+use unbound_widgets::text_input::ValidationState;
 use unbound_widgets::{
-    ButtonDesc, ButtonSize, ButtonVariant, ColorFormat, ColorPickerDesc, ColorPickerState,
-    PathPickerDesc, SelectDesc, SliderDesc, SwitchDesc, TextInputDesc,
+    AlertDesc, ButtonDesc, ButtonSize, ButtonVariant, ColorFormat, ColorPickerDesc,
+    ColorPickerState, PathPickerDesc, SelectDesc, Severity, SliderDesc, SwitchDesc, TextInputDesc,
+    TooltipDesc,
 };
 
 use crate::event::{SettingsEvent, SettingsViewState};
@@ -25,7 +27,7 @@ use crate::state::{
 };
 
 use super::super::keys::*;
-use super::super::overlays::{ColorPickerButtonWidget, HexColorSwatchWidget};
+use super::super::overlays::{ColorPickerButtonWidget, DisabledAwareWidget, HexColorSwatchWidget};
 use super::super::{SettingsExtensionSlot, SettingsRenderHooks, SettingsViewConfig};
 use super::render_settings_preview_card;
 
@@ -128,11 +130,12 @@ pub(super) fn render_background_module(
             if let Some(reason) = inline_degradation {
                 let notice = strings.backdrop_degradation_reason_text(reason);
                 sec.custom_row(mix_key(mod_key, 0x20_01), |col| {
-                    col.text_muted(
-                        mix_key(mod_key, 0x20_02),
-                        notice,
-                        typography::font_size::CAPTION,
-                    );
+                    col.unscoped(|u| {
+                        u.add(
+                            mix_key(mod_key, 0x20_02),
+                            AlertDesc::new(Rect::ZERO, Severity::Warning, notice).copyable(false),
+                        );
+                    });
                 });
             }
             if !matches!(
@@ -142,11 +145,13 @@ pub(super) fn render_background_module(
             {
                 let strength = store_effective_backdrop_strength(store);
                 let strength_pct = (strength * 100.0).round().clamp(0.0, 100.0) as u32;
+                let strength_disabled_reason =
+                    inline_degradation.map(|r| strings.backdrop_degradation_reason_text(r));
                 sec.card_highlighted(
                     mix_key(mod_key, 0x21),
                     SettingsIconSlot::fluent(FluentIcon::Sliders),
                     strings.backdrop_strength_label,
-                    strings.backdrop_strength_description,
+                    strength_disabled_reason.unwrap_or(strings.backdrop_strength_description),
                     hl("appearance.backdrop_strength"),
                     |right, _| {
                         right.text_muted(
@@ -156,9 +161,31 @@ pub(super) fn render_background_module(
                         );
                         let slider =
                             SliderDesc::new(Rect::ZERO, "", strength, 0.0, 1.0).with_step(0.01);
-                        right.slider_action(SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY, slider, |val| {
-                            SettingsEvent::BackdropStrengthChanged(sanitize_backdrop_strength(val))
-                        });
+                        if let Some(reason) = strength_disabled_reason {
+                            right.unscoped(|u| {
+                                u.add(
+                                    SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY,
+                                    DisabledAwareWidget {
+                                        inner: slider,
+                                        disabled: true,
+                                    },
+                                );
+                                u.tooltip_for(
+                                    SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY,
+                                    TooltipDesc::labeled(Rect::ZERO, Rect::ZERO, reason),
+                                );
+                            });
+                        } else {
+                            right.slider_action(
+                                SETTINGS_SLIDER_BACKDROP_STRENGTH_KEY,
+                                slider,
+                                |val| {
+                                    SettingsEvent::BackdropStrengthChanged(
+                                        sanitize_backdrop_strength(val),
+                                    )
+                                },
+                            );
+                        }
                     },
                 );
             }
@@ -246,29 +273,104 @@ pub(super) fn render_background_module(
                             },
                         );
 
-                        if !current_bg.recent_pictures.is_empty() {
+                        if !current_bg.recent_pictures.is_empty()
+                            || view_state.last_deleted_recent_pictures.is_some()
+                        {
                             sec.custom_row(mix_key(mod_key, 0x31), |row| {
-                                row.row_wrap(mix_key(mod_key, 0x310), 6.0, |wrap| {
-                                    for (idx, path) in current_bg.recent_pictures.iter().enumerate()
-                                    {
-                                        let selected = current_bg.picture_path.as_deref()
-                                            == Some(path.as_str());
-                                        let k =
-                                            encode_action_key(KIND_BG_RECENT_PICTURE, idx as u32);
-                                        let short_name = path
-                                            .rsplit(['/', '\\'])
-                                            .next()
-                                            .unwrap_or(path.as_str());
-                                        let mut next_bg = current_bg.clone();
-                                        next_bg.mode = BackgroundMode::Picture;
-                                        next_bg.picture_source = BackgroundSource::Custom;
-                                        next_bg.picture_path = Some(path.clone());
-                                        next_bg.push_recent_picture(path.clone());
-                                        wrap.button_action(
-                                            k,
-                                            segment_button(short_name, selected),
-                                            SettingsEvent::BackgroundChanged(next_bg),
-                                        );
+                                row.col_stretch(mix_key(mod_key, 0x3100), 6.0, |inner| {
+                                    inner.row_start(mix_key(mod_key, 0x3101), 6.0, |hdr| {
+                                        if !current_bg.recent_pictures.is_empty() {
+                                            hdr.unscoped(|ui| {
+                                                ui.button_action(
+                                                    SETTINGS_BG_RECENT_PICTURE_CLEAR_KEY,
+                                                    ButtonDesc::label(
+                                                        strings.prompts_btn_clear_all,
+                                                    )
+                                                    .variant(ButtonVariant::Subtle)
+                                                    .size(ButtonSize::Sm),
+                                                    SettingsEvent::RecentPicturesCleared,
+                                                );
+                                            });
+                                        }
+                                        if let Some(prev) =
+                                            view_state.last_deleted_recent_pictures.clone()
+                                        {
+                                            hdr.unscoped(|ui| {
+                                                ui.button_action(
+                                                    mix_key(mod_key, 0x3102),
+                                                    ButtonDesc::label(
+                                                        strings.network_mirror_undo_btn,
+                                                    )
+                                                    .variant(ButtonVariant::Subtle)
+                                                    .size(ButtonSize::Sm),
+                                                    SettingsEvent::RecentPicturesRestored(prev),
+                                                );
+                                            });
+                                        }
+                                    });
+                                    if !current_bg.recent_pictures.is_empty() {
+                                        inner.row_wrap(mix_key(mod_key, 0x310), 6.0, |wrap| {
+                                            for (idx, path) in
+                                                current_bg.recent_pictures.iter().enumerate()
+                                            {
+                                                let selected = current_bg.picture_path.as_deref()
+                                                    == Some(path.as_str());
+                                                let k = encode_action_key(
+                                                    KIND_BG_RECENT_PICTURE,
+                                                    idx as u32,
+                                                );
+                                                let rm_k =
+                                                    settings_bg_recent_picture_remove_key(idx);
+                                                let label = format_recent_picture_label(
+                                                    path,
+                                                    &current_bg.recent_pictures,
+                                                );
+                                                let mut next_bg = current_bg.clone();
+                                                next_bg.mode = BackgroundMode::Picture;
+                                                next_bg.picture_source = BackgroundSource::Custom;
+                                                next_bg.picture_path = Some(path.clone());
+                                                next_bg.push_recent_picture(path.clone());
+                                                wrap.row_start(
+                                                    mix_key(mod_key, 0x311 + idx as u64),
+                                                    2.0,
+                                                    |cell| {
+                                                        cell.unscoped(|ui| {
+                                                            ui.button_action(
+                                                                k,
+                                                                segment_button(
+                                                                    label.clone(),
+                                                                    selected,
+                                                                ),
+                                                                SettingsEvent::BackgroundChanged(
+                                                                    next_bg,
+                                                                ),
+                                                            );
+                                                            ui.tooltip_for(
+                                                                k,
+                                                                TooltipDesc::labeled(
+                                                                    Rect::ZERO,
+                                                                    Rect::ZERO,
+                                                                    path.clone(),
+                                                                ),
+                                                            );
+                                                            ui.button_action(
+                                                                rm_k,
+                                                                ButtonDesc::label("×")
+                                                                    .with_accessible_name(format!(
+                                                                        "{} {label}",
+                                                                        strings.network_mirror_remove
+                                                                    ))
+                                                                    .variant(ButtonVariant::Subtle)
+                                                                    .size(ButtonSize::Sm),
+                                                                SettingsEvent::RecentPictureRemoved {
+                                                                    index: idx,
+                                                                },
+                                                            );
+                                                        });
+                                                    },
+                                                );
+                                            }
+                                        });
                                     }
                                 });
                             });
@@ -369,6 +471,21 @@ pub(super) fn render_background_module(
                                 highlighted: hl("background.slideshow"),
                             },
                         );
+                        if effective_folder.trim().is_empty() {
+                            sec.custom_row(mix_key(mod_key, 0x50_01), |col| {
+                                col.unscoped(|u| {
+                                    u.add(
+                                        mix_key(mod_key, 0x50_02),
+                                        AlertDesc::new(
+                                            Rect::ZERO,
+                                            Severity::Warning,
+                                            strings.background_no_album_folder_selected,
+                                        )
+                                        .copyable(false),
+                                    );
+                                });
+                            });
+                        }
                     }
 
                     sec.card(
@@ -399,6 +516,17 @@ pub(super) fn render_background_module(
                                     SettingsEvent::BackgroundChanged(next_bg)
                                 },
                             );
+                            let next_bg = current_bg.clone();
+                            right.unscoped(|u| {
+                                u.button_action(
+                                    SETTINGS_BG_SLIDESHOW_NEXT_KEY,
+                                    ButtonDesc::label(strings.background_slideshow_shuffle_label)
+                                        .with_shell_icon(FluentIcon::Refresh)
+                                        .variant(ButtonVariant::Subtle)
+                                        .size(ButtonSize::Sm),
+                                    SettingsEvent::BackgroundChanged(next_bg),
+                                );
+                            });
                         },
                     );
 
@@ -803,8 +931,11 @@ fn render_solid_color_picker_cards(
     view_state: &SettingsViewState,
     strings: &SettingsStrings,
 ) {
+    let hex_trimmed = view_state.bg_hex_input.trim();
+    let parsed_hex = parse_hex_rgb(hex_trimmed);
+    let hex_invalid = !hex_trimmed.is_empty() && parsed_hex.is_none();
     let current_hex = format_hex_rgb(current_bg.solid_color);
-    let display_rgb = parse_hex_rgb(&view_state.bg_hex_input).unwrap_or(current_bg.solid_color);
+    let display_rgb = parsed_hex.unwrap_or(current_bg.solid_color);
     let display_hex = format_hex_rgb(display_rgb);
 
     sec.card(
@@ -828,22 +959,51 @@ fn render_solid_color_picker_cards(
                 inner.row_wrap(mix_key(key_base, 0x022), 8.0, |hex_row| {
                     hex_row.text_input(
                         SETTINGS_BG_HEX_INPUT_KEY,
-                        TextInputDesc::new(Rect::ZERO).placeholder("#202020"),
+                        TextInputDesc::new(Rect::ZERO)
+                            .placeholder("#202020")
+                            .with_validation(if hex_invalid {
+                                ValidationState::Error
+                            } else {
+                                ValidationState::None
+                            }),
                     );
                     let apply_key = encode_action_key(KIND_BG_SOLID_HEX_APPLY, 0);
                     let apply_btn = ButtonDesc::label(strings.action_apply)
                         .variant(ButtonVariant::Primary)
                         .size(ButtonSize::Sm);
-                    let mut next_bg = current_bg.clone();
-                    next_bg.mode = BackgroundMode::SolidColor;
-                    next_bg.solid_color_source = BackgroundSource::Custom;
-                    next_bg.solid_color = display_rgb;
-                    hex_row.button_action(
-                        apply_key,
-                        apply_btn,
-                        SettingsEvent::BackgroundChanged(next_bg),
-                    );
+                    if hex_invalid {
+                        hex_row.add(
+                            apply_key,
+                            DisabledAwareWidget {
+                                inner: apply_btn,
+                                disabled: true,
+                            },
+                        );
+                    } else {
+                        let mut next_bg = current_bg.clone();
+                        next_bg.mode = BackgroundMode::SolidColor;
+                        next_bg.solid_color_source = BackgroundSource::Custom;
+                        next_bg.solid_color = display_rgb;
+                        hex_row.button_action(
+                            apply_key,
+                            apply_btn,
+                            SettingsEvent::BackgroundChanged(next_bg),
+                        );
+                    }
                 });
+                if hex_invalid {
+                    inner.unscoped(|u| {
+                        u.add(
+                            mix_key(key_base, 0x023),
+                            AlertDesc::new(
+                                Rect::ZERO,
+                                Severity::Error,
+                                strings.network_mirror_preview_invalid,
+                            )
+                            .copyable(false),
+                        );
+                    });
+                }
 
                 inner.unscoped(|ui| {
                     let picker_rgb = {
@@ -898,7 +1058,10 @@ fn render_live_motion_custom_color_cards(
         .live_motion
         .custom_color_rgb
         .unwrap_or(0x0000_78D4);
-    let display_rgb = parse_hex_rgb(&view_state.bg_lm_hex_input).unwrap_or(base_rgb);
+    let hex_trimmed = view_state.bg_lm_hex_input.trim();
+    let parsed_hex = parse_hex_rgb(hex_trimmed);
+    let hex_invalid = !hex_trimmed.is_empty() && parsed_hex.is_none();
+    let display_rgb = parsed_hex.unwrap_or(base_rgb);
     let current_hex = format_hex_rgb(base_rgb);
     let display_hex = format_hex_rgb(display_rgb);
 
@@ -923,21 +1086,50 @@ fn render_live_motion_custom_color_cards(
                 inner.row_wrap(mix_key(key_base, 0x022), 8.0, |hex_row| {
                     hex_row.text_input(
                         SETTINGS_BG_LM_HEX_INPUT_KEY,
-                        TextInputDesc::new(Rect::ZERO).placeholder("#0078D4"),
+                        TextInputDesc::new(Rect::ZERO)
+                            .placeholder("#0078D4")
+                            .with_validation(if hex_invalid {
+                                ValidationState::Error
+                            } else {
+                                ValidationState::None
+                            }),
                     );
                     let apply_key = encode_action_key(KIND_BG_LM_HEX_APPLY, 0);
                     let apply_btn = ButtonDesc::label(strings.action_apply)
                         .variant(ButtonVariant::Primary)
                         .size(ButtonSize::Sm);
-                    let mut next_bg = current_bg.clone();
-                    next_bg.live_motion.sync_accent_color = false;
-                    next_bg.live_motion.custom_color_rgb = Some(display_rgb);
-                    hex_row.button_action(
-                        apply_key,
-                        apply_btn,
-                        SettingsEvent::BackgroundChanged(next_bg),
-                    );
+                    if hex_invalid {
+                        hex_row.add(
+                            apply_key,
+                            DisabledAwareWidget {
+                                inner: apply_btn,
+                                disabled: true,
+                            },
+                        );
+                    } else {
+                        let mut next_bg = current_bg.clone();
+                        next_bg.live_motion.sync_accent_color = false;
+                        next_bg.live_motion.custom_color_rgb = Some(display_rgb);
+                        hex_row.button_action(
+                            apply_key,
+                            apply_btn,
+                            SettingsEvent::BackgroundChanged(next_bg),
+                        );
+                    }
                 });
+                if hex_invalid {
+                    inner.unscoped(|u| {
+                        u.add(
+                            mix_key(key_base, 0x023),
+                            AlertDesc::new(
+                                Rect::ZERO,
+                                Severity::Error,
+                                strings.network_mirror_preview_invalid,
+                            )
+                            .copyable(false),
+                        );
+                    });
+                }
 
                 inner.unscoped(|ui| {
                     let picker_rgb = {
@@ -1215,4 +1407,46 @@ fn render_scrim_card(
             });
         },
     );
+}
+
+/// 格式化最近背景图片标签：出现同名文件时附带父目录名以消歧。
+fn format_recent_picture_label(path: &str, all_paths: &[String]) -> String {
+    let file_name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let duplicate_count = all_paths
+        .iter()
+        .filter(|p| p.rsplit(['/', '\\']).next().unwrap_or(p.as_str()) == file_name)
+        .count();
+    if duplicate_count > 1 {
+        let mut parts = path.rsplit(['/', '\\']);
+        let name = parts.next().unwrap_or(path);
+        if let Some(parent) = parts.next().filter(|s| !s.is_empty()) {
+            return format!("{parent}/{name}");
+        }
+    }
+    file_name.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_picture_label_disambiguates_duplicate_filenames() {
+        let paths = vec![
+            "/wallpapers/light/cover.png".to_owned(),
+            "/wallpapers/dark/cover.png".to_owned(),
+            "/wallpapers/unique.jpg".to_owned(),
+        ];
+        assert_eq!(format_recent_picture_label(&paths[0], &paths), "light/cover.png");
+        assert_eq!(format_recent_picture_label(&paths[1], &paths), "dark/cover.png");
+        assert_eq!(format_recent_picture_label(&paths[2], &paths), "unique.jpg");
+    }
+
+    #[test]
+    fn recent_picture_remove_keys_are_distinct_from_clear() {
+        let k0 = settings_bg_recent_picture_remove_key(0);
+        let k1 = settings_bg_recent_picture_remove_key(1);
+        assert_ne!(k0, k1);
+        assert_ne!(k0, SETTINGS_BG_RECENT_PICTURE_CLEAR_KEY);
+    }
 }
