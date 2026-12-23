@@ -199,13 +199,15 @@ pub mod performance;
 pub mod persistence;
 pub mod prelude;
 pub use notice_host::{
-    NOTICE_HOST_DEFAULT_DRAWER_WIDTH, NOTICE_HOST_SUPPRESSION_ACTION_ID, NoticeHostCallbacks,
-    NoticeHostConfig, NoticeHostEvent, NoticeHostOutput, NoticeHostSlotReport, NoticePauseSnapshot,
-    SUPPORTED_NOTICE_ANCHORS, notice_host_custom_slot_key, notice_host_drawer_key,
-    notice_host_drawer_scrim_key, notice_host_history_clear_key, notice_host_history_close_key,
-    notice_host_history_item_action_key, notice_host_history_item_key,
-    notice_host_history_item_read_key, notice_host_history_mark_all_key, notice_host_item_key,
-    notice_host_slot_key, notice_host_summary_key, notice_host_suppress_key,
+    NOTICE_HOST_DEFAULT_DRAWER_WIDTH, NOTICE_HOST_SUPPRESSION_ACTION_ID, NoticeHistoryFilterPreset,
+    NoticeHostCallbacks, NoticeHostConfig, NoticeHostEvent, NoticeHostOutput, NoticeHostSlotReport,
+    NoticePauseSnapshot, SUPPORTED_NOTICE_ANCHORS, notice_host_custom_slot_key,
+    notice_host_drawer_key, notice_host_drawer_scrim_key, notice_host_history_clear_key,
+    notice_host_history_close_key, notice_host_history_filter_key,
+    notice_host_history_item_action_key, notice_host_history_item_badge_key,
+    notice_host_history_item_key, notice_host_history_item_read_key,
+    notice_host_history_mark_all_key, notice_host_item_key, notice_host_slot_key,
+    notice_host_summary_key, notice_host_suppress_key,
 };
 pub mod prompt_decisions;
 pub use prompt_decisions::{
