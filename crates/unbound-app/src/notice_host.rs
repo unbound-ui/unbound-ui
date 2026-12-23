@@ -41,9 +41,9 @@ use unbound_widgets::notice::{
     NOTICE_STACK_GAP, NOTICE_VIEWPORT_MARGIN, NoticeActionEmphasis, NoticeAnchor, NoticeChannel,
     NoticeCustomSlot, NoticeEntry, NoticeGlyphSet, NoticeLifecycle, NoticeManager,
     NoticeRenderOptions, NoticeStackLayout, NoticeVariant, NoticeWidgetState,
-    attach_notice_selection_highlights, emit_notice_with_layout, layout_notice_card,
-    layout_notice_card_with, measure_notice_size, notice_entry_selectable_lines,
-    notice_expand_label, notice_max_body_scroll,
+    NotificationHistoryEntry, attach_notice_selection_highlights, emit_notice_with_layout,
+    layout_notice_card, layout_notice_card_with, measure_notice_size,
+    notice_entry_selectable_lines, notice_expand_label, notice_max_body_scroll,
 };
 use unbound_widgets::overlay::OverlayEntry;
 use unbound_widgets::primitive::{glyphs as emit_glyphs, surface};
@@ -61,6 +61,10 @@ use crate::prompt_decisions::{
 use crate::{AnimationDemand, Edges, PendingWidget, ViewBuilder, WidgetSpec, mix_key};
 use unbound_text::TextStyle;
 use unbound_world::NodeId;
+
+mod app_strings {
+    include!(concat!(env!("OUT_DIR"), "/i18n_generated.rs"));
+}
 
 /// Default width of the right-docked Notification History drawer in logical pixels.
 pub const NOTICE_HOST_DEFAULT_DRAWER_WIDTH: f32 = 380.0;
@@ -201,6 +205,30 @@ pub const fn notice_host_history_item_action_key(
         notice_host_history_item_key(host_key, history_id),
         0x4E48_4143_0000_0000 ^ (action_index as u64),
     )
+}
+
+/// Returns the deterministic confirm-clear button key inside the history drawer.
+#[must_use]
+pub const fn notice_host_history_clear_confirm_key(host_key: u64) -> u64 {
+    mix_key(host_key, 0x4E48_4343_4F4E_0006)
+}
+
+/// Returns the deterministic cancel-clear button key inside the history drawer.
+#[must_use]
+pub const fn notice_host_history_clear_cancel_key(host_key: u64) -> u64 {
+    mix_key(host_key, 0x4E48_4343_414E_0007)
+}
+
+/// Returns the deterministic `"Undo clear"` button key inside the history drawer.
+#[must_use]
+pub const fn notice_host_history_clear_undo_key(host_key: u64) -> u64 {
+    mix_key(host_key, 0x4E48_554E_444F_0008)
+}
+
+/// Returns the deterministic `"Remove"` button key for an archived history entry.
+#[must_use]
+pub const fn notice_host_history_item_remove_key(host_key: u64, history_id: u64) -> u64 {
+    mix_key(host_key, 0x4E48_524D_0000_0000 ^ history_id)
 }
 
 /// Internal runtime state key stored in `ViewBuilder::widget_state`.
@@ -404,6 +432,16 @@ pub enum NoticeHostEvent {
     HistoryMarkedAllRead,
     /// All archived history entries were cleared.
     HistoryCleared,
+    /// A cleared history snapshot was restored via Undo.
+    HistoryClearUndone {
+        /// Number of archived entries restored.
+        restored_count: usize,
+    },
+    /// A single archived history entry was removed.
+    HistoryItemRemoved {
+        /// Identifier of the removed entry.
+        notice_id: u64,
+    },
     /// An action button on an archived history entry was invoked.
     HistoryActionInvoked {
         /// Identifier of the archived entry.
@@ -531,10 +569,12 @@ impl<'a> NoticeHostCallbacks<'a> {
 }
 
 /// Internal per-host runtime state persisted across frames inside `WidgetStateStore`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct NoticeHostRuntimeState {
     history_drawer_open: bool,
     prev_drawer_mounted: bool,
+    clear_confirm_pending: bool,
+    clear_undo_snapshot: Option<Vec<NotificationHistoryEntry>>,
 }
 
 /// Internal click-flag state shared by host-managed interactive pills/buttons.
@@ -1030,6 +1070,13 @@ impl NoticeHostDrawerButtonWidget {
             variant: ButtonVariant::Secondary,
         }
     }
+
+    fn subtle(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            variant: ButtonVariant::Subtle,
+        }
+    }
 }
 
 /// 通知历史抽屉头部标准 `28px` 透明底 `FluentIcon::Close` 图标关闭按钮。
@@ -1281,7 +1328,7 @@ impl ViewBuilder<'_> {
         let mut store = self.widget_state.borrow_mut();
         let mut state = store
             .get::<NoticeHostRuntimeState>(rt_key)
-            .copied()
+            .cloned()
             .unwrap_or_default();
         state.history_drawer_open = true;
         store.insert_state(rt_key, state);
@@ -1293,9 +1340,10 @@ impl ViewBuilder<'_> {
         let mut store = self.widget_state.borrow_mut();
         let mut state = store
             .get::<NoticeHostRuntimeState>(rt_key)
-            .copied()
+            .cloned()
             .unwrap_or_default();
         state.history_drawer_open = false;
+        state.clear_confirm_pending = false;
         store.insert_state(rt_key, state);
     }
 
@@ -1344,7 +1392,7 @@ impl ViewBuilder<'_> {
             .widget_state
             .borrow()
             .get::<NoticeHostRuntimeState>(rt_key)
-            .copied()
+            .cloned()
             .unwrap_or_default();
 
         let drawer_scrim_key = notice_host_drawer_scrim_key(key);
@@ -1353,6 +1401,7 @@ impl ViewBuilder<'_> {
             rt_state.history_drawer_open = forced_open;
         } else if rt_state.prev_drawer_mounted && self.overlays.is_dismissed(scoped_drawer_scrim) {
             rt_state.history_drawer_open = false;
+            rt_state.clear_confirm_pending = false;
             output
                 .events
                 .push(NoticeHostEvent::HistoryDrawerChanged { open: false });
@@ -1485,14 +1534,44 @@ impl ViewBuilder<'_> {
             }
 
             let clear_scoped = self.scoped_key(notice_host_history_clear_key(key));
-            if self.take_notice_host_click(clear_scoped) {
-                manager.history_mut().clear();
-                output.events.push(NoticeHostEvent::HistoryCleared);
+            if self.take_notice_host_click(clear_scoped) && !manager.history().is_empty() {
+                rt_state.clear_confirm_pending = true;
+            }
+
+            let clear_cancel_scoped = self.scoped_key(notice_host_history_clear_cancel_key(key));
+            if self.take_notice_host_click(clear_cancel_scoped) {
+                rt_state.clear_confirm_pending = false;
+            }
+
+            let clear_confirm_scoped = self.scoped_key(notice_host_history_clear_confirm_key(key));
+            if self.take_notice_host_click(clear_confirm_scoped) {
+                let snapshot: Vec<NotificationHistoryEntry> =
+                    manager.history().iter().cloned().collect();
+                rt_state.clear_confirm_pending = false;
+                if !snapshot.is_empty() {
+                    rt_state.clear_undo_snapshot = Some(snapshot);
+                    manager.history_mut().clear();
+                    output.events.push(NoticeHostEvent::HistoryCleared);
+                }
+            }
+
+            let clear_undo_scoped = self.scoped_key(notice_host_history_clear_undo_key(key));
+            if self.take_notice_host_click(clear_undo_scoped)
+                && let Some(snapshot) = rt_state.clear_undo_snapshot.take()
+            {
+                let restored_count = snapshot.len();
+                for entry in snapshot {
+                    let _ = manager.history_mut().push(entry);
+                }
+                output.events.push(NoticeHostEvent::HistoryClearUndone {
+                    restored_count,
+                });
             }
 
             let close_scoped = self.scoped_key(notice_host_history_close_key(key));
             if self.take_notice_host_click(close_scoped) && rt_state.history_drawer_open {
                 rt_state.history_drawer_open = false;
+                rt_state.clear_confirm_pending = false;
                 output
                     .events
                     .push(NoticeHostEvent::HistoryDrawerChanged { open: false });
@@ -1521,6 +1600,16 @@ impl ViewBuilder<'_> {
                     output.events.push(NoticeHostEvent::HistoryMarkedRead {
                         notice_id: history_id,
                     });
+                }
+                let remove_scoped =
+                    self.scoped_key(notice_host_history_item_remove_key(key, history_id));
+                if self.take_notice_host_click(remove_scoped)
+                    && manager.history_mut().remove(history_id)
+                {
+                    output.events.push(NoticeHostEvent::HistoryItemRemoved {
+                        notice_id: history_id,
+                    });
+                    continue;
                 }
                 for (action_idx, action_id) in action_ids.into_iter().enumerate() {
                     let action_scoped = self.scoped_key(notice_host_history_item_action_key(
@@ -1859,7 +1948,15 @@ impl ViewBuilder<'_> {
                 .into_iter()
                 .cloned()
                 .collect();
-            let drawer_title = config.drawer_title.clone();
+            let copy = app_strings::AppDialogStrings::for_locale(self.ctx.locale);
+            let drawer_title =
+                if config.drawer_title == "Notifications" || config.drawer_title.is_empty() {
+                    copy.notice_host_drawer_title.to_owned()
+                } else {
+                    config.drawer_title.clone()
+                };
+            let clear_confirm_pending = rt_state.clear_confirm_pending;
+            let has_clear_undo = rt_state.clear_undo_snapshot.is_some();
 
             let drawer_node = self.modal(modal_cfg, |drawer| {
                 let header_key = mix_key(key, 0x4E48_4844_5200_0001);
@@ -1872,7 +1969,9 @@ impl ViewBuilder<'_> {
                         .width(Dim::percent(100.0)),
                     |header| {
                         let title_text = if unread_count > 0 {
-                            format!("{drawer_title} ({unread_count} unread)")
+                            copy.notice_host_drawer_title_unread
+                                .replace("{title}", &drawer_title)
+                                .replace("{count}", &unread_count.to_string())
                         } else {
                             drawer_title.clone()
                         };
@@ -1883,12 +1982,27 @@ impl ViewBuilder<'_> {
                         );
                         header.add(
                             notice_host_history_mark_all_key(key),
-                            NoticeHostDrawerButtonWidget::secondary("Mark all read"),
+                            NoticeHostDrawerButtonWidget::subtle(copy.notice_host_mark_all_read),
                         );
-                        header.add(
-                            notice_host_history_clear_key(key),
-                            NoticeHostDrawerButtonWidget::secondary("Clear all"),
-                        );
+                        if clear_confirm_pending {
+                            header.add(
+                                notice_host_history_clear_cancel_key(key),
+                                NoticeHostDrawerButtonWidget::secondary(
+                                    copy.notice_host_clear_cancel,
+                                ),
+                            );
+                            header.add(
+                                notice_host_history_clear_confirm_key(key),
+                                NoticeHostDrawerButtonWidget::secondary(
+                                    copy.notice_host_clear_confirm,
+                                ),
+                            );
+                        } else {
+                            header.add(
+                                notice_host_history_clear_key(key),
+                                NoticeHostDrawerButtonWidget::subtle(copy.notice_host_clear_all),
+                            );
+                        }
                         let close_label = BuiltinWidgetLabels::for_locale(header.ctx.locale).close;
                         header.add(
                             notice_host_history_close_key(key),
@@ -1906,11 +2020,35 @@ impl ViewBuilder<'_> {
                         .width(Dim::percent(100.0)),
                     |list| {
                         if history_entries.is_empty() {
-                            list.text(
-                                mix_key(key, 0x4E48_454D_5054_0004),
-                                "No recent notifications",
-                                notice_text_style(13.0, 400),
-                            );
+                            if has_clear_undo {
+                                list.container(
+                                    mix_key(key, 0x4E48_554E_444F_0009),
+                                    RawNodeDesc::container()
+                                        .row()
+                                        .align(unbound_abi::Align::Center)
+                                        .gap(8.0)
+                                        .width(Dim::percent(100.0)),
+                                    |undo_row| {
+                                        undo_row.text(
+                                            mix_key(key, 0x4E48_554E_444F_000A),
+                                            copy.notice_host_cleared_hint,
+                                            notice_text_style(13.0, 400),
+                                        );
+                                        undo_row.add(
+                                            notice_host_history_clear_undo_key(key),
+                                            NoticeHostDrawerButtonWidget::secondary(
+                                                copy.notice_host_clear_undo,
+                                            ),
+                                        );
+                                    },
+                                );
+                            } else {
+                                list.text(
+                                    mix_key(key, 0x4E48_454D_5054_0004),
+                                    copy.notice_host_empty,
+                                    notice_text_style(13.0, 400),
+                                );
+                            }
                         } else {
                             for entry in &history_entries {
                                 let row_key = notice_host_history_item_key(key, entry.id);
@@ -1922,6 +2060,8 @@ impl ViewBuilder<'_> {
                                     .width(Dim::percent(100.0))
                                     .flags(NodeFlags::CLIP);
                                 list.container(row_key, row_desc, |row| {
+                                    // Per ui-gap-3 fallback: keep inline (xN) repeat text
+                                    // to avoid overlapping hand-drawn capsule badges.
                                     let title = if entry.repeat_count > 1 {
                                         format!("{} (x{})", entry.title, entry.repeat_count)
                                     } else {
@@ -1930,7 +2070,7 @@ impl ViewBuilder<'_> {
                                     let title_line = if entry.read {
                                         title
                                     } else {
-                                        format!("{title} - Unread")
+                                        copy.notice_host_unread_suffix.replace("{title}", &title)
                                     };
                                     row.text(
                                         mix_key(row_key, 1),
@@ -1944,36 +2084,38 @@ impl ViewBuilder<'_> {
                                             notice_text_style(12.0, 400),
                                         );
                                     }
-                                    if !entry.read || !entry.actions.is_empty() {
-                                        row.container(
-                                            mix_key(row_key, 3),
-                                            RawNodeDesc::container().row().gap(8.0),
-                                            |actions_row| {
-                                                if !entry.read {
-                                                    actions_row.add(
-                                                        notice_host_history_item_read_key(
-                                                            key, entry.id,
-                                                        ),
-                                                        NoticeHostDrawerButtonWidget::secondary(
-                                                            "Mark read",
-                                                        ),
-                                                    );
-                                                }
-                                                for (idx, action) in
-                                                    entry.actions.iter().enumerate()
-                                                {
-                                                    actions_row.add(
-                                                        notice_host_history_item_action_key(
-                                                            key, entry.id, idx,
-                                                        ),
-                                                        NoticeHostDrawerButtonWidget::secondary(
-                                                            action.label.clone(),
-                                                        ),
-                                                    );
-                                                }
-                                            },
-                                        );
-                                    }
+                                    row.container(
+                                        mix_key(row_key, 3),
+                                        RawNodeDesc::container().row().gap(8.0),
+                                        |actions_row| {
+                                            if !entry.read {
+                                                actions_row.add(
+                                                    notice_host_history_item_read_key(
+                                                        key, entry.id,
+                                                    ),
+                                                    NoticeHostDrawerButtonWidget::subtle(
+                                                        copy.notice_host_mark_read,
+                                                    ),
+                                                );
+                                            }
+                                            for (idx, action) in entry.actions.iter().enumerate() {
+                                                actions_row.add(
+                                                    notice_host_history_item_action_key(
+                                                        key, entry.id, idx,
+                                                    ),
+                                                    NoticeHostDrawerButtonWidget::secondary(
+                                                        action.label.clone(),
+                                                    ),
+                                                );
+                                            }
+                                            actions_row.add(
+                                                notice_host_history_item_remove_key(key, entry.id),
+                                                NoticeHostDrawerButtonWidget::subtle(
+                                                    copy.notice_host_remove_item,
+                                                ),
+                                            );
+                                        },
+                                    );
                                 });
                             }
                         }
@@ -2270,5 +2412,47 @@ mod tests {
             (dismissing_highlights[0].opacity() - dismissing_widget.opacity).abs() < 1e-2,
             "selection highlight opacity must track card exit opacity"
         );
+    }
+
+    #[test]
+    fn history_action_keys_and_locales_are_distinct_and_non_empty() {
+        let host = 0x5431_3100_u64;
+        let keys = [
+            notice_host_history_mark_all_key(host),
+            notice_host_history_clear_key(host),
+            notice_host_history_clear_confirm_key(host),
+            notice_host_history_clear_cancel_key(host),
+            notice_host_history_clear_undo_key(host),
+            notice_host_history_close_key(host),
+            notice_host_history_item_read_key(host, 42),
+            notice_host_history_item_remove_key(host, 42),
+        ];
+        for i in 0..keys.len() {
+            for j in (i + 1)..keys.len() {
+                assert_ne!(keys[i], keys[j], "history drawer keys must be unique");
+            }
+        }
+        for locale in unbound_i18n::Locale::ALL {
+            let copy = app_strings::AppDialogStrings::for_locale(locale);
+            for text in [
+                copy.notice_host_drawer_title,
+                copy.notice_host_drawer_title_unread,
+                copy.notice_host_mark_all_read,
+                copy.notice_host_clear_all,
+                copy.notice_host_clear_confirm,
+                copy.notice_host_clear_cancel,
+                copy.notice_host_clear_undo,
+                copy.notice_host_cleared_hint,
+                copy.notice_host_empty,
+                copy.notice_host_unread_suffix,
+                copy.notice_host_mark_read,
+                copy.notice_host_remove_item,
+            ] {
+                assert!(!text.trim().is_empty());
+            }
+            assert!(copy.notice_host_drawer_title_unread.contains("{title}"));
+            assert!(copy.notice_host_drawer_title_unread.contains("{count}"));
+            assert!(copy.notice_host_unread_suffix.contains("{title}"));
+        }
     }
 }
