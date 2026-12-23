@@ -1680,14 +1680,15 @@ pub use table::{
 };
 pub use tabs::{
     TAB_ADD_DROPDOWN_WIDTH, TAB_ADD_GAP, TAB_ADD_HEIGHT, TAB_ADD_SPLIT_DIVIDER_GAP,
-    TAB_ADD_SPLIT_DIVIDER_W, TAB_ADD_WIDTH, TAB_CLOSE, TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH,
-    TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS, TAB_SHELL_ITEM_HEIGHT, TAB_SHELL_LEFT_INSET,
-    TAB_SHELL_TOP_INSET, TAB_STRIP_HEIGHT, TAB_TEAR_OFF_THRESHOLD, TabDragSession, TabItem,
-    TabViewEvent, TabViewStyle, TabWidthMode, TabsDesc, TabsKey, TabsState, TabsTokens, emit_tab,
-    emit_tab_close, emit_tabs_add, emit_tabs_add_dropdown, emit_tabs_strip,
-    emit_tabs_with_action_control_states, emit_tabs_with_control_states,
-    emit_tabs_with_split_add_control_states, reduce_tabs_key, tab_add_dropdown_node, tab_add_node,
-    tab_close_node, tab_item_node, tab_leading_action_node, tab_trailing_action_node,
+    TAB_ADD_SPLIT_DIVIDER_W, TAB_ADD_WIDTH, TAB_CLOSE, TAB_CLOSE_HIT_SIZE, TAB_LIST_BUTTON_WIDTH,
+    TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_SCROLL_BUTTON_WIDTH, TAB_SHELL_CORNER_RADIUS,
+    TAB_SHELL_ITEM_HEIGHT, TAB_SHELL_LEFT_INSET, TAB_SHELL_TOP_INSET, TAB_STRIP_HEIGHT,
+    TAB_TEAR_OFF_THRESHOLD, TabDragSession, TabItem, TabViewEvent, TabViewStyle, TabWidthMode,
+    TabsDesc, TabsKey, TabsState, TabsTokens, emit_tab, emit_tab_close, emit_tabs_add,
+    emit_tabs_add_dropdown, emit_tabs_strip, emit_tabs_with_action_control_states,
+    emit_tabs_with_control_states, emit_tabs_with_split_add_control_states, reduce_tabs_key,
+    tab_add_dropdown_node, tab_add_node, tab_close_node, tab_item_node, tab_leading_action_node,
+    tab_list_dropdown_node, tab_scroll_left_node, tab_scroll_right_node, tab_trailing_action_node,
 };
 pub use tag_input::{
     TAG_CLOSE, TAG_GAP, TAG_HEIGHT, TAG_INSET, TAG_PADDING, TAG_RADIUS, TagInputDesc,

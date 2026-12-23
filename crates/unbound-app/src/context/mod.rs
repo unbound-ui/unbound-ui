@@ -318,6 +318,8 @@ pub struct AppContext {
     pub(crate) tab_add_requests: Rc<RefCell<FxHashSet<u64>>>,
     /// 各标签栏待消费的 `+ | v` 右侧下拉菜单按钮点击请求（保存下拉按钮锚点矩形）。
     pub(crate) tab_add_dropdown_requests: Rc<RefCell<FxHashMap<u64, Rect>>>,
+    /// 各标签栏最左端常驻「全部标签列表」下拉按钮点击请求（保存锚点矩形）。
+    pub(crate) tab_list_dropdown_requests: Rc<RefCell<FxHashMap<u64, Rect>>>,
     /// 各标签栏待消费的扩展 `TabStripAction::IconButton` 点击请求（保存动作 ID 与锚点矩形）。
     pub(crate) tab_action_requests: Rc<RefCell<FxHashMap<u64, (u64, Rect)>>>,
     /// 各标签栏最近一次右键命中的具体标签目标（索引与 ID）。

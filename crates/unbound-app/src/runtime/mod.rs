@@ -2278,6 +2278,8 @@ pub struct AppRuntime<A: Application> {
     pub(crate) devtools_undocked_modifiers: Modifiers,
     /// 独立 DevTools 窗口最近一次布局或事件视口尺寸（供键盘菜单锚点与滚动换算）。
     pub(crate) devtools_undocked_viewport: Option<Vec2>,
+    /// 独立 DevTools 窗口工具栏空白区按下时产生的原生窗口拖拽挂起标志。
+    pub(crate) pending_devtools_window_drag: bool,
     /// 独立 DevTools 窗口最近一次目标窗口切换请求（供多窗协调器平滑迁移绑定）。
     pub(crate) devtools_pending_target_switch: Option<u64>,
     /// 停靠模式下本帧发射的 VRAM 预览图元回填目标：`(collector_primitive_idx, binding)`。
@@ -12760,6 +12762,15 @@ impl<A: Application> AppRuntime<A> {
         }
         if node == unbound_widgets::tab_add_dropdown_node(owner) {
             return Some((owner, TabSubHit::AddDropdown));
+        }
+        if node == unbound_widgets::tab_list_dropdown_node(owner) {
+            return Some((owner, TabSubHit::TabListDropdown));
+        }
+        if node == unbound_widgets::tab_scroll_left_node(owner) {
+            return Some((owner, TabSubHit::ScrollLeft));
+        }
+        if node == unbound_widgets::tab_scroll_right_node(owner) {
+            return Some((owner, TabSubHit::ScrollRight));
         }
         for action in &tabs_desc.leading_actions {
             if let unbound_widgets::TabStripAction::IconButton { id, disabled, .. } = action

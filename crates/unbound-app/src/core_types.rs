@@ -1807,6 +1807,12 @@ pub(crate) enum TabSubHit {
     Add,
     /// 标签栏末尾 `+ | v` 组合按钮右侧下拉菜单按钮。
     AddDropdown,
+    /// 标签栏最左端常驻「全部标签列表」下拉按钮。
+    TabListDropdown,
+    /// 标签栏溢出态左侧 `<` 滚动按钮。
+    ScrollLeft,
+    /// 标签栏溢出态右侧 `>` 滚动按钮。
+    ScrollRight,
     /// 标签栏前后自定义 [`unbound_widgets::TabStripAction::IconButton`] 操作按钮（携带稳定动作 ID）。
     Action(u64),
 }

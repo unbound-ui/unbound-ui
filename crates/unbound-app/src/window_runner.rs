@@ -4236,6 +4236,9 @@ impl<A: Application> WindowedRunner<A> {
                     }
                 }
             }
+            if self.runtime.take_pending_devtools_window_drag() {
+                let _ = window.drag_window();
+            }
             self.sync_devtools_window_lifecycle();
             if needs_redraw {
                 if let Some(surf) = self.devtools_window.as_mut() {

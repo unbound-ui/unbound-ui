@@ -31,3 +31,7 @@
    - **展开态**：`tab_list_button_rect`（`28×28`）置于顶槽左侧，与右侧 `pin_toggle_button_rect` 左右对称，不新增垂直行高；只要 `show_top_slot`、`show_tab_list_button` 或 `show_pin_toggle` 任一开启即渲染顶槽。
    - **`48dp` 折叠态**：在顶部居中预留 `28×28` 紧凑入口按钮，点击锚定该按钮矩形打开完整综合浮层并锁定 `locked_by_overlay = true`，避免悬停展开态塌陷。
 
+## 修订记录（2026-12-23，#2738）
+
+1. **`TabsDesc`（`TabViewStyle::ShellChrome`）对齐 ADR-0148**：为直接挂载 `TabsDesc` 的宿主（如融合标题栏与分屏窗格水平标签条）补齐 `show_tab_list_button`（最左端常驻 `28px` `FluentIcon::ChevronDown`，锚定派发 `TabViewEvent::TabListDropdownClicked` 与 `AppContext::take_tab_list_dropdown_request`）以及 `show_overflow_scroll_buttons`（溢出态可视区两侧 `24px` `ChevronLeft` / `ChevronRight`，边界禁用态保留占位防抖动，点击由运行时直接步进滚动 `TabsState`）。
+2. **双 `ChevronDown` 语义区分**：当宿主同时启用左端全部标签列表下拉与右端 `+ | v` 新建选项下拉时，两者分别通过物理位置（最左端独立 `28px` 槽位 vs 尾随 `+` 附着分体）与无障碍名称（`"Search tabs"` vs `"New tab options"`）明确区分，互不干扰。
