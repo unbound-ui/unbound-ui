@@ -20,6 +20,11 @@ use crate::banner::{BannerDesc, emit_banner};
 use crate::button::{ButtonDesc, ButtonSize, ButtonVariant, emit_button};
 use crate::catalog::{CatalogParams, emit_widget_with_shaper};
 use crate::checkbox::{CheckState, CheckboxDesc, CheckboxTokens, emit_checkbox};
+use crate::checkbox_with_description::{
+    CHECK_SIZE as CBD_CHECK_SIZE, CheckBoxWithDescriptionDesc, DESC_FONT_SIZE as CBD_DESC_SIZE,
+    PADDING_X as CBD_PADDING_X, TEXT_GAP as CBD_TEXT_GAP, TITLE_FONT_SIZE as CBD_TITLE_SIZE,
+    emit_checkbox_with_description_with_shaper,
+};
 use crate::code_editor::{
     CODE_EDITOR_TAB_WIDTH, CodeEditorDesc, CodeEditorState, ShapedLineLayout, SoftWrapImeOverride,
     SoftWrapRenderView, char_display_cols, monospace_col_advance,
@@ -1611,6 +1616,74 @@ impl UiWidget for CheckboxDesc {
             &glyphs,
             CheckboxTokens::standard(),
         )
+    }
+}
+
+impl UiWidget for CheckBoxWithDescriptionDesc {
+    type State = bool;
+
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::LeafAction {
+            activation: unbound_input::ActivationPolicy::Toggle,
+        };
+
+    fn initial_state(&self) -> Self::State {
+        self.checked
+    }
+
+    fn sync_state(&self, state: &mut Self::State) {
+        *state = self.checked;
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let title_w = text_ctx.measure_line(&self.title, CBD_TITLE_SIZE, 500).x;
+        let desc_w = text_ctx
+            .measure_line(&self.description, CBD_DESC_SIZE, 400)
+            .x;
+        let text_w = title_w.max(desc_w);
+        let w = (CBD_PADDING_X + CBD_CHECK_SIZE + CBD_TEXT_GAP + text_w + CBD_PADDING_X)
+            .max(self.rect.width())
+            .max(220.0);
+        let h = 52.0_f32.max(self.rect.height());
+        Vec2::new(w, h)
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        _rect: Rect,
+        event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        if self.disabled {
+            return WidgetReduceOutcome::ignored();
+        }
+        if matches!(event, WidgetInputEvent::PointerDown { .. }) {
+            *state = !*state;
+            return WidgetReduceOutcome::with_intent(WidgetIntent::Toggle(*state));
+        }
+        WidgetReduceOutcome::ignored()
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        mut control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        desc.checked = *state;
+        control.selected = *state;
+        control.disabled |= desc.disabled;
+        emit_checkbox_with_description_with_shaper(node, &desc, control, |text, origin, size| {
+            let max_w = (rect.origin.x + rect.size.x - CBD_PADDING_X - origin.x).max(0.0);
+            let line_r = Rect::new(origin.x, origin.y, max_w, (size * 1.4).max(16.0));
+            let weight = if size >= CBD_TITLE_SIZE { 500 } else { 400 };
+            text_ctx.shape_line_ellipsized(text, line_r, size, weight, AlignX::Left, AlignY::Top)
+        })
     }
 }
 
