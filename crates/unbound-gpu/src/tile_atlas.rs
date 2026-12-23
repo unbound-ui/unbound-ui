@@ -1827,7 +1827,10 @@ impl TileAtlasManager {
     /// # Errors
     /// 当 `page_id` 不存在、`cell_index` 越界、子矩形越出目标格或页边界、或像素字节长度不匹配时
     /// 返回 [`GpuError::InvalidArgument`]。
-    #[expect(clippy::too_many_arguments, reason = "maps subrect bounds and RGBA8 payload")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "maps subrect bounds and RGBA8 payload"
+    )]
     pub fn stage_cell_subrect_rgba8(
         &mut self,
         page_id: u32,
@@ -1941,7 +1944,10 @@ impl TileAtlasManager {
     /// # Errors
     /// 当 `page_id` 不存在、`cell_index` 越界、外部扩展缺失、格式不支持 `SAMPLED_IMAGE`
     /// 或底层导入失败时返回 [`GpuError`]。
-    #[expect(clippy::too_many_arguments, reason = "forwards external image blit inputs")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "forwards external image blit inputs"
+    )]
     pub fn stage_cell_blit_from_external_with_content_size(
         &mut self,
         gpu: &Gpu,
@@ -2007,7 +2013,10 @@ impl TileAtlasManager {
     ///
     /// # Errors
     /// 当 `page_id` 不存在、`cell_index` 越界或物理设备不支持该格式 `SAMPLED_IMAGE` 时返回 [`GpuError`]。
-    #[expect(clippy::too_many_arguments, reason = "forwards borrowed image blit inputs")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "forwards borrowed image blit inputs"
+    )]
     pub fn stage_cell_blit_from_borrowed_image(
         &mut self,
         gpu: &Gpu,
