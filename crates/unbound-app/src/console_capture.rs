@@ -294,6 +294,8 @@ pub struct ConsoleLogStore {
     last_wake_epoch_ms: AtomicU64,
     wakers: Mutex<Vec<Weak<dyn Fn() + Send + Sync>>>,
     capture_active: AtomicBool,
+    /// 最近一次 `clear()` 前保存的日志快照（供 DevTools 撤销清空使用）。
+    last_cleared: Mutex<Option<Vec<Arc<DevToolsConsoleEntry>>>>,
 }
 
 impl ConsoleLogStore {
@@ -321,6 +323,7 @@ impl ConsoleLogStore {
             last_wake_epoch_ms: AtomicU64::new(0),
             wakers: Mutex::new(Vec::new()),
             capture_active: AtomicBool::new(false),
+            last_cleared: Mutex::new(None),
         }
     }
 
@@ -520,9 +523,11 @@ impl ConsoleLogStore {
         }
     }
 
-    /// 清空环形缓冲中的所有日志条目并重置统计计数。
+    /// 清空环形缓冲中的所有日志条目并重置统计计数（同时暂存快照供撤销恢复）。
     pub fn clear(&self) {
-        if let Ok(mut guard) = self.ring.lock() {
+        let snapshot = if let Ok(mut guard) = self.ring.lock() {
+            let saved = (!guard.entries.is_empty())
+                .then(|| guard.entries.iter().cloned().collect::<Vec<_>>());
             guard.entries.clear();
             guard.total_bytes = 0;
             guard.error_count = 0;
@@ -533,10 +538,56 @@ impl ConsoleLogStore {
                 acc.last_was_cr = false;
                 acc.overflowed = false;
             }
+            saved
+        } else {
+            None
+        };
+        if let Some(entries) = snapshot
+            && let Ok(mut last) = self.last_cleared.lock()
+        {
+            *last = Some(entries);
         }
         self.revision.fetch_add(1, Ordering::AcqRel);
         let now_ms = self.elapsed_ms();
         self.maybe_wake_subscribers(now_ms);
+    }
+
+    /// 恢复最近一次 `clear()` 前保存的日志快照，返回恢复条目数量。
+    pub fn restore_last_cleared(&self) -> usize {
+        let Some(entries) = self
+            .last_cleared
+            .lock()
+            .ok()
+            .and_then(|mut last| last.take())
+        else {
+            return 0;
+        };
+        let restored = entries.len();
+        if restored == 0 {
+            return 0;
+        }
+        let mut latest_seq = self.latest_seq.load(Ordering::Acquire);
+        if let Ok(mut guard) = self.ring.lock() {
+            let existing: Vec<Arc<DevToolsConsoleEntry>> = guard.entries.drain(..).collect();
+            guard.total_bytes = 0;
+            guard.error_count = 0;
+            guard.warn_count = 0;
+            for entry in entries.into_iter().chain(existing) {
+                if entry.seq > latest_seq {
+                    latest_seq = entry.seq;
+                }
+                guard.total_bytes = guard
+                    .total_bytes
+                    .saturating_add(ConsoleRingBuffer::entry_byte_cost(&entry));
+                guard.inc_level_count(entry.level);
+                guard.entries.push_back(entry);
+            }
+        }
+        self.latest_seq.store(latest_seq, Ordering::Release);
+        self.revision.fetch_add(1, Ordering::AcqRel);
+        let now_ms = self.elapsed_ms();
+        self.maybe_wake_subscribers(now_ms);
+        restored
     }
 
     fn build_stats(&self, guard: &ConsoleRingBuffer, last_seen_seq: u64) -> DevToolsConsoleStats {
@@ -1162,5 +1213,24 @@ mod tests {
         let _guard = store.subscribe();
         store.push_entry(ConsoleSource::Log, ConsoleLevel::Warn, "t", "loud");
         assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn clear_and_restore_last_cleared_round_trips_entries() {
+        let store = ConsoleLogStore::with_capacity(64, 64 * 1024);
+        store.push_entry(ConsoleSource::Log, ConsoleLevel::Info, "app", "first");
+        store.push_entry(ConsoleSource::Log, ConsoleLevel::Error, "app", "second");
+        assert_eq!(store.snapshot_entries().len(), 2);
+
+        store.clear();
+        assert!(store.snapshot_entries().is_empty());
+
+        assert_eq!(store.restore_last_cleared(), 2);
+        let restored = store.snapshot_entries();
+        assert_eq!(restored.len(), 2);
+        assert_eq!(restored[0].plain_text, "first");
+        assert_eq!(restored[1].plain_text, "second");
+        // 第二次调用无可恢复快照。
+        assert_eq!(store.restore_last_cleared(), 0);
     }
 }

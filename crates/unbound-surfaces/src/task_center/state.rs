@@ -176,12 +176,51 @@ impl TaskCenterViewState {
             TaskCenterTab::History => true,
         }
     }
+
+    /// 判断当前是否激活了状态筛选或非空搜索词。
+    #[must_use]
+    pub fn has_active_filters(&self) -> bool {
+        self.filter != TaskFilter::All || !self.search_query.trim().is_empty()
+    }
+
+    /// 统计指定筛选条件在当前分区可见范围内（受 `active_tab` 约束、不受当前 `filter` 约束）的任务数量。
+    #[must_use]
+    pub fn filter_count(&self, state: &TaskHudState, filter: TaskFilter) -> usize {
+        let active_n = if self.shows_active_section() {
+            state
+                .filtered_tasks(filter)
+                .into_iter()
+                .filter(|item| self.matches_query(item))
+                .count()
+        } else {
+            0
+        };
+        let history_n = if self.active_tab != TaskCenterTab::Active {
+            state
+                .filtered_history(filter)
+                .into_iter()
+                .filter(|item| self.matches_query(item))
+                .count()
+        } else {
+            0
+        };
+        active_n + history_n
+    }
+
+    /// 判断当前活跃/留存任务列表中是否存在可被 `ClearCompleted` 归档的终态任务。
+    #[must_use]
+    pub fn has_terminal_active_tasks(&self, state: &TaskHudState) -> bool {
+        state
+            .filtered_tasks(TaskFilter::All)
+            .into_iter()
+            .any(|item| item.status.is_terminal())
+    }
 }
 
-/// 大小写不敏感匹配任务标题、阶段说明、消息、扩展详情与自定义徽章槽位。
+/// 大小写不敏感匹配（支持 Unicode）任务标题、阶段说明、消息、扩展详情与自定义徽章槽位。
 #[must_use]
 pub fn matches_search_query(item: &TaskActivityItem, query: &str) -> bool {
-    let needle = query.trim().to_ascii_lowercase();
+    let needle = query.trim().to_lowercase();
     if needle.is_empty() {
         return true;
     }
@@ -205,5 +244,5 @@ pub fn matches_search_query(item: &TaskActivityItem, query: &str) -> bool {
 }
 
 fn contains_ignore_case(haystack: &str, lowered_needle: &str) -> bool {
-    haystack.to_ascii_lowercase().contains(lowered_needle) || haystack.contains(lowered_needle)
+    haystack.to_lowercase().contains(lowered_needle) || haystack.contains(lowered_needle)
 }

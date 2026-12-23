@@ -582,9 +582,25 @@ fn notice_host_overflow_summary_opens_right_history_drawer_and_manages_history()
     click_widget(&mut rt, notice_host_history_mark_all_key(HOST_KEY));
     assert_eq!(rt.state().manager.borrow().history().unread_count(), 0);
 
-    // Clear all history.
+    // Clear all history now requires a two-step confirmation (and supports undo).
     click_widget(&mut rt, notice_host_history_clear_key(HOST_KEY));
+    assert_eq!(
+        rt.state().manager.borrow().history().len(),
+        2,
+        "first clear click must enter confirmation without deleting history"
+    );
+    click_widget(
+        &mut rt,
+        unbound_app::notice_host::notice_host_history_clear_confirm_key(HOST_KEY),
+    );
     assert!(rt.state().manager.borrow().history().is_empty());
+
+    // Undo restores the cleared snapshot.
+    click_widget(
+        &mut rt,
+        unbound_app::notice_host::notice_host_history_clear_undo_key(HOST_KEY),
+    );
+    assert_eq!(rt.state().manager.borrow().history().len(), 2);
 }
 
 #[test]

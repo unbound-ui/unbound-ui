@@ -18,7 +18,13 @@ use unbound_widgets::{
 };
 use unbound_workspace::{ColorGroupId, NodeId as WorkspaceNodeId, SlotId, TabSlotKind, Workspace};
 
+use crate::i18n::global_locale;
 use crate::workspace_delegate::{TabAddMenuContext, TabContextMenuContext, WorkspaceMenuAction};
+
+#[allow(dead_code)]
+mod app_strings {
+    include!(concat!(env!("OUT_DIR"), "/i18n_generated.rs"));
+}
 
 // ============================================================================
 // 语义分组定义（决定相邻非空分组间的自动分隔符与确定性排序）
@@ -448,18 +454,20 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
             .enumerate()
             .any(|(i, s)| i > slot_idx && !s.pinned);
 
+        let copy = app_strings::AppDialogStrings::for_locale(global_locale());
+
         // 1. 新建标签
         out.push(MenuContribution::new(
             SECTION_TAB_PRIMARY,
             10,
-            MenuItem::action("New tab").with_id(ID_TAB_NEW),
+            MenuItem::action(copy.shell_menu_new_tab).with_id(ID_TAB_NEW),
         ));
 
         // 2. Add to group 二级子菜单
         let mut group_sub_items = Vec::new();
         for cg in &group.color_groups {
             let label = if cg.title.trim().is_empty() {
-                format!("Group {}", cg.id.raw())
+                copy.fmt_shell_menu_group_numbered(cg.id.raw())
             } else {
                 cg.title.clone()
             };
@@ -472,12 +480,15 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
         if !group_sub_items.is_empty() {
             group_sub_items.push(MenuItem::separator());
         }
-        group_sub_items.push(MenuItem::action("New group").with_id(ID_TAB_COLOR_GROUP_NEW));
+        group_sub_items
+            .push(MenuItem::action(copy.shell_menu_new_group).with_id(ID_TAB_COLOR_GROUP_NEW));
         if slot.color_group_id.is_some() {
-            group_sub_items
-                .push(MenuItem::action("Remove from group").with_id(ID_TAB_COLOR_GROUP_REMOVE));
+            group_sub_items.push(
+                MenuItem::action(copy.shell_menu_remove_from_group)
+                    .with_id(ID_TAB_COLOR_GROUP_REMOVE),
+            );
         }
-        let mut add_to_group_item = MenuItem::action("Add to group")
+        let mut add_to_group_item = MenuItem::action(copy.shell_menu_add_to_group)
             .with_id(ID_TAB_COLOR_GROUP)
             .with_submenu(group_sub_items);
         if slot.pinned {
@@ -490,7 +501,7 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
         ));
 
         // 3. Duplicate tab
-        let mut dup_item = MenuItem::action("Duplicate tab")
+        let mut dup_item = MenuItem::action(copy.shell_menu_duplicate_tab)
             .with_id(ID_TAB_DUPLICATE)
             .with_command_id(CommandId::new(builtin_commands::TAB_DUPLICATE))
             .with_shortcut("Ctrl+Shift+K");
@@ -501,7 +512,7 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
 
         // 4. Move tab to 二级子菜单
         let mut move_sub_items =
-            vec![MenuItem::action("New window").with_id(ID_TAB_MOVE_NEW_WINDOW)];
+            vec![MenuItem::action(copy.shell_menu_new_window).with_id(ID_TAB_MOVE_NEW_WINDOW)];
         let other_groups: Vec<WorkspaceNodeId> = ctx
             .workspace
             .root()
@@ -513,7 +524,7 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
             move_sub_items.push(MenuItem::separator());
             for (pane_ord, other_gid) in other_groups.into_iter().enumerate() {
                 move_sub_items.push(
-                    MenuItem::action(format!("Pane {}", pane_ord + 1))
+                    MenuItem::action(copy.fmt_shell_menu_pane_numbered(pane_ord + 1))
                         .with_id(format!("{PREFIX_TAB_MOVE_GROUP}{}", other_gid.raw())),
                 );
             }
@@ -521,13 +532,17 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
         out.push(MenuContribution::new(
             SECTION_TAB_PRIMARY,
             40,
-            MenuItem::action("Move tab to")
+            MenuItem::action(copy.shell_menu_move_tab_to)
                 .with_id(ID_TAB_MOVE)
                 .with_submenu(move_sub_items),
         ));
 
         // 5. Pin tab / Unpin tab
-        let pin_label = if slot.pinned { "Unpin tab" } else { "Pin tab" };
+        let pin_label = if slot.pinned {
+            copy.shell_menu_unpin_tab
+        } else {
+            copy.shell_menu_pin_tab
+        };
         out.push(MenuContribution::new(
             SECTION_TAB_PRIMARY,
             50,
@@ -536,8 +551,10 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
 
         // 6. Split right / Split down / Move to nested workbench
         let can_split_tab = group.slots.len() > 1;
-        let mut split_right_item = MenuItem::action("Split right").with_id(ID_TAB_SPLIT_RIGHT);
-        let mut split_down_item = MenuItem::action("Split down").with_id(ID_TAB_SPLIT_DOWN);
+        let mut split_right_item =
+            MenuItem::action(copy.shell_menu_split_right).with_id(ID_TAB_SPLIT_RIGHT);
+        let mut split_down_item =
+            MenuItem::action(copy.shell_menu_split_down).with_id(ID_TAB_SPLIT_DOWN);
         if !can_split_tab {
             split_right_item = split_right_item.disabled();
             split_down_item = split_down_item.disabled();
@@ -553,14 +570,14 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
             split_down_item,
         ));
         let mut nested_item =
-            MenuItem::action("Move to nested workbench").with_id(ID_TAB_MOVE_NESTED);
+            MenuItem::action(copy.shell_menu_move_nested).with_id(ID_TAB_MOVE_NESTED);
         if !ctx.workspace.policy().allow_nested_workbench {
             nested_item = nested_item.disabled();
         }
         out.push(MenuContribution::new(SECTION_TAB_LAYOUT, 30, nested_item));
 
         // 7. Close tab / Close other tabs / Close tabs to right
-        let mut close_item = MenuItem::action("Close tab")
+        let mut close_item = MenuItem::action(copy.shell_menu_close_tab)
             .with_id(ID_TAB_CLOSE)
             .with_command_id(CommandId::new(builtin_commands::TAB_CLOSE))
             .with_shortcut("Ctrl+W");
@@ -570,7 +587,7 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
         out.push(MenuContribution::new(SECTION_TAB_CLOSE, 10, close_item));
 
         let mut close_others_item =
-            MenuItem::action("Close other tabs").with_id(ID_TAB_CLOSE_OTHERS);
+            MenuItem::action(copy.shell_menu_close_others).with_id(ID_TAB_CLOSE_OTHERS);
         if !has_other_closable {
             close_others_item = close_others_item.disabled();
         }
@@ -581,7 +598,7 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
         ));
 
         let mut close_right_item =
-            MenuItem::action("Close tabs to right").with_id(ID_TAB_CLOSE_RIGHT);
+            MenuItem::action(copy.shell_menu_close_right).with_id(ID_TAB_CLOSE_RIGHT);
         if !has_right_closable {
             close_right_item = close_right_item.disabled();
         }
@@ -613,39 +630,44 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for ColorGroupHeaderContributor {
         else {
             return;
         };
+        let copy = app_strings::AppDialogStrings::for_locale(global_locale());
 
         out.push(MenuContribution::new(
             SECTION_CG_PRIMARY,
             10,
-            MenuItem::action("Rename & recolor").with_id(ID_CG_RENAME_RECOLOR),
+            MenuItem::action(copy.shell_menu_cg_rename_recolor).with_id(ID_CG_RENAME_RECOLOR),
         ));
         out.push(MenuContribution::new(
             SECTION_CG_PRIMARY,
             20,
-            MenuItem::action("New tab in group").with_id(ID_CG_NEW_TAB),
+            MenuItem::action(copy.shell_menu_cg_new_tab).with_id(ID_CG_NEW_TAB),
         ));
         out.push(MenuContribution::new(
             SECTION_CG_PRIMARY,
             30,
-            MenuItem::action(if cg.collapsed { "Expand" } else { "Collapse" })
-                .with_id(ID_CG_TOGGLE_COLLAPSED),
+            MenuItem::action(if cg.collapsed {
+                copy.shell_menu_cg_expand
+            } else {
+                copy.shell_menu_cg_collapse
+            })
+            .with_id(ID_CG_TOGGLE_COLLAPSED),
         ));
 
         out.push(MenuContribution::new(
             SECTION_CG_ORGANIZE,
             10,
-            MenuItem::action("Ungroup").with_id(ID_CG_UNGROUP),
+            MenuItem::action(copy.shell_menu_cg_ungroup).with_id(ID_CG_UNGROUP),
         ));
         out.push(MenuContribution::new(
             SECTION_CG_ORGANIZE,
             20,
-            MenuItem::action("Move group to new window").with_id(ID_CG_MOVE_NEW_WINDOW),
+            MenuItem::action(copy.shell_menu_cg_move_new_window).with_id(ID_CG_MOVE_NEW_WINDOW),
         ));
 
         out.push(MenuContribution::new(
             SECTION_CG_DANGER,
             10,
-            MenuItem::action("Close all tabs in group")
+            MenuItem::action(copy.shell_menu_cg_close_all)
                 .with_id(ID_CG_CLOSE_ALL)
                 .danger(true),
         ));
@@ -663,10 +685,11 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabStripTargetContributor {
         if ctx.workspace.root().find_group(group_id).is_none() {
             return;
         }
+        let copy = app_strings::AppDialogStrings::for_locale(global_locale());
         out.push(MenuContribution::new(
             SECTION_STRIP_PRIMARY,
             10,
-            MenuItem::action("New tab").with_id(ID_STRIP_NEW_TAB),
+            MenuItem::action(copy.shell_menu_new_tab).with_id(ID_STRIP_NEW_TAB),
         ));
     }
 }
@@ -699,8 +722,9 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for SharedViewContributor {
             | ShellContextMenuTarget::TabAdd { .. }
             | ShellContextMenuTarget::TabAddDropdown { .. } => return,
         };
+        let copy = app_strings::AppDialogStrings::for_locale(global_locale());
 
-        let mut reopen_item = MenuItem::action("Reopen closed tab")
+        let mut reopen_item = MenuItem::action(copy.shell_menu_reopen_closed)
             .with_id(ID_REOPEN_CLOSED)
             .with_command_id(CommandId::new(builtin_commands::TAB_REOPEN_CLOSED))
             .with_shortcut("Ctrl+Shift+T");
@@ -709,7 +733,7 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for SharedViewContributor {
         }
         out.push(MenuContribution::new(reopen_section, 20, reopen_item));
 
-        let toggle_vertical_item = MenuItem::action("Toggle vertical tabs")
+        let toggle_vertical_item = MenuItem::action(copy.shell_menu_toggle_vertical_tabs)
             .with_id(ID_TOGGLE_VERTICAL_TABS)
             .with_command_id(CommandId::new(builtin_commands::TAB_TOGGLE_VERTICAL))
             .with_shortcut("Ctrl+Shift+,")
@@ -721,7 +745,7 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for SharedViewContributor {
         ));
 
         if ctx.is_vertical_tabs {
-            let pin_vertical_item = MenuItem::action("Pin vertical tabs")
+            let pin_vertical_item = MenuItem::action(copy.shell_menu_pin_vertical_tabs)
                 .with_id(ID_PIN_VERTICAL_TABS)
                 .checked(ctx.workspace.policy().vertical_strip_pinned);
             out.push(MenuContribution::new(view_section, 40, pin_vertical_item));
@@ -1528,5 +1552,51 @@ mod tests {
                 anchor_pos,
             })
         );
+    }
+
+    #[test]
+    fn context_menu_strings_cover_all_seven_locales_without_flattening_zh_tw() {
+        for locale in unbound_i18n::Locale::ALL {
+            let copy = app_strings::AppDialogStrings::for_locale(locale);
+            for label in [
+                copy.shell_menu_new_tab,
+                copy.shell_menu_new_group,
+                copy.shell_menu_remove_from_group,
+                copy.shell_menu_add_to_group,
+                copy.shell_menu_duplicate_tab,
+                copy.shell_menu_new_window,
+                copy.shell_menu_move_tab_to,
+                copy.shell_menu_pin_tab,
+                copy.shell_menu_unpin_tab,
+                copy.shell_menu_split_right,
+                copy.shell_menu_split_down,
+                copy.shell_menu_move_nested,
+                copy.shell_menu_close_tab,
+                copy.shell_menu_close_others,
+                copy.shell_menu_close_right,
+                copy.shell_menu_cg_rename_recolor,
+                copy.shell_menu_cg_new_tab,
+                copy.shell_menu_cg_expand,
+                copy.shell_menu_cg_collapse,
+                copy.shell_menu_cg_ungroup,
+                copy.shell_menu_cg_move_new_window,
+                copy.shell_menu_cg_close_all,
+                copy.shell_menu_reopen_closed,
+                copy.shell_menu_toggle_vertical_tabs,
+                copy.shell_menu_pin_vertical_tabs,
+            ] {
+                assert!(!label.trim().is_empty());
+            }
+            let group_label = copy.fmt_shell_menu_group_numbered(7);
+            let pane_label = copy.fmt_shell_menu_pane_numbered(2);
+            assert!(!group_label.trim().is_empty());
+            assert!(!pane_label.trim().is_empty());
+            assert!(group_label.contains('7'));
+            assert!(pane_label.contains('2'));
+        }
+        let zh_cn = app_strings::AppDialogStrings::for_locale(unbound_i18n::Locale::ZhCn);
+        let zh_tw = app_strings::AppDialogStrings::for_locale(unbound_i18n::Locale::ZhTw);
+        assert_ne!(zh_cn.shell_menu_new_tab, zh_tw.shell_menu_new_tab);
+        assert_ne!(zh_cn.shell_menu_close_tab, zh_tw.shell_menu_close_tab);
     }
 }

@@ -754,6 +754,7 @@ pub(crate) struct WindowCloseDialogCopy {
     pub remember_choice: &'static str,
 }
 
+#[allow(dead_code)]
 mod app_dialog_strings {
     include!(concat!(env!("OUT_DIR"), "/i18n_generated.rs"));
 }

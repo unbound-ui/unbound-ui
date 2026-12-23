@@ -1254,3 +1254,129 @@ fn welcome_standard_and_wizard_views_pass_headless_layout_invariants() {
         assert_headless_layout_invariants(&rt);
     }
 }
+
+#[test]
+fn t10_behavior_gaps_scroll_reset_collapse_persistence_and_wizard_guards() {
+    use super::WELCOME_WIZARD_FINISH_KEY;
+    use unbound_app::{
+        AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
+        ViewBuilder,
+    };
+    use unbound_input::{CommandId, TriggerPhase, builtin_commands};
+    use unbound_math::Vec2;
+
+    // 1. Gap #6: StepChanged / set_step resets content_scroll.id to step-specific key.
+    let mut wizard = sample_wizard_model();
+    let mut state = WelcomeViewState::from_model(&wizard);
+    let scroll_id_step_0 = state.content_scroll.id;
+    assert!(apply_welcome_event(
+        &mut wizard,
+        &mut state,
+        &WelcomeEvent::StepChanged(1)
+    ));
+    let scroll_id_step_1 = state.content_scroll.id;
+    assert_ne!(scroll_id_step_0, scroll_id_step_1);
+    assert!(state.set_step(0));
+    assert_eq!(state.content_scroll.id, scroll_id_step_0);
+
+    // 2. Gap #7: sync_from_model preserves user-collapsed/expanded choices on known sections,
+    //    while applying default_expanded only to newly added collapsible sections.
+    let mut model = sample_model();
+    let mut page_state = WelcomeViewState::from_model(&model);
+    assert!(page_state.is_section_expanded("setup"));
+    assert!(!page_state.is_section_expanded("tips"));
+    assert!(!page_state.toggle_section("setup")); // user collapses default-expanded section
+    assert!(page_state.toggle_section("tips")); // user expands default-collapsed section
+    model
+        .sections
+        .push(WelcomeSection::new("new_sec", "New section").with_collapsible(true, true));
+    page_state.sync_from_model(&model);
+    assert!(
+        !page_state.is_section_expanded("setup"),
+        "sync_from_model must preserve user-collapsed section"
+    );
+    assert!(
+        page_state.is_section_expanded("tips"),
+        "sync_from_model must preserve user-expanded section"
+    );
+    assert!(
+        page_state.is_section_expanded("new_sec"),
+        "sync_from_model must apply default_expanded to newly added collapsible section"
+    );
+
+    // 3. Gap #8: KIND_WIZARD_FINISH requires the last step.
+    let mut wiz_state = WelcomeViewState::from_model(&wizard);
+    assert_eq!(
+        WelcomeActionDecoder::decode(WELCOME_WIZARD_FINISH_KEY, &wizard, &wiz_state),
+        None
+    );
+    assert!(wiz_state.set_step(1));
+    assert_eq!(
+        WelcomeActionDecoder::decode(WELCOME_WIZARD_FINISH_KEY, &wizard, &wiz_state),
+        None
+    );
+    assert!(wiz_state.set_step(2));
+    assert_eq!(
+        WelcomeActionDecoder::decode(WELCOME_WIZARD_FINISH_KEY, &wizard, &wiz_state),
+        Some(WelcomeEvent::PrimaryActionTriggered(
+            "get_started".to_owned()
+        ))
+    );
+
+    // 4. Gap #8: Escape & NAV_CANCEL decode to WelcomeEvent::CloseRequested.
+    struct EscDecodeApp {
+        model: WelcomePageModel,
+        state: WelcomeViewState,
+        decoded: Vec<Option<WelcomeEvent>>,
+    }
+    impl Application for EscDecodeApp {
+        type State = (WelcomePageModel, WelcomeViewState);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (self.model.clone(), self.state.clone())
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            self.decoded.push(WelcomeActionDecoder::decode_app_event(
+                &event, ctx, &state.0, &state.1,
+            ));
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _: &Self::State, _: &mut ViewBuilder<'_>) {}
+    }
+
+    let mut rt = AppRuntime::new(
+        EscDecodeApp {
+            model: wizard,
+            state: wiz_state,
+            decoded: Vec::new(),
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    rt.dispatch(AppEvent::Key {
+        key: AppKey::Escape,
+        pressed: true,
+        modifiers: Modifiers::default(),
+    });
+    rt.dispatch(AppEvent::Key {
+        key: AppKey::Escape,
+        pressed: false,
+        modifiers: Modifiers::default(),
+    });
+    rt.dispatch(AppEvent::Command {
+        id: CommandId::new(builtin_commands::NAV_CANCEL),
+        target: None,
+        phase: TriggerPhase::Press,
+    });
+    let decoded = &rt.app().decoded;
+    assert_eq!(decoded.len(), 3);
+    assert_eq!(decoded[0], Some(WelcomeEvent::CloseRequested));
+    assert_eq!(decoded[1], None);
+    assert_eq!(decoded[2], Some(WelcomeEvent::CloseRequested));
+}

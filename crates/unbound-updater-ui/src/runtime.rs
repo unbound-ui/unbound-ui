@@ -3893,6 +3893,7 @@ impl UpdateSettingsBridge {
             }
             SettingsEvent::UpdatePauseRequested => {
                 let _ = self.runtime.pause_download();
+                self.runtime.sync_to_settings(view_state);
                 BridgeEventOutcome::Handled
             }
             SettingsEvent::UpdateResumeRequested => {
@@ -3900,8 +3901,14 @@ impl UpdateSettingsBridge {
                 self.runtime.sync_to_settings(view_state);
                 BridgeEventOutcome::Handled
             }
-            SettingsEvent::UpdateCancelRequested => {
+            SettingsEvent::UpdateCancelConfirmRequested => {
+                apply_event(store, view_state, event);
+                BridgeEventOutcome::Handled
+            }
+            SettingsEvent::UpdateCancelRequested | SettingsEvent::UpdateCancelConfirmed => {
+                apply_event(store, view_state, event);
                 let _ = self.runtime.cancel_active();
+                self.runtime.sync_to_settings(view_state);
                 BridgeEventOutcome::Handled
             }
             SettingsEvent::UpdateRestartNowRequested => match self.runtime.commit_and_restart() {
@@ -3957,11 +3964,11 @@ impl UpdateSettingsBridge {
                 BridgeEventOutcome::Handled
             }
 
-            // ── 网络模块：纯内存草稿归约 ──
+            // ── 网络模块：纯内存草稿归约（仅在显式保存时同步至 live SettingsStore）──
             SettingsEvent::NetworkProfileModeChanged(mode) => {
-                let loaded = self.runtime.set_network_profile_mode(*mode);
+                let mut loaded = self.runtime.set_network_profile_mode(*mode);
+                loaded.is_dirty = true;
                 view_state.network_draft = loaded;
-                store_sync_network_section(store, &view_state.network_draft);
                 BridgeEventOutcome::Handled
             }
             SettingsEvent::NetworkSettingsDraftChanged(_)

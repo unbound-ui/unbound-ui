@@ -72,7 +72,7 @@ pub(super) fn render_prompts_and_behavior_module(
                     ui.button_action(
                         SETTINGS_PROMPT_CLEAR_ALL_KEY,
                         clear_btn,
-                        SettingsEvent::PromptDecisionsCleared { prompt_ids },
+                        SettingsEvent::PromptClearAllRequested { prompt_ids },
                     );
                 });
             }

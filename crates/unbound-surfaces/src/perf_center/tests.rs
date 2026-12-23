@@ -40,40 +40,42 @@ fn empty_snapshot_produces_idle_summary_without_fake_zeros() {
 
 #[test]
 fn snapshot_consumption_computes_compliance_and_ledgers() {
-    let mut perf = PerformanceSnapshot::default();
-    perf.is_idle = false;
-    perf.fps = 60.0;
-    perf.frame_ms = 12.0;
-    perf.budget_ms = 16.67;
-    perf.cpu = CpuStageTiming {
-        tick_ms: 1.0,
-        view_ms: 3.0,
-        layout_ms: 2.0,
-        upload_ms: 1.5,
-        render_ms: 4.5,
+    let perf = PerformanceSnapshot {
+        is_idle: false,
+        fps: 60.0,
+        frame_ms: 12.0,
+        budget_ms: 16.67,
+        cpu: CpuStageTiming {
+            tick_ms: 1.0,
+            view_ms: 3.0,
+            layout_ms: 2.0,
+            upload_ms: 1.5,
+            render_ms: 4.5,
+        },
+        history: vec![
+            PerformanceFrameSample {
+                work_ms: 10.0,
+                is_idle_wake: false,
+                ..Default::default()
+            },
+            PerformanceFrameSample {
+                work_ms: 12.0,
+                is_idle_wake: false,
+                ..Default::default()
+            },
+            PerformanceFrameSample {
+                work_ms: 20.0,
+                is_idle_wake: false,
+                ..Default::default()
+            },
+            PerformanceFrameSample {
+                work_ms: 300.0,
+                is_idle_wake: true,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
     };
-    perf.history = vec![
-        PerformanceFrameSample {
-            work_ms: 10.0,
-            is_idle_wake: false,
-            ..Default::default()
-        },
-        PerformanceFrameSample {
-            work_ms: 12.0,
-            is_idle_wake: false,
-            ..Default::default()
-        },
-        PerformanceFrameSample {
-            work_ms: 20.0,
-            is_idle_wake: false,
-            ..Default::default()
-        },
-        PerformanceFrameSample {
-            work_ms: 300.0,
-            is_idle_wake: true,
-            ..Default::default()
-        },
-    ];
 
     let ram = RamLedger {
         process_availability: MetricAvailability::Available,
@@ -113,16 +115,18 @@ fn snapshot_consumption_computes_compliance_and_ledgers() {
 
 #[test]
 fn high_load_snapshot_escalates_to_critical_and_tracks_incidents() {
-    let mut perf = PerformanceSnapshot::default();
-    perf.is_idle = false;
-    perf.fps = 24.0;
-    perf.frame_ms = 32.0;
-    perf.budget_ms = 16.0;
-    perf.history = vec![PerformanceFrameSample {
-        work_ms: 32.0,
-        is_idle_wake: false,
+    let perf = PerformanceSnapshot {
+        is_idle: false,
+        fps: 24.0,
+        frame_ms: 32.0,
+        budget_ms: 16.0,
+        history: vec![PerformanceFrameSample {
+            work_ms: 32.0,
+            is_idle_wake: false,
+            ..Default::default()
+        }],
         ..Default::default()
-    }];
+    };
 
     let spikes = vec![DroppedFrameSpike {
         frame_index: 42,
@@ -154,17 +158,13 @@ fn high_load_snapshot_escalates_to_critical_and_tracks_incidents() {
 
 #[test]
 fn extension_slots_hold_host_kpis_and_cards_without_business_coupling() {
-    let kpis = vec![
-        PerfExtensionKpi::new("custom.queue", "Queue Depth", "4")
-            .with_detail("active jobs")
-            .with_severity(PerfSeverityKey::Info),
-    ];
-    let cards = vec![
-        PerfExtensionCard::new("custom.cache", "Host Cache")
-            .with_summary("Read-only diagnostic summary")
-            .with_severity(PerfSeverityKey::Good)
-            .with_row(PerfExtensionMetricRow::new("Hit Rate", "98.2%")),
-    ];
+    let kpis = [PerfExtensionKpi::new("custom.queue", "Queue Depth", "4")
+        .with_detail("active jobs")
+        .with_severity(PerfSeverityKey::Info)];
+    let cards = [PerfExtensionCard::new("custom.cache", "Host Cache")
+        .with_summary("Read-only diagnostic summary")
+        .with_severity(PerfSeverityKey::Good)
+        .with_row(PerfExtensionMetricRow::new("Hit Rate", "98.2%"))];
 
     assert_eq!(kpis[0].id, "custom.queue");
     assert_eq!(kpis[0].detail.as_deref(), Some("active jobs"));
@@ -270,5 +270,88 @@ fn perf_center_i18n_keys_are_populated_across_all_seven_locales() {
         assert!(!s.perf_center_experiments_note.trim().is_empty());
         assert!(!s.perf_center_checkup_action.trim().is_empty());
         assert!(!s.perf_center_incidents_clear.trim().is_empty());
+        assert!(!s.perf_center_title.trim().is_empty());
+        assert!(!s.perf_center_landmark_label.trim().is_empty());
+        assert!(!s.perf_center_checkup_running.trim().is_empty());
+        assert!(!s.perf_center_checkup_completed.trim().is_empty());
+        assert!(!s.perf_center_incidents_show_all.trim().is_empty());
+        assert!(!s.perf_center_incidents_show_less.trim().is_empty());
+        assert!(!s.perf_center_incidents_filter_all.trim().is_empty());
+        assert!(!s.perf_center_incidents_filter_severe.trim().is_empty());
+        assert!(!s.perf_center_experiments_modified.trim().is_empty());
     }
+}
+
+#[test]
+fn modified_flags_and_checkup_in_progress_and_incident_controls_work() {
+    let mut state = PerformanceCenterViewState::new().with_experiment_flags(vec![
+        PerfExperimentFlag::new("exp.alpha", "Alpha", false),
+        PerfExperimentFlag::new("exp.beta", "Beta", true),
+    ]);
+
+    assert!(!state.has_modified_experiment_flags());
+    assert_eq!(state.modified_experiment_flag_count(), 0);
+    assert!(!state.checkup_in_progress);
+
+    // 稳定 flag_id 哈希键与下标无关。
+    let key_beta = PerformanceCenterActionDecoder::experiment_flag_id_key("exp.beta");
+    let decoded_beta = PerformanceCenterActionDecoder::decode_key(key_beta, &state);
+    assert_eq!(
+        decoded_beta,
+        Some(PerformanceCenterEvent::ToggleExperimentFlag(
+            "exp.beta".to_owned()
+        ))
+    );
+    assert!(apply_performance_center_event(
+        &mut state,
+        &decoded_beta.unwrap()
+    ));
+    assert!(state.has_modified_experiment_flags());
+    assert_eq!(state.modified_experiment_flag_count(), 1);
+
+    // 体检请求置位 checkup_in_progress。
+    assert!(apply_performance_center_event(
+        &mut state,
+        &PerformanceCenterEvent::TriggerCheckup
+    ));
+    assert!(state.checkup_in_progress);
+    assert_eq!(state.checkup_request_count, 1);
+
+    // 卡顿列表展开/收起与严重度筛选键。
+    let toggle_ev =
+        PerformanceCenterActionDecoder::decode_key(PERF_CENTER_TOGGLE_INCIDENTS_KEY, &state);
+    assert_eq!(
+        toggle_ev,
+        Some(PerformanceCenterEvent::ToggleIncidentsExpanded)
+    );
+    assert!(apply_performance_center_event(
+        &mut state,
+        &toggle_ev.unwrap()
+    ));
+    assert!(state.incidents_expanded);
+
+    let severe_ev =
+        PerformanceCenterActionDecoder::decode_key(PERF_CENTER_INCIDENTS_FILTER_SEVERE_KEY, &state);
+    assert_eq!(
+        severe_ev,
+        Some(PerformanceCenterEvent::SetSevereIncidentsOnly(true))
+    );
+    assert!(apply_performance_center_event(
+        &mut state,
+        &severe_ev.unwrap()
+    ));
+    assert!(state.severe_incidents_only);
+    assert!(!apply_performance_center_event(
+        &mut state,
+        &PerformanceCenterEvent::SetSevereIncidentsOnly(true)
+    ));
+
+    let all_ev =
+        PerformanceCenterActionDecoder::decode_key(PERF_CENTER_INCIDENTS_FILTER_ALL_KEY, &state);
+    assert_eq!(
+        all_ev,
+        Some(PerformanceCenterEvent::SetSevereIncidentsOnly(false))
+    );
+    assert!(apply_performance_center_event(&mut state, &all_ev.unwrap()));
+    assert!(!state.severe_incidents_only);
 }

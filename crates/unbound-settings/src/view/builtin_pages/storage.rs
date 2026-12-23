@@ -76,7 +76,7 @@ pub(super) fn render_reset_cleanup_section(
                     ui.button_action(
                         mix_key(reset_key, 0x202),
                         ButtonDesc::label(strings.storage_reset_soft_btn)
-                            .variant(ButtonVariant::Subtle)
+                            .variant(ButtonVariant::Secondary)
                             .size(ButtonSize::Sm),
                         SettingsEvent::ResetPresetRequested(ResetPreset::SoftReset),
                     );
@@ -93,7 +93,7 @@ pub(super) fn render_reset_cleanup_section(
                     ui.button_action(
                         mix_key(reset_key, 0x203),
                         ButtonDesc::label(strings.storage_reset_hard_btn)
-                            .variant(ButtonVariant::Subtle)
+                            .variant(ButtonVariant::Danger)
                             .size(ButtonSize::Sm),
                         SettingsEvent::ResetPresetRequested(ResetPreset::HardReset),
                     );
@@ -224,11 +224,7 @@ pub(super) fn render_storage_module(
     page.card_group(mix_key(mod_key, 0x10), |group| {
         // 1. 通用缓存目录
         let base_cache = st.clone();
-        let cache_dir_draft = if view_state.storage_cache_dir_input.trim().is_empty() {
-            st.cache_dir.clone()
-        } else {
-            view_state.storage_cache_dir_input.clone()
-        };
+        let cache_dir_draft = view_state.storage_cache_dir_input.trim().to_owned();
         let cache_subtitle = if st.cache_dir.trim().is_empty() {
             strings.storage_cache_dir_desc_default.to_owned()
         } else {
@@ -317,11 +313,7 @@ pub(super) fn render_storage_module(
 
     // 4. 数据根模式切换与迁移冲突决策弹窗骨架
     page.card_group(mix_key(mod_key, 0x20), |group| {
-        let custom_root_draft = if view_state.storage_custom_root_input.trim().is_empty() {
-            st.custom_data_root.clone()
-        } else {
-            view_state.storage_custom_root_input.clone()
-        };
+        let custom_root_draft = view_state.storage_custom_root_input.trim().to_owned();
         let current_mode = st.data_root_mode;
         group.card_highlighted(
             mix_key(mod_key, 0x104),
@@ -384,7 +376,7 @@ pub(super) fn render_storage_module(
                         SettingsEvent::StorageDataRootSwitchRequested {
                             mode: DataRootMode::Custom,
                             custom_path: path_for_btn,
-                            existing_entries: 1,
+                            existing_entries: 0,
                         },
                     );
                 });
@@ -409,4 +401,27 @@ pub(super) fn render_storage_module(
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Storage),
         store,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::event::probe_existing_entries;
+
+    #[test]
+    fn probe_existing_entries_handles_empty_missing_and_non_empty_dirs() {
+        assert_eq!(probe_existing_entries(""), 0);
+        assert_eq!(probe_existing_entries("   "), 0);
+        assert_eq!(
+            probe_existing_entries("/nonexistent/unbound-ui-probe-missing-dir"),
+            0
+        );
+        let dir =
+            std::env::temp_dir().join(format!("unbound_storage_probe_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        assert_eq!(probe_existing_entries(&dir.to_string_lossy()), 0);
+        std::fs::write(dir.join("entry.txt"), b"ok").expect("write temp entry");
+        assert_eq!(probe_existing_entries(&dir.to_string_lossy()), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

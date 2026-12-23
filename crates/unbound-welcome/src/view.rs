@@ -15,12 +15,13 @@ use unbound_app::settings::{ContentSection, SectionStack};
 use unbound_app::{ViewBuilder, mix_key};
 use unbound_icons::FluentIcon;
 use unbound_input::ScopeId;
-use unbound_math::Rect;
+use unbound_math::{Rect, Vec2};
 use unbound_text::TextStyle;
 use unbound_theme::{CornerRole, Token, typography};
 use unbound_widgets::{
-    BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, CheckboxDesc, PaginationDesc,
-    PaginationStyle, ShellIconDesc, SwitchDesc,
+    BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, CheckboxDesc, ControlState,
+    FocusContract, PaginationDesc, PaginationStyle, ShellIconDesc, SwitchDesc, TextCtx, UiWidget,
+    WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
 };
 use unbound_world::NodeId;
 
@@ -60,7 +61,7 @@ pub fn resolve_welcome_columns(viewport_width: f32, breakpoint: f32) -> usize {
 pub struct WelcomeViewConfig {
     /// 当前界面显示语言。
     pub locale: Locale,
-    /// 可选自定义双语词条表覆盖（`None` 时按 `locale` 取内置默认文案）。
+    /// 可选自定义多语种词条表覆盖（`None` 时按 `locale` 取内置 7 语种默认文案）。
     pub strings_override: Option<WelcomeStrings>,
     /// 可选覆盖内容区最大宽度（`None` 时按布局模式采用默认限宽）。
     pub max_content_width: Option<f32>,
@@ -180,6 +181,66 @@ const fn badge_variant(tone: WelcomeBadgeTone) -> BadgeVariant {
     }
 }
 
+/// 透传 `ControlState.disabled` 并拦截禁用态输入事件的轻量控件包装器（对齐 `settings_archetypes::HeroPrimaryButtonWidget` 模式）。
+#[derive(Clone, Debug)]
+struct DisableableWidget<W> {
+    inner: W,
+    disabled: bool,
+}
+
+impl<W> DisableableWidget<W> {
+    const fn new(inner: W, disabled: bool) -> Self {
+        Self { inner, disabled }
+    }
+}
+
+impl<W: UiWidget> UiWidget for DisableableWidget<W> {
+    type State = W::State;
+
+    const FOCUS_CONTRACT: FocusContract = W::FOCUS_CONTRACT;
+
+    fn initial_state(&self) -> Self::State {
+        self.inner.initial_state()
+    }
+
+    fn sync_state(&self, state: &mut Self::State) {
+        self.inner.sync_state(state);
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        self.inner.intrinsic_size(text_ctx)
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        if self.disabled {
+            return WidgetReduceOutcome::ignored();
+        }
+        self.inner.reduce(state, rect, event, ctx)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let effective = ControlState {
+            disabled: control.disabled || self.disabled,
+            ..control
+        };
+        self.inner
+            .emit_laid_out(node, rect, effective, state, text_ctx)
+    }
+}
+
 /// 渲染完整的 Win11 Fluent 2 声明式开始页视图。
 ///
 /// 布局自动根据 `view_state.layout_mode` 与 `view.viewport_rect()` 适配：
@@ -294,36 +355,77 @@ pub fn render_welcome_view(
                         center.container(content_key, surface_desc, |col| {
                             if let Some((step_idx, _)) = wizard_step_info {
                                 let step = &model.steps[step_idx];
-                                // 仅在 Step 1（current_step == 0）渲染顶部品牌 Hero，Step 2..N 直接以步骤标题开篇。
-                                if step_idx == 0 {
-                                    render_hero(col, key, model, &strings, is_narrow, hooks);
+                                let render_step_body =
+                                    |body: &mut ViewBuilder<'_>,
+                                     hooks: &mut dyn WelcomeRenderHooks| {
+                                        // 仅在 Step 1（current_step == 0）渲染顶部品牌 Hero，Step 2..N 直接以步骤标题开篇。
+                                        if step_idx == 0 {
+                                            render_hero(body, key, model, &strings, is_narrow, hooks);
+                                        }
+                                        render_wizard_step_header(body, key, step_idx, step, is_narrow);
+                                        render_wizard_highlights(body, key, step_idx, &step.highlights);
+                                        render_sections_slice(
+                                            body,
+                                            key,
+                                            &step.sections,
+                                            Some(step.title.as_str()),
+                                            view_state,
+                                            &strings,
+                                            1,
+                                            section_density,
+                                            hooks,
+                                        );
+                                        let qa_columns = if is_narrow { 1 } else { 2 };
+                                        render_quick_actions_slice(
+                                            body,
+                                            key,
+                                            step.quick_actions_title
+                                                .as_deref()
+                                                .or(model.quick_actions_title.as_deref()),
+                                            &step.quick_actions,
+                                            &strings,
+                                            qa_columns,
+                                            section_density,
+                                        );
+                                        render_wizard_step_note(body, key, step_idx, step);
+                                    };
+
+                                if is_narrow {
+                                    render_step_body(col, hooks);
+                                } else {
+                                    let mut split_desc = RawNodeDesc::container()
+                                        .row()
+                                        .width(Dim::percent(100.0))
+                                        .align(Align::FlexStart)
+                                        .gap(20.0);
+                                    split_desc.flex_shrink = 0.0;
+                                    split_desc.min_width = Dim::px(0.0);
+                                    col.container(
+                                        mix_key(key, 0x5745_6000),
+                                        split_desc,
+                                        |split| {
+                                            render_wizard_step_rail(
+                                                split,
+                                                key,
+                                                &model.steps,
+                                                step_idx,
+                                            );
+                                            let mut main_desc = RawNodeDesc::container()
+                                                .column()
+                                                .gap(section_density.section_gap());
+                                            main_desc.flex_grow = 1.0;
+                                            main_desc.flex_basis = Dim::px(0.0);
+                                            main_desc.min_width = Dim::px(0.0);
+                                            split.container(
+                                                mix_key(key, 0x5745_6002),
+                                                main_desc,
+                                                |main| {
+                                                    render_step_body(main, hooks);
+                                                },
+                                            );
+                                        },
+                                    );
                                 }
-                                render_wizard_step_header(col, key, step_idx, step, is_narrow);
-                                render_wizard_highlights(col, key, step_idx, &step.highlights);
-                                render_sections_slice(
-                                    col,
-                                    key,
-                                    &step.sections,
-                                    Some(step.title.as_str()),
-                                    view_state,
-                                    &strings,
-                                    1,
-                                    section_density,
-                                    hooks,
-                                );
-                                let qa_columns = if is_narrow { 1 } else { 2 };
-                                render_quick_actions_slice(
-                                    col,
-                                    key,
-                                    step.quick_actions_title
-                                        .as_deref()
-                                        .or(model.quick_actions_title.as_deref()),
-                                    &step.quick_actions,
-                                    &strings,
-                                    qa_columns,
-                                    section_density,
-                                );
-                                render_wizard_step_note(col, key, step_idx, step);
                             } else {
                                 render_hero(col, key, model, &strings, is_narrow, hooks);
                                 render_sections_slice(
@@ -706,7 +808,7 @@ fn render_card(
                         .with_size(ButtonSize::Sm)
                         .with_accessible_name(card.title.clone());
                     trailing.unscoped(|ui| {
-                        ui.button(action_key, desc);
+                        ui.add(action_key, DisableableWidget::new(desc, card.disabled));
                     });
                 }
                 WelcomeCardInteraction::Toggle { enabled } => {
@@ -717,7 +819,7 @@ fn render_card(
                         .with_on(*enabled)
                         .with_state_labels(strings.toggle_on.as_ref(), strings.toggle_off.as_ref());
                     trailing.unscoped(|ui| {
-                        ui.switch(toggle_key, desc);
+                        ui.add(toggle_key, DisableableWidget::new(desc, card.disabled));
                     });
                 }
                 WelcomeCardInteraction::CustomSlot(slot_id) => {
@@ -843,6 +945,46 @@ fn render_quick_action_tile(
                 }
             });
         });
+    });
+}
+
+/// 渲染 Variant B 分栏工作台左侧步骤导轨（宽屏显示，每项绑定 `WelcomeActionDecoder::step_key`）。
+fn render_wizard_step_rail(
+    split: &mut ViewBuilder<'_>,
+    root_key: u64,
+    steps: &[WelcomeStep],
+    active_step: usize,
+) {
+    let rail_key = mix_key(root_key, 0x5745_6001);
+    let mut rail_desc = RawNodeDesc::container()
+        .column()
+        .width(Dim::px(188.0))
+        .padding(Edges::all(10.0))
+        .gap(4.0)
+        .radius(CornerRole::Card.base_radius())
+        .fill_token(u32::from(Token::CARD_BG.raw()))
+        .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
+    rail_desc.flex_shrink = 0.0;
+    rail_desc.min_width = Dim::px(188.0);
+
+    split.container(rail_key, rail_desc, |rail| {
+        for (idx, step) in steps.iter().enumerate() {
+            let is_active = idx == active_step;
+            let label = format!("{}. {}", idx + 1, step.title);
+            let variant = if is_active {
+                ButtonVariant::Secondary
+            } else {
+                ButtonVariant::Subtle
+            };
+            let btn = ButtonDesc::new(Rect::ZERO, label)
+                .with_variant(variant)
+                .with_size(ButtonSize::Sm)
+                .left_align()
+                .with_accessible_name(step.title.clone());
+            rail.unscoped(|ui| {
+                ui.button(WelcomeActionDecoder::step_key(idx), btn);
+            });
+        }
     });
 }
 

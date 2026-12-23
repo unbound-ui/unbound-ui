@@ -20,6 +20,13 @@ use unbound_gpu::data::{
 use unbound_math::{Vec2, f16};
 use unbound_theme::Token;
 
+use crate::i18n::global_locale;
+
+#[allow(dead_code)]
+mod app_strings {
+    include!(concat!(env!("OUT_DIR"), "/i18n_generated.rs"));
+}
+
 type WakerFn = Arc<dyn Fn() + Send + Sync>;
 
 /// 跨线程事件循环唤醒句柄，用于从后台初始化线程唤醒窗口推进启动画面或重绘。
@@ -71,7 +78,7 @@ pub enum SplashBackground {
 /// 单窗口同宿启动画面配置。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SplashConfig {
-    /// 是否启用框架默认启动画面（默认开启 `true`）。
+    /// 是否启用框架默认启动画面（ADR-0070：默认关闭 `false`，需 opt-in 显式调用 [`SplashConfig::enabled`] 开启）。
     pub enabled: bool,
     /// 默认居中应用图标的逻辑像素边长（默认 `128.0`）。
     pub icon_size: f32,
@@ -292,6 +299,16 @@ impl SplashController {
         self.timed_out
     }
 
+    /// 当启动画面因最大超时兜底退出时，返回当前语种的可读提示文案；否则返回 `None`。
+    #[must_use]
+    pub fn timeout_message(&self) -> Option<&'static str> {
+        if self.timed_out {
+            Some(app_strings::AppDialogStrings::for_locale(global_locale()).splash_timeout_hint)
+        } else {
+            None
+        }
+    }
+
     /// 计算当前时刻的启动画面不透明度（`0.0..=1.0`）。
     #[must_use]
     pub fn opacity(&self, now: Instant) -> f32 {
@@ -343,6 +360,13 @@ impl SplashController {
                     let just_timed_out = timed_out_now && !ready && !self.timed_out;
                     if just_timed_out {
                         self.timed_out = true;
+                        if self.config.subtitle.is_none() {
+                            self.config.subtitle = Some(
+                                app_strings::AppDialogStrings::for_locale(global_locale())
+                                    .splash_timeout_hint
+                                    .to_owned(),
+                            );
+                        }
                     }
                     if self
                         .motion_policy
@@ -854,5 +878,26 @@ mod tests {
                 assert!(p.size[1].is_finite() && p.size[1] >= 0.0);
             }
         }
+    }
+
+    #[test]
+    fn splash_timeout_populates_readable_timeout_message() {
+        let start = Instant::now();
+        let mut cfg = SplashConfig::enabled();
+        cfg.min_duration = Duration::from_millis(50);
+        cfg.max_timeout = Duration::from_millis(200);
+        cfg.fade_duration = Duration::from_millis(50);
+        let mut ctrl = SplashController::new(cfg, start, MotionPolicy::new(false, 1.0));
+        assert!(ctrl.timeout_message().is_none());
+        assert!(ctrl.config().subtitle.is_none());
+
+        let tick = ctrl.tick(start + Duration::from_millis(250), false, false);
+        assert!(tick.just_timed_out);
+        assert!(ctrl.timed_out());
+        let msg = ctrl
+            .timeout_message()
+            .expect("timeout message must be present after max_timeout");
+        assert!(!msg.trim().is_empty());
+        assert_eq!(ctrl.config().subtitle.as_deref(), Some(msg));
     }
 }

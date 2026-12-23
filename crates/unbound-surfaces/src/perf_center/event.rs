@@ -13,13 +13,25 @@ const KIND_TOGGLE_EXPERIMENT_FLAG: u16 = 0x0002;
 const KIND_RESET_EXPERIMENT_FLAGS: u16 = 0x0003;
 const KIND_TRIGGER_CHECKUP: u16 = 0x0004;
 const KIND_CLEAR_INCIDENTS: u16 = 0x0005;
+const KIND_TOGGLE_INCIDENTS_EXPANDED: u16 = 0x0006;
+const KIND_SET_INCIDENTS_FILTER: u16 = 0x0007;
+const KIND_TOGGLE_EXPERIMENT_FLAG_ID: u16 = 0x0008;
 
 /// 「重置实验开关」按钮确定性动作键。
 pub const PERF_CENTER_RESET_FLAGS_KEY: u64 = encode_action_key(KIND_RESET_EXPERIMENT_FLAGS, 0);
 /// 「运行体检」按钮确定性动作键。
 pub const PERF_CENTER_TRIGGER_CHECKUP_KEY: u64 = encode_action_key(KIND_TRIGGER_CHECKUP, 0);
-/// 「清空卡顿记录」按钮确定性动作键。
+/// 「清空卡顿记录」按钮确定性动作键（建议宿主在破坏性清空前二次确认，BG-PC-01）。
 pub const PERF_CENTER_CLEAR_INCIDENTS_KEY: u64 = encode_action_key(KIND_CLEAR_INCIDENTS, 0);
+/// 「展开/收起全部卡顿记录」按钮确定性动作键（BG-PC-03）。
+pub const PERF_CENTER_TOGGLE_INCIDENTS_KEY: u64 =
+    encode_action_key(KIND_TOGGLE_INCIDENTS_EXPANDED, 0);
+/// 卡顿筛选「全部」按钮确定性动作键（BG-PC-04）。
+pub const PERF_CENTER_INCIDENTS_FILTER_ALL_KEY: u64 =
+    encode_action_key(KIND_SET_INCIDENTS_FILTER, 0);
+/// 卡顿筛选「严重」按钮确定性动作键（BG-PC-04）。
+pub const PERF_CENTER_INCIDENTS_FILTER_SEVERE_KEY: u64 =
+    encode_action_key(KIND_SET_INCIDENTS_FILTER, 1);
 /// 分区切换分段控件容器节点键。
 pub const PERF_CENTER_SECTION_SWITCHER_KEY: u64 = encode_action_key(KIND_SELECT_SECTION, 0xFFFF);
 
@@ -27,6 +39,20 @@ pub const PERF_CENTER_SECTION_SWITCHER_KEY: u64 = encode_action_key(KIND_SELECT_
 #[must_use]
 pub const fn encode_action_key(kind: u16, payload: u32) -> u64 {
     ACTION_TAG | ((kind as u64) << 32) | (payload as u64)
+}
+
+/// 将实验开关稳定 ID 哈希为 32 位负载（FNV-1a 32 位，避免下标重排导致错位，BG-PC-06）。
+#[must_use]
+pub const fn perf_flag_id_payload(flag_id: &str) -> u32 {
+    let bytes = flag_id.as_bytes();
+    let mut hash: u32 = 0x811C_9DC5;
+    let mut i = 0;
+    while i < bytes.len() {
+        hash ^= bytes[i] as u32;
+        hash = hash.wrapping_mul(0x0100_0193);
+        i += 1;
+    }
+    hash
 }
 
 /// 解码由 [`encode_action_key`] 生成的动作键；魔数不匹配则返回 `None`。
@@ -53,6 +79,10 @@ pub enum PerformanceCenterEvent {
     TriggerCheckup,
     /// 请求宿主清空当前卡顿/尖峰记录。
     ClearIncidents,
+    /// 切换卡顿/尖峰列表展开/收起态（BG-PC-03）。
+    ToggleIncidentsExpanded,
+    /// 设置卡顿/尖峰筛选模式（`true` 表示仅严重条目，BG-PC-04）。
+    SetSevereIncidentsOnly(bool),
 }
 
 /// 性能诊断中心确定性动作键编解码器。
@@ -66,10 +96,19 @@ impl PerformanceCenterActionDecoder {
         encode_action_key(KIND_SELECT_SECTION, section.index() as u32)
     }
 
-    /// 生成切换第 `flag_index` 个纯内存实验开关的确定性动作键。
+    /// 生成切换第 `flag_index` 个纯内存实验开关的确定性动作键（保留向后兼容）。
     #[must_use]
     pub const fn experiment_flag_key(flag_index: usize) -> u64 {
         encode_action_key(KIND_TOGGLE_EXPERIMENT_FLAG, flag_index as u32)
+    }
+
+    /// 生成基于稳定 `flag_id` 哈希的实验开关确定性动作键（BG-PC-06）。
+    #[must_use]
+    pub const fn experiment_flag_id_key(flag_id: &str) -> u64 {
+        encode_action_key(
+            KIND_TOGGLE_EXPERIMENT_FLAG_ID,
+            perf_flag_id_payload(flag_id),
+        )
     }
 
     /// 将命中的节点动作键解码为强类型 [`PerformanceCenterEvent`]。
@@ -86,9 +125,20 @@ impl PerformanceCenterActionDecoder {
                 .experiment_flags
                 .get(payload as usize)
                 .map(|flag| PerformanceCenterEvent::ToggleExperimentFlag(flag.id.clone())),
+            KIND_TOGGLE_EXPERIMENT_FLAG_ID => state
+                .experiment_flags
+                .iter()
+                .find(|flag| perf_flag_id_payload(&flag.id) == payload)
+                .map(|flag| PerformanceCenterEvent::ToggleExperimentFlag(flag.id.clone())),
             KIND_RESET_EXPERIMENT_FLAGS => Some(PerformanceCenterEvent::ResetExperimentFlags),
             KIND_TRIGGER_CHECKUP => Some(PerformanceCenterEvent::TriggerCheckup),
             KIND_CLEAR_INCIDENTS => Some(PerformanceCenterEvent::ClearIncidents),
+            KIND_TOGGLE_INCIDENTS_EXPANDED => Some(PerformanceCenterEvent::ToggleIncidentsExpanded),
+            KIND_SET_INCIDENTS_FILTER => match payload {
+                0 => Some(PerformanceCenterEvent::SetSevereIncidentsOnly(false)),
+                1 => Some(PerformanceCenterEvent::SetSevereIncidentsOnly(true)),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -116,11 +166,24 @@ pub fn apply_performance_center_event(
         PerformanceCenterEvent::ResetExperimentFlags => state.reset_experiment_flags() > 0,
         PerformanceCenterEvent::TriggerCheckup => {
             state.checkup_request_count = state.checkup_request_count.saturating_add(1);
+            state.checkup_in_progress = true;
             true
         }
         PerformanceCenterEvent::ClearIncidents => {
             state.clear_incidents_count = state.clear_incidents_count.saturating_add(1);
             true
+        }
+        PerformanceCenterEvent::ToggleIncidentsExpanded => {
+            state.incidents_expanded = !state.incidents_expanded;
+            true
+        }
+        PerformanceCenterEvent::SetSevereIncidentsOnly(only) => {
+            if state.severe_incidents_only == *only {
+                false
+            } else {
+                state.severe_incidents_only = *only;
+                true
+            }
         }
     }
 }

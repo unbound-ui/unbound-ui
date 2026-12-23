@@ -120,6 +120,24 @@ pub(crate) const KIND_DECLARATIVE_ACTION: u16 = 0x00D6;
 pub(crate) const KIND_PAGE_FOOTER_ACTION: u16 = 0x00E0;
 pub(crate) const KIND_SOFT_RESTART: u16 = 0x00E1;
 pub(crate) const KIND_MODAL_ACTION: u16 = 0x00E2;
+/// 删除单条最近使用强调色（payload 为列表索引）。
+pub(crate) const KIND_ACCENT_RECENT_REMOVE: u16 = 0x001A;
+/// 清空全部最近使用强调色。
+pub(crate) const KIND_ACCENT_RECENT_CLEAR: u16 = 0x001B;
+/// 删除单条最近使用背景图片（payload 为列表索引）。
+pub(crate) const KIND_BG_RECENT_PICTURE_REMOVE: u16 = 0x003A;
+/// 清空全部最近使用背景图片。
+pub(crate) const KIND_BG_RECENT_PICTURE_CLEAR: u16 = 0x003B;
+/// 幻灯片模式预览下一张。
+pub(crate) const KIND_BG_SLIDESHOW_NEXT: u16 = 0x003C;
+/// 清除全局搜索框查询（空结果态 CTA）。
+pub(crate) const KIND_SEARCH_CLEAR: u16 = 0x003D;
+/// 快捷键单条键位解绑。
+pub(crate) const KIND_SHORTCUT_UNBIND_ONE: u16 = 0x00F0;
+/// 快捷键单命令恢复默认。
+pub(crate) const KIND_SHORTCUT_RESET_ONE: u16 = 0x00F1;
+/// 打开快捷键 JSON 导入弹窗。
+pub(crate) const KIND_SHORTCUT_IMPORT_OPEN: u16 = 0x00F2;
 
 /// 全局搜索输入框确定性节点键。
 pub const SETTINGS_SEARCH_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 1);
@@ -1235,6 +1253,97 @@ pub const SETTINGS_MCP_PORT_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD,
 pub const SETTINGS_MCP_ALLOWED_HOSTS_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 35);
 /// MCP Allowed Origins 输入框确定性节点键。
 pub const SETTINGS_MCP_ALLOWED_ORIGINS_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 36);
+/// 快捷键 JSON 导入文本输入框确定性节点键（G1 BG-02）。
+pub const SETTINGS_SHORTCUTS_IMPORT_JSON_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 37);
+
+/// 未知字段告警弹窗「取消 / 仅本次关闭（不写入永久抑制）」按钮键（G2 BG-04）。
+pub const SETTINGS_UNKNOWN_FIELDS_DISMISS_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 29);
+
+/// 全局全部重置独立二次确认弹窗根键（G2 BG-08）。
+pub const SETTINGS_RESET_ALL_DIALOG_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 30);
+/// 全局全部重置独立二次确认弹窗确认按钮键（G2 BG-08）。
+pub const SETTINGS_RESET_ALL_OK_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 31);
+/// 全局全部重置独立二次确认弹窗取消按钮键（G2 BG-08）。
+pub const SETTINGS_RESET_ALL_CANCEL_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 32);
+
+/// MCP 管理员高危权限二次确认弹窗根键（G2 BG-03）。
+pub const SETTINGS_MCP_ADMIN_DIALOG_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 33);
+/// MCP 管理员高危权限二次确认弹窗确认按钮键（G2 BG-03）。
+pub const SETTINGS_MCP_ADMIN_OK_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 34);
+/// MCP 管理员高危权限二次确认弹窗取消按钮键（G2 BG-03）。
+pub const SETTINGS_MCP_ADMIN_CANCEL_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 35);
+
+/// 已记忆弹窗决策「全部清除」破坏性二次确认弹窗根键（G2 BG-05）。
+pub const SETTINGS_PROMPT_CLEAR_CONFIRM_DIALOG_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 36);
+/// 已记忆弹窗决策「全部清除」破坏性二次确认弹窗确认按钮键（G2 BG-05）。
+pub const SETTINGS_PROMPT_CLEAR_CONFIRM_OK_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 37);
+/// 已记忆弹窗决策「全部清除」破坏性二次确认弹窗取消按钮键（G2 BG-05）。
+pub const SETTINGS_PROMPT_CLEAR_CONFIRM_CANCEL_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 38);
+
+/// 脏草稿 / 待提交队列离开守卫三钮弹窗根键（G2 BG-16）。
+pub const SETTINGS_LEAVE_GUARD_MODAL_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 39);
+/// 脏草稿离开守卫「留在当前页」按钮键（G2 BG-16）。
+pub const SETTINGS_LEAVE_GUARD_STAY_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 40);
+/// 脏草稿离开守卫「放弃并离开」按钮键（G2 BG-16）。
+pub const SETTINGS_LEAVE_GUARD_DISCARD_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 41);
+/// 脏草稿离开守卫「保存并离开」按钮键（G2 BG-16）。
+pub const SETTINGS_LEAVE_GUARD_SAVE_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 42);
+
+/// 更新下载取消确认弹窗根键（G2 BG-12）。
+pub const SETTINGS_UPDATE_CANCEL_DIALOG_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 43);
+/// 更新下载取消确认弹窗「取消下载」按钮键（G2 BG-12）。
+pub const SETTINGS_UPDATE_CANCEL_CONFIRM_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 44);
+/// 更新下载取消确认弹窗「继续下载」按钮键（G2 BG-12）。
+pub const SETTINGS_UPDATE_CANCEL_KEEP_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 45);
+
+/// 存储数据根迁移策略三选一单选组键（G2 BG-02）。
+pub const SETTINGS_STORAGE_MIGRATION_STRATEGY_RADIO_KEY: u64 =
+    encode_action_key(KIND_MODAL_ACTION, 46);
+
+/// 快捷键 JSON 导入弹窗根键（G1 BG-02）。
+pub const SETTINGS_SHORTCUTS_IMPORT_MODAL_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 47);
+/// 快捷键 JSON 导入弹窗确认按钮键（G1 BG-02）。
+pub const SETTINGS_SHORTCUTS_IMPORT_CONFIRM_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 48);
+/// 快捷键 JSON 导入弹窗取消按钮键（G1 BG-02）。
+pub const SETTINGS_SHORTCUTS_IMPORT_CANCEL_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 49);
+
+/// 全局搜索空结果态「清除搜索」按钮确定性节点键（G1 BG-12）。
+pub const SETTINGS_SEARCH_CLEAR_KEY: u64 = encode_action_key(KIND_SEARCH_CLEAR, 0);
+/// 清空全部最近使用强调色按钮确定性节点键（G1 BG-06）。
+pub const SETTINGS_ACCENT_RECENT_CLEAR_KEY: u64 = encode_action_key(KIND_ACCENT_RECENT_CLEAR, 0);
+/// 清空全部最近使用背景图片按钮确定性节点键（G1 BG-07）。
+pub const SETTINGS_BG_RECENT_PICTURE_CLEAR_KEY: u64 =
+    encode_action_key(KIND_BG_RECENT_PICTURE_CLEAR, 0);
+/// 幻灯片模式「预览下一张」按钮确定性节点键（G1 BG-11）。
+pub const SETTINGS_BG_SLIDESHOW_NEXT_KEY: u64 = encode_action_key(KIND_BG_SLIDESHOW_NEXT, 0);
+/// 打开快捷键 JSON 导入弹窗按钮确定性节点键（G1 BG-02）。
+pub const SETTINGS_SHORTCUTS_IMPORT_OPEN_KEY: u64 = encode_action_key(KIND_SHORTCUT_IMPORT_OPEN, 0);
+
+/// 派生删除单条最近使用强调色按钮确定性节点键（G1 BG-06）。
+#[must_use]
+pub const fn settings_accent_recent_remove_key(idx: usize) -> u64 {
+    encode_action_key(KIND_ACCENT_RECENT_REMOVE, idx as u32)
+}
+
+/// 派生删除单条最近使用背景图片按钮确定性节点键（G1 BG-07）。
+#[must_use]
+pub const fn settings_bg_recent_picture_remove_key(idx: usize) -> u64 {
+    encode_action_key(KIND_BG_RECENT_PICTURE_REMOVE, idx as u32)
+}
+
+/// 派生快捷键单条键位解绑按钮确定性节点键（G1 BG-03）。
+#[must_use]
+pub fn settings_shortcut_unbind_key(command_id: &str, binding_idx: usize) -> u64 {
+    let h = const_fnv1a_hash(command_id.trim(), 0x5C07_0001, binding_idx as u32);
+    encode_action_key(KIND_SHORTCUT_UNBIND_ONE, (h ^ (h >> 32)) as u32)
+}
+
+/// 派生快捷键单命令恢复默认按钮确定性节点键（G1 BG-03）。
+#[must_use]
+pub fn settings_shortcut_reset_command_key(command_id: &str) -> u64 {
+    let h = const_fnv1a_hash(command_id.trim(), 0x5C07_0002, 0);
+    encode_action_key(KIND_SHORTCUT_RESET_ONE, (h ^ (h >> 32)) as u32)
+}
 
 /// 基于声明式设置项或分节标识计算确定性 32 位哈希载荷。
 #[must_use]

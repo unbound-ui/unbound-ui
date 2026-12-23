@@ -18,8 +18,14 @@ pub struct PerformanceCenterViewState {
     pub experiment_flags: Vec<PerfExperimentFlag>,
     /// 最近一次手动触发体检的计数（纯内存状态，供宿主观察与单测验证）。
     pub checkup_request_count: u64,
+    /// 当前是否处于等待宿主完成体检的状态（BG-PC-02）。
+    pub checkup_in_progress: bool,
     /// 最近一次清空卡顿记录的计数（纯内存状态，供宿主观察与单测验证）。
     pub clear_incidents_count: u64,
+    /// 卡顿/尖峰列表是否已展开全部条目（BG-PC-03）。
+    pub incidents_expanded: bool,
+    /// 是否仅筛选严重卡顿尖峰（`work_ms > budget_ms * 1.5`，BG-PC-04）。
+    pub severe_incidents_only: bool,
 }
 
 impl Default for PerformanceCenterViewState {
@@ -29,7 +35,10 @@ impl Default for PerformanceCenterViewState {
             content_scroll_persistence: ScrollPersistence::Ephemeral,
             experiment_flags: Vec::new(),
             checkup_request_count: 0,
+            checkup_in_progress: false,
             clear_incidents_count: 0,
+            incidents_expanded: false,
+            severe_incidents_only: false,
         }
     }
 }
@@ -72,6 +81,23 @@ impl PerformanceCenterViewState {
             .find(|flag| flag.id == id)?;
         flag.enabled = !flag.enabled;
         Some(flag.enabled)
+    }
+
+    /// 是否存在偏离 `default_enabled` 的实验开关（用于禁用「重置实验开关」按钮，BG-PC-01）。
+    #[must_use]
+    pub fn has_modified_experiment_flags(&self) -> bool {
+        self.experiment_flags
+            .iter()
+            .any(|flag| flag.enabled != flag.default_enabled)
+    }
+
+    /// 返回偏离 `default_enabled` 的实验开关数量。
+    #[must_use]
+    pub fn modified_experiment_flag_count(&self) -> usize {
+        self.experiment_flags
+            .iter()
+            .filter(|flag| flag.enabled != flag.default_enabled)
+            .count()
     }
 
     /// 将全部实验开关重置为各自的 `default_enabled`（返回实际发生变化的个数）。

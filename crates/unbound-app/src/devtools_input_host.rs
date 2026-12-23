@@ -1299,6 +1299,11 @@ impl<A: Application> AppRuntime<A> {
                     .list_scroll
                     .set_offset_unclamped(Vec2::ZERO);
             }
+            DEVTOOLS_FRAME_SEARCH_FOCUS_ID => {
+                let dt = self.inspector.devtools_mut();
+                dt.frame.search_query = dt.frame.search_edit.text().to_owned();
+                dt.frame.events_scroll.set_offset_unclamped(Vec2::ZERO);
+            }
             DEVTOOLS_STYLE_FILTER_FOCUS_ID => {
                 self.inspector
                     .devtools_mut()
@@ -1676,7 +1681,7 @@ impl<A: Application> AppRuntime<A> {
         self.devtools_undocked_focus.clear_traps();
 
         if was_docked && !now_docked {
-            // 停靠 → 独立窗：若宿主焦点位于 DevTools 域则先失焦，再将独立窗焦点迁至面板容器。
+            // 停靠 → 独立窗：若宿主焦点位于 DevTools 域则先失焦，再将独立窗焦点原子移交至面板容器。
             if self.focus.focused().is_some_and(is_devtools_focus_id) {
                 let _ = self.focus.blur();
                 self.sync_focus_context();
@@ -1686,7 +1691,7 @@ impl<A: Application> AppRuntime<A> {
             self.devtools_undocked_focus
                 .request_focus(DEVTOOLS_PANEL_FOCUS_ID, FocusCause::Programmatic);
         } else {
-            // 独立窗 → 停靠：清空独立窗焦点与焦点树，再将停靠态焦点迁至面板容器。
+            // 独立窗 → 停靠：清空独立窗焦点与焦点树，再将停靠态焦点原子移交至面板容器。
             let _ = self.devtools_undocked_focus.blur();
             self.devtools_undocked_focus_tree.clear();
             self.devtools_undocked_focused_rect = None;
@@ -2103,7 +2108,14 @@ impl<A: Application> AppRuntime<A> {
                             }
                             DevToolsPanel::Vram => Some(DevToolsAction::VramFocusSearch(true)),
                             DevToolsPanel::Frame => Some(DevToolsAction::FrameFocusSearch(true)),
-                            DevToolsPanel::Performance => None,
+                            DevToolsPanel::Performance => {
+                                let msg = unbound_devtools::DevToolsStrings::for_locale(
+                                    self.inspector.devtools().locale,
+                                )
+                                .perf_find_unavailable
+                                .to_owned();
+                                Some(DevToolsAction::FrameShowToast(msg))
+                            }
                         };
                         if let Some(action) = maybe_action {
                             return Some((self.handle_devtools_action(action, viewport), true));
@@ -2232,7 +2244,14 @@ impl<A: Application> AppRuntime<A> {
                     DevToolsPanel::Console => Some(DevToolsAction::FocusConsoleSearch(true)),
                     DevToolsPanel::Vram => Some(DevToolsAction::VramFocusSearch(true)),
                     DevToolsPanel::Frame => Some(DevToolsAction::FrameFocusSearch(true)),
-                    DevToolsPanel::Performance => None,
+                    DevToolsPanel::Performance => {
+                        let msg = unbound_devtools::DevToolsStrings::for_locale(
+                            self.inspector.devtools().locale,
+                        )
+                        .perf_find_unavailable
+                        .to_owned();
+                        Some(DevToolsAction::FrameShowToast(msg))
+                    }
                 };
                 if let Some(action) = maybe_action {
                     return Some((self.handle_devtools_action(action, viewport), true));
@@ -2282,7 +2301,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // ── 第 5 级与第 6 级（Step 5 Escape 兜底）：先退出 Pick Mode / 取消拖拽 / 清除 Frame 锁定像素，再兜底退出 3D 爆炸视图 ──
+        // ── 第 5 级与第 6 级（Step 5 Escape 兜底）：先退出 Pick Mode / 取消拖拽 / 清除 Frame 锁定像素 / 关闭 VRAM 预览，再兜底退出 3D 爆炸视图 ──
         if pressed && key == AppKey::Escape && devtools_owns_escape {
             if self.inspector.devtools().pick_mode.is_active() {
                 self.inspector.devtools_mut().pick_mode = DevToolsPickMode::Off;
@@ -2304,6 +2323,16 @@ impl<A: Application> AppRuntime<A> {
                 let viewport = self.full_viewport;
                 return Some((
                     self.handle_devtools_action(DevToolsAction::FrameClearPixel, viewport),
+                    true,
+                ));
+            }
+            // BG-09: Escape 优先清除 VRAM 预览选中态，退回列表态并保留滚动位置。
+            if active_panel == DevToolsPanel::Vram
+                && self.inspector.devtools().vram.selection.is_some()
+            {
+                let viewport = self.full_viewport;
+                return Some((
+                    self.handle_devtools_action(DevToolsAction::VramClearSelection, viewport),
                     true,
                 ));
             }
@@ -2338,7 +2367,7 @@ impl<A: Application> AppRuntime<A> {
             .collect()
     }
 
-    /// 处理聚焦于 DevTools 4 个搜索/过滤文本框之一时的编辑与提交键位。
+    /// 处理聚焦于 DevTools 5 个搜索/过滤文本框之一时的编辑与提交键位（BG-02 已将 Frame 搜索框纳入统一 TextEditState）。
     fn handle_devtools_text_input_key(
         &mut self,
         text_fid: FocusId,
@@ -2354,45 +2383,6 @@ impl<A: Application> AppRuntime<A> {
                 unbound_input::commands::builtin_contexts::TEXT_INPUT,
             ],
         );
-        if text_fid == DEVTOOLS_FRAME_SEARCH_FOCUS_ID {
-            if matched
-                .iter()
-                .any(|id| id.as_str() == unbound_input::builtin_commands::TEXT_PASTE)
-            {
-                if let Some(clip) = self.ctx.clipboard_get() {
-                    let filtered: String = clip.chars().filter(|c| !c.is_control()).collect();
-                    if !filtered.is_empty() {
-                        return self.handle_devtools_text(&filtered);
-                    }
-                }
-                return Some(DirtyFlags::NONE);
-            }
-            return match key {
-                AppKey::Backspace => {
-                    if self
-                        .inspector
-                        .devtools_mut()
-                        .frame
-                        .search_query
-                        .pop()
-                        .is_some()
-                    {
-                        self.inspector
-                            .devtools_mut()
-                            .frame
-                            .events_scroll
-                            .set_offset_unclamped(Vec2::ZERO);
-                        return Some(self.mark_devtools_paint());
-                    }
-                    Some(DirtyFlags::NONE)
-                }
-                AppKey::Escape | AppKey::Enter => {
-                    self.set_devtools_focus(Some(DEVTOOLS_PANEL_FOCUS_ID), FocusCause::Keyboard);
-                    Some(self.mark_devtools_paint())
-                }
-                _ => None,
-            };
-        }
 
         let desc = TextInputDesc::new(Rect::ZERO);
 

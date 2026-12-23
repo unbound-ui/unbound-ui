@@ -14,10 +14,11 @@ use unbound_theme::{
     MotionSettings, ReducedMotionMode, SurfaceStyle, TabWidthModePreference, WIN11_ACCENT_PALETTE,
     typography,
 };
+use unbound_widgets::text_input::ValidationState;
 use unbound_widgets::{
-    ButtonDesc, ButtonSize, ButtonVariant, CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH,
-    ColorFormat, ColorPickerDesc, ColorPickerState, CornerPreviewDesc, SelectDesc, SliderDesc,
-    SwitchDesc, TextInputDesc,
+    AlertDesc, ButtonDesc, ButtonSize, ButtonVariant, CORNER_PREVIEW_HEIGHT, CORNER_PREVIEW_WIDTH,
+    ColorFormat, ColorPickerDesc, ColorPickerState, CornerPreviewDesc, SelectDesc, Severity,
+    SliderDesc, SwitchDesc, TextInputDesc, TooltipDesc,
 };
 
 use crate::event::{SettingsEvent, SettingsViewState};
@@ -151,46 +152,107 @@ pub(super) fn render_appearance_module(
                             });
                         },
                         |card| {
-                            // 最近使用的自定义强调色。
-                            if !store.builtin().appearance.recent_accent_colors.is_empty() {
+                            // 最近使用的自定义强调色（按 UI-GAP-01 降级：标准 HexColorSwatchWidget + 邻接标准移除/清空 Button + 撤销）。
+                            let recent_colors = &store.builtin().appearance.recent_accent_colors;
+                            if !recent_colors.is_empty()
+                                || view_state.last_deleted_recent_accent_colors.is_some()
+                            {
                                 card.custom_row(mix_key(mod_key, 0x23), |row| {
                                     row.col_stretch(mix_key(mod_key, 0x230), 8.0, |inner| {
-                                        inner.text_muted(
-                                            mix_key(mod_key, 0x231),
-                                            strings.accent_recent,
-                                            typography::font_size::CAPTION,
-                                        );
-                                        inner.row_wrap(mix_key(mod_key, 0x232), 6.0, |wrap| {
-                                            for (idx, &rgb) in store
-                                                .builtin()
-                                                .appearance
-                                                .recent_accent_colors
-                                                .iter()
-                                                .enumerate()
+                                        inner.row_start(mix_key(mod_key, 0x231), 8.0, |hdr| {
+                                            hdr.text_muted(
+                                                mix_key(mod_key, 0x2310),
+                                                strings.accent_recent,
+                                                typography::font_size::CAPTION,
+                                            );
+                                            if !recent_colors.is_empty() {
+                                                hdr.unscoped(|ui| {
+                                                    ui.button_action(
+                                                        SETTINGS_ACCENT_RECENT_CLEAR_KEY,
+                                                        ButtonDesc::label(
+                                                            strings.prompts_btn_clear_all,
+                                                        )
+                                                        .variant(ButtonVariant::Subtle)
+                                                        .size(ButtonSize::Sm),
+                                                        SettingsEvent::RecentAccentColorsCleared,
+                                                    );
+                                                });
+                                            }
+                                            if let Some(prev) =
+                                                view_state.last_deleted_recent_accent_colors.clone()
                                             {
-                                                let selected = store_accent_mode(store)
-                                                    == AccentMode::Custom(rgb);
-                                                let k = encode_action_key(
-                                                    KIND_ACCENT_RECENT,
-                                                    idx as u32,
-                                                );
-                                                let ev = SettingsEvent::AccentModeChanged(
-                                                    AccentMode::Custom(rgb),
-                                                );
-                                                wrap.unscoped(|ui| {
-                                                    ui.bind_action(k, ev);
-                                                    ui.add(
-                                                        k,
-                                                        HexColorSwatchWidget::new(
-                                                            rgb,
-                                                            32.0,
-                                                            selected,
-                                                            format_hex_rgb(rgb),
+                                                hdr.unscoped(|ui| {
+                                                    ui.button_action(
+                                                        mix_key(mod_key, 0x2311),
+                                                        ButtonDesc::label(
+                                                            strings.network_mirror_undo_btn,
+                                                        )
+                                                        .variant(ButtonVariant::Subtle)
+                                                        .size(ButtonSize::Sm),
+                                                        SettingsEvent::RecentAccentColorsRestored(
+                                                            prev,
                                                         ),
                                                     );
                                                 });
                                             }
                                         });
+                                        if !recent_colors.is_empty() {
+                                            inner.row_wrap(mix_key(mod_key, 0x232), 8.0, |wrap| {
+                                                for (idx, &rgb) in recent_colors.iter().enumerate()
+                                                {
+                                                    let selected = store_accent_mode(store)
+                                                        == AccentMode::Custom(rgb);
+                                                    let k = encode_action_key(
+                                                        KIND_ACCENT_RECENT,
+                                                        idx as u32,
+                                                    );
+                                                    let rm_k =
+                                                        settings_accent_recent_remove_key(idx);
+                                                    let hex_label = format_hex_rgb(rgb);
+                                                    let ev = SettingsEvent::AccentModeChanged(
+                                                        AccentMode::Custom(rgb),
+                                                    );
+                                                    wrap.row_start(
+                                                        mix_key(mod_key, 0x233 + idx as u64),
+                                                        2.0,
+                                                        |cell| {
+                                                            cell.unscoped(|ui| {
+                                                                ui.bind_action(k, ev);
+                                                                ui.add(
+                                                                    k,
+                                                                    HexColorSwatchWidget::new(
+                                                                        rgb,
+                                                                        32.0,
+                                                                        selected,
+                                                                        hex_label.clone(),
+                                                                    ),
+                                                                );
+                                                                ui.button_action(
+                                                                    rm_k,
+                                                                    ButtonDesc::icon_btn("")
+                                                                        .with_shell_icon(
+                                                                            FluentIcon::Close,
+                                                                        )
+                                                                        .with_accessible_name(
+                                                                            format!(
+                                                                                "{} {hex_label}",
+                                                                                strings.network_mirror_remove
+                                                                            ),
+                                                                        )
+                                                                        .variant(
+                                                                            ButtonVariant::Subtle,
+                                                                        )
+                                                                        .size(ButtonSize::Sm),
+                                                                    SettingsEvent::RecentAccentColorRemoved {
+                                                                        index: idx,
+                                                                    },
+                                                                );
+                                                            });
+                                                        },
+                                                    );
+                                                }
+                                            });
+                                        }
                                     });
                                 });
                             }
@@ -288,35 +350,66 @@ pub(super) fn render_appearance_module(
                                 });
                             });
 
-                            // 自定义 #RRGGBB Hex 输入与应用按钮（按钮文案随语言本地化）。
+                            // 自定义 #RRGGBB Hex 输入与应用按钮（按钮文案随语言本地化，非法格式禁用应用并提示错误）。
+                            let hex_trimmed = view_state.hex_input.trim();
+                            let parsed_hex = parse_hex_rgb(hex_trimmed);
+                            let hex_invalid = !hex_trimmed.is_empty() && parsed_hex.is_none();
                             card.row(
                                 mix_key(mod_key, 0x26),
                                 strings.accent_custom,
-                                format_hex_rgb(
-                                    parse_hex_rgb(&view_state.hex_input).unwrap_or(picker_rgb),
-                                ),
+                                format_hex_rgb(parsed_hex.unwrap_or(picker_rgb)),
                                 |right, _| {
                                     right.unscoped(|ui| {
                                         ui.text_input(
                                             SETTINGS_ACCENT_HEX_INPUT_KEY,
-                                            TextInputDesc::new(Rect::ZERO).placeholder("#0078D4"),
+                                            TextInputDesc::new(Rect::ZERO)
+                                                .placeholder("#0078D4")
+                                                .with_validation(if hex_invalid {
+                                                    ValidationState::Error
+                                                } else {
+                                                    ValidationState::None
+                                                }),
                                         );
                                         let apply_key = encode_action_key(KIND_ACCENT_HEX_APPLY, 0);
                                         let apply_btn = ButtonDesc::label(strings.action_apply)
                                             .variant(ButtonVariant::Primary)
                                             .size(ButtonSize::Sm);
-                                        let target_rgb = parse_hex_rgb(&view_state.hex_input)
-                                            .unwrap_or(picker_rgb);
-                                        ui.button_action(
-                                            apply_key,
-                                            apply_btn,
-                                            SettingsEvent::AccentModeChanged(AccentMode::Custom(
-                                                target_rgb,
-                                            )),
-                                        );
+                                        if hex_invalid {
+                                            ui.add(
+                                                apply_key,
+                                                DisabledAwareWidget {
+                                                    inner: apply_btn,
+                                                    disabled: true,
+                                                },
+                                            );
+                                        } else {
+                                            let target_rgb = parsed_hex.unwrap_or(picker_rgb);
+                                            ui.button_action(
+                                                apply_key,
+                                                apply_btn,
+                                                SettingsEvent::AccentModeChanged(
+                                                    AccentMode::Custom(target_rgb),
+                                                ),
+                                            );
+                                        }
                                     });
                                 },
                             );
+                            if hex_invalid {
+                                card.custom_row(mix_key(mod_key, 0x26_01), |row| {
+                                    row.unscoped(|u| {
+                                        u.add(
+                                            mix_key(mod_key, 0x26_02),
+                                            AlertDesc::new(
+                                                Rect::ZERO,
+                                                Severity::Error,
+                                                strings.network_mirror_preview_invalid,
+                                            )
+                                            .copyable(false),
+                                        );
+                                    });
+                                });
+                            }
 
                             // 标题栏与窗口边框强调色开关。
                             card.row_highlighted(
@@ -535,22 +628,53 @@ pub(super) fn render_appearance_module(
                                                     let mut desc =
                                                         SelectDesc::new(Rect::ZERO, options);
                                                     desc.initial_selection = Some(selected);
-                                                    scale_row.unscoped(|u| {
-                                                        u.select_action(
-                                                        SETTINGS_SELECT_CORNER_SCALE_KEY,
-                                                        desc,
-                                                        |idx| {
-                                                            let scale = match idx {
-                                                                0 => CornerRadiusScale::None,
-                                                                1 => CornerRadiusScale::Compact,
-                                                                3 => CornerRadiusScale::Generous,
-                                                                _ => CornerRadiusScale::Standard,
-                                                            };
-                                                            SettingsEvent::CornerRadiusScaleChanged(
-                                                                scale,
-                                                            )
-                                                        },
+                                                    let is_sharp_preset = matches!(
+                                                        corner_settings.preset,
+                                                        CornerPreset::Sharp
                                                     );
+                                                    scale_row.unscoped(|u| {
+                                                        if is_sharp_preset {
+                                                            for idx in 0..desc.options.len() {
+                                                                desc = desc
+                                                                    .with_disabled_option_reason(
+                                                                        idx,
+                                                                        strings
+                                                                            .corner_preview_sharp_readout,
+                                                                    );
+                                                            }
+                                                            u.add(
+                                                                SETTINGS_SELECT_CORNER_SCALE_KEY,
+                                                                DisabledAwareWidget {
+                                                                    inner: desc,
+                                                                    disabled: true,
+                                                                },
+                                                            );
+                                                            u.tooltip_for(
+                                                                SETTINGS_SELECT_CORNER_SCALE_KEY,
+                                                                TooltipDesc::labeled(
+                                                                    Rect::ZERO,
+                                                                    Rect::ZERO,
+                                                                    strings
+                                                                        .corner_preview_sharp_readout,
+                                                                ),
+                                                            );
+                                                        } else {
+                                                            u.select_action(
+                                                            SETTINGS_SELECT_CORNER_SCALE_KEY,
+                                                            desc,
+                                                            |idx| {
+                                                                let scale = match idx {
+                                                                    0 => CornerRadiusScale::None,
+                                                                    1 => CornerRadiusScale::Compact,
+                                                                    3 => CornerRadiusScale::Generous,
+                                                                    _ => CornerRadiusScale::Standard,
+                                                                };
+                                                                SettingsEvent::CornerRadiusScaleChanged(
+                                                                    scale,
+                                                                )
+                                                            },
+                                                        );
+                                                        }
                                                     });
                                                 },
                                             );
@@ -560,12 +684,20 @@ pub(super) fn render_appearance_module(
                                                 mix_key(mod_key, 0x320),
                                                 6.0,
                                                 |inner| {
-                                                    let readout = format!(
-                                                        "{} — n = {:.2} · CSS superellipse({:.2})",
-                                                        strings.corner_curvature_label,
-                                                        effective_n,
-                                                        css_k
-                                                    );
+                                                    let readout = if corner_settings.is_sharp() {
+                                                        format!(
+                                                            "{} — {}",
+                                                            strings.corner_curvature_label,
+                                                            strings.corner_preview_sharp_readout
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "{} — n = {:.2} · CSS superellipse({:.2})",
+                                                            strings.corner_curvature_label,
+                                                            effective_n,
+                                                            css_k
+                                                        )
+                                                    };
                                                     inner.text_muted_wrap(
                                                         mix_key(mod_key, 0x321),
                                                         readout,
@@ -582,11 +714,30 @@ pub(super) fn render_appearance_module(
                                                             10.0,
                                                         )
                                                         .with_step(0.1);
-                                                        u.slider_action(
-                                                            SETTINGS_SLIDER_CORNER_N_KEY,
-                                                            slider,
-                                                            SettingsEvent::CornerCustomNChanged,
-                                                        );
+                                                        if corner_settings.is_sharp() {
+                                                            u.add(
+                                                                SETTINGS_SLIDER_CORNER_N_KEY,
+                                                                DisabledAwareWidget {
+                                                                    inner: slider,
+                                                                    disabled: true,
+                                                                },
+                                                            );
+                                                            u.tooltip_for(
+                                                                SETTINGS_SLIDER_CORNER_N_KEY,
+                                                                TooltipDesc::labeled(
+                                                                    Rect::ZERO,
+                                                                    Rect::ZERO,
+                                                                    strings
+                                                                        .corner_preview_sharp_readout,
+                                                                ),
+                                                            );
+                                                        } else {
+                                                            u.slider_action(
+                                                                SETTINGS_SLIDER_CORNER_N_KEY,
+                                                                slider,
+                                                                SettingsEvent::CornerCustomNChanged,
+                                                            );
+                                                        }
                                                     });
                                                 },
                                             );
@@ -1267,5 +1418,24 @@ fn format_animation_speed_label(speed: f32) -> String {
         format!("{speed:.1}x")
     } else {
         format!("{speed:.2}x")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_accent_remove_keys_are_distinct_from_clear() {
+        let k0 = settings_accent_recent_remove_key(0);
+        let k1 = settings_accent_recent_remove_key(1);
+        assert_ne!(k0, k1);
+        assert_ne!(k0, SETTINGS_ACCENT_RECENT_CLEAR_KEY);
+    }
+
+    #[test]
+    fn format_animation_speed_label_formats_cleanly() {
+        assert_eq!(format_animation_speed_label(1.0), "1.0x");
+        assert_eq!(format_animation_speed_label(0.75), "0.75x");
     }
 }

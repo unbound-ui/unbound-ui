@@ -26,6 +26,8 @@ pub struct WelcomeViewState {
     pub step_count: usize,
     /// 当前处于展开状态的可折叠分组标识集合。
     pub expanded_sections: BTreeSet<String>,
+    /// 已同步过的可折叠分组标识集合（用于区分新增分组与用户主动折叠态，避免刷新覆盖用户选择）。
+    known_sections: BTreeSet<String>,
     /// 当前逻辑聚焦或最近激活的语义项标识（卡片/快捷操作/分组）。
     pub focused_item_id: Option<String>,
     /// 当前指针悬停的语义项标识。
@@ -61,6 +63,7 @@ impl WelcomeViewState {
             current_step: 0,
             step_count: 0,
             expanded_sections: BTreeSet::new(),
+            known_sections: BTreeSet::new(),
             focused_item_id: None,
             hovered_item_id: None,
             content_scroll,
@@ -99,7 +102,7 @@ impl WelcomeViewState {
         self.step_count
     }
 
-    /// 安全切换当前向导步骤索引并执行边界校验；若步骤发生变化返回 `true`。
+    /// 安全切换当前向导步骤索引并执行边界校验；若步骤发生变化则重置滚动容器键以回到顶部并返回 `true`。
     pub fn set_step(&mut self, step: usize) -> bool {
         let clamped = if self.step_count == 0 {
             0
@@ -110,17 +113,28 @@ impl WelcomeViewState {
             false
         } else {
             self.current_step = clamped;
+            self.reset_scroll_to_top();
             true
         }
     }
 
-    /// 将模型中声明为默认展开的分组与向导步骤总数同步到视图状态，并裁剪已移除的分组标识。
+    /// 刷新主滚动容器键（按当前步骤派生确定性键）以促使运行时在换步后滚回顶部。
+    pub fn reset_scroll_to_top(&mut self) {
+        self.content_scroll.id =
+            const_fnv1a_hash(WELCOME_SCROLL_PERSIST_KEY, self.current_step as u32, 0);
+    }
+
+    /// 将模型中声明为默认展开的新增分组与向导步骤总数同步到视图状态，保留用户已主动折叠/展开的分组状态并裁剪已移除的分组标识。
     pub fn sync_from_model(&mut self, model: &WelcomePageModel) {
+        let prev_step = self.current_step;
         self.step_count = model.steps.len();
         if self.step_count == 0 {
             self.current_step = 0;
         } else {
             self.current_step = self.current_step.min(self.step_count - 1);
+        }
+        if self.current_step != prev_step {
+            self.reset_scroll_to_top();
         }
 
         let valid_ids: BTreeSet<&str> = model
@@ -131,12 +145,17 @@ impl WelcomeViewState {
             .collect();
         self.expanded_sections
             .retain(|id| valid_ids.contains(id.as_str()));
+        self.known_sections
+            .retain(|id| valid_ids.contains(id.as_str()));
         for section in model
             .sections
             .iter()
             .chain(model.steps.iter().flat_map(|step| step.sections.iter()))
         {
-            if !section.collapsible || section.default_expanded {
+            if !section.collapsible {
+                self.expanded_sections.insert(section.id.clone());
+                self.known_sections.insert(section.id.clone());
+            } else if self.known_sections.insert(section.id.clone()) && section.default_expanded {
                 self.expanded_sections.insert(section.id.clone());
             }
         }

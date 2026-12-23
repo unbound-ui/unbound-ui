@@ -3654,6 +3654,8 @@ fn emit_vram_preview_area(
         hdr_ev_inc: None,
         hdr_gamma_dec: None,
         hdr_gamma_inc: None,
+        hdr_reset: None,
+        hdr_tonemap_op_key: None,
     };
 
     let tex_res = emit_texture_inspector(
@@ -4184,6 +4186,42 @@ fn emit_vram_properties_card(
             z_content + 2,
             None,
         );
+        // BG-09: 显式关闭预览 / 取消选中按钮。
+        if state.vram.selection.is_some() {
+            let close_lbl = strings.vram_close_preview;
+            let close_w = (emitter.measure_width(close_lbl, 9.5, 500) + 12.0).max(48.0);
+            if copy_rect.origin.x - 6.0 - close_w > hdr_rect.origin.x + 64.0 {
+                let close_rect = Rect::new(
+                    copy_rect.origin.x - 6.0 - close_w,
+                    hdr_rect.origin.y + (hdr_h - 18.0) * 0.5,
+                    close_w,
+                    18.0,
+                );
+                let close_key = crate::devtools_vram_close_preview_key();
+                let close_desc = ButtonDesc::new(close_rect, close_lbl)
+                    .with_variant(ButtonVariant::Subtle)
+                    .with_radius(4.0);
+                emit_native_button(
+                    out,
+                    emitter,
+                    close_key,
+                    &close_desc,
+                    ControlState {
+                        phase: if state.hovered_key == Some(close_key) {
+                            PointerPhase::Hovered
+                        } else {
+                            PointerPhase::Idle
+                        },
+                        ..ControlState::default()
+                    },
+                    close_lbl,
+                    9.5,
+                    500,
+                    z_content + 2,
+                    None,
+                );
+            }
+        }
     }
 
     let body_rect = Rect::new(

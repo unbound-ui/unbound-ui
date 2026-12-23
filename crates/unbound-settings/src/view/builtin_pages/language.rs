@@ -375,3 +375,16 @@ pub(super) fn render_language_module(
         store,
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_format_labels_are_non_empty() {
+        let strings = &SettingsStrings::EN;
+        for pref in DateFormatPreference::ALL {
+            assert!(!date_format_label(pref, strings).is_empty());
+        }
+    }
+}

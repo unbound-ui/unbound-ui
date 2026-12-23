@@ -459,6 +459,8 @@ pub enum TaskAction {
     Retry(TaskId),
     /// 关闭并归档指定任务。
     Dismiss(TaskId),
+    /// 清除所有已进入终态的任务并归档至历史队列。
+    ClearCompleted,
     /// 清空历史归档队列。
     ClearHistory,
 }
@@ -1238,6 +1240,13 @@ impl TaskHudState {
             TaskAction::Retry(_) => TaskHudDirtyHint::None,
             TaskAction::Dismiss(id) => {
                 if self.dismiss_task(id) {
+                    TaskHudDirtyHint::LayoutAndPaint
+                } else {
+                    TaskHudDirtyHint::None
+                }
+            }
+            TaskAction::ClearCompleted => {
+                if self.clear_completed() > 0 {
                     TaskHudDirtyHint::LayoutAndPaint
                 } else {
                     TaskHudDirtyHint::None
