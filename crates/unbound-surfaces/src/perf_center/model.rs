@@ -260,7 +260,7 @@ impl PerfExperimentFlag {
 }
 
 /// 性能诊断中心的聚合只读数据快照（复用框架现有遥测类型）。
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PerfCenterSnapshot<'a> {
     /// 当前采集模式。
     pub mode: TelemetryMode,
