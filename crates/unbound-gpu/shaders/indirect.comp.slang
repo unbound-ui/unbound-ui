@@ -1,9 +1,5 @@
-#version 460
-#extension GL_EXT_buffer_reference : require
-#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
-
 // ---------------------------------------------------------------------------
-// 阶段 3 — 间接绘制命令压缩。
+// 阶段 3 — 间接绘制命令压缩（Slang 迁移版）。
 //
 // 遍历已排序的键数组，为每个连续的 `(layer, barrier, variant)` 批次生成一条
 // `VkDrawIndirectCommand`。由于排序优先按这三个字段排列，每个批次天然连续，
@@ -20,76 +16,68 @@
 //             `c[2]` = 可见实例数（用于诊断）。
 // ---------------------------------------------------------------------------
 
-#include "common.glsl"
+import common;
 
-layout(local_size_x = 256) in;
+[[vk::push_constant]]
+ConstantBuffer<PC, Std430DataLayout> pc;
 
 // 必须与渲染器中的 `MAX_DRAW_RUNS` 保持一致。
-#define MAX_RUNS 16
+static const uint MAX_RUNS = 16u;
+static const uint64_t SENTINEL = 0xFFFFFFFFFFFFFFFFull;
+static const uint THREADS = 256u;
 
-layout(buffer_reference, std430, buffer_reference_align = 8) buffer KeyBuf {
-    uint64_t k[];
-};
-layout(buffer_reference, std430, buffer_reference_align = 4) buffer CmdBuf {
-    uint v[];  // 每条 DrawIndirectCommand 占 4 个 uint
-};
-layout(buffer_reference, std430, buffer_reference_align = 4) buffer CursorBuf {
-    uint c[];
-};
+groupshared uint s_end;
+groupshared uint s_bound_count;
+groupshared uint s_bounds[MAX_RUNS];
 
-#define SENTINEL 0xFFFFFFFFFFFFFFFFul
-
-shared uint s_end;
-shared uint s_bound_count;
-shared uint s_bounds[MAX_RUNS];
-
-void emit(CmdBuf cmds, uint run, uint first, uint count) {
+void emit(U32DevicePtr cmds, uint run, uint first, uint count) {
     uint o = run * 4u;
-    cmds.v[o + 0u] = 4u;       // 顶点数
-    cmds.v[o + 1u] = count;    // 实例数
-    cmds.v[o + 2u] = 0u;       // 起始顶点
-    cmds.v[o + 3u] = first;    // 起始实例 == 排序后槽位
+    cmds[o + 0u] = 4u;       // 顶点数
+    cmds[o + 1u] = count;    // 实例数
+    cmds[o + 2u] = 0u;       // 起始顶点
+    cmds[o + 3u] = first;    // 起始实例 == 排序后槽位
 }
 
-void main() {
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void main(uint3 lid_v : SV_GroupThreadID) {
     uint n = pc.prim_count;
-    CmdBuf cmds = CmdBuf(pc.scratch_bda2);
-    CursorBuf counters = CursorBuf(pc.scratch_bda3);
-    KeyBuf keys = KeyBuf(pc.scratch_bda);
+    U32DevicePtr cmds = U32DevicePtr(pc.scratch_bda2);
+    U32DevicePtr counters = U32DevicePtr(pc.scratch_bda3);
+    U64DevicePtr keys = U64DevicePtr(pc.scratch_bda);
 
-    uint tid = gl_LocalInvocationID.x;
-    uint threads = gl_WorkGroupSize.x;
+    uint tid = lid_v.x;
 
     if (tid == 0u) {
         s_end = n;
         s_bound_count = 0u;
     }
-    barrier();
+    GroupMemoryBarrierWithGroupSync();
 
     if (n == 0u) {
         if (tid == 0u) {
-            counters.c[1] = 0u;
-            counters.c[2] = 0u;
+            counters[1] = 0u;
+            counters[2] = 0u;
         }
         return;
     }
 
     // ---- 阶段 1：并行查找首个哨兵 ------------------------------------------
     uint my_end = n;
-    for (uint i = tid; i < n; i += threads) {
-        if (keys.k[i] == SENTINEL) {
+    for (uint i = tid; i < n; i += THREADS) {
+        if (keys[i] == SENTINEL) {
             my_end = i;
             break;
         }
     }
-    atomicMin(s_end, my_end);
-    barrier();
+    InterlockedMin(s_end, my_end);
+    GroupMemoryBarrierWithGroupSync();
 
     uint end = s_end;
     if (end == 0u) {
         if (tid == 0u) {
-            counters.c[1] = 0u;
-            counters.c[2] = 0u;
+            counters[1] = 0u;
+            counters[2] = 0u;
         }
         return;
     }
@@ -97,21 +85,22 @@ void main() {
     // ---- 阶段 2：并行查找批次边界 ------------------------------------------
     // 边界是指批次前缀与其前驱不同的索引位置。
     // 每个索引恰好由一个通道访问，因此不会遗漏任何边界。
-    for (uint i = tid + 1u; i < end; i += threads) {
-        if (uint(keys.k[i] >> 36) != uint(keys.k[i - 1u] >> 36)) {
-            uint slot = atomicAdd(s_bound_count, 1u);
-            if (slot < uint(MAX_RUNS)) {
+    for (uint i = tid + 1u; i < end; i += THREADS) {
+        if (uint(keys[i] >> 36) != uint(keys[i - 1u] >> 36)) {
+            uint slot = 0u;
+            InterlockedAdd(s_bound_count, 1u, slot);
+            if (slot < MAX_RUNS) {
                 s_bounds[slot] = i;
             }
         }
     }
-    barrier();
+    GroupMemoryBarrierWithGroupSync();
 
     // ---- 阶段 3：对边界排序并生成绘制命令 ------------------------------------
     if (tid != 0u) {
         return;
     }
-    uint count = min(s_bound_count, uint(MAX_RUNS));
+    uint count = min(s_bound_count, MAX_RUNS);
     // 插入排序：最多 16 项，且必须有序以保持批次连续。
     for (uint a = 1u; a < count; ++a) {
         uint value = s_bounds[a];
@@ -133,12 +122,12 @@ void main() {
         run_start = boundary;
         if (run >= max_runs) {
             // 命令缓冲区已满：停止压缩，丢弃剩余图元，防止越界写入分配区。
-            counters.c[1] = run;
-            counters.c[2] = end;
+            counters[1] = run;
+            counters[2] = end;
             return;
         }
     }
     emit(cmds, run, run_start, end - run_start);
-    counters.c[1] = run + 1u;
-    counters.c[2] = end;
+    counters[1] = run + 1u;
+    counters[2] = end;
 }
