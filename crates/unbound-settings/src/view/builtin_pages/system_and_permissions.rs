@@ -12,6 +12,7 @@ use crate::event::{SettingsEvent, SettingsViewState};
 use crate::i18n::SettingsStrings;
 use crate::module::BuiltinSettingsModule;
 
+use super::super::overlays::DisabledAwareWidget;
 use super::super::{SettingsExtensionSlot, SettingsRenderHooks};
 
 pub(super) fn render_system_and_permissions_module(
@@ -42,15 +43,23 @@ pub(super) fn render_system_and_permissions_module(
             hl("system_and_permissions.startup"),
             |right, _| {
                 let k = mix_key(mod_key, 0x201);
-                let mut next = base_login.clone();
-                next.launch_at_login = !base_login.launch_at_login;
+                let switch_desc = SwitchDesc::labeled("", base_login.launch_at_login)
+                    .with_state_labels(strings.toggle_on, strings.toggle_off);
                 right.unscoped(|ui| {
-                    ui.bind_action(k, SettingsEvent::SystemAndPermissionsChanged(next));
-                    ui.switch(
-                        k,
-                        SwitchDesc::labeled("", base_login.launch_at_login)
-                            .with_state_labels(strings.toggle_on, strings.toggle_off),
-                    );
+                    if rt.autostart_supported {
+                        let mut next = base_login.clone();
+                        next.launch_at_login = !base_login.launch_at_login;
+                        ui.bind_action(k, SettingsEvent::SystemAndPermissionsChanged(next));
+                        ui.switch(k, switch_desc);
+                    } else {
+                        ui.add(
+                            k,
+                            DisabledAwareWidget {
+                                inner: switch_desc,
+                                disabled: true,
+                            },
+                        );
+                    }
                 });
             },
         );
@@ -68,15 +77,23 @@ pub(super) fn render_system_and_permissions_module(
             hl("system_and_permissions.startup"),
             |right, _| {
                 let k = mix_key(mod_key, 0x202);
-                let mut next = base_tray.clone();
-                next.start_minimized_to_tray = !base_tray.start_minimized_to_tray;
+                let switch_desc = SwitchDesc::labeled("", base_tray.start_minimized_to_tray)
+                    .with_state_labels(strings.toggle_on, strings.toggle_off);
                 right.unscoped(|ui| {
-                    ui.bind_action(k, SettingsEvent::SystemAndPermissionsChanged(next));
-                    ui.switch(
-                        k,
-                        SwitchDesc::labeled("", base_tray.start_minimized_to_tray)
-                            .with_state_labels(strings.toggle_on, strings.toggle_off),
-                    );
+                    if rt.tray_supported {
+                        let mut next = base_tray.clone();
+                        next.start_minimized_to_tray = !base_tray.start_minimized_to_tray;
+                        ui.bind_action(k, SettingsEvent::SystemAndPermissionsChanged(next));
+                        ui.switch(k, switch_desc);
+                    } else {
+                        ui.add(
+                            k,
+                            DisabledAwareWidget {
+                                inner: switch_desc,
+                                disabled: true,
+                            },
+                        );
+                    }
                 });
             },
         );
@@ -165,21 +182,36 @@ pub(super) fn render_system_and_permissions_module(
                 }
             }
             if !rt.audit_log.is_empty() {
-                group.card_surface(mix_key(mod_key, 0x28), |card| {
-                    let latest = &rt.audit_log[rt.audit_log.len() - 1];
-                    card.row_with_icon_highlighted(
-                        mix_key(mod_key, 0x29),
-                        FluentIcon::Info,
-                        strings.sys_audit_trail_title,
-                        strings.format_sys_audit_trail_desc(
-                            rt.audit_log.len(),
-                            &latest.permission_id,
-                            &latest.action,
-                            &latest.timestamp,
-                        ),
-                        hl("system_and_permissions.permissions"),
-                        |_, _| {},
-                    );
+                let latest = &rt.audit_log[rt.audit_log.len() - 1];
+                let audit_expanded = view_state
+                    .is_section_expanded("system_and_permissions.audit_log")
+                    || hl("system_and_permissions.permissions");
+                let summary = strings.format_sys_audit_trail_desc(
+                    rt.audit_log.len(),
+                    &latest.permission_id,
+                    &latest.action,
+                    &latest.timestamp,
+                );
+                group.custom_row(mix_key(mod_key, 0x280), |row| {
+                    row.unscoped(|ui| {
+                        ui.settings_expander_with_icon_slot(
+                            mix_key(mod_key, 0x28),
+                            SettingsIconSlot::fluent(FluentIcon::Info),
+                            strings.sys_audit_trail_title,
+                            summary,
+                            audit_expanded,
+                            |body| {
+                                for (idx, entry) in rt.audit_log.iter().rev().enumerate() {
+                                    body.row(
+                                        mix_key(mod_key, 0x600 + idx as u64),
+                                        entry.permission_id.clone(),
+                                        format!("{} · {}", entry.action, entry.timestamp),
+                                        |_, _| {},
+                                    );
+                                }
+                            },
+                        );
+                    });
                 });
             }
         },

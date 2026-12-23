@@ -549,7 +549,15 @@ pub(super) fn render_network_module(
                     },
                 );
 
-                if let Some((deleted_idx, deleted)) = view_state.last_deleted_mirror_rule.as_ref() {
+                if let Some((deleted_idx, deleted)) =
+                    view_state.deleted_mirror_rules_stack.last()
+                {
+                    let stack_len = view_state.deleted_mirror_rules_stack.len();
+                    let undo_subtitle = if stack_len > 1 {
+                        format!("{} ({stack_len})", deleted.name)
+                    } else {
+                        deleted.name.clone()
+                    };
                     let mut restored_draft = net.clone();
                     let insert_at = (*deleted_idx).min(restored_draft.mirror_rules.len());
                     restored_draft
@@ -561,7 +569,7 @@ pub(super) fn render_network_module(
                         mix_key(mod_key, 0x312),
                         SettingsIconSlot::fluent(FluentIcon::Restore),
                         strings.network_mirror_undo_banner,
-                        deleted.name.as_str(),
+                        undo_subtitle,
                         |right, _| {
                             right.unscoped(|ui| {
                                 ui.button_action(
