@@ -12691,7 +12691,9 @@ impl<A: Application> AppRuntime<A> {
                     self.force_rebuild = true;
                     changed = true;
                 }
-                unbound_widgets::PathPickerCompletionEvent::HistoryDeleted(_) => {
+                unbound_widgets::PathPickerCompletionEvent::HistoryDeleted(_)
+                | unbound_widgets::PathPickerCompletionEvent::HistoryCleared(_)
+                | unbound_widgets::PathPickerCompletionEvent::HistoryRestored(_) => {
                     self.persist_path_picker_history(root_key, dropdown_key);
                     self.force_rebuild = true;
                     changed = true;

@@ -182,6 +182,16 @@ pub struct PathPickerLabels {
     pub drop_reject_unsupported_extension: String,
     /// 拖放拒绝原因：不支持虚拟文件或非本地路径（默认 `"Only local files or folders are supported"`）。
     pub drop_reject_non_local: String,
+    /// 历史下拉单条移除按钮无障碍文案（默认 `"Remove from history"`）。
+    pub history_remove_item: String,
+    /// 历史下拉底部清空全部按钮文案（默认 `"Clear all"`）。
+    pub history_clear_all: String,
+    /// 历史删除/清空后的撤销按钮文案（默认 `"Undo"`）。
+    pub history_undo: String,
+    /// 删除单条历史记录后的撤销提示文案（默认 `"Removed 1 history item"`）。
+    pub history_removed_notice: String,
+    /// 清空全部历史记录后的撤销提示文案（默认 `"History cleared"`）。
+    pub history_cleared_notice: String,
 }
 
 impl Default for PathPickerLabels {
@@ -219,6 +229,11 @@ impl Default for PathPickerLabels {
             drop_reject_requires_file: "Please drop a file".to_owned(),
             drop_reject_unsupported_extension: "Unsupported file type ({extensions})".to_owned(),
             drop_reject_non_local: "Only local files or folders are supported".to_owned(),
+            history_remove_item: "Remove from history".to_owned(),
+            history_clear_all: "Clear all".to_owned(),
+            history_undo: "Undo".to_owned(),
+            history_removed_notice: "Removed 1 history item".to_owned(),
+            history_cleared_notice: "History cleared".to_owned(),
         }
     }
 }
@@ -2257,8 +2272,12 @@ pub enum PathPickerCompletionEvent {
     TextUpdated(String),
     /// 用户显式提交路径（回车提交、选中历史、`Directory` 模式选目录、或文件模式选文件）。
     Committed(String),
-    /// 用户删除了单条历史路径（`Shift+Delete` 或悬停删除）。
+    /// 用户删除了单条历史路径（`Shift+Delete` 或行内移除按钮）。
     HistoryDeleted(String),
+    /// 用户清空了全部历史路径（携带被清空条数）。
+    HistoryCleared(usize),
+    /// 用户撤销了最近一次单条删除或全部清空（携带恢复后的历史条数）。
+    HistoryRestored(usize),
     /// 下拉关闭且无幽灵补全时按 `Tab`，按 ADR-0095 将焦点移交至右侧浏览按钮。
     FocusBrowseButton,
     /// 下拉已关闭时按 `Esc`，透传给外层（例如关闭所在弹窗）。
@@ -2302,6 +2321,10 @@ pub struct PathPickerCompletionState {
     last_desc_history: Vec<String>,
     /// 是否在空输入历史自动弹出后被用户按下 `Esc` 主动收起（避免同次聚焦内反复重开）。
     suppressed_auto_open: bool,
+    /// 最近一次单条删除或清空全部前的历史快照（供一键撤销恢复）。
+    undo_snapshot: Option<Vec<crate::search_box::SearchHistoryEntry>>,
+    /// 当前撤销缓冲是否来自清空全部操作（用于区分提示文案）。
+    undo_is_clear_all: bool,
     /// 暂存的待消费事件列表。
     pending_events: Vec<PathPickerCompletionEvent>,
 }
@@ -2323,6 +2346,8 @@ impl PathPickerCompletionState {
             hovered_index: None,
             last_desc_history: Vec::new(),
             suppressed_auto_open: false,
+            undo_snapshot: None,
+            undo_is_clear_all: false,
             pending_events: Vec::new(),
         }
     }
@@ -2367,19 +2392,20 @@ impl PathPickerCompletionState {
         if trimmed.is_empty() {
             return;
         }
+        self.undo_snapshot = None;
+        self.undo_is_clear_all = false;
         self.search
             .push_history(trimmed.to_owned(), trimmed.to_owned());
     }
 
-    /// 删除指定索引的历史记录（供 `Shift+Delete` 与悬停删除按钮共用）。
-    ///
-    /// 注意：当前标准件仅提供单条历史删除（`Shift+Delete`）；全量清空与删除后 `Undo`
-    /// 恢复缓冲已按 `ui-gap-2` 降级登记，此处不引入自定义野生清空栏或非标准快照 UI。
+    /// 删除指定索引的历史记录并写入可撤销快照（供 `Shift+Delete` 与行内移除按钮共用）。
     pub fn delete_history_at(&mut self, desc: &PathPickerDesc, index: usize) -> bool {
         self.sync_history_from_desc(desc);
         if index >= self.search.history.len() {
             return false;
         }
+        self.undo_snapshot = Some(self.search.history.clone());
+        self.undo_is_clear_all = false;
         let removed = self.search.history.remove(index).query;
         self.last_desc_history = desc.history_paths.clone();
         self.pending_events
@@ -2389,11 +2415,6 @@ impl PathPickerCompletionState {
             self.hovered_index = None;
             self.search.highlighted_index = None;
             self.user_selected_suggestion = false;
-            if self.dropdown_open
-                && self.active_dropdown_mode(desc) != Some(PathPickerDropdownMode::Completion)
-            {
-                self.close_dropdown_internal(true);
-            }
         } else {
             if let Some(hi) = self.search.highlighted_index {
                 self.search.highlighted_index = Some(hi.min(self.search.history.len() - 1));
@@ -2405,13 +2426,87 @@ impl PathPickerCompletionState {
         true
     }
 
-    /// 返回当前生效的下拉模式（无条目时返回 `None`）。
+    /// 清空全部历史记录并保留可撤销快照。
+    pub fn clear_history(&mut self, desc: &PathPickerDesc) -> bool {
+        self.sync_history_from_desc(desc);
+        if self.search.history.is_empty() {
+            return false;
+        }
+        let count = self.search.history.len();
+        self.undo_snapshot = Some(self.search.history.clone());
+        self.undo_is_clear_all = true;
+        self.search.history.clear();
+        self.last_desc_history = desc.history_paths.clone();
+        self.hovered_index = None;
+        self.search.highlighted_index = None;
+        self.user_selected_suggestion = false;
+        self.pending_events
+            .push(PathPickerCompletionEvent::HistoryCleared(count));
+        true
+    }
+
+    /// 撤销最近一次单条删除或全部清空并恢复历史列表。
+    pub fn undo_history_delete(&mut self, desc: &PathPickerDesc) -> bool {
+        let Some(snapshot) = self.undo_snapshot.take() else {
+            return false;
+        };
+        self.undo_is_clear_all = false;
+        let restored = snapshot.len();
+        self.search.history = snapshot;
+        self.last_desc_history = desc.history_paths.clone();
+        self.hovered_index = None;
+        self.search.highlighted_index = None;
+        self.user_selected_suggestion = false;
+        self.pending_events
+            .push(PathPickerCompletionEvent::HistoryRestored(restored));
+        true
+    }
+
+    /// 当前是否存在可撤销的历史删除/清空缓冲。
+    #[must_use]
+    pub const fn has_history_undo(&self) -> bool {
+        self.undo_snapshot.is_some()
+    }
+
+    /// 构建历史下拉底栏（常规态展示「清空全部」，删除/清空后展示撤销缓冲条）。
+    #[must_use]
+    pub fn dropdown_footer(&self, desc: &PathPickerDesc) -> Option<crate::InputDropdownFooter> {
+        if self.active_dropdown_mode(desc) != Some(PathPickerDropdownMode::History) {
+            return None;
+        }
+        if self.undo_snapshot.is_some() {
+            let notice = if self.undo_is_clear_all {
+                desc.labels.history_cleared_notice.clone()
+            } else {
+                desc.labels.history_removed_notice.clone()
+            };
+            Some(
+                crate::InputDropdownFooter::new()
+                    .with_caption(notice)
+                    .with_action_label(desc.labels.history_undo.clone())
+                    .with_action_accessible_name(desc.labels.history_undo.clone()),
+            )
+        } else if !self.search.history.is_empty() {
+            Some(
+                crate::InputDropdownFooter::new()
+                    .with_action_label(desc.labels.history_clear_all.clone())
+                    .with_action_accessible_name(desc.labels.history_clear_all.clone()),
+            )
+        } else {
+            None
+        }
+    }
+
+    /// 返回当前生效的下拉模式（无条目且无撤销缓冲时返回 `None`）。
     #[must_use]
     pub fn active_dropdown_mode(&self, desc: &PathPickerDesc) -> Option<PathPickerDropdownMode> {
         let text_empty = self.search.edit.text().trim().is_empty();
         if !text_empty && !desc.completion_suggestions.is_empty() {
             Some(PathPickerDropdownMode::Completion)
-        } else if !self.search.history.is_empty() || !desc.history_paths.is_empty() {
+        } else if !self.search.history.is_empty()
+            || !desc.history_paths.is_empty()
+            || self.undo_snapshot.is_some()
+        {
             Some(PathPickerDropdownMode::History)
         } else {
             None
@@ -2447,6 +2542,8 @@ impl PathPickerCompletionState {
                 .map(|entry| {
                     InputDropdownItem::new(entry.id.clone(), entry.title.clone())
                         .with_leading_icon(FluentIcon::History)
+                        .with_removable(true)
+                        .with_remove_accessible_name(desc.labels.history_remove_item.clone())
                 })
                 .collect(),
             None => Vec::new(),
@@ -2483,11 +2580,13 @@ impl PathPickerCompletionState {
         }
     }
 
-    /// 输入框失去焦点时调用：收起下拉浮层并清除聚焦/抑制态。
+    /// 输入框失去焦点时调用：收起下拉浮层并清除聚焦/抑制态与撤销缓冲。
     pub fn on_focus_lost(&mut self) {
         self.search.focused = false;
         self.suppressed_auto_open = false;
         self.hovered_index = None;
+        self.undo_snapshot = None;
+        self.undo_is_clear_all = false;
         self.close_dropdown_internal(true);
     }
 
@@ -3509,5 +3608,84 @@ mod tests {
         let input_desc = dir_picker.text_input_desc("asdfgh");
         assert!(input_desc.show_validation_icon);
         assert_eq!(input_desc.validation, ValidationState::Error);
+    }
+
+    #[test]
+    fn history_inline_delete_clear_all_and_undo_buffer_roundtrip() {
+        let desc = PathPickerDesc::directory("").with_max_history_entries(8);
+        let mut state = PathPickerCompletionState::new();
+        state.push_history(&desc, "/gamma");
+        state.push_history(&desc, "/beta");
+        state.push_history(&desc, "/alpha");
+        state.on_focus_gained(&desc, "");
+
+        // 历史列表每项带显式单条删除标记，底栏提供清空全部按钮。
+        let (mode, items) = state.dropdown_items(&desc);
+        assert_eq!(mode, Some(PathPickerDropdownMode::History));
+        assert_eq!(items.len(), 3);
+        assert!(items.iter().all(|item| item.removable));
+        let footer = state.dropdown_footer(&desc).expect("clear all footer");
+        assert_eq!(
+            footer.action_label.as_deref(),
+            Some(desc.labels.history_clear_all.as_str())
+        );
+
+        // 单条删除进入撤销缓冲并保持历史项有序。
+        assert!(state.delete_history_at(&desc, 1));
+        assert_eq!(
+            state
+                .search
+                .history
+                .iter()
+                .map(|e| e.query.as_str())
+                .collect::<Vec<_>>(),
+            vec!["/alpha", "/gamma"]
+        );
+        assert!(state.has_history_undo());
+        let undo_footer = state.dropdown_footer(&desc).expect("undo footer");
+        assert_eq!(
+            undo_footer.action_label.as_deref(),
+            Some(desc.labels.history_undo.as_str())
+        );
+        assert_eq!(
+            undo_footer.caption.as_deref(),
+            Some(desc.labels.history_removed_notice.as_str())
+        );
+
+        // 撤销恢复被删条目并清空撤销缓冲。
+        assert!(state.undo_history_delete(&desc));
+        assert_eq!(
+            state
+                .search
+                .history
+                .iter()
+                .map(|e| e.query.as_str())
+                .collect::<Vec<_>>(),
+            vec!["/alpha", "/beta", "/gamma"]
+        );
+        assert!(!state.has_history_undo());
+
+        // 清空全部后历史为空，但下拉保持展开以展示撤销缓冲条。
+        assert!(state.clear_history(&desc));
+        assert!(state.search.history.is_empty());
+        assert!(state.has_history_undo());
+        assert_eq!(
+            state.active_dropdown_mode(&desc),
+            Some(PathPickerDropdownMode::History)
+        );
+        let cleared_footer = state.dropdown_footer(&desc).expect("cleared undo footer");
+        assert_eq!(
+            cleared_footer.caption.as_deref(),
+            Some(desc.labels.history_cleared_notice.as_str())
+        );
+        assert_eq!(
+            cleared_footer.action_label.as_deref(),
+            Some(desc.labels.history_undo.as_str())
+        );
+
+        // 再次撤销完整恢复历史。
+        assert!(state.undo_history_delete(&desc));
+        assert_eq!(state.search.history.len(), 3);
+        assert!(!state.has_history_undo());
     }
 }
