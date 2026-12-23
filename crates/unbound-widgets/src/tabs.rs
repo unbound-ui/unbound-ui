@@ -102,6 +102,12 @@ pub const TAB_ADD_GAP: f32 = 4.0;
 /// Windows Terminal 风格 `+ | v` 组合按钮右侧下拉菜单按钮宽度（24×28）。
 pub const TAB_ADD_DROPDOWN_WIDTH: f32 = 24.0;
 
+/// 标签栏最左侧常驻「全部标签列表」下拉按钮宽度（28×28，对齐 ADR-0148）。
+pub const TAB_LIST_BUTTON_WIDTH: f32 = 28.0;
+
+/// 标签栏溢出态可视区两侧 `<` / `>` 横向滚动按钮宽度（24×28，对齐 ADR-0148）。
+pub const TAB_SCROLL_BUTTON_WIDTH: f32 = 24.0;
+
 /// Windows Terminal 风格 `+ | v` 组合按钮中间垂直分隔线宽度（1px）。
 pub const TAB_ADD_SPLIT_DIVIDER_W: f32 = TAB_STRIP_ACTION_DIVIDER_W;
 
@@ -142,6 +148,24 @@ pub const fn tab_leading_action_node(tabs_key: u64, action_id: u64) -> u64 {
 #[must_use]
 pub const fn tab_trailing_action_node(tabs_key: u64, action_id: u64) -> u64 {
     tabs_key ^ 0x5441_4254_0000_0000u64 ^ action_id.wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 4
+}
+
+/// 派生标签栏最左端常驻「全部标签列表」下拉按钮的确定性子热区键（遵循 ADR-0165 派生规范）。
+#[must_use]
+pub const fn tab_list_dropdown_node(tabs_key: u64) -> u64 {
+    unbound_input::derive_item_id(unbound_input::FocusId::new(tabs_key), 0x5441_424C_0001u64).raw()
+}
+
+/// 派生标签栏溢出态左侧 `<` 横向滚动按钮的确定性子热区键（遵循 ADR-0165 派生规范）。
+#[must_use]
+pub const fn tab_scroll_left_node(tabs_key: u64) -> u64 {
+    unbound_input::derive_item_id(unbound_input::FocusId::new(tabs_key), 0x5441_4253_0001u64).raw()
+}
+
+/// 派生标签栏溢出态右侧 `>` 横向滚动按钮的确定性子热区键（遵循 ADR-0165 派生规范）。
+#[must_use]
+pub const fn tab_scroll_right_node(tabs_key: u64) -> u64 {
+    unbound_input::derive_item_id(unbound_input::FocusId::new(tabs_key), 0x5441_4253_0002u64).raw()
 }
 
 /// `TabView` 视觉风格变体。
@@ -207,6 +231,15 @@ pub enum TabViewEvent {
         /// 下拉按钮自身的逻辑锚点矩形（供宿主对齐弹出菜单）。
         anchor: Rect,
     },
+    /// 点击标签栏最左端常驻「全部标签列表」下拉按钮。
+    TabListDropdownClicked {
+        /// 左端下拉按钮自身的逻辑锚点矩形（供宿主对齐弹出全部标签列表浮层）。
+        anchor: Rect,
+    },
+    /// 点击溢出态左侧 `<` 滚动按钮并向左步进滚动。
+    ScrollLeftClicked,
+    /// 点击溢出态右侧 `>` 滚动按钮并向右步进滚动。
+    ScrollRightClicked,
     /// 点击标签栏前置或尾随扩展动作按钮（[`TabStripAction::IconButton`]）。
     ActionClicked {
         /// 动作稳定标识（对应 [`TabStripAction::IconButton::id`]）。
@@ -411,6 +444,10 @@ pub struct TabsDesc {
     pub leading_actions: Vec<TabStripAction>,
     /// 可选尾随声明式操作项列表（紧随末标签之后；为空时由 `addable` / `add_dropdown` 自动合成）。
     pub trailing_actions: Vec<TabStripAction>,
+    /// 是否在标签栏最左端显示常驻 `28px` 全部标签列表下拉按钮（`FluentIcon::ChevronDown`，默认 `false`）。
+    pub show_tab_list_button: bool,
+    /// 标签栏溢出时是否在可视区两侧显示 `24px` `<` / `>` 横向滚动按钮（默认 `false`）。
+    pub show_overflow_scroll_buttons: bool,
     /// 绘制顺序键。
     pub z: u16,
 }
@@ -437,6 +474,8 @@ impl TabsDesc {
             shell_bottom_divider: false,
             leading_actions: Vec::new(),
             trailing_actions: Vec::new(),
+            show_tab_list_button: false,
+            show_overflow_scroll_buttons: false,
             z: 620,
         }
     }
@@ -521,6 +560,20 @@ impl TabsDesc {
     #[must_use]
     pub fn with_trailing_actions(mut self, actions: Vec<TabStripAction>) -> Self {
         self.trailing_actions = actions;
+        self
+    }
+
+    /// 启用或隐藏最左端常驻 `28px` 全部标签列表下拉按钮（`FluentIcon::ChevronDown`，对齐 ADR-0148）。
+    #[must_use]
+    pub fn with_show_tab_list_button(mut self, enabled: bool) -> Self {
+        self.show_tab_list_button = enabled;
+        self
+    }
+
+    /// 启用或关闭溢出态两侧 `24px` `<` / `>` 横向滚动按钮（对齐 ADR-0148）。
+    #[must_use]
+    pub fn with_overflow_scroll_buttons(mut self, enabled: bool) -> Self {
+        self.show_overflow_scroll_buttons = enabled;
         self
     }
 
@@ -637,19 +690,30 @@ impl TabsDesc {
         }
     }
 
-    /// 不含左侧外凹留白、前置操作项与尾随操作项的标签页可用宽度。
+    /// 最左端常驻下拉按钮槽位总宽度（含与右侧元素之间的 `TAB_ADD_GAP`）。
     #[must_use]
-    pub fn strip_width(&self) -> f32 {
+    pub(crate) fn tab_list_slot_width(&self) -> f32 {
+        if self.show_tab_list_button {
+            TAB_LIST_BUTTON_WIDTH + TAB_ADD_GAP
+        } else {
+            0.0
+        }
+    }
+
+    /// 不含溢出滚动按钮时的基础标签条可用宽度。
+    #[must_use]
+    fn base_strip_width(&self) -> f32 {
         (self.rect.size.x
             - self.shell_left_inset()
+            - self.tab_list_slot_width()
             - self.leading_cluster_width()
             - self.add_cluster_width())
         .max(0.0)
     }
 
-    /// 当前宽度模式下实际生效的单标签宽度。
+    /// 在给定可用宽度下按当前宽度模式计算单标签宽度。
     #[must_use]
-    pub fn effective_tab_width(&self) -> f32 {
+    fn tab_width_for_avail(&self, avail_width: f32) -> f32 {
         match self.width_mode {
             TabWidthMode::Fixed => self.tab_width.max(24.0),
             TabWidthMode::Adaptive {
@@ -662,10 +726,103 @@ impl TabsDesc {
                 if count == 0 {
                     max_w
                 } else {
-                    (self.strip_width() / count as f32).clamp(min_w, max_w)
+                    (avail_width / count as f32).clamp(min_w, max_w)
                 }
             }
         }
+    }
+
+    /// 当前是否应显示溢出态左右 `<` / `>` 滚动按钮（需开启开关、标签实际溢出且宽度足够容纳两枚按钮）。
+    #[must_use]
+    pub fn overflow_scroll_buttons_active(&self) -> bool {
+        if !self.show_overflow_scroll_buttons || self.count() == 0 {
+            return false;
+        }
+        let base_w = self.base_strip_width();
+        let scroll_reserve = (TAB_SCROLL_BUTTON_WIDTH + TAB_ADD_GAP) * 2.0;
+        if base_w <= scroll_reserve + 24.0 {
+            return false;
+        }
+        let base_tab_w = self.tab_width_for_avail(base_w);
+        self.count() as f32 * base_tab_w - base_w > 0.5
+    }
+
+    /// 溢出态单侧滚动按钮槽位占用宽度（含 `TAB_ADD_GAP`）。
+    #[must_use]
+    fn scroll_button_slot_width(&self) -> f32 {
+        if self.overflow_scroll_buttons_active() {
+            TAB_SCROLL_BUTTON_WIDTH + TAB_ADD_GAP
+        } else {
+            0.0
+        }
+    }
+
+    /// 标签条可视区起点相对 `self.rect.origin.x` 的左偏移。
+    #[must_use]
+    fn strip_left_offset(&self) -> f32 {
+        self.shell_left_inset()
+            + self.tab_list_slot_width()
+            + self.leading_cluster_width()
+            + self.scroll_button_slot_width()
+    }
+
+    /// 不含左侧外凹留白、左端下拉、前置操作项、溢出滚动按钮与尾随操作项的标签页可用宽度。
+    #[must_use]
+    pub fn strip_width(&self) -> f32 {
+        (self.base_strip_width() - self.scroll_button_slot_width() * 2.0).max(0.0)
+    }
+
+    /// 当前宽度模式下实际生效的单标签宽度。
+    #[must_use]
+    pub fn effective_tab_width(&self) -> f32 {
+        self.tab_width_for_avail(self.strip_width())
+    }
+
+    /// 单次点击 `<` / `>` 按钮的水平步进滚动像素。
+    #[must_use]
+    pub fn scroll_step(&self) -> f32 {
+        let strip = self.strip_width().max(80.0);
+        (self.effective_tab_width() * 1.5).max(80.0).min(strip)
+    }
+
+    /// 最左端常驻「全部标签列表」下拉按钮逻辑矩形（未开启时返回 `None`）。
+    #[must_use]
+    pub fn tab_list_button_rect(&self) -> Option<Rect> {
+        if !self.show_tab_list_button {
+            return None;
+        }
+        let (y, h) = self.action_vertical_band();
+        Some(Rect::new(
+            self.rect.origin.x + self.shell_left_inset(),
+            y,
+            TAB_LIST_BUTTON_WIDTH,
+            h,
+        ))
+    }
+
+    /// 溢出态左侧 `<` 滚动按钮逻辑矩形（未溢出或未开启时返回 `None`）。
+    #[must_use]
+    pub fn scroll_left_button_rect(&self) -> Option<Rect> {
+        if !self.overflow_scroll_buttons_active() {
+            return None;
+        }
+        let (y, h) = self.action_vertical_band();
+        let x = self.rect.origin.x
+            + self.shell_left_inset()
+            + self.tab_list_slot_width()
+            + self.leading_cluster_width();
+        Some(Rect::new(x, y, TAB_SCROLL_BUTTON_WIDTH, h))
+    }
+
+    /// 溢出态右侧 `>` 滚动按钮逻辑矩形（未溢出或未开启时返回 `None`）。
+    #[must_use]
+    pub fn scroll_right_button_rect(&self) -> Option<Rect> {
+        if !self.overflow_scroll_buttons_active() {
+            return None;
+        }
+        let (y, h) = self.action_vertical_band();
+        let x = self.rect.origin.x + self.strip_left_offset() + self.strip_width() + TAB_ADD_GAP;
+        Some(Rect::new(x, y, TAB_SCROLL_BUTTON_WIDTH, h))
     }
 
     /// 最后一个标签页右边缘齐平前可滚动的最大距离。
@@ -707,7 +864,7 @@ impl TabsDesc {
     pub fn raw_tab_rect(&self, index: usize, scroll: f32) -> Rect {
         let w = self.effective_tab_width();
         let (top_inset, bottom_inset) = self.shell_vertical_insets();
-        let left_origin = self.shell_left_inset() + self.leading_cluster_width();
+        let left_origin = self.strip_left_offset();
         Rect::new(
             self.rect.origin.x + left_origin + index as f32 * w - scroll,
             self.rect.origin.y + top_inset,
@@ -721,7 +878,7 @@ impl TabsDesc {
     pub fn tab_rect(&self, index: usize, scroll: f32) -> Rect {
         let raw = self.raw_tab_rect(index, scroll);
         let (top_inset, bottom_inset) = self.shell_vertical_insets();
-        let left_origin = self.shell_left_inset() + self.leading_cluster_width();
+        let left_origin = self.strip_left_offset();
         let strip = Rect::new(
             self.rect.origin.x + left_origin,
             self.rect.origin.y + top_inset,
@@ -829,7 +986,8 @@ impl TabsDesc {
             return Vec::new();
         }
         let (y, h) = self.action_vertical_band();
-        let mut cursor_x = self.rect.origin.x + self.shell_left_inset();
+        let mut cursor_x =
+            self.rect.origin.x + self.shell_left_inset() + self.tab_list_slot_width();
         let mut out = Vec::with_capacity(self.leading_actions.len());
         for (idx, action) in self.leading_actions.iter().enumerate() {
             if idx > 0 {
@@ -858,15 +1016,21 @@ impl TabsDesc {
         let start_x = match self.style {
             TabViewStyle::Standard => (self.rect.max().x - span).max(self.rect.origin.x),
             TabViewStyle::ShellChrome => {
-                let left_origin = self.shell_left_inset() + self.leading_cluster_width();
-                let flow_x = self.rect.origin.x
-                    + left_origin
-                    + self.count() as f32 * self.effective_tab_width()
-                    - scroll
-                    + TAB_ADD_GAP;
-                let min_x = self.rect.origin.x + left_origin;
-                let max_x = (self.rect.max().x - span).max(min_x);
-                flow_x.min(max_x).max(min_x)
+                if let Some(scroll_right) = self.scroll_right_button_rect() {
+                    let min_x = scroll_right.max().x + TAB_ADD_GAP;
+                    let max_x = (self.rect.max().x - span).max(min_x);
+                    min_x.min(max_x)
+                } else {
+                    let left_origin = self.strip_left_offset();
+                    let flow_x = self.rect.origin.x
+                        + left_origin
+                        + self.count() as f32 * self.effective_tab_width()
+                        - scroll
+                        + TAB_ADD_GAP;
+                    let min_x = self.rect.origin.x + left_origin;
+                    let max_x = (self.rect.max().x - span).max(min_x);
+                    flow_x.min(max_x).max(min_x)
+                }
             }
         };
         let mut cursor_x = start_x;
@@ -1006,8 +1170,31 @@ impl TabsDesc {
         }
     }
 
-    /// 处理左键点击：优先检测独立关闭按钮与“+”按钮，避免误触标签选中。
+    /// 处理左键点击：优先检测最左下拉、溢出滚动箭头、独立关闭按钮与“+”按钮，避免误触标签选中。
     pub fn handle_left_click(&self, state: &mut TabsState, pos: Vec2) -> Option<TabViewEvent> {
+        if let Some(anchor) = self.tab_list_button_rect()
+            && anchor.contains_point(pos)
+        {
+            return Some(TabViewEvent::TabListDropdownClicked { anchor });
+        }
+        if let Some(rect) = self.scroll_left_button_rect()
+            && rect.contains_point(pos)
+        {
+            if state.scroll_x > 0.5 {
+                state.scroll_by(self, -self.scroll_step());
+                return Some(TabViewEvent::ScrollLeftClicked);
+            }
+            return None;
+        }
+        if let Some(rect) = self.scroll_right_button_rect()
+            && rect.contains_point(pos)
+        {
+            if state.scroll_x + 0.5 < self.max_scroll() {
+                state.scroll_by(self, self.scroll_step());
+                return Some(TabViewEvent::ScrollRightClicked);
+            }
+            return None;
+        }
         if let Some(index) = self.hit_test_close(state.scroll_x, pos) {
             let id = self.items[index].id;
             return Some(TabViewEvent::CloseRequested { id, index });
@@ -1078,6 +1265,29 @@ impl TabsDesc {
 
     /// 处理左键按下：若命中标签主体则启动拖拽/撕裂状态机并激活该标签。
     pub fn handle_pointer_press(&self, state: &mut TabsState, pos: Vec2) -> Option<TabViewEvent> {
+        if let Some(anchor) = self.tab_list_button_rect()
+            && anchor.contains_point(pos)
+        {
+            return Some(TabViewEvent::TabListDropdownClicked { anchor });
+        }
+        if let Some(rect) = self.scroll_left_button_rect()
+            && rect.contains_point(pos)
+        {
+            if state.scroll_x > 0.5 {
+                state.scroll_by(self, -self.scroll_step());
+                return Some(TabViewEvent::ScrollLeftClicked);
+            }
+            return None;
+        }
+        if let Some(rect) = self.scroll_right_button_rect()
+            && rect.contains_point(pos)
+        {
+            if state.scroll_x + 0.5 < self.max_scroll() {
+                state.scroll_by(self, self.scroll_step());
+                return Some(TabViewEvent::ScrollRightClicked);
+            }
+            return None;
+        }
         if let Some(index) = self.hit_test_close(state.scroll_x, pos) {
             let id = self.items[index].id;
             return Some(TabViewEvent::CloseRequested { id, index });
@@ -2231,6 +2441,42 @@ pub fn emit_tabs_with_action_control_states(
     let mut shell_content_right = desc.rect.origin.x;
     let mut next_motion_slot = 0u16;
 
+    if let Some(list_r) = desc.tab_list_button_rect() {
+        shell_content_right = shell_content_right.max(list_r.max().x);
+        let key = tab_list_dropdown_node(node);
+        let ctrl = resolve_action_control(key);
+        let icon = WidgetIcon::fluent(FluentIcon::ChevronDown);
+        let btn_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+            node: key,
+            rect: list_r,
+            icon: &icon,
+            icon_size: 12.0,
+            accessible_name: "Search tabs",
+            control: ctrl,
+            toggled: false,
+            z: desc.z,
+            hit_layer: CONTROL_LAYER,
+            opacity: 1.0,
+            motion_slot: next_motion_slot,
+            trigger_node: Some(key),
+            icon_color: Some(tokens.tab_text),
+        });
+        if let (Some(mut hit), Some(a11y)) = (btn_out.hit.clone(), btn_out.a11y.clone()) {
+            hit.z = base_z;
+            out.with_sub_control(key, hit, a11y, false);
+            if btn_out.focusable {
+                out.push_focus_node(
+                    unbound_input::FocusNode::new(unbound_input::FocusId::new(key))
+                        .with_activation(unbound_input::ActivationPolicy::Button),
+                );
+            }
+        } else if let Some(a11y) = btn_out.a11y.clone() {
+            out.sub_a11y.push((key, a11y));
+        }
+        out.append_child_primitives(btn_out);
+        next_motion_slot = next_motion_slot.saturating_add(1);
+    }
+
     for (action, action_r) in desc.leading_action_rects() {
         shell_content_right = shell_content_right.max(action_r.max().x);
         emit_horizontal_tab_strip_action(
@@ -2244,6 +2490,46 @@ pub fn emit_tabs_with_action_control_states(
             &mut resolve_action_control,
             &mut out,
         );
+        next_motion_slot = next_motion_slot.saturating_add(1);
+    }
+
+    if let Some(scroll_l) = desc.scroll_left_button_rect() {
+        shell_content_right = shell_content_right.max(scroll_l.max().x);
+        let key = tab_scroll_left_node(node);
+        let mut ctrl = resolve_action_control(key);
+        let can_left = st.scroll_x > 0.5;
+        if !can_left {
+            ctrl.disabled = true;
+        }
+        let icon = WidgetIcon::fluent(FluentIcon::ChevronLeft);
+        let btn_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+            node: key,
+            rect: scroll_l,
+            icon: &icon,
+            icon_size: 12.0,
+            accessible_name: "Scroll tabs left",
+            control: ctrl,
+            toggled: false,
+            z: desc.z,
+            hit_layer: CONTROL_LAYER,
+            opacity: 1.0,
+            motion_slot: next_motion_slot,
+            trigger_node: Some(key),
+            icon_color: Some(tokens.tab_text),
+        });
+        if let (Some(mut hit), Some(a11y)) = (btn_out.hit.clone(), btn_out.a11y.clone()) {
+            hit.z = base_z;
+            out.with_sub_control(key, hit, a11y, false);
+            if btn_out.focusable {
+                out.push_focus_node(
+                    unbound_input::FocusNode::new(unbound_input::FocusId::new(key))
+                        .with_activation(unbound_input::ActivationPolicy::Button),
+                );
+            }
+        } else if let Some(a11y) = btn_out.a11y.clone() {
+            out.sub_a11y.push((key, a11y));
+        }
+        out.append_child_primitives(btn_out);
         next_motion_slot = next_motion_slot.saturating_add(1);
     }
 
@@ -2312,6 +2598,46 @@ pub fn emit_tabs_with_action_control_states(
             }
             out.append_child_primitives(close_out);
         }
+    }
+
+    if let Some(scroll_r) = desc.scroll_right_button_rect() {
+        shell_content_right = shell_content_right.max(scroll_r.max().x);
+        let key = tab_scroll_right_node(node);
+        let mut ctrl = resolve_action_control(key);
+        let can_right = st.scroll_x + 0.5 < desc.max_scroll();
+        if !can_right {
+            ctrl.disabled = true;
+        }
+        let icon = WidgetIcon::fluent(FluentIcon::ChevronRight);
+        let btn_out = emit_tab_strip_action_button(&TabStripActionButtonSpec {
+            node: key,
+            rect: scroll_r,
+            icon: &icon,
+            icon_size: 12.0,
+            accessible_name: "Scroll tabs right",
+            control: ctrl,
+            toggled: false,
+            z: desc.z,
+            hit_layer: CONTROL_LAYER,
+            opacity: 1.0,
+            motion_slot: next_motion_slot,
+            trigger_node: Some(key),
+            icon_color: Some(tokens.tab_text),
+        });
+        if let (Some(mut hit), Some(a11y)) = (btn_out.hit.clone(), btn_out.a11y.clone()) {
+            hit.z = base_z;
+            out.with_sub_control(key, hit, a11y, false);
+            if btn_out.focusable {
+                out.push_focus_node(
+                    unbound_input::FocusNode::new(unbound_input::FocusId::new(key))
+                        .with_activation(unbound_input::ActivationPolicy::Button),
+                );
+            }
+        } else if let Some(a11y) = btn_out.a11y.clone() {
+            out.sub_a11y.push((key, a11y));
+        }
+        out.append_child_primitives(btn_out);
+        next_motion_slot = next_motion_slot.saturating_add(1);
     }
 
     for (action, action_r) in desc.trailing_action_rects_scrolled(st.scroll_x) {
@@ -4416,6 +4742,146 @@ mod tests {
             (icon_glyph_x - label_r_icon.origin.x).abs() < 16.0,
             "icon Standard tab must left-align, got x={icon_glyph_x} vs left={}",
             label_r_icon.origin.x
+        );
+    }
+
+    #[test]
+    fn shell_chrome_tab_list_button_and_overflow_scroll_buttons_work_and_keep_stable_shape() {
+        let titles: Vec<String> = (1..=12).map(|i| format!("Tab {i}")).collect();
+        let title_refs: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let desc = TabsDesc::new(Rect::new(0.0, 0.0, 520.0, 48.0), &title_refs)
+            .with_style(TabViewStyle::ShellChrome)
+            .with_width_mode(TabWidthMode::adaptive_default())
+            .with_addable(true)
+            .with_add_dropdown(true)
+            .with_show_tab_list_button(true)
+            .with_overflow_scroll_buttons(true);
+
+        // 左端常驻 28px 下拉按钮。
+        let list_r = desc
+            .tab_list_button_rect()
+            .expect("tab_list_button_rect must exist when show_tab_list_button is true");
+        assert_eq!(list_r.size.x, TAB_LIST_BUTTON_WIDTH);
+        assert!(
+            desc.overflow_scroll_buttons_active(),
+            "12 tabs in 520px must activate overflow scroll buttons"
+        );
+        let left_r = desc
+            .scroll_left_button_rect()
+            .expect("scroll_left_button_rect must exist on overflow");
+        let right_r = desc
+            .scroll_right_button_rect()
+            .expect("scroll_right_button_rect must exist on overflow");
+        assert_eq!(left_r.size.x, TAB_SCROLL_BUTTON_WIDTH);
+        assert_eq!(right_r.size.x, TAB_SCROLL_BUTTON_WIDTH);
+        assert!(list_r.max().x < left_r.origin.x);
+        assert!(left_r.max().x < right_r.origin.x);
+
+        // 节点键互不冲突（ADR-0165 derive_item_id）。
+        let k_list = tab_list_dropdown_node(77);
+        let k_left = tab_scroll_left_node(77);
+        let k_right = tab_scroll_right_node(77);
+        assert_ne!(k_list, k_left);
+        assert_ne!(k_list, k_right);
+        assert_ne!(k_left, k_right);
+        assert_ne!(k_list, tab_add_dropdown_node(77));
+
+        // 点击左端下拉按钮派发 TabListDropdownClicked；点击右滚动箭头步进滚动；再点左滚动箭头回滚。
+        let mut st = TabsState::new(0);
+        assert_eq!(
+            desc.handle_left_click(&mut st, list_r.center()),
+            Some(TabViewEvent::TabListDropdownClicked { anchor: list_r })
+        );
+        // scroll_x == 0 时左箭头处于边界禁用态，不滚动。
+        assert_eq!(desc.handle_left_click(&mut st, left_r.center()), None);
+        assert_eq!(st.scroll_x, 0.0);
+
+        assert_eq!(
+            desc.handle_left_click(&mut st, right_r.center()),
+            Some(TabViewEvent::ScrollRightClicked)
+        );
+        assert!(st.scroll_x > 0.0, "right scroll button must advance scroll_x");
+        let after_right = st.scroll_x;
+
+        assert_eq!(
+            desc.handle_left_click(&mut st, left_r.center()),
+            Some(TabViewEvent::ScrollLeftClicked)
+        );
+        assert!(
+            st.scroll_x < after_right,
+            "left scroll button must decrease scroll_x"
+        );
+
+        // 未溢出时不显示左右滚动按钮，仅保留最左端下拉按钮。
+        let short_desc = TabsDesc::new(Rect::new(0.0, 0.0, 600.0, 48.0), &["Home", "Docs"])
+            .with_style(TabViewStyle::ShellChrome)
+            .with_width_mode(TabWidthMode::adaptive_default())
+            .with_show_tab_list_button(true)
+            .with_overflow_scroll_buttons(true);
+        assert!(short_desc.tab_list_button_rect().is_some());
+        assert!(!short_desc.overflow_scroll_buttons_active());
+        assert!(short_desc.scroll_left_button_rect().is_none());
+        assert!(short_desc.scroll_right_button_rect().is_none());
+
+        // 发射图元数在边界禁用态与可滚态保持恒定（24 态 Stable Shape）。
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = crate::ergonomics::TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let st_start = TabsState::new(0);
+        let out_start = emit_tabs_with_action_control_states(
+            77,
+            &desc,
+            &st_start,
+            &mut text_ctx,
+            |_| ControlState::default(),
+            |_| ControlState::default(),
+            |_| ControlState::default(),
+        );
+        let mut st_mid = TabsState::new(0);
+        st_mid.scroll_by(&desc, desc.scroll_step());
+        let out_mid = emit_tabs_with_action_control_states(
+            77,
+            &desc,
+            &st_mid,
+            &mut text_ctx,
+            |_| ControlState::default(),
+            |_| ControlState::default(),
+            |_| ControlState::default(),
+        );
+        assert!(out_start.sub_hits.iter().any(|c| c.node == k_list));
+        assert!(!out_start.sub_hits.iter().any(|c| c.node == k_left));
+        assert!(out_start.sub_hits.iter().any(|c| c.node == k_right));
+        assert!(out_mid.sub_hits.iter().any(|c| c.node == k_left));
+        let out_hovered = emit_tabs_with_action_control_states(
+            77,
+            &desc,
+            &st_start,
+            &mut text_ctx,
+            |_| ControlState::default(),
+            |_| ControlState::default(),
+            |k| ControlState {
+                phase: if k == k_list {
+                    crate::PointerPhase::Pressed
+                } else if k == k_right {
+                    crate::PointerPhase::Hovered
+                } else {
+                    crate::PointerPhase::default()
+                },
+                focused: k == k_list,
+                focus_visible: k == k_list,
+                ..ControlState::default()
+            },
+        );
+        assert_eq!(
+            out_start.primitives.len(),
+            out_hovered.primitives.len(),
+            "tab strip action buttons must keep stable primitive count across hover/press/disabled states"
         );
     }
 }

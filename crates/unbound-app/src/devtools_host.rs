@@ -17,7 +17,7 @@ use unbound_input::FocusId;
 
 use crate::{
     A11yAction, A11yActions, AppKey, AppRuntime, Application, DevToolsUndockedFrame, DirtyFlags,
-    Inspector, Modifiers, ROOT, Role,
+    Inspector, Modifiers, ROOT, Role, WindowCommand,
 };
 use unbound_input::FocusCause;
 
@@ -3748,6 +3748,18 @@ impl<A: Application> AppRuntime<A> {
             }
 
             let changed = self.dispatch_devtools_panel_left_click(target, pos, viewport);
+            if !changed
+                && Self::is_devtools_toolbar_blank_drag_hit(&layout, target, pos)
+                && layout.toolbar_rect.origin.y <= 1.0
+            {
+                self.inspector.set_panel_swallow_next_up(None);
+                self.window_commands.push(WindowCommand::StartDrag);
+                return Some(if cleared_focus_ring {
+                    self.mark_devtools_paint()
+                } else {
+                    DirtyFlags::NONE
+                });
+            }
             return Some(if changed || cleared_focus_ring {
                 let mut flags = self.mark_devtools_paint();
                 if self.dirty.contains(DirtyFlags::LAYOUT) {
@@ -5422,6 +5434,24 @@ impl<A: Application> AppRuntime<A> {
     /// 将发往独立 DevTools 原生窗口的 [`unbound_platform::PlatformEvent`] 路由给内部检查器。
     ///
     /// 调用方须确保 `CursorMoved` 坐标已转换为独立 DevTools 窗口内的逻辑像素坐标；
+    /// 判断指针是否命中 DevTools 顶栏空白可拖拽区（位于 `toolbar_rect` 内且未命中任何交互子控件）。
+    #[must_use]
+    pub(crate) fn is_devtools_toolbar_blank_drag_hit(
+        layout: &unbound_devtools::DevToolsPanelLayout,
+        target: Option<unbound_devtools::DevToolsHitTarget>,
+        pos: Vec2,
+    ) -> bool {
+        matches!(
+            target,
+            None | Some(unbound_devtools::DevToolsHitTarget::Panel)
+        ) && layout.toolbar_rect.contains_point(pos)
+    }
+
+    /// 取出并清空独立 DevTools 窗口待执行的原生窗口拖拽请求。
+    pub fn take_pending_devtools_window_drag(&mut self) -> bool {
+        std::mem::take(&mut self.pending_devtools_window_drag)
+    }
+
     /// 返回 `true` 表示事件触发了 DevTools 状态变化并需要重绘独立窗口或宿主高亮层。
     pub fn handle_undocked_devtools_window_event(
         &mut self,
@@ -5720,8 +5750,12 @@ impl<A: Application> AppRuntime<A> {
                 {
                     return true;
                 }
-                self.dispatch_devtools_panel_left_click(target, pos, devtools_viewport)
-                    || cleared_focus_ring
+                let changed =
+                    self.dispatch_devtools_panel_left_click(target, pos, devtools_viewport);
+                if !changed && Self::is_devtools_toolbar_blank_drag_hit(&layout, target, pos) {
+                    self.pending_devtools_window_drag = true;
+                }
+                changed || cleared_focus_ring
             }
             unbound_platform::PlatformEvent::MouseWheel { delta_x, delta_y } => {
                 let pos = self.devtools_undocked_pointer;
@@ -6947,7 +6981,10 @@ mod tests {
         merge_devtools_panel_output, translate_platform_key_for_devtools,
         update_text_selection_drag_state,
     };
-    use crate::AppKey;
+    use crate::{
+        AppContext, AppEvent, AppKey, AppRuntime, EventOutcome, PointerButton, ViewBuilder,
+        WindowCommand,
+    };
 
     #[test]
     fn translate_platform_key_maps_named_navigation_and_function_keys() {
@@ -7498,5 +7535,141 @@ mod tests {
                 "Escape must close PanelAddMenu in {mode:?} mode"
             );
         }
+    }
+
+    struct DragTestEmptyApp;
+    impl crate::Application for DragTestEmptyApp {
+        type State = ();
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::default()
+        }
+        fn view(&mut self, _state: &Self::State, _view: &mut ViewBuilder<'_>) {}
+    }
+
+    #[test]
+    fn undocked_devtools_toolbar_blank_area_requests_window_drag_and_excludes_buttons() {
+        let vp = Vec2::new(960.0, 640.0);
+        let mut rt = AppRuntime::new(DragTestEmptyApp, vp);
+        rt.inspector.set_enabled(true);
+        rt.inspector.devtools_mut().open = true;
+        rt.inspector.devtools_mut().dock = unbound_devtools::DevToolsDockSide::Undocked;
+        let _ = rt.frame(1.0 / 60.0);
+        let mut text_engine = unbound_text::TextEngine::new();
+        let mut glyph_cache = unbound_text::GlyphCache::new();
+        let _ = rt.render_undocked_devtools_frame(vp, 1.0, &mut text_engine, &mut glyph_cache);
+
+        let layout = unbound_devtools::compute_panel_layout(rt.inspector.devtools(), vp);
+        // 扫描工具栏中线，定位仅命中 Panel 背景（非按钮/标签）的真实空白区坐标。
+        let blank_pos = (0..((layout.toolbar_rect.size.x as i32) / 4))
+            .map(|i| {
+                Vec2::new(
+                    layout.toolbar_rect.origin.x + 2.0 + (i as f32) * 4.0,
+                    layout.toolbar_rect.center().y,
+                )
+            })
+            .find(|&pt| {
+                let target = rt
+                    .devtools_undocked_router
+                    .pick(pt)
+                    .and_then(|r| unbound_devtools::decode_devtools_key(r.node));
+                matches!(
+                    target,
+                    None | Some(unbound_devtools::DevToolsHitTarget::Panel)
+                )
+            })
+            .expect("undocked DevTools toolbar must expose a draggable blank area");
+        let _ = rt.handle_undocked_devtools_window_event(
+            &unbound_platform::PlatformEvent::CursorMoved {
+                x: f64::from(blank_pos.x),
+                y: f64::from(blank_pos.y),
+            },
+            vp,
+        );
+        let _ = rt.handle_undocked_devtools_window_event(
+            &unbound_platform::PlatformEvent::MouseInput {
+                button: unbound_platform::MouseButton::Left,
+                state: unbound_platform::ButtonState::Pressed,
+            },
+            vp,
+        );
+        assert!(
+            rt.take_pending_devtools_window_drag(),
+            "left-clicking undocked DevTools toolbar blank area must request window drag"
+        );
+        assert!(
+            !rt.take_pending_devtools_window_drag(),
+            "pending drag flag must be cleared once taken"
+        );
+
+        // 点击关闭按钮热区不得触发窗口拖拽。
+        let close_pos = Vec2::new(
+            layout.toolbar_rect.max().x - 14.0,
+            layout.toolbar_rect.center().y,
+        );
+        let _ = rt.handle_undocked_devtools_window_event(
+            &unbound_platform::PlatformEvent::CursorMoved {
+                x: f64::from(close_pos.x),
+                y: f64::from(close_pos.y),
+            },
+            vp,
+        );
+        let _ = rt.handle_undocked_devtools_window_event(
+            &unbound_platform::PlatformEvent::MouseInput {
+                button: unbound_platform::MouseButton::Left,
+                state: unbound_platform::ButtonState::Pressed,
+            },
+            vp,
+        );
+        assert!(
+            !rt.take_pending_devtools_window_drag(),
+            "clicking close button on undocked DevTools toolbar must not request window drag"
+        );
+    }
+
+    #[test]
+    fn docked_devtools_toolbar_blank_area_forwards_host_start_drag() {
+        let vp = Vec2::new(1280.0, 800.0);
+        let mut rt = AppRuntime::new(DragTestEmptyApp, vp);
+        rt.inspector.set_enabled(true);
+        rt.inspector.devtools_mut().open = true;
+        rt.inspector.devtools_mut().dock = unbound_devtools::DevToolsDockSide::Right;
+        let _ = rt.frame(1.0 / 60.0);
+        let _ = rt.drain_window_commands();
+
+        let layout = unbound_devtools::compute_panel_layout(rt.inspector.devtools(), vp);
+        assert!(
+            layout.toolbar_rect.origin.y <= 1.0,
+            "right-docked DevTools toolbar sits at top edge"
+        );
+        let blank_pos = (0..((layout.toolbar_rect.size.x as i32) / 4))
+            .map(|i| {
+                Vec2::new(
+                    layout.toolbar_rect.origin.x + 2.0 + (i as f32) * 4.0,
+                    layout.toolbar_rect.center().y,
+                )
+            })
+            .find(|&pt| {
+                let target = rt
+                    .router
+                    .pick(pt)
+                    .and_then(|r| unbound_devtools::decode_devtools_key(r.node));
+                matches!(
+                    target,
+                    None | Some(unbound_devtools::DevToolsHitTarget::Panel)
+                )
+            })
+            .expect("docked DevTools toolbar must expose a draggable blank area");
+        let _ = rt.pointer_down(blank_pos, PointerButton::Left);
+        let cmds = rt.drain_window_commands();
+        assert!(
+            cmds.contains(&WindowCommand::StartDrag),
+            "left-clicking docked DevTools toolbar blank area must forward StartDrag to host, got {cmds:?}"
+        );
     }
 }

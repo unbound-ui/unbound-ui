@@ -423,6 +423,7 @@ impl AppContext {
             tab_close_requests: Rc::new(RefCell::new(FxHashMap::default())),
             tab_add_requests: Rc::new(RefCell::new(FxHashSet::default())),
             tab_add_dropdown_requests: Rc::new(RefCell::new(FxHashMap::default())),
+            tab_list_dropdown_requests: Rc::new(RefCell::new(FxHashMap::default())),
             tab_action_requests: Rc::new(RefCell::new(FxHashMap::default())),
             tab_context_targets: Rc::new(RefCell::new(FxHashMap::default())),
             context_menu_activated: Rc::new(RefCell::new(FxHashMap::default())),
@@ -1061,6 +1062,11 @@ impl AppContext {
         self.tab_add_dropdown_requests.borrow_mut().remove(&key)
     }
 
+    /// 取出并消费指定标签栏最左端常驻「全部标签列表」下拉按钮点击请求，返回其逻辑锚点矩形。
+    pub fn take_tab_list_dropdown_request(&self, key: u64) -> Option<Rect> {
+        self.tab_list_dropdown_requests.borrow_mut().remove(&key)
+    }
+
     /// 取出并消费指定标签栏最近一次自定义 `TabStripAction::IconButton` 点击请求，返回 `(action_id, anchor)`。
     pub fn take_tab_action_request(&self, key: u64) -> Option<(u64, Rect)> {
         self.tab_action_requests.borrow_mut().remove(&key)
@@ -1087,6 +1093,12 @@ impl AppContext {
 
     pub(crate) fn record_tab_add_dropdown_request(&self, key: u64, anchor: Rect) {
         self.tab_add_dropdown_requests
+            .borrow_mut()
+            .insert(key, anchor);
+    }
+
+    pub(crate) fn record_tab_list_dropdown_request(&self, key: u64, anchor: Rect) {
+        self.tab_list_dropdown_requests
             .borrow_mut()
             .insert(key, anchor);
     }

@@ -3357,6 +3357,32 @@ impl<A: Application> AppRuntime<A> {
                             .unwrap_or(Rect::ZERO);
                             self.ctx.record_tab_add_dropdown_request(tabs_key, anchor);
                         }
+                        TabSubHit::TabListDropdown => {
+                            let anchor = live_sub_widget_rect(
+                                &self.sub_widget_rects,
+                                self.layout_revision,
+                                target,
+                            )
+                            .unwrap_or(Rect::ZERO);
+                            self.ctx.record_tab_list_dropdown_request(tabs_key, anchor);
+                        }
+                        TabSubHit::ScrollLeft | TabSubHit::ScrollRight => {
+                            let dir = if matches!(sub_hit, TabSubHit::ScrollLeft) {
+                                -1.0_f32
+                            } else {
+                                1.0_f32
+                            };
+                            if let Some((_, widget)) = self.mounted_widgets.get(&tabs_key)
+                                && let Some(tabs_desc) =
+                                    widget.as_any().downcast_ref::<unbound_widgets::TabsDesc>()
+                            {
+                                let step = tabs_desc.scroll_step() * dir;
+                                let mut store = self.ctx.widget_state.borrow_mut();
+                                let st = store.entry::<unbound_widgets::TabsState>(tabs_key);
+                                st.scroll_by(tabs_desc, step);
+                                self.force_rebuild = true;
+                            }
+                        }
                         TabSubHit::Action(action_id) => {
                             let anchor = live_sub_widget_rect(
                                 &self.sub_widget_rects,

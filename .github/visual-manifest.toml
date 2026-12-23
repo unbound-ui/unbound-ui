@@ -153,13 +153,15 @@ flows = []
 id = "devtools-frame-debugger"
 board = "workspace-and-overlays"
 name = "F12 Frame 渲染管线帧调试器"
-description = "1080p F12 DevTools 5 Tab 顶栏、Frame 面板宽幅/窄幅响应式布局、双槽卷帘对比、诊断视图与双语验收"
+description = "1080p F12 DevTools 5 Tab 顶栏、顶栏空白区拖拽、Frame 面板宽幅/窄幅响应式布局与双语验收"
 viewport = "1920x1080"
-overlay = false
+overlay = true
 states = [
-  { id = "default", description = "1080p DevTools Frame 面板与控件页基线", media = "webp", script = "node .agents/skills/unbound-ui-visual/scripts/capture-unbound-app.mjs --board-id workspace-and-overlays --launch-arg --page --launch-arg Components" },
+  { id = "default", description = "1080p DevTools 面板与顶栏基线", media = "webp", script = "node .agents/skills/unbound-ui-visual/scripts/capture-unbound-app.mjs --board-id workspace-and-overlays --scenario .github/visual-scenarios/workspace-and-overlays.json --launch-arg --page --launch-arg Components --launch-arg --open-devtools" },
 ]
-flows = []
+flows = [
+  { id = "devtools-titlebar-drag", description = "检查工具顶栏空白区拖拽交互录屏", media = "mp4", script = "node .agents/skills/unbound-ui-visual/scripts/capture-unbound-app.mjs --board-id workspace-and-overlays --scenario .github/visual-scenarios/workspace-and-overlays.json --record-seconds 6 --launch-arg --page --launch-arg Components --launch-arg --open-devtools" },
+]
 
 [[surfaces]]
 id = "flyout-adaptive-overlay"
@@ -177,12 +179,15 @@ flows = []
 id = "workspace-multi-zone-tabs"
 board = "workspace-and-overlays"
 name = "多区标签栏与 Workspace"
-description = "1080p 多区标签栏切换、混合停靠拖拽、分屏窄 Pane 标签宽与工作区布局交互"
+description = "1080p 多区标签栏切换、溢出左右滚动箭头、最左下拉列表、融合标题栏右键菜单与混合停靠拖拽"
 viewport = "1920x1080"
 overlay = true
-states = []
+states = [
+  { id = "fused-titlebar-context-menu", description = "融合标题栏空白区右键弹出标签栏上下文菜单终态", media = "webp", script = "node .agents/skills/unbound-ui-visual/scripts/capture-unbound-app.mjs --board-id workspace-and-overlays --scenario .github/visual-scenarios/workspace-and-overlays.json --launch-arg --demo --launch-arg docking" },
+]
 flows = [
-  { id = "docking-flow", description = "1080p 混合停靠拖拽与分屏工作区录屏", media = "mp4", script = "node .agents/skills/unbound-ui-visual/scripts/capture-unbound-app.mjs --board-id workspace-and-overlays --launch-arg --demo --launch-arg docking" },
+  { id = "docking-flow", description = "1080p 混合停靠拖拽与分屏工作区录屏", media = "mp4", script = "node .agents/skills/unbound-ui-visual/scripts/capture-unbound-app.mjs --board-id workspace-and-overlays --record-seconds 6 --launch-arg --demo --launch-arg docking" },
+  { id = "tabs-overflow-and-dropdown", description = "多标签溢出左右箭头步进滚动与最左下拉箭头展开列表录屏", media = "mp4", script = "node .agents/skills/unbound-ui-visual/scripts/capture-unbound-app.mjs --board-id workspace-and-overlays --scenario .github/visual-scenarios/workspace-and-overlays.json --record-seconds 6 --launch-arg --demo --launch-arg docking" },
 ]
 
 [[surfaces]]

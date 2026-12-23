@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "board_id": "workspace-and-overlays",
+  "scenarios": [
+    {
+      "id": "devtools-titlebar-drag",
+      "surface_id": "devtools-frame-debugger",
+      "kind": "flow",
+      "media": "mp4",
+      "description": "打开 F12 检查工具并按住顶栏空白区拖拽验证窗口/面板拖动与按钮热区隔离",
+      "actions": [
+        {
+          "op": "wait_ready",
+          "timeout_ms": 10000
+        },
+        {
+          "op": "key",
+          "keys": "F12"
+        },
+        {
+          "op": "wait_settle",
+          "ms": 800
+        },
+        {
+          "op": "drag",
+          "target": "devtools_toolbar_blank",
+          "dx": 140,
+          "dy": 60
+        },
+        {
+          "op": "assert_rect_moved",
+          "target": "devtools_window_or_host",
+          "min_displacement_px": 24
+        },
+        {
+          "op": "wait_settle",
+          "ms": 400
+        }
+      ]
+    },
+    {
+      "id": "tabs-overflow-and-dropdown",
+      "surface_id": "workspace-multi-zone-tabs",
+      "kind": "flow",
+      "media": "mp4",
+      "description": "多标签溢出触发左右滚动箭头、步进滚动与点击最左端下拉箭头展开全部标签列表",
+      "actions": [
+        {
+          "op": "wait_ready",
+          "timeout_ms": 10000
+        },
+        {
+          "op": "resize",
+          "width": 860,
+          "height": 680
+        },
+        {
+          "op": "assert_visible",
+          "name": "Search tabs"
+        },
+        {
+          "op": "assert_visible",
+          "name": "Scroll tabs left"
+        },
+        {
+          "op": "assert_visible",
+          "name": "Scroll tabs right"
+        },
+        {
+          "op": "click",
+          "name": "Scroll tabs right"
+        },
+        {
+          "op": "wait_settle",
+          "ms": 400
+        },
+        {
+          "op": "click",
+          "name": "Scroll tabs left"
+        },
+        {
+          "op": "wait_settle",
+          "ms": 400
+        },
+        {
+          "op": "click",
+          "name": "Search tabs"
+        },
+        {
+          "op": "wait_settle",
+          "ms": 500
+        },
+        {
+          "op": "key",
+          "keys": "Escape"
+        }
+      ]
+    },
+    {
+      "id": "fused-titlebar-context-menu",
+      "surface_id": "workspace-multi-zone-tabs",
+      "kind": "state",
+      "media": "webp",
+      "description": "融合标题栏空白区右键弹出标签栏上下文菜单与 Escape 收起回收",
+      "actions": [
+        {
+          "op": "wait_ready",
+          "timeout_ms": 10000
+        },
+        {
+          "op": "right_click",
+          "target": "title_bar_drag_area"
+        },
+        {
+          "op": "wait_settle",
+          "ms": 500
+        },
+        {
+          "op": "assert_visible",
+          "name": "New tab"
+        },
+        {
+          "op": "key",
+          "keys": "Escape"
+        }
+      ]
+    }
+  ]
+}

@@ -219,6 +219,7 @@ impl<A: Application> AppRuntime<A> {
             devtools_undocked_pointer: Vec2::ZERO,
             devtools_undocked_modifiers: Modifiers::default(),
             devtools_undocked_viewport: None,
+            pending_devtools_window_drag: false,
             devtools_pending_target_switch: None,
             pending_docked_vram_preview: None,
             pending_docked_preview_slots: [None, None],

@@ -8889,6 +8889,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     }
                 }
             }
+            if let Some(host_ctx) = self.registry.get_mut(host_id)
+                && host_ctx.runtime.take_pending_devtools_window_drag()
+            {
+                let _ = window.drag_window();
+            }
             self.sync_devtools_coordination();
             if needs_redraw {
                 if let Some(&active_host) = self.devtools_window_to_target.get(&id) {
