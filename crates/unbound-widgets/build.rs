@@ -42,6 +42,7 @@ fn main() {
         "drag_hud",
         "draw_list",
         "ergonomics",
+        "floating_panel_frame",
         "guidance",
         "i18n",
         "icon_renderer",

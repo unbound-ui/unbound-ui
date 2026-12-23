@@ -240,21 +240,37 @@ fn render_toolbar(
     });
 }
 
-/// 渲染悬浮形态专属头部（模式标签与关闭按钮；嵌入形态不调用）。
-///
-/// 按 `ui-gap` #1 降级方案，仅使用标准 `row_between` 标题行 + 静态模式徽章 + 关闭按钮。
-fn render_floating_chrome_header(view: &mut ViewBuilder<'_>, key: u64, strings: &SurfaceStrings) {
+/// 构造供悬浮历史面板复用的 [`FloatingPanelFrameDesc`] 描述符（统一标题、徽章与关闭语义）。
+#[must_use]
+pub fn history_panel_floating_frame_desc(
+    locale: Locale,
+) -> unbound_widgets::FloatingPanelFrameDesc {
+    let strings = SurfaceStrings::for_locale(locale);
+    unbound_widgets::FloatingPanelFrameDesc::new(strings.history_panel_title)
+        .with_badge(strings.history_panel_mode_floating)
+        .with_close_label(strings.history_panel_action_close)
+        .with_drag_handle_label(strings.history_panel_title)
+}
+
+/// 渲染悬浮形态专属头部（基于 [`unbound_widgets::FloatingPanelFrameDesc`] 统一标题、模式徽章与独立关闭按钮；嵌入形态不调用）。
+fn render_floating_chrome_header(
+    view: &mut ViewBuilder<'_>,
+    key: u64,
+    frame_desc: &unbound_widgets::FloatingPanelFrameDesc,
+) {
     view.row_between(mix_key(key, 0x20), |row| {
         row.row_start_grow(mix_key(key, 0x21), 6.0, |left| {
-            left.text_primary(mix_key(key, 0x22), strings.history_panel_title, 13.0, 600);
-            left.badge(
-                mix_key(key, 0x23),
-                BadgeDesc::tag(strings.history_panel_mode_floating).variant(BadgeVariant::Neutral),
-            );
+            left.text_primary(mix_key(key, 0x22), frame_desc.title.as_str(), 13.0, 600);
+            if let Some(badge) = frame_desc.badge.as_deref() {
+                left.badge(
+                    mix_key(key, 0x23),
+                    BadgeDesc::tag(badge).variant(BadgeVariant::Neutral),
+                );
+            }
         });
         row.button(
             HISTORY_CLOSE_KEY,
-            ButtonDesc::icon_btn(strings.history_panel_action_close)
+            ButtonDesc::icon_btn(frame_desc.close_label.as_str())
                 .with_shell_icon(FluentIcon::Close)
                 .with_variant(ButtonVariant::Subtle)
                 .with_size(ButtonSize::Sm),
@@ -398,7 +414,8 @@ pub fn render_history_panel_view(
         view.declare_semantic(key, Role::Region, strings.history_panel_landmark_label);
         let _ = view.column(key, |col| {
             if view_state.mode == HistoryPanelMode::Floating {
-                render_floating_chrome_header(col, key, &strings);
+                let frame_desc = history_panel_floating_frame_desc(config.locale);
+                render_floating_chrome_header(col, key, &frame_desc);
             }
             render_toolbar(
                 col,
