@@ -46,6 +46,128 @@ impl SdfBitmap {
     }
 }
 
+/// 一维距离变换与中间列网格的内部暂存缓冲。
+#[derive(Clone, Debug, Default)]
+struct Edt1dScratch {
+    /// 一维距离变换输入采样缓冲（`f`）。
+    f: Vec<f32>,
+    /// 一维距离变换输出缓冲（`d`）。
+    d: Vec<f32>,
+    /// 下包络抛物线顶点索引栈（`v`）。
+    v: Vec<usize>,
+    /// 下包络抛物线交点边界栈（`z`）。
+    z: Vec<f32>,
+    /// 列方向一维变换后的中间二维平方距离网格。
+    grid: Vec<f32>,
+}
+
+impl Edt1dScratch {
+    /// 计算每个像素到满足 `is_inside == seed_inside` 的最近像素的平方距离并写入 `result`。
+    fn squared_edt_into(
+        &mut self,
+        coverage: &[u8],
+        width: usize,
+        height: usize,
+        seed_inside: bool,
+        result: &mut Vec<f32>,
+    ) {
+        const INF: f32 = 1e20;
+        let max_dim = width.max(height);
+        let pixel_count = width * height;
+        self.f.resize(height, 0.0);
+        self.d.resize(height, 0.0);
+        self.v.resize(max_dim, 0);
+        self.z.resize(max_dim + 1, 0.0);
+        self.grid.resize(pixel_count, 0.0);
+        result.resize(pixel_count, 0.0);
+
+        let f = &mut self.f[..height];
+        let d = &mut self.d[..height];
+        let v = &mut self.v[..max_dim];
+        let z = &mut self.z[..=max_dim];
+        let grid = &mut self.grid[..pixel_count];
+
+        for x in 0..width {
+            for y in 0..height {
+                let is_inside = coverage[y * width + x] >= 128;
+                f[y] = if is_inside == seed_inside { 0.0 } else { INF };
+            }
+            edt_1d(f, d, v, z);
+            for y in 0..height {
+                grid[y * width + x] = d[y];
+            }
+        }
+
+        for y in 0..height {
+            let row_start = y * width;
+            let row_end = row_start + width;
+            edt_1d(
+                &grid[row_start..row_end],
+                &mut result[row_start..row_end],
+                v,
+                z,
+            );
+        }
+    }
+
+    fn clear_and_shrink(&mut self) {
+        self.f.clear();
+        self.f.shrink_to_fit();
+        self.d.clear();
+        self.d.shrink_to_fit();
+        self.v.clear();
+        self.v.shrink_to_fit();
+        self.z.clear();
+        self.z.shrink_to_fit();
+        self.grid.clear();
+        self.grid.shrink_to_fit();
+    }
+
+    #[cfg(test)]
+    fn total_capacity(&self) -> usize {
+        self.f.capacity()
+            + self.d.capacity()
+            + self.v.capacity()
+            + self.z.capacity()
+            + self.grid.capacity()
+    }
+}
+
+/// 有向距离场（SDF）计算可复用暂存区。
+///
+/// 持有二维 Felzenszwalb 欧氏距离变换所需的 1D 缓冲（`f`/`d`/`v`/`z`）与
+/// 中间网格缓冲（`grid`、`dist_out`、`dist_in`），供连续光栅化多个 SDF 字形时
+/// 零重复分配复用。
+#[derive(Clone, Debug, Default)]
+pub struct SdfScratch {
+    edt: Edt1dScratch,
+    /// 到最近外部像素的平方距离缓冲。
+    dist_out: Vec<f32>,
+    /// 到最近内部像素的平方距离缓冲。
+    dist_in: Vec<f32>,
+}
+
+impl SdfScratch {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 清空全部暂存缓冲并归还堆容量（用于图集清空或空闲内存回收）。
+    pub fn clear_and_shrink(&mut self) {
+        self.edt.clear_and_shrink();
+        self.dist_out.clear();
+        self.dist_out.shrink_to_fit();
+        self.dist_in.clear();
+        self.dist_in.shrink_to_fit();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn total_capacity(&self) -> usize {
+        self.edt.total_capacity() + self.dist_out.capacity() + self.dist_in.capacity()
+    }
+}
+
 /// 精确一维平方距离变换（Felzenszwalb & Huttenlocher 算法）。
 ///
 /// `f` 存储每列的下包络采样值（`0` 或 `INF`），`d` 接收平方距离输出，
@@ -99,36 +221,109 @@ fn edt_1d(f: &[f32], d: &mut [f32], v: &mut [usize], z: &mut [f32]) {
     }
 }
 
-/// 计算每个像素到满足 `inside(i)` 为真的最近像素的平方距离。
+/// 复用 `scratch` 与输出缓冲 `out`，从 8 位覆盖率位图生成 RGBA8 距离场字节。
 ///
-fn squared_edt(width: usize, height: usize, inside: &[bool]) -> Vec<f32> {
-    const INF: f32 = 1e20;
-    let max_dim = width.max(height);
-    let mut v = vec![0usize; max_dim];
-    let mut z = vec![0.0f32; max_dim + 1];
-    let mut col = vec![0.0f32; height];
-    let mut grid = vec![0.0f32; width * height];
+/// 会先清空 `out` 再写入 `width * height * 4` 字节；当 `width == 0` 或 `height == 0` 时
+/// `out` 保持为空。返回实际生效的 `spread`（下限钳制为 `0.5`）。
+pub fn from_coverage_into(
+    scratch: &mut SdfScratch,
+    coverage: &[u8],
+    width: u32,
+    height: u32,
+    spread: f32,
+    out: &mut Vec<u8>,
+) -> f32 {
+    let w = width as usize;
+    let h = height as usize;
+    let pixel_count = w * h;
+    assert!(coverage.len() >= pixel_count, "coverage bitmap too small");
+    let spread = spread.max(0.5);
+    out.clear();
+    if w == 0 || h == 0 {
+        return spread;
+    }
 
-    for x in 0..width {
-        for y in 0..height {
-            col[y] = if inside[y * width + x] { 0.0 } else { INF };
+    // 到最近**外部**像素的距离表示内部深度；到最近**内部**像素的距离表示外部远度。
+    // 完全处于内部（或完全处于外部）的位图不存在边缘，因此跳过对应的变换——
+    // 否则所有纹素都会得到 INF。
+    let mut has_inside = false;
+    let mut has_outside = false;
+    for &cov in &coverage[..pixel_count] {
+        if cov >= 128 {
+            has_inside = true;
+        } else {
+            has_outside = true;
         }
-        let mut out = vec![0.0f32; height];
-        edt_1d(&col, &mut out, &mut v, &mut z);
-        for y in 0..height {
-            grid[y * width + x] = out[y];
+        if has_inside && has_outside {
+            break;
         }
     }
 
-    let mut row = vec![0.0f32; width];
-    let mut result = vec![0.0f32; width * height];
-    for y in 0..height {
-        row.copy_from_slice(&grid[y * width..(y + 1) * width]);
-        let mut out = vec![0.0f32; width];
-        edt_1d(&row, &mut out, &mut v, &mut z);
-        result[y * width..(y + 1) * width].copy_from_slice(&out);
+    out.resize(pixel_count * 4, 0);
+
+    // 毫无边缘的位图（空白字形边距或全覆盖方块）没有有意义的有向距离：
+    // 此时应饱和截断而非除以不存在的边界，否则所有纹素都会变成 0.5。
+    //
+    // 编码约定为“高值 = 内部”——与 GPU 生成器及 `uber.frag` 一致——
+    // 因此全覆盖位图饱和为 255（深处内部），空位图饱和为 0（远离外部）。
+    if !has_inside || !has_outside {
+        let v = if has_inside { 255u8 } else { 0u8 };
+        for (i, &cov) in coverage.iter().enumerate().take(pixel_count) {
+            let o = i * 4;
+            out[o] = v;
+            out[o + 1] = v;
+            out[o + 2] = v;
+            out[o + 3] = cov;
+        }
+        return spread;
     }
-    result
+
+    scratch
+        .edt
+        .squared_edt_into(coverage, w, h, false, &mut scratch.dist_out);
+    scratch
+        .edt
+        .squared_edt_into(coverage, w, h, true, &mut scratch.dist_in);
+
+    let inv_two_spread = 1.0 / (2.0 * spread);
+    for i in 0..pixel_count {
+        let cov = coverage[i];
+        // 以纹素为单位的有向距离：内部为负。
+        let signed = if cov >= 128 {
+            -scratch.dist_out[i].sqrt()
+        } else {
+            scratch.dist_in[i].sqrt()
+        };
+        // 边缘处为 0.5，±spread 处为 0.0 / 1.0。
+        let value = (0.5 - signed * inv_two_spread).clamp(0.0, 1.0);
+        let v = (value * 255.0).round() as u8;
+        let o = i * 4;
+        out[o] = v;
+        out[o + 1] = v;
+        out[o + 2] = v;
+        out[o + 3] = cov;
+    }
+
+    spread
+}
+
+/// 复用 `scratch` 从 8 位覆盖率位图构建距离场。
+#[must_use]
+pub fn from_coverage_with_scratch(
+    scratch: &mut SdfScratch,
+    coverage: &[u8],
+    width: u32,
+    height: u32,
+    spread: f32,
+) -> SdfBitmap {
+    let mut data = Vec::new();
+    let spread = from_coverage_into(scratch, coverage, width, height, spread, &mut data);
+    SdfBitmap {
+        width,
+        height,
+        spread,
+        data,
+    }
 }
 
 /// 从 8 位覆盖率位图构建距离场。
@@ -138,81 +333,8 @@ fn squared_edt(width: usize, height: usize, inside: &[bool]) -> Vec<f32> {
 ///
 #[must_use]
 pub fn from_coverage(coverage: &[u8], width: u32, height: u32, spread: f32) -> SdfBitmap {
-    let w = width as usize;
-    let h = height as usize;
-    assert!(coverage.len() >= w * h, "coverage bitmap too small");
-    let spread = spread.max(0.5);
-    if w == 0 || h == 0 {
-        return SdfBitmap {
-            width,
-            height,
-            spread,
-            data: Vec::new(),
-        };
-    }
-
-    let inside: Vec<bool> = coverage[..w * h].iter().map(|c| *c >= 128).collect();
-    let outside: Vec<bool> = inside.iter().map(|b| !b).collect();
-
-    // 到最近**外部**像素的距离表示内部深度；到最近**内部**像素的距离表示外部远度。
-    // 完全处于内部（或完全处于外部）的位图不存在边缘，因此跳过对应的变换——
-    // 否则所有纹素都会得到 INF。
-    //
-    let has_inside = inside.iter().any(|b| *b);
-    let has_outside = inside.iter().any(|b| !*b);
-
-    // 毫无边缘的位图（空白字形边距或全覆盖方块）没有有意义的有向距离：
-    // 此时应饱和截断而非除以不存在的边界，否则所有纹素都会变成 0.5。
-    //
-    //
-    // 编码约定为“高值 = 内部”——与 GPU 生成器及 `uber.frag` 一致——
-    // 因此全覆盖位图饱和为 255（深处内部），空位图饱和为 0（远离外部）。
-    //
-    if !has_inside || !has_outside {
-        let v = if has_inside { 255u8 } else { 0u8 };
-        let mut data = vec![0u8; w * h * 4];
-        for (i, cov) in coverage.iter().enumerate().take(w * h) {
-            let o = i * 4;
-            data[o] = v;
-            data[o + 1] = v;
-            data[o + 2] = v;
-            data[o + 3] = *cov;
-        }
-        return SdfBitmap {
-            width,
-            height,
-            spread,
-            data,
-        };
-    }
-
-    let dist_out = squared_edt(w, h, &outside);
-    let dist_in = squared_edt(w, h, &inside);
-
-    let mut data = vec![0u8; w * h * 4];
-    for i in 0..w * h {
-        // 以纹素为单位的有向距离：内部为负。
-        let signed = if inside[i] {
-            -dist_out[i].sqrt()
-        } else {
-            dist_in[i].sqrt()
-        };
-        // 边缘处为 0.5，±spread 处为 0.0 / 1.0。
-        let value = (0.5 - signed / (2.0 * spread)).clamp(0.0, 1.0);
-        let v = (value * 255.0).round() as u8;
-        let o = i * 4;
-        data[o] = v;
-        data[o + 1] = v;
-        data[o + 2] = v;
-        data[o + 3] = coverage[i];
-    }
-
-    SdfBitmap {
-        width,
-        height,
-        spread,
-        data,
-    }
+    let mut scratch = SdfScratch::new();
+    from_coverage_with_scratch(&mut scratch, coverage, width, height, spread)
 }
 
 /// 按片元着色器的方式从距离场重建覆盖率。
@@ -403,5 +525,65 @@ mod tests {
         let field = from_coverage(&[], 0, 0, 4.0);
         assert_eq!(field.width, 0);
         assert!(field.data.is_empty());
+    }
+
+    #[test]
+    fn scratch_reuse_matches_fresh_computation_across_shapes_and_releases_capacity() {
+        let cases: Vec<(u32, u32, Vec<u8>, f32)> = vec![
+            (32, 32, filled_rect(32, 32, 6, 6, 26, 26), 4.0),
+            (5, 29, filled_rect(5, 29, 1, 4, 4, 24), 3.0),
+            (31, 7, filled_rect(31, 7, 3, 1, 27, 6), 5.0),
+            (1, 1, vec![255u8], 4.0),
+            (1, 1, vec![0u8], 4.0),
+            (0, 12, Vec::new(), 4.0),
+            (12, 0, Vec::new(), 4.0),
+            (8, 8, vec![0u8; 64], 2.0),
+            (8, 8, vec![255u8; 64], 2.0),
+            (12, 10, filled_rect(12, 10, 2, 2, 9, 8), 0.1),
+        ];
+
+        let mut scratch = SdfScratch::new();
+        let mut out = Vec::new();
+
+        // 先用最大尺寸预热暂存区，记录指针与容量以验证后续小尺寸复用零重分配。
+        let warmup_cov = filled_rect(32, 32, 4, 4, 28, 28);
+        from_coverage_into(&mut scratch, &warmup_cov, 32, 32, 4.0, &mut out);
+        let warmed_f_ptr = scratch.edt.f.as_ptr();
+        let warmed_v_ptr = scratch.edt.v.as_ptr();
+        let warmed_z_ptr = scratch.edt.z.as_ptr();
+        let warmed_out_ptr = out.as_ptr();
+        let warmed_cap = scratch.total_capacity();
+        assert!(warmed_cap > 0);
+
+        for (w, h, cov, spread) in &cases {
+            let expected = from_coverage(cov, *w, *h, *spread);
+            let actual_spread = from_coverage_into(&mut scratch, cov, *w, *h, *spread, &mut out);
+            assert_eq!(actual_spread, expected.spread);
+            assert_eq!(out, expected.data, "mismatch for {w}x{h} spread={spread}");
+        }
+
+        // 所有后续尺寸均不超过预热尺寸，暂存与输出缓冲不应发生重新分配。
+        assert_eq!(scratch.edt.f.as_ptr(), warmed_f_ptr);
+        assert_eq!(scratch.edt.v.as_ptr(), warmed_v_ptr);
+        assert_eq!(scratch.edt.z.as_ptr(), warmed_z_ptr);
+        assert_eq!(out.as_ptr(), warmed_out_ptr);
+        assert_eq!(scratch.total_capacity(), warmed_cap);
+
+        scratch.clear_and_shrink();
+        assert_eq!(scratch.total_capacity(), 0);
+    }
+
+    #[test]
+    fn edt_1d_handles_empty_and_single_element() {
+        let mut empty_d: [f32; 0] = [];
+        let mut empty_v: [usize; 0] = [];
+        let mut empty_z = [0.0f32; 1];
+        edt_1d(&[], &mut empty_d, &mut empty_v, &mut empty_z);
+
+        let mut single_d = [0.0f32; 1];
+        let mut single_v = [0usize; 1];
+        let mut single_z = [0.0f32; 2];
+        edt_1d(&[3.5], &mut single_d, &mut single_v, &mut single_z);
+        assert_eq!(single_d, [3.5]);
     }
 }

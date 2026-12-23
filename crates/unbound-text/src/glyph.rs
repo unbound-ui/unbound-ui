@@ -224,6 +224,12 @@ struct ResolvedFaceMeta {
     effective_weight: u16,
 }
 
+/// 上传纹素缓冲池最多缓存的缓冲数量上限。
+const MAX_POOLED_UPLOAD_BUFFERS: usize = 64;
+
+/// 单个可入池上传缓冲的最大容量上限（64 KiB），防止超大异常字形长期滞留内存。
+const MAX_POOLED_UPLOAD_BUF_BYTES: usize = 64 * 1024;
+
 /// 光栅化并缓存字形，维护其在图集中的驻留状态。
 pub struct GlyphCache {
     settings: TextRenderSettings,
@@ -298,6 +304,19 @@ pub struct GlyphCache {
     idle_frames_since_upload: u32,
     /// 当前是否仍有未回收的 CPU 侧光栅化位图或缩放上下文缓存。
     cpu_raster_dirty: bool,
+    /// 复用已上传字形批次归还的纹素缓冲，避免后续光栅化重复分配 `AtlasUpdate::data`。
+    upload_buf_pool: Vec<Vec<u8>>,
+    /// 供 Cosmic (swash) 热路径复用的临时光栅位图缓冲，避免每字形 `to_vec()` 分配。
+    #[cfg(feature = "backend-swash")]
+    raster_scratch: Vec<u8>,
+    /// 供 SDF 距离场生成复用的 1D/2D 欧氏距离变换暂存区。
+    sdf_scratch: sdf::SdfScratch,
+    /// 供 SDF 距离场在补齐边距前复用的未填充 RGBA8 缓冲。
+    sdf_rgba_scratch: Vec<u8>,
+    /// 供彩色字形 1-pass Alpha Bleeding 复用的快照缓冲，避免每彩色字形 `to_vec()` 分配。
+    bleed_scratch: Vec<u8>,
+    /// 供 `quads_for` / `quads_for_spans` 复用的字体面元数据暂存数组。
+    resolved_faces_scratch: Vec<ResolvedFaceMeta>,
 }
 
 impl core::fmt::Debug for GlyphCache {
@@ -408,6 +427,13 @@ impl GlyphCache {
             last_fallback_reason,
             idle_frames_since_upload: 0,
             cpu_raster_dirty: false,
+            upload_buf_pool: Vec::new(),
+            #[cfg(feature = "backend-swash")]
+            raster_scratch: Vec::new(),
+            sdf_scratch: sdf::SdfScratch::new(),
+            sdf_rgba_scratch: Vec::new(),
+            bleed_scratch: Vec::new(),
+            resolved_faces_scratch: Vec::new(),
         }
     }
 
@@ -705,6 +731,62 @@ impl GlyphCache {
         core::mem::take(&mut self.updates)
     }
 
+    /// 排空待上传的图集更新队列并写入调用方复用的 `out`，保留内部队列容量。
+    pub fn take_updates_into(&mut self, out: &mut Vec<AtlasUpdate>) {
+        out.clear();
+        out.append(&mut self.updates);
+    }
+
+    /// 回收已上传完成的图集更新批次，复用其纹素字节缓冲以降低后续字形光栅化的堆分配开销。
+    pub fn recycle_updates(&mut self, mut updates: Vec<AtlasUpdate>) {
+        for mut update in updates.drain(..) {
+            if self.upload_buf_pool.len() < MAX_POOLED_UPLOAD_BUFFERS
+                && update.data.capacity() > 0
+                && update.data.capacity() <= MAX_POOLED_UPLOAD_BUF_BYTES
+            {
+                update.data.clear();
+                self.upload_buf_pool.push(update.data);
+            }
+        }
+        if self.updates.is_empty() && updates.capacity() > self.updates.capacity() {
+            self.updates = updates;
+        }
+    }
+
+    /// 从缓冲池借用（或按需分配）一块长度为 `byte_len` 且已清零的上传纹素缓冲。
+    #[cfg_attr(
+        not(any(
+            feature = "backend-swash",
+            all(windows, feature = "backend-directwrite"),
+            test
+        )),
+        allow(dead_code)
+    )]
+    fn acquire_upload_buf(&mut self, byte_len: usize) -> Vec<u8> {
+        let mut best_idx: Option<usize> = None;
+        let mut best_cap = usize::MAX;
+        for (idx, buf) in self.upload_buf_pool.iter().enumerate() {
+            let cap = buf.capacity();
+            if cap >= byte_len && cap < best_cap {
+                best_idx = Some(idx);
+                best_cap = cap;
+            }
+        }
+        let mut buf = if let Some(idx) = best_idx {
+            self.upload_buf_pool.swap_remove(idx)
+        } else {
+            self.upload_buf_pool.pop().unwrap_or_default()
+        };
+        buf.clear();
+        buf.resize(byte_len, 0);
+        buf
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pooled_upload_buffers(&self) -> usize {
+        self.upload_buf_pool.len()
+    }
+
     /// 将已排空的批次放回队列前端。
     ///
     /// 上传可能失败——设备丢失、暂存缓冲区耗尽或队列已满。缓存此时认为
@@ -889,7 +971,7 @@ impl GlyphCache {
                     raster.bearing_x,
                     -raster.bearing_y,
                     false,
-                    raster.data,
+                    &raster.data,
                     sdf_mode,
                 );
             } else if self.backend == RasterBackend::DirectWrite {
@@ -903,20 +985,28 @@ impl GlyphCache {
         #[cfg(feature = "backend-swash")]
         {
             let phase_offset = mode.phase_offset(phase);
-            if let Some(raster) =
-                self.rasterize_cosmic(engine, face, glyph, phase_offset, italic, effective_weight)
-            {
-                self.commit_raster(
+            if let Some((width, height, left, top, is_color)) = self.rasterize_cosmic_into_scratch(
+                engine,
+                face,
+                glyph,
+                phase_offset,
+                italic,
+                effective_weight,
+            ) {
+                let raster_data = core::mem::take(&mut self.raster_scratch);
+                let resolved = self.commit_raster(
                     key,
                     glyph.w,
-                    raster.width,
-                    raster.height,
-                    raster.left,
-                    raster.top,
-                    raster.is_color,
-                    raster.data,
+                    width,
+                    height,
+                    left,
+                    top,
+                    is_color,
+                    &raster_data,
                     sdf_mode,
-                )
+                );
+                self.raster_scratch = raster_data;
+                resolved
             } else {
                 None
             }
@@ -962,6 +1052,14 @@ impl GlyphCache {
     ///
     /// `left` 为位图左缘相对画笔原点的偏移，`top` 为位图顶缘相对基线的
     /// **向上**偏移（与 `swash` 的 `Placement.top` 一致）。
+    #[cfg_attr(
+        not(any(
+            feature = "backend-swash",
+            all(windows, feature = "backend-directwrite"),
+            test
+        )),
+        allow(dead_code)
+    )]
     #[allow(clippy::too_many_arguments)]
     fn commit_raster(
         &mut self,
@@ -972,7 +1070,7 @@ impl GlyphCache {
         left: f32,
         top: f32,
         is_color: bool,
-        data: Vec<u8>,
+        data: &[u8],
         sdf_mode: bool,
     ) -> Option<ResolvedGlyph> {
         if width == 0 || height == 0 {
@@ -991,14 +1089,28 @@ impl GlyphCache {
         let use_sdf = sdf_mode && !is_color;
         let pad = self.padding;
         let pad2 = pad * 2;
+        let padded_w = width + pad2;
+        let padded_h = height + pad2;
         // 图集可能为腾出空间而淘汰已有字形；被淘汰键的缓存条目也必须一并删除，
         // 否则它将指向被回收复用的矩形区域。
         let mut evicted = core::mem::take(&mut self.evicted);
         let mut resolved = if is_color {
-            let slot = self
+            let Some(slot) = self
                 .atlas
-                .allocate_color(key, width + pad2, height + pad2, &mut evicted)?;
-            let data = pad_rgba(&data, width, height, pad);
+                .allocate_color(key, padded_w, padded_h, &mut evicted)
+            else {
+                self.evicted = evicted;
+                return None;
+            };
+            let mut upload = self.acquire_upload_buf((padded_w * padded_h * 4) as usize);
+            pad_rgba_into(
+                data,
+                width,
+                height,
+                pad,
+                &mut upload,
+                &mut self.bleed_scratch,
+            );
             self.updates.push(AtlasUpdate {
                 target: AtlasTarget::Color,
                 layer: slot.layer.saturating_add(self.atlas.base_layer()),
@@ -1006,22 +1118,36 @@ impl GlyphCache {
                 y: slot.y,
                 width: slot.w,
                 height: slot.h,
-                data,
+                data: upload,
             });
             ResolvedGlyph {
                 slot,
                 bearing: Vec2::new(left - pad as f32, -(top) - pad as f32),
-                size: Vec2::new(width as f32 + pad2 as f32, height as f32 + pad2 as f32),
+                size: Vec2::new(padded_w as f32, padded_h as f32),
                 advance,
                 color: true,
                 msdf: false,
             }
         } else if use_sdf {
-            let slot = self
+            let Some(slot) = self
                 .atlas
-                .allocate_sdf(key, width + pad2, height + pad2, &mut evicted)?;
-            let field = sdf::from_coverage(&data, width, height, self.sdf_spread);
-            let data = pad_field(&field.data, width, height, pad);
+                .allocate_sdf(key, padded_w, padded_h, &mut evicted)
+            else {
+                self.evicted = evicted;
+                return None;
+            };
+            let mut sdf_rgba = core::mem::take(&mut self.sdf_rgba_scratch);
+            let _ = sdf::from_coverage_into(
+                &mut self.sdf_scratch,
+                data,
+                width,
+                height,
+                self.sdf_spread,
+                &mut sdf_rgba,
+            );
+            let mut upload = self.acquire_upload_buf((padded_w * padded_h * 4) as usize);
+            pad_field_into(&sdf_rgba, width, height, pad, &mut upload);
+            self.sdf_rgba_scratch = sdf_rgba;
             self.updates.push(AtlasUpdate {
                 target: AtlasTarget::Color,
                 layer: slot.layer.saturating_add(self.atlas.base_layer()),
@@ -1029,21 +1155,26 @@ impl GlyphCache {
                 y: slot.y,
                 width: slot.w,
                 height: slot.h,
-                data,
+                data: upload,
             });
             ResolvedGlyph {
                 slot,
                 bearing: Vec2::new(left - pad as f32, -(top) - pad as f32),
-                size: Vec2::new(width as f32 + pad2 as f32, height as f32 + pad2 as f32),
+                size: Vec2::new(padded_w as f32, padded_h as f32),
                 advance,
                 color: true,
                 msdf: true,
             }
         } else {
-            let slot =
-                self.atlas
-                    .allocate_coverage(key, width + pad2, height + pad2, &mut evicted)?;
-            let data = pad_r8(&data, width, height, pad);
+            let Some(slot) = self
+                .atlas
+                .allocate_coverage(key, padded_w, padded_h, &mut evicted)
+            else {
+                self.evicted = evicted;
+                return None;
+            };
+            let mut upload = self.acquire_upload_buf((padded_w * padded_h) as usize);
+            pad_r8_into(data, width, height, pad, &mut upload);
             self.updates.push(AtlasUpdate {
                 target: AtlasTarget::Coverage,
                 layer: slot.layer.saturating_add(self.atlas.base_layer()),
@@ -1051,12 +1182,12 @@ impl GlyphCache {
                 y: slot.y,
                 width: slot.w,
                 height: slot.h,
-                data,
+                data: upload,
             });
             ResolvedGlyph {
                 slot,
                 bearing: Vec2::new(left - pad as f32, -(top) - pad as f32),
-                size: Vec2::new(width as f32 + pad2 as f32, height as f32 + pad2 as f32),
+                size: Vec2::new(padded_w as f32, padded_h as f32),
                 advance,
                 color: false,
                 msdf: false,
@@ -1081,6 +1212,7 @@ impl GlyphCache {
         for key in evicted.drain(..) {
             self.resolved.remove(&key);
         }
+        self.evicted = evicted;
 
         self.resolved.insert(key, resolved);
         Some(resolved)
@@ -1170,22 +1302,25 @@ impl GlyphCache {
             cosmic_text::Weight(weight),
             flags,
         );
-        // 借用 `SwashCache` 取到的 `Image` 会一直占住 `&mut self`，
-        // 先把需要的三样东西搬出来，后面才能继续改本结构（回退记账）。
+        let mono_presentation =
+            self.settings.emoji_presentation == crate::settings::EmojiPresentation::Mono;
+        // 借用 `SwashCache` 取到的 `Image` 会一直占住 `&mut self`；
+        // 若命中单色剪影分支则无需复制彩色位图字节。
         let (placement, is_color, raw) = {
             let image = self
                 .swash
                 .get_image(engine.font_system_mut(), cache_key)
                 .as_ref()?;
-            (
-                image.placement,
-                matches!(image.content, cosmic_text::SwashContent::Color),
-                image.data.to_vec(),
-            )
+            let is_color = matches!(image.content, cosmic_text::SwashContent::Color);
+            let raw = if is_color && mono_presentation {
+                Vec::new()
+            } else {
+                image.data.to_vec()
+            };
+            (image.placement, is_color, raw)
         };
 
-        if is_color && self.settings.emoji_presentation == crate::settings::EmojiPresentation::Mono
-        {
+        if is_color && mono_presentation {
             // `Mono` 的语义是基字形剪影，不是「彩色位图取亮度」：取亮度必须先有
             // 彩色层，而 `Mono` 同时是彩色合成失败后的兜底（`EmojiFallback::Mono`），
             // 这条依赖在兜底时会自相矛盾。改为直接光栅化基字形轮廓。
@@ -1207,6 +1342,68 @@ impl GlyphCache {
             is_color,
             data: raw,
         })
+    }
+
+    /// 复用 `self.raster_scratch` 执行 Cosmic (swash) 字形光栅化，消除热路径逐字形临时 `Vec<u8>` 分配。
+    #[cfg(feature = "backend-swash")]
+    fn rasterize_cosmic_into_scratch(
+        &mut self,
+        engine: &mut TextEngine,
+        face: fontdb::ID,
+        glyph: &PositionedGlyph,
+        phase_offset: f32,
+        italic: bool,
+        weight: u16,
+    ) -> Option<(u32, u32, f32, f32, bool)> {
+        let mut flags = CacheKeyFlags::empty();
+        if italic {
+            flags |= CacheKeyFlags::FAKE_ITALIC;
+        }
+        let (cache_key, _, _) = CacheKey::new(
+            face,
+            glyph.glyph_id,
+            glyph.font_size,
+            (phase_offset, 0.0),
+            cosmic_text::Weight(weight),
+            flags,
+        );
+        let mono_presentation =
+            self.settings.emoji_presentation == crate::settings::EmojiPresentation::Mono;
+        let (placement, is_color) = {
+            let image = self
+                .swash
+                .get_image(engine.font_system_mut(), cache_key)
+                .as_ref()?;
+            let is_color = matches!(image.content, cosmic_text::SwashContent::Color);
+            self.raster_scratch.clear();
+            if !(is_color && mono_presentation) {
+                self.raster_scratch.extend_from_slice(&image.data);
+            }
+            (image.placement, is_color)
+        };
+
+        if is_color && mono_presentation {
+            let raster = self
+                .rasterize_mono_silhouette(engine, face, glyph, phase_offset, italic, weight)
+                .unwrap_or_else(|| self.mono_placeholder(glyph));
+            self.raster_scratch.clear();
+            self.raster_scratch.extend_from_slice(&raster.data);
+            return Some((
+                raster.width,
+                raster.height,
+                raster.left,
+                raster.top,
+                raster.is_color,
+            ));
+        }
+
+        Some((
+            placement.width,
+            placement.height,
+            placement.left as f32,
+            placement.top as f32,
+            is_color,
+        ))
     }
 
     /// 没有基字形轮廓时的出口：记一次回退并返回占位框。
@@ -1450,7 +1647,7 @@ impl GlyphCache {
                         bitmap.left as f32,
                         -(bitmap.top as f32),
                         true,
-                        bitmap.data,
+                        &bitmap.data,
                         false,
                     ) {
                         Some(resolved) => ClusterResolution::Rendered(resolved),
@@ -1497,7 +1694,9 @@ impl GlyphCache {
         }
         let mode = self.settings.phase_mode;
         let color_enabled = self.color_cluster_enabled();
-        let mut resolved_faces: Vec<ResolvedFaceMeta> = Vec::with_capacity(shaped.faces.len());
+        let mut resolved_faces = core::mem::take(&mut self.resolved_faces_scratch);
+        resolved_faces.clear();
+        resolved_faces.reserve(shaped.faces.len());
         let mut any_color_face = false;
         for &face in &shaped.faces {
             let face_id = self.face_id(face);
@@ -1540,6 +1739,7 @@ impl GlyphCache {
                     });
                 }
             }
+            self.resolved_faces_scratch = resolved_faces;
             return out;
         }
 
@@ -1615,6 +1815,7 @@ impl GlyphCache {
             // 逐簇回退只影响这一簇，下一簇仍按原设置重新判断。
             self.settings.emoji_backend = backend_before_fallback;
         }
+        self.resolved_faces_scratch = resolved_faces;
         out
     }
 
@@ -1636,7 +1837,9 @@ impl GlyphCache {
         }
         let mode = self.settings.phase_mode;
         let color_enabled = self.color_cluster_enabled();
-        let mut resolved_faces: Vec<ResolvedFaceMeta> = Vec::with_capacity(shaped.faces.len());
+        let mut resolved_faces = core::mem::take(&mut self.resolved_faces_scratch);
+        resolved_faces.clear();
+        resolved_faces.reserve(shaped.faces.len());
         for &face in &shaped.faces {
             let face_id = self.face_id(face);
             let effective_weight = self.effective_face_weight(engine, face, base_weight);
@@ -1757,6 +1960,7 @@ impl GlyphCache {
             }
             self.settings.emoji_backend = backend_before_fallback;
         }
+        self.resolved_faces_scratch = resolved_faces;
         out
     }
 
@@ -1815,7 +2019,16 @@ impl GlyphCache {
         {
             self.swash = SwashCache::new();
             self.mono_scale = swash::scale::ScaleContext::new();
+            self.raster_scratch.clear();
+            self.raster_scratch.shrink_to_fit();
         }
+        self.upload_buf_pool.clear();
+        self.upload_buf_pool.shrink_to_fit();
+        self.sdf_scratch.clear_and_shrink();
+        self.sdf_rgba_scratch.clear();
+        self.sdf_rgba_scratch.shrink_to_fit();
+        self.bleed_scratch.clear();
+        self.bleed_scratch.shrink_to_fit();
         self.idle_frames_since_upload = 0;
         self.cpu_raster_dirty = false;
     }
@@ -1842,6 +2055,10 @@ impl GlyphCache {
         self.face_is_color.shrink_to_fit();
         self.face_effective_weight.clear();
         self.face_effective_weight.shrink_to_fit();
+        self.evicted.clear();
+        self.evicted.shrink_to_fit();
+        self.resolved_faces_scratch.clear();
+        self.resolved_faces_scratch.shrink_to_fit();
         self.cached_font_epoch = None;
         self.trim_cpu_raster_cache();
         // 字体索引保持有效：图集仅清除了纹素数据。
@@ -1860,7 +2077,16 @@ impl GlyphCache {
     }
 }
 
-fn pad_r8(src: &[u8], w: u32, h: u32, pad: u32) -> Vec<u8> {
+/// 将 R8 覆盖率位图写入已清零的目标上传缓冲 `out`，并在四周保留纯透明边距槽。
+#[cfg_attr(
+    not(any(
+        feature = "backend-swash",
+        all(windows, feature = "backend-directwrite"),
+        test
+    )),
+    allow(dead_code)
+)]
+fn pad_r8_into(src: &[u8], w: u32, h: u32, pad: u32, out: &mut [u8]) {
     // 围绕字形紧凑包围盒的纯透明边距槽。
     //
     // 四边形按 `padding` 向外扩展，因此外侧纹素**确实会被采样**——但它们必须
@@ -1868,36 +2094,55 @@ fn pad_r8(src: &[u8], w: u32, h: u32, pad: u32) -> Vec<u8> {
     // 导致每个触及包围盒的纹素行旁都挤出灰色台阶：对于字母 `O`，这恰好发生在
     // 上下左右四个切点处，使其在四向长出方形污迹而对角处保持干净。
     //
-    //
-    //
-    //
     // 边距槽的作用是阻止双线性采样触及相邻字形，而非额外增加墨迹。
-    //
     let pw = w + pad * 2;
-    let ph = h + pad * 2;
-    let mut out = vec![0u8; (pw * ph) as usize];
     if w == 0 || h == 0 {
-        return out;
+        return;
     }
     for y in 0..h {
         let dst = ((y + pad) * pw + pad) as usize;
         let src_off = (y * w) as usize;
         out[dst..dst + w as usize].copy_from_slice(&src[src_off..src_off + w as usize]);
     }
+}
+
+#[cfg(test)]
+fn pad_r8(src: &[u8], w: u32, h: u32, pad: u32) -> Vec<u8> {
+    let pw = w + pad * 2;
+    let ph = h + pad * 2;
+    let mut out = vec![0u8; (pw * ph) as usize];
+    pad_r8_into(src, w, h, pad, &mut out);
     out
 }
 
 /// 单趟 8-邻域 Alpha Bleeding：将非透明边缘像素 RGB 外扩至相邻 `a == 0` 透明像素（保持 `a = 0`）。
 ///
+/// 复用调用方提供的 `snapshot_scratch` 保存源像素快照，避免彩色字形光栅化时每字形 `to_vec()` 分配。
 /// 与 `unbound-icons` 的 `apply_alpha_bleeding_1pass` 保持同源契约，防止彩色 Emoji 在非 1:1 缩放下
 /// 经双线性采样跨透明边缘插值出 `[0, 0, 0]` 暗边伪影（ADR-0120）。
-fn apply_alpha_bleeding_1pass(rgba: &mut [u8], width: u32, height: u32) {
+#[cfg_attr(
+    not(any(
+        feature = "backend-swash",
+        all(windows, feature = "backend-directwrite"),
+        test
+    )),
+    allow(dead_code)
+)]
+fn apply_alpha_bleeding_1pass_with_scratch(
+    rgba: &mut [u8],
+    width: u32,
+    height: u32,
+    snapshot_scratch: &mut Vec<u8>,
+) {
     let w = width as usize;
     let h = height as usize;
-    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+    let byte_len = w * h * 4;
+    if w == 0 || h == 0 || rgba.len() < byte_len {
         return;
     }
-    let snapshot = rgba.to_vec();
+    snapshot_scratch.clear();
+    snapshot_scratch.extend_from_slice(&rgba[..byte_len]);
+    let snapshot = &snapshot_scratch[..byte_len];
     for y in 0..h {
         for x in 0..w {
             let idx = (y * w + x) * 4;
@@ -1937,37 +2182,55 @@ fn apply_alpha_bleeding_1pass(rgba: &mut [u8], width: u32, height: u32) {
     }
 }
 
-fn pad_rgba(src: &[u8], w: u32, h: u32, pad: u32) -> Vec<u8> {
+/// 将 RGBA8 彩色字形写入已清零的目标上传缓冲 `out`，并复用 `bleed_scratch` 执行 1-pass Alpha Bleeding。
+#[cfg_attr(
+    not(any(
+        feature = "backend-swash",
+        all(windows, feature = "backend-directwrite"),
+        test
+    )),
+    allow(dead_code)
+)]
+fn pad_rgba_into(
+    src: &[u8],
+    w: u32,
+    h: u32,
+    pad: u32,
+    out: &mut [u8],
+    bleed_scratch: &mut Vec<u8>,
+) {
     let pw = w + pad * 2;
     let ph = h + pad * 2;
-    let mut out = vec![0u8; (pw * ph * 4) as usize];
     for y in 0..h {
         let dst = (((y + pad) * pw + pad) * 4) as usize;
         let src_off = (y * w * 4) as usize;
         out[dst..dst + (w * 4) as usize].copy_from_slice(&src[src_off..src_off + (w * 4) as usize]);
     }
-    apply_alpha_bleeding_1pass(&mut out, pw, ph);
-    out
+    apply_alpha_bleeding_1pass_with_scratch(out, pw, ph, bleed_scratch);
 }
 
-fn pad_field(src: &[u8], w: u32, h: u32, pad: u32) -> Vec<u8> {
+/// 将 RGBA8 距离场写入已清零的目标上传缓冲 `out`。
+#[cfg_attr(
+    not(any(
+        feature = "backend-swash",
+        all(windows, feature = "backend-directwrite"),
+        test
+    )),
+    allow(dead_code)
+)]
+fn pad_field_into(src: &[u8], w: u32, h: u32, pad: u32, out: &mut [u8]) {
     // 距离场的编码约定为“高值 = 内部”：GPU 参考实现（`unbound-gpu/src/sdf.rs`）
     // 断言全覆盖方块中心采样高于 0.9、角点低于 0.1，而 `uber.frag` 通过
     // `smoothstep(0.5 - w, 0.5 + w, m)` 将其转为覆盖率。
     //
-    //
     // 因此边距必须填充为 **0**（表示“远离外部”）。若填充 255 会被解析为
     // “深处内部”，并在每个字形周围画出不透明的矩形光晕。
-    //
     let pw = w + pad * 2;
-    let ph = h + pad * 2;
-    let mut out = vec![0u8; (pw * ph * 4) as usize];
     for y in 0..h {
         let dst = (((y + pad) * pw + pad) * 4) as usize;
         let src_off = (y * w * 4) as usize;
         out[dst..dst + (w * 4) as usize].copy_from_slice(&src[src_off..src_off + (w * 4) as usize]);
     }
-    out
 }
 
 // `SubpixelBin` 体现了上述八相位方案并在 `CacheKey::new` 中使用；
@@ -2641,7 +2904,7 @@ mod tests {
                 solid_bmp.left as f32,
                 -(solid_bmp.top as f32),
                 true,
-                solid_bmp.data,
+                &solid_bmp.data,
                 false,
             )
             .expect("commit solid color glyph");
@@ -2683,7 +2946,7 @@ mod tests {
                 bmp_out.left as f32,
                 -(bmp_out.top as f32),
                 true,
-                bmp_out.data,
+                &bmp_out.data,
                 false,
             )
             .expect("commit bitmap color glyph");
@@ -2779,7 +3042,7 @@ mod tests {
         );
         let key = GlyphKey::styled(77, 24.0, 0, false, 1, 400, false);
         let resolved = cache
-            .commit_raster(key, 24.0, 3, 1, 0.0, 20.0, true, src, false)
+            .commit_raster(key, 24.0, 3, 1, 0.0, 20.0, true, &src, false)
             .expect("commit color glyph");
         assert!(resolved.color);
         assert_eq!(resolved.slot.w, 7);
@@ -2920,5 +3183,128 @@ mod tests {
 
         // 已回收后继续空闲不会重复重建缓存。
         assert!(!cache.note_upload_and_maybe_trim_cpu_raster(false, 3));
+    }
+
+    #[test]
+    fn recycle_updates_reuses_upload_buffers_and_respects_bounds() {
+        let mut cache = GlyphCache::new();
+        let key1 = GlyphKey::styled(101, 16.0, 0, false, 1, 400, false);
+        let key2 = GlyphKey::styled(102, 16.0, 0, false, 1, 400, false);
+        let cov1 = vec![200u8; 6 * 8];
+        let cov2 = vec![180u8; 6 * 8];
+
+        assert!(
+            cache
+                .commit_raster(key1, 10.0, 6, 8, 0.0, 8.0, false, &cov1, false)
+                .is_some()
+        );
+        let mut batch = Vec::new();
+        cache.take_updates_into(&mut batch);
+        assert_eq!(batch.len(), 1);
+        let recycled_ptr = batch[0].data.as_ptr();
+        let recycled_cap = batch[0].data.capacity();
+
+        cache.recycle_updates(batch);
+        assert_eq!(cache.pooled_upload_buffers(), 1);
+
+        // 下一次同尺寸字形应直接命中缓冲池并复用同一块堆内存。
+        assert!(
+            cache
+                .commit_raster(key2, 10.0, 6, 8, 0.0, 8.0, false, &cov2, false)
+                .is_some()
+        );
+        assert_eq!(cache.pooled_upload_buffers(), 0);
+        let next = cache.take_updates();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].data.as_ptr(), recycled_ptr);
+        assert_eq!(next[0].data.capacity(), recycled_cap);
+        assert_eq!(next[0].data.len(), next[0].byte_len());
+
+        // 超出单块容量上限的巨型缓冲不应入池。
+        let oversized = AtlasUpdate {
+            target: AtlasTarget::Color,
+            layer: 0,
+            x: 0,
+            y: 0,
+            width: 256,
+            height: 256,
+            data: vec![0u8; MAX_POOLED_UPLOAD_BUF_BYTES + 4],
+        };
+        cache.recycle_updates(vec![oversized]);
+        assert_eq!(cache.pooled_upload_buffers(), 0);
+
+        // 超过池数量上限时自动截断。
+        let many: Vec<AtlasUpdate> = (0..(MAX_POOLED_UPLOAD_BUFFERS + 16))
+            .map(|_| AtlasUpdate {
+                target: AtlasTarget::Coverage,
+                layer: 0,
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 4,
+                data: vec![0u8; 16],
+            })
+            .collect();
+        cache.recycle_updates(many);
+        assert_eq!(cache.pooled_upload_buffers(), MAX_POOLED_UPLOAD_BUFFERS);
+
+        cache.clear();
+        assert_eq!(cache.pooled_upload_buffers(), 0);
+        assert_eq!(cache.upload_buf_pool.capacity(), 0);
+        assert_eq!(cache.sdf_scratch.total_capacity(), 0);
+        assert_eq!(cache.sdf_rgba_scratch.capacity(), 0);
+        assert_eq!(cache.bleed_scratch.capacity(), 0);
+        assert_eq!(cache.resolved_faces_scratch.capacity(), 0);
+        assert_eq!(cache.evicted.capacity(), 0);
+    }
+
+    #[test]
+    fn sdf_commit_reuses_sdf_scratch_and_matches_standalone_field() {
+        let mut cache = GlyphCache::new();
+        cache.use_sdf = true;
+        let w = 12u32;
+        let h = 14u32;
+        let mut cov = vec![0u8; (w * h) as usize];
+        for y in 3..11 {
+            for x in 3..9 {
+                cov[(y * w + x) as usize] = 255;
+            }
+        }
+        let key1 = GlyphKey::styled(201, 24.0, 0, true, 1, 400, false);
+        let key2 = GlyphKey::styled(202, 24.0, 0, true, 1, 400, false);
+
+        assert!(
+            cache
+                .commit_raster(key1, 14.0, w, h, 0.0, 12.0, false, &cov, true)
+                .is_some()
+        );
+        let cap_after_first = cache.sdf_scratch.total_capacity();
+        assert!(cap_after_first > 0);
+        let rgba_ptr = cache.sdf_rgba_scratch.as_ptr();
+
+        assert!(
+            cache
+                .commit_raster(key2, 14.0, w, h, 0.0, 12.0, false, &cov, true)
+                .is_some()
+        );
+        assert_eq!(cache.sdf_scratch.total_capacity(), cap_after_first);
+        assert_eq!(cache.sdf_rgba_scratch.as_ptr(), rgba_ptr);
+
+        let updates = cache.take_updates();
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[0].data, updates[1].data);
+
+        // 与独立 sdf::from_coverage 逐像素比对。
+        let expected_field = sdf::from_coverage(&cov, w, h, cache.sdf_spread);
+        let pad = cache.padding;
+        let pw = w + pad * 2;
+        for y in 0..h {
+            let dst = (((y + pad) * pw + pad) * 4) as usize;
+            let src_off = (y * w * 4) as usize;
+            assert_eq!(
+                &updates[0].data[dst..dst + (w * 4) as usize],
+                &expected_field.data[src_off..src_off + (w * 4) as usize]
+            );
+        }
     }
 }
