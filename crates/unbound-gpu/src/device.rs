@@ -1061,6 +1061,12 @@ pub struct DeviceLifetime {
     ///
     /// 图集在释放前检查该标志：在 `Gpu::destroy` 之后设备句柄已失效，严禁再使用。
     alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 与所属 [`Gpu`] 共享的轻量块式显存子分配器。
+    ///
+    /// 供生命周期可能长于借用 `Gpu` 的对象（如 `StagingSlot`、`TextureReadbackJob`）
+    /// 安全销毁由 `Gpu::create_buffer` 分配的缓冲区，避免绕过子分配器直接 `vkFreeMemory`。
+    suballocator:
+        std::sync::Arc<std::sync::Mutex<crate::suballocator::SubAllocator<vk::DeviceMemory>>>,
 }
 
 impl DeviceLifetime {
@@ -1074,6 +1080,43 @@ impl DeviceLifetime {
     #[must_use]
     pub fn is_alive(&self) -> bool {
         self.alive.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// 销毁缓冲区并归还其绑定的内存（经子分配器归还；非子分配缓冲回退至直接释放）。
+    ///
+    /// 当所属设备已失效时直接跳过，避免触碰已销毁句柄。
+    ///
+    /// # Safety
+    /// 调用方须确保已无任何命令缓冲区仍引用该缓冲区。
+    pub unsafe fn destroy_buffer(&self, buffer: &Buffer) {
+        use ash::vk::Handle as _;
+
+        if !self.is_alive() {
+            return;
+        }
+        let tracked = self
+            .suballocator
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take_buffer(buffer.raw.as_raw());
+        // SAFETY: 设备仍存活且调用方保证无在飞 GPU 引用。
+        unsafe {
+            self.device.destroy_buffer(buffer.raw, None);
+            if let Some(alloc) = tracked {
+                let mut backend = VkMemoryBackend {
+                    device: &self.device,
+                };
+                self.suballocator
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .free(&mut backend, alloc);
+            } else {
+                if !buffer.mapped.is_null() {
+                    self.device.unmap_memory(buffer.memory);
+                }
+                self.device.free_memory(buffer.memory, None);
+            }
+        }
     }
 
     /// 标记设备已销毁（由 `Gpu::destroy` 调用）。
@@ -1244,7 +1287,8 @@ pub struct Gpu {
     device_lost: std::sync::atomic::AtomicBool,
     pub config: GpuConfig,
     /// 轻量块式显存子分配器（按内存类型索引、BDA 标志与资源类别分桶）。
-    suballocator: std::sync::Mutex<crate::suballocator::SubAllocator<vk::DeviceMemory>>,
+    suballocator:
+        std::sync::Arc<std::sync::Mutex<crate::suballocator::SubAllocator<vk::DeviceMemory>>>,
     /// 设备的共享句柄，传递给生命周期可能长于 `Gpu` 的对象（如图集）。
     pub lifetime: DeviceLifetime,
 }
@@ -2545,9 +2589,13 @@ impl Gpu {
             (cache, false)
         };
 
+        let suballocator = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::suballocator::SubAllocator::default(),
+        ));
         let lifetime = DeviceLifetime {
             device: device.clone(),
             alive: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            suballocator: std::sync::Arc::clone(&suballocator),
         };
 
         Ok(Self {
@@ -2587,7 +2635,7 @@ impl Gpu {
             destroyed: std::sync::atomic::AtomicBool::new(false),
             device_lost: std::sync::atomic::AtomicBool::new(false),
             config,
-            suballocator: std::sync::Mutex::new(crate::suballocator::SubAllocator::default()),
+            suballocator,
             lifetime,
         })
     }
@@ -2944,21 +2992,9 @@ impl Gpu {
     /// # Safety
     /// 调用方须确保已无任何命令缓冲区仍引用该缓冲区。
     pub unsafe fn destroy_buffer(&self, buffer: &Buffer) {
-        use ash::vk::Handle as _;
-
-        let tracked = self
-            .suballocator
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take_buffer(buffer.raw.as_raw());
-        self.device.destroy_buffer(buffer.raw, None);
-        if let Some(alloc) = tracked {
-            self.free_suballocation(alloc);
-        } else {
-            if !buffer.mapped.is_null() {
-                self.device.unmap_memory(buffer.memory);
-            }
-            self.device.free_memory(buffer.memory, None);
+        // SAFETY: 由调用方保证已无任何在飞命令缓冲区引用该缓冲区。
+        unsafe {
+            self.lifetime.destroy_buffer(buffer);
         }
     }
 
