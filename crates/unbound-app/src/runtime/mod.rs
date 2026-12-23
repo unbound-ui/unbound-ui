@@ -8283,6 +8283,7 @@ impl<A: Application> AppRuntime<A> {
             let bring_into_view_moved = self.process_pending_bring_into_view();
             if convergence_pass == 0 {
                 let path_picker_repass = self.reconcile_adaptive_path_pickers();
+                let panel_stack_repass = self.reconcile_panel_stack_viewports();
                 let layout_query = LayoutQuery {
                     mounted_widgets: &self.mounted_widgets,
                     sub_widget_rects: &self.sub_widget_rects,
@@ -8295,8 +8296,9 @@ impl<A: Application> AppRuntime<A> {
                 let post_layout_dirty =
                     self.app
                         .on_after_layout(&mut self.state, &layout_query, &mut self.ctx);
-                if path_picker_repass || post_layout_dirty != DirtyFlags::NONE {
-                    pass_dirty = if path_picker_repass {
+                if path_picker_repass || panel_stack_repass || post_layout_dirty != DirtyFlags::NONE
+                {
+                    pass_dirty = if path_picker_repass || panel_stack_repass {
                         post_layout_dirty.merge(DirtyFlags::ALL)
                     } else {
                         post_layout_dirty
@@ -12310,6 +12312,40 @@ impl<A: Application> AppRuntime<A> {
     /// 首趟布局完成后，按容器实测宽度对所有已声明 `PathPicker` 执行滞回收敛判定（ADR-0071）。
     ///
     /// 返回 `true` 表示至少有一个 `PathPicker` 发生宽/窄形态切换，需要同帧 `convergence_pass == 1` 重排。
+    fn reconcile_panel_stack_viewports(&mut self) -> bool {
+        let active_keys: Vec<u64> = self.active_panel_stacks.borrow().clone();
+        if active_keys.is_empty() {
+            return false;
+        }
+        let store = self.widget_state.borrow();
+        for stack_key in active_keys {
+            let Some(ps) = store.get::<PanelStackRuntimeState>(stack_key) else {
+                continue;
+            };
+            let Some(&node_id) = self.node_keys.get(&ps.scroll_key) else {
+                continue;
+            };
+            let Some(data) = self.world.get(node_id) else {
+                continue;
+            };
+            let actual_h = data.world_rect.height();
+            let actual_w = data.world_rect.width();
+            if actual_h.is_finite()
+                && actual_h > 0.0
+                && (actual_h - ps.last_layout_viewport_height).abs() > 0.5
+            {
+                return true;
+            }
+            if actual_w.is_finite()
+                && actual_w > 0.0
+                && (actual_w - ps.last_layout_stack_width).abs() > 0.5
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     fn reconcile_adaptive_path_pickers(&mut self) -> bool {
         if self.registered_path_pickers.is_empty() {
             return false;

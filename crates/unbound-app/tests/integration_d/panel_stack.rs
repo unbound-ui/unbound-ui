@@ -1241,12 +1241,12 @@ fn sidebar_show_dividers_toggle_switches_between_1px_rule_and_4px_group_spacing(
         "show_dividers = false must separate beta and gamma by 4px, got {}",
         gamma_item_off.origin.y - beta_item_off.max().y
     );
-    // Flex 求解器必须精确扣除 2 * 4px = 8px 组间间距：总 Flex 高度差严格为 8.0px。
+    // Flex 求解器必须精确扣除分割线（2 * 1px = 2px）与组间间距（2 * 4px = 8px）：总 Flex 高度差严格为 6.0px。
     let flex_sum_on = beta_body_on.height() + gamma_body_on.height();
     let flex_sum_off = beta_body_off.height() + gamma_body_off.height();
     assert!(
-        ((flex_sum_on - flex_sum_off) - 8.0).abs() < 0.5,
-        "Flex height budget must deduct exact 8px (2 * 4px) gap: on={flex_sum_on}, off={flex_sum_off}"
+        ((flex_sum_on - flex_sum_off) - 6.0).abs() < 0.5,
+        "Flex height budget must deduct 2 * 1px dividers vs 2 * 4px gap (diff 6px): on={flex_sum_on}, off={flex_sum_off}"
     );
 
     // 折叠 alpha 后（无 Intrinsic 首次测量差），三面板总底边须精确贴合 600px 视口（零滚动高度偏移）。
@@ -2124,4 +2124,234 @@ fn splitter_drag_absorbs_gesture_and_tracks_is_split_dragging() {
     assert!(!bar_state.dragging);
     assert!(!bar_state.snapped);
     assert_eq!(bar_state.drag_origin, None);
+}
+
+struct NavPaneScrollReproApp {
+    show_dividers: bool,
+    resizable_panels: bool,
+    nav_tree_expanded: bool,
+    with_chrome: bool,
+    use_key_scope: bool,
+}
+
+impl Application for NavPaneScrollReproApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        match event {
+            AppEvent::PointerMove { .. } => {
+                EventOutcome::new(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
+            }
+            _ => EventOutcome::new(DirtyFlags::NONE),
+        }
+    }
+
+    fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        let mut root_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0));
+        root_desc.flex_shrink = 0.0;
+        ui.container(10, root_desc, |root| {
+            if self.with_chrome {
+                let mut top = RawNodeDesc::container()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::px(110.0));
+                top.flex_shrink = 0.0;
+                root.container(11, top, |_| {});
+            }
+            let mut mid = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(240.0))
+                .flex_grow(1.0)
+                .flags(NodeFlags::CLIP);
+            mid.flex_shrink = 1.0;
+            mid.min_height = Dim::px(0.0);
+            root.container(12, mid, |nav| {
+                let build_stack = |parent: &mut ViewBuilder<'_>| {
+                    let config = PanelStackConfig::new(
+                        UiStateScope::Ephemeral,
+                        ScrollPersistence::Ephemeral,
+                    )
+                    .with_variant(PanelStackVariant::Sidebar)
+                    .with_dividers(self.show_dividers)
+                    .with_resizable_panels(self.resizable_panels)
+                    .with_density(PanelStackDensity::Balanced);
+                    parent.panel_stack(STACK_KEY, config, |stack| {
+                        stack.panel(
+                            PanelStackItem::new("volumes", "Drives & Volumes")
+                                .with_sizing(PanelSizing::flex_weighted(0.8, 48.0))
+                                .with_default_expanded(true),
+                            |body| {
+                                let mut sv_layout = RawNodeDesc::container()
+                                    .column()
+                                    .width(Dim::percent(100.0))
+                                    .height(Dim::percent(100.0))
+                                    .flex_grow(1.0);
+                                sv_layout.flex_shrink = 1.0;
+                                sv_layout.min_height = Dim::px(0.0);
+                                body.scroll_view(
+                                    88_001,
+                                    ScrollViewConfig::vertical()
+                                        .layout(sv_layout)
+                                        .persistence(ScrollPersistence::Ephemeral),
+                                    |sv| {
+                                        for i in 0..4 {
+                                            let mut row = RawNodeDesc::container()
+                                                .width(Dim::percent(100.0))
+                                                .height(Dim::px(28.0));
+                                            row.flex_shrink = 0.0;
+                                            sv.container(88_100 + i, row, |_| {});
+                                        }
+                                    },
+                                );
+                            },
+                        );
+                        stack.panel(
+                            PanelStackItem::new("nav_tree", "Navigation")
+                                .with_sizing(PanelSizing::flex_weighted(2.8, 96.0))
+                                .with_default_expanded(self.nav_tree_expanded),
+                            |_| {},
+                        );
+                        stack.panel(
+                            PanelStackItem::new("favorites", "Favorites")
+                                .with_sizing(PanelSizing::flex_weighted(0.8, 48.0))
+                                .with_default_expanded(true),
+                            |body| {
+                                let mut sv_layout = RawNodeDesc::container()
+                                    .column()
+                                    .width(Dim::percent(100.0))
+                                    .height(Dim::percent(100.0))
+                                    .flex_grow(1.0);
+                                sv_layout.flex_shrink = 1.0;
+                                sv_layout.min_height = Dim::px(0.0);
+                                body.scroll_view(
+                                    88_002,
+                                    ScrollViewConfig::vertical()
+                                        .layout(sv_layout)
+                                        .persistence(ScrollPersistence::Ephemeral),
+                                    |sv| {
+                                        let mut row = RawNodeDesc::container()
+                                            .width(Dim::percent(100.0))
+                                            .height(Dim::px(28.0));
+                                        row.flex_shrink = 0.0;
+                                        sv.container(88_200, row, |_| {});
+                                    },
+                                );
+                            },
+                        );
+                        stack.panel(
+                            PanelStackItem::new("smart_folders", "Smart Folders")
+                                .with_sizing(PanelSizing::flex_weighted(0.8, 48.0))
+                                .with_default_expanded(true),
+                            |body| {
+                                let mut sv_layout = RawNodeDesc::container()
+                                    .column()
+                                    .width(Dim::percent(100.0))
+                                    .height(Dim::percent(100.0))
+                                    .flex_grow(1.0);
+                                sv_layout.flex_shrink = 1.0;
+                                sv_layout.min_height = Dim::px(0.0);
+                                body.scroll_view(
+                                    88_003,
+                                    ScrollViewConfig::vertical()
+                                        .layout(sv_layout)
+                                        .persistence(ScrollPersistence::Ephemeral),
+                                    |_| {},
+                                );
+                            },
+                        );
+                    });
+                };
+                if self.use_key_scope {
+                    nav.with_key_scope(999_u64, build_stack);
+                } else {
+                    build_stack(nav);
+                }
+            });
+            if self.with_chrome {
+                let mut bottom = RawNodeDesc::container()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::px(24.0));
+                bottom.flex_shrink = 0.0;
+                root.container(13, bottom, |_| {});
+            }
+        });
+    }
+}
+
+#[test]
+fn panel_stack_no_spurious_scrollbar_on_first_frame_resize_scoped_and_dividers() {
+    let cases = [
+        ("first_frame_with_chrome", false, true, false, true, false),
+        ("all_expanded_with_chrome", false, true, true, true, false),
+        ("key_scoped_with_chrome", false, true, false, true, true),
+        ("sidebar_with_dividers", true, true, false, true, false),
+        (
+            "sidebar_with_dividers_no_chrome",
+            true,
+            true,
+            false,
+            false,
+            false,
+        ),
+    ];
+
+    for (name, show_dividers, resizable_panels, nav_tree_expanded, with_chrome, use_key_scope) in
+        cases
+    {
+        let mut rt = AppRuntime::new(
+            NavPaneScrollReproApp {
+                show_dividers,
+                resizable_panels,
+                nav_tree_expanded,
+                with_chrome,
+                use_key_scope,
+            },
+            Vec2::new(1280.0, 900.0),
+        );
+        rt.set_motion_policy(MotionPolicy::reduced());
+        rt.resize(Vec2::new(1280.0, 900.0));
+        // Frame 1 alone must converge in-frame with zero spurious scrollbar.
+        let _ = rt.frame(0.016);
+        let assert_no_scrollbar = |rt: &AppRuntime<NavPaneScrollReproApp>, phase: &str| {
+            let expected_vp = if with_chrome {
+                rt.full_viewport().y - 134.0
+            } else {
+                rt.full_viewport().y
+            };
+            let outer = rt
+                .scroll_areas()
+                .iter()
+                .find(|a| (a.viewport.height() - expected_vp).abs() < 2.0)
+                .unwrap_or_else(|| panic!("[{name}/{phase}] outer PanelStack scroll area missing"));
+            let ov_y = outer.content_size.y - outer.viewport.height();
+            let thumb_v =
+                rt.scrollbar_thumb_rect(outer.id, unbound_widgets::ScrollbarAxis::Vertical);
+            assert!(
+                ov_y <= 0.5 && thumb_v.is_none(),
+                "[{name}/{phase}] spurious vertical scrollbar: vp={} content={} ov_y={ov_y:.2} thumb_v={thumb_v:?}",
+                outer.viewport.height(),
+                outer.content_size.y
+            );
+        };
+        assert_no_scrollbar(&rt, "frame1");
+
+        // Trigger a view rebuild and verify it remains converged.
+        let _ = rt.pointer_move(Vec2::new(12.0, 12.0));
+        let _ = rt.frame(0.016);
+        assert_no_scrollbar(&rt, "after_rebuild");
+
+        // Shrink window height and verify immediate same-frame convergence with no spurious scrollbar.
+        rt.resize(Vec2::new(1280.0, 700.0));
+        let _ = rt.frame(0.016);
+        assert_no_scrollbar(&rt, "after_shrink_resize");
+    }
 }

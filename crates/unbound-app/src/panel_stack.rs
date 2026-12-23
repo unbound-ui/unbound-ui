@@ -700,6 +700,10 @@ pub struct PanelStackRuntimeState {
     pub items: Vec<PanelStackItem>,
     /// 外层 `ScrollableArea` 节点键。
     pub scroll_key: u64,
+    /// 本帧 `compute_panel_stack_layout` 实际使用的视口高度（用于布局后同帧收敛比对）。
+    pub last_layout_viewport_height: f32,
+    /// 本帧构建分割条等几何时实际使用的面板栈宽度（用于布局后同帧收敛比对）。
+    pub last_layout_stack_width: f32,
     /// 标题栏右键上下文菜单服务。
     pub context_menu: ContextMenuService,
     /// 当前作用域下右键上下文菜单浮层实际注册的宿主键（供事件反查）。
@@ -742,6 +746,8 @@ impl Default for PanelStackRuntimeState {
             labels: PanelStackLabels::default(),
             items: Vec::new(),
             scroll_key: 0,
+            last_layout_viewport_height: 0.0,
+            last_layout_stack_width: 0.0,
             context_menu: ContextMenuService::new(),
             context_menu_owner_key: 0,
             context_menu_target_panel: None,
