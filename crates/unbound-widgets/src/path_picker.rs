@@ -2372,6 +2372,9 @@ impl PathPickerCompletionState {
     }
 
     /// 删除指定索引的历史记录（供 `Shift+Delete` 与悬停删除按钮共用）。
+    ///
+    /// 注意：当前标准件仅提供单条历史删除（`Shift+Delete`）；全量清空与删除后 `Undo`
+    /// 恢复缓冲已按 `ui-gap-2` 降级登记，此处不引入自定义野生清空栏或非标准快照 UI。
     pub fn delete_history_at(&mut self, desc: &PathPickerDesc, index: usize) -> bool {
         self.sync_history_from_desc(desc);
         if index >= self.search.history.len() {
