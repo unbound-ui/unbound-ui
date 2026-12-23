@@ -78,3 +78,19 @@ fn svg_path_cache_clamps_zero_capacity_and_stays_bounded() {
     assert!(!bounded.contains("M 0 0 L 0 1", 0.25));
     assert!(bounded.contains(&format!("M 0 0 L {} 1", total - 1), 0.25));
 }
+
+#[test]
+fn scaled_into_buf_reuses_caller_buffer_and_matches_scaled_into() {
+    let d = "M 2 2 C 6 12 18 12 22 2 A 4 4 0 0 1 14 20 Z";
+    let parsed = parse_svg_path(d, 0.25).expect("valid SVG path");
+    let expected = parsed.scaled_into(Vec2::new(4.0, 8.0), Vec2::new(32.0, 32.0), 24.0);
+
+    let mut buf = Vec::with_capacity(expected.len() + 8);
+    parsed.scaled_into_buf(Vec2::new(4.0, 8.0), Vec2::new(32.0, 32.0), 24.0, &mut buf);
+    assert_eq!(buf, expected);
+    let cap_after_first = buf.capacity();
+
+    parsed.scaled_into_buf(Vec2::new(12.0, 16.0), Vec2::new(48.0, 48.0), 24.0, &mut buf);
+    assert_eq!(buf.len(), expected.len());
+    assert_eq!(buf.capacity(), cap_after_first);
+}

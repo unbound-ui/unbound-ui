@@ -4,10 +4,11 @@ use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use unbound_math::Vec2;
 
-use crate::{QuadSegment, cubic_to_quads};
+use crate::{QuadSegment, cubic_to_quads_into};
 
 /// SVG 路径 `d` 属性格式错误时返回的错误类型。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +55,19 @@ impl SvgPath {
         target_size: Vec2,
         viewbox: f32,
     ) -> Vec<QuadSegment> {
+        let mut out = Vec::with_capacity(self.segments.len());
+        self.scaled_into_buf(target_origin, target_size, viewbox, &mut out);
+        out
+    }
+
+    /// 在保持宽高比的前提下，将所有线段缩放并平移后写入复用的 `out` 缓冲区（稳态帧零分配）。
+    pub fn scaled_into_buf(
+        &self,
+        target_origin: Vec2,
+        target_size: Vec2,
+        viewbox: f32,
+        out: &mut Vec<QuadSegment>,
+    ) {
         let vb = viewbox.max(1e-3);
         let scale = (target_size.x / vb).min(target_size.y / vb);
         let offset = target_origin
@@ -61,16 +75,15 @@ impl SvgPath {
                 (target_size.x - vb * scale) * 0.5,
                 (target_size.y - vb * scale) * 0.5,
             );
-        self.segments
-            .iter()
-            .map(|seg| {
-                QuadSegment::new(
-                    offset + seg.p0 * scale,
-                    offset + seg.p1 * scale,
-                    offset + seg.p2 * scale,
-                )
-            })
-            .collect()
+        out.clear();
+        out.reserve(self.segments.len());
+        for seg in &self.segments {
+            out.push(QuadSegment::new(
+                offset + seg.p0 * scale,
+                offset + seg.p1 * scale,
+                offset + seg.p2 * scale,
+            ));
+        }
     }
 }
 
@@ -79,13 +92,13 @@ trait SvgPathCacheKey {
     fn key_parts(&self) -> (&str, u32);
 }
 
-/// [`SvgPathCache`] 内部持有的所有权缓存键。
+/// [`SvgPathCache`] 内部持有的共享所有权缓存键（插入单次分配，淘汰零克隆）。
 #[derive(Debug, PartialEq, Eq)]
-struct OwnedSvgPathKey(String, u32);
+struct OwnedSvgPathKey(Arc<str>, u32);
 
 impl SvgPathCacheKey for OwnedSvgPathKey {
     fn key_parts(&self) -> (&str, u32) {
-        (self.0.as_str(), self.1)
+        (self.0.as_ref(), self.1)
     }
 }
 
@@ -123,19 +136,29 @@ impl<'a> Borrow<dyn SvgPathCacheKey + 'a> for OwnedSvgPathKey {
     }
 }
 
-/// 以 `(d_string, quantised_tolerance)` 为键的有界 LRU [`SvgPath`] 解析缓存。
+/// [`SvgPathCache`] 内的侵入式双向链表 LRU 节点。
+#[derive(Debug)]
+struct SvgPathEntry {
+    key: Arc<str>,
+    q_tol: u32,
+    path: SvgPath,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
+/// 以 `(d_string, quantised_tolerance)` 为键的有界 `O(1)` LRU [`SvgPath`] 解析缓存。
 #[derive(Debug)]
 pub struct SvgPathCache {
     /// 缓存最大条目数（至少为 1，确保 [`Self::get_or_parse`] 始终能返回借用）。
     max_entries: usize,
-    /// 单调递增的访问时钟，用于淘汰最久未使用（LRU）槽位。
-    access_clock: u64,
-    /// 键到 [`Self::paths`] / [`Self::last_used`] 槽位索引的映射，支持 `&str` 借用单次查询且命中零分配。
+    /// 键到 [`Self::entries`] 槽位索引的映射，支持 `&str` 借用单次查询且命中零分配。
     index: HashMap<OwnedSvgPathKey, usize>,
-    /// 已解析路径的紧凑存储表。
-    paths: Vec<SvgPath>,
-    /// 与 [`Self::paths`] 一一对应的最近访问时钟值。
-    last_used: Vec<u64>,
+    /// 已解析路径与侵入式 LRU 指针的紧凑存储表。
+    entries: Vec<SvgPathEntry>,
+    /// 最近使用（MRU）表头索引。
+    head: Option<usize>,
+    /// 最久未使用（LRU）表尾索引。
+    tail: Option<usize>,
 }
 
 impl Default for SvgPathCache {
@@ -154,10 +177,10 @@ impl SvgPathCache {
         let cap = max_entries.max(1);
         Self {
             max_entries: cap,
-            access_clock: 0,
             index: HashMap::new(),
-            paths: Vec::new(),
-            last_used: Vec::new(),
+            entries: Vec::new(),
+            head: None,
+            tail: None,
         }
     }
 
@@ -187,58 +210,99 @@ impl SvgPathCache {
         self.index.contains_key(lookup)
     }
 
-    /// 清空所有缓存条目并归零访问时钟。
+    /// 清空所有缓存条目并重置 LRU 链表。
     pub fn clear(&mut self) {
         self.index.clear();
-        self.paths.clear();
-        self.last_used.clear();
-        self.access_clock = 0;
+        self.entries.clear();
+        self.head = None;
+        self.tail = None;
     }
 
-    /// 解析 `d` 或返回此前缓存的 [`SvgPath`]；超上限时淘汰最久未使用的条目。
+    fn unlink(&mut self, idx: usize) {
+        let (prev, next) = (self.entries[idx].prev, self.entries[idx].next);
+        if let Some(prev_idx) = prev {
+            self.entries[prev_idx].next = next;
+        } else {
+            self.head = next;
+        }
+        if let Some(next_idx) = next {
+            self.entries[next_idx].prev = prev;
+        } else {
+            self.tail = prev;
+        }
+        self.entries[idx].prev = None;
+        self.entries[idx].next = None;
+    }
+
+    fn push_head(&mut self, idx: usize) {
+        let old_head = self.head;
+        self.entries[idx].prev = None;
+        self.entries[idx].next = old_head;
+        if let Some(head_idx) = old_head {
+            self.entries[head_idx].prev = Some(idx);
+        } else {
+            self.tail = Some(idx);
+        }
+        self.head = Some(idx);
+    }
+
+    fn move_to_head(&mut self, idx: usize) {
+        if self.head == Some(idx) {
+            return;
+        }
+        self.unlink(idx);
+        self.push_head(idx);
+    }
+
+    /// 解析 `d` 或返回此前缓存的 [`SvgPath`]；超上限时在 `O(1)` 内零克隆淘汰最久未使用的条目。
     pub fn get_or_parse(&mut self, d: &str, tolerance: f32) -> Result<&SvgPath, SvgPathError> {
         let q_tol = quantise_tolerance(tolerance);
         let lookup: &dyn SvgPathCacheKey = &(d, q_tol);
         let idx = if let Some(&existing) = self.index.get(lookup) {
-            self.access_clock = self.access_clock.wrapping_add(1);
-            self.last_used[existing] = self.access_clock;
+            self.move_to_head(existing);
             existing
         } else {
             let parsed = parse_svg_path(d, tolerance)?;
-            self.access_clock = self.access_clock.wrapping_add(1);
-            if self.paths.len() < self.max_entries {
-                let new_idx = self.paths.len();
-                self.paths.push(parsed);
-                self.last_used.push(self.access_clock);
-                self.index
-                    .insert(OwnedSvgPathKey(d.to_owned(), q_tol), new_idx);
+            let key: Arc<str> = Arc::from(d);
+            if self.entries.len() < self.max_entries {
+                let new_idx = self.entries.len();
+                self.entries.push(SvgPathEntry {
+                    key: Arc::clone(&key),
+                    q_tol,
+                    path: parsed,
+                    prev: None,
+                    next: None,
+                });
+                self.push_head(new_idx);
+                self.index.insert(OwnedSvgPathKey(key, q_tol), new_idx);
                 new_idx
-            } else {
-                let victim = self
-                    .index
-                    .iter()
-                    .min_by_key(|(_, slot)| self.last_used[**slot])
-                    .map(|(k, slot)| (k.0.clone(), k.1, *slot));
-                let slot = match victim {
-                    Some((vk_d, vk_tol, slot)) => {
-                        self.index.remove(&OwnedSvgPathKey(vk_d, vk_tol));
-                        self.paths[slot] = parsed;
-                        self.last_used[slot] = self.access_clock;
-                        slot
-                    }
-                    None => {
-                        let new_idx = self.paths.len();
-                        self.paths.push(parsed);
-                        self.last_used.push(self.access_clock);
-                        new_idx
-                    }
-                };
-                self.index
-                    .insert(OwnedSvgPathKey(d.to_owned(), q_tol), slot);
+            } else if let Some(slot) = self.tail {
+                self.unlink(slot);
+                let old_lookup: &dyn SvgPathCacheKey =
+                    &(self.entries[slot].key.as_ref(), self.entries[slot].q_tol);
+                self.index.remove(old_lookup);
+                let entry = &mut self.entries[slot];
+                entry.key = Arc::clone(&key);
+                entry.q_tol = q_tol;
+                entry.path = parsed;
+                self.push_head(slot);
+                self.index.insert(OwnedSvgPathKey(key, q_tol), slot);
                 slot
+            } else {
+                let new_idx = self.entries.len();
+                self.entries.push(SvgPathEntry {
+                    key: Arc::clone(&key),
+                    q_tol,
+                    path: parsed,
+                    prev: None,
+                    next: None,
+                });
+                self.push_head(new_idx);
+                self.index.insert(OwnedSvgPathKey(key, q_tol), new_idx);
+                new_idx
             }
         };
-        Ok(&self.paths[idx])
+        Ok(&self.entries[idx].path)
     }
 }
 
@@ -381,8 +445,8 @@ impl<'a> Scanner<'a> {
 pub fn parse_svg_path(d: &str, tolerance: f32) -> Result<SvgPath, SvgPathError> {
     let tol = tolerance.max(1e-3);
     let mut scan = Scanner::new(d);
-    let mut segments = Vec::new();
-    let mut subpaths = Vec::new();
+    let mut segments = Vec::with_capacity((d.len() / 12).clamp(4, 256));
+    let mut subpaths = Vec::with_capacity(1);
 
     let mut cur = Vec2::ZERO;
     let mut subpath_start_pt = Vec2::ZERO;
@@ -482,7 +546,7 @@ pub fn parse_svg_path(d: &str, tolerance: f32) -> Result<SvgPath, SvgPathError> 
                 let c1 = base + scan.next_vec2()?;
                 let c2 = base + scan.next_vec2()?;
                 let end = base + scan.next_vec2()?;
-                segments.extend(cubic_to_quads(cur, c1, c2, end, tol));
+                cubic_to_quads_into(cur, c1, c2, end, tol, &mut segments);
                 last_cubic_ctrl = Some(c2);
                 last_quad_ctrl = None;
                 cur = end;
@@ -494,7 +558,7 @@ pub fn parse_svg_path(d: &str, tolerance: f32) -> Result<SvgPath, SvgPathError> 
                 };
                 let c2 = base + scan.next_vec2()?;
                 let end = base + scan.next_vec2()?;
-                segments.extend(cubic_to_quads(cur, c1, c2, end, tol));
+                cubic_to_quads_into(cur, c1, c2, end, tol, &mut segments);
                 last_cubic_ctrl = Some(c2);
                 last_quad_ctrl = None;
                 cur = end;
@@ -673,7 +737,7 @@ fn arc_to_quads(
         let c_p1 = map(ep1);
         let c_p2 = map(ep2);
         let next = if i + 1 == pieces { p1 } else { map(e_end) };
-        out.extend(cubic_to_quads(cur, c_p1, c_p2, next, tolerance));
+        cubic_to_quads_into(cur, c_p1, c_p2, next, tolerance, out);
         cur = next;
         a0 = a1;
     }

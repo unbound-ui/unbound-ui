@@ -11,10 +11,11 @@
 //! 加锁，而锁开销高于其省下的塑形计算。
 //!
 
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, fontdb};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
@@ -83,31 +84,32 @@ impl TextStyle {
         Metrics::new(self.font_size, line_height)
     }
 
-    /// 样式的稳定哈希，用作缓存键的一部分。浮点数按位转换，
-    /// 确保相同的 `14.0` 始终一致，且 `14.0` 与 `14.5` 绝不冲突。
-    ///
-    fn hash_into(&self, h: &mut u64) {
-        fn mix(h: &mut u64, v: u64) {
-            *h ^= v;
-            *h = h.wrapping_mul(0x100_0000_01b3);
-        }
-        mix(h, self.font_size.to_bits() as u64);
-        mix(h, self.line_height.to_bits() as u64);
-        mix(h, self.letter_spacing.to_bits() as u64);
-        mix(h, u64::from(self.weight));
-        mix(h, u64::from(self.italic));
-        // 字体族名同时混入其长度与字节内容：缺失字体族与空字体族此前哈希相同，
-        // 导致两种样式共享同一缓存条目并返回错误的塑形结果。
-        //
+    /// 将样式各字段按位写入哈希器，确保 `None` 与 `Some("")` 严格区分。
+    fn hash_into_state(&self, state: &mut FxHasher) {
+        self.font_size.to_bits().hash(state);
+        self.line_height.to_bits().hash(state);
+        self.letter_spacing.to_bits().hash(state);
+        self.weight.hash(state);
+        self.italic.hash(state);
+        // 字体族名通过显式标签位区分 `None` 与 `Some("")`，
+        // 避免缺失字体族与空字体族共享同一缓存条目。
         match &self.family {
             Some(family) => {
-                mix(h, family.len() as u64);
-                for b in family.bytes() {
-                    mix(h, u64::from(b));
-                }
+                1u8.hash(state);
+                family.len().hash(state);
+                state.write(family.as_bytes());
             }
-            None => mix(h, u64::MAX),
+            None => 0u8.hash(state),
         }
+    }
+
+    /// 样式的稳定哈希，用作缓存键的一部分。浮点数按位转换，
+    /// 确保相同的 `14.0` 始终一致，且 `14.0` 与 `14.5` 绝不冲突。
+    #[inline]
+    fn stable_hash(&self) -> u64 {
+        let mut state = FxHasher::default();
+        self.hash_into_state(&mut state);
+        state.finish()
     }
 }
 
@@ -552,38 +554,46 @@ fn source_line_starts(text: &str) -> Vec<usize> {
     starts
 }
 
-/// 把文本切成「东亚 / 非东亚」的连续片段。
+/// 按「东亚 / 非东亚」连续片段流式切分文本的零分配迭代器。
 ///
-/// 返回的每个片段都是原文本的连续切片（按字符边界切分，不破坏 UTF-8），
-/// 标记该片段是否应绑定 CJK 字体。
+/// 每次产出 `(&str, bool)`，直接供 `Buffer::set_rich_text` 消费，避免热路径上的临时 `Vec` 分配。
+struct EastAsianRuns<'a> {
+    rest: &'a str,
+}
+
+impl<'a> EastAsianRuns<'a> {
+    #[inline]
+    fn new(text: &'a str) -> Self {
+        Self { rest: text }
+    }
+}
+
+impl<'a> Iterator for EastAsianRuns<'a> {
+    type Item = (&'a str, bool);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut chars = self.rest.char_indices();
+        let (_, first_ch) = chars.next()?;
+        let kind = is_east_asian_char(first_ch);
+        for (offset, ch) in chars {
+            if is_east_asian_char(ch) != kind {
+                if let Some((head, tail)) = self.rest.split_at_checked(offset) {
+                    self.rest = tail;
+                    return Some((head, kind));
+                }
+            }
+        }
+        let head = self.rest;
+        self.rest = "";
+        Some((head, kind))
+    }
+}
+
+/// 把文本切成「东亚 / 非东亚」的连续片段（供测试直接断言切分结果）。
+#[cfg(test)]
 #[must_use]
 fn split_east_asian(text: &str) -> Vec<(&str, bool)> {
-    let mut result: Vec<(&str, bool)> = Vec::new();
-    let mut start = 0usize;
-    let mut current: Option<bool> = None;
-    for (offset, ch) in text.char_indices() {
-        let east_asian = is_east_asian_char(ch);
-        match current {
-            Some(previous) if previous == east_asian => {}
-            Some(previous) => {
-                if let Some(seg) = text.get(start..offset) {
-                    result.push((seg, previous));
-                }
-                start = offset;
-                current = Some(east_asian);
-            }
-            None => {
-                start = offset;
-                current = Some(east_asian);
-            }
-        }
-    }
-    if let Some(kind) = current {
-        if let Some(seg) = text.get(start..) {
-            result.push((seg, kind));
-        }
-    }
-    result
+    EastAsianRuns::new(text).collect()
 }
 
 /// `TextCache` 默认总字节预算上限（2 MiB）。
@@ -592,12 +602,15 @@ pub const DEFAULT_TEXT_CACHE_BUDGET_BYTES: usize = 2 * 1024 * 1024;
 /// 单个缓存条目的索引与链表节点固定开销估算（字节）。
 const TEXT_CACHE_ENTRY_OVERHEAD_BYTES: usize = 64;
 
-/// 统一文本缓存键，隔离塑形、布局校正、折行与省略截断四个逻辑命名空间。
+/// 统一文本缓存键，显式隔离各命名空间，消除宽度/行数 XOR 混叠风险。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 enum TextCacheKey {
     Shape((u64, u64)),
+    ShapeWrapped((u64, u64, u32)),
+    ShapeRich((u64, u64, u32)),
     Layout((u64, u64)),
     Wrap((u64, u64, u32)),
+    WrapClamped((u64, u64, u32, usize)),
     Elide((u64, u64, u32)),
 }
 
@@ -973,9 +986,11 @@ impl TextCache {
 
     fn adjust_namespace_count(&mut self, key: TextCacheKey, added: bool) {
         let counter = match key {
-            TextCacheKey::Shape(_) => &mut self.shape_entries,
+            TextCacheKey::Shape(_) | TextCacheKey::ShapeWrapped(_) | TextCacheKey::ShapeRich(_) => {
+                &mut self.shape_entries
+            }
             TextCacheKey::Layout(_) => &mut self.layout_entries,
-            TextCacheKey::Wrap(_) => &mut self.wrap_entries,
+            TextCacheKey::Wrap(_) | TextCacheKey::WrapClamped(_) => &mut self.wrap_entries,
             TextCacheKey::Elide(_) => &mut self.elide_entries,
         };
         if added {
@@ -1032,12 +1047,8 @@ pub struct TextEngine {
     available_families: Arc<FxHashSet<String>>,
     /// 通过 [`Self::load_font_bytes`] 注入本引擎的自定义内存字体（全量合并时需重放）。
     custom_font_bytes: Vec<Arc<dyn AsRef<[u8]> + Send + Sync>>,
-    /// 核心字体冷启阶段触发过缺字或字体族缺失回退的塑形缓存键（全量补全后精准标脏）。
-    fallback_shape_keys: FxHashSet<(u64, u64)>,
-    /// 核心字体冷启阶段触发过缺字或字体族缺失回退的折行缓存键（全量补全后精准标脏）。
-    fallback_wrap_keys: FxHashSet<(u64, u64, u32)>,
-    /// 核心字体冷启阶段触发过缺字或字体族缺失回退的省略截断缓存键（全量补全后精准标脏）。
-    fallback_elide_keys: FxHashSet<(u64, u64, u32)>,
+    /// 核心字体冷启阶段触发过缺字或字体族缺失回退的缓存键（全量补全后精准标脏）。
+    fallback_keys: FxHashSet<TextCacheKey>,
     /// 跨调用复用，避免每个标签都分配一个 `Buffer`。
     buffer: Option<Buffer>,
     buffer_metrics: Option<(f32, f32)>,
@@ -1325,9 +1336,7 @@ impl TextEngine {
             font_revision: synced_font_epoch,
             available_families,
             custom_font_bytes: Vec::new(),
-            fallback_shape_keys: FxHashSet::default(),
-            fallback_wrap_keys: FxHashSet::default(),
-            fallback_elide_keys: FxHashSet::default(),
+            fallback_keys: FxHashSet::default(),
             buffer: None,
             buffer_metrics: None,
             cache: TextCache::new(budget_bytes),
@@ -1353,9 +1362,7 @@ impl TextEngine {
             font_revision: 0,
             available_families: Arc::new(FxHashSet::default()),
             custom_font_bytes: Vec::new(),
-            fallback_shape_keys: FxHashSet::default(),
-            fallback_wrap_keys: FxHashSet::default(),
-            fallback_elide_keys: FxHashSet::default(),
+            fallback_keys: FxHashSet::default(),
             buffer: None,
             buffer_metrics: None,
             cache: TextCache::with_default_budget(),
@@ -1420,9 +1427,7 @@ impl TextEngine {
             font_revision: 0,
             available_families,
             custom_font_bytes: Vec::new(),
-            fallback_shape_keys: FxHashSet::default(),
-            fallback_wrap_keys: FxHashSet::default(),
-            fallback_elide_keys: FxHashSet::default(),
+            fallback_keys: FxHashSet::default(),
             buffer: None,
             buffer_metrics: None,
             cache: TextCache::with_default_budget(),
@@ -1458,9 +1463,7 @@ impl TextEngine {
     /// 当前引擎已追踪的、在核心字体冷启阶段触发过缺字回退的段落缓存键数量。
     #[must_use]
     pub fn fallback_paragraph_count(&self) -> usize {
-        self.fallback_shape_keys.len()
-            + self.fallback_wrap_keys.len()
-            + self.fallback_elide_keys.len()
+        self.fallback_keys.len()
     }
 
     /// 返回当前引擎的字体库代际修订号，供字形缓存感知字体库同步或内存字体注入。
@@ -1497,9 +1500,7 @@ impl TextEngine {
             self.font_revision = self.font_revision.wrapping_add(1);
             self.available_families =
                 Arc::new(Self::collect_available_families(self.font_system.db()));
-            let invalidated = self.fallback_shape_keys.len()
-                + self.fallback_wrap_keys.len()
-                + self.fallback_elide_keys.len();
+            let invalidated = self.fallback_keys.len();
             self.clear_caches();
             return FontSyncOutcome {
                 synced: true,
@@ -1518,20 +1519,15 @@ impl TextEngine {
 
         // 仅精准标脏并逐出曾触发缺字/缺族回退的段落，常规命中核心字体的缓存条目原样保留。
         let mut invalidated = 0usize;
-        for key in self.fallback_shape_keys.drain() {
-            let removed_shape = self.cache.remove_key(&TextCacheKey::Shape(key));
-            let removed_layout = self.cache.remove_key(&TextCacheKey::Layout(key));
-            if removed_shape || removed_layout {
-                invalidated += 1;
-            }
-        }
-        for key in self.fallback_wrap_keys.drain() {
-            if self.cache.remove_key(&TextCacheKey::Wrap(key)) {
-                invalidated += 1;
-            }
-        }
-        for key in self.fallback_elide_keys.drain() {
-            if self.cache.remove_key(&TextCacheKey::Elide(key)) {
+        for key in self.fallback_keys.drain() {
+            let removed = self.cache.remove_key(&key);
+            let removed_layout = match key {
+                TextCacheKey::Shape(shape_key) => {
+                    self.cache.remove_key(&TextCacheKey::Layout(shape_key))
+                }
+                _ => false,
+            };
+            if removed || removed_layout {
                 invalidated += 1;
             }
         }
@@ -1761,9 +1757,7 @@ impl TextEngine {
     /// 清空全部文本缓存（主题/字体重载或收到内存压力信号时调用）。
     pub fn clear_caches(&mut self) {
         self.cache.clear();
-        self.fallback_shape_keys.clear();
-        self.fallback_wrap_keys.clear();
-        self.fallback_elide_keys.clear();
+        self.fallback_keys.clear();
         self.buffer = None;
         self.buffer_metrics = None;
         self.sync_cache_stats();
@@ -1801,15 +1795,13 @@ impl TextEngine {
         Metrics::new(style.font_size, line_height)
     }
 
+    #[inline]
     fn hash_text(text: &str) -> u64 {
-        // FNV-1a；短标签占绝大多数，字节循环比随机每帧哈希器更快，
-        // 且 64 位下的碰撞率可忽略不计。
-        let mut h = 0xcbf2_9ce4_8422_2325u64;
-        for b in text.bytes() {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x100_0000_01b3);
-        }
-        h
+        // 使用 FxHasher 按 64 位字宽块哈希，兼顾短标签低延迟与长段落高吞吐。
+        let mut state = FxHasher::default();
+        text.len().hash(&mut state);
+        state.write(text.as_bytes());
+        state.finish()
     }
 
     fn attrs<'a>(&self, style: &'a TextStyle) -> Attrs<'a> {
@@ -1875,41 +1867,40 @@ impl TextEngine {
         // 先构建 `Attrs`：它只借用 `style` 而非 `self`，因此下方对缓冲区的可变借用无歧义。
         //
         let attrs = self.attrs(style);
-        // 东亚文字单独绑定系统 CJK 字体。调用方显式指定字体族时不做接管——
-        // 那是刻意的排版选择，框架不应覆盖。
-        let east_asian = if style.family.is_some() {
-            None
-        } else {
-            let auto = || east_asian_family(text, |family| self.font_family_available(family));
-            match self.cjk_family_override {
-                // 显式指定的字体族在系统上缺失时仍要退回自动判定，
-                // 否则整段东亚文字会失去 CJK 绑定、落回塑形器的任意回退。
-                Some(family) => self
-                    .font_family_available(family)
-                    .then_some(family)
-                    .or_else(auto),
-                None => auto(),
-            }
-        };
+        // 东亚文字单独绑定系统 CJK 字体。纯 ASCII 或不含东亚字符的文本直接走单段快速路径，
+        // 避免无谓的字体族探测与富文本切分；调用方显式指定字体族时同样不做接管。
+        let east_asian =
+            if style.family.is_some() || text.is_ascii() || !text.chars().any(is_east_asian_char) {
+                None
+            } else {
+                let auto = || east_asian_family(text, |family| self.font_family_available(family));
+                match self.cjk_family_override {
+                    // 显式指定的字体族在系统上缺失时仍要退回自动判定，
+                    // 否则整段东亚文字会失去 CJK 绑定、落回塑形器的任意回退。
+                    Some(family) => self
+                        .font_family_available(family)
+                        .then_some(family)
+                        .or_else(auto),
+                    None => auto(),
+                }
+            };
         let buffer = self.buffer.as_mut().expect("buffer just created");
         // 复用缓冲区可能由折行路径设置过宽度限制，此处显式复位为无宽度限制的默认状态。
         buffer.set_wrap(cosmic_text::Wrap::Word);
         buffer.set_size(None, None);
         match east_asian {
             Some(family) => {
-                // 按「东亚 / 非东亚」把文本切成连续片段，每段单独给出字体族。
+                // 按「东亚 / 非东亚」流式切分连续片段，零分配直传给 `set_rich_text`。
                 // 同一段内不做更细的切分：中文标点与全角符号必须与相邻汉字同族，
                 // 否则日文界面里的「。」会跳到中文字体上。
-                let segments = split_east_asian(text);
-                let mut spans: Vec<(&str, Attrs<'_>)> = Vec::with_capacity(segments.len());
-                for (segment, is_east_asian) in segments {
-                    let segment_attrs = if is_east_asian {
-                        attrs.clone().family(Family::Name(family))
+                let cjk_attrs = attrs.clone().family(Family::Name(family));
+                let spans = EastAsianRuns::new(text).map(|(segment, is_east_asian)| {
+                    if is_east_asian {
+                        (segment, cjk_attrs.clone())
                     } else {
-                        attrs.clone()
-                    };
-                    spans.push((segment, segment_attrs));
-                }
+                        (segment, attrs.clone())
+                    }
+                });
                 buffer.set_rich_text(spans, &attrs, Shaping::Advanced, None);
             }
             None => buffer.set_text(text, &attrs, Shaping::Advanced, None),
@@ -1920,10 +1911,8 @@ impl TextEngine {
     /// 对 `text` 进行塑形（带缓存）。
     pub fn shape(&mut self, text: &str, style: &TextStyle) -> Arc<ShapedText> {
         let _ = self.sync_shared_fonts();
-        let mut style_hash = 0u64;
-        style.hash_into(&mut style_hash);
-        let key = (Self::hash_text(text), style_hash);
-        if let Some(cached) = self.cache.get_shaped(TextCacheKey::Shape(key)) {
+        let key = TextCacheKey::Shape((Self::hash_text(text), style.stable_hash()));
+        if let Some(cached) = self.cache.get_shaped(key) {
             self.stats.shape_hits += 1;
             return cached;
         }
@@ -1934,11 +1923,9 @@ impl TextEngine {
                 || self.style_requests_unavailable_family(style)
                 || self.east_asian_fallback_missing(text, style))
         {
-            self.fallback_shape_keys.insert(key);
+            self.fallback_keys.insert(key);
         }
-        let _ = self
-            .cache
-            .insert_shaped(TextCacheKey::Shape(key), Arc::clone(&shaped));
+        let _ = self.cache.insert_shaped(key, Arc::clone(&shaped));
         self.sync_cache_stats();
         shaped
     }
@@ -1955,9 +1942,7 @@ impl TextEngine {
     /// 不一致），调用方应回退到 [`Self::shape`] 的原生结果。
     pub fn shape_laid_out(&mut self, text: &str, style: &TextStyle) -> Option<Arc<ShapedText>> {
         let _ = self.sync_shared_fonts();
-        let mut style_hash = 0u64;
-        style.hash_into(&mut style_hash);
-        let key = (Self::hash_text(text), style_hash);
+        let key = (Self::hash_text(text), style.stable_hash());
         if let Some(cached) = self.cache.get_shaped(TextCacheKey::Layout(key)) {
             return Some(cached);
         }
@@ -2083,10 +2068,19 @@ impl TextEngine {
         let mut line_height = default_line_height;
         let mut ascent = 0.0;
         let mut descent = 0.0;
-        let line_starts = source_line_starts(text);
+        // 单行文本（`run.line_i == 0`）无需扫描换行符与分配 `Vec<usize>`，多行时再按需计算。
+        let mut line_starts: Option<Vec<usize>> = None;
 
         for run in buffer.layout_runs() {
-            let line_base = line_starts.get(run.line_i).copied().unwrap_or(0);
+            let line_base = if run.line_i == 0 {
+                0
+            } else {
+                line_starts
+                    .get_or_insert_with(|| source_line_starts(text))
+                    .get(run.line_i)
+                    .copied()
+                    .unwrap_or(0)
+            };
             line_count += 1;
             line_height = run.line_height;
             if line_count == 1 {
@@ -2097,7 +2091,8 @@ impl TextEngine {
             width = width.max(run.line_w);
             height = height.max(run.line_y + (run.line_height - ascent).max(0.0));
 
-            let mut run_glyphs: Vec<PositionedGlyph> = Vec::with_capacity(run.glyphs.len());
+            let run_start = glyphs.len();
+            glyphs.reserve(run.glyphs.len());
             for g in run.glyphs {
                 let face_index = match faces.iter().position(|f| *f == g.font_id) {
                     Some(i) => i,
@@ -2106,7 +2101,7 @@ impl TextEngine {
                         faces.len() - 1
                     }
                 };
-                run_glyphs.push(PositionedGlyph {
+                glyphs.push(PositionedGlyph {
                     glyph_id: g.glyph_id,
                     face_index: u16::try_from(face_index).unwrap_or(0),
                     // HarfBuzz（通过 rustybuzz）将附加符号（mark）定位在文本段画笔流之外：
@@ -2125,16 +2120,15 @@ impl TextEngine {
             }
 
             if !bidi_enabled {
-                // 禁用双向文本重排时按源文本逻辑顺序（cluster 递增）排布，并自左向右累加坐标
-                run_glyphs.sort_by_key(|g| g.cluster);
+                // 禁用双向文本重排时原地按源文本逻辑顺序（cluster 递增）排布，并自左向右累加坐标
+                let slice = &mut glyphs[run_start..];
+                slice.sort_by_key(|g| g.cluster);
                 let mut cur_x = 0.0;
-                for g in &mut run_glyphs {
+                for g in slice {
                     g.x = cur_x;
                     cur_x += g.w;
                 }
             }
-
-            glyphs.extend(run_glyphs);
         }
 
         ShapedText {
@@ -2158,12 +2152,10 @@ impl TextEngine {
         max_width: f32,
     ) -> Arc<ShapedText> {
         let _ = self.sync_shared_fonts();
-        let mut style_hash = 0u64;
-        style.hash_into(&mut style_hash);
         let width_key = (max_width.max(1.0) * 4.0).round() as u32;
-        let wrapped_hash = style_hash ^ u64::from(width_key).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        let key = (Self::hash_text(text), wrapped_hash);
-        if let Some(cached) = self.cache.get_shaped(TextCacheKey::Shape(key)) {
+        let key =
+            TextCacheKey::ShapeWrapped((Self::hash_text(text), style.stable_hash(), width_key));
+        if let Some(cached) = self.cache.get_shaped(key) {
             self.stats.shape_hits += 1;
             return cached;
         }
@@ -2174,11 +2166,9 @@ impl TextEngine {
                 || self.style_requests_unavailable_family(style)
                 || self.east_asian_fallback_missing(text, style))
         {
-            self.fallback_shape_keys.insert(key);
+            self.fallback_keys.insert(key);
         }
-        let _ = self
-            .cache
-            .insert_shaped(TextCacheKey::Shape(key), Arc::clone(&shaped));
+        let _ = self.cache.insert_shaped(key, Arc::clone(&shaped));
         self.sync_cache_stats();
         shaped
     }
@@ -2215,11 +2205,9 @@ impl TextEngine {
     /// 使平滑缩放面板时能够复用缓存结果。
     pub fn wrap(&mut self, text: &str, style: &TextStyle, max_width: f32) -> Arc<WrappedText> {
         let _ = self.sync_shared_fonts();
-        let mut style_hash = 0u64;
-        style.hash_into(&mut style_hash);
         let width_key = (max_width.max(0.0) * 4.0).round() as u32;
-        let key = (Self::hash_text(text), style_hash, width_key);
-        if let Some(cached) = self.cache.get_wrapped(TextCacheKey::Wrap(key)) {
+        let key = TextCacheKey::Wrap((Self::hash_text(text), style.stable_hash(), width_key));
+        if let Some(cached) = self.cache.get_wrapped(key) {
             self.stats.wrap_hits += 1;
             return cached;
         }
@@ -2231,12 +2219,10 @@ impl TextEngine {
                 || self.style_requests_unavailable_family(style)
                 || self.east_asian_fallback_missing(text, style))
         {
-            self.fallback_wrap_keys.insert(key);
+            self.fallback_keys.insert(key);
         }
         let wrapped = Arc::new(wrapped);
-        let _ = self
-            .cache
-            .insert_wrapped(TextCacheKey::Wrap(key), Arc::clone(&wrapped));
+        let _ = self.cache.insert_wrapped(key, Arc::clone(&wrapped));
         self.sync_cache_stats();
         wrapped
     }
@@ -2273,7 +2259,7 @@ impl TextEngine {
         let mut width: f32 = 0.0;
         let mut line_height = metrics.line_height;
         let mut has_missing = false;
-        let line_starts = source_line_starts(text);
+        let mut line_starts: Option<Vec<usize>> = None;
         for run in buffer.layout_runs() {
             if !has_missing && run.glyphs.iter().any(|g| g.glyph_id == 0) {
                 has_missing = true;
@@ -2281,7 +2267,15 @@ impl TextEngine {
             line_height = run.line_height;
             height = height.max(run.line_top + run.line_height);
             width = width.max(run.line_w);
-            let line_base = line_starts.get(run.line_i).copied().unwrap_or(0);
+            let line_base = if run.line_i == 0 {
+                0
+            } else {
+                line_starts
+                    .get_or_insert_with(|| source_line_starts(text))
+                    .get(run.line_i)
+                    .copied()
+                    .unwrap_or(0)
+            };
             let (rel_start, rel_end) = match (run.glyphs.first(), run.glyphs.last()) {
                 (Some(first), Some(last)) => (first.start, last.end),
                 _ => (0, 0),
@@ -2317,11 +2311,10 @@ impl TextEngine {
         max_width: f32,
     ) -> Arc<ShapedText> {
         let _ = self.sync_shared_fonts();
-        let mut style_hash = 0u64;
-        style.hash_into(&mut style_hash);
         let width_key = (max_width.max(0.0) * 4.0).round() as u32;
-        let elide_key = (Self::hash_text(text), style_hash, width_key);
-        if let Some(cached) = self.cache.get_shaped(TextCacheKey::Elide(elide_key)) {
+        let elide_key =
+            TextCacheKey::Elide((Self::hash_text(text), style.stable_hash(), width_key));
+        if let Some(cached) = self.cache.get_shaped(elide_key) {
             self.stats.shape_hits += 1;
             return cached;
         }
@@ -2339,13 +2332,16 @@ impl TextEngine {
                 shaped
             } else {
                 // 使用无缓存塑形避免将临时截断文本写入主 `shape_cache`，
-                // 并在罕见字偶距导致总宽微超时逐字符回退确保不越界。
+                // 复用单块 `String` 并在罕见字偶距导致总宽微超时逐字符回退确保不越界。
                 let mut current_cut = cut;
+                let mut elided = String::with_capacity(current_cut + 3);
                 loop {
                     if current_cut == 0 {
                         break self.shape("\u{2026}", style);
                     }
-                    let elided = format!("{}\u{2026}", text.get(..current_cut).unwrap_or(""));
+                    elided.clear();
+                    elided.push_str(text.get(..current_cut).unwrap_or(""));
+                    elided.push('\u{2026}');
                     let candidate = self.shape_uncached(&elided, style);
                     if candidate.width <= max_width {
                         break Arc::new(candidate);
@@ -2369,11 +2365,9 @@ impl TextEngine {
                 || self.style_requests_unavailable_family(style)
                 || self.east_asian_fallback_missing(text, style))
         {
-            self.fallback_elide_keys.insert(elide_key);
+            self.fallback_keys.insert(elide_key);
         }
-        let _ = self
-            .cache
-            .insert_shaped(TextCacheKey::Elide(elide_key), Arc::clone(&result));
+        let _ = self.cache.insert_shaped(elide_key, Arc::clone(&result));
         self.sync_cache_stats();
         result
     }
@@ -2390,30 +2384,22 @@ impl TextEngine {
             return self.wrap(text, style, max_width);
         }
         let _ = self.sync_shared_fonts();
-        let mut style_hash = 0u64;
-        style.hash_into(&mut style_hash);
+        let style_hash = style.stable_hash();
         let width_key = (max_width.max(0.0) * 4.0).round() as u32;
-        let clamped_style_hash =
-            style_hash ^ (max_lines as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let text_hash = Self::hash_text(text);
-        let clamped_key = (text_hash, clamped_style_hash, width_key);
-        if let Some(cached) = self.cache.get_wrapped(TextCacheKey::Wrap(clamped_key)) {
+        let base_wrap_key = TextCacheKey::Wrap((text_hash, style_hash, width_key));
+        let clamped_key = TextCacheKey::WrapClamped((text_hash, style_hash, width_key, max_lines));
+        if let Some(cached) = self.cache.get_wrapped(clamped_key) {
             self.stats.wrap_hits += 1;
             return cached;
         }
 
         let wrapped = self.wrap(text, style, max_width);
         if wrapped.lines.len() <= max_lines {
-            if self.is_core_only()
-                && self
-                    .fallback_wrap_keys
-                    .contains(&(text_hash, style_hash, width_key))
-            {
-                self.fallback_wrap_keys.insert(clamped_key);
+            if self.is_core_only() && self.fallback_keys.contains(&base_wrap_key) {
+                self.fallback_keys.insert(clamped_key);
             }
-            let _ = self
-                .cache
-                .insert_wrapped(TextCacheKey::Wrap(clamped_key), Arc::clone(&wrapped));
+            let _ = self.cache.insert_wrapped(clamped_key, Arc::clone(&wrapped));
             self.sync_cache_stats();
             return wrapped;
         }
@@ -2431,16 +2417,10 @@ impl TextEngine {
         out.width = out.lines.iter().map(|line| line.width).fold(0.0, f32::max);
         out.height = out.lines.len() as f32 * out.line_height;
         let out = Arc::new(out);
-        if self.is_core_only()
-            && self
-                .fallback_wrap_keys
-                .contains(&(text_hash, style_hash, width_key))
-        {
-            self.fallback_wrap_keys.insert(clamped_key);
+        if self.is_core_only() && self.fallback_keys.contains(&base_wrap_key) {
+            self.fallback_keys.insert(clamped_key);
         }
-        let _ = self
-            .cache
-            .insert_wrapped(TextCacheKey::Wrap(clamped_key), Arc::clone(&out));
+        let _ = self.cache.insert_wrapped(clamped_key, Arc::clone(&out));
         self.sync_cache_stats();
         out
     }
@@ -2458,31 +2438,29 @@ impl TextEngine {
         max_width: Option<f32>,
     ) -> Arc<ShapedText> {
         let _ = self.sync_shared_fonts();
-        const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-        const FNV_PRIME: u64 = 0x100_0000_01b3;
-        let mut style_hash = FNV_OFFSET;
-        base.hash_into(&mut style_hash);
-        style_hash = style_hash.wrapping_mul(FNV_PRIME) ^ (spans.len() as u64);
+        let mut style_state = FxHasher::default();
+        base.hash_into_state(&mut style_state);
+        spans.len().hash(&mut style_state);
         for span in spans {
             // 塑形几何仅取决于字节范围与字体样式，排除颜色、背景、下划线、删除线、dim 与 link_id，
             // 使纯着色变化保持近 100% 塑形缓存命中；顺序混入避免单 span 与 base 同样式时异或抵消。
-            style_hash = style_hash.wrapping_mul(FNV_PRIME) ^ (span.range.start as u64);
-            style_hash = style_hash.wrapping_mul(FNV_PRIME) ^ (span.range.end as u64);
-            span.style.hash_into(&mut style_hash);
+            span.range.start.hash(&mut style_state);
+            span.range.end.hash(&mut style_state);
+            span.style.hash_into_state(&mut style_state);
         }
         let width_key = max_width.map_or(0, |width| (width.max(1.0) * 4.0).round() as u32);
-        style_hash = style_hash.wrapping_mul(FNV_PRIME) ^ u64::from(width_key);
-        let key = (Self::hash_text(text), style_hash);
-        if let Some(cached) = self.cache.get_shaped(TextCacheKey::Shape(key)) {
+        let key = TextCacheKey::ShapeRich((Self::hash_text(text), style_state.finish(), width_key));
+        if let Some(cached) = self.cache.get_shaped(key) {
             self.stats.shape_hits += 1;
             return cached;
         }
         self.stats.shape_misses += 1;
 
-        // 先构建 `Attrs` 文本段，再借用字体系统：文本段仅借用 spans，绝不借用 `self`。
-        // 当单个 span 的字号或行高偏离 `base` 时显式写入 `Attrs::metrics`，确保富文本混排字号真实生效。
+        // 复用引擎内的 `Buffer`，避免富文本每次未命中都堆分配新的 `Buffer`。
+        // 先构建 `Attrs` 文本段，再借用缓冲区：文本段仅借用 `base`/`spans`，绝不借用 `self`。
         let metrics = self.effective_metrics(base);
-        let mut runs: Vec<(&str, Attrs<'_>)> = Vec::new();
+        let mut runs: Vec<(&str, Attrs<'_>)> =
+            Vec::with_capacity(spans.len().saturating_mul(2) + 1);
         let mut cursor = 0usize;
         for span in spans {
             let start = span.range.start.min(text.len());
@@ -2516,23 +2494,26 @@ impl TextEngine {
             runs.push((text, self.attrs(base)));
         }
         let default = self.attrs(base);
-        let mut buffer = Buffer::new(&mut self.font_system, metrics);
         let wrap = match self.settings.line_break {
             LineBreakMode::Word => cosmic_text::Wrap::Word,
             LineBreakMode::Anywhere => cosmic_text::Wrap::Glyph,
             LineBreakMode::None => cosmic_text::Wrap::None,
         };
+        let width_limit = (self.settings.line_break != LineBreakMode::None)
+            .then(|| max_width.map(|width| width.max(1.0)))
+            .flatten();
+        let bidi_enabled = self.settings.bidi;
+        self.ensure_buffer(metrics);
+        let buffer = self.buffer.as_mut().expect("buffer just created");
         buffer.set_wrap(wrap);
-        if self.settings.line_break != LineBreakMode::None {
-            buffer.set_size(max_width.map(|width| width.max(1.0)), None);
-        }
+        buffer.set_size(width_limit, None);
         buffer.set_rich_text(runs, &default, Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.font_system, false);
         let shaped = Arc::new(Self::extract(
-            &buffer,
+            buffer,
             text,
             base,
-            self.settings.bidi,
+            bidi_enabled,
             metrics.line_height,
         ));
         if self.is_core_only()
@@ -2542,11 +2523,9 @@ impl TextEngine {
                     .iter()
                     .any(|span| self.style_requests_unavailable_family(&span.style)))
         {
-            self.fallback_shape_keys.insert(key);
+            self.fallback_keys.insert(key);
         }
-        let _ = self
-            .cache
-            .insert_shaped(TextCacheKey::Shape(key), Arc::clone(&shaped));
+        let _ = self.cache.insert_shaped(key, Arc::clone(&shaped));
         self.sync_cache_stats();
         shaped
     }
@@ -2860,6 +2839,12 @@ mod tests {
         let shaped_again = e.shape_rich("a b", &base, &recolored, None);
         assert!(Arc::ptr_eq(&shaped, &shaped_again));
         assert_eq!(e.stats().shape_hits, hits_before + 1);
+
+        // 富文本带宽度折行后复用共享 Buffer，不应污染后续无宽度限制的 `shape()`。
+        let wrapped_rich = e.shape_rich("alpha beta gamma delta", &base, &[], Some(50.0));
+        assert!(wrapped_rich.line_count >= 2);
+        let unwrapped = e.shape("alpha beta gamma delta", &base);
+        assert_eq!(unwrapped.line_count, 1);
     }
 
     /// 缺失字体族与空字体族是不同的样式。

@@ -193,12 +193,25 @@ struct Page {
     next_y: u32,
 }
 
+#[derive(Copy, Clone, Debug)]
+struct AtlasEntry {
+    key: GlyphKey,
+    slot: GlyphSlot,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
 /// 单一格式的图集：`max_layers` 页，每页 `page_size²` 纹素。
 #[derive(Debug)]
 pub struct Atlas {
     config: AtlasConfig,
     pages: Vec<Page>,
-    slots: FxHashMap<GlyphKey, GlyphSlot>,
+    /// 键到 [`Self::entries`] 槽位索引的映射，配合侵入式双向链表实现 `O(1)` 命中与 `O(1)` LRU 淘汰。
+    slots: FxHashMap<GlyphKey, usize>,
+    entries: Vec<Option<AtlasEntry>>,
+    free_entries: Vec<usize>,
+    head: Option<usize>,
+    tail: Option<usize>,
     free: Vec<FreeRect>,
     clock: u64,
     evictions: u64,
@@ -213,6 +226,10 @@ impl Atlas {
             config,
             pages: Vec::new(),
             slots: FxHashMap::default(),
+            entries: Vec::new(),
+            free_entries: Vec::new(),
+            head: None,
+            tail: None,
             free: Vec::new(),
             clock: 0,
             evictions: 0,
@@ -250,9 +267,10 @@ impl Atlas {
     #[must_use]
     pub fn layer_slots(&self, layer: u32) -> Vec<(GlyphKey, GlyphSlot)> {
         let mut entries: Vec<(GlyphKey, GlyphSlot)> = self
-            .slots
+            .entries
             .iter()
-            .filter_map(|(&key, &slot)| (slot.layer == layer).then_some((key, slot)))
+            .flatten()
+            .filter_map(|entry| (entry.slot.layer == layer).then_some((entry.key, entry.slot)))
             .collect();
         entries.sort_unstable_by_key(|(_, slot)| (slot.y, slot.x));
         entries
@@ -277,12 +295,124 @@ impl Atlas {
             * u64::from(self.bytes_per_texel)
     }
 
-    /// 查找已存在的槽位并刷新其帧代际。
+    fn unlink(&mut self, idx: usize) {
+        let (prev, next) = match self.entries.get(idx).and_then(Option::as_ref) {
+            Some(entry) => (entry.prev, entry.next),
+            None => return,
+        };
+        if let Some(prev_idx) = prev {
+            if let Some(Some(prev_entry)) = self.entries.get_mut(prev_idx) {
+                prev_entry.next = next;
+            }
+        } else {
+            self.head = next;
+        }
+        if let Some(next_idx) = next {
+            if let Some(Some(next_entry)) = self.entries.get_mut(next_idx) {
+                next_entry.prev = prev;
+            }
+        } else {
+            self.tail = prev;
+        }
+        if let Some(Some(entry)) = self.entries.get_mut(idx) {
+            entry.prev = None;
+            entry.next = None;
+        }
+    }
+
+    fn push_head(&mut self, idx: usize) {
+        let old_head = self.head;
+        if let Some(Some(entry)) = self.entries.get_mut(idx) {
+            entry.prev = None;
+            entry.next = old_head;
+        } else {
+            return;
+        }
+        if let Some(head_idx) = old_head {
+            if let Some(Some(head_entry)) = self.entries.get_mut(head_idx) {
+                head_entry.prev = Some(idx);
+            }
+        } else {
+            self.tail = Some(idx);
+        }
+        self.head = Some(idx);
+    }
+
+    fn push_tail(&mut self, idx: usize) {
+        let old_tail = self.tail;
+        if let Some(Some(entry)) = self.entries.get_mut(idx) {
+            entry.prev = old_tail;
+            entry.next = None;
+        } else {
+            return;
+        }
+        if let Some(tail_idx) = old_tail {
+            if let Some(Some(tail_entry)) = self.entries.get_mut(tail_idx) {
+                tail_entry.next = Some(idx);
+            }
+        } else {
+            self.head = Some(idx);
+        }
+        self.tail = Some(idx);
+    }
+
+    fn move_to_head(&mut self, idx: usize) {
+        if self.head == Some(idx) {
+            return;
+        }
+        self.unlink(idx);
+        self.push_head(idx);
+    }
+
+    fn alloc_entry(&mut self, key: GlyphKey, slot: GlyphSlot) -> usize {
+        let entry = AtlasEntry {
+            key,
+            slot,
+            prev: None,
+            next: None,
+        };
+        if let Some(reused) = self.free_entries.pop() {
+            if let Some(cell) = self.entries.get_mut(reused) {
+                *cell = Some(entry);
+                return reused;
+            }
+        }
+        let idx = self.entries.len();
+        self.entries.push(Some(entry));
+        idx
+    }
+
+    fn insert_slot(&mut self, key: GlyphKey, slot: GlyphSlot) {
+        let idx = self.alloc_entry(key, slot);
+        self.push_head(idx);
+        self.slots.insert(key, idx);
+    }
+
+    fn insert_slot_tail(&mut self, key: GlyphKey, slot: GlyphSlot) {
+        let idx = self.alloc_entry(key, slot);
+        self.push_tail(idx);
+        self.slots.insert(key, idx);
+    }
+
+    fn remove_entry(&mut self, idx: usize) -> Option<(GlyphKey, GlyphSlot)> {
+        self.unlink(idx);
+        let entry = self.entries.get_mut(idx).and_then(Option::take)?;
+        self.slots.remove(&entry.key);
+        self.free_entries.push(idx);
+        Some((entry.key, entry.slot))
+    }
+
+    /// 查找已存在的槽位并刷新其帧代际与 LRU 热度位置。
     pub fn touch(&mut self, key: &GlyphKey) -> Option<GlyphSlot> {
+        let idx = *self.slots.get(key)?;
         let clock = self.clock;
-        let slot = self.slots.get_mut(key)?;
-        slot.last_used = clock;
-        Some(*slot)
+        let slot = {
+            let entry = self.entries.get_mut(idx)?.as_mut()?;
+            entry.slot.last_used = clock;
+            entry.slot
+        };
+        self.move_to_head(idx);
+        Some(slot)
     }
 
     /// 为 `key` 预留 `w × h` 空间，空间不足时淘汰最冷槽位。
@@ -305,12 +435,15 @@ impl Atlas {
             return Some(existing);
         }
         let pad = self.config.padding;
-        let need_w = w + pad;
-        let need_h = h + pad;
+        let need_w = w.saturating_add(pad);
+        let need_h = h.saturating_add(pad);
+        if need_w > self.config.page_size || need_h > self.config.page_size {
+            return None;
+        }
 
         // 首先尝试在不淘汰任何条目的情况下分配。
         if let Some(slot) = self.try_place(need_w, need_h, w, h) {
-            self.slots.insert(key, slot);
+            self.insert_slot(key, slot);
             return Some(slot);
         }
 
@@ -318,11 +451,8 @@ impl Atlas {
         // 更宽时，单次淘汰并不够——48 px 的字形无法塞进句号的 8 px 矩形中——
         // 若此时直接放弃，会导致该字形从本帧中悄然丢失。
         //
-        //
-        //
         // 批量淘汰具有事务性：仅当放置成功后才向调用方报告淘汰列表，
         // 若分配最终失败，则将所有槽位（及所有空闲矩形）原样回滚。
-        //
         const MAX_EVICTIONS_PER_ALLOCATION: usize = 16;
         let free_before = self.free.clone();
         let mut batch: Vec<(GlyphKey, GlyphSlot)> = Vec::new();
@@ -336,26 +466,23 @@ impl Atlas {
             match self.evict_coldest() {
                 Some(entry) => {
                     batch.push(entry);
-                    // 相邻空洞只有合并后才有用：16 个独立的 8 px 矩形依然放不下 48 px 字形。
-                    //
-                    self.coalesce_free_rects();
+                    // 相邻空洞只有合并后才有用：增量合并刚刚归还的矩形，避免全表重启扫描。
+                    let last = self.free.len().saturating_sub(1);
+                    self.coalesce_free_rect_at(last);
                 }
                 None => break None,
             }
         };
         if let Some(slot) = placement {
-            self.slots.insert(key, slot);
+            self.insert_slot(key, slot);
             evicted.extend(batch.into_iter().map(|(key, _)| key));
             return Some(slot);
         }
         // 最后手段：清空最冷的一整页。请求已确认能放入单页，
         // 因此空白页必定能够接纳它。
-        if need_w <= self.config.page_size
-            && need_h <= self.config.page_size
-            && self.reset_coldest_page(&mut batch)
-        {
+        if self.reset_coldest_page(&mut batch) {
             if let Some(slot) = self.try_place(need_w, need_h, w, h) {
-                self.slots.insert(key, slot);
+                self.insert_slot(key, slot);
                 evicted.extend(batch.into_iter().map(|(key, _)| key));
                 return Some(slot);
             }
@@ -367,55 +494,66 @@ impl Atlas {
         }
         let evicted_count = batch.len() as u64;
         self.free = free_before;
-        for (key, slot) in batch {
-            self.slots.insert(key, slot);
+        for (key, slot) in batch.into_iter().rev() {
+            self.insert_slot_tail(key, slot);
         }
         self.evictions = self.evictions.saturating_sub(evicted_count);
         None
     }
 
-    /// 合并共享同一条边的空闲矩形。
+    /// 围绕 `idx` 处的空闲矩形执行增量邻边合并。
     ///
-    /// 淘汰会按字形逐个归还矩形，释放一连串相邻字形后往往会留下一排大字形
-    /// 无法使用的小空洞。将它们合并（水平方向同行等高，垂直方向同列等宽）
-    /// 可将这些碎片重新整理为可用空间。
-    ///
-    fn coalesce_free_rects(&mut self) {
-        let mut merged = true;
-        while merged {
-            merged = false;
-            'restart: for i in 0..self.free.len() {
-                for j in (i + 1)..self.free.len() {
-                    let a = self.free[i];
-                    let b = self.free[j];
-                    if a.layer != b.layer {
-                        continue;
-                    }
-                    if a.y == b.y && a.h == b.h && (a.x + a.w == b.x || b.x + b.w == a.x) {
-                        self.free[i] = FreeRect {
+    /// 淘汰会按字形逐个归还矩形，仅新归还或刚合并出的矩形可能与现有空洞共边，
+    /// 因此只需以该活动矩形为中心循环配对，将复杂度从全表重启的 `O(F³)` 降至 `O(F)`。
+    fn coalesce_free_rect_at(&mut self, mut idx: usize) {
+        if idx >= self.free.len() {
+            return;
+        }
+        loop {
+            let a = self.free[idx];
+            let mut merged_with = None;
+            for (j, &b) in self.free.iter().enumerate() {
+                if j == idx {
+                    continue;
+                }
+                if a.layer != b.layer {
+                    continue;
+                }
+                if a.y == b.y && a.h == b.h && (a.x + a.w == b.x || b.x + b.w == a.x) {
+                    merged_with = Some((
+                        j,
+                        FreeRect {
                             layer: a.layer,
                             x: a.x.min(b.x),
                             y: a.y,
                             w: a.w + b.w,
                             h: a.h,
-                        };
-                        self.free.swap_remove(j);
-                        merged = true;
-                        break 'restart;
-                    }
-                    if a.x == b.x && a.w == b.w && (a.y + a.h == b.y || b.y + b.h == a.y) {
-                        self.free[i] = FreeRect {
+                        },
+                    ));
+                    break;
+                }
+                if a.x == b.x && a.w == b.w && (a.y + a.h == b.y || b.y + b.h == a.y) {
+                    merged_with = Some((
+                        j,
+                        FreeRect {
                             layer: a.layer,
                             x: a.x,
                             y: a.y.min(b.y),
                             w: a.w,
                             h: a.h + b.h,
-                        };
-                        self.free.swap_remove(j);
-                        merged = true;
-                        break 'restart;
-                    }
+                        },
+                    ));
+                    break;
                 }
+            }
+            let Some((j, combined)) = merged_with else {
+                break;
+            };
+            self.free[idx] = combined;
+            let last = self.free.len() - 1;
+            self.free.swap_remove(j);
+            if idx == last {
+                idx = j;
             }
         }
     }
@@ -426,18 +564,21 @@ impl Atlas {
     /// 若没有可重置的页则返回 `false`。
     ///
     fn reset_coldest_page(&mut self, batch: &mut Vec<(GlyphKey, GlyphSlot)>) -> bool {
+        let mut layer_oldest = vec![None::<u64>; self.pages.len()];
+        for entry in self.entries.iter().flatten() {
+            let layer = entry.slot.layer as usize;
+            if let Some(oldest) = layer_oldest.get_mut(layer) {
+                if oldest.is_none_or(|stamp| entry.slot.last_used < stamp) {
+                    *oldest = Some(entry.slot.last_used);
+                }
+            }
+        }
         let mut best: Option<(u64, usize)> = None;
         for (index, page) in self.pages.iter().enumerate() {
             if page.shelves.is_empty() {
                 continue;
             }
-            let Some(oldest) = self
-                .slots
-                .values()
-                .filter(|slot| slot.layer as usize == index)
-                .map(|slot| slot.last_used)
-                .min()
-            else {
+            let Some(oldest) = layer_oldest[index] else {
                 continue;
             };
             if best.is_none_or(|(stamp, _)| oldest < stamp) {
@@ -447,16 +588,15 @@ impl Atlas {
         let Some((_, layer)) = best else {
             return false;
         };
-        let keys: Vec<GlyphKey> = self
-            .slots
-            .iter()
-            .filter(|(_, slot)| slot.layer as usize == layer)
-            .map(|(key, _)| *key)
-            .collect();
-        for key in keys {
-            if let Some(slot) = self.slots.remove(&key) {
-                batch.push((key, slot));
-                self.evictions += 1;
+        for idx in 0..self.entries.len() {
+            if self.entries[idx]
+                .as_ref()
+                .is_some_and(|entry| entry.slot.layer as usize == layer)
+            {
+                if let Some((key, slot)) = self.remove_entry(idx) {
+                    batch.push((key, slot));
+                    self.evictions += 1;
+                }
             }
         }
         self.pages[layer].shelves.clear();
@@ -584,11 +724,8 @@ impl Atlas {
     ///
     ///
     fn evict_coldest(&mut self) -> Option<(GlyphKey, GlyphSlot)> {
-        let (&key, &slot) = self
-            .slots
-            .iter()
-            .min_by_key(|(_, s)| (s.last_used, s.layer, s.x, s.y))?;
-        self.slots.remove(&key);
+        let idx = self.tail?;
+        let (key, slot) = self.remove_entry(idx)?;
         let pad = self.config.padding;
         self.free.push(FreeRect {
             layer: slot.layer,
@@ -603,7 +740,8 @@ impl Atlas {
 
     /// 丢弃指定字形（例如字体已被卸载）。
     pub fn remove(&mut self, key: &GlyphKey) -> Option<GlyphSlot> {
-        let slot = self.slots.remove(key)?;
+        let idx = *self.slots.get(key)?;
+        let (_, slot) = self.remove_entry(idx)?;
         let pad = self.config.padding;
         self.free.push(FreeRect {
             layer: slot.layer,
@@ -612,6 +750,8 @@ impl Atlas {
             w: slot.w + pad,
             h: slot.h + pad,
         });
+        let last = self.free.len().saturating_sub(1);
+        self.coalesce_free_rect_at(last);
         Some(slot)
     }
 
@@ -621,7 +761,12 @@ impl Atlas {
         if self.pages.is_empty() {
             return 0.0;
         }
-        let used: u64 = self.slots.values().map(|s| u64::from(s.w * s.h)).sum();
+        let used: u64 = self
+            .entries
+            .iter()
+            .flatten()
+            .map(|e| u64::from(e.slot.w * e.slot.h))
+            .sum();
         let total = self.pages.len() as u64
             * u64::from(self.config.page_size)
             * u64::from(self.config.page_size);
@@ -634,6 +779,12 @@ impl Atlas {
         self.pages.shrink_to_fit();
         self.slots.clear();
         self.slots.shrink_to_fit();
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+        self.free_entries.clear();
+        self.free_entries.shrink_to_fit();
+        self.head = None;
+        self.tail = None;
         self.free.clear();
         self.free.shrink_to_fit();
         self.evictions = 0;
@@ -1315,5 +1466,47 @@ mod tests {
         assert_eq!(atlas.slots.capacity(), 0);
         assert_eq!(atlas.free.len(), 0);
         assert_eq!(atlas.free.capacity(), 0);
+    }
+
+    #[test]
+    fn incremental_coalesce_merges_adjacent_evicted_rects_in_both_axes() {
+        let mut evicted = Vec::new();
+        let mut atlas = Atlas::new(
+            AtlasConfig {
+                page_size: 32,
+                max_layers: 1,
+                padding: 0,
+            },
+            1,
+        );
+        atlas.begin_frame(1);
+        let keys: Vec<GlyphKey> = (0..4u16)
+            .map(|i| GlyphKey::new(i, 16.0, 0, false, 1))
+            .collect();
+        for &key in &keys {
+            assert!(atlas.allocate(key, 16, 16, &mut evicted).is_some());
+        }
+        // 移除前两个水平相邻的 16x16 槽位，应合并为一个 32x16 空洞。
+        assert!(atlas.remove(&keys[0]).is_some());
+        assert!(atlas.remove(&keys[1]).is_some());
+        let wide = GlyphKey::new(100, 16.0, 0, false, 1);
+        let slot = atlas
+            .allocate(wide, 32, 16, &mut evicted)
+            .expect("merged horizontal hole must fit a 32x16 glyph");
+        assert_eq!((slot.w, slot.h), (32, 16));
+        assert!(evicted.is_empty());
+
+        // 移除剩余两个 16x16 槽位以及上方 32x16 槽位，应垂直合并为整页 32x32。
+        assert!(atlas.remove(&keys[2]).is_some());
+        assert!(atlas.remove(&keys[3]).is_some());
+        assert!(atlas.remove(&wide).is_some());
+        let full = GlyphKey::new(101, 32.0, 0, false, 1);
+        let full_slot = atlas
+            .allocate(full, 32, 32, &mut evicted)
+            .expect("merged vertical hole must fit a 32x32 glyph");
+        assert_eq!(
+            (full_slot.x, full_slot.y, full_slot.w, full_slot.h),
+            (0, 0, 32, 32)
+        );
     }
 }
