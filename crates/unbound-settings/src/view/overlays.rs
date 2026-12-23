@@ -85,25 +85,24 @@ use super::keys::{
     SETTINGS_LEAVE_GUARD_DISCARD_KEY, SETTINGS_LEAVE_GUARD_MODAL_KEY,
     SETTINGS_LEAVE_GUARD_SAVE_KEY, SETTINGS_LEAVE_GUARD_STAY_KEY, SETTINGS_MCP_ADMIN_CANCEL_KEY,
     SETTINGS_MCP_ADMIN_DIALOG_KEY, SETTINGS_MCP_ADMIN_OK_KEY, SETTINGS_MCP_REMOTE_CANCEL_KEY,
-    SETTINGS_MCP_REMOTE_DIALOG_KEY, SETTINGS_MCP_REMOTE_OK_KEY,
-    SETTINGS_MCP_UI_CONTROL_CANCEL_KEY, SETTINGS_MCP_UI_CONTROL_DIALOG_KEY,
-    SETTINGS_MCP_UI_CONTROL_OK_KEY, SETTINGS_PROMPT_CLEAR_CONFIRM_CANCEL_KEY,
-    SETTINGS_PROMPT_CLEAR_CONFIRM_DIALOG_KEY, SETTINGS_PROMPT_CLEAR_CONFIRM_OK_KEY,
-    SETTINGS_RESET_ALL_CANCEL_KEY, SETTINGS_RESET_ALL_DIALOG_KEY, SETTINGS_RESET_ALL_OK_KEY,
-    SETTINGS_RESET_CONFIRM_CANCEL_KEY, SETTINGS_RESET_CONFIRM_DIALOG_KEY,
-    SETTINGS_RESET_CONFIRM_OK_KEY, SETTINGS_RESET_TARGETS_ACK_CHECKBOX_KEY,
-    SETTINGS_RESET_TARGETS_CANCEL_KEY, SETTINGS_RESET_TARGETS_DIALOG_KEY,
-    SETTINGS_RESET_TARGETS_OK_KEY, SETTINGS_SHORTCUTS_CONFLICT_CANCEL_KEY,
-    SETTINGS_SHORTCUTS_CONFLICT_DIALOG_KEY, SETTINGS_SHORTCUTS_CONFLICT_OK_KEY,
-    SETTINGS_SHORTCUTS_IMPORT_CANCEL_KEY, SETTINGS_SHORTCUTS_IMPORT_CONFIRM_KEY,
-    SETTINGS_SHORTCUTS_IMPORT_JSON_INPUT_KEY, SETTINGS_SHORTCUTS_IMPORT_MODAL_KEY,
-    SETTINGS_SHORTCUTS_RESET_CANCEL_KEY, SETTINGS_SHORTCUTS_RESET_DIALOG_KEY,
-    SETTINGS_SHORTCUTS_RESET_OK_KEY, SETTINGS_STORAGE_MIGRATION_CANCEL_KEY,
-    SETTINGS_STORAGE_MIGRATION_DIALOG_KEY, SETTINGS_STORAGE_MIGRATION_OK_KEY,
-    SETTINGS_STORAGE_MIGRATION_STRATEGY_RADIO_KEY, SETTINGS_UNKNOWN_FIELDS_ACK_KEY,
-    SETTINGS_UNKNOWN_FIELDS_DIALOG_KEY, SETTINGS_UNKNOWN_FIELDS_DISMISS_KEY,
-    SETTINGS_UPDATE_CANCEL_CONFIRM_KEY, SETTINGS_UPDATE_CANCEL_DIALOG_KEY,
-    SETTINGS_UPDATE_CANCEL_KEEP_KEY,
+    SETTINGS_MCP_REMOTE_DIALOG_KEY, SETTINGS_MCP_REMOTE_OK_KEY, SETTINGS_MCP_UI_CONTROL_CANCEL_KEY,
+    SETTINGS_MCP_UI_CONTROL_DIALOG_KEY, SETTINGS_MCP_UI_CONTROL_OK_KEY,
+    SETTINGS_PROMPT_CLEAR_CONFIRM_CANCEL_KEY, SETTINGS_PROMPT_CLEAR_CONFIRM_DIALOG_KEY,
+    SETTINGS_PROMPT_CLEAR_CONFIRM_OK_KEY, SETTINGS_RESET_ALL_CANCEL_KEY,
+    SETTINGS_RESET_ALL_DIALOG_KEY, SETTINGS_RESET_ALL_OK_KEY, SETTINGS_RESET_CONFIRM_CANCEL_KEY,
+    SETTINGS_RESET_CONFIRM_DIALOG_KEY, SETTINGS_RESET_CONFIRM_OK_KEY,
+    SETTINGS_RESET_TARGETS_ACK_CHECKBOX_KEY, SETTINGS_RESET_TARGETS_CANCEL_KEY,
+    SETTINGS_RESET_TARGETS_DIALOG_KEY, SETTINGS_RESET_TARGETS_OK_KEY,
+    SETTINGS_SHORTCUTS_CONFLICT_CANCEL_KEY, SETTINGS_SHORTCUTS_CONFLICT_DIALOG_KEY,
+    SETTINGS_SHORTCUTS_CONFLICT_OK_KEY, SETTINGS_SHORTCUTS_IMPORT_CANCEL_KEY,
+    SETTINGS_SHORTCUTS_IMPORT_CONFIRM_KEY, SETTINGS_SHORTCUTS_IMPORT_JSON_INPUT_KEY,
+    SETTINGS_SHORTCUTS_IMPORT_MODAL_KEY, SETTINGS_SHORTCUTS_RESET_CANCEL_KEY,
+    SETTINGS_SHORTCUTS_RESET_DIALOG_KEY, SETTINGS_SHORTCUTS_RESET_OK_KEY,
+    SETTINGS_STORAGE_MIGRATION_CANCEL_KEY, SETTINGS_STORAGE_MIGRATION_DIALOG_KEY,
+    SETTINGS_STORAGE_MIGRATION_OK_KEY, SETTINGS_STORAGE_MIGRATION_STRATEGY_RADIO_KEY,
+    SETTINGS_UNKNOWN_FIELDS_ACK_KEY, SETTINGS_UNKNOWN_FIELDS_DIALOG_KEY,
+    SETTINGS_UNKNOWN_FIELDS_DISMISS_KEY, SETTINGS_UPDATE_CANCEL_CONFIRM_KEY,
+    SETTINGS_UPDATE_CANCEL_DIALOG_KEY, SETTINGS_UPDATE_CANCEL_KEEP_KEY,
 };
 use crate::bridges::StorageMigrationStrategy;
 use crate::event::{SettingsEvent, SettingsViewState};
@@ -457,7 +456,10 @@ impl UiWidget for RadioButtonsWidget {
     type State = ();
 
     const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
-        unbound_widgets::ergonomics::FocusContract::Composite;
+        unbound_widgets::ergonomics::FocusContract::RovingGroup {
+            orientation: unbound_input::RovingOrientation::Vertical,
+            activation: unbound_input::RovingActivation::FollowFocus,
+        };
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let header_h = if self.header.is_empty() { 0.0 } else { 22.0 };
@@ -479,7 +481,12 @@ impl UiWidget for RadioButtonsWidget {
         emit_radio_buttons_with_shaper(node, &desc, control, |text, origin, size| {
             text_ctx.shape_line(
                 text,
-                Rect::new(origin.x, origin.y, rect.width().max(240.0), (size * 1.4).max(16.0)),
+                Rect::new(
+                    origin.x,
+                    origin.y,
+                    rect.width().max(240.0),
+                    (size * 1.4).max(16.0),
+                ),
                 size,
                 400,
                 AlignX::Left,
@@ -717,7 +724,10 @@ pub fn render_overlays(
     // G2 BG-16：脏草稿离开守卫三钮弹窗（StandardModal：留在当前页 / 放弃并离开 / 保存并离开）。
     if view_state.is_leave_guard_open() {
         view.unscoped(|ui| {
-            ui.bind_action(SETTINGS_LEAVE_GUARD_STAY_KEY, SettingsEvent::NavigationGuardStay);
+            ui.bind_action(
+                SETTINGS_LEAVE_GUARD_STAY_KEY,
+                SettingsEvent::NavigationGuardStay,
+            );
             ui.bind_action(
                 SETTINGS_LEAVE_GUARD_DISCARD_KEY,
                 SettingsEvent::NavigationGuardDiscardAndLeave,
@@ -732,7 +742,10 @@ pub fn render_overlays(
                 .escape_dismissible(true)
                 .scrim_dismissible(false)
                 .actions([
-                    ModalAction::secondary(SETTINGS_LEAVE_GUARD_STAY_KEY, strings.dialog_btn_cancel),
+                    ModalAction::secondary(
+                        SETTINGS_LEAVE_GUARD_STAY_KEY,
+                        strings.dialog_btn_cancel,
+                    ),
                     ModalAction::secondary(
                         SETTINGS_LEAVE_GUARD_DISCARD_KEY,
                         strings.network_btn_discard,
@@ -744,7 +757,9 @@ pub fn render_overlays(
                 body.text_muted_wrap(
                     SETTINGS_LEAVE_GUARD_MODAL_KEY ^ 0x1001,
                     strings.network_unsaved_banner,
-                    unbound_theme::typography::font_size::BODY,
+                    unbound_app::prelude::TextStyle::sized(
+                        unbound_theme::typography::font_size::BODY,
+                    ),
                 );
             });
         });
@@ -767,7 +782,10 @@ pub fn render_overlays(
             .show_severity_badge(false)
             .initial_focus(AlertFocus::Cancel)
             .cancel_action(SETTINGS_UPDATE_CANCEL_KEEP_KEY, strings.dialog_btn_cancel)
-            .confirm_action(SETTINGS_UPDATE_CANCEL_CONFIRM_KEY, strings.updates_btn_cancel);
+            .confirm_action(
+                SETTINGS_UPDATE_CANCEL_CONFIRM_KEY,
+                strings.updates_btn_cancel,
+            );
             ui.alert_dialog(dialog);
         });
         return;
@@ -854,20 +872,21 @@ pub fn render_overlays(
                 SETTINGS_SHORTCUTS_IMPORT_CONFIRM_KEY,
                 SettingsEvent::ShortcutsImportJsonRequested(json_payload),
             );
-            let modal = StandardModal::new(SETTINGS_SHORTCUTS_IMPORT_MODAL_KEY, ModalSizePreset::Md)
-                .title(strings.header_btn_import)
-                .close_key(SETTINGS_SHORTCUTS_IMPORT_CANCEL_KEY)
-                .escape_dismissible(true)
-                .actions([
-                    ModalAction::secondary(
-                        SETTINGS_SHORTCUTS_IMPORT_CANCEL_KEY,
-                        strings.dialog_btn_cancel,
-                    ),
-                    ModalAction::primary(
-                        SETTINGS_SHORTCUTS_IMPORT_CONFIRM_KEY,
-                        strings.header_btn_import,
-                    ),
-                ]);
+            let modal =
+                StandardModal::new(SETTINGS_SHORTCUTS_IMPORT_MODAL_KEY, ModalSizePreset::Md)
+                    .title(strings.header_btn_import)
+                    .close_key(SETTINGS_SHORTCUTS_IMPORT_CANCEL_KEY)
+                    .escape_dismissible(true)
+                    .actions([
+                        ModalAction::secondary(
+                            SETTINGS_SHORTCUTS_IMPORT_CANCEL_KEY,
+                            strings.dialog_btn_cancel,
+                        ),
+                        ModalAction::primary(
+                            SETTINGS_SHORTCUTS_IMPORT_CONFIRM_KEY,
+                            strings.header_btn_import,
+                        ),
+                    ]);
             ui.modal(modal, |body| {
                 body.unscoped(|inner| {
                     inner.text_input(
@@ -881,7 +900,9 @@ pub fn render_overlays(
                     body.text_muted_wrap(
                         SETTINGS_SHORTCUTS_IMPORT_MODAL_KEY ^ 0x1002,
                         err,
-                        unbound_theme::typography::font_size::CAPTION,
+                        unbound_app::prelude::TextStyle::sized(
+                            unbound_theme::typography::font_size::CAPTION,
+                        ),
                     );
                 }
             });
@@ -946,7 +967,9 @@ pub fn render_overlays(
                 body.text_muted_wrap(
                     SETTINGS_STORAGE_MIGRATION_DIALOG_KEY ^ 0x1001,
                     message,
-                    unbound_theme::typography::font_size::BODY,
+                    unbound_app::prelude::TextStyle::sized(
+                        unbound_theme::typography::font_size::BODY,
+                    ),
                 );
                 body.unscoped(|inner| {
                     inner.add(

@@ -5276,8 +5276,8 @@ fn emit_styles_tab(
                     (clear_w - 2.0).max(16.0),
                     (filter_rect.size.y - 2.0).max(16.0),
                 );
-                let clear_desc = ButtonDesc::new(clear_rect, "×")
-                    .with_variant(ButtonVariant::Subtle);
+                let clear_desc =
+                    ButtonDesc::new(clear_rect, "×").with_variant(ButtonVariant::Subtle);
                 emit_native_button(
                     out,
                     emitter,

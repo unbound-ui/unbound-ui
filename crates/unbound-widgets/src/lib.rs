@@ -1333,8 +1333,8 @@ pub use combobox::{
     emit_combobox_popup_with_placement, emit_combobox_trigger,
 };
 pub use command_palette::{
-    Command, CommandPaletteDesc, CommandPaletteState, CommandPaletteTokens, MatchKind,
-    emit_command_palette, emit_command_row, score_command,
+    COMMAND_INPUT, Command, CommandPaletteDesc, CommandPaletteState, CommandPaletteTokens,
+    MatchKind, emit_command_palette, emit_command_row, score_command,
 };
 pub use containers::{
     CARD_BORDER_WIDTH, CARD_ELEVATIONS, CARD_RADIUS, CardDesc, CardTokens, StackDesc, WRAP_FLAG,

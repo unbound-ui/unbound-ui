@@ -358,7 +358,7 @@ pub(super) fn render_storage_module(
                         SettingsEvent::StorageDataRootSwitchRequested {
                             mode: target_mode,
                             custom_path: path_for_select.clone(),
-                            existing_entries,
+                            existing_entries: u32::try_from(existing_entries).unwrap_or(u32::MAX),
                         }
                     });
                 });
@@ -393,7 +393,7 @@ pub(super) fn render_storage_module(
                         SettingsEvent::StorageDataRootSwitchRequested {
                             mode: DataRootMode::Custom,
                             custom_path: path_for_btn,
-                            existing_entries,
+                            existing_entries: u32::try_from(existing_entries).unwrap_or(u32::MAX),
                         },
                     );
                 });
@@ -432,10 +432,8 @@ mod tests {
             probe_existing_entries("/nonexistent/unbound-ui-probe-missing-dir"),
             0
         );
-        let dir = std::env::temp_dir().join(format!(
-            "unbound_storage_probe_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("unbound_storage_probe_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp dir");
         assert_eq!(probe_existing_entries(&dir.to_string_lossy()), 0);

@@ -240,10 +240,8 @@ pub fn render_drag_guard_settings_group(
                             {
                                 idx
                             } else {
-                                options.push(format!(
-                                    "{} ({cur} ms)",
-                                    strings.outline_preset_custom
-                                ));
+                                options
+                                    .push(format!("{} ({cur} ms)", strings.outline_preset_custom));
                                 options.len() - 1
                             };
                             let mut desc = SelectDesc::new(Rect::ZERO, options);
@@ -282,10 +280,8 @@ pub fn render_drag_guard_settings_group(
                             {
                                 idx
                             } else {
-                                options.push(format!(
-                                    "{} ({cur} ms)",
-                                    strings.outline_preset_custom
-                                ));
+                                options
+                                    .push(format!("{} ({cur} ms)", strings.outline_preset_custom));
                                 options.len() - 1
                             };
                             let mut desc = SelectDesc::new(Rect::ZERO, options);
@@ -326,10 +322,8 @@ pub fn render_drag_guard_settings_group(
                             ) {
                                 idx
                             } else {
-                                options.push(format!(
-                                    "{} ({cur} ms)",
-                                    strings.outline_preset_custom
-                                ));
+                                options
+                                    .push(format!("{} ({cur} ms)", strings.outline_preset_custom));
                                 options.len() - 1
                             };
                             let mut desc = SelectDesc::new(Rect::ZERO, options);
@@ -368,10 +362,8 @@ pub fn render_drag_guard_settings_group(
                             {
                                 idx
                             } else {
-                                options.push(format!(
-                                    "{} ({cur} ms)",
-                                    strings.outline_preset_custom
-                                ));
+                                options
+                                    .push(format!("{} ({cur} ms)", strings.outline_preset_custom));
                                 options.len() - 1
                             };
                             let mut desc = SelectDesc::new(Rect::ZERO, options);
@@ -710,8 +702,8 @@ pub(super) fn render_input_and_search_module(
                         });
                     } else {
                         for idx in 0..desc.options.len() {
-                            desc = desc
-                                .with_disabled_option_reason(idx, strings.input_shuangpin_desc);
+                            desc =
+                                desc.with_disabled_option_reason(idx, strings.input_shuangpin_desc);
                         }
                         ui.add(
                             k,
@@ -774,7 +766,10 @@ mod tests {
 
     #[test]
     fn exact_preset_helpers_detect_custom_values() {
-        assert_eq!(exact_f32_preset_index(&WHEEL_MULTIPLIER_PRESETS, 1.37), None);
+        assert_eq!(
+            exact_f32_preset_index(&WHEEL_MULTIPLIER_PRESETS, 1.37),
+            None
+        );
         assert_eq!(exact_u32_preset_index(&CLICK_COOLDOWN_PRESETS, 123), None);
         assert_eq!(
             exact_f64_preset_index(&DRAG_GUARD_START_DP_PRESETS, 7.5),

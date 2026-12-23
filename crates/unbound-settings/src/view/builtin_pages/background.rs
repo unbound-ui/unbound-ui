@@ -455,7 +455,7 @@ pub(super) fn render_background_module(
                             } else {
                                 current_bg.slideshow_folder.clone().unwrap_or_default()
                             };
-                        let picker_desc = PathPickerDesc::directory(effective_folder)
+                        let picker_desc = PathPickerDesc::directory(effective_folder.clone())
                             .with_placeholder(strings.background_no_album_folder_selected)
                             .with_browse_tooltip(strings.background_browse_folder)
                             .with_allow_empty(true);
@@ -1437,8 +1437,14 @@ mod tests {
             "/wallpapers/dark/cover.png".to_owned(),
             "/wallpapers/unique.jpg".to_owned(),
         ];
-        assert_eq!(format_recent_picture_label(&paths[0], &paths), "light/cover.png");
-        assert_eq!(format_recent_picture_label(&paths[1], &paths), "dark/cover.png");
+        assert_eq!(
+            format_recent_picture_label(&paths[0], &paths),
+            "light/cover.png"
+        );
+        assert_eq!(
+            format_recent_picture_label(&paths[1], &paths),
+            "dark/cover.png"
+        );
         assert_eq!(format_recent_picture_label(&paths[2], &paths), "unique.jpg");
     }
 

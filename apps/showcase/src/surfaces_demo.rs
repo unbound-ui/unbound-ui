@@ -219,7 +219,12 @@ mod tests {
     #[test]
     fn command_palette_two_stage_escape_and_disabled_demo_entry() {
         let mut state = SurfacesDemoState::new();
-        assert!(!state.command_palette_open_shortcuts_label().trim().is_empty());
+        assert!(
+            !state
+                .command_palette_open_shortcuts_label()
+                .trim()
+                .is_empty()
+        );
 
         state.command_palette.open(None);
         state.command_palette.set_query("clear completed");
@@ -240,7 +245,10 @@ mod tests {
         assert!(state.command_palette.is_open());
 
         let closed = state.handle_command_palette_key(&PlatformKey::Named("Escape".to_owned()));
-        assert!(matches!(closed, Some(CommandPaletteHostEvent::Closed { .. })));
+        assert!(matches!(
+            closed,
+            Some(CommandPaletteHostEvent::Closed { .. })
+        ));
         assert!(!state.command_palette.is_open());
     }
 }

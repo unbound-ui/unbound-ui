@@ -180,16 +180,14 @@ pub fn render_task_center_view_keyed(
                     bar.row_center(mix_key(key, 0x5443_0007), 6.0, |tabs| {
                         for tab in TaskCenterTab::ALL {
                             let is_selected = view_state.active_tab == tab;
-                            let mut tab_btn = ButtonDesc::new(
-                                Default::default(),
-                                tab_label(tab, strings),
-                            )
-                            .with_size(ButtonSize::Sm)
-                            .with_variant(if is_selected {
-                                ButtonVariant::Secondary
-                            } else {
-                                ButtonVariant::Subtle
-                            });
+                            let mut tab_btn =
+                                ButtonDesc::new(Default::default(), tab_label(tab, strings))
+                                    .with_size(ButtonSize::Sm)
+                                    .with_variant(if is_selected {
+                                        ButtonVariant::Secondary
+                                    } else {
+                                        ButtonVariant::Subtle
+                                    });
                             tab_btn.active_selected = is_selected;
                             tabs.button(TaskCenterActionDecoder::tab_key(tab), tab_btn);
                         }

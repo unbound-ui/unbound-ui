@@ -1259,10 +1259,10 @@ fn welcome_standard_and_wizard_views_pass_headless_layout_invariants() {
 fn t10_behavior_gaps_scroll_reset_collapse_persistence_and_wizard_guards() {
     use super::WELCOME_WIZARD_FINISH_KEY;
     use unbound_app::{
-        AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,
+        AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
         ViewBuilder,
     };
-    use unbound_input::{CommandId, Modifiers, TriggerPhase, builtin_commands};
+    use unbound_input::{CommandId, TriggerPhase, builtin_commands};
     use unbound_math::Vec2;
 
     // 1. Gap #6: StepChanged / set_step resets content_scroll.id to step-specific key.

@@ -1334,7 +1334,7 @@ pub const fn settings_bg_recent_picture_remove_key(idx: usize) -> u64 {
 /// 派生快捷键单条键位解绑按钮确定性节点键（G1 BG-03）。
 #[must_use]
 pub fn settings_shortcut_unbind_key(command_id: &str, binding_idx: usize) -> u64 {
-    let h = const_fnv1a_hash(command_id.trim(), 0x5C07_0001, binding_idx as u64);
+    let h = const_fnv1a_hash(command_id.trim(), 0x5C07_0001, binding_idx as u32);
     encode_action_key(KIND_SHORTCUT_UNBIND_ONE, (h ^ (h >> 32)) as u32)
 }
 

@@ -234,8 +234,7 @@ fn render_shortcuts_manager_in_page(
                     right.unscoped(|ui| {
                         ui.add(
                             mix_key(mod_key, 0x207),
-                            AlertDesc::new(Rect::ZERO, Severity::Error, import_err)
-                                .copyable(false),
+                            AlertDesc::new(Rect::ZERO, Severity::Error, import_err).copyable(false),
                         );
                     });
                 },

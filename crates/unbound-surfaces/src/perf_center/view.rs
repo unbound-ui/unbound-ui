@@ -1,15 +1,15 @@
 //! 性能诊断中心载体无关声明式视图渲染器与宿主扩展钩子（零磁盘 I/O）。
 
 use unbound_app::prelude::{
-    ActivationPolicy, ControlState, FocusContract, Rect, StylePatch, TextCtx, TextStyle, Token,
-    UiWidget, Vec2, WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
+    ControlState, Rect, TextCtx, TextStyle, Token, UiWidget, Vec2, WidgetInputEvent, WidgetOutput,
+    WidgetReduceCtx, WidgetReduceOutcome,
 };
-use unbound_app::{Role, ScopeId, ScrollViewConfig, ViewBuilder, mix_key};
+use unbound_app::{Role, ScopeId, ScrollViewConfig, StylePatch, ViewBuilder, mix_key};
 use unbound_i18n::Locale;
 use unbound_widgets::performance_monitor::telemetry_types::{MetricAvailability, TelemetryMode};
 use unbound_widgets::{
-    BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, DividerDesc, PerfSeverity,
-    ProgressDesc, SegmentedDesc, SwitchDesc,
+    BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, DividerDesc, FocusContract,
+    PerfSeverity, ProgressDesc, SegmentedDesc, SwitchDesc,
 };
 
 use crate::i18n::SurfaceStrings;
@@ -46,9 +46,7 @@ impl DisabledAwareButton {
 impl UiWidget for DisabledAwareButton {
     type State = <ButtonDesc as UiWidget>::State;
 
-    const FOCUS_CONTRACT: FocusContract = FocusContract::LeafAction {
-        activation: ActivationPolicy::Button,
-    };
+    const FOCUS_CONTRACT: FocusContract = ButtonDesc::FOCUS_CONTRACT;
 
     fn initial_state(&self) -> Self::State {
         self.inner.initial_state()
@@ -177,37 +175,40 @@ pub fn render_performance_center_view<H: PerformanceCenterHooks>(
     let strings = SurfaceStrings::for_locale(config.locale);
     let summary = compute_overview_summary(snapshot);
 
-    ui.landmark_scope(ScopeId::from_raw(mix_key(PERF_CENTER_ROOT_KEY, 0x5043_0001)), |ui| {
-        ui.declare_semantic(
-            PERF_CENTER_ROOT_KEY,
-            Role::Region,
-            strings.perf_center_landmark_label,
-        );
-        ui.col_stretch(PERF_CENTER_ROOT_KEY, 12.0, |ui| {
-            render_header_bar(ui, snapshot, state, config, &strings, summary.severity);
+    ui.landmark_scope(
+        ScopeId::from_raw(mix_key(PERF_CENTER_ROOT_KEY, 0x5043_0001)),
+        |ui| {
+            ui.declare_semantic(
+                PERF_CENTER_ROOT_KEY,
+                Role::Region,
+                strings.perf_center_landmark_label,
+            );
+            ui.col_stretch(PERF_CENTER_ROOT_KEY, 12.0, |ui| {
+                render_header_bar(ui, snapshot, state, config, &strings, summary.severity);
 
-            let scroll_cfg =
-                ScrollViewConfig::vertical().persistence(state.content_scroll_persistence.clone());
-            ui.scroll_view(PERF_CENTER_SCROLL_KEY, scroll_cfg, |ui| {
-                ui.col_stretch(mix_key(PERF_CENTER_SCROLL_KEY, 1), 12.0, |ui| {
-                    match state.selected_section {
-                        PerformanceCenterSection::Overview => {
-                            render_overview_section(ui, snapshot, &summary, &strings);
-                            hooks.render_overview_extra(ui, snapshot);
+                let scroll_cfg = ScrollViewConfig::vertical()
+                    .persistence(state.content_scroll_persistence.clone());
+                ui.scroll_view(PERF_CENTER_SCROLL_KEY, scroll_cfg, |ui| {
+                    ui.col_stretch(mix_key(PERF_CENTER_SCROLL_KEY, 1), 12.0, |ui| {
+                        match state.selected_section {
+                            PerformanceCenterSection::Overview => {
+                                render_overview_section(ui, snapshot, &summary, &strings);
+                                hooks.render_overview_extra(ui, snapshot);
+                            }
+                            PerformanceCenterSection::Details => {
+                                render_details_section(ui, snapshot, state, config, &strings);
+                                hooks.render_details_extra(ui, snapshot);
+                            }
+                            PerformanceCenterSection::Experiments => {
+                                render_experiments_section(ui, state, &strings);
+                                hooks.render_experiments_extra(ui);
+                            }
                         }
-                        PerformanceCenterSection::Details => {
-                            render_details_section(ui, snapshot, state, config, &strings);
-                            hooks.render_details_extra(ui, snapshot);
-                        }
-                        PerformanceCenterSection::Experiments => {
-                            render_experiments_section(ui, state, &strings);
-                            hooks.render_experiments_extra(ui);
-                        }
-                    }
+                    });
                 });
             });
-        });
-    });
+        },
+    );
 }
 
 fn render_header_bar(
@@ -272,8 +273,7 @@ fn render_header_bar(
                             Default::default(),
                             format!(
                                 "{} ({})",
-                                strings.perf_center_checkup_completed,
-                                state.checkup_request_count
+                                strings.perf_center_checkup_completed, state.checkup_request_count
                             ),
                         )
                         .variant(BadgeVariant::Success),
@@ -850,7 +850,10 @@ fn render_incidents_card(
     ui.panel_card(key, 14.0, 6.0, |ui| {
         ui.row_between(mix_key(key, 100), |ui| {
             let title = if hidden > 0 {
-                format!("{} ({limit} / {total}, +{hidden})", strings.perf_center_incidents_title)
+                format!(
+                    "{} ({limit} / {total}, +{hidden})",
+                    strings.perf_center_incidents_title
+                )
             } else if total > 0 {
                 format!("{} ({total})", strings.perf_center_incidents_title)
             } else {
@@ -861,13 +864,16 @@ fn render_incidents_card(
                 ui.row_center(mix_key(key, 101), 6.0, |ui| {
                     ui.button(
                         PERF_CENTER_INCIDENTS_FILTER_ALL_KEY,
-                        ButtonDesc::new(Default::default(), strings.perf_center_incidents_filter_all)
-                            .with_variant(if state.severe_incidents_only {
-                                ButtonVariant::Subtle
-                            } else {
-                                ButtonVariant::Secondary
-                            })
-                            .with_size(ButtonSize::Sm),
+                        ButtonDesc::new(
+                            Default::default(),
+                            strings.perf_center_incidents_filter_all,
+                        )
+                        .with_variant(if state.severe_incidents_only {
+                            ButtonVariant::Subtle
+                        } else {
+                            ButtonVariant::Secondary
+                        })
+                        .with_size(ButtonSize::Sm),
                     );
                     ui.button(
                         PERF_CENTER_INCIDENTS_FILTER_SEVERE_KEY,

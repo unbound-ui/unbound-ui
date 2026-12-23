@@ -446,10 +446,7 @@ fn unicode_search_and_filter_counts_and_reset_work() {
         &view_state,
     )
     .unwrap();
-    assert_eq!(
-        clear_search,
-        TaskCenterEvent::SetSearchQuery(String::new())
-    );
+    assert_eq!(clear_search, TaskCenterEvent::SetSearchQuery(String::new()));
     assert_eq!(apply_task_center_event(&mut view_state, clear_search), None);
     assert!(view_state.search_query.is_empty());
 

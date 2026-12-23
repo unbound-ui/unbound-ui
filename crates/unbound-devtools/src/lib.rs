@@ -4038,9 +4038,9 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
             parent_index: ((payload >> 12) & 0x0FFF) as usize,
             child_index: (payload & 0x0FFF) as usize,
         }),
-        KIND_FRAME_HISTORY_DELETE => {
-            Some(DevToolsHitTarget::FrameHistoryDeleteOption(payload as usize))
-        }
+        KIND_FRAME_HISTORY_DELETE => Some(DevToolsHitTarget::FrameHistoryDeleteOption(
+            payload as usize,
+        )),
         _ => None,
     }
 }
@@ -8442,14 +8442,15 @@ pub fn format_diagnostic_summary(detail: &DevToolsSelectedDetail) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        BoxModelMetrics, ConsoleLevel, DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_RIGHT_WIDTH,
-        DEVTOOLS_FRAME_SEARCH_FOCUS_ID, DEVTOOLS_KEY_BASE, DEVTOOLS_MIN_BOTTOM_HEIGHT,
-        DEVTOOLS_MIN_RIGHT_WIDTH, DevToolsAction, DevToolsContextAction, DevToolsDockSide,
-        DevToolsEventFilter, DevToolsHitTarget, DevToolsLayoutSnapshot, DevToolsNodeItem,
-        DevToolsPanel, DevToolsPerfStats, DevToolsPickMode, DevToolsSnapshot, DevToolsState,
-        DevToolsStrings, DevToolsTab, DevToolsTargetWindow, EventTraceEntry, FrameInspectorTab,
-        FrameNarrowDrawerTab, PerformanceSubView, PseudoStateKind, VramSelection,
-        decode_devtools_key, devtools_capture_pass_row_key, devtools_capture_primitive_jump_key,
+        BoxModelMetrics, ConsoleLevel, DEVTOOLS_DEFAULT_BOTTOM_HEIGHT,
+        DEVTOOLS_DEFAULT_RIGHT_WIDTH, DEVTOOLS_FRAME_SEARCH_FOCUS_ID, DEVTOOLS_KEY_BASE,
+        DEVTOOLS_MIN_BOTTOM_HEIGHT, DEVTOOLS_MIN_RIGHT_WIDTH, DevToolsAction,
+        DevToolsContextAction, DevToolsDockSide, DevToolsEventFilter, DevToolsHitTarget,
+        DevToolsLayoutSnapshot, DevToolsNodeItem, DevToolsPanel, DevToolsPerfStats,
+        DevToolsPickMode, DevToolsSnapshot, DevToolsState, DevToolsStrings, DevToolsTab,
+        DevToolsTargetWindow, EventTraceEntry, FrameInspectorTab, FrameNarrowDrawerTab,
+        PerformanceSubView, PseudoStateKind, VramSelection, decode_devtools_key,
+        devtools_capture_pass_row_key, devtools_capture_primitive_jump_key,
         devtools_capture_primitive_row_key, devtools_clear_overrides_key,
         devtools_close_button_key, devtools_copy_screenshot_key, devtools_copy_source_key,
         devtools_detail_scroll_key, devtools_dock_menu_key, devtools_dock_option_key,
@@ -9598,10 +9599,7 @@ mod tests {
             DevToolsAction::FrameTexSetHdrToneMap(unbound_gpu::HdrToneMapOp::AgX),
             vp,
         );
-        assert_eq!(
-            state.frame.texture.tone_map,
-            unbound_gpu::HdrToneMapOp::AgX
-        );
+        assert_eq!(state.frame.texture.tone_map, unbound_gpu::HdrToneMapOp::AgX);
         state.apply_action(DevToolsAction::FrameTexHdrReset, vp);
         assert_eq!(state.frame.texture.exposure_ev, 0.0);
         assert_eq!(state.frame.texture.gamma, 2.2);
@@ -9633,6 +9631,9 @@ mod tests {
         // 末项面板禁关保护
         state.open_panels = vec![DevToolsPanel::Elements];
         assert!(!state.close_panel(DevToolsPanel::Elements));
-        assert_eq!(state.normalized_open_panels(), vec![DevToolsPanel::Elements]);
+        assert_eq!(
+            state.normalized_open_panels(),
+            vec![DevToolsPanel::Elements]
+        );
     }
 }

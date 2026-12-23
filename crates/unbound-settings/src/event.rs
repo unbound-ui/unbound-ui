@@ -50,21 +50,21 @@ use super::state::{
     MirrorRuleView, NetworkProfileMode, NetworkSettingsState, PageBackgroundMode,
     UI_APPEARANCE_EXT_NAMESPACE, UI_BACKGROUND_EXT_NAMESPACE, UI_PROMPTS_EXT_NAMESPACE,
     UiAppearanceExtras, UiBackgroundExtras, UiPromptsExtras, UpdateChannel, UpdateSettingsState,
-    sanitize_frame_pacing_config, store_accent_mode, store_clamped_ui_scale, store_corner_settings,
+    sanitize_frame_pacing_config, store_accent_mode, store_clamped_ui_scale,
+    store_clear_recent_accent_colors, store_clear_recent_pictures, store_corner_settings,
     store_date_time_format_settings, store_devtools_policy, store_effective_backdrop_strength,
     store_effective_theme_kind, store_effective_window_backdrop, store_font_settings,
     store_frame_pacing_config, store_loading_feedback, store_motion_settings,
-    store_outline_focus_settings, store_set_accent_mode, store_set_backdrop_preference,
-    store_set_backdrop_strength, store_set_background_settings, store_set_corner_custom_n,
-    store_set_corner_preset, store_set_corner_radius_scale, store_set_date_time_format_settings,
-    store_set_devtools_policy, store_set_font_settings, store_set_frame_pacing_config,
-    store_set_loading_feedback, store_set_locale_tag, store_set_motion_settings,
-    store_set_outline_focus_settings, store_set_page_background_mode, store_set_surface_style,
-    store_set_tab_sizing, store_set_theme_preference, store_set_title_bar_accent,
-    store_set_ui_scale, store_set_update_settings, store_set_window_close_policy,
-    store_clear_recent_accent_colors, store_clear_recent_pictures, store_remove_recent_accent_color,
-    store_remove_recent_picture, store_restore_recent_accent_colors, store_restore_recent_pictures,
-    store_surface_style, store_tab_sizing, store_theme_preference,
+    store_outline_focus_settings, store_remove_recent_accent_color, store_remove_recent_picture,
+    store_restore_recent_accent_colors, store_restore_recent_pictures, store_set_accent_mode,
+    store_set_backdrop_preference, store_set_backdrop_strength, store_set_background_settings,
+    store_set_corner_custom_n, store_set_corner_preset, store_set_corner_radius_scale,
+    store_set_date_time_format_settings, store_set_devtools_policy, store_set_font_settings,
+    store_set_frame_pacing_config, store_set_loading_feedback, store_set_locale_tag,
+    store_set_motion_settings, store_set_outline_focus_settings, store_set_page_background_mode,
+    store_set_surface_style, store_set_tab_sizing, store_set_theme_preference,
+    store_set_title_bar_accent, store_set_ui_scale, store_set_update_settings,
+    store_set_window_close_policy, store_surface_style, store_tab_sizing, store_theme_preference,
 };
 
 /// 侧边导航栏滚动区的稳定持久化语义键（ADR-0062）。
@@ -2051,17 +2051,19 @@ pub fn apply_event(
                 b.shortcuts.active_preset = preset_owned;
             });
             let custom_map = store.builtin().shortcuts.custom_bindings.clone();
-            let suppressed_map = store.builtin().shortcuts.suppressed_default_bindings.clone();
+            let suppressed_map = store
+                .builtin()
+                .shortcuts
+                .suppressed_default_bindings
+                .clone();
             for entry in &mut view_state.shortcuts_runtime.entries {
                 let mut effective: Vec<String> = entry
                     .default_bindings
                     .iter()
                     .filter(|binding| {
-                        !suppressed_map
-                            .get(&entry.command_id)
-                            .is_some_and(|list| {
-                                list.iter().any(|s| s.eq_ignore_ascii_case(binding))
-                            })
+                        !suppressed_map.get(&entry.command_id).is_some_and(|list| {
+                            list.iter().any(|s| s.eq_ignore_ascii_case(binding))
+                        })
                     })
                     .cloned()
                     .collect();
@@ -2550,7 +2552,10 @@ pub fn apply_event(
             }
             let _ = store.update_builtin(BuiltinModuleId::PromptsAndBehavior, |b| {
                 for prompt_id in &ids {
-                    if let Some(action) = b.prompts_and_behavior.remembered_decisions.remove(prompt_id)
+                    if let Some(action) = b
+                        .prompts_and_behavior
+                        .remembered_decisions
+                        .remove(prompt_id)
                     {
                         snapshot.push((
                             prompt_id.clone(),

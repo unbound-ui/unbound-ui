@@ -105,7 +105,10 @@ impl PerformanceCenterActionDecoder {
     /// 生成基于稳定 `flag_id` 哈希的实验开关确定性动作键（BG-PC-06）。
     #[must_use]
     pub const fn experiment_flag_id_key(flag_id: &str) -> u64 {
-        encode_action_key(KIND_TOGGLE_EXPERIMENT_FLAG_ID, perf_flag_id_payload(flag_id))
+        encode_action_key(
+            KIND_TOGGLE_EXPERIMENT_FLAG_ID,
+            perf_flag_id_payload(flag_id),
+        )
     }
 
     /// 将命中的节点动作键解码为强类型 [`PerformanceCenterEvent`]。
@@ -130,9 +133,7 @@ impl PerformanceCenterActionDecoder {
             KIND_RESET_EXPERIMENT_FLAGS => Some(PerformanceCenterEvent::ResetExperimentFlags),
             KIND_TRIGGER_CHECKUP => Some(PerformanceCenterEvent::TriggerCheckup),
             KIND_CLEAR_INCIDENTS => Some(PerformanceCenterEvent::ClearIncidents),
-            KIND_TOGGLE_INCIDENTS_EXPANDED => {
-                Some(PerformanceCenterEvent::ToggleIncidentsExpanded)
-            }
+            KIND_TOGGLE_INCIDENTS_EXPANDED => Some(PerformanceCenterEvent::ToggleIncidentsExpanded),
             KIND_SET_INCIDENTS_FILTER => match payload {
                 0 => Some(PerformanceCenterEvent::SetSevereIncidentsOnly(false)),
                 1 => Some(PerformanceCenterEvent::SetSevereIncidentsOnly(true)),

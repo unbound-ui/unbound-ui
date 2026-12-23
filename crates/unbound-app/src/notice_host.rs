@@ -62,6 +62,7 @@ use crate::{AnimationDemand, Edges, PendingWidget, ViewBuilder, WidgetSpec, mix_
 use unbound_text::TextStyle;
 use unbound_world::NodeId;
 
+#[allow(dead_code)]
 mod app_strings {
     include!(concat!(env!("OUT_DIR"), "/i18n_generated.rs"));
 }
@@ -1563,9 +1564,9 @@ impl ViewBuilder<'_> {
                 for entry in snapshot {
                     let _ = manager.history_mut().push(entry);
                 }
-                output.events.push(NoticeHostEvent::HistoryClearUndone {
-                    restored_count,
-                });
+                output
+                    .events
+                    .push(NoticeHostEvent::HistoryClearUndone { restored_count });
             }
 
             let close_scoped = self.scoped_key(notice_host_history_close_key(key));

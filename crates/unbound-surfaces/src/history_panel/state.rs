@@ -507,13 +507,12 @@ impl HistoryPanelViewState {
     ) -> Option<HistoryNodeId> {
         let active_id = snapshot.active_id.as_ref()?;
         let row_idx = rows.iter().position(|r| &r.node_id == active_id)?;
-        let row_h = if self.virtual_config.row_height.is_finite()
-            && self.virtual_config.row_height > 0.0
-        {
-            self.virtual_config.row_height
-        } else {
-            DEFAULT_HISTORY_ROW_HEIGHT
-        };
+        let row_h =
+            if self.virtual_config.row_height.is_finite() && self.virtual_config.row_height > 0.0 {
+                self.virtual_config.row_height
+            } else {
+                DEFAULT_HISTORY_ROW_HEIGHT
+            };
         self.scroll_offset_y = (row_idx as f32) * row_h;
         self.selected_node_id = Some(active_id.clone());
         Some(active_id.clone())

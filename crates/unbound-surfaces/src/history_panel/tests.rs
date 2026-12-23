@@ -443,25 +443,31 @@ fn history_panel_search_filter_and_keyboard_selection() {
         &HistoryPanelEvent::SetSearchQuery("CHILD b".to_owned()),
         viewport
     ));
-    let filtered = state.filter_rows(&all_rows);
+    let filtered = state.filter_rows(all_rows.clone());
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered[0].node_id.as_str(), "group-1/b");
 
+    state.selected_node_id = None;
     assert_eq!(
-        move_history_selection(&all_rows, None, 1).as_ref().map(HistoryNodeId::as_str),
+        move_history_selection(&mut state, &all_rows, 1)
+            .as_ref()
+            .map(HistoryNodeId::as_str),
         Some("group-1")
     );
+    state.selected_node_id = Some(HistoryNodeId::new("group-1"));
     assert_eq!(
-        move_history_selection(&all_rows, Some(&HistoryNodeId::new("group-1")), 1)
+        move_history_selection(&mut state, &all_rows, 1)
             .as_ref()
             .map(HistoryNodeId::as_str),
         Some("group-1/a")
     );
+    state.selected_node_id = Some(HistoryNodeId::new("group-1"));
     assert_eq!(
-        move_history_selection(&all_rows, Some(&HistoryNodeId::new("group-1")), -1)
+        move_history_selection(&mut state, &all_rows, -1)
             .as_ref()
             .map(HistoryNodeId::as_str),
         Some("group-1")
     );
-    assert_eq!(move_history_selection(&[], None, 1), None);
+    state.selected_node_id = None;
+    assert_eq!(move_history_selection(&mut state, &[], 1), None);
 }

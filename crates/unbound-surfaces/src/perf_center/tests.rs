@@ -302,7 +302,10 @@ fn modified_flags_and_checkup_in_progress_and_incident_controls_work() {
             "exp.beta".to_owned()
         ))
     );
-    assert!(apply_performance_center_event(&mut state, &decoded_beta.unwrap()));
+    assert!(apply_performance_center_event(
+        &mut state,
+        &decoded_beta.unwrap()
+    ));
     assert!(state.has_modified_experiment_flags());
     assert_eq!(state.modified_experiment_flag_count(), 1);
 
@@ -321,7 +324,10 @@ fn modified_flags_and_checkup_in_progress_and_incident_controls_work() {
         toggle_ev,
         Some(PerformanceCenterEvent::ToggleIncidentsExpanded)
     );
-    assert!(apply_performance_center_event(&mut state, &toggle_ev.unwrap()));
+    assert!(apply_performance_center_event(
+        &mut state,
+        &toggle_ev.unwrap()
+    ));
     assert!(state.incidents_expanded);
 
     let severe_ev =
@@ -330,7 +336,10 @@ fn modified_flags_and_checkup_in_progress_and_incident_controls_work() {
         severe_ev,
         Some(PerformanceCenterEvent::SetSevereIncidentsOnly(true))
     );
-    assert!(apply_performance_center_event(&mut state, &severe_ev.unwrap()));
+    assert!(apply_performance_center_event(
+        &mut state,
+        &severe_ev.unwrap()
+    ));
     assert!(state.severe_incidents_only);
     assert!(!apply_performance_center_event(
         &mut state,

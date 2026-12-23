@@ -22,6 +22,7 @@ use unbound_theme::Token;
 
 use crate::i18n::global_locale;
 
+#[allow(dead_code)]
 mod app_strings {
     include!(concat!(env!("OUT_DIR"), "/i18n_generated.rs"));
 }

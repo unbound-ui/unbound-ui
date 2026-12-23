@@ -131,17 +131,14 @@ pub(super) fn render_display_module(
                     .iter()
                     .map(|&p| format!("{}%", (p * 100.0).round() as u32))
                     .collect();
-                let selected =
-                    if let Some(idx) = exact_f32_preset_index(&UI_SCALE_DROPDOWN_PRESETS, current_scale)
-                    {
-                        idx
-                    } else {
-                        options.push(format!(
-                            "{} ({scale_pct}%)",
-                            strings.outline_preset_custom
-                        ));
-                        options.len() - 1
-                    };
+                let selected = if let Some(idx) =
+                    exact_f32_preset_index(&UI_SCALE_DROPDOWN_PRESETS, current_scale)
+                {
+                    idx
+                } else {
+                    options.push(format!("{} ({scale_pct}%)", strings.outline_preset_custom));
+                    options.len() - 1
+                };
                 let mut desc = SelectDesc::new(Rect::ZERO, options);
                 desc.initial_selection = Some(selected);
                 right.unscoped(|ui| {
@@ -279,10 +276,8 @@ pub(super) fn render_display_module(
                             let base_font = store_font_settings(store);
                             right.unscoped(|u| {
                                 u.select_action(SETTINGS_SELECT_FONT_SCALE_KEY, desc, move |idx| {
-                                    let scale = FONT_SCALE_PRESETS
-                                        .get(idx)
-                                        .copied()
-                                        .unwrap_or(font_scale);
+                                    let scale =
+                                        FONT_SCALE_PRESETS.get(idx).copied().unwrap_or(font_scale);
                                     SettingsEvent::FontChanged(FontSettings {
                                         font_scale: scale,
                                         ..base_font.clone()
@@ -682,6 +677,9 @@ mod tests {
             None
         );
         assert_eq!(exact_unfocused_idle_index(Some(17)), None);
-        assert_eq!(exact_f32_preset_index(&UI_SCALE_DROPDOWN_PRESETS, 1.33), None);
+        assert_eq!(
+            exact_f32_preset_index(&UI_SCALE_DROPDOWN_PRESETS, 1.33),
+            None
+        );
     }
 }

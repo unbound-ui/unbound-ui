@@ -121,7 +121,7 @@ impl WelcomeViewState {
     /// 刷新主滚动容器键（按当前步骤派生确定性键）以促使运行时在换步后滚回顶部。
     pub fn reset_scroll_to_top(&mut self) {
         self.content_scroll.id =
-            const_fnv1a_hash(WELCOME_SCROLL_PERSIST_KEY, self.current_step as u64, 0);
+            const_fnv1a_hash(WELCOME_SCROLL_PERSIST_KEY, self.current_step as u32, 0);
     }
 
     /// 将模型中声明为默认展开的新增分组与向导步骤总数同步到视图状态，保留用户已主动折叠/展开的分组状态并裁剪已移除的分组标识。

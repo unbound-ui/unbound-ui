@@ -21,6 +21,7 @@ use unbound_workspace::{ColorGroupId, NodeId as WorkspaceNodeId, SlotId, TabSlot
 use crate::i18n::global_locale;
 use crate::workspace_delegate::{TabAddMenuContext, TabContextMenuContext, WorkspaceMenuAction};
 
+#[allow(dead_code)]
 mod app_strings {
     include!(concat!(env!("OUT_DIR"), "/i18n_generated.rs"));
 }
@@ -523,10 +524,8 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
             move_sub_items.push(MenuItem::separator());
             for (pane_ord, other_gid) in other_groups.into_iter().enumerate() {
                 move_sub_items.push(
-                    MenuItem::action(
-                        copy.fmt_shell_menu_pane_numbered(pane_ord + 1),
-                    )
-                    .with_id(format!("{PREFIX_TAB_MOVE_GROUP}{}", other_gid.raw())),
+                    MenuItem::action(copy.fmt_shell_menu_pane_numbered(pane_ord + 1))
+                        .with_id(format!("{PREFIX_TAB_MOVE_GROUP}{}", other_gid.raw())),
                 );
             }
         }

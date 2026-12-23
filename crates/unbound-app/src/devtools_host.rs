@@ -1998,7 +1998,10 @@ impl<A: Application> AppRuntime<A> {
                 let msg = unbound_devtools::DevToolsStrings::for_locale(dt.locale)
                     .console_cleared_undo
                     .to_owned();
-                dt.apply_action(unbound_devtools::DevToolsAction::FrameShowToast(msg), viewport);
+                dt.apply_action(
+                    unbound_devtools::DevToolsAction::FrameShowToast(msg),
+                    viewport,
+                );
             }
             unbound_devtools::DevToolsAction::CopyConsoleSelection => {
                 let entries = crate::console_capture::ConsoleLogStore::global().snapshot_entries();

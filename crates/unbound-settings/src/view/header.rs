@@ -669,16 +669,13 @@ fn render_full_page_search_results(
                                         "",
                                         |right, _| {
                                             right.unscoped(|ui| {
-                                                ui.button_action(
+                                                ui.button(
                                                     SETTINGS_SEARCH_CLEAR_KEY,
                                                     ButtonDesc::label(
                                                         strings.search_shortcut_clear,
                                                     )
                                                     .variant(ButtonVariant::Secondary)
                                                     .size(ButtonSize::Sm),
-                                                    SettingsEvent::SearchQueryChanged(
-                                                        String::new(),
-                                                    ),
                                                 );
                                             });
                                         },
@@ -1350,7 +1347,10 @@ fn render_settings_search_bar_with_strings(
                     .with_selected_index(selected_index);
 
                 let show_footer = config.show_search_shortcut_footer
-                    && store.builtin().input_and_search.show_dropdown_shortcut_footer;
+                    && store
+                        .builtin()
+                        .input_and_search
+                        .show_dropdown_shortcut_footer;
                 if show_footer {
                     dropdown_desc = dropdown_desc.with_footer(
                         InputDropdownFooter::new()

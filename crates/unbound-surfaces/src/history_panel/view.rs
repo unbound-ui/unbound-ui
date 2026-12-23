@@ -8,13 +8,15 @@
 //! - **零业务语义耦合**：仅消费域名无关的 [`HistoryTreeSnapshot`]。
 
 use unbound_app::prelude::{
-    ActivationPolicy, ControlState, Dim, Edges, FocusContract, RawNodeDesc, Rect, TextCtx,
-    UiWidget, Vec2, WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
+    ControlState, Dim, RawNodeDesc, Rect, TextCtx, UiWidget, Vec2, WidgetInputEvent, WidgetOutput,
+    WidgetReduceCtx, WidgetReduceOutcome,
 };
-use unbound_app::{Role, ScopeId, ScrollViewConfig, ViewBuilder, mix_key};
+use unbound_app::{Edges, Role, ScopeId, ScrollViewConfig, ViewBuilder, mix_key};
 use unbound_i18n::Locale;
 use unbound_icons::FluentIcon;
-use unbound_widgets::{BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant};
+use unbound_widgets::{
+    BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, FocusContract,
+};
 
 use crate::i18n::SurfaceStrings;
 
@@ -42,9 +44,7 @@ impl DisabledAwareButton {
 impl UiWidget for DisabledAwareButton {
     type State = <ButtonDesc as UiWidget>::State;
 
-    const FOCUS_CONTRACT: FocusContract = FocusContract::LeafAction {
-        activation: ActivationPolicy::Button,
-    };
+    const FOCUS_CONTRACT: FocusContract = ButtonDesc::FOCUS_CONTRACT;
 
     fn initial_state(&self) -> Self::State {
         self.inner.initial_state()
@@ -266,7 +266,10 @@ fn render_history_row(
     strings: &SurfaceStrings,
     is_selected: bool,
 ) {
-    let row_key = mix_key(base_key, super::event::history_node_id_payload(&item.node_id) as u64);
+    let row_key = mix_key(
+        base_key,
+        super::event::history_node_id_payload(&item.node_id) as u64,
+    );
     let indent_px = (item.depth as f32) * 16.0;
     let wrapper_desc = RawNodeDesc::container().padding(Edges::ltrb(indent_px, 0.0, 0.0, 0.0));
     let _ = view.container(row_key, wrapper_desc, |indent| {
@@ -294,14 +297,16 @@ fn render_history_row(
                 );
             }
 
-            let mut btn =
-                ButtonDesc::list_item(&item.label, item.is_active || is_selected)
-                    .with_size(ButtonSize::Sm);
+            let mut btn = ButtonDesc::list_item(&item.label, item.is_active || is_selected)
+                .with_size(ButtonSize::Sm);
             if item.is_branch {
                 btn = btn.with_shell_icon(FluentIcon::GitBranch);
             }
             // BG-HP-06：使用稳定 HistoryNodeId 哈希键而非 row_idx。
-            row.button(HistoryPanelActionDecoder::jump_to_node_key(&item.node_id), btn);
+            row.button(
+                HistoryPanelActionDecoder::jump_to_node_key(&item.node_id),
+                btn,
+            );
 
             // BG-HP-05：渲染节点 detail 次要说明文本。
             if let Some(detail) = &item.detail {
