@@ -756,74 +756,157 @@ impl<A: Application> AppRuntime<A> {
 
         let shortcut_col_w = effective_state.shortcut_column_width(Some(&mut text_ctx));
         let aligned_shortcut_col_w = (shortcut_col_w > 0.0).then_some(shortcut_col_w);
-        let visible = effective_state.visible_results(&desc);
-        for (vis_idx, cmd_idx) in visible.into_iter().enumerate() {
-            if let Some(cmd) = effective_state.commands.get(cmd_idx) {
-                let row_rect = desc.row_rect(vis_idx);
-                let row_lt_key = unbound_widgets::layout_transition::stable_layout_item_key_u64(
-                    "command_palette",
-                    cmd.id,
-                );
-                let mut row_pushed_tx = false;
-                let mut row_pushed_op = false;
-                let mut row_op_val = 1.0_f32;
-                if let Some(tr) = self
-                    .layout_transitions
-                    .item_transform(entry.key, row_lt_key)
-                {
-                    if !tr.is_spatial_identity() {
-                        let affine = tr.to_affine_around_rect(row_rect);
-                        self.collector
-                            .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
-                        row_pushed_tx = true;
+        if effective_state.results().is_empty() {
+            let mut empty_out = unbound_widgets::command_palette::emit_command_palette_empty_state(
+                &desc,
+                entry.key,
+                !effective_state.query().trim().is_empty(),
+                tokens,
+                &mut text_ctx,
+            );
+            ZResolver::ensure_portal_hit_layer(&mut empty_out, desc.z.max(entry.z_base));
+            push_resolved_widget_output_with_owner(
+                &mut self.collector,
+                mix_key(entry.key, 0x454D_5054),
+                entry.key,
+                empty_out,
+                &mut self.icon_atlas,
+                &mut text_ctx,
+                &mut self.icon_motions,
+                self.ctx.motion_policy,
+                raster_scale,
+                self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
+            );
+        } else if desc.show_group_headers {
+            let display_rows = effective_state.visible_display_rows(&desc);
+            for (slot_idx, (row, row_rect)) in display_rows.into_iter().enumerate() {
+                match row {
+                    unbound_widgets::CommandPaletteDisplayRow::GroupHeader { label, count } => {
+                        let header_out =
+                            unbound_widgets::command_palette::emit_command_group_header(
+                                &desc,
+                                row_rect,
+                                &label,
+                                count,
+                                tokens,
+                                &mut text_ctx,
+                            );
+                        push_resolved_widget_output_with_owner(
+                            &mut self.collector,
+                            mix_key(entry.key, 0x4752_5000u64 ^ (slot_idx as u64)),
+                            entry.key,
+                            header_out,
+                            &mut self.icon_atlas,
+                            &mut text_ctx,
+                            &mut self.icon_motions,
+                            self.ctx.motion_policy,
+                            raster_scale,
+                            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
+                        );
                     }
-                    if (tr.opacity - 1.0).abs() > 1e-4 {
-                        self.collector.push_opacity(tr.opacity);
-                        row_pushed_op = true;
-                        row_op_val = tr.opacity;
+                    unbound_widgets::CommandPaletteDisplayRow::Command {
+                        command_index,
+                        result_index,
+                    } => {
+                        if let Some(cmd) = effective_state.commands.get(command_index) {
+                            let row_out = unbound_widgets::command_palette::emit_command_row_at_rect_with_text_ctx(
+                                &desc,
+                                &effective_state,
+                                command_index,
+                                result_index,
+                                row_rect,
+                                state,
+                                unbound_theme::typography::font_size::BODY,
+                                tokens,
+                                aligned_shortcut_col_w,
+                                &mut text_ctx,
+                            );
+                            push_resolved_widget_output_with_owner(
+                                &mut self.collector,
+                                mix_key(entry.key, cmd.id),
+                                entry.key,
+                                row_out,
+                                &mut self.icon_atlas,
+                                &mut text_ctx,
+                                &mut self.icon_motions,
+                                self.ctx.motion_policy,
+                                raster_scale,
+                                self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
+                            );
+                        }
                     }
                 }
-                let row_prims_start = self.collector.primitives.len();
-                let row_out =
-                    unbound_widgets::command_palette::emit_command_row_with_text_ctx_aligned(
-                        &desc,
-                        &effective_state,
-                        vis_idx,
-                        state,
-                        unbound_theme::typography::font_size::BODY,
-                        tokens,
-                        aligned_shortcut_col_w,
-                        &mut text_ctx,
+            }
+        } else {
+            let visible = effective_state.visible_results(&desc);
+            for (vis_idx, cmd_idx) in visible.into_iter().enumerate() {
+                if let Some(cmd) = effective_state.commands.get(cmd_idx) {
+                    let row_rect = desc.row_rect(vis_idx);
+                    let row_lt_key = unbound_widgets::layout_transition::stable_layout_item_key_u64(
+                        "command_palette",
+                        cmd.id,
                     );
-                push_resolved_widget_output_with_owner(
-                    &mut self.collector,
-                    mix_key(entry.key, cmd.id),
-                    entry.key,
-                    row_out,
-                    &mut self.icon_atlas,
-                    &mut text_ctx,
-                    &mut self.icon_motions,
-                    self.ctx.motion_policy,
-                    raster_scale,
-                    self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
-                );
-                if row_pushed_op {
-                    self.collector.pop_opacity();
-                }
-                if row_pushed_tx {
-                    self.collector.pop_transform();
-                }
-                if cp_capture_ghosts && self.collector.primitives.len() > row_prims_start {
-                    let prim_slice = &self.collector.primitives[row_prims_start..];
-                    self.layout_transitions.capture_item_snapshot(
+                    let mut row_pushed_tx = false;
+                    let mut row_pushed_op = false;
+                    let mut row_op_val = 1.0_f32;
+                    if let Some(tr) = self
+                        .layout_transitions
+                        .item_transform(entry.key, row_lt_key)
+                    {
+                        if !tr.is_spatial_identity() {
+                            let affine = tr.to_affine_around_rect(row_rect);
+                            self.collector
+                                .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
+                            row_pushed_tx = true;
+                        }
+                        if (tr.opacity - 1.0).abs() > 1e-4 {
+                            self.collector.push_opacity(tr.opacity);
+                            row_pushed_op = true;
+                            row_op_val = tr.opacity;
+                        }
+                    }
+                    let row_prims_start = self.collector.primitives.len();
+                    let row_out =
+                        unbound_widgets::command_palette::emit_command_row_with_text_ctx_aligned(
+                            &desc,
+                            &effective_state,
+                            vis_idx,
+                            state,
+                            unbound_theme::typography::font_size::BODY,
+                            tokens,
+                            aligned_shortcut_col_w,
+                            &mut text_ctx,
+                        );
+                    push_resolved_widget_output_with_owner(
+                        &mut self.collector,
+                        mix_key(entry.key, cmd.id),
                         entry.key,
-                        row_lt_key,
-                        cp_scope_origin,
-                        row_rect,
-                        prim_slice,
-                        &[],
-                        row_op_val,
+                        row_out,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        &mut self.icon_motions,
+                        self.ctx.motion_policy,
+                        raster_scale,
+                        self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
                     );
+                    if row_pushed_op {
+                        self.collector.pop_opacity();
+                    }
+                    if row_pushed_tx {
+                        self.collector.pop_transform();
+                    }
+                    if cp_capture_ghosts && self.collector.primitives.len() > row_prims_start {
+                        let prim_slice = &self.collector.primitives[row_prims_start..];
+                        self.layout_transitions.capture_item_snapshot(
+                            entry.key,
+                            row_lt_key,
+                            cp_scope_origin,
+                            row_rect,
+                            prim_slice,
+                            &[],
+                            row_op_val,
+                        );
+                    }
                 }
             }
         }

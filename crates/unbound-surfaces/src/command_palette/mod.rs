@@ -14,7 +14,9 @@ use unbound_app::prelude::{NodeId, Rect};
 use unbound_app::{CommandId, CommandRegistry, FocusId, KeymapOverrides, PlatformKey, ViewBuilder};
 use unbound_i18n::{Locale, global_locale};
 use unbound_widgets::{
-    COMMAND_INPUT, Command, CommandPaletteDesc, CommandPaletteState, TextInputEvent,
+    COMMAND_INPUT, COMMAND_PALETTE_EMPTY_PRIMARY_ACTION_ID,
+    COMMAND_PALETTE_EMPTY_SECONDARY_ACTION_ID, Command, CommandPaletteDesc, CommandPaletteState,
+    TextInputEvent, command_palette_empty_primary_node, command_palette_empty_secondary_node,
 };
 
 use crate::i18n::SurfaceStrings;
@@ -81,6 +83,8 @@ pub enum CommandPaletteHostEvent {
     },
     /// 查询字符串发生变化。
     QueryChanged { query: String },
+    /// 用户点击了空态次动作（打开键盘快捷键/引导页）。
+    OpenShortcutsRequested,
 }
 
 /// 载体无关的命令面板宿主控制器。
@@ -397,10 +401,48 @@ impl CommandPaletteHost {
         self.localized_strings().command_palette_section_all
     }
 
-    /// 返回「键盘快捷键」直达入口的本地化文案（供宿主/降级渲染消费）。
+    /// 返回「键盘快捷键」直达入口的本地化文案（供宿主/空态次动作消费）。
     #[must_use]
     pub fn open_shortcuts_label(&self) -> &'static str {
         self.localized_strings().command_palette_open_shortcuts
+    }
+
+    /// 返回「清空筛选」空态主动作的本地化文案。
+    #[must_use]
+    pub fn clear_filter_label(&self) -> &'static str {
+        self.localized_strings().command_palette_clear_filter
+    }
+
+    /// 返回禁用命令缺失具体原因时的本地化默认提示文案。
+    #[must_use]
+    pub fn disabled_hint_label(&self) -> &'static str {
+        self.localized_strings().command_palette_disabled_hint
+    }
+
+    /// 处理空态双按钮操作区点击（兼容静态动作常量与派生的子控件节点键）。
+    pub fn handle_empty_action(
+        &mut self,
+        node_or_action_id: u64,
+    ) -> Option<CommandPaletteHostEvent> {
+        if !self.state.open {
+            return None;
+        }
+        let primary_node = command_palette_empty_primary_node(self.config.overlay_key);
+        let secondary_node = command_palette_empty_secondary_node(self.config.overlay_key);
+        if node_or_action_id == COMMAND_PALETTE_EMPTY_PRIMARY_ACTION_ID
+            || node_or_action_id == primary_node
+        {
+            if !self.state.query().is_empty() {
+                return Some(self.set_query(""));
+            }
+            return None;
+        }
+        if node_or_action_id == COMMAND_PALETTE_EMPTY_SECONDARY_ACTION_ID
+            || node_or_action_id == secondary_node
+        {
+            return Some(CommandPaletteHostEvent::OpenShortcutsRequested);
+        }
+        None
     }
 
     /// 返回当前匹配结果数量的本地化计数文案。
@@ -450,6 +492,17 @@ impl CommandPaletteHost {
         desc.empty_label = strings.command_palette_empty.to_owned();
         desc.row_height = self.config.row_height.max(1.0);
         desc.max_rows = self.config.max_rows;
+        desc = desc
+            .with_group_headers(true)
+            .with_group_labels(
+                strings.command_palette_section_recent,
+                strings.command_palette_section_all,
+            )
+            .with_empty_actions(
+                strings.command_palette_clear_filter,
+                strings.command_palette_open_shortcuts,
+            )
+            .with_disabled_fallback_reason(strings.command_palette_disabled_hint);
         desc
     }
 
@@ -688,6 +741,8 @@ mod tests {
             for key_text in [
                 strings.command_palette_empty,
                 strings.command_palette_open_shortcuts,
+                strings.command_palette_clear_filter,
+                strings.command_palette_disabled_hint,
                 strings.command_palette_section_all,
                 strings.command_palette_section_recent,
                 strings.command_palette_title,
@@ -698,6 +753,19 @@ mod tests {
                     "empty scalar key for {locale:?}"
                 );
             }
+            assert!(desc.show_group_headers);
+            assert_eq!(
+                desc.empty_primary_action.as_deref(),
+                Some(strings.command_palette_clear_filter)
+            );
+            assert_eq!(
+                desc.empty_secondary_action.as_deref(),
+                Some(strings.command_palette_open_shortcuts)
+            );
+            assert_eq!(
+                desc.disabled_fallback_reason.as_deref(),
+                Some(strings.command_palette_disabled_hint)
+            );
             for count in [0, 1, 5] {
                 assert!(
                     !strings.fmt_command_palette_count(count).trim().is_empty(),
@@ -831,6 +899,36 @@ mod tests {
         assert!(!host.section_recent_label().trim().is_empty());
         assert!(!host.section_all_label().trim().is_empty());
         assert!(!host.open_shortcuts_label().trim().is_empty());
+        assert!(!host.clear_filter_label().trim().is_empty());
+        assert!(!host.disabled_hint_label().trim().is_empty());
         assert!(!host.count_label().trim().is_empty());
+    }
+
+    #[test]
+    fn handle_empty_action_clears_query_and_requests_shortcuts() {
+        let mut host = CommandPaletteHost::new(sample_commands());
+        host.open(Some(FocusId::new(1)));
+        host.set_query("nonexistent");
+
+        let primary_node = command_palette_empty_primary_node(host.config().overlay_key);
+        let secondary_node = command_palette_empty_secondary_node(host.config().overlay_key);
+
+        assert_eq!(
+            host.handle_empty_action(primary_node),
+            Some(CommandPaletteHostEvent::QueryChanged {
+                query: String::new(),
+            })
+        );
+        assert!(host.query().is_empty());
+        assert_eq!(host.handle_empty_action(primary_node), None);
+
+        assert_eq!(
+            host.handle_empty_action(secondary_node),
+            Some(CommandPaletteHostEvent::OpenShortcutsRequested)
+        );
+        assert_eq!(
+            host.handle_empty_action(COMMAND_PALETTE_EMPTY_SECONDARY_ACTION_ID),
+            Some(CommandPaletteHostEvent::OpenShortcutsRequested)
+        );
     }
 }

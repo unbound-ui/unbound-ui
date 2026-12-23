@@ -39,6 +39,49 @@ pub const COMMAND_INPUT: f32 = 32.0;
 /// 无匹配结果时的最小空态内容区高度（避免面板缩成孤立的 32px 输入框）。
 pub const COMMAND_EMPTY_STATE_HEIGHT: f32 = 48.0;
 
+/// 无匹配结果且携带空态双操作按钮时的推荐空态内容区高度。
+pub const COMMAND_EMPTY_WITH_ACTIONS_HEIGHT: f32 = 96.0;
+
+/// 命令分组头行高（逻辑像素）。
+pub const COMMAND_GROUP_HEADER_HEIGHT: f32 = 24.0;
+
+/// 空态主动作（清空筛选）稳定命中标识。
+pub const COMMAND_PALETTE_EMPTY_PRIMARY_ACTION_ID: u64 = 0x4350_454D_5054_5901;
+
+/// 空态次动作（打开快捷键/重置引导）稳定命中标识。
+pub const COMMAND_PALETTE_EMPTY_SECONDARY_ACTION_ID: u64 = 0x4350_454D_5054_5902;
+
+/// 推导空态主动作按钮的稳定子控件节点键。
+#[must_use]
+pub const fn command_palette_empty_primary_node(panel_key: u64) -> u64 {
+    panel_key.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ COMMAND_PALETTE_EMPTY_PRIMARY_ACTION_ID
+}
+
+/// 推导空态次动作按钮的稳定子控件节点键。
+#[must_use]
+pub const fn command_palette_empty_secondary_node(panel_key: u64) -> u64 {
+    panel_key.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ COMMAND_PALETTE_EMPTY_SECONDARY_ACTION_ID
+}
+
+/// 命令面板列表可视化行条目（区分非交互分组头与可导航命令项）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandPaletteDisplayRow {
+    /// 非交互分组头（`↑/↓` 键盘导航自动跳过）。
+    GroupHeader {
+        /// 分组显示标题。
+        label: String,
+        /// 该分组下的命令条目数。
+        count: usize,
+    },
+    /// 可导航命令项。
+    Command {
+        /// 在 `CommandPaletteState::commands` 中的下标。
+        command_index: usize,
+        /// 在 `CommandPaletteState::results()` 中的顺序下标（对应 `state.selected`）。
+        result_index: usize,
+    },
+}
+
 /// 面板（浮层）圆角。对齐 WinUI `OverlayCornerRadius = 8`（FlyoutPresenter）。
 const PALETTE_RADIUS: f32 = 8.0;
 /// 搜索框圆角。对齐 WinUI `ControlCornerRadius = 4`。
@@ -211,6 +254,18 @@ pub struct CommandPaletteDesc {
     pub z: u16,
     /// 可选局部表面材质覆写逃生舱（ADR-0085）。
     pub surface_override: Option<SurfaceOverride>,
+    /// 是否在结果列表中展示分组头（`#2786`）。
+    pub show_group_headers: bool,
+    /// 空查询下「最近使用」分组头本地化文案。
+    pub recent_group_label: Option<String>,
+    /// 未指定分组时的默认分组头本地化文案。
+    pub all_group_label: Option<String>,
+    /// 空态主动作按钮文案（如「清空筛选」）。
+    pub empty_primary_action: Option<String>,
+    /// 空态次动作按钮文案（如「键盘快捷键」或重置引导动作）。
+    pub empty_secondary_action: Option<String>,
+    /// 命令被禁用但未显式提供 `disabled_reason` 时的默认原因提示文案。
+    pub disabled_fallback_reason: Option<String>,
 }
 
 impl CommandPaletteDesc {
@@ -262,7 +317,72 @@ impl CommandPaletteDesc {
             max_rows: usize::MAX,
             z: 900,
             surface_override: None,
+            show_group_headers: false,
+            recent_group_label: None,
+            all_group_label: None,
+            empty_primary_action: None,
+            empty_secondary_action: None,
+            disabled_fallback_reason: None,
         }
+    }
+
+    /// 开启或关闭结果列表分组头展示。
+    #[must_use]
+    pub const fn with_group_headers(mut self, show: bool) -> Self {
+        self.show_group_headers = show;
+        self
+    }
+
+    /// 配置「最近使用」与默认分组头的本地化文案。
+    #[must_use]
+    pub fn with_group_labels(
+        mut self,
+        recent: impl Into<String>,
+        all: impl Into<String>,
+    ) -> Self {
+        self.recent_group_label = Some(recent.into());
+        self.all_group_label = Some(all.into());
+        self
+    }
+
+    /// 配置无匹配空态下的双按钮操作区文案（主动作如「清空筛选」，次动作如「键盘快捷键」）。
+    #[must_use]
+    pub fn with_empty_actions(
+        mut self,
+        primary: impl Into<String>,
+        secondary: impl Into<String>,
+    ) -> Self {
+        self.empty_primary_action = Some(primary.into());
+        self.empty_secondary_action = Some(secondary.into());
+        self
+    }
+
+    /// 配置禁用命令在缺失显式 `disabled_reason` 时的回退提示文案。
+    #[must_use]
+    pub fn with_disabled_fallback_reason(mut self, reason: impl Into<String>) -> Self {
+        self.disabled_fallback_reason = Some(reason.into());
+        self
+    }
+
+    /// 结合当前状态（含分组头与空态双按钮高度）自适应计算居中顶部命令面板矩形。
+    #[must_use]
+    pub fn resolve_adaptive_rect_for_state(
+        &self,
+        state: &CommandPaletteState,
+        viewport: Rect,
+    ) -> Rect {
+        let margin = crate::overlay::TOOLTIP_VIEWPORT_MARGIN;
+        let safe_w = (viewport.width() - margin * 2.0).max(0.0);
+        let safe_h = (viewport.height() - margin * 2.0).max(0.0);
+        let w = self.rect.width().max(200.0).min(safe_w);
+        let content_h = state.total_display_height(self);
+        let natural_h = COMMAND_INPUT + content_h;
+        let h = natural_h.max(COMMAND_INPUT).min(safe_h);
+        let x = viewport.origin.x + ((viewport.width() - w) * 0.5).max(margin);
+        let max_y = (viewport.max().y - margin - h).max(viewport.origin.y + margin);
+        let preferred_top = viewport.origin.y + (viewport.height() * 0.12).clamp(margin, 72.0);
+        let y = preferred_top.min(max_y).max(viewport.origin.y + margin);
+        Rect::new(x, y, w, h)
     }
 
     /// 覆写无匹配结果时的空态提示文案。
@@ -647,6 +767,159 @@ impl CommandPaletteState {
         self.recency.insert(id, self.tick);
     }
 
+    /// 构造带分组头的完整可视化行序列（`↑/↓` 仍严格按 `Command` 的 `result_index` 导航，自动跳过分组头）。
+    #[must_use]
+    pub fn display_rows(&self, desc: &CommandPaletteDesc) -> Vec<CommandPaletteDisplayRow> {
+        let results = self.results();
+        if results.is_empty() {
+            return Vec::new();
+        }
+        if !desc.show_group_headers {
+            return results
+                .into_iter()
+                .enumerate()
+                .map(|(result_index, command_index)| CommandPaletteDisplayRow::Command {
+                    command_index,
+                    result_index,
+                })
+                .collect();
+        }
+
+        let query_empty = self.search.query().trim().is_empty();
+        let recent_label = desc
+            .recent_group_label
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Recent");
+        let all_label = desc
+            .all_group_label
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("All Commands");
+
+        let mut rows = Vec::with_capacity(results.len() + 4);
+        let mut current_group: Option<String> = None;
+        let mut header_positions: Vec<(usize, usize)> = Vec::new();
+
+        for (result_index, command_index) in results.into_iter().enumerate() {
+            let Some(cmd) = self.commands.get(command_index) else {
+                continue;
+            };
+            let is_recent = query_empty && self.recency(cmd.id) > 0;
+            let group_label = if is_recent {
+                recent_label.to_owned()
+            } else if !cmd.group.trim().is_empty() {
+                cmd.group.clone()
+            } else {
+                all_label.to_owned()
+            };
+            if current_group.as_deref() != Some(group_label.as_str()) {
+                let header_idx = rows.len();
+                rows.push(CommandPaletteDisplayRow::GroupHeader {
+                    label: group_label.clone(),
+                    count: 0,
+                });
+                header_positions.push((header_idx, 0));
+                current_group = Some(group_label);
+            }
+            if let Some(last) = header_positions.last_mut() {
+                last.1 += 1;
+            }
+            rows.push(CommandPaletteDisplayRow::Command {
+                command_index,
+                result_index,
+            });
+        }
+        for (header_idx, count) in header_positions {
+            if let Some(CommandPaletteDisplayRow::GroupHeader { count: slot, .. }) =
+                rows.get_mut(header_idx)
+            {
+                *slot = count;
+            }
+        }
+        rows
+    }
+
+    /// 计算当前列表内容总高度（含分组头高度或空态双按钮操作区高度）。
+    #[must_use]
+    pub fn total_display_height(&self, desc: &CommandPaletteDesc) -> f32 {
+        let row_h = desc.row_height.max(1.0);
+        let rows = self.display_rows(desc);
+        if rows.is_empty() {
+            let has_actions = desc.empty_primary_action.is_some()
+                || desc.empty_secondary_action.is_some();
+            return if has_actions {
+                COMMAND_EMPTY_WITH_ACTIONS_HEIGHT.max(row_h)
+            } else {
+                COMMAND_EMPTY_STATE_HEIGHT.max(row_h)
+            };
+        }
+        rows.iter()
+            .map(|r| match r {
+                CommandPaletteDisplayRow::GroupHeader { .. } => COMMAND_GROUP_HEADER_HEIGHT,
+                CommandPaletteDisplayRow::Command { .. } => row_h,
+            })
+            .sum()
+    }
+
+    /// 按当前滚动偏移返回可见可视化行及其对应屏幕矩形。
+    #[must_use]
+    pub fn visible_display_rows(
+        &self,
+        desc: &CommandPaletteDesc,
+    ) -> Vec<(CommandPaletteDisplayRow, Rect)> {
+        let list = desc.list_rect();
+        if list.size.y <= 0.0 {
+            return Vec::new();
+        }
+        let rows = self.display_rows(desc);
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        let row_h = desc.row_height.max(1.0);
+        let total_h = self.total_display_height(desc);
+        let max_scroll = (total_h - list.size.y).max(0.0);
+        let scroll_y = if self.scroll_y.is_finite() {
+            self.scroll_y.clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
+        let mut cursor_y = 0.0_f32;
+        let mut out = Vec::new();
+        let mut rendered_commands = 0usize;
+        for row in rows {
+            let h = match row {
+                CommandPaletteDisplayRow::GroupHeader { .. } => COMMAND_GROUP_HEADER_HEIGHT,
+                CommandPaletteDisplayRow::Command { .. } => row_h,
+            };
+            let top = cursor_y - scroll_y;
+            let bottom = top + h;
+            cursor_y += h;
+            if bottom <= 0.0 {
+                continue;
+            }
+            if top >= list.size.y {
+                break;
+            }
+            if matches!(row, CommandPaletteDisplayRow::Command { .. }) {
+                if rendered_commands >= desc.max_rows {
+                    break;
+                }
+                rendered_commands += 1;
+            }
+            let clamped_top = top.max(0.0);
+            let clamped_h = (bottom.min(list.size.y) - clamped_top).max(0.0);
+            if clamped_h <= 0.0 {
+                continue;
+            }
+            out.push((
+                row,
+                Rect::new(list.origin.x, list.origin.y + clamped_top, list.size.x, clamped_h),
+            ));
+        }
+        out
+    }
+
     /// 获取命令的近期使用排名。
     #[must_use]
     pub fn recency(&self, id: u64) -> u32 {
@@ -883,7 +1156,7 @@ pub fn emit_command_palette(
         if state.open { 1.0 } else { 0.0 },
     ));
     let list_viewport = desc.list_rect();
-    let total_content_height = state.results().len() as f32 * desc.row_height.max(1.0);
+    let total_content_height = state.total_display_height(desc);
     let mut scroll_areas = Vec::new();
     if state.open && list_viewport.size.y > 0.0 {
         scroll_areas.push(
@@ -965,7 +1238,9 @@ pub fn emit_command_row(
     );
     glyphs(
         label,
-        if highlighted {
+        if disabled {
+            Token::TEXT_DISABLED
+        } else if highlighted {
             tokens.text_selected
         } else {
             tokens.text
@@ -1114,20 +1389,555 @@ pub fn emit_command_row_with_text_ctx_aligned(
         Vec::new()
     };
 
-    let mut out = emit_command_row(
+    let mut out = emit_command_row_at_rect(
         desc,
         state,
-        visible_index,
+        command_index,
+        state.first_visible_row(desc) + visible_index,
+        rect,
         control,
         &label_quads,
         &[],
         tokens,
     );
-    if let Some(hint_desc) = arb.shortcut_hint {
+    if !command.enabled {
+        let reason_text = command
+            .disabled_reason
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                desc.disabled_fallback_reason
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+            });
+        if let Some(reason) = reason_text {
+            let reason_font = (label_font_size - 2.0).max(11.0);
+            let max_reason_w = ((content_right - content_left) * 0.45).max(48.0);
+            let fitted_reason = text_ctx.ellipsize_line(reason, reason_font, 400, max_reason_w);
+            if !fitted_reason.is_empty() {
+                let measured_w = text_ctx
+                    .measure_line(&fitted_reason, reason_font, 400)
+                    .x
+                    .min(max_reason_w);
+                let pill_pad_x = 6.0_f32;
+                let pill_h = (rect.size.y - 10.0).clamp(16.0, 22.0);
+                let pill_w = (measured_w + pill_pad_x * 2.0).min(content_right - content_left);
+                let pill_rect = Rect::new(
+                    (content_right - pill_w).max(content_left),
+                    rect.origin.y + (rect.size.y - pill_h) * 0.5,
+                    pill_w,
+                    pill_h,
+                );
+                let reason_z = desc.z.saturating_add(1);
+                out.primitives.push(outlined(
+                    pill_rect,
+                    4.0,
+                    Token::CONTROL_FILL,
+                    Token::OUTLINE,
+                    1.0,
+                    0.0,
+                    reason_z,
+                ));
+                let reason_quads = text_ctx.shape_line(
+                    &fitted_reason,
+                    pill_rect,
+                    reason_font,
+                    400,
+                    AlignX::Center,
+                    AlignY::Middle,
+                );
+                glyphs(
+                    &reason_quads,
+                    Token::TEXT_DISABLED,
+                    reason_z,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
+            }
+        }
+    } else if let Some(hint_desc) = arb.shortcut_hint {
         let hint_out = emit_shortcut_hint(command.id, &hint_desc, control, Some(text_ctx));
         out.append_child_primitives(hint_out);
     }
     out
+}
+
+/// 在指定矩形位置发射单条命令结果行（供分组布局与自定义视口复用）。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn emit_command_row_at_rect(
+    desc: &CommandPaletteDesc,
+    state: &CommandPaletteState,
+    command_index: usize,
+    result_index: usize,
+    rect: Rect,
+    control: ControlState,
+    label: &[GlyphQuad],
+    shortcut: &[GlyphQuad],
+    tokens: CommandPaletteTokens,
+) -> WidgetOutput {
+    let Some(command) = state.commands.get(command_index) else {
+        return WidgetOutput::default();
+    };
+    if rect.size.y <= 0.0 {
+        return WidgetOutput::default();
+    }
+    let highlighted = result_index == state.selected;
+    let disabled = control.disabled || !command.enabled;
+    let mut primitives = Vec::with_capacity(3 + label.len() + shortcut.len());
+    let mut payloads = Vec::with_capacity(label.len() + shortcut.len());
+
+    let fill = if highlighted {
+        tokens.row_selected
+    } else if !disabled && control.phase == PointerPhase::Hovered {
+        Token::HOVER
+    } else {
+        tokens.row
+    };
+    primitives.push(outlined(
+        rect,
+        ROW_RADIUS,
+        fill,
+        Token::NONE,
+        0.0,
+        0.0,
+        desc.z,
+    ));
+    push_selection_indicator(
+        &mut primitives,
+        rect,
+        SelectionIndicatorState::from_control(highlighted, control, false),
+        desc.z,
+    );
+    glyphs(
+        label,
+        if disabled {
+            Token::TEXT_DISABLED
+        } else if highlighted {
+            tokens.text_selected
+        } else {
+            tokens.text
+        },
+        desc.z,
+        &mut primitives,
+        &mut payloads,
+    );
+    glyphs(
+        shortcut,
+        tokens.hint,
+        desc.z,
+        &mut primitives,
+        &mut payloads,
+    );
+    let focus_visual = (control.focus_visible)
+        .then(|| crate::FocusVisualSpec::standard(rect, ROW_RADIUS));
+
+    let hit = (!disabled).then(|| {
+        HitRegion::new(command.id, CONTROL_LAYER, u32::from(desc.z), rect)
+            .with_shape(Shape::Rounded {
+                radii: [ROW_RADIUS; 4],
+                corner_n: 2.0,
+            })
+            .with_cursor(CursorKind::Pointer)
+    });
+    let mut a11y = A11yNode::new(Role::ListBoxOption, command.title.clone(), rect)
+        .clickable()
+        .disabled(disabled);
+    a11y.selected = highlighted;
+    a11y.description = match (command.enabled, command.disabled_reason.as_deref()) {
+        (false, Some(reason)) if !reason.trim().is_empty() => {
+            if command.group.trim().is_empty() {
+                reason.to_owned()
+            } else {
+                format!("{} — {}", command.group, reason)
+            }
+        }
+        (false, _) => match desc.disabled_fallback_reason.as_deref() {
+            Some(fallback) if !fallback.trim().is_empty() => {
+                if command.group.trim().is_empty() {
+                    fallback.to_owned()
+                } else {
+                    format!("{} — {}", command.group, fallback)
+                }
+            }
+            _ => command.group.clone(),
+        },
+        _ => command.group.clone(),
+    };
+
+    WidgetOutput {
+        primitives,
+        payloads,
+        hit,
+        a11y: Some(a11y),
+        focusable: !disabled,
+        focus_visual,
+        ..Default::default()
+    }
+}
+
+/// 在指定矩形位置发射带文本测量、窄空间仲裁与富禁用原因胶囊的单条命令结果行。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn emit_command_row_at_rect_with_text_ctx(
+    desc: &CommandPaletteDesc,
+    state: &CommandPaletteState,
+    command_index: usize,
+    result_index: usize,
+    rect: Rect,
+    control: ControlState,
+    label_font_size: f32,
+    tokens: CommandPaletteTokens,
+    aligned_shortcut_col_w: Option<f32>,
+    text_ctx: &mut TextCtx<'_>,
+) -> WidgetOutput {
+    let Some(command) = state.commands.get(command_index) else {
+        return WidgetOutput::default();
+    };
+    if rect.size.y <= 0.0 {
+        return WidgetOutput::default();
+    }
+    let content_left = rect.origin.x + 12.0;
+    let content_right = (rect.max().x - 12.0).max(content_left);
+    let reason_text = (!command.enabled).then(|| {
+        command
+            .disabled_reason
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                desc.disabled_fallback_reason
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+            })
+    }).flatten();
+
+    let reason_font = (label_font_size - 2.0).max(11.0);
+    let reserved_reason_w = reason_text.map_or(0.0, |reason| {
+        let max_w = ((content_right - content_left) * 0.45).max(48.0);
+        let fitted = text_ctx.ellipsize_line(reason, reason_font, 400, max_w);
+        if fitted.is_empty() {
+            0.0
+        } else {
+            text_ctx.measure_line(&fitted, reason_font, 400).x.min(max_w) + 20.0
+        }
+    });
+
+    let full_label_w = text_ctx.measure_line(&command.title, label_font_size, 400).x;
+    let dialect = KeyDisplayDialect::host_default();
+    let spec = command.enabled.then(|| command.effective_shortcut_spec()).flatten();
+    let arb = arbitrate_row_shortcut_aligned(
+        content_left,
+        (content_right - reserved_reason_w).max(content_left),
+        rect.origin.y,
+        rect.size.y,
+        full_label_w,
+        spec.as_ref(),
+        dialect,
+        KbdSize::Sm,
+        KbdVariant::Plain,
+        desc.z.saturating_add(1),
+        aligned_shortcut_col_w.filter(|w| *w > 0.0),
+        Some(text_ctx),
+    );
+    let label_quads = if arb.label_max_width > 0.0 && !command.title.is_empty() {
+        let fitted =
+            text_ctx.ellipsize_line(&command.title, label_font_size, 400, arb.label_max_width);
+        if fitted.is_empty() {
+            Vec::new()
+        } else {
+            let label_rect = Rect::new(content_left, rect.origin.y, arb.label_max_width, rect.size.y);
+            text_ctx.shape_line(
+                &fitted,
+                label_rect,
+                label_font_size,
+                400,
+                AlignX::Left,
+                AlignY::Middle,
+            )
+        }
+    } else {
+        Vec::new()
+    };
+
+    let mut out = emit_command_row_at_rect(
+        desc,
+        state,
+        command_index,
+        result_index,
+        rect,
+        control,
+        &label_quads,
+        &[],
+        tokens,
+    );
+    if let Some(reason) = reason_text {
+        let max_reason_w = ((content_right - content_left) * 0.45).max(48.0);
+        let fitted_reason = text_ctx.ellipsize_line(reason, reason_font, 400, max_reason_w);
+        if !fitted_reason.is_empty() {
+            let measured_w = text_ctx
+                .measure_line(&fitted_reason, reason_font, 400)
+                .x
+                .min(max_reason_w);
+            let pill_pad_x = 6.0_f32;
+            let pill_h = (rect.size.y - 10.0).clamp(16.0, 22.0);
+            let pill_w = (measured_w + pill_pad_x * 2.0).min(content_right - content_left);
+            let pill_rect = Rect::new(
+                (content_right - pill_w).max(content_left),
+                rect.origin.y + (rect.size.y - pill_h) * 0.5,
+                pill_w,
+                pill_h,
+            );
+            let reason_z = desc.z.saturating_add(1);
+            out.primitives.push(outlined(
+                pill_rect,
+                4.0,
+                Token::CONTROL_FILL,
+                Token::OUTLINE,
+                1.0,
+                0.0,
+                reason_z,
+            ));
+            let reason_quads = text_ctx.shape_line(
+                &fitted_reason,
+                pill_rect,
+                reason_font,
+                400,
+                AlignX::Center,
+                AlignY::Middle,
+            );
+            glyphs(
+                &reason_quads,
+                Token::TEXT_DISABLED,
+                reason_z,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+        }
+    } else if let Some(hint_desc) = arb.shortcut_hint {
+        let hint_out = emit_shortcut_hint(command.id, &hint_desc, control, Some(text_ctx));
+        out.append_child_primitives(hint_out);
+    }
+    out
+}
+
+/// 发射命令面板非交互分组头（`Role::Heading`，不抢占焦点，键盘导航自动跳过）。
+#[must_use]
+pub fn emit_command_group_header(
+    desc: &CommandPaletteDesc,
+    rect: Rect,
+    label: &str,
+    count: usize,
+    tokens: CommandPaletteTokens,
+    text_ctx: &mut TextCtx<'_>,
+) -> WidgetOutput {
+    if rect.size.y <= 0.0 || rect.size.x <= 0.0 {
+        return WidgetOutput::default();
+    }
+    let mut primitives = Vec::with_capacity(8);
+    let mut payloads = Vec::with_capacity(8);
+    let header_z = desc.z.saturating_add(1);
+    let text_rect = Rect::new(
+        rect.origin.x + 12.0,
+        rect.origin.y,
+        (rect.size.x - 24.0).max(0.0),
+        rect.size.y,
+    );
+    let title = if count > 0 {
+        format!("{label} ({count})")
+    } else {
+        label.to_owned()
+    };
+    let fitted = text_ctx.ellipsize_line(&title, 11.0, 600, text_rect.size.x);
+    if !fitted.is_empty() {
+        let quads = text_ctx.shape_line(&fitted, text_rect, 11.0, 600, AlignX::Left, AlignY::Middle);
+        glyphs(&quads, tokens.hint, header_z, &mut primitives, &mut payloads);
+    }
+    let a11y = A11yNode::new(Role::Heading, title, rect).with_focusable(false);
+    WidgetOutput {
+        primitives,
+        payloads,
+        hit: None,
+        a11y: Some(a11y),
+        focusable: false,
+        ..Default::default()
+    }
+}
+
+/// 发射命令面板空态提示与双按钮操作区（主动作如清空筛选，次动作如键盘快捷键/引导动作）。
+#[must_use]
+pub fn emit_command_palette_empty_state(
+    desc: &CommandPaletteDesc,
+    panel_key: u64,
+    query_non_empty: bool,
+    tokens: CommandPaletteTokens,
+    text_ctx: &mut TextCtx<'_>,
+) -> WidgetOutput {
+    let list_rect = desc.list_rect();
+    if list_rect.size.y <= 0.0 || list_rect.size.x <= 0.0 {
+        return WidgetOutput::default();
+    }
+    let mut primitives = Vec::with_capacity(16);
+    let mut payloads = Vec::with_capacity(16);
+    let mut sub_hits = Vec::new();
+    let mut sub_a11y = Vec::new();
+    let content_z = desc.z.saturating_add(1);
+
+    let primary_label = query_non_empty
+        .then(|| {
+            desc.empty_primary_action
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .flatten();
+    let secondary_label = desc
+        .empty_secondary_action
+        .as_deref()
+        .filter(|s| !s.trim().is_empty());
+    let has_actions = primary_label.is_some() || secondary_label.is_some();
+
+    let label_area_h = if has_actions {
+        (list_rect.size.y * 0.45).clamp(24.0, 40.0)
+    } else {
+        list_rect.size.y
+    };
+    let label_rect = Rect::new(
+        list_rect.origin.x + 16.0,
+        list_rect.origin.y + if has_actions { 8.0 } else { 0.0 },
+        (list_rect.size.x - 32.0).max(0.0),
+        label_area_h,
+    );
+    let fitted_empty = text_ctx.ellipsize_line(&desc.empty_label, 13.0, 400, label_rect.size.x);
+    if !fitted_empty.is_empty() {
+        let quads = text_ctx.shape_line(
+            &fitted_empty,
+            label_rect,
+            13.0,
+            400,
+            AlignX::Center,
+            AlignY::Middle,
+        );
+        glyphs(&quads, tokens.hint, content_z, &mut primitives, &mut payloads);
+    }
+
+    if has_actions && list_rect.size.y >= 64.0 {
+        let btn_h = 28.0_f32;
+        let btn_y = (label_rect.max().y + 6.0).min(list_rect.max().y - btn_h - 8.0);
+        let gap = 8.0_f32;
+        let max_btn_w = ((list_rect.size.x - 40.0) * 0.48).max(72.0);
+        let primary_w = primary_label.map_or(0.0, |lbl| {
+            (text_ctx.measure_line(lbl, 12.0, 500).x + 20.0).clamp(72.0, max_btn_w)
+        });
+        let secondary_w = secondary_label.map_or(0.0, |lbl| {
+            (text_ctx.measure_line(lbl, 12.0, 500).x + 20.0).clamp(72.0, max_btn_w)
+        });
+        let total_w = primary_w
+            + secondary_w
+            + if primary_w > 0.0 && secondary_w > 0.0 {
+                gap
+            } else {
+                0.0
+            };
+        let mut cur_x = list_rect.origin.x + ((list_rect.size.x - total_w) * 0.5).max(12.0);
+        let btn_z = content_z.saturating_add(1);
+
+        if let Some(lbl) = primary_label {
+            let btn_rect = Rect::new(cur_x, btn_y, primary_w, btn_h);
+            cur_x += primary_w + gap;
+            primitives.push(outlined(
+                btn_rect,
+                4.0,
+                Token::PRIMARY,
+                Token::NONE,
+                0.0,
+                0.0,
+                btn_z,
+            ));
+            let fitted = text_ctx.ellipsize_line(lbl, 12.0, 500, (primary_w - 12.0).max(0.0));
+            if !fitted.is_empty() {
+                let quads = text_ctx.shape_line(
+                    &fitted,
+                    btn_rect,
+                    12.0,
+                    500,
+                    AlignX::Center,
+                    AlignY::Middle,
+                );
+                glyphs(
+                    &quads,
+                    Token::ON_PRIMARY,
+                    btn_z,
+                    &mut primitives,
+                    &mut payloads,
+                );
+            }
+            let node_id = command_palette_empty_primary_node(panel_key);
+            sub_hits.push(
+                HitRegion::new(node_id, CONTROL_LAYER, u32::from(btn_z), btn_rect)
+                    .with_shape(Shape::Rounded {
+                        radii: [4.0; 4],
+                        corner_n: 2.0,
+                    })
+                    .with_cursor(CursorKind::Pointer),
+            );
+            sub_a11y.push((
+                node_id,
+                A11yNode::new(Role::Button, lbl.to_owned(), btn_rect)
+                    .clickable()
+                    .with_focusable(true),
+            ));
+        }
+
+        if let Some(lbl) = secondary_label {
+            let btn_rect = Rect::new(cur_x, btn_y, secondary_w, btn_h);
+            primitives.push(outlined(
+                btn_rect,
+                4.0,
+                Token::CONTROL_FILL,
+                Token::OUTLINE,
+                1.0,
+                0.0,
+                btn_z,
+            ));
+            let fitted = text_ctx.ellipsize_line(lbl, 12.0, 500, (secondary_w - 12.0).max(0.0));
+            if !fitted.is_empty() {
+                let quads = text_ctx.shape_line(
+                    &fitted,
+                    btn_rect,
+                    12.0,
+                    500,
+                    AlignX::Center,
+                    AlignY::Middle,
+                );
+                glyphs(&quads, tokens.text, btn_z, &mut primitives, &mut payloads);
+            }
+            let node_id = command_palette_empty_secondary_node(panel_key);
+            sub_hits.push(
+                HitRegion::new(node_id, CONTROL_LAYER, u32::from(btn_z), btn_rect)
+                    .with_shape(Shape::Rounded {
+                        radii: [4.0; 4],
+                        corner_n: 2.0,
+                    })
+                    .with_cursor(CursorKind::Pointer),
+            );
+            sub_a11y.push((
+                node_id,
+                A11yNode::new(Role::Button, lbl.to_owned(), btn_rect)
+                    .clickable()
+                    .with_focusable(true),
+            ));
+        }
+    }
+
+    WidgetOutput {
+        primitives,
+        payloads,
+        hit: None,
+        a11y: Some(A11yNode::new(Role::Status, desc.empty_label.clone(), list_rect)),
+        focusable: false,
+        sub_hits: sub_hits.into(),
+        sub_a11y: sub_a11y.into(),
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]
@@ -1558,5 +2368,114 @@ mod tests {
         assert!(a11y.disabled);
         assert_eq!(a11y.role, Role::ListBoxOption);
         assert!(a11y.description.contains("Requires active selection"));
+    }
+
+    #[test]
+    fn group_headers_empty_dual_actions_and_disabled_reason_emit_correctly() {
+        let mut st = CommandPaletteState::new(vec![
+            Command::new(1, "Open File", "File").with_shortcut("Ctrl+O"),
+            Command::new(2, "Save File", "File").with_disabled_reason("No active document"),
+            Command::new(3, "Toggle Theme", "View"),
+        ]);
+        st.record_use(3);
+        st.open();
+
+        let desc = CommandPaletteDesc::new(Rect::new(0.0, 0.0, 560.0, 260.0))
+            .with_group_headers(true)
+            .with_group_labels("Recent", "All Commands")
+            .with_empty_actions("Clear filter", "Keyboard Shortcuts")
+            .with_disabled_fallback_reason("Unavailable");
+
+        // 1. 空查询下置顶「Recent」分组头，其余命令按 `group` 分组，且 `↑/↓` 自动跳过分组头。
+        let rows = st.display_rows(&desc);
+        assert!(matches!(
+            rows.first(),
+            Some(CommandPaletteDisplayRow::GroupHeader { label, count: 1 }) if label == "Recent"
+        ));
+        assert!(rows.iter().any(|r| matches!(
+            r,
+            CommandPaletteDisplayRow::GroupHeader { label, count: 2 } if label == "File"
+        )));
+        let cmd_rows: Vec<usize> = rows
+            .iter()
+            .filter_map(|r| match r {
+                CommandPaletteDisplayRow::Command { result_index, .. } => Some(*result_index),
+                CommandPaletteDisplayRow::GroupHeader { .. } => None,
+            })
+            .collect();
+        assert_eq!(cmd_rows, vec![0, 1, 2]);
+        assert!(st.move_selection(1));
+        assert_eq!(st.selected, 1);
+
+        // 2. 分组头与空态双按钮操作区均正确发射无障碍语义与独立点击区域。
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let tokens = CommandPaletteTokens::standard();
+
+        let header_out = emit_command_group_header(
+            &desc,
+            Rect::new(0.0, 32.0, 560.0, COMMAND_GROUP_HEADER_HEIGHT),
+            "File",
+            2,
+            tokens,
+            &mut text_ctx,
+        );
+        assert!(header_out.hit.is_none());
+        assert!(!header_out.focusable);
+        assert_eq!(header_out.a11y.expect("header a11y").role, Role::Heading);
+
+        // 3. 禁用命令展示富禁用原因且保留 `Role::ListBoxOption` 语义。
+        let disabled_idx = st
+            .results()
+            .iter()
+            .position(|&idx| st.commands[idx].id == 2)
+            .expect("disabled cmd result");
+        let disabled_out = emit_command_row_at_rect_with_text_ctx(
+            &desc,
+            &st,
+            1,
+            disabled_idx,
+            Rect::new(0.0, 88.0, 560.0, COMMAND_ROW),
+            ControlState::default(),
+            13.0,
+            tokens,
+            None,
+            &mut text_ctx,
+        );
+        assert!(disabled_out.hit.is_none());
+        let disabled_a11y = disabled_out.a11y.expect("disabled a11y");
+        assert_eq!(disabled_a11y.role, Role::ListBoxOption);
+        assert!(disabled_a11y.disabled);
+        assert!(disabled_a11y.description.contains("No active document"));
+
+        // 4. 无匹配查询时，空态双按钮操作区渲染两个可点击 `Role::Button` 控件。
+        st.set_query("zzz_no_match");
+        let empty_desc = desc.clone();
+        let empty_rect =
+            empty_desc.resolve_adaptive_rect_for_state(&st, Rect::new(0.0, 0.0, 1280.0, 720.0));
+        assert!(empty_rect.height() >= COMMAND_INPUT + COMMAND_EMPTY_WITH_ACTIONS_HEIGHT);
+        let empty_out = emit_command_palette_empty_state(
+            &CommandPaletteDesc {
+                rect: empty_rect,
+                ..empty_desc
+            },
+            0xABCD,
+            true,
+            tokens,
+            &mut text_ctx,
+        );
+        assert_eq!(empty_out.sub_hits.len(), 2);
+        assert_eq!(empty_out.sub_a11y.len(), 2);
+        assert!(empty_out
+            .sub_a11y
+            .iter()
+            .all(|(_, node)| node.role == Role::Button));
     }
 }

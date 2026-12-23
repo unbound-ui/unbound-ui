@@ -4,6 +4,8 @@ command_palette_empty = "Aucune commande correspondante trouvée."
 command_palette_section_recent = "Récentes"
 command_palette_section_all = "Toutes les commandes"
 command_palette_open_shortcuts = "Raccourcis clavier"
+command_palette_clear_filter = "Effacer le filtre"
+command_palette_disabled_hint = "Indisponible"
 
 [command_palette_count]
 zero = "Aucune commande"

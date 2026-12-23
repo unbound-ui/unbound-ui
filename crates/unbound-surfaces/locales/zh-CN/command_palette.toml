@@ -4,6 +4,8 @@ command_palette_empty = "未找到匹配的命令。"
 command_palette_section_recent = "最近使用"
 command_palette_section_all = "全部命令"
 command_palette_open_shortcuts = "键盘快捷键"
+command_palette_clear_filter = "清空筛选"
+command_palette_disabled_hint = "当前不可用"
 
 [command_palette_count]
 zero = "无命令"

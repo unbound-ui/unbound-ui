@@ -4,6 +4,8 @@ command_palette_empty = "일치하는 명령을 찾을 수 없습니다."
 command_palette_section_recent = "최근"
 command_palette_section_all = "모든 명령"
 command_palette_open_shortcuts = "키보드 단축키"
+command_palette_clear_filter = "필터 지우기"
+command_palette_disabled_hint = "현재 사용할 수 없음"
 
 [command_palette_count]
 zero = "명령 없음"

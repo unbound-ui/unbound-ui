@@ -4,6 +4,8 @@ command_palette_empty = "一致するコマンドが見つかりません。"
 command_palette_section_recent = "最近"
 command_palette_section_all = "すべてのコマンド"
 command_palette_open_shortcuts = "キーボードショートカット"
+command_palette_clear_filter = "フィルターをクリア"
+command_palette_disabled_hint = "現在利用できません"
 
 [command_palette_count]
 zero = "コマンドなし"
