@@ -1,0 +1,13 @@
+history_panel_title = "Verlauf"
+history_panel_action_undo = "Rückgängig"
+history_panel_action_redo = "Wiederholen"
+history_panel_action_jump = "Zu Eintrag springen"
+history_panel_action_clear = "Verlauf leeren"
+history_panel_mode_embedded = "Eingebettet"
+history_panel_mode_floating = "Schwebend"
+history_panel_empty = "Noch keine Verlaufseinträge vorhanden."
+
+[history_panel_count]
+zero = "Keine Einträge"
+one = "{count} Eintrag"
+other = "{count} Einträge"

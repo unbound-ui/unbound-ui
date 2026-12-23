@@ -1,0 +1,13 @@
+history_panel_title = "Historique"
+history_panel_action_undo = "Annuler"
+history_panel_action_redo = "Rétablir"
+history_panel_action_jump = "Aller à l'entrée"
+history_panel_action_clear = "Effacer l'historique"
+history_panel_mode_embedded = "Intégré"
+history_panel_mode_floating = "Flottant"
+history_panel_empty = "Aucune entrée d'historique enregistrée pour le moment."
+
+[history_panel_count]
+zero = "Aucune entrée"
+one = "{count} entrée"
+other = "{count} entrées"

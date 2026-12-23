@@ -1,0 +1,12 @@
+history_panel_title = "歷史記錄"
+history_panel_action_undo = "復原"
+history_panel_action_redo = "重做"
+history_panel_action_jump = "跳轉至此項"
+history_panel_action_clear = "清除歷史"
+history_panel_mode_embedded = "內嵌"
+history_panel_mode_floating = "懸浮"
+history_panel_empty = "目前沒有歷史記錄。"
+
+[history_panel_count]
+zero = "無記錄"
+other = "{count} 筆記錄"

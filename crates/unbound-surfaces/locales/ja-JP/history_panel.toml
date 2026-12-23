@@ -1,0 +1,12 @@
+history_panel_title = "履歴"
+history_panel_action_undo = "元に戻す"
+history_panel_action_redo = "やり直し"
+history_panel_action_jump = "この項目へ移動"
+history_panel_action_clear = "履歴をクリア"
+history_panel_mode_embedded = "埋め込み"
+history_panel_mode_floating = "フローティング"
+history_panel_empty = "記録された履歴はありません。"
+
+[history_panel_count]
+zero = "項目なし"
+other = "{count} 件の項目"

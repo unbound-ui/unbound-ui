@@ -1,0 +1,10 @@
+command_palette_title = "命令面板"
+command_palette_placeholder = "輸入命令或搜尋..."
+command_palette_empty = "找不到符合的命令。"
+command_palette_section_recent = "最近使用"
+command_palette_section_all = "全部命令"
+command_palette_open_shortcuts = "鍵盤快速鍵"
+
+[command_palette_count]
+zero = "無命令"
+other = "{count} 個命令"

@@ -1,0 +1,32 @@
+[package]
+name = "unbound-surfaces"
+description = "Carrier-agnostic Layer 2 built-in surface subsystem: descriptors, task center, history panel, performance center, and command palette host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+default = ["task-center", "history-panel", "perf-center", "command-palette"]
+task-center = []
+history-panel = []
+perf-center = []
+command-palette = []
+
+[dependencies]
+unbound-app.workspace = true
+unbound-widgets = { workspace = true, default-features = false }
+unbound-workspace.workspace = true
+unbound-i18n.workspace = true
+unbound-icons.workspace = true
+unbound-theme.workspace = true
+serde.workspace = true
+unbound-workspace-hack = { version = "0.1", path = "../unbound-workspace-hack" }
+
+[build-dependencies]
+unbound-i18n-codegen = { workspace = true }
+
+[lints]
+workspace = true

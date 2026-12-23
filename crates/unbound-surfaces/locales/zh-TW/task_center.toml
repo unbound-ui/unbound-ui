@@ -1,0 +1,17 @@
+task_center_title = "任務中心"
+task_center_filter_all = "全部"
+task_center_filter_active = "進行中"
+task_center_filter_completed = "已完成"
+task_center_filter_failed = "已失敗"
+task_center_filter_cancelled = "已取消"
+task_center_action_cancel = "取消"
+task_center_action_retry = "重試"
+task_center_action_dismiss = "移除"
+task_center_action_clear_history = "清除歷史"
+task_center_empty = "目前沒有可顯示的任務。"
+task_center_active_section = "使用中任務"
+task_center_history_section = "封存歷史"
+
+[task_center_count]
+zero = "無任務"
+other = "{count} 個任務"

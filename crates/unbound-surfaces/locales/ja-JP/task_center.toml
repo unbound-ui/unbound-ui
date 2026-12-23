@@ -1,0 +1,17 @@
+task_center_title = "タスクセンター"
+task_center_filter_all = "すべて"
+task_center_filter_active = "実行中"
+task_center_filter_completed = "完了"
+task_center_filter_failed = "失敗"
+task_center_filter_cancelled = "キャンセル済み"
+task_center_action_cancel = "キャンセル"
+task_center_action_retry = "再試行"
+task_center_action_dismiss = "閉じる"
+task_center_action_clear_history = "履歴をクリア"
+task_center_empty = "表示するタスクはありません。"
+task_center_active_section = "実行中のタスク"
+task_center_history_section = "アーカイブ履歴"
+
+[task_center_count]
+zero = "タスクなし"
+other = "{count} 件のタスク"

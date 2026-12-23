@@ -1,0 +1,13 @@
+history_panel_title = "History"
+history_panel_action_undo = "Undo"
+history_panel_action_redo = "Redo"
+history_panel_action_jump = "Jump to Entry"
+history_panel_action_clear = "Clear History"
+history_panel_mode_embedded = "Embedded"
+history_panel_mode_floating = "Floating"
+history_panel_empty = "No history entries recorded yet."
+
+[history_panel_count]
+zero = "No entries"
+one = "{count} entry"
+other = "{count} entries"

@@ -23,6 +23,7 @@ members = [
     "crates/unbound-settings",
     "crates/unbound-installer-bridge",
     "crates/unbound-welcome",
+    "crates/unbound-surfaces",
     "crates/unbound-ui",
     "crates/unbound-platform",
     "crates/unbound-app",

@@ -1,0 +1,12 @@
+history_panel_title = "历史记录"
+history_panel_action_undo = "撤销"
+history_panel_action_redo = "重做"
+history_panel_action_jump = "跳转到此项"
+history_panel_action_clear = "清空历史"
+history_panel_mode_embedded = "嵌入"
+history_panel_mode_floating = "悬浮"
+history_panel_empty = "暂无历史记录。"
+
+[history_panel_count]
+zero = "无记录"
+other = "{count} 条记录"
