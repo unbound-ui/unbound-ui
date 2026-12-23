@@ -1164,6 +1164,7 @@ impl MirrorRuleView {
         } else if host == "crates.io" || host == "static.crates.io" {
             "https://crates.io/api/v1/crates/serde/1.0.210/download".to_owned()
         } else if host == "github.com"
+            || host == "api.github.com"
             || host == "objects.githubusercontent.com"
             || host == "release-assets.githubusercontent.com"
         {
@@ -1282,12 +1283,14 @@ impl MirrorRuleView {
     pub fn multi_source_presets() -> Vec<MirrorSourcePreset> {
         let github_hosts = vec![
             "github.com".to_owned(),
+            "api.github.com".to_owned(),
             "objects.githubusercontent.com".to_owned(),
             "release-assets.githubusercontent.com".to_owned(),
             "raw.githubusercontent.com".to_owned(),
         ];
         let release_hosts = vec![
             "github.com".to_owned(),
+            "api.github.com".to_owned(),
             "objects.githubusercontent.com".to_owned(),
             "release-assets.githubusercontent.com".to_owned(),
         ];
