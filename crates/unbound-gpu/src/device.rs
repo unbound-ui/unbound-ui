@@ -1063,7 +1063,8 @@ pub struct DeviceLifetime {
     alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// 共享的块式显存子分配器，使长于 [`Gpu`] 存活的对象（如 `AtlasSet`、`TextureReadbackJob`）
     /// 在销毁通过 `Gpu::create_buffer` 创建的缓冲区时仍能正确归还子分配，避免误调用 `vkFreeMemory`。
-    suballocator: std::sync::Arc<std::sync::Mutex<crate::suballocator::SubAllocator<vk::DeviceMemory>>>,
+    suballocator:
+        std::sync::Arc<std::sync::Mutex<crate::suballocator::SubAllocator<vk::DeviceMemory>>>,
 }
 
 impl DeviceLifetime {
@@ -1277,7 +1278,8 @@ pub struct Gpu {
     device_lost: std::sync::atomic::AtomicBool,
     pub config: GpuConfig,
     /// 轻量块式显存子分配器（按内存类型索引、BDA 标志与资源类别分桶，与 `lifetime` 共享同一实例）。
-    suballocator: std::sync::Arc<std::sync::Mutex<crate::suballocator::SubAllocator<vk::DeviceMemory>>>,
+    suballocator:
+        std::sync::Arc<std::sync::Mutex<crate::suballocator::SubAllocator<vk::DeviceMemory>>>,
     /// 设备的共享句柄，传递给生命周期可能长于 `Gpu` 的对象（如图集）。
     pub lifetime: DeviceLifetime,
 }
