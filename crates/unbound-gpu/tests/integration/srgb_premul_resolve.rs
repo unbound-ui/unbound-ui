@@ -1177,7 +1177,7 @@ fn dual_theme_lut_shader_mirroring_covers_uber_exploded_and_opaque_core() {
     let common = include_str!("../../shaders/common.glsl");
     let uber = include_str!("../../shaders/uber.frag");
     let exploded = include_str!("../../shaders/exploded_uber.frag");
-    let opaque_core = include_str!("../../shaders/opaque_core.vert");
+    let opaque_core = include_str!("../../shaders/opaque_core.vert.slang");
 
     assert!(common.contains("#define FLAG_OPAQUE_SURFACE (1u << 7)"));
     assert!(common.contains("vec4 theme_color_for(uint token, bool use_opaque)"));
@@ -1210,6 +1210,6 @@ fn dual_theme_lut_shader_mirroring_covers_uber_exploded_and_opaque_core() {
 
     assert!(opaque_core.contains("bool use_opaque_lut = (flags & FLAG_OPAQUE_SURFACE) != 0u;"));
     assert!(opaque_core.contains(
-        "resolve_color_for(p.fill, (flags & FLAG_DIRECT_RGBA_FILL) != 0u, use_opaque_lut)"
+        "resolve_color_for(pc, p.fill, (flags & FLAG_DIRECT_RGBA_FILL) != 0u, use_opaque_lut)"
     ));
 }

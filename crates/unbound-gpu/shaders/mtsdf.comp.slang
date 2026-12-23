@@ -1,9 +1,5 @@
-#version 460
-#extension GL_EXT_buffer_reference : require
-#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
-
 // ---------------------------------------------------------------------------
-// GPU MTSDF 生成。
+// GPU MTSDF 生成（Slang 迁移版）。
 //
 // 通过三次调度将光栅化覆盖率位图直接转为有向距离场，全程不经过 CPU：
 //
@@ -19,34 +15,25 @@
 // 保持正确性，同时布局也为后续无需修改采样代码即可支持按边分配通道做好准备。
 // ---------------------------------------------------------------------------
 
-#include "common.glsl"
+import common;
 
-layout(local_size_x = 1) in;
+[[vk::push_constant]]
+ConstantBuffer<PC, Std430DataLayout> pc;
 
-#define INF 1.0e20
+static const float INF = 1.0e20;
 
-// `pc.prim_count` = 宽度，`pc.block_count` = 高度，`pc.aux` = Pass 索引，
-// `pc.digit` = 以 1/256 纹素为单位的 spread。
+typealias F32DevicePtr = Ptr<float, Access.ReadWrite, AddressSpace.Device>;
+
 // 覆盖率按字节打包；通过 u32 视图读取可避免依赖非强制特性集的 8-bit 存储扩展。
-layout(buffer_reference, std430, buffer_reference_align = 4) buffer U32Buf {
-    uint u[];
-};
-
-uint coverage_at(U32Buf buf, int i) {
-    return (buf.u[i >> 2] >> uint((i & 3) * 8)) & 0xFFu;
+uint coverage_at(U32DevicePtr buf, int i) {
+    return (buf[i >> 2] >> uint((i & 3) * 8)) & 0xFFu;
 }
-layout(buffer_reference, std430, buffer_reference_align = 8) buffer F32Buf {
-    float f[];
-};
-layout(buffer_reference, std430, buffer_reference_align = 4) buffer PackBuf {
-    uint u[];
-};
 
 // 1D 变换暂存区，按允许的最大字形图块尺寸分配。
-shared float s_f[1024];
-shared float s_d[1024];
-shared int s_v[1024];
-shared float s_z[1025];
+groupshared float s_f[1024];
+groupshared float s_d[1024];
+groupshared int s_v[1024];
+groupshared float s_z[1025];
 
 void edt_1d(int n) {
     // s_f 存放采样值；s_d 接收平方距离。
@@ -88,20 +75,22 @@ void edt_1d(int n) {
     }
 }
 
-void main() {
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main(uint3 gid : SV_GroupID) {
     int width = int(pc.prim_count);
     int height = int(pc.block_count);
     int pass_id = int(pc.aux);
     uint spread_q8 = pc.digit;
 
-    U32Buf coverage = U32Buf(pc.scratch_bda);
+    U32DevicePtr coverage = U32DevicePtr(pc.scratch_bda);
     // 每纹素两个 float：到外部的平方距离、到内部的平方距离。
-    F32Buf temp = F32Buf(pc.scratch_bda2);
-    PackBuf out_pack = PackBuf(pc.scratch_bda3);
+    F32DevicePtr temp = F32DevicePtr(pc.scratch_bda2);
+    U32DevicePtr out_pack = U32DevicePtr(pc.scratch_bda3);
 
     if (pass_id == 0) {
         // 水平 Pass：每次调用处理一行。
-        int y = int(gl_WorkGroupID.x);
+        int y = int(gid.x);
         if (y >= height) {
             return;
         }
@@ -114,38 +103,38 @@ void main() {
             }
             edt_1d(width);
             for (int x = 0; x < width; ++x) {
-                temp.f[(y * width + x) * 2 + pair] = s_d[x];
+                temp[(y * width + x) * 2 + pair] = s_d[x];
             }
         }
     } else if (pass_id == 1) {
         // 垂直 Pass：每次调用处理一列。
-        int x = int(gl_WorkGroupID.x);
+        int x = int(gid.x);
         if (x >= width) {
             return;
         }
         for (int pair = 0; pair < 2; ++pair) {
             for (int y = 0; y < height; ++y) {
-                s_f[y] = temp.f[(y * width + x) * 2 + pair];
+                s_f[y] = temp[(y * width + x) * 2 + pair];
             }
             edt_1d(height);
             for (int y = 0; y < height; ++y) {
-                temp.f[(y * width + x) * 2 + pair] = s_d[y];
+                temp[(y * width + x) * 2 + pair] = s_d[y];
             }
         }
     } else {
         // 打包 Pass：每次调用处理一个纹素。
-        int i = int(gl_WorkGroupID.x);
+        int i = int(gid.x);
         if (i >= width * height) {
             return;
         }
         bool inside = coverage_at(coverage, i) >= 128u;
-        float d_out = sqrt(temp.f[i * 2 + 0]);
-        float d_in = sqrt(temp.f[i * 2 + 1]);
+        float d_out = sqrt(temp[i * 2 + 0]);
+        float d_in = sqrt(temp[i * 2 + 1]);
         float signed_dist = inside ? -d_out : d_in;
         float spread = float(spread_q8) / 256.0;
         float value = clamp(0.5 - signed_dist / (2.0 * spread), 0.0, 1.0);
         uint v = uint(value * 255.0 + 0.5);
         uint alpha = coverage_at(coverage, i);
-        out_pack.u[i] = v | (v << 8) | (v << 16) | (alpha << 24);
+        out_pack[i] = v | (v << 8) | (v << 16) | (alpha << 24);
     }
 }
