@@ -83,63 +83,26 @@ fn format_unfocused_idle_label(fps: Option<u32>, strings: &SettingsStrings) -> S
     }
 }
 
-/// 定位常规帧率上限在预设列表中的最近索引（支持非预设自定义值就近对齐）。
-fn nearest_base_cap_index(cap: FrameRateCap) -> usize {
-    if let Some(exact) = BASE_FRAME_RATE_CAP_PRESETS.iter().position(|&p| p == cap) {
-        return exact;
-    }
-    match cap {
-        FrameRateCap::MatchDisplay => 0,
-        FrameRateCap::Unlimited => BASE_FRAME_RATE_CAP_PRESETS.len() - 1,
-        FrameRateCap::Fixed(target) => BASE_FRAME_RATE_CAP_PRESETS
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, p)| match p {
-                FrameRateCap::Fixed(v) => Some((idx, v.abs_diff(target))),
-                _ => None,
-            })
-            .min_by_key(|&(_, dist)| dist)
-            .map_or(0, |(idx, _)| idx),
-    }
+/// 定位常规帧率上限在预设列表中的精确索引；非预设值返回 `None` 以显式回显「自定义（当前值）」。
+fn exact_base_cap_index(cap: FrameRateCap) -> Option<usize> {
+    BASE_FRAME_RATE_CAP_PRESETS.iter().position(|&p| p == cap)
 }
 
-/// 定位主动交互频率上限在预设列表中的最近索引。
-fn nearest_interactive_cap_index(cap: InteractiveFrameRateCap) -> usize {
-    if let Some(exact) = INTERACTIVE_FRAME_RATE_CAP_PRESETS
+/// 定位主动交互频率上限在预设列表中的精确索引；非预设值返回 `None` 以显式回显「自定义（当前值）」。
+fn exact_interactive_cap_index(cap: InteractiveFrameRateCap) -> Option<usize> {
+    INTERACTIVE_FRAME_RATE_CAP_PRESETS
         .iter()
         .position(|&p| p == cap)
-    {
-        return exact;
-    }
-    match cap {
-        InteractiveFrameRateCap::Unlimited => 0,
-        InteractiveFrameRateCap::MatchDisplay => INTERACTIVE_FRAME_RATE_CAP_PRESETS.len() - 1,
-        InteractiveFrameRateCap::FollowInputWithCap(target) => INTERACTIVE_FRAME_RATE_CAP_PRESETS
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, p)| match p {
-                InteractiveFrameRateCap::FollowInputWithCap(v) => Some((idx, v.abs_diff(target))),
-                _ => None,
-            })
-            .min_by_key(|&(_, dist)| dist)
-            .map_or(0, |(idx, _)| idx),
-    }
 }
 
-/// 定位后台失焦降帧策略在预设列表中的最近索引。
-fn nearest_unfocused_idle_index(fps: Option<u32>) -> usize {
-    if let Some(exact) = UNFOCUSED_IDLE_FPS_PRESETS.iter().position(|&p| p == fps) {
-        return exact;
-    }
-    match fps {
-        None => 0,
-        Some(target) => UNFOCUSED_IDLE_FPS_PRESETS
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, p)| p.map(|v| (idx, v.abs_diff(target))))
-            .min_by_key(|&(_, dist)| dist)
-            .map_or(0, |(idx, _)| idx),
-    }
+/// 定位后台失焦降帧策略在预设列表中的精确索引；非预设值返回 `None` 以显式回显「自定义（当前值）」。
+fn exact_unfocused_idle_index(fps: Option<u32>) -> Option<usize> {
+    UNFOCUSED_IDLE_FPS_PRESETS.iter().position(|&p| p == fps)
+}
+
+/// 定位浮点预设列表中的精确索引（容差 `1e-3`）。
+fn exact_f32_preset_index(presets: &[f32], current: f32) -> Option<usize> {
+    presets.iter().position(|&p| (p - current).abs() < 1e-3)
 }
 
 pub(super) fn render_display_module(
@@ -164,16 +127,29 @@ pub(super) fn render_display_module(
             format!("{scale_pct}%"),
             hl("display.ui_scale"),
             |right, _| {
-                let options: Vec<String> = UI_SCALE_DROPDOWN_PRESETS
+                let mut options: Vec<String> = UI_SCALE_DROPDOWN_PRESETS
                     .iter()
                     .map(|&p| format!("{}%", (p * 100.0).round() as u32))
                     .collect();
-                let selected = nearest_preset_index(&UI_SCALE_DROPDOWN_PRESETS, current_scale);
+                let selected =
+                    if let Some(idx) = exact_f32_preset_index(&UI_SCALE_DROPDOWN_PRESETS, current_scale)
+                    {
+                        idx
+                    } else {
+                        options.push(format!(
+                            "{} ({scale_pct}%)",
+                            strings.outline_preset_custom
+                        ));
+                        options.len() - 1
+                    };
                 let mut desc = SelectDesc::new(Rect::ZERO, options);
                 desc.initial_selection = Some(selected);
                 right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_UI_SCALE_KEY, desc, |idx| {
-                        let scale = UI_SCALE_DROPDOWN_PRESETS.get(idx).copied().unwrap_or(1.0);
+                    ui.select_action(SETTINGS_SELECT_UI_SCALE_KEY, desc, move |idx| {
+                        let scale = UI_SCALE_DROPDOWN_PRESETS
+                            .get(idx)
+                            .copied()
+                            .unwrap_or(current_scale);
                         SettingsEvent::UiScaleChanged(scale)
                     });
                 });
@@ -283,17 +259,30 @@ pub(super) fn render_display_module(
                         format!("{font_scale:.2}x"),
                         hl("display.font_scale"),
                         |right, _| {
-                            let options: Vec<String> = FONT_SCALE_PRESETS
+                            let mut options: Vec<String> = FONT_SCALE_PRESETS
                                 .iter()
                                 .map(|&p| format!("{p:.2}x"))
                                 .collect();
-                            let selected = nearest_preset_index(&FONT_SCALE_PRESETS, font_scale);
+                            let selected = if let Some(idx) =
+                                exact_f32_preset_index(&FONT_SCALE_PRESETS, font_scale)
+                            {
+                                idx
+                            } else {
+                                options.push(format!(
+                                    "{} ({font_scale:.2}x)",
+                                    strings.outline_preset_custom
+                                ));
+                                options.len() - 1
+                            };
                             let mut desc = SelectDesc::new(Rect::ZERO, options);
                             desc.initial_selection = Some(selected);
                             let base_font = store_font_settings(store);
                             right.unscoped(|u| {
                                 u.select_action(SETTINGS_SELECT_FONT_SCALE_KEY, desc, move |idx| {
-                                    let scale = FONT_SCALE_PRESETS.get(idx).copied().unwrap_or(1.0);
+                                    let scale = FONT_SCALE_PRESETS
+                                        .get(idx)
+                                        .copied()
+                                        .unwrap_or(font_scale);
                                     SettingsEvent::FontChanged(FontSettings {
                                         font_scale: scale,
                                         ..base_font.clone()
@@ -419,11 +408,21 @@ pub(super) fn render_display_module(
                         strings.frame_pacing_base_cap_description,
                         hl("display.frame_pacing.base_cap"),
                         |right, _| {
-                            let options: Vec<String> = BASE_FRAME_RATE_CAP_PRESETS
+                            let mut options: Vec<String> = BASE_FRAME_RATE_CAP_PRESETS
                                 .iter()
                                 .map(|&cap| format_base_frame_cap_label(cap, strings))
                                 .collect();
-                            let selected = nearest_base_cap_index(pacing.base_cap);
+                            let selected = if let Some(idx) = exact_base_cap_index(pacing.base_cap)
+                            {
+                                idx
+                            } else {
+                                options.push(format!(
+                                    "{} ({})",
+                                    strings.outline_preset_custom,
+                                    format_base_frame_cap_label(pacing.base_cap, strings)
+                                ));
+                                options.len() - 1
+                            };
                             let mut desc = SelectDesc::new(Rect::ZERO, options);
                             desc.initial_selection = Some(selected);
                             right.unscoped(|u| {
@@ -435,7 +434,7 @@ pub(super) fn render_display_module(
                                         next.base_cap = BASE_FRAME_RATE_CAP_PRESETS
                                             .get(idx)
                                             .copied()
-                                            .unwrap_or(FrameRateCap::MatchDisplay);
+                                            .unwrap_or(pacing.base_cap);
                                         SettingsEvent::FramePacingChanged(next)
                                     },
                                 );
@@ -471,13 +470,27 @@ pub(super) fn render_display_module(
                         mix_key(mod_key, 0x204),
                         strings.frame_pacing_interactive_cap_label,
                         strings.frame_pacing_interactive_cap_description,
-                        hl("display.frame_pacing.low_latency_interaction"),
+                        hl("display.frame_pacing.interactive_cap"),
                         |right, _| {
-                            let options: Vec<String> = INTERACTIVE_FRAME_RATE_CAP_PRESETS
+                            let mut options: Vec<String> = INTERACTIVE_FRAME_RATE_CAP_PRESETS
                                 .iter()
                                 .map(|&cap| format_interactive_frame_cap_label(cap, strings))
                                 .collect();
-                            let selected = nearest_interactive_cap_index(pacing.interactive_cap);
+                            let selected = if let Some(idx) =
+                                exact_interactive_cap_index(pacing.interactive_cap)
+                            {
+                                idx
+                            } else {
+                                options.push(format!(
+                                    "{} ({})",
+                                    strings.outline_preset_custom,
+                                    format_interactive_frame_cap_label(
+                                        pacing.interactive_cap,
+                                        strings
+                                    )
+                                ));
+                                options.len() - 1
+                            };
                             let mut desc = SelectDesc::new(Rect::ZERO, options);
                             desc.initial_selection = Some(selected);
                             right.unscoped(|u| {
@@ -491,12 +504,12 @@ pub(super) fn render_display_module(
                                                 INTERACTIVE_FRAME_RATE_CAP_PRESETS
                                                     .get(idx)
                                                     .copied()
-                                                    .unwrap_or_default();
+                                                    .unwrap_or(pacing.interactive_cap);
                                             SettingsEvent::FramePacingChanged(next)
                                         },
                                     );
                                 } else {
-                                    for idx in 0..INTERACTIVE_FRAME_RATE_CAP_PRESETS.len() {
+                                    for idx in 0..desc.options.len() {
                                         desc = desc.with_disabled_option_reason(
                                             idx,
                                             strings.frame_pacing_interactive_cap_disabled_reason,
@@ -606,11 +619,22 @@ pub(super) fn render_display_module(
                         strings.frame_pacing_unfocused_idle_description,
                         hl("display.frame_pacing.unfocused_idle"),
                         |right, _| {
-                            let options: Vec<String> = UNFOCUSED_IDLE_FPS_PRESETS
+                            let mut options: Vec<String> = UNFOCUSED_IDLE_FPS_PRESETS
                                 .iter()
                                 .map(|&fps| format_unfocused_idle_label(fps, strings))
                                 .collect();
-                            let selected = nearest_unfocused_idle_index(pacing.unfocused_idle_fps);
+                            let selected = if let Some(idx) =
+                                exact_unfocused_idle_index(pacing.unfocused_idle_fps)
+                            {
+                                idx
+                            } else {
+                                options.push(format!(
+                                    "{} ({})",
+                                    strings.outline_preset_custom,
+                                    format_unfocused_idle_label(pacing.unfocused_idle_fps, strings)
+                                ));
+                                options.len() - 1
+                            };
                             let mut desc = SelectDesc::new(Rect::ZERO, options);
                             desc.initial_selection = Some(selected);
                             right.unscoped(|u| {
@@ -619,8 +643,10 @@ pub(super) fn render_display_module(
                                     desc,
                                     move |idx| {
                                         let mut next = pacing;
-                                        next.unfocused_idle_fps =
-                                            UNFOCUSED_IDLE_FPS_PRESETS.get(idx).copied().flatten();
+                                        next.unfocused_idle_fps = UNFOCUSED_IDLE_FPS_PRESETS
+                                            .get(idx)
+                                            .copied()
+                                            .unwrap_or(pacing.unfocused_idle_fps);
                                         SettingsEvent::FramePacingChanged(next)
                                     },
                                 );
@@ -642,4 +668,20 @@ pub(super) fn render_display_module(
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::Display),
         store,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_preset_helpers_return_none_for_custom_values() {
+        assert_eq!(exact_base_cap_index(FrameRateCap::Fixed(137)), None);
+        assert_eq!(
+            exact_interactive_cap_index(InteractiveFrameRateCap::FollowInputWithCap(165)),
+            None
+        );
+        assert_eq!(exact_unfocused_idle_index(Some(17)), None);
+        assert_eq!(exact_f32_preset_index(&UI_SCALE_DROPDOWN_PRESETS, 1.33), None);
+    }
 }

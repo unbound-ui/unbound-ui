@@ -7,13 +7,14 @@ use unbound_math::Rect;
 use unbound_settings_core::{
     ContextMenuMode, DragGuardPresetSetting, DragGuardSettings, SettingsStore, ShuangpinScheme,
 };
-use unbound_widgets::{ButtonDesc, SelectDesc, SwitchDesc};
+use unbound_widgets::{ButtonDesc, SelectDesc, SwitchDesc, TooltipDesc};
 
 use crate::event::{SettingsEvent, SettingsViewState};
 use crate::i18n::SettingsStrings;
 use crate::module::BuiltinSettingsModule;
 
-use super::super::keys::{SETTINGS_EXPANDER_DRAG_GUARD_KEY, nearest_preset_index};
+use super::super::keys::SETTINGS_EXPANDER_DRAG_GUARD_KEY;
+use super::super::overlays::DisabledAwareWidget;
 use super::super::{SettingsExtensionSlot, SettingsRenderHooks};
 
 const WHEEL_MULTIPLIER_PRESETS: [f32; 6] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0];
@@ -50,12 +51,16 @@ fn drag_guard_preset_label(
     }
 }
 
-fn nearest_u64_preset_index(presets: &[u64], value: u64) -> usize {
-    presets
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, p)| p.abs_diff(value))
-        .map_or(0, |(idx, _)| idx)
+fn exact_u64_preset_index(presets: &[u64], value: u64) -> Option<usize> {
+    presets.iter().position(|&p| p == value)
+}
+
+fn exact_u32_preset_index(presets: &[u32], value: u32) -> Option<usize> {
+    presets.iter().position(|&p| p == value)
+}
+
+fn exact_f32_preset_index(presets: &[f32], value: f32) -> Option<usize> {
+    presets.iter().position(|&p| (p - value).abs() < 1e-3)
 }
 
 fn format_dp(value: f64) -> String {
@@ -66,12 +71,8 @@ fn format_dp(value: f64) -> String {
     }
 }
 
-fn nearest_f64_preset_index(presets: &[f64], value: f64) -> usize {
-    presets
-        .iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| (*a - value).abs().total_cmp(&(*b - value).abs()))
-        .map_or(0, |(idx, _)| idx)
+fn exact_f64_preset_index(presets: &[f64], value: f64) -> Option<usize> {
+    presets.iter().position(|&p| (p - value).abs() < 1e-4)
 }
 
 fn context_menu_mode_label(mode: ContextMenuMode, strings: &SettingsStrings) -> &'static str {
@@ -187,15 +188,25 @@ pub fn render_drag_guard_settings_group(
                         format_dp(dg.drag_start_dp),
                         hl("input_and_search.drag_guard.drag_start_dp"),
                         |right, _| {
-                            let options: Vec<String> = DRAG_GUARD_START_DP_PRESETS
+                            let cur = base_start.drag_guard.drag_start_dp;
+                            let mut options: Vec<String> = DRAG_GUARD_START_DP_PRESETS
                                 .iter()
                                 .map(|&v| format_dp(v))
                                 .collect();
+                            let selected = if let Some(idx) =
+                                exact_f64_preset_index(&DRAG_GUARD_START_DP_PRESETS, cur)
+                            {
+                                idx
+                            } else {
+                                options.push(format!(
+                                    "{} ({})",
+                                    strings.outline_preset_custom,
+                                    format_dp(cur)
+                                ));
+                                options.len() - 1
+                            };
                             let mut desc = SelectDesc::new(Rect::ZERO, options);
-                            desc.initial_selection = Some(nearest_f64_preset_index(
-                                &DRAG_GUARD_START_DP_PRESETS,
-                                base_start.drag_guard.drag_start_dp,
-                            ));
+                            desc.initial_selection = Some(selected);
                             let base = base_start.clone();
                             right.unscoped(|u| {
                                 u.select_action(mix_key(group_key, 0x401), desc, move |idx| {
@@ -203,7 +214,7 @@ pub fn render_drag_guard_settings_group(
                                     next.drag_guard.drag_start_dp = DRAG_GUARD_START_DP_PRESETS
                                         .get(idx)
                                         .copied()
-                                        .unwrap_or(8.0);
+                                        .unwrap_or(cur);
                                     next.drag_guard = next.drag_guard.sanitized();
                                     SettingsEvent::InputAndSearchChanged(next)
                                 });
@@ -219,15 +230,24 @@ pub fn render_drag_guard_settings_group(
                         format!("{} ms", dg.min_intent_ms),
                         hl("input_and_search.drag_guard.min_intent_ms"),
                         |right, _| {
-                            let options: Vec<String> = DRAG_GUARD_MIN_INTENT_MS_PRESETS
+                            let cur = base_intent.drag_guard.min_intent_ms;
+                            let mut options: Vec<String> = DRAG_GUARD_MIN_INTENT_MS_PRESETS
                                 .iter()
                                 .map(|&v| format!("{v} ms"))
                                 .collect();
+                            let selected = if let Some(idx) =
+                                exact_u64_preset_index(&DRAG_GUARD_MIN_INTENT_MS_PRESETS, cur)
+                            {
+                                idx
+                            } else {
+                                options.push(format!(
+                                    "{} ({cur} ms)",
+                                    strings.outline_preset_custom
+                                ));
+                                options.len() - 1
+                            };
                             let mut desc = SelectDesc::new(Rect::ZERO, options);
-                            desc.initial_selection = Some(nearest_u64_preset_index(
-                                &DRAG_GUARD_MIN_INTENT_MS_PRESETS,
-                                base_intent.drag_guard.min_intent_ms,
-                            ));
+                            desc.initial_selection = Some(selected);
                             let base = base_intent.clone();
                             right.unscoped(|u| {
                                 u.select_action(mix_key(group_key, 0x402), desc, move |idx| {
@@ -236,7 +256,7 @@ pub fn render_drag_guard_settings_group(
                                         DRAG_GUARD_MIN_INTENT_MS_PRESETS
                                             .get(idx)
                                             .copied()
-                                            .unwrap_or(280);
+                                            .unwrap_or(cur);
                                     next.drag_guard = next.drag_guard.sanitized();
                                     SettingsEvent::InputAndSearchChanged(next)
                                 });
@@ -252,15 +272,24 @@ pub fn render_drag_guard_settings_group(
                         format!("{} ms", dg.mutating_dwell_ms),
                         hl("input_and_search.drag_guard.mutating_dwell_ms"),
                         |right, _| {
-                            let options: Vec<String> = DRAG_GUARD_MUTATING_DWELL_MS_PRESETS
+                            let cur = base_mut_dwell.drag_guard.mutating_dwell_ms;
+                            let mut options: Vec<String> = DRAG_GUARD_MUTATING_DWELL_MS_PRESETS
                                 .iter()
                                 .map(|&v| format!("{v} ms"))
                                 .collect();
+                            let selected = if let Some(idx) =
+                                exact_u64_preset_index(&DRAG_GUARD_MUTATING_DWELL_MS_PRESETS, cur)
+                            {
+                                idx
+                            } else {
+                                options.push(format!(
+                                    "{} ({cur} ms)",
+                                    strings.outline_preset_custom
+                                ));
+                                options.len() - 1
+                            };
                             let mut desc = SelectDesc::new(Rect::ZERO, options);
-                            desc.initial_selection = Some(nearest_u64_preset_index(
-                                &DRAG_GUARD_MUTATING_DWELL_MS_PRESETS,
-                                base_mut_dwell.drag_guard.mutating_dwell_ms,
-                            ));
+                            desc.initial_selection = Some(selected);
                             let base = base_mut_dwell.clone();
                             right.unscoped(|u| {
                                 u.select_action(mix_key(group_key, 0x403), desc, move |idx| {
@@ -269,7 +298,7 @@ pub fn render_drag_guard_settings_group(
                                         DRAG_GUARD_MUTATING_DWELL_MS_PRESETS
                                             .get(idx)
                                             .copied()
-                                            .unwrap_or(220);
+                                            .unwrap_or(cur);
                                     next.drag_guard = next.drag_guard.sanitized();
                                     SettingsEvent::InputAndSearchChanged(next)
                                 });
@@ -285,15 +314,26 @@ pub fn render_drag_guard_settings_group(
                         format!("{} ms", dg.mutating_chain_dwell_ms),
                         hl("input_and_search.drag_guard.mutating_chain_dwell_ms"),
                         |right, _| {
-                            let options: Vec<String> = DRAG_GUARD_MUTATING_CHAIN_DWELL_MS_PRESETS
-                                .iter()
-                                .map(|&v| format!("{v} ms"))
-                                .collect();
-                            let mut desc = SelectDesc::new(Rect::ZERO, options);
-                            desc.initial_selection = Some(nearest_u64_preset_index(
+                            let cur = base_mut_chain.drag_guard.mutating_chain_dwell_ms;
+                            let mut options: Vec<String> =
+                                DRAG_GUARD_MUTATING_CHAIN_DWELL_MS_PRESETS
+                                    .iter()
+                                    .map(|&v| format!("{v} ms"))
+                                    .collect();
+                            let selected = if let Some(idx) = exact_u64_preset_index(
                                 &DRAG_GUARD_MUTATING_CHAIN_DWELL_MS_PRESETS,
-                                base_mut_chain.drag_guard.mutating_chain_dwell_ms,
-                            ));
+                                cur,
+                            ) {
+                                idx
+                            } else {
+                                options.push(format!(
+                                    "{} ({cur} ms)",
+                                    strings.outline_preset_custom
+                                ));
+                                options.len() - 1
+                            };
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(selected);
                             let base = base_mut_chain.clone();
                             right.unscoped(|u| {
                                 u.select_action(mix_key(group_key, 0x404), desc, move |idx| {
@@ -302,7 +342,7 @@ pub fn render_drag_guard_settings_group(
                                         DRAG_GUARD_MUTATING_CHAIN_DWELL_MS_PRESETS
                                             .get(idx)
                                             .copied()
-                                            .unwrap_or(140);
+                                            .unwrap_or(cur);
                                     next.drag_guard = next.drag_guard.sanitized();
                                     SettingsEvent::InputAndSearchChanged(next)
                                 });
@@ -318,15 +358,24 @@ pub fn render_drag_guard_settings_group(
                         format!("{} ms", dg.destructive_hold_ms),
                         hl("input_and_search.drag_guard.destructive_hold_ms"),
                         |right, _| {
-                            let options: Vec<String> = DRAG_GUARD_DESTRUCTIVE_HOLD_MS_PRESETS
+                            let cur = base_dest.drag_guard.destructive_hold_ms;
+                            let mut options: Vec<String> = DRAG_GUARD_DESTRUCTIVE_HOLD_MS_PRESETS
                                 .iter()
                                 .map(|&v| format!("{v} ms"))
                                 .collect();
+                            let selected = if let Some(idx) =
+                                exact_u64_preset_index(&DRAG_GUARD_DESTRUCTIVE_HOLD_MS_PRESETS, cur)
+                            {
+                                idx
+                            } else {
+                                options.push(format!(
+                                    "{} ({cur} ms)",
+                                    strings.outline_preset_custom
+                                ));
+                                options.len() - 1
+                            };
                             let mut desc = SelectDesc::new(Rect::ZERO, options);
-                            desc.initial_selection = Some(nearest_u64_preset_index(
-                                &DRAG_GUARD_DESTRUCTIVE_HOLD_MS_PRESETS,
-                                base_dest.drag_guard.destructive_hold_ms,
-                            ));
+                            desc.initial_selection = Some(selected);
                             let base = base_dest.clone();
                             right.unscoped(|u| {
                                 u.select_action(mix_key(group_key, 0x405), desc, move |idx| {
@@ -335,7 +384,7 @@ pub fn render_drag_guard_settings_group(
                                         DRAG_GUARD_DESTRUCTIVE_HOLD_MS_PRESETS
                                             .get(idx)
                                             .copied()
-                                            .unwrap_or(500);
+                                            .unwrap_or(cur);
                                     next.drag_guard = next.drag_guard.sanitized();
                                     SettingsEvent::InputAndSearchChanged(next)
                                 });
@@ -351,15 +400,27 @@ pub fn render_drag_guard_settings_group(
                         format_dp(dg.origin_cancel_radius_dp),
                         hl("input_and_search.drag_guard.origin_cancel_radius_dp"),
                         |right, _| {
-                            let options: Vec<String> = DRAG_GUARD_ORIGIN_CANCEL_RADIUS_DP_PRESETS
-                                .iter()
-                                .map(|&v| format_dp(v))
-                                .collect();
-                            let mut desc = SelectDesc::new(Rect::ZERO, options);
-                            desc.initial_selection = Some(nearest_f64_preset_index(
+                            let cur = base_origin.drag_guard.origin_cancel_radius_dp;
+                            let mut options: Vec<String> =
+                                DRAG_GUARD_ORIGIN_CANCEL_RADIUS_DP_PRESETS
+                                    .iter()
+                                    .map(|&v| format_dp(v))
+                                    .collect();
+                            let selected = if let Some(idx) = exact_f64_preset_index(
                                 &DRAG_GUARD_ORIGIN_CANCEL_RADIUS_DP_PRESETS,
-                                base_origin.drag_guard.origin_cancel_radius_dp,
-                            ));
+                                cur,
+                            ) {
+                                idx
+                            } else {
+                                options.push(format!(
+                                    "{} ({})",
+                                    strings.outline_preset_custom,
+                                    format_dp(cur)
+                                ));
+                                options.len() - 1
+                            };
+                            let mut desc = SelectDesc::new(Rect::ZERO, options);
+                            desc.initial_selection = Some(selected);
                             let base = base_origin.clone();
                             right.unscoped(|u| {
                                 u.select_action(mix_key(group_key, 0x406), desc, move |idx| {
@@ -368,7 +429,7 @@ pub fn render_drag_guard_settings_group(
                                         DRAG_GUARD_ORIGIN_CANCEL_RADIUS_DP_PRESETS
                                             .get(idx)
                                             .copied()
-                                            .unwrap_or(14.0);
+                                            .unwrap_or(cur);
                                     next.drag_guard = next.drag_guard.sanitized();
                                     SettingsEvent::InputAndSearchChanged(next)
                                 });
@@ -376,7 +437,8 @@ pub fn render_drag_guard_settings_group(
                         },
                     );
 
-                    // 3.7 恢复默认
+                    // 3.7 恢复默认（当前已是默认配置时禁用按钮并提示原因，避免空操作）
+                    let is_default = *dg == DragGuardSettings::default();
                     let base_reset = cfg.clone();
                     card.row_highlighted(
                         mix_key(group_key, 0x307),
@@ -387,12 +449,28 @@ pub fn render_drag_guard_settings_group(
                             let k = mix_key(group_key, 0x407);
                             let mut next = base_reset.clone();
                             next.drag_guard = DragGuardSettings::default();
+                            let btn = ButtonDesc::label(strings.drag_guard_reset_default_action);
                             right.unscoped(|u| {
-                                u.bind_action(k, SettingsEvent::InputAndSearchChanged(next));
-                                u.button(
-                                    k,
-                                    ButtonDesc::label(strings.drag_guard_reset_default_action),
-                                );
+                                if is_default {
+                                    u.add(
+                                        k,
+                                        DisabledAwareWidget {
+                                            inner: btn,
+                                            disabled: true,
+                                        },
+                                    );
+                                    u.tooltip_for(
+                                        k,
+                                        TooltipDesc::labeled(
+                                            Rect::ZERO,
+                                            Rect::ZERO,
+                                            strings.drag_guard_preset_standard,
+                                        ),
+                                    );
+                                } else {
+                                    u.bind_action(k, SettingsEvent::InputAndSearchChanged(next));
+                                    u.button(k, btn);
+                                }
                             });
                         },
                     );
@@ -426,14 +504,18 @@ pub(super) fn render_input_and_search_module(
             format!("{:.2}x", cfg.wheel_scroll_multiplier),
             hl("input_and_search.pointer"),
             |right, _| {
-                let options: Vec<String> = WHEEL_MULTIPLIER_PRESETS
+                let cur = base_wheel.wheel_scroll_multiplier;
+                let mut options: Vec<String> = WHEEL_MULTIPLIER_PRESETS
                     .iter()
                     .map(|&v| format!("{v:.2}x"))
                     .collect();
-                let selected = nearest_preset_index(
-                    &WHEEL_MULTIPLIER_PRESETS,
-                    base_wheel.wheel_scroll_multiplier,
-                );
+                let selected =
+                    if let Some(idx) = exact_f32_preset_index(&WHEEL_MULTIPLIER_PRESETS, cur) {
+                        idx
+                    } else {
+                        options.push(format!("{} ({cur:.2}x)", strings.outline_preset_custom));
+                        options.len() - 1
+                    };
                 let mut desc = SelectDesc::new(Rect::ZERO, options);
                 desc.initial_selection = Some(selected);
                 let base = base_wheel.clone();
@@ -441,7 +523,7 @@ pub(super) fn render_input_and_search_module(
                     ui.select_action(mix_key(mod_key, 0x201), desc, move |idx| {
                         let mut next = base.clone();
                         next.wheel_scroll_multiplier =
-                            WHEEL_MULTIPLIER_PRESETS.get(idx).copied().unwrap_or(1.0);
+                            WHEEL_MULTIPLIER_PRESETS.get(idx).copied().unwrap_or(cur);
                         SettingsEvent::InputAndSearchChanged(next)
                     });
                 });
@@ -461,7 +543,8 @@ pub(super) fn render_input_and_search_module(
             },
             hl("input_and_search.pointer"),
             |right, _| {
-                let options: Vec<String> = CLICK_COOLDOWN_PRESETS
+                let cur = base_click.single_click_cooldown_ms;
+                let mut options: Vec<String> = CLICK_COOLDOWN_PRESETS
                     .iter()
                     .map(|&v| {
                         if v == 0 {
@@ -471,10 +554,13 @@ pub(super) fn render_input_and_search_module(
                         }
                     })
                     .collect();
-                let selected = CLICK_COOLDOWN_PRESETS
-                    .iter()
-                    .position(|&v| v == base_click.single_click_cooldown_ms)
-                    .unwrap_or(0);
+                let selected =
+                    if let Some(idx) = exact_u32_preset_index(&CLICK_COOLDOWN_PRESETS, cur) {
+                        idx
+                    } else {
+                        options.push(format!("{} ({cur} ms)", strings.outline_preset_custom));
+                        options.len() - 1
+                    };
                 let mut desc = SelectDesc::new(Rect::ZERO, options);
                 desc.initial_selection = Some(selected);
                 let base = base_click.clone();
@@ -482,7 +568,7 @@ pub(super) fn render_input_and_search_module(
                     ui.select_action(mix_key(mod_key, 0x203), desc, move |idx| {
                         let mut next = base.clone();
                         next.single_click_cooldown_ms =
-                            CLICK_COOLDOWN_PRESETS.get(idx).copied().unwrap_or(0);
+                            CLICK_COOLDOWN_PRESETS.get(idx).copied().unwrap_or(cur);
                         SettingsEvent::InputAndSearchChanged(next)
                     });
                 });
@@ -611,15 +697,38 @@ pub(super) fn render_input_and_search_module(
                 let mut desc = SelectDesc::new(Rect::ZERO, options);
                 desc.initial_selection = Some(selected);
                 let base = base_scheme.clone();
+                let k = mix_key(mod_key, 0x208);
                 right.unscoped(|ui| {
-                    ui.select_action(mix_key(mod_key, 0x208), desc, move |idx| {
-                        let mut next = base.clone();
-                        next.search_shuangpin_scheme = SHUANGPIN_SCHEME_VARIANTS
-                            .get(idx)
-                            .copied()
-                            .unwrap_or(ShuangpinScheme::Microsoft);
-                        SettingsEvent::InputAndSearchChanged(next)
-                    });
+                    if base_scheme.search_shuangpin_enabled {
+                        ui.select_action(k, desc, move |idx| {
+                            let mut next = base.clone();
+                            next.search_shuangpin_scheme = SHUANGPIN_SCHEME_VARIANTS
+                                .get(idx)
+                                .copied()
+                                .unwrap_or(ShuangpinScheme::Microsoft);
+                            SettingsEvent::InputAndSearchChanged(next)
+                        });
+                    } else {
+                        for idx in 0..desc.options.len() {
+                            desc = desc
+                                .with_disabled_option_reason(idx, strings.input_shuangpin_desc);
+                        }
+                        ui.add(
+                            k,
+                            DisabledAwareWidget {
+                                inner: desc,
+                                disabled: true,
+                            },
+                        );
+                        ui.tooltip_for(
+                            k,
+                            TooltipDesc::labeled(
+                                Rect::ZERO,
+                                Rect::ZERO,
+                                strings.input_shuangpin_desc,
+                            ),
+                        );
+                    }
                 });
             },
         );
@@ -657,4 +766,23 @@ pub(super) fn render_input_and_search_module(
         SettingsExtensionSlot::ModuleFooterSections(BuiltinSettingsModule::InputAndSearch),
         store,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_preset_helpers_detect_custom_values() {
+        assert_eq!(exact_f32_preset_index(&WHEEL_MULTIPLIER_PRESETS, 1.37), None);
+        assert_eq!(exact_u32_preset_index(&CLICK_COOLDOWN_PRESETS, 123), None);
+        assert_eq!(
+            exact_f64_preset_index(&DRAG_GUARD_START_DP_PRESETS, 7.5),
+            None
+        );
+        assert_eq!(
+            exact_u64_preset_index(&DRAG_GUARD_MIN_INTENT_MS_PRESETS, 233),
+            None
+        );
+    }
 }
