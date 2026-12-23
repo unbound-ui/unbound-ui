@@ -251,7 +251,7 @@ impl WelcomeActionDecoder {
                 Some(WelcomeEvent::StepChanged(target))
             }
             KIND_WIZARD_FINISH => {
-                if !model.is_wizard() {
+                if !model.is_wizard() || view_state.current_step + 1 < model.steps.len() {
                     return None;
                 }
                 let action_id = model
@@ -269,7 +269,7 @@ impl WelcomeActionDecoder {
         }
     }
 
-    /// 统一解码 [`AppEvent`]（支持指针点击与统一导航确认命令 `NAV_CONFIRM`）。
+    /// 统一解码 [`AppEvent`]（支持指针点击、统一导航确认命令 `NAV_CONFIRM` 与取消/关闭 `NAV_CANCEL`/`Escape`）。
     ///
     /// 宿主在 `Application::reduce` 中仅需一行调用即可同时承接鼠标点击与键盘无障碍激活。
     #[must_use]
@@ -289,6 +289,18 @@ impl WelcomeActionDecoder {
                 let focused = (*target).or_else(|| ctx.focused_raw())?;
                 Self::decode(focused, model, view_state)
             }
+            AppEvent::Command {
+                id,
+                phase: unbound_input::TriggerPhase::Press,
+                ..
+            } if id.as_str() == unbound_input::builtin_commands::NAV_CANCEL => {
+                Some(WelcomeEvent::CloseRequested)
+            }
+            AppEvent::Key {
+                key: unbound_app::AppKey::Escape,
+                pressed: true,
+                ..
+            } => Some(WelcomeEvent::CloseRequested),
             _ => None,
         }
     }
