@@ -40,10 +40,11 @@ use unbound_widgets::notice::{
     NOTICE_DETAILS_DEFAULT_LABEL, NOTICE_ICON_SIZE, NOTICE_MORE_ROW_HEIGHT, NOTICE_RADIUS,
     NOTICE_STACK_GAP, NOTICE_VIEWPORT_MARGIN, NoticeActionEmphasis, NoticeAnchor, NoticeChannel,
     NoticeCustomSlot, NoticeEntry, NoticeGlyphSet, NoticeLifecycle, NoticeManager,
-    NoticeRenderOptions, NoticeStackLayout, NoticeVariant, NoticeWidgetState,
-    NotificationHistoryEntry, attach_notice_selection_highlights, emit_notice_with_layout,
-    layout_notice_card, layout_notice_card_with, measure_notice_size,
-    notice_entry_selectable_lines, notice_expand_label, notice_max_body_scroll,
+    NoticeRenderOptions, NoticeSeverity, NoticeStackLayout, NoticeVariant, NoticeWidgetState,
+    NotificationHistoryEntry, NotificationHistoryFilter, NotificationHistoryStore,
+    attach_notice_selection_highlights, emit_notice_with_layout, layout_notice_card,
+    layout_notice_card_with, measure_notice_size, notice_entry_selectable_lines,
+    notice_expand_label, notice_max_body_scroll,
 };
 use unbound_widgets::overlay::OverlayEntry;
 use unbound_widgets::primitive::{glyphs as emit_glyphs, surface};
@@ -81,6 +82,64 @@ const NOTICE_SUPPRESS_ROW_GAP: f32 = 4.0;
 const NOTICE_EXIT_SLIDE_DISTANCE: f32 = 16.0;
 /// Shadow elevation for the overflow summary bar.
 const NOTICE_SUMMARY_SHADOW: f32 = 14.0;
+/// Width of the left filter rail inside the Notification History drawer in logical pixels.
+const NOTICE_HISTORY_FILTER_RAIL_WIDTH: f32 = 104.0;
+/// Font size for the non-shrinking `×N` merge count badge in logical pixels.
+const NOTICE_MERGE_BADGE_FONT_SIZE: f32 = 11.5;
+/// Height of the non-shrinking `×N` merge count badge in logical pixels.
+const NOTICE_MERGE_BADGE_HEIGHT: f32 = 20.0;
+
+/// Filter preset selectable in the left filter column of the Notification History drawer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NoticeHistoryFilterPreset {
+    /// Show all archived notifications.
+    #[default]
+    All,
+    /// Show only error-severity archived notifications.
+    Error,
+    /// Show only warning-severity archived notifications.
+    Warning,
+    /// Show only unread archived notifications.
+    Unread,
+}
+
+impl NoticeHistoryFilterPreset {
+    /// Ordered list of filter presets rendered in the drawer's left filter column.
+    pub const ALL: [Self; 4] = [Self::All, Self::Error, Self::Warning, Self::Unread];
+
+    /// Converts this preset into a [`NotificationHistoryFilter`] query predicate.
+    #[must_use]
+    pub fn to_history_filter(self) -> NotificationHistoryFilter {
+        match self {
+            Self::All => NotificationHistoryFilter::default(),
+            Self::Error => NotificationHistoryFilter {
+                severity: Some(NoticeSeverity::Error),
+                ..NotificationHistoryFilter::default()
+            },
+            Self::Warning => NotificationHistoryFilter {
+                severity: Some(NoticeSeverity::Warning),
+                ..NotificationHistoryFilter::default()
+            },
+            Self::Unread => NotificationHistoryFilter {
+                unread_only: true,
+                ..NotificationHistoryFilter::default()
+            },
+        }
+    }
+
+    /// Counts how many entries in `store` currently match this filter preset.
+    #[must_use]
+    pub fn count_in(self, store: &NotificationHistoryStore) -> usize {
+        match self {
+            Self::All => store.len(),
+            Self::Unread => store.unread_count(),
+            Self::Error | Self::Warning => {
+                let filter = self.to_history_filter();
+                store.iter().filter(|entry| filter.matches(entry)).count()
+            }
+        }
+    }
+}
 
 /// The six viewport anchors supported by [`ViewBuilder::notice_host`].
 pub const SUPPORTED_NOTICE_ANCHORS: [NoticeAnchor; 6] = [
@@ -183,10 +242,31 @@ pub const fn notice_host_history_close_key(host_key: u64) -> u64 {
     mix_key(host_key, 0x4E48_434C_4F53_0005)
 }
 
+/// Returns the deterministic node key for a filter button in the history drawer's left rail.
+#[must_use]
+pub const fn notice_host_history_filter_key(
+    host_key: u64,
+    filter: NoticeHistoryFilterPreset,
+) -> u64 {
+    let tag: u64 = match filter {
+        NoticeHistoryFilterPreset::All => 1,
+        NoticeHistoryFilterPreset::Error => 2,
+        NoticeHistoryFilterPreset::Warning => 3,
+        NoticeHistoryFilterPreset::Unread => 4,
+    };
+    mix_key(host_key, 0x4E48_464C_5452_0000 ^ tag)
+}
+
 /// Returns the deterministic container key for an archived entry inside the history drawer.
 #[must_use]
 pub const fn notice_host_history_item_key(host_key: u64, history_id: u64) -> u64 {
     mix_key(host_key, 0x4E48_4954_0000_0000 ^ history_id)
+}
+
+/// Returns the deterministic node key for the non-shrinking `×N` merge badge on a history entry.
+#[must_use]
+pub const fn notice_host_history_item_badge_key(host_key: u64, history_id: u64) -> u64 {
+    mix_key(host_key, 0x4E48_4244_4700_0000 ^ history_id)
 }
 
 /// Returns the deterministic `"Mark read"` button key for an archived history entry.
@@ -424,14 +504,19 @@ pub enum NoticeHostEvent {
         /// New open state of the drawer.
         open: bool,
     },
+    /// The active filter preset in the Notification History drawer changed.
+    HistoryFilterChanged {
+        /// Newly selected filter preset.
+        filter: NoticeHistoryFilterPreset,
+    },
     /// A single archived history entry was marked as read.
     HistoryMarkedRead {
         /// Identifier of the archived entry.
         notice_id: u64,
     },
-    /// All archived history entries were marked as read.
+    /// All archived history entries matching the active filter were marked as read.
     HistoryMarkedAllRead,
-    /// All archived history entries were cleared.
+    /// All archived history entries matching the active filter were cleared.
     HistoryCleared,
     /// A cleared history snapshot was restored via Undo.
     HistoryClearUndone {
@@ -463,6 +548,8 @@ pub struct NoticeHostOutput {
     pub pause: NoticePauseSnapshot,
     /// Whether the right-docked Notification History drawer is currently open.
     pub history_drawer_open: bool,
+    /// Active filter preset in the Notification History drawer.
+    pub history_filter: NoticeHistoryFilterPreset,
     /// Scene node ID of the Notification History drawer when open.
     pub history_drawer_node: Option<NodeId>,
     /// Non-fatal errors returned by [`PromptDecisionStore::remember`] (e.g., `NeverSuppress`).
@@ -574,6 +661,7 @@ impl<'a> NoticeHostCallbacks<'a> {
 struct NoticeHostRuntimeState {
     history_drawer_open: bool,
     prev_drawer_mounted: bool,
+    history_filter: NoticeHistoryFilterPreset,
     clear_confirm_pending: bool,
     clear_undo_snapshot: Option<Vec<NotificationHistoryEntry>>,
 }
@@ -1056,6 +1144,88 @@ impl UiWidget for NoticeHostActionButtonWidget {
     }
 }
 
+/// Independent non-shrinking `×N` merge-count badge rendered beside a history item's title.
+///
+/// Uses `NOTICE_CONTROL_RADIUS` (`4.0dp`, zero `999.0` pill radius) and `Token::SURFACE_SUNKEN`
+/// so long multilingual titles truncate inside the flexible title slot without clipping the count.
+#[derive(Clone, Debug)]
+struct NoticeMergeCountBadgeWidget {
+    label: String,
+    a11y_label: String,
+}
+
+impl NoticeMergeCountBadgeWidget {
+    fn new(repeat_count: u32, a11y_label: String) -> Self {
+        Self {
+            label: format!("×{repeat_count}"),
+            a11y_label,
+        }
+    }
+}
+
+impl UiWidget for NoticeMergeCountBadgeWidget {
+    type State = ();
+
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::Decorative;
+
+    fn initial_state(&self) -> Self::State {}
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let measured = text_ctx.measure_line(&self.label, NOTICE_MERGE_BADGE_FONT_SIZE, 600);
+        Vec2::new((measured.x + 12.0).max(28.0), NOTICE_MERGE_BADGE_HEIGHT)
+    }
+
+    fn reduce(
+        &self,
+        _state: &mut Self::State,
+        _rect: Rect,
+        _event: &WidgetInputEvent,
+        _ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        WidgetReduceOutcome::ignored()
+    }
+
+    fn emit_laid_out(
+        &self,
+        _node: u64,
+        rect: Rect,
+        _control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut out = WidgetOutput {
+            a11y: Some(A11yNode::new(Role::Status, self.a11y_label.clone(), rect)),
+            focusable: false,
+            ..Default::default()
+        };
+        out.primitives.push(surface(
+            rect,
+            NOTICE_CONTROL_RADIUS,
+            Token::SURFACE_SUNKEN,
+            0,
+        ));
+        let shaped = text_ctx.shape_line(
+            &self.label,
+            rect,
+            NOTICE_MERGE_BADGE_FONT_SIZE,
+            600,
+            AlignX::Center,
+            AlignY::Middle,
+        );
+        if !shaped.is_empty() {
+            emit_glyphs(
+                &shaped,
+                Token::TEXT_SECONDARY,
+                1,
+                &mut out.primitives,
+                &mut out.payloads,
+            );
+        }
+        out
+    }
+}
+
 /// Fluent 2 drawer button delegating rendering to [`ButtonDesc`] while recording clicks
 /// in [`NoticeHostClickState`] so `NoticeHost` can handle history actions internally.
 #[derive(Clone, Debug)]
@@ -1065,18 +1235,19 @@ struct NoticeHostDrawerButtonWidget {
 }
 
 impl NoticeHostDrawerButtonWidget {
-    fn secondary(label: impl Into<String>) -> Self {
+    fn new(label: impl Into<String>, variant: ButtonVariant) -> Self {
         Self {
             label: label.into(),
-            variant: ButtonVariant::Secondary,
+            variant,
         }
     }
 
+    fn secondary(label: impl Into<String>) -> Self {
+        Self::new(label, ButtonVariant::Secondary)
+    }
+
     fn subtle(label: impl Into<String>) -> Self {
-        Self {
-            label: label.into(),
-            variant: ButtonVariant::Subtle,
-        }
+        Self::new(label, ButtonVariant::Subtle)
     }
 }
 
@@ -1528,14 +1699,42 @@ impl ViewBuilder<'_> {
 
         // 3. Drain history drawer interactions from the previous frame.
         if rt_state.prev_drawer_mounted {
+            for preset in NoticeHistoryFilterPreset::ALL {
+                let filter_scoped = self.scoped_key(notice_host_history_filter_key(key, preset));
+                if self.take_notice_host_click(filter_scoped) && rt_state.history_filter != preset {
+                    rt_state.history_filter = preset;
+                    rt_state.clear_confirm_pending = false;
+                    output
+                        .events
+                        .push(NoticeHostEvent::HistoryFilterChanged { filter: preset });
+                }
+            }
+
+            let active_filter = rt_state.history_filter.to_history_filter();
+
             let mark_all_scoped = self.scoped_key(notice_host_history_mark_all_key(key));
             if self.take_notice_host_click(mark_all_scoped) {
-                manager.history_mut().mark_all_read();
+                if rt_state.history_filter == NoticeHistoryFilterPreset::All {
+                    manager.history_mut().mark_all_read();
+                } else {
+                    let matching_ids: Vec<u64> = manager
+                        .history()
+                        .query(&active_filter)
+                        .into_iter()
+                        .filter(|entry| !entry.read)
+                        .map(|entry| entry.id)
+                        .collect();
+                    for id in matching_ids {
+                        let _ = manager.history_mut().mark_read(id);
+                    }
+                }
                 output.events.push(NoticeHostEvent::HistoryMarkedAllRead);
             }
 
             let clear_scoped = self.scoped_key(notice_host_history_clear_key(key));
-            if self.take_notice_host_click(clear_scoped) && !manager.history().is_empty() {
+            if self.take_notice_host_click(clear_scoped)
+                && !manager.history().query(&active_filter).is_empty()
+            {
                 rt_state.clear_confirm_pending = true;
             }
 
@@ -1546,12 +1745,28 @@ impl ViewBuilder<'_> {
 
             let clear_confirm_scoped = self.scoped_key(notice_host_history_clear_confirm_key(key));
             if self.take_notice_host_click(clear_confirm_scoped) {
-                let snapshot: Vec<NotificationHistoryEntry> =
-                    manager.history().iter().cloned().collect();
                 rt_state.clear_confirm_pending = false;
+                let snapshot: Vec<NotificationHistoryEntry> =
+                    if rt_state.history_filter == NoticeHistoryFilterPreset::All {
+                        let all: Vec<_> = manager.history().iter().cloned().collect();
+                        if !all.is_empty() {
+                            manager.history_mut().clear();
+                        }
+                        all
+                    } else {
+                        let matched: Vec<_> = manager
+                            .history()
+                            .iter()
+                            .filter(|entry| active_filter.matches(entry))
+                            .cloned()
+                            .collect();
+                        for entry in &matched {
+                            let _ = manager.history_mut().remove(entry.id);
+                        }
+                        matched
+                    };
                 if !snapshot.is_empty() {
                     rt_state.clear_undo_snapshot = Some(snapshot);
-                    manager.history_mut().clear();
                     output.events.push(NoticeHostEvent::HistoryCleared);
                 }
             }
@@ -1942,10 +2157,15 @@ impl ViewBuilder<'_> {
             )
             .label(config.drawer_title.clone());
 
+            let total_count = manager.history().len();
+            let error_count = NoticeHistoryFilterPreset::Error.count_in(manager.history());
+            let warning_count = NoticeHistoryFilterPreset::Warning.count_in(manager.history());
             let unread_count = manager.history().unread_count();
+            let active_filter_preset = rt_state.history_filter;
+            let active_filter = active_filter_preset.to_history_filter();
             let history_entries: Vec<_> = manager
                 .history()
-                .entries_newest_first()
+                .query(&active_filter)
                 .into_iter()
                 .cloned()
                 .collect();
@@ -2010,114 +2230,198 @@ impl ViewBuilder<'_> {
                     },
                 );
 
-                let list_key = mix_key(key, 0x4E48_4C49_5354_0003);
+                let body_key = mix_key(key, 0x4E48_424F_4459_000B);
                 drawer.container(
-                    list_key,
+                    body_key,
                     RawNodeDesc::container()
-                        .column()
-                        .gap(8.0)
+                        .row()
+                        .gap(10.0)
                         .width(Dim::percent(100.0)),
-                    |list| {
-                        if history_entries.is_empty() {
-                            if has_clear_undo {
-                                list.container(
-                                    mix_key(key, 0x4E48_554E_444F_0009),
-                                    RawNodeDesc::container()
-                                        .row()
-                                        .align(unbound_abi::Align::Center)
-                                        .gap(8.0)
-                                        .width(Dim::percent(100.0)),
-                                    |undo_row| {
-                                        undo_row.text(
-                                            mix_key(key, 0x4E48_554E_444F_000A),
-                                            copy.notice_host_cleared_hint,
-                                            notice_text_style(13.0, 400),
-                                        );
-                                        undo_row.add(
-                                            notice_host_history_clear_undo_key(key),
-                                            NoticeHostDrawerButtonWidget::secondary(
-                                                copy.notice_host_clear_undo,
-                                            ),
-                                        );
-                                    },
-                                );
-                            } else {
-                                list.text(
-                                    mix_key(key, 0x4E48_454D_5054_0004),
-                                    copy.notice_host_empty,
-                                    notice_text_style(13.0, 400),
+                    |body| {
+                        let filter_rail_key = mix_key(key, 0x4E48_4652_4149_000C);
+                        let mut filter_rail_desc = RawNodeDesc::container()
+                            .column()
+                            .gap(4.0)
+                            .width(Dim::px(NOTICE_HISTORY_FILTER_RAIL_WIDTH));
+                        filter_rail_desc.flex_shrink = 0.0;
+                        body.container(filter_rail_key, filter_rail_desc, |rail| {
+                            let filter_items = [
+                                (
+                                    NoticeHistoryFilterPreset::All,
+                                    copy.fmt_notice_host_filter_all(total_count),
+                                ),
+                                (
+                                    NoticeHistoryFilterPreset::Error,
+                                    copy.fmt_notice_host_filter_error(error_count),
+                                ),
+                                (
+                                    NoticeHistoryFilterPreset::Warning,
+                                    copy.fmt_notice_host_filter_warning(warning_count),
+                                ),
+                                (
+                                    NoticeHistoryFilterPreset::Unread,
+                                    copy.fmt_notice_host_filter_unread(unread_count),
+                                ),
+                            ];
+                            for (preset, label) in filter_items {
+                                let variant = if preset == active_filter_preset {
+                                    ButtonVariant::Secondary
+                                } else {
+                                    ButtonVariant::Subtle
+                                };
+                                rail.add_with_layout(
+                                    notice_host_history_filter_key(key, preset),
+                                    RawNodeDesc::container().width(Dim::percent(100.0)),
+                                    NoticeHostDrawerButtonWidget::new(label, variant),
                                 );
                             }
-                        } else {
-                            for entry in &history_entries {
-                                let row_key = notice_host_history_item_key(key, entry.id);
-                                let row_desc = RawNodeDesc::container()
-                                    .column()
-                                    .padding(Edges::all(10.0))
-                                    .gap(4.0)
-                                    .radius(NOTICE_CONTROL_RADIUS)
-                                    .width(Dim::percent(100.0))
-                                    .flags(NodeFlags::CLIP);
-                                list.container(row_key, row_desc, |row| {
-                                    // Per ui-gap-3 fallback: keep inline (xN) repeat text
-                                    // to avoid overlapping hand-drawn capsule badges.
-                                    let title = if entry.repeat_count > 1 {
-                                        format!("{} (x{})", entry.title, entry.repeat_count)
-                                    } else {
-                                        entry.title.clone()
-                                    };
-                                    let title_line = if entry.read {
-                                        title
-                                    } else {
-                                        copy.fmt_notice_host_unread_suffix(&title)
-                                    };
-                                    row.text(
-                                        mix_key(row_key, 1),
-                                        title_line,
-                                        notice_text_style(13.5, 600),
-                                    );
-                                    if !entry.body.is_empty() {
-                                        row.text(
-                                            mix_key(row_key, 2),
-                                            entry.body.clone(),
-                                            notice_text_style(12.0, 400),
-                                        );
-                                    }
-                                    row.container(
-                                        mix_key(row_key, 3),
-                                        RawNodeDesc::container().row().gap(8.0),
-                                        |actions_row| {
-                                            if !entry.read {
-                                                actions_row.add(
-                                                    notice_host_history_item_read_key(
-                                                        key, entry.id,
-                                                    ),
-                                                    NoticeHostDrawerButtonWidget::subtle(
-                                                        copy.notice_host_mark_read,
-                                                    ),
-                                                );
-                                            }
-                                            for (idx, action) in entry.actions.iter().enumerate() {
-                                                actions_row.add(
-                                                    notice_host_history_item_action_key(
-                                                        key, entry.id, idx,
-                                                    ),
-                                                    NoticeHostDrawerButtonWidget::secondary(
-                                                        action.label.clone(),
-                                                    ),
-                                                );
-                                            }
-                                            actions_row.add(
-                                                notice_host_history_item_remove_key(key, entry.id),
-                                                NoticeHostDrawerButtonWidget::subtle(
-                                                    copy.notice_host_remove_item,
+                        });
+
+                        let list_key = mix_key(key, 0x4E48_4C49_5354_0003);
+                        let mut list_desc =
+                            RawNodeDesc::container().column().gap(8.0).flex_grow(1.0);
+                        list_desc.min_width = Dim::px(0.0);
+                        body.container(list_key, list_desc, |list| {
+                            if history_entries.is_empty() {
+                                if has_clear_undo {
+                                    list.container(
+                                        mix_key(key, 0x4E48_554E_444F_0009),
+                                        RawNodeDesc::container()
+                                            .row()
+                                            .align(unbound_abi::Align::Center)
+                                            .gap(8.0)
+                                            .width(Dim::percent(100.0)),
+                                        |undo_row| {
+                                            undo_row.text(
+                                                mix_key(key, 0x4E48_554E_444F_000A),
+                                                copy.notice_host_cleared_hint,
+                                                notice_text_style(13.0, 400),
+                                            );
+                                            undo_row.add(
+                                                notice_host_history_clear_undo_key(key),
+                                                NoticeHostDrawerButtonWidget::secondary(
+                                                    copy.notice_host_clear_undo,
                                                 ),
                                             );
                                         },
                                     );
-                                });
+                                } else {
+                                    let empty_label = if total_count > 0 {
+                                        copy.notice_host_filter_empty
+                                    } else {
+                                        copy.notice_host_empty
+                                    };
+                                    list.text(
+                                        mix_key(key, 0x4E48_454D_5054_0004),
+                                        empty_label,
+                                        notice_text_style(13.0, 400),
+                                    );
+                                }
+                            } else {
+                                for entry in &history_entries {
+                                    let row_key = notice_host_history_item_key(key, entry.id);
+                                    let row_desc = RawNodeDesc::container()
+                                        .column()
+                                        .padding(Edges::all(10.0))
+                                        .gap(4.0)
+                                        .radius(NOTICE_CONTROL_RADIUS)
+                                        .width(Dim::percent(100.0))
+                                        .flags(NodeFlags::CLIP);
+                                    list.container(row_key, row_desc, |row| {
+                                        let title_line = if entry.read {
+                                            entry.title.clone()
+                                        } else {
+                                            copy.fmt_notice_host_unread_suffix(&entry.title)
+                                        };
+                                        let title_row_desc = RawNodeDesc::container()
+                                            .row()
+                                            .align(unbound_abi::Align::Center)
+                                            .gap(6.0)
+                                            .width(Dim::percent(100.0));
+                                        row.container(
+                                            mix_key(row_key, 4),
+                                            title_row_desc,
+                                            |title_row| {
+                                                let mut title_slot_desc = RawNodeDesc::container()
+                                                    .flex_grow(1.0)
+                                                    .flags(NodeFlags::CLIP);
+                                                title_slot_desc.min_width = Dim::px(0.0);
+                                                title_row.container(
+                                                    mix_key(row_key, 5),
+                                                    title_slot_desc,
+                                                    |title_slot| {
+                                                        title_slot.text(
+                                                            mix_key(row_key, 1),
+                                                            title_line,
+                                                            notice_text_style(13.5, 600),
+                                                        );
+                                                    },
+                                                );
+                                                if entry.repeat_count > 1 {
+                                                    let mut badge_desc = RawNodeDesc::container();
+                                                    badge_desc.flex_shrink = 0.0;
+                                                    title_row.add_with_layout(
+                                                        notice_host_history_item_badge_key(
+                                                            key, entry.id,
+                                                        ),
+                                                        badge_desc,
+                                                        NoticeMergeCountBadgeWidget::new(
+                                                            entry.repeat_count,
+                                                            copy.fmt_notice_host_merge_count_a1y(
+                                                                entry.repeat_count,
+                                                            ),
+                                                        ),
+                                                    );
+                                                }
+                                            },
+                                        );
+                                        if !entry.body.is_empty() {
+                                            row.text(
+                                                mix_key(row_key, 2),
+                                                entry.body.clone(),
+                                                notice_text_style(12.0, 400),
+                                            );
+                                        }
+                                        row.container(
+                                            mix_key(row_key, 3),
+                                            RawNodeDesc::container().row().gap(8.0),
+                                            |actions_row| {
+                                                if !entry.read {
+                                                    actions_row.add(
+                                                        notice_host_history_item_read_key(
+                                                            key, entry.id,
+                                                        ),
+                                                        NoticeHostDrawerButtonWidget::subtle(
+                                                            copy.notice_host_mark_read,
+                                                        ),
+                                                    );
+                                                }
+                                                for (idx, action) in
+                                                    entry.actions.iter().enumerate()
+                                                {
+                                                    actions_row.add(
+                                                        notice_host_history_item_action_key(
+                                                            key, entry.id, idx,
+                                                        ),
+                                                        NoticeHostDrawerButtonWidget::secondary(
+                                                            action.label.clone(),
+                                                        ),
+                                                    );
+                                                }
+                                                actions_row.add(
+                                                    notice_host_history_item_remove_key(
+                                                        key, entry.id,
+                                                    ),
+                                                    NoticeHostDrawerButtonWidget::subtle(
+                                                        copy.notice_host_remove_item,
+                                                    ),
+                                                );
+                                            },
+                                        );
+                                    });
+                                }
                             }
-                        }
+                        });
                     },
                 );
             });
@@ -2126,6 +2430,7 @@ impl ViewBuilder<'_> {
         }
 
         output.history_drawer_open = rt_state.history_drawer_open;
+        output.history_filter = rt_state.history_filter;
         rt_state.prev_drawer_mounted = rt_state.history_drawer_open;
         self.widget_state
             .borrow_mut()
@@ -2423,8 +2728,13 @@ mod tests {
             notice_host_history_clear_cancel_key(host),
             notice_host_history_clear_undo_key(host),
             notice_host_history_close_key(host),
+            notice_host_history_filter_key(host, NoticeHistoryFilterPreset::All),
+            notice_host_history_filter_key(host, NoticeHistoryFilterPreset::Error),
+            notice_host_history_filter_key(host, NoticeHistoryFilterPreset::Warning),
+            notice_host_history_filter_key(host, NoticeHistoryFilterPreset::Unread),
             notice_host_history_item_read_key(host, 42),
             notice_host_history_item_remove_key(host, 42),
+            notice_host_history_item_badge_key(host, 42),
         ];
         for i in 0..keys.len() {
             for j in (i + 1)..keys.len() {
@@ -2442,6 +2752,7 @@ mod tests {
                 copy.notice_host_clear_undo,
                 copy.notice_host_cleared_hint,
                 copy.notice_host_empty,
+                copy.notice_host_filter_empty,
                 copy.notice_host_mark_read,
                 copy.notice_host_remove_item,
             ] {
@@ -2454,6 +2765,15 @@ mod tests {
             assert!(unread_title.contains("Alerts"));
             assert!(unread_title.contains('3'));
             assert!(unread_suffix.contains("Notice"));
+            for formatted in [
+                copy.fmt_notice_host_filter_all(5),
+                copy.fmt_notice_host_filter_error(2),
+                copy.fmt_notice_host_filter_warning(1),
+                copy.fmt_notice_host_filter_unread(4),
+                copy.fmt_notice_host_merge_count_a1y(7),
+            ] {
+                assert!(!formatted.trim().is_empty());
+            }
         }
     }
 }

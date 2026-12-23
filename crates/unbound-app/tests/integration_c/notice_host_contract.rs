@@ -10,6 +10,8 @@
 //! - `Active + Dismissing` exit animation keepalive and `reduced_motion` 0ms snap;
 //! - Overflow `"N more"` summary bar opening `StandardModal::drawer_right` backed by
 //!   `NotificationHistoryStore` (mark read, mark all read, clear all);
+//! - Left filter column (All / Error / Warning / Unread + live counts) linked with header actions
+//!   and independent non-shrinking `×N` merge badge slot (`#2791`);
 //! - `suppression_key` ("Don't show again") bridge into `PromptDecisionStore`;
 //! - Fluent 2 visual restraint (0 `BadgeDesc`, 0 `999.0` pill radius, `SurfaceChrome::overlay`).
 
@@ -19,13 +21,14 @@ use std::cell::RefCell;
 use unbound_app::Modifiers;
 use unbound_app::prelude::*;
 use unbound_app::{
-    AppKey, NOTICE_HOST_SUPPRESSION_ACTION_ID, NoticeHostCallbacks, NoticeHostConfig,
-    NoticeHostEvent, NoticeHostOutput, PromptDecisionRegistry, PromptDecisionStore,
-    PromptDescriptor, PromptSuppressionScope, collect_backdrops, notice_host_custom_slot_key,
-    notice_host_drawer_key, notice_host_drawer_scrim_key, notice_host_history_clear_key,
-    notice_host_history_close_key, notice_host_history_item_key, notice_host_history_item_read_key,
-    notice_host_history_mark_all_key, notice_host_item_key, notice_host_summary_key,
-    notice_host_suppress_key,
+    AppKey, NOTICE_HOST_SUPPRESSION_ACTION_ID, NoticeHistoryFilterPreset, NoticeHostCallbacks,
+    NoticeHostConfig, NoticeHostEvent, NoticeHostOutput, PromptDecisionRegistry,
+    PromptDecisionStore, PromptDescriptor, PromptSuppressionScope, collect_backdrops,
+    notice_host_custom_slot_key, notice_host_drawer_key, notice_host_drawer_scrim_key,
+    notice_host_history_clear_key, notice_host_history_close_key, notice_host_history_filter_key,
+    notice_host_history_item_badge_key, notice_host_history_item_key,
+    notice_host_history_item_read_key, notice_host_history_mark_all_key, notice_host_item_key,
+    notice_host_summary_key, notice_host_suppress_key,
 };
 use unbound_input::PointerButton;
 use unbound_math::{Rect, RectAnchor, Vec2};
@@ -601,6 +604,174 @@ fn notice_host_overflow_summary_opens_right_history_drawer_and_manages_history()
         unbound_app::notice_host::notice_host_history_clear_undo_key(HOST_KEY),
     );
     assert_eq!(rt.state().manager.borrow().history().len(), 2);
+}
+
+#[test]
+fn notice_host_history_drawer_filter_column_and_unclipped_merge_badge() {
+    let mut rt = AppRuntime::new(NoticeHostTestApp, Vec2::new(1024.0, 720.0));
+    rt.context_mut().set_reduced_motion(true);
+    rt.state_mut().config = NoticeHostConfig::new()
+        .with_drawer_width(280.0)
+        .with_history_drawer_open(true);
+
+    {
+        let mut mgr = rt.state().manager.borrow_mut();
+        mgr.set_reduced_motion(true);
+
+        // Push a deduplicated Error notice with a very long multilingual title (repeat_count = 7).
+        let long_title =
+            "同步失败：远端渲染管线资源索引校验异常 / Very Long Multilingual Sync Error Title";
+        for _ in 0..7 {
+            mgr.push(
+                NoticeEntry::standard_card(901, long_title, "Checksum mismatch")
+                    .with_anchor(RectAnchor::BottomRight)
+                    .with_severity(Severity::Error)
+                    .with_dedup_key("sync.error.checksum"),
+            );
+        }
+        mgr.push(
+            NoticeEntry::standard_card(902, "Disk Warning", "Low free space")
+                .with_anchor(RectAnchor::BottomRight)
+                .with_severity(Severity::Warning),
+        );
+        mgr.push(
+            NoticeEntry::standard_card(903, "Export Info", "Export finished")
+                .with_anchor(RectAnchor::BottomRight)
+                .with_severity(Severity::Info)
+                .with_action(NoticeAction::new("open", "Open")),
+        );
+        let _ = mgr.dismiss(901);
+        let _ = mgr.dismiss(902);
+        let _ = mgr.dismiss(903);
+        let _ = mgr.history_mut().mark_read(903);
+        assert_eq!(mgr.history().len(), 3);
+        assert_eq!(mgr.history().get(901).unwrap().repeat_count, 7);
+    }
+
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 1. All 4 filter presets mount and default filter is All.
+    assert_eq!(
+        rt.state().last_output.borrow().history_filter,
+        NoticeHistoryFilterPreset::All
+    );
+    for preset in NoticeHistoryFilterPreset::ALL {
+        assert!(
+            rt.world()
+                .find_key(notice_host_history_filter_key(HOST_KEY, preset))
+                .is_some(),
+            "filter button for {preset:?} must mount"
+        );
+    }
+
+    // 2. Merge count badge mounts in an independent non-shrinking slot and stays inside row bounds.
+    let row_rect = rt
+        .widget_rect(notice_host_history_item_key(HOST_KEY, 901))
+        .expect("history row 901 rect");
+    let badge_key = notice_host_history_item_badge_key(HOST_KEY, 901);
+    let badge_rect = rt
+        .widget_rect(badge_key)
+        .expect("independent merge badge must mount for repeat_count > 1");
+    assert!(
+        badge_rect.width() >= 28.0,
+        "merge count badge must not shrink below minimum width, got {}",
+        badge_rect.width()
+    );
+    assert!(
+        badge_rect.max().x <= row_rect.max().x + 0.5,
+        "merge count badge must stay unclipped within narrow drawer row: badge={badge_rect:?}, row={row_rect:?}"
+    );
+    assert!(
+        rt.world()
+            .find_key(notice_host_history_item_badge_key(HOST_KEY, 902))
+            .is_none(),
+        "repeat_count == 1 entry must not mount merge badge"
+    );
+    for prim in &rt.scene().primitives {
+        assert!(
+            prim.radii()[0] < 900.0,
+            "Fluent 2 restraint forbids 999.0 pill radius on merge badge, found {}",
+            prim.radii()[0]
+        );
+    }
+
+    // 3. Switch filter to Error -> only entry 901 mounts and event fires.
+    click_widget(
+        &mut rt,
+        notice_host_history_filter_key(HOST_KEY, NoticeHistoryFilterPreset::Error),
+    );
+    assert_eq!(
+        rt.state().last_output.borrow().history_filter,
+        NoticeHistoryFilterPreset::Error
+    );
+    assert!(
+        rt.world()
+            .find_key(notice_host_history_item_key(HOST_KEY, 901))
+            .is_some()
+    );
+    assert!(
+        rt.world()
+            .find_key(notice_host_history_item_key(HOST_KEY, 902))
+            .is_none()
+    );
+    assert!(
+        rt.world()
+            .find_key(notice_host_history_item_key(HOST_KEY, 903))
+            .is_none()
+    );
+    assert!(rt.state().all_events.borrow().iter().any(|ev| matches!(
+        ev,
+        NoticeHostEvent::HistoryFilterChanged {
+            filter: NoticeHistoryFilterPreset::Error
+        }
+    )));
+
+    // 4. Mark all read while filtered to Error -> only marks 901 read, leaving 902 unread.
+    click_widget(&mut rt, notice_host_history_mark_all_key(HOST_KEY));
+    {
+        let mgr = rt.state().manager.borrow();
+        assert!(mgr.history().get(901).unwrap().read);
+        assert!(!mgr.history().get(902).unwrap().read);
+    }
+
+    // 5. Clear all + confirm while filtered to Error -> only removes 901; Undo restores it.
+    click_widget(&mut rt, notice_host_history_clear_key(HOST_KEY));
+    click_widget(
+        &mut rt,
+        unbound_app::notice_host::notice_host_history_clear_confirm_key(HOST_KEY),
+    );
+    assert_eq!(rt.state().manager.borrow().history().len(), 2);
+    assert!(rt.state().manager.borrow().history().get(901).is_none());
+    assert!(rt.state().manager.borrow().history().get(902).is_some());
+
+    click_widget(
+        &mut rt,
+        unbound_app::notice_host::notice_host_history_clear_undo_key(HOST_KEY),
+    );
+    assert_eq!(rt.state().manager.borrow().history().len(), 3);
+    assert!(rt.state().manager.borrow().history().get(901).is_some());
+
+    // 6. Switch filter to Unread -> only entry 902 mounts.
+    click_widget(
+        &mut rt,
+        notice_host_history_filter_key(HOST_KEY, NoticeHistoryFilterPreset::Unread),
+    );
+    assert!(
+        rt.world()
+            .find_key(notice_host_history_item_key(HOST_KEY, 901))
+            .is_none()
+    );
+    assert!(
+        rt.world()
+            .find_key(notice_host_history_item_key(HOST_KEY, 902))
+            .is_some()
+    );
+    assert!(
+        rt.world()
+            .find_key(notice_host_history_item_key(HOST_KEY, 903))
+            .is_none()
+    );
 }
 
 #[test]
