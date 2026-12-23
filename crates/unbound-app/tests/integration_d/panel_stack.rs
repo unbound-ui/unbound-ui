@@ -2355,3 +2355,321 @@ fn panel_stack_no_spurious_scrollbar_on_first_frame_resize_scoped_and_dividers()
         assert_no_scrollbar(&rt, "after_shrink_resize");
     }
 }
+
+#[derive(Default)]
+struct TrailingHoverState {
+    trailing_clicks: usize,
+}
+
+struct TrailingHoverTestApp {
+    scope: UiStateScope,
+}
+
+impl TrailingHoverTestApp {
+    fn new(scope: UiStateScope) -> Self {
+        Self { scope }
+    }
+}
+
+const TRAILING_COUNT_KEY: u64 = 77_301;
+const TRAILING_ADD_BTN_KEY: u64 = 77_302;
+
+impl Application for TrailingHoverTestApp {
+    type State = TrailingHoverState;
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+        TrailingHoverState::default()
+    }
+
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        if let AppEvent::Click { node, .. } = event
+            && node == TRAILING_ADD_BTN_KEY
+        {
+            state.trailing_clicks += 1;
+            return EventOutcome::stopping(DirtyFlags::PAINT);
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        let config = PanelStackConfig::new(
+            self.scope.clone(),
+            ScrollPersistence::Ephemeral,
+        )
+        .with_density(PanelStackDensity::Balanced)
+        .with_chevron_placement(ChevronPlacement::Trailing)
+        .with_chevron_visibility(ChevronVisibility::OnHover)
+        .with_header_trailing_visibility(HeaderTrailingVisibility::OnHover);
+
+        let mut root_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0));
+        root_desc.flex_shrink = 0.0;
+
+        ui.container(20, root_desc, |root| {
+            root.panel_stack(STACK_KEY, config, |stack| {
+                stack.panel_with_trailing(
+                    PanelStackItem::new("alpha", "Alpha")
+                        .with_icon(unbound_widgets::WidgetIcon::Source(
+                            unbound_icons::IconSource::fluent(unbound_icons::FluentIcon::Folder),
+                        ))
+                        .with_sizing(PanelSizing::intrinsic())
+                        .with_default_expanded(true),
+                    |trailing| {
+                        trailing.text_muted(TRAILING_COUNT_KEY, "3", 11.0);
+                        trailing.add_with_layout(
+                            TRAILING_ADD_BTN_KEY,
+                            RawNodeDesc::container()
+                                .width(Dim::px(24.0))
+                                .height(Dim::px(24.0))
+                                .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE),
+                            ButtonDesc::new("+"),
+                        );
+                    },
+                    |body| {
+                        body.add_with_layout(
+                            BODY_BTN_A_KEY,
+                            RawNodeDesc::container()
+                                .width(Dim::px(120.0))
+                                .height(Dim::px(28.0)),
+                            ButtonDesc::new("Body A"),
+                        );
+                    },
+                );
+                stack.panel(
+                    PanelStackItem::new("beta", "Beta")
+                        .with_sizing(PanelSizing::intrinsic())
+                        .with_default_expanded(false),
+                    |body| {
+                        body.add_with_layout(
+                            BODY_BTN_B_KEY,
+                            RawNodeDesc::container()
+                                .width(Dim::px(120.0))
+                                .height(Dim::px(28.0)),
+                            ButtonDesc::new("Body B"),
+                        );
+                    },
+                );
+            });
+        });
+    }
+}
+
+fn node_primitives_max_opacity(rt: &AppRuntime<TrailingHoverTestApp>, key: u64) -> Option<f32> {
+    let (start, end) = rt.scene().node_spans.get(&key).copied()?;
+    if start >= end {
+        return None;
+    }
+    rt.scene()
+        .primitives
+        .get(start as usize..end as usize)?
+        .iter()
+        .map(unbound_gpu::data::GpuPrimitiveInstance::opacity)
+        .reduce(f32::max)
+}
+
+#[test]
+fn panel_stack_trailing_hover_visibility_geometry_and_zero_leading_indent() {
+    let mut rt = AppRuntime::new(
+        TrailingHoverTestApp::new(UiStateScope::Ephemeral),
+        Vec2::new(360.0, 480.0),
+    );
+    rt.set_motion_policy(MotionPolicy::reduced());
+    let _ = rt.frame(0.016);
+
+    let main_key = panel_stack_header_main_key(STACK_KEY, "alpha");
+    let trailing_key = panel_stack_header_trailing_key(STACK_KEY, "alpha");
+    let chevron_key = unbound_app::panel_stack_header_chevron_key(STACK_KEY, "alpha");
+    let beta_chevron_key = unbound_app::panel_stack_header_chevron_key(STACK_KEY, "beta");
+
+    let main_rect = rt.widget_rect(main_key).expect("alpha header_main rect");
+    let trailing_rect = rt
+        .widget_rect(trailing_key)
+        .expect("alpha header_trailing rect");
+    let chevron_rect = rt
+        .widget_rect(chevron_key)
+        .expect("alpha trailing_chevron rect");
+    let add_btn_rect = rt
+        .widget_rect(TRAILING_ADD_BTN_KEY)
+        .expect("alpha trailing + button rect");
+
+    // 1. 几何顺序：header_main <= header_trailing <= trailing_chevron。
+    assert!(
+        main_rect.max().x <= trailing_rect.origin.x + 0.5,
+        "header_main ({main_rect:?}) must precede header_trailing ({trailing_rect:?})"
+    );
+    assert!(
+        trailing_rect.max().x <= chevron_rect.origin.x + 0.5,
+        "header_trailing ({trailing_rect:?}) must precede trailing_chevron ({chevron_rect:?})"
+    );
+
+    // 2. Trailing 模式下前置业务图标从 rect.origin.x + pad_x 起绘（无左侧 chevron 缩进）。
+    let pad_x = PanelStackDensity::Balanced.horizontal_padding();
+    let (main_start, main_end) = rt
+        .scene()
+        .node_spans
+        .get(&main_key)
+        .copied()
+        .expect("alpha header_main primitives span");
+    let icon_prim = rt.scene().primitives[main_start as usize..main_end as usize]
+        .iter()
+        .find(|p| {
+            p.size[0] >= 10.0
+                && p.size[0] <= 20.0
+                && p.size[1] >= 10.0
+                && p.size[1] <= 20.0
+                && p.local_pos[0] >= main_rect.origin.x - 0.5
+                && p.local_pos[0] < main_rect.origin.x + pad_x + 8.0
+        })
+        .expect("leading business icon primitive must be emitted");
+    assert!(
+        (icon_prim.local_pos[0] - (main_rect.origin.x + pad_x)).abs() < 2.5,
+        "Trailing mode must place leading icon at origin.x + pad_x ({}), got {}",
+        main_rect.origin.x + pad_x,
+        icon_prim.local_pos[0]
+    );
+
+    // 3. 展开态与折叠态静息时：trailing_chevron 与 header_trailing 子树（文本 + 按钮）opacity 均为 0.0。
+    assert_eq!(
+        node_primitives_max_opacity(&rt, chevron_key).unwrap_or(1.0),
+        0.0,
+        "expanded trailing_chevron must be hidden (opacity == 0.0) at rest"
+    );
+    assert_eq!(
+        node_primitives_max_opacity(&rt, beta_chevron_key).unwrap_or(1.0),
+        0.0,
+        "collapsed trailing_chevron must also be hidden (opacity == 0.0) at rest under OnHover"
+    );
+    assert_eq!(
+        node_primitives_max_opacity(&rt, TRAILING_COUNT_KEY).unwrap_or(1.0),
+        0.0,
+        "header_trailing count text must propagate opacity == 0.0 at rest"
+    );
+    assert_eq!(
+        node_primitives_max_opacity(&rt, TRAILING_ADD_BTN_KEY).unwrap_or(1.0),
+        0.0,
+        "header_trailing + button must propagate opacity == 0.0 at rest"
+    );
+
+    // 4. 悬停 header_main、header_trailing `+` 按钮、trailing_chevron 均保持可见（opacity == 1.0）。
+    for (label, target_pos) in [
+        ("header_main", rect_center(main_rect)),
+        ("header_trailing +", rect_center(add_btn_rect)),
+        ("trailing_chevron", rect_center(chevron_rect)),
+    ] {
+        let _ = rt.pointer_move(target_pos);
+        let _ = rt.frame(0.016);
+        assert!(
+            (node_primitives_max_opacity(&rt, chevron_key).unwrap_or(0.0) - 1.0).abs() < 1e-3,
+            "hovering {label} must reveal trailing_chevron (opacity == 1.0)"
+        );
+        assert!(
+            (node_primitives_max_opacity(&rt, TRAILING_COUNT_KEY).unwrap_or(0.0) - 1.0).abs() < 1e-3,
+            "hovering {label} must reveal header_trailing count text (opacity == 1.0)"
+        );
+        assert!(
+            (node_primitives_max_opacity(&rt, TRAILING_ADD_BTN_KEY).unwrap_or(0.0) - 1.0).abs()
+                < 1e-3,
+            "hovering {label} must reveal header_trailing + button (opacity == 1.0)"
+        );
+    }
+
+    // 移开指针后恢复静息隐藏。
+    let _ = rt.pointer_move(Vec2::new(180.0, 420.0));
+    let _ = rt.frame(0.016);
+    assert_eq!(
+        node_primitives_max_opacity(&rt, chevron_key).unwrap_or(1.0),
+        0.0
+    );
+    assert_eq!(
+        node_primitives_max_opacity(&rt, TRAILING_ADD_BTN_KEY).unwrap_or(1.0),
+        0.0
+    );
+
+    // 5. 键盘聚焦到 header_main 或 header_trailing 子按钮时保持显现。
+    rt.context_mut()
+        .set_focus_visual_policy(unbound_input::FocusVisualPolicy::Always);
+    rt.focus_node(Some(TRAILING_ADD_BTN_KEY));
+    let _ = rt.frame(0.016);
+    assert!(
+        (node_primitives_max_opacity(&rt, chevron_key).unwrap_or(0.0) - 1.0).abs() < 1e-3,
+        "focusing + button inside header_trailing must keep trailing_chevron visible"
+    );
+    assert!(
+        (node_primitives_max_opacity(&rt, TRAILING_ADD_BTN_KEY).unwrap_or(0.0) - 1.0).abs() < 1e-3,
+        "focusing + button inside header_trailing must keep header_trailing visible"
+    );
+    rt.focus_node(None);
+    let _ = rt.frame(0.016);
+
+    // 6. 点击 `+` 按钮不穿透折叠；点击 trailing_chevron 正确折叠/展开。
+    click_at(&mut rt, rect_center(add_btn_rect), PointerButton::Left);
+    assert_eq!(rt.state().trailing_clicks, 1);
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+            .is_some(),
+        "clicking + button must NOT collapse alpha panel"
+    );
+
+    click_at(&mut rt, rect_center(chevron_rect), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+            .is_none(),
+        "clicking trailing_chevron must collapse alpha panel"
+    );
+
+    let chevron_rect_collapsed = rt
+        .widget_rect(chevron_key)
+        .expect("collapsed trailing_chevron rect");
+    click_at(
+        &mut rt,
+        rect_center(chevron_rect_collapsed),
+        PointerButton::Left,
+    );
+    let _ = rt.frame(0.016);
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+            .is_some(),
+        "clicking trailing_chevron again must expand alpha panel"
+    );
+
+    // 7. Alt+Click trailing_chevron 与 header_main 共享 Solo / 反转语义。
+    let _ = rt.notify_modifiers_changed(Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    });
+    let beta_chevron_rect = rt
+        .widget_rect(beta_chevron_key)
+        .expect("beta trailing_chevron rect");
+    click_at(
+        &mut rt,
+        rect_center(beta_chevron_rect),
+        PointerButton::Left,
+    );
+    let _ = rt.frame(0.016);
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
+            .is_some(),
+        "Alt+Click beta trailing_chevron must solo beta"
+    );
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+            .is_none(),
+        "Alt+Click beta trailing_chevron must collapse alpha"
+    );
+    let _ = rt.notify_modifiers_changed(Modifiers::default());
+
+    // 8. 无障碍缺口守卫。
+    assert!(
+        rt.inspect_a11y_gaps().is_empty(),
+        "trailing chevron header must emit zero a11y_missing_semantics diagnostics"
+    );
+}
+

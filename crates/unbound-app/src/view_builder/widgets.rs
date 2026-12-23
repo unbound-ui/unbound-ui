@@ -89,6 +89,7 @@ use crate::panel_stack::panel_stack_body_inner_key;
 use crate::panel_stack::panel_stack_body_slot_key;
 use crate::panel_stack::panel_stack_context_menu_key;
 use crate::panel_stack::panel_stack_ghost_overlay_key;
+use crate::panel_stack::panel_stack_header_chevron_key;
 use crate::panel_stack::panel_stack_header_main_key;
 use crate::panel_stack::panel_stack_header_row_key;
 use crate::panel_stack::panel_stack_header_trailing_key;
@@ -5529,6 +5530,11 @@ impl<'a> ViewBuilder<'a> {
                     let eff_row = self.scoped_key(panel_stack_header_row_key(key, &item.id));
                     let eff_main = self.scoped_key(panel_stack_header_main_key(key, &item.id));
                     ps.header_main_keys.insert(eff_main, item.id.clone());
+                    if config.chevron_placement == unbound_widgets::ChevronPlacement::Trailing {
+                        let eff_chevron =
+                            self.scoped_key(panel_stack_header_chevron_key(key, &item.id));
+                        ps.header_main_keys.insert(eff_chevron, item.id.clone());
+                    }
                     ps.header_row_keys.insert(eff_row, item.id.clone());
                     ps.ordered_item_keys.push((item.id.clone(), eff_item));
 
@@ -5636,6 +5642,8 @@ impl<'a> ViewBuilder<'a> {
         let density = config.density;
         let drag_handle_visibility = config.drag_handle_visibility;
         let chevron_visibility = config.chevron_visibility;
+        let chevron_placement = config.chevron_placement;
+        let header_trailing_visibility = config.header_trailing_visibility;
         let allow_reorder = config.allow_reorder;
 
         let mut outer_desc = RawNodeDesc::container()
@@ -5682,6 +5690,8 @@ impl<'a> ViewBuilder<'a> {
                         let header_main_raw_key = panel_stack_header_main_key(key, &panel_id);
                         let header_trailing_raw_key =
                             panel_stack_header_trailing_key(key, &panel_id);
+                        let header_chevron_raw_key =
+                            panel_stack_header_chevron_key(key, &panel_id);
                         let body_slot_raw_key = panel_stack_body_slot_key(key, &panel_id);
                         let body_inner_raw_key = panel_stack_body_inner_key(key, &panel_id);
                         let body_height = layout_plan
@@ -5725,9 +5735,36 @@ impl<'a> ViewBuilder<'a> {
                             // 同时右侧 trailing 独立交互控件仍可单独悬停与点击，不误触折叠或拖拽。
                             let eff_header_row = panel_ui.scoped_key(header_row_raw_key);
                             let eff_header_main = panel_ui.scoped_key(header_main_raw_key);
+                            let eff_header_trailing = panel_ui.scoped_key(header_trailing_raw_key);
+                            let header_row_scope_id = unbound_input::derive_scope_id(
+                                unbound_input::FocusId::new(eff_header_row),
+                                0x5053_4852_5F46_4F43,
+                            );
                             let row_hovered = panel_ui.ctx.is_hovered(eff_header_row);
                             let row_pressed =
                                 snap.is_drag_source || panel_ui.ctx.is_pressed(eff_header_main);
+                            let focus_ring_allowed = panel_ui.ctx.is_window_focused()
+                                && match panel_ui.ctx.focus_visual_policy() {
+                                    unbound_input::FocusVisualPolicy::Auto => {
+                                        panel_ui.ctx.focus_visual_active
+                                    }
+                                    unbound_input::FocusVisualPolicy::Always => true,
+                                    unbound_input::FocusVisualPolicy::Never => false,
+                                };
+                            let row_focus_visible = panel_ui
+                                .ctx
+                                .focus_visual(eff_header_main)
+                                .show_focus_ring
+                                || panel_ui
+                                    .ctx
+                                    .focus_visual(eff_header_trailing)
+                                    .show_focus_ring
+                                || (focus_ring_allowed
+                                    && panel_ui.ctx.is_focus_within(header_row_scope_id));
+                            let row_active = row_hovered
+                                || row_pressed
+                                || snap.is_drag_source
+                                || row_focus_visible;
                             let row_bg_token = match variant {
                                 unbound_widgets::PanelStackVariant::Sidebar => {
                                     if row_pressed {
@@ -5770,61 +5807,114 @@ impl<'a> ViewBuilder<'a> {
                                 row_desc,
                                 SemanticIntent::new(Role::Group, entry.item.title.clone()),
                                 |row| {
-                                    let mut main_desc = RawNodeDesc::container()
-                                        .flex_grow(1.0)
-                                        .height(Dim::percent(100.0))
-                                        .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE);
-                                    main_desc.min_width = Dim::px(0.0);
-                                    let header_widget =
-                                        unbound_widgets::PanelStackHeaderWidget::from_item(
-                                            &entry.item,
-                                            snap.expanded,
-                                        )
-                                        .with_allow_reorder(allow_reorder)
-                                        .with_dragging(snap.is_drag_source)
-                                        .with_density(density)
-                                        .with_variant(variant)
-                                        .with_drag_handle_visibility(drag_handle_visibility)
-                                        .with_chevron_visibility(chevron_visibility)
-                                        .with_card_chrome(false)
-                                        .with_surface_bg(false)
-                                        .with_bottom_divider(false)
-                                        .with_position_in_set(slot_idx + 1, total_panels);
-                                    if allow_reorder && entry.item.draggable {
-                                        let reorder_scope = FocusScope::new(ScopeId::from_raw(
-                                            mix_key(header_main_raw_key, 0xF0C0_0001),
-                                        ))
-                                        .with_shortcut_context(
-                                            unbound_input::commands::builtin_contexts::REORDERABLE_ITEM,
-                                        );
-                                        row.focus_scope(reorder_scope, |scoped| {
-                                            scoped.add_with_layout(
+                                    // 以派生 FocusScope 包裹整行，使 header_main 与 header_trailing 子树内任意聚焦节点均能点亮 row_active。
+                                    row.focus_scope(FocusScope::new(header_row_scope_id), |row| {
+                                        let mut main_desc = RawNodeDesc::container()
+                                            .flex_grow(1.0)
+                                            .height(Dim::percent(100.0))
+                                            .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE);
+                                        main_desc.min_width = Dim::px(0.0);
+                                        let header_widget =
+                                            unbound_widgets::PanelStackHeaderWidget::from_item(
+                                                &entry.item,
+                                                snap.expanded,
+                                            )
+                                            .with_allow_reorder(allow_reorder)
+                                            .with_dragging(snap.is_drag_source)
+                                            .with_density(density)
+                                            .with_variant(variant)
+                                            .with_drag_handle_visibility(drag_handle_visibility)
+                                            .with_chevron_visibility(chevron_visibility)
+                                            .with_chevron_placement(chevron_placement)
+                                            .with_chevron_active(row_active)
+                                            .with_card_chrome(false)
+                                            .with_surface_bg(false)
+                                            .with_bottom_divider(false)
+                                            .with_position_in_set(slot_idx + 1, total_panels);
+                                        if allow_reorder && entry.item.draggable {
+                                            let reorder_scope = FocusScope::new(ScopeId::from_raw(
+                                                mix_key(header_main_raw_key, 0xF0C0_0001),
+                                            ))
+                                            .with_shortcut_context(
+                                                unbound_input::commands::builtin_contexts::REORDERABLE_ITEM,
+                                            );
+                                            row.focus_scope(reorder_scope, |scoped| {
+                                                scoped.add_with_layout(
+                                                    header_main_raw_key,
+                                                    main_desc,
+                                                    header_widget,
+                                                );
+                                            });
+                                        } else {
+                                            row.add_with_layout(
                                                 header_main_raw_key,
                                                 main_desc,
                                                 header_widget,
                                             );
-                                        });
-                                    } else {
-                                        row.add_with_layout(
-                                            header_main_raw_key,
-                                            main_desc,
-                                            header_widget,
-                                        );
-                                    }
+                                        }
 
-                                    if let Some(trailing_fn) = entry.header_trailing {
-                                        let mut trailing_desc = RawNodeDesc::container()
-                                            .row()
-                                            .align(unbound_abi::Align::Center)
-                                            .height(Dim::percent(100.0))
-                                            .gap(4.0);
-                                        trailing_desc.flex_shrink = 0.0;
-                                        row.container(
-                                            header_trailing_raw_key,
-                                            trailing_desc,
-                                            trailing_fn,
-                                        );
-                                    }
+                                        if let Some(trailing_fn) = entry.header_trailing {
+                                            let mut trailing_desc = RawNodeDesc::container()
+                                                .row()
+                                                .align(unbound_abi::Align::Center)
+                                                .height(Dim::percent(100.0))
+                                                .gap(4.0);
+                                            trailing_desc.flex_shrink = 0.0;
+                                            match header_trailing_visibility {
+                                                unbound_widgets::HeaderTrailingVisibility::Always => {
+                                                    row.container(
+                                                        header_trailing_raw_key,
+                                                        trailing_desc,
+                                                        trailing_fn,
+                                                    );
+                                                }
+                                                unbound_widgets::HeaderTrailingVisibility::OnHover => {
+                                                    let trailing_opacity =
+                                                        if row_active { 1.0 } else { 0.0 };
+                                                    row.container_with_opacity(
+                                                        header_trailing_raw_key,
+                                                        trailing_desc,
+                                                        trailing_opacity,
+                                                        trailing_fn,
+                                                    );
+                                                }
+                                            }
+                                        }
+
+                                        if chevron_placement
+                                            == unbound_widgets::ChevronPlacement::Trailing
+                                        {
+                                            let pad_x = density.horizontal_padding();
+                                            let mut chevron_desc = RawNodeDesc::container()
+                                                .width(Dim::px(
+                                                    unbound_widgets::PANEL_STACK_CHEVRON_SIZE,
+                                                ))
+                                                .height(Dim::px(
+                                                    unbound_widgets::PANEL_STACK_CHEVRON_SIZE,
+                                                ))
+                                                .margin(unbound_abi::Edges {
+                                                    left: 4.0,
+                                                    top: 0.0,
+                                                    right: pad_x,
+                                                    bottom: 0.0,
+                                                })
+                                                .flags(NodeFlags::INTERACTIVE);
+                                            chevron_desc.flex_shrink = 0.0;
+                                            let trailing_chevron =
+                                                unbound_widgets::PanelStackTrailingChevronWidget::new(
+                                                    entry.item.title.clone(),
+                                                    snap.expanded,
+                                                )
+                                                .with_collapsible(entry.item.collapsible)
+                                                .with_active(row_active)
+                                                .with_chevron_visibility(chevron_visibility);
+                                            row.add_with_layout(
+                                                header_chevron_raw_key,
+                                                chevron_desc,
+                                                trailing_chevron,
+                                            );
+                                        }
+                                    });
                                 },
                             );
 

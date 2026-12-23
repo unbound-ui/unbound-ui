@@ -19,10 +19,10 @@ use rustc_hash::FxHashMap;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::reorder::DropPlacement;
 use unbound_widgets::{
-    ChevronVisibility, ContextMenuService, DragHandleVisibility, MenuItem,
-    PANEL_STACK_DEFAULT_FLEX_WEIGHT, PanelSizing, PanelStackDensity, PanelStackItem,
-    PanelStackLabels, PanelStackMenuContext, PanelStackState, PanelStackVariant,
-    REORDER_GHOST_BAR_HEIGHT, REORDER_INSERTION_LINE_HEIGHT, ScrollPersistence,
+    ChevronPlacement, ChevronVisibility, ContextMenuService, DragHandleVisibility,
+    HeaderTrailingVisibility, MenuItem, PANEL_STACK_DEFAULT_FLEX_WEIGHT, PanelSizing,
+    PanelStackDensity, PanelStackItem, PanelStackLabels, PanelStackMenuContext, PanelStackState,
+    PanelStackVariant, REORDER_GHOST_BAR_HEIGHT, REORDER_INSERTION_LINE_HEIGHT, ScrollPersistence,
     stable_reorder_item_id,
 };
 
@@ -58,6 +58,7 @@ const MASK_INSERTION_LINE: u64 = 0x5053_5F49_4E53_0009;
 const MASK_GHOST_OVERLAY: u64 = 0x5053_5F47_4853_000A;
 const MASK_LIVE_REGION: u64 = 0x5053_5F4C_4956_000B;
 const MASK_SPLITTER: u64 = 0x5053_5F53_504C_000C;
+const MASK_HEADER_CHEVRON: u64 = 0x5053_5F48_4348_000D;
 
 /// 派生相邻展开弹性面板之间垂直拖拽分割条的确定性节点键。
 #[must_use]
@@ -156,6 +157,15 @@ pub fn panel_stack_header_trailing_key(stack_key: u64, panel_id: &str) -> u64 {
     )
 }
 
+/// 派生指定面板标题栏末尾尾随折叠箭头（[`ChevronPlacement::Trailing`]）的确定性节点键。
+#[must_use]
+pub fn panel_stack_header_chevron_key(stack_key: u64, panel_id: &str) -> u64 {
+    mix_key(
+        mix_key(stack_key, MASK_HEADER_CHEVRON),
+        stable_reorder_item_id(panel_id),
+    )
+}
+
 /// 派生指定面板内容体外层裁切槽位的确定性节点键。
 #[must_use]
 pub fn panel_stack_body_slot_key(stack_key: u64, panel_id: &str) -> u64 {
@@ -228,6 +238,10 @@ pub struct PanelStackConfig {
     pub drag_handle_visibility: DragHandleVisibility,
     /// 标题栏折叠箭头显隐策略（默认 [`ChevronVisibility::Always`]）。
     pub chevron_visibility: ChevronVisibility,
+    /// 标题栏折叠箭头放置位置（默认 [`ChevronPlacement::Leading`]）。
+    pub chevron_placement: ChevronPlacement,
+    /// 标题栏右侧 `header_trailing` 槽位显隐策略（默认 [`HeaderTrailingVisibility::Always`]）。
+    pub header_trailing_visibility: HeaderTrailingVisibility,
     /// 是否允许拖拽与键盘排序（默认 `true`）。
     pub allow_reorder: bool,
     /// 是否允许在相邻且均展开的 `Flex` 面板之间垂直拖拽调高（默认 `false` 保持向后兼容）。
@@ -250,6 +264,11 @@ impl fmt::Debug for PanelStackConfig {
             .field("density", &self.density)
             .field("drag_handle_visibility", &self.drag_handle_visibility)
             .field("chevron_visibility", &self.chevron_visibility)
+            .field("chevron_placement", &self.chevron_placement)
+            .field(
+                "header_trailing_visibility",
+                &self.header_trailing_visibility,
+            )
             .field("allow_reorder", &self.allow_reorder)
             .field("resizable_panels", &self.resizable_panels)
             .field("labels", &self.labels)
@@ -277,6 +296,8 @@ impl PanelStackConfig {
             density: PanelStackDensity::Balanced,
             drag_handle_visibility: DragHandleVisibility::OnHover,
             chevron_visibility: ChevronVisibility::Always,
+            chevron_placement: ChevronPlacement::Leading,
+            header_trailing_visibility: HeaderTrailingVisibility::Always,
             allow_reorder: true,
             resizable_panels: false,
             labels: None,
@@ -343,6 +364,23 @@ impl PanelStackConfig {
     #[must_use]
     pub const fn with_chevron_visibility(mut self, chevron_visibility: ChevronVisibility) -> Self {
         self.chevron_visibility = chevron_visibility;
+        self
+    }
+
+    /// 设置标题栏折叠箭头放置位置（默认 [`ChevronPlacement::Leading`]）。
+    #[must_use]
+    pub const fn with_chevron_placement(mut self, chevron_placement: ChevronPlacement) -> Self {
+        self.chevron_placement = chevron_placement;
+        self
+    }
+
+    /// 设置标题栏右侧 `header_trailing` 槽位显隐策略（默认 [`HeaderTrailingVisibility::Always`]）。
+    #[must_use]
+    pub const fn with_header_trailing_visibility(
+        mut self,
+        header_trailing_visibility: HeaderTrailingVisibility,
+    ) -> Self {
+        self.header_trailing_visibility = header_trailing_visibility;
         self
     }
 
@@ -1106,12 +1144,35 @@ mod tests {
         let default_cfg =
             PanelStackConfig::new(UiStateScope::Ephemeral, ScrollPersistence::Ephemeral);
         assert_eq!(default_cfg.chevron_visibility, ChevronVisibility::Always);
+        assert_eq!(default_cfg.chevron_placement, ChevronPlacement::Leading);
+        assert_eq!(
+            default_cfg.header_trailing_visibility,
+            HeaderTrailingVisibility::Always
+        );
 
-        let on_hover_cfg =
-            default_cfg.with_chevron_visibility(ChevronVisibility::OnHoverWhenExpanded);
+        let on_hover_cfg = default_cfg
+            .with_chevron_visibility(ChevronVisibility::OnHoverWhenExpanded);
         assert_eq!(
             on_hover_cfg.chevron_visibility,
             ChevronVisibility::OnHoverWhenExpanded
+        );
+
+        let trailing_hover_cfg =
+            PanelStackConfig::new(UiStateScope::Ephemeral, ScrollPersistence::Ephemeral)
+                .with_chevron_placement(ChevronPlacement::Trailing)
+                .with_chevron_visibility(ChevronVisibility::OnHover)
+                .with_header_trailing_visibility(HeaderTrailingVisibility::OnHover);
+        assert_eq!(
+            trailing_hover_cfg.chevron_placement,
+            ChevronPlacement::Trailing
+        );
+        assert_eq!(
+            trailing_hover_cfg.chevron_visibility,
+            ChevronVisibility::OnHover
+        );
+        assert_eq!(
+            trailing_hover_cfg.header_trailing_visibility,
+            HeaderTrailingVisibility::OnHover
         );
     }
 
