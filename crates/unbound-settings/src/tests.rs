@@ -11999,3 +11999,36 @@ fn background_sliders_emit_settings_event_actions_on_drag_without_manual_decoder
     assert!(rt.state().received_bg_events >= 3);
     assert!(rt.state().received_backdrop_events >= 1);
 }
+
+#[test]
+fn navigation_guard_save_and_leave_persists_network_draft_and_clears_dirty() {
+    let mut store = SettingsStore::new();
+    let mut view_state = SettingsViewState::default();
+    view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Network);
+    view_state.network_draft.proxy.host = "127.0.0.1".to_owned();
+    view_state.network_draft.proxy.port = 8088;
+    view_state.network_draft.is_dirty = true;
+    view_state.active_modal = Some("navigation_guard".to_owned());
+    view_state.pending_navigation_guard = Some(crate::event::PendingNavigationGuard {
+        target_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+        target_subpage: None,
+        has_network_draft: true,
+        has_install_pending: false,
+    });
+
+    apply_event(
+        &mut store,
+        &mut view_state,
+        &SettingsEvent::NavigationGuardSaveAndLeave,
+    );
+
+    assert_eq!(store.builtin().network.proxy_host, "127.0.0.1");
+    assert_eq!(store.builtin().network.proxy_port, 8088);
+    assert!(!view_state.network_draft.is_dirty);
+    assert!(view_state.pending_navigation_guard.is_none());
+    assert!(view_state.active_modal.is_none());
+    assert_eq!(
+        view_state.active_module,
+        SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance)
+    );
+}

@@ -443,6 +443,8 @@ pub struct RenderCaptureStore {
     entries: Vec<StoredRenderCapture>,
     /// 已淘汰或过期、待宿主安全边界（解绑预览槽并等待在飞围栏后）统一销毁的离屏 RT 捕获结果。
     pending_gpu_destroy: Vec<FrameCaptureResult>,
+    /// 最近一次清空抓帧历史前暂存的条目（供 DevTools 撤销清空恢复）。
+    last_cleared_entries: Vec<StoredRenderCapture>,
     max_captures: usize,
     max_bytes: u64,
     ttl: Duration,
@@ -466,6 +468,7 @@ impl RenderCaptureStore {
             epoch: DualLayerEpoch::new(0, 0),
             entries: Vec::new(),
             pending_gpu_destroy: Vec::new(),
+            last_cleared_entries: Vec::new(),
             max_captures: MAX_CAPTURES,
             max_bytes: MAX_BYTES,
             ttl: Duration::from_secs(DEFAULT_TTL_SECS),
@@ -502,6 +505,47 @@ impl RenderCaptureStore {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// 暂存并清空全部抓帧历史条目（供 DevTools 撤销清空恢复）；返回清空数量。
+    pub fn clear_history(&mut self) -> usize {
+        if self.entries.is_empty() {
+            return 0;
+        }
+        // 若此前尚有未恢复的暂存条目，先转入待销毁队列防止 GPU 资源泄漏。
+        for evicted in self.last_cleared_entries.drain(..) {
+            self.pending_gpu_destroy.push(evicted.result);
+        }
+        let count = self.entries.len();
+        self.last_cleared_entries = std::mem::take(&mut self.entries);
+        count
+    }
+
+    /// 恢复最近一次 `clear_history()` 暂存的抓帧历史条目；返回恢复数量。
+    pub fn restore_cleared_history(&mut self) -> usize {
+        if self.last_cleared_entries.is_empty() {
+            return 0;
+        }
+        let mut restored = std::mem::take(&mut self.last_cleared_entries);
+        let count = restored.len();
+        restored.append(&mut self.entries);
+        self.entries = restored;
+        count
+    }
+
+    /// 按 `capture_id` 删除单条抓帧记录并将其 GPU 捕获结果排入待销毁队列。
+    pub fn remove_capture(&mut self, capture_id: u64) -> bool {
+        if let Some(pos) = self
+            .entries
+            .iter()
+            .position(|entry| entry.capture_id == capture_id)
+        {
+            let removed = self.entries.remove(pos);
+            self.pending_gpu_destroy.push(removed.result);
+            true
+        } else {
+            false
+        }
     }
 
     /// 返回当前已落库条目占用的总显存字节数。

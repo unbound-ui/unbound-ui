@@ -37,17 +37,6 @@ fn data_root_mode_label(mode: DataRootMode, strings: &SettingsStrings) -> &'stat
     }
 }
 
-fn probe_existing_entries(path: &str) -> usize {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return 0;
-    }
-    match std::fs::read_dir(trimmed) {
-        Ok(entries) => entries.filter_map(Result::ok).take(1024).count(),
-        Err(_) => 0,
-    }
-}
-
 pub(super) fn render_reset_cleanup_section(
     page: &mut SettingsPage<'_, '_>,
     mod_key: u64,
@@ -350,15 +339,10 @@ pub(super) fn render_storage_module(
                             .get(idx)
                             .copied()
                             .unwrap_or(DataRootMode::Standard);
-                        let existing_entries = if target_mode == DataRootMode::Custom {
-                            probe_existing_entries(&path_for_select)
-                        } else {
-                            0
-                        };
                         SettingsEvent::StorageDataRootSwitchRequested {
                             mode: target_mode,
                             custom_path: path_for_select.clone(),
-                            existing_entries: u32::try_from(existing_entries).unwrap_or(u32::MAX),
+                            existing_entries: 0,
                         }
                     });
                 });
@@ -378,7 +362,6 @@ pub(super) fn render_storage_module(
             hl("storage.data_root"),
             |right, _| {
                 let path_for_btn = custom_root_draft.clone();
-                let existing_entries = probe_existing_entries(&path_for_btn);
                 right.unscoped(|ui| {
                     ui.text_input(
                         SETTINGS_STORAGE_CUSTOM_ROOT_INPUT_KEY,
@@ -393,7 +376,7 @@ pub(super) fn render_storage_module(
                         SettingsEvent::StorageDataRootSwitchRequested {
                             mode: DataRootMode::Custom,
                             custom_path: path_for_btn,
-                            existing_entries: u32::try_from(existing_entries).unwrap_or(u32::MAX),
+                            existing_entries: 0,
                         },
                     );
                 });

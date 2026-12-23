@@ -1915,6 +1915,7 @@ impl SettingsActionDecoder {
                 bg.slideshow_shuffle = !bg.slideshow_shuffle;
                 Some(SettingsEvent::BackgroundChanged(bg))
             }
+            KIND_BG_SLIDESHOW_NEXT => Some(SettingsEvent::SlideshowNextRequested),
             KIND_UI_SCALE_STEP => {
                 let current = store_clamped_ui_scale(store);
                 let next = match payload {

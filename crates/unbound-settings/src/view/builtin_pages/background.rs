@@ -516,7 +516,6 @@ pub(super) fn render_background_module(
                                     SettingsEvent::BackgroundChanged(next_bg)
                                 },
                             );
-                            let next_bg = current_bg.clone();
                             right.unscoped(|u| {
                                 u.button_action(
                                     SETTINGS_BG_SLIDESHOW_NEXT_KEY,
@@ -524,7 +523,7 @@ pub(super) fn render_background_module(
                                         .with_shell_icon(FluentIcon::Refresh)
                                         .variant(ButtonVariant::Subtle)
                                         .size(ButtonSize::Sm),
-                                    SettingsEvent::BackgroundChanged(next_bg),
+                                    SettingsEvent::SlideshowNextRequested,
                                 );
                             });
                         },

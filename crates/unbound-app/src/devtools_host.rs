@@ -2003,6 +2003,35 @@ impl<A: Application> AppRuntime<A> {
                     viewport,
                 );
             }
+            unbound_devtools::DevToolsAction::UndoClearConsole => {
+                let _restored =
+                    crate::console_capture::ConsoleLogStore::global().restore_last_cleared();
+                self.inspector
+                    .devtools_mut()
+                    .apply_action(unbound_devtools::DevToolsAction::UndoClearConsole, viewport);
+            }
+            unbound_devtools::DevToolsAction::FrameClearHistory => {
+                let _cleared = self.render_captures.clear_history();
+                self.frame_pixel_history_cache = None;
+                self.inspector
+                    .devtools_mut()
+                    .apply_action(unbound_devtools::DevToolsAction::FrameClearHistory, viewport);
+            }
+            unbound_devtools::DevToolsAction::UndoFrameClearHistory => {
+                let _restored = self.render_captures.restore_cleared_history();
+                self.inspector.devtools_mut().apply_action(
+                    unbound_devtools::DevToolsAction::UndoFrameClearHistory,
+                    viewport,
+                );
+            }
+            unbound_devtools::DevToolsAction::FrameDeleteCapture(capture_id) => {
+                let _ = self.render_captures.remove_capture(capture_id);
+                self.frame_pixel_history_cache = None;
+                self.inspector.devtools_mut().apply_action(
+                    unbound_devtools::DevToolsAction::FrameDeleteCapture(capture_id),
+                    viewport,
+                );
+            }
             unbound_devtools::DevToolsAction::CopyConsoleSelection => {
                 let entries = crate::console_capture::ConsoleLogStore::global().snapshot_entries();
                 let dt = self.inspector.devtools();

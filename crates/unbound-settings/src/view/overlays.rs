@@ -776,15 +776,18 @@ pub fn render_overlays(
             );
             let dialog = StandardAlertDialog::new(
                 SETTINGS_UPDATE_CANCEL_DIALOG_KEY,
-                strings.updates_btn_cancel,
-                strings.updates_title,
+                strings.dialog_update_cancel_confirm,
+                strings.dialog_update_cancel_message,
             )
             .show_severity_badge(false)
             .initial_focus(AlertFocus::Cancel)
-            .cancel_action(SETTINGS_UPDATE_CANCEL_KEEP_KEY, strings.dialog_btn_cancel)
+            .cancel_action(
+                SETTINGS_UPDATE_CANCEL_KEEP_KEY,
+                strings.dialog_update_cancel_keep,
+            )
             .confirm_action(
                 SETTINGS_UPDATE_CANCEL_CONFIRM_KEY,
-                strings.updates_btn_cancel,
+                strings.dialog_update_cancel_confirm,
             );
             ui.alert_dialog(dialog);
         });
@@ -915,7 +918,17 @@ pub fn render_overlays(
         && let Some(conflict) = view_state.pending_storage_migration.as_ref()
     {
         let target_label = if conflict.target_path.trim().is_empty() {
-            format!("{:?}", conflict.target_mode)
+            match conflict.target_mode {
+                unbound_settings_core::DataRootMode::Standard => {
+                    strings.storage_data_root_standard.to_owned()
+                }
+                unbound_settings_core::DataRootMode::Portable => {
+                    strings.storage_data_root_portable.to_owned()
+                }
+                unbound_settings_core::DataRootMode::Custom => {
+                    strings.storage_data_root_custom.to_owned()
+                }
+            }
         } else {
             conflict.target_path.clone()
         };
@@ -928,8 +941,10 @@ pub fn render_overlays(
         let selected_strategy = view_state.selected_storage_migration_strategy;
         let selected_idx = storage_migration_strategy_to_index(selected_strategy);
         let strategy_items = vec![
-            format!("{:?}", StorageMigrationStrategy::MigrateCurrent),
-            format!("{:?}", StorageMigrationStrategy::UseExisting),
+            strings.dialog_storage_migration_strategy_migrate.to_owned(),
+            strings
+                .dialog_storage_migration_strategy_use_existing
+                .to_owned(),
         ];
         view.unscoped(|ui| {
             ui.bind_action(

@@ -6867,7 +6867,9 @@ impl DevToolsState {
             DevToolsAction::ConsoleRestoreAllLevels => {
                 self.console_level_mask = ConsoleLevel::MASK_ALL;
             }
-            DevToolsAction::UndoClearConsole => {}
+            DevToolsAction::UndoClearConsole => {
+                // 日志快照由宿主 ConsoleLogStore 维护并在 devtools_host.rs 中执行恢复。
+            }
             DevToolsAction::FrameDeleteCapture(capture_id) => {
                 if self.frame.selected_capture_id == Some(capture_id) {
                     self.frame.selected_capture_id = None;
@@ -6886,7 +6888,9 @@ impl DevToolsState {
                 self.frame.history_dropdown_open = false;
                 self.frame.events_scroll.set_offset_unclamped(Vec2::ZERO);
             }
-            DevToolsAction::UndoFrameClearHistory => {}
+            DevToolsAction::UndoFrameClearHistory => {
+                // 抓帧历史快照由宿主 RenderCaptureStore 维护并在 devtools_host.rs 中执行恢复。
+            }
             DevToolsAction::FrameTexHdrReset => {
                 self.frame.texture.exposure_ev = 0.0;
                 self.frame.texture.gamma = 2.2;

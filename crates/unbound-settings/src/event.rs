@@ -213,6 +213,8 @@ pub enum SettingsEvent {
     BrowsePictureRequested,
     /// 请求宿主弹出系统目录对话框以选择幻灯片图片目录（零阻塞 I/O 契约）。
     BrowseSlideshowFolderRequested,
+    /// 请求切换到幻灯片下一张图片（由视图状态推进计数器并供宿主消费）。
+    SlideshowNextRequested,
     /// 请求宿主弹出系统文件对话框以选择动态背景视频（零阻塞 I/O 契约）。
     BrowseVideoRequested,
     /// 变更应用 UI 缩放比例。
@@ -731,6 +733,8 @@ pub struct SettingsViewState {
     pub last_install_artifacts_refresh_ms: Option<u64>,
     /// 记录上一轮轮询时活跃模块是否包含「安装」模块（用于识别进页边沿）。
     pub(crate) was_on_installation_module: bool,
+    /// 用户主动触发「下一张幻灯片」的递增序号（纯内存，供宿主检测并推进当前图片）。
+    pub slideshow_advance_count: u64,
     /// 网络模块运行期探测、测速与未保存编辑草稿（持久化配置真相源位于 [`SettingsStore`]）。
     pub network_draft: NetworkSettingsState,
     /// 应用更新模块运行期进度、版本信息、变更日志与离线包输入态（持久化通道/开关位于 [`SettingsStore`]）。
@@ -877,6 +881,7 @@ impl Default for SettingsViewState {
             sidebar_reorder: SettingsSidebarReorderState::default(),
             last_install_artifacts_refresh_ms: None,
             was_on_installation_module: false,
+            slideshow_advance_count: 0,
             network_draft: NetworkSettingsState::default(),
             updates_runtime: UpdateSettingsState::default(),
             install_artifacts: InstallArtifactsState::default(),
@@ -1628,6 +1633,10 @@ pub fn apply_event(
                 view_state.background_video_path_input.clear();
             }
         }
+        SettingsEvent::SlideshowNextRequested => {
+            view_state.slideshow_advance_count =
+                view_state.slideshow_advance_count.saturating_add(1);
+        }
         SettingsEvent::BrowsePictureRequested
         | SettingsEvent::BrowseSlideshowFolderRequested
         | SettingsEvent::BrowseVideoRequested
@@ -2019,10 +2028,23 @@ pub fn apply_event(
             custom_path,
             existing_entries,
         } => {
+            let resolved_entries = if *mode == DataRootMode::Custom && *existing_entries == 0 {
+                let trimmed = custom_path.trim();
+                if trimmed.is_empty() {
+                    0
+                } else {
+                    std::fs::read_dir(trimmed).map_or(0, |entries| {
+                        u32::try_from(entries.filter_map(Result::ok).take(1024).count())
+                            .unwrap_or(u32::MAX)
+                    })
+                }
+            } else {
+                *existing_entries
+            };
             view_state.pending_storage_migration = Some(StorageMigrationConflict {
                 target_mode: *mode,
                 target_path: custom_path.clone(),
-                existing_entries: *existing_entries,
+                existing_entries: resolved_entries,
             });
             view_state.active_modal = Some("storage_migration_conflict".to_owned());
         }
@@ -2634,6 +2656,21 @@ pub fn apply_event(
         }
         SettingsEvent::NavigationGuardSaveAndLeave => {
             if let Some(guard) = view_state.pending_navigation_guard.take() {
+                if guard.has_network_draft {
+                    crate::state::store_sync_network_section(store, &view_state.network_draft);
+                    view_state.network_draft.is_dirty = false;
+                    view_state.network_save_error = None;
+                    view_state.clear_deleted_mirror_rules();
+                    view_state.mirror_hosts_inputs.clear();
+                }
+                if guard.has_install_pending && !view_state.install_artifacts.is_read_only() {
+                    let operations = view_state.install_artifacts.pending_operations_vec();
+                    if !operations.is_empty() {
+                        view_state.install_artifacts.phase = InstallArtifactsPhase::Applying;
+                        view_state.install_artifacts.last_message = None;
+                        view_state.install_artifacts.discard_pending();
+                    }
+                }
                 view_state.active_modal = None;
                 view_state.navigate_to(guard.target_module, guard.target_subpage);
             } else {
