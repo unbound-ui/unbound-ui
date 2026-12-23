@@ -1,5 +1,9 @@
 # unbound-updater-ui 词典（zh-CN）。
 
+cancel_download_confirm_cancel = "取消下载"
+cancel_download_confirm_keep = "继续下载"
+cancel_download_confirm_message = "已下载的进度将保留，之后可继续断点续传。"
+cancel_download_confirm_title = "取消更新下载？"
 error_already_in_progress = "已有另一个更新操作正在进行。"
 error_cancelled = "更新操作已取消。"
 error_core_update_verify_failed = "更新包校验失败，请重新下载。"

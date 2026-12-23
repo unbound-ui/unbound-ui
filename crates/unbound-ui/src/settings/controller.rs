@@ -544,18 +544,29 @@ impl SettingsController {
                 }
             }
             SettingsEvent::ShortcutsImportJsonRequested(json) => {
+                if let Err(err) = serde_json::from_str::<serde_json::Value>(json) {
+                    let msg = err.to_string();
+                    self.view_state.shortcuts_import_error = Some(msg.clone());
+                    self.view_state.shortcuts_runtime.last_status_message = Some(msg);
+                    return;
+                }
                 if let Some(bridge) = &self.shortcuts_bridge {
                     match bridge.import_json(json) {
                         Ok(snap) => {
                             self.view_state.shortcuts_runtime.apply_snapshot(snap);
-                            self.view_state.shortcuts_runtime.last_status_message =
-                                Some("Shortcuts imported from JSON".to_owned());
+                            self.view_state.shortcuts_runtime.last_status_message = None;
+                            self.view_state.shortcuts_import_error = None;
+                            self.view_state.active_modal = None;
                             self.bridge_revisions[0] = bridge.poll_revision();
                         }
                         Err(err) => {
+                            self.view_state.shortcuts_import_error = Some(err.clone());
                             self.view_state.shortcuts_runtime.last_status_message = Some(err);
                         }
                     }
+                } else {
+                    self.view_state.shortcuts_import_error =
+                        Some("shortcuts_bridge_unavailable".to_owned());
                 }
             }
             SettingsEvent::ShortcutsExportMarkdownRequested => {
@@ -563,8 +574,7 @@ impl SettingsController {
                     match bridge.export_markdown() {
                         Ok(md) => {
                             self.view_state.shortcuts_runtime.last_exported_markdown = Some(md);
-                            self.view_state.shortcuts_runtime.last_status_message =
-                                Some("Markdown cheatsheet exported".to_owned());
+                            self.view_state.shortcuts_runtime.last_status_message = None;
                         }
                         Err(err) => {
                             self.view_state.shortcuts_runtime.last_status_message = Some(err);
@@ -628,6 +638,7 @@ impl SettingsController {
             }
             SettingsEvent::McpChanged(_)
             | SettingsEvent::McpEnableUiControlConfirmed
+            | SettingsEvent::McpEnableAdminConfirmed
             | SettingsEvent::McpEnableRemoteExposureConfirmed => {
                 if let Some(bridge) = &self.mcp_bridge {
                     match bridge.apply_config(&self.store.builtin().mcp) {

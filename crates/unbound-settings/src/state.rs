@@ -2504,6 +2504,79 @@ pub fn store_set_accent_mode(store: &mut SettingsStore, mode: AccentMode) {
     }
 }
 
+/// 按索引移除单条最近使用强调色并返回被移除的 RGB 值（G1 BG-06）。
+pub fn store_remove_recent_accent_color(store: &mut SettingsStore, index: usize) -> Option<u32> {
+    let mut removed = None;
+    let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+        if index < b.appearance.recent_accent_colors.len() {
+            removed = Some(b.appearance.recent_accent_colors.remove(index));
+        }
+    });
+    removed
+}
+
+/// 清空全部最近使用强调色并返回原有快照（用于撤销恢复，G1 BG-06）。
+pub fn store_clear_recent_accent_colors(store: &mut SettingsStore) -> Vec<u32> {
+    let mut previous = Vec::new();
+    let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+        previous = std::mem::take(&mut b.appearance.recent_accent_colors);
+    });
+    previous
+}
+
+/// 按给定快照恢复最近使用强调色列表（去重并截断至 [`MAX_RECENT_ACCENT_COLORS`]，G1 BG-06）。
+pub fn store_restore_recent_accent_colors(store: &mut SettingsStore, colors: &[u32]) {
+    let mut deduped = Vec::with_capacity(colors.len().min(MAX_RECENT_ACCENT_COLORS));
+    for &raw in colors {
+        let rgb = raw & RGB24_MASK;
+        if !deduped.contains(&rgb) {
+            deduped.push(rgb);
+            if deduped.len() >= MAX_RECENT_ACCENT_COLORS {
+                break;
+            }
+        }
+    }
+    let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
+        b.appearance.recent_accent_colors = deduped;
+    });
+}
+
+/// 按索引移除单条最近使用背景图片路径并返回被移除项（G1 BG-07）。
+pub fn store_remove_recent_picture(store: &mut SettingsStore, index: usize) -> Option<String> {
+    let mut bg = store_background_settings(store);
+    if index >= bg.recent_pictures.len() {
+        return None;
+    }
+    let removed = bg.recent_pictures.remove(index);
+    store_set_background_settings(store, &bg);
+    Some(removed)
+}
+
+/// 清空全部最近使用背景图片并返回原有快照（用于撤销恢复，G1 BG-07）。
+pub fn store_clear_recent_pictures(store: &mut SettingsStore) -> Vec<String> {
+    let mut bg = store_background_settings(store);
+    let previous = std::mem::take(&mut bg.recent_pictures);
+    store_set_background_settings(store, &bg);
+    previous
+}
+
+/// 按给定快照恢复最近使用背景图片列表（去重并截断至 [`unbound_theme::MAX_RECENT_PICTURES`]，G1 BG-07）。
+pub fn store_restore_recent_pictures(store: &mut SettingsStore, pictures: &[String]) {
+    let mut bg = store_background_settings(store);
+    let mut deduped = Vec::with_capacity(pictures.len().min(unbound_theme::MAX_RECENT_PICTURES));
+    for path in pictures {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() && !deduped.iter().any(|existing| existing == trimmed) {
+            deduped.push(trimmed.to_owned());
+            if deduped.len() >= unbound_theme::MAX_RECENT_PICTURES {
+                break;
+            }
+        }
+    }
+    bg.recent_pictures = deduped;
+    store_set_background_settings(store, &bg);
+}
+
 /// 结合可选系统强调色解析当前生效的线性强调色 [`Color`]。
 #[must_use]
 pub fn store_resolve_accent_color(store: &SettingsStore, system_accent: Option<Color>) -> Color {
