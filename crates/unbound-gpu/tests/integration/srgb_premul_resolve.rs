@@ -450,8 +450,14 @@ fn srgb_premul_resolve_prevents_light_mica_overflow_and_is_identity_for_opaque_p
 
 #[test]
 fn uber_and_exploded_uber_glyph_alpha_are_line_identical_with_dark_frozen_and_light_boosted() {
-    let uber = include_str!("../../shaders/uber.frag");
-    let exploded = include_str!("../../shaders/exploded_uber.frag");
+    let uber_common = include_str!("../../shaders/uber_common.slang");
+    let uber = include_str!("../../shaders/uber.frag.slang");
+    let exploded = include_str!("../../shaders/exploded_uber.frag.slang");
+
+    assert!(
+        uber.contains("import uber_common;") && exploded.contains("import uber_common;"),
+        "uber.frag.slang and exploded_uber.frag.slang must share uber_common.slang"
+    );
 
     fn extract_glyph_alpha(src: &str) -> String {
         let (_, tail) = src
@@ -461,14 +467,9 @@ fn uber_and_exploded_uber_glyph_alpha_are_line_identical_with_dark_frozen_and_li
         format!("float glyph_alpha(float a, bool light_text){body}\n}}\n")
     }
 
-    let uber_fn = extract_glyph_alpha(uber);
-    let exploded_fn = extract_glyph_alpha(exploded);
-    assert_eq!(
-        uber_fn, exploded_fn,
-        "uber.frag and exploded_uber.frag must have line-for-line identical glyph_alpha"
-    );
+    let shared_fn = extract_glyph_alpha(uber_common);
     assert!(
-        uber_fn.contains("return light_text ? pow(c, 1.05) : c + 0.55 * c * (1.0 - c);"),
+        shared_fn.contains("return light_text ? pow(c, 1.05) : c + 0.55 * c * (1.0 - c);"),
         "glyph_alpha must freeze dark light_text at pow(c, 1.05) and restore light !light_text baseline k=0.55"
     );
 }
@@ -1175,8 +1176,9 @@ fn dual_theme_lut_converges_mica_and_opaque_surface_paths_across_formats_and_the
 #[test]
 fn dual_theme_lut_shader_mirroring_covers_uber_exploded_and_opaque_core() {
     let common = include_str!("../../shaders/common.glsl");
-    let uber = include_str!("../../shaders/uber.frag");
-    let exploded = include_str!("../../shaders/exploded_uber.frag");
+    let uber_common = include_str!("../../shaders/uber_common.slang");
+    let uber = include_str!("../../shaders/uber.frag.slang");
+    let exploded = include_str!("../../shaders/exploded_uber.frag.slang");
     let opaque_core = include_str!("../../shaders/opaque_core.vert.slang");
 
     assert!(common.contains("#define FLAG_OPAQUE_SURFACE (1u << 7)"));
@@ -1189,24 +1191,26 @@ fn dual_theme_lut_shader_mirroring_covers_uber_exploded_and_opaque_core() {
     );
     assert!(common.contains("vec4 gradient_color_for(Payload pl, float t, bool use_opaque)"));
 
-    for (name, src) in [("uber.frag", uber), ("exploded_uber.frag", exploded)] {
-        assert!(
-            src.contains("bool use_opaque_lut = (flags & FLAG_OPAQUE_SURFACE) != 0u;"),
-            "{name} must derive use_opaque_lut from FLAG_OPAQUE_SURFACE"
-        );
-        assert!(
-            !src.contains("resolve_color("),
-            "{name} must use resolve_color_for instead of resolve_color"
-        );
-        assert!(
-            !src.contains("theme_color("),
-            "{name} must use theme_color_for instead of theme_color"
-        );
-        assert!(
-            !src.contains("gradient_color("),
-            "{name} must use gradient_color_for instead of gradient_color"
-        );
-    }
+    assert!(
+        uber.contains("import uber_common;") && exploded.contains("import uber_common;"),
+        "uber.frag.slang and exploded_uber.frag.slang must share uber_common.slang"
+    );
+    assert!(
+        uber_common.contains("bool use_opaque_lut = (flags & FLAG_OPAQUE_SURFACE) != 0u;"),
+        "uber_common.slang must derive use_opaque_lut from FLAG_OPAQUE_SURFACE"
+    );
+    assert!(
+        !uber_common.contains("resolve_color("),
+        "uber_common.slang must use resolve_color_for instead of resolve_color"
+    );
+    assert!(
+        !uber_common.contains("theme_color("),
+        "uber_common.slang must use theme_color_for instead of theme_color"
+    );
+    assert!(
+        !uber_common.contains("gradient_color("),
+        "uber_common.slang must use gradient_color_for instead of gradient_color"
+    );
 
     assert!(opaque_core.contains("bool use_opaque_lut = (flags & FLAG_OPAQUE_SURFACE) != 0u;"));
     assert!(opaque_core.contains(
