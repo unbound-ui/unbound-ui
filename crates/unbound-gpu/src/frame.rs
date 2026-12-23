@@ -6297,6 +6297,33 @@ impl Renderer {
         )
     }
 
+    /// 暂存一次指定内容尺寸的外部显存纹理到 `TileAtlas` 单元格的 GPU-to-GPU 采样写入任务。
+    ///
+    /// 源纹理仅缩放写入 `[0, content_width) × [0, content_height)` 区域并自动钳边填充 Halo，
+    /// 避免非正方形缩略图被拉伸至整格后按子矩形 UV 裁切失真。
+    ///
+    /// # Errors
+    /// 当目标页或格索引非法、当前平台/设备不支持外部显存导入或源格式不可采样时返回 [`GpuError`]。
+    pub fn stage_tile_atlas_cell_blit_from_external_with_content_size(
+        &mut self,
+        page_id: u32,
+        cell_index: u32,
+        content_width: u32,
+        content_height: u32,
+        desc: crate::inspector::ExternalImageDesc,
+    ) -> Result<(), GpuError> {
+        self.tile_atlas
+            .stage_cell_blit_from_external_with_content_size(
+                &self.gpu,
+                &mut self.external_heap_cache,
+                page_id,
+                cell_index,
+                content_width,
+                content_height,
+                desc,
+            )
+    }
+
     /// 暂存一次借用 `vk::Image` / `vk::ImageView` 到 `TileAtlas` 单元格的 GPU-to-GPU 采样写入任务。
     ///
     /// 调用方须保证传入句柄在下一帧渲染提交完成前保持有效。
@@ -6315,6 +6342,38 @@ impl Renderer {
         self.tile_atlas.stage_cell_blit_from_borrowed_image(
             &self.gpu, page_id, cell_index, image, view, format, old_layout,
         )
+    }
+
+    /// 暂存一次指定内容尺寸的借用 `vk::Image` / `vk::ImageView` 到 `TileAtlas` 单元格的采样写入任务。
+    ///
+    /// 调用方须保证传入句柄在下一帧渲染提交完成前保持有效。
+    ///
+    /// # Errors
+    /// 当目标页或格索引非法或源格式不可采样时返回 [`GpuError`]。
+    #[allow(clippy::too_many_arguments)]
+    pub fn stage_tile_atlas_cell_blit_from_borrowed_image_with_content_size(
+        &mut self,
+        page_id: u32,
+        cell_index: u32,
+        content_width: u32,
+        content_height: u32,
+        image: vk::Image,
+        view: vk::ImageView,
+        format: vk::Format,
+        old_layout: vk::ImageLayout,
+    ) -> Result<(), GpuError> {
+        self.tile_atlas
+            .stage_cell_blit_from_borrowed_image_with_content_size(
+                &self.gpu,
+                page_id,
+                cell_index,
+                content_width,
+                content_height,
+                image,
+                view,
+                format,
+                old_layout,
+            )
     }
 
     /// 显式驱逐指定 `heap_cache_key` 对应的外部共享显存缓存条目。

@@ -4177,18 +4177,14 @@ mod tests {
             Some(ExternalTextureState::Failed)
         );
 
-        let win32_desc = ExternalImageDesc {
-            width: 32,
-            height: 32,
-            mip_levels: 1,
-            array_layers: 1,
-            vk_format_raw: 97,
-            handle_kind: unbound_gpu::ExternalMemoryHandleKind::D3D12Resource,
-            raw_handle: 0x1234,
-            allocation_size: 32 * 32 * 8,
-            memory_offset: 0,
-            heap_cache_key: None,
-        };
+        let win32_desc = ExternalImageDesc::from_vk_format(
+            32,
+            32,
+            ash::vk::Format::from_raw(97),
+            unbound_gpu::ExternalMemoryHandleKind::D3D12Resource,
+            0x1234,
+            32 * 32 * 8,
+        );
         let win32_handle = hub.import_external_image_win32(win32_desc);
         assert_eq!(
             hub.external_texture_state(win32_handle),

@@ -1729,10 +1729,18 @@ impl<A: Application> OffscreenTestHarness<A> {
                 TileAtlasOp::BlitCellFromExternal {
                     page_id,
                     cell_index,
+                    content_width,
+                    content_height,
                     source,
                 } => {
                     if renderer
-                        .stage_tile_atlas_cell_blit_from_external(page_id, cell_index, source)
+                        .stage_tile_atlas_cell_blit_from_external_with_content_size(
+                            page_id,
+                            cell_index,
+                            content_width,
+                            content_height,
+                            source,
+                        )
                         .is_ok()
                     {
                         needs_rebuild = true;
