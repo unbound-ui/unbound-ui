@@ -1235,25 +1235,35 @@ mod tests {
 
     #[test]
     fn shaders_enforce_screen_space_wipe_and_secondary_rotation_contract() {
+        let uber_common = include_str!("../shaders/uber_common.slang");
+        let screen_wipe_checks = uber_common
+            .matches("COMPARE_FLAG_SCREEN_SPACE_WIPE")
+            .count();
+        assert_eq!(
+            screen_wipe_checks, 2,
+            "uber_common.slang must check COMPARE_FLAG_SCREEN_SPACE_WIPE in both evaluate_compare_diff and evaluate_compare_with_inspector"
+        );
+        assert!(
+            uber_common.contains("float2 second_tile = rotate_ccw90"),
+            "uber_common.slang must rotate secondary compare source synchronously with rotate_ccw90"
+        );
+        assert!(
+            uber_common.contains("* second_tile"),
+            "uber_common.slang must map second_uv through second_tile rather than unrotated tile"
+        );
         for (name, src) in [
-            ("uber.frag", include_str!("../shaders/uber.frag")),
             (
-                "exploded_uber.frag",
-                include_str!("../shaders/exploded_uber.frag"),
+                "uber.frag.slang",
+                include_str!("../shaders/uber.frag.slang"),
+            ),
+            (
+                "exploded_uber.frag.slang",
+                include_str!("../shaders/exploded_uber.frag.slang"),
             ),
         ] {
-            let screen_wipe_checks = src.matches("COMPARE_FLAG_SCREEN_SPACE_WIPE").count();
-            assert_eq!(
-                screen_wipe_checks, 2,
-                "{name} must check COMPARE_FLAG_SCREEN_SPACE_WIPE in both evaluate_compare_diff and evaluate_compare_with_inspector"
-            );
             assert!(
-                src.contains("vec2 second_tile = rotate_ccw90"),
-                "{name} must rotate secondary compare source synchronously with rotate_ccw90"
-            );
-            assert!(
-                src.contains("* second_tile"),
-                "{name} must map second_uv through second_tile rather than unrotated tile"
+                src.contains("import uber_common;"),
+                "{name} must import shared uber_common module"
             );
         }
         let common = include_str!("../shaders/common.glsl");
