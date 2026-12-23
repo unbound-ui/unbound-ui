@@ -4,6 +4,8 @@ command_palette_empty = "Keine passenden Befehle gefunden."
 command_palette_section_recent = "Zuletzt verwendet"
 command_palette_section_all = "Alle Befehle"
 command_palette_open_shortcuts = "Tastenkürzel"
+command_palette_clear_filter = "Filter zurücksetzen"
+command_palette_disabled_hint = "Derzeit nicht verfügbar"
 
 [command_palette_count]
 zero = "Keine Befehle"

@@ -4350,12 +4350,20 @@ impl<'a> ViewBuilder<'a> {
             } else {
                 560.0
             };
-            desc.rect = unbound_widgets::CommandPaletteDesc::resolve_adaptive_rect(
-                preferred_w,
-                state.results().len(),
-                desc.row_height,
-                vp,
-            );
+            desc.rect.size.x = preferred_w;
+            desc.rect = if desc.show_group_headers
+                || desc.empty_primary_action.is_some()
+                || desc.empty_secondary_action.is_some()
+            {
+                desc.resolve_adaptive_rect_for_state(state, vp)
+            } else {
+                unbound_widgets::CommandPaletteDesc::resolve_adaptive_rect(
+                    preferred_w,
+                    state.results().len(),
+                    desc.row_height,
+                    vp,
+                )
+            };
         }
         let scope_id = ScopeId::from_raw(effective_key);
         let escape_policy = if state.is_composing() || !state.query().is_empty() {
