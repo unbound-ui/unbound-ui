@@ -316,3 +316,39 @@ fn all_seven_locales_provide_non_empty_task_center_and_status_strings() {
         }
     }
 }
+
+#[test]
+fn u64_task_ids_above_32_bits_do_not_collide_in_action_decoder() {
+    let id_low: u64 = 1;
+    let id_high: u64 = (1_u64 << 32) | 1;
+    let mut state = TaskHudState::new();
+    let view_state = TaskCenterViewState::new();
+
+    state.upsert_task(TaskActivityItem::new(id_low, "Low task", 0.2).with_cancellable(true));
+    state.upsert_task(TaskActivityItem::new(id_high, "High task", 0.5).with_cancellable(true));
+
+    assert_ne!(
+        TaskCenterActionDecoder::cancel_key(id_low),
+        TaskCenterActionDecoder::cancel_key(id_high)
+    );
+    assert_eq!(
+        TaskCenterActionDecoder::decode(
+            TaskCenterActionDecoder::cancel_key(id_low),
+            &state,
+            &view_state,
+        ),
+        Some(TaskCenterEvent::TriggerAction(TaskAction::Cancel(id_low)))
+    );
+    assert_eq!(
+        TaskCenterActionDecoder::decode(
+            TaskCenterActionDecoder::cancel_key(id_high),
+            &state,
+            &view_state,
+        ),
+        Some(TaskCenterEvent::TriggerAction(TaskAction::Cancel(id_high)))
+    );
+    assert_ne!(
+        task_center_search_key(TASK_CENTER_DEFAULT_KEY),
+        TASK_CENTER_DEFAULT_KEY
+    );
+}

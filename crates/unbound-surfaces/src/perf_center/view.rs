@@ -1,5 +1,6 @@
 //! 性能诊断中心载体无关声明式视图渲染器与宿主扩展钩子（零磁盘 I/O）。
 
+use unbound_app::prelude::TextStyle;
 use unbound_app::{ScrollViewConfig, ViewBuilder, mix_key};
 use unbound_i18n::Locale;
 use unbound_widgets::performance_monitor::telemetry_types::{MetricAvailability, TelemetryMode};
@@ -95,7 +96,7 @@ pub fn render_performance_center_view<H: PerformanceCenterHooks>(
     ui.col_stretch(PERF_CENTER_ROOT_KEY, 12.0, |ui| {
         render_header_bar(ui, snapshot, state, config, &strings, summary.severity);
 
-        let scroll_cfg = ScrollViewConfig::vertical().persistence(state.content_scroll_persistence);
+        let scroll_cfg = ScrollViewConfig::vertical().persistence(state.content_scroll_persistence.clone());
         ui.scroll_view(PERF_CENTER_SCROLL_KEY, scroll_cfg, |ui| {
             ui.col_stretch(mix_key(PERF_CENTER_SCROLL_KEY, 1), 12.0, |ui| {
                 match state.selected_section {
@@ -187,7 +188,7 @@ fn render_overview_section(
     if summary.is_empty {
         ui.panel_card(mix_key(base, 1), 16.0, 6.0, |ui| {
             ui.text_primary(mix_key(base, 2), strings.perf_center_empty_title, 15.0, 600);
-            ui.text_muted_wrap(mix_key(base, 3), strings.perf_center_empty_body, 13.0);
+            ui.text_muted_wrap(mix_key(base, 3), strings.perf_center_empty_body, TextStyle::sized(13.0));
         });
     } else if summary.is_over_budget {
         ui.panel_card(mix_key(base, 4), 14.0, 6.0, |ui| {
@@ -207,7 +208,7 @@ fn render_overview_section(
                     600,
                 );
             });
-            ui.text_muted_wrap(mix_key(base, 8), strings.perf_center_high_load_body, 12.0);
+            ui.text_muted_wrap(mix_key(base, 8), strings.perf_center_high_load_body, TextStyle::sized(12.0));
         });
     }
 
@@ -379,7 +380,7 @@ fn render_details_section(
                 ui.text_muted_wrap(
                     mix_key(base, 35),
                     strings.perf_center_gpu_unavailable,
-                    12.0,
+                    TextStyle::sized(12.0),
                 );
             }
         }
@@ -425,14 +426,14 @@ fn render_experiments_section(
                     .with_size(ButtonSize::Sm),
             );
         });
-        ui.text_muted_wrap(mix_key(base, 4), strings.perf_center_experiments_note, 12.0);
+        ui.text_muted_wrap(mix_key(base, 4), strings.perf_center_experiments_note, TextStyle::sized(12.0));
         ui.divider(mix_key(base, 5), DividerDesc::settings_card_rule());
 
         if state.experiment_flags.is_empty() {
             ui.text_muted_wrap(
                 mix_key(base, 6),
                 strings.perf_center_experiments_empty,
-                12.0,
+                TextStyle::sized(12.0),
             );
         } else {
             for (index, flag) in state.experiment_flags.iter().enumerate() {
@@ -443,7 +444,7 @@ fn render_experiments_section(
                         SwitchDesc::new(Default::default(), &flag.label).with_on(flag.enabled),
                     );
                     if let Some(ref desc) = flag.description {
-                        ui.text_muted_wrap(mix_key(row_key, 1), desc, 12.0);
+                        ui.text_muted_wrap(mix_key(row_key, 1), desc, TextStyle::sized(12.0));
                     }
                 });
             }
@@ -749,7 +750,7 @@ fn render_extension_cards_section(
                     );
                 });
                 if let Some(ref summary) = card.summary {
-                    ui.text_muted_wrap(mix_key(card_key, 4), summary, 12.0);
+                    ui.text_muted_wrap(mix_key(card_key, 4), summary, TextStyle::sized(12.0));
                 }
                 for (row_idx, row) in card.rows.iter().enumerate() {
                     let row_key = mix_key(card_key, 10 + row_idx as u64);

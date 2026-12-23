@@ -73,10 +73,10 @@ impl TaskCenterViewState {
     /// 使用指定滚动持久化策略创建视图状态（显式遵守 ADR-0062）。
     #[must_use]
     pub fn with_scroll_persistence(persistence: ScrollPersistence) -> Self {
-        let content_scroll = ScrollableArea::vertical(
+        let content_scroll = ScrollableArea::both(
             const_fnv1a_hash(TASK_CENTER_SCROLL_PERSIST_KEY, 0, 0),
             Default::default(),
-            0.0,
+            Default::default(),
             persistence,
         );
         Self {

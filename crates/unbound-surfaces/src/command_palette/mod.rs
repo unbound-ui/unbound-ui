@@ -540,6 +540,28 @@ mod tests {
             assert!(!desc.placeholder.trim().is_empty());
             assert!(desc.rect.width() >= 200.0);
             assert_eq!(desc.rect.height(), 0.0);
+
+            let strings = crate::i18n::SurfaceStrings::for_locale(locale);
+            for key_text in [
+                strings.command_palette_empty,
+                strings.command_palette_open_shortcuts,
+                strings.command_palette_section_all,
+                strings.command_palette_section_recent,
+                strings.command_palette_title,
+                strings.history_panel_mode_embedded,
+            ] {
+                assert!(!key_text.trim().is_empty(), "empty scalar key for {locale:?}");
+            }
+            for count in [0, 1, 5] {
+                assert!(
+                    !strings.fmt_command_palette_count(count).trim().is_empty(),
+                    "empty command_palette_count for {locale:?}/{count}"
+                );
+                assert!(
+                    !strings.fmt_history_panel_count(count).trim().is_empty(),
+                    "empty history_panel_count for {locale:?}/{count}"
+                );
+            }
         }
     }
 

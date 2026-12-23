@@ -7,6 +7,7 @@
 //! - **7 语种编译期词典**：全部可见文案与无障碍标签均来自 [`SurfaceStrings`]；
 //! - **零业务语义耦合**：仅消费域名无关的 [`HistoryTreeSnapshot`]。
 
+use unbound_app::prelude::{Dim, RawNodeDesc};
 use unbound_app::{Role, ScopeId, ScrollViewConfig, ViewBuilder, mix_key};
 use unbound_i18n::Locale;
 use unbound_icons::FluentIcon;
@@ -122,7 +123,7 @@ fn render_toolbar(
 fn render_floating_chrome_header(view: &mut ViewBuilder<'_>, key: u64, strings: &SurfaceStrings) {
     view.row_between(mix_key(key, 0x20), |row| {
         row.row_start_grow(mix_key(key, 0x21), 6.0, |left| {
-            left.text_primary(mix_key(key, 0x22), strings.history_panel_title, 13.0);
+            left.text_primary(mix_key(key, 0x22), strings.history_panel_title, 13.0, 600);
             left.badge(
                 mix_key(key, 0x23),
                 BadgeDesc::tag(strings.history_panel_mode_floating).variant(BadgeVariant::Neutral),
@@ -190,11 +191,35 @@ fn render_history_row(
     });
 }
 
+/// 渲染虚拟滚动固定高度占位节点（用于维持总滚动高度与行偏移）。
+fn render_virtual_spacer(view: &mut ViewBuilder<'_>, key: u64, height_px: f32) {
+    if height_px > 0.0 && height_px.is_finite() {
+        let mut desc = RawNodeDesc::container();
+        desc.height = Dim::px(height_px);
+        desc.flex_shrink = 0.0;
+        let _ = view.container(key, desc, |_| {});
+    }
+}
+
+/// 渲染载体无关的只读历史记录面板视图，并自动同步 `dataset_epoch`（防止 Ghost 过渡）。
+pub fn render_history_panel_view_synced(
+    view: &mut ViewBuilder<'_>,
+    key: u64,
+    config: &HistoryPanelViewConfig,
+    snapshot: &HistoryTreeSnapshot,
+    view_state: &mut HistoryPanelViewState,
+) {
+    let _ = view_state.sync_dataset_epoch(snapshot.dataset_epoch);
+    render_history_panel_view(view, key, config, snapshot, view_state);
+}
+
 /// 渲染载体无关的只读历史记录面板视图。
 ///
 /// - `HistoryPanelMode::Embedded`：直接挂载工具栏与虚拟滚动内容区，无浮窗外壳；
 /// - `HistoryPanelMode::Floating`：追加悬浮头部与关闭操作；
-/// - 主滚动容器显式声明 `view_state.scroll_persistence()`（ADR-0062）。
+/// - 主滚动容器显式声明 `view_state.scroll_persistence()`（ADR-0062）；
+/// - 调用方若持有 `&mut HistoryPanelViewState`，优先使用 [`render_history_panel_view_synced`]
+///   或在每帧渲染前调用 `view_state.sync_dataset_epoch(snapshot.dataset_epoch)`。
 pub fn render_history_panel_view(
     view: &mut ViewBuilder<'_>,
     key: u64,
@@ -227,14 +252,16 @@ pub fn render_history_panel_view(
                 .persistence(view_state.scroll_persistence().clone());
 
             let _ = col.scroll_view(scroll_key, scroll_config, |scroll| {
-                if visible_rows.is_empty() {
+                if visible_rows.is_empty() && window.top_spacer_px == 0.0 && window.bottom_spacer_px == 0.0 {
                     let _ = scroll.text_muted(mix_key(key, 0x40), strings.history_panel_empty, 12.0);
                     return;
                 }
+                render_virtual_spacer(scroll, mix_key(key, 0x48), window.top_spacer_px);
                 for (offset, item) in visible_rows.iter().enumerate() {
                     let row_idx = window.start_index + offset;
                     render_history_row(scroll, mix_key(key, 0x50), row_idx, item, &strings);
                 }
+                render_virtual_spacer(scroll, mix_key(key, 0x49), window.bottom_spacer_px);
             });
         });
     });

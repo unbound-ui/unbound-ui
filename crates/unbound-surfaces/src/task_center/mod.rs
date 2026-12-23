@@ -17,7 +17,7 @@ mod tests;
 pub use event::{
     TASK_CENTER_CLEAR_HISTORY_KEY, TASK_CENTER_TOGGLE_HISTORY_KEY, TASK_FILTER_ORDER,
     TaskCenterActionDecoder, TaskCenterEvent, apply_task_center_event, decode_action_key,
-    encode_action_key,
+    encode_action_key, task_id_payload,
 };
 pub use state::{
     TASK_CENTER_SCROLL_PERSIST_KEY, TaskCenterCounts, TaskCenterTab, TaskCenterViewState,
@@ -25,5 +25,5 @@ pub use state::{
 };
 pub use view::{
     TASK_CENTER_DEFAULT_KEY, TaskCenterViewConfig, render_task_center_view,
-    render_task_center_view_keyed,
+    render_task_center_view_keyed, task_center_search_key,
 };

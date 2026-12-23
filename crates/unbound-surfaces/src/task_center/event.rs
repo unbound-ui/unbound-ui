@@ -108,6 +108,16 @@ pub enum TaskCenterEvent {
 #[derive(Copy, Clone, Debug, Default)]
 pub struct TaskCenterActionDecoder;
 
+/// 将 64 位 [`TaskId`] 全量比特混洗折叠为 32 位负载，避免高 32 位静默截断碰撞。
+#[must_use]
+pub const fn task_id_payload(task_id: TaskId) -> u32 {
+    let mut x = task_id;
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    (x ^ (x >> 32)) as u32
+}
+
 impl TaskCenterActionDecoder {
     /// 生成指定 [`TaskFilter`] 筛选按钮的确定性动作键。
     #[must_use]
@@ -136,24 +146,24 @@ impl TaskCenterActionDecoder {
     /// 生成指定任务「取消」按钮的确定性动作键。
     #[must_use]
     pub const fn cancel_key(task_id: TaskId) -> u64 {
-        encode_action_key(KIND_CANCEL_TASK, task_id as u32)
+        encode_action_key(KIND_CANCEL_TASK, task_id_payload(task_id))
     }
 
     /// 生成指定任务「重试」按钮的确定性动作键。
     #[must_use]
     pub const fn retry_key(task_id: TaskId) -> u64 {
-        encode_action_key(KIND_RETRY_TASK, task_id as u32)
+        encode_action_key(KIND_RETRY_TASK, task_id_payload(task_id))
     }
 
     /// 生成指定任务「移除」按钮的确定性动作键。
     #[must_use]
     pub const fn dismiss_key(task_id: TaskId) -> u64 {
-        encode_action_key(KIND_DISMISS_TASK, task_id as u32)
+        encode_action_key(KIND_DISMISS_TASK, task_id_payload(task_id))
     }
 
     /// 将命中的控件节点键解码为强类型 [`TaskCenterEvent`]。
     ///
-    /// - 对非任务中心动作键、未知筛选码、无效状态转换或不可执行动作安全返回 `None`；
+    /// - 对非任务中心动作键、未知筛选码、无效状态转换、哈希碰撞或不可执行动作安全返回 `None`；
     /// - 纯只读无副作用，宿主可先检查事件后再调用 [`apply_task_center_event`]。
     #[must_use]
     pub fn decode(
@@ -199,23 +209,40 @@ fn find_active_by_payload<'a>(
     state: &'a TaskHudState,
     payload: u32,
 ) -> Option<&'a unbound_widgets::TaskActivityItem> {
-    state
-        .filtered_tasks(TaskFilter::All)
-        .into_iter()
-        .find(|item| (item.id as u32) == payload)
+    let mut matched = None;
+    for item in state.filtered_tasks(TaskFilter::All) {
+        if task_id_payload(item.id) == payload {
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(item);
+        }
+    }
+    matched
 }
 
 fn find_any_by_payload<'a>(
     state: &'a TaskHudState,
     payload: u32,
 ) -> Option<&'a unbound_widgets::TaskActivityItem> {
-    find_active_by_payload(state, payload).or_else(|| {
-        state
-            .history()
-            .iter()
-            .rev()
-            .find(|item| (item.id as u32) == payload)
-    })
+    let mut matched = None;
+    for item in state.filtered_tasks(TaskFilter::All) {
+        if task_id_payload(item.id) == payload {
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(item);
+        }
+    }
+    for item in state.history().iter().rev() {
+        if task_id_payload(item.id) == payload {
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(item);
+        }
+    }
+    matched
 }
 
 /// 纯函数归约器：更新瞬态 [`TaskCenterViewState`]，并向宿主透传需要作用于

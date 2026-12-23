@@ -4,6 +4,7 @@
 //! - 主滚动容器显式消费 `view_state.content_scroll.persistence`（ADR-0062）；
 //! - 根容器声明无障碍地标作用域 `landmark_scope` 与语义标签（ADR-0087）。
 
+use unbound_app::prelude::TextStyle;
 use unbound_app::{Role, ScopeId, ScrollViewConfig, ViewBuilder, const_fnv1a_hash, mix_key};
 use unbound_i18n::Locale;
 use unbound_icons::FluentIcon;
@@ -22,6 +23,12 @@ use super::state::TaskCenterViewState;
 
 /// 任务中心默认根节点语义键。
 pub const TASK_CENTER_DEFAULT_KEY: u64 = const_fnv1a_hash("unbound_surfaces.task_center.root", 0, 0);
+
+/// 生成指定根节点键下任务中心搜索框的确定性控件键（供宿主读取/同步 `search_query`）。
+#[must_use]
+pub const fn task_center_search_key(root_key: u64) -> u64 {
+    mix_key(root_key, 0x5443_0004)
+}
 
 /// 任务中心声明式视图渲染配置。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,20 +153,29 @@ pub fn render_task_center_view_keyed(
         vb.column(key, |root| {
             // 顶部标题与总数摘要行。
             root.row_between(mix_key(key, 0x5443_0001), |header| {
-                header.text_primary(mix_key(key, 0x5443_0002), strings.task_center_title, 18.0);
+                header.text_primary(
+                    mix_key(key, 0x5443_0002),
+                    strings.task_center_title,
+                    18.0,
+                    600,
+                );
                 let visible_total = if show_active { active_items.len() } else { 0 }
                     + if show_history { history_items.len() } else { 0 };
                 let count_text = strings.fmt_task_center_count(visible_total);
                 header.text_muted(mix_key(key, 0x5443_0003), count_text, 12.0);
             });
 
-            // 搜索过滤框。
+            // 搜索过滤框（使用稳定键 task_center_search_key，宿主通过 window.search_box_value/set_search_box_value 双向同步至 view_state.search_query）。
             if config.show_search {
                 let mut search_desc = SearchBoxDesc::new(Default::default())
                     .with_label(strings.task_center_title)
-                    .with_placeholder(strings.task_center_search_placeholder);
+                    .with_placeholder(if view_state.search_query.is_empty() {
+                        strings.task_center_search_placeholder
+                    } else {
+                        view_state.search_query.as_str()
+                    });
                 search_desc.mode = SearchBoxMode::InlineFilter;
-                root.search_box(mix_key(key, 0x5443_0004), search_desc);
+                root.search_box(task_center_search_key(key), search_desc);
             }
 
             // 状态筛选栏。
@@ -235,6 +251,7 @@ fn render_active_section(
                 mix_key(key, 0x5443_0102),
                 strings.task_center_active_section,
                 14.0,
+                600,
             );
             hdr.text_muted(
                 mix_key(key, 0x5443_0103),
@@ -244,7 +261,11 @@ fn render_active_section(
         });
 
         if items.is_empty() {
-            section.text_muted_wrap(mix_key(key, 0x5443_0104), strings.task_center_empty, 13.0);
+            section.text_muted_wrap(
+                mix_key(key, 0x5443_0104),
+                strings.task_center_empty,
+                TextStyle::sized(13.0),
+            );
         } else {
             for item in items {
                 render_task_row(section, item, false, config, strings, locale);
@@ -269,6 +290,7 @@ fn render_history_section(
                     mix_key(key, 0x5443_0203),
                     strings.task_center_history_section,
                     14.0,
+                    600,
                 );
                 left.text_muted(
                     mix_key(key, 0x5443_0204),
@@ -291,7 +313,7 @@ fn render_history_section(
             section.text_muted_wrap(
                 mix_key(key, 0x5443_0205),
                 strings.task_center_history_empty,
-                13.0,
+                TextStyle::sized(13.0),
             );
         } else {
             for item in items {
@@ -317,7 +339,11 @@ fn render_task_row(
         card.column(mix_key(row_key, 1), |col| {
             // 标题 + 状态标签 + 自定义 badge 槽位。
             col.row_between(mix_key(row_key, 2), |top| {
-                top.text_primary_wrap(mix_key(row_key, 3), item.title.clone(), 13.0);
+                top.text_primary_wrap(
+                    mix_key(row_key, 3),
+                    item.title.clone(),
+                    TextStyle::sized(13.0),
+                );
                 top.row_center(mix_key(row_key, 4), 6.0, |badges| {
                     if config.show_badge
                         && let Some(custom_badge) = item.badge.as_deref()
@@ -355,7 +381,11 @@ fn render_task_row(
             } else {
                 let subtitle = item.subtitle_text();
                 if !subtitle.trim().is_empty() {
-                    col.text_muted_wrap(mix_key(row_key, 8), subtitle, 11.5);
+                    col.text_muted_wrap(
+                        mix_key(row_key, 8),
+                        subtitle,
+                        TextStyle::sized(11.5),
+                    );
                 }
             }
 
@@ -363,7 +393,7 @@ fn render_task_row(
             if config.show_detail
                 && let Some(detail) = item.detail.as_deref()
             {
-                col.text_muted_wrap(mix_key(row_key, 9), detail, 11.5);
+                col.text_muted_wrap(mix_key(row_key, 9), detail, TextStyle::sized(11.5));
             }
 
             // 行级操作按钮区。

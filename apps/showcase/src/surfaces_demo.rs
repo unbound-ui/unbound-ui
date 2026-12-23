@@ -158,7 +158,7 @@ pub fn render_demo_performance_center(
         "4",
     )];
     let snapshot = PerfCenterSnapshot {
-        mode: TelemetryMode::Standard,
+        mode: TelemetryMode::Live,
         consumers: TelemetryConsumers::default(),
         performance,
         ram_ledger: None,
@@ -178,4 +178,21 @@ pub fn render_demo_command_palette_overlay(
     state: &SurfacesDemoState,
 ) {
     let _ = render_command_palette_overlay(ui, &state.command_palette);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surfaces_demo_state_defaults_and_mode_toggle() {
+        let mut state = SurfacesDemoState::new();
+        assert_eq!(SurfacesDemoState::new_surface_ids().len(), 4);
+        assert_eq!(SurfacesDemoState::descriptors().len(), 7);
+        assert_eq!(state.history_view.mode, HistoryPanelMode::Embedded);
+        assert_eq!(state.toggle_history_mode(), HistoryPanelMode::Floating);
+        assert_eq!(state.toggle_history_mode(), HistoryPanelMode::Embedded);
+        assert!(!state.command_palette.is_open());
+        assert_eq!(TelemetryMode::Live, TelemetryMode::Live);
+    }
 }

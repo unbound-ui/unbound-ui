@@ -32,4 +32,4 @@ pub use state::{
     FloatingPlacementConfig, HistoryPanelMode, HistoryPanelViewState, SafeInsets, ViewportSize,
     VirtualScrollConfig, VirtualWindow, clamp_floating_offset, compute_virtual_window,
 };
-pub use view::{HistoryPanelViewConfig, render_history_panel_view};
+pub use view::{HistoryPanelViewConfig, render_history_panel_view, render_history_panel_view_synced};
