@@ -217,7 +217,7 @@ pub fn rgba_changed(before: [f32; 4], after: [f32; 4]) -> bool {
 
 /// 将 `GpuPrimitiveInstance` 在相机与可选 `GpuTransform` 下的物理屏幕空间 AABB 算出 `[min_x, min_y, max_x, max_y]`。
 ///
-/// 与 `uber.vert` / `common.glsl::rel_to_screen` 严格同源：
+/// 与 `uber.vert` / `common.slang::rel_to_screen` 严格同源：
 /// `chunk_base = (prim.chunk_id - camera.chunk) * 4096.0 - camera.local`，
 /// `screen = rel * (zoom * dpi_scale) + viewport_extent * 0.5`。
 fn primitive_screen_aabb(
