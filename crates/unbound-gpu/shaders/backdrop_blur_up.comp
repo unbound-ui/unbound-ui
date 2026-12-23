@@ -4,13 +4,13 @@
 // 应用内亚克力（In-App Acrylic）高精度 Dual-Kawase 升采样（ADR-0069）。
 //
 // 采用标准 12 权重 8-tap Dual-Kawase 升采样核重建钟形高斯分布，并输出至
-// `rgba16f` 线性浮点存储图像，消除空心环状伪影与深色渐变色带。
+// `rgba8` writeonly 存储图像，保留 Alpha 通道并匹配 `R8G8B8A8_UNORM`（4 B/px）金字塔格式。
 // ---------------------------------------------------------------------------
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(set = 0, binding = 0) uniform sampler2D u_source;
-layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D u_dest;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D u_dest;
 
 layout(push_constant) uniform BlurPush {
     // UV 空间中的源区域：(x, y, width, height)。

@@ -176,6 +176,7 @@ fn seed_vram_inventory(
         budget: VramBudgetSummary {
             tracked_total_bytes: 20 * 1024 * 1024 + extra_resources as u64 * 1024 * 1024,
             pipeline_internal_bytes: 512 * 1024,
+            suballocator_slack_bytes: 0,
             driver_usage_bytes: Some(32 * 1024 * 1024),
             driver_budget_bytes: Some(1024 * 1024 * 1024),
             uncategorized_delta_bytes: Some(4 * 1024 * 1024),

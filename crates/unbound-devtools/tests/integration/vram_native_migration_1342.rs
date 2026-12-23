@@ -86,6 +86,7 @@ fn make_snapshot_with_resources(resources: Vec<VramResourceSummary>) -> DevTools
             budget: VramBudgetSummary {
                 tracked_total_bytes: tracked,
                 pipeline_internal_bytes: 256 * 1024,
+                suballocator_slack_bytes: 0,
                 driver_usage_bytes: Some(tracked + 1024 * 1024),
                 driver_budget_bytes: Some(512 * 1024 * 1024),
                 uncategorized_delta_bytes: Some(1024 * 1024),

@@ -3,6 +3,8 @@
 //! 负责背板分层切分规划、单轮高精度 Dual-Kawase 金字塔参数计算、256px 桶对齐离屏纹理池、
 //! 外接无 `SAMPLED` 交换链的中转颜色缓冲、待录制零拷贝纹理模糊队列以及按帧代次延迟回收。
 
+use std::time::{Duration, Instant};
+
 use ash::vk;
 
 use crate::bc7_atlas::Bc7AtlasManager;
@@ -28,37 +30,21 @@ const BLUR_BUCKET_PX: u32 = 256;
 /// 模糊池与离屏中转颜色附件在连续空闲达到该帧数后自动触发延迟回收（约 2 秒 @ 60fps）。
 pub(crate) const DEFAULT_BLUR_IDLE_RECLAIM_FRAMES: u32 = 120;
 
-/// 背景模糊 Dual-Kawase 金字塔每像素目标字节数（4 B/px：`B10G11R11_UFLOAT_PACK32` 或 `R8G8B8A8_UNORM`）。
+/// 模糊池与离屏中转颜色附件在连续空闲超过该墙钟时长后自动触发延迟回收（兜底事件驱动静止页无重绘）。
+pub(crate) const DEFAULT_BLUR_IDLE_RECLAIM_DURATION: Duration = Duration::from_secs(5);
+
+/// 背景模糊 Dual-Kawase 金字塔每像素字节数（4 B/px：`R8G8B8A8_UNORM`）。
 #[cfg(test)]
 pub(crate) const BACKDROP_BLUR_BYTES_PER_PIXEL: u64 = 4;
 
-/// 选择背景模糊 Dual-Kawase 金字塔的 4 B/px 像素格式：
+/// 返回背景模糊 Dual-Kawase 金字塔统一使用的 4 B/px 像素格式 `R8G8B8A8_UNORM`。
 ///
-/// 硬件设备且同时支持 `STORAGE_IMAGE` 与 `SAMPLED_IMAGE_FILTER_LINEAR` 时优先使用
-/// `B10G11R11_UFLOAT_PACK32`；在不支持上述特性或软光栅化（如 Lavapipe）设备上自动回退至
-/// `R8G8B8A8_UNORM`，确保无头与软光栅测试零回归。
+/// 背景模糊合成依赖 Alpha 通道区分实底内容与透明 DWM Mica/Tabbed 穿透区，
+/// 且与 `backdrop_blur_down.comp` / `backdrop_blur_up.comp` 的 `rgba8` writeonly
+/// 存储图像格式严格匹配，因此统一使用 `R8G8B8A8_UNORM`（配合半分辨率 L0 同样控制在低显存预算内）。
 #[must_use]
-pub(crate) fn select_backdrop_blur_format(
-    _is_software_rasterizer: bool,
-    _b10g11r11_optimal_features: vk::FormatFeatureFlags,
-) -> vk::Format {
-    // 背景模糊合成依赖 Alpha 通道区分实底内容与透明 DWM Mica/Tabbed 穿透区；
-    // B10G11R11_UFLOAT_PACK32 无 Alpha 且与 rgba16f/rgba8 计算着色器存储格式不兼容，
-    // 统一采用 4 B/px 的 R8G8B8A8_UNORM（配合半分辨率 L0 同样达成 11.60 -> 1.33 MiB）。
+pub(crate) const fn select_backdrop_blur_format() -> vk::Format {
     vk::Format::R8G8B8A8_UNORM
-}
-
-/// 按物理设备能力选择当前设备使用的 4 B/px 背景模糊金字塔格式。
-#[must_use]
-fn select_backdrop_blur_format_for_gpu(gpu: &Gpu) -> vk::Format {
-    // SAFETY: `gpu.physical` 为已初始化的物理设备句柄，只读查询格式特性。
-    let props = unsafe {
-        gpu.instance.get_physical_device_format_properties(
-            gpu.physical,
-            vk::Format::B10G11R11_UFLOAT_PACK32,
-        )
-    };
-    select_backdrop_blur_format(gpu.is_software_rasterizer(), props.optimal_tiling_features)
 }
 
 /// 计算从半分辨率 L0 起跳的 256px 桶对齐 Dual-Kawase 金字塔各级分配尺寸。
@@ -73,7 +59,10 @@ pub(crate) fn backdrop_blur_pyramid_level_dimensions(
     let mut dims = Vec::with_capacity(levels);
     for lvl in 0..levels {
         let shift = (lvl + 1) as u32;
-        dims.push(((alloc_full_w >> shift).max(1), (alloc_full_h >> shift).max(1)));
+        dims.push((
+            (alloc_full_w >> shift).max(1),
+            (alloc_full_h >> shift).max(1),
+        ));
     }
     dims
 }
@@ -90,7 +79,11 @@ pub(crate) fn backdrop_blur_pyramid_bytes(
     backdrop_blur_pyramid_level_dimensions(width, height, levels)
         .into_iter()
         .fold(0u64, |acc, (w, h)| {
-            acc.saturating_add(u64::from(w).saturating_mul(u64::from(h)).saturating_mul(bytes_per_pixel))
+            acc.saturating_add(
+                u64::from(w)
+                    .saturating_mul(u64::from(h))
+                    .saturating_mul(bytes_per_pixel),
+            )
         })
 }
 
@@ -475,7 +468,15 @@ fn create_suballocated_blur_image(
     height: u32,
     vk_format: vk::Format,
     usage: vk::ImageUsageFlags,
-) -> Result<(vk::Image, SubAllocation<vk::DeviceMemory>, vk::ImageView, u64), GpuError> {
+) -> Result<
+    (
+        vk::Image,
+        SubAllocation<vk::DeviceMemory>,
+        vk::ImageView,
+        u64,
+    ),
+    GpuError,
+> {
     let device = &gpu.device;
     // SAFETY: 仅创建 2D OPTIMAL 离屏图像，所有权由调用方存入 `BlurTexture`。
     let image = unsafe {
@@ -913,10 +914,16 @@ pub(crate) struct BackdropBlurPipeline {
     using_glyph_weight: bool,
     /// 触发模糊池与中转附件自动延迟回收所需的连续空闲帧数阈值（`0` 表示禁用自动回收）。
     idle_reclaim_frames: u32,
+    /// 触发模糊池与中转附件自动延迟回收所需的连续空闲墙钟时长阈值（`Duration::ZERO` 表示禁用）。
+    idle_reclaim_duration: Duration,
     /// `BlurTargets` 连续未使用的帧数计数。
     blur_idle_frames: u32,
+    /// `BlurTargets` 进入连续空闲状态的墙钟起始时间。
+    blur_idle_since: Option<Instant>,
     /// `BackdropScratch` 连续未使用的帧数计数。
     scratch_idle_frames: u32,
+    /// `BackdropScratch` 进入连续空闲状态的墙钟起始时间。
+    scratch_idle_since: Option<Instant>,
     /// 最近一帧录制的确定性亚克力背景模糊统计（金字塔次数、合成次数与分段数）。
     last_frame_stats: BackdropBlurStats,
 }
@@ -929,8 +936,11 @@ impl core::fmt::Debug for BackdropBlurPipeline {
             .field("using_backdrop_scratch", &self.using_backdrop_scratch)
             .field("using_glyph_weight", &self.using_glyph_weight)
             .field("idle_reclaim_frames", &self.idle_reclaim_frames)
+            .field("idle_reclaim_duration", &self.idle_reclaim_duration)
             .field("blur_idle_frames", &self.blur_idle_frames)
+            .field("blur_idle_since", &self.blur_idle_since)
             .field("scratch_idle_frames", &self.scratch_idle_frames)
+            .field("scratch_idle_since", &self.scratch_idle_since)
             .field("last_frame_stats", &self.last_frame_stats)
             .field(
                 "deferred_scratch_destroys",
@@ -958,13 +968,16 @@ impl BackdropBlurPipeline {
             using_backdrop_scratch: false,
             using_glyph_weight: false,
             idle_reclaim_frames: DEFAULT_BLUR_IDLE_RECLAIM_FRAMES,
+            idle_reclaim_duration: DEFAULT_BLUR_IDLE_RECLAIM_DURATION,
             blur_idle_frames: 0,
+            blur_idle_since: None,
             scratch_idle_frames: 0,
+            scratch_idle_since: None,
             last_frame_stats: BackdropBlurStats::default(),
         }
     }
 
-    /// 配置连续空闲自动回收阈值（帧数；设为 `0` 时禁用自动回收）。
+    /// 配置连续空闲自动回收阈值（帧数；设为 `0` 时禁用帧计数回收）。
     #[cfg(test)]
     pub(crate) fn set_idle_reclaim_frames(&mut self, frames: u32) {
         self.idle_reclaim_frames = frames;
@@ -975,6 +988,19 @@ impl BackdropBlurPipeline {
     #[must_use]
     pub(crate) const fn idle_reclaim_frames(&self) -> u32 {
         self.idle_reclaim_frames
+    }
+
+    /// 配置连续空闲自动回收墙钟时长阈值（设为 `Duration::ZERO` 时禁用墙钟回收）。
+    #[cfg(test)]
+    pub(crate) fn set_idle_reclaim_duration(&mut self, duration: Duration) {
+        self.idle_reclaim_duration = duration;
+    }
+
+    /// 返回当前配置的连续空闲自动回收墙钟时长阈值。
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn idle_reclaim_duration(&self) -> Duration {
+        self.idle_reclaim_duration
     }
 
     /// 返回当前 `BlurTargets` 累计连续空闲帧数。
@@ -989,6 +1015,61 @@ impl BackdropBlurPipeline {
     #[must_use]
     pub(crate) const fn scratch_idle_frames(&self) -> u32 {
         self.scratch_idle_frames
+    }
+
+    /// 判断给定空闲帧数与起始时间是否达到帧计数或墙钟回收阈值。
+    fn should_reclaim_idle(
+        &self,
+        idle_frames: u32,
+        idle_since: Option<Instant>,
+        now: Instant,
+    ) -> bool {
+        let frame_hit = self.idle_reclaim_frames > 0 && idle_frames >= self.idle_reclaim_frames;
+        let wall_hit = !self.idle_reclaim_duration.is_zero()
+            && idle_since.is_some_and(|since| {
+                now.saturating_duration_since(since) >= self.idle_reclaim_duration
+            });
+        frame_hit || wall_hit
+    }
+
+    /// 在无重绘帧的事件驱动空闲期或下次唤醒检查时，按墙钟时长触发闲置模糊池与中转附件的延迟回收。
+    ///
+    /// 返回是否实际将至少一类资源转入延迟销毁队列。
+    #[cfg(test)]
+    pub(crate) fn reclaim_idle_if_expired(
+        &mut self,
+        frame_index: u64,
+        frames_in_flight: u32,
+        now: Instant,
+    ) -> bool {
+        if self.idle_reclaim_duration.is_zero() {
+            return false;
+        }
+        let mut reclaimed = false;
+        if self.backdrop_scratch.is_some()
+            && self.scratch_idle_since.is_some_and(|since| {
+                now.saturating_duration_since(since) >= self.idle_reclaim_duration
+            })
+        {
+            if let Some(old) = self.backdrop_scratch.take() {
+                self.deferred_scratch_destroys
+                    .defer(frame_index, frames_in_flight, old);
+            }
+            self.scratch_idle_frames = 0;
+            self.scratch_idle_since = None;
+            reclaimed = true;
+        }
+        if self.blur.has_active_textures()
+            && self.blur_idle_since.is_some_and(|since| {
+                now.saturating_duration_since(since) >= self.idle_reclaim_duration
+            })
+        {
+            self.blur.defer_reclaim_all(frame_index, frames_in_flight);
+            self.blur_idle_frames = 0;
+            self.blur_idle_since = None;
+            reclaimed = true;
+        }
+        reclaimed
     }
 
     /// 背景虚化池累计创建的图像数量（稳态帧复用全部槽位，该计数不再增长）。
@@ -1096,6 +1177,7 @@ impl BackdropBlurPipeline {
         self.using_backdrop_scratch = false;
         self.using_glyph_weight = false;
         self.last_frame_stats = BackdropBlurStats::default();
+        let now = Instant::now();
         if let Some((_, _, ext_w, ext_h)) = external_color
             && needs_scratch
             && ext_w > 0
@@ -1113,31 +1195,38 @@ impl BackdropBlurPipeline {
             self.using_backdrop_scratch = true;
             self.using_glyph_weight = needs_glyph_weight;
             self.scratch_idle_frames = 0;
+            self.scratch_idle_since = None;
         } else if self.backdrop_scratch.is_some() {
             self.scratch_idle_frames = self.scratch_idle_frames.saturating_add(1);
-            if self.idle_reclaim_frames > 0 && self.scratch_idle_frames >= self.idle_reclaim_frames
-            {
+            let since = *self.scratch_idle_since.get_or_insert(now);
+            if self.should_reclaim_idle(self.scratch_idle_frames, Some(since), now) {
                 if let Some(old) = self.backdrop_scratch.take() {
                     self.deferred_scratch_destroys
                         .defer(frame_index, frames_in_flight, old);
                 }
                 self.scratch_idle_frames = 0;
+                self.scratch_idle_since = None;
             }
         } else {
             self.scratch_idle_frames = 0;
+            self.scratch_idle_since = None;
         }
 
         let blur_active = has_backdrops || !self.pending_texture_blurs.is_empty();
         if blur_active {
             self.blur_idle_frames = 0;
+            self.blur_idle_since = None;
         } else if self.blur.has_active_textures() {
             self.blur_idle_frames = self.blur_idle_frames.saturating_add(1);
-            if self.idle_reclaim_frames > 0 && self.blur_idle_frames >= self.idle_reclaim_frames {
+            let since = *self.blur_idle_since.get_or_insert(now);
+            if self.should_reclaim_idle(self.blur_idle_frames, Some(since), now) {
                 self.blur.defer_reclaim_all(frame_index, frames_in_flight);
                 self.blur_idle_frames = 0;
+                self.blur_idle_since = None;
             }
         } else {
             self.blur_idle_frames = 0;
+            self.blur_idle_since = None;
         }
         Ok(())
     }
@@ -1530,6 +1619,7 @@ impl BackdropBlurPipeline {
             return Ok(());
         }
         self.blur_idle_frames = 0;
+        self.blur_idle_since = None;
         for item in pending {
             let Some(source_view) = external_textures
                 .slot_view(item.source_slot)
@@ -1860,6 +1950,7 @@ impl BackdropBlurPipeline {
             unsafe { scratch.destroy(gpu) };
         });
         self.scratch_idle_frames = 0;
+        self.scratch_idle_since = None;
     }
 
     /// 销毁模糊离屏池中的全部图像与延迟销毁队列。
@@ -1870,6 +1961,7 @@ impl BackdropBlurPipeline {
         // SAFETY: 调用方保证设备已空闲。
         unsafe { self.blur.destroy(gpu) };
         self.blur_idle_frames = 0;
+        self.blur_idle_since = None;
     }
 
     #[expect(
@@ -1946,6 +2038,7 @@ impl BackdropBlurPipeline {
             return Ok(());
         }
         self.blur_idle_frames = 0;
+        self.blur_idle_since = None;
         debug_assert!(
             !self.blur.graph.passes.is_empty(),
             "the backdrop render graph must compile"
@@ -2050,15 +2143,12 @@ impl BackdropBlurPipeline {
         let levels = key.levels.max(1);
         let offset = key.offset();
 
-        // 为单轮 Dual-Kawase 金字塔选择 4 B/px 像素格式：优先 `B10G11R11_UFLOAT_PACK32`，
-        // 不支持 storage/filter 或软光栅化（如 Lavapipe）设备自动回退至 `R8G8B8A8_UNORM`。
-        // 金字塔 L0 直接从半分辨率起跳，不再分配全分辨率 `full` 中间纹理，并维持 256px 桶对齐消除缩放抖动。
-        let blur_vk_format = select_backdrop_blur_format_for_gpu(gpu);
-        let (down_pipeline, up_pipeline) = if blur_vk_format == vk::Format::R8G8B8A8_UNORM {
-            (pipelines.blur_down, pipelines.blur_up)
-        } else {
-            (pipelines.backdrop_blur_down, pipelines.backdrop_blur_up)
-        };
+        // 单轮 Dual-Kawase 金字塔统一使用 4 B/px 的 `R8G8B8A8_UNORM`，与
+        // `backdrop_blur_down.comp` / `backdrop_blur_up.comp` 的 `rgba8` writeonly
+        // 5-tap 核严格匹配；L0 从半分辨率起跳并维持 256px 桶对齐消除缩放抖动。
+        let blur_vk_format = select_backdrop_blur_format();
+        let (down_pipeline, up_pipeline) =
+            (pipelines.backdrop_blur_down, pipelines.backdrop_blur_up);
         let alloc_dims = backdrop_blur_pyramid_level_dimensions(width, height, levels);
         let mut mip_handles = Vec::with_capacity(levels);
         let mut mip_views = Vec::with_capacity(levels);
@@ -2429,7 +2519,7 @@ impl BackdropBlurPipeline {
                         request.saturation,
                         corner_n,
                     ],
-                    extra: [fade_opacity, blur_bucket_dim(width) as f32, blur_bucket_dim(height) as f32, 0.0],
+                    extra: [fade_opacity, width as f32, height as f32, 0.0],
                 };
                 device.cmd_push_constants(
                     cmd,
@@ -3240,36 +3330,162 @@ mod tests {
     }
 
     #[test]
-    fn backdrop_blur_format_fallback_selects_rgba8_on_unsupported_or_software_device() {
+    fn backdrop_blur_format_selects_rgba8_unorm() {
         use ash::vk;
 
-        let full_features = vk::FormatFeatureFlags::STORAGE_IMAGE
-            | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR;
         assert_eq!(
-            super::select_backdrop_blur_format(false, full_features),
+            super::select_backdrop_blur_format(),
             vk::Format::R8G8B8A8_UNORM
         );
-        // 缺少 STORAGE_IMAGE 或 SAMPLED_IMAGE_FILTER_LINEAR 时回退 RGBA8_UNORM。
-        assert_eq!(
-            super::select_backdrop_blur_format(false, vk::FormatFeatureFlags::STORAGE_IMAGE),
-            vk::Format::R8G8B8A8_UNORM
+    }
+
+    #[test]
+    fn backdrop_frag_clamps_half_res_uv_inside_valid_bounds() {
+        let frag = include_str!("../shaders/backdrop.frag");
+        assert!(
+            frag.contains("logical_size")
+                && frag.contains("valid_size")
+                && frag.contains("uv_min")
+                && frag.contains("uv_max")
+                && frag.contains("clamp("),
+            "backdrop.frag must clamp half-resolution sampling strictly inside the valid inset region"
         );
+        assert!(
+            !frag.contains("rgba16f"),
+            "backdrop.frag comments must reflect R8G8B8A8_UNORM rather than stale rgba16f"
+        );
+    }
+
+    #[test]
+    fn backdrop_blur_wall_clock_idle_reclaim_releases_and_rebuilds() {
+        use ash::vk;
+        use std::time::{Duration, Instant};
+
+        let _guard = crate::device::gpu_test_guard();
+        let Some(gpu) = crate::device::test_device() else {
+            return;
+        };
+
+        let mut pipeline = BackdropBlurPipeline::new();
         assert_eq!(
-            super::select_backdrop_blur_format(
+            pipeline.idle_reclaim_duration(),
+            super::DEFAULT_BLUR_IDLE_RECLAIM_DURATION
+        );
+
+        // 禁用帧计数回收，仅依赖墙钟超时验证事件驱动静止页不重绘时也能触发回收。
+        const FRAMES_IN_FLIGHT: u32 = 2;
+        pipeline.set_idle_reclaim_frames(0);
+        pipeline.set_idle_reclaim_duration(Duration::from_secs(5));
+
+        let ext_color = Some((vk::Image::null(), vk::ImageView::null(), 320, 180));
+        let ext_format = vk::Format::R8G8B8A8_UNORM;
+
+        // 第 1 帧：打开毛玻璃浮层，分配 BackdropScratch 与 1 张 BlurTargets 池纹理。
+        pipeline
+            .begin_frame(
+                &gpu,
+                ext_color,
+                ext_format,
+                true,
+                true,
                 false,
-                vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR
-            ),
-            vk::Format::R8G8B8A8_UNORM
-        );
-        assert_eq!(
-            super::select_backdrop_blur_format(false, vk::FormatFeatureFlags::empty()),
-            vk::Format::R8G8B8A8_UNORM
-        );
-        // 软光栅化设备（如 Lavapipe）即使报告支持特性也强制回退 RGBA8_UNORM。
-        assert_eq!(
-            super::select_backdrop_blur_format(true, full_features),
-            vk::Format::R8G8B8A8_UNORM
-        );
+                1,
+                FRAMES_IN_FLIGHT,
+            )
+            .expect("active frame begin");
+        let desc = unbound_graph::TextureDesc::new(256, 256, unbound_graph::TextureFormat::Rgba8);
+        let handle = pipeline.blur.pool.acquire(desc);
+        pipeline
+            .blur
+            .ensure_with_format(
+                &gpu,
+                handle.slot,
+                desc,
+                vk::Format::R8G8B8A8_UNORM,
+                1,
+                FRAMES_IN_FLIGHT,
+            )
+            .expect("ensure blur target");
+        pipeline.blur.pending_releases.push(handle);
+        pipeline.release_frame_pool_handles();
+        let active_vram = pipeline.vram_bytes();
+        assert!(active_vram > 0);
+        let creations_before = pipeline.pool_creation_count();
+
+        // 第 2 帧：进入空闲态，记录墙钟起始时间，但尚未超过 5 秒阈值。
+        pipeline
+            .begin_frame(
+                &gpu,
+                ext_color,
+                ext_format,
+                false,
+                false,
+                false,
+                2,
+                FRAMES_IN_FLIGHT,
+            )
+            .expect("idle frame start");
+        assert!(!pipeline.reclaim_idle_if_expired(
+            2,
+            FRAMES_IN_FLIGHT,
+            Instant::now() + Duration::from_secs(1),
+        ));
+        assert_eq!(pipeline.vram_bytes(), active_vram);
+
+        // 模拟无重绘静止 6 秒后触发墙钟回收，将资源转入延迟销毁队列。
+        assert!(pipeline.reclaim_idle_if_expired(
+            3,
+            FRAMES_IN_FLIGHT,
+            Instant::now() + Duration::from_secs(6),
+        ));
+        let (targets_after, scratch_after, deferred_after) = pipeline.inventory();
+        assert!(targets_after.is_empty());
+        assert!(scratch_after.is_none());
+        assert_eq!(deferred_after, active_vram);
+        assert_eq!(pipeline.blur_idle_frames(), 0);
+        assert_eq!(pipeline.scratch_idle_frames(), 0);
+
+        // 围栏推进至 `3 + FRAMES_IN_FLIGHT = 5` 后显存归零。
+        pipeline.reap_retired(&gpu, 5);
+        assert_eq!(pipeline.vram_bytes(), 0);
+
+        // 再次渲染可无缝重建。
+        pipeline
+            .begin_frame(
+                &gpu,
+                ext_color,
+                ext_format,
+                true,
+                true,
+                false,
+                6,
+                FRAMES_IN_FLIGHT,
+            )
+            .expect("reopen after wall-clock reclaim");
+        let reopened = pipeline.blur.pool.acquire(desc);
+        pipeline
+            .blur
+            .ensure_with_format(
+                &gpu,
+                reopened.slot,
+                desc,
+                vk::Format::R8G8B8A8_UNORM,
+                6,
+                FRAMES_IN_FLIGHT,
+            )
+            .expect("reallocate blur target after wall-clock reclaim");
+        pipeline.blur.pending_releases.push(reopened);
+        pipeline.release_frame_pool_handles();
+        assert!(pipeline.vram_bytes() > 0);
+        assert_eq!(pipeline.pool_creation_count(), creations_before + 1);
+
+        // SAFETY: 本测试未提交任何 GPU 命令缓冲区，设备空闲。
+        unsafe {
+            pipeline.destroy_scratch(&gpu);
+            pipeline.destroy_blur_targets(&gpu);
+        }
+        assert_eq!(pipeline.vram_bytes(), 0);
+        gpu.destroy();
     }
 
     #[test]
@@ -3297,5 +3513,9 @@ mod tests {
             "1024x1024 blur pyramid allocated {total_bytes} bytes, exceeding {BUDGET_BYTES}"
         );
         assert_eq!(super::DEFAULT_BLUR_IDLE_RECLAIM_FRAMES, 120);
+        assert_eq!(
+            super::DEFAULT_BLUR_IDLE_RECLAIM_DURATION,
+            std::time::Duration::from_secs(5)
+        );
     }
 }

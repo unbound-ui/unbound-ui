@@ -230,8 +230,8 @@ mod tests {
         let tex_down = include_str!("../shaders/blur_down.comp");
         let tex_up = include_str!("../shaders/blur_up.comp");
 
-        assert!(backdrop_down.contains("rgba16f"));
-        assert!(backdrop_up.contains("rgba16f"));
+        assert!(backdrop_down.contains("rgba8") && backdrop_down.contains("writeonly"));
+        assert!(backdrop_up.contains("rgba8") && backdrop_up.contains("writeonly"));
         assert!(tex_down.contains("rgba8"));
         assert!(tex_up.contains("rgba8"));
 

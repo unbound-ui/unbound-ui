@@ -66,6 +66,9 @@ struct Inner {
     frame: u64,
 }
 
+/// 暂存槽位按需扩容的起步容量（64 KiB），避免小载荷首次写入直接分配满额槽位（默认 4 MiB）。
+pub const INITIAL_SLOT_GROWTH_BYTES: usize = 64 * 1024;
+
 /// 多槽位 CPU 暂存缓冲区。
 ///
 /// 缓冲区供解码工作线程使用；每个工作线程将其解码资产追加到当前活跃槽位。
@@ -175,10 +178,20 @@ impl StagingRing {
         }
         {
             let buffer = &mut inner.slots[slot];
-            if buffer.len() < self.slot_bytes {
-                buffer.resize(self.slot_bytes, 0u8);
+            let required = offset + bytes.len();
+            if buffer.len() < required {
+                let min_target = if buffer.is_empty() {
+                    required.max(INITIAL_SLOT_GROWTH_BYTES)
+                } else {
+                    buffer.len().saturating_mul(2).max(required)
+                };
+                let target = min_target
+                    .checked_next_power_of_two()
+                    .unwrap_or(self.slot_bytes)
+                    .min(self.slot_bytes);
+                buffer.resize(target, 0u8);
             }
-            buffer[offset..offset + bytes.len()].copy_from_slice(bytes);
+            buffer[offset..required].copy_from_slice(bytes);
         }
         inner.cursor += bytes.len();
         Ok(StagingRef {
@@ -320,6 +333,28 @@ mod tests {
         assert_eq!(
             ring.with(second, |bytes| bytes.to_vec()),
             Some(b"again".to_vec())
+        );
+    }
+
+    #[test]
+    fn small_write_starts_at_64kib_and_doubles_up_to_slot_bytes() {
+        let max_slot = 4 << 20;
+        let ring = StagingRing::new(max_slot, 3);
+        assert_eq!(ring.allocated_bytes(), 0);
+
+        let tiny = ring.write(b"tiny").unwrap();
+        assert_eq!(ring.allocated_bytes(), INITIAL_SLOT_GROWTH_BYTES);
+        assert_eq!(
+            ring.with(tiny, |bytes| bytes.to_vec()),
+            Some(b"tiny".to_vec())
+        );
+
+        let grow = vec![7u8; INITIAL_SLOT_GROWTH_BYTES];
+        let second = ring.write(&grow).unwrap();
+        assert_eq!(ring.allocated_bytes(), INITIAL_SLOT_GROWTH_BYTES * 2);
+        assert_eq!(
+            ring.with(second, |bytes| bytes.len()),
+            Some(INITIAL_SLOT_GROWTH_BYTES)
         );
     }
 }

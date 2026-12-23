@@ -232,6 +232,7 @@ fn make_vram_snapshot() -> DevToolsSnapshot {
             budget: VramBudgetSummary {
                 tracked_total_bytes: 10 * 1024 * 1024,
                 pipeline_internal_bytes: 256 * 1024,
+                suballocator_slack_bytes: 0,
                 driver_usage_bytes: Some(12 * 1024 * 1024),
                 driver_budget_bytes: Some(1024 * 1024 * 1024),
                 uncategorized_delta_bytes: Some(2 * 1024 * 1024),

@@ -1029,8 +1029,9 @@ impl TrayCustomMenuHost {
             }
         }
 
-        let mut atlas_uploads: Vec<AtlasUpload> = glyph_cache
-            .take_updates()
+        let glyph_updates = glyph_cache.take_updates();
+        let uploaded_glyphs = !glyph_updates.is_empty();
+        let mut atlas_uploads: Vec<AtlasUpload> = glyph_updates
             .into_iter()
             .map(|update| AtlasUpload {
                 kind: match update.target {
@@ -1045,6 +1046,12 @@ impl TrayCustomMenuHost {
                 data: update.data,
             })
             .collect();
+        if glyph_cache.note_upload_and_maybe_trim_cpu_raster(
+            uploaded_glyphs,
+            unbound_text::GlyphCache::DEFAULT_CPU_RASTER_IDLE_TRIM_FRAMES,
+        ) {
+            let _ = text_engine.shrink_cache_idle();
+        }
         for upload in icon_atlas.take_pending_uploads() {
             let kind = match upload.format {
                 IconAtlasFormat::R8 => AtlasKind::R8,

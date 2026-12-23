@@ -3006,9 +3006,12 @@ impl Gpu {
             .buffer_range(buffer.raw.as_raw())
             .unwrap_or((0, buffer.allocation_size));
         let atom = self.properties.limits.non_coherent_atom_size.max(1);
-        let Some((aligned_offset, size)) =
-            align_mapped_range(base_offset.saturating_add(offset), len, atom, allocation_cap)
-        else {
+        let Some((aligned_offset, size)) = align_mapped_range(
+            base_offset.saturating_add(offset),
+            len,
+            atom,
+            allocation_cap,
+        ) else {
             return;
         };
         let range = vk::MappedMemoryRange::default()
