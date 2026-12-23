@@ -5399,6 +5399,19 @@ Paragraph with [Link](https://example.com).",
         Rect::new(0.0, 0.0, 32.0, 32.0),
         None,
     ));
+    let trailing_chevron_desc =
+        crate::panel_stack::PanelStackTrailingChevronWidget::new("Outline", true);
+    outputs.push(crate::panel_stack::emit_panel_stack_trailing_chevron(
+        9017,
+        &trailing_chevron_desc,
+        Rect::new(
+            0.0,
+            0.0,
+            crate::panel_stack::PANEL_STACK_CHEVRON_SIZE,
+            crate::panel_stack::PANEL_STACK_CHEVRON_SIZE,
+        ),
+        state,
+    ));
     outputs
 }
 

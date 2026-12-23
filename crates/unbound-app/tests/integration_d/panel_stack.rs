@@ -2640,6 +2640,30 @@ fn panel_stack_trailing_hover_visibility_geometry_and_zero_leading_indent() {
         "clicking trailing_chevron again must expand alpha panel"
     );
 
+    // 6b. 双向切换验证：点击 header_main 折叠，再点击 trailing_chevron 展开，确保 header_main_keys 一对多不随机取消。
+    let main_rect_open = rt.widget_rect(main_key).expect("open header_main rect");
+    click_at(&mut rt, rect_center(main_rect_open), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+            .is_none(),
+        "clicking header_main must collapse alpha panel in Trailing mode"
+    );
+    let chevron_rect_after_main = rt
+        .widget_rect(chevron_key)
+        .expect("trailing_chevron rect after main collapse");
+    click_at(
+        &mut rt,
+        rect_center(chevron_rect_after_main),
+        PointerButton::Left,
+    );
+    let _ = rt.frame(0.016);
+    assert!(
+        rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "alpha"))
+            .is_some(),
+        "clicking trailing_chevron must expand alpha panel after header_main collapse"
+    );
+
     // 7. Alt+Click trailing_chevron 与 header_main 共享 Solo / 反转语义。
     let _ = rt.notify_modifiers_changed(Modifiers {
         alt: true,
