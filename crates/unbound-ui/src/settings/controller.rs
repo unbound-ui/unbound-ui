@@ -26,9 +26,9 @@ use unbound_settings_core::{
 use unbound_app::AppContext;
 use unbound_math::Color;
 use unbound_settings::{
-    DiagnosticsBridge, McpSettingsBridge, SettingsActionDecoder, SettingsEvent, SettingsRegistry,
-    SettingsViewState, ShortcutsBridge, SystemIntegrationBridge, apply_event,
-    apply_settings_to_context,
+    BuiltinSettingsModule, DiagnosticsBridge, McpSettingsBridge, SettingsActionDecoder,
+    SettingsEvent, SettingsModuleId, SettingsRegistry, SettingsViewState, ShortcutsBridge,
+    SystemIntegrationBridge, apply_event, apply_settings_to_context,
 };
 
 use crate::desktop::WakeHandle;
@@ -347,6 +347,12 @@ impl SettingsController {
     /// 返回托管的 [`SettingsViewState`] 可变引用。
     pub fn view_state_mut(&mut self) -> &mut SettingsViewState {
         &mut self.view_state
+    }
+
+    /// 直接导航至内置快捷键管理页（复用 [`SettingsViewState::navigate_to`]）。
+    pub fn open_shortcuts_page(&mut self) {
+        self.view_state
+            .navigate_to(SettingsModuleId::Builtin(BuiltinSettingsModule::Shortcuts), None);
     }
 
     /// 拆分借用托管的 [`SettingsStore`]、[`SettingsViewState`] 与 [`SettingsRegistry`]，
@@ -1116,5 +1122,38 @@ fn finish_in_flight_write(shared: &WorkerShared) {
     if guard.pending.is_none() {
         guard.flush_requested = false;
         shared.flush_done.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use unbound_settings::{BuiltinSettingsModule, SettingsModuleId};
+    use unbound_settings_core::SettingsStore;
+
+    use super::SettingsController;
+    use crate::settings::persistence::InMemorySettingsPersistence;
+
+    #[test]
+    fn open_shortcuts_page_navigates_to_shortcuts_and_clears_subpage() {
+        let mut controller = SettingsController::new(
+            SettingsStore::new(),
+            Arc::new(InMemorySettingsPersistence::new()),
+        );
+        controller.view_state_mut().navigate_to(
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+            Some("theme-detail".to_owned()),
+        );
+        controller.view_state_mut().nav_drawer_open = true;
+
+        controller.open_shortcuts_page();
+
+        assert_eq!(
+            controller.view_state().active_module,
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Shortcuts)
+        );
+        assert!(controller.view_state().current_subpage().is_none());
+        assert!(!controller.view_state().nav_drawer_open);
     }
 }
