@@ -555,6 +555,10 @@ pub struct TextureInspectorKeys {
     pub hdr_gamma_dec: Option<u64>,
     /// HDR Gamma 增大按钮键。
     pub hdr_gamma_inc: Option<u64>,
+    /// HDR 曝光 EV / Gamma 一键重置按钮键（BG-08）。
+    pub hdr_reset: Option<u64>,
+    /// HDR 色调映射显式算子选择键映射函数（BG-08，消除循环点击）。
+    pub hdr_tonemap_op_key: Option<fn(HdrToneMapOp) -> u64>,
 }
 
 /// 工具栏溢出菜单项描述（当画布宽度不足以并排容纳全部控件时收纳）。
@@ -1629,22 +1633,52 @@ fn emit_hdr_param_row(
     let h = (row_rect.size.y - 6.0).max(16.0);
     let max_x = row_rect.max().x - 8.0;
 
-    let op_lbl = hdr_tone_map_label(state.tone_map);
-    let op_w = (emitter.measure_width(op_lbl, 10.0, 600) + 10.0).max(46.0);
-    if let Some(k) = keys.hdr_tonemap
-        && x + op_w <= max_x
-    {
-        emit_small_toggle(
-            out,
-            emitter,
-            k,
-            Rect::new(x, y, op_w, h),
-            op_lbl,
-            true,
-            hovered_key == Some(k),
-            z_chrome + 1,
-        );
-        x += op_w + 8.0;
+    // BG-08: 显式色调映射算子选择器，彻底消除循环点击反模式（#28）。
+    if let Some(op_key_fn) = keys.hdr_tonemap_op_key {
+        let ops = [
+            HdrToneMapOp::Linear,
+            HdrToneMapOp::AcesFilmic,
+            HdrToneMapOp::AgX,
+            HdrToneMapOp::KhronosPbrNeutral,
+            HdrToneMapOp::ReinhardExtended,
+        ];
+        for op in ops {
+            let lbl = hdr_tone_map_label(op);
+            let w = (emitter.measure_width(lbl, 9.5, 500) + 8.0).max(34.0);
+            if x + w > max_x {
+                break;
+            }
+            let k = op_key_fn(op);
+            let active = state.tone_map == op && (state.hdr_enabled || op == HdrToneMapOp::Linear);
+            emit_small_toggle(
+                out,
+                emitter,
+                k,
+                Rect::new(x, y, w, h),
+                lbl,
+                active,
+                hovered_key == Some(k),
+                z_chrome + 1,
+            );
+            x += w + 3.0;
+        }
+        x += 5.0;
+    } else if let Some(k) = keys.hdr_tonemap {
+        let op_lbl = hdr_tone_map_label(state.tone_map);
+        let op_w = (emitter.measure_width(op_lbl, 10.0, 600) + 10.0).max(46.0);
+        if x + op_w <= max_x {
+            emit_small_toggle(
+                out,
+                emitter,
+                k,
+                Rect::new(x, y, op_w, h),
+                op_lbl,
+                true,
+                hovered_key == Some(k),
+                z_chrome + 1,
+            );
+            x += op_w + 8.0;
+        }
     }
 
     let ev_lbl = format!("{}: {:+.1}", strings.tex_hdr_ev, state.exposure_ev);
@@ -1713,6 +1747,22 @@ fn emit_hdr_param_row(
                 z_chrome + 1,
             );
             x += 20.0;
+        }
+    }
+    // BG-08: 一键重置 HDR 曝光 EV 与 Gamma。
+    if let Some(k) = keys.hdr_reset {
+        let rw = (emitter.measure_width(strings.tex_reset, 9.5, 500) + 10.0).max(36.0);
+        if x + 6.0 + rw <= max_x {
+            emit_small_toggle(
+                out,
+                emitter,
+                k,
+                Rect::new(x + 6.0, y, rw, h),
+                strings.tex_reset,
+                false,
+                hovered_key == Some(k),
+                z_chrome + 1,
+            );
         }
     }
 }
@@ -2009,6 +2059,8 @@ mod tests {
             hdr_ev_inc: Some(1038),
             hdr_gamma_dec: Some(1039),
             hdr_gamma_inc: Some(1040),
+            hdr_reset: Some(1041),
+            hdr_tonemap_op_key: None,
         }
     }
 

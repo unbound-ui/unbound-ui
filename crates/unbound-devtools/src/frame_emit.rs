@@ -187,6 +187,8 @@ pub fn frame_texture_inspector_keys() -> TextureInspectorKeys {
         hdr_ev_inc: Some(devtools_frame_hdr_ev_inc_key()),
         hdr_gamma_dec: Some(devtools_frame_hdr_gamma_dec_key()),
         hdr_gamma_inc: Some(devtools_frame_hdr_gamma_inc_key()),
+        hdr_reset: Some(crate::devtools_frame_hdr_reset_key()),
+        hdr_tonemap_op_key: Some(crate::devtools_frame_hdr_tonemap_op_key),
     }
 }
 
@@ -731,6 +733,13 @@ pub(super) fn emit_frame_panel(
             ));
         }
         if !items.is_empty() {
+            items.push((
+                crate::devtools_frame_history_clear_key(),
+                strings.frame_history_clear.to_owned(),
+                false,
+                true,
+                Some(FluentIcon::Delete),
+            ));
             emit_toolbar_dropdown_list_with_enabled(
                 devtools_frame_history_menu_key(),
                 &items,

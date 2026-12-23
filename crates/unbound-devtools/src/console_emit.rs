@@ -665,8 +665,10 @@ pub(super) fn emit_console_workspace(
         .collect();
 
     if filtered.is_empty() {
-        let hint = if !snapshot.console_stats.capture_active && snapshot.console_entries.is_empty()
-        {
+        let all_levels_hidden = state.console_level_mask == 0;
+        let hint = if all_levels_hidden {
+            strings.console_all_levels_hidden
+        } else if !snapshot.console_stats.capture_active && snapshot.console_entries.is_empty() {
             strings.console_capture_inactive
         } else {
             strings.console_empty
@@ -688,6 +690,39 @@ pub(super) fn emit_console_workspace(
             Token::TEXT_DISABLED,
             z_text,
         );
+        if all_levels_hidden {
+            let restore_key = crate::devtools_console_restore_levels_key();
+            let btn_w = (emitter.measure_width(strings.console_restore_levels, 11.0, 600) + 20.0)
+                .ceil()
+                .max(96.0);
+            let btn_rect = Rect::new(
+                viewport_rect.origin.x + 12.0,
+                hint_rect.max().y + 8.0,
+                btn_w,
+                26.0,
+            );
+            let btn_desc = ButtonDesc::new(btn_rect, strings.console_restore_levels)
+                .with_variant(ButtonVariant::Subtle);
+            emit_native_button(
+                out,
+                emitter,
+                restore_key,
+                &btn_desc,
+                ControlState {
+                    phase: if state.hovered_key == Some(restore_key) {
+                        PointerPhase::Hovered
+                    } else {
+                        PointerPhase::Idle
+                    },
+                    ..ControlState::default()
+                },
+                strings.console_restore_levels,
+                11.0,
+                600,
+                z_chrome + 1,
+                None,
+            );
+        }
         return 0.0;
     }
 

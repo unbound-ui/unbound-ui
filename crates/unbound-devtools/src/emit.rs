@@ -5236,6 +5236,8 @@ fn emit_styles_tab(
             } else {
                 style_edit_text
             };
+            let has_filter_text = !style_edit_text.is_empty();
+            let clear_w = if has_filter_text { 20.0 } else { 0.0 };
             let filter_desc =
                 TextInputDesc::new(filter_rect).with_placeholder(strings.style_filter_placeholder);
             emit_native_text_input(
@@ -5258,7 +5260,7 @@ fn emit_styles_tab(
                 Rect::new(
                     filter_rect.origin.x + 6.0,
                     filter_rect.origin.y,
-                    (filter_rect.size.x - 12.0).max(0.0),
+                    (filter_rect.size.x - 12.0 - clear_w).max(0.0),
                     filter_rect.size.y,
                 ),
                 10.5,
@@ -5266,6 +5268,36 @@ fn emit_styles_tab(
                 z_base + 1,
                 Some(clip),
             );
+            if has_filter_text {
+                let clear_key = crate::devtools_style_filter_clear_key();
+                let clear_rect = Rect::new(
+                    filter_rect.max().x - clear_w,
+                    filter_rect.origin.y + 1.0,
+                    (clear_w - 2.0).max(16.0),
+                    (filter_rect.size.y - 2.0).max(16.0),
+                );
+                let clear_desc = ButtonDesc::new(clear_rect, "×")
+                    .with_variant(ButtonVariant::Subtle);
+                emit_native_button(
+                    out,
+                    emitter,
+                    clear_key,
+                    &clear_desc,
+                    ControlState {
+                        phase: if state.hovered_key == Some(clear_key) {
+                            PointerPhase::Hovered
+                        } else {
+                            PointerPhase::Idle
+                        },
+                        ..ControlState::default()
+                    },
+                    "×",
+                    11.0,
+                    600,
+                    z_base + 2,
+                    Some(clip),
+                );
+            }
         }
     }
     y += STYLE_FILTER_BAR_HEIGHT + 6.0;
