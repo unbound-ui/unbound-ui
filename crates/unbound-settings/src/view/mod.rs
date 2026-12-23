@@ -1078,27 +1078,8 @@ fn render_sidebar_projected_entries(
     let modules = registry.modules();
     for (entry_pos, entry) in entries.iter().enumerate() {
         match entry {
-            SidebarEntry::Header { title } => {
-                // 分组头：`24px` 高、`11px` 次级常规字体、上留白略大于下留白、左对齐 `SETTINGS_SIDEBAR_PADDING_X`。
-                let mut hdr_desc = RawNodeDesc::container()
-                    .row()
-                    .width(Dim::percent(100.0))
-                    .height(Dim::px(
-                        typography::geometry::SETTINGS_SIDEBAR_GROUP_HEADER_HEIGHT,
-                    ))
-                    .align(Align::Center)
-                    .padding(Edges::ltrb(0.0, 6.0, 0.0, 2.0));
-                hdr_desc.flex_shrink = 0.0;
-                let hdr_key = mix_key(sidebar_key, 0x9100_0000 ^ (entry_pos as u64));
-                list.unscoped(|ui| {
-                    ui.container(hdr_key, hdr_desc, |hdr| {
-                        hdr.text_muted(
-                            mix_key(hdr_key, 0x1),
-                            title.as_str(),
-                            typography::font_size::MICRO,
-                        );
-                    });
-                });
+            SidebarEntry::Header { .. } => {
+                // 扁平 L1 侧栏契约（variant-a）：隐藏次级灰字分组小标题，仅保留 9px 水平分隔线区分语义域。
             }
             SidebarEntry::Separator => {
                 // 分区线：`9px` 高、居中 `1px` `PrimType::Line` + `PrimFlags::NO_AA` + `Token::DIVIDER`。

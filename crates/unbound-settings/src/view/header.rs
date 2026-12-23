@@ -667,7 +667,21 @@ fn render_full_page_search_results(
                                         FluentIcon::Search,
                                         strings.search_no_results,
                                         "",
-                                        |_, _| {},
+                                        |right, _| {
+                                            right.unscoped(|ui| {
+                                                ui.button_action(
+                                                    SETTINGS_SEARCH_CLEAR_KEY,
+                                                    ButtonDesc::label(
+                                                        strings.search_shortcut_clear,
+                                                    )
+                                                    .variant(ButtonVariant::Secondary)
+                                                    .size(ButtonSize::Sm),
+                                                    SettingsEvent::SearchQueryChanged(
+                                                        String::new(),
+                                                    ),
+                                                );
+                                            });
+                                        },
                                     );
                                 });
                             });
@@ -1252,12 +1266,19 @@ fn render_settings_search_bar_with_strings(
             .widget_rect(SETTINGS_SEARCH_INPUT_KEY)
             .filter(|r| !r.is_empty())
             .unwrap_or_else(|| {
-                let fallback_max = effective_max_width.unwrap_or(480.0);
-                let w = (viewport_rect.width() - 320.0).clamp(240.0, fallback_max.max(240.0));
-                let x = (viewport_rect.origin.x + (viewport_rect.width() - w) * 0.5).max(16.0);
-                let h = effective_height.unwrap_or(typography::geometry::INPUT_HEIGHT);
-                Rect::new(x, 24.0, w, h)
+                compute_search_anchor_fallback(
+                    viewport_rect,
+                    config.show_sidebar,
+                    config.resolved_sidebar_width(viewport_rect.size.x),
+                    effective_max_width,
+                    effective_height,
+                )
             });
+
+        let full_page_search_active = config.search_result_mode
+            == SettingsSearchResultMode::DropdownAndFullPage
+            && registry.search_enabled()
+            && has_query;
 
         slot.unscoped(|ui| {
             let input_desc = TextInputDesc::new(Rect::ZERO)
@@ -1275,7 +1296,11 @@ fn render_settings_search_bar_with_strings(
                 ui.text_input(SETTINGS_SEARCH_INPUT_KEY, input_desc);
             }
 
-            if view_state.search_dropdown_open && has_query {
+            if should_show_search_dropdown(
+                view_state.search_dropdown_open,
+                has_query,
+                full_page_search_active,
+            ) {
                 let hits = SettingsSearchIndex::search_with_store(
                     registry,
                     store,
@@ -1324,7 +1349,9 @@ fn render_settings_search_bar_with_strings(
                     .with_show_leading_icons(!hits.is_empty())
                     .with_selected_index(selected_index);
 
-                if config.show_search_shortcut_footer {
+                let show_footer = config.show_search_shortcut_footer
+                    && store.builtin().input_and_search.show_dropdown_shortcut_footer;
+                if show_footer {
                     dropdown_desc = dropdown_desc.with_footer(
                         InputDropdownFooter::new()
                             .with_caption(strings.search_shortcut_footer_caption)
@@ -1354,4 +1381,72 @@ fn render_settings_search_bar_with_strings(
             }
         });
     });
+}
+
+/// 计算搜索联想浮层首帧回退锚点（左对齐至内容区左缘，避免首帧居中→靠左跳动，G1 BG-12）。
+fn compute_search_anchor_fallback(
+    viewport_rect: Rect,
+    show_sidebar: bool,
+    sidebar_width: f32,
+    effective_max_width: Option<f32>,
+    effective_height: Option<f32>,
+) -> Rect {
+    let narrow = viewport_rect.size.x < typography::geometry::SETTINGS_NAV_COLLAPSE_BREAKPOINT;
+    let page_pad_x = if narrow {
+        typography::geometry::SETTINGS_PAGE_PADDING_NARROW
+    } else {
+        typography::geometry::SETTINGS_PAGE_PADDING_WIDE
+    };
+    let sidebar_offset = if show_sidebar && !narrow {
+        sidebar_width
+    } else {
+        0.0
+    };
+    let fallback_max = effective_max_width.unwrap_or(480.0);
+    let available = (viewport_rect.width() - sidebar_offset - page_pad_x * 2.0).max(200.0);
+    let w = available.clamp(200.0, fallback_max.max(200.0));
+    let x = viewport_rect.origin.x + sidebar_offset + page_pad_x;
+    let h = effective_height.unwrap_or(typography::geometry::INPUT_HEIGHT);
+    Rect::new(x, viewport_rect.origin.y + 24.0, w, h)
+}
+
+/// 判断搜索联想下拉浮层是否应显示（`DropdownAndFullPage` 全页搜索激活时互斥隐藏下拉，G1 BG-12）。
+const fn should_show_search_dropdown(
+    dropdown_open: bool,
+    has_query: bool,
+    full_page_search_active: bool,
+) -> bool {
+    dropdown_open && has_query && !full_page_search_active
+}
+
+#[cfg(test)]
+mod t04_header_tests {
+    use super::*;
+
+    #[test]
+    fn search_dropdown_mutually_exclusive_with_full_page_search() {
+        assert!(should_show_search_dropdown(true, true, false));
+        assert!(!should_show_search_dropdown(true, true, true));
+        assert!(!should_show_search_dropdown(true, false, false));
+        assert!(!should_show_search_dropdown(false, true, false));
+    }
+
+    #[test]
+    fn search_anchor_fallback_left_aligns_wide_and_narrow() {
+        let wide = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let anchor_wide = compute_search_anchor_fallback(wide, true, 260.0, Some(480.0), None);
+        assert_eq!(
+            anchor_wide.origin.x,
+            260.0 + typography::geometry::SETTINGS_PAGE_PADDING_WIDE
+        );
+        assert_eq!(anchor_wide.width(), 480.0);
+
+        let narrow = Rect::new(0.0, 0.0, 400.0, 720.0);
+        let anchor_narrow = compute_search_anchor_fallback(narrow, true, 240.0, Some(480.0), None);
+        assert_eq!(
+            anchor_narrow.origin.x,
+            typography::geometry::SETTINGS_PAGE_PADDING_NARROW
+        );
+        assert!(anchor_narrow.width() <= 400.0);
+    }
 }

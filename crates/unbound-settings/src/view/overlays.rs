@@ -3,7 +3,10 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_app::prompt_decisions::PromptSuppressionScope;
-use unbound_app::{AlertDialogAction, AlertFocus, StandardAlertDialog, ViewBuilder, mix_key};
+use unbound_app::{
+    AlertDialogAction, AlertFocus, ModalAction, ModalSizePreset, StandardAlertDialog,
+    StandardModal, ViewBuilder,
+};
 use unbound_gpu::data::{
     BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
 };
@@ -12,11 +15,13 @@ use unbound_math::{Rect, Vec2};
 use unbound_settings_core::SettingsStore;
 use unbound_theme::Token;
 use unbound_widgets::primitive::{instance, outlined};
+use unbound_widgets::radio_buttons::radio_button_item_node;
 use unbound_widgets::{
     AlignX, AlignY, ColorPickerButtonDesc, ControlState, FocusVisualSpec, InputDropdownDesc,
-    InputDropdownState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
-    WidgetReduceCtx, WidgetReduceOutcome, compute_input_dropdown_layout,
-    emit_color_picker_button_with_shaper, emit_input_dropdown_with_shaper,
+    InputDropdownState, PointerPhase, RadioButtonsDesc, TextCtx, TextInputDesc, UiWidget,
+    WidgetInputEvent, WidgetOutput, WidgetReduceCtx, WidgetReduceOutcome,
+    compute_input_dropdown_layout, emit_color_picker_button_with_shaper,
+    emit_input_dropdown_with_shaper, emit_radio_buttons_with_shaper,
 };
 
 /// 包装 `ColorPickerButtonDesc` 的轻量设置页拾色按钮组件，点击展开/收起拾色面板。
@@ -77,18 +82,28 @@ impl UiWidget for ColorPickerButtonWidget {
 use super::SettingsViewConfig;
 use super::header::builtin_module_display_title;
 use super::keys::{
-    SETTINGS_MCP_REMOTE_CANCEL_KEY, SETTINGS_MCP_REMOTE_DIALOG_KEY, SETTINGS_MCP_REMOTE_OK_KEY,
+    SETTINGS_LEAVE_GUARD_DISCARD_KEY, SETTINGS_LEAVE_GUARD_MODAL_KEY,
+    SETTINGS_LEAVE_GUARD_SAVE_KEY, SETTINGS_LEAVE_GUARD_STAY_KEY, SETTINGS_MCP_ADMIN_CANCEL_KEY,
+    SETTINGS_MCP_ADMIN_DIALOG_KEY, SETTINGS_MCP_ADMIN_OK_KEY, SETTINGS_MCP_REMOTE_CANCEL_KEY,
+    SETTINGS_MCP_REMOTE_DIALOG_KEY, SETTINGS_MCP_REMOTE_OK_KEY,
     SETTINGS_MCP_UI_CONTROL_CANCEL_KEY, SETTINGS_MCP_UI_CONTROL_DIALOG_KEY,
-    SETTINGS_MCP_UI_CONTROL_OK_KEY, SETTINGS_RESET_CONFIRM_CANCEL_KEY,
-    SETTINGS_RESET_CONFIRM_DIALOG_KEY, SETTINGS_RESET_CONFIRM_OK_KEY,
-    SETTINGS_RESET_TARGETS_ACK_CHECKBOX_KEY, SETTINGS_RESET_TARGETS_CANCEL_KEY,
-    SETTINGS_RESET_TARGETS_DIALOG_KEY, SETTINGS_RESET_TARGETS_OK_KEY,
-    SETTINGS_SHORTCUTS_CONFLICT_CANCEL_KEY, SETTINGS_SHORTCUTS_CONFLICT_DIALOG_KEY,
-    SETTINGS_SHORTCUTS_CONFLICT_OK_KEY, SETTINGS_SHORTCUTS_RESET_CANCEL_KEY,
-    SETTINGS_SHORTCUTS_RESET_DIALOG_KEY, SETTINGS_SHORTCUTS_RESET_OK_KEY,
-    SETTINGS_STORAGE_MIGRATION_CANCEL_KEY, SETTINGS_STORAGE_MIGRATION_DIALOG_KEY,
-    SETTINGS_STORAGE_MIGRATION_OK_KEY, SETTINGS_UNKNOWN_FIELDS_ACK_KEY,
-    SETTINGS_UNKNOWN_FIELDS_DIALOG_KEY,
+    SETTINGS_MCP_UI_CONTROL_OK_KEY, SETTINGS_PROMPT_CLEAR_CONFIRM_CANCEL_KEY,
+    SETTINGS_PROMPT_CLEAR_CONFIRM_DIALOG_KEY, SETTINGS_PROMPT_CLEAR_CONFIRM_OK_KEY,
+    SETTINGS_RESET_ALL_CANCEL_KEY, SETTINGS_RESET_ALL_DIALOG_KEY, SETTINGS_RESET_ALL_OK_KEY,
+    SETTINGS_RESET_CONFIRM_CANCEL_KEY, SETTINGS_RESET_CONFIRM_DIALOG_KEY,
+    SETTINGS_RESET_CONFIRM_OK_KEY, SETTINGS_RESET_TARGETS_ACK_CHECKBOX_KEY,
+    SETTINGS_RESET_TARGETS_CANCEL_KEY, SETTINGS_RESET_TARGETS_DIALOG_KEY,
+    SETTINGS_RESET_TARGETS_OK_KEY, SETTINGS_SHORTCUTS_CONFLICT_CANCEL_KEY,
+    SETTINGS_SHORTCUTS_CONFLICT_DIALOG_KEY, SETTINGS_SHORTCUTS_CONFLICT_OK_KEY,
+    SETTINGS_SHORTCUTS_IMPORT_CANCEL_KEY, SETTINGS_SHORTCUTS_IMPORT_CONFIRM_KEY,
+    SETTINGS_SHORTCUTS_IMPORT_JSON_INPUT_KEY, SETTINGS_SHORTCUTS_IMPORT_MODAL_KEY,
+    SETTINGS_SHORTCUTS_RESET_CANCEL_KEY, SETTINGS_SHORTCUTS_RESET_DIALOG_KEY,
+    SETTINGS_SHORTCUTS_RESET_OK_KEY, SETTINGS_STORAGE_MIGRATION_CANCEL_KEY,
+    SETTINGS_STORAGE_MIGRATION_DIALOG_KEY, SETTINGS_STORAGE_MIGRATION_OK_KEY,
+    SETTINGS_STORAGE_MIGRATION_STRATEGY_RADIO_KEY, SETTINGS_UNKNOWN_FIELDS_ACK_KEY,
+    SETTINGS_UNKNOWN_FIELDS_DIALOG_KEY, SETTINGS_UNKNOWN_FIELDS_DISMISS_KEY,
+    SETTINGS_UPDATE_CANCEL_CONFIRM_KEY, SETTINGS_UPDATE_CANCEL_DIALOG_KEY,
+    SETTINGS_UPDATE_CANCEL_KEEP_KEY,
 };
 use crate::bridges::StorageMigrationStrategy;
 use crate::event::{SettingsEvent, SettingsViewState};
@@ -418,10 +433,82 @@ impl<W: UiWidget> UiWidget for DisabledAwareWidget<W> {
     }
 }
 
-/// 渲染设置视图内置标准浮层弹窗（未知字段首次提示弹窗、本页/全部重置及高危确认弹窗）。
+/// 包装 [`RadioButtonsDesc`] 为标准 [`UiWidget`]，用于 `StandardModal` 内嵌互斥单选策略组（G2 `ui-gap-02` 降级）。
+#[derive(Clone, Debug, PartialEq)]
+struct RadioButtonsWidget {
+    header: String,
+    items: Vec<String>,
+    selected_index: usize,
+    z: f32,
+}
+
+impl RadioButtonsWidget {
+    fn new(header: impl Into<String>, items: Vec<String>, selected_index: usize) -> Self {
+        Self {
+            header: header.into(),
+            items,
+            selected_index,
+            z: 702.0,
+        }
+    }
+}
+
+impl UiWidget for RadioButtonsWidget {
+    type State = ();
+
+    const FOCUS_CONTRACT: unbound_widgets::ergonomics::FocusContract =
+        unbound_widgets::ergonomics::FocusContract::Composite;
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let header_h = if self.header.is_empty() { 0.0 } else { 22.0 };
+        let items_h = self.items.len() as f32 * 28.0;
+        Vec2::new(420.0, header_h + items_h + 8.0)
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let desc = RadioButtonsDesc::new(rect, self.header.clone(), self.items.clone())
+            .with_selected_index(self.selected_index)
+            .with_z(self.z);
+        emit_radio_buttons_with_shaper(node, &desc, control, |text, origin, size| {
+            text_ctx.shape_line(
+                text,
+                Rect::new(origin.x, origin.y, rect.width().max(240.0), (size * 1.4).max(16.0)),
+                size,
+                400,
+                AlignX::Left,
+                AlignY::Top,
+            )
+        })
+    }
+}
+
+const fn storage_migration_strategy_to_index(strategy: StorageMigrationStrategy) -> usize {
+    match strategy {
+        StorageMigrationStrategy::MigrateCurrent => 0,
+        StorageMigrationStrategy::UseExisting => 1,
+    }
+}
+
+const fn storage_migration_index_to_strategy(index: usize) -> StorageMigrationStrategy {
+    match index {
+        1 => StorageMigrationStrategy::UseExisting,
+        _ => StorageMigrationStrategy::MigrateCurrent,
+    }
+}
+
+/// 渲染设置视图内置标准浮层弹窗（未知字段双语义提示、本页/全部重置、MCP 高危确认、
+/// 已记忆决策清空确认、离开守卫三钮弹窗、更新下载取消确认、快捷键 JSON 导入与存储迁移策略弹窗）。
 ///
-/// 全部弹窗采用不透明 [`StandardAlertDialog`] 表面、`show_severity_badge(false)`、
-/// 五语种本地化文案与默认焦点落在安全/取消项。
+/// 全部 [`StandardAlertDialog`] 弹窗采用不透明表面、`show_severity_badge(false)`、
+/// 本地化文案与默认焦点落在安全/取消项；需要 `RadioButtons` 或 3 按钮底栏的弹窗按
+/// `ledger.md` 规范降级使用 [`StandardModal`]。
 pub fn render_overlays(
     view: &mut ViewBuilder<'_>,
     store: &SettingsStore,
@@ -430,6 +517,7 @@ pub fn render_overlays(
 ) {
     let strings = config.resolved_strings();
 
+    // G2 BG-04：未知字段弹窗双语义——Cancel/Esc 仅本会话延后提醒，Confirm 才永久抑制。
     if store.unknown_fields().should_warn_first_time() && !view_state.unknown_fields_acknowledged {
         let paths = store.unknown_fields().paths();
         let count = paths.len();
@@ -439,13 +527,15 @@ pub fn render_overlays(
             format!("{}, ...", paths[..5].join(", "))
         };
         let message = strings.format_dialog_unknown_fields_message(count, &preview);
-        let confirm_key = mix_key(SETTINGS_UNKNOWN_FIELDS_ACK_KEY, 0x1);
         view.unscoped(|ui| {
+            ui.bind_action(
+                SETTINGS_UNKNOWN_FIELDS_DISMISS_KEY,
+                SettingsEvent::UnknownFieldsDismissed,
+            );
             ui.bind_action(
                 SETTINGS_UNKNOWN_FIELDS_ACK_KEY,
                 SettingsEvent::UnknownFieldsAcknowledged,
             );
-            ui.bind_action(confirm_key, SettingsEvent::UnknownFieldsAcknowledged);
             let dialog = StandardAlertDialog::new(
                 SETTINGS_UNKNOWN_FIELDS_DIALOG_KEY,
                 strings.dialog_unknown_fields_title,
@@ -454,10 +544,10 @@ pub fn render_overlays(
             .show_severity_badge(false)
             .initial_focus(AlertFocus::Cancel)
             .cancel_action(
-                SETTINGS_UNKNOWN_FIELDS_ACK_KEY,
+                SETTINGS_UNKNOWN_FIELDS_DISMISS_KEY,
                 strings.dialog_unknown_fields_cancel,
             )
-            .confirm_action(confirm_key, strings.dialog_btn_ok);
+            .confirm_action(SETTINGS_UNKNOWN_FIELDS_ACK_KEY, strings.dialog_btn_ok);
             ui.alert_dialog(dialog);
         });
         return;
@@ -483,6 +573,7 @@ pub fn render_overlays(
                 title,
                 strings.dialog_reset_domain_message,
             )
+            .destructive()
             .show_severity_badge(false)
             .initial_focus(AlertFocus::Cancel)
             .cancel_action(SETTINGS_RESET_CONFIRM_CANCEL_KEY, strings.dialog_btn_cancel)
@@ -492,25 +583,21 @@ pub fn render_overlays(
         return;
     }
 
+    // G2 BG-08：全部重置拆分独立 Dialog Key 并启用 `.destructive()` 语义。
     if view_state.is_reset_all_confirm_open() {
         view.unscoped(|ui| {
-            ui.bind_action(
-                SETTINGS_RESET_CONFIRM_CANCEL_KEY,
-                SettingsEvent::ModalClosed,
-            );
-            ui.bind_action(
-                SETTINGS_RESET_CONFIRM_OK_KEY,
-                SettingsEvent::ResetAllConfirmed,
-            );
+            ui.bind_action(SETTINGS_RESET_ALL_CANCEL_KEY, SettingsEvent::ModalClosed);
+            ui.bind_action(SETTINGS_RESET_ALL_OK_KEY, SettingsEvent::ResetAllConfirmed);
             let dialog = StandardAlertDialog::new(
-                SETTINGS_RESET_CONFIRM_DIALOG_KEY,
+                SETTINGS_RESET_ALL_DIALOG_KEY,
                 strings.dialog_reset_all_title,
                 strings.dialog_reset_all_message,
             )
+            .destructive()
             .show_severity_badge(false)
             .initial_focus(AlertFocus::Cancel)
-            .cancel_action(SETTINGS_RESET_CONFIRM_CANCEL_KEY, strings.dialog_btn_cancel)
-            .confirm_action(SETTINGS_RESET_CONFIRM_OK_KEY, strings.header_btn_reset_all);
+            .cancel_action(SETTINGS_RESET_ALL_CANCEL_KEY, strings.dialog_btn_cancel)
+            .confirm_action(SETTINGS_RESET_ALL_OK_KEY, strings.header_btn_reset_all);
             ui.alert_dialog(dialog);
         });
         return;
@@ -565,6 +652,122 @@ pub fn render_overlays(
                 SETTINGS_MCP_REMOTE_OK_KEY,
                 strings.dialog_mcp_remote_confirm,
             );
+            ui.alert_dialog(dialog);
+        });
+        return;
+    }
+
+    // G2 BG-03：MCP 管理员能力高危确认弹窗（默认聚焦取消、禁用 Enter 误确认）。
+    if view_state.is_mcp_admin_confirm_open() {
+        view.unscoped(|ui| {
+            ui.bind_action(SETTINGS_MCP_ADMIN_CANCEL_KEY, SettingsEvent::ModalClosed);
+            ui.bind_action(
+                SETTINGS_MCP_ADMIN_OK_KEY,
+                SettingsEvent::McpEnableAdminConfirmed,
+            );
+            let dialog = StandardAlertDialog::new(
+                SETTINGS_MCP_ADMIN_DIALOG_KEY,
+                strings.mcp_cap_admin_title,
+                strings.mcp_cap_admin_desc,
+            )
+            .destructive()
+            .show_severity_badge(false)
+            .initial_focus(AlertFocus::Cancel)
+            .cancel_action(SETTINGS_MCP_ADMIN_CANCEL_KEY, strings.dialog_btn_cancel)
+            .confirm_action(SETTINGS_MCP_ADMIN_OK_KEY, strings.dialog_btn_ok);
+            ui.alert_dialog(dialog);
+        });
+        return;
+    }
+
+    // G2 BG-05：已记忆决策「全部清除」破坏性二次确认弹窗。
+    if view_state.is_prompt_clear_all_confirm_open() {
+        view.unscoped(|ui| {
+            ui.bind_action(
+                SETTINGS_PROMPT_CLEAR_CONFIRM_CANCEL_KEY,
+                SettingsEvent::ModalClosed,
+            );
+            ui.bind_action(
+                SETTINGS_PROMPT_CLEAR_CONFIRM_OK_KEY,
+                SettingsEvent::PromptClearAllConfirmed,
+            );
+            let count = view_state.pending_prompt_clear_ids.len();
+            let message = format!("{} ({count})", strings.prompts_btn_clear_all);
+            let dialog = StandardAlertDialog::new(
+                SETTINGS_PROMPT_CLEAR_CONFIRM_DIALOG_KEY,
+                strings.prompts_btn_clear_all,
+                message,
+            )
+            .destructive()
+            .show_severity_badge(false)
+            .initial_focus(AlertFocus::Cancel)
+            .cancel_action(
+                SETTINGS_PROMPT_CLEAR_CONFIRM_CANCEL_KEY,
+                strings.dialog_btn_cancel,
+            )
+            .confirm_action(
+                SETTINGS_PROMPT_CLEAR_CONFIRM_OK_KEY,
+                strings.prompts_btn_clear_all,
+            );
+            ui.alert_dialog(dialog);
+        });
+        return;
+    }
+
+    // G2 BG-16：脏草稿离开守卫三钮弹窗（StandardModal：留在当前页 / 放弃并离开 / 保存并离开）。
+    if view_state.is_leave_guard_open() {
+        view.unscoped(|ui| {
+            ui.bind_action(SETTINGS_LEAVE_GUARD_STAY_KEY, SettingsEvent::NavigationGuardStay);
+            ui.bind_action(
+                SETTINGS_LEAVE_GUARD_DISCARD_KEY,
+                SettingsEvent::NavigationGuardDiscardAndLeave,
+            );
+            ui.bind_action(
+                SETTINGS_LEAVE_GUARD_SAVE_KEY,
+                SettingsEvent::NavigationGuardSaveAndLeave,
+            );
+            let modal = StandardModal::new(SETTINGS_LEAVE_GUARD_MODAL_KEY, ModalSizePreset::Md)
+                .title(strings.network_unsaved_banner)
+                .close_key(SETTINGS_LEAVE_GUARD_STAY_KEY)
+                .escape_dismissible(true)
+                .scrim_dismissible(false)
+                .actions([
+                    ModalAction::secondary(SETTINGS_LEAVE_GUARD_STAY_KEY, strings.dialog_btn_cancel),
+                    ModalAction::secondary(
+                        SETTINGS_LEAVE_GUARD_DISCARD_KEY,
+                        strings.network_btn_discard,
+                    )
+                    .with_destructive(true),
+                    ModalAction::primary(SETTINGS_LEAVE_GUARD_SAVE_KEY, strings.network_btn_save),
+                ]);
+            ui.modal(modal, |body| {
+                body.text_muted_wrap(
+                    SETTINGS_LEAVE_GUARD_MODAL_KEY ^ 0x1001,
+                    strings.network_unsaved_banner,
+                    unbound_theme::typography::font_size::BODY,
+                );
+            });
+        });
+        return;
+    }
+
+    // G2 BG-12：更新下载取消二次确认弹窗（默认聚焦继续下载）。
+    if view_state.is_update_cancel_confirm_open() {
+        view.unscoped(|ui| {
+            ui.bind_action(SETTINGS_UPDATE_CANCEL_KEEP_KEY, SettingsEvent::ModalClosed);
+            ui.bind_action(
+                SETTINGS_UPDATE_CANCEL_CONFIRM_KEY,
+                SettingsEvent::UpdateCancelConfirmed,
+            );
+            let dialog = StandardAlertDialog::new(
+                SETTINGS_UPDATE_CANCEL_DIALOG_KEY,
+                strings.updates_btn_cancel,
+                strings.updates_title,
+            )
+            .show_severity_badge(false)
+            .initial_focus(AlertFocus::Cancel)
+            .cancel_action(SETTINGS_UPDATE_CANCEL_KEEP_KEY, strings.dialog_btn_cancel)
+            .confirm_action(SETTINGS_UPDATE_CANCEL_CONFIRM_KEY, strings.updates_btn_cancel);
             ui.alert_dialog(dialog);
         });
         return;
@@ -638,6 +841,55 @@ pub fn render_overlays(
         return;
     }
 
+    // G1 BG-02：快捷键 JSON 导入标准模态框（输入框 + 解析失败行内报错 + 取消/导入）。
+    if view_state.is_shortcuts_import_modal_open() {
+        let json_payload = view_state.shortcuts_import_json_input.clone();
+        let error_text = view_state.shortcuts_import_error.clone();
+        view.unscoped(|ui| {
+            ui.bind_action(
+                SETTINGS_SHORTCUTS_IMPORT_CANCEL_KEY,
+                SettingsEvent::ModalClosed,
+            );
+            ui.bind_action(
+                SETTINGS_SHORTCUTS_IMPORT_CONFIRM_KEY,
+                SettingsEvent::ShortcutsImportJsonRequested(json_payload),
+            );
+            let modal = StandardModal::new(SETTINGS_SHORTCUTS_IMPORT_MODAL_KEY, ModalSizePreset::Md)
+                .title(strings.header_btn_import)
+                .close_key(SETTINGS_SHORTCUTS_IMPORT_CANCEL_KEY)
+                .escape_dismissible(true)
+                .actions([
+                    ModalAction::secondary(
+                        SETTINGS_SHORTCUTS_IMPORT_CANCEL_KEY,
+                        strings.dialog_btn_cancel,
+                    ),
+                    ModalAction::primary(
+                        SETTINGS_SHORTCUTS_IMPORT_CONFIRM_KEY,
+                        strings.header_btn_import,
+                    ),
+                ]);
+            ui.modal(modal, |body| {
+                body.unscoped(|inner| {
+                    inner.text_input(
+                        SETTINGS_SHORTCUTS_IMPORT_JSON_INPUT_KEY,
+                        TextInputDesc::new(Rect::ZERO).placeholder("{\"bindings\": [...]}"),
+                    );
+                });
+                if let Some(err) = error_text.as_deref()
+                    && !err.is_empty()
+                {
+                    body.text_muted_wrap(
+                        SETTINGS_SHORTCUTS_IMPORT_MODAL_KEY ^ 0x1002,
+                        err,
+                        unbound_theme::typography::font_size::CAPTION,
+                    );
+                }
+            });
+        });
+        return;
+    }
+
+    // G2 BG-02（ui-gap-02 降级）：StandardAlertDialog 缺原生 RadioButtons 槽，改用 StandardModal + RadioButtonsWidget。
     if view_state.is_storage_migration_confirm_open()
         && let Some(conflict) = view_state.pending_storage_migration.as_ref()
     {
@@ -652,11 +904,12 @@ pub fn render_overlays(
         } else {
             strings.format_dialog_storage_migration_empty(&target_label)
         };
-        let strategy = if conflict.existing_entries > 0 {
-            StorageMigrationStrategy::UseExisting
-        } else {
-            StorageMigrationStrategy::MigrateCurrent
-        };
+        let selected_strategy = view_state.selected_storage_migration_strategy;
+        let selected_idx = storage_migration_strategy_to_index(selected_strategy);
+        let strategy_items = vec![
+            format!("{:?}", StorageMigrationStrategy::MigrateCurrent),
+            format!("{:?}", StorageMigrationStrategy::UseExisting),
+        ];
         view.unscoped(|ui| {
             ui.bind_action(
                 SETTINGS_STORAGE_MIGRATION_CANCEL_KEY,
@@ -664,24 +917,44 @@ pub fn render_overlays(
             );
             ui.bind_action(
                 SETTINGS_STORAGE_MIGRATION_OK_KEY,
-                SettingsEvent::StorageMigrationConfirmed(strategy),
+                SettingsEvent::StorageMigrationConfirmed(selected_strategy),
             );
-            let dialog = StandardAlertDialog::new(
-                SETTINGS_STORAGE_MIGRATION_DIALOG_KEY,
-                strings.dialog_storage_migration_title,
-                message,
-            )
-            .show_severity_badge(false)
-            .initial_focus(AlertFocus::Cancel)
-            .cancel_action(
-                SETTINGS_STORAGE_MIGRATION_CANCEL_KEY,
-                strings.dialog_btn_cancel,
-            )
-            .confirm_action(
-                SETTINGS_STORAGE_MIGRATION_OK_KEY,
-                strings.dialog_storage_migration_confirm,
-            );
-            ui.alert_dialog(dialog);
+            for idx in 0..strategy_items.len() {
+                ui.bind_action(
+                    radio_button_item_node(SETTINGS_STORAGE_MIGRATION_STRATEGY_RADIO_KEY, idx),
+                    SettingsEvent::StorageMigrationStrategySelected(
+                        storage_migration_index_to_strategy(idx),
+                    ),
+                );
+            }
+            let modal =
+                StandardModal::new(SETTINGS_STORAGE_MIGRATION_DIALOG_KEY, ModalSizePreset::Md)
+                    .title(strings.dialog_storage_migration_title)
+                    .close_key(SETTINGS_STORAGE_MIGRATION_CANCEL_KEY)
+                    .escape_dismissible(true)
+                    .actions([
+                        ModalAction::secondary(
+                            SETTINGS_STORAGE_MIGRATION_CANCEL_KEY,
+                            strings.dialog_btn_cancel,
+                        ),
+                        ModalAction::primary(
+                            SETTINGS_STORAGE_MIGRATION_OK_KEY,
+                            strings.dialog_storage_migration_confirm,
+                        ),
+                    ]);
+            ui.modal(modal, |body| {
+                body.text_muted_wrap(
+                    SETTINGS_STORAGE_MIGRATION_DIALOG_KEY ^ 0x1001,
+                    message,
+                    unbound_theme::typography::font_size::BODY,
+                );
+                body.unscoped(|inner| {
+                    inner.add(
+                        SETTINGS_STORAGE_MIGRATION_STRATEGY_RADIO_KEY,
+                        RadioButtonsWidget::new("", strategy_items, selected_idx),
+                    );
+                });
+            });
         });
         return;
     }
@@ -775,5 +1048,44 @@ pub fn build_reset_targets_confirm_dialog(
         )
     } else {
         dialog.suppression_scope(PromptSuppressionScope::NeverSuppress)
+    }
+}
+
+#[cfg(test)]
+mod t04_overlays_tests {
+    use super::*;
+
+    #[test]
+    fn storage_migration_strategy_roundtrip() {
+        for strategy in [
+            StorageMigrationStrategy::MigrateCurrent,
+            StorageMigrationStrategy::UseExisting,
+        ] {
+            let idx = storage_migration_strategy_to_index(strategy);
+            assert_eq!(storage_migration_index_to_strategy(idx), strategy);
+        }
+        assert_eq!(
+            storage_migration_index_to_strategy(99),
+            StorageMigrationStrategy::MigrateCurrent
+        );
+    }
+
+    #[test]
+    fn modal_action_keys_are_distinct() {
+        let keys = [
+            SETTINGS_UNKNOWN_FIELDS_DISMISS_KEY,
+            SETTINGS_UNKNOWN_FIELDS_ACK_KEY,
+            SETTINGS_RESET_CONFIRM_DIALOG_KEY,
+            SETTINGS_RESET_ALL_DIALOG_KEY,
+            SETTINGS_MCP_ADMIN_DIALOG_KEY,
+            SETTINGS_PROMPT_CLEAR_CONFIRM_DIALOG_KEY,
+            SETTINGS_LEAVE_GUARD_MODAL_KEY,
+            SETTINGS_UPDATE_CANCEL_DIALOG_KEY,
+            SETTINGS_SHORTCUTS_IMPORT_MODAL_KEY,
+            SETTINGS_STORAGE_MIGRATION_DIALOG_KEY,
+            SETTINGS_STORAGE_MIGRATION_STRATEGY_RADIO_KEY,
+        ];
+        let unique: std::collections::BTreeSet<u64> = keys.into_iter().collect();
+        assert_eq!(unique.len(), keys.len());
     }
 }
