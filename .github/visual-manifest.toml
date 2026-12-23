@@ -56,6 +56,9 @@ ui_paths = [
   "crates/unbound-devtools/**",
   "crates/unbound-surfaces/**",
   "crates/unbound-ui/**",
+  "crates/unbound-settings-core/**",
+  "crates/unbound-updater-ui/**",
+  "crates/unbound-welcome/**",
 ]
 
 [capture]
@@ -124,6 +127,7 @@ watch_paths = [
   "crates/unbound-backdrop/**",
   "crates/unbound-devtools/**",
   "crates/unbound-surfaces/**",
+  "crates/unbound-welcome/**",
 ]
 
 [[visual_boards]]
@@ -131,6 +135,8 @@ id = "settings-and-viewport"
 name = "设置中心与 3D 视口"
 watch_paths = [
   "crates/unbound-settings/**",
+  "crates/unbound-settings-core/**",
+  "crates/unbound-updater-ui/**",
   "crates/unbound-canvas/**",
   "crates/unbound-gpu/**",
   "crates/unbound-graph/**",
