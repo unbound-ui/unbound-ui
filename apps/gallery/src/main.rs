@@ -33,7 +33,7 @@ use unbound_graph::{
     OffscreenPool, PassKind, RenderGraph, TextureDesc, TextureFormat, TextureRole,
 };
 use unbound_headless::{FrameBuilder, Harness, NodeKind};
-use unbound_input::{CursorKind, HitRegion, Router};
+use unbound_input::{CursorKind, HitLayer, HitRegion, Router};
 use unbound_layout::LayoutEngine;
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{Extent, LatencyTracker, ResizeTracker, resize::DEFERRED_SETTLE};
@@ -203,13 +203,13 @@ fn main() {
         .iter()
         .filter_map(|id| tree.bounds_of(*id).map(|rect| (*id, rect)))
         .map(|(id, rect)| {
-            HitRegion::new(u64::from(id), 1, id, rect).with_cursor(CursorKind::Pointer)
+            HitRegion::new(u64::from(id), HitLayer::Flow, id, rect).with_cursor(CursorKind::Pointer)
         })
         .collect();
     for (index, button) in buttons.iter().enumerate() {
         regions.push(HitRegion::new(
             10_000 + index as u64,
-            1,
+            HitLayer::Flow,
             999,
             world_rect(&world, *button),
         ));
@@ -374,6 +374,7 @@ fn main() {
         slot_bytes: 1 << 20,
         frames: 3,
         queue_capacity: 64,
+        ..PipelineConfig::default()
     });
     let submit_started = Instant::now();
     for index in 0..8u32 {
