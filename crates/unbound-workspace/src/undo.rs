@@ -119,9 +119,127 @@ impl TopologyUndoStack {
         self.redo_entries.len()
     }
 
+    /// 返回撤销栈当前条目的只读切片（按入栈顺序，从最旧到最新）。
+    pub fn undo_entries(&self) -> &[TopologySnapshot] {
+        &self.undo_entries
+    }
+
+    /// 返回重做栈当前条目的只读切片（按压入顺序，从最旧到最新）。
+    pub fn redo_entries(&self) -> &[TopologySnapshot] {
+        &self.redo_entries
+    }
+
     /// 清空全部撤销与重做历史。
     pub fn clear(&mut self) {
         self.undo_entries.clear();
         self.redo_entries.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree::TabGroupNode;
+
+    fn sample_root(id: u64) -> LayoutNode {
+        LayoutNode::TabGroup(TabGroupNode::new(NodeId::new(id), Vec::new()))
+    }
+
+    fn sample_snapshot(id: u64, kind: TopologyChangeKind) -> TopologySnapshot {
+        TopologySnapshot {
+            root: sample_root(id),
+            focused_group_id: NodeId::new(id),
+            kind,
+        }
+    }
+
+    #[test]
+    fn empty_stack_returns_empty_slices() {
+        let stack = TopologyUndoStack::default();
+        assert_eq!(DEFAULT_TOPOLOGY_UNDO_LIMIT, 64);
+        assert!(stack.undo_entries().is_empty());
+        assert!(stack.redo_entries().is_empty());
+        assert_eq!(stack.undo_len(), 0);
+        assert_eq!(stack.redo_len(), 0);
+        assert!(!stack.can_undo());
+        assert!(!stack.can_redo());
+    }
+
+    #[test]
+    fn push_undo_redo_preserve_order() {
+        let mut stack = TopologyUndoStack::default();
+        let s1 = sample_snapshot(1, TopologyChangeKind::Split);
+        let s2 = sample_snapshot(2, TopologyChangeKind::DockWithinWindow);
+        let s3 = sample_snapshot(3, TopologyChangeKind::ResizeCommit);
+
+        stack.push(s1.clone());
+        stack.push(s2.clone());
+        stack.push(s3.clone());
+
+        assert_eq!(stack.undo_entries(), &[s1.clone(), s2.clone(), s3.clone()]);
+        assert!(stack.redo_entries().is_empty());
+
+        // 撤销两次：最近快照弹出，当前状态按撤销顺序压入重做栈
+        let undone1 = stack.undo(sample_root(10), NodeId::new(10));
+        assert_eq!(undone1.as_ref(), Some(&s3));
+        assert_eq!(stack.undo_entries(), &[s1.clone(), s2.clone()]);
+        let expected_redo_1 = sample_snapshot(10, TopologyChangeKind::ResizeCommit);
+        assert_eq!(stack.redo_entries(), &[expected_redo_1.clone()]);
+
+        let undone2 = stack.undo(sample_root(20), NodeId::new(20));
+        assert_eq!(undone2.as_ref(), Some(&s2));
+        assert_eq!(stack.undo_entries(), &[s1.clone()]);
+        let expected_redo_2 = sample_snapshot(20, TopologyChangeKind::DockWithinWindow);
+        assert_eq!(
+            stack.redo_entries(),
+            &[expected_redo_1.clone(), expected_redo_2.clone()]
+        );
+
+        // 重做一次：弹出最新重做快照，并将当前状态压回撤销栈
+        let redone = stack.redo(sample_root(30), NodeId::new(30));
+        assert_eq!(redone.as_ref(), Some(&expected_redo_2));
+        let expected_undo_after_redo = sample_snapshot(30, TopologyChangeKind::DockWithinWindow);
+        assert_eq!(stack.undo_entries(), &[s1.clone(), expected_undo_after_redo]);
+        assert_eq!(stack.redo_entries(), &[expected_redo_1]);
+
+        // 新 push 应清空残留重做分支
+        let s4 = sample_snapshot(4, TopologyChangeKind::Merge);
+        stack.push(s4.clone());
+        assert!(stack.redo_entries().is_empty());
+        assert_eq!(stack.undo_entries().last(), Some(&s4));
+        assert_eq!(stack.undo_len(), 3);
+    }
+
+    #[test]
+    fn overflow_truncates_oldest_entries() {
+        let mut stack = TopologyUndoStack::new(2);
+        let s1 = sample_snapshot(1, TopologyChangeKind::Split);
+        let s2 = sample_snapshot(2, TopologyChangeKind::Merge);
+        let s3 = sample_snapshot(3, TopologyChangeKind::ResizeCommit);
+
+        stack.push(s1);
+        stack.push(s2.clone());
+        stack.push(s3.clone());
+
+        assert_eq!(stack.undo_len(), 2);
+        assert_eq!(stack.undo_entries(), &[s2, s3]);
+    }
+
+    #[test]
+    fn clear_empties_both_slices() {
+        let mut stack = TopologyUndoStack::default();
+        stack.push(sample_snapshot(1, TopologyChangeKind::Split));
+        stack.push(sample_snapshot(2, TopologyChangeKind::Merge));
+        let _ = stack.undo(sample_root(9), NodeId::new(9));
+
+        assert!(!stack.undo_entries().is_empty());
+        assert!(!stack.redo_entries().is_empty());
+
+        stack.clear();
+
+        assert!(stack.undo_entries().is_empty());
+        assert!(stack.redo_entries().is_empty());
+        assert_eq!(stack.undo_len(), 0);
+        assert_eq!(stack.redo_len(), 0);
     }
 }
