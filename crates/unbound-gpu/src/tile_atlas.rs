@@ -1253,13 +1253,64 @@ struct TileAtlasBlitPush {
     tile_px: u32,
     halo_px: u32,
     flags: u32,
+    content_width: u32,
+    content_height: u32,
     _pad0: u32,
-    _pad1: u32,
-    _pad2: u32,
 }
 
 const TILE_BLIT_FLAG_IS_DEPTH: u32 = 1 << 0;
 const TILE_BLIT_FLAG_ENCODE_SRGB: u32 = 1 << 1;
+
+/// 将外部 Blit 有效内容尺寸钳制在 `[1, tile_px]` 范围内。
+#[inline]
+const fn clamp_blit_content_size(
+    content_width: u32,
+    content_height: u32,
+    tile_px: u32,
+) -> (u32, u32) {
+    let max_px = if tile_px == 0 { 1 } else { tile_px };
+    let w = if content_width == 0 {
+        1
+    } else if content_width > max_px {
+        max_px
+    } else {
+        content_width
+    };
+    let h = if content_height == 0 {
+        1
+    } else if content_height > max_px {
+        max_px
+    } else {
+        content_height
+    };
+    (w, h)
+}
+
+/// 计算 `tile_atlas_blit.comp` 的推送标志位。
+///
+/// 关键 sRGB 语义核查：
+/// - `TileAtlasPage` 对 `R8G8B8A8_SRGB` 页创建的计算写入 `storage_view` 为 `R8G8B8A8_UNORM`，
+///   `imageStore` 写入时硬件**不会**执行线性→sRGB 编码；
+/// - 因此仅当 `dst_storage_view_is_srgb == false`（即目标存储视图为 UNORM）且源为 sRGB
+///   （采样已硬件解码为线性）或目标页采样视图为 `R8G8B8A8_SRGB`（后续采样会硬件解码）时，
+///   才设置 `TILE_BLIT_FLAG_ENCODE_SRGB`；若未来存储视图本身为 sRGB，则严禁置位以免双重编码。
+#[inline]
+const fn compute_tile_blit_flags(
+    src_is_depth: bool,
+    src_is_srgb: bool,
+    dst_page_format: vk::Format,
+    dst_storage_view_is_srgb: bool,
+) -> u32 {
+    let mut flags = 0u32;
+    if src_is_depth {
+        flags |= TILE_BLIT_FLAG_IS_DEPTH;
+    }
+    let dst_page_is_srgb = dst_page_format.as_raw() == vk::Format::R8G8B8A8_SRGB.as_raw();
+    if !dst_storage_view_is_srgb && (src_is_srgb || dst_page_is_srgb) {
+        flags |= TILE_BLIT_FLAG_ENCODE_SRGB;
+    }
+    flags
+}
 
 /// 瞬态外部 Blit 源图像的显存所有权形态。
 #[derive(Copy, Clone, Debug)]
@@ -1319,6 +1370,8 @@ struct PendingExternalBlit {
     dst_y: u32,
     tile_px: u32,
     halo_px: u32,
+    content_width: u32,
+    content_height: u32,
     source: TransientExternalBlitSource,
 }
 
@@ -1874,6 +1927,36 @@ impl TileAtlasManager {
                 "RGBA8 tile atlas page {page_id} does not exist"
             )));
         };
+        let tile_px = page.layout.tile_px;
+        self.stage_cell_blit_from_external_with_content_size(
+            gpu, heap_cache, page_id, cell_index, tile_px, tile_px, desc,
+        )
+    }
+
+    /// 将指定内容尺寸的外部显存纹理排队通过统一 Compute 采样着色器写入图集格（零 CPU 回读）。
+    ///
+    /// 源纹理将完整缩放写入 cell 内 `[0, content_width) × [0, content_height)` 区域（钳制在 `1..=tile_px`），
+    /// 并对其四边与右侧/底部空白区自动钳边填充 Halo，与 `cell_uv_bounds_subrect` 及 CPU 路径语义一致。
+    ///
+    /// # Errors
+    /// 当 `page_id` 不存在、`cell_index` 越界、外部扩展缺失、格式不支持 `SAMPLED_IMAGE`
+    /// 或底层导入失败时返回 [`GpuError`]。
+    #[allow(clippy::too_many_arguments)]
+    pub fn stage_cell_blit_from_external_with_content_size(
+        &mut self,
+        gpu: &Gpu,
+        heap_cache: &mut ExternalHeapCache,
+        page_id: u32,
+        cell_index: u32,
+        content_width: u32,
+        content_height: u32,
+        desc: ExternalImageDesc,
+    ) -> Result<(), GpuError> {
+        let Some(page) = self.pages.get(&page_id) else {
+            return Err(GpuError::InvalidArgument(format!(
+                "RGBA8 tile atlas page {page_id} does not exist"
+            )));
+        };
         if !page.storage_enabled || page.storage_view.is_none() {
             return Err(GpuError::InvalidArgument(format!(
                 "RGBA8 tile atlas page {page_id} was created without STORAGE_BIT and cannot accept external compute blit"
@@ -1886,6 +1969,8 @@ impl TileAtlasManager {
                 page_layout.cells_per_page()
             )));
         };
+        let (content_width, content_height) =
+            clamp_blit_content_size(content_width, content_height, page_layout.tile_px);
         let imported = ExternalMemoryImporter::import_win32_sampled_image_non_blocking(
             gpu, &desc, heap_cache,
         )?;
@@ -1899,6 +1984,8 @@ impl TileAtlasManager {
             dst_y,
             tile_px: page_layout.tile_px,
             halo_px: page_layout.halo_px,
+            content_width,
+            content_height,
             source: TransientExternalBlitSource {
                 image: imported.image,
                 view: imported.view,
@@ -1936,6 +2023,36 @@ impl TileAtlasManager {
                 "RGBA8 tile atlas page {page_id} does not exist"
             )));
         };
+        let tile_px = page.layout.tile_px;
+        self.stage_cell_blit_from_borrowed_image_with_content_size(
+            gpu, page_id, cell_index, tile_px, tile_px, image, view, format, old_layout,
+        )
+    }
+
+    /// 将调用方已创建的本地采样图像按指定内容尺寸排队写入图集格（不占 Bindless 槽）。
+    ///
+    /// 主要用于跨平台离屏集成测试验证非正方形缩略图裁剪/Halo/sRGB 像素正确性。
+    ///
+    /// # Errors
+    /// 当 `page_id` 不存在、`cell_index` 越界或物理设备不支持该格式 `SAMPLED_IMAGE` 时返回 [`GpuError`]。
+    #[allow(clippy::too_many_arguments)]
+    pub fn stage_cell_blit_from_borrowed_image_with_content_size(
+        &mut self,
+        gpu: &Gpu,
+        page_id: u32,
+        cell_index: u32,
+        content_width: u32,
+        content_height: u32,
+        image: vk::Image,
+        view: vk::ImageView,
+        format: vk::Format,
+        old_layout: vk::ImageLayout,
+    ) -> Result<(), GpuError> {
+        let Some(page) = self.pages.get(&page_id) else {
+            return Err(GpuError::InvalidArgument(format!(
+                "RGBA8 tile atlas page {page_id} does not exist"
+            )));
+        };
         if !page.storage_enabled || page.storage_view.is_none() {
             return Err(GpuError::InvalidArgument(format!(
                 "RGBA8 tile atlas page {page_id} was created without STORAGE_BIT and cannot accept compute blit"
@@ -1948,6 +2065,8 @@ impl TileAtlasManager {
                 page_layout.cells_per_page()
             )));
         };
+        let (content_width, content_height) =
+            clamp_blit_content_size(content_width, content_height, page_layout.tile_px);
         let support = ExternalMemoryImporter::probe_sampled_format_support(gpu, format);
         if !support.sampled_image {
             return Err(GpuError::InvalidArgument(format!(
@@ -1960,6 +2079,8 @@ impl TileAtlasManager {
             dst_y,
             tile_px: page_layout.tile_px,
             halo_px: page_layout.halo_px,
+            content_width,
+            content_height,
             source: TransientExternalBlitSource {
                 image,
                 view,
@@ -2583,22 +2704,23 @@ impl TileAtlasManager {
                 ];
                 gpu.device.update_descriptor_sets(&writes, &[]);
 
-                let mut flags = 0u32;
-                if blit.source.support.is_depth {
-                    flags |= TILE_BLIT_FLAG_IS_DEPTH;
-                }
-                if blit.source.support.is_srgb || page.format == vk::Format::R8G8B8A8_SRGB {
-                    flags |= TILE_BLIT_FLAG_ENCODE_SRGB;
-                }
+                // 当前 TileAtlasPage 对 R8G8B8A8_SRGB 与 R8G8B8A8_UNORM 页均使用 UNORM storage_view，
+                // imageStore 不会触发硬件线性->sRGB 编码；若未来 storage_view 改为 sRGB 则自动关闭着色器编码。
+                let flags = compute_tile_blit_flags(
+                    blit.source.support.is_depth,
+                    blit.source.support.is_srgb,
+                    page.format,
+                    false,
+                );
                 let push = TileAtlasBlitPush {
                     dst_x: blit.dst_x,
                     dst_y: blit.dst_y,
                     tile_px: blit.tile_px,
                     halo_px: blit.halo_px,
                     flags,
+                    content_width: blit.content_width,
+                    content_height: blit.content_height,
                     _pad0: 0,
-                    _pad1: 0,
-                    _pad2: 0,
                 };
                 let push_bytes = core::slice::from_raw_parts(
                     (&raw const push).cast::<u8>(),
@@ -3203,5 +3325,72 @@ mod tests {
         assert_eq!(reclaimed, vec![page1_id]);
         assert_eq!(alloc.page_count(), 1);
         assert!(alloc.reclaim_all_empty_pages().is_empty());
+    }
+
+    #[test]
+    fn tile_atlas_blit_push_is_32_bytes() {
+        assert_eq!(core::mem::size_of::<TileAtlasBlitPush>(), 32);
+        assert_eq!(core::mem::offset_of!(TileAtlasBlitPush, dst_x), 0);
+        assert_eq!(core::mem::offset_of!(TileAtlasBlitPush, dst_y), 4);
+        assert_eq!(core::mem::offset_of!(TileAtlasBlitPush, tile_px), 8);
+        assert_eq!(core::mem::offset_of!(TileAtlasBlitPush, halo_px), 12);
+        assert_eq!(core::mem::offset_of!(TileAtlasBlitPush, flags), 16);
+        assert_eq!(core::mem::offset_of!(TileAtlasBlitPush, content_width), 20);
+        assert_eq!(core::mem::offset_of!(TileAtlasBlitPush, content_height), 24);
+    }
+
+    #[test]
+    fn clamp_blit_content_size_clamps_to_tile_bounds() {
+        assert_eq!(clamp_blit_content_size(128, 39, 128), (128, 39));
+        assert_eq!(clamp_blit_content_size(0, 0, 128), (1, 1));
+        assert_eq!(clamp_blit_content_size(256, 300, 128), (128, 128));
+        assert_eq!(clamp_blit_content_size(0, 50, 64), (1, 50));
+    }
+
+    #[test]
+    fn compute_tile_blit_flags_avoids_srgb_double_encoding() {
+        // UNORM 存储视图 + sRGB 源 + sRGB 页：采样已硬件解码为线性，写入无硬件编码，须置位 ENCODE_SRGB。
+        assert_eq!(
+            compute_tile_blit_flags(false, true, vk::Format::R8G8B8A8_SRGB, false),
+            TILE_BLIT_FLAG_ENCODE_SRGB
+        );
+        // UNORM 存储视图 + UNORM 源 + sRGB 页：须置位 ENCODE_SRGB，避免后续采样 sRGB 页时二次解码变暗。
+        assert_eq!(
+            compute_tile_blit_flags(false, false, vk::Format::R8G8B8A8_SRGB, false),
+            TILE_BLIT_FLAG_ENCODE_SRGB
+        );
+        // UNORM 存储视图 + sRGB 源 + UNORM 页：须置位 ENCODE_SRGB 以保留 sRGB 字节值供 uber.frag 消费。
+        assert_eq!(
+            compute_tile_blit_flags(false, true, vk::Format::R8G8B8A8_UNORM, false),
+            TILE_BLIT_FLAG_ENCODE_SRGB
+        );
+        // UNORM 存储视图 + UNORM 源 + UNORM 页：不应编码。
+        assert_eq!(
+            compute_tile_blit_flags(false, false, vk::Format::R8G8B8A8_UNORM, false),
+            0
+        );
+        // 深度源写 UNORM 页：仅置位 IS_DEPTH，不做 sRGB 编码。
+        assert_eq!(
+            compute_tile_blit_flags(true, false, vk::Format::R8G8B8A8_UNORM, false),
+            TILE_BLIT_FLAG_IS_DEPTH
+        );
+        // 深度源写 sRGB 页（UNORM 存储视图）：线性深度须编码后存储，供 sRGB 采样视图正确还原。
+        assert_eq!(
+            compute_tile_blit_flags(true, false, vk::Format::R8G8B8A8_SRGB, false),
+            TILE_BLIT_FLAG_IS_DEPTH | TILE_BLIT_FLAG_ENCODE_SRGB
+        );
+        // 若未来 storage_view 本身为 sRGB（硬件自动线性->sRGB），严禁再次置位 ENCODE_SRGB。
+        assert_eq!(
+            compute_tile_blit_flags(false, true, vk::Format::R8G8B8A8_SRGB, true),
+            0
+        );
+        assert_eq!(
+            compute_tile_blit_flags(false, false, vk::Format::R8G8B8A8_SRGB, true),
+            0
+        );
+        assert_eq!(
+            compute_tile_blit_flags(true, false, vk::Format::R8G8B8A8_SRGB, true),
+            TILE_BLIT_FLAG_IS_DEPTH
+        );
     }
 }

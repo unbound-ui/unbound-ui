@@ -1249,7 +1249,7 @@ pub use task_hud::{
     TaskHudMetrics, TaskHudPlacement, TaskHudState, TaskHudWidgetState, TaskId, TaskProgress,
     TaskStatus, TaskTransferStats, UpsertOutcome, decode_task_hud_hit, emit_task_hud,
     emit_task_hud_overlay, task_hud_cancel_key, task_hud_clear_key, task_hud_dismiss_key,
-    task_hud_open_key, task_hud_retry_key, task_hud_toggle_key,
+    task_hud_hide_key, task_hud_open_key, task_hud_retry_key, task_hud_toggle_key,
 };
 pub use virtual_grid::{
     GridColumnSizing, VirtualGridDesc, VirtualGridState, VirtualGridWindow, emit_virtual_grid,

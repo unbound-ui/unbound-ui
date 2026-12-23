@@ -1513,13 +1513,21 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                 TileAtlasOp::BlitCellFromExternal {
                     page_id,
                     cell_index,
+                    content_width,
+                    content_height,
                     source,
                 } => {
                     if let Err(error) = renderer
-                        .stage_tile_atlas_cell_blit_from_external(page_id, cell_index, source)
+                        .stage_tile_atlas_cell_blit_from_external_with_content_size(
+                            page_id,
+                            cell_index,
+                            content_width,
+                            content_height,
+                            source,
+                        )
                     {
                         eprintln!(
-                            "[unbound-app] Could not stage external tile atlas blit for cell {cell_index} on page {page_id}: {error:?}"
+                            "[unbound-app] Could not stage external tile atlas blit for cell {cell_index} on page {page_id} ({content_width}x{content_height}): {error:?}"
                         );
                     } else {
                         needs_redraw = true;

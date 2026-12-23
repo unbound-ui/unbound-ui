@@ -446,6 +446,8 @@ pub enum TaskHudEvent {
     Dismissed(TaskId),
     /// 点击一键清除所有终态任务。
     ClearTerminal,
+    /// 点击头部显式隐藏按钮请求隐藏浮卡。
+    HideRequested,
 }
 
 /// 面向宿主与 `TaskCenter` 的统一任务控制命令事件。
@@ -582,12 +584,24 @@ impl TaskHudMetrics {
         (Self::HEADER_HEIGHT + list_h + Self::PADDING_Y).min(Self::MAX_EXPANDED_HEIGHT)
     }
 
-    /// 计算展开/折叠切换按钮热区。
+    /// 计算「隐藏任务浮卡」按钮热区（位于头部最右侧）。
     #[must_use]
-    pub fn toggle_button_rect(hud_rect: Rect) -> Rect {
+    pub fn hide_button_rect(hud_rect: Rect) -> Rect {
         Rect::new(
             hud_rect.max().x - Self::PADDING_X - Self::ACTION_BTN_SIZE,
             hud_rect.origin.y + (Self::HEADER_HEIGHT - Self::ACTION_BTN_SIZE) * 0.5,
+            Self::ACTION_BTN_SIZE,
+            Self::ACTION_BTN_SIZE,
+        )
+    }
+
+    /// 计算展开/折叠切换按钮热区（紧邻隐藏按钮左侧）。
+    #[must_use]
+    pub fn toggle_button_rect(hud_rect: Rect) -> Rect {
+        let hide = Self::hide_button_rect(hud_rect);
+        Rect::new(
+            hide.origin.x - Self::ACTION_BTN_SIZE - 6.0,
+            hide.origin.y,
             Self::ACTION_BTN_SIZE,
             Self::ACTION_BTN_SIZE,
         )
@@ -675,6 +689,7 @@ impl TaskHudMetrics {
 
 const SUBHIT_TAG_TOGGLE: u64 = 0x7A5C_0001;
 const SUBHIT_TAG_CLEAR: u64 = 0x7A5C_0002;
+const SUBHIT_TAG_HIDE: u64 = 0x7A5C_0003;
 const SUBHIT_TAG_CANCEL: u64 = 0x7A5C_0010;
 const SUBHIT_TAG_RETRY: u64 = 0x7A5C_0020;
 const SUBHIT_TAG_DISMISS: u64 = 0x7A5C_0030;
@@ -696,6 +711,12 @@ pub fn task_hud_toggle_key(base_node: u64) -> u64 {
 #[must_use]
 pub fn task_hud_clear_key(base_node: u64) -> u64 {
     mix_subhit_key(base_node, SUBHIT_TAG_CLEAR, 0)
+}
+
+/// 生成「隐藏任务浮卡」按钮的确定性子热区节点 ID。
+#[must_use]
+pub fn task_hud_hide_key(base_node: u64) -> u64 {
+    mix_subhit_key(base_node, SUBHIT_TAG_HIDE, 0)
 }
 
 /// 生成指定任务「取消」按钮的确定性子热区节点 ID。
@@ -734,6 +755,9 @@ pub fn decode_task_hud_hit(
     }
     if hit_node == task_hud_clear_key(base_node) {
         return Some(TaskHudEvent::ClearTerminal);
+    }
+    if hit_node == task_hud_hide_key(base_node) {
+        return Some(TaskHudEvent::HideRequested);
     }
     for task in tasks {
         if hit_node == task_hud_cancel_key(base_node, task.id) {
@@ -1194,9 +1218,9 @@ impl TaskHudState {
                     TaskHudDirtyHint::None
                 }
             }
-            TaskHudEvent::RetryRequested { .. } | TaskHudEvent::OpenTarget { .. } => {
-                TaskHudDirtyHint::None
-            }
+            TaskHudEvent::RetryRequested { .. }
+            | TaskHudEvent::OpenTarget { .. }
+            | TaskHudEvent::HideRequested => TaskHudDirtyHint::None,
         }
     }
 
@@ -1514,6 +1538,8 @@ pub enum TaskHudHitTarget {
     Toggle,
     /// 顶部一键清除终态任务按钮。
     Clear,
+    /// 顶部显式隐藏浮卡按钮。
+    Hide,
     /// 指定任务行尾动作按钮（取消、重试或关闭）。
     RowAction(TaskId),
 }
@@ -1522,7 +1548,9 @@ impl TaskHudHitTarget {
     #[must_use]
     const fn eq_const(self, other: Self) -> bool {
         match (self, other) {
-            (Self::Toggle, Self::Toggle) | (Self::Clear, Self::Clear) => true,
+            (Self::Toggle, Self::Toggle)
+            | (Self::Clear, Self::Clear)
+            | (Self::Hide, Self::Hide) => true,
             (Self::RowAction(a), Self::RowAction(b)) => a == b,
             _ => false,
         }
@@ -1634,6 +1662,9 @@ impl TaskHudDesc {
             return None;
         }
         if self.collapsed || self.total_task_count > 1 || self.tasks.len() > 1 {
+            if TaskHudMetrics::hide_button_rect(r).contains_point(pos) {
+                return Some(TaskHudHitTarget::Hide);
+            }
             if TaskHudMetrics::toggle_button_rect(r).contains_point(pos) {
                 return Some(TaskHudHitTarget::Toggle);
             }
@@ -1705,6 +1736,24 @@ pub fn emit_task_hud(
         .with_border_width(1.0);
 
     if desc.collapsed || desc.total_task_count > 1 || desc.tasks.len() > 1 {
+        let hide_r = TaskHudMetrics::hide_button_rect(r);
+        let (hide_fill, hide_icon_color) =
+            subtle_action_button_visual(controls.button_state(TaskHudHitTarget::Hide));
+        primitives.push(surface(hide_r, 4.0, hide_fill, z + 2));
+        icons.push(IconDrawCommand::centered(
+            IconSource::fluent(FluentIcon::Minimize),
+            hide_r,
+            TASK_HUD_ACTION_ICON_SIZE,
+            IconRenderOptions::new(hide_icon_color)
+                .with_disabled(control.disabled)
+                .with_z(z + 3),
+        ));
+        if !control.disabled {
+            sub_hits.push(
+                HitRegion::new(task_hud_hide_key(node), LAYER, u32::from(z) + 5, hide_r)
+                    .with_cursor(CursorKind::Pointer),
+            );
+        }
         let toggle_r = TaskHudMetrics::toggle_button_rect(r);
         let toggle_icon = if desc.collapsed {
             FluentIcon::ChevronUp
@@ -1795,7 +1844,8 @@ pub fn emit_task_hud(
             );
             primitives.push(surface(btn_r, 4.0, btn_fill, z + 2));
             let action_icon = match action {
-                RowAction::Cancel | RowAction::Dismiss => FluentIcon::Close,
+                RowAction::Cancel => FluentIcon::Stop,
+                RowAction::Dismiss => FluentIcon::Close,
                 RowAction::Retry => FluentIcon::Refresh,
             };
             icons.push(IconDrawCommand::centered(
@@ -2312,7 +2362,7 @@ mod tests {
         );
         assert!(btn_r.contains_rect(&out_failed.icons[0].rect));
 
-        // Running (cancellable) -> Close
+        // Running (cancellable) -> Stop（与终态 Dismiss 的 Close 语义分离）
         let running_cancel = TaskHudDesc::new(
             r,
             vec![TaskActivityItem::new(3, "Build", 0.5).with_cancellable(true)],
@@ -2322,7 +2372,12 @@ mod tests {
         assert_eq!(out_cancel.icons.len(), 1);
         assert_eq!(
             out_cancel.icons[0].source,
-            IconSource::fluent(FluentIcon::Close)
+            IconSource::fluent(FluentIcon::Stop)
+        );
+        assert_ne!(
+            out_cancel.icons[0].source,
+            out_completed.icons[0].source,
+            "cancel and dismiss icons must be distinct"
         );
         assert!(btn_r.contains_rect(&out_cancel.icons[0].rect));
 
@@ -2340,10 +2395,14 @@ mod tests {
     #[test]
     fn task_hud_multi_header_toggle_and_clear_emit_icons() {
         let r = Rect::new(20.0, 20.0, 340.0, 180.0);
+        let hide_r = TaskHudMetrics::hide_button_rect(r);
         let toggle_r = TaskHudMetrics::toggle_button_rect(r);
         let clear_r = TaskHudMetrics::clear_button_rect(r);
+        assert!(!rects_overlap(hide_r, toggle_r));
+        assert!(!rects_overlap(toggle_r, clear_r));
+        assert!(!rects_overlap(hide_r, clear_r));
 
-        // 展开态多任务且含终态：toggle=ChevronDown，clear=Delete。
+        // 展开态多任务且含终态：hide=Minimize，toggle=ChevronDown，clear=Delete。
         let expanded = TaskHudDesc::new(
             r,
             vec![
@@ -2352,6 +2411,13 @@ mod tests {
             ],
         );
         let out_expanded = emit_task_hud(20, &expanded, ControlState::default(), &[]);
+        assert!(
+            out_expanded.icons.iter().any(|c| {
+                c.source == IconSource::fluent(FluentIcon::Minimize)
+                    && hide_r.contains_rect(&c.rect)
+            }),
+            "expanded header must emit Minimize inside hide_button_rect"
+        );
         assert!(
             out_expanded.icons.iter().any(|c| {
                 c.source == IconSource::fluent(FluentIcon::ChevronDown)
@@ -2366,13 +2432,20 @@ mod tests {
             "header with terminal task must emit Delete inside clear_button_rect"
         );
 
-        // 折叠态胶囊：toggle=ChevronUp。
+        // 折叠态胶囊：hide=Minimize，toggle=ChevronUp。
         let collapsed = TaskHudDesc::new(
             Rect::new(20.0, 20.0, 340.0, TaskHudMetrics::CAPSULE_HEIGHT),
             vec![TaskActivityItem::new(1, "Upload", 0.6)],
         )
         .with_collapsed(true);
         let out_collapsed = emit_task_hud(21, &collapsed, ControlState::default(), &[]);
+        assert!(
+            out_collapsed.icons.iter().any(|c| {
+                c.source == IconSource::fluent(FluentIcon::Minimize)
+                    && hide_r.contains_rect(&c.rect)
+            }),
+            "collapsed capsule must emit Minimize inside hide_button_rect"
+        );
         assert!(
             out_collapsed.icons.iter().any(|c| {
                 c.source == IconSource::fluent(FluentIcon::ChevronUp)
@@ -2418,6 +2491,7 @@ mod tests {
             ],
         );
 
+        let hide_r = TaskHudMetrics::hide_button_rect(r);
         let toggle_r = TaskHudMetrics::toggle_button_rect(r);
         let clear_r = TaskHudMetrics::clear_button_rect(r);
         let row1_btn =
@@ -2448,7 +2522,7 @@ mod tests {
 
         // 1. 空闲态：全部图标按钮均为透明底（Token::NONE）与次级前景色（Token::TEXT_SECONDARY）。
         let idle = emit_task_hud(40, &desc, ControlState::default(), &[]);
-        for rect in [toggle_r, clear_r, row1_btn, row2_btn] {
+        for rect in [hide_r, toggle_r, clear_r, row1_btn, row2_btn] {
             assert_eq!(find_fill(&idle, rect), Token::NONE.index() as u32);
             assert_eq!(find_icon_token(&idle, rect), Token::TEXT_SECONDARY);
         }
@@ -2463,7 +2537,7 @@ mod tests {
             },
             &[],
         );
-        for rect in [toggle_r, clear_r, row1_btn, row2_btn] {
+        for rect in [hide_r, toggle_r, clear_r, row1_btn, row2_btn] {
             assert_eq!(find_fill(&card_hovered, rect), Token::NONE.index() as u32);
             assert_eq!(find_icon_token(&card_hovered, rect), Token::TEXT_SECONDARY);
         }
@@ -2478,7 +2552,7 @@ mod tests {
         );
         assert_eq!(find_fill(&row1_hovered, row1_btn), Token::CONTROL_HOVER.index() as u32);
         assert_eq!(find_icon_token(&row1_hovered, row1_btn), Token::TEXT_PRIMARY);
-        for rect in [toggle_r, clear_r, row2_btn] {
+        for rect in [hide_r, toggle_r, clear_r, row2_btn] {
             assert_eq!(find_fill(&row1_hovered, rect), Token::NONE.index() as u32);
             assert_eq!(find_icon_token(&row1_hovered, rect), Token::TEXT_SECONDARY);
         }
@@ -2506,7 +2580,7 @@ mod tests {
             .with_hovered_target(Some(TaskHudHitTarget::RowAction(1))),
             &[],
         );
-        for rect in [toggle_r, clear_r, row1_btn, row2_btn] {
+        for rect in [hide_r, toggle_r, clear_r, row1_btn, row2_btn] {
             assert_eq!(find_fill(&disabled, rect), Token::NONE.index() as u32);
             assert_eq!(find_icon_token(&disabled, rect), Token::TEXT_DISABLED);
         }
@@ -2515,6 +2589,10 @@ mod tests {
         assert_eq!(
             desc.hit_test_action_target(row1_btn.center()),
             Some(TaskHudHitTarget::RowAction(1))
+        );
+        assert_eq!(
+            desc.hit_test_action_target(hide_r.center()),
+            Some(TaskHudHitTarget::Hide)
         );
         assert_eq!(
             desc.hit_test_action_target(toggle_r.center()),
@@ -2528,6 +2606,50 @@ mod tests {
             desc.hit_test_action_target(unbound_math::Vec2::new(r.origin.x + 24.0, r.origin.y + 52.0)),
             None
         );
+    }
+
+    #[test]
+    fn task_hud_hide_key_decodes_and_does_not_collide_with_other_keys() {
+        let base = 0x1234_u64;
+        let tasks = vec![
+            TaskActivityItem::new(1, "Build", 0.5).with_target_route("settings.tasks"),
+            TaskActivityItem::new(2, "Sync", 1.0).with_status(TaskStatus::Completed, None),
+        ];
+        assert_eq!(
+            decode_task_hud_hit(base, task_hud_hide_key(base), &tasks),
+            Some(TaskHudEvent::HideRequested)
+        );
+        assert_eq!(
+            decode_task_hud_hit(base, task_hud_toggle_key(base), &tasks),
+            Some(TaskHudEvent::ToggleCollapsed)
+        );
+        assert_eq!(
+            decode_task_hud_hit(base, task_hud_clear_key(base), &tasks),
+            Some(TaskHudEvent::ClearTerminal)
+        );
+
+        let keys = [
+            task_hud_hide_key(base),
+            task_hud_toggle_key(base),
+            task_hud_clear_key(base),
+            task_hud_cancel_key(base, 1),
+            task_hud_retry_key(base, 1),
+            task_hud_dismiss_key(base, 1),
+            task_hud_open_key(base, 1),
+        ];
+        for i in 0..keys.len() {
+            for j in (i + 1)..keys.len() {
+                assert_ne!(keys[i], keys[j], "subhit keys at ({i}, {j}) collided");
+            }
+        }
+
+        let mut st = TaskHudState::new();
+        st.upsert_task(tasks[0].clone());
+        assert_eq!(
+            st.apply_event(&TaskHudEvent::HideRequested),
+            TaskHudDirtyHint::None
+        );
+        assert_eq!(st.tasks.len(), 1);
     }
 
     #[test]
