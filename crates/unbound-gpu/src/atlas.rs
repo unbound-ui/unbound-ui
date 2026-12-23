@@ -1250,9 +1250,7 @@ impl StagingSlot {
         if self.lifetime.is_alive() {
             // SAFETY: 设备仍存活且调用方保证无在飞 GPU 引用。
             unsafe {
-                let device = self.lifetime.device();
-                device.destroy_buffer(self.raw, None);
-                device.free_memory(self.memory, None);
+                self.lifetime.destroy_buffer(&self.as_buffer_view());
             }
         }
     }
@@ -1552,9 +1550,7 @@ impl AtlasSet {
         if old.lifetime.is_alive() {
             // SAFETY: 每批上传均以 `end_single_time` 同步等待完成，且当前持有 `self.staging` 互斥锁，无在飞拷贝引用。
             unsafe {
-                let device = old.lifetime.device();
-                device.destroy_buffer(old.raw, None);
-                device.free_memory(old.memory, None);
+                old.destroy();
             }
         }
         reclaimed
@@ -1636,9 +1632,7 @@ impl AtlasSet {
                 {
                     // SAFETY: 每批均以 `end_single_time` 结束并等待队列空闲，因此没有拷贝操作仍引用旧缓冲区。
                     unsafe {
-                        let device = old.lifetime.device();
-                        device.destroy_buffer(old.raw, None);
-                        device.free_memory(old.memory, None);
+                        old.destroy();
                     }
                 }
                 let buffer = gpu.create_buffer(

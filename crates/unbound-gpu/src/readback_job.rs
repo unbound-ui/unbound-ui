@@ -69,10 +69,8 @@ impl TextureReadbackJob {
             device.destroy_fence(self.fence, None);
             device.destroy_command_pool(self.command_pool, None);
             device.destroy_descriptor_pool(self.descriptor_pool, None);
-            device.destroy_buffer(self.uniform_buffer.raw, None);
-            device.free_memory(self.uniform_buffer.memory, None);
-            device.destroy_buffer(self.staging_buffer.raw, None);
-            device.free_memory(self.staging_buffer.memory, None);
+            self.lifetime.destroy_buffer(&self.uniform_buffer);
+            self.lifetime.destroy_buffer(&self.staging_buffer);
             device.destroy_image_view(self.depth_view, None);
             device.destroy_image(self.depth_image, None);
             device.free_memory(self.depth_memory, None);
