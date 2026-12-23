@@ -492,6 +492,20 @@ impl Application for GalleryApp {
                     )
                 {
                     stop_propagation = true;
+                } else if self.state.active_page == PageId::Settings {
+                    let (store, view_state, _) = self.state.settings_controller.parts_mut();
+                    if let Some(target) =
+                        unbound_settings::resolve_recent_accent_context_target(node, store)
+                    {
+                        unbound_settings::open_recent_accent_context_menu(
+                            view_state,
+                            target,
+                            pos,
+                            Some(node),
+                        );
+                        self.state.bump();
+                        stop_propagation = true;
+                    }
                 } else if !self.is_custom_viewport_hit(pos)
                     && let Some(target) = target::decode(node)
                 {
@@ -650,6 +664,36 @@ impl Application for GalleryApp {
             AppEvent::Timer { token } => {
                 let _ = self.handle_tooltip_timer(token);
             }
+            AppEvent::OverlayDismissed { node } => {
+                if self.state.active_page == PageId::Settings
+                    && node == unbound_settings::SETTINGS_ACCENT_RECENT_CONTEXT_MENU_KEY
+                {
+                    let (_, view_state, _) = self.state.settings_controller.parts_mut();
+                    if unbound_settings::dismiss_recent_accent_context_menu(view_state) {
+                        self.state.bump();
+                        stop_propagation = true;
+                    }
+                }
+            }
+            AppEvent::ContextMenuAction { menu, path } => {
+                if self.state.active_page == PageId::Settings
+                    && menu == unbound_settings::SETTINGS_ACCENT_RECENT_CONTEXT_MENU_KEY
+                {
+                    let (store, view_state, _) = self.state.settings_controller.parts_mut();
+                    if let [item_index] = path.as_slice()
+                        && let Some(ev) =
+                            unbound_settings::activate_recent_accent_context_menu_action(
+                                view_state,
+                                store,
+                                *item_index,
+                            )
+                    {
+                        unbound_settings::apply_event(store, view_state, &ev);
+                    }
+                    self.state.bump();
+                    stop_propagation = true;
+                }
+            }
             AppEvent::FileHover { .. }
             | AppEvent::FileDrop { .. }
             | AppEvent::FileHoverCancelled
@@ -660,8 +704,6 @@ impl Application for GalleryApp {
             | AppEvent::FloatingWindowClosed { .. }
             | AppEvent::ExternalFileDragFinished(_)
             | AppEvent::NativePopupDismissed { .. }
-            | AppEvent::OverlayDismissed { .. }
-            | AppEvent::ContextMenuAction { .. }
             | AppEvent::ContextMenuSliderChanged { .. }
             | AppEvent::ContextMenuQuickAction { .. }
             | AppEvent::ContextMenuSubmenuOpening { .. }

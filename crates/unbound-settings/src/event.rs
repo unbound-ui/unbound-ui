@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 use unbound_anim::MotionPolicy;
 use unbound_input::FocusVisualPolicy;
-use unbound_math::Rect;
 use unbound_math::corner::CORNER_N_ROUND;
+use unbound_math::{Rect, Vec2};
 use unbound_settings_core::maintenance::{PendingResetPlan, ResetExecutionReport, ResetPreset};
 use unbound_settings_core::{
     BuiltinModuleId, DataRootMode, DiagnosticsSection, InputAndSearchSection, McpSection,
@@ -24,8 +24,9 @@ use unbound_theme::{
     TabSizingSettings, TabWidthModePreference, ThemePreference,
 };
 use unbound_widgets::{
-    FocusPulseConfig, FocusPulseState, PageTransitionState, PageTransitionTransform, PersistKey,
-    ReorderableListController, ScrollPersistence, ScrollableArea, TransitionMode,
+    ContextClose, ContextMenuState, FocusPulseConfig, FocusPulseState, PageTransitionState,
+    PageTransitionTransform, PersistKey, ReorderableListController, ScrollPersistence,
+    ScrollableArea, TransitionMode,
 };
 
 use unbound_app::prompt_decisions::{
@@ -609,7 +610,7 @@ fn compute_settings_route_id(module_id: &SettingsModuleId, subpage_stack: &[Stri
 }
 
 /// 设置页面交互与视图瞬态状态（纯内存 UI 瞬态 + 运行期投影状态，绝不作为配置真相源）。
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct SettingsViewState {
     /// 当前激活的设置模块。
     pub active_module: SettingsModuleId,
@@ -789,6 +790,10 @@ pub struct SettingsViewState {
     pub shortcuts_import_json_input: String,
     /// 快捷键 JSON 导入弹窗中的行内解析错误摘要（G1 BG-02）。
     pub shortcuts_import_error: Option<String>,
+    /// 最近使用自定义强调色色块右键菜单的实时状态（纯内存 UI 瞬态）。
+    pub accent_recent_context_menu: ContextMenuState,
+    /// 打开最近使用强调色右键菜单时锁定的目标 `(index, rgb)`（防止菜单打开期间列表变动删错色块）。
+    pub accent_recent_context_target: Option<(usize, u32)>,
 }
 
 impl Default for SettingsViewState {
@@ -909,8 +914,174 @@ impl Default for SettingsViewState {
             last_storage_migration_strategy: None,
             shortcuts_import_json_input: String::new(),
             shortcuts_import_error: None,
+            accent_recent_context_menu: ContextMenuState::new(),
+            accent_recent_context_target: None,
         }
     }
+}
+
+impl PartialEq for SettingsViewState {
+    fn eq(&self, other: &Self) -> bool {
+        self.active_module == other.active_module
+            && self.subpage_stack == other.subpage_stack
+            && self.subpage_return_focus_stack == other.subpage_return_focus_stack
+            && self.pending_subpage_return_focus_key == other.pending_subpage_return_focus_key
+            && self.search_query == other.search_query
+            && self.search_dropdown_open == other.search_dropdown_open
+            && self.search_highlighted_index == other.search_highlighted_index
+            && self.highlighted_item_id == other.highlighted_item_id
+            && self.pending_scroll_target == other.pending_scroll_target
+            && self.pending_expand_section == other.pending_expand_section
+            && self.focus_pulse == other.focus_pulse
+            && self.pending_navigation_intent == other.pending_navigation_intent
+            && self.soft_restart_deferred == other.soft_restart_deferred
+            && self.soft_restart_applied == other.soft_restart_applied
+            && self.soft_restart_applied_summary == other.soft_restart_applied_summary
+            && self.soft_restart_details_expanded == other.soft_restart_details_expanded
+            && self.unknown_fields_acknowledged == other.unknown_fields_acknowledged
+            && self.active_modal == other.active_modal
+            && self.last_synced_store_revision == other.last_synced_store_revision
+            && self.expanded_sections == other.expanded_sections
+            && self.hex_input == other.hex_input
+            && self.bg_hex_input == other.bg_hex_input
+            && self.bg_lm_hex_input == other.bg_lm_hex_input
+            && self.bg_solid_picker_open == other.bg_solid_picker_open
+            && self.bg_lm_picker_open == other.bg_lm_picker_open
+            && self.resolved_desktop_wallpaper_path == other.resolved_desktop_wallpaper_path
+            && self.bg_lm_density_input == other.bg_lm_density_input
+            && self.bg_lm_speed_input == other.bg_lm_speed_input
+            && self.bg_opacity_input == other.bg_opacity_input
+            && self.bg_blur_input == other.bg_blur_input
+            && self.bg_scrim_input == other.bg_scrim_input
+            && self.proxy_host_input == other.proxy_host_input
+            && self.proxy_port_input == other.proxy_port_input
+            && self.proxy_bypass_input == other.proxy_bypass_input
+            && self.local_package_path_input == other.local_package_path_input
+            && self.local_package_sha256_input == other.local_package_sha256_input
+            && self.background_picture_path_input == other.background_picture_path_input
+            && self.background_slideshow_folder_input == other.background_slideshow_folder_input
+            && self.background_video_path_input == other.background_video_path_input
+            && self.nav_scroll == other.nav_scroll
+            && self.content_scroll == other.content_scroll
+            && self.search_results_scroll == other.search_results_scroll
+            && self.page_transition == other.page_transition
+            && self.search_clear_pending == other.search_clear_pending
+            && self.nav_drawer_open == other.nav_drawer_open
+            && self.corner_custom_n_input == other.corner_custom_n_input
+            && self.outline_primary_width_input == other.outline_primary_width_input
+            && self.outline_outset_gap_input == other.outline_outset_gap_input
+            && self.outline_primary_width_custom_active == other.outline_primary_width_custom_active
+            && self.outline_outset_gap_custom_active == other.outline_outset_gap_custom_active
+            && self.backdrop_strength_input == other.backdrop_strength_input
+            && self.loading_delay_ms_input == other.loading_delay_ms_input
+            && self.tab_fixed_width_input == other.tab_fixed_width_input
+            && self.mirror_reorder == other.mirror_reorder
+            && self.mirror_hosts_inputs == other.mirror_hosts_inputs
+            && self.last_deleted_mirror_rule == other.last_deleted_mirror_rule
+            && self.pending_mirror_focus_key == other.pending_mirror_focus_key
+            && self.network_save_error == other.network_save_error
+            && self.sidebar_reorder == other.sidebar_reorder
+            && self.last_install_artifacts_refresh_ms == other.last_install_artifacts_refresh_ms
+            && self.was_on_installation_module == other.was_on_installation_module
+            && self.slideshow_advance_count == other.slideshow_advance_count
+            && self.network_draft == other.network_draft
+            && self.updates_runtime == other.updates_runtime
+            && self.install_artifacts == other.install_artifacts
+            && self.session_prompt_decisions == other.session_prompt_decisions
+            && self.shortcuts_runtime == other.shortcuts_runtime
+            && self.diagnostics_runtime == other.diagnostics_runtime
+            && self.mcp_runtime == other.mcp_runtime
+            && self.system_integration_runtime == other.system_integration_runtime
+            && self.reset_runtime == other.reset_runtime
+            && self.pending_storage_migration == other.pending_storage_migration
+            && self.storage_cache_dir_input == other.storage_cache_dir_input
+            && self.storage_custom_root_input == other.storage_custom_root_input
+            && self.shortcuts_search_input == other.shortcuts_search_input
+            && self.mcp_bind_host_input == other.mcp_bind_host_input
+            && self.mcp_port_input == other.mcp_port_input
+            && self.mcp_allowed_hosts_input == other.mcp_allowed_hosts_input
+            && self.mcp_allowed_origins_input == other.mcp_allowed_origins_input
+            && self.deleted_mirror_rules_stack == other.deleted_mirror_rules_stack
+            && self.last_deleted_recent_accent_colors == other.last_deleted_recent_accent_colors
+            && self.last_deleted_recent_pictures == other.last_deleted_recent_pictures
+            && self.last_cleared_prompt_decisions == other.last_cleared_prompt_decisions
+            && self.pending_prompt_clear_ids == other.pending_prompt_clear_ids
+            && self.pending_navigation_guard == other.pending_navigation_guard
+            && self.selected_storage_migration_strategy == other.selected_storage_migration_strategy
+            && self.last_storage_migration_strategy == other.last_storage_migration_strategy
+            && self.shortcuts_import_json_input == other.shortcuts_import_json_input
+            && self.shortcuts_import_error == other.shortcuts_import_error
+            && self.accent_recent_context_menu.is_open()
+                == other.accent_recent_context_menu.is_open()
+            && self.accent_recent_context_target == other.accent_recent_context_target
+    }
+}
+
+/// 将节点键解析为最近使用自定义强调色右键菜单目标 `(index, rgb)`。
+#[must_use]
+pub fn resolve_recent_accent_context_target(
+    node_key: u64,
+    store: &SettingsStore,
+) -> Option<(usize, u32)> {
+    let (kind, payload) = crate::view::keys::decode_action_key(node_key)?;
+    if kind != crate::view::keys::KIND_ACCENT_RECENT {
+        return None;
+    }
+    let index = payload as usize;
+    let rgb = *store.builtin().appearance.recent_accent_colors.get(index)?;
+    Some((index, rgb))
+}
+
+/// 打开最近使用自定义强调色右键菜单，并与侧栏右键菜单保持互斥。
+pub fn open_recent_accent_context_menu(
+    view_state: &mut SettingsViewState,
+    target: (usize, u32),
+    anchor: Vec2,
+    target_node_key: Option<u64>,
+) {
+    // 与侧边栏右键菜单保持互斥，打开前先关闭侧栏菜单。
+    view_state.sidebar_reorder.close_context_menu();
+    view_state.accent_recent_context_target = Some(target);
+    view_state
+        .accent_recent_context_menu
+        .open_at(anchor, target_node_key.unwrap_or(0), None);
+}
+
+/// 关闭最近使用自定义强调色右键菜单并清空目标上下文。
+pub fn dismiss_recent_accent_context_menu(view_state: &mut SettingsViewState) -> bool {
+    let was_open = view_state.accent_recent_context_menu.is_open()
+        || view_state.accent_recent_context_target.is_some();
+    if view_state.accent_recent_context_menu.is_open() {
+        view_state
+            .accent_recent_context_menu
+            .close(ContextClose::Escape);
+    }
+    view_state.accent_recent_context_target = None;
+    was_open
+}
+
+/// 激活最近使用自定义强调色右键菜单项：校验 `(index, rgb)` 防漂移后关闭菜单并返回删除事件。
+pub fn activate_recent_accent_context_menu_action(
+    view_state: &mut SettingsViewState,
+    store: &SettingsStore,
+    item_index: usize,
+) -> Option<SettingsEvent> {
+    let target = view_state.accent_recent_context_target;
+    dismiss_recent_accent_context_menu(view_state);
+    if item_index != 0 {
+        return None;
+    }
+    let (index, expected_rgb) = target?;
+    let current_rgb = store
+        .builtin()
+        .appearance
+        .recent_accent_colors
+        .get(index)
+        .copied()?;
+    if current_rgb != expected_rgb {
+        return None;
+    }
+    Some(SettingsEvent::RecentAccentColorRemoved { index })
 }
 
 impl SettingsViewState {
