@@ -35,6 +35,9 @@ const TASK_HUD_ACTION_ICON_SIZE: f32 = 12.0;
 /// 任务稳定唯一标识。
 pub type TaskId = u64;
 
+/// 后台任务历史归档环形队列的默认上限。
+pub const DEFAULT_TASK_HISTORY_LIMIT: usize = 64;
+
 /// 后台任务真实进度语义（废除区间压缩映射，严格保持 `0.0..=1.0`）。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum TaskProgress {
@@ -90,6 +93,16 @@ pub enum TaskStatus {
 }
 
 impl TaskStatus {
+    /// 全部任务状态变体列表（按生命周期顺序）。
+    pub const ALL: [Self; 6] = [
+        Self::Queued,
+        Self::Running,
+        Self::Warning,
+        Self::Completed,
+        Self::Failed,
+        Self::Cancelled,
+    ];
+
     /// 是否属于终态（可被一键清除或按策略自动收起）。
     #[must_use]
     pub const fn is_terminal(self) -> bool {
@@ -105,16 +118,62 @@ impl TaskStatus {
         matches!(self, Self::Queued | Self::Running)
     }
 
-    /// 返回状态对应的纯英文展示标签。
+    /// 返回指定语种对应的状态展示标签（由 `unbound-i18n-codegen` 编译期生成）。
+    #[must_use]
+    pub const fn localized_label(self, locale: crate::i18n::Locale) -> &'static str {
+        let labels = crate::BuiltinWidgetLabels::for_locale(locale);
+        match self {
+            Self::Queued => labels.task_status_queued,
+            Self::Running => labels.task_status_running,
+            Self::Warning => labels.task_status_warning,
+            Self::Completed => labels.task_status_completed,
+            Self::Failed => labels.task_status_failed,
+            Self::Cancelled => labels.task_status_cancelled,
+        }
+    }
+
+    /// 返回当前全局激活语种对应的状态展示标签。
+    #[must_use]
+    pub fn localized_label_current(self) -> &'static str {
+        self.localized_label(crate::i18n::global_locale())
+    }
+
+    /// 返回状态对应的英文展示标签（向后兼容入口，桥接至 [`Self::localized_label`]）。
     #[must_use]
     pub const fn label(self) -> &'static str {
+        self.localized_label(crate::i18n::Locale::EnUs)
+    }
+}
+
+/// 任务列表与归档队列的状态筛选条件。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TaskFilter {
+    /// 显示全部任务（默认）。
+    #[default]
+    All,
+    /// 仅显示活跃任务（排队或运行中）。
+    Active,
+    /// 仅显示已完成任务。
+    Completed,
+    /// 仅显示失败任务。
+    Failed,
+    /// 仅显示告警任务。
+    Warning,
+    /// 仅显示已取消任务。
+    Cancelled,
+}
+
+impl TaskFilter {
+    /// 判断给定 [`TaskStatus`] 是否匹配当前筛选条件。
+    #[must_use]
+    pub const fn matches(self, status: TaskStatus) -> bool {
         match self {
-            Self::Queued => "Queued",
-            Self::Running => "Running",
-            Self::Warning => "Warning",
-            Self::Completed => "Completed",
-            Self::Failed => "Failed",
-            Self::Cancelled => "Cancelled",
+            Self::All => true,
+            Self::Active => status.is_active(),
+            Self::Completed => matches!(status, TaskStatus::Completed),
+            Self::Failed => matches!(status, TaskStatus::Failed),
+            Self::Warning => matches!(status, TaskStatus::Warning),
+            Self::Cancelled => matches!(status, TaskStatus::Cancelled),
         }
     }
 }
@@ -199,6 +258,10 @@ pub struct TaskActivityItem {
     pub status: TaskStatus,
     /// 可选失败或状态说明信息。
     pub message: Option<String>,
+    /// 可选扩展详情文本槽位（供宿主或 `TaskCenter` 承载通用附加说明，不含业务语义）。
+    pub detail: Option<String>,
+    /// 可选自定义角标/徽章文案槽位（供宿主或 `TaskCenter` 展示通用标签）。
+    pub badge: Option<String>,
     /// 进入可自动收起终态后已累计的毫秒数。
     pub terminal_elapsed_ms: u32,
 }
@@ -225,6 +288,8 @@ impl TaskActivityItem {
             target_route: None,
             status: TaskStatus::Running,
             message: None,
+            detail: None,
+            badge: None,
             terminal_elapsed_ms: 0,
         }
     }
@@ -289,6 +354,26 @@ impl TaskActivityItem {
     pub fn with_status(mut self, status: TaskStatus, message: Option<String>) -> Self {
         self.status = status;
         self.message = message;
+        self
+    }
+
+    /// 设置可扩展详情文本槽位（空字符串忽略）。
+    #[must_use]
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        let detail = detail.into();
+        if !detail.trim().is_empty() {
+            self.detail = Some(detail);
+        }
+        self
+    }
+
+    /// 设置自定义角标/徽章文案槽位（空字符串忽略）。
+    #[must_use]
+    pub fn with_badge(mut self, badge: impl Into<String>) -> Self {
+        let badge = badge.into();
+        if !badge.trim().is_empty() {
+            self.badge = Some(badge);
+        }
         self
     }
 
@@ -361,6 +446,19 @@ pub enum TaskHudEvent {
     Dismissed(TaskId),
     /// 点击一键清除所有终态任务。
     ClearTerminal,
+}
+
+/// 面向宿主与 `TaskCenter` 的统一任务控制命令事件。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TaskAction {
+    /// 请求取消指定活跃任务。
+    Cancel(TaskId),
+    /// 请求重试指定可重试任务（由宿主决定具体重试执行）。
+    Retry(TaskId),
+    /// 关闭并归档指定任务。
+    Dismiss(TaskId),
+    /// 清空历史归档队列。
+    ClearHistory,
 }
 
 /// `TaskHud` 悬浮定位与避让配置（右下角固定宽 `320–360dp`，距右下 `16dp`）。
@@ -681,6 +779,10 @@ pub struct TaskHudState {
     user_toggled_collapse: bool,
     /// 等待宿主消费的取消请求任务 ID 队列。
     pending_cancels: Vec<TaskId>,
+    /// 已结束或被移除任务的 FIFO 环形归档历史队列（默认上限 [`DEFAULT_TASK_HISTORY_LIMIT`]）。
+    history: Vec<TaskActivityItem>,
+    /// 历史归档队列最大保留条数（`0` 表示禁用归档）。
+    history_limit: usize,
 }
 
 impl Default for TaskHudState {
@@ -695,6 +797,8 @@ impl Default for TaskHudState {
             cancelled_dismiss_ms: 2_000,
             user_toggled_collapse: false,
             pending_cancels: Vec::new(),
+            history: Vec::new(),
+            history_limit: DEFAULT_TASK_HISTORY_LIMIT,
         }
     }
 }
@@ -704,6 +808,68 @@ impl TaskHudState {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 返回当前历史归档队列的只读切片（按归档先后 FIFO 排列，队尾最新）。
+    #[must_use]
+    pub fn history(&self) -> &[TaskActivityItem] {
+        &self.history
+    }
+
+    /// 返回当前历史归档队列上限。
+    #[must_use]
+    pub const fn history_limit(&self) -> usize {
+        self.history_limit
+    }
+
+    /// 动态调整历史归档队列上限；若小于当前归档数量，立即按 FIFO 淘汰最旧记录。
+    pub fn set_history_limit(&mut self, limit: usize) {
+        self.history_limit = limit;
+        if limit == 0 {
+            self.history.clear();
+        } else if self.history.len() > limit {
+            let drop_count = self.history.len() - limit;
+            self.history.drain(0..drop_count);
+        }
+    }
+
+    /// 清空历史归档队列，返回清除条数。
+    pub fn clear_history(&mut self) -> usize {
+        let count = self.history.len();
+        self.history.clear();
+        count
+    }
+
+    /// 按状态筛选当前活跃/留存任务列表。
+    #[must_use]
+    pub fn filtered_tasks(&self, filter: TaskFilter) -> Vec<&TaskActivityItem> {
+        self.tasks
+            .iter()
+            .filter(|t| filter.matches(t.status))
+            .collect()
+    }
+
+    /// 按状态筛选历史归档队列。
+    #[must_use]
+    pub fn filtered_history(&self, filter: TaskFilter) -> Vec<&TaskActivityItem> {
+        self.history
+            .iter()
+            .filter(|t| filter.matches(t.status))
+            .collect()
+    }
+
+    /// 将单条已移出任务队列的记录按 FIFO 规则归档至 `history`（同 `id` 去重并移至队尾）。
+    fn archive_task(&mut self, item: TaskActivityItem) {
+        if self.history_limit == 0 {
+            return;
+        }
+        if let Some(pos) = self.history.iter().position(|t| t.id == item.id) {
+            self.history.remove(pos);
+        }
+        while self.history.len() >= self.history_limit {
+            self.history.remove(0);
+        }
+        self.history.push(item);
     }
 
     /// 当前浮卡是否应当显示（零任务隐藏）。
@@ -756,11 +922,12 @@ impl TaskHudState {
                         );
                     }
                     TaskDedupPolicy::ReplaceActive => {
-                        // 原子终结旧活跃任务并写入取消队列，随后移除旧项，杜绝僵尸双任务。
+                        // 原子终结旧活跃任务并写入取消队列，同时归档旧项，杜绝僵尸双任务。
                         self.tasks[pos].status = TaskStatus::Cancelled;
                         self.tasks[pos].cancellable = false;
                         self.pending_cancels.push(old_id);
-                        self.tasks.remove(pos);
+                        let removed = self.tasks.remove(pos);
+                        self.archive_task(removed);
                         replaced_old = Some(old_id);
                     }
                 }
@@ -902,16 +1069,19 @@ impl TaskHudState {
         std::mem::take(&mut self.pending_cancels)
     }
 
-    /// 移除指定单条任务项（常用于关闭失败/告警终态卡）。
+    /// 移除指定单条任务项并归档至 `history`（常用于关闭失败/告警终态卡）。
     pub fn dismiss_task(&mut self, id: TaskId) -> bool {
-        let before = self.tasks.len();
-        self.tasks.retain(|t| t.id != id);
+        let Some(pos) = self.tasks.iter().position(|t| t.id == id) else {
+            return false;
+        };
+        let removed = self.tasks.remove(pos);
+        self.archive_task(removed);
         if self.tasks.len() <= 1 {
             self.collapsed = false;
             self.user_toggled_collapse = false;
             self.scroll_offset = 0.0;
         }
-        self.tasks.len() != before
+        true
     }
 
     /// 切换折叠（单行摘要胶囊）/ 展开（完整任务清单）模式。
@@ -936,28 +1106,42 @@ impl TaskHudState {
     }
 
     /// 推进终态自动收起计时器（`Completed` 默认 `4000ms`、`Cancelled` 默认 `2000ms`；
-    /// `Warning` / `Failed` 永不自动收起；悬停期间冻结倒计时）。
+    /// `Warning` / `Failed` 永不自动收起；悬停期间冻结倒计时；被收起项自动归档至 `history`）。
     pub fn tick_auto_dismiss(&mut self, delta_ms: u32) -> TaskHudDirtyHint {
         if self.hovered || delta_ms == 0 || self.tasks.is_empty() {
             return TaskHudDirtyHint::None;
         }
         let completed_limit = self.completed_dismiss_ms;
         let cancelled_limit = self.cancelled_dismiss_ms;
-        let before = self.tasks.len();
-        self.tasks.retain_mut(|task| match task.status {
-            TaskStatus::Completed => {
-                task.terminal_elapsed_ms = task.terminal_elapsed_ms.saturating_add(delta_ms);
-                task.terminal_elapsed_ms < completed_limit
+        let mut kept = Vec::with_capacity(self.tasks.len());
+        let mut dismissed = Vec::new();
+        for mut task in self.tasks.drain(..) {
+            let keep = match task.status {
+                TaskStatus::Completed => {
+                    task.terminal_elapsed_ms = task.terminal_elapsed_ms.saturating_add(delta_ms);
+                    task.terminal_elapsed_ms < completed_limit
+                }
+                TaskStatus::Cancelled => {
+                    task.terminal_elapsed_ms = task.terminal_elapsed_ms.saturating_add(delta_ms);
+                    task.terminal_elapsed_ms < cancelled_limit
+                }
+                TaskStatus::Queued
+                | TaskStatus::Running
+                | TaskStatus::Warning
+                | TaskStatus::Failed => true,
+            };
+            if keep {
+                kept.push(task);
+            } else {
+                dismissed.push(task);
             }
-            TaskStatus::Cancelled => {
-                task.terminal_elapsed_ms = task.terminal_elapsed_ms.saturating_add(delta_ms);
-                task.terminal_elapsed_ms < cancelled_limit
-            }
-            TaskStatus::Queued | TaskStatus::Running | TaskStatus::Warning | TaskStatus::Failed => {
-                true
-            }
-        });
-        if self.tasks.len() != before {
+        }
+        self.tasks = kept;
+        let dismissed_any = !dismissed.is_empty();
+        for task in dismissed {
+            self.archive_task(task);
+        }
+        if dismissed_any {
             if self.tasks.len() <= 1 {
                 self.collapsed = false;
                 self.user_toggled_collapse = false;
@@ -1014,16 +1198,59 @@ impl TaskHudState {
         }
     }
 
-    /// 清除所有已进入终态（Warning / Completed / Failed / Cancelled）的任务，返回清除数量。
+    /// 将宿主或 `TaskCenter` 发出的 [`TaskAction`] 命令归约到状态机。
+    ///
+    /// [`TaskAction::Retry`] 由宿主决定具体重试执行策略，此处保持幂等无副作用并返回
+    /// [`TaskHudDirtyHint::None`]。
+    pub fn apply_action(&mut self, action: TaskAction) -> TaskHudDirtyHint {
+        match action {
+            TaskAction::Cancel(id) => {
+                if self.request_cancel(id, |_| {}) {
+                    TaskHudDirtyHint::LayoutAndPaint
+                } else {
+                    TaskHudDirtyHint::None
+                }
+            }
+            TaskAction::Retry(_) => TaskHudDirtyHint::None,
+            TaskAction::Dismiss(id) => {
+                if self.dismiss_task(id) {
+                    TaskHudDirtyHint::LayoutAndPaint
+                } else {
+                    TaskHudDirtyHint::None
+                }
+            }
+            TaskAction::ClearHistory => {
+                if self.clear_history() > 0 {
+                    TaskHudDirtyHint::LayoutAndPaint
+                } else {
+                    TaskHudDirtyHint::None
+                }
+            }
+        }
+    }
+
+    /// 清除所有已进入终态（Warning / Completed / Failed / Cancelled）的任务并归档至 `history`，返回清除数量。
     pub fn clear_completed(&mut self) -> usize {
-        let before = self.tasks.len();
-        self.tasks.retain(|t| !t.status.is_terminal());
+        let mut kept = Vec::with_capacity(self.tasks.len());
+        let mut cleared = Vec::new();
+        for task in self.tasks.drain(..) {
+            if task.status.is_terminal() {
+                cleared.push(task);
+            } else {
+                kept.push(task);
+            }
+        }
+        self.tasks = kept;
+        let cleared_count = cleared.len();
+        for task in cleared {
+            self.archive_task(task);
+        }
         if self.tasks.len() <= 1 {
             self.collapsed = false;
             self.user_toggled_collapse = false;
             self.scroll_offset = 0.0;
         }
-        before - self.tasks.len()
+        cleared_count
     }
 
     /// 当前仍在活跃执行（排队或运行中）的任务数。
@@ -2291,6 +2518,207 @@ mod tests {
         assert_eq!(
             desc.hit_test_action_target(unbound_math::Vec2::new(r.origin.x + 24.0, r.origin.y + 52.0)),
             None
+        );
+    }
+
+    #[test]
+    fn task_hud_history_ring_buffer_default_limit_64_fifo_and_configure() {
+        let mut st = TaskHudState::new();
+        assert_eq!(st.history_limit(), DEFAULT_TASK_HISTORY_LIMIT);
+        assert_eq!(DEFAULT_TASK_HISTORY_LIMIT, 64);
+        assert!(st.history().is_empty());
+
+        // 依次归档 70 条任务，默认上限 64 应按 FIFO 淘汰最旧的 1..=6。
+        for id in 1..=70_u64 {
+            st.upsert_task(TaskActivityItem::new(id, format!("Job {id}"), 1.0));
+            assert!(st.mark_completed(id));
+            assert!(st.dismiss_task(id));
+        }
+        assert_eq!(st.history().len(), 64);
+        assert_eq!(st.history().first().map(|t| t.id), Some(7));
+        assert_eq!(st.history().last().map(|t| t.id), Some(70));
+
+        // 缩小上限至 4 应立即淘汰最旧项，仅保留 67..=70。
+        st.set_history_limit(4);
+        assert_eq!(st.history_limit(), 4);
+        let ids: Vec<TaskId> = st.history().iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![67, 68, 69, 70]);
+
+        // clear_completed / tick_auto_dismiss / ReplaceActive 均应归档。
+        st.upsert_task(TaskActivityItem::new(101, "Warn Job", 0.8));
+        assert!(st.mark_warning(101, "Partial"));
+        assert_eq!(st.clear_completed(), 1);
+        assert_eq!(st.history().last().map(|t| t.id), Some(101));
+
+        st.upsert_task(TaskActivityItem::new(102, "Auto Dismiss Job", 1.0));
+        assert!(st.mark_completed(102));
+        assert_eq!(st.tick_auto_dismiss(4_000), TaskHudDirtyHint::LayoutAndPaint);
+        assert_eq!(st.history().last().map(|t| t.id), Some(102));
+
+        let _ = st.upsert_task_with_policy(
+            TaskActivityItem::new(103, "First", 0.2).with_dedup_key("sync.key"),
+            TaskDedupPolicy::ReplaceActive,
+        );
+        let _ = st.upsert_task_with_policy(
+            TaskActivityItem::new(104, "Second", 0.1).with_dedup_key("sync.key"),
+            TaskDedupPolicy::ReplaceActive,
+        );
+        assert_eq!(st.history().last().map(|t| t.id), Some(103));
+        assert_eq!(st.history().len(), 4);
+
+        // 清空历史与上限设为 0。
+        assert_eq!(st.clear_history(), 4);
+        assert!(st.history().is_empty());
+
+        st.set_history_limit(0);
+        st.upsert_task(TaskActivityItem::new(200, "Disabled Archive", 1.0));
+        assert!(st.dismiss_task(200));
+        assert!(st.history().is_empty());
+    }
+
+    #[test]
+    fn task_hud_filter_matches_active_and_history_items() {
+        let mut st = TaskHudState::new();
+        st.upsert_task(
+            TaskActivityItem::new(1, "Queued", 0.0).with_status(TaskStatus::Queued, None),
+        );
+        st.upsert_task(TaskActivityItem::new(2, "Running", 0.5));
+        st.upsert_task(
+            TaskActivityItem::new(3, "Failed", 0.3)
+                .with_retryable(true)
+                .with_status(TaskStatus::Failed, Some("IO error".to_owned())),
+        );
+        st.upsert_task(
+            TaskActivityItem::new(4, "Warning", 0.9)
+                .with_status(TaskStatus::Warning, Some("Skipped 1".to_owned())),
+        );
+
+        assert_eq!(st.filtered_tasks(TaskFilter::All).len(), 4);
+        let active_ids: Vec<TaskId> = st
+            .filtered_tasks(TaskFilter::Active)
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(active_ids, vec![1, 2]);
+        assert_eq!(st.filtered_tasks(TaskFilter::Failed).len(), 1);
+        assert_eq!(st.filtered_tasks(TaskFilter::Warning).len(), 1);
+        assert!(st.filtered_tasks(TaskFilter::Completed).is_empty());
+        assert!(st.filtered_tasks(TaskFilter::Cancelled).is_empty());
+
+        // 归档部分任务后验证 filtered_history。
+        assert!(st.dismiss_task(3));
+        assert!(st.dismiss_task(4));
+        st.upsert_task(
+            TaskActivityItem::new(5, "Done", 1.0).with_status(TaskStatus::Completed, None),
+        );
+        assert!(st.dismiss_task(5));
+
+        assert_eq!(st.filtered_history(TaskFilter::All).len(), 3);
+        assert_eq!(st.filtered_history(TaskFilter::Failed)[0].id, 3);
+        assert_eq!(st.filtered_history(TaskFilter::Warning)[0].id, 4);
+        assert_eq!(st.filtered_history(TaskFilter::Completed)[0].id, 5);
+        assert!(st.filtered_history(TaskFilter::Active).is_empty());
+    }
+
+    #[test]
+    fn task_activity_item_retryable_detail_and_badge_slots() {
+        let item = TaskActivityItem::new(42, "Background Sync", 0.4)
+            .with_retryable(true)
+            .with_detail("Retrying chunk 3 of 8")
+            .with_badge("IO");
+        assert!(item.retryable);
+        assert_eq!(item.detail.as_deref(), Some("Retrying chunk 3 of 8"));
+        assert_eq!(item.badge.as_deref(), Some("IO"));
+
+        let empty_slots = TaskActivityItem::new(43, "Plain", 0.2)
+            .with_detail("   ")
+            .with_badge("");
+        assert!(!empty_slots.retryable);
+        assert!(empty_slots.detail.is_none());
+        assert!(empty_slots.badge.is_none());
+    }
+
+    #[test]
+    fn task_action_cancel_retry_dismiss_and_clear_history() {
+        let mut st = TaskHudState::new();
+        st.upsert_task(TaskActivityItem::new(1, "Cancellable", 0.3));
+        st.upsert_task(
+            TaskActivityItem::new(2, "Failed Retryable", 0.6)
+                .with_retryable(true)
+                .with_status(TaskStatus::Failed, Some("Timeout".to_owned())),
+        );
+
+        // Cancel 活跃任务：状态转为 Cancelled 并写入待处理取消队列。
+        assert_eq!(
+            st.apply_action(TaskAction::Cancel(1)),
+            TaskHudDirtyHint::LayoutAndPaint
+        );
+        assert_eq!(st.tasks[0].status, TaskStatus::Cancelled);
+        assert_eq!(st.take_cancel_requests(), vec![1]);
+        // 再次 Cancel 已取消任务返回 None。
+        assert_eq!(
+            st.apply_action(TaskAction::Cancel(1)),
+            TaskHudDirtyHint::None
+        );
+
+        // Retry 由宿主决定执行策略，状态机保持幂等。
+        assert_eq!(
+            st.apply_action(TaskAction::Retry(2)),
+            TaskHudDirtyHint::None
+        );
+        assert_eq!(st.tasks[1].status, TaskStatus::Failed);
+
+        // Dismiss 移除并归档任务。
+        assert_eq!(
+            st.apply_action(TaskAction::Dismiss(2)),
+            TaskHudDirtyHint::LayoutAndPaint
+        );
+        assert_eq!(st.history().len(), 1);
+        assert_eq!(st.history()[0].id, 2);
+        assert_eq!(
+            st.apply_action(TaskAction::Dismiss(2)),
+            TaskHudDirtyHint::None
+        );
+
+        // ClearHistory 清空归档并返回脏标记，二次清空返回 None。
+        assert_eq!(
+            st.apply_action(TaskAction::ClearHistory),
+            TaskHudDirtyHint::LayoutAndPaint
+        );
+        assert!(st.history().is_empty());
+        assert_eq!(
+            st.apply_action(TaskAction::ClearHistory),
+            TaskHudDirtyHint::None
+        );
+    }
+
+    #[test]
+    fn task_status_localized_labels_cover_all_seven_locales() {
+        use crate::i18n::Locale;
+        assert_eq!(Locale::ALL.len(), 7);
+        for locale in Locale::ALL {
+            let builtin = crate::BuiltinWidgetLabels::for_locale(locale);
+            for status in TaskStatus::ALL {
+                let text = status.localized_label(locale);
+                assert!(!text.is_empty(), "empty label for {status:?} in {locale:?}");
+                let expected = match status {
+                    TaskStatus::Queued => builtin.task_status_queued,
+                    TaskStatus::Running => builtin.task_status_running,
+                    TaskStatus::Warning => builtin.task_status_warning,
+                    TaskStatus::Completed => builtin.task_status_completed,
+                    TaskStatus::Failed => builtin.task_status_failed,
+                    TaskStatus::Cancelled => builtin.task_status_cancelled,
+                };
+                assert_eq!(text, expected);
+            }
+        }
+        // 兼容入口 label() 严格等同 EnUs 词典值。
+        for status in TaskStatus::ALL {
+            assert_eq!(status.label(), status.localized_label(Locale::EnUs));
+        }
+        assert_eq!(
+            TaskStatus::Running.localized_label(Locale::ZhCn),
+            crate::BuiltinWidgetLabels::for_locale(Locale::ZhCn).task_status_running
         );
     }
 }
