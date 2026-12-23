@@ -299,6 +299,10 @@ pub struct HistoryPanelViewState {
     pub virtual_config: VirtualScrollConfig,
     /// 悬浮形态钳制参数。
     pub floating_config: FloatingPlacementConfig,
+    /// 可选搜索过滤词（大小写不敏感匹配 label / detail / scope_tag，BG-HP-07）。
+    pub search_query: String,
+    /// 当前键盘高亮/选中节点标识（BG-HP-07）。
+    pub selected_node_id: Option<HistoryNodeId>,
 }
 
 impl Default for HistoryPanelViewState {
@@ -312,6 +316,8 @@ impl Default for HistoryPanelViewState {
             last_dataset_epoch: None,
             virtual_config: VirtualScrollConfig::default(),
             floating_config: FloatingPlacementConfig::default(),
+            search_query: String::new(),
+            selected_node_id: None,
         }
     }
 }
@@ -443,5 +449,73 @@ impl HistoryPanelViewState {
     #[must_use]
     pub const fn scroll_persistence(&self) -> &ScrollPersistence {
         &self.scroll_persistence
+    }
+
+    /// 判断快照内全部可折叠分组是否均已展开（BG-HP-02/06）。
+    #[must_use]
+    pub fn are_all_groups_expanded(&self, snapshot: &HistoryTreeSnapshot) -> bool {
+        let groups = snapshot.collect_group_ids();
+        !groups.is_empty() && groups.iter().all(|id| self.expanded_ids.contains(id))
+    }
+
+    /// 判断当前是否没有任何分组处于展开状态（BG-HP-02/06）。
+    #[must_use]
+    pub fn are_all_groups_collapsed(&self, snapshot: &HistoryTreeSnapshot) -> bool {
+        let groups = snapshot.collect_group_ids();
+        groups.is_empty() || groups.iter().all(|id| !self.expanded_ids.contains(id))
+    }
+
+    /// 按当前 `search_query` 过滤展平后的可见行（Unicode 大小写不敏感，BG-HP-07）。
+    #[must_use]
+    pub fn filter_rows(
+        &self,
+        rows: Vec<super::model::HistoryFlatRow>,
+    ) -> Vec<super::model::HistoryFlatRow> {
+        let needle = self.search_query.trim().to_lowercase();
+        if needle.is_empty() {
+            return rows;
+        }
+        rows.into_iter()
+            .filter(|row| {
+                row.label.to_lowercase().contains(&needle)
+                    || row
+                        .detail
+                        .as_deref()
+                        .is_some_and(|d| d.to_lowercase().contains(&needle))
+                    || row
+                        .scope_tag
+                        .as_deref()
+                        .is_some_and(|t| t.to_lowercase().contains(&needle))
+            })
+            .collect()
+    }
+
+    /// 切换嵌入/悬浮形态，返回切换后的新形态（BG-HP-04）。
+    pub fn toggle_mode(&mut self) -> HistoryPanelMode {
+        self.mode = match self.mode {
+            HistoryPanelMode::Embedded => HistoryPanelMode::Floating,
+            HistoryPanelMode::Floating => HistoryPanelMode::Embedded,
+        };
+        self.mode
+    }
+
+    /// 定位至当前激活节点并同步 `scroll_offset_y` 与 `selected_node_id`（BG-HP-07）。
+    pub fn locate_current(
+        &mut self,
+        snapshot: &HistoryTreeSnapshot,
+        rows: &[super::model::HistoryFlatRow],
+    ) -> Option<HistoryNodeId> {
+        let active_id = snapshot.active_id.as_ref()?;
+        let row_idx = rows.iter().position(|r| &r.node_id == active_id)?;
+        let row_h = if self.virtual_config.row_height.is_finite()
+            && self.virtual_config.row_height > 0.0
+        {
+            self.virtual_config.row_height
+        } else {
+            DEFAULT_HISTORY_ROW_HEIGHT
+        };
+        self.scroll_offset_y = (row_idx as f32) * row_h;
+        self.selected_node_id = Some(active_id.clone());
+        Some(active_id.clone())
     }
 }
