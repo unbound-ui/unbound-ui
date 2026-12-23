@@ -1,0 +1,314 @@
+//! `history_panel` 单元测试：覆盖投影展平、折叠展开、拓扑栈适配、虚拟窗口、悬浮钳制与事件编解码。
+
+use std::collections::BTreeSet;
+
+use unbound_i18n::Locale;
+use unbound_widgets::{PersistKey, ScrollPersistence};
+use unbound_workspace::{
+    LayoutNode, NodeId as WorkspaceNodeId, TabGroupNode, TopologyChangeKind, TopologySnapshot,
+    TopologyUndoStack,
+};
+
+use crate::i18n::SurfaceStrings;
+
+use super::*;
+
+fn sample_topology_snapshot(id: u64, kind: TopologyChangeKind) -> TopologySnapshot {
+    let root = LayoutNode::TabGroup(TabGroupNode::new(WorkspaceNodeId::new(id), Vec::new()));
+    TopologySnapshot {
+        root,
+        focused_group_id: WorkspaceNodeId::new(id),
+        kind,
+    }
+}
+
+fn sample_tree_snapshot() -> HistoryTreeSnapshot {
+    let child_a = HistoryNodeProjection::new("group-1/a", "Child A").with_scope_tag("#2");
+    let child_b = HistoryNodeProjection::new("group-1/b", "Child B")
+        .with_branch(true)
+        .with_badge(HistoryBadge::primary("Current"));
+    let group = HistoryNodeProjection::new("group-1", "Group 1")
+        .with_children(vec![child_a, child_b])
+        .with_detail("2 steps");
+    let leaf = HistoryNodeProjection::new("leaf-1", "Leaf 1").with_active(true);
+
+    HistoryTreeSnapshot::new(vec![group, leaf])
+        .with_domain_id("test.domain")
+        .with_active_id(Some(HistoryNodeId::new("leaf-1")))
+        .with_counts(3, 1)
+        .with_dataset_epoch(7)
+}
+
+#[test]
+fn flatten_visible_respects_group_expansion_state() {
+    let snapshot = sample_tree_snapshot();
+    assert_eq!(snapshot.total_count(), 4);
+    assert!(snapshot.can_undo());
+    assert!(snapshot.can_redo());
+
+    let mut expanded = BTreeSet::new();
+    let collapsed_rows = snapshot.flatten_visible(&expanded);
+    assert_eq!(collapsed_rows.len(), 2);
+    assert_eq!(collapsed_rows[0].node_id.as_str(), "group-1");
+    assert!(collapsed_rows[0].is_group);
+    assert!(!collapsed_rows[0].is_expanded);
+    assert_eq!(collapsed_rows[0].child_count, 2);
+    assert_eq!(collapsed_rows[0].depth, 0);
+    assert_eq!(collapsed_rows[1].node_id.as_str(), "leaf-1");
+
+    expanded.insert(HistoryNodeId::new("group-1"));
+    let expanded_rows = snapshot.flatten_visible(&expanded);
+    assert_eq!(expanded_rows.len(), 4);
+    assert!(expanded_rows[0].is_expanded);
+    assert_eq!(expanded_rows[1].node_id.as_str(), "group-1/a");
+    assert_eq!(expanded_rows[1].depth, 1);
+    assert_eq!(expanded_rows[1].scope_tag.as_deref(), Some("#2"));
+    assert_eq!(expanded_rows[2].node_id.as_str(), "group-1/b");
+    assert!(expanded_rows[2].is_branch);
+    assert_eq!(
+        expanded_rows[2].badge.as_ref().map(|b| b.label.as_str()),
+        Some("Current")
+    );
+    assert_eq!(expanded_rows[3].node_id.as_str(), "leaf-1");
+    assert!(expanded_rows[3].is_active);
+}
+
+#[test]
+fn topology_undo_adapter_maps_undo_and_redo_slices_readonly() {
+    let mut stack = TopologyUndoStack::default();
+    stack.push(sample_topology_snapshot(1, TopologyChangeKind::Split));
+    stack.push(sample_topology_snapshot(
+        2,
+        TopologyChangeKind::DockWithinWindow,
+    ));
+    stack.push(sample_topology_snapshot(
+        3,
+        TopologyChangeKind::ResizeCommit,
+    ));
+
+    let current_root =
+        LayoutNode::TabGroup(TabGroupNode::new(WorkspaceNodeId::new(99), Vec::new()));
+    let _ = stack.undo(current_root.clone(), WorkspaceNodeId::new(99));
+    let _ = stack.undo(current_root, WorkspaceNodeId::new(88));
+
+    let snapshot = topology_undo_to_history_snapshot(
+        &stack,
+        Locale::ZhCn,
+        TOPOLOGY_HISTORY_DOMAIN_ID,
+        42,
+    );
+    let strings = SurfaceStrings::for_locale(Locale::ZhCn);
+
+    assert_eq!(snapshot.domain_id.as_deref(), Some(TOPOLOGY_HISTORY_DOMAIN_ID));
+    assert_eq!(snapshot.undo_count, 1);
+    assert_eq!(snapshot.redo_count, 2);
+    assert_eq!(snapshot.dataset_epoch, 42);
+    assert_eq!(snapshot.roots.len(), 3);
+
+    assert_eq!(snapshot.roots[0].id.as_str(), "undo:0");
+    assert_eq!(snapshot.roots[0].label, strings.history_panel_kind_split);
+    assert_eq!(snapshot.roots[0].scope_tag.as_deref(), Some("#1"));
+    assert!(snapshot.roots[0].is_active);
+    assert!(!snapshot.roots[0].is_redo);
+    assert_eq!(
+        snapshot.active_id.as_ref().map(HistoryNodeId::as_str),
+        Some("undo:0")
+    );
+
+    // redo_entries 在栈内按压入顺序存储，适配器逆序展示以保持最近重做紧随当前节点。
+    assert_eq!(snapshot.roots[1].id.as_str(), "redo:0");
+    assert_eq!(snapshot.roots[1].scope_tag.as_deref(), Some("#88"));
+    assert!(snapshot.roots[1].is_redo);
+    assert_eq!(snapshot.roots[2].id.as_str(), "redo:1");
+    assert_eq!(snapshot.roots[2].scope_tag.as_deref(), Some("#99"));
+    assert!(snapshot.roots[2].is_redo);
+}
+
+#[test]
+fn virtual_window_computes_overscan_spacers_and_dataset_epoch_guard() {
+    let config = VirtualScrollConfig {
+        row_height: 30.0,
+        overscan_rows: 2,
+    };
+
+    // 首次渲染（无历史代际）：禁止 Ghost 动画。
+    let initial = compute_virtual_window(100, 300.0, 150.0, &config, 1, None);
+    assert_eq!(initial.start_index, 8);
+    assert_eq!(initial.end_index, 17);
+    assert_eq!(initial.rendered_len(), 9);
+    assert_eq!(initial.top_spacer_px, 240.0);
+    assert_eq!(initial.bottom_spacer_px, 83.0 * 30.0);
+    assert!(!initial.animate_transitions);
+
+    // 相同代际：允许平滑过渡。
+    let steady = compute_virtual_window(100, 300.0, 150.0, &config, 1, Some(1));
+    assert!(steady.animate_transitions);
+
+    // 代际变化：强制抑制 Ghost 动画。
+    let reset = compute_virtual_window(100, 0.0, 150.0, &config, 2, Some(1));
+    assert_eq!(reset.start_index, 0);
+    assert_eq!(reset.end_index, 7);
+    assert!(!reset.animate_transitions);
+
+    // 空数据集边界。
+    let empty = compute_virtual_window(0, 120.0, 150.0, &config, 3, Some(3));
+    assert!(empty.is_empty());
+    assert_eq!(empty.top_spacer_px, 0.0);
+    assert_eq!(empty.bottom_spacer_px, 0.0);
+}
+
+#[test]
+fn clamp_floating_offset_respects_safe_insets_and_small_viewports() {
+    let config = FloatingPlacementConfig {
+        panel_width: 300.0,
+        panel_height: 400.0,
+        safe_insets: SafeInsets {
+            top: 32.0,
+            right: 16.0,
+            bottom: 24.0,
+            left: 8.0,
+        },
+        margin: 10.0,
+    };
+    let viewport = ViewportSize::new(1280.0, 720.0);
+
+    let clamped_low = clamp_floating_offset(FloatingOffset::new(-50.0, -20.0), viewport, &config);
+    assert_eq!(clamped_low, FloatingOffset::new(18.0, 42.0));
+
+    let clamped_high = clamp_floating_offset(FloatingOffset::new(2000.0, 2000.0), viewport, &config);
+    assert_eq!(clamped_high, FloatingOffset::new(954.0, 286.0));
+
+    let clamped_nan = clamp_floating_offset(FloatingOffset::new(f32::NAN, f32::INFINITY), viewport, &config);
+    assert_eq!(clamped_nan, FloatingOffset::new(18.0, 42.0));
+
+    // 小视口不 panic，回退至左/上安全起点。
+    let tiny = clamp_floating_offset(
+        FloatingOffset::new(500.0, 500.0),
+        ViewportSize::new(200.0, 200.0),
+        &config,
+    );
+    assert_eq!(tiny, FloatingOffset::new(18.0, 42.0));
+}
+
+#[test]
+fn action_decoder_and_reducer_handle_all_history_events() {
+    let snapshot = sample_tree_snapshot();
+    let mut state = HistoryPanelViewState::floating()
+        .with_scroll_persistence(ScrollPersistence::Persist(PersistKey::new("history.test")));
+    assert_eq!(state.mode, HistoryPanelMode::Floating);
+    assert_eq!(
+        state.scroll_persistence(),
+        &ScrollPersistence::Persist(PersistKey::new("history.test"))
+    );
+
+    let rows = snapshot.flatten_visible(&state.expanded_ids);
+    assert_eq!(
+        HistoryPanelActionDecoder::decode(HISTORY_UNDO_KEY, &rows),
+        Some(HistoryPanelEvent::Undo)
+    );
+    assert_eq!(
+        HistoryPanelActionDecoder::decode(HISTORY_REDO_KEY, &rows),
+        Some(HistoryPanelEvent::Redo)
+    );
+    assert_eq!(
+        HistoryPanelActionDecoder::decode(HISTORY_CLEAR_KEY, &rows),
+        Some(HistoryPanelEvent::Clear)
+    );
+    assert_eq!(
+        HistoryPanelActionDecoder::decode(HISTORY_EXPAND_ALL_KEY, &rows),
+        Some(HistoryPanelEvent::ExpandAll)
+    );
+    assert_eq!(
+        HistoryPanelActionDecoder::decode(HISTORY_COLLAPSE_ALL_KEY, &rows),
+        Some(HistoryPanelEvent::CollapseAll)
+    );
+    assert_eq!(
+        HistoryPanelActionDecoder::decode(HISTORY_CLOSE_KEY, &rows),
+        Some(HistoryPanelEvent::Close)
+    );
+    assert_eq!(
+        HistoryPanelActionDecoder::decode(HistoryPanelActionDecoder::jump_to_key(1), &rows),
+        Some(HistoryPanelEvent::JumpTo(HistoryNodeId::new("leaf-1")))
+    );
+    assert_eq!(
+        HistoryPanelActionDecoder::decode(HistoryPanelActionDecoder::toggle_group_key(0), &rows),
+        Some(HistoryPanelEvent::ToggleGroup(HistoryNodeId::new("group-1")))
+    );
+    // 非分组行与越界索引必须安全返回 None。
+    assert_eq!(
+        HistoryPanelActionDecoder::decode(HistoryPanelActionDecoder::toggle_group_key(1), &rows),
+        None
+    );
+    assert_eq!(
+        HistoryPanelActionDecoder::decode(HistoryPanelActionDecoder::jump_to_key(99), &rows),
+        None
+    );
+    assert_eq!(HistoryPanelActionDecoder::decode(0x1234_5678, &rows), None);
+
+    let viewport = ViewportSize::new(1024.0, 768.0);
+    assert!(apply_history_panel_event(
+        &mut state,
+        &snapshot,
+        &HistoryPanelEvent::ExpandAll,
+        viewport
+    ));
+    assert!(state.is_expanded(&HistoryNodeId::new("group-1")));
+    assert!(!apply_history_panel_event(
+        &mut state,
+        &snapshot,
+        &HistoryPanelEvent::ExpandAll,
+        viewport
+    ));
+    assert!(apply_history_panel_event(
+        &mut state,
+        &snapshot,
+        &HistoryPanelEvent::CollapseAll,
+        viewport
+    ));
+    assert!(state.expanded_ids.is_empty());
+    assert!(apply_history_panel_event(
+        &mut state,
+        &snapshot,
+        &HistoryPanelEvent::SetFloatingOffset(FloatingOffset::new(-10.0, 20.0)),
+        viewport
+    ));
+    assert!(state.floating_offset.x >= state.floating_config.margin);
+    assert!(!apply_history_panel_event(
+        &mut state,
+        &snapshot,
+        &HistoryPanelEvent::Undo,
+        viewport
+    ));
+    assert!(state.sync_dataset_epoch(snapshot.dataset_epoch));
+    assert!(!state.sync_dataset_epoch(snapshot.dataset_epoch));
+}
+
+#[test]
+fn history_panel_i18n_covers_all_seven_locales() {
+    for locale in Locale::ALL {
+        let s = SurfaceStrings::for_locale(locale);
+        for text in [
+            s.history_panel_title,
+            s.history_panel_action_undo,
+            s.history_panel_action_redo,
+            s.history_panel_action_jump,
+            s.history_panel_action_clear,
+            s.history_panel_action_expand_all,
+            s.history_panel_action_collapse_all,
+            s.history_panel_action_close,
+            s.history_panel_mode_embedded,
+            s.history_panel_mode_floating,
+            s.history_panel_empty,
+            s.history_panel_badge_active,
+            s.history_panel_badge_redo,
+            s.history_panel_badge_branch,
+            s.history_panel_kind_split,
+            s.history_panel_kind_merge,
+            s.history_panel_kind_dock,
+            s.history_panel_kind_resize,
+            s.history_panel_landmark_label,
+        ] {
+            assert!(!text.trim().is_empty(), "empty locale string for {locale:?}");
+        }
+    }
+}
