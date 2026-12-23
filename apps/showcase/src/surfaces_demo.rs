@@ -9,9 +9,8 @@
 //! - `CommandPaletteHost` overlay with focus restoration;
 //! - `SettingsController::open_shortcuts_page` direct navigation helper.
 
-use unbound_app::ViewBuilder;
 use unbound_app::performance::TelemetryConsumers;
-use unbound_i18n::Locale;
+use unbound_app::{Locale, ViewBuilder};
 use unbound_ui::settings::SettingsController;
 use unbound_ui::surfaces::command_palette::{CommandPaletteHost, render_command_palette_overlay};
 use unbound_ui::surfaces::history_panel::{
