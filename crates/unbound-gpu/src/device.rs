@@ -3358,7 +3358,6 @@ impl Gpu {
         let frames = &self.frames;
         let timeline_semaphore = self.timeline.semaphore;
         let command_pool = self.command_pool;
-        let suballocator = &self.suballocator;
         let debug = &mut self.debug;
         let instance = &self.instance;
 
@@ -3413,17 +3412,6 @@ impl Gpu {
                     }
                     device.destroy_semaphore(timeline_semaphore, None);
                     device.destroy_command_pool(command_pool, None);
-                    // 兜底释放仍残留于子分配器中的底层块，防止异常路径整块显存泄漏直至设备销毁。
-                    let mut backend = VkMemoryBackend { device };
-                    let (leaked_blocks, leaked_bytes) = suballocator
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .drain_leaked(&mut backend);
-                    if leaked_blocks > 0 {
-                        eprintln!(
-                            "[unbound-gpu:warn] Gpu::destroy drained {leaked_blocks} leaked suballocator block(s) ({leaked_bytes} bytes)"
-                        );
-                    }
                     device.destroy_device(None);
                     if let Some((utils, messenger)) = debug.take() {
                         utils.destroy_debug_utils_messenger(messenger, None);

@@ -1019,6 +1019,7 @@ impl BackdropBlurPipeline {
     /// 在无重绘帧的事件驱动空闲期或下次唤醒检查时，按墙钟时长触发闲置模糊池与中转附件的延迟回收。
     ///
     /// 返回是否实际将至少一类资源转入延迟销毁队列。
+    #[cfg(test)]
     pub(crate) fn reclaim_idle_if_expired(
         &mut self,
         frame_index: u64,

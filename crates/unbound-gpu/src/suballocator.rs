@@ -693,6 +693,7 @@ impl<H: Copy> SubAllocator<H> {
     /// 兜底释放仍残留于子分配器中的所有底层块，返回 `(leaked_blocks, leaked_bytes)`。
     ///
     /// 仅用于 `Gpu::destroy` / `Drop` 等收尾路径，防止异常泄漏导致整块设备内存未归还驱动。
+    #[cfg(test)]
     pub fn drain_leaked<B: MemoryBackend<Handle = H>>(&mut self, backend: &mut B) -> (usize, u64) {
         self.buffer_allocs.clear();
         let mut leaked_blocks = 0usize;

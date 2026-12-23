@@ -558,10 +558,12 @@ mod tests {
     #[test]
     fn devtools_text_engine_budget_capped_at_512_kib() {
         const MAX_BUDGET_BYTES: usize = 512 * 1024;
-        assert!(
-            DEVTOOLS_TEXT_CACHE_BUDGET_BYTES <= MAX_BUDGET_BYTES,
-            "DEVTOOLS_TEXT_CACHE_BUDGET_BYTES must be <= 512 KiB"
-        );
+        const {
+            assert!(
+                DEVTOOLS_TEXT_CACHE_BUDGET_BYTES <= MAX_BUDGET_BYTES,
+                "DEVTOOLS_TEXT_CACHE_BUDGET_BYTES must be <= 512 KiB"
+            );
+        };
         let engine = create_devtools_text_engine();
         assert_eq!(engine.cache_budget_bytes(), DEVTOOLS_TEXT_CACHE_BUDGET_BYTES);
         assert!(engine.cache_budget_bytes() <= MAX_BUDGET_BYTES);
