@@ -5743,14 +5743,20 @@ impl<'a> ViewBuilder<'a> {
                             let row_hovered = panel_ui.ctx.is_hovered(eff_header_row);
                             let row_pressed =
                                 snap.is_drag_source || panel_ui.ctx.is_pressed(eff_header_main);
-                            let row_focus_visible = panel_ui.ctx.window_focused
-                                && panel_ui.ctx.focus_visible
+                            let focus_visual_visible = panel_ui.ctx.window_focused
+                                && match panel_ui.focus.visual_policy() {
+                                    unbound_input::FocusVisualPolicy::Auto => {
+                                        panel_ui.ctx.focus_visible
+                                    }
+                                    unbound_input::FocusVisualPolicy::Always => true,
+                                    unbound_input::FocusVisualPolicy::Never => false,
+                                };
+                            let row_focus_visible = focus_visual_visible
                                 && (panel_ui.ctx.focused == Some(eff_header_main)
                                     || panel_ui.ctx.focused == Some(eff_header_trailing)
-                                    || panel_ui.focus.is_focus_within(
-                                        panel_ui.collector.focus_tree(),
-                                        header_row_scope_id,
-                                    ));
+                                    || panel_ui
+                                        .focus
+                                        .is_focus_within_cached(header_row_scope_id));
                             let row_active = row_hovered
                                 || row_pressed
                                 || snap.is_drag_source

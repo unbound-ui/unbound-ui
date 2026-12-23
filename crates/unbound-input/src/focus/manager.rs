@@ -241,6 +241,15 @@ impl FocusManager {
         tree.is_focus_within(self.focused, scope)
     }
 
+    /// 判断当前焦点（基于最近一次已提交的焦点祖先链）是否落在 `scope` 作用域内。
+    ///
+    /// 适用于 `begin_frame` 已清空当帧 `FocusTree`、新帧尚未完成布局的 `view()` 阶段。
+    #[must_use]
+    pub fn is_focus_within_cached(&self, scope: ScopeId) -> bool {
+        self.focused.is_some()
+            && (self.focused == Some(scope.as_focus_id()) || self.focused_scopes.contains(&scope))
+    }
+
     /// 返回当前虚拟活动后代 `(host_container, active_descendant)`。
     #[must_use]
     pub const fn active_descendant(&self) -> Option<(FocusId, FocusId)> {
