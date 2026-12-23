@@ -449,28 +449,25 @@ impl ShapedText {
         let line_h = self.line_height.max(14.0);
         let start = u32::try_from(range.start).unwrap_or(u32::MAX);
         let end = u32::try_from(range.end).unwrap_or(u32::MAX);
-        let mut lines: Vec<(f32, f32, f32)> = Vec::new();
+        let mut rects: Vec<Rect> = Vec::new();
         for g in &self.glyphs {
             if g.cluster >= start && g.cluster < end {
                 let gx0 = g.x;
                 let gx1 = g.x + g.w;
-                if let Some(last) = lines.last_mut() {
-                    if (last.0 - g.y).abs() < line_h * 0.45 {
-                        last.1 = last.1.min(gx0);
-                        last.2 = last.2.max(gx1);
+                if let Some(last) = rects.last_mut() {
+                    if (last.origin.y - g.y).abs() < line_h * 0.45 {
+                        let new_x0 = last.origin.x.min(gx0);
+                        let new_x1 = (last.origin.x + last.size.x).max(gx1);
+                        last.origin.x = new_x0;
+                        last.size.x = (new_x1 - new_x0).max(0.0);
                         continue;
                     }
                 }
-                lines.push((g.y, gx0, gx1));
+                rects.push(Rect::new(gx0, g.y, (gx1 - gx0).max(0.0), line_h));
             }
         }
-        lines
-            .into_iter()
-            .filter_map(|(y, x0, x1)| {
-                let w = (x1 - x0).max(0.0);
-                (w > 0.0).then(|| Rect::new(x0, y, w, line_h))
-            })
-            .collect()
+        rects.retain(|r| r.size.x > 0.0);
+        rects
     }
 }
 
@@ -1875,22 +1872,23 @@ impl TextEngine {
         // 先构建 `Attrs`：它只借用 `style` 而非 `self`，因此下方对缓冲区的可变借用无歧义。
         //
         let attrs = self.attrs(style);
-        // 东亚文字单独绑定系统 CJK 字体。调用方显式指定字体族时不做接管——
-        // 那是刻意的排版选择，框架不应覆盖。
-        let east_asian = if style.family.is_some() {
-            None
-        } else {
-            let auto = || east_asian_family(text, |family| self.font_family_available(family));
-            match self.cjk_family_override {
-                // 显式指定的字体族在系统上缺失时仍要退回自动判定，
-                // 否则整段东亚文字会失去 CJK 绑定、落回塑形器的任意回退。
-                Some(family) => self
-                    .font_family_available(family)
-                    .then_some(family)
-                    .or_else(auto),
-                None => auto(),
-            }
-        };
+        // 东亚文字单独绑定系统 CJK 字体。调用方显式指定字体族，或纯非东亚文本
+        // （含全部 ASCII 标签）时直接走 `set_text` 零分配快路径，跳过切段与富文本组装。
+        let east_asian =
+            if style.family.is_some() || text.is_ascii() || !text.chars().any(is_east_asian_char) {
+                None
+            } else {
+                let auto = || east_asian_family(text, |family| self.font_family_available(family));
+                match self.cjk_family_override {
+                    // 显式指定的字体族在系统上缺失时仍要退回自动判定，
+                    // 否则整段东亚文字会失去 CJK 绑定、落回塑形器的任意回退。
+                    Some(family) => self
+                        .font_family_available(family)
+                        .then_some(family)
+                        .or_else(auto),
+                    None => auto(),
+                }
+            };
         let buffer = self.buffer.as_mut().expect("buffer just created");
         // 复用缓冲区可能由折行路径设置过宽度限制，此处显式复位为无宽度限制的默认状态。
         buffer.set_wrap(cosmic_text::Wrap::Word);
@@ -1917,12 +1915,27 @@ impl TextEngine {
         buffer.shape_until_scroll(&mut self.font_system, false);
     }
 
+    #[inline]
+    fn style_hash(style: &TextStyle) -> u64 {
+        let mut h = 0u64;
+        style.hash_into(&mut h);
+        h
+    }
+
     /// 对 `text` 进行塑形（带缓存）。
     pub fn shape(&mut self, text: &str, style: &TextStyle) -> Arc<ShapedText> {
         let _ = self.sync_shared_fonts();
-        let mut style_hash = 0u64;
-        style.hash_into(&mut style_hash);
-        let key = (Self::hash_text(text), style_hash);
+        let key = (Self::hash_text(text), Self::style_hash(style));
+        self.shape_with_key(text, style, key)
+    }
+
+    /// 复用已计算好的 `(text_hash, style_hash)` 键执行带缓存塑形，避免调用方二次哈希与同步。
+    fn shape_with_key(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        key: (u64, u64),
+    ) -> Arc<ShapedText> {
         if let Some(cached) = self.cache.get_shaped(TextCacheKey::Shape(key)) {
             self.stats.shape_hits += 1;
             return cached;
@@ -1955,13 +1968,11 @@ impl TextEngine {
     /// 不一致），调用方应回退到 [`Self::shape`] 的原生结果。
     pub fn shape_laid_out(&mut self, text: &str, style: &TextStyle) -> Option<Arc<ShapedText>> {
         let _ = self.sync_shared_fonts();
-        let mut style_hash = 0u64;
-        style.hash_into(&mut style_hash);
-        let key = (Self::hash_text(text), style_hash);
+        let key = (Self::hash_text(text), Self::style_hash(style));
         if let Some(cached) = self.cache.get_shaped(TextCacheKey::Layout(key)) {
             return Some(cached);
         }
-        let shaped = self.shape(text, style);
+        let shaped = self.shape_with_key(text, style, key);
         #[cfg(all(windows, feature = "backend-directwrite"))]
         let corrected = if self.settings.letter_spacing != 0.0
             || style.letter_spacing != 0.0
@@ -2075,7 +2086,7 @@ impl TextEngine {
         default_line_height: f32,
     ) -> ShapedText {
         let mut faces: Vec<fontdb::ID> = Vec::new();
-        let mut glyphs = Vec::with_capacity(text.len());
+        let mut glyphs = Vec::new();
         let mut width: f32 = 0.0;
         let mut height: f32 = 0.0;
         let mut line_count = 0u32;
@@ -2083,10 +2094,17 @@ impl TextEngine {
         let mut line_height = default_line_height;
         let mut ascent = 0.0;
         let mut descent = 0.0;
-        let line_starts = source_line_starts(text);
+        // 仅当存在多段落（`run.line_i > 0`）时才扫描换行符并分配行首偏移表，
+        // 单行标签与单段折行全程零分配。
+        let mut line_starts: Option<Vec<usize>> = None;
 
         for run in buffer.layout_runs() {
-            let line_base = line_starts.get(run.line_i).copied().unwrap_or(0);
+            let line_base = if run.line_i == 0 {
+                0
+            } else {
+                let starts = line_starts.get_or_insert_with(|| source_line_starts(text));
+                starts.get(run.line_i).copied().unwrap_or(0)
+            };
             line_count += 1;
             line_height = run.line_height;
             if line_count == 1 {
@@ -2097,7 +2115,8 @@ impl TextEngine {
             width = width.max(run.line_w);
             height = height.max(run.line_y + (run.line_height - ascent).max(0.0));
 
-            let mut run_glyphs: Vec<PositionedGlyph> = Vec::with_capacity(run.glyphs.len());
+            let run_start = glyphs.len();
+            glyphs.reserve(run.glyphs.len());
             for g in run.glyphs {
                 let face_index = match faces.iter().position(|f| *f == g.font_id) {
                     Some(i) => i,
@@ -2106,7 +2125,7 @@ impl TextEngine {
                         faces.len() - 1
                     }
                 };
-                run_glyphs.push(PositionedGlyph {
+                glyphs.push(PositionedGlyph {
                     glyph_id: g.glyph_id,
                     face_index: u16::try_from(face_index).unwrap_or(0),
                     // HarfBuzz（通过 rustybuzz）将附加符号（mark）定位在文本段画笔流之外：
@@ -2125,16 +2144,15 @@ impl TextEngine {
             }
 
             if !bidi_enabled {
-                // 禁用双向文本重排时按源文本逻辑顺序（cluster 递增）排布，并自左向右累加坐标
-                run_glyphs.sort_by_key(|g| g.cluster);
+                // 禁用双向文本重排时就地按源文本逻辑顺序（cluster 递增）排布，并自左向右累加坐标
+                let run_slice = &mut glyphs[run_start..];
+                run_slice.sort_by_key(|g| g.cluster);
                 let mut cur_x = 0.0;
-                for g in &mut run_glyphs {
+                for g in run_slice {
                     g.x = cur_x;
                     cur_x += g.w;
                 }
             }
-
-            glyphs.extend(run_glyphs);
         }
 
         ShapedText {
@@ -2215,17 +2233,25 @@ impl TextEngine {
     /// 使平滑缩放面板时能够复用缓存结果。
     pub fn wrap(&mut self, text: &str, style: &TextStyle, max_width: f32) -> Arc<WrappedText> {
         let _ = self.sync_shared_fonts();
-        let mut style_hash = 0u64;
-        style.hash_into(&mut style_hash);
         let width_key = (max_width.max(0.0) * 4.0).round() as u32;
-        let key = (Self::hash_text(text), style_hash, width_key);
+        let key = (Self::hash_text(text), Self::style_hash(style), width_key);
+        self.wrap_with_key(text, style, key)
+    }
+
+    /// 复用已计算好的 `(text_hash, style_hash, width_key)` 键执行带缓存折行，避免重复哈希。
+    fn wrap_with_key(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        key: (u64, u64, u32),
+    ) -> Arc<WrappedText> {
         if let Some(cached) = self.cache.get_wrapped(TextCacheKey::Wrap(key)) {
             self.stats.wrap_hits += 1;
             return cached;
         }
         self.stats.wrap_misses += 1;
         let (wrapped, has_missing) =
-            self.wrap_uncached_with_missing(text, style, width_key as f32 * 0.25);
+            self.wrap_uncached_with_missing(text, style, key.2 as f32 * 0.25);
         if self.is_core_only()
             && (has_missing
                 || self.style_requests_unavailable_family(style)
@@ -2273,7 +2299,7 @@ impl TextEngine {
         let mut width: f32 = 0.0;
         let mut line_height = metrics.line_height;
         let mut has_missing = false;
-        let line_starts = source_line_starts(text);
+        let mut line_starts: Option<Vec<usize>> = None;
         for run in buffer.layout_runs() {
             if !has_missing && run.glyphs.iter().any(|g| g.glyph_id == 0) {
                 has_missing = true;
@@ -2281,7 +2307,12 @@ impl TextEngine {
             line_height = run.line_height;
             height = height.max(run.line_top + run.line_height);
             width = width.max(run.line_w);
-            let line_base = line_starts.get(run.line_i).copied().unwrap_or(0);
+            let line_base = if run.line_i == 0 {
+                0
+            } else {
+                let starts = line_starts.get_or_insert_with(|| source_line_starts(text));
+                starts.get(run.line_i).copied().unwrap_or(0)
+            };
             let (rel_start, rel_end) = match (run.glyphs.first(), run.glyphs.last()) {
                 (Some(first), Some(last)) => (first.start, last.end),
                 _ => (0, 0),
@@ -2317,35 +2348,39 @@ impl TextEngine {
         max_width: f32,
     ) -> Arc<ShapedText> {
         let _ = self.sync_shared_fonts();
-        let mut style_hash = 0u64;
-        style.hash_into(&mut style_hash);
+        let text_hash = Self::hash_text(text);
+        let style_hash = Self::style_hash(style);
         let width_key = (max_width.max(0.0) * 4.0).round() as u32;
-        let elide_key = (Self::hash_text(text), style_hash, width_key);
+        let elide_key = (text_hash, style_hash, width_key);
         if let Some(cached) = self.cache.get_shaped(TextCacheKey::Elide(elide_key)) {
             self.stats.shape_hits += 1;
             return cached;
         }
 
-        let shaped = self.shape(text, style);
+        let shaped = self.shape_with_key(text, style, (text_hash, style_hash));
         let result = if shaped.width <= max_width || shaped.glyphs.is_empty() {
             shaped
         } else {
-            let dots = self.measure("\u{2026}", style).x;
+            let dots_key = (Self::hash_text("\u{2026}"), style_hash);
+            let dots = self.shape_with_key("\u{2026}", style, dots_key).width;
             let (cut, _) =
                 self.elision_cut_with_shaped(text, style, max_width, dots, Some(&shaped));
             if cut == 0 {
-                self.shape("\u{2026}", style)
+                self.shape_with_key("\u{2026}", style, dots_key)
             } else if cut >= text.len() {
                 shaped
             } else {
                 // 使用无缓存塑形避免将临时截断文本写入主 `shape_cache`，
-                // 并在罕见字偶距导致总宽微超时逐字符回退确保不越界。
+                // 并在罕见字偶距导致总宽微超时复用同一暂存缓冲区逐字符回退。
                 let mut current_cut = cut;
+                let mut elided = String::with_capacity(current_cut + '\u{2026}'.len_utf8());
                 loop {
                     if current_cut == 0 {
-                        break self.shape("\u{2026}", style);
+                        break self.shape_with_key("\u{2026}", style, dots_key);
                     }
-                    let elided = format!("{}\u{2026}", text.get(..current_cut).unwrap_or(""));
+                    elided.clear();
+                    elided.push_str(text.get(..current_cut).unwrap_or(""));
+                    elided.push('\u{2026}');
                     let candidate = self.shape_uncached(&elided, style);
                     if candidate.width <= max_width {
                         break Arc::new(candidate);
@@ -2390,8 +2425,7 @@ impl TextEngine {
             return self.wrap(text, style, max_width);
         }
         let _ = self.sync_shared_fonts();
-        let mut style_hash = 0u64;
-        style.hash_into(&mut style_hash);
+        let style_hash = Self::style_hash(style);
         let width_key = (max_width.max(0.0) * 4.0).round() as u32;
         let clamped_style_hash =
             style_hash ^ (max_lines as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -2402,7 +2436,7 @@ impl TextEngine {
             return cached;
         }
 
-        let wrapped = self.wrap(text, style, max_width);
+        let wrapped = self.wrap_with_key(text, style, (text_hash, style_hash, width_key));
         if wrapped.lines.len() <= max_lines {
             if self.is_core_only()
                 && self
@@ -2482,14 +2516,17 @@ impl TextEngine {
         // 先构建 `Attrs` 文本段，再借用字体系统：文本段仅借用 spans，绝不借用 `self`。
         // 当单个 span 的字号或行高偏离 `base` 时显式写入 `Attrs::metrics`，确保富文本混排字号真实生效。
         let metrics = self.effective_metrics(base);
-        let mut runs: Vec<(&str, Attrs<'_>)> = Vec::new();
+        self.ensure_buffer(metrics);
+        let default = self.attrs(base);
+        let mut runs: Vec<(&str, Attrs<'_>)> =
+            Vec::with_capacity(spans.len().saturating_mul(2) + 1);
         let mut cursor = 0usize;
         for span in spans {
             let start = span.range.start.min(text.len());
             let end = span.range.end.min(text.len());
             if start > cursor {
                 if let Some(gap) = text.get(cursor..start) {
-                    runs.push((gap, self.attrs(base)));
+                    runs.push((gap, default.clone()));
                 }
             }
             if end > start {
@@ -2509,30 +2546,32 @@ impl TextEngine {
         }
         if cursor < text.len() {
             if let Some(gap) = text.get(cursor..) {
-                runs.push((gap, self.attrs(base)));
+                runs.push((gap, default.clone()));
             }
         }
         if runs.is_empty() {
-            runs.push((text, self.attrs(base)));
+            runs.push((text, default.clone()));
         }
-        let default = self.attrs(base);
-        let mut buffer = Buffer::new(&mut self.font_system, metrics);
         let wrap = match self.settings.line_break {
             LineBreakMode::Word => cosmic_text::Wrap::Word,
             LineBreakMode::Anywhere => cosmic_text::Wrap::Glyph,
             LineBreakMode::None => cosmic_text::Wrap::None,
         };
+        let width_limit = (self.settings.line_break != LineBreakMode::None)
+            .then(|| max_width.map(|width| width.max(1.0)))
+            .flatten();
+        let bidi_enabled = self.settings.bidi;
+        let buffer = self.buffer.as_mut().expect("buffer just created");
         buffer.set_wrap(wrap);
-        if self.settings.line_break != LineBreakMode::None {
-            buffer.set_size(max_width.map(|width| width.max(1.0)), None);
-        }
+        buffer.set_size(width_limit, None);
         buffer.set_rich_text(runs, &default, Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.font_system, false);
+        let buffer = self.buffer.as_ref().expect("prepared");
         let shaped = Arc::new(Self::extract(
-            &buffer,
+            buffer,
             text,
             base,
-            self.settings.bidi,
+            bidi_enabled,
             metrics.line_height,
         ));
         if self.is_core_only()
@@ -3587,5 +3626,36 @@ mod tests {
         let via_global = TextEngine::with_cache_budget(target_budget);
         assert_eq!(via_global.cache_budget_bytes(), target_budget);
         assert_eq!(via_global.stats().budget_bytes, target_budget);
+    }
+
+    #[test]
+    fn shape_rich_reuses_buffer_without_leaking_wrap_width() {
+        let mut e = engine();
+        let base = TextStyle::sized(14.0);
+        let bold = TextStyle {
+            weight: 700,
+            ..base.clone()
+        };
+        let text = "the quick brown fox jumps over the lazy dog";
+        let spans = [TextSpan::new(4..9, bold, Token::PRIMARY)];
+
+        let wrapped_rich = e.shape_rich(text, &base, &spans, Some(60.0));
+        assert!(wrapped_rich.line_count >= 2);
+
+        let plain_rich = e.shape_rich(text, &base, &spans, None);
+        assert_eq!(
+            plain_rich.line_count, 1,
+            "unwrapped shape_rich must not inherit previous wrap width"
+        );
+    }
+
+    #[test]
+    fn selection_rects_merges_line_glyphs_in_single_pass() {
+        let mut e = engine();
+        let shaped = e.shape("hello\nworld", &TextStyle::sized(16.0));
+        let rects = shaped.selection_rects(0.."hello\nworld".len());
+        assert_eq!(rects.len(), 2);
+        assert!(rects.iter().all(|r| r.size.x > 0.0 && r.size.y > 0.0));
+        assert!(rects[0].origin.y < rects[1].origin.y);
     }
 }

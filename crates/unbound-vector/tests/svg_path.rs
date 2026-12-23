@@ -78,3 +78,56 @@ fn svg_path_cache_clamps_zero_capacity_and_stays_bounded() {
     assert!(!bounded.contains("M 0 0 L 0 1", 0.25));
     assert!(bounded.contains(&format!("M 0 0 L {} 1", total - 1), 0.25));
 }
+
+#[test]
+fn scaled_into_buf_reuses_caller_buffer_and_matches_scaled_into() {
+    let parsed = parse_svg_path("M 2 2 C 8 2 16 10 22 22 Z", 0.25).expect("valid SVG path");
+    let expected = parsed.scaled_into(Vec2::new(10.0, 20.0), Vec2::new(48.0, 48.0), 24.0);
+
+    let mut scratch = Vec::with_capacity(64);
+    scratch.push(unbound_vector::QuadSegment::line(
+        Vec2::ZERO,
+        Vec2::new(99.0, 99.0),
+    ));
+    let cap_before = scratch.capacity();
+
+    parsed.scaled_into_buf(
+        Vec2::new(10.0, 20.0),
+        Vec2::new(48.0, 48.0),
+        24.0,
+        &mut scratch,
+    );
+    assert_eq!(scratch, expected);
+    assert_eq!(scratch.capacity(), cap_before);
+}
+
+#[test]
+fn svg_path_cache_lru_order_holds_across_repeated_promotions() {
+    let mut cache = SvgPathCache::with_capacity(3);
+    let a = "M 0 0 L 1 0";
+    let b = "M 0 0 L 2 0";
+    let c = "M 0 0 L 3 0";
+    let d = "M 0 0 L 4 0";
+    let e = "M 0 0 L 5 0";
+
+    cache.get_or_parse(a, 0.25).unwrap();
+    cache.get_or_parse(b, 0.25).unwrap();
+    cache.get_or_parse(c, 0.25).unwrap();
+    // 提升 a 与 b，使 c 成为最冷条目（LRU 尾）。
+    cache.get_or_parse(a, 0.25).unwrap();
+    cache.get_or_parse(b, 0.25).unwrap();
+
+    // 插入 d 应淘汰 c。
+    cache.get_or_parse(d, 0.25).unwrap();
+    assert!(!cache.contains(c, 0.25));
+    assert!(cache.contains(a, 0.25));
+    assert!(cache.contains(b, 0.25));
+    assert!(cache.contains(d, 0.25));
+
+    // 插入 e 应淘汰 a（此时最冷）。
+    cache.get_or_parse(e, 0.25).unwrap();
+    assert!(!cache.contains(a, 0.25));
+    assert!(cache.contains(b, 0.25));
+    assert!(cache.contains(d, 0.25));
+    assert!(cache.contains(e, 0.25));
+}

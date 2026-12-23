@@ -206,7 +206,25 @@ impl Obb {
 ///
 #[must_use]
 pub fn cubic_to_quads(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, tolerance: f32) -> Vec<QuadSegment> {
+    let mut out = Vec::new();
+    cubic_to_quads_into(p0, p1, p2, p3, tolerance, &mut out);
+    out
+}
+
+/// 自适应三次 → 二次贝塞尔降阶，并将结果追加写入调用方提供的 `out` 缓冲区。
+///
+/// 内部使用固定大小栈数组完成细分与误差验证，避免重试倍增段数以及
+/// SVG 路径解析过程中反复分配临时 `Vec<QuadSegment>`。
+pub fn cubic_to_quads_into(
+    p0: Vec2,
+    p1: Vec2,
+    p2: Vec2,
+    p3: Vec2,
+    tolerance: f32,
+    out: &mut Vec<QuadSegment>,
+) {
     let tol = tolerance.max(1e-4);
+    let tol_sq = tol * tol;
     let l1 = (p0 - p1 * 2.0 + p2).length();
     let l2 = (p1 - p2 * 2.0 + p3).length();
     let l = l1.max(l2);
@@ -217,35 +235,46 @@ pub fn cubic_to_quads(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, tolerance: f32) ->
         ((0.75 * l) / tol).sqrt().ceil() as u32
     };
     let mut n = estimate.clamp(1, MAX_SEGMENTS);
+    let mut scratch = [QuadSegment::default(); MAX_SEGMENTS as usize];
 
     loop {
-        let quads = build_quads(p0, p1, p2, p3, n);
-        if n >= MAX_SEGMENTS || measure_error(p0, p1, p2, p3, &quads) <= tol {
-            return quads;
+        let count = n as usize;
+        let quads = &mut scratch[..count];
+        build_quads_into(p0, p1, p2, p3, n, quads);
+        if n >= MAX_SEGMENTS || !exceeds_error_tolerance(p0, p1, p2, p3, quads, tol_sq) {
+            out.extend_from_slice(quads);
+            return;
         }
         n = (n * 2).min(MAX_SEGMENTS);
     }
 }
 
-/// 将 `[0, 1]` 划分为 `n` 条子三次曲线，并将每条降阶为一条二次曲线。
-fn build_quads(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, n: u32) -> Vec<QuadSegment> {
-    let mut out = Vec::with_capacity(n as usize);
-    for i in 0..n {
-        let t0 = i as f32 / n as f32;
-        let t1 = (i + 1) as f32 / n as f32;
+/// 将 `[0, 1]` 划分为 `n` 条子三次曲线，并将每条降阶为一条二次曲线写入 `out`。
+fn build_quads_into(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, n: u32, out: &mut [QuadSegment]) {
+    let inv_n = 1.0 / n as f32;
+    for (i, slot) in out.iter_mut().enumerate() {
+        let t0 = i as f32 * inv_n;
+        let t1 = (i + 1) as f32 * inv_n;
         let (a0, a1, a2, a3) = sub_cubic(p0, p1, p2, p3, t0, t1);
         // 最小二乘降阶：q1 = (3(a1 + a2) - (a0 + a3)) / 4。
         let q1 = (a1 + a2) * 0.75 - (a0 + a3) * 0.25;
-        out.push(QuadSegment::new(a0, q1, a3));
+        *slot = QuadSegment::new(a0, q1, a3);
     }
-    out
 }
 
-/// 降阶曲线链与原三次曲线之间的最大偏差，在 `SAMPLES` 个采样点上测量
-/// （计算廉价且单调，仅在降阶阶段使用）。
-fn measure_error(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, quads: &[QuadSegment]) -> f32 {
+/// 检查降阶曲线链与原三次曲线的偏差是否超过 `tol_sq`（距离平方）。
+///
+/// 直接比较距离平方可省去每个采样点对每条二次段的开方开销，且一旦发现任一采样点
+/// 越界即提前返回，避免为注定需要翻倍细分的候选链继续测量剩余采样点。
+fn exceeds_error_tolerance(
+    p0: Vec2,
+    p1: Vec2,
+    p2: Vec2,
+    p3: Vec2,
+    quads: &[QuadSegment],
+    tol_sq: f32,
+) -> bool {
     const SAMPLES: usize = 32;
-    let mut worst: f32 = 0.0;
     for i in 0..=SAMPLES {
         let t = i as f32 / SAMPLES as f32;
         let mt = 1.0 - t;
@@ -253,13 +282,15 @@ fn measure_error(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, quads: &[QuadSegment]) 
             + p1 * (3.0 * mt * mt * t)
             + p2 * (3.0 * mt * t * t)
             + p3 * (t * t * t);
-        let d = quads
+        let d_sq = quads
             .iter()
-            .map(|q| distance_to_quad(q, p))
+            .map(|q| closest_on_quad(q, p).0)
             .fold(f32::INFINITY, f32::min);
-        worst = worst.max(d);
+        if d_sq > tol_sq {
+            return true;
+        }
     }
-    worst
+    false
 }
 
 /// 通过 de Casteljau 算法提取 `[t0, t1]` 区间上的子三次曲线。
@@ -629,5 +660,22 @@ mod tests {
     fn segment_layout_is_pod_friendly() {
         assert_eq!(core::mem::size_of::<QuadSegment>(), 24);
         assert_eq!(core::mem::size_of::<Obb>(), 32);
+    }
+
+    #[test]
+    fn cubic_to_quads_into_appends_and_matches_allocating_api() {
+        let p0 = Vec2::new(0.0, 0.0);
+        let p1 = Vec2::new(60.0, 40.0);
+        let p2 = Vec2::new(140.0, 40.0);
+        let p3 = Vec2::new(200.0, 0.0);
+        let expected = cubic_to_quads(p0, p1, p2, p3, 0.05);
+
+        let mut buf = Vec::with_capacity(64);
+        let sentinel = QuadSegment::line(Vec2::ZERO, Vec2::new(1.0, 0.0));
+        buf.push(sentinel);
+        cubic_to_quads_into(p0, p1, p2, p3, 0.05, &mut buf);
+
+        assert_eq!(buf[0], sentinel);
+        assert_eq!(&buf[1..], expected.as_slice());
     }
 }
