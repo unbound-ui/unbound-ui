@@ -158,8 +158,6 @@ pub struct Snapper {
     edges_x: Vec<Edge>,
     edges_y: Vec<Edge>,
     result: SnapResult,
-    /// 复用的四叉树查询 ID 缓冲区。
-    ids: Vec<u32>,
     /// 复用的等间距检测矩形缓冲区。
     scratch: Vec<Rect>,
     /// 上一次调用中通过排序保留的候选数量。
@@ -186,7 +184,6 @@ impl Snapper {
             edges_x: Vec::with_capacity(config.max_candidates * 3),
             edges_y: Vec::with_capacity(config.max_candidates * 3),
             result: SnapResult::default(),
-            ids: Vec::new(),
             scratch: Vec::new(),
             retained: 0,
         }
@@ -217,21 +214,14 @@ impl Snapper {
         zoom: f32,
     ) -> &SnapResult {
         let padded = viewport.inflate(self.config.padding_px / zoom.max(1e-6));
-        let mut ids = core::mem::take(&mut self.ids);
-        tree.query_exact(padded, &mut ids);
         self.candidates.clear();
-        for id in &ids {
-            if Some(*id) == moving_id {
-                continue;
+        let candidates = &mut self.candidates;
+        tree.for_each_intersecting(padded, |id, rect| {
+            if Some(id) != moving_id {
+                candidates.push(Candidate { rect, score: 0.0 });
             }
-            if let Some(rect) = tree.bounds_of(*id) {
-                if rect.intersects(&padded) {
-                    self.candidates.push(Candidate { rect, score: 0.0 });
-                }
-            }
-        }
+        });
         self.rank(moving, zoom);
-        self.ids = ids;
         self.solve(moving, zoom)
     }
 

@@ -18,7 +18,7 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 pub use taffy::AvailableSpace;
 use taffy::prelude::*;
 use taffy::{Layout, LayoutInput, LayoutOutput, TaffyTree};
@@ -603,12 +603,12 @@ pub struct LayoutEngine {
     scratch_order: Vec<NodeId>,
     /// 复用的前序遍历显式栈缓冲区，避免每帧重复分配。
     scratch_stack: Vec<NodeId>,
-    /// 复用的存活节点集合缓冲区，避免每帧重建 `FxHashSet`。
-    scratch_live: FxHashSet<NodeId>,
     /// 复用的子节点 Taffy ID 缓冲区，避免同步阶段逐节点分配 `Vec`。
     scratch_children: Vec<taffy::NodeId>,
     /// 复用的死节点检测缓冲区，避免全树同步时每帧分配 `Vec`。
     scratch_dead: Vec<NodeId>,
+    /// 复用的孤立边界子树求解暂存区，避免增量边界重排重复分配 `TaffyTree` 与中间容器。
+    isolated_scratch: IsolatedSolverScratch,
 }
 
 impl Default for LayoutEngine {
@@ -636,9 +636,9 @@ impl LayoutEngine {
             changed: Vec::new(),
             scratch_order: Vec::new(),
             scratch_stack: Vec::new(),
-            scratch_live: FxHashSet::default(),
             scratch_children: Vec::new(),
             scratch_dead: Vec::new(),
+            isolated_scratch: IsolatedSolverScratch::new(),
         }
     }
 
@@ -651,9 +651,9 @@ impl LayoutEngine {
         self.changed.clear();
         self.scratch_order.clear();
         self.scratch_stack.clear();
-        self.scratch_live.clear();
         self.scratch_children.clear();
         self.scratch_dead.clear();
+        self.isolated_scratch.clear();
     }
 
     #[must_use]
@@ -674,8 +674,6 @@ impl LayoutEngine {
             &mut self.scratch_order,
             &mut self.scratch_stack,
         );
-        self.scratch_live.clear();
-        self.scratch_live.extend(self.scratch_order.iter().copied());
         self.taffy = new_taffy_tree();
         self.map.clear();
         self.cache.clear();
@@ -702,17 +700,14 @@ impl LayoutEngine {
                 );
             }
         }
+        // `self.map` 在上方清空后仅包含本次遍历的存活节点，直接查 `self.map` 即可过滤死节点。
         for &id in &self.scratch_order {
             let Some(t) = self.map.get(&id).copied() else {
                 continue;
             };
             self.scratch_children.clear();
-            self.scratch_children.extend(
-                world
-                    .children(id)
-                    .filter(|c| self.scratch_live.contains(c))
-                    .filter_map(|c| self.map.get(&c).copied()),
-            );
+            self.scratch_children
+                .extend(world.children(id).filter_map(|c| self.map.get(&c).copied()));
             if !self.scratch_children.is_empty() {
                 let _ = self.taffy.set_children(t, &self.scratch_children);
                 if let Some(cached) = self.cache.get_mut(&id) {
@@ -741,6 +736,15 @@ impl LayoutEngine {
                 // 残留悬空键，同时避免子树 `sync` 丢失其余分支。
                 self.rebuild_tree(world, world.root());
                 return;
+            }
+            // 先于节点创建与父子挂接移除已离开世界树的非绝对定位节点，
+            // 既让 Taffy 复用槽位，又免去每帧重建 `FxHashSet` 过滤死节点。
+            for &id in &self.scratch_dead {
+                if let Some(taffy_id) = self.map.remove(&id) {
+                    let _ = self.taffy.remove(taffy_id);
+                }
+                self.cache.remove(&id);
+                self.rects.remove(&id);
             }
         }
 
@@ -812,9 +816,7 @@ impl LayoutEngine {
         }
 
         // 第二阶段：在所有存活节点均已创建后，仅在子列表实际变化时更新父子关系。
-        // 只挂接本次遍历实际到达的存活节点，防止第三阶段清理前把死节点挂入 Taffy。
-        self.scratch_live.clear();
-        self.scratch_live.extend(self.scratch_order.iter().copied());
+        // 全树同步前已清除死节点，子树同步则借助 `world.contains` 排除失效子节点。
         for &id in &self.scratch_order {
             let Some(t) = self.map.get(&id).copied() else {
                 continue;
@@ -823,7 +825,7 @@ impl LayoutEngine {
             self.scratch_children.extend(
                 world
                     .children(id)
-                    .filter(|c| self.scratch_live.contains(c))
+                    .filter(|c| is_full_tree || world.contains(*c))
                     .filter_map(|c| self.map.get(&c).copied()),
             );
             let unchanged = self
@@ -836,17 +838,6 @@ impl LayoutEngine {
                     cached.children.clear();
                     cached.children.extend_from_slice(&self.scratch_children);
                 }
-            }
-        }
-
-        // 第三阶段：仅全树同步时增量移除已离开世界树的非绝对定位节点并清理对应缓存与脏矩形。
-        if is_full_tree {
-            for &id in &self.scratch_dead {
-                if let Some(taffy_id) = self.map.remove(&id) {
-                    let _ = self.taffy.remove(taffy_id);
-                }
-                self.cache.remove(&id);
-                self.rects.remove(&id);
             }
         }
     }
@@ -937,26 +928,14 @@ impl LayoutEngine {
                  _node: taffy::NodeId,
                  ctx: Option<&mut NodeId>,
                  style: &Style| {
-                    let Some(id) = ctx.map(|c| *c) else {
-                        return measure_leaf(input, style, None, world_ref);
-                    };
-                    let wraps = world_ref
-                        .get(id)
-                        .is_some_and(|node| node.desc.has(NodeFlags::WRAP))
-                        && world_ref.text(id).is_some();
-                    if !wraps {
-                        return measure_leaf(input, style, Some(id), world_ref);
-                    }
-                    let known_width = input.known_dimensions.width.or(input.parent_size.width);
-                    let intrinsic = measure_fn(id, known_width, input.available_space);
-                    measured.push((id, intrinsic));
-                    let width = input.known_dimensions.width.unwrap_or(intrinsic.x).max(0.0);
-                    let height = input
-                        .known_dimensions
-                        .height
-                        .unwrap_or(intrinsic.y)
-                        .max(0.0);
-                    LayoutOutput::from_outer_size(taffy::Size { width, height })
+                    measure_wrapped_leaf(
+                        input,
+                        style,
+                        ctx.map(|c| *c),
+                        world_ref,
+                        &mut measure_fn,
+                        &mut measured,
+                    )
                 },
             );
         }
@@ -980,11 +959,39 @@ impl LayoutEngine {
         }
     }
 
+    /// 读取边界上一次布局得到的尺寸，若尚无记录则读取世界树中的当前矩形尺寸。
+    fn previous_boundary_size(&self, world: &UiWorld, boundary: NodeId) -> Vec2 {
+        self.rects
+            .get(&boundary)
+            .map_or_else(|| world.node(boundary).rect.size, |r| r.size)
+    }
+
+    /// 将 `self.isolated_scratch` 的最新求解结果提交到 `self.rects`、`self.cache` 与 `world`。
+    fn commit_isolated_scratch(
+        &mut self,
+        world: &mut UiWorld,
+        boundary: NodeId,
+        fixed_w: Option<f32>,
+        fixed_h: Option<f32>,
+    ) -> u32 {
+        commit_boundary_chunk(
+            world,
+            &mut self.rects,
+            &mut self.cache,
+            &mut self.changed,
+            boundary,
+            fixed_w,
+            fixed_h,
+            &self.isolated_scratch.out,
+            &self.isolated_scratch.measured,
+        )
+    }
+
     /// 仅重新求解指定的重布局边界子树。
     ///
-    /// 单个边界若为根节点则直接走持久化树全量求解；非根边界通过独立临时树求解，
+    /// 单个边界若为根节点则直接走持久化树全量求解；非根边界通过独立暂存树求解，
     /// 避免覆写持久化 `TaffyTree` 中父容器缓存的相对坐标。多个边界由于结构上互不相交，
-    /// 各自在私有树中并行求解。
+    /// 在多核环境下通过 Rayon 并行求解，低核环境则复用引擎内置暂存区串行求解。
     ///
     pub fn solve_boundaries(
         &mut self,
@@ -999,69 +1006,65 @@ impl LayoutEngine {
             return self.solve_subtree(world, boundaries[0], viewport);
         }
 
-        let start = std::time::Instant::now();
         // 并行孤立求解前同步持久化 Taffy 树，并按边界自身尺寸（而非放大到 viewport）作为包含块空间。
         for &b in boundaries {
             self.sync(world, b);
         }
-        let solve_one = |b: &NodeId| {
-            let prev_size = world.node(*b).rect.size;
-            let (fixed_w, fixed_h) = definite_size(world, *b);
-            let space = Vec2::new(
-                fixed_w.unwrap_or(if prev_size.x > 0.0 {
-                    prev_size.x
-                } else {
-                    viewport.x
-                }),
-                fixed_h.unwrap_or(if prev_size.y > 0.0 {
-                    prev_size.y
-                } else {
-                    viewport.y
-                }),
-            );
-            solve_isolated(world, *b, space)
-        };
-        let nested: Vec<Vec<(NodeId, Rect)>> = match layout_thread_pool() {
-            Some(pool) => {
-                use rayon::prelude::*;
-                pool.install(|| boundaries.par_iter().map(solve_one).collect())
-            }
-            None => boundaries.iter().map(solve_one).collect(),
-        };
-        let taffy_us = start.elapsed().as_micros() as u64;
 
+        if let Some(pool) = layout_thread_pool() {
+            use rayon::prelude::*;
+            let start = std::time::Instant::now();
+            let nested: Vec<Vec<(NodeId, Rect)>> = pool.install(|| {
+                boundaries
+                    .par_iter()
+                    .map(|b| {
+                        let prev_size = world.node(*b).rect.size;
+                        let (space, _, _) = resolve_boundary_space(world, *b, prev_size, viewport);
+                        solve_isolated(world, *b, space)
+                    })
+                    .collect()
+            });
+            let taffy_us = start.elapsed().as_micros() as u64;
+
+            let mut visited = 0u32;
+            for (chunk, boundary) in nested.into_iter().zip(boundaries.iter().copied()) {
+                let (fixed_w, fixed_h) = definite_size(world, boundary);
+                visited += commit_boundary_chunk(
+                    world,
+                    &mut self.rects,
+                    &mut self.cache,
+                    &mut self.changed,
+                    boundary,
+                    fixed_w,
+                    fixed_h,
+                    &chunk,
+                    &[],
+                );
+            }
+            return LayoutStats {
+                nodes_visited: visited,
+                boundaries_solved: boundaries.len() as u32,
+                taffy_us,
+                sync_us: 0,
+            };
+        }
+
+        // 串行回退路径：直接复用引擎内置暂存树逐个求解并提交，零额外堆分配。
+        let mut taffy_elapsed = std::time::Duration::ZERO;
         let mut visited = 0u32;
-        for (chunk, boundary) in nested.into_iter().zip(boundaries.iter().copied()) {
-            let placement = world.node(boundary).rect;
-            visited += chunk.len() as u32;
-            self.changed.clear();
-            for (id, r) in chunk {
-                self.rects.insert(id, r);
-                self.changed.push(id);
-            }
-            // 子树以该边界为根求解，因此边界自身的矩形位置会回到原点——
-            // 但在完整树中它位于父节点放置的位置。保留父节点给定的位置，
-            // 仅从本次求解中提取尺寸。
-            //
-            let (fixed_width, fixed_height) = definite_size(world, boundary);
-            if let Some(rect) = self.rects.get_mut(&boundary) {
-                rect.origin = placement.origin;
-                // 样式固定的尺寸属于节点自身：Taffy 会根据内容计算根节点尺寸，
-                // 因此必须恢复样式固定的尺寸。
-                //
-                if let Some(width) = fixed_width {
-                    rect.size.x = width;
-                }
-                if let Some(height) = fixed_height {
-                    rect.size.y = height;
-                }
-            }
-            world.apply_rects_from(&self.rects, &self.changed, boundary);
+        for &boundary in boundaries {
+            let prev_size = self.previous_boundary_size(world, boundary);
+            let (space, fixed_w, fixed_h) =
+                resolve_boundary_space(world, boundary, prev_size, viewport);
+            let start = std::time::Instant::now();
+            self.isolated_scratch.solve_in_place(world, boundary, space);
+            taffy_elapsed += start.elapsed();
+            visited += self.commit_isolated_scratch(world, boundary, fixed_w, fixed_h);
         }
         LayoutStats {
             nodes_visited: visited,
             boundaries_solved: boundaries.len() as u32,
-            taffy_us,
+            taffy_us: taffy_elapsed.as_micros() as u64,
             sync_us: 0,
         }
     }
@@ -1086,10 +1089,7 @@ impl LayoutEngine {
         }
         if boundaries.len() == 1 {
             let boundary = boundaries[0];
-            let prev_size = self
-                .rects
-                .get(&boundary)
-                .map_or_else(|| world.node(boundary).rect.size, |r| r.size);
+            let prev_size = self.previous_boundary_size(world, boundary);
             let available_space = Vec2::new(
                 if prev_size.x > 0.0 {
                     prev_size.x
@@ -1117,68 +1117,26 @@ impl LayoutEngine {
         }
         let sync_us = sync_start.elapsed().as_micros() as u64;
 
-        let start = std::time::Instant::now();
-        let mut nested: Vec<SubtreeLayoutResult> = Vec::with_capacity(boundaries.len());
-        for &b in boundaries {
-            let prev_size = self
-                .rects
-                .get(&b)
-                .map_or_else(|| world.node(b).rect.size, |r| r.size);
-            let (fixed_w, fixed_h) = definite_size(world, b);
-            let space = Vec2::new(
-                fixed_w.unwrap_or(if prev_size.x > 0.0 {
-                    prev_size.x
-                } else {
-                    viewport.x
-                }),
-                fixed_h.unwrap_or(if prev_size.y > 0.0 {
-                    prev_size.y
-                } else {
-                    viewport.y
-                }),
-            );
-            nested.push(solve_isolated_with_measurer(
+        let mut taffy_elapsed = std::time::Duration::ZERO;
+        let mut visited = 0u32;
+        for &boundary in boundaries {
+            let prev_size = self.previous_boundary_size(world, boundary);
+            let (space, fixed_w, fixed_h) =
+                resolve_boundary_space(world, boundary, prev_size, viewport);
+            let start = std::time::Instant::now();
+            self.isolated_scratch.solve_with_measurer_in_place(
                 world,
-                b,
+                boundary,
                 space,
                 &mut measure_fn,
-            ));
-        }
-        let taffy_us = start.elapsed().as_micros() as u64;
-
-        let mut visited = 0u32;
-        for ((chunk, measured), boundary) in nested.into_iter().zip(boundaries.iter().copied()) {
-            for (id, size) in measured {
-                if let Some(node) = world.get_mut(id) {
-                    node.measure = Some(size);
-                }
-                if let Some(cached) = self.cache.get_mut(&id) {
-                    cached.measure = Some(size);
-                }
-            }
-            let placement = world.node(boundary).rect;
-            visited += chunk.len() as u32;
-            self.changed.clear();
-            for (id, r) in chunk {
-                self.rects.insert(id, r);
-                self.changed.push(id);
-            }
-            let (fixed_width, fixed_height) = definite_size(world, boundary);
-            if let Some(rect) = self.rects.get_mut(&boundary) {
-                rect.origin = placement.origin;
-                if let Some(width) = fixed_width {
-                    rect.size.x = width;
-                }
-                if let Some(height) = fixed_height {
-                    rect.size.y = height;
-                }
-            }
-            world.apply_rects_from(&self.rects, &self.changed, boundary);
+            );
+            taffy_elapsed += start.elapsed();
+            visited += self.commit_isolated_scratch(world, boundary, fixed_w, fixed_h);
         }
         LayoutStats {
             nodes_visited: visited,
             boundaries_solved: boundaries.len() as u32,
-            taffy_us,
+            taffy_us: taffy_elapsed.as_micros() as u64,
             sync_us,
         }
     }
@@ -1207,51 +1165,14 @@ impl LayoutEngine {
         self.sync(world, boundary);
         let sync_us = sync_start.elapsed().as_micros() as u64;
 
-        let (fixed_w, fixed_h) = definite_size(world, boundary);
-        let fallback_w = if available_space.x.is_finite() && available_space.x > 0.0 {
-            available_space.x
-        } else {
-            viewport.x
-        };
-        let fallback_h = if available_space.y.is_finite() && available_space.y > 0.0 {
-            available_space.y
-        } else {
-            viewport.y
-        };
-        let space = Vec2::new(fixed_w.unwrap_or(fallback_w), fixed_h.unwrap_or(fallback_h));
+        let (space, fixed_w, fixed_h) =
+            resolve_boundary_space(world, boundary, available_space, viewport);
         let start = std::time::Instant::now();
-        let (chunk, measured) =
-            solve_isolated_with_measurer(world, boundary, space, &mut measure_fn);
+        self.isolated_scratch
+            .solve_with_measurer_in_place(world, boundary, space, &mut measure_fn);
         let taffy_us = start.elapsed().as_micros() as u64;
 
-        for (id, size) in measured {
-            if let Some(node) = world.get_mut(id) {
-                node.measure = Some(size);
-            }
-            if let Some(cached) = self.cache.get_mut(&id) {
-                cached.measure = Some(size);
-            }
-        }
-
-        let placement = world.node(boundary).rect;
-        let visited = chunk.len() as u32;
-        self.changed.clear();
-        for (id, r) in chunk {
-            self.rects.insert(id, r);
-            self.changed.push(id);
-        }
-        if let Some(rect) = self.rects.get_mut(&boundary) {
-            rect.origin = placement.origin;
-            if let Some(width) = fixed_w {
-                rect.size.x = width;
-            }
-            if let Some(height) = fixed_h {
-                rect.size.y = height;
-            }
-        }
-        let changed = core::mem::take(&mut self.changed);
-        world.apply_rects_from(&self.rects, &changed, boundary);
-        self.changed = changed;
+        let visited = self.commit_isolated_scratch(world, boundary, fixed_w, fixed_h);
         LayoutStats {
             nodes_visited: visited,
             boundaries_solved: 1,
@@ -1262,9 +1183,9 @@ impl LayoutEngine {
 
     /// 重新求解单个重布局边界子树。
     ///
-    /// 根节点直接复用持久化树；非根边界先同步持久化树再通过 [`solve_isolated`]
-    /// 在独立临时 `TaffyTree` 中求解，避免 `compute_layout_with_measure` 将非根边界在
-    /// `self.taffy` 中的 `final_layout.location` 覆写为 `(0, 0)` 而毒化后续全量 `solve` 的父容器缓存。
+    /// 根节点直接复用持久化树；非根边界先同步持久化树再复用内置孤立暂存 `TaffyTree`
+    /// 求解，避免 `compute_layout_with_measure` 将非根边界在 `self.taffy` 中的
+    /// `final_layout.location` 覆写为 `(0, 0)` 而毒化后续全量 `solve` 的父容器缓存。
     pub fn solve_subtree(
         &mut self,
         world: &mut UiWorld,
@@ -1280,53 +1201,15 @@ impl LayoutEngine {
         let sync_us = sync_start.elapsed().as_micros() as u64;
 
         // Taffy 会根据子节点计算*根*节点尺寸，因此必须以边界原有的空间作为约束求解子树：
-        // 这样 `width: 100%` 的子节点才能相对于包含块解析，
-        // 否则将无参照可依并塌缩为零。
-        let prev_size = self
-            .rects
-            .get(&boundary)
-            .map_or_else(|| world.node(boundary).rect.size, |r| r.size);
-        let (fixed_w, fixed_h) = definite_size(world, boundary);
-        let space = Vec2::new(
-            fixed_w.unwrap_or(if prev_size.x > 0.0 {
-                prev_size.x
-            } else {
-                viewport.x
-            }),
-            fixed_h.unwrap_or(if prev_size.y > 0.0 {
-                prev_size.y
-            } else {
-                viewport.y
-            }),
-        );
+        // 这样 `width: 100%` 的子节点才能相对于包含块解析，否则将无参照可依并塌缩为零。
+        let prev_size = self.previous_boundary_size(world, boundary);
+        let (space, fixed_w, fixed_h) =
+            resolve_boundary_space(world, boundary, prev_size, viewport);
         let start = std::time::Instant::now();
-        let chunk = solve_isolated(world, boundary, space);
+        self.isolated_scratch.solve_in_place(world, boundary, space);
         let taffy_us = start.elapsed().as_micros() as u64;
 
-        let placement = world.node(boundary).rect;
-        let visited = chunk.len() as u32;
-        self.changed.clear();
-        for (id, r) in chunk {
-            self.rects.insert(id, r);
-            self.changed.push(id);
-        }
-        // 子树以该边界为根求解，因此边界自身的矩形位置会回到原点——
-        // 但在完整树中它位于父节点放置的位置。保留父节点给定的位置，
-        // 仅从本次求解中提取尺寸。
-        if let Some(rect) = self.rects.get_mut(&boundary) {
-            rect.origin = placement.origin;
-            // 样式固定的尺寸属于节点自身：Taffy 会根据内容计算根节点尺寸，
-            // 因此必须恢复样式固定的尺寸。
-            if let Some(width) = fixed_w {
-                rect.size.x = width;
-            }
-            if let Some(height) = fixed_h {
-                rect.size.y = height;
-            }
-        }
-        let changed = core::mem::take(&mut self.changed);
-        world.apply_rects_from(&self.rects, &changed, boundary);
-        self.changed = changed;
+        let visited = self.commit_isolated_scratch(world, boundary, fixed_w, fixed_h);
         LayoutStats {
             nodes_visited: visited,
             boundaries_solved: 1,
@@ -1416,120 +1299,232 @@ fn layout_thread_pool() -> Option<&'static rayon::ThreadPool> {
     .as_ref()
 }
 
+/// 计算边界子树的包含块约束空间及样式定长轴。
+///
+/// 定长轴使用样式 `Dim::px`；非定长轴优先使用 `fallback`（当为有限正值时），否则回退至 `viewport`。
+fn resolve_boundary_space(
+    world: &UiWorld,
+    boundary: NodeId,
+    fallback: Vec2,
+    viewport: Vec2,
+) -> (Vec2, Option<f32>, Option<f32>) {
+    let (fixed_w, fixed_h) = definite_size(world, boundary);
+    let fallback_w = if fallback.x.is_finite() && fallback.x > 0.0 {
+        fallback.x
+    } else {
+        viewport.x
+    };
+    let fallback_h = if fallback.y.is_finite() && fallback.y > 0.0 {
+        fallback.y
+    } else {
+        viewport.y
+    };
+    let space = Vec2::new(fixed_w.unwrap_or(fallback_w), fixed_h.unwrap_or(fallback_h));
+    (space, fixed_w, fixed_h)
+}
+
+/// 统一的自动换行文本测量分发：仅对带 [`NodeFlags::WRAP`] 且含文本的节点回调 `measure_fn`，
+/// 其余节点直接回落至常规叶节点固有测量。
+fn measure_wrapped_leaf<F>(
+    input: LayoutInput,
+    style: &Style,
+    id: Option<NodeId>,
+    world: &UiWorld,
+    measure_fn: &mut F,
+    measured: &mut Vec<(NodeId, Vec2)>,
+) -> LayoutOutput
+where
+    F: FnMut(NodeId, Option<f32>, taffy::Size<AvailableSpace>) -> Vec2,
+{
+    let Some(id) = id else {
+        return measure_leaf(input, style, None, world);
+    };
+    let wraps = world
+        .get(id)
+        .is_some_and(|node| node.desc.has(NodeFlags::WRAP))
+        && world.text(id).is_some();
+    if !wraps {
+        return measure_leaf(input, style, Some(id), world);
+    }
+    let known_width = input.known_dimensions.width.or(input.parent_size.width);
+    let intrinsic = measure_fn(id, known_width, input.available_space);
+    measured.push((id, intrinsic));
+    let width = input.known_dimensions.width.unwrap_or(intrinsic.x).max(0.0);
+    let height = input
+        .known_dimensions
+        .height
+        .unwrap_or(intrinsic.y)
+        .max(0.0);
+    LayoutOutput::from_outer_size(taffy::Size { width, height })
+}
+
+/// 将单个边界子树的孤立求解结果写回引擎缓存与世界树，同时保留边界在父节点中的原点与定长尺寸。
+#[allow(clippy::too_many_arguments)]
+fn commit_boundary_chunk(
+    world: &mut UiWorld,
+    rects: &mut FxHashMap<NodeId, Rect>,
+    cache: &mut FxHashMap<NodeId, NodeSyncCache>,
+    changed: &mut Vec<NodeId>,
+    boundary: NodeId,
+    fixed_w: Option<f32>,
+    fixed_h: Option<f32>,
+    chunk: &[(NodeId, Rect)],
+    measured: &[(NodeId, Vec2)],
+) -> u32 {
+    for &(id, size) in measured {
+        if let Some(node) = world.get_mut(id) {
+            node.measure = Some(size);
+        }
+        if let Some(cached) = cache.get_mut(&id) {
+            cached.measure = Some(size);
+        }
+    }
+    let placement = world.node(boundary).rect;
+    changed.clear();
+    for &(id, r) in chunk {
+        rects.insert(id, r);
+        changed.push(id);
+    }
+    // 子树以该边界为根求解，因此边界自身的矩形位置会回到原点——
+    // 但在完整树中它位于父节点放置的位置。保留父节点给定的位置，并恢复样式定长轴。
+    if let Some(rect) = rects.get_mut(&boundary) {
+        rect.origin = placement.origin;
+        if let Some(width) = fixed_w {
+            rect.size.x = width;
+        }
+        if let Some(height) = fixed_h {
+            rect.size.y = height;
+        }
+    }
+    world.apply_rects_from(rects, changed, boundary);
+    chunk.len() as u32
+}
+
+/// 孤立子树求解的可复用暂存区，避免每次增量边界重排重复分配 `TaffyTree` 与中间容器。
+struct IsolatedSolverScratch {
+    tree: TaffyTree<NodeId>,
+    order: Vec<NodeId>,
+    stack: Vec<NodeId>,
+    created: FxHashMap<NodeId, taffy::NodeId>,
+    kids: Vec<taffy::NodeId>,
+    out: Vec<(NodeId, Rect)>,
+    measured: Vec<(NodeId, Vec2)>,
+}
+
+impl IsolatedSolverScratch {
+    fn new() -> Self {
+        Self {
+            tree: new_taffy_tree(),
+            order: Vec::new(),
+            stack: Vec::new(),
+            created: FxHashMap::default(),
+            kids: Vec::new(),
+            out: Vec::new(),
+            measured: Vec::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.tree.clear();
+        self.order.clear();
+        self.stack.clear();
+        self.created.clear();
+        self.kids.clear();
+        self.out.clear();
+        self.measured.clear();
+    }
+
+    /// 将 `world` 中以 `root` 为根的子树装入暂存树，返回子树根节点对应的 Taffy ID。
+    fn populate(&mut self, world: &UiWorld, root: NodeId) -> Option<taffy::NodeId> {
+        self.out.clear();
+        self.measured.clear();
+        preorder_into(world, root, &mut self.order, &mut self.stack);
+        if self.order.is_empty() {
+            return None;
+        }
+        self.tree.clear();
+        self.created.clear();
+        self.created.reserve(self.order.len());
+        for &id in &self.order {
+            let t = self
+                .tree
+                .new_leaf_with_context(style_for(world, id), id)
+                .expect("leaf");
+            self.created.insert(id, t);
+        }
+        for &id in &self.order {
+            self.kids.clear();
+            self.kids.extend(
+                world
+                    .children(id)
+                    .filter_map(|c| self.created.get(&c).copied()),
+            );
+            if !self.kids.is_empty() {
+                let _ = self.tree.set_children(self.created[&id], &self.kids);
+            }
+        }
+        self.created.get(&root).copied()
+    }
+
+    /// 将暂存树中的最新布局矩形收集至 `self.out`。
+    fn collect_out(&mut self) {
+        self.out.clear();
+        self.out.reserve(self.order.len());
+        for &id in &self.order {
+            if let Ok(l) = self.tree.layout(self.created[&id]) {
+                self.out.push((id, rect_of(l)));
+            }
+        }
+    }
+
+    /// 复用内部容器就地求解 `root` 子树，结果写入 `self.out`。
+    fn solve_in_place(&mut self, world: &UiWorld, root: NodeId, viewport: Vec2) {
+        let Some(root_t) = self.populate(world, root) else {
+            return;
+        };
+        let _ = self.tree.compute_layout_with_measure(
+            root_t,
+            available(viewport),
+            |input: LayoutInput, _node: taffy::NodeId, ctx: Option<&mut NodeId>, style: &Style| {
+                measure_leaf(input, style, ctx.map(|c| *c), world)
+            },
+        );
+        self.collect_out();
+    }
+
+    /// 复用内部容器并携带自定义文本测量回调就地求解 `root` 子树。
+    fn solve_with_measurer_in_place<F>(
+        &mut self,
+        world: &UiWorld,
+        root: NodeId,
+        viewport: Vec2,
+        measure_fn: &mut F,
+    ) where
+        F: FnMut(NodeId, Option<f32>, taffy::Size<AvailableSpace>) -> Vec2,
+    {
+        let Some(root_t) = self.populate(world, root) else {
+            return;
+        };
+        let measured = &mut self.measured;
+        let _ = self.tree.compute_layout_with_measure(
+            root_t,
+            available(viewport),
+            |input: LayoutInput, _node: taffy::NodeId, ctx: Option<&mut NodeId>, style: &Style| {
+                measure_wrapped_leaf(input, style, ctx.map(|c| *c), world, measure_fn, measured)
+            },
+        );
+        self.collect_out();
+    }
+}
+
 /// 在私有 Taffy 树中求解 `root` 的子树。
 ///
 /// 返回该子树的矩形映射，由调用方合并回世界树。这是并行计算的基本单元：
 /// 无共享状态，也不要求 `TaffyTree` 实现 `Sync`。
 fn solve_isolated(world: &UiWorld, root: NodeId, viewport: Vec2) -> Vec<(NodeId, Rect)> {
-    let mut order = Vec::new();
-    let mut stack = Vec::new();
-    preorder_into(world, root, &mut order, &mut stack);
-    if order.is_empty() {
-        return Vec::new();
-    }
-    let mut tree = new_taffy_tree();
-    let mut created: FxHashMap<NodeId, taffy::NodeId> =
-        FxHashMap::with_capacity_and_hasher(order.len(), Default::default());
-    for &id in &order {
-        let t = tree
-            .new_leaf_with_context(style_for(world, id), id)
-            .expect("leaf");
-        created.insert(id, t);
-    }
-    let mut kids: Vec<taffy::NodeId> = Vec::new();
-    for &id in &order {
-        kids.clear();
-        kids.extend(world.children(id).filter_map(|c| created.get(&c).copied()));
-        let _ = tree.set_children(created[&id], &kids);
-    }
-    let root_t = created[&root];
-    let _ = tree.compute_layout_with_measure(
-        root_t,
-        available(viewport),
-        |input: LayoutInput, _node: taffy::NodeId, ctx: Option<&mut NodeId>, style: &Style| {
-            measure_leaf(input, style, ctx.map(|c| *c), world)
-        },
-    );
-    let mut out = Vec::with_capacity(order.len());
-    for id in order {
-        if let Ok(l) = tree.layout(created[&id]) {
-            out.push((id, rect_of(l)));
-        }
-    }
-    out
-}
-
-/// 子树布局求解结果：节点矩形映射与本次触发换行的文本节点最新固有尺寸列表。
-type SubtreeLayoutResult = (Vec<(NodeId, Rect)>, Vec<(NodeId, Vec2)>);
-
-/// 在私有 Taffy 树中携带自定义文本测量回调求解 `root` 的子树。
-///
-/// 返回子树矩形映射与本次触发换行的文本节点最新固有尺寸列表，由调用方合并回世界树。
-fn solve_isolated_with_measurer<F>(
-    world: &UiWorld,
-    root: NodeId,
-    viewport: Vec2,
-    measure_fn: &mut F,
-) -> SubtreeLayoutResult
-where
-    F: FnMut(NodeId, Option<f32>, taffy::Size<AvailableSpace>) -> Vec2,
-{
-    let mut order = Vec::new();
-    let mut stack = Vec::new();
-    preorder_into(world, root, &mut order, &mut stack);
-    if order.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
-    let mut tree = new_taffy_tree();
-    let mut created: FxHashMap<NodeId, taffy::NodeId> =
-        FxHashMap::with_capacity_and_hasher(order.len(), Default::default());
-    for &id in &order {
-        let t = tree
-            .new_leaf_with_context(style_for(world, id), id)
-            .expect("leaf");
-        created.insert(id, t);
-    }
-    let mut kids: Vec<taffy::NodeId> = Vec::new();
-    for &id in &order {
-        kids.clear();
-        kids.extend(world.children(id).filter_map(|c| created.get(&c).copied()));
-        let _ = tree.set_children(created[&id], &kids);
-    }
-    let root_t = created[&root];
-    let mut measured: Vec<(NodeId, Vec2)> = Vec::new();
-    let _ = tree.compute_layout_with_measure(
-        root_t,
-        available(viewport),
-        |input: LayoutInput, _node: taffy::NodeId, ctx: Option<&mut NodeId>, style: &Style| {
-            let Some(id) = ctx.map(|c| *c) else {
-                return measure_leaf(input, style, None, world);
-            };
-            let wraps = world
-                .get(id)
-                .is_some_and(|node| node.desc.has(NodeFlags::WRAP))
-                && world.text(id).is_some();
-            if !wraps {
-                return measure_leaf(input, style, Some(id), world);
-            }
-            let known_width = input.known_dimensions.width.or(input.parent_size.width);
-            let intrinsic = measure_fn(id, known_width, input.available_space);
-            measured.push((id, intrinsic));
-            let width = input.known_dimensions.width.unwrap_or(intrinsic.x).max(0.0);
-            let height = input
-                .known_dimensions
-                .height
-                .unwrap_or(intrinsic.y)
-                .max(0.0);
-            LayoutOutput::from_outer_size(taffy::Size { width, height })
-        },
-    );
-    let mut out = Vec::with_capacity(order.len());
-    for id in order {
-        if let Ok(l) = tree.layout(created[&id]) {
-            out.push((id, rect_of(l)));
-        }
-    }
-    (out, measured)
+    let mut scratch = IsolatedSolverScratch::new();
+    scratch.solve_in_place(world, root, viewport);
+    scratch.out
 }
 
 #[cfg(test)]
@@ -2990,5 +2985,98 @@ mod tests {
                 assert_eq!(got_kid, want_kid, "child rect mismatch for {kid:?}");
             }
         }
+    }
+
+    /// 连续对不同边界复用内置暂存树执行增量求解时，不得残留上一子树的布局或测量状态。
+    #[test]
+    fn repeated_incremental_boundary_solves_reuse_scratch_cleanly() {
+        let viewport = Vec2::new(640.0, 480.0);
+        let mut w = UiWorld::new();
+        let root = w.root();
+        w.node_mut(root).desc.width = Dim::px(viewport.x);
+        w.node_mut(root).desc.height = Dim::px(viewport.y);
+
+        let b1 = w.insert(
+            root,
+            RawNodeDesc::container()
+                .column()
+                .size(200.0, 120.0)
+                .flags(NodeFlags::CLIP),
+            loc(),
+        );
+        let t1 = w.insert(
+            b1,
+            RawNodeDesc::text().flags(NodeFlags::MEASURE_TEXT | NodeFlags::WRAP),
+            loc(),
+        );
+        w.set_text(t1, "hello wrapped paragraph");
+
+        let b2 = w.insert(
+            root,
+            RawNodeDesc::container()
+                .column()
+                .size(300.0, 160.0)
+                .flags(NodeFlags::CLIP),
+            loc(),
+        );
+        let c2a = w.insert(b2, RawNodeDesc::container().size(120.0, 32.0), loc());
+        let c2b = w.insert(b2, RawNodeDesc::container().size(180.0, 40.0), loc());
+
+        let measure = |_id: NodeId, width: Option<f32>, _avail: taffy::Size<AvailableSpace>| {
+            let w = width.unwrap_or(200.0).max(40.0);
+            let lines = (360.0 / w).ceil().max(1.0);
+            Vec2::new(w.min(180.0), lines * 20.0)
+        };
+
+        let mut engine = LayoutEngine::new();
+        engine.solve_with_measurer(&mut w, root, viewport, measure);
+
+        // 先对 b2 求解，再对 b1 带测量回调求解，最后再切回 b2 变更子节点尺寸后求解。
+        engine.solve_subtree(&mut w, b2, viewport);
+        engine.solve_subtree_with_measurer_and_available_space(
+            &mut w,
+            b1,
+            viewport,
+            Vec2::new(200.0, 120.0),
+            measure,
+        );
+        w.node_mut(c2a).desc.height = Dim::px(48.0);
+        engine.solve_subtree(&mut w, b2, viewport);
+
+        let mut reference = LayoutEngine::new();
+        reference.solve_with_measurer(&mut w, root, viewport, measure);
+
+        for id in [b1, t1, b2, c2a, c2b] {
+            assert_eq!(engine.rect(id), reference.rect(id), "mismatch for {id:?}");
+        }
+    }
+
+    /// 全树增量同步在清理非绝对定位死节点后，节点计数与兄弟布局必须保持准确。
+    #[test]
+    fn sync_removes_dead_non_absolute_nodes_without_dangling_children() {
+        let viewport = Vec2::new(400.0, 300.0);
+        let mut w = UiWorld::new();
+        let root = w.root();
+        w.node_mut(root).desc.width = Dim::px(viewport.x);
+        w.node_mut(root).desc.height = Dim::px(viewport.y);
+
+        let a = w.insert(root, RawNodeDesc::container().size(100.0, 40.0), loc());
+        let b = w.insert(root, RawNodeDesc::container().size(100.0, 60.0), loc());
+        let c = w.insert(root, RawNodeDesc::container().size(100.0, 30.0), loc());
+
+        let mut engine = LayoutEngine::new();
+        engine.solve(&mut w, root, viewport);
+        assert_eq!(engine.node_count(), 4);
+        assert_eq!(engine.rect(c).expect("c rect").origin.y, 100.0);
+
+        w.remove(b);
+        engine.solve(&mut w, root, viewport);
+        assert_eq!(engine.node_count(), 3);
+        assert!(
+            engine.rect(b).is_none(),
+            "removed node rect must be cleared"
+        );
+        assert_eq!(engine.rect(a).expect("a rect").origin.y, 0.0);
+        assert_eq!(engine.rect(c).expect("c rect").origin.y, 40.0);
     }
 }
