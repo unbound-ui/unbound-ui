@@ -1993,9 +1993,12 @@ impl<A: Application> AppRuntime<A> {
             }
             unbound_devtools::DevToolsAction::ClearConsole => {
                 crate::console_capture::ConsoleLogStore::global().clear();
-                self.inspector
-                    .devtools_mut()
-                    .apply_action(unbound_devtools::DevToolsAction::ClearConsole, viewport);
+                let dt = self.inspector.devtools_mut();
+                dt.apply_action(unbound_devtools::DevToolsAction::ClearConsole, viewport);
+                let msg = unbound_devtools::DevToolsStrings::for_locale(dt.locale)
+                    .console_cleared_undo
+                    .to_owned();
+                dt.apply_action(unbound_devtools::DevToolsAction::FrameShowToast(msg), viewport);
             }
             unbound_devtools::DevToolsAction::CopyConsoleSelection => {
                 let entries = crate::console_capture::ConsoleLogStore::global().snapshot_entries();
@@ -2362,6 +2365,97 @@ impl<A: Application> AppRuntime<A> {
             Some(unbound_devtools::DevToolsHitTarget::StyleFilterBox) => {
                 let _ = self.handle_devtools_action(
                     unbound_devtools::DevToolsAction::FocusStyleFilter(true),
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::StyleFilterClearButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::ClearStyleFilter,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::ConsoleRestoreLevelsButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::ConsoleRestoreAllLevels,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::PerfClearButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::PerfClearData,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::PerfResetZoomButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::PerfResetZoom,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::FrameHistoryClearButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::FrameClearHistory,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::FrameHistoryDeleteOption(idx)) => {
+                if let Some(cid) = self
+                    .inspector
+                    .last_snapshot()
+                    .and_then(|s| s.frame_history.get(idx))
+                    .map(|item| item.capture_id)
+                {
+                    let _ = self.handle_devtools_action(
+                        unbound_devtools::DevToolsAction::FrameDeleteCapture(cid),
+                        viewport,
+                    );
+                }
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::FrameTexHdrReset) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::FrameTexHdrReset,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::FrameTexHdrToneMapOption(op)) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::FrameTexSetHdrToneMap(op),
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::VramClosePreviewButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::VramClearSelection,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::UndoOverridesButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::UndoClearOverrides,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::UndoConsoleButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::UndoClearConsole,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::UndoFrameHistoryButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::UndoFrameClearHistory,
                     viewport,
                 );
                 changed = true;

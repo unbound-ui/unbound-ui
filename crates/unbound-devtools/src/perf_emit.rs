@@ -141,6 +141,20 @@ pub(super) fn emit_perf_sub_toolbar(
     };
     let actions = [
         (
+            crate::devtools_perf_reset_zoom_key(),
+            strings.perf_reset_zoom,
+            FluentIcon::Refresh,
+            false,
+            false,
+        ),
+        (
+            crate::devtools_perf_clear_key(),
+            strings.perf_clear,
+            FluentIcon::Delete,
+            false,
+            false,
+        ),
+        (
             devtools_perf_refresh_tlsf_key(),
             strings.perf_refresh_vram,
             FluentIcon::Refresh,

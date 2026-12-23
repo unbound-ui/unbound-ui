@@ -255,6 +255,7 @@ const KIND_FRAME_JUMP_ELEMENT: u64 = 0x0000_0000_1600_0000;
 const KIND_FRAME_JUMP_VRAM: u64 = 0x0000_0000_1700_0000;
 const KIND_FRAME_COMPARE_B_OPTION: u64 = 0x0000_0000_1800_0000;
 const KIND_CONTEXT_SUBMENU_ITEM: u64 = 0x0000_0000_1900_0000;
+const KIND_FRAME_HISTORY_DELETE: u64 = 0x0000_0000_1A00_0000;
 
 /// 统一上下文菜单自动注入的「Inspect Element」保留项语义标识符。
 pub const DEVTOOLS_INSPECT_CONTEXT_MENU_ID: &str = "devtools.inspect_element";
@@ -450,6 +451,17 @@ const STATIC_PANEL_ADD_MENU: u64 = 0x00D1;
 const STATIC_PANEL_CLOSE_BASE: u64 = 0x00D2; // 0x00D2..=0x00D6 (5 面板关闭按钮)
 const STATIC_PANEL_ADD_ITEM_BASE: u64 = 0x00D7; // 0x00D7..=0x00DB (5 面板加号菜单项)
 const STATIC_COPY_SCREENSHOT: u64 = 0x00DC;
+const STATIC_STYLE_FILTER_CLEAR: u64 = 0x00DD;
+const STATIC_CONSOLE_RESTORE_LEVELS: u64 = 0x00DE;
+const STATIC_PERF_CLEAR: u64 = 0x00DF;
+const STATIC_PERF_RESET_ZOOM: u64 = 0x00E0;
+const STATIC_FRAME_HISTORY_CLEAR: u64 = 0x00E1;
+const STATIC_FRAME_HDR_RESET: u64 = 0x00E2;
+const STATIC_VRAM_CLOSE_PREVIEW: u64 = 0x00E3;
+const STATIC_UNDO_OVERRIDES: u64 = 0x00E4;
+const STATIC_UNDO_CONSOLE: u64 = 0x00E5;
+const STATIC_UNDO_FRAME_HISTORY: u64 = 0x00E6;
+const STATIC_FRAME_HDR_TONEMAP_OP_BASE: u64 = 0x00E7; // 0x00E7..=0x00EB (5 HDR tone map ops)
 
 /// 右侧停靠默认抽屉宽度（逻辑像素）。
 pub const DEVTOOLS_DEFAULT_RIGHT_WIDTH: f32 = 380.0;
@@ -1224,8 +1236,10 @@ pub struct FrameInspectorState {
     pub selected_pixel: Option<[u32; 2]>,
     /// 已折叠的父事件 ID 集合。
     pub collapsed_event_ids: FxHashSet<u32>,
-    /// 事件树搜索过滤词。
+    /// 事件树搜索过滤词（与 `search_edit` 同步，兼容只读访问）。
     pub search_query: String,
+    /// 事件树搜索框无头编辑状态（单源真相，BG-02）。
+    pub search_edit: TextEditState,
     /// 事件搜索框是否聚焦。
     pub search_focused: bool,
     /// 历史帧下拉菜单是否展开。
@@ -1279,6 +1293,7 @@ impl FrameInspectorState {
             selected_pixel: None,
             collapsed_event_ids: FxHashSet::default(),
             search_query: String::new(),
+            search_edit: TextEditState::new(),
             search_focused: false,
             history_dropdown_open: false,
             left_split_ratio: 0.26,
@@ -2117,6 +2132,30 @@ pub enum DevToolsHitTarget {
     Tab(DevToolsTab),
     /// Styles 页签：样式属性过滤输入框。
     StyleFilterBox,
+    /// Styles 页签：样式属性过滤一键清空按钮（`×`，BG-06）。
+    StyleFilterClearButton,
+    /// Console 空态：全关日志级别时一键恢复全部级别按钮（BG-05）。
+    ConsoleRestoreLevelsButton,
+    /// Performance 工具条：清空录制数据按钮（BG-04）。
+    PerfClearButton,
+    /// Performance 工具条：重置时间轴缩放按钮（BG-04）。
+    PerfResetZoomButton,
+    /// Frame 历史下拉：清空全部帧捕获历史按钮（BG-03）。
+    FrameHistoryClearButton,
+    /// Frame 历史下拉：单条删除帧捕获历史按钮（携带下标，BG-03）。
+    FrameHistoryDeleteOption(usize),
+    /// Frame HDR 调试行：一键重置曝光/Gamma 按钮（BG-08）。
+    FrameTexHdrReset,
+    /// Frame HDR 调试行：显式色调映射算子选择按钮（BG-08）。
+    FrameTexHdrToneMapOption(unbound_gpu::HdrToneMapOp),
+    /// VRAM 预览控制条：关闭预览/取消选中按钮（BG-09）。
+    VramClosePreviewButton,
+    /// Elements 覆写清除撤销按钮（BG-07）。
+    UndoOverridesButton,
+    /// Console 清空撤销按钮（BG-05）。
+    UndoConsoleButton,
+    /// Frame 帧历史清空撤销按钮（BG-03）。
+    UndoFrameHistoryButton,
     /// Styles 页签：`:hov` 强制伪状态面板切换按钮。
     ForceStateToggleButton,
     /// Styles 页签：单个伪状态强制开关复选框。
@@ -2528,6 +2567,85 @@ pub const fn devtools_tab_key(tab: DevToolsTab) -> u64 {
 #[must_use]
 pub const fn devtools_style_filter_box_key() -> u64 {
     DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_STYLE_FILTER_BOX
+}
+
+/// 返回 Styles 页签样式过滤一键清空按钮的稳定热区键（BG-06）。
+#[must_use]
+pub const fn devtools_style_filter_clear_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_STYLE_FILTER_CLEAR
+}
+
+/// 返回 Console 空态「恢复全部级别」按钮的稳定热区键（BG-05）。
+#[must_use]
+pub const fn devtools_console_restore_levels_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_CONSOLE_RESTORE_LEVELS
+}
+
+/// 返回 Performance 工具条「清空」按钮的稳定热区键（BG-04）。
+#[must_use]
+pub const fn devtools_perf_clear_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_PERF_CLEAR
+}
+
+/// 返回 Performance 工具条「重置缩放」按钮的稳定热区键（BG-04）。
+#[must_use]
+pub const fn devtools_perf_reset_zoom_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_PERF_RESET_ZOOM
+}
+
+/// 返回 Frame 历史下拉「清空历史」按钮的稳定热区键（BG-03）。
+#[must_use]
+pub const fn devtools_frame_history_clear_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_HISTORY_CLEAR
+}
+
+/// 返回 Frame 历史下拉单条删除按钮的稳定热区键（BG-03）。
+#[must_use]
+pub const fn devtools_frame_history_delete_key(index: usize) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_FRAME_HISTORY_DELETE | ((index as u64) & 0x00FF_FFFF)
+}
+
+/// 返回 Frame HDR 参数重置按钮的稳定热区键（BG-08）。
+#[must_use]
+pub const fn devtools_frame_hdr_reset_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_FRAME_HDR_RESET
+}
+
+/// 返回指定 HDR 色调映射算子显式选择按钮的稳定热区键（BG-08）。
+#[must_use]
+pub const fn devtools_frame_hdr_tonemap_op_key(op: unbound_gpu::HdrToneMapOp) -> u64 {
+    let idx = match op {
+        unbound_gpu::HdrToneMapOp::Linear => 0,
+        unbound_gpu::HdrToneMapOp::AcesFilmic => 1,
+        unbound_gpu::HdrToneMapOp::AgX => 2,
+        unbound_gpu::HdrToneMapOp::KhronosPbrNeutral => 3,
+        unbound_gpu::HdrToneMapOp::ReinhardExtended => 4,
+    };
+    DEVTOOLS_KEY_BASE | KIND_STATIC | (STATIC_FRAME_HDR_TONEMAP_OP_BASE + idx)
+}
+
+/// 返回 VRAM 预览区「关闭预览」按钮的稳定热区键（BG-09）。
+#[must_use]
+pub const fn devtools_vram_close_preview_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_CLOSE_PREVIEW
+}
+
+/// 返回 Elements 覆写清除撤销按钮的稳定热区键（BG-07）。
+#[must_use]
+pub const fn devtools_undo_overrides_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_UNDO_OVERRIDES
+}
+
+/// 返回 Console 清空撤销按钮的稳定热区键（BG-05）。
+#[must_use]
+pub const fn devtools_undo_console_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_UNDO_CONSOLE
+}
+
+/// 返回 Frame 历史清空撤销按钮的稳定热区键（BG-03）。
+#[must_use]
+pub const fn devtools_undo_frame_history_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_UNDO_FRAME_HISTORY
 }
 
 /// 构造 Styles 页签 `:hov` 强制伪状态面板切换按钮热区键。
@@ -3443,6 +3561,18 @@ pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
         DevToolsHitTarget::SplitterHandle => devtools_splitter_handle_key(),
         DevToolsHitTarget::Tab(tab) => devtools_tab_key(tab),
         DevToolsHitTarget::StyleFilterBox => devtools_style_filter_box_key(),
+        DevToolsHitTarget::StyleFilterClearButton => devtools_style_filter_clear_key(),
+        DevToolsHitTarget::ConsoleRestoreLevelsButton => devtools_console_restore_levels_key(),
+        DevToolsHitTarget::PerfClearButton => devtools_perf_clear_key(),
+        DevToolsHitTarget::PerfResetZoomButton => devtools_perf_reset_zoom_key(),
+        DevToolsHitTarget::FrameHistoryClearButton => devtools_frame_history_clear_key(),
+        DevToolsHitTarget::FrameHistoryDeleteOption(idx) => devtools_frame_history_delete_key(idx),
+        DevToolsHitTarget::FrameTexHdrReset => devtools_frame_hdr_reset_key(),
+        DevToolsHitTarget::FrameTexHdrToneMapOption(op) => devtools_frame_hdr_tonemap_op_key(op),
+        DevToolsHitTarget::VramClosePreviewButton => devtools_vram_close_preview_key(),
+        DevToolsHitTarget::UndoOverridesButton => devtools_undo_overrides_key(),
+        DevToolsHitTarget::UndoConsoleButton => devtools_undo_console_key(),
+        DevToolsHitTarget::UndoFrameHistoryButton => devtools_undo_frame_history_key(),
         DevToolsHitTarget::ForceStateToggleButton => devtools_force_state_toggle_key(),
         DevToolsHitTarget::ForcedPseudoStateCheckbox(kind) => {
             devtools_forced_pseudo_state_key(kind)
@@ -3619,6 +3749,28 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
                 Some(DevToolsHitTarget::Tab(DevToolsTab::EventsAndHealth))
             }
             STATIC_STYLE_FILTER_BOX => Some(DevToolsHitTarget::StyleFilterBox),
+            STATIC_STYLE_FILTER_CLEAR => Some(DevToolsHitTarget::StyleFilterClearButton),
+            STATIC_CONSOLE_RESTORE_LEVELS => Some(DevToolsHitTarget::ConsoleRestoreLevelsButton),
+            STATIC_PERF_CLEAR => Some(DevToolsHitTarget::PerfClearButton),
+            STATIC_PERF_RESET_ZOOM => Some(DevToolsHitTarget::PerfResetZoomButton),
+            STATIC_FRAME_HISTORY_CLEAR => Some(DevToolsHitTarget::FrameHistoryClearButton),
+            STATIC_FRAME_HDR_RESET => Some(DevToolsHitTarget::FrameTexHdrReset),
+            STATIC_VRAM_CLOSE_PREVIEW => Some(DevToolsHitTarget::VramClosePreviewButton),
+            STATIC_UNDO_OVERRIDES => Some(DevToolsHitTarget::UndoOverridesButton),
+            STATIC_UNDO_CONSOLE => Some(DevToolsHitTarget::UndoConsoleButton),
+            STATIC_UNDO_FRAME_HISTORY => Some(DevToolsHitTarget::UndoFrameHistoryButton),
+            p if p >= STATIC_FRAME_HDR_TONEMAP_OP_BASE
+                && p < STATIC_FRAME_HDR_TONEMAP_OP_BASE + 5 =>
+            {
+                let op = match p - STATIC_FRAME_HDR_TONEMAP_OP_BASE {
+                    0 => unbound_gpu::HdrToneMapOp::Linear,
+                    1 => unbound_gpu::HdrToneMapOp::AcesFilmic,
+                    2 => unbound_gpu::HdrToneMapOp::AgX,
+                    3 => unbound_gpu::HdrToneMapOp::KhronosPbrNeutral,
+                    _ => unbound_gpu::HdrToneMapOp::ReinhardExtended,
+                };
+                Some(DevToolsHitTarget::FrameTexHdrToneMapOption(op))
+            }
             STATIC_FORCE_STATE_TOGGLE => Some(DevToolsHitTarget::ForceStateToggleButton),
             STATIC_FORCE_HOVER => Some(DevToolsHitTarget::ForcedPseudoStateCheckbox(
                 PseudoStateKind::Hover,
@@ -3886,6 +4038,9 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
             parent_index: ((payload >> 12) & 0x0FFF) as usize,
             child_index: (payload & 0x0FFF) as usize,
         }),
+        KIND_FRAME_HISTORY_DELETE => {
+            Some(DevToolsHitTarget::FrameHistoryDeleteOption(payload as usize))
+        }
         _ => None,
     }
 }
@@ -4324,6 +4479,30 @@ pub enum DevToolsAction {
     FocusStyleFilter(bool),
     /// 更新 Styles 页签样式属性过滤词。
     SetStyleFilter(String),
+    /// 一键清空 Styles 页签样式属性过滤词（BG-06）。
+    ClearStyleFilter,
+    /// 撤销最近一次「清除全部覆写」（BG-07）。
+    UndoClearOverrides,
+    /// 清空 Performance 当前录制数据与统计环形历史（BG-04）。
+    PerfClearData,
+    /// 重置 Performance 时间轴缩放与滚动位置（BG-04）。
+    PerfResetZoom,
+    /// 恢复 Console 全部日志级别过滤（BG-05）。
+    ConsoleRestoreAllLevels,
+    /// 撤销最近一次「清空控制台」（BG-05）。
+    UndoClearConsole,
+    /// 删除 Frame 面板历史列表中的指定抓帧记录（BG-03）。
+    FrameDeleteCapture(u64),
+    /// 清空 Frame 面板全部帧捕获历史（BG-03）。
+    FrameClearHistory,
+    /// 撤销最近一次「清空帧捕获历史」（BG-03）。
+    UndoFrameClearHistory,
+    /// 重置 Frame HDR 曝光 EV 与 Gamma 至默认值（BG-08）。
+    FrameTexHdrReset,
+    /// 显式设置 Frame HDR 色调映射算子（BG-08，替代循环点击）。
+    FrameTexSetHdrToneMap(unbound_gpu::HdrToneMapOp),
+    /// 清除 VRAM 当前选中资源并关闭纹理预览（BG-09）。
+    VramClearSelection,
     /// 暂停或恢复 Events 页签的事件录制。
     ToggleEventsPaused,
     /// 清空事件轨迹（宿主响应后清空采集缓冲）。
@@ -5347,6 +5526,10 @@ pub struct DevToolsState {
     pub frame: FrameInspectorState,
     /// 内置动态过滤与排序列表共享的 ADR-0129 FLIP 布局过渡控制器。
     pub(crate) list_transitions: list_transitions::DevToolsListTransitions,
+    /// 最近一次「清除全部覆写」的临时撤销快照（BG-07）。
+    pub last_cleared_overrides: Option<(FxHashSet<u64>, FxHashMap<u64, ForcedPseudoStates>)>,
+    /// Performance 时间轴水平缩放倍率（BG-04，默认 `1.0`）。
+    pub perf_zoom: f32,
 }
 
 impl Default for DevToolsState {
@@ -5445,6 +5628,8 @@ impl DevToolsState {
             vram: VramInspectorState::new(),
             frame: FrameInspectorState::new(),
             list_transitions: list_transitions::DevToolsListTransitions::new(),
+            last_cleared_overrides: None,
+            perf_zoom: 1.0,
         }
     }
 
@@ -5819,6 +6004,7 @@ impl DevToolsState {
             DEVTOOLS_STYLE_FILTER_FOCUS_ID => Some(&self.style_filter_edit),
             DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID => Some(&self.console_search_edit),
             DEVTOOLS_VRAM_SEARCH_FOCUS_ID => Some(&self.vram.search_edit),
+            DEVTOOLS_FRAME_SEARCH_FOCUS_ID => Some(&self.frame.search_edit),
             _ => None,
         }
     }
@@ -5833,17 +6019,19 @@ impl DevToolsState {
             DEVTOOLS_STYLE_FILTER_FOCUS_ID => Some(&mut self.style_filter_edit),
             DEVTOOLS_CONSOLE_SEARCH_FOCUS_ID => Some(&mut self.console_search_edit),
             DEVTOOLS_VRAM_SEARCH_FOCUS_ID => Some(&mut self.vram.search_edit),
+            DEVTOOLS_FRAME_SEARCH_FOCUS_ID => Some(&mut self.frame.search_edit),
             _ => None,
         }
     }
 
-    /// 取消全部 4 个搜索/过滤框上可能残留的 IME 预编辑组合态。
+    /// 取消全部 5 个搜索/过滤框上可能残留的 IME 预编辑组合态。
     pub fn cancel_all_search_compositions(&mut self) -> bool {
         let mut cancelled = false;
         cancelled |= self.search_edit.cancel_composition();
         cancelled |= self.style_filter_edit.cancel_composition();
         cancelled |= self.console_search_edit.cancel_composition();
         cancelled |= self.vram.search_edit.cancel_composition();
+        cancelled |= self.frame.search_edit.cancel_composition();
         cancelled
     }
 
@@ -6436,10 +6624,25 @@ impl DevToolsState {
         !self.hidden_nodes.is_empty() || self.forced_states.values().any(ForcedPseudoStates::any)
     }
 
-    /// 一键清除全部实时节点隐藏覆写与强制伪状态覆写。
+    /// 一键清除全部实时节点隐藏覆写与强制伪状态覆写（保留撤销快照，BG-07）。
     pub fn clear_all_overrides(&mut self) {
+        if self.has_any_overrides() {
+            self.last_cleared_overrides =
+                Some((self.hidden_nodes.clone(), self.forced_states.clone()));
+        }
         self.hidden_nodes.clear();
         self.forced_states.clear();
+    }
+
+    /// 撤销最近一次「清除全部覆写」（BG-07）。返回是否实际恢复了快照。
+    pub fn undo_clear_overrides(&mut self) -> bool {
+        if let Some((hidden, forced)) = self.last_cleared_overrides.take() {
+            self.hidden_nodes = hidden;
+            self.forced_states = forced;
+            true
+        } else {
+            false
+        }
     }
 
     /// 记录一帧性能统计样本至 120 帧环形历史缓冲。
@@ -6643,6 +6846,61 @@ impl DevToolsState {
             DevToolsAction::SetStyleFilter(filter) => {
                 self.style_filter_edit.set_text(filter);
                 self.detail_scroll.set_offset_unclamped(Vec2::ZERO);
+            }
+            DevToolsAction::ClearStyleFilter => {
+                self.style_filter_edit.set_text("");
+                self.detail_scroll.set_offset_unclamped(Vec2::ZERO);
+            }
+            DevToolsAction::UndoClearOverrides => {
+                let _ = self.undo_clear_overrides();
+            }
+            DevToolsAction::PerfClearData => {
+                self.perf_stats = DevToolsPerfStats::default();
+                self.perf_scroll_y = 0.0;
+                self.selected_capture_pass = None;
+                self.selected_capture_primitive = None;
+            }
+            DevToolsAction::PerfResetZoom => {
+                self.perf_zoom = 1.0;
+                self.perf_scroll_y = 0.0;
+            }
+            DevToolsAction::ConsoleRestoreAllLevels => {
+                self.console_level_mask = ConsoleLevel::MASK_ALL;
+            }
+            DevToolsAction::UndoClearConsole => {}
+            DevToolsAction::FrameDeleteCapture(capture_id) => {
+                if self.frame.selected_capture_id == Some(capture_id) {
+                    self.frame.selected_capture_id = None;
+                    self.frame.selected_event_id = None;
+                    self.frame.selected_rt_snapshot = None;
+                    self.frame.selected_pixel = None;
+                    self.frame.texture.crosshair_pixel = None;
+                }
+            }
+            DevToolsAction::FrameClearHistory => {
+                self.frame.selected_capture_id = None;
+                self.frame.selected_event_id = None;
+                self.frame.selected_rt_snapshot = None;
+                self.frame.selected_pixel = None;
+                self.frame.texture.crosshair_pixel = None;
+                self.frame.history_dropdown_open = false;
+                self.frame.events_scroll.set_offset_unclamped(Vec2::ZERO);
+            }
+            DevToolsAction::UndoFrameClearHistory => {}
+            DevToolsAction::FrameTexHdrReset => {
+                self.frame.texture.exposure_ev = 0.0;
+                self.frame.texture.gamma = 2.2;
+            }
+            DevToolsAction::FrameTexSetHdrToneMap(op) => {
+                self.frame.texture.hdr_enabled = op != unbound_gpu::HdrToneMapOp::Linear;
+                self.frame.texture.tone_map = op;
+            }
+            DevToolsAction::VramClearSelection => {
+                self.vram.selection = None;
+                self.vram.hovered_sub_item = None;
+                self.vram.fit_mode = true;
+                self.vram.pan = Vec2::ZERO;
+                self.vram.props_scroll.set_offset_unclamped(Vec2::ZERO);
             }
             DevToolsAction::ToggleEventsPaused => {
                 self.events_paused = !self.events_paused;
@@ -6927,10 +7185,29 @@ impl DevToolsState {
             }
             DevToolsAction::FrameSelectInspectorTab(tab) => {
                 self.frame.active_tab = tab;
+                // BG-01: 宽窄检视维度双向映射同步，跨 640px 断点缩放保持同一维度。
+                self.frame.narrow_drawer_tab = match tab {
+                    FrameInspectorTab::Pipeline => FrameNarrowDrawerTab::Pipeline,
+                    FrameInspectorTab::Resources => FrameNarrowDrawerTab::Resources,
+                    FrameInspectorTab::Pixel => FrameNarrowDrawerTab::Pixel,
+                };
                 self.frame.inspector_scroll.set_offset_unclamped(Vec2::ZERO);
             }
             DevToolsAction::FrameSelectNarrowTab(tab) => {
                 self.frame.narrow_drawer_tab = tab;
+                // BG-01: 窄屏切换检视维度同步回宽屏页签（Events 保持既有 active_tab）。
+                match tab {
+                    FrameNarrowDrawerTab::Pipeline => {
+                        self.frame.active_tab = FrameInspectorTab::Pipeline;
+                    }
+                    FrameNarrowDrawerTab::Resources => {
+                        self.frame.active_tab = FrameInspectorTab::Resources;
+                    }
+                    FrameNarrowDrawerTab::Pixel => {
+                        self.frame.active_tab = FrameInspectorTab::Pixel;
+                    }
+                    FrameNarrowDrawerTab::Events => {}
+                }
                 self.frame.inspector_scroll.set_offset_unclamped(Vec2::ZERO);
             }
             DevToolsAction::FrameSelectRtSnapshot(idx) => {
@@ -6947,10 +7224,12 @@ impl DevToolsState {
                 }
             }
             DevToolsAction::FrameSetSearchQuery(query) => {
+                self.frame.search_edit.set_text(query.clone());
                 self.frame.search_query = query;
                 self.frame.events_scroll.set_offset_unclamped(Vec2::ZERO);
             }
             DevToolsAction::FrameClearSearch => {
+                self.frame.search_edit.set_text("");
                 self.frame.search_query.clear();
                 self.frame.events_scroll.set_offset_unclamped(Vec2::ZERO);
             }
@@ -9253,5 +9532,106 @@ mod tests {
             let tier = unbound_widgets::LayerTier::from(band);
             assert_eq!(crate::ExplodedZBand::from(tier), band);
         }
+    }
+
+    #[test]
+    fn t09_behavior_gaps_roundtrip_and_state_invariants() {
+        let vp = Vec2::new(1280.0, 800.0);
+        let mut state = DevToolsState::new();
+
+        // BG-01: 宽窄检视维度双向同步
+        state.apply_action(
+            DevToolsAction::FrameSelectInspectorTab(FrameInspectorTab::Resources),
+            vp,
+        );
+        assert_eq!(
+            state.frame.narrow_drawer_tab,
+            FrameNarrowDrawerTab::Resources
+        );
+        state.apply_action(
+            DevToolsAction::FrameSelectNarrowTab(FrameNarrowDrawerTab::Pixel),
+            vp,
+        );
+        assert_eq!(state.frame.active_tab, FrameInspectorTab::Pixel);
+
+        // BG-02: Frame 搜索框纳入统一 TextEditState
+        state.apply_action(DevToolsAction::FrameSetSearchQuery("btn".to_owned()), vp);
+        assert_eq!(state.frame.search_edit.text(), "btn");
+        assert_eq!(state.frame.search_query, "btn");
+        assert!(
+            state
+                .search_edit_for_focus(DEVTOOLS_FRAME_SEARCH_FOCUS_ID)
+                .is_some()
+        );
+        state.apply_action(DevToolsAction::FrameClearSearch, vp);
+        assert!(state.frame.search_edit.text().is_empty());
+
+        // BG-04: Performance 清空与缩放重置
+        state.perf_zoom = 2.5;
+        state.apply_action(DevToolsAction::PerfResetZoom, vp);
+        assert_eq!(state.perf_zoom, 1.0);
+
+        // BG-05: Console 全关级别一键恢复
+        state.apply_action(DevToolsAction::SetConsoleLevelMask(0), vp);
+        assert_eq!(state.console_level_mask, 0);
+        state.apply_action(DevToolsAction::ConsoleRestoreAllLevels, vp);
+        assert_eq!(state.console_level_mask, ConsoleLevel::MASK_ALL);
+
+        // BG-06: StyleFilterClearButton
+        state.apply_action(DevToolsAction::SetStyleFilter("color".to_owned()), vp);
+        state.apply_action(DevToolsAction::ClearStyleFilter, vp);
+        assert!(state.style_filter_edit.text().is_empty());
+
+        // BG-07: ClearAllOverrides 与 Undo
+        state.toggle_hide_node(0x99);
+        assert!(state.has_any_overrides());
+        state.apply_action(DevToolsAction::ClearAllOverrides, vp);
+        assert!(!state.has_any_overrides());
+        state.apply_action(DevToolsAction::UndoClearOverrides, vp);
+        assert!(state.has_any_overrides());
+
+        // BG-08: HDR 重置与显式色调映射
+        state.apply_action(DevToolsAction::FrameTexSetHdrExposure(3.0), vp);
+        state.apply_action(DevToolsAction::FrameTexSetHdrGamma(1.5), vp);
+        state.apply_action(
+            DevToolsAction::FrameTexSetHdrToneMap(unbound_gpu::HdrToneMapOp::AgX),
+            vp,
+        );
+        assert_eq!(
+            state.frame.texture.tone_map,
+            unbound_gpu::HdrToneMapOp::AgX
+        );
+        state.apply_action(DevToolsAction::FrameTexHdrReset, vp);
+        assert_eq!(state.frame.texture.exposure_ev, 0.0);
+        assert_eq!(state.frame.texture.gamma, 2.2);
+
+        // BG-09: VRAM 清除选中/关闭预览
+        state.vram.selection = Some(VramSelection::Resource(42));
+        state.apply_action(DevToolsAction::VramClearSelection, vp);
+        assert!(state.vram.selection.is_none());
+
+        // 热区键编解码往返
+        for target in [
+            DevToolsHitTarget::StyleFilterClearButton,
+            DevToolsHitTarget::ConsoleRestoreLevelsButton,
+            DevToolsHitTarget::PerfClearButton,
+            DevToolsHitTarget::PerfResetZoomButton,
+            DevToolsHitTarget::FrameHistoryClearButton,
+            DevToolsHitTarget::FrameHistoryDeleteOption(3),
+            DevToolsHitTarget::FrameTexHdrReset,
+            DevToolsHitTarget::FrameTexHdrToneMapOption(unbound_gpu::HdrToneMapOp::AgX),
+            DevToolsHitTarget::VramClosePreviewButton,
+            DevToolsHitTarget::UndoOverridesButton,
+            DevToolsHitTarget::UndoConsoleButton,
+            DevToolsHitTarget::UndoFrameHistoryButton,
+        ] {
+            let k = encode_devtools_key(target);
+            assert_eq!(decode_devtools_key(k), Some(target));
+        }
+
+        // 末项面板禁关保护
+        state.open_panels = vec![DevToolsPanel::Elements];
+        assert!(!state.close_panel(DevToolsPanel::Elements));
+        assert_eq!(state.normalized_open_panels(), vec![DevToolsPanel::Elements]);
     }
 }
