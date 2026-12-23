@@ -6,12 +6,13 @@ use unbound_icons::FluentIcon;
 use unbound_widgets::{PersistKey, ScrollPersistence};
 
 use super::{
-    WELCOME_CLOSE_BUTTON_KEY, WELCOME_PRIMARY_ACTION_KEY, WELCOME_SCROLL_PERSIST_KEY,
+    WELCOME_CLOSE_BUTTON_KEY, WELCOME_PRIMARY_ACTION_KEY, WELCOME_RECENT_CLEAR_ALL_KEY,
+    WELCOME_RECENT_DISMISS_UNDO_KEY, WELCOME_RECENT_UNDO_KEY, WELCOME_SCROLL_PERSIST_KEY,
     WELCOME_SECONDARY_ACTION_KEY, WELCOME_SHOW_ON_STARTUP_KEY, WelcomeActionDecoder,
     WelcomeBadgeTone, WelcomeCardInteraction, WelcomeCardItem, WelcomeEvent, WelcomeFooterConfig,
-    WelcomeHero, WelcomeLayoutMode, WelcomePageModel, WelcomeQuickAction, WelcomeSection,
-    WelcomeStep, WelcomeStrings, WelcomeViewState, apply_welcome_event, decode_action_key,
-    encode_action_key,
+    WelcomeHero, WelcomeLayoutMode, WelcomePageModel, WelcomeQuickAction, WelcomeRecentItem,
+    WelcomeRecentUndoBuffer, WelcomeSection, WelcomeStep, WelcomeStrings, WelcomeViewState,
+    apply_welcome_event, decode_action_key, encode_action_key,
 };
 
 fn sample_model() -> WelcomePageModel {
@@ -318,6 +319,21 @@ fn seven_locale_strings_are_complete_and_support_cow_overrides() {
             &s.collapse_section_label,
             &s.toggle_on,
             &s.toggle_off,
+            &s.recent_items_title,
+            &s.recent_pinned_group_label,
+            &s.recent_unpinned_group_label,
+            &s.recent_clear_all_label,
+            &s.recent_pin_label,
+            &s.recent_unpin_label,
+            &s.recent_remove_label,
+            &s.recent_invalid_path_badge,
+            &s.recent_invalid_path_hint,
+            &s.recent_empty_title,
+            &s.recent_empty_description,
+            &s.recent_undo_single_message,
+            &s.recent_undo_cleared_message,
+            &s.recent_undo_action_label,
+            &s.recent_undo_dismiss_label,
         ] {
             assert!(!field.trim().is_empty(), "empty field for {locale:?}");
             assert!(
@@ -342,6 +358,9 @@ fn seven_locale_strings_are_complete_and_support_cow_overrides() {
     assert_eq!(en.primary_action_label, "Get started");
     assert_eq!(en.page_landmark_label, "Onboarding");
     assert_eq!(en.show_on_startup_label, "Show onboarding on startup");
+    assert_eq!(en.recent_items_title, "Recent projects");
+    assert_eq!(en.recent_clear_all_label, "Clear all");
+    assert_eq!(en.recent_undo_action_label, "Undo");
     assert_eq!(zh.page_landmark_label, "引导页");
     assert_eq!(zh.primary_action_label, "开始使用");
     assert_eq!(zh.show_on_startup_label, "下次启动时显示引导页");
@@ -349,19 +368,28 @@ fn seven_locale_strings_are_complete_and_support_cow_overrides() {
     assert_eq!(zh.back_label, "上一步");
     assert_eq!(zh.next_label, "下一步");
     assert_eq!(zh.finish_label, "开始使用");
+    assert_eq!(zh.recent_items_title, "最近项目");
+    assert_eq!(zh.recent_clear_all_label, "清空全部");
+    assert_eq!(zh.recent_undo_action_label, "撤销");
     assert_eq!(zh_tw.page_landmark_label, "導覽頁");
     assert_eq!(zh_tw.skip_label, "略過導覽");
+    assert_eq!(zh_tw.recent_items_title, "最近專案");
     assert_eq!(ja.page_landmark_label, "オンボーディング");
     assert_eq!(ja.close_label, "閉じる");
+    assert_eq!(ja.recent_items_title, "最近のプロジェクト");
     assert_eq!(ko.page_landmark_label, "온보딩");
     assert_eq!(ko.close_label, "닫기");
+    assert_eq!(ko.recent_items_title, "최근 프로젝트");
     assert_eq!(de.page_landmark_label, "Einführung");
     assert_eq!(de.close_label, "Schließen");
+    assert_eq!(de.recent_items_title, "Zuletzt verwendete Projekte");
     assert_eq!(fr.page_landmark_label, "Prise en main");
     assert_eq!(fr.close_label, "Fermer");
+    assert_eq!(fr.recent_items_title, "Projets récents");
 
     // 7 语种主文案应互相独立，避免静默回退英文或简体中文。
     assert_ne!(zh_tw.page_landmark_label, zh.page_landmark_label);
+    assert_ne!(zh_tw.recent_items_title, zh.recent_items_title);
     assert_ne!(ja.primary_action_label, en.primary_action_label);
     assert_ne!(ko.primary_action_label, en.primary_action_label);
     assert_ne!(de.primary_action_label, en.primary_action_label);
@@ -1379,4 +1407,289 @@ fn t10_behavior_gaps_scroll_reset_collapse_persistence_and_wizard_guards() {
     assert_eq!(decoded[0], Some(WelcomeEvent::CloseRequested));
     assert_eq!(decoded[1], None);
     assert_eq!(decoded[2], Some(WelcomeEvent::CloseRequested));
+}
+
+fn sample_recent_model() -> WelcomePageModel {
+    WelcomePageModel::new(
+        WelcomeHero::new("Workspace Studio", "Jump back into your projects")
+            .with_icon(FluentIcon::Home),
+    )
+    .with_recent_item(
+        WelcomeRecentItem::new("proj.alpha", "Alpha Engine", "/work/alpha")
+            .with_meta("2 hours ago")
+            .with_pinned(true)
+            .with_icon(FluentIcon::Folder),
+    )
+    .with_recent_item(
+        WelcomeRecentItem::new("proj.beta", "Beta Renderer", "/work/beta").with_meta("Yesterday"),
+    )
+    .with_recent_item(
+        WelcomeRecentItem::new("proj.missing", "Archived Scene", "/mnt/removed/scene")
+            .with_invalid_reason("Drive disconnected"),
+    )
+}
+
+#[test]
+fn recent_items_lifecycle_pin_remove_clear_undo_and_serde_roundtrip() {
+    let mut model = sample_recent_model();
+    let mut state = WelcomeViewState::from_model(&model);
+
+    // 1. Serde 往返保持置顶与失效路径字段，且旧版 JSON 缺省字段向下兼容。
+    let json = serde_json::to_string(&model).expect("serialize recent model");
+    let restored: WelcomePageModel = serde_json::from_str(&json).expect("deserialize recent model");
+    assert_eq!(restored.recent_items.len(), 3);
+    assert!(restored.recent_items[0].pinned);
+    assert!(restored.recent_items[0].path_valid);
+    assert!(!restored.recent_items[2].path_valid);
+    assert_eq!(
+        restored.recent_items[2].invalid_reason.as_deref(),
+        Some("Drive disconnected")
+    );
+
+    // 2. 动作键解码：打开、置顶切换、单条移除、清空全部。
+    assert_eq!(
+        WelcomeActionDecoder::decode(
+            WelcomeActionDecoder::recent_item_open_key(1),
+            &model,
+            &state
+        ),
+        Some(WelcomeEvent::RecentItemActivated("proj.beta".to_owned()))
+    );
+    assert_eq!(
+        WelcomeActionDecoder::decode(WelcomeActionDecoder::recent_item_pin_key(1), &model, &state),
+        Some(WelcomeEvent::RecentItemPinToggled {
+            item_id: "proj.beta".to_owned(),
+            pinned: true,
+        })
+    );
+    assert_eq!(
+        WelcomeActionDecoder::decode(
+            WelcomeActionDecoder::recent_item_remove_key(1),
+            &model,
+            &state
+        ),
+        Some(WelcomeEvent::RecentItemRemoved("proj.beta".to_owned()))
+    );
+    assert_eq!(
+        WelcomeActionDecoder::decode(WELCOME_RECENT_CLEAR_ALL_KEY, &model, &state),
+        Some(WelcomeEvent::RecentItemsCleared)
+    );
+    assert_eq!(
+        WelcomeActionDecoder::decode(WELCOME_RECENT_UNDO_KEY, &model, &state),
+        None
+    );
+
+    // 3. 置顶切换归约。
+    assert!(apply_welcome_event(
+        &mut model,
+        &mut state,
+        &WelcomeEvent::RecentItemPinToggled {
+            item_id: "proj.beta".to_owned(),
+            pinned: true,
+        },
+    ));
+    assert!(
+        model
+            .find_recent_item("proj.beta")
+            .is_some_and(|i| i.pinned)
+    );
+
+    // 4. 单条移除进入撤销缓冲，撤销后按原下标精准恢复。
+    assert!(apply_welcome_event(
+        &mut model,
+        &mut state,
+        &WelcomeEvent::RecentItemRemoved("proj.beta".to_owned()),
+    ));
+    assert_eq!(model.recent_items.len(), 2);
+    assert!(state.has_recent_undo());
+    assert_eq!(
+        state
+            .recent_undo
+            .as_ref()
+            .map(WelcomeRecentUndoBuffer::count),
+        Some(1)
+    );
+    assert_eq!(
+        state
+            .recent_undo
+            .as_ref()
+            .and_then(WelcomeRecentUndoBuffer::single_title),
+        Some("Beta Renderer")
+    );
+    assert_eq!(
+        WelcomeActionDecoder::decode(WELCOME_RECENT_UNDO_KEY, &model, &state),
+        Some(WelcomeEvent::RecentItemsUndoRequested)
+    );
+    assert!(apply_welcome_event(
+        &mut model,
+        &mut state,
+        &WelcomeEvent::RecentItemsUndoRequested,
+    ));
+    assert_eq!(model.recent_items.len(), 3);
+    assert_eq!(model.recent_items[1].id, "proj.beta");
+    assert!(!state.has_recent_undo());
+
+    // 5. 全部清空进入批量撤销缓冲，清空后撤销完整恢复；忽略后丢弃缓冲。
+    assert!(apply_welcome_event(
+        &mut model,
+        &mut state,
+        &WelcomeEvent::RecentItemsCleared,
+    ));
+    assert!(model.recent_items.is_empty());
+    assert_eq!(
+        state
+            .recent_undo
+            .as_ref()
+            .map(WelcomeRecentUndoBuffer::count),
+        Some(3)
+    );
+    assert_eq!(
+        WelcomeActionDecoder::decode(WELCOME_RECENT_CLEAR_ALL_KEY, &model, &state),
+        None
+    );
+    assert!(apply_welcome_event(
+        &mut model,
+        &mut state,
+        &WelcomeEvent::RecentItemsUndoRequested,
+    ));
+    assert_eq!(model.recent_items.len(), 3);
+    assert!(!state.has_recent_undo());
+
+    // 6. 移除后忽略撤销提示条。
+    assert!(apply_welcome_event(
+        &mut model,
+        &mut state,
+        &WelcomeEvent::RecentItemRemoved("proj.missing".to_owned()),
+    ));
+    assert_eq!(
+        WelcomeActionDecoder::decode(WELCOME_RECENT_DISMISS_UNDO_KEY, &model, &state),
+        Some(WelcomeEvent::RecentItemsUndoDismissed)
+    );
+    assert!(apply_welcome_event(
+        &mut model,
+        &mut state,
+        &WelcomeEvent::RecentItemsUndoDismissed,
+    ));
+    assert!(!state.has_recent_undo());
+}
+
+#[test]
+fn headless_recent_items_grouping_delete_key_clear_all_and_undo_work_end_to_end() {
+    use super::{NoopWelcomeHooks, WelcomeViewConfig, render_welcome_view};
+    use accesskit::Role;
+    use unbound_app::testing::assert_headless_layout_invariants;
+    use unbound_app::{
+        AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
+        ViewBuilder,
+    };
+    use unbound_input::PointerButton;
+    use unbound_math::Vec2;
+
+    const ROOT_KEY: u64 = 0x5745_8800;
+
+    struct RecentWelcomeApp;
+    impl Application for RecentWelcomeApp {
+        type State = (WelcomePageModel, WelcomeViewState, Vec<WelcomeEvent>);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let model = sample_recent_model();
+            let state = WelcomeViewState::from_model(&model);
+            (model, state, Vec::new())
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let Some(ev) =
+                WelcomeActionDecoder::decode_app_event(&event, ctx, &state.0, &state.1)
+            {
+                apply_welcome_event(&mut state.0, &mut state.1, &ev);
+                state.2.push(ev);
+                return EventOutcome::new(DirtyFlags::LAYOUT);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = WelcomeViewConfig::new(Locale::ZhCn);
+            let mut hooks = NoopWelcomeHooks;
+            render_welcome_view(ui, ROOT_KEY, &cfg, &state.0, &state.1, &mut hooks);
+        }
+    }
+
+    let mut rt = AppRuntime::new(RecentWelcomeApp, Vec2::new(1080.0, 860.0));
+    let _ = rt.frame(0.0);
+    assert_headless_layout_invariants(&rt);
+
+    // 1. 置顶项目应位于未置顶项目上方，且每条最近项目带 Role::ListItem 无障碍语义。
+    let open0 = rt
+        .widget_rect(WelcomeActionDecoder::recent_item_open_key(0))
+        .expect("pinned recent item 0 rect");
+    let open1 = rt
+        .widget_rect(WelcomeActionDecoder::recent_item_open_key(1))
+        .expect("unpinned recent item 1 rect");
+    assert!(
+        open1.origin.y >= open0.max().y - 0.5,
+        "pinned group must render above recent group"
+    );
+    let sem = rt.semantics();
+    let item0_sem = sem
+        .get(WelcomeActionDecoder::recent_item_open_key(0))
+        .expect("recent item 0 a11y node");
+    assert_eq!(item0_sem.role, Role::ListItem);
+    assert_eq!(item0_sem.label.as_str(), "Alpha Engine");
+
+    // 2. 聚焦第二条最近项目并按 Delete 键触发单条移除并展示撤销提示条。
+    rt.focus_node(Some(WelcomeActionDecoder::recent_item_open_key(1)));
+    let _ = rt.frame(0.0);
+    let _ = rt.key(AppKey::Delete, true, Modifiers::default());
+    let _ = rt.frame(0.0);
+    assert_eq!(rt.state().0.recent_items.len(), 2);
+    assert!(rt.widget_rect(WELCOME_RECENT_UNDO_KEY).is_some());
+    assert_headless_layout_invariants(&rt);
+
+    // 3. 点击撤销提示条「撤销」按钮恢复刚删除的项目。
+    let undo_rect = rt
+        .widget_rect(WELCOME_RECENT_UNDO_KEY)
+        .expect("undo button rect");
+    let undo_center = Vec2::new(undo_rect.center().x, undo_rect.center().y);
+    let _ = rt.pointer_move(undo_center);
+    let _ = rt.pointer_down(undo_center, PointerButton::Left);
+    let _ = rt.pointer_up(undo_center, PointerButton::Left);
+    let _ = rt.frame(0.0);
+    assert_eq!(rt.state().0.recent_items.len(), 3);
+    assert!(rt.widget_rect(WELCOME_RECENT_UNDO_KEY).is_none());
+
+    // 4. 点击「清空全部」后列表清空且空态与撤销提示条同时可见，点击撤销完整恢复。
+    let clear_rect = rt
+        .widget_rect(WELCOME_RECENT_CLEAR_ALL_KEY)
+        .expect("clear all button rect");
+    let clear_center = Vec2::new(clear_rect.center().x, clear_rect.center().y);
+    let _ = rt.pointer_move(clear_center);
+    let _ = rt.pointer_down(clear_center, PointerButton::Left);
+    let _ = rt.pointer_up(clear_center, PointerButton::Left);
+    let _ = rt.frame(0.0);
+    assert!(rt.state().0.recent_items.is_empty());
+    assert!(rt.widget_rect(WELCOME_RECENT_UNDO_KEY).is_some());
+    assert_headless_layout_invariants(&rt);
+
+    // 聚焦非最近项目按钮时按 Delete 键不应误删最近项目。
+    let undo_rect2 = rt
+        .widget_rect(WELCOME_RECENT_UNDO_KEY)
+        .expect("undo button after clear all");
+    let undo_center2 = Vec2::new(undo_rect2.center().x, undo_rect2.center().y);
+    let _ = rt.pointer_move(undo_center2);
+    let _ = rt.pointer_down(undo_center2, PointerButton::Left);
+    let _ = rt.pointer_up(undo_center2, PointerButton::Left);
+    let _ = rt.frame(0.0);
+    assert_eq!(rt.state().0.recent_items.len(), 3);
+
+    rt.focus_node(Some(WELCOME_PRIMARY_ACTION_KEY));
+    let _ = rt.frame(0.0);
+    let _ = rt.key(AppKey::Delete, true, Modifiers::default());
+    let _ = rt.frame(0.0);
+    assert_eq!(rt.state().0.recent_items.len(), 3);
 }

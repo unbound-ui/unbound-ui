@@ -4,7 +4,7 @@
 //! - **双布局契约**：支持工作区标签页（[`WelcomeLayoutMode::WorkspaceTab`]）与居中独立页
 //!   （[`WelcomeLayoutMode::StandaloneCentered`]），随视口宽度在宽/窄窗断点间自适应单双列；
 //! - **ADR-0062 滚动持久化**：主滚动容器显式消费 `view_state.content_scroll.persistence`；
-//! - **ADR-0087 焦点与地标**：顶部 Hero、引导分组与页面根容器均声明 `landmark_scope` 与
+//! - **ADR-0087 焦点与地标**：顶部 Hero、最近项目、引导分组与页面根容器均声明 `landmark_scope` 与
 //!   AccessKit 无障碍角色标签，所有交互控件支持键盘焦点流转；
 //! - **ADR-0094 超椭圆圆角**：卡片与容器统一消费 `CornerRole` 令牌。
 
@@ -26,16 +26,17 @@ use unbound_widgets::{
 use unbound_world::NodeId;
 
 use super::event::{
-    WELCOME_CLOSE_BUTTON_KEY, WELCOME_PRIMARY_ACTION_KEY, WELCOME_SECONDARY_ACTION_KEY,
+    WELCOME_CLOSE_BUTTON_KEY, WELCOME_PRIMARY_ACTION_KEY, WELCOME_RECENT_CLEAR_ALL_KEY,
+    WELCOME_RECENT_DISMISS_UNDO_KEY, WELCOME_RECENT_UNDO_KEY, WELCOME_SECONDARY_ACTION_KEY,
     WELCOME_SHOW_ON_STARTUP_KEY, WELCOME_WIZARD_FINISH_KEY, WELCOME_WIZARD_NEXT_KEY,
     WELCOME_WIZARD_PREV_KEY, WelcomeActionDecoder,
 };
 use super::i18n::WelcomeStrings;
 use super::model::{
     WelcomeBadgeTone, WelcomeCardInteraction, WelcomeCardItem, WelcomeLayoutMode, WelcomePageModel,
-    WelcomeQuickAction, WelcomeSection, WelcomeStep,
+    WelcomeQuickAction, WelcomeRecentItem, WelcomeSection, WelcomeStep,
 };
-use super::state::WelcomeViewState;
+use super::state::{WelcomeRecentUndoBuffer, WelcomeViewState};
 
 /// 工作区标签页模式默认最大内容宽度（px）。
 pub const DEFAULT_WELCOME_MAX_WIDTH_TAB: f32 = 960.0;
@@ -360,10 +361,19 @@ pub fn render_welcome_view(
                                      hooks: &mut dyn WelcomeRenderHooks| {
                                         // 仅在 Step 1（current_step == 0）渲染顶部品牌 Hero，Step 2..N 直接以步骤标题开篇。
                                         if step_idx == 0 {
-                                            render_hero(body, key, model, &strings, is_narrow, hooks);
+                                            render_hero(
+                                                body, key, model, &strings, is_narrow, hooks,
+                                            );
                                         }
-                                        render_wizard_step_header(body, key, step_idx, step, is_narrow);
-                                        render_wizard_highlights(body, key, step_idx, &step.highlights);
+                                        render_wizard_step_header(
+                                            body, key, step_idx, step, is_narrow,
+                                        );
+                                        render_wizard_highlights(
+                                            body,
+                                            key,
+                                            step_idx,
+                                            &step.highlights,
+                                        );
                                         render_sections_slice(
                                             body,
                                             key,
@@ -400,34 +410,28 @@ pub fn render_welcome_view(
                                         .gap(20.0);
                                     split_desc.flex_shrink = 0.0;
                                     split_desc.min_width = Dim::px(0.0);
-                                    col.container(
-                                        mix_key(key, 0x5745_6000),
-                                        split_desc,
-                                        |split| {
-                                            render_wizard_step_rail(
-                                                split,
-                                                key,
-                                                &model.steps,
-                                                step_idx,
-                                            );
-                                            let mut main_desc = RawNodeDesc::container()
-                                                .column()
-                                                .gap(section_density.section_gap());
-                                            main_desc.flex_grow = 1.0;
-                                            main_desc.flex_basis = Dim::px(0.0);
-                                            main_desc.min_width = Dim::px(0.0);
-                                            split.container(
-                                                mix_key(key, 0x5745_6002),
-                                                main_desc,
-                                                |main| {
-                                                    render_step_body(main, hooks);
-                                                },
-                                            );
-                                        },
-                                    );
+                                    col.container(mix_key(key, 0x5745_6000), split_desc, |split| {
+                                        render_wizard_step_rail(split, key, &model.steps, step_idx);
+                                        let mut main_desc = RawNodeDesc::container()
+                                            .column()
+                                            .gap(section_density.section_gap());
+                                        main_desc.flex_grow = 1.0;
+                                        main_desc.flex_basis = Dim::px(0.0);
+                                        main_desc.min_width = Dim::px(0.0);
+                                        split.container(
+                                            mix_key(key, 0x5745_6002),
+                                            main_desc,
+                                            |main| {
+                                                render_step_body(main, hooks);
+                                            },
+                                        );
+                                    });
                                 }
                             } else {
                                 render_hero(col, key, model, &strings, is_narrow, hooks);
+                                render_recent_items_section(
+                                    col, key, model, view_state, &strings, is_narrow,
+                                );
                                 render_sections_slice(
                                     col,
                                     key,
@@ -571,6 +575,391 @@ fn render_hero(
             });
 
             hooks.render_hero_extra(hero);
+        });
+    });
+}
+
+/// 渲染一等最近项目区块（置顶 / 最近分组、失效路径徽标与提示、单条移除、清空全部及撤销提示条）。
+fn render_recent_items_section(
+    col: &mut ViewBuilder<'_>,
+    root_key: u64,
+    model: &WelcomePageModel,
+    view_state: &WelcomeViewState,
+    strings: &WelcomeStrings,
+    is_narrow: bool,
+) {
+    if model.recent_items.is_empty()
+        && !model.show_recent_empty_state
+        && view_state.recent_undo.is_none()
+    {
+        return;
+    }
+
+    let recent_key = mix_key(root_key, 0x5745_7000);
+    let heading = model
+        .recent_items_title
+        .as_deref()
+        .unwrap_or(strings.recent_items_title.as_ref());
+
+    let mut sec_desc = RawNodeDesc::container()
+        .column()
+        .width(Dim::percent(100.0))
+        .gap(10.0);
+    sec_desc.flex_shrink = 0.0;
+    sec_desc.min_width = Dim::px(0.0);
+
+    col.landmark_scope(ScopeId::from_raw(mix_key(recent_key, 0x00f6)), |col| {
+        col.declare_semantic(recent_key, Role::Region, heading);
+        col.container(recent_key, sec_desc, |sec| {
+            // 区块顶栏：左侧分组标题 + 右侧「清空全部」按钮。
+            let mut hdr_desc = RawNodeDesc::container()
+                .row()
+                .width(Dim::percent(100.0))
+                .align(Align::Center)
+                .justify(Justify::SpaceBetween)
+                .gap(8.0);
+            hdr_desc.flex_shrink = 0.0;
+            hdr_desc.min_width = Dim::px(0.0);
+            sec.container(mix_key(recent_key, 0x0010), hdr_desc, |hdr| {
+                hdr.text_primary(
+                    mix_key(recent_key, 0x0011),
+                    heading,
+                    typography::font_size::TITLE,
+                    typography::weight::SEMIBOLD,
+                );
+                if !model.recent_items.is_empty() {
+                    hdr.unscoped(|ui| {
+                        ui.button(
+                            WELCOME_RECENT_CLEAR_ALL_KEY,
+                            ButtonDesc::new(Rect::ZERO, strings.recent_clear_all_label.as_ref())
+                                .with_variant(ButtonVariant::Subtle)
+                                .with_size(ButtonSize::Sm),
+                        );
+                    });
+                }
+            });
+
+            // 撤销缓冲提示条（单条移除或全部清空后显示）。
+            if let Some(undo) = &view_state.recent_undo {
+                render_recent_undo_banner(sec, recent_key, undo, strings, is_narrow);
+            }
+
+            if model.recent_items.is_empty() {
+                let mut empty_desc = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0))
+                    .padding(Edges::xy(16.0, 18.0))
+                    .gap(4.0)
+                    .radius(CornerRole::Card.base_radius())
+                    .fill_token(u32::from(Token::CARD_BG.raw()))
+                    .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
+                empty_desc.flex_shrink = 0.0;
+                empty_desc.min_width = Dim::px(0.0);
+                sec.container(mix_key(recent_key, 0x0020), empty_desc, |empty| {
+                    empty.text_primary(
+                        mix_key(recent_key, 0x0021),
+                        strings.recent_empty_title.as_ref(),
+                        typography::font_size::BODY,
+                        typography::weight::SEMIBOLD,
+                    );
+                    empty.text_muted_wrap(
+                        mix_key(recent_key, 0x0022),
+                        strings.recent_empty_description.as_ref(),
+                        TextStyle::sized(typography::font_size::CAPTION),
+                    );
+                });
+                return;
+            }
+
+            let pinned_indices: Vec<usize> = model
+                .recent_items
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, item)| item.pinned.then_some(idx))
+                .collect();
+            let unpinned_indices: Vec<usize> = model
+                .recent_items
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, item)| (!item.pinned).then_some(idx))
+                .collect();
+
+            if !pinned_indices.is_empty() {
+                render_recent_group(
+                    sec,
+                    mix_key(recent_key, 0x0100),
+                    strings.recent_pinned_group_label.as_ref(),
+                    &pinned_indices,
+                    &model.recent_items,
+                    strings,
+                    is_narrow,
+                );
+            }
+
+            if !unpinned_indices.is_empty() {
+                render_recent_group(
+                    sec,
+                    mix_key(recent_key, 0x0200),
+                    strings.recent_unpinned_group_label.as_ref(),
+                    &unpinned_indices,
+                    &model.recent_items,
+                    strings,
+                    is_narrow,
+                );
+            }
+        });
+    });
+}
+
+/// 渲染最近项目删除/清空后的撤销提示条。
+fn render_recent_undo_banner(
+    sec: &mut ViewBuilder<'_>,
+    recent_key: u64,
+    undo: &WelcomeRecentUndoBuffer,
+    strings: &WelcomeStrings,
+    is_narrow: bool,
+) {
+    let banner_key = mix_key(recent_key, 0x0030);
+    let message = match undo {
+        WelcomeRecentUndoBuffer::Single { item, .. } => {
+            format!("{}: {}", strings.recent_undo_single_message, item.title)
+        }
+        WelcomeRecentUndoBuffer::ClearedAll(items) => {
+            format!("{} ({})", strings.recent_undo_cleared_message, items.len())
+        }
+    };
+
+    let mut banner_desc = if is_narrow {
+        RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .padding(Edges::xy(14.0, 10.0))
+            .gap(8.0)
+    } else {
+        RawNodeDesc::container()
+            .row()
+            .width(Dim::percent(100.0))
+            .align(Align::Center)
+            .justify(Justify::SpaceBetween)
+            .padding(Edges::xy(14.0, 10.0))
+            .gap(12.0)
+    };
+    banner_desc = banner_desc
+        .radius(CornerRole::Card.base_radius())
+        .fill_token(u32::from(Token::CARD_BG.raw()))
+        .border(u32::from(Token::ACCENT.raw()), 1.0);
+    banner_desc.flex_shrink = 0.0;
+    banner_desc.min_width = Dim::px(0.0);
+
+    sec.declare_semantic(banner_key, Role::Status, &message);
+    sec.container(banner_key, banner_desc, |banner| {
+        let mut msg_wrap = RawNodeDesc::container().column();
+        msg_wrap.flex_grow = 1.0;
+        msg_wrap.min_width = Dim::px(0.0);
+        banner.container(mix_key(banner_key, 0x01), msg_wrap, |mw| {
+            mw.text_primary(
+                mix_key(banner_key, 0x02),
+                &message,
+                typography::font_size::BODY,
+                typography::weight::MEDIUM,
+            );
+        });
+
+        let mut actions_desc = RawNodeDesc::container().row().align(Align::Center).gap(6.0);
+        actions_desc.flex_shrink = 0.0;
+        banner.container(mix_key(banner_key, 0x03), actions_desc, |actions| {
+            actions.unscoped(|ui| {
+                ui.button(
+                    WELCOME_RECENT_UNDO_KEY,
+                    ButtonDesc::new(Rect::ZERO, strings.recent_undo_action_label.as_ref())
+                        .with_variant(ButtonVariant::Secondary)
+                        .with_size(ButtonSize::Sm),
+                );
+                ui.button(
+                    WELCOME_RECENT_DISMISS_UNDO_KEY,
+                    ButtonDesc::new(Rect::ZERO, strings.recent_undo_dismiss_label.as_ref())
+                        .with_variant(ButtonVariant::Subtle)
+                        .with_size(ButtonSize::Sm),
+                );
+            });
+        });
+    });
+}
+
+/// 渲染单个最近项目子分组（已置顶 / 最近打开）及其条目行。
+fn render_recent_group(
+    sec: &mut ViewBuilder<'_>,
+    group_key: u64,
+    group_label: &str,
+    indices: &[usize],
+    items: &[WelcomeRecentItem],
+    strings: &WelcomeStrings,
+    is_narrow: bool,
+) {
+    let mut group_desc = RawNodeDesc::container()
+        .column()
+        .width(Dim::percent(100.0))
+        .gap(6.0);
+    group_desc.flex_shrink = 0.0;
+    group_desc.min_width = Dim::px(0.0);
+
+    sec.container(group_key, group_desc, |group| {
+        group.text_muted(
+            mix_key(group_key, 0x01),
+            group_label,
+            typography::font_size::CAPTION,
+        );
+        for &orig_idx in indices {
+            if let Some(item) = items.get(orig_idx) {
+                render_recent_item_row(group, group_key, orig_idx, item, strings, is_narrow);
+            }
+        }
+    });
+}
+
+/// 渲染单条最近项目行（可聚焦打开区、失效路径徽标与提示、置顶与移除操作按钮）。
+fn render_recent_item_row(
+    group: &mut ViewBuilder<'_>,
+    group_key: u64,
+    orig_idx: usize,
+    item: &WelcomeRecentItem,
+    strings: &WelcomeStrings,
+    is_narrow: bool,
+) {
+    let row_key = mix_key(group_key, 0x100 + orig_idx as u64);
+    let open_key = WelcomeActionDecoder::recent_item_open_key(orig_idx);
+    let pin_key = WelcomeActionDecoder::recent_item_pin_key(orig_idx);
+    let remove_key = WelcomeActionDecoder::recent_item_remove_key(orig_idx);
+
+    let mut row_desc = if is_narrow {
+        RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .padding(Edges::xy(14.0, 10.0))
+            .gap(8.0)
+    } else {
+        RawNodeDesc::container()
+            .row()
+            .width(Dim::percent(100.0))
+            .align(Align::Center)
+            .padding(Edges::xy(14.0, 10.0))
+            .gap(12.0)
+    };
+    row_desc = row_desc
+        .radius(CornerRole::Card.base_radius())
+        .fill_token(u32::from(Token::CARD_BG.raw()))
+        .border(u32::from(Token::CARD_BORDER.raw()), 1.0);
+    row_desc.flex_shrink = 0.0;
+    row_desc.min_width = Dim::px(0.0);
+
+    group.container(row_key, row_desc, |row| {
+        let mut open_desc = RawNodeDesc::container()
+            .row()
+            .align(Align::Center)
+            .gap(10.0)
+            .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE);
+        open_desc.flex_grow = 1.0;
+        open_desc.min_width = Dim::px(0.0);
+
+        row.unscoped(|ui| {
+            ui.declare_semantic(open_key, Role::ListItem, &item.title);
+            ui.container(open_key, open_desc, |open| {
+                let icon = item.icon.unwrap_or(FluentIcon::Folder);
+                let mut icon_box = RawNodeDesc::container()
+                    .row()
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .width(Dim::px(28.0))
+                    .height(Dim::px(28.0))
+                    .radius(CornerRole::Control.base_radius())
+                    .fill_token(u32::from(Token::SURFACE.raw()));
+                icon_box.flex_shrink = 0.0;
+                open.container(mix_key(open_key, 0x01), icon_box, |slot| {
+                    slot.shell_icon(mix_key(open_key, 0x02), ShellIconDesc::new(icon).size(16.0));
+                });
+
+                let mut text_col = RawNodeDesc::container().column().gap(2.0);
+                text_col.flex_grow = 1.0;
+                text_col.min_width = Dim::px(0.0);
+                open.container(mix_key(open_key, 0x03), text_col, |tc| {
+                    let mut top_row = RawNodeDesc::container().row().align(Align::Center).gap(8.0);
+                    top_row.flex_shrink = 0.0;
+                    tc.container(mix_key(open_key, 0x04), top_row, |tr| {
+                        tr.text_primary(
+                            mix_key(open_key, 0x05),
+                            &item.title,
+                            typography::font_size::BODY,
+                            typography::weight::SEMIBOLD,
+                        );
+                        if !item.path_valid {
+                            tr.badge(
+                                mix_key(open_key, 0x06),
+                                BadgeDesc::new(
+                                    Rect::ZERO,
+                                    strings.recent_invalid_path_badge.as_ref(),
+                                )
+                                .variant(BadgeVariant::Warning),
+                            );
+                        }
+                        if let Some(meta) = &item.meta {
+                            if !meta.is_empty() {
+                                tr.text_muted(
+                                    mix_key(open_key, 0x07),
+                                    meta,
+                                    typography::font_size::CAPTION,
+                                );
+                            }
+                        }
+                    });
+
+                    tc.text_muted_wrap(
+                        mix_key(open_key, 0x08),
+                        &item.path,
+                        TextStyle::sized(typography::font_size::CAPTION),
+                    );
+
+                    if !item.path_valid {
+                        let hint = item
+                            .invalid_reason
+                            .as_deref()
+                            .unwrap_or(strings.recent_invalid_path_hint.as_ref());
+                        tc.text_muted_wrap(
+                            mix_key(open_key, 0x09),
+                            hint,
+                            TextStyle::sized(typography::font_size::CAPTION),
+                        );
+                    }
+                });
+            });
+        });
+
+        let pin_label = if item.pinned {
+            strings.recent_unpin_label.as_ref()
+        } else {
+            strings.recent_pin_label.as_ref()
+        };
+        let mut actions_desc = RawNodeDesc::container().row().align(Align::Center).gap(6.0);
+        actions_desc.flex_shrink = 0.0;
+        row.container(mix_key(row_key, 0x20), actions_desc, |actions| {
+            actions.unscoped(|ui| {
+                ui.button(
+                    pin_key,
+                    ButtonDesc::new(Rect::ZERO, pin_label)
+                        .with_variant(ButtonVariant::Subtle)
+                        .with_size(ButtonSize::Sm)
+                        .with_accessible_name(format!("{pin_label}: {}", item.title)),
+                );
+                ui.button(
+                    remove_key,
+                    ButtonDesc::new(Rect::ZERO, strings.recent_remove_label.as_ref())
+                        .with_variant(ButtonVariant::Subtle)
+                        .with_size(ButtonSize::Sm)
+                        .with_accessible_name(format!(
+                            "{}: {}",
+                            strings.recent_remove_label, item.title
+                        )),
+                );
+            });
         });
     });
 }
