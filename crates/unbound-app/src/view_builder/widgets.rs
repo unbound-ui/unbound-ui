@@ -4353,9 +4353,14 @@ impl<'a> ViewBuilder<'a> {
             );
         }
         let scope_id = ScopeId::from_raw(effective_key);
+        let escape_policy = if state.is_composing() || !state.query().is_empty() {
+            unbound_input::EscapePolicy::StrongModal
+        } else {
+            unbound_input::EscapePolicy::Dismiss
+        };
         let entry =
             unbound_widgets::overlay::OverlayEntry::modal(effective_key, desc.rect, scope_id)
-                .with_escape_policy(unbound_input::EscapePolicy::Dismiss);
+                .with_escape_policy(escape_policy);
         let cp_key = command_palette_input_key(key);
         let state_snapshot = state.clone();
         let overlay_node = self.overlay_layer(key, entry, |ov| {

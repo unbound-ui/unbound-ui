@@ -13,7 +13,9 @@
 use unbound_app::prelude::{NodeId, Rect};
 use unbound_app::{CommandId, CommandRegistry, FocusId, KeymapOverrides, PlatformKey, ViewBuilder};
 use unbound_i18n::{Locale, global_locale};
-use unbound_widgets::{Command, CommandPaletteDesc, CommandPaletteState, TextInputEvent};
+use unbound_widgets::{
+    COMMAND_INPUT, Command, CommandPaletteDesc, CommandPaletteState, TextInputEvent,
+};
 
 use crate::i18n::SurfaceStrings;
 
@@ -27,6 +29,9 @@ pub const DEFAULT_COMMAND_PALETTE_WIDTH: f32 = 560.0;
 
 /// 默认单行命令高度（对齐 WinUI `MenuFlyoutThemeMinHeight = 32`）。
 pub const DEFAULT_COMMAND_PALETTE_ROW_HEIGHT: f32 = 32.0;
+
+/// 未显式传入视口时的默认键盘翻页/滚动同步可见行数。
+pub const DEFAULT_COMMAND_PALETTE_PAGE_ROWS: usize = 8;
 
 /// 命令面板宿主配置（纯值对象，不含任何业务快捷键或宿主载体耦合）。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,6 +92,7 @@ pub struct CommandPaletteHost {
     state: CommandPaletteState,
     previous_focus: Option<FocusId>,
     config: CommandPaletteHostConfig,
+    scroll_viewport: Option<Rect>,
 }
 
 impl CommandPaletteHost {
@@ -97,6 +103,7 @@ impl CommandPaletteHost {
             state: CommandPaletteState::new(commands),
             previous_focus: None,
             config: CommandPaletteHostConfig::default(),
+            scroll_viewport: None,
         }
     }
 
@@ -107,6 +114,7 @@ impl CommandPaletteHost {
             state: CommandPaletteState::from_registry(registry, overrides),
             previous_focus: None,
             config: CommandPaletteHostConfig::default(),
+            scroll_viewport: None,
         }
     }
 
@@ -115,6 +123,11 @@ impl CommandPaletteHost {
     pub fn with_config(mut self, config: CommandPaletteHostConfig) -> Self {
         self.config = config;
         self
+    }
+
+    /// 记录最近一次宿主视口矩形，用于键盘导航与翻页时同步 `scroll_y`。
+    pub fn set_scroll_viewport(&mut self, viewport: Rect) {
+        self.scroll_viewport = Some(viewport);
     }
 
     /// 返回当前宿主配置。
@@ -178,6 +191,19 @@ impl CommandPaletteHost {
             self.previous_focus = previous_focus;
         }
         self.state.open();
+        CommandPaletteHostEvent::Opened
+    }
+
+    /// 打开命令面板并保留上次查询文本与滚动位置（按需由宿主调用）。
+    pub fn open_preserving_query(
+        &mut self,
+        previous_focus: Option<FocusId>,
+    ) -> CommandPaletteHostEvent {
+        if !self.state.open || self.previous_focus.is_none() {
+            self.previous_focus = previous_focus;
+        }
+        self.state.open_preserving_query();
+        self.sync_scroll_to_selected();
         CommandPaletteHostEvent::Opened
     }
 
@@ -252,7 +278,7 @@ impl CommandPaletteHost {
             })
     }
 
-    /// 按增量移动当前高亮项（在结果列表首尾循环）。
+    /// 按增量移动当前高亮项（在结果列表首尾循环），并同步纵向滚动偏移。
     pub fn move_selection(&mut self, delta: isize) -> Option<CommandPaletteHostEvent> {
         if !self.state.open {
             return None;
@@ -260,16 +286,22 @@ impl CommandPaletteHost {
         if !self.state.move_selection(delta) {
             return None;
         }
+        self.sync_scroll_to_selected();
         self.selected_event()
     }
 
     /// 确认执行当前高亮命令，自动记录 `recency` 并关闭面板以归还焦点。
+    ///
+    /// 若当前高亮命令被标记为禁用（`!enabled`），返回 `None` 且不关闭面板。
     pub fn confirm_selected(&mut self) -> Option<CommandPaletteHostEvent> {
         if !self.state.open {
             return None;
         }
         let (id, command_id) = {
             let selected = self.state.selected_command()?;
+            if !selected.enabled {
+                return None;
+            }
             (selected.id, selected.command_id.clone())
         };
         self.state.record_use(id);
@@ -284,10 +316,11 @@ impl CommandPaletteHost {
 
     /// 归约命令面板激活期间的键盘事件。
     ///
-    /// - `ArrowDown` / `ArrowUp`：循环移动高亮项；
-    /// - `Home` / `End`：跳转至首项或末项；
-    /// - `Enter`：执行当前高亮项并关闭面板（IME 组合态下忽略，交由输入法提交）；
-    /// - `Escape`：关闭面板并归还焦点（IME 组合态下忽略，交由输入法取消）。
+    /// - `ArrowDown` / `ArrowUp`：循环移动高亮项并滚动跟随；
+    /// - `PageDown` / `PageUp`：按可见页行数移动高亮项并滚动跟随（钳制在首尾边界）；
+    /// - `Home` / `End`：跳转至首项或末项并滚动跟随；
+    /// - `Enter`：执行当前高亮项并关闭面板（IME 组合态或禁用命令下忽略）；
+    /// - `Escape`：遵循 `IME 组合态 → 清空非空查询 → 关闭面板并归还焦点` 顺序。
     pub fn handle_key(&mut self, key: &PlatformKey) -> Option<CommandPaletteHostEvent> {
         if !self.state.open {
             return None;
@@ -301,6 +334,23 @@ impl CommandPaletteHost {
         match name.as_str() {
             "ArrowDown" => self.move_selection(1),
             "ArrowUp" => self.move_selection(-1),
+            "PageDown" => {
+                let len = self.state.results().len();
+                if len == 0 {
+                    None
+                } else {
+                    let step = self.page_rows();
+                    self.select_absolute(self.state.selected.saturating_add(step))
+                }
+            }
+            "PageUp" => {
+                if self.state.results().is_empty() {
+                    None
+                } else {
+                    let step = self.page_rows();
+                    self.select_absolute(self.state.selected.saturating_sub(step))
+                }
+            }
             "Home" => self.select_absolute(0),
             "End" => {
                 let len = self.state.results().len();
@@ -311,7 +361,13 @@ impl CommandPaletteHost {
                 }
             }
             "Enter" => self.confirm_selected(),
-            "Escape" => self.close(),
+            "Escape" => {
+                if !self.state.query().is_empty() {
+                    Some(self.set_query(""))
+                } else {
+                    self.close()
+                }
+            }
             _ => None,
         }
     }
@@ -321,6 +377,61 @@ impl CommandPaletteHost {
     pub fn localized_strings(&self) -> SurfaceStrings {
         let locale = self.config.locale.unwrap_or_else(global_locale);
         SurfaceStrings::for_locale(locale)
+    }
+
+    /// 返回空匹配结果时的本地化提示文案。
+    #[must_use]
+    pub fn empty_state_label(&self) -> &'static str {
+        self.localized_strings().command_palette_empty
+    }
+
+    /// 返回「最近使用」分组的本地化标题文案（供宿主/降级渲染消费）。
+    #[must_use]
+    pub fn section_recent_label(&self) -> &'static str {
+        self.localized_strings().command_palette_section_recent
+    }
+
+    /// 返回「全部命令」分组的本地化标题文案（供宿主/降级渲染消费）。
+    #[must_use]
+    pub fn section_all_label(&self) -> &'static str {
+        self.localized_strings().command_palette_section_all
+    }
+
+    /// 返回「键盘快捷键」直达入口的本地化文案（供宿主/降级渲染消费）。
+    #[must_use]
+    pub fn open_shortcuts_label(&self) -> &'static str {
+        self.localized_strings().command_palette_open_shortcuts
+    }
+
+    /// 返回当前匹配结果数量的本地化计数文案。
+    #[must_use]
+    pub fn count_label(&self) -> String {
+        self.localized_strings()
+            .fmt_command_palette_count(self.state.results().len())
+    }
+
+    /// 将当前匹配结果按是否具有 `recency > 0` 拆分为 `(recent, all)` 两组下标（仅空查询时区分）。
+    #[must_use]
+    pub fn partition_results(&self) -> (Vec<usize>, Vec<usize>) {
+        let results = self.state.results();
+        if !self.state.query().trim().is_empty() {
+            return (Vec::new(), results);
+        }
+        let mut recent = Vec::new();
+        let mut all = Vec::new();
+        for idx in results {
+            let is_recent = self
+                .state
+                .commands
+                .get(idx)
+                .is_some_and(|cmd| self.state.recency(cmd.id) > 0);
+            if is_recent {
+                recent.push(idx);
+            } else {
+                all.push(idx);
+            }
+        }
+        (recent, all)
     }
 
     /// 构造供 [`ViewBuilder::command_palette`] 使用的纯描述符。
@@ -336,9 +447,39 @@ impl CommandPaletteHost {
             0.0,
         ));
         desc.placeholder = strings.command_palette_placeholder.to_owned();
+        desc.empty_label = strings.command_palette_empty.to_owned();
         desc.row_height = self.config.row_height.max(1.0);
         desc.max_rows = self.config.max_rows;
         desc
+    }
+
+    fn effective_scroll_desc(&self) -> CommandPaletteDesc {
+        let mut desc = self.build_desc();
+        let total = self.state.results().len();
+        let row_h = desc.row_height.max(1.0);
+        if let Some(vp) = self.scroll_viewport {
+            desc = desc.adaptive_in_viewport(total, vp);
+        } else {
+            let max_h = COMMAND_INPUT + DEFAULT_COMMAND_PALETTE_PAGE_ROWS as f32 * row_h;
+            desc.rect = Rect::new(0.0, 0.0, self.config.preferred_width.max(200.0), max_h);
+        }
+        desc
+    }
+
+    fn page_rows(&self) -> usize {
+        let desc = self.effective_scroll_desc();
+        let row_h = desc.row_height.max(1.0);
+        let list_h = desc.list_rect().size.y.max(0.0);
+        if list_h <= 0.0 {
+            DEFAULT_COMMAND_PALETTE_PAGE_ROWS
+        } else {
+            (list_h / row_h).floor().max(1.0) as usize
+        }
+    }
+
+    fn sync_scroll_to_selected(&mut self) {
+        let desc = self.effective_scroll_desc();
+        let _ = self.state.ensure_selected_visible(&desc);
     }
 
     fn select_absolute(&mut self, target: usize) -> Option<CommandPaletteHostEvent> {
@@ -351,6 +492,7 @@ impl CommandPaletteHost {
             return None;
         }
         self.state.selected = clamped;
+        self.sync_scroll_to_selected();
         self.selected_event()
     }
 
@@ -370,6 +512,7 @@ impl CommandPaletteHost {
         } else if self.state.selected >= len {
             self.state.selected = len.saturating_sub(1);
         }
+        self.sync_scroll_to_selected();
     }
 }
 
@@ -586,5 +729,108 @@ mod tests {
             None
         );
         assert!(host.is_open());
+    }
+
+    #[test]
+    fn escape_clears_query_before_closing() {
+        let mut host = CommandPaletteHost::new(sample_commands());
+        let caller_focus = FocusId::new(11);
+        host.open(Some(caller_focus));
+        host.set_query("open");
+
+        let first_esc = host.handle_key(&PlatformKey::Named("Escape".to_owned()));
+        assert_eq!(
+            first_esc,
+            Some(CommandPaletteHostEvent::QueryChanged {
+                query: String::new(),
+            })
+        );
+        assert!(host.is_open());
+        assert!(host.query().is_empty());
+
+        let second_esc = host.handle_key(&PlatformKey::Named("Escape".to_owned()));
+        assert_eq!(
+            second_esc,
+            Some(CommandPaletteHostEvent::Closed {
+                restore_focus: Some(caller_focus),
+            })
+        );
+        assert!(!host.is_open());
+    }
+
+    #[test]
+    fn page_navigation_syncs_scroll_and_clamps_bounds() {
+        let cmds: Vec<Command> = (0..20)
+            .map(|i| Command::new(i + 1, format!("Command {i}"), "General"))
+            .collect();
+        let mut host = CommandPaletteHost::new(cmds);
+        host.open(Some(FocusId::new(5)));
+        host.set_scroll_viewport(Rect::new(0.0, 0.0, 1280.0, 260.0));
+
+        let pgdn = host.handle_key(&PlatformKey::Named("PageDown".to_owned()));
+        assert!(matches!(
+            pgdn,
+            Some(CommandPaletteHostEvent::SelectionChanged { .. })
+        ));
+        assert!(host.selected_index() > 0);
+        assert!(host.state().scroll_y > 0.0);
+
+        let end = host.handle_key(&PlatformKey::Named("End".to_owned()));
+        assert!(matches!(
+            end,
+            Some(CommandPaletteHostEvent::SelectionChanged { selected: 19, .. })
+        ));
+        assert!(host.state().scroll_y > 0.0);
+
+        let pgup = host.handle_key(&PlatformKey::Named("PageUp".to_owned()));
+        assert!(matches!(
+            pgup,
+            Some(CommandPaletteHostEvent::SelectionChanged { .. })
+        ));
+        assert!(host.selected_index() < 19);
+
+        let home = host.handle_key(&PlatformKey::Named("Home".to_owned()));
+        assert!(matches!(
+            home,
+            Some(CommandPaletteHostEvent::SelectionChanged { selected: 0, .. })
+        ));
+        assert_eq!(host.state().scroll_y, 0.0);
+    }
+
+    #[test]
+    fn disabled_command_cannot_be_confirmed() {
+        let caller_focus = FocusId::new(88);
+        let mut host = CommandPaletteHost::new(vec![
+            Command::new(100, "Disabled Action", "System").with_disabled_reason("Not available"),
+        ]);
+        host.open(Some(caller_focus));
+        assert_eq!(
+            host.handle_key(&PlatformKey::Named("Enter".to_owned())),
+            None
+        );
+        assert!(host.is_open());
+        assert_eq!(host.recency(100), 0);
+        assert_eq!(host.previous_focus(), Some(caller_focus));
+    }
+
+    #[test]
+    fn partition_results_and_empty_label_follow_locale() {
+        let mut host =
+            CommandPaletteHost::new(sample_commands()).with_config(CommandPaletteHostConfig {
+                locale: Some(Locale::ZhCn),
+                ..Default::default()
+            });
+        host.open(None);
+        host.record_use(30);
+        let (recent, all) = host.partition_results();
+        assert_eq!(recent, vec![2]);
+        assert_eq!(all.len(), 2);
+
+        let desc = host.build_desc();
+        assert_eq!(desc.empty_label, host.empty_state_label());
+        assert!(!host.section_recent_label().trim().is_empty());
+        assert!(!host.section_all_label().trim().is_empty());
+        assert!(!host.open_shortcuts_label().trim().is_empty());
+        assert!(!host.count_label().trim().is_empty());
     }
 }
