@@ -2397,14 +2397,11 @@ impl Application for TrailingHoverTestApp {
     }
 
     fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-        let config = PanelStackConfig::new(
-            self.scope.clone(),
-            ScrollPersistence::Ephemeral,
-        )
-        .with_density(PanelStackDensity::Balanced)
-        .with_chevron_placement(ChevronPlacement::Trailing)
-        .with_chevron_visibility(ChevronVisibility::OnHover)
-        .with_header_trailing_visibility(HeaderTrailingVisibility::OnHover);
+        let config = PanelStackConfig::new(self.scope.clone(), ScrollPersistence::Ephemeral)
+            .with_density(PanelStackDensity::Balanced)
+            .with_chevron_placement(ChevronPlacement::Trailing)
+            .with_chevron_visibility(ChevronVisibility::OnHover)
+            .with_header_trailing_visibility(HeaderTrailingVisibility::OnHover);
 
         let mut root_desc = RawNodeDesc::container()
             .column()
@@ -2570,7 +2567,8 @@ fn panel_stack_trailing_hover_visibility_geometry_and_zero_leading_indent() {
             "hovering {label} must reveal trailing_chevron (opacity == 1.0)"
         );
         assert!(
-            (node_primitives_max_opacity(&rt, TRAILING_COUNT_KEY).unwrap_or(0.0) - 1.0).abs() < 1e-3,
+            (node_primitives_max_opacity(&rt, TRAILING_COUNT_KEY).unwrap_or(0.0) - 1.0).abs()
+                < 1e-3,
             "hovering {label} must reveal header_trailing count text (opacity == 1.0)"
         );
         assert!(
@@ -2672,11 +2670,7 @@ fn panel_stack_trailing_hover_visibility_geometry_and_zero_leading_indent() {
     let beta_chevron_rect = rt
         .widget_rect(beta_chevron_key)
         .expect("beta trailing_chevron rect");
-    click_at(
-        &mut rt,
-        rect_center(beta_chevron_rect),
-        PointerButton::Left,
-    );
+    click_at(&mut rt, rect_center(beta_chevron_rect), PointerButton::Left);
     let _ = rt.frame(0.016);
     assert!(
         rt.widget_rect(panel_stack_body_slot_key(STACK_KEY, "beta"))
@@ -2696,4 +2690,3 @@ fn panel_stack_trailing_hover_visibility_geometry_and_zero_leading_indent() {
         "trailing chevron header must emit zero a11y_missing_semantics diagnostics"
     );
 }
-

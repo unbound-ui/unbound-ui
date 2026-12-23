@@ -1150,8 +1150,8 @@ mod tests {
             HeaderTrailingVisibility::Always
         );
 
-        let on_hover_cfg = default_cfg
-            .with_chevron_visibility(ChevronVisibility::OnHoverWhenExpanded);
+        let on_hover_cfg =
+            default_cfg.with_chevron_visibility(ChevronVisibility::OnHoverWhenExpanded);
         assert_eq!(
             on_hover_cfg.chevron_visibility,
             ChevronVisibility::OnHoverWhenExpanded

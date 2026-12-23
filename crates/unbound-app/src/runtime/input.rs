@@ -2475,8 +2475,7 @@ impl<A: Application> AppRuntime<A> {
                             .iter()
                             .filter(|(_, pid)| **pid == pending_pid)
                             .any(|(hk, _)| {
-                                self.widget_rect(*hk)
-                                    .is_some_and(|r| r.contains_point(pos))
+                                self.widget_rect(*hk).is_some_and(|r| r.contains_point(pos))
                             });
                         if !released_inside_header {
                             let _ = ps.state.cancel_drag();
