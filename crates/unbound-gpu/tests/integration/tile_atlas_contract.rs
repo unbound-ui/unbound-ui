@@ -947,3 +947,450 @@ fn gpu_tile_atlas_compute_blit_rgba_and_depth_without_consuming_bindless_slots()
     }
     renderer.destroy();
 }
+
+#[test]
+fn tile_atlas_nonsquare_compute_blit_preserves_subrect_halo_and_srgb() {
+    use unbound_gpu::data::{
+        BlendMode, CLIP_NONE, GpuPayload, GpuPrimitiveInstance, GpuTransform, ImageChannelMask,
+        PassLayer, PrimFlags, PrimType, SubElement,
+    };
+    use unbound_gpu::frame::{Camera, SceneUpload};
+    use unbound_math::Color;
+    use unbound_theme::Token;
+
+    let _guard = unbound_gpu::device::gpu_test_guard();
+    let Some(gpu) = unbound_gpu::device::test_device() else {
+        return;
+    };
+    let mut renderer =
+        unbound_gpu::Renderer::new(gpu, 256, 256).expect("offscreen renderer creation failed");
+    let mut lut = vec![[0u16; 4]; 512];
+    lut[usize::from(Token::SURFACE.raw())] = Color::from_srgb8(10, 10, 14, 255).to_rgba16f();
+    renderer.write_theme(&lut).expect("upload theme LUT");
+
+    let layout = TileAtlasLayout::from_preset(TileAtlasPagePreset::Thumbnail128);
+    let unorm_slot = renderer
+        .create_tile_atlas_page_with_storage(0, layout, false, true)
+        .expect("create UNORM Thumbnail128 blit page");
+    let srgb_slot = renderer
+        .create_tile_atlas_page_with_storage(1, layout, true, true)
+        .expect("create SRGB Thumbnail128 blit page");
+
+    let shared_gpu = renderer.shared_gpu();
+    let device = &shared_gpu.device;
+
+    // 辅助函数：创建并上传指定像素的 676×208 源图像至 SHADER_READ_ONLY_OPTIMAL。
+    let create_and_upload_src = |width: u32,
+                                 height: u32,
+                                 format: vk::Format,
+                                 pixels: &[u8]|
+     -> (vk::Image, vk::DeviceMemory, vk::ImageView) {
+        let img_info = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_2D)
+            .format(format)
+            .extent(vk::Extent3D {
+                width,
+                height,
+                depth: 1,
+            })
+            .mip_levels(1)
+            .array_layers(1)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .tiling(vk::ImageTiling::OPTIMAL)
+            .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .initial_layout(vk::ImageLayout::UNDEFINED);
+
+        // SAFETY: 独立测试图像、暂存缓冲与显存由本测试完整管理并在结尾释放。
+        unsafe {
+            let image = device
+                .create_image(&img_info, None)
+                .expect("create src image");
+            let img_req = device.get_image_memory_requirements(image);
+            let img_mem_type = shared_gpu
+                .external_memory_type_index_for_bits(img_req.memory_type_bits)
+                .expect("find image memory type");
+            let img_mem = device
+                .allocate_memory(
+                    &vk::MemoryAllocateInfo::default()
+                        .allocation_size(img_req.size)
+                        .memory_type_index(img_mem_type),
+                    None,
+                )
+                .expect("alloc src image mem");
+            device
+                .bind_image_memory(image, img_mem, 0)
+                .expect("bind src image mem");
+            let view = device
+                .create_image_view(
+                    &vk::ImageViewCreateInfo::default()
+                        .image(image)
+                        .view_type(vk::ImageViewType::TYPE_2D)
+                        .format(format)
+                        .subresource_range(vk::ImageSubresourceRange {
+                            aspect_mask: vk::ImageAspectFlags::COLOR,
+                            base_mip_level: 0,
+                            level_count: 1,
+                            base_array_layer: 0,
+                            layer_count: 1,
+                        }),
+                    None,
+                )
+                .expect("create src image view");
+
+            let buf_size = pixels.len() as u64;
+            let staging_buf = device
+                .create_buffer(
+                    &vk::BufferCreateInfo::default()
+                        .size(buf_size)
+                        .usage(vk::BufferUsageFlags::TRANSFER_SRC)
+                        .sharing_mode(vk::SharingMode::EXCLUSIVE),
+                    None,
+                )
+                .expect("create staging buffer");
+            let buf_req = device.get_buffer_memory_requirements(staging_buf);
+            let buf_mem_type = shared_gpu
+                .memory_type_index_for_bits(
+                    buf_req.memory_type_bits,
+                    unbound_gpu::device::MemoryKind::HostVisible,
+                )
+                .expect("find host-visible memory type");
+            let staging_mem = device
+                .allocate_memory(
+                    &vk::MemoryAllocateInfo::default()
+                        .allocation_size(buf_req.size)
+                        .memory_type_index(buf_mem_type),
+                    None,
+                )
+                .expect("alloc staging mem");
+            device
+                .bind_buffer_memory(staging_buf, staging_mem, 0)
+                .expect("bind staging mem");
+            let mapped = device
+                .map_memory(staging_mem, 0, buf_size, vk::MemoryMapFlags::empty())
+                .expect("map staging mem")
+                .cast::<u8>();
+            std::ptr::copy_nonoverlapping(pixels.as_ptr(), mapped, pixels.len());
+            device.unmap_memory(staging_mem);
+
+            let cmd_pool = device
+                .create_command_pool(
+                    &vk::CommandPoolCreateInfo::default()
+                        .queue_family_index(shared_gpu.families.graphics)
+                        .flags(vk::CommandPoolCreateFlags::TRANSIENT),
+                    None,
+                )
+                .expect("create cmd pool");
+            let cmd = device
+                .allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default()
+                        .command_pool(cmd_pool)
+                        .level(vk::CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(1),
+                )
+                .expect("alloc cmd")[0];
+            device
+                .begin_command_buffer(
+                    cmd,
+                    &vk::CommandBufferBeginInfo::default()
+                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                )
+                .expect("begin cmd");
+
+            let range = vk::ImageSubresourceRange {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                base_mip_level: 0,
+                level_count: 1,
+                base_array_layer: 0,
+                layer_count: 1,
+            };
+            let to_dst = vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::TOP_OF_PIPE)
+                .src_access_mask(vk::AccessFlags2::NONE)
+                .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+                .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .image(image)
+                .subresource_range(range);
+            device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&to_dst)),
+            );
+
+            let copy_region = vk::BufferImageCopy::default()
+                .image_subresource(vk::ImageSubresourceLayers {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    mip_level: 0,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                })
+                .image_extent(vk::Extent3D {
+                    width,
+                    height,
+                    depth: 1,
+                });
+            device.cmd_copy_buffer_to_image(
+                cmd,
+                staging_buf,
+                image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                std::slice::from_ref(&copy_region),
+            );
+
+            let to_read = vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+                .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+                .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                .image(image)
+                .subresource_range(range);
+            device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default()
+                    .image_memory_barriers(std::slice::from_ref(&to_read)),
+            );
+
+            device.end_command_buffer(cmd).expect("end cmd");
+            let cmd_info = vk::CommandBufferSubmitInfo::default().command_buffer(cmd);
+            let submit =
+                vk::SubmitInfo2::default().command_buffer_infos(std::slice::from_ref(&cmd_info));
+            shared_gpu
+                .submit_graphics_queue2(&[submit], vk::Fence::null())
+                .expect("submit upload");
+            shared_gpu.wait_graphics_queue_idle();
+            device.destroy_command_pool(cmd_pool, None);
+            device.destroy_buffer(staging_buf, None);
+            device.free_memory(staging_mem, None);
+
+            (image, img_mem, view)
+        }
+    };
+
+    const SRC_W: u32 = 676;
+    const SRC_H: u32 = 208;
+    const CONTENT_W: u32 = 128;
+    const CONTENT_H: u32 = 39;
+
+    // 四象限色块（红/绿/蓝/黄）：若误拉伸到整格再按 [0..128, 0..39] 裁切，底半蓝/黄将完全丢失。
+    let mut quad_pixels = vec![0u8; (SRC_W * SRC_H * 4) as usize];
+    for y in 0..SRC_H {
+        for x in 0..SRC_W {
+            let color = match (x >= SRC_W / 2, y >= SRC_H / 2) {
+                (false, false) => [220u8, 40, 40, 255],
+                (true, false) => [40, 220, 40, 255],
+                (false, true) => [40, 80, 220, 255],
+                (true, true) => [220, 220, 40, 255],
+            };
+            let off = ((y * SRC_W + x) * 4) as usize;
+            quad_pixels[off..off + 4].copy_from_slice(&color);
+        }
+    }
+    let srgb_mid_gray = [128u8, 128, 128, 255].repeat((SRC_W * SRC_H) as usize);
+
+    let (quad_img, quad_mem, quad_view) =
+        create_and_upload_src(SRC_W, SRC_H, vk::Format::R8G8B8A8_UNORM, &quad_pixels);
+    let (srgb_img, srgb_mem, srgb_view) =
+        create_and_upload_src(SRC_W, SRC_H, vk::Format::R8G8B8A8_SRGB, &srgb_mid_gray);
+
+    // page 0 (UNORM), cell 0: 四象限非正方形 676×208 -> 128×39。
+    renderer
+        .stage_tile_atlas_cell_blit_from_borrowed_image_with_content_size(
+            0,
+            0,
+            CONTENT_W,
+            CONTENT_H,
+            quad_img,
+            quad_view,
+            vk::Format::R8G8B8A8_UNORM,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        )
+        .expect("stage non-square quad blit");
+    // page 0 (UNORM), cell 1: sRGB 中灰 128 -> UNORM 页。
+    renderer
+        .stage_tile_atlas_cell_blit_from_borrowed_image_with_content_size(
+            0,
+            1,
+            CONTENT_W,
+            CONTENT_H,
+            srgb_img,
+            srgb_view,
+            vk::Format::R8G8B8A8_SRGB,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        )
+        .expect("stage sRGB->UNORM mid-gray blit");
+    // page 1 (SRGB), cell 0: sRGB 中灰 128 -> SRGB 页（UNORM storage_view）。
+    renderer
+        .stage_tile_atlas_cell_blit_from_borrowed_image_with_content_size(
+            1,
+            0,
+            CONTENT_W,
+            CONTENT_H,
+            srgb_img,
+            srgb_view,
+            vk::Format::R8G8B8A8_SRGB,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        )
+        .expect("stage sRGB->SRGB mid-gray blit");
+
+    let render_uv_quad = |renderer: &mut unbound_gpu::Renderer,
+                          slot: u32,
+                          uv_bounds: [f32; 4],
+                          quad_size: [f32; 2],
+                          linear_source: bool,
+                          generation: u64|
+     -> Vec<u8> {
+        let [u0, v0, u1, v1] = uv_bounds;
+        let payload =
+            GpuPayload::image_with_channel([u0, v0], [u1, v1], ImageChannelMask::Rgba, true)
+                .with_image_linear_source(linear_source);
+        let prim = GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [0.0, 0.0],
+            size: quad_size,
+            corner_radii: [0, 0, 0, 0],
+            border_width: 0,
+            shadow_blur: 0,
+            transform_idx: 0,
+            clip_idx: CLIP_NONE,
+            fill_token_or_uv: u32::from(Token::NONE.raw()),
+            border_token_or_tex: slot,
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                PrimType::Image,
+                BlendMode::Normal,
+                PrimFlags::with_sub(SubElement::Content, PrimFlags::EMPTY).bits(),
+            ),
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1, 1.0),
+            extra_payload_idx: 0,
+        };
+        let scene = SceneUpload {
+            primitives: &[prim],
+            transforms: &[GpuTransform::IDENTITY],
+            clips: &[],
+            payloads: &[payload],
+            generation,
+            camera: Camera::ui((256.0, 256.0), 1.0),
+            key_prefix: (PassLayer::Ui as u64) << 56,
+            dirty_ranges: &[],
+            aux_changed: false,
+            backdrops: &[],
+            canvas_camera: None,
+            canvas_primitive_count: 0,
+        };
+        renderer
+            .render(&scene)
+            .expect("render non-square blitted tile cell");
+        renderer.read_pixels().expect("read pixels")
+    };
+    let read_rgb = |pixels: &[u8], x: u32, y: u32| -> [u8; 4] {
+        let idx = ((y * 256 + x) * 4) as usize;
+        [
+            pixels[idx + 2],
+            pixels[idx + 1],
+            pixels[idx],
+            pixels[idx + 3],
+        ]
+    };
+
+    // 1. 断言子矩形 [0..128, 0..39] 完整包含四象限（无上半裁剪 / 无比例失真）。
+    let subrect_uv = layout
+        .cell_uv_bounds_subrect(0, CONTENT_W, CONTENT_H)
+        .expect("subrect UV");
+    let quad_px = render_uv_quad(
+        &mut renderer,
+        unorm_slot,
+        subrect_uv,
+        [256.0, 78.0],
+        false,
+        1,
+    );
+    let tl = read_rgb(&quad_px, 64, 20);
+    let tr = read_rgb(&quad_px, 192, 20);
+    let bl = read_rgb(&quad_px, 64, 58);
+    let br = read_rgb(&quad_px, 192, 58);
+    assert!(
+        tl[0] > 180 && tl[1] < 100 && tl[2] < 100,
+        "expected red top-left quadrant, got {tl:?}"
+    );
+    assert!(
+        tr[1] > 180 && tr[0] < 100 && tr[2] < 100,
+        "expected green top-right quadrant, got {tr:?}"
+    );
+    assert!(
+        bl[2] > 180 && bl[0] < 100 && bl[1] < 130,
+        "expected blue bottom-left quadrant (no bottom crop), got {bl:?}"
+    );
+    assert!(
+        br[0] > 180 && br[1] > 180 && br[2] < 100,
+        "expected yellow bottom-right quadrant (no bottom crop), got {br:?}"
+    );
+
+    // 2. 断言整格 [0..128, 39..128] 底部空白区域均钳边复制末行（蓝/黄），防渗色 Halo 生效。
+    let full_uv = layout.cell_uv_bounds(0).expect("full cell UV");
+    let halo_px = render_uv_quad(&mut renderer, unorm_slot, full_uv, [256.0, 256.0], false, 2);
+    let pad_bl = read_rgb(&halo_px, 64, 200);
+    let pad_br = read_rgb(&halo_px, 192, 200);
+    assert!(
+        pad_bl[2] > 180 && pad_bl[0] < 100 && pad_bl[1] < 130,
+        "expected bottom-left padding/halo clamped to blue, got {pad_bl:?}"
+    );
+    assert!(
+        pad_br[0] > 180 && pad_br[1] > 180 && pad_br[2] < 100,
+        "expected bottom-right padding/halo clamped to yellow, got {pad_br:?}"
+    );
+
+    // 3. 断言 sRGB 中灰 128 经 UNORM 页与 SRGB 页 Blit 后均无双重编码或欠编码。
+    let unorm_srgb_uv = layout
+        .cell_uv_bounds_subrect(1, CONTENT_W, CONTENT_H)
+        .expect("UNORM cell 1 subrect UV");
+    let unorm_srgb_px = render_uv_quad(
+        &mut renderer,
+        unorm_slot,
+        unorm_srgb_uv,
+        [128.0, 39.0],
+        false,
+        3,
+    );
+    let unorm_gray = read_rgb(&unorm_srgb_px, 64, 20);
+    assert!(
+        (110..=146).contains(&unorm_gray[0])
+            && (110..=146).contains(&unorm_gray[1])
+            && (110..=146).contains(&unorm_gray[2])
+            && unorm_gray[3] == 255,
+        "expected sRGB->UNORM mid-gray ~128 without double encoding, got {unorm_gray:?}"
+    );
+
+    let srgb_page_uv = layout
+        .cell_uv_bounds_subrect(0, CONTENT_W, CONTENT_H)
+        .expect("SRGB cell 0 subrect UV");
+    let srgb_page_px = render_uv_quad(
+        &mut renderer,
+        srgb_slot,
+        srgb_page_uv,
+        [128.0, 39.0],
+        true,
+        4,
+    );
+    let srgb_gray = read_rgb(&srgb_page_px, 64, 20);
+    assert!(
+        (110..=146).contains(&srgb_gray[0])
+            && (110..=146).contains(&srgb_gray[1])
+            && (110..=146).contains(&srgb_gray[2])
+            && srgb_gray[3] == 255,
+        "expected sRGB->SRGB mid-gray ~128 without double encoding, got {srgb_gray:?}"
+    );
+
+    shared_gpu.wait_idle();
+    // SAFETY: 设备已空闲，安全销毁测试借用的源图像句柄。
+    unsafe {
+        device.destroy_image_view(quad_view, None);
+        device.destroy_image(quad_img, None);
+        device.free_memory(quad_mem, None);
+        device.destroy_image_view(srgb_view, None);
+        device.destroy_image(srgb_img, None);
+        device.free_memory(srgb_mem, None);
+    }
+    renderer.destroy();
+}

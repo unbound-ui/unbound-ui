@@ -20,14 +20,15 @@ layout(push_constant) uniform TileAtlasBlitPush {
     uint tile_px;
     uint halo_px;
     uint flags;
+    uint content_width;
+    uint content_height;
     uint _pad0;
-    uint _pad1;
-    uint _pad2;
 } pc;
 
 // 深度纹理模式：取 R 通道深度值并灰度广播至 RGB，Alpha 置 1.0。
 const uint FLAG_IS_DEPTH    = 1u << 0;
-// 目标存储视图需要输出 sRGB 编码值（源纹理为硬件 sRGB 解码或目标页为 sRGB 语义）。
+// 目标存储视图为 UNORM（无硬件线性->sRGB 转换），需在着色器内手动编码为 sRGB。
+// 当源纹理为硬件 sRGB 解码或目标图集页采样视图为 sRGB 语义时置位。
 const uint FLAG_ENCODE_SRGB = 1u << 1;
 // 垂直翻转采样 UV（适配坐标系差异）。
 const uint FLAG_FLIP_Y      = 1u << 2;
@@ -56,10 +57,15 @@ void main() {
         return;
     }
 
-    // 钳位至有效内容区 [0, tile_px - 1]，自然生成四边防渗色 Halo。
-    int cx = clamp(int(gx) - int(pc.halo_px), 0, int(pc.tile_px) - 1);
-    int cy = clamp(int(gy) - int(pc.halo_px), 0, int(pc.tile_px) - 1);
-    vec2 uv = (vec2(float(cx), float(cy)) + 0.5) / vec2(float(pc.tile_px));
+    // 有效内容尺寸钳制在 [1, tile_px]，传入 0 时回退为满格 tile_px。
+    uint eff_w = pc.content_width > 0u ? min(pc.content_width, pc.tile_px) : pc.tile_px;
+    uint eff_h = pc.content_height > 0u ? min(pc.content_height, pc.tile_px) : pc.tile_px;
+
+    // 钳位至有效内容区 [0, eff_w - 1] x [0, eff_h - 1]，自然生成四边与右下空白区的防渗色 Halo，
+    // 与 CPU fill_tile_cell_rgba8 / fill_tile_cell_with_halo_rgba8 语义严格一致。
+    int cx = clamp(int(gx) - int(pc.halo_px), 0, int(eff_w) - 1);
+    int cy = clamp(int(gy) - int(pc.halo_px), 0, int(eff_h) - 1);
+    vec2 uv = (vec2(float(cx), float(cy)) + 0.5) / vec2(float(eff_w), float(eff_h));
     if ((pc.flags & FLAG_FLIP_Y) != 0u) {
         uv.y = 1.0 - uv.y;
     }

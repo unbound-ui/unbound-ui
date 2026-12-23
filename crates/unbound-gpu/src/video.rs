@@ -268,6 +268,11 @@ pub fn build_external_image_desc(
         allocation_size,
         memory_offset: 0,
         heap_cache_key: None,
+        vk_image_flags_raw: 0,
+        vk_usage_flags_raw: 0,
+        vk_tiling_raw: ash::vk::ImageTiling::OPTIMAL.as_raw(),
+        vk_samples_raw: ash::vk::SampleCountFlags::TYPE_1.as_raw(),
+        vk_image_type_raw: ash::vk::ImageType::TYPE_2D.as_raw(),
     }
 }
 

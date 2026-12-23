@@ -73,6 +73,16 @@ pub struct ExternalImageDesc {
     pub memory_offset: u64,
     /// 可选共享堆缓存键（`Some(key)` 时按 `key` 复用并引用计数共享 `VkDeviceMemory`）。
     pub heap_cache_key: Option<u64>,
+    /// 附加的 `VkImageCreateFlags` 原始位掩码（默认 `0`；如 `MUTABLE_FORMAT` 用于 D3D12 `TYPELESS`）。
+    pub vk_image_flags_raw: u32,
+    /// 期望的 `VkImageUsageFlags` 原始位掩码（`0` 表示默认 `SAMPLED`）。
+    pub vk_usage_flags_raw: u32,
+    /// `VkImageTiling` 原始枚举值（`0` 表示默认 `OPTIMAL`）。
+    pub vk_tiling_raw: i32,
+    /// `VkSampleCountFlags` 原始位掩码（`0` 表示默认 `TYPE_1`）。
+    pub vk_samples_raw: u32,
+    /// `VkImageType` 原始枚举值（默认 `TYPE_2D = 1`）。
+    pub vk_image_type_raw: i32,
 }
 
 impl ExternalImageDesc {
@@ -98,6 +108,11 @@ impl ExternalImageDesc {
             allocation_size,
             memory_offset: 0,
             heap_cache_key: None,
+            vk_image_flags_raw: 0,
+            vk_usage_flags_raw: 0,
+            vk_tiling_raw: ash::vk::ImageTiling::OPTIMAL.as_raw(),
+            vk_samples_raw: ash::vk::SampleCountFlags::TYPE_1.as_raw(),
+            vk_image_type_raw: ash::vk::ImageType::TYPE_2D.as_raw(),
         }
     }
 
@@ -122,6 +137,11 @@ impl ExternalImageDesc {
             allocation_size,
             memory_offset: 0,
             heap_cache_key: None,
+            vk_image_flags_raw: 0,
+            vk_usage_flags_raw: 0,
+            vk_tiling_raw: ash::vk::ImageTiling::OPTIMAL.as_raw(),
+            vk_samples_raw: ash::vk::SampleCountFlags::TYPE_1.as_raw(),
+            vk_image_type_raw: ash::vk::ImageType::TYPE_2D.as_raw(),
         }
     }
 
@@ -153,6 +173,91 @@ impl ExternalImageDesc {
         self
     }
 
+    /// 设置附加的 `VkImageCreateFlags`（如 `MUTABLE_FORMAT`）。
+    #[must_use]
+    pub const fn with_vk_image_flags(mut self, flags: ash::vk::ImageCreateFlags) -> Self {
+        self.vk_image_flags_raw = flags.as_raw();
+        self
+    }
+
+    /// 设置或清除 `VkImageCreateFlags::MUTABLE_FORMAT`（用于 D3D12 `TYPELESS` 保型视图重解释）。
+    #[must_use]
+    pub const fn with_mutable_format(mut self, mutable: bool) -> Self {
+        let bit = ash::vk::ImageCreateFlags::MUTABLE_FORMAT.as_raw();
+        if mutable {
+            self.vk_image_flags_raw |= bit;
+        } else {
+            self.vk_image_flags_raw &= !bit;
+        }
+        self
+    }
+
+    /// 设置期望的 `VkImageUsageFlags`（在非阻塞采样路径下始终与 `SAMPLED` 合并）。
+    #[must_use]
+    pub const fn with_vk_usage_flags(mut self, usage: ash::vk::ImageUsageFlags) -> Self {
+        self.vk_usage_flags_raw = usage.as_raw();
+        self
+    }
+
+    /// 设置 `VkImageTiling`（如 `OPTIMAL` 或 `LINEAR`）。
+    #[must_use]
+    pub const fn with_vk_tiling(mut self, tiling: ash::vk::ImageTiling) -> Self {
+        self.vk_tiling_raw = tiling.as_raw();
+        self
+    }
+
+    /// 设置 `VkSampleCountFlags` 采样数（如 `TYPE_1` / `TYPE_4`）。
+    #[must_use]
+    pub const fn with_vk_samples(mut self, samples: ash::vk::SampleCountFlags) -> Self {
+        self.vk_samples_raw = samples.as_raw();
+        self
+    }
+
+    /// 设置 `VkImageType` 图像维度（默认 `TYPE_2D`）。
+    #[must_use]
+    pub const fn with_vk_image_type(mut self, image_type: ash::vk::ImageType) -> Self {
+        self.vk_image_type_raw = image_type.as_raw();
+        self
+    }
+
+    /// 解析生效的 `VkImageCreateFlags`。
+    #[must_use]
+    pub const fn resolved_vk_image_flags(&self) -> ash::vk::ImageCreateFlags {
+        ash::vk::ImageCreateFlags::from_raw(self.vk_image_flags_raw)
+    }
+
+    /// 解析生效的 `VkImageUsageFlags`（`0` 时默认 `SAMPLED`）。
+    #[must_use]
+    pub const fn resolved_vk_usage_flags(&self) -> ash::vk::ImageUsageFlags {
+        if self.vk_usage_flags_raw == 0 {
+            ash::vk::ImageUsageFlags::SAMPLED
+        } else {
+            ash::vk::ImageUsageFlags::from_raw(self.vk_usage_flags_raw)
+        }
+    }
+
+    /// 解析生效的 `VkImageTiling`。
+    #[must_use]
+    pub const fn resolved_vk_tiling(&self) -> ash::vk::ImageTiling {
+        ash::vk::ImageTiling::from_raw(self.vk_tiling_raw)
+    }
+
+    /// 解析生效的 `VkSampleCountFlags`（`0` 时默认 `TYPE_1`）。
+    #[must_use]
+    pub const fn resolved_vk_samples(&self) -> ash::vk::SampleCountFlags {
+        if self.vk_samples_raw == 0 {
+            ash::vk::SampleCountFlags::TYPE_1
+        } else {
+            ash::vk::SampleCountFlags::from_raw(self.vk_samples_raw)
+        }
+    }
+
+    /// 解析生效的 `VkImageType`。
+    #[must_use]
+    pub const fn resolved_vk_image_type(&self) -> ash::vk::ImageType {
+        ash::vk::ImageType::from_raw(self.vk_image_type_raw)
+    }
+
     /// 若 `vk_format_raw` 对应托管外部纹理格式则返回强类型枚举。
     #[must_use]
     pub const fn external_format(&self) -> Option<crate::external_texture::ExternalTextureFormat> {
@@ -171,7 +276,7 @@ impl ExternalImageDesc {
             && self.heap_cache_key.is_none()
     }
 
-    /// 校验导入描述符的几何、格式、偏移与句柄合法性。
+    /// 校验导入描述符的几何、格式、偏移、采样数与句柄合法性。
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.width == 0 || self.height == 0 {
             return Err("external image dimensions must be non-zero");
@@ -190,6 +295,11 @@ impl ExternalImageDesc {
         }
         if self.memory_offset >= self.allocation_size {
             return Err("external memory_offset must be less than allocation_size");
+        }
+        if self.vk_samples_raw != 0 && !self.vk_samples_raw.is_power_of_two() {
+            return Err(
+                "external image vk_samples_raw must be 0 or a single power-of-two sample flag",
+            );
         }
         Ok(())
     }
@@ -1363,6 +1473,13 @@ impl<M> ExternalHeapCache<M> {
         self.lease_ref_count(lease_id)
     }
 
+    /// 查询指定 `heap_cache_key` 当前活跃租约记录的共享堆分配大小（字节）。
+    #[must_use]
+    pub fn key_allocation_size(&self, key: u64) -> Option<u64> {
+        let lease_id = self.active_keys.get(&key).copied()?;
+        self.leases.get(&lease_id).map(|e| e.allocation_size)
+    }
+
     /// 当前所有存活租约估算的共享堆总字节数。
     #[must_use]
     pub fn cached_bytes(&self) -> u64 {
@@ -1634,14 +1751,19 @@ impl ExternalMemoryImporter {
         // SAFETY: 已校验设备启用 `VK_KHR_external_memory_win32` 且描述符参数合法；
         // 导入前先查询物理设备外部图像格式支持与尺寸上限，失败时完整回滚已创建对象。
         unsafe {
+            let merged_flags = image_flags | desc.resolved_vk_image_flags();
+            let merged_usage = usage | vk::ImageUsageFlags::from_raw(desc.vk_usage_flags_raw);
+            let image_type = desc.resolved_vk_image_type();
+            let tiling = desc.resolved_vk_tiling();
+            let samples = desc.resolved_vk_samples();
             let mut ext_fmt_info =
                 vk::PhysicalDeviceExternalImageFormatInfo::default().handle_type(handle_type);
             let fmt_info = vk::PhysicalDeviceImageFormatInfo2::default()
                 .format(vk_format)
-                .ty(vk::ImageType::TYPE_2D)
-                .tiling(vk::ImageTiling::OPTIMAL)
-                .usage(usage)
-                .flags(image_flags)
+                .ty(image_type)
+                .tiling(tiling)
+                .usage(merged_usage)
+                .flags(merged_flags)
                 .push_next(&mut ext_fmt_info);
             let mut ext_fmt_props = vk::ExternalImageFormatProperties::default();
             let mut fmt_props = vk::ImageFormatProperties2::default().push_next(&mut ext_fmt_props);
@@ -1690,8 +1812,8 @@ impl ExternalMemoryImporter {
             let image = device
                 .create_image(
                     &vk::ImageCreateInfo::default()
-                        .flags(image_flags)
-                        .image_type(vk::ImageType::TYPE_2D)
+                        .flags(merged_flags)
+                        .image_type(image_type)
                         .format(vk_format)
                         .extent(vk::Extent3D {
                             width: desc.width,
@@ -1700,9 +1822,9 @@ impl ExternalMemoryImporter {
                         })
                         .mip_levels(desc.mip_levels)
                         .array_layers(desc.array_layers)
-                        .samples(vk::SampleCountFlags::TYPE_1)
-                        .tiling(vk::ImageTiling::OPTIMAL)
-                        .usage(usage)
+                        .samples(samples)
+                        .tiling(tiling)
+                        .usage(merged_usage)
                         .initial_layout(vk::ImageLayout::UNDEFINED)
                         .push_next(&mut ext_image_info),
                     None,
@@ -1821,13 +1943,19 @@ impl ExternalMemoryImporter {
 
         // SAFETY: 已校验扩展、格式采样特性与描述符；任一步骤失败均完整回滚图像与堆引用。
         unsafe {
+            let image_flags = desc.resolved_vk_image_flags();
+            let usage = desc.resolved_vk_usage_flags() | vk::ImageUsageFlags::SAMPLED;
+            let image_type = desc.resolved_vk_image_type();
+            let tiling = desc.resolved_vk_tiling();
+            let samples = desc.resolved_vk_samples();
             let mut ext_fmt_info =
                 vk::PhysicalDeviceExternalImageFormatInfo::default().handle_type(handle_type);
             let fmt_info = vk::PhysicalDeviceImageFormatInfo2::default()
                 .format(vk_format)
-                .ty(vk::ImageType::TYPE_2D)
-                .tiling(vk::ImageTiling::OPTIMAL)
-                .usage(vk::ImageUsageFlags::SAMPLED)
+                .ty(image_type)
+                .tiling(tiling)
+                .usage(usage)
+                .flags(image_flags)
                 .push_next(&mut ext_fmt_info);
             let mut ext_fmt_props = vk::ExternalImageFormatProperties::default();
             let mut fmt_props = vk::ImageFormatProperties2::default().push_next(&mut ext_fmt_props);
@@ -1870,7 +1998,8 @@ impl ExternalMemoryImporter {
             let image = device
                 .create_image(
                     &vk::ImageCreateInfo::default()
-                        .image_type(vk::ImageType::TYPE_2D)
+                        .flags(image_flags)
+                        .image_type(image_type)
                         .format(vk_format)
                         .extent(vk::Extent3D {
                             width: desc.width,
@@ -1879,9 +2008,9 @@ impl ExternalMemoryImporter {
                         })
                         .mip_levels(desc.mip_levels)
                         .array_layers(desc.array_layers)
-                        .samples(vk::SampleCountFlags::TYPE_1)
-                        .tiling(vk::ImageTiling::OPTIMAL)
-                        .usage(vk::ImageUsageFlags::SAMPLED)
+                        .samples(samples)
+                        .tiling(tiling)
+                        .usage(usage)
                         .initial_layout(vk::ImageLayout::UNDEFINED)
                         .push_next(&mut ext_image_info),
                     None,
@@ -1927,12 +2056,22 @@ impl ExternalMemoryImporter {
                 ));
             };
 
-            let alloc_size = requirements
-                .size
-                .saturating_add(desc.memory_offset)
-                .max(desc.allocation_size);
+            let required_end = requirements.size.saturating_add(desc.memory_offset);
+            let alloc_size = required_end.max(desc.allocation_size);
 
             let (memory, heap_lease) = if let Some(cache_key) = desc.heap_cache_key {
+                if let Some(cached_size) = heap_cache.key_allocation_size(cache_key)
+                    && (desc.memory_offset >= cached_size
+                        || required_end > cached_size
+                        || desc.allocation_size > cached_size)
+                {
+                    device.destroy_image(image, None);
+                    return Err(GpuError::InvalidArgument(format!(
+                        "external heap cache key {cache_key:#x} has size {cached_size} bytes, \
+                         insufficient for offset {} + image size {} (desc allocation_size {})",
+                        desc.memory_offset, requirements.size, desc.allocation_size
+                    )));
+                }
                 match heap_cache.acquire_or_insert(cache_key, || {
                     let mut import_win32 = vk::ImportMemoryWin32HandleInfoKHR::default()
                         .handle_type(handle_type)
@@ -2241,6 +2380,11 @@ mod tests {
             allocation_size: 1920 * 1080 * 4,
             memory_offset: 0,
             heap_cache_key: None,
+            vk_image_flags_raw: 0,
+            vk_usage_flags_raw: 0,
+            vk_tiling_raw: ash::vk::ImageTiling::OPTIMAL.as_raw(),
+            vk_samples_raw: ash::vk::SampleCountFlags::TYPE_1.as_raw(),
+            vk_image_type_raw: ash::vk::ImageType::TYPE_2D.as_raw(),
         };
         assert!(valid.validate().is_ok());
         assert!(valid.handle_kind.requires_dedicated_allocation());
@@ -2644,5 +2788,91 @@ mod tests {
         );
         // 空掩码返回 None。
         assert_eq!(crate::device::choose_external_memory_type(&types, 0), None);
+    }
+
+    #[test]
+    fn external_image_desc_flags_usage_tiling_samples_type_and_heap_size() {
+        use ash::vk;
+
+        let base = ExternalImageDesc::from_vk_format(
+            676,
+            208,
+            vk::Format::BC3_UNORM_BLOCK,
+            ExternalMemoryHandleKind::D3D12Heap,
+            0x5000,
+            256 * 1024,
+        );
+        assert!(base.validate().is_ok());
+        assert_eq!(
+            base.resolved_vk_image_flags(),
+            vk::ImageCreateFlags::empty()
+        );
+        assert_eq!(base.resolved_vk_usage_flags(), vk::ImageUsageFlags::SAMPLED);
+        assert_eq!(base.resolved_vk_tiling(), vk::ImageTiling::OPTIMAL);
+        assert_eq!(base.resolved_vk_samples(), vk::SampleCountFlags::TYPE_1);
+        assert_eq!(base.resolved_vk_image_type(), vk::ImageType::TYPE_2D);
+
+        let configured = base
+            .with_mutable_format(true)
+            .with_vk_usage_flags(
+                vk::ImageUsageFlags::SAMPLED
+                    | vk::ImageUsageFlags::COLOR_ATTACHMENT
+                    | vk::ImageUsageFlags::STORAGE
+                    | vk::ImageUsageFlags::TRANSFER_DST,
+            )
+            .with_vk_tiling(vk::ImageTiling::LINEAR)
+            .with_vk_samples(vk::SampleCountFlags::TYPE_4)
+            .with_vk_image_type(vk::ImageType::TYPE_2D)
+            .with_memory_offset(65536)
+            .with_heap_cache_key(0xCAFE);
+        assert!(configured.validate().is_ok());
+        assert!(
+            configured
+                .resolved_vk_image_flags()
+                .contains(vk::ImageCreateFlags::MUTABLE_FORMAT)
+        );
+        assert!(
+            configured
+                .resolved_vk_usage_flags()
+                .contains(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+        );
+        assert!(
+            configured
+                .resolved_vk_usage_flags()
+                .contains(vk::ImageUsageFlags::STORAGE)
+        );
+        assert!(
+            configured
+                .resolved_vk_usage_flags()
+                .contains(vk::ImageUsageFlags::TRANSFER_DST)
+        );
+        assert_eq!(configured.resolved_vk_tiling(), vk::ImageTiling::LINEAR);
+        assert_eq!(
+            configured.resolved_vk_samples(),
+            vk::SampleCountFlags::TYPE_4
+        );
+        assert!(
+            !configured
+                .with_mutable_format(false)
+                .resolved_vk_image_flags()
+                .contains(vk::ImageCreateFlags::MUTABLE_FORMAT)
+        );
+
+        let bad_samples = ExternalImageDesc {
+            vk_samples_raw: vk::SampleCountFlags::TYPE_1.as_raw()
+                | vk::SampleCountFlags::TYPE_4.as_raw(),
+            ..base
+        };
+        assert!(bad_samples.validate().is_err());
+
+        let mut cache: ExternalHeapCache<u32> = ExternalHeapCache::new();
+        assert_eq!(cache.key_allocation_size(0xCAFE), None);
+        let (lease, _) = cache
+            .acquire_or_insert(0xCAFE, || Ok::<_, ()>((1, 256 * 1024)))
+            .expect("insert heap");
+        assert_eq!(cache.key_allocation_size(0xCAFE), Some(256 * 1024));
+        let _ = cache.release_lease(lease);
+        let _ = cache.evict_heaps(&[0xCAFE]);
+        assert_eq!(cache.key_allocation_size(0xCAFE), None);
     }
 }

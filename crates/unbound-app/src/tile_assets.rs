@@ -123,6 +123,10 @@ pub enum TileAtlasOp {
         page_id: u32,
         /// 页内固定格索引。
         cell_index: u32,
+        /// 格内有效内容宽度（像素，钳制在 `1..=layout.tile_px`）。
+        content_width: u32,
+        /// 格内有效内容高度（像素，钳制在 `1..=layout.tile_px`）。
+        content_height: u32,
         /// 外部共享显存图像描述。
         source: ExternalImageDesc,
     },
@@ -1136,9 +1140,12 @@ impl TileAtlasPool {
             self.mark_owner_evicted(evicted_owner);
         }
 
+        let max_px = layout.tile_px.max(1);
         self.pending_ops.push(TileAtlasOp::BlitCellFromExternal {
             page_id: outcome.location.page_id,
             cell_index: outcome.location.cell_index,
+            content_width: content_width.clamp(1, max_px),
+            content_height: content_height.clamp(1, max_px),
             source,
         });
 
@@ -1976,6 +1983,8 @@ mod tests {
             TileAtlasOp::BlitCellFromExternal {
                 page_id: 0,
                 cell_index: 0,
+                content_width: pool.layout().tile_px,
+                content_height: pool.layout().tile_px,
                 source: desc,
             }
         );
@@ -1985,6 +1994,45 @@ mod tests {
                 keys: vec![99, 100],
             }
         );
+    }
+
+    #[test]
+    fn blit_tile_from_external_preserves_nonsquare_content_size() {
+        let layout = TileAtlasLayout::custom(128, 2, 2).expect("128px 2x2 layout");
+        let mut pool = TileAtlasPool::with_layout(layout, layout.page_vram_bytes() * 2, 0);
+        let desc = ExternalImageDesc::from_format(
+            676,
+            208,
+            unbound_gpu::ExternalTextureFormat::Rgba8Unorm,
+            unbound_gpu::ExternalMemoryHandleKind::D3D12Heap,
+            0x7777,
+            676 * 208 * 4,
+        );
+        // 676x208 等比缩放到 128px 格内为 128x39。
+        let h = pool
+            .blit_tile_from_external_with_content_size(128, 39, desc)
+            .expect("nonsquare external blit");
+        let ops = pool.take_ops();
+        assert_eq!(ops.len(), 2);
+        assert_eq!(
+            ops[1],
+            TileAtlasOp::BlitCellFromExternal {
+                page_id: 0,
+                cell_index: 0,
+                content_width: 128,
+                content_height: 39,
+                source: desc,
+            }
+        );
+        let resolved = pool.resolve(h).expect("resolve nonsquare handle");
+        let expected_uv = layout
+            .cell_uv_bounds_subrect(0, 128, 39)
+            .expect("expected subrect UV");
+        for i in 0..4 {
+            assert!((resolved.uv_bounds[i] - expected_uv[i]).abs() < 1e-6);
+        }
+        assert!((resolved.content_size.x - 128.0).abs() < 1e-6);
+        assert!((resolved.content_size.y - 39.0).abs() < 1e-6);
     }
 
     #[test]
