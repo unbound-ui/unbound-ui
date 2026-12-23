@@ -761,7 +761,7 @@ fn render_recent_undo_banner(
                 mix_key(banner_key, 0x02),
                 &message,
                 typography::font_size::BODY,
-                typography::weight::MEDIUM,
+                typography::weight::SEMIBOLD,
             );
         });
 
