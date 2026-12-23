@@ -177,7 +177,7 @@ pub fn render_task_center_view_keyed(
             // BG-TC-01：分区切换栏（Both / Active / History）+ 历史区折叠开关。
             if config.show_history_section {
                 root.row_between(mix_key(key, 0x5443_0006), |bar| {
-                    bar.row_start(mix_key(key, 0x5443_0007), 6.0, |tabs| {
+                    bar.row_center(mix_key(key, 0x5443_0007), 6.0, |tabs| {
                         for tab in TaskCenterTab::ALL {
                             let is_selected = view_state.active_tab == tab;
                             let mut tab_btn = ButtonDesc::new(

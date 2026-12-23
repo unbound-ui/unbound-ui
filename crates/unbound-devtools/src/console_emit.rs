@@ -719,7 +719,7 @@ pub(super) fn emit_console_workspace(
                 strings.console_restore_levels,
                 11.0,
                 600,
-                z_chrome + 1,
+                z_text + 1,
                 None,
             );
         }

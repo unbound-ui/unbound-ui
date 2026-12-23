@@ -8442,12 +8442,13 @@ pub fn format_diagnostic_summary(detail: &DevToolsSelectedDetail) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        BoxModelMetrics, DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_RIGHT_WIDTH,
-        DEVTOOLS_KEY_BASE, DEVTOOLS_MIN_BOTTOM_HEIGHT, DEVTOOLS_MIN_RIGHT_WIDTH, DevToolsAction,
-        DevToolsContextAction, DevToolsDockSide, DevToolsEventFilter, DevToolsHitTarget,
-        DevToolsLayoutSnapshot, DevToolsNodeItem, DevToolsPanel, DevToolsPerfStats,
-        DevToolsPickMode, DevToolsSnapshot, DevToolsState, DevToolsStrings, DevToolsTab,
-        DevToolsTargetWindow, EventTraceEntry, PerformanceSubView, PseudoStateKind,
+        BoxModelMetrics, ConsoleLevel, DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_RIGHT_WIDTH,
+        DEVTOOLS_FRAME_SEARCH_FOCUS_ID, DEVTOOLS_KEY_BASE, DEVTOOLS_MIN_BOTTOM_HEIGHT,
+        DEVTOOLS_MIN_RIGHT_WIDTH, DevToolsAction, DevToolsContextAction, DevToolsDockSide,
+        DevToolsEventFilter, DevToolsHitTarget, DevToolsLayoutSnapshot, DevToolsNodeItem,
+        DevToolsPanel, DevToolsPerfStats, DevToolsPickMode, DevToolsSnapshot, DevToolsState,
+        DevToolsStrings, DevToolsTab, DevToolsTargetWindow, EventTraceEntry, FrameInspectorTab,
+        FrameNarrowDrawerTab, PerformanceSubView, PseudoStateKind, VramSelection,
         decode_devtools_key, devtools_capture_pass_row_key, devtools_capture_primitive_jump_key,
         devtools_capture_primitive_row_key, devtools_clear_overrides_key,
         devtools_close_button_key, devtools_copy_screenshot_key, devtools_copy_source_key,
