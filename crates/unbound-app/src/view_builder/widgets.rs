@@ -5280,23 +5280,21 @@ impl<'a> ViewBuilder<'a> {
         let show_dividers = config.show_dividers;
         let panel_gap = config.effective_panel_gap();
         let viewport_rect = self.viewport_rect();
-        let viewport_height = self
-            .widget_rect(effective_scroll_key)
-            .or_else(|| self.widget_rect(effective_key))
+        // 注意：`self.widget_rect` 内部会自动叠加当前 `key_scope`，此处必须传入原始未加域键，
+        // 避免二次 scoping 导致永远查不到真实视口高度；且不得回退到内层内容列 `key`（会锁死旧内容高度）。
+        let scroll_viewport_rect = self.widget_rect(scroll_raw_key);
+        let viewport_height = scroll_viewport_rect
             .map(|r| r.height())
             .filter(|h| h.is_finite() && *h > 0.0)
             .unwrap_or_else(|| viewport_rect.height().max(0.0));
-        let stack_rect = self
-            .widget_rect(effective_scroll_key)
-            .or_else(|| self.widget_rect(effective_key))
-            .unwrap_or(viewport_rect);
+        let stack_rect = scroll_viewport_rect.unwrap_or(viewport_rect);
 
         // 先采集上一帧观测到的各内容体内层高度（避免与 widget_state 可变借用冲突）。
         let measured_heights: Vec<(String, f32)> = items_meta
             .iter()
             .filter_map(|item| {
-                let inner_key = self.scoped_key(panel_stack_body_inner_key(key, &item.id));
-                self.widget_rect(inner_key)
+                let inner_raw_key = panel_stack_body_inner_key(key, &item.id);
+                self.widget_rect(inner_raw_key)
                     .map(|r| r.height())
                     .filter(|h| h.is_finite() && *h > 0.0)
                     .map(|h| (item.id.clone(), h))
@@ -5339,6 +5337,8 @@ impl<'a> ViewBuilder<'a> {
                 ps.labels = config.resolved_labels();
                 ps.items = items_meta.clone();
                 ps.scroll_key = effective_scroll_key;
+                ps.last_layout_viewport_height = viewport_height;
+                ps.last_layout_stack_width = stack_rect.width();
                 ps.context_menu_owner_key = effective_context_menu_key;
                 ps.on_context_menu_items = config.on_context_menu_items.clone();
                 ps.on_context_menu_action = config.on_context_menu_action.clone();
@@ -5620,8 +5620,14 @@ impl<'a> ViewBuilder<'a> {
             anims.has_continuous = true;
         }
 
+        let layout_gap =
+            if config.variant == unbound_widgets::PanelStackVariant::Sidebar && show_dividers {
+                panel_gap + 1.0
+            } else {
+                panel_gap
+            };
         let layout_plan =
-            compute_panel_stack_layout(viewport_height, header_height, panel_gap, &layout_inputs);
+            compute_panel_stack_layout(viewport_height, header_height, layout_gap, &layout_inputs);
 
         let mut opt_entries: Vec<Option<crate::panel_stack::PanelStackEntry<'_>>> =
             entries.drain(..).map(Some).collect();
