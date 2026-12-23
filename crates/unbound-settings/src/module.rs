@@ -3767,7 +3767,7 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
         BuiltinSettingsModule::Shortcuts => SettingsModuleDescriptor {
             id: SettingsModuleId::Builtin(module),
             kind: SettingsModuleKind::Builtin(module),
-            title: five_locale("Shortcuts", "快捷键", "快捷鍵", "ショートカット", "단축키"),
+            title: localized_from_strings(|s| s.shortcuts_title),
             description: five_locale(
                 "Keybinding presets, multi-chord recording, conflict detection, and JSON / Markdown export",
                 "快捷键预设方案、作用域与冲突筛选、多键位录制、JSON 导入与 Markdown 速查表导出",
@@ -4317,5 +4317,50 @@ pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> Settin
                 ],
             )],
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use unbound_i18n::Locale;
+
+    use super::{BuiltinSettingsModule, builtin_module_descriptor};
+
+    #[test]
+    fn shortcuts_module_title_covers_all_seven_locales() {
+        let descriptor = builtin_module_descriptor(BuiltinSettingsModule::Shortcuts);
+        let expected = [
+            (Locale::EnUs, "Shortcuts"),
+            (Locale::ZhCn, "快捷键"),
+            (Locale::ZhTw, "快捷鍵"),
+            (Locale::JaJp, "ショートカット"),
+            (Locale::KoKr, "단축키"),
+            (Locale::DeDe, "Tastenkürzel"),
+            (Locale::FrFr, "Raccourcis"),
+        ];
+
+        assert_eq!(Locale::ALL.len(), expected.len());
+        for (locale, expected_title) in expected {
+            let resolved = descriptor.title.resolve(locale);
+            assert!(
+                !resolved.trim().is_empty(),
+                "Shortcuts title should be non-empty for {}",
+                locale.tag()
+            );
+            assert_eq!(
+                resolved,
+                expected_title,
+                "Shortcuts title mismatch for {}",
+                locale.tag()
+            );
+            if locale != Locale::EnUs {
+                assert_eq!(
+                    descriptor.title.explicit_translation(locale.tag()),
+                    Some(expected_title),
+                    "Shortcuts title must provide explicit translation for {}",
+                    locale.tag()
+                );
+            }
+        }
     }
 }

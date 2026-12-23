@@ -1,0 +1,11 @@
+command_palette_title = "Command Palette"
+command_palette_placeholder = "Type a command or search..."
+command_palette_empty = "No matching commands found."
+command_palette_section_recent = "Recent"
+command_palette_section_all = "All Commands"
+command_palette_open_shortcuts = "Keyboard Shortcuts"
+
+[command_palette_count]
+zero = "No commands"
+one = "{count} command"
+other = "{count} commands"

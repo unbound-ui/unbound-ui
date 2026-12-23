@@ -46,6 +46,8 @@ pub mod shot;
 pub mod standalone_demo;
 /// 导航、旋钮（knob）与演示状态。
 pub mod state;
+/// Non-invasive demo integration for `unbound_ui::surfaces`.
+pub mod surfaces_demo;
 /// 稳定的控件标识。
 pub mod target;
 /// 按钮的无头测试装置（test harness）。

@@ -1,0 +1,11 @@
+command_palette_title = "Palette de commandes"
+command_palette_placeholder = "Tapez une commande ou recherchez..."
+command_palette_empty = "Aucune commande correspondante trouvée."
+command_palette_section_recent = "Récentes"
+command_palette_section_all = "Toutes les commandes"
+command_palette_open_shortcuts = "Raccourcis clavier"
+
+[command_palette_count]
+zero = "Aucune commande"
+one = "{count} commande"
+other = "{count} commandes"
