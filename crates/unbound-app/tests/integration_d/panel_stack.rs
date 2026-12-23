@@ -2426,7 +2426,7 @@ impl Application for TrailingHoverTestApp {
                                 .width(Dim::px(24.0))
                                 .height(Dim::px(24.0))
                                 .flags(NodeFlags::INTERACTIVE | NodeFlags::FOCUSABLE),
-                            ButtonDesc::new("+"),
+                            ButtonDesc::new(Rect::ZERO, "+"),
                         );
                     },
                     |body| {
@@ -2435,7 +2435,7 @@ impl Application for TrailingHoverTestApp {
                             RawNodeDesc::container()
                                 .width(Dim::px(120.0))
                                 .height(Dim::px(28.0)),
-                            ButtonDesc::new("Body A"),
+                            ButtonDesc::new(Rect::ZERO, "Body A"),
                         );
                     },
                 );
@@ -2449,7 +2449,7 @@ impl Application for TrailingHoverTestApp {
                             RawNodeDesc::container()
                                 .width(Dim::px(120.0))
                                 .height(Dim::px(28.0)),
-                            ButtonDesc::new("Body B"),
+                            ButtonDesc::new(Rect::ZERO, "Body B"),
                         );
                     },
                 );
