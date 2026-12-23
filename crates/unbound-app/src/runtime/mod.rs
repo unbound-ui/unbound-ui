@@ -1818,7 +1818,16 @@ pub(crate) struct ActiveVramEncodeTask {
 pub(crate) const NATIVE_POPUP_ANCHOR_SUPPRESS_WINDOW_SEC: f64 = 0.25;
 
 /// 中键自动滚动单帧时间步长安全上限（秒），对标 Firefox `maxTimeDelta = 100ms`。
-const AUTO_SCROLL_MAX_DT: f32 = 0.10;
+pub(crate) const AUTO_SCROLL_MAX_DT: f32 = 0.10;
+
+/// 将自动滚动单帧时间步长钳位至 `[0.0, AUTO_SCROLL_MAX_DT]`，非有限值回退为 `0.0`。
+pub(crate) fn clamp_auto_scroll_dt(dt: f32) -> f32 {
+    if dt.is_finite() {
+        dt.clamp(0.0, AUTO_SCROLL_MAX_DT)
+    } else {
+        0.0
+    }
+}
 
 /// 原生弹出窗关闭后的锚点短期防重开抑制记录。
 #[derive(Copy, Clone, Debug)]
@@ -7037,11 +7046,7 @@ impl<A: Application> AppRuntime<A> {
                     }
                     self.ctx.cursor = auto_scroll_cursor::auto_scroll_cursor_kind(axes, dir);
                     // 对标 Firefox maxTimeDelta，防止卡顿、失焦或断点恢复后单帧瞬移到底。
-                    let auto_scroll_dt = if !anim_dt.is_finite() {
-                        0.0
-                    } else {
-                        anim_dt.clamp(0.0, AUTO_SCROLL_MAX_DT)
-                    };
+                    let auto_scroll_dt = clamp_auto_scroll_dt(anim_dt);
                     if vel.length_squared() > 0.0 && auto_scroll_dt > 0.0 {
                         let moved_offset = {
                             let mut store = self.widget_state.borrow_mut();

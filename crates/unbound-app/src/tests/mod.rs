@@ -4869,10 +4869,13 @@ fn middle_mouse_auto_scroll_clamps_large_and_non_finite_dt() {
         "dt = 0.50s should clamp to the same offset as dt = 0.10s: got {offset_large_dt}, expected {offset_at_cap}"
     );
 
-    // 非有限 dt（NaN / +Inf / -Inf）不得产生任何滚动位移。
-    assert_eq!(run_with_dt(f32::NAN), 0.0);
-    assert_eq!(run_with_dt(f32::INFINITY), 0.0);
-    assert_eq!(run_with_dt(f32::NEG_INFINITY), 0.0);
+    // 非有限与负值 dt 应钳位为 0.0，避免经 AppRuntime::now_ms 时触发 Duration::from_secs_f64 panic。
+    assert_eq!(crate::runtime::clamp_auto_scroll_dt(f32::NAN), 0.0);
+    assert_eq!(crate::runtime::clamp_auto_scroll_dt(f32::INFINITY), 0.0);
+    assert_eq!(crate::runtime::clamp_auto_scroll_dt(f32::NEG_INFINITY), 0.0);
+    assert_eq!(crate::runtime::clamp_auto_scroll_dt(-0.05), 0.0);
+    assert_eq!(crate::runtime::clamp_auto_scroll_dt(0.05), 0.05);
+    assert_eq!(crate::runtime::clamp_auto_scroll_dt(0.50), crate::runtime::AUTO_SCROLL_MAX_DT);
 }
 
 #[test]
