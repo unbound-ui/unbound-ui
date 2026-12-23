@@ -979,9 +979,11 @@ impl LayoutEngine {
             &mut self.rects,
             &mut self.cache,
             &mut self.changed,
-            boundary,
-            fixed_w,
-            fixed_h,
+            BoundaryTarget {
+                id: boundary,
+                fixed_w,
+                fixed_h,
+            },
             &self.isolated_scratch.out,
             &self.isolated_scratch.measured,
         )
@@ -1034,9 +1036,11 @@ impl LayoutEngine {
                     &mut self.rects,
                     &mut self.cache,
                     &mut self.changed,
-                    boundary,
-                    fixed_w,
-                    fixed_h,
+                    BoundaryTarget {
+                        id: boundary,
+                        fixed_w,
+                        fixed_h,
+                    },
                     &chunk,
                     &[],
                 );
@@ -1358,16 +1362,20 @@ where
     LayoutOutput::from_outer_size(taffy::Size { width, height })
 }
 
+/// 待写回的重布局边界标识及其样式定长轴。
+struct BoundaryTarget {
+    id: NodeId,
+    fixed_w: Option<f32>,
+    fixed_h: Option<f32>,
+}
+
 /// 将单个边界子树的孤立求解结果写回引擎缓存与世界树，同时保留边界在父节点中的原点与定长尺寸。
-#[allow(clippy::too_many_arguments)]
 fn commit_boundary_chunk(
     world: &mut UiWorld,
     rects: &mut FxHashMap<NodeId, Rect>,
     cache: &mut FxHashMap<NodeId, NodeSyncCache>,
     changed: &mut Vec<NodeId>,
-    boundary: NodeId,
-    fixed_w: Option<f32>,
-    fixed_h: Option<f32>,
+    target: BoundaryTarget,
     chunk: &[(NodeId, Rect)],
     measured: &[(NodeId, Vec2)],
 ) -> u32 {
@@ -1379,7 +1387,7 @@ fn commit_boundary_chunk(
             cached.measure = Some(size);
         }
     }
-    let placement = world.node(boundary).rect;
+    let placement = world.node(target.id).rect;
     changed.clear();
     for &(id, r) in chunk {
         rects.insert(id, r);
@@ -1387,16 +1395,16 @@ fn commit_boundary_chunk(
     }
     // 子树以该边界为根求解，因此边界自身的矩形位置会回到原点——
     // 但在完整树中它位于父节点放置的位置。保留父节点给定的位置，并恢复样式定长轴。
-    if let Some(rect) = rects.get_mut(&boundary) {
+    if let Some(rect) = rects.get_mut(&target.id) {
         rect.origin = placement.origin;
-        if let Some(width) = fixed_w {
+        if let Some(width) = target.fixed_w {
             rect.size.x = width;
         }
-        if let Some(height) = fixed_h {
+        if let Some(height) = target.fixed_h {
             rect.size.y = height;
         }
     }
-    world.apply_rects_from(rects, changed, boundary);
+    world.apply_rects_from(rects, changed, target.id);
     chunk.len() as u32
 }
 
