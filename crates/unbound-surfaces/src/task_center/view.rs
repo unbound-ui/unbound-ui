@@ -266,12 +266,14 @@ pub fn render_task_center_view_keyed(
                             body,
                             key,
                             &active_items,
-                            counts.active_total,
-                            has_active_filters,
                             has_terminal_active,
-                            config,
-                            strings,
-                            locale,
+                            &TaskSectionRenderCtx {
+                                total_count: counts.active_total,
+                                has_active_filters,
+                                config,
+                                strings,
+                                locale,
+                            },
                         );
                     }
 
@@ -287,12 +289,14 @@ pub fn render_task_center_view_keyed(
                             body,
                             key,
                             &history_items,
-                            counts.history_total,
-                            has_active_filters,
                             !state.history().is_empty(),
-                            config,
-                            strings,
-                            locale,
+                            &TaskSectionRenderCtx {
+                                total_count: counts.history_total,
+                                has_active_filters,
+                                config,
+                                strings,
+                                locale,
+                            },
                         );
                     }
                 });
@@ -301,30 +305,34 @@ pub fn render_task_center_view_keyed(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
+/// 任务分区渲染上下文。
+struct TaskSectionRenderCtx<'a> {
+    total_count: usize,
+    has_active_filters: bool,
+    config: &'a TaskCenterViewConfig,
+    strings: SurfaceStrings,
+    locale: Locale,
+}
+
 fn render_active_section(
     vb: &mut ViewBuilder<'_>,
     key: u64,
     items: &[&TaskActivityItem],
-    total_count: usize,
-    has_active_filters: bool,
     has_terminal_active: bool,
-    config: &TaskCenterViewConfig,
-    strings: SurfaceStrings,
-    locale: Locale,
+    ctx: &TaskSectionRenderCtx<'_>,
 ) {
     vb.column(mix_key(key, 0x5443_0100), |section| {
         section.row_between(mix_key(key, 0x5443_0101), |hdr| {
             hdr.row_start_grow(mix_key(key, 0x5443_0105), 8.0, |left| {
                 left.text_primary(
                     mix_key(key, 0x5443_0102),
-                    strings.task_center_active_section,
+                    ctx.strings.task_center_active_section,
                     14.0,
                     600,
                 );
                 left.text_muted(
                     mix_key(key, 0x5443_0103),
-                    strings.fmt_task_center_count(items.len()),
+                    ctx.strings.fmt_task_center_count(items.len()),
                     12.0,
                 );
             });
@@ -332,7 +340,7 @@ fn render_active_section(
             if has_terminal_active {
                 let mut clear_completed_btn = ButtonDesc::new(
                     Default::default(),
-                    strings.task_center_action_clear_completed,
+                    ctx.strings.task_center_action_clear_completed,
                 )
                 .with_size(ButtonSize::Sm)
                 .with_variant(ButtonVariant::Subtle);
@@ -345,16 +353,16 @@ fn render_active_section(
         });
 
         if items.is_empty() {
-            if total_count > 0 && has_active_filters {
+            if ctx.total_count > 0 && ctx.has_active_filters {
                 section.row_between(mix_key(key, 0x5443_0106), |empty_row| {
                     empty_row.text_muted_wrap(
                         mix_key(key, 0x5443_0104),
-                        strings.task_center_no_match,
+                        ctx.strings.task_center_no_match,
                         TextStyle::sized(13.0),
                     );
                     let reset_btn = ButtonDesc::new(
                         Default::default(),
-                        strings.task_center_action_reset_filters,
+                        ctx.strings.task_center_action_reset_filters,
                     )
                     .with_size(ButtonSize::Sm)
                     .with_variant(ButtonVariant::Secondary);
@@ -363,67 +371,64 @@ fn render_active_section(
             } else {
                 section.text_muted_wrap(
                     mix_key(key, 0x5443_0104),
-                    strings.task_center_empty,
+                    ctx.strings.task_center_empty,
                     TextStyle::sized(13.0),
                 );
             }
         } else {
             for item in items {
-                render_task_row(section, item, false, config, strings, locale);
+                render_task_row(section, item, false, ctx.config, ctx.strings, ctx.locale);
             }
         }
     });
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_history_section(
     vb: &mut ViewBuilder<'_>,
     key: u64,
     items: &[&TaskActivityItem],
-    total_count: usize,
-    has_active_filters: bool,
     can_clear: bool,
-    config: &TaskCenterViewConfig,
-    strings: SurfaceStrings,
-    locale: Locale,
+    ctx: &TaskSectionRenderCtx<'_>,
 ) {
     vb.column(mix_key(key, 0x5443_0200), |section| {
         section.row_between(mix_key(key, 0x5443_0201), |hdr| {
             hdr.row_start_grow(mix_key(key, 0x5443_0202), 8.0, |left| {
                 left.text_primary(
                     mix_key(key, 0x5443_0203),
-                    strings.task_center_history_section,
+                    ctx.strings.task_center_history_section,
                     14.0,
                     600,
                 );
                 left.text_muted(
                     mix_key(key, 0x5443_0204),
-                    strings.fmt_task_center_count(items.len()),
+                    ctx.strings.fmt_task_center_count(items.len()),
                     12.0,
                 );
             });
 
             if can_clear {
-                let mut clear_btn =
-                    ButtonDesc::new(Default::default(), strings.task_center_action_clear_history)
-                        .with_size(ButtonSize::Sm)
-                        .with_variant(ButtonVariant::Subtle);
+                let mut clear_btn = ButtonDesc::new(
+                    Default::default(),
+                    ctx.strings.task_center_action_clear_history,
+                )
+                .with_size(ButtonSize::Sm)
+                .with_variant(ButtonVariant::Subtle);
                 clear_btn.shell_icon = Some(FluentIcon::Delete);
                 hdr.button(TaskCenterActionDecoder::clear_history_key(), clear_btn);
             }
         });
 
         if items.is_empty() {
-            if total_count > 0 && has_active_filters {
+            if ctx.total_count > 0 && ctx.has_active_filters {
                 section.row_between(mix_key(key, 0x5443_0206), |empty_row| {
                     empty_row.text_muted_wrap(
                         mix_key(key, 0x5443_0205),
-                        strings.task_center_no_match,
+                        ctx.strings.task_center_no_match,
                         TextStyle::sized(13.0),
                     );
                     let reset_btn = ButtonDesc::new(
                         Default::default(),
-                        strings.task_center_action_reset_filters,
+                        ctx.strings.task_center_action_reset_filters,
                     )
                     .with_size(ButtonSize::Sm)
                     .with_variant(ButtonVariant::Secondary);
@@ -432,13 +437,13 @@ fn render_history_section(
             } else {
                 section.text_muted_wrap(
                     mix_key(key, 0x5443_0205),
-                    strings.task_center_history_empty,
+                    ctx.strings.task_center_history_empty,
                     TextStyle::sized(13.0),
                 );
             }
         } else {
             for item in items {
-                render_task_row(section, item, true, config, strings, locale);
+                render_task_row(section, item, true, ctx.config, ctx.strings, ctx.locale);
             }
         }
     });

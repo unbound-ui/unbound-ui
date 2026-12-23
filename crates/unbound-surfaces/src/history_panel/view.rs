@@ -144,12 +144,8 @@ fn push_toolbar_btn(view: &mut ViewBuilder<'_>, key: u64, desc: ButtonDesc, disa
     }
 }
 
-/// 渲染工具栏（撤销、重做、展开/折叠全部、定位当前、形态切换、清空历史）。
-#[allow(clippy::too_many_arguments)]
-fn render_toolbar(
-    view: &mut ViewBuilder<'_>,
-    key: u64,
-    strings: &SurfaceStrings,
+/// 工具栏渲染状态快照。
+struct ToolbarRenderCtx {
     has_groups: bool,
     can_undo: bool,
     can_redo: bool,
@@ -158,6 +154,14 @@ fn render_toolbar(
     all_expanded: bool,
     all_collapsed: bool,
     mode: HistoryPanelMode,
+}
+
+/// 渲染工具栏（撤销、重做、展开/折叠全部、定位当前、形态切换、清空历史）。
+fn render_toolbar(
+    view: &mut ViewBuilder<'_>,
+    key: u64,
+    strings: &SurfaceStrings,
+    ctx: &ToolbarRenderCtx,
 ) {
     view.row_start(mix_key(key, 0x10), 4.0, |row| {
         push_toolbar_btn(
@@ -167,7 +171,7 @@ fn render_toolbar(
                 .with_shell_icon(FluentIcon::Undo)
                 .with_variant(ButtonVariant::Subtle)
                 .with_size(ButtonSize::Sm),
-            !can_undo,
+            !ctx.can_undo,
         );
         push_toolbar_btn(
             row,
@@ -176,9 +180,9 @@ fn render_toolbar(
                 .with_shell_icon(FluentIcon::Redo)
                 .with_variant(ButtonVariant::Subtle)
                 .with_size(ButtonSize::Sm),
-            !can_redo,
+            !ctx.can_redo,
         );
-        if has_groups {
+        if ctx.has_groups {
             push_toolbar_btn(
                 row,
                 HISTORY_EXPAND_ALL_KEY,
@@ -186,7 +190,7 @@ fn render_toolbar(
                     .with_shell_icon(FluentIcon::ChevronDown)
                     .with_variant(ButtonVariant::Subtle)
                     .with_size(ButtonSize::Sm),
-                all_expanded,
+                ctx.all_expanded,
             );
             push_toolbar_btn(
                 row,
@@ -195,7 +199,7 @@ fn render_toolbar(
                     .with_shell_icon(FluentIcon::ChevronRight)
                     .with_variant(ButtonVariant::Subtle)
                     .with_size(ButtonSize::Sm),
-                all_collapsed,
+                ctx.all_collapsed,
             );
         }
         // BG-HP-07：一键定位当前激活节点。
@@ -206,11 +210,11 @@ fn render_toolbar(
                 .with_shell_icon(FluentIcon::History)
                 .with_variant(ButtonVariant::Subtle)
                 .with_size(ButtonSize::Sm),
-            !has_active,
+            !ctx.has_active,
         );
         row.spacer(mix_key(key, 0x11));
         // BG-HP-04：嵌入 / 悬浮形态切换按钮（ui-gap #1 降级为静态控制，无自绘拖拽原语）。
-        let mode_label = match mode {
+        let mode_label = match ctx.mode {
             HistoryPanelMode::Embedded => strings.history_panel_action_switch_floating,
             HistoryPanelMode::Floating => strings.history_panel_action_switch_embedded,
         };
@@ -231,7 +235,7 @@ fn render_toolbar(
                 .with_shell_icon(FluentIcon::Delete)
                 .with_variant(ButtonVariant::Subtle)
                 .with_size(ButtonSize::Sm),
-            is_empty,
+            ctx.is_empty,
         );
     });
 }
@@ -400,14 +404,16 @@ pub fn render_history_panel_view(
                 col,
                 key,
                 &strings,
-                has_groups,
-                snapshot.can_undo(),
-                snapshot.can_redo(),
-                snapshot.is_empty(),
-                snapshot.active_id.is_some(),
-                all_expanded,
-                all_collapsed,
-                view_state.mode,
+                &ToolbarRenderCtx {
+                    has_groups,
+                    can_undo: snapshot.can_undo(),
+                    can_redo: snapshot.can_redo(),
+                    is_empty: snapshot.is_empty(),
+                    has_active: snapshot.active_id.is_some(),
+                    all_expanded,
+                    all_collapsed,
+                    mode: view_state.mode,
+                },
             );
 
             let scroll_key = mix_key(key, 0x30);

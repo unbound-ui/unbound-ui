@@ -12003,18 +12003,20 @@ fn background_sliders_emit_settings_event_actions_on_drag_without_manual_decoder
 #[test]
 fn navigation_guard_save_and_leave_persists_network_draft_and_clears_dirty() {
     let mut store = SettingsStore::new();
-    let mut view_state = SettingsViewState::default();
-    view_state.active_module = SettingsModuleId::Builtin(BuiltinSettingsModule::Network);
+    let mut view_state = SettingsViewState {
+        active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Network),
+        active_modal: Some("navigation_guard".to_owned()),
+        pending_navigation_guard: Some(crate::event::PendingNavigationGuard {
+            target_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
+            target_subpage: None,
+            has_network_draft: true,
+            has_install_pending: false,
+        }),
+        ..Default::default()
+    };
     view_state.network_draft.proxy.host = "127.0.0.1".to_owned();
     view_state.network_draft.proxy.port = 8088;
     view_state.network_draft.is_dirty = true;
-    view_state.active_modal = Some("navigation_guard".to_owned());
-    view_state.pending_navigation_guard = Some(crate::event::PendingNavigationGuard {
-        target_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
-        target_subpage: None,
-        has_network_draft: true,
-        has_install_pending: false,
-    });
 
     apply_event(
         &mut store,
