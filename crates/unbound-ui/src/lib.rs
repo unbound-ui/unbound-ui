@@ -13,7 +13,8 @@
 //! - [`prelude`]：唯一权威精简预导入集合（≤ 50 个最高频核心符号）。
 //!
 //! 独立引擎与低频工具包（如 3D 渲染管线、DAG 布局、MCP 与独立更新器）保持直连，不塞入门面。
-//! 启用 `updater` feature 时可选暴露 [`updater`] 模块。
+//! 默认启用 `surfaces` feature 以暴露 [`surfaces`]（`unbound-surfaces`），启用 `updater`
+//! feature 时可选暴露 [`updater`] 模块。
 
 pub mod canvas;
 pub mod desktop;
@@ -26,6 +27,8 @@ pub mod layout;
 pub mod navigation;
 pub mod reset;
 pub mod settings;
+#[cfg(feature = "surfaces")]
+pub mod surfaces;
 pub mod text;
 pub mod welcome;
 

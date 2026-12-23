@@ -121,7 +121,7 @@ fn render_toolbar(
 /// 渲染悬浮形态专属头部（模式标签与关闭按钮；嵌入形态不调用）。
 fn render_floating_chrome_header(view: &mut ViewBuilder<'_>, key: u64, strings: &SurfaceStrings) {
     view.row_between(mix_key(key, 0x20), |row| {
-        row.row_start(mix_key(key, 0x21), 6.0, |left| {
+        row.row_start_grow(mix_key(key, 0x21), 6.0, |left| {
             left.text_primary(mix_key(key, 0x22), strings.history_panel_title, 13.0);
             left.badge(
                 mix_key(key, 0x23),

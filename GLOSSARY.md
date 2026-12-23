@@ -2483,3 +2483,24 @@ Win32 `CreateWindowExW` 扩展窗口样式位，指示操作系统不为该窗�
 ## 零回弹与防死点击契约（Zero-Rebound & Dead-Click Contract）
 
 `unbound-settings::contract` 导出的框架与下游共享契约测试套件（详见 `ADR-0170`）：**防死点击（Dead-Click）**验证全部静态 `BuiltinSelect` 选项键槽位严格互斥且点击必产出有效 `SettingsEvent`；**零回弹（Zero-Rebound）**验证事件经 `apply -> sync -> re-render` 往返后状态不静默弹回旧值或默认值。
+
+## `BuiltinSurfaceDescriptor` / `BuiltinSurfaceId`（内置界面只读描述符）
+
+`unbound-surfaces::descriptor` 定义的载体无关内置界面稳定标识与只读元数据（详见 `ADR-0171`），覆盖 4 个聚合内置界面（`TaskCenter`、`HistoryPanel`、`PerformanceCenter`、`CommandPalette`）及 3 个可选宿主界面（`Settings`、`Welcome`、`Updater`）的 7 语种本地化标题/简介、默认 `FluentIcon` 与可选建议快捷键提示；不包含任何自动挂载行为，不占领窗口外壳或标签栏。
+
+## `TaskAction`（任务中心统一动作事件）
+
+`unbound-widgets::task_hud` 定义的强类型任务操作命令枚举（`Cancel`、`Retry`、`Dismiss`、`ClearHistory`，详见 `ADR-0171`），由同源 `TaskHudState` 驱动的浮动 `TaskHud` 与完整 `TaskCenter` 面板共同产出；重试执行等业务副作用严格保留在下游宿主层处理，确保单一真相源同帧零漂移。
+
+## `HistoryNodeProjection` / `HistoryTreeSnapshot`（只读历史树投影）
+
+`unbound-surfaces::history_panel::model` 定义的域名无关只读历史树投影协议（详见 `ADR-0171`），以泛型字符串 `domain_id`、可选 `badge` 槽位与 `dataset_epoch`（用于虚拟滚动防 Ghost 动画）承载树状或扁平历史节点。纯拓扑撤销栈通过只读适配器 `topology_undo_to_history_snapshot` 投影，不改动 `TopologyUndoStack` 序列化格式与职责边界。
+
+## `PerformanceCenterHooks`（性能诊断中心扩展钩子）
+
+`unbound-surfaces::perf_center::view::PerformanceCenterHooks` 定义的宿主渲染扩展 trait（详见 `ADR-0171`），配合 `PerfExtensionKpi`、`PerfExtensionCard` 与纯内存 `PerfExperimentFlag`，允许下游宿主在概览、详情与实验开关区末尾挂载自定义诊断 UI，而无需将业务专属指标模型耦合进框架层。
+
+## `CommandPaletteHost`（命令面板宿主控制器）
+
+`unbound-surfaces::command_palette::CommandPaletteHost` 提供的载体无关命令面板浮层控制器（详见 `ADR-0171`），封装 `CommandPaletteState`、`CommandRegistry` / `KeymapOverrides` 实时同步、`recency` 权重追踪与打开前焦点快照归还，遵守 IME 组合态保护与统一 `Overlay` / `Esc` 退栈契约（`ADR-0165` / `ADR-0166`）。
+

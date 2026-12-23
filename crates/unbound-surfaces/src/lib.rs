@@ -1,4 +1,4 @@
-//! `unbound-surfaces`：载体无关的 Layer 2 内置界面聚合子系统（ADR-0170）。
+//! `unbound-surfaces`：载体无关的 Layer 2 内置界面聚合子系统（ADR-0171）。
 //!
 //! 本 crate 严格位于 Layer 2，依赖 `unbound-app`、`unbound-widgets`、
 //! `unbound-workspace`、`unbound-i18n`、`unbound-icons`、`unbound-theme`，

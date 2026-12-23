@@ -8,9 +8,10 @@ repository.workspace = true
 description = "Unified high-level desktop application facade for Unbound UI"
 
 [features]
-default = ["control-plane", "offscreen"]
+default = ["control-plane", "offscreen", "surfaces"]
 control-plane = ["unbound-app/control-plane"]
 offscreen = ["unbound-app/offscreen"]
+surfaces = ["dep:unbound-surfaces"]
 toml = ["dep:toml"]
 updater = ["dep:unbound-updater-ui"]
 
@@ -27,6 +28,7 @@ unbound-i18n.workspace = true
 unbound-icons.workspace = true
 unbound-math.workspace = true
 unbound-platform.workspace = true
+unbound-surfaces = { workspace = true, optional = true }
 unbound-text = { workspace = true, features = ["backend-swash"] }
 unbound-theme.workspace = true
 unbound-updater-ui = { workspace = true, optional = true }

@@ -264,7 +264,7 @@ fn render_history_section(
 ) {
     vb.column(mix_key(key, 0x5443_0200), |section| {
         section.row_between(mix_key(key, 0x5443_0201), |hdr| {
-            hdr.row_start(mix_key(key, 0x5443_0202), 8.0, |left| {
+            hdr.row_start_grow(mix_key(key, 0x5443_0202), 8.0, |left| {
                 left.text_primary(
                     mix_key(key, 0x5443_0203),
                     strings.task_center_history_section,
@@ -318,7 +318,7 @@ fn render_task_row(
             // 标题 + 状态标签 + 自定义 badge 槽位。
             col.row_between(mix_key(row_key, 2), |top| {
                 top.text_primary_wrap(mix_key(row_key, 3), item.title.clone(), 13.0);
-                top.row_start(mix_key(row_key, 4), 6.0, |badges| {
+                top.row_center(mix_key(row_key, 4), 6.0, |badges| {
                     if config.show_badge
                         && let Some(custom_badge) = item.badge.as_deref()
                     {

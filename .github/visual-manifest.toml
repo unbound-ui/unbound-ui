@@ -54,6 +54,7 @@ ui_paths = [
   "crates/unbound-platform/**",
   "crates/unbound-graph/**",
   "crates/unbound-devtools/**",
+  "crates/unbound-surfaces/**",
   "crates/unbound-ui/**",
 ]
 
@@ -122,6 +123,7 @@ watch_paths = [
   "crates/unbound-app/**",
   "crates/unbound-backdrop/**",
   "crates/unbound-devtools/**",
+  "crates/unbound-surfaces/**",
 ]
 
 [[visual_boards]]
