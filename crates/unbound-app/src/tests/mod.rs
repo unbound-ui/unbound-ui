@@ -4824,6 +4824,64 @@ fn middle_mouse_auto_scroll_respects_nested_scroll_and_opt_out() {
 }
 
 #[test]
+fn middle_mouse_auto_scroll_clamps_large_and_non_finite_dt() {
+    const SCROLL_KEY: u64 = 0x5502_0001;
+
+    struct TallScrollApp;
+    impl Application for TallScrollApp {
+        type State = ();
+        fn init(&mut self, _: &mut AppContext) {}
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+        fn view(&mut self, _: &Self::State, view: &mut ViewBuilder<'_>) {
+            view.scroll_view(SCROLL_KEY, ScrollViewConfig::vertical(), |sv| {
+                sv.container(
+                    0x5502_0002,
+                    RawNodeDesc::container()
+                        .width(Dim::px(200.0))
+                        .height(Dim::px(10_000.0)),
+                    |_| {},
+                );
+            });
+        }
+    }
+
+    let run_with_dt = |dt: f32| -> f32 {
+        let mut rt = AppRuntime::new(TallScrollApp, Vec2::new(400.0, 300.0));
+        let _ = rt.frame(0.0);
+        let _ = rt.pointer_down(Vec2::new(200.0, 100.0), PointerButton::Middle);
+        let _ = rt.pointer_move(Vec2::new(200.0, 180.0));
+        let _ = rt.tick(dt);
+        rt.widget_state
+            .borrow()
+            .get::<unbound_widgets::ScrollState>(SCROLL_KEY)
+            .map(|s| s.offset().y)
+            .unwrap_or(0.0)
+    };
+
+    // 单帧极大 dt 应被钳位至 0.10s，避免主线程卡顿恢复后瞬移到底。
+    let offset_at_cap = run_with_dt(0.10);
+    let offset_large_dt = run_with_dt(0.50);
+    assert!(offset_at_cap > 0.0);
+    assert!(
+        (offset_large_dt - offset_at_cap).abs() <= f32::EPSILON * 4.0,
+        "dt = 0.50s should clamp to the same offset as dt = 0.10s: got {offset_large_dt}, expected {offset_at_cap}"
+    );
+
+    // 非有限与负值 dt 应钳位为 0.0，避免经 AppRuntime::now_ms 时触发 Duration::from_secs_f64 panic。
+    assert_eq!(crate::runtime::clamp_auto_scroll_dt(f32::NAN), 0.0);
+    assert_eq!(crate::runtime::clamp_auto_scroll_dt(f32::INFINITY), 0.0);
+    assert_eq!(crate::runtime::clamp_auto_scroll_dt(f32::NEG_INFINITY), 0.0);
+    assert_eq!(crate::runtime::clamp_auto_scroll_dt(-0.05), 0.0);
+    assert_eq!(crate::runtime::clamp_auto_scroll_dt(0.05), 0.05);
+    assert_eq!(
+        crate::runtime::clamp_auto_scroll_dt(0.50),
+        crate::runtime::AUTO_SCROLL_MAX_DT
+    );
+}
+
+#[test]
 fn scroll_view_select_popup_tracks_scroll_offset_and_overflow_click_keeps_modal_open() {
     const OUTER_MODAL: u64 = 0x5601_0001;
     const INNER_MODAL: u64 = 0x5601_0002;

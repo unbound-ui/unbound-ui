@@ -2984,11 +2984,17 @@ impl SmoothWheel2D {
 /// 中键按下后判定为“按住拖拽”模式的最小移动距离阈值（逻辑像素）。
 pub const AUTO_SCROLL_DRAG_THRESHOLD: f32 = 6.0;
 
-/// 自动滚动锚点周围的静止死区半径（逻辑像素）。
+/// 自动滚动锚点周围的按轴独立静止死区半宽（逻辑像素）。
 pub const AUTO_SCROLL_DEADZONE_RADIUS: f32 = 12.0;
 
-/// 自动滚动最大速度上限（逻辑像素/秒）。
-pub const AUTO_SCROLL_MAX_SPEED: f32 = 2400.0;
+/// 自动滚动速度曲线起步缩放基准速度（逻辑像素/秒）。
+pub const AUTO_SCROLL_BASE_SPEED: f32 = 25.0;
+
+/// 自动滚动连续归一化幂函数指数。
+pub const AUTO_SCROLL_POWER_EXPONENT: f32 = 1.8;
+
+/// 自动滚动单轴防溢出安全速度上限（逻辑像素/秒）。
+pub const AUTO_SCROLL_SAFETY_MAX_SPEED: f32 = 100_000.0;
 
 /// 自动滚动锚点圆形指示器半径（逻辑像素，直径 30px）。
 pub const AUTO_SCROLL_ANCHOR_RADIUS: f32 = 15.0;
@@ -3035,51 +3041,67 @@ pub enum AutoScrollDirection {
     NorthWest,
 }
 
+/// 计算单个已启用轴向的自动滚动速度分量（逻辑像素/秒）。
+fn auto_scroll_axis_velocity(offset: f32) -> f32 {
+    let abs = offset.abs();
+    if abs <= AUTO_SCROLL_DEADZONE_RADIUS {
+        return 0.0;
+    }
+    let ratio = abs / AUTO_SCROLL_DEADZONE_RADIUS;
+    let raw = AUTO_SCROLL_BASE_SPEED * (ratio.powf(AUTO_SCROLL_POWER_EXPONENT) - 1.0);
+    // `clamp` 同时避免死区边界极小负向舍入误差以及超大有限输入幂运算溢出为无穷大。
+    let mag = raw.clamp(0.0, AUTO_SCROLL_SAFETY_MAX_SPEED);
+    mag.copysign(offset)
+}
+
 /// 根据指针相对锚点的偏移量与可滚动轴向计算自动滚动速度（逻辑像素/秒）与方向。
 ///
-/// 在 [`AUTO_SCROLL_DEADZONE_RADIUS`] 半径内返回零速度与 [`AutoScrollDirection::Center`]；
-/// 超出死区后采用分段线性 + 平方加速曲线并钳制至 [`AUTO_SCROLL_MAX_SPEED`]。
+/// 采用浏览器风格按轴独立方形死区（[`AUTO_SCROLL_DEADZONE_RADIUS`]）与连续归一化幂函数：
+/// `|v(d)| = AUTO_SCROLL_BASE_SPEED * ((|d| / AUTO_SCROLL_DEADZONE_RADIUS)^AUTO_SCROLL_POWER_EXPONENT - 1.0)`。
+/// 任一输入轴非有限时安全返回零速度与 [`AutoScrollDirection::Center`]；单轴输出幅度
+/// 钳位在 [`AUTO_SCROLL_SAFETY_MAX_SPEED`] 内，并基于最终有效速度向量判定八向方向。
 #[must_use]
 pub fn compute_auto_scroll_velocity(
     delta: Vec2,
     axes: AutoScrollAxes,
 ) -> (Vec2, AutoScrollDirection) {
-    if !axes.any() {
+    if !axes.any() || !delta.x.is_finite() || !delta.y.is_finite() {
         return (Vec2::ZERO, AutoScrollDirection::Center);
     }
-    let masked = Vec2::new(
-        if axes.horizontal { delta.x } else { 0.0 },
-        if axes.vertical { delta.y } else { 0.0 },
-    );
-    let len = masked.length();
-    if len <= AUTO_SCROLL_DEADZONE_RADIUS || !len.is_finite() {
+    let vx = if axes.horizontal {
+        auto_scroll_axis_velocity(delta.x)
+    } else {
+        0.0
+    };
+    let vy = if axes.vertical {
+        auto_scroll_axis_velocity(delta.y)
+    } else {
+        0.0
+    };
+    let vel = Vec2::new(vx, vy);
+
+    let dir = if vel.x == 0.0 && vel.y == 0.0 {
         return (Vec2::ZERO, AutoScrollDirection::Center);
-    }
-
-    let effective = len - AUTO_SCROLL_DEADZONE_RADIUS;
-    let speed = (effective * 4.5 + 0.045 * effective * effective).min(AUTO_SCROLL_MAX_SPEED);
-    let vel = masked * (speed / len);
-
-    let dir = if axes.horizontal && !axes.vertical {
-        if masked.x >= 0.0 {
+    } else if vel.y == 0.0 {
+        if vel.x > 0.0 {
             AutoScrollDirection::East
         } else {
             AutoScrollDirection::West
         }
-    } else if axes.vertical && !axes.horizontal {
-        if masked.y >= 0.0 {
+    } else if vel.x == 0.0 {
+        if vel.y > 0.0 {
             AutoScrollDirection::South
         } else {
             AutoScrollDirection::North
         }
     } else {
         // 屏幕坐标系 Y 向下为正：`atan2(y, x)` 角度按 45° 扇区量化为八向方位。
-        let angle = masked.y.atan2(masked.x);
-        let sector = ((angle + std::f32::consts::PI) / (std::f32::consts::FRAC_PI_4) + 0.5).floor()
+        let angle = vel.y.atan2(vel.x);
+        let sector = ((angle + std::f32::consts::PI) / std::f32::consts::FRAC_PI_4 + 0.5).floor()
             as i32
             % 8;
         match sector {
-            0 | 8 => AutoScrollDirection::West,
+            0 => AutoScrollDirection::West,
             1 => AutoScrollDirection::NorthWest,
             2 => AutoScrollDirection::North,
             3 => AutoScrollDirection::NorthEast,
@@ -4023,26 +4045,72 @@ mod tests {
 
     #[test]
     fn auto_scroll_velocity_respects_deadzone_axes_and_cap() {
-        let vertical_only = AutoScrollAxes {
-            horizontal: false,
-            vertical: true,
-        };
-        let (v0, d0) = compute_auto_scroll_velocity(Vec2::new(8.0, 8.0), vertical_only);
-        assert_eq!(v0, Vec2::ZERO);
-        assert_eq!(d0, AutoScrollDirection::Center);
-
-        let (v1, d1) = compute_auto_scroll_velocity(Vec2::new(50.0, 40.0), vertical_only);
-        assert_eq!(v1.x, 0.0);
-        assert!(v1.y > 0.0);
-        assert_eq!(d1, AutoScrollDirection::South);
-
         let both = AutoScrollAxes {
             horizontal: true,
             vertical: true,
         };
-        let (v_cap, d_ne) = compute_auto_scroll_velocity(Vec2::new(1000.0, -1000.0), both);
-        assert!((v_cap.length() - AUTO_SCROLL_MAX_SPEED).abs() < 1e-2);
+        let vertical_only = AutoScrollAxes {
+            horizontal: false,
+            vertical: true,
+        };
+
+        // 1. 死区 C0 连续性：边界处严格为零，越界 0.01 DIP 后为极小正值。
+        let (v_zero, d_zero) = compute_auto_scroll_velocity(Vec2::new(12.0, -12.0), both);
+        assert_eq!(v_zero, Vec2::ZERO);
+        assert_eq!(d_zero, AutoScrollDirection::Center);
+
+        let (v_eps, d_eps) = compute_auto_scroll_velocity(Vec2::new(0.0, 12.01), both);
+        assert_eq!(v_eps.x, 0.0);
+        assert!(v_eps.y > 0.0 && v_eps.y < 0.1, "unexpected eps speed: {}", v_eps.y);
+        assert_eq!(d_eps, AutoScrollDirection::South);
+
+        // 2. 按轴独立方形死区与轴向掩码：未越界或未启用轴严格为 0，方向基于有效速度向量判定。
+        let (v_sq, d_sq) = compute_auto_scroll_velocity(Vec2::new(8.0, 20.0), both);
+        assert_eq!(v_sq.x, 0.0);
+        assert!((v_sq.y - 37.7).abs() < 0.5, "unexpected 20px speed: {}", v_sq.y);
+        assert_eq!(d_sq, AutoScrollDirection::South);
+
+        let (v_masked, d_masked) = compute_auto_scroll_velocity(Vec2::new(50.0, 40.0), vertical_only);
+        assert_eq!(v_masked.x, 0.0);
+        assert!(v_masked.y > 0.0);
+        assert_eq!(d_masked, AutoScrollDirection::South);
+
+        // 3. 微调 / 中速 / 高速量级与符号保留（独立手算参考值）。
+        let (v_100, d_100) = compute_auto_scroll_velocity(Vec2::new(-100.0, 0.0), both);
+        assert!((v_100.x + 1111.09).abs() < 2.0, "unexpected -100px speed: {}", v_100.x);
+        assert_eq!(v_100.y, 0.0);
+        assert_eq!(d_100, AutoScrollDirection::West);
+
+        let (v_400, d_400) = compute_auto_scroll_velocity(Vec2::new(0.0, -400.0), both);
+        assert_eq!(v_400.x, 0.0);
+        assert!((v_400.y + 13_750.96).abs() < 5.0, "unexpected -400px speed: {}", v_400.y);
+        assert_eq!(d_400, AutoScrollDirection::North);
+
+        let (v_800, d_800) = compute_auto_scroll_velocity(Vec2::new(800.0, 800.0), both);
+        assert!((v_800.x - 47_945.67).abs() < 15.0, "unexpected 800px x speed: {}", v_800.x);
+        assert!((v_800.y - 47_945.67).abs() < 15.0, "unexpected 800px y speed: {}", v_800.y);
+        assert_eq!(d_800, AutoScrollDirection::SouthEast);
+
+        // 4. 防溢出安全钳位与非有限输入护栏。
+        let (v_cap, d_ne) = compute_auto_scroll_velocity(Vec2::new(2500.0, -2500.0), both);
+        assert!((v_cap.x - AUTO_SCROLL_SAFETY_MAX_SPEED).abs() < 1e-2);
+        assert!((v_cap.y + AUTO_SCROLL_SAFETY_MAX_SPEED).abs() < 1e-2);
         assert_eq!(d_ne, AutoScrollDirection::NorthEast);
+
+        let (v_huge, d_huge) = compute_auto_scroll_velocity(Vec2::new(f32::MAX, 0.0), both);
+        assert_eq!(v_huge, Vec2::new(AUTO_SCROLL_SAFETY_MAX_SPEED, 0.0));
+        assert_eq!(d_huge, AutoScrollDirection::East);
+
+        for bad in [
+            Vec2::new(f32::NAN, 20.0),
+            Vec2::new(20.0, f32::NAN),
+            Vec2::new(f32::INFINITY, 0.0),
+            Vec2::new(0.0, f32::NEG_INFINITY),
+        ] {
+            let (v_bad, d_bad) = compute_auto_scroll_velocity(bad, both);
+            assert_eq!(v_bad, Vec2::ZERO);
+            assert_eq!(d_bad, AutoScrollDirection::Center);
+        }
     }
 
     #[test]
