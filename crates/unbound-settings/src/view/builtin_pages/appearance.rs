@@ -229,7 +229,10 @@ pub(super) fn render_appearance_module(
                                                                 );
                                                                 ui.button_action(
                                                                     rm_k,
-                                                                    ButtonDesc::label("×")
+                                                                    ButtonDesc::icon_btn("")
+                                                                        .with_shell_icon(
+                                                                            FluentIcon::Close,
+                                                                        )
                                                                         .with_accessible_name(
                                                                             format!(
                                                                                 "{} {hex_label}",

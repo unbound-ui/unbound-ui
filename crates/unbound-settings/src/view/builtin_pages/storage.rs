@@ -405,7 +405,7 @@ pub(super) fn render_storage_module(
 
 #[cfg(test)]
 mod tests {
-    use super::probe_existing_entries;
+    use crate::event::probe_existing_entries;
 
     #[test]
     fn probe_existing_entries_handles_empty_missing_and_non_empty_dirs() {

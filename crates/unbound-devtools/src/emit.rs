@@ -5276,8 +5276,11 @@ fn emit_styles_tab(
                     (clear_w - 2.0).max(16.0),
                     (filter_rect.size.y - 2.0).max(16.0),
                 );
-                let clear_desc =
-                    ButtonDesc::new(clear_rect, "×").with_variant(ButtonVariant::Subtle);
+                let clear_desc = ButtonDesc::new(clear_rect, "")
+                    .with_variant(ButtonVariant::Subtle)
+                    .with_shell_icon(FluentIcon::Close)
+                    .with_icon_size(12.0)
+                    .with_radius(4.0);
                 emit_native_button(
                     out,
                     emitter,
@@ -5291,7 +5294,7 @@ fn emit_styles_tab(
                         },
                         ..ControlState::default()
                     },
-                    "×",
+                    "",
                     11.0,
                     600,
                     z_base + 2,

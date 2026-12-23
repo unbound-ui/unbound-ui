@@ -1555,6 +1555,17 @@ pub fn reset_all_settings(store: &mut SettingsStore, view_state: &mut SettingsVi
     view_state.install_artifacts.discard_pending();
 }
 
+pub(crate) fn probe_existing_entries(path: &str) -> usize {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    match std::fs::read_dir(trimmed) {
+        Ok(entries) => entries.filter_map(Result::ok).take(1024).count(),
+        Err(_) => 0,
+    }
+}
+
 /// 纯函数状态归约器：将 [`SettingsEvent`] 确定性地应用到 [`SettingsStore`] 与 [`SettingsViewState`]。
 pub fn apply_event(
     store: &mut SettingsStore,
@@ -2029,15 +2040,7 @@ pub fn apply_event(
             existing_entries,
         } => {
             let resolved_entries = if *mode == DataRootMode::Custom && *existing_entries == 0 {
-                let trimmed = custom_path.trim();
-                if trimmed.is_empty() {
-                    0
-                } else {
-                    std::fs::read_dir(trimmed).map_or(0, |entries| {
-                        u32::try_from(entries.filter_map(Result::ok).take(1024).count())
-                            .unwrap_or(u32::MAX)
-                    })
-                }
+                u32::try_from(probe_existing_entries(custom_path)).unwrap_or(u32::MAX)
             } else {
                 *existing_entries
             };

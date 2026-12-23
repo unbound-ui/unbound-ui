@@ -2013,9 +2013,10 @@ impl<A: Application> AppRuntime<A> {
             unbound_devtools::DevToolsAction::FrameClearHistory => {
                 let _cleared = self.render_captures.clear_history();
                 self.frame_pixel_history_cache = None;
-                self.inspector
-                    .devtools_mut()
-                    .apply_action(unbound_devtools::DevToolsAction::FrameClearHistory, viewport);
+                self.inspector.devtools_mut().apply_action(
+                    unbound_devtools::DevToolsAction::FrameClearHistory,
+                    viewport,
+                );
             }
             unbound_devtools::DevToolsAction::UndoFrameClearHistory => {
                 let _restored = self.render_captures.restore_cleared_history();
