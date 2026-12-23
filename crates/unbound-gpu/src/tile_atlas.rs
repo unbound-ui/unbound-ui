@@ -1941,7 +1941,7 @@ impl TileAtlasManager {
     /// # Errors
     /// 当 `page_id` 不存在、`cell_index` 越界、外部扩展缺失、格式不支持 `SAMPLED_IMAGE`
     /// 或底层导入失败时返回 [`GpuError`]。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "external blit forwards cell and content size")]
     pub fn stage_cell_blit_from_external_with_content_size(
         &mut self,
         gpu: &Gpu,
@@ -2035,7 +2035,7 @@ impl TileAtlasManager {
     ///
     /// # Errors
     /// 当 `page_id` 不存在、`cell_index` 越界或物理设备不支持该格式 `SAMPLED_IMAGE` 时返回 [`GpuError`]。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "borrowed blit forwards cell and content size")]
     pub fn stage_cell_blit_from_borrowed_image_with_content_size(
         &mut self,
         gpu: &Gpu,
