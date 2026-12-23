@@ -36,6 +36,9 @@ pub const COMMAND_ROW: f32 = 32.0;
 /// 搜索框高度。对齐 WinUI `TextControlThemeMinHeight = 32`（AutoSuggestBox / TextBox）。
 pub const COMMAND_INPUT: f32 = 32.0;
 
+/// 无匹配结果时的最小空态内容区高度（避免面板缩成孤立的 32px 输入框）。
+pub const COMMAND_EMPTY_STATE_HEIGHT: f32 = 48.0;
+
 /// 面板（浮层）圆角。对齐 WinUI `OverlayCornerRadius = 8`（FlyoutPresenter）。
 const PALETTE_RADIUS: f32 = 8.0;
 /// 搜索框圆角。对齐 WinUI `ControlCornerRadius = 4`。
@@ -60,6 +63,10 @@ pub struct Command {
     pub shortcut_spec: Option<ShortcutDisplaySpec>,
     /// 关联的语义命令标识（用于与命令目录同步）。
     pub command_id: Option<CommandId>,
+    /// 命令当前是否可执行（默认 `true`）。
+    pub enabled: bool,
+    /// 命令被禁用时的可读原因说明（供无障碍描述与宿主提示消费）。
+    pub disabled_reason: Option<String>,
 }
 
 impl Command {
@@ -74,7 +81,24 @@ impl Command {
             shortcut: None,
             shortcut_spec: None,
             command_id: None,
+            enabled: true,
+            disabled_reason: None,
         }
+    }
+
+    /// 设置命令是否可执行。
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// 标记命令为禁用并附带可读原因说明。
+    #[must_use]
+    pub fn with_disabled_reason(mut self, reason: impl Into<String>) -> Self {
+        self.enabled = false;
+        self.disabled_reason = Some(reason.into());
+        self
     }
 
     /// 添加隐藏搜索关键词。
@@ -138,6 +162,8 @@ impl Command {
             shortcut,
             shortcut_spec,
             command_id: Some(meta.id.clone()),
+            enabled: true,
+            disabled_reason: None,
         }
     }
 
@@ -162,6 +188,8 @@ impl Command {
             shortcut,
             shortcut_spec,
             command_id: Some(meta.id.clone()),
+            enabled: true,
+            disabled_reason: None,
         }
     }
 }
@@ -173,6 +201,8 @@ pub struct CommandPaletteDesc {
     pub rect: Rect,
     /// 查询为空时显示的占位文本。
     pub placeholder: String,
+    /// 无匹配结果时显示的空态提示文本（`BG-CP-01`）。
+    pub empty_label: String,
     /// 行高。
     pub row_height: f32,
     /// 单次最多显示的行数（默认 `usize::MAX`，随面板与视口安全区自适应展开，无硬编码行数上限）。
@@ -227,11 +257,19 @@ impl CommandPaletteDesc {
         Self {
             rect,
             placeholder: "Type a command…".to_owned(),
+            empty_label: "No matching commands found.".to_owned(),
             row_height: COMMAND_ROW,
             max_rows: usize::MAX,
             z: 900,
             surface_override: None,
         }
+    }
+
+    /// 覆写无匹配结果时的空态提示文案。
+    #[must_use]
+    pub fn with_empty_label(mut self, label: impl Into<String>) -> Self {
+        self.empty_label = label.into();
+        self
     }
 
     /// 附加局部表面材质覆写逃生舱（ADR-0085）。
@@ -243,6 +281,7 @@ impl CommandPaletteDesc {
 
     /// 依据条目数、单行高度与窗口视口安全区自适应计算居中顶部命令面板矩形（无固定像素或行数上限）。
     ///
+    /// - 无匹配结果（`item_count == 0`）时保留最小空态高度，确保空态文案可见而非缩成孤立输入框；
     /// - 短内容时紧贴实际行数自然高度收缩，不留多余空白；
     /// - 长内容在高视口下突破旧经验上限，持续伸展直至视口安全区最大可用高度；
     /// - 矮视口下严格钳制在视口安全区内零溢出。
@@ -258,7 +297,12 @@ impl CommandPaletteDesc {
         let safe_h = (viewport.height() - margin * 2.0).max(0.0);
         let w = width.max(200.0).min(safe_w);
         let row_h = row_height.max(1.0);
-        let natural_h = COMMAND_INPUT + item_count as f32 * row_h;
+        let content_h = if item_count == 0 {
+            COMMAND_EMPTY_STATE_HEIGHT.max(row_h)
+        } else {
+            item_count as f32 * row_h
+        };
+        let natural_h = COMMAND_INPUT + content_h;
         let h = natural_h.max(COMMAND_INPUT).min(safe_h);
         let x = viewport.origin.x + ((viewport.width() - w) * 0.5).max(margin);
         let max_y = (viewport.max().y - margin - h).max(viewport.origin.y + margin);
@@ -466,6 +510,21 @@ impl CommandPaletteState {
         self.scroll_y = 0.0;
     }
 
+    /// 显示面板并保留当前查询与滚动状态（按需由宿主调用，避免无条件清空用户输入）。
+    pub fn open_preserving_query(&mut self) {
+        self.open = true;
+        self.search.open = true;
+        self.search.focused = true;
+        self.search.cache.invalidate();
+        let len = self.results().len();
+        if len == 0 {
+            self.selected = 0;
+            self.scroll_y = 0.0;
+        } else if self.selected >= len {
+            self.selected = len.saturating_sub(1);
+        }
+    }
+
     /// 隐藏面板。
     pub fn close(&mut self) {
         self.open = false;
@@ -631,6 +690,47 @@ impl CommandPaletteState {
         } else {
             0.0
         };
+    }
+
+    /// 调整 `scroll_y` 以确保当前高亮项完整落入可见列表视口内。
+    pub fn ensure_selected_visible(&mut self, desc: &CommandPaletteDesc) -> bool {
+        let total = self.results().len();
+        let row_h = desc.row_height.max(1.0);
+        let list_h = desc.list_rect().size.y.max(0.0);
+        if total == 0 || list_h <= 0.0 {
+            let changed = self.scroll_y.abs() > f32::EPSILON;
+            self.scroll_y = 0.0;
+            return changed;
+        }
+        let max_scroll = (total as f32 * row_h - list_h).max(0.0);
+        let current = if self.scroll_y.is_finite() {
+            self.scroll_y.clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
+        let sel = self.selected.min(total.saturating_sub(1));
+        let item_top = sel as f32 * row_h;
+        let item_bottom = item_top + row_h;
+        let next = if item_top < current {
+            item_top
+        } else if item_bottom > current + list_h {
+            (item_bottom - list_h).max(0.0)
+        } else {
+            current
+        }
+        .clamp(0.0, max_scroll);
+        let changed = (next - self.scroll_y).abs() > f32::EPSILON;
+        self.scroll_y = next;
+        changed
+    }
+
+    /// 移动高亮并立即同步 `scroll_y` 确保目标项在当前面板视口内可见。
+    pub fn move_selection_in_viewport(&mut self, desc: &CommandPaletteDesc, delta: isize) -> bool {
+        let moved = self.move_selection(delta);
+        if moved {
+            self.ensure_selected_visible(desc);
+        }
+        moved
     }
 
     /// 计算当前滚动视口对应的首条可见结果在 `self.results()` 中的起始索引。
@@ -833,7 +933,7 @@ pub fn emit_command_row(
         return WidgetOutput::default();
     }
     let highlighted = state.first_visible_row(desc) + visible_index == state.selected;
-    let disabled = control.disabled;
+    let disabled = control.disabled || !command.enabled;
     let mut primitives = Vec::with_capacity(3 + label.len() + shortcut.len());
     let mut payloads = Vec::with_capacity(label.len() + shortcut.len());
 
@@ -892,11 +992,20 @@ pub fn emit_command_row(
             })
             .with_cursor(CursorKind::Pointer)
     });
-    let mut a11y = A11yNode::new(Role::Button, command.title.clone(), rect)
+    let mut a11y = A11yNode::new(Role::ListBoxOption, command.title.clone(), rect)
         .clickable()
         .disabled(disabled);
     a11y.selected = highlighted;
-    a11y.description = command.group.clone();
+    a11y.description = match (command.enabled, command.disabled_reason.as_deref()) {
+        (false, Some(reason)) if !reason.trim().is_empty() => {
+            if command.group.trim().is_empty() {
+                reason.to_owned()
+            } else {
+                format!("{} — {}", command.group, reason)
+            }
+        }
+        _ => command.group.clone(),
+    };
 
     WidgetOutput {
         primitives,
@@ -1147,7 +1256,7 @@ mod tests {
         let output = emit_command_row(&desc, &state, 0, ControlState::default(), &[], &[], tokens);
         let a11y = output.a11y.expect("a row is reachable");
         assert!(a11y.selected);
-        assert_eq!(a11y.role, Role::Button);
+        assert_eq!(a11y.role, Role::ListBoxOption);
         let hit = output.hit.expect("a row is pickable");
         assert_eq!(hit.node, 1);
     }
@@ -1376,5 +1485,78 @@ mod tests {
         );
         assert_eq!(row1_hover.primitives[0].fill_token_or_uv, u32::from(Token::HOVER.raw()));
         assert_eq!(row1_hover.primitives[1].opacity(), 0.0);
+    }
+
+    #[test]
+    fn empty_results_keep_minimum_height_for_empty_state_text() {
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let rect = CommandPaletteDesc::resolve_adaptive_rect(560.0, 0, COMMAND_ROW, viewport);
+        assert!(
+            rect.height() >= COMMAND_INPUT + COMMAND_EMPTY_STATE_HEIGHT - 0.01,
+            "empty results must not collapse to bare 32px input"
+        );
+        let desc = CommandPaletteDesc::new(rect).with_empty_label("Nothing matched");
+        assert_eq!(desc.empty_label, "Nothing matched");
+        assert!(desc.list_rect().height() >= COMMAND_EMPTY_STATE_HEIGHT - 0.01);
+    }
+
+    #[test]
+    fn ensure_selected_visible_tracks_keyboard_navigation() {
+        let cmds: Vec<Command> = (0..15)
+            .map(|i| Command::new(i + 1, format!("Command {i}"), "General"))
+            .collect();
+        let mut st = CommandPaletteState::new(cmds);
+        st.open();
+        let desc = CommandPaletteDesc::new(Rect::new(0.0, 0.0, 560.0, COMMAND_INPUT + COMMAND_ROW * 4.0));
+        assert_eq!(st.scroll_y, 0.0);
+
+        st.selected = 7;
+        assert!(st.ensure_selected_visible(&desc));
+        assert!((st.scroll_y - COMMAND_ROW * 4.0).abs() < 0.01);
+
+        st.selected = 2;
+        assert!(st.ensure_selected_visible(&desc));
+        assert!((st.scroll_y - COMMAND_ROW * 2.0).abs() < 0.01);
+
+        assert!(st.move_selection_in_viewport(&desc, -3));
+        assert_eq!(st.selected, 14);
+        assert!((st.scroll_y - st.max_scroll_y(&desc)).abs() < 0.01);
+    }
+
+    #[test]
+    fn open_preserving_query_keeps_existing_query() {
+        let mut st = state();
+        st.set_query("open");
+        st.selected = 1;
+        st.close();
+        st.open_preserving_query();
+        assert!(st.open);
+        assert_eq!(st.query(), "open");
+        assert_eq!(st.selected, 1);
+    }
+
+    #[test]
+    fn disabled_command_suppresses_hit_and_exposes_reason() {
+        let mut st = CommandPaletteState::new(vec![
+            Command::new(1, "Unavailable Action", "System")
+                .with_disabled_reason("Requires active selection"),
+        ]);
+        st.open();
+        let desc = CommandPaletteDesc::new(Rect::new(0.0, 0.0, 560.0, 120.0));
+        let out = emit_command_row(
+            &desc,
+            &st,
+            0,
+            ControlState::default(),
+            &[],
+            &[],
+            CommandPaletteTokens::standard(),
+        );
+        assert!(out.hit.is_none());
+        assert!(!out.focusable);
+        let a11y = out.a11y.expect("disabled command row exposes a11y");
+        assert!(a11y.disabled);
+        assert_eq!(a11y.role, Role::ListBoxOption);
+        assert!(a11y.description.contains("Requires active selection"));
     }
 }

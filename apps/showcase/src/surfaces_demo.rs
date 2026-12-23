@@ -10,9 +10,11 @@
 //! - `SettingsController::open_shortcuts_page` direct navigation helper.
 
 use unbound_app::performance::TelemetryConsumers;
-use unbound_app::{Locale, ViewBuilder};
+use unbound_app::{Locale, PlatformKey, ViewBuilder};
 use unbound_ui::settings::SettingsController;
-use unbound_ui::surfaces::command_palette::{CommandPaletteHost, render_command_palette_overlay};
+use unbound_ui::surfaces::command_palette::{
+    CommandPaletteHost, CommandPaletteHostEvent, render_command_palette_overlay,
+};
 use unbound_ui::surfaces::history_panel::{
     HistoryPanelMode, HistoryPanelViewConfig, HistoryPanelViewState, render_history_panel_view,
     topology_undo_to_history_snapshot,
@@ -73,6 +75,8 @@ impl SurfacesDemoState {
             Command::new(2, "Toggle History Panel Mode", "Surfaces"),
             Command::new(3, "Open Performance Center", "Surfaces"),
             Command::new(4, "Open Keyboard Shortcuts Settings", "Settings"),
+            Command::new(5, "Clear Completed Tasks", "Tasks")
+                .with_disabled_reason("No completed tasks in demo"),
         ];
         Self {
             task_hud: TaskHudState::new(),
@@ -104,6 +108,20 @@ impl SurfacesDemoState {
             HistoryPanelMode::Floating => HistoryPanelMode::Embedded,
         };
         self.history_view.mode
+    }
+
+    /// Dispatch a keyboard event into the demo `CommandPaletteHost`.
+    pub fn handle_command_palette_key(
+        &mut self,
+        key: &PlatformKey,
+    ) -> Option<CommandPaletteHostEvent> {
+        self.command_palette.handle_key(key)
+    }
+
+    /// Localized label for the shortcuts settings direct entry associated with `CommandPalette`.
+    #[must_use]
+    pub fn command_palette_open_shortcuts_label(&self) -> &'static str {
+        self.command_palette.open_shortcuts_label()
     }
 }
 
@@ -196,5 +214,33 @@ mod tests {
         assert_eq!(state.toggle_history_mode(), HistoryPanelMode::Embedded);
         assert!(!state.command_palette.is_open());
         assert_eq!(TelemetryMode::Live, TelemetryMode::Live);
+    }
+
+    #[test]
+    fn command_palette_two_stage_escape_and_disabled_demo_entry() {
+        let mut state = SurfacesDemoState::new();
+        assert!(!state.command_palette_open_shortcuts_label().trim().is_empty());
+
+        state.command_palette.open(None);
+        state.command_palette.set_query("clear completed");
+        assert_eq!(state.command_palette.results().len(), 1);
+        assert_eq!(
+            state.handle_command_palette_key(&PlatformKey::Named("Enter".to_owned())),
+            None
+        );
+        assert!(state.command_palette.is_open());
+
+        let cleared = state.handle_command_palette_key(&PlatformKey::Named("Escape".to_owned()));
+        assert_eq!(
+            cleared,
+            Some(CommandPaletteHostEvent::QueryChanged {
+                query: String::new(),
+            })
+        );
+        assert!(state.command_palette.is_open());
+
+        let closed = state.handle_command_palette_key(&PlatformKey::Named("Escape".to_owned()));
+        assert!(matches!(closed, Some(CommandPaletteHostEvent::Closed { .. })));
+        assert!(!state.command_palette.is_open());
     }
 }
