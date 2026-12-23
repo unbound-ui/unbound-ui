@@ -44,8 +44,10 @@ pub use event::{
     CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY,
     MODAL_ID_CONFIRM_RESET_ALL, MODAL_ID_CONFIRM_RESET_DOMAIN_PREFIX,
     MODAL_ID_CONFIRM_RESET_TARGETS, NAV_SCROLL_PERSIST_KEY, SettingsEvent,
-    SettingsNavigationIntent, SettingsViewState, SoftRestartBannerState, apply_event,
-    apply_settings_to_context, reset_all_settings, reset_builtin_module,
+    SettingsNavigationIntent, SettingsViewState, SoftRestartBannerState,
+    activate_recent_accent_context_menu_action, apply_event, apply_settings_to_context,
+    dismiss_recent_accent_context_menu, open_recent_accent_context_menu, reset_all_settings,
+    reset_builtin_module, resolve_recent_accent_context_target,
 };
 pub use i18n::{LocalizedText, SettingsStrings};
 pub use install_artifacts::{
@@ -165,7 +167,8 @@ pub use view::{
     INTERACTIVE_FRAME_RATE_CAP_PRESETS, LOADING_DELAY_UI_STEP_MS, MAX_LOADING_DELAY_UI_MS,
     MONO_FONT_PRESETS, NARROW_SETTINGS_SIDEBAR_WIDTH, NETWORK_TIMEOUT_PRESETS, NoopSettingsHooks,
     OUTLINE_OUTSET_GAP_PRESETS, OUTLINE_PRIMARY_WIDTH_PRESETS, PRESENT_SYNC_MODE_PRESETS,
-    SETTINGS_ACCENT_COLOR_PICKER_KEY, SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_HEX_INPUT_KEY,
+    SETTINGS_ACCENT_COLOR_PICKER_KEY, SETTINGS_ACCENT_HEX_INPUT_KEY,
+    SETTINGS_ACCENT_RECENT_CONTEXT_MENU_KEY, SETTINGS_BG_HEX_INPUT_KEY,
     SETTINGS_BG_PICTURE_PICKER_KEY, SETTINGS_BG_SLIDESHOW_PICKER_KEY, SETTINGS_BG_VIDEO_PICKER_KEY,
     SETTINGS_BREADCRUMB_HEADER_KEY, SETTINGS_CORNER_PREVIEW_KEY, SETTINGS_DEVTOOLS_OPEN_KEY,
     SETTINGS_EXPANDER_ACCENT_KEY, SETTINGS_EXPANDER_ANIMATIONS_KEY, SETTINGS_EXPANDER_CORNER_KEY,

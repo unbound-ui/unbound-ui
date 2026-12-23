@@ -120,8 +120,6 @@ pub(crate) const KIND_DECLARATIVE_ACTION: u16 = 0x00D6;
 pub(crate) const KIND_PAGE_FOOTER_ACTION: u16 = 0x00E0;
 pub(crate) const KIND_SOFT_RESTART: u16 = 0x00E1;
 pub(crate) const KIND_MODAL_ACTION: u16 = 0x00E2;
-/// 删除单条最近使用强调色（payload 为列表索引）。
-pub(crate) const KIND_ACCENT_RECENT_REMOVE: u16 = 0x001A;
 /// 清空全部最近使用强调色。
 pub(crate) const KIND_ACCENT_RECENT_CLEAR: u16 = 0x001B;
 /// 删除单条最近使用背景图片（payload 为列表索引）。
@@ -1319,11 +1317,12 @@ pub const SETTINGS_BG_SLIDESHOW_NEXT_KEY: u64 = encode_action_key(KIND_BG_SLIDES
 /// 打开快捷键 JSON 导入弹窗按钮确定性节点键（G1 BG-02）。
 pub const SETTINGS_SHORTCUTS_IMPORT_OPEN_KEY: u64 = encode_action_key(KIND_SHORTCUT_IMPORT_OPEN, 0);
 
-/// 派生删除单条最近使用强调色按钮确定性节点键（G1 BG-06）。
-#[must_use]
-pub const fn settings_accent_recent_remove_key(idx: usize) -> u64 {
-    encode_action_key(KIND_ACCENT_RECENT_REMOVE, idx as u32)
-}
+/// 最近使用强调色右键菜单确定性节点键。
+pub const SETTINGS_ACCENT_RECENT_CONTEXT_MENU_KEY: u64 = const_fnv1a_hash(
+    "unbound_settings.appearance.accent_recent_context_menu",
+    0,
+    0,
+);
 
 /// 派生删除单条最近使用背景图片按钮确定性节点键（G1 BG-07）。
 #[must_use]

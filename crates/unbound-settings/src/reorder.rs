@@ -758,6 +758,8 @@ impl SettingsSidebarReorderOps {
         // 设置侧栏用户分组硬限 1 层：若条目已在分组内，不再允许“移入新建分组”。
         let allow_groups = !matches!(target, SidebarContextTarget::Item { in_group: true, .. });
         let entries = build_reorder_context_menu(target.menu_target_kind(), allow_groups, &labels);
+        // 与最近使用强调色右键菜单保持互斥，打开侧栏菜单前先关闭后者。
+        crate::event::dismiss_recent_accent_context_menu(view_state);
         view_state.sidebar_reorder.context_actions = entries.iter().map(|e| e.action).collect();
         view_state.sidebar_reorder.context_target = Some(target);
         view_state

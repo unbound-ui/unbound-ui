@@ -152,7 +152,7 @@ pub(super) fn render_appearance_module(
                             });
                         },
                         |card| {
-                            // 最近使用的自定义强调色（按 UI-GAP-01 降级：标准 HexColorSwatchWidget + 邻接标准移除/清空 Button + 撤销）。
+                            // 最近使用的自定义强调色：纯色块网格 + 右键菜单/焦点态 Delete/Backspace 移除单个颜色，保留全部清除与撤销。
                             let recent_colors = &store.builtin().appearance.recent_accent_colors;
                             if !recent_colors.is_empty()
                                 || view_state.last_deleted_recent_accent_colors.is_some()
@@ -206,50 +206,19 @@ pub(super) fn render_appearance_module(
                                                         KIND_ACCENT_RECENT,
                                                         idx as u32,
                                                     );
-                                                    let rm_k =
-                                                        settings_accent_recent_remove_key(idx);
                                                     let hex_label = format_hex_rgb(rgb);
                                                     let ev = SettingsEvent::AccentModeChanged(
                                                         AccentMode::Custom(rgb),
                                                     );
-                                                    wrap.row_start(
-                                                        mix_key(mod_key, 0x233 + idx as u64),
-                                                        2.0,
-                                                        |cell| {
-                                                            cell.unscoped(|ui| {
-                                                                ui.bind_action(k, ev);
-                                                                ui.add(
-                                                                    k,
-                                                                    HexColorSwatchWidget::new(
-                                                                        rgb,
-                                                                        32.0,
-                                                                        selected,
-                                                                        hex_label.clone(),
-                                                                    ),
-                                                                );
-                                                                ui.button_action(
-                                                                    rm_k,
-                                                                    ButtonDesc::icon_btn("")
-                                                                        .with_shell_icon(
-                                                                            FluentIcon::Close,
-                                                                        )
-                                                                        .with_accessible_name(
-                                                                            format!(
-                                                                                "{} {hex_label}",
-                                                                                strings.network_mirror_remove
-                                                                            ),
-                                                                        )
-                                                                        .variant(
-                                                                            ButtonVariant::Subtle,
-                                                                        )
-                                                                        .size(ButtonSize::Sm),
-                                                                    SettingsEvent::RecentAccentColorRemoved {
-                                                                        index: idx,
-                                                                    },
-                                                                );
-                                                            });
-                                                        },
-                                                    );
+                                                    wrap.unscoped(|ui| {
+                                                        ui.bind_action(k, ev);
+                                                        ui.add(
+                                                            k,
+                                                            HexColorSwatchWidget::new(
+                                                                rgb, 32.0, selected, hex_label,
+                                                            ),
+                                                        );
+                                                    });
                                                 }
                                             });
                                         }
@@ -1426,11 +1395,261 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recent_accent_remove_keys_are_distinct_from_clear() {
-        let k0 = settings_accent_recent_remove_key(0);
-        let k1 = settings_accent_recent_remove_key(1);
-        assert_ne!(k0, k1);
-        assert_ne!(k0, SETTINGS_ACCENT_RECENT_CLEAR_KEY);
+    fn recent_accent_context_menu_key_is_distinct_from_clear_and_swatches() {
+        let s0 = encode_action_key(KIND_ACCENT_RECENT, 0);
+        let s1 = encode_action_key(KIND_ACCENT_RECENT, 1);
+        assert_ne!(s0, s1);
+        assert_ne!(s0, SETTINGS_ACCENT_RECENT_CLEAR_KEY);
+        assert_ne!(SETTINGS_ACCENT_RECENT_CONTEXT_MENU_KEY, s0);
+        assert_ne!(
+            SETTINGS_ACCENT_RECENT_CONTEXT_MENU_KEY,
+            SETTINGS_ACCENT_RECENT_CLEAR_KEY
+        );
+    }
+
+    #[test]
+    fn recent_accent_context_menu_target_resolution_and_drift_protection() {
+        use crate::event::{
+            activate_recent_accent_context_menu_action, open_recent_accent_context_menu,
+            resolve_recent_accent_context_target,
+        };
+        use crate::state::store_restore_recent_accent_colors;
+        use unbound_math::Vec2;
+
+        let mut store = SettingsStore::default();
+        store_restore_recent_accent_colors(&mut store, &[0x112233, 0x445566]);
+
+        let k0 = encode_action_key(KIND_ACCENT_RECENT, 0);
+        let k1 = encode_action_key(KIND_ACCENT_RECENT, 1);
+        let k_oob = encode_action_key(KIND_ACCENT_RECENT, 2);
+
+        assert_eq!(
+            resolve_recent_accent_context_target(k0, &store),
+            Some((0, 0x112233))
+        );
+        assert_eq!(
+            resolve_recent_accent_context_target(k1, &store),
+            Some((1, 0x445566))
+        );
+        assert_eq!(resolve_recent_accent_context_target(k_oob, &store), None);
+        assert_eq!(
+            resolve_recent_accent_context_target(SETTINGS_ACCENT_RECENT_CLEAR_KEY, &store),
+            None
+        );
+
+        let mut view_state = SettingsViewState::default();
+        open_recent_accent_context_menu(
+            &mut view_state,
+            (1, 0x445566),
+            Vec2::new(10.0, 20.0),
+            Some(k1),
+        );
+        assert!(view_state.accent_recent_context_menu.is_open());
+        assert_eq!(
+            activate_recent_accent_context_menu_action(&mut view_state, &store, 0),
+            Some(SettingsEvent::RecentAccentColorRemoved { index: 1 })
+        );
+        assert!(!view_state.accent_recent_context_menu.is_open());
+        assert_eq!(view_state.accent_recent_context_target, None);
+
+        // 非法菜单项索引直接忽略并关闭菜单。
+        open_recent_accent_context_menu(
+            &mut view_state,
+            (0, 0x112233),
+            Vec2::new(10.0, 20.0),
+            Some(k0),
+        );
+        assert_eq!(
+            activate_recent_accent_context_menu_action(&mut view_state, &store, 1),
+            None
+        );
+        assert!(!view_state.accent_recent_context_menu.is_open());
+
+        // 防漂移：打开菜单期间列表发生变动，RGB 不再匹配时拒绝误删。
+        open_recent_accent_context_menu(
+            &mut view_state,
+            (0, 0x112233),
+            Vec2::new(10.0, 20.0),
+            Some(k0),
+        );
+        store_restore_recent_accent_colors(&mut store, &[0x998877, 0x112233]);
+        assert_eq!(
+            activate_recent_accent_context_menu_action(&mut view_state, &store, 0),
+            None
+        );
+        assert!(!view_state.accent_recent_context_menu.is_open());
+        assert_eq!(view_state.accent_recent_context_target, None);
+    }
+
+    #[test]
+    fn recent_accent_and_sidebar_context_menus_are_mutually_exclusive() {
+        use crate::event::open_recent_accent_context_menu;
+        use crate::reorder::{SettingsSidebarReorderOps, SidebarContextTarget};
+        use unbound_math::Vec2;
+
+        let mut view_state = SettingsViewState::default();
+        let cfg = SettingsViewConfig::default();
+
+        assert!(SettingsSidebarReorderOps::open_context_menu(
+            &mut view_state,
+            SidebarContextTarget::Item {
+                module_id: "appearance".to_owned(),
+                in_group: false,
+            },
+            Vec2::new(20.0, 40.0),
+            None,
+            &cfg,
+        ));
+        assert!(view_state.sidebar_reorder.context_menu.is_open());
+
+        open_recent_accent_context_menu(
+            &mut view_state,
+            (0, 0x0078D4),
+            Vec2::new(100.0, 120.0),
+            None,
+        );
+        assert!(view_state.accent_recent_context_menu.is_open());
+        assert!(!view_state.sidebar_reorder.context_menu.is_open());
+
+        assert!(SettingsSidebarReorderOps::open_context_menu(
+            &mut view_state,
+            SidebarContextTarget::Item {
+                module_id: "appearance".to_owned(),
+                in_group: false,
+            },
+            Vec2::new(20.0, 40.0),
+            None,
+            &cfg,
+        ));
+        assert!(view_state.sidebar_reorder.context_menu.is_open());
+        assert!(!view_state.accent_recent_context_menu.is_open());
+        assert_eq!(view_state.accent_recent_context_target, None);
+    }
+
+    #[test]
+    fn recent_accent_escape_dismisses_menu_and_delete_removes_focused_swatch() {
+        use crate::event::open_recent_accent_context_menu;
+        use crate::module::SettingsRegistry;
+        use crate::state::store_restore_recent_accent_colors;
+        use crate::view::{NoopSettingsHooks, SettingsActionDecoder, SettingsKeyOutcome};
+        use unbound_app::i18n::Locale;
+        use unbound_app::{
+            AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,
+            Modifiers, ViewBuilder,
+        };
+        use unbound_math::Vec2;
+
+        struct RecentAccentFocusApp;
+        impl Application for RecentAccentFocusApp {
+            type State = (SettingsStore, SettingsViewState, SettingsRegistry);
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+                let mut store = SettingsStore::default();
+                store_restore_recent_accent_colors(&mut store, &[0x112233, 0x445566]);
+                let mut vs = SettingsViewState::default();
+                vs.active_module =
+                    crate::module::SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance);
+                vs.expanded_sections.insert("appearance.accent".to_owned());
+                (store, vs, SettingsRegistry::with_default_modules())
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let mut vs = state.1.clone();
+                let mut hooks = NoopSettingsHooks;
+                let _ = crate::view::render_settings_view(
+                    ui,
+                    0x2781_0001,
+                    &SettingsViewConfig::default(),
+                    &state.0,
+                    &mut vs,
+                    &state.2,
+                    &mut hooks,
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(RecentAccentFocusApp, Vec2::new(1280.0, 800.0));
+        rt.frame(0.016);
+        let mut store = SettingsStore::default();
+        store_restore_recent_accent_colors(&mut store, &[0x112233, 0x445566]);
+        let mut view_state = rt.state().1.clone();
+        let registry = rt.state().2.clone();
+
+        // Escape 关闭已打开的最近强调色右键菜单。
+        open_recent_accent_context_menu(
+            &mut view_state,
+            (0, 0x112233),
+            Vec2::new(10.0, 20.0),
+            None,
+        );
+        let esc = SettingsActionDecoder::handle_key_event_for_state(
+            AppKey::Escape,
+            Modifiers::default(),
+            &store,
+            &mut view_state,
+            &registry,
+            rt.context(),
+            Locale::EnUs,
+        );
+        assert_eq!(esc, SettingsKeyOutcome::Consumed);
+        assert!(!view_state.accent_recent_context_menu.is_open());
+        assert_eq!(view_state.accent_recent_context_target, None);
+
+        // 聚焦色块时按 Delete / Backspace 返回删除事件。
+        let k1 = encode_action_key(KIND_ACCENT_RECENT, 1);
+        rt.focus_node(Some(k1));
+        for key in [AppKey::Delete, AppKey::Backspace] {
+            let outcome = SettingsActionDecoder::handle_key_event_for_state(
+                key,
+                Modifiers::default(),
+                &store,
+                &mut view_state,
+                &registry,
+                rt.context(),
+                Locale::EnUs,
+            );
+            assert_eq!(
+                outcome,
+                SettingsKeyOutcome::Event(SettingsEvent::RecentAccentColorRemoved { index: 1 })
+            );
+        }
+
+        // 带修饰键或越界索引时不触发删除。
+        let ctrl_del = SettingsActionDecoder::handle_key_event_for_state(
+            AppKey::Delete,
+            Modifiers {
+                ctrl: true,
+                ..Modifiers::default()
+            },
+            &store,
+            &mut view_state,
+            &registry,
+            rt.context(),
+            Locale::EnUs,
+        );
+        assert_eq!(ctrl_del, SettingsKeyOutcome::Ignored);
+
+        let mut single_color_store = SettingsStore::default();
+        store_restore_recent_accent_colors(&mut single_color_store, &[0x112233]);
+        let oob_del = SettingsActionDecoder::handle_key_event_for_state(
+            AppKey::Delete,
+            Modifiers::default(),
+            &single_color_store,
+            &mut view_state,
+            &registry,
+            rt.context(),
+            Locale::EnUs,
+        );
+        assert_eq!(oob_del, SettingsKeyOutcome::Ignored);
     }
 
     #[test]
