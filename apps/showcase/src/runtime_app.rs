@@ -680,11 +680,14 @@ impl Application for GalleryApp {
                     && menu == unbound_settings::SETTINGS_ACCENT_RECENT_CONTEXT_MENU_KEY
                 {
                     let (store, view_state, _) = self.state.settings_controller.parts_mut();
-                    if let Some(ev) = path.first().copied().and_then(|item_index| {
-                        unbound_settings::activate_recent_accent_context_menu_action(
-                            view_state, store, item_index,
-                        )
-                    }) {
+                    if let [item_index] = path.as_slice()
+                        && let Some(ev) =
+                            unbound_settings::activate_recent_accent_context_menu_action(
+                                view_state,
+                                store,
+                                *item_index,
+                            )
+                    {
                         unbound_settings::apply_event(store, view_state, &ev);
                     }
                     self.state.bump();

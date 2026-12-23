@@ -664,6 +664,7 @@ impl SettingsActionDecoder {
             && !modifiers.meta
             && !modifiers.shift
             && view_state.active_modal.is_none()
+            && view_state.shortcuts_runtime.recording_command_id.is_none()
             && !view_state.sidebar_reorder.context_menu.is_open()
             && !view_state.accent_recent_context_menu.is_open()
             && let Some(focused) = ctx.focused_raw()

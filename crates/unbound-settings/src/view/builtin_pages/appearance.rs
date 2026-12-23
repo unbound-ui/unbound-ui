@@ -1546,9 +1546,12 @@ mod tests {
             fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
                 let mut store = SettingsStore::default();
                 store_restore_recent_accent_colors(&mut store, &[0x112233, 0x445566]);
-                let mut vs = SettingsViewState::default();
-                vs.active_module =
-                    crate::module::SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance);
+                let mut vs = SettingsViewState {
+                    active_module: crate::module::SettingsModuleId::Builtin(
+                        BuiltinSettingsModule::Appearance,
+                    ),
+                    ..SettingsViewState::default()
+                };
                 vs.expanded_sections.insert("appearance.accent".to_owned());
                 (store, vs, SettingsRegistry::with_default_modules())
             }

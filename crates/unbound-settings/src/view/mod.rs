@@ -956,7 +956,8 @@ pub fn render_settings_view(
 
     // 在 `settings_page_scaffold` 容器之外渲染内置标准弹窗（未知字段提示、重置确认）与宿主顶层浮层。
     overlays::render_overlays(view, store, view_state, config);
-    if view_state.accent_recent_context_menu.is_open()
+    if view_state.active_module == SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance)
+        && view_state.accent_recent_context_menu.is_open()
         && view_state.accent_recent_context_target.is_some()
     {
         let menu_desc = MenuDesc::context_menu(
