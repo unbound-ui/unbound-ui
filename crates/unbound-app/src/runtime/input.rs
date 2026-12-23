@@ -2473,9 +2473,10 @@ impl<A: Application> AppRuntime<A> {
                         let released_inside_header = ps
                             .header_main_keys
                             .iter()
-                            .find_map(|(hk, pid)| (*pid == pending_pid).then_some(*hk))
-                            .and_then(|hk| self.widget_rect(hk))
-                            .is_some_and(|r| r.contains_point(pos));
+                            .filter(|(_, pid)| **pid == pending_pid)
+                            .any(|(hk, _)| {
+                                self.widget_rect(*hk).is_some_and(|r| r.contains_point(pos))
+                            });
                         if !released_inside_header {
                             let _ = ps.state.cancel_drag();
                             header_keys_to_clear.extend(ps.header_main_keys.keys().copied());

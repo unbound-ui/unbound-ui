@@ -237,6 +237,16 @@ pub enum DragHandleVisibility {
     Hidden,
 }
 
+/// 标题栏折叠箭头放置位置（默认 [`ChevronPlacement::Leading`] 保持向后兼容）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ChevronPlacement {
+    /// 默认：折叠箭头位于标题栏最左侧（前置业务图标之前）。
+    #[default]
+    Leading,
+    /// 尾随：折叠箭头位于 `header_trailing` 之后（整行最末尾），前置业务图标与标题零左侧缩进偏移。
+    Trailing,
+}
+
 /// 标题栏折叠箭头显隐策略（默认 [`ChevronVisibility::Always`]，遵循 ADR-0141）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ChevronVisibility {
@@ -245,6 +255,18 @@ pub enum ChevronVisibility {
     Always,
     /// 展开态静息时透明度置 `0.0`，折叠态、悬停、按下或拖拽中显现（保持 24 态图元数恒定）。
     OnHoverWhenExpanded,
+    /// 无论展开或折叠，静息态透明度均为 `0.0`，仅在活跃态（悬停/按下/拖拽/焦点）显现。
+    OnHover,
+}
+
+/// 标题栏右侧 `header_trailing` 槽位显隐策略（默认 [`HeaderTrailingVisibility::Always`]）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HeaderTrailingVisibility {
+    /// 默认：常驻显示。
+    #[default]
+    Always,
+    /// 静息态整棵子树透明度置 `0.0`（保留挂载、几何占位与键盘可达性），活跃态显现。
+    OnHover,
 }
 
 /// 面板栈中单个面板的声明式元数据。
@@ -1504,6 +1526,10 @@ pub struct PanelStackHeaderWidget {
     pub drag_handle_visibility: DragHandleVisibility,
     /// 折叠箭头显隐策略（默认 `Always`）。
     pub chevron_visibility: ChevronVisibility,
+    /// 折叠箭头放置位置（默认 `Leading`）。
+    pub chevron_placement: ChevronPlacement,
+    /// 可选整行活跃态覆写（供宿主 `header_row` 统一驱动左侧箭头显隐，避免悬停 `header_trailing` 闪烁）。
+    pub chevron_active_override: Option<bool>,
     /// 是否在底部绘制 `1px Token::DIVIDER`（仅 `Sidebar` 变体生效，隐藏时透明以保持图元数恒定）。
     pub show_bottom_divider: bool,
     /// 是否由标题栏自身绘制 `Card` 变体底色与外描边（独立展示默认 `true`；托管容器内嵌时置 `false` 由外层卡片统一承载）。
@@ -1533,6 +1559,8 @@ impl PanelStackHeaderWidget {
             variant: PanelStackVariant::Sidebar,
             drag_handle_visibility: DragHandleVisibility::OnHover,
             chevron_visibility: ChevronVisibility::Always,
+            chevron_placement: ChevronPlacement::Leading,
+            chevron_active_override: None,
             show_bottom_divider: true,
             show_card_chrome: true,
             show_surface_bg: true,
@@ -1610,6 +1638,20 @@ impl PanelStackHeaderWidget {
     #[must_use]
     pub const fn with_chevron_visibility(mut self, visibility: ChevronVisibility) -> Self {
         self.chevron_visibility = visibility;
+        self
+    }
+
+    /// 设置折叠箭头放置位置（默认 [`ChevronPlacement::Leading`]）。
+    #[must_use]
+    pub const fn with_chevron_placement(mut self, placement: ChevronPlacement) -> Self {
+        self.chevron_placement = placement;
+        self
+    }
+
+    /// 覆写整行活跃态以统一驱动折叠箭头显隐（避免悬停 `header_trailing` 时闪烁）。
+    #[must_use]
+    pub const fn with_chevron_active(mut self, active: bool) -> Self {
+        self.chevron_active_override = Some(active);
         self
     }
 
@@ -1764,69 +1806,71 @@ pub fn emit_panel_stack_header(
     }
     primitives.push(divider_prim);
 
-    // 4. 图标布局：左侧折叠 chevron（M2 StateMorph + Quarter90）+ 可选业务图标（M0）+ 抓手（M1）。
+    // 4. 图标布局：可选左侧折叠 chevron（M2 StateMorph + Quarter90）+ 可选业务图标（M0）。
     let pad_x = desc.density.horizontal_padding();
     let header_h = rect.height();
-    let chevron_x = rect.origin.x + pad_x;
-    let chevron_rect = Rect::new(
-        chevron_x,
-        rect.origin.y + (header_h - PANEL_STACK_CHEVRON_SIZE) * 0.5,
-        PANEL_STACK_CHEVRON_SIZE,
-        PANEL_STACK_CHEVRON_SIZE,
-    );
-    let chevron_ink = if disabled {
-        Token::TEXT_DISABLED
-    } else if hovered || pressed {
-        Token::TEXT_PRIMARY
-    } else {
-        Token::TEXT_SECONDARY
-    };
-    let chevron_opacity = if !desc.collapsible {
-        0.0
-    } else {
-        match desc.chevron_visibility {
-            ChevronVisibility::Always => 1.0,
-            ChevronVisibility::OnHoverWhenExpanded => {
-                if !desc.expanded || hovered || pressed || desc.dragging {
-                    1.0
-                } else {
-                    0.0
-                }
-            }
+    let chevron_active = desc
+        .chevron_active_override
+        .unwrap_or(hovered || pressed || desc.dragging);
+    let leading_chevron_width = match desc.chevron_placement {
+        ChevronPlacement::Leading => {
+            let chevron_x = rect.origin.x + pad_x;
+            let chevron_rect = Rect::new(
+                chevron_x,
+                rect.origin.y + (header_h - PANEL_STACK_CHEVRON_SIZE) * 0.5,
+                PANEL_STACK_CHEVRON_SIZE,
+                PANEL_STACK_CHEVRON_SIZE,
+            );
+            let chevron_ink = if disabled {
+                Token::TEXT_DISABLED
+            } else if chevron_active {
+                Token::TEXT_PRIMARY
+            } else {
+                Token::TEXT_SECONDARY
+            };
+            let chevron_opacity = compute_chevron_opacity(
+                desc.collapsible,
+                desc.expanded,
+                desc.chevron_visibility,
+                chevron_active,
+            );
+            let chevron_override = if desc.collapsible {
+                IconMotionOverride::Profile(IconMotionProfile::QuarterTurn {
+                    direction: RotationDirection::Clockwise,
+                })
+            } else {
+                IconMotionOverride::Disabled
+            };
+            let chevron_binding = icon_motion_state_morph(
+                0,
+                Some(node),
+                if desc.expanded { 1.0 } else { 0.0 },
+                disabled || !desc.collapsible,
+                chevron_override,
+            );
+            icons.push(
+                IconDrawCommand::centered(
+                    IconSource::fluent(FluentIcon::ChevronRight),
+                    chevron_rect,
+                    PANEL_STACK_CHEVRON_SIZE,
+                    IconRenderOptions::new(chevron_ink)
+                        .with_opacity(chevron_opacity)
+                        .with_disabled(disabled)
+                        .with_z(desc.z + 2),
+                )
+                .with_motion_slot(chevron_binding),
+            );
+            PANEL_STACK_CHEVRON_SIZE + 6.0
         }
+        ChevronPlacement::Trailing => 0.0,
     };
-    let chevron_override = if desc.collapsible {
-        IconMotionOverride::Profile(IconMotionProfile::QuarterTurn {
-            direction: RotationDirection::Clockwise,
-        })
-    } else {
-        IconMotionOverride::Disabled
-    };
-    let chevron_binding = icon_motion_state_morph(
-        0,
-        Some(node),
-        if desc.expanded { 1.0 } else { 0.0 },
-        disabled || !desc.collapsible,
-        chevron_override,
-    );
-    icons.push(
-        IconDrawCommand::centered(
-            IconSource::fluent(FluentIcon::ChevronRight),
-            chevron_rect,
-            PANEL_STACK_CHEVRON_SIZE,
-            IconRenderOptions::new(chevron_ink)
-                .with_opacity(chevron_opacity)
-                .with_disabled(disabled)
-                .with_z(desc.z + 2),
-        )
-        .with_motion_slot(chevron_binding),
-    );
 
     // 标题栏不再渲染 6 点拖拽抓手图标（整行拖拽排序交互保留，操作提示改由右键菜单快捷键页脚承载）。
 
     // 可选前置业务图标（支持 T0 单色与 T1 主题双色，严格 M0）。
+    // `ChevronPlacement::Trailing` 时从 `rect.origin.x + pad_x` 起绘，消除左侧折叠箭头占位缩进。
     if !matches!(desc.icon, WidgetIcon::None) {
-        let icon_x = chevron_rect.max().x + 6.0;
+        let icon_x = rect.origin.x + pad_x + leading_chevron_width;
         let icon_rect = Rect::new(
             icon_x,
             rect.origin.y + (header_h - PANEL_STACK_ICON_SIZE) * 0.5,
@@ -1931,7 +1975,11 @@ impl UiWidget for PanelStackHeaderWidget {
         } else {
             PANEL_STACK_ICON_SIZE + 6.0
         };
-        let total_w = pad_x * 2.0 + PANEL_STACK_CHEVRON_SIZE + 6.0 + icon_w + text_w;
+        let leading_chevron_w = match self.chevron_placement {
+            ChevronPlacement::Leading => PANEL_STACK_CHEVRON_SIZE + 6.0,
+            ChevronPlacement::Trailing => 0.0,
+        };
+        let total_w = pad_x * 2.0 + leading_chevron_w + icon_w + text_w;
         Vec2::new(total_w.max(96.0), self.density.header_height())
     }
 
@@ -2094,7 +2142,11 @@ impl UiWidget for PanelStackHeaderWidget {
         } else {
             PANEL_STACK_ICON_SIZE + 6.0
         };
-        let text_left = rect.origin.x + pad_x + PANEL_STACK_CHEVRON_SIZE + 6.0 + icon_offset;
+        let leading_chevron_offset = match self.chevron_placement {
+            ChevronPlacement::Leading => PANEL_STACK_CHEVRON_SIZE + 6.0,
+            ChevronPlacement::Trailing => 0.0,
+        };
+        let text_left = rect.origin.x + pad_x + leading_chevron_offset + icon_offset;
         let text_right = (rect.max().x - pad_x).max(text_left);
         let text_rect = Rect::new(
             text_left,
@@ -2111,6 +2163,250 @@ impl UiWidget for PanelStackHeaderWidget {
             AlignY::Middle,
         );
         emit_panel_stack_header(node, self, rect, control, &title_glyphs)
+    }
+}
+
+/// 根据折叠状态、显隐策略与整行活跃态统一计算折叠箭头不透明度。
+#[must_use]
+pub const fn compute_chevron_opacity(
+    collapsible: bool,
+    expanded: bool,
+    visibility: ChevronVisibility,
+    active: bool,
+) -> f32 {
+    if !collapsible {
+        0.0
+    } else {
+        match visibility {
+            ChevronVisibility::Always => 1.0,
+            ChevronVisibility::OnHoverWhenExpanded => {
+                if !expanded || active {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            ChevronVisibility::OnHover => {
+                if active {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+        }
+    }
+}
+
+/// 尾随折叠箭头原子原语（供 [`ChevronPlacement::Trailing`] 在 `header_trailing` 之后渲染）。
+///
+/// 复用 [`PanelStackHeaderState`] 以共享 `Toggle`、`Alt+Click` 独奏反转与右键菜单语义；
+/// 声明 `FocusContract::Decorative` 以避免与同行的 `header_main` 重复占用 Tab 焦点停靠位。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PanelStackTrailingChevronWidget {
+    /// 对应面板标题（用于无障碍按钮标签）。
+    pub title: String,
+    /// 是否处于展开态。
+    pub expanded: bool,
+    /// 是否允许折叠。
+    pub collapsible: bool,
+    /// 整行活跃态（由外层 `header_row` 的 `row_active` 统一驱动，消除跨槽位闪烁）。
+    pub active: bool,
+    /// 折叠箭头显隐策略。
+    pub chevron_visibility: ChevronVisibility,
+    /// 绘制层序键。
+    pub z: u16,
+}
+
+impl PanelStackTrailingChevronWidget {
+    /// 构造默认配置下的尾随折叠箭头原语。
+    #[must_use]
+    pub fn new(title: impl Into<String>, expanded: bool) -> Self {
+        Self {
+            title: title.into(),
+            expanded,
+            collapsible: true,
+            active: false,
+            chevron_visibility: ChevronVisibility::Always,
+            z: 602,
+        }
+    }
+
+    /// 设置是否允许折叠。
+    #[must_use]
+    pub const fn with_collapsible(mut self, collapsible: bool) -> Self {
+        self.collapsible = collapsible;
+        self
+    }
+
+    /// 设置由外层 `header_row` 驱动的整行活跃态。
+    #[must_use]
+    pub const fn with_active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    /// 设置折叠箭头显隐策略。
+    #[must_use]
+    pub const fn with_chevron_visibility(mut self, visibility: ChevronVisibility) -> Self {
+        self.chevron_visibility = visibility;
+        self
+    }
+
+    /// 设置绘制层序键。
+    #[must_use]
+    pub const fn with_z(mut self, z: u16) -> Self {
+        self.z = z;
+        self
+    }
+}
+
+/// 发射尾随折叠箭头原语输出（单图标 + 命中区 + 非聚焦无障碍按钮语义）。
+#[must_use]
+pub fn emit_panel_stack_trailing_chevron(
+    node: u64,
+    desc: &PanelStackTrailingChevronWidget,
+    rect: Rect,
+    control: ControlState,
+) -> WidgetOutput {
+    let disabled = control.disabled;
+    let hovered = !disabled && matches!(control.phase, PointerPhase::Hovered);
+    let pressed = !disabled && matches!(control.phase, PointerPhase::Pressed);
+    let active = desc.active || hovered || pressed;
+    let chevron_ink = if disabled {
+        Token::TEXT_DISABLED
+    } else if active {
+        Token::TEXT_PRIMARY
+    } else {
+        Token::TEXT_SECONDARY
+    };
+    let chevron_opacity = compute_chevron_opacity(
+        desc.collapsible,
+        desc.expanded,
+        desc.chevron_visibility,
+        active,
+    );
+    let chevron_override = if desc.collapsible {
+        IconMotionOverride::Profile(IconMotionProfile::QuarterTurn {
+            direction: RotationDirection::Clockwise,
+        })
+    } else {
+        IconMotionOverride::Disabled
+    };
+    let chevron_binding = icon_motion_state_morph(
+        0,
+        Some(node),
+        if desc.expanded { 1.0 } else { 0.0 },
+        disabled || !desc.collapsible,
+        chevron_override,
+    );
+    let icons = vec![
+        IconDrawCommand::centered(
+            IconSource::fluent(FluentIcon::ChevronRight),
+            rect,
+            PANEL_STACK_CHEVRON_SIZE,
+            IconRenderOptions::new(chevron_ink)
+                .with_opacity(chevron_opacity)
+                .with_disabled(disabled)
+                .with_z(desc.z),
+        )
+        .with_motion_slot(chevron_binding),
+    ];
+
+    let mut actions = A11yActions::single(A11yAction::Click);
+    if desc.collapsible {
+        if desc.expanded {
+            actions.insert(A11yAction::Collapse);
+        } else {
+            actions.insert(A11yAction::Expand);
+        }
+    }
+    let a11y = A11yNode::new(Role::Button, desc.title.clone(), rect)
+        .with_focusable(false)
+        .disabled(disabled)
+        .expanded(desc.expanded)
+        .with_actions(actions);
+
+    let cursor = if disabled || !desc.collapsible {
+        CursorKind::Default
+    } else {
+        CursorKind::Pointer
+    };
+
+    WidgetOutput {
+        icons,
+        hit: Some(HitRegion::ui(node, u32::from(desc.z), rect).with_cursor(cursor)),
+        a11y: Some(a11y),
+        focusable: false,
+        ..Default::default()
+    }
+}
+
+impl UiWidget for PanelStackTrailingChevronWidget {
+    type State = PanelStackHeaderState;
+
+    // 焦点由同行 `header_main` 统一承载，尾随箭头仅提供指针点击与非聚焦无障碍标签，避免重复 Tab 停靠。
+    const FOCUS_CONTRACT: crate::ergonomics::FocusContract =
+        crate::ergonomics::FocusContract::Decorative;
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(PANEL_STACK_CHEVRON_SIZE, PANEL_STACK_CHEVRON_SIZE)
+    }
+
+    fn accepts_pointer_button(&self, button: PointerButton) -> bool {
+        matches!(button, PointerButton::Left | PointerButton::Right)
+    }
+
+    fn reduce(
+        &self,
+        state: &mut Self::State,
+        rect: Rect,
+        event: &WidgetInputEvent,
+        ctx: &WidgetReduceCtx,
+    ) -> WidgetReduceOutcome {
+        match event {
+            WidgetInputEvent::PointerDown { pos, button, .. } => match button {
+                PointerButton::Left => {
+                    state.pressed_origin = Some(*pos);
+                    state.pressed_alt = ctx.modifiers.alt;
+                    WidgetReduceOutcome::consumed()
+                }
+                PointerButton::Right => {
+                    state.pending_action = Some(PanelStackHeaderAction::OpenContextMenu(*pos));
+                    WidgetReduceOutcome::consumed()
+                }
+                _ => WidgetReduceOutcome::ignored(),
+            },
+            WidgetInputEvent::PointerUp { pos, button } => {
+                if *button == PointerButton::Left && state.pressed_origin.take().is_some() {
+                    let alt = state.pressed_alt;
+                    state.pressed_alt = false;
+                    if !rect.contains_point(*pos) || !self.collapsible {
+                        return WidgetReduceOutcome::consumed();
+                    }
+                    state.pending_action = Some(if alt {
+                        PanelStackHeaderAction::SoloOrInvert
+                    } else {
+                        PanelStackHeaderAction::Toggle
+                    });
+                    return WidgetReduceOutcome::with_intent(WidgetIntent::Expanded(
+                        !self.expanded,
+                    ));
+                }
+                WidgetReduceOutcome::ignored()
+            }
+            _ => WidgetReduceOutcome::ignored(),
+        }
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        _text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        emit_panel_stack_trailing_chevron(node, self, rect, control)
     }
 }
 

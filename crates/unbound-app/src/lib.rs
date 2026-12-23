@@ -411,9 +411,10 @@ pub use panel_stack::{
     PanelStackResizeOp, PanelStackRuntimeState, compute_panel_stack_ghost_bar_rect,
     compute_panel_stack_insertion_line_rect, compute_panel_stack_layout,
     panel_stack_body_inner_key, panel_stack_body_slot_key, panel_stack_context_menu_key,
-    panel_stack_ghost_overlay_key, panel_stack_header_main_key, panel_stack_header_row_key,
-    panel_stack_header_trailing_key, panel_stack_insertion_line_key, panel_stack_item_key,
-    panel_stack_live_region_key, panel_stack_scroll_key, panel_stack_splitter_key,
+    panel_stack_ghost_overlay_key, panel_stack_header_chevron_key, panel_stack_header_main_key,
+    panel_stack_header_row_key, panel_stack_header_trailing_key, panel_stack_insertion_line_key,
+    panel_stack_item_key, panel_stack_live_region_key, panel_stack_scroll_key,
+    panel_stack_splitter_key,
 };
 pub use performance::{
     DISPLAY_THROTTLE_MS, DroppedFrameSpike, FrameTelemetryInput, IDLE_WAKE_THRESHOLD_MS,
@@ -537,6 +538,9 @@ pub use unbound_input::CustomCursorId;
 pub use unbound_math::RectAnchor;
 #[cfg(feature = "control-plane")]
 pub use unbound_settings_core::{McpSection, McpTransportMode};
+pub use unbound_widgets::panel_stack::{
+    ChevronPlacement, ChevronVisibility, HeaderTrailingVisibility,
+};
 pub use unbound_widgets::tab_hover_preview::{
     HoverPreviewPhase, HoverPreviewSession, HoverPreviewSessionConfig, HoverPreviewStepInput,
     HoverPreviewTarget, HoverPreviewTransition, TAB_HOVER_PREVIEW_BRIDGE_GRACE_MS,

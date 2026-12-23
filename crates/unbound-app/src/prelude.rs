@@ -138,15 +138,17 @@ pub use unbound_anim::{
     LayoutTransitionStepResult, MAX_ANIMATED_ITEMS, MAX_STAGGER_SECS, OFFSCREEN_SLIDE_DISTANCE_DP,
 };
 pub use unbound_widgets::panel_stack::{
-    ChevronVisibility, DragHandleVisibility, PANEL_STACK_BODY_SKIP_EPSILON, PANEL_STACK_CARD_GAP,
-    PANEL_STACK_CHEVRON_SIZE, PANEL_STACK_CORNER_RADIUS, PANEL_STACK_DEFAULT_FLEX_MIN_HEIGHT,
+    ChevronPlacement, ChevronVisibility, DragHandleVisibility, HeaderTrailingVisibility,
+    PANEL_STACK_BODY_SKIP_EPSILON, PANEL_STACK_CARD_GAP, PANEL_STACK_CHEVRON_SIZE,
+    PANEL_STACK_CORNER_RADIUS, PANEL_STACK_DEFAULT_FLEX_MIN_HEIGHT,
     PANEL_STACK_DEFAULT_FLEX_WEIGHT, PANEL_STACK_DRAG_HANDLE_SIZE, PANEL_STACK_HEADER_BALANCED,
     PANEL_STACK_HEADER_COMPACT, PANEL_STACK_HEADER_SPACIOUS, PANEL_STACK_ICON_SIZE,
     PANEL_STACK_MENU_COLLAPSE_ALL, PANEL_STACK_MENU_EXCLUSIVE, PANEL_STACK_MENU_EXPAND_ALL,
     PANEL_STACK_MENU_RESET_ORDER, PanelSizing, PanelStackDensity, PanelStackHeaderAction,
     PanelStackHeaderState, PanelStackHeaderWidget, PanelStackItem, PanelStackLabels,
     PanelStackMenuAction, PanelStackMenuContext, PanelStackPointerOutcome, PanelStackState,
-    PanelStackVariant, build_panel_stack_context_menu, emit_panel_stack_header,
+    PanelStackTrailingChevronWidget, PanelStackVariant, build_panel_stack_context_menu,
+    compute_chevron_opacity, emit_panel_stack_header, emit_panel_stack_trailing_chevron,
     is_panel_stack_dragging, parse_panel_reorder_command,
 };
 
