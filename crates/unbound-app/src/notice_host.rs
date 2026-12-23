@@ -1969,9 +1969,7 @@ impl ViewBuilder<'_> {
                         .width(Dim::percent(100.0)),
                     |header| {
                         let title_text = if unread_count > 0 {
-                            copy.notice_host_drawer_title_unread
-                                .replace("{title}", &drawer_title)
-                                .replace("{count}", &unread_count.to_string())
+                            copy.fmt_notice_host_drawer_title_unread(unread_count, &drawer_title)
                         } else {
                             drawer_title.clone()
                         };
@@ -2070,7 +2068,7 @@ impl ViewBuilder<'_> {
                                     let title_line = if entry.read {
                                         title
                                     } else {
-                                        copy.notice_host_unread_suffix.replace("{title}", &title)
+                                        copy.fmt_notice_host_unread_suffix(&title)
                                     };
                                     row.text(
                                         mix_key(row_key, 1),
@@ -2436,7 +2434,6 @@ mod tests {
             let copy = app_strings::AppDialogStrings::for_locale(locale);
             for text in [
                 copy.notice_host_drawer_title,
-                copy.notice_host_drawer_title_unread,
                 copy.notice_host_mark_all_read,
                 copy.notice_host_clear_all,
                 copy.notice_host_clear_confirm,
@@ -2444,15 +2441,18 @@ mod tests {
                 copy.notice_host_clear_undo,
                 copy.notice_host_cleared_hint,
                 copy.notice_host_empty,
-                copy.notice_host_unread_suffix,
                 copy.notice_host_mark_read,
                 copy.notice_host_remove_item,
             ] {
                 assert!(!text.trim().is_empty());
             }
-            assert!(copy.notice_host_drawer_title_unread.contains("{title}"));
-            assert!(copy.notice_host_drawer_title_unread.contains("{count}"));
-            assert!(copy.notice_host_unread_suffix.contains("{title}"));
+            let unread_title = copy.fmt_notice_host_drawer_title_unread(3, "Alerts");
+            let unread_suffix = copy.fmt_notice_host_unread_suffix("Notice");
+            assert!(!unread_title.trim().is_empty());
+            assert!(!unread_suffix.trim().is_empty());
+            assert!(unread_title.contains("Alerts"));
+            assert!(unread_title.contains('3'));
+            assert!(unread_suffix.contains("Notice"));
         }
     }
 }

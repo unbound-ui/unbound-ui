@@ -466,8 +466,7 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
         let mut group_sub_items = Vec::new();
         for cg in &group.color_groups {
             let label = if cg.title.trim().is_empty() {
-                copy.shell_menu_group_numbered
-                    .replace("{id}", &cg.id.raw().to_string())
+                copy.fmt_shell_menu_group_numbered(cg.id.raw())
             } else {
                 cg.title.clone()
             };
@@ -525,8 +524,7 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for TabTargetContributor {
             for (pane_ord, other_gid) in other_groups.into_iter().enumerate() {
                 move_sub_items.push(
                     MenuItem::action(
-                        copy.shell_menu_pane_numbered
-                            .replace("{index}", &(pane_ord + 1).to_string()),
+                        copy.fmt_shell_menu_pane_numbered(pane_ord + 1),
                     )
                     .with_id(format!("{PREFIX_TAB_MOVE_GROUP}{}", other_gid.raw())),
                 );
@@ -1563,13 +1561,11 @@ mod tests {
             let copy = app_strings::AppDialogStrings::for_locale(locale);
             for label in [
                 copy.shell_menu_new_tab,
-                copy.shell_menu_group_numbered,
                 copy.shell_menu_new_group,
                 copy.shell_menu_remove_from_group,
                 copy.shell_menu_add_to_group,
                 copy.shell_menu_duplicate_tab,
                 copy.shell_menu_new_window,
-                copy.shell_menu_pane_numbered,
                 copy.shell_menu_move_tab_to,
                 copy.shell_menu_pin_tab,
                 copy.shell_menu_unpin_tab,
@@ -1592,8 +1588,12 @@ mod tests {
             ] {
                 assert!(!label.trim().is_empty());
             }
-            assert!(copy.shell_menu_group_numbered.contains("{id}"));
-            assert!(copy.shell_menu_pane_numbered.contains("{index}"));
+            let group_label = copy.fmt_shell_menu_group_numbered(7);
+            let pane_label = copy.fmt_shell_menu_pane_numbered(2);
+            assert!(!group_label.trim().is_empty());
+            assert!(!pane_label.trim().is_empty());
+            assert!(group_label.contains('7'));
+            assert!(pane_label.contains('2'));
         }
         let zh_cn = app_strings::AppDialogStrings::for_locale(unbound_i18n::Locale::ZhCn);
         let zh_tw = app_strings::AppDialogStrings::for_locale(unbound_i18n::Locale::ZhTw);
