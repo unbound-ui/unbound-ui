@@ -1,1 +1,562 @@
-//! 命令面板宿主占位模块（Wave 2 将在此实现命令注册表、快捷键覆盖与 recency 浮层控制）。
+//! 命令面板宿主控制器与浮层渲染入口（载体无关、零磁盘 I/O）。
+//!
+//! 封装 [`unbound_widgets::CommandPaletteState`] 与 `unbound-app` 重导出的
+//! [`CommandRegistry`] / [`KeymapOverrides`]，提供：
+//! - 打开/关闭生命周期与焦点归还（遵循统一 Overlay / Esc 退栈契约，ADR-0165/0166）；
+//! - 与命令注册表和快捷键覆盖表的实时同步（保留 `recency` 与检索状态）；
+//! - 最近使用 `recency` 权重追踪（仅作匹配平局加权，绝不提升不匹配项）；
+//! - 查询输入与上下键/Enter/Esc 键盘归约（尊重 IME 组合态）；
+//! - 对接 `ViewBuilder::command_palette` 的声明式浮层渲染入口。
+//!
+//! 本模块不自动接管全局热键，不强绑标签栏或窗口外壳，也不硬编码任何业务快捷键冲突表。
+
+use unbound_app::prelude::{NodeId, Rect};
+use unbound_app::{CommandId, CommandRegistry, FocusId, KeymapOverrides, PlatformKey, ViewBuilder};
+use unbound_i18n::{Locale, global_locale};
+use unbound_widgets::{
+    Command, CommandPaletteDesc, CommandPaletteState, TextInputEvent,
+};
+
+use crate::i18n::SurfaceStrings;
+
+/// 默认命令面板宿主浮层键（`UB_CPHOST`）。
+///
+/// 下游宿主可在同一窗口挂载多个命令面板实例时通过 [`CommandPaletteHostConfig::overlay_key`] 覆写。
+pub const DEFAULT_COMMAND_PALETTE_OVERLAY_KEY: u64 = 0x5542_4350_484F_5354;
+
+/// 默认命令面板逻辑宽度。
+pub const DEFAULT_COMMAND_PALETTE_WIDTH: f32 = 560.0;
+
+/// 默认单行命令高度（对齐 WinUI `MenuFlyoutThemeMinHeight = 32`）。
+pub const DEFAULT_COMMAND_PALETTE_ROW_HEIGHT: f32 = 32.0;
+
+/// 命令面板宿主配置（纯值对象，不含任何业务快捷键或宿主载体耦合）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CommandPaletteHostConfig {
+    /// 声明式浮层稳定键，用于接入 `ViewBuilder::command_palette` 与 `OverlayManager`。
+    pub overlay_key: u64,
+    /// 首选面板宽度（实际渲染时会依据视口安全区自适应钳制）。
+    pub preferred_width: f32,
+    /// 单行命令逻辑高度。
+    pub row_height: f32,
+    /// 最大可见行数（默认 `usize::MAX`，随视口安全区自适应展开）。
+    pub max_rows: usize,
+    /// 可选显式语种覆写；为 `None` 时读取全局当前语种 [`global_locale`]。
+    pub locale: Option<Locale>,
+}
+
+impl Default for CommandPaletteHostConfig {
+    fn default() -> Self {
+        Self {
+            overlay_key: DEFAULT_COMMAND_PALETTE_OVERLAY_KEY,
+            preferred_width: DEFAULT_COMMAND_PALETTE_WIDTH,
+            row_height: DEFAULT_COMMAND_PALETTE_ROW_HEIGHT,
+            max_rows: usize::MAX,
+            locale: None,
+        }
+    }
+}
+
+/// 命令面板宿主向外发出的离散语义事件。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandPaletteHostEvent {
+    /// 命令面板已打开。
+    Opened,
+    /// 命令面板已关闭（由 `Esc` 或宿主主动调用 `close()` 触发），携带待归还的焦点目标。
+    Closed { restore_focus: Option<FocusId> },
+    /// 用户确认执行了某条命令；面板已自动关闭并记录 `recency`，携带待归还的焦点目标。
+    Executed {
+        command_id: Option<CommandId>,
+        id: u64,
+        restore_focus: Option<FocusId>,
+    },
+    /// 当前高亮索引发生变化。
+    SelectionChanged {
+        selected: usize,
+        command_id: Option<CommandId>,
+        id: u64,
+    },
+    /// 查询字符串发生变化。
+    QueryChanged { query: String },
+}
+
+/// 载体无关的命令面板宿主控制器。
+///
+/// 以 [`CommandPaletteState`] 为唯一命令状态真相源，维护打开前焦点快照以便在关闭或执行后
+/// 确定性归还焦点（符合统一 Overlay / Esc 退栈契约）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommandPaletteHost {
+    state: CommandPaletteState,
+    previous_focus: Option<FocusId>,
+    config: CommandPaletteHostConfig,
+}
+
+impl CommandPaletteHost {
+    /// 基于给定命令清单创建关闭状态的命令面板宿主。
+    #[must_use]
+    pub fn new(commands: Vec<Command>) -> Self {
+        Self {
+            state: CommandPaletteState::new(commands),
+            previous_focus: None,
+            config: CommandPaletteHostConfig::default(),
+        }
+    }
+
+    /// 从中心化 [`CommandRegistry`] 与 [`KeymapOverrides`] 构建命令面板宿主。
+    #[must_use]
+    pub fn from_registry(registry: &CommandRegistry, overrides: &KeymapOverrides) -> Self {
+        Self {
+            state: CommandPaletteState::from_registry(registry, overrides),
+            previous_focus: None,
+            config: CommandPaletteHostConfig::default(),
+        }
+    }
+
+    /// 覆写宿主配置。
+    #[must_use]
+    pub fn with_config(mut self, config: CommandPaletteHostConfig) -> Self {
+        self.config = config;
+        self
+    }
+
+    /// 返回当前宿主配置。
+    #[must_use]
+    pub const fn config(&self) -> &CommandPaletteHostConfig {
+        &self.config
+    }
+
+    /// 只读访问底层 [`CommandPaletteState`]。
+    #[must_use]
+    pub const fn state(&self) -> &CommandPaletteState {
+        &self.state
+    }
+
+    /// 可变访问底层 [`CommandPaletteState`]。
+    pub fn state_mut(&mut self) -> &mut CommandPaletteState {
+        &mut self.state
+    }
+
+    /// 命令面板当前是否处于打开状态。
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.state.open
+    }
+
+    /// 返回打开面板时记录的待归还焦点目标。
+    #[must_use]
+    pub const fn previous_focus(&self) -> Option<FocusId> {
+        self.previous_focus
+    }
+
+    /// 返回当前查询文本。
+    #[must_use]
+    pub fn query(&self) -> &str {
+        self.state.query()
+    }
+
+    /// 返回当前高亮结果下标。
+    #[must_use]
+    pub const fn selected_index(&self) -> usize {
+        self.state.selected
+    }
+
+    /// 返回当前高亮命令（若有）。
+    #[must_use]
+    pub fn selected_command(&self) -> Option<&Command> {
+        self.state.selected_command()
+    }
+
+    /// 返回当前匹配结果在 `state.commands` 中的下标列表（按综合得分与平局 `recency` 排序）。
+    #[must_use]
+    pub fn results(&self) -> Vec<usize> {
+        self.state.results()
+    }
+
+    /// 打开命令面板并记录关闭时待归还的焦点目标。
+    ///
+    /// 若面板已打开且此前已保存焦点目标，则保留最初的焦点快照以避免误覆写。
+    pub fn open(&mut self, previous_focus: Option<FocusId>) -> CommandPaletteHostEvent {
+        if !self.state.open {
+            self.previous_focus = previous_focus;
+        } else if self.previous_focus.is_none() {
+            self.previous_focus = previous_focus;
+        }
+        self.state.open();
+        CommandPaletteHostEvent::Opened
+    }
+
+    /// 关闭命令面板并产出携带待归还焦点目标的 [`CommandPaletteHostEvent::Closed`] 事件。
+    ///
+    /// 若面板本身已处于关闭状态则返回 `None`。
+    pub fn close(&mut self) -> Option<CommandPaletteHostEvent> {
+        if !self.state.open {
+            return None;
+        }
+        self.state.close();
+        let restore_focus = self.previous_focus.take();
+        Some(CommandPaletteHostEvent::Closed { restore_focus })
+    }
+
+    /// 仅刷新现有命令条目对应的结构化快捷键展示规格（委托 [`CommandPaletteState::sync_shortcuts`]）。
+    pub fn sync_shortcuts(&mut self, registry: &CommandRegistry, overrides: &KeymapOverrides) {
+        self.state.sync_shortcuts(registry, overrides);
+    }
+
+    /// 从最新 [`CommandRegistry`] 与 [`KeymapOverrides`] 全量同步命令列表与快捷键显示。
+    ///
+    /// 保留当前的 `open`、`query`、`scroll_y` 与 `recency` 记录，并在结果集缩减时自动钳制 `selected`。
+    pub fn sync_from_registry(&mut self, registry: &CommandRegistry, overrides: &KeymapOverrides) {
+        let refreshed = CommandPaletteState::from_registry(registry, overrides);
+        self.state.commands = refreshed.commands;
+        self.clamp_selection();
+    }
+
+    /// 记录指定命令数值标识的一次使用（用于匹配平局时的 `recency` 加权）。
+    pub fn record_use(&mut self, id: u64) {
+        self.state.record_use(id);
+    }
+
+    /// 按语义 [`CommandId`] 记录一次使用；找到匹配命令时返回 `true`。
+    pub fn record_command_use(&mut self, command_id: &CommandId) -> bool {
+        let matched_id = self
+            .state
+            .commands
+            .iter()
+            .find(|cmd| cmd.command_id.as_ref() == Some(command_id))
+            .map(|cmd| cmd.id);
+        if let Some(id) = matched_id {
+            self.state.record_use(id);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 获取指定命令数值标识当前的 `recency` 权重计数。
+    #[must_use]
+    pub fn recency(&self, id: u64) -> u32 {
+        self.state.recency(id)
+    }
+
+    /// 替换当前查询字符串并重置高亮索引。
+    pub fn set_query(&mut self, query: impl Into<String>) -> CommandPaletteHostEvent {
+        self.state.set_query(query);
+        CommandPaletteHostEvent::QueryChanged {
+            query: self.state.query().to_owned(),
+        }
+    }
+
+    /// 归约来自底层输入框的文本编辑/IME 事件。
+    pub fn reduce_text(&mut self, event: TextInputEvent) -> Option<CommandPaletteHostEvent> {
+        let outcome = self.state.reduce_text(event);
+        outcome.changed.then(|| CommandPaletteHostEvent::QueryChanged {
+            query: self.state.query().to_owned(),
+        })
+    }
+
+    /// 按增量移动当前高亮项（在结果列表首尾循环）。
+    pub fn move_selection(&mut self, delta: isize) -> Option<CommandPaletteHostEvent> {
+        if !self.state.open {
+            return None;
+        }
+        if !self.state.move_selection(delta) {
+            return None;
+        }
+        self.selected_event()
+    }
+
+    /// 确认执行当前高亮命令，自动记录 `recency` 并关闭面板以归还焦点。
+    pub fn confirm_selected(&mut self) -> Option<CommandPaletteHostEvent> {
+        if !self.state.open {
+            return None;
+        }
+        let (id, command_id) = {
+            let selected = self.state.selected_command()?;
+            (selected.id, selected.command_id.clone())
+        };
+        self.state.record_use(id);
+        self.state.close();
+        let restore_focus = self.previous_focus.take();
+        Some(CommandPaletteHostEvent::Executed {
+            command_id,
+            id,
+            restore_focus,
+        })
+    }
+
+    /// 归约命令面板激活期间的键盘事件。
+    ///
+    /// - `ArrowDown` / `ArrowUp`：循环移动高亮项；
+    /// - `Home` / `End`：跳转至首项或末项；
+    /// - `Enter`：执行当前高亮项并关闭面板（IME 组合态下忽略，交由输入法提交）；
+    /// - `Escape`：关闭面板并归还焦点（IME 组合态下忽略，交由输入法取消）。
+    pub fn handle_key(&mut self, key: &PlatformKey) -> Option<CommandPaletteHostEvent> {
+        if !self.state.open {
+            return None;
+        }
+        let PlatformKey::Named(name) = key else {
+            return None;
+        };
+        if self.state.is_composing() && (name == "Enter" || name == "Escape") {
+            return None;
+        }
+        match name.as_str() {
+            "ArrowDown" => self.move_selection(1),
+            "ArrowUp" => self.move_selection(-1),
+            "Home" => self.select_absolute(0),
+            "End" => {
+                let len = self.state.results().len();
+                if len == 0 {
+                    None
+                } else {
+                    self.select_absolute(len.saturating_sub(1))
+                }
+            }
+            "Enter" => self.confirm_selected(),
+            "Escape" => self.close(),
+            _ => None,
+        }
+    }
+
+    /// 解析当前宿主使用的 7 语种静态词典文案表。
+    #[must_use]
+    pub fn localized_strings(&self) -> SurfaceStrings {
+        let locale = self.config.locale.unwrap_or_else(global_locale);
+        SurfaceStrings::for_locale(locale)
+    }
+
+    /// 构造供 [`ViewBuilder::command_palette`] 使用的纯描述符。
+    ///
+    /// 矩形高度置零以便由 `ViewBuilder::command_palette` 按实际结果数量与视口安全区自适应展开。
+    #[must_use]
+    pub fn build_desc(&self) -> CommandPaletteDesc {
+        let strings = self.localized_strings();
+        let mut desc = CommandPaletteDesc::new(Rect::new(
+            0.0,
+            0.0,
+            self.config.preferred_width.max(200.0),
+            0.0,
+        ));
+        desc.placeholder = strings.command_palette_placeholder.to_owned();
+        desc.row_height = self.config.row_height.max(1.0);
+        desc.max_rows = self.config.max_rows;
+        desc
+    }
+
+    fn select_absolute(&mut self, target: usize) -> Option<CommandPaletteHostEvent> {
+        let len = self.state.results().len();
+        if len == 0 {
+            return None;
+        }
+        let clamped = target.min(len.saturating_sub(1));
+        if clamped == self.state.selected {
+            return None;
+        }
+        self.state.selected = clamped;
+        self.selected_event()
+    }
+
+    fn selected_event(&self) -> Option<CommandPaletteHostEvent> {
+        let cmd = self.state.selected_command()?;
+        Some(CommandPaletteHostEvent::SelectionChanged {
+            selected: self.state.selected,
+            command_id: cmd.command_id.clone(),
+            id: cmd.id,
+        })
+    }
+
+    fn clamp_selection(&mut self) {
+        let len = self.state.results().len();
+        if len == 0 {
+            self.state.selected = 0;
+        } else if self.state.selected >= len {
+            self.state.selected = len.saturating_sub(1);
+        }
+    }
+}
+
+/// 声明式命令面板浮层渲染入口。
+///
+/// 面板关闭时直接返回 `None`（零节点分配）；打开时委托 [`ViewBuilder::command_palette`]
+/// 挂载至统一模态浮层层段（自动接入 `OverlayManager` 焦点陷阱、自动入焦、`Esc` 退栈与
+/// `SurfaceChrome::overlay` 渲染，遵循 ADR-0165/0166）。
+pub fn render_command_palette_overlay(
+    ui: &mut ViewBuilder<'_>,
+    host: &CommandPaletteHost,
+) -> Option<NodeId> {
+    if !host.is_open() {
+        return None;
+    }
+    Some(ui.command_palette(host.config().overlay_key, host.build_desc(), host.state()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unbound_i18n::Locale;
+
+    fn sample_commands() -> Vec<Command> {
+        let mut first = Command::new(10, "Open File", "File");
+        first.command_id = Some(CommandId::from("surface.open_file"));
+        vec![
+            first,
+            Command::new(20, "Open Folder", "File"),
+            Command::new(30, "Close Window", "Window"),
+        ]
+    }
+
+    #[test]
+    fn open_and_close_restore_previous_focus() {
+        let mut host = CommandPaletteHost::new(sample_commands());
+        let caller_focus = FocusId::new(42);
+        assert!(!host.is_open());
+        assert_eq!(host.close(), None);
+
+        assert_eq!(host.open(Some(caller_focus)), CommandPaletteHostEvent::Opened);
+        assert!(host.is_open());
+        assert_eq!(host.previous_focus(), Some(caller_focus));
+
+        // 重复打开不会覆盖最初记录的调用方焦点。
+        assert_eq!(
+            host.open(Some(FocusId::new(99))),
+            CommandPaletteHostEvent::Opened
+        );
+        assert_eq!(host.previous_focus(), Some(caller_focus));
+
+        let ev = host.handle_key(&PlatformKey::Named("Escape".to_owned()));
+        assert_eq!(
+            ev,
+            Some(CommandPaletteHostEvent::Closed {
+                restore_focus: Some(caller_focus),
+            })
+        );
+        assert!(!host.is_open());
+        assert_eq!(host.previous_focus(), None);
+    }
+
+    #[test]
+    fn query_filtering_and_keyboard_navigation_wrap_around() {
+        let mut host = CommandPaletteHost::new(sample_commands());
+        host.open(Some(FocusId::new(7)));
+
+        let q_ev = host.set_query("open");
+        assert_eq!(
+            q_ev,
+            CommandPaletteHostEvent::QueryChanged {
+                query: "open".to_owned(),
+            }
+        );
+        assert_eq!(host.results().len(), 2);
+        assert_eq!(host.selected_index(), 0);
+
+        let down = host.handle_key(&PlatformKey::Named("ArrowDown".to_owned()));
+        assert_eq!(
+            down,
+            Some(CommandPaletteHostEvent::SelectionChanged {
+                selected: 1,
+                command_id: None,
+                id: 20,
+            })
+        );
+
+        let wrap = host.handle_key(&PlatformKey::Named("ArrowDown".to_owned()));
+        assert_eq!(
+            wrap,
+            Some(CommandPaletteHostEvent::SelectionChanged {
+                selected: 0,
+                command_id: Some(CommandId::from("surface.open_file")),
+                id: 10,
+            })
+        );
+
+        let up_wrap = host.handle_key(&PlatformKey::Named("ArrowUp".to_owned()));
+        assert_eq!(
+            up_wrap,
+            Some(CommandPaletteHostEvent::SelectionChanged {
+                selected: 1,
+                command_id: None,
+                id: 20,
+            })
+        );
+    }
+
+    #[test]
+    fn confirm_records_recency_and_closes_with_focus_restore() {
+        let mut host = CommandPaletteHost::new(sample_commands());
+        let caller_focus = FocusId::new(123);
+        host.open(Some(caller_focus));
+        let _ = host.handle_key(&PlatformKey::Named("ArrowDown".to_owned()));
+
+        let exec = host.handle_key(&PlatformKey::Named("Enter".to_owned()));
+        assert_eq!(
+            exec,
+            Some(CommandPaletteHostEvent::Executed {
+                command_id: None,
+                id: 20,
+                restore_focus: Some(caller_focus),
+            })
+        );
+        assert!(!host.is_open());
+        assert!(host.recency(20) > 0);
+        assert_eq!(host.recency(10), 0);
+
+        // 重新打开后空查询按最近使用优先排序，同时不提升不匹配的查询结果。
+        host.open(Some(caller_focus));
+        assert_eq!(host.selected_command().map(|c| c.id), Some(20));
+
+        host.set_query("close");
+        let results = host.results();
+        assert_eq!(results.len(), 1);
+        assert_eq!(host.selected_command().map(|c| c.id), Some(30));
+    }
+
+    #[test]
+    fn sync_from_registry_preserves_recency_and_query() {
+        let registry = CommandRegistry::new();
+        let overrides = KeymapOverrides::new();
+        let mut host = CommandPaletteHost::from_registry(&registry, &overrides);
+        host.open(None);
+        host.set_query("alpha");
+        host.record_use(999);
+
+        let next_registry = CommandRegistry::new();
+        host.sync_from_registry(&next_registry, &overrides);
+        assert!(host.is_open());
+        assert_eq!(host.query(), "alpha");
+        assert_eq!(host.recency(999), 1);
+        assert_eq!(host.selected_index(), 0);
+    }
+
+    #[test]
+    fn localized_desc_covers_all_seven_locales() {
+        for locale in Locale::ALL {
+            let host = CommandPaletteHost::new(sample_commands()).with_config(
+                CommandPaletteHostConfig {
+                    locale: Some(locale),
+                    ..Default::default()
+                },
+            );
+            let desc = host.build_desc();
+            assert!(!desc.placeholder.trim().is_empty());
+            assert!(desc.rect.width() >= 200.0);
+            assert_eq!(desc.rect.height(), 0.0);
+        }
+    }
+
+    #[test]
+    fn ime_composing_blocks_enter_and_escape() {
+        let mut host = CommandPaletteHost::new(sample_commands());
+        host.open(Some(FocusId::new(1)));
+        host.state_mut().reduce_text(TextInputEvent::ImePreedit {
+            text: "kai".to_owned(),
+            cursor: Some(3),
+        });
+        assert!(host.state().is_composing());
+        assert_eq!(host.handle_key(&PlatformKey::Named("Enter".to_owned())), None);
+        assert_eq!(
+            host.handle_key(&PlatformKey::Named("Escape".to_owned())),
+            None
+        );
+        assert!(host.is_open());
+    }
+}
