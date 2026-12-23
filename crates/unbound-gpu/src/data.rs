@@ -438,7 +438,7 @@ impl GpuPrimitiveInstance {
 
 /// 80B 裁剪节点：一个折叠后的硬裁剪 AABB 外加**两个**超椭圆圆角父级槽位。
 ///
-/// 字段顺序与 `common.glsl` 中的 `ClipNode` **完全一致**。宽成员须置于前方，
+/// 字段顺序与 `common.slang` 中的 `ClipNode` **完全一致**。宽成员须置于前方，
 /// 因为 std430 要求 `vec4` 按 16 字节对齐；尾部追加 `corner_n: [f32; 2]` 与 `_pad: [u32; 2]`
 /// 锁定总长 80B 且无隐式填充（`Pod` 契约）。
 #[repr(C, align(16))]
@@ -806,7 +806,7 @@ pub const INSPECTOR_FLAG_DIAG_OVEREXPOSED: u32 = 1 << 9;
 
 /// 64 字节 GPU 扩展检视参数块（经 `PushConstants::scratch_bda5` 物理设备地址按索引读取）。
 ///
-/// 与 `shaders/common.glsl` 中的 `struct InspectorParams` 按 std430 字节严格镜像，
+/// 与 `shaders/common.slang` 中的 `struct InspectorParams` 按 std430 字节严格镜像，
 /// 通过单次 64B 对齐读取承载 HDR 9 步检视管线的完整参数集，且不扩容 128B `PushConstants`。
 #[repr(C, align(16))]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -1041,7 +1041,7 @@ pub const fn unpack_rgba8(packed: u32) -> [u8; 4] {
     ]
 }
 
-/// 与着色器 `common.glsl::gradient_color` 严格对齐的线性预乘 Alpha 渐变插值参考实现。
+/// 与着色器 `common.slang::gradient_color` 严格对齐的线性预乘 Alpha 渐变插值参考实现。
 ///
 /// 输入 `c0`/`c1` 为线性 straight RGBA（`[r, g, b, a]`），先各自乘以 alpha 转入预乘空间混合，
 /// 再在 `a > 1e-6` 时解预乘回 straight RGBA 供下游混合管线消费；当两端均为不透明色时与直接
@@ -1698,12 +1698,12 @@ impl PrimFlags {
     ///
     /// 透明云母窗口下，叠在窗内不透明实底表面上的图元置位该标志以绕过透明云母校准规则；
     /// 不透明窗口或 `scratch_bda2 == 0` 时着色器自动回退至主 `theme_lut_bda`。
-    /// `common.glsl` 中的 `FLAG_OPAQUE_SURFACE` 与此值严格镜像。
+    /// `common.slang` 中的 `FLAG_OPAQUE_SURFACE` 与此值严格镜像。
     pub const OPAQUE_SURFACE: Self = Self(1 << 7);
     /// 使用 `extra_payload_idx` 中存储的线性渐变填充。
     ///
     /// 第 5、6 位已被 `ELLIPSIS`/`SUBPIXEL` 占用，故渐变标记从第 8 位开始。
-    /// `common.glsl` 与此值严格镜像。
+    /// `common.slang` 与此值严格镜像。
     pub const GRADIENT_LINEAR: Self = Self(1 << 8);
     /// 使用径向渐变填充（圆心 `p0`，半径向量 `p1`）。
     pub const GRADIENT_RADIAL: Self = Self(1 << 9);
@@ -2126,7 +2126,7 @@ mod tests {
         assert!((custom.corner_n[1] - CORNER_N_ROUND).abs() < 1e-6);
     }
 
-    /// `ClipNode` 布局必须与 `common.glsl` 中的 `struct ClipNode` 严格一致。
+    /// `ClipNode` 布局必须与 `common.slang` 中的 `struct ClipNode` 严格一致。
     ///
     /// 两侧通过物理设备地址绑定，无反射检查机制。std430 强制 `vec4` 16 字节对齐、
     /// `vec2`/`uvec2` 8 字节对齐，尾部 `_pad` 锁定总长 80 字节。
@@ -2146,14 +2146,14 @@ mod tests {
     /// 着色器 `ClipNode` 的成员顺序必须与 Rust 结构体完全镜像。
     ///
     /// 两侧通过物理设备地址绑定，任一侧重排字段都会静默破坏索引 > 0 的裁剪节点。
-    /// 本测试解析 GLSL 源码并比对成员顺序与 Rust 字段顺序。
+    /// 本测试解析 Slang 源码并比对成员顺序与 Rust 字段顺序。
     #[test]
     fn shader_clip_node_member_order_matches_the_rust_struct() {
-        let glsl = include_str!("../shaders/common.glsl");
-        let start = glsl
-            .find("struct ClipNode {")
-            .expect("common.glsl must declare `struct ClipNode`");
-        let body = glsl
+        let slang = include_str!("../shaders/common.slang");
+        let start = slang
+            .find("public struct ClipNode {")
+            .expect("common.slang must declare `public struct ClipNode`");
+        let body = slang
             .get(start..)
             .expect("`struct ClipNode` offset must be a UTF-8 boundary");
         let (_, body) = body.split_once('{').expect("`struct ClipNode` must open");
@@ -2166,6 +2166,7 @@ mod tests {
             .lines()
             .filter_map(|line| {
                 let line = line.split("//").next().unwrap_or("").trim();
+                let line = line.strip_prefix("public ").unwrap_or(line).trim();
                 let mut parts = line.split_whitespace();
                 let ty = parts.next()?;
                 // 忽略成员名称，仅类型决定内存布局。
@@ -2175,18 +2176,20 @@ mod tests {
             .collect();
         assert_eq!(
             members,
-            vec!["vec4", "vec4", "vec4", "uvec2", "uvec2", "vec2", "uvec2"],
+            vec![
+                "float4", "float4", "float4", "uint2", "uint2", "float2", "uint2"
+            ],
             "the shader's ClipNode member order changed; mirror it in `GpuClipNode`"
         );
 
-        // std430 规则：`vec4` 为 16 字节对齐，`vec2`/`uvec2` 为 8 字节对齐。
+        // std430 规则：`float4` 为 16 字节对齐，`float2`/`uint2` 为 8 字节对齐。
         let mut offset = 0usize;
         let mut offsets = Vec::new();
         for ty in &members {
             let (align, size) = match *ty {
-                "vec4" => (16usize, 16usize),
-                "vec2" | "uvec2" => (8, 8),
-                other => panic!("unhandled GLSL type `{other}` in ClipNode"),
+                "float4" => (16usize, 16usize),
+                "float2" | "uint2" => (8, 8),
+                other => panic!("unhandled Slang type `{other}` in ClipNode"),
             };
             offset = (offset + align - 1) & !(align - 1);
             offsets.push(offset);
@@ -3046,11 +3049,13 @@ mod tests {
     }
 
     #[test]
-    fn common_glsl_gradient_color_uses_premultiplied_alpha_interpolation() {
-        let src = include_str!("../shaders/common.glsl");
+    fn common_slang_gradient_color_uses_premultiplied_alpha_interpolation() {
+        let src = include_str!("../shaders/common.slang");
         let (_, body) = src
-            .split_once("vec4 gradient_color_for(Payload pl, float t, bool use_opaque)")
-            .expect("gradient_color_for must exist in common.glsl");
+            .split_once(
+                "public float4 gradient_color_for(PC pc, Payload pl, float t, bool use_opaque)",
+            )
+            .expect("gradient_color_for must exist in common.slang");
         let (fn_src, _) = body
             .split_once("\n}\n")
             .expect("gradient_color_for closing brace");
@@ -3059,8 +3064,8 @@ mod tests {
         assert!(fn_src.contains("c1.rgb * c1.a"));
         assert!(fn_src.contains("pm.rgb / pm.a"));
         assert!(
-            !fn_src.contains("return mix(c0, c1,"),
-            "gradient_color must not use straight RGBA mix"
+            !fn_src.contains("return lerp(c0, c1,") && !fn_src.contains("return mix(c0, c1,"),
+            "gradient_color must not use straight RGBA lerp/mix"
         );
     }
 }

@@ -1266,7 +1266,11 @@ mod tests {
                 "{name} must import shared uber_common module"
             );
         }
-        let common = include_str!("../shaders/common.glsl");
-        assert!(common.contains("#define COMPARE_FLAG_SCREEN_SPACE_WIPE    (1u << 7)"));
+        let common = include_str!("../shaders/common.slang");
+        assert!(
+            common.contains(
+                "public static const uint COMPARE_FLAG_SCREEN_SPACE_WIPE     = (1u << 7);"
+            )
+        );
     }
 }

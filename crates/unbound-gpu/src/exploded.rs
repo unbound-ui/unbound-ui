@@ -26,7 +26,7 @@ pub const EXPLODED_FLAG_BACK_FACE_VIEW: u32 = 1 << 1;
 /// 紧凑层级侧表高 16 位 `node_flags`：隐藏单个图元。
 pub const EXPLODED_NODE_FLAG_HIDDEN: u32 = 1 << 0;
 
-/// 128B 爆炸视图 3D 透视参数块（与 `shaders/common.glsl` 中 `ExplodedViewParams` 按字节严格镜像）。
+/// 128B 爆炸视图 3D 透视参数块（与 `shaders/common.slang` 中 `ExplodedViewParams` 按字节严格镜像）。
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct GpuExplodedViewParams {

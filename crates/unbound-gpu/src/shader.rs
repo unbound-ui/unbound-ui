@@ -1,6 +1,6 @@
 //! 编译后的 SPIR-V 模块，在构建期嵌入二进制。
 //!
-//! `build.rs` 会调用 `glslc`（以及可用的 `spirv-val`），确保异常着色器在构建期
+//! `build.rs` 会调用 `slangc`（以及可用的 `spirv-val`），确保异常着色器在构建期
 //! 即报错而非拖到驱动阶段。字节流直接嵌入而非从磁盘加载，使部署保持单文件形态。
 
 use std::io::Cursor;
@@ -38,8 +38,8 @@ macro_rules! embedded {
             ShaderModule {
                 name: $name,
                 // 注意：`include_bytes!` 指向 `OUT_DIR`，Cargo 不会把构建脚本产物纳入
-                // 增量编译指纹。改了 `shaders/*.frag` 之后若界面毫无变化，请顺手
-                // `touch` 本文件强制重建；未装 glslc 的机器还会回退到 `shaders/spv/`
+                // 增量编译指纹。改了 `shaders/*.slang` 之后若界面毫无变化，请顺手
+                // `touch` 本文件强制重建；未装 slangc 的机器还会回退到 `shaders/spv/`
                 // 下签入的二进制，因此改着色器时必须同步刷新那份预编译产物。
                 spirv: include_bytes!(concat!(env!("OUT_DIR"), "/spv/", $file, ".spv")),
             }

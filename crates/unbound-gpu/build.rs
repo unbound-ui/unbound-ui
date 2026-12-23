@@ -1,11 +1,9 @@
-//! 在构建时将 Slang 与 GLSL 源码双轨编译为 SPIR-V。
+//! 在构建时将 Slang 着色器源码编译为 SPIR-V。
 //!
-//! 按源文件后缀自动分流：
-//! - 存在 `shaders/<name>.slang` 时走 `slangc`（`-target spirv -profile spirv_1_6 -matrix-layout-column-major -O3 -I shaders`）；
-//! - 尚未迁移的 `.vert`/`.frag`/`.comp` 继续走 `glslc`（`--target-env=vulkan1.3 -O -I shaders`）。
-//!
-//! 两种产物均输出至 `$OUT_DIR/spv/<逻辑名>.spv` 并统一通过 `spirv-val --target-env vulkan1.3` 校验。
-//! 若对应编译器缺失（如未安装 SDK 的 CI 环境），则按轨道回退使用 `shaders/spv/` 中已签入的
+//! 全部着色器源码均位于 `shaders/<逻辑名>.slang`，通过 `slangc`
+//! （`-target spirv -profile spirv_1_6 -matrix-layout-column-major -O3 -I shaders -stage <stage> -entry main`）
+//! 编译输出至 `$OUT_DIR/spv/<逻辑名>.spv`，并统一通过 `spirv-val --target-env vulkan1.3` 校验。
+//! 若 `slangc` 缺失（如未安装 SDK 的 CI 环境），则回退使用 `shaders/spv/` 中已签入的
 //! SPIR-V 二进制文件，确保干净检出仍可正常构建。仅当两者均不可用时才显式报错失败——
 //! 静默打包缺少着色器的渲染器比构建失败更危险。
 
@@ -50,13 +48,6 @@ const DIAGNOSTIC_SHADERS: &[&str] = &[
     "diag_opaque_core.frag",
 ];
 
-/// 单个着色器源文件的编译轨道类型。
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum ShaderTrack {
-    Slang,
-    Glsl,
-}
-
 fn exe(name: &str) -> String {
     if cfg!(windows) {
         format!("{name}.exe")
@@ -97,16 +88,6 @@ fn find_tool(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// 根据磁盘上是否存在 `<name>.slang` 判定该逻辑着色器所属轨道及源路径。
-fn resolve_shader_source(logical_name: &str) -> (ShaderTrack, PathBuf) {
-    let slang_src = Path::new("shaders").join(format!("{logical_name}.slang"));
-    if slang_src.is_file() {
-        (ShaderTrack::Slang, slang_src)
-    } else {
-        (ShaderTrack::Glsl, Path::new("shaders").join(logical_name))
-    }
-}
-
 /// 将逻辑着色器后缀映射为 `slangc -stage` 参数。
 fn slang_stage_for(logical_name: &str) -> &'static str {
     if logical_name.ends_with(".vert") {
@@ -118,24 +99,13 @@ fn slang_stage_for(logical_name: &str) -> &'static str {
     }
 }
 
-/// 将逻辑着色器后缀映射为 `glslc -fshader-stage=` 参数。
-fn glsl_stage_for(logical_name: &str) -> &'static str {
-    if logical_name.ends_with(".vert") {
-        "vert"
-    } else if logical_name.ends_with(".frag") {
-        "frag"
-    } else {
-        "comp"
-    }
-}
-
-/// 复制签入的预编译 SPIR-V 作为缺失编译器时的回退产物。
-fn copy_prebuilt_spv(logical_name: &str, dst: &Path, missing_tool: &str) {
+/// 复制签入的预编译 SPIR-V 作为缺失 `slangc` 时的回退产物。
+fn copy_prebuilt_spv(logical_name: &str, dst: &Path) {
     let src = Path::new("shaders/spv").join(format!("{logical_name}.spv"));
     if !src.is_file() {
         panic!(
-            "{missing_tool} not found and no prebuilt SPIR-V at {}.\n\
-             Install {missing_tool} (or put it on PATH), or commit the prebuilt blobs.",
+            "slangc not found and no prebuilt SPIR-V at {}.\n\
+             Install slangc (or put it on PATH), or commit the prebuilt blobs.",
             src.display()
         );
     }
@@ -175,37 +145,11 @@ fn compile_slang(slangc: &Path, logical_name: &str, src: &Path, dst: &Path) {
     }
 }
 
-fn compile_glsl(glslc: &Path, logical_name: &str, src: &Path, dst: &Path) {
-    let stage = glsl_stage_for(logical_name);
-    let output = Command::new(glslc)
-        .arg("--target-env=vulkan1.3")
-        .arg("-O")
-        .arg("-I")
-        .arg("shaders")
-        .arg(format!("-fshader-stage={stage}"))
-        .arg(src)
-        .arg("-o")
-        .arg(dst)
-        .output()
-        .unwrap_or_else(|e| panic!("failed to run {}: {e}", glslc.display()));
-    if !output.status.success() {
-        panic!(
-            "glsl shader compilation failed for {}:\n{}\n{}",
-            src.display(),
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    if !dst.is_file() {
-        panic!("glslc reported success but {} is missing", dst.display());
-    }
-}
-
 fn main() {
     // 仅注册文件级 rerun-if-changed，避免目录级指令在 Cargo content 指纹模式下回退检查目录 mtime。
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=shaders/common.glsl");
     println!("cargo:rerun-if-changed=shaders/common.slang");
+    println!("cargo:rerun-if-changed=shaders/uber_common.slang");
 
     let all_shaders: Vec<&str> = SHADERS
         .iter()
@@ -213,13 +157,13 @@ fn main() {
         .copied()
         .collect();
 
-    let resolved: Vec<(&str, ShaderTrack, PathBuf)> = all_shaders
+    let resolved: Vec<(&str, PathBuf)> = all_shaders
         .iter()
         .map(|&s| {
-            let (track, src) = resolve_shader_source(s);
+            let src = Path::new("shaders").join(format!("{s}.slang"));
             println!("cargo:rerun-if-changed={}", src.display());
             println!("cargo:rerun-if-changed=shaders/spv/{s}.spv");
-            (s, track, src)
+            (s, src)
         })
         .collect();
 
@@ -231,29 +175,15 @@ fn main() {
     std::fs::create_dir_all(&spv_dir).expect("create spv dir");
 
     let slangc = find_tool("slangc");
-    let glslc = find_tool("glslc");
     let mut used_prebuilt_slang = false;
-    let mut used_prebuilt_glsl = false;
 
-    for &(logical_name, track, ref src) in &resolved {
+    for &(logical_name, ref src) in &resolved {
         let dst = spv_dir.join(format!("{logical_name}.spv"));
-        match track {
-            ShaderTrack::Slang => {
-                if let Some(ref tool) = slangc {
-                    compile_slang(tool, logical_name, src, &dst);
-                } else {
-                    copy_prebuilt_spv(logical_name, &dst, "slangc");
-                    used_prebuilt_slang = true;
-                }
-            }
-            ShaderTrack::Glsl => {
-                if let Some(ref tool) = glslc {
-                    compile_glsl(tool, logical_name, src, &dst);
-                } else {
-                    copy_prebuilt_spv(logical_name, &dst, "glslc");
-                    used_prebuilt_glsl = true;
-                }
-            }
+        if let Some(ref tool) = slangc {
+            compile_slang(tool, logical_name, src, &dst);
+        } else {
+            copy_prebuilt_spv(logical_name, &dst);
+            used_prebuilt_slang = true;
         }
     }
 
@@ -262,16 +192,11 @@ fn main() {
             "cargo:warning=slangc not found; using prebuilt SPIR-V from shaders/spv for .slang shaders"
         );
     }
-    if used_prebuilt_glsl {
-        println!(
-            "cargo:warning=glslc not found; using prebuilt SPIR-V from shaders/spv for GLSL shaders"
-        );
-    }
 
     // 若校验器可用则统一验证所有产出模块：在构建期捕获格式异常但可链接的模块，
     // 比留到驱动层再排查代价低得多。
     if let Some(validator) = find_tool("spirv-val") {
-        for &(logical_name, _, _) in &resolved {
+        for &(logical_name, _) in &resolved {
             let dst = spv_dir.join(format!("{logical_name}.spv"));
             let output = Command::new(&validator)
                 .arg("--target-env")

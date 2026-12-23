@@ -156,7 +156,7 @@ _parity-build:
 _parity-exe *ARGS:
     @& "{{justfile_directory()}}/tools/winui-reference/bin/x64/Release/net8.0-windows10.0.19041.0/win-x64/WinUiReference.exe" {{ARGS}}
 
-# 编译 Vulkan 着色器（glslc 逐个编译并校验，同样纳入排队）
+# 编译 Vulkan 着色器（slangc 逐个编译并校验，同样纳入排队）
 [windows]
 compile-shaders:
     @bque run -- bash scripts/compile-shaders.sh

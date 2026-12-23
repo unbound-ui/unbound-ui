@@ -1175,21 +1175,23 @@ fn dual_theme_lut_converges_mica_and_opaque_surface_paths_across_formats_and_the
 
 #[test]
 fn dual_theme_lut_shader_mirroring_covers_uber_exploded_and_opaque_core() {
-    let common = include_str!("../../shaders/common.glsl");
+    let common = include_str!("../../shaders/common.slang");
     let uber_common = include_str!("../../shaders/uber_common.slang");
     let uber = include_str!("../../shaders/uber.frag.slang");
     let exploded = include_str!("../../shaders/exploded_uber.frag.slang");
     let opaque_core = include_str!("../../shaders/opaque_core.vert.slang");
 
-    assert!(common.contains("#define FLAG_OPAQUE_SURFACE (1u << 7)"));
-    assert!(common.contains("vec4 theme_color_for(uint token, bool use_opaque)"));
+    assert!(common.contains("public static const uint FLAG_OPAQUE_SURFACE     = (1u << 7);"));
+    assert!(common.contains("public float4 theme_color_for(PC pc, uint token, bool use_opaque)"));
     assert!(common.contains("pc.scratch_bda2"));
+    assert!(common.contains(
+        "public float4 resolve_color_for(PC pc, uint token_or_rgba, bool is_direct, bool use_opaque)"
+    ));
     assert!(
         common.contains(
-            "vec4 resolve_color_for(uint token_or_rgba, bool is_direct, bool use_opaque)"
+            "public float4 gradient_color_for(PC pc, Payload pl, float t, bool use_opaque)"
         )
     );
-    assert!(common.contains("vec4 gradient_color_for(Payload pl, float t, bool use_opaque)"));
 
     assert!(
         uber.contains("import uber_common;") && exploded.contains("import uber_common;"),
