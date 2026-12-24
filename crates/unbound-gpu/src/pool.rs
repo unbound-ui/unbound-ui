@@ -190,7 +190,13 @@ impl PersistentPool {
                 i
             }
             None => {
-                let i = u32::try_from(self.slots.len()).expect("slot table overflow");
+                let Ok(i) = u32::try_from(self.slots.len()) else {
+                    let _ = self.tlsf.deallocate(offset);
+                    return Err(AllocError::TooLarge {
+                        request: size,
+                        capacity: self.tlsf.capacity(),
+                    });
+                };
                 self.slots.push(Slot {
                     offset,
                     len: size,

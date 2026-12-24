@@ -18,6 +18,7 @@ pub mod mock;
 #[cfg(feature = "mock")]
 mod png_encode;
 pub mod types;
+pub(crate) mod validation;
 #[cfg(all(target_os = "windows", feature = "webview2"))]
 pub mod webview2;
 

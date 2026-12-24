@@ -2,6 +2,13 @@
 //!
 //! 本模块不依赖任何平台 API，可在全平台无头单元测试中直接验证分级与恢复逻辑。
 
+use std::fmt::Write as _;
+
+use crate::validation::{MAX_RECOVERY_SNAPSHOT_JSON_BYTES, validate_navigation_url};
+
+/// 页面恢复脚本允许注入的最大滚动像素与媒体时间戳上限，防止异常极大浮点输出冗长字面量。
+const MAX_RESTORE_NUMERIC_VALUE: f64 = 1.0e7;
+
 /// `DXGI_ERROR_DEVICE_REMOVED` HRESULT（`0x887A_0005`）。
 pub const DXGI_ERROR_DEVICE_REMOVED_HR: i32 = -2_005_270_523;
 /// `DXGI_ERROR_DEVICE_RESET` HRESULT（`0x887A_0007`）。
@@ -161,10 +168,13 @@ impl PageRecoverySnapshot {
     /// 解析 `ExecuteScript` 返回的 JSON 字符串字面量并还原为 [`PageRecoverySnapshot`]。
     #[must_use]
     pub fn parse_execute_script_result(raw_json_literal: &str) -> Option<Self> {
+        if raw_json_literal.len() > MAX_RECOVERY_SNAPSHOT_JSON_BYTES {
+            return None;
+        }
         let decoded = unescape_json_string_literal(raw_json_literal)?;
         let mut lines = decoded.split('\n');
         let url = lines.next()?.trim().to_owned();
-        if url.is_empty() {
+        if url.is_empty() || validate_navigation_url(&url).is_err() {
             return None;
         }
         let scroll_x = lines.next()?.trim().parse::<f64>().ok()?;
@@ -172,7 +182,7 @@ impl PageRecoverySnapshot {
         let raw_vt = lines.next()?.trim().parse::<f64>().ok()?;
         let raw_vp = lines.next()?.trim().parse::<i32>().ok()?;
         let video_time_sec = if raw_vt >= 0.0 && raw_vt.is_finite() {
-            Some(raw_vt)
+            Some(raw_vt.min(MAX_RESTORE_NUMERIC_VALUE))
         } else {
             None
         };
@@ -183,8 +193,16 @@ impl PageRecoverySnapshot {
         };
         Some(Self {
             url,
-            scroll_x: if scroll_x.is_finite() { scroll_x } else { 0.0 },
-            scroll_y: if scroll_y.is_finite() { scroll_y } else { 0.0 },
+            scroll_x: if scroll_x.is_finite() {
+                scroll_x.clamp(0.0, MAX_RESTORE_NUMERIC_VALUE)
+            } else {
+                0.0
+            },
+            scroll_y: if scroll_y.is_finite() {
+                scroll_y.clamp(0.0, MAX_RESTORE_NUMERIC_VALUE)
+            } else {
+                0.0
+            },
             video_time_sec,
             video_paused,
         })
@@ -194,20 +212,23 @@ impl PageRecoverySnapshot {
     #[must_use]
     pub fn build_restore_script(&self) -> String {
         let sx = if self.scroll_x.is_finite() {
-            self.scroll_x
+            self.scroll_x.clamp(0.0, MAX_RESTORE_NUMERIC_VALUE)
         } else {
             0.0
         };
         let sy = if self.scroll_y.is_finite() {
-            self.scroll_y
+            self.scroll_y.clamp(0.0, MAX_RESTORE_NUMERIC_VALUE)
         } else {
             0.0
         };
-        let mut script = format!("(() => {{ window.scrollTo({sx:.2}, {sy:.2});");
+        let mut script = String::with_capacity(192);
+        let _ = write!(script, "(() => {{ window.scrollTo({sx:.2}, {sy:.2});");
         if let Some(vt) = self.video_time_sec.filter(|t| t.is_finite() && *t >= 0.0) {
-            script.push_str(&format!(
-                " const v = document.querySelector('video'); if (v) {{ try {{ v.currentTime = {vt:.3}; }} catch (_) {{}}"
-            ));
+            let clamped_vt = vt.min(MAX_RESTORE_NUMERIC_VALUE);
+            let _ = write!(
+                script,
+                " const v = document.querySelector('video'); if (v) {{ try {{ v.currentTime = {clamped_vt:.3}; }} catch (_) {{}}"
+            );
             if self.video_paused == Some(false) {
                 script.push_str(" v.play().catch(() => {});");
             }
@@ -216,6 +237,16 @@ impl PageRecoverySnapshot {
         script.push_str(" })();");
         script
     }
+}
+
+/// 读取 4 位十六进制 `\uXXXX` 码元。
+fn parse_hex_u16(chars: &mut std::str::Chars<'_>) -> Option<u16> {
+    let mut value: u16 = 0;
+    for _ in 0..4 {
+        let digit = chars.next()?.to_digit(16)?;
+        value = (value << 4) | u16::try_from(digit).ok()?;
+    }
+    Some(value)
 }
 
 /// 零依赖解码 `ExecuteScript` 返回的 JSON 字符串字面量（如 `"https://...\n0\n777\n..."`）。
@@ -234,20 +265,33 @@ fn unescape_json_string_literal(raw: &str) -> Option<String> {
             '"' => out.push('"'),
             '\\' => out.push('\\'),
             '/' => out.push('/'),
+            'b' => out.push('\u{0008}'),
+            'f' => out.push('\u{000C}'),
             'n' => out.push('\n'),
             'r' => out.push('\r'),
             't' => out.push('\t'),
             'u' => {
-                let mut hex = String::with_capacity(4);
-                for _ in 0..4 {
-                    hex.push(chars.next()?);
-                }
-                let code = u32::from_str_radix(&hex, 16).ok()?;
-                if let Some(decoded) = char::from_u32(code) {
-                    out.push(decoded);
+                let code = parse_hex_u16(&mut chars)?;
+                if (0xD800..=0xDBFF).contains(&code) {
+                    // 高代理项后必须紧跟 `\uXXXX` 低代理项。
+                    if chars.next()? != '\\' || chars.next()? != 'u' {
+                        return None;
+                    }
+                    let low = parse_hex_u16(&mut chars)?;
+                    if !(0xDC00..=0xDFFF).contains(&low) {
+                        return None;
+                    }
+                    let combined =
+                        0x10000 + ((u32::from(code - 0xD800) << 10) | u32::from(low - 0xDC00));
+                    out.push(char::from_u32(combined)?);
+                } else if (0xDC00..=0xDFFF).contains(&code) {
+                    // 拒绝孤立低代理项。
+                    return None;
+                } else {
+                    out.push(char::from_u32(u32::from(code))?);
                 }
             }
-            other => out.push(other),
+            _ => return None,
         }
     }
     Some(out)

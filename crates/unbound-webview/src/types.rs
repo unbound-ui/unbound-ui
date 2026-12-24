@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::capture_policy::CaptureReadbackPolicy;
 use crate::error::WebViewError;
+use crate::validation::MAX_VIEWPORT_DIMENSION;
 
 /// 宿主产生事件、状态迁跃或新离屏帧时触发的零耦合唤醒回调。
 ///
@@ -179,11 +180,17 @@ impl WebViewViewport {
         }
     }
 
-    /// 校验物理像素视口尺寸与缩放因子是否合法。
+    /// 校验物理像素视口尺寸与缩放因子是否合法（含单边上限与 RGBA8 字节乘法防溢出检查）。
     #[must_use]
     pub fn is_valid(&self) -> bool {
         self.width > 0
             && self.height > 0
+            && self.width <= MAX_VIEWPORT_DIMENSION
+            && self.height <= MAX_VIEWPORT_DIMENSION
+            && (self.width as usize)
+                .checked_mul(self.height as usize)
+                .and_then(|pixels| pixels.checked_mul(4))
+                .is_some()
             && self.scale_factor.is_finite()
             && self.scale_factor > 0.0
     }
@@ -484,10 +491,16 @@ impl WebViewFrame {
             .saturating_mul(4)
     }
 
-    /// 校验帧尺寸与像素缓冲区长度是否一致且非空。
+    /// 校验帧尺寸与像素缓冲区长度是否一致且非空（使用防溢出乘法避免超大尺寸误判）。
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        self.width > 0 && self.height > 0 && self.pixels_rgba8.len() == self.expected_byte_len()
+        if self.width == 0 || self.height == 0 {
+            return false;
+        }
+        (self.width as usize)
+            .checked_mul(self.height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .is_some_and(|expected| self.pixels_rgba8.len() == expected)
     }
 }
 

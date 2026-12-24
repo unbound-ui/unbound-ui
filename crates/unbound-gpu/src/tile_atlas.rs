@@ -134,11 +134,11 @@ impl TileAtlasPagePreset {
         d * d
     }
 
-    /// 给定物理单格边长，返回对应的整页像素边长。
+    /// 给定物理单格边长，返回对应的整页像素边长（防溢出饱和乘法）。
     #[inline]
     #[must_use]
     pub const fn page_size_for_cell(self, cell_px: u32) -> u32 {
-        self.grid_dim() * cell_px
+        self.grid_dim().saturating_mul(cell_px)
     }
 
     /// 构造与当前预设对应的 [`TileAtlasLayout`]。
@@ -1570,7 +1570,8 @@ impl TileAtlasBlitPipeline {
         let (pool, cap) = self.frame_pools[idx];
         if required_sets > cap {
             let new_cap = required_sets
-                .next_power_of_two()
+                .checked_next_power_of_two()
+                .unwrap_or(required_sets)
                 .max(DEFAULT_BLIT_DESCRIPTOR_POOL_CAPACITY);
             let new_pool = Self::create_descriptor_pool(gpu, new_cap)?;
             let old_pool = core::mem::replace(&mut self.frame_pools[idx], (new_pool, new_cap)).0;
@@ -3400,6 +3401,18 @@ mod tests {
         assert_eq!(
             compute_tile_blit_flags(true, false, vk::Format::R8G8B8A8_SRGB, true),
             TILE_BLIT_FLAG_IS_DEPTH
+        );
+    }
+
+    #[test]
+    fn page_size_for_cell_saturates_instead_of_overflowing() {
+        assert_eq!(
+            TileAtlasPagePreset::Thumbnail128.page_size_for_cell(u32::MAX),
+            u32::MAX
+        );
+        assert_eq!(
+            TileAtlasPagePreset::Standard2080.page_size_for_cell(520),
+            2080
         );
     }
 }

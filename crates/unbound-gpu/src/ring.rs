@@ -125,14 +125,25 @@ impl TransientRing {
 
     /// 按 `align` 对齐分配 `size` 字节，返回环内偏移量。
     ///
-    /// 当当前帧槽位耗尽时返回 `None`。调用方可以扩容后重试，但绝不能假定发生回绕。
+    /// 当 `align` 不是 2 的幂（含 `0`）、对齐/长度加法溢出或当前帧槽位耗尽时返回 `None`。
+    /// 调用方可以扩容后重试，但绝不能假定发生回绕。
     pub fn allocate(&mut self, size: u32, align: u32) -> Option<u32> {
-        debug_assert!(align.is_power_of_two());
+        if !align.is_power_of_two() {
+            self.overflows = self.overflows.saturating_add(1);
+            return None;
+        }
         let r = &mut self.regions[self.active];
-        let aligned = (r.cursor + align - 1) & !(align - 1);
-        let end = aligned.checked_add(size)?;
-        if end > r.start + r.len {
-            self.overflows += 1;
+        let mask = align - 1;
+        let Some(aligned) = r.cursor.checked_add(mask).map(|v| v & !mask) else {
+            self.overflows = self.overflows.saturating_add(1);
+            return None;
+        };
+        let Some(end) = aligned.checked_add(size) else {
+            self.overflows = self.overflows.saturating_add(1);
+            return None;
+        };
+        if end > r.start.saturating_add(r.len) {
+            self.overflows = self.overflows.saturating_add(1);
             return None;
         }
         r.cursor = end;
@@ -140,16 +151,20 @@ impl TransientRing {
         if used > self.high_water {
             self.high_water = used;
         }
-        self.total_allocated += u64::from(size);
+        self.total_allocated = self.total_allocated.saturating_add(u64::from(size));
         Some(aligned)
     }
 
     /// 分配类型化切片并将 `data` 拷贝到环的暂存视图中。
     ///
-    /// 返回 `(offset, byte_len)`。
+    /// 返回 `(offset, byte_len)`；若切片字节数超过 `u32::MAX` 或槽位不足则返回 `None`。
     pub fn allocate_bytes(&mut self, data: &[u8], align: u32) -> Option<(u32, u32)> {
-        let off = self.allocate(data.len() as u32, align)?;
-        Some((off, data.len() as u32))
+        let Ok(len) = u32::try_from(data.len()) else {
+            self.overflows = self.overflows.saturating_add(1);
+            return None;
+        };
+        let off = self.allocate(len, align)?;
+        Some((off, len))
     }
 
     /// 当前活跃槽位记录的 epoch。
@@ -261,5 +276,18 @@ mod tests {
         assert_eq!(ring.epoch_of(0), Some(7));
         assert_eq!(ring.epoch_of(1), Some(8));
         assert_eq!(ring.epoch_of(9), None);
+    }
+
+    #[test]
+    fn invalid_alignment_and_overflow_return_none_without_corrupting_ring() {
+        let mut ring = TransientRing::new(1024, 2);
+        ring.begin_frame(1);
+        assert_eq!(ring.allocate(16, 0), None);
+        assert_eq!(ring.allocate(16, 3), None);
+        assert_eq!(ring.allocate(u32::MAX, 16), None);
+        assert_eq!(ring.frame_used(), 0);
+        assert_eq!(ring.overflows(), 3);
+        // 拒绝非法请求后，正常分配仍可工作。
+        assert_eq!(ring.allocate(64, 16), Some(0));
     }
 }

@@ -968,4 +968,232 @@ mod capture_policy_tests {
         assert_eq!(no_video.video_paused, None);
         assert!(!no_video.build_restore_script().contains("currentTime"));
     }
+
+    #[test]
+    fn page_recovery_snapshot_rejects_disallowed_schemes_oversized_payload_and_bad_escapes() {
+        // 阻断恶意页面返回的 javascript: / file:// 协议。
+        let js_scheme = r#""javascript:alert(1)\n0\n0\n-1\n-1""#;
+        assert_eq!(
+            PageRecoverySnapshot::parse_execute_script_result(js_scheme),
+            None
+        );
+        let file_scheme = r#""file:///etc/passwd\n0\n0\n-1\n-1""#;
+        assert_eq!(
+            PageRecoverySnapshot::parse_execute_script_result(file_scheme),
+            None
+        );
+
+        // 拒绝超大恢复载荷以防 OOM。
+        let huge = format!(
+            "\"https://example.com/{}\\n0\\n0\\n-1\\n-1\"",
+            "a".repeat(70_000)
+        );
+        assert_eq!(
+            PageRecoverySnapshot::parse_execute_script_result(&huge),
+            None
+        );
+
+        // 支持合法 UTF-16 代理对，拒绝孤立代理项与非法转义。
+        let surrogate_ok = r#""https://example.com/?q=\uD83D\uDE00\n10\n20\n-1\n-1""#;
+        let parsed = PageRecoverySnapshot::parse_execute_script_result(surrogate_ok)
+            .expect("valid surrogate pair should decode");
+        assert!(parsed.url.contains('\u{1F600}'));
+
+        let lone_surrogate = r#""https://example.com/?q=\uD83D\n10\n20\n-1\n-1""#;
+        assert_eq!(
+            PageRecoverySnapshot::parse_execute_script_result(lone_surrogate),
+            None
+        );
+        let bad_escape = r#""https://example.com/?q=\x41\n10\n20\n-1\n-1""#;
+        assert_eq!(
+            PageRecoverySnapshot::parse_execute_script_result(bad_escape),
+            None
+        );
+
+        // 恢复脚本应对极端有限浮点做范围钳制，避免生成冗长数字字面量。
+        let extreme = PageRecoverySnapshot {
+            url: String::from("https://example.com/"),
+            scroll_x: 1e300,
+            scroll_y: -50.0,
+            video_time_sec: Some(1e300),
+            video_paused: Some(true),
+        };
+        let js = extreme.build_restore_script();
+        assert!(js.contains("window.scrollTo(10000000.00, 0.00)"));
+        assert!(js.contains("v.currentTime = 10000000.000"));
+    }
+}
+
+#[cfg(feature = "mock")]
+mod security_boundary_tests {
+    use std::path::Path;
+
+    use unbound_webview::{
+        MockWebViewHost, WebViewCreateOptions, WebViewError, WebViewFrame, WebViewHost,
+        WebViewHostResourceAccessKind, WebViewModifiers, WebViewMouseEvent, WebViewViewport,
+    };
+
+    #[test]
+    fn navigation_enforces_case_insensitive_scheme_whitelist_control_chars_and_length() {
+        let mut host = MockWebViewHost::new(WebViewCreateOptions::default())
+            .expect("mock host creation should succeed");
+
+        // ASCII 大小写不敏感白名单协议应放行。
+        host.navigate("HTTPS://example.com/path")
+            .expect("uppercase https scheme should be accepted");
+        host.navigate("About:blank")
+            .expect("mixed-case about scheme should be accepted");
+        host.navigate("data:text/html,<h1>ok</h1>")
+            .expect("data scheme should be accepted");
+
+        // 危险协议、控制字符与超长 URL 必须拒绝。
+        for bad in [
+            "javascript:alert(1)",
+            "JAVASCRIPT:alert(1)",
+            "file:///C:/Windows/System32/cmd.exe",
+            "vbscript:msgbox(1)",
+            "blob:https://example.com/1234",
+            "https://example.com/\0evil",
+            "https://example.com/\r\nInjected: 1",
+        ] {
+            assert!(
+                matches!(host.navigate(bad), Err(WebViewError::InvalidUrl { .. })),
+                "expected InvalidUrl for {bad:?}"
+            );
+        }
+
+        let oversized_url = format!("https://example.com/{}", "a".repeat(70_000));
+        assert!(matches!(
+            host.navigate(&oversized_url),
+            Err(WebViewError::InvalidUrl { .. })
+        ));
+    }
+
+    #[test]
+    fn html_payload_rejects_nul_bytes_and_oversized_documents() {
+        let mut host = MockWebViewHost::new(WebViewCreateOptions::default())
+            .expect("mock host creation should succeed");
+
+        assert!(matches!(
+            host.navigate_to_html("<p>hello\0world</p>"),
+            Err(WebViewError::BackendFailure { .. })
+        ));
+
+        let oversized_html = "x".repeat(2 * 1024 * 1024 + 1);
+        assert!(matches!(
+            host.navigate_to_html(&oversized_html),
+            Err(WebViewError::BackendFailure { .. })
+        ));
+    }
+
+    #[test]
+    fn virtual_host_rejects_malformed_hosts_and_parent_dir_traversal() {
+        let mut host = MockWebViewHost::new(WebViewCreateOptions::default())
+            .expect("mock host creation should succeed");
+
+        for bad_host in [
+            "",
+            "https://app.local",
+            "app.local:8080",
+            "app.local/path",
+            "user@app.local",
+            "app.local?a=1",
+            "app.local#frag",
+            ".app.local",
+            "app.local.",
+            "app..local",
+            "-app.local",
+            "app-.local",
+            "bad\0host.local",
+        ] {
+            assert!(
+                matches!(
+                    host.set_virtual_host_mapping(
+                        bad_host,
+                        Path::new("/tmp/assets"),
+                        WebViewHostResourceAccessKind::Allow,
+                    ),
+                    Err(WebViewError::InvalidVirtualHost { .. })
+                ),
+                "expected InvalidVirtualHost for host {bad_host:?}"
+            );
+        }
+
+        // 拒绝包含 `..` 路径穿越段或空路径的映射目录。
+        assert!(matches!(
+            host.set_virtual_host_mapping(
+                "app.local",
+                Path::new("/tmp/assets/../../etc"),
+                WebViewHostResourceAccessKind::Allow,
+            ),
+            Err(WebViewError::InvalidVirtualHost { .. })
+        ));
+        assert!(matches!(
+            host.set_virtual_host_mapping(
+                "app.local",
+                Path::new(""),
+                WebViewHostResourceAccessKind::Allow,
+            ),
+            Err(WebViewError::InvalidVirtualHost { .. })
+        ));
+    }
+
+    #[test]
+    fn mouse_input_rejects_non_finite_coordinates_and_deltas() {
+        let mut host = MockWebViewHost::new(WebViewCreateOptions::default())
+            .expect("mock host creation should succeed");
+
+        assert!(matches!(
+            host.send_mouse_input(WebViewMouseEvent::Move {
+                x: f32::NAN,
+                y: 10.0,
+                modifiers: WebViewModifiers::default(),
+            }),
+            Err(WebViewError::InputRejected { .. })
+        ));
+        assert!(matches!(
+            host.send_mouse_input(WebViewMouseEvent::Wheel {
+                delta_x: 0.0,
+                delta_y: f32::INFINITY,
+                x: 10.0,
+                y: 10.0,
+                modifiers: WebViewModifiers::default(),
+            }),
+            Err(WebViewError::InputRejected { .. })
+        ));
+    }
+
+    #[test]
+    fn viewport_and_frame_reject_oversized_dimensions_and_overflow() {
+        assert!(!WebViewViewport::new(32_768, 32_768, 1.0).is_valid());
+        assert!(!WebViewViewport::new(u32::MAX, u32::MAX, 1.0).is_valid());
+        assert!(WebViewViewport::new(16_384, 16_384, 1.0).is_valid());
+
+        let overflow_frame = WebViewFrame {
+            width: u32::MAX,
+            height: u32::MAX,
+            generation: 1,
+            pixels_rgba8: Vec::new(),
+        };
+        assert!(!overflow_frame.is_valid());
+    }
+
+    #[test]
+    fn creating_command_queue_stays_bounded_and_preserves_virtual_host_mappings() {
+        let mut host = MockWebViewHost::new_creating(WebViewCreateOptions::default())
+            .expect("creating mock host should succeed");
+        host.set_virtual_host_mapping(
+            "app.local",
+            Path::new("/tmp/assets"),
+            WebViewHostResourceAccessKind::Allow,
+        )
+        .expect("virtual host mapping should enqueue");
+        for i in 0..100 {
+            host.navigate(&format!("https://example.com/{i}"))
+                .expect("navigate should enqueue");
+        }
+        assert!(host.pending_command_count() <= 64);
+        host.complete_creation();
+        assert!(host.virtual_host_mappings().contains_key("app.local"));
+    }
 }
