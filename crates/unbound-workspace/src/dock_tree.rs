@@ -444,8 +444,8 @@ fn sanitize_weights(
     if needs_normalize || (sum - 1.0).abs() > WEIGHT_SUM_EPSILON {
         *normalized_splits += 1;
         let mut normalized: Vec<f64> = adjusted.into_iter().map(|w| w / sum).collect();
-        if let Some(last) = normalized.last_mut() {
-            let prefix_sum: f64 = normalized[..normalized.len().saturating_sub(1)].iter().sum();
+        if let Some((last, prefix)) = normalized.split_last_mut() {
+            let prefix_sum: f64 = prefix.iter().sum();
             let remainder = 1.0 - prefix_sum;
             if remainder.is_finite() && remainder > 0.0 {
                 *last = remainder;
