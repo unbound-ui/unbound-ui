@@ -309,29 +309,51 @@ pub struct PerfOverviewSummary {
 
 /// 基于 [`PerfCenterSnapshot`] 计算 4 KPI 概览摘要（绝不将不可用指标伪造为 `0`）。
 #[must_use]
+pub(crate) fn sanitize_budget_ms(budget_ms: f32) -> f32 {
+    if budget_ms.is_finite() {
+        budget_ms.max(0.1)
+    } else {
+        16.67
+    }
+}
+
+#[must_use]
+fn sanitize_non_negative_f32(value: f32) -> f32 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
 pub fn compute_overview_summary(snapshot: &PerfCenterSnapshot<'_>) -> PerfOverviewSummary {
     let perf = snapshot.performance;
-    let active_samples: Vec<_> = perf
-        .history
-        .iter()
-        .filter(|sample| !sample.is_idle_wake)
-        .collect();
-    let budget = perf.budget_ms.max(0.1);
-    let dropped_in_history = active_samples
-        .iter()
-        .filter(|sample| sample.work_ms > budget)
-        .count();
-    let compliance_percent = if active_samples.is_empty() {
+    let budget = sanitize_budget_ms(perf.budget_ms);
+    let safe_fps = sanitize_non_negative_f32(perf.fps);
+    let safe_frame_ms = sanitize_non_negative_f32(perf.frame_ms);
+
+    let mut active_count = 0usize;
+    let mut dropped_in_history = 0usize;
+    for sample in &perf.history {
+        if !sample.is_idle_wake {
+            active_count += 1;
+            if sample.work_ms.is_finite() && sample.work_ms > budget {
+                dropped_in_history += 1;
+            }
+        }
+    }
+
+    let compliance_percent = if active_count == 0 {
         None
     } else {
-        let on_time = active_samples.len().saturating_sub(dropped_in_history);
-        Some((on_time as f32 / active_samples.len() as f32) * 100.0)
+        let on_time = active_count.saturating_sub(dropped_in_history);
+        Some((on_time as f32 / active_count as f32) * 100.0)
     };
-    let is_empty = perf.is_idle && active_samples.is_empty() && perf.frame_ms <= 0.0;
-    let is_over_budget = !is_empty && (perf.frame_ms > budget || dropped_in_history > 0);
+    let is_empty = perf.is_idle && active_count == 0 && safe_frame_ms <= 0.0;
+    let is_over_budget = !is_empty && (safe_frame_ms > budget || dropped_in_history > 0);
     let severity = if is_empty {
         PerfSeverity::Idle
-    } else if perf.frame_ms > budget * 1.5 || snapshot.incidents.len() >= 5 {
+    } else if safe_frame_ms > budget * 1.5 || snapshot.incidents.len() >= 5 {
         PerfSeverity::Critical
     } else if is_over_budget || !snapshot.incidents.is_empty() {
         PerfSeverity::Caution
@@ -366,9 +388,13 @@ pub fn compute_overview_summary(snapshot: &PerfCenterSnapshot<'_>) -> PerfOvervi
         is_empty,
         is_over_budget,
         severity,
-        fps: perf.fps,
-        frame_ms: perf.frame_ms,
-        budget_ms: perf.budget_ms,
+        fps: safe_fps,
+        frame_ms: safe_frame_ms,
+        budget_ms: if perf.budget_ms.is_finite() && perf.budget_ms >= 0.0 {
+            perf.budget_ms
+        } else {
+            budget
+        },
         compliance_percent,
         dropped_in_history,
         incident_count: snapshot.incidents.len(),

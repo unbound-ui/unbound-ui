@@ -121,9 +121,19 @@ pub fn compute_virtual_window(
     let safe_scroll = sanitize_non_negative(scroll_offset_y);
     let safe_viewport = sanitize_non_negative(viewport_height);
 
-    let first_visible = (safe_scroll / row_height).floor() as usize;
+    let first_ratio = (safe_scroll / row_height).floor();
+    let first_visible = if first_ratio.is_finite() && first_ratio > 0.0 {
+        first_ratio as usize
+    } else {
+        0
+    };
     let visible_count = if safe_viewport > 0.0 {
-        (safe_viewport / row_height).ceil() as usize
+        let count_ratio = (safe_viewport / row_height).ceil();
+        if count_ratio.is_finite() && count_ratio > 0.0 {
+            count_ratio as usize
+        } else {
+            total_rows
+        }
     } else {
         0
     };
@@ -137,8 +147,9 @@ pub fn compute_virtual_window(
         .min(total_rows)
         .max(start_index);
 
-    let top_spacer_px = (start_index as f32) * row_height;
-    let bottom_spacer_px = (total_rows.saturating_sub(end_index) as f32) * row_height;
+    let top_spacer_px = sanitize_non_negative((start_index as f32) * row_height);
+    let bottom_spacer_px =
+        sanitize_non_negative((total_rows.saturating_sub(end_index) as f32) * row_height);
 
     VirtualWindow {
         start_index,
@@ -312,7 +323,7 @@ impl HistoryPanelViewState {
     /// 根据当前可用宽度解析悬浮面板响应式布局模式（宽屏双栏 / 窄屏手风琴单栏）。
     #[must_use]
     pub fn floating_layout_mode(&self, available_width: f32) -> FloatingPanelLayoutMode {
-        FloatingPanelFrameDesc::new("").resolve_layout_mode(available_width)
+        FloatingPanelFrameDesc::new("").resolve_layout_mode(sanitize_non_negative(available_width))
     }
 
     /// 同步数据集代际号；若代际发生变化则归零滚动位置并返回 `true`（应抑制 Ghost 动画）。
@@ -352,27 +363,43 @@ impl HistoryPanelViewState {
     /// 判断快照内全部可折叠分组是否均已展开（BG-HP-02/06）。
     #[must_use]
     pub fn are_all_groups_expanded(&self, snapshot: &HistoryTreeSnapshot) -> bool {
-        let groups = snapshot.collect_group_ids();
-        !groups.is_empty() && groups.iter().all(|id| self.expanded_ids.contains(id))
+        snapshot.group_expansion_summary(&self.expanded_ids).1
     }
 
     /// 判断当前是否没有任何分组处于展开状态（BG-HP-02/06）。
     #[must_use]
     pub fn are_all_groups_collapsed(&self, snapshot: &HistoryTreeSnapshot) -> bool {
-        let groups = snapshot.collect_group_ids();
-        groups.is_empty() || groups.iter().all(|id| !self.expanded_ids.contains(id))
+        snapshot.group_expansion_summary(&self.expanded_ids).2
     }
 
-    /// 按当前 `search_query` 过滤展平后的可见行（Unicode 大小写不敏感，BG-HP-07）。
+    /// 按当前 `search_query` 过滤展平后的可见行（Unicode 大小写不敏感，ASCII 零分配快路径，BG-HP-07）。
     #[must_use]
     pub fn filter_rows(
         &self,
         rows: Vec<super::model::HistoryFlatRow>,
     ) -> Vec<super::model::HistoryFlatRow> {
-        let needle = self.search_query.trim().to_lowercase();
-        if needle.is_empty() {
+        let trimmed = self.search_query.trim();
+        if trimmed.is_empty() {
             return rows;
         }
+        if trimmed.is_ascii() {
+            let needle = trimmed.as_bytes();
+            return rows
+                .into_iter()
+                .filter(|row| {
+                    contains_ascii_ignore_case(&row.label, needle)
+                        || row
+                            .detail
+                            .as_deref()
+                            .is_some_and(|d| contains_ascii_ignore_case(d, needle))
+                        || row
+                            .scope_tag
+                            .as_deref()
+                            .is_some_and(|t| contains_ascii_ignore_case(t, needle))
+                })
+                .collect();
+        }
+        let needle = trimmed.to_lowercase();
         rows.into_iter()
             .filter(|row| {
                 row.label.to_lowercase().contains(&needle)
@@ -405,14 +432,43 @@ impl HistoryPanelViewState {
     ) -> Option<HistoryNodeId> {
         let active_id = snapshot.active_id.as_ref()?;
         let row_idx = rows.iter().position(|r| &r.node_id == active_id)?;
+        self.apply_located_row(active_id, row_idx);
+        Some(active_id.clone())
+    }
+
+    /// 零展平定位当前激活节点（直接遍历可见树，避免分配全量 `HistoryFlatRow`）。
+    pub(crate) fn locate_current_in_snapshot(
+        &mut self,
+        snapshot: &HistoryTreeSnapshot,
+    ) -> Option<HistoryNodeId> {
+        let active_id = snapshot.active_id.as_ref()?;
+        let row_idx = snapshot.visible_index_of(active_id, &self.expanded_ids)?;
+        self.apply_located_row(active_id, row_idx);
+        Some(active_id.clone())
+    }
+
+    fn apply_located_row(&mut self, active_id: &HistoryNodeId, row_idx: usize) {
         let row_h =
             if self.virtual_config.row_height.is_finite() && self.virtual_config.row_height > 0.0 {
                 self.virtual_config.row_height
             } else {
                 DEFAULT_HISTORY_ROW_HEIGHT
             };
-        self.scroll_offset_y = (row_idx as f32) * row_h;
+        self.scroll_offset_y = sanitize_non_negative((row_idx as f32) * row_h);
         self.selected_node_id = Some(active_id.clone());
-        Some(active_id.clone())
     }
+}
+
+#[must_use]
+fn contains_ascii_ignore_case(haystack: &str, needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let bytes = haystack.as_bytes();
+    if bytes.len() < needle.len() {
+        return false;
+    }
+    bytes
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
 }

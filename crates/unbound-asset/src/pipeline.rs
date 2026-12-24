@@ -25,6 +25,9 @@ use crate::transfer::{AssetError, AssetId, AssetKind, DecodedAsset};
 /// 默认空闲回收超时。
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// 管线保留的最大历史解码失败记录条数，防止长期运行下失败日志无限增长引发 OOM。
+const MAX_FAILURE_HISTORY: usize = 1024;
+
 /// 管线配置参数。
 #[derive(Clone, Debug)]
 pub struct PipelineConfig {
@@ -220,17 +223,28 @@ impl AssetPipeline {
     ///
     /// # Errors
     /// 当仍有未完成任务但所有工作线程均已退出时返回 [`AssetError::WorkerGone`]。
+    fn record_failure(&mut self, id: AssetId, error: &str) {
+        if self.failures.len() >= MAX_FAILURE_HISTORY {
+            // 批量淘汰最旧一半，保证平摊 O(1) 且失败历史内存严格有界。
+            let drop_count = MAX_FAILURE_HISTORY / 2;
+            self.failures.drain(..drop_count);
+        }
+        self.failures.push((id, error.to_owned()));
+    }
+
     pub fn poll(&mut self) -> Result<Vec<Completed>, AssetError> {
         let mut out = Vec::new();
+        let mut returned_staged = false;
         loop {
             match self.done.try_recv() {
                 Ok(completed) => {
                     self.inflight = self.inflight.saturating_sub(1);
                     if completed.location.is_some() {
+                        returned_staged = true;
                         self.shared.staged_in_channel.fetch_sub(1, Ordering::AcqRel);
                     }
                     if let Some(error) = &completed.error {
-                        self.failures.push((completed.id, error.clone()));
+                        self.record_failure(completed.id, error);
                     }
                     out.push(completed);
                 }
@@ -243,7 +257,6 @@ impl AssetPipeline {
                 }
             }
         }
-        let returned_staged = out.iter().any(|completed| completed.location.is_some());
         if self.inflight == 0 && !returned_staged {
             let _ = self.reclaim_idle();
         } else if self.inflight > 0 && self.worker_count() == 0 && !self.job_rx.is_empty() {
@@ -259,7 +272,7 @@ impl AssetPipeline {
     /// # Errors
     /// 当工作线程退出时返回 [`AssetError::WorkerGone`]。
     pub fn drain(&mut self) -> Result<Vec<Completed>, AssetError> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(self.inflight);
         while self.inflight > 0 {
             match self.done.recv() {
                 Ok(completed) => {
@@ -268,7 +281,7 @@ impl AssetPipeline {
                         self.shared.staged_in_channel.fetch_sub(1, Ordering::AcqRel);
                     }
                     if let Some(error) = &completed.error {
-                        self.failures.push((completed.id, error.clone()));
+                        self.record_failure(completed.id, error);
                     }
                     out.push(completed);
                 }
@@ -310,7 +323,8 @@ impl AssetPipeline {
 
     /// 若当前无在飞任务、无未消费通道引用、无活跃工作线程且空闲超过阈值，则回收暂存环槽位内存。
     pub fn reclaim_idle(&self) -> usize {
-        if self.inflight > 0
+        if self.shared.ring.allocated_bytes() == 0
+            || self.inflight > 0
             || self.worker_count() > 0
             || self.shared.staged_in_channel.load(Ordering::Acquire) > 0
         {
@@ -655,5 +669,33 @@ mod tests {
         // poll() 取出引用后满足空闲条件，暂存槽位应已被回收或可立即回收。
         let _ = pipeline.reclaim_idle();
         assert_eq!(pipeline.staging().allocated_bytes(), 0);
+    }
+
+    #[test]
+    fn failure_history_is_bounded_to_prevent_unbounded_growth() {
+        struct AlwaysFailDecoder;
+        impl Decoder for AlwaysFailDecoder {
+            fn decode(&self, _kind: AssetKind, _bytes: &[u8]) -> Result<DecodedAsset, AssetError> {
+                Err(AssetError::Decode("bad asset".to_owned()))
+            }
+        }
+        let mut pipeline = AssetPipeline::with_decoder(
+            PipelineConfig {
+                workers: 2,
+                queue_capacity: 256,
+                stage_in_ring: false,
+                ..config()
+            },
+            Box::new(AlwaysFailDecoder),
+        );
+        for batch in 0..10u32 {
+            for offset in 0..150u32 {
+                let id = AssetId(batch * 150 + offset);
+                pipeline.request(id, AssetKind::Raw, Vec::new()).unwrap();
+            }
+            let _ = pipeline.drain().unwrap();
+        }
+        assert!(pipeline.failures().len() <= MAX_FAILURE_HISTORY);
+        assert!(!pipeline.failures().is_empty());
     }
 }

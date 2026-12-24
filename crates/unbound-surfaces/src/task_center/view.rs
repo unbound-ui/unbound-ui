@@ -149,11 +149,11 @@ pub fn render_task_center_view_keyed(
     locale: Locale,
 ) {
     let strings = SurfaceStrings::for_locale(locale);
-    let active_items = view_state.filtered_active_tasks(state);
-    let history_items = view_state.filtered_history_tasks(state);
-    let counts = view_state.counts(state);
+    let projection = view_state.collect_render_projection(state, &TASK_FILTER_ORDER);
+    let active_items = projection.active_items;
+    let history_items = projection.history_items;
     let has_active_filters = view_state.has_active_filters();
-    let has_terminal_active = view_state.has_terminal_active_tasks(state);
+    let has_terminal_active = projection.has_terminal_active;
     let show_active = view_state.shows_active_section();
     let show_history = view_state.shows_history_section(config.show_history_section);
 
@@ -239,8 +239,8 @@ pub fn render_task_center_view_keyed(
             // BG-TC-05：状态筛选栏（使用 active_selected 柔和底而非多枚 Primary，并附分类计数）。
             if config.show_filter_bar {
                 root.row_wrap(mix_key(key, 0x5443_0005), 6.0, |filters| {
-                    for filter in TASK_FILTER_ORDER {
-                        let count = view_state.filter_count(state, filter);
+                    for (filter_idx, filter) in TASK_FILTER_ORDER.into_iter().enumerate() {
+                        let count = projection.filter_counts[filter_idx];
                         let label = format!("{} ({count})", filter_label(filter, strings));
                         let is_selected = view_state.filter == filter;
                         let mut btn = ButtonDesc::new(Default::default(), label)
@@ -268,7 +268,7 @@ pub fn render_task_center_view_keyed(
                             &active_items,
                             has_terminal_active,
                             &TaskSectionRenderCtx {
-                                total_count: counts.active_total,
+                                total_count: projection.active_total,
                                 has_active_filters,
                                 config,
                                 strings,
@@ -291,7 +291,7 @@ pub fn render_task_center_view_keyed(
                             &history_items,
                             !state.history().is_empty(),
                             &TaskSectionRenderCtx {
-                                total_count: counts.history_total,
+                                total_count: projection.history_total,
                                 has_active_filters,
                                 config,
                                 strings,
@@ -488,7 +488,12 @@ fn render_task_row(
                 let mut progress_desc = ProgressDesc::new(Default::default());
                 match item.progress_mode {
                     TaskProgress::Determinate(fraction) => {
-                        progress_desc.value = Some(fraction.clamp(0.0, 1.0));
+                        let safe_fraction = if fraction.is_finite() {
+                            fraction.clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        progress_desc.value = Some(safe_fraction);
                     }
                     TaskProgress::Indeterminate => {
                         progress_desc.value = None;

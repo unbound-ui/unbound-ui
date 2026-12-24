@@ -1957,13 +1957,20 @@ pub struct CompressedAtlasUploadBatch {
     pub total_bytes: usize,
 }
 
+#[derive(Clone, Debug)]
+struct QueuedCompressedUpload {
+    upload: PendingCompressedUpload,
+    order_seq: u64,
+}
+
 /// 有界、可取消、支持按 `AssetId` 去重覆写的帧级压缩纹理待传队列。
 #[derive(Clone, Debug)]
 pub struct CompressedUploadQueue {
     capacity: usize,
     next_generation: u64,
-    order: VecDeque<AssetId>,
-    entries: HashMap<AssetId, PendingCompressedUpload>,
+    next_order_seq: u64,
+    order: VecDeque<(AssetId, u64)>,
+    entries: HashMap<AssetId, QueuedCompressedUpload>,
 }
 
 impl Default for CompressedUploadQueue {
@@ -1979,6 +1986,7 @@ impl CompressedUploadQueue {
         Self {
             capacity,
             next_generation: 0,
+            next_order_seq: 0,
             order: VecDeque::new(),
             entries: HashMap::new(),
         }
@@ -1994,9 +2002,9 @@ impl CompressedUploadQueue {
         payload: CompressedTexturePayload,
     ) -> Result<u64, AssetError> {
         if let Some(existing) = self.entries.get_mut(&id) {
-            self.next_generation += 1;
-            existing.payload = payload;
-            existing.generation = self.next_generation;
+            self.next_generation = self.next_generation.wrapping_add(1);
+            existing.upload.payload = payload;
+            existing.upload.generation = self.next_generation;
             return Ok(self.next_generation);
         }
 
@@ -2004,28 +2012,46 @@ impl CompressedUploadQueue {
             return Err(AssetError::QueueFull);
         }
 
-        self.next_generation += 1;
+        self.next_generation = self.next_generation.wrapping_add(1);
         let generation = self.next_generation;
-        self.order.push_back(id);
+        self.next_order_seq = self.next_order_seq.wrapping_add(1);
+        let order_seq = self.next_order_seq;
+        self.order.push_back((id, order_seq));
         self.entries.insert(
             id,
-            PendingCompressedUpload {
-                id,
-                payload,
-                generation,
+            QueuedCompressedUpload {
+                upload: PendingCompressedUpload {
+                    id,
+                    payload,
+                    generation,
+                },
+                order_seq,
             },
         );
         Ok(generation)
     }
 
     /// 立即取消指定 `AssetId` 的待传任务（例如条目离屏时跳过上传）。
+    ///
+    /// 采用 O(1) 延迟墓碑清理：仅移除哈希表条目，并在墓碑比例超阈值时按需压缩 `order` 队列，
+    /// 避免高频滚动取消时触发 O(N) 线性扫描。
     pub fn cancel(&mut self, id: AssetId) -> bool {
         if self.entries.remove(&id).is_some() {
-            self.order.retain(|&queued_id| queued_id != id);
+            if self.entries.is_empty() {
+                self.order.clear();
+            } else if self.order.len() > self.entries.len().saturating_mul(2).max(64) {
+                self.compact_order();
+            }
             true
         } else {
             false
         }
+    }
+
+    fn compact_order(&mut self) {
+        let entries = &self.entries;
+        self.order
+            .retain(|&(id, seq)| entries.get(&id).is_some_and(|e| e.order_seq == seq));
     }
 
     /// 检查指定 `AssetId` 是否正在等待上传。
@@ -2058,22 +2084,30 @@ impl CompressedUploadQueue {
     /// 本身大于 `budget.max_bytes` 且本批尚为空时，保底放行该队首条目并结束本批，避免
     /// 单张超大纹理永久阻塞队列。
     pub fn drain_batch(&mut self, budget: UploadPacingBudget) -> CompressedAtlasUploadBatch {
-        let mut items = Vec::new();
         let mut total_bytes = 0usize;
 
-        if budget.max_uploads == 0 || budget.max_bytes == 0 {
-            return CompressedAtlasUploadBatch { items, total_bytes };
+        if budget.max_uploads == 0 || budget.max_bytes == 0 || self.entries.is_empty() {
+            return CompressedAtlasUploadBatch {
+                items: Vec::new(),
+                total_bytes,
+            };
         }
 
+        let mut items = Vec::with_capacity(budget.max_uploads.min(self.entries.len()));
+
         while items.len() < budget.max_uploads {
-            let Some(&front_id) = self.order.front() else {
+            let Some(&(front_id, front_seq)) = self.order.front() else {
                 break;
             };
             let Some(entry) = self.entries.get(&front_id) else {
                 self.order.pop_front();
                 continue;
             };
-            let entry_bytes = entry.payload.bytes().len();
+            if entry.order_seq != front_seq {
+                self.order.pop_front();
+                continue;
+            }
+            let entry_bytes = entry.upload.payload.bytes().len();
             let exceeds_budget = total_bytes.saturating_add(entry_bytes) > budget.max_bytes;
             if exceeds_budget && !items.is_empty() {
                 break;
@@ -2081,7 +2115,7 @@ impl CompressedUploadQueue {
             self.order.pop_front();
             if let Some(removed) = self.entries.remove(&front_id) {
                 total_bytes = total_bytes.saturating_add(entry_bytes);
-                items.push(removed);
+                items.push(removed.upload);
             }
             if exceeds_budget {
                 break;
@@ -3415,5 +3449,38 @@ mod tests {
         let (w2, h2, pad2) = pad_rgba8_edge_replicate_for_bc7(&aligned_src, 8, 4).unwrap();
         assert_eq!((w2, h2), (8, 4));
         assert_eq!(pad2, aligned_src);
+    }
+
+    #[test]
+    fn upload_queue_cancel_and_reenqueue_preserves_fifo_and_compacts_tombstones() {
+        let mut queue = CompressedUploadQueue::new(128);
+        let p = make_solid_bc7_payload(4, 4, 10, 20, 30, 255);
+
+        let a = AssetId(1);
+        let b = AssetId(2);
+        let c = AssetId(3);
+
+        queue.enqueue(a, p.clone()).unwrap();
+        queue.enqueue(b, p.clone()).unwrap();
+        assert!(queue.cancel(a));
+        assert!(!queue.cancel(a));
+        // 重新入队 A 后必须排在 B 之后，不能被旧墓碑误弹。
+        queue.enqueue(a, p.clone()).unwrap();
+        queue.enqueue(c, p.clone()).unwrap();
+
+        let batch = queue.drain_batch(UploadPacingBudget::new(8, usize::MAX));
+        let ids: Vec<AssetId> = batch.items.iter().map(|item| item.id).collect();
+        assert_eq!(ids, vec![b, a, c]);
+        assert!(queue.is_empty());
+
+        // 高频入队/取消震荡下应自动压缩墓碑队列，防止内存无限增长。
+        queue.enqueue(a, p.clone()).unwrap();
+        for raw in 10u32..200 {
+            let id = AssetId(raw);
+            queue.enqueue(id, p.clone()).unwrap();
+            assert!(queue.cancel(id));
+        }
+        assert!(queue.order.len() <= 64);
+        assert_eq!(queue.len(), 1);
     }
 }

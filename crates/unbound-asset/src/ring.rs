@@ -10,6 +10,7 @@
 //!
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 暂存环无法接收数据时返回的错误。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -76,6 +77,8 @@ pub const INITIAL_SLOT_GROWTH_BYTES: usize = 64 * 1024;
 #[derive(Debug)]
 pub struct StagingRing {
     inner: Mutex<Inner>,
+    /// 快速原子标记：当前是否至少有一个槽位持有物理堆分配，供空闲态无锁快返。
+    has_allocated: AtomicBool,
     /// 单个槽位的容量（字节）。
     pub slot_bytes: usize,
     /// 槽位数量（即并发在飞帧数）。
@@ -96,6 +99,7 @@ impl StagingRing {
                 cursor: 0,
                 frame: 0,
             }),
+            has_allocated: AtomicBool::new(false),
             slot_bytes,
             frames,
         }
@@ -116,17 +120,24 @@ impl StagingRing {
     /// 当前物理已分配的槽位字节总数（按各槽位实际堆容量求和）。
     #[must_use]
     pub fn allocated_bytes(&self) -> usize {
+        if !self.has_allocated.load(Ordering::Acquire) {
+            return 0;
+        }
         let inner = self.lock();
         inner.slots.iter().map(Vec::capacity).sum()
     }
 
     /// 释放全部槽位物理内存并重置写入游标，返回释放前的已分配字节数。
     pub fn reclaim(&self) -> usize {
+        if !self.has_allocated.load(Ordering::Acquire) {
+            return 0;
+        }
         let mut inner = self.lock();
         let freed = inner.slots.iter().map(Vec::capacity).sum();
         inner.slots.clear();
         inner.slots.shrink_to_fit();
         inner.cursor = 0;
+        self.has_allocated.store(false, Ordering::Release);
         freed
     }
 
@@ -138,7 +149,7 @@ impl StagingRing {
         let mut inner = self.lock();
         inner.active = (inner.active + 1) % self.frames;
         inner.cursor = 0;
-        inner.frame += 1;
+        inner.frame = inner.frame.wrapping_add(1);
     }
 
     /// 当前活跃槽位剩余可用字节数。
@@ -173,6 +184,13 @@ impl StagingRing {
         }
         let slot = inner.active;
         let offset = inner.cursor;
+        if bytes.is_empty() {
+            return Ok(StagingRef {
+                slot,
+                offset,
+                size: 0,
+            });
+        }
         if inner.slots.is_empty() {
             inner.slots.resize_with(self.frames, Vec::new);
         }
@@ -193,6 +211,7 @@ impl StagingRing {
             }
             buffer[offset..required].copy_from_slice(bytes);
         }
+        self.has_allocated.store(true, Ordering::Release);
         inner.cursor += bytes.len();
         Ok(StagingRef {
             slot,
@@ -207,6 +226,12 @@ impl StagingRing {
     ///
     #[must_use]
     pub fn with<R>(&self, reference: StagingRef, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        if reference.size == 0 {
+            if reference.slot < self.frames && reference.offset <= self.slot_bytes {
+                return Some(f(&[]));
+            }
+            return None;
+        }
         let inner = self.lock();
         let buffer = inner.slots.get(reference.slot)?;
         let end = reference.offset.checked_add(reference.size)?;
@@ -356,5 +381,15 @@ mod tests {
             ring.with(second, |bytes| bytes.len()),
             Some(INITIAL_SLOT_GROWTH_BYTES)
         );
+    }
+
+    #[test]
+    fn empty_write_allocates_zero_bytes_and_reads_back_empty_slice() {
+        let ring = StagingRing::new(4096, 3);
+        let empty = ring.write(&[]).unwrap();
+        assert_eq!(empty.size, 0);
+        assert_eq!(ring.allocated_bytes(), 0);
+        assert_eq!(ring.with(empty, |bytes| bytes.len()), Some(0));
+        assert_eq!(ring.reclaim(), 0);
     }
 }

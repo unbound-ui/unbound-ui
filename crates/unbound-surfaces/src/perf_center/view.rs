@@ -361,12 +361,13 @@ fn render_overview_section(
     let memory_value = format_memory_kpi_value(summary, strings);
 
     ui.row_wrap(kpi_row_key, 10.0, |ui| {
+        let budget_detail = format!("{:.2} ms", summary.budget_ms);
         render_kpi_card(
             ui,
             mix_key(kpi_row_key, 1),
             strings.perf_center_kpi_fps_label,
             &fps_value,
-            Some(format!("{:.2} ms", summary.budget_ms)),
+            Some(budget_detail.as_str()),
             Some(summary.severity),
         );
         render_kpi_card(
@@ -613,7 +614,7 @@ fn render_kpi_card(
     key: u64,
     label: &str,
     value: &str,
-    detail: Option<String>,
+    detail: Option<&str>,
     severity: Option<PerfSeverity>,
 ) {
     ui.panel_card(key, 12.0, 4.0, |ui| {
@@ -634,13 +635,19 @@ fn render_kpi_card(
 }
 
 fn render_stage_row(ui: &mut ViewBuilder<'_>, key: u64, label: &str, ms: f32, budget_ms: f32) {
-    let budget = budget_ms.max(0.1);
-    let ratio = (ms.max(0.0) / budget).clamp(0.0, 1.0);
+    let budget = super::model::sanitize_budget_ms(budget_ms);
+    let safe_ms = if ms.is_finite() { ms.max(0.0) } else { 0.0 };
+    let raw_ratio = safe_ms / budget;
+    let ratio = if raw_ratio.is_finite() {
+        raw_ratio.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let mut progress = ProgressDesc::new(Default::default())
         .value(ratio)
         .with_label(label);
-    if ms > budget {
-        let accent = if ms > budget * 1.5 {
+    if safe_ms > budget {
+        let accent = if safe_ms > budget * 1.5 {
             Token::ERROR
         } else {
             Token::WARNING
@@ -653,7 +660,7 @@ fn render_stage_row(ui: &mut ViewBuilder<'_>, key: u64, label: &str, ms: f32, bu
     ui.col_stretch(key, 4.0, |ui| {
         ui.row_between(mix_key(key, 1), |ui| {
             ui.text_muted(mix_key(key, 2), label, 12.0);
-            ui.text_primary(mix_key(key, 3), format!("{ms:.2} ms"), 12.0, 500);
+            ui.text_primary(mix_key(key, 3), format!("{safe_ms:.2} ms"), 12.0, 500);
         });
         ui.progress(mix_key(key, 4), progress);
     });
@@ -834,12 +841,13 @@ fn render_incidents_card(
     max_visible: usize,
     strings: &SurfaceStrings,
 ) {
-    let severe_threshold = budget_ms.max(0.1) * 1.5;
-    let filtered: Vec<_> = incidents
-        .iter()
-        .filter(|spike| !state.severe_incidents_only || spike.work_ms > severe_threshold)
-        .collect();
-    let total = filtered.len();
+    let severe_threshold = super::model::sanitize_budget_ms(budget_ms) * 1.5;
+    let matches_spike =
+        |spike: &&unbound_widgets::performance_monitor::telemetry_types::DroppedFrameSpike| {
+            !state.severe_incidents_only
+                || (spike.work_ms.is_finite() && spike.work_ms > severe_threshold)
+        };
+    let total = incidents.iter().filter(matches_spike).count();
     let limit = if state.incidents_expanded {
         total
     } else {
@@ -891,10 +899,15 @@ fn render_incidents_card(
                 });
             }
         });
-        if filtered.is_empty() {
+        if total == 0 {
             ui.text_muted(mix_key(key, 2), strings.perf_center_incidents_empty, 12.0);
         } else {
-            for (index, spike) in filtered.iter().take(limit).enumerate() {
+            for (index, spike) in incidents
+                .iter()
+                .filter(matches_spike)
+                .take(limit)
+                .enumerate()
+            {
                 let row_key = mix_key(key, 10 + index as u64);
                 let line = format!(
                     "#{}  {:.2} ms  (dc={}, prim={})",
@@ -939,7 +952,7 @@ fn render_extension_kpis_section(
                     mix_key(key, 10 + index as u64),
                     &kpi.label,
                     &kpi.value,
-                    kpi.detail.clone(),
+                    kpi.detail.as_deref(),
                     kpi.severity.map(Into::into),
                 );
             }

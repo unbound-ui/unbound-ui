@@ -471,3 +471,70 @@ fn history_panel_search_filter_and_keyboard_selection() {
     state.selected_node_id = None;
     assert_eq!(move_history_selection(&mut state, &[], 1), None);
 }
+
+#[test]
+fn non_finite_and_extreme_virtual_window_and_locate_bounds_stay_finite() {
+    let extreme_cfg = VirtualScrollConfig {
+        row_height: 1.0e38,
+        overscan_rows: 2,
+    };
+    let win = compute_virtual_window(100, f32::NAN, f32::INFINITY, &extreme_cfg, 1, Some(1));
+    assert!(win.top_spacer_px.is_finite());
+    assert!(win.bottom_spacer_px.is_finite());
+    assert!(win.start_index <= win.end_index && win.end_index <= 100);
+
+    let neg_win = compute_virtual_window(
+        50,
+        -200.0,
+        -100.0,
+        &VirtualScrollConfig {
+            row_height: -12.0,
+            overscan_rows: 1,
+        },
+        2,
+        Some(1),
+    );
+    assert_eq!(neg_win.start_index, 0);
+    assert!(neg_win.top_spacer_px.is_finite());
+    assert!(neg_win.bottom_spacer_px.is_finite());
+
+    let mut state = HistoryPanelViewState::embedded().with_virtual_config(extreme_cfg);
+    let _ = state.floating_layout_mode(f32::NAN);
+    let _ = state.floating_layout_mode(-50.0);
+    let snapshot = sample_tree_snapshot();
+    state.expanded_ids.insert(HistoryNodeId::new("group-1"));
+    assert!(apply_history_panel_event(
+        &mut state,
+        &snapshot,
+        &HistoryPanelEvent::LocateCurrent,
+        ViewportSize::new(1280.0, 720.0),
+    ));
+    assert!(state.scroll_offset_y.is_finite());
+}
+
+#[test]
+fn group_expansion_summary_matches_empty_collapsed_partial_and_expanded_states() {
+    let empty = HistoryTreeSnapshot::empty();
+    let state = HistoryPanelViewState::embedded();
+    assert_eq!(
+        empty.group_expansion_summary(&state.expanded_ids),
+        (false, false, true)
+    );
+
+    let snapshot = sample_tree_snapshot();
+    assert_eq!(
+        snapshot.group_expansion_summary(&state.expanded_ids),
+        (true, false, true)
+    );
+    assert!(!state.are_all_groups_expanded(&snapshot));
+    assert!(state.are_all_groups_collapsed(&snapshot));
+
+    let mut expanded_state = state;
+    assert!(expanded_state.expand_all(&snapshot));
+    assert_eq!(
+        snapshot.group_expansion_summary(&expanded_state.expanded_ids),
+        (true, true, false)
+    );
+    assert!(expanded_state.are_all_groups_expanded(&snapshot));
+    assert!(!expanded_state.are_all_groups_collapsed(&snapshot));
+}
