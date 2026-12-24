@@ -253,4 +253,21 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn rotated_glyphs_clip_outside_quad_and_clamp_atlas_uv() {
+        let uber_common = include_str!("../shaders/uber_common.slang");
+        assert!(
+            uber_common.contains(
+                "bool glyph_inside = p.x >= 0.0 && p.y >= 0.0 && p.x <= size.x && p.y <= size.y;"
+            ) && uber_common.contains("is_glyph\n        ? (glyph_inside ? 1.0 : 0.0)"),
+            "uber_common.slang must mask rotated glyph fragments outside [0, size] to prevent atlas bleed"
+        );
+        assert!(
+            uber_common.contains(
+                "float2 uv_tile = is_glyph ? clamp(sample_tile, float2(0.0), float2(1.0)) : sample_tile;"
+            ),
+            "uber_common.slang must clamp glyph atlas sampling UV tile into [0, 1]"
+        );
+    }
 }
